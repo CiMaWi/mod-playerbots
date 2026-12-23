@@ -32,6 +32,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotSpellRepository.h"
 #include "Playerbots.h"
+#include "ReachTargetActions.h"
 #include "SpecTableStrategy.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -50,6 +51,7 @@ constexpr std::string_view CHOICE_STACKS = "stacks";  // a Renewal row's stack t
 constexpr std::string_view OFFENGINE_OPEN = "open";
 constexpr std::string_view OFFENGINE_STILL = "still";
 constexpr std::string_view OFFENGINE_RAN = "ran";
+constexpr std::string_view OFFENGINE_REST = "rest";
 constexpr std::string_view OFFENGINE_UNIT = "unit";
 constexpr std::string_view OFFENGINE_RETURN = "return";
 constexpr std::string_view OFFENGINE_CAST_WAIT = "cast_wait";
@@ -236,8 +238,10 @@ void OnEnter(Player* player, Unit* enemy)
     // fight's enemies)
     if (!botAI->awareness || !botAI->awareness->fightOpen)
     {
+        // CF.208: item use's fight serial advances where the fight opens; AU22b: first, so the open's judgement asks
+        // the big cooldown rule with this fight's serial
+        ItemUse::OnFightOpen(botAI);
         Awareness::OnFightOpen(botAI);
-        ItemUse::OnFightOpen(botAI);  // CF.208: item use's fight serial advances where the fight opens
     }
     if (!WorldLog::Active())
         return;
@@ -322,10 +326,22 @@ bool IsMove(Action* action) { return dynamic_cast<MovementAction*>(action) != nu
 
 namespace CombatTrace
 {
+namespace
+{
+// KC32: a heal reach that failed only because its own walk still runs is no reject
+bool HealReachWalks(Action* action, RejectReason reason)
+{
+    if (reason != RejectReason::Failed)
+        return false;
+    ReachPartyMemberToHealAction const* const reach = dynamic_cast<ReachPartyMemberToHealAction const*>(action);
+    return reach && reach->Walks();
+}
+}  // namespace
+
 void Rejects::Add(PlayerbotAI* botAI, Action* action, std::string const& name, RejectReason reason, float relevance,
                   std::string const& veto, float vetoValue)
 {
-    if (count >= REJECTS_PER_TICK)
+    if (count >= REJECTS_PER_TICK || HealReachWalks(action, reason))
         return;
 
     Reject& row = rows[count++];
@@ -402,7 +418,7 @@ void Executed(PlayerbotAI* botAI, Action* action, float relevance)
     {
         LastSpellCast const& last = botAI->GetAiObjectContext()->GetValue<LastSpellCast&>("last spell cast")->Get();
         if (last.id == spellId && !last.target.IsEmpty() && last.target != bot->GetGUID() &&
-            last.timer + 1 >= time(nullptr))
+            last.timer + 1 >= GetEpochTime().count())
         {
             target = ObjectAccessor::GetUnit(*bot, last.target);
             pressed = true;
@@ -594,10 +610,24 @@ void OffEngineRan(PlayerbotAI* botAI, Action* action, float relevance)
                        {}, SpellOf(botAI, action));
 }
 
+void OffEngineRest(PlayerbotAI* botAI, Action* action, float relevance)
+{
+    if (!action || !WorldLog::Active())
+        return;
+
+    std::string const name = action->getName();
+    if (!OffEngineDue(botAI, name, REJECT_WORDS.size()))
+        return;
+
+    WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::CombatOffengine, name, OFFENGINE_REST, relevance,
+                       {}, SpellOf(botAI, action));
+}
+
 void OffEngineRejected(PlayerbotAI* botAI, Action* action, std::string const& name, RejectReason reason,
                        float relevance, std::string const& veto, float vetoValue)
 {
-    if (!WorldLog::Active() || !OffEngineDue(botAI, name, static_cast<std::size_t>(reason)))
+    if (!WorldLog::Active() || HealReachWalks(action, reason) ||
+        !OffEngineDue(botAI, name, static_cast<std::size_t>(reason)))
         return;
 
     WorldLogFormat::Alternatives alternatives;

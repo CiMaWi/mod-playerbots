@@ -16,7 +16,7 @@
 #include "GoalModel.h"
 #include "GroupPurposeRules.h"
 #include "ObjectGuid.h"
-#include "PlannerService.h"
+#include "PlannerIndexViews.h"
 #include "QuestIndex.h"
 
 namespace DungeonOffer

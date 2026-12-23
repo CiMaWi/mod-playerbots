@@ -1,5 +1,5 @@
 // Standalone check of the watch's plain words (src/Bot/Debug/WatchWords.h, test tools TT25): each table row gives its
-// sentence, an unknown row none, a repeat none, a player only the name, and every goal reason of GoalModel.h has
+// sentence, an unknown row none, a repeat none, a player only the name, and every goal reason of the goal model has
 // words (the files are read, so a new reason without words fails). Every decision word of the kinds target, walk,
 // fight, recover, of an order's end and of a failed leg that the rules can write has a sentence (awareness AT2a: the
 // word tables are walked). Run from the repository root.
@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "AwarenessRules.h"
+#include "FightShiftRules.h"
 #include "QuestOrderTypes.h"
 #include "SteeringRules.h"
 #include "TravelLegRules.h"
@@ -111,6 +112,12 @@ void EveryWordHasASentence()
     for (char const* why : {"clear", "dry", "fight", "net", "taken", "attack", "again"})
         Worded(Kind::Walk, "back", why);
 
+    // shift: a lead's two kinds of ground, its ends
+    for (FightShiftRules::Pass const pass : {FightShiftRules::Pass::Clear, FightShiftRules::Pass::Back})
+        Worded(Kind::Shift, "lead", FightShiftRules::Word(pass));
+    for (int end = 1; end < static_cast<int>(FightShiftRules::End::Count); ++end)
+        Worded(Kind::Shift, "end", FightShiftRules::Word(static_cast<FightShiftRules::End>(end)));
+
     // fight: the verdicts with their moments and scopes, the flight's ends, its refusal and its danger
     for (AR::FightVerdict const verdict : {AR::FightVerdict::Stay, AR::FightVerdict::Leave})
         for (int why = 0; why < static_cast<int>(AR::FightWhy::Count); ++why)
@@ -178,6 +185,10 @@ void Numbers()
     // The grind's row has no `ours`: it names no creature and no numbers
     Reads(Numbered(Kind::Target, "left", "many", 2.4f, {{"careful", 1.0f}}), {},
           "Left a creature: with others it is too strong for me");
+    Reads(Numbered(Kind::Shift, "lead", "clear", 12.0f, {{"call", 9.4f}, {"enemies", 1.0f}}), bear,
+          "Leading the fight 12 yd away from Young Forest Bear: it must not join (it is 9 yd away)");
+    Reads(Numbered(Kind::Shift, "lead", "back", 6.0f, {{"reach", 14.0f}}), bear,
+          "Leading the fight 6 yd back the way I came: Young Forest Bear must not join");
     Reads(Numbered(Kind::Walk, "wait", "moves", 22.4f, {{"guid", 7.0f}}), bear,
           "Waiting for Young Forest Bear, 22 yd away");
     Reads(Numbered(Kind::Walk, "wait", "moves", 22.0f, {{"waited", 6.0f}, {"nosight", 4.0f}}), bear,
@@ -435,6 +446,11 @@ int main()
 
     // Every goal reason of the model has words
     std::set<std::string> reasons = GoalReasons("src/Ai/World/Rpg/GoalModel.h");
+    for (char const* header : {"GoalTypes.h", "GoalSituation.h", "GoalOptions.h"})
+    {
+        std::set<std::string> const more = GoalReasons(std::string("src/Ai/World/Rpg/") + header);
+        reasons.insert(more.begin(), more.end());
+    }
     std::set<std::string> const classQuest = GoalReasons("src/Ai/World/Rpg/ClassQuestRules.h");
     reasons.insert(classQuest.begin(), classQuest.end());
     Check(reasons.size() >= 25, "the goal reasons are read: " + std::to_string(reasons.size()));

@@ -392,11 +392,11 @@ inline bool Holds(List const& list, std::uint8_t source)
     return false;
 }
 
-// Whether every entry of the list is this source's (true for an empty list)
-inline bool OnlySource(List const& list, std::uint8_t source)
+// Whether every entry of the list is one of these two sources' (true for an empty list)
+inline bool OnlySources(List const& list, std::uint8_t a, std::uint8_t b)
 {
     for (std::size_t i = 0; i < list.count; ++i)
-        if (list.entries[i].source != source)
+        if (list.entries[i].source != a && list.entries[i].source != b)
             return false;
     return true;
 }
@@ -1562,8 +1562,9 @@ inline bool Watches(WatchIn const& in)
 }
 
 // The refusal (§7) by the layer's state: only a source's entries refuse a raw order, the watch never does. Nor do the
-// fight's alone (CF13c, PHASES-D-E.md FP3): with Fight the only source, another movement takes the bot and the fight's
-// step gives no order until that movement ended; with any other source the refusal is as before
+// fight's own sources alone (CF13c, PHASES-D-E.md FP3; Steering::OnlyFightSources, Fight and Shift): another movement
+// takes the bot then and neither gives an order until that movement ended; with any other source the refusal is as
+// before
 inline bool RefusesRaw(bool listActive, [[maybe_unused]] bool watching, bool fightOnly = false)
 {
 #ifdef STEERING_RULES_MUTANTS

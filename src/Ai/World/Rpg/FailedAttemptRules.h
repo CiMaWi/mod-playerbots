@@ -105,6 +105,9 @@ struct Failure
     // A walk off the graph that began where the bot stood (its leg's first piece, TravelLegs::FailureOf; an order's
     // walk from the bot, TravelLegs::RefusedOrderWalk)
     bool startSide{false};
+    // The walk was refused because the goal itself is out of every walk's reach (TravelLegs::GoalUnreachable): a
+    // refused walk's entry is the goal's place, not the walk or the spot (pathing-2 PB13c)
+    bool goalFault{false};
 };
 
 // Which entry a cause writes. On a fly leg every leg target writes the way flying (a fly leg that fails otherwise)
@@ -119,7 +122,7 @@ enum class Target : std::uint8_t
     Spot,     // the place where the bot stood
     Start,    // the bot's spot as a route's start (no_start, pathing PA160): no place, no goal
     Takeoff,  // the air link of a fly leg along one, else the spot
-    Refusal   // as Leg; a walk off the graph refused where it began at the bot's spot also refuses starts there (PA56)
+    Refusal   // as Leg; a walk off the graph refused at the bot's spot also refuses starts (PA56); goalFault: as Goal
 };
 
 struct CauseRow
@@ -212,6 +215,14 @@ enum class Noted : std::uint8_t
     Added,
     Repeated,
     AlreadyLive
+};
+
+// What a start refused at its spot gets (Rules::RescueOf)
+enum class Rescue : std::uint8_t
+{
+    None,
+    Snap,  // the short move onto joined floor alone
+    Full   // the off-mesh recovery, its hearthstone first
 };
 
 inline Key LinkKey(Failure const& failure)
@@ -319,6 +330,11 @@ struct Rules
             case Target::Refusal:
                 break;
         }
+        if (target == Target::Refusal && failure.goalFault)
+        {
+            key.from = failure.goal;
+            return key;
+        }
         if (failure.leg == Leg::Fly)
         {
             key.kind = Kind::Way;
@@ -373,13 +389,18 @@ struct Rules
         return key.spot && (asksRoute || key.kind != Kind::Start);
     }
 
-    // A route refused at its start (no_start, pathing PA160) is the bot's spot's entry. Refused there again once that
-    // entry expired (its repeat), on a floor the mesh joined to none of the start's scanned nodes, and not aboard a
-    // vessel or a lift, the bot gets the off-mesh recovery (its hearthstone first). Not at the first refusal: a deck,
-    // a lift's car or a fall is no spot that lasts
-    static bool RescuesStart(Noted noted, bool joinsNone, bool rider)
+    // A route refused at its start (no_start, pathing PA160) is the bot's spot's entry. On a floor the mesh joined to
+    // none of the start's scanned nodes, and not aboard a vessel or a lift, the bot is helped: at the first refusal by
+    // the short move onto joined floor, only where it stands still on solid ground (pathing-2 PB.10: a deck, a lift's
+    // car or a fall is no spot that lasts); refused there again once the entry expired (its repeat), by the off-mesh
+    // recovery with its hearthstone first
+    static Rescue RescueOf(Noted noted, bool joinsNone, bool rider, bool standsSolid)
     {
-        return noted == Noted::Repeated && joinsNone && !rider;
+        if (noted == Noted::AlreadyLive || !joinsNone || rider)
+            return Rescue::None;
+        if (noted == Noted::Repeated)
+            return Rescue::Full;
+        return standsSolid ? Rescue::Snap : Rescue::None;
     }
 
     // A pick (PA32) offers a place unless the record refuses it (a live place entry near it) or refuses every start
@@ -429,6 +450,18 @@ std::optional<Noted> NoteFailure(Record& record, std::string_view word, Failure 
     if (!key)
         return std::nullopt;
     return Note<R>(record, *key, row->word, nowMs, baseMs);
+}
+
+// The start entries at a spot go when a rescue moved the bot from it onto joined floor (pathing-2 PB13b): the floor it
+// stands on now is often within PLACE_YARDS of the spot, and the entry would refuse the trip it was moved for
+template <typename R = Rules>
+void ForgetStart(Record& record, SightPoint const& spot)
+{
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < record.count; ++i)
+        if (record.entries[i].key.kind != Kind::Start || !R::Near(record.entries[i].key.from, spot))
+            record.entries[kept++] = record.entries[i];
+    record.count = kept;
 }
 
 template <typename R = Rules>

@@ -112,6 +112,8 @@ public:
     // request and planner a copy (LiveEntries)
     FailedAttempts::Record const& Failures() const { return failures; }
     void ResetFailures(StatusEnd::ResetEffect effect) { StatusEnd::ApplyReset(effect, failures); }
+    // A rescue moved the bot off a spot no route started at (pathing-2 PB13b)
+    void ForgetStart(WorldTravel::SightPoint const& spot) { FailedAttempts::ForgetStart(failures, spot); }
     // Its one writer, at the typed end of a leg, a trip or GoTo's local piece: the cause word's row picks the entry;
     // a stuck book cause on a graph link of a bot on the mesh also goes to the book. How the entry took it; none for a
     // word that writes nothing

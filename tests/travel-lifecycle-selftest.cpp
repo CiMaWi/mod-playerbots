@@ -14,6 +14,7 @@
 
 #include "LootInteraction.h"
 #include "MountRules.h"
+#include "RestClock.h"
 #include "StatusEndRules.h"
 #include "TravelLegRules.h"
 #include "TravelLifecycle.h"
@@ -912,11 +913,25 @@ void CheckMountPolicy()
         Check(!test.allowed && !test.waits && std::string_view(test.why) == "nomount",
               name + ": test constraint nomount: refused, ahead of the on-foot rule");
 
+        // KC31: a healer's hurt member holds the mount until the heal, uncounted for a fly leg
+        Facts patient;
+        patient.patient = true;
+        patient.onFoot = true;
+        MountRules::Verdict const heal = Policy(patient, path);
+        Check(!heal.allowed && heal.waits && heal.kind == Kind::None && std::string_view(heal.why) == "patient",
+              name + ": a hurt member of a grouped healer: waits, ahead of the on-foot rule");
+
         Facts all = noMount;
         all.lootNear = true;
         Check(std::string_view(Policy(all, path).why) == "loot", name + ": loot first: the bot loots, then rides");
     }
     Check(!Policy(Facts{}, Kind::None).allowed, "no kind asked: nothing to mount");
+    using MountRules::PatientWaits;
+    Check(PatientWaits(true, true, 50.0f, 65.0f, 5.0f, 38.0f), "a grouped healer with a member at 50 %: heals first");
+    Check(!PatientWaits(false, true, 50.0f, 65.0f, 5.0f, 38.0f), "no grouped healer: mounts");
+    Check(!PatientWaits(true, false, 50.0f, 65.0f, 5.0f, 38.0f), "no patient found: mounts");
+    Check(!PatientWaits(true, true, 65.0f, 65.0f, 5.0f, 38.0f), "a member at the Medium bar: mounts");
+    Check(!PatientWaits(true, true, 50.0f, 65.0f, 38.5f, 38.0f), "a hurt member out of heal range: mounts");
     Check(std::string_view(MountRules::HowWord(MountRules::How::Plain)) == "plain" &&
               std::string_view(MountRules::HowWord(MountRules::How::Transport)) == "transport" &&
               std::string_view(MountRules::HowWord(MountRules::How::Loot)) == "loot" &&
@@ -1944,6 +1959,101 @@ void CheckOneExpiry()
           "a late route answer is bounded once: one wake per request, MAX_RESUBMITS asked again, then NoAnswer");
 }
 
+namespace Rests
+{
+using namespace TravelProgress;
+
+// AU.26: a recovery and a rest to full are not walking time. A held trip sampled each second (the walk budget), the
+// bot's one rest clock noted with it
+struct RestingTrip
+{
+    State state;
+    RestClock clock;
+    std::uint32_t now{0xFFFFFFFFu - 100'000};  // wraps on the way
+    std::uint32_t seconds{0};
+
+    bool GivenUp() const { return state.Reason() == Overdue::Walk; }
+
+    void Run(int forSeconds, bool combat, bool resting, OwnerFacts facts = {})
+    {
+        facts.hasLeg = true;
+        facts.walks = true;
+        facts.stepped = true;
+        for (int second = 0; second < forSeconds && !GivenUp(); ++second, ++seconds)
+        {
+            now += 1000;
+            clock.Note(now, resting);
+            facts.combat = combat;
+            facts.rests = clock.Pauses(now);
+            state.Observe(now, OwnerOf(facts), combat, 0);
+            state.CheckWalkBudget();
+        }
+    }
+};
+
+void RestsAreNoWalk()
+{
+    struct Kind
+    {
+        char const* name;
+        bool fought;
+        bool steered;
+        bool standing;  // the layer or a mount: nothing in the facts but the rest itself
+    };
+    for (Kind const& kind :
+         {Kind{"after a fight", true, false, false}, Kind{"after a rise", false, false, false},
+          Kind{"in which the layer moves the bot", false, true, true}, Kind{"mounted", false, false, true}})
+    {
+        RestingTrip trip;
+        trip.Run(80, false, false);
+        if (kind.fought)
+            trip.Run(20, true, false);
+        std::uint32_t const before = trip.state.WalkMs();
+        OwnerFacts facts;
+        facts.steered = kind.steered;
+        trip.Run(180, false, true, facts);
+        Check(!trip.GivenUp() && trip.state.WalkMs() == before,
+              std::string("AU.26: a recovery of 180 s ") + kind.name + " leaves the walk's budget untouched");
+        trip.Run(5, false, false);
+        Check(!trip.GivenUp() && trip.state.WalkMs() >= before + 3000 && trip.state.WalkMs() <= before + 5000,
+              std::string("AU.26: the walk that resumes ") + kind.name + " is not given up");
+    }
+    RestingTrip stalled;
+    stalled.Run(200, false, false);
+    Check(stalled.GivenUp() && stalled.state.WalkMs() == WALK_BUDGET_MS,
+          "AU.26: a walk that stalls with no recovery is given up at 90 s as today");
+    RestingTrip forever;
+    forever.Run(1000, false, true);
+    Check(forever.GivenUp() && forever.seconds <= (REST_PAUSE_MAX_MS + WALK_BUDGET_MS) / 1000 + 3,
+          "AU.26: a rest that never ends pauses the walk REST_PAUSE_MAX_MS at most");
+    std::uint32_t random = 0xA2600001u;
+    auto const next = [&random] { return random = random * 1664525u + 1013904223u; };
+    int bad = 0;
+    for (int one = 0; one < 200; ++one)
+    {
+        RestingTrip trip;
+        std::uint32_t walking = 0;
+        std::uint32_t resting = 0;  // the continuous rest so far
+        for (int span = 0; span < 400 && !trip.GivenUp(); ++span)
+        {
+            int const what = static_cast<int>(next() % 3);
+            int const length = 1 + static_cast<int>(next() % 240);
+            std::uint32_t const before = trip.state.WalkMs();
+            std::uint32_t const at = trip.seconds;
+            trip.Run(length, what == 1, what == 2);
+            std::uint32_t const added = trip.state.WalkMs() - before;
+            std::uint32_t const ran = (trip.seconds - at) * 1000;
+            bad += added > ran ? 1 : 0;
+            resting = what == 2 ? resting + ran : 0;
+            bad += what == 2 && resting <= REST_PAUSE_MAX_MS && added != 0 ? 1 : 0;
+            walking += added;
+        }
+        bad += !trip.GivenUp() || walking != WALK_BUDGET_MS ? 1 : 0;
+    }
+    Check(bad == 0, "AU.26: over random walking, fights and rests every trip ends, and no rest within the cap counts");
+}
+}  // namespace Rests
+
 // WT64b: the walk clock runs from the follower's first step, and not while a taxi carries a bot whose trip has no leg
 void CheckOwner()
 {
@@ -1986,19 +2096,10 @@ void CheckOwner()
     rest.loot = false;
     rest.rests = true;
     Check(OwnerOf(rest) == Owner::Rest && std::string_view(ResumeWord(Owner::Rest)) == "rest",
-          "the rest after a fight owns the walk and pauses its clocks (AU3d)");
+          "a recovery or a rest to full owns the walk and pauses its clocks (AU.26)");
     rest.combat = true;
     Check(OwnerOf(rest) == Owner::Combat, "a fight comes before its rest");
-    {
-        State fighter;
-        fighter.Observe(1000, Owner::Walk, false, 0);
-        fighter.Observe(2000, Owner::Combat, true, 0);
-        Check(fighter.FoughtSinceWalk(), "a fight marks the rest that follows it (AU3d)");
-        fighter.Observe(5000, Owner::Walk, false, 0);
-        Check(fighter.FoughtSinceWalk(), "a walk within the grace of the fight keeps the mark: the sit may follow");
-        fighter.Observe(20000, Owner::Walk, false, 0);
-        Check(!fighter.FoughtSinceWalk(), "a walk past the grace clears it: a sit then is no rest");
-    }
+    Rests::RestsAreNoWalk();
     leg.external = true;
     Check(OwnerOf(leg) == Owner::Exempt, "a ride or a route wait owns nothing");
     leg.combat = true;
