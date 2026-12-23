@@ -34,7 +34,9 @@ enum class SkillNoticeCategory : uint8
     Movement,
     // A reaction only as well (G2e, G2f: regain los, break los, pillar step; Playerbots.Natural.Reaction.Positioning.
     // Enable): no notice counter (SkillNoticeCounters::Categories stays), so no match record changes
-    Positioning
+    Positioning,
+    // A reaction only as well: every healing spell, by its class and not by its name
+    Heal
 };
 
 char const* SkillNoticeCategoryName(SkillNoticeCategory category);
@@ -53,7 +55,8 @@ enum class ReactionAnswer : uint8
     LeaveGround,    // the ground effect that hurts the bot
     Defend,         // the bot's own danger, or the friend's health
     TakePosition,   // the bot's own danger
-    SwitchTarget    // the better target
+    SwitchTarget,   // the better target
+    Heal            // the patient's health
 };
 
 // Returns 0 for an action of a notice category until the bot has reacted to what the action answers, in every fight:
@@ -77,6 +80,9 @@ private:
     };
 
     ActionClass const& GetClass(Action* action);
+    // For a bot that is not in combat itself. Its combat engine answers a fight about to begin; beside one, only what
+    // helps a friend who fights does. What it does in peace answers nothing
+    bool AnswersFight(ActionClass const& actionClass, Action* action);
     bool IsTargetSwitch(Action* action, Unit*& target);
     // Whether the action may go: its event is due. target: a target switch's new target, else asked from the action
     bool HasReacted(ActionClass const& actionClass, Action* action, Unit* target);
@@ -89,6 +95,8 @@ private:
     // now. MeetOwnCast: the own cast left no time for it. ButtonTooLate: this button's cooldown or the GCD does
     bool MeetKickStop(SkillReaction::Event& event, Unit* target, uint32 nowMs);
     bool MeetOwnCast(SkillReaction::Event& event, Unit* target, uint32 ownMs, uint32 nowMs);
+    // The spell of the action has to wait for the bot's global cooldown
+    bool OnGlobalCooldown(ActionClass const& actionClass) const;
     bool ButtonTooLate(ActionClass const& actionClass, SkillReaction::Event const& event, Unit* target, uint32 nowMs);
 
     // Per bot: the actions of a bot's context live as long as the bot, so the pointer is a stable key

@@ -41,10 +41,9 @@ public:
     float GetEffectiveSkillReactFactor(bool stretchOff) const;
     // The stagger the engine adds to the bot's next AI check (YieldThread's CheckStaggerMs at the stagger set now)
     uint32 GetCheckStaggerMs() const;
-    // Skill knob 2, noticing (Playerbots.Skill.Notice*, SkillStrategy): chance to miss a window and longest notice
-    // delay; both 0 when the knob is off
+    // Skill knob 2, noticing (Playerbots.Skill.NoticeMissPercent*, Reaction.h): the chance to overlook an event at
+    // first; 0 when the knob is off
     uint32 GetSkillNoticeMissPercent() const { return profile.noticeMissPercent; }
-    uint32 GetSkillNoticeDelayMs() const { return profile.noticeDelayMs; }
     // What the bot has seen and when its answer is due (Reaction.h). Its own map thread only
     BotReactions& Reactions() { return reactions; }
     // Natural reaction (Playerbots.Natural.Reaction.*, NaturalReaction.h): ln(median) and spread of the bot's reaction
