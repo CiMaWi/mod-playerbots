@@ -32,6 +32,7 @@ BuffWeights WeightsOf(Player* bot, Role role, std::uint32_t anyEntry);
 bool InControl(PlayerbotAI* botAI, Player* bot);
 // WI8b: a poison's type from its enchantment's combat spell (direct damage: instant, a periodic damage aura: deadly)
 PoisonKind PoisonKindOf(Record const& record);
+PoisonKind PoisonKindOfEnchant(std::uint32_t enchantId);
 // WI21d: the groups' code says the member stands at the group's rest hold or the dungeon set-out wait (every tick it
 // holds there; member thread). A gap of GROUP_HOLD_GAP_MS begins a new hold (its place rows again)
 void NoteGroupHold(PlayerbotAI* botAI);

@@ -529,6 +529,7 @@ bool PvpTestArenaJob::FormGroup(PvpTestSide& side)
         if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(player))
             botAI->Reset();
 
+        PvpTestUtil::Restock(player);
         players.push_back(player);
     }
 

@@ -986,6 +986,7 @@ void PvpTestFightJob::UpdateArrive()
         }
 
         bot.Entered = true;
+        PvpTestUtil::Restock(player);
         Restore(player);
         if (!IsDuel())
             player->UpdatePvP(true, true);
