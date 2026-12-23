@@ -193,6 +193,7 @@ enum class Mutant : std::uint8_t
     WaitsForever,      // VP19: the wait for a circler has no end
     DetourCircles,     // VP19: a way round a wall counts as a circle though it gets shorter
     ForgetsLetGo,      // VP19: a circler left for another target counts again at once
+    LimitsHeld,        // VP19: a bot that is held or carried off lets go too
     BlamesCover,       // WORDS: a bot without a caster to leave says that there is no cover
     HidesTheWalk,      // WORDS: ... and one that waits for a long walk
     CirclesSlowed,     // CIRCLE: a slowed chaser is circled too
@@ -201,6 +202,7 @@ enum class Mutant : std::uint8_t
     CirclesStruck,     // CIRCLE: strikes end nothing
     CirclesForever,    // CIRCLE: nor does CIRCLE_MAX_MS
     CirclesAgain,      // CIRCLE: a circle begins at once after another
+    CirclesUnlooked,   // CIRCLE: ... and one begins in a step that did not look for the chaser
     CirclesOn,         // CIRCLE: ... and goes on though its chaser went after another
     OffForAll,         // OFF: the healers' key makes the ranged bots keep off too
     OffNeedsCover,     // OFF: a place without an exit is none
@@ -1840,7 +1842,9 @@ struct Stepper
         FightCircleRules::Chaser const& chaser = f.chaser;
         bool const slowed = chaser.slowed && !Wrong(Mutant::CirclesSlowed);
         bool const rests = s.circleRestMs && !Wrong(Mutant::CirclesAgain);
-        if (rests || r.castsUntilMs || !chaser.after || !chaser.alone || chaser.speed <= 0.0f || slowed ||
+        // Without a look a chaser at hand would pass for one out of sight
+        bool const unlooked = !chaser.looked && !Wrong(Mutant::CirclesUnlooked);
+        if (rests || unlooked || r.castsUntilMs || !chaser.after || !chaser.alone || chaser.speed <= 0.0f || slowed ||
             chaser.faster || !s.chased.seenMs || f.nowMs - s.chased.seenMs > KNOWN_MS || HealsFirst() || !f.canMove ||
             f.carried || f.casting || (f.backSteps && !f.circlesAll) || !f.ringClear || f.ringShut || !Leads(bot))
             return false;
@@ -1955,7 +1959,9 @@ struct Stepper
         else
         {
             bool const melee = f.role == FightPlaceRules::Role::Melee || f.role == FightPlaceRules::Role::Tank;
-            if (!melee || !f.circled || f.backSteps || !f.healerSaw.found || !f.enemyPlayer ||
+            // One that is held or carried off begins no stance: that would break the engine's move off (BreakPath)
+            bool const held = (!f.canMove || f.carried) && !Wrong(Mutant::LimitsHeld);
+            if (!melee || held || !f.circled || f.backSteps || !f.healerSaw.found || !f.enemyPlayer ||
                 IsLeft(s, f.healerSaw.at) || TooFar(f.healerSaw))
                 return false;
             Ends(End::Better);
