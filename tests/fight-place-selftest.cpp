@@ -2278,6 +2278,57 @@ void CheckKite(Fight const& before, FP::Memory const& after, StepOut const& s)
               "the row keeps the step's distance, else the enemy's reach and the margin");
 }
 
+// An instant on the walk leaves the global cooldown running past the step's end: the bot goes on so far that the next
+// cast still ends before the enemy is back. A player slowed by half, the step's own end 14 yd (KiteExamples' last row)
+void KiteGlobal()
+{
+    currentCase = "kite-global";
+    struct Row
+    {
+        float at;          // where the bot stands in the step
+        std::uint32_t ms;  // since it began
+        float global;
+        bool moves;
+        float reach;
+        float yards;  // 0: the step is over
+        char const* what;
+    };
+    constexpr std::array<Row, 9> ROWS{{
+        {14.0f, 2000, 0.0f, true, 30.0f, 0.0f, "a step that arrived is over"},
+        {14.0f, 2000, 1.0f, true, 30.0f, 14.75f, "... but goes on while the global cooldown runs"},
+        {8.0f, 3000, 0.5f, true, 30.0f, 9.75f, "... as one whose time is up"},
+        {8.0f, 2000, 1.0f, true, 30.0f, 14.0f, "one under way keeps its end"},
+        {14.75f, 2000, 1.0f, true, 30.0f, 0.0f, "far enough for the next cast it ends"},
+        {18.0f, 2000, 1.0f, false, 30.0f, 0.0f, "from a rooted enemy too"},
+        {14.0f, 4500, 1.0f, true, 30.0f, 0.0f, "instants do not keep it going without end"},
+        {14.0f, 2000, 1.0f, true, 14.2f, 0.0f, "nor out of the bot's own reach"},
+        {14.0f, 2000, 9.0f, true, 30.0f, 16.5f, "a cooldown counts as the longest there is"},
+    }};
+    StepOut s;
+    for (Row const& row : ROWS)
+    {
+        Fight w = Base(FP::Role::Ranged, row.reach, row.at, 0.0f);
+        w.f.nowMs = 20000;
+        w.f.enemyId = 1;
+        w.f.enemyReach = 5.0f;
+        w.f.enemyMoves = row.moves;
+        w.f.enemyHoldEnds = !row.moves;
+        w.f.enemySpeed = row.moves ? 3.5f : 7.0f;
+        w.f.enemyFreeSpeed = 7.0f;
+        w.f.hardFight = w.f.enemyIsPlayers = true;
+        w.f.globalSeconds = row.global;
+        UnitOf(w, 1).targetsBot = true;
+        w.memory.targetId = 1;
+        w.memory.back.enemyId = 1;
+        w.memory.back.yards = 14.0f;
+        w.memory.back.beganMs = w.f.nowMs - row.ms;
+        Step(w, s, false);
+        int const at = Find(s, Rank::FightBack, SR::Kind::FartherThan);
+        float const yards = at >= 0 ? s.entries[at].range : 0.0f;
+        Check(10, std::fabs(yards - row.yards) < 0.01f, row.what);
+    }
+}
+
 // Section 8's examples: R 5, M 1, the bot at 7 yd/s, begun at 3.5 yd, C 1.5
 void KiteExamples()
 {
@@ -2855,6 +2906,7 @@ void HandMade()
     StepFirst();
     StepFirstPlayed();
     KiteExamples();
+    KiteGlobal();
     KiteStates();
     KitePlayed();
     PathAreas();
@@ -2870,7 +2922,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 58> MUTANTS{{
+constexpr std::array<MutantRow, 61> MUTANTS{{
     {FP::Mutant::RefusesForeign, "refuses a movement that is not the layer's", 1},
     {FP::Mutant::KeepOutsAlone, "tests each keep-out alone", 2},
     {FP::Mutant::HoldBelowReach, "holds the cast below the reach", 3},
@@ -2911,6 +2963,9 @@ constexpr std::array<MutantRow, 58> MUTANTS{{
     {FP::Mutant::BackIgnoresSlowEnd, "does not ask when the slow ends", 10},
     {FP::Mutant::BackShortensMoving, "shortens a step from an enemy that follows", 10},
     {FP::Mutant::BackOutlivesArrival, "leaves the row on once the step arrived", 10},
+    {FP::Mutant::BackStandsInGlobal, "ends a step while the global cooldown lets no cast begin", 10},
+    {FP::Mutant::BackGlobalForever, "goes on as long as instants keep the global cooldown running", 10},
+    {FP::Mutant::BackGlobalSkipsLimits, "goes on out of its own reach", 10},
     {FP::Mutant::BackJudgesAgain, "judges a step under way anew", 10},
     {FP::Mutant::BackNoPause, "leaves no cast between two steps", 10},
     {FP::Mutant::BackTurnsWithPath, "takes turns with the path to its target's sight", 8},
