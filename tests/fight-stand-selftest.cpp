@@ -1982,6 +1982,7 @@ constexpr WrongRule WRONG[] = {{FS::Mutant::StaysInDanger, 1, "a place in shut g
                                {FS::Mutant::OutForgetsHome, OUT, "the bot does not go back"},
                                {FS::Mutant::NamedAnywhere, HOLD, "it is well out of its place's sight"},
                                {FS::Mutant::NamedStaysAway, HOLD, "it does not go back from afar"},
+                               {FS::Mutant::NamedRests, HOLD, "it stops behind a mate that walks on"},
                                {FS::Mutant::NamedKites, HOLD, "a back step ends a named place"},
                                {FS::Mutant::NamedTakesTurns, HOLD, "a named place and a walk take turns"},
                                {FS::Mutant::NamedBreaksCast, HOLD, "the way back breaks a cast"},
@@ -3475,6 +3476,53 @@ void NamedForced()
     expect(NearAt(FS::Step(f, FS::State{}), Why::Returns, spot), "no stand near it serves: to the place itself");
     f.spot.found = false;
     expect(!FS::Step(f, FS::State{}).hasEntry, "... not into shut ground");
+
+    // The place is a mate that walks away for 10 s, and no stand serves: each place on the way fails, the way goes on
+    {
+        Point mate{};
+        Point bot{12.0f, 0.0f};
+        FS::Result guard;
+        std::size_t fails = 0;
+        std::size_t halts = 0;
+        for (int step = 0; step < 50; ++step)
+        {
+            FS::Facts g = facts(bot);
+            g.nowMs = 5000 + 200 * step;
+            g.spot = PlaceAt(mate, FS::Yards(bot, mate));
+            g.inRange = FS::Yards(bot, mate) <= 10.0f;
+            g.hereServes = false;
+            g.best = {};
+            g.heldAsked = step % 3 == 2;
+            g.heldFails = g.heldAsked && FS::Yards(guard.state.place.at, mate) > 3.0f;
+            guard = FS::Step(g, guard.state);
+            fails += guard.ended == End::Failed;
+            halts += !guard.hasEntry;
+            if (guard.hasEntry)
+                bot = SR::Add(bot,
+                              SR::Scale(SR::Sub(guard.state.place.at, bot),
+                                        std::min(1.0f, 1.4f / std::max(0.1f, FS::Yards(bot, guard.state.place.at)))));
+            mate.x -= 1.4f;
+        }
+        expect(fails > FS::LEFT_KEPT, "a place behind a mate that walks fails again and again");
+        expect(!halts, "... and the bot goes after it all the same");
+    }
+    // ... but a place that stays where it is and has just failed is not taken again at once, however many are left
+    {
+        FS::Facts g = facts({15.0f, 0.0f});
+        g.best = {};
+        g.hereServes = false;
+        FS::Result back = FS::Step(g, FS::State{});
+        expect(NearAt(back, Why::Returns, spot), "on the way back");
+        for (std::size_t i = 0; i < FS::LEFT_KEPT; ++i)
+            FS::Leave(back.state, {40.0f + 5.0f * i, 0.0f}, g.nowMs + 10 * i);
+        g.nowMs += 200;
+        g.heldAsked = g.heldFails = true;
+        back = FS::Step(g, back.state);
+        expect(back.ended == End::Failed && !back.hasEntry, "a named place that failed rests, the memory full or not");
+        g.heldAsked = g.heldFails = false;
+        g.nowMs += 200;
+        expect(!FS::Step(g, back.state).hasEntry, "... in the next step too");
+    }
 
     // What goes first outside a fight
     f = facts({15.0f, 0.0f});
