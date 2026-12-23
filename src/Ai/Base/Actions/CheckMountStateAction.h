@@ -74,6 +74,8 @@ public:
     // (NewRpgStable.cpp), the old RPG flight master (RpgTaxiAction) and the spell actions' in-combat mount check
     // (CastSpellAction)
     static void Dismount(Player* bot, MountRules::How how);
+    // A travel form is left wherever a player's client would leave it: a dismount's requests, a talk, an attack
+    static void LeaveTravelForm(Player* bot);
     // Own flying (upkeep WU10): riding 225, and Cold Weather Flying on Northrend's virtual map
     static bool RidingAllowsFlying(Player const* bot, uint32 virtualMapId);
     // The fastest flying mount spell the bot knows and may ride: its speed bonus in percent (149, 279), 0 for none

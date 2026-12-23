@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "BroadcastHelper.h"
+#include "CheckMountStateAction.h"
 #include "EventLog.h"
 #include "HandInRoomRules.h"
 #include "InventorySlots.h"
@@ -181,6 +182,7 @@ bool NewRpgBaseAction::TurnInQuest(Quest const* quest, ObjectGuid guid)
         doing && !doing->order && doing->questId == questID && doing->objectiveIdx != -1)
         EventLog::Emit(bot, EventLog::EventType::QuestReady, "executor", questID, 0);
 
+    CheckMountStateAction::LeaveTravelForm(bot);
     bot->PlayDistanceSound(621);
 
     WorldPacket p(CMSG_QUESTGIVER_CHOOSE_REWARD);

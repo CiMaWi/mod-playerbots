@@ -160,7 +160,6 @@ public:
         creators["moonkin form"] = &DruidAiObjectContextInternal::moonkin_form;
         creators["cat form"] = &DruidAiObjectContextInternal::cat_form;
         creators["tree form"] = &DruidAiObjectContextInternal::tree_form;
-        creators["travel form"] = &DruidAiObjectContextInternal::travel_form;
         creators["aquatic form"] = &DruidAiObjectContextInternal::aquatic_form;
         creators["caster form"] = &DruidAiObjectContextInternal::caster_form;
         creators["cancel tree form"] = &DruidAiObjectContextInternal::cancel_tree_form;
@@ -258,7 +257,6 @@ private:
     static Action* dire_bear_form(PlayerbotAI* botAI) { return new CastDireBearFormAction(botAI); }
     static Action* cat_form(PlayerbotAI* botAI) { return new CastCatFormAction(botAI); }
     static Action* tree_form(PlayerbotAI* botAI) { return new CastTreeFormAction(botAI); }
-    static Action* travel_form(PlayerbotAI* botAI) { return new CastTravelFormAction(botAI); }
     static Action* aquatic_form(PlayerbotAI* botAI) { return new CastAquaticFormAction(botAI); }
     static Action* caster_form(PlayerbotAI* botAI) { return new CastCasterFormAction(botAI); }
     static Action* cancel_tree_form(PlayerbotAI* botAI) { return new CastCancelTreeFormAction(botAI); }

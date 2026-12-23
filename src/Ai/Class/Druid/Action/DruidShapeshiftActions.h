@@ -67,14 +67,6 @@ public:
     CastAquaticFormAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "aquatic form") {}
 };
 
-class CastTravelFormAction : public CastBuffSpellAction
-{
-public:
-    CastTravelFormAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "travel form") {}
-
-    bool isUseful() override;
-};
-
 class CastCasterFormAction : public CastBuffSpellAction
 {
 public:

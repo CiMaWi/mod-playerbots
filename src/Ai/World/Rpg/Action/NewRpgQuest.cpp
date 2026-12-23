@@ -19,6 +19,7 @@
 #include "BotTravel.h"
 #include "BroadcastHelper.h"
 #include "ChatHelper.h"
+#include "CheckMountStateAction.h"
 #include "ClassQuestCompletion.h"
 #include "Creature.h"
 #include "EventLog.h"
@@ -855,6 +856,7 @@ bool NewRpgBaseAction::RestartQuest(Quest const* quest, ObjectGuid giver)
 
 bool NewRpgBaseAction::AcceptQuest(Quest const* quest, ObjectGuid guid)
 {
+    CheckMountStateAction::LeaveTravelForm(bot);
     WorldPacket p(CMSG_QUESTGIVER_ACCEPT_QUEST);
     uint32 unk1 = 0;
     p << guid << quest->GetQuestId() << unk1;
