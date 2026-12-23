@@ -396,7 +396,7 @@ NewRpgDoQuestAction::HeldWork NewRpgDoQuestAction::HeldWorkOf(NewRpgInfo::DoQues
             return HeldWork::Talk;
         // A creature whose talk turns it on the bot is a foe only from then on (QuestActRules.h)
         if (std::find(chain.foes.begin(), chain.foes.end(), entry) != chain.foes.end() &&
-            (uses || (held && bot->IsHostileTo(held))))
+            (uses || (held && SoughtTarget::Turned(bot, held))))
             return HeldWork::Target;
     }
     if (Planner::QuestExec::RetakesAtGiver(static_cast<Work>(data.work)))

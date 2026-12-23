@@ -166,7 +166,7 @@ bool NewRpgDoQuestAction::ValidTarget(NewRpgInfo::DoQuest& data, Creature* creat
     using Planner::QuestExec::Work;
     Work const work = static_cast<Work>(data.work);
     if ((work == Work::Use || work == Work::Cast || work == Work::Talk || work == Work::Object) &&
-        !bot->IsHostileTo(creature))
+        !SoughtTarget::Turned(bot, creature))
         return false;
     if (SkipListed(data, creature))
         return false;
