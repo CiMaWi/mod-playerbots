@@ -1,0 +1,245 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_ISLERULES_H
+#define PLAYERBOTS_ISLERULES_H
+
+#include "SideTasks.h"
+
+// What a side of Isle of Conquest does on foot, from what every player's map shows. Free of game types
+// (tests/bg-isle-selftest.cpp). A keep opens only to engines, so most of the side goes for one place that gives them
+// and stays with them; one that is let in goes for the banner and the commander.
+namespace BgSide::Isle
+{
+// The core's ICNodePointType come first
+constexpr PlaceId NODES = 7;
+constexpr PlaceId BOSS = 7;
+constexpr PlaceId GATE = 8;      // before their gate, where our engines stand
+constexpr PlaceId OUR_KEEP = 9;  // before our commander
+
+struct Node
+{
+    PlaceId Id = NO_PLACE;
+    Point At;
+    Side Owner = Side::Nobody;    // who had it before the assault that runs
+    Side Assault = Side::Nobody;  // whose time is running here
+    uint32_t TurnsAtMs = 0;
+};
+
+struct Field
+{
+    std::vector<Node> Engines;  // the places that give engines, the one we want most first
+    Node Supply;                // the one that makes engines hit harder, on our own side
+    Node Air;                   // the hangar
+    Node TheirKeep;
+    Node OurKeep;
+    std::optional<Point> TheirBoss;
+    std::optional<Point> OurBoss;
+    Point BeforeTheirGate;
+    bool TheirsIsOpen = false;
+    bool OursIsPressed = false;  // enemies are known before a gate of ours
+    bool OursIsOpen = false;
+};
+
+struct Rules
+{
+    int SupplyHands = 2;
+    int AirHands = 5;
+    int SecondHands = 10;    // for the other place with engines, until the first is ours
+    int HoldHands = 8;       // until a place turns
+    int QuietGuards = 2;     // at an engine place of ours
+    int WatchHands = 4;      // at our keep, once enemies stand before a gate
+    int Healers = 4;         // with those who go for the commander
+    float BossShare = 0.4f;  // of the side, before their open gate, then it goes in
+};
+
+namespace Detail
+{
+constexpr float WORTH_KEEP = 85.0f;
+constexpr float WORTH_BOSS = 75.0f;
+constexpr float WORTH_HOLD = 65.0f;
+constexpr float WORTH_FIRST = 60.0f;
+constexpr float WORTH_BACK = 58.0f;
+constexpr float WORTH_GUARD = 55.0f;
+constexpr float WORTH_SUPPLY = 52.0f;
+constexpr float WORTH_SECOND = 45.0f;
+constexpr float WORTH_AIR = 42.0f;
+constexpr float WORTH_GATE = 40.0f;
+constexpr float NEAR_GATE = 100.0f;
+
+class Planner
+{
+public:
+    Planner(SideState const& state, Field const& field, Rules const& rules)
+        : _state(state),
+          _field(field),
+          _rules(rules),
+          _hands(static_cast<int>(std::count_if(state.Members.begin(), state.Members.end(),
+                                                [](Member const& member) { return !member.Led; })))
+    {
+    }
+
+    std::vector<Task> Run()
+    {
+        if (!_hands)
+            return {};
+
+        KeepOurs();
+        bool haveEngines = false;
+        for (Node const& node : _field.Engines)
+            haveEngines |= node.Owner == Side::Us && node.Assault != Side::Them;
+
+        for (size_t i = 0; i < _field.Engines.size(); ++i)
+            AddEngines(_field.Engines[i], i == 0, haveEngines);
+
+        AddSmall(_field.Supply, _rules.SupplyHands, WORTH_SUPPLY);
+        AddSmall(_field.Air, _rules.AirHands, WORTH_AIR);
+        if (_field.TheirsIsOpen)
+            GoIn();
+        else if (haveEngines)
+            Add(TaskKind::Escort, GATE, _field.BeforeTheirGate, Free(), 1, WORTH_GATE);
+
+        return std::move(_tasks);
+    }
+
+private:
+    // Numbers are for forty a side
+    int Share(int hands) const
+    {
+        constexpr int full = 40;
+        return std::max(1, (hands * _hands + full / 2) / full);
+    }
+
+    int Free() const
+    {
+        int free = _hands;
+        for (Task const& task : _tasks)
+            free -= task.Wanted;
+
+        return std::max(free, 1);
+    }
+
+    int Foes(Point const& at) const { return _state.Enemies(at).Number; }
+
+    Task& Add(TaskKind kind, PlaceId place, Point const& at, int wanted, int least, float worth)
+    {
+        Task task;
+        task.Key.Kind = kind;
+        task.Key.Place = place;
+        task.At = at;
+        task.Wanted = static_cast<uint8_t>(std::clamp(wanted, 1, _hands));
+        task.Least = static_cast<uint8_t>(std::clamp<int>(least, 1, task.Wanted));
+        task.Worth = worth;
+        task.End = TaskEnd::Turned;
+        _tasks.push_back(std::move(task));
+        return _tasks.back();
+    }
+
+    void KeepOurs()
+    {
+        if (!_field.OurBoss || (!_field.OursIsPressed && !_field.OursIsOpen))
+            return;
+
+        int const foes = std::max(Foes(*_field.OurBoss), Foes(_field.OurKeep.At));
+        int const watch = Share(_rules.WatchHands);
+        // Whoever stands before our commander ends the match, so half the side may go home for him
+        int const wanted = _field.OursIsOpen ? std::clamp(foes + 2, watch, std::max(_hands / 2, watch)) : watch;
+        Task& task = Add(foes ? TaskKind::Relieve : TaskKind::Guard, OUR_KEEP, *_field.OurBoss, wanted, 1, WORTH_KEEP);
+        task.End = TaskEnd::Relieved;
+        if (_field.OurKeep.Owner != Side::Us || _field.OurKeep.Assault == Side::Them)
+            Add(TaskKind::Relieve, _field.OurKeep.Id, _field.OurKeep.At, watch, 1, WORTH_KEEP);
+    }
+
+    // Most of the side for the first, until one of them is ours
+    void AddEngines(Node const& node, bool isFirst, bool haveEngines)
+    {
+        if (node.Assault == Side::Us)
+        {
+            Hold(node);
+            return;
+        }
+
+        bool const isOurs = node.Owner == Side::Us;
+        if (isOurs && node.Assault != Side::Them)
+        {
+            Add(TaskKind::Guard, node.Id, node.At,
+                std::max(Share(_rules.QuietGuards), std::min(Foes(node.At) + 1, _hands / 4)), 1, WORTH_GUARD);
+            return;
+        }
+
+        if (isOurs)
+        {
+            int const hands = std::max(Share(_rules.HoldHands), Foes(node.At) + 1);
+            if (hands <= std::max(_hands / 3, 1))
+                Add(TaskKind::Relieve, node.Id, node.At, hands, 1, WORTH_BACK).EndsAtMs = node.TurnsAtMs;
+
+            return;
+        }
+
+        bool const takesMost = isFirst && !haveEngines;
+        int const small = Share(_rules.SupplyHands) + Share(_rules.AirHands) + Share(_rules.SecondHands);
+        Task& task =
+            Add(TaskKind::Take, node.Id, node.At, takesMost ? std::max(_hands - small, 1) : Share(_rules.SecondHands),
+                1, takesMost ? WORTH_FIRST : WORTH_SECOND);
+        task.End = TaskEnd::Assaulted;
+        task.Together = true;
+    }
+
+    void Hold(Node const& node)
+    {
+        int const usual = Share(_rules.HoldHands);
+        Add(TaskKind::HoldAssault, node.Id, node.At, std::clamp(Foes(node.At) + 1, usual, 2 * usual), 1, WORTH_HOLD)
+            .EndsAtMs = node.TurnsAtMs;
+    }
+
+    void AddSmall(Node const& node, int hands, float worth)
+    {
+        if (node.Assault == Side::Us)
+            Add(TaskKind::HoldAssault, node.Id, node.At, Share(hands), 1, worth).EndsAtMs = node.TurnsAtMs;
+        else if (node.Owner != Side::Us || node.Assault == Side::Them)
+            Add(TaskKind::Take, node.Id, node.At, Share(hands), 1, worth);
+    }
+
+    void GoIn()
+    {
+        int const needed = std::max(1, static_cast<int>(static_cast<float>(_hands) * _rules.BossShare));
+        auto const countNear = [&](Point const& at, float yards)
+        {
+            return static_cast<int>(std::count_if(_state.Members.begin(), _state.Members.end(),
+                                                  [&](Member const& member)
+                                                  { return member.Alive && Straight(member.At, at) <= yards; }));
+        };
+        int const inside = countNear(_field.TheirKeep.At, NEAR_GATE);
+        int const gathered = countNear(_field.BeforeTheirGate, NEAR_GATE) + inside;
+        bool const goesIn = gathered >= needed || 2 * inside >= needed;
+        // The banner inside gives the graveyard there: then the dead come back beside their commander
+        bool const bannerFirst =
+            _field.TheirKeep.Owner != Side::Us && _field.TheirKeep.Assault != Side::Us && inside < needed;
+        Point const at = !goesIn || !_field.TheirBoss ? _field.BeforeTheirGate
+                         : bannerFirst                ? _field.TheirKeep.At
+                                                      : *_field.TheirBoss;
+        PlaceId const place = !goesIn || !_field.TheirBoss ? GATE : bannerFirst ? _field.TheirKeep.Id : BOSS;
+        Task& task = Add(TaskKind::BossGroup, place, at, _hands, 1, WORTH_BOSS);
+        task.Together = true;
+        task.Fits.push_back({ABILITY_STURDY, ABILITY_HEALER});
+        task.Fits.insert(task.Fits.end(), Share(_rules.Healers), Fit{ABILITY_HEALER, 0});
+    }
+
+    SideState const& _state;
+    Field const& _field;
+    Rules const& _rules;
+    int const _hands;
+    std::vector<Task> _tasks;
+};
+}  // namespace Detail
+
+inline std::vector<Task> Tasks(SideState const& state, Field const& field, Rules const& rules = {})
+{
+    return Detail::Planner(state, field, rules).Run();
+}
+}  // namespace BgSide::Isle
+
+#endif

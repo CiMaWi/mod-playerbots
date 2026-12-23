@@ -1,0 +1,137 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// What a side of Isle of Conquest does on foot (src/Bot/Battleground/Maps/IsleRules.h).
+// g++ -std=c++20 -I src/Bot/Battleground -I src/Bot/Battleground/Maps tests/bg-isle-selftest.cpp -o /tmp/bg-isle
+
+#include <cstdio>
+
+#include "IsleRules.h"
+
+using namespace BgSide;
+
+namespace
+{
+int passed = 0;
+int failed = 0;
+
+void Check(bool ok, char const* what)
+{
+    ok ? ++passed : ++failed;
+    if (!ok)
+        std::printf("FAIL %s\n", what);
+}
+
+constexpr PlaceId SUPPLY = 0;
+constexpr PlaceId DOCKS = 2;
+constexpr PlaceId AIR = 3;
+constexpr PlaceId WORKSHOP = 4;
+constexpr PlaceId THEIR_KEEP = 6;
+
+Isle::Field Opening()
+{
+    Isle::Field field;
+    field.Engines = {{WORKSHOP, {500, 0}}, {DOCKS, {500, 400}}};
+    field.Supply = {SUPPLY, {0, -400}};
+    field.Air = {AIR, {500, -300}};
+    field.OurKeep = {5, {0, 0}, Side::Us};
+    field.TheirKeep = {THEIR_KEEP, {1000, 0}, Side::Them};
+    field.OurBoss = Point{-50, 0};
+    field.TheirBoss = Point{1050, 0};
+    field.BeforeTheirGate = {850, 0};
+    return field;
+}
+
+SideState Army(int count, Point const& at)
+{
+    SideState state;
+    state.NowMs = 1000;
+    for (int i = 0; i < count; ++i)
+    {
+        Member member;
+        member.Id = static_cast<MemberId>(i + 1);
+        member.At = at;
+        state.Members.push_back(member);
+    }
+
+    return state;
+}
+
+Task const* Find(std::vector<Task> const& tasks, TaskKind kind, PlaceId place)
+{
+    for (Task const& task : tasks)
+    {
+        if (task.Key.Kind == kind && task.Key.Place == place)
+            return &task;
+    }
+
+    return nullptr;
+}
+
+void TestOpening()
+{
+    std::vector<Task> const tasks = Isle::Tasks(Army(40, {0, 0}), Opening());
+    Task const* const first = Find(tasks, TaskKind::Take, WORKSHOP);
+    Check(first && first->Wanted == 23, "most of the side for one engine place");
+    Check(Find(tasks, TaskKind::Take, DOCKS) && Find(tasks, TaskKind::Take, SUPPLY) && Find(tasks, TaskKind::Take, AIR),
+          "small groups for the others");
+    int hands = 0;
+    for (Task const& task : tasks)
+        hands += task.Wanted;
+
+    Check(hands == 40, "everybody has something to do");
+    Check(Isle::Tasks(Army(0, {0, 0}), Opening()).empty(), "nobody, nothing");
+}
+
+void TestEngines()
+{
+    Isle::Field field = Opening();
+    field.Engines[0].Owner = Side::Us;
+    std::vector<Task> tasks = Isle::Tasks(Army(40, {500, 0}), field);
+    Task const* const gate = Find(tasks, TaskKind::Escort, Isle::GATE);
+    Check(gate && gate->Wanted > 15, "with engines the side goes along to the gate");
+    Check(Find(tasks, TaskKind::Guard, WORKSHOP), "two stay where they come from");
+    field.Engines[0].Assault = Side::Them;
+    tasks = Isle::Tasks(Army(40, {500, 0}), field);
+    Check(Find(tasks, TaskKind::Relieve, WORKSHOP) && !Find(tasks, TaskKind::Escort, Isle::GATE),
+          "an engine place under assault is won back first");
+}
+
+void TestKeeps()
+{
+    Isle::Field field = Opening();
+    field.Engines[0].Owner = Side::Us;
+    field.TheirsIsOpen = true;
+    std::vector<Task> tasks = Isle::Tasks(Army(40, {500, 0}), field);
+    Check(Find(tasks, TaskKind::BossGroup, Isle::GATE), "the side gathers before the open gate");
+    tasks = Isle::Tasks(Army(20, {850, 0}), field);
+    Check(Find(tasks, TaskKind::BossGroup, THEIR_KEEP), "gathered, it goes for the banner");
+    field.TheirKeep.Assault = Side::Us;
+    tasks = Isle::Tasks(Army(20, {850, 0}), field);
+    Check(Find(tasks, TaskKind::BossGroup, Isle::BOSS), "then for the commander");
+    Check(!Find(tasks, TaskKind::Guard, Isle::OUR_KEEP), "our keep is whole");
+    field.OursIsPressed = true;
+    Task const* watch = nullptr;
+    tasks = Isle::Tasks(Army(40, {500, 0}), field);
+    watch = Find(tasks, TaskKind::Guard, Isle::OUR_KEEP);
+    Check(watch && watch->Wanted == 4, "a gate under attack gets a watch");
+    field.OursIsOpen = true;
+    SideState state = Army(40, {500, 0});
+    state.Enemies = [](Point const& at) { return Crowd{static_cast<uint8_t>(at.X < 0 ? 12 : 0), 0, 0, 0}; };
+    tasks = Isle::Tasks(state, field);
+    watch = Find(tasks, TaskKind::Relieve, Isle::OUR_KEEP);
+    Check(watch && watch->Wanted == 14, "with enemies inside more go home than there are of them");
+}
+}  // namespace
+
+int main()
+{
+    TestOpening();
+    TestEngines();
+    TestKeeps();
+    std::printf("bg-isle selftest: %d passed, %d failed\n", passed, failed);
+    return failed ? 1 : 0;
+}

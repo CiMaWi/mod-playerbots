@@ -33,6 +33,7 @@
 #include "GameGraveyard.h"
 #include "GameObject.h"
 #include "IVMapMgr.h"
+#include "IsleRules.h"
 #include "LastMovementValue.h"
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
@@ -2186,6 +2187,39 @@ std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
     return goal;
 }
 
+bool BGTactics::TakeIsleTask(BattlegroundIC* isle, WorldObject*& objective)
+{
+    namespace Isle = BgSide::Isle;
+    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    if (!task)
+        return false;
+
+    TeamId const team = bot->GetBgTeamId();
+    BgSide::PlaceId const place = task->Key.Place;
+    if (place < Isle::NODES)
+        objective = isle->GetBGObject(isle->GetICNodePoint(place).gameobject_type);
+    else if (place == Isle::BOSS || place == Isle::OUR_KEEP)
+        objective = isle->GetBGCreature((team == TEAM_ALLIANCE) == (place == Isle::BOSS)
+                                            ? BG_IC_NPC_OVERLORD_AGMAR
+                                            : BG_IC_NPC_HIGH_COMMANDER_HALFORD_WYRMBANE);
+    if (objective)
+        return true;
+
+    // Before their gate, or in reserve
+    constexpr float spread = 12.0f;
+    constexpr float keepsIts = 15.0f;
+    if (bot->GetExactDist2d(task->At.X, task->At.Y) < keepsIts)
+        return true;
+
+    Position goal(task->At.X, task->At.Y);
+    goal.m_positionZ = bot->GetMap()->GetHeight(goal.GetPositionX(), goal.GetPositionY(), 60.0f);
+    goal = bot->GetRandomPoint(goal, spread);
+    PositionInfo pos;
+    pos.Set(goal.GetPositionX(), goal.GetPositionY(), goal.GetPositionZ(), bot->GetMapId());
+    context->GetValue<PositionMap&>("position")->Get()["bg objective"] = pos;
+    return true;
+}
+
 bool BGTactics::TakeAlteracTask(BattlegroundAV* av, WorldObject*& objective)
 {
     namespace Alterac = BgSide::Alterac;
@@ -3408,8 +3442,13 @@ bool BGTactics::selectObjective(bool reset)
             if (inVehicle && !controlsVehicle)
                 return false;
 
+            // Who drives goes for the gate as before; the others do what the side asks
+            bool const isPlanned = !controlsVehicle && TakeIsleTask(isleOfConquestBG, BgObjective);
+            if (isPlanned && !BgObjective)
+                return true;
+
             /* TACTICS */
-            if (bot->GetTeamId() == TEAM_HORDE)  // HORDE
+            if (!isPlanned && bot->GetTeamId() == TEAM_HORDE)  // HORDE
             {
                 bool gateOpen = false;
                 if (GameObject* pGO = bg->GetBGObject(BG_IC_GO_DOODAD_PORTCULLISACTIVE02))
@@ -3563,7 +3602,7 @@ bool BGTactics::selectObjective(bool reset)
                 }
             }
 
-            if (bot->GetTeamId() == TEAM_ALLIANCE)  // ALLIANCE
+            if (!isPlanned && bot->GetTeamId() == TEAM_ALLIANCE)  // ALLIANCE
             {
                 bool gateOpen = false;
                 if (GameObject* pGO = bg->GetBGObject(BG_IC_GO_HORDE_KEEP_PORTCULLIS))
