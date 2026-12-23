@@ -860,6 +860,34 @@ void CoatCases()
               over(hunter, PoisonKind::Deadly) == BuffReason::Coated &&
               over(duelist, PoisonKind::None) == BuffReason::Coated,
           "coat: a coated weapon is coated anew only when the slowing poison comes or goes");
+    Holding onlySlowing = Hold({3775});
+    onlySlowing.list[0].kind = Kind::Coating;
+    onlySlowing.list[0].count = 2;
+    Check(CoatEntry(Coat(hunter, onlySlowing, rogueSword), onlySlowing) == 0 &&
+              CoatEntry(Coat(hunter, onlySlowing, rogueSword, true), onlySlowing) == 0 &&
+              CoatEntry(Coat(duelist, onlySlowing, rogueSword), onlySlowing) == 0 &&
+              CoatEntry(Coat(duelist, onlySlowing, rogueSword, true), onlySlowing) == 3775,
+          "coat: the slowing poison is no stand-in for the others");
+    auto const mainOver = [&](BuffBot const& bot, PoisonKind kind)
+    {
+        std::vector<PoisonKind> kinds;
+        for (UsableEntry const& entry : threeKinds.list)
+            kinds.push_back(PoisonKindOfEntry(entry.item.entry));
+        return PickCoating(bot, threeKinds.list, threeKinds.records, {}, worn, false, kinds, kind).reason;
+    };
+    BuffBot swords = duelist;
+    swords.stacks = false;
+    Check(mainOver(duelist, PoisonKind::Instant) != BuffReason::Coated &&
+              mainOver(duelist, PoisonKind::Deadly) == BuffReason::Coated &&
+              mainOver(hunter, PoisonKind::Deadly) != BuffReason::Coated &&
+              mainOver(hunter, PoisonKind::Instant) == BuffReason::Coated &&
+              mainOver(swords, PoisonKind::Instant) == BuffReason::Coated,
+          "coat: a rogue who lives by the stacks changes the main hand over with the off hand, another does not");
+    threeKinds.list[0].count = 0;
+    Check(over(duelist, PoisonKind::Slowing) == BuffReason::Coated &&
+              mainOver(duelist, PoisonKind::Deadly) == BuffReason::Coated,
+          "coat: the last slowing poison stays on");
+    threeKinds.list[0].count = 2;
     poisons.list[0].count = 0;
     Check(CoatEntry(Coat(rogue, poisons, rogueSword), poisons) == 43233,
           "coat: the deadly poison fills the main hand when the instant is used up");

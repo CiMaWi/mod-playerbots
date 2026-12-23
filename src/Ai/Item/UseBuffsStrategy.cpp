@@ -426,6 +426,19 @@ bool UseNext(Player* bot, ItemUse::BuffState& state, std::uint32_t nowMs)
             continue;
         }
 
+        // a poison in another's place: the old one is wiped off when the bot can put the new one on, as a player
+        // cancels it; until then the weapon keeps it
+        if (weapon && next.coat && weapon->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT))
+        {
+            if (bot->IsInCombat() || bot->isMoving() || bot->IsNonMeleeSpellCast(false))
+            {
+                state.triedMs = nowMs;
+                return false;
+            }
+            bot->ApplyEnchantment(weapon, TEMP_ENCHANTMENT_SLOT, false);
+            weapon->ClearEnchantment(TEMP_ENCHANTMENT_SLOT);
+        }
+
         ItemUse::Request const request = weapon ? ItemUse::OnItem(item, weapon, ItemUse::Caller::Buff)
                                                 : ItemUse::OnSelf(item, ItemUse::Caller::Buff);
         std::uint32_t engine = 0;
@@ -582,14 +595,9 @@ bool UseBuffItemsAction::Execute(Event /*event*/)
                            ItemUse::BuffReasonWord(hand.pick.reason), hand.pick.score, {}, entry.item.entry);
         if (!hand.pick.use)
             continue;
-        // a poison in another's place: the old one is wiped off first, as a player cancels it
-        if (Item* weapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, hand.slot);
-            weapon && weapon->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT))
-        {
-            bot->ApplyEnchantment(weapon, TEMP_ENCHANTMENT_SLOT, false);
-            weapon->ClearEnchantment(TEMP_ENCHANTMENT_SLOT);
-        }
-        state.queue.push_back(ItemUse::BuffUse{entry.item.guid, entry.item.entry, hand.slot});
+        ItemUse::BuffUse use{entry.item.guid, entry.item.entry, hand.slot};
+        use.coat = true;
+        state.queue.push_back(use);
     }
     for (EnchantPieces::ScrollUse const& use : scrolls)
     {

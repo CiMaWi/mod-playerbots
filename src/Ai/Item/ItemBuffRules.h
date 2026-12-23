@@ -790,8 +790,7 @@ inline SpendCase CoatSpendCase(BuffBot const& bot, UsableEntry const& entry)
 
 // The coating for one worn weapon: the best held coating that fits it (stats[i] is list[i]'s coating enchantment
 // stats and kinds[i] its poison type; a shorter span counts as none), with its row's verdict. offHand picks the reason
-// word of a use. worn: the poison type on the weapon now; a coated weapon is coated anew only when the slowing type
-// comes or goes.
+// word of a use. worn: the poison type on the weapon now, for a coated weapon that takes another type.
 inline CoatPick PickCoating(BuffBot const& bot, std::span<UsableEntry const> list, std::span<Record const> records,
                             std::span<BuffWeights const> stats, TargetView weapon, bool offHand,
                             std::span<PoisonKind const> kinds = {}, PoisonKind worn = PoisonKind::None)
@@ -807,6 +806,9 @@ inline CoatPick PickCoating(BuffBot const& bot, std::span<UsableEntry const> lis
     for (std::size_t i = 0; bot.slows && i < count; ++i)
         slowing = slowing || (kindOf(i) == PoisonKind::Slowing && list[i].count > 0 && list[i].ready &&
                               records[i].needs.level <= bot.level);
+    PoisonKind wanted = offHand ? PoisonKind::Deadly : PoisonKind::Instant;
+    if (slowing)
+        wanted = offHand ? PoisonKind::Slowing : bot.stacks ? PoisonKind::Deadly : wanted;
     for (std::size_t i = 0; i < count; ++i)
     {
         Record const& record = records[i];
@@ -822,11 +824,11 @@ inline CoatPick PickCoating(BuffBot const& bot, std::span<UsableEntry const> lis
         if (record.needs.classMask)
         {
             score = OWN_COATING_SCORE + static_cast<float>(entry.rank);
-            PoisonKind const wanted = offHand || (slowing && bot.stacks) ? PoisonKind::Deadly : PoisonKind::Instant;
+            // the slowing type is for the off hand in a fight with players, never a stand-in
+            if (kindOf(i) == PoisonKind::Slowing && wanted != PoisonKind::Slowing)
+                continue;
             if (kindOf(i) == wanted)
                 score += POISON_SYNERGY_SCORE;
-            else if (kindOf(i) == PoisonKind::Slowing && slowing && offHand)
-                score += 2.0f * POISON_SYNERGY_SCORE;
         }
         else if (i < stats.size())
             for (std::size_t s = 0; s < BUFF_STAT_COUNT && s < weights.size(); ++s)
@@ -852,8 +854,13 @@ inline CoatPick PickCoating(BuffBot const& bot, std::span<UsableEntry const> lis
 
     pick.score = bestScore;
     std::size_t const index = static_cast<std::size_t>(pick.index);
-    bool const changes =
-        worn != PoisonKind::None && (worn == PoisonKind::Slowing) != (kindOf(index) == PoisonKind::Slowing);
+    // The slowing poison stays while it is wanted, also when it was the last; else a type gives way only to the wanted
+    // one: to the slowing one, or on a rogue who lives by the stacks, whose hands change over with it
+    bool changes = false;
+    if (worn == PoisonKind::Slowing)
+        changes = !bot.slows;
+    else if (worn != PoisonKind::None && worn != wanted && kindOf(index) == wanted)
+        changes = wanted == PoisonKind::Slowing || (bot.stacks && (slowing || !bot.slows));
     if (coated && !changes)
         pick.reason = BuffReason::Coated;
     else if (bot.ahead == Ahead::None || bot.ahead >= Ahead::Count)

@@ -91,6 +91,7 @@ struct BuffUse
     std::uint8_t slot{BUFF_SELF};  // BUFF_SELF: the bot itself; else the equipment slot of the piece (head = 0)
     // WI22d: a socket request's gem items per socket; itemGuid is then the piece, entry the first gem
     std::array<std::uint64_t, 3> gems{};
+    bool coat{false};  // a coating for the weapon in the slot
 
     bool Socket() const { return gems[0] || gems[1] || gems[2]; }
 };
