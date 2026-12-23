@@ -201,6 +201,14 @@ void TestTowers()
     tasks = Tasks(Army(40, {500, 0}), field, rules);
     Check(Find(tasks, TaskKind::HoldAssault, OUR_TOWER) && Find(tasks, TaskKind::Relieve, OUR_GRAVEYARD),
           "as one: who holds a place on its way back to us stays");
+    field.Ours[0] = field.Ours[1];
+    field.Ours[0].Id = OUR_TOWER;
+    field.Ours[0].Assault = Side::Nobody;
+    field.Ours[0].Owner = Side::Them;
+    field.Ours[0].TurnsAtMs = 0;
+    tasks = Tasks(Army(40, {500, 0}), field, rules);
+    Check(Find(tasks, TaskKind::Relieve, OUR_GRAVEYARD) && !Find(tasks, TaskKind::Relieve, OUR_TOWER),
+          "as one: before one that is lost already comes one that can still be reached");
 }
 
 void TestBoss()
