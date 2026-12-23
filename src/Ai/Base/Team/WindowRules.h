@@ -156,6 +156,7 @@ inline Chance ChanceOf(Side const& own, Side const& enemies, Member const& victi
     add(victim.health < numbers.half, Low, victim.health < numbers.third ? 2.0f : 1.0f);
     Member const* const healer = ShutOutOf(enemies, victim);
     add(healer && (healer->heldS > 0.0f || victim.cutOff), HealerOut, 1.0f);
+    add(healer && healer->spent, Spent, 1.0f);  // he cannot break the next control
     return chance;
 }
 

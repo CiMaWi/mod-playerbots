@@ -240,11 +240,12 @@ struct Reader
         foe.known = true;
         foe.knownMs = nowMs;
         foe.heals = Heals(player, false);
-        EnemyPictureRules::Kinds const kinds = EnemyPicture::KindsOf(botAI, player);
-        foe.spent =
-            kinds.spent & (EnemyPictureRules::BreakControl | EnemyPictureRules::Defence | EnemyPictureRules::Immunity);
-        foe.answers =
-            kinds.ready & (EnemyPictureRules::Defence | EnemyPictureRules::Immunity | EnemyPictureRules::Escape);
+        using enum EnemyPictureRules::Tool;
+        using EnemyPictureRules::Chance;
+        auto const chance = [this, player](uint32 kinds)
+        { return EnemyPicture::Foresee(botAI, player, {kinds, 0, EnemyPictureRules::Whom::Itself}).chance; };
+        foe.spent = chance(BreakControl) == Chance::Spent || chance(Defence | Immunity) == Chance::Spent;
+        foe.answers = chance(Defence | Immunity | Escape) >= Chance::Expected;
     }
 
     Rules::Member Read(Store const& store, std::size_t index, bool mate) const
