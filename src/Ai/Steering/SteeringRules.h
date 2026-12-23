@@ -143,8 +143,9 @@ enum class Mutant : std::uint8_t
     HideUnderReach,  // the rank table: StandHide and FightReach swapped (the selftest's)
     NoCloseWay,
     CloseWayFirst,
-    GroundAskedOnce,     // GroundAgain: a walk that goes nowhere is not asked again
-    GroundNotWalkedBack  // GroundAgain: an answer from beyond a real edge counts
+    GroundAskedOnce,      // GroundAgain: a walk that goes nowhere is not asked again
+    GroundNotWalkedBack,  // GroundAgain: an answer from beyond a real edge counts
+    EveryEntryLate        // VP28: a keep-out has the chased unit late as well
 };
 
 inline Mutant mutant = Mutant::None;
@@ -345,6 +346,8 @@ struct Entry
     // A within of a point the bot walks straight up to (VP14a, CloseWay). Without it the bot rests up to 1.9 yd from
     // any point, whatever the range: every other order is ORDER_SECONDS long, in one of the DIRECTIONS
     bool close = false;
+    // VP28: an entry on the unit the bot chases takes it from Input::chased, where the bot saw it a moment ago
+    bool late = false;
     std::uint32_t endsAtMs = 0;
 };
 
@@ -560,6 +563,7 @@ struct Input
     Bot bot;
     Unit const* units = nullptr;
     std::size_t unitCount = 0;
+    Unit const* chased = nullptr;    // VP28: one of the units as a late entry has it; every other entry has it as it is
     Entry const* entries = nullptr;  // the list, lapsed by the caller
     std::size_t entryCount = 0;
     std::uint8_t defaultRank = 0;  // set it to Steering::Rank::DefaultKeepOut: 0 is the top rank
@@ -641,6 +645,7 @@ struct Prepared
     Bot bot;
     Unit const* units = nullptr;
     std::size_t unitCount = 0;
+    Unit const* chased = nullptr;
     std::array<Entry, ENTRIES_MAX> entries{};  // the list, then the defaults; the report's order
     std::size_t entryCount = 0;
     std::size_t listCount = 0;
@@ -659,6 +664,17 @@ struct Prepared
     std::array<bool, DIRECTIONS> gains{};  // the directions along which the sum of the distances from the homes grows
     std::array<bool, ENTRIES_MAX> neutral{};  // a fleeing bot's within whose point lies on no gaining heading (AS.47)
 };
+
+// The unit an entry is anchored on, as that entry has it (VP28)
+inline Unit const& UnitOfEntry(Prepared const& p, std::size_t e)
+{
+    Unit const& unit = p.units[p.unitOf[e]];
+    bool late = p.entries[e].late;
+#ifdef STEERING_RULES_MUTANTS
+    late = late || mutant == Mutant::EveryEntryLate;
+#endif
+    return late && p.chased && p.chased->id == unit.id ? *p.chased : unit;
+}
 
 // The filter of a fleeing bot (AS.40, F1 settled point 5): the sum of its planar distances from its chasers' homes. A
 // direction gains when the sum's gradient leads within 90 degrees of it; the sum being convex, it then grows along the
@@ -699,6 +715,7 @@ inline void Prepare(Input const& in, Prepared& p)
     p.bot = in.bot;
     p.units = in.units;
     p.unitCount = in.units ? std::min(in.unitCount, UNITS_MAX) : 0;
+    p.chased = in.chased;
     p.listCount = in.entries ? std::min(in.entryCount, LIST_MAX) : 0;
     std::copy_n(in.entries, p.listCount, p.entries.begin());
     PrepareFilter(p);
@@ -725,8 +742,8 @@ inline void Prepare(Input const& in, Prepared& p)
             p.unitOf[e] = static_cast<std::int8_t>(u);
             if (entry.anchor == Anchor::Offset)
             {
-                float const c = std::cos(p.units[u].facing);
-                float const s = std::sin(p.units[u].facing);
+                float const c = std::cos(UnitOfEntry(p, e).facing);
+                float const s = std::sin(UnitOfEntry(p, e).facing);
                 p.offsets[e] = {c * entry.x - s * entry.y, s * entry.x + c * entry.y};
             }
         }
@@ -739,7 +756,7 @@ inline void Prepare(Input const& in, Prepared& p)
             Point at{entry.x, entry.y};
             if (entry.anchor != Anchor::Point)
             {
-                Unit const& unit = p.units[p.unitOf[e]];
+                Unit const& unit = UnitOfEntry(p, e);
                 at = {unit.x, unit.y};
                 if (entry.anchor == Anchor::Offset)
                     at = Add(at, p.offsets[e]);
@@ -854,7 +871,7 @@ inline void AnchorTrack(Prepared const& p, std::size_t e, Point const* bot, Poin
             track[k] = {entry.x, entry.y};
         return;
     }
-    Unit const& unit = p.units[p.unitOf[e]];
+    Unit const& unit = UnitOfEntry(p, e);
     UnitTrack(unit, bot, track, AnchorChases(entry, unit, bot[0]));
     if (entry.anchor == Anchor::Offset)
         for (std::size_t k = 0; k <= INTERVALS; ++k)
@@ -958,7 +975,7 @@ inline void StopBreaks(Prepared const& p, std::size_t candidate, std::size_t ran
                 out[s] += value;
             continue;
         }
-        if (entry.anchor != Anchor::Point && AnchorChases(entry, p.units[p.unitOf[e]], bot[0]))
+        if (entry.anchor != Anchor::Point && AnchorChases(entry, UnitOfEntry(p, e), bot[0]))
         {
             std::array<Point, INTERVALS + 1> stopped;
             for (std::size_t s = 1; s <= STOPS; ++s)
@@ -1699,7 +1716,7 @@ inline WobbleCut WobbleText(char* out, std::size_t cap, std::uint8_t a, std::uin
         bool chases = false;
         if (entry.anchor != Anchor::Point)
         {
-            Unit const& unit = p.units[p.unitOf[e]];
+            Unit const& unit = UnitOfEntry(p, e);
             place = {unit.x, unit.y};
             if (entry.anchor == Anchor::Offset)
                 place = Add(place, p.offsets[e]);

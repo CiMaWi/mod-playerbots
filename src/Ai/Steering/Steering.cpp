@@ -1096,13 +1096,14 @@ void FillNear(PlayerbotAI* botAI, Player* bot, Store& store, RowOf row)
                                               ? KeptHeights(bot, store.keptHeights)
                                               : HeightsNow(bot);
     float const petYards = worker.keptCount ? PetYards(bot) : 0.0f;
-    // VP28: the enemy player a melee bot runs after is seen late
+    // VP28: the enemy player a melee bot runs after, seen late; the near picture itself keeps it where it is
     std::uint32_t const chaseLag =
         store.fightArmed && store.fightRole == FightPlaceRules::Role::Melee
             ? FightPlaceRules::ChaseLagMs(Tune::Value(botAI, Tune::Key::ChaseLag, FightPlaceRules::CHASE_LAG_MS),
                                           botAI->GetPvpSkill())
             : 0;
     std::uint64_t const chased = chaseLag ? FightAnchor(bot, store) : 0;
+    store.chased = {};
     for (std::size_t i = 0; i < worker.keptCount; ++i)
     {
         bool const threat =
@@ -1110,11 +1111,8 @@ void FillNear(PlayerbotAI* botAI, Player* bot, Store& store, RowOf row)
                         [&](WorldPvp::NearThreat const& entry) { return entry.player == worker.kept[i]; });
         SteeringRules::Unit& unit = store.units[i] = Describe(bot, worker.kept[i], way, threat ? threatReach : 0.0f);
         if (chased && unit.id == chased && unit.player && unit.side == SteeringRules::Side::Enemy)
-        {
-            SteeringRules::Unit const late = FightPlaceRules::SeenLate(store.chaseView, unit, now, chaseLag);
-            if (bot->GetExactDist2d(unit.x, unit.y) > unit.closesTo + FightPlaceRules::CHASE_NEAR_YARDS)
-                unit = late;
-        }
+            store.chased = FightPlaceRules::ChasedAt(store.chaseView, unit, {bot->GetPositionX(), bot->GetPositionY()},
+                                                     std::max(store.fightReach, unit.closesTo), now, chaseLag);
         if (store.fightArmed)
         {
             store.fightsUs[i] = FightsUs(bot, worker.kept[i]);
@@ -1478,6 +1476,8 @@ void ForgetFight(Player* bot, Store& store)
     store.fightMelee = false;
     store.fightWalkFirst = false;
     store.fightMemory = FightPlaceRules::Memory{};
+    store.chaseView = {};
+    store.chased = {};
     store.fightRefused = false;
     store.fightSawCast = false;
     store.fightCastEnded = false;
@@ -4447,6 +4447,7 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     in.bot = BotOf(bot);
     in.units = store.units.data();
     in.unitCount = store.unitCount;
+    in.chased = store.chased.id ? &store.chased : nullptr;
     in.entries = store.list.entries.data();
     in.entryCount = store.list.count;
     in.defaultRank = RankValue(Rank::DefaultKeepOut);

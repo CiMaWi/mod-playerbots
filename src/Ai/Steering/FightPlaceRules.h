@@ -992,8 +992,8 @@ inline void Select(Latch& latch, std::uint64_t selected)
 
 // ---- VP28: a chaser follows where the enemy was a moment ago ----
 
-constexpr float CHASE_LAG_MS = 300.0f;    // at skill 50 (VP28)
-constexpr float CHASE_NEAR_YARDS = 2.0f;  // nearer than this beyond the contact the enemy is seen where it is
+constexpr float CHASE_LAG_MS = 300.0f;    // at skill 50
+constexpr float CHASE_FADE_YARDS = 6.0f;  // the lag grows from none at the reach to its whole this far beyond it
 
 // The lag at a skill of 0 to 100, from the one at 50
 inline std::uint32_t ChaseLagMs(float atFifty, float skill)
@@ -1014,7 +1014,7 @@ struct ChaseView
     std::uint64_t id = 0;
     std::uint8_t next = 0;
     std::uint8_t count = 0;
-    std::array<Sample, 12> samples{};  // one a step, so 2.4 s
+    std::array<Sample, 16> samples{};  // one a step, at least 100 ms apart: 1.5 s, 3 s at five a second
 };
 
 // Takes the enemy's place now and gives back how the bot sees it: its place and way `lagMs` ago, as old as there is
@@ -1051,6 +1051,23 @@ inline Unit SeenLate(ChaseView& view, Unit unit, std::uint32_t nowMs, std::uint3
     unit.moving = old.moving;
     unit.moveAngle = old.moveAngle;
     return unit;
+}
+
+// The chased enemy as the reach and the place have it: late, and the less the nearer it is to the bot's reach, so a
+// runner just out of reach never looks caught
+inline Unit ChasedAt(ChaseView& view, Unit const& unit, Point bot, float reach, std::uint32_t nowMs,
+                     std::uint32_t lagMs)
+{
+    Unit seen = SeenLate(view, unit, nowMs, lagMs);
+    float const share = std::clamp((Length(Sub(Point{unit.x, unit.y}, bot)) - reach) / CHASE_FADE_YARDS, 0.0f, 1.0f);
+    seen.x = unit.x + (seen.x - unit.x) * share;
+    seen.y = unit.y + (seen.y - unit.y) * share;
+    if (share < 0.5f)
+    {
+        seen.moving = unit.moving;
+        seen.moveAngle = unit.moveAngle;
+    }
+    return seen;
 }
 
 // An action switches a latched row on for the selected target, with its anchor and reach (0 keeps the last), the reach
@@ -1624,6 +1641,7 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
         Entry entry = Row(Kind::Within, Rank::FightReach, f.reach);
         entry.anchor = Anchor::Unit;
         entry.unitId = reachId;
+        entry.late = true;
         Put(r, entry, out, outMax);
     }
     bool const placeRole = f.role == Role::Melee || f.role == Role::Tank;
@@ -1643,6 +1661,7 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
             entry.anchor = Anchor::Offset;
             entry.unitId = f.targetId;
             entry.x = -apart;
+            entry.late = true;
         }
         Put(r, entry, out, outMax);
     }
