@@ -23,9 +23,11 @@ using spec::Subject;
 
 // Survive (KC.45, KC.54): Ice Block at critical health while the core allows it (Hypothermia refuses it), Mana Shield
 // at low health while none is up, at any mana (a dry mage trades mana it cannot cast with for health; the power gate
-// still refuses a shield it cannot pay), Invisibility on threat
+// still refuses a shield it cannot pay; against players the last of it is kept for Ice Block, PvP survival VR18),
+// Invisibility on threat
 inline constexpr auto SurviveRows = spec::Rows(
     spec::Defensive("ice block", HealthTier::Critical).When(spec::Lacks("hypothermia")),
+    spec::Defensive("drop mana shield", HealthTier::Low).Instead("mana for ice block"),
     spec::Defensive("mana shield", HealthTier::Low).When(spec::Lacks("mana shield")), spec::Shed("invisibility"));
 
 // Rotation, at its head: the wards against a spell of their school the target casts at the bot (KC.25)
