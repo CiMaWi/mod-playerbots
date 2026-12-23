@@ -143,6 +143,9 @@ inline std::vector<HandAct> Rows()
     rows.push_back(TalkTo(11126, 23602, 23602, 8762, 0, 25 * 1000, {23602}));
     rows.push_back(TalkTo(11133, 4979, 4979, 8851, 0, 30 * 1000));
     rows.push_back(TalkTo(12140, 26810, 26810, 9462, 0, 90 * 1000));
+    // One creature's options for several quests with the same credit: the option of this quest
+    rows.push_back(TalkTo(24555, 36715, 27990, 10199, 1, 150 * 1000));
+    rows.push_back(TalkTo(13232, 31312, 31304, 10040, 1, 10 * 1000));
     // The margrave calls the foe out: a scene, then the fight
     rows.push_back(TalkTo(13235, 30698, 31306, 10060, 0, 120 * 1000, {30698}));
     // Prisoners who answer a talk with a fight

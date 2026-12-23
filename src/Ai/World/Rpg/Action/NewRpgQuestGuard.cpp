@@ -13,7 +13,10 @@
 #include <vector>
 
 #include "AttackersValue.h"
+#include "CellImpl.h"
 #include "Creature.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
 #include "Item.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
@@ -30,6 +33,7 @@
 #include "Spell.h"
 #include "Steering.h"
 #include "TargetedMovementGenerator.h"
+#include "TemporarySummon.h"
 #include "Timer.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
@@ -40,8 +44,8 @@ constexpr float MOVED_YARDS = 1.0f;  // the giver's step between two looks
 constexpr float FOE_YARDS = 50.0f;
 constexpr float REST_HEALTH = 55.0f;
 constexpr float REST_MANA = 30.0f;
-constexpr float RESTED = 90.0f;                   // a meal begun goes on to here
-constexpr float LEAD_REACH_YARDS = 2.0f;          // a follower's quest ends within talking distance of its goal
+constexpr float RESTED = 90.0f;           // a meal begun goes on to here
+constexpr float LEAD_REACH_YARDS = 2.0f;  // a follower's quest ends within talking distance of its goal
 constexpr uint32 ROUSE_MS = 5000;
 constexpr char const* SCENE_LOST = "scene_lost";  // the give-up's cause
 
@@ -82,6 +86,20 @@ WorldPosition EndOf(Player* bot, Planner::QuestRecord const& record, uint32 give
     }
     return end;
 }
+
+// What the giver's scene brought out against the bot: a foe of the arena that waits to be fought (q9962)
+struct SceneFoeCheck
+{
+    Player* bot;
+    ObjectGuid giver;
+
+    bool operator()(Creature* creature) const
+    {
+        TempSummon const* const summon = creature->ToTempSummon();
+        return summon && summon->GetSummonerGUID() == giver && creature->IsAlive() && creature->IsHostileTo(bot) &&
+               bot->IsWithinDistInMap(creature, FOE_YARDS);
+    }
+};
 
 bool Follows(Creature* giver, Player* bot)
 {
@@ -138,6 +156,9 @@ Unit* GuardQuestSceneAction::FoeOf(Creature* giver) const
     std::list<Creature*> summoned;
     if (std::vector<uint32> const& foes = botAI->rpgMemos.scene.foes; !foes.empty())
         bot->GetCreatureListWithEntryInGrid(summoned, foes, FOE_YARDS);
+    SceneFoeCheck const check{bot, giver->GetGUID()};
+    Acore::CreatureListSearcher<SceneFoeCheck const> searcher(bot, summoned, check);
+    Cell::VisitObjects(bot, searcher, FOE_YARDS);
     std::vector<Unit*> units(giver->getAttackers().begin(), giver->getAttackers().end());
     units.insert(units.end(), summoned.begin(), summoned.end());
     for (Unit* unit : units)
