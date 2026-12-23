@@ -733,7 +733,7 @@ bool CcRetargetAction::Execute(Event /*event*/)
         return false;
 
     ObjectGuid const guid = current->GetGUID();
-    for (CurrentSpellTypes const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+    for (CurrentSpellTypes const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL, CURRENT_AUTOREPEAT_SPELL})
     {
         Spell* const spell = bot->GetCurrentSpell(type);
         if (spell && spell->m_targets.GetUnitTargetGUID() == guid)

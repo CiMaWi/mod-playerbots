@@ -56,6 +56,11 @@ inline constexpr auto CallPetRows = spec::Rows(spec::Pet("call pet", spec::PetUs
 inline constexpr auto KillShotRows =
     spec::Rows(spec::Spender("kill shot").When(spec::Trigger("target critical health")));
 
+// Rotation, after Kill Shot: Auto Shot takes no global cooldown and runs beside every other shot, so it starts with the
+// fight and anew at every change of target. As the filler alone it waited for a moment without any shot due, which a
+// hunter with mana never has
+inline constexpr auto AutoShotRow = spec::Rows(spec::Spender("auto shot"));
+
 // Against players, above the rest (class matchups VM7): Concussive Shot on a melee player that comes for the bot
 inline constexpr auto SnareRows = spec::Rows(spec::Spender("concussive shot on enemy").When(spec::TargetToSnare()));
 
