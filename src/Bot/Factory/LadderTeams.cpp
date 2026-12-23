@@ -40,6 +40,8 @@ namespace
 {
 constexpr uint32 CheckIntervalMs = 30 * IN_MILLISECONDS;
 constexpr uint32 FoundPerCheck = 10;
+// Checks in a row in which nobody fitted, before a team takes anyone: three minutes
+constexpr uint32 RelaxAfterChecks = 6;
 // Founders tried for one team before the check gives up on its size and faction
 constexpr uint32 FounderTries = 5;
 // The bots of a faction one check scores (a random draw, the online ones first): bounds its time on the world thread
@@ -207,7 +209,9 @@ void LadderTeams::OnCandidates(QueryResult result)
         pool.Taken.assign(pool.Bots.size(), false);
     }
 
-    uint32 const refilled = Refill(pools);
+    bool const relaxed = _stuck >= RelaxAfterChecks;
+    _strict = 0;
+    uint32 const refilled = Refill(pools, relaxed);
     uint32 founded = 0;
     // The size furthest from its number first, the factions in turn; a size nobody can found a team of any more is
     // left for the next check
@@ -232,7 +236,9 @@ void LadderTeams::OnCandidates(QueryResult result)
         if (done[next][faction])
             faction = 1 - faction;
 
-        if (Found(Types[next], pools[faction], false) || Found(Types[next], pools[faction], true))
+        bool const fits = Found(Types[next], pools[faction], false);
+        _strict += fits;
+        if (fits || (relaxed && Found(Types[next], pools[faction], true)))
             ++founded;
         else
             done[next][faction] = true;
@@ -243,6 +249,7 @@ void LadderTeams::OnCandidates(QueryResult result)
     _founded += founded;
     _refilled += refilled;
     _short = IsShort();
+    _stuck = _short && !_strict ? _stuck + 1 : 0;
     _note = Acore::StringFormat(
         "last check: {} free bots at level {} ({} alliance, {} horde), {} members refilled, "
         "{} teams founded",
@@ -287,7 +294,7 @@ std::vector<ObjectGuid> LadderTeams::Fill(PartnerRules::Team& team, Pool& pool, 
 }
 
 // Teams with a free place take the partners that fit them; what they cannot fill now waits for the next check
-uint32 LadderTeams::Refill(std::array<Pool, 2>& pools)
+uint32 LadderTeams::Refill(std::array<Pool, 2>& pools, bool relaxed)
 {
     BotArenaTeams& store = BotArenaTeams::Instance();
     uint32 refilled = 0;
@@ -299,10 +306,11 @@ uint32 LadderTeams::Refill(std::array<Pool, 2>& pools)
             !TeamActivity::Instance().MayTake(team, TeamActivity::Use::Members))
             continue;
 
-        PartnerRules::Field const field = store.FieldOf(static_cast<uint8>(team->GetType()));
+        PartnerRules::Field const field = store.FieldOf(static_cast<uint8>(team->GetType()), ArenaTeamPurpose::Ladder);
         PartnerRules::Team rule = store.TeamOf(team, store.Percentile(team));
         std::vector<ObjectGuid> joined = Fill(rule, pools[faction], field, false);
-        if (rule.Members.size() < rule.Size)
+        _strict += joined.size();
+        if (relaxed && rule.Members.size() < rule.Size)
         {
             std::vector<ObjectGuid> const more = Fill(rule, pools[faction], field, true);
             joined.insert(joined.end(), more.begin(), more.end());
@@ -332,7 +340,7 @@ uint32 LadderTeams::Refill(std::array<Pool, 2>& pools)
 
 bool LadderTeams::Found(uint8 type, Pool& pool, bool relaxed)
 {
-    PartnerRules::Field const field = BotArenaTeams::Instance().FieldOf(type);
+    PartnerRules::Field const field = BotArenaTeams::Instance().FieldOf(type, ArenaTeamPurpose::Ladder);
     std::vector<size_t> founders;
     for (size_t i = 0; i < pool.Bots.size(); ++i)
         if (!pool.Taken[i])

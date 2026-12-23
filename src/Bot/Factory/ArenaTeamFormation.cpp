@@ -19,6 +19,7 @@
 #include "ArenaTeamConfig.h"
 #include "ArenaTeamMgr.h"
 #include "BotArenaTeams.h"
+#include "BotProfileMgr.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "Common.h"
@@ -356,7 +357,7 @@ void ArenaTeamFormation::Recruit(ArenaTeam* team, std::vector<Candidate>& pool, 
     BotArenaTeams const& store = BotArenaTeams::Instance();
     PartnerRules::Settings const settings = BotArenaTeams::Settings();
     CompStrength::SizeTable const* strengths = StrengthsOf(team->GetType());
-    PartnerRules::Field const field = store.FieldOf(static_cast<uint8>(team->GetType()));
+    PartnerRules::Field const field = store.FieldOf(static_cast<uint8>(team->GetType()), ArenaTeamPurpose::World);
 
     while (joinsLeft && team->GetMembersSize() < roster)
     {
@@ -397,6 +398,7 @@ bool ArenaTeamFormation::JoinBestTeam(Player* bot, std::vector<ArenaTeam*> const
     store.NoteSpec(bot);
     PartnerRules::Partner const partner = store.PartnerOf(bot->GetGUID());
     PartnerRules::Settings const settings = BotArenaTeams::Settings();
+    float const skill = static_cast<float>(BotProfileMgr::instance().Percentile(bot->GetGUID().GetCounter()));
     std::map<uint32, PartnerRules::Field> fields;
     uint32 const leftTeamId = LeftTeamOf(bot->GetGUID());
     for (bool const isShort : {true, false})
@@ -411,7 +413,7 @@ bool ArenaTeamFormation::JoinBestTeam(Player* bot, std::vector<ArenaTeam*> const
             {
                 auto it = fields.find(type);
                 if (it == fields.end())
-                    it = fields.emplace(type, store.FieldOf(static_cast<uint8>(type))).first;
+                    it = fields.emplace(type, store.FieldOf(static_cast<uint8>(type), ArenaTeamPurpose::World)).first;
 
                 fit = PartnerRules::Score(store.TeamOf(team, LadderPercentile(team->GetId())), partner,
                                           StrengthsOf(type), it->second, settings);
@@ -422,7 +424,7 @@ bool ArenaTeamFormation::JoinBestTeam(Player* bot, std::vector<ArenaTeam*> const
 
         for (;;)
         {
-            size_t const pick = PartnerRules::Pick(fits, 0.0f, settings, frand(0.0f, 1.0f));
+            size_t const pick = PartnerRules::Pick(fits, skill, settings, frand(0.0f, 1.0f));
             if (pick >= candidates.size())
                 break;
 

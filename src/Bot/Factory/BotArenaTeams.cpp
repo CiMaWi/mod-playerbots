@@ -356,18 +356,13 @@ PartnerRules::Team BotArenaTeams::TeamOf(ArenaTeam* team, float percentile) cons
     return out;
 }
 
-PartnerRules::Field BotArenaTeams::FieldOf(uint8 type) const
+PartnerRules::Field BotArenaTeams::FieldOf(uint8 type, ArenaTeamPurpose purpose) const
 {
     PartnerRules::Field field;
-    uint32 teams = 0;
-    for (ArenaTeamPurpose const purpose : {ArenaTeamPurpose::Ladder, ArenaTeamPurpose::World})
-    {
-        teams += std::max(Count(type, purpose), Wanted(type, purpose));
-        for (ArenaTeam* team : InMemory(type, purpose))
-            field.Add(SpecsOf(team), type);
-    }
+    for (ArenaTeam* team : InMemory(type, purpose))
+        field.Add(SpecsOf(team), type);
 
-    field.LineUpCap = PartnerRules::LineUpCap(teams);
+    field.LineUpCap = PartnerRules::LineUpCap(std::max(Count(type, purpose), Wanted(type, purpose)));
     return field;
 }
 

@@ -356,6 +356,13 @@
             "success": "loadout-grant: \\d+ passed, 0 failed"
         },
         {
+            "file": "kept-team-selftest.cpp",
+            "includes": [
+                "src/Bot/Factory"
+            ],
+            "success": "kept-team: \\d+ passed, 0 failed"
+        },
+        {
             "file": "partner-rules-selftest.cpp",
             "includes": [
                 "src/Bot/Factory"

@@ -70,8 +70,8 @@ public:
     std::vector<std::string> SpecsOf(ArenaTeam* team) const;
     PartnerRules::Partner PartnerOf(ObjectGuid guid) const;
     PartnerRules::Team TeamOf(ArenaTeam* team, float percentile) const;
-    // The bots' teams of a type as they stand
-    PartnerRules::Field FieldOf(uint8 type) const;
+    // The teams of a type and purpose as they stand
+    PartnerRules::Field FieldOf(uint8 type, ArenaTeamPurpose purpose) const;
     static PartnerRules::Settings Settings();
 
     // In no arena team of any size

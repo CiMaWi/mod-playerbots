@@ -77,7 +77,14 @@ int main()
         std::set<std::size_t> const withBusy = Set(Choose(teams, 3, now));
         Check(withBusy.size() == 4 && withBusy.contains(1) && !withBusy.contains(2),
               "a kept team in a match stays kept beside three free ones until its time is up");
-        Check(Choose(teams, 0, now) == std::vector<std::size_t>{1}, "none wanted: only what plays");
+        Check(Choose(teams, 0, now).empty(), "none wanted, none kept");
+        for (Team& team : teams)
+        {
+            team.Free = false;
+            team.KeptUntil = now + 5;
+        }
+
+        Check(Choose(teams, 3, now).size() == 3, "all busy: no more of them than wanted stay");
         Check(Choose({}, 3, now).empty(), "no team, none kept");
         Check(Choose(Teams(2, 2), 3, now).size() == 2, "fewer teams than wanted: all of them");
     }
@@ -90,6 +97,7 @@ int main()
               "a team that logs in for a player stays too");
         Check(NearestOffline(teams, 1042, {}) == 4, "the nearest offline team");
         Check(NearestOffline(teams, 1042, {5}) == 5, "not one of those to avoid");
+        Check(NearestOffline(teams, std::nullopt, {}) == 3, "without a rating a random one");
         teams[4].Free = false;
         teams[5].Online = 2;
         Check(NearestOffline(teams, 1042, {}) == 3, "neither a busy nor a whole one");
@@ -146,6 +154,6 @@ int main()
         Check(seen.size() > 25, "most teams have their turn");
     }
 
-    std::cout << passed << " passed, " << failed << " failed\n";
+    std::cout << "kept-team: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

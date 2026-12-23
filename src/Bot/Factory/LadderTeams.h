@@ -72,10 +72,10 @@ private:
     void Query();
     void OnCandidates(QueryResult result);
     // Fills a team up to its size, the online bots first (the matchmaker draws only teams that are online). relaxed:
-    // any skill and any line-up, when nothing else makes a team
+    // any skill and any line-up, when nobody has fitted for some checks
     static std::vector<ObjectGuid> Fill(PartnerRules::Team& team, Pool& pool, PartnerRules::Field const& field,
                                         bool relaxed);
-    uint32 Refill(std::array<Pool, 2>& pools);
+    uint32 Refill(std::array<Pool, 2>& pools, bool relaxed);
     bool Found(uint8 type, Pool& pool, bool relaxed);
 
     QueryCallbackProcessor _queries;
@@ -84,6 +84,8 @@ private:
     uint32 _timer = 0;
     uint32 _founded = 0;
     uint32 _refilled = 0;
+    uint32 _strict = 0;  // members and teams the rules found in this check
+    uint32 _stuck = 0;   // checks in a row that left a place open and found none
     std::string _note = "not checked yet";
 };
 

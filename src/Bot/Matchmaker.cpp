@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <utility>
@@ -42,6 +43,7 @@
 #include "TeamActivity.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
+#include "World.h"
 
 namespace
 {
@@ -58,6 +60,12 @@ uint32 Distance(uint32 a, uint32 b) { return a > b ? a - b : b - a; }
 BattlegroundQueueTypeId ArenaQueueType(uint8 arenaType)
 {
     return BattlegroundMgr::BGQueueTypeId(BATTLEGROUND_AA, arenaType);
+}
+
+PvPDifficultyEntry const* ArenaBracket(uint32 level)
+{
+    Battleground* arena = sBattlegroundMgr->GetBattlegroundTemplate(BATTLEGROUND_AA);
+    return arena ? GetBattlegroundBracketByLevel(arena->GetMapId(), level) : nullptr;
 }
 
 // In the arena queue and not invited yet
@@ -390,7 +398,7 @@ void Matchmaker::TryPick(Request& request, Player* leader, uint32 now)
     MatchmakerPick const pick = Pick(request.Source.Mmr, request.Source.Rated, waitSeconds, candidates,
                                      RecentFor(request), Settings(), frand(0.0f, 1.0f));
     request.PhaseSinceMs = now;
-    if (WaitsForLogin(request, candidates, pick, now) || pick.Index < 0)
+    if (WaitsForLogin(request, leader, candidates, pick, now) || pick.Index < 0)
     {
         std::string const reason = pick.Index < 0 ? "no free team" : "only a distant team is free";
         if (request.Note.empty())
@@ -451,10 +459,14 @@ void Matchmaker::TryPick(Request& request, Player* leader, uint32 now)
              request.Source.Rated ? Distance(request.Source.Mmr, teamMmr) : 0, pick.Window, pick.Eligible, waitSeconds);
 }
 
-bool Matchmaker::WaitsForLogin(Request& request, std::vector<MatchmakerCandidate> const& candidates,
+bool Matchmaker::WaitsForLogin(Request& request, Player* leader, std::vector<MatchmakerCandidate> const& candidates,
                                MatchmakerPick const& pick, uint32 now)
 {
     if (pick.Index >= 0 && !pick.Widened)
+        return false;
+
+    // Every ladder team is at the level cap: none that logs in could meet a player of another bracket
+    if (!leader || ArenaBracket(leader->GetLevel()) != ArenaBracket(sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL)))
         return false;
 
     if (request.BroughtTeamId)
@@ -476,8 +488,8 @@ bool Matchmaker::WaitsForLogin(Request& request, std::vector<MatchmakerCandidate
 
     uint32 const closerThan =
         pick.Index < 0 ? std::numeric_limits<uint32>::max() : Distance(request.Source.Mmr, candidates[pick.Index].Mmr);
-    request.BroughtTeamId =
-        KeptTeams::Instance().Bring(request.Source.ArenaType, request.Source.Mmr, closerThan, avoid);
+    std::optional<uint32> const rating = request.Source.Rated ? std::optional(request.Source.Mmr) : std::nullopt;
+    request.BroughtTeamId = KeptTeams::Instance().Bring(request.Source.ArenaType, rating, closerThan, avoid);
     request.BroughtAtMs = now;
     return request.BroughtTeamId != 0;
 }
@@ -563,9 +575,7 @@ char const* Matchmaker::PhaseName(Phase phase)
 void Matchmaker::BuildCandidates(Player* leader, uint8 arenaType, std::vector<MatchmakerCandidate>& candidates,
                                  std::vector<CandidateTeam>& teams, std::vector<std::string>* reasons)
 {
-    Battleground* bgt = sBattlegroundMgr->GetBattlegroundTemplate(BATTLEGROUND_AA);
-    PvPDifficultyEntry const* leaderBracket =
-        leader && bgt ? GetBattlegroundBracketByLevel(bgt->GetMapId(), leader->GetLevel()) : nullptr;
+    PvPDifficultyEntry const* leaderBracket = leader ? ArenaBracket(leader->GetLevel()) : nullptr;
     TeamActivity const& activity = TeamActivity::Instance();
     for (auto const& [id, team] : sArenaTeamMgr->GetArenaTeams())
     {
@@ -603,13 +613,8 @@ void Matchmaker::BuildCandidates(Player* leader, uint8 arenaType, std::vector<Ma
                 Player* player = ObjectAccessor::FindConnectedPlayer(member->Guid);
                 char const* busy =
                     !player || !player->IsInWorld() ? "is offline" : TeamActivity::MemberBusyReason(player);
-                if (!busy && leaderBracket)
-                {
-                    PvPDifficultyEntry const* bracket =
-                        GetBattlegroundBracketByLevel(bgt->GetMapId(), player->GetLevel());
-                    if (!bracket || bracket->GetBracketId() != leaderBracket->GetBracketId())
-                        busy = "is in another level bracket";
-                }
+                if (!busy && leaderBracket && ArenaBracket(player->GetLevel()) != leaderBracket)
+                    busy = "is in another level bracket";
 
                 if (busy)
                 {

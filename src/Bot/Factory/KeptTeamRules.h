@@ -10,8 +10,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <numeric>
+#include <optional>
 #include <vector>
 
 // Which ladder teams of one size stay online whole. Pure: tests/kept-team-selftest.cpp runs the same code
@@ -51,8 +51,8 @@ inline bool Before(Team const& a, Team const& b, std::uint32_t now)
 }
 
 // The indexes of the teams to keep: `wanted` free ones, one from each equal part of the rating order and the rest from
-// anywhere; with them the kept ones that play or came for a player until their time is up, and the kept ones that still
-// stand in for a chosen team that is not whole yet
+// anywhere; with them the kept ones that came for a player until their time is up, and up to as many again that play or
+// still stand in for a chosen team that is not whole yet
 inline std::vector<std::size_t> Choose(std::vector<Team> const& teams, std::uint32_t wanted, std::uint32_t now)
 {
     std::vector<std::size_t> order(teams.size());
@@ -92,30 +92,42 @@ inline std::vector<std::size_t> Choose(std::vector<Team> const& teams, std::uint
     for (std::size_t const index : chosen)
         notWhole += !teams[index].IsWhole();
 
+    std::size_t more = wanted;
     for (std::size_t const index : order)
     {
         Team const& team = teams[index];
         if (taken[index] || !team.KeptUntil)
             continue;
 
-        bool const standsIn = notWhole && team.IsWhole();
-        if (standsIn)
-            --notWhole;
-
-        if (standsIn || ((!team.Free || team.Brought) && team.IsHeld(now)))
+        if (team.Brought && team.IsHeld(now))
+        {
             chosen.push_back(index);
+            continue;
+        }
+
+        bool const standsIn = notWhole && team.IsWhole();
+        if (!more || (!standsIn && (team.Free || !team.IsHeld(now))))
+            continue;
+
+        --more;
+        notWhole -= standsIn;
+        chosen.push_back(index);
     }
 
     return chosen;
 }
 
-// The free team nearest to a rating that still has members offline, without the ones in `avoid`; the size of `teams`:
-// none
-inline std::size_t NearestOffline(std::vector<Team> const& teams, std::uint32_t rating,
+inline std::uint32_t Distance(Team const& team, std::uint32_t rating)
+{
+    return std::max(team.Rating, rating) - std::min(team.Rating, rating);
+}
+
+// The free team nearest to a rating (without one: any) that still has members offline, without the ones in `avoid`; the
+// size of `teams`: none
+inline std::size_t NearestOffline(std::vector<Team> const& teams, std::optional<std::uint32_t> rating,
                                   std::vector<std::uint32_t> const& avoid)
 {
-    auto const distance = [rating](Team const& team)
-    { return std::llabs(static_cast<long long>(team.Rating) - static_cast<long long>(rating)); };
+    auto const distance = [rating](Team const& team) { return rating ? Distance(team, *rating) : team.Tie; };
     std::size_t best = teams.size();
     for (std::size_t i = 0; i < teams.size(); ++i)
     {

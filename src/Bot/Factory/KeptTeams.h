@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_KEPTTEAMS_H
 #define _PLAYERBOT_KEPTTEAMS_H
 
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -20,7 +21,9 @@ class ArenaTeam;
 
 // Main's ladder teams that stay online whole, so that somebody answers a player's arena queue
 // (Playerbots.Ladder.KeptTeams of each size, by KeptTeamRules). Their members log in over the bot cap and the trim logs
-// as many others out; while kept, no member logs out (PopulationPolicy::LogoutFacts::keptTeam). World thread
+// as many others out; while kept, no member logs out (PopulationPolicy::LogoutFacts::keptTeam). They take a quarter of
+// the bot cap at most, half of it with those a player waits for. While the ladder drains, the kept teams stay as they
+// are. World thread
 class KeptTeams
 {
 public:
@@ -34,9 +37,9 @@ public:
 
     bool IsKept(ObjectGuid guid) const { return _members.contains(guid.GetCounter()); }
 
-    // Logs in the offline team nearest to a rating, if it is closer than that, and keeps it for a while. Its id, 0:
-    // there is none
-    uint32 Bring(uint8 type, uint32 rating, uint32 closerThan, std::vector<uint32> const& avoid);
+    // Logs in the offline team nearest to a rating, if it is closer than that, and keeps it for a while; without a
+    // rating any offline team. Its id, 0: there is none
+    uint32 Bring(uint8 type, std::optional<uint32> rating, uint32 closerThan, std::vector<uint32> const& avoid);
 
     // Of each size: teams kept, whole free ones, and the share of the checks that found fewer of these than wanted
     std::string StatusText() const;

@@ -2200,7 +2200,8 @@ Playerbots.Ladder.Teams5v5 = 20
 
 # Main role: whole ladder teams of each size kept online and free, spread over the ratings, so that one can answer a
 # player's arena queue at any time (0-100). Their members log in together and stay for one to three hours, then other
-# teams take their turn; as many other random bots log out, so the number of bots online stays the same. When no free
+# teams take their turn; as many other random bots log out, so the number of bots online stays the same. Kept
+# teams take a quarter of the bot cap at most. When no free
 # team fits a player's queue, the nearest offline team logs in for it, whatever this value is.
 # Command: .playerbots ladder pool status
 # Default: 3
@@ -3087,8 +3088,10 @@ Playerbots.ArenaTeam.Seed.NoiseSd = 100
 # random, and their rosters change over time. The score holds skill closeness (the hidden skill; unknown skill counts as
 # neutral), how strong the line-up is (or class synergy without strengths, see below), and a small bonus for a spec few
 # teams have. Every team of 5 and four of five teams of 3 take a healer, none more than two (a team of 2: one), and no
-# line-up is made by more than a tenth of the teams. An offline bot counts by its stored spec. The ladder teams of
-# Playerbots.Ladder.Teams* choose their partners by the same rule, whatever this option says. A roster may
+# line-up is made by more than a tenth of the world's teams or of the ladder teams. An offline bot counts by its stored
+# spec. The ladder teams of
+# Playerbots.Ladder.Teams* choose their partners by the same rule, whatever this option says; when nobody has fitted for
+# three minutes, a ladder team takes anyone. A roster may
 # hold more members than the team size (up to MaxRoster); every queue takes a random set of the available members
 # (the captain is always in: only the captain queues). After a lost rated match the member with the longest current
 # loss streak (then the most losses since joining; skill plays no part) may leave; a leaving captain hands the team

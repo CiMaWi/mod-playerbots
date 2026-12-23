@@ -39,6 +39,10 @@ constexpr uint32 BringSeconds = 15 * MINUTE;
 
 std::array<uint8, 3> constexpr Types{ARENA_TYPE_2v2, ARENA_TYPE_3v3, ARENA_TYPE_5v5};
 
+// The share of the bot cap that kept teams take, and with those that log in for a player
+constexpr uint32 KeptCapDivisor = 4;
+constexpr uint32 BroughtCapDivisor = 2;
+
 uint32 Now() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
 
 uint32 AverageMmr(ArenaTeam* team)
@@ -90,7 +94,8 @@ std::vector<KeptTeamRules::Team> KeptTeams::TeamsOf(uint8 type) const
             if (player && player->IsInWorld())
             {
                 ++team.Online;
-                team.Free = team.Free && !TeamActivity::MemberBusyReason(player);
+                team.Free = team.Free && player->GetLevel() >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL) &&
+                            !TeamActivity::MemberBusyReason(player);
             }
             else
                 team.Free = team.Free && MayComeOnline(member.Guid);
@@ -105,7 +110,7 @@ std::vector<KeptTeamRules::Team> KeptTeams::TeamsOf(uint8 type) const
 void KeptTeams::Login(ArenaTeam* team)
 {
     for (ArenaTeamMember const& member : team->GetMembers())
-        if (!ObjectAccessor::FindConnectedPlayer(member.Guid))
+        if (!ObjectAccessor::FindConnectedPlayer(member.Guid) && MayComeOnline(member.Guid))
             sRandomPlayerbotMgr.LadderLogin(member.Guid.GetCounter(), true);
 }
 
@@ -134,11 +139,17 @@ void KeptTeams::Check(uint8 type, uint32 now)
         std::min(sPlayerbotAIConfig.Ladder.KeptTeams, BotArenaTeams::Wanted(type, ArenaTeamPurpose::Ladder));
     std::vector<KeptTeamRules::Team> const teams = TeamsOf(type);
     std::vector<std::size_t> const chosen = KeptTeamRules::Choose(teams, wanted, now);
+    std::size_t const mostBots = sRandomPlayerbotMgr.GetMaxAllowedBotCount() / KeptCapDivisor;
+    std::size_t bots = _members.size();
     std::unordered_map<uint32, Keep> kept;
     for (std::size_t const index : chosen)
     {
         KeptTeamRules::Team const& team = teams[index];
         bool const starts = !team.KeptUntil;
+        if (starts && bots + team.Size > mostBots)
+            continue;
+
+        bots += starts ? team.Size : 0;
         kept[team.Id] = {starts ? now + urand(KeepMinSeconds, KeepMaxSeconds) : team.KeptUntil, team.Brought};
         if (team.Online >= team.Size)
             continue;
@@ -155,13 +166,14 @@ void KeptTeams::Check(uint8 type, uint32 now)
 
     SizeCount& count = _counts[type];
     count.Whole = std::count_if(teams.begin(), teams.end(), [](auto const& team) { return team.IsWhole(); });
-    count.Kept = chosen.size();
+    count.Kept = kept.size();
     ++count.Checks;
     count.Short += count.Whole < wanted;
     for (KeptTeamRules::Team const& team : teams)
         _kept.erase(team.Id);
 
     _kept.merge(kept);
+    RebuildMembers();
 }
 
 void KeptTeams::Update(uint32 diff)
@@ -179,23 +191,25 @@ void KeptTeams::Update(uint32 diff)
     }
 
     PLAYERBOT_CHECK_WORLD_THREAD("KeptTeams::Update");
+    // A drained ladder counts every online member as busy: choosing now would log in one team after the other
+    if (TeamActivity::Instance().IsDraining())
+        return;
+
     uint32 const now = Now();
     for (uint8 const type : Types)
         Check(type, now);
-
-    RebuildMembers();
 }
 
-uint32 KeptTeams::Bring(uint8 type, uint32 rating, uint32 closerThan, std::vector<uint32> const& avoid)
+uint32 KeptTeams::Bring(uint8 type, std::optional<uint32> rating, uint32 closerThan, std::vector<uint32> const& avoid)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("KeptTeams::Bring");
-    if (!IsReady())
+    if (!IsReady() || TeamActivity::Instance().IsDraining() ||
+        _members.size() + type > sRandomPlayerbotMgr.GetMaxAllowedBotCount() / BroughtCapDivisor)
         return 0;
 
     std::vector<KeptTeamRules::Team> const teams = TeamsOf(type);
     std::size_t const index = KeptTeamRules::NearestOffline(teams, rating, avoid);
-    if (index >= teams.size() ||
-        std::max(teams[index].Rating, rating) - std::min(teams[index].Rating, rating) >= closerThan)
+    if (index >= teams.size() || (rating && KeptTeamRules::Distance(teams[index], *rating) >= closerThan))
         return 0;
 
     ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(teams[index].Id);
@@ -206,8 +220,8 @@ uint32 KeptTeams::Bring(uint8 type, uint32 rating, uint32 closerThan, std::vecto
     keep = {std::max(keep.Until, Now() + BringSeconds), true};
     Login(team);
     RebuildMembers();
-    LOG_INFO("playerbots", "Kept teams: #{} <{}> ({}v{}, {}) logs in for a player's queue at {}", team->GetId(),
-             team->GetName(), type, type, teams[index].Rating, rating);
+    LOG_INFO("playerbots", "Kept teams: #{} <{}> ({}v{}, {}) logs in for a player's queue{}", team->GetId(),
+             team->GetName(), type, type, teams[index].Rating, rating ? Acore::StringFormat(" at {}", *rating) : "");
     return team->GetId();
 }
 

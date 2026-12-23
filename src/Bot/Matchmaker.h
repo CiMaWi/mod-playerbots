@@ -154,8 +154,8 @@ private:
     bool Step(Request& request, uint32 now);
     void TryPick(Request& request, Player* leader, uint32 now);
     // Whether the request waits for an offline team that logs in: none is free, or only one farther away than it
-    bool WaitsForLogin(Request& request, std::vector<MatchmakerCandidate> const& candidates, MatchmakerPick const& pick,
-                       uint32 now);
+    bool WaitsForLogin(Request& request, Player* leader, std::vector<MatchmakerCandidate> const& candidates,
+                       MatchmakerPick const& pick, uint32 now);
     void Release(Request& request, bool dequeue);
     void SetOutcome(uint32 serial, std::string const& outcome);
     std::vector<uint32> RecentFor(Request const& request) const;

@@ -32,6 +32,7 @@
 #include "StringConvert.h"
 #include "TeamActivity.h"
 #include "ThreadCheck.h"
+#include "World.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
@@ -205,6 +206,20 @@ void ArenaRecruit::ProcessInvite(ObjectGuid botGuid, ObjectGuid inviterGuid)
 
     if (result == RecruitResult::Accept)
     {
+        // What the core would refuse, before the bot leaves its own team
+        CharacterCacheEntry const* captain = sCharacterCache->GetCharacterCacheByGuid(team->GetCaptain());
+        bool const otherFaction = !captain || Player::TeamIdForRace(captain->Race) != bot->GetTeamId();
+        if (team->GetMembersSize() >= team->GetType() * 2u ||
+            (otherFaction && !sWorld->getBoolConfig(CONFIG_ALLOW_TWO_SIDE_INTERACTION_ARENA)))
+        {
+            WorldPacket data(CMSG_ARENA_TEAM_DECLINE);
+            bot->GetSession()->HandleArenaTeamDeclineOpcode(data);
+            LOG_INFO("playerbots", "Bot {} <{}> declines Arena Team invite of <{}> (team {}): {}",
+                     bot->GetGUID().ToString(), bot->GetName(), inviter->GetName(), team->GetId(),
+                     otherFaction ? "of the other faction" : "the team is full");
+            return;
+        }
+
         // The player's team comes before the bots' own, whatever its size; not in the middle of a match
         std::vector<ArenaTeam*> own;
         for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
