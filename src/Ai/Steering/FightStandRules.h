@@ -1566,9 +1566,9 @@ struct Stepper
     // named place knows no patient
     bool Quiet(float walk = 0.0f) const
     {
-        bool const far = FarKey() && FightCoverRules::Far(walk) && !Wrong(Mutant::LeavesPatient);
+        bool const farWalk = FarKey() && FightCoverRules::Far(walk) && !Wrong(Mutant::LeavesPatient);
         bool const heals =
-            f.healsFirst || (f.needed && Wrong(Mutant::NearShy)) || (far && f.lowestPct < HealLine(walk));
+            f.healsFirst || (f.needed && Wrong(Mutant::NearShy)) || (farWalk && f.lowestPct < HealLine(walk));
         return f.walksElse || f.backSteps || (heals && !named);
     }
 

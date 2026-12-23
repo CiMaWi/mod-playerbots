@@ -2153,9 +2153,11 @@ Playerbots.WorldPvp.Enthusiasm.RecoveryPerHour = 15
 # where its join threshold lies lower. An engaged bot (in PvP combat, or holding an enemy player as its target) leaves
 # the fight when its enthusiasm falls below its flee threshold: FleeBase + FleeCaution x caution (below 0 it never
 # flees), FleeGroupHold lower while a living member of its group within GroupHoldYards yd is in PvP combat (the hold
-# fades as members flee or die). Leaving, it drops its target and calls its pet off; it flees (Flee.*, above) when an
-# enemy player attacks it, else it resumes what it was doing; it and its pet leave alone every enemy player that does
-# not attack it until its PvP combat ends. A bot with a real master never leaves.
+# fades as members flee or die). It leaves at once only when it gets away from every enemy player and pet that attacks
+# it (they cannot act, are out of reach, or are held or slowed, and the bot itself can move). Else it fights on until it
+# gets away, at most 30 s. Leaving, it drops its target and calls its pet off; it flees (Flee.*, above) when an enemy
+# player attacks it, else it resumes what it was doing; it and its pet leave alone every enemy player that does not
+# attack it until its PvP combat ends. A bot with a real master never leaves.
 # (Ranges: all points 0-1000; AggressionJoinFactor 0-1; GroupHoldYards 0-2000.) Defaults: 60, 40, 0.25, 20, 30, 15,
 # 50, 40, 20, 30, 15, 20, 15, 40
 
@@ -2439,8 +2441,6 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # Per tactic, the skill gate (KnownFromSkill, UseChanceAtSkill1/99) is config table rows, documented at
 # TacticSettings (src/Bot/Tactics/TacticIds.h); ".playerbots config Playerbots.Tactics.<Name>." prints them with
 # their defaults and bounds. The names and their scopes:
-#   Hold        Arena,Battleground,World   target hold
-#   Plan        Arena,Battleground         team plan (kill and crowd-control marks)
 #   Cc          Arena,Battleground,World   crowd control use and chains
 #   OwnCc       All                        own crowd control kept
 #   Trinket     Arena,Battleground,World   trinket and racials on crowd control that matters
@@ -2452,19 +2452,6 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 #   Drink       Arena,Battleground         drinking
 #   Natural     All                        natural reaction, facing, tracking, paths (PvE: in sight of a real player)
 #   FocusTarget Arena,Battleground,World   kicks and crowd control on a focus target, the own target kept (G4e)
-
-# Target hold and team plan: the numbers of the Hold and Plan tactics (Playerbots.Tactics.Hold.*, .Focus.*) and of
-# the focus target (.FocusTarget.*) are config table rows, documented at FocusConfig
-# (src/Bot/Tactics/ArenaFocusConfig.h); ".playerbots config Playerbots.Tactics." prints them with their defaults and
-# bounds (a value out of bounds is capped with a warning). Only the moon mode is listed here: a hub test sets it.
-# The moon: MoonMode 1 marks one whenever the team has a class with a crowd-control option (G1b's rule); 0 never
-# marks one; 2 marks one only for a team that plays crowd control (the planner's Cc tactic enabled here) and keeps it
-# only while a CC lands on it or a teammate's cast bar shows one at it: MoonGraceMs after the mark or the last such
-# sight the planner clears it (the team's damage may go there again) and sets none for MoonRetryMs. In mode 2 the
-# target hold also lets a bot leave the skull for a moon that is not controlled. The mode is read at each match's
-# start (".reload config" takes a lab overlay's value).
-# Playerbots.Tactics.Focus.MoonMode = 1
-# (Range 0-2; a larger value is capped.)
 
 # Crowd control and its avoidance: the numbers of the Cc, OwnCc and Trinket tactics (all keys optional, the defaults
 # below; the Cc tactic reads them from G4b, OwnCc and Trinket in later steps). The defaults are proposals, not tuned
@@ -3640,7 +3627,7 @@ Playerbots.PremadeSpecName.11.5 = cat pvp
 Playerbots.PremadeSpecGlyph.11.5 = 40902,43331,45601,43674,43335,40901
 Playerbots.PremadeSpecLink.11.5.60 = -500232131322212350120333010001
 Playerbots.PremadeSpecLink.11.5.70 = -500232131322212350120333010001-205003
-Playerbots.PremadeSpecLink.11.5.80 = -523202032322010053103030310511-205503012
+Playerbots.PremadeSpecLink.11.5.80 = -513202132322010053103030310511-205503012
 Playerbots.PremadeSpecName.11.6 = resto pvp
 Playerbots.PremadeSpecGlyph.11.6 = 40913,43331,40906,43335,43674,45623
 Playerbots.PremadeSpecLink.11.6.60 = --230033312031502231353012201

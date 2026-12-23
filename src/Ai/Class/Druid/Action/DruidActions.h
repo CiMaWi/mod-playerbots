@@ -10,6 +10,7 @@
 #include "GenericSpellActions.h"
 #include "SharedDefines.h"
 #include "Value.h"
+#include "Ward.h"
 
 class PlayerbotAI;
 class Unit;
@@ -151,10 +152,10 @@ public:
     bool Execute(Event event) override;
 };
 
-class CastLifebloomOnMainTankAction : public BuffOnMainTankAction
+class CastLifebloomOnMainTankAction : public BuffOnWardAction
 {
 public:
-    CastLifebloomOnMainTankAction(PlayerbotAI* botAI) : BuffOnMainTankAction(botAI, "lifebloom", true) {}
+    CastLifebloomOnMainTankAction(PlayerbotAI* botAI) : BuffOnWardAction(botAI, "lifebloom", true) {}
 
     bool isUseful() override;
 };

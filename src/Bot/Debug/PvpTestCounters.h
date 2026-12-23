@@ -14,6 +14,8 @@
 #include "Occasion.h"
 #include "PvpTestRecordRules.h"
 
+class PlayerbotAI;
+
 // Counters of a bot while a harness match runs (PlayerbotAI::SetPvpTestCounting). The bot fills them, the record
 // writer (PvpTestRecord) reads them; both include this header.
 
@@ -51,16 +53,10 @@ struct PvpTestCcCounters
 // X(enumerator, record name). Adding a counter: one entry at the end of the list.
 // clang-format off
 #define PVPTEST_TACTIC_COUNTERS(X) \
-    /* G1b: per plan-interval sample, the bot's target is the skull (or, without marks, a partner's) */ \
+    /* G1b: per sample (FocusSample.h), the bot's target is the skull (or, without one, a partner's) */ \
     X(FocusSame, "focusSame") \
     /* G1b: the same sample, another target */ \
     X(FocusDiff, "focusDiff") \
-    /* G1b: a new skull after the match's first marks */ \
-    X(PlanSwitch, "planSwitch") \
-    /* G1b: ms from the skull seen immune to the new skull (summed) */ \
-    X(ImmuneSwapMs, "immuneSwapMs") \
-    /* G1b: switches the hold allowed (any verdict, G1b-c) and the bot took */ \
-    X(HoldSwitch, "holdSwitch") \
     /* G4b: CC casts (a CC DR group) that went on the planned CC target (arena: moon; else the kept one) */ \
     X(CcOnTarget, "ccOnTarget") \
     /* G4c: |landing - end of the team's previous loss-of-control CC| of a CC the bot picked as a chain */ \
@@ -111,9 +107,6 @@ struct PvpTestCcCounters
     /* G5b: enemy heals the bot saw finish (the opponent memory's casts seen to their end), counted once per heal \
        by the lowest-guid bot of the group alive in the map */ \
     X(IntHealDone, "intHealDone") \
-    /* G1b-d: ms the bot's target was the skull and out of its reach (melee range for a melee bot, spell range \
-       else) or out of sight, while Hold is active */ \
-    X(SkullOutOfReachMs, "skullOutOfReachMs") \
     /* G5c-c: damage casts the bot let go for an expected cast heal (HoldPolicy 1) */ \
     X(IntHold, "intHold") \
     /* G5c-c: hold episodes (from the first held cast to its reset, a heal kick or the match end) */ \
@@ -235,7 +228,31 @@ struct PvpTestCcCounters
     /* VR8: drinks that gave 2 % of the mana or more */ \
     X(SvDrinkPaid, "svDrinkPaid") \
     /* VR8: mana gained while seated, in tenths of a percent, summed */ \
-    X(SvDrinkMana, "svDrinkMana")
+    X(SvDrinkMana, "svDrinkMana") \
+    /* VA3: ms of the bot's life in each phase of its team's fight (TeamRead.h) */ \
+    X(TrOpeningMs, "trOpeningMs") \
+    X(TrEvenMs, "trEvenMs") \
+    X(TrPushMs, "trPushMs") \
+    X(TrHoldMs, "trHoldMs") \
+    /* VA3: pushes begun; with an enemy's death (not the one that ends the match); ended without; own deaths \
+       within 10 s of those */ \
+    X(TrPushes, "trPushes") \
+    X(TrPushKills, "trPushKills") \
+    X(TrPushFails, "trPushFails") \
+    X(TrPushPrice, "trPushPrice") \
+    /* VA3: readings compared with a mate's while both were free, and those that agreed */ \
+    X(TrPairs, "trPairs") \
+    X(TrSame, "trSame") \
+    /* VA16: ms with a window open (WindowRules.h); windows begun; with the victim's death (not the one that ends the \
+       match); ms with the healer to shut out held, and with the bot on the victim */ \
+    X(TrWindowMs, "trWindowMs") \
+    X(TrWindows, "trWindows") \
+    X(TrWindowKills, "trWindowKills") \
+    X(TrWindowHeldMs, "trWindowHeldMs") \
+    X(TrWindowOnMs, "trWindowOnMs") \
+    /* VA16: readings compared with a mate's while one of the two had a window open, and those on the same victim */ \
+    X(TrWindowPairs, "trWindowPairs") \
+    X(TrWindowSame, "trWindowSame")
 
 enum class TacticCounter : uint8
 {
@@ -312,5 +329,8 @@ struct PvpTestCounterBlock
     // VT7: the chances a tactic had, by kind (Occasion.h)
     Occasion::State Occasions;
 };
+
+// Every bot tick of a counted match: the watchers that count by themselves
+void PvpTestTick(PlayerbotAI* botAI);
 
 #endif

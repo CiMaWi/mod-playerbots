@@ -40,6 +40,11 @@
 // A goal has a source: the planner's own, or an external one (the bridge, WT18). An external goal outranks
 // the planner's until it is done or cancelled. The planner leads every bot that keeps its possessions and whose
 // planner no test holds (Owns; questing WQ.39); any other bot keeps upstream's pick, accept and drop.
+namespace Gather
+{
+struct WayKills;  // WayKillRules.h
+}
+
 namespace Planner::GoalApply
 {
 constexpr std::uint32_t PLAN_WAIT_MS = 10000;    // an idle planner bot waits this long for a late plan, then falls back
@@ -179,6 +184,14 @@ public:
     bool Holds(Goals::GoalKind kind) const
     {
         return (_current.Is() && _current.kind == kind) || (_previous && _previous->kind == kind);
+    }
+
+    // That goal; null: none of the kind
+    Active const* Holding(Goals::GoalKind kind) const
+    {
+        if (_current.Is() && _current.kind == kind)
+            return &_current;
+        return _previous && _previous->kind == kind ? &*_previous : nullptr;
     }
 
     // Minutes since the goal started, 0 without one
@@ -422,6 +435,15 @@ inline GrindPick GrindPickOf(bool led, bool openWorld, Active const& goal, bool 
     if (!led || !openWorld)
         return GrindPick::Upstream;
     return GrindChosen(goal) ? GrindPick::Allow : GrindPick::Drop;
+}
+
+// Economy EC9b (DECISIONS EC.18, WQ.45 point 4): the one named pick beside a chosen grind. The gate above stays shut
+// for "attack anything"; the action "kill on the way" attacks the one creature the pass-by's look offered. Allowed for
+// a bot whose own plan brought gather rates (`led`; no follower), in the open world, not under nofight (testAllows:
+// TestConstraints::StartsFights) and not sick. On a trip too, as a node on the way is
+constexpr bool WayPickAllowed(bool led, bool openWorld, bool testAllows, bool sick)
+{
+    return led && openWorld && testAllows && !sick;
 }
 
 // What an idle bot does
@@ -1024,6 +1046,8 @@ struct BotGoals
     // hides the pass-by gate judged in the running status (GatherPassBy.h)
     std::shared_ptr<Materials::Rates const> gatherRates;
     Gather::Passes passes;
+    // Economy EC9b: the kill on the way it holds (WayKillRules.h), made at its first look for one
+    std::shared_ptr<Gather::WayKills> wayKills;
 };
 
 // The bag capacity now (Planner::NoteBagSlots): true when it changed since the last look; the first look records it

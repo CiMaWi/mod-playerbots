@@ -18,7 +18,9 @@
 #include "BankMailState.h"
 #include "BankRulesInput.h"
 #include "ChatHelper.h"
+#include "ClassReagentReader.h"
 #include "GemReader.h"
+#include "GlyphReader.h"
 #include "GuildTaskMgr.h"
 #include "Item.h"
 #include "ItemDemand.h"
@@ -38,6 +40,7 @@
 #include "ReachRule.h"
 #include "ServerFacade.h"
 #include "SkillPathLive.h"
+#include "SpellIdRules.h"
 #include "StatsWeightCalculator.h"
 #include "TestConstraints.h"
 #include "Upkeep.h"
@@ -106,6 +109,12 @@ ItemUsage ItemUsageValue::Calculate()
         SkillPath::Material const* const material = path ? SkillPath::MaterialOf(*path, itemId) : nullptr;
         if (material && bot->GetSkillValue(material->skill) >= material->dueSkill)
             return bot->GetItemCount(itemId, false) < material->used ? ITEM_USAGE_SKILL : ITEM_USAGE_KEEP;
+
+        // The inputs of its queued crafts for sale and research casts are kept until those are made (economy EC63): an
+        // errand's vendor before its craft bought the ink. The auction label (",bank") does not ask: the post pass
+        // lists the units beyond them (AuctionVisit.cpp ListUnits)
+        if (!parsed.countBank && Planner::SaleCraftUnits(path, itemId))
+            return ITEM_USAGE_KEEP;
 
         // A recipe item the path learns from is kept (economy EC20): bought at the house or a vendor before the
         // skill its item asks for, it is not sold again meanwhile
@@ -194,6 +203,12 @@ ItemUsage ItemUsageValue::Calculate()
     // the test constraint `nouse` sockets nothing, so it keeps no gem for it
     if (proto->Class == ITEM_CLASS_GEM && TestConstraints::UsesItemsOnItsOwn(botAI->testConstraints) &&
         GemReader::WouldSocket(bot, proto))
+        return ITEM_USAGE_KEEP;
+
+    // A glyph one of the bot's talent groups lacks stays in the bags until the buff tick puts it in, the PvP group's
+    // until a battleground or an arena (economy EC62b); any other is stock
+    if (proto->Class == ITEM_CLASS_GLYPH && TestConstraints::UsesItemsOnItsOwn(botAI->testConstraints) &&
+        GlyphReader::Keeps(bot, itemId))
         return ITEM_USAGE_KEEP;
 
     // A weapon the bot will learn to use at a weapon master stays in the bags (WU15a): its visit needs it carried
@@ -1006,6 +1021,10 @@ bool ItemUsageValue::IsItemNeededForUsefullSpell(ItemTemplate const* proto, bool
     if (!guard.Entered())
         return false;
 
+    // The class spells' reagents are one list (ClassReagents.h); the loop reads the profession spells
+    if (IsItemNeededForClassSpell(proto))
+        return true;
+
     for (auto spellId : SpellsUsingItem(proto->ItemId, bot))
     {
         SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
@@ -1015,11 +1034,7 @@ bool ItemUsageValue::IsItemNeededForUsefullSpell(ItemTemplate const* proto, bool
         if (checkAllReagents && !HasItemsNeededForSpell(spellId, proto))
             continue;
 
-        // Class spells consume reagents without creating items; generic profession spells
-        // must not make every trainer recipe's reagent worth hoarding.
-        if (spellInfo->SpellFamilyName != SPELLFAMILY_GENERIC)
-            return true;
-
+        // Generic profession spells must not make every trainer recipe's reagent worth hoarding
         if (SpellGivesSkillUp(spellId, bot))
             return true;
 
@@ -1045,25 +1060,36 @@ bool ItemUsageValue::IsItemNeededForClassSpell(ItemTemplate const* proto)
     return std::binary_search(reagents.begin(), reagents.end(), proto->ItemId);
 }
 
-std::vector<uint32> ItemUsageValue::ClassSpellReagents(Player* bot)
+ClassReagents::Lists ClassReagentReader::Read(Player* bot)
 {
-    std::vector<uint32> items;
+    std::vector<ClassReagents::Spell> spells;
+    uint8 const activeSpec = bot->GetActiveSpec();
     for (auto const& [spellId, spell] : bot->GetSpellMap())
     {
-        if (spell->State == PLAYERSPELL_REMOVED || !spell->Active)
-            continue;
         SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
-        // A spell the server charges no reagents for (Glyph of Renewed Life) uses none
-        if (!info || info->SpellFamilyName == SPELLFAMILY_GENERIC || bot->CanNoReagentCast(info))
+        if (!info || info->SpellFamilyName == SPELLFAMILY_GENERIC)
             continue;
+        SpellInfo const* paid = sSpellMgr->GetSpellInfo(ClassReagents::PaidBy(spellId));
+        if (!paid)
+            continue;
+
+        ClassReagents::Spell entry;
+        entry.spellId = spellId;
+        entry.first = sSpellMgr->GetFirstSpellInChain(spellId);
+        entry.rank = sSpellMgr->GetSpellRank(spellId);
+        bool const removed = spell->State == PLAYERSPELL_REMOVED;
+        entry.usable = SpellIdRules::Usable(removed, spell->Active, spell->specMask, activeSpec);
+        // A spell the server charges no reagents for (Glyph of Renewed Life) uses none
+        entry.free = bot->CanNoReagentCast(paid);
         for (uint8 i = 0; i < MAX_SPELL_REAGENTS; ++i)
-            if (info->ReagentCount[i] > 0 && info->Reagent[i] > 0)
-                items.push_back(static_cast<uint32>(info->Reagent[i]));
+            if (paid->ReagentCount[i] > 0 && paid->Reagent[i] > 0)
+                entry.costs[i] = {static_cast<uint32>(paid->Reagent[i]), paid->ReagentCount[i]};
+        spells.push_back(entry);
     }
-    std::sort(items.begin(), items.end());
-    items.erase(std::unique(items.begin(), items.end()), items.end());
-    return items;
+    return ClassReagents::Read(std::move(spells));
 }
+
+std::vector<uint32> ItemUsageValue::ClassSpellReagents(Player* bot) { return ClassReagentReader::Read(bot).kept; }
 
 static SpellInfo const* GetTemporaryEnchantSpell(ItemTemplate const* proto)
 {
@@ -1260,10 +1286,10 @@ std::vector<uint32> ItemUsageValue::SpellsUsingItem(uint32 itemId, Player* bot)
         if (bot->CanNoReagentCast(spellInfo))
             continue;
 
-        // Profession spells are generic-family; only their crafting spells (CREATE_ITEM) count.
-        // Class spells (poisons, oils, water walking, ...) consume reagents without creating items.
-        if (spellInfo->Effects[EFFECT_0].Effect != SPELL_EFFECT_CREATE_ITEM &&
-            spellInfo->SpellFamilyName == SPELLFAMILY_GENERIC)
+        // Profession spells are generic-family; only their crafting spells (CREATE_ITEM) count. Class spells are
+        // not read here: their reagents are one list (ClassSpellReagents).
+        if (spellInfo->Effects[EFFECT_0].Effect != SPELL_EFFECT_CREATE_ITEM ||
+            spellInfo->SpellFamilyName != SPELLFAMILY_GENERIC)
             continue;
 
         for (uint8 i = 0; i < MAX_SPELL_REAGENTS; i++)

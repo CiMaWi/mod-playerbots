@@ -24,6 +24,19 @@ public:
     bool IsActive() override;
 };
 
+// PvP survival VR17: a member who fights players is rooted or slowed, and an enemy is on it or its own target is out
+// of reach
+class MastersCallOnPartyTrigger : public Trigger
+{
+public:
+    static constexpr float YARDS = 25.0f;
+
+    MastersCallOnPartyTrigger(PlayerbotAI* botAI) : Trigger(botAI, "master's call on party") {}
+
+    std::string const GetTargetName() override { return "party member snared target"; }
+    bool IsActive() override;
+};
+
 class HunterAspectOfTheWildTrigger : public BuffTrigger
 {
 public:

@@ -49,11 +49,12 @@
 #include "EarnFeed.h"
 #include "EnemyPicture.h"
 #include "FlightMap.h"
-#include "FocusStrategy.h"
 #include "FriendMgr.h"
 #include "GatherLive.h"
 #include "GatherNodeMgr.h"
+#include "GatherPassBy.h"
 #include "GlobalScript.h"
+#include "GlyphReader.h"
 #include "GroupPlaces.h"
 #include "GroupPurposeMgr.h"
 #include "GuildTaskMgr.h"
@@ -75,6 +76,7 @@
 #include "ObjectiveTokens.h"
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
+#include "PlaceFeed.h"
 #include "PlannerFishing.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
@@ -557,9 +559,13 @@ public:
 
         // G0j-b: a lab copy logged out by another path than LogoutPlayerBot, before the logout's save
         LabCopyMgr::Instance().OnLogout(player);
+        // Economy EC9b: a pet held at a kill on the way is saved with its own react state
+        if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player))
+            GatherPassBy::FreeWayPet(botAI);
         LoadoutStore::OnLogout(player);  // WLO4: its stored Items are freed, their rows stay
         // WLO6b: its PvP buy picks are dropped
         Loadout::ForgetBuyPick(player->GetGUID().GetCounter());
+        GlyphReader::Forget(player->GetGUID().GetCounter());
     }
 
     void OnPlayerCreatureKillCredit(Player* player, Creature* killed) override
@@ -1021,6 +1027,7 @@ public:
         Awareness::LoadGraveSides();  // AW38a: which side may use each grave, one query before any bot dies
         BotProfessionMgr::instance().Load();  // One query for all rows, before any bot logs in; registers its forget
         EarnFeed::Load();                     // The bots' income records (economy EC4): the same
+        PlaceFeed::Load();                    // The greedy bots' memory of places (economy EC36b): the same
         WorldPvp::LoadKept();                 // The bots' enthusiasm and killers (WP60): the same
         // The shipped travel graph loads on its own thread and never delays the world; IsReady() tells users
         // Route searches run on the route service's own workers; it refuses requests until the graph is ready
@@ -1239,7 +1246,6 @@ public:
     {
         SidePlans::End(bg->GetInstanceID());
         BGTactics::ClearBotStrategies(bg->GetInstanceID());
-        FocusClearArenaMarks(bg);          // Map thread: the team plan's skull and moon go
         MatchLog::OnEnd(bg, winnerTeam);   // Map thread: an arena's record
         PvpGearMgr::QueueMatchEnd(bg);     // Map thread: a rated arena's players get a buy check on the world thread
         BotProfileMgr::QueueMatchEnd(bg);  // Map thread: the bots' skill growth (Playerbots.Skill.Growth.Enable)

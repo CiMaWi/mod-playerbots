@@ -14,9 +14,10 @@
 
 #include "ArenaDefensive.h"
 #include "ArenaDrink.h"
-#include "ArenaFocusChecks.h"
+#include "ArenaFocusTarget.h"
 #include "ArenaInterruptSim.h"
 #include "BotAttributesChecks.h"
+#include "FocusSample.h"
 #include "NaturalCast.h"
 #include "NaturalMove.h"
 #include "NaturalPath.h"
@@ -54,7 +55,12 @@ inline constexpr std::array<TacticSuite, 14> TACTIC_SUITES = {{
      { RunReactionChecks(check, say, inputs.Reaction, inputs.CurveExponent); }},
     {"attributes",
      [](TacticCheck const& check, TacticSay const& say, TacticSuiteInputs const&) { RunAttributesChecks(check, say); }},
-    {"focus", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunFocusChecks(check); }},
+    {"focus",
+     [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&)
+     {
+         RunFocusSampleChecks(check);
+         ArenaFocusTargetTest::RunFocusTargetSelftest(check);
+     }},
     {"defensive",
      [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunDefensiveChecks(check); }},
     {"fake", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunFakeChecks(check); }},

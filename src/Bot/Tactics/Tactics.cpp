@@ -20,7 +20,7 @@
 #include "ArenaCcSpells.h"
 #include "ArenaDefensive.h"
 #include "ArenaDrink.h"
-#include "ArenaFocus.h"
+#include "ArenaFocusConfig.h"
 #include "ArenaInterrupt.h"
 #include "ArenaInterruptSpells.h"
 #include "BotAttributes.h"
@@ -31,7 +31,8 @@
 #include "Chat.h"
 #include "ControlStrategy.h"
 #include "EngineRules.h"
-#include "FocusState.h"
+#include "FocusBasics.h"
+#include "FocusTargetState.h"
 #include "Group.h"
 #include "Item.h"
 #include "NaturalCast.h"
@@ -128,15 +129,12 @@ void RunScopeSelftest(ChatHandler* handler)
     }
 
     // DT.9 spot checks
-    check(TACTIC_DEFINITIONS[static_cast<uint32>(TacticId::Plan)].DefaultScope ==
-              (TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND),
-          "plan");
     check(TACTIC_DEFINITIONS[static_cast<uint32>(TacticId::Drink)].DefaultScope ==
               (TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND),
           "drink");
-    check(TACTIC_DEFINITIONS[static_cast<uint32>(TacticId::Hold)].DefaultScope ==
+    check(TACTIC_DEFINITIONS[static_cast<uint32>(TacticId::Trinket)].DefaultScope ==
               (TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD),
-          "hold");
+          "trinket");
     check(TACTIC_DEFINITIONS[static_cast<uint32>(TacticId::OwnCc)].DefaultScope == TACTIC_SCOPE_ALL, "owncc");
     check(!FindTactic("moon"), "unknown tactic found");
 
@@ -203,23 +201,23 @@ void RunScopeSelftest(ChatHandler* handler)
     check(!ParseTacticScope("Arena,", scope, error), "parse 'Arena,' accepted");
 
     // Mask edits
-    uint32 const hold = TacticBit(TacticId::Hold);
+    uint32 const trinket = TacticBit(TacticId::Trinket);
     uint32 const cc = TacticBit(TacticId::Cc);
     uint32 mask = 0;
-    check(ApplyTacticMaskEdit(hold | cc, "", mask, error) && mask == 0, "empty edit");
-    check(ApplyTacticMaskEdit(0, "+hold", mask, error) && mask == hold, "+hold");
-    check(ApplyTacticMaskEdit(hold | cc, "-hold", mask, error) && mask == cc, "-hold");
-    check(ApplyTacticMaskEdit(0, "+hold,+CC", mask, error) && mask == (hold | cc), "+hold,+CC");
-    check(ApplyTacticMaskEdit(0, "+hold,-hold", mask, error) && mask == 0, "+hold,-hold");
+    check(ApplyTacticMaskEdit(trinket | cc, "", mask, error) && mask == 0, "empty edit");
+    check(ApplyTacticMaskEdit(0, "+trinket", mask, error) && mask == trinket, "+trinket");
+    check(ApplyTacticMaskEdit(trinket | cc, "-trinket", mask, error) && mask == cc, "-trinket");
+    check(ApplyTacticMaskEdit(0, "+trinket,+CC", mask, error) && mask == (trinket | cc), "+trinket,+CC");
+    check(ApplyTacticMaskEdit(0, "+trinket,-trinket", mask, error) && mask == 0, "+trinket,-trinket");
     check(ApplyTacticMaskEdit(0, "+all,-cc", mask, error) && mask == (TACTIC_ALL_MASK & ~cc), "+all,-cc");
     check(ApplyTacticMaskEdit(TACTIC_ALL_MASK, "-all", mask, error) && mask == 0, "-all");
-    check(!ApplyTacticMaskEdit(0, "hold", mask, error), "edit without sign accepted");
+    check(!ApplyTacticMaskEdit(0, "trinket", mask, error), "edit without sign accepted");
     check(!ApplyTacticMaskEdit(0, "+moon", mask, error), "unknown tactic accepted");
-    check(!ApplyTacticMaskEdit(0, "+hold,,-cc", mask, error), "empty entry accepted");
+    check(!ApplyTacticMaskEdit(0, "+trinket,,-cc", mask, error), "empty entry accepted");
     check(FormatTacticMask(0) == "none", "format of the empty mask");
-    check(ParseTacticSet("hold+CC", mask, error) && mask == (hold | cc), "set hold+CC");
-    check(!ParseTacticSet("", mask, error) && !ParseTacticSet("hold+", mask, error) &&
-              !ParseTacticSet("-cc", mask, error) && !ParseTacticSet("hold+moon", mask, error),
+    check(ParseTacticSet("trinket+CC", mask, error) && mask == (trinket | cc), "set trinket+CC");
+    check(!ParseTacticSet("", mask, error) && !ParseTacticSet("trinket+", mask, error) &&
+              !ParseTacticSet("-cc", mask, error) && !ParseTacticSet("trinket+moon", mask, error),
           "a set is names joined by '+': none empty, no sign, no unknown name");
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)
     {
@@ -1183,14 +1181,14 @@ void RunCcSelftest(ChatHandler* handler)
               "a patient bot does not hold its CC for the kill window, or a neutral one does");
     }
 
-    // 11. The option table: the classes with a CC usable on players (the moon mark), one row per action
+    // 11. The option table: the classes with a CC usable on players, one row per action
     {
         bool classes = true;
         for (uint8 playerClass :
              {CLASS_MAGE, CLASS_DRUID, CLASS_HUNTER, CLASS_WARLOCK, CLASS_ROGUE, CLASS_PRIEST, CLASS_PALADIN})
             classes = classes && CcClassHasOption(playerClass);
 
-        // G4d: the warrior, the shaman and the death knight have a row now (their teams get the moon mark)
+        // G4d: the warrior, the shaman and the death knight have a row now
         for (uint8 playerClass : {CLASS_WARRIOR, CLASS_SHAMAN, CLASS_DEATH_KNIGHT})
             classes = classes && CcClassHasOption(playerClass);
 
@@ -2203,37 +2201,8 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
         attributeTemplate ? Acore::StringFormat(", from template guid {}", attributeTemplate) : std::string(),
         FormatBotAttributes(botAI->GetTactics().GetAttributes()));
 
-    // The target hold and the team plan (G1b, FocusState.h)
-    FocusBotState& focus = botAI->GetTactics().GetFocusState();
-    HoldParams const& holdParams = focus.Params.Hold;
-    TeamParams const& teamParams = focus.Params.Team;
-    handler->PSendSysMessage(
-        "  focus hold: {} ms, hysteresis {}, execute {} % at {} %, follow {} % after {} ms, sight {} ms",
-        holdParams.HoldMs, holdParams.HysteresisPct, holdParams.ExecChance, holdParams.ExecPct, holdParams.FollowChance,
-        holdParams.FollowDelayMs, holdParams.LosLostMs);
-    handler->PSendSysMessage(
-        "  focus plan: every {} ms, hold {} ms, hysteresis {}, execute {} % at {} %, defensive swap {}, margin {}, "
-        "remark delay {} ms, min {} ms, human mark respect {} ms, sight {} ms; addon knowledge {}",
-        teamParams.PlanIntervalMs, teamParams.HoldMs, teamParams.HysteresisPct, teamParams.ExecChance,
-        teamParams.ExecPct, teamParams.DefensiveSwapPct, teamParams.StrongMargin, teamParams.RemarkDelayMs,
-        teamParams.MinRemarkMs, teamParams.HumanMarkRespectMs, teamParams.LosLostMs,
-        focus.AddonKnowledge ? "yes" : "no");
     uint32 const nowMs = getMSTime();
-    FocusHoldState const& holdState = focus.Hold;
-    std::string verdicts;
-    for (uint8 index = 0; index < FOCUS_HOLD_VERDICTS; ++index)
-    {
-        if (holdState.Verdicts[index])
-            verdicts += Acore::StringFormat("{}{} {}", verdicts.empty() ? "" : ", ", FocusVerdictName(index),
-                                            holdState.Verdicts[index]);
-    }
-
-    handler->PSendSysMessage(
-        "  hold: target {} for {} ms, last answer {}; answers [{}]; switches {}; skull out of reach {} ms",
-        holdState.HeldGuid.IsEmpty() ? std::string("none") : GuidName(holdState.HeldGuid),
-        holdState.HeldGuid.IsEmpty() ? 0u : getMSTimeDiff(holdState.HeldSinceMs, nowMs),
-        holdState.LastVerdict < FOCUS_HOLD_VERDICTS ? FocusVerdictName(holdState.LastVerdict) : "none", verdicts,
-        holdState.Switches, holdState.SkullOutOfReachMs);
+    auto const nameOf = [](ObjectGuid guid) { return guid.IsEmpty() ? std::string("none") : GuidName(guid); };
     // The Interrupt tactic (G5b): the numbers at the bot's skill and Patience, and its decisions so far
     {
         PlayerbotAIConfig const& config = sPlayerbotAIConfig;
@@ -2270,41 +2239,10 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
             std::count_if(decisions.KickSpells.begin(), decisions.KickSpells.end(),
                           [](InterruptKickSpell const& kick) { return kick.SpellId != 0; }));
     }
-    FocusMatchState const& match = focus.Match;
-    auto const enemyName = [&match](int8 index)
-    {
-        return index >= 0 && index < static_cast<int8>(match.EnemyCount) ? GuidName(match.Enemies[index].Guid)
-                                                                         : std::string("none");
-    };
-    auto const iconName = [](ObjectGuid guid) { return guid.IsEmpty() ? std::string("none") : GuidName(guid); };
-    std::string remarks;
-    for (uint8 index = 0; index < FOCUS_REMARK_REASONS; ++index)
-    {
-        if (match.Remarks[index])
-            remarks += Acore::StringFormat("{}{} {}", remarks.empty() ? "" : ", ",
-                                           RemarkReasonName(static_cast<RemarkReason>(index)), match.Remarks[index]);
-    }
-
-    handler->PSendSysMessage(
-        "  plan: match {} ({}), team cc {} physical {}; kill {} cc {} ({}, held {} ms more); skull {} moon {}; "
-        "pending {} ({} ms ago); remarks [{}]; switches {}, marks {}, margin re-marks {}, marks counted as a real "
-        "player's {}",
-        match.MatchId, match.Planner ? "planner" : "not the planner", match.Team.CcCapable ? "yes" : "no",
-        match.Team.PhysicalTeam ? "yes" : "no", enemyName(match.Plan.Kill), enemyName(match.Plan.Cc),
-        PlanReasonName(match.Plan.Reason),
-        FocusBefore(nowMs, match.Plan.HeldUntilMs) ? match.Plan.HeldUntilMs - nowMs : 0, iconName(match.SeenSkull),
-        iconName(match.SeenMoon), RemarkEventName(match.PendingEvent),
-        match.PendingEvent == RemarkEvent::None ? 0u : getMSTimeDiff(match.EventAtMs, nowMs), remarks,
-        match.PlanSwitches, match.MarkWrites, match.MarginRemarks, match.HumanMarksSeen);
-
-    // G1b-c's moon and G4b's crowd control (the bot's own state; nothing of it is shared with the team, DT.1)
-    handler->PSendSysMessage("  moon: mode {}, capable {}, releases {}, blocked {} ms more", match.MoonMode,
-                             match.MoonCapable ? "yes" : "no", match.MoonReleases,
-                             FocusBefore(nowMs, match.MoonBlockedUntilMs) ? match.MoonBlockedUntilMs - nowMs : 0);
     // G4e: the focus target (the Dexterity gate, the moon's share by Teamwork, the pick and the actions on it)
     {
         PlayerbotAIConfig const& config = sPlayerbotAIConfig;
-        FocusTargetState const& target = focus.Target;
+        FocusTargetState const& target = botAI->GetTactics().GetFocusTarget();
         uint8 const dexterity = botAI->GetTactics().GetAttribute(BotAttribute::Dexterity);
         uint8 const threshold = config.NaturalReaction.Ease.FocusDexterity;
         uint8 const teamwork =
@@ -2329,7 +2267,7 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
         handler->PSendSysMessage(
             "  defensive: {}, protect {}; burst {} % in {} ms, line {} % (+{} focused by {}), critical {} %, "
             "opener {} % ({}), late {} ms; now lost {} %, focused by {}; pressed {} (last {}, {} ms ago), self {}, "
-            "partner {}; protect line {} %; burst holds {} (memory {}, lead {} %)",
+            "partner {}; protect line {} %; memory {}, lead {} %",
             botAI->TacticEnabledHere(TacticId::Defensive) ? "on here" : "off here",
             botAI->TacticEnabledHere(TacticId::Protect) ? "on here" : "off here", params.BurstLossPct, params.WindowMs,
             params.HpPct, params.FocusedHpBonusPct, params.FocusedMinEnemies, params.CriticalHpPct, params.OpenerPct,
@@ -2337,7 +2275,7 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
             defensive.Ring.LostPct(nowMs, hpPct, params.WindowMs), defensive.FocusedBy, defensive.Presses,
             DefensiveReasonName(defensive.LastReason),
             defensive.LastPressMs ? getMSTimeDiff(defensive.LastPressMs, nowMs) : 0u, defensive.SelfUses,
-            defensive.PartnerUses, params.ProtectHpPct, defensive.Holds, params.OpponentKnows ? "known" : "unknown",
+            defensive.PartnerUses, params.ProtectHpPct, params.OpponentKnows ? "known" : "unknown",
             params.OpponentLeadPct);
     }
     // G5e: the Fake tactic (its numbers, what it decided, cancelled and baited, the kicks it saw)
@@ -2432,8 +2370,8 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
         "  cc: dr aware {}, chains {}, wrong target {} %, own break {} %, hold {} ms; rows [{}]; target {}; last pick "
         "{} on {}; casts {}",
         cc.Params.DrAware ? "yes" : "no", cc.Params.Chains ? "yes" : "no", cc.Params.WrongTargetPct,
-        cc.Params.OwnBreakPct, cc.Params.HoldMs, ccRows, iconName(cc.CcTarget),
-        cc.PickRow != CC_NO_ROW ? CC_OPTIONS[cc.PickRow].Action : "none", iconName(cc.PickTarget), cc.Casts);
+        cc.Params.OwnBreakPct, cc.Params.HoldMs, ccRows, nameOf(cc.CcTarget),
+        cc.PickRow != CC_NO_ROW ? CC_OPTIONS[cc.PickRow].Action : "none", nameOf(cc.PickTarget), cc.Casts);
     handler->PSendSysMessage(
         "  cc chain: {}, lead {} ms, waits {}, chained {}, last gap {} ms, re-cc {}, react {} ms ({}), guard mutes {}",
         !cc.Params.Chains                           ? "no (skill)"
@@ -2449,7 +2387,7 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
         uint8 const pickGroup = cc.Spells[cc.PickRow].Group;
         handler->PSendSysMessage(
             "  cc pick levels: {} ({}) on {}: memory {}, core {}", CC_OPTIONS[cc.PickRow].Action,
-            PVPTEST_DR_GROUP_NAMES[pickGroup % PVPTEST_DR_GROUP_COUNT], iconName(cc.PickTarget),
+            PVPTEST_DR_GROUP_NAMES[pickGroup % PVPTEST_DR_GROUP_COUNT], nameOf(cc.PickTarget),
             static_cast<uint32>(cc.Memory.Level(cc.PickTarget.GetRawValue(), pickGroup, nowMs)),
             static_cast<uint32>(pickUnit->GetDiminishing(static_cast<DiminishingGroup>(pickGroup))));
     }
@@ -2484,7 +2422,7 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
         CcBreakerAction(cc.BreakWith),
         cc.BreakWith == CcBreaker::None ? "" : (cc.BreakMatters ? " (matters)" : " (wasted)"), cc.Breaks,
         cc.WastedBreaks, cc.LastBreakAgeMs, cc.Params.BreakLowHealthPct,
-        onOff(botAI->TacticEnabledHere(TacticId::Dispel)), iconName(cc.DispelTarget),
+        onOff(botAI->TacticEnabledHere(TacticId::Dispel)), nameOf(cc.DispelTarget),
         cc.DispelSpell ? cc.DispelSpell : "none", cc.Dispels, cc.LastDispelAgeMs, trinketReady, nowMs);
 
     // OwnCc (G4b-b): what the bot keeps out of its targets now, its swing
@@ -2499,9 +2437,7 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
                                  : CC_EXCLUDE_REFRESH_MS,
                              victim ? GuidName(victim->GetGUID()) : std::string("none"), nowMs);
 
-    // getMSTime stamps, comparable with the force's: G1b's forced proof polls these
-    handler->PSendSysMessage("  timing: now {} ms, current target {}, last mark at {} ms", nowMs,
-                             iconName(botAI->GetBot()->GetTarget()), match.LastMarkMs);
+    handler->PSendSysMessage("  timing: now {} ms, current target {}", nowMs, nameOf(botAI->GetBot()->GetTarget()));
 
     std::array<ObjectGuid, TACTIC_FIGHT_ENEMIES_MAX> enemies;
     uint32 const enemyCount = botAI->GetTactics().GetFightEnemiesSnapshot(enemies);

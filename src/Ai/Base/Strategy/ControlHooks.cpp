@@ -19,7 +19,7 @@
 #include "CcState.h"
 #include "ControlAuras.h"
 #include "DefensiveTacticStrategy.h"
-#include "FocusState.h"
+#include "FocusBasics.h"
 #include "Group.h"
 #include "Map.h"
 #include "ObjectAccessor.h"

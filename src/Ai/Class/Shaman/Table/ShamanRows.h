@@ -112,6 +112,10 @@ inline constexpr auto CasterTotemRows = spec::Rows(
     Totem("nature resistance totem", "no air totem", "nature resistance"),
     Totem("grounding totem", "no air totem", "grounding"));
 
+// Survive, against players: Stoneclaw Totem with its glyph is a shield on the bot every 30 s, so at medium health
+inline constexpr auto StoneclawShieldRow =
+    spec::Rows(spec::Defensive("stoneclaw totem", spec::HealthTier::Medium).When(spec::Trigger("stoneclaw shield")));
+
 // Rotation, above the set totems, against players (class matchups VM6, VM7): Tremor Totem while an enemy may have a
 // fear, else Earthbind under a melee player that comes for the bot; Grounding Totem for a cast at the party it can
 // take. "no earth totem" and "no air totem" leave them standing

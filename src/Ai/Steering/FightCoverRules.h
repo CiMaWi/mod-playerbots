@@ -798,14 +798,14 @@ inline bool Covered(Floor const& floor, Sweep const& sweep, std::uint16_t cell)
 
 // Cells no answer may lie on or beside, whoever sees them; near(cell) says which. Of a sweep that is halved
 template <class Near>
-void Spoil(Sweep& sweep, Floor const& floor, Near const& near)
+void Spoil(Sweep& sweep, Floor const& floor, Near const& isNear)
 {
 #ifndef FIGHT_COVER_RIGHT
     if (Wrong(Mutant::ForgetsDiscs))
         return;
 #endif
     for (std::size_t c = 0; c < floor.cells.size(); ++c)
-        if (near(floor.cells[c]))
+        if (isNear(floor.cells[c]))
             sweep.sight[c] = Sight::Seen;
 }
 

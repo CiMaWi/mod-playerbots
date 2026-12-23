@@ -145,8 +145,8 @@ AnswerRules::Tool ToolOf(uint32 spellId)
     for (std::size_t i = 0; i < facts.effects.size() && i < MAX_SPELL_EFFECTS; ++i)
     {
         SpellEffectInfo const& effect = info->Effects[i];
-        facts.effects[i] = AnswerRules::Effect{effect.Effect, effect.ApplyAuraName, effect.CalcValue(),
-                                               effect.MiscValue, OnEnemy(effect)};
+        facts.effects[i] = AnswerRules::Effect{effect.Effect, static_cast<uint32>(effect.ApplyAuraName),
+                                               effect.CalcValue(), effect.MiscValue, OnEnemy(effect)};
     }
     return AnswerRules::ToolOf(facts);
 }
@@ -213,6 +213,15 @@ bool Ready(Player* bot, uint32 spellId)
                static_cast<int32>(bot->GetPower(static_cast<Powers>(info->PowerType)));
 }
 
+bool KeepsManaForIceBlock(Player* bot)
+{
+    constexpr uint32 SPELL_ICE_BLOCK = 45438;
+    constexpr uint32 SPELL_HYPOTHERMIA = 41425;
+    constexpr float LAST_MANA = 15.0f;
+    return bot->getClass() == CLASS_MAGE && bot->GetPowerPct(POWER_MANA) < LAST_MANA && Live::FightsPlayers(bot) &&
+           !bot->HasAura(SPELL_HYPOTHERMIA) && Ready(bot, SPELL_ICE_BLOCK);
+}
+
 float LiveAfter(PlayerbotAI* botAI, uint32 spellId, AnswerRules::Tool const& tool, float physicalShare)
 {
     Player* const bot = botAI->GetBot();
@@ -253,7 +262,7 @@ Pick Choose(PlayerbotAI* botAI)
             continue;
         CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(context->GetAction(std::string(row.action)));
         uint32 const spellId = cast ? context->GetValue<uint32>("spell id", cast->getSpell())->Get() : 0;
-        if (!Ready(bot, spellId))
+        if (!Ready(bot, spellId) || (row.action == "mana shield" && KeepsManaForIceBlock(bot)))
             continue;
         AnswerRules::Tool const tool = ToolOf(spellId);
         if (!tool.instant || tool.stops)

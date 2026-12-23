@@ -14,10 +14,12 @@
 #include <string>
 #include <unordered_map>
 
+#include "AmmoFit.h"
 #include "Bag.h"
 #include "BuyPriceRules.h"
 #include "Creature.h"
 #include "DBCStores.h"
+#include "GlyphReader.h"
 #include "InventorySlots.h"
 #include "Item.h"
 #include "LoadoutGrantRules.h"
@@ -317,7 +319,7 @@ void RefreshBuyPick(Player* bot)
         for (uint8 slot = 0; slot < LoadoutStoreRules::SLOTS; ++slot)
             if (Item* item = setItems[slot])
                 state.set[slot] = {item->GetEntry(), uint8(item->GetTemplate()->InventoryType),
-                                   calc.CalculateItem(item->GetEntry(), item->GetItemRandomPropertyId(), slot)};
+                                   AmmoFit::Disarms(bot, item->GetTemplate()) ? 0.0f : calc.CalculatePiece(item, slot)};
 
         // The vendors: the spawns that trade with the bot; without the index (before its build) the pick names none
         std::vector<LoadoutRules::VendorSpawn> spawns;
@@ -352,7 +354,8 @@ void RefreshBuyPick(Player* bot)
                     continue;
 
                 ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item.Entry);
-                if (!proto || proto->RequiredLevel > state.level || !mgr.CanWear(bot, item))
+                if (!proto || proto->RequiredLevel > state.level || !mgr.CanWear(bot, item) ||
+                    AmmoFit::Disarms(bot, proto))
                     continue;
 
                 // The nearest vendor that sells it at this price and trades with the bot; none: not offered
@@ -428,7 +431,7 @@ void UpdateBuyPicks(uint32 diff)
     sinceFill += diff;
     if (pickQueue.empty())
     {
-        if (sinceFill < PICK_REFRESH_MS || !PvpGearMgr::Instance().IsLoaded())
+        if (sinceFill < PICK_REFRESH_MS)
             return;
 
         sinceFill = 0;
@@ -441,7 +444,10 @@ void UpdateBuyPicks(uint32 diff)
         Player* bot = ObjectAccessor::FindPlayer(pickQueue.front());
         pickQueue.pop_front();
         if (bot && bot->IsInWorld())
+        {
             RefreshBuyPick(bot);
+            GlyphReader::Refresh(bot);
+        }
     }
 }
 

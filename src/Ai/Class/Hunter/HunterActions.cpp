@@ -20,6 +20,8 @@
 // Only a living pet comes when called
 bool CastCallPetAction::isUseful() { return PetLifeOf(bot) == PetLife::Alive && CastBuffSpellAction::isUseful(); }
 
+bool CastMastersCallAction::isUseful() { return PetLifeOf(bot) == PetLife::Alive && CastBuffSpellAction::isUseful(); }
+
 bool CastViperStingAction::isUseful()
 {
     return CastAuraSpellAction::isUseful() && AI_VALUE2(uint8, "mana", "self target") < 50 &&

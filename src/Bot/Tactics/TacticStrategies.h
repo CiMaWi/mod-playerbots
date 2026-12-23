@@ -30,27 +30,23 @@ struct TacticStrategyRow
     uint32 Tactics;  // the tactics that want the strategy
     char const* Strategy;
     TacticEngine Engine;
-    bool ArenaOnly;  // only in an engine built in an arena
     bool Cleanser;   // only for a class that dispels its partner's crowd control
 };
 
-constexpr uint32 TACTICS_HOLD_PLAN = TacticBit(TacticId::Hold) | TacticBit(TacticId::Plan);
 constexpr uint32 TACTICS_CC = TacticBit(TacticId::Cc) | TacticBit(TacticId::OwnCc);
 
-constexpr std::array<TacticStrategyRow, 13> TACTIC_STRATEGY_ROWS = {{
-    {TACTICS_HOLD_PLAN, "pvp hold", TacticEngine::Combat, false, false},
-    {TACTICS_HOLD_PLAN, "arena focus", TacticEngine::Combat, true, false},
-    {TACTICS_CC, "tactic cc", TacticEngine::Combat, false, false},
-    {TACTICS_CC, "pvp cc", TacticEngine::Combat, false, false},
-    {TacticBit(TacticId::Trinket), "tactic trinket", TacticEngine::Combat, false, false},
-    {TacticBit(TacticId::Trinket), "pvp trinket", TacticEngine::Combat, false, false},
-    {TacticBit(TacticId::Interrupt), "tactic interrupt", TacticEngine::Combat, false, false},
-    {TacticBit(TacticId::Defensive), "tactic defensive", TacticEngine::Combat, false, false},
-    {TacticBit(TacticId::Drink), "tactic drink", TacticEngine::Combat, false, false},
-    {TacticBit(TacticId::Dispel), "tactic dispel", TacticEngine::Combat, false, true},
-    {TacticBit(TacticId::Drink), "tactic drink", TacticEngine::BattlegroundNonCombat, false, false},
-    {TacticBit(TacticId::Search), "tactic search", TacticEngine::Combat, false, false},
-    {TacticBit(TacticId::Search), "tactic search", TacticEngine::NonCombat, false, false},
+constexpr std::array<TacticStrategyRow, 11> TACTIC_STRATEGY_ROWS = {{
+    {TACTICS_CC, "tactic cc", TacticEngine::Combat, false},
+    {TACTICS_CC, "pvp cc", TacticEngine::Combat, false},
+    {TacticBit(TacticId::Trinket), "tactic trinket", TacticEngine::Combat, false},
+    {TacticBit(TacticId::Trinket), "pvp trinket", TacticEngine::Combat, false},
+    {TacticBit(TacticId::Interrupt), "tactic interrupt", TacticEngine::Combat, false},
+    {TacticBit(TacticId::Defensive), "tactic defensive", TacticEngine::Combat, false},
+    {TacticBit(TacticId::Drink), "tactic drink", TacticEngine::Combat, false},
+    {TacticBit(TacticId::Dispel), "tactic dispel", TacticEngine::Combat, true},
+    {TacticBit(TacticId::Drink), "tactic drink", TacticEngine::BattlegroundNonCombat, false},
+    {TacticBit(TacticId::Search), "tactic search", TacticEngine::Combat, false},
+    {TacticBit(TacticId::Search), "tactic search", TacticEngine::NonCombat, false},
 }};
 
 // The classes whose cleanses free a partner of crowd control: paladin 2, priest 5, shaman 7 (SharedDefines.h's
@@ -60,8 +56,7 @@ constexpr bool TacticCleanser(uint8 classId) { return classId == 2 || classId ==
 // Is the row's strategy in an engine built in this context for a bot with this mask
 constexpr bool TacticRowWanted(TacticStrategyRow const& row, uint32 mask, TacticContext built, bool cleanser)
 {
-    return ((mask | TacticsInBaseScope(built)) & row.Tactics) != 0 &&
-           (!row.ArenaOnly || built == TacticContext::Arena) && (!row.Cleanser || cleanser);
+    return ((mask | TacticsInBaseScope(built)) & row.Tactics) != 0 && (!row.Cleanser || cleanser);
 }
 
 #endif

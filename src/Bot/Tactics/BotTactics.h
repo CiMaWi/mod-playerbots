@@ -13,6 +13,7 @@
 
 #include "BotSkill.h"
 #include "Define.h"
+#include "FocusSample.h"
 #include "NaturalReaction.h"
 #include "ObjectGuid.h"
 #include "TacticGate.h"
@@ -28,7 +29,7 @@ struct CcBotState;
 struct DefensiveBotState;
 struct DrinkBotState;
 struct FakeBotState;
-struct FocusBotState;
+struct FocusTargetState;
 struct InterruptBotState;
 struct PathBotState;
 struct TrackBotState;
@@ -91,9 +92,9 @@ public:
     void NoteTacticUse(TacticId id) const;
     // The tactic states below are made at first use, their numbers from the bot's skill (SetSkill recomputes the
     // numbers of the states that exist).
-    // Target hold and team plan (FocusState.h, G1b): the cached FocusParams and the hold's and the plan's state.
-    // Touched by the bot's own update; the GM commands read and force it on the world thread while the maps wait.
-    FocusBotState& GetFocusState();
+    // The focus target (FocusTargetState.h, G4e). The bot's own update; the GM commands on the world thread while the
+    // maps wait.
+    FocusTargetState& GetFocusTarget();
     // Crowd control (CcState.h, G4b): the cached CcParams, the DR memory, the rank-resolved table and the trigger's
     // answer. The bot's own update and the aura hooks on its map thread; the GM commands on the world thread.
     CcBotState& GetCcState();
@@ -144,6 +145,8 @@ private:
     friend struct TacticHooks;  // the tactic states where the base AI reads them
 
     void LogLiveMiss() const;
+    // OnCheck, while the harness counts: tactics.focusSame / focusDiff in an arena fight (CF.340)
+    void SampleFocus(uint32 nowMs);
     // The miss switch's tactics bits (TimingRow, PreGateStep; PlayerbotAI::LogPreGateMisses)
     void LogPreGateMisses(uint32 work) const;
 
@@ -157,7 +160,8 @@ private:
     bool timingCombat = false;
     bool cadenceCombat = false;
     bool stretchOff = false;
-    std::unique_ptr<FocusBotState> focusState;          // made at first use (GetFocusState); complete in BotTactics.cpp
+    FocusSampleState focusSample;
+    std::unique_ptr<FocusTargetState> focusTarget;  // made at first use (GetFocusTarget); complete in BotTactics.cpp
     std::unique_ptr<CcBotState> ccState;                // made at first use (GetCcState); complete in BotTactics.cpp
     std::unique_ptr<InterruptBotState> interruptState;  // made at first use (GetInterruptState); the same
     std::unique_ptr<DefensiveBotState> defensiveState;  // the same (GetDefensiveState)

@@ -2393,12 +2393,16 @@ bool MoveToLootAction::Execute(Event /*event*/)
         lootWatch = MoveToLootRules::Watch{};
         availableLoot->DeferLoot(loot.guid, "walk");
         if (WorldLog::Active())
-            EventLog::Emit(bot, EventLog::EventType::TravelLootDefer, why, 0,
+            EventLog::Emit(bot, EventLog::EventType::TravelLootDefer, why, static_cast<uint32>(refusal),
                            static_cast<int64>(loot.guid.GetRawValue()));
         if (AI_VALUE(LootObject, "loot target").guid == loot.guid)
             context->GetValue<LootObject>("loot target")->Set(LootObject());
         return false;
     };
+
+    // Economy EC57: the last refused move to this target goes with its drop (None: every move was ordered)
+    if (lootWatch.target != loot.guid.GetRawValue())
+        refusal = Refusal::None;
 
     // A target beyond its reach (the bot carried or walked away from it) is dropped before any path search (PN41)
     float const distance = bot->GetDistance(target);
@@ -2410,6 +2414,8 @@ bool MoveToLootAction::Execute(Event /*event*/)
                                 sPlayerbotAIConfig.ContactDistance, loot.chest))
         return drop("no_progress");
 
+    // EC57: the last refused move to this target stays noted for its drop when this look orders one
+    Refusal const earlier = refusal;
     // Loot is worth no longer a way than an approach (PC.4)
     struct BoundScope
     {
@@ -2431,6 +2437,8 @@ bool MoveToLootAction::Execute(Event /*event*/)
     refusal = Refusal::None;
     MoveToLootRules::Next next = MoveToLootRules::AfterNear(
         ended(MoveNear(target, sPlayerbotAIConfig.ContactDistance, MovementPriority::MOVEMENT_NORMAL, 1)), reach);
+    // A target passed by (GatherPassBy) is fetched from afar, where no point round it need be in sight (the way rounded
+    // a rise): the path then goes to the target itself, which the bot saw when it was admitted (WR30)
     if (next == MoveToLootRules::Next::AskTarget)
     {
         refusal = Refusal::None;
@@ -2439,6 +2447,8 @@ bool MoveToLootAction::Execute(Event /*event*/)
     }
     if (next == MoveToLootRules::Next::Drop)
         return drop("no_way");
+    if (refusal == Refusal::None)
+        refusal = earlier;
     return next == MoveToLootRules::Next::Walk;
 }
 

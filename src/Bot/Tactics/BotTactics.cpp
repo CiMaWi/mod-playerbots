@@ -15,8 +15,8 @@
 #include "BotTacticsInternal.h"
 #include "CcState.h"
 #include "DefensiveTacticStrategy.h"
-#include "FocusState.h"
-#include "FocusStrategy.h"
+#include "FocusBasics.h"
+#include "FocusTargetState.h"
 #include "Group.h"
 #include "LoneKeys.h"
 #include "MapMgr.h"
@@ -32,6 +32,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "PvpTestCounters.h"
+#include "ReachRule.h"
 #include "ReactionEngine.h"
 #include "SkillConfig.h"
 #include "Spell.h"
@@ -43,14 +44,6 @@ namespace
 {
 // A tactic state's numbers from the skill, the attributes and the gate's effort (G1b, G4b, G5d, G5e, G2a, G2b, G2c):
 // SetSkill for the states that exist, an accessor for a state it makes (CS16f: the states are made at first use)
-void FillParams(FocusBotState& state, uint8 skill, BotAttributeValues const& attributes, uint8 /*effort*/)
-{
-    PlayerbotAIConfig const& config = sPlayerbotAIConfig;
-    state.Params = ComputeFocusParams(skill, attributes, config.SkillGate.CurveExponent, config.TacticFocus);
-    state.AddonKnowledge = FocusAddonKnowledge(skill, attributes.Get(BotAttribute::Knowledge),
-                                               config.TacticFocus.FocusAddonKnowledgeFromSkill);
-}
-
 void FillParams(CcBotState& state, uint8 skill, BotAttributeValues const& attributes, uint8 effort)
 {
     PlayerbotAIConfig const& config = sPlayerbotAIConfig;
@@ -107,13 +100,11 @@ void PlayerbotAI::SetPvpSkill(uint8 skill, uint8 firstRoll)
 
 void BotTactics::SetSkill(uint8 skill)
 {
-    // The tactic states' numbers (hold and plan, crowd control, defensive, fake, facing, tracking, paths), whatever
+    // The tactic states' numbers (crowd control, defensive, fake, facing, tracking, paths), whatever
     // their Enable says; skill 0 gives the skill-99 values. Only the states that exist: an accessor that makes one
     // later computes them from the same skill (FillParams)
     BotAttributeValues const& attributes = botSkill.GetAttributes();
     uint8 const effort = botSkill.GetTacticGate().Effort;
-    if (focusState)
-        FillParams(*focusState, skill, attributes, effort);
     if (ccState)
         FillParams(*ccState, skill, attributes, effort);
     if (defensiveState)
@@ -128,16 +119,12 @@ void BotTactics::SetSkill(uint8 skill)
         FillParams(*pathState, skill, attributes, effort);
 }
 
-FocusBotState& BotTactics::GetFocusState()
+FocusTargetState& BotTactics::GetFocusTarget()
 {
-    // Made at first use with the numbers of the bot's skill (SetSkill recomputes them when the skill changes)
-    if (!focusState)
-    {
-        focusState = std::make_unique<FocusBotState>();
-        FillParams(*focusState, botAI->GetPvpSkill(), botSkill.GetAttributes(), botSkill.GetTacticGate().Effort);
-    }
+    if (!focusTarget)
+        focusTarget = std::make_unique<FocusTargetState>();
 
-    return *focusState;
+    return *focusTarget;
 }
 
 CcBotState& BotTactics::GetCcState()
@@ -272,7 +259,7 @@ bool BotTactics::OnCheck(uint32 nowMs, bool busyModel, TacticContext probed)
     PlayerbotAIConfig const& config = sPlayerbotAIConfig;
     TacticCheckInputs inputs;
     inputs.Counting = botAI->IsPvpTestCounting();
-    inputs.Leftover = opponentMemory.MatchId != 0 || (focusState && focusState->Target.Pick.Guid != 0);
+    inputs.Leftover = opponentMemory.MatchId != 0 || (focusTarget && focusTarget->Pick.Guid != 0);
     inputs.Mask = botAI->GetTacticMask();
     inputs.Stored = botAI->GetTacticContext();
     inputs.Probed = probed;
@@ -305,13 +292,13 @@ bool BotTactics::OnCheck(uint32 nowMs, bool busyModel, TacticContext probed)
         FollowInterruptFight(botAI, bot, nowMs);
 
     // G4e: the focus target, while the FocusTarget tactic is on here or a focus is left to clear
-    if (botAI->TacticEnabledHere(TacticId::FocusTarget) || (focusState && focusState->Target.Pick.Guid != 0))
+    if (botAI->TacticEnabledHere(TacticId::FocusTarget) || (focusTarget && focusTarget->Pick.Guid != 0))
         FollowFocusTarget(botAI, bot, nowMs);
 
     // CF.340: the focus counters are the base's, for every counting bot
     if (inputs.Counting)
     {
-        FocusSampleTarget(botAI, nowMs);
+        SampleFocus(nowMs);
         TargetPick::Sample(botAI, nowMs);
     }
 
@@ -331,6 +318,52 @@ bool BotTactics::OnCheck(uint32 nowMs, bool busyModel, TacticContext probed)
     return true;
 }
 
+// tactics.focusSame / focusDiff, base counters (CF.340): every counting bot in an arena fight, at its own cadence. Its
+// live target against the group's skull, or without one against a partner's visible target; no sample while the skull
+// is set but dead
+void BotTactics::SampleFocus(uint32 nowMs)
+{
+    if (!botAI->IsPvpTestCounting() || !bot->IsInCombat() || botAI->GetTacticContext() != TacticContext::Arena)
+        return;
+
+    Battleground* const bg = bot->GetBattleground();
+    Group* const group = bot->GetGroup();
+    if (!bg || !bg->isArena() || bg->GetStatus() != STATUS_IN_PROGRESS || !group ||
+        !focusSample.Due(bg->GetInstanceID(), nowMs))
+        return;
+
+    focusSample.NextMs = nowMs + FocusSampleIntervalMs(botAI->GetPvpSkill(), GetAttribute(BotAttribute::Wisdom),
+                                                       sPlayerbotAIConfig.SkillGate.CurveExponent);
+    Unit* const current = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
+    if (!current || !current->IsAlive())
+        return;
+
+    ObjectGuid const skull = group->GetTargetIcon(FOCUS_ICON_SKULL);
+    Unit* reference = nullptr;
+    if (!skull.IsEmpty())
+    {
+        Unit* const skullUnit = botAI->GetUnit(skull);
+        reference = skullUnit && skullUnit->IsAlive() ? skullUnit : nullptr;
+    }
+    else
+    {
+        for (Player* const member : ReachRule::MembersInReach(bot))
+        {
+            if (reference)
+                break;
+
+            if (member == bot || !member->IsAlive() || member->GetTarget().IsEmpty())
+                continue;
+
+            Unit* const target = botAI->GetUnit(member->GetTarget());
+            reference = target && target->IsAlive() ? target : nullptr;
+        }
+    }
+
+    if (reference)
+        botAI->CountTactic(reference == current ? TacticCounter::FocusSame : TacticCounter::FocusDiff);
+}
+
 // The miss switch (Playerbots.Test.MissLog; design 6.3, 6.4): a check the live test skipped while a follower's own
 // guard passes, which would mean a term the live test lacks. The followers' guards as they read them at their entry
 void BotTactics::LogLiveMiss() const
@@ -344,7 +377,7 @@ void BotTactics::LogLiveMiss() const
     std::array<bool, TACTIC_FOLLOWER_COUNT> const passes = {
         config.NaturalTrack.Enable && botAI->TacticEnabledHere(TacticId::Natural),
         InterruptFollows(config.TacticInterrupt) && botAI->TacticEnabledHere(TacticId::Interrupt),
-        botAI->TacticEnabledHere(TacticId::FocusTarget) || (focusState && focusState->Target.Pick.Guid != 0),
+        botAI->TacticEnabledHere(TacticId::FocusTarget) || (focusTarget && focusTarget->Pick.Guid != 0),
         botAI->IsPvpTestCounting() || botAI->TacticEnabledHere(TacticId::Defensive)};
     for (uint32 index = 0; index < TACTIC_FOLLOWER_COUNT; ++index)
     {

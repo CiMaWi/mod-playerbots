@@ -12,9 +12,21 @@
 #include "ServerFacade.h"
 #include "SharedDefines.h"
 #include "SpellMgr.h"
+#include "SurvivalPick.h"
 #include "Timer.h"
 #include "UseItemAction.h"
 #include <cmath>
+
+bool CastManaShieldAction::isUseful()
+{
+    return !Survival::KeepsManaForIceBlock(bot) && CastBuffSpellAction::isUseful();
+}
+
+bool DropManaShieldAction::Execute(Event /*event*/)
+{
+    botAI->RemoveAura("mana shield");
+    return true;
+}
 
 std::vector<NextAction> CastMoltenArmorAction::getAlternatives()
 {

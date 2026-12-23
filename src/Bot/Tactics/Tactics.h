@@ -22,9 +22,9 @@ char const* TacticContextName(TacticContext context);
 std::optional<TacticId> FindTactic(std::string const& name);
 // "+x,-y" applied left to right to the base mask ("+all"/"-all" too); an empty edit is the empty mask
 bool ApplyTacticMaskEdit(uint32 baseMask, std::string const& edit, uint32& mask, std::string& error);
-// The row `tactics`'s set (CF.335): names joined by '+' ("hold+plan"), at least one
+// The row `tactics`'s set (CF.335): names joined by '+' ("trinket+los"), at least one
 bool ParseTacticSet(std::string const& text, uint32& mask, std::string& error);
-// The tactics of a mask as "hold,cc", "none" when empty
+// The tactics of a mask as "cc,trinket", "none" when empty
 std::string FormatTacticMask(uint32 mask);
 std::string TacticNameList();
 

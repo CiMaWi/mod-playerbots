@@ -274,6 +274,18 @@ public:
     static inline bool (*refusesOwnFight)(PlayerbotAI* botAI) = nullptr;
 };
 
+// The kill on the way the bot holds (economy EC9b; GatherPassBy::NextWayStep): the walk into reach and sight, the
+// attack, the wait for its loot. Below the loot actions and their looks, above the grind pick and the status actions
+class KillOnTheWayAction : public MovementAction
+{
+public:
+    KillOnTheWayAction(PlayerbotAI* botAI) : MovementAction(botAI, "kill on the way") {}
+    bool Execute(Event event) override;
+
+private:
+    ObjectGuid _halted;  // the creature the bot left its way for
+};
+
 // Plans a trip (WorldTravel::PlanTrip): the errands the providers offer go to friendly vendors and quest enders near
 // the bot, each stop only when its errands are worth its detour; starts the trip when it has a stop
 class NewRpgStartErrandsAction : public NewRpgBaseAction
