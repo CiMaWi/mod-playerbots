@@ -329,7 +329,10 @@ bool ReactionEngine::Update(uint32 elapsed, bool minimal, bool canControlSelf, b
 
         if (!HasIncomingReaction() && !IsReacting())
         {
-            uint32 const reset = sPlayerbotAIConfig.ReactDelay;  // a look, not the skill's delay (Reaction.h)
+            // A look, not the skill's delay (Reaction.h). Half as often where nothing is fought and no player leads
+            Player* const bot = botAI->GetBot();
+            bool const calm = !bot->IsInCombat() && !bot->InBattleground() && !botAI->HasGameClientMaster();
+            uint32 const reset = sPlayerbotAIConfig.ReactDelay * (calm ? 2 : 1);
             if (aiReactionUpdateDelay < reset)
                 aiReactionUpdateDelay = minimal ? reset * 10 : reset;
 

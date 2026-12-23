@@ -7442,8 +7442,9 @@ uint32 PlayerbotAI::ComputeReactDelay()
     if (bot->IsInCombat() || currentState == BOT_STATE_COMBAT)
         return base * 5;
 
-    // Out of combat and outside a match, every bot checks every 1 to 3 s, resting or not
-    return base * urand(10, 30);
+    // Out of combat and outside a match, every bot checks every 1.5 to 4.5 s, resting or not: a fallback, since events,
+    // the end of a move and STEP_CHECK_MS wake it. As often as the average bot when skill still stretched it (VS12)
+    return base * urand(15, 45);
 }
 
 void PlayerbotAI::PetFollow()
