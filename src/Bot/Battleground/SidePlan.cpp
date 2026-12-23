@@ -246,10 +246,7 @@ void SidePlan::Pass(Battleground& bg, TeamId team, uint32 nowMs)
         CloseUp(side, state);
     if (!rules.Muster || !rules.MusterAt)
         return;
-    Gather(side, state, rules, TaskKind::Take);
-    // While their flag is at its stand their carrier scores as soon as it is home: nobody waits then
-    if (rules.MusterHunt && rules.BothOut)
-        Gather(side, state, rules, TaskKind::Recover);
+    Gather(side, state, rules);
 }
 
 void SidePlan::CloseUp(OneSide& side, SideState const& state) const
@@ -290,31 +287,28 @@ void SidePlan::CloseUp(OneSide& side, SideState const& state) const
     }
 }
 
-void SidePlan::Gather(OneSide& side, SideState const& state, MapRules const& rules, TaskKind kind) const
+// Who goes for their flag and who hunts its carrier take the same way: one group, stronger than two
+void SidePlan::Gather(OneSide& side, SideState const& state, MapRules const& rules) const
 {
     constexpr float acrossTheMiddle = 150.0f;
-    // One that lies on the ground does not wait either
+    // One that lies on the ground does not wait
     bool const oursIsCarried = std::any_of(state.Flags.begin(), state.Flags.end(), [](Flag const& flag)
                                            { return flag.Owner == Side::Us && flag.State == FlagState::Carried; });
+    bool const huntersGather = oursIsCarried && (rules.MusterHunt == 1 || (rules.MusterHunt && rules.BothOut));
     auto const gathers = [&](Task const& task)
     {
-        if (!task.Together || task.Key.Kind != kind)
+        if (!task.Together)
             return false;
-        return kind == TaskKind::Take ||
-               (oursIsCarried && task.Key.FlagOf == Side::Us &&
+        return task.Key.Kind == TaskKind::Take ||
+               (huntersGather && task.Key.Kind == TaskKind::Recover && task.Key.FlagOf == Side::Us &&
                 Straight(task.At, state.Home) > Straight(*rules.MusterAt, state.Home) + acrossTheMiddle);
     };
     std::vector<Muster::Goer> goers;
-    Point goal;
     for (Member const& member : state.Members)
         if (std::optional<Task> const& task = side.Holders[member.Id].Task; task && gathers(*task) && !member.Human)
-        {
-            goers.push_back({member.Id, member.At, member.Alive});
-            goal = task->At;
-        }
-    Muster& muster = kind == TaskKind::Take ? side.Takers : side.Hunters;
+            goers.push_back({member.Id, member.At, member.Alive, task->At});
     for (MemberId const id :
-         muster.Waiting(goers, *rules.MusterAt, goal, rules.Muster, rules.MusterSeconds * IN_MILLISECONDS, state.NowMs))
+         side.Muster.Waiting(goers, *rules.MusterAt, rules.Muster, rules.MusterSeconds * IN_MILLISECONDS, state.NowMs))
         side.Holders[id].Task->WaitsAt = rules.MusterAt;
 }
 

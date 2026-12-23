@@ -854,9 +854,9 @@ void TestMuster()
     Point const goal = {900.0f, 0.0f};
     std::vector<Muster::Goer> goers;
     for (MemberId id = 1; id <= 5; ++id)
-        goers.push_back({id, {100.0f, 0.0f}});
+        goers.push_back({id, {100.0f, 0.0f}, true, goal});
     Muster muster;
-    auto const waiting = [&](uint32_t nowMs) { return muster.Waiting(goers, at, goal, 4, 20 * SECOND, nowMs).size(); };
+    auto const waiting = [&](uint32_t nowMs) { return muster.Waiting(goers, at, 4, 20 * SECOND, nowMs).size(); };
     Check(waiting(NOW) == 5, "all are on their way to the point");
     for (size_t i = 0; i < 3; ++i)
         goers[i].At = at;
@@ -867,25 +867,31 @@ void TestMuster()
     Check(waiting(NOW + 25 * SECOND) == 4, "one of the three fell: the other two turn back");
     goers[1].At = goers[2].At = {800.0f, 0.0f};
     Check(waiting(NOW + 26 * SECOND) == 2, "unless they are nearly there");
-    goers[0] = {1, at};
+    goers[0] = {1, at, true, goal};
     goers[3].At = goers[4].At = at;
     Check(waiting(NOW + 40 * SECOND) == 3, "who fell waits for the next ones");
-    goers.push_back({6, at});
+    goers.push_back({6, at, true, goal});
     Check(waiting(NOW + 41 * SECOND) == 0, "four are there: they go at once");
-    goers.assign(3, {7, {400.0f, 0.0f}});
+    goers.assign(3, {7, {400.0f, 0.0f}, true, goal});
     goers[1].Id = 8;
     goers[2].Id = 9;
     Check(waiting(NOW + 42 * SECOND) == 0, "three who are past the point go on");
-    goers.assign(2, {8, at});
+    goers.assign(2, {8, at, true, goal});
     goers[1].Id = 9;
     Check(waiting(NOW + 43 * SECOND) == 0, "two are all there are: they go");
+
+    // One muster for two goals: who hunts a carrier close by goes on
+    Muster mixed;
+    goers = {{1, {260.0f, 0.0f}, true, {200.0f, 0.0f}}, {2, at, true, goal}, {3, {100.0f, 0.0f}, true, goal}};
+    std::vector<MemberId> const stay = mixed.Waiting(goers, at, 5, 20 * SECOND, NOW);
+    Check(stay == std::vector<MemberId>({2, 3}), "each is near to its own goal");
 
     // Two came, five are held up elsewhere
     Muster held;
     goers.clear();
     for (MemberId id = 1; id <= 7; ++id)
-        goers.push_back({id, id <= 2 ? at : Point{100.0f, 0.0f}});
-    auto const left = [&](uint32_t nowMs) { return held.Waiting(goers, at, goal, 5, 20 * SECOND, nowMs).size(); };
+        goers.push_back({id, id <= 2 ? at : Point{100.0f, 0.0f}, true, goal});
+    auto const left = [&](uint32_t nowMs) { return held.Waiting(goers, at, 5, 20 * SECOND, nowMs).size(); };
     left(NOW);
     Check(left(NOW + 40 * SECOND) == 7, "two wait for the others");
     Check(left(NOW + 60 * SECOND) == 5, "but not for ever");

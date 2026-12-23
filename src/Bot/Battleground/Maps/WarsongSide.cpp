@@ -44,7 +44,7 @@ MapRules WarsongRules()
     // eleven won of twelve, where the numbers of the model lost as often as they won.
     rules.Runners = 7;
     rules.Muster = 5;
-    rules.MusterHunt = true;
+    rules.MusterHunt = 1;
     rules.OneLane = true;
     rules.TakeSpare = 1;
     rules.RestEscorts = true;

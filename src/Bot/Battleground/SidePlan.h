@@ -69,9 +69,7 @@ private:
         BgSide::SightingBoard Sightings;
         std::unordered_map<BgSide::MemberId, Holder> Holders;
         std::vector<BgSide::Task> Tasks;
-        // For who goes for their flag and for who goes after its carrier
-        BgSide::Muster Takers;
-        BgSide::Muster Hunters;
+        BgSide::Muster Muster;
         bool Off = false;
     };
 
@@ -80,8 +78,7 @@ private:
     BgSide::SideState StateOf(Battleground& bg, TeamId team, uint32 nowMs) const;
     void Pass(Battleground& bg, TeamId team, uint32 nowMs);
     void Give(BgSide::Member const& member, Holder& holder, BgSide::Task const* task, uint32 nowMs);
-    void Gather(OneSide& side, BgSide::SideState const& state, BgSide::MapRules const& rules,
-                BgSide::TaskKind kind) const;
+    void Gather(OneSide& side, BgSide::SideState const& state, BgSide::MapRules const& rules) const;
     void CloseUp(OneSide& side, BgSide::SideState const& state) const;
     void NoteArrivals(Battleground const& bg, uint32 nowMs);
     void NotePlaces(BgSide::SideState const& state) const;

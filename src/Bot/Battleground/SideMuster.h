@@ -28,13 +28,14 @@ public:
         MemberId Id = NO_MEMBER;
         Point At;
         bool Alive = true;
+        Point Goal;
     };
 
     // Who of the goers waits at the point or is on its way there; the others are to go on. They set out when `least` of
     // them (or all, when they are fewer) are there, or, once a few are, `longestMs` after the first came. After a few
     // times as long whoever is there goes: the others are held up elsewhere.
-    std::vector<MemberId> Waiting(std::vector<Goer> const& goers, Point const& at, Point const& goal, int least,
-                                  uint32_t longestMs, uint32_t nowMs)
+    std::vector<MemberId> Waiting(std::vector<Goer> const& goers, Point const& at, int least, uint32_t longestMs,
+                                  uint32_t nowMs)
     {
         std::erase_if(_gone,
                       [&](MemberId id) {
@@ -46,8 +47,8 @@ public:
             _fewest = MUSTER_FEWEST;
         int const fewest = std::min(_fewest, all);
         auto const isPast = [&](Goer const& goer)
-        { return _gone.contains(goer.Id) || Straight(goer.At, goal) < Straight(at, goal) - MUSTER_PASSED; };
-        auto const isNear = [&](Goer const& goer) { return Straight(goer.At, goal) < MUSTER_NEAR_GOAL; };
+        { return _gone.contains(goer.Id) || Straight(goer.At, goer.Goal) < Straight(at, goer.Goal) - MUSTER_PASSED; };
+        auto const isNear = [&](Goer const& goer) { return Straight(goer.At, goer.Goal) < MUSTER_NEAR_GOAL; };
         bool const manyPast = std::count_if(goers.begin(), goers.end(),
                                             [&](Goer const& goer) { return goer.Alive && isPast(goer); }) >= fewest;
         int here = 0;
