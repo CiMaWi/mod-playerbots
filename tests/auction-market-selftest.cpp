@@ -988,9 +988,8 @@ public:
     // waters, the market view, no observed gather rates (the static rule)
     SkillPath::PathWorld WorldOf(::Market::View const& market) const
     {
-        return {*_index, {},     [this](std::uint32_t item) { return static_cast<double>(SellOf(item)); },
-                {},      {},     SkillPath::Fault::None,
-                {},      market, {}};
+        return {*_index, {}, [this](std::uint32_t item) { return static_cast<double>(SellOf(item)); }, {}, {}, {},
+                market,  {}};
     }
 
     // The path's lines at its bot's copper weight (PlannerUpkeep.cpp BuyListOf: the newest plan's need), at most a
@@ -3417,7 +3416,7 @@ void CheckCrafter(std::string const& repo)
 }
 
 // Economy EC19: bags asked for and not offered are made in lots of the units asked and the asks fall as they sell;
-// the pants nobody asks for are never made. Control asks_blind (the sale crafts before EC19): the pants are made
+// the pants nobody asks for are never made
 void CheckAskedCrafter(std::string const& repo)
 {
     auto const index = std::make_shared<Recipes::RecipeIndex>();
@@ -3434,26 +3433,17 @@ void CheckAskedCrafter(std::string const& repo)
         auto const found = result.items.find(item);
         return found == result.items.end() ? 0ull : static_cast<unsigned long long>(found->second.crafted);
     };
-    for (SkillPath::Fault const fault : {SkillPath::Fault::None, SkillPath::Fault::AsksBlind})
-    {
-        Result const result = Sim(MarketStates::AskedBagMarket(index, fault, 1)).Run();
-        std::string const what = std::string("asked crafter (EC19), ") + SkillPath::FaultWord(fault);
-        CheckClean(result, what);
-        MarketSim::ItemTally const bag = unitsOf(result, MarketStates::LINEN_BAG);
-        std::cout << what << ": " << result.unitsCrafted << " units crafted; bags listed " << bag.listings << ", sold "
-                  << bag.sales << ", asks by quarter " << bag.asks[0] << "/" << bag.asks[1] << "/" << bag.asks[2] << "/"
-                  << bag.asks[3] << "; bags crafted " << bag.crafted << ", pants crafted "
-                  << listed(result, MarketStates::LINEN_PANTS) << "\n";
-        if (fault == SkillPath::Fault::None)
-        {
-            Check(bag.sales > 0 && bag.asks[0] > 0 && bag.asks[3] < bag.asks[0] && !bag.asks[3],
-                  what + ": the bags asked for are made and sell, the asks fall to none in the last quarter");
-            Check(!listed(result, MarketStates::LINEN_PANTS), what + ": the pants nobody asks for are never made");
-        }
-        else
-            Check(listed(result, MarketStates::LINEN_PANTS) > 0,
-                  what + ": control, the rule before EC19 makes the pants nobody asks for (caught)");
-    }
+    Result const result = Sim(MarketStates::AskedBagMarket(index, 1)).Run();
+    std::string const what = "asked crafter (EC19)";
+    CheckClean(result, what);
+    MarketSim::ItemTally const bag = unitsOf(result, MarketStates::LINEN_BAG);
+    std::cout << what << ": " << result.unitsCrafted << " units crafted; bags listed " << bag.listings << ", sold "
+              << bag.sales << ", asks by quarter " << bag.asks[0] << "/" << bag.asks[1] << "/" << bag.asks[2] << "/"
+              << bag.asks[3] << "; bags crafted " << bag.crafted << ", pants crafted "
+              << listed(result, MarketStates::LINEN_PANTS) << "\n";
+    Check(bag.sales > 0 && bag.asks[0] > 0 && bag.asks[3] < bag.asks[0] && !bag.asks[3],
+          what + ": the bags asked for are made and sell, the asks fall to none in the last quarter");
+    Check(!listed(result, MarketStates::LINEN_PANTS), what + ": the pants nobody asks for are never made");
 }
 
 // Rate.Auction.Time and Rate.Auction.Deposit on our servers (config/worldserver.overrides.conf)
@@ -3739,7 +3729,7 @@ void CheckSaleInputs(std::string const& repo)
     };
     for (std::size_t at = 0; at < arms.size(); ++at)
     {
-        runs[at] = Sim(MarketStates::AskedBagMarket(index, SkillPath::Fault::None, 1, arms[at].inputs)).Run();
+        runs[at] = Sim(MarketStates::AskedBagMarket(index, 1, arms[at].inputs)).Run();
         Result const& run = runs[at];
         std::string const what = std::string("sale inputs, bag market, ") + arms[at].name;
         CheckClean(run, what);
@@ -3763,11 +3753,8 @@ void CheckSaleInputs(std::string const& repo)
     // its tailor paid for its inputs; the tailor's input buying ends once the asks are served. Controls: the asks
     // carry no buyer, a purchase leaves its ask
     AskPath const ruledAsks = AskPathOf(runs[1], MarketStates::LINEN_BAG);
-    Result const noBuyer =
-        Sim(MarketStates::AskedBagMarket(index, SkillPath::Fault::None, 1, true), MarketSim::Fault::AskWithoutBuyer)
-            .Run();
-    Result const kept =
-        Sim(MarketStates::AskedBagMarket(index, SkillPath::Fault::None, 1, true), MarketSim::Fault::ServedKept).Run();
+    Result const noBuyer = Sim(MarketStates::AskedBagMarket(index, 1, true), MarketSim::Fault::AskWithoutBuyer).Run();
+    Result const kept = Sim(MarketStates::AskedBagMarket(index, 1, true), MarketSim::Fault::ServedKept).Run();
     AskPath const noBuyerAsks = AskPathOf(noBuyer, MarketStates::LINEN_BAG);
     AskPath const keptAsks = AskPathOf(kept, MarketStates::LINEN_BAG);
     std::uint64_t const keptSales = tally(kept, MarketStates::LINEN_BAG).sales;
@@ -3807,7 +3794,7 @@ void CheckSaleInputs(std::string const& repo)
           "sale inputs, bag market (EC47): input buying ends by itself once the asks are served");
     // EC47b: seed 6 lists its first bags over the buyers' limits at their next visits, they expire past the relist
     // limit and the tailor would vendor every bag it makes after; it buys no input for them (given up)
-    Result const givenUp = Sim(MarketStates::AskedBagMarket(index, SkillPath::Fault::None, 6, true)).Run();
+    Result const givenUp = Sim(MarketStates::AskedBagMarket(index, 6, true)).Run();
     AskPath const givenUpAsks = AskPathOf(givenUp, MarketStates::LINEN_BAG);
     std::cout << "sale inputs, bag market seed 6 (EC47b): given up "
               << givenUp.inputReasons[Slot(SaleInputs::Reason::GivenUp)] << ", input units " << givenUp.inputUnits
@@ -4102,7 +4089,7 @@ void SaleInputReport(std::string const& repo, std::uint32_t seedCount)
     std::vector<double> bagGold;
     for (std::uint32_t seed = 1; seed <= seedCount; ++seed)
     {
-        Result const run = Sim(MarketStates::AskedBagMarket(bags, SkillPath::Fault::None, seed, true)).Run();
+        Result const run = Sim(MarketStates::AskedBagMarket(bags, seed, true)).Run();
         std::string const what = "sale inputs print, bag market seed " + std::to_string(seed);
         CheckClean(run, what);
         Check(!run.inputsWithoutAsks && !run.inputsOverShare, what + ": no purchase without asks or past the share");
