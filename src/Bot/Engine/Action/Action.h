@@ -10,6 +10,7 @@
 #include "AiObject.h"
 #include "Event.h"
 #include "NameIds.h"
+#include "ReactionAnswer.h"
 #include "Value.h"
 
 class PlayerbotAI;
@@ -122,6 +123,9 @@ public:
     // row it was found under (a start under another parent looks its row up again)
     PerformanceData* perfRow = nullptr;
     PerformanceData const* perfRowParent = nullptr;
+
+    // Skill-reaction VS14: what the action answers, kept by SkillAnswers::Of
+    KeptAnswer keptAnswer;
 
 protected:
     void SetDuration(uint32 inDuration) { duration = inDuration; }

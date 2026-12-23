@@ -854,7 +854,7 @@ public:
     uint8 BeginExecutedCount(Action* action, ObjectGuid& previousTarget);
     void EndExecutedCount(uint8 category, ObjectGuid previousTarget);
     // What the counting cost since the start of the process, all bots: the actions that went through
-    // BeginExecutedCount (a multiple of 8 per thread) and the summed time of the sampled name lookups
+    // BeginExecutedCount (a multiple of 8 per thread) and the summed time of the sampled lookups
     struct CountingStats
     {
         uint64 Calls = 0;
