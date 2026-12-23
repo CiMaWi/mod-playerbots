@@ -220,6 +220,9 @@ struct BotEnthusiasm
     // The bot left the fight it is engaged in (Leaves), at leftMs; it clears only on the disengaged edge
     bool left = false;
     uint32_t leftMs = 0;
+    // It wants to leave (Leaves) and has not yet got away, since wantsLeaveMs (LeavesNow)
+    bool wantsLeave = false;
+    uint32_t wantsLeaveMs = 0;
     // An enemy player in PvP combat with the bot has it or its pet as its victim or selected target; read with the
     // balance while engaged and at the leave edge
     bool attacked = false;
@@ -378,6 +381,7 @@ inline bool Observe(BotEnthusiasm& bot, bool engaged, uint32_t nowMs, Enthusiasm
     {
         bot.pickGuid = 0;
         bot.left = false;
+        bot.wantsLeave = false;
         bot.attacked = false;
     }
     return true;
@@ -461,14 +465,28 @@ inline bool SkipsScan(BotEnthusiasm const& bot, uint32_t nowMs, EnthusiasmValues
            !Enters(ValueAt(bot, nowMs, values), bot.lowestJoin, bot.fleeNow, values);
 }
 
-// The leave check (PLAN 3.5), once per engaged episode: an engaged bot that starts by the rules, alive, with no real
-// master and no person of its group fighting near (VW.9: it may leave once the person is dead, away or done), whose
-// value fell below its flee threshold as it holds now. A threshold of 0 or below never fires (the value stops at 0 and
-// MustLeave is strict)
+// Whether the bot wants to leave (PLAN 3.5), once per engaged episode: an engaged bot that starts by the rules, alive,
+// with no real master and no person of its group fighting near (VW.9: it may leave once the person is dead, away or
+// done), whose value fell below its flee threshold as it holds now. A threshold of 0 or below never fires (the value
+// stops at 0 and MustLeave is strict)
 inline bool Leaves(BotEnthusiasm const& bot, double value, bool alive, bool byRules)
 {
     return alive && byRules && bot.engaged && !bot.left && !bot.realMaster && !bot.personEngaged &&
            MustLeave(value, bot.fleeNow);
+}
+
+// A bot that wants to leave fights on until it gets away from who attacks it (FleeRules::GetsAway), at most this long:
+// then it leaves whoever follows it, so that a fight in which nobody gets hurt ends too
+constexpr uint32_t LEAVE_WAIT_MS = 30000;
+
+// One leave check: `wants` is Leaves, `getsAway` is asked only of a bot that wants to. Whether it leaves now
+template <typename GetsAway>
+bool LeavesNow(BotEnthusiasm& bot, bool wants, GetsAway&& getsAway, uint32_t nowMs)
+{
+    if (wants && !bot.wantsLeave)
+        bot.wantsLeaveMs = nowMs;
+    bot.wantsLeave = wants;
+    return wants && (getsAway() || nowMs - bot.wantsLeaveMs >= LEAVE_WAIT_MS);
 }
 
 // Leaving also ends the pick: a scan while engaged opens a new one, and a pick still open when the leave clears on
@@ -477,6 +495,7 @@ inline void MarkLeft(BotEnthusiasm& bot, bool attacked, uint32_t nowMs)
 {
     bot.left = true;
     bot.leftMs = nowMs;
+    bot.wantsLeave = false;
     bot.attacked = attacked;
     bot.pickGuid = 0;
 }
