@@ -61,8 +61,8 @@ public:
     GuidVector Calculate() override;
 
 private:
-    // The picture's possible targets through the same checks as the grid's (AcceptUnit; inSight for the sight), or
-    // the reason it cannot answer and the grid must (out is then left empty)
+    // The picture's possible targets through the same checks as the grid's (AcceptUnit; inSight for the sight, and
+    // SeesUnit for a player out of it), or the reason it cannot answer and the grid must (out is then left empty)
     AwarenessRules::GridReason FromPicture(AwarenessRules::Picture const& picture, GuidVector& out);
 };
 
