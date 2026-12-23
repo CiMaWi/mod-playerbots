@@ -22,6 +22,7 @@
 #include <utility>
 
 #include "AiFactory.h"
+#include "AmmoFit.h"
 #include "AoeValues.h"
 #include "AuctionHouseMgr.h"
 #include "Awareness.h"
@@ -6191,22 +6192,9 @@ Item* PlayerbotAI::FindAmmo() const
     // Get equipped ranged weapon
     if (Item* rangedWeapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED))
     {
-        uint32 weaponSubClass = rangedWeapon->GetTemplate()->SubClass;
-        uint32 requiredAmmoType = 0;
-
-        // Determine the correct ammo type based on the weapon
-        switch (weaponSubClass)
-        {
-            case ITEM_SUBCLASS_WEAPON_GUN:
-                requiredAmmoType = ITEM_SUBCLASS_BULLET;
-                break;
-            case ITEM_SUBCLASS_WEAPON_BOW:
-            case ITEM_SUBCLASS_WEAPON_CROSSBOW:
-                requiredAmmoType = ITEM_SUBCLASS_ARROW;
-                break;
-            default:
-                return nullptr;  // Not a ranged weapon that requires ammo
-        }
+        uint32 const requiredAmmoType = AmmoFit::KindOf(rangedWeapon->GetTemplate());
+        if (!requiredAmmoType)
+            return nullptr;  // Not a ranged weapon that requires ammo
 
         // Search inventory for the correct ammo type
         return FindItemInInventory(

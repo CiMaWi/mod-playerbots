@@ -11,6 +11,7 @@
 #include <optional>
 
 #include "AiObjectContext.h"
+#include "AmmoFit.h"
 #include "AoeValues.h"
 #include "AttackersValue.h"
 #include "BotTactics.h"
@@ -167,18 +168,8 @@ static bool HasAmmo(Player* bot)
         case ITEM_SUBCLASS_WEAPON_GUN:
         case ITEM_SUBCLASS_WEAPON_BOW:
         case ITEM_SUBCLASS_WEAPON_CROSSBOW:
-        {
-            uint32 const ammo = bot->GetUInt32Value(PLAYER_AMMO_ID);
-            if (!ammo)
-                return bot->HasAura(46699);  // Requires No Ammo
-
-            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(ammo);
-            if (!proto || proto->Class != ITEM_CLASS_PROJECTILE)
-                return false;
-
-            uint32 const fits = subClass == ITEM_SUBCLASS_WEAPON_GUN ? ITEM_SUBCLASS_BULLET : ITEM_SUBCLASS_ARROW;
-            return proto->SubClass == fits && bot->HasItemCount(ammo);
-        }
+            return AmmoFit::Selected(bot, weapon->GetTemplate()) ||
+                   (!bot->GetUInt32Value(PLAYER_AMMO_ID) && bot->HasAura(46699));  // Requires No Ammo
         default:
             return true;
     }
