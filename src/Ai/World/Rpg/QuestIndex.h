@@ -1180,6 +1180,10 @@ private:
                 if (!areas.empty())
                     std::tie(objective.areas, objective.placeFrom) = std::make_pair(areas, PlaceFrom::UseRule);
             };
+            // A use that itself credits comes before one that only leads to the goal (q10723: the totems, not the trap)
+            for (auto [rule, last] = uses.RulesFor(quest.id); rule != last; ++rule)
+                if (rule->credits && rule->objective < quest.objectives.size())
+                    attach(*rule, quest.objectives[rule->objective]);
             for (auto [rule, last] = uses.RulesFor(quest.id); rule != last; ++rule)
                 if (rule->objective < quest.objectives.size())
                     attach(*rule, quest.objectives[rule->objective]);

@@ -33,7 +33,7 @@ namespace Planner
 namespace BenchFixture
 {
 constexpr std::uint32_t MAGIC = 0x46514250u;  // "PBQF"
-constexpr std::uint32_t FORMAT = 13;          // 10: what a quest item's use credits (questing-coverage)
+constexpr std::uint32_t FORMAT = 14;          // 10: what a quest item's use credits (questing-coverage)
 
 template <typename S, typename T>
 concept Is = std::is_same_v<std::remove_const_t<S>, T>;
@@ -108,7 +108,7 @@ void Fields(Io& io, S& s)
 {
     io(s.spellId, s.targets, s.requiresDead, s.classFamily, s.focusId, s.rangeYards, s.focusYards, s.named,
        s.focusObjects, s.summons, s.credits, s.creates, s.reagents, s.triggers, s.completes, s.explores, s.nearYards,
-       s.weakOnly, s.blockers);
+       s.weakOnly, s.blockers, s.minYards);
 }
 
 template <typename Io, Is<UseItem> S>

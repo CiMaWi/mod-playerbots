@@ -69,6 +69,7 @@ struct UseSpell
     bool classFamily{false};  // a class's spell family, not generic
     std::uint32_t focusId{0};
     float rangeYards{0.0f};
+    float minYards{0.0f};                     // it refuses a target nearer than this
     float focusYards{0.0f};                   // the focus objects' smallest radius
     std::vector<UseEntry> named;              // ascending
     std::vector<std::uint32_t> focusObjects;  // gameobject templates of the focus, ascending
@@ -879,7 +880,15 @@ private:
                 return true;
             }
             named = units;
-            return Named(quest, UseGoalKind::Kill, unitKind, std::move(units), dead, rule);
+            Named(quest, UseGoalKind::Kill, unitKind, std::move(units), dead, rule);
+            // Used on other creatures than the goal's, the spell itself may give the goal (q9931: a marker's credit)
+            if (std::optional<std::uint32_t> const given = GivenBySpell(quest, spell);
+                given && rule.objective == USE_COMPLETES_QUEST)
+            {
+                rule.objective = *given;
+                rule.credits = true;
+            }
+            return true;
         };
         bool const takesUnit = (spell.targets & (UseTarget::UNIT | (dead ? UseTarget::DEAD : 0))) != 0;
         // A key is used on the lock it opens; the creature its spell names is the one set free there (q11145)

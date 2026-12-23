@@ -560,6 +560,9 @@ void Verdicts(Impl const& impl)
     Check(impl.verdict(blocked) == UseAct::Fight, "a creature in the way of the use is fought first");
     blocked.inReach = false;
     Check(impl.verdict(blocked) == UseAct::Walk, "what blocks the use is looked for at the target");
+    UseSeen close = living;
+    close.close = true;
+    Check(impl.verdict(close) == UseAct::Skip, "a target nearer than the spell takes is left for another");
 }
 
 // (d) the cause table and its end words
@@ -614,6 +617,8 @@ void Causes(Impl const& impl)
     Check(UseReach(30.0f, 1.0f) == USE_REACH_MAX_YARDS && UseReach(24.0f, 18.0f) == 22.0f &&
               UseReach(30.0f, 18.0f) == 18.0f + USE_REACH_RISE_YARDS && UseReach(10.0f, 18.0f) == 8.0f,
           "a target that hangs over the floor is used from farther, inside the range");
+    Check(UseReach(200.0f, 0.0f, 30.0f) == 30.0f + USE_REACH_RISE_YARDS && UseReach(32.0f, 0.0f, 30.0f) == 30.0f,
+          "a spell with a nearest distance is used from beyond it");
 }
 
 // One quest_use row per request, at the request: a timed use's row is written when it is asked (its end is the
