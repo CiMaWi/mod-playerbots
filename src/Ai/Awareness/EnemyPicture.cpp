@@ -16,6 +16,7 @@
 #include "Battleground.h"
 #include "BotSkill.h"
 #include "CellImpl.h"
+#include "DispelRules.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "ItemTemplate.h"
@@ -1013,6 +1014,9 @@ bool CastToGround(PlayerbotAI* botAI)
         if (!cast.info || cast.info->IsChanneled() || cast.info->IsPositive() || cast.info->IsAffectingArea() ||
             cast.info->DmgClass != SPELL_DAMAGE_CLASS_MAGIC || cast.info->HasAttribute(SPELL_ATTR1_NO_REDIRECTION) ||
             cast.castMs < cast.elapsedMs + STANDS_AFTER_MS)
+            continue;
+        if (std::ranges::none_of(cast.info->Effects, [](SpellEffectInfo const& effect)
+                                 { return DispelRules::IsControl(effect.ApplyAuraName); }))
             continue;
         Player* const victim = ObjectAccessor::GetPlayer(*bot, cast.target);
         if (victim && (victim == bot || bot->IsInSameGroupWith(victim)) && bot->IsWithinDistInMap(victim, TOTEM_YARDS))
