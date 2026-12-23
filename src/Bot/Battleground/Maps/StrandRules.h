@@ -78,7 +78,20 @@ struct Rules
     int HunterShare = 3;      // one in so many of the defenders goes for an engine near a gate
     int SallyHands = 9;       // at most so many gather behind the gate before they go out; 0: each goes at once
     bool SalliesOut = true;   // the guards of a gate meet who shoots at it instead of waiting behind it
+    uint32_t CompanyWaitsMs =
+        30000;  // from the first one's arrival on, a wave of the spirit guide; then who is there goes
+    uint32_t SallyWaitsMs = 60000;
 };
+
+// The groups that gather before a gate or have set out from there, from one look at the match to the next
+struct Gathering
+{
+    std::optional<uint32_t> FirstMs;  // the first one came
+    std::optional<uint32_t> LeftMs;
+    int Fewest = 0;  // of those on the way: with less they are called back and gather again
+};
+
+using Gatherings = std::array<Gathering, GATES>;
 
 // The lines of gates from the beach inwards
 constexpr std::array<std::pair<int, int>, 4> LINES = {{{0, 1}, {2, 3}, {4, 4}, {5, 5}}};
@@ -110,10 +123,11 @@ constexpr float NEAR_GATE = 120.0f;
 class Planner
 {
 public:
-    Planner(SideState const& state, Field const& field, Rules const& rules)
+    Planner(SideState const& state, Field const& field, Rules const& rules, Gatherings& gatherings)
         : _state(state),
           _field(field),
           _rules(rules),
+          _gatherings(gatherings),
           _line(LineOf(field)),
           _hands(static_cast<int>(std::count_if(state.Members.begin(), state.Members.end(),
                                                 [](Member const& member) { return !member.Led; })))
@@ -187,8 +201,14 @@ private:
 
         int const gate = LaneGate();
         Gate const& goal = _field.Gates[gate];
+        for (int number = 0; number < GATES; ++number)
+        {
+            if (number != gate)
+                _gatherings[number] = {};
+        }
+
         std::optional<Point> const gathers =
-            GathersAt(goal.Outside, goal.Before, Foes(goal.Before), IsLate() ? 0 : _rules.CompanyHands);
+            GathersAt(gate, goal.Outside, goal.Before, IsLate() ? 0 : _rules.CompanyHands, _rules.CompanyWaitsMs);
         int const engines = AddCrews(gathers.value_or(goal.Before));
         if (_line > 0 && !IsLate() && _rules.GraveyardHands)
             for (int number = 0; number < GRAVEYARDS; ++number)
@@ -236,35 +256,65 @@ private:
         return all;
     }
 
-    // Who goes alone falls alone: they gather until they are one more than those seen at the goal, `most` at the most,
-    // or some of ours are there already
-    std::optional<Point> GathersAt(Point const& from, Point const& goal, int foes, int most) const
+    // Who goes alone falls alone: they gather until they are one more than those seen before the gate, `most` at the
+    // most, or have waited long enough. Once they set out they go on, until only one or two are left of them
+    std::optional<Point> GathersAt(int gate, Point const& from, Point const& goal, int most, uint32_t longestMs) const
     {
-        constexpr int there = 3;
-        if (!most || Near(goal) >= there)
+        constexpr int few = 3;
+        constexpr float around = 40.0f;
+        constexpr float passed = 10.0f;      // this much nearer to the goal than the place is: on the way
+        constexpr uint32_t setsOut = 10000;  // it takes them so long to get there
+        int const hands = Group(gate, [](Member const& member) { return !member.Human; });
+        if (!most || !hands)
             return std::nullopt;
 
-        constexpr int few = 3;
-        int const alive =
-            static_cast<int>(std::count_if(_state.Members.begin(), _state.Members.end(), [](Member const& member)
-                                           { return member.Alive && !member.Led && !member.Drives; }));
-        return Near(from) >= std::min({most, alive, std::max(foes + 1, few)}) ? std::nullopt : std::optional(from);
+        float const near = Straight(from, goal) - passed;
+        int const onTheWay = Group(gate, [&](Member const& member) { return Straight(member.At, goal) < near; });
+        Gathering& gathering = _gatherings[gate];
+        if (onTheWay >= (gathering.LeftMs ? gathering.Fewest : std::min(few, hands)) ||
+            (gathering.LeftMs && _state.NowMs - *gathering.LeftMs < setsOut))
+        {
+            if (!gathering.LeftMs)
+                gathering = {.FirstMs = std::nullopt, .LeftMs = _state.NowMs, .Fewest = std::min(few, hands)};
+            return std::nullopt;
+        }
+
+        gathering.LeftMs.reset();
+        int const here = Group(gate, [&](Member const& member) { return Straight(member.At, from) < around; });
+        if (!here)
+        {
+            gathering.FirstMs.reset();
+            return from;
+        }
+
+        if (!gathering.FirstMs)
+            gathering.FirstMs = _state.NowMs;
+
+        int const foes = Foes(_field.Gates[gate].Before);
+        if (here < std::min({most, hands, std::max(foes + 1, few)}) && _state.NowMs - *gathering.FirstMs < longestMs)
+            return from;
+
+        gathering = {.FirstMs = std::nullopt, .LeftMs = _state.NowMs, .Fewest = std::min(few, here)};
+        return std::nullopt;
     }
 
-    // A gate that will not hold for long does not let them wait
-    std::optional<Point> SalliesFrom(Gate const& gate, Point const& goal) const
+    // Those of ours on foot who go to this gate or have nothing to do yet; who walks to an engine, a graveyard or a gun
+    // does not come
+    template <class Test>
+    int Group(int gate, Test const& test) const
     {
-        return gate.State == GateState::Damaged ? std::nullopt
-                                                : GathersAt(gate.Behind, goal, Foes(gate.Before), _rules.SallyHands);
-    }
+        auto const comes = [&](Member const& member)
+        {
+            if (!member.Holds || member.Holds->Kind == TaskKind::Reserve)
+                return true;
 
-    // Ours on foot
-    int Near(Point const& at) const
-    {
-        constexpr float around = 40.0f;
-        return static_cast<int>(std::count_if(
-            _state.Members.begin(), _state.Members.end(), [&](Member const& member)
-            { return member.Alive && !member.Led && !member.Drives && Straight(member.At, at) < around; }));
+            TaskKind const kind = member.Holds->Kind;
+            return member.Holds->Place == gate && (kind == TaskKind::Escort || kind == TaskKind::CarryBomb ||
+                                                   kind == TaskKind::Guard || kind == TaskKind::HuntEngine);
+        };
+        return static_cast<int>(
+            std::count_if(_state.Members.begin(), _state.Members.end(), [&](Member const& member)
+                          { return member.Alive && !member.Led && !member.Drives && comes(member) && test(member); }));
     }
 
     void RunDefence()
@@ -284,6 +334,7 @@ private:
         int const count = first == second ? 1 : 2;
         std::array<int, 2> danger = {};
         std::array<Point, 2> stands = {_field.Gates[first].Behind, _field.Gates[second].Behind};
+        std::array<std::optional<Point>, 2> waits;
         for (int i = 0; i < count; ++i)
         {
             Gate const& gate = _field.Gates[gates[i]];
@@ -302,12 +353,26 @@ private:
             if (gate.Guns && gate.GunsLeft && _rules.Gunners)
                 Add(TaskKind::Gunner, gates[i], *gate.Guns, std::min(_rules.Gunners, gate.GunsLeft), WORTH_GUNS);
 
-            if (nearest)
-                Add(TaskKind::HuntEngine, gates[i], *nearest, std::max(_hands / _rules.HunterShare, 2), WORTH_HUNT)
-                    .WaitsAt = SalliesFrom(gate, *nearest);
+            if (!danger[i])
+            {
+                _gatherings[gates[i]] = {};
+                continue;
+            }
 
-            if (_rules.SalliesOut && danger[i])
-                stands[i] = nearest ? *nearest : gate.Before;
+            Point const meets = nearest ? *nearest : gate.Before;
+            // A gate that will not hold for long does not let them wait
+            std::optional<Point> const gathers =
+                GathersAt(gates[i], gate.Behind, meets, gate.State == GateState::Damaged ? 0 : _rules.SallyHands,
+                          _rules.SallyWaitsMs);
+            if (nearest)
+                Add(TaskKind::HuntEngine, gates[i], meets, std::max(_hands / _rules.HunterShare, 2), WORTH_HUNT)
+                    .WaitsAt = gathers;
+
+            if (_rules.SalliesOut)
+            {
+                stands[i] = meets;
+                waits[i] = gathers;
+            }
         }
 
         // Before anything shows both gates get the same, later each by what comes there
@@ -317,8 +382,7 @@ private:
         {
             int const share = count == 1 ? free : all ? free * danger[i] / all : (free + 1 - i) / 2;
             if (share)
-                Add(TaskKind::Guard, gates[i], stands[i], share, WORTH_GATE).WaitsAt =
-                    _rules.SalliesOut && danger[i] ? SalliesFrom(_field.Gates[gates[i]], stands[i]) : std::nullopt;
+                Add(TaskKind::Guard, gates[i], stands[i], share, WORTH_GATE).WaitsAt = waits[i];
         }
     }
 
@@ -327,15 +391,16 @@ private:
     SideState const& _state;
     Field const& _field;
     Rules const& _rules;
+    Gatherings& _gatherings;
     size_t const _line;
     int const _hands;
     std::vector<Task> _tasks;
 };
 }  // namespace Detail
 
-inline std::vector<Task> Tasks(SideState const& state, Field const& field, Rules const& rules = {})
+inline std::vector<Task> Tasks(SideState const& state, Field const& field, Rules const& rules, Gatherings& gatherings)
 {
-    return Detail::Planner(state, field, rules).Run();
+    return Detail::Planner(state, field, rules, gatherings).Run();
 }
 }  // namespace BgSide::Strand
 

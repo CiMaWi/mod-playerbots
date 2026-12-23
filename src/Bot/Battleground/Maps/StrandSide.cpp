@@ -6,6 +6,8 @@
 
 #include "StrandSide.h"
 
+#include <limits>
+
 #include "MapSide.h"
 #include "Vehicle.h"
 
@@ -68,6 +70,9 @@ public:
         bool const isNew = _attackers != match.GetAttackers() || _runs != match.IsRoundRunning();
         _attackers = match.GetAttackers();
         _runs = match.IsRoundRunning();
+        if (isNew)
+            _gatherings = {};
+
         return isNew;
     }
 
@@ -102,7 +107,7 @@ public:
         state.Named.push_back({Strand::RELIC, field.Relic, field.Attack ? Side::Them : Side::Us});
         // The defenders are let out before the attackers land
         if (field.Runs || !field.Attack)
-            state.Extra = Strand::Tasks(state, field, NumbersOf(_rules[team].Variant));
+            state.Extra = Strand::Tasks(state, field, NumbersOf(_rules[team].Variant), _gatherings[team]);
 
         return {};
     }
@@ -136,6 +141,8 @@ private:
             rules.Gunners = 5 - defence;
         else if (defence == 6 || defence == 7)
             rules.SallyHands = defence == 6 ? 6 : 12;
+        else if (defence == 8)
+            rules.SallyWaitsMs = std::numeric_limits<uint32_t>::max();
 
         if (attack == 1 || attack == 2)
             rules.GraveyardHands = (attack - 1) * 2;
@@ -165,6 +172,7 @@ private:
 
     TeamId _attackers = TEAM_NEUTRAL;
     bool _runs = false;
+    mutable std::array<Strand::Gatherings, PVP_TEAMS_COUNT> _gatherings;
 };
 }  // namespace
 

@@ -261,6 +261,7 @@ bool WarTest::HandleBreakCommand(ChatHandler* handler, char const* args)
         return CommandFail(handler, "Usage, while the war runs: .playerbots pvptest war break <0 to 3 lines>");
 
     Player* attacker = nullptr;
+    std::vector<Player*> fighters;
     for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})
     {
         for (ObjectGuid const& guid : war->GetPlayersInWarSet(team))
@@ -273,6 +274,7 @@ bool WarTest::HandleBreakCommand(ChatHandler* handler, char const* args)
             player->RemoveAurasDueToSpell(SPELL_CORPORAL);
             player->CastSpell(player, SPELL_LIEUTENANT, true);
             attacker = team == war->GetAttackerTeam() ? player : attacker;
+            fighters.push_back(player);
         }
     }
 
@@ -281,7 +283,12 @@ bool WarTest::HandleBreakCommand(ChatHandler* handler, char const* args)
     uint32 broken = 0;
     for (uint32 line = 0; attacker && line < *lines; ++line)
     {
-        GameObject* const building = attacker->FindNearestGameObject(Wintergrasp::LINE_OBJECTS[line], wholeField);
+        // Not everyone stands where the building is known
+        GameObject* building = nullptr;
+        for (Player const* const player : fighters)
+            if (building = player->FindNearestGameObject(Wintergrasp::LINE_OBJECTS[line], wholeField); building)
+                break;
+
         if (!building)
             continue;
 
