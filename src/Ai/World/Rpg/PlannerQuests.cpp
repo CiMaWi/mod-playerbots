@@ -700,12 +700,21 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
     }
 
     std::unordered_set<uint64> related;  // EntryKey of givers and enders
-    auto const relate = [&input, &related](QuestRelations const* relations, bool isObject, bool ender)
+    auto const givesQuests = [](uint32 entry)
+    {
+        CreatureTemplate const* const creature = sObjectMgr->GetCreatureTemplate(entry);
+        return creature && (creature->npcflag & UNIT_NPC_FLAG_QUESTGIVER) != 0;
+    };
+    auto const relate = [&input, &related, &givesQuests](QuestRelations const* relations, bool isObject, bool ender)
     {
         if (!relations)
             return;
         for (auto const& [entry, questId] : *relations)
         {
+            // Events WHE3d: a running holiday hands its quests to commoners of every city; one whose template is no
+            // quest giver offers nothing, and a bot sent there finds no quest
+            if (!isObject && !givesQuests(entry))
+                continue;
             input.relations.push_back({questId, entry, isObject, ender});
             related.insert(Detail::EntryKey(entry, isObject));
         }
