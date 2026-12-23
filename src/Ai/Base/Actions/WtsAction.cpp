@@ -10,6 +10,7 @@
 #include "ItemUsageValue.h"
 #include "ItemVisitors.h"
 #include "Playerbots.h"
+#include "RandomPlayerbotMgr.h"
 
 bool WtsAction::Execute(Event event)
 {

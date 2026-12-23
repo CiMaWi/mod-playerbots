@@ -12,14 +12,17 @@
 #include "Steering.h"
 #include "Timer.h"
 
+#include <mutex>
+
 std::map<std::string, uint32> EmoteActionBase::emotes;
 std::map<std::string, uint32> EmoteActionBase::textEmotes;
 char* strstri(char const* haystack, char const* needle);
 
 EmoteActionBase::EmoteActionBase(PlayerbotAI* botAI, std::string const name) : Action(botAI, name)
 {
-    if (emotes.empty())
-        InitEmotes();
+    // Bots on several map threads create this action at the same time
+    static std::once_flag emotesOnce;
+    std::call_once(emotesOnce, &EmoteActionBase::InitEmotes);
 }
 
 EmoteAction::EmoteAction(PlayerbotAI* botAI) : EmoteActionBase(botAI, "emote"), Qualified() {}

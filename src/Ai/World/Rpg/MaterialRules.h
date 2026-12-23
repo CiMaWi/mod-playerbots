@@ -162,7 +162,7 @@ struct PlaceRisk
     float enemyShare{0.0f};
 };
 
-// The planner's own measures for this bot (GoalModel.h Need and BAND_XP_PER_MINUTE), in value units
+// The planner's own measures for this bot (MoneyNeedRules.h Need and BAND_XP_PER_MINUTE), in value units
 struct Rates
 {
     float exchange{0.0f};     // a copper's neutral worth (Need.exchange): shows a value as copper

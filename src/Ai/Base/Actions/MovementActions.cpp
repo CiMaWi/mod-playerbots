@@ -264,7 +264,7 @@ bool MovementAction::MoveToLOS(WorldObject* target, bool ranged)
         botAI->TellError("All paths not in LOS");
 
     refusal = Refusal::NoLos;
-    refusalDetail = static_cast<uint32>(path.GetPath().size());
+    refusalDetail = path.GetPath().size();
     refusalPathType = type;
     refusalYards = path.GetPath().empty()
                        ? 0.0f

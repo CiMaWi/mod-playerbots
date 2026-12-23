@@ -7,9 +7,10 @@
 // Offline proof of combat_known's kinds and the sample rows' rules (combat-foundation CFM3b; src/Bot/Engine/
 // CombatKinds.h, MEASURES §1 and §6.2): one spell per kind, filled as the server fills it from the spell data, a spell
 // with none, each kind's edge (a control of 1.5 s, a defensive with a 20 s cooldown, a finisher without its health
-// state, a heal on the caster or an ally, a dispel on a friend or an enemy), the sample clock (one row a second, a
-// late tick, a gap), the power points, the rune mask, the words and the taken difference.
-// Build (Git Bash, module root):
+// state, a heal on the caster or an ally, a dispel on a friend or an enemy), the self-heal by the trace report's rule
+// (KC.28: leeches count, an empty heal and a standing buff's heal do not, heal max health always), the sample clock
+// (one row a second, a late tick, a gap), the power points, the rune mask, the words and the taken difference. Build
+// (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot/Engine tests/combat-kinds-selftest.cpp
 
 #include <cstdint>
@@ -43,6 +44,12 @@ Effect Make(std::uint32_t effect, Aim aim, std::uint32_t aura = 0, std::int32_t 
 }
 
 constexpr std::uint32_t APPLY_AURA = 6;
+
+Effect Amount(Effect e, std::int32_t amount)
+{
+    e.amount = amount;
+    return e;
+}
 
 SpellFacts One(Effect const& e, std::uint32_t cooldownMs = 0, std::int32_t durationMs = 0)
 {
@@ -101,7 +108,7 @@ void Kinds()
     Check(Classify(One(Make(APPLY_AURA, Aim::Self, AURA_FEIGN_DEATH), 30000, 360000)) == (THREAT_DROP | COOLDOWN),
           "threat drop: a feign, with a cooldown");
 
-    Check(Classify(One(Make(EFFECT_HEAL, Aim::Self))) == SELF_HEAL, "self-heal");
+    Check(Classify(One(Amount(Make(EFFECT_HEAL, Aim::Self), 900))) == SELF_HEAL, "self-heal");
     Check(Classify(One(Make(EFFECT_HEAL, Aim::Ally))) == HEAL, "heal on an ally");
     Check(Classify(One(Make(APPLY_AURA, Aim::Ally, AURA_PERIODIC_HEAL), 0, 12000)) == HEAL, "heal over time");
 
@@ -170,6 +177,44 @@ void Kinds()
     Check(static_cast<std::uint32_t>(COOLDOWN) < (1u << 24), "the bits stay exact in a float");
 }
 
+// KC.28: the self-heal is the trace report's (combat-trace-report.js, spellInfo's heal and dataKinds)
+void SelfHeals()
+{
+    // leeches heal the caster whatever they aim at: a drained life (periodic leech aura) and a death coil-type leech
+    Check(Classify(One(Make(APPLY_AURA, Aim::Enemy, AURA_PERIODIC_LEECH), 0, 5000)) == SELF_HEAL,
+          "self-heal: a periodic leech on an enemy heals the caster");
+    Check(Classify(One(Make(EFFECT_HEALTH_LEECH, Aim::Enemy), 120000)) == (SELF_HEAL | COOLDOWN),
+          "self-heal: a health leech on an enemy heals the caster");
+    SpellFacts coil = One(Make(2, Aim::Enemy), 120000, 3000);
+    coil.effects[1] = Amount(Make(EFFECT_HEALTH_LEECH, Aim::Enemy), 0);
+    Check(Classify(coil) == (SELF_HEAL | COOLDOWN), "self-heal: damage with a leech, any amount");
+
+    // the amount: an empty heal or heal aura on the caster answers nothing (a channelled power return's 0 heal)
+    Check(Classify(One(Make(EFFECT_HEAL, Aim::Self))) == 0, "self-heal edge: a heal of 0 on the caster is none");
+    Check(Classify(One(Make(EFFECT_HEAL_PCT, Aim::Self))) == 0, "self-heal edge: a heal pct of 0 is none");
+    Check(Classify(One(Make(APPLY_AURA, Aim::Self, AURA_OBS_MOD_HEALTH), 0, 8000)) == 0,
+          "self-heal edge: a heal aura of 0 on a short buff is none");
+    Check(Classify(One(Amount(Make(APPLY_AURA, Aim::Self, AURA_PERIODIC_HEAL), 70), 0, 15000)) == SELF_HEAL,
+          "self-heal: a heal over time of 70 on the caster for 15 s");
+    Check(Classify(One(Amount(Make(EFFECT_HEAL_PCT, Aim::Self), 20), 180000)) == (SELF_HEAL | COOLDOWN),
+          "self-heal: a heal of 20 % on the caster");
+
+    // heal max health at any amount: a lay on hands-type heal is 0 and heals the whole bar
+    Check(Classify(One(Make(EFFECT_HEAL_MAX_HEALTH, Aim::Self), 1200000)) == (SELF_HEAL | COOLDOWN),
+          "self-heal: heal max health of 0 on the caster counts");
+
+    // a standing buff's heal aura runs before the fight: 30 minutes, 10 minutes, without end; 9 min 59 s still counts
+    Effect const regen = Amount(Make(APPLY_AURA, Aim::Self, AURA_PERIODIC_HEAL), 40);
+    Check(Classify(One(regen, 0, 1800000)) == 0, "self-heal edge: a 30-minute buff with a periodic heal is none");
+    Check(Classify(One(regen, 0, 600000)) == 0, "self-heal edge: a 10-minute buff's heal is none");
+    Check(Classify(One(regen, 0, -1)) == 0, "self-heal edge: a buff without end is none");
+    Check(Classify(One(regen, 0, 599000)) == SELF_HEAL, "self-heal: a heal aura under 10 minutes counts");
+    Check(Classify(One(Amount(Make(EFFECT_HEAL, Aim::Self), 900), 0, -1)) == SELF_HEAL,
+          "self-heal: a heal effect counts whatever the spell's duration (only an aura is a buff's)");
+    Effect const theirs = Amount(Make(APPLY_AURA, Aim::Ally, AURA_PERIODIC_HEAL), 40);
+    Check(Classify(One(theirs, 0, 1800000)) == HEAL, "self-heal: the rule leaves a heal on another as it was");
+}
+
 void Samples()
 {
     SampleClock clock;
@@ -215,6 +260,7 @@ void Samples()
 int main()
 {
     Kinds();
+    SelfHeals();
     Samples();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
