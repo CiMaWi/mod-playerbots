@@ -143,6 +143,8 @@ void Leave(PlayerbotAI* botAI, Player* bot, PlaceMemo& memo, PlaceLook const& lo
                      closes ? StatusEnd::Outcome::Danger : StatusEnd::Outcome::Interrupted, {.here = true});
     Awareness::BeginPlayerLeaving(botAI, failure.goal.MapId, failure.goal.X, failure.goal.Y,
                                   look.why == PlaceWhy::Rose);
+    // Nor does it want a fight any more: some way off fewer of them are near, and it would turn back on the first
+    Drop(botAI, FlagReason::Willing);
     // A plan made before knows nothing of the entry
     if (closes)
         Planner::SituationChanged(botAI);

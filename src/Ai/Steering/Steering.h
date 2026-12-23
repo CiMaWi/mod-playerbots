@@ -520,7 +520,7 @@ void SetFlightWay(PlayerbotAI* botAI, FlightWay const& way);
 bool RunsFlightWay(PlayerbotAI const* botAI);
 // That flight's ground test from any place: how far a straight walk stays on the bot's floor (GroundPast: rays on the
 // mesh, no path search)
-SteeringRules::GroundAnswer GroundFrom(Player* bot, float x, float y, float z, float angle, float yards);
+SteeringRules::GroundAnswer FlightGroundFrom(Player* bot, float x, float y, float z, float angle, float yards);
 // The step, from the early block while BotWork::Steer is set; it never takes the update
 void Update(PlayerbotAI* botAI, Player* bot);
 // A teleport empties the list (PlayerbotAI::HandleTeleportAck: the world thread's loop, never while maps update)

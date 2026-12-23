@@ -4777,7 +4777,7 @@ bool FightMoves(PlayerbotAI* botAI)
            OwnOrderRuns(botAI->GetBot(), *store);
 }
 
-SteeringRules::GroundAnswer GroundFrom(Player* bot, float x, float y, float z, float angle, float yards)
+SteeringRules::GroundAnswer FlightGroundFrom(Player* bot, float x, float y, float z, float angle, float yards)
 {
     return FlightGroundAt(bot, G3D::Vector3(x, y, z), angle, yards);
 }
