@@ -125,7 +125,6 @@ bool CastHowlOfTerrorAction::isUseful()
     return bot->IsWithinDistInMap(target, info->Effects[EFFECT_0].CalcRadius(bot));
 }
 
-// Checks if the bot knows Seed of Corruption, and prevents the use of Rain of Fire if it does
 // Checks if the enemies are close enough to use Hellfire
 bool CastHellfireAction::isUseful()
 {

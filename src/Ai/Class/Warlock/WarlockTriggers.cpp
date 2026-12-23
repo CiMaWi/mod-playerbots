@@ -119,6 +119,14 @@ static WarlockPetDef const* PetDefOf(WarlockPetRule::Pet kind)
     return nullptr;
 }
 
+static bool TakesShard(SpellInfo const* spellInfo)
+{
+    for (uint32 i = 0; i < MAX_SPELL_REAGENTS; ++i)
+        if (spellInfo->Reagent[i] > 0 && spellInfo->Reagent[i] == WarlockShards::ITEM)
+            return true;
+    return false;
+}
+
 // The pet's spell known, a shard where the spell takes one, the mana for the cast (KC.34, KC11d-1)
 static bool PetSummonable(Player* bot, WarlockPetDef const* pd)
 {
@@ -128,16 +136,13 @@ static bool PetSummonable(Player* bot, WarlockPetDef const* pd)
     if (!spellInfo || !bot->HasSpell(pd->spellId))
         return false;
 
-    bool takesShard = false;
-    for (uint32 i = 0; i < MAX_SPELL_REAGENTS; ++i)
-        takesShard = takesShard || (spellInfo->Reagent[i] > 0 && spellInfo->Reagent[i] == WarlockShards::ITEM);
-
     int32 const cost = spellInfo->CalcPowerCost(bot, spellInfo->GetSchoolMask());
-    return WarlockPetRule::Summonable(true, takesShard, GetSoulShardCount(bot), bot->GetPower(POWER_MANA),
+    return WarlockPetRule::Summonable(true, TakesShard(spellInfo), GetSoulShardCount(bot), bot->GetPower(POWER_MANA),
                                       cost > 0 ? static_cast<uint32>(cost) : 0);
 }
 
-uint32 WarlockPetSummonSpell(PlayerbotAI* botAI)
+// The pet the bot wants, out or not (None: no summon is the bot's)
+static WarlockPetRule::Pet WantedPet(PlayerbotAI* botAI)
 {
     Player* bot = botAI->GetBot();
     WarlockPetRule::Facts facts;
@@ -149,12 +154,12 @@ uint32 WarlockPetSummonSpell(PlayerbotAI* botAI)
         if (botAI->HasStrategy(pd.strategy, BOT_STATE_NON_COMBAT))
         {
             if (handSet)
-                return 0;
+                return WarlockPetRule::Pet::None;
             handSet = true;
             facts.handSet = pd.kind;
         }
     if (!handSet && !botAI->HasStrategy("pet choice", BOT_STATE_NON_COMBAT))
-        return 0;
+        return WarlockPetRule::Pet::None;
 
     facts.level = bot->GetLevel();
     facts.tab = botAI->HasStrategy("affli", BOT_STATE_COMBAT)    ? WarlockPetRule::Tab::Affliction
@@ -163,7 +168,22 @@ uint32 WarlockPetSummonSpell(PlayerbotAI* botAI)
     facts.grouped = bot->GetGroup() != nullptr;
     for (WarlockPetDef const& pd : pets)
         facts.knows[static_cast<size_t>(pd.kind)] = bot->HasSpell(pd.spellId);
-    WarlockPetRule::Pet const wanted = WarlockPetRule::PetFor(facts);
+    return WarlockPetRule::PetFor(facts);
+}
+
+bool WarlockPetTakesShard(PlayerbotAI* botAI)
+{
+    WarlockPetDef const* wanted = PetDefOf(WantedPet(botAI));
+    SpellInfo const* spellInfo = wanted ? sSpellMgr->GetSpellInfo(wanted->spellId) : nullptr;
+    return spellInfo && botAI->GetBot()->HasSpell(wanted->spellId) && TakesShard(spellInfo);
+}
+
+uint32 WarlockPetSummonSpell(PlayerbotAI* botAI)
+{
+    Player* bot = botAI->GetBot();
+    WarlockPetRule::Pet const wanted = WantedPet(botAI);
+    if (wanted == WarlockPetRule::Pet::None)
+        return 0;
 
     // The pet out; one that is none of the five (an enslaved demon) stays
     WarlockPetRule::Pet out = WarlockPetRule::Pet::None;

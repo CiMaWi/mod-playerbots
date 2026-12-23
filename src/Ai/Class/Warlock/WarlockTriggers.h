@@ -135,6 +135,9 @@ public:
 // pet (KC.34, WarlockPetRule)
 uint32 WarlockPetSummonSpell(PlayerbotAI* botAI);
 
+// The pet the bot wants, out or not, costs a soul shard to summon again
+bool WarlockPetTakesShard(PlayerbotAI* botAI);
+
 class WrongPetTrigger : public Trigger
 {
 public:

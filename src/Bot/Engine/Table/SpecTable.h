@@ -254,7 +254,7 @@ enum class Atom : uint8_t
     Grouped,
     Trigger,
     CastAtMe,      // the current target casts at the bot in a school the row's spell stops (KC.25)
-    TargetUnheld,  // the current target is neither frozen nor rooted (KC.43, the flee trigger's reading)
+    TargetUnheld,  // the current target is neither frozen nor rooted (KC.43)
     Unattacked     // no unit attacks the bot (KC.45: the bot's attacker count is 0)
 };
 
