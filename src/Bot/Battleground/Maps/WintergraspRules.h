@@ -67,7 +67,7 @@ struct Rules
 {
     int CrewHands = 6;        // sent to build at a time
     int EnginesTogether = 3;  // of the attackers, that go on from the muster
-    int Company = 10;         // that goes on with them
+    int Company = 6;          // that goes on with them
     int Busy = 18;            // enemies at the workshops that leave the gate open
     int QuietGuards = 2;      // at a workshop of ours
     int FarHands = 8;         // for a workshop that is not the nearest to take

@@ -164,7 +164,7 @@ void TestMuster()
         Check(gathers == holds, "engines and company gather at the same time");
         return holds;
     };
-    for (int i = 10; i < 20; ++i)
+    for (int i = 10; i < 16; ++i)
         state.Members[i].At = muster;
 
     drive(0);
