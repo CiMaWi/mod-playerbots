@@ -34,6 +34,7 @@
 #include "BotStepRows.h"
 #include "EquipPushRecord.h"
 #include "BotRpgState.h"
+#include "BotSkill.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
 #include "BotTravel.h"
@@ -69,6 +70,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "GroupClaimsBot.h"
+#include "GroupIntentsBot.h"
 #include "GroupPurposeMgr.h"
 #include "GuildMgr.h"
 #include "HeldTrip.h"
@@ -106,6 +108,7 @@
 #include "PetCast.h"
 #include "PetsAction.h"
 #include "Player.h"
+#include "PlayerTargetPick.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotGuildMgr.h"
 #include "PlayerbotMgr.h"
@@ -114,6 +117,7 @@
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
 #include "PositionValue.h"
+#include "PvpFlag.h"
 #include "PvpTestCounters.h"
 #include "QuestStatEvents.h"
 #include "RBAC.h"
@@ -135,6 +139,7 @@
 #include "SpellMgr.h"
 #include "StallLog.h"
 #include "Steering.h"
+#include "TacticHooks.h"
 #include "TestConstraintStates.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"
@@ -395,7 +400,8 @@ PlayerbotAI::PlayerbotAI()
       security(nullptr),
       engineMemory(rpgState->engineMemory),
       engineDropMarks(rpgState->engineDropMarks),
-      tactics(std::make_unique<BotTactics>(this, nullptr)),
+      botSkill(std::make_unique<BotSkill>(this, nullptr)),
+      tactics(std::make_unique<BotTactics>(this, nullptr, *botSkill)),
       botTravel(std::make_unique<BotTravel>(this, nullptr))
 {
     for (uint8 i = 0; i < BOT_STATE_MAX; i++)
@@ -421,7 +427,8 @@ PlayerbotAI::PlayerbotAI(Player* bot)
       security(bot),  // reorder args - whipowill
       engineMemory(rpgState->engineMemory),
       engineDropMarks(rpgState->engineDropMarks),
-      tactics(std::make_unique<BotTactics>(this, bot)),
+      botSkill(std::make_unique<BotSkill>(this, bot)),
+      tactics(std::make_unique<BotTactics>(this, bot, *botSkill)),
       botTravel(std::make_unique<BotTravel>(this, bot))
 {
     if (!bot->isTaxiCheater() && HasCheat((BotCheatMask::taxi)))
@@ -723,6 +730,8 @@ void PlayerbotAI::Observe(uint32 elapsed, UpdateFrame& frame)
     // World PvP (WP23, WP24, WP38b): the engaged edge and leave check while in PvP combat or engaged, then the fight
     // episode's end (one empty() check and two flags while neither)
     WorldPvp::NoteEpisode(this, bot, getMSTime());
+    // The bot's PvP flag (WP58): a few compares for a bot with nothing to do
+    WorldPvp::UpdateFlag(this, bot, getMSTime());
 
     lastUpdateDiff = elapsed;
     // The work mask's second load: zero skips the timing row and the tactics' pre-gate hook, and travel's registered
@@ -862,7 +871,7 @@ void PlayerbotAI::YieldQueued(uint32 nowMs, uint32 remainingMs)
     uint32 const checkMs = GetReactDelay();
     uint64 const guid = bot->GetGUID().GetCounter();
     uint32 const regular = checkMs + CheckStaggerMs(guid, checkStaggerMs);
-    uint32 const draw = QueueDrawMs(tactics->reactionTypes, SplitMix64((guid << 32) ^ (nowMs + remainingMs)));
+    uint32 const draw = QueueDrawMs(botSkill->GetReactionTypes(), SplitMix64((guid << 32) ^ (nowMs + remainingMs)));
     uint32 const delay = QueueCheckDelayMs(remainingMs, regular, draw);
     if (delay >= regular)
     {
@@ -1011,7 +1020,7 @@ bool PlayerbotAI::CastWait(UpdateFrame& frame)
 
     // An own cast gone before its predicted end (interrupted by the enemy, or for a full-health target) ended by this
     // check at the latest, so its overlap with a later event is not overstated
-    if (busyModel && static_cast<int32>(tactics->reactionBusy.CastEndMs - nowMs) > 0 &&
+    if (static_cast<int32>(tactics->reactionBusy.CastEndMs - nowMs) > 0 &&
         (!currentSpell || currentSpell->getState() != SPELL_STATE_PREPARING))
         tactics->reactionBusy.CastEndMs = nowMs;
 
@@ -1092,6 +1101,11 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
             for (std::uint32_t const bit : BotStepRows::EmptyEventKinds(lastWokenBy))
                 PerfMonitor::CountCall(EmptyEventRow(bit, status));
     }
+
+    // A cast begun in this check: what the bot had in view when it began is still its event after it (Reaction.h, Away)
+    if (Spell* const begun = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        begun && begun->getState() == SPELL_STATE_PREPARING)
+        tactics->NoteOwnCast(begun, nowMs);
 
     // A stop the engine's kick did not follow (its trigger or target picked another action): no stop for a while
     if (stoppedForKick)
@@ -4356,10 +4370,10 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
     ObjectGuid oldSel = bot->GetSelectedUnit() ? bot->GetSelectedUnit()->GetGUID() : ObjectGuid();
     // G4e: the own target before the cast (the focus act line, while the harness counts or the tactic is on here),
-    // and an action on the focus target (never the own target), which gives the selection back after the cast
-    // (FocusSelectionAfterCast)
-    bool const notesFocus = target != bot && (pvpTestCounting || TacticEnabledHere(TacticId::FocusTarget));
-    bool const onFocus = tactics->focusState && tactics->focusState->Target.Is(target->GetGUID());
+    // and an action on the focus target (never the own target), which gives the selection back after the cast, a
+    // failed one too (FocusSelectionAfterCast)
+    bool const notesFocus = target != bot && (pvpTestCounting || TacticHooks::NotesFocus(this));
+    bool const onFocus = TacticHooks::OnFocus(*tactics, target);
     ObjectGuid ownBefore;
     if (notesFocus || onFocus)
     {
@@ -4367,8 +4381,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         ownBefore = current ? current->GetGUID() : ObjectGuid::Empty;
     }
 
-    bool const focusAct = onFocus && ClassifyFocusAct(target->GetGUID().GetRawValue(), ownBefore.GetRawValue(),
-                                                      tactics->focusState->Target.Pick.Guid) == FocusAct::Focus;
+    bool const focusAct = onFocus && TacticHooks::IsFocusAct(*tactics, target, ownBefore);
     // A refused cast gives back the selection it found: the steering layer keeps the walk to the target by it, so a bot
     // left with itself selected would stand. With none found the bot's own target stays selected
     auto const refuse = [this, &oldSel, target, focusAct]()
@@ -4390,7 +4403,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         // 180-degree arc (the engine tries again after CastRetryMs); else the snap, as before
         if (!FaceTarget(faceTo, TurnSnapSite::CastSpell))
         {
-            tactics->GetTurnState().NoteCastWait(target->GetGUID().GetRawValue(), getMSTime());
+            TacticHooks::NoteTurnWait(*tactics, target);
 
             SetNextCheckDelay(sPlayerbotAIConfig.NaturalFacing.CastRetryMs);
             return refuse();
@@ -4398,7 +4411,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         // failWithDelay = true;
     }
 
-    tactics->BeforeCast(target, spellInfo);
+    TacticHooks::EndTurnWait(this, target, spellInfo);
 
     if (failWithDelay)
     {
@@ -4530,8 +4543,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     bool atImmune = false;
     InterruptHit interruptHit;
     // G5c-c: the kick's cooldown and a heal it stops, while the Interrupt tactic follows the kick
-    bool const followsKick =
-        target != bot && InterruptFollows(sPlayerbotAIConfig.TacticInterrupt) && TacticEnabledHere(TacticId::Interrupt);
+    bool const followsKick = TacticHooks::FollowsKick(this, bot, target);
     if (counting || followsKick)
         interruptHit = ReadInterruptHit(bot, spellInfo, target);
     // FightActs (CFD1): an interrupt pressed in the open fight, vain when its target has no cast it can stop (read
@@ -4681,6 +4693,9 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         fightTally.NoteInterrupt(interruptVain);
     if (fightTally.IsOpen() && CombatRecord::BigCooldown(spellInfo))
         fightTally.NoteBigCooldown();
+    if (ItemUse::BurstOnPlayer(this, spellId))
+        GroupIntents::WriteBurst(this, aiObjectContext->GetValue<Unit*>("current target")->Get(),
+                                 static_cast<uint32>(std::max(spellInfo->GetMaxDuration(), 0)));
 
     tactics->AfterCast(spellId, spellInfo, spell, target,
                        {.oldSel = oldSel,

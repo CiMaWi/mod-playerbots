@@ -81,6 +81,7 @@ enum class EventType : uint8_t
     Purpose,  // groups and guilds WS10: a group purpose was set, moved or ended
     PvpDeath,
     PvpEnthusiasm,
+    PvpFlag,  // a persistent bot's PvP flag: up, wanted_down, down (world PvP WP58)
     PvpKill,
     QuestAbandon,
     QuestAccept,
@@ -236,6 +237,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::Purpose, "Purpose", ROW_ONLY},
     {EventType::PvpDeath, "PvpDeath", ROW_ONLY},
     {EventType::PvpEnthusiasm, "PvpEnthusiasm", ROW_ONLY},
+    {EventType::PvpFlag, "PvpFlag", ROW_ONLY},
     {EventType::PvpKill, "PvpKill", ROW_ONLY},
     {EventType::QuestAbandon, "QuestAbandon", ROW_ONLY},
     {EventType::QuestAccept, "QuestAccept", ROW_ONLY},

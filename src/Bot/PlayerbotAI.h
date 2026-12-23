@@ -43,6 +43,7 @@
 
 class Action;
 class AiObjectContext;
+class BotSkill;
 class BotTactics;
 class BotTravel;
 class Creature;
@@ -114,6 +115,7 @@ namespace WorldPvp
 {
 struct PvpMemory;
 struct BotEnthusiasm;
+struct FlagState;
 }
 
 namespace ItemUse
@@ -125,6 +127,11 @@ struct BotUsable;
 namespace Awareness
 {
 struct Store;
+}
+
+namespace TargetPick
+{
+struct State;
 }
 
 namespace HiddenMemory
@@ -702,7 +709,10 @@ public:
     void SetPvpSkill(uint8 skill, uint8 firstRoll = 0);
     // The first roll SetPvpSkill was given (the skill when it had none), 0 before the first call
     uint8 GetPvpSkillFirstRoll() const { return pvpSkillFirstRoll; }
-    // The bot's tactics (BotTactics.h): its skill profile, natural timing, opponent memory and tactic states
+    // The bot's hidden skill and what it derives (BotSkill.h)
+    BotSkill& GetBotSkill() { return *botSkill; }
+    BotSkill const& GetBotSkill() const { return *botSkill; }
+    // The bot's tactics (BotTactics.h): natural timing, opponent memory and tactic states
     BotTactics& GetTactics() { return *tactics; }
     BotTactics const& GetTactics() const { return *tactics; }
     // The bot's travel block (BotTravel.h): passenger check, aboard placement, loot interaction, travel trace
@@ -865,8 +875,10 @@ public:
     std::unique_ptr<WorldLog::BotLog> worldLog;  // the world log's state (WorldLogBotState.h), lazily
     // World PvP's persistence cache and the ghost's wait (GhostWait.h), lazily
     std::unique_ptr<WorldPvp::PvpMemory> pvpMemory;
-    // World PvP's enthusiasm (FightEnthusiasm.h), lazily; not saved
+    // World PvP's enthusiasm and the bot's killers (FightEnthusiasm.h), lazily; saved by PvpKeep.h
     std::unique_ptr<WorldPvp::BotEnthusiasm> enthusiasm;
+    // Why the bot wants its PvP flag up and how far the way down is (PvpFlag.h), lazily; not saved
+    std::unique_ptr<WorldPvp::FlagState> pvpFlag;
     // The fight episode (in PvP combat or engaged) at the last update: its falling edge ends the flight's stand
     // (FleeRules::EpisodeFell, WorldPvp::NoteEpisode)
     bool pvpEpisode{false};
@@ -874,6 +886,8 @@ public:
     std::unique_ptr<ItemUse::BotItems> botItems;
     // The usable list and the situation's cache (ItemUsable.h), lazily; not saved
     std::unique_ptr<ItemUse::BotUsable> botUsable;
+    // Which enemy player the bot fights and since when (PlayerTargetPick.h), lazily in its first such fight; not saved
+    std::unique_ptr<TargetPick::State> targetPick;
     // The picture of the units around the bot (Awareness.h), lazily on the first Awareness::Look; not saved
     std::unique_ptr<Awareness::Store> awareness;
     // The memory of hidden enemies (HiddenMemory.h), while an enemy that can hide is near; not saved
@@ -898,6 +912,7 @@ public:
 private:
     // BotTactics steps the AI's own cadence in place: nextAICheckDelay, checkStaggerMs, currentState
     friend class BotTactics;
+    friend class BotSkill;  // reads checkStaggerMs
 
     // The miss switch's pre-gate half (Playerbots.Test.MissLog): a step's old guard that passes while its bit is clear
     void LogPreGateMisses() const;
@@ -1024,6 +1039,7 @@ protected:
     std::atomic<uint32> tacticMask{0};
     std::atomic<uint8> tacticContext{static_cast<uint8>(TacticContext::Pve)};
     // Made by the constructors, never null (CS5 design 4.1)
+    std::unique_ptr<BotSkill> botSkill;  // before tactics, which holds a reference
     std::unique_ptr<BotTactics> tactics;
     std::unique_ptr<BotTravel> botTravel;
     // The work mask (CS5 design 6.2; BotWork's bits)

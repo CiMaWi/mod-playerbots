@@ -19,6 +19,10 @@
 #include <string>
 #include <vector>
 
+// the engine copy below calls acos and cos unqualified, as Transport.cpp does, which there takes the float forms of
+// <math.h> (through G3D): without it libstdc++ computes them in double
+#include <math.h>
+
 #include "RouteCheckStopsRules.h"
 
 namespace

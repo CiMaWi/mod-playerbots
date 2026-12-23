@@ -16,6 +16,7 @@
 
 #include "Config.h"
 #include "Log.h"
+#include "PvpTestRoster.h"
 #include "StringFormat.h"
 #include "Tactics.h"
 #include "Timer.h"
@@ -25,11 +26,7 @@ namespace
 constexpr uint32 SchemaVersion = 1;
 constexpr size_t DateLength = 10;  // YYYY-MM-DD at the start of the ISO time
 constexpr size_t ExpectedLineBytes = 2800;
-constexpr uint8 MaxClassId = 11;
 constexpr unsigned char FirstPrintable = 0x20;
-
-std::array<char const*, MaxClassId + 1> const ClassNames = {
-    "", "warrior", "paladin", "hunter", "rogue", "priest", "deathknight", "shaman", "mage", "warlock", "", "druid"};
 
 // A JSON string literal: quotes, backslash and control characters escaped, UTF-8 passed through
 std::string Quote(std::string const& text)
@@ -178,7 +175,7 @@ std::string SideToJson(PvpTestSideRecord const& side)
 
 PvpTestRecordWriter::~PvpTestRecordWriter() { Shutdown(); }
 
-std::string PvpTestRecordWriter::ClassName(uint8 classId) { return classId <= MaxClassId ? ClassNames[classId] : ""; }
+std::string PvpTestRecordWriter::ClassName(uint8 classId) { return PvpTestRoster::ClassName(classId); }
 
 std::string PvpTestRecordWriter::IsoTimeNow()
 {

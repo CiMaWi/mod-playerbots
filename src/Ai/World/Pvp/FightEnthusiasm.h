@@ -10,15 +10,18 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
+#include <optional>
 #include <vector>
 
 #include "Enthusiasm.h"
 #include "GhostWait.h"
+#include "PvpKeepRules.h"
 
 // A bot's enthusiasm as its AI holds it (WP23, PlayerbotAI::enthusiasm) and the steps the glue (FightEnthusiasm.cpp)
 // takes on it: who starts by the rules, the reach test, the seed, the engaged edges, the cached traits, local balance
-// and group hold, the one-off edits, the pick, the entering check and the leaving (WP24). Player-free, so
-// tests/fight-enthusiasm-selftest.cpp checks the same code the server runs
+// and group hold, the value a start counts with (WP59), the one-off edits, the pick, the entering check and the leaving
+// (WP24). Player-free, so tests/fight-enthusiasm-selftest.cpp checks the same code the server runs
 namespace WorldPvp
 {
 // The traits, the real master (RealMasterOf) and the prohibited zone are read again after this long
@@ -61,14 +64,39 @@ struct TakeFacts
     bool fightsBot = false;
     // The player or the unit is in combat with a member of the bot's group, its master included
     bool fightsGroup = false;
+    // The bot's own choice allows this player (Chosen)
+    bool chosen = false;
 };
 
-// On a normal realm (world PvP off) a bot begins no fight with a player: in the open world, outside a duel, it takes
-// a player only who fights it or its group. Every other case is allowed, so on a PvP realm nothing changes
+// On a normal realm a bot begins no fight with a player, but by its own choice (WP59): in the open world, outside a
+// duel, it takes a player only who fights it or its group, or whom it has chosen. Every other case is allowed, so on a
+// PvP realm nothing changes
 constexpr bool MayTakePlayer(TakeFacts const& facts)
 {
     return facts.pvpRealm || !facts.openWorld || facts.battleground || facts.duel || facts.fightsBot ||
-           facts.fightsGroup;
+           facts.fightsGroup || facts.chosen;
+}
+
+// What the bot's choice says of a player (WP59)
+struct ChoiceFacts
+{
+    // Playerbots.WorldPvp.Enable, and the bot starts by the rules (StartsByRules)
+    bool on = false;
+    // The bot's flag is up by its own choice (FlagReason::Willing)
+    bool willing = false;
+    // The bot entered on this player (its pick): the start's cost may take the choice back before the first hit
+    bool entered = false;
+    // The player or the unit attacks a player of the bot's faction
+    bool attacksFaction = false;
+    // The unit is the player's pet or charm, not the player
+    bool pet = false;
+};
+
+// A player the bot may choose still has to pass the entering check (MayEnter); its pet has no such check, so it is
+// chosen only with its player: once the bot entered on that player
+constexpr bool Chosen(ChoiceFacts const& facts)
+{
+    return facts.on && (facts.entered || (!facts.pet && (facts.willing || facts.attacksFaction)));
 }
 
 // Whose engaged edges are tracked (and written as PvpEnthusiasm engaged rows): the bots that start by the rules and
@@ -133,6 +161,10 @@ struct BotEnthusiasm
     bool seeded = false;
     double seed = 0.0;
     bool seedShown = false;
+    // The value came from the saved table, not from the random seed (WP60)
+    bool restored = false;
+    // The players who killed the bot lately (WP60)
+    PvpKeep::Killers killers{};
     // The traits (-1..+1) and what follows from them alone, read at ENTHUSIASM_CONTEXT_MS
     bool contextKnown = false;
     uint32_t contextMs = 0;
@@ -141,13 +173,12 @@ struct BotEnthusiasm
     float helpfulness = 0.0f;
     float confidence = 0.0f;
     float lowestJoin = 0.0f;  // LowestJoinThreshold
+    float line = 0.0f;        // FightLine
     float flee = 0.0f;        // FleeThreshold, no group member engaged
     float fleeLowest = 0.0f;  // FleeThreshold with the group hold on: the lowest the traits allow
     float fleeNow = 0.0f;     // FleeThreshold as it holds now (groupEngaged)
     bool realMaster = false;
     bool prohibitedZone = false;
-    // In the start-cost share (StartCostShare by ShareSlot.h's guid mix): its starts cost, its kills give nothing
-    bool inShare = false;
     // The local balance (LocalBalance) with its factor and shift, and the graveyard row, read at BALANCE_REFRESH_MS
     bool balanceKnown = false;
     uint32_t balanceMs = 0;
@@ -160,6 +191,20 @@ struct BotEnthusiasm
     bool groupKnown = false;
     uint32_t groupMs = 0;
     bool groupEngaged = false;
+    // That member, or another one, is a person: the bot does not leave the person's fight (open-world fights VW8)
+    bool personEngaged = false;
+    // A person of the group is on the bot's map, and one of them shows its PvP flag (WP59); read with the hold
+    bool personHere = false;
+    bool personFlagged = false;
+    // The group is a person's company, wherever that person is; read with the context
+    bool personsGroup = false;
+    // No start by the clock (WP59, PLAN 3.9): the lowest value since the last picture without an enemy player, that
+    // picture's included. Unknown until the first such picture: a bot that logs in beside an enemy starts nothing
+    bool startKnown = false;
+    double startValue = 0.0;
+    // The picture read last for it (Picture::builtMs)
+    bool viewKnown = false;
+    uint32_t viewMs = 0;
     // The enemy the bot entered on (raw guid, 0 for none) and when
     uint64_t pickGuid = 0;
     uint32_t pickMs = 0;
@@ -193,12 +238,37 @@ struct GroupMember
     bool alive = false;
     float yards = 0.0f;
     bool engaged = false;
+    bool person = false;   // IsPersonPlayer, no bot
+    bool flagged = false;  // a person's visible flag (IsPvP)
+    bool raid = false;     // the group is a battleground's or a battlefield's raid: nobody's company
 };
 
 inline bool GroupMemberHolds(GroupMember const& member, EnthusiasmValues const& values)
 {
     return member.alive && member.engaged && member.yards <= values.groupHoldYards;
 }
+
+// The group row over all members near, and the persons on the bot's map
+struct GroupHold
+{
+    bool engaged = false;
+    bool person = false;
+    bool personHere = false;
+    bool personFlagged = false;
+
+    void Add(GroupMember const& member, EnthusiasmValues const& values)
+    {
+        bool const holds = GroupMemberHolds(member, values);
+        engaged = engaged || holds;
+        person = person || (holds && member.person);
+        bool const company = member.person && !member.raid;
+        personHere = personHere || company;
+        personFlagged = personFlagged || (company && member.flagged);
+    }
+
+    // No further member changes it
+    bool Full() const { return engaged && person && personHere && personFlagged; }
+};
 
 // The flee thresholds of the cached caution and group hold
 inline void SetFlee(BotEnthusiasm& bot, EnthusiasmValues const& values)
@@ -211,9 +281,12 @@ inline void SetFlee(BotEnthusiasm& bot, EnthusiasmValues const& values)
     bot.fleeNow = bot.groupEngaged ? bot.fleeLowest : bot.flee;
 }
 
-inline void NewGroup(BotEnthusiasm& bot, bool groupEngaged, uint32_t nowMs, EnthusiasmValues const& values)
+inline void NewGroup(BotEnthusiasm& bot, GroupHold const& hold, uint32_t nowMs, EnthusiasmValues const& values)
 {
-    bot.groupEngaged = groupEngaged;
+    bot.groupEngaged = hold.engaged;
+    bot.personEngaged = hold.person;
+    bot.personHere = hold.personHere;
+    bot.personFlagged = hold.personFlagged;
     bot.groupKnown = true;
     bot.groupMs = nowMs;
     SetFlee(bot, values);
@@ -234,9 +307,52 @@ inline void Seed(BotEnthusiasm& bot, uint32_t random, uint32_t nowMs, Enthusiasm
     bot.seeded = true;
 }
 
+// The first use of a bot with a saved state (WP60), before Seed, which then does nothing: the saved value from now on,
+// and the killers still known. A saved state without a value leaves the value to Seed
+inline void Restore(BotEnthusiasm& bot, PvpKeep::Kept const& kept, uint32_t nowMs, uint32_t nowSeconds,
+                    EnthusiasmValues const& values)
+{
+    if (bot.seeded)
+        return;
+    bot.killers = PvpKeep::Live(kept.killers, nowSeconds);
+    std::optional<double> const start = PvpKeep::StartOf(kept, values.max);
+    if (!start)
+        return;
+    bot.seed = *start;
+    bot.state = {bot.seed, nowMs};
+    bot.seeded = true;
+    bot.restored = true;
+}
+
 inline double ValueAt(BotEnthusiasm const& bot, uint32_t nowMs, EnthusiasmValues const& values)
 {
     return Read(bot.state, nowMs, bot.engaged, bot.factor, values);
+}
+
+// The bot is in a person's group: a person is here, or the group is a person's who is elsewhere
+inline bool InCompany(BotEnthusiasm const& bot) { return bot.personHere || bot.personsGroup; }
+
+// A new picture. Without an enemy player in it a start counts with the value from now on; with one, what a start counts
+// with only falls
+inline void NewView(BotEnthusiasm& bot, bool enemyInView, uint32_t nowMs, EnthusiasmValues const& values)
+{
+    if (enemyInView)
+        return;
+    bot.startKnown = true;
+    bot.startValue = ValueAt(bot, nowMs, values);
+}
+
+// After every settle and edit: the value is one straight segment between two of them, so its lowest point since the
+// last view without an enemy is one of these or now
+inline void KeepLowest(BotEnthusiasm& bot) { bot.startValue = std::min(bot.startValue, bot.state.value); }
+
+// The value a start counts with: the lowest since no enemy player was in view, so recovery beside an enemy starts
+// nothing (PLAN 3.9: "as it was then, or as it is now if that is lower"; a fight in between lowers it for good).
+// Below every threshold while it is unknown
+inline double StartValueAt(BotEnthusiasm const& bot, uint32_t nowMs, EnthusiasmValues const& values)
+{
+    return bot.startKnown ? std::min(bot.startValue, ValueAt(bot, nowMs, values))
+                          : -std::numeric_limits<double>::infinity();
 }
 
 // An engaged edge: settles the value with the old state first, then flips it. The pick holds through the engaged
@@ -248,6 +364,7 @@ inline bool Observe(BotEnthusiasm& bot, bool engaged, uint32_t nowMs, Enthusiasm
     if (engaged == bot.engaged)
         return false;
     bot.state = Settle(bot.state, nowMs, bot.engaged, bot.factor, values);
+    KeepLowest(bot);
     bot.engaged = engaged;
     bot.engagedMs = nowMs;
     if (!engaged)
@@ -264,6 +381,7 @@ inline void NewBalance(BotEnthusiasm& bot, float balance, bool nearGraveyard, ui
                        EnthusiasmValues const& values)
 {
     bot.state = Settle(bot.state, nowMs, bot.engaged, bot.factor, values);
+    KeepLowest(bot);
     bot.balance = balance;
     bot.factor = BalanceDepletionFactor(balance, values);
     bot.joinShift = BalanceJoinShift(balance, values);
@@ -281,6 +399,7 @@ inline void NewTraits(BotEnthusiasm& bot, float aggression, float caution, float
     bot.confidence = confidence;
     bot.lowestJoin = LowestJoinThreshold(aggression, helpfulness, values);
     SetFlee(bot, values);
+    bot.line = FightLine(aggression, bot.flee, values);
     bot.contextKnown = true;
     bot.contextMs = nowMs;
 }
@@ -300,6 +419,7 @@ inline double EditBy(BotEnthusiasm& bot, EditCause cause, uint32_t nowMs, Enthus
 {
     double const before = ValueAt(bot, nowMs, values);
     bot.state = Apply(bot.state, nowMs, bot.engaged, bot.factor, cause, bot.confidence, values);
+    KeepLowest(bot);
     return before;
 }
 
@@ -325,11 +445,13 @@ inline bool SkipsScan(BotEnthusiasm const& bot, uint32_t nowMs, EnthusiasmValues
 }
 
 // The leave check (PLAN 3.5), once per engaged episode: an engaged bot that starts by the rules, alive, with no real
-// master, whose value fell below its flee threshold as it holds now. A threshold of 0 or below never fires (the value
-// stops at 0 and MustLeave is strict)
+// master and no person of its group fighting near (VW.9: it may leave once the person is dead, away or done), whose
+// value fell below its flee threshold as it holds now. A threshold of 0 or below never fires (the value stops at 0 and
+// MustLeave is strict)
 inline bool Leaves(BotEnthusiasm const& bot, double value, bool alive, bool byRules)
 {
-    return alive && byRules && bot.engaged && !bot.left && !bot.realMaster && MustLeave(value, bot.fleeNow);
+    return alive && byRules && bot.engaged && !bot.left && !bot.realMaster && !bot.personEngaged &&
+           MustLeave(value, bot.fleeNow);
 }
 
 // Leaving also ends the pick: a scan while engaged opens a new one, and a pick still open when the leave clears on
@@ -389,11 +511,10 @@ inline JoinFacts FactsFor(BotEnthusiasm const& bot, Colour colour, bool targetAt
     return facts;
 }
 
-// Whether a pick on a target of these facts is a start the bot pays for (PaysStart): not a join, the bot not engaged,
-// in the start-cost share
+// Whether a pick on a target of these facts is a start the bot pays for (PaysStart): not a join, the bot not engaged
 inline bool PaysStart(BotEnthusiasm const& bot, JoinFacts const& facts)
 {
-    return PaysStart(!FightOngoing(facts), bot.engaged, bot.inShare);
+    return PaysStart(!FightOngoing(facts), bot.engaged);
 }
 
 // The entering check of one enemy (the glue's Evaluate): the bans, the join threshold and whether the bot enters
@@ -406,6 +527,19 @@ struct Entering
     float join = 0.0f;
     double value = 0.0;
 };
+
+// The entering check of an enemy no ban holds (PLAN 3.3), from entering.facts. `choice`: the switch is on, so a start
+// counts with StartValueAt; a join always counts with the value now
+inline void Judge(Entering& entering, BotEnthusiasm const& bot, uint32_t nowMs, bool choice,
+                  EnthusiasmValues const& values)
+{
+    bool const starts = !FightOngoing(entering.facts);
+    entering.join = JoinThreshold(entering.facts, values);
+    entering.value = ValueAt(bot, nowMs, values);
+    entering.pays = PaysStart(bot, entering.facts);
+    entering.enters = Enters(choice && starts ? StartValueAt(bot, nowMs, values) : entering.value, entering.join,
+                             bot.fleeNow, values, entering.pays);
+}
 
 // Reading the enemy-player target (MayEnter, WP39): an open pick on `guid`, else what the entering check `evaluate`
 // says (run only then). The state is const: a read makes no pick, writes no row and charges nothing

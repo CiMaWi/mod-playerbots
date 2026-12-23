@@ -2818,7 +2818,9 @@ void SearchWatch(int worlds, bool record)
     std::array<Unit, UNITS_MAX> units{};
     for (std::size_t u = 0; u < UNITS_MAX; ++u)
     {
-        units[u] = WatchUnit(100 + u, {g.Range(-50.0f, 50.0f), g.Range(-50.0f, 50.0f)}, g.Range(3.0f, 45.0f));
+        // two draws in one call are made last argument first, as MSVC evaluates them: the same worlds everywhere
+        float const reach = g.Range(3.0f, 45.0f);
+        units[u] = WatchUnit(100 + u, {g.Range(-50.0f, 50.0f), g.Range(-50.0f, 50.0f)}, reach);
         units[u].moving = u % 2 == 0;
         units[u].moveAngle = g.Range(0.0f, TWO_PI);
     }
@@ -3987,7 +3989,10 @@ void MakeWalkWorld(WalkWorld& w)
         int const walls = g.Int(1, 3);
         for (int i = 0; i < walls; ++i)
         {
-            Point const centre = Add(Add(start, Scale(dir, g.Range(3.0f, 20.0f))), Scale(normal, g.Range(-8.0f, 8.0f)));
+            // the sideways draw first, as MSVC evaluates the two arguments: FREE_ANSWERS_FINGERPRINT holds everywhere
+            float const aside = g.Range(-8.0f, 8.0f);
+            float const ahead = g.Range(3.0f, 20.0f);
+            Point const centre = Add(Add(start, Scale(dir, ahead)), Scale(normal, aside));
             float const angle = g.Range(0.0f, TWO_PI);
             Point const half = Scale(Point{std::cos(angle), std::sin(angle)}, g.Range(2.0f, 8.0f));
             w.ground.walls.push_back(Wall{Sub(centre, half), Add(centre, half)});
@@ -4293,8 +4298,9 @@ void MakePastWorld(PastWorld& w)
     int const busy = g.Int(0, 2);
     for (int i = 0; i < busy; ++i)
     {
+        float const reach = g.Range(5.0f, 15.0f);
         Unit unit = WatchUnit(300 + static_cast<std::uint64_t>(i),
-                              Add(at, Point{g.Range(-15.0f, 15.0f), g.Range(-8.0f, 8.0f)}), g.Range(5.0f, 15.0f));
+                              Add(at, Point{g.Range(-15.0f, 15.0f), g.Range(-8.0f, 8.0f)}), reach);
         unit.state = g.Chance(0.5f) ? UnitState::RunsHome : UnitState::FightsOther;
         unit.homeX = g.Range(0.0f, length);
         unit.homeY = g.Range(-4.0f, 4.0f);

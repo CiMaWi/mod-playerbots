@@ -212,7 +212,15 @@ struct PvpTestCcCounters
     /* CF.340: the Interrupt tactic's decisions (BotTactics::DecideInterrupt, one per enemy cast) */ \
     X(IntDecided, "intDecided") \
     /* CF.340: casts of the Dispel tactic's dispel cc on party */ \
-    X(DispelCcCasts, "dispelCcCasts")
+    X(DispelCcCasts, "dispelCcCasts") \
+    /* VG4: ms on a target the bot cannot act on (out of sight or, held in place, out of reach; not hurt below) */ \
+    X(TargetIdleMs, "targetIdleMs") \
+    /* VG4: ms on a target that lets half of the bot's damage or less through */ \
+    X(TargetGuardedMs, "targetGuardedMs") \
+    /* VG4: ms on a target under healing */ \
+    X(TargetHealedMs, "targetHealedMs") \
+    /* VG4: targets taken again within 5 s of leaving them */ \
+    X(TargetReturns, "targetReturns")
 
 enum class TacticCounter : uint8
 {

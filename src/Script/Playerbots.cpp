@@ -83,6 +83,7 @@
 #include "PlannerService.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "PvpGearMgr.h"
+#include "PvpKeep.h"
 #include "PvpTest.h"
 #include "QuestFailRecord.h"
 #include "QuestGroupBoard.h"
@@ -1002,6 +1003,7 @@ public:
         Awareness::LoadGraveSides();  // AW38a: which side may use each grave, one query before any bot dies
         BotProfessionMgr::instance().Load();  // One query for all rows, before any bot logs in; registers its forget
         EarnFeed::Load();                     // The bots' income records (economy EC4): the same
+        WorldPvp::LoadKept();                 // The bots' enthusiasm and killers (WP60): the same
         // The shipped travel graph loads on its own thread and never delays the world; IsReady() tells users
         // Route searches run on the route service's own workers; it refuses requests until the graph is ready
         if (sPlayerbotAIConfig.Enabled)
