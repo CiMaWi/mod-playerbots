@@ -19,7 +19,7 @@
 
 // Economy EC53 (EC.21) in the market simulation: the markets that show what it does to a price that every seller sees
 // what buyers asked for and did not get (--preset short-goods), each with the rule off and on. The sellers are the
-// server's (LiveAuctionConfig, the live clock and deposit); every other number is an assumption [E]
+// server's (the live clock and deposit); every other number is an assumption [E]
 namespace MarketStates
 {
 // [E] The material's sellers think it worth a little more than a vendor pays, as Copper Ore stood at 6 copper over a
@@ -88,11 +88,6 @@ inline MarketSim::Market ShortGoodsMarket(ShortKind kind, ShortSources const& so
     params.buyers = kind == ShortKind::Path ? BUYER_PROFESSION : 0;
     params.clockRate = clockRate;
     params.hours = hours;
-    AuctionConfig const live = LiveAuctionConfig();
-    params.arm.bidByWorth = live.BidByWorth;
-    params.arm.drawPercent = live.DrawPercent;
-    params.arm.imperfect = live.Imperfect;
-    params.arm.nominalChance = live.Imperfect.NominalStart;
     params.arm.depositRate = clockRate;
     params.arm.sellerReference = SHORT_SELLER_REFERENCE;
 

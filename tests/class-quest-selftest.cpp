@@ -149,7 +149,9 @@ std::string Show(Judgement const& judgement)
 // WU22c: the final table. Only 1504 and 1471 (the undead path) were turned in by every bot of their matrix instance
 // (measurements/2026-11-22-wu-class-quests.md); the other tested value and objective quests became Cause::Matrix and
 // automatic. PY12a (planner-5, PY.2, PY.14; measurements/2026-12-23-wu-class-quests.md) ran those again: eight were
-// finished by the bots and lost their grant, 24 stay; the untested rows keep their causes
+// finished by the bots and lost their grant, 24 stayed. PZ1b (planner-6, PZ.2;
+// measurements/2026-12-23-planner-6-wu-class-quests.md) ran the 24: eight more were finished and lost their grant, 16
+// stay (1785 and 1788 among them); the untested rows keep their causes
 void FinalTable()
 {
     int matrix = 0;
@@ -162,7 +164,7 @@ void FinalTable()
             row.own = &entry;
             automatic = automatic && StateOf(row, noTrainer) == State::Automatic;
         }
-    Check(matrix == 24 && automatic, "PY12b: 24 matrix-failed class quests, automatic: " + std::to_string(matrix));
+    Check(matrix == 16 && automatic, "PZ1c: 16 matrix-failed class quests, automatic: " + std::to_string(matrix));
     bool doable = true;
     for (std::uint32_t quest : {1504u, 1471u})
     {
@@ -180,6 +182,14 @@ void FinalTable()
         rerun = rerun && row.own && StateOf(row, noTrainer) == State::Doable;
     }
     Check(rerun, "PY12b: the eight quests the rerun's bots finished are doable");
+    bool finished = true;
+    for (std::uint32_t quest : {1513u, 1678u, 1689u, 6085u, 6086u, 6088u, 6089u, 9600u})
+    {
+        Row row;
+        row.own = FindEntry(quest);
+        finished = finished && row.own && StateOf(row, noTrainer) == State::Doable;
+    }
+    Check(finished, "PZ1c: the eight quests the long run's bots finished are doable");
 }
 
 void Table()
@@ -346,7 +356,8 @@ void JoinEquality()
             c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         sameOwn = sameOwn && entry &&
                   (lower == CauseWord(entry->cause) ||
-                   (entry->cause == Cause::Matrix && (lower == "value" || lower == "objective"))) &&
+                   (entry->cause == Cause::Matrix && (lower == "value" || lower == "objective")) ||
+                   (entry->cause == Cause::Objective && lower == "value")) &&
                   o.rewardSpell == entry->rewardSpell && o.learns == entry->learns;
     }
     Check(sameOwn && oldClass == 50, "every class quest keeps its cause and spells in the table");
@@ -1311,9 +1322,9 @@ void Wiring()
         Route const giverless = G::ClassQuestRoute(bot, farContext, model, 42, gaps, best);
         std::size_t const at = static_cast<std::size_t>(Planner::RouteCaller::ClassQuest);
         Check(walk == Route::Yes && trip && cut == Route::Unknown && no == Route::No && graph == Route::Unknown &&
-                  giverless == Route::No && gaps.capped[at] == 1 && gaps.noRoute[at] == 1,
-              "wiring: the route test answers yes, unknown for a search cut short (-2) or another map without a "
-              "graph, no for -1 and for a quest without a giver");
+                  giverless == Route::Unknown && gaps.capped[at] == 1 && gaps.noRoute[at] == 1,
+              "wiring: the route test answers yes, unknown for a search cut short (-2), another map without a graph or "
+              "a quest without a giver (PZ1a: missing data grants nothing), no for -1");
         G::GoalPlan const cappedPlan = G::PlanGoals(Planner::TakeFixture::Answered(bot, capped), capped, GovernedAt());
         Check(cappedPlan.classBonus.empty() && !HasClassOption(cappedPlan.ranked),
               "wiring: a search cut short gives no bonus and no trip (unknown: nothing is failed either)");
@@ -1471,6 +1482,394 @@ void Decisions(std::uint32_t seed)
     Check(first2.empty() && j2 > 0 && j2Trips > 0 && j2Routes > 0,
           "J2: a governed bot with a takeable class quest picks it or a near route that takes it" +
               (first2.empty() ? std::string() : ": first counterexample " + first2));
+}
+
+// ---- Planner 6 PZ1a: the class rank belongs to the next place of the chain, until the hand-in ----
+constexpr std::uint32_t STEP_A = 1504, STEP_B = 1513;   // two class quests of an orc warlock, of two spells
+constexpr std::uint32_t TOME_STEP = 1642, TOME = 1788;  // the paladin's tome: an item starts its first step
+constexpr float STEP_SPACING = 400.0f;                  // yards between two places: no two fields or camps join
+constexpr float SAME_PLACE = 20.0f;
+
+struct StepWorld
+{
+    std::uint32_t quest{0};
+    std::optional<Planner::Place> giver;
+    std::optional<Planner::Place> ender;
+    std::array<std::vector<Planner::Place>, 2> fields;  // per kill objective; empty: no known place
+    std::vector<std::int32_t> prev{};
+};
+
+Planner::QuestIndex StepIndex(std::vector<StepWorld> const& steps, Planner::Snapshot const& bot)
+{
+    Planner::QuestGather gather;
+    std::uint32_t entry = 96001;
+    auto const stand = [&](Planner::Place const& at, std::uint32_t quest, bool ender)
+    {
+        gather.places.push_back({at.map, at.x, at.y, at.z, entry, false, bot.zone, bot.area, Planner::NO_CAMP});
+        gather.relations.push_back({quest, entry, false, ender});
+        ++entry;
+    };
+    for (StepWorld const& step : steps)
+    {
+        Planner::QuestRecord quest;
+        quest.id = step.quest;
+        quest.level = bot.level;
+        quest.minLevel = 10;
+        quest.xpBase = 1000;
+        quest.prevAny = step.prev;
+        for (std::size_t i = 0; i < step.fields.size(); ++i)
+        {
+            quest.objectives.push_back({Planner::ObjectiveKind::Kill, entry, 6u, static_cast<std::int32_t>(i), {}});
+            for (Planner::Place const& field : step.fields[i])
+                for (float const offset : {-8.0f, 0.0f, 8.0f})
+                    gather.targets.push_back({entry, false, field.map, field.x + offset, field.y + offset, field.z});
+            ++entry;
+        }
+        gather.quests.push_back(std::move(quest));
+        if (step.giver)
+            stand(*step.giver, step.quest, false);
+        if (step.ender)
+            stand(*step.ender, step.quest, true);
+    }
+    Planner::QuestIndex joined = Planner::ClassQuests::Joined(Planner::QuestIndex::Build(std::move(gather)));
+    joined.classRows = Restored(std::move(joined.classRows));
+    return joined;
+}
+
+Planner::Snapshot Warlock()
+{
+    Planner::Snapshot bot = GH::Bot(30, 5000);
+    bot.race = ORC;
+    bot.cls = WARLOCK;
+    bot.team = 1;
+    return bot;
+}
+
+Planner::QuestSlot Slot(std::uint32_t quest, bool complete, bool firstDone = false)
+{
+    Planner::QuestSlot slot{quest, complete ? Planner::QuestPlan::SLOT_COMPLETE : 0u, {}};
+    if (complete || firstDone)
+        slot.counters[0] = 6;
+    if (complete)
+        slot.counters[1] = 6;
+    return slot;
+}
+
+bool Near(Planner::Place const& a, Planner::Place const& b)
+{
+    return a.map == b.map && std::hypot(a.x - b.x, a.y - b.y) <= SAME_PLACE;
+}
+
+// The class trip to a place (the reason carries a suffix on another map)
+G::Option const* TripTo(G::Ranked const& ranked, Planner::Place const& place)
+{
+    for (G::Option const& option : ranked.options)
+        if (option.reason.rfind(REASON_WORD, 0) == 0 && Near(option.place, place))
+            return &option;
+    return nullptr;
+}
+
+std::size_t Trips(G::Ranked const& ranked)
+{
+    return static_cast<std::size_t>(std::count_if(ranked.options.begin(), ranked.options.end(),
+                                                  [](G::Option const& option)
+                                                  { return option.reason.rfind(REASON_WORD, 0) == 0; }));
+}
+
+bool Ranks(G::Option const* option) { return option && G::TierOf(*option) == G::Tier::ClassQuest; }
+
+bool Fails(G::GoalPlan const& plan, std::uint32_t quest)
+{
+    return std::any_of(plan.classFailed.begin(), plan.classFailed.end(),
+                       [quest](Due const& due) { return due.quest == quest; });
+}
+
+bool Bonus(G::GoalPlan const& plan, std::uint32_t quest)
+{
+    return std::any_of(plan.classBonus.begin(), plan.classBonus.end(),
+                       [quest](auto const& bonus) { return bonus.first == quest; });
+}
+
+G::RoutePlan StepRoute(Planner::Snapshot const& bot, std::optional<Planner::QuestOrderNeed> need = std::nullopt)
+{
+    G::RoutePlan route = GH::NearRoute(bot, GH::Base(), 2500.0f, 0.0f, 20.0f);
+    if (need)
+        route.orders.front().expected.push_back(*need);
+    return route;
+}
+
+G::GoalPlan PlanOf(Planner::Snapshot const& bot, Planner::RouteContext const& context, G::RoutePlan const& route,
+                   G::Situation situation = GovernedAt())
+{
+    return G::PlanGoals(Planner::TakeFixture::Answered(bot, context), context, OnRoute(std::move(situation), route));
+}
+
+void HeldSteps()
+{
+    Planner::Snapshot const free = Warlock();
+    Planner::Place const at = free.position;
+    auto const away = [&at](float yards, std::uint32_t map = 0)
+    { return Planner::Place{at.map + map, at.x + yards, at.y, at.z}; };
+    auto const holding = [&free](std::vector<Planner::QuestSlot> slots)
+    {
+        Planner::Snapshot bot = free;
+        bot.quests = std::move(slots);
+        return bot;
+    };
+    auto const contextOf = [](Planner::QuestIndex const& index)
+    {
+        Planner::RouteContext context;
+        context.quests = &index;
+        return context;
+    };
+    G::RoutePlan const plain = StepRoute(free);
+    StepWorld const step{STEP_A, away(30.0f), away(-2400.0f), {{{away(1600.0f), away(3200.0f)}, {away(2400.0f)}}}, {}};
+    Planner::QuestIndex const one = StepIndex({step}, free);
+    Planner::RouteContext const context = contextOf(one);
+
+    G::GoalPlan const far = PlanOf(holding({Slot(STEP_A, false)}), context, plain);
+    Check(
+        Ranks(TripTo(far.ranked, away(1600.0f))) && Trips(far.ranked) == 1 &&
+            TripTo(far.ranked, away(1600.0f)) == GH::Top(far.ranked),
+        "held step: its trip goes to the nearest open field, not to the giver, first in the class rank " + Ranked(far));
+    G::GoalPlan const second = PlanOf(holding({Slot(STEP_A, false, true)}), context, plain);
+    Check(Ranks(TripTo(second.ranked, away(2400.0f))) && Trips(second.ranked) == 1,
+          "held step: with the first objective done the trip goes to the second's field " + Ranked(second));
+    // A use that waits for its item (QuestObjective::needs) is no place yet: the trip goes to the item's
+    Planner::QuestIndex fetched = one;
+    for (Planner::QuestRecord& record : fetched.quests)
+        if (record.id == STEP_A)
+            record.objectives[0].needs = record.objectives[1].poiIndex;
+    G::GoalPlan const unfetched = PlanOf(holding({Slot(STEP_A, false)}), contextOf(fetched), plain);
+    Check(Ranks(TripTo(unfetched.ranked, away(2400.0f))) && Trips(unfetched.ranked) == 1,
+          "held step: a use that waits for its item is passed over for the item's field " + Ranked(unfetched));
+    G::GoalPlan const ready = PlanOf(holding({Slot(STEP_A, true)}), context, plain);
+    Check(Ranks(TripTo(ready.ranked, away(-2400.0f))) && Trips(ready.ranked) == 1,
+          "held step: a complete step's trip goes to its far hand-in " + Ranked(ready));
+
+    // The near route carries the rank when one of its orders works the step or hands it in
+    for (std::uint32_t const objective : {0u, Planner::ORDER_HAND_IN})
+    {
+        Planner::Snapshot const bot = holding({Slot(STEP_A, objective == Planner::ORDER_HAND_IN)});
+        G::GoalPlan const carried = PlanOf(bot, context, StepRoute(bot, Planner::QuestOrderNeed{STEP_A, objective, 1}));
+        G::Option const* const route = RouteOption(carried.ranked);
+        Check(Ranks(route) && route == GH::Top(carried.ranked) && Trips(carried.ranked) == 0,
+              std::string("held step: a near route with its ") + (objective ? "hand-in" : "field") +
+                  " carries the class rank, no trip beside it " + Ranked(carried));
+    }
+    G::GoalPlan const foreign =
+        PlanOf(holding({Slot(STEP_A, false)}), context, StepRoute(free, Planner::QuestOrderNeed{ORDINARY, 0, 1}));
+    Check(RouteOption(foreign.ranked) && RouteOption(foreign.ranked)->bonus == 0.0f && Trips(foreign.ranked) == 1,
+          "held step: a near route that works another quest carries nothing " + Ranked(foreign));
+
+    // Two held steps, one place each; in one field each keeps its own goal
+    StepWorld const other{STEP_B, away(60.0f), away(-800.0f), {{{away(1200.0f)}, {away(1200.0f)}}}, {}};
+    Planner::QuestIndex const two = StepIndex({step, other}, free);
+    G::GoalPlan const both = PlanOf(holding({Slot(STEP_A, false), Slot(STEP_B, false)}), contextOf(two), plain);
+    Check(Ranks(TripTo(both.ranked, away(1600.0f))) && Ranks(TripTo(both.ranked, away(1200.0f))) &&
+              Trips(both.ranked) == 2,
+          "held steps: two held steps have a trip each " + Ranked(both));
+    StepWorld shared = other;
+    shared.fields = {{{away(1600.0f)}, {away(1600.0f)}}};
+    Planner::QuestIndex const together = StepIndex({step, shared}, free);
+    G::GoalPlan const same = PlanOf(holding({Slot(STEP_A, false), Slot(STEP_B, false)}), contextOf(together), plain);
+    Check(Trips(same.ranked) == 2, "held steps: two steps at one field are two goals " + Ranked(same));
+
+    // Another continent, priced by its way; and no way at all
+    StepWorld const abroad{STEP_A, away(30.0f), away(-2400.0f), {{{away(800.0f, 1)}, {away(800.0f, 1)}}}, {}};
+    Planner::QuestIndex const overSea = StepIndex({abroad}, free);
+    Planner::RouteContext ship = contextOf(overSea);
+    ship.travel = [](Planner::Place const& from, Planner::Place const& to)
+    { return from.map == to.map ? std::hypot(from.x - to.x, from.y - to.y) / 7.0f : 1200.0f; };
+    G::GoalPlan const sails = PlanOf(holding({Slot(STEP_A, false)}), ship, plain);
+    Check(Ranks(TripTo(sails.ranked, away(800.0f, 1))) && Trips(sails.ranked) == 1,
+          "held step: a field on the other continent has its trip " + Ranked(sails));
+    Planner::RouteContext noShip = ship;
+    noShip.travel = [](Planner::Place const& from, Planner::Place const& to)
+    { return from.map == to.map ? 10.0f : Planner::TRAVEL_NO_ROUTE; };
+    G::GoalPlan const stranded = PlanOf(holding({Slot(STEP_A, false)}), noShip, plain);
+    G::GoalPlan const landed = PlanOf(holding({Slot(STEP_A, true)}), noShip, plain);
+    Check(Fails(stranded, STEP_A) && Trips(stranded.ranked) == 0 && !Fails(landed, STEP_A) &&
+              Ranks(TripTo(landed.ranked, away(-2400.0f))),
+          "held step: no way asks for the next place: failed with its field out of reach, though its giver is near; "
+          "complete, its hand-in within reach is no failure " +
+              Ranked(landed));
+
+    // Missing data is no grant: no known place answers Unknown
+    StepWorld const blank{STEP_A, away(30.0f), away(-2400.0f), {}, {}};
+    Planner::QuestIndex const placeless = StepIndex({blank}, free);
+    StepWorld const half{STEP_A, away(30.0f), away(-2400.0f), {{{away(800.0f, 1)}, {}}}, {}};
+    Planner::QuestIndex const halfKnown = StepIndex({half}, free);
+    Planner::RouteContext noWay = noShip;
+    noWay.quests = &halfKnown;
+    G::GoalPlan const open = PlanOf(holding({Slot(STEP_A, false)}), noWay, plain);
+    Check(!Fails(open, STEP_A) && Trips(open.ranked) == 0,
+          "held step: one open objective out of reach beside one without a known place is no failure " + Ranked(open));
+    G::GoalPlan const unknown = PlanOf(holding({Slot(STEP_A, false)}), contextOf(placeless), plain);
+    Check(!Fails(unknown, STEP_A) && !Bonus(unknown, STEP_A) && Trips(unknown.ranked) == 0,
+          "held step: open objectives without a known place are no failure (nothing is granted) and no trip " +
+              Ranked(unknown));
+    Planner::Snapshot paladin = free;
+    paladin.race = HUMAN;
+    paladin.cls = PALADIN;
+    paladin.team = 0;
+    StepWorld const tomeStep{TOME_STEP, std::nullopt, away(900.0f), {{{away(500.0f)}, {}}}, {}};
+    StepWorld const tome{TOME, away(1300.0f), away(1300.0f), {}, {static_cast<std::int32_t>(TOME_STEP)}};
+    Planner::QuestIndex const tomes = StepIndex({tomeStep, tome}, paladin);
+    G::GoalPlan const login = PlanOf(paladin, contextOf(tomes), plain);
+    Row const* const row = Find(tomes.classRows, TOME);
+    Check(row && row->inIndex && login.classFailed.empty() && login.classBonus.empty() && Trips(login.ranked) == 0,
+          "item-started step: a paladin whose tome's first step only an item starts fails nothing at login (no grant "
+          "of 1788)");
+    paladin.quests = {Slot(TOME_STEP, true)};
+    G::GoalPlan const read = PlanOf(paladin, contextOf(tomes), plain);
+    Check(Ranks(TripTo(read.ranked, away(900.0f))),
+          "item-started step: once held it goes on like any step " + Ranked(read));
+
+    // A step the route gives no stop for has no trip either: the bot would stand at its field without an order
+    G::Situation aside = GovernedAt();
+    aside.setAsideQuests = {STEP_A};
+    G::Situation waits = GovernedAt();
+    waits.awayQuests = {STEP_A};
+    G::GoalPlan const put = PlanOf(holding({Slot(STEP_A, false)}), context, plain, aside);
+    G::GoalPlan const held = PlanOf(holding({Slot(STEP_A, true)}), context, plain, waits);
+    Check(Trips(put.ranked) == 0 && Trips(held.ranked) == 0 && !Fails(put, STEP_A) && !Fails(held, STEP_A),
+          "held step: set aside, or waiting for its hand-in's respawn, it has no trip and fails nothing");
+}
+
+// The invariant (PZ.1) over generated worlds, logs, ways and near routes: a governed bot whose doable class step has a
+// way to its next place (the giver not taken, the nearest open field held, the hand-in complete) has an option of the
+// class rank for it: the near route when an order serves the step, else a trip to that place. The step fails only when
+// every next place is known and out of reach
+void NextPlaces(std::uint32_t seed)
+{
+    std::mt19937 rng(seed + 2);
+    int const WORLDS = 150, STATES = 40;
+    int heldTrips = 0, freeTrips = 0, carried = 0, fails = 0, unknowns = 0;
+    std::string first;
+    for (int w = 0; w < WORLDS; ++w)
+    {
+        Planner::Snapshot const base = Warlock();
+        int slot = 1;
+        auto const place = [&]
+        {
+            float const side = rng() % 2 ? 1.0f : -1.0f;
+            return Planner::Place{base.position.map + (rng() % 4 == 0 ? 1u : 0u),
+                                  base.position.x + side * STEP_SPACING * static_cast<float>(slot++), base.position.y,
+                                  base.position.z};
+        };
+        std::vector<StepWorld> steps;
+        for (std::uint32_t const quest : {STEP_A, STEP_B})
+        {
+            StepWorld step;
+            step.quest = quest;
+            if (rng() % 8)
+                step.giver = place();
+            if (rng() % 8)
+                step.ender = place();
+            for (std::uint32_t n = rng() % 3; n; --n)
+                step.fields[0].push_back(place());
+            if (rng() % 2)
+                step.fields[1].push_back(place());
+            steps.push_back(std::move(step));
+        }
+        Planner::QuestIndex const index = StepIndex(steps, base);
+        for (int n = 0; n < STATES; ++n)
+        {
+            std::uint32_t const ways = rng();
+            Planner::RouteContext context;
+            context.quests = &index;
+            context.travel = [ways](Planner::Place const& from, Planner::Place const& to)
+            {
+                std::uint32_t const cell = static_cast<std::uint32_t>(std::lround(to.x / STEP_SPACING) + 1000);
+                std::uint32_t const roll = (cell * 2654435761u ^ ways) % 100;
+                if (roll < 20)
+                    return Planner::TRAVEL_NO_ROUTE;
+                if (roll < 28)
+                    return Planner::TRAVEL_CAPPED;
+                return std::fabs(from.x - to.x) / 7.0f + (from.map == to.map ? 0.0f : 900.0f);
+            };
+            Planner::Snapshot bot = base;
+            std::array<std::vector<Planner::Place>, 2> next;
+            std::array<bool, 2> missing{};  // a next place is not known
+            std::array<int, 2> stage{};     // 0 not taken, 1 open, 2 open with the first objective done, 3 complete
+            for (std::size_t i = 0; i < steps.size(); ++i)
+            {
+                stage[i] = static_cast<int>(rng() % 4);
+                if (stage[i])
+                    bot.quests.push_back(Slot(steps[i].quest, stage[i] == 3, stage[i] == 2));
+                std::optional<Planner::Place> const& one = stage[i] ? steps[i].ender : steps[i].giver;
+                if (stage[i] == 0 || stage[i] == 3)
+                {
+                    if (one)
+                        next[i] = {*one};
+                    missing[i] = !one;
+                    continue;
+                }
+                if (stage[i] == 1)
+                    next[i] = steps[i].fields[0];
+                next[i].insert(next[i].end(), steps[i].fields[1].begin(), steps[i].fields[1].end());
+                missing[i] = (stage[i] == 1 && steps[i].fields[0].empty()) || steps[i].fields[1].empty();
+            }
+            std::size_t const served = rng() % 2;
+            bool const serves = rng() % 3 == 0;
+            Planner::QuestOrderNeed need{steps[served].quest, Planner::ORDER_TAKE, 1};
+            if (stage[served])
+                need.objective = stage[served] == 3 ? Planner::ORDER_HAND_IN : stage[served] - 1;
+            G::GoalPlan const plan = PlanOf(bot, context, serves ? StepRoute(bot, need) : StepRoute(bot));
+            for (std::size_t i = 0; i < steps.size(); ++i)
+            {
+                Planner::Place const* best = nullptr;
+                float bestSeconds = 0.0f;
+                bool cut = missing[i];
+                for (Planner::Place const& at : next[i])
+                {
+                    float const seconds = context.travel(bot.position, at);
+                    cut = cut || seconds == Planner::TRAVEL_CAPPED;
+                    if (seconds >= 0.0f && (!best || seconds < bestSeconds))
+                    {
+                        best = &at;
+                        bestSeconds = seconds;
+                    }
+                }
+                bool ok;
+                if (best && serves && served == i)
+                {
+                    ok = Ranks(RouteOption(plan.ranked)) && !TripTo(plan.ranked, *best);
+                    ++carried;
+                }
+                else if (best)
+                {
+                    ok = Ranks(TripTo(plan.ranked, *best));
+                    ++(stage[i] ? heldTrips : freeTrips);
+                }
+                else
+                {
+                    ok = std::none_of(next[i].begin(), next[i].end(),
+                                      [&plan](Planner::Place const& at) { return TripTo(plan.ranked, at); });
+                    ++(cut ? unknowns : fails);
+                }
+                ok = ok && Bonus(plan, steps[i].quest) == (best != nullptr) &&
+                     Fails(plan, steps[i].quest) == (!best && !cut);
+                if (!ok && first.empty())
+                    first = "world " + std::to_string(w) + " state " + std::to_string(n) + " quest " +
+                            std::to_string(steps[i].quest) + " stage " + std::to_string(stage[i]) +
+                            (best  ? ", a way"
+                             : cut ? ", unknown"
+                                   : ", no way") +
+                            (serves && served == i ? ", served by the route" : "") + ": " + Ranked(plan);
+            }
+        }
+    }
+    std::printf(
+        "info: invariant PZ1a seed %u: %d trips of held steps, %d to givers, %d carried by the route, %d "
+        "failed, %d unknown\n",
+        seed + 2, heldTrips, freeTrips, carried, fails, unknowns);
+    Check(first.empty() && heldTrips > 0 && freeTrips > 0 && carried > 0 && fails > 0 && unknowns > 0,
+          "PZ1a: a doable class step with a way to its next place has an option of the class rank, and fails only when "
+          "every next place is known and out of reach (mutants: no trip for a held step; the giver's place for a held "
+          "step; takes() without the field; missing data as no way)" +
+              (first.empty() ? std::string() : ": first counterexample " + first));
 }
 }  // namespace
 
@@ -1688,12 +2087,13 @@ void Homes()
         }
     std::printf("info: home table: %d race and class pairs, %d spell rows changed; a doable class quest lost by: %s\n",
                 pairs, changed, lostDoable.empty() ? "none" : lostDoable.c_str());
-    // QU.2: a foreign version is not taken at all. Dwarf and gnome warriors had only Stormwind's 1665 (or Azuremyst's
-    // 10350) to do, undead warriors Durotar's and Mulgore's 1498 (PY12b); their own (1678 Dun Morogh, 1819 Tirisfal)
-    // is matrix-failed, so the first level-up grants Defensive Stance
-    Check(pairs == 62 && lostDoable == "dwarf warrior (spell 71), undead warrior (spell 71), gnome warrior (spell 71)",
-          "QU5: every pair that had a doable class quest keeps one, but for the warriors whose own version is "
-          "automatic: " +
+    // QU.2: a foreign version is not taken at all. Undead warriors had Durotar's and Mulgore's 1498, undead and blood
+    // elf warlocks Orgrimmar's 1513 (PZ1c); their own (1819 Tirisfal, 1474 Undercity) is matrix-failed, so the first
+    // level-up grants the spell
+    Check(pairs == 62 && lostDoable ==
+                             "undead warrior (spell 71), undead warlock (spell 712), "
+                             "blood elf warlock (spell 712)",
+          "QU5: every pair that had a doable class quest keeps one, but for those whose own version is automatic: " +
               lostDoable);
 }
 }  // namespace
@@ -1714,6 +2114,8 @@ int main(int argc, char** argv)
     Invariant("lab7 rows", D(), seed + 7, RulesDue, true);
     Wiring();
     Decisions(seed);
+    HeldSteps();
+    NextPlaces(seed);
     std::printf("class quest selftest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

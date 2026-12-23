@@ -24,7 +24,6 @@
 #include "ControlStrategy.h"
 #include "DefensiveTacticStrategy.h"
 #include "DelayAction.h"
-#include "DestroyItemAction.h"
 #include "DispelStrategy.h"
 #include "DrinkTacticStrategy.h"
 #include "DropQuestAction.h"
@@ -57,6 +56,7 @@
 #include "NewRpgDoGather.h"
 #include "NewRpgDoJoin.h"
 #include "NewRpgOutdoorPvP.h"
+#include "NewRpgQuestGuard.h"
 #include "NewRpgVisitAction.h"
 #include "OutfitAction.h"
 #include "PetsAction.h"
@@ -224,9 +224,6 @@ public:
         creators["free bg join"] = &ActionContext::free_bg_join;
         creators["use random recipe"] = &ActionContext::use_random_recipe;
         creators["use start quest item"] = &ActionContext::use_start_quest_item;
-        creators["smart destroy item"] = &ActionContext::smart_destroy_item;
-        creators["disenchant random item"] = &ActionContext::disenchant_random_item;
-        creators["enchant random item"] = &ActionContext::enchant_random_item;
         creators["reset instances"] = &ActionContext::reset_instances;
         creators["buy petition"] = &ActionContext::buy_petition;
         creators["offer petition"] = &ActionContext::offer_petition;
@@ -310,6 +307,7 @@ public:
         creators["new rpg wander random"] = &ActionContext::new_rpg_wander_random;
         creators["new rpg wander npc"] = &ActionContext::new_rpg_wander_npc;
         creators["new rpg do quest"] = &ActionContext::new_rpg_do_quest;
+        creators["guard quest scene"] = &ActionContext::guard_quest_scene;
         creators["new rpg attack quest target"] = &ActionContext::new_rpg_attack_quest_target;
         creators["kill on the way"] = &ActionContext::kill_on_the_way;
         creators["new rpg travel flight"] = &ActionContext::new_rpg_travel_flight;
@@ -469,9 +467,6 @@ private:
 
     static Action* use_random_recipe(PlayerbotAI* botAI) { return new UseRandomRecipe(botAI); }
     static Action* use_start_quest_item(PlayerbotAI* botAI) { return new UseStartQuestItem(botAI); }
-    static Action* smart_destroy_item(PlayerbotAI* botAI) { return new SmartDestroyItemAction(botAI); }
-    static Action* disenchant_random_item(PlayerbotAI* botAI) { return new DisEnchantRandomItemAction(botAI); }
-    static Action* enchant_random_item(PlayerbotAI* botAI) { return new EnchantRandomItemAction(botAI); }
     static Action* reset_instances(PlayerbotAI* botAI) { return new ResetInstancesAction(botAI); }
     static Action* buy_petition(PlayerbotAI* botAI) { return new BuyPetitionAction(botAI); }
     static Action* offer_petition(PlayerbotAI* botAI) { return new PetitionOfferAction(botAI); }
@@ -555,6 +550,7 @@ private:
     static Action* new_rpg_wander_random(PlayerbotAI* botAI) { return new NewRpgWanderRandomAction(botAI); }
     static Action* new_rpg_wander_npc(PlayerbotAI* botAI) { return new NewRpgWanderNpcAction(botAI); }
     static Action* new_rpg_do_quest(PlayerbotAI* botAI) { return new NewRpgDoQuestAction(botAI); }
+    static Action* guard_quest_scene(PlayerbotAI* botAI) { return new GuardQuestSceneAction(botAI); }
     static Action* new_rpg_attack_quest_target(PlayerbotAI* botAI) { return new NewRpgAttackQuestTargetAction(botAI); }
     static Action* kill_on_the_way(PlayerbotAI* botAI) { return new KillOnTheWayAction(botAI); }
     static Action* new_rpg_travel_flight(PlayerbotAI* botAI) { return new NewRpgTravelFlightAction(botAI); }

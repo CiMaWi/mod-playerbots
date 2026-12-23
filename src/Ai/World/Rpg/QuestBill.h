@@ -38,17 +38,6 @@ constexpr double OTHER_MAP_MINUTES = 20.0;  // [E] the way to a giver on another
 constexpr double SECONDS_PER_MINUTE = 60.0;
 constexpr std::uint32_t MADE_DEPTH = 4;  // materials made of materials that are made
 
-// Deliberate errors for the selftest's negative controls (SkillPath::Fault); always None in the game
-enum class Fault : std::uint8_t
-{
-    None,
-    IgnoreFit,     // takes quests the bot does not fit
-    DearSign,      // counts a hand-in's cost with the wrong sign
-    FreeHandIn,    // counts a hand-in without a way as free
-    IgnoreCircle,  // takes a plan whose quests wait on each other
-    CountTwice     // counts a quest again for each part of the bill that needs it
-};
-
 // Why a quest is not available
 enum class Why : std::uint8_t
 {
@@ -143,7 +132,6 @@ struct World
     std::function<Work(std::uint32_t)> work;
     std::function<Price(std::uint32_t)> price;
     std::function<Learn(Recipes::Recipe const&)> learn;
-    Fault fault{Fault::None};
 };
 
 enum class First : std::uint8_t
@@ -250,7 +238,6 @@ private:
         Recipes::QuestSource const* row{nullptr};
         Work work;
         double minutes{0.0};
-        std::uint32_t again{0};          // Fault::CountTwice
         std::vector<std::size_t> after;  // the parts done before it
     };
 
@@ -297,7 +284,7 @@ private:
             return Why::Listed;
         if (work.refused)
             return Why::Refused;
-        if (_world.fault == Fault::IgnoreFit || Has(_world.bot.active, row.quest))
+        if (Has(_world.bot.active, row.quest))
             return Why::Open;
         std::uint8_t const race = _world.bot.race;
         if (!(row.sides & _world.side) || (race && row.races && !(row.races & (1u << (race - 1)))))
@@ -329,7 +316,6 @@ private:
         for (at = 0; at < state.quests.size(); ++at)
             if (state.quests[at].row->quest == quest)
             {
-                ++state.quests[at].again;
                 return true;
             }
         Recipes::QuestSource const* const row = _world.index.QuestOf(quest);
@@ -379,7 +365,7 @@ private:
     // `earlier` is done before `quest`; false when it waits on it
     bool Before(State& state, std::size_t quest, std::size_t earlier)
     {
-        if (_world.fault != Fault::IgnoreCircle && Reaches(state, earlier, quest))
+        if (Reaches(state, earlier, quest))
         {
             Fail(state, Why::Circle, state.quests[quest].row->quest);
             return false;
@@ -511,7 +497,7 @@ private:
         part->base.ok = part->base.ok && unit.ok;
         Sum(part->base, unit, more);
         // its cheapest source was taken before this quest, which has none, was on the bill
-        if (part->decided && part->make == NONE && !part->base.ok && _world.fault != Fault::FreeHandIn)
+        if (part->decided && part->make == NONE && !part->base.ok)
         {
             Fail(state, Why::NoWay, item);
             return false;
@@ -525,7 +511,7 @@ private:
     {
         if (part.make != NONE)
             return Times(FactsOf(part.item).makes[part.make].unit, part.lacking);
-        return part.base.ok ? part.base : Price{true};  // Fault::FreeHandIn
+        return part.base;
     }
 
     // The recipes learned without a quest for a decided part, in the order they are learned
@@ -546,19 +532,15 @@ private:
         Price cost{true};
         for (QuestPart const& part : state.quests)
         {
-            double const times = _world.fault == Fault::CountTwice ? 1.0 + part.again : 1.0;
-            cost.minutes += part.minutes * times;
-            cost.value += part.minutes * times * _world.minuteValue;
+            cost.minutes += part.minutes;
+            cost.value += part.minutes * _world.minuteValue;
         }
         std::vector<Recipes::Recipe const*> learned;
         for (ItemPart const& part : state.items)
         {
             if (!part.decided)
                 continue;
-            Price const price = PriceOf(part);
-            Sum(cost, price, 1.0);
-            if (_world.fault == Fault::DearSign)
-                cost.value -= 2.0 * price.value;
+            Sum(cost, PriceOf(part), 1.0);
             for (Lesson const& lesson : LessonsOf(part))
             {
                 if (std::find(learned.begin(), learned.end(), lesson.recipe) != learned.end())
@@ -576,7 +558,7 @@ private:
         if (++_states > MAX_STATES)
             return;
         double const value = CostOf(state).value;
-        if (_best && value >= _bestValue && _world.fault != Fault::DearSign)
+        if (_best && value >= _bestValue)
             return;
         if (state.next < state.quests.size())
         {
@@ -621,11 +603,6 @@ private:
                                     [this, &with, teacher](std::size_t asker) { return Before(with, asker, teacher); }))
                         Search(std::move(with));
                 }
-            }
-            if (!ways && _world.fault == Fault::FreeHandIn)
-            {
-                ways = true;
-                Search(state);
             }
             if (!ways)
                 Fail(state, Why::NoWay, part.item);

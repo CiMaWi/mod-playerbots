@@ -395,7 +395,7 @@ SkillPath::OwnSales OwnSalesOf(Player const* bot)
     for (AuctionMemory::Listing const& listing : memory.listings)
         own.standing.push_back(listing.entry);
     for (AuctionMemory::ItemMemory const& item : memory.items)
-        if (uint32 const steps = AuctionRules::StepsOf(item, now, own.drawId, sPlayerbotAIConfig.Auction.Imperfect).all)
+        if (uint32 const steps = AuctionRules::StepsOf(item, now, own.drawId).all)
             own.unsold[item.entry] = steps;
     return own;
 }
@@ -498,7 +498,6 @@ struct SaleWeigher
                 SellCopper,
                 {},
                 {},
-                SkillPath::Fault::None,
                 {},
                 MarketView(),
                 {},
@@ -606,7 +605,6 @@ std::shared_ptr<SkillPath::Path const> NeedsWithPath(Snapshot const& snapshot, U
                                      SellCopper,
                                      std::move(skinnables),
                                      {},
-                                     SkillPath::Fault::None,
                                      ToolSources(),
                                      std::move(market),
                                      data.gatherRates,

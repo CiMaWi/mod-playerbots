@@ -14,11 +14,11 @@
 #include "BankMailTypes.h"
 
 // How a mailbox, bank or craft visit ends (bank-mail plan; the craft visit: professions WR7): pure rules, std only,
-// so the lifecycle harness (VisitLifecycleSelftest.h) checks the functions the live code calls (BankMailState.cpp,
-// MailVisit.cpp, BankVisit.cpp, CraftVisit.cpp, PlayerbotAI.cpp). Invariant: whatever happens, a started visit ends
-// within its limit plus one AI update with exactly one row and one counter, so started = done + timeout + no spot
-// + unreached + the craft's own ends + interrupted; a bot runs one visit at a time. The limit is one deadline from the
-// start; the auction visit renews it at every step the core answered (RenewedLimitMs).
+// so the lifecycle harness (tests/VisitLifecycleSelftest.h) checks the functions the live code calls
+// (BankMailState.cpp, MailVisit.cpp, BankVisit.cpp, CraftVisit.cpp, PlayerbotAI.cpp). Invariant: whatever happens,
+// a started visit ends within its limit plus one AI update with exactly one row and one counter, so started = done +
+// timeout + no spot + unreached + the craft's own ends + interrupted; a bot runs one visit at a time. The limit is one
+// deadline from the start; the auction visit renews it at every step the core answered (RenewedLimitMs).
 namespace BankMail
 {
 // The GM visit commands take the nearest mailbox or banker only within this reach (WB.12: getting farther is the

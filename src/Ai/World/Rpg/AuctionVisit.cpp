@@ -154,7 +154,7 @@ void ClearMarks(uint32 sellerLow, uint32 entry)
 // Under sellersLock: before an unsold step of the item (AuctionRules::BeforeStep)
 void Step(uint32 sellerLow, SellerMemory& memory, uint32 entry)
 {
-    AuctionRules::BeforeStep(memory, entry, GameNow(), sellerLow, sPlayerbotAIConfig.Auction.Imperfect);
+    AuctionRules::BeforeStep(memory, entry, GameNow(), sellerLow);
     ClearMarks(sellerLow, entry);
 }
 
@@ -178,8 +178,7 @@ HolderView HolderOf(PlayerbotAI* botAI, AuctionRules::SellerFacts const& facts, 
         evidence = index->EvidenceOf(
             entry, AuctionIndex::KindOf(proto->Class, proto->Quality, proto->RequiredLevel, proto->ItemLevel));
     view.seller = AuctionRules::SellerOf(facts, evidence, entry, now);
-    view.holds = sPlayerbotAIConfig.Auction.Imperfect.Holders &&
-                 (TestConstraints::HolderForced(botAI->testConstraints) || AuctionRules::Holder(view.seller));
+    view.holds = TestConstraints::HolderForced(botAI->testConstraints) || AuctionRules::Holder(view.seller);
     BankMail::BankKnowledge const& bank = botAI->bankMail.bank;
     view.banked = bank.stockLots;
     view.bankFull = !AuctionRules::BankHasRoom(bank.freeSlots);
@@ -290,9 +289,7 @@ void Listed(AuctionEntry const* auction)
         std::unique_lock<std::shared_mutex> const guard(sellersLock);
         SellerMemory& memory = sellers[auction->owner.GetCounter()];
         memory.Listed(auction->Id, auction->item_template, GameNow(), static_cast<std::int64_t>(auction->expire_time));
-        steps = AuctionRules::StepsOf(memory.Of(auction->item_template), GameNow(), auction->owner.GetCounter(),
-                                      sPlayerbotAIConfig.Auction.Imperfect)
-                    .all;
+        steps = AuctionRules::StepsOf(memory.Of(auction->item_template), GameNow(), auction->owner.GetCounter()).all;
         Taken& taken = takenByBot[auction->owner.GetCounter()];
         ++taken.listings;
         taken.listed = auction->item_template;
@@ -329,9 +326,8 @@ void Expired(AuctionEntry const* auction)
         {
             Step(auction->owner.GetCounter(), found->second, auction->item_template);
             found->second.Expired(auction->Id, auction->item_template);
-            if (sPlayerbotAIConfig.Auction.Imperfect.Unsold)
-                Keep(unsoldByBot[auction->owner.GetCounter()],
-                     {auction->item_template, auction->Id, auction->item_guid.GetCounter()});
+            Keep(unsoldByBot[auction->owner.GetCounter()],
+                 {auction->item_template, auction->Id, auction->item_guid.GetCounter()});
         }
     }
     if (Player* seller = OnlineSeller(auction))
@@ -375,7 +371,7 @@ std::optional<uint32> Backdate(uint32 sellerLow, uint32 entry, std::int64_t seco
         return std::nullopt;
     ItemMemory& item = found->second.Item(entry);
     item.lastStepAt -= seconds;
-    return AuctionRules::StepsOf(item, GameNow(), sellerLow, sPlayerbotAIConfig.Auction.Imperfect).all;
+    return AuctionRules::StepsOf(item, GameNow(), sellerLow).all;
 }
 
 bool UnsoldToVendor(PlayerbotAI* botAI, Item const* item)
@@ -392,8 +388,6 @@ bool UnsoldToVendor(PlayerbotAI* botAI, Item const* item)
 
 bool HolderKeeps(PlayerbotAI* botAI, Item const* item, bool inBank)
 {
-    if (!sPlayerbotAIConfig.Auction.Imperfect.Holders)
-        return false;
     Player* bot = botAI->GetBot();
     uint32 const botLow = bot->GetGUID().GetCounter();
     uint32 const itemGuid = item->GetGUID().GetCounter();
@@ -670,13 +664,13 @@ LiveAsk LiveAskOf(PlayerbotAI* botAI, ItemTemplate const* proto, uint32 units, u
     std::int64_t const now = static_cast<std::int64_t>(GameTime::GetGameTime().count());
     uint32 const botLow = botAI->GetBot()->GetGUID().GetCounter();
     AuctionMemory::ItemMemory const memory = AuctionMemory::Of(botLow, proto->ItemId);
-    live.steps = AuctionRules::StepsOf(memory, now, facts.drawId, live.config.Imperfect);
+    live.steps = AuctionRules::StepsOf(memory, now, facts.drawId);
     in.expiredSteps = live.steps.priced;
     in.listedSteps = memory.listedSteps;
     // A product the bot made carries its materials' cost (AH11g): a made lot's as the market simulation's; a lot made
     // for sale first asks what the asks offered where they price it (EC47)
     AuctionMemory::MadeLot const made = AuctionMemory::MadeOf(botLow, proto->ItemId);
-    AuctionRules::AsMade(in, made.copperEach, made.forSale, facts.drawId, proto->ItemId, live.config.Imperfect,
+    AuctionRules::AsMade(in, made.copperEach, made.forSale, facts.drawId, proto->ItemId,
                          made.forSale && index ? Market::AsksPriceEach(index->Find(proto->ItemId)) : 0);
     AuctionRules::WithDisenchant(in, ItemUsageValue::DisenchantSaleWorthEach(proto));
     AuctionIndex::Evidence evidence;
@@ -690,9 +684,9 @@ LiveAsk LiveAskOf(PlayerbotAI* botAI, ItemTemplate const* proto, uint32 units, u
             in.shelf = entry ? &entry->offers : &noOffers;
         }
     }
-    in.typical = AuctionRules::ExpectedOf(facts.drawId, evidence, live.config);
+    in.typical = AuctionRules::ExpectedOf(facts.drawId, evidence);
     in.itemRecord = evidence.item;
-    in.beliefFactor = AuctionRules::SellerDraw(facts.drawId, facts.greed, now, proto->ItemId, in, live.config);
+    in.beliefFactor = AuctionRules::SellerDraw(facts.drawId, facts.greed, now, proto->ItemId, in);
     live.seller = AuctionRules::SellerOf(facts, evidence, proto->ItemId, now);
     return live;
 }
@@ -710,7 +704,7 @@ AuctionRules::AskResult AskFor(PlayerbotAI* botAI, Item const* item, uint32 unit
         LiveAskOf(botAI, item->GetTemplate(), units, AuctionVendorPayout(item, std::max<uint32>(units, 1)),
                   AuctionReference::HouseFees(houseId), houseId, reference.get(), index.get(), true);
     relist = live.steps.all > 0;
-    notes.madeUp = AuctionRules::MadeUpPrice(live.in, live.config);
+    notes.madeUp = AuctionRules::MadeUpPrice(live.in);
     notes.stepPercent = static_cast<uint32>(std::lround(AuctionRules::UnsoldStep(live.in, live.config) * 100.0));
     notes.disenchant = static_cast<uint32>(std::min(live.in.disenchantWorth, AuctionRules::MAX_LOT_PRICE));
     // `index` holds the shelf while the rule reads it
@@ -1154,7 +1148,7 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
     AuctionIndex::CurrentOffers const& offers = entry ? entry->offers : none;
     uint64 const ownGuid = bot->GetGUID().GetRawValue();
     // A line the bot's leading bids cover writes no row
-    AuctionRules::BuyLine const led = AuctionRules::BidderLineAfterBids(line, offers, ownGuid, config);
+    AuctionRules::BuyLine const led = AuctionRules::LineAfterBids(line, offers, ownGuid);
     if (!led.units)
         return false;
 
@@ -1165,7 +1159,7 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
     buyer.openBidsMax = config.OpenBidsMax;
     buyer.now = static_cast<std::int64_t>(GameTime::GetGameTime().count());
     buyer.ownGuid = ownGuid;
-    buyer = AuctionRules::VisitBuyer(buyer, at.kind, line.owner, at.fees, config);
+    buyer = AuctionRules::BidderBuyer(buyer, at.kind, line.owner, at.fees, config);
     buyer = AuctionRules::SpreadBuyer(buyer, at.facts.drawId, at.visitKey, line.item);
     double factor = 1.0;
     uint64 reference = 0;
@@ -1174,7 +1168,7 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
         AuctionIndex::Evidence const evidence = index.EvidenceOf(
             line.item, AuctionIndex::KindOf(proto->Class, proto->Quality, proto->RequiredLevel, proto->ItemLevel));
         factor = AuctionRules::BeliefDraw(at.facts.drawId, at.facts.greed, buyer.now, line.item, evidence.item,
-                                          AuctionRules::DrawSide::Buyer, config);
+                                          AuctionRules::DrawSide::Buyer);
         if (at.reference)
             if (AuctionRules::ItemReference const* row = at.reference->Find(line.item))
                 reference = row->copper;
@@ -1188,8 +1182,7 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
         if (candidate.houseId == houseId && AuctionIndex::Gone(candidate.id) &&
             std::find(excluded.begin(), excluded.end(), candidate.id) == excluded.end())
             excluded.push_back(candidate.id);
-    AuctionRules::BuyChoice const choice =
-        AuctionRules::ChooseAtVisit(offers, drawn, houseId, excluded, buyer, limit, config.Imperfect.Demand);
+    AuctionRules::BuyChoice const choice = AuctionRules::ChooseAtVisit(offers, drawn, houseId, excluded, buyer, limit);
 
     // The chosen offer, or a skip's nearest, for the row's amounts
     AuctionRules::OfferInput offer;
@@ -1223,9 +1216,8 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
                                                          candidate.id) != visit.refusedAuctions.end();
                                     });
         if (!lostRace && excluded.size() > visit.refusedAuctions.size())
-            lostRace = AuctionRules::ChooseAtVisit(offers, drawn, houseId, visit.refusedAuctions, buyer, limit,
-                                                   config.Imperfect.Demand)
-                           .kind != AuctionRules::BuyKind::Skip;
+            lostRace = AuctionRules::ChooseAtVisit(offers, drawn, houseId, visit.refusedAuctions, buyer, limit).kind !=
+                       AuctionRules::BuyKind::Skip;
         // Economy EC55b: of the bags a crafter could make the bot asks for the visit's one alone, else every asked bag
         // the index knows would be asked for by each later bot too
         std::vector<CraftedUses::Piece> const& pieces = GearWorth::PiecesNow();
@@ -1234,10 +1226,8 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
                                           { return piece.bag && piece.item == line.item; });
         bool const asks = AuctionRules::IsUnmetAsk(choice, line.owner, lostRace) && !otherBag;
         if (asks)
-            AuctionIndex::NoteUnmetAsk(
-                {line.item,
-                 AuctionRules::UnmetLimitEach(AuctionRules::CeilingOf(drawn), limit, config.Imperfect.Demand),
-                 led.units, buyer.now, bot->GetGUID().GetCounter()});
+            AuctionIndex::NoteUnmetAsk({line.item, AuctionRules::UnmetLimitEach(AuctionRules::CeilingOf(drawn), limit),
+                                        led.units, buyer.now, bot->GetGUID().GetCounter()});
         WriteBuyRow(bot, AuctionWords::Choice::Skip, choice.reason, price, ceiling, cost, spendable, owner,
                     line.useSlot, line.item,
                     asks && ((bag && line.item == visit.bagAsk) || (gear && line.item == visit.gearAsk)));
@@ -1641,9 +1631,8 @@ void BuildSaleOrders(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot con
         in.productsPerCast = each;
         in.spendable = spendable;
         in.committed = committed;
-        in.lists = AuctionRules::StepsOf(memory.Of(recipe.product), now, AuctionSeller::DrawIdOf(bot),
-                                         sPlayerbotAIConfig.Auction.Imperfect)
-                       .all <= sPlayerbotAIConfig.Auction.RelistLimit;
+        in.lists = AuctionRules::StepsOf(memory.Of(recipe.product), now, AuctionSeller::DrawIdOf(bot)).all <=
+                   sPlayerbotAIConfig.Auction.RelistLimit;
         SaleInputs::Plan plan = SaleInputs::PlanOrder(
             reagents, in, [&proceeds, &recipe](double inputs) { return proceeds(recipe, inputs); });
         bool const here = !plan.choice.casts || (mailbox && CanCraftHere(botAI, recipe, REACH));
@@ -1789,9 +1778,7 @@ VisitTurn ListNext(PlayerbotAI* botAI, Player* bot)
         if (visit.lotStack != stack)
         {
             visit.lotStack = stack;
-            visit.lotUnits = sPlayerbotAIConfig.Auction.Imperfect.LotSizes
-                                 ? AuctionRules::LotUnits(AuctionSeller::DrawIdOf(bot), item->GetEntry(), listable)
-                                 : listable;
+            visit.lotUnits = AuctionRules::LotUnits(AuctionSeller::DrawIdOf(bot), item->GetEntry(), listable);
         }
         // A glyph goes one a lot, whatever the bot's lot size (economy EC62c)
         uint32 const lot = item->GetTemplate()->Class == ITEM_CLASS_GLYPH ? GlyphRules::LOT_UNITS : visit.lotUnits;

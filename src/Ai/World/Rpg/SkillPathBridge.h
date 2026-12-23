@@ -326,8 +326,6 @@ inline bool MarketPays(SkillPath::PathWorld const& world, ProfessionRules::Skill
 {
     if (world.market.Empty())
         return false;
-    if (world.fault == SkillPath::Fault::AnyMarket)
-        return true;
     auto const pays = [&world](std::uint32_t item)
     {
         double const vendor = world.sellCopper ? world.sellCopper(item) : 0.0;

@@ -26,6 +26,7 @@
 #include "AuctionHouseMgr.h"
 #include "Awareness.h"
 #include "AwarenessRedirect.h"
+#include "AwarenessStore.h"
 #include "AwarenessWalk.h"
 #include "BankMailService.h"
 #include "Battleground.h"
@@ -103,7 +104,6 @@
 #include "NewRpgDoJoin.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgStatusEnd.h"
-#include "NewRpgStrategy.h"
 #include "ObjectAccessor.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
@@ -145,7 +145,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StallLog.h"
-#include "Steering.h"
+#include "SteeringStore.h"
 #include "SurvivalWatch.h"
 #include "TacticHooks.h"
 #include "TestCaster.h"
@@ -1034,11 +1034,11 @@ bool PlayerbotAI::CastWait(UpdateFrame& frame)
                 currentSpell = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
         }
     }
-    else if (NewRpgErrandsAction::HoldTameChannel(this))
+    else if (bool tame = NewRpgErrandsAction::HoldTameChannel(this); tame || NewRpgDoQuestAction::UseInFight(this))
     {
-        // Tame Beast cast again in the fight of the beast that broke its channel (its stun or knockback, WU21b-2)
+        // Tame Beast cast again after the beast broke its channel (WU21b-2), or a quest item on the foe made weak
         YieldThread(bot, GetReactDelay());
-        NoteReturn(this, "tame_recast");
+        NoteReturn(this, tame ? "tame_recast" : "quest_use_in_fight");
         return true;
     }
 
