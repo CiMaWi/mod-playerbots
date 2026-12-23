@@ -26,7 +26,7 @@
 // a bot takes what it comes across, and this rule decides what it walks for (questing-2 QS.6). WQ41 (decision WQ.47):
 // the game decides what it allows (level, race, class, previous quests, exclusive groups, breadcrumbs, skills,
 // standings, holidays): its answer is a fact, the core's CanTakeQuest asked on the bot's map thread
-// (Snapshot::takeable, PlannerFill.cpp FillTakeable; a live accept asks it for its one quest). The rules here are
+// (Snapshot::takeable, PlannerFillQuests.cpp FillTakeable; a live accept asks it for its one quest). The rules here are
 // the plan's own choices. Pure: the quest's record and plain facts of the bot; no game object, no config, no state.
 // tests/quest-take-selftest.cpp checks it
 namespace Planner

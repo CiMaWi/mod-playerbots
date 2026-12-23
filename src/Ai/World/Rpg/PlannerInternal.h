@@ -232,6 +232,9 @@ bool SafeWalk(Player* bot, PlannerIndexes const& indexes, Upkeep::SafeAreas cons
               uint32 zoneId, uint32 areaId);
 bool SafeWalk(Player* bot, PlannerIndexes const& indexes, Upkeep::SafeAreas const& here, Service const& stop);
 std::vector<uint32> SeenZones(Player* bot);
+// The last answer about takes and reward upgrades, asked anew when what it depends on changed (PlannerFillQuests.cpp)
+void AnswerTakes(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals);
+void AnswerUpgrades(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals);
 void WriteSickArea(PlayerbotAI* botAI, Snapshot const& snapshot);
 AwayView AwayViewOf(Player* bot, Group* group);
 std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalsInputs& inputs, bool atBreak, bool reviews);

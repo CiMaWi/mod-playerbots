@@ -17,7 +17,7 @@
 #include "ClassReagentTypes.h"
 #include "PlaceMemoryState.h"
 #include "ProfessionRules.h"
-#include "RecipeTerms.h"
+#include "RecipeTermTypes.h"
 #include "RouteRules.h"
 #include "StrengthTypes.h"
 #include "TraitRules.h"

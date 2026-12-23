@@ -11,18 +11,13 @@
 #include <cstdint>
 #include <vector>
 
+#include "RecipeTermTypes.h"
+
 // What this bot can buy (profession coverage WPC41, WPC.41): the one rule the skill path, the shop and the auction buy
 // list read. A recipe item's standing belongs to the item, whoever sells it: the core refuses its purchase at a vendor
 // and its use. Engine-free
 namespace Recipes
 {
-// A bot's rank (the core's ReputationRank) with a faction a recipe item names
-struct Standing
-{
-    std::uint32_t faction{0};
-    std::int32_t rank{0};
-};
-
 constexpr std::int32_t NO_STANDING = -1;  // below every rank: the faction is not in the bot's list
 
 // The rank in a list sorted by faction
