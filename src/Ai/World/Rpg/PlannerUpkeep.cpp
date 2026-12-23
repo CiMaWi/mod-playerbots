@@ -330,9 +330,10 @@ UpkeepGather GatherUpkeep()
     std::sort(creatures.begin(), creatures.end(),
               [](auto const& a, auto const& b) { return a.first < b.first; });  // the trainer keys are deterministic
 
-    // The vendor entries with a spawn the bots can visit: on a random-bot map, outside a game event (the arena seasons' too).
-    // The needs price their stock at the best offer of any listed vendor, and the funded share is capped at that
-    // price, so an event-only vendor (Brewfest's Barleybrew Dark at 50c a unit) left every inn's 5-lot unpaid
+    // The vendor entries with a spawn the bots can visit: on a random-bot map, outside a game event (the arena
+    // seasons' too). The needs price their stock at the best offer of any listed vendor, and the funded share is
+    // capped at that price, so an event-only vendor (Brewfest's Barleybrew Dark at 50c a unit) left every inn's
+    // 5-lot unpaid
     std::unordered_set<uint32> const botMaps(sPlayerbotAIConfig.RandomBotMaps.begin(),
                                              sPlayerbotAIConfig.RandomBotMaps.end());
     std::unordered_set<ObjectGuid::LowType> const creatureEvents = EventCreatureSpawns();
