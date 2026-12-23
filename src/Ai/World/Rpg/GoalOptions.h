@@ -169,6 +169,15 @@ struct OfferAnswer
     OfferReasons reasons;  // the provider's; none where it was not asked (a refusal, no_way, a test's joins)
 };
 
+// A plan's answer to the guild's meeting (guilds WGU3b)
+struct MeetingAnswer
+{
+    std::uint32_t guild{0};
+    std::uint32_t start{0};
+    std::string word;                  // GuildRules::AttendanceWord, or what Add dropped the option for
+    std::optional<float> walkMinutes;  // the situation's
+};
+
 // Strength (SG6): a checkpoint's choice and the parts it read. The plan taken forgets the parts that read fine in the
 // bot's own memory too (GoalApply::TakePlan), the strength goal's end remembers the choice with these parts
 struct StrengthPlan
@@ -191,7 +200,8 @@ struct Ranked
     // A sick bot's plan whose best option passed the sick gate (NR3): the sickness rest yields to it
     // (GoalApply::OnFreshPlan)
     bool sickGoal{false};
-    std::vector<OfferAnswer> offerAnswers;  // one per offer of the situation, in its order
+    std::vector<OfferAnswer> offerAnswers;       // one per offer of the situation, in its order
+    std::optional<MeetingAnswer> meetingAnswer;  // none: nothing to decide now
     // Questing-4 QU37c: the best option of the bot's profession (Option::profession), kept beside the first RANK_KEEP,
     // and the bot's chance to take it as variation at a checkpoint (VariationChance); none: no draw
     std::optional<Option> variation;

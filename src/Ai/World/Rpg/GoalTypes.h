@@ -46,6 +46,10 @@ inline bool HearthErrandReason(std::string_view reason)
 constexpr char const* TRAINING_REASON = "training";
 constexpr char const* RIDING_REASON = "riding";
 constexpr char const* PET_REASON = "pet";
+constexpr char const* CHARTER_REASON = "charter";  // guilds WGU1c: what the guild book has it do at a guild master
+// Guilds WGU4e: a trip only for what a guildmate waits for (Favours): an order's mail, the guild's bank
+constexpr char const* ORDER_MAIL_REASON = "order_mail";
+constexpr char const* GUILD_BANK_REASON = "guild_bank";
 // NQ32 (NQ.18): wanted stock bought at a vendor at hand (the repair and the training at hand keep their own words)
 constexpr char const* STOCK_REASON = "stock";
 constexpr char const* NOFIGHT_REASON = "nofight";  // a test's nofight (Situation::fightsHeld) leaves the tame out
@@ -56,9 +60,10 @@ constexpr char const* STRENGTH_EARN_REASON = "earn";
 
 inline bool OwnStopReason(std::string_view reason)
 {
-    return reason == TRAINING_REASON || reason == RIDING_REASON || reason == PET_REASON;
+    return reason == TRAINING_REASON || reason == RIDING_REASON || reason == PET_REASON || reason == CHARTER_REASON;
 }
 constexpr float HEARTH_CAST_MINUTES = 10.0f / 60.0f;  // the hearthstone's cast
+constexpr char const* GUILD_MEETING_REASON = "guild_meeting";
 // The questing test's setting (Playerbots.Test.QuestingOnly, questing WQ37): an option that does not serve levelling
 constexpr char const* QUESTING_ONLY_REASON = "questing_only";
 // A bot with a live group purpose (groups and guilds WS12d, plan section 3.6) takes only Join and what keeps it alive
@@ -100,6 +105,7 @@ enum class GoalKind : std::uint8_t
     Dungeon,  // dungeons WD5e: the asker's party for its dungeon quests (Situation::dungeons)
     // outdoor-pvp-objectives WOP14: a visit to an outdoor PvP area (Situation::objectives), its target the area's zone
     Objective,
+    GuildMeet,  // guilds WGU3b: the way to its guild's meeting and the wait there (Situation::meeting)
     Count
 };
 // One word per line (clang-format would pack them)
@@ -120,7 +126,8 @@ constexpr std::array<char const*, static_cast<std::size_t>(GoalKind::Count)> KIN
     "join",
     "elite_quest",
     "dungeon",
-    "objective"};
+    "objective",
+    "guild_meet"};
 // clang-format on
 
 inline char const* KindWord(GoalKind kind)
@@ -149,6 +156,9 @@ inline bool IsInterlude(GoalKind kind)
     return kind == GoalKind::Errand || kind == GoalKind::BuyBag || kind == GoalKind::SickWait ||
            kind == GoalKind::Hearth;
 }
+
+// Others wait for the bot at a time: leading the rank it breaks into the running order instead of waiting for its end
+inline bool IsAwaited(GoalKind kind) { return kind == GoalKind::Join || kind == GoalKind::GuildMeet; }
 
 // A log word: [a-z0-9_:], anything else becomes '_'
 inline std::string LogWord(std::string_view text)

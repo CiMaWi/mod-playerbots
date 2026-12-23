@@ -25,7 +25,9 @@ void AddPlayerbotsAccountCommandscript();
 void AddPlayerbotsAwCommandscript();
 void AddPlayerbotsBridgeCommandscript();
 void AddPlayerbotsFightCommandscript();
+void AddPlayerbotsGuildCommandscript();
 void AddPlayerbotsLabCommandscript();
 void AddPlayerbotsRouteCommandscript();
+void AddPlayerbotsVisitCommandscript();
 
 #endif

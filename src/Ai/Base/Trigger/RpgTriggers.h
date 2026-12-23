@@ -162,14 +162,6 @@ public:
     bool IsActive() override;
 };
 
-class RpgBuyPetitionTrigger : public RpgTrigger
-{
-public:
-    RpgBuyPetitionTrigger(PlayerbotAI* botAI, std::string const name = "rpg buy petition") : RpgTrigger(botAI, name) {}
-
-    bool IsActive() override;
-};
-
 class RpgUseTrigger : public RpgTrigger
 {
 public:

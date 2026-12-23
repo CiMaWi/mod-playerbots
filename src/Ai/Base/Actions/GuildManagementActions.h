@@ -90,15 +90,6 @@ protected:
     bool PlayerIsValid(Player* member) override;
 };
 
-class GuildManageNearbyAction : public Action
-{
-public:
-    GuildManageNearbyAction(PlayerbotAI* botAI) : Action(botAI, "guild manage nearby") {}
-
-    bool Execute(Event event) override;
-    bool isUseful() override;
-};
-
 class GuildLeaveAction : public Action
 {
 public:

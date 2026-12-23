@@ -1037,39 +1037,6 @@ void RandomPlayerbotFactory::CreateRandomBots()
             sPlayerbotAIConfig.RandomBotAccounts.size(), totalRandomBotChars);
 }
 
-std::string const RandomPlayerbotFactory::CreateRandomGuildName()
-{
-    std::string guildName = "";
-
-    QueryResult result = CharacterDatabase.Query("SELECT MAX(name_id) FROM playerbots_guild_names");
-    if (!result)
-    {
-        LOG_ERROR("playerbots", "No more names left for random guilds");
-        return guildName;
-    }
-
-    Field* fields = result->Fetch();
-    uint32 maxId = fields[0].Get<uint32>();
-
-    uint32 id = urand(0, maxId);
-    std::string nameExpr = GetGuildNameSelector("n.name");
-    result = CharacterDatabase.Query(
-        "SELECT {} FROM playerbots_guild_names n "
-        "LEFT OUTER JOIN guild e ON e.name = {} "
-        "WHERE e.guildid IS NULL AND n.name_id >= {} LIMIT 1",
-        nameExpr, nameExpr, id);
-    if (!result)
-    {
-        LOG_ERROR("playerbots", "No more names left for random guilds");
-        return guildName;
-    }
-
-    fields = result->Fetch();
-    guildName = fields[0].Get<std::string>();
-
-    return guildName;
-}
-
 bool RandomPlayerbotFactory::IsBotArenaTeam(ArenaTeam const* team)
 {
     if (!team)

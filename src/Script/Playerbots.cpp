@@ -57,6 +57,8 @@
 #include "GlyphReader.h"
 #include "GroupPlaces.h"
 #include "GroupPurposeMgr.h"
+#include "GuildBankStore.h"
+#include "GuildBook.h"
 #include "GuildTaskMgr.h"
 #include "HiddenMemory.h"
 #include "ItemUseIndex.h"
@@ -85,7 +87,6 @@
 #include "PlayerScript.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotCommandScript.h"
-#include "PlayerbotGuildMgr.h"
 #include "PlayerbotSpellRepository.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "PlayerbotsDatabase.h"
@@ -1093,6 +1094,10 @@ public:
         AssemblyMgr::Instance().Load();
         FriendMgr::Instance().Load();  // The bots' friendships (WS11a): one query, before any bot logs in
         BotStores::RegisterForget("friendship", [](uint32 guid) { FriendMgr::Instance().ForgetBot(guid); });
+        GuildBook::Instance().Load();  // The bots' guilds and charters: a few queries, after the core's guilds
+        BotStores::RegisterForget("guild book", [](uint32 guid) { GuildBook::Instance().ForgetBot(guid); });
+        // What the bots took from their guild's bank: one query; registers its forget
+        GuildBankStore::Load();
         PvpCatalogue::Instance().Load();
         PvpTestShop::Instance().Load();  // reads the catalogue
         LoadoutStore::Load();  // The loadout store (WLO4): one query, before any bot logs in; registers its forget
@@ -1182,6 +1187,8 @@ public:
             TimeHookCall("WorldHook QuestGroup", [] { QuestGroupBoard::Instance().Update(); });
             // The bots' friendships: a pass over the groups every group sample, a write every FlushSeconds
             TimeHookCall("WorldHook Friends", [diff] { FriendMgr::Instance().Update(diff); });
+            // The guild book: one guild, one charter and a few wishes judged per tick, a write when something changed
+            TimeHookCall("WorldHook GuildBook", [] { GuildBook::Instance().Update(); });
             // Loadouts WLO6b: the PvP buy picks, every online random bot once per 300 s, a few per tick
             TimeHookCall("WorldHook LoadoutBuy", [diff] { Loadout::UpdateBuyPicks(diff); });
             // The dungeon catalogue's provisions places: once, when the indexes are built; afterwards one bool
@@ -1247,6 +1254,7 @@ public:
         // QU4: the bots' logout rows go while the writer still runs; the logouts below find it stopped
         for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
             WorldLog::WriteLogoutCarry(player);
+        GuildBook::Instance().Shutdown();  // the last words of the guild orders write rows too
         WorldLogWriter::Instance().Shutdown();
         AcquaintanceMgr::Instance().Shutdown();
         FriendMgr::Instance().Shutdown();
@@ -1410,7 +1418,6 @@ void AddPlayerbotsScripts()
     AddBotEventScripts();
     AddItemUsableScripts();
     AddPlayerbotsCommandscripts();
-    PlayerBotsGuildValidationScript();
     AddSC_Aq40BotScripts();
     AddSC_BlackTempleBotScripts();
     AddSC_HyjalBotScripts();

@@ -34,6 +34,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Group.h"
+#include "GuildOrderBoard.h"
 #include "HiddenMemory.h"
 #include "Item.h"
 #include "ItemOfferRules.h"
@@ -127,7 +128,7 @@ void CopyFight(BotUsable& usable)
 
 void AddCarried(Player* bot, BotUsable& usable, Item* item, std::unordered_set<std::uint32_t>& seen)
 {
-    if (!item || !seen.insert(item->GetEntry()).second)
+    if (!item || !seen.insert(item->GetEntry()).second || Guilds::AllForOrders(bot, item->GetEntry()))
         return;
     ItemRef const ref{item->GetEntry(), 0, SLOT_BAGS};
     for (Record const& record : ItemUseIndex::Get().OfItem(item->GetEntry()))

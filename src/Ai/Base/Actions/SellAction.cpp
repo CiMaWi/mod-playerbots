@@ -14,6 +14,8 @@
 #include "ChatHelper.h"
 #include "Event.h"
 #include "EventLog.h"
+#include "GuildBankStore.h"
+#include "GuildOrderBoard.h"
 #include "InventorySlots.h"
 #include "ItemPackets.h"
 #include "ItemUsageValue.h"
@@ -222,6 +224,8 @@ WorldTravel::SaleKeeps SellAction::KeepsOf(ItemTemplate const* proto)
     // A persistent bot's stock (WU28): the share the stock rule keeps
     if (Planner::StockDecision const stock = Planner::StockFor(bot, botAI, proto); stock.decided)
         keeps.Stock = stock.keep;
+    keeps.Marked = GuildBankStore::Marked(bot->GetGUID().GetCounter(), proto->ItemId);
+    keeps.Ordered = Guilds::HeldForOrders(bot->GetGUID().GetCounter(), proto->ItemId);
 
     return keeps;
 }
@@ -267,6 +271,37 @@ VendorSale SellAction::ReadSale()
         kept->count += item->GetCount() - answer.Sell;
     }
     return sale;
+}
+
+std::vector<std::pair<Item*, uint32>> SellAction::ReadVendorUnits(std::function<bool(Item const*)> const& listed)
+{
+    CarriedItemsVisitor carried;
+    IterateItems(&carried);
+
+    std::map<uint32, uint32> gone;  // by entry: the listed units
+    for (Item* item : carried.items)
+        if (listed(item))
+            gone[item->GetEntry()] += item->GetCount();
+
+    std::vector<std::pair<Item*, uint32>> units;
+    std::map<uint32, WorldTravel::SaleWalk> walks;
+    for (Item* item : carried.items)
+    {
+        ItemTemplate const* proto = item->GetTemplate();
+        uint32 sell = 0;
+        if (!listed(item) && MarkedForSale(context->GetValue<ItemUsage>("item usage", proto->ItemId)->Get(), proto))
+        {
+            auto [walk, first] = walks.try_emplace(proto->ItemId);
+            if (first)
+            {
+                walk->second = {KeepsOf(proto), CarriedCount(proto->ItemId) - gone[proto->ItemId]};
+                walk->second.Keeps.Marked = 0;
+            }
+            sell = walk->second.Take(item->GetCount()).Sell;
+        }
+        units.emplace_back(item, sell);
+    }
+    return units;
 }
 
 void SellAction::Sell(Item* item, bool force)
