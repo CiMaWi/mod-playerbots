@@ -83,8 +83,8 @@
 #include "PartyMemberWithoutAuraValue.h"
 #include "PartyMemberWithoutItemValue.h"
 #include "PetTargetValue.h"
-#include "PositionValue.h"
 #include "PlaceHoldValue.h"
+#include "PositionValue.h"
 #include "PossibleRpgTargetsValue.h"
 #include "PossibleTargetsValue.h"
 #include "PvpValues.h"
@@ -101,6 +101,7 @@
 #include "SpellCastUsefulValue.h"
 #include "SpellIdValue.h"
 #include "StatsValues.h"
+#include "StrikeTotemAction.h"
 #include "TankTargetValue.h"
 #include "TargetValue.h"
 #include "ThreatValues.h"
@@ -135,6 +136,7 @@ public:
         creators["closest game objects"] = &ValueContext::closest_game_objects;
         creators["nearest npcs"] = &ValueContext::nearest_npcs;
         creators["nearest hostile npcs"] = &ValueContext::nearest_hostile_npcs;
+        creators["totem to strike"] = &ValueContext::totem_to_strike;
         creators["nearest totems"] = &ValueContext::nearest_totems;
         creators["nearest vehicles"] = &ValueContext::nearest_vehicles;
         creators["nearest vehicles far"] = &ValueContext::nearest_vehicles_far;
@@ -476,6 +478,7 @@ private:
     static UntypedValue* log_level(PlayerbotAI* botAI) { return new LogLevelValue(botAI); }
     static UntypedValue* nearest_npcs(PlayerbotAI* botAI) { return new NearestNpcsValue(botAI); }
     static UntypedValue* nearest_hostile_npcs(PlayerbotAI* botAI) { return new NearestHostileNpcsValue(botAI); }
+    static UntypedValue* totem_to_strike(PlayerbotAI* botAI) { return new TotemToStrikeValue(botAI); }
     static UntypedValue* nearest_totems(PlayerbotAI* botAI) { return new NearestTotemsValue(botAI); }
     static UntypedValue* nearest_vehicles(PlayerbotAI* botAI) { return new NearestVehiclesValue(botAI); }
     static UntypedValue* nearest_vehicles_far(PlayerbotAI* botAI) { return new NearestVehiclesValue(botAI, 200.0f); }

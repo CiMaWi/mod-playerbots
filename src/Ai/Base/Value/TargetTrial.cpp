@@ -81,6 +81,11 @@ Table Load()
                                                     {"seen", &v.seen},
                                                     {"redot", &v.redot},
                                                     {"life", &v.life},
+                                                    {"totem", &v.totem},
+                                                    {"totemFree", &v.totemFree},
+                                                    {"totemHeal", &v.totemHeal},
+                                                    {"pet", &v.pet},
+                                                    {"petLock", &v.petLock},
                                                     {"quiet", &v.quiet}};
         std::string word;
         while (words >> word)
@@ -146,7 +151,7 @@ float TargetTrial::Extra(PlayerbotAI* botAI, Variant const& v, Unit* unit, bool 
 {
     Player* const enemy = unit->ToPlayer();
     if (!enemy)
-        return 0.0f;
+        return v.pet + (unit->GetOwner() && unit->GetOwner()->getClass() == CLASS_WARLOCK ? v.petLock : 0.0f);
 
     Player* const bot = botAI->GetBot();
     bool const melee = PlayerbotAI::IsMelee(bot);

@@ -46,10 +46,15 @@ struct Variant
     float lust = 0.5f;       // the share of damage dealers that must profit from the team's haste
     float gap = 0.0f;        // seconds without a dispel or mark after one, but for a lost control or an immunity
     float redot = 0.0f;      // seconds before removed damage over time is put back
-    float seen = 0.0f;      // 1: a healer by what the bot saw
+    float seen = 0.0f;       // 1: a healer by what the bot saw
     float worth = 0.0f;      // 1: the rule of VG15 for dispels and marks
-    float life = 0.0f;      // the share of the estimated team damage that players take, 0 = the rule's own
-    float quiet = 0.0f;     // 1: no dispel of the lowest worth, no new mark on the same enemy for 20 s
+    float life = 0.0f;       // the share of the estimated team damage that players take, 0 = the rule's own
+    float totem = 0.0f;      // the least worth of a totem that is struck, 1 to 3; 0 = none
+    float totemFree = 0.0f;  // 1: only while the bot's own target is out of its reach
+    float totemHeal = 0.0f;  // 1: healers strike too
+    float pet = -1000.0f;    // what an enemy's pet weighs beside a player; -1000 = no pet is weighed
+    float petLock = 0.0f;    // added for a warlock's pet
+    float quiet = 0.0f;      // 1: no dispel of the lowest worth, no new mark on the same enemy for 20 s
 };
 
 Variant const& Of(PlayerbotAI* botAI);

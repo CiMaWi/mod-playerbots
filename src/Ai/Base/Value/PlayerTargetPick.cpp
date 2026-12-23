@@ -20,6 +20,7 @@
 #include "FightListRules.h"
 #include "Group.h"
 #include "GroupIntentsBot.h"
+#include "Pet.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -315,8 +316,13 @@ struct Sides
 Sides SidesOf(Player* bot, std::span<Unit* const> enemies)
 {
     Sides sides;
+    uint32 players = 0;
     for (Unit const* enemy : enemies)
-        sides.averageHealth += static_cast<float>(enemy->GetMaxHealth()) / static_cast<float>(enemies.size());
+    {
+        players += enemy->IsPlayer() ? 1 : 0;
+        sides.averageHealth += enemy->IsPlayer() ? static_cast<float>(enemy->GetMaxHealth()) : 0.0f;
+    }
+    sides.averageHealth /= static_cast<float>(std::max<uint32>(players, 1));
 
     uint32 dealers = 0;
     uint32 physical = 0;
@@ -486,6 +492,13 @@ struct Candidates
 
 // The enemy players this bot may choose from. The one place that names the list: "attackers", in the open world also
 // the players of its own fight
+// A trial: an enemy player's pet is weighed beside the players in an arena
+bool WeighedPet(PlayerbotAI* botAI, Unit const* unit)
+{
+    return TargetTrial::Of(botAI).pet > -1000.0f && unit->IsPet() && unit->GetOwnerGUID().IsPlayer() &&
+           botAI->GetBot()->InArena();
+}
+
 Candidates PlayerTargets(PlayerbotAI* botAI)
 {
     Player* const bot = botAI->GetBot();
@@ -493,12 +506,13 @@ Candidates PlayerTargets(PlayerbotAI* botAI)
     Candidates candidates;
     Unit* const current = context->GetValue<Unit*>("current target")->Get();
     // A player the attack door refuses is none, the bot would stand before it; only a held one may be out of sight
-    if (current && current->IsPlayer() && !CombatTarget::DropsHeld(CombatTarget::InvalidCause(botAI, current), false))
+    if (current && (current->IsPlayer() || WeighedPet(botAI, current)) &&
+        !CombatTarget::DropsHeld(CombatTarget::InvalidCause(botAI, current), false))
         candidates.currentUnit = current;
     if (current && current->IsAlive())
         candidates.heldGuid = current->GetGUID();
 
-    bool any = candidates.currentUnit != nullptr;
+    bool any = candidates.currentUnit && candidates.currentUnit->IsPlayer();
     GuidVector attackers = context->GetValue<GuidVector>("attackers")->Get();
     GuidVector const players = OpenWorldPlayers(botAI);
     attackers.insert(attackers.end(), players.begin(), players.end());
@@ -514,13 +528,19 @@ Candidates PlayerTargets(PlayerbotAI* botAI)
     }
     if (!any)
         return candidates;
+    // A pet has no threat list its owner's enemies are on: it is found by its owner
+    for (std::size_t i = 0, count = units.size(); i < count; ++i)
+        if (Player* const owner = units[i]->ToPlayer())
+            if (Pet* const pet = owner->GetPet(); pet && pet->IsInWorld() && pet->IsAlive() && WeighedPet(botAI, pet) &&
+                                                  std::find(units.begin(), units.end(), pet) == units.end())
+                units.push_back(pet);
 
     GuidSet const exclusions = GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::DpsTarget);
     for (Unit* unit : units)
     {
         if (exclusions.count(unit->GetGUID()))
             continue;
-        if (!unit->IsPlayer())
+        if (!unit->IsPlayer() && !WeighedPet(botAI, unit))
         {
             candidates.creatures = true;
             Unit const* const victim = unit->GetVictim();
@@ -641,10 +661,16 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
 
     TargetRules::WishBeforeTaste(std::span<Facts>(weighed.data(), weighedCount));
     bool const hadTarget = state.target && getMSTimeDiff(state.lastMs, nowMs) < TargetPick::COMMITMENT_GAP_MS;
-    TargetRules::Choice const choice =
-        TargetRules::Pick(std::span<Facts const>(weighed.data(), weighedCount), weighedCurrent, hadTarget, changedMs, WeightsOf(botAI));
+    TargetRules::Choice const choice = TargetRules::Pick(std::span<Facts const>(weighed.data(), weighedCount),
+                                                         weighedCurrent, hadTarget, changedMs, WeightsOf(botAI));
     state.players = true;
     state.answer = units[choice.index]->GetGUID();
+    if (!units[choice.index]->IsPlayer() && choice.index != weighedCurrent)
+        LOG_INFO("playerbots", "TRIAL pet {} class {} takes {} of class {} health {} of {}, reason {} margin {}",
+                 botAI->GetBot()->GetName(), botAI->GetBot()->getClass(), units[choice.index]->GetName(),
+                 units[choice.index]->GetOwner() ? units[choice.index]->GetOwner()->getClass() : 0,
+                 units[choice.index]->GetHealth(), units[choice.index]->GetMaxHealth(), static_cast<int>(choice.reason),
+                 choice.margin);
     state.reason = choice.reason;
     state.margin = choice.margin;
 }
