@@ -99,7 +99,7 @@ struct CcOption
     uint32 CreatureTypeMask;      // the creature types it works on (CcCreatureTypeBit), 0 = any; a player is none
 };
 
-// The CC rows (G4d, DT.4: every class has one now, so a warrior, shaman or death knight team gets the moon mark too).
+// The CC rows (G4d, DT.4: every class has one now).
 // The talent CC (shadowfury, psychic horror, scatter shot, wyvern sting, concussion blow, hungering cold) is a row of
 // a bot only when it knows the spell (BuildCcBotTable); bash and maim only in their form (CcReadyRows).
 constexpr std::array<CcOption, 30> CC_OPTIONS = {{
@@ -176,7 +176,7 @@ constexpr CcRowMask CcClassMask(uint8 playerClass)
     return mask;
 }
 
-// A class with a CC it can use on players: the arena team plan's moon mark needs one (FocusStrategy's FocusCanControl)
+// A class with a CC it can use on players
 constexpr bool CcClassHasOption(uint8 playerClass)
 {
     for (CcOption const& option : CC_OPTIONS)

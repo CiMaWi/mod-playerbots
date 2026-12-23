@@ -53,7 +53,7 @@ struct TacticHooks
     // state.
     static bool OnFocus(BotTactics const& tactics, Unit const* target)
     {
-        return tactics.focusState && IsFocus(tactics, target);
+        return tactics.focusTarget && IsFocus(tactics, target);
     }
 
     // After OnFocus said yes; ownBefore: the own target before the cast
@@ -123,7 +123,7 @@ struct TacticHooks
 
     // "focus target" value. Tactic focustarget, owner pvp/targets (VG): the raw guid of the bot's focus, or 0. Test:
     // the state (a focus stays after a cleared mask).
-    static uint64 FocusPickGuid(BotTactics const& tactics) { return tactics.focusState ? PickedGuid(tactics) : 0; }
+    static uint64 FocusPickGuid(BotTactics const& tactics) { return tactics.focusTarget ? PickedGuid(tactics) : 0; }
 
     // Reaction's think depth. Tactic interrupt, owner pvp/control (VC): the bot's decision on the target's last cast
     static InterruptCastSlot const* DecidedCast(PlayerbotAI* botAI, Unit const* target)

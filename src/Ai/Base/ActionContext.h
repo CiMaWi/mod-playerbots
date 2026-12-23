@@ -31,7 +31,6 @@
 #include "EmoteAction.h"
 #include "FishingAction.h"
 #include "FleeAttackersAction.h"
-#include "FocusStrategy.h"
 #include "FollowActions.h"
 #include "FoodActions.h"
 #include "GenericSpellActions.h"
@@ -75,6 +74,7 @@
 #include "SayAction.h"
 #include "ShareQuestAction.h"
 #include "StayActions.h"
+#include "StrikeTotemAction.h"
 #include "SuggestWhatToDoAction.h"
 #include "TrinketStrategy.h"
 #include "UseBuffsStrategy.h"
@@ -137,7 +137,6 @@ public:
         creators["leave danger"] = &ActionContext::leave_danger;
         creators["tank assist"] = &ActionContext::tank_assist;
         creators["dps assist"] = &ActionContext::dps_assist;
-        creators["arena plan"] = &ActionContext::arena_plan;
         creators["team cc"] = &ActionContext::team_cc;
         creators["cc retarget"] = &ActionContext::cc_retarget;
         creators["pvp trinket"] = &ActionContext::pvp_trinket;
@@ -168,6 +167,7 @@ public:
         creators["stay"] = &ActionContext::stay;
         creators["sit"] = &ActionContext::sit;
         creators["aggressive target"] = &ActionContext::aggressive_target;
+        creators["strike totem"] = &ActionContext::strike_totem;
         creators["attack anything"] = &ActionContext::attack_anything;
         creators["attack least hp target"] = &ActionContext::attack_least_hp_target;
         creators["attack enemy player"] = &ActionContext::attack_enemy_player;
@@ -375,6 +375,7 @@ private:
     static Action* suggest_trade(PlayerbotAI* botAI) { return new SuggestTradeAction(botAI); }
     static Action* suggest_dungeon(PlayerbotAI* botAI) { return new SuggestDungeonAction(botAI); }
     static Action* aggressive_target(PlayerbotAI* botAI) { return new AggressiveTargetAction(botAI); }
+    static Action* strike_totem(PlayerbotAI* botAI) { return new StrikeTotemAction(botAI); }
     static Action* attack_anything(PlayerbotAI* botAI) { return new AttackAnythingAction(botAI); }
     static Action* attack_least_hp_target(PlayerbotAI* botAI) { return new AttackLeastHpTargetAction(botAI); }
     static Action* attack_enemy_player(PlayerbotAI* botAI) { return new AttackEnemyPlayerAction(botAI); }
@@ -390,7 +391,6 @@ private:
     static Action* loot(PlayerbotAI* botAI) { return new LootAction(botAI); }
     static Action* release_loot(PlayerbotAI* botAI) { return new ReleaseLootAction(botAI); }
     static Action* dps_assist(PlayerbotAI* botAI) { return new DpsAssistAction(botAI); }
-    static Action* arena_plan(PlayerbotAI* botAI) { return new ArenaPlanAction(botAI); }
     static Action* team_cc(PlayerbotAI* botAI) { return new TeamCcAction(botAI); }
     static Action* cc_retarget(PlayerbotAI* botAI) { return new CcRetargetAction(botAI); }
     static Action* pvp_trinket(PlayerbotAI* botAI) { return new PvpTrinketAction(botAI); }
