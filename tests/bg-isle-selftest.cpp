@@ -199,6 +199,14 @@ void TestPlaceOnTheWay()
     tasks = Isle::Tasks(going, field);
     Check(Find(tasks, TaskKind::Take, AIR)->Worth > Find(tasks, TaskKind::Take, DOCKS)->Worth, "many do");
 
+    for (int const count : {1, 3})
+    {
+        tasks = Isle::Tasks(Army(count, {0, 0}), field);
+        bool const isRight = std::ranges::all_of(
+            tasks, [&](Task const& task) { return task.Least && task.Least <= task.Wanted && task.Wanted <= count; });
+        Check(!tasks.empty() && isRight, "a very small side gets tasks it can fill");
+    }
+
     field.Engines[1].Assault = Side::Us;
     tasks = Isle::Tasks(state, field);
     place = Find(tasks, TaskKind::HoldAssault, DOCKS);

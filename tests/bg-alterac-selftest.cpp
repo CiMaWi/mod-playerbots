@@ -353,6 +353,37 @@ void TestCaptain()
     Check(!left.WentIn, "captain: with nobody left the next group gathers again");
 }
 
+// Near the end half the side goes for one tower: only those who come in time, and of those who are free
+void TestLastTower()
+{
+    Alterac::Field field = Opening();
+    field.Left = 100;
+    field.Ours[0].Assault = Side::Them;
+    field.Ours[0].TurnsAtMs = 200000;
+    auto const hands = [&](SideState const& state)
+    {
+        std::vector<Task> const tasks = Tasks(state, field);
+        Task const* const task = Find(tasks, TaskKind::Relieve, OUR_TOWER);
+        return task ? static_cast<int>(task->Wanted) : 0;
+    };
+
+    SideState state = Army(40, {900, 0});
+    for (size_t i = 5; i < state.Members.size(); ++i)
+        state.Members[i].At = {3000, 0};
+
+    Check(hands(state) == 5, "the last tower: when half would come too late the five who are near enough go");
+    state.Members[4].At = {3000, 0};
+    Check(!hands(state), "the last tower: nobody when even those come too late");
+
+    state = Army(40, {900, 0});
+    for (size_t i = 0; i < 30; ++i)
+        state.Members[i].Led = true;
+
+    Check(hands(state) == 5, "the last tower: half of those who follow nobody");
+    Check(hands(Army(5, {900, 0})) == 2, "the last tower: two of five");
+    Check(hands(Army(1, {900, 0})) == 1, "the last tower: one alone goes too");
+}
+
 void TestOurCaptain()
 {
     Alterac::Field field = Opening();
@@ -389,6 +420,7 @@ int main()
     TestFirm();
     TestCaptain();
     TestOurCaptain();
+    TestLastTower();
     TestTowers();
     TestBoss();
     std::printf("bg-alterac selftest: %d passed, %d failed\n", passed, failed);
