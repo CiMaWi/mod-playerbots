@@ -42,8 +42,8 @@ struct SetPiece
 };
 std::optional<std::vector<SetPiece>> HonorSetOf(uint32_t guid);
 
-// World thread, every world tick: every online random bot's pick refreshed once per 300 s, at most 4 bots a tick;
-// returns at once between rounds
+// World thread, every world tick: every online random bot's pick, and the glyphs its talent groups lack
+// (GlyphReader::Refresh), refreshed once per 300 s, at most 4 bots a tick; returns at once between rounds
 void UpdateBuyPicks(uint32_t diff);
 
 // The bot's logout: its picks dropped

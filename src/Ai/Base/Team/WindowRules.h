@@ -44,7 +44,7 @@ enum Why : std::uint8_t
 {
     Burst = 0x01,      // a member of the own side shows a big damage cooldown
     Ready = 0x02,      // the bot has one ready itself
-    Spent = 0x04,      // the victim's breaker or big defence is on the clock
+    Spent = 0x04,      // the victim's breaker or big defence is on the clock, or their healer's breaker
     Low = 0x08,        // the victim is below half
     HealerOut = 0x10,  // their healer is held or cannot reach the victim
     Proc = 0x20,       // a member of the own side shows a proc
@@ -92,15 +92,16 @@ struct Window
 
 inline bool Heals(Side const& side, Member const& member)
 {
-    // The last ones standing are killed whatever they are
-    return member.healer && std::any_of(side.begin(), side.end(), [](Member const& m) { return m.alive && !m.healer; });
+    // The last ones standing are killed whatever they are; one that hides since the gates stands too
+    return member.healer &&
+           (side.unseen || std::any_of(side.begin(), side.end(), [](Member const& m) { return m.alive && !m.healer; }));
 }
 
 // How well an enemy serves as the victim, before anything opens
 inline float TasteOf(Member const& enemy, std::uint64_t last, Numbers const& numbers)
 {
-    float const near = 0.5f * static_cast<float>(std::min<std::uint8_t>(enemy.reachedBy, 4));
-    return 3.0f * (1.0f - std::clamp(enemy.health, 0.0f, 1.0f)) + near + (enemy.spent ? 1.0f : 0.0f) +
+    float const reached = 0.5f * static_cast<float>(std::min<std::uint8_t>(enemy.reachedBy, 4));
+    return 3.0f * (1.0f - std::clamp(enemy.health, 0.0f, 1.0f)) + reached + (enemy.spent ? 1.0f : 0.0f) +
            (last && enemy.unit == last ? numbers.keepVictim : 0.0f);
 }
 
@@ -155,6 +156,7 @@ inline Chance ChanceOf(Side const& own, Side const& enemies, Member const& victi
     add(victim.health < numbers.half, Low, victim.health < numbers.third ? 2.0f : 1.0f);
     Member const* const healer = ShutOutOf(enemies, victim);
     add(healer && (healer->heldS > 0.0f || victim.cutOff), HealerOut, 1.0f);
+    add(healer && healer->noBreaker, Spent, 1.0f);  // he cannot break the next control
     return chance;
 }
 

@@ -35,6 +35,7 @@
 #include "GridNotifiersImpl.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
+#include "HinderRules.h"
 #include "Map.h"
 #include "NewRpgInfo.h"
 #include "ObjectAccessor.h"
@@ -572,17 +573,51 @@ void RecordLeave(Player* bot, BotEnthusiasm const& state, double value, uint32 a
                        attackers ? REASON_FLED : REASON_RESUMED, static_cast<float>(value), alternatives, 0);
 }
 
+// Whether the bot gets away from every enemy player and pet it sees attacking it (FleeRules::GetsAway); true when
+// nobody does. A walk over the bot's PvP combat references, asked only below the flee threshold
+bool GetsAway(Player* bot)
+{
+    constexpr auto CONTACT = HinderRules::Pursuer::Contact;
+    FleeRules::Leaver const leaver{bot->HasUnitState(UNIT_STATE_CONTROLLED | UNIT_STATE_ROOT),
+                                   bot->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)};
+    for (auto const& [guid, reference] : bot->GetCombatManager().GetPvPCombatRefs())
+    {
+        Unit* const unit = reference->GetOther(bot);
+        Player* const enemy = unit && !unit->IsTotem() ? unit->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+        if (!enemy || !unit->IsAlive() || enemy->GetTeamId() == bot->GetTeamId() || unit->GetMap() != bot->GetMap())
+            continue;
+        bool const shoots = ShootsAt(unit, bot);
+        if ((!shoots && !Threatens(unit, bot)) || !bot->CanSeeOrDetect(unit))
+            continue;
+        FleeRules::Pursuer pursuer;
+        pursuer.yards = bot->GetExactDist2d(unit);
+        // A shaman who does not swing shoots between two of his casts too
+        bool const casts = unit->HasUnitState(UNIT_STATE_CASTING) ||
+                           (enemy->getClass() == CLASS_SHAMAN && !unit->HasUnitState(UNIT_STATE_MELEE_ATTACKING));
+        pursuer.atHand = !shoots && (unit != enemy || HinderRules::PursuerOf(enemy->getClass(), enemy->IsInFeralForm(),
+                                                                             casts) == CONTACT);
+        pursuer.helpless = unit->HasUnitState(UNIT_STATE_STUNNED | UNIT_STATE_CONFUSED | UNIT_STATE_FLEEING);
+        pursuer.rooted = unit->HasUnitState(UNIT_STATE_ROOT);
+        pursuer.slowed = unit->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED);
+        if (!FleeRules::GetsAway(pursuer, leaver))
+            return false;
+    }
+    return true;
+}
+
 // The leave check (PLAN 3.5, 3.11), after the refresh: once per engaged episode an engaged bot below its flee threshold
-// leaves in one act (it stops its attack, clears its selection and current target, ends its pick, sets its pet
-// passive until the disengaged edge and dismisses its guardians) and writes its row; the flight follows by the
-// trigger when it is attacked
+// that gets away from who attacks it, or has waited LEAVE_WAIT_MS for that, leaves in one act (it stops its attack,
+// clears its selection and current target, ends its pick, sets its pet passive until the disengaged edge and dismisses
+// its guardians) and writes its row; the flight follows by the trigger when it is attacked. Until then it fights on
+// with its target and its pet
 void CheckLeave(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 nowMs, EnthusiasmValues const& values)
 {
     // Cheap first: the flags, then the value, then the rules
-    if (!state.engaged || state.left || state.realMaster || state.personEngaged)
-        return;
-    double const value = ValueAt(state, nowMs, values);
-    if (!Leaves(state, value, bot->IsAlive(), StartsByRules(botAI)))
+    bool const may = state.engaged && !state.left && !state.realMaster && !state.personEngaged;
+    double const value = may ? ValueAt(state, nowMs, values) : 0.0;
+    if (!LeavesNow(
+            state, may && Leaves(state, value, bot->IsAlive(), StartsByRules(botAI)), [bot] { return GetsAway(bot); },
+            nowMs))
         return;
     CheckWilling(botAI, state, nowMs, values, {.leavesFight = true});
     uint32 const attackers = AttackersOf(bot);

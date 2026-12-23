@@ -181,10 +181,10 @@ Threat ThreatOf(PlayerbotAI* botAI, Player* player)
 
 NearThreats LookForThreats(PlayerbotAI* botAI)
 {
-    NearThreats near;
+    NearThreats threats;
     Player* const bot = botAI ? botAI->GetBot() : nullptr;
     if (!Enabled() || !bot || !bot->IsInWorld() || !bot->IsAlive() || bot->IsInFlight() || !StartsByRules(botAI))
-        return near;
+        return threats;
     uint32_t const nowMs = getMSTime();
     if (getMSTimeDiff(botAI->pvpLookMs, nowMs) >= THREAT_SEARCH_MS && !Awareness::OpenWorldPicture(botAI))
     {
@@ -206,17 +206,17 @@ NearThreats LookForThreats(PlayerbotAI* botAI)
         // One that hid is nowhere: the bot keeps away from no place it cannot know
         if (threat == Threat::None || !bot->CanSeeOrDetect(player))
             continue;
-        near.threat = threat;
+        threats.threat = threat;
         // In their order by distance; the farthest falls out of a full answer
-        std::size_t at = std::min(near.count, near.each.size() - 1);
-        if (near.count == near.each.size() && near.each[at].yards <= yards)
+        std::size_t at = std::min(threats.count, threats.each.size() - 1);
+        if (threats.count == threats.each.size() && threats.each[at].yards <= yards)
             continue;
-        near.count = at + 1;
-        for (; at > 0 && near.each[at - 1].yards > yards; --at)
-            near.each[at] = near.each[at - 1];
-        near.each[at] = {player, yards};
+        threats.count = at + 1;
+        for (; at > 0 && threats.each[at - 1].yards > yards; --at)
+            threats.each[at] = threats.each[at - 1];
+        threats.each[at] = {player, yards};
     }
-    return near;
+    return threats;
 }
 
 void MarkThreats(PlayerbotAI* botAI, Player* bot, Picture& picture, uint32_t nowMs)

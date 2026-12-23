@@ -203,7 +203,7 @@ public:
 class GatesOpenSoonTrigger : public Trigger
 {
 public:
-    GatesOpenSoonTrigger(PlayerbotAI* botAI) : Trigger(botAI, "gates open soon") {}
+    GatesOpenSoonTrigger(PlayerbotAI* botAI, std::string const& name = "gates open soon") : Trigger(botAI, name) {}
     bool IsActive() override;
 };
 

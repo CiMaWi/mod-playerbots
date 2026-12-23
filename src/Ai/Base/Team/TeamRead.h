@@ -21,7 +21,8 @@ class PlayerbotAI;
 // buffs, controls, casts seen before; of a mate its goals. Made when asked, at most every READ_MS; nobody asks, no cost
 namespace TeamRead
 {
-constexpr uint32 READ_MS = 500;  // [E]
+constexpr uint32 READ_MS = 750;    // a window or a lead lasts seconds; at 500 the reading cost 1.3 % of the update
+constexpr uint32 KNOWN_MS = 2000;  // an enemy's role and cooldowns: a second more or less decides nothing [E]
 
 struct Store
 {
@@ -31,6 +32,13 @@ struct Store
         ObjectGuid guid;
         uint8 playerClass = 0;
         bool alive = true;
+        // What moves slowly, looked up every KNOWN_MS
+        uint32 knownMs = 0;
+        bool known = false;
+        bool heals = false;
+        bool spent = false;      // a breaker, a defence or an immunity, and none of the kind is back
+        bool noBreaker = false;  // its breakers are spent: the next control holds
+        bool answers = false;    // a defence, an immunity or an escape may be ready
     };
 
     uint32 instanceId = 0;
@@ -62,6 +70,17 @@ struct Store
     uint32 nextOwnMs = 0;  // until the first of them is ready, 0: now
     WindowRules::Window window;
     float shutOutS = 0.0f;  // the healer of the window is out of control for at most so long
+
+    // A counted match: the reading that was counted last; whoever asked for the readings, each is counted once
+    struct Counted
+    {
+        bool any = false;
+        uint32 readMs = 0;
+        TeamReadRules::State state;
+        WindowRules::Window window;
+        float shutOutS = 0.0f;
+    };
+    Counted counted;
 };
 
 // The phase of the bot's team as the bot reads it; Even outside a running arena

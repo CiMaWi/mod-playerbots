@@ -14,31 +14,14 @@
 #include <span>
 #include <vector>
 
+#include "ObjectiveTypes.h"
+
 // The outdoor PvP objectives (outdoor-pvp-objectives WOP10, plan section 3.2): what each of the seven areas is made
 // of. Plain data, game-free; ObjectiveCatalog compares it with the loaded world at startup and switches a row off that
 // does not hold. Sources: the core's src/server/scripts/OutdoorPvP and the hub's docs/outdoor-pvp-inventory.
 // tests/objective-table-selftest.cpp checks it.
 namespace Objectives
 {
-// The core's TeamId numbers
-constexpr std::uint8_t SIDE_ALLIANCE = 0;
-constexpr std::uint8_t SIDE_HORDE = 1;
-constexpr std::uint8_t SIDE_NEUTRAL = 2;
-constexpr std::size_t SIDES = 2;
-
-enum class Area : std::uint8_t
-{
-    EasternPlaguelands,
-    Silithus,
-    HellfirePeninsula,
-    TerokkarForest,
-    Zangarmarsh,
-    Halaa,
-    VentureBay,
-    Count
-};
-constexpr std::size_t AREA_COUNT = static_cast<std::size_t>(Area::Count);
-
 // The kind of work an area asks for (plan section 3.4)
 enum class Work : std::uint8_t
 {

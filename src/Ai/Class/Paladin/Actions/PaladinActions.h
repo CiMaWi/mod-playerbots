@@ -395,6 +395,7 @@ class CastAvengingWrathAction : public CastBuffSpellAction
 {
 public:
     CastAvengingWrathAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "avenging wrath") {}
+    bool isUseful() override;
 };
 
 class CastDivineIlluminationAction : public CastBuffSpellAction

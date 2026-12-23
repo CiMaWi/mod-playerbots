@@ -37,6 +37,7 @@ void GenericMageNonCombatStrategy::InitTriggers(std::vector<TriggerNode*>& trigg
 
     triggers.push_back(new TriggerNode("arcane intellect", { NextAction("arcane intellect", 21.0f) }));
     triggers.push_back(new TriggerNode("no focus magic", { NextAction("focus magic on party", 19.0f) }));
+    triggers.push_back(new TriggerNode("gates open soon", {NextAction("ice barrier", 40.0f)}));
     triggers.push_back(new TriggerNode("no mana gem", { NextAction("conjure mana gem", 20.0f) }));
     // A mage outside the food cheat makes its own food and water (PLAN 3.6); the triggers stay quiet under the cheat
     // Conjure Refreshment (L75) goes first under "no food" once known (KC.52); unknown, its row is impossible. The bags

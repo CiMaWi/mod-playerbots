@@ -38,6 +38,7 @@ constexpr float HEAL_YARDS = 40.0f;
 constexpr float CAST_YARDS = 35.0f;
 constexpr float STRIKE_YARDS = 8.0f;        // a melee player this near keeps at its victim
 constexpr int32 PLAYER_CONTROL_MS = 10000;  // no control holds a player longer
+constexpr float LOCKED_S = 1.0f;            // a school locked by an interrupt is so for at least about this long [E]
 constexpr uint32 PRICE_MS = 10000;          // a push that failed is paid for in this time
 
 Battleground* ArenaOf(Player const* bot)
@@ -46,25 +47,98 @@ Battleground* ArenaOf(Player const* bot)
     return match && match->isArena() && match->GetStatus() == STATUS_IN_PROGRESS ? match : nullptr;
 }
 
-// The buffs of a big defence or an immunity, every rank
-std::vector<uint32> const& DefenceAuras()
+// Behind it blows are wasted: an immunity, a death it prevents, most hits dodged, or 40 % and more of the damage gone
+bool Shields(uint32 spellId)
 {
-    static std::vector<uint32> const auras = []
-    {
-        std::vector<uint32> found;
-        for (EnemyPictureRules::ToolRow const& row : EnemyPictureRules::TOOLS)
-            if (row.kinds & (EnemyPictureRules::Defence | EnemyPictureRules::Immunity))
-                for (uint32 rank = row.spell; rank; rank = sSpellMgr->GetNextSpellInChain(rank))
-                    found.push_back(rank);
-        return found;
-    }();
-    return auras;
+    if (spellId == 48792 || spellId == 47788)  // Icebound Fortitude (grows with skill), Guardian Spirit: scripted
+        return true;
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
+    return info && std::any_of(info->Effects.begin(), info->Effects.end(),
+                               [](SpellEffectInfo const& effect)
+                               {
+                                   switch (effect.ApplyAuraName)
+                                   {
+                                       case SPELL_AURA_SCHOOL_IMMUNITY:
+                                       case SPELL_AURA_DAMAGE_IMMUNITY:
+                                       case SPELL_AURA_DEFLECT_SPELLS:
+                                           return true;
+                                       case SPELL_AURA_MOD_DODGE_PERCENT:
+                                           return effect.CalcValue() >= 40;
+                                       case SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN:
+                                           return effect.CalcValue() <= -40;
+                                       default:
+                                           return false;
+                                   }
+                               });
 }
 
-bool Defended(Unit const* unit)
+// Buffs of a kind of tool, every rank, by the class that may show them: its own tools and what a mate puts on it
+struct Buffs
 {
-    std::vector<uint32> const& auras = DefenceAuras();
-    return std::any_of(auras.begin(), auras.end(), [unit](uint32 spellId) { return unit->HasAura(spellId); });
+    struct Buff
+    {
+        uint32 spell = 0;
+        bool own = true;  // counts only as cast by the player itself: some also mark the enemy they are used on
+    };
+    std::array<std::vector<Buff>, MAX_CLASSES> of;
+
+    template <typename Take>
+    Buffs(uint32 kinds, Take take)
+    {
+        for (EnemyPictureRules::ToolRow const& row : EnemyPictureRules::TOOLS)
+            if (row.kinds & kinds)
+                for (uint32 rank = row.spell; rank; rank = sSpellMgr->GetNextSpellInChain(rank))
+                    if (take(row, rank))
+                    {
+                        bool const onMates = OnMates(rank);
+                        for (uint32 shower = 1; shower < MAX_CLASSES; ++shower)
+                            if (row.playerClass == EnemyPictureRules::AnyClass || row.playerClass == shower || onMates)
+                                of[shower].push_back(Buff{rank, !onMates});
+                    }
+    }
+
+    static bool OnMates(uint32 spellId)
+    {
+        SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
+        return info && std::any_of(info->Effects.begin(), info->Effects.end(),
+                                   [](SpellEffectInfo const& effect)
+                                   {
+                                       if (!effect.IsAura())
+                                           return false;
+                                       SpellTargetCheckTypes const whom = effect.TargetA.GetCheckType();
+                                       return whom == TARGET_CHECK_ALLY || whom == TARGET_CHECK_PARTY ||
+                                              whom == TARGET_CHECK_RAID;
+                                   });
+    }
+
+    bool ShownBy(Player const* player) const
+    {
+        std::vector<Buff> const& buffs = of[player->getClass()];
+        return std::any_of(buffs.begin(), buffs.end(),
+                           [player](Buff const& buff)
+                           {
+                               // Bloodlust and Heroism show on the whole team and count for the one who cast them
+                               bool const own = buff.own || buff.spell == 2825 || buff.spell == 32182;
+                               return player->HasAura(buff.spell, own ? player->GetGUID() : ObjectGuid::Empty);
+                           });
+    }
+};
+
+// A strong defence or an immunity
+bool Defended(Player const* player)
+{
+    static Buffs const buffs(EnemyPictureRules::Defence | EnemyPictureRules::Immunity,
+                             [](EnemyPictureRules::ToolRow const& row, uint32 spellId)
+                             { return (row.kinds & EnemyPictureRules::Immunity) || Shields(spellId); });
+    return buffs.ShownBy(player);
+}
+
+// A burst of its own, or one a mate put on it
+bool Bursts(Player const* player)
+{
+    static Buffs const buffs(EnemyPictureRules::Burst,
+                             [](EnemyPictureRules::ToolRow const&, uint32 /*spellId*/) { return true; });
+    return buffs.ShownBy(player);
 }
 
 bool ShowsProc(Player const* player)
@@ -115,10 +189,13 @@ struct Reader
     std::size_t ownCount = 0;
     std::array<Player*, Rules::MEMBERS_MAX> enemy{};  // null: not shown now
     std::size_t enemyCount = 0;
+    std::size_t unseen = 0;                           // enemies that live and were never shown
+    bool healersLast = false;                         // only healers are left of the enemies: one of them is the victim
     std::array<bool, Rules::MEMBERS_MAX> ownHeals{};  // read once: a role costs a walk over talents or habits
     std::array<bool, Rules::MEMBERS_MAX> enemyHeals{};
     Rules::Form form = Rules::Form::Race;
     std::uint64_t about = 0;  // the unit the last phase was about
+    uint32 nowMs = 0;
 
     bool Heals(Player* player, bool mate) const
     {
@@ -160,11 +237,33 @@ struct Reader
             if (store.mateCount < store.mates.size())
                 store.mates[store.mateCount++] = Store::Mate{own[i]->GetGUID(), ownHeals[i]};
         }
+        healersLast = !unseen;
         for (std::size_t i = 0; i < enemyCount; ++i)
-            enemyHeals[i] = enemy[i] && Heals(enemy[i], false);
+        {
+            Store::Foe& foe = store.foes[i];
+            if (enemy[i] && (!foe.known || nowMs - foe.knownMs >= KNOWN_MS))
+                Know(foe, enemy[i]);
+            enemyHeals[i] = enemy[i] && foe.heals;
+            healersLast = healersLast && (!foe.alive || enemyHeals[i]);
+        }
     }
 
-    Rules::Member Read(std::size_t index, bool mate) const
+    // What moves slowly and costs a walk over habits or the list of tools
+    void Know(Store::Foe& foe, Player* player) const
+    {
+        foe.known = true;
+        foe.knownMs = nowMs;
+        foe.heals = Heals(player, false);
+        using enum EnemyPictureRules::Tool;
+        using EnemyPictureRules::Chance;
+        auto const chance = [this, player](uint32 kinds)
+        { return EnemyPicture::Foresee(botAI, player, {kinds, 0, EnemyPictureRules::Whom::Itself}).chance; };
+        foe.noBreaker = chance(BreakControl) == Chance::Spent;
+        foe.spent = foe.noBreaker || chance(Defence | Immunity) == Chance::Spent;
+        foe.answers = chance(Defence | Immunity | Escape) >= Chance::MayBe;
+    }
+
+    Rules::Member Read(Store const& store, std::size_t index, bool mate) const
     {
         auto const& side = mate ? own : enemy;
         auto const& heals = mate ? ownHeals : enemyHeals;
@@ -182,7 +281,14 @@ struct Reader
         member.health = player->GetHealthPct() / 100.0f;
         member.healer = heals[index];
         if (member.healer)  // only a healer's control moves a death
+        {
             member.heldS = HeldS(player, true);
+            // An interrupt keeps it from its heals as well
+            constexpr SpellSchoolMask HEALS = SpellSchoolMask(SPELL_SCHOOL_MASK_HOLY | SPELL_SCHOOL_MASK_NATURE);
+            if (mate ? player->GetSpellHistory()->IsSchoolLocked(HEALS)
+                     : (EnemyPicture::LockedSchools(botAI, player) & HEALS) != 0)
+                member.heldS = std::max(member.heldS, LOCKED_S);
+        }
         bool const signs = form == Rules::Form::Signs;
         bool const danger = member.known && member.liveS < Rules::Numbers{}.horizonS;
         // The race asks for the defence of a unit in danger and of the one the phase is about
@@ -191,9 +297,9 @@ struct Reader
         if (signs)
             ReadSigns(player, mate, member);
         else
-            ReadChance(player, mate, member);
-        // Only a unit in danger is worth the look for its healer
-        if (danger)
+            ReadChance(player, mate ? nullptr : &store.foes[index], member);
+        // Only a unit in danger and the window's victim are worth the look for their healer
+        if (danger || (!mate && member.unit == store.window.victim))
         {
             bool any = false;
             bool reached = false;
@@ -212,21 +318,19 @@ struct Reader
     }
 
     // What a window asks for: who bursts, who of the enemies has spent its answers and who is fought by the bot's side
-    void ReadChance(Player* player, bool mate, Rules::Member& member) const
+    void ReadChance(Player* player, Store::Foe const* foe, Rules::Member& member) const
     {
-        if (mate)
+        if (!foe)
         {
-            member.bursting = EnemyPicture::ShownBurst(botAI, player);
+            member.bursting = Bursts(player);
             member.proc = ShowsProc(player);
             return;
         }
         // Behind its buff a victim is none, in danger or not
-        member.defended = member.defended || (!member.healer && Defended(player));
-        EnemyPictureRules::Kinds const kinds = EnemyPicture::KindsOf(botAI, player);
-        member.spent =
-            kinds.spent & (EnemyPictureRules::BreakControl | EnemyPictureRules::Defence | EnemyPictureRules::Immunity);
-        member.answers =
-            kinds.ready & (EnemyPictureRules::Defence | EnemyPictureRules::Immunity | EnemyPictureRules::Escape);
+        member.defended = member.defended || ((!member.healer || healersLast) && Defended(player));
+        member.spent = foe->spent;
+        member.noBreaker = foe->noBreaker;
+        member.answers = foe->answers;
         for (std::size_t i = 0; i < ownCount; ++i)
             if (own[i]->IsAlive() && own[i]->GetTarget() == player->GetGUID())
                 ++member.reachedBy;
@@ -281,7 +385,10 @@ void NoteFoes(PlayerbotAI* botAI, Battleground* match, Store& store, Reader& rea
         if (foe == end)
         {
             if (!shown || store.foeCount == store.foes.size())
+            {
+                reader.unseen += player->IsAlive() ? 1 : 0;
                 continue;
+            }
             *foe = Store::Foe{player->GetGUID(), player->getClass(), true};
             ++store.foeCount;
         }
@@ -302,20 +409,22 @@ void Read(PlayerbotAI* botAI, Battleground* match, Store& store, uint32 nowMs)
             reader.own[reader.ownCount++] = member;
     NoteFoes(botAI, match, store, reader);
     reader.about = store.state.unit;
+    reader.nowMs = nowMs;
     reader.ReadRoles(store);
 
     Rules::Facts facts;
+    facts.enemy.unseen = reader.unseen;
     bool blows = false;
     for (std::size_t i = 0; i < reader.ownCount; ++i)
     {
-        facts.own.Add(reader.Read(i, true));
+        facts.own.Add(reader.Read(store, i, true));
         blows = blows || (reader.own[i]->IsAlive() && Live::Of(botAI, reader.own[i]).loss.measured);
     }
     for (std::size_t i = 0; i < reader.enemyCount; ++i)
     {
         Rules::Member member;
         if (reader.enemy[i])
-            member = reader.Read(i, false);
+            member = reader.Read(store, i, false);
         member.unit = store.foes[i].guid.GetRawValue();
         member.alive = store.foes[i].alive;
         facts.enemy.Add(member);
@@ -445,11 +554,12 @@ void Tick(PlayerbotAI* botAI)
     Player* const bot = botAI->GetBot();
     if (!bot->IsAlive() || !ArenaOf(bot))
         return;
-    bool const known = botAI->teamRead && botAI->teamRead->read && botAI->teamRead->instanceId == bot->GetInstanceId();
-    Store const before = known ? *botAI->teamRead : Store{};
     Store* const store = Current(botAI);
-    if (known && store->readMs == before.readMs)
+    bool const known = store->counted.any;
+    if (known && store->readMs == store->counted.readMs)
         return;
+    Store::Counted const before = store->counted;
+    store->counted = Store::Counted{true, store->readMs, store->state, store->window, store->shutOutS};
 
     Rules::State const& last = before.state;
     Rules::State const& now = store->state;

@@ -14,8 +14,9 @@
  */
 
 #include "PullStrategy.h"
+
 #include "AiObjectContext.h"
-#include "ObjectMgr.h"
+#include "AmmoFit.h"
 #include "PassiveMultiplier.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -135,27 +136,7 @@ constexpr uint32 SPELL_REQUIRES_NO_AMMO = 46699;
 
 bool HasAmmoFor(Player* bot, Item const* weapon)
 {
-    uint32 neededAmmo;
-    switch (weapon->GetTemplate()->SubClass)
-    {
-        case ITEM_SUBCLASS_WEAPON_BOW:
-        case ITEM_SUBCLASS_WEAPON_CROSSBOW:
-            neededAmmo = ITEM_SUBCLASS_ARROW;
-            break;
-        case ITEM_SUBCLASS_WEAPON_GUN:
-            neededAmmo = ITEM_SUBCLASS_BULLET;
-            break;
-        default:
-            return true;  // thrown weapons and wands use no ammo
-    }
-
-    if (bot->HasAura(SPELL_REQUIRES_NO_AMMO))
-        return true;
-
-    uint32 const ammoId = bot->GetUInt32Value(PLAYER_AMMO_ID);
-    ItemTemplate const* ammo = ammoId ? sObjectMgr->GetItemTemplate(ammoId) : nullptr;
-    return ammo && ammo->Class == ITEM_CLASS_PROJECTILE && ammo->SubClass == neededAmmo &&
-           bot->HasItemCount(ammoId, 1);
+    return bot->HasAura(SPELL_REQUIRES_NO_AMMO) || AmmoFit::Selected(bot, weapon->GetTemplate());
 }
 }
 

@@ -167,6 +167,9 @@ void EndVisit(PlayerbotAI* botAI, VisitEnd end)
 
     VisitState const visit = botAI->bankMail.visit;
     VisitKindRow const& row = *RowOf(visit.kind);
+    // Economy EC61: a town run with an interrupted visit leaves no record of its line
+    if (end == VisitEnd::Timeout || IsInterruption(end))
+        botAI->bankMail.townRun.cut = true;
     // A visit's gain is put on now, in its own AI update out of combat
     bool const equip = row.end(botAI, bot, visit, end) && EquipsAfter(end);
     botAI->bankMail.visit = VisitState{};

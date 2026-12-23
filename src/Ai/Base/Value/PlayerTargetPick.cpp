@@ -742,11 +742,11 @@ void TargetPick::Order(PlayerbotAI* botAI, std::vector<Unit*>& enemies)
     std::size_t const count = std::min(enemies.size(), ENEMIES_MAX);
     std::vector<Facts> facts;
     facts.reserve(count);
-    std::span<Unit* const> const near(enemies.data(), count);
+    std::span<Unit* const> const nearby(enemies.data(), count);
     GroupIntents::Seen const mates = GroupIntents::Read(botAI);
-    Sides const sides = SidesOf(bot, near);
-    for (Unit* unit : near)
-        facts.push_back(FactsOf(botAI, state, unit, mates, sides, near, false, nowMs));
+    Sides const sides = SidesOf(bot, nearby);
+    for (Unit* unit : nearby)
+        facts.push_back(FactsOf(botAI, state, unit, mates, sides, nearby, false, nowMs));
     TargetRules::WishBeforeTaste(facts);
     std::vector<std::pair<Facts, Unit*>> weighed;
     weighed.reserve(count);

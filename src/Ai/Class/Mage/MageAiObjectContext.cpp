@@ -98,6 +98,7 @@ public:
         creators["flamestrike nearby"] = &MageTriggerFactoryInternal::flamestrike_nearby;
         creators["icy veins on cd"] = &MageTriggerFactoryInternal::icy_veins_on_cd;
         creators["deep freeze on cd"] = &MageTriggerFactoryInternal::deep_freeze_on_cd;
+        creators["mana for ice block"] = &MageTriggerFactoryInternal::mana_for_ice_block;
         creators["no mana gem"] = &MageTriggerFactoryInternal::NoManaGem;
         creators["blast wave off cd"] = &MageTriggerFactoryInternal::blast_wave_off_cd;
         creators["blast wave off cd and medium aoe"] = &MageTriggerFactoryInternal::blast_wave_off_cd_and_medium_aoe;
@@ -121,6 +122,7 @@ private:
     static Trigger* flamestrike_nearby(PlayerbotAI* botAI) { return new FlamestrikeNearbyTrigger(botAI); }
     static Trigger* icy_veins_on_cd(PlayerbotAI* botAI) { return new IcyVeinsCooldownTrigger(botAI); }
     static Trigger* deep_freeze_on_cd(PlayerbotAI* botAI) { return new DeepFreezeCooldownTrigger(botAI); }
+    static Trigger* mana_for_ice_block(PlayerbotAI* botAI) { return new ManaForIceBlockTrigger(botAI); }
     static Trigger* NoManaGem(PlayerbotAI* botAI) { return new NoManaGemTrigger(botAI); }
     static Trigger* blast_wave_off_cd(PlayerbotAI* botAI) { return new BlastWaveOffCdTrigger(botAI); }
     static Trigger* blast_wave_off_cd_and_medium_aoe(PlayerbotAI* botAI) { return new BlastWaveOffCdTriggerAndMediumAoeTrigger(botAI); }
@@ -167,6 +169,7 @@ public:
         creators["ice barrier"] = &MageAiObjectContextInternal::ice_barrier;
         creators["summon water elemental"] = &MageAiObjectContextInternal::summon_water_elemental;
         creators["combustion"] = &MageAiObjectContextInternal::combustion;
+        creators["drop mana shield"] = &MageAiObjectContextInternal::drop_mana_shield;
         creators["ice block"] = &MageAiObjectContextInternal::ice_block;
         creators["polymorph"] = &MageAiObjectContextInternal::polymorph;
         creators["spellsteal"] = &MageAiObjectContextInternal::spellsteal;
@@ -234,6 +237,7 @@ private:
     static Action* ice_barrier(PlayerbotAI* botAI) { return new CastIceBarrierAction(botAI); }
     static Action* summon_water_elemental(PlayerbotAI* botAI) { return new CastSummonWaterElementalAction(botAI); }
     static Action* combustion(PlayerbotAI* botAI) { return new CastCombustionAction(botAI); }
+    static Action* drop_mana_shield(PlayerbotAI* botAI) { return new DropManaShieldAction(botAI); }
     static Action* ice_block(PlayerbotAI* botAI) { return new CastIceBlockAction(botAI); }
     static Action* polymorph(PlayerbotAI* botAI) { return new CastPolymorphAction(botAI); }
     static Action* spellsteal(PlayerbotAI* botAI) { return new CastSpellstealAction(botAI); }
