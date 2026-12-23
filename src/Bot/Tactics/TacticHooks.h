@@ -131,13 +131,6 @@ struct TacticHooks
         return OwnsInterrupt(botAI) ? LatestCast(botAI, target) : nullptr;
     }
 
-    // Heal target. Tactic protect, owner pvp/defense (VR): the tactic picks the partner to protect.
-    static bool ProtectOwnsPick(PlayerbotAI* botAI)
-    {
-        BotTactics& tactics = botAI->GetTactics();
-        return tactics.AnyOn() && tactics.TacticActive(TacticId::Protect);
-    }
-
 private:
     static uint64 PickedGuid(BotTactics const& tactics);
     static InterruptCastSlot const* LatestCast(PlayerbotAI* botAI, Unit const* target);

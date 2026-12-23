@@ -18,7 +18,6 @@
 #include "BotTacticsInternal.h"
 #include "CcState.h"
 #include "ControlAuras.h"
-#include "DefensiveTacticStrategy.h"
 #include "FocusBasics.h"
 #include "Group.h"
 #include "Map.h"
@@ -434,7 +433,7 @@ void CcNoteEnemyTrinket(Unit* unit, Aura const* aura)
 }
 
 // The DR memory's feed (the aura hooks) everywhere; the damage hooks only with the harness's hooks (CS25b: every hit
-// of every unit passes them, for the own-break count and DefensiveNoteLethalHit). Never an empty list: UnitScript
+// of every unit passes them, for the own-break count). Never an empty list: UnitScript
 // enables every hook for one.
 std::vector<uint16> CcTacticHooks(bool harness)
 {
@@ -451,10 +450,9 @@ class CcTacticUnitScript : public UnitScript
 public:
     explicit CcTacticUnitScript(bool harness) : UnitScript("CcTacticUnitScript", true, CcTacticHooks(harness)) {}
 
-    void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override
+    void OnDamage(Unit* attacker, Unit* victim, uint32& /*damage*/) override
     {
         CcCountOwnBreak(attacker, victim);
-        DefensiveNoteLethalHit(victim, damage);
     }
 
     // One store each; only the own-break log line reads it

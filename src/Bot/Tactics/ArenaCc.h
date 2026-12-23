@@ -20,12 +20,12 @@
 
 // Crowd-control policy (PLAN 3.15, G4a): which CC a bot has (CC_OPTIONS, one row per CC that has an action), how long
 // the next one lasts (ExpectedMs), what the bot remembers of the CC it saw land on each enemy (DrMemory, addon-level:
-// DT.12 forbids the core's hidden counters), which CC it casts (PickCc), when the next one of a chain starts
-// (ChainDue) and when a bot breaks a CC on itself (ShouldBreakCc). Pure functions of plain values a human in the seat
-// sees (auras with durations, cast bars, the combat log): no bots, no config singleton, no allocation. Their rolls
-// hash the caller's seed (a guid) per window (RollWindow), so the same input gives the same answer. The core's data of
-// each row (DR group, duration of the rank the bot knows, PvP cap, cast time, range) come from ArenaCcSpells.h. G4b's
-// ControlStrategy (tactic cc, cc ready, team cc) calls it (G5a: pvp trinket); .playerbots tactics selftest cc too.
+// DT.12 forbids the core's hidden counters), which CC it casts (PickCc) and when the next one of a chain starts
+// (ChainDue). Pure functions of plain values a human in the seat sees (auras with durations, cast bars, the combat
+// log): no bots, no config singleton, no allocation. Their rolls hash the caller's seed (a guid) per window
+// (RollWindow), so the same input gives the same answer. The core's data of each row (DR group, duration of the rank
+// the bot knows, PvP cap, cast time, range) come from ArenaCcSpells.h. G4b's ControlStrategy (tactic cc, cc ready,
+// team cc) calls it; .playerbots tactics selftest cc too.
 
 constexpr uint8 CC_DR_GROUP_COUNT = 21;   // the core's DiminishingGroup values, 0-20 (PvpTestCounters.h's names)
 constexpr uint8 CC_DR_LEVEL_IMMUNE = 3;   // DIMINISHING_LEVEL_IMMUNE: after three CC of a group the target is immune
@@ -233,7 +233,6 @@ namespace CcSalt
 constexpr uint64 DrMiss = 0x428A2F98D728AE22ULL;
 constexpr uint64 WrongTarget = 0x7137449123EF65CDULL;
 constexpr uint64 OwnBreak = 0xB5C0FBCFEC4D3B2FULL;
-constexpr uint64 WastedBreak = 0xE9B5DBA58189DBBCULL;
 constexpr uint64 ChainAfter = 0x3956C25BF348B538ULL;
 }  // namespace CcSalt
 
@@ -464,15 +463,6 @@ inline bool CcGuardExempt(uint32 classMask, uint8 classId)
     return classId >= 1 && classId <= 32 && (classMask & (1u << (classId - 1))) != 0;
 }
 
-// "Cautious bots break earlier" (G5a): the low-health line of the bot's own breaks, LowHealthPct moved by
-// Avoid.CautiousLowHealthPct x (Caution - 50) / 50 (Caution 50 or a shift of 0: LowHealthPct)
-inline uint8 CcBreakLowHealthPct(uint8 lowHealthPct, uint8 caution, uint32 cautiousShiftPct)
-{
-    int32 const shift = static_cast<int32>(std::min<uint32>(cautiousShiftPct, 100)) *
-                        (static_cast<int32>(std::min<uint8>(caution, 100)) - 50) / 50;
-    return static_cast<uint8>(std::clamp<int32>(static_cast<int32>(lowHealthPct) + shift, 0, 100));
-}
-
 // One bot's CC numbers, cached once per skill load (G4b). Knowledge gives DR awareness, chains and the memory's misses;
 // Foresight the chain lead; Wisdom the target and break judgement; Focus the own breaks (none from
 // Avoid.OwnBreakNeverFromSkill); Patience the hold; effort
@@ -489,11 +479,6 @@ struct CcParams
     bool StopsWhenBehind = false;
     uint8 BehindStopPct = 0;
     uint8 OwnBreakPct = 0;
-    uint8 WastedBreakPct = 0;
-    bool IgnoresRoots = false;
-    uint32 MinLeftMs = 0;
-    uint8 LowHealthPct = 0;
-    uint8 BreakLowHealthPct = 0;  // G5a: LowHealthPct moved by the bot's Caution (CcBreakLowHealthPct)
 
     bool operator==(CcParams const&) const = default;
 };
@@ -529,16 +514,6 @@ inline CcParams ComputeCcParams(uint8 skill, BotAttributeValues const& attribute
         ability(BotAttribute::Focus) >= config.AvoidOwnBreakNeverFromSkill
             ? 0
             : percent(lerp(config.AvoidOwnBreakPctAtSkill1, config.AvoidOwnBreakPctAtSkill99, BotAttribute::Focus));
-    params.WastedBreakPct = ability(BotAttribute::Wisdom) >= config.AvoidWastedBreakNeverFromSkill
-                                ? 0
-                                : percent(lerp(config.AvoidWastedBreakPctAtSkill1, config.AvoidWastedBreakPctAtSkill99,
-                                               BotAttribute::Wisdom));
-    params.IgnoresRoots = ability(BotAttribute::Wisdom) >= config.AvoidIgnoreRootsFromSkill;
-    params.MinLeftMs = config.AvoidMinLeftMs;
-    params.LowHealthPct = percent(config.AvoidLowHealthPct);
-    params.BreakLowHealthPct =
-        CcBreakLowHealthPct(params.LowHealthPct, full ? SKILL_STYLE_NEUTRAL : attributes.Get(BotAttribute::Caution),
-                            config.AvoidCautiousLowHealthPct);
     return params;
 }
 
@@ -1046,47 +1021,6 @@ inline bool CcHolds(CcParams const& params, uint32 heldMs, bool killWindowOpen)
     return !killWindowOpen && heldMs < params.HoldMs;
 }
 
-// A CC on the bot (what its own UI shows) and its team's state: SelfLow / PartnerLow at or below LowHealthPct, Burst
-// when the bot or its partner takes a burst
-struct CcBreakView
-{
-    CcKind Kind = CcKind::Stun;
-    uint32 RemainingMs = 0;
-    bool SelfLow = false;
-    bool PartnerLow = false;
-    bool Burst = false;
-};
-
-// The CC matters: it takes control, has MinLeftMs or more left, and the bot or its partner is low or being burst
-inline bool CcMatters(CcBreakView const& view, CcParams const& params)
-{
-    return CcKindLosesControl(view.Kind) && view.RemainingMs >= params.MinLeftMs &&
-           (view.SelfLow || view.PartnerLow || view.Burst);
-}
-
-// Whether the bot breaks the CC on it (G5a: pvp trinket, racials): always when it matters; otherwise a wasted break
-// with WastedBreakPct per window, never of a root, snare or silence for a bot that IgnoresRoots
-inline bool ShouldBreakCc(CcBreakView const& view, CcParams const& params, uint64 seed, uint32 nowMs)
-{
-    if (CcMatters(view, params))
-        return true;
-
-    if (params.IgnoresRoots && !CcKindLosesControl(view.Kind))
-        return false;
-
-    return RollWindow(seed, CcSalt::WastedBreak, params.WastedBreakPct, CC_BREAK_WINDOW_MS, nowMs);
-}
-
-// G5a: below the Trinket tactic's known skill a bot does not tell a CC that matters: it breaks any CC on the
-// wasted-break roll (it trinkets the first CC, or forgets it), the roots aside from IgnoreRootsFromSkill
-inline bool ShouldBreakCcUnknowing(CcBreakView const& view, CcParams const& params, uint64 seed, uint32 nowMs)
-{
-    if (params.IgnoresRoots && !CcKindLosesControl(view.Kind))
-        return false;
-
-    return RollWindow(seed, CcSalt::WastedBreak, params.WastedBreakPct, CC_BREAK_WINDOW_MS, nowMs);
-}
-
 // G5a: the aura types a CC aura is read by (CcKindOfAura's auraBits), set by the caller from the aura's effects
 constexpr uint32 CC_AURA_STUN = 1u << 0;
 constexpr uint32 CC_AURA_FEAR = 1u << 1;
@@ -1132,78 +1066,6 @@ inline bool CcKindOfAura(uint64 mechanics, uint32 auraBits, CcKind& kind)
         return false;
 
     return true;
-}
-
-// G5a: what breaks a CC on the bot. The PvP trinket (42292) and every man for himself (59752) free the core's
-// IMMUNE_TO_MOVEMENT_IMPAIRMENT_AND_LOSS_CONTROL_MASK (SpellInfo.cpp, their mechanic immunity), will of the forsaken
-// (7744) charm, fear and sleep (its three effects), escape artist (20589, a script) roots and snares. A CC without
-// such a mechanic is not broken (cyclone carries MECHANIC_BANISH in this core's Spell.dbc: the trinket frees it).
-enum class CcBreaker : uint8
-{
-    None,
-    Trinket,
-    EveryMan,
-    Forsaken,
-    EscapeArtist
-};
-
-constexpr uint64 CcBreakerMechanics(CcBreaker breaker)
-{
-    switch (breaker)
-    {
-        case CcBreaker::Trinket:
-        case CcBreaker::EveryMan:
-            return IMMUNE_TO_MOVEMENT_IMPAIRMENT_AND_LOSS_CONTROL_MASK;
-        case CcBreaker::Forsaken:
-            return CcMechanicBit(MECHANIC_CHARM) | CcMechanicBit(MECHANIC_FEAR) | CcMechanicBit(MECHANIC_SLEEP);
-        case CcBreaker::EscapeArtist:
-            return CcMechanicBit(MECHANIC_ROOT) | CcMechanicBit(MECHANIC_SNARE);
-        default:
-            return 0;
-    }
-}
-
-// The action names (the trinket's is G5a's "pvp trinket", the racials' those of RacialsStrategy)
-constexpr char const* CcBreakerAction(CcBreaker breaker)
-{
-    switch (breaker)
-    {
-        case CcBreaker::Trinket:
-            return "pvp trinket";
-        case CcBreaker::EveryMan:
-            return "every man for himself";
-        case CcBreaker::Forsaken:
-            return "will of the forsaken";
-        case CcBreaker::EscapeArtist:
-            return "escape artist";
-        default:
-            return "none";
-    }
-}
-
-// The breakers the bot has ready now (worn or known, off cooldown)
-struct CcBreakOptions
-{
-    bool Trinket = false;
-    bool EveryMan = false;
-    bool Forsaken = false;
-    bool EscapeArtist = false;
-};
-
-// The breaker that frees the CC's mechanics: the trinket first (it ranks above the racials, DT.3), then the racials
-inline CcBreaker PickCcBreaker(uint64 mechanics, CcBreakOptions const& ready)
-{
-    std::array<std::pair<CcBreaker, bool>, 4> const order = {{{CcBreaker::Trinket, ready.Trinket},
-                                                              {CcBreaker::EveryMan, ready.EveryMan},
-                                                              {CcBreaker::Forsaken, ready.Forsaken},
-                                                              {CcBreaker::EscapeArtist, ready.EscapeArtist}}};
-    for (auto const& [breaker, isReady] : order)
-    {
-        if (isReady && (mechanics & CcBreakerMechanics(breaker)))
-            return breaker;
-    }
-
-    return CcBreaker::None;
 }
 
 // G5a dispel cc on party: a CC worth a cleanser's global cooldown is a loss of control or a root (snares and

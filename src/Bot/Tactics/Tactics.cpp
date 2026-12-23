@@ -19,8 +19,6 @@
 #include "ArenaCc.h"
 #include "ArenaCcSpells.h"
 #include "ArenaCover.h"
-#include "ArenaDefensive.h"
-#include "ArenaDrink.h"
 #include "ArenaFocusConfig.h"
 #include "ArenaInterrupt.h"
 #include "ArenaInterruptSpells.h"
@@ -136,12 +134,9 @@ void RunScopeSelftest(ChatHandler* handler)
     // DT.9 spot checks
     check(TACTIC_DEFINITIONS[static_cast<uint32>(TacticId::Pillar)].DefaultScope == TACTIC_SCOPE_ARENA, "pillar");
     check(TACTIC_DEFINITIONS[static_cast<uint32>(TacticId::Jump)].DefaultScope == TACTIC_SCOPE_ARENA, "jump");
-    check(TACTIC_DEFINITIONS[static_cast<uint32>(TacticId::Drink)].DefaultScope ==
-              (TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND),
-          "drink");
-    check(TACTIC_DEFINITIONS[static_cast<uint32>(TacticId::Trinket)].DefaultScope ==
+    check(TACTIC_DEFINITIONS[static_cast<uint32>(TacticId::Kite)].DefaultScope ==
               (TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD),
-          "trinket");
+          "kite");
     check(TACTIC_DEFINITIONS[static_cast<uint32>(TacticId::OwnCc)].DefaultScope == TACTIC_SCOPE_ALL, "owncc");
     check(!FindTactic("moon"), "unknown tactic found");
 
@@ -208,23 +203,23 @@ void RunScopeSelftest(ChatHandler* handler)
     check(!ParseTacticScope("Arena,", scope, error), "parse 'Arena,' accepted");
 
     // Mask edits
-    uint32 const trinket = TacticBit(TacticId::Trinket);
+    uint32 const kite = TacticBit(TacticId::Kite);
     uint32 const cc = TacticBit(TacticId::Cc);
     uint32 mask = 0;
-    check(ApplyTacticMaskEdit(trinket | cc, "", mask, error) && mask == 0, "empty edit");
-    check(ApplyTacticMaskEdit(0, "+trinket", mask, error) && mask == trinket, "+trinket");
-    check(ApplyTacticMaskEdit(trinket | cc, "-trinket", mask, error) && mask == cc, "-trinket");
-    check(ApplyTacticMaskEdit(0, "+trinket,+CC", mask, error) && mask == (trinket | cc), "+trinket,+CC");
-    check(ApplyTacticMaskEdit(0, "+trinket,-trinket", mask, error) && mask == 0, "+trinket,-trinket");
+    check(ApplyTacticMaskEdit(kite | cc, "", mask, error) && mask == 0, "empty edit");
+    check(ApplyTacticMaskEdit(0, "+kite", mask, error) && mask == kite, "+kite");
+    check(ApplyTacticMaskEdit(kite | cc, "-kite", mask, error) && mask == cc, "-kite");
+    check(ApplyTacticMaskEdit(0, "+kite,+CC", mask, error) && mask == (kite | cc), "+kite,+CC");
+    check(ApplyTacticMaskEdit(0, "+kite,-kite", mask, error) && mask == 0, "+kite,-kite");
     check(ApplyTacticMaskEdit(0, "+all,-cc", mask, error) && mask == (TACTIC_ALL_MASK & ~cc), "+all,-cc");
     check(ApplyTacticMaskEdit(TACTIC_ALL_MASK, "-all", mask, error) && mask == 0, "-all");
-    check(!ApplyTacticMaskEdit(0, "trinket", mask, error), "edit without sign accepted");
+    check(!ApplyTacticMaskEdit(0, "kite", mask, error), "edit without sign accepted");
     check(!ApplyTacticMaskEdit(0, "+moon", mask, error), "unknown tactic accepted");
-    check(!ApplyTacticMaskEdit(0, "+trinket,,-cc", mask, error), "empty entry accepted");
+    check(!ApplyTacticMaskEdit(0, "+kite,,-cc", mask, error), "empty entry accepted");
     check(FormatTacticMask(0) == "none", "format of the empty mask");
-    check(ParseTacticSet("trinket+CC", mask, error) && mask == (trinket | cc), "set trinket+CC");
-    check(!ParseTacticSet("", mask, error) && !ParseTacticSet("trinket+", mask, error) &&
-              !ParseTacticSet("-cc", mask, error) && !ParseTacticSet("trinket+moon", mask, error),
+    check(ParseTacticSet("kite+CC", mask, error) && mask == (kite | cc), "set kite+CC");
+    check(!ParseTacticSet("", mask, error) && !ParseTacticSet("kite+", mask, error) &&
+              !ParseTacticSet("-cc", mask, error) && !ParseTacticSet("kite+moon", mask, error),
           "a set is names joined by '+': none empty, no sign, no unknown name");
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)
     {
@@ -1058,62 +1053,6 @@ void RunCcSelftest(ChatHandler* handler)
         check(average.Mismatches > 0, "at skill 50 the memory never errs");
     }
 
-    // 8. ShouldBreakCc at skills 20 and 80: a root, snare or silence never at 80; a stun with the partner low always;
-    // the wasted breaks at their rates
-    {
-        CcParams const low = params(20);
-        CcParams const high = params(80);
-        constexpr uint32 Windows = 4000;
-        constexpr std::array<CcKind, 3> Minor = {CcKind::Root, CcKind::Snare, CcKind::Silence};
-        uint32 minorHigh = 0;
-        uint32 rootLow = 0;
-        uint32 stunPartner = 0;
-        uint32 stunWastedHigh = 0;
-        for (uint32 window = 0; window < Windows; ++window)
-        {
-            uint32 const now = window * CC_BREAK_WINDOW_MS;
-            CcBreakView minor;
-            minor.SelfLow = true;
-            minor.PartnerLow = true;
-            minor.Burst = true;
-            for (CcKind kind : Minor)
-            {
-                minor.Kind = kind;
-                minor.RemainingMs = 8000;
-                minorHigh += ShouldBreakCc(minor, high, Seed, now) ? 1 : 0;
-                minor.RemainingMs = 1000;
-                minorHigh += ShouldBreakCc(minor, high, Seed, now) ? 1 : 0;
-            }
-
-            CcBreakView root;
-            root.Kind = CcKind::Root;
-            root.RemainingMs = 8000;
-            rootLow += ShouldBreakCc(root, low, Seed, now) ? 1 : 0;
-            CcBreakView stun;
-            stun.Kind = CcKind::Stun;
-            stun.RemainingMs = 4000;
-            stun.PartnerLow = true;
-            stunPartner += ShouldBreakCc(stun, low, Seed, now) && ShouldBreakCc(stun, high, Seed, now) ? 1 : 0;
-            stun.PartnerLow = false;
-            stunWastedHigh += ShouldBreakCc(stun, high, Seed, now) ? 1 : 0;
-        }
-
-        check(minorHigh == 0, Acore::StringFormat("skill 80 broke a root, snare or silence {} times", minorHigh));
-        check(stunPartner == Windows, "a stun with the partner low is not broken at skill 20 or 80");
-        CcBreakView late;
-        late.Kind = CcKind::Stun;
-        late.RemainingMs = 2000;
-        late.PartnerLow = true;
-        check(!CcMatters(late, high), "a stun with less than MinLeftMs left matters");
-        check(
-            withinRate(stunWastedHigh, Windows, high.WastedBreakPct, 4),
-            Acore::StringFormat("skill 80 wasted {} of {} breaks on a stun that does not matter (expected about {} %)",
-                                stunWastedHigh, Windows, high.WastedBreakPct));
-        check(withinRate(rootLow, Windows, low.WastedBreakPct, 4),
-              Acore::StringFormat("skill 20 broke {} of {} roots (expected about {} %)", rootLow, Windows,
-                                  low.WastedBreakPct));
-    }
-
     // 9. Roll rates: never, always, the chance per window, the same answer within a window and for the same input,
     // independent salts; the wrong-target and own-break shares over skill
     {
@@ -1132,7 +1071,7 @@ void RunCcSelftest(ChatHandler* handler)
             never += RollWindow(Seed, CcSalt::DrMiss, 0, WindowMs, now) ? 1 : 0;
             bool const hit = RollWindow(Seed, CcSalt::DrMiss, 37, WindowMs, now);
             some += hit ? 1 : 0;
-            both += hit && RollWindow(Seed, CcSalt::WastedBreak, 37, WindowMs, now) ? 1 : 0;
+            both += hit && RollWindow(Seed, CcSalt::WrongTarget, 37, WindowMs, now) ? 1 : 0;
             bool const sameWindow = TacticUseWindow(mixed, WindowMs, now) == TacticUseWindow(mixed, WindowMs, now + 1);
             stable = stable && hit == RollWindow(Seed, CcSalt::DrMiss, 37, WindowMs, now) &&
                      (!sameWindow || hit == RollWindow(Seed, CcSalt::DrMiss, 37, WindowMs, now + 1));
@@ -1168,14 +1107,14 @@ void RunCcSelftest(ChatHandler* handler)
     // 10. The parameters over skill and attributes
     {
         CcParams const full = ComputeCcParams(0, BotAttributeValues{}, SKILL_GATE_FULL, Linear, config);
-        check(full.DrAware && full.Chains && full.DrMissPct == 0 && full.IgnoresRoots && full.ChainLeadMs == 300 &&
-                  full.WrongTargetPct == 0 && full.WastedBreakPct == 0 && !full.StopsWhenBehind && full.HoldMs == 0,
+        check(full.DrAware && full.Chains && full.DrMissPct == 0 && full.ChainLeadMs == 300 &&
+                  full.WrongTargetPct == 0 && !full.StopsWhenBehind && full.HoldMs == 0,
               "skill 0 is not full ability");
         CcParams const thirty = params(30);
         CcParams const fifty = params(50);
         check(!thirty.DrAware && !thirty.Chains && fifty.DrAware && !fifty.Chains && fifty.DrMissPct == 20 &&
-                  params(70).Chains && !fifty.IgnoresRoots && params(70).IgnoresRoots,
-              "DR awareness from 40, chains from 65 or roots ignored from 65 do not hold");
+                  params(70).Chains,
+              "DR awareness from 40 or chains from 65 do not hold");
         CcParams const lazy = ComputeCcParams(50, plain(50), 30, Linear, config);
         check(lazy.StopsWhenBehind && CcStopsBehind(lazy, 40, 70) && !CcStopsBehind(lazy, 40, 69) &&
                   !CcStopsBehind(fifty, 40, 90),
@@ -1665,8 +1604,7 @@ void RunCcSelftest(ChatHandler* handler)
         handler->PSendSysMessage("TACTICS selftest cc: aoe guard radii [{}]", radii);
     }
 
-    // 9. G5a: the aura -> kind table, the breaker pick, the cautious shift, the wasted and unknowing breaks, the dispel
-    // pick, the cleansers' spells and the opponent memory's trinket uses (43 checks)
+    // 9. G5a: the aura -> kind table, the dispel pick, the cleansers' spells and the opponent memory's trinket uses
     {
         auto const m = [](uint32 mechanic) { return CcMechanicBit(mechanic); };
         struct KindCase
@@ -1701,74 +1639,6 @@ void RunCcSelftest(ChatHandler* handler)
                   Acore::StringFormat("aura kind of {}: has {}, kind {}", kindCase.Name, has ? "yes" : "no",
                                       static_cast<uint32>(kind)));
         }
-
-        CcBreakOptions all;
-        all.Trinket = all.EveryMan = all.Forsaken = all.EscapeArtist = true;
-        CcBreakOptions human;
-        human.EveryMan = true;
-        CcBreakOptions undead;
-        undead.Forsaken = true;
-        CcBreakOptions gnome;
-        gnome.EscapeArtist = true;
-        uint64 const stun = m(MECHANIC_STUN);
-        uint64 const fear = m(MECHANIC_FEAR);
-        uint64 const root = m(MECHANIC_ROOT);
-        check(PickCcBreaker(stun, all) == CcBreaker::Trinket, "the trinket does not rank above the racials");
-        check(PickCcBreaker(stun, human) == CcBreaker::EveryMan, "a human without a trinket keeps its racial");
-        check(PickCcBreaker(stun, undead) == CcBreaker::None, "will of the forsaken breaks a stun");
-        check(PickCcBreaker(fear, undead) == CcBreaker::Forsaken, "will of the forsaken does not break a fear");
-        check(PickCcBreaker(root, gnome) == CcBreaker::EscapeArtist && PickCcBreaker(stun, gnome) == CcBreaker::None,
-              "escape artist breaks other than roots");
-        check(PickCcBreaker(0, all) == CcBreaker::None, "a CC without a mechanic is broken");
-
-        CcParams const low = params(20);
-        CcParams const high = params(80);
-        check(CcBreakLowHealthPct(40, 100, 20) == 60 && CcBreakLowHealthPct(40, 0, 20) == 20 &&
-                  CcBreakLowHealthPct(40, 50, 20) == 40,
-              "cautious shift is not 60 / 20 / 40 at Caution 100 / 0 / 50");
-        check(CcBreakLowHealthPct(40, 100, 0) == 40, "a shift of 0 moves the line");
-        check(CcBreakLowHealthPct(90, 100, 20) == 100 && CcBreakLowHealthPct(10, 0, 20) == 0, "the line leaves 0-100");
-        check(high.BreakLowHealthPct == high.LowHealthPct, "the dist's shift 0 moves the break line");
-        CcParams cautious = high;
-        cautious.BreakLowHealthPct = CcBreakLowHealthPct(high.LowHealthPct, 100, 20);
-        CcBreakView at45;
-        at45.Kind = CcKind::Stun;
-        at45.RemainingMs = 4000;
-        at45.SelfLow = 45 <= cautious.BreakLowHealthPct;
-        bool const cautiousBreaks = CcMatters(at45, cautious);
-        at45.SelfLow = 45 <= high.BreakLowHealthPct;
-        bool const neutralBreaks = CcMatters(at45, high);
-        check(cautiousBreaks && !neutralBreaks, "the cautious bot does not break earlier (stun at 45 % health)");
-
-        constexpr uint32 Windows = 4000;
-        uint32 wastedLow = 0;
-        uint32 wastedHigh = 0;
-        uint32 unknowingLow = 0;
-        bool stable = true;
-        for (uint32 window = 0; window < Windows; ++window)
-        {
-            uint32 const now = window * CC_BREAK_WINDOW_MS;
-            CcBreakView idle;
-            idle.Kind = CcKind::Stun;
-            idle.RemainingMs = 4000;
-            bool const lowBreaks = ShouldBreakCc(idle, low, Seed, now);
-            wastedLow += lowBreaks ? 1 : 0;
-            wastedHigh += ShouldBreakCc(idle, high, Seed, now) ? 1 : 0;
-            stable = stable && lowBreaks == ShouldBreakCc(idle, low, Seed, now);
-            CcBreakView mattering = idle;
-            mattering.SelfLow = true;
-            unknowingLow += ShouldBreakCcUnknowing(mattering, low, Seed, now) ? 1 : 0;
-        }
-
-        check(wastedHigh == 0 && high.WastedBreakPct == 0,
-              Acore::StringFormat("skill 80 wasted {} breaks (from WastedBreakNeverFromSkill none)", wastedHigh));
-        check(low.WastedBreakPct > 0 && withinRate(wastedLow, Windows, low.WastedBreakPct, 4),
-              Acore::StringFormat("skill 20 wasted {} of {} breaks (expected about {} %)", wastedLow, Windows,
-                                  low.WastedBreakPct));
-        check(withinRate(unknowingLow, Windows, low.WastedBreakPct, 4),
-              Acore::StringFormat("an unknowing bot broke {} of {} CCs that matter (expected about {} %)", unknowingLow,
-                                  Windows, low.WastedBreakPct));
-        check(stable, "the break answer is not the same for the same window");
 
         auto const pick = [](std::vector<CcDispelCandidate> const& members)
         {
@@ -2265,26 +2135,6 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
             FocusSourceName(target.Pick.Source), target.Pick.Guid ? getMSTimeDiff(target.Pick.SinceMs, nowMs) : 0u,
             target.Pick.Picks, target.Kicks, target.Ccs, target.SwitchKicks);
     }
-    // G5d: the Defensive and Protect tactics (the bot's lines, its sampler now, what it pressed and held)
-    {
-        DefensiveBotState const& defensive = botAI->GetTactics().GetDefensiveState();
-        DefensiveParams const& params = defensive.Params;
-        Player* const self = botAI->GetBot();
-        uint32 const hpPct = self->IsAlive() ? static_cast<uint32>(std::ceil(self->GetHealthPct())) : 0;
-        handler->PSendSysMessage(
-            "  defensive: {}, protect {}; burst {} % in {} ms, line {} % (+{} focused by {}), critical {} %, "
-            "opener {} % ({}), late {} ms; now lost {} %, focused by {}; pressed {} (last {}, {} ms ago), self {}, "
-            "partner {}; protect line {} %; memory {}, lead {} %",
-            botAI->TacticEnabledHere(TacticId::Defensive) ? "on here" : "off here",
-            botAI->TacticEnabledHere(TacticId::Protect) ? "on here" : "off here", params.BurstLossPct, params.WindowMs,
-            params.HpPct, params.FocusedHpBonusPct, params.FocusedMinEnemies, params.CriticalHpPct, params.OpenerPct,
-            defensive.OpenerDrawn ? "drawn" : "not drawn", params.LateMs,
-            defensive.Ring.LostPct(nowMs, hpPct, params.WindowMs), defensive.FocusedBy, defensive.Presses,
-            DefensiveReasonName(defensive.LastReason),
-            defensive.LastPressMs ? getMSTimeDiff(defensive.LastPressMs, nowMs) : 0u, defensive.SelfUses,
-            defensive.PartnerUses, params.ProtectHpPct, params.OpponentKnows ? "known" : "unknown",
-            params.OpponentLeadPct);
-    }
     // G5e: the Fake tactic (its numbers, what it decided, cancelled and baited, the kicks it saw)
     {
         FakeBotState const& fake = botAI->GetTactics().GetFakeState();
@@ -2381,24 +2231,6 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
             pillar.StepsRefused, pillar.LastMoveMs ? getMSTimeDiff(pillar.LastMoveMs, nowMs) : 0u,
             pillar.LastSinceGatesMs);
     }
-    // G3b: the Drink tactic (its gate, the drink running, the last verdict and sense, what it did)
-    {
-        DrinkBotState const& drink = botAI->GetAiObjectContext()->GetValue<DrinkBotState&>("drink state")->Get();
-        DrinkParams const& params = drink.Params;
-        handler->PSendSysMessage(
-            "  drink: {}, known {}, prep {}, safe {}; drinking {}{} ({} ms); last verdict {} (break {}); sense {} ms "
-            "ago: nearest enemy {} yd, in LOS {}, enemy seen {} ms ago, partners {} (lowest {} %); drinks {} (prep "
-            "{}), broken {}, no item {}",
-            botAI->TacticEnabledHere(TacticId::Drink) ? "on here" : "off here", params.Known ? "yes" : "no",
-            params.PrepOk ? "yes" : "no", params.SafeOk ? "yes" : "no", drink.StartMs ? "yes" : "no",
-            drink.StartMs && drink.Prep ? " (prep)" : "", drink.StartMs ? getMSTimeDiff(drink.StartMs, nowMs) : 0u,
-            DrinkWhyName(drink.LastWhy), DrinkBreakWhyName(drink.LastBreak),
-            drink.SenseMs ? getMSTimeDiff(drink.SenseMs, nowMs) : 0u,
-            drink.EnemyYards < DRINK_NO_ENEMY_YARDS ? Acore::StringFormat("{:.0f}", drink.EnemyYards) : "none",
-            drink.EnemyInLos ? "yes" : "no", drink.EnemySeenMs ? getMSTimeDiff(drink.EnemySeenMs, nowMs) : 0u,
-            drink.PartnersAlive ? "alive" : "one dead", drink.PartnerMinHpPct, drink.Starts, drink.PrepStarts,
-            drink.Broken, drink.NoItem);
-    }
     // G3a: the Kite tactic (its gate, the melee and the episode, what it did)
     {
         KiteBotState const& kite = botAI->GetTactics().GetKiteState();
@@ -2464,7 +2296,7 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
         ccConfig.AvoidDotGuardExemptClasses, onOff(ccConfig.AvoidPetCallOffEnable), cc.PetCallOffs,
         onOff(ccConfig.AvoidExcludeFightEnemies), onOff(ccConfig.CcOpponentMemoryEnable), seen ? seen->Dispels : 0,
         seen && seen->Dispels ? seen->DispelSumMs / seen->Dispels : 0, seen ? seen->Trinkets : 0);
-    // G5a: the Trinket and Dispel tactics (CC avoidance)
+    // G5a: the PvP trinket and the Dispel tactic
     bool wornTrinket = false;
     for (uint8 const slot : {EQUIPMENT_SLOT_TRINKET1, EQUIPMENT_SLOT_TRINKET2})
     {
@@ -2476,13 +2308,9 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
                                                       : cc.Opponents.TrinketReadyMs(botAI->GetBot()->GetInstanceId(),
                                                                                     cc.CcTarget.GetRawValue());
     handler->PSendSysMessage(
-        "  avoid: trinket tactic {}, pvp trinket {}, answer {}{}, breaks {} (wasted {}, last {} ms after the CC), "
-        "low line {} %; dispel tactic {}, pick {} ({}), partners freed {} (last {} ms after the CC); cc "
+        "  avoid: pvp trinket {}; dispel tactic {}, pick {} ({}), partners freed {} (last {} ms after the CC); cc "
         "target's trinket ready at {} ms (now {} ms)",
-        onOff(botAI->TacticEnabledHere(TacticId::Trinket)), wornTrinket ? "worn" : "none",
-        CcBreakerAction(cc.BreakWith),
-        cc.BreakWith == CcBreaker::None ? "" : (cc.BreakMatters ? " (matters)" : " (wasted)"), cc.Breaks,
-        cc.WastedBreaks, cc.LastBreakAgeMs, cc.Params.BreakLowHealthPct,
+        wornTrinket ? "worn" : "none",
         onOff(botAI->TacticEnabledHere(TacticId::Dispel)), nameOf(cc.DispelTarget),
         cc.DispelSpell ? cc.DispelSpell : "none", cc.Dispels, cc.LastDispelAgeMs, trinketReady, nowMs);
 

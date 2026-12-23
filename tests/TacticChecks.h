@@ -13,8 +13,6 @@
 #include <string>
 
 #include "ArenaCover.h"
-#include "ArenaDefensive.h"
-#include "ArenaDrink.h"
 #include "ArenaFocusTarget.h"
 #include "ArenaInterruptSim.h"
 #include "ArenaJump.h"
@@ -55,7 +53,7 @@ struct TacticSuite
 
 // The suites; scope, cc and interrupt need the server (the command's parser, the spell store): Tactics.cpp runs them as
 // `.playerbots tactics selftest <name>`
-inline constexpr std::array<TacticSuite, 19> TACTIC_SUITES = {{
+inline constexpr std::array<TacticSuite, 17> TACTIC_SUITES = {{
     {"reaction", [](TacticCheck const& check, TacticSay const& say, TacticSuiteInputs const& inputs)
      { RunReactionChecks(check, say, inputs.Reaction, inputs.CurveExponent); }},
     {"attributes",
@@ -66,8 +64,6 @@ inline constexpr std::array<TacticSuite, 19> TACTIC_SUITES = {{
          RunFocusSampleChecks(check);
          ArenaFocusTargetTest::RunFocusTargetSelftest(check);
      }},
-    {"defensive",
-     [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunDefensiveChecks(check); }},
     {"fake", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunFakeChecks(check); }},
     {"turn", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunTurnChecks(check); }},
     {"track", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunTrackChecks(check); }},
@@ -76,7 +72,6 @@ inline constexpr std::array<TacticSuite, 19> TACTIC_SUITES = {{
     {"los", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunLosChecks(check); }},
     {"pillar", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunPillarChecks(check); }},
     {"jump", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunJumpChecks(check); }},
-    {"drink", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunDrinkChecks(check); }},
     {"kite", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunKiteChecks(check); }},
     {"growth",
      [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunSkillGrowthChecks(check); }},

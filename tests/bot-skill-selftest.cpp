@@ -55,7 +55,7 @@ Inputs MakeInputs(int set)
 
 // The tactics the printed values hold: those before the ones positioning added (VP14a to VP16)
 constexpr uint32 PRINTED_TACTICS = static_cast<uint32>(TacticId::Stand);
-static_assert(PRINTED_TACTICS == 15);
+static_assert(PRINTED_TACTICS == 11);
 
 constexpr uint64 GUIDS[] = {1, 4711, 123456};
 constexpr uint8 SKILLS[] = {0, 1, 50, 99};
@@ -89,90 +89,78 @@ std::string Dump(int set, uint64 guid, uint8 skill, BotAttributeValues const& at
 }
 
 constexpr char const* EXPECTED[] = {
-    "set 0 guid 1 skill 0 attr 0 0 0 0 0 0 0 0 50 50 50 50 gate 32767 100 from 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 use 100"
-    " 100 100 100 100 100 100 100 100 100 100 100 100 100 100 style 50 50 50 react 5.39362764 0.25 types 0 0 0 0"
-    " ease 0 0 0 0 think 0 0 0 0 ahead 0 queue 0 0 factor 1 miss 0",
-    "set 0 guid 1 skill 1 attr 1 1 1 1 1 1 1 1 50 50 50 50 gate 32767 100 from 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 use 100"
-    " 100 100 100 100 100 100 100 100 100 100 100 100 100 100 style 50 50 50 react 6.53669167 0.449999988 types 120"
-    " 200 10 0 ease 0 250 450 450 think 40 400 0 750 ahead 0.100000001 queue 60 250 factor 1 miss 0",
-    "set 0 guid 1 skill 50 attr 50 50 50 50 50 50 50 50 50 50 50 50 gate 32767 100 from 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
-    " 0 use 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 style 50 50 50 react 6.12029743 0.349999994"
-    " types 85 140 6 0.400000006 ease 0 165 235 315 think 30 275 50 750 ahead 0.300000012 queue 35 165 factor 1 miss"
-    " 0",
-    "set 0 guid 1 skill 99 attr 99 99 99 99 99 99 99 99 50 50 50 50 gate 32767 100 from 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
-    " 0 use 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 style 50 50 50 react 5.39362764 0.25 types"
-    " 50 80 2 0.800000012 ease 0 80 120 180 think 20 150 100 750 ahead 0.5 queue 10 80 factor 1 miss 0",
-    "set 0 guid 4711 skill 0 attr 0 0 0 0 0 0 0 0 50 50 50 50 gate 32767 100 from 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 use"
-    " 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 style 50 50 50 react 5.39362764 0.25 types 0 0 0 0"
-    " ease 0 0 0 0 think 0 0 0 0 ahead 0 queue 0 0 factor 1 miss 0",
-    "set 0 guid 4711 skill 1 attr 1 1 1 1 1 1 1 1 50 50 50 50 gate 32767 100 from 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 use"
-    " 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 style 50 50 50 react 6.53669167 0.449999988 types"
-    " 120 200 10 0 ease 0 250 450 450 think 40 400 0 750 ahead 0.100000001 queue 60 250 factor 1 miss 0",
-    "set 0 guid 4711 skill 50 attr 50 50 50 50 50 50 50 50 50 50 50 50 gate 32767 100 from 0 0 0 0 0 0 0 0 0 0 0 0 0"
-    " 0 0 use 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 style 50 50 50 react 6.12029743"
-    " 0.349999994 types 85 140 6 0.400000006 ease 0 165 235 315 think 30 275 50 750 ahead 0.300000012 queue 35 165"
-    " factor 1 miss 0",
-    "set 0 guid 4711 skill 99 attr 99 99 99 99 99 99 99 99 50 50 50 50 gate 32767 100 from 0 0 0 0 0 0 0 0 0 0 0 0 0"
-    " 0 0 use 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 style 50 50 50 react 5.39362764 0.25 types"
-    " 50 80 2 0.800000012 ease 0 80 120 180 think 20 150 100 750 ahead 0.5 queue 10 80 factor 1 miss 0",
-    "set 0 guid 123456 skill 0 attr 0 0 0 0 0 0 0 0 50 50 50 50 gate 32767 100 from 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
-    " use 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 style 50 50 50 react 5.39362764 0.25 types 0 0"
-    " 0 0 ease 0 0 0 0 think 0 0 0 0 ahead 0 queue 0 0 factor 1 miss 0",
-    "set 0 guid 123456 skill 1 attr 1 1 1 1 1 1 1 1 50 50 50 50 gate 32767 100 from 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
-    " use 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 style 50 50 50 react 6.53669167 0.449999988"
-    " types 120 200 10 0 ease 0 250 450 450 think 40 400 0 750 ahead 0.100000001 queue 60 250 factor 1 miss 0",
-    "set 0 guid 123456 skill 50 attr 50 50 50 50 50 50 50 50 50 50 50 50 gate 32767 100 from 0 0 0 0 0 0 0 0 0 0 0 0"
-    " 0 0 0 use 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 style 50 50 50 react 6.12029743"
-    " 0.349999994 types 85 140 6 0.400000006 ease 0 165 235 315 think 30 275 50 750 ahead 0.300000012 queue 35 165"
-    " factor 1 miss 0",
-    "set 0 guid 123456 skill 99 attr 99 99 99 99 99 99 99 99 50 50 50 50 gate 32767 100 from 0 0 0 0 0 0 0 0 0 0 0 0"
-    " 0 0 0 use 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 style 50 50 50 react 5.39362764 0.25"
-    " types 50 80 2 0.800000012 ease 0 80 120 180 think 20 150 100 750 ahead 0.5 queue 10 80 factor 1 miss 0",
-    "set 1 guid 1 skill 0 attr 0 0 0 0 0 0 0 0 50 50 50 50 gate 32767 100 from 0 27 32 65 76 80 1 24 38 58 66 88 15"
-    " 33 28 use 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 style 50 50 50 react 5.39362764 0.25"
-    " types 0 0 0 0 ease 0 0 0 0 think 0 0 0 0 ahead 0 queue 0 0 factor 1 miss 0",
-    "set 1 guid 1 skill 1 attr 21 21 21 21 21 21 21 21 29 71 69 76 gate 4161 62 from 0 27 32 65 76 80 1 24 38 58 66"
-    " 88 15 33 28 use 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 style 29 71 69 react 6.24947023 0.376697183 types"
-    " 94.3440247 156 7 0.293211192 ease 0 188 351 351 think 33 308 37 1035 ahead 0.246605605 queue 42 188 factor"
-    " 2.08371496 miss 38",
-    "set 1 guid 1 skill 50 attr 50 50 50 50 50 50 50 50 29 71 69 76 gate 29127 85 from 0 27 32 65 76 80 1 24 38 58"
-    " 66 88 15 33 28 use 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 style 29 71 69 react 5.82156563 0.300000012"
-    " types 67.5 110 4 0.600000024 ease 0 123 178 248 think 25 213 75 1035 ahead 0.400000006 queue 23 123 factor"
-    " 1.125 miss 15",
-    "set 1 guid 1 skill 99 attr 79 79 79 79 79 79 79 79 29 71 69 76 gate 30687 98 from 0 27 32 65 76 80 1 24 38 58"
-    " 66 88 15 33 28 use 87 87 87 87 87 87 87 87 87 87 87 87 87 87 87 style 29 71 69 react 5.47886753 0.258329868"
-    " types 52.915451 85 2 0.766680539 ease 0 87 130 191 think 21 160 96 1035 ahead 0.483340263 queue 12 87 factor"
-    " 0.604123354 miss 2",
-    "set 1 guid 4711 skill 0 attr 0 0 0 0 0 0 0 0 50 50 50 50 gate 32767 100 from 0 25 40 36 72 91 1 14 43 43 56 89"
-    " 15 28 41 use 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 style 50 50 50 react 5.39362764 0.25"
-    " types 0 0 0 0 ease 0 0 0 0 think 0 0 0 0 ahead 0 queue 0 0 factor 1 miss 0",
-    "set 1 guid 4711 skill 1 attr 21 21 21 21 21 21 21 21 51 78 31 32 gate 4289 62 from 0 25 40 36 72 91 1 14 43 43"
-    " 56 89 15 28 41 use 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 style 51 78 31 react 6.24947023 0.376697183"
-    " types 94.3440247 156 7 0.293211192 ease 0 188 351 351 think 33 308 37 465 ahead 0.246605605 queue 42 188"
-    " factor 2.08371496 miss 38",
-    "set 1 guid 4711 skill 50 attr 50 50 50 50 50 50 50 50 51 78 31 32 gate 29647 85 from 0 25 40 36 72 91 1 14 43"
-    " 43 56 89 15 28 41 use 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 style 51 78 31 react 5.82156563 0.300000012"
-    " types 67.5 110 4 0.600000024 ease 0 123 178 248 think 25 213 75 465 ahead 0.400000006 queue 23 123 factor"
-    " 1.125 miss 15",
-    "set 1 guid 4711 skill 99 attr 79 79 79 79 79 79 79 79 51 78 31 32 gate 30687 98 from 0 25 40 36 72 91 1 14 43"
-    " 43 56 89 15 28 41 use 87 87 87 87 87 87 87 87 87 87 87 87 87 87 87 style 51 78 31 react 5.47886753 0.258329868"
-    " types 52.915451 85 2 0.766680539 ease 0 87 130 191 think 21 160 96 465 ahead 0.483340263 queue 12 87 factor"
-    " 0.604123354 miss 2",
-    "set 1 guid 123456 skill 0 attr 0 0 0 0 0 0 0 0 50 50 50 50 gate 32767 100 from 0 29 31 64 53 92 1 17 35 65 81"
-    " 74 1 8 26 use 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 style 50 50 50 react 5.39362764 0.25"
-    " types 0 0 0 0 ease 0 0 0 0 think 0 0 0 0 ahead 0 queue 0 0 factor 1 miss 0",
-    "set 1 guid 123456 skill 1 attr 21 21 21 21 21 21 21 21 39 53 40 32 gate 12481 62 from 0 29 31 64 53 92 1 17 35"
-    " 65 81 74 1 8 26 use 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 style 39 53 40 react 6.24947023 0.376697183"
-    " types 94.3440247 156 7 0.293211192 ease 0 188 351 351 think 33 308 37 600 ahead 0.246605605 queue 42 188"
-    " factor 2.08371496 miss 38",
-    "set 1 guid 123456 skill 50 attr 50 50 50 50 50 50 50 50 39 53 40 32 gate 29127 85 from 0 29 31 64 53 92 1 17 35"
-    " 65 81 74 1 8 26 use 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 style 39 53 40 react 5.82156563 0.300000012"
-    " types 67.5 110 4 0.600000024 ease 0 123 178 248 think 25 213 75 600 ahead 0.400000006 queue 23 123 factor"
-    " 1.125 miss 15",
-    "set 1 guid 123456 skill 99 attr 79 79 79 79 79 79 79 79 39 53 40 32 gate 31711 98 from 0 29 31 64 53 92 1 17 35"
-    " 65 81 74 1 8 26 use 87 87 87 87 87 87 87 87 87 87 87 87 87 87 87 style 39 53 40 react 5.47886753 0.258329868"
-    " types 52.915451 85 2 0.766680539 ease 0 87 130 191 think 21 160 96 600 ahead 0.483340263 queue 12 87 factor"
-    " 0.604123354 miss 2",
+    "set 0 guid 1 skill 0 attr 0 0 0 0 0 0 0 0 50 50 50 50 gate 2047 100 from 0 0 0 0 0 0 0 0 0 0 0 use 100 100 100"
+    " 100 100 100 100 100 100 100 100 style 50 50 50 react 5.39362764 0.25 types 0 0 0 0 ease 0 0 0 0 think 0 0 0 0"
+    " ahead 0 queue 0 0 factor 1 miss 0",
+    "set 0 guid 1 skill 1 attr 1 1 1 1 1 1 1 1 50 50 50 50 gate 2047 100 from 0 0 0 0 0 0 0 0 0 0 0 use 100 100 100"
+    " 100 100 100 100 100 100 100 100 style 50 50 50 react 6.53669167 0.449999988 types 120 200 10 0 ease 0 250 450"
+    " 450 think 40 400 0 750 ahead 0.100000001 queue 60 250 factor 1 miss 0",
+    "set 0 guid 1 skill 50 attr 50 50 50 50 50 50 50 50 50 50 50 50 gate 2047 100 from 0 0 0 0 0 0 0 0 0 0 0 use 100"
+    " 100 100 100 100 100 100 100 100 100 100 style 50 50 50 react 6.12029743 0.349999994 types 85 140 6 0.400000006"
+    " ease 0 165 235 315 think 30 275 50 750 ahead 0.300000012 queue 35 165 factor 1 miss 0",
+    "set 0 guid 1 skill 99 attr 99 99 99 99 99 99 99 99 50 50 50 50 gate 2047 100 from 0 0 0 0 0 0 0 0 0 0 0 use 100"
+    " 100 100 100 100 100 100 100 100 100 100 style 50 50 50 react 5.39362764 0.25 types 50 80 2 0.800000012 ease 0 80"
+    " 120 180 think 20 150 100 750 ahead 0.5 queue 10 80 factor 1 miss 0",
+    "set 0 guid 4711 skill 0 attr 0 0 0 0 0 0 0 0 50 50 50 50 gate 2047 100 from 0 0 0 0 0 0 0 0 0 0 0 use 100 100"
+    " 100 100 100 100 100 100 100 100 100 style 50 50 50 react 5.39362764 0.25 types 0 0 0 0 ease 0 0 0 0 think 0 0 0"
+    " 0 ahead 0 queue 0 0 factor 1 miss 0",
+    "set 0 guid 4711 skill 1 attr 1 1 1 1 1 1 1 1 50 50 50 50 gate 2047 100 from 0 0 0 0 0 0 0 0 0 0 0 use 100 100"
+    " 100 100 100 100 100 100 100 100 100 style 50 50 50 react 6.53669167 0.449999988 types 120 200 10 0 ease 0 250"
+    " 450 450 think 40 400 0 750 ahead 0.100000001 queue 60 250 factor 1 miss 0",
+    "set 0 guid 4711 skill 50 attr 50 50 50 50 50 50 50 50 50 50 50 50 gate 2047 100 from 0 0 0 0 0 0 0 0 0 0 0 use"
+    " 100 100 100 100 100 100 100 100 100 100 100 style 50 50 50 react 6.12029743 0.349999994 types 85 140 6"
+    " 0.400000006 ease 0 165 235 315 think 30 275 50 750 ahead 0.300000012 queue 35 165 factor 1 miss 0",
+    "set 0 guid 4711 skill 99 attr 99 99 99 99 99 99 99 99 50 50 50 50 gate 2047 100 from 0 0 0 0 0 0 0 0 0 0 0 use"
+    " 100 100 100 100 100 100 100 100 100 100 100 style 50 50 50 react 5.39362764 0.25 types 50 80 2 0.800000012 ease"
+    " 0 80 120 180 think 20 150 100 750 ahead 0.5 queue 10 80 factor 1 miss 0",
+    "set 0 guid 123456 skill 0 attr 0 0 0 0 0 0 0 0 50 50 50 50 gate 2047 100 from 0 0 0 0 0 0 0 0 0 0 0 use 100 100"
+    " 100 100 100 100 100 100 100 100 100 style 50 50 50 react 5.39362764 0.25 types 0 0 0 0 ease 0 0 0 0 think 0 0 0"
+    " 0 ahead 0 queue 0 0 factor 1 miss 0",
+    "set 0 guid 123456 skill 1 attr 1 1 1 1 1 1 1 1 50 50 50 50 gate 2047 100 from 0 0 0 0 0 0 0 0 0 0 0 use 100 100"
+    " 100 100 100 100 100 100 100 100 100 style 50 50 50 react 6.53669167 0.449999988 types 120 200 10 0 ease 0 250"
+    " 450 450 think 40 400 0 750 ahead 0.100000001 queue 60 250 factor 1 miss 0",
+    "set 0 guid 123456 skill 50 attr 50 50 50 50 50 50 50 50 50 50 50 50 gate 2047 100 from 0 0 0 0 0 0 0 0 0 0 0 use"
+    " 100 100 100 100 100 100 100 100 100 100 100 style 50 50 50 react 6.12029743 0.349999994 types 85 140 6"
+    " 0.400000006 ease 0 165 235 315 think 30 275 50 750 ahead 0.300000012 queue 35 165 factor 1 miss 0",
+    "set 0 guid 123456 skill 99 attr 99 99 99 99 99 99 99 99 50 50 50 50 gate 2047 100 from 0 0 0 0 0 0 0 0 0 0 0 use"
+    " 100 100 100 100 100 100 100 100 100 100 100 style 50 50 50 react 5.39362764 0.25 types 50 80 2 0.800000012 ease"
+    " 0 80 120 180 think 20 150 100 750 ahead 0.5 queue 10 80 factor 1 miss 0",
+    "set 1 guid 1 skill 0 attr 0 0 0 0 0 0 0 0 50 50 50 50 gate 2047 100 from 0 27 32 65 76 80 1 24 38 58 66 use 100"
+    " 100 100 100 100 100 100 100 100 100 100 style 50 50 50 react 5.39362764 0.25 types 0 0 0 0 ease 0 0 0 0 think 0"
+    " 0 0 0 ahead 0 queue 0 0 factor 1 miss 0",
+    "set 1 guid 1 skill 1 attr 21 21 21 21 21 21 21 21 29 71 69 76 gate 65 62 from 0 27 32 65 76 80 1 24 38 58 66 use"
+    " 46 46 46 46 46 46 46 46 46 46 46 style 29 71 69 react 6.24947023 0.376697183 types 94.3440247 156 7 0.293211192"
+    " ease 0 188 351 351 think 33 308 37 1035 ahead 0.246605605 queue 42 188 factor 2.08371496 miss 38",
+    "set 1 guid 1 skill 50 attr 50 50 50 50 50 50 50 50 29 71 69 76 gate 455 85 from 0 27 32 65 76 80 1 24 38 58 66"
+    " use 73 73 73 73 73 73 73 73 73 73 73 style 29 71 69 react 5.82156563 0.300000012 types 67.5 110 4 0.600000024"
+    " ease 0 123 178 248 think 25 213 75 1035 ahead 0.400000006 queue 23 123 factor 1.125 miss 15",
+    "set 1 guid 1 skill 99 attr 79 79 79 79 79 79 79 79 29 71 69 76 gate 2015 98 from 0 27 32 65 76 80 1 24 38 58 66"
+    " use 87 87 87 87 87 87 87 87 87 87 87 style 29 71 69 react 5.47886753 0.258329868 types 52.915451 85 2"
+    " 0.766680539 ease 0 87 130 191 think 21 160 96 1035 ahead 0.483340263 queue 12 87 factor 0.604123354 miss 2",
+    "set 1 guid 4711 skill 0 attr 0 0 0 0 0 0 0 0 50 50 50 50 gate 2047 100 from 0 25 40 36 72 91 1 14 43 43 56 use"
+    " 100 100 100 100 100 100 100 100 100 100 100 style 50 50 50 react 5.39362764 0.25 types 0 0 0 0 ease 0 0 0 0"
+    " think 0 0 0 0 ahead 0 queue 0 0 factor 1 miss 0",
+    "set 1 guid 4711 skill 1 attr 21 21 21 21 21 21 21 21 51 78 31 32 gate 193 62 from 0 25 40 36 72 91 1 14 43 43 56"
+    " use 46 46 46 46 46 46 46 46 46 46 46 style 51 78 31 react 6.24947023 0.376697183 types 94.3440247 156 7"
+    " 0.293211192 ease 0 188 351 351 think 33 308 37 465 ahead 0.246605605 queue 42 188 factor 2.08371496 miss 38",
+    "set 1 guid 4711 skill 50 attr 50 50 50 50 50 50 50 50 51 78 31 32 gate 975 85 from 0 25 40 36 72 91 1 14 43 43"
+    " 56 use 73 73 73 73 73 73 73 73 73 73 73 style 51 78 31 react 5.82156563 0.300000012 types 67.5 110 4 0.600000024"
+    " ease 0 123 178 248 think 25 213 75 465 ahead 0.400000006 queue 23 123 factor 1.125 miss 15",
+    "set 1 guid 4711 skill 99 attr 79 79 79 79 79 79 79 79 51 78 31 32 gate 2015 98 from 0 25 40 36 72 91 1 14 43 43"
+    " 56 use 87 87 87 87 87 87 87 87 87 87 87 style 51 78 31 react 5.47886753 0.258329868 types 52.915451 85 2"
+    " 0.766680539 ease 0 87 130 191 think 21 160 96 465 ahead 0.483340263 queue 12 87 factor 0.604123354 miss 2",
+    "set 1 guid 123456 skill 0 attr 0 0 0 0 0 0 0 0 50 50 50 50 gate 2047 100 from 0 29 31 64 53 92 1 17 35 65 81 use"
+    " 100 100 100 100 100 100 100 100 100 100 100 style 50 50 50 react 5.39362764 0.25 types 0 0 0 0 ease 0 0 0 0"
+    " think 0 0 0 0 ahead 0 queue 0 0 factor 1 miss 0",
+    "set 1 guid 123456 skill 1 attr 21 21 21 21 21 21 21 21 39 53 40 32 gate 193 62 from 0 29 31 64 53 92 1 17 35 65"
+    " 81 use 46 46 46 46 46 46 46 46 46 46 46 style 39 53 40 react 6.24947023 0.376697183 types 94.3440247 156 7"
+    " 0.293211192 ease 0 188 351 351 think 33 308 37 600 ahead 0.246605605 queue 42 188 factor 2.08371496 miss 38",
+    "set 1 guid 123456 skill 50 attr 50 50 50 50 50 50 50 50 39 53 40 32 gate 455 85 from 0 29 31 64 53 92 1 17 35 65"
+    " 81 use 73 73 73 73 73 73 73 73 73 73 73 style 39 53 40 react 5.82156563 0.300000012 types 67.5 110 4 0.600000024"
+    " ease 0 123 178 248 think 25 213 75 600 ahead 0.400000006 queue 23 123 factor 1.125 miss 15",
+    "set 1 guid 123456 skill 99 attr 79 79 79 79 79 79 79 79 39 53 40 32 gate 991 98 from 0 29 31 64 53 92 1 17 35 65"
+    " 81 use 87 87 87 87 87 87 87 87 87 87 87 style 39 53 40 react 5.47886753 0.258329868 types 52.915451 85 2"
+    " 0.766680539 ease 0 87 130 191 think 21 160 96 600 ahead 0.483340263 queue 12 87 factor 0.604123354 miss 2",
 };
 }  // namespace
 
