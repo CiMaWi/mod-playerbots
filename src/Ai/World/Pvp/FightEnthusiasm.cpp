@@ -833,7 +833,7 @@ bool MayTake(PlayerbotAI* botAI, Unit* unit)
 bool Reaches(Unit const* bot, Unit const* enemy)
 {
     return InReach(bot->GetPositionZ() - enemy->GetPositionZ(),
-                   [bot, enemy]() { return bot->IsWithinLOSInMap(enemy); });
+                   [bot, enemy]() { return bot->IsWithinLOSInMap(enemy, VMAP::ModelIgnoreFlags::M2); });
 }
 
 bool ScanSkipped(PlayerbotAI* botAI)
