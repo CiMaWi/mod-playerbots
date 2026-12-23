@@ -55,13 +55,11 @@ constexpr std::array HEADS_RULES = {HeadsRule{"quietguards", &MapRules::QuietGua
                                     HeadsRule{"rideon", &MapRules::RideOn},
                                     HeadsRule{"groups", &MapRules::Groups},
                                     HeadsRule{"placesforflag", &MapRules::PlacesForFlag}};
-constexpr std::array CHOICE_RULES = {ChoiceRule{"restescorts", &MapRules::RestEscorts},
-                                     ChoiceRule{"fittesttakes", &MapRules::FittestTakes},
-                                     ChoiceRule{"carriertools", &MapRules::CarrierTools},
-                                     ChoiceRule{"onelane", &MapRules::OneLane},
-                                     ChoiceRule{"quietlane", &MapRules::QuietLane},
-                                     ChoiceRule{"waitforrest", &MapRules::WaitForRest},
-                                     ChoiceRule{"trades", &MapRules::Trades}};
+constexpr std::array CHOICE_RULES = {
+    ChoiceRule{"restescorts", &MapRules::RestEscorts},   ChoiceRule{"escortsstick", &MapRules::EscortsStick},
+    ChoiceRule{"fittesttakes", &MapRules::FittestTakes}, ChoiceRule{"carriertools", &MapRules::CarrierTools},
+    ChoiceRule{"onelane", &MapRules::OneLane},           ChoiceRule{"quietlane", &MapRules::QuietLane},
+    ChoiceRule{"waitforrest", &MapRules::WaitForRest},   ChoiceRule{"trades", &MapRules::Trades}};
 constexpr std::array NUMBER_RULES = {NumberRule{"killseconds", &MapRules::KillSeconds},
                                      NumberRule{"goalstick", &MapRules::GoalStick}};
 

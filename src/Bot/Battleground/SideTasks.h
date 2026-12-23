@@ -40,6 +40,7 @@ struct MapRules
     uint8_t CarryLane = ANY_LANE;
     uint8_t Hunters = 4;        // after the carrier of our flag
     uint8_t FallenHands = 2;    // at a flag that lies on the ground
+    bool EscortsStick = false;  // Task::Sticks of the escorts
     bool RestEscorts = false;   // on a map without places: who is left goes with our carrier, else to the middle
     bool Trades = false;        // there: with ours out and theirs at home, who is left goes for theirs, else after ours
     uint8_t EscortsBothOut = 2;  // while both flags are out
@@ -295,6 +296,7 @@ private:
             task.Lane = _rules.Lane;
         else if (task.Key.Kind == TaskKind::Carry)
             task.Lane = _rules.CarryLane;
+        task.Sticks = _rules.EscortsStick && task.Key.Kind == TaskKind::Escort;
         task.Tools = _rules.CarrierTools && task.Key.Kind == TaskKind::Carry;
         task.FittestTakes = _rules.FittestTakes && task.Key.Kind == TaskKind::Take;
         task.Key.FlagOf = flag.Owner;

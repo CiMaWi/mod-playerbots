@@ -69,6 +69,12 @@ bool IsWsgEscortTargetAllowed(PlayerbotAI* botAI, Unit const* target)
         return false;
     constexpr float carrierThreatRadius = 45.0f;
     constexpr float selfDefenseRadius = 15.0f;
+    // Its own fight holds an escort up while the carrier runs on into the next enemies
+    constexpr float besideCarrier = 25.0f;
+    std::optional<BgSide::Task> const task =
+        botAI->GetAiObjectContext()->GetValue<std::optional<BgSide::Task>>("side task")->Get();
+    if (task && task->Sticks && !bot->IsWithinDistInMap(carrier, besideCarrier))
+        return target->GetVictim() == carrier || target->IsWithinDistInMap(carrier, besideCarrier);
     return target->IsWithinDistInMap(carrier, carrierThreatRadius) || target->GetVictim() == carrier ||
            bot->IsWithinMeleeRange(target) ||
            (target->GetVictim() == bot && bot->IsWithinDistInMap(target, selfDefenseRadius));
