@@ -165,6 +165,44 @@ void TestCrews()
     Check(!Find(Isle::Tasks(state, field), TaskKind::Crew, WORKSHOP), "with their gate open nobody needs them");
 }
 
+// Before the open gate the dead must not come back from our own keep for ever
+void TestPlaceOnTheWay()
+{
+    Isle::Field field = Opening();
+    field.TheirsIsOpen = true;
+    SideState state = Army(36, {0, 0});
+    state.Enemies = [](Point const& at) {
+        return Crowd{static_cast<uint8_t>(at.Y > 1 ? 12 : at.Y < -1 ? 3 : 8), 0, 0, 0};
+    };
+    std::vector<Task> tasks = Isle::Tasks(state, field);
+    Task const* const group = Find(tasks, TaskKind::BossGroup, Isle::GATE);
+    Task const* place = Find(tasks, TaskKind::Take, AIR);
+    Check(group && place && place->Worth > group->Worth && place->Wanted == 9,
+          "some take the place with the fewest foes");
+    Check(Find(tasks, TaskKind::Take, WORKSHOP)->Worth < group->Worth, "and only that one");
+
+    field.Engines[1].Assault = Side::Us;
+    tasks = Isle::Tasks(state, field);
+    place = Find(tasks, TaskKind::HoldAssault, DOCKS);
+    Check(place && place->Worth > Find(tasks, TaskKind::BossGroup, Isle::GATE)->Worth, "one that turns to us is held");
+    Check(Find(tasks, TaskKind::Take, AIR)->Worth < place->Worth, "and no second one is wanted");
+
+    field.Engines[1] = {DOCKS, {500, 400}, Side::Us};
+    tasks = Isle::Tasks(state, field);
+    Check(Find(tasks, TaskKind::Take, AIR)->Worth < Find(tasks, TaskKind::BossGroup, Isle::GATE)->Worth,
+          "with a place of ours all go for the commander");
+    field.Engines[1].Owner = Side::Them;
+    tasks = Isle::Tasks(Army(36, {850, 0}), field);
+    Task const* const inside = Find(tasks, TaskKind::BossGroup, THEIR_KEEP);
+    Check(inside && Find(tasks, TaskKind::Take, WORKSHOP)->Worth < inside->Worth,
+          "enough before the gate go in at once");
+    Isle::Rules former;
+    former.PlaceOnTheWay = false;
+    tasks = Isle::Tasks(Army(36, {0, 0}), field, former);
+    Check(Find(tasks, TaskKind::Take, WORKSHOP)->Worth < Find(tasks, TaskKind::BossGroup, Isle::GATE)->Worth,
+          "the rule can be left out");
+}
+
 // Who drives keeps the engine, whatever others with the same task do near where the engines wait
 void TestDriversKeep()
 {
@@ -215,6 +253,7 @@ int main()
 {
     TestGunners();
     TestDriversKeep();
+    TestPlaceOnTheWay();
     TestCrews();
     TestOpening();
     TestEngines();
