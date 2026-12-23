@@ -45,10 +45,9 @@
 // - How far a stand may lie is a value of the request (Wish::walk); the walk searched, the floor's radius, its cells
 //   and the parts it is asked in follow from it (SearchYards to PartOf). STAND_WALK_YARDS and the three beside it are
 //   what a bot without a longer walk has.
-// - A stand may cost by its distance to enemies (Wish::threats, KeepOffCost). With `budget` EXIT_FAR_YARDS its exit
-// costs
-//   nothing, and without a sweep none is known: then a place is judged by its distance alone, and asks no ray for
-//   cover.
+// - A stand may cost by its distance to enemies (Wish::threats, KeepOffCost). With `budget` EXIT_FAR_YARDS
+//   its exit costs nothing: then a place is judged by its distance alone, asks no ray for cover and knows no exit, also
+//   when there is a sweep, which a hide keeps (AsksCover).
 namespace FightCoverRules
 {
 using SteeringRules::Point;
@@ -132,6 +131,7 @@ enum class Mutant : std::uint8_t
     SolvesAtOnce,      // WIDE: a solve asks all its rays in one step
     ForgetsThreats,    // OFF: a stand near an enemy costs no more
     FearsMelee,        // OFF: a melee enemy costs as much as a caster
+    ReadsSweep,        // OFF: exits that count for nothing are asked all the same
     TrustsOldRays      // WIDE: a covered place the sweep asked is not asked again, though its enemy may have moved
 };
 inline Mutant mutant = Mutant::None;
@@ -257,6 +257,16 @@ struct Wish  // what a stand must have and what it costs
     float sideCost = 0.0f;            // for each place beside the anchor a stand does not see; 0: not asked
     std::span<Threat const> threats;  // the enemies a stand keeps off; the caller's, for the call
 };
+
+// Whether the exit counts for a stand at all; where not, a sweep is not read either
+inline bool AsksCover(Wish const& wish)
+{
+#ifndef FIGHT_COVER_RIGHT
+    if (Wrong(Mutant::ReadsSweep))
+        return true;
+#endif
+    return wish.budget < EXIT_FAR_YARDS;
+}
 
 // ---- What a stand's walk brings with it ----
 
@@ -1177,6 +1187,8 @@ inline bool HealerReaches(Point at, Wish const& wish)
 inline Stand Judge(Floor const& floor, Sweep const* sweep, Cell at, bool healerSees, Wish const& wish,
                    std::span<Circle const> shut = {}, std::size_t unseen = 0)
 {
+    if (!AsksCover(wish))
+        sweep = nullptr;
     Stand stand;
     stand.place.found = CellNear(floor, at) != NO_CELL;
     stand.place.at = stand.place.from = Flat(at);
@@ -1269,6 +1281,8 @@ template <class Asks>
 Stand Best(Floor& floor, Walks const& walks, Sweep* sweep, std::span<Circle const> shut, Wish const& wish,
            Asks const& asks)
 {
+    if (!AsksCover(wish))
+        sweep = nullptr;
     std::size_t const n = floor.cells.size();
     Walks redrawn;
     Walks const* from = &walks;
@@ -1468,6 +1482,8 @@ template <class Asks>
 bool BestOver(Floor& floor, Walks const& walks, Sweep* sweep, std::span<Circle const> shut, Wish const& wish,
               Asks const& asks, Solve& solve, Stand& answer)
 {
+    if (!AsksCover(wish))
+        sweep = nullptr;
     std::size_t const n = floor.cells.size();
     std::size_t most = RAYS_STEP;
 #ifndef FIGHT_COVER_RIGHT

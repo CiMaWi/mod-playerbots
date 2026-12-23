@@ -301,7 +301,9 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
     if (!caster || store.exitFrom != wants.caster)
         store.exitKnown = false;
     bool const canStand = wants.stand && (anchor || !wants.anchor);
-    std::uint64_t const hidesFrom = enemy ? wants.mainEnemy : 0;
+    // For stands that count no exit the enemy is only swept for a hide
+    bool const covers = enemy && FightCoverRules::AsksCover(wish);
+    std::uint64_t const hidesFrom = covers ? wants.mainEnemy : 0;
     if (!canStand || wants.standAgain || store.anchor != wants.anchor)
         store.solve = {};
     if (!canStand)
@@ -365,7 +367,7 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
     bool const healerMoved = store.solvedHealer != healerId || (healerId && Moved(store.solvedHealerAt, wish.healer));
     if (wants.standAgain ||
         (waited && (Moved(store.solvedAnchor, wish.anchor) || healerMoved ||
-                    (!enemy && !wants.underway && (Moved(store.solvedAt, at) || ThreatsMoved(store, wish))) ||
+                    (!covers && !wants.underway && (Moved(store.solvedAt, at) || ThreatsMoved(store, wish))) ||
                     std::fabs(store.solvedWalk - wish.walk) >= WALK_CHANGED_YARDS)))
         store.hereDue = store.bestDue = true;
     if (enemy && (!store.main.live || !store.main.sweep.done))
@@ -377,7 +379,7 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
     if (!store.hasFloor)
         return rays;
 
-    FightCoverRules::Sweep* const sweep = enemy ? &store.main.sweep : nullptr;
+    FightCoverRules::Sweep* const sweep = covers ? &store.main.sweep : nullptr;
     FightCoverRules::Wish asked = wish;
     asked.hasHealer = healerId != 0;
     Asks const asks{{bot}, store.floor, enemy, anchor, healer, {wish.anchor.x, wish.anchor.y, wants.spotZ}, rays};

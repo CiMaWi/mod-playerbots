@@ -1405,6 +1405,16 @@ void KeepsOff(Tally& tally)
     bool const done = FC::BestOver(floor, walks, nullptr, {}, wish, asks, solve, wide);
     tally.Check(OFF, done && wide.place.found && std::fabs(wide.cost - best.cost) < 0.01f,
                 "the solve over several steps finds another place");
+    // A hide keeps a sweep beside it, here an old one that says hidden everywhere: exits that count for nothing take no
+    // tries and no rays, and a long way is not given up for one that lies open
+    FC::Sweep sweep;
+    FC::Begin(sweep, floor, walks, 1, caster, 0.0f);
+    FC::Advance(sweep, floor, walks, 1000, 1, [](std::uint16_t) { return false; });
+    FC::Stand const beside = FC::Best(floor, walks, &sweep, {}, wish, asks);
+    tally.Check(OFF, beside.place.found && !beside.exitKnown && std::fabs(beside.cost - best.cost) < 0.01f,
+                "a sweep kept for a hide changes the place");
+    tally.Check(OFF, !FC::Judge(floor, &sweep, {}, true, wish).exitKnown,
+                "... or what is said of where the bot stands");
     wish.walk = 8.0f;
     tally.Check(OFF, FC::Best(floor, walks, nullptr, {}, wish, asks).farther < here.cost - 3.0f,
                 "a place beyond the walk that allows now is not told");
@@ -1519,6 +1529,7 @@ int main(int argc, char** argv)
     missed += !Caught(FC::Mutant::TrustsOldRays, WIDE, "TrustsOldRays", 0);
     missed += !Caught(FC::Mutant::ForgetsThreats, OFF, "ForgetsThreats", 0);
     missed += !Caught(FC::Mutant::FearsMelee, OFF, "FearsMelee", 0);
+    missed += !Caught(FC::Mutant::ReadsSweep, OFF, "ReadsSweep", 0);
     tally.Check(0, missed == 0, "every mutant is caught");
     std::printf("fight-cover: %ld passed, %ld failed\n", tally.passed, tally.failed);
     return tally.failed ? 1 : 0;
