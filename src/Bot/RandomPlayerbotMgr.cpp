@@ -1088,9 +1088,17 @@ uint32 RandomPlayerbotMgr::RemoveRandomBots()
         removeHorde = std::min(removeHorde, toRemove - budgetAlliance);
     }
 
-    // playerBots is ordered by GUID, so without a shuffle the lowest GUIDs would always be the ones logged out.
+    // playerBots is ordered by GUID, so without a shuffle the lowest GUIDs would always be the ones logged out. While
+    // the population rotates, its schedule says whose turn it is.
     std::shuffle(allianceBots.begin(), allianceBots.end(), RandomEngine::Instance());
     std::shuffle(hordeBots.begin(), hordeBots.end(), RandomEngine::Instance());
+    if (Population::IsRotation())
+    {
+        auto const before = [](ObjectGuid a, ObjectGuid b)
+        { return Population::LogoutBefore(a.GetCounter(), b.GetCounter()); };
+        std::sort(allianceBots.begin(), allianceBots.end(), before);
+        std::sort(hordeBots.begin(), hordeBots.end(), before);
+    }
 
     std::vector<ObjectGuid> toLogout;
     toLogout.insert(toLogout.end(), allianceBots.begin(), allianceBots.begin() + removeAlliance);

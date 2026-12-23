@@ -2198,6 +2198,14 @@ Playerbots.Ladder.Teams2v2 = 60
 Playerbots.Ladder.Teams3v3 = 40
 Playerbots.Ladder.Teams5v5 = 20
 
+# Main role: whole ladder teams of each size kept online and free, spread over the ratings, so that one can answer a
+# player's arena queue at any time (0-100). Their members log in together and stay for one to three hours, then other
+# teams take their turn; as many other random bots log out, so the number of bots online stays the same. When no free
+# team fits a player's queue, the nearest offline team logs in for it, whatever this value is.
+# Command: .playerbots ladder pool status
+# Default: 3
+Playerbots.Ladder.KeptTeams = 3
+
 # Main: answers each 2v2 arena queue of a real player's group (rated, and skirmish with
 # Playerbots.Ladder.Matchmaker.Skirmish) with one resident ladder team (Playerbots.Ladder.Teams2v2), queued a few
 # seconds later, so the core pairs the two: set the worldserver's Arena.MaxRatingDifference = 0 and keep bot rated

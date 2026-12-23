@@ -19,6 +19,7 @@
 #include "Containers.h"
 #include "ContentLocks.h"
 #include "DatabaseEnv.h"
+#include "KeptTeams.h"
 #include "LadderConfig.h"
 #include "LadderMgr.h"
 #include "Log.h"
@@ -403,9 +404,9 @@ bool LadderTeams::HandleStatusCommand(ChatHandler* handler, char const* /*args*/
 
     handler->PSendSysMessage(
         "Ladder teams: {}; {} short of a member; since the start {} founded, {} members "
-        "refilled; {}{}",
+        "refilled; {}{}. Online: {}",
         CountsText(), ShortTeams().size(), teams._founded, teams._refilled, teams._note,
-        teams._pending ? " (a check is running)" : "");
+        teams._pending ? " (a check is running)" : "", KeptTeams::Instance().StatusText());
     return true;
 }
 

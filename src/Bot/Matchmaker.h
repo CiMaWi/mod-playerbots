@@ -108,6 +108,8 @@ private:
         uint32 Picks = 0;
         uint32 PickSerial = 0;
         uint32 TeamId = 0;
+        uint32 BroughtTeamId = 0;  // logs in for this request, no free team being there
+        uint32 BroughtAtMs = 0;
         ObjectGuid Captain;
         std::vector<ObjectGuid> Members;
         std::string Note;

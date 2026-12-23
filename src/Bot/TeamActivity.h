@@ -62,6 +62,8 @@ public:
     // Contacts still counting
     uint32 ContactCount();
 
+    // World thread: why an online member could not queue for an arena now; null: it could
+    static char const* MemberBusyReason(Player* member);
     // Invited from a queue (STATUS_WAIT_JOIN)
     static bool HasBattlegroundInvite(Player* player);
     // The core's leave-queue path for every queue the player is in but not invited from; reason goes into the log line

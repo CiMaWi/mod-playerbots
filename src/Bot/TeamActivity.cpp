@@ -11,9 +11,11 @@
 #include "BattlegroundMgr.h"
 #include "GameTime.h"
 #include "Group.h"
+#include "LFGMgr.h"
 #include "LadderConfig.h"
 #include "LoadoutGrantRules.h"
 #include "Log.h"
+#include "Map.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
@@ -304,4 +306,36 @@ void TeamActivity::LeaveBattlegroundQueues(Player* player, char const* reason)
         LOG_INFO("playerbots", "Ladder: {} left the {} queue ({})", player->GetName(),
                  ginfo.ArenaType ? "arena" : "battleground", reason);
     }
+}
+
+char const* TeamActivity::MemberBusyReason(Player* member)
+{
+    if (member->InBattleground() || member->InArena())
+        return "is in a battleground or arena";
+
+    if (member->InBattlegroundQueue())
+        return "is in a battleground queue";
+
+    if (Map* map = member->FindMap(); map && (map->IsDungeon() || map->IsRaid()))
+        return "is in a dungeon or raid";
+
+    switch (sLFGMgr->GetState(member->GetGUID()))
+    {
+        case lfg::LFG_STATE_ROLECHECK:
+        case lfg::LFG_STATE_QUEUED:
+        case lfg::LFG_STATE_PROPOSAL:
+        case lfg::LFG_STATE_BOOT:
+        case lfg::LFG_STATE_DUNGEON:
+            return "is in the dungeon finder";
+        default:
+            break;
+    }
+
+    if (member->IsBeingTeleported())
+        return "is teleporting";
+
+    if (Instance().IsDraining())
+        return "may not queue (the ladder is drained)";
+
+    return nullptr;
 }

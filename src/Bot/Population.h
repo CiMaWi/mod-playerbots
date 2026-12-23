@@ -73,6 +73,8 @@ std::vector<PopulationPolicy::RotationSwap> RotationTick(std::vector<uint32> con
 // and a login the schedule should know of
 bool InRoster(uint32 guid);
 bool LoginBefore(uint32 a, uint32 b);
+// The trim (RemoveRandomBots) while the population rotates: who logs out first
+bool LogoutBefore(uint32 a, uint32 b);
 void NoteLogin(uint32 guid);
 
 // World thread: what PopulationPolicy::MayLogOut decides on for an online `bot` (not null); the one place the

@@ -27,10 +27,9 @@
 #include "DisableMgr.h"
 #include "GameTime.h"
 #include "Group.h"
-#include "LFGMgr.h"
+#include "KeptTeams.h"
 #include "LadderConfig.h"
 #include "Log.h"
-#include "Map.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -50,6 +49,8 @@ namespace
 {
 constexpr uint32 CheckIntervalMs = 500;
 constexpr uint32 NoCandidateRetryMs = 5 * IN_MILLISECONDS;
+// A team logged in for a player is not there after this long: the next one
+constexpr uint32 BringRetryMs = 60 * IN_MILLISECONDS;
 constexpr size_t MaxPickRecords = 20;
 
 uint32 UnixNow() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
@@ -80,39 +81,6 @@ uint32 AverageMmr(ArenaTeam* team)
         sum += member.MatchMakerRating;
 
     return team->GetMembersSize() ? sum / team->GetMembersSize() : 0;
-}
-
-// Why an online member must not be taken away from what it does; nullptr: free
-char const* BusyReason(Player* member)
-{
-    if (member->InBattleground() || member->InArena())
-        return "is in a battleground or arena";
-
-    if (member->InBattlegroundQueue())
-        return "is in a battleground queue";
-
-    if (Map* map = member->FindMap(); map && (map->IsDungeon() || map->IsRaid()))
-        return "is in a dungeon or raid";
-
-    switch (sLFGMgr->GetState(member->GetGUID()))
-    {
-        case lfg::LFG_STATE_ROLECHECK:
-        case lfg::LFG_STATE_QUEUED:
-        case lfg::LFG_STATE_PROPOSAL:
-        case lfg::LFG_STATE_BOOT:
-        case lfg::LFG_STATE_DUNGEON:
-            return "is in the dungeon finder";
-        default:
-            break;
-    }
-
-    if (member->IsBeingTeleported())
-        return "is teleporting";
-
-    if (TeamActivity::Instance().IsDraining())
-        return "may not queue (the ladder is drained)";
-
-    return nullptr;
 }
 }  // namespace
 
@@ -504,6 +472,20 @@ void Matchmaker::TryPick(Request& request, Player* leader, uint32 now)
                      request.LeaderName, candidates.size());
 
         request.Note = "no free team";
+        // One team logs in at a time; the picks go on meanwhile
+        if (!request.BroughtTeamId || getMSTimeDiff(request.BroughtAtMs, now) >= BringRetryMs)
+        {
+            std::vector<uint32> avoid = RecentFor(request);
+            if (request.BroughtTeamId)
+                avoid.push_back(request.BroughtTeamId);
+
+            request.BroughtTeamId = KeptTeams::Instance().Bring(request.Source.ArenaType, request.Source.Mmr, avoid);
+            request.BroughtAtMs = now;
+        }
+
+        if (request.BroughtTeamId)
+            request.Note = Acore::StringFormat("no free team; team #{} logs in", request.BroughtTeamId);
+
         request.DelayMs = NoCandidateRetryMs;
         return;
     }
@@ -674,7 +656,8 @@ void Matchmaker::BuildCandidates(Player* leader, uint8 arenaType, std::vector<Ma
                     break;
 
                 Player* player = ObjectAccessor::FindConnectedPlayer(member->Guid);
-                char const* busy = !player || !player->IsInWorld() ? "is offline" : BusyReason(player);
+                char const* busy =
+                    !player || !player->IsInWorld() ? "is offline" : TeamActivity::MemberBusyReason(player);
                 if (!busy && leaderBracket)
                 {
                     PvPDifficultyEntry const* bracket =

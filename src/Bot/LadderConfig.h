@@ -41,6 +41,7 @@ struct LadderConfig
     uint32 Teams2v2 = 60;
     uint32 Teams3v3 = 40;
     uint32 Teams5v5 = 20;
+    uint32 KeptTeams = 3;  // 0-100: whole free ladder teams of each size kept online on main (KeptTeams)
     MatchmakerConfig Matchmaker;
 
     // The bots in them

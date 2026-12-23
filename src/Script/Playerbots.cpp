@@ -59,6 +59,7 @@
 #include "GuildTaskMgr.h"
 #include "HiddenMemory.h"
 #include "ItemUseIndex.h"
+#include "KeptTeams.h"
 #include "LabCopies.h"
 #include "LadderMgr.h"
 #include "LadderTeams.h"
@@ -1120,6 +1121,8 @@ public:
             // Opt-in arena team moves; returns at once when none is pending
             TimeHookCall("WorldHook Ladder", [diff] { LadderMgr::Instance().Update(diff); });
             TimeHookCall("WorldHook LadderTeams", [diff] { LadderTeams::Instance().Update(diff); });
+            // Main: whole ladder teams kept online; returns at once with any other role
+            TimeHookCall("WorldHook KeptTeams", [diff] { KeptTeams::Instance().Update(diff); });
             // Opt-in answers to real players' arena queues; idle without one
             TimeHookCall("WorldHook Matchmaker", [diff] { Matchmaker::Instance().Update(diff); });
             // Deferred PvP gear unwears, opt-in buying; returns at once when idle

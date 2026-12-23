@@ -29,6 +29,7 @@
 #include "GameTime.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
+#include "KeptTeams.h"
 #include "LFGMgr.h"
 #include "LadderMgr.h"
 #include "LifecycleRules.h"
@@ -2106,6 +2107,7 @@ PopulationPolicy::LogoutFacts Population::LogoutFactsOf(Player* bot)
     Group const* group = bot->GetGroup();
     facts.purpose = GroupPurposeMgr::Instance().ByAsker(bot->GetGUID().GetCounter()) ||
                     (group && GroupPurposeMgr::Instance().ByGroup(group->GetGUID().GetCounter()));
+    facts.keptTeam = KeptTeams::Instance().IsKept(bot->GetGUID());
     return facts;
 }
 
@@ -2317,6 +2319,15 @@ bool Population::LoginBefore(uint32 a, uint32 b)
     uint32 const minSession = rotation.settings.minSessionSeconds;
     return PopulationPolicy::RotationSchedule::Before(rotation.schedule.Key(a, now, minSession),
                                                       rotation.schedule.Key(b, now, minSession));
+}
+
+bool Population::LogoutBefore(uint32 a, uint32 b)
+{
+    Rotation const& rotation = GetRotation();
+    uint32 const now = Now();
+    uint32 const minSession = rotation.settings.minSessionSeconds;
+    return PopulationPolicy::RotationSchedule::LogoutBefore(rotation.schedule.Key(a, now, minSession),
+                                                            rotation.schedule.Key(b, now, minSession));
 }
 
 void Population::NoteLogin(uint32 guid) { GetRotation().schedule.Note(guid, true, Now()); }
