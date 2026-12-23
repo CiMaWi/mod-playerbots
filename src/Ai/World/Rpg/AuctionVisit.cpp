@@ -49,6 +49,7 @@
 #include "GreenBuyRules.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "GuildBankStore.h"
 #include "Item.h"
 #include "ItemUsageValue.h"
 #include "Log.h"
@@ -604,7 +605,8 @@ uint32 TownRunUnits(BankMail::TownRun const& run, uint32 entry)
 // the whole stack of an entry the path does not use (auction house WA7b). Read now, so a stack a craft used since the
 // keeps' refresh never gives up the path's units. The town run's units (TownRunUnits) are claimed the same way, the
 // larger of the two claims; the units the queued sale crafts take come on top (SaleCraftUnits), and those the visit's
-// sale orders would take beside the inputs they buy (EC40b, SaleInputs::HeldUnits)
+// sale orders would take beside the inputs they buy (EC40b, SaleInputs::HeldUnits). What came from the guild bank is
+// claimed beside them (guilds WGU2b, StockUnits)
 uint32 ListUnits(PlayerbotAI* botAI, Item const* item, std::vector<uint32> const& tried)
 {
     SkillPath::Path const* const path = Planner::KeptPath(botAI);
@@ -613,6 +615,7 @@ uint32 ListUnits(PlayerbotAI* botAI, Item const* item, std::vector<uint32> const
         std::max<uint32>(material ? material->used : 0, TownRunUnits(botAI->bankMail.townRun, item->GetEntry())) +
         Planner::SaleCraftUnits(path, item->GetEntry()) +
         SaleInputs::HeldUnits(botAI->bankMail.saleRun, item->GetEntry());
+    uint32 const marked = GuildBankStore::Marked(botAI->GetBot()->GetGUID().GetCounter(), item->GetEntry());
     std::vector<BankItemIn> bags;
     std::vector<BankItemIn> bank;
     FirstBagItem(botAI->GetBot(),
@@ -629,9 +632,11 @@ uint32 ListUnits(PlayerbotAI* botAI, Item const* item, std::vector<uint32> const
                      stack.item.entry = other->GetEntry();
                      stack.item.count = other->GetCount();
                      stack.item.materialUsed = used;
+                     stack.item.marked = marked;
                      return false;
                  });
     ClaimPathUnits(bags, bank, tried);
+    ClaimMarkedUnits(bags, bank, tried);
     for (BankItemIn const& stack : bags)
         if (stack.item.itemGuid == item->GetGUID().GetCounter())
             return StockUnits(stack.item);

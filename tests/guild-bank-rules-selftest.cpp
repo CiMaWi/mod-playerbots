@@ -16,6 +16,9 @@
 // - nothing taken is sold later, wherever it lay in between: the world knows of every unit whether it was taken, and
 //   takes the bot's own units for used first; units given back settle for as many taken ones. Vendor and auction sales
 //   are both sales.
+// The bot also sells without going to the guild bank first: by the live sale's own keep (SaleKeeps) at the vendor and
+// the auction visit's own units (BankRules.h StockUnits). Between any two steps the server may stop: the bot's row
+// (Ledger) is written and read again.
 // The vendor's answers come from the server's own sale walk (ItemWorthRules.h SaleWalk). Recorded() replays the bags
 // of a guild of bots read on a lab and prints what would move.
 
@@ -30,6 +33,7 @@
 #include <utility>
 #include <vector>
 
+#include "BankRules.h"
 #include "GuildBankRules.h"
 #include "ItemWorthRules.h"
 
@@ -53,6 +57,42 @@ void Check(bool ok, std::string const& what)
 
 uint32_t OwnedNothing(uint32_t) { return 0; }
 
+// The auction visit's units of an entry's stacks (AuctionVisit.cpp ListUnits)
+std::vector<uint32_t> ListedOf(std::vector<uint32_t> const& counts, uint32_t used, uint32_t marked)
+{
+    std::vector<BankMail::BankItemIn> bags;
+    std::vector<BankMail::BankItemIn> bank;
+    for (uint32_t const count : counts)
+    {
+        BankMail::BankItemIn& stack = bags.emplace_back();
+        stack.slot = static_cast<uint8_t>(bags.size());
+        stack.item.itemGuid = static_cast<uint32_t>(bags.size());
+        stack.item.entry = 1;
+        stack.item.count = count;
+        stack.item.materialUsed = used;
+        stack.item.marked = marked;
+    }
+    BankMail::ClaimPathUnits(bags, bank);
+    BankMail::ClaimMarkedUnits(bags, bank);
+    std::vector<uint32_t> listed;
+    for (BankMail::BankItemIn const& stack : bags)
+        listed.push_back(BankMail::StockUnits(stack.item));
+    return listed;
+}
+
+WorldTravel::SaleKeeps KeepsOf(uint32_t stock, uint32_t marked)
+{
+    WorldTravel::SaleKeeps keeps;
+    keeps.Stock = stock;
+    keeps.Marked = marked;
+    return keeps;
+}
+
+Ledger ThroughTheRow(Ledger const& ledger)
+{
+    return {ReadMarks(WriteMarks(ledger.marks)), ledger.stacks, ledger.dayEnds};
+}
+
 // The rules the cases and the world run with; a control replaces one
 struct Rules
 {
@@ -63,6 +103,11 @@ struct Rules
     uint32_t (*freeUnits)(uint32_t, uint32_t) = FreeUnits;
     void (*noteTaken)(std::vector<Mark>&, uint32_t, uint32_t) = NoteTaken;
     void (*noteReturned)(std::vector<Mark>&, uint32_t, uint32_t) = NoteReturned;
+    std::vector<uint32_t> (*listedOf)(std::vector<uint32_t> const&, uint32_t, uint32_t) = ListedOf;
+    WorldTravel::SaleKeeps (*keepsOf)(uint32_t, uint32_t) = KeepsOf;
+    Ledger (*throughTheRow)(Ledger const&) = ThroughTheRow;
+    void (*countStack)(Ledger&, uint32_t, uint32_t) = CountStack;
+    uint32_t (*takenToday)(Ledger const&, uint32_t) = TakenToday;
     // `elsewhere`: the units outside the bags
     void (*shrink)(std::vector<Mark>&, std::vector<uint32_t> const&, std::vector<uint32_t> const&) =
         [](std::vector<Mark>& marks, std::vector<uint32_t> const& bags, std::vector<uint32_t> const& elsewhere)
@@ -205,6 +250,26 @@ std::vector<Case> Cases(Rules const& rules)
     bags[3] = elsewhere[3] = 0;
     rules.shrink(marks, bags, elsewhere);
     add("a mark ends with the thing", marks.empty());
+
+    Ledger ledger;
+    rules.countStack(ledger, 100, 1000);
+    rules.countStack(ledger, 999, 1000);
+    add("the stacks of a day are counted together", rules.takenToday(ledger, 999) == 2);
+    add("the core's reset ends the day", rules.takenToday(ledger, 1000) == 0);
+    rules.countStack(ledger, 1000, 2000);
+    add("the first stack after it begins a new day", rules.takenToday(ledger, 1001) == 1);
+    ledger.marks = {{25, 3}, {4306, 60}, {2589, 1}};
+    Ledger const again = rules.throughTheRow(ledger);
+    add("a row holds the marks and the day",
+        again.marks == ledger.marks && again.stacks == ledger.stacks && again.dayEnds == ledger.dayEnds);
+    add("a row without marks holds none", rules.throughTheRow({{}, 2, 1000}).marks.empty());
+
+    add("the vendor visit sells only the unmarked units",
+        WorldTravel::SaleOf(rules.keepsOf(5, 12), 20, 20).Sell == 8 &&
+            WorldTravel::SaleOf(rules.keepsOf(15, 12), 20, 20).Sell == 5);
+    add("the auction visit lists only the unmarked units, once for the item",
+        rules.listedOf({20, 20}, 0, 25) == std::vector<uint32_t>({0, 15}) &&
+            rules.listedOf({20, 20}, 10, 5) == std::vector<uint32_t>({10, 20}));
     return cases;
 }
 
@@ -244,10 +309,10 @@ struct Bot
     uint32_t guid = 0;
     uint32_t level = 1;
     Rank rank = Rank::Initiate;
-    uint32_t takenToday = 0;
+    Ledger ledger;
     std::vector<Held> bags;
     std::vector<uint32_t> elsewhere = std::vector<uint32_t>(THINGS.size());
-    std::vector<Mark> marks;
+    uint32_t tookToday = 0;  // the truth of the ledger's count
     // The truth: of the units there, how many came from the guild bank
     std::vector<uint32_t> takenInBags = std::vector<uint32_t>(THINGS.size());
     std::vector<uint32_t> takenElsewhere = std::vector<uint32_t>(THINGS.size());
@@ -296,7 +361,9 @@ public:
         for (uint32_t step = 0; step < steps && _violation.empty(); ++step)
         {
             Bot& bot = _bots[Below(static_cast<uint32_t>(_bots.size()))];
-            switch (Below(8))
+            bot.ledger = _rules.throughTheRow(bot.ledger);
+            ++_now;
+            switch (Below(9))
             {
                 case 0:
                 case 1:
@@ -317,10 +384,16 @@ public:
                 case 6:
                     Dispose(bot, totals);
                     break;
+                case 7:
+                    Sell(bot, totals);
+                    break;
                 default:
                     if (Below(4) == 0)
+                    {
+                        _dayEnds = _now + DAY;
                         for (Bot& each : _bots)
-                            each.takenToday = 0;
+                            each.tookToday = 0;
+                    }
                     if (Below(4) == 0)
                         ++bot.level;
                     break;
@@ -367,7 +440,7 @@ private:
     void Look(Bot& bot)
     {
         if (Below(3))
-            _rules.shrink(bot.marks, InBags(bot), bot.elsewhere);
+            _rules.shrink(bot.ledger.marks, InBags(bot), bot.elsewhere);
     }
 
     void Use(Bot& bot)
@@ -435,9 +508,10 @@ private:
                               bot.upgrade[entry] && bot.fits[entry], thing.places, 1 + Below(9)});
         }
 
-        std::vector<Take> const takes = _rules.planTakes({bot.level, bot.rank, bot.takenToday}, stacks);
-        bot.takenToday += static_cast<uint32_t>(takes.size());
-        Expect(takes.empty() || bot.takenToday <= WORLD_STACKS_A_DAY[static_cast<std::size_t>(bot.rank)],
+        std::vector<Take> const takes =
+            _rules.planTakes({bot.level, bot.rank, _rules.takenToday(bot.ledger, _now)}, stacks);
+        bot.tookToday += static_cast<uint32_t>(takes.size());
+        Expect(takes.empty() || bot.tookToday <= WORLD_STACKS_A_DAY[static_cast<std::size_t>(bot.rank)],
                "more stacks taken than the rank may");
 
         std::array<uint32_t, THINGS.size()> const wanted = bot.wanted;
@@ -463,7 +537,8 @@ private:
             bot.bags.push_back({take.entry, take.units, false});
             bot.takenInBags[take.entry] += take.units;
             bot.wanted[take.entry] -= std::min(bot.wanted[take.entry], take.units);
-            _rules.noteTaken(bot.marks, take.entry, take.units);
+            _rules.countStack(bot.ledger, _now, _dayEnds);
+            _rules.noteTaken(bot.ledger.marks, take.entry, take.units);
             totals.taken += take.units;
         }
         std::erase_if(_bank, [](Held const& held) { return !held.count; });
@@ -478,6 +553,38 @@ private:
                 (!ages || bot.level <= thing.requiredLevel + 10))
                 return thing.kind != Kind::Other;
         return false;
+    }
+
+    // The live sale: the vendor's or the auction house's visit of a bot that did not go to the guild bank
+    void Sell(Bot& bot, Totals& totals)
+    {
+        for (uint32_t entry = 0; entry < THINGS.size(); ++entry)
+        {
+            uint32_t const carried = InBags(bot)[entry];
+            uint32_t const marked = MarkedUnits(bot.ledger.marks, entry);
+            std::vector<Held*> stacks;
+            std::vector<uint32_t> counts;
+            for (Held& held : bot.bags)
+                if (held.entry == entry)
+                {
+                    stacks.push_back(&held);
+                    counts.push_back(held.count);
+                }
+            std::vector<uint32_t> const lots = _rules.listedOf(counts, bot.keep[entry], marked);
+            WorldTravel::SaleWalk walk{_rules.keepsOf(bot.keep[entry], marked), carried};
+            uint32_t gone = 0;
+            for (std::size_t i = 0; i < stacks.size(); ++i)
+            {
+                bool const lists = bot.auctionPays[entry];
+                uint32_t const units = !lists ? walk.Take(counts[i]).Sell : stacks[i]->bound ? 0 : lots[i];
+                stacks[i]->count -= units;
+                gone += units;
+                (lists ? totals.listed : totals.sold) += units;
+            }
+            Expect(gone <= carried - bot.takenInBags[entry], "a taken thing sold on the way");
+        }
+        std::erase_if(bot.bags, [](Held const& held) { return !held.count; });
+        Look(bot);
     }
 
     void Dispose(Bot& bot, Totals& totals)
@@ -495,7 +602,8 @@ private:
             return;
 
         Thing const& thing = THINGS[entry];
-        BagItem item = {thing.kind, thing.requiredLevel, MarkedUnits(bot.marks, entry), bot.wanted[entry] > 0, {}};
+        BagItem item = {
+            thing.kind, thing.requiredLevel, MarkedUnits(bot.ledger.marks, entry), bot.wanted[entry] > 0, {}};
         WorldTravel::SaleWalk walk;
         walk.Keeps.Stock = bot.keep[entry];
         walk.Carried = carried;
@@ -544,16 +652,20 @@ private:
             totals.sold += answer.vendor;
             totals.stuck += stack.auction + stack.vendor - answer.give - answer.back - answer.auction - answer.vendor;
         }
-        Expect(back <= MarkedUnits(bot.marks, entry), "more given back than was taken");
+        Expect(back <= MarkedUnits(bot.ledger.marks, entry), "more given back than was taken");
         Expect(gone <= carried - bot.takenInBags[entry], "a taken thing sold");
         // Units given back settle for as many taken ones, wherever those lie
         uint32_t const here = std::min(back, bot.takenInBags[entry]);
         bot.takenInBags[entry] -= here;
         bot.takenElsewhere[entry] -= std::min(back - here, bot.takenElsewhere[entry]);
-        _rules.noteReturned(bot.marks, entry, back);
+        _rules.noteReturned(bot.ledger.marks, entry, back);
     }
 
+    static constexpr uint32_t DAY = 100000;  // longer than any run: a day ends with the world's reset
+
     Rules _rules;
+    uint32_t _now = 1;
+    uint32_t _dayEnds = DAY;
     std::mt19937_64 _random;
     std::vector<Bot> _bots;
     std::vector<Held> _bank;
@@ -798,6 +910,25 @@ constexpr Control CONTROLS[] = {
      nullptr},
     {"nothing is marked", [](Rules& r) { r.noteTaken = [](std::vector<Mark>&, uint32_t, uint32_t) {}; },
      "a taken thing sold"},
+    {"the vendor visit does not ask the mark", [](Rules& r)
+     { r.keepsOf = [](uint32_t stock, uint32_t) { return KeepsOf(stock, 0); }; }, "a taken thing sold on the way"},
+    {"the auction visit lists marked units",
+     [](Rules& r)
+     {
+         r.listedOf = [](std::vector<uint32_t> const& counts, uint32_t used, uint32_t)
+         { return ListedOf(counts, used, 0); };
+     },
+     "a taken thing sold on the way"},
+    {"a restart forgets the marks",
+     [](Rules& r) { r.throughTheRow = [](Ledger const& row) { return Ledger{{}, row.stacks, row.dayEnds}; }; },
+     "a taken thing sold"},
+    {"a restart begins the day again",
+     [](Rules& r) { r.throughTheRow = [](Ledger const& row) { return Ledger{row.marks, 0, row.dayEnds}; }; },
+     "more stacks taken than the rank may"},
+    {"the day never ends", [](Rules& r) { r.takenToday = [](Ledger const& row, uint32_t) { return row.stacks; }; },
+     nullptr},
+    {"a stack is not counted", [](Rules& r) { r.countStack = [](Ledger&, uint32_t, uint32_t) {}; },
+     "more stacks taken than the rank may"},
     {"what went back stays marked", [](Rules& r) { r.noteReturned = [](std::vector<Mark>&, uint32_t, uint32_t) {}; },
      nullptr},
     {"a mark ends at the first look",

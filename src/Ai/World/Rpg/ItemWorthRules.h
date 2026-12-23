@@ -681,18 +681,20 @@ enum class SaleKeep : uint8_t
     None,
     Quest,
     Reagent,
-    Stock
+    Stock,
+    Marked
 };
 
-// What the bot keeps of an item: the most of the units its quests ask for, its spells' reagents and its stock, held
-// over all bag stacks of the item
+// What the bot keeps of an item: the most of the units its quests ask for, its spells' reagents, its stock and
+// what it took from the guild bank, held over all bag stacks of the item
 struct SaleKeeps
 {
     uint32_t Quest = 0;
     uint32_t Reagent = 0;
     uint32_t Stock = 0;
+    uint32_t Marked = 0;  // units taken from the guild bank (GuildBankRules.h), never sold
 
-    uint32_t Most() const { return std::max({Quest, Reagent, Stock}); }
+    uint32_t Most() const { return std::max({Quest, Reagent, Stock, Marked}); }
 };
 
 struct SaleAnswer
@@ -709,7 +711,10 @@ inline SaleAnswer SaleOf(SaleKeeps const& keeps, uint32_t stack, uint32_t carrie
     if (sell == stack)
         return {sell, SaleKeep::None};
 
-    return {sell, keep == keeps.Quest ? SaleKeep::Quest : keep == keeps.Reagent ? SaleKeep::Reagent : SaleKeep::Stock};
+    return {sell, keep == keeps.Quest     ? SaleKeep::Quest
+                  : keep == keeps.Reagent ? SaleKeep::Reagent
+                  : keep == keeps.Stock   ? SaleKeep::Stock
+                                          : SaleKeep::Marked};
 }
 
 // A count's walk over an item's stacks in the sale's order: what is carried falls by each sale before, as the bags do
@@ -737,6 +742,8 @@ inline char const* SaleKeepWord(SaleKeep keep)
             return "kept_reagent";
         case SaleKeep::Stock:
             return "kept_stock";
+        case SaleKeep::Marked:
+            return "kept_guild_bank";
         default:
             return "";
     }

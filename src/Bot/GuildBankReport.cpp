@@ -19,6 +19,7 @@
 #include "Chat.h"
 #include "Guild.h"
 #include "GuildBankRules.h"
+#include "GuildBankStore.h"
 #include "GuildMgr.h"
 #include "ItemDemand.h"
 #include "ItemDemandRules.h"
@@ -136,7 +137,7 @@ std::vector<OwnedItem> ItemsOf(Member const& member, std::vector<Member> const& 
     BankMail::CarriedKeeps const& carried = botAI->bankMail.bank.carried;
     auto const listed = [&carried](Item const* item)
     { return BankMail::ListsStack(carried, item->GetGUID().GetCounter()); };
-    BankMail::RefreshCarriedKeeps(botAI);
+    BankMail::RefreshCarriedKeeps(botAI, true);  // the economy's answers without the marks (JudgeBags)
     std::vector<std::pair<Item*, uint32>> const sale = SellAction(botAI).ReadVendorUnits(listed);
 
     std::map<uint32, OwnedItem> items;
@@ -150,6 +151,7 @@ std::vector<OwnedItem> ItemsOf(Member const& member, std::vector<Member> const& 
         if (auction || vendor)
             sold.insert(proto->ItemId);
     }
+    BankMail::RefreshCarriedKeeps(botAI);
 
     std::vector<OwnedItem> result;
     for (uint32 const entry : sold)
@@ -159,6 +161,7 @@ std::vector<OwnedItem> ItemsOf(Member const& member, std::vector<Member> const& 
         owned.entry = entry;
         owned.item.kind = KindOf(proto->Class, proto->SubClass);
         owned.item.requiredLevel = proto->RequiredLevel;
+        owned.item.marked = GuildBankStore::Marked(member.bot->GetGUID().GetCounter(), entry);
         owned.item.wanted = UnitsWanted(member, proto) > 0;
         for (Member const& mate : guild)
             if (!ClassFits(mate.bot, proto))

@@ -9,6 +9,7 @@
 #include "ChatHelper.h"
 #include "CraftVisit.h"
 #include "Event.h"
+#include "GuildBankStore.h"
 #include "ItemUsageValue.h"
 #include "NaturalTurn.h"
 #include "Playerbots.h"
@@ -335,6 +336,10 @@ bool DisEnchantRandomItemAction::Execute(Event /*event*/)
         if ((botAI->HasGameClientMaster() || botAI->IsInRealGuild()) &&
             item->GetTemplate()->Quality > ITEM_QUALITY_UNCOMMON)
             return false;
+
+        // The usage is a cached answer: it may be older than the last cast, which took the last free one
+        if (!GuildBankStore::FreeInBags(bot, item->GetEntry()))
+            continue;
 
         if (CastCustomSpellAction::Execute(
                 Event("disenchant random item", "13262 " + chat->FormatQItem(item->GetEntry()))))

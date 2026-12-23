@@ -46,6 +46,7 @@
 #include "FlightMap.h"
 #include "FocusStrategy.h"
 #include "FriendMgr.h"
+#include "GuildBankStore.h"
 #include "GuildBook.h"
 #include "PlayerbotsDatabase.h"
 #include "RouteCheck.h"
@@ -1004,6 +1005,8 @@ public:
         BotStores::RegisterForget("friendship", [](uint32 guid) { FriendMgr::Instance().ForgetBot(guid); });
         GuildBook::Instance().Load();  // The bots' guilds and charters: a few queries, after the core's guilds
         BotStores::RegisterForget("guild book", [](uint32 guid) { GuildBook::Instance().ForgetBot(guid); });
+        // What the bots took from their guild's bank: one query; registers its forget
+        GuildBankStore::Load();
         PvpGearMgr::Instance().Load();  // Catalogue from the PvP vendors (the loadouts are memory only)
         LoadoutStore::Load();  // The loadout store (WLO4): one query, before any bot logs in; registers its forget
         BotStores::RegisterForget("pvp gear", [](uint32 guid) { PvpGearMgr::Instance().ForgetBot(guid); });

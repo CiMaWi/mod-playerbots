@@ -89,6 +89,8 @@ struct Mark
 {
     uint32_t entry = 0;
     uint32_t units = 0;
+
+    bool operator==(Mark const&) const = default;
 };
 
 inline uint32_t MarkedUnits(std::vector<Mark> const& marks, uint32_t entry)
@@ -131,6 +133,43 @@ void ShrinkMarks(std::vector<Mark>& marks, Owned const& owned)
 
 // The units of an item that may be sold, listed, mailed for sale or disenchanted: a keep of the marked units
 constexpr uint32_t FreeUnits(uint32_t carried, uint32_t marked) { return carried > marked ? carried - marked : 0; }
+
+// What is remembered of a bot between its visits, one table row (GuildBankStore.h)
+struct Ledger
+{
+    std::vector<Mark> marks;
+    uint32_t stacks = 0;   // taken in the day that ends at dayEnds, a part of a stack counting as one
+    uint32_t dayEnds = 0;  // the core's next guild reset, unix seconds
+};
+
+inline uint32_t TakenToday(Ledger const& ledger, uint32_t now) { return now < ledger.dayEnds ? ledger.stacks : 0; }
+
+inline void CountStack(Ledger& ledger, uint32_t now, uint32_t nextReset)
+{
+    ledger.stacks = TakenToday(ledger, now) + 1;
+    ledger.dayEnds = nextReset;
+}
+
+// The row's text: "entry:units,..."
+inline std::string WriteMarks(std::vector<Mark> const& marks)
+{
+    std::ostringstream out;
+    for (Mark const& mark : marks)
+        out << (out.tellp() > 0 ? "," : "") << mark.entry << ':' << mark.units;
+    return out.str();
+}
+
+// Reads up to the first thing that is no mark
+inline std::vector<Mark> ReadMarks(std::string const& text)
+{
+    std::vector<Mark> marks;
+    std::istringstream in(text);
+    char colon = 0;
+    char comma = 0;
+    for (Mark mark; in >> mark.entry >> colon >> mark.units && colon == ':'; in >> comma)
+        NoteTaken(marks, mark.entry, mark.units);
+    return marks;
+}
 
 // ---- What goes in
 
@@ -403,9 +442,10 @@ inline std::vector<Move> PlanGuild(std::vector<Owner> const& owners)
     return moves;
 }
 
-// The record's lines, as `.playerbots guild bank` prints them and ReadRecord reads them back:
+// The record's lines (`marked` is read as 0 where a line ends before it), as `.playerbots guild bank` prints them and
+// ReadRecord reads them back:
 //   GB member <guid> <level> <rank> <name>
-//   GB item <guid> <entry> <kind> <level> <wanted> <unfit guids|-> <count:auction:vendor:refused>[,...]
+//   GB item <guid> <entry> <kind> <level> <wanted> <unfit guids|-> <count:auction:vendor:refused>[,...] <marked>
 //   GB want <guid> <entry> <kind> <level> <wanted> <upgrade> <places> <worth>
 inline std::string RecordMember(Owner const& owner)
 {
@@ -428,6 +468,7 @@ inline std::string RecordItem(uint32_t guid, OwnedItem const& owned)
         BagStack const& stack = owned.item.stacks[i];
         out << (i ? "," : "") << stack.count << ':' << stack.auction << ':' << stack.vendor << ':' << stack.refused;
     }
+    out << ' ' << owned.item.marked;
     return out.str();
 }
 
@@ -485,7 +526,7 @@ inline void ReadRecord(std::vector<Owner>& owners, std::string const& line)
     owned.item.requiredLevel = level;
     std::string unfit;
     std::string stacks;
-    in >> owned.item.wanted >> unfit >> stacks;
+    in >> owned.item.wanted >> unfit >> stacks >> owned.item.marked;
     char mark = 0;
     std::istringstream guids(unfit == "-" ? std::string() : unfit);
     for (uint32_t mate = 0; guids >> mate; guids >> mark)

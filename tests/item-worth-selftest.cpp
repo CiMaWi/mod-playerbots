@@ -722,8 +722,10 @@ void CheckSaleKeeps()
     reagent.Reagent = 40;
     SaleKeeps stock;
     stock.Stock = 40;
+    SaleKeeps marked;
+    marked.Marked = 40;
     std::vector<std::pair<SaleKeeps, SaleKeep>> const kinds = {
-        {quest, SaleKeep::Quest}, {reagent, SaleKeep::Reagent}, {stock, SaleKeep::Stock}};
+        {quest, SaleKeep::Quest}, {reagent, SaleKeep::Reagent}, {stock, SaleKeep::Stock}, {marked, SaleKeep::Marked}};
     for (auto const& [keeps, why] : kinds)
     {
         std::string const name = WorldTravel::SaleKeepWord(why);
@@ -740,6 +742,9 @@ void CheckSaleKeeps()
     most.Reagent = 40;
     most.Stock = 10;
     Check(is(run(most, {20, 20, 20}), 1, 20, SaleKeep::Reagent), "sale: the largest keep holds and names the reason");
+    most.Marked = 60;
+    Check(is(run(most, {20, 20, 20}), 0, 0, SaleKeep::Marked),
+          "sale: what came from the guild bank is first what the bot keeps anyway, then kept beyond it");
 }
 
 // Planner PN49 (PN.53): the kept stock is what a full bag gives up last; the units beyond it are ordinary items

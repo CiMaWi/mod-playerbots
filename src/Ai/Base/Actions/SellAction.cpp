@@ -14,6 +14,7 @@
 #include "ChatHelper.h"
 #include "Event.h"
 #include "EventLog.h"
+#include "GuildBankStore.h"
 #include "InventorySlots.h"
 #include "ItemPackets.h"
 #include "ItemUsageValue.h"
@@ -222,6 +223,7 @@ WorldTravel::SaleKeeps SellAction::KeepsOf(ItemTemplate const* proto)
     // A persistent bot's stock (WU28): the share the stock rule keeps
     if (Planner::StockDecision const stock = Planner::StockFor(bot, botAI, proto); stock.decided)
         keeps.Stock = stock.keep;
+    keeps.Marked = GuildBankStore::Marked(bot->GetGUID().GetCounter(), proto->ItemId);
 
     return keeps;
 }
@@ -289,7 +291,10 @@ std::vector<std::pair<Item*, uint32>> SellAction::ReadVendorUnits(std::function<
         {
             auto [walk, first] = walks.try_emplace(proto->ItemId);
             if (first)
+            {
                 walk->second = {KeepsOf(proto), CarriedCount(proto->ItemId) - gone[proto->ItemId]};
+                walk->second.Keeps.Marked = 0;
+            }
             sell = walk->second.Take(item->GetCount()).Sell;
         }
         units.emplace_back(item, sell);

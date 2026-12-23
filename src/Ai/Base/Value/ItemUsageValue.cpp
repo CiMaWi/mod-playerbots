@@ -21,6 +21,7 @@
 #include "ClassReagentReader.h"
 #include "GemReader.h"
 #include "GlyphReader.h"
+#include "GuildBankStore.h"
 #include "GuildTaskMgr.h"
 #include "Item.h"
 #include "ItemDemand.h"
@@ -189,10 +190,14 @@ ItemUsage ItemUsageValue::Calculate()
     if (IsStartQuestItemUsefulFor(bot, proto))
         return ITEM_USAGE_QUEST;
 
+    // What came from the guild bank is not broken down (guilds WGU2b): it goes back when the bot has no use for it
+    auto const breaksDown = [this, itemId]()
+    { return !GuildBankStore::Marked(bot->GetGUID().GetCounter(), itemId) || GuildBankStore::FreeInBags(bot, itemId); };
+
     // Profession coverage WPC18: a green bought at auction to disenchant for the skill path goes to the outlet whatever
     // a vendor pays for it and whether it would fit a slot: it was bought for its materials
     if (botAI->KeepsPossessions() && BankMail::BoughtToDisenchant(botAI->bankMail, itemId) &&
-        bot->GetSkillValue(SKILL_ENCHANTING) >= proto->RequiredDisenchantSkill)
+        bot->GetSkillValue(SKILL_ENCHANTING) >= proto->RequiredDisenchantSkill && breaksDown())
         return ITEM_USAGE_DISENCHANT;
 
     ItemUsage equip = QueryItemUsageForEquip(proto, randomPropertyId);
@@ -224,8 +229,7 @@ ItemUsage ItemUsageValue::Calculate()
     bool isSoulbound = item && item->IsSoulBound();
 
     if (!keptForLater && (proto->Class == ITEM_CLASS_ARMOR || proto->Class == ITEM_CLASS_WEAPON) &&
-        botAI->HasSkill(SKILL_ENCHANTING) &&
-        proto->Quality >= ITEM_QUALITY_UNCOMMON)
+        botAI->HasSkill(SKILL_ENCHANTING) && proto->Quality >= ITEM_QUALITY_UNCOMMON && breaksDown())
     {
         // Retrieve the bot's Enchanting skill level
         uint32 enchantingSkill = bot->GetSkillValue(SKILL_ENCHANTING);
