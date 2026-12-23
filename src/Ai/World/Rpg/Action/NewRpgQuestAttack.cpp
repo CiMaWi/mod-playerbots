@@ -396,7 +396,8 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
     bool const mounted = bot->IsMounted();
     bool const attacked = botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
     if (mounted && !bot->IsMounted())
-        Trace(bot, "dismount", "attack", yards, data.questId);
+        // Not Trace: this check's step has just run, no further executor step follows from the dismount
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "dismount", "attack", yards, {}, data.questId);
     if (attacked)
         StandWorked(data);
     if (attacked && data.attackCalls < ATTACK_ROWS)
