@@ -1175,6 +1175,8 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
 
     CcRowMask comboMask = 0;
     CcRowMask ready = CcReadyRows(bot, state, nowMs, comboMask);
+    if (ready && CcCastStopped(botAI, bot))
+        ready = CcInstantRows(bot, state, ready);
     // Nobody walks up to an enemy for a control round himself
     ready &= ~(comboMask | CC_SELF_AOE_ROWS);
     for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
