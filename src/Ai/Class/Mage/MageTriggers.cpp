@@ -5,7 +5,6 @@
  */
 
 #include "MageTriggers.h"
-#include "DynamicObject.h"
 #include "MageActions.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
@@ -121,27 +120,4 @@ bool DeepFreezeCooldownTrigger::IsActive()
     constexpr uint32 SPELL_DEEP_FREEZE = 44572;
     return !bot->HasSpell(SPELL_DEEP_FREEZE) ||
            SpellCooldownTrigger::IsActive();
-}
-
-const std::unordered_set<uint32> FlamestrikeNearbyTrigger::FLAMESTRIKE_SPELL_IDS = {
-    2120, 2121, 8422, 8423, 10215, 10216, 27086, 42925, 42926
-};
-
-bool FlamestrikeNearbyTrigger::IsActive()
-{
-    for (uint32 spellId : FLAMESTRIKE_SPELL_IDS)
-    {
-        Aura* aura = bot->GetAura(spellId, bot->GetGUID());
-        if (!aura)
-            continue;
-
-        DynamicObject* dynObj = aura->GetDynobjOwner();
-        if (!dynObj)
-            continue;
-
-        float dist = bot->GetDistance2d(dynObj->GetPositionX(), dynObj->GetPositionY());
-        if (dist <= radius)
-            return true;
-    }
-    return false;
 }
