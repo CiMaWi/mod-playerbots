@@ -124,7 +124,7 @@ private:
     // The attackers come from the west, along the fortress's middle
     Wintergrasp::Line LineOf(int number) const
     {
-        constexpr float enginesStand = 45.0f;
+        constexpr float enginesStand = 62.0f;  // the shots reach 70
         constexpr float defendersWait = 25.0f;
         constexpr std::array<Point, Wintergrasp::LINES> guns = {{{5148.2f, 2820.5f}, {5264.6f, 2820.0f}, {}}};
         WintergraspBuildingSpawnData const& building = Building(Wintergrasp::LINE_OBJECTS[number]);

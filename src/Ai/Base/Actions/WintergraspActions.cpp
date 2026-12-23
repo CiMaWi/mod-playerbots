@@ -39,8 +39,8 @@ struct Shot
     uint32 Spell;
     float Yards;
 };
-constexpr std::array<Shot, 4> SHOTS = {{{NPC_WINTERGRASP_CATAPULT, 57606, 45.0f},
-                                        {NPC_WINTERGRASP_DEMOLISHER, 50896, 45.0f},
+constexpr std::array<Shot, 4> SHOTS = {{{NPC_WINTERGRASP_CATAPULT, 57606, 62.0f},
+                                        {NPC_WINTERGRASP_DEMOLISHER, 50896, 62.0f},
                                         {NPC_WINTERGRASP_SIEGE_ENGINE_ALLIANCE, 54109, 12.0f},
                                         {NPC_WINTERGRASP_SIEGE_ENGINE_HORDE, 54109, 12.0f}}};
 
