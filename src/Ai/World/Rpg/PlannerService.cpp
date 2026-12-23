@@ -506,8 +506,9 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     bool const wasReplaced = GoalApply::OrderReplaced(goals);
     std::shared_ptr<Goals::GoalPlan const> const lastPlan = goals.plan;
     // Questing-4 QU34: the breaking moments since the last plan taken. A plan taken answers the bot's state version, so
-    // the first one after a node seen empty, a death or a stall was asked after it (NodeSeenEmpty, PlannerHook and the
-    // stall net move the version on). A stall is a moment of the plan's switch too (QU35)
+    // the first one after a node seen empty, a death or a stall was asked after it (NodeSeenEmpty,
+    // PlayerbotAI::DoNextAction and the stall net move the version on). A stall is a moment of the plan's switch too
+    // (QU35)
     GoalApply::OrderAtPlan at;
     at.emptied = std::exchange(botAI->planner.emptied, false);
     at.died = std::exchange(botAI->planner.died, false);
@@ -792,8 +793,6 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
         StateKey(bot, sick) | PurposeKey(botAI->planner, bot) | (botAI->KeepsPossessions() ? STATE_SCOPE_BIT : 0);
     if (key != state.stateKey)
     {
-        if ((state.stateKey & STATE_ALIVE_BIT) && !(key & STATE_ALIVE_BIT))
-            state.died = true;  // questing-4 QU34: a breaking moment for the running order (OrderAtPlan)
         state.stateKey = key;
         ++state.stateVersion;
         state.AskPlan(ASK_SITUATION);
@@ -817,11 +816,7 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
     // A change of the bot's assembly offers plans again (groups and guilds WS12c); looked at only while the planner
     // runs, so a hold's release still sees the change
     if (OffersChanged(state, bot, botAI->testConstraints, botAI->testCrew.load(std::memory_order_relaxed)))
-    {
-        state.AskPlan(ASK_SITUATION);
-        if (state.goals)
-            state.goals->situationChanged = true;
-    }
+        SituationChanged(botAI);
     // Groups and guilds WS13a (WS.34): a questing member's group published a newer plan than its last job read; its
     // share is a moment, taken at the end of its running order as any new route (one atomic load while no questing
     // group has a board entry); WS13b: so is a change of who is away by the bot's view, and the end of a wait
@@ -837,7 +832,7 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
             if (QuestGroupLeave(botAI, bot, group, state.goals.get(), asks))
                 return;
             if (asks)
-                state.AskPlan(ASK_SITUATION);
+                SituationChanged(botAI);
         }
     // Groups and guilds WS17c (WS.48): a running order a share replaces once the executor's target ends
     // (GoalApply::RefreshRoute's toTargetEnd) is replaced when the executor holds no target any more
@@ -902,6 +897,9 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
                     goals->lastFailed = false;
                 }
             }
+            // The change that refused it may have asked nothing (a danger entry, a service's end)
+            if (verdict == Verdict::Version && !state.snapshotDue)
+                state.AskPlan(ASK_OTHER);
         }
         // A job that still waits or runs is waited for however long the queue is: only one that left no result
         // (failed, or its result expired untaken) is lost

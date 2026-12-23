@@ -3299,6 +3299,45 @@ void GroupTripEnds()
               !EndsLeftTrip(died, trip.node, false),
           "PX2c: a plan that names the old stop again clears the mark, and a death alone ends no kept trip");
 
+    // PX11 (PX.6): a death keeps the order of a trip that is kept (the same stop, or one in its zone) and breaks every
+    // other running order. A node seen empty and a stall break a kept trip too, as before
+    BotGoals diedSame = onTrip(true);
+    TakePlan(diedSame, planOf({atStop}), 2000, death);
+    Check(!OrderReplaced(died) && died.route.held && !died.route.toTargetEnd && !OrderReplaced(diedSame) &&
+              diedSame.route.held,
+          "PX11: a death on a group's far trip keeps the trip's order (mutant: every breaking moment replaces it)");
+    BotGoals diedElsewhere = onTrip(true);
+    TakePlan(diedElsewhere, planOf({elsewhere}), 2000, death);
+    Check(OrderReplaced(diedElsewhere) && EndsLeftTrip(diedElsewhere, trip.node, false),
+          "PX11: a death on a far trip whose group goes elsewhere ends it");
+    auto const onNear = [&](OrderAtPlan const& at)
+    {
+        BotGoals goals;
+        TakePlan(goals, planOf({elsewhere, mate}), 1000);
+        goals.run.running = true;
+        NextOrderOnMap(goals, anyOpen, none, 0, true);
+        TakePlan(goals, planOf({mate, elsewhere}), 2000, at);
+        return goals;
+    };
+    OrderAtPlan nearDeath;
+    nearDeath.died = true;
+    BotGoals const nearDied = onNear(nearDeath);
+    BotGoals const nearAlive = onNear({});
+    Check(OrderReplaced(nearDied) && !nearDied.route.held && !OrderReplaced(nearAlive) && nearAlive.route.held,
+          "PX11: a death on a near order lets another first stop replace it, without one the order is held (mutant: a "
+          "death breaks nothing)");
+    bool others = true;
+    for (bool const emptied : {true, false})
+    {
+        OrderAtPlan moment = share;
+        moment.emptied = emptied;
+        moment.stalled = !emptied;
+        BotGoals broken = onTrip(true);
+        TakePlan(broken, planOf({mate}), 2000, moment);
+        others = others && OrderReplaced(broken);
+    }
+    Check(others, "PX11: a node seen empty and a stall still break a kept trip");
+
     // The end: no failure, no memory, no plan asked; the new route's first order follows, and the old stop later in
     // the goal begins with a first trip
     BotGoals ended = onTrip(true);

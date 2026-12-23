@@ -1230,7 +1230,9 @@ inline bool GoesOnAs(QuestOrder const& running, QuestOrder const& order,
 // first stop unless the executor holds a target, and then at that target's end; an order at the share's first node goes
 // on. Planner-7 PX2c: a trip to the group's far stop that is under way (at.trip) also goes on when the new stop lies in
 // the zone of its node. A replaced order leaves its trip (tripLeft, EndsLeftTrip). A far teleport drops the goals and
-// keeps the trip, so a share also leaves a trip that no order holds any more, when it gives an order elsewhere
+// keeps the trip, so a share also leaves a trip that no order holds any more, when it gives an order elsewhere. PX11
+// (PX.6): the bot's death is no breaking moment for a trip that is kept, else a member would drop out of its group's
+// order each time it dies on the way
 inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh, OrderAtPlan const& at = {})
 {
     bool const provisional = std::exchange(goal.provisional, false);
@@ -1298,7 +1300,8 @@ inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh, OrderAt
         return first ? provisional || !QuestInRoute(fresh, *goal.running) || (elsewhere && !at.targetInHand)
                      : !WorksQuest(at, *goal.running);
     };
-    goal.replaced = goal.running.has_value() && !same && (at.Breaks() || (!tripKept && ends()));
+    goal.replaced = goal.running.has_value() && !same &&
+                    (at.emptied || at.stalled || (at.died && !tripKept) || (!tripKept && ends()));
     goal.held = goal.running.has_value() && !same && !goal.replaced;
     goal.toTargetEnd = goal.held && elsewhere && !tripKept;
     bool const left =

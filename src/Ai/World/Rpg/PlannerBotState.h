@@ -94,7 +94,8 @@ struct BotState
     uint8 dueWhy{0};                     // Ask bits since the last job
     AskClass jobClass{AskClass::First};  // of the job that is out
     // Questing-4 QU34: breaking moments since the last plan taken (GoalApply::OrderAtPlan): the order reported its node
-    // as seen empty (questing-3 QT30, NodeSeenEmpty), the bot died (PlannerHook)
+    // as seen empty (questing-3 QT30, NodeSeenEmpty), the bot died (PlayerbotAI::
+    // DoNextAction)
     bool emptied{false};
     bool died{false};
     bool stalled{false};  // questing-4 QU35: the stall net asked (StepStallNet), a breaking moment too
