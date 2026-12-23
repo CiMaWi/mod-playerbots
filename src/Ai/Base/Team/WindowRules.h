@@ -44,7 +44,7 @@ enum Why : std::uint8_t
 {
     Burst = 0x01,      // a member of the own side shows a big damage cooldown
     Ready = 0x02,      // the bot has one ready itself
-    Spent = 0x04,      // the victim's breaker or big defence is on the clock
+    Spent = 0x04,      // the victim's breaker or big defence is on the clock, or their healer's breaker
     Low = 0x08,        // the victim is below half
     HealerOut = 0x10,  // their healer is held or cannot reach the victim
     Proc = 0x20,       // a member of the own side shows a proc
@@ -156,7 +156,7 @@ inline Chance ChanceOf(Side const& own, Side const& enemies, Member const& victi
     add(victim.health < numbers.half, Low, victim.health < numbers.third ? 2.0f : 1.0f);
     Member const* const healer = ShutOutOf(enemies, victim);
     add(healer && (healer->heldS > 0.0f || victim.cutOff), HealerOut, 1.0f);
-    add(healer && healer->spent, Spent, 1.0f);  // he cannot break the next control
+    add(healer && healer->noBreaker, Spent, 1.0f);  // he cannot break the next control
     return chance;
 }
 

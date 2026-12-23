@@ -75,7 +75,12 @@ bool Shields(uint32 spellId)
 // Buffs of a kind of tool, every rank, by the class that may show them: its own tools and what a mate puts on it
 struct Buffs
 {
-    std::array<std::vector<uint32>, MAX_CLASSES> of;
+    struct Buff
+    {
+        uint32 spell = 0;
+        bool own = true;  // counts only as cast by the player itself: some also mark the enemy they are used on
+    };
+    std::array<std::vector<Buff>, MAX_CLASSES> of;
 
     template <typename Take>
     Buffs(uint32 kinds, Take take)
@@ -84,24 +89,38 @@ struct Buffs
             if (row.kinds & kinds)
                 for (uint32 rank = row.spell; rank; rank = sSpellMgr->GetNextSpellInChain(rank))
                     if (take(row, rank))
+                    {
+                        bool const onMates = OnMates(rank);
                         for (uint32 shower = 1; shower < MAX_CLASSES; ++shower)
-                            if (row.playerClass == EnemyPictureRules::AnyClass || row.playerClass == shower ||
-                                OnMates(rank))
-                                of[shower].push_back(rank);
+                            if (row.playerClass == EnemyPictureRules::AnyClass || row.playerClass == shower || onMates)
+                                of[shower].push_back(Buff{rank, !onMates});
+                    }
     }
 
     static bool OnMates(uint32 spellId)
     {
         SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
-        return info && std::any_of(info->Effects.begin(), info->Effects.end(), [](SpellEffectInfo const& effect)
-                                   { return effect.IsEffect() && effect.TargetA.GetTarget() != TARGET_UNIT_CASTER; });
+        return info && std::any_of(info->Effects.begin(), info->Effects.end(),
+                                   [](SpellEffectInfo const& effect)
+                                   {
+                                       if (!effect.IsAura())
+                                           return false;
+                                       SpellTargetCheckTypes const whom = effect.TargetA.GetCheckType();
+                                       return whom == TARGET_CHECK_ALLY || whom == TARGET_CHECK_PARTY ||
+                                              whom == TARGET_CHECK_RAID;
+                                   });
     }
 
-    template <typename Shows>
-    bool Any(Player const* player, Shows shows) const
+    bool ShownBy(Player const* player) const
     {
-        std::vector<uint32> const& own = of[player->getClass()];
-        return std::any_of(own.begin(), own.end(), shows);
+        std::vector<Buff> const& buffs = of[player->getClass()];
+        return std::any_of(buffs.begin(), buffs.end(),
+                           [player](Buff const& buff)
+                           {
+                               // Bloodlust and Heroism show on the whole team and count for the one who cast them
+                               bool const own = buff.own || buff.spell == 2825 || buff.spell == 32182;
+                               return player->HasAura(buff.spell, own ? player->GetGUID() : ObjectGuid::Empty);
+                           });
     }
 };
 
@@ -111,20 +130,15 @@ bool Defended(Player const* player)
     static Buffs const buffs(EnemyPictureRules::Defence | EnemyPictureRules::Immunity,
                              [](EnemyPictureRules::ToolRow const& row, uint32 spellId)
                              { return (row.kinds & EnemyPictureRules::Immunity) || Shields(spellId); });
-    return buffs.Any(player, [player](uint32 spellId) { return player->HasAura(spellId); });
+    return buffs.ShownBy(player);
 }
 
-// A burst of its own: Bloodlust and Heroism show on the whole team and count for the one who cast them
+// A burst of its own, or one a mate put on it
 bool Bursts(Player const* player)
 {
     static Buffs const buffs(EnemyPictureRules::Burst,
                              [](EnemyPictureRules::ToolRow const&, uint32 /*spellId*/) { return true; });
-    return buffs.Any(player,
-                     [player](uint32 spellId)
-                     {
-                         bool const shared = spellId == 2825 || spellId == 32182;
-                         return player->HasAura(spellId, shared ? player->GetGUID() : ObjectGuid::Empty);
-                     });
+    return buffs.ShownBy(player);
 }
 
 bool ShowsProc(Player const* player)
@@ -244,7 +258,8 @@ struct Reader
         using EnemyPictureRules::Chance;
         auto const chance = [this, player](uint32 kinds)
         { return EnemyPicture::Foresee(botAI, player, {kinds, 0, EnemyPictureRules::Whom::Itself}).chance; };
-        foe.spent = chance(BreakControl) == Chance::Spent || chance(Defence | Immunity) == Chance::Spent;
+        foe.noBreaker = chance(BreakControl) == Chance::Spent;
+        foe.spent = foe.noBreaker || chance(Defence | Immunity) == Chance::Spent;
         foe.answers = chance(Defence | Immunity | Escape) >= Chance::Expected;
     }
 
@@ -313,6 +328,7 @@ struct Reader
         // Behind its buff a victim is none, in danger or not
         member.defended = member.defended || ((!member.healer || healersLast) && Defended(player));
         member.spent = foe->spent;
+        member.noBreaker = foe->noBreaker;
         member.answers = foe->answers;
         for (std::size_t i = 0; i < ownCount; ++i)
             if (own[i]->IsAlive() && own[i]->GetTarget() == player->GetGUID())

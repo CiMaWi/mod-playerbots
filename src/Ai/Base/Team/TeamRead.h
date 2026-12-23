@@ -36,8 +36,9 @@ struct Store
         uint32 knownMs = 0;
         bool known = false;
         bool heals = false;
-        bool spent = false;    // a breaker, a defence or an immunity, and none of the kind is back
-        bool answers = false;  // a defence, an immunity or an escape may be ready
+        bool spent = false;      // a breaker, a defence or an immunity, and none of the kind is back
+        bool noBreaker = false;  // its breakers are spent: the next control holds
+        bool answers = false;    // a defence, an immunity or an escape may be ready
     };
 
     uint32 instanceId = 0;

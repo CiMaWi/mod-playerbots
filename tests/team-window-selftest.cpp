@@ -73,6 +73,11 @@ void Opens()
     Check(WindowOf({}, fight.own, fight.enemy, false, NOW).lockVictim,
           "opens: a control stops the answers it has left");
     fight.enemy.members[0].spent = false;
+    fight.enemy.members[1].spent = true;
+    Check(!WindowOf({}, fight.own, fight.enemy, false, NOW).open, "opens: a healer's spent defence is no chance");
+    fight.enemy.members[1].noBreaker = true;
+    Check(WindowOf({}, fight.own, fight.enemy, false, NOW).open, "opens: a healer who cannot break a control is one");
+    fight.enemy.members[1].spent = fight.enemy.members[1].noBreaker = false;
     fight.own.members[1].bursting = true;
     Check(WindowOf({}, fight.own, fight.enemy, false, NOW).open, "opens: two bursts");
 
