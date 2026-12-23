@@ -42,6 +42,7 @@ struct Crowd
     uint32 may = 0;           // the kinds of tool any of them has, spent or not; 0: no enemy player near
     uint32 ready = 0;         // the kinds any of them may have ready
     bool casters = false;     // one of them lives by its casts
+    bool healers = false;     // one of them heals
     uint32 fearableOnMe = 0;  // the styles (StyleBit) of those on the bot in reach that show nothing that stops a fear
 };
 
@@ -134,6 +135,7 @@ bool ToSnare(PlayerbotAI* botAI, Unit* target);
 bool ToCatch(PlayerbotAI* botAI, Unit* target);
 bool ToDrain(PlayerbotAI* botAI, Unit* target);
 bool LivesByCasts(PlayerbotAI* botAI, Unit* target);
+bool ToWeaken(PlayerbotAI* botAI, Unit* target);
 
 // Whether a fear around the bot of this spell's radius would send an enemy player, or a creature on the bot that is no
 // player's pet, away. True where no players fight: there the rows alone decide

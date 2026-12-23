@@ -67,6 +67,9 @@ inline constexpr auto KillShotRows =
 // hunter with mana never has
 inline constexpr auto AutoShotRow = spec::Rows(spec::Spender("auto shot"));
 
+// Against a player whose side has a healer: Aimed Shot, whose wound halves its heals, before the other shots
+inline constexpr auto WeakenRow = spec::Rows(spec::Spender("aimed shot").When(spec::TargetToWeaken()));
+
 // Against players, above the rest (class matchups VM7): Concussive Shot on a melee player that comes for the bot
 inline constexpr auto SnareRows = spec::Rows(spec::Spender("concussive shot on enemy").When(spec::TargetToSnare()));
 

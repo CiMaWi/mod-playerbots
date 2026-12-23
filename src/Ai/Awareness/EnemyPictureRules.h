@@ -692,6 +692,11 @@ constexpr bool ToDrain(Style style, float healthPct, float manaPct)
     return style == Style::Healer && healthPct >= KILL_HEALTH && manaPct >= DRAIN_MANA;
 }
 
+constexpr std::int32_t WEAKENED_PCT = -40;  // [E] the strikes and the poison that halve heals; lesser marks leave room
+
+// A player whose heals are worth weakening: one of its side heals, and nothing weakens them yet
+constexpr bool ToWeaken(bool healerAmong, std::int32_t healingPct) { return healerAmong && healingPct > WEAKENED_PCT; }
+
 // Who lives by its casts
 constexpr bool LivesByCasts(Style style, std::uint8_t hurts)
 {
