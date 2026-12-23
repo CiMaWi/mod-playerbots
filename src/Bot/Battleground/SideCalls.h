@@ -76,7 +76,7 @@ private:
     static constexpr uint32_t CARRIER_MS = 30000;
     static constexpr uint32_t CLEAR_MS = 8000;
     static constexpr int MANY_MORE = 2;
-    static constexpr float GUARD_OUT = 80.0f;  // so far from our flag a guard who meets them still speaks for it
+    static constexpr float BEFORE_FLAG = 60.0f;  // so near our flag who meets them speaks for it
 
     struct Spot
     {
@@ -134,12 +134,12 @@ private:
         MemberId by = Watcher(state, at);
         int foes = state.Enemies(at).Number;
         Point seenAt = at;
-        // Who guards our flag goes to meet them: they are called from there, not only once they are at the stand
+        // They are met before our flag: called from there, whatever the caller was about, not only once they are at it
         if (key == OUR_FLAG)
         {
             for (Member const& member : state.Members)
             {
-                if (!member.Alive || member.Human || member.Holds != guard || Straight(member.At, at) > GUARD_OUT)
+                if (!member.Alive || member.Human || Straight(member.At, at) > BEFORE_FLAG)
                     continue;
 
                 int const met = state.Enemies(member.At).Number;
@@ -159,7 +159,7 @@ private:
         }
         else if (spot.Alarmed && state.Enemies(spot.SeenAt).Number)
         {
-            spot.FoesMs = state.NowMs;  // the guard who met them is gone, they are not
+            spot.FoesMs = state.NowMs;  // who met them is gone, they are not
         }
 
         if (by == NO_MEMBER || !MayCall(spot, state.NowMs, QUIET_MS))
