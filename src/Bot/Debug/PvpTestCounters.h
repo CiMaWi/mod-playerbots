@@ -8,8 +8,10 @@
 #define _PLAYERBOT_PVPTESTCOUNTERS_H
 
 #include <array>
+#include <vector>
 
 #include "Common.h"
+#include "PvpTestRecordRules.h"
 
 // Counters of a bot while a harness match runs (PlayerbotAI::SetPvpTestCounting). The bot fills them, the record
 // writer (PvpTestRecord) reads them; both include this header.
@@ -212,7 +214,15 @@ struct PvpTestCcCounters
     /* CF.340: the Interrupt tactic's decisions (BotTactics::DecideInterrupt, one per enemy cast) */ \
     X(IntDecided, "intDecided") \
     /* CF.340: casts of the Dispel tactic's dispel cc on party */ \
-    X(DispelCcCasts, "dispelCcCasts")
+    X(DispelCcCasts, "dispelCcCasts") \
+    /* VG4: ms on a target the bot cannot act on (out of sight or, held in place, out of reach; not hurt below) */ \
+    X(TargetIdleMs, "targetIdleMs") \
+    /* VG4: ms on a target that lets half of the bot's damage or less through */ \
+    X(TargetGuardedMs, "targetGuardedMs") \
+    /* VG4: ms on a target under healing */ \
+    X(TargetHealedMs, "targetHealedMs") \
+    /* VG4: targets taken again within 5 s of leaving them */ \
+    X(TargetReturns, "targetReturns")
 
 enum class TacticCounter : uint8
 {
@@ -242,6 +252,11 @@ struct PvpTestCounterBlock
     std::array<uint32, PVPTEST_NOTICE_CATEGORY_COUNT> Executed{};
     PvpTestCcCounters Cc;
     std::array<uint32, PVPTEST_TACTIC_COUNT> Tactics{};
+    // VT6: each death, and the health and mana the arena's end read before it refilled the living
+    std::vector<PvpTestRecordRules::DeathStamp> Died;
+    PvpTestRecordRules::EndState End;
+    // A priest in Spirit of Redemption: the death is noted, the one at the form's end is not a second death
+    bool SpiritForm = false;
 };
 
 #endif

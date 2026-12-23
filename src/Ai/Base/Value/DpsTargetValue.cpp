@@ -5,6 +5,7 @@
  */
 
 #include "DpsTargetValue.h"
+#include "PlayerTargetPick.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "Strategy.h"
@@ -272,7 +273,12 @@ protected:
 
 Unit* DpsTargetValue::Calculate()
 {
-    GuidSet const exclusions = GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::DpsTarget);
+    // An enemy player is chosen by one rule for every chooser (PvP targets VG2); below only creatures are left
+    GuidSet exclusions;
+    if (TargetPick::Answer const pick = TargetPick::Pick(botAI, &exclusions); pick.players)
+        return pick.unit;
+
+    exclusions.merge(GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::DpsTarget));
     Unit* rti = RtiTargetValue::Calculate();
     if (rti && exclusions.find(rti->GetGUID()) == exclusions.end())
         return rti;

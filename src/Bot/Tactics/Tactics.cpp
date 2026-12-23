@@ -60,6 +60,7 @@
 #include "TacticGate.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
+#include "Tune.h"
 #include "WorldSession.h"
 
 namespace
@@ -2145,6 +2146,7 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
     handler->PSendSysMessage("TACTICS {}: context {}, skill {}", name, TacticContextName(botAI->GetTacticContext()),
                              botAI->GetPvpSkill());
     handler->PSendSysMessage("  mask: {} (the test constraint row tactics)", FormatTacticMask(mask));
+    handler->PSendSysMessage("  tune: {} (the same row; Tune.h)", Tune::Describe(botAI));
 
     uint32 here = 0;
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)

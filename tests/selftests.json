@@ -22,6 +22,9 @@
                 "src/Mgr/Travel",
                 "src/Ai/Awareness"
             ],
+            "flags": [
+                "/O2"
+            ],
             "args": [
                 "{repo}"
             ],
@@ -518,7 +521,9 @@
         {
             "file": "enthusiasm-selftest.cpp",
             "includes": [
-                "src/Ai/World/Pvp"
+                "src/Ai/World/Pvp",
+                "src/Ai/World/Rpg",
+                "src/Bot"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -579,11 +584,30 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "fight-list-rules-selftest.cpp",
+            "includes": ["src/Ai/Base/Value"],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "buy-price-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Actions"
             ],
             "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "hinder-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Pvp"
+            ],
+            "success": "hinder-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "opened-on-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Pvp"
+            ],
+            "success": "opened-on-rules: \\d+ passed, 0 failed"
         },
         {
             "file": "flee-rules-selftest.cpp",
@@ -646,6 +670,20 @@
                 "{core}/src/server/game/Maps"
             ],
             "success": "reach-rule: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "pvp-memory-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Pvp"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "pvp-flag-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Pvp"
+            ],
+            "success": "pvp-flag: \\d+ passed, 0 failed"
         },
         {
             "file": "ghost-wait-selftest.cpp",
@@ -799,6 +837,13 @@
                 "src/Bot/Engine/Table"
             ],
             "success": "cooldown-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "target-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table"
+            ],
+            "success": "target-rules: \\d+ passed, 0 failed"
         },
         {
             "file": "defensive-rules-selftest.cpp",
@@ -1287,6 +1332,20 @@
             "success": "replayed \\d+ moments"
         },
         {
+            "file": "pvp-record-selftest.cpp",
+            "includes": [
+                "src/Bot/Debug"
+            ],
+            "success": "pvp-record: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "pvp-test-roster-selftest.cpp",
+            "includes": [
+                "src/Bot/Debug"
+            ],
+            "success": "pvp-test-roster: \\d+ passed, 0 failed"
+        },
+        {
             "file": "quest-exec-selftest.cpp",
             "includes": [
                 "{core}/src/common/Navigation",
@@ -1534,6 +1593,16 @@
             "success": "counterexamples: 0[\\s\\S]*steering-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "fight-cover-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "fight-cover: \\d+ passed, 0 failed"
+        },
+        {
             "file": "fight-place-selftest.cpp",
             "includes": [
                 "src/Ai/Steering"
@@ -1542,6 +1611,16 @@
                 "/O2"
             ],
             "success": "counterexamples: 0[\\s\\S]*fight-place: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "fight-stand-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "counterexamples: 0[\\s\\S]*fight-stand: \\d+ passed, 0 failed"
         },
         {
             "file": "fight-shift-selftest.cpp",
@@ -1553,6 +1632,19 @@
                 "/O2"
             ],
             "success": "counterexamples: 0[\\s\\S]*fight-shift: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "hidden-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness"
+            ],
+            "args": [
+                "{repo}"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "hidden-blind: 1000 pairs[\\s\\S]*hidden-rules: \\d+ passed, 0 failed"
         },
         {
             "file": "strength-selftest.cpp",
@@ -1597,6 +1689,14 @@
                 "src/Bot"
             ],
             "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "tune-selftest.cpp",
+            "includes": [
+                "src/Bot/Tactics",
+                "src/Ai/World/Rpg"
+            ],
+            "success": "tune: \\d+ passed, 0 failed"
         },
         {
             "file": "step-stamp-selftest.cpp",
@@ -1765,7 +1865,6 @@
             "file": "upkeep-selftest.cpp",
             "includes": [
                 "src/Ai/Awareness",
-                "src/Ai/World",
                 "src/Ai/World/Rpg",
                 "src/Bot"
             ],

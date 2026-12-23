@@ -6,7 +6,8 @@
 
 // Standalone check of what a hidden skill derives (src/Bot/Skill/BotSkillProfile.h): every number for the skills 0, 1,
 // 50 and 99, three guids and two config sets, against the values printed by the code before BotSkill existed
-// (BotTactics::SetSkill at 68ae54fd).
+// (BotTactics::SetSkill at 68ae54fd). Tactics added after those values were printed stand behind them in TacticId and
+// are left out of the line.
 #include <cstdio>
 #include <format>
 #include <string>
@@ -51,6 +52,10 @@ Inputs MakeInputs(int set)
     return in;
 }
 
+// The tactics the printed values hold: those before the ones positioning added (VP14a to VP16)
+constexpr uint32 PRINTED_TACTICS = static_cast<uint32>(TacticId::Stand);
+static_assert(PRINTED_TACTICS == 17);
+
 constexpr uint64 GUIDS[] = {1, 4711, 123456};
 constexpr uint8 SKILLS[] = {0, 1, 50, 99};
 
@@ -61,12 +66,12 @@ std::string Dump(int set, uint64 guid, uint8 skill, BotAttributeValues const& at
     std::string text = std::format("set {} guid {} skill {} attr", set, guid, skill);
     for (uint8 value : attributes.Value)
         text += std::format(" {}", value);
-    text += std::format(" gate {} {} from", gate.KnownMask, gate.Effort);
-    for (uint8 value : gate.KnownFrom)
-        text += std::format(" {}", value);
+    text += std::format(" gate {} {} from", gate.KnownMask & ((1u << PRINTED_TACTICS) - 1u), gate.Effort);
+    for (uint32 index = 0; index < PRINTED_TACTICS; ++index)
+        text += std::format(" {}", gate.KnownFrom[index]);
     text += " use";
-    for (uint8 value : gate.UseChance)
-        text += std::format(" {}", value);
+    for (uint32 index = 0; index < PRINTED_TACTICS; ++index)
+        text += std::format(" {}", gate.UseChance[index]);
     text += " style";
     for (uint8 value : gate.Style)
         text += std::format(" {}", value);

@@ -70,9 +70,11 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "GroupClaimsBot.h"
+#include "GroupIntentsBot.h"
 #include "GroupPurposeMgr.h"
 #include "GuildMgr.h"
 #include "HeldTrip.h"
+#include "HiddenMemory.h"
 #include "ItemBuffRules.h"
 #include "ItemUsable.h"
 #include "ItemUse.h"
@@ -106,6 +108,7 @@
 #include "PetCast.h"
 #include "PetsAction.h"
 #include "Player.h"
+#include "PlayerTargetPick.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotGuildMgr.h"
 #include "PlayerbotMgr.h"
@@ -114,6 +117,7 @@
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
 #include "PositionValue.h"
+#include "PvpFlag.h"
 #include "PvpTestCounters.h"
 #include "QuestStatEvents.h"
 #include "RBAC.h"
@@ -605,6 +609,10 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         if (TestWork(frame))
             return;
 
+        // What the bot sees of enemies that can hide, before the layer and the AI read it (HiddenMemory.h)
+        if (GetWork() & BotWork::Hidden)
+            HiddenMemory::Update(this, bot);
+
         // The steering layer's step on its own clock (Steering.h, awareness-2 AS5b); it does not take the update
         if (frame.early & BotWork::Steer)
             Steering::Update(this, bot);
@@ -727,6 +735,8 @@ void PlayerbotAI::Observe(uint32 elapsed, UpdateFrame& frame)
     // World PvP (WP23, WP24, WP38b): the engaged edge and leave check while in PvP combat or engaged, then the fight
     // episode's end (one empty() check and two flags while neither)
     WorldPvp::NoteEpisode(this, bot, getMSTime());
+    // The bot's PvP flag (WP58): a few compares for a bot with nothing to do
+    WorldPvp::UpdateFlag(this, bot, getMSTime());
 
     lastUpdateDiff = elapsed;
     // The work mask's second load: zero skips the timing row and the tactics' pre-gate hook, and travel's registered
@@ -947,7 +957,7 @@ bool PlayerbotAI::CastWait(UpdateFrame& frame)
 
                 // Ensure bot is facing target if necessary (G2a: the natural turn where it applies, else the snap)
                 if (spellTarget && !bot->HasInArc(CAST_ANGLE_IN_FRONT, spellTarget) &&
-                    (spellInfo->FacingCasterFlags & SPELL_FACING_FLAG_INFRONT))
+                    (spellInfo->FacingCasterFlags & SPELL_FACING_FLAG_INFRONT) && bot->CanSeeOrDetect(spellTarget))
                     FaceTarget(spellTarget, TurnSnapSite::CastUpdate);
 
                 // The own cast as the bot sees it; stopped for a kick (user note 1) the engine runs in this check
@@ -4706,6 +4716,9 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         fightTally.NoteInterrupt(interruptVain);
     if (fightTally.IsOpen() && CombatRecord::BigCooldown(spellInfo))
         fightTally.NoteBigCooldown();
+    if (ItemUse::BurstOnPlayer(this, spellId))
+        GroupIntents::WriteBurst(this, aiObjectContext->GetValue<Unit*>("current target")->Get(),
+                                 static_cast<uint32>(std::max(spellInfo->GetMaxDuration(), 0)));
 
     tactics->AfterCast(spellId, spellInfo, spell, target,
                        {.oldSel = oldSel,

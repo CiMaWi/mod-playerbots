@@ -51,7 +51,7 @@ GuidVector AttackersValue::Calculate()
     for (Unit* unit : targets)
         result.push_back(unit->GetGUID());
 
-    if (bot->duel && bot->duel->Opponent)
+    if (bot->duel && bot->duel->Opponent && bot->CanSeeOrDetect(bot->duel->Opponent))
         result.push_back(bot->duel->Opponent->GetGUID());
 
     // players are never on threat lists: add valid enemy players in arenas, and within 40 yd in battlegrounds (the

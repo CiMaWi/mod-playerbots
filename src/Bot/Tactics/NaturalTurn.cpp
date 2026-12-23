@@ -65,7 +65,8 @@ bool StepNaturalTurn(Player* bot, TurnBotState& state, uint32 nowMs)
     if (TurnNeedsTarget(state, nowMs))
     {
         WorldObject* const target = ObjectAccessor::GetWorldObject(*bot, ObjectGuid(state.TargetGuid));
-        if (target && target != bot && target->IsInWorld() && target->GetMapId() == bot->GetMapId())
+        if (target && target != bot && target->IsInWorld() && target->GetMapId() == bot->GetMapId() &&
+            bot->CanSeeOrDetect(target))
         {
             haveTarget = true;
             targetRad = bot->GetAngle(target);

@@ -65,8 +65,9 @@ struct Cause
 
 // Whether `invalid target` drops the held target for its cause (CF.110): no cause keeps it, a clause before the
 // predicate drops it; of the predicate's refusals, sight keeps it (choosing and the attack door ask sight, holding
-// does not: the bot follows its target round cover) and the others drop it unless it is the enemy player target. The
-// door refuses every cause, so I-C10 holds one way: the door admits nothing this drops
+// does not: the bot follows its target round cover), a unit the bot does not perceive is dropped at once (VP.1), and
+// the others drop it unless it is the enemy player target. The door refuses every cause, so I-C10 holds one way: the
+// door admits nothing this drops
 constexpr bool DropsHeld(Cause cause, bool enemyPlayer)
 {
     if (!cause)
@@ -75,7 +76,7 @@ constexpr bool DropsHeld(Cause cause, bool enemyPlayer)
         return true;
     if (cause.refusal == EngineRules::Refusal::LineOfSight)
         return false;
-    return !enemyPlayer;
+    return !enemyPlayer || cause.refusal == EngineRules::Refusal::Unseen;
 }
 
 // invalid target's one function (CF.89, I-C10): the first cause that holds for the unit, none when the bot may fight

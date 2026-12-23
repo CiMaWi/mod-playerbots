@@ -6,9 +6,11 @@
 
 // Standalone check of the enthusiasm rules (src/Ai/World/Pvp/Enthusiasm.h): every row of the modifier table against
 // the functions, the scale's bounds under random edits, reading against stepping, the trait extremes, the engaged
-// bound, the local balance and the start's cost (a simulated starter in and outside the start-cost share, the entering
-// floor after a start at every trait corner). Build (Git Bash, module root; MSYS_NO_PATHCONV=1 keeps /I):
-//   clang-cl /nologo /std:c++20 /EHsc /W4 /WX /Od /I src/Ai/World/Pvp tests/enthusiasm-selftest.cpp
+// bound, the local balance, the start's cost (a simulated starter with and without it, the entering
+// floor after a start at every trait corner) and the fight line (WP59) with the share of bots above it by each margin,
+// over the traits as bots roll them. Build (Git Bash, module root; MSYS_NO_PATHCONV=1 keeps /I):
+//   clang-cl /nologo /std:c++20 /EHsc /W4 /WX /Od /I src/Ai/World/Pvp /I src/Ai/World/Rpg /I src/Bot
+//       tests/enthusiasm-selftest.cpp
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -20,6 +22,7 @@
 #include <vector>
 
 #include "Enthusiasm.h"
+#include "TraitRules.h"
 
 using namespace WorldPvp;
 
@@ -194,9 +197,6 @@ RowCase CaseFor(Modifier row)
             c.with.cause = EditCause::Death;
             c.with.confidence = -1.0f;
             break;
-        case Modifier::Kill:
-            c.with.cause = EditCause::Kill;
-            break;
         case Modifier::GroupDeath:
             c.with.cause = EditCause::GroupDeath;
             break;
@@ -226,6 +226,18 @@ RowCase CaseFor(Modifier row)
         case Modifier::BanRealMaster:
             c.with.ban.realMaster = true;
             c.ban = BanReason::RealMaster;
+            break;
+        case Modifier::BanCompany:
+            c.without.ban.starts = true;
+            c.with.ban.starts = true;
+            c.with.ban.company = true;
+            c.ban = BanReason::Company;
+            break;
+        case Modifier::StartWilling:
+            c.without.ban.starts = true;
+            c.with.ban.starts = true;
+            c.with.ban.unwilling = true;
+            c.ban = BanReason::Unwilling;
             break;
         default:
             break;
@@ -268,15 +280,17 @@ void TestRowsIsolated()
                 problem += " " + word + " " + Number(before) + " -> " + Number(after) + ", not by its " +
                            Word(row.form) + " " + Number(row.value) + ";";
         }
-        if (row.category == ModifierCategory::Never)
+        bool const refuses = row.category == ModifierCategory::Never || row.category == ModifierCategory::Start;
+        if (refuses)
         {
             if (without.ban != BanReason::None || with.ban != c.ban || c.ban == BanReason::None)
                 problem += std::string(" ban ") + Word(without.ban) + " -> " + Word(with.ban) + ";";
         }
         else if (with.ban != without.ban)
             problem += std::string(" changes the ban to ") + Word(with.ban) + ";";
-        if (row.form == ModifierForm::Ban && row.category != ModifierCategory::Never)
-            problem += " a ban outside never;";
+        if ((row.form == ModifierForm::Ban) != (row.category == ModifierCategory::Never) ||
+            (row.form == ModifierForm::Need) != (row.category == ModifierCategory::Start))
+            problem += " a form of another category;";
         Check(problem.empty(),
               "row '" + std::string(row.name) + "' (" + Word(row.category) + ", " + Word(row.form) + "):" + problem);
     }
@@ -297,6 +311,23 @@ void TestRowsIsolated()
           std::string("ban exceptions: a grey target that attacks the bot's faction (") + Word(Banned(greyAttacker)) +
               ") and a real master's fight (" + Word(Banned(mastersFoe)) + ") are allowed, a red one never (" +
               Word(Banned(redAttacker)) + ")");
+
+    // WP59: the bot's choice and a person's company bind a start only, after every other ban
+    for (int bits = 0; bits < 8; ++bits)
+    {
+        BanFacts choice;
+        choice.starts = bits & 1;
+        choice.company = bits & 2;
+        choice.unwilling = bits & 4;
+        BanReason const expected = !choice.starts     ? BanReason::None
+                                   : choice.company   ? BanReason::Company
+                                   : choice.unwilling ? BanReason::Unwilling
+                                                      : BanReason::None;
+        BanFacts red = choice;
+        red.colour = Colour::Red;
+        Check(Banned(choice) == expected && Banned(red) == BanReason::Red,
+              "choice bans: facts " + std::to_string(bits) + " give " + Word(Banned(choice)));
+    }
 
     // The join side: the master is in the bot's group, so its fight takes the group term off the faction's threshold
     EnthusiasmValues const v = Defaults();
@@ -321,7 +352,6 @@ void TestScaleBounded()
     extreme.deathEdit = 1000.0f;
     extreme.deathEditConfident = 0.0f;
     extreme.deathEditUnconfident = 1000.0f;
-    extreme.killEdit = 1000.0f;
     extreme.groupDeathShare = 1.0f;
     for (EnthusiasmValues const& v : {Defaults(), extreme})
     {
@@ -355,7 +385,8 @@ void TestScaleBounded()
                 }
                 case 4:  // the extreme edits, many in a row
                 {
-                    constexpr std::array<EditCause, 3> CAUSES = {EditCause::Death, EditCause::Kill, EditCause::Start};
+                    constexpr std::array<EditCause, 3> CAUSES = {EditCause::Death, EditCause::GroupDeath,
+                                                                 EditCause::Start};
                     EditCause const cause = CAUSES[random.Next() % CAUSES.size()];
                     for (int i = 0; i < 50; ++i)
                         state = Apply(state, now, engaged, factor, cause, -1.0f, v);
@@ -369,19 +400,19 @@ void TestScaleBounded()
                 problem = " step " + std::to_string(step) + ": value " + Number(state.value) + ", read " + Number(read);
         }
         Check(problem.empty(), std::string("the value stays within 0..") + Number(v.max) +
-                                   (v.killEdit > 100.0f ? " (extreme values)" : " (defaults)") + problem);
+                                   (v.deathEditUnconfident > 100.0f ? " (extreme values)" : " (defaults)") + problem);
     }
 
     // An edit settles first, then applies, then holds to the scale
     EnthusiasmValues const v = Defaults();
-    double const killed = Apply({50.0, 0}, HOUR, false, 1.0f, EditCause::Kill, 0.0f, v).value;
+    double const started = Apply({50.0, 0}, HOUR, false, 1.0f, EditCause::Start, 0.0f, v).value;
     double const died = Apply({50.0, 0}, MINUTE, true, 1.0f, EditCause::Death, 0.0f, v).value;
     double const lost = Apply({90.0, 0}, 0, false, 1.0f, EditCause::GroupDeath, -1.0f, v).value;
-    double const topped = Apply({95.0, 0}, 0, false, 1.0f, EditCause::Kill, 0.0f, v).value;
-    Check(Near(killed, 75.0) && Near(died, 0.0) && Near(lost, 67.5) && Near(topped, 100.0),
-          "edits settle first: kill after 1 h 50 -> " + Number(killed) + " (75), death after 1 min engaged 50 -> " +
-              Number(died) + " (0), group death unconfident 90 -> " + Number(lost) + " (67.5), kill at 95 -> " +
-              Number(topped) + " (100)");
+    double const topped = Apply({95.0, 0}, HOUR, false, 1.0f, EditCause::Start, 0.0f, v).value;
+    Check(Near(started, 60.0) && Near(died, 0.0) && Near(lost, 67.5) && Near(topped, 95.0),
+          "edits settle first: start after 1 h 50 -> " + Number(started) + " (60), death after 1 min engaged 50 -> " +
+              Number(died) + " (0), group death unconfident 90 -> " + Number(lost) +
+              " (67.5), start after 1 h at 95 -> " + Number(topped) + " (95)");
 }
 
 // Exit 3: reading the value after a time gives the same result as settling at every step through it
@@ -633,7 +664,7 @@ void TestScanFloor()
     Check(problem.empty(), "no situation lies below the scan's lowest threshold" + problem);
 }
 
-// Exit 5: an engaged bot with no kills reaches its flee threshold, or 0, within a bounded time for every balance
+// Exit 5: an engaged bot reaches its flee threshold, or 0, within a bounded time for every balance
 void TestEngagedBounded()
 {
     EnthusiasmValues const v = Defaults();
@@ -739,6 +770,85 @@ void TestBalance()
 constexpr uint32_t WON_FIGHT_MS = 21 * SECOND;
 constexpr std::array<float, 3> TRAIT_CORNERS = {-1.0f, 0.0f, 1.0f};
 
+// WP59: the fight line from the traits alone, at every step of both, and what it means for a start on an even yellow
+// target: a bot above it may start, one below it never does
+void TestFightLine()
+{
+    EnthusiasmValues const v = Defaults();
+    std::string problem;
+    int never = 0;
+    int byFlight = 0;
+    for (int a = -20; a <= 20; ++a)
+        for (int c = -20; c <= 20; ++c)
+        {
+            float const aggression = 0.05f * static_cast<float>(a);
+            float const caution = 0.05f * static_cast<float>(c);
+            float const flee = FleeThreshold({caution, false}, v);
+            float const line = FightLine(aggression, flee, v);
+            JoinFacts start;
+            start.aggression = aggression;
+            float const join = JoinThreshold(start, v);
+            std::string const where =
+                " (aggression " + Number(aggression) + " caution " + Number(caution) + " line " + Number(line) + ");";
+            if (!Near(line, std::max<double>(60.0 - 40.0 * aggression, 15.0 + 20.0 * caution + 20.0 / 3.0), 1e-3))
+                problem += " not the higher of the two" + where;
+            byFlight += line > join + 1e-3f;
+            if (line >= v.max)
+                ++never;
+            for (double const value : {line - 0.01, line + 0.01})
+                if (value <= v.max && Enters(value, join, flee, v) != (value > line))
+                    problem += " a start at " + Number(value) + where;
+        }
+    Check(problem.empty() && never == 41,
+          "the fight line parts the bots that may start from the others; at the "
+          "scale's top only the least aggressive (" +
+              std::to_string(never) + " of 1681, by the flight " + std::to_string(byFlight) + ")" + problem);
+}
+
+// WP59: the share of bots above their fight line by the margin, over the traits as bots roll them (every race and
+// class alike): rested (the scale's top), and with a value anywhere on the scale
+void TestWillingShare()
+{
+    constexpr std::array<uint8_t, 10> RACES = {1, 2, 3, 4, 5, 6, 7, 8, 10, 11};
+    constexpr std::array<uint8_t, 10> CLASSES = {1, 2, 3, 4, 5, 6, 7, 8, 9, 11};
+    constexpr uint32_t BOTS = 100000;
+    EnthusiasmValues const v = Defaults();
+    std::vector<double> lines;
+    for (uint32_t guid = 1; guid <= BOTS; ++guid)
+    {
+        TraitRules::BotTraits const traits =
+            TraitRules::Roll(guid, 1, RACES[guid % RACES.size()], CLASSES[guid / RACES.size() % CLASSES.size()]);
+        float const flee = FleeThreshold({TraitRules::Unit(traits, TraitRules::Trait::Caution), false}, v);
+        lines.push_back(FightLine(TraitRules::Unit(traits, TraitRules::Trait::Aggression), flee, v));
+    }
+    std::printf("Bots above their fight line by the margin (%u bots' traits): rested, and at a random value\n", BOTS);
+    double lastRested = 101.0;
+    double lastAny = 101.0;
+    bool falls = true;
+    double first = 0.0;
+    for (int margin = 0; margin <= 100; margin += 10)
+    {
+        double rested = 0.0;
+        double any = 0.0;
+        for (double const line : lines)
+        {
+            double const room = std::max(v.max - line - margin, 0.0);
+            rested += room > 0.0;
+            any += room / v.max;
+        }
+        rested *= 100.0 / BOTS;
+        any *= 100.0 / BOTS;
+        std::printf("  margin %3d: %5.1f %%  %5.1f %%\n", margin, rested, any);
+        falls = falls && rested <= lastRested && any <= lastAny;
+        lastRested = rested;
+        lastAny = any;
+        if (!margin)
+            first = rested;
+    }
+    Check(falls && first > 50.0 && lastRested == 0.0,
+          "a higher margin flags fewer bots, from most of the rested ones at 0 to none at the scale's size");
+}
+
 // What a simulated starter did: its starts by hour and their times, and the lowest value a start left beside the
 // entering floor
 struct StartRun
@@ -750,10 +860,8 @@ struct StartRun
 };
 
 // A bot that starts whenever the check allows (a yellow target that attacks nobody, even balance), checked every
-// second from a full scale, and wins every fight in WON_FIGHT_MS: the start's cost when it pays, the fight's drain,
-// then the kill edit outside the share
-StartRun SimulateStarter(float aggression, float caution, bool groupHold, bool inShare, uint32_t hours,
-                         EnthusiasmValues const& v)
+// second from a full scale, and wins every fight in WON_FIGHT_MS: the start's cost, then the fight's drain
+StartRun SimulateStarter(float aggression, float caution, bool groupHold, uint32_t hours, EnthusiasmValues const& v)
 {
     JoinFacts facts;
     facts.aggression = aggression;
@@ -772,11 +880,11 @@ StartRun SimulateStarter(float aggression, float caution, bool groupHold, bool i
         {
             if (nowMs - engagedMs < WON_FIGHT_MS)
                 continue;
-            state = Apply(state, nowMs, true, 1.0f, inShare ? EditCause::None : EditCause::Kill, 0.0f, v);
+            state = Settle(state, nowMs, true, 1.0f, v);
             engaged = false;
             continue;
         }
-        bool const pays = PaysStart(!FightOngoing(facts), engaged, inShare);
+        bool const pays = PaysStart(!FightOngoing(facts), engaged);
         if (!Enters(Read(state, nowMs, false, 1.0f, v), join, flee, v, pays))
             continue;
         state = Apply(state, nowMs, false, 1.0f, pays ? EditCause::Start : EditCause::None, 0.0f, v);
@@ -789,19 +897,28 @@ StartRun SimulateStarter(float aggression, float caution, bool groupHold, bool i
     return run;
 }
 
-// Exit: a starter in the share makes at most RecoveryPerHour / StartCost starts per hour after its first hour (on
-// average over hours 2..49, and no two starts after the first hour closer than StartCost / RecoveryPerHour hours),
-// for every Aggression, Caution and group hold, at the default cost and at 60 (WP.2's one start per 4 h). The same
-// starter outside the share never slows down: a won fight drains 7 and the kill gives 10, so the value refills and it
-// starts again at once (the first night's fault, kept as the counter-case)
+// Exit: a starter makes at most RecoveryPerHour / StartCost starts per hour after its first hour (on average over
+// hours 2..49, and no two starts after the first hour closer than StartCost / RecoveryPerHour hours), for every
+// Aggression, Caution and group hold, at the default cost and at 60 (WP.2's one start per 4 h). A won fight drains
+// too and a kill gives nothing back, so the same starter without the cost starts more often: the cost is what slows it
+// beyond the drain
 void TestStartRate()
 {
     EnthusiasmValues const defaults = Defaults();
     EnthusiasmValues tuned = defaults;
     tuned.startCost = 60.0f;
     constexpr uint32_t HOURS = 49;
+    auto const later = [](StartRun const& run)
+    {
+        int count = 0;
+        for (uint32_t hour = 1; hour < HOURS; ++hour)
+            count += run.perHour[hour];
+        return static_cast<double>(count) / static_cast<double>(HOURS - 1);
+    };
     for (EnthusiasmValues const& v : {defaults, tuned})
     {
+        EnthusiasmValues free = v;
+        free.startCost = 0.0f;
         double const allowed = v.recoveryPerHour / v.startCost;
         uint32_t const gapMs = static_cast<uint32_t>(HOUR / allowed);
         std::string rate;
@@ -809,65 +926,53 @@ void TestStartRate()
         std::string floor;
         int starters = 0;
         double most = 0.0;
-        int fewestOutside = std::numeric_limits<int>::max();
+        double mostFree = 0.0;
         for (float aggression : {-1.0f, -0.5f, 0.0f, 0.5f, 1.0f})
             for (float caution : TRAIT_CORNERS)
                 for (bool const group : {false, true})
                 {
                     std::string const corner = " (aggression " + Number(aggression) + " caution " + Number(caution) +
                                                (group ? " hold" : "") + ")";
-                    StartRun const share = SimulateStarter(aggression, caution, group, true, HOURS, v);
-                    StartRun const outside = SimulateStarter(aggression, caution, group, false, HOURS, v);
-                    int later = 0;
-                    for (uint32_t hour = 1; hour < HOURS; ++hour)
-                        later += share.perHour[hour];
-                    double const average = static_cast<double>(later) / static_cast<double>(HOURS - 1);
+                    StartRun const paying = SimulateStarter(aggression, caution, group, HOURS, v);
+                    StartRun const unpaid = SimulateStarter(aggression, caution, group, HOURS, free);
+                    double const average = later(paying);
                     most = std::max(most, average);
                     bool spaced = true;
-                    for (size_t i = 1; i < share.startsMs.size(); ++i)
-                        if (share.startsMs[i - 1] >= HOUR && share.startsMs[i] - share.startsMs[i - 1] < gapMs)
+                    for (size_t i = 1; i < paying.startsMs.size(); ++i)
+                        if (paying.startsMs[i - 1] >= HOUR && paying.startsMs[i] - paying.startsMs[i - 1] < gapMs)
                             spaced = false;
                     if (average > allowed || !spaced)
                         rate +=
                             corner + " " + Number(average) + " per hour" + (spaced ? "" : ", two starts close") + ";";
-                    if (share.lowestAfterStart < share.floor)
-                        floor += corner + " " + Number(share.lowestAfterStart) + " < " + Number(share.floor) + ";";
-                    if (outside.startsMs.empty())
+                    if (paying.lowestAfterStart < paying.floor)
+                        floor += corner + " " + Number(paying.lowestAfterStart) + " < " + Number(paying.floor) + ";";
+                    if (unpaid.startsMs.empty())
                     {
-                        if (!share.startsMs.empty())
-                            slows += corner + " starts only in the share;";
+                        if (!paying.startsMs.empty())
+                            slows += corner + " starts only with a cost;";
                         continue;
                     }
                     ++starters;
-                    for (uint32_t hour = 1; hour < HOURS; ++hour)
-                    {
-                        fewestOutside = std::min(fewestOutside, outside.perHour[hour]);
-                        if (outside.perHour[hour] + 1 < outside.perHour[0] || outside.perHour[hour] <= allowed)
-                        {
-                            slows += corner + " hour " + std::to_string(hour + 1) + " " +
-                                     std::to_string(outside.perHour[hour]) + " after " +
-                                     std::to_string(outside.perHour[0]) + ";";
-                            break;
-                        }
-                    }
+                    mostFree = std::max(mostFree, later(unpaid));
+                    if (average >= later(unpaid))
+                        slows += corner + " " + Number(average) + " per hour, without the cost " +
+                                 Number(later(unpaid)) + ";";
                 }
         std::string const cost = "start cost " + Number(v.startCost) + ": ";
-        std::printf("  %sshare at most %.3g starts per hour after the first (allowed %.3g); outside at least %d\n",
-                    cost.c_str(), most, allowed, fewestOutside);
-        Check(rate.empty() && most > 0.0, cost + "a starter in the share makes at most " + Number(allowed) +
+        std::printf("  %sat most %.3g starts per hour after the first (allowed %.3g); without the cost %.3g\n",
+                    cost.c_str(), most, allowed, mostFree);
+        Check(rate.empty() && most > 0.0, cost + "a starter makes at most " + Number(allowed) +
                                               " starts per hour after its first hour (most " + Number(most) + ")" +
                                               rate);
         Check(floor.empty(), cost + "no simulated start leaves the value below the entering floor" + floor);
-        Check(slows.empty() && starters > 0, cost + "outside the share the same starter never slows (" +
-                                                 std::to_string(starters) + " corners start, fewest " +
-                                                 std::to_string(fewestOutside) + " per hour)" + slows);
+        Check(slows.empty() && starters > 0, cost + "the same starter starts less often than without the cost (" +
+                                                 std::to_string(starters) + " corners start)" + slows);
     }
 }
 
 // Exit: no start leaves the value below the entering floor, for every trait corner (Aggression, Caution, Helpfulness
 // and Confidence at -1, 0 and +1, with and without the group hold), every colour a start may have and every balance
-// end, over the whole scale and at the edges; a start the bot does not pay for enters as before; only a start while
-// not engaged in the share pays
+// end, over the whole scale and at the edges; a join enters as before; only a start while not engaged pays
 void TestStartFloor()
 {
     EnthusiasmValues const defaults = Defaults();
@@ -928,9 +1033,8 @@ void TestStartFloor()
     Check(problem.empty() && starts > 0 && edges > 0, "no start leaves the value below the entering floor (" +
                                                           std::to_string(starts) + " starts, " + std::to_string(edges) +
                                                           " edges at floor plus cost, every trait corner)" + problem);
-    Check(PaysStart(true, false, true) && !PaysStart(false, false, true) && !PaysStart(true, true, true) &&
-              !PaysStart(true, false, false),
-          "only a start (not a join) while not engaged by a bot in the share pays");
+    Check(PaysStart(true, false) && !PaysStart(false, false) && !PaysStart(true, true),
+          "only a start (not a join) while not engaged pays");
 }
 }  // namespace
 
@@ -965,6 +1069,10 @@ int main()
     report("TestStartRate");
     TestStartFloor();
     report("TestStartFloor");
+    TestFightLine();
+    report("TestFightLine");
+    TestWillingShare();
+    report("TestWillingShare");
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
