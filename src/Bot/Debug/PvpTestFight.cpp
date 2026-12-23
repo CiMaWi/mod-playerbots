@@ -68,13 +68,15 @@ constexpr float BackRadius = 6.0f;  // yards from the saved position that count 
 
 constexpr char const* DuelUsage =
     "Usage: .playerbots pvptest duel <botA> <botB> [level=<n>|<lo>-<hi>] [at=<x,y,z,o,map>] [gap=<4-8>] [swap=0|1] "
-    "[seed=<n>] [situation=<name>] [stateA=<state>] [stateB=<state>] [end=<rule>] (a side may be alliance:1 or "
-    "horde:1; "
+    "[seed=<n>] [situation=<name>] [stateA=<state>] [stateB=<state>] [end=<rule>] [skillA=<1-99>] "
+    "[tacticsA=<+name,-name>] [tuneA=<key>:<value>+..] [withoutA=<action>+kind:<kind>] [..B=] (a side may be "
+    "alliance:1 or horde:1; "
     "state: hp:<%>+mana:<%>+cd:<spell>; end: gone:<s>[:a|b]+time:<s>)";
 constexpr char const* BrawlUsage =
     "Usage: .playerbots pvptest brawl <bot,bot,...> vs <bot,bot,...> [level=<n>|<lo>-<hi>] [at=<x,y,z,o,map>] "
     "[gap=<4-80>] [swap=0|1] [seed=<n>] [situation=<name>] [stateA=<state>] [stateB2=<state>] [open=a|b|both] "
-    "[end=<rule>] "
+    "[end=<rule>] [skillA=<1-99>] [tacticsA=<+name,-name>] [tuneA=<key>:<value>+..] "
+    "[withoutA=<action>+kind:<kind>] [..B=] "
     "(opposite factions; a side may be alliance:<n> or horde:<n>; state, for a side or its n-th bot: "
     "hp:<%>+mana:<%>+cd:<spell name or id, or trinket>+mob:<entry>/<%>; end: gone:<s>[:a|b]+time:<s>)";
 
@@ -167,6 +169,23 @@ bool ParseFightOption(std::string const& token, PvpTestFightParams& params, std:
 
     if (key == "end" && PvpTestSituation::ParseEndRule(value, params.End))
         return true;
+
+    std::string settingError;
+    PvpTestSettings::Option const setting = PvpTestSettings::Parse(key, value, params.Settings, settingError);
+    if (setting == PvpTestSettings::Option::Taken)
+        return true;
+
+    if ((key == "skilla" || key == "skillb") && !value.empty())
+    {
+        if (PvpTestSettings::ParseSkill(value, params.Settings[key == "skilla" ? 0 : 1].Skill, settingError))
+            return true;
+    }
+
+    if (!settingError.empty())
+    {
+        error = Acore::StringFormat("Bad option '{}': {}", token, settingError);
+        return false;
+    }
 
     error = Acore::StringFormat("Bad option '{}'. {}", token, params.Kind == "duel" ? DuelUsage : BrawlUsage);
     return false;
@@ -443,6 +462,7 @@ PvpTestFightJob::PvpTestFightJob(PvpTestFightParams const& params, PvpTestSide s
         sideRecord.Label = side.Label;
         sideRecord.Side = index == 0 ? 'A' : 'B';
         sideRecord.Faction = SideFaction(side);
+        _forced[index].Resolve(_params.Settings[index], sideRecord);
         for (size_t member = 0; member < side.Members.size(); ++member)
         {
             PvpTestBotRecord bot;
@@ -870,6 +890,7 @@ void PvpTestFightJob::SaveOriginsAndTeleport()
         if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(player))
         {
             botAI->Reset();
+            _forced[SideOf(index)].Post(botAI);
             // VT14: a side that is opened on keeps the open world's own rules until then
             if (PvpTestSituation::Opens(_params.Opens, SideOf(index)))
                 SetOnSight(botAI, true);
@@ -956,8 +977,10 @@ void PvpTestFightJob::UpdateArrive()
         if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(player))
         {
             bot.GearScore = botAI->GetEquipGearScore(player);
-            if (botAI->GetPvpSkill())
-                bot.Skill = botAI->GetPvpSkill();
+            // A forced skill may not be the bot's yet
+            uint8 const forcedSkill = _forced[side].Skill();
+            if (uint8 const skill = forcedSkill ? forcedSkill : botAI->GetPvpSkill())
+                bot.Skill = skill;
 
             botAI->SetPvpTestCounting(true);
         }
@@ -1546,6 +1569,9 @@ void PvpTestFightJob::FinishTearDown(bool timedOut)
         if (PlayerbotAI* botAI = player ? GET_PLAYERBOT_AI(player) : nullptr)
             botAI->SetPvpTestCounting(false);
     }
+
+    _forced[0].Release(_sideA.Members);
+    _forced[1].Release(_sideB.Members);
 
     for (size_t index = 0; index < _members.size(); ++index)
     {

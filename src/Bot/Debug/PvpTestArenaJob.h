@@ -18,17 +18,9 @@
 #include "Common.h"
 #include "ObjectGuid.h"
 #include "PvpTestRecord.h"
+#include "PvpTestSettings.h"
 #include "PvpTestUtil.h"
 #include "SharedDefines.h"
-
-namespace Tune
-{
-struct TuneSet;  // Tune.h
-}
-namespace Without
-{
-struct Set;  // Without.h
-}
 
 class Battleground;
 
@@ -63,26 +55,16 @@ struct PvpTestArenaParams
     std::string MatchId;
     std::string PlanId;
     uint32 PlanIndex = 0;
-    // G0a: the hidden skill forced on each side for this match only (0 = the bots keep their own), and the comp the
-    // plan drew each side for ("class/spec" per slot, empty when no comp was asked); both end up in the record
-    uint8 SkillA = 0;
-    uint8 SkillB = 0;
+    // What is forced on each side for this match only (PvpTestSettings.h), and the comp the plan drew each side for
+    // ("class/spec" per slot, empty when no comp was asked); both end up in the record
+    PvpTestSidesSettings Settings;
     std::vector<std::string> CompA;
     std::vector<std::string> CompB;
-    // G0c: the tactic mask edit of each side ("+x,-y" on the empty mask, "" = no tactic), unset = no tactics row
-    std::optional<std::string> TacticsA;
-    std::optional<std::string> TacticsB;
-    // VT5b: the settings of each side (Tune.h's text, checked by the command), unset = none
-    std::optional<std::string> TuneA;
-    std::optional<std::string> TuneB;
     // battlegrounds VB11a: how each side of a battleground plays (SidePlan::Order), unset = by the side plan as it is
     std::optional<std::string> PlanA;
     std::optional<std::string> PlanB;
     // test bench VT15b: the state the match is put into when its gates open, unset = the start as it is
     std::optional<BgStart::State> Start;
-    // VT17: what each side plays without (Without.h's text, checked by the command), unset = none
-    std::optional<std::string> WithoutA;
-    std::optional<std::string> WithoutB;
     // G0e: trace=1: the match keeps its match trace, and the bots leave a natural trace (when that tracer is on and
     // Playerbots.Natural.Trace.SampleEvery chooses the match)
     bool Trace = false;
@@ -144,7 +126,6 @@ private:
     void CaptureRoster();
     void CaptureScores(Battleground const* arena);
     void SetCounting(bool on);
-    void RestoreSkills();
     bool GatherTemplates(std::vector<std::string>& waiting);
     bool ApplyCopies(std::string& error);
     void RestoreCopies();
@@ -172,11 +153,8 @@ private:
     bool _startSent = false;
     bool _startSet = false;
     bool _acceptFallbackSent = false;
-    // G0a: forced skills were set on the bots (by CaptureRoster) and are restored from the profiles at tear-down
-    bool _skillsApplied = false;
-    // VT5b: the settings each side's row carries (null: none)
-    std::array<std::shared_ptr<Tune::TuneSet const>, 2> _tune{};
-    std::array<std::shared_ptr<Without::Set const>, 2> _without{};
+    // The settings forced on each side, given at the roster capture and taken away at the tear-down
+    std::array<PvpTestForcedSide, 2> _forced;
     // G0j-b: the templates' logins asked for, the copies were pinned, and those this job pinned (it unpins them)
     std::array<bool, 2> _templateLoginRequested{};
     bool _copiesApplied = false;

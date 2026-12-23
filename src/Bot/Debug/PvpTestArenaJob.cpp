@@ -14,7 +14,6 @@
 #include <unordered_map>
 
 #include "AiFactory.h"
-#include "AiObjectContext.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
 #include "Battleground.h"
@@ -22,7 +21,6 @@
 #include "BattlegroundQueue.h"
 #include "BattlegroundRV.h"
 #include "BgStartApply.h"
-#include "BotProfileMgr.h"
 #include "BotTactics.h"
 #include "CharacterCache.h"
 #include "DBCStores.h"
@@ -47,12 +45,8 @@
 #include "SidePlan.h"
 #include "StringFormat.h"
 #include "Tactics.h"
-#include "TestConstraints.h"
-#include "TestOrders.h"
 #include "Timer.h"
 #include "Transport.h"
-#include "Tune.h"
-#include "Without.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
@@ -243,37 +237,7 @@ PvpTestArenaJob::PvpTestArenaJob(PvpTestArenaParams const& params, PvpTestSide s
         sideRecord.TeamId = side.ArenaTeamId;
         sideRecord.Faction = index == 0 ? "alliance" : "horde";
         sideRecord.ForcedComp = index == 0 ? _params.CompA : _params.CompB;
-        if (uint8 const forcedSkill = index == 0 ? _params.SkillA : _params.SkillB)
-            sideRecord.ForcedSkill = forcedSkill;
-
-        std::optional<std::string> const& forcedTactics = index == 0 ? _params.TacticsA : _params.TacticsB;
-        uint32 forcedMask = 0;
-        std::string tacticsError;
-        if (forcedTactics && ApplyTacticMaskEdit(0, *forcedTactics, forcedMask, tacticsError))
-        {
-            sideRecord.ForcedTactics = *forcedTactics;
-            sideRecord.ForcedTacticMask = forcedMask;
-        }
-
-        std::optional<std::string> const& forcedTune = index == 0 ? _params.TuneA : _params.TuneB;
-        Tune::TuneSet tune;
-        std::string tuneError;
-        if (forcedTune && Tune::Parse(*forcedTune, tune, tuneError))
-        {
-            sideRecord.ForcedTune = Tune::Format(tune);
-            if (!tune.Empty())
-                _tune[index] = std::make_shared<Tune::TuneSet const>(tune);
-        }
-
-        std::optional<std::string> const& forcedWithout = index == 0 ? _params.WithoutA : _params.WithoutB;
-        Without::Set without;
-        std::string withoutError;
-        if (forcedWithout && AiObjectContext::ParseWithout(*forcedWithout, without, withoutError))
-        {
-            sideRecord.ForcedWithout = without.Empty() ? "none" : without.text;
-            if (!without.Empty())
-                _without[index] = std::make_shared<Without::Set const>(std::move(without));
-        }
+        _forced[index].Resolve(_params.Settings[index], sideRecord);
 
         for (size_t member = 0; member < side.Members.size(); ++member)
         {
@@ -705,16 +669,6 @@ bool PvpTestArenaJob::StartArena(std::string& error)
     return true;
 }
 
-namespace
-{
-// What a match gives a bot of a side travels as one order, taken on the bot's map thread at its next update
-void PostSideOrder(PlayerbotAI* botAI, TravelOrder order)
-{
-    order.postedMs = getMSTime();
-    TravelOrders::Post(botAI, std::move(order));
-}
-}  // namespace
-
 // Class, race, level, spec and gear score of the bots while all of them are online
 void PvpTestArenaJob::CaptureRoster()
 {
@@ -723,13 +677,7 @@ void PvpTestArenaJob::CaptureRoster()
     uint32 traced = 0;
     for (size_t index = 0; index < _record.Sides.size(); ++index)
     {
-        // G0a: the skill forced on this side, set once here before it is read into the record and counting starts
-        uint8 const forcedSkill = index == 0 ? _params.SkillA : _params.SkillB;
-        // G0c, CF.335, VT5b: the side's tactic set and settings, posted as the test constraint row tactics until the
-        // tear-down
-        uint32 const forcedMask = _record.Sides[index].ForcedTacticMask.value_or(0);
-        std::shared_ptr<Tune::TuneSet const> const& tune = _tune[index];
-        std::shared_ptr<Without::Set const> const& without = _without[index];
+        PvpTestForcedSide& forced = _forced[index];
         for (PvpTestBotRecord& bot : _record.Sides[index].Bots)
         {
             Player* player = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(bot.Guid));
@@ -742,27 +690,10 @@ void PvpTestArenaJob::CaptureRoster()
             bot.Spec = AiFactory::GetPlayerSpecName(player);
             if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(player))
             {
-                TravelOrder order;
-                if (forcedSkill)
-                {
-                    order.skill.emplace(forcedSkill, 0);
-                    _skillsApplied = true;
-                }
-
-                if (forcedMask || tune || without)
-                {
-                    order.on = TestConstraints::TACTICS;
-                    order.tactics = forcedMask;
-                    order.tune = tune;
-                    order.without = without;
-                }
-
-                if (order.on || order.skill)
-                    PostSideOrder(botAI, std::move(order));
-
+                forced.Post(botAI);
                 bot.GearScore = botAI->GetEquipGearScore(player);
                 // The posted skill is not the bot's yet
-                if (uint8 const skill = forcedSkill ? forcedSkill : botAI->GetPvpSkill())
+                if (uint8 const skill = forced.Skill() ? forced.Skill() : botAI->GetPvpSkill())
                     bot.Skill = skill;
 
                 bot.CopyOf = botAI->GetTactics().GetAttributeTemplate();
@@ -1081,35 +1012,6 @@ void PvpTestArenaJob::UpdateTearDown()
     FinishTearDown(pending);
 }
 
-// G0a: the forced skills were in memory only; the stored profile (never touched by the harness) gives them back. A bot
-// that logged out meanwhile reloads its profile at login.
-void PvpTestArenaJob::RestoreSkills()
-{
-    if (!_skillsApplied)
-        return;
-
-    for (PvpTestSide const* side : {&_sideA, &_sideB})
-    {
-        if (!(side == &_sideA ? _params.SkillA : _params.SkillB))
-            continue;
-
-        for (ObjectGuid const& guid : side->Members)
-        {
-            Player* player = ObjectAccessor::FindConnectedPlayer(guid);
-            PlayerbotAI* botAI = player ? GET_PLAYERBOT_AI(player) : nullptr;
-            if (!botAI)
-                continue;
-
-            auto const profile = BotProfileMgr::instance().Find(guid.GetCounter());
-            TravelOrder order;
-            order.skill.emplace(profile ? profile->Skill : 0, profile ? BotProfileMgr::FirstRoll(*profile) : 0);
-            PostSideOrder(botAI, std::move(order));
-        }
-    }
-
-    _skillsApplied = false;
-}
-
 // G0j-b: a copy template must be online for its talents and loadout (logged in once, waited for like a member, and
 // logged out at the tear-down); false when it failed the job (hosted away)
 bool PvpTestArenaJob::GatherTemplates(std::vector<std::string>& waiting)
@@ -1231,26 +1133,10 @@ void PvpTestArenaJob::FinishTearDown(bool timedOut)
     }
 
     SetCounting(false);
-    // CF.335: the sides' tactics rows, with their settings, end with the match
-    for (size_t index = 0; index < _record.Sides.size(); ++index)
-    {
-        PvpTestSideRecord const& side = _record.Sides[index];
-        if (!side.ForcedTacticMask.value_or(0) && !_tune[index] && !_without[index])
-            continue;
+    // The sides' tactics rows and forced skills end with the match
+    _forced[0].Release(_sideA.Members);
+    _forced[1].Release(_sideB.Members);
 
-        for (PvpTestBotRecord const& bot : side.Bots)
-        {
-            Player* player = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(bot.Guid));
-            if (PlayerbotAI* botAI = player ? GET_PLAYERBOT_AI(player) : nullptr)
-            {
-                TravelOrder order;
-                order.off = TestConstraints::TACTICS;
-                PostSideOrder(botAI, std::move(order));
-            }
-        }
-    }
-
-    RestoreSkills();
     RestoreCopies();
     if (NaturalTrace::Any())
         NaturalTrace::EndMatch(_record.MatchId);

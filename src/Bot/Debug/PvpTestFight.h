@@ -17,6 +17,7 @@
 #include "PvpTestFightRules.h"
 #include "PvpTestFightTable.h"
 #include "PvpTestRecord.h"
+#include "PvpTestSettings.h"
 #include "PvpTestSituation.h"
 #include "PvpTestUtil.h"
 
@@ -43,6 +44,8 @@ struct PvpTestFightParams
     std::array<std::array<PvpTestSituation::StartState, PvpTestFightTable::MaxMembers + 1>, 2> States;
     PvpTestSituation::Opener Opens = PvpTestSituation::Opener::Both;
     PvpTestSituation::EndRule End;
+    // skillA=, tacticsA=, tuneA=, withoutA= and their B, as for an arena match
+    PvpTestSidesSettings Settings;
 };
 
 // Damage, healing, killing blows and deaths of the bots of the running fights (the battleground scores do not exist in
@@ -188,6 +191,8 @@ private:
     // VT14: the creature on each bot (empty = none), and what the fight has seen so far
     std::vector<ObjectGuid> _creatures;
     PvpTestSituation::SightWatch _sight;
+    // Given when the bots are sent to the spot, taken away at the end of the tear-down
+    std::array<PvpTestForcedSide, 2> _forced;
     bool _statesSet = false;
     bool _met = false;  // the sides are in combat with each other
     PvpTestResult _result;

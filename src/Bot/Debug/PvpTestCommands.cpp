@@ -8,13 +8,10 @@
 #include <limits>
 #include <set>
 
-#include "AiObjectContext.h"
 #include "Battleground.h"
 #include "BattlegroundMgr.h"
 #include "BattlegroundRV.h"
 #include "BgStartApply.h"
-#include "BotProfileMgr.h"
-#include "BotTactics.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "DBCStores.h"
@@ -26,13 +23,11 @@
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
 #include "PvpTest.h"
+#include "PvpTestSettings.h"
 #include "Random.h"
 #include "SidePlan.h"
 #include "StringConvert.h"
 #include "StringFormat.h"
-#include "Tactics.h"
-#include "Tune.h"
-#include "Without.h"
 #include "World.h"
 #include "WorldSession.h"
 
@@ -63,55 +58,12 @@ constexpr char const* Usage =
     "[copyA=<template>] [copyB=<template>] (quote team names with spaces; tactics edits start from the empty mask, "
     "an empty value means no tactic; copyX: the side plays as lab copies of the template, which gives the skill)";
 
-// G0c, CF.335: a side's tactic set, an edit of the empty mask checked against the names here so the match starts
-// with a valid one. An edit that takes out a tactic of a base scope is refused: it is every bot's rule there (CF.342)
-bool ParseTactics(std::string const& value, std::optional<std::string>& tactics, std::string& error)
-{
-    uint32 mask = 0;
-    if (!ApplyTacticMaskEdit(0, value, mask, error))
-        return false;
-
-    uint32 kept = 0;
-    if (value.find('-') != std::string::npos && ApplyTacticMaskEdit(TACTIC_ALL_MASK, value, kept, error) &&
-        (TacticsWithBaseScope() & ~kept) != 0)
-    {
-        error = Acore::StringFormat(
-            "tactics '{}': {} cannot be switched off, their base scope makes them every "
-            "bot's rule there",
-            value, FormatTacticMask(TacticsWithBaseScope() & ~kept));
-        return false;
-    }
-
-    tactics = value;
-    return true;
-}
-
-bool ParseSkill(std::string const& value, uint8& skill, std::string& error)
-{
-    Optional<uint32> const number = Acore::StringTo<uint32>(value);
-    if (!number || *number < BotProfileMgr::MinSkill || *number > BotProfileMgr::MaxSkill)
-    {
-        error = Acore::StringFormat("Skill '{}' is not a number from {} to {}", value,
-                                    static_cast<uint32>(BotProfileMgr::MinSkill),
-                                    static_cast<uint32>(BotProfileMgr::MaxSkill));
-        return false;
-    }
-
-    skill = static_cast<uint8>(*number);
-    return true;
-}
-
 // What "arena" and "plan start" both take; a new option of both goes here
 struct MatchOptions
 {
     std::string MapKey = "random";
     std::optional<uint32> Seed;
-    std::optional<std::string> TacticsA;
-    std::optional<std::string> TacticsB;
-    std::optional<std::string> TuneA;
-    std::optional<std::string> TuneB;
-    std::optional<std::string> WithoutA;
-    std::optional<std::string> WithoutB;
+    PvpTestSidesSettings Sides;  // tacticsA=, tuneA=, withoutA=; "arena" adds skillA=
     bool Trace = false;
     PvpTestLevels Levels;
 };
@@ -126,6 +78,17 @@ enum class OptionResult
 OptionResult ParseMatchOption(std::string const& token, std::string const& key, std::string const& value,
                               MatchOptions& options, std::string& error)
 {
+    std::string sideError;
+    PvpTestSettings::Option const side = PvpTestSettings::Parse(key, value, options.Sides, sideError);
+    if (side == PvpTestSettings::Option::Bad)
+    {
+        error = Acore::StringFormat("Bad option '{}': {}", token, sideError);
+        return OptionResult::Bad;
+    }
+
+    if (side == PvpTestSettings::Option::Taken)
+        return OptionResult::Taken;
+
     if (key == "map")
         options.MapKey = ToLower(value);
     else if (key == "level")
@@ -139,49 +102,8 @@ OptionResult ParseMatchOption(std::string const& token, std::string const& key, 
     }
     else if (key == "seed" && Acore::StringTo<uint32>(value))
         options.Seed = *Acore::StringTo<uint32>(value);
-    else if (key == "tacticsa" || key == "tacticsb")
-    {
-        std::string tacticsError;
-        if (!ParseTactics(value, key == "tacticsa" ? options.TacticsA : options.TacticsB, tacticsError))
-        {
-            error = Acore::StringFormat("Bad option '{}': {}", token, tacticsError);
-            return OptionResult::Bad;
-        }
-    }
-    else if (key == "tunea" || key == "tuneb")
-    {
-        Tune::TuneSet set;
-        std::string tuneError;
-        if (!Tune::Parse(value, set, tuneError))
-        {
-            error = Acore::StringFormat("Bad option '{}': {}", token, tuneError);
-            return OptionResult::Bad;
-        }
-
-        (key == "tunea" ? options.TuneA : options.TuneB) = value;
-    }
-    else if (key == "withouta" || key == "withoutb")
-    {
-        Without::Set set;
-        std::string withoutError;
-        if (!AiObjectContext::ParseWithout(value, set, withoutError))
-        {
-            error = Acore::StringFormat("Bad option '{}': {}", token, withoutError);
-            return OptionResult::Bad;
-        }
-
-        (key == "withouta" ? options.WithoutA : options.WithoutB) = value;
-    }
     else if (key == "trace" && (value == "0" || value == "1"))
-    {
-        if (value == "1" && !sPlayerbotAIConfig.NaturalTraceConfig.Enable)
-        {
-            error = "trace=1 needs Playerbots.Natural.Trace.Enable = 1";
-            return OptionResult::Bad;
-        }
-
         options.Trace = value == "1";
-    }
     else
         return OptionResult::Unknown;
 
@@ -270,7 +192,7 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
         else if ((key == "skilla" || key == "skillb") && !value.empty())
         {
             std::string skillError;
-            if (!ParseSkill(value, key == "skilla" ? params.SkillA : params.SkillB, skillError))
+            if (!PvpTestSettings::ParseSkill(value, options.Sides[key == "skilla" ? 0 : 1].Skill, skillError))
                 return CommandFail(handler, skillError);
         }
         else if ((key == "plana" || key == "planb") && !value.empty())
@@ -320,7 +242,7 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
     if (params.Start && (options.MapKey != params.Start->Map || !BgStart::Fits(*params.Start, params.ArenaType)))
         return CommandFail(handler, "the state is for another map or names more bots than a side has");
 
-    if ((params.CopyA && params.SkillA) || (params.CopyB && params.SkillB))
+    if ((params.CopyA && options.Sides[0].Skill) || (params.CopyB && options.Sides[1].Skill))
         return CommandFail(handler, "copyA / copyB give the template's skill: leave skillA / skillB out");
 
     if ((params.CopyA || params.CopyB) && !LabCopyMgr::IsLabServer())
@@ -329,12 +251,7 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
     params.SideA = sides[0];
     params.SideB = sides[1];
     params.Seed = options.Seed ? *options.Seed : urand(1, std::numeric_limits<int32>::max());
-    params.TacticsA = options.TacticsA;
-    params.TacticsB = options.TacticsB;
-    params.TuneA = options.TuneA;
-    params.TuneB = options.TuneB;
-    params.WithoutA = options.WithoutA;
-    params.WithoutB = options.WithoutB;
+    params.Settings = options.Sides;
     params.Trace = options.Trace;
     params.Levels = options.Levels;
 
@@ -478,8 +395,8 @@ bool PvpTestMgr::HandlePlanStartCommand(ChatHandler* handler, char const* args)
         {
             std::vector<std::string> const skills = Split(value, ':');
             std::string skillError = "skill is <hi>:<lo>";
-            if (skills.size() != 2 || !ParseSkill(skills[0], plan->SkillHigh, skillError) ||
-                !ParseSkill(skills[1], plan->SkillLow, skillError))
+            if (skills.size() != 2 || !PvpTestSettings::ParseSkill(skills[0], plan->SkillHigh, skillError) ||
+                !PvpTestSettings::ParseSkill(skills[1], plan->SkillLow, skillError))
                 return CommandFail(handler,
                                    Acore::StringFormat("Bad option '{}': {}. {}", token, skillError, PlanUsage));
         }
@@ -492,12 +409,7 @@ bool PvpTestMgr::HandlePlanStartCommand(ChatHandler* handler, char const* args)
 
     plan->MapKey = options.MapKey;
     plan->SeedBase = options.Seed ? *options.Seed : urand(1, std::numeric_limits<int32>::max());
-    plan->TacticsA = options.TacticsA;
-    plan->TacticsB = options.TacticsB;
-    plan->TuneA = options.TuneA;
-    plan->TuneB = options.TuneB;
-    plan->WithoutA = options.WithoutA;
-    plan->WithoutB = options.WithoutB;
+    plan->Settings = options.Sides;
     plan->Trace = options.Trace;
     plan->Levels = options.Levels;
 
