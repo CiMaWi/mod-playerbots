@@ -4402,6 +4402,15 @@ std::uint32_t DeathsInRow(PlayerbotAI* botAI)
     return std::max<std::uint32_t>(1, botAI->awareness ? botAI->awareness->row : 0);
 }
 
+std::uint32_t SecondsSinceDeath(PlayerbotAI* botAI)
+{
+    if (!botAI->awareness || !botAI->awareness->died)
+        return 0;
+
+    std::uint32_t const wall = static_cast<std::uint32_t>(GetEpochTime().count());
+    return wall - std::min(wall, botAI->awareness->died);
+}
+
 bool RecoverFactsOf(PlayerbotAI* botAI, AwarenessRules::RecoverFacts& facts)
 {
     Store const* store = botAI->awareness.get();

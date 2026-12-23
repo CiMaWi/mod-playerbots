@@ -517,6 +517,8 @@ void LoadGraveSides();
 void ChooseHealer(PlayerbotAI* botAI);
 // The deaths in a row of the bot's last death (INTERFACE.md §3.5), 1 at least
 std::uint32_t DeathsInRow(PlayerbotAI* botAI);
+// GC6: the seconds since the death the bot lies dead from; 0 for a bot without a store or a death stamp
+std::uint32_t SecondsSinceDeath(PlayerbotAI* botAI);
 // AW9, AS15 (INTERFACE.md §3.6, §19.5): the facts a trigger may read in constant time: the recovery runs (after a
 // flight's end or a rise), the sickness aura of a bot that rose since its login; false for a bot without a store, dead,
 // in a battleground or led by a real player

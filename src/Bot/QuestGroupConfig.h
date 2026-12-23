@@ -35,7 +35,8 @@ extern ConfigFamily<QuestGroupConfig> const QuestGroupFamily;
 // PlayerbotAIConfig, whose header most of the module includes
 QuestGroupConfig& QuestGroupConfigStorage();
 
-// Groups-2 GR16 (GR.9): a company member's wish clocks (Playerbots.Company.*: GraceSeconds, HoldSeconds; defaults and
+// Groups-2 GR16 (GR.9): a company member's clocks (Playerbots.Company.*: GraceSeconds, HoldSeconds, and groups-3 GC6's
+// RaiseSeconds; defaults and
 // bounds CompanyRules::Clocks, Bounded), read at config load; a scenario overlay sets them to seconds. GR17 (GR.10):
 // KnowScore, the score from which a bot knows a person (CompanyRules::Knowing). A member of its own, not a second base:
 // MSVC fails on a config row's member pointer through a second base

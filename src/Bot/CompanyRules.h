@@ -349,13 +349,18 @@ inline uint32_t MasterFor(Who bot, uint32_t botGuid, Roster const& roster)
 
 // Whether a dead bot in a group waits to be raised instead of releasing at once (AutoReleaseSpiritAction): a bot whose
 // master is a person waits, as upstream; a random bot has no master, so it waits while a person shares its group (a
-// company). Account alts and self bots keep upstream's master test
-inline bool WaitsForRaise(Who bot, bool masterIsPerson, Roster const& roster)
+// company). Account alts and self bots keep upstream's master test. GC6 (GR.24): a random bot's wait ends once both its
+// death and its group's last fight lie raiseSeconds back; it then releases and runs back
+inline bool WaitsForRaise(Who bot, bool masterIsPerson, Roster const& roster, uint32_t sinceDeathSeconds,
+                          uint32_t sinceFightSeconds, uint32_t raiseSeconds)
 {
-    if (masterIsPerson)
-        return true;
+    if (bot != Who::RandomBot)
+        return masterIsPerson;
 
-    return bot == Who::RandomBot && Holds(roster, Who::Person);
+    if (!masterIsPerson && !Holds(roster, Who::Person))
+        return false;
+
+    return sinceDeathSeconds < raiseSeconds || sinceFightSeconds < raiseSeconds;
 }
 
 // GC5 (GR.23): whether a bot stands with a person, so nothing takes it away unsaid: a bot whose master is a person, as
@@ -604,17 +609,21 @@ struct Clocks
 {
     uint32_t graceSeconds = 60;
     uint32_t holdSeconds = 600;
+    uint32_t raiseSeconds = 120;  // GC6 (GR.24): a dead company bot's wait for a resurrection
 };
 constexpr uint32_t GRACE_SECONDS_MIN = 5;
 constexpr uint32_t GRACE_SECONDS_MAX = 600;
 constexpr uint32_t HOLD_SECONDS_MIN = 10;
 constexpr uint32_t HOLD_SECONDS_MAX = 7200;
+constexpr uint32_t RAISE_SECONDS_MIN = 5;
+constexpr uint32_t RAISE_SECONDS_MAX = 3600;
 
 inline Clocks Bounded(Clocks clocks)
 {
     clocks.graceSeconds = std::clamp(clocks.graceSeconds, GRACE_SECONDS_MIN, GRACE_SECONDS_MAX);
     clocks.holdSeconds =
         std::clamp(clocks.holdSeconds, std::max(HOLD_SECONDS_MIN, clocks.graceSeconds), HOLD_SECONDS_MAX);
+    clocks.raiseSeconds = std::clamp(clocks.raiseSeconds, RAISE_SECONDS_MIN, RAISE_SECONDS_MAX);
     return clocks;
 }
 

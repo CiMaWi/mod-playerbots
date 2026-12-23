@@ -755,13 +755,25 @@ void AfterRules()
     Roster const company = {person, random, alt};
     Roster const bots = {random2, random};
 
-    Check(WaitsForRaise(Who::RandomBot, false, company),
+    uint32_t const bound = Clocks{}.raiseSeconds;
+    Check(WaitsForRaise(Who::RandomBot, false, company, 0, 0, bound),
           "raise: a random bot in a person's group waits for a resurrection without a master");
-    Check(!WaitsForRaise(Who::RandomBot, false, bots) && !WaitsForRaise(Who::RandomBot, false, {random2, alt}),
+    Check(!WaitsForRaise(Who::RandomBot, false, bots, 0, 0, bound) &&
+              !WaitsForRaise(Who::RandomBot, false, {random2, alt}, 0, 0, bound),
           "raise: a random bot among bots releases at once, as before");
-    Check(WaitsForRaise(Who::AccountBot, true, company) && !WaitsForRaise(Who::AccountBot, false, company) &&
-              WaitsForRaise(Who::SelfBot, true, bots) && !WaitsForRaise(Who::SelfBot, false, company),
-          "raise: an alt or a self bot keeps upstream's master test");
+    // GC6 (GR.24): the wait ends once both the death and the group's last fight lie the bound back
+    Check(bound == 120 && WaitsForRaise(Who::RandomBot, false, company, bound - 1, bound, bound) &&
+              !WaitsForRaise(Who::RandomBot, false, company, bound, bound, bound) &&
+              !WaitsForRaise(Who::RandomBot, true, company, bound, bound, bound),
+          "raise: the wait for a raise ends at the bound");
+    Check(WaitsForRaise(Who::RandomBot, false, company, 10 * bound, 0, bound) &&
+              WaitsForRaise(Who::RandomBot, false, company, 10 * bound, bound - 1, bound),
+          "raise: while the group's fight goes on, or just ended, the bot still waits");
+    Check(WaitsForRaise(Who::AccountBot, true, company, 10 * bound, 10 * bound, bound) &&
+              !WaitsForRaise(Who::AccountBot, false, company, 0, 0, bound) &&
+              WaitsForRaise(Who::SelfBot, true, bots, 10 * bound, 10 * bound, bound) &&
+              !WaitsForRaise(Who::SelfBot, false, company, 0, 0, bound),
+          "raise: an alt or a self bot keeps upstream's master test, without a bound");
 
     Check(AsksAfterEnd(true, true, Kind::Dungeon, EndReason::Done) &&
               AsksAfterEnd(true, true, Kind::EliteQuest, EndReason::Deadline),
@@ -851,6 +863,9 @@ void WishTable()
     Clocks const low = Bounded({1, 1});
     Clocks const high = Bounded({100000, 100000});
     Clocks const under = Bounded({120, 30});
+    Check(Bounded({60, 600, 1}).raiseSeconds == RAISE_SECONDS_MIN &&
+              Bounded({60, 600, 100000}).raiseSeconds == RAISE_SECONDS_MAX && Bounded({}).raiseSeconds == 120,
+          "clocks: the raise bound, bounded, two minutes by default");
     Check(low.graceSeconds == GRACE_SECONDS_MIN && low.holdSeconds == HOLD_SECONDS_MIN &&
               high.graceSeconds == GRACE_SECONDS_MAX && high.holdSeconds == HOLD_SECONDS_MAX &&
               under.holdSeconds == 120 && Bounded({}).graceSeconds == 60 && Bounded({}).holdSeconds == 600,

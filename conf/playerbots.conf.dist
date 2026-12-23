@@ -1738,6 +1738,10 @@ Playerbots.QuestGroup.PlanSeconds = 600
 Playerbots.Company.GraceSeconds = 60
 Playerbots.Company.HoldSeconds = 600
 
+# A dead random bot in a person's group waits to be raised (groups-3 GR.24): once RaiseSeconds have passed since its
+# death and since the group's last fight ended, it releases and runs back. Bounds 5-3600.
+Playerbots.Company.RaiseSeconds = 120
+
 # A random bot invited by a person (groups-2 GR.10) knows the person from this acquaintance score on (about 20 per
 # group join, 5 per minute grouped, 10 per talk): below it the bot declines "stranger" unless the company pays on its
 # own; above it, how well it knows the person raises what joining is worth. Bounds 1-1000000.

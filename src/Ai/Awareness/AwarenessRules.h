@@ -4207,9 +4207,11 @@ inline DeadStep NextOfDead(DeadFacts const& facts)
         DeadReason healer = DeadReason::None;
         if (!facts.corpseHere)
             healer = DeadReason::CorpseAway;
-        else if (facts.deathsInRow >= ROW_HEALER_AT && !facts.ownedByPlayer)
+        // GC6 (GR.24): deaths in a row send no ghost to the healer while a living leader stands at its body
+        else if (facts.deathsInRow >= ROW_HEALER_AT && !facts.ownedByPlayer && !facts.leaderAtCorpse)
             healer = DeadReason::CorpseRunsExhausted;
-        else if (facts.deathsInRow >= ROW_DEADLY_AT && facts.corpseGround == Ground::Deadly && !facts.ownedByPlayer)
+        else if (facts.deathsInRow >= ROW_DEADLY_AT && facts.corpseGround == Ground::Deadly && !facts.ownedByPlayer &&
+                 !facts.leaderAtCorpse)
             healer = DeadReason::DeadlyGround;
         else if (facts.playerHold == PlayerHold::Healer)
             healer = DeadReason::CorpseCamped;
