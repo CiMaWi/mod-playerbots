@@ -19,27 +19,33 @@ namespace rogue
 using spec::HealthTier;
 using spec::Subject;
 
-// Survive: Evasion and Feint at low health, Cloak of Shadows at critical health, Vanish on threat
+// Survive (KC.202): Evasion at low health, Cloak of Shadows at critical health; on threat Feint (10 s), then Vanish
+// (3 min), each due only with an able tank
 inline constexpr auto SurviveRows =
-    spec::Rows(spec::Defensive("evasion", HealthTier::Low), spec::Defensive("feint", HealthTier::Low),
-               spec::Defensive("cloak of shadows", HealthTier::Critical), spec::Shed("vanish"));
+    spec::Rows(spec::Defensive("evasion", HealthTier::Low), spec::Defensive("cloak of shadows", HealthTier::Critical),
+               spec::Defensive("dismantle", HealthTier::Medium), spec::Shed("feint"), spec::Shed("vanish"));
+
+// The rotation band's head (KC.202): Kidney Shot, the stun that saves health, on the base's relieve pick; kept for a
+// caster's cast while it is also the Interrupt row's spell (CF.318)
+inline constexpr auto ReliefRow = spec::Rows(spec::Control("kidney shot on snare target", spec::ControlUse::Relieve));
+
+// Hold (KC.203): Blind, the longer hold, first; Gouge while Blind cools. The hold rule is the base's
+inline constexpr auto HoldRows = spec::Rows(spec::Control("blind"), spec::Control("gouge"));
 
 // Interrupt: Kick, Kidney Shot (a stun stops any cast of a unit it lands on: CF.125), Kick on an enemy healer
 inline constexpr auto InterruptRows = spec::Rows(spec::Interrupt("kick"), spec::Interrupt("kidney shot"),
                                                  spec::Interrupt("kick on enemy healer", spec::Who::EnemyHealer));
 
-// Move, at its head: Stealth on the engaged target (option "stealth") and on the approach to a target out of melee
-inline constexpr auto FormRows = spec::Rows(spec::Form("stealth").Instead("stealth").Option("stealth"),
-                                            spec::Form("stealth").When(spec::Trigger("enemy out of melee")));
+// Move, at its head: Stealth on the approach to a target out of melee
+inline constexpr auto FormRows = spec::Rows(spec::Form("stealth").When(spec::Trigger("enemy out of melee")));
 
-// Move: the stealth set's Sprint at an enemy flag carrier, Cheap Shot on a cast to interrupt, the set's Sprint
+// Move: the stealth set's Sprint at an enemy flag carrier, Cheap Shot on a cast to interrupt
 inline constexpr auto StealthMoveRows =
     spec::Rows(spec::MoveTool("sprint", spec::Purpose::Close).Instead("enemy flagcarrier near"),
                spec::Opener("cheap shot").When(spec::Trigger("kick")),
-               spec::Opener("cheap shot").When(spec::Trigger("kick on enemy healer")),
-               spec::MoveTool("sprint", spec::Purpose::Close).Instead("sprint"));
+               spec::Opener("cheap shot").When(spec::Trigger("kick on enemy healer")));
 
-// Move, after the spec openers: Sprint on the approach
+// Move, after the spec openers: Sprint on the approach, the one gap closer (KC.208)
 inline constexpr auto SprintRow = spec::Rows(spec::MoveTool("sprint", spec::Purpose::Close));
 
 // Move, its last rows: the stealth set's openers by position, Garrote as Ambush's link
@@ -50,6 +56,11 @@ inline constexpr auto PositionalOpenerRows =
 
 // Tricks of the Trade on the main tank: a Redirect row (CF.255)
 inline constexpr auto TricksRow = spec::Rows(spec::Redirect("tricks of the trade on main tank"));
+
+// KC16e-4: Tricks of the Trade on a damage dealer of the group in reach, below the tank's Redirect row (the tank's
+// threat first); the cooldown rows' cast gate is the spell's 30 s
+inline constexpr auto TricksDpsRow =
+    spec::Rows(spec::Cooldown("tricks of the trade on dps", spec::CooldownUse::Damage).When(spec::Grouped()));
 
 // Option "aoe": Blade Flurry on two enemies around the bot
 inline constexpr auto FlurryAoeRow = spec::Rows(spec::Aoe("blade flurry", spec::Centre::Self, 2).Option("aoe"));

@@ -868,6 +868,15 @@ void CoatCases()
               CoatEntry(Coat(duelist, onlySlowing, rogueSword), onlySlowing) == 0 &&
               CoatEntry(Coat(duelist, onlySlowing, rogueSword, true), onlySlowing) == 3775,
           "coat: the slowing poison is no stand-in for the others");
+    BuffBot miser = duelist;
+    miser.thrift = 1.0f;
+    miser.deathCopper = 0;
+    miser.earnCopperPerMinute = 0;
+    BuffBot miserHunts = miser;
+    miserHunts.slows = false;
+    Check(Coat(miser, threeKinds, rogueSword).use && Coat(miser, threeKinds, rogueSword, true).use &&
+              !Coat(miserHunts, threeKinds, rogueSword).use,
+          "coat: against players no rogue saves its poison, against creatures a thrifty one may");
     auto const mainOver = [&](BuffBot const& bot, PoisonKind kind)
     {
         std::vector<PoisonKind> kinds;

@@ -385,6 +385,31 @@ bool Retries(ItemUse::Cause cause)
            cause == ItemUse::Cause::Flight || cause == ItemUse::Cause::Seated || cause == ItemUse::Cause::Engine;
 }
 
+// A weapon's temporary enchantment, taken off for another
+struct WipedCoat
+{
+    std::uint32_t id;
+    std::uint32_t leftMs;
+    std::uint32_t charges;
+};
+
+WipedCoat WipeCoat(Player* bot, Item* weapon)
+{
+    // Taking the effect off writes the time left to the item
+    bot->ApplyEnchantment(weapon, TEMP_ENCHANTMENT_SLOT, false);
+    WipedCoat const coat{weapon->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT),
+                         weapon->GetEnchantmentDuration(TEMP_ENCHANTMENT_SLOT),
+                         weapon->GetEnchantmentCharges(TEMP_ENCHANTMENT_SLOT)};
+    weapon->ClearEnchantment(TEMP_ENCHANTMENT_SLOT);
+    return coat;
+}
+
+void GiveCoatBack(Player* bot, Item* weapon, WipedCoat const& coat)
+{
+    weapon->SetEnchantment(TEMP_ENCHANTMENT_SLOT, coat.id, coat.leftMs, coat.charges);
+    bot->ApplyEnchantment(weapon, TEMP_ENCHANTMENT_SLOT, true);
+}
+
 // The queue's next pick: Check first (a refusal at Check writes no row), then Use (its one row)
 bool UseNext(Player* bot, ItemUse::BuffState& state, std::uint32_t nowMs)
 {
@@ -427,7 +452,8 @@ bool UseNext(Player* bot, ItemUse::BuffState& state, std::uint32_t nowMs)
         }
 
         // a poison in another's place: the old one is wiped off when the bot can put the new one on, as a player
-        // cancels it; until then the weapon keeps it
+        // cancels it; the engine's check asks a bare weapon, so a refusal gives it back below
+        std::optional<WipedCoat> wiped;
         if (weapon && next.coat && weapon->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT))
         {
             if (bot->IsInCombat() || bot->isMoving() || bot->IsNonMeleeSpellCast(false))
@@ -435,8 +461,7 @@ bool UseNext(Player* bot, ItemUse::BuffState& state, std::uint32_t nowMs)
                 state.triedMs = nowMs;
                 return false;
             }
-            bot->ApplyEnchantment(weapon, TEMP_ENCHANTMENT_SLOT, false);
-            weapon->ClearEnchantment(TEMP_ENCHANTMENT_SLOT);
+            wiped = WipeCoat(bot, weapon);
         }
 
         ItemUse::Request const request = weapon ? ItemUse::OnItem(item, weapon, ItemUse::Caller::Buff)
@@ -452,6 +477,8 @@ bool UseNext(Player* bot, ItemUse::BuffState& state, std::uint32_t nowMs)
             cause = ItemUse::Check(bot, request, &engine);
         }
         state.triedMs = nowMs;
+        if (wiped && cause != ItemUse::Cause::None)
+            GiveCoatBack(bot, weapon, *wiped);
         if (cause == ItemUse::Cause::None)
         {
             state.queue.erase(state.queue.begin());
