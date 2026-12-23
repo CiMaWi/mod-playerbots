@@ -346,20 +346,13 @@ void PlayerChecks()
     wrapped.Note(1, 139, 0xFFFFFF00u);
     Check(wrapped.Pauses(100) && wrapped.CameBack(1, 139, 50, 200), "the clock may wrap");
 
-    Removed sets;
-    Check(!sets.SetWaits(1, 53338, Set::Mark, 1000), "a mark never set is set");
-    sets.NoteSet(1, 53338, Set::Mark, 1000);
-    Check(sets.SetWaits(1, 53338, Set::Mark, 1500) && !sets.SetWaits(1, 53338, Set::Mark, 1000 + MARK_WAIT_MS),
+    Removed marks;
+    Check(!marks.MarkWaits(53338, 1000), "a mark never set is set");
+    marks.NoteMark(53338, 1000);
+    Check(marks.MarkWaits(53338, 1500) && !marks.MarkWaits(53338, 1000 + MARK_WAIT_MS),
           "a mark set a moment ago waits, not for ever");
-    Check(sets.SetWaits(2, 53338, Set::Mark, 1500), "on another enemy too");
-    Check(!sets.SetWaits(1, 47865, Set::Mark, 1500), "another mark does not");
-    sets.NoteSet(1, 47813, Set::DamageOverTime, 1000);
-    Check(sets.SetWaits(1, 47813, Set::DamageOverTime, 1500) && !sets.SetWaits(2, 47813, Set::DamageOverTime, 1500) &&
-              !sets.SetWaits(1, 47813, Set::DamageOverTime, 1000 + AGAIN_WAIT_MS),
-          "removed damage over time waits on that enemy only");
-    sets.NoteSet(1, 5782, Set::Other, 1000);
-    Check(!sets.SetWaits(1, 5782, Set::Other, 1500), "a control does not wait");
-    Check(!sets.Pauses(1500) && !sets.CameBack(1, 53338, 100, 1500), "a mark is no dispel");
+    Check(!marks.MarkWaits(47865, 1500), "another mark does not");
+    Check(!marks.Pauses(1500) && !marks.CameBack(1, 53338, 100, 1500), "a mark is no dispel");
 }
 }  // namespace
 
