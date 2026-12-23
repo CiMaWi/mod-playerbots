@@ -81,6 +81,7 @@ private:
         uint32 ClosesUpSinceMs = 0;
         std::optional<BgSide::Point> WaitsAt;
         uint32 GivesWaySinceMs = 0;  // 0: it does not
+        bool Gathers = false;        // was sent to the muster point by the last pass
         BgSide::PersonWatch Person;  // of a person only
     };
 

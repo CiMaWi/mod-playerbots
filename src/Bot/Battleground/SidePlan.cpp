@@ -489,10 +489,24 @@ void SidePlan::Gather(OneSide& side, SideState const& state, MapRules const& rul
     for (Member const& member : state.Members)
         if (std::optional<Task> const& task = side.Holders[member.Id].Task; task && gathers(*task) && !member.Human)
             goers.push_back({member.Id, member.At, member.Alive, task->At});
-    for (MemberId const id :
-         side.Muster.Waiting(goers, *rules.MusterAt, rules.Muster, rules.MusterSeconds * IN_MILLISECONDS, state.NowMs,
-                             rules.MusterKeeps))
+    std::vector<MemberId> const waiting =
+        side.Muster.Waiting(goers, *rules.MusterAt, rules.Muster, rules.MusterSeconds * IN_MILLISECONDS, state.NowMs,
+                            rules.MusterKeeps);
+    for (MemberId const id : waiting)
         side.Holders[id].Task->WaitsAt = rules.MusterAt;
+
+    auto const there = std::count_if(goers.begin(), goers.end(), [&](Muster::Goer const& goer)
+                                     { return goer.Alive && Straight(goer.At, *rules.MusterAt) <= MUSTER_RADIUS; });
+    for (Muster::Goer const& goer : goers)
+    {
+        Holder& holder = side.Holders[goer.Id];
+        bool const gathers = goer.Alive && std::ranges::find(waiting, goer.Id) != waiting.end();
+        if (goer.Alive && gathers != holder.Gathers)
+            WorldLog::Decision(goer.Id, WorldLogFormat::DecisionKind::SideTurn, gathers ? "gathers" : "sets_out",
+                               WordOf(holder.Task->Key.Kind), static_cast<float>(there),
+                               {{"yards", Straight(goer.At, *rules.MusterAt)}}, _match);
+        holder.Gathers = gathers;
+    }
 }
 
 void SidePlan::TurnBack(SideMatch const& match, TeamId team, uint32 nowMs)
