@@ -258,7 +258,9 @@ bool StartFarStop(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Q
             GoalApply::OrderNotStarted(goals);
             return false;
         }
-        RpgStatus::Start(botAI, RpgStatus::TripTo(PositionOf(place)), word);
+        NewRpgInfo::Travel trip = RpgStatus::TripTo(PositionOf(place));
+        trip.groupStop = order.node;
+        RpgStatus::Start(botAI, std::move(trip), word);
         GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
         WriteRouteRow(bot, goals);
         Planner::BotState const& state = botAI->planner;

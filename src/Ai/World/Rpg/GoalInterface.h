@@ -577,6 +577,8 @@ struct RouteGoal
     std::uint32_t farStopNode{0};
     std::uint8_t farStopTrips{0};
     bool farStopArrived{false};
+    // Planner-7 PX2c: the node of the trip under way that the newest plan's stop has left (RefreshRoute); 0: none
+    std::uint32_t tripLeft{0};
 };
 
 enum class RouteStep : std::uint8_t
@@ -593,6 +595,14 @@ struct RouteNext
     QuestOrder const* order{nullptr};  // into the held route
 };
 
+// The group's far stop is done with (arrived counts, a failed trip, an order replaced): the next one counts anew
+inline void ForgetFarStop(RouteGoal& goal)
+{
+    goal.farStopNode = 0;
+    goal.farStopTrips = 0;
+    goal.farStopArrived = false;
+}
+
 // An interlude ended and the route goal it interrupted goes on: its executor did not end the order it ran, so the
 // route gives that order again (unless a newer route replaced it meanwhile, or waited behind it: RefreshRoute)
 inline void ResumeRoute(RouteGoal& goal)
@@ -606,6 +616,8 @@ inline void ResumeRoute(RouteGoal& goal)
         return;
     if (goal.running && !goal.replaced && goal.next > 0)
         --goal.next;
+    if (goal.replaced)
+        ForgetFarStop(goal);
     goal.running.reset();
     goal.replaced = false;
     goal.held = false;
@@ -753,7 +765,7 @@ constexpr std::size_t MAX_DANGER = MAX_EMPTIED;
 // A block still holds at nowMs
 inline bool BlockHolds(Block const& block, std::uint32_t nowMs, std::uint32_t blockMs)
 {
-    return nowMs - block.sinceMs < blockMs;
+    return static_cast<std::int32_t>(nowMs - block.sinceMs) < static_cast<std::int32_t>(blockMs);
 }
 
 // The goals whose product is experience or money: a grind or a gather gains XP without a log change
@@ -1153,6 +1165,11 @@ struct OrderAtPlan
     std::optional<std::uint32_t> mapId{};
     bool leaves{false};
     std::function<bool(std::uint32_t)> inLog{};
+    // Planner-7 PX2c: the node of the group's far stop that the bot's status travels to (NewRpgInfo::Travel::groupStop;
+    // 0: no such trip, or a member's plan without a share), and the zone of a node (0 or left out: not known, so no
+    // other node is in it)
+    std::uint32_t trip{0};
+    std::function<std::uint32_t(std::uint32_t)> zone{};
 
     bool Breaks() const { return died || emptied || stalled; }
 };
@@ -1211,13 +1228,16 @@ inline bool GoesOnAs(QuestOrder const& running, QuestOrder const& order,
 // when the order began while this plan was asked (P2: it is this plan's to keep or replace). Each plan taken judges
 // anew. Groups-guilds WS17b (WS.48): a questing group's share (at.share) replaces an order at another node than its
 // first stop unless the executor holds a target, and then at that target's end; an order at the share's first node goes
-// on
+// on. Planner-7 PX2c: a trip to the group's far stop that is under way (at.trip) also goes on when the new stop lies in
+// the zone of its node. A replaced order leaves its trip (tripLeft, EndsLeftTrip). A far teleport drops the goals and
+// keeps the trip, so a share also leaves a trip that no order holds any more, when it gives an order elsewhere
 inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh, OrderAtPlan const& at = {})
 {
     bool const provisional = std::exchange(goal.provisional, false);
     // planner-2 PT9: the earlier plan's row; TakeGoals sets it again after this plan's switch
     goal.rowDue = false;
     goal.toTargetEnd = false;
+    goal.tripLeft = 0;
     goal.given = 0;
     goal.goesOn = false;
     if (goal.farOrder)  // questing-3 QT3b: a far goal's order is no near route's; the plan's switch decides on it
@@ -1265,8 +1285,14 @@ inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh, OrderAt
     // Groups and guilds WS20f2 (WS.84): a running trip to the group's stop (a far stop's order) goes on when the newer
     // share names the same stop (its first stop past a service stop in front); the share's order there comes after
     // the arrival (next 0)
-    bool const tripKept = goal.running && !same && goal.running->stop == QuestStopKind::Far && goal.running->node &&
-                          stop && stop->node == goal.running->node;
+    bool const farRuns = goal.running && goal.running->stop == QuestStopKind::Far && goal.running->node;
+    bool const ownTrip = farRuns && goal.running->node == at.trip;
+    auto const sameZone = [&at, stop]()
+    {
+        std::uint32_t const zone = at.zone && stop->node ? at.zone(at.trip) : 0;
+        return zone && zone == at.zone(stop->node);
+    };
+    bool const tripKept = farRuns && !same && stop && (stop->node == goal.running->node || (ownTrip && sameZone()));
     auto const ends = [&]()
     {
         return first ? provisional || !QuestInRoute(fresh, *goal.running) || (elsewhere && !at.targetInHand)
@@ -1275,6 +1301,10 @@ inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh, OrderAt
     goal.replaced = goal.running.has_value() && !same && (at.Breaks() || (!tripKept && ends()));
     goal.held = goal.running.has_value() && !same && !goal.replaced;
     goal.toTargetEnd = goal.held && elsewhere && !tripKept;
+    bool const left =
+        ownTrip ? goal.replaced && !tripKept
+                : at.trip && !goal.running && at.share && first && stop && stop->node != at.trip && !sameZone();
+    goal.tripLeft = left ? at.trip : 0;
     goal.heldAt = 0;
     if (goal.held && fresh)
         for (std::size_t index = 0; index < fresh->orders.size() && !goal.heldAt; ++index)
@@ -1927,6 +1957,8 @@ inline bool EndOrder(BotGoals& goals, QuestOrderEnd end, std::uint64_t log, std:
     std::optional<QuestOrder> const order = std::exchange(goals.route.running, std::nullopt);
     goals.route.replaced = false;
     goals.route.held = false;
+    if (end == QuestOrderEnd::Replaced)
+        ForgetFarStop(goals.route);
     OrderFail const cause = FailOfEnd(end, reached);
     if (!order || cause == OrderFail::None || !remember)
         return false;
@@ -2364,6 +2396,8 @@ inline RouteNext NextFar(BotGoals& goals, std::uint32_t node, NodeMemory const& 
         return {};
     }
     ++goal.farTrips;
+    goals.run.judged = false;
+    goals.run.danger = false;
     return {RouteStep::Trip, &order};
 }
 
@@ -2379,7 +2413,9 @@ inline void FarTripNotStarted(BotGoals& goals)
 // (`arrived`, FAR_ARRIVED_YARDS, read on the bot's map thread), the trip to it, given again only after the bot was
 // taken from it (Run::outside), at most FAR_TRIPS trips; a trip that ended by itself short of the place failed (the
 // caller ends the order unreached, which remembers the node, and the group's stop `failed`). There: the order itself,
-// and `arrivedNow` once (the arrival's row, value the trips). The counts belong to one node: a new far stop counts anew
+// and `arrivedNow` once (the arrival's row, value the trips). The counts belong to one node: a new far stop counts
+// anew. Planner-7 PX2c: a trip that itself ended `arrived` is there too, also past FAR_ARRIVED_YARDS of the node (as in
+// NextFar). An arrival ends the count of the trips, and a trip begins with no end judged
 enum class FarStopStep : std::uint8_t
 {
     Trip,
@@ -2399,25 +2435,27 @@ inline FarStopNext NextFarStop(BotGoals& goals, QuestOrder const& order, bool ar
     RouteGoal& goal = goals.route;
     if (goal.farStopNode != order.node)
     {
+        ForgetFarStop(goal);
         goal.farStopNode = order.node;
-        goal.farStopTrips = 0;
-        goal.farStopArrived = false;
     }
-    if (arrived)
+    bool const tripArrived = goal.farStopTrips > 0 && !goals.run.outside && goals.run.judged &&
+                             goals.run.lastOutcome == StatusEnd::Outcome::Arrived;
+    if (tripArrived || arrived)
     {
         FarStopNext const next{FarStopStep::Order, !goal.farStopArrived, goal.farStopTrips};
         goal.farStopArrived = true;
+        goal.farStopTrips = 0;
         return next;
     }
     if (goal.farStopTrips > 0 && (!goals.run.outside || goal.farStopTrips >= FAR_TRIPS))
     {
         FarStopNext const next{FarStopStep::Failed, false, goal.farStopTrips};
-        goal.farStopNode = 0;
-        goal.farStopTrips = 0;
-        goal.farStopArrived = false;
+        ForgetFarStop(goal);
         return next;
     }
     ++goal.farStopTrips;
+    goals.run.judged = false;
+    goals.run.danger = false;
     return {FarStopStep::Trip, false, goal.farStopTrips};
 }
 
@@ -2471,6 +2509,18 @@ inline std::size_t RouteOptionOf(Goals::Ranked const& ranked, std::uint32_t targ
         if (ranked.options[index].targetType == Goals::TargetType::Route && ranked.options[index].target == target)
             return index;
     return ranked.options.size();
+}
+
+// Planner-7 PX2c: whether the running trip to the group's far stop at node `trip` (0: no such trip) ends now because
+// the group has left that stop. Never while something carries the bot (`carried`: a transport, a flight, a teleport):
+// the mark stays and is read again after the landing. A trip that no order holds any more (a far teleport dropped the
+// goals) ends only for a plan with a route to start
+inline bool EndsLeftTrip(BotGoals const& goals, std::uint32_t trip, bool carried)
+{
+    if (!trip || goals.route.tripLeft != trip || carried)
+        return false;
+    return goals.route.running || (goals.plan && goals.plan->ranked.ok &&
+                                   RouteOptionOf(goals.plan->ranked, 0) < goals.plan->ranked.options.size());
 }
 
 // Questing-3 QT13: whether a plan taken writes the route goal's row again (TakeGoals, after the plan's switch), for

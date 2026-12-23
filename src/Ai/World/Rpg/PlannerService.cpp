@@ -48,6 +48,7 @@
 #include "NewRpgStatusEnd.h"
 #include "NewRpgTriggers.h"
 #include "NodeOffers.h"
+#include "NodeZones.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
 #include "PersonInvites.h"
@@ -57,6 +58,7 @@
 #include "PlannerIndexes.h"
 #include "PlannerInternal.h"
 #include "PlannerPool.h"
+#include "PlannerQuestInternal.h"
 #include "PlannerRouteCost.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -196,6 +198,33 @@ bool TargetInHand(PlayerbotAI* botAI, GoalApply::BotGoals const& goals)
     NewRpgInfo::DoQuest const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
     return goals.route.running && doing && doing->order && !doing->targetGuid.IsEmpty() &&
            SameOrder(doing->order->order, *goals.route.running);
+}
+
+// Planner-7 PX2c: the node of the group's far stop the bot's status travels to; 0: no such trip
+uint32 GroupTripOf(PlayerbotAI* botAI)
+{
+    NewRpgInfo::Travel const* travel = std::get_if<NewRpgInfo::Travel>(&botAI->rpgInfo.data);
+    return travel ? travel->groupStop : 0;
+}
+
+// The zone of a travel node (NodeZones, as the far picks read it); 0: not known
+uint32 ZoneOfNode(uint32 node)
+{
+    std::shared_ptr<NodeZones const> const zones = Zones();
+    return zones ? zones->ZoneOf(TravelGraph::Instance().IndexOfId(node)) : 0;
+}
+
+// Planner-7 PX2c: a trip to a far stop the group has left ends as replaced (GoalApply::EndsLeftTrip), as an order's
+// executor ends a replaced order: no failure and no memory, and the idle step gives the new route's first order. O(1)
+void EndLeftTrip(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals)
+{
+    bool const carried = bot->GetTransport() || bot->IsInFlight() || bot->IsBeingTeleported();
+    if (!GoalApply::EndsLeftTrip(goals, GroupTripOf(botAI), carried))
+        return;
+    goals.route.tripLeft = 0;
+    if (std::optional<QuestOrder> const order = goals.route.running)
+        GoalApply::EndRouteOrder(goals, *order, QuestOrderEnd::Replaced, LogNow(bot), getMSTime(), BlockMs(), false);
+    RpgStatus::End(botAI, StatusEnd::Outcome::Interrupted, {.word = STOP_LEFT_WORD});
 }
 
 // Groups-guilds WS20a2 (WS.78): the running status against the fresh plan (GoalApply::YieldAtPlan) with its inputs: the
@@ -487,10 +516,13 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     // Groups and guilds WS17c (WS.48): a questing group's share replaces a running order at another stop at once, or
     // at the end of the target the executor holds for it (RefreshRoute; TargetEnded in the planner's tick); an order
     // at the share's first stop goes on. A help order is no exception any more: it too finishes its target first
-    at.share = (botAI->planner.purposeBits & STATE_PURPOSE_KIND_BIT) &&
-               QuestGroupBoard::Instance().ReadShare(bot->GetGUID().GetRawValue());
+    bool const questing = botAI->planner.purposeBits & STATE_PURPOSE_KIND_BIT;
+    at.share = questing && QuestGroupBoard::Instance().ReadShare(bot->GetGUID().GetRawValue());
     if (at.share)
         at.targetInHand = TargetInHand(botAI, goals);
+    // A member's plan without a share (a new roster's plan is still being made) says nothing about the group's stop
+    at.trip = questing && !at.share ? 0 : GroupTripOf(botAI);
+    at.zone = ZoneOfNode;
     // Planner-5 PY17a: the new route's orders are tested as StartRoute tests them. The log is read once a take, and
     // only for a running order or the row that names the first order (LogFirstStop)
     at.mapId = bot->GetMapId();
@@ -815,6 +847,8 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
         if ((!doing || doing->targetGuid.IsEmpty()) && GoalApply::TargetEnded(state.goals->route))
             NewRpgInternal::MarkOrderReplaced(botAI, *state.goals->route.running, true);
     }
+    if (state.goals && state.goals->route.tripLeft)
+        EndLeftTrip(botAI, bot, *state.goals);
 
     uint32 const now = getMSTime();
     if (state.goals)

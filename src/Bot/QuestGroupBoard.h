@@ -333,10 +333,12 @@ public:
     void Update();
 
     // playerbots qgroup form <bot> <bot> [<bot> <bot>] | list | check <bot> [members=N] [version=V] [held=yes|no]
-    // [shared=yes|no]
+    // [shared=yes|no] | fail <bot>
     static bool HandleFormCommand(ChatHandler* handler, char const* args);
     static bool HandleListCommand(ChatHandler* handler, char const* args);
     static bool HandleCheckCommand(ChatHandler* handler, char const* args);
+    // Planner-7 PX2c: the group's held stop ends `failed`, as by the bot's own failed order there; a test's cheat
+    static bool HandleFailCommand(ChatHandler* handler, char const* args);
     // WS18i (WS.67): playerbots group show [bot] [members=N]; read only
     static bool HandleShowCommand(ChatHandler* handler, char const* args);
 

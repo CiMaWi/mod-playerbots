@@ -318,6 +318,8 @@ struct NewRpgInfo
     {
         WorldPosition dest{};
         std::string place;  // a GM order's place (`playerbots route go`): its first route is logged
+        // Planner-7 PX2c: the node of the group's far stop the trip goes to; 0: another trip
+        uint32 groupStop{0};
     };
     // RPG_ERRANDS: a trip through stops near the bot (WorldTravel::PlanTrip, ErrandRules.h); at each stop the bot does
     // every errand assigned there: sell, buy (a bag by worth, the shopping list) and repair at its vendor, turn in

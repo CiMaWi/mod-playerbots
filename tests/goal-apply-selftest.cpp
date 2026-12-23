@@ -2864,6 +2864,18 @@ void FarRoute()
         NoteStatusEnd(other, StatusEnd::Outcome::Finished, false);
         other.run.outside = false;
         bool const failed = step(other, f.node, none).step == RouteStep::Done && other.stallRow.has_value();
+        // The review's f-4: the same after an earlier danger end in the run, which no later end replaces
+        BotGoals later;
+        TakePlan(later, farPlan({a}), 1000);
+        holdFar(later);
+        NoteStatusEnd(later, StatusEnd::Outcome::Danger, false);
+        bot = {0, 0.0f, 0.0f};
+        step(later, f.node, none);
+        bot = {0, f.x + 139.0f, f.y};
+        NoteStatusEnd(later, StatusEnd::Outcome::Arrived, false);
+        later.run.outside = false;
+        Check(is(step(later, f.node, none), RouteStep::Order, f),
+              "far (f-4): a far trip's arrival counts after an earlier danger end (mutant: the trip keeps it)");
         Check(trip && order && failed,
               "far (PW6): a far trip whose status ended `arrived` is the arrival even 139 yd short of the order's "
               "place; another end there fails the trip as before (mutant: the yards test alone stalls it)");
@@ -3096,6 +3108,246 @@ void MemberFarStop()
               "far stop: a trip not started is not counted; there, the order with one arrival row; a new far stop "
               "counts anew");
     }
+}
+
+// Planner-7 PX2c: an arrival by the trip's own end counts for the group's far stop, with the small faults beside it
+void FarStopArrival()
+{
+    using Word = QuestOrderWord;
+    QuestOrder far = OrderAt(3, 3, Word::Field, {{7, 0, 2}}, 1);
+    far.stop = QuestStopKind::Far;
+    auto const endsArrived = [](BotGoals& goals) { NoteStatusEnd(goals, StatusEnd::Outcome::Arrived, true); };
+    for (bool const dangerBefore : {false, true})
+    {
+        BotGoals goals;
+        goals.run.running = true;
+        if (dangerBefore)
+            NoteStatusEnd(goals, StatusEnd::Outcome::Danger, true);
+        NextFarStop(goals, far, false);
+        endsArrived(goals);
+        FarStopNext const there = NextFarStop(goals, far, false);  // over FAR_ARRIVED_YARDS from the node
+        endsArrived(goals);                                        // a later near order's own end
+        FarStopNext const again = NextFarStop(goals, far, false);
+        Check(there.step == FarStopStep::Order && there.arrivedNow && there.trips == 1 &&
+                  again.step == FarStopStep::Trip && again.trips == 1,
+              dangerBefore
+                  ? "far stop (h-1): the same after an earlier danger end (mutant: the trip keeps the judged end)"
+                  : "far stop (h-1, f-3): a trip that itself ended arrived is there, and a near order's end "
+                    "later is no arrival (mutants: read by the yards alone, the trips not cleared)");
+    }
+    {
+        BotGoals goals;
+        goals.run.running = true;
+        NextFarStop(goals, far, false);
+        NoteStatusEnd(goals, StatusEnd::Outcome::Stuck, true);
+        Check(NextFarStop(goals, far, false).step == FarStopStep::Failed,
+              "far stop (h-1): a trip that got stuck still fails the order");
+    }
+    {
+        BotGoals goals;
+        goals.run.running = true;
+        NextFarStop(goals, far, false);
+        NextFarStop(goals, far, true);
+        FarStopNext const back = NextFarStop(goals, far, false);
+        Check(back.step == FarStopStep::Trip && back.trips == 1,
+              "far stop (f-3): the same stop later in the goal begins with a trip (mutant: failed before any trip)");
+    }
+    {
+        Block block;
+        block.sinceMs = 1000;
+        bool const early = BlockHolds(block, 999, 500);  // a caller's clock read just before the block's
+        block.sinceMs = std::numeric_limits<std::uint32_t>::max() - 100;
+        bool const wraps = BlockHolds(block, 100, 500) && !BlockHolds(block, 500, 500);
+        Check(early && wraps, "block (f-5): it holds for a clock read just before it began, and over the clock's wrap");
+    }
+}
+
+// Planner-7 PX2c: a running trip to the group's far stop when a newer share comes. A stop elsewhere ends it; the same
+// stop, or one in the zone of the trip's, does not; while something carries the bot it waits, and the mark is read
+// again ashore. The same for a trip whose goals a far teleport dropped
+void GroupTripEnds()
+{
+    using Word = QuestOrderWord;
+    constexpr std::uint32_t ZONE_FAR = 11;
+    constexpr std::uint32_t ZONE_NEAR = 1;
+    NodeMemory const none;
+    auto const anyOpen = [](QuestOrderNeed const&) { return true; };
+    QuestOrder trip = OrderAt(3, 3, Word::Field, {{7, 0, 2}}, 1);
+    trip.stop = QuestStopKind::Far;
+    QuestOrder const atStop = OrderAt(3, 3, Word::HandIn, {{8, ORDER_HAND_IN, 1}}, 1);  // the trip's node, other work
+    QuestOrder const mate = OrderAt(5, 3, Word::Field, {{8, 0, 2}}, 1);                 // its zone, another node
+    QuestOrder const elsewhere = OrderAt(0, 0, Word::Field, {{7, 1, 2}}, 0);
+    QuestOrder farElsewhere = OrderAt(9, 9, Word::Field, {}, 2);  // on another map: a far order that expects nothing
+    farElsewhere.stop = QuestStopKind::Far;
+    QuestOrder const unzoned = OrderAt(8, 8, Word::Field, {{7, 1, 2}}, 0);
+    QuestOrder service = OrderAt(1, 1, Word::Way, {}, 0);
+    service.stop = QuestStopKind::Service;
+    auto const zoneOf = [&](std::uint32_t node) -> std::uint32_t
+    {
+        return node == trip.node || node == mate.node ? ZONE_FAR : node == elsewhere.node ? ZONE_NEAR : 0;
+    };
+    auto const planOf = [](std::vector<QuestOrder> orders)
+    {
+        auto plan = std::make_shared<Goals::GoalPlan>(*RouteOf(std::move(orders)));
+        plan->ranked.ok = true;
+        Goals::Option route;
+        route.kind = Goals::GoalKind::Quest;
+        route.targetType = Goals::TargetType::Route;
+        plan->ranked.options = {route};
+        return plan;
+    };
+    // `held`: the bot's goals hold the trip's order; else a far teleport dropped them
+    auto const onTrip = [&](bool held)
+    {
+        BotGoals goals;
+        if (!held)
+            return goals;
+        TakePlan(goals, planOf({trip}), 1000);
+        goals.run.running = true;
+        NextOrderOnMap(goals, anyOpen, none, 0, true);
+        NextFarStop(goals, trip, false);
+        return goals;
+    };
+    OrderAtPlan share;
+    share.share = true;
+    share.mapId = 0;
+    share.leaves = true;
+    share.trip = trip.node;
+    share.zone = zoneOf;
+
+    struct Row
+    {
+        char const* name;
+        std::vector<QuestOrder> fresh;
+        bool ends;
+    };
+    std::vector<Row> const rows = {{"same", {trip}, false},
+                                   {"same node", {atStop}, false},
+                                   {"service, same", {service, trip}, false},
+                                   {"zone", {mate}, false},
+                                   {"service, zone", {service, mate}, false},
+                                   {"elsewhere", {elsewhere, mate}, true},
+                                   {"service, elsewhere", {service, elsewhere}, true},
+                                   {"far elsewhere", {farElsewhere}, true},
+                                   {"no zone known", {unzoned}, true}};
+    struct Rule
+    {
+        bool zones;    // the zones are read
+        bool carries;  // what carries the bot is read
+        bool ends;     // the mark is read at all (the rule before: a trip runs to its end)
+        bool nodes;    // the trip's node is named (without it every trip is kept or none)
+    };
+    auto const wrongCells = [&](Rule const& rule)
+    {
+        std::string wrong;
+        for (bool const held : {true, false})
+            for (Row const& row : rows)
+                for (bool const carried : {false, true})
+                {
+                    BotGoals goals = onTrip(held);
+                    OrderAtPlan at = share;
+                    if (!rule.zones)
+                        at.zone = {};
+                    if (!rule.nodes)
+                        at.trip = 0;
+                    TakePlan(goals, planOf(row.fresh), 2000, at);
+                    bool const ends = rule.ends && EndsLeftTrip(goals, trip.node, carried && rule.carries);
+                    // What waited aboard ends ashore, without another plan
+                    bool const ashore = rule.ends && EndsLeftTrip(goals, trip.node, false);
+                    if (ends != (row.ends && !carried) || ashore != row.ends)
+                        wrong += std::string(row.name) + (held ? "" : " dropped") + (carried ? " aboard" : "") + "; ";
+                }
+        return wrong;
+    };
+    std::string const wrong = wrongCells({true, true, true, true});
+    Check(wrong.empty(),
+          "PX2c: a stop elsewhere ends the group's trip, the same stop or one in its zone does not, and "
+          "aboard it waits for the landing");
+    if (!wrong.empty())
+        std::printf("  trip wrong: %s\n", wrong.c_str());
+    Check(!wrongCells({false, true, true, true}).empty(), "PX2c mutant: the zones are not read");
+    Check(!wrongCells({true, false, true, true}).empty(), "PX2c mutant: aboard is ignored");
+    Check(!wrongCells({true, true, false, true}).empty(), "PX2c mutant: a left trip runs to its end");
+    Check(!wrongCells({true, true, true, false}).empty(), "PX2c mutant: the trip is not named to the plan");
+
+    // The zone counts only under way: work at the far stop is replaced by a stop in the same zone, as before
+    BotGoals atPlace = onTrip(true);
+    OrderAtPlan working = share;
+    working.trip = 0;
+    TakePlan(atPlace, planOf({mate}), 2000, working);
+    Check(
+        OrderReplaced(atPlace) && !EndsLeftTrip(atPlace, 0, false),
+        "PX2c: a far stop's order at its place is replaced by a stop in the same zone (mutant: the zone read always)");
+
+    // Kept for the zone: held, not to a target's end, and the share's order follows the arrival
+    BotGoals zoneKept = onTrip(true);
+    TakePlan(zoneKept, planOf({mate}), 2000, share);
+    Check(
+        zoneKept.route.held && !zoneKept.route.toTargetEnd && !TargetEnded(zoneKept.route) && !OrderReplaced(zoneKept),
+        "PX2c: a trip kept for its zone is held, and the next tick does not end it (mutant: toTargetEnd set)");
+
+    // A later plan names the old stop again before the landing: the mark goes. A death leaves a trip that is kept
+    BotGoals back = onTrip(true);
+    TakePlan(back, planOf({elsewhere}), 2000, share);
+    bool const marked = EndsLeftTrip(back, trip.node, false);
+    TakePlan(back, planOf({trip}), 3000, share);
+    BotGoals died = onTrip(true);
+    OrderAtPlan death = share;
+    death.died = true;
+    TakePlan(died, planOf({mate}), 2000, death);
+    Check(marked && !EndsLeftTrip(back, trip.node, false) && !OrderReplaced(back) &&
+              !EndsLeftTrip(died, trip.node, false),
+          "PX2c: a plan that names the old stop again clears the mark, and a death alone ends no kept trip");
+
+    // The end: no failure, no memory, no plan asked; the new route's first order follows, and the old stop later in
+    // the goal begins with a first trip
+    BotGoals ended = onTrip(true);
+    ended.slot.Set(Typed(Goals::GoalKind::Quest, Goals::TargetType::Route, Goals::ROUTE_REASON, 0));
+    TakePlan(ended, planOf({elsewhere, trip}), 2000, share);
+    bool const remembered = EndRouteOrder(ended, trip, QuestOrderEnd::Replaced, 11, 2000, 600000, false);
+    bool const asks = AsksAtStatusEnd(ended, StatusEnd::Outcome::Interrupted);
+    NoteStatusEnd(ended, StatusEnd::Outcome::Interrupted, true);
+    RouteNext const next = NextOrderOnMap(ended, anyOpen, none, 0, true);
+    bool const follows = next.order && next.order->node == elsewhere.node;
+    ContinueRun(ended);
+    FarStopNext const later = NextFarStop(ended, trip, false);
+    Check(!remembered && !ended.stallRow && !asks && follows && later.step == FarStopStep::Trip && later.trips == 1,
+          "PX2c: a left trip's end remembers nothing and asks no plan, the new first order follows, and the old stop "
+          "later is a first trip (mutant: the trips not forgotten, so it fails at once)");
+    // The same where an interlude took the bot from the trip before the plan came
+    BotGoals taken = onTrip(true);
+    OrderAtPlan errand = share;
+    errand.trip = 0;
+    TakePlan(taken, planOf({elsewhere, trip}), 2000, errand);
+    NextOrderOnMap(taken, anyOpen, none, 0, true);
+    ContinueRun(taken);
+    Check(NextFarStop(taken, trip, false).step == FarStopStep::Trip,
+          "PX2c: an order replaced while an interlude ran forgets its trips too");
+
+    // Between two shares (a new roster) a member's plan is its own route: the trip goes on, and the next share decides
+    BotGoals between = onTrip(true);
+    OrderAtPlan unshared = share;
+    unshared.share = false;
+    unshared.trip = 0;
+    TakePlan(between, planOf({OrderAt(0, 0, Word::Field, {{9, 0, 2}}, 0)}), 2000, unshared);
+    bool const goesOn = !EndsLeftTrip(between, trip.node, false);
+    TakePlan(between, planOf({trip}), 3000, share);
+    bool const kept = !EndsLeftTrip(between, trip.node, false) && !OrderReplaced(between);
+    TakePlan(between, planOf({elsewhere}), 4000, share);
+    Check(goesOn && kept && EndsLeftTrip(between, trip.node, false),
+          "PX2c: a member's plan without a share ends no trip, the next share decides (mutant: the trip named to it)");
+
+    // A trip no order holds ends only for a plan with a route to start
+    BotGoals idle = onTrip(false);
+    auto bare = std::make_shared<Goals::GoalPlan>(*planOf({elsewhere}));
+    bare->ranked.options.clear();
+    TakePlan(idle, bare, 2000, share);
+    BotGoals lone = onTrip(false);
+    OrderAtPlan alone = share;
+    alone.share = false;
+    TakePlan(lone, planOf({elsewhere}), 2000, alone);
+    Check(!EndsLeftTrip(idle, trip.node, false) && !EndsLeftTrip(lone, trip.node, false),
+          "PX2c: a trip no order holds goes on for a plan with nothing to start and for a lone bot's plan");
 }
 
 void FarStops()
@@ -4448,6 +4700,8 @@ int main()
     OrderToItsEnd();
     FarRoute();
     MemberFarStop();
+    FarStopArrival();
+    GroupTripEnds();
     FarStops();
     SeenEmpty();
     DangerMemory();

@@ -96,6 +96,54 @@ bool QuestGroupBoard::HandleListCommand(ChatHandler* handler, char const* /*args
     return true;
 }
 
+bool QuestGroupBoard::HandleFailCommand(ChatHandler* handler, char const* args)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("QuestGroupBoard::HandleFailCommand");
+    std::vector<std::string_view> const words = GroupPurposeRules::Words(args ? args : "");
+    if (words.size() != 1)
+    {
+        handler->SendErrorMessage("QGROUP fail: refused, usage fail <bot>");
+        return false;
+    }
+    std::string const name(words.front());
+    Player* bot = ObjectAccessor::FindPlayerByName(name);
+    if (!bot)
+    {
+        handler->SendErrorMessage("QGROUP fail: refused, {} is not online", name);
+        return false;
+    }
+
+    uint64 const self = bot->GetGUID().GetRawValue();
+    QuestGroupBoard& board = Instance();
+    uint32 id = 0;
+    uint32 node = 0;
+    bool away = false;
+    {
+        std::lock_guard<std::mutex> lock(board._state->mutex);
+        auto const group = board._state->memberGroup.find(self);
+        auto const found = group != board._state->memberGroup.end() ? board._state->groups.find(group->second)
+                                                                    : board._state->groups.end();
+        if (found != board._state->groups.end())
+        {
+            id = found->first;
+            node = found->second.stop.hold.Held().node;
+            auto const own = found->second.members.find(self);
+            away = own == found->second.members.end() || own->second.away;
+        }
+    }
+    if (!node || away)
+    {
+        handler->SendErrorMessage("QGROUP fail: refused, {}", !id     ? "the bot is in no questing group"
+                                                              : !node ? "the group holds no stop"
+                                                                      : "the bot is away from its group");
+        return false;
+    }
+
+    board.NoteOrderFailed(self, node);
+    handler->PSendSysMessage("QGROUP fail: group {} node {}", id, node);
+    return true;
+}
+
 bool QuestGroupBoard::HandleCheckCommand(ChatHandler* handler, char const* args)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("QuestGroupBoard::HandleCheckCommand");
