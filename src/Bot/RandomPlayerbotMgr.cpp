@@ -1776,6 +1776,11 @@ bool RandomPlayerbotMgr::ProcessBot(uint32 bot)
     Player* player = GetPlayerBot(botGUID);
     PlayerbotAI* botAI = player ? GET_PLAYERBOT_AI(player) : nullptr;
 
+    // A forced open-world fight of the test harness owns its bots until they are back where they came from (no expiry
+    // logout either)
+    if (player && PvpTestMgr::HoldsForFight(botGUID))
+        return false;
+
     uint32 isValid = LadderMgr::Instance().IsAway(bot) ? 0 : GetEventValue(bot, "add");
     if (!isValid)
     {
@@ -1829,10 +1834,6 @@ bool RandomPlayerbotMgr::ProcessBot(uint32 bot)
     }
 
     if (!player->IsInWorld())
-        return false;
-
-    // A forced open-world fight of the test harness owns its bots until they are back where they came from
-    if (PvpTestMgr::HoldsForFight(player->GetGUID()))
         return false;
 
     // Playerbots.ArenaOnly.SpreadContinents: a waiting bot stands on its home continent (at login and after a match;
@@ -1902,6 +1903,10 @@ bool RandomPlayerbotMgr::ProcessBot(Player* bot)
         return false;
 
     if (bot->InBattlegroundQueue())
+        return false;
+
+    // Also here: the "random bot update" action comes this way, without ProcessBot(uint32)
+    if (PvpTestMgr::HoldsForFight(bot->GetGUID()))
         return false;
 
     uint32 botId = bot->GetGUID().GetCounter();

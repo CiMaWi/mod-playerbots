@@ -273,6 +273,7 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
     data.traced = static_cast<uint8>(data.traced & ~TRACED_ATTACK);
     data.attackCalls = 0;
     data.attackedAt = 0;
+    ResetWalk(data);
     // PV4: a target below, above or out of sight is held only when the approach's region search finds a way to it (the
     // search the walk's first tick would run); else it is passed over for the next look
     if (tierOf(target) != 0 &&
@@ -311,7 +312,13 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
     // A fight or a pause holds the pursuit's clock, never restarts it (QuestExecRules.h); the combat actions fight
     bool const inCombat = bot->IsInCombat();
     uint32 const sinceLast = data.lastEngage ? GetMSTimeDiffToNow(data.lastEngage) : 0;
-    Pause const pause = Planner::QuestExec::Pursue(data.engagedMs, data.ticking, inCombat, sinceLast);
+    Unit* unit = inCombat ? nullptr : botAI->GetUnit(data.targetGuid);
+    Creature* creature = unit ? unit->ToCreature() : nullptr;
+    float const yards = creature ? bot->GetDistance(creature) : 0.0f;
+    // In reach, so no walk (below): only such a tick counts toward the pursuit
+    bool const inReach = creature && yards <= QUEST_ENGAGE_YARDS;
+    bool const inSight = inReach && bot->IsWithinLOSInMap(creature);
+    Pause const pause = Planner::QuestExec::Pursue(data.engagedMs, data.ticking, inCombat, inSight, sinceLast);
     if (pause != Pause::None)
         Trace(bot, "pause", pause == Pause::Combat ? "combat" : "gap", data.engagedMs / 1000.0f, data.questId,
               {{"entry", static_cast<float>(data.targetGuid.GetEntry())}, {"gap", sinceLast / 1000.0f}});
@@ -319,8 +326,6 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
         return false;
     data.lastEngage = getMSTime();
 
-    Unit* unit = botAI->GetUnit(data.targetGuid);
-    Creature* creature = unit ? unit->ToCreature() : nullptr;
     if (!creature || !creature->IsAlive())
     {
         ClearTarget(data);  // killed (its corpse goes to the loot) or gone: the log says whether it counted
@@ -345,7 +350,6 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
     if (creature->GetExactDist(data.targetPos) > QUEST_TARGET_MOVED_YARDS)
         data.targetPos = WorldPosition(bot->GetMapId(), creature->GetPositionX(), creature->GetPositionY(),
                                        creature->GetPositionZ());
-    float const yards = bot->GetDistance(creature);
 
     // A switch needs a target twice as close, so equally near creatures do not take turns; on an order only to one of
     // the held kind, which its pick chose by worth (questing-2 QS25b). Groups-guilds WS18e: a mate's foe is not
@@ -361,8 +365,6 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
             return true;
     }
 
-    bool const inReach = yards <= QUEST_ENGAGE_YARDS;
-    bool const inSight = inReach && bot->IsWithinLOSInMap(creature);
     // Planner-3 PV4: a kill or loot target reached and not seen (a use or cast has its own sight handling, QS29); a
     // mate's foe (WS18e) is the mate's fight, not the order's work, and is not passed over for it
     bool const killOrLoot = !data.assist && (data.work == static_cast<uint8>(Planner::QuestExec::Work::Kill) ||

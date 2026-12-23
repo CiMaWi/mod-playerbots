@@ -7,5 +7,9 @@
 #include "HasAvailableLootValue.h"
 #include "LootObjectStack.h"
 #include "Playerbots.h"
+#include "Upkeep.h"
 
-bool HasAvailableLootValue::Calculate() { return !AI_VALUE(LootObject, "nearest loot").IsEmpty(); }
+bool HasAvailableLootValue::Calculate()
+{
+    return !Upkeep::LeavesLoot(botAI) && !AI_VALUE(LootObject, "nearest loot").IsEmpty();
+}

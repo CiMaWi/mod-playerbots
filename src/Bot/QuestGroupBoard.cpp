@@ -527,6 +527,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                             auto own = std::make_shared<Planner::Goals::RoutePlan>(plan.route);
                             own->orders = member.route.orders;
                             own->yellowTakes = member.yellowTakes;  // WS20c: the log's accept and drop read its own
+                            own->safeVisits = member.safeVisits;    // PY18a: the sick gate reads its own share
                             own->worth = member.route.worth;
                             for (size_t f = 0; f < own->farRoutes.size() && f < member.farShares.size(); ++f)
                             {
@@ -761,6 +762,9 @@ QuestGroupBoard::Leave QuestGroupBoard::Leaving(uint64 member, bool activity, ui
     State::Member& state = own->second;
     Planner::QuestGroupRules::Tuning const& tuning = QuestGroupConfigStorage();
     uint32 const now = getMSTime();
+    // PY15c: not judged while it waits, so an open review is read afterwards
+    if (Planner::QuestGroupRules::LeaveWaits(state.killedMs, now))
+        return leave;
 
     // An activity leaves at once, when it was chosen as a member (a goal of before the join is not the group's choice);
     // groups-2 GR26b: a trip of its own to another continent than the group's stop, whenever it was chosen

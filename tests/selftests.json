@@ -810,6 +810,7 @@
         {
             "file": "group-purpose-selftest.cpp",
             "includes": [
+                "src/Ai/World/Rpg",
                 "src/Bot"
             ],
             "success": "group-purpose: \\d+ passed, 0 failed"
@@ -2239,6 +2240,13 @@
                 "src/Ai/Base/Survival"
             ],
             "success": "drink-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "shelter-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival"
+            ],
+            "success": "shelter-rules: \\d+ passed, 0 failed"
         },
         {
             "file": "regroup-rules-selftest.cpp",

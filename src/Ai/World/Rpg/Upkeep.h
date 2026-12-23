@@ -24,6 +24,8 @@ bool Granted(Player* bot, UpkeepKind kind, bool persistentBot);
 void Note(Player* bot, UpkeepKind kind, char const* source, uint32 id = 0, int64 amount = 0);
 // The food cheat (Playerbots.BotCheats "food"): eating and drinking without an item, for every bot granted Food
 bool FoodCheat(PlayerbotAI* botAI);
+// SickLeavesLoot (UpkeepRules.h) of the bot now: the status first, so a healthy bot at work pays one compare
+bool LeavesLoot(PlayerbotAI* botAI);
 // The equipped ammo while the bot still holds some of it, else 0: the core never clears PLAYER_AMMO_ID when the
 // quiver runs empty
 uint32 EquippedAmmoId(Player const* bot);

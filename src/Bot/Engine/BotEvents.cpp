@@ -17,6 +17,7 @@
 #include "Live.h"
 #include "LoadoutSwap.h"
 #include "Log.h"
+#include "NewRpgAction.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -237,10 +238,12 @@ public:
             botAI->Notify(BotEvents::EnemyCast);
     }
 
-    // Item use, awareness and the enemy picture hear every cast; item use every cancel
+    // Item use, awareness and the enemy picture hear every cast, item use every cancel, a quest object's use its opening
+    // spell (planner-5 PY23)
     void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* /*spellInfo*/, bool /*skipCheck*/) override
     {
         ItemUse::OnSpellCast(spell, caster);
+        NewRpgDoQuestAction::NoteOpened(spell, caster);
         Awareness::OnSpellCast(spell, caster);
         EnemyPicture::OnSpellCast(spell, caster);
     }

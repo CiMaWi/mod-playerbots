@@ -62,6 +62,7 @@ using ItemUse::CoatingStats;
 using ItemUse::InControl;
 using ItemUse::ItemsOf;
 using ItemUse::PoisonKindOf;
+using ItemUse::PoisonKindOfEnchant;
 using ItemUse::RoleOf;
 using ItemUse::ViewOfWeapon;
 using ItemUse::WeightsOf;
@@ -81,6 +82,14 @@ ItemUse::Ahead AheadOf(PlayerbotAI* botAI, Player* bot)
     if (Group const* group = bot->GetGroup(); group && group->GetMembersCount() > 1)
         return ItemUse::Ahead::Group;
     return ItemUse::Ahead::None;
+}
+
+// The bot stands in a battleground or an arena: one it is only queued for is ahead too, so the way in is asked for
+// itself
+bool InMatch(Player* bot)
+{
+    Map const* map = bot->FindMap();
+    return map && map->IsBattlegroundOrArena();
 }
 
 // What the bot holds of the buff slots' items and the long auras on it, read in one pass each
@@ -317,6 +326,11 @@ ItemUse::BuffBot BuffBotOf(PlayerbotAI* botAI, Player* bot, Holdings const& held
     buffBot.control = InControl(botAI, bot);
     buffBot.classMask = 1u << (bot->getClass() - 1);
     buffBot.reach = held.reach;
+    constexpr uint32 SPELL_MUTILATE_RANK_1 = 1329;
+    // class matchups VM10: in a battleground or an arena, or by the console's word; not while only queued, when the bot
+    // still fights creatures
+    buffBot.slows = ahead == ItemUse::Ahead::Battleground && (InMatch(bot) || !bot->InBattlegroundQueue());
+    buffBot.stacks = bot->HasSpell(SPELL_MUTILATE_RANK_1);  // the Assassination talent: Envenom spends the stacks
     return buffBot;
 }
 
@@ -351,8 +365,9 @@ std::vector<HandPick> PickCoats(Player* bot, ItemUse::BuffBot const& buffBot, Ho
             Item* weapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, COAT_SLOTS[hand]);
             if (!weapon)
                 continue;
-            ItemUse::CoatPick const pick = ItemUse::PickCoating(buffBot, coatList, held.records, coatStats,
-                                                                ViewOfWeapon(weapon), hand == 1, coatKinds);
+            ItemUse::CoatPick const pick =
+                ItemUse::PickCoating(buffBot, coatList, held.records, coatStats, ViewOfWeapon(weapon), hand == 1,
+                                     coatKinds, PoisonKindOfEnchant(held.coat[hand]));
             if (pick.index < 0)
                 continue;
             coats.push_back({pick, COAT_SLOTS[hand]});
@@ -409,6 +424,19 @@ bool UseNext(Player* bot, ItemUse::BuffState& state, std::uint32_t nowMs)
         {
             state.queue.erase(state.queue.begin());
             continue;
+        }
+
+        // a poison in another's place: the old one is wiped off when the bot can put the new one on, as a player
+        // cancels it; until then the weapon keeps it
+        if (weapon && next.coat && weapon->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT))
+        {
+            if (bot->IsInCombat() || bot->isMoving() || bot->IsNonMeleeSpellCast(false))
+            {
+                state.triedMs = nowMs;
+                return false;
+            }
+            bot->ApplyEnchantment(weapon, TEMP_ENCHANTMENT_SLOT, false);
+            weapon->ClearEnchantment(TEMP_ENCHANTMENT_SLOT);
         }
 
         ItemUse::Request const request = weapon ? ItemUse::OnItem(item, weapon, ItemUse::Caller::Buff)
@@ -468,7 +496,8 @@ bool BuffAheadTrigger::IsActive()
         return true;
 
     ItemUse::BuffState const& state = items->buffs;
-    if (static_cast<std::uint8_t>(AheadOf(botAI, bot)) != state.seenAhead || items->aheadSerial != state.seenSerial)
+    if (static_cast<std::uint8_t>(AheadOf(botAI, bot)) != state.seenAhead || InMatch(bot) != state.seenMatch ||
+        items->aheadSerial != state.seenSerial)
         return true;
 
     std::uint32_t const now = getMSTime();
@@ -483,10 +512,12 @@ bool UseBuffItemsAction::Execute(Event /*event*/)
     ItemUse::BuffState& state = items.buffs;
     std::uint32_t const now = getMSTime();
     ItemUse::Ahead const ahead = AheadOf(botAI, bot);
-    bool const changed =
-        !state.started || static_cast<std::uint8_t>(ahead) != state.seenAhead || items.aheadSerial != state.seenSerial;
+    bool const match = InMatch(bot);
+    bool const changed = !state.started || static_cast<std::uint8_t>(ahead) != state.seenAhead ||
+                         match != state.seenMatch || items.aheadSerial != state.seenSerial;
     state.started = true;
     state.seenAhead = static_cast<std::uint8_t>(ahead);
+    state.seenMatch = match;
     state.seenSerial = items.aheadSerial;
     // the next queued use; a buff meal holds the bot until its buff is there, a fight ends the wait
     auto const useNext = [&]
@@ -562,8 +593,11 @@ bool UseBuffItemsAction::Execute(Event /*event*/)
         ItemUse::UsableEntry const& entry = held.list[static_cast<std::size_t>(hand.pick.index)];
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::ItemBuff, ItemUse::CoatChoice(hand.pick),
                            ItemUse::BuffReasonWord(hand.pick.reason), hand.pick.score, {}, entry.item.entry);
-        if (hand.pick.use)
-            state.queue.push_back(ItemUse::BuffUse{entry.item.guid, entry.item.entry, hand.slot});
+        if (!hand.pick.use)
+            continue;
+        ItemUse::BuffUse use{entry.item.guid, entry.item.entry, hand.slot};
+        use.coat = true;
+        state.queue.push_back(use);
     }
     for (EnchantPieces::ScrollUse const& use : scrolls)
     {
