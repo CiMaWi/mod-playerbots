@@ -916,6 +916,12 @@ int SuppliedCases(bool print, bool countsAll, bool ignoresPath, bool ignoresWord
     listed.impossible = "items";
     expect("listed for its items, held", verdicts({listed}, {{HELM, 4}, {GAUNTLETS, 2}}), "yes");
     expect("listed for its items, one short", verdicts({listed}, {{HELM, 3}, {GAUNTLETS, 2}}), "impossible");
+    // 288 and 2848: a creature drops the item in the data, so the executor refuses nothing; the list alone closes them
+    QuestRecord unrefused = ItemQuest(QUEST, {{HELM, 4}});
+    unrefused.objectives[0].sourceKinds = SourceBit(SourceKind::Corpse);
+    unrefused.impossible = "items";
+    expect("listed for a lootable item, held", verdicts({unrefused}, {{HELM, 4}}), "yes");
+    expect("listed for a lootable item, one short", verdicts({unrefused}, {{HELM, 3}}), "impossible");
     listed.impossible = "ours";
     expect("listed with another word, held", verdicts({listed}, {{HELM, 4}, {GAUNTLETS, 2}}), "impossible");
     expect("listed with another word, nothing held", verdicts({listed}, {}), "impossible");
@@ -930,7 +936,7 @@ void SuppliedQuests()
     SuppliedCases(true, false, false);
     Check(SuppliedCases(false, true, false) == 2, "supplied: the mutant that counts worn and banked units is caught");
     Check(SuppliedCases(false, false, true) == 2, "supplied: the mutant that takes the path's units is caught");
-    Check(SuppliedCases(false, false, false, true) == 1, "supplied: the mutant that ignores the items word is caught");
+    Check(SuppliedCases(false, false, false, true) == 2, "supplied: the mutant that ignores the items word is caught");
     Check(SuppliedCases(false, false, false, false, true) == 1,
           "supplied: the mutant that opens a row of any word is caught");
     // A chain's later quest is judged when it comes: the refusal still ends the chain's worth

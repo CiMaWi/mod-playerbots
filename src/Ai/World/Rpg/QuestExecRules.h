@@ -315,14 +315,15 @@ inline Work RefusedWork(QuestRecord const& quest, std::uint8_t team)
     return team < SIDES && quest.refused[team] ? static_cast<Work>(quest.refused[team] - 1) : Work::Count;
 }
 
-// WPC44a: whether the executor refuses the quest for its items alone and it asks for nothing but items. A kill or an
-// event beside the items disqualifies it even where the executor does that work: a refused quest in the log gives no
-// need (QuestFields::Needs), so a quest taken for its items must be complete at once. No item's work depends on the
+// WPC44a: whether the quest is closed for its items alone and asks for nothing but items: the executor refuses it for
+// them, or it is listed as `items` (WPC44b: a creature no bot finds drops one, so the executor refuses nothing). A kill
+// or an event beside the items disqualifies it even where the executor does that work: a refused quest in the log gives
+// no need (QuestFields::Needs), so a quest taken for its items must be complete at once. No item's work depends on the
 // side
 inline bool AsksItemsOnly(QuestRecord const& quest)
 {
-    return RefusedWork(quest, 0) == Work::Item && RefusedWork(quest, 1) == Work::Item &&
-           quest.event == QuestEvent::None &&
+    bool const refused = RefusedWork(quest, 0) == Work::Item && RefusedWork(quest, 1) == Work::Item;
+    return (refused || quest.impossible == ITEMS_CAUSE) && quest.event == QuestEvent::None &&
            std::all_of(quest.objectives.begin(), quest.objectives.end(), [](QuestObjective const& objective)
                        { return objective.kind == ObjectiveKind::Item || objective.kind == ObjectiveKind::Turnin; });
 }
