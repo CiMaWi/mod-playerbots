@@ -1146,6 +1146,18 @@ void PartySteps()
     bool const race = PartyStepOf(WithParty(55.0f, 4.0f, true, help), false) == PartyStep::Take &&
                       PartyStepOf(WithParty(55.0f, 4.0f, false, help), false) == PartyStep::Walk;
     Check(race, "with party (review 2): run 10's late look takes with the partner at the busy spot, else walks");
+    // Map chunks 2 MD4a: a member beyond the reach is missing, so the party waits for it, unless the board has it away
+    // (mutants: a far member skipped by the reach test alone; the board's mark not asked)
+    using Planner::QuestGroupRules::PartyMate;
+    using Planner::QuestGroupRules::PartyMateOf;
+    Check(PartyMateOf(true, false, false) == PartyMate::Missing,
+          "party mate (MD4a): a far member on the map, not away on the board, is missing (the party waits)");
+    Check(PartyMateOf(true, false, true) == PartyMate::Out,
+          "party mate (MD4a): a far member the board has away is left out (the take starts without waiting)");
+    Check(PartyMateOf(true, true, false) == PartyMate::Read && PartyMateOf(true, true, true) == PartyMate::Out,
+          "party mate (MD4a): in reach the member is read, dead or in an interlude it is left out");
+    Check(PartyMateOf(false, false, false) == PartyMate::Out && PartyMateOf(false, false, true) == PartyMate::Out,
+          "party mate (MD4a): on another map it is left out");
     // WS18e-b (party-away-lead): a held stop the plan did not mark for the party is one once the member's memory holds
     // its danger entry (its own look left the foe there), so its party wait comes before the judgement's end
     using Planner::QuestGroupRules::PartyStop;

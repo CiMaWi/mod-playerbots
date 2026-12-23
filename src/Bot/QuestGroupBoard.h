@@ -168,8 +168,17 @@ public:
     // per version when its group published a newer plan than the one its last job read; true too while the member's
     // view of who is away (`known`, `away`, by the board's roster) differs from the board's, and once when the group's
     // held stop is over by its clocks (WS17c, QuestGroupRules::Hold::Tick: the wait for away members lasted
-    // WaitSeconds, or the stop's bound passed): the plan is old and the next one leads elsewhere
+    // WaitSeconds, or the stop's bound passed): the plan is old and the next one leads elsewhere;
+    // and after a member's death (NoteDeath) until a member wrote
     bool ShareWaiting(uint64 member, uint8 known, uint8 away);
+    // Map chunks 2 MD4a, the dying player's map thread (one atomic load while no group has a board entry): it is away
+    // from now on. A dead bot's planner does not tick, so it cannot write that itself, and a mate beyond the reach does
+    // not see it; the plan is old, and the others ask the next one (ShareWaiting). Its own write once alive, or a
+    // mate's that sees it alive, clears it
+    void NoteDeath(uint64 member);
+    // Map chunks 2 MD4a, any thread: the board has the member away (dead or in an interlude, as last written). What a
+    // bot may know of a member beyond its reach
+    bool IsAway(uint64 member);
     // WS20f2 (WS.84), the member's map thread (one atomic load while no group has a board entry): the member's plan
     // ranked no option (`goal none:0 no_options`). Once per inputs it wrote (QuestGroupKey), the group's plan is old:
     // true, the member asks its plan, whose write asks the group's job; a plan that gives no member on its map an
@@ -291,7 +300,8 @@ public:
     // random, no master; a test's bot, and every bot while FreeForming is off, only under qgroups); the triggers' first
     // test
     static bool MayForm(PlayerbotAI* botAI);
-    // The bot's map thread (or the world thread while no map update runs), O(1): the bot is in an interlude, on an
+    // A map thread, the bot itself or one within its reach (ReachRule::InReach; beyond it IsAway), or the world thread
+    // while no map update runs, O(1): the bot is in an interlude, on an
     // errand trip or with an interlude goal (QuestGroupRules::Classify: an errand, a bag, the sick wait, the hearth);
     // the dead and the ghost running back are not free (FreeToQuest). A questing group's member so is away (WS13b)
     static bool InInterlude(Player* bot);

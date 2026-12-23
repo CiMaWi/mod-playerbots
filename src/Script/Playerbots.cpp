@@ -426,8 +426,15 @@ public:
                PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT, PLAYERHOOK_CAN_PLAYER_USE_GROUP_CHAT,
                PLAYERHOOK_CAN_PLAYER_USE_GUILD_CHAT, PLAYERHOOK_CAN_PLAYER_USE_CHANNEL_CHAT, PLAYERHOOK_ON_GIVE_EXP,
                PLAYERHOOK_ON_BEFORE_TELEPORT, PLAYERHOOK_ON_MONEY_CHANGED, PLAYERHOOK_ON_VICTIM_REWARD_AFTER,
-               PLAYERHOOK_ON_SPELL_CAST, PLAYERHOOK_ON_SET_SKILL, PLAYERHOOK_ON_MAP_CHANGED})
+               PLAYERHOOK_ON_SPELL_CAST, PLAYERHOOK_ON_SET_SKILL, PLAYERHOOK_ON_MAP_CHANGED,
+               PLAYERHOOK_ON_PLAYER_JUST_DIED})
     {
+    }
+
+    // The dying player's map thread, once a death: a questing group's member is away (map chunks 2 MD4a)
+    void OnPlayerJustDied(Player* player) override
+    {
+        QuestGroupBoard::Instance().NoteDeath(player->GetGUID().GetRawValue());
     }
 
     // The player's thread, every skill line set: a bot's profession learned or lost (WR2's ProfessionHeld row)

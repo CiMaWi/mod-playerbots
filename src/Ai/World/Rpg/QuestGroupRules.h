@@ -716,6 +716,23 @@ inline bool WithParty(float toMemberYards, float toSpotYards, bool spotBusy, flo
     return toMemberYards <= helpYards || (spotBusy && toSpotYards <= helpYards);
 }
 
+// Map chunks 2 MD4a: how a member counts for another's party step. In reach it is read (WithParty). Beyond it, on the
+// map, only the board speaks for it: missing, so the party waits, unless the board has it away. Away, or on another
+// map, it is left out of the step. `away`: its own state in reach, the board's mark beyond it
+enum class PartyMate : std::uint8_t
+{
+    Read,
+    Missing,
+    Out
+};
+
+constexpr PartyMate PartyMateOf(bool onMap, bool inReach, bool away)
+{
+    if (!onMap || away)
+        return PartyMate::Out;
+    return inReach ? PartyMate::Read : PartyMate::Missing;
+}
+
 // Groups-guilds WS18e (WS.56, WS.64; plan 3.12 point 4): a member beside a mate's fight joins it. A creature in a fight
 // with a present mate counts when that mate stands within helpYards of the member, as awareness counts the helpers of
 // a fight; of those the member takes the one nearest to itself (the first of equals)
