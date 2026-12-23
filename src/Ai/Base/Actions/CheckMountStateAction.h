@@ -98,9 +98,10 @@ public:
     static void ForgetBot(uint32 guid);
 
 private:
-    Player* master;
-    ShapeshiftForm masterInShapeshiftForm;
-    ShapeshiftForm botInShapeshiftForm;
+    Player* master = nullptr;
+    // FORM_NONE without a master, the bot's own field too: a bot alone keeps the form it chose
+    ShapeshiftForm masterInShapeshiftForm = FORM_NONE;
+    ShapeshiftForm botInShapeshiftForm = FORM_NONE;
     uint32 failedAt = 0;  // the last mount try that failed (MountRules::RetryDue)
     static std::unordered_map<uint32, PreferredMountCache> mountCache;
     float CalculateDismountDistance() const;
