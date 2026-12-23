@@ -389,15 +389,16 @@ void SetPetPassive(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state)
     botAI->PetFollow();
 }
 
-// The leave's guardian step (WP38a-5, DismissedAtLeave): the bot's guardians are unsummoned (gathered first: the
-// unsummon takes them out of m_Controlled)
+// The leave's guardian step (WP38a-5, DismissedAtLeave): the bot's guardians and its fire totem are unsummoned
+// (gathered first: the unsummon takes them out of m_Controlled)
 void DismissGuardians(Player* bot)
 {
     std::vector<Creature*> guardians;
     for (Unit* const controlled : bot->m_Controlled)
     {
         Creature* const creature = controlled ? controlled->ToCreature() : nullptr;
-        if (creature && DismissedAtLeave(creature->IsGuardian(), creature->IsPet()))
+        if (creature && DismissedAtLeave(creature->IsGuardian(), creature->IsPet(),
+                                         creature->GetGUID() == bot->m_SummonSlot[SUMMON_SLOT_TOTEM_FIRE]))
             guardians.push_back(creature);
     }
     for (Creature* const guardian : guardians)

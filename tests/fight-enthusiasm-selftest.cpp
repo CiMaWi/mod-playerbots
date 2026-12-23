@@ -539,9 +539,10 @@ void TestPetReact()
     lone.left = false;
     Check(RestoredPetReact(lone) == DEFENSIVE, "pet: and gets the default stance when the fight is over");
     // The leave dismisses guardians only: the pet (a guardian too) goes passive, a totem or companion stays
-    Check(DismissedAtLeave(true, false), "pet: the leave dismisses a guardian");
-    Check(!DismissedAtLeave(true, true), "pet: the leave keeps the pet");
-    Check(!DismissedAtLeave(false, false), "pet: the leave keeps a totem or a companion");
+    Check(DismissedAtLeave(true, false, false), "pet: the leave dismisses a guardian");
+    Check(!DismissedAtLeave(true, true, false), "pet: the leave keeps the pet");
+    Check(DismissedAtLeave(false, false, true), "pet: the leave dismisses a fire totem");
+    Check(!DismissedAtLeave(false, false, false), "pet: the leave keeps another totem or a companion");
 }
 
 void TestGroup()
