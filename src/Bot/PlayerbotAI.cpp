@@ -1925,6 +1925,13 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fro
     else if (type != CHAT_MSG_WHISPER && filtered.size() > 6 && filtered.substr(0, 6) == "queue ")
     {
         std::string const remaining = filtered.substr(filtered.find(" ") + 1);
+        // "debug" answers the sender only (above); DebugAction's own words parse numbers without a check
+        if (remaining.substr(0, 6) == "debug ")
+        {
+            HandleCommand(type, sPlayerbotAIConfig.CommandPrefix + remaining, fromPlayer);
+            return;
+        }
+
         uint32 index = 1;
 
         if (Group* group = bot->GetGroup())
