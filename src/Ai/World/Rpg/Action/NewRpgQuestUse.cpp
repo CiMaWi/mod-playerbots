@@ -178,7 +178,8 @@ UseSeen See(Player* bot, NewRpgInfo::DoQuest const& data, Planner::QuestUseRule 
     seen.present = true;
     seen.dead = LiesDead(creature);
     seen.wantDead = WantsDead(rule);
-    seen.passed = Planner::QuestExec::Remembered(data.passed, creature->GetGUID());
+    seen.passed = Planner::QuestExec::Remembered(data.passed, creature->GetGUID()) ||
+                  Planner::QuestExec::Remembered(data.sightLeft, creature->GetGUID());
     seen.strong = spell && spell->weakOnly && !creature->HasAuraState(AURA_STATE_HEALTHLESS_20_PERCENT);
     seen.foe = Planner::QuestExec::NeedsFight(seen) && SoughtTarget::Open(bot, creature);
     // WT35b: q9303's inoculation credits the caster whose aura ends first; a second bot's use on the same owlkin
@@ -237,8 +238,8 @@ ItemUse::Request RequestFor(Item* item, Creature* creature, GameObject* go, Plan
     return request;
 }
 
-// Questing-2 QS29: the held object goes into the status's left set (its pass-over follows)
-void LeaveObject(NewRpgInfo::DoQuest& data)
+// Questing-2 QS29: the held target goes into the status's left set (its pass-over follows)
+void LeaveTarget(NewRpgInfo::DoQuest& data)
 {
     Planner::QuestExec::Leave(data.sightLeft, data.sightLeftNext, data.targetGuid);
 }
@@ -277,7 +278,8 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
     float const range = std::min(maxYards, sPlayerbotAIConfig.SightDistance);
     WorldObject* nearest = nullptr;
     float nearestYards = range;
-    bool nearestFights = false;
+    bool nearestFights = true;  // any target comes before none
+    std::size_t useful = 0;
     Planner::UseSpell const* spell = SpellOf(index.get(), *rule);
     std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;
     auto const consider = [&](WorldObject* target, UseSeen seen)
@@ -288,8 +290,9 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
         // One the use takes as it is comes before one to fight first (a corpse before the living)
         float const yards = bot->GetDistance(target);
         bool const fights = Planner::QuestExec::NeedsFight(seen);
-        if (Planner::QuestExec::UseVerdict(seen) != UseAct::Skip && yards < range &&
-            std::tie(fights, yards) < std::tie(nearestFights, nearestYards))
+        bool const usable = Planner::QuestExec::UseVerdict(seen) != UseAct::Skip && yards < range;
+        useful += usable ? 1 : 0;
+        if (usable && std::tie(fights, yards) < std::tie(nearestFights, nearestYards))
         {
             nearest = target;
             nearestYards = yards;
@@ -330,6 +333,7 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
     data.usePending = false;
     data.useStep = 0;
     data.useInFight = false;
+    data.useOthers = useful > 1;
     data.sightPoints = 0;
     data.repointAt = 0;
     Trace(bot, "hold", "use", nearestYards, data.questId,
@@ -449,7 +453,7 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
         {
             Trace(bot, "repoint", late ? "time" : "no_point", static_cast<float>(data.sightPoints), data.questId,
                   {{"entry", static_cast<float>(entry)}});
-            LeaveObject(data);
+            LeaveTarget(data);
             PassOver(data, Planner::QuestExec::GiveUpWord(ItemUse::Cause::Sight));
             return true;
         }
@@ -544,7 +548,7 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
             return true;
         case Planner::QuestExec::Refusal::PassOver:
             if (go && result.cause == ItemUse::Cause::Sight)
-                LeaveObject(data);  // its last stand point refused too
+                LeaveTarget(data);  // its last stand point refused too
             if (Planner::QuestExec::LastingEnds(result.cause, data.lastingPasses))
                 RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned,
                                {.word = Planner::QuestExec::GiveUpWord(result.cause)});

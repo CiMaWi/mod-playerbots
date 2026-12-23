@@ -450,6 +450,10 @@ void Credits()
     in.spells.push_back(banner);
     in.items.push_back({9666, 24084, 30988, {}});
     quests.push_back(Quest(9666, {{UseGoalKind::Kill, 17701}}));
+    // q11145: the cage's key names the prisoner it sets free; it is used on the cage
+    in.spells.push_back(Spell(42323, UseTarget::OBJECT | UseTarget::UNIT, {{23720, false, false}}));
+    in.items.push_back({11145, 33061, 42323, {186287}});
+    quests.push_back(Quest(11145, {{UseGoalKind::Kill, 23720}}));
     // A creature nearby is the last resort: the spell's focus keeps the rule
     UseSpell brazier = Spell(39999, UseTarget::SELF, {{17702, false, false}}, 1451, {185296});
     brazier.nearYards = 5.0f;
@@ -501,6 +505,9 @@ void Credits()
     Check(rule.objective == USE_COMPLETES_QUEST && rule.kind == UseKind::UnitDead && rule.mustBeDead &&
               rule.entries == std::vector<std::uint32_t>{17701} && rule.rangeYards == 5.0f,
           "q9666: the banner is the event's use, beside the dead lord");
+    rule = only(11145);
+    Check(rule.objective == 0 && rule.kind == UseKind::Object && rule.entries == std::vector<std::uint32_t>{186287},
+          "q11145: the key is used on the cage, for the prisoner's goal");
     rule = only(9999);
     Check(rule.kind == UseKind::Focus,
           "a spell with a focus is used at its focus, not at a creature it asks for nearby");

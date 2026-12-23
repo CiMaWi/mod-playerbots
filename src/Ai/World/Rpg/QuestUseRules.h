@@ -878,6 +878,15 @@ private:
             return Named(quest, UseGoalKind::Kill, unitKind, std::move(units), dead, rule);
         };
         bool const takesUnit = (spell.targets & (UseTarget::UNIT | (dead ? UseTarget::DEAD : 0))) != 0;
+        // A key is used on the lock it opens; the creature its spell names is the one set free there (q11145)
+        std::uint32_t const freed = GoalOf(quest, UseGoalKind::Kill, units);
+        if (!item.lockObjects.empty() && freed != USE_COMPLETES_QUEST && UseFits(UseKind::Object, spell))
+        {
+            rule.kind = UseKind::Object;
+            rule.entries = item.lockObjects;
+            rule.objective = freed;
+            return true;
+        }
         if (!units.empty() && takesUnit)
             return onUnits();
         if (!objects.empty() && UseFits(UseKind::Object, spell))

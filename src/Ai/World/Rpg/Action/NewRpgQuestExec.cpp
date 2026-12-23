@@ -70,6 +70,7 @@
 #include "QuestLogWalk.h"
 #include "QuestPackets.h"
 #include "QuestPlaceRules.h"
+#include "QuestUseExecRules.h"
 #include "Random.h"
 #include "RpgMemos.h"
 #include "RpgNavMeshSnap.h"
@@ -1230,6 +1231,7 @@ void NewRpgDoQuestAction::ClearTarget(NewRpgInfo::DoQuest& data)
     data.usePending = false;
     data.useStep = 0;
     data.useInFight = false;
+    data.useOthers = false;
     data.useHoldMs = 0;
     data.openSpell = 0;
     data.sightPoints = 0;  // QS29: per hold; the left set stays for the status
@@ -1248,6 +1250,9 @@ void NewRpgDoQuestAction::PassOver(NewRpgInfo::DoQuest& data, char const* reason
     Trace(bot, "pass_over", reason, data.engagedMs / 1000.0f, data.questId,
           {{"entry", static_cast<float>(data.targetGuid.GetEntry())}});
     bool const assist = data.assist;  // WS18e: a walk to a mate's foe counts against no need of the order
+    bool const others = std::string_view(reason) == "walk" && data.useOthers;
+    if (others)
+        Planner::QuestExec::Leave(data.sightLeft, data.sightLeftNext, data.targetGuid);
     Planner::QuestExec::Remember(data.passed, data.passedNext, data.targetGuid);
     // Awareness AS13 (AS.38): an order's pass-over of the moment after a flight is looked at again (DoOrder, Relook)
     if (data.order)
@@ -1263,7 +1268,8 @@ void NewRpgDoQuestAction::PassOver(NewRpgInfo::DoQuest& data, char const* reason
     ClearTarget(data);
     // questing WQ33: the walk's pass-over is a refused stand point or a stalled walk; a lone quest's third ends its
     // status, and data with it (the callers return at once)
-    if (std::string_view(reason) == "walk" && !assist)
+    // One of several targets of a use (an orb in the air) is left for the status instead: the seek takes the next
+    if (std::string_view(reason) == "walk" && !assist && !others)
         StandRefusal(data);
 }
 
