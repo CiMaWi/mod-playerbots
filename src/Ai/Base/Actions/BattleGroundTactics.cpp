@@ -2301,6 +2301,8 @@ bool BGTactics::TakeAlteracTask(BattlegroundAV* av, WorldObject*& objective)
         if (chief && chief->GetHomePosition().GetExactDist2d(task->At.X, task->At.Y) < BgSide::CLOSE)
             objective = chief;
     }
+    else if (place == Alterac::OUR_CAPTAIN)
+        objective = av->GetBGCreature(team == TEAM_HORDE ? AV_CPLACE_H_CAPTAIN : AV_CPLACE_A_CAPTAIN);
     else if (place == Alterac::MINE)
         objective = av->GetBGCreature(team == TEAM_HORDE ? AV_CPLACE_MINE_S_3 : AV_CPLACE_MINE_N_3);
 
@@ -2393,6 +2395,7 @@ bool BGTactics::selectObjective(bool reset)
         case BATTLEGROUND_AV:
         {
             BattlegroundAV* av = static_cast<BattlegroundAV*>(bg);
+            Steering::ForgetWalkBeside(botAI);
             // With an objective nothing below picks another
             if (TakeAlteracTask(av, BgObjective) && !BgObjective)
                 return true;
@@ -4872,6 +4875,12 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
     if (bgType == BATTLEGROUND_RB)
         bgType = bg->GetBgTypeID(true);
 
+    // In Alterac the walk to the objective captures; this action is for one who presses the banner while others fight
+    constexpr uint32 captureTime = 11000;
+    bool const isPressing = _pressedMs && GetMSTimeDiffToNow(_pressedMs) < captureTime;
+    if (bgType == BATTLEGROUND_AV && getName() == "check flag" && !isPressing && !PressesFlag())
+        return false;
+
     // Initialize vectors for nearby objects and players
     GuidVector closeObjects;
     GuidVector closePlayers;
@@ -4999,7 +5008,7 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
     }
 
     // If we found a valid flag/base to interact with
-    if (bgType != BATTLEGROUND_WS && bgType != BATTLEGROUND_AV)
+    if (bgType != BATTLEGROUND_WS && (bgType != BATTLEGROUND_AV || presses))
     {
         if (presses && targetFlag && bot->CanUseBattlegroundObject(targetFlag))
         {
@@ -5008,7 +5017,7 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
                               targetFlag->GetPositionZ()) ||
                        bot->isMoving();
         }
-        else if (targetFlag)
+        else if (targetFlag && bgType != BATTLEGROUND_AV)
         {
             // Engage an enemy at the flag before attempting the capture
             if (Unit* enemy = PlaceHold::EnemyAtFlag(botAI, targetFlag, flagRange * 2.0f))

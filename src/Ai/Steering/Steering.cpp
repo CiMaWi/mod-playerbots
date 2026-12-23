@@ -4731,6 +4731,12 @@ void NoteWalkBeside(PlayerbotAI* botAI, ObjectGuid unit)
         SteeringRules::NameBeside(StoreOf(botAI).walkBeside, unit.GetRawValue());
 }
 
+void ForgetWalkBeside(PlayerbotAI* botAI)
+{
+    if (Store* const store = botAI ? botAI->steering.get() : nullptr)
+        store->walkBeside = {};
+}
+
 void NoteRefusedAttack(PlayerbotAI* botAI, Unit const* target, char const* why)
 {
     Store* store = botAI ? botAI->steering.get() : nullptr;
