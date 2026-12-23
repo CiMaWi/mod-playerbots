@@ -8,6 +8,7 @@
 #define _PLAYERBOT_DUNGEONASK_H
 
 #include <string>
+#include <vector>
 
 #include "Define.h"
 #include "DungeonCatalogRules.h"
@@ -28,6 +29,7 @@ namespace DungeonAsk
 constexpr char const* REASON_QUESTS = "quests";  // Goals::DUNGEON_QUESTS_REASON: the goal's dungeon quests
 constexpr char const* REASON_GEAR = "gear";      // strength's remedy (SG11)
 constexpr char const* REASON_CONSOLE = "console";
+constexpr char const* REASON_MEETING = "meeting";  // a guild meeting's party (AskFor)
 
 // What the bot weighed, for its row: the worth (quests and a first visit), its dungeon quests, the minutes
 struct Figures
@@ -55,6 +57,9 @@ bool AtCap();
 // The bot's map thread: its request for the catalogue's dungeon, queued for the world thread's next assembly pass.
 // Empty when queued, else why not (no such dungeon, the cap); assembly's refusals come later, in the row
 std::string Request(Player* bot, uint32 dungeon, std::string const& reason, Figures const& figures);
+// World thread: a guild meeting's party. The asker's request for the dungeon, offered in guild chat to `only` (the
+// other members' guid counters) alone, asked at once, reason meeting. Empty when asked, else why not
+std::string AskFor(Player* asker, uint32 dungeon, std::vector<uint32> only);
 // `playerbots dungeon want <bot> <catalogue id>` (world thread): the bot's request at once, reason console
 bool HandleWantCommand(ChatHandler* handler, char const* args);
 }  // namespace DungeonAsk

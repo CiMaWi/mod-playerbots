@@ -21,6 +21,10 @@
 // - a guild with enough active members of one level band has a meeting before it, one with too few plans none; every
 //   meeting has its end within the longest gap, and none starts before the last one ended;
 // - no leader and no member of a raiding guild is replaced at the cap.
+// The split of a meeting's attendees into dungeon parties is searched with random attendees and dungeons: nobody is
+// in two parties, each party is one tank, one healer and three damage dealers all in its dungeon's band with an asker
+// among them, no dungeon's band still holds a party among the leftovers, a split without a party names why, and the
+// order of the input changes nothing.
 // Apart from that world, random runs, stops and crashes of a server prove the spans of running time against the time it
 // truly ran. Orders get their "every one ends" with the step that adds them.
 
@@ -94,7 +98,116 @@ struct Rules
                                                    std::vector<MeetingPlace> const&) = PickMeetingPlace;
     NoticeStep (*judgeNotice)(Meeting const&, uint32_t, bool) = JudgeNotice;
     Attendance (*judgeAttendance)(AttendFacts const&) = JudgeAttendance;
+    MeetingSplit (*splitMeeting)(std::vector<Attendee>, std::vector<MeetingDungeon>, uint32_t, uint32_t) = SplitMeeting;
 };
+
+// ---- The invariants of a meeting's split, written apart from the rule
+
+// Whether the free attendees hold a party for the dungeon
+bool HoldsParty(std::vector<Attendee> const& free, MeetingDungeon const& dungeon)
+{
+    std::array<uint32_t, 3> roles = {};
+    for (Attendee const& attendee : free)
+        if (attendee.level >= dungeon.askFrom && attendee.level <= dungeon.maxLevel)
+            ++roles[static_cast<std::size_t>(attendee.role)];
+    return roles[0] >= 1 && roles[1] >= 1 && roles[2] >= 3;
+}
+
+// Empty when the split keeps every invariant
+std::string SplitViolation(MeetingSplit const& split, std::vector<Attendee> const& attendees,
+                           std::vector<MeetingDungeon> const& dungeons)
+{
+    std::vector<Attendee> free = attendees;
+    for (MeetingParty const& party : split.parties)
+    {
+        auto const dungeon = std::find_if(dungeons.begin(), dungeons.end(),
+                                          [&](MeetingDungeon const& d) { return d.id == party.dungeon; });
+        if (dungeon == dungeons.end())
+            return "a party without a dungeon of the list";
+        if (std::find(party.members.begin(), party.members.end(), party.asker) == party.members.end())
+            return "the asker is no member";
+        std::array<uint32_t, 3> roles = {};
+        for (uint32_t const guid : party.members)
+        {
+            auto const member =
+                std::find_if(free.begin(), free.end(), [guid](Attendee const& a) { return a.guid == guid; });
+            if (member == free.end())
+                return "a member twice, or nobody who attends";
+            if (member->level < dungeon->askFrom || member->level > dungeon->maxLevel)
+                return "a member outside the band";
+            ++roles[static_cast<std::size_t>(member->role)];
+            free.erase(member);
+        }
+        if (roles != std::array<uint32_t, 3>{1, 1, 3})
+            return "a party that is not one tank, one healer and three damage dealers";
+    }
+    for (MeetingDungeon const& dungeon : dungeons)
+        if (HoldsParty(free, dungeon))
+            return "the leftovers still hold a party";
+
+    if (split.parties.empty() == (split.end == SplitEnd::Formed))
+        return "the end does not say whether a party formed";
+    if (!split.parties.empty())
+        return "";
+
+    std::array<uint32_t, 3> roles = {};
+    for (Attendee const& attendee : attendees)
+        ++roles[static_cast<std::size_t>(attendee.role)];
+    SplitEnd const expected = attendees.size() < 5 ? SplitEnd::TooFew
+                              : !roles[0]          ? SplitEnd::NoTank
+                              : !roles[1]          ? SplitEnd::NoHealer
+                              : roles[2] < 3       ? SplitEnd::NoDamage
+                                                   : SplitEnd::NoDungeon;
+    return split.end == expected ? "" : "the wrong reason";
+}
+
+bool SameSplit(MeetingSplit const& a, MeetingSplit const& b)
+{
+    return a.end == b.end && a.parties.size() == b.parties.size() &&
+           std::equal(a.parties.begin(), a.parties.end(), b.parties.begin(),
+                      [](MeetingParty const& x, MeetingParty const& y)
+                      { return x.dungeon == y.dungeon && x.members == y.members && x.asker == y.asker; });
+}
+
+// Random attendees and dungeons; the first invariant a split breaks
+std::string SplitSearch(Rules const& rules)
+{
+    uint64_t state = 0x5717;
+    auto const draw = [&state](uint32_t below) { return static_cast<uint32_t>(TraitRules::NextRandom(state) % below); };
+    for (uint32_t run = 0; run < 3000; ++run)
+    {
+        std::vector<Attendee> attendees;
+        uint32_t const count = draw(run % 5 ? 30 : 61);
+        uint32_t const spread = 1 + draw(16);
+        uint32_t const tanks = draw(30);  // percent, so that some runs have none
+        uint32_t const healers = draw(30);
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            uint32_t const role = draw(100);
+            PartyRole const own = role < tanks             ? PartyRole::Tank
+                                  : role < tanks + healers ? PartyRole::Healer
+                                                           : PartyRole::Damage;
+            attendees.push_back({100 + i, own, 15 + draw(spread)});
+        }
+        std::vector<MeetingDungeon> dungeons;
+        for (uint32_t i = 0, total = draw(6); i < total; ++i)
+        {
+            uint32_t const from = 10 + draw(18);
+            dungeons.push_back({1 + i, from, from + draw(12)});
+        }
+
+        MeetingSplit const split = rules.splitMeeting(attendees, dungeons, run, 1790000000);
+        std::string const wrong = SplitViolation(split, attendees, dungeons);
+        if (!wrong.empty())
+            return "run " + std::to_string(run) + ": " + wrong;
+
+        std::reverse(attendees.begin(), attendees.end());
+        std::reverse(dungeons.begin(), dungeons.end());
+        if (!SameSplit(split, rules.splitMeeting(attendees, dungeons, run, 1790000000)))
+            return "run " + std::to_string(run) + ": the order of the input changes the split";
+    }
+    return "";
+}
 
 // ---- The cases of each rule
 
@@ -584,6 +697,41 @@ std::vector<std::string> CaseFails(Rules const& rules, int& cases)
     }
     expect(never, "running time: never more than the server ran");
     expect(most, "running time: a crash takes an hour at most");
+
+    // A meeting's split
+    std::string const wrong = SplitSearch(rules);
+    if (!wrong.empty())
+        std::cout << "  split: " << wrong << "\n";
+    expect(wrong.empty(), "split: the invariants hold for random attendees");
+    auto const five = [](uint32_t first, uint32_t level)
+    {
+        std::vector<Attendee> attendees;
+        for (uint32_t i = 0; i < 5; ++i)
+            attendees.push_back({first + i, i < 2 ? static_cast<PartyRole>(i) : PartyRole::Damage, level});
+        return attendees;
+    };
+    std::vector<MeetingDungeon> const oneDungeon = {{7, 15, 25}};
+    std::vector<Attendee> ten = five(1, 18);
+    for (Attendee const& attendee : five(11, 19))
+        ten.push_back(attendee);
+    MeetingSplit const two = rules.splitMeeting(ten, oneDungeon, 3, 1790000000);
+    expect(two.parties.size() == 2 && two.end == SplitEnd::Formed, "split: ten make two parties");
+    std::vector<Attendee> unhealed = five(1, 18);
+    unhealed[1].role = PartyRole::Damage;
+    expect(rules.splitMeeting(unhealed, oneDungeon, 3, 1790000000).end == SplitEnd::NoHealer,
+           "split: without a healer no party, and that is the reason");
+    expect(SplitEndWord(SplitEnd::Formed) == "formed" && SplitEndWord(SplitEnd::NoDungeon) == "no_dungeon",
+           "split: the reasons have their words");
+    // Equal dungeons: the guild and the start pick among them
+    std::vector<MeetingDungeon> const equals = {{7, 15, 25}, {8, 15, 25}};
+    std::array<bool, 2> picked = {};
+    for (uint32_t guild = 1; guild <= 64; ++guild)
+    {
+        MeetingSplit const split = rules.splitMeeting(five(1, 18), equals, guild, 1790000000);
+        if (split.parties.size() == 1)
+            picked[split.parties[0].dungeon - 7] = true;
+    }
+    expect(picked[0] && picked[1], "split: guilds go to different dungeons of one band");
 
     // Meetings
     LevelBand const band = rules.fullestBand({30, 11, 16, 10, 14, 31, 15, 60});
@@ -2222,6 +2370,31 @@ constexpr Control CONTROLS[] = {
              AttendFacts f = facts;
              f.sociability = f.loyalty = 1.0f;
              return JudgeAttendance(f);
+         };
+     },
+     false},
+    {"one party a meeting",
+     [](Rules& r)
+     {
+         r.splitMeeting =
+             [](std::vector<Attendee> attendees, std::vector<MeetingDungeon> dungeons, uint32_t guild, uint32_t start)
+         {
+             MeetingSplit split = SplitMeeting(std::move(attendees), std::move(dungeons), guild, start);
+             if (split.parties.size() > 1)
+                 split.parties.resize(1);
+             return split;
+         };
+     },
+     false},
+    {"nobody is too high",
+     [](Rules& r)
+     {
+         r.splitMeeting =
+             [](std::vector<Attendee> attendees, std::vector<MeetingDungeon> dungeons, uint32_t guild, uint32_t start)
+         {
+             for (MeetingDungeon& dungeon : dungeons)
+                 dungeon.maxLevel += 5;
+             return SplitMeeting(std::move(attendees), std::move(dungeons), guild, start);
          };
      },
      false},

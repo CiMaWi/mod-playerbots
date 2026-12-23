@@ -835,6 +835,147 @@ inline std::optional<Meeting> PlanMeeting(MeetingFacts const& facts)
     return MeetingFrom(start);
 }
 
+// The parties of a meeting (plan section 3.5): as many dungeon parties of one tank, one healer and three damage
+// dealers as the attendees' roles and levels allow, each for one dungeon whose band holds all five
+
+enum class PartyRole : uint8_t
+{
+    Tank,
+    Healer,
+    Damage
+};
+constexpr std::array<uint32_t, 3> MEETING_PARTY = {1, 1, 3};  // by PartyRole
+constexpr uint32_t MEETING_PARTY_SIZE = MEETING_PARTY[0] + MEETING_PARTY[1] + MEETING_PARTY[2];
+
+struct Attendee
+{
+    uint32_t guid = 0;  // once in the list
+    PartyRole role = PartyRole::Damage;
+    uint32_t level = 0;
+};
+
+// A dungeon the guild's side may be asked to: the caller has left out the closed and unreachable ones
+struct MeetingDungeon
+{
+    uint32_t id = 0;
+    uint32_t askFrom = 0;
+    uint32_t maxLevel = 0;
+};
+
+struct MeetingParty
+{
+    uint32_t dungeon = 0;
+    std::array<uint32_t, MEETING_PARTY_SIZE> members = {};  // the tank, the healer, the damage dealers
+    uint32_t asker = 0;                                     // one of the members
+};
+
+// Why the split made no party; Formed when it made one
+enum class SplitEnd : uint8_t
+{
+    Formed,
+    TooFew,
+    NoTank,
+    NoHealer,
+    NoDamage,
+    NoDungeon
+};
+constexpr std::array<std::string_view, 6> SPLIT_END_WORDS = {"formed",    "too_few",   "no_tank",
+                                                             "no_healer", "no_damage", "no_dungeon"};
+
+constexpr std::string_view SplitEndWord(SplitEnd end) { return SPLIT_END_WORDS[static_cast<std::size_t>(end)]; }
+
+struct MeetingSplit
+{
+    std::vector<MeetingParty> parties;
+    SplitEnd end = SplitEnd::TooFew;
+};
+
+// Party by party: of all dungeons' parties of their lowest free members, the one that reaches least high, so the higher
+// ones stay for the higher dungeons; it goes on until no band holds a party. Which of the dungeons that hold the five,
+// and which of them asks, the guild and the start pick; the order of the input changes nothing
+inline MeetingSplit SplitMeeting(std::vector<Attendee> attendees, std::vector<MeetingDungeon> dungeons, uint32_t guild,
+                                 uint32_t start)
+{
+    std::sort(attendees.begin(), attendees.end(), [](Attendee const& a, Attendee const& b)
+              { return a.level != b.level ? a.level < b.level : a.guid < b.guid; });
+    std::sort(dungeons.begin(), dungeons.end(),
+              [](MeetingDungeon const& a, MeetingDungeon const& b) { return a.id < b.id; });
+
+    struct Picked
+    {
+        std::array<std::size_t, MEETING_PARTY_SIZE> at = {};  // into attendees, by seat
+        uint32_t highest = 0;
+        uint32_t levels = 0;  // their sum
+    };
+    MeetingSplit split;
+    std::vector<bool> seated(attendees.size(), false);
+    uint64_t state = (static_cast<uint64_t>(guild) << 32) | start;
+    while (true)
+    {
+        std::optional<Picked> best;
+        for (MeetingDungeon const& dungeon : dungeons)
+        {
+            Picked picked;
+            std::array<uint32_t, 3> taken = {};
+            uint32_t count = 0;
+            for (std::size_t i = 0; i < attendees.size() && count < MEETING_PARTY_SIZE; ++i)
+            {
+                Attendee const& attendee = attendees[i];
+                std::size_t const role = static_cast<std::size_t>(attendee.role);
+                if (seated[i] || attendee.level < dungeon.askFrom || attendee.level > dungeon.maxLevel ||
+                    taken[role] == MEETING_PARTY[role])
+                    continue;
+                std::size_t seat = taken[role]++;
+                for (std::size_t before = 0; before < role; ++before)
+                    seat += MEETING_PARTY[before];
+                picked.at[seat] = i;
+                picked.highest = std::max(picked.highest, attendee.level);
+                picked.levels += attendee.level;
+                ++count;
+            }
+            if (count == MEETING_PARTY_SIZE && (!best || picked.highest < best->highest ||
+                                                (picked.highest == best->highest && picked.levels < best->levels)))
+                best = picked;
+        }
+        if (!best)
+            break;
+
+        uint32_t lowest = attendees[best->at[0]].level;
+        for (std::size_t const at : best->at)
+            lowest = std::min(lowest, attendees[at].level);
+        std::vector<uint32_t> fit;
+        for (MeetingDungeon const& dungeon : dungeons)
+            if (lowest >= dungeon.askFrom && best->highest <= dungeon.maxLevel)
+                fit.push_back(dungeon.id);
+
+        MeetingParty party;
+        party.dungeon = fit[TraitRules::NextRandom(state) % fit.size()];
+        for (std::size_t seat = 0; seat < MEETING_PARTY_SIZE; ++seat)
+        {
+            party.members[seat] = attendees[best->at[seat]].guid;
+            seated[best->at[seat]] = true;
+        }
+        party.asker = party.members[TraitRules::NextRandom(state) % MEETING_PARTY_SIZE];
+        split.parties.push_back(party);
+    }
+
+    if (!split.parties.empty())
+    {
+        split.end = SplitEnd::Formed;
+        return split;
+    }
+
+    std::array<uint32_t, 3> roles = {};
+    for (Attendee const& attendee : attendees)
+        ++roles[static_cast<std::size_t>(attendee.role)];
+    split.end = attendees.size() < MEETING_PARTY_SIZE ? SplitEnd::TooFew
+                : roles[0] < MEETING_PARTY[0]         ? SplitEnd::NoTank
+                : roles[1] < MEETING_PARTY[1]         ? SplitEnd::NoHealer
+                : roles[2] < MEETING_PARTY[2]         ? SplitEnd::NoDamage
+                                                      : SplitEnd::NoDungeon;
+    return split;
+}
+
 struct MeetingSpot
 {
     uint32_t map = 0;
