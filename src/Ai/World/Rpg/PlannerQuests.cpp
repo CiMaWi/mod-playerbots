@@ -790,9 +790,9 @@ struct TalkCredits
     std::unordered_map<uint64, TalkCredit> own;  // creature << 32 | the entry it credits
     std::unordered_map<uint32, TalkCredit>
         kills;  // credited entry -> the creature that gives it (a spawned one, the lowest)
-    std::unordered_map<uint32, TalkCredit> events;            // quest -> the creature that gives its event
-    std::unordered_map<uint32, TalkCredit> items;             // item -> the creature that hands it out
-    std::unordered_map<uint32, std::vector<uint32>> spawned;  // every creature the world spawns -> its spawns
+    std::unordered_map<uint32, TalkCredit> events;              // quest -> the creature that gives its event
+    std::unordered_map<uint32, std::vector<TalkCredit>> items;  // item -> the creatures that hand it out
+    std::unordered_map<uint32, std::vector<uint32>> spawned;    // every creature the world spawns -> its spawns
 };
 
 // World thread, in GatherQuests (WT35f, WT35g, questing-coverage WQC1): how the SmartAI creatures give credits by
@@ -874,7 +874,7 @@ TalkCredits GatherTalkCredits()
             };
             for (uint32 const item : items)
                 if (talk.how != TalkHow::Unknown)
-                    keep(found.items, item);
+                    found.items[item].push_back(talk);
             for (auto const& [entry, isQuest] : credits)
             {
                 if (isQuest)
@@ -887,6 +887,49 @@ TalkCredits GatherTalkCredits()
             }
         }
     }
+    return found;
+}
+
+// Whether the option of a talk is there for a bot on the quest, as far as its conditions name quests: 2 when one names
+// this quest, 1 when none names any, 0 when they name others only
+uint32 OffersFor(TalkCredit const& talk, uint32 questId)
+{
+    uint32 offers = 1;
+    if (talk.how != TalkHow::Select)
+        return offers;
+    GossipMenuItemsMapBounds const items = sObjectMgr->GetGossipMenuItemsMapBounds(talk.menu);
+    for (auto it = items.first; it != items.second; ++it)
+    {
+        if (it->second.OptionID != talk.option)
+            continue;
+        for (Condition const* condition : it->second.Conditions)
+        {
+            if (condition->NegativeCondition ||
+                (condition->ConditionType != CONDITION_QUESTTAKEN && condition->ConditionType != CONDITION_QUESTSTATE))
+                continue;
+            if (condition->ConditionValue1 == questId)
+                return 2;
+            offers = 0;
+        }
+    }
+    return offers;
+}
+
+// The talk that hands out a quest's item: one whose option names the quest first, a creature the world spawns before
+// another, the lowest entry
+TalkCredit ItemTalkOf(TalkCredits const& credits, uint32 questId, uint32 item)
+{
+    TalkCredit found;
+    std::pair<uint32, bool> best{0, false};
+    if (auto const it = credits.items.find(item); it != credits.items.end())
+        for (TalkCredit const& talk : it->second)
+        {
+            std::pair const rank{OffersFor(talk, questId), credits.spawned.count(talk.creature) != 0};
+            if (!rank.first || (found.creature && rank <= best))
+                continue;
+            found = talk;
+            best = rank;
+        }
     return found;
 }
 
@@ -1104,12 +1147,13 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
     // source (placeTalk)
     for (QuestRecord& record : input.quests)
         for (QuestObjective& objective : record.objectives)
-            if (auto const it = talkCredits.items.find(objective.target);
-                objective.kind == ObjectiveKind::Item && it != talkCredits.items.end())
+            if (objective.kind == ObjectiveKind::Item)
             {
-                objective.talk = it->second;
-                objective.talk.friendlyTo = talkerSides(it->second.creature);
-                targets.insert(Detail::EntryKey(it->second.creature, false));
+                objective.talk = ItemTalkOf(talkCredits, record.id, objective.target);
+                if (!objective.talk.creature)
+                    continue;
+                objective.talk.friendlyTo = talkerSides(objective.talk.creature);
+                targets.insert(Detail::EntryKey(objective.talk.creature, false));
             }
     // WQC1: a creature to kill that no spawn holds and the giver brings out at the accept: the giver's scene
     std::unordered_map<uint32, QuestRecord*> summoned;
