@@ -136,7 +136,9 @@ void Partners()
     std::vector<std::uint32_t> const both{10, 11, 12};
     std::vector<std::uint32_t> const log{10};
     std::vector<std::uint32_t> const rewarded{11};
-    Take::Facts bot{.level = 20, .takeable = both};
+    Take::Facts bot;
+    bot.level = 20;
+    bot.takeable = both;
     Check(Take::May(partner, bot) == Take::Reason::Repeatable, "a partner is not taken without its quest");
     bot.inLog = log;
     bot.rewarded = rewarded;
