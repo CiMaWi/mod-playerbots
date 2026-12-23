@@ -35,6 +35,10 @@ public:
     // CF.326: the bot's heal reach reads the draw; a pick never marked names none
     void MarkReach() { _reach = true; }
 
+    // The healer's patient is critical (KC.264, KC.266); false for a bot that is no healer. Each call walks the group:
+    // ask it last
+    static bool PatientCritical(PlayerbotAI* botAI);
+
     // CF.269: the bot's own single-target heal in preparation at the target is not needed (HealRules::StopHeal)
     static bool HealNotNeeded(PlayerbotAI* botAI, Spell const* cast, Unit* target);
 

@@ -11,7 +11,7 @@
 // merge and end-of-tick rules of fresh pushes; two rows on one interval trigger; the static checks; executed
 // relevances back to rows; the startup row checks on fake resolvers; CFK2's additions (INTERFACE §15.11): the Form
 // band and wait with the queue's count of actions pushed again, the Opener rule, a row whose action is no spell, and
-// the role nodes another role or an option adds; CF9f's Builder and Recover rules (I-C2, I-C3) and, over the 33 real
+// the role nodes another role or an option adds; CF9f's Builder and Recover rules (I-C2, I-C3) and, over the 34 real
 // class tables (compiled with tests/stubs/table's Strategy.h), every Builder of a resource has a Spender of it;
 // CF14d3's yield gate of the Heal rows (CF.153); KC5a-8's relieve use of Control (KC.23, src/Ai/Base/Table/
 // RelieveRowRules.h) with its mutant.
@@ -21,6 +21,7 @@
 
 #define SPEC_TABLE_MUTANTS
 #define RELIEVE_ROW_MUTANTS
+#define ROGUE_SAP_MUTANTS
 
 #include <algorithm>
 #include <array>
@@ -64,6 +65,8 @@
 #include "RetributionTable.h"
 #include "RogueAssassinationTable.h"
 #include "RogueCombatTable.h"
+#include "RogueSapRules.h"
+#include "RogueSubtletyTable.h"
 #include "ShadowTable.h"
 #include "SpecTable.h"
 #include "SurvivalTable.h"
@@ -1154,18 +1157,21 @@ std::map<std::string, Built> const BUILDS = {{"blood strike", Built::RunicPower}
                                              {"horn of winter", Built::RunicPower},
                                              {"icy touch", Built::RunicPower},
                                              {"obliterate", Built::RunicPower},
+                                             {"pestilence", Built::RunicPower},
                                              {"plague strike", Built::RunicPower},
                                              {"scourge strike", Built::RunicPower},
+                                             {"ambush", Built::Combo},
                                              {"backstab", Built::Combo},
                                              {"claw", Built::Combo},
+                                             {"hemorrhage", Built::Combo},
                                              {"mangle (cat)", Built::Combo},
                                              {"mutilate", Built::Combo},
+                                             {"premeditation", Built::Combo},
                                              {"shred", Built::Combo},
                                              {"sinister strike", Built::Combo},
                                              {"searing pain", Built::Nothing}};
 
-std::map<std::string, Built> const SPENDS = {{"corpse explosion", Built::RunicPower},
-                                             {"death coil", Built::RunicPower},
+std::map<std::string, Built> const SPENDS = {{"death coil", Built::RunicPower},
                                              {"frost strike", Built::RunicPower},
                                              {"rune strike", Built::RunicPower},
                                              {"envenom", Built::Combo},
@@ -1177,20 +1183,21 @@ std::map<std::string, Built> const SPENDS = {{"corpse explosion", Built::RunicPo
 
 std::vector<spec::TableView> RealTables()
 {
-    return {deathknight::BloodTable.View(),  deathknight::FrostTable.View(),   deathknight::UnholyTable.View(),
-            druid::BalanceTable.View(),      druid::BearTable.View(),          druid::CatTable.View(),
-            druid::RestoTable.View(),        hunter::BeastMasteryTable.View(), hunter::MarksmanshipTable.View(),
-            hunter::SurvivalTable.View(),    mage::ArcaneTable.View(),         mage::FireTable.View(),
-            mage::FrostTable.View(),         mage::FrostfireTable.View(),      paladin::HolyTable.View(),
-            paladin::OffhealTable.View(),    paladin::ProtectionTable.View(),  paladin::RetributionTable.View(),
-            priest::DiscTable.View(),        priest::HolyDpsTable.View(),      priest::HolyHealTable.View(),
-            priest::ShadowTable.View(),      rogue::AssassinationTable.View(), rogue::CombatTable.View(),
-            shaman::ElementalTable.View(),   shaman::EnhancementTable.View(),  shaman::RestoTable.View(),
-            warlock::AfflictionTable.View(), warlock::DemonologyTable.View(),  warlock::DestructionTable.View(),
-            warrior::ArmsTable.View(),       warrior::FuryTable.View(),        warrior::ProtectionTable.View()};
+    return {deathknight::BloodTable.View(),   deathknight::FrostTable.View(),   deathknight::UnholyTable.View(),
+            druid::BalanceTable.View(),       druid::BearTable.View(),          druid::CatTable.View(),
+            druid::RestoTable.View(),         hunter::BeastMasteryTable.View(), hunter::MarksmanshipTable.View(),
+            hunter::SurvivalTable.View(),     mage::ArcaneTable.View(),         mage::FireTable.View(),
+            mage::FrostTable.View(),          mage::FrostfireTable.View(),      paladin::HolyTable.View(),
+            paladin::OffhealTable.View(),     paladin::ProtectionTable.View(),  paladin::RetributionTable.View(),
+            priest::DiscTable.View(),         priest::HolyDpsTable.View(),      priest::HolyHealTable.View(),
+            priest::ShadowTable.View(),       rogue::AssassinationTable.View(), rogue::CombatTable.View(),
+            rogue::SubtletyTable.View(),      shaman::ElementalTable.View(),    shaman::EnhancementTable.View(),
+            shaman::RestoTable.View(),        warlock::AfflictionTable.View(),  warlock::DemonologyTable.View(),
+            warlock::DestructionTable.View(), warrior::ArmsTable.View(),        warrior::FuryTable.View(),
+            warrior::ProtectionTable.View()};
 }
 
-// CF9f's harness over the 33 class tables: every Builder is known, every table with a Builder of a resource has a
+// CF9f's harness over the 34 class tables: every Builder is known, every table with a Builder of a resource has a
 // Spender of it; I-C3's input: every Recover row has a mana tier or names its resource, but the class-combat Instead
 // rows (soul shards, the last Life Tap)
 void TestRealTables()
@@ -1240,7 +1247,7 @@ void TestRealTables()
             if (!spent.count(resource))
                 unspent.push_back(std::string(table.name));
     }
-    Check(tables.size() == 33 && builders > 0, "the harness reads the 33 class tables and their Builder rows");
+    Check(tables.size() == 34 && builders > 0, "the harness reads the 34 class tables and their Builder rows");
     Check(unknown.empty(), "every Builder row of the class tables is a known builder" +
                                (unknown.empty() ? std::string() : " (unknown: " + unknown.front() + ")"));
     Check(unspent.empty(), "every table with a Builder of a resource has a Spender of it" +
@@ -1418,9 +1425,11 @@ void TestHealYieldGate()
 }
 
 // CF17c (CF.189, CF.190): the race heals are self-heals of scope Self, under the defensive rule (no Instead), once in
-// every class table at the medium tier. KC11b-1 (KC.31): the warlock's Drain Life is the one class self-heal, without
-// Instead, at the medium tier in Affliction and the low tier in Demonology and Destruction; no other Heal row has
-// scope Self
+// every class table at the medium tier. The class self-heals, each without Instead: KC.219 the druid's Regrowth and
+// Healing Touch at the low tier in Balance, Cat and Bear; KC.228 the paladin's Flash of Light (on The Art of War and
+// plain) and Holy Light at the low tier in Retribution, Protection and the offheal table; KC11b-1 (KC.31) the
+// warlock's Drain Life at the medium tier in Affliction and the low tier in Demonology and Destruction; the shaman's
+// (TestShamanSelfHeal) and the warrior's (TestWarriorSurvival). No other Heal row has scope Self
 void TestSelfHealRows()
 {
     std::vector<spec::TableView> const tables = RealTables();
@@ -1428,37 +1437,686 @@ void TestSelfHealRows()
     for (spec::TableView const& table : tables)
     {
         std::string const name(table.name);
-        bool const warlock = name == "affli" || name == "demo" || name == "destro";
+        bool const druidHeals = name == "balance" || name == "cat" || name == "bear";
+        bool const paladinHeals = table.rows == paladin::RetributionTable.View().rows ||
+                                  table.rows == paladin::ProtectionTable.View().rows ||
+                                  table.rows == paladin::OffhealTable.View().rows;
+        bool const warlockHeals = name == "affli" || name == "demo" || name == "destro";
         size_t raceHeals = 0;
-        size_t drains = 0;
+        size_t classHeals = 0;
         for (size_t i = 0; i < table.count; ++i)
         {
             spec::Row const& row = table.rows[i];
             if (row.kind != spec::Kind::Heal || row.scope != spec::HealScope::Self)
                 continue;
             std::string const action(row.action);
+            // the warrior's Low self-heal (KC.242), held by TestWarriorSurvival
+            if (action == "enraged regeneration" && row.health == spec::HealthTier::Low && row.instead.empty())
+                continue;
+            // the shaman's Low self-heals, counted by TestShamanSelfHeal
+            if ((name == "ele" || name == "enh") && row.health == spec::HealthTier::Low && row.instead.empty() &&
+                (action == "riptide" || action == "lesser healing wave" || action == "healing wave"))
+                continue;
             bool const race = action == "gift of the naaru" || action == "lifeblood";
-            spec::HealthTier const tier = race || name == "affli" ? spec::HealthTier::Medium : spec::HealthTier::Low;
-            raceHeals += race ? 1 : 0;
-            drains += action == "drain life" ? 1 : 0;
-            bool const shamanHeal =
-                (name == "ele" || name == "enh") &&
-                (action == "riptide" || action == "lesser healing wave" || action == "healing wave");
-            if ((!race && !shamanHeal && (action != "drain life" || !warlock)) || !row.instead.empty() ||
-                row.health != tier)
+            bool const druid = druidHeals && (action == "regrowth" || action == "healing touch");
+            bool const paladin = paladinHeals && (action == "holy light" || action == "flash of light");
+            bool const warlock = warlockHeals && action == "drain life";
+            spec::HealthTier const tier =
+                race || (warlock && name == "affli") ? spec::HealthTier::Medium : spec::HealthTier::Low;
+            if ((!race && !druid && !paladin && !warlock) || !row.instead.empty() || row.health != tier)
                 wrong.push_back(name + ":" + action);
+            ++(race ? raceHeals : classHeals);
         }
-        if (raceHeals != 2 || drains != (warlock ? 1u : 0u))
-            wrong.push_back(name + ": " + std::to_string(raceHeals) + " race heals, " + std::to_string(drains) +
-                            " drains");
+        size_t const expected = druidHeals ? 2u : paladinHeals ? 3u : warlockHeals ? 1u : 0u;
+        if (raceHeals != 2 || classHeals != expected)
+            wrong.push_back(name + ": " + std::to_string(raceHeals) + " race and " + std::to_string(classHeals) +
+                            " class self-heals");
     }
     Check(!tables.empty() && wrong.empty(),
-          "every class table holds the two race heals of scope Self at the medium tier and each warlock table its "
-          "Drain Life at its spec's tier, without Instead" +
+          "every class table holds the two race heals of scope Self at the medium tier, the druid's Balance, Cat and "
+          "Bear their two self-heals, the paladin's Retribution, Protection and offheal tables their three and each "
+          "warlock table its Drain Life at their tiers, without Instead" +
               (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
     spec::Row const self = spec::Heal("lifeblood", spec::HealthTier::Medium, spec::HealScope::Self);
     Check(spec::CheckRow(self) == spec::Fault::None && spec::GateOf(self) == spec::Gate::HealYield,
           "a Heal row of scope Self passes the row checks and keeps the yield gate of every Heal row");
+}
+
+// KC.242, KC.243: the warrior's survival. Every table presses Berserker Rage for Enraged Regeneration (Survive, Low,
+// only with the spell known), heals with it at the low tier and shouts against a pack of two or at critical health,
+// alone only; Retaliation is pressed from medium health, Last Stand waits for Shield Wall above 15 % health, and Fury's
+// Berserker Rage frees it at every level
+std::vector<std::string> WarriorSurvivalFaults(spec::TableView const& table)
+{
+    std::string const name(table.name);
+    auto const has = [](spec::Row const& row, spec::Atom atom, std::string_view text, uint32_t number)
+    {
+        for (size_t t = 0; t < row.whenCount; ++t)
+            if (row.when[t].atom == atom && row.when[t].name == text && row.when[t].number == number)
+                return true;
+        return false;
+    };
+    std::vector<std::string> wrong;
+    size_t enrage = table.count;
+    size_t heal = table.count;
+    size_t shoutPack = table.count;
+    size_t shoutCritical = table.count;
+    size_t stand = 0;
+    for (size_t i = 0; i < table.count; ++i)
+    {
+        spec::Row const& row = table.rows[i];
+        std::string const action(row.action);
+        bool const defensive = row.kind == spec::Kind::Defensive;
+        if (action == "enraged regeneration")
+        {
+            if (row.kind != spec::Kind::Heal || row.health != spec::HealthTier::Low)
+                wrong.push_back(name + ": enraged regeneration is no Low self-heal");
+            heal = i;
+        }
+        else if (action == "berserker rage" && defensive)
+        {
+            if (row.health != spec::HealthTier::Low || !has(row, spec::Atom::Trigger, "enrage wanted", 0) ||
+                row.needCount != 1 || row.needs[0].need != spec::Need::Knows ||
+                row.needs[0].spell != "enraged regeneration")
+                wrong.push_back(name + ": the Enrage row");
+            enrage = i;
+        }
+        else if (action == "berserker rage" && row.needCount)
+            wrong.push_back(name + ": the Free Berserker Rage asks a spell");
+        else if (action == "retaliation" && row.health != spec::HealthTier::Medium)
+            wrong.push_back(name + ": retaliation's tier");
+        else if (action == "intimidating shout")
+        {
+            if (!has(row, spec::Atom::Solo, "", 0) || row.needCount)
+                wrong.push_back(name + ": a shout row not alone only, or gated on a spell");
+            if (row.health == spec::HealthTier::Low && has(row, spec::Atom::Attackers, "", 2) &&
+                has(row, spec::Atom::Lacks, "retaliation", 0))
+                shoutPack = i;
+            else if (row.health == spec::HealthTier::Critical)
+                shoutCritical = i;
+            else
+                wrong.push_back(name + ": a shout row of another shape");
+        }
+        else if (action == "last stand")
+        {
+            bool const alone = has(row, spec::Atom::Lacks, "shield wall", 0);
+            bool const beside =
+                has(row, spec::Atom::Has, "shield wall", 1) && has(row, spec::Atom::HealthBelow, "", 15);
+            if (alone == beside)
+                wrong.push_back(name + ": last stand beside shield wall");
+            ++stand;
+        }
+    }
+    if (enrage >= heal || heal >= table.count)
+        wrong.push_back(name + ": the Enrage row's place before the self-heal");
+    if (shoutPack >= table.count || shoutCritical >= table.count)
+        wrong.push_back(name + ": the two shout rows");
+    if (stand != (name == "prot" ? 2u : 0u))
+        wrong.push_back(name + ": last stand's rows");
+    return wrong;
+}
+
+void TestWarriorSurvival()
+{
+    std::vector<std::string> wrong;
+    for (spec::TableView const& table :
+         {warrior::ArmsTable.View(), warrior::FuryTable.View(), warrior::ProtectionTable.View()})
+    {
+        for (std::string const& fault : WarriorSurvivalFaults(table))
+            wrong.push_back(fault);
+        // the mutant: the Enrage row behind the self-heal it arms
+        std::vector<spec::Row> rows(table.rows, table.rows + table.count);
+        size_t enrage = rows.size();
+        size_t heal = rows.size();
+        for (size_t i = 0; i < rows.size(); ++i)
+        {
+            if (rows[i].kind == spec::Kind::Defensive && rows[i].action == "berserker rage")
+                enrage = i;
+            if (rows[i].action == "enraged regeneration")
+                heal = i;
+        }
+        if (enrage >= rows.size() || heal >= rows.size())
+            continue;
+        std::swap(rows[enrage], rows[heal]);
+        spec::TableView mutant = table;
+        mutant.rows = rows.data();
+        Check(!WarriorSurvivalFaults(mutant).empty(),
+              "warrior survival: the Enrage row's mutant is caught in " + std::string(table.name));
+    }
+    Check(wrong.empty(), "warrior survival: Enrage, self-heal, shout, Retaliation and Last Stand rows" +
+                             (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
+}
+
+// KC.239: the warrior's interrupts. Arms bashes with a shield on, else swaps into Berserker Stance for Pummel, at its
+// target first, then at another caster; Fury has Shield Bash before Whirlwind beside its Pummel rows. A Form row of the
+// table takes the stance back below them
+std::vector<std::string> WarriorInterruptFaults(spec::TableView const& table)
+{
+    bool const arms = table.name == "arms";
+    std::vector<std::string_view> const wanted =
+        arms ? std::vector<std::string_view>{"shield bash", "pummel swap", "pummel swap on enemy healer"}
+             : std::vector<std::string_view>{"shield bash", "pummel", "pummel on enemy healer"};
+    std::string const name(table.name);
+    std::vector<std::string> wrong;
+    std::vector<std::string_view> found;
+    size_t last = 0;
+    size_t form = table.count;
+    for (size_t i = 0; i < table.count; ++i)
+    {
+        spec::Row const& row = table.rows[i];
+        if (row.kind == spec::Kind::Form && row.action == "battle stance")
+            form = i;
+        if (row.kind != spec::Kind::Interrupt)
+            continue;
+        found.push_back(row.action);
+        last = i;
+        spec::Who const who = row.action.ends_with(" on enemy healer") ? spec::Who::EnemyHealer : spec::Who::Target;
+        if (row.who != who || !row.instead.empty())
+            wrong.push_back(name + ": whose cast " + std::string(row.action) + " stops");
+        if (row.action != "shield bash")
+        {
+            if (row.needCount)
+                wrong.push_back(name + ": " + std::string(row.action) + " asks more than its action");
+            continue;
+        }
+        bool const shield =
+            row.needCount && row.needs[0].need == spec::Need::Wields && row.needs[0].gear == spec::Gear::Shield;
+        bool const stance =
+            arms ? row.needCount == 1
+                 : row.needCount == 2 && row.needs[1].need == spec::Need::NotKnows && row.needs[1].spell == "whirlwind";
+        if (!shield || !stance)
+            wrong.push_back(name + ": shield bash without its shield or outside its stance");
+    }
+    if (found != wanted)
+        wrong.push_back(name + ": the interrupt rows and their order");
+    if (form >= table.count || form < last)
+        wrong.push_back(name + ": no Form row below the interrupts takes the stance back");
+    return wrong;
+}
+
+void TestWarriorInterrupts()
+{
+    std::vector<std::string> wrong;
+    for (spec::TableView const& table : {warrior::ArmsTable.View(), warrior::FuryTable.View()})
+    {
+        for (std::string const& fault : WarriorInterruptFaults(table))
+            wrong.push_back(fault);
+        // the mutants: the swap or Pummel before Shield Bash, and a bash that asks for no shield
+        std::vector<spec::Row> rows(table.rows, table.rows + table.count);
+        size_t bash = 0;
+        while (bash < rows.size() && (rows[bash].kind != spec::Kind::Interrupt || rows[bash].action != "shield bash"))
+            ++bash;
+        if (bash + 1 >= rows.size())
+            continue;
+        spec::TableView mutant = table;
+        mutant.rows = rows.data();
+        std::swap(rows[bash], rows[bash + 1]);
+        bool const order = !WarriorInterruptFaults(mutant).empty();
+        std::swap(rows[bash], rows[bash + 1]);
+        rows[bash].needCount = 0;
+        Check(order && !WarriorInterruptFaults(mutant).empty(),
+              "warrior interrupts: both mutants are caught in " + std::string(table.name));
+    }
+    Check(wrong.empty(), "warrior interrupts: Shield Bash with a shield, then Pummel, by the swap for Arms" +
+                             (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
+}
+
+// KC.228: the paladin's survival. Retribution, Holy and offheal take Divine Shield first at critical health, Divine
+// Protection only while the shield is unknown, then Lay on Hands; Protection takes Divine Protection at low health,
+// Lay on Hands at critical and the shield only solo, its self-heals only solo. The heals under the shield are Spender
+// rows at the head of the Rotation band (has the shield, health below 80); no row keeps the old trigger
+void TestPaladinSurvival()
+{
+    auto const has = [](spec::Row const& row, spec::Atom atom, std::string_view name, uint32_t number)
+    {
+        for (size_t t = 0; t < row.whenCount; ++t)
+            if (row.when[t].atom == atom && row.when[t].name == name && row.when[t].number == number)
+                return true;
+        return false;
+    };
+    auto const index = [](spec::TableView const& table, spec::Kind kind, std::string_view action) -> size_t
+    {
+        for (size_t i = 0; i < table.count; ++i)
+            if (table.rows[i].kind == kind && table.rows[i].action == action)
+                return i;
+        return table.count;
+    };
+    std::vector<std::string> wrong;
+    for (spec::TableView const& table : {paladin::RetributionTable.View(), paladin::HolyTable.View(),
+                                         paladin::OffhealTable.View(), paladin::ProtectionTable.View()})
+    {
+        std::string const name(table.name);
+        bool const prot = name == "prot";
+        size_t const shield = index(table, spec::Kind::Defensive, "divine shield");
+        size_t const protection = index(table, spec::Kind::Defensive, "divine protection");
+        size_t const hands = index(table, spec::Kind::Defensive, "lay on hands");
+        if (shield == table.count || protection == table.count || hands == table.count)
+        {
+            wrong.push_back(name + ": a survive row missing");
+            continue;
+        }
+        spec::Row const& dp = table.rows[protection];
+        spec::Row const& ds = table.rows[shield];
+        if (prot)
+        {
+            if (dp.health != spec::HealthTier::Low || !(protection < hands && hands < shield) ||
+                !has(ds, spec::Atom::Solo, {}, 0))
+                wrong.push_back(name + ": Divine Protection low, Lay on Hands, the shield solo");
+        }
+        else if (!(shield < protection && protection < hands) || dp.needCount != 1 ||
+                 dp.needs[0].need != spec::Need::NotKnows || dp.needs[0].spell != "divine shield")
+            wrong.push_back(name + ": the shield, Divine Protection while it is unknown, Lay on Hands");
+        // the two bubble heals right above the Rotation band's first row, the relieve stun (SnareRows)
+        size_t const holyLight = index(table, spec::Kind::Spender, "holy light");
+        bool bubbleOk = holyLight + 2 < table.count && table.rows[holyLight + 1].kind == spec::Kind::Spender &&
+                        table.rows[holyLight + 1].action == "flash of light" &&
+                        table.rows[holyLight + 2].kind == spec::Kind::Control &&
+                        table.rows[holyLight + 2].controlUse == spec::ControlUse::Relieve;
+        for (size_t b = 0; bubbleOk && b < 2; ++b)
+            bubbleOk = has(table.rows[holyLight + b], spec::Atom::Has, "divine shield", 1) &&
+                       has(table.rows[holyLight + b], spec::Atom::HealthBelow, {}, 80);
+        if (!bubbleOk)
+            wrong.push_back(name + ": the bubble heals");
+        for (size_t i = 0; i < table.count; ++i)
+        {
+            spec::Row const& row = table.rows[i];
+            if (row.instead == "divine shield low health" ||
+                (row.kind == spec::Kind::Defensive && (row.action == "holy light" || row.action == "flash of light")))
+                wrong.push_back(name + ": an old heal row " + std::string(row.action));
+            if (prot && row.kind == spec::Kind::Heal && row.scope == spec::HealScope::Self &&
+                (row.action == "holy light" || row.action == "flash of light") && !has(row, spec::Atom::Solo, {}, 0))
+                wrong.push_back(name + ": a self-heal not solo");
+        }
+    }
+    Check(wrong.empty(),
+          "the paladin's survive rows in the KC.228 order, its bubble heals at the Rotation band's head "
+          "and Protection's shield and self-heals only solo" +
+              (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
+}
+
+// KC.229: the paladin's hold. Every paladin table holds with Repentance, then Turn Evil, both hold (Cc) rows at the
+// hold's target, Repentance right above Turn Evil (a paladin without the talent plays the next row)
+void TestPaladinHold()
+{
+    std::vector<std::string> wrong;
+    for (spec::TableView const& table : {paladin::RetributionTable.View(), paladin::HolyTable.View(),
+                                         paladin::OffhealTable.View(), paladin::ProtectionTable.View()})
+    {
+        size_t repentance = table.count;
+        size_t turnEvil = table.count;
+        for (size_t i = 0; i < table.count; ++i)
+        {
+            spec::Row const& row = table.rows[i];
+            if (row.kind != spec::Kind::Control || row.controlUse != spec::ControlUse::Cc || !row.instead.empty())
+                continue;
+            if (row.action == "repentance")
+                repentance = i;
+            else if (row.action == "turn undead")
+                turnEvil = i;
+        }
+        if (repentance == table.count || turnEvil != repentance + 1)
+            wrong.push_back(std::string(table.name) + ": Repentance right above Turn Evil");
+    }
+    Check(wrong.empty(), "the paladin's hold rows: Repentance, then Turn Evil, in the four paladin tables" +
+                             (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
+}
+
+// KC.227: the paladin's idle share. Retribution plays a plain Exorcism right below Divine Storm's spender and its tail
+// Consecration, both on the mana line (40 %); Protection plays Exorcism on the line right below its Judgement spenders
+// and its single-target Consecration on the same line; the two "healer dps" rows of these spells keep the line too;
+// Retribution keeps Exorcism on The Art of War
+void TestPaladinIdle()
+{
+    auto const onLine = [](spec::Row const& row)
+    {
+        for (size_t t = 0; t < row.whenCount; ++t)
+            if (row.when[t].atom == spec::Atom::PowerAtLeast && row.when[t].number == 40)
+                return true;
+        return false;
+    };
+    // the action's one Spender row without an option (the "healer dps" rows carry theirs)
+    auto const plain = [](spec::TableView const& table, std::string_view action) -> size_t
+    {
+        for (size_t i = 0; i < table.count; ++i)
+            if (table.rows[i].kind == spec::Kind::Spender && table.rows[i].action == action &&
+                table.rows[i].option.empty())
+                return i;
+        return table.count;
+    };
+    std::vector<std::string> wrong;
+    spec::TableView const ret = paladin::RetributionTable.View();
+    size_t const retExorcism = plain(ret, "exorcism");
+    if (retExorcism == ret.count || retExorcism != plain(ret, "divine storm") + 1 || !onLine(ret.rows[retExorcism]))
+        wrong.push_back("ret: Exorcism on the line right below Divine Storm");
+    size_t const retConsecration = plain(ret, "consecration");
+    if (retConsecration == ret.count || retConsecration < retExorcism || !onLine(ret.rows[retConsecration]))
+        wrong.push_back("ret: the tail Consecration on the line");
+    bool proc = false;
+    for (size_t i = 0; i < ret.count; ++i)
+        proc = proc || (ret.rows[i].kind == spec::Kind::Proc && ret.rows[i].action == "exorcism" &&
+                        ret.rows[i].effect == "the art of war");
+    if (!proc)
+        wrong.push_back("ret: Exorcism on The Art of War");
+    spec::TableView const prot = paladin::ProtectionTable.View();
+    size_t const protExorcism = plain(prot, "exorcism");
+    if (protExorcism == prot.count || protExorcism != plain(prot, "judgement of light") + 1 ||
+        !onLine(prot.rows[protExorcism]))
+        wrong.push_back("prot: Exorcism on the line right below the Judgements");
+    size_t const protConsecration = plain(prot, "consecration");
+    if (protConsecration == prot.count || !onLine(prot.rows[protConsecration]))
+        wrong.push_back("prot: Consecration on the line");
+    for (spec::Row const& row : {paladin::HealerDpsConsecration, paladin::HealerDpsExorcism})
+        if (!onLine(row))
+            wrong.push_back("healer dps " + std::string(row.action) + " on the line");
+    std::string const what = "the paladin's Exorcism from 20 and single-target Consecration on the 40 % mana line";
+    Check(wrong.empty(), what + (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
+}
+
+// KC.230, KC.231: Retribution and Protection switch to Seal of Wisdom below 30 % mana; Devotion Aura stands in under
+// "bcast" until Concentration Aura is known; no combat row for Crusader Aura
+void TestPaladinSealAndAura()
+{
+    std::vector<std::string> wrong;
+    for (spec::TableView const& table : {paladin::RetributionTable.View(), paladin::OffhealTable.View(),
+                                         paladin::ProtectionTable.View(), paladin::HolyTable.View()})
+    {
+        std::string const name(table.name);
+        size_t concentration = table.count, devotion = table.count;
+        bool lowLine = false;
+        for (size_t i = 0; i < table.count; ++i)
+        {
+            spec::Row const& row = table.rows[i];
+            if (row.action == "seal of wisdom" && row.whenCount == 1 && row.when[0].atom == spec::Atom::PowerBelow &&
+                row.when[0].number == 30)
+                lowLine = true;
+            if (row.action == "concentration aura")
+                concentration = i;
+            if (row.action == "devotion aura" && row.option == "bcast" && row.needCount == 1 &&
+                row.needs[0].need == spec::Need::NotKnows && row.needs[0].spell == "concentration aura")
+                devotion = i;
+            if (row.action == "crusader aura")
+                wrong.push_back(name + ": no Crusader Aura row");
+        }
+        if (table.rows != paladin::HolyTable.View().rows && !lowLine)
+            wrong.push_back(name + ": Seal of Wisdom below 30 % mana");
+        if (concentration == table.count || devotion == table.count || devotion < concentration)
+            wrong.push_back(name + ": Devotion Aura after Concentration Aura, until that is known");
+    }
+    Check(wrong.empty(),
+          "the paladin's seal mana line and auras" + (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
+}
+
+// KC.232: Protection's Avenger's Shield is a plain spender after Hammer of the Righteous (a single target), its Aoe
+// rows stay above for packs; Divine Plea stays a High-mana Recover row in Retribution and Protection
+void TestPaladinShieldSingle()
+{
+    std::vector<std::string> wrong;
+    spec::TableView const prot = paladin::ProtectionTable.View();
+    size_t hammer = prot.count, single = prot.count, aoe = prot.count;
+    for (size_t i = 0; i < prot.count; ++i)
+    {
+        spec::Row const& row = prot.rows[i];
+        if (row.kind == spec::Kind::Spender && row.action == "hammer of the righteous" && row.option.empty())
+            hammer = i;
+        if (row.kind == spec::Kind::Spender && row.action == "avenger's shield" && row.option.empty())
+            single = i;
+        if (row.kind == spec::Kind::Aoe && row.action == "avenger's shield")
+            aoe = std::min(aoe, i);
+    }
+    if (single == prot.count || hammer == prot.count || single < hammer)
+        wrong.push_back("prot: a plain Avenger's Shield after Hammer of the Righteous");
+    if (aoe == prot.count || single < aoe)
+        wrong.push_back("prot: the pack rows of Avenger's Shield stay above");
+    for (spec::TableView const& table : {prot, paladin::RetributionTable.View()})
+    {
+        bool plea = false;
+        for (size_t i = 0; i < table.count; ++i)
+            plea = plea || (table.rows[i].kind == spec::Kind::Recover && table.rows[i].action == "divine plea");
+        if (!plea)
+            wrong.push_back(std::string(table.name) + ": Divine Plea row");
+    }
+    Check(wrong.empty(), "Protection's single-target Avenger's Shield below the pack rows, Plea kept" +
+                             (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
+}
+
+// KC.234: Holy's own rows. Divine Favor is a Heal row at critical health between Holy Shock and Holy Light (no Recover
+// row), Divine Plea waits for the medium mana line, the two melee "healer dps" rows are Retribution's only, and the
+// plain Judgement of Light keeps the damage mana line (40 %): below it the mana is the next heal's
+void TestPaladinHolyRows()
+{
+    spec::TableView const holy = paladin::HolyTable.View();
+    size_t shock = holy.count, favor = holy.count, light = holy.count;
+    std::vector<std::string> wrong;
+    bool plea = false, judgement = false, line = false;
+    for (size_t i = 0; i < holy.count; ++i)
+    {
+        spec::Row const& row = holy.rows[i];
+        bool const critical = row.kind == spec::Kind::Heal && row.health == spec::HealthTier::Critical;
+        if (critical && row.action == "holy shock on party")
+            shock = i;
+        if (critical && row.action == "divine favor")
+            favor = i;
+        if (critical && row.action == "holy light on party")
+            light = i;
+        if (row.action == "divine favor" && !critical)
+            wrong.push_back("Divine Favor only as a critical Heal row");
+        if (row.action == "divine plea")
+        {
+            if (row.kind != spec::Kind::Recover || row.mana != spec::ManaTier::Medium)
+                wrong.push_back("Divine Plea below the medium mana line");
+            plea = true;
+        }
+        if (!row.option.empty() && (row.action == "shield of righteousness" || row.action == "consecration"))
+            wrong.push_back("no melee healer dps row (" + std::string(row.action) + ")");
+        judgement = judgement || (row.action == "judgement of light" && row.option == "healer dps");
+        line = line || (row.action == "judgement of light" && row.option.empty() && row.whenCount == 1 &&
+                        row.when[0].atom == spec::Atom::PowerAtLeast && row.when[0].number == 40);
+    }
+    if (favor == holy.count || shock > favor || favor > light)
+        wrong.push_back("Divine Favor between Holy Shock and Holy Light at critical health");
+    if (!plea || !judgement)
+        wrong.push_back("Divine Plea and the healer dps Judgement stay");
+    if (!line)
+        wrong.push_back("the plain Judgement of Light on the 40 % mana line");
+    Check(wrong.empty(), "Holy's own rows" + (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
+}
+
+// KC.235, KC.236: Hand of Sacrifice is a Low Heal row on the heal pick (scope One, a tank among its patients) right
+// below Hand of Protection (scope Protect) and Lay on Hands in the four paladin tables; Holy Wrath is an Aoe row at two
+// around the bot right below Consecration's in Retribution and Protection, in no other table
+void TestPaladinHands()
+{
+    std::vector<std::string> wrong;
+    for (spec::TableView const& table : {paladin::RetributionTable.View(), paladin::HolyTable.View(),
+                                         paladin::OffhealTable.View(), paladin::ProtectionTable.View()})
+    {
+        std::string const name(table.name);
+        size_t sacrifice = table.count;
+        size_t wrath = table.count;
+        for (size_t i = 0; i < table.count; ++i)
+        {
+            if (table.rows[i].action == "hand of sacrifice on party")
+                sacrifice = i;
+            if (table.rows[i].action == "holy wrath")
+                wrath = i;
+        }
+        bool ok = sacrifice < table.count && sacrifice >= 2;
+        if (ok)
+        {
+            spec::Row const& row = table.rows[sacrifice];
+            spec::Row const& lay = table.rows[sacrifice - 1];
+            spec::Row const& protection = table.rows[sacrifice - 2];
+            ok = row.kind == spec::Kind::Heal && row.health == spec::HealthTier::Low &&
+                 row.scope == spec::HealScope::One && row.instead.empty() && lay.action == "lay on hands on party" &&
+                 lay.health == spec::HealthTier::Critical && lay.scope == spec::HealScope::One &&
+                 protection.action == "hand of protection on party" && protection.scope == spec::HealScope::Protect;
+        }
+        if (!ok)
+            wrong.push_back(name + ": Hand of Protection, Lay on Hands, Hand of Sacrifice at low health");
+        if (name != "ret" && name != "prot")
+        {
+            if (wrath != table.count)
+                wrong.push_back(name + ": no Holy Wrath row");
+            continue;
+        }
+        ok = wrath < table.count && wrath >= 1;
+        if (ok)
+        {
+            spec::Row const& row = table.rows[wrath];
+            spec::Row const& above = table.rows[wrath - 1];
+            ok = row.kind == spec::Kind::Aoe && row.centre == spec::Centre::Self && row.count == 2 &&
+                 above.kind == spec::Kind::Aoe && above.action == "consecration";
+        }
+        if (!ok)
+            wrong.push_back(name + ": Holy Wrath at two right below the Consecration area row");
+    }
+    Check(wrong.empty(), "the paladin's hands on the party and Holy Wrath's area row" +
+                             (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
+}
+
+// KC.218: the bear's rage. Mangle (Bear) is a spender above the area rows; Maul is two rows (at its cost until Mangle
+// (Bear) is known, then from 45 rage); Enrage only below 20 rage; no Instead on any of them
+void TestBearRage()
+{
+    spec::TableView const table = druid::BearTable.View();
+    size_t mangle = table.count;
+    size_t swipe = table.count;
+    size_t unknownMangleMaul = 0;
+    size_t gatedMaul = 0;
+    size_t enrageGated = 0;
+    size_t instead = 0;
+    for (size_t i = 0; i < table.count; ++i)
+    {
+        spec::Row const& row = table.rows[i];
+        std::string const action(row.action);
+        if (action == "mangle (bear)" || action == "maul" || action == "enrage")
+            instead += row.instead.empty() ? 0 : 1;
+        if (action == "mangle (bear)" && row.kind == spec::Kind::Spender)
+            mangle = std::min(mangle, i);
+        else if (action == "swipe (bear)")
+            swipe = std::min(swipe, i);
+        else if (action == "maul" && row.needCount == 1 && row.needs[0].need == spec::Need::NotKnows &&
+                 row.needs[0].spell == "mangle (bear)" && row.whenCount == 0)
+            ++unknownMangleMaul;
+        else if (action == "maul" && row.needCount == 0 && row.whenCount == 1 &&
+                 row.when[0].atom == spec::Atom::PowerAtLeast && row.when[0].number == 45)
+            ++gatedMaul;
+        else if (action == "enrage" && row.whenCount == 1 && row.when[0].atom == spec::Atom::PowerBelow &&
+                 row.when[0].number == 20)
+            ++enrageGated;
+    }
+    Check(mangle < swipe && swipe < table.count, "the bear's Mangle is a spender above its Swipe row");
+    Check(unknownMangleMaul == 1 && gatedMaul == 1,
+          "the bear's Maul: one row while Mangle (Bear) is unknown, one from 45 rage");
+    Check(enrageGated == 1 && instead == 0,
+          "the bear's Enrage only below 20 rage; Mangle, Maul, Enrage without Instead");
+}
+
+// KC.225: Balance's Eclipse cycle. The two Proc rows read their Eclipse and carry the turn terms that record it;
+// between Eclipses Wrath on its turn, then Starfire, then Wrath as the fallback; Innervate at Low mana
+void TestBalanceEclipse()
+{
+    spec::TableView const table = druid::BalanceTable.View();
+    auto const turn = [](spec::Row const& row, std::string_view name)
+    { return row.whenCount == 1 && row.when[0].atom == spec::Atom::Trigger && row.when[0].name == name; };
+    size_t solarProc = 0;
+    size_t lunarProc = 0;
+    size_t wrathTurn = table.count;
+    size_t starfire = table.count;
+    size_t wrath = table.count;
+    size_t innervateLow = 0;
+    for (size_t i = 0; i < table.count; ++i)
+    {
+        spec::Row const& row = table.rows[i];
+        std::string const action(row.action);
+        if (row.kind == spec::Kind::Proc && action == "wrath" && turn(row, "wrath eclipse turn"))
+            ++solarProc;
+        else if (row.kind == spec::Kind::Proc && action == "starfire" && turn(row, "starfire eclipse turn"))
+            ++lunarProc;
+        else if (row.kind == spec::Kind::Spender && action == "wrath" && turn(row, "wrath eclipse turn"))
+            wrathTurn = std::min(wrathTurn, i);
+        else if (row.kind == spec::Kind::Spender && action == "starfire" && row.whenCount == 0)
+            starfire = std::min(starfire, i);
+        else if (row.kind == spec::Kind::Spender && action == "wrath" && row.whenCount == 0 && i > starfire)
+            wrath = std::min(wrath, i);
+        else if (action == "innervate" && row.mana == spec::ManaTier::Low)
+            ++innervateLow;
+    }
+    Check(solarProc == 1 && lunarProc == 1, "Balance's Eclipse Proc rows carry the turn terms that record the Eclipse");
+    Check(wrathTurn < starfire && starfire < wrath && wrath < table.count,
+          "Balance between Eclipses: Wrath on its turn, then Starfire, then Wrath as the fallback");
+    Check(innervateLow == 1, "Balance's Innervate at Low mana");
+}
+
+// KC.220, KC.221: Restoration. One tree form row while grouped (the only Instead); Wild Growth one group row; Swiftmend
+// at Critical and Low only; medium Rejuvenation, Nourish, Regrowth; almost full Rejuvenation (and the instant Healing
+// Touch); Innervate at Low mana; Lifebloom a Renewal row on the tank at three stacks; the blankets Renewal rows on the
+// party while grouped
+void TestRestoLadder()
+{
+    using spec::HealScope;
+    spec::TableView const table = druid::RestoTable.View();
+    auto const grouped = [](spec::Row const& row)
+    {
+        for (uint8_t t = 0; t < row.whenCount; ++t)
+            if (row.when[t].atom == spec::Atom::Grouped)
+                return true;
+        return false;
+    };
+    size_t tree = 0;
+    size_t treeGrouped = 0;
+    size_t instead = 0;
+    size_t wildGroup = 0;
+    size_t wildOther = 0;
+    size_t swiftWrong = 0;
+    size_t swift = 0;
+    size_t innervateLow = 0;
+    size_t lifebloom = 0;
+    size_t blankets = 0;
+    std::vector<std::string> medium;
+    std::vector<std::string> almostFull;
+    for (size_t i = 0; i < table.count; ++i)
+    {
+        spec::Row const& row = table.rows[i];
+        std::string const action(row.action);
+        if (!row.instead.empty())
+            ++instead;
+        if (row.kind == spec::Kind::Form && action == "tree form")
+        {
+            ++tree;
+            treeGrouped += grouped(row) ? 1 : 0;
+        }
+        if (action == "wild growth on party")
+            ++(row.kind == spec::Kind::Heal && row.scope == HealScope::Group ? wildGroup : wildOther);
+        if (action == "swiftmend on party")
+        {
+            ++swift;
+            swiftWrong += row.health == spec::HealthTier::Critical || row.health == spec::HealthTier::Low ? 0 : 1;
+        }
+        if (row.kind == spec::Kind::Heal && row.scope == HealScope::One && row.health == spec::HealthTier::Medium)
+            medium.push_back(action);
+        if (row.kind == spec::Kind::Heal && row.scope == HealScope::One && row.health == spec::HealthTier::AlmostFull &&
+            row.whenCount == 0)
+            almostFull.push_back(action);
+        if (action == "innervate" && row.kind == spec::Kind::Recover && row.mana == spec::ManaTier::Low)
+            ++innervateLow;
+        if (action == "lifebloom on main tank" && row.kind == spec::Kind::Renewal &&
+            row.subject == spec::Subject::Tank && row.stacks == 3 && row.whenCount == 0)
+            ++lifebloom;
+        if ((action == "wild growth blanket" || action == "rejuvenation blanket") && row.kind == spec::Kind::Renewal &&
+            row.subject == spec::Subject::Party && row.instead.empty() && grouped(row) && row.option == "blanketing")
+            ++blankets;
+    }
+    Check(tree == 1 && treeGrouped == 1 && instead == 1,
+          "Restoration: one tree form row while grouped, the only Instead");
+    Check(wildGroup == 1 && wildOther == 0,
+          "Restoration: Wild Growth one group-scope row, out of the single-target ladders");
+    Check(swift == 2 && swiftWrong == 0, "Restoration: Swiftmend at Critical and Low only");
+    Check(medium == std::vector<std::string>{"rejuvenation on party", "nourish on party", "regrowth on party"} &&
+              almostFull == std::vector<std::string>{"rejuvenation on party"},
+          "Restoration: medium Rejuvenation, Nourish, Regrowth; almost full Rejuvenation");
+    Check(innervateLow == 1 && lifebloom == 1 && blankets == 2,
+          "Restoration: Innervate at Low mana, Lifebloom rolling on the tank, the blankets as party Renewal rows");
 }
 
 // CF.191, CF.192: every class table's freeing tools are Free rows with their masks and without Instead; the racials,
@@ -1474,7 +2132,11 @@ void TestFreeRows()
         {"heroic fury", spec::MechanicMask(Mechanic::Root)},
         {"blink back", spec::MechanicMask(Mechanic::Stun, Mechanic::Root)},
         {"hand of freedom", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
-        {"lichborne", spec::MechanicMask(Mechanic::Charm, Mechanic::Fear, Mechanic::Sleep)}};
+        {"lichborne", spec::MechanicMask(Mechanic::Charm, Mechanic::Fear, Mechanic::Sleep)},
+        {"reshift cat form", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
+        {"reshift bear form", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
+        {"reshift dire bear form", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
+        {"reshift moonkin form", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)}};
     std::vector<spec::TableView> const tables = RealTables();
     std::vector<std::string> wrong;
     std::map<std::string, size_t> tablesWith;
@@ -1505,8 +2167,51 @@ void TestFreeRows()
               tablesWith["hand of freedom"] == 4 && tablesWith["lichborne"] == 3,
           "the class tools: berserker rage in the three warrior tables, heroic fury in fury, blink in the four mage "
           "tables, hand of freedom in the four paladin tables, lichborne in the three death knight tables");
+    Check(tablesWith["reshift cat form"] == 1 && tablesWith["reshift bear form"] == 1 &&
+              tablesWith["reshift dire bear form"] == 1 && tablesWith["reshift moonkin form"] == 1,
+          "the druid's reshift rows: cat in the cat table, bear and dire bear in the bear table, moonkin in Balance");
 }
-// CF17e (CF.216, CF.218, CF.221): over the 33 class tables, no Cooldown row of use Damage carries Instead (the rule
+
+// KC.222: the druid's form taken again against a root or snare. Cat and bear rows only below 40 energy or rage (the
+// bear's Bear Form row while Dire Bear Form is unknown), the moonkin row without a power term, each right after its
+// table's Form rows (before a move tool a root wastes); Restoration has none
+void TestDruidReshift()
+{
+    auto const below40 = [](spec::Row const& row)
+    { return row.whenCount == 1 && row.when[0].atom == spec::Atom::PowerBelow && row.when[0].number == 40; };
+    auto const find = [](spec::TableView const& table, std::string_view action)
+    {
+        for (size_t i = 0; i < table.count; ++i)
+            if (table.rows[i].action == action)
+                return i;
+        return table.count;
+    };
+    spec::TableView const cat = druid::CatTable.View();
+    spec::TableView const bear = druid::BearTable.View();
+    spec::TableView const balance = druid::BalanceTable.View();
+    spec::TableView const resto = druid::RestoTable.View();
+    size_t const catRow = find(cat, "reshift cat form");
+    size_t const direRow = find(bear, "reshift dire bear form");
+    size_t const bearRow = find(bear, "reshift bear form");
+    size_t const moonkinRow = find(balance, "reshift moonkin form");
+    bool const placed = catRow < find(cat, "dash") && catRow > find(cat, "prowl") && direRow < bearRow &&
+                        bearRow > find(bear, "bear form") && bearRow < find(bear, "dash") &&
+                        moonkinRow == find(balance, "moonkin form") + 1;
+    Check(catRow < cat.count && direRow < bear.count && bearRow < bear.count && moonkinRow < balance.count && placed,
+          "the reshift rows follow their tables' Form rows, before the move tools");
+    spec::Row const& bearReshift = bear.rows[std::min(bearRow, bear.count - 1)];
+    Check(below40(cat.rows[std::min(catRow, cat.count - 1)]) && below40(bear.rows[std::min(direRow, bear.count - 1)]) &&
+              below40(bearReshift) && bearReshift.needCount == 1 && bearReshift.needs[0].need == spec::Need::NotKnows &&
+              bearReshift.needs[0].spell == "dire bear form",
+          "cat and bear reshift rows only below 40 energy or rage; Bear Form's while Dire Bear Form is unknown");
+    Check(balance.rows[std::min(moonkinRow, balance.count - 1)].whenCount == 0,
+          "the moonkin's reshift row has no power term");
+    size_t restoReshift = 0;
+    for (size_t i = 0; i < resto.count; ++i)
+        restoReshift += resto.rows[i].action.starts_with("reshift ") ? 1 : 0;
+    Check(restoReshift == 0, "Restoration has no reshift row (heals work rooted)");
+}
+// CF17e (CF.216, CF.218, CF.221): over the 34 class tables, no Cooldown row of use Damage carries Instead (the rule
 // owns every one; the rows of other uses may), and every table holds the racial damage rows once, in the Rotation band;
 // the death knight tables add the runic power Arcane Torrent, no other table has a row of it
 void TestCooldownRows()
@@ -1600,7 +2305,7 @@ void TestShedRedirectRows()
 void TestThreatHold()
 {
     ThreatRules::ActionHold const lifebloom = ThreatRules::Classify(druid::RestoTable.View(), "lifebloom on main tank");
-    Check(!lifebloom.byTarget && !lifebloom.byAnyEnemy, "a Proc row on the party (resto's Lifebloom) is free");
+    Check(!lifebloom.byTarget && !lifebloom.byAnyEnemy, "a Renewal row on the tank (resto's Lifebloom) is free");
     ThreatRules::ActionHold const shred = ThreatRules::Classify(druid::CatTable.View(), "shred");
     Check(shred.byTarget && !shred.byAnyEnemy, "a Proc row on the target (cat's shred) is held by its target");
     ThreatRules::ActionHold const spree = ThreatRules::Classify(rogue::CombatTable.View(), "killing spree");
@@ -1613,7 +2318,7 @@ void TestThreatHold()
 
 // KC5a-8 (KC.23): a Relieve row resolves to the relieve trigger and a Cc row to `cc target`; an Instead row keeps its
 // registered trigger; over the class tables the six relieve rows are Control rows of use Relieve without Instead, no
-// row keeps an absorbed relieve trigger, and every relieve row is one of the six tools (the long heals yield to them)
+// row keeps an absorbed relieve trigger, and every relieve row is one of the seven tools (the long heals yield to them)
 void TestRelieveUse()
 {
     using RelieveRowRules::ControlRule;
@@ -1632,8 +2337,13 @@ void TestRelieveUse()
 
     std::set<std::string> const absorbed = {"hamstring", "concussion blow", "shockwave on snare target",
                                             "concussive shot on snare target", "hammer of justice on snare target"};
-    std::set<std::string> const tools = {"hamstring", "concussion blow", "shockwave on snare target", "concussive shot",
-                                         "hammer of justice on snare target"};
+    std::set<std::string> const tools = {"hamstring",
+                                         "concussion blow",
+                                         "shockwave on snare target",
+                                         "concussive shot",
+                                         "chains of ice",
+                                         "hammer of justice on snare target",
+                                         "kidney shot on snare target"};
     std::vector<std::string> bad;
     std::map<spec::Row const*, std::set<std::string>> relieveIn;  // by table: two tables may share a name
     for (spec::TableView const& table : RealTables())
@@ -1655,10 +2365,11 @@ void TestRelieveUse()
     Check(bad.empty(), "relieve: no row keeps an absorbed relieve trigger, every relieve row is a relieve tool");
     auto const has = [&](spec::TableView const& table, std::string const& action)
     { return relieveIn[table.rows].count(action) > 0; };
-    Check(has(warrior::ArmsTable.View(), "hamstring") && has(warrior::ArmsTable.View(), "shockwave on snare target") &&
+    Check(has(warrior::ArmsTable.View(), "hamstring") && !has(warrior::ArmsTable.View(), "shockwave on snare target") &&
               has(warrior::FuryTable.View(), "hamstring") && has(warrior::ProtectionTable.View(), "concussion blow") &&
               has(warrior::ProtectionTable.View(), "shockwave on snare target"),
-          "relieve: arms hamstring and shockwave, fury hamstring, prot concussion blow and shockwave");
+          "relieve: arms hamstring (no shockwave, Protection's talent), fury hamstring, prot concussion blow and "
+          "shockwave");
     Check(has(paladin::RetributionTable.View(), "hammer of justice on snare target") &&
               has(paladin::ProtectionTable.View(), "hammer of justice on snare target") &&
               has(paladin::HolyTable.View(), "hammer of justice on snare target"),
@@ -1667,12 +2378,199 @@ void TestRelieveUse()
               has(hunter::MarksmanshipTable.View(), "concussive shot") &&
               has(hunter::SurvivalTable.View(), "concussive shot"),
           "relieve: the hunter tables' concussive shot");
+    Check(has(rogue::AssassinationTable.View(), "kidney shot on snare target") &&
+              has(rogue::CombatTable.View(), "kidney shot on snare target") &&
+              has(rogue::SubtletyTable.View(), "kidney shot on snare target"),
+          "relieve: the rogue tables' kidney shot");
+    Check(has(deathknight::FrostTable.View(), "chains of ice") &&
+              has(deathknight::UnholyTable.View(), "chains of ice") &&
+              !has(deathknight::BloodTable.View(), "chains of ice"),
+          "relieve: Frost's and Unholy's chains of ice, not the Blood tank's");
 
     RelieveRowRules::mutant = RelieveRowRules::Mutant::RelieveAsCc;
     bool const caught = RuleOf(hamstring) == ControlRule::CcTarget;
     RelieveRowRules::mutant = RelieveRowRules::Mutant::None;
     Check(caught, "mutant RelieveAsCc (hamstring waits for a crowd-control pick) is caught");
     Check(RuleOf(hamstring) == ControlRule::RelieveTarget, "with the mutant off the relieve use holds again");
+}
+
+// KC16e-2 (KC.206, KC.207): the Subtlety table. The dance's stealth abilities are Rotation rows stated on its aura,
+// above the dance at 80 energy and the builders; Shadowstep closes before Sprint; Hemorrhage builds, Sinister Strike
+// only while Hemorrhage is unknown. Mutants (the dance rows without the Has term, Sprint above Shadowstep) are caught
+void TestRogueSubtlety()
+{
+    spec::TableView const table = rogue::SubtletyTable.View();
+    // a row of the action and kind on its kind's rule (an Instead row, as the flag carrier's Sprint, is another row)
+    auto const index = [](spec::TableView const& view, std::string_view action, spec::Kind kind)
+    {
+        for (size_t i = 0; i < view.count; ++i)
+            if (view.rows[i].action == action && view.rows[i].kind == kind && view.rows[i].instead.empty())
+                return static_cast<int>(i);
+        return -1;
+    };
+    auto const hasTerm = [](spec::Row const& row, spec::Atom atom, std::string_view name, uint32_t number)
+    {
+        for (uint8_t i = 0; i < row.whenCount; ++i)
+            if (row.when[i].atom == atom && row.when[i].name == name && (number == 0 || row.when[i].number == number))
+                return true;
+        return false;
+    };
+    auto const danceRowsHold = [&](spec::TableView const& view)
+    {
+        int const premeditation = index(view, "premeditation", spec::Kind::Builder);
+        int const ambush = index(view, "ambush", spec::Kind::Builder);
+        int const dance = index(view, "shadow dance", spec::Kind::Cooldown);
+        int const hemorrhage = index(view, "hemorrhage", spec::Kind::Builder);
+        return premeditation >= 0 && ambush > premeditation && dance > ambush && hemorrhage > dance &&
+               hasTerm(view.rows[premeditation], spec::Atom::Has, "shadow dance", 0) &&
+               hasTerm(view.rows[ambush], spec::Atom::Has, "shadow dance", 0) &&
+               hasTerm(view.rows[dance], spec::Atom::PowerAtLeast, {}, 80);
+    };
+    auto const stepBeforeSprint = [&](spec::TableView const& view)
+    {
+        int const step = index(view, "shadowstep", spec::Kind::MoveTool);
+        int const sprint = index(view, "sprint", spec::Kind::MoveTool);
+        return step >= 0 && sprint > step && view.rows[step].purpose == spec::Purpose::Close;
+    };
+    Check(std::string_view(table.name) == "subtlety" && table.role == spec::Role::Melee, "subtlety: name and role");
+    Check(danceRowsHold(table), "subtlety: Premeditation and Ambush under the dance's aura, then the dance at 80");
+    Check(stepBeforeSprint(table), "subtlety: Shadowstep is the Close tool above Sprint");
+    int const sinister = index(table, "sinister strike", spec::Kind::Builder);
+    Check(sinister > index(table, "hemorrhage", spec::Kind::Builder) && table.rows[sinister].needCount == 1 &&
+              table.rows[sinister].needs[0].need == spec::Need::NotKnows &&
+              table.rows[sinister].needs[0].spell == "hemorrhage",
+          "subtlety: Sinister Strike below Hemorrhage, only while Hemorrhage is unknown");
+    Check(index(table, "preparation", spec::Kind::Cooldown) >= 0 &&
+              table.rows[index(table, "preparation", spec::Kind::Cooldown)].use == spec::CooldownUse::Reset,
+          "subtlety: Preparation is a Reset cooldown");
+
+    static constexpr auto noHas =
+        spec::Rows(spec::Builder("premeditation"), spec::Builder("ambush"),
+                   spec::Cooldown("shadow dance", spec::CooldownUse::Damage).When(spec::PowerAtLeast(80)),
+                   spec::Builder("hemorrhage"));
+    Check(!danceRowsHold(spec::TableView{"mutant", spec::Role::Melee, 0, noHas.rows.data(), noHas.rows.size()}),
+          "mutant: dance rows without the aura term are caught");
+    static constexpr auto sprintFirst =
+        spec::Rows(rogue::SprintRow, spec::MoveTool("shadowstep", spec::Purpose::Close));
+    Check(!stepBeforeSprint(
+              spec::TableView{"mutant", spec::Role::Melee, 0, sprintFirst.rows.data(), sprintFirst.rows.size()}),
+          "mutant: Sprint above Shadowstep is caught");
+}
+
+// KC16e-4: the utility rows. Tricks of the Trade on a damage dealer stands in every rogue table below the tank's
+// Redirect row, a grouped Damage cooldown; Dismantle is a Medium Defensive row. Mutants (the dps row above the tank's,
+// no grouped term) are caught
+void TestRogueUtility()
+{
+    auto const index = [](spec::TableView const& view, std::string_view action, spec::Kind kind)
+    {
+        for (size_t i = 0; i < view.count; ++i)
+            if (view.rows[i].action == action && view.rows[i].kind == kind)
+                return static_cast<int>(i);
+        return -1;
+    };
+    auto const tricksOk = [&](spec::TableView const& view)
+    {
+        int const tank = index(view, "tricks of the trade on main tank", spec::Kind::Redirect);
+        int const dps = index(view, "tricks of the trade on dps", spec::Kind::Cooldown);
+        if (tank < 0 || dps <= tank)
+            return false;
+        spec::Row const& row = view.rows[dps];
+        return row.use == spec::CooldownUse::Damage && row.whenCount == 1 && row.when[0].atom == spec::Atom::Grouped;
+    };
+    auto const dismantleOk = [&](spec::TableView const& view)
+    {
+        int const at = index(view, "dismantle", spec::Kind::Defensive);
+        return at >= 0 && view.rows[at].health == spec::HealthTier::Medium;
+    };
+    spec::TableView const views[] = {rogue::AssassinationTable.View(), rogue::CombatTable.View(),
+                                     rogue::SubtletyTable.View()};
+    for (spec::TableView const& view : views)
+    {
+        Check(tricksOk(view), std::string(view.name) + ": Tricks on a damage dealer below the tank's, grouped");
+        Check(dismantleOk(view), std::string(view.name) + ": Dismantle is a Medium Defensive row");
+    }
+    static constexpr auto dpsFirst =
+        spec::Rows(spec::Cooldown("tricks of the trade on dps", spec::CooldownUse::Damage).When(spec::Grouped()),
+                   spec::Redirect("tricks of the trade on main tank"));
+    Check(!tricksOk(spec::TableView{"mutant", spec::Role::Melee, 0, dpsFirst.rows.data(), dpsFirst.rows.size()}),
+          "mutant: the dps Tricks above the tank's is caught");
+    static constexpr auto ungrouped =
+        spec::Rows(spec::Redirect("tricks of the trade on main tank"),
+                   spec::Cooldown("tricks of the trade on dps", spec::CooldownUse::Damage));
+    Check(!tricksOk(spec::TableView{"mutant", spec::Role::Melee, 0, ungrouped.rows.data(), ungrouped.rows.size()}),
+          "mutant: the dps Tricks without the grouped term is caught");
+}
+
+// KC16e-3 (KC.209): the Sap opener heads every rogue table's openers (the stealth set's interrupting Cheap Shot, a
+// reaction to a cast, stays above it); its pick is a creature the bot may attack out of combat, of a sappable type, not
+// held, not the target, within the assistance radius of the target; the row is due only while the target does not fight
+// the bot. Mutants (the pick without the combat or the radius term, the Sap below Garrote) are caught
+void TestRogueSap()
+{
+    using rogue::SapRules::Joins;
+    using rogue::SapRules::Near;
+    // the Sap row is the first Opener row that answers no cast (the kick triggers' Cheap Shot rows)
+    auto const sapFirst = [](spec::TableView const& view)
+    {
+        for (size_t i = 0; i < view.count; ++i)
+        {
+            spec::Row const& row = view.rows[i];
+            if (row.kind != spec::Kind::Opener || !row.instead.empty())
+                continue;
+            bool kick = false;
+            for (uint8_t t = 0; t < row.whenCount; ++t)
+                kick = kick || (row.when[t].atom == spec::Atom::Trigger &&
+                                (row.when[t].name == "kick" || row.when[t].name == "kick on enemy healer"));
+            if (!kick)
+                return row.action == "sap" && row.whenCount == 0;
+        }
+        return false;
+    };
+    Check(sapFirst(rogue::AssassinationTable.View()) && sapFirst(rogue::CombatTable.View()) &&
+              sapFirst(rogue::SubtletyTable.View()),
+          "sap: the first opener of the assassin, combat and subtlety tables");
+    static constexpr auto sapBelow =
+        spec::Rows(spec::Opener("garrote").When(spec::PowerAtLeast(60)), spec::Opener("sap"), spec::Opener("ambush"));
+    Check(!sapFirst(spec::TableView{"mutant", spec::Role::Melee, 0, sapBelow.rows.data(), sapBelow.rows.size()}),
+          "mutant: the Sap below Garrote is caught");
+
+    float const radius = 10.0f;
+    Near add;
+    add.creature = add.alive = add.enemy = add.sappable = true;
+    add.toTarget = 6.0f;
+    Check(Joins(add, radius), "sap: an enemy sappable creature 6 yd from the target, out of combat, joins");
+    auto const without = [&](auto change)
+    {
+        Near unit = add;
+        change(unit);
+        return !Joins(unit, radius);
+    };
+    Check(without([](Near& u) { u.creature = false; }) && without([](Near& u) { u.alive = false; }) &&
+              without([](Near& u) { u.enemy = false; }) && without([](Near& u) { u.fighting = true; }) &&
+              without([](Near& u) { u.held = true; }) && without([](Near& u) { u.sappable = false; }) &&
+              without([](Near& u) { u.isTarget = true; }) && without([](Near& u) { u.toTarget = 10.5f; }),
+          "sap: a player, the dead, a friend of the bot, a fighter, one held, an unsappable type, the target, one "
+          "beyond the "
+          "radius are no pick");
+    Near edge = add;
+    edge.toTarget = 10.0f;
+    Check(Joins(edge, radius), "sap: the radius's edge joins");
+    Check(rogue::SapRules::Due(false) && !rogue::SapRules::Due(true),
+          "sap: due before the pull, not once the target fights the bot");
+
+    Near fighter = add;
+    fighter.fighting = true;
+    Near distant = add;
+    distant.toTarget = 25.0f;
+    rogue::SapRules::mutant = rogue::SapRules::Mutant::NoCombatTerm;
+    bool const combatCaught = Joins(fighter, radius);
+    rogue::SapRules::mutant = rogue::SapRules::Mutant::NoRadiusTerm;
+    bool const radiusCaught = Joins(distant, radius);
+    rogue::SapRules::mutant = rogue::SapRules::Mutant::None;
+    Check(combatCaught && radiusCaught, "mutants NoCombatTerm and NoRadiusTerm pick what the rules refuse");
+    Check(!Joins(fighter, radius) && !Joins(distant, radius),
+          "with the mutants off the fighter and the distant one stay out");
 }
 
 // KC12b-1 (KC.43, KC.45): the atoms TargetUnheld (the current target neither frozen nor rooted, the flee trigger's
@@ -3143,11 +4041,27 @@ int main()
     TestFillers();
     TestHealYieldGate();
     TestSelfHealRows();
+    TestWarriorSurvival();
+    TestWarriorInterrupts();
+    TestPaladinSurvival();
+    TestPaladinHold();
+    TestPaladinIdle();
+    TestPaladinShieldSingle();
+    TestPaladinSealAndAura();
+    TestPaladinHolyRows();
+    TestPaladinHands();
+    TestBearRage();
+    TestBalanceEclipse();
+    TestRestoLadder();
     TestFreeRows();
+    TestDruidReshift();
     TestCooldownRows();
     TestShedRedirectRows();
     TestThreatHold();
     TestRelieveUse();
+    TestRogueSubtlety();
+    TestRogueSap();
+    TestRogueUtility();
     TestHeldAndUnattacked();
     TestArcaneBlastPhase();
     TestMageEscapeAttackers();

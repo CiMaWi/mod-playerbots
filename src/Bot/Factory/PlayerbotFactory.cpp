@@ -9,6 +9,7 @@
 #include "PlayerbotsDatabase.h"
 #include "AccountMgr.h"
 #include "AiFactory.h"
+#include "DruidAiObjectContext.h"
 #include "AiObjectContext.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
@@ -1974,7 +1975,7 @@ uint32 PlayerbotFactory::SpecNoOfTree(Player* bot)
     /// @todo: fix cat druid hardcode
     if (cls == CLASS_DRUID && slot == DRUID_TAB_FERAL && bot->GetLevel() >= 20)
     {
-        bool isCat = !bot->HasAura(SPELL_DRUID_THICK_HIDE);
+        bool isCat = druid::PlaysCat(bot);
         if (!isCat && bot->GetLevel() == 20)
         {
             uint32 bearP = sPlayerbotAIConfig.RandomClassSpecProb[cls][1];
@@ -5139,7 +5140,7 @@ void PlayerbotFactory::InitGlyphs(bool increment)
     if (bot->getClass() == CLASS_DRUID)
     {
         // Cat PvE (spec index 3): If the bot is Feral spec, level 20 or higher, and does NOT have the Thick Hide talent
-        if (tab == DRUID_TAB_FERAL && bot->GetLevel() >= 20 && !bot->HasAura(SPELL_DRUID_THICK_HIDE))
+        if (tab == DRUID_TAB_FERAL && druid::PlaysCat(bot))
             tab = 3;
         // Balance PvP (spec index 4): If the bot has the Owlkin Frenzy talent
         else if (bot->HasAura(SPELL_OWLKIN_FRENZY))
