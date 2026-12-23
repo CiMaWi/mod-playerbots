@@ -57,6 +57,9 @@ private:
     std::vector<Unit*> Pursuers() const;
     // Their number, their centre and the nearest's distance
     uint32 Foes(float& x, float& y, float& nearestYards);
+    // What keeps the bot alive on the run (PvP survival's pick from its own table), before it thinks of the pursuer:
+    // true when it pressed one; a fight_answer row "guard"
+    bool Guard(FleeRules::Flight const& flight, uint32 nowMs);
     // The flight's tools against its pursuers (HinderRules.h), in its first moment and when one is on the bot again:
     // true while it holds the turn (the press, or the turn towards the pursuer); the fight_answer rows
     bool HinderPursuer(FleeRules::Flight& flight, float nearestYards, uint32 nowMs);
