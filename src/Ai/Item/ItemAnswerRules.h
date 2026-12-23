@@ -25,6 +25,8 @@
 //   held: a stock, a piece to wear, a token. One unit serves all of these at once, so only the largest counts.
 // kept = the used-up units together + the largest held claim, at most what the bot has. A held claim comes on top of
 // the used-up ones, because a unit handed in or crafted away is gone from the stock.
+// With too few units the quest is served first, then the held claims, then the plan and the crafts: water is a cooking
+// material too, and the bot's last drink must stay a protected one (CN.20).
 //
 // What the reader owes the claims:
 //   one claim per kind: several quests, two rings or two sockets are one claim with their units together (a second
@@ -45,9 +47,13 @@
 //   untouchable: tools, the hearthstone, keys, bags in use, a guild charter, quest items no quest counts (one that
 //   starts a quest), what neither money nor work brings back (CN.37). No vendor price alone is no such reason: a soul
 //   shard has none, and the shards beyond the six kept must go first (CN.41);
+//   a Token claim over every token held (CN.37): a unit beyond the claim is spare and may go;
 //   a worthEach for every claim that is not protected; without one the unit counts as its best outlet;
 //   a piece for a later level its worth as an upgrade to come (CN.39);
 //   conjured food and water what demand gives a unit, other work of the bot's own MADE_AGAIN_WORTH.
+//
+// What a seller owes: untouchable speaks of destroying only, and an untouchable item without a claim counts as spare
+// (a tool). Who sells or lists by spare asks untouchable as well.
 //
 // Not here yet: the two claims of the guild (the reader's first step after guilds WGUL2 adds them). Units held for a
 // guild order come on top of everything, units from the guild bank are a floor: the larger of them and all the rest
@@ -56,12 +62,7 @@ namespace ItemAnswer
 // The purpose of a kept unit. The order is the order the claims are served in when the bot has too few
 enum class Claim : std::uint8_t
 {
-    // Used up
-    Quest,
-    Path,       // the profession plan's materials
-    SaleCraft,  // reagents of the queued crafts for sale
-    SaleInput,  // what the sale orders use beside the inputs they buy
-    TownRun,
+    Quest,  // used up
 
     // Held
     Provision,  // food and water only
@@ -76,13 +77,19 @@ enum class Claim : std::uint8_t
     Socket,
     Glyph,
     Token,  // battleground and quest tokens, the tokens saved up for a piece
-    NoPlanStacks
+    NoPlanStacks,
+
+    // Used up
+    Path,       // the profession plan's materials
+    SaleCraft,  // reagents of the queued crafts for sale
+    SaleInput,  // what the sale orders use beside the inputs they buy
+    TownRun
 };
 
-inline constexpr std::uint32_t CLAIM_KINDS = static_cast<std::uint32_t>(Claim::NoPlanStacks) + 1;
+inline constexpr std::uint32_t CLAIM_KINDS = static_cast<std::uint32_t>(Claim::TownRun) + 1;
 static_assert(CLAIM_KINDS <= 32, "the claims to leave out are a 32 bit mask");
 
-inline constexpr bool IsUsedUp(Claim claim) { return claim <= Claim::TownRun; }
+inline constexpr bool IsUsedUp(Claim claim) { return claim == Claim::Quest || claim >= Claim::Path; }
 
 // The bit of a claim in Decide's leaveOut
 inline constexpr std::uint32_t MaskOf(Claim claim) { return 1u << static_cast<std::uint32_t>(claim); }
@@ -196,22 +203,27 @@ inline Answer Decide(Input const& in, std::uint32_t leaveOut = 0)
     std::sort(answer.parts.begin(), answer.parts.end(),
               [&served](Claimed const& a, Claimed const& b) { return served(a) < served(b); });
 
-    // The used-up kinds sort first: each takes its units away, the held ones share what is left
+    // A used-up claim takes its units away
     std::uint32_t left = total;
-    std::uint32_t largestHeld = 0;
-    for (Claimed& part : answer.parts)
+    auto const useUp = [&answer, &left](Claimed& part)
     {
         part.units = std::min(part.units, left);
-        if (IsUsedUp(part.why))
+        left -= part.units;
+        if (part.units)
+            answer.runs.push_back(
+                {part.units, std::max(part.worthEach, answer.best.copperEach), IsProtected(part.why)});
+    };
+
+    // The quest's sort first; the held ones share what is left; the other used-up ones follow below
+    std::uint32_t largestHeld = 0;
+    for (Claimed& part : answer.parts)
+        if (part.why == Claim::Quest)
+            useUp(part);
+        else if (!IsUsedUp(part.why))
         {
-            left -= part.units;
-            if (part.units)
-                answer.runs.push_back(
-                    {part.units, std::max(part.worthEach, answer.best.copperEach), IsProtected(part.why)});
-        }
-        else
+            part.units = std::min(part.units, left);
             largestHeld = std::max(largestHeld, part.units);
-    }
+        }
 
     // The held claims all begin at the same unit, so a unit serves every claim that reaches as far as it
     for (std::uint32_t from = 0; from < largestHeld;)
@@ -231,7 +243,13 @@ inline Answer Decide(Input const& in, std::uint32_t leaveOut = 0)
         from = until;
     }
 
-    answer.spare = left - largestHeld;
+    left -= largestHeld;
+
+    for (Claimed& part : answer.parts)
+        if (IsUsedUp(part.why) && part.why != Claim::Quest)
+            useUp(part);
+
+    answer.spare = left;
     answer.kept = total - answer.spare;
     return answer;
 }

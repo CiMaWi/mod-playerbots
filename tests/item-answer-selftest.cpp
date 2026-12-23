@@ -153,15 +153,15 @@ void CheckCombined()
 
 void CheckParts()
 {
-    // Too few for all: served in the order of the kinds, the held ones share what is left
+    // Too few for all: served in the order of the kinds, the held ones share units, the path gets the rest
     Answer const answer = Ask(50, {{Claim::Provision, 20},
                                    {Claim::PetFood, 5},
                                    {Claim::Path, 30, 7, 0, 75},
                                    {Claim::Quest, 12},
                                    {Claim::Ammo, 0}});
     Check(answer.parts ==
-              Claims{{Claim::Quest, 12}, {Claim::Path, 30, 7, 0, 75}, {Claim::Provision, 8}, {Claim::PetFood, 5}},
-          "the parts: the quest first, then the path with its worth and due skill, the stocks share the last 8");
+              Claims{{Claim::Quest, 12}, {Claim::Provision, 20}, {Claim::PetFood, 5}, {Claim::Path, 18, 7, 0, 75}},
+          "the parts: the quest first, then the stocks, the path with its worth and due skill gets the last 18");
     CheckKept("the parts' units", answer, 50, 0);
 
     Check(Ask(5, {{Claim::Path, 9}, {Claim::Quest, 5}}).parts == Claims{{Claim::Quest, 5}, {Claim::Path, 0}},
@@ -345,6 +345,12 @@ void CheckUntouchable()
     CheckGiven("each stack of it", Worth({5, 5}, {{Claim::Path, 2}}, Vendor(1), true), 1, {});
     CheckGiven("a tool among dearer things", Bags({Worth({1}, {}, {}, true), Worth({1}, {}, Vendor(90000))}), 1, {1});
 
+    // Water is a cooking material too: too few for both, the drink comes first; enough, it fills the first stack
+    Claims const water{{Claim::Path, 30, 1}, {Claim::Provision, 20, 1}};
+    CheckGiven("the last water, wanted by the path too", Worth({20}, water, Vendor(1)), 1, {});
+    CheckGiven("water for the path beyond the drink", Worth({20, 20, 20}, water, Vendor(1)), 2, {2, 1});
+    CheckGiven("water for the path beyond the drink, no third", Worth({20, 20, 20}, water, Vendor(1)), 3, {});
+
     std::vector<Claim> const guarded{Claim::Quest, Claim::Provision, Claim::Ammo, Claim::Gear, Claim::Token};
     for (std::uint32_t kind = 0; kind < CLAIM_KINDS; ++kind)
     {
@@ -399,9 +405,12 @@ void CheckRandomSlots()
 
             std::uint32_t const spareEach =
                 std::max({in.offers[0].copperEach, in.offers[1].copperEach, in.offers[2].copperEach});
-            std::uint32_t usedUp = 0;
+            std::uint32_t quests = 0, stock = 0;
             for (Claimed const& part : answer.parts)
-                usedUp += IsUsedUp(part.why) ? part.units : 0;
+            {
+                quests += part.why == Claim::Quest ? part.units : 0;
+                stock = std::max(stock, IsUsedUp(part.why) ? 0 : part.units);
+            }
             Slots expected;
             std::uint32_t unit = 0;
             for (std::uint32_t const stack : stacks)
@@ -414,8 +423,12 @@ void CheckRandomSlots()
                     bool isKept = false;
                     for (Claimed const& part : answer.parts)
                     {
-                        std::uint32_t const start = IsUsedUp(part.why) ? before : usedUp;
-                        before += part.units;
+                        std::uint32_t start = quests;
+                        if (IsUsedUp(part.why))
+                        {
+                            start = before + (part.why == Claim::Quest ? 0 : stock);
+                            before += part.units;
+                        }
                         if (unit < start || unit >= start + part.units)
                             continue;
                         isKept = true;
