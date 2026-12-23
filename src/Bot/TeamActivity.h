@@ -11,6 +11,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "Define.h"
 #include "TeamActivityRules.h"
@@ -46,7 +47,11 @@ public:
     void EndMove(uint32 teamId);
     bool IsMoving(uint32 teamId) const;
 
-    // Map threads: a member of a claimed team does not queue on its own, nor any arena team member while drained
+    // The teams that stay online whole (KeptTeams): their members do not queue on their own, so the team stays free
+    void SetKept(std::unordered_set<uint32> teamIds);
+
+    // Map threads: a member of a claimed or kept team does not queue on its own, nor any arena team member while
+    // drained
     bool IsQueueBlocked(Player* bot) const;
     void SetDraining(bool draining) { _draining.store(draining, std::memory_order_relaxed); }
     bool IsDraining() const { return _draining.load(std::memory_order_relaxed); }
@@ -82,6 +87,8 @@ private:
     mutable std::mutex _lock;
     TeamActivityRules::Claims _claims;  // guarded by _lock
     std::atomic<bool> _anyClaim{false};
+    std::unordered_set<uint32> _kept;  // guarded by _lock
+    std::atomic<bool> _anyKept{false};
     std::atomic<bool> _draining{false};
     // Bots a real player had a direct contact with (low guid, Unix time) and GM pins (team id, end time)
     std::unordered_map<uint32, uint32> _contacts;

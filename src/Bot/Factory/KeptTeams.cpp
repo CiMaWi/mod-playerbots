@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <utility>
 
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
@@ -117,6 +118,7 @@ void KeptTeams::Login(ArenaTeam* team)
 void KeptTeams::RebuildMembers()
 {
     _members.clear();
+    std::unordered_set<uint32> teams;
     for (auto it = _kept.begin(); it != _kept.end();)
     {
         ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(it->first);
@@ -129,8 +131,11 @@ void KeptTeams::RebuildMembers()
         for (ArenaTeamMember const& member : team->GetMembers())
             _members.insert(member.Guid.GetCounter());
 
+        teams.insert(it->first);
         ++it;
     }
+
+    TeamActivity::Instance().SetKept(std::move(teams));
 }
 
 void KeptTeams::Check(uint8 type, uint32 now)
@@ -186,7 +191,7 @@ void KeptTeams::Update(uint32 diff)
     if (!IsReady())
     {
         _kept.clear();
-        _members.clear();
+        RebuildMembers();
         return;
     }
 

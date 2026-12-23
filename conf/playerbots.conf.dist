@@ -2201,7 +2201,7 @@ Playerbots.Ladder.Teams5v5 = 20
 # Main role: whole ladder teams of each size kept online and free, spread over the ratings, so that one can answer a
 # player's arena queue at any time (0-100). Their members log in together and stay for one to three hours, then other
 # teams take their turn; as many other random bots log out, so the number of bots online stays the same. Kept
-# teams take a quarter of the bot cap at most. When no free
+# teams take a quarter of the bot cap at most and queue for no battleground meanwhile. When no free
 # team fits a player's queue, the nearest offline team logs in for it, whatever this value is.
 # Command: .playerbots ladder pool status
 # Default: 3

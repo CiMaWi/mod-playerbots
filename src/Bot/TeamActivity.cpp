@@ -6,6 +6,8 @@
 
 #include "TeamActivity.h"
 
+#include <utility>
+
 #include "ArenaTeam.h"
 #include "Battleground.h"
 #include "BattlegroundMgr.h"
@@ -166,15 +168,23 @@ void TeamActivity::EndMove(uint32 teamId) { Release(teamId, Claims::Kind::Move);
 
 bool TeamActivity::IsMoving(uint32 teamId) const { return Holds(teamId, Claims::Kind::Move); }
 
+void TeamActivity::SetKept(std::unordered_set<uint32> teamIds)
+{
+    std::lock_guard<std::mutex> guard(_lock);
+    _kept = std::move(teamIds);
+    _anyKept.store(!_kept.empty(), std::memory_order_relaxed);
+}
+
 bool TeamActivity::IsQueueBlocked(Player* bot) const
 {
     bool const draining = IsDraining();
-    if (!draining && !_anyClaim.load(std::memory_order_relaxed))
+    if (!draining && !_anyClaim.load(std::memory_order_relaxed) && !_anyKept.load(std::memory_order_relaxed))
         return false;
 
     std::lock_guard<std::mutex> guard(_lock);
     for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
-        if (uint32 const teamId = bot->GetArenaTeamId(slot); teamId && (draining || _claims.IsHeld(teamId)))
+        if (uint32 const teamId = bot->GetArenaTeamId(slot);
+            teamId && (draining || _claims.IsHeld(teamId) || _kept.contains(teamId)))
             return true;
 
     return false;
