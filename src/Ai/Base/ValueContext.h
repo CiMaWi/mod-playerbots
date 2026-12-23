@@ -16,6 +16,7 @@
 #include "AttackerWithoutAuraTargetValue.h"
 #include "AttackersValue.h"
 #include "AvailableLootValue.h"
+#include "Beset.h"
 #include "BudgetValues.h"
 #include "CcTargetValue.h"
 #include "ChatValue.h"
@@ -361,6 +362,7 @@ public:
 
         creators["main tank"] = &ValueContext::main_tank;
         creators["ward"] = &ValueContext::ward;
+        creators["beset"] = &ValueContext::beset;
         creators["find target"] = &ValueContext::find_target;
         creators["boss target"] = &ValueContext::boss_target;
         creators["nearest triggers"] = &ValueContext::nearest_triggers;
@@ -649,6 +651,7 @@ private:
     static UntypedValue* has_area_debuff(PlayerbotAI* botAI) { return new HasAreaDebuffValue(botAI); }
 
     static UntypedValue* ward(PlayerbotAI* botAI) { return new WardValue(botAI); }
+    static UntypedValue* beset(PlayerbotAI* botAI) { return new BesetValue(botAI); }
     static UntypedValue* main_tank(PlayerbotAI* botAI) { return new PartyMemberMainTankValue(botAI); }
     static UntypedValue* find_target(PlayerbotAI* botAI) { return new FindTargetValue(botAI); }
     static UntypedValue* boss_target(PlayerbotAI* botAI) { return new BossTargetValue(botAI); }

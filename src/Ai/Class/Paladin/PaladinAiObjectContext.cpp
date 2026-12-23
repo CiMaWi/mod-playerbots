@@ -186,6 +186,7 @@ public:
         creators["crusader strike"] = &PaladinAiObjectContextInternal::crusader_strike;
         creators["crusader aura"] = &PaladinAiObjectContextInternal::crusader_aura;
         creators["seal of light"] = &PaladinAiObjectContextInternal::seal_of_light;
+        creators["aura mastery"] = &PaladinAiObjectContextInternal::aura_mastery;
         creators["devotion aura"] = &PaladinAiObjectContextInternal::devotion_aura;
         creators["concentration aura"] = &PaladinAiObjectContextInternal::concentration_aura;
         creators["holy wrath"] = &PaladinAiObjectContextInternal::holy_wrath;
@@ -278,6 +279,7 @@ private:
     static Action* crusader_strike(PlayerbotAI* botAI) { return new CastCrusaderStrikeAction(botAI); }
     static Action* crusader_aura(PlayerbotAI* botAI) { return new CastCrusaderAuraAction(botAI); }
     static Action* seal_of_light(PlayerbotAI* botAI) { return new CastSealOfLightAction(botAI); }
+    static Action* aura_mastery(PlayerbotAI* botAI) { return new CastAuraMasteryAction(botAI); }
     static Action* devotion_aura(PlayerbotAI* botAI) { return new CastDevotionAuraAction(botAI); }
     static Action* concentration_aura(PlayerbotAI* botAI) { return new CastConcentrationAuraAction(botAI); }
     static Action* holy_wrath(PlayerbotAI* botAI) { return new CastHolyWrathAction(botAI); }

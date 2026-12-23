@@ -22,8 +22,8 @@ inline constexpr auto FrostRows = spec::Rows(
     SurviveHeadRows, spec::Defensive("death strike", HealthTier::Low).When(spec::TargetHas("frost fever", spec::Mine)),
     // Interrupt
     InterruptRows,
-    // Move: Blood Presence
-    spec::Form("blood presence"),
+    // Move: Blood Presence, against players who beat on the bot Frost Presence
+    PresenceRows,
     // Flight (awareness AS12b): the class's freeing tool, the closing tools, the race's freeing tools, the hinders
     FreeRows, CloseRows, race::RaceRows, FleeHinderRows,
     // Rotation: first the answers to a cast at the bot and to a member's chaser

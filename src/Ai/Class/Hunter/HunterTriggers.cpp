@@ -8,11 +8,13 @@
 #include "GenericSpellActions.h"
 #include "GenericTriggers.h"
 #include "HunterActions.h"
+#include "Live.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "SharedDefines.h"
+#include "SurvivalPick.h"
 #include "TargetValue.h"
 #include "Upkeep.h"
 
@@ -33,6 +35,17 @@ bool HunterAspectOfTheDragonhawkTrigger::IsActive()
         return AI_VALUE2(uint8, "mana", "self target") >= 60;
 
     return true;
+}
+
+bool MastersCallOnPartyTrigger::IsActive()
+{
+    Unit* const target = GetTarget();
+    Player* const mate = target ? target->ToPlayer() : nullptr;
+    if (!mate || !Live::FightsPlayers(mate) || !bot->IsWithinDistInMap(mate, YARDS) ||
+        !botAI->CanCastSpell("master's call", mate))
+        return false;
+    Unit const* const victim = mate->GetVictim();
+    return Survival::PlayersOn(mate) || (victim && !mate->IsWithinMeleeRange(victim));
 }
 
 bool IntimidationTrigger::IsActive() { return BuffTrigger::IsActive() && !AI_VALUE(bool, "able tank"); }

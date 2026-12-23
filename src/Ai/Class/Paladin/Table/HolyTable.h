@@ -24,6 +24,10 @@ inline constexpr auto HolyRows = spec::Rows(
     SurviveRows, CureRows, FreedomRows, InterruptRows,
     // Flight (awareness AS12b): the move tools and the racials
     FleeMoveRows, race::RaceRows,
+    // Heal: against players, while a member is in danger, Aura Mastery under Concentration Aura: nothing stops the
+    // heals (PvP survival VR17)
+    spec::Heal("aura mastery", HealthTier::Low)
+        .When(spec::Trigger("heals at risk"), spec::Has("concentration aura")),
     // Heal: Hand of Protection and Lay on Hands, then Holy Shock; Divine Sacrifice for the group and for a member at
     // critical health, cancelled right after it is up; Divine Favor (its crit on the next heal, part of the cost back
     // by Illumination) just before Holy Light on a critical member

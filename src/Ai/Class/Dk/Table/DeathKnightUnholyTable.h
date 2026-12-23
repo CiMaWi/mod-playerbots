@@ -25,8 +25,8 @@ inline constexpr auto UnholyRows = spec::Rows(
     spec::Defensive("anti-magic zone", HealthTier::Low),
     // Interrupt
     InterruptRows,
-    // Move: Blood Presence
-    spec::Form("blood presence"),
+    // Move: Blood Presence, against players who beat on the bot Frost Presence
+    PresenceRows,
     // Flight (awareness AS12b): the class's freeing tool, the closing tools, the race's freeing tools, the hinders
     FreeRows, CloseRows, race::RaceRows, FleeHinderRows,
     // Rotation: the answers to a cast at the bot and to a member's chaser

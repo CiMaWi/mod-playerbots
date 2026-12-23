@@ -30,6 +30,11 @@ inline constexpr auto SurviveHeadRows =
                    .Requires(spec::Knows("death pact")),
                spec::Defensive("death pact", HealthTier::Critical));
 
+// Move, of the two specs that deal damage: Blood Presence; while enemy players beat on the bot Frost Presence with its
+// armor (PvP survival VR17)
+inline constexpr auto PresenceRows = spec::Rows(spec::Form("frost presence").When(spec::Trigger("beset")),
+                                                spec::Form("blood presence").When(spec::Trigger("not beset")));
+
 // Interrupt (KC20b-2): Mind Freeze (melee reach, 10 s), then Strangulate (30 yards, 2 minutes), whose actions refuse
 // while Mind Freeze can answer; each on the target's cast, then on an enemy healer's
 inline constexpr auto InterruptRows =

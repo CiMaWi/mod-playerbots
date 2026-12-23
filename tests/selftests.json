@@ -2313,6 +2313,13 @@
             "success": "shelter-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "beset-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival"
+            ],
+            "success": "beset-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "ward-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Survival"

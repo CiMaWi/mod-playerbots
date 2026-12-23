@@ -183,6 +183,8 @@ bool TriggerHolds(Moment const& moment, std::string const& name)
     if (name == "no gargoyle due")
         return moment.unknown.count("summon gargoyle") || !moment.hard ||
                !SavesForGargoyle(moment.cooling.count("summon gargoyle") ? 180000 : 0, moment.runic);
+    if (name == "not beset")
+        return !moment.triggers.count("beset");
     return moment.triggers.count(name) > 0;
 }
 
@@ -582,6 +584,11 @@ void TestCooldowns()
     low.cooling.insert({"vampiric blood", "icebound fortitude", "rune tap", "mark of blood"});
     low.triggers = {"no decay soon"};
     Expect(blood, low, "death strike", "low health is no reason for Army of the Dead");
+    Moment beset;
+    beset.auras.erase("frost presence");
+    beset.triggers = {"no decay soon", "beset"};
+    Expect(unholy, beset, "frost presence", "enemy players beat on it: armor (PvP survival VR17)");
+    Expect(frost, beset, "frost presence", "enemy players beat on it: armor (PvP survival VR17)");
     Moment hard;
     hard.pet = false;
     hard.triggers = {"no decay soon"};
