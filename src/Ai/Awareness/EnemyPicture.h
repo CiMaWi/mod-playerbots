@@ -51,6 +51,7 @@ struct Store
     Place place;
     EnemyPictureRules::Memory memory;
     uint32 forgotMs = 0;  // when what the bot's skill cannot keep was last dropped from it
+    uint32 shownMs = 0;   // when the bot last looked at what its target shows
     // The answers the tables ask every tick, kept for a moment: of the last enemy asked about, and of all of them
     ObjectGuid kindsOf;
     uint32 kindsMs = 0;

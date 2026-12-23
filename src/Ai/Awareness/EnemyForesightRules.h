@@ -20,6 +20,7 @@
 namespace EnemyPictureRules
 {
 constexpr std::uint32_t MEDALLION = 42292;
+constexpr std::uint32_t EVERY_MAN = 59752;  // for Himself: a human's medallion
 
 // How much a tool decides a fight, and so whose clock is watched first. 0: it has no clock to watch
 constexpr std::uint8_t WeightOf(ToolRow const& row)
@@ -60,14 +61,15 @@ struct Watcher
 
 inline bool Matters(Record const& record, Watcher const& watcher)
 {
-    return (watcher.target && record.enemy.guid == watcher.target) || record.healedFriend;
+    return (watcher.target && record.enemy.guid == watcher.target) ||
+           (record.healedFriend && StyleOf(record.enemy, Look{}, &record) == Style::Healer);
 }
 
 // The way out of the target and of its healer comes before all: it decides whether a control or a kill holds
 inline std::uint8_t WeightFor(ToolRow const& row, Record const& record, Watcher const& watcher)
 {
     std::uint8_t const weight = WeightOf(row);
-    if ((row.spell == MEDALLION || row.spell == 59752) && Matters(record, watcher))
+    if ((row.spell == MEDALLION || row.spell == EVERY_MAN) && Matters(record, watcher))
         return 110;
     if (watcher.casts && (row.kinds & (Interrupt | Silence)) && row.longestS)
         return std::max<std::uint8_t>(weight, 85);
