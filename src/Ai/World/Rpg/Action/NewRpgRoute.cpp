@@ -1008,6 +1008,13 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
         case TravelLegs::Act::Arrived:
             return Arrive(*data);
         case TravelLegs::Act::Walk:
+            // A long walk on foot starts with the mount check: its own timer entry (relevance 1) gets a tick only when
+            // the follower yields one, which left a rider or a travelling druid on foot for up to 32 s (PB19b)
+            if (!bot->IsMounted() && bot->GetShapeshiftForm() != FORM_TRAVEL &&
+                !TestConstraints::WalksFree(constraints) && trip.legIdx < trip.legs.size() &&
+                TravelRoute::Distance(seen.bot, trip.legs[trip.legIdx].to) > sPlayerbotAIConfig.SightDistance &&
+                botAI->DoSpecificAction("check mount state", Event("timer"), true))
+                return true;
             // A transport leg's approach: on the world mesh to the boarding row's dock point (no graph link, no
             // probe of a walk piece)
             if (trip.legIdx < trip.legs.size() && trip.legs[trip.legIdx].type == TravelRoute::LegType::Transport)
