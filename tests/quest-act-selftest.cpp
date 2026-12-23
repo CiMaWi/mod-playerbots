@@ -9,6 +9,7 @@
 // says otherwise; each act's work, its foes, its trigger and its hold.
 // Build (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Mgr/Travel
 // /I src/Ai/Awareness /I src/Ai/Item tests/quest-act-selftest.cpp
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -40,13 +41,15 @@ void Check(bool ok, std::string const& what)
     }
 }
 
-// Quests 1 to 6 ask for a kill of GOAL + the quest, 11 to 15 for an event
+// Quests 1 to 8 ask for a kill of GOAL + the quest, 11 to 15 for an event
 constexpr std::uint32_t Q_FIGHT = 1;     // another creature's death credits it
 constexpr std::uint32_t Q_SPAWNED = 2;   // its own creature is spawned
 constexpr std::uint32_t Q_HAND = 3;      // the same, with a row by hand
 constexpr std::uint32_t Q_TRIGGER = 4;   // two area triggers
 constexpr std::uint32_t Q_CLICK = 5;     // an object, and the foes it brings
 constexpr std::uint32_t Q_HIDDEN = 6;    // a foe without a spawn: the quest's own point
+constexpr std::uint32_t Q_CLOSED = 7;    // its own creature is spawned, but no player can attack it
+constexpr std::uint32_t Q_SET_DOWN = 8;  // the same, credited for foes beside an item set down
 constexpr std::uint32_t Q_TALK = 11;     // a talk that turns the talker on the bot
 constexpr std::uint32_t Q_NEAR = 12;     // a walk up to a creature
 constexpr std::uint32_t Q_EMOTE = 13;    // an emote at it
@@ -55,6 +58,7 @@ constexpr std::uint32_t Q_EXPLORE = 15;  // an event of another kind: no gathere
 constexpr std::uint32_t GOAL = 1000;
 constexpr std::uint32_t AT = 2000;  // + the quest: what the act is done at
 constexpr std::uint32_t FOE = 3000;
+constexpr std::uint32_t ITEM = 4000;
 
 ActRow Row(std::uint32_t quest, std::uint32_t goal, ActHow how)
 {
@@ -75,7 +79,7 @@ QuestActFact AtCreature(std::uint32_t quest, ActHow how, TalkHow talk = TalkHow:
 QuestGather Gather()
 {
     QuestGather in;
-    for (std::uint32_t const id : {1u, 2u, 3u, 4u, 5u, 6u, 11u, 12u, 13u, 14u, 15u})
+    for (std::uint32_t const id : {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 11u, 12u, 13u, 14u, 15u})
     {
         QuestRecord quest;
         quest.id = id;
@@ -89,12 +93,14 @@ QuestGather Gather()
         in.quests.push_back(quest);
         in.targets.push_back({AT + id, id == Q_CLICK, MAP, 100.0f * static_cast<float>(id), 0.0f, 10.0f});
     }
-    for (std::uint32_t const id : {Q_SPAWNED, Q_HAND})
+    for (std::uint32_t const id : {Q_SPAWNED, Q_HAND, Q_CLOSED, Q_SET_DOWN})
         in.targets.push_back({GOAL + id, false, MAP, 5000.0f, 0.0f, 10.0f});
+    in.closed = {GOAL + Q_CLOSED, GOAL + Q_SET_DOWN};
+    in.handBrings.push_back({Q_SET_DOWN, GOAL + Q_SET_DOWN, ITEM, {AT + Q_SET_DOWN}});
     in.pois.push_back({Q_HIDDEN, 0, MAP, {{650.0f, 0.0f}}, {12.0f}, 1});
 
     std::vector<ActRow> rows;
-    for (std::uint32_t const id : {Q_FIGHT, Q_SPAWNED, Q_HAND, Q_HIDDEN})
+    for (std::uint32_t const id : {Q_FIGHT, Q_SPAWNED, Q_HAND, Q_HIDDEN, Q_CLOSED})
     {
         ActRow row = Row(id, GOAL + id, ActHow::Fight);
         row.act.entries = {id == Q_HIDDEN ? FOE : AT + id};
@@ -121,6 +127,8 @@ QuestGather Gather()
     in.acts.push_back(AtCreature(Q_EMOTE, ActHow::Emote));
     in.acts.push_back(AtCreature(Q_BEAT, ActHow::Beat, TalkHow::Beat));
     in.acts.push_back(AtCreature(Q_EXPLORE, ActHow::Near));
+    std::stable_sort(in.acts.begin(), in.acts.end(), [](QuestActFact const& one, QuestActFact const& other)
+                     { return one.row.questId < other.row.questId; });
     return in;
 }
 
@@ -141,6 +149,13 @@ void Acts(QuestIndex const& index)
           "with the objective's own creature");
     Check(Works(index, Q_SPAWNED, Work::Kill, 5000.0f) && Of(index, Q_SPAWNED).act.how == ActHow::None,
           "a spawned creature stays the target");
+    Check(Works(index, Q_CLOSED, Work::Kill, 700.0f) && Of(index, Q_CLOSED).act.how == ActHow::Fight,
+          "but not one that no player can attack");
+    QuestObjective const& setDown = Of(index, Q_SET_DOWN);
+    Check(Works(index, Q_SET_DOWN, Work::Bring, 800.0f) && setDown.bring.first &&
+              setDown.bring.entries == Entries{ITEM} &&
+              SeekCreatures(setDown, Work::Bring, false) == Entries{AT + Q_SET_DOWN},
+          "an item is set down at its foes, before one of them is fought");
     Check(Works(index, Q_HAND, Work::Kill, 300.0f), "a row by hand wins over it");
     Check(Works(index, Q_HIDDEN, Work::Kill, 650.0f), "a foe without a spawn is met at the quest's own point");
     Check(Works(index, Q_CLICK, Work::Object, 500.0f) &&

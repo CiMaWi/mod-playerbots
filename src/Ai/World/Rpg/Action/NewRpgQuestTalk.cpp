@@ -486,11 +486,12 @@ bool NewRpgDoQuestAction::EngageBeat(NewRpgInfo::DoQuest& data)
     if (!Steering::Refuses(botAI, Steering::Raw::Turn))
         bot->SetFacingToObject(creature);
     Quest const* quest = sObjectMgr->GetQuestTemplate(data.questId);
-    bool const taken = quest && RestartQuest(quest, data.targetGuid);
+    char const* const refusal = quest ? RestartRefusal(quest, data.targetGuid) : nullptr;
+    bool const taken = quest && !refusal && RestartQuest(quest, data.targetGuid);
     ++data.useTries;
     data.actedAt = getMSTime();
     bool const held = bot->GetQuestStatus(data.questId) != QUEST_STATUS_NONE;
-    Trace(bot, "beat", taken ? "restart" : (held ? "refused" : "lost"), yards, data.questId,
+    Trace(bot, "beat", taken ? "restart" : (!held ? "lost" : (refusal ? refusal : "refused")), yards, data.questId,
           {{"entry", entry}, {"restarts", static_cast<float>(data.useTries)}});
     return true;
 }

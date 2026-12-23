@@ -74,6 +74,14 @@ Planner::QuestObjective const* WorkedObjective(NewRpgInfo::DoQuest const& data,
                : nullptr;
 }
 
+// What the acts gained so far: the items, or a kill objective's credits
+uint32 GainedNow(Player* bot, uint32 questId, Planner::QuestObjective const& objective)
+{
+    return objective.kind == Planner::ObjectiveKind::Kill
+               ? bot->GetReqKillOrCastCurrentCount(questId, static_cast<int32>(objective.target))
+               : bot->GetItemCount(objective.target);
+}
+
 Turn TurnNow(NewRpgInfo::DoQuest const& data, BringHow how)
 {
     return Planner::QuestBrings::TurnOf(how, data.broughtAt != 0,
@@ -114,6 +122,8 @@ bool NewRpgDoQuestAction::SeekBring(NewRpgInfo::DoQuest& data, float maxYards, u
     Planner::QuestBring const& bring = objective->bring;
     bool const picksAct = Planner::QuestFieldExec::Lists(bring.entries, only);
     data.bringing = false;
+    if (bring.first && TurnNow(data, bring.how) != Turn::Wait)
+        return false;
     if (SeekObject(data, maxYards, picksAct ? 0 : only) || SeekTarget(data, maxYards, picksAct ? 0 : only))
         return true;
 
@@ -235,10 +245,12 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
     if (!objective || Planner::BringsAtTarget(objective->bring.how) || objective->bring.entries.empty())
         return false;
     Planner::QuestBring const& bring = objective->bring;
-    uint32 const held = bot->GetItemCount(objective->target);
-    if (data.broughtAt && Planner::QuestBrings::ActOver(
-                              bring.how == BringHow::Item && ItemUse::LastInterrupted(bot, bring.entries.front()),
-                              held > data.broughtHeld, GetMSTimeDiffToNow(data.broughtAt)))
+    uint32 const held = GainedNow(bot, data.questId, *objective);
+    bool const gained = held > data.broughtHeld;
+    if (data.broughtAt && !bring.first &&
+        Planner::QuestBrings::ActOver(
+            bring.how == BringHow::Item && ItemUse::LastInterrupted(bot, bring.entries.front()), gained,
+            GetMSTimeDiffToNow(data.broughtAt)))
         data.broughtAt = 0;
     if (TurnNow(data, bring.how) == Turn::Wait)
         return false;
@@ -299,7 +311,7 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
     }
     // The first act, and one after a source that gave its item, gives the place a new look round; the others do not, so
     // the place ends when nothing comes
-    if (first)
+    if (first || (bring.first && gained))
         data.lastEngage = getMSTime();
     data.broughtHeld = held;
     ResetWalk(data);

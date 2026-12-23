@@ -113,6 +113,7 @@ inline std::vector<HandAct> Rows()
     rows.push_back(Fight(12253, 27359, {27370}));
     // The walk up to the grave brings two foes out, the second one's death counts
     rows.push_back(WithFoes(AtCreature(14016, 0, ActHow::Near, 34735), {35127, 35116}));
+    rows.push_back(Click(12274, 27445, {188713}));
     for (std::uint32_t const quest : {10299u, 10329u})
         rows.push_back(Manaforge(quest, 183770, 8036));
     for (std::uint32_t const quest : {10321u, 10330u})

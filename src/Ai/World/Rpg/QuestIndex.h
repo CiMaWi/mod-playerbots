@@ -26,6 +26,7 @@
 #include "PlannerIndexes.h"
 #include "QuestActRules.h"
 #include "QuestBringRules.h"
+#include "QuestHandBrings.h"
 #include "QuestSources.h"
 #include "QuestTalkWay.h"
 #include "QuestUseRules.h"
@@ -441,7 +442,9 @@ struct QuestGather
     std::uint32_t unresolved{0};  // places without a zone
     // the acts that bring a hidden source of a quest item out
     std::vector<BringFact> brings;
-    std::vector<QuestActFact> acts;  // the acts that a script credits
+    std::vector<HandBring> handBrings;         // what a kill objective's item set down brings
+    std::vector<QuestActFact> acts;            // the acts that a script credits
+    std::unordered_set<std::uint32_t> closed;  // creatures that no player can attack as they stand
 };
 
 // GP8: a point's zone (the engine's area lookup, world thread only; 0 = unknown, open)
@@ -628,13 +631,15 @@ struct ActOfQuest
 };
 
 // Whether nothing found for the objective so far works it: no use, no act, no talk that credits, no creature to kill
-inline bool FreeForAct(QuestObjective const& objective)
+// that is open to players
+inline bool FreeForAct(QuestObjective const& objective, bool closed)
 {
+    bool const nothingToKill = objective.placeFrom == PlaceFrom::Target ? closed && !objective.talk.creature
+                                                                        : objective.placeFrom != PlaceFrom::Sources;
     return objective.use == UseHow::None && objective.bring.how == BringHow::None &&
            objective.act.how == ActHow::None &&
            (objective.talk.how == TalkHow::None || objective.talk.how == TalkHow::Unknown) &&
-           (objective.kind == ObjectiveKind::Turnin || objective.talk.how == TalkHow::Unknown ||
-            (objective.placeFrom != PlaceFrom::Target && objective.placeFrom != PlaceFrom::Sources));
+           (objective.kind == ObjectiveKind::Turnin || objective.talk.how == TalkHow::Unknown || nothingToKill);
 }
 
 inline std::vector<Nearby> NearestFirst(std::vector<Nearby> found, std::size_t k)
@@ -727,7 +732,7 @@ public:
         index.BuildPlaces(std::move(input.places), input.relations);
         index.BuildUses(std::move(input.uses));  // WT35b: before the objectives, which place the rules' targets
         index.BuildObjectives(std::move(input.targets), std::move(input.pois), std::move(input.triggers), input.brings,
-                              input.acts);
+                              input.handBrings, input.acts, input.closed);
         index.BuildCamps();
         index.BuildGiverGrid();
         index.BuildUnlocks();
@@ -927,7 +932,8 @@ private:
     // their POIs; area triggers make Explore objectives and the turn-in POI a Turnin objective
     void BuildObjectives(std::vector<TargetSpawn> targets, std::vector<PoiInput> pois,
                          std::vector<TriggerInput> triggers, std::vector<BringFact> const& brings,
-                         std::vector<QuestActFact> const& acts)
+                         std::vector<HandBring> const& handBrings, std::vector<QuestActFact> const& acts,
+                         std::unordered_set<std::uint32_t> const& closed)
     {
         auto const targetLess = [](TargetSpawn const& a, TargetSpawn const& b)
         {
@@ -1145,6 +1151,8 @@ private:
             for (BringFact const& fact : picked)
             {
                 QuestBrings::AddEntry(fact.sourceObject ? objective.seekObjects : objective.seek, fact.source);
+                if (fact.step)
+                    QuestBrings::AddEntry(objective.seek, fact.step);
                 if (std::find(bring.entries.begin(), bring.entries.end(), fact.via) != bring.entries.end())
                     continue;
                 QuestBrings::AddEntry(bring.entries, fact.via);
@@ -1197,7 +1205,7 @@ private:
 
         // Questing-coverage: the act a script credits (QuestActRules.h), at the places of what it is done at. One the
         // gather found serves only an objective nothing else works; a row by hand wins
-        auto const attachAct = [&areasOfTarget](QuestRecord& quest, QuestActFact const& fact)
+        auto const attachAct = [&areasOfTarget, &closed](QuestRecord& quest, QuestActFact const& fact)
         {
             ActRow const& row = fact.row;
             QuestObjective* objective = row.goal ? nullptr : &quest.eventUse;
@@ -1205,7 +1213,8 @@ private:
                 if (row.goal && own.kind == ObjectiveKind::Kill && own.target == row.goal)
                     objective = &own;
             if (!objective || (!row.goal && quest.event == QuestEvent::None) ||
-                (!row.byHand && ((!row.goal && quest.event != QuestEvent::Script) || !Detail::FreeForAct(*objective))))
+                (!row.byHand && ((!row.goal && quest.event != QuestEvent::Script) ||
+                                 !Detail::FreeForAct(*objective, closed.count(row.goal) != 0))))
                 return;
             std::vector<AreaPoint> areas;
             for (ActPlace const& place : row.places)
@@ -1239,6 +1248,29 @@ private:
             objective->placeFrom = row.act.how == ActHow::Trigger ? PlaceFrom::Trigger : PlaceFrom::Target;
             if (!row.goal)
                 quest.event = QuestEvent::Script;
+        };
+
+        // Questing-coverage: an item set down that gives a kill objective's credit (QuestHandBrings.h)
+        auto const attachHandBring = [&areasOfTarget](QuestObjective& objective, HandBring const& row)
+        {
+            std::vector<AreaPoint> areas;
+            for (std::uint32_t const entry : row.anchor ? std::vector<std::uint32_t>{row.anchor} : row.foes)
+            {
+                std::vector<AreaPoint> const& found = areasOfTarget(entry, false);
+                areas.insert(areas.end(), found.begin(), found.end());
+            }
+            if (areas.empty())
+                areas = objective.areas;
+            if (areas.empty())
+                return;
+            Detail::KeepLargest(areas);
+            objective.use = UseHow::None;
+            objective.brings = UseBrings::Credit;
+            objective.talk = {};
+            objective.bring = {BringHow::Item, {row.item}, 0.0f, true};
+            objective.seek = row.foes;
+            objective.areas = std::move(areas);
+            objective.placeFrom = PlaceFrom::Target;
         };
 
         for (QuestRecord& quest : quests)
@@ -1379,6 +1411,10 @@ private:
                     placeAtGiver(objective);
             if (quest.event == QuestEvent::Script && AtGiver(quest.eventUse.talk.how) && quest.eventUse.areas.empty())
                 placeAtGiver(quest.eventUse);
+            for (HandBring const& row : handBrings)
+                for (QuestObjective& objective : quest.objectives)
+                    if (row.quest == quest.id && objective.kind == ObjectiveKind::Kill && objective.target == row.goal)
+                        attachHandBring(objective, row);
             for (auto [fact, last] = std::equal_range(acts.begin(), acts.end(), quest.id, Detail::ActOfQuest{});
                  fact != last; ++fact)
                 attachAct(quest, *fact);

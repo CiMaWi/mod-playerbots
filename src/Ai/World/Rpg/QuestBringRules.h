@@ -51,6 +51,7 @@ struct BringFact
     std::uint32_t via{0};     // the gameobject, the creature (the giver), the area trigger or the item
     std::uint32_t source{0};  // the creature or the container that comes
     bool sourceObject{false};
+    std::uint32_t step{0};  // the creature that the act brings out and whose death leaves the source; 0: the act itself
     std::uint32_t quest{0};      // the one quest the act serves; 0: any
     std::uint8_t friendlyTo{0};  // Kill: 1 << team for each side that cannot attack the creature
     std::uint32_t mapId{0};      // Trigger: its place. Near: the one spawn of `via` that brings the source
@@ -67,6 +68,7 @@ struct QuestBring
     BringHow how{BringHow::None};
     std::vector<std::uint32_t> entries{};
     float reach{0.0f};  // Item: the spell focus's radius around the place; 0: at the place
+    bool first{false};  // no source counts before the act: foes beside what the item brings (QuestHandBrings.h)
 };
 
 // The entry of a source that no spawn holds

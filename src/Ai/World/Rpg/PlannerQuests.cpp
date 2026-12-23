@@ -1091,9 +1091,26 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
         targets.insert(Detail::EntryKey(creator.object, true));
     // The spawns of what brings a hidden source out
     GatherBrings(input, [&factsOf](uint32 entry) { return factsOf(entry).second; });
+    input.handBrings = HandBrings::Rows();
+    for (HandBring const& row : input.handBrings)
+    {
+        if (row.anchor)
+            targets.insert(Detail::EntryKey(row.anchor, false));
+        for (uint32 const foe : row.foes)
+            targets.insert(Detail::EntryKey(foe, false));
+    }
     for (BringFact const& fact : input.brings)
         if (BringsAtTarget(fact.how))
             targets.insert(Detail::EntryKey(fact.via, fact.how == BringHow::Object));
+    // The kill objectives whose creature no player can attack: a marker, or one that a script opens
+    constexpr uint32 CLOSED_FLAGS = UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_NOT_SELECTABLE;
+    for (QuestRecord const& record : input.quests)
+        for (QuestObjective const& objective : record.objectives)
+            if (CreatureTemplate const* goal =
+                    objective.kind == ObjectiveKind::Kill ? sObjectMgr->GetCreatureTemplate(objective.target) : nullptr)
+                if ((goal->unit_flags & CLOSED_FLAGS) || (goal->flags_extra & CREATURE_FLAG_EXTRA_TRIGGER) ||
+                    factsOf(objective.target).second == 3)
+                    input.closed.insert(objective.target);
     // The acts a script credits, and the spawns they are done at
     GatherActs(input);
     for (QuestActFact const& fact : input.acts)

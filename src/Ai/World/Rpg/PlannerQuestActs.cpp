@@ -33,6 +33,7 @@ namespace Planner
 namespace
 {
 constexpr uint32 AREATRIGGER_LIMIT = 0xFFFF;  // the area trigger ids looked up for a script
+constexpr uint32 MOST_PULSE_MS = 60 * IN_MILLISECONDS;
 
 // The quests that wait for a credit: a kill objective's creature, or the quest itself for its event
 struct Wanted
@@ -81,18 +82,80 @@ Goals GoalsOf(Wanted const& wanted, SmartAIEventList const& script, SmartScriptH
     return goals;
 }
 
+// Whether a row leads to an action `leads` names also over the scene it begins: the timed events it sets, the points of
+// a walk and the lines spoken
+template <typename Leads>
+bool SceneLeadsTo(SmartAIEventList const& script, SmartScriptHolder const& start, Leads leads)
+{
+    std::set<uint32> visited{start.event_id};
+    std::vector<SmartScriptHolder const*> open{&start};
+    while (!open.empty())
+    {
+        SmartScriptHolder const& row = *open.back();
+        open.pop_back();
+        std::set<uint32> events;
+        std::set<uint32> texts;
+        bool walks = false;
+        if (LeadsTo(script, row,
+                    [&leads, &events, &texts, &walks](SmartScriptHolder const& step)
+                    {
+                        if (step.action.type == SMART_ACTION_CREATE_TIMED_EVENT)
+                            events.insert(step.action.timeEvent.id);
+                        else if (step.action.type == SMART_ACTION_TALK)
+                            texts.insert(step.action.talk.textGroupID);
+                        else if (step.action.type == SMART_ACTION_ESCORT_START ||
+                                 step.action.type == SMART_ACTION_WAYPOINT_START)
+                            walks = true;
+                        return leads(step);
+                    }))
+            return true;
+        for (SmartScriptHolder const& next : script)
+        {
+            bool follows = false;
+            switch (next.event.type)
+            {
+                case SMART_EVENT_TIMED_EVENT_TRIGGERED:
+                    follows = events.count(next.event.timedEvent.id) != 0;
+                    break;
+                case SMART_EVENT_TEXT_OVER:
+                    follows = texts.count(next.event.textOver.textGroupID) != 0;
+                    break;
+                case SMART_EVENT_ESCORT_REACHED:
+                case SMART_EVENT_ESCORT_ENDED:
+                case SMART_EVENT_WAYPOINT_REACHED:
+                case SMART_EVENT_WAYPOINT_ENDED:
+                    follows = walks;
+                    break;
+                default:
+                    break;
+            }
+            if (follows && visited.insert(next.event_id).second)
+                open.push_back(&next);
+        }
+    }
+    return false;
+}
+
+bool TurnsOnPlayer(SmartScriptHolder const& step)
+{
+    return (step.action.type == SMART_ACTION_SET_FACTION && step.action.faction.factionID) ||
+           step.action.type == SMART_ACTION_ATTACK_START;
+}
+
+// Whether the step opens a creature that no player could attack before
+bool OpensToPlayer(SmartScriptHolder const& step)
+{
+    return TurnsOnPlayer(step) || (step.action.type == SMART_ACTION_REMOVE_UNIT_FLAG &&
+                                   (step.action.unitFlag.flag &
+                                    (UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE)));
+}
+
 // The gossip option of a creature that turns it on the player
 std::optional<TalkCredit> FightTalk(CreatureTemplate const& info, SmartAIEventList const& script)
 {
     for (SmartScriptHolder const& row : script)
     {
-        if (row.event.type != SMART_EVENT_GOSSIP_SELECT ||
-            !LeadsTo(script, row,
-                     [](SmartScriptHolder const& step)
-                     {
-                         return (step.action.type == SMART_ACTION_SET_FACTION && step.action.faction.factionID) ||
-                                step.action.type == SMART_ACTION_ATTACK_START;
-                     }))
+        if (row.event.type != SMART_EVENT_GOSSIP_SELECT || !SceneLeadsTo(script, row, OpensToPlayer))
             continue;
         if (std::optional<std::vector<TalkWay::Choice>> way = WayTo(info, script, row.event.gossip.sender))
             return TalkCredit{TalkHow::Select, row.event.gossip.sender, row.event.gossip.action, ANY_SIDE,
@@ -141,6 +204,37 @@ private:
     std::vector<QuestActFact> _talks;
 };
 
+// A creature to kill that no player can attack as it stands, and what opens it: its talk, or a scene that begins when
+// the player comes near
+void OfClosed(Wanted const& wanted, CreatureTemplate const& info, SmartAIEventList const& script, Gathered& found)
+{
+    constexpr uint32 SCENE_MS = 90 * IN_MILLISECONDS;  // the longest of these scenes speaks for 70 s
+    auto const quests = wanted.kills.find(info.Entry);
+    if (quests == wanted.kills.end())
+        return;
+    Goals goals;
+    for (uint32 const quest : quests->second)
+        goals.emplace(quest, info.Entry);
+    ActRow act;
+    act.act.foes = {info.Entry};
+    act.act.holdMs = SCENE_MS;
+    act.creature = info.Entry;
+    if (std::optional<TalkCredit> const talk = FightTalk(info, script))
+    {
+        act.act.how = ActHow::Talk;
+        found.Add(goals, act, talk);
+        return;
+    }
+    for (SmartScriptHolder const& row : script)
+        if (row.event.type == SMART_EVENT_OOC_LOS && SceneLeadsTo(script, row, OpensToPlayer))
+        {
+            act.act.how = ActHow::Near;
+            act.act.yards = static_cast<float>(row.event.los.maxDist);
+            found.Add(goals, act, TalkCredit{TalkHow::Hello, 0, 0, ANY_SIDE, info.Entry});
+            return;
+        }
+}
+
 void OfCreature(Wanted const& wanted, CreatureTemplate const& info, SmartAIEventList const& script, Gathered& found)
 {
     for (SmartScriptHolder const& row : script)
@@ -156,6 +250,14 @@ void OfCreature(Wanted const& wanted, CreatureTemplate const& info, SmartAIEvent
             case SMART_EVENT_OOC_LOS:
                 act.act.how = ActHow::Near;
                 act.act.yards = static_cast<float>(row.event.los.maxDist);
+                break;
+            case SMART_EVENT_UPDATE:
+            case SMART_EVENT_UPDATE_OOC:
+                // A credit given again and again to who stands there
+                act.act.how = ActHow::Near;
+                act.act.holdMs =
+                    std::min(MOST_PULSE_MS, std::max(row.event.minMaxRepeat.max, row.event.minMaxRepeat.repeatMax) +
+                                                QuestActs::CREDIT_MS);
                 break;
             case SMART_EVENT_RECEIVE_EMOTE:
                 act.act.how = ActHow::Emote;
@@ -243,8 +345,13 @@ void GatherActs(QuestGather& input)
     Gathered found;
     for (auto const& [entry, info] : *sObjectMgr->GetCreatureTemplates())
         if (info.AIName == "SmartAI")
-            OfCreature(wanted, info, sSmartScriptMgr->GetScript(static_cast<int32>(entry), SMART_SCRIPT_TYPE_CREATURE),
-                       found);
+        {
+            SmartAIEventList const script =
+                sSmartScriptMgr->GetScript(static_cast<int32>(entry), SMART_SCRIPT_TYPE_CREATURE);
+            OfCreature(wanted, info, script, found);
+            if (input.closed.count(entry))
+                OfClosed(wanted, info, script, found);
+        }
     // A spawn's own script goes before its creature's
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
     {

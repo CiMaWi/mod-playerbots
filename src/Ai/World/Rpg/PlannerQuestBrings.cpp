@@ -208,6 +208,22 @@ Sources OfScript(uint32 entry, SmartScriptType type, std::function<bool(SmartEve
 
 bool IsDeath(SmartEvent const& event) { return event.type == SMART_EVENT_DEATH; }
 
+// The sources of a scene: those of its first rows, and of the points of a walk that these start (q1713's ritual)
+Sources OfScene(uint32 entry, std::function<bool(SmartEvent const&)> const& starts)
+{
+    Sources sources = OfScript(entry, SMART_SCRIPT_TYPE_CREATURE, starts);
+    bool walks = false;
+    ForSteps(entry, SMART_SCRIPT_TYPE_CREATURE, starts, [&walks](SmartScriptHolder const& step)
+             { walks = walks || step.action.type == SMART_ACTION_ESCORT_START; });
+    if (walks)
+    {
+        Sources const later = OfScript(entry, SMART_SCRIPT_TYPE_CREATURE, [](SmartEvent const& event)
+                                       { return event.type == SMART_EVENT_ESCORT_REACHED; });
+        sources.insert(sources.end(), later.begin(), later.end());
+    }
+    return sources;
+}
+
 // Whether the creature comes out as one that a player cannot attack, until another event of its script
 bool SpawnsClosed(uint32 entry)
 {
@@ -269,7 +285,7 @@ std::unordered_set<uint64> WantedOwners(QuestGather const& input)
 }
 
 // Adds the facts of one act: the wanted sources among those it brings out, and those that a creature it brings out
-// brings in turn, right after it came
+// brings in turn, right after it came or by its own death (q4021's banner, which the warlord drops)
 void Add(QuestGather& input, std::unordered_set<uint64> const& wanted, BringFact const& act, Sources sources)
 {
     std::size_t const direct = sources.size();
@@ -295,6 +311,17 @@ void Add(QuestGather& input, std::unordered_set<uint64> const& wanted, BringFact
             fact.sourceObject = isObject;
             input.brings.push_back(fact);
         }
+    for (auto const& [step, stepObject] : sources)
+        if (!stepObject && step != act.via)
+            for (auto const& [entry, isObject] : OfScript(step, SMART_SCRIPT_TYPE_CREATURE, IsDeath))
+                if (wanted.count(Detail::EntryKey(entry, isObject)))
+                {
+                    BringFact fact = act;
+                    fact.source = entry;
+                    fact.sourceObject = isObject;
+                    fact.step = step;
+                    input.brings.push_back(fact);
+                }
 }
 
 // The points of the quest's objectives where the game refuses the item's spell are no places, unless it refuses all
@@ -419,11 +446,11 @@ void GatherBrings(QuestGather& input, std::function<std::uint8_t(uint32)> const&
     if (QuestRelations const* starters = sObjectMgr->GetCreatureQuestRelationMap())
         for (auto const& [entry, questId] : *starters)
         {
-            Sources sources = OfScript(entry, SMART_SCRIPT_TYPE_CREATURE,
-                                       [quest = questId](SmartEvent const& event) {
-                                           return event.type == SMART_EVENT_ACCEPTED_QUEST &&
-                                                  (!event.quest.quest || event.quest.quest == quest);
-                                       });
+            Sources sources = OfScene(entry,
+                                      [quest = questId](SmartEvent const& event) {
+                                          return event.type == SMART_EVENT_ACCEPTED_QUEST &&
+                                                 (!event.quest.quest || event.quest.quest == quest);
+                                      });
             if (!sources.empty())
                 Add(input, wanted, {.how = BringHow::Accept, .via = entry, .quest = questId}, std::move(sources));
         }

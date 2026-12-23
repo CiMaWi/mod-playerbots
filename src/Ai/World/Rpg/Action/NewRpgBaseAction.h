@@ -152,6 +152,8 @@ protected:
     // Questing-4 QU25 (QU.10): the held quest dropped and taken again at the giver in one call (the start of a beaten
     // giver's event); true when it is back in the log
     bool RestartQuest(Quest const* quest, ObjectGuid giver);
+    // Why the game would refuse that take, a word for the trace; null when it would not
+    char const* RestartRefusal(Quest const* quest, ObjectGuid giver);
     bool TurnInQuest(Quest const* quest, ObjectGuid guid);
     // A complete quest handed in at the giver beside the bot: room first (MakeRoomForHandIn), the reward by
     // BestRewardIndex, the rows; true when rewarded
