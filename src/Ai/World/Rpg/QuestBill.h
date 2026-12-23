@@ -510,6 +510,12 @@ private:
             unit = {true, own, 0.0, itemMinutes};
         part->base.ok = part->base.ok && unit.ok;
         Sum(part->base, unit, more);
+        // its cheapest source was taken before this quest, which has none, was on the bill
+        if (part->decided && part->make == NONE && !part->base.ok && _world.fault != Fault::FreeHandIn)
+        {
+            Fail(state, Why::NoWay, item);
+            return false;
+        }
         std::size_t const teacher = part->teacher;
         return teacher == NONE || Before(state, quest, teacher);
     }

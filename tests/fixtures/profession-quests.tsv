@@ -1,5 +1,5 @@
 # The profession quests of the recipe index selftest (WPC7a): the world database's rows of the specialisation quests
-# (research sheet R8), the armour smith's recipes and every quest before them. given: the taking gives the item
+# (research sheet R8), the armour smith's and the tribal leatherworker's recipes and every quest before them. given: the taking gives the item
 #quest	title	type	daily	repeatable	seasonal	dungeonFinder	starter	races	classes	minLevel	skill	points	standingFaction	standing	group	before	asks	teaches
 2756	The Old Ways	0	0	0	0	0	1	690	0	40	164	210	0	0	0		7963:4:0,7922:4:0	9957:0:0
 2757	Booty Bay or Bust!	0	0	0	0	0	1	690	0	40	164	210	0	0	0	2756	8663:1:1	
@@ -12,6 +12,12 @@
 2771	A Good Head On Your Shoulders	0	0	0	0	0	1	0	0	40	164	210	0	0	-2771	2760	7931:2:0,7928:1:0	9980:0:0
 2772	The World At Your Feet	0	0	0	0	0	1	0	0	40	164	210	0	0	-2771	2760	7933:2:0,7926:1:0	9979:0:0
 2773	The Mithril Kid	0	0	0	0	0	1	0	0	40	164	210	0	0	-2771	2760	7930:2:0,7927:1:0	9972:0:0
+2847	Wild Leather Armor	0	0	0	0	0	1	1101	0	30	165	225	0	0	0		4304:10:0	
+2849	Wild Leather Vest	0	0	0	0	0	1	1101	0	30	165	225	0	0	-2848	2847	8189:2:0,8187:2:0,8153:1:0	10544:8404:0
+2850	Wild Leather Helmet	0	0	0	0	0	1	1101	0	30	165	225	0	0	-2848	2847	8175:2:0,8176:2:0,8153:1:0	10546:8405:0
+2854	Wild Leather Armor	0	0	0	0	0	1	690	0	30	165	225	0	0	0		4304:10:0	
+2856	Wild Leather Vest	0	0	0	0	0	1	690	0	30	165	225	0	0	-2855	2854	8189:2:0,8187:2:0,8153:1:0	10544:8404:0
+2857	Wild Leather Helmet	0	0	0	0	0	1	690	0	30	165	225	0	0	-2855	2854	8175:2:0,8176:2:0,8153:1:0	10546:8405:0
 3526	Goblin Engineering	0	0	0	0	0	1	690	0	10	202	200	0	0	3526		10789:1:1	
 3629	Goblin Engineering	0	0	1	0	0	1	1101	0	10	202	200	0	0	3526		10789:1:1	
 3630	Gnome Engineering	0	0	0	0	0	1	1101	0	10	202	200	0	0	3526		10789:1:1	

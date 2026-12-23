@@ -5364,6 +5364,34 @@ void CheckQuestBounds()
     Check(circle.why == QuestBill::Why::Circle && !circle.Open(),
           std::string("WPC7b: a hand-in whose recipe the quest itself teaches is a circle: ") +
               QuestBill::WhyWord(circle.why));
+    // an item the quest's own executor gets, asked for again by the one that teaches what an earlier quest asks for
+    auto const looted = [&](double teacherMinutes)
+    {
+        world.quests.clear();
+        world.quests.resize(3);
+        for (std::uint32_t i = 0; i < 3; ++i)
+            world.quests[i].quest = FIRST_QUEST + i;
+        world.quests[0].asks = {{NOWHERE_ITEM, 1, false}};
+        world.quests[0].before = {static_cast<std::int32_t>(FIRST_QUEST + 1)};
+        world.quests[1].asks = {{HELM, 1, false}};
+        world.quests[2].asks = {{NOWHERE_ITEM, 1, false}};
+        world.quests[2].teaches = {{helm.spell, 0, false}};
+        for (Recipes::QuestSource const& quest : world.quests)
+        {
+            QuestBill::Work& work = world.work[quest.quest];
+            work.known = true;
+            work.itemMinutes = quest.quest == FIRST_QUEST ? 1.0 : quest.quest == FIRST_QUEST + 2 ? teacherMinutes : 0.0;
+        }
+        RecipeIndex const index = world.Index();
+        PathWorld const paths = WorldOf(index, world);
+        return Weigher(bot, paths).BillOf(FIRST_QUEST, SMITH);
+    };
+    Check(looted(1.0).Open() && looted(1.0).quests.size() == 3,
+          "WPC7b: an item both quests' executors get is a way for both");
+    QuestBill::Bill const unlooted = looted(0.0);
+    Check(unlooted.why == QuestBill::Why::NoWay && unlooted.at == NOWHERE_ITEM,
+          std::string("WPC7b: one that only the first quest's gets is none for the other: ") +
+              QuestBill::WhyWord(unlooted.why));
 
     using namespace Planner;
     auto const refusedAs = [](QuestExec::Work work) { return static_cast<std::uint8_t>(static_cast<int>(work) + 1); };
@@ -5585,6 +5613,22 @@ void CheckQuestChains(std::string const& root, std::ostream& file, std::string c
     Check(goblin.Open() && goblin.quests.size() == 2 && goblin.first == QuestBill::First::Quest &&
               goblin.firstId == goblin.quests.front() && goblin.firstId != 3639,
           "WPC7b: the goblin engineer's first step is the delivery: " + text(goblin));
+
+    // the tribal leatherworker's two patterns are quests' rewards; the dragonscale's come from no vendor and no quest
+    for (auto const& [race, quest, first] : {std::tuple{HUMAN, 5143u, 2847u}, std::tuple{ORC, 5148u, 2854u}})
+    {
+        QuestBill::Bill const tribal = billOf(botOf(race, 55, LEATHER, 250), plain, quest);
+        Check(tribal.Open() && sorted(tribal.quests) == Ids({first, first + 2, first + 3, quest}) &&
+                  sorted(tribal.recipes) == Ids({10509, 10544, 10546}) && tribal.quests.front() == first,
+              "WPC7b: the tribal leatherworker's bill names three earlier quests: " + text(tribal));
+    }
+    PathBot const leather = botOf(HUMAN, 55, LEATHER, 250);
+    QuestBill::Bill const scales = billOf(leather, plain, 5141);
+    Check(scales.why == QuestBill::Why::NoWay && scales.at == 8203,
+          "WPC7b: the dragonscale's hand-in has no way where nobody lists it: " + text(scales));
+    QuestBill::Bill const patterns = billOf(leather, marketOf({{8395, 8000}, {8398, 9000}}), 5141);
+    Check(patterns.Open() && patterns.recipes == Ids({10525, 10542}) && patterns.first == QuestBill::First::Learn,
+          "WPC7b: with its patterns listed it is learned and made: " + text(patterns));
 
     // a level-55 smith may choose the level-40 quest: the ornate boots are learned by 2772
     PathWorld const world = worldOf(plain);
