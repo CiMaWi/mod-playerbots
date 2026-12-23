@@ -15,6 +15,7 @@
 #include "ObjectMgr.h"
 #include "ObjectiveCatalog.h"
 #include "ObjectiveRunRules.h"
+#include "PlannerIndexViews.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"

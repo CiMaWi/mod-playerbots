@@ -24,6 +24,7 @@
 #include "ObjectiveBoard.h"
 #include "ObjectiveMemory.h"
 #include "PlannerIndexes.h"
+#include "PlannerIndexViews.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
