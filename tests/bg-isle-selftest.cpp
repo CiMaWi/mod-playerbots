@@ -124,10 +124,36 @@ void TestKeeps()
     watch = Find(tasks, TaskKind::Relieve, Isle::OUR_KEEP);
     Check(watch && watch->Wanted == 14, "with enemies inside more go home than there are of them");
 }
+
+void TestCrews()
+{
+    Isle::Field field = Opening();
+    field.Engines[0].Owner = Side::Us;
+    field.Engines[0].Park = {500, -50};
+    SideState state = Army(40, {500, 0});
+    Check(!Find(Isle::Tasks(state, field), TaskKind::Crew, WORKSHOP), "no engine, no crew");
+    field.Engines[0].Waiting = 5;
+    std::vector<Task> tasks = Isle::Tasks(state, field);
+    Task const* crew = Find(tasks, TaskKind::Crew, WORKSHOP);
+    Check(crew && crew->Wanted == 4 && Straight(crew->At, field.Engines[0].Park) < 1, "four go to the engines");
+    for (int i = 0; i < 4; ++i)
+    {
+        state.Members[i].Drives = true;
+        state.Members[i].Holds = crew->Key;
+    }
+
+    field.Engines[0].Waiting = 1;
+    tasks = Isle::Tasks(state, field);
+    crew = Find(tasks, TaskKind::Crew, WORKSHOP);
+    Check(crew && crew->Wanted == 5, "who drives keeps the task, one more goes");
+    field.TheirsIsOpen = true;
+    Check(!Find(Isle::Tasks(state, field), TaskKind::Crew, WORKSHOP), "with their gate open nobody needs them");
+}
 }  // namespace
 
 int main()
 {
+    TestCrews();
     TestOpening();
     TestEngines();
     TestKeeps();

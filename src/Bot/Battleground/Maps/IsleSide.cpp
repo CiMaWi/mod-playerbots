@@ -10,6 +10,7 @@
 #include "IsleRules.h"
 #include "MapSide.h"
 #include "MatchWatch.h"
+#include "Vehicle.h"
 
 namespace
 {
@@ -27,6 +28,17 @@ constexpr std::array<Point, MAX_NODE_TYPES> NODES = {
     Point{776.2f, -804.3f},  Point{299.2f, -784.6f},  Point{1284.8f, -705.7f}};
 constexpr std::array<ICNodePointType, PVP_TEAMS_COUNT> KEEPS = {NODE_TYPE_GRAVEYARD_A, NODE_TYPE_GRAVEYARD_H};
 constexpr std::array<ICNodePointType, PVP_TEAMS_COUNT> SUPPLIES = {NODE_TYPE_QUARRY, NODE_TYPE_REFINERY};
+// Before the workshop, and on the quay. Nobody drives a catapult: it only throws its driver over the wall
+constexpr Point WORKSHOP_PARK = {772.6f, -856.0f};
+constexpr Point DOCKS_PARK = {784.7f, -343.0f};
+constexpr std::array<std::array<uint32, 5>, PVP_TEAMS_COUNT> WORKSHOP_ENGINES = {
+    {{BG_IC_NPC_SIEGE_ENGINE_A, BG_IC_NPC_DEMOLISHER_1_A, BG_IC_NPC_DEMOLISHER_2_A, BG_IC_NPC_DEMOLISHER_3_A,
+      BG_IC_NPC_DEMOLISHER_4_A},
+     {BG_IC_NPC_SIEGE_ENGINE_H, BG_IC_NPC_DEMOLISHER_1_H, BG_IC_NPC_DEMOLISHER_2_H, BG_IC_NPC_DEMOLISHER_3_H,
+      BG_IC_NPC_DEMOLISHER_4_H}}};
+constexpr std::array<std::array<uint32, 2>, PVP_TEAMS_COUNT> DOCKS_ENGINES = {
+    {{BG_IC_NPC_GLAIVE_THROWER_1_A, BG_IC_NPC_GLAIVE_THROWER_2_A},
+     {BG_IC_NPC_GLAIVE_THROWER_1_H, BG_IC_NPC_GLAIVE_THROWER_2_H}}};
 constexpr std::array<uint32, PVP_TEAMS_COUNT> BOSSES = {BG_IC_NPC_HIGH_COMMANDER_HALFORD_WYRMBANE,
                                                         BG_IC_NPC_OVERLORD_AGMAR};
 constexpr std::array<std::array<uint32, 3>, PVP_TEAMS_COUNT> GATES = {
@@ -59,6 +71,10 @@ public:
 
         Isle::Field field;
         field.Engines = {NodeOf(NODE_TYPE_WORKSHOP, team), NodeOf(NODE_TYPE_DOCKS, team)};
+        field.Engines[0].Park = WORKSHOP_PARK;
+        field.Engines[0].Waiting = Waiting(bg, WORKSHOP_ENGINES[team], WORKSHOP_PARK);
+        field.Engines[1].Park = DOCKS_PARK;
+        field.Engines[1].Waiting = Waiting(bg, DOCKS_ENGINES[team], DOCKS_PARK);
         field.Supply = NodeOf(SUPPLIES[team], team);
         field.Air = NodeOf(NODE_TYPE_HANGAR, team);
         for (uint8 number = 0; number < MAX_NODE_TYPES; ++number)
@@ -114,6 +130,21 @@ private:
         node.Assault = SideOf(watch.Assault(), team);
         node.TurnsAtMs = watch.TurnsAtMs();
         return node;
+    }
+
+    // One that was left on the way is lost for the plan
+    static int Waiting(Battleground& bg, std::span<uint32 const> engines, Point const& park)
+    {
+        constexpr float stillThere = 80.0f;
+        return static_cast<int>(std::count_if(
+            engines.begin(), engines.end(),
+            [&](uint32 number)
+            {
+                Creature const* const engine = bg.GetBGCreature(number);
+                return engine && engine->IsAlive() && engine->GetVehicleKit() &&
+                       !engine->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) && !engine->GetVehicleKit()->IsVehicleInUse() &&
+                       Straight({engine->GetPositionX(), engine->GetPositionY()}, park) < stillThere;
+            }));
     }
 
     // The map shows every player which gates are down

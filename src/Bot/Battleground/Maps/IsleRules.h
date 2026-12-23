@@ -27,6 +27,8 @@ struct Node
     Side Owner = Side::Nobody;    // who had it before the assault that runs
     Side Assault = Side::Nobody;  // whose time is running here
     uint32_t TurnsAtMs = 0;
+    Point Park = {};  // where its engines stand
+    int Waiting = 0;  // of our engines there, without a driver
 };
 
 struct Field
@@ -50,6 +52,7 @@ struct Rules
     int SecondHands = 10;    // for the other place with engines, until the first is ours
     int HoldHands = 8;       // until a place turns
     int QuietGuards = 2;     // at an engine place of ours
+    int CrewHands = 4;       // sent to waiting engines of one place at a time
     int WatchHands = 4;      // at our keep, once a gate is broken
     int Healers = 4;         // with those who go for the commander
     float BossShare = 0.4f;  // of the side, before their open gate, then it goes in
@@ -62,6 +65,7 @@ constexpr float WORTH_BOSS = 75.0f;
 constexpr float WORTH_HOLD = 65.0f;
 constexpr float WORTH_FIRST = 60.0f;
 constexpr float WORTH_BACK = 58.0f;
+constexpr float WORTH_CREW = 56.0f;
 constexpr float WORTH_GUARD = 55.0f;
 constexpr float WORTH_SUPPLY = 52.0f;
 constexpr float WORTH_SECOND = 45.0f;
@@ -94,6 +98,7 @@ public:
         for (size_t i = 0; i < _field.Engines.size(); ++i)
             AddEngines(_field.Engines[i], i == 0, haveEngines);
 
+        AddCrews();
         AddSmall(_field.Supply, _rules.SupplyHands, WORTH_SUPPLY);
         AddSmall(_field.Air, _rules.AirHands, WORTH_AIR);
         if (_field.TheirsIsOpen)
@@ -186,6 +191,25 @@ private:
                 1, takesMost ? WORTH_FIRST : WORTH_SECOND);
         task.End = TaskEnd::Assaulted;
         task.Together = true;
+    }
+
+    // Who drives keeps that task; with their gate open nobody needs an engine
+    void AddCrews()
+    {
+        if (_field.TheirsIsOpen)
+            return;
+
+        for (Node const& node : _field.Engines)
+        {
+            TaskKey key;
+            key.Kind = TaskKind::Crew;
+            key.Place = node.Id;
+            int const drivers =
+                static_cast<int>(std::count_if(_state.Members.begin(), _state.Members.end(), [&](Member const& member)
+                                               { return member.Alive && member.Drives && member.Holds == key; }));
+            if (int const hands = drivers + std::min(node.Waiting, Share(_rules.CrewHands)))
+                Add(TaskKind::Crew, node.Id, node.Park, hands, 1, WORTH_CREW);
+        }
     }
 
     void Hold(Node const& node)

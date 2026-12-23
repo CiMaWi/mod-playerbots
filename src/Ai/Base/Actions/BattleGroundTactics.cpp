@@ -2196,7 +2196,7 @@ bool BGTactics::TakeIsleTask(BattlegroundIC* isle, WorldObject*& objective)
 
     TeamId const team = bot->GetBgTeamId();
     BgSide::PlaceId const place = task->Key.Place;
-    if (place < Isle::NODES)
+    if (place < Isle::NODES && task->Key.Kind != BgSide::TaskKind::Crew)
         objective = isle->GetBGObject(isle->GetICNodePoint(place).gameobject_type);
     else if (place == Isle::BOSS || place == Isle::OUR_KEEP)
         objective = isle->GetBGCreature((team == TEAM_ALLIANCE) == (place == Isle::BOSS)

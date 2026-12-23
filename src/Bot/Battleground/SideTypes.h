@@ -168,6 +168,7 @@ struct Member
     bool Alive = true;
     bool Human = false;
     bool Led = false;           // a bot that follows its own player
+    bool Drives = false;        // an engine
     uint32_t StandsUpAtMs = 0;  // while dead
     float Speed = RUN_SPEED;    // with its mount where it can ride
     uint16_t Abilities = 0;

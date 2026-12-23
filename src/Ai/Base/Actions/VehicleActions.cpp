@@ -5,6 +5,7 @@
  */
 
 #include "VehicleActions.h"
+
 #include "BattlegroundIC.h"
 #include "ItemVisitors.h"
 #include "ObjectDefines.h"
@@ -12,8 +13,15 @@
 #include "PositionValue.h"
 #include "QuestValues.h"
 #include "ServerFacade.h"
+#include "SideTypes.h"
 #include "Unit.h"
 #include "Vehicle.h"
+
+namespace
+{
+constexpr float NEAR_YARDS = 40.0f;
+constexpr float CREW_YARDS = 80.0f;  // the plan sent it to where the engines stand
+}  // namespace
 
 // TODO methods to enter/exit vehicle should be added to BGTactics or MovementAction (so that we can better control
 // whether bot is in vehicle, eg: get out of vehicle to cap flag, if we're down to final boss, etc),
@@ -39,6 +47,11 @@ bool EnterVehicleAction::Execute(Event event)
         }
         return false;
     }
+
+    // The side's plan says who drives
+    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    if (task && task->Key.Kind != BgSide::TaskKind::Crew)
+        return false;
 
     GuidVector npcs = AI_VALUE(GuidVector, "nearest vehicles");
     for (GuidVector::iterator i = npcs.begin(); i != npcs.end(); i++)
@@ -76,7 +89,8 @@ bool EnterVehicleAction::Execute(Event event)
 bool EnterVehicleAction::EnterVehicle(Unit* vehicleBase, bool moveIfFar)
 {
     float dist = ServerFacade::instance().GetDistance2d(bot, vehicleBase);
-    if (dist > 40.0f)
+    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    if (dist > (task ? CREW_YARDS : NEAR_YARDS))
         return false;
 
     if (dist > INTERACTION_DISTANCE && !moveIfFar)
@@ -106,6 +120,12 @@ bool LeaveVehicleAction::Execute(Event /*event*/)
 {
     Vehicle* myVehicle = bot->GetVehicle();
     if (!myVehicle)
+        return false;
+
+    // A driver of the side's plan leaves an engine that burns, or when nobody needs engines any more
+    constexpr float burns = 15.0f;
+    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    if (task && task->Key.Kind == BgSide::TaskKind::Crew && myVehicle->GetBase()->GetHealthPct() > burns)
         return false;
 
     VehicleSeatEntry const* seat = myVehicle->GetSeatForPassenger(bot);

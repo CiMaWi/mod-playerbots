@@ -127,6 +127,7 @@ Member MemberOf(Battleground& bg, Player* player, uint32 nowMs)
     member.Alive = player->IsAlive();
     member.Human = IsPersonPlayer(player);
     member.Led = FollowsItsPlayer(player);
+    member.Drives = player->GetVehicle() != nullptr;
     member.Speed = SpeedOf(player);
     if (member.Alive)
         return member;
