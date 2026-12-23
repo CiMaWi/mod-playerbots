@@ -442,6 +442,14 @@ inline bool IsPick(BotEnthusiasm const& bot, uint64_t guid, uint32_t nowMs)
     return guid && bot.pickGuid == guid && nowMs - bot.pickMs < PICK_MS;
 }
 
+// The bot fights players and has not left that fight, or is on its way to the enemy it entered on: the fight's rules
+// move it, and nobody beside its foe holds it off (WP67a: a caster has no victim, so the bot that joins against its
+// companion would keep away from it)
+inline bool InOwnFight(BotEnthusiasm const& bot, uint32_t nowMs)
+{
+    return !bot.left && (bot.engaged || IsPick(bot, bot.pickGuid, nowMs));
+}
+
 inline void SetPick(BotEnthusiasm& bot, uint64_t guid, uint32_t nowMs)
 {
     bot.pickGuid = guid;

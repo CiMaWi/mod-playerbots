@@ -354,7 +354,7 @@ bool Carried(Player* bot);
 void Recover(PlayerbotAI* botAI);
 // WP67a: a bot that rests to full asks this at each step of its rest, for an ordinary rest has no watch: when a player
 // it keeps away from is near, the source Recover leads it off as it leads a recovery, and the rest goes on there. No
-// creature moves it. A bot held up too long with its flag down rests where it is (SteeringRules::HoldsUp)
+// creature moves it. A bot held up too long rests where it is (SteeringRules::HoldsUp)
 void GuardRest(PlayerbotAI* botAI);
 
 // The fight source (CF13c, PHASES-D-E.md FP1 to FP5): the rows an action switches on (FP2)

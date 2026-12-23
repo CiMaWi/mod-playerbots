@@ -362,6 +362,15 @@ void TestHold()
     Check(wrap.notes[0].holds, "hold: over the clock's wrap");
 }
 
+// The look takes a threat from 70 yd on and lets it go at 90, so none comes and goes at the edge
+void TestNearBy()
+{
+    HeldThreat threat;
+    Check(!NearBy(threat, 71.0f) && NearBy(threat, 70.0f), "near: from the look's reach on");
+    Check(NearBy(threat, 90.0f) && NearBy(threat, 71.0f), "near: ... and kept a little farther out");
+    Check(!NearBy(threat, 91.0f) && !NearBy(threat, 80.0f), "near: ... until it is out of that too");
+}
+
 // The enemy whose fight the bot would join is no threat: the bot goes there itself
 void TestJoins()
 {
@@ -588,6 +597,7 @@ int main()
     TestSides();
     TestAgreement();
     TestHold();
+    TestNearBy();
     TestJoins();
     TestBetweenPictures();
     TestAmount();

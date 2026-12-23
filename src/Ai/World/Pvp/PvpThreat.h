@@ -48,10 +48,11 @@ struct NearThreats
     Threat threat = Threat::None;
 };
 // The one question "is somebody near whom the bot keeps away from", for a walk and for a bot that stands (it rests,
-// works, waits): nothing else makes a picture because of a player. The threats within THREAT_LOOK_YARDS, from the
-// picture while it is fresh. Else one search per THREAT_SEARCH_MS for a flagged enemy, and a new picture only when it
-// finds one, so at most one per AwarenessRules::FRESH_OUTSIDE_MS. No look for ThreatOf's hold leaves no threat.
-// None with the switch off, for a dead bot and in a flight. The pointers are for this tick
+// works, waits): nothing else makes a picture because of a player. The threats within THREAT_LOOK_YARDS (NearBy), from
+// the picture while it is fresh. Else one search per THREAT_SEARCH_MS for a flagged enemy, and a new picture only when
+// it finds one, so at most one per AwarenessRules::FRESH_OUTSIDE_MS. No look for ThreatOf's hold leaves no threat. None
+// with the switch off, for a dead bot, in a flight, and in a fight with players from its pick on (InOwnFight). The
+// pointers are for this tick
 NearThreats LookForThreats(PlayerbotAI* botAI);
 
 // The picture's fill, per player: one of the other faction whose PvP flag is up, neither of the two on a flight path or

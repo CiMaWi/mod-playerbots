@@ -54,6 +54,7 @@ constexpr std::size_t THREATS_MAX = 32;
 // The look for threats (WP67a, LookForThreats): how far it reaches [E], its answer's length, and how often it searches
 // for a flagged enemy while the bot's picture is out of date
 constexpr float THREAT_LOOK_YARDS = 70.0f;
+constexpr float THREAT_KEEP_LOOK_YARDS = 90.0f;  // one looked at already is let go only this far out [E]
 constexpr std::size_t THREATS_NEAR_MAX = 8;
 constexpr uint32_t THREAT_SEARCH_MS = 1000;
 
@@ -179,7 +180,16 @@ struct HeldThreat
     float yards = 0.0f;   // in the last picture that showed it
     ThreatWhy why = ThreatWhy::None;
     bool shown = false;  // by the picture that is read now
+    bool near = false;   // in the look before (NearBy)
 };
+
+// Whether the look takes this threat at this distance. One it took stays a little longer: a way round planned where it
+// is just out of the look would lead back into it, to and fro
+inline bool NearBy(HeldThreat& threat, float yards)
+{
+    threat.near = yards <= (threat.near ? THREAT_KEEP_LOOK_YARDS : THREAT_LOOK_YARDS);
+    return threat.near;
+}
 
 // The threats of one bot, from picture to picture
 struct ThreatMemo

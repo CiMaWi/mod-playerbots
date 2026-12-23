@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -31,6 +32,7 @@ namespace
 constexpr float FLAGGED_YARDS = 40.0f;    // WorldPvp::THREAT_REACH_FLAGGED_YARDS
 constexpr float UNFLAGGED_YARDS = 25.0f;  // WorldPvp::THREAT_REACH_UNFLAGGED_YARDS
 constexpr float LOOK_YARDS = 70.0f;       // WorldPvp::THREAT_LOOK_YARDS
+constexpr float KEEP_LOOK_YARDS = 90.0f;  // WorldPvp::THREAT_KEEP_LOOK_YARDS
 constexpr std::uint32_t TICK_MS = 100;
 
 int passed = 0;
@@ -176,13 +178,15 @@ Bot BotOf(Walker const& me)
 // The near picture (Describe, FillNear): the players it keeps away from
 void FillNear(Scene const& scene, Walker& me)
 {
-    me.units.clear();
+    std::vector<Unit> const before = std::exchange(me.units, {});
     if (!me.keepsAway)
         return;
     bool near = false;
     for (Walker const& other : scene.all)
     {
-        if (other.id == me.id || !other.flag || Length(Sub(other.at, me.at)) > LOOK_YARDS)
+        bool const known =
+            std::any_of(before.begin(), before.end(), [&](Unit const& unit) { return unit.id == other.id; });
+        if (other.id == me.id || !other.flag || Length(Sub(other.at, me.at)) > (known ? KEEP_LOOK_YARDS : LOOK_YARDS))
             continue;
         Unit unit = Player(other.id, other.at, me.flag ? FLAGGED_YARDS : UNFLAGGED_YARDS);
         unit.moving = other.moving;
@@ -536,19 +540,15 @@ int TurnsAMinute(Walker const& me)
 // What a walk is to show
 struct Want
 {
-    float seconds = 0.0f;  // the walker arrives within; 0: it is still held up after 300 s
+    float seconds = 0.0f;  // the walker arrives within: no walk stands for ever
     float yards = 0.0f;    // never nearer to a player it keeps away from, until it goes past; 0: not asked
     bool passes = false;   // it is held up and goes past them at last
     bool quiet = false;    // it walks on as if nobody was there
 };
 
-// Runs until every walker with a goal has arrived, or 300 s. Each that keeps away has its want, in their order
-void Play(Scene& scene, std::string const& name, std::vector<Want> const& wants)
+// Runs until every walker that keeps away and has a goal has arrived, or for `seconds`
+void Run(Scene& scene, std::uint32_t seconds)
 {
-    if (only && name != only)
-        return;
-    if (verbose)
-        std::printf("%s\n", name.c_str());
     std::uint32_t const start = scene.nowMs;
     std::uint64_t id = 0;
     for (Walker& me : scene.all)
@@ -556,7 +556,7 @@ void Play(Scene& scene, std::string const& name, std::vector<Want> const& wants)
         me.id = ++id;
         me.at = me.road.front();
     }
-    while (scene.nowMs - start < 300 * 1000)
+    while (scene.nowMs - start < seconds * 1000)
     {
         bool open = false;
         for (Walker& me : scene.all)
@@ -582,6 +582,17 @@ void Play(Scene& scene, std::string const& name, std::vector<Want> const& wants)
                 if (me.keepsAway && other.id != me.id && other.flag && !me.arrivedMs && !me.passedMs)
                     me.nearest = std::min(me.nearest, Length(Sub(me.at, other.at)));
     }
+}
+
+// Each that keeps away has its want, in their order
+void Play(Scene& scene, std::string const& name, std::vector<Want> const& wants)
+{
+    if (only && name != only)
+        return;
+    if (verbose)
+        std::printf("%s\n", name.c_str());
+    std::uint32_t const start = scene.nowMs;
+    Run(scene, 400);
     std::size_t next = 0;
     for (Walker const& me : scene.all)
     {
@@ -597,8 +608,7 @@ void Play(Scene& scene, std::string const& name, std::vector<Want> const& wants)
                 "failed %d, walked %.0f yd\n",
                 name.c_str(), me.name, seconds, std::min(me.nearest, 999.0f), me.passedMs ? 1 : 0, turns, me.rounds,
                 me.waits, me.fails, me.walked);
-        Check(want.seconds > 0.0f ? me.arrivedMs && seconds <= want.seconds : !me.arrivedMs,
-              who + ": arrives in time, or not at all: " + std::to_string(seconds) + " s");
+        Check(me.arrivedMs && seconds <= want.seconds, who + ": arrives in time: " + std::to_string(seconds) + " s");
         Check(turns <= 3, who + ": turns round at most 3 times a minute: " + std::to_string(turns));
         Check(me.nearest >= want.yards, who + ": keeps away: " + std::to_string(me.nearest) + " yd");
         Check((me.passedMs != 0) == want.passes, who + ": goes past them only where it is held up");
@@ -660,10 +670,9 @@ void Walks(bool flag, float speed)
     float const round = straight * 1.15f + 1.0f;
     // Never within 5 yd less than the reach
     float const keep = (flag ? FLAGGED_YARDS : UNFLAGGED_YARDS) - 5.0f;
-    // Held up for a minute, then past with the flag down; with it up it waits on
-    Want const heldUp =
-        flag ? Want{0.0f, keep, false, false}
-             : Want{straight + static_cast<float>(THREAT_PATIENCE_MS) / 1000.0f + 5.0f, keep, true, false};
+    // Held up for a minute, then past; with the flag up only after three (WP68 gives the place up before)
+    float const patience = static_cast<float>(flag ? THREAT_PATIENCE_FLAGGED_MS : THREAT_PATIENCE_MS) / 1000.0f;
+    Want const heldUp{straight + patience + 5.0f, keep, true, false};
     auto const road = [](float spacing) { return Road(0.0f, 400.0f, spacing); };
 
     for (float side : {0.0f, 6.0f, -20.0f})
@@ -744,7 +753,7 @@ void Walks(bool flag, float speed)
         Play(scene, "works" + kind, {{round, keep}});
     }
     // Two that keep away from each other. In a narrow place one whose flag is down is nobody's threat and walks through
-    // or goes past; two whose flags are up on foot wait, each at its end, until one gives its place up (WP68)
+    // or goes past; two whose flags are up on foot wait, each at its end, and go past each other at last
     for (bool narrow : {false, true})
     {
         Scene scene;
@@ -756,7 +765,7 @@ void Walks(bool flag, float speed)
         float const seconds = narrow ? straight * 1.5f : round;
         bool const waits = narrow && flag && speed <= 7.0f;
         Play(scene, (narrow ? "pair in a canyon" : "pair") + kind,
-             {{waits ? 0.0f : seconds, keep}, {waits ? 0.0f : seconds, flag ? keep : 0.0f, false, !flag}});
+             {waits ? heldUp : Want{seconds, keep}, waits ? heldUp : Want{seconds, flag ? keep : 0.0f, false, !flag}});
     }
     {
         // Three side by side: round all of them, or past them after the wait
@@ -764,6 +773,15 @@ void Walks(bool flag, float speed)
         scene.all = {Bot1(flag, speed, road(100.0f)), Stander({180.0f, 5.0f}), Stander({215.0f, -10.0f}),
                      Stander({240.0f, 12.0f})};
         Play(scene, "three" + kind, {flag ? Want{round * 1.05f, keep} : heldUp});
+    }
+    {
+        // A crowd round the walk's end, as in a town of the other side
+        Scene scene;
+        scene.all = {Bot1(flag, speed, Road(0.0f, 300.0f, 100.0f))};
+        for (int i = 0; i < 8; ++i)
+            scene.all.push_back(Stander({300.0f + 35.0f * std::cos(0.8f * static_cast<float>(i)),
+                                         35.0f * std::sin(0.8f * static_cast<float>(i))}));
+        Play(scene, "crowd" + kind, {heldUp});
     }
     {
         // The walk's end lies in the reach
@@ -776,6 +794,70 @@ void Walks(bool flag, float speed)
         Scene scene;
         scene.all = {Bot1(flag, speed, Road(0.0f, 200.0f, 100.0f)), Stander({20.0f, 5.0f})};
         Play(scene, "starts inside" + kind, {{straight, 12.0f}});
+    }
+}
+
+// Winding roads of about 400 yd with walls beside them and one to six players at random within 40 yd of them: every
+// walk ends, and before players that stand no bot walks to and fro (one of a hundred may turn round a fourth time a
+// minute)
+void RandomWalks()
+{
+    if (only)
+        return;
+    constexpr int WALKS = 400;
+    for (bool stand : {true, false})
+    {
+        int lost = 0;
+        int turning = 0;
+        for (int seed = 1; seed <= WALKS; ++seed)
+        {
+            std::mt19937 rng(static_cast<std::uint32_t>(seed));
+            // The generator's own numbers, for the library's distributions differ
+            auto const real = [&](float a, float b)
+            { return a + (b - a) * static_cast<float>(rng() >> 8) / static_cast<float>(1 << 24); };
+            auto const beside = [&](Point at) { return Point{at.x + real(-40.0f, 40.0f), at.y + real(-40.0f, 40.0f)}; };
+            Scene scene;
+            std::vector<Point> road{{0.0f, 0.0f}};
+            float angle = 0.0f;
+            for (int i = 0; i < 5; ++i)
+            {
+                angle += real(-1.0f, 1.0f);
+                float const leg = real(50.0f, 110.0f);
+                road.push_back(Add(road.back(), {leg * std::cos(angle), leg * std::sin(angle)}));
+            }
+            scene.all = {Bot1(seed % 2 != 0, seed % 4 < 2 ? 7.0f : 14.0f, road)};
+            for (int i = static_cast<int>(real(1.0f, 7.0f)); i > 0; --i)
+            {
+                Point const at = beside(road[static_cast<std::size_t>(real(1.0f, 6.0f))]);
+                if (stand)
+                {
+                    scene.all.push_back(Stander(at));
+                    continue;
+                }
+                Walker enemy = Goer(real(2.5f, 14.0f), {at});
+                for (int k = 0; k < 40; ++k)
+                    enemy.road.push_back(beside(at));
+                enemy.walkMs = 4000;
+                enemy.pauseMs = 10000;
+                scene.all.push_back(enemy);
+            }
+            for (int i = static_cast<int>(real(0.0f, 5.0f)); i > 0; --i)
+            {
+                std::size_t const k = static_cast<std::size_t>(real(0.0f, 5.0f));
+                Point const d = Sub(road[k + 1], road[k]);
+                Point const off = Scale(Point{-d.y, d.x}, (i % 2 ? 1.0f : -1.0f) * real(6.0f, 40.0f) / Length(d));
+                scene.walls.push_back(
+                    {Add(Add(road[k], Scale(d, 0.15f)), off), Add(Add(road[k], Scale(d, 0.85f)), off)});
+            }
+            Run(scene, 900);
+            lost += scene.all[0].arrivedMs ? 0 : 1;
+            turning += TurnsAMinute(scene.all[0]) > 3 ? 1 : 0;
+        }
+        if (table)
+            std::printf("random walks, %s: %d of %d lost, %d turn round more than 3 times a minute\n",
+                        stand ? "players stand" : "players work", lost, WALKS, turning);
+        Check(!lost, "random: every walk ends: " + std::to_string(lost));
+        Check(!stand || turning * 100 <= WALKS, "random: none to and fro: " + std::to_string(turning));
     }
 }
 
@@ -797,27 +879,30 @@ Bot BotAt(Point at, float speed = 7.0f)
 
 void Clock()
 {
-    // Held up for the patience, step by step: past once, with the flag down only
+    // Held up for the patience, step by step: past once, with the flag up later, and in a test sooner
     for (bool flag : {false, true})
-    {
-        ThreatStop stop;
-        std::uint32_t firstMs = 0;
-        int times = 0;
-        for (std::uint32_t ms = 1000; ms <= 200000; ms += 200)
-            if (HoldsUp(stop, flag, ms))
-            {
-                ++times;
-                firstMs = firstMs ? firstMs : ms;
-            }
-        Check(times == (flag ? 0 : 1), "clock: past once with the flag down, never with it up");
-        Check(flag || firstMs == 1000 + THREAT_PATIENCE_MS, "clock: after the patience");
-        Check(GoesPast(stop, flag, true, 200000) == !flag, "clock: it goes past while they are near");
-        if (flag)
-            continue;
-        Check(GoesPast(stop, false, false, 200000 + THREAT_FREE_MS - 1), "clock: a short while without one is no end");
-        Check(!GoesPast(stop, true, true, 200000), "clock: a flag that goes up ends it");
-        Check(!stop.on && !stop.passes, "clock: ... and the next one counts anew");
-    }
+        for (bool shortened : {false, true})
+        {
+            ThreatStop stop;
+            std::uint32_t firstMs = 0;
+            int times = 0;
+            for (std::uint32_t ms = 1000; ms <= 200000; ms += 200)
+                if (HoldsUp(stop, flag, ms, shortened))
+                {
+                    ++times;
+                    firstMs = firstMs ? firstMs : ms;
+                }
+            std::uint32_t const patienceMs = shortened ? (flag ? 15000 : 5000) : (flag ? 180000 : 60000);
+            Check(times == 1 && firstMs == 1000 + patienceMs, "clock: past once, after the patience");
+            Check(GoesPast(stop, flag, true, 200000), "clock: it goes past while they are near");
+            Check(GoesPast(stop, flag, false, 200000 + THREAT_FREE_MS - 1),
+                  "clock: a short while without one is no end");
+            ThreatStop over = stop;
+            Check(!GoesPast(over, flag, false, 200000 + THREAT_FREE_MS), "clock: a long one is");
+            Check(GoesPast(stop, true, true, 200000) == flag, "clock: a flag that goes up on the way ends it");
+            Check(flag || (!stop.on && !stop.passes), "clock: ... and the next one counts anew");
+            Check(!flag || GoesPast(stop, false, true, 200000), "clock: one that goes down does not");
+        }
     // The clock crosses waits and ways round, and starts anew once nobody held the bot up for a while
     ThreatStop stop;
     HoldsUp(stop, false, 0);
@@ -890,7 +975,8 @@ struct Answered
 };
 
 // Choose and AnswerThreats as the glue asks them, over units that all have attention
-Answered Ask(std::vector<Unit> const& units, Way const& way, bool walls = false, ThreatStop const& stop = {})
+Answered Ask(std::vector<Unit> const& units, Way const& way, bool walls = false, ThreatStop const& stop = {},
+             std::vector<Wall> const& rocks = {})
 {
     std::vector<Met> met;
     for (Unit const& unit : units)
@@ -914,10 +1000,7 @@ Answered Ask(std::vector<Unit> const& units, Way const& way, bool walls = false,
     in.nowMs = 100000;
     std::vector<Wall> const sides{{{-50.0f, 10.0f}, {400.0f, 10.0f}}, {{-50.0f, -10.0f}, {400.0f, -10.0f}}};
     auto const ground = [&](GroundAnswer const* after, float angle, float yards)
-    {
-        return GroundOf(walls ? sides : std::vector<Wall>{}, after ? Point{after->endX, after->endY} : way.points[0],
-                        angle, yards);
-    };
+    { return GroundOf(walls ? sides : rocks, after ? Point{after->endX, after->endY} : way.points[0], angle, yards); };
     Answered answered;
     answered.out = Choose(in, ground);
     AnswerThreats(in, way, stop, answered.out, ground);
@@ -942,6 +1025,10 @@ void Answers()
     Check(std::fabs(far.out.each[0].past.side.y) >= 28.0f, "answer: ... outside its reach");
     Check(Ask({Player(1, {65.0f, 0.0f}, 25.0f)}, way, true).out.answer == WalkAnswer::Nothing,
           "answer: with no way round the walk goes on until it is near");
+    // Rocks half way to it, 25 yd out on both sides: the nearest way round is closed, a wider one is not
+    Answered const wide = Ask({Player(1, {65.0f, 0.0f}, 25.0f)}, way, false, {}, {{{32.0f, -25.0f}, {32.0f, 25.0f}}});
+    Check(wide.out.answer == WalkAnswer::Round && std::fabs(wide.out.each[0].past.side.y) >= 45.0f,
+          "answer: ... by a wider way where the nearest is closed");
     Answered const near = Ask({Player(1, {38.0f, 0.0f}, 25.0f)}, way, true);
     Check(near.out.answer == WalkAnswer::Round && near.led && near.out.probed && !near.out.each[0].past.found,
           "answer: ... then round by the layer's own steps while they gain ground");
@@ -1079,6 +1166,7 @@ int main(int argc, char** argv)
     for (bool flag : {false, true})
         for (float speed : {7.0f, 14.0f})
             Walks(flag, speed);
+    RandomWalks();
     std::printf("threat-walk: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

@@ -19,14 +19,19 @@
 // A walk and a rest near a player the bot keeps away from (world PvP WP67a), without the game. A creature's answers
 // (SteeringRules::Choose) do not fit a player: its reach is two to three times as wide, it goes where it likes, it is
 // never taken and never waited out. So a walk goes round it while a way round is there, else it waits, and a bot whose
-// PvP flag is down, which nobody may attack, goes past after a while. Steering.cpp is the glue;
+// PvP flag is down, which nobody may attack, goes past after a while. One whose flag is up waits longer, for it can be
+// attacked, but not for ever. Steering.cpp is the glue;
 // tests/threat-walk-selftest.cpp walks whole ways with it
 namespace SteeringRules
 {
 // Tuning values [E]
 constexpr float THREAT_WAY_YARDS = 150.0f;           // the way looked along: past the widest reach seen from afar
 constexpr float THREAT_NEARER_YARDS = 5.0f;          // a bot inside the reach may come this much nearer
-constexpr std::uint32_t THREAT_PATIENCE_MS = 60000;  // held up this long, a bot with its flag down goes past
+constexpr std::uint32_t THREAT_PATIENCE_MS = 60000;  // held up this long, a bot with its flag down goes past ...
+// ... and this long one with its flag up: the net under WP68, which gives the place up long before. While a player
+// holds a walk its trip's clocks stand (TravelProgress::Owner::Steer), so nothing else ends the wait
+constexpr std::uint32_t THREAT_PATIENCE_FLAGGED_MS = 180000;
+constexpr std::uint32_t THREAT_PATIENCE_SHORT = 12;  // both by this much shorter under the test constraint shortgiveup
 constexpr std::uint32_t THREAT_FREE_MS = 10000;      // this long with none in the way, and the next one counts anew
 constexpr std::uint32_t THREAT_RETRY_MS = 30000;     // after a way round that failed the walk waits this long
 constexpr std::uint32_t THREAT_NET_MS = 60000;       // the longest way round
@@ -53,12 +58,12 @@ struct ThreatStop
     std::uint32_t failedMs = 0;
     std::uint8_t replans = 0;  // of the way round it walks
     bool passes = false;       // it waited long enough: it goes past
+    bool flagged = false;      // ... and its flag was up already then
     std::uint32_t nearMs = 0;  // while it does: when one was last near
 };
 
-// A threat holds the bot up now. True once: from now on the bot goes past them. Only a bot whose flag is down does;
-// one whose flag is up waits on (WP68 gives its place up)
-inline bool HoldsUp(ThreatStop& stop, bool ownFlag, std::uint32_t nowMs)
+// A threat holds the bot up now. True once: from now on the bot goes past them. `shortened`: a test's patience
+inline bool HoldsUp(ThreatStop& stop, bool ownFlag, std::uint32_t nowMs, bool shortened = false)
 {
     if (stop.on && nowMs - stop.lastMs >= THREAT_FREE_MS)
         stop = ThreatStop{};
@@ -68,21 +73,25 @@ inline bool HoldsUp(ThreatStop& stop, bool ownFlag, std::uint32_t nowMs)
         stop.sinceMs = nowMs;
     }
     stop.lastMs = nowMs;
-    if (ownFlag || stop.passes || nowMs - stop.sinceMs < THREAT_PATIENCE_MS)
+    std::uint32_t const patienceMs =
+        (ownFlag ? THREAT_PATIENCE_FLAGGED_MS : THREAT_PATIENCE_MS) / (shortened ? THREAT_PATIENCE_SHORT : 1);
+    if (stop.passes || nowMs - stop.sinceMs < patienceMs)
         return false;
     stop.passes = true;
+    stop.flagged = ownFlag;
     stop.nearMs = nowMs;
     return true;
 }
 
-// Whether the bot goes past the threats: from HoldsUp until its flag goes up or none was near for THREAT_FREE_MS
+// Whether the bot goes past the threats: from HoldsUp until a flag that was down goes up (now it can be attacked: it
+// waits anew) or none was near for THREAT_FREE_MS
 inline bool GoesPast(ThreatStop& stop, bool ownFlag, bool near, std::uint32_t nowMs)
 {
     if (!stop.passes)
         return false;
     if (near)
         stop.nearMs = nowMs;
-    if (ownFlag || nowMs - stop.nearMs >= THREAT_FREE_MS)
+    if ((ownFlag && !stop.flagged) || nowMs - stop.nearMs >= THREAT_FREE_MS)
         stop = ThreatStop{};
     return stop.passes;
 }

@@ -243,7 +243,8 @@ constexpr Row ROWS[] = {
     {"noplan", Kind::Other, NOPLAN, "planner job answer: dropped as failed, the bot falls back (planning WT63e)"},
     {"freeride", Kind::Other, FREERIDE, "route request: every ride of a transport link costs no time"},
     {"shortgiveup", Kind::Other, SHORTGIVEUP,
-     "quest executor: the give-up limit and the stall row's limit are two minutes without progress"},
+     "quest executor: the give-up limit and the stall row's limit are two minutes without progress; a walk or a rest "
+     "held up by a player it keeps away from: goes past after a twelfth of its wait"},
     {"walkflush", Kind::Other, WALKFLUSH,
      "route start, a held trip's end, GoTo's local piece: the MeshMiss rows written where a walk starts and ends"},
     {"casttrace", Kind::Other, CASTTRACE,
@@ -558,7 +559,9 @@ inline bool VendorStops(Set set) { return !(set & NOVENDOR); }
 inline bool PlansTaken(Set set) { return !(set & NOPLAN); }
 // shortgiveup, read by the quest executor's give-up clock (PursuitRules.h LimitMs; nothing to apply or undo): a test
 // sees a give-up for want of progress in minutes, without a server-wide limit that would cut its other cases; and by
-// the stall sum (QuestFailRows.h LimitMs, questing WQ38): an order's QuestStall row after two minutes, not ten
+// the stall sum (QuestFailRows.h LimitMs, questing WQ38): an order's QuestStall row after two minutes, not ten; by the
+// recovery's net (Awareness.cpp RecoveryTick); and by the wait for a player the bot keeps away from (world PvP WP67a,
+// SteeringRules::HoldsUp)
 inline bool GiveUpShortened(Set set) { return (set & SHORTGIVEUP) != 0; }
 // anypath, read where the skill path's inputs are copied (SkillPathLive.cpp PathInputsOf; nothing to apply or undo): a
 // test's craft from skill 1 has a chosen stretch and a queue whatever the bot's gold, traits and uses make of its worth

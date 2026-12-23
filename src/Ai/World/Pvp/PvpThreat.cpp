@@ -186,6 +186,8 @@ NearThreats LookForThreats(PlayerbotAI* botAI)
     if (!Enabled() || !bot || !bot->IsInWorld() || !bot->IsAlive() || bot->IsInFlight() || !StartsByRules(botAI))
         return near;
     uint32_t const nowMs = getMSTime();
+    if (botAI->enthusiasm && InOwnFight(*botAI->enthusiasm, nowMs))
+        return near;
     if (getMSTimeDiff(botAI->pvpLookMs, nowMs) >= THREAT_SEARCH_MS && !Awareness::OpenWorldPicture(botAI))
     {
         PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "WorldPvp look")
@@ -197,12 +199,12 @@ NearThreats LookForThreats(PlayerbotAI* botAI)
         if (search.found)
             Awareness::Look(botAI);
     }
-    ThreatMemo const* const memo = botAI->pvpThreats.get();
+    ThreatMemo* const memo = botAI->pvpThreats.get();
     for (std::size_t i = 0; memo && i < memo->count; ++i)
     {
         Player* const player = ObjectAccessor::GetPlayer(*bot, ObjectGuid(memo->held[i].guid));
-        float const yards = player ? player->GetExactDist2d(bot) : THREAT_LOOK_YARDS + 1.0f;
-        Threat const threat = yards <= THREAT_LOOK_YARDS ? ThreatOf(botAI, player) : Threat::None;
+        float const yards = player ? player->GetExactDist2d(bot) : THREAT_KEEP_LOOK_YARDS + 1.0f;
+        Threat const threat = NearBy(memo->held[i], yards) ? ThreatOf(botAI, player) : Threat::None;
         // One that hid is nowhere: the bot keeps away from no place it cannot know
         if (threat == Threat::None || !bot->CanSeeOrDetect(player))
             continue;

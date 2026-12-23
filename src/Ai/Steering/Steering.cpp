@@ -894,11 +894,14 @@ FightShiftRules::UnitFacts ShiftFactsOf(Player* bot, Unit* unit)
 
 // WP67a: the players the bot keeps away from now (WorldPvp::LookForThreats). None while it fights or flees, whose
 // rules move it then (a player's keep-out would take it from the creature it fights); for a follower, whose leader
-// keeps away for all; while it swims, or stands at a ship's dock or deck; and once it goes past them
+// keeps away for all; while it flies, for the layer's steps need the ground (it would hang in the air); while it swims,
+// or stands at a ship's dock or deck; and once it goes past them. A way round or a wait that led it into the water goes
+// on there: it would walk back out into the reach, again and again
 WorldPvp::NearThreats ThreatsNow(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
 {
-    if (!WorldPvp::Enabled() || store.fightArmed || bot->IsInCombat() || bot->IsInWater() || bot->GetTransport() ||
-        bot->GetVehicle() || Awareness::Fleeing(botAI) ||
+    bool const led = store.threatLed && SteeringRules::Holds(store.list, SourceValue(Source::Walk));
+    if (!WorldPvp::Enabled() || store.fightArmed || bot->IsInCombat() || bot->IsFlying() ||
+        (bot->IsInWater() && !led) || bot->GetTransport() || bot->GetVehicle() || Awareness::Fleeing(botAI) ||
         SteeringRules::Holds(store.list, SourceValue(Source::Flight)) || NewRpgTravelAction::AtTransport(botAI))
         return {};
     Player const* const leader = botAI->GetMaster();
@@ -1529,9 +1532,10 @@ void WalkRow(Player* bot, Store const& store, char const* choice, char const* re
 
 // WP67a: a player holds the bot up now, on its walk or its rest. The row `walk pass threat` with the seconds it was
 // held up when that was long enough: from the next near picture on it goes past
-void HeldUp(Player* bot, Store& store, std::uint32_t now)
+void HeldUp(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
 {
-    if (SteeringRules::HoldsUp(store.threatStop, bot->IsPvP(), now))
+    if (SteeringRules::HoldsUp(store.threatStop, bot->IsPvP(), now,
+                               TestConstraints::GiveUpShortened(botAI->testConstraints)))
         WalkRow(bot, store, "pass", SteeringRules::WordOf(SteeringRules::WalkWhy::Threat),
                 static_cast<float>(getMSTimeDiff(store.threatStop.sinceMs, now)) / 1000.0f, 0);
 }
@@ -1789,7 +1793,7 @@ bool ActWalk(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::WalkO
                         out.answer == WalkAnswer::Nothing ? "clear" : SteeringRules::WordOf(out.answer), now);
     store.threatLed = SteeringRules::ThreatLeads(out);
     if (store.threatLed)
-        HeldUp(bot, store, now);
+        HeldUp(botAI, bot, store, now);
     switch (out.answer)
     {
         case WalkAnswer::Round:
@@ -1902,7 +1906,7 @@ bool KeepHeld(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
         return ActWalk(botAI, bot, store, out, near, rest, met.data(), now);
     }
     if (store.threatLed)
-        HeldUp(bot, store, now);
+        HeldUp(botAI, bot, store, now);
     Hold(botAI, bot, store, store.hold, met.data(), MetOf(store, attention, TargetsOf(botAI, bot), met), now);
     return true;
 }
@@ -1945,7 +1949,7 @@ bool KeepWalk(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
         keep = SteeringRules::KeepRound(BotOf(bot), rest, store.units.data(), store.unitCount, met.data(), metCount,
                                         bot->IsInCombat(), steeredMs, store.past, store.roundGain, now);
         store.roundMs = std::max<std::uint32_t>(now, 1);
-        HeldUp(bot, store, now);
+        HeldUp(botAI, bot, store, now);
         SteeringRules::NoteRound(store.threatStop, keep, now);
     }
     else
@@ -2063,7 +2067,7 @@ bool KeepRecover(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t no
         SteeringRules::AnyRestNear(WatcherOf(bot), store.units.data(), store.unitCount, recovers, true))
     {
         if (store.threatMs)
-            HeldUp(bot, store, now);
+            HeldUp(botAI, bot, store, now);
         Stay(botAI, bot, store, now);
         return true;
     }

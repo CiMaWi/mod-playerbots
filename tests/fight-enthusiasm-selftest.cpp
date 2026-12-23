@@ -89,6 +89,9 @@ void TestEdges()
     // writes no second entering row and charges no second start cost); the disengaged edge ends it
     SetPick(bot, 42, 2 * HOUR);
     Check(IsPick(bot, 42, 2 * HOUR + SECOND), "pick: open");
+    // WP67a: from the pick on the bot is in its own fight, and nobody beside its foe is a threat to its walk
+    Check(!bot.engaged && InOwnFight(bot, 2 * HOUR + SECOND) && !InOwnFight(bot, 3 * HOUR),
+          "own fight: from the pick on, while it is open");
     Observe(bot, true, 2 * HOUR + SECOND, v);
     Check(IsPick(bot, 42, 2 * HOUR + SECOND) && IsPick(bot, 42, 2 * HOUR + 2 * SECOND),
           "pick: held through the engaged edge (no second entering row, no second cost)");
@@ -371,7 +374,9 @@ void TestChase()
     double const later = ValueAt(bot, 10 * SECOND, v);
     Check(later < 15.0 && Leaves(bot, later, true, true), "chase: drained below the flee threshold, it leaves");
     SetPick(bot, 42, 9 * SECOND);  // a scan while engaged opened a new pick
+    Check(InOwnFight(bot, 10 * SECOND), "own fight: while the bot is engaged");
     MarkLeft(bot, false, 10 * SECOND);
+    Check(!InOwnFight(bot, 10 * SECOND), "own fight: not after it left it");
     Check(!IsPick(bot, 42, 10 * SECOND) && bot.pickGuid == 0, "chase: leaving ends the pick");
     Check(bot.left && !bot.attacked && bot.leftMs == 10 * SECOND && !FleesNow(bot),
           "chase: not attacked, it resumes (no flight)");
