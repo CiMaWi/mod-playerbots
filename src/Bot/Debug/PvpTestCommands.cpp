@@ -273,8 +273,8 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
     if (params.Rated && IsForcedGround(params.Map))
         return CommandFail(handler, "a battleground plays unrated");
 
-    if ((params.PlanA || params.PlanB) && !IsForcedGround(params.Map))
-        return CommandFail(handler, "planA / planB only with map=ws|ab|ey|av|ic");
+    if ((params.PlanA || params.PlanB || params.OldStyle) && !IsForcedGround(params.Map))
+        return CommandFail(handler, "planA / planB / style only with map=ws|ab|ey|av|ic|sa");
 
     std::set<ObjectGuid> const inUse = manager.MembersInUse();
     for (PvpTestSide const* side : {&sideA, &sideB})
