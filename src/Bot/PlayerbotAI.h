@@ -262,7 +262,6 @@ enum class BotTypeNumber : uint8
 {
     ACTIVITY_TYPE_NUMBER = 1,
     GROUPER_TYPE_NUMBER = 2,
-    GUILDER_TYPE_NUMBER = 3,
 };
 
 enum class GrouperType : uint8
@@ -273,16 +272,6 @@ enum class GrouperType : uint8
     LEADER_3 = 3,
     LEADER_4 = 4,
     LEADER_5 = 5
-};
-
-enum class GuilderType : uint8
-{
-    SOLO = 0,
-    TINY = 30,
-    SMALL = 50,
-    MEDIUM = 70,
-    LARGE = 120,
-    VERY_LARGE = 250
 };
 
 enum ActivityType
@@ -661,7 +650,8 @@ public:
     Player* GetGroupLeader();
     uint32 GetFixedBotNumber(uint32 maxNum = 100);
     GrouperType GetGrouperType();
-    GuilderType GetGuilderType();
+    // Only because mod-ale (upstream) binds it: there is no guilder type, every bot reads 0
+    uint8 GetGuilderType() const { return 0; }
     bool HasPlayerNearby(WorldPosition* pos, float range = sPlayerbotAIConfig.ReactDistance);
     bool HasPlayerNearby(float range = sPlayerbotAIConfig.ReactDistance);
     bool AllowActive(ActivityType activityType);

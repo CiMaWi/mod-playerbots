@@ -27,7 +27,6 @@
 #include "BotTraitMgr.h"
 #include "BotTravel.h"
 #include "BridgeKnowledgeRules.h"
-#include "CharacterCache.h"
 #include "ClassQuestCompletion.h"
 #include "ClassQuestRules.h"
 #include "CompanyJoinRules.h"
@@ -42,8 +41,6 @@
 #include "EarnFeed.h"
 #include "FarTaste.h"
 #include "Formulas.h"
-#include "FriendMgr.h"
-#include "FriendsConfig.h"
 #include "GatherLive.h"
 #include "GatherRules.h"
 #include "GearWorthInput.h"
@@ -51,6 +48,9 @@
 #include "GoalsJobInputs.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
+#include "GuildBankVisit.h"
+#include "GuildBook.h"
+#include "GuildOrderWork.h"
 #include "InterludeInputs.h"
 #include "InventorySlots.h"
 #include "ItemUsageValue.h"
@@ -160,113 +160,8 @@ uint32 PurposeKey(Planner::BotState& state, Player* bot)
     return state.purposeBits;
 }
 
-bool Answered(Planner::BotState const& state, uint32 asker, uint32 serial)
-{
-    return std::find(state.offersAnswered.begin(), state.offersAnswered.end(), std::make_pair(asker, serial)) !=
-           state.offersAnswered.end();
-}
-
-// The bot's offers in the published inbox (a guid lookup); null when it holds none
-std::vector<AssemblyMgr::OfferNote> const* OffersIn(AssemblyMgr::Inbox const& inbox, Player* bot)
-{
-    auto const it = inbox.byBot.find(bot->GetGUID().GetCounter());
-    return it == inbox.byBot.end() ? nullptr : &it->second;
-}
-
-// The inbox changed the bot's offers (T5: the state key has no room for them): one atomic load while its generation
-// stands; when it moved, the bot's offers are looked up, the answered ones no longer offered are forgotten, and a new
-// signature plans again; the signature holds only the offers the bot reads (TestConstraints::ReadsOffer)
-bool OffersChanged(Planner::BotState& state, Player* bot, TestConstraints::Set constraints, uint32 crew)
-{
-    uint32 const generation = AssemblyMgr::Instance().Generation();
-    if (generation == state.offerGeneration)
-        return false;
-    state.offerGeneration = generation;
-    std::shared_ptr<AssemblyMgr::Inbox const> const inbox = AssemblyMgr::Instance().CurrentInbox();
-    std::vector<AssemblyMgr::OfferNote> const* const notes = OffersIn(*inbox, bot);
-    constexpr uint64 SIGNATURE_PRIME = 1099511628211ull;  // FNV-1a's
-    uint64 signature = 0;
-    if (notes)
-        for (AssemblyMgr::OfferNote const& note : *notes)
-            if (TestConstraints::ReadsOffer(constraints, crew, note.crew))
-                signature = (signature ^ ((static_cast<uint64>(note.asker) << 32) | note.serial)) * SIGNATURE_PRIME;
-    std::erase_if(state.offersAnswered,
-                  [notes](std::pair<uint32, uint32> const& answered)
-                  {
-                      return !notes ||
-                             std::none_of(notes->begin(), notes->end(), [&answered](AssemblyMgr::OfferNote const& note)
-                                          { return note.asker == answered.first && note.serial == answered.second; });
-                  });
-    if (signature == state.offerSignature)
-        return false;
-    state.offerSignature = signature;
-    return true;
-}
-
 namespace
 {
-// Dungeons WD5d: whether the asker is a friend of the bot (the friend view's score at the friend threshold) or a mate
-// of its guild (the character cache's guild of the asker)
-bool FriendOrGuildMate(Player* bot, uint32 asker)
-{
-    std::shared_ptr<FriendRules::FriendView const> const friends = Friends::View();
-    for (std::pair<uint32_t, uint32_t> const& pair : friends->Of(bot->GetGUID().GetCounter()))
-        if (pair.first == asker && pair.second >= sPlayerbotAIConfig.Friends.FriendScore)
-            return true;
-    uint32 const guild = bot->GetGuildId();
-    return guild && guild == sCharacterCache->GetCharacterGuildIdByGuid(ObjectGuid::Create<HighGuid::Player>(asker));
-}
-
-// The offers the bot has not answered, for its situation: the meeting place, the wait until the step's end (when the
-// takers are seated) and the open slots; the job measures the way (Goals::FillOfferWays). A dungeon offer also reads
-// here, on the map thread, what its provider may not read on a worker: the tier's disables and the asker's ties. An
-// isolated test bot reads only its crew's offers (TestConstraints::ReadsOffer)
-std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* bot, TestConstraints::Set constraints,
-                                       uint32 crew)
-{
-    std::vector<Goals::JoinOffer> offers;
-    std::shared_ptr<AssemblyMgr::Inbox const> const inbox = AssemblyMgr::Instance().CurrentInbox();
-    std::vector<AssemblyMgr::OfferNote> const* const notes = OffersIn(*inbox, bot);
-    if (!notes)
-        return offers;
-    uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
-    for (AssemblyMgr::OfferNote const& note : *notes)
-    {
-        if (!TestConstraints::ReadsOffer(constraints, crew, note.crew) || Answered(state, note.asker, note.serial))
-            continue;
-        Goals::JoinOffer offer;
-        offer.asker = note.asker;
-        offer.serial = note.serial;
-        offer.kind = static_cast<uint8>(note.kind);
-        offer.target = note.target;
-        offer.place = {note.map, note.x, note.y, note.z};
-        offer.walkMinutes = std::numeric_limits<float>::quiet_NaN();
-        offer.waitMinutes = note.ends > now ? static_cast<float>(note.ends - now) / MINUTE : 0.0f;
-        for (AssemblyRules::Slot const& slot : note.open)
-            offer.slots.push_back({static_cast<uint8>(slot.role), slot.minLevel, slot.maxLevel});
-        if (offer.kind == static_cast<uint8>(GroupPurposeRules::Kind::Dungeon))
-        {
-            std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
-            DungeonCatalog::Entry const* const entry = catalogue ? catalogue->Find(note.target) : nullptr;
-            offer.tierOpen = entry && !sDisableMgr->IsDisabledFor(DISABLE_TYPE_MAP, entry->mapId, nullptr);
-            offer.friendAsker = FriendOrGuildMate(bot, note.asker);
-        }
-        // WS3b: an elite request's figures and the candidate's own credit, the quest in its log or one it may take
-        offer.step = static_cast<uint8>(note.step);
-        offer.worth = note.worth;
-        offer.workMinutes = note.workMinutes;
-        if (note.kind == AssemblyRules::Kind::EliteQuest && note.target)
-            if (Quest const* quest = sObjectMgr->GetQuestTemplate(note.target))
-            {
-                QuestStatus const status = bot->GetQuestStatus(note.target);
-                offer.credit = status == QUEST_STATUS_INCOMPLETE ||
-                               (status == QUEST_STATUS_NONE && bot->CanTakeQuest(quest, false));
-            }
-        offers.push_back(std::move(offer));
-    }
-    return offers;
-}
-
 // Dungeons WD5e (plan section 3.4): the dungeons a bot alone, alive and without a purpose, or a questing group's asker
 // at Ready (WD26), may ask a party for: the catalogue's offered entries in its level band, with its faction's facts,
 // the tier by the core's disables (as OffersOf reads it), its meeting place and whether it is a first visit. The job
@@ -430,6 +325,41 @@ void FillSlots(Player* bot, std::vector<QuestSlot>& quests)
         }
         quests.push_back(entry);
     }
+}
+
+Goals::Favours FavoursNear(PlayerbotAI* botAI)
+{
+    Goals::Favours favours;
+    Player* bot = botAI->GetBot();
+    std::shared_ptr<PlannerIndexes const> const indexes = IndexesReady() ? Indexes() : nullptr;
+    if (!indexes || !botAI->KeepsPossessions())
+        return favours;
+
+    // A favour is worth FAVOUR_WALK_MINUTES there and back. Mailboxes and vaults have a zone and no faction
+    // (NewRpgErrandStart AddBankMail)
+    float const runSpeed = bot->GetSpeed(MOVE_RUN);
+    float const reach = WorldTravel::FAVOUR_WALK_MINUTES / 2.0f * MINUTE * runSpeed;
+    auto const keep = [bot](Service const& spot)
+    { return FarTaste::HomeService(spot.zoneId, bot->getRace(), bot->GetLevel()); };
+    auto const walkTo = [&](ServiceKind kind)
+    {
+        std::vector<Nearby> const found = indexes->NearestWhere(
+            kind, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), 1, keep, reach);
+        return found.empty() ? -1.0f : WorldTravel::WalkMinutes(found.front().distance, runSpeed);
+    };
+    if (Guilds::HasOrderMail(botAI))
+        favours.orderMail = walkTo(ServiceKind::Mailbox);
+    // The bank's rules read the bags and the guild: asked only with a vault near
+    if (bot->GetGuildId())
+        if (float const walk = walkTo(ServiceKind::GuildBank); walk >= 0.0f && BankMail::GuildBankOffers(botAI, true))
+            favours.guildBank = walk;
+    return favours;
+}
+
+bool FavourStays(PlayerbotAI* botAI, std::string_view reason)
+{
+    return (reason == Goals::ORDER_MAIL_REASON && Guilds::HasOrderMail(botAI)) ||
+           (reason == Goals::GUILD_BANK_REASON && BankMail::GuildBankOffers(botAI, true));
 }
 
 bool Usable(Player const* bot, uint32 factionTemplate, uint32 zoneId)
@@ -754,7 +684,9 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     // a trip made anyway, or a lagging line's town run takes it: economy EC15a); no session crafts (economy EC42)
     float worthCopper = 0.0f;
     std::optional<BankMail::CraftOrder> const craft = BankMail::QueuedStationCraft(botAI, worthCopper);
-    if (!goals || !goals->path || !craft || !NewRpgInternal::QueuedCraftFindsRoom(botAI, *craft))
+    // A guildmate's order needs no path (guilds WGU4c)
+    if (!goals || !craft || (!goals->path && !craft->guildOrder) ||
+        !NewRpgInternal::QueuedCraftFindsRoom(botAI, *craft))
         return;
     auto const station = [&](Service const& spot)
     { return spot.focus == craft->focus && FarTaste::HomeService(spot.zoneId, bot->getRace(), bot->GetLevel()); };
@@ -765,7 +697,9 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     situation.stationCraft.safe = sick && SafeWalk(bot, indexes, *sick, indexes.services[stations.front().index]);
     std::shared_ptr<Recipes::RecipeIndex const> const recipes = CurrentRecipeIndex();
     Recipes::Recipe const* recipe = recipes ? recipes->RecipeOf(craft->spell) : nullptr;
-    situation.stationCraft.worth = static_cast<float>(SkillPath::QueueWorth(*goals->path));
+    situation.stationCraft.worth = !craft->guildOrder   ? static_cast<float>(SkillPath::QueueWorth(*goals->path))
+                                   : goals->gatherRates ? worthCopper * static_cast<float>(goals->gatherRates->exchange)
+                                                        : 0.0f;
     situation.stationCraft.minutes =
         recipe ? static_cast<float>(craft->casts * recipe->castMs) / static_cast<float>(MINUTE * IN_MILLISECONDS)
                : 0.0f;
@@ -787,6 +721,32 @@ float AuctioneerWalkMinutes(PlayerbotAI* botAI, Player* bot)
                                bot->GetPositionZ(), 1, keep, WorldTravel::ERRAND_MAX_WALK_MINUTES * MINUTE * runSpeed))
         return WorldTravel::WalkMinutes(found.distance, runSpeed);
     return std::numeric_limits<float>::infinity();
+}
+
+// Guilds WGU1c: the nearest guild master of the bot's side within the errand walk, for a bot with something to do there
+// (a view lookup for every other bot)
+void FillGuildMaster(Player* bot, PlannerIndexes const& indexes, Goals::Situation& situation,
+                     Upkeep::SafeAreas const* sick)
+{
+    GuildRules::MasterTask const task = Guilds::MasterTaskOf(bot->GetGUID().GetCounter());
+    if (task == GuildRules::MasterTask::None)
+        return;
+
+    float const runSpeed = bot->GetSpeed(MOVE_RUN);
+    auto const keep = [bot](Service const& spawn) { return Usable(bot, spawn.factionTemplate, spawn.zoneId); };
+    std::vector<Nearby> const found =
+        indexes.NearestWhere(ServiceKind::GuildMaster, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
+                             bot->GetPositionZ(), 1, keep, WorldTravel::ERRAND_MAX_WALK_MINUTES * MINUTE * runSpeed);
+    if (found.empty())
+        return;
+
+    Service const& spawn = indexes.services[found.front().index];
+    situation.guildMaster.due = true;
+    situation.guildMaster.target = spawn.entry;
+    situation.guildMaster.place = {spawn.mapId, spawn.x, spawn.y, spawn.z};
+    situation.guildMaster.walkMinutes = WorldTravel::WalkMinutes(found.front().distance, runSpeed);
+    situation.guildMaster.safe = sick && SafeWalk(bot, indexes, *sick, spawn);
+    situation.guildMasterCopper = GuildRules::PriceOf(task);
 }
 
 // NR14: the stops of the planner's errands of their own within the errand walk that trade with the bot, nearest
@@ -1038,6 +998,7 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
         if (pmo)
             pmo->finish();
     }
+    situation.meeting = GuildMeetingOf(botAI, bot);
     situation.dead = !bot->IsAlive();
     situation.joinsForced = TestConstraints::JoinsForced(botAI->testConstraints);
     situation.noDraw = TestConstraints::DrawHeld(botAI->testConstraints);
@@ -1076,6 +1037,10 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
         FillErrandSeen(botAI, bot, *indexes, situation, sick ? &*sick : nullptr, questing);
         GoalApply::BotGoals const* const goals = botAI->planner.goals.get();
         FillOwnStopsSeen(bot, *indexes, goals ? goals->plan.get() : nullptr, situation, sick ? &*sick : nullptr);
+        if (situation.governed)
+            FillGuildMaster(bot, *indexes, situation, sick ? &*sick : nullptr);
+        if (!sick)
+            situation.favours = FavoursNear(botAI);
         // WS18g: its class trainers on its map within the errand walk and its riding trainers in reach, as services
         if (questing && !sick)
         {

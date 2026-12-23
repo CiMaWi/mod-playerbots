@@ -237,6 +237,38 @@ inline std::optional<Planner::ServiceKind> AskedService(std::string_view text)
     return std::nullopt;
 }
 
+// The service a planner spawn is, by its flags (the first of this order); the vault, the station and
+// the mailbox are gameobjects
+inline Planner::ServiceKind KindOf(Planner::Service const& service)
+{
+    namespace F = Planner::NpcFlag;
+    if (service.guildBank)
+        return Planner::ServiceKind::GuildBank;
+    if (service.focus)
+        return Planner::ServiceKind::Station;
+    if (service.mailbox)
+        return Planner::ServiceKind::Mailbox;
+    if (service.npcFlags & F::INNKEEPER)
+        return Planner::ServiceKind::Innkeeper;
+    if (service.npcFlags & F::FLIGHTMASTER)
+        return Planner::ServiceKind::FlightMaster;
+    if (service.npcFlags & F::BANKER)
+        return Planner::ServiceKind::Banker;
+    if (service.npcFlags & F::AUCTIONEER)
+        return Planner::ServiceKind::Auctioneer;
+    if (service.npcFlags & (F::TRAINER | F::TRAINER_CLASS | F::TRAINER_PROFESSION))
+        return Planner::ServiceKind::Trainer;
+    if (service.npcFlags & F::REPAIR)
+        return Planner::ServiceKind::Repairer;
+    if (service.npcFlags & F::VENDOR)
+        return Planner::ServiceKind::Vendor;
+    if (service.npcFlags & F::STABLEMASTER)
+        return Planner::ServiceKind::StableMaster;
+    if ((service.npcFlags & F::GUILDMASTER) == F::GUILDMASTER)
+        return Planner::ServiceKind::GuildMaster;
+    return Planner::ServiceKind::QuestGiver;
+}
+
 inline char const* ServiceWhat(Planner::ServiceKind kind)
 {
     return BridgeTexts::Lookups::WHERE_SERVICES[static_cast<std::size_t>(kind)].What;

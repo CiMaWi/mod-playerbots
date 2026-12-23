@@ -230,6 +230,15 @@ inline void CheckProviders(Checker& checker)
 
 inline void CheckDue(Checker& checker)
 {
+    // Guilds WGU4c: a stack with units of a guild order
+    KeepItemIn held = Gear(203, 12);
+    held.ordered = 1;
+    KeepItemIn lent = Gear(204, 12);
+    lent.ordered = 1;
+    BankPlan const ordered = PlanBankVisit(MakeIn(11, {held}, {lent}, 4, 27));
+    checker.Show("held for a guild order, in the bags and in the bank", ordered);
+    checker.Check(Moves(ordered, {{BankChoice::Withdraw, 204}}) && Is(ordered, 203, BankChoice::Keep, BankReason::Due),
+                  "what a guild order holds stays in the bags and comes out of the bank");
     BankPlan const due = PlanBankVisit(MakeIn(12, {Gear(202, 12)}, {Gear(201, 12)}, 4, 27));
     checker.Show("level 12, kept for 12 in the bank and in the bags", due);
     checker.Check(Moves(due, {{BankChoice::Withdraw, 201}}), "a kept item is withdrawn at its level");
