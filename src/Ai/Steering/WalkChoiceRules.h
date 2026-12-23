@@ -150,8 +150,13 @@ struct WalkState
     float leastCost = WayRoundRules::NO_WAY;
     float markCost = WayRoundRules::NO_WAY;  // the least when the progress clock began
     std::uint32_t triedMs = 0;
+    float triedYards = 0.0f;     // what the bot went while that clock ran
+    WayRoundRules::Spot stepAt;  // where it was at the last step
     Answer tried = Answer::Nothing;
     std::uint8_t struck = 0;  // bit: an Answer
+    // The clock of the last strike: the least it compared with, and the yards the bot went
+    float strikeLeast = WayRoundRules::NO_WAY;
+    float strikeWalked = 0.0f;
 
     bool waited = false;
     WayRoundRules::Spot waitAt;
@@ -175,6 +180,8 @@ struct WalkOut
     std::uint32_t waitAllMs = 0;
     std::uint8_t cutShort = 0;
     std::uint8_t struck = 0;
+    float strikeLeast = WayRoundRules::NO_WAY;
+    float strikeWalked = 0.0f;
 };
 
 inline char const* WordOf(Answer answer)
@@ -366,8 +373,10 @@ private:
         if (_given.unit)
             UnitGoes();
         std::uint32_t const passed = _s.begun && _given.busy == Busy::No ? _given.nowMs - _s.lastMs : 0;
+        float const walked = passed ? WayRoundRules::Yards(_s.stepAt, _in.bot) : 0.0f;
         _s.begun = true;
         _s.lastMs = _given.nowMs;
+        _s.stepAt = _in.bot;
         _s.goal = _in.goal;  // the place of a creature moves on with it
         _s.unit = _given.unit;
         _s.lookMs -= std::min(_s.lookMs, passed);
@@ -384,7 +393,10 @@ private:
             _s.waitAllMs += passed;
         }
         else
+        {
             _s.triedMs += passed;
+            _s.triedYards += walked;
+        }
     }
 
     void UnitGoes()
@@ -664,6 +676,7 @@ private:
         {
             _s.markCost = _s.leastCost;
             _s.triedMs = 0;
+            _s.triedYards = 0.0f;
 #ifdef WALK_CHOICE_RULES_MUTANTS
             if (Is(Mutant::StruckForever))
                 return 0;
@@ -673,8 +686,11 @@ private:
         }
         if (_s.triedMs < PROGRESS_MS || _s.tried == Answer::Nothing)
             return 0;
+        _s.strikeLeast = _s.markCost;
+        _s.strikeWalked = _s.triedYards;
         _s.markCost = _s.leastCost;
         _s.triedMs = 0;
+        _s.triedYards = 0.0f;
 #ifdef WALK_CHOICE_RULES_MUTANTS
         if (Is(Mutant::NothingStruck))
             return 0;
@@ -883,6 +899,8 @@ private:
         out.waitAllMs = _s.waitAllMs;
         out.cutShort = _s.cutShort;
         out.struck = _s.struck;
+        out.strikeLeast = _s.strikeLeast;
+        out.strikeWalked = _s.strikeWalked;
         return out;
     }
 

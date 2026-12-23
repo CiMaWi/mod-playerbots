@@ -665,12 +665,38 @@ void ByHand()
         Check(2, tried >= PROGRESS_MS && tried <= PROGRESS_MS + 2500, "a way that gets nowhere is not struck",
               static_cast<float>(tried));
         Check(4, hand.out.answer == Answer::GiveUp && hand.out.why == Why::Struck, "a struck way is walked on");
+        Check(1, hand.out.strikeLeast == 100.0f && hand.out.strikeWalked == 0.0f,
+              "a give-up of a bot that stood names other numbers", hand.out.strikeLeast, hand.out.strikeWalked);
         hand.told.cost = 91.0f;
         hand.While(Answer::GiveUp, 5000);
         Check(2, hand.out.answer == Answer::GiveUp, "a strike falls before 10 yd");
         hand.told.cost = 90.0f;
         hand.While(Answer::GiveUp, 5000);
         Check(4, hand.out.answer == Answer::Round && !hand.out.struck, "a strike stays when the bot got on");
+    }
+    ++world;
+    {
+        // A strike names the least its clock compared with and the yards the bot went in that time, those of a fight
+        // left out (AV.39)
+        Hand hand(Entry::Shut, false);
+        hand.Step();
+        float walked = 0.0f;
+        for (int i = 0; hand.out.answer == Answer::Round && i < 1000; ++i)
+        {
+            bool const fights = i >= 20 && i < 40;
+            hand.in.busy = fights ? Busy::Fights : Busy::No;
+            hand.route[0].y += i % 2 ? -1.0f : 1.0f;
+            hand.told.cost = i < 10 ? 95.0f : 97.0f;
+            hand.Step();
+            if (fights)
+                hand.out.answer = Answer::Round;
+            else if (!hand.state.strikeWalked)
+                walked += 1.0f;
+        }
+        Check(1, hand.out.why == Why::Struck && hand.out.strikeLeast == 100.0f && hand.out.cost == 97.0f,
+              "a strike does not name the least of its clock", hand.out.strikeLeast, hand.out.cost);
+        Check(1, std::abs(hand.out.strikeWalked - walked) <= 1.0f, "a strike names other yards than the bot went",
+              hand.out.strikeWalked, walked);
     }
     ++world;
     {

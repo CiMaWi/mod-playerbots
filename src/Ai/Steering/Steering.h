@@ -43,15 +43,6 @@ namespace Steering
 constexpr std::uint32_t STEP_MS = static_cast<std::uint32_t>(SteeringRules::STEP_SECONDS * 1000.0f);
 constexpr float NEAR_YARDS = 50.0f;  // the near picture's radius (§3)
 
-// A creature the walk's choice met at its last look (AS18b): its wait clock (AS.53) and its last answer, so a row comes
-// only when the answer changes
-struct WalkSeen
-{
-    std::uint64_t id = 0;
-    SteeringRules::WayWait wait;
-    SteeringRules::WalkAnswer last = SteeringRules::WalkAnswer::Nothing;
-};
-
 // The shift source's side of a store (AU12a, Steering.cpp): behind a pointer, so its rule's header stays out of here
 struct ShiftStore;
 // The walk's question and its floor (AV4a, WalkWay.h), behind a pointer for the same reason
@@ -129,26 +120,14 @@ struct Store
     std::uint32_t watchSteps = 0;
     std::uint32_t watchMs = 0;
     std::uint32_t watchWakes = 0;
-    // The walk source (AS18b, §19.7): the way kept at "go round" (the bot's spline from where it stood, cut at
-    // WAY_YARDS), when the detour began, the creatures the choice met at its last look, and the counters: choices,
-    // detours, handbacks by cause (the way clear, run dry, a fight, the net), orders again
-    SteeringRules::Way kept;
+    // The walk source (AS18b, AV4a): when it took the bot, the creatures that shut the route at its last give-up
+    // (TakeBlocked), and the counters: questions, ways round
     SteeringRules::WayHeights keptHeights;  // the kept spline's points with their heights, for the scene
     std::uint32_t walkBeginMs = 0;
-    std::array<WalkSeen, SteeringRules::UNITS_MAX> walkSeen{};
-    std::size_t walkSeenCount = 0;
+    std::array<std::uint64_t, SteeringRules::UNITS_MAX> walkShut{};
+    std::size_t walkShutCount = 0;
     std::uint32_t walkChoices = 0;
     std::uint32_t walkRounds = 0;
-    std::array<std::uint32_t, 7> walkBacks{};  // by SteeringRules::WalkKeep (Renew unused)
-    std::uint32_t walkAgain = 0;
-    // AT61 (§3.13 rules 2 and 3): the detour round a creature the bot can take, walked as its way past was priced
-    // (SteeringRules::PastAim) and on its own time; the step its still clock counted last; the creature gone round, not
-    // gone round again until it is off the way the walk's choice looks along (0: none)
-    SteeringRules::WalkPast past;
-    std::uint32_t pastStepMs = 0;
-    std::uint64_t wentRound = 0;
-    // AT.31: the creature whose way past was found closed and planned again (WalkPast::again), until it is off the way
-    std::uint64_t pastAgain = 0;
     // AT61b: the last order of a walk that orders a carried piece of its way, and that walk's own end (NoteWalkEnd)
     SteeringRules::WalkEnd walkEnd;
     // AU1: the creature the walk's caller walks to fight (NoteWalkGoal), while the stamp is renewed
@@ -312,8 +291,8 @@ bool TakeBlocked(PlayerbotAI* botAI, std::vector<ObjectGuid>* by = nullptr);
 // no_sight`)
 void NoteRefusedAttack(PlayerbotAI* botAI, Unit const* target, char const* why);
 // AT61b: a walk ordered a carried piece of its way (the travel walk, GoTo's approach): the order's point and the walk's
-// own end, which the walk's choice judges a creature the bot can take on (SteeringRules::OrderEndOf). After the order
-// was given, on the bot's map thread. AV4e: `place` is where the caller walks to, which WalkGoesTo compares with
+// own end, which the walk's route goes on to (SteeringRules::OrderEndOf). After the order was given, on the bot's map
+// thread. AV4e: `place` is where the caller walks to, which WalkGoesTo compares with
 void NoteWalkEnd(PlayerbotAI* botAI, float orderX, float orderY, float endX, float endY, float endZ,
                  Position const& place);
 // AV4e (awareness-supervised INTERFACE.md §1, *Whose end it is*): the trip and GoTo say at each tick where they walk.
