@@ -42,6 +42,8 @@
 //  keepoff.spell: how far it stands from one who fights from afar (0: it does not mind him)
 //  back.yards: how much distance a step back from a held or slower enemy opens at most
 //  back.early: how far outside a slowed enemy player's reach a step back from him begins
+//  pace: 0 and the bot's presses have no mash gap and no hesitation (Pace.h): the arm without them of a comparison;
+//    counter: the trace's `press` rows
 #define TUNE_KEYS(X)                                            \
     X(Flee, "flee", Tune::ON_OFF, 0.0f, 1.0f)                   \
     X(CcLead, "cc.lead", "ms", 0.0f, 1500.0f)                   \
@@ -55,7 +57,8 @@
     X(KeepOffMelee, "keepoff.melee", "yards", 0.0f, 35.0f)      \
     X(KeepOffSpell, "keepoff.spell", "yards", 0.0f, 45.0f)      \
     X(BackYards, "back.yards", "yards", 5.0f, 30.0f)            \
-    X(BackEarly, "back.early", "yards", 0.0f, 15.0f)
+    X(BackEarly, "back.early", "yards", 0.0f, 15.0f)            \
+    X(Pace, "pace", Tune::ON_OFF, 0.0f, 1.0f)
 
 namespace Tune
 {

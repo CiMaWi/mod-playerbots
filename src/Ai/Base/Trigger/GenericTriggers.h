@@ -445,6 +445,7 @@ public:
     RandomTrigger(PlayerbotAI* botAI, std::string const name, int32 probability = 7);
 
     bool IsActive() override;
+    bool IsCheckedSeldom() const override { return true; }
 
 protected:
     int32 probability;

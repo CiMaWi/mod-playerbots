@@ -17,7 +17,7 @@
 // The abilities (Speed to Grit, on the skill's 1-99 scale), then the personality traits (0-100, 50 neutral)
 enum class BotAttribute : uint8
 {
-    Speed,       // reaction time: the natural reaction's draw, D3's stretch, D4's notice delay
+    Speed,       // reaction time: the natural reaction's draw
     Wisdom,      // judgement, how deeply a bot thinks (G0h3, the tactics)
     Focus,       // attention and load: D4's miss share
     Dexterity,   // mechanics: rare buttons, target switches, focus targets

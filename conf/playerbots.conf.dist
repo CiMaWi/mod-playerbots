@@ -1916,44 +1916,18 @@ Playerbots.Natural.Reaction.ConeDegrees = 200
 Playerbots.Natural.Reaction.FocusTimeoutMs = 2000
 
 # On top of every reaction: PingMs is the modelled round trip (half to see the event, half for the answer to reach the
-# server), DisplayMs the client's frame and display. ServerTickMs is read only where a bot stops its own cast for an
-# interrupt (Reeval.Enable below): the server's ticks, -1 = half the bot's last map update. The playerbots.reaction
-# trace lines show each event's key, start, due time and pass. Ping and display 0-10000 ms, ServerTickMs -1 to 1000.
-# Default: PingMs 60, DisplayMs 30, ServerTickMs -1
+# server), DisplayMs the client's frame and display. The playerbots.reaction trace lines show each event's key, start,
+# due time and pass. Range: 0-10000 ms. Default: PingMs 60, DisplayMs 30
 Playerbots.Natural.Reaction.PingMs = 60
 Playerbots.Natural.Reaction.DisplayMs = 30
-Playerbots.Natural.Reaction.ServerTickMs = -1
 
-# Reaction types (G0h3): their prices (Choice, Load, Ease, Think, Anticipate, Queue, Reeval, Memory) are tuning
+# Reaction types (G0h3): their prices (Choice, Load, Ease, Think, Anticipate, Reeval, Memory) are tuning
 # values without a line here; they are documented at ReactionParams (src/Bot/Skill/NaturalReactionConfig.h) and
 # `playerbots config Playerbots.Natural.Reaction` prints each with its default and bounds. Listed: FocusDexterity
 # (1-99: below it an action on the focus target costs a new target's price) and Reeval.Enable (an opt-in stand-in until
 # G5b's judgement, see Reeval at ReactionParams). Default: FocusDexterity 40, Reeval.Enable 0
 Playerbots.Natural.Reaction.Ease.FocusDexterity = 40
 Playerbots.Natural.Reaction.Reeval.Enable = 0
-
-# Natural cadence: bots in Contexts check their AI at least every CheckMs (20-1000) in combat in a started match
-# (battleground and arena gates open; open-world PvP fights when World is listed) instead of upstream's combat
-# interval (2.5 x Playerbots.ReactDelay in battlegrounds and arenas with Playerbots.FastReactInBG), and upstream's
-# per-bot stagger of 0-200 ms (guid % 201) becomes guid % (StaggerMs + 1) there (0-200). Out of combat, and for every
-# bot outside Contexts, the interval and the stagger stay. In Contexts the skill's stretch of the check interval
-# (Playerbots.Skill.React*) is off (factor 1): the reaction (Playerbots.Natural.Reaction.*) carries the skill;
-# elsewhere the stretch stays. While the cadence runs, the cure and dispel triggers and the party dispel value look at
-# least every CheckMs (else once a second). Contexts: Arena, Battleground, World = open-world PvP, Pve, All. With
-# Playerbots.PerfMonEnabled the rows NaturalTiming::Checks (scope) and NaturalTiming::Checks (combat) (counts in the
-# blocks column), NaturalTiming::Time (combat) (the bot time in combat in scope, not a cost: checks per second per
-# bot = Checks (combat) / its total in seconds), NaturalTiming::UpdateAIInternal (scope), NaturalReaction::HasReacted
-# and NaturalReaction::EventStart show the cost. On a running server
-# .reload config changes it.
-# SkillStretch (G6d-a) 1 keeps the skill's stretch in Contexts: the cadence's
-# CheckMs is then multiplied by the bot's factor (Playerbots.Skill.ReactFactorAtSkill1 .. AtSkill99, e.g. 3.0 .. 0.5:
-# 300 ms at skill 1, 50 ms at skill 99 with CheckMs 100), as is the reaction engine's reset delay, on top of the
-# reaction model; 0 leaves the factor 1 there.
-# Default: CheckMs 100, StaggerMs 20, Contexts "Arena,Battleground", SkillStretch 0
-Playerbots.Natural.Cadence.CheckMs = 100
-Playerbots.Natural.Cadence.StaggerMs = 20
-Playerbots.Natural.Cadence.Contexts = "Arena,Battleground"
-Playerbots.Natural.Cadence.SkillStretch = 0
 
 # Natural facing and turning (G2a): in Contexts (a tactic scope; PvP fights only unless OutsidePvpInSight) a bot that
 # turns to its target at the four combat facing points (attack start, the facing action, a cast's start and a cast in
@@ -2314,14 +2288,6 @@ Playerbots.PvpGear.Buy.BatchPerTick = 5
 # are written asynchronously. The skill is hidden: only the GM command
 # .playerbots skill [<bot> [set <1-99>]] and the PvP test harness records show it.
 
-# Skill knob 1, reaction delay. A bot's reaction delay (GetReactDelay and the
-# reaction engine's reset delay) is multiplied by a factor that falls linearly from ReactFactorAtSkill1 (skill 1) to
-# ReactFactorAtSkill99 (skill 99). For example 2.5 and 0.7: the weakest bots react 2.5 times later, the best 0.7 times
-# as late. Each is clamped to 0.1-10. Default 1.0 and 1.0 = no change. Bots with a game-client master are not scaled
-# in GetReactDelay while Playerbots.Skill.ExemptRealMasterBots is 1 (the reset delay scales every bot).
-Playerbots.Skill.ReactFactorAtSkill1 = 1.0
-Playerbots.Skill.ReactFactorAtSkill99 = 1.0
-
 # By default the skill acts in every fight, PvE included. With 1, bots play at full ability (factor 1.0) unless they
 # are in a battleground, an arena, a duel or PvP combat; the skill then only shows in PvP.
 Playerbots.Skill.FullAbilityInPvE = 0
@@ -2401,11 +2367,10 @@ Playerbots.Skill.StyleSpread = 0
 # drawn at each skill load (login, .playerbots skill set; no per-tick cost), correlated with the other own parts by the
 # Corr entries. An ability goes back onto the 1-99 scale through the same distribution; a trait is
 # 50 + 50 x clamp(z / 3, -1, 1), its Spread inside z once (Spread 1: three standard deviations reach 0 or 100).
-#   Abilities (1-99) and what reads them: Speed the natural reaction's draw (Playerbots.Natural.Reaction), the
-#     reaction factor (ReactFactorAtSkill*); Focus the notice miss
-#     chance (NoticeMissPercentAtSkill*); Knowledge the tactics' KnownFromSkill test (KnowledgeSpread's jitter stays
-#     on top); Discipline the tactics' use chance; Grit the effort (EffortAtSkill*; EffortSpread applies only while
-#     Grit's Loading is 1); Wisdom, Foresight and Dexterity are read by later tactics.
+#   Abilities (1-99) and what reads them: Speed the natural reaction's draw (Playerbots.Natural.Reaction); Focus the
+#     notice miss chance (NoticeMissPercentAtSkill*); Knowledge the tactics' KnownFromSkill test (KnowledgeSpread's
+#     jitter stays on top); Discipline the tactics' use chance; Grit the effort (EffortAtSkill*; EffortSpread applies
+#     only while Grit's Loading is 1); Wisdom, Foresight and Dexterity are read by later tactics.
 #   Traits (0-100, 50 neutral): Aggression, Caution, Patience (the style traits: StyleSpread's uniform draw applies
 #     only while the trait's Spread is 0; a Spread above 0 replaces it with the normal draw above) and Teamwork
 #     (read by later tactics).
@@ -2509,12 +2474,11 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # reach and sight (HoldForHealer 1), and nothing else. The commit share gets a log-normal noise (SigmaPct, per cent of
 # sigma, lerped by skill), CancelSharePct times the caster's fake rate (cancels seen per cast, from CancelMinCasts
 # casts seen; the opponent memory, Playerbots.Natural.Reaction.Memory*) and, for heals and damage, PatienceSharePct
-# by the Patience trait (100: +, 0: -, 50: none); never above MaxSharePct. Where Playerbots.Natural.Cadence's faster
-# check runs, the kick lands at the later of the commit point and the reaction model's due time, both from the bar's
-# start (a bar older than 3 s counts from the first query); elsewhere the model counts from the first query, which is
-# the commit point, and the kick lands at the commit point plus the reaction time. "X on enemy healer" takes the
-# best cast of the fight's enemies other than the target (a heal on a low friend, a CC, a heal, damage), kept
-# HealerCacheMs ms.
+# by the Patience trait (100: +, 0: -, 50: none); never above MaxSharePct. In a match the kick lands at the later of
+# the commit point and the reaction model's due time, both from the bar's start (a bar older than 3 s counts from the
+# first query); elsewhere the model counts from the first query, which is the commit point, and the kick lands at the
+# commit point plus the reaction time. "X on enemy healer" takes the best cast of the fight's enemies other than the
+# target (a heal on a low friend, a CC, a heal, damage), kept HealerCacheMs ms.
 # The numbers of the Interrupt tactic are config table rows, documented at InterruptConfig
 # (src/Bot/Tactics/ArenaInterruptConfig.h); ".playerbots config Playerbots.Tactics.Interrupt" prints them with their
 # defaults and bounds (a value out of bounds is capped with a warning). Listed below are the keys a hub test sets.
@@ -2551,19 +2515,12 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # Playerbots.Tactics.Interrupt.HoldPolicy = 0
 # Playerbots.Tactics.Interrupt.HoldTrendHorizonMs = 10000
 #
-# SeeCancelLag (13e-decide): 1 = a cast bar that ends (finished, cancelled or cut) stays in the judging kicker's view
-# for its reaction delay (the reaction model's median plus ping, display and the deep check), so a kick it committed on
-# that bar goes on the ended bar while it cannot yet see the end (a fake's cancel baits it; the kick is spent); a kick
-# committed while the bar was in view goes out when the kicker's reaction passes, until the bar as seen would have run
-# out (at most 1.5 s after the commit). 0 (the default) reads the bar's end live, as before. (Range 0-1.)
-# Playerbots.Tactics.Interrupt.SeeCancelLag = 0
-#
 # With the Interrupt tactic in the bot's mask, the strategy "tactic interrupt" adds the class kicks the
 # specs' own strategies lack, all through the decision above: the mage's counterspell on the current target, a
 # priest's silence outside Shadow and a hunter's silencing shot outside Marksmanship, for every spec that knows the
 # spell (the death knight's and warrior's specs wire their own). Read when the bot's engine is built (login or
 # strategy reset), not on a config reload.
-# (Ranges: UsePctAtSkill1 0-100, HoldPolicy and SeeCancelLag 0-1, AttentionMsAtSkill1 and
+# (Ranges: UsePctAtSkill1 0-100, HoldPolicy 0-1, AttentionMsAtSkill1 and
 # HoldTrendHorizonMs 0-60000; larger values are capped.)
 #
 # Focus target (G4e; the tactic in the bot's mask, scope Arena,Battleground,World). On, a bot from

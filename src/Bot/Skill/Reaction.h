@@ -96,12 +96,13 @@ struct Event
     uint32 SeenStartMs = 0;  // the start the next look is held against: moves on with a push, not with the wavering
     uint32 SeenId = 0;       // the band last seen, before the answer the worst one
     uint32 LastLookMs = 0;
-    uint32 AtMs = 0;     // dated from
-    uint32 DueMs = 0;    // the answer reaches the server
-    uint32 FloorMs = 0;  // no answer before it: the human minimum after what the bot last saw change
-    uint32 DrawMs = 0;   // the reaction without additions
-    uint32 GoneMs = 0;   // with BarGone
-    uint32 LagMs = 0;    // with BarGone: a press due this long after it can no longer be held back
+    uint32 AtMs = 0;      // dated from
+    uint32 DueMs = 0;     // the answer reaches the server
+    uint32 FloorMs = 0;   // no answer before it: the human minimum after what the bot last saw change
+    uint32 DrawMs = 0;    // the reaction without additions
+    uint32 BarEndMs = 0;  // with Picked: when the bar runs out, as last seen
+    uint32 GoneMs = 0;    // with BarGone
+    uint32 LagMs = 0;     // with BarGone: a press due this long after it can no longer be held back
 
     // The additions, for the trace
     uint32 CostMs = 0;   // choice, load, ease and think
@@ -119,8 +120,10 @@ struct Event
     bool Added = false;     // the additions are in
     bool Answered = false;  // it has passed
     bool Pressed = false;   // the answer is out
+    bool AfterBar = false;  // that answer was tried on a bar already gone: it cut nothing
     bool Picked = false;    // the bot chose it as the cast to stop
     bool Skipped = false;   // no answer will do
+    bool Stopped = false;   // the bot stopped its own cast for the answer
     bool Closed = false;    // something newer took its place
     bool BarGone = false;
     bool RanOut = false;  // with BarGone: at its foreseeable end
@@ -134,7 +137,7 @@ constexpr uint32 SameStartMs = 200;
 // Damage moves a cast's start later by up to 500 ms and does so twice at most (core Spell::Delayed)
 constexpr uint32 PushbackReachMs = 1000;
 // What has no visible start is over once the bot has not looked for so long. More than the longest regular check in
-// combat (BotEvents::FALLBACK_COMBAT_MS at skill 1's stretch of 3, the stagger and a tick), or a slow bot's event would
+// combat (BotEvents::FALLBACK_COMBAT_MS, the stagger and a tick) and the waits its actions ask for, or an event would
 // begin anew at each look and its answer never be due
 constexpr uint32 QuietGapMs = 3500;
 // Away: a wait longer than any cast or channel of the bot ends what it had in view; and what an unasked event loses
@@ -487,8 +490,27 @@ inline void Away(Ring& ring, uint32 fromMs, uint32 toMs)
 // The answer is out: after the bar's end there is no second one. While it runs, another button needs no new reaction.
 inline void Press(Event& event) { event.Pressed = true; }
 
-// The bot chose this cast to stop: if its bar goes, LatePick still knows it and its unit
-inline void Pick(Event& event) { event.Picked = true; }
+// The same for whatever the bot has seen of the kind about the unit
+inline void PressAt(Ring& ring, Kind kind, uint64 unit)
+{
+    for (Event& event : ring.Events)
+        if (event.Used && event.What.Type == kind && event.What.Unit == unit)
+            Press(event);
+}
+
+// The bot's own press cut this bar, the one that went at goneMs
+inline bool CutBar(Event const& event, uint32 goneMs)
+{
+    return event.Pressed && !event.AfterBar && event.BarGone && event.GoneMs == goneMs;
+}
+
+// The bot chose this cast to stop, whose bar runs out at barEndMs: if it goes before, LatePick still knows it and its
+// unit
+inline void Pick(Event& event, uint32 barEndMs)
+{
+    event.Picked = true;
+    event.BarEndMs = barEndMs;
+}
 
 // No answer can come in time (or need come): none for this event any more
 inline void Skip(Event& event) { event.Skipped = true; }
@@ -526,6 +548,18 @@ inline uint32 NextDue(Ring const& ring, uint32 nowMs)
     }
 
     return next;
+}
+
+// The answer to a running cast the bot picked is due and not out yet: it waits for its reach, its power or a cooldown,
+// and the bar does not wait. Nobody tells the bot of a bar that ran its time, so its foreseen end ends the wait
+inline bool KickWaits(Ring const& ring, uint32 nowMs)
+{
+    for (Event const& event : ring.Events)
+        if (event.What.Type == Kind::Cast && event.Picked && !event.Pressed && !event.BarGone &&
+            Before(nowMs, event.BarEndMs) && Ready(event, nowMs))
+            return true;
+
+    return false;
 }
 
 // Its answer became due within the last QuietGapMs, however long ago the bot last looked, and may wait for the global
@@ -573,11 +607,12 @@ inline Event* Underway(Ring& ring, Kind kind, uint32 id, uint32 nowMs)
     return latest;
 }
 
-// The cast the bot had picked whose bar is gone and whose press still goes out, now or when it is due; nullptr for none
-inline Event* LatePick(Ring& ring, uint32 nowMs)
+// The cast the bot had picked whose bar is gone and whose press still goes out, now or when it is due; unit: of this
+// one only. nullptr for none
+inline Event* LatePick(Ring& ring, uint32 nowMs, uint64 unit = 0)
 {
     for (Event& event : ring.Events)
-        if (event.Picked && event.BarGone && CanPass(event, nowMs))
+        if (event.Picked && event.BarGone && (!unit || event.What.Unit == unit) && CanPass(event, nowMs))
             return &event;
 
     return nullptr;

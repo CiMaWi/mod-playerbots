@@ -46,6 +46,8 @@ public:
     // action's multipliers about the row while it stays on, and its pass goes on to casts and attacks
     bool Granted() const { return granted; }
     Steering::FightRow GrantedRow() const { return grantedRow; }
+    // Whether an Execute now would only do that, as far as it can be told before: false for a move of its own
+    virtual bool MayGrant() { return false; }
     // What this action's walks are to a stance (positioning INTERFACE.md §1.8): an order ends it. A walk of the AI's
     // own for the fight says Own; one nobody thought of gets through as an order, and the stance's `end order` row
     // names it
@@ -55,6 +57,8 @@ protected:
     // FP2: in a fight, switches the row on (anchor 0 keeps the reach's) instead of a move; false outside a fight and
     // where the layer orders nothing (Steering's cannot-order facts), and the caller moves as before
     bool GrantFightRow(Steering::FightRow row, std::uint64_t anchorId);
+    // The layer runs the bot's fight and can order it
+    bool FightLayerOrders() const;
     bool granted = false;
     Steering::FightRow grantedRow{};
     // CF.326: why the last ReachCombatTo, MoveToLOS or MoveTo gave no move (the heal reach's casttrace row reads it)
@@ -189,6 +193,7 @@ public:
     Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     bool Execute(Event event) override;
     bool isUseful() override;
+    bool MayGrant() override { return FightLayerOrders(); }
 };
 
 // The old raw path out of harmful ground, now an identity (CF.115): it moves nothing. The steering layer's danger
@@ -230,6 +235,7 @@ public:
     TankFaceAction(PlayerbotAI* botAI) : CombatFormationMoveAction(botAI, "tank face") {}
 
     bool Execute(Event event) override;
+    bool MayGrant() override { return FightLayerOrders(); }
 };
 
 class RearFlankAction : public MovementAction
@@ -321,6 +327,7 @@ public:
     SetBehindTargetAction(PlayerbotAI* botAI) : CombatFormationMoveAction(botAI, "set behind") {}
 
     bool Execute(Event event) override;
+    bool MayGrant() override { return FightLayerOrders(); }
 };
 
 class MoveOutOfCollisionAction : public MovementAction
