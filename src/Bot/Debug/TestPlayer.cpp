@@ -811,7 +811,6 @@ bool TestPlayerMgr::Character::Wish(ChatHandler* handler, std::string const& bot
     return true;
 }
 
-// take_seat's stand-in (groups-2 GR19b): every answer is the verb's result, said with its word
 bool TestPlayerMgr::Character::Enter(ChatHandler* handler, uint32 dungeon)
 {
     Player* player = OnlinePlayer();
@@ -852,6 +851,7 @@ bool TestPlayerMgr::Character::Enter(ChatHandler* handler, uint32 dungeon)
     return true;
 }
 
+// take_seat's stand-in (groups-2 GR19b): every answer is the verb's result, said with its word
 bool TestPlayerMgr::Character::Take(ChatHandler* handler, std::string const& botName)
 {
     Player* player = OnlinePlayer();
