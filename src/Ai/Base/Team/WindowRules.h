@@ -8,6 +8,7 @@
 #define PLAYERBOTS_WINDOWRULES_H
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -32,6 +33,7 @@ struct Numbers
     std::uint32_t leastMs = 3000;  // it stays open so long at least, unless its victim dies or takes a full defence
     std::uint32_t mostMs = 15000;  // a chance not taken by then was none
     std::uint32_t restMs = 5000;   // after one that ended in nothing the next takes so long
+    float proc = 1.0f;             // a member's proc counts so much, more than one member's no more
     float half = 0.5f;
     float third = 0.34f;
     float keepVictim = 1.5f;  // another victim must be this much better
@@ -45,6 +47,35 @@ enum Why : std::uint8_t
     Spent = 0x04,      // the victim's breaker or big defence is on the clock
     Low = 0x08,        // the victim is below half
     HealerOut = 0x10,  // their healer is held or cannot reach the victim
+    Proc = 0x20,       // a member of the own side shows a proc
+};
+
+// The buffs of a proc that makes the next attacks of its class strong: at once, free or sure to crit. A player sees
+// them on his own frame and on a mate's
+struct ProcRow
+{
+    std::uint8_t playerClass;
+    std::uint32_t spell;
+    std::uint8_t stacks = 1;  // so many make it count
+};
+
+inline constexpr std::array PROCS = {
+    ProcRow{1, 52437},                                            // Sudden Death
+    ProcRow{1, 46916},                                            // Slam! (Bloodsurge)
+    ProcRow{2, 59578},                                            // The Art of War, rank 2: at once
+    ProcRow{3, 56453},                                            // Lock and Load
+    ProcRow{6, 51124},                                            // Killing Machine
+    ProcRow{6, 59052},                                            // Freezing Fog (Rime)
+    ProcRow{7, 53817, 5},                                         // Maelstrom Weapon: at once with five
+    ProcRow{8, 44544},                                            // Fingers of Frost
+    ProcRow{8, 57761},                                            // Fireball! (Brain Freeze)
+    ProcRow{8, 48108},                                            // Hot Streak
+    ProcRow{8, 44401},                                            // Missile Barrage
+    ProcRow{9, 17941},                                            // Shadow Trance (Nightfall)
+    ProcRow{9, 34936},                                            // Backlash
+    ProcRow{9, 47383},                                            // Molten Core, ranks 1 to 3
+    ProcRow{9, 71162},    ProcRow{9, 71165}, ProcRow{11, 48517},  // Eclipse (Solar)
+    ProcRow{11, 48518},                                           // Eclipse (Lunar)
 };
 
 struct Window
@@ -117,6 +148,8 @@ inline Chance ChanceOf(Side const& own, Side const& enemies, Member const& victi
     auto const bursts = std::count_if(own.begin(), own.end(), [](Member const& m) { return m.alive && m.bursting; });
     add(bursts > 0, Burst, bursts > 1 ? 3.0f : 2.0f);
     add(ready, Ready, 1.0f);
+    add(numbers.proc > 0.0f && std::any_of(own.begin(), own.end(), [](Member const& m) { return m.alive && m.proc; }),
+        Proc, numbers.proc);
     add(victim.spent, Spent, 1.0f);
     add(victim.health < numbers.half, Low, victim.health < numbers.third ? 2.0f : 1.0f);
     Member const* const healer = ShutOutOf(enemies, victim);

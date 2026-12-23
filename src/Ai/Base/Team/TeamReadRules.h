@@ -82,6 +82,7 @@ struct Member
     bool defended = false;       // it shows an immunity or a full defence
     bool spent = false;          // its breaker or its big defence is on the clock
     bool bursting = false;       // it shows a big damage cooldown, or a mate says so
+    bool proc = false;           // it shows a proc that makes its next blow a strong one
     std::uint8_t reachedBy = 0;  // so many of the other side fight it in reach
     std::uint64_t unit = 0;
 };

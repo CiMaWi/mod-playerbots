@@ -67,6 +67,18 @@ bool Defended(Unit const* unit)
     return std::any_of(auras.begin(), auras.end(), [unit](uint32 spellId) { return unit->HasAura(spellId); });
 }
 
+bool ShowsProc(Player const* player)
+{
+    return std::any_of(WindowRules::PROCS.begin(), WindowRules::PROCS.end(),
+                       [player](WindowRules::ProcRow const& row)
+                       {
+                           if (row.playerClass != player->getClass())
+                               return false;
+                           Aura const* const aura = player->GetAura(row.spell);
+                           return aura && aura->GetStackAmount() >= row.stacks;
+                       });
+}
+
 // How long an aura may still hold a player at most: the time left is not shown, the spell's length and the moment it
 // landed are
 float AtMostS(Aura const* aura)
@@ -205,6 +217,7 @@ struct Reader
         if (mate)
         {
             member.bursting = EnemyPicture::ShownBurst(botAI, player);
+            member.proc = ShowsProc(player);
             return;
         }
         // Behind its buff a victim is none, in danger or not

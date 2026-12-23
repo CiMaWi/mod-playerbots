@@ -81,6 +81,23 @@ void Opens()
     Check(WindowOf({}, fight.own, fight.enemy, true, NOW).open, "opens: below half, healer held, cooldown ready");
 }
 
+void Procs()
+{
+    Fight fight = Pair(0.45f);
+    fight.own.members[0].proc = true;
+    Check(!WindowOf({}, fight.own, fight.enemy, false, NOW).open, "procs: one on an enemy below half is not enough");
+    Window const window = WindowOf({}, fight.own, fight.enemy, true, NOW);
+    Check(window.open && window.why == (Ready | Low | Proc), "procs: with a cooldown ready it is");
+    fight.own.members[1].proc = true;
+    Check(!WindowOf({}, fight.own, fight.enemy, false, NOW).open, "procs: two count as one");
+    Numbers without;
+    without.proc = 0.0f;
+    Window const none = WindowOf({}, fight.own, fight.enemy, true, NOW, without);
+    Check(!none.open && !(none.why & Proc), "procs: weight 0 leaves them out");
+    fight.own.members[0].alive = fight.own.members[1].proc = false;
+    Check(!(WindowOf({}, fight.own, fight.enemy, true, NOW).why & Proc), "procs: a dead member has none");
+}
+
 void Victims()
 {
     Fight fight = Pair(0.9f);
@@ -198,6 +215,7 @@ void Random()
 int main()
 {
     Opens();
+    Procs();
     Victims();
     Ends();
     Random();
