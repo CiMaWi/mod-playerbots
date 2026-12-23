@@ -10,7 +10,7 @@
 #include <algorithm>
 #include <string>
 
-#include "ArenaKiteConfig.h"
+#include "ArenaDrinkConfig.h"
 #include "Define.h"
 
 // The Drink tactic's pure parts (G3b, PLAN 3.15; numbers DrinkConfig, DT.9 scope arena and battleground, DT.10 skill
@@ -79,7 +79,7 @@ inline char const* DrinkBreakWhyName(DrinkBreakWhy why)
     return index < static_cast<uint32>(DrinkBreakWhy::Count) ? NAMES[index] : "?";
 }
 
-// What the gate reads of a bot (as LosGateInputs): the skill (0 = full ability), the knowledge attribute, the effort
+// What the gate reads of a bot: the skill (0 = full ability), the knowledge attribute, the effort
 struct DrinkGateInputs
 {
     uint8 Skill = 0;

@@ -18,14 +18,11 @@
 
 #include "ArenaCc.h"
 #include "ArenaCcSpells.h"
-#include "ArenaCover.h"
 #include "ArenaDefensive.h"
 #include "ArenaDrink.h"
 #include "ArenaFocus.h"
 #include "ArenaInterrupt.h"
 #include "ArenaInterruptSpells.h"
-#include "ArenaJump.h"
-#include "ArenaKite.h"
 #include "BotAttributes.h"
 #include "BotProfileMgr.h"
 #include "BotTactics.h"
@@ -37,7 +34,6 @@
 #include "FocusState.h"
 #include "Group.h"
 #include "Item.h"
-#include "LosTactic.h"
 #include "NaturalCast.h"
 #include "NaturalMove.h"
 #include "NaturalPath.h"
@@ -45,7 +41,6 @@
 #include "NaturalTurn.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
-#include "PillarTactic.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -133,8 +128,6 @@ void RunScopeSelftest(ChatHandler* handler)
     }
 
     // DT.9 spot checks
-    check(TACTIC_DEFINITIONS[static_cast<uint32>(TacticId::Pillar)].DefaultScope == TACTIC_SCOPE_ARENA, "pillar");
-    check(TACTIC_DEFINITIONS[static_cast<uint32>(TacticId::Jump)].DefaultScope == TACTIC_SCOPE_ARENA, "jump");
     check(TACTIC_DEFINITIONS[static_cast<uint32>(TacticId::Plan)].DefaultScope ==
               (TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND),
           "plan");
@@ -2407,42 +2400,6 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
             path.StrafesRefused, path.Hops, path.HopsRefused, PathHopWhyName(path.LastHopWhy), path.Walks,
             path.LastShapeMs ? getMSTimeDiff(path.LastShapeMs, nowMs) : 0u);
     }
-    // G2e: the Los tactic (its numbers, the episode, the held point, what it did)
-    {
-        LosBotState const& los = botAI->GetAiObjectContext()->GetValue<LosBotState&>("los state")->Get();
-        CoverPlan const plan = botAI->GetAiObjectContext()->GetValue<CoverPlan>("cover plan")->Get();
-        LosParams const& params = los.Params;
-        handler->PSendSysMessage(
-            "  los: {}, known {}, late {} ms, into open {} %, hides from caster {}, healer stays {}; lost {} ({} ms, "
-            "episode {}, wait {} ms{}{}), regaining {} ms, point {} ({} pillar {}, {:.1f} yd away, hidden {}); "
-            "regains {} (regained {}, timeouts {}, aborted {}), guarded {}, searches {} (cover {}, path {}, none {}; "
-            "rays {}, last {}), partner lost {} ms",
-            botAI->TacticEnabledHere(TacticId::Los) ? "on here" : "off here", params.Known ? "yes" : "no",
-            params.LateMs, params.IntoOpenPct, params.HidesFromCaster ? "yes" : "no", params.HealerStays ? "yes" : "no",
-            LosWantName(los.Want), los.LostSinceMs ? getMSTimeDiff(los.LostSinceMs, nowMs) : 0u, los.Episode,
-            los.EpisodeLateMs, los.EpisodeIntoOpen ? ", into the open" : "", los.GaveUp ? ", given up" : "",
-            los.RegainStartMs ? getMSTimeDiff(los.RegainStartMs, nowMs) : 0u, plan.Valid ? "held" : "none",
-            plan.Pillar >= 0 ? "cover" : "path", plan.Pillar,
-            plan.Valid ? botAI->GetBot()->GetExactDist2d(plan.Point.X, plan.Point.Y) : 0.0f,
-            plan.WantHidden ? "yes" : "no", los.Regains, los.Regained, los.Timeouts, los.Aborted, los.Guarded,
-            los.Searches, los.CoverPoints, los.PathPoints, los.NoPoint, los.SearchRays, los.LastSearchRays,
-            los.PartnerLostMs);
-    }
-    // G2f: the Pillar tactic (its numbers, the bar looked at, what it did)
-    {
-        PillarBotState const& pillar = botAI->GetAiObjectContext()->GetValue<PillarBotState&>("pillar state")->Get();
-        PillarParams const& params = pillar.Params;
-        handler->PSendSysMessage(
-            "  pillar: {}, known {}, random hide {} %, early {} ms, hard from {} ms, step {:.0f} yd; casts seen {}, "
-            "breaks {} (random {}, fallback points {}), too late {}, no point {}, guarded {}; watched casts broken {} "
-            "(landed {}, not judged {}{}); steps {} (refused {}); last move {} ms ago, {} ms after the gates",
-            botAI->TacticEnabledHere(TacticId::Pillar) ? "on here" : "off here", params.Known ? "yes" : "no",
-            params.RandomHidePct, params.EarlyMs, params.HardCastMs, params.StepYards, pillar.CastsSeen, pillar.Breaks,
-            pillar.RandomHides, pillar.FallbackPoints, pillar.TooLate, pillar.NoPoint, pillar.Guarded, pillar.Broken,
-            pillar.Landed, pillar.Lost, pillar.Watch.Active ? ", one watched now" : "", pillar.Steps,
-            pillar.StepsRefused, pillar.LastMoveMs ? getMSTimeDiff(pillar.LastMoveMs, nowMs) : 0u,
-            pillar.LastSinceGatesMs);
-    }
     // G3b: the Drink tactic (its gate, the drink running, the last verdict and sense, what it did)
     {
         DrinkBotState const& drink = botAI->GetAiObjectContext()->GetValue<DrinkBotState&>("drink state")->Get();
@@ -2460,24 +2417,6 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
             drink.EnemyInLos ? "yes" : "no", drink.EnemySeenMs ? getMSTimeDiff(drink.EnemySeenMs, nowMs) : 0u,
             drink.PartnersAlive ? "alive" : "one dead", drink.PartnerMinHpPct, drink.Starts, drink.PrepStarts,
             drink.Broken, drink.NoItem);
-    }
-    // G3a: the Kite tactic (its gate, the melee and the episode, what it did)
-    {
-        KiteBotState const& kite = botAI->GetTactics().GetKiteState();
-        KiteParams const& params = kite.Params;
-        handler->PSendSysMessage(
-            "  kite: {}, known {}, memory {}, gives up after {} ms; melee on it {} ({:.1f} yd), nearest melee {}; "
-            "episode {}{} ({} ms), episodes {} (given up {}), last verdict {}; steps {} (snares {}, pillars {}, "
-            "jumps {}, partner {}, away {}), stays {}, guarded {}, refused {}; LOS breaks seen {}, memory picks {}; "
-            "last {} {} ms ago",
-            botAI->TacticEnabledHere(TacticId::Kite) ? "on here" : "off here", params.Known ? "yes" : "no",
-            params.Memory ? "yes" : "no", params.GiveUpMs, kite.ChaserGuid ? "yes" : "no", kite.ChaserYards,
-            kite.NearestMeleeYards < KITE_NO_MELEE ? Acore::StringFormat("{:.0f} yd", kite.NearestMeleeYards) : "none",
-            kite.EpisodeStartMs ? "running" : "none", kite.GaveUp ? ", given up" : "",
-            kite.EpisodeStartMs ? getMSTimeDiff(kite.EpisodeStartMs, nowMs) : 0u, kite.Episodes, kite.GiveUps,
-            KiteWhyName(kite.LastWhy), kite.Steps, kite.Snares, kite.Pillars, kite.Jumps, kite.Partner, kite.Away,
-            kite.Stays, kite.Guarded, kite.Refused, kite.LosBreaksSeen, kite.MemoryAvoided, KiteMoveName(kite.LastMove),
-            kite.LastMoveMs ? getMSTimeDiff(kite.LastMoveMs, nowMs) : 0u);
     }
     CcBotState const& cc = botAI->GetTactics().GetCcState();
     std::string ccRows;
@@ -2651,57 +2590,4 @@ bool TacticCommands::HandleSelftestCommand(ChatHandler* handler, char const* arg
     }
 
     return true;
-}
-
-bool TacticCommands::HandleCoverCommand(ChatHandler* handler, char const* args)
-{
-    PLAYERBOT_CHECK_WORLD_THREAD("TacticCommands::HandleCoverCommand");
-    // the world thread runs commands between the map updates, so the scan reads a map no map thread updates now
-    std::string const name = Trim(args ? args : "");
-    Player* player = nullptr;
-    if (!name.empty())
-        player = ObjectAccessor::FindPlayerByName(name);
-    else if (handler->GetSession())
-        player = handler->GetSession()->GetPlayer();
-
-    if (!player)
-    {
-        handler->PSendSysMessage(
-            "TACTICS cover scan: no player {} in the world (usage: tactics cover scan [name], the "
-            "name of a player or bot inside an arena)",
-            name);
-        return false;
-    }
-
-    return RunArenaCoverScan(handler, player);
-}
-
-bool TacticCommands::HandleJumpScanCommand(ChatHandler* handler, char const* args)
-{
-    PLAYERBOT_CHECK_WORLD_THREAD("TacticCommands::HandleJumpScanCommand");
-    // the world thread runs commands between the map updates, so the scan reads a map no map thread updates now
-    std::string const name = Trim(args ? args : "");
-    Player* player = nullptr;
-    if (!name.empty())
-        player = ObjectAccessor::FindPlayerByName(name);
-    else if (handler->GetSession())
-        player = handler->GetSession()->GetPlayer();
-
-    if (!player)
-    {
-        handler->PSendSysMessage(
-            "TACTICS jump scan: no player {} in the world (usage: tactics jump scan [name], the name of a player "
-            "or bot inside an arena)",
-            name);
-        return false;
-    }
-
-    return RunArenaJumpScan(handler, player);
-}
-
-bool TacticCommands::HandleJumpTestCommand(ChatHandler* handler, char const* args)
-{
-    PLAYERBOT_CHECK_WORLD_THREAD("TacticCommands::HandleJumpTestCommand");
-    // arms the bot's test here (world thread, between the map updates); the bot's map thread steps it
-    return RunArenaJumpTest(handler, args);
 }

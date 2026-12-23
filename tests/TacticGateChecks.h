@@ -96,7 +96,7 @@ void RunGateChecks(Check&& check, Say&& say)
         minJitter = std::min(minJitter, jitter);
         maxJitter = std::max(maxJitter, jitter);
         jitterSum += jitter;
-        if (TacticKnownFrom(50, 15, guid, TacticId::Kite) != TacticKnownFrom(50, 15, guid, TacticId::Hold))
+        if (TacticKnownFrom(50, 15, guid, TacticId::Drink) != TacticKnownFrom(50, 15, guid, TacticId::Hold))
             ++patchy;
 
         if (TacticKnownFrom(50, 0, guid, TacticId::Hold) != 50)
@@ -143,11 +143,11 @@ void RunGateChecks(Check&& check, Say&& say)
     {
         uint64 const guid = FirstGuid + 7;
         uint64 lastWindow = TacticUseWindow(guid, WindowMs, 0);
-        bool lastAnswer = TacticUsedInWindow(guid, TacticId::Kite, 50, WindowMs, 0);
+        bool lastAnswer = TacticUsedInWindow(guid, TacticId::Drink, 50, WindowMs, 0);
         for (uint32 now = 37; now < 600000; now += 37)
         {
             uint64 const window = TacticUseWindow(guid, WindowMs, now);
-            bool const answer = TacticUsedInWindow(guid, TacticId::Kite, 50, WindowMs, now);
+            bool const answer = TacticUsedInWindow(guid, TacticId::Drink, 50, WindowMs, now);
             if (window == lastWindow && answer != lastAnswer)
                 ++unstable;
 

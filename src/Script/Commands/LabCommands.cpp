@@ -91,21 +91,10 @@ public:
             {"matchmaker", playerbotsLadderMatchmakerCommandTable},
         };
 
-        static ChatCommandTable playerbotsTacticsCoverCommandTable = {
-            {"scan", TacticCommands::HandleCoverCommand, SEC_GAMEMASTER, Console::Yes},
-        };
-
-        static ChatCommandTable playerbotsTacticsJumpCommandTable = {
-            {"scan", TacticCommands::HandleJumpScanCommand, SEC_GAMEMASTER, Console::Yes},
-            {"test", TacticCommands::HandleJumpTestCommand, SEC_GAMEMASTER, Console::Yes},
-        };
-
         static ChatCommandTable playerbotsTacticsCommandTable = {
             {"show", TacticCommands::HandleShowCommand, SEC_GAMEMASTER, Console::Yes},
             {"stats", TacticCommands::HandleStatsCommand, SEC_GAMEMASTER, Console::Yes},
             {"selftest", TacticCommands::HandleSelftestCommand, SEC_GAMEMASTER, Console::Yes},
-            {"cover", playerbotsTacticsCoverCommandTable},
-            {"jump", playerbotsTacticsJumpCommandTable},
         };
 
         static ChatCommandTable playerbotsArenaOnlyCommandTable = {

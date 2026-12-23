@@ -13,11 +13,11 @@
 #include <string>
 
 #include "AiObjectContext.h"
+#include "ArenaStart.h"
 #include "Battleground.h"
 #include "GenericSpellActions.h"
 #include "ItemUsable.h"
 #include "Live.h"
-#include "LosTactic.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -232,7 +232,7 @@ bool Saves(Player const* bot, AnswerRules::Tool const& tool)
     return bg && bg->GetStatus() == STATUS_IN_PROGRESS &&
            AnswerRules::Saves(
                tool, true,
-               LosSinceGatesMs(bg->GetStartTime(), sWorld->getIntConfig(CONFIG_ARENA_PREP_TIME) * IN_MILLISECONDS));
+               ArenaSinceGatesMs(bg->GetStartTime(), sWorld->getIntConfig(CONFIG_ARENA_PREP_TIME) * IN_MILLISECONDS));
 }
 
 namespace

@@ -197,10 +197,8 @@ uint8 PlayerbotAI::BeginExecutedCount(Action* action, ObjectGuid& previousTarget
     else
         category = SkillNoticeCategoryOf(action->getName());
 
-    // A movement (avoid aoe) or a positioning (regain los, break los, pillar step) is a reaction only, with no
-    // executed count
-    if (category == SkillNoticeCategory::None || category == SkillNoticeCategory::Movement ||
-        category == SkillNoticeCategory::Positioning)
+    // A movement (avoid aoe) is a reaction only, with no executed count
+    if (category == SkillNoticeCategory::None || category == SkillNoticeCategory::Movement)
         return 0;
 
     if (category == SkillNoticeCategory::TargetSwitch)

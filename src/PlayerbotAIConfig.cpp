@@ -7,11 +7,10 @@
 #include "PlayerbotAIConfig.h"
 #include "AcquaintanceConfig.h"
 #include "ArenaCcConfig.h"
-#include "ArenaCoverConfig.h"
 #include "ArenaDefensiveConfig.h"
+#include "ArenaDrinkConfig.h"
 #include "ArenaFocusConfig.h"
 #include "ArenaInterruptConfig.h"
-#include "ArenaKiteConfig.h"
 #include "ArenaOnlyConfig.h"
 #include "ArenaRecruitConfig.h"
 #include "ArenaTeamConfig.h"
@@ -160,11 +159,7 @@ PlayerbotAIConfig::PlayerbotAIConfig()
       Auction(AuctionConfigStorage()),
       Questing(QuestingConfigStorage()),
       ItemUse(ItemUseConfigStorage()),
-      TacticLos(LosConfigStorage()),
-      TacticPillar(PillarConfigStorage()),
-      TacticKite(KiteConfigStorage()),
       TacticDrink(DrinkConfigStorage()),
-      TacticJump(JumpConfigStorage()),
       ArenaTeamOptions(ArenaTeamConfigStorage()),
       ArenaRecruitOptions(ArenaRecruitConfigStorage())
 {

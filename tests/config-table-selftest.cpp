@@ -22,11 +22,10 @@
 
 #include "AcquaintanceConfig.h"
 #include "ArenaCcConfig.h"
-#include "ArenaCoverConfig.h"
 #include "ArenaDefensiveConfig.h"
+#include "ArenaDrinkConfig.h"
 #include "ArenaFocusConfig.h"
 #include "ArenaInterruptConfig.h"
-#include "ArenaKiteConfig.h"
 #include "ArenaOnlyConfig.h"
 #include "ArenaRecruitConfig.h"
 #include "ArenaTeamConfig.h"
@@ -523,11 +522,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(InterruptFamily, 37, "Interrupt");
         visit(DefensiveFamily, 30, "Defensive");
         visit(FakeFamily, 20, "Fake");
-        visit(LosFamily, 14, "Los");
-        visit(PillarFamily, 7, "Pillar");
-        visit(KiteFamily, 15, "Kite");
         visit(DrinkFamily, 12, "Drink");
-        visit(JumpFamily, 10, "Jump");
         for (uint32 index = 0; index < TACTIC_COUNT; ++index)
             visit(TacticSettingsFamily(index), 5, TACTIC_DEFINITIONS[index].ConfigName);
         visit(SkillFamily, 12, "Skill");
@@ -535,7 +530,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(SkillGrowthFamily, 5, "Skill growth");
         visit(SkillAttributeLoadingFamily, 12, "Skill attribute loadings");
         visit(SkillAttributeSpreadFamily, 12, "Skill attribute spreads");
-        visit(ReactionFamily, 15, "Reaction");
+        visit(ReactionFamily, 14, "Reaction");
         visit(ReactionChoiceFamily, 3, "Reaction choice");
         visit(ReactionLoadFamily, 7, "Reaction load");
         visit(ReactionEaseFamily, 9, "Reaction ease");
