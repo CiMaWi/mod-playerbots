@@ -37,6 +37,9 @@
 //    opponents; counters svBig, svSmall
 //  target.healer: what a healing enemy is worth in the choice of a target (0: no more than another, below: less);
 //    for the bench's opponents
+//  keepoff.melee: how far a bot that keeps off enemies (tactic `keepoff`) stands from an enemy who fights at hand
+//  back.yards: how much distance a step back from a held or slower enemy opens at most
+//  back.early: how far outside a slowed enemy player's reach a step back from him begins
 //  target.keep: how much better another enemy must be before a bot leaves the one it fights; for the same
 #define TUNE_KEYS(X)                                            \
     X(Flee, "flee", Tune::ON_OFF, 0.0f, 1.0f)                   \
@@ -47,7 +50,10 @@
     X(TargetHealer, "target.healer", "points", -100.0f, 100.0f) \
     X(TargetKeep, "target.keep", "points", 0.0f, 300.0f)        \
     X(HoldOff, "hold.off", Tune::ON_OFF, 0.0f, 1.0f)            \
-    X(KeepNear, "keep.near", Tune::ON_OFF, 0.0f, 1.0f)
+    X(KeepNear, "keep.near", Tune::ON_OFF, 0.0f, 1.0f)          \
+    X(KeepOffMelee, "keepoff.melee", "yards", 0.0f, 35.0f)      \
+    X(BackYards, "back.yards", "yards", 5.0f, 30.0f)            \
+    X(BackEarly, "back.early", "yards", 0.0f, 15.0f)
 
 namespace Tune
 {

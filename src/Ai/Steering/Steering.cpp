@@ -86,6 +86,7 @@
 #include "TestOrders.h"
 #include "ThreatWalkRules.h"
 #include "Timer.h"
+#include "Tune.h"
 #include "World.h"
 #include "WorldLog.h"
 
@@ -2848,6 +2849,8 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
             f.enemyReach = enemy->GetMeleeRange(bot);
             f.enemyCasts = EnemyCasts(enemy);
             f.enemyIsPlayers = enemy->IsControlledByPlayer();
+            f.backYards = Tune::Value(botAI, Tune::Key::BackYards, f.backYards);
+            f.earlyYards = Tune::Value(botAI, Tune::Key::BackEarly, f.earlyYards);
             FillEnemyPace(f, enemy);
             if (store.fightCastMs)
                 f.nextCastSeconds = static_cast<float>(store.fightCastMs) / 1000.0f;
@@ -3982,6 +3985,8 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
             !named && FightStandRules::KeepsOffHere(f.role, keys)
                 ? FightStandRules::ThreatsOf({foes.data(), foeCount}, f.idle ? 0 : f.anchorId, threats)
                 : 0;
+        for (std::size_t i = 0; i < threatCount; ++i)
+            threats[i].meleeYards = Tune::Value(botAI, Tune::Key::KeepOffMelee, threats[i].meleeYards);
         // The whole of the decision to give the own cast up: what comes takes control, and nobody needs the bot (§1.5)
         f.mayBreakOwn = f.cast.control && !f.needed;
         shut = StandShut(botAI, bot, store, me, now);
@@ -5167,8 +5172,15 @@ bool EnemyCasts(Unit const* unit) { return unit->IsNonMeleeSpellCast(false, fals
 
 bool HeldNear(Player* bot, Unit* enemy)
 {
-    return enemy && enemy->IsPlayer() && (enemy->isFrozen() || enemy->HasRootAura()) &&
-           bot->GetExactDist2d(enemy) < FightPlaceRules::HELD_YARDS;
+    if (!enemy || !enemy->IsPlayer())
+        return false;
+    float const yards = bot->GetExactDist2d(enemy);
+    if (enemy->isFrozen() || enemy->HasRootAura())
+        return yards < FightPlaceRules::HELD_YARDS;
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    float const early = botAI ? Tune::Value(botAI, Tune::Key::BackEarly, 0.0f) : 0.0f;
+    return early > 0.0f && yards < enemy->GetMeleeRange(bot) + early &&
+           enemy->GetSpeed(MOVE_RUN) < bot->GetSpeed(MOVE_RUN);
 }
 
 void NoteTooClose(PlayerbotAI* botAI)

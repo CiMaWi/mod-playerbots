@@ -527,7 +527,7 @@ void NoteTooClose(PlayerbotAI* botAI);
 bool NeedsDistance(PlayerbotAI* botAI, std::uint32_t nowMs);
 // An enemy player that a root holds within FightPlaceRules::HELD_YARDS: a step from him is worth it out of his reach too
 // (open-world fights VW.22)
-bool HeldNear(Player* bot, Unit* enemy);
+bool HeldNear(Player* bot, Unit* enemy);  // or slowed and near (tune key back.early)
 // AU60d: a cast of any player's is over, or its channel begins (OnPlayerSpellCast, the caster's map thread): the
 // outcome of a bot's step from a held or slower enemy (`Steer` rows `kite`)
 void NoteCastDone(Player* caster, Spell* spell);

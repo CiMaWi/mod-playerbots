@@ -232,6 +232,7 @@ struct Threat  // an enemy player a stand keeps off
 {
     Point at;
     bool melee = false;
+    float meleeYards = KEEP_OFF_MELEE_YARDS;  // so far a stand keeps from one who fights at hand
 };
 
 struct Stand
@@ -1258,7 +1259,7 @@ inline float KeepOffCost(Point at, std::span<Threat const> threats)
         melee = melee && !Wrong(Mutant::FearsMelee);
 #endif
         if (melee)
-            cost += KEEP_OFF_MELEE_WEIGHT * std::max(0.0f, KEEP_OFF_MELEE_YARDS - yards);
+            cost += KEEP_OFF_MELEE_WEIGHT * std::max(0.0f, threat.meleeYards - yards);
         else if (yards < KEEP_OFF_YARDS)
             cost += KEEP_OFF_WEIGHT * (KEEP_OFF_YARDS - std::max(yards, KEEP_OFF_NEAR_YARDS)) +
                     (yards < KEEP_OFF_NEAR_YARDS ? KEEP_OFF_NEAR_COST : 0.0f);
