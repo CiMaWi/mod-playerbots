@@ -281,7 +281,9 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
         if (step.act != Act::Work)
             return false;  // the turn-in or done: Execute follows the log's status
         data.lastReachPOI = 0;
-        data.pos = place.pos;
+        // An item's target may hang in the air: it is used from the floor by it (UseReach)
+        bool const used = step.work == Work::Use || step.work == Work::Cast;
+        data.pos = used ? OnJoinedFloor(place.pos) : place.pos;
         data.objectiveIdx = place.objectiveIdx;
         data.roam = place.roam;
         data.left = WorldPosition();

@@ -24,9 +24,12 @@ struct QuestSceneMemo
     uint32 quest{0};
     ObjectGuid giver;
     std::vector<uint32> foes;  // the creatures to kill the giver brings out
+    WorldPosition end;         // where the quest ends, for a giver that follows the bot; none: at the giver
+    uint32 item{0};            // the item the quest was given with
     Planner::QuestGuard::Run run;
     float x{0.0f};  // where the giver stood at the last look
     float y{0.0f};
+    uint32 rousedAt{0};
 };
 
 // The RPG actions' memos of the bot (PlayerbotAI::rpgMemos): the ghost's searches, the quest giver
