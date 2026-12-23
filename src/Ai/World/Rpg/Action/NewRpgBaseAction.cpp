@@ -378,11 +378,10 @@ bool NewRpgBaseAction::OrderRoamSample(float x, float y, float z, MovementPriori
     path.CalculatePath(x, y, z);
     G3D::Vector3 const& end = path.GetActualEndPosition();
     uint32 const type = path.GetPathType();
-    float const lastStep = MeshMove::LastStep(path.GetPath());
     float const endYards = std::sqrt((end.x - x) * (end.x - x) + (end.y - y) * (end.y - y) + (end.z - z) * (end.z - z));
-    if (!::GoTo::RoamCarried(type, lastStep, endYards))
+    if (!::GoTo::RoamCarried(type, endYards))
         return false;
-    return MoveCounted(bot->GetMapId(), x, y, z, MeshMove::Kind::Other, path, false, priority);
+    return MoveCounted(bot->GetMapId(), x, y, z, MeshMove::Kind::Other, path, priority);
 }
 
 bool NewRpgBaseAction::ForceToWait(uint32 duration, MovementPriority priority)

@@ -36,6 +36,7 @@
 #include "GoalRoute.h"
 #include "Log.h"
 #include "NeedGoalBridge.h"
+#include "NewRpgHelpers.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
 #include "PlannerCommands.h"
@@ -121,7 +122,7 @@ uint16 FlagsOf(Quest const* quest)
         flags |= QuestFlag::WEEKLY;
     if (quest->IsRepeatable())
         flags |= QuestFlag::REPEATABLE;
-    if (quest->IsSeasonal())
+    if (quest->IsSeasonal() && !NewRpgHelpers::HolidayRuns(quest))
         flags |= QuestFlag::SEASONAL;
     if (quest->HasFlag(QUEST_FLAGS_SHARABLE))
         flags |= QuestFlag::SHAREABLE;
@@ -145,6 +146,8 @@ QuestRecord RecordOf(Quest const* quest)
     int32 const level = record.level > 0 ? record.level : static_cast<int32>(record.minLevel);
     uint8 const at = static_cast<uint8>(std::clamp<int32>(level, 1, std::numeric_limits<uint8>::max()));
     record.xpBase = quest->XPValue(at);
+    record.holidayRuns = NewRpgHelpers::HolidayRuns(quest);
+    record.holidayPays = record.holidayRuns && (quest->GetRewItemsCount() || quest->GetRewChoiceItemsCount());
     record.copperReward = quest->GetRewOrReqMoney(at);
     record.prev = quest->GetPrevQuestId();
     record.prevAny.assign(quest->prevQuests.begin(), quest->prevQuests.end());
@@ -936,12 +939,21 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
     }
 
     std::unordered_set<uint64> related;  // EntryKey of givers and enders
-    auto const relate = [&input, &related](QuestRelations const* relations, bool isObject, bool ender)
+    auto const givesQuests = [](uint32 entry)
+    {
+        CreatureTemplate const* const creature = sObjectMgr->GetCreatureTemplate(entry);
+        return creature && (creature->npcflag & UNIT_NPC_FLAG_QUESTGIVER) != 0;
+    };
+    auto const relate = [&input, &related, &givesQuests](QuestRelations const* relations, bool isObject, bool ender)
     {
         if (!relations)
             return;
         for (auto const& [entry, questId] : *relations)
         {
+            // Events WHE3d: a running holiday hands its quests to commoners of every city; one whose template is no
+            // quest giver offers nothing, and a bot sent there finds no quest
+            if (!isObject && !givesQuests(entry))
+                continue;
             input.relations.push_back({questId, entry, isObject, ender});
             related.insert(Detail::EntryKey(entry, isObject));
         }
@@ -1143,8 +1155,8 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
     for (HandUse const& use : input.uses.handUses)
         for (uint32 const entry : use.entries)
             targets.insert(Detail::EntryKey(entry, use.kind == UseKind::Object || use.kind == UseKind::Focus));
-    // Game event spawns exist only while their event runs, as for the services
-    std::unordered_set<uint32> const creatureEvents = EventCreatureSpawns();
+    // Game event spawns exist only while their event runs; the holidays that run now do so until the next start
+    std::unordered_set<uint32> const creatureEvents = AbsentEventCreatureSpawns();
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
         if (!creatureEvents.count(guid))
         {
@@ -1152,7 +1164,7 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
             if (std::optional<FieldSpawn> const field = FieldCreature(guid, data))
                 fields.push_back(*field);
         }
-    std::unordered_set<uint32> const objectEvents = EventObjectSpawns();
+    std::unordered_set<uint32> const objectEvents = AbsentEventObjectSpawns();
     for (auto const& [guid, data] : sObjectMgr->GetAllGOData())
         if (!objectEvents.count(guid))
         {
@@ -1536,8 +1548,9 @@ Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates c
                 gatherRates = std::make_shared<Materials::Rates const>(SkillPathBridge::RatesOf(
                     snapshot, SkillPathBridge::ReserveBeforeProfession(needs), rates.earnCopperPerMinute));
                 // Economy EC6b: a checkpoint's catch-up trips price their travel on a search allowance of their own
+                uint32 const tripSearches = TripSearches(snapshot, filled.sessionAsked);
                 TravelCost const tripTravel =
-                    filled.sessionAsked ? JobTravel(route, snapshot.route, CatchUp::TRIP_SEARCHES) : TravelCost{};
+                    tripSearches ? JobTravel(route, snapshot.route, tripSearches) : TravelCost{};
                 FillGatherCircuit(snapshot, path.get(), *gatherRates, pathData, competing,
                                   SkillPathBridge::ShortOfGold(snapshot, needs, rates.earnCopperPerMinute), tripTravel,
                                   filled);

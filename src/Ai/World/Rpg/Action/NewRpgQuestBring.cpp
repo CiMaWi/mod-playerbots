@@ -20,7 +20,6 @@
 #include "Log.h"
 #include "NewRpgAction.h"
 #include "NewRpgInfo.h"
-#include "NewRpgStatusEnd.h"
 #include "ObjectDefines.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
@@ -279,9 +278,7 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
         if (!item)
         {
             // A spent item's source may still be there for a look
-            if (first)
-                RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = Planner::QuestExec::NO_ITEM});
-            return first;
+            return first && CloseWorked(data, Planner::QuestExec::NO_ITEM);
         }
         if (bot->isMoving() && !Steering::Refuses(botAI))
             bot->StopMoving();
@@ -297,9 +294,7 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
                 data.useWaitMs = ItemUse::CooldownLeftMs(bot, result.spellId, via);
             if (Planner::QuestExec::RefusalOf(result.cause) != Planner::QuestExec::Refusal::GiveUp)
                 return false;
-            RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned,
-                           {.word = Planner::QuestExec::GiveUpWord(result.cause)});
-            return true;
+            return CloseWorked(data, Planner::QuestExec::GiveUpWord(result.cause));
         }
     }
     // The first act, and one after a source that gave its item, gives the place a new look round; the others do not, so

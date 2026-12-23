@@ -295,8 +295,8 @@ bool MeshStand(Player* bot, WorldPosition& stand, WorldPosition const& water, bo
     PathGenerator path(bot);
     path.CalculatePath(stand.GetPositionX(), stand.GetPositionY(), stand.GetPositionZ());
     G3D::Vector3 const& end = path.GetActualEndPosition();
-    if (!GoTo::Carried(static_cast<uint32>(path.GetPathType()), MeshMove::LastStep(path.GetPath()),
-                       stand.GetExactDist(end.x, end.y, end.z), STAND_REACH_YARDS))
+    if (!GoTo::Carried(static_cast<uint32>(path.GetPathType()), stand.GetExactDist(end.x, end.y, end.z),
+                       STAND_REACH_YARDS))
         return true;
     WorldPosition aim;
     float const facing = std::atan2(water.GetPositionY() - end.y, water.GetPositionX() - end.x);

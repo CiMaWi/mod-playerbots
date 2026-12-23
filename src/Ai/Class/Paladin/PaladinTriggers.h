@@ -95,14 +95,6 @@ public:
         : PartyMemberNeedCureTrigger(botAI, "cleanse", DISPEL_MAGIC) {}
 };
 
-class DivineShieldLowHealthTrigger : public Trigger
-{
-public:
-    DivineShieldLowHealthTrigger(PlayerbotAI* botAI) : Trigger(botAI, "divine shield low health") {}
-
-    bool IsActive() override;
-};
-
 class NotSensingUndeadTrigger : public BuffTrigger
 {
 public:
@@ -111,12 +103,12 @@ public:
     bool IsActive() override;
 };
 
+// A party member whose movement is impaired; the bot itself is the tables' Free row's (CF.192)
 class HandOfFreedomOnPartyTrigger : public Trigger
 {
 public:
     HandOfFreedomOnPartyTrigger(PlayerbotAI* botAI) : Trigger(botAI, "hand of freedom on party", 1) {}
 
-    Unit* GetTarget() override;
     std::string const GetTargetName() override { return "party member snared target"; }
     bool IsActive() override;
 };

@@ -18,6 +18,7 @@
 #include "AwarenessRules.h"
 #include "CombatTarget.h"
 #include "Creature.h"
+#include "GatherPassBy.h"
 #include "GoToRules.h"
 #include "LastMovementValue.h"
 #include "Log.h"
@@ -72,7 +73,9 @@ Unit* NewRpgAttackQuestTargetAction::GetTarget()
 {
     // Awareness AS18c: the creature the walk attacks (Steering::AttackOnWay), named while the walk's call runs
     ObjectGuid const walk(Steering::AttackOnWay(botAI));
-    ObjectGuid const target = !walk.IsEmpty() ? walk : SoughtTarget::Held(botAI->rpgInfo);
+    // Economy EC9b: the kill on the way, named while its attack runs
+    ObjectGuid const way = GatherPassBy::WayTarget(botAI);
+    ObjectGuid const target = !walk.IsEmpty() ? walk : !way.IsEmpty() ? way : SoughtTarget::Held(botAI->rpgInfo);
     if (!target.IsAnyTypeCreature())
         return nullptr;
 
@@ -324,6 +327,7 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
     if (inCombat)
         return false;
     data.lastEngage = getMSTime();
+    data.chainUse.Engaged(data.questId, Planner::QuestExec::ObjectiveOf(data.place), data.lastEngage);
 
     if (!creature || !creature->IsAlive())
     {

@@ -16,18 +16,25 @@
 // band's median bot, and the exit's gate verdict. Scrolls (profession coverage WPC36, ScrollWorthRules.h): never
 // over an equal or better enchant, never above the worth at the bot's share, a fresher piece and a bot nearer the cap
 // pay more, a replaced piece gives way to another fitting one or the market; then the scroll worths by level and slot.
-// Usage: gear-worth-selftest. Exit code 1 on a failed check.
+// The asks for what a crafter could make (economy EC55a, CraftedAsks.h): hand cases, then a search over random pieces
+// and bots that counts the plan's invariants with a checker written from the facts; each control is an ask broken on
+// purpose. Usage: gear-worth-selftest. Exit code 1 on a failed check.
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <optional>
+#include <random>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include "CraftedAsks.h"
 #include "GearWorthRules.h"
 #include "GoalModel.h"
 #include "PlannerSnapshot.h"
@@ -764,6 +771,117 @@ void CheckPick()
     Check(PickPerSlot({}, 100000, all).empty(), "pick: nothing listed");
 }
 
+// The selection before EC65, one pick per replaced slot alone: the negative control of CheckPickHands
+std::vector<std::size_t> PickByReplacedSlot(std::vector<GearWorth::Offer> const& offers, std::uint64_t spendable)
+{
+    auto const fits = [&](GearWorth::Offer const& offer)
+    { return offer.price <= offer.ceiling && offer.price <= spendable; };
+
+    std::vector<std::size_t> order;
+    for (std::size_t i = 0; i < offers.size(); ++i)
+        if (offers[i].worth)
+            order.push_back(i);
+    std::stable_sort(order.begin(), order.end(),
+                     [&](std::size_t a, std::size_t b)
+                     {
+                         if (fits(offers[a]) != fits(offers[b]))
+                             return fits(offers[a]);
+                         if (GearWorth::Surplus(offers[a]) != GearWorth::Surplus(offers[b]))
+                             return GearWorth::Surplus(offers[a]) > GearWorth::Surplus(offers[b]);
+                         return offers[a].price < offers[b].price;
+                     });
+
+    std::vector<std::size_t> picks;
+    std::uint32_t picked = 0;
+    for (std::size_t const i : order)
+        if (!(picked & (1u << offers[i].slot)))
+        {
+            picked |= 1u << offers[i].slot;
+            picks.push_back(i);
+        }
+    return picks;
+}
+
+// One visit never buys two pieces that need the same slot (EC65): a two-hander fills both hands
+void CheckPickHands()
+{
+    using GearWorth::Offer;
+    using GearWorth::PickPerSlot;
+    using Picks = std::vector<std::size_t>;
+
+    constexpr std::uint8_t HEAD = 0;
+    constexpr std::uint8_t MAIN_HAND = 15;
+    constexpr std::uint8_t OFF_HAND = GearWorth::SLOT_OFF_HAND;
+    constexpr std::uint32_t BOTH = (1u << MAIN_HAND) | (1u << OFF_HAND);
+    auto const all = [](std::size_t) { return true; };
+    Offer const twoHander{1, MAIN_HAND, BOTH, 3000, 1000, 3000};
+    Offer const shield{2, OFF_HAND, 1u << OFF_HAND, 1500, 500, 1500};
+    Offer const sword{3, MAIN_HAND, 1u << MAIN_HAND, 2000, 1000, 2000};
+
+    Check(PickPerSlot({twoHander, shield}, 100000, all) == Picks{0}, "hands: the two-hander's surplus is larger");
+    Check(PickPerSlot({shield, twoHander}, 100000, all) == Picks{1}, "hands: the two-hander's, listed last");
+    Offer bigShield = shield;
+    bigShield.worth = bigShield.ceiling = 9000;
+    Check(PickPerSlot({twoHander, bigShield}, 100000, all) == Picks{1}, "hands: the shield's surplus is larger");
+    Check(PickPerSlot({bigShield, twoHander}, 100000, all) == Picks{0}, "hands: the shield's, listed first");
+    Check(PickPerSlot({sword, shield}, 100000, all) == Picks{1, 0}, "hands: a one-hander and a shield");
+    Check(PickPerSlot({twoHander, shield}, 700, all) == Picks{1}, "hands: a two-hander beyond the gold");
+    Check(PickPerSlot({twoHander, shield}, 100, all) == Picks{0, 1}, "hands: unpayable picks block nothing");
+
+    std::vector<std::size_t> asked;
+    PickPerSlot({twoHander, shield}, 100000,
+                [&](std::size_t i)
+                {
+                    asked.push_back(i);
+                    return true;
+                });
+    Check(asked == Picks{0}, "hands: a filled slot's offer is not asked about");
+    Check(PickPerSlot({twoHander, shield}, 100000, [](std::size_t i) { return i != 0; }) == Picks{1},
+          "hands: a refused two-hander fills nothing");
+
+    // Random offers of a head and both hands: no two payable picks have a common slot
+    constexpr std::uint32_t SEED = 6501;
+    std::mt19937 rng(SEED);
+    auto const draw = [&](std::uint32_t from, std::uint32_t to)
+    { return std::uniform_int_distribution<std::uint32_t>(from, to)(rng); };
+    std::array<Offer, 5> const kinds = {Offer{1, MAIN_HAND, BOTH}, Offer{2, OFF_HAND, 1u << OFF_HAND},
+                                        Offer{3, MAIN_HAND, 1u << MAIN_HAND}, Offer{4, MAIN_HAND, 1u << OFF_HAND},
+                                        Offer{5, HEAD, 1u << HEAD}};
+    std::size_t clashes = 0;
+    std::size_t oldClashes = 0;
+    for (std::size_t round = 0; round < 20000; ++round)
+    {
+        std::vector<Offer> offers;
+        for (std::uint32_t n = draw(1, 6); n; --n)
+        {
+            Offer offer = kinds[draw(0, kinds.size() - 1)];
+            offer.worth = draw(1, 3000);
+            offer.price = draw(1, 3000);
+            offer.ceiling = draw(1, 3000);
+            offers.push_back(offer);
+        }
+        std::uint64_t const spendable = draw(0, 3000);
+        auto const clash = [&](Picks const& picks)
+        {
+            std::uint32_t filled = 0;
+            for (std::size_t const i : picks)
+            {
+                if (offers[i].price > offers[i].ceiling || offers[i].price > spendable)
+                    continue;
+                if (offers[i].slots & filled)
+                    return true;
+                filled |= offers[i].slots;
+            }
+            return false;
+        };
+        clashes += clash(PickPerSlot(offers, spendable, all));
+        oldClashes += clash(PickByReplacedSlot(offers, spendable));
+    }
+    std::cout << "pick: seed " << SEED << ", clashes " << clashes << ", old rule " << oldClashes << '\n';
+    Check(!clashes, "hands: random offers never give two payable picks with a common slot");
+    Check(oldClashes > 0, "hands: control, the old rule does");
+}
+
 void CheckNoOfferSlot()
 {
     using GearWorth::NoOfferSlots;
@@ -1020,6 +1138,250 @@ void PrintScrollTable()
                   << (ceiling >= SCROLL_ASK ? "yes" : "no") << " |\n";
     }
 }
+
+// ---- the asks for what a crafter could make (economy EC55a) ----
+struct AskCase
+{
+    std::vector<CraftedUses::Piece> pieces;
+    std::map<std::uint32_t, CraftedAsks::Read> reads;  // by item
+    std::set<std::uint32_t> unworn;                    // the upgrade check says no
+    CraftedAsks::Buyer buyer;
+    std::array<float, GearWorth::EQUIPMENT_SLOTS> lags{};
+    std::uint32_t offeredSlots{0};
+    bool offeredBag{false};
+
+    void Add(CraftedUses::Piece const& piece, CraftedAsks::Read const& read)
+    {
+        pieces.push_back(piece);
+        reads[piece.item] = read;
+    }
+    [[nodiscard]] std::optional<CraftedAsks::Ask> Bag() const
+    {
+        return CraftedAsks::BagAsk(pieces, buyer, offeredBag,
+                                   [this](CraftedUses::Piece const& piece) { return reads.at(piece.item); });
+    }
+    [[nodiscard]] std::optional<CraftedAsks::Ask> Gear() const
+    {
+        return CraftedAsks::GearAsk(
+            pieces, buyer, lags, offeredSlots, [this](CraftedUses::Piece const& piece) { return reads.at(piece.item); },
+            [this](CraftedUses::Piece const& piece) { return !unworn.count(piece.item); });
+    }
+};
+
+constexpr std::size_t ASK_RULES = 6;
+constexpr std::array<char const*, ASK_RULES> ASK_RULE_WORDS = {
+    "asks for a piece the bot cannot use or has as good as",
+    "asks for a piece it could buy within its ceiling, or beside an offer it takes",
+    "limits under the reference value, or above what its line pays",
+    "asks for a piece not worth its reference value, or that it cannot pay",
+    "gear asks for a slot that is not behind, or while one further behind had a piece to ask for",
+    "asks for a piece less worth above its reference value than another of the slot"};
+
+// The rules an ask breaks, from the case's facts alone
+std::array<int, ASK_RULES> AskBreaks(AskCase const& at, CraftedAsks::Ask const& ask, bool bag)
+{
+    std::array<int, ASK_RULES> broken{};
+    auto const piece = std::find_if(at.pieces.begin(), at.pieces.end(),
+                                    [&ask](CraftedUses::Piece const& one) { return one.item == ask.item; });
+    if (piece == at.pieces.end() || piece->bag != bag)
+    {
+        broken.fill(1);
+        return broken;
+    }
+    double const share = AuctionRules::PriceShare(at.buyer.weight);
+    auto const paid = [share](std::uint32_t worth) { return std::floor(static_cast<double>(worth) / share); };
+    auto const usable = [&](CraftedUses::Piece const& one)
+    { return one.requiredLevel <= at.buyer.level && at.reads.at(one.item).worth && !at.unworn.count(one.item); };
+    auto const sameKind = [&](CraftedUses::Piece const& one, std::uint8_t slot)
+    { return one.bag == bag && (bag || ((one.slots >> slot & 1u) && at.reads.at(one.item).slot == slot)); };
+    auto const buyable = [&](CraftedUses::Piece const& one)
+    {
+        CraftedAsks::Read const& read = at.reads.at(one.item);
+        return read.offerCopper && static_cast<double>(read.offerCopper) <= paid(read.worth);
+    };
+    auto const askable = [&](CraftedUses::Piece const& one)
+    {
+        std::uint32_t const worth = at.reads.at(one.item).worth;
+        return usable(one) && !buyable(one) && worth > one.copper && paid(worth) >= one.copper &&
+               at.buyer.spendable >= one.copper;
+    };
+    auto const taken = [&](std::uint8_t slot)
+    {
+        return (bag ? at.offeredBag : (at.offeredSlots >> slot & 1u) != 0) ||
+               std::any_of(at.pieces.begin(), at.pieces.end(), [&](CraftedUses::Piece const& one)
+                           { return sameKind(one, slot) && usable(one) && buyable(one); });
+    };
+    std::uint32_t const worth = at.reads.at(ask.item).worth;
+    broken[0] = !usable(*piece);
+    broken[1] = buyable(*piece) || taken(ask.slot);
+    broken[2] = ask.limit < piece->copper || static_cast<double>(ask.limit) > paid(worth);
+    broken[3] = worth <= piece->copper || at.buyer.spendable < piece->copper;
+    if (!bag)
+    {
+        broken[4] =
+            ask.slot >= GearWorth::EQUIPMENT_SLOTS || !sameKind(*piece, ask.slot) || !(at.lags[ask.slot] > 0.0f);
+        for (std::uint8_t slot = 0; !broken[4] && slot < GearWorth::EQUIPMENT_SLOTS; ++slot)
+            broken[4] = at.lags[slot] > at.lags[ask.slot] && !taken(slot) &&
+                        std::any_of(at.pieces.begin(), at.pieces.end(),
+                                    [&](CraftedUses::Piece const& one) { return sameKind(one, slot) && askable(one); });
+    }
+    for (CraftedUses::Piece const& one : at.pieces)
+        broken[5] = broken[5] || (sameKind(one, ask.slot) && askable(one) &&
+                                  static_cast<std::int64_t>(at.reads.at(one.item).worth) - one.copper >
+                                      static_cast<std::int64_t>(worth) - piece->copper);
+    return broken;
+}
+
+bool SameAsk(std::optional<CraftedAsks::Ask> const& a, std::optional<CraftedAsks::Ask> const& b)
+{
+    return a.has_value() == b.has_value() && (!a || (a->item == b->item && a->slot == b->slot && a->limit == b->limit));
+}
+
+void CheckAsks()
+{
+    constexpr std::uint32_t CHEST = 1u << 4;
+    constexpr std::uint32_t HANDS = 1u << 9;
+    AskCase base;
+    base.buyer = {30, 100000, {}};
+    base.lags[4] = 10.0f;
+    base.lags[9] = 20.0f;
+    base.Add({1, 101, 197, true, 0, 0, 500}, {900, 0, 0});
+    base.Add({2, 102, 197, true, 0, 0, 800}, {2000, 0, 0});
+    base.Add({3, 103, 164, false, CHEST, 25, 1000}, {5000, 4, 0});
+    base.Add({4, 104, 165, false, HANDS, 25, 1000}, {3000, 9, 0});
+    base.Add({5, 105, 165, false, HANDS, 40, 1000}, {9000, 9, 0});
+    std::optional<CraftedAsks::Ask> const bag = base.Bag();
+    std::optional<CraftedAsks::Ask> const gear = base.Gear();
+    Check(bag && bag->item == 2 && bag->limit == 2000 && bag->reference == 800,
+          "ask: the bag most worth above its reference value, at its line's ceiling");
+    Check(gear && gear->item == 4 && gear->slot == 9 && gear->limit == 3000,
+          "ask: the gear of the slot that lags most, not one above the bot's level nor one for a slot less behind");
+    auto const with = [&base](auto const& change)
+    {
+        AskCase at = base;
+        change(at);
+        return at;
+    };
+    Check(!with([](AskCase& at) { at.reads[1].offerCopper = 850; }).Bag(),
+          "ask: a bag offered within its ceiling is "
+          "bought, no other is asked for");
+    std::optional<CraftedAsks::Ask> const dear = with([](AskCase& at) { at.reads[2].offerCopper = 2001; }).Bag();
+    Check(dear && dear->item == 2, "ask: a bag offered above its ceiling is asked for");
+    std::optional<CraftedAsks::Ask> const next = with([](AskCase& at) { at.offeredSlots = 1u << 9; }).Gear();
+    Check(next && next->item == 3 && next->slot == 4, "ask: a slot with an offer gives way to the next that lags");
+    std::optional<CraftedAsks::Ask> const refused = with([](AskCase& at) { at.unworn = {4}; }).Gear();
+    Check(refused && refused->item == 3, "ask: a piece the upgrade check refuses is not asked for");
+    Check(!with([](AskCase& at) { at.lags = {}; }).Gear(), "ask: no gear without a slot behind");
+    Check(!with([](AskCase& at) { at.reads[2].worth = 800, at.reads[1].worth = 500; }).Bag(),
+          "ask: none worth just its reference value");
+    Check(!with([](AskCase& at) { at.buyer.weight = {1.0f, 4.0f}; }).Bag(),
+          "ask: none whose limit, at a short bot's need factor, lies under the reference value");
+    std::optional<CraftedAsks::Ask> const poor = with([](AskCase& at) { at.buyer.spendable = 700; }).Bag();
+    Check(poor && poor->item == 1, "ask: only what the bot can pay the reference value of");
+    Check(!with([](AskCase& at) { at.buyer.spendable = 0; }).Bag(), "ask: none without gold");
+
+    constexpr int TRIALS = 20000;
+    std::mt19937 rng(5522);
+    auto const pick = [&rng](int low, int high) { return std::uniform_int_distribution<int>(low, high)(rng); };
+    std::array<int, ASK_RULES> violations{};
+    std::array<int, ASK_RULES> caught{};
+    int order = 0;
+    int asks[2] = {0, 0};
+    int silent = 0;
+    for (int trial = 0; trial < TRIALS; ++trial)
+    {
+        AskCase at;
+        at.buyer = {static_cast<std::uint32_t>(pick(1, 80)),
+                    static_cast<std::uint64_t>(pick(0, 3) ? 1000000 : 1000),
+                    {1.0f, static_cast<float>(pick(1, 12)) / 4.0f}};
+        at.offeredBag = pick(0, 5) == 0;
+        at.offeredSlots = pick(0, 1) ? 0 : 1u << pick(0, 18);
+        for (std::uint8_t const slot : {4, 9, 10, 11, 15, 16})
+            at.lags[slot] = static_cast<float>(pick(0, 4) * 5);
+        int const count = pick(0, 14);
+        for (int i = 0; i < count; ++i)
+        {
+            CraftedUses::Piece piece;
+            piece.item = static_cast<std::uint32_t>(100 + i);
+            piece.spell = piece.item + 1000;
+            piece.bag = pick(0, 2) == 0;
+            constexpr std::array<std::uint32_t, 5> TYPES = {5, 10, 11, 13, 14};  // chest, hands, finger, weapon, shield
+            piece.slots = piece.bag ? 0 : CraftedUses::SlotsOf(TYPES[pick(0, 4)]);
+            piece.requiredLevel = static_cast<std::uint32_t>(pick(0, 90));
+            piece.copper = static_cast<std::uint32_t>(pick(1, 40) * 100);
+            CraftedAsks::Read read;
+            read.worth = pick(0, 4) ? static_cast<std::uint32_t>(pick(1, 80) * 100) : 0;
+            while (!piece.bag && !(piece.slots >> read.slot & 1u))
+                ++read.slot;
+            if (!piece.bag && pick(0, 1) && (piece.slots >> (read.slot + 1) & 1u))
+                ++read.slot;
+            read.offerCopper = pick(0, 5) ? 0 : static_cast<std::uint64_t>(pick(1, 90) * 100 + 50);
+            if (pick(0, 6) == 0)
+                at.unworn.insert(piece.bag ? 0 : piece.item);
+            at.Add(piece, read);
+        }
+        AskCase shuffled = at;
+        std::shuffle(shuffled.pieces.begin(), shuffled.pieces.end(), rng);
+        order += !SameAsk(at.Bag(), shuffled.Bag()) || !SameAsk(at.Gear(), shuffled.Gear());
+        for (bool const bagKind : {true, false})
+        {
+            std::optional<CraftedAsks::Ask> const ask = bagKind ? at.Bag() : at.Gear();
+            if (!ask)
+            {
+                ++silent;
+                continue;
+            }
+            ++asks[bagKind];
+            std::array<int, ASK_RULES> const broken = AskBreaks(at, *ask, bagKind);
+            for (std::size_t r = 0; r < ASK_RULES; ++r)
+                violations[r] += broken[r];
+
+            // The controls: the facts turned against the same ask, one rule at a time
+            auto const breaks = [&](std::size_t rule, auto const& change)
+            {
+                AskCase bad = at;
+                CraftedAsks::Ask badAsk = *ask;
+                change(bad, badAsk);
+                caught[rule] += AskBreaks(bad, badAsk, bagKind)[rule];
+            };
+            auto const pieceOf = [](AskCase& bad, std::uint32_t item) -> CraftedUses::Piece&
+            {
+                return *std::find_if(bad.pieces.begin(), bad.pieces.end(),
+                                     [item](auto const& one) { return one.item == item; });
+            };
+            breaks(0, [&](AskCase& bad, CraftedAsks::Ask& one) { pieceOf(bad, one.item).requiredLevel = 100; });
+            breaks(1, [](AskCase& bad, CraftedAsks::Ask& one) { bad.reads[one.item].offerCopper = 1; });
+            breaks(2, [](AskCase&, CraftedAsks::Ask& one) { one.limit = one.reference - 1; });
+            breaks(3, [&](AskCase& bad, CraftedAsks::Ask& one) { bad.reads[one.item].worth = one.reference; });
+            breaks(4,
+                   [](AskCase& bad, CraftedAsks::Ask& one)
+                   {
+                       if (one.slot < 19)
+                           bad.lags[one.slot] = 0.0f;
+                   });
+            breaks(5,
+                   [&](AskCase& bad, CraftedAsks::Ask& one)
+                   {
+                       CraftedUses::Piece better = pieceOf(bad, one.item);
+                       CraftedAsks::Read read = bad.reads[one.item];
+                       better.item = 999;
+                       read.worth += 500;
+                       read.offerCopper = 0;
+                       bad.Add(better, read);
+                   });
+        }
+    }
+    for (std::size_t r = 0; r < ASK_RULES; ++r)
+        Check(violations[r] == 0 && caught[r] > asks[0] / 2, std::string("ask search: ") + ASK_RULE_WORDS[r] + " = " +
+                                                                 std::to_string(violations[r]) + " (control caught " +
+                                                                 std::to_string(caught[r]) + ")");
+    Check(order == 0, "ask search: the same asks whatever the pieces' order (" + std::to_string(order) + " apart)");
+    Check(asks[0] > 2000 && asks[1] > 2000 && silent > 2000, "ask search: not empty (gear " + std::to_string(asks[0]) +
+                                                                 ", bags " + std::to_string(asks[1]) + ", none " +
+                                                                 std::to_string(silent) + ")");
+    std::cout << "ask search: " << TRIALS << " bots, " << asks[1] << " bag asks, " << asks[0] << " gear asks, "
+              << silent << " without\n";
+}
 }  // namespace
 
 int main()
@@ -1034,8 +1396,10 @@ int main()
     CheckChoice();
     CheckEmptySlot();
     CheckPick();
+    CheckPickHands();
     CheckNoOfferSlot();
     CheckScroll();
+    CheckAsks();
     PrintLadder();
     PrintScrollTable();
 

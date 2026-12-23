@@ -401,7 +401,12 @@ bool CastDebuffSpellAction::isUseful()
     if (!CastAuraSpellAction::isUseful())
         return false;
 
-    // G4d: a CC that takes control (freezing trap, wyvern sting) on a player's unit controls it whatever its health;
+    // The life time holds against creatures only (KC.85, KC.268): the expected damage says little about a player's
+    // life, who heals and gets out of reach
+    if (target->IsPlayer())
+        return true;
+
+    // G4d: a CC that takes control (freezing trap, wyvern sting) on a player's pet controls it whatever its health;
     // the life time is for damage over time, roots, silences and PvE crowd control. G4d-c: only where the Cc tactic
     // acts (every arena, CF.338; elsewhere by the mask and Tactics.Cc.Scope); elsewhere the life time applies to every
     // debuff as before G4d

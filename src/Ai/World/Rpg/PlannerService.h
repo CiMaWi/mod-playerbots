@@ -265,7 +265,7 @@ struct IdleStep
 };
 IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(std::uint32_t)> const& workable);
 // The idle pick's candidates (3.19 (5)): a planner bot's fallback the narrow list, the weighted pick the full one
-std::vector<NewRpgStatus> IdleStatuses(IdleStep const& step);
+std::vector<NewRpgStatus> IdleStatuses(IdleStep const& step, PlayerbotAI const* botAI);
 // Any thread: the bot (raw guid) pursues an external goal (bridge or group) or its plan is paused: the manager leaves
 // it alone
 bool HasExternalGoal(std::uint64_t bot);
@@ -331,11 +331,17 @@ StockDecision StockFor(Player* bot, PlayerbotAI* botAI, ItemTemplate const* prot
 // The bot's thread: the rates its needs list reads (UpkeepNeedRules.h NeedRates): its earning rate and travel shares,
 // the training reserve and its measured consumable use (the slot measure, WU6); the caller includes UpkeepNeedRules.h
 UpkeepNeeds::NeedRates BotNeedRates(PlayerbotAI* botAI, Snapshot const& snapshot);
-// The bot's thread: its buy list (auction house WA4b, AuctionBuyList.h): item use's lines a vendor sells (demand's
-// buyEntry and units, its worth to the bot, the vendor's price) and, for a bag slot empty or holding a smaller bag, the
-// generic bags the auction index knows, each by the slots it adds (ItemWorthRules.h BagWorth), all at the bot's
-// CopperWeightOf (AH.5). Empty for a bot that keeps no possessions (WA.12). The caller includes AuctionBuyList.h
-std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI);
+// The bot's thread: its buy list (auction house WA4b, AuctionBuyList.h): item use's lines, of what a vendor sells or a
+// player can make (economy EC59b, ItemUse::MarketWantsOf: its worth to the bot, at most a vendor's price) and, for a
+// bag slot empty or holding a smaller bag, the generic bags the auction index knows, each by the slots it adds
+// (ItemWorthRules.h BagWorth), all at the bot's CopperWeightOf (AH.5). Empty for a bot that keeps no possessions
+// (WA.12). houseCopper: an item's cheapest unit in the house, given at the auctioneer alone (WA.4); without it the
+// index's typical price stands in, 0 where none is known. The caller includes AuctionBuyList.h
+std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<uint32(uint32)> const& houseCopper = {});
+// The bot's thread: what a bag is worth to the bot now (ItemWorthRules.h BagWorth over its smallest worn bag, at its
+// measured rates), copper; 0 for one no larger or one waiting in its mail (read before: BankMail::ReadMailUnits). Valid
+// while its bags stay as they are
+std::function<uint32(ItemTemplate const*)> BagWorthOf(PlayerbotAI* botAI);
 // The bot's thread: the copper weight its purchases are paid at (auction house AH9): its newest plan's need at the
 // money it holds now (Goals::NeedAt); {} without a plan (the reserve's share). The caller includes AuctionBuyList.h
 AuctionRules::CopperWeight CopperWeightOf(PlayerbotAI* botAI);
@@ -389,9 +395,6 @@ std::vector<Goals::InnSeen> InnsNear(Player* bot, PlannerIndexes const& indexes,
                                      std::uint32_t onlyHub = std::numeric_limits<std::uint32_t>::max());
 
 // The goal model (WT14, GoalModel.h): the ranked goals with reasons
-// World thread: the synthetic checks plus the real-data scenarios (Goldshire, the Crossroads, Grom'gol; synthetic
-// spots)
-bool RunGoalsHarness(ChatHandler* handler);
 // The calling thread: a goals job (PlanGoals) over the published data. Answers a GoalsAnswer, also for a failed
 // ranking; none when the quest index was not ready. The rates (BotNeedRates, map thread) let the job compute the needs
 // list for the need factor (upkeep WU16) The skill path's inputs (professions WR11, SkillPathLive.h PathInputsOf) are

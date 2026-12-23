@@ -9,6 +9,7 @@
 #include "PlayerbotsDatabase.h"
 #include "AccountMgr.h"
 #include "AiFactory.h"
+#include "DruidAiObjectContext.h"
 #include "AiObjectContext.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
@@ -1935,7 +1936,7 @@ void PlayerbotFactory::LearnCapLinkInto(Player* bot, uint8 group, uint32 specNo)
     }
 }
 
-bool PlayerbotFactory::InitSecondTalentGroup(bool setup)
+bool PlayerbotFactory::InitSecondTalentGroup(bool setup, bool fixture)
 {
     if (!sRandomPlayerbotMgr.IsRandomBot(bot))
         return false;
@@ -1955,11 +1956,12 @@ bool PlayerbotFactory::InitSecondTalentGroup(bool setup)
         return true;
     }
     // The core sets a glyph in the active group only and InitGlyphs reads the group's talents, so the setup is one
-    // cycle (the count is 2 here, never 1): group 2 cleared, its link (no fill-in beyond it), its glyphs, group 1 back
+    // cycle (the count is 2 here, never 1): group 2 cleared, its link (no fill-in beyond it), its glyphs when they are
+    // granted (economy EC62b: a persistent bot buys them), group 1 back
     bot->ActivateSpec(1);
     bot->resetTalents(true);
     LearnCapLink(bot, specNo);
-    InitGlyphs(false);
+    InitGlyphs(false, fixture);
     bot->ActivateSpec(0);
     LearnTalentSpellRanks();
     bot->SendTalentsInfoData(false);
@@ -1974,7 +1976,7 @@ uint32 PlayerbotFactory::SpecNoOfTree(Player* bot)
     /// @todo: fix cat druid hardcode
     if (cls == CLASS_DRUID && slot == DRUID_TAB_FERAL && bot->GetLevel() >= 20)
     {
-        bool isCat = !bot->HasAura(SPELL_DRUID_THICK_HIDE);
+        bool isCat = druid::PlaysCat(bot);
         if (!isCat && bot->GetLevel() == 20)
         {
             uint32 bearP = sPlayerbotAIConfig.RandomClassSpecProb[cls][1];
@@ -4937,9 +4939,12 @@ void PlayerbotFactory::CleanupConsumables() // remove old consumables as part of
         bot->DestroyItem(item->GetBagSlot(), item->GetSlot(), true);
 }
 
-void PlayerbotFactory::InitGlyphs(bool increment)
+void PlayerbotFactory::InitGlyphs(bool increment, bool fixture)
 {
     bot->InitGlyphsForLevel();
+    if (!fixture && !Upkeep::Granted(bot, UpkeepKind::Glyph))
+        return;
+
     if (!increment && botAI &&
         botAI->GetAiObjectContext()->GetValue<bool>("custom_glyphs")->Get())
         return;   // // Added for custom Glyphs - custom glyphs flag test
@@ -5139,7 +5144,7 @@ void PlayerbotFactory::InitGlyphs(bool increment)
     if (bot->getClass() == CLASS_DRUID)
     {
         // Cat PvE (spec index 3): If the bot is Feral spec, level 20 or higher, and does NOT have the Thick Hide talent
-        if (tab == DRUID_TAB_FERAL && bot->GetLevel() >= 20 && !bot->HasAura(SPELL_DRUID_THICK_HIDE))
+        if (tab == DRUID_TAB_FERAL && druid::PlaysCat(bot))
             tab = 3;
         // Balance PvP (spec index 4): If the bot has the Owlkin Frenzy talent
         else if (bot->HasAura(SPELL_OWLKIN_FRENZY))

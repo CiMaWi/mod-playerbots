@@ -60,17 +60,16 @@ struct BusyInput
     bool Grouped = false;      // in a group
     bool InInstance = false;   // in a dungeon, raid, battleground or arena
     bool MidActivity = false;  // an RPG status that carries an activity in progress (flight, route, errands)
-    bool LegacyIdle = true;    // other setups: the travel target is idle
 };
 
 // A bot the rules apply to is busy (no randomize, refresh or teleport) only while it is genuinely mid-activity. The
 // short-lived wander, grind, camp, quest, rest, gather and outdoor PvP statuses do not count: the RPG leaves IDLE at
 // the next status update, so testing for IDLE alone would all but stop the level and periodic teleports kept until
-// WT20 (WT.7). Other bots keep the travel-target test.
+// WT20 (WT.7). Other bots are never busy.
 inline bool IsBusy(BusyInput const& in)
 {
     if (!in.Honest)
-        return !in.LegacyIdle;
+        return false;
 
     return in.RealMaster || in.HasGoal || in.InCombat || in.Dead || in.Grouped || in.InInstance || in.MidActivity;
 }

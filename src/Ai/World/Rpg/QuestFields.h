@@ -707,7 +707,7 @@ inline std::optional<Need> TakeNeed(QuestIndex const& index, QuestRecord const& 
         if ((mapId && place.mapId != *mapId) || !EnderUsable(place, team))
             continue;
         bool const abroad = race && (quest.abroadRaces & (1u << (race - 1)));
-        if (!FarTaste::TakesIn(place.zoneId, race, level, quest.classMask != 0, abroad))
+        if (!FarTaste::TakesIn(place.zoneId, race, level, quest.classMask != 0, abroad, quest.holidayRuns))
             outside.push_back(place.entry);
         else
             Detail::AddSource(need.sources, place.isObject ? FieldKind::Object : FieldKind::Creature, place.entry,

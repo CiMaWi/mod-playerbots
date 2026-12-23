@@ -6,6 +6,7 @@
 
 #include "DispelFacts.h"
 
+#include "PartyMemberToHeal.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -29,7 +30,13 @@ DispelRules::UnitFacts UnitOf(Player* bot, Unit* unit)
 
 bool RestAllowed(Player* bot)
 {
-    return DispelRules::RestAllowed(bot->GetMaxPower(POWER_MANA) > 0, bot->GetPowerPct(POWER_MANA));
+    return DispelRules::RestAllowed(bot->GetMaxPower(POWER_MANA) > 0, bot->GetPowerPct(POWER_MANA),
+                                    static_cast<float>(sPlayerbotAIConfig.MediumMana));
+}
+
+bool Due(PlayerbotAI* botAI, DispelRules::Tier tier)
+{
+    return DispelRules::Due(tier, tier == DispelRules::Tier::Rest && PartyMemberToHeal::PatientCritical(botAI));
 }
 
 DispelRules::Tier WorstTier(PlayerbotAI* botAI, Unit* unit, uint32 dispelType, uint64 readyFrees)
