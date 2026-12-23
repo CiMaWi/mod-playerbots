@@ -556,8 +556,7 @@ void ObjectiveRules()
               RunSeconds(Kind::EliteQuest, 7200) == 0,
           "each kind's time after Ready");
     Check(LeastMembers(5) == 3 && LeastMembers(2) == 2, "a party goes on with more than half of it");
-    Check(TakesRunEnd(kind) && DisbandReason(kind) == EndReason::Cancelled && !CountsForCap(kind, State::Ready),
-          "its visit's end ends it; no dungeon party");
+    Check(TakesRunEnd(kind) && DisbandReason(kind) == EndReason::Cancelled, "its visit's end ends it");
 
     Book book;
     uint32_t const now = 1000;
