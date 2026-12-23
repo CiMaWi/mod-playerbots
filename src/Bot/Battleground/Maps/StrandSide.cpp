@@ -150,6 +150,9 @@ private:
             rules.SecondLaneHands = 4;
         else if (attack == 4 || attack == 5)
             rules.CompanyHands = attack == 4 ? 10 : 0;
+        // Bombs alone
+        else if (attack == 6)
+            rules.CrewHands = 0;
 
         return rules;
     }
