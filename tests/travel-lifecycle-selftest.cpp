@@ -913,6 +913,13 @@ void CheckMountPolicy()
         Check(!test.allowed && !test.waits && std::string_view(test.why) == "nomount",
               name + ": test constraint nomount: refused, ahead of the on-foot rule");
 
+        Facts carrying;
+        carrying.carrying = true;
+        carrying.onFoot = true;
+        MountRules::Verdict const load = Policy(carrying, path);
+        Check(!load.allowed && !load.waits && std::string_view(load.why) == "carrying",
+              name + ": an objective's load: refused with its own word");
+
         // KC31: a healer's hurt member holds the mount until the heal, uncounted for a fly leg
         Facts patient;
         patient.patient = true;

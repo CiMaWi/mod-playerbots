@@ -533,7 +533,7 @@ Entering Evaluate(PlayerbotAI* botAI, Player* bot, BotEnthusiasm const& state, P
                                     master ? master->GetGUID().GetRawValue() : 0);
     ban.starts = !FightOngoing(entering.facts);
     ban.company = company;
-    ban.unwilling = choice && !HasReason(Reasons(botAI), FlagReason::Willing);
+    ban.unwilling = choice && !ChoseToFight(Reasons(botAI), state.atObjective);
     entering.ban = Banned(ban);
     if (entering.ban == BanReason::None)
         Judge(entering, state, nowMs, choice, values);
@@ -760,7 +760,7 @@ bool MayTake(PlayerbotAI* botAI, Unit* unit)
     choice.on = Enabled() && StartsByRules(botAI);
     if (choice.on)
     {
-        choice.willing = HasReason(Reasons(botAI), FlagReason::Willing);
+        choice.willing = ChoseToFight(Reasons(botAI), botAI->enthusiasm && botAI->enthusiasm->atObjective);
         choice.entered = IsEnteredTarget(botAI, side);
         Player const* victim = AttackedBy(unit);
         if (!victim && side != unit && side->FindMap() == map)
@@ -807,6 +807,17 @@ bool MayEnter(PlayerbotAI* botAI, Unit* unit, char const* refusal)
                               return Entering();
                           return Evaluate(botAI, bot, state, enemy, nowMs, values);
                       });
+}
+
+bool WouldJoin(PlayerbotAI* botAI, Player* enemy)
+{
+    Player* const bot = botAI->GetBot();
+    Player* const victim = AttackedBy(enemy);
+    if (!victim || victim->GetTeamId() != bot->GetTeamId())
+        return false;
+    uint32 const nowMs = getMSTime();
+    Entering const entering = Evaluate(botAI, bot, ReadEnthusiasm(botAI, nowMs), enemy, nowMs, Values());
+    return entering.enters && FightOngoing(entering.facts);
 }
 
 bool NoteEntering(PlayerbotAI* botAI, Player* enemy)
@@ -860,6 +871,14 @@ void NoteEpisode(PlayerbotAI* botAI, Player* bot, uint32 nowMs)
         !bot->GetCombatManager().GetPvPCombatRefs().empty() || (botAI->enthusiasm && botAI->enthusiasm->engaged);
     if (FleeRules::EpisodeFell(botAI->pvpEpisode, episode))
         FleeRules::EpisodeEnd(botAI->GetAiObjectContext()->GetValue<FleeRules::Flight&>("flee flight")->Get());
+}
+
+void NoteObjective(PlayerbotAI* botAI, bool atObjective)
+{
+    if (!Enabled() || (!atObjective && !botAI->enthusiasm))
+        return;
+    EnthusiasmValues const& values = EnthusiasmConfigValues();
+    SetObjective(Of(botAI, getMSTime(), values), atObjective, values);
 }
 
 void NoteSetOut(PlayerbotAI* botAI, bool setsOut, bool afterDanger)
@@ -930,6 +949,17 @@ ChoiceNumbers ReadChoice(PlayerbotAI* botAI)
     return {ValueAt(state, nowMs, values), state.line, state.restored};
 }
 
+BotEnthusiasm const& ReadEnthusiasm(PlayerbotAI* botAI, uint32_t nowMs)
+{
+    EnthusiasmValues const& values = Values();
+    BotEnthusiasm& state = Of(botAI, nowMs, values);
+    if (ContextDue(state, nowMs))
+        ReadContext(botAI, botAI->GetBot(), state, nowMs, values);
+    if (!state.groupKnown && botAI->GetBot()->GetGroup())
+        ReadGroup(botAI, botAI->GetBot(), state, nowMs, values);
+    return state;
+}
+
 bool LeftAlone(PlayerbotAI* botAI, Unit* unit)
 {
     BotEnthusiasm const* const state = botAI && unit ? botAI->enthusiasm.get() : nullptr;
@@ -943,8 +973,8 @@ bool LeftAlone(PlayerbotAI* botAI, Unit* unit)
     Player* const bot = botAI->GetBot();
     // One that is as far away as a flight goes and does not shoot attacks nobody: the bot would walk back to it and
     // flee again
-    bool const close = bot->GetExactDist2d(unit) < static_cast<float>(sPlayerbotAIConfig.Flee.EscapeYards) ||
-                       ShootsAt(unit, bot);
+    bool const close =
+        bot->GetExactDist2d(unit) < static_cast<float>(sPlayerbotAIConfig.Flee.EscapeYards) || ShootsAt(unit, bot);
     return LeftAloneBy(*state, close && (Threatens(unit, bot) || (side != unit && Threatens(side, bot))));
 }
 
@@ -966,9 +996,8 @@ uint32_t SinceOpened(PlayerbotAI* botAI, uint32_t nowMs)
 
 float LostSinceOpened(PlayerbotAI* botAI)
 {
-    return botAI && botAI->enthusiasm
-               ? OpenedOnRules::Lost(botAI->enthusiasm->opened, botAI->GetBot()->GetHealthPct())
-               : 0.0f;
+    return botAI && botAI->enthusiasm ? OpenedOnRules::Lost(botAI->enthusiasm->opened, botAI->GetBot()->GetHealthPct())
+                                      : 0.0f;
 }
 
 void NoteAnswered(PlayerbotAI* botAI)
@@ -1098,6 +1127,8 @@ void PublishConfigValues(WorldPvpConfig const& config)
     // The previous copy stays (map threads may hold a reference to it): a reload is rare and a copy a few hundred bytes
     publishedValues.store(new ConfigValues(config), std::memory_order_release);
 }
+
+EnthusiasmValues const& EnthusiasmConfigValues() { return Values(); }
 
 GhostValues const& GhostConfigValues() { return publishedValues.load(std::memory_order_acquire)->ghost; }
 }  // namespace WorldPvp

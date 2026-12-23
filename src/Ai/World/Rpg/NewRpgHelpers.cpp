@@ -22,6 +22,7 @@
 #include "NewRpgInfo.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "ObjectiveQuests.h"
 #include "PlannerBotState.h"
 #include "PlannerIndexViews.h"
 #include "PlannerService.h"
@@ -90,7 +91,10 @@ std::shared_ptr<Planner::QuestLog::Record const> OrderRecord(PlayerbotAI* botAI,
         Planner::QuestLog::Read(QuestFailRecord::RowsOf(bot->GetGUID().GetCounter())));
 }
 
-bool KeepsLogRule(PlayerbotAI* botAI) { return botAI && (OnOrder(botAI) || Planner::Owns(botAI)); }
+bool KeepsLogRule(PlayerbotAI* botAI)
+{
+    return botAI && (OnOrder(botAI) || Planner::Owns(botAI) || !ObjectiveQuests::OfVisit(botAI).empty());
+}
 
 bool HolidayEnded(Quest const* quest)
 {
@@ -180,6 +184,8 @@ Planner::QuestLog::Refusal LogAccept::Refuses(Quest const* quest)
         _givenUp = OrderRecord(GET_PLAYERBOT_AI(_bot), _bot)->givenUp;
         _index = Planner::Quests();
         _yellowTakes = YellowTakes(_bot);
+        if (_objectiveQuests.empty())
+            _objectiveQuests = ObjectiveQuests::OfVisit(GET_PLAYERBOT_AI(_bot));
     }
     // Where it stands at the giver decides (a follow-up an ender offers too): FarTaste::TakesIn
     // While the index builds no class quest is taken abroad
@@ -188,7 +194,8 @@ Planner::QuestLog::Refusal LogAccept::Refuses(Quest const* quest)
                                     quest->GetRequiredClasses() != 0,
                                     record && (record->abroadRaces & _bot->getRaceMask())))
         return Planner::QuestLog::Refusal::Abroad;
-    Planner::QuestLog::Facts const facts{.grayLevel = _grayLevel, .givenUp = _givenUp, .yellowTakes = _yellowTakes};
+    Planner::QuestLog::Facts const facts{
+        .grayLevel = _grayLevel, .givenUp = _givenUp, .yellowTakes = _yellowTakes, .objectiveQuests = _objectiveQuests};
     return Planner::QuestLog::Refuses(OfferOf(_bot, quest, _index.get()), facts);
 }
 

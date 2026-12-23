@@ -35,8 +35,10 @@ enum class Kind : uint8_t
                      // questing group's purpose reopened; goes on as Questing at Ready
     Company = 4,     // a person's group with a random bot (groups-2 GR11, CompanyRules): owned by the person, set and
                      // ended by membership; origin (and target) hold its aim, the purpose it replaced
+    Objective = 5,   // a party for an outdoor PvP objective that one bot alone cannot take (outdoor-pvp-objectives
+                     // WOP22), its target the area's zone; goes on past Ready, the asker's visit ends it
 };
-constexpr std::array<std::string_view, 5> KIND_WORDS = {"meet", "questing", "dungeon", "elite", "company"};
+constexpr std::array<std::string_view, 6> KIND_WORDS = {"meet", "questing", "dungeon", "elite", "company", "objective"};
 
 // Stored as the number (playerbots_group_purpose.state)
 enum class State : uint8_t
@@ -407,9 +409,23 @@ inline uint32_t SecondsLeft(Purpose const& purpose, uint32_t now)
     return purpose.deadline > now ? purpose.deadline - now : 0;
 }
 
-// Dungeons WD5c: the driver's run end (mod-dungeon-clear) reaches only a dungeon purpose; done when all is cleared,
-// failed when the run ended without that
-inline bool TakesRunEnd(Kind kind) { return kind == Kind::Dungeon; }
+// Outdoor-pvp-objectives WOP22b: the party's visit goes on: each member's planner gives it the visit to the purpose's
+// area (again after a death, a relog or a restart)
+inline bool RunsObjective(Kind kind, State state) { return kind == Kind::Objective && state == State::Ready; }
+
+// How long a purpose may go on after its hand-over at Ready; 0: for ever (a kind without a deadline)
+constexpr uint32_t OBJECTIVE_RUN_SECONDS = 5400;
+inline uint32_t RunSeconds(Kind kind, uint32_t dungeonSeconds)
+{
+    return kind == Kind::Dungeon ? dungeonSeconds : kind == Kind::Objective ? OBJECTIVE_RUN_SECONDS : 0;
+}
+
+// The members a party still needs to go on: more than half of what it set out with
+constexpr uint32_t LeastMembers(uint32_t party) { return party / 2 + 1; }
+
+// Dungeons WD5c: the driver's run end (mod-dungeon-clear) reaches a dungeon purpose, the visit's end (WOP22b) an
+// objective's; done when all is cleared or the point taken, failed when the run ended without that
+inline bool TakesRunEnd(Kind kind) { return kind == Kind::Dungeon || kind == Kind::Objective; }
 inline EndReason RunEndReason(bool done) { return done ? EndReason::Done : EndReason::Failed; }
 
 // The run end is held while a bot member still stands in a dungeon: the release takes the members out of the group,

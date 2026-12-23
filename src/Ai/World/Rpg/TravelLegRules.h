@@ -2761,6 +2761,25 @@ inline bool PortalArrived(Leg const& leg, Point const& bot, bool used)
            Distance(bot, leg.to) <= std::min(PORTAL_EXIT_YARDS, Distance(leg.from, leg.to) * PORTAL_ARRIVAL_SHARE);
 }
 
+// World PvP WP67a: the walk leg's waypoints from the one in hand on that `gone` names count as reached: one in the
+// reach of a player the bot keeps away from, or behind the bot on its way round one (Steering::GoneRound). Never the
+// leg's last one, where the next leg begins or the goal is. How many were passed
+template <class Gone>
+inline std::uint32_t PassGoneRound(Trip& trip, std::uint32_t mapId, Gone const& gone)
+{
+    if (trip.legIdx >= trip.legs.size() || trip.legs[trip.legIdx].type != LegType::Walk)
+        return 0;
+    std::uint32_t passed = 0;
+    for (; trip.next + 1 < trip.waypoints.size(); ++trip.next, ++passed)
+    {
+        Point const& at = trip.waypoints[trip.next].at;
+        if (at.mapId != mapId || !gone(at))
+            break;
+        trip.detourYards += ProbedDetourYards(trip);
+    }
+    return passed;
+}
+
 // A portal's use: the leg waits for its teleport and the walk's last order is forgotten, so the landing is no
 // displacement (pathing-2 PB13f). Position is the order's point; a default one is no order
 template <class Position>

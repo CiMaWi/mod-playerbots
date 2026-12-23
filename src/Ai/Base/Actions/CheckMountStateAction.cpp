@@ -5,10 +5,10 @@
  */
 
 #include "CheckMountStateAction.h"
-#include "BankMailState.h"
-#include "PlayerbotsDatabase.h"
+
 #include "AreaDefines.h"
 #include "Awareness.h"
+#include "BankMailState.h"
 #include "BattleGroundTactics.h"
 #include "BattlefieldMgr.h"
 #include "BattlegroundEY.h"
@@ -21,12 +21,14 @@
 #include "MountRules.h"
 #include "NewRpgAction.h"
 #include "NewRpgDoFish.h"
+#include "NewRpgOutdoorPvP.h"
 #include "PartyMemberToHeal.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotSpellRepository.h"
-#include "RpgNavMeshSnap.h"
 #include "Playerbots.h"
+#include "PlayerbotsDatabase.h"
+#include "RpgNavMeshSnap.h"
 #include "ServerFacade.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
@@ -376,14 +378,15 @@ MountRules::Verdict CheckMountStateAction::AskMountPolicy(Player* bot, Playerbot
     facts.lootNear = botAI->HasStrategy("loot", BOT_STATE_NON_COMBAT) &&
                      botAI->GetAiObjectContext()->GetValue<bool>("has available loot")->Get();
     facts.noMount = !TestConstraints::MountsOnItsOwn(botAI->testConstraints);
+    facts.carrying = NewRpgOutdoorPvpAction::Carries(bot);
     facts.patient = PatientWaitsFor(bot, botAI);
     // A transport leg (waiting at the dock, boarding, aboard), a tame, a craft visit (a recipe is not cast mounted;
-    // professions WR8), a fishing trip near its stand (WR16b) or the recovery (AW9, AS15: after a rise or a flight's
-    // end; a mounted bot can neither eat nor drink) keeps the bot on foot
+    // professions WR8), a fishing trip near its stand (WR16b), an objective's radius (WOP13b) or the recovery (AW9,
+    // AS15: after a rise or a flight's end; a mounted bot can neither eat nor drink) keeps the bot on foot
     AwarenessRules::RecoverFacts recover;
     facts.onFoot = TravelKeepsOnFoot(botAI) ||
                    BankMail::VisitRunsOf(botAI->bankMail.visit, BankMail::VisitKind::Craft) ||
-                   NewRpgDoFishAction::KeepsOnFoot(botAI, bot) ||
+                   NewRpgDoFishAction::KeepsOnFoot(botAI, bot) || NewRpgOutdoorPvpAction::KeepsOnFoot(botAI) ||
                    (Awareness::RecoverFactsOf(botAI, recover) && AwarenessRules::KeepsOnFoot(recover));
     return MountRules::Policy(facts, wanted);
 }

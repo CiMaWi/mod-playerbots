@@ -1,0 +1,116 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+#ifndef PLAYERBOTS_SIDEPLAN_H
+#define PLAYERBOTS_SIDEPLAN_H
+
+#include <array>
+#include <atomic>
+#include <memory>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "MapSide.h"
+#include "ObjectGuid.h"
+#include "SideAssign.h"
+#include "SideMuster.h"
+#include "SightingBoard.h"
+
+class Battleground;
+class Player;
+
+// The plans of both sides of one match. A pass every few seconds, or after something happened, reads the match and
+// gives every member its task. The pass runs on the world thread after all maps, so it needs no lock: a member writes
+// its own slot and reads its own task on the match's map thread. Only the pass adds and removes members.
+class SidePlan
+{
+public:
+    SidePlan(uint32 match, std::unique_ptr<MapSide> map);
+
+    uint32 Match() const { return _match; }
+
+    // World thread, once a second
+    void Update(Battleground& bg);
+
+    // The match's map thread
+    void See(Player* member, GuidVector const& enemies);
+    void Fell(Player const* killer, Player const* killed);
+    std::optional<BgSide::Task> TaskOf(Player const* member) const;
+
+    // World thread, before the first pass of a test match: "off" leaves this side to play without a plan, else
+    // rule:number pairs with commas between them. False when it names no rule.
+    bool Order(TeamId team, std::string const& order);
+
+    // Any thread: the match is over
+    void End() { _ended = true; }
+    bool Ended() const { return _ended; }
+
+private:
+    struct Holder
+    {
+        bool Alive = true;
+        bool There = false;  // has reached its task's point once
+        uint32 SinceMs = 0;
+        uint32 SeenMs = 0;  // when it last told what it sees
+        uint16 Abilities = 0;
+        uint32 AbilitiesMs = 0;
+        std::optional<BgSide::Task> Task;
+        // Where and since when it waits for the rest of its group before a place
+        // Closing up before a place: which, since when within the distance, and where it stopped for the others
+        BgSide::PlaceId ClosesUpAt = BgSide::NO_PLACE;
+        uint32 ClosesUpSinceMs = 0;
+        std::optional<BgSide::Point> WaitsAt;
+    };
+
+    struct OneSide
+    {
+        BgSide::SightingBoard Sightings;
+        std::unordered_map<BgSide::MemberId, Holder> Holders;
+        std::vector<BgSide::Task> Tasks;
+        BgSide::Muster Muster;
+        bool Off = false;
+    };
+
+    // True when somebody came, left, died or stood up
+    bool TakeMembers(Battleground const& bg, uint32 nowMs);
+    BgSide::SideState StateOf(Battleground& bg, TeamId team, uint32 nowMs) const;
+    void Pass(Battleground& bg, TeamId team, uint32 nowMs);
+    void Give(BgSide::Member const& member, Holder& holder, BgSide::Task const* task, uint32 nowMs);
+    void Gather(OneSide& side, BgSide::SideState const& state, BgSide::MapRules const& rules) const;
+    void CloseUp(OneSide& side, BgSide::SideState const& state) const;
+    void NoteArrivals(Battleground const& bg, uint32 nowMs);
+    void NotePlaces(BgSide::SideState const& state) const;
+
+    uint32 const _match;
+    std::unique_ptr<MapSide> const _map;
+    std::array<OneSide, PVP_TEAMS_COUNT> _sides;
+    uint32 _nextPassMs = 0;
+    std::atomic<bool> _ended = false;
+};
+
+// Every running match's plan
+namespace SidePlans
+{
+// World thread: makes the plan of a match on a map that has one, runs it, and drops it when the match is over
+void Update(Battleground* bg);
+void End(uint32 match);     // any thread
+void Remove(uint32 match);  // world thread
+
+// Whether Order would take it
+bool IsOrder(std::string const& order);
+
+// World thread: how the sides of a test match play, before its first pass (SidePlan::Order). False: a bad order.
+bool Order(Battleground* bg, TeamId team, std::string const& order);
+
+// The killer's map thread; anything but an enemy's kill in a match is passed over
+void NoteKill(Player const* killer, Player const* killed);
+
+// The plan of the match this player is in, or null. A bot keeps what it got (SideTaskValue).
+std::shared_ptr<SidePlan> Of(Player const* player);
+}  // namespace SidePlans
+
+#endif

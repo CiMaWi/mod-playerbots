@@ -337,7 +337,7 @@ constexpr Row ROWS[] = {
      "apply"},
     {"tactics", Kind::Other, TACTICS,
      "applied: the mask is the order's set (tactics=<name>+<name>), its strategies in the engines, and its settings "
-     "(tune=<key>:<value>+..); off: empty mask, no settings"},
+     "(tune=<key>:<value>+..), and what it plays without (without=<action>+kind:<kind>); off: all of it gone"},
     {"shortbound", Kind::Other, SHORTBOUND,
      "no-option bound (PlannerService): 2 unstarted answers, a fallback asks every 5 s and lasts 10 s; nothing to "
      "apply"},
@@ -706,7 +706,10 @@ void Merge(Order& pending, Order&& incoming)
     {
         pending.tactics = incoming.tactics;
         pending.tune = std::move(incoming.tune);
+        pending.without = std::move(incoming.without);
     }
+    if (incoming.skill)
+        pending.skill = incoming.skill;
     pending.on = Next(pending.on, incoming.on, incoming.off);
     pending.off = Next(pending.off, incoming.off, incoming.on);
     if (HasTrip(incoming))

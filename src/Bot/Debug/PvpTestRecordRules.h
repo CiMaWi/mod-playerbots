@@ -8,6 +8,8 @@
 #define _PLAYERBOT_PVPTESTRECORDRULES_H
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <optional>
@@ -42,6 +44,73 @@ struct Death
     std::uint32_t Sequence = 0;
 };
 
+// VT7: one occasion kind as the counting bot keeps it: how often, and the server clock of the first
+struct OccasionStamp
+{
+    std::uint32_t Count = 0;
+    std::uint32_t FirstStamp = 0;
+};
+
+// The same as the record keeps it: firstMs since the fight started, read only when Count is above 0
+struct OccasionFact
+{
+    std::uint32_t Count = 0;
+    std::uint32_t FirstMs = 0;
+};
+
+inline void NoteOccasion(OccasionStamp& occasion, std::uint32_t now)
+{
+    if (!occasion.Count++)
+        occasion.FirstStamp = now;
+}
+
+// The casts a bot has counted already, so one cast is one occasion however often it is looked at
+struct CastMemory
+{
+    struct Seen
+    {
+        std::uint64_t Caster = 0;
+        std::uint32_t Spell = 0;
+        std::uint32_t StartMs = 0;
+    };
+
+    std::array<Seen, 8> Casts{};
+    std::size_t Next = 0;
+};
+
+// True, and kept, when this cast was not counted yet. startMs is the clock less the bar's elapsed time, which a
+// pushback moves: toleranceMs apart is still the same cast
+inline bool NewCast(CastMemory& memory, std::uint64_t caster, std::uint32_t spell, std::uint32_t startMs,
+                    std::uint32_t toleranceMs)
+{
+    for (CastMemory::Seen& seen : memory.Casts)
+    {
+        std::uint32_t const gap = startMs > seen.StartMs ? startMs - seen.StartMs : seen.StartMs - startMs;
+        if (seen.Caster == caster && seen.Spell == spell && gap <= toleranceMs)
+        {
+            seen.StartMs = startMs;
+            return false;
+        }
+    }
+
+    memory.Casts[memory.Next] = {caster, spell, startMs};
+    memory.Next = (memory.Next + 1) % memory.Casts.size();
+    return true;
+}
+
+// True when value reaches line from below. It counts again only after value has been under rearm
+inline bool CrossedUp(bool& above, float value, float line, float rearm)
+{
+    if (above)
+    {
+        above = value >= rearm;
+        return false;
+    }
+
+    above = value >= line;
+    return above;
+}
+
 // A bot that died counts as 0, also when the core revived it before the read
 inline EndState MakeEndState(std::uint32_t health, std::uint32_t maxHealth, std::uint32_t mana, std::uint32_t maxMana,
                              bool died)
@@ -49,7 +118,8 @@ inline EndState MakeEndState(std::uint32_t health, std::uint32_t maxHealth, std:
     return {true, died ? 0 : health, maxHealth, died ? 0 : mana, maxMana};
 }
 
-// The time of a death in the fight: elapsedMs is the length of the fight now, and stamp and now are the server clock
+// The time of a death (or a first occasion) in the fight: elapsedMs is the length of the fight now, and stamp and now
+// are the server clock
 inline std::uint32_t DeathMs(std::uint32_t stamp, std::uint32_t now, std::uint32_t elapsedMs)
 {
     std::uint32_t const ago = now - stamp;
@@ -117,6 +187,24 @@ inline std::string DeathsJson(std::vector<Death> const& deaths, std::vector<std:
     }
 
     return json + "]";
+}
+
+// "occasions":{"<kind>":{"n":..,"firstMs":..}}: every kind, firstMs null where it never happened
+template <std::size_t N>
+std::string OccasionsJson(std::array<char const*, N> const& names, std::array<OccasionFact, N> const& facts)
+{
+    std::string json = "\"occasions\":{";
+    for (std::size_t index = 0; index < N; ++index)
+    {
+        OccasionFact const& fact = facts[index];
+        if (index)
+            json += ',';
+
+        json += std::string("\"") + names[index] + "\":{\"n\":" + std::to_string(fact.Count) +
+                ",\"firstMs\":" + (fact.Count ? std::to_string(fact.FirstMs) : std::string("null")) + "}";
+    }
+
+    return json + "}";
 }
 
 // "margin":0.4120 or "margin":null
