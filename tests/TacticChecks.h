@@ -16,6 +16,7 @@
 #include "ArenaDefensive.h"
 #include "ArenaDrink.h"
 #include "ArenaFocusChecks.h"
+#include "ArenaInterruptSim.h"
 #include "ArenaJump.h"
 #include "ArenaKite.h"
 #include "BotAttributesChecks.h"
@@ -37,23 +38,23 @@
 using TacticCheck = std::function<void(bool, std::string const&)>;
 using TacticSay = std::function<void(std::string const&)>;
 
-// The numbers a suite reads from the server's config (the reaction suite); the offline test keeps the defaults
+// The numbers the reaction suite runs with: the conf.dist defaults
 struct TacticSuiteInputs
 {
     ReactionParams Reaction;
     float CurveExponent = TacticGateParams().CurveExponent;
 };
 
-// One pure suite of `.playerbots tactics selftest <name>`, run by the server and by tests/tactics-selftest.cpp
+// One pure suite of tests/tactics-selftest.cpp
 struct TacticSuite
 {
     char const* Name;
     void (*Run)(TacticCheck const& check, TacticSay const& say, TacticSuiteInputs const& inputs);
 };
 
-// The suites the offline test runs; scope, cc and interrupt need the server (the command's parser, the spell store),
-// gate BotProfileMgr.cpp's percentile math: Tactics.cpp runs them
-inline constexpr std::array<TacticSuite, 17> TACTIC_SUITES = {{
+// The suites; scope, cc and interrupt need the server (the command's parser, the spell store): Tactics.cpp runs them as
+// `.playerbots tactics selftest <name>`
+inline constexpr std::array<TacticSuite, 19> TACTIC_SUITES = {{
     {"reaction", [](TacticCheck const& check, TacticSay const& say, TacticSuiteInputs const& inputs)
      { RunReactionChecks(check, say, inputs.Reaction, inputs.CurveExponent); }},
     {"attributes",
@@ -77,6 +78,10 @@ inline constexpr std::array<TacticSuite, 17> TACTIC_SUITES = {{
      [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunFollowerChecks(check); }},
     {"strategy",
      [](TacticCheck const& check, TacticSay const& say, TacticSuiteInputs const&) { RunStrategyChecks(check, say); }},
+    {"gate",
+     [](TacticCheck const& check, TacticSay const& say, TacticSuiteInputs const&) { RunGateChecks(check, say); }},
+    {"hold", [](TacticCheck const& check, TacticSay const& say, TacticSuiteInputs const&)
+     { ArenaInterruptSim::RunHoldSelftest(check, say); }},
 }};
 
 // Runs one suite: every failure and every line of the suite go to print with the prefix "TACTICS selftest <name>",

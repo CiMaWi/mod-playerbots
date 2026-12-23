@@ -443,24 +443,34 @@ inline void GreyOnlyNoTrip(std::vector<Check>& checks)
 inline void ErrandEnds(std::vector<Check>& checks)
 {
     SlotMeasure aborted;
-    ErrandEndRow const abortRow = ErrandEnd(aborted, 7.0f, false, true, false);
+    ErrandEndRow const abortRow = ErrandEnd(aborted, 7.0f, false, true, false, false);
     Add(checks, "end: a trip without a visited stop records errand_abort and adds no minutes",
         abortRow == ErrandEndRow::Abort && !aborted.HasTrip, ErrandEndWord(abortRow));
+    SlotMeasure cut;
+    ErrandEndRow const cutRow = ErrandEnd(cut, 7.0f, false, true, false, true);
+    Add(checks, "end: a trip cut from outside before any stop records errand_cut and adds no minutes",
+        cutRow == ErrandEndRow::Cut && !cut.HasTrip, ErrandEndWord(cutRow));
+    SlotMeasure cutLate;
+    ErrandEndRow const cutLateRow = ErrandEnd(cutLate, 7.0f, true, true, false, true);
+    ErrandEndRow const cutSickRow = ErrandEnd(cutLate, 9.0f, false, true, true, true);
+    Add(checks, "end: cut after a visited stop records errand_run; a sick end stays errand_sick",
+        cutLateRow == ErrandEndRow::Run && cutLate.TripMinutes == 7.0f && cutSickRow == ErrandEndRow::Sick,
+        std::string(ErrandEndWord(cutLateRow)) + ", " + ErrandEndWord(cutSickRow));
     SlotMeasure run;
-    ErrandEndRow const runRow = ErrandEnd(run, 7.0f, true, true, false);
+    ErrandEndRow const runRow = ErrandEnd(run, 7.0f, true, true, false, false);
     Add(checks, "end: a trip with a visited stop records errand_run and adds its minutes",
         runRow == ErrandEndRow::Run && run.HasTrip && run.TripMinutes == 7.0f, ErrandEndWord(runRow));
     SlotMeasure sick;
-    ErrandEndRow const sickRow = ErrandEnd(sick, 7.0f, true, true, true);
+    ErrandEndRow const sickRow = ErrandEnd(sick, 7.0f, true, true, true, false);
     Add(checks, "end: a sick end after a visited stop records errand_sick and adds no minutes",
         sickRow == ErrandEndRow::Sick && !sick.HasTrip, ErrandEndWord(sickRow));
     // CS14d: a stuck walk is a not-sick end, now cleaned up (the status core runs this for Outcome::Stuck)
     SlotMeasure stuckEarly;
-    ErrandEndRow const stuckEarlyRow = ErrandEnd(stuckEarly, 5.0f, false, true, false);
+    ErrandEndRow const stuckEarlyRow = ErrandEnd(stuckEarly, 5.0f, false, true, false, false);
     Add(checks, "end: stuck before any stop records errand_abort and adds no minutes",
         stuckEarlyRow == ErrandEndRow::Abort && !stuckEarly.HasTrip, ErrandEndWord(stuckEarlyRow));
     SlotMeasure stuckLate;
-    ErrandEndRow const stuckLateRow = ErrandEnd(stuckLate, 5.0f, true, true, false);
+    ErrandEndRow const stuckLateRow = ErrandEnd(stuckLate, 5.0f, true, true, false, false);
     Add(checks, "end: stuck after a visited stop records errand_run and adds its minutes",
         stuckLateRow == ErrandEndRow::Run && stuckLate.HasTrip && stuckLate.TripMinutes == 5.0f,
         ErrandEndWord(stuckLateRow));
@@ -471,7 +481,7 @@ inline void ErrandEnds(std::vector<Check>& checks)
     handIn.Stops = {{PLAIN_VENDOR, At(10.0f, 0.0f), SERVICE_VENDOR}};
     TripPlan const atHand = Plan(handIn, Request(handIn));
     SlotMeasure quick;
-    ErrandEndRow const quickRow = ErrandEnd(quick, 0.107f, true, TripOpened(atHand), false);
+    ErrandEndRow const quickRow = ErrandEnd(quick, 0.107f, true, TripOpened(atHand), false, false);
     bool fullSells = !atHand.Stops.empty() && quickRow == ErrandEndRow::Run;
     std::string text = "at hand: " + Describe(atHand) + ", " + ErrandEndWord(quickRow) + ", t " +
                        std::to_string(CurrentRates(quick, band).TripMinutes);
@@ -494,7 +504,7 @@ inline void ErrandEnds(std::vector<Check>& checks)
     // the visit a sale costs; read t is floored at a visit (CurrentRates), so a full bot sells at 20 and 300 yd and a
     // bot with 3 free slots at 20 yd, while the recorded t stays the measured one
     SlotMeasure brief;
-    ErrandEndRow const briefRow = ErrandEnd(brief, 0.107f, true, true, false);
+    ErrandEndRow const briefRow = ErrandEnd(brief, 0.107f, true, true, false, false);
     bool briefSells = briefRow == ErrandEndRow::Run && brief.HasTrip && brief.TripMinutes == 0.107f;
     std::string briefText = std::string(ErrandEndWord(briefRow)) + ", recorded t " + std::to_string(brief.TripMinutes) +
                             ", read t " + std::to_string(CurrentRates(brief, band).TripMinutes);

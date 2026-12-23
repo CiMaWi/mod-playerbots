@@ -32,8 +32,8 @@
 #include "UpkeepRules.h"
 
 // The goal model's scenarios (travel plan WT14): synthetic bots and places, one check per decision. Proof is
-// functional (WT.21): each check is about the chosen goal and its reason word, never a number of our own. Shared by
-// tests/goal-model-selftest.cpp and `playerbots planner goals selftest`. Player-free
+// functional (WT.21): each check is about the chosen goal and its reason word, never a number of our own. Run by
+// tests/goal-model-selftest.cpp. Player-free
 namespace Planner
 {
 namespace GoalHarness
@@ -3068,6 +3068,11 @@ inline void Routes(std::vector<Check>& checks)
     Ranked const emptyRanked = Goals::Rank(bot, empty);
     Add(checks, "route: a route without an order is no option, the ranking that of no route (mutant: AddRoute unread)",
         !routeOf(emptyRanked) && SameRanked(emptyRanked, Goals::Rank(bot, Base())), Summary(emptyRanked));
+    Situation dry = empty;
+    dry.spots = {Spot(11, 75.0f, 10.0f)};
+    Ranked const dryRanked = Goals::Rank(bot, dry);
+    Add(checks, "route: a dry hub still ranks goals, a flush bot's route without an order beside a grind spot",
+        dryRanked.ok && !routeOf(dryRanked) && Top(dryRanked), Summary(dryRanked));
 
     // Questing-3 QT3a (QT.31): the far route is an option of its own beside the near route, named by its far node, at
     // its move's worth per minute; of the far routes the best move is the one, a move worth nothing is none

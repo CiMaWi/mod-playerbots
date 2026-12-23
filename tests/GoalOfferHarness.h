@@ -17,9 +17,7 @@
 
 #include "GoalModelHarness.h"
 
-// The goal model's assembly offers (groups and guilds WS12c), run by goal-model-selftest beside SyntheticChecks. A
-// header of its own: GoalModelHarness.h is compiled into the server's planner commands, whose object file is near
-// MSVC's section limit without /bigobj
+// The goal model's assembly offers (groups and guilds WS12c), run by goal-model-selftest beside SyntheticChecks
 namespace Planner
 {
 namespace GoalHarness

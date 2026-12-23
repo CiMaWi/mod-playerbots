@@ -147,7 +147,8 @@ std::unordered_map<uint32, LoadoutRules::SwapPlan>& Plans()
 }
 
 // ActivateSpec, then what the group needs to be whole: the trained ranks carry the group's spec mask, so they are
-// taught while it is active (WLO2); group 2's glyph slots that opened after its setup are filled (empty slots only)
+// taught while it is active (WLO2); group 2's glyph slots that opened after its setup are filled (empty slots only) for
+// a bot that is granted free glyphs, not for one that keeps its possessions
 void Activate(Player* bot, uint8 want)
 {
     if (bot->GetActiveSpec() == want)
