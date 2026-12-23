@@ -12,7 +12,7 @@
 // paid, a ceiling ignored, an expiry skipped) must be caught by its own invariant. A preset runs one market under the
 // invariants and prints it as markdown for the user. The default run also runs the preset night under the invariants
 // and the path control (a fed sale makes a path line a bot buys), and checks in the hand market that the run feeds the
-// sale chance's records. The default run also runs the
+// sale chance's records and that lines taken up later buy nothing before their hour. The default run also runs the
 // preset cold-start (the night's trade goods in an empty house, with assumed path buyers): with the standing time
 // longer than the run no path line exists and no trade good sells; with the default standing time path lines are
 // bought, and every kind with an item priced by its standing offers and asked for by a path is bought (AH.18: each
@@ -324,6 +324,34 @@ void CheckHand()
     Check(std::any_of(result.endRecords.begin(), result.endRecords.end(),
                       [](auto const& kind) { return kind.second.sales > 0.0 && kind.second.hours > 0.0; }),
           "hand market: a kind's record holds sales and listing hours");
+    // The cloth's buyers take their lines up at hour 10: no cloth sells before it, some after; control: with the lines
+    // from the start some sells before it
+    static constexpr std::size_t LATER_HOUR = 10;
+    MarketSim::Market later = market;
+    for (BotSetup& bot : later.bots)
+        if (std::any_of(bot.lines.begin(), bot.lines.end(),
+                        [](AuctionRules::BuyLine const& line) { return line.item == HAND_CLOTH; }))
+        {
+            bot.laterLines = std::move(bot.lines);
+            bot.lines.clear();
+            bot.laterFromHours = static_cast<double>(LATER_HOUR);
+        }
+    Result const delayed = Sim(later).Run();
+    CheckClean(delayed, "hand market, lines taken up later");
+    auto const clothSales = [](Result const& ran, std::size_t from, std::size_t to)
+    {
+        std::uint64_t sales = 0;
+        for (std::size_t hour = from; hour < std::min(to, ran.hours.size()); ++hour)
+            if (auto const found = ran.hours[hour].sales.find(HAND_CLOTH); found != ran.hours[hour].sales.end())
+                sales += found->second;
+        return sales;
+    };
+    std::uint64_t const early = clothSales(delayed, 0, LATER_HOUR);
+    std::uint64_t const after = clothSales(delayed, LATER_HOUR, delayed.hours.size());
+    std::uint64_t const control = clothSales(result, 0, LATER_HOUR);
+    Check(!early && after && control,
+          "hand market: lines taken up at hour 10 buy " + std::to_string(early) + " lots of cloth before it, " +
+              std::to_string(after) + " after; control: from the start " + std::to_string(control) + " before hour 10");
 }
 
 void Search()
@@ -2251,8 +2279,8 @@ MarketSim::Market StateOf(std::string_view name, std::uint32_t seed)
     return MarketStates::StateMarket(params, seed);
 }
 
-// The invented markets (AH21) (AH21): each keeps the invariants and trades, the same seed gives the same run, and a
-// shock takes place
+// The invented markets (AH21) under the server's rule: each keeps the invariants and trades, the same seed gives the
+// same run, and a shock takes place
 void CheckProposal()
 {
     using namespace MarketStates;
@@ -3624,6 +3652,16 @@ void CheckSaleInputs(std::string const& repo)
           "sale inputs, bag market (EC47): a made-for-sale bag never lists under its paid inputs");
     Check(BuyingEnds(ruledAsks),
           "sale inputs, bag market (EC47): input buying ends by itself once the asks are served");
+    // EC47b: seed 14 lists its first bags over the buyers' limits, they expire past the relist limit and the tailor
+    // would vendor every bag it makes after; it buys no input for them (given up)
+    Result const givenUp = Sim(MarketStates::AskedBagMarket(index, 14, true)).Run();
+    CheckClean(givenUp, "sale inputs, bag market seed 14");
+    std::uint64_t const refusals = givenUp.inputReasons[Slot(SaleInputs::Reason::GivenUp)];
+    std::cout << "sale inputs, bag market seed 14 (EC47b): given up " << refusals << ", input units "
+              << givenUp.inputUnits << ", bags made " << tally(givenUp, MarketStates::LINEN_BAG).crafted << ", sold "
+              << tally(givenUp, MarketStates::LINEN_BAG).sales << ", to a vendor "
+              << AskPathOf(givenUp, MarketStates::LINEN_BAG).vendored << "\n";
+    Check(refusals > 0, "sale inputs, bag market seed 14 (EC47b): the tailor buys no input for bags it lists no more");
     // an invented market with the product, at the live clock and deposit, twice on one seed
     auto const product = std::make_shared<Recipes::RecipeIndex>();
     Check(Recipes::RecipeIndex::Parse(

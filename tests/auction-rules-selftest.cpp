@@ -5754,13 +5754,12 @@ void BuyerShown(bool ok, std::string const& what)
 }
 
 // ---- AH29b, AH29: demand and the bidders (AuctionImperfect.h) ----
-// Demand on planted offers over the visits of many bots, each with its control (ChooseLine, the line's ceiling alone):
-// at or under the reference value every visit buys; above it the share of visits that buy falls as the lot's price
-// rises to the ceiling, where by the ceiling alone every visit buys; none above the ceiling; both bounds carry the
-// worth's factor; the purse decides as by the ceiling; the bag for full bags and an item without a reference value keep
+// Demand on planted offers over the visits of many bots: at or under the reference value every visit buys; above it
+// the share of visits that buy falls as the lot's price rises to the ceiling; none above the ceiling; both bounds carry
+// the worth's factor; the purse bounds what is bought; the bag for full bags and an item without a reference value keep
 // the ceiling; a worth bidder bids the visit's limit less the margin; a draw per bot, visit and item. The bidders by
 // their direction: impatience bids the worth at once, money sense the least raise, the rest near the end; each kind's
-// bid and patience; with the bidders a led lot is on its way
+// bid and patience; a led lot is on its way
 void CheckBuyer()
 {
     AuctionConfig config;
