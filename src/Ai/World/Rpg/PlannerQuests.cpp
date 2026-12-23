@@ -1181,6 +1181,9 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
         for (uint32 const entry : fact.row.act.entries)
             targets.insert(Detail::EntryKey(entry, fact.row.act.how == ActHow::Click));
     }
+    // The creatures whose kills credit another one, which the index seeks where that one is not to be killed
+    for (KillCreditSource const& source : input.uses.killCredits)
+        targets.insert(Detail::EntryKey(source.creature, false));
     for (HitCredit const& hit : input.uses.hitCredits)
         targets.insert(Detail::EntryKey(hit.entry, hit.isObject));
     for (HandUse const& use : input.uses.handUses)
