@@ -199,7 +199,13 @@ DEBUFF_ENEMY_ACTION(CastVampiricTouchOnAttackerAction, "vampiric touch");
 DEBUFF_CHECKISOWNER_ACTION(CastDevouringPlagueAction, "devouring plague");
 DEBUFF_ACTION(CastHexOfWeaknessAction, "hex of weakness");
 BUFF_ACTION(CastShadowguardAction, "shadowguard");
-HEAL_ACTION(CastDesperatePrayerAction, "desperate prayer");
+// Against players a priest in Shadowform, which refuses the prayer, leaves the form for it (PvP survival VR18)
+class CastDesperatePrayerAction : public CastHealingSpellAction
+{
+public:
+    CastDesperatePrayerAction(PlayerbotAI* botAI) : CastHealingSpellAction(botAI, "desperate prayer") {}
+    bool Execute(Event event) override;
+};
 SPELL_ACTION_U(CastStarshardsAction, "starshards",
                (AI_VALUE2(uint8, "mana", "self target") > 50 && AI_VALUE(Unit*, "current target") &&
                 AI_VALUE2(float, "distance", "current target") > 15.0f));
