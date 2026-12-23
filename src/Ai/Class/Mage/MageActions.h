@@ -384,6 +384,18 @@ public:
     CastFrostfireBoltAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "frostfire bolt") {}
 };
 
+// The Water Elemental's Freeze at the current target's place. The elemental that Glyph of Eternal Water does not bind
+// is a guardian, no pet, and its Freeze is no autocast spell, so no pet action casts it
+class ElementalFreezeAction : public Action
+{
+public:
+    ElementalFreezeAction(PlayerbotAI* botAI) : Action(botAI, "elemental freeze") {}
+
+    std::string const GetTargetName() override { return "current target"; }
+    bool isUseful() override;
+    bool Execute(Event event) override;
+};
+
 class CastIceLanceAction : public CastSpellAction
 {
 public:

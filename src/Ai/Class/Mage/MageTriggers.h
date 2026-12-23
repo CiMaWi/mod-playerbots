@@ -141,6 +141,21 @@ public:
     bool IsActive() override;
 };
 
+// The current target stands frozen by whatever effect (the core's aura state), or it does not
+class TargetFrozenTrigger : public Trigger
+{
+public:
+    TargetFrozenTrigger(PlayerbotAI* botAI, bool frozen)
+        : Trigger(botAI, frozen ? "target frozen" : "target not frozen"), frozen(frozen)
+    {
+    }
+
+    bool IsActive() override;
+
+private:
+    bool const frozen;
+};
+
 // The bot's active talents hold a rank of Improved Scorch, so its Scorch leaves the crit debuff
 class ImprovedScorchTalentTrigger : public Trigger
 {

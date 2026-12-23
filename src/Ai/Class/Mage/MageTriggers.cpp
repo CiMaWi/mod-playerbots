@@ -140,3 +140,9 @@ bool FlamestrikeNearbyTrigger::IsActive()
     }
     return false;
 }
+
+bool TargetFrozenTrigger::IsActive()
+{
+    Unit* const target = AI_VALUE(Unit*, "current target");
+    return target && target->HasAuraState(AURA_STATE_FROZEN) == frozen;
+}

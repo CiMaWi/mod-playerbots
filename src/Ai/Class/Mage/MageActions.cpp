@@ -5,8 +5,12 @@
  */
 
 #include "MageActions.h"
+
+#include <cmath>
+
 #include "LeapLanding.h"
 #include "NaturalTurn.h"
+#include "PetDefines.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
@@ -15,7 +19,11 @@
 #include "SurvivalPick.h"
 #include "Timer.h"
 #include "UseItemAction.h"
-#include <cmath>
+
+namespace
+{
+constexpr uint32 ELEMENTAL_FREEZE = 33395;
+}
 
 bool CastManaShieldAction::isUseful()
 {
@@ -238,4 +246,31 @@ bool CastConjureConsumableAction::isPossible()
     SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(UsableRank());
     return spellInfo &&
            static_cast<int32>(bot->GetPower(POWER_MANA)) >= spellInfo->CalcPowerCost(bot, spellInfo->GetSchoolMask());
+}
+
+bool ElementalFreezeAction::isUseful()
+{
+    Guardian* const elemental = bot->GetGuardianPet();
+    Unit* const target = GetTarget();
+    if (!elemental || elemental->GetEntry() != NPC_WATER_ELEMENTAL_TEMP || !elemental->IsAlive() || !target)
+        return false;
+
+    SpellInfo const* const freeze = sSpellMgr->GetSpellInfo(ELEMENTAL_FREEZE);
+    return freeze && !elemental->HasUnitState(UNIT_STATE_CONTROLLED) &&
+           !elemental->GetSpellHistory()->HasCooldown(ELEMENTAL_FREEZE) &&
+           elemental->IsWithinDistInMap(target, freeze->GetMaxRange(false)) && elemental->IsWithinLOSInMap(target);
+}
+
+bool ElementalFreezeAction::Execute(Event /*event*/)
+{
+    Guardian* const elemental = bot->GetGuardianPet();
+    Unit* const target = GetTarget();
+    if (!elemental || !target)
+        return false;
+
+    // The bolt under way gives way to it
+    elemental->InterruptNonMeleeSpells(false);
+    elemental->CastSpell(target->GetPositionX(), target->GetPositionY(), target->GetPositionZ(), ELEMENTAL_FREEZE,
+                         false);
+    return elemental->GetSpellHistory()->HasCooldown(ELEMENTAL_FREEZE);
 }

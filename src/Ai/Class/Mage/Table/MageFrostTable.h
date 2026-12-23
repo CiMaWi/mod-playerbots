@@ -41,13 +41,13 @@ inline constexpr auto FrostRows = spec::Rows(
     // Brain Freeze: Frostfire Bolt, Fireball where it is not learned
     spec::Proc("frostfire bolt", "fireball!", spec::Subject::Target),
     spec::Proc("fireball", "fireball!", spec::Subject::Target), ArmorRows,
-    // Deep Freeze and Ice Lance on Fingers of Frost or a frozen target (Shatter, KC.51)
+    // Deep Freeze and Ice Lance on Fingers of Frost or a target that any effect freezes (Shatter, KC.51); on a player
+    // who is not frozen the elemental's Freeze between them (class matchups VM10)
     spec::Proc("deep freeze", "fingers of frost", spec::Subject::Target),
-    spec::Cooldown("deep freeze", spec::CooldownUse::Damage).When(spec::TargetHas("frostbite", spec::Owner::Any)),
-    spec::Cooldown("deep freeze", spec::CooldownUse::Damage).When(spec::TargetHas("frost nova", spec::Owner::Any)),
+    spec::Cooldown("deep freeze", spec::CooldownUse::Damage).When(spec::Trigger("target frozen")),
+    spec::Spender("elemental freeze").When(spec::TargetIsPlayer(), spec::Trigger("target not frozen")),
     spec::Proc("ice lance", "fingers of frost", spec::Subject::Target),
-    spec::Spender("ice lance").When(spec::TargetHas("frostbite", spec::Owner::Any)),
-    spec::Spender("ice lance").When(spec::TargetHas("frost nova", spec::Owner::Any)),
+    spec::Spender("ice lance").When(spec::Trigger("target frozen")),
     // the old defaults; Ice Lance while moving
     spec::Spender("frostbolt"), spec::Spender("ice lance"), spec::Spender("fire blast"), spec::Spender("fireball"),
     // Filler

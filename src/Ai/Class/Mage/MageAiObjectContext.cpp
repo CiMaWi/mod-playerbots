@@ -94,6 +94,8 @@ public:
         creators["remove curse"] = &MageTriggerFactoryInternal::remove_curse;
         creators["remove curse on party"] = &MageTriggerFactoryInternal::remove_curse_on_party;
         creators["tactic interrupt counterspell"] = &MageTriggerFactoryInternal::tactic_interrupt_counterspell;
+        creators["target frozen"] = &MageTriggerFactoryInternal::target_frozen;
+        creators["target not frozen"] = &MageTriggerFactoryInternal::target_not_frozen;
         creators["no focus magic"] = &MageTriggerFactoryInternal::no_focus_magic;
         creators["flamestrike nearby"] = &MageTriggerFactoryInternal::flamestrike_nearby;
         creators["icy veins on cd"] = &MageTriggerFactoryInternal::icy_veins_on_cd;
@@ -118,6 +120,8 @@ private:
     {
         return new TacticInterruptTrigger(botAI, new CounterspellInterruptSpellTrigger(botAI));
     }
+    static Trigger* target_frozen(PlayerbotAI* botAI) { return new TargetFrozenTrigger(botAI, true); }
+    static Trigger* target_not_frozen(PlayerbotAI* botAI) { return new TargetFrozenTrigger(botAI, false); }
     static Trigger* no_focus_magic(PlayerbotAI* botAI) { return new NoFocusMagicTrigger(botAI); }
     static Trigger* flamestrike_nearby(PlayerbotAI* botAI) { return new FlamestrikeNearbyTrigger(botAI); }
     static Trigger* icy_veins_on_cd(PlayerbotAI* botAI) { return new IcyVeinsCooldownTrigger(botAI); }
@@ -140,6 +144,7 @@ public:
         creators["slow"] = &MageAiObjectContextInternal::slow;
         creators["frostbolt"] = &MageAiObjectContextInternal::frostbolt;
         creators["frostfire bolt"] = &MageAiObjectContextInternal::frostfire_bolt;
+        creators["elemental freeze"] = &MageAiObjectContextInternal::elemental_freeze;
         creators["ice lance"] = &MageAiObjectContextInternal::ice_lance;
         creators["deep freeze"] = &MageAiObjectContextInternal::deep_freeze;
         creators["blizzard"] = &MageAiObjectContextInternal::blizzard;
@@ -208,6 +213,7 @@ private:
     static Action* slow(PlayerbotAI* botAI) { return new CastSpellAction(botAI, "slow"); }
     static Action* frostbolt(PlayerbotAI* botAI) { return new CastFrostboltAction(botAI); }
     static Action* frostfire_bolt(PlayerbotAI* botAI) { return new CastFrostfireBoltAction(botAI); }
+    static Action* elemental_freeze(PlayerbotAI* botAI) { return new ElementalFreezeAction(botAI); }
     static Action* ice_lance(PlayerbotAI* botAI) { return new CastIceLanceAction(botAI); }
     static Action* deep_freeze(PlayerbotAI* botAI) { return new CastDeepFreezeAction(botAI); }
     static Action* blizzard(PlayerbotAI* botAI) { return new CastBlizzardAction(botAI); }
