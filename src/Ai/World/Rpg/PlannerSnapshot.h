@@ -227,6 +227,8 @@ struct Snapshot
     // pole), item ids once each, sorted
     std::vector<std::uint32_t> knownRecipes;
     std::vector<std::uint32_t> toolsHeld;
+    // WPC42: those of them cast once per wait (Recipes::Waits) whose wait runs, sorted
+    std::vector<std::uint32_t> coolingRecipes;
     // The skill path's held materials (WR11): bags and bank, by item; the upkeep stock keeps only its own kinds
     std::vector<MaterialHeld> materials;
     // The items a held stack takes another of, the bags of their own kind included: what a lap may still take without
@@ -281,8 +283,8 @@ struct Snapshot
                gatherRefused.capacity() * sizeof(WorldTravel::SightPoint) +
                places.memory.places.capacity() * sizeof(GatherPlaces::Place) +
                places.memory.waiting.capacity() * sizeof(GatherPlaces::Waiting) +
-               standings.capacity() * sizeof(Recipes::Standing) + ladders.capacity() * sizeof(ProfessionRung) +
-               materials.capacity() * sizeof(MaterialHeld) +
+               coolingRecipes.capacity() * sizeof(std::uint32_t) + standings.capacity() * sizeof(Recipes::Standing) +
+               ladders.capacity() * sizeof(ProfessionRung) + materials.capacity() * sizeof(MaterialHeld) +
                (knownClassSpells.capacity() + knownRidingSpells.capacity() + canLearnClassSpells.capacity() +
                 canLearnRidingSpells.capacity() + offListMetClassSpells.capacity()) *
                    sizeof(std::uint64_t);

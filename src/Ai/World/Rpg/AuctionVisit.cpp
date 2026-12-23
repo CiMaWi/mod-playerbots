@@ -1564,6 +1564,12 @@ void BuildSaleOrders(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot con
     bool mailbox = false;
     uint64 committed = 0;
     std::vector<uint32> taken;  // the inputs of the products chosen
+    std::vector<uint64> waits;  // WPC42: the waits the path's queue and the products chosen cast in
+    if (path)
+        for (SkillPath::Craft const& craft : path->queue)
+            if (Recipes::Recipe const* queued = craft.source ? nullptr : recipes->RecipeOf(craft.spell))
+                if (uint64 const wait = Recipes::WaitKey(*queued))
+                    waits.push_back(wait);
     for (Recipes::Recipe const& recipe : recipes->Recipes())
     {
         if (recipe.effect != Recipes::Effect::Make || !recipe.product || recipe.reagents.empty())
@@ -1575,6 +1581,10 @@ void BuildSaleOrders(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot con
                         [&recipe](AuctionRules::BuyLine const& line) { return line.item == recipe.product; }) ||
             std::any_of(recipe.reagents.begin(), recipe.reagents.end(), [&taken](Recipes::ItemCount const& reagent)
                         { return std::find(taken.begin(), taken.end(), reagent.item) != taken.end(); }))
+            continue;
+        // WPC42: a craft cast once per wait is bought for only where that cast is free, and for one cast
+        uint64 const wait = Recipes::WaitKey(recipe);
+        if (wait && (std::find(waits.begin(), waits.end(), wait) != waits.end() || Cooling(bot, recipe)))
             continue;
         if (!proceeds)
         {
@@ -1613,10 +1623,14 @@ void BuildSaleOrders(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot con
         own.held = bot->GetItemCount(recipe.product, true) +
                    BankMail::UnitsOf(botAI->bankMail.mail.units, recipe.product) +
                    SaleInputs::HeldCasts(reagents) * each;
+        if (wait && SaleInputs::HeldCasts(reagents))
+            continue;  // the bags hold the inputs of its one cast
 
         SaleInputs::Input in;
         in.askedUnits = entry->unmet.units;
         in.openUnits = SaleInputs::OpenUnits(*entry, own);
+        if (wait)
+            in.openUnits = std::min(in.openUnits, each);
         // An input to buy is weighed by the lots as this order would pay them: one herb wanted of a lot of 19 costs the
         // lot
         uint32 const ownCasts = SaleInputs::HeldCasts(reagents);
@@ -1647,6 +1661,8 @@ void BuildSaleOrders(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot con
         if (!here || !plan.choice.casts)
             continue;
         committed += plan.choice.spendCap;
+        if (wait)
+            waits.push_back(wait);
         plan.order.spell = recipe.spell;
         plan.order.product = recipe.product;
         for (SaleInputs::OrderInput const& input : plan.order.inputs)

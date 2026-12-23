@@ -103,7 +103,7 @@ std::optional<CraftOrder> SaleOrderCraft(PlayerbotAI* botAI, Player* bot, SaleIn
     uint32 casts = SaleInputs::CastsOf(order);
     for (SaleInputs::OrderInput const& input : order.inputs)
         casts = std::min(casts, bot->GetItemCount(input.item, false) / input.perCast);
-    if (!casts || RecordRefuses(botAI, bot, order.spell, 0, recipe))
+    if (!casts || Cooling(bot, *recipe) || RecordRefuses(botAI, bot, order.spell, 0, recipe))
         return std::nullopt;
     return CraftOrder{order.spell, 0, recipe->focus, casts, 0, SaleInputs::MadeCopperEach(order, casts)};
 }
@@ -151,7 +151,7 @@ std::optional<CraftOrder> QueuedCraft(PlayerbotAI* botAI, std::size_t from, std:
             return CraftOrder{craft.spell, craft.source, 0, std::min(casts, stacks)};
         }
         Recipes::Recipe const* recipe = index->RecipeOf(craft.spell);
-        if (!recipe || !bot->HasSpell(Recipes::CastSpell(craft.spell)))
+        if (!recipe || !bot->HasSpell(Recipes::CastSpell(craft.spell)) || Cooling(bot, *recipe))
             continue;
         for (Recipes::ItemCount const& reagent : recipe->reagents)
             if (reagent.count)

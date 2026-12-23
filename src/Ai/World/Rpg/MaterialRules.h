@@ -465,8 +465,10 @@ private:
                 continue;
             choice.Offer(DropCost(row, _bot));
         }
+        // WPC42: a craft with a wait makes one lot per wait, never a unit's price for any number of them
         for (std::size_t const at : _index.MadeBy(item))
-            choice.Offer(depth ? Made(solver, _index.Recipes()[at], depth - 1) : BlockedBy(Cause::Bound));
+            if (!Recipes::Waits(_index.Recipes()[at]))
+                choice.Offer(depth ? Made(solver, _index.Recipes()[at], depth - 1) : BlockedBy(Cause::Bound));
         for (std::size_t const at : _index.YieldedBy(item))
             choice.Offer(depth ? Processed(solver, _index.Processes()[at], item, depth - 1) : BlockedBy(Cause::Bound));
         return choice.Result();

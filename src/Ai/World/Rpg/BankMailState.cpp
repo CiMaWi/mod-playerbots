@@ -138,11 +138,11 @@ std::string DescribeVisitCounters(VisitKind kind, uint32 started, VisitEndCounte
         each += Acore::StringFormat("{}{} {}", each.empty() ? "" : ", ", VisitEndWord(kind, end), count(end));
     }
     // The craft visit's own ends; its no spot is no station of the focus on the map, its no station the one found gone
-    std::string const own =
-        kind != VisitKind::Craft
-            ? std::string()
-            : Acore::StringFormat(", no materials {}, no station {}, bags full {}", count(VisitEnd::NoMaterials),
-                                  count(VisitEnd::NoStation), count(VisitEnd::BagsFull));
+    std::string const own = kind != VisitKind::Craft
+                                ? std::string()
+                                : Acore::StringFormat(", no materials {}, no station {}, bags full {}, cooling {}",
+                                                      count(VisitEnd::NoMaterials), count(VisitEnd::NoStation),
+                                                      count(VisitEnd::BagsFull), count(VisitEnd::Cooling));
     char const* const noSpot = kind == VisitKind::Mail      ? "no mailbox"
                                : kind == VisitKind::Bank    ? "no banker"
                                : kind == VisitKind::Auction ? "no auctioneer"

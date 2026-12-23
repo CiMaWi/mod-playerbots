@@ -308,7 +308,8 @@ void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const
         return;
 
     // The chosen stretch's line when it is a crafter's that lags its reference (the session's own test), and its next
-    // craft that gives a point; none leaves the recipe 0 (no_recipe)
+    // craft that gives a point; none leaves the recipe 0 (no_recipe). A craft cast once per wait is no run of casts
+    // (WPC42): the stop makes it from the queue
     SkillPath::Stretch const& stretch = path->weighed[path->chosen];
     auto const state =
         std::find_if(path->session.begin(), path->session.end(),
@@ -317,8 +318,14 @@ void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const
         return;
     uint32 const value = bot->GetSkillValue(stretch.skill);
     line.LagPoints = SessionRules::Lag(state->reference, value);
-    auto const next = std::find_if(stretch.steps.begin(), stretch.steps.end(), [value](SkillPath::PathStep const& step)
-                                   { return step.kind == SkillPath::StepKind::Craft && step.to > value; });
+    auto const next = std::find_if(stretch.steps.begin(), stretch.steps.end(),
+                                   [value, &index](SkillPath::PathStep const& step)
+                                   {
+                                       if (step.kind != SkillPath::StepKind::Craft || step.to <= value)
+                                           return false;
+                                       Recipes::Recipe const* made = index->RecipeOf(step.id);
+                                       return !made || !Recipes::Waits(*made);
+                                   });
     Recipes::Recipe const* recipe = next != stretch.steps.end() ? index->RecipeOf(next->id) : nullptr;
     if (!line.LagPoints || !recipe)
         return;

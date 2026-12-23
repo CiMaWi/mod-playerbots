@@ -764,11 +764,12 @@ inline void CheckWords(Checker& checker)
 
     // The craft visit's own ends (professions WR1): reached by the visit, so no interruption; each with its word
     bool craftEnds = true;
-    for (VisitEnd end : {VisitEnd::NoMaterials, VisitEnd::NoStation, VisitEnd::BagsFull})
+    for (VisitEnd end : {VisitEnd::NoMaterials, VisitEnd::NoStation, VisitEnd::BagsFull, VisitEnd::Cooling})
         craftEnds = craftEnds && !IsInterruption(end) && EquipsAfter(end) && end < VisitEnd::Combat;
     checker.Check(craftEnds && VisitEndWord(VisitKind::Craft, VisitEnd::NoMaterials) == std::string("no_materials") &&
                       VisitEndWord(VisitKind::Craft, VisitEnd::NoStation) == std::string("no_station") &&
                       VisitEndWord(VisitKind::Craft, VisitEnd::BagsFull) == std::string("bags_full") &&
+                      VisitEndWord(VisitKind::Craft, VisitEnd::Cooling) == std::string("cooling") &&
                       VisitEndWord(VisitKind::Mail, VisitEnd::NoSpot) == std::string("no_mailbox") &&
                       VisitEndWord(VisitKind::Bank, VisitEnd::NoSpot) == std::string("no_banker"),
                   "the craft ends are the visit's own, each with its word; mail and bank keep theirs");

@@ -2309,6 +2309,195 @@ void CheckSaleClaim()
           "control sale_at_loss: a chain for sale where the bars fetch more (caught)");
 }
 
+// WPC42 (WPC.35): a craft with a wait is made once per wait. Two transmutes of one category (310, 20 h) and a plain
+// recipe. (a) for sale: one cast, the better net; the other's product by a recipe without a wait. (b) for skill: one
+// cast in the climb, the cheaper, a plain recipe the rest. (c) none while either cools. (d) no stretch of transmutes
+// alone. (e) none where a cast may give no skill-up. (f) a wait of the spell's own. (g) no material priced or expanded
+// by a transmute. (h) a world without waits: equal output. Controls category_ignored, wait_ignored
+void CheckWaits()
+{
+    constexpr std::uint32_t AIR = 7082;
+    constexpr std::uint32_t FIRE = 7078;
+    constexpr std::uint32_t WATER = 7080;
+    constexpr std::uint32_t UNDEATH = 12808;
+    constexpr std::uint32_t PLAIN = 9321;
+    constexpr std::uint32_t MILE = 9323;
+    constexpr std::uint32_t R_FIRE = 17559;
+    constexpr std::uint32_t R_UNDEATH = 17564;
+    constexpr std::uint32_t R_PLAIN = 9320;
+    constexpr std::uint32_t R_MILE = 9322;
+    constexpr std::uint32_t TRANSMUTE = 310;
+    constexpr std::uint32_t TWENTY_HOURS = 72000;
+    World world = HandWorld();
+    world.recipes = {MakeRecipe(SMITH, R_FIRE, FIRE, {{AIR, 1}}, 60, 100, 1500),
+                     MakeRecipe(SMITH, R_UNDEATH, UNDEATH, {{WATER, 1}}, 60, 100, 1500),
+                     MakeRecipe(SMITH, R_PLAIN, PLAIN, {{THREAD, 1}}, 60, 100, 1500),
+                     MakeRecipe(SMITH, R_MILE, MILE, {{HIDE, 1}}, 60, 100, 1500)};
+    for (std::size_t at = 0; at < 2; ++at)
+    {
+        world.recipes[at].cooldownCategory = TRANSMUTE;
+        world.recipes[at].categorySeconds = TWENTY_HOURS;
+    }
+    Trainer(world.recipes[3], 40, 100);
+    for (std::uint32_t const id : {AIR, FIRE, WATER, UNDEATH, PLAIN, MILE})
+        world.items.push_back(Fact(id));
+    world.vendors = {{THREAD, 50, 1, 3, 0}, {AIR, 2, 1, 1, 0}, {WATER, 1, 1, 1, 0}};
+    PathBot bot = HandBot();
+    bot.skills = {{SMITH, 30, 75}};
+    bot.knownRecipes = {R_FIRE, R_UNDEATH, R_PLAIN};
+    auto const castsOf = [](std::vector<Craft> const& queue, std::uint32_t spell)
+    {
+        std::uint32_t casts = 0;
+        for (Craft const& craft : queue)
+            casts += craft.spell == spell ? craft.casts : 0;
+        return casts;
+    };
+
+    // (a) for sale: undeath sells dearer than fire; ten of each input held
+    auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+    for (auto const& [item, price] : {std::pair{FIRE, 5000u}, {UNDEATH, 9000u}, {AIR, 2u}, {WATER, 1u}})
+    {
+        AuctionIndex::TypicalPrice& typical = snapshot->items[item].typical;
+        typical.unitPrice = price;
+        typical.sample = 10;
+        typical.weight = 10.0;
+        snapshot->items[item].record = {10.0, 24.0};
+    }
+    Market::View const market{snapshot, {}, {}, {}};
+    auto const saleOf = [&](World const& from, PathBot const& seller, Fault fault)
+    {
+        RecipeIndex const index = from.Index();
+        PathWorld paths = WorldOf(index, from, fault);
+        paths.market = market;
+        Weigher const weigher(seller, paths);
+        Path path;
+        weigher.TakeClaims(path, weigher.Claim(path));
+        return path.queue;
+    };
+    PathBot seller = bot;
+    seller.held = {{AIR, 10}, {WATER, 10}, {THREAD, 10}};
+    PathBot cools = seller;
+    cools.cooling = {R_FIRE};
+    std::vector<Craft> const sold = saleOf(world, seller, Fault::None);
+    std::vector<Craft> const each = saleOf(world, seller, Fault::CategoryIgnored);
+    std::vector<Craft> const often = saleOf(world, seller, Fault::WaitIgnored);
+    std::vector<Craft> const none = saleOf(world, cools, Fault::None);
+    std::vector<Craft> const other = saleOf(world, cools, Fault::CategoryIgnored);
+    World second = world;  // fire by a recipe without a wait too, dearer by its thread
+    second.recipes.push_back(MakeRecipe(SMITH, 17999, FIRE, {{THREAD, 1}}, 60, 100, 1500));
+    PathBot two = seller;
+    two.knownRecipes.push_back(17999);
+    std::vector<Craft> const both = saleOf(second, two, Fault::None);
+    std::cout << "waits (WPC42) sale: " << QueueText(sold) << "; fire cools " << QueueText(none)
+              << "; fire made plainly " << QueueText(both) << "; control category_ignored " << QueueText(each)
+              << ", cooling " << QueueText(other) << "; control wait_ignored " << QueueText(often) << "\n";
+    Check(sold.size() == 1 && castsOf(sold, R_UNDEATH) == 1 && sold[0].forSale,
+          "waits (a): two transmutes of one category, one cast for sale, the better");
+    Check(none.empty(), "waits (c): no transmute for sale while one of its category cools");
+    Check(castsOf(both, R_UNDEATH) == 1 && !castsOf(both, R_FIRE) && castsOf(both, 17999) > 1,
+          "waits (a): the product whose transmute lost the wait is made by its other recipe");
+    Check(castsOf(each, R_FIRE) == 1 && castsOf(each, R_UNDEATH) == 1 && castsOf(other, R_UNDEATH) == 1,
+          "control category_ignored: a cast of each transmute, and one while the category cools (caught)");
+    Check(castsOf(often, R_UNDEATH) > 1, "control wait_ignored: many casts of one transmute (caught)");
+
+    // (b) to (e): the climb from 30 to 50 and its casts of the bags
+    auto const climbOf =
+        [&](World const& from, PathBot const& climber, Fault fault, std::uint32_t at = 30, std::uint32_t to = 50)
+    {
+        RecipeIndex const index = from.Index();
+        PathWorld const paths = WorldOf(index, from, fault);
+        return Weigher(climber, paths).Climb(SMITH, at, to);
+    };
+    auto const stepsOf = [](Stretch const& stretch, std::uint32_t spell)
+    {
+        double casts = 0.0;
+        for (PathStep const& step : stretch.steps)
+            casts += step.kind == StepKind::Craft && step.id == spell ? step.casts : 0.0;
+        return casts;
+    };
+    PathBot cooling = bot;
+    cooling.cooling = {R_FIRE};
+    PathBot alone = bot;
+    alone.knownRecipes = {R_FIRE, R_UNDEATH};
+    World bare = world;
+    bare.recipes.erase(bare.recipes.begin() + 2, bare.recipes.end());
+    Stretch const climb = climbOf(world, bot, Fault::None);
+    Stretch const blocked = climbOf(world, cooling, Fault::None);
+    Stretch const only = climbOf(bare, alone, Fault::None);
+    Stretch const late = climbOf(world, bot, Fault::None, 65, 75);
+    Stretch const apiece = climbOf(world, bot, Fault::CategoryIgnored);
+    Stretch const free = climbOf(world, bot, Fault::WaitIgnored);
+    Stretch const freeOnly = climbOf(bare, alone, Fault::WaitIgnored);
+    std::cout << "waits climb 30-50, casts undeath/fire/plain: " << stepsOf(climb, R_UNDEATH) << "/"
+              << stepsOf(climb, R_FIRE) << "/" << stepsOf(climb, R_PLAIN) << "; cooling " << stepsOf(blocked, R_UNDEATH)
+              << "/" << stepsOf(blocked, R_FIRE) << "/" << stepsOf(blocked, R_PLAIN) << "; transmutes alone "
+              << ReasonWord(only.reason) << " at " << only.blockedAt << "; controls " << stepsOf(apiece, R_UNDEATH)
+              << "/" << stepsOf(apiece, R_FIRE) << ", " << stepsOf(free, R_UNDEATH) << "/" << stepsOf(free, R_FIRE)
+              << "\n";
+    Check(climb.reason == Reason::Open && Near(stepsOf(climb, R_UNDEATH), 1.0) && Near(stepsOf(climb, R_FIRE), 0.0) &&
+              Near(stepsOf(climb, R_PLAIN), 19.0),
+          "waits (b): one transmute in the climb, the cheaper; the plain recipe the rest");
+    Check(blocked.reason == Reason::Open && Near(stepsOf(blocked, R_UNDEATH) + stepsOf(blocked, R_FIRE), 0.0),
+          "waits (c): no transmute in the climb while the category cools");
+    Check(only.reason == Reason::NoSource && only.blockedAt == 31,
+          "waits (d): a stretch of transmutes alone is blocked");
+    Check(late.reason == Reason::Open && Near(stepsOf(late, R_UNDEATH) + stepsOf(late, R_FIRE), 0.0),
+          "waits (e): no transmute where one cast may give no skill-up");
+    Check(Near(stepsOf(apiece, R_UNDEATH), 1.0) && Near(stepsOf(apiece, R_FIRE), 1.0),
+          "control category_ignored: the climb casts each transmute (caught)");
+    Check(stepsOf(free, R_UNDEATH) > 1.0 && freeOnly.reason == Reason::Open,
+          "control wait_ignored: the climb casts one transmute again and again, and of transmutes alone (caught)");
+
+    // the whole path of a climber: the queue holds the one cast, the wants one unit; a use takes the wait first
+    PathBot climber = bot;
+    climber.climbs = {SMITH};
+    climber.held = {{WATER, 10}, {AIR, 10}};
+    RecipeIndex const index = world.Index();
+    Path const path = Weigh(climber, WorldOf(index, world));
+    PathBot user = climber;
+    user.consumables = {{FIRE, 5, 0, 100.0f}};
+    Path const used = Weigh(user, WorldOf(index, world));
+    Path const usedFree = Weigh(user, WorldOf(index, world, Fault::WaitIgnored));
+    std::cout << "waits path: " << QueueText(path.queue) << "; five fires used " << QueueText(used.queue)
+              << "; control wait_ignored " << QueueText(usedFree.queue) << "\n";
+    Check(path.chosen >= 0 && castsOf(path.queue, R_UNDEATH) == 1 && !castsOf(path.queue, R_FIRE),
+          "waits (b): the queue casts the climb's one transmute");
+    Check(castsOf(used.queue, R_FIRE) == 1 && !castsOf(used.queue, R_UNDEATH),
+          "waits: a use takes the wait, the climb's transmute is not queued beside it");
+    Check(castsOf(usedFree.queue, R_FIRE) > 1, "control wait_ignored: a use casts as often as it wants (caught)");
+
+    // (f) a wait of the spell's own (Brilliant Glass): each its own cast
+    World own = world;
+    for (std::size_t at = 0; at < 2; ++at)
+    {
+        own.recipes[at].cooldownCategory = 0;
+        own.recipes[at].categorySeconds = 0;
+        own.recipes[at].cooldownSeconds = TWENTY_HOURS;
+    }
+    std::vector<Craft> const apart = saleOf(own, seller, Fault::None);
+    std::vector<Craft> const oneCools = saleOf(own, cools, Fault::None);
+    Check(castsOf(apart, R_FIRE) == 1 && castsOf(apart, R_UNDEATH) == 1 && !castsOf(oneCools, R_FIRE) &&
+              castsOf(oneCools, R_UNDEATH) == 1,
+          "waits (f): spells with waits of their own are cast once each, and one cools alone");
+
+    // (g) the material rules; (h) the same world with the waits taken off
+    World plain = world;
+    for (Recipe& recipe : plain.recipes)
+        recipe.cooldownCategory = recipe.categorySeconds = 0;
+    RecipeIndex const plainIndex = plain.Index();
+    Materials::Bot pricing;
+    pricing.skills = {{SMITH, 30u}};
+    std::set<std::uint32_t> const known = {R_FIRE, R_UNDEATH};
+    pricing.known = &known;
+    Check(Materials::Pricer(index, pricing).UnitCost(FIRE).Blocked() &&
+              Materials::Pricer(plainIndex, pricing).UnitCost(FIRE).kind == Materials::Kind::Made,
+          "waits (g): no material is priced by a transmute; the same recipe without its wait is");
+    std::string const before = Describe(Weigh(user, WorldOf(plainIndex, plain, Fault::WaitIgnored)));
+    Check(Describe(Weigh(user, WorldOf(plainIndex, plain))) == before &&
+              QueueText(saleOf(plain, seller, Fault::None)) == QueueText(often),
+          "waits (h): a world without waits gives equal output");
+}
+
 // Economy EC19 (EC.13, EC.14): a craft for sale makes what buyers want. Ninety bars held; a bag (three bars) buyers
 // asked for and found no lot of, a pouch (one bar) others list and nobody buys or asks for (w7's cooked food). (a) bags
 // for sale, a lot of the four units asked for, priced at the asks' median limit; no pouch. Control asks_blind (today's
@@ -4329,6 +4518,7 @@ int main(int argc, char** argv)
     CheckDisenchantOutlet();
     CheckProcessingClaims();
     CheckSaleClaim();
+    CheckWaits();
     CheckFirstLot();
     CheckSaleAsks();
     CheckResearch();

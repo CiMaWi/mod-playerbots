@@ -219,6 +219,8 @@ std::optional<VisitEnd> EndOfVerdict(CraftRules::Verdict verdict)
         case CraftRules::Verdict::NoMaterials:
         case CraftRules::Verdict::NoTool:
             return VisitEnd::NoMaterials;
+        case CraftRules::Verdict::Cooling:
+            return VisitEnd::Cooling;
         case CraftRules::Verdict::BagsFull:
             return VisitEnd::BagsFull;
         case CraftRules::Verdict::NoStation:
@@ -301,6 +303,7 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
                           : end == VisitEnd::NoMaterials ? Reason::NoSource
                           : end == VisitEnd::NoStation || end == VisitEnd::NoSpot || end == VisitEnd::Unreached
                               ? Reason::NoStation
+                          : end == VisitEnd::Cooling  ? Reason::Cooling
                           : end != VisitEnd::Done     ? Reason::Locked
                           : visit.lastResult >= 0     ? Reason::NotReady
                           : enchant && !visit.refused ? Reason::NotWorthIt
@@ -413,7 +416,8 @@ std::optional<VisitEnd> CheckCast(Player* bot, CraftVisitData& visit, Item*& tar
         Recipes::Recipe const* recipe = RecipeOf(*index, visit.spell);
         if (!recipe)
             return VisitEnd::Done;
-        CraftRules::RecipeView const view = ViewOf(*recipe);
+        CraftRules::RecipeView view = ViewOf(*recipe);
+        view.cooling = Cooling(bot, *recipe);
         if (std::optional<VisitEnd> const end = EndOfVerdict(CraftRules::Check(view, BagsOf(bot, view, true))))
             return end;
         // WPC34: an enchant goes on a worn piece of the bot's own; with none that takes it nothing is cast
@@ -697,6 +701,13 @@ CraftRules::OwnFire OwnFireOf(Player* bot, uint32 focus)
         if (category && !bot->HasItemTotemCategory(category))
             return OwnFire::None;
     return bot->GetSpellHistory()->HasCooldown(info) ? OwnFire::Cooling : OwnFire::Ready;
+}
+
+bool Cooling(Player* bot, Recipes::Recipe const& recipe)
+{
+    SpellInfo const* info =
+        Recipes::Waits(recipe) ? sSpellMgr->GetSpellInfo(Recipes::CastSpell(recipe.spell)) : nullptr;
+    return info && bot->GetSpellHistory()->HasCooldown(info);
 }
 
 bool FireBurnsNear(Player* bot, uint32 focus)

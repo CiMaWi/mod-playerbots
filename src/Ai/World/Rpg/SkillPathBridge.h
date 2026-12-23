@@ -124,6 +124,7 @@ inline SkillPath::PathBot BotOf(Snapshot const& snapshot, SkillPath::PathInputs 
             bot.skills.push_back({skill.id, skill.value, skill.max});
     bot.knownRecipes = snapshot.knownRecipes;
     bot.standings = snapshot.standings;
+    bot.cooling = snapshot.coolingRecipes;
     bot.toolsHeld = snapshot.toolsHeld;
     bot.categoriesHeld = categories;
     for (Planner::MaterialHeld const& held : snapshot.materials)

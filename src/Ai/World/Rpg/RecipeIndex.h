@@ -718,6 +718,26 @@ struct Recipe
     [[nodiscard]] std::uint32_t Green() const { return (yellow + grey) / 2; }
 };
 
+// WPC42: a wait this long (seconds) makes a craft one cast per wait. Every craft with a wait has one of 4 hours or
+// more; a shorter one is no craft's (Basic Campfire's five minutes, Lifeblood)
+constexpr std::uint32_t LONG_WAIT_SECONDS = 3600;
+
+// Whether a recipe is cast once per wait
+inline bool Waits(Recipe const& recipe)
+{
+    return std::max(recipe.cooldownSeconds, recipe.categorySeconds) >= LONG_WAIT_SECONDS;
+}
+
+// The wait a cast of the recipe starts, equal for the recipes that share it: its category, else its spell; 0: none
+inline std::uint64_t WaitKey(Recipe const& recipe)
+{
+    if (!Waits(recipe))
+        return 0;
+    if (recipe.cooldownCategory && recipe.categorySeconds >= LONG_WAIT_SECONDS)
+        return (std::uint64_t(1) << 32) | recipe.cooldownCategory;
+    return CastSpell(recipe.spell);
+}
+
 // WPC35: the vellum an enchant row's scroll is cast on: the core takes a vellum of the spell's subclass whose required
 // level, or item level when that is 0, is at least the spell's BaseLevel (Spell::CheckCast, SPELL_FAILED_LOWLEVEL);
 // the lowest such tier is the cheapest, the lowest id on a tie. 0: the spell takes none

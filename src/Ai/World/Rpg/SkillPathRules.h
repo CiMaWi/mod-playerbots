@@ -113,7 +113,9 @@ enum class Fault : std::uint8_t
     ResearchFree,       // 32: a research spell's fee is left out of the comparison (EC63)
     ResearchUnclaimed,  // 33: a research cast takes reagents the path or a use claims (EC63)
     VendorCount,        // 34: any vendor that lists a recipe item sells it to the bot, for tokens too (before WPC41)
-    StandingIgnored     // 35: a recipe item's standing is not asked for (before WPC41)
+    StandingIgnored,    // 35: a recipe item's standing is not asked for (before WPC41)
+    CategoryIgnored,    // 36: a wait is the spell's own, whatever recipes share its category (WPC42)
+    WaitIgnored         // 37: a recipe with a wait is cast like any other (before WPC42)
 };
 
 inline char const* FaultWord(Fault fault)
@@ -190,6 +192,10 @@ inline char const* FaultWord(Fault fault)
             return "vendor_count";
         case Fault::StandingIgnored:
             return "standing_ignored";
+        case Fault::CategoryIgnored:
+            return "category_ignored";
+        case Fault::WaitIgnored:
+            return "wait_ignored";
         default:
             return "none";
     }
@@ -384,6 +390,7 @@ struct PathBot
     std::vector<Recipes::ItemCount> held;       // bags and bank
     std::vector<std::uint32_t> recipeItems;     // recipe items held that it has not learned
     std::vector<Recipes::Standing> standings;   // its rank with the factions recipe items name, sorted (WPC41)
+    std::vector<std::uint32_t> cooling;         // the known recipes whose wait runs (WPC42, Recipes::Waits)
     std::vector<ConsumableWant> consumables;
     std::vector<UseWant> uses;
     // a test's fixture (constraint anypath): every learnable recipe is a milestone and an open stretch is worth one
@@ -485,11 +492,12 @@ struct ToolGet
     [[nodiscard]] double Value() const { return materials + time + fees; }
 };
 
-// The tools a climb has got so far
+// The tools a climb has got so far, and the waits its casts have taken (WPC42, Recipes::WaitKey)
 struct Acquired
 {
     std::set<std::uint32_t> items;
     std::set<std::uint32_t> categories;
+    std::set<std::uint64_t> waits;
 };
 
 // One way to make the next skill-up: its fields count what one skill-up costs (the casts or takes it takes), which
@@ -510,6 +518,7 @@ struct Option
     std::uint32_t fee{0};        // its full price
     std::vector<ToolGet> tools;  // missing tools got first; their cost is in the fields above, once
     std::uint32_t points{1};     // the points the skill-up gives
+    std::uint64_t wait{0};       // the wait its one cast takes (WPC42); 0: none
 
     // The casts or takes of one skill-up
     [[nodiscard]] double Casts() const { return chance > 0 ? static_cast<double>(PER_MILLE) / chance : 0.0; }
@@ -572,6 +581,10 @@ public:
         for (std::uint32_t const spell : bot.knownRecipes)
             if (_world.index.ScrollOf(spell))
                 _known.insert(Recipes::ScrollKey(spell));
+        for (std::uint32_t const spell : bot.cooling)
+            if (Recipes::Recipe const* recipe = _world.index.RecipeOf(spell))
+                if (std::uint64_t const wait = WaitOf(*recipe))
+                    _cooling.insert(wait);
         _recipeItems.insert(bot.recipeItems.begin(), bot.recipeItems.end());
         _tools.insert(bot.toolsHeld.begin(), bot.toolsHeld.end());
         _categories.insert(bot.categoriesHeld.begin(), bot.categoriesHeld.end());
@@ -1313,6 +1326,13 @@ public:
     }
 
     // The tools got with one of the sources' items: the item and the category it covers
+    // WPC42: the wait a cast of the recipe takes (Recipes::WaitKey); 0: none, it is cast as often as wanted
+    [[nodiscard]] std::uint64_t WaitOf(Recipes::Recipe const& recipe) const
+    {
+        std::uint64_t const wait = _world.fault == Fault::WaitIgnored ? 0 : Recipes::WaitKey(recipe);
+        return wait && _world.fault == Fault::CategoryIgnored ? Recipes::CastSpell(recipe.spell) : wait;
+    }
+
     void Acquire(Acquired& acquired, std::uint32_t item) const
     {
         acquired.items.insert(item);
@@ -1329,6 +1349,13 @@ public:
         Claims claims;
         std::map<std::uint32_t, std::uint32_t> left = _held;
         std::map<std::uint32_t, std::uint32_t> made;
+        // WPC42: one cast per wait over the whole queue, whoever asks first, and none while it runs
+        std::set<std::uint64_t> waits = _cooling;
+        auto const allowed = [&](Recipes::Recipe const& recipe, std::uint32_t wanted)
+        {
+            std::uint64_t const wait = WaitOf(recipe);
+            return !wait ? wanted : waits.count(wait) ? 0u : std::min(wanted, 1u);
+        };
         auto const have = [&](std::uint32_t item)
         {
             auto const a = left.find(item);
@@ -1399,19 +1426,26 @@ public:
             if (!depth || have(item) >= units)
                 return;
             Recipes::Recipe const* maker = KnownMaker(item);
-            if (!maker)
+            if (!maker || !allowed(*maker, 1))
             {
                 process(item, units, forSkill);
                 return;
             }
             std::uint32_t const each = std::max<std::uint32_t>(maker->productCount, 1);
-            std::uint32_t const wanted = (units - have(item) + each - 1) / each;
+            std::uint32_t const wanted = allowed(*maker, (units - have(item) + each - 1) / each);
+            // the wait is the craft's own while its inputs are made: none of them takes it
+            std::uint64_t const wait = WaitOf(*maker);
+            if (wait)
+                waits.insert(wait);
             if (possible(*maker) < wanted)
                 for (Recipes::ItemCount const& reagent : maker->reagents)
                     make(reagent.item, reagent.count * wanted, forSkill, depth - 1);
             std::uint32_t const casts = std::min(wanted, possible(*maker));
             if (!casts)
+            {
+                waits.erase(wait);
                 return;
+            }
             take(*maker, casts);
             made[item] += casts * each;
             claims.queue.push_back({maker->spell, casts, forSkill});
@@ -1419,15 +1453,24 @@ public:
                 claims.useCasts[maker->spell] += casts;
         };
         // A recipe's casts: its intermediates first, then as many casts as the bags then allow
-        auto const cast = [&](Recipes::Recipe const& recipe, std::uint32_t wanted, bool forSkill)
+        auto const cast = [&](Recipes::Recipe const& recipe, std::uint32_t asked, bool forSkill)
         {
+            std::uint32_t const wanted = allowed(recipe, asked);
+            if (!wanted)
+                return;
+            std::uint64_t const wait = WaitOf(recipe);
+            if (wait)
+                waits.insert(wait);
             if (_world.fault != Fault::ReserveUncapped && possible(recipe) < wanted)
                 for (Recipes::ItemCount const& reagent : recipe.reagents)
                     make(reagent.item, reagent.count * wanted, forSkill, Materials::MAX_DEPTH);
             std::uint32_t const casts =
                 _world.fault == Fault::ReserveUncapped && !forSkill ? wanted : std::min(wanted, possible(recipe));
             if (!casts)
+            {
+                waits.erase(wait);
                 return;
+            }
             take(recipe, casts);
             claims.queue.push_back({recipe.spell, casts, forSkill});
             if (!forSkill)
@@ -1667,8 +1710,11 @@ public:
                     for (Recipes::ItemCount const& reagent : recipe->reagents)
                         if (reagent.count)
                             casts = std::min(casts, kept[reagent.item] / reagent.count);
+                    casts = allowed(*recipe, casts);
                     if (!casts)
                         continue;
+                    if (std::uint64_t const wait = WaitOf(*recipe))
+                        waits.insert(wait);
                     for (Recipes::ItemCount const& reagent : recipe->reagents)
                         kept[reagent.item] -= reagent.count * casts;
                     Craft craft{recipe->spell, casts, true};
@@ -1703,10 +1749,11 @@ public:
     // A recipe the bot knows is cast when the market's proceeds of its products beat its inputs at their cost: a
     // unit's cost by its cheapest source, or what the unit fetches itself when more (selling it is the other way to
     // use it). One recipe per product, the best net per cast first (then the lower spell), at most a lot of products
-    // each; never a product the path uses or the bot's uses want, nor a spell the queue casts already (a craft row
-    // tells a sale cast by its spell). None without a market. A product nobody lists is priced by its first lot
-    // (AH11g, SaleProceeds), made once: casts for one lot, none while one stands or is held, while its unsold steps
-    // pass the relist limit, or where its floor lies above its first ask
+    // each, and one cast per wait, none the queue took or that runs (WPC42); never a product the path uses or the bot's
+    // uses want, nor a spell the queue casts already (a craft row tells a sale cast by its spell). None without a
+    // market. A product nobody lists is priced by its first lot (AH11g, SaleProceeds), made once: casts for one lot,
+    // none while one stands or is held, while its unsold steps pass the relist limit, or where its floor lies above its
+    // first ask
     [[nodiscard]] std::vector<Craft> SaleCrafts(
         Path const& path, std::map<std::uint32_t, std::uint32_t>& spare,
         std::vector<std::pair<std::uint32_t, char const*>>* skips = nullptr) const
@@ -1730,8 +1777,14 @@ public:
             if (!refused.count(want.item))
                 kept.insert(want.item);
         std::set<std::uint32_t> queued;
+        std::set<std::uint64_t> waits = _cooling;
         for (Craft const& craft : path.queue)
+        {
             queued.insert(craft.spell);
+            if (Recipes::Recipe const* recipe = craft.source ? nullptr : _world.index.RecipeOf(craft.spell))
+                if (std::uint64_t const wait = WaitOf(*recipe))
+                    waits.insert(wait);
+        }
         auto const castable = [&spare](Recipes::Recipe const& recipe)
         {
             std::uint32_t casts =
@@ -1752,7 +1805,7 @@ public:
             bool firstLot{false};
             bool forAsks{false};  // the asks price the cast (EC19): its lot holds the units they asked for
         };
-        std::map<std::uint32_t, Sale> best;  // by product
+        std::vector<Sale> sales;
         std::vector<Recipes::Recipe> const& recipes = _world.index.Recipes();
         for (auto const& [skill, positions] : *_recipesOf)
         {
@@ -1769,11 +1822,12 @@ public:
                     if (skips)
                         skips->emplace_back(recipe.spell, word);
                 };
-                char const* const blocked = kept.count(recipe.product)   ? "kept"
-                                            : queued.count(recipe.spell) ? "queued"
-                                            : !ToolsHeld(recipe)         ? "no_tools"
-                                            : !castable(recipe)          ? "no_spare"
-                                                                         : nullptr;
+                char const* const blocked = kept.count(recipe.product)    ? "kept"
+                                            : queued.count(recipe.spell)  ? "queued"
+                                            : waits.count(WaitOf(recipe)) ? "wait"
+                                            : !ToolsHeld(recipe)          ? "no_tools"
+                                            : !castable(recipe)           ? "no_spare"
+                                                                          : nullptr;
                 if (blocked)
                 {
                     skip(blocked);
@@ -1812,22 +1866,28 @@ public:
                     continue;
                 }
                 double const asked = AskedProceeds(recipe);
-                Sale const sale{net, &recipe, MaterialsEach(inputs, recipe.productCount), firstLot,
-                                asked > 0.0 && !(proceeds > asked)};
-                auto const [at, added] = best.try_emplace(recipe.product, sale);
-                if (!added &&
-                    std::make_pair(-net, recipe.spell) < std::make_pair(-at->second.net, at->second.recipe->spell))
-                    at->second = sale;
+                sales.push_back({net, &recipe, MaterialsEach(inputs, recipe.productCount), firstLot,
+                                 asked > 0.0 && !(proceeds > asked)});
             }
         }
-        std::vector<Sale> sales;
-        for (auto const& [product, sale] : best)
-            sales.push_back(sale);
         std::sort(sales.begin(), sales.end(), [](Sale const& a, Sale const& b)
                   { return std::make_pair(-a.net, a.recipe->spell) < std::make_pair(-b.net, b.recipe->spell); });
+        std::set<std::uint32_t> products;  // each by the best recipe whose wait is free
         for (Sale const& sale : sales)
         {
+            std::uint64_t const wait = WaitOf(*sale.recipe);
+            if (products.count(sale.recipe->product))
+                continue;
+            if (waits.count(wait))
+            {
+                if (skips)
+                    skips->emplace_back(sale.recipe->spell, "wait");
+                continue;
+            }
+            products.insert(sale.recipe->product);
             std::uint32_t casts = castable(*sale.recipe);
+            if (wait)
+                casts = std::min(casts, 1u);
             if (sale.forAsks || sale.firstLot)
             {
                 // a lot the asks price holds the units they asked for (EC19), another first lot the item's stack
@@ -1841,6 +1901,8 @@ public:
                     skips->emplace_back(sale.recipe->spell, "no_casts");
                 continue;
             }
+            if (wait)
+                waits.insert(wait);
             for (Recipes::ItemCount const& reagent : sale.recipe->reagents)
                 if (reagent.count)
                     spare[reagent.item] -= reagent.count * casts;
@@ -2135,14 +2197,16 @@ private:
         return nullptr;
     }
 
-    // The known recipe with the lowest spell id that makes an item, at the bot's skill
+    // The known recipe with the lowest spell id that makes an item, at the bot's skill; one with a wait only where no
+    // other makes it (WPC42)
     [[nodiscard]] Recipes::Recipe const* KnownMaker(std::uint32_t item) const
     {
         Recipes::Recipe const* best = nullptr;
         for (std::size_t const position : _world.index.MadeBy(item))
         {
             Recipes::Recipe const& recipe = _world.index.Recipes()[position];
-            if (_known.count(recipe.spell) && (!best || recipe.spell < best->spell))
+            if (_known.count(recipe.spell) && (!best || std::make_pair(WaitOf(recipe) != 0, recipe.spell) <
+                                                            std::make_pair(WaitOf(*best) != 0, best->spell)))
                 best = &recipe;
         }
         return best;
@@ -2194,7 +2258,7 @@ private:
         }
         if (firstLot)
             sold = std::max(sold, SaleProceeds(recipe, inputs));
-        return std::max(0.0, sold * _rates.factor - cost) * INCOME_CASTS;
+        return std::max(0.0, sold * _rates.factor - cost) * (WaitOf(recipe) ? 1.0 : INCOME_CASTS);
     }
 
     // The recipe with this spell that makes an item
@@ -2250,7 +2314,7 @@ private:
             for (std::size_t const position : found->second)
             {
                 Recipes::Recipe const& recipe = _world.index.Recipes()[position];
-                if (recipe.product == source->item && recipe.effect == Recipes::Effect::Make &&
+                if (recipe.product == source->item && recipe.effect == Recipes::Effect::Make && !WaitOf(recipe) &&
                     (!maker || recipe.spell < maker->spell))
                     maker = &recipe;
             }
@@ -2305,6 +2369,11 @@ private:
                 return false;
             chance = PER_MILLE;
         }
+        // WPC42: a recipe with a wait is one cast of the whole path, so only where that cast gives the skill-up for
+        // certain, and none while its wait runs
+        std::uint64_t const wait = WaitOf(recipe);
+        if (wait && (chance < PER_MILLE || _cooling.count(wait) || acquired.waits.count(wait)))
+            return false;
         // the core refuses a research cast that finds nothing (EC63)
         if (!recipe.discovers.empty() &&
             std::none_of(recipe.discovers.begin(), recipe.discovers.end(),
@@ -2355,6 +2424,7 @@ private:
         option.id = recipe.spell;
         option.chance = chance;
         option.points = points;
+        option.wait = wait;
         option.materials = (materials - sold * _rates.factor) * perSkillUp;
         option.time = cast * _rates.minuteValue * perSkillUp;
         option.copper = (copper - sold) * perSkillUp;
@@ -2364,8 +2434,11 @@ private:
             option.learn = Recipes::CastSpell(recipe.spell);  // a scroll's recipe is learned as its spell (WPC35)
             option.fee = learning.fee;
             // the price spread over the points the recipe serves, from where it is learned to grey: a skill-up's
-            // points carry their shares
-            double const served = std::max<double>(recipe.grey > learning.skill ? recipe.grey - learning.skill : 1, 1);
+            // points carry their shares; a recipe with a wait serves its one skill-up alone (WPC42)
+            double const served = std::max<double>(wait                           ? points
+                                                   : recipe.grey > learning.skill ? recipe.grey - learning.skill
+                                                                                  : 1,
+                                                   1);
             option.share = learning.fee * static_cast<double>(_rates.factor) / served * points;
             option.copper += learning.fee / served * points;
         }
@@ -2509,6 +2582,8 @@ private:
             stretch.blockedAt = at;
             return false;
         }
+        if (option.wait)
+            acquired.waits.insert(option.wait);
         if (option.learn && learned.insert(option.learn).second)
             AddPurchase(stretch, StepKind::Learn, option.learn, at, option.fee);
         // a missing tool is a step of its own before the cast: bought (no casts) or made (one cast)
@@ -2630,6 +2705,7 @@ private:
     PathWorld const& _world;
     Materials::Rates _rates;  // the bot's rates (copper weight inverted only by the PoorInverted fault)
     std::set<std::uint32_t> _known;
+    std::set<std::uint64_t> _cooling;  // the waits that run (WPC42)
     std::set<std::uint32_t> _recipeItems;
     std::set<std::uint32_t> _tools;
     std::set<std::uint32_t> _categories;

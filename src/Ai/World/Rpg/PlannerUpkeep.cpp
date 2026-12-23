@@ -73,6 +73,7 @@
 #include "ReputationMgr.h"
 #include "SkillPathLive.h"
 #include "SmartScriptMgr.h"
+#include "SpellHistory.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StringFormat.h"
@@ -560,10 +561,16 @@ void FillRecipes(Player* bot, Snapshot& snapshot)
         if (!profession)
             continue;
         SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
-        if (info && !info->IsProfession())
-            snapshot.knownRecipes.push_back(spellId);
+        if (!info || info->IsProfession())
+            continue;
+        snapshot.knownRecipes.push_back(spellId);
+        // WPC42: only a spell with a craft's wait is asked for it (its shared category counts)
+        if (std::max(info->RecoveryTime, info->CategoryRecoveryTime) / IN_MILLISECONDS >= Recipes::LONG_WAIT_SECONDS &&
+            bot->GetSpellHistory()->HasCooldown(info))
+            snapshot.coolingRecipes.push_back(spellId);
     }
     std::sort(snapshot.knownRecipes.begin(), snapshot.knownRecipes.end());
+    std::sort(snapshot.coolingRecipes.begin(), snapshot.coolingRecipes.end());
 }
 
 // WPC41: the bot's rank with a faction, on its map thread or the world thread
