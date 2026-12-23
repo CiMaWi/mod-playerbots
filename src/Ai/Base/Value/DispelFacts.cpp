@@ -20,6 +20,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
+#include "Tune.h"
 
 static_assert(CombatKinds::EFFECTS == MAX_SPELL_EFFECTS);
 
@@ -128,6 +129,27 @@ DispelRules::Tier Walk(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint64
     uint32 const cleaned = unitFacts.friendly ? CleanedTypes(unit) : 0;
     bool const restAllowed = RestAllowed(bot);
     DispelRules::Tier worst = DispelRules::Tier::None;
+    // Trials: x10 the mana below which no buff is taken off an enemy but an immunity, x11 the least value of a cast by
+    // its odds (PLAN 3.6), x12 so long between two of them (ms)
+    bool const onPlayer = unit->IsPlayer() && OfEnemyPlayer(bot, unit);
+    if (onPlayer && !unitFacts.friendly && !unitFacts.pause)
+    {
+        float const line = Tune::Value(botAI, Tune::Key::Try10, 0.0f);
+        uint32 const gapMs = Tune::Value(botAI, Tune::Key::Try12, 0u);
+        unitFacts.pause = (line > 0.0f && bot->GetMaxPower(POWER_MANA) && bot->GetPowerPct(POWER_MANA) < line) ||
+                          (gapMs && removed.any && nowMs - removed.lastMs < gapMs);
+    }
+    float const leastValue = Tune::Value(botAI, Tune::Key::Try11, 0.0f);
+    uint32 drawn = 0;
+    float worth = 0.0f;
+    bool fromPlayer = false;
+    if (leastValue > 0.0f)
+        for (auto const& [slot, application] : *visible)
+            if (application && application->IsPositive() != unitFacts.friendly && !application->GetBase()->IsPassive() &&
+                application->GetBase()->GetOwner() == unit)
+                if (SpellInfo const* const info = application->GetBase()->GetSpellInfo();
+                    info->Dispel < 32 && (dispelMask & (1u << info->Dispel)))
+                    ++drawn;
     for (auto const& [slot, application] : *visible)
     {
         Aura* const aura = application ? application->GetBase() : nullptr;
@@ -159,6 +181,11 @@ DispelRules::Tier Walk(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint64
             facts.mechanics |= info->GetEffectMechanicMask(i);
         }
         DispelRules::Tier const tier = DispelRules::AuraTier(facts, unitFacts, info->Dispel, readyFrees, restAllowed);
+        if (tier != DispelRules::Tier::None)
+        {
+            fromPlayer = fromPlayer || facts.byPlayer;
+            worth += tier == DispelRules::Tier::Control ? 100.0f : tier == DispelRules::Tier::Heavy ? 40.0f : 25.0f;
+        }
         if (oldest && tier != DispelRules::Tier::None &&
             (!*oldest || (tier != worst ? DispelRules::Worse(worst, tier) == tier
                                         : aura->GetApplyTime() < (*oldest)->GetApplyTime())))
@@ -166,6 +193,13 @@ DispelRules::Tier Walk(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint64
         worst = DispelRules::Worse(worst, tier);
         if (worst == DispelRules::Tier::Control && !oldest)
             break;
+    }
+    if (leastValue > 0.0f && !oldest && fromPlayer && drawn && worst != DispelRules::Tier::Control)
+    {
+        // a purge and a priest's dispel take two, the others one
+        float const taken = bot->getClass() == CLASS_SHAMAN || bot->getClass() == CLASS_PRIEST ? 2.0f : 1.0f;
+        if (std::min(1.0f, taken / static_cast<float>(drawn)) * worth < leastValue)
+            return DispelRules::Tier::None;
     }
     return worst;
 }
