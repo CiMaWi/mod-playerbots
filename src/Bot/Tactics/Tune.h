@@ -37,11 +37,11 @@
 //    opponents; counters svBig, svSmall
 //  target.healer: what a healing enemy is worth in the choice of a target (0: no more than another, below: less);
 //    for the bench's opponents
+//  target.keep: how much better another enemy must be before a bot leaves the one it fights; for the same
 //  keepoff.melee: how far a bot that keeps off enemies (tactic `keepoff`) stands from an enemy who fights at hand
 //  keepoff.spell: how far it stands from one who fights from afar (0: it does not mind him)
 //  back.yards: how much distance a step back from a held or slower enemy opens at most
 //  back.early: how far outside a slowed enemy player's reach a step back from him begins
-//  target.keep: how much better another enemy must be before a bot leaves the one it fights; for the same
 #define TUNE_KEYS(X)                                            \
     X(Flee, "flee", Tune::ON_OFF, 0.0f, 1.0f)                   \
     X(CcLead, "cc.lead", "ms", 0.0f, 1500.0f)                   \

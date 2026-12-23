@@ -102,7 +102,8 @@ struct Store
     FightCoverRules::Place exit;
 
     // The best place is due and its sweep is whole: the next step solves it, if it has the rays
-    bool SolveWaits() const { return bestDue && (!hidesFrom || (main.live && main.sweep.done)); }
+    // (a sweep for a hide alone is waited for too)
+    bool SolveWaits() const { return bestDue && (main.live ? main.sweep.done : !hidesFrom); }
 };
 
 // One step of the search with at most `rays` rays: what the caller's own looks left of FightCoverRules::RAYS_STEP.

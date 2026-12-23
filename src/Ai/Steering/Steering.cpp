@@ -3591,6 +3591,7 @@ std::size_t CircleFacts(PlayerbotAI* botAI, Player* bot, Store& store, SteeringR
     // A solve needs a whole step's rays, so one that waits has every second step to itself
     bool const skips = !circles && !stand.chaserSkipped && stand.cover && stand.cover->SolveWaits();
     stand.chaserSkipped = skips;
+    f.chaser.looked = !skips;
     std::size_t const rays = skips ? 0 : 1;
     f.chaser.inSight =
         !skips && SeesFromPoint(bot, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), chaser, false);

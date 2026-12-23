@@ -202,6 +202,7 @@ enum class Mutant : std::uint8_t
     CirclesStruck,     // CIRCLE: strikes end nothing
     CirclesForever,    // CIRCLE: nor does CIRCLE_MAX_MS
     CirclesAgain,      // CIRCLE: a circle begins at once after another
+    CirclesUnlooked,   // CIRCLE: ... and one begins in a step that did not look for the chaser
     CirclesOn,         // CIRCLE: ... and goes on though its chaser went after another
     OffForAll,         // OFF: the healers' key makes the ranged bots keep off too
     OffNeedsCover,     // OFF: a place without an exit is none
@@ -1841,7 +1842,9 @@ struct Stepper
         FightCircleRules::Chaser const& chaser = f.chaser;
         bool const slowed = chaser.slowed && !Wrong(Mutant::CirclesSlowed);
         bool const rests = s.circleRestMs && !Wrong(Mutant::CirclesAgain);
-        if (rests || r.castsUntilMs || !chaser.after || !chaser.alone || chaser.speed <= 0.0f || slowed ||
+        // Without a look a chaser at hand would pass for one out of sight
+        bool const unlooked = !chaser.looked && !Wrong(Mutant::CirclesUnlooked);
+        if (rests || unlooked || r.castsUntilMs || !chaser.after || !chaser.alone || chaser.speed <= 0.0f || slowed ||
             chaser.faster || !s.chased.seenMs || f.nowMs - s.chased.seenMs > KNOWN_MS || HealsFirst() || !f.canMove ||
             f.carried || f.casting || (f.backSteps && !f.circlesAll) || !f.ringClear || f.ringShut || !Leads(bot))
             return false;
