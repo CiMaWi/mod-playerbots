@@ -63,7 +63,7 @@ constexpr std::uint32_t RENEW_LAPSE_MS = 1500;
 constexpr std::uint8_t SOURCE_WALK = 0;
 constexpr std::uint8_t SOURCE_CAST = 1;
 constexpr float CLEARANCE_YARDS = 0.5f;
-constexpr int INVARIANTS = 60;
+constexpr int INVARIANTS = 61;
 constexpr int LIVE_INVARIANT = 12;  // §12's one movement: checked live (AS5d), not here
 constexpr float EPS = 1e-3f;
 // A fleeing bot (AS27a)
@@ -188,7 +188,8 @@ constexpr std::array<char const*, INVARIANTS + 1> OWN_CASE{"",
                                                            "walk-goal",
                                                            "close-way",
                                                            "stand-ranks",
-                                                           "comes-now"};
+                                                           "comes-now",
+                                                           "ground-again"};
 
 struct Tally
 {
@@ -1970,6 +1971,54 @@ void CaseCloseWay()
         if (kind == 2)
             Check(58, in.bot.x == 0.0f && in.bot.y == 0.0f, "close-way: the bot leaves its cast");
     }
+}
+
+// A walk that goes nowhere from an edge two polygons share is asked again (GroundAgain). The floor here: open to the
+// west, and its answer comes from the wrong polygon, whose edge the place lies on, while `wrong` says so
+void CaseGroundAgain()
+{
+    currentCase = "ground-again";
+    constexpr float FLOOR_Z = 2.0f;
+    int asked = 0;
+    auto const open = [&asked](auto const& wrong)
+    {
+        return [&asked, wrong](float x, float y, float z, float angle, float yards)
+        {
+            ++asked;
+            GroundAnswer answer;
+            answer.status = Ground::Floor;
+            answer.reached = wrong(x, z) ? 0.0f : yards;
+            answer.endX = x + std::cos(angle) * answer.reached;
+            answer.endY = y + std::sin(angle) * answer.reached;
+            answer.endZ = FLOOR_Z;
+            return answer;
+        };
+    };
+    float const west = TWO_PI / 2.0f;
+    auto const tilted = open([](float, float z) { return std::fabs(z - FLOOR_Z) > 0.05f; });
+    GroundAnswer answer = GroundAgain(0.0f, 0.0f, FLOOR_Z + 0.2f, west, 3.0f, tilted);
+    Check(61, Passes(answer, 3.0f) && asked == 2, "ground-again: at the floor's height the walk is found");
+    auto const near = open([](float x, float) { return x > -0.07f; });
+    answer = GroundAgain(0.0f, 0.0f, FLOOR_Z, west, 3.0f, near);
+    Check(61, Passes(answer, 3.0f) && std::fabs(answer.endX + 3.0f) < EPS,
+          "ground-again: from a little ahead it ends where the whole walk does");
+    asked = 0;
+    answer = GroundAgain(0.0f, 0.0f, FLOOR_Z, west, 3.0f, open([](float, float) { return true; }));
+    Check(61, answer.status == Ground::Floor && answer.reached == 0.0f && asked == 4,
+          "ground-again: before a real edge it goes nowhere");
+    asked = 0;
+    answer = GroundAgain(0.0f, 0.0f, FLOOR_Z, west, 3.0f, open([](float, float) { return false; }));
+    Check(61, Passes(answer, 3.0f) && asked == 1, "ground-again: a walk that goes on is asked once");
+    asked = 0;
+    answer = GroundAgain(0.0f, 0.0f, FLOOR_Z, west, 3.0f,
+                         [&asked](float, float, float, float, float)
+                         {
+                             ++asked;
+                             GroundAnswer none;
+                             none.status = Ground::NoFloor;
+                             return none;
+                         });
+    Check(61, answer.status == Ground::NoFloor && asked == 1, "ground-again: a bot on no floor is asked once");
 }
 
 // Positioning §1.7: the stand's two rows beside each row they can meet; both want the bot, in opposite directions, and
@@ -5069,6 +5118,7 @@ void HandMade()
     CaseAllowedSpeed();
     CaseBreaksIn();
     CaseCloseWay();
+    CaseGroundAgain();
     CaseStandRanks();
     CaseStandWhenHeld();
     CaseBetweenDirections();
@@ -6003,7 +6053,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 70> MUTANTS{{
+constexpr std::array<MutantRow, 71> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -6076,6 +6126,7 @@ constexpr std::array<MutantRow, 70> MUTANTS{{
     {Mutant::HideUnderReach, "lets the reach pull a bot out of its hide", 59},
     {Mutant::NoCloseWay, "rests short of a close point", 58},
     {Mutant::CloseWayFirst, "walks to a close point whatever a higher rank wants", 58},
+    {Mutant::GroundAskedOnce, "takes a walk begun on a polygon's edge for a blocked one", 61},
 }};
 
 void Mutants()

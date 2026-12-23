@@ -108,8 +108,8 @@ struct StandStore
     FightStandRules::Watched watched = FightStandRules::Watched::None;  // ... and what its anchor is
     bool exitKnown = false;  // the exit it was chosen for, looked at on a long way there
     FightCoverRules::Cell exit;
-    std::uint32_t drawnMs = 0;
-    bool noWay = false;  // the last try to draw it anew found none
+    std::uint32_t drawnMs = 0;  // the last try to draw it anew that found none
+    bool noWay = false;         // ... was the last one
     std::uint32_t lookedMs = 0;
     bool again = false;  // the held place ended for good: solve without waiting for the next sweep
     // The anchor's sight, asked here only for one the fight does not ask about
@@ -1458,25 +1458,7 @@ SteeringRules::Bot BotOf(Player* bot)
 SteeringRules::GroundAnswer GroundAt(Player* bot, G3D::Vector3 const& from, float angle, float yards)
 {
     PerfMonitorScope const scope(Row(ROW_GROUND));
-    PathGenerator::StraightLine const line = PathGenerator::StraightStep(bot, from, angle, yards);
-    SteeringRules::GroundAnswer answer;
-    switch (line.ground)
-    {
-        case Acore::Straight::Ground::FLOOR:
-            answer.status = SteeringRules::Ground::Floor;
-            break;
-        case Acore::Straight::Ground::NO_FLOOR:
-            answer.status = SteeringRules::Ground::NoFloor;
-            break;
-        default:
-            answer.status = SteeringRules::Ground::Unknown;
-            break;
-    }
-    answer.reached = line.yards;
-    answer.endX = line.end.x;
-    answer.endY = line.end.y;
-    answer.endZ = line.end.z;
-    return answer;
+    return GroundFrom(bot, from.x, from.y, from.z, angle, yards);
 }
 
 // The bot for the attention rule: its place, and its velocity toward its spline's next point
@@ -3629,13 +3611,14 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
     if (!round && FightStandRules::Yards(f.at, r.state.place.at) > entry.range)
     {
         FightCoverRules::Aimed aimed = FightCover::AimOn(bot, stand.way, r.entry.range);
-        // A new place's way at once: how lately another's was drawn says nothing about it
+        // Only a try that found none waits: a cast is over before CHECK_MS are. A new place's way is asked for at once
         if (!aimed.straight && stand.cover &&
             (r.changed || getMSTimeDiff(stand.drawnMs, now) >= FightCoverRules::CHECK_MS))
         {
-            stand.drawnMs = now;
             stand.noWay = !FightCover::DrawAgain(bot, *stand.cover, stand.way, shut, circling);
-            if (!stand.noWay)
+            if (stand.noWay)
+                stand.drawnMs = now;
+            else
                 aimed = FightCover::AimOn(bot, stand.way, r.entry.range);
         }
         entry.x = aimed.straight ? aimed.at.x : f.at.x;
@@ -4527,6 +4510,25 @@ bool Sees(PlayerbotAI* botAI, Unit* unit)
     memo->yes = botAI->GetBot()->IsWithinLOSInMap(unit);
     sightRaysAll.fetch_add(1, std::memory_order_relaxed);
     return memo->yes;
+}
+
+SteeringRules::GroundAnswer GroundFrom(Player* bot, float x, float y, float z, float angle, float yards)
+{
+    auto const ask = [bot](float x, float y, float z, float angle, float yards)
+    {
+        PathGenerator::StraightLine const line = PathGenerator::StraightStep(bot, G3D::Vector3(x, y, z), angle, yards);
+        SteeringRules::GroundAnswer answer;
+        if (line.ground == Acore::Straight::Ground::FLOOR)
+            answer.status = SteeringRules::Ground::Floor;
+        else if (line.ground == Acore::Straight::Ground::NO_FLOOR)
+            answer.status = SteeringRules::Ground::NoFloor;
+        answer.reached = line.yards;
+        answer.endX = line.end.x;
+        answer.endY = line.end.y;
+        answer.endZ = line.end.z;
+        return answer;
+    };
+    return SteeringRules::GroundAgain(x, y, z, angle, yards, ask);
 }
 
 bool SeesFromPoint(Player* bot, float x, float y, float z, WorldObject const* target, bool castSight)

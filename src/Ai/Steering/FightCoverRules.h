@@ -93,9 +93,10 @@ constexpr float KEEP_OFF_WEIGHT = 1.0f;
 constexpr float KEEP_OFF_NEAR_COST = 4.0f;
 constexpr float KEEP_OFF_MELEE_YARDS = 12.0f;
 constexpr float KEEP_OFF_MELEE_WEIGHT = 0.8f;
-constexpr float START_YARDS = 1.5f;   // the bot stands on the floor when a cell is this near ...
-constexpr float START_HEIGHT = 2.0f;  // ... and this near in height
-constexpr float SAMPLE_YARDS = 0.5f;  // the way's sight is read this far apart
+constexpr float START_YARDS = 1.5f;    // the bot stands on the floor when a cell is this near ...
+constexpr float START_HEIGHT = 2.0f;   // ... and this near in height
+constexpr float BARRED_YARDS = 0.05f;  // a cell is barred from a place, not from ground farther off than this
+constexpr float SAMPLE_YARDS = 0.5f;   // the way's sight is read this far apart
 constexpr float NO_WAY = 1.0e9f;
 constexpr std::uint16_t NO_CELL = 0xFFFF;
 
@@ -132,7 +133,8 @@ enum class Mutant : std::uint8_t
     ForgetsThreats,    // OFF: a stand near an enemy costs no more
     FearsMelee,        // OFF: a melee enemy costs as much as a caster
     ReadsSweep,        // OFF: exits that count for nothing are asked all the same
-    TrustsOldRays      // WIDE: a covered place the sweep asked is not asked again, though its enemy may have moved
+    TrustsOldRays,     // WIDE: a covered place the sweep asked is not asked again, though its enemy may have moved
+    GivesUpAtFirst     // a way whose first cell the bot cannot walk to is given up, though another is open
 };
 inline Mutant mutant = Mutant::None;
 inline bool Wrong(Mutant which) { return mutant == which; }
@@ -166,6 +168,9 @@ struct Floor  // floor points a yard apart, the lattice fixed in the world, each
     std::int32_t up = 0;
     std::vector<std::uint16_t> heads;
     std::vector<std::uint16_t> storeys;
+    // The cells no straight walk leads to from `barredFrom`, by a ground question (Bar)
+    Point barredFrom;
+    std::vector<std::uint16_t> barred;
 };
 
 struct Walks  // from the bot, by joins, up to `most` yards
@@ -450,6 +455,7 @@ inline void Build(Floor& floor, std::span<Cell const> cells, Point centre, float
 {
     floor.centre = centre;
     floor.z = z;
+    floor.barred.clear();
     floor.cells.assign(cells.begin(), cells.end());
     if (floor.cells.size() > most)
     {
@@ -525,6 +531,21 @@ inline void Close(Floor& floor, std::uint16_t a, std::uint16_t b)
     std::replace(floor.joins[b].begin(), floor.joins[b].end(), a, NO_CELL);
 }
 
+// A ground question found no straight walk from the bot to the cell its way begins with
+inline void Bar(Floor& floor, Point bot, std::uint16_t cell)
+{
+    if (Apart(floor.barredFrom, bot) >= BARRED_YARDS)
+        floor.barred.clear();
+    floor.barredFrom = bot;
+    floor.barred.push_back(cell);
+}
+
+inline bool Barred(Floor const& floor, Point bot, std::uint16_t cell)
+{
+    return !floor.barred.empty() && Apart(floor.barredFrom, bot) < BARRED_YARDS &&
+           std::find(floor.barred.begin(), floor.barred.end(), cell) != floor.barred.end();
+}
+
 // ---- Walks ----
 
 // The shortest walks outward from the cells whose yards are below NO_WAY, up to `most`; may(a, b): the step is open
@@ -596,12 +617,18 @@ inline void WalkFrom(Floor const& floor, Cell bot, std::span<Circle const> shut,
 
     auto const begin = [&](std::uint16_t c)
     {
-        if (c != NO_CELL && ground[c] != CLOSED && PieceFree(Flat(bot), Flat(floor.cells[c]), shut))
+        if (c != NO_CELL && ground[c] != CLOSED && !Barred(floor, Flat(bot), c) &&
+            PieceFree(Flat(bot), Flat(floor.cells[c]), shut))
             walks.yards[c] = Apart(floor.cells[c], bot);
     };
     begin(start);
     for (std::uint16_t const next : floor.joins[start])
         begin(next);
+    // Something stands between the bot and the nearest cell, so that one's joins say nothing about the bot's side of it
+    if (Barred(floor, Flat(bot), start))
+        for (auto const& [dx, dy] : STEPS)
+            begin(
+                CellAt(floor, Index(floor.cells[start].x) + dx, Index(floor.cells[start].y) + dy, bot.z, START_HEIGHT));
     Spread(floor, walks.yards, walks.from, most,
            [&](std::uint16_t a, std::uint16_t b)
            {
@@ -903,8 +930,8 @@ inline bool LatticeStraight(Floor const& floor, std::uint16_t a, std::uint16_t b
 enum class Drawn : std::uint8_t
 {
     Yes,
-    No,     // too many corners, or the bot does not reach the first cell
-    Closed  // a join was closed: the walks changed
+    No,     // too many corners or questions
+    Closed  // a join was closed or a first cell barred: the walks changed
 };
 
 // The way to `cell` drawn tight into place.corners. `ground` counts the questions, GROUND_MAX in all
@@ -943,9 +970,14 @@ Drawn Draw(Floor& floor, Walks const& walks, std::uint16_t cell, std::span<Circl
                 break;
             if (to == next)
             {
-                if (!next)
+#ifndef FIGHT_COVER_RIGHT
+                if (!next && Wrong(Mutant::GivesUpAtFirst))
                     return Drawn::No;
-                Close(floor, way[next - 1], way[next]);
+#endif
+                if (next)
+                    Close(floor, way[next - 1], way[next]);
+                else
+                    Bar(floor, Flat(walks.bot), way[0]);
                 return Drawn::Closed;
             }
             to = ahead(next + (to - next) / 2);
