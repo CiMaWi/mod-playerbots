@@ -104,7 +104,8 @@ void EveryWordHasASentence()
                    SR::WordOf(static_cast<SR::WalkWhy>(why)));
     for (int why = 0; why <= static_cast<int>(SR::WalkWhy::RunDry); ++why)
         Worded(Kind::Walk, "engaged", SR::WordOf(static_cast<SR::WalkWhy>(why)));
-    for (char const* why : {"flight", "sight", "vehicle", "already", "other", "nofight", "left_alone", "immune"})
+    for (char const* why :
+         {"flight", "sight", "vehicle", "already", "other", "nofight", "left_alone", "range", "immune"})
         Worded(Kind::Walk, "refused", why);
     // The attack door's line of sight (CombatTarget::InvalidCause, EngineRules::Refusal) says why, as `sight` does
     Reads(Numbered(Kind::Walk, "refused", "los", 40.0f), Names{"Young Forest Bear", "", "", ""},

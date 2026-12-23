@@ -205,7 +205,8 @@ constexpr Word REFUSED_WORDS[] = {{"sight", "I cannot see it"},
                                   {"untargetable", "it cannot be targeted"},
                                   {"dead", "it is dead"},
                                   {"nofight", "I start no fight"},
-                                  {"left_alone", "I leave it alone"}};
+                                  {"left_alone", "I leave it alone"},
+                                  {"range", "it is too far away"}};
 
 constexpr Word LEG_WORDS[] = {{"timeout", "took too long"},
                               {"wrong_map", "on the wrong map"},

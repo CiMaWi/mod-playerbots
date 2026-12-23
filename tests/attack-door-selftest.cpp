@@ -5,7 +5,8 @@
  */
 
 // Offline proof of the attack door's one answer (combat-foundation CF11c, CF.89):
-//  1. CombatTarget::Cause::Word: the drop row's reason per clause (unavailable, nofight, left_alone, the predicate's
+//  1. CombatTarget::Cause::Word: the drop row's reason per clause (unavailable, nofight, left_alone, range, the
+//  predicate's
 //     own word, none without a cause) and the cause's truth.
 //  2. I-C10 (the grep): the bodies of AttackAction::Attack and InvalidTargetValue::Calculate call
 //     CombatTarget::InvalidCause, and neither calls CombatTarget::Refusal or IsUnavailableCombatTarget beside it
@@ -126,6 +127,7 @@ void Words()
     Check(std::strcmp(Cause{Clause::Unavailable}.Word(), "unavailable") == 0, "unavailable");
     Check(std::strcmp(Cause{Clause::NoFight}.Word(), "nofight") == 0, "nofight");
     Check(std::strcmp(Cause{Clause::LeftAlone}.Word(), "left_alone") == 0, "left_alone");
+    Check(std::strcmp(Cause{Clause::Range}.Word(), "range") == 0, "range");
     Check(std::strcmp(Cause{Clause::Predicate, Refusal::Cc}.Word(), "cc") == 0, "predicate: cc");
     Check(std::strcmp(Cause{Clause::Predicate, Refusal::Dropped}.Word(), "dropped") == 0, "predicate: dropped");
     Check(std::strcmp(Cause{Clause::Predicate, Refusal::Unseen}.Word(), "unseen") == 0, "predicate: unseen");
@@ -175,7 +177,7 @@ void Held()
     {
         std::string const who = enemy ? " (enemy player)" : " (other)";
         Check(!DropsHeld(Cause{}, enemy), ("held: no cause keeps it" + who).c_str());
-        for (Clause const clause : {Clause::Unavailable, Clause::NoFight, Clause::LeftAlone})
+        for (Clause const clause : {Clause::Unavailable, Clause::NoFight, Clause::LeftAlone, Clause::Range})
             for (int r = 0; r < count; ++r)
                 Check(DropsHeld(Cause{clause, static_cast<Refusal>(r)}, enemy),
                       ("held: a clause before the predicate drops it, refusal " + std::to_string(r) + who).c_str());
@@ -192,7 +194,8 @@ void Held()
     }
 
     // I-C10 one way: the value drops only for a cause, and the door refuses every cause
-    Clause const clauses[] = {Clause::None, Clause::Unavailable, Clause::NoFight, Clause::LeftAlone, Clause::Predicate};
+    Clause const clauses[] = {Clause::None,      Clause::Unavailable, Clause::NoFight,
+                              Clause::LeftAlone, Clause::Range,       Clause::Predicate};
     for (Clause const clause : clauses)
         for (int r = 0; r < count; ++r)
             for (bool const enemy : {false, true})
