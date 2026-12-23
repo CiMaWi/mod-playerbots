@@ -183,19 +183,10 @@ private:
                 rules.MiddleHands = 5;
                 rules.CaptainHands = 13;
                 rules.CaptainGuards = 0;
-                rules.Window = 2;
-                rules.FirmYards = 0.0f;
                 break;
-            case 5:  // two of their places at a time, wherever they are, instead of one after the other
-                rules.Window = 2;
-                rules.FirmYards = 0.0f;
-                break;
-            case 6:  // both: two places at a time, and one strong group rides back
-                rules.Window = 2;
-                rules.FirmYards = 0.0f;
-                rules.RecallHands = 20;
-                rules.RecallMost = 0.6f;
-                rules.RecallsAsOne = true;
+            case 5:  // one of their places after the other, and all who are free stay at the fresh one
+                rules.Window = 1;
+                rules.FirmYards = 1.0f;
                 break;
             default:
                 break;

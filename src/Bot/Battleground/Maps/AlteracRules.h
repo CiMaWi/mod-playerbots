@@ -60,8 +60,8 @@ struct Rules
     int CaptainGuards = 10;           // ride back when ours calls and nobody has seen how many are there; 0: never
     int Healers = 3;                  // with those who go for a captain or a boss
     int TowersForBoss = 2;            // burnt before the boss is worth a try: each takes strength from him
-    size_t Window = 1;                // so many of their places are attacked at a time
-    float FirmYards = 1.0f;           // while the time of one runs, the next is no farther from it; 0: anywhere
+    size_t Window = 2;                // so many of their places are attacked at a time
+    float FirmYards = 0.0f;           // while the time of one runs, the next is no farther from it; 0: anywhere
     float BossShare = 0.5f;           // of the side, gathered before it goes in
     uint32_t CaptainWaitsMs = 90000;  // of the group for the rest of it, three waves
     float RecallMost = 0.334f;        // of the side, for one place of ours

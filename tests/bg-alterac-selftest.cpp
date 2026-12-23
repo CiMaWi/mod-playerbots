@@ -123,8 +123,8 @@ void TestOpening()
 
     std::vector<Task> const usual = Tasks(Army(40, {0, 0}), Opening(), {});
     Check(Hands(usual) == 40, "by default too everybody has something to do");
-    Check(Find(usual, TaskKind::Take, FIRST_TOWER) && !Find(usual, TaskKind::Take, FIRST_TOWER + 1),
-          "by default one of their places at a time");
+    Check(Find(usual, TaskKind::Take, FIRST_TOWER) && Find(usual, TaskKind::Take, FIRST_TOWER + 1),
+          "by default two of their places at a time");
     Alterac::Field graveyardFirst = Opening();
     graveyardFirst.Theirs[0].Tower = false;
     Alterac::Rules towers;
