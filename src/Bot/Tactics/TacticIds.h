@@ -47,6 +47,9 @@ enum class TacticId : uint8
     // TEMPORARY (positioning VP16): a ranged bot near cover and a melee bot behind its target regard the own healer's
     // sight; goes with the key healer_cost
     HealReach,
+    // TEMPORARY (positioning VP17): healers and ranged damage dealers step out of the sight of a cast at them; goes
+    // with the keys hide_heal and hide_ranged. While a bot has it, the Pillar tactic's triggers answer no
+    Hide,
     Count
 };
 
@@ -116,6 +119,7 @@ constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
     {"stand", "Stand", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"standranged", "StandRanged", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"healreach", "HealReach", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"hide", "Hide", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
 }};
 
 // Playerbots.Tactics.<ConfigName>.*: one config table family per tactic (TacticsConfig.cpp, prefix from

@@ -1233,6 +1233,10 @@ struct JointSum
     long rangedMost = 0;    // the most of one stream
     long tooNear = 0;       // a hunter held a place within its least range though its target stood still
     long beginsAgainst = 0;
+    long behind = 0;     // steps behind cover ...
+    long restsSeen = 0;  // ... at rest there in the caster's sight
+    long broken = 0;
+    long landed = 0;
     long begins = 0;
     std::array<long, 6> restless{};  // of `turning`: by the bot's role and what goes on
     std::vector<std::uint32_t> seeds;
@@ -1284,6 +1288,7 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true
     SR::Memory layerMemory;
     FP::CastWait casts;
     FS::State s;
+    FS::Watches watches{};
     FS::Result last;
     std::uint64_t lastBack = 0;
     std::uint32_t now = 100000;
@@ -1296,6 +1301,7 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true
     FC::Stand here, best;
     FC::Place exit;
     bool exitKnown = false;
+    Point exitAt;
     std::uint64_t sweptCast = 0;
     std::vector<std::pair<Point, std::uint32_t>> gone;
     FC::Floor floor;
@@ -1415,11 +1421,7 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true
                 ff.enemySpeed = actor.speed;
                 ff.enemyMoves = actor.speed > 0.0f;
             }
-        if (last.stopsReach)  // VP17's standHolds: no path, no reach, no place
-        {
-            ff.allowReach = ff.allowPlace = false;
-            ff.targetInSight = true;
-        }
+        ff.standHolds = last.stopsReach;
         std::array<SR::Entry, SR::LIST_MAX> rows;
         FP::Result const fight = FP::Entries(ff, fightMemory, rows.data(), rows.size() - 1);
         fightMemory = fight.memory;
@@ -1489,13 +1491,22 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true
             here = FC::Judge(floor, good(bot, reach) ? &sweep : nullptr, {bot.x, bot.y, 0.0f}, healed(bot), wish, shut);
             asks.rays += healerCounts;
             exitKnown = true;
+            exitAt = bot;
+        }
+        else if (caster.castMs && exitKnown && s.stance != Stance::Behind && FS::Yards(bot, exitAt) >= FC::CELL_YARDS)
+        {
+            // As FightCover: the caster stands, so its sweep holds, and only the way is drawn anew
+            FC::WalkFrom(floor, {bot.x, bot.y, 0.0f}, shut, walks);
+            std::array<FC::Sweep*, 1> const sweeps{&sweep};
+            exit = FC::Exit(floor, walks, sweeps, shut, asks);
+            exitAt = bot;
         }
         f.searched = true;
         f.here = here;
         f.best = best;
         if (s.stance != Stance::Open)
             f.heldShut = noWay || FC::Shut(s.place.at, shut);
-        noWay = false;
+        noWay = noWay && s.stance == Stance::Behind;
         if (s.stance == Stance::Near && now - lookedMs >= 500)
         {
             lookedMs = now;
@@ -1508,17 +1519,22 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true
                                healed(s.place.at), wish, shut);
             f.held.cost += FC::WALK_WEIGHT * FS::Yards(bot, s.place.at);
         }
+        std::array<FS::Bar, 1> bars;
         if (caster.castMs)
         {
-            f.cast.caster = caster.id;
-            f.cast.spell = 1;
-            f.cast.totalMs = caster.castMs;
-            f.cast.leftMs = caster.castEndMs - now;
-            f.cast.dueMs = caster.castEndMs - caster.castMs + 250;
+            FS::Cast& cast = bars[0].cast;
+            cast.caster = caster.id;
+            cast.spell = 1;
+            cast.totalMs = caster.castMs;
+            cast.leftMs = caster.castEndMs - now;
+            bars[0].atBot = true;
         }
+        asks.rays += FS::Read(watches, s, std::span(bars).first(caster.castMs ? 1 : 0), 0, now,
+                              [&](std::uint64_t) { return arena.Sees(caster.at, bot); });
+        f.cast = FS::CastNow(watches, s, now);
         if (s.stance == Stance::Behind)
         {
-            f.castEnded = !caster.castMs;
+            f.castEnded = FS::HiddenOver(s);
             f.sawBot = arena.Sees(caster.at, bot);
             f.placeSeen = arena.Sees(caster.at, s.place.at);
             if ((f.placeSeen || f.heldShut) && solvedMs != now)
@@ -1566,13 +1582,18 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true
             entryMs = now;
         bool const begins = r.stopsReach && !last.stopsReach;
         sum.hides += begins;
+        sum.broken += r.ended == End::Broken;
+        sum.landed += r.ended == End::Landed;
 
         // The layer
         std::size_t count = fight.count;
         for (std::size_t i = 0; i < count; ++i)
             rows[i].source = Steering::SourceValue(Steering::Source::Fight);
         if (r.changed)
+        {
             way = r.state.place;
+            noWay = false;
+        }
         Point aim = r.state.place.at;
         if (r.hasEntry)
         {
@@ -1657,8 +1678,14 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true
             // Fight's rows are a step old here: its reach row is there, and the hide goes before it
             ++sum.begins;
             float const was = FS::Yards(before, aim);
-            sum.beginsAgainst +=
-                out.report.state != SR::State::Blocked && was > FS::HIDE_RADIUS && FS::Yards(bot, aim) > was - 0.3f;
+            sum.beginsAgainst += out.report.state != SR::State::Blocked &&
+                                 was > rows[count - 1].range + SR::KEPT_YARDS && FS::Yards(bot, aim) > was - 0.3f;
+        }
+        if (r.stopsReach && r.hasEntry && !begins)
+        {
+            ++sum.behind;
+            sum.restsSeen += !went && !ff.casting && areas.empty() && out.report.state != SR::State::Blocked &&
+                             arena.Sees(caster.at, bot);
         }
         // The next own cast: standing, or the casts have waited long enough; none past a planned hide
         std::uint32_t const own = 1500;
@@ -1737,6 +1764,7 @@ JointSum Joint(std::uint32_t streams, bool keyed = true)
     Check(JOINT, sum.turning == 0, "in a world that stands still the bot does not come to rest");
     Check(JOINT, sum.alone == 0, "in a world that stands still the fight alone walks the bot to and fro");
     Check(JOINT, sum.beginsAgainst == 0, "in the step a hide begins Fight's old rows win");
+    Check(JOINT, sum.restsSeen * 500 <= sum.behind, "a bot behind cover comes to rest in the caster's sight");
     Check(JOINT, sum.tooNear == 0, "a hunter keeps a place within its least range");
     Check(JOINT, sum.begins > 0 && sum.kites > 0 && sum.failed > 0 && sum.nearTaken > 0, "the streams meet the cases");
     return sum;
@@ -1773,7 +1801,13 @@ constexpr WrongRule WRONG[] = {{FS::Mutant::StaysInDanger, 1, "a place in shut g
                                {FS::Mutant::FirstFoe, 15, "the first foe is the main one"},
                                {FS::Mutant::ForgetsLeast, FORCED, "a hunter's place knows no least range"},
                                {FS::Mutant::OneBudget, FORCED, "one key for healers and ranged bots"},
-                               {FS::Mutant::NearestHealer, FORCED, "the own healer is always the nearest"}};
+                               {FS::Mutant::NearestHealer, FORCED, "the own healer is always the nearest"},
+                               {FS::Mutant::RestsInSight, JOINT, "a hide rests short of the edge"},
+                               {FS::Mutant::HidesUnseen, FORCED, "a cast counts that the bot does not see"},
+                               {FS::Mutant::HidesAtOthers, FORCED, "a cast at somebody else counts"},
+                               {FS::Mutant::NoticesAtOnce, FORCED, "a cast is noticed at once"},
+                               {FS::Mutant::RecastIsSame, FORCED, "a cast begun anew is the old one"},
+                               {FS::Mutant::HidesMelee, FORCED, "the key makes a melee bot hide"}};
 
 void Streams(std::uint32_t streams, Counts& counts)
 {
@@ -1800,7 +1834,7 @@ void Mutants()
         FS::mutant = row.which;
         Counts counts;
         Streams(MUTANT_STREAMS, counts);
-        if (row.which == FS::Mutant::KitesReturn || row.which == FS::Mutant::ForgetsLeast)
+        if (row.which == FS::Mutant::KitesReturn || row.which == FS::Mutant::ForgetsLeast || row.invariant == JOINT)
             Joint(JOINT_STREAMS / 2);
         if (row.invariant == FORCED)
         {
@@ -1856,6 +1890,140 @@ void Timing()
     run("Near, a hide planned", f, near.state);
     f.cast.leftMs = 900;
     run("Behind held", f, FS::Step(f, near.state).state);
+}
+
+// VP17: what counts of the enemies' bars, and from when on
+void Bars()
+{
+    std::uint32_t now = 50000;
+    auto const barOf = [](std::uint64_t caster, std::uint32_t total, std::uint32_t left)
+    {
+        FS::Bar bar;
+        bar.cast.caster = caster;
+        bar.cast.spell = 118;
+        bar.cast.totalMs = total;
+        bar.cast.leftMs = left;
+        bar.atBot = true;
+        return bar;
+    };
+    FS::Watches watches{};
+    FS::State state;
+    std::vector<FS::Bar> bars{barOf(9, 2500, 2400)};
+    bool sees = false;
+    std::size_t rays = 0;
+    std::uint32_t notice = 0;
+    auto const read = [&]
+    {
+        rays = FS::Read(watches, state, bars, notice, now, [&sees](std::uint64_t) { return sees; });
+        return FS::CastNow(watches, state, now);
+    };
+    auto const on = [&](std::uint32_t ms)
+    {
+        now += ms;
+        for (FS::Bar& bar : bars)
+            bar.cast.leftMs -= std::min(ms, bar.cast.leftMs);
+    };
+    Expect(!read().caster && rays == 1, "a caster out of sight casts unseen");
+    on(200);
+    sees = true;
+    FS::Cast cast = read();
+    Expect(cast.caster == 9 && cast.dueMs == now + FS::NOTICE_MIN_MS && cast.leftMs == 2200,
+           "in sight it is seen, and noticed no sooner than a person does");
+    std::uint32_t const due = cast.dueMs;
+    sees = false;
+    on(200);
+    bars[0].atBot = false;
+    cast = read();
+    Expect(cast.caster == 9 && cast.dueMs == due && !rays, "once seen it counts to its end, and costs no more rays");
+    state.casts[0] = FS::Looked{cast, now, true, false};
+    Expect(!read().caster, "a decided one is not handed in again");
+    // Stopped and begun anew within a second: another cast, to be seen and noticed again
+    on(200);
+    bars.clear();
+    read();
+    now += 200;
+    sees = true;
+    bars = {barOf(9, 2500, 2500)};
+    cast = read();
+    Expect(cast.caster == 9 && cast.dueMs == now + FS::NOTICE_MIN_MS, "a bar begun anew is another cast");
+
+    // The bot's own delay; a caster that has somebody else selected; three new bars: two rays, the first to end first
+    watches = {};
+    state = {};
+    notice = 700;
+    Expect(read().dueMs == now + 700, "a slower bot notices later");
+    watches = {};
+    bars[0].atBot = false;
+    Expect(!read().caster && !rays, "a cast at somebody else is not the bot's");
+    on(200);
+    bars[0].atBot = true;
+    Expect(read().caster == 9, "... until its caster has the bot selected");
+    watches = {};
+    bars = {barOf(9, 2500, 2000), barOf(8, 2000, 900), barOf(7, 2000, 1200)};
+    Expect(read().caster == 8 && rays == FS::BAR_LOOKS && !watches[0].seenMs, "the bars that end first are looked at");
+    on(200);
+    read();
+    Expect(rays == 1 && watches[0].seenMs, "... the others in the next step");
+    watches = {};
+    bars = {barOf(9, 1000, 900)};
+    Expect(!read().caster && !rays, "a short cast costs no ray");
+    bars[0].cast.control = true;
+    Expect(read().caster == 9, "... but for one that takes control");
+
+    // Behind cover: its own cast, and whether that is over
+    state = {};
+    watches = {};
+    notice = 0;
+    bars = {barOf(9, 2500, 1500), barOf(8, 2000, 300)};
+    read();
+    state.stance = Stance::Behind;
+    state.cast = bars[0].cast;
+    state.casts[0] = FS::Looked{bars[0].cast, now, true, false};
+    on(200);
+    Expect(read().caster == 9 && !FS::HiddenOver(state), "behind cover the cast hidden from stays the bot's");
+    bars[0] = barOf(9, 2500, 2500);
+    now += 1200;
+    bars.pop_back();
+    cast = read();
+    Expect(FS::HiddenOver(state) && cast.caster == 9 && cast.dueMs > now,
+           "it is over when a new one of its caster runs");
+    bars.clear();
+    Expect(!read().caster && FS::HiddenOver(state), "... or none");
+}
+
+// VP18: what a fight's stances came to
+void Sums()
+{
+    FS::Tally tally;
+    FS::Facts f = Healer();
+    FS::Result r = Hiding(f);
+    FS::Count(tally, FS::State{}, f, r, true, 200);
+    Expect(tally.hides == 1 && tally.ms[0] == 200 && !tally.awayMs, "a hide begins");
+    FS::State was = r.state;
+    r = Go(f, r);
+    FS::Count(tally, was, f, r, false, 200);
+    Expect(tally.ms[2] == 200 && !tally.awayMs, "nobody needs the bot: its patient out of sight costs nothing");
+    was = r.state;
+    f.needed = true;
+    r = Go(f, r);
+    FS::Count(tally, was, f, r, false, 200);
+    was = r.state;
+    r = Go(f, r);
+    FS::Count(tally, was, f, r, false, 200);
+    Expect(r.state.stance != Stance::Behind && tally.awayMs == 400, "the way back counts while the patient is unseen");
+    was = r.state;
+    r = Go(f, r);
+    FS::Count(tally, was, f, r, true, 200);
+    was = r.state;
+    r = Go(f, r);
+    FS::Count(tally, was, f, r, false, 200);
+    Expect(tally.awayMs == 400, "seen again, a later loss is not the hide's");
+    f.nowMs += 5000;
+    CastAt(f, 2500, 900, 4.0f);
+    r = FS::Step(f, FS::State{});
+    FS::Count(tally, FS::State{}, f, r, true, 200);
+    Expect(r.stays == Stay::Needed && tally.stays[static_cast<std::size_t>(Stay::Needed)] == 1 && tally.hides == 1,
+           "a refusal counts by its reason");
 }
 
 // The reader's pure part (VP14a): when a step asks anything, whom a healer has to heal first, how long an order lasts
@@ -1926,6 +2094,17 @@ void Reader()
     healers[0].yards = 60.5f;
     Expect(FS::OwnHealer(healers, 4) == 0 && FS::OwnHealer({}, 4) == 0, "one too far away neither");
 
+    // VP17: the key is for healers and ranged bots, and opens a fight's steps by itself
+    FS::Keys hide;
+    hide.hide = true;
+    Expect(FS::HidesHere(Role::Healer, hide) && FS::HidesHere(Role::Ranged, hide) && !FS::HidesHere(Role::Healer, heal),
+           "healers and ranged bots hide with the key");
+    Expect(!FS::HidesHere(Role::Melee, hide) && !FS::HidesHere(Role::Tank, hide), "a melee bot does not");
+    Expect(FS::Runs(false, true, 0.0f, true) && !FS::Runs(false, false, 0.0f, true),
+           "the key asks in a fight with a player, not in one with creatures");
+    Bars();
+    Sums();
+
     FS::Orders orders;
     Expect(!orders.Take(true), "a foreign move alone is no order");
     orders.Note();
@@ -1946,6 +2125,8 @@ void Reader()
                !std::strcmp(FS::WordOf(End::Shut), "shut") && !std::strcmp(FS::WordOf(End::Fight), "fight") &&
                !std::strcmp(FS::WordOf(Stance::Behind), "behind"),
            "the log's words fit their values");
+    Expect(!std::strcmp(FS::WordOf(Stay::Channel), "channel") && !std::strcmp(FS::WordOf(Stay::Off), "off"),
+           "the refusals' words fit their values");
 }
 }  // namespace
 
@@ -1978,6 +2159,8 @@ int main(int argc, char** argv)
         "begun against Fight's old rows, %ld streams without rest, %ld by Fight alone\n",
         JOINT_STREAMS, sum.steps, sum.nearTaken, sum.kites, sum.failed, sum.breaks, sum.hides, sum.returns, sum.turns,
         sum.beginsAgainst, sum.turning, sum.alone);
+    std::printf("behind cover: %ld steps, %ld of them at rest in sight; %ld casts broken, %ld landed\n", sum.behind,
+                sum.restsSeen, sum.broken, sum.landed);
     std::printf("a healer's steps at its place near cover: %.1f %%, %.1f own casts a minute\n",
                 100.0 * static_cast<double>(sum.atPlace) / static_cast<double>(std::max(1L, sum.healing)),
                 300.0 * static_cast<double>(sum.ownCasts) / static_cast<double>(std::max(1L, sum.healing)));

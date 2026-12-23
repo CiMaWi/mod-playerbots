@@ -745,7 +745,8 @@ bool PartnerOutOfLosTrigger::IsActive()
 // rank above "break los", so a bot that can kick the bar kicks it instead. O(1) when the tactic is off.
 bool CastAtMeTrigger::IsActive()
 {
-    if (!botAI->TacticEnabledHere(TacticId::Pillar))
+    // Positioning VP17: with Hide the steering layer decides about each cast, so no cast has two owners
+    if (!botAI->TacticEnabledHere(TacticId::Pillar) || botAI->TacticEnabledHere(TacticId::Hide))
         return false;
 
     uint32 const nowMs = getMSTime();
@@ -825,7 +826,8 @@ bool CastAtMeTrigger::IsActive()
 // paces the loop (a step at most every HoldMs: waited out silently); relocGuards counts the window's refusals.
 bool PillarStepTrigger::IsActive()
 {
-    if (!botAI->TacticEnabledHere(TacticId::Pillar) || !PlayerbotAI::IsRanged(bot))
+    if (!botAI->TacticEnabledHere(TacticId::Pillar) || botAI->TacticEnabledHere(TacticId::Hide) ||
+        !PlayerbotAI::IsRanged(bot))
         return false;
 
     uint32 const nowMs = getMSTime();

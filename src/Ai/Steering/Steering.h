@@ -28,6 +28,7 @@ class PlayerbotAI;
 class SpellInfo;
 class Unit;
 class WorldObject;
+struct Position;
 
 // The steering layer's game side (awareness-2 AS5b; INTERFACE.md §3, §5, §7, §10, §13). Sources add ranked entries
 // with a lapse on the bot's map thread; while any source has entries, the layer steps on its own clock from the early
@@ -55,6 +56,7 @@ struct WalkSeen
 struct ShiftStore;
 // The stand source's (positioning VP14a)
 struct StandStore;
+struct HiddenStore;
 
 // One bot's layer: the list, the rule's memory, the clock, the order under way, the last step's output and the test
 // source's entries. Created at the first Set; everything in it is fixed size
@@ -277,8 +279,11 @@ struct Store
     // fight with one that the budget lets stand, freed at the fight's end. Whether the fight's last step broke its path
     // off for an area; counters: places taken, steps with an entry, steps that asked, their rays, the most of one step
     std::unique_ptr<StandStore> stand;
+    // The question for a hidden place under way (positioning VP17, HiddenPlace), made at the first one
+    std::unique_ptr<HiddenStore> hidden;
     bool fightPathYields = false;
     std::uint32_t standTaken = 0;
+    std::uint32_t standHides = 0;
     std::uint32_t standSteps = 0;
     std::uint32_t standAsked = 0;
     std::uint32_t standRays = 0;
@@ -356,6 +361,23 @@ bool Refuses(Player* bot, Raw raw = Raw::Move);
 // ends at the next step. Refuses notes each Raw::Order it lets through; an order that does not walk (attack, cast) is
 // noted by its action. Without a stance's store nothing is noted
 void NoteOrder(PlayerbotAI* botAI, std::string_view name);
+// Positioning VP17: the bot is behind cover from a cast, so nothing walks it back into sight: the reach actions and
+// ArenaTactics do not run. One bit, of the layer's last step
+bool StandHolds(PlayerbotAI* botAI);
+// ... and the cast gate refuses a cast that a move breaks: while the bot walks out of sight, and one that would run
+// past the moment a hide is planned for. FightMoveRefused leaves no hold for either
+bool StandWaits(PlayerbotAI* botAI, SpellInfo const* info);
+// Positioning §1.11, for who wants to rest: the nearest place within a walk of FightCoverRules::SEARCH_WALK_YARDS that
+// no enemy player the bot perceives sees, the 5 nearest within 60 yd, outside where it still suspects a hidden one. An
+// answer and no stance: the caller walks there itself. Ask again at each AI step until it is not Pending, some 3 calls
+// an enemy; on the bot's map thread
+enum class Asked : std::uint8_t
+{
+    Pending,
+    None,
+    Found
+};
+Asked HiddenPlace(PlayerbotAI* botAI, Position& place);
 // A spell's movement carries the bot (AT.8): the engine's controlled slot is busy (a charge, an intercept, a leap, a
 // jump, a knockback, a fear, a distract). The layer gives no order and no stop then, and no flight is taken
 bool Carried(Player* bot);

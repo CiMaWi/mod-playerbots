@@ -677,6 +677,23 @@ void Hand(Tally& tally)
     place = FC::Exit(floor, walks, sweeps, {}, asks);
     tally.Check(13, place.found && !two.Sees(place.at, foes[0]) && !two.Sees(place.at, foes[1]),
                 "a place out of two enemies' sight");
+    // VP17's question: the same outside a disc where a hidden enemy is suspected, within a step's rays
+    if (place.found)
+    {
+        Point const disc = place.at;
+        auto const near = [disc](Cell const& cell) { return FC::Apart(FC::Flat(cell), disc) <= 3.0f; };
+        for (FC::Sweep& sweep : both)
+            FC::Spoil(sweep, floor, near);
+        asks.rays = 0;
+        place = FC::Exit(floor, walks, sweeps, {}, asks, FC::TriesFor(2));
+        tally.Check(0, !place.found || FC::Apart(place.at, disc) > 3.0f, "a hidden place lies in no suspected disc");
+        tally.Check(13, !place.found || (!two.Sees(place.at, foes[0]) && !two.Sees(place.at, foes[1])),
+                    "... and still out of two enemies' sight");
+        tally.Check(16, asks.rays <= static_cast<long>(FC::RAYS_STEP), "its last step asked too many rays");
+    }
+    for (std::size_t sweeps = 1; sweeps <= 5; ++sweeps)
+        tally.Check(16, FC::TriesFor(sweeps) >= 1 && FC::TriesFor(sweeps) * sweeps <= FC::RAYS_STEP,
+                    "the tries of a place hidden from all fit into a step's rays");
 
     // The chaser (19)
     FP::Facts pace;
@@ -830,6 +847,7 @@ int main(int argc, char** argv)
     missed += !Caught(FC::Mutant::CutsCorners, 0, "CutsCorners", 0);
     missed += !Caught(FC::Mutant::ForgetsHealer, HEALER, "ForgetsHealer", 0);
     missed += !Caught(FC::Mutant::AsksBeside, HEALER, "AsksBeside", 0);
+    missed += !Caught(FC::Mutant::ForgetsDiscs, 0, "ForgetsDiscs", 0);
     tally.Check(0, missed == 0, "every mutant is caught");
     std::printf("fight-cover: %ld passed, %ld failed\n", tally.passed, tally.failed);
     return tally.failed ? 1 : 0;
