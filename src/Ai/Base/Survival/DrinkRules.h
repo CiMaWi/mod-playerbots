@@ -11,12 +11,13 @@
 #include <cstdint>
 #include <string_view>
 
-// PvP survival (VR10): a drink in a fight that goes on, as a state with phases: go to a hidden place, let the combat
-// end, sit until it paid, leave. Pure: the game side reads the facts, walks and drinks
+// PvP survival (VR10): a drink or a meal in a fight that goes on, as a state with phases: go to a hidden place, let the
+// combat end, sit until it paid, leave. Pure: the game side reads the facts, walks and drinks
 namespace DrinkRules
 {
 constexpr float HEALER_PCT = 60.0f;          // the mana under which a healer wants a drink
 constexpr float OTHER_PCT = 40.0f;           // and everybody else
+constexpr float MEAL_PCT = 60.0f;            // the health under which one whom nobody heals wants a meal
 constexpr float FULL_PCT = 85.0f;            // it leaves
 constexpr float PARTNER_SECONDS = 12.0f;     // the group must live this long to begin
 constexpr float PARTNER_LAST = 6.0f;         // under this the bot stands up
@@ -31,10 +32,12 @@ struct Facts
 {
     std::uint32_t nowMs = 0;
     float manaPct = 100.0f;
+    float healthPct = 100.0f;
     bool healer = false;
     bool preparation = false;  // the match has not begun
     bool arena = false;
     bool drink = false;  // a drink is in the bags
+    bool food = false;   // food is, and nobody heals the bot
     bool place = false;  // a place hidden from all the known enemies, or the bot is at one
     bool atPlace = false;
     bool inCombat = false;
@@ -57,7 +60,7 @@ enum class Phase : std::uint8_t
 enum class End : std::uint8_t
 {
     None = 0,
-    Full,    // enough mana
+    Full,    // enough mana and health
     Enemy,   // one comes
     Mate,    // a mate needs the bot
     Combat,  // it did not end
@@ -74,6 +77,13 @@ constexpr std::string_view Word(End end)
     return end < End::Count ? WORDS[static_cast<std::size_t>(end)] : std::string_view("none");
 }
 
+constexpr bool WantsMana(Facts const& facts)
+{
+    return facts.drink && facts.manaPct < (facts.healer ? HEALER_PCT : OTHER_PCT);
+}
+
+constexpr bool WantsHealth(Facts const& facts) { return facts.food && facts.healthPct < MEAL_PCT; }
+
 class State
 {
 public:
@@ -85,12 +95,14 @@ public:
             {
                 _paid = false;
                 _sat = false;
-                _startPct = facts.manaPct;
+                _startMana = facts.manaPct;
+                _startHealth = facts.healthPct;
                 Enter(facts.atPlace ? Phase::Clear : Phase::Walk, facts.nowMs);
             }
             return _phase;
         }
-        _paid = _paid || (_phase == Phase::Sit && facts.manaPct >= _startPct + 2.0f);
+        _paid = _paid || (_phase == Phase::Sit && (facts.manaPct >= _startMana + 2.0f ||
+                                                   (facts.food && facts.healthPct >= _startHealth + 2.0f)));
         if (End const end = EndOf(facts); end != End::None)
         {
             Close(end, facts.nowMs);
@@ -127,8 +139,8 @@ private:
 
     bool Begins(Facts const& facts) const
     {
-        if (facts.preparation || !facts.drink || !facts.place || facts.enemyOn ||
-            facts.manaPct >= (facts.healer ? HEALER_PCT : OTHER_PCT) || Refused(facts.nowMs))
+        if (facts.preparation || !facts.place || facts.enemyOn || Refused(facts.nowMs) ||
+            !(WantsMana(facts) || WantsHealth(facts)))
             return false;
         return facts.mateSeconds > PARTNER_SECONDS && facts.ownSeconds > PARTNER_SECONDS &&
                facts.enemySeconds > CostSeconds(facts);
@@ -150,7 +162,7 @@ private:
                     return End::Place;
                 return ageMs >= CLEAR_MS ? End::Combat : End::None;
             case Phase::Sit:
-                if (facts.manaPct >= FULL_PCT)
+                if ((!facts.drink || facts.manaPct >= FULL_PCT) && (!facts.food || facts.healthPct >= FULL_PCT))
                     return End::Full;
                 // before the first mana only an enemy who is there before it ends the drink
                 if (!_paid && facts.enemySeconds < FirstManaIn(facts, ageMs))
@@ -185,10 +197,11 @@ private:
 
     Phase _phase = Phase::None;
     End _end = End::None;
-    bool _paid = false;  // the drink gave mana
+    bool _paid = false;  // it gave mana or health
     bool _sat = false;   // the drink ran
     bool _refused = false;
-    float _startPct = 0.0f;
+    float _startMana = 0.0f;
+    float _startHealth = 0.0f;
     std::uint32_t _sinceMs = 0;
     std::uint32_t _refuseUntilMs = 0;
 };
