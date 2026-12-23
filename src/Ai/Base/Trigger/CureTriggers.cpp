@@ -10,6 +10,7 @@
 #include "GroupClaimsBot.h"
 #include "PartyMemberToDispel.h"
 #include "Playerbots.h"
+#include "SpellMgr.h"
 #include "WorldBuffAction.h"
 
 bool NeedCureTrigger::IsActive()
@@ -27,7 +28,10 @@ bool NeedCureTrigger::Claimed()
 bool TargetAuraDispelTrigger::IsActive()
 {
     Unit* target = GetTarget();
-    return target && target->IsInWorld() && DispelFacts::Due(botAI, DispelFacts::WorstTier(botAI, target, dispelType));
+    if (!target || !target->IsInWorld())
+        return false;
+    SpellInfo const* const cast = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", spell));
+    return DispelFacts::Due(botAI, DispelFacts::WorstTier(botAI, target, dispelType, cast));
 }
 
 Value<Unit*>* PartyMemberNeedCureTrigger::GetTargetValue()

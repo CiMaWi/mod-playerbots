@@ -111,8 +111,21 @@ uint32 CleanedTypes(Unit* unit)
     return types;
 }
 
-// WorstTier's and WorstAura's one walk. With oldest it goes on after a control and names the aura
-DispelRules::Tier Walk(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint64 readyFrees, Aura const** oldest)
+// How many effects of the types a cast of the spell takes
+uint32 Takes(SpellInfo const* spell, uint32 dispelMask)
+{
+    uint32 takes = 0;
+    for (SpellEffectInfo const& effect : spell->Effects)
+        if ((effect.IsEffect(SPELL_EFFECT_DISPEL) || effect.IsEffect(SPELL_EFFECT_STEAL_BENEFICIAL_BUFF)) &&
+            (SpellInfo::GetDispelMask(static_cast<DispelType>(effect.MiscValue)) & dispelMask))
+            takes += static_cast<uint32>(std::max(effect.CalcValue(), 1));
+    return std::max<uint32>(takes, 1);
+}
+
+// WorstTier's and WorstAura's one walk. With oldest it goes on after a control and names the aura; with a spell a cast
+// that would hardly take what the bot wants gone counts as none (DispelRules::Odds)
+DispelRules::Tier Walk(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint64 readyFrees, Aura const** oldest,
+                       SpellInfo const* spell)
 {
     Player* const bot = botAI->GetBot();
     if (!bot || !unit || !unit->IsAlive())
@@ -128,14 +141,19 @@ DispelRules::Tier Walk(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint64
     uint32 const cleaned = unitFacts.friendly ? CleanedTypes(unit) : 0;
     bool const restAllowed = RestAllowed(bot);
     DispelRules::Tier worst = DispelRules::Tier::None;
+    DispelRules::Odds odds;
     for (auto const& [slot, application] : *visible)
     {
         Aura* const aura = application ? application->GetBase() : nullptr;
-        if (!aura || aura->IsPassive() || aura->IsRemoved() ||
-            DispelRules::BelowFloor(aura->GetDuration(), sPlayerbotAIConfig.DispelAuraDuration))
+        if (!aura || aura->IsPassive() || aura->IsRemoved())
             continue;
         SpellInfo const* const info = aura->GetSpellInfo();
-        if (!info || info->Dispel >= 32 || !(dispelMask & (1u << info->Dispel)) ||
+        if (!info || info->Dispel >= 32 || !(dispelMask & (1u << info->Dispel)))
+            continue;
+        // Also what no bot dispels for stands in the draw (the core's Unit::GetDispellableAuraList)
+        if (application->IsPositive() != unitFacts.friendly && aura->GetOwner() == unit)
+            ++odds.all;
+        if (DispelRules::BelowFloor(aura->GetDuration(), sPlayerbotAIConfig.DispelAuraDuration) ||
             !botAI->canDispel(info, info->Dispel))
             continue;
 
@@ -159,6 +177,7 @@ DispelRules::Tier Walk(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint64
             facts.mechanics |= info->GetEffectMechanicMask(i);
         }
         DispelRules::Tier const tier = DispelRules::AuraTier(facts, unitFacts, info->Dispel, readyFrees, restAllowed);
+        odds.Want(tier, facts.byPlayer);
         if (oldest && tier != DispelRules::Tier::None &&
             (!*oldest || (tier != worst ? DispelRules::Worse(worst, tier) == tier
                                         : aura->GetApplyTime() < (*oldest)->GetApplyTime())))
@@ -167,19 +186,20 @@ DispelRules::Tier Walk(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint64
         if (worst == DispelRules::Tier::Control && !oldest)
             break;
     }
-    return worst;
+    return !spell || odds.Pays(worst, Takes(spell, dispelMask)) ? worst : DispelRules::Tier::None;
 }
 }  // namespace
 
-DispelRules::Tier WorstTier(PlayerbotAI* botAI, Unit* unit, uint32 dispelType, uint64 readyFrees)
+DispelRules::Tier WorstTier(PlayerbotAI* botAI, Unit* unit, uint32 dispelType, SpellInfo const* spell,
+                            uint64 readyFrees)
 {
-    return dispelType < 32 ? Walk(botAI, unit, 1u << dispelType, readyFrees, nullptr) : DispelRules::Tier::None;
+    return dispelType < 32 ? Walk(botAI, unit, 1u << dispelType, readyFrees, nullptr, spell) : DispelRules::Tier::None;
 }
 
 Aura const* WorstAura(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask)
 {
     Aura const* oldest = nullptr;
-    Walk(botAI, unit, dispelMask, 0, &oldest);
+    Walk(botAI, unit, dispelMask, 0, &oldest, nullptr);
     return oldest;
 }
 

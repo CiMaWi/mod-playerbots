@@ -351,6 +351,50 @@ constexpr Tier AuraTier(AuraFacts const& aura, UnitFacts const& unit, std::uint3
     return tier;
 }
 
+// A dispel takes effects of its type at random, those that nobody would dispel for among them. So against players a
+// cast pays by its odds: the worth of what the bot wants gone, times the share of all these effects that the cast takes
+constexpr float LEAST_VALUE = 20.0f;  // [measured, VC17] a cast below it is a wasted one
+
+constexpr float WorthOf(Tier tier)
+{
+    switch (tier)
+    {
+        case Tier::Control:
+            return 100.0f;
+        case Tier::Heavy:
+            return 40.0f;
+        case Tier::Hinder:
+            return 25.0f;
+        default:
+            return 0.0f;
+    }
+}
+
+struct Odds
+{
+    std::uint32_t all = 0;   // the effects of the type that the cast may take
+    float worth = 0.0f;      // of those the bot wants gone
+    bool ofPlayers = false;  // one of them is a player's effect: fights with creatures keep the tiers alone
+
+    constexpr void Want(Tier tier, bool byPlayer)
+    {
+        worth += WorthOf(tier);
+        ofPlayers = ofPlayers || (byPlayer && tier != Tier::None);
+    }
+
+    // takes: how many effects the cast takes
+    constexpr float Value(std::uint32_t takes) const
+    {
+        return all <= takes ? worth : worth * static_cast<float>(takes) / static_cast<float>(all);
+    }
+
+    // A lost control and an immunity are worth every try
+    constexpr bool Pays(Tier worst, std::uint32_t takes) const
+    {
+        return !ofPlayers || worst == Tier::Control || Value(takes) >= LEAST_VALUE;
+    }
+};
+
 // A unit's worst counted aura of the type (the wiring folds the same in its one walk)
 constexpr Tier WorstTier(std::span<AuraFacts const> auras, UnitFacts const& unit, std::uint32_t dispelType,
                          std::uint64_t readyFrees, bool restAllowed)
