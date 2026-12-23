@@ -62,6 +62,7 @@
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "StringFormat.h"
+#include "TargetedMovementGenerator.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"
 #include "Timer.h"
@@ -1865,6 +1866,18 @@ bool KeepHeld(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     return Withdraw(botAI, bot, store, SteeringRules::WordOf(keep), now);
 }
 
+// The unit a bot under the core's follow or chase generator walks to, 0: none
+std::uint64_t FollowedBy(Player* bot)
+{
+    MovementGenerator* const top = bot->GetMotionMaster()->empty() ? nullptr : bot->GetMotionMaster()->top();
+    Unit const* unit = nullptr;
+    if (top && top->GetMovementGeneratorType() == FOLLOW_MOTION_TYPE)
+        unit = static_cast<FollowMovementGenerator<Player> const*>(top)->GetTarget();
+    else if (top && top->GetMovementGeneratorType() == CHASE_MOTION_TYPE)
+        unit = static_cast<ChaseMovementGenerator<Player> const*>(top)->GetTarget();
+    return unit ? unit->GetGUID().GetRawValue() : 0;
+}
+
 // The bot's live spline as the route of its walk, on to the end its order walks to (OrderEndOf)
 WayRouteRules::Route RouteNow(PlayerbotAI* botAI, Player* bot)
 {
@@ -1890,16 +1903,23 @@ WayRouteRules::Route RouteNow(PlayerbotAI* botAI, Player* bot)
                                   : nullptr;
     WayRoundRules::Spot end;
     bool const ordered = order && !spline->onTransport && order->GetDestination(end.x, end.y, end.z);
+    SteeringRules::WalkEnd noted;
+    bool walks = false;
     if (ordered)
     {
-        SteeringRules::WalkEnd const noted = botAI->steering ? botAI->steering->walkEnd : SteeringRules::WalkEnd{};
+        noted = botAI->steering ? botAI->steering->walkEnd : SteeringRules::WalkEnd{};
         G3D::Vector3 const last = spline->FinalDestination();
         SteeringRules::Way way;
         SteeringRules::OrderEndOf(way, {last.x, last.y}, {end.x, end.y}, noted);
-        bool const walks = noted.noted && way.orderEnd.x == noted.end.x && way.orderEnd.y == noted.end.y;
+        walks = noted.noted && way.orderEnd.x == noted.end.x && way.orderEnd.y == noted.end.y;
         end = {way.orderEnd.x, way.orderEnd.y, walks ? noted.endZ : end.z};
     }
-    return WayRouteRules::RouteOf(here, path.data(), count, whole, ordered ? &end : nullptr);
+    WayRouteRules::Route route = WayRouteRules::RouteOf(here, path.data(), count, whole, ordered ? &end : nullptr);
+    route.noted = walks;
+    if (walks)
+        route.place = {noted.place.x, noted.place.y, noted.placeZ};
+    route.unit = FollowedBy(bot);
+    return route;
 }
 
 SteeringRules::Way LineOf(WayRouteRules::Route const& route)
@@ -2012,15 +2032,20 @@ void KeepRoute(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rou
     way.endUnit = 0;
     store.keptHeights = HeightsNow(bot);
     std::array<std::uint64_t, 3> const orders{targets.id[0], targets.id[1], targets.id[4]};
+    // A follower's end goes along with its unit from any distance
     auto const at = [&](std::uint64_t id)
     {
         Unit const* unit = id && !way.endUnit ? botAI->GetUnit(ObjectGuid(id)) : nullptr;
-        if (!unit || unit->GetExactDist2d(route.goal.x, route.goal.y) > WayRouteRules::END_AT_UNIT_YARDS)
+        if (!unit ||
+            (id != route.unit && unit->GetExactDist2d(route.goal.x, route.goal.y) > WayRouteRules::END_AT_UNIT_YARDS))
             return;
         way.endUnit = id;
         way.endOff = {route.goal.x - unit->GetPositionX(), route.goal.y - unit->GetPositionY(),
                       route.goal.z - unit->GetPositionZ()};
     };
+    at(route.unit);
+    if (route.unit)
+        return;
     std::for_each(orders.begin(), orders.end(), at);
     std::for_each(targets.beside.begin(), targets.beside.end(), at);
 }
@@ -2122,13 +2147,14 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
     }
     // No call for a second (a fight, a mount's cast, a flight) is no walking time
     bool const gap = way.state.begun && getMSTimeDiff(way.calledMs, now) > 1000 &&
-                     WayRoundRules::Yards(way.state.goal, route.goal) <= WayRoundRules::SAME_GOAL_YARDS;
+                     WalkChoiceRules::SameWalk(way.state, route.goal, route.unit);
     AwarenessRules::RecoverFacts recover;
     bool const rests = Awareness::RecoverFactsOf(botAI, recover) && recover.resting;
     in.busy = fights         ? WalkChoiceRules::Busy::Fights
               : rests || gap ? WalkChoiceRules::Busy::Eats
                              : WalkChoiceRules::Busy::No;
     in.attacker = attacks;
+    in.unit = route.unit;
     if (in.busy == WalkChoiceRules::Busy::No && (way.state.on || WayMeets(in.way)))
         MarkCircles(botAI, way, now);
     in.hidden = way.hidden;
@@ -2257,6 +2283,7 @@ void RestOnWay(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     in.nowMs = now;
     in.way.bot = {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
     in.way.goal = way.state.goal;
+    in.unit = way.state.unit;
     in.way.circles = way.circles.data();
     in.way.circleCount = way.circleCount;
     in.hidden = way.hidden;
@@ -2972,14 +2999,14 @@ void Arm(PlayerbotAI* botAI, Raw raw)
 }
 
 // The watch's step (AS16, §19.6): every WATCH_MS while armed and no source has entries, the near picture and the
-// attention rule, nothing else; a creature newly with attention wakes the AI. It disarms once the bot stands with no
-// walk's order left, fights, dies, boards or flies. Its whole step goes to a row by the units seen
+// attention rule, nothing else; a creature newly with attention wakes the AI. It disarms once the bot stands or fights
+// with no walk's order left, dies, boards or flies. Its whole step goes to a row by the units seen
 void Watch(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
 {
     store.nextWatchMs = now + SteeringRules::WATCH_MS;
     SteeringRules::WatchIn in = WatchOf(botAI, bot, !bot->movespline->Finalized());
-    // The one order the core walks on after a stop (PointMovementGenerator::DoUpdate)
-    in.ordered = bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE;
+    // The one order the core walks on after a stop (PointMovementGenerator::DoUpdate), also under a fear or a knockback
+    in.ordered = bot->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_ACTIVE) == POINT_MOTION_TYPE;
     if (!SteeringRules::Watches(in))
     {
         LeaveWay(bot, store);
@@ -2987,7 +3014,16 @@ void Watch(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
         return;
     }
     if (!SteeringRules::Looks(in))
+    {
+        if (in.inFight)
+        {
+            store.attention = SteeringRules::AttentionList{};
+            store.chosen = SteeringRules::WalkChosen{};
+            if (store.way)
+                FreeWay(*store.way);
+        }
         return;
+    }
     std::uint32_t const armedMs = getMSTimeDiff(store.lastWatchMs, now);
     store.watchMs += armedMs;
     store.lastWatchMs = now;
@@ -3694,9 +3730,37 @@ std::uint64_t AttackOnWay(PlayerbotAI const* botAI)
     return botAI && botAI->steering ? botAI->steering->walkAttack : 0;
 }
 
-void NoteWalkEnd(PlayerbotAI* botAI, float orderX, float orderY, float endX, float endY, float endZ)
+void NoteWalkEnd(PlayerbotAI* botAI, float orderX, float orderY, float endX, float endY, float endZ,
+                 Position const& place)
 {
-    StoreOf(botAI).walkEnd = {{orderX, orderY}, {endX, endY}, true, endZ};
+    StoreOf(botAI).walkEnd = {
+        {orderX, orderY}, {endX, endY}, true, endZ, {place.GetPositionX(), place.GetPositionY()}, place.GetPositionZ()};
+}
+
+void WalkGoesTo(PlayerbotAI* botAI, Position const& place)
+{
+    Store* const store = botAI ? botAI->steering.get() : nullptr;
+    if (!store || !store->way || !store->way->route.noted ||
+        !SteeringRules::Holds(store->list, SourceValue(Source::Walk)))
+        return;
+    Unit const* const unit = store->way->endUnit ? botAI->GetUnit(ObjectGuid(store->way->endUnit)) : nullptr;
+    WayRoundRules::Spot at;
+    if (unit)
+        at = {unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ()};
+    if (WayRouteRules::SameEnd(store->way->route.place,
+                               {place.GetPositionX(), place.GetPositionY(), place.GetPositionZ()},
+                               unit ? &at : nullptr))
+        return;
+    store->way.reset();
+    store->blockedMs = 0;
+    // At once: an end at the next update would clear "last movement" under the caller's new order
+    Withdraw(botAI, botAI->GetBot(), *store, "other_end", getMSTime());
+}
+
+void DropBlocked(PlayerbotAI* botAI)
+{
+    if (botAI && botAI->steering)
+        botAI->steering->blockedMs = 0;
 }
 
 void NoteWalkGoal(PlayerbotAI* botAI, ObjectGuid goal)

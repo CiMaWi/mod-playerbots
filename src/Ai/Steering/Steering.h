@@ -28,6 +28,7 @@ class PlayerbotAI;
 class SpellInfo;
 class Unit;
 class WorldObject;
+struct Position;
 
 // The steering layer's game side (awareness-2 AS5b; INTERFACE.md §3, §5, §7, §10, §13). Sources add ranked entries
 // with a lapse on the bot's map thread; while any source has entries, the layer steps on its own clock from the early
@@ -312,8 +313,15 @@ bool TakeBlocked(PlayerbotAI* botAI, std::vector<ObjectGuid>* by = nullptr);
 void NoteRefusedAttack(PlayerbotAI* botAI, Unit const* target, char const* why);
 // AT61b: a walk ordered a carried piece of its way (the travel walk, GoTo's approach): the order's point and the walk's
 // own end, which the walk's choice judges a creature the bot can take on (SteeringRules::OrderEndOf). After the order
-// was given, on the bot's map thread
-void NoteWalkEnd(PlayerbotAI* botAI, float orderX, float orderY, float endX, float endY, float endZ);
+// was given, on the bot's map thread. AV4e: `place` is where the caller walks to, which WalkGoesTo compares with
+void NoteWalkEnd(PlayerbotAI* botAI, float orderX, float orderY, float endX, float endY, float endZ,
+                 Position const& place);
+// AV4e (awareness-supervised INTERFACE.md §1, *Whose end it is*): the trip and GoTo say at each tick where they walk.
+// While the walk source holds a walk one of them noted, another place gives the bot back at once (`walk back
+// other_end`), with the walk's state and a give-up nobody took. On the bot's map thread
+void WalkGoesTo(PlayerbotAI* botAI, Position const& place);
+// A new status: a give-up the old one did not take (TakeBlocked) is not the new one's
+void DropBlocked(PlayerbotAI* botAI);
 // AU1: whoever orders a walk may name the creature it walks to fight. The walk neither goes round, waits for nor holds
 // off that creature (it is one of TargetsOf's slots), and never opens that fight itself: the caller pulls. The stamp
 // lapses SteeringRules::WALK_GOAL_MS after the last note, at a fight's begin and at the creature's death, so a

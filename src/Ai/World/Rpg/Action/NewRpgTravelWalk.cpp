@@ -208,9 +208,13 @@ bool NewRpgTravelAction::MoveFarTo(WorldPosition dest, WorldPosition const& ownE
     if (!travel)
         return false;
     // While the steering layer goes round a creature for the walk (AS18b, INTERFACE.md §19.7) the trip orders nothing:
-    // the tick is a pause, never a refused order, and its walk clock is paused by its owner (Owner::Steer)
+    // the tick is a pause, never a refused order, and its walk clock is paused by its owner (Owner::Steer). It says
+    // where it walks all the same (AV4e)
     if (Steering::Walks(botAI))
+    {
+        Steering::WalkGoesTo(botAI, ownEnd == WorldPosition() ? dest : ownEnd);
         return true;
+    }
     // A refusal before the walk (a near teleport far from its last order, PlayerbotAI) orders nothing from here
     bool const refusedBefore = travel->walkRefused != TravelLegs::FailReason::None;
     bool moved = false;
@@ -401,7 +405,7 @@ bool NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPosition dest, Wor
     // AT61b: the order is the carried path's end; the walk's own end is ownEnd, else dest (the walk's choice judges on
     // to it)
     WorldPosition const& own = ownEnd == WorldPosition() ? dest : ownEnd;
-    Steering::NoteWalkEnd(botAI, end.x, end.y, own.GetPositionX(), own.GetPositionY(), own.GetPositionZ());
+    Steering::NoteWalkEnd(botAI, end.x, end.y, own.GetPositionX(), own.GetPositionY(), own.GetPositionZ(), own);
     // WT64i traces (debug log only, no fix): an order taken again without motion (a still strike; the next such order
     // is refused) with the spline it left, and an order beyond the local range taken on its gain alone (LEG_GAIN_YARDS:
     // its end out of reach of dest); the bot's next order or its leg's end says how each ended

@@ -91,6 +91,7 @@ struct World
     std::vector<Spot> route;
     Spot goal;
     bool final = true;
+    float (*height)(Spot const& spot) = nullptr;  // the floor's, null: flat
 
     // How far the line from a to b goes before a wall or a hole
     float Reach(Spot const& a, Spot const& b) const
@@ -154,8 +155,9 @@ struct Walker
         for (int a = -FLOOR_HALF; a <= FLOOR_HALF; ++a)
             for (int b = -FLOOR_HALF; b <= FLOOR_HALF; ++b)
             {
-                Spot const at{static_cast<float>(i + a) * FLOOR_STEP_YARDS,
-                              static_cast<float>(j + b) * FLOOR_STEP_YARDS, 0.0f};
+                Spot at{static_cast<float>(i + a) * FLOOR_STEP_YARDS, static_cast<float>(j + b) * FLOOR_STEP_YARDS,
+                        0.0f};
+                at.z = w.height ? w.height(at) : 0.0f;
                 if (Yards(at, bot) <= FLOOR_RADIUS_YARDS && w.Floored(at))
                     points.push_back({at, 1});
             }
@@ -947,6 +949,45 @@ void HeightBands()
     Check(1, Walker(w).Ask().result == Result::Clear, "a creature far above shuts the way");
 }
 
+float Hills(Spot const& spot) { return 9.0f * std::sin(spot.x / 14.0f) * std::cos(spot.y / 11.0f); }
+
+// W6: on uneven floor, where the height bands end between the cells, a way the search found is no "none": its steps
+// are as open as the drawing holds them (live: a way along a slope below a creature, found and refused)
+void BandsOnHills()
+{
+    Dice dice{std::mt19937(seed + 2)};
+    for (world = 0; world < WORLDS; ++world)
+    {
+        World w;
+        w.height = Hills;
+        for (int i = 0; i <= 30; ++i)
+        {
+            Spot at{3.0f * static_cast<float>(i), 0.0f, 0.0f};
+            at.z = Hills(at);
+            w.route.push_back(at);
+        }
+        w.goal = w.route.back();
+        for (std::uint64_t id = 1; id <= 5; ++id)
+        {
+            Circle circle;
+            circle.id = id;
+            circle.at = {dice.In(20.0f, 90.0f), dice.In(-40.0f, 40.0f), 0.0f};
+            circle.at.z = Hills(circle.at);
+            circle.radius = dice.In(12.0f, 28.0f);
+            circle.bandYards = 5.8f;
+            if (id > 2)
+            {
+                circle.entry = Entry::Fight;
+                circle.fightSeconds = 10.0f;
+            }
+            w.circles.push_back(circle);
+        }
+        Walker walker(w);
+        Answer const answer = walker.Ask();
+        Check(6, answer.result != Result::None || !walker.scratch->found.ok, "a way was found and refused");
+    }
+}
+
 // W9: in a corridor, one circle to fight across it is a way, two that lie over each other are none, two apart are
 void TwoFights()
 {
@@ -1212,6 +1253,7 @@ void All(int worlds)
     ShutEnds(dice, worlds / 4);
     NamedEnds();
     HeightBands();
+    BandsOnHills();
     TwoFights();
     EndInFights();
     WayOut();
@@ -1233,7 +1275,7 @@ struct MutantRow
     void (*drawn)() = nullptr;  // the world made by hand that catches it by itself; else the made-up ones do
 };
 
-constexpr std::array<MutantRow, 18> MUTANTS{{
+constexpr std::array<MutantRow, 19> MUTANTS{{
     {Mutant::CirclesStandStill, "takes a creature on a path where it stands now", 1},
     {Mutant::NoGround, "asks no ground", 2},
     {Mutant::ClearRouteSearched, "searches a way where the route is clear", 3},
@@ -1252,6 +1294,7 @@ constexpr std::array<MutantRow, 18> MUTANTS{{
     {Mutant::AnswersForgotten, "asks the ground the same again at the next question", 7, CutShort},
     {Mutant::EndOutsideFights, "ends no way in the circle of a creature to fight", 9, EndInFights},
     {Mutant::EndInTwoFights, "ends a way in two creatures' circles", 9, EndInFights},
+    {Mutant::BandAtTheCells, "holds a step to be open when its two cells are", 6, BandsOnHills},
 }};
 }  // namespace
 

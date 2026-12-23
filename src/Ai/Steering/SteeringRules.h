@@ -96,6 +96,8 @@ enum class Mutant : std::uint8_t
     WatchRefuses,
     WatchEndsAtStop,
     WatchLooksAtStop,
+    WatchEndsInFight,
+    WatchLooksInFight,
     AttentionNearOnly,
     AttentionStill,
     AttentionAnySide,
@@ -1612,7 +1614,7 @@ constexpr std::uint32_t WATCH_MS = 500;
 // or not; through the combat flag while its recovery runs (a reset's end can come before the core's last reference
 // ends; a fight that begins ends the recovery), while the flag is down when only its sickness keeps it recovering.
 // AV4d: a stop does not end a walk whose order stands: the core starts it again by itself and asks no one (a mount's
-// cast, a stun)
+// cast, a stun). AV4e: nor does a fight, after which the order goes on
 struct WatchIn
 {
     bool moves = false;     // the order moves the bot (a turn only while a spline runs); at a step: a spline runs
@@ -1632,19 +1634,23 @@ inline bool Watches(WatchIn const& in)
 #ifdef STEERING_RULES_MUTANTS
     if (mutant == Mutant::WatchEndsAtStop)
         return in.resting || (!in.inFight && (in.moves || in.sick));
+    if (mutant == Mutant::WatchEndsInFight)
+        return in.resting || (!in.inFight && (in.moves || in.ordered || in.sick));
 #endif
-    return in.resting || (!in.inFight && (in.moves || in.ordered || in.sick));
+    return in.resting || in.ordered || (!in.inFight && (in.moves || in.sick));
 }
 
 // Whether the armed watch looks at its step: not while the bot only stands with its walk's order. A look there would
-// end the walk at the bot's own place
+// end the walk at the bot's own place. Nor in a fight, which only a recovery's watch looks through
 inline bool Looks(WatchIn const& in)
 {
 #ifdef STEERING_RULES_MUTANTS
     if (mutant == Mutant::WatchLooksAtStop)
-        return Watches(in);
+        return Watches(in) && (in.resting || !in.inFight);
+    if (mutant == Mutant::WatchLooksInFight)
+        return Watches(in) && (in.moves || in.resting || in.sick);
 #endif
-    return Watches(in) && (in.moves || in.resting || in.sick);
+    return Watches(in) && (in.resting || (!in.inFight && (in.moves || in.sick)));
 }
 
 // The refusal (§7) by the layer's state: only a source's entries refuse a raw order, the watch never does. Nor do the
@@ -2018,13 +2024,15 @@ constexpr float NOTED_ORDER_YARDS = 0.5f;
 // AT61b: a walk that orders a carried piece of its way notes the order's point and its own end (the travel walk: the
 // carried end of its order to a waypoint, a link's stored point or a probed point, its own end the waypoint or the
 // stand point round the goal; GoTo's approach: the point within its lookahead, its own end the judged way's end).
-// Every other mover orders its own end
+// Every other mover orders its own end. AV4e: `place` is where the caller walks to: the trip's own end, GoTo's place
 struct WalkEnd
 {
     Point order;
     Point end;
     bool noted = false;
     float endZ = 0.0f;
+    Point place{};
+    float placeZ = 0.0f;
 };
 
 // AT61b: the end the bot's point order walks to, and whether its spline is a piece of the way on to it: the noted

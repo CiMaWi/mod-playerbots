@@ -52,7 +52,13 @@ enum class Mutant : std::uint8_t
     StruckRoundEnds,
     RouteIntoTwo,
     PlaceAtTheQuestion,
-    EntersAtTheEdge
+    EntersAtTheEdge,
+    NextInThePlane,
+    FollowsAPlace,
+    AnyUnitIsTheSame,
+    UnitYardsLeftOut,
+    AnewWhenGivenBack,
+    EveryStirCounts
 };
 inline Mutant mutant = Mutant::None;
 inline bool Is(Mutant one) { return mutant == one; }
@@ -101,6 +107,7 @@ struct WalkIn
     std::uint32_t moves = 0;   // bit i: circle i wanders or has a path, also in a pause, or cannot be judged
     Busy busy = Busy::No;
     std::uint64_t attacker = 0;
+    std::uint64_t unit = 0;  // the unit a follower walks to: its walk is the unit, not way.goal. 0: none
 };
 
 // Lasts as long as the walk to the same end, also while no circle is near
@@ -112,6 +119,10 @@ struct WalkState
     std::uint32_t lookMs = 0;  // until the next look and the next question
     std::uint32_t askMs = 0;
     WayRoundRules::Spot goal;
+    std::uint64_t unit = 0;
+    // The unit's own way counts as progress (AV.31): the yards it went, in pieces of PROGRESS_YARDS or more
+    WayRoundRules::Spot unitAt;  // where the last piece ended
+    float unitYards = 0.0f;
 
     Answer answer = Answer::Nothing;
     Why why = Why::Clear;
@@ -181,8 +192,12 @@ inline std::size_t NextOn(WayRoundRules::Way const& way, WayRoundRules::Spot con
     {
         WayRoundRules::Spot const& a = way.points[i];
         WayRoundRules::Spot const& b = way.points[i + 1];
-        float const off =
-            WayRoundRules::Yards(WayRoundRules::Between(a, b, WayRoundRules::ShareNearest(a, b, bot)), bot);
+        WayRoundRules::Spot const at = WayRoundRules::Between(a, b, WayRoundRules::ShareNearest(a, b, bot));
+        float off = WayRoundRules::Apart(at, bot);
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        if (Is(Mutant::NextInThePlane))
+            off = WayRoundRules::Yards(at, bot);
+#endif
         if (off < least)
         {
             least = off;
@@ -192,6 +207,21 @@ inline std::size_t NextOn(WayRoundRules::Way const& way, WayRoundRules::Spot con
     while (next + 1 < way.count && WayRoundRules::Yards(way.points[next], bot) < WayRoundRules::SAME_PLACE_YARDS)
         ++next;
     return next;
+}
+
+// Whether a walk to `goal`, or after `unit`, is the one the state is of
+inline bool SameWalk(WalkState const& state, WayRoundRules::Spot const& goal, std::uint64_t unit)
+{
+#ifdef WALK_CHOICE_RULES_MUTANTS
+    if (Is(Mutant::FollowsAPlace))
+        unit = 0;
+    else if (Is(Mutant::AnyUnitIsTheSame) && unit)
+        return true;
+    if (!Is(Mutant::FollowsAPlace))
+#endif
+        if (unit || state.unit)
+            return unit == state.unit;
+    return WayRoundRules::Yards(state.goal, goal) <= WayRoundRules::SAME_GOAL_YARDS;
 }
 
 struct Entered
@@ -305,12 +335,15 @@ private:
 
     void Clocks()
     {
-        if (_s.begun && WayRoundRules::Yards(_s.goal, _in.goal) > WayRoundRules::SAME_GOAL_YARDS)
+        if (_s.begun && !SameWalk(_s, _in.goal, _given.unit))
             _s = WalkState{};
+        if (_given.unit)
+            UnitGoes();
         std::uint32_t const passed = _s.begun && _given.busy == Busy::No ? _given.nowMs - _s.lastMs : 0;
         _s.begun = true;
         _s.lastMs = _given.nowMs;
         _s.goal = _in.goal;  // the place of a creature moves on with it
+        _s.unit = _given.unit;
         _s.lookMs -= std::min(_s.lookMs, passed);
         _s.askMs -= std::min(_s.askMs, passed);
         if (_s.answer == Answer::Wait)
@@ -324,6 +357,24 @@ private:
         }
         else
             _s.triedMs += passed;
+    }
+
+    void UnitGoes()
+    {
+        if (!_s.begun)
+            _s.unitAt = _in.goal;
+        float const gone = WayRoundRules::Yards(_s.unitAt, _in.goal);
+        float least = PROGRESS_YARDS;
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        if (Is(Mutant::UnitYardsLeftOut))
+            return;
+        if (Is(Mutant::EveryStirCounts))
+            least = 0.0f;
+#endif
+        if (gone < least)
+            return;
+        _s.unitYards += gone;
+        _s.unitAt = _in.goal;
     }
 
     // Which creatures it knows, never a place: one that is no longer given is forgotten
@@ -385,7 +436,16 @@ private:
                 _s.begun = true;
                 _s.lastMs = lastMs;
                 _s.goal = _in.goal;
+                _s.unit = _given.unit;
+                _s.unitAt = _in.goal;
                 return;
+            }
+            if (Is(Mutant::AnewWhenGivenBack) && _given.unit)
+            {
+                _s.leastCost = _s.markCost = WayRoundRules::NO_WAY;
+                _s.triedMs = 0;
+                _s.tried = Answer::Nothing;
+                _s.struck = 0;
             }
 #endif
             _s.on = false;
@@ -438,7 +498,7 @@ private:
 
         bool const cutShort = CutShort();
         // An answer struck now is struck from the next look on: one look, one search
-        std::uint8_t const strikes = Found(_s.found) ? Progress(_s.found.cost) : std::uint8_t{0};
+        std::uint8_t const strikes = Found(_s.found) ? Progress(_s.found.cost - _s.unitYards) : std::uint8_t{0};
         Choose(cutShort);
         _s.struck |= strikes;
         _s.askMs = WayRoundRules::ASK_MS;
@@ -467,7 +527,8 @@ private:
         return bounds && _s.cutShort < CUT_SHORT_MAX;
     }
 
-    // The cost left of a way. The strikes fall when the bot got on; returns the answer to strike when it did not
+    // The cost left of a way, less the yards a follower's unit went. The strikes fall when the bot got on; returns the
+    // answer to strike when it did not
     std::uint8_t Progress(float cost)
     {
         _s.leastCost = std::min(_s.leastCost, cost);

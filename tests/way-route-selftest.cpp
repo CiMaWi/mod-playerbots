@@ -70,7 +70,7 @@ void All()
               At(rest.points[2], 20.0f, 30.0f, 8.0f) && rest.final,
           "the rest goes from the bot to the nearest place on the route and on");
     Check(Rest(piece, {20.0f, 10.0f, 7.0f}).count == 3, "a bot on the route has no way back to it");
-    Check(Rest(cut, {0.0f, 9.0f, 0.0f}).count == WayRoundRules::ROUTE_MAX, "the longest rest fits");
+    Check(Rest(cut, {0.0f, 9.0f, 5.0f}).count == WayRoundRules::ROUTE_MAX, "the longest rest fits");
     Route const standing = RouteOf(bot, nullptr, 0, true, nullptr);
     Check(standing.count == 1 && Rest(standing, bot).count == 1 && At(standing.goal, 0.0f, 0.0f, 5.0f),
           "a bot that stands has a route of its own place");
@@ -83,6 +83,33 @@ void All()
     Route movedCut = cutOn;
     MoveEnd(movedCut, {62.0f, 31.0f, 11.0f});
     Check(At(movedCut.points[10], 10.0f, 0.0f, 0.0f), "a cut route keeps its points when the end moves");
+
+    // A ramp that turns back above itself, the bot below: the nearest place is on the lower piece
+    std::vector<Spot> const ramp{{40.0f, 0.0f, 9.0f}, {40.0f, 2.0f, 9.5f}, {0.0f, 2.0f, 18.0f}};
+    Route const up = RouteOf(bot, ramp.data(), ramp.size(), true, nullptr);
+    Route const below = Rest(up, {20.0f, 1.2f, 7.0f});
+    Check(below.count == 5 && At(below.points[1], 20.0f, 0.0f, 7.0f), "a bot below a ramp stays on the lower piece");
+    Route const above = Rest(up, {20.0f, 0.8f, 13.7f});
+    Check(above.count == 3 && At(above.points[2], 0.0f, 2.0f, 18.0f), "a bot on the upper piece goes on from there");
+
+    // The caller's place against the one it noted, never against the route's end
+    Spot const place{60.0f, 30.0f, 11.0f};
+    Check(SameEnd(place, {62.0f, 31.0f, 11.0f}, nullptr), "a place 2 yd off is the same end");
+    Check(!SameEnd(place, {60.0f, 34.0f, 11.0f}, nullptr), "a place 4 yd off is another end");
+    Spot const creature{80.0f, 30.0f, 11.0f};
+    Check(SameEnd(place, {72.0f, 30.0f, 11.0f}, &creature), "a place 8 yd from the creature is the same end");
+    Check(!SameEnd(place, {92.0f, 30.0f, 11.0f}, &creature), "a place 12 yd from the creature is another end");
+    // GoTo's order is cut 6 yd short of its place on the bot's side: it wanders 12 yd, the place does not
+    Route held = RouteOf(bot, path.data(), path.size(), true, &far);
+    held.noted = true;
+    held.place = place;
+    for (float const side : {-6.0f, 6.0f})
+    {
+        Spot const cutAt{place.x + side, place.y, place.z};
+        MoveEnd(held, cutAt);
+        Check(Rest(held, bot).noted && SameEnd(Rest(held, bot).place, place, nullptr),
+              "an order cut on another side of its place is the same end");
+    }
 }
 
 struct MutantRow
@@ -91,10 +118,13 @@ struct MutantRow
     char const* rule;
 };
 
-constexpr std::array<MutantRow, 4> MUTANTS{{{Mutant::PieceIsTheEnd, "takes a piece's end for the walk's"},
+constexpr std::array<MutantRow, 7> MUTANTS{{{Mutant::PieceIsTheEnd, "takes a piece's end for the walk's"},
                                             {Mutant::CutIsFinal, "takes a cut path's end for the goal"},
                                             {Mutant::RestFromTheStart, "goes back to the route's first piece"},
-                                            {Mutant::EndStays, "leaves the walk's end where it was"}}};
+                                            {Mutant::EndStays, "leaves the walk's end where it was"},
+                                            {Mutant::AnotherEndIsTheSame, "walks on to a place nobody goes to"},
+                                            {Mutant::EndByItsPlaceOnly, "ends the walk to a creature that moved"},
+                                            {Mutant::RestInThePlane, "takes the piece above for the nearest"}}};
 }  // namespace
 
 int main()

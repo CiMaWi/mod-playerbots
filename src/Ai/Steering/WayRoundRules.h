@@ -82,7 +82,8 @@ enum class Mutant : std::uint8_t
     BandExact,
     AnswersForgotten,
     EndOutsideFights,
-    EndInTwoFights
+    EndInTwoFights,
+    BandAtTheCells
 };
 inline Mutant mutant = Mutant::None;
 inline bool keptShort = false;  // a kept answer that fell short was used: the caller's ground was not asked
@@ -99,6 +100,8 @@ struct Spot
 };
 
 inline float Yards(Spot const& a, Spot const& b) { return std::hypot(a.x - b.x, a.y - b.y); }
+// With the height, for a way that passes above itself
+inline float Apart(Spot const& a, Spot const& b) { return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z); }
 
 inline Spot Between(Spot const& a, Spot const& b, float share)
 {
@@ -461,6 +464,8 @@ struct Scratch
     std::array<std::uint32_t, CELLS_MAX> stillShut{};
     std::array<std::uint32_t, CELLS_MAX> stillFight{};
     std::array<std::uint32_t, CELLS_MAX> moving{};
+    // Whether the cell lies above or below a circle that stands still: a step from it may cross into the height band
+    std::array<bool, CELLS_MAX> offBand{};
     std::array<std::uint16_t, CELLS_MAX> links{};
     std::array<Link, SAMPLES_MAX * 16> linkPool{};
     std::array<Queued, CELLS_MAX * 8 + 64> queue{};
@@ -823,6 +828,7 @@ private:
             _s.stillEdge[c] = NO_WAY;
             _s.stillShut[c] = _s.stillFight[c] = _s.moving[c] = 0;
             _s.links[c] = NO_CELL;
+            _s.offBand[c] = false;
         }
         for (std::uint32_t left = _active; left; left &= left - 1)
         {
@@ -839,6 +845,8 @@ private:
                      }
                      float const edge = EdgeAt(circle, _floor.cells[cell].at, 0.0f);
                      _s.stillEdge[cell] = std::min(_s.stillEdge[cell], edge);
+                     if (edge == NO_WAY && Yards(circle.at, _floor.cells[cell].at) < circle.radius + CELL_MARGIN_YARDS)
+                         _s.offBand[cell] = true;
                      if (edge < CELL_MARGIN_YARDS && circle.entry == Entry::Shut)
                          _s.stillShut[cell] |= bit;
                      if (edge < CELL_MARGIN_YARDS && circle.entry == Entry::Fight)
@@ -1037,8 +1045,13 @@ private:
         }
         if ((shut & ~_s.shut[v]) || TwoAtOnce(fight, _s.fight[v]))
             return;
-        // The bot may stand nearer to a circle than any cell does, and a moving one may cross the step
-        std::uint32_t const check = v == START ? _active : moving;
+        // The bot may stand nearer to a circle than any cell does, a moving one may cross the step, and between two
+        // cells off a circle's height band the floor may lie in it: the drawing would refuse the way
+        bool offBand = _s.offBand[w] || (v != START && _s.offBand[v]);
+#ifdef WAY_ROUND_RULES_MUTANTS
+        offBand = offBand && !Is(Mutant::BandAtTheCells);
+#endif
+        std::uint32_t const check = v == START || offBand ? _active : moving;
         if (check && !Line(a, b, _s.yards[v], 0.0f, false, check).ok)
             return;
         float const price = shut ? INSIDE_PRICE : PriceOf(edge);

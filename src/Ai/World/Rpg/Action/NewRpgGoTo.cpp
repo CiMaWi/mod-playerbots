@@ -938,11 +938,12 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
                     walk.progress, read,
                     [&]
                     {
+                        Steering::WalkGoesTo(botAI, target);
                         if (!MoveCounted(bot->GetMapId(), order.x, order.y, order.z, MeshMove::Kind::Other, order.type,
                                          order.lastStep))
                             return false;
                         // AT61b: the walk's choice judges on to the walk's own end (an approach's way's end)
-                        Steering::NoteWalkEnd(botAI, order.x, order.y, order.endX, order.endY, order.endZ);
+                        Steering::NoteWalkEnd(botAI, order.x, order.y, order.endX, order.endY, order.endZ, target);
                         return true;
                     },
                     [](char const*) {});

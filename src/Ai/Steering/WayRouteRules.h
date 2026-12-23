@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 
 #include "WayRoundRules.h"
 
@@ -32,7 +33,10 @@ enum class Mutant : std::uint8_t
     PieceIsTheEnd,
     CutIsFinal,
     RestFromTheStart,
-    EndStays
+    EndStays,
+    AnotherEndIsTheSame,
+    EndByItsPlaceOnly,
+    RestInThePlane
 };
 inline Mutant mutant = Mutant::None;
 inline bool Is(Mutant one) { return mutant == one; }
@@ -44,6 +48,10 @@ struct Route
     std::size_t count = 0;
     bool final = false;  // the last point is the goal
     Spot goal;           // the walk's own end
+    // The place its caller walks to, where the order is a noted walk's (Steering::NoteWalkEnd)
+    bool noted = false;
+    Spot place;
+    std::uint64_t unit = 0;  // the unit a follower walks to, 0: none
 };
 
 // From the bot along `path` to `end`: the walk's own end, or null when the path ends there. whole: `path` is not cut
@@ -80,6 +88,9 @@ inline Route Rest(Route const& kept, Spot const& bot)
     Route rest;
     rest.final = kept.final;
     rest.goal = kept.goal;
+    rest.noted = kept.noted;
+    rest.place = kept.place;
+    rest.unit = kept.unit;
     rest.points[rest.count++] = bot;
     std::size_t next = kept.count;
     Spot nearest = bot;
@@ -89,7 +100,12 @@ inline Route Rest(Route const& kept, Spot const& bot)
         Spot const& a = kept.points[i];
         Spot const& b = kept.points[i + 1];
         Spot const at = WayRoundRules::Between(a, b, WayRoundRules::ShareNearest(a, b, bot));
-        if (float const off = WayRoundRules::Yards(at, bot); off < least)
+        float off = WayRoundRules::Apart(at, bot);
+#ifdef WAY_ROUTE_RULES_MUTANTS
+        if (Is(Mutant::RestInThePlane))
+            off = WayRoundRules::Yards(at, bot);
+#endif
+        if (off < least)
         {
             least = off;
             nearest = at;
@@ -100,7 +116,7 @@ inline Route Rest(Route const& kept, Spot const& bot)
             break;
 #endif
     }
-    if (next < kept.count && least > WayRoundRules::SAME_PLACE_YARDS)
+    if (next < kept.count && WayRoundRules::Yards(nearest, bot) > WayRoundRules::SAME_PLACE_YARDS)
         rest.points[rest.count++] = nearest;
     for (; next < kept.count && rest.count < rest.points.size(); ++next)
         rest.points[rest.count++] = kept.points[next];
@@ -117,6 +133,20 @@ inline void MoveEnd(Route& route, Spot const& goal)
     route.goal = goal;
     if (route.final && route.count > 1)
         route.points[route.count - 1] = goal;
+}
+
+// Whether the caller still walks to the place it noted at the hold's begin (INTERFACE.md §1, *Whose end it is*).
+// `creature`: where the creature is now that the held end goes along with, null: none
+inline bool SameEnd(Spot const& noted, Spot const& place, Spot const* creature)
+{
+#ifdef WAY_ROUTE_RULES_MUTANTS
+    if (Is(Mutant::AnotherEndIsTheSame))
+        return true;
+    if (Is(Mutant::EndByItsPlaceOnly))
+        creature = nullptr;
+#endif
+    return WayRoundRules::Yards(noted, place) <= WayRoundRules::SAME_GOAL_YARDS ||
+           (creature && WayRoundRules::Yards(*creature, place) <= END_AT_UNIT_YARDS);
 }
 }  // namespace WayRouteRules
 

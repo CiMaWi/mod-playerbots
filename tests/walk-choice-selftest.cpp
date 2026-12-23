@@ -255,10 +255,184 @@ struct Hand
     }
 };
 
+// A follower behind one creature: its end jumps 4 yd at every look
+void Follows()
+{
+    Hand hand(Entry::Shut, false);
+    hand.in.unit = 5;
+    hand.Step();
+    hand.in.hidden = 1;
+    std::uint32_t passed = 0;
+    bool known = true;
+    while (hand.out.answer != Answer::GiveUp && passed < 60000)
+    {
+        if (passed % WATCH_MS == 0)
+            hand.in.way.goal.y = hand.route[1].y = hand.route[1].y > 0.0f ? 0.0f : 4.0f;
+        hand.Step();
+        passed += TICK_MS;
+        known = known && hand.state.knownCount == 1;
+    }
+    Check(2, hand.out.answer == Answer::GiveUp && passed <= PROGRESS_MS + 2 * WayRoundRules::ASK_MS,
+          "a follower's walk does not end", static_cast<float>(passed));
+    Check(7, known, "a follower forgets the creature it saw");
+    Check(1, hand.told.searches <= static_cast<int>(passed / 1000), "a follower asks at every look",
+          static_cast<float>(hand.told.searches));
+    hand.in.unit = 6;
+    hand.Step();
+    Check(2, !hand.state.knownCount && !hand.state.struck && hand.state.triedMs <= TICK_MS,
+          "another unit's walk begins with the last one's clocks", static_cast<float>(hand.state.triedMs));
+}
+
+// A follower with a shut creature every `gap` yd beside its straight line and always a way round of the straight way's
+// length, save while `closed`: there the creatures shut the line and move
+struct Train
+{
+    float gap = 40.0f;
+    bool closed = false;
+    int giveUps = 0;
+    std::uint32_t firstMs = 0;
+    Why why = Why::Clear;
+
+    // `at(ms, bot, unit)` tells the two places on the line
+    template <class At>
+    void Run(std::uint32_t lastMs, At&& at)
+    {
+        Told told;
+        told.through = false;
+        WalkState state;
+        WalkIn in;
+        in.unit = 5;
+        in.way.speed = SPEED;
+        std::array<Circle, 4> circles;
+        std::array<Spot, 2> route;
+        bool given = false;
+        for (std::uint32_t ms = 0; ms < lastMs; ms += TICK_MS)
+        {
+            at(ms, route[0].x, route[1].x);
+            float const first = (std::floor(route[0].x / gap) - 1.0f) * gap;
+            for (std::size_t i = 0; i < circles.size(); ++i)
+            {
+                circles[i].at = {first + static_cast<float>(i) * gap, 3.0f, 0.0f};
+                circles[i].id = static_cast<std::uint64_t>(100000.0f + circles[i].at.x);
+                circles[i].radius = 12.0f;
+                circles[i].entry = Entry::Shut;
+            }
+            told.result = closed ? Result::None : Result::Round;
+            told.shuts = closed ? 0xFu : 0u;
+            told.cost = Yards(route[0], route[1]) + 5.0f;
+            in.moves = told.shuts;
+            in.nowMs = ms + 1;
+            in.way.bot = route[0];
+            in.way.goal = route[1];
+            in.way.route = route.data();
+            in.way.routeCount = route.size();
+            in.way.circles = circles.data();
+            in.way.circleCount = circles.size();
+            WalkOut const out = WalkChoiceRules::Step(state, in, told);
+            bool const gives = out.answer == Answer::GiveUp;
+            if (gives && !given && !giveUps++)
+            {
+                firstMs = ms;
+                why = out.why;
+            }
+            given = gives;
+        }
+    }
+};
+
+// The unit's own way counts as progress (AV.31)
+void FollowsOn()
+{
+    auto const behind = [](float speed)
+    {
+        return [speed](std::uint32_t ms, float& bot, float& unit)
+        {
+            bot = speed * static_cast<float>(ms) / 1000.0f;
+            unit = bot + 25.0f;
+        };
+    };
+    struct Row
+    {
+        float speed;
+        float gap;
+    };
+    for (Row const& row : {Row{7.0f, 200.0f}, Row{7.0f, 40.0f}, Row{2.5f, 40.0f}})
+    {
+        ++world;
+        Train train;
+        train.gap = row.gap;
+        train.Run(200000, behind(row.speed));
+        Check(4, !train.giveUps, "a follower that keeps up gives up", static_cast<float>(train.firstMs));
+    }
+    {
+        // Each minute the way is shut for 8 s
+        ++world;
+        Train train;
+        train.Run(400000,
+                  [&train](std::uint32_t ms, float& bot, float& unit)
+                  {
+                      std::uint32_t const part = ms % 60000;
+                      train.closed = part >= 52000;
+                      bot = 7.0f * static_cast<float>(ms / 60000 * 52000 + std::min(part, 52000u)) / 1000.0f;
+                      unit = bot + 25.0f;
+                  });
+        Check(4, !train.giveUps, "a follower's waits of a long way end its walk", static_cast<float>(train.firstMs));
+    }
+    auto const struck = [](char const* what, Train const& train)
+    {
+        Check(2, train.giveUps && train.why == Why::Struck && train.firstMs <= 30000, what,
+              static_cast<float>(train.firstMs));
+    };
+    // One creature group at 0, the next out of sight
+    ++world;
+    Train inAndOut;
+    inAndOut.gap = 400.0f;
+    inAndOut.Run(200000,
+                 [](std::uint32_t ms, float& bot, float& unit)
+                 {
+                     float const part = static_cast<float>(ms % 12000) / 1000.0f;
+                     bot = -90.0f + 5.0f * std::min(part, 12.0f - part);
+                     unit = 40.0f;
+                 });
+    struck("a follower that goes in and out of the source behind a unit that stands", inAndOut);
+    ++world;
+    Train left;
+    left.Run(60000,
+             [](std::uint32_t ms, float& bot, float& unit)
+             {
+                 bot = 20.0f;
+                 unit = 45.0f + 7.0f * static_cast<float>(ms) / 1000.0f;
+             });
+    struck("a stuck follower whose unit walks off", left);
+    ++world;
+    Train stirs;
+    stirs.Run(60000,
+              [](std::uint32_t ms, float& bot, float& unit)
+              {
+                  bot = 20.0f;
+                  unit = ms / 1000 % 2 ? 104.0f : 100.0f;
+              });
+    struck("a stuck follower whose unit stirs on the spot", stirs);
+}
+
 void ByHand()
 {
     place = "by hand";
     world = 1;
+    Follows();
+    FollowsOn();
+    ++world;
+    {
+        // A ramp that turns back above itself: the next point is the lower piece's end
+        WayRoundRules::Way ramp;
+        ramp.points[ramp.count++] = {0.0f, 0.0f, 5.0f};
+        ramp.points[ramp.count++] = {40.0f, 0.0f, 9.0f};
+        ramp.points[ramp.count++] = {40.0f, 2.0f, 9.5f};
+        ramp.points[ramp.count++] = {0.0f, 2.0f, 18.0f};
+        Check(7, NextOn(ramp, {20.0f, 1.2f, 7.0f}) == 1, "a bot below a ramp walks on from the piece above");
+        Check(7, NextOn(ramp, {20.0f, 0.8f, 13.7f}) == 3, "a bot on the upper piece goes back to the lower one");
+    }
+    ++world;
     {
         // Three looks after a search cut short, half a second apart, then none; nothing moves
         Hand hand(Entry::Shut, false);
@@ -1085,7 +1259,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 16> MUTANTS{{
+constexpr std::array<MutantRow, 22> MUTANTS{{
     {Mutant::SearchesTwice, "searches twice in one look", 1},
     {Mutant::NothingStruck, "strikes no answer", 2},
     {Mutant::StruckLeastRises, "forgets the least cost with a strike", 2},
@@ -1102,6 +1276,12 @@ constexpr std::array<MutantRow, 16> MUTANTS{{
     {Mutant::RouteIntoTwo, "fights on the route right beside another", 1},
     {Mutant::PlaceAtTheQuestion, "begins a new place at the next question", 3},
     {Mutant::EntersAtTheEdge, "goes round inside the yard the layer keeps", 1},
+    {Mutant::NextInThePlane, "goes on from the piece above the bot", 7},
+    {Mutant::FollowsAPlace, "takes a follower's walk for one to a place", 2},
+    {Mutant::AnyUnitIsTheSame, "goes on with the walk after another unit", 2},
+    {Mutant::UnitYardsLeftOut, "counts no yard of the unit's", 4},
+    {Mutant::AnewWhenGivenBack, "begins a follower's clocks anew when given back", 2},
+    {Mutant::EveryStirCounts, "counts every small move of the unit", 2},
 }};
 }  // namespace
 

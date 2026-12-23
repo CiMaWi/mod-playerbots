@@ -2485,10 +2485,12 @@ void CaseWatchQuiet()
         bool const afoot = (bits & 28) == 0;
         // AS15 (AS.56): a resting bot is watched standing and through the combat flag; a sick one with the flag down
         // AV4d: so is one that only stands with its walk's order (a mount's cast), and its watch does not look
-        bool const expected = afoot && (in.resting || (!in.inFight && (in.moves || in.ordered || in.sick)));
+        // AV4e: the order keeps the watch armed through a fight too, where only a recovery's watch looks
+        bool const expected = afoot && (in.resting || in.ordered || (!in.inFight && (in.moves || in.sick)));
         Check(20, Watches(in) == expected,
               "the watch arms other than on a move outside a fight or for a recovering bot, alive, afoot");
-        Check(20, Looks(in) == (expected && (bits & 97) != 0), "the watch looks while its bot only stands on its walk");
+        Check(20, Looks(in) == (afoot && (in.resting || (!in.inFight && (in.moves || in.sick)))),
+              "the watch looks while its bot only stands on its walk, or in a fight");
         if ((bits & 224) == 0)
             Check(20, Watches(in) == (bits == 1), "the watch arms other than on a move outside a fight, alive, afoot");
     }
@@ -5953,7 +5955,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 73> MUTANTS{{
+constexpr std::array<MutantRow, 75> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -5974,6 +5976,8 @@ constexpr std::array<MutantRow, 73> MUTANTS{{
     {Mutant::WatchRefuses, "refuses raw orders while watching", 20},
     {Mutant::WatchEndsAtStop, "ends the watch at a stop of the walk", 20},
     {Mutant::WatchLooksAtStop, "looks while the bot stands on its walk", 20},
+    {Mutant::WatchEndsInFight, "ends the watch of a standing order in a fight", 20},
+    {Mutant::WatchLooksInFight, "looks in a fight", 20},
     {Mutant::AttentionNearOnly, "gives attention within 30 yd only", 21},
     {Mutant::AttentionStill, "takes the creatures as standing", 21},
     {Mutant::AttentionAnySide, "gives every unit attention", 22},
