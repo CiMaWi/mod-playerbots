@@ -77,6 +77,7 @@ struct Answers
     bool selfAnswer = false;    // the same, or the bot heals
     bool mateAnswer = false;    // a heal, a protection, a control or an interrupt for a mate
     bool mateTool = false;      // a protection
+    uint32 selfSpell = 0;       // the first of selfTool
 };
 Answers ReadyAnswers(PlayerbotAI* botAI, uint32 hold, uint32 holdSpellId);
 

@@ -30,6 +30,7 @@
 #include "SpellMgr.h"
 #include "SurvivalPick.h"
 #include "Timer.h"
+#include "WorldLog.h"
 
 namespace
 {
@@ -212,7 +213,11 @@ void SurvivalWatch::Tick(PlayerbotAI* botAI)
         if (state.bigNeeded || nowMs - state.bigMs >= BIG_WATCH_MS)
         {
             if (!state.bigNeeded)
+            {
                 botAI->CountTactic(TacticCounter::SvBigIdle);
+                WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Survive, "press", "idle", state.leastS, {},
+                                   state.bigSpell);
+            }
             state.bigMs = 0;
         }
     }
@@ -247,6 +252,7 @@ void SurvivalWatch::Tick(PlayerbotAI* botAI)
     Survival::Answers const ready = Survival::ReadyAnswers(botAI, held.type, held.spellId);
     // a healer's own heals are no answer that waits: only the tools of the table
     bool const due = liveS < DUE_SECONDS && (held.spellId ? ready.selfTool : ready.selfToolFree);
+    state.readySpell = ready.selfSpell;
     if (!due)
         state.readySince = 0;
     else if (!state.readySince)
@@ -288,7 +294,10 @@ void SurvivalWatch::Cast(PlayerbotAI* botAI, uint32 spellId)
         botAI->CountTactic(TacticCounter::SvBigHealth, static_cast<uint32>(botAI->GetBot()->GetHealthPct()));
         float const liveS = state.count ? state.liveS[(state.count - 1) % State::SAMPLES] : LIVE_MOST_S;
         botAI->CountTactic(TacticCounter::SvBigLive, static_cast<uint32>(std::min(liveS, LIVE_MOST_S) * 10.0f));
+        WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Survive, "press", "big", liveS,
+                           {{"health", botAI->GetBot()->GetHealthPct()}}, spellId);
         state.bigMs = std::max<uint32>(getMSTime(), 1);
+        state.bigSpell = spellId;
         state.bigNeeded = false;
     }
     else if (!PlayerbotAI::IsHeal(botAI->GetBot()))
@@ -307,6 +316,8 @@ void SurvivalWatch::Died(PlayerbotAI* botAI)
     {
         botAI->CountTactic(TacticCounter::SvDeathsReady);
         botAI->CountTactic(TacticCounter::SvReadyMs, nowMs - state.readySince);
+        WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Survive, "died", "ready", state.leastS, {},
+                           state.readySpell);
     }
     if (state.heldSpell && state.heldLeftS >= HELD_DEATH_S && state.breakerReady)
         botAI->CountTactic(TacticCounter::SvDeathsHeld);

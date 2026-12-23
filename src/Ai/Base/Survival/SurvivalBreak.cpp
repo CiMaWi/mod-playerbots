@@ -223,7 +223,11 @@ Answers ReadyAnswers(PlayerbotAI* botAI, uint32 hold, uint32 holdSpellId)
         if (tool.kind == AnswerRules::Kind::None || !AnswerRules::Fits(tool, physicalShare) || Barred(bot, spellId))
             continue;
         held.selfAnswer = held.selfToolFree = true;
-        held.selfTool = held.selfTool || WorksIn(bot, spellId, hold, holdSpellId);
+        if (!held.selfTool && WorksIn(bot, spellId, hold, holdSpellId))
+        {
+            held.selfTool = true;
+            held.selfSpell = spellId;
+        }
     }
     return held;
 }

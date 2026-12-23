@@ -306,6 +306,7 @@ struct PvpTestSurvivalState
     std::array<float, SAMPLES> liveS{};
     uint32 count = 0;       // samples since the bot last stood up
     uint32 readySince = 0;  // since when an own answer was due and ready; 0: not
+    uint32 readySpell = 0;  // and the tool
     uint32 heldSpell = 0;   // the loss of control on the bot
     uint32 heldSince = 0;
     float heldLeftS = 0.0f;
@@ -313,6 +314,7 @@ struct PvpTestSurvivalState
     bool breakerReady = false;
     float leastS = 0.0f;  // the shortest life of the group at the last sample
     uint32 bigMs = 0;     // a big press whose next 3 s are watched
+    uint32 bigSpell = 0;
     bool bigNeeded = false;
     uint64 breakTarget = 0;  // a break with nobody in danger: its target, until the control would have ended
     uint32 breakUntil = 0;

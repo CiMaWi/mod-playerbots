@@ -35,6 +35,7 @@ namespace Survival
 namespace
 {
 constexpr uint32 PICK_KEPT_MS = 100;  // one bot tick's calls share a pick
+constexpr uint32 ARENA_COOLDOWN_MS = 10 * MINUTE * IN_MILLISECONDS;
 
 using AnswerRules::AuraKind;
 using AnswerRules::SpellEffect;
@@ -201,6 +202,11 @@ bool Ready(Player* bot, uint32 spellId)
 {
     SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
     if (!info || !bot->HasSpell(spellId) || bot->GetSpellHistory()->HasCooldown(spellId))
+        return false;
+    // The core's arena rule (Spell::CheckCast): no long cooldown there
+    if (bot->InArena() && (info->HasAttribute(SPELL_ATTR4_NOT_IN_ARENA_OR_RATED_BATTLEGROUND) ||
+                           (info->GetRecoveryTime() >= ARENA_COOLDOWN_MS &&
+                            !info->HasAttribute(SPELL_ATTR4_IGNORE_DEFAULT_ARENA_RESTRICTIONS))))
         return false;
     return info->PowerType == POWER_HEALTH || info->PowerType == POWER_RUNE ||
            info->CalcPowerCost(bot, info->GetSchoolMask()) <=
