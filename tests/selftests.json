@@ -1913,6 +1913,19 @@
                 "src/Bot/Debug"
             ],
             "success": "stage-file: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "enemy-picture-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness"
+            ],
+            "args": [
+                "{dbc}"
+            ],
+            "needs": [
+                "{dbc}/Spell.dbc"
+            ],
+            "success": "enemy-picture: \\d+ passed, 0 failed"
         }
     ]
 }
