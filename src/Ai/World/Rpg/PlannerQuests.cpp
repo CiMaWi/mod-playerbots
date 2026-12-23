@@ -74,6 +74,7 @@
 #include "StrengthRead.h"
 #include "StringFormat.h"
 #include "ThreadCheck.h"
+#include "WaypointMgr.h"
 #include "World.h"
 
 namespace Planner
@@ -685,6 +686,23 @@ bool GivenByAccept(uint32 creature, uint32 questId)
     return gives;
 }
 
+// A talker that walks a long way (q9978's on the road) is met along it: places at even distances of its path
+void AlongPath(QuestGather& input, ObjectGuid::LowType guid, CreatureData const& data)
+{
+    constexpr float APART_YARDS = 150.0f;
+    WaypointPath const* const path = PathOf(guid, data);
+    if (!path)
+        return;
+    std::vector<std::pair<float, float>> taken{{data.posX, data.posY}};
+    for (WaypointNode const& node : path->Nodes)
+        if (std::all_of(taken.begin(), taken.end(), [&node](std::pair<float, float> const& at)
+                        { return std::hypot(node.X - at.first, node.Y - at.second) >= APART_YARDS; }))
+        {
+            taken.emplace_back(node.X, node.Y);
+            input.targets.push_back({data.id, false, data.mapid, node.X, node.Y, node.Z});
+        }
+}
+
 // The credits creatures give through their gossip, each with its talk (TalkCredit::creature: who gives it)
 struct TalkCredits
 {
@@ -975,6 +993,7 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
         return static_cast<uint8>(creature ? 3 & ~GiverHostility(creature->faction) : 0);
     };
     std::unordered_map<uint32, TalkCredit> talks;
+    std::unordered_set<uint32> talkers;
     for (QuestRecord& record : input.quests)
         for (QuestObjective& objective : record.objectives)
             if (objective.kind == ObjectiveKind::Kill)
@@ -987,6 +1006,8 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
                     talk.friendlyTo = talk.creature ? talkerSides(talk.creature) : factsOf(objective.target).second;
                     if (talk.creature)
                         targets.insert(Detail::EntryKey(talk.creature, false));
+                    if (talk.how != TalkHow::None)
+                        talkers.insert(talk.creature ? talk.creature : objective.target);
                 }
                 objective.talk = cached->second;
             }
@@ -1131,6 +1152,8 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
         if (!creatureEvents.count(guid))
         {
             spawn(false, guid, data.id, data.mapid, data.posX, data.posY, data.posZ, data.phaseMask);
+            if (talkers.count(data.id))
+                AlongPath(input, guid, data);
             if (std::optional<FieldSpawn> const field = FieldCreature(guid, data))
                 fields.push_back(*field);
         }

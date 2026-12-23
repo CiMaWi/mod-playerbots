@@ -18,6 +18,7 @@
 #include "SmartScriptMgr.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "WaypointMgr.h"
 
 namespace Planner
 {
@@ -25,7 +26,7 @@ namespace Planner
 template <typename Leads>
 bool LeadsTo(SmartAIEventList const& script, SmartScriptHolder const& start, Leads leads)
 {
-    constexpr uint32 LINK_DEPTH = 4;  // links followed from the start row
+    constexpr uint32 LINK_DEPTH = 8;  // links followed from the start row
     SmartScriptHolder const* row = &start;
     for (uint32 depth = 0; row && depth < LINK_DEPTH; ++depth)
     {
@@ -85,6 +86,10 @@ void CreditsOf(SmartScriptHolder const& row, Credit credit)
 // PlannerQuests.cpp: the choices that lead through a creature's gossip pages to its menu `goal`
 std::optional<std::vector<TalkWay::Choice>> WayTo(CreatureTemplate const& info, SmartAIEventList const& script,
                                                   uint32 goal);
+
+// PlannerIndexes.cpp: the waypoint path a spawn walks, null for one that has none. The addon is the core's
+// (Creature::GetCreatureAddon: the spawn's own, else its template's)
+WaypointPath const* PathOf(ObjectGuid::LowType guid, CreatureData const& data);
 }  // namespace Planner
 
 #endif

@@ -42,6 +42,7 @@ namespace
 {
 constexpr float MOVED_YARDS = 1.0f;  // the giver's step between two looks
 constexpr float FOE_YARDS = 50.0f;
+constexpr float ARENA_YARDS = 90.0f;  // from a giver on the stands to the foe its scene brings out below (q12427)
 constexpr float REST_HEALTH = 55.0f;
 constexpr float REST_MANA = 30.0f;
 constexpr float RESTED = 90.0f;           // a meal begun goes on to here
@@ -97,7 +98,7 @@ struct SceneFoeCheck
     {
         TempSummon const* const summon = creature->ToTempSummon();
         return summon && summon->GetSummonerGUID() == giver && creature->IsAlive() && creature->IsHostileTo(bot) &&
-               bot->IsWithinDistInMap(creature, FOE_YARDS);
+               bot->IsWithinDistInMap(creature, ARENA_YARDS);
     }
 };
 
@@ -158,7 +159,7 @@ Unit* GuardQuestSceneAction::FoeOf(Creature* giver) const
         bot->GetCreatureListWithEntryInGrid(summoned, foes, FOE_YARDS);
     SceneFoeCheck const check{bot, giver->GetGUID()};
     Acore::CreatureListSearcher<SceneFoeCheck const> searcher(bot, summoned, check);
-    Cell::VisitObjects(bot, searcher, FOE_YARDS);
+    Cell::VisitObjects(bot, searcher, ARENA_YARDS);
     std::vector<Unit*> units(giver->getAttackers().begin(), giver->getAttackers().end());
     units.insert(units.end(), summoned.begin(), summoned.end());
     for (Unit* unit : units)
