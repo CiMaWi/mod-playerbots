@@ -1158,11 +1158,15 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
     if (!ready)
         return {};
 
-    bool onMoon = false;
+    CcTargetPick pick;
     float const reach = CcLongestReach(state, ready);
-    Unit* target = CcFindTarget(botAI, bot, state, nowMs, reach, onMoon);
-    if (!target)
-        target = CcFindTarget(botAI, bot, state, nowMs, reach + farther, onMoon);
+    if (!CcMoonTarget(botAI, bot, pick))
+    {
+        pick.unit = CcStrongestTarget(botAI, bot, state, nowMs, reach);
+        if (!pick.unit)
+            pick.unit = CcStrongestTarget(botAI, bot, state, nowMs, reach + farther);
+    }
+    Unit* const target = pick.unit;
     CcParams const& params = state.Params;
     if (!target || CcWrongTarget(params, bot->GetGUID().GetCounter(), nowMs) || CcImmuneAll(target) ||
         CcUnitControlled(target) || CcTeamBehind(bot, params) || CcHealerNeeded(bot))
@@ -1186,7 +1190,7 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
     input.DistanceYards = bot->GetDistance(target);
     input.TargetInCombat = target->IsInCombat();
     input.Rooted = target->HasUnitState(UNIT_STATE_ROOT);
-    input.ControlOnly = onMoon;
+    input.ControlOnly = pick.onMoon;
     input.TeamDotOn =
         config.AvoidDotGuardEnable && !CcGuardExempt(config.AvoidDotGuardExemptClasses, bot->getClass()) &&
         botAI->TacticEnabledHere(TacticId::OwnCc) && !CcBreaksOwnNow(botAI, state, nowMs) && CcTeamDotOn(target, bot);
