@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <span>
 #include <vector>
 
@@ -27,7 +28,6 @@
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
-#include "Tactics.h"
 #include "Timer.h"
 
 // G5d: the Defensive and Protect tactics, the game side (policy in ArenaDefensive.h)

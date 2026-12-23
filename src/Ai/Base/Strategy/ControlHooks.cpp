@@ -13,7 +13,6 @@
 
 #include "ArenaCc.h"
 #include "ArenaCcSpells.h"
-#include "ArenaDefensive.h"
 #include "Battleground.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
@@ -36,7 +35,6 @@
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
-#include "Tactics.h"
 #include "Timer.h"
 
 namespace

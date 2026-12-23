@@ -9,7 +9,6 @@
 #include <vector>
 
 #include "ArenaCc.h"
-#include "ArenaCcSpells.h"
 #include "BotTactics.h"
 #include "CcState.h"
 #include "ControlAuras.h"
@@ -20,7 +19,6 @@
 #include "PvpTestCounters.h"
 #include "Spell.h"
 #include "SpellInfo.h"
-#include "Tactics.h"
 #include "Timer.h"
 
 namespace

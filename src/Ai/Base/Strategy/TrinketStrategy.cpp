@@ -8,8 +8,8 @@
 
 #include <vector>
 
+#include "AiObjectContext.h"
 #include "ArenaCc.h"
-#include "ArenaCcSpells.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
 #include "CcState.h"
@@ -25,7 +25,6 @@
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
-#include "Tactics.h"
 #include "Timer.h"
 
 namespace

@@ -18,6 +18,9 @@
 class PlayerbotAI;
 class Unit;
 
+// The Dispel tactic (G5a, PLAN 3.15): "tactic dispel" goes into the combat engines of the cleansers (priest, paladin,
+// shaman) while the Dispel tactic is enabled (AiFactory). Each part tests the tactic at run time.
+
 // "dispel cc on party" -> "dispel cc on party" (ACTION_EMERGENCY: above the class cleanses and the heals)
 class TacticDispelStrategy : public Strategy
 {
