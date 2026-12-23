@@ -315,7 +315,7 @@ public:
         }
 
         StatsWeightCalculator& calculator = Calculator();
-        keep.score = calculator.CalculateItem(proto->ItemId, randomPropertyId);
+        keep.score = calculator.CalculatePiece(item);
         bool scored = false;
         for (uint8 wornSlot : {slots.first, slots.second})
         {

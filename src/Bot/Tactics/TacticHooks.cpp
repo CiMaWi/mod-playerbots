@@ -13,7 +13,7 @@
 #include "ArenaInterrupt.h"
 #include "BotTacticsInternal.h"
 #include "CcState.h"
-#include "FocusState.h"
+#include "FocusTargetState.h"
 #include "GroupClaimsBot.h"
 #include "NaturalCast.h"
 #include "NaturalTurn.h"
@@ -125,13 +125,13 @@ bool TacticHooks::TakesControl(PlayerbotAI* botAI, Unit const* target, std::stri
 
 bool TacticHooks::IsFocus(BotTactics const& tactics, Unit const* target)
 {
-    return tactics.focusState->Target.Is(target->GetGUID());
+    return tactics.focusTarget->Is(target->GetGUID());
 }
 
 bool TacticHooks::IsFocusAct(BotTactics const& tactics, Unit const* target, ObjectGuid ownBefore)
 {
-    return ClassifyFocusAct(target->GetGUID().GetRawValue(), ownBefore.GetRawValue(),
-                            tactics.focusState->Target.Pick.Guid) == FocusAct::Focus;
+    return ClassifyFocusAct(target->GetGUID().GetRawValue(), ownBefore.GetRawValue(), tactics.focusTarget->Pick.Guid) ==
+           FocusAct::Focus;
 }
 
 void TacticHooks::NoteTurnWait(BotTactics& tactics, Unit const* target)
@@ -201,12 +201,9 @@ bool TacticHooks::InterruptDue(PlayerbotAI* botAI, Unit* target, std::string con
 
 bool TacticHooks::DecidesToKick(PlayerbotAI* botAI, Unit* enemy) { return botAI->GetTactics().DecideInterrupt(enemy); }
 
-FocusTargetState const& TacticHooks::FocusPick(PlayerbotAI* botAI)
-{
-    return botAI->GetTactics().GetFocusState().Target;
-}
+FocusTargetState const& TacticHooks::FocusPick(PlayerbotAI* botAI) { return botAI->GetTactics().GetFocusTarget(); }
 
-uint64 TacticHooks::PickedGuid(BotTactics const& tactics) { return tactics.focusState->Target.Pick.Guid; }
+uint64 TacticHooks::PickedGuid(BotTactics const& tactics) { return tactics.focusTarget->Pick.Guid; }
 
 InterruptCastSlot const* TacticHooks::LatestCast(PlayerbotAI* botAI, Unit const* target)
 {

@@ -101,12 +101,14 @@
 #include "SpellCastUsefulValue.h"
 #include "SpellIdValue.h"
 #include "StatsValues.h"
+#include "StrikeTotemAction.h"
 #include "TankTargetValue.h"
 #include "TargetValue.h"
 #include "ThreatValues.h"
 #include "TradeValues.h"
 #include "Value.h"
 #include "WaitForAttackTimeValue.h"
+#include "Ward.h"
 #include "WsgRouteState.h"
 
 class PlayerbotAI;
@@ -135,6 +137,7 @@ public:
         creators["closest game objects"] = &ValueContext::closest_game_objects;
         creators["nearest npcs"] = &ValueContext::nearest_npcs;
         creators["nearest hostile npcs"] = &ValueContext::nearest_hostile_npcs;
+        creators["totem to strike"] = &ValueContext::totem_to_strike;
         creators["nearest totems"] = &ValueContext::nearest_totems;
         creators["nearest vehicles"] = &ValueContext::nearest_vehicles;
         creators["nearest vehicles far"] = &ValueContext::nearest_vehicles_far;
@@ -359,6 +362,7 @@ public:
         creators["has area debuff"] = &ValueContext::has_area_debuff;
 
         creators["main tank"] = &ValueContext::main_tank;
+        creators["ward"] = &ValueContext::ward;
         creators["find target"] = &ValueContext::find_target;
         creators["boss target"] = &ValueContext::boss_target;
         creators["nearest triggers"] = &ValueContext::nearest_triggers;
@@ -474,6 +478,7 @@ private:
     static UntypedValue* log_level(PlayerbotAI* botAI) { return new LogLevelValue(botAI); }
     static UntypedValue* nearest_npcs(PlayerbotAI* botAI) { return new NearestNpcsValue(botAI); }
     static UntypedValue* nearest_hostile_npcs(PlayerbotAI* botAI) { return new NearestHostileNpcsValue(botAI); }
+    static UntypedValue* totem_to_strike(PlayerbotAI* botAI) { return new TotemToStrikeValue(botAI); }
     static UntypedValue* nearest_totems(PlayerbotAI* botAI) { return new NearestTotemsValue(botAI); }
     static UntypedValue* nearest_vehicles(PlayerbotAI* botAI) { return new NearestVehiclesValue(botAI); }
     static UntypedValue* nearest_vehicles_far(PlayerbotAI* botAI) { return new NearestVehiclesValue(botAI, 200.0f); }
@@ -646,6 +651,7 @@ private:
 
     static UntypedValue* has_area_debuff(PlayerbotAI* botAI) { return new HasAreaDebuffValue(botAI); }
 
+    static UntypedValue* ward(PlayerbotAI* botAI) { return new WardValue(botAI); }
     static UntypedValue* main_tank(PlayerbotAI* botAI) { return new PartyMemberMainTankValue(botAI); }
     static UntypedValue* find_target(PlayerbotAI* botAI) { return new FindTargetValue(botAI); }
     static UntypedValue* boss_target(PlayerbotAI* botAI) { return new BossTargetValue(botAI); }

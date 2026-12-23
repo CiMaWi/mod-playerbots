@@ -18,6 +18,12 @@
 #include "SideTypes.h"
 #include "Timer.h"
 
+namespace
+{
+// Stealth this long before an arena's gates open: the last casts of the preparation are done
+constexpr int32 STEALTH_BEFORE_GATES_MS = 12000;
+}  // namespace
+
 bool WsgSupportThreat::IsActive()
 {
     Battleground* bg = bot->GetBattleground();
@@ -460,3 +466,17 @@ bool VehicleNearTrigger::IsActive()
 }
 
 bool InVehicleTrigger::IsActive() { return botAI->IsInVehicle(); }
+
+bool OpeningStunTrigger::IsActive()
+{
+    Unit* const target = AI_VALUE(Unit*, "current target");
+    return target && target->IsPlayer() && target->GetDiminishing(DIMINISHING_OPENING_STUN) < DIMINISHING_LEVEL_3;
+}
+
+bool GatesOpenSoonTrigger::IsActive()
+{
+    if (!bot->InArena() || bot->HasStealthAura())
+        return false;
+    Battleground const* const arena = bot->GetBattleground();
+    return arena && arena->GetStatus() == STATUS_WAIT_JOIN && arena->GetStartDelayTime() < STEALTH_BEFORE_GATES_MS;
+}

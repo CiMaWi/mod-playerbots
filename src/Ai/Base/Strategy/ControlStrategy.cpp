@@ -24,7 +24,7 @@
 #include "ControlAuras.h"
 #include "ControlChoice.h"
 #include "EnemyPicture.h"
-#include "FocusState.h"
+#include "FocusBasics.h"
 #include "GenericSpellActions.h"
 #include "Group.h"
 #include "GroupClaimsBot.h"

@@ -2533,6 +2533,25 @@ void TestRogueSap()
     Check(sapFirst(rogue::AssassinationTable.View()) && sapFirst(rogue::CombatTable.View()) &&
               sapFirst(rogue::SubtletyTable.View()),
           "sap: the first opener of the assassin, combat and subtlety tables");
+    // class matchups VM11: on a player the stun takes the points before Slice and Dice, and a cat stuns before it bites
+    auto const before =
+        [](spec::TableView const& view, std::string_view first, std::string_view trigger, std::string_view second)
+    {
+        for (size_t i = 0; i < view.count; ++i)
+        {
+            spec::Row const& row = view.rows[i];
+            if (row.action == second)
+                return false;
+            if (row.action == first && row.whenCount == 1 && row.when[0].name == trigger)
+                return true;
+        }
+        return false;
+    };
+    for (spec::TableView const& view :
+         {rogue::AssassinationTable.View(), rogue::CombatTable.View(), rogue::SubtletyTable.View()})
+        Check(before(view, "kidney shot", "finishing stun", "slice and dice"),
+              std::string("player points: the stun before Slice and Dice, ") + std::string(view.name));
+    Check(before(druid::CatTable.View(), "pounce", "opening stun", "ravage"), "a cat's stunning opener comes first");
     static constexpr auto sapBelow =
         spec::Rows(spec::Opener("garrote").When(spec::PowerAtLeast(60)), spec::Opener("sap"), spec::Opener("ambush"));
     Check(!sapFirst(spec::TableView{"mutant", spec::Role::Melee, 0, sapBelow.rows.data(), sapBelow.rows.size()}),
