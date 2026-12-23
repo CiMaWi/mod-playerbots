@@ -144,6 +144,7 @@
 #include "Steering.h"
 #include "SurvivalWatch.h"
 #include "TacticHooks.h"
+#include "TestCaster.h"
 #include "TestConstraintStates.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"
@@ -677,6 +678,10 @@ bool PlayerbotAI::TestWork(UpdateFrame const& frame)
         if (((early & BotWork::Order) && TravelOrders::TakeAndApply(this, bot)) || (GetWork() & BotWork::Aboard))
             ResetActionDuration();
 
+        // A test's casts and hits (playerbots testcast, testhurt)
+        if (GetWork() & BotWork::TestCast)
+            TestCaster::Update(this, bot);
+
         // A timed item use is followed to its end (its row), before a new order may meet the bot busy
         if (GetWork() & BotWork::ItemTimed)
             ItemUse::Update(this, bot, getMSTime());
@@ -1082,6 +1087,12 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
         BotStepRows::tally.action.clear();
     }
 
+    // What the bot had in view at its last check is still its event (Reaction.h, Away)
+    constexpr uint32 LONG_WAIT_MS = 1000;
+    if (lastEngineMs && nowMs - lastEngineMs > LONG_WAIT_MS)
+        botSkill->Reactions().Away(lastEngineMs, nowMs);
+
+    lastEngineMs = nowMs;
     if (tactics->timingScope && PerfMonitor::IsEnabled())
     {
         // A stall scope, as every timer that holds other timers (StallLog.h): it keeps the row and names no stall
@@ -1093,6 +1104,7 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
         UpdateAIInternal(elapsed, minimal);
 
     RunWorkChain(minimal);
+    botSkill->Reactions().Looked();
 
     if (stepRows && PerfMonitor::IsEnabled())
     {
@@ -1117,7 +1129,7 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
                 PerfMonitor::CountCall(EmptyEventRow(bit, status));
     }
 
-    // A cast begun in this check: what the bot had in view when it began is still its event after it (Reaction.h, Away)
+    // A cast begun in this check: its window prices a reaction to what begins meanwhile (ReactionBusyState)
     if (Spell* const begun = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
         begun && begun->getState() == SPELL_STATE_PREPARING)
         tactics->NoteOwnCast(begun, nowMs);
@@ -1137,6 +1149,7 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
                 tactics->reactionBusy.GcdEndMs = nowMs + NaturalGcdMs(bot, info);
 
             YieldQueued(nowMs, tactics->reactionBusy.GcdEndMs - nowMs);
+            WakeForDue();
             return;
         }
     }
@@ -4408,8 +4421,8 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
     ObjectGuid oldSel = bot->GetSelectedUnit() ? bot->GetSelectedUnit()->GetGUID() : ObjectGuid();
     // G4e: the own target before the cast (the focus act line, while the harness counts or the tactic is on here),
-    // and an action on the focus target (never the own target), which gives the selection back after the cast, a
-    // failed one too (FocusSelectionAfterCast)
+    // and an action on the focus target (never the own target), which gives the selection back after the cast
+    // (FocusSelectionAfterCast)
     bool const notesFocus = target != bot && (pvpTestCounting || TacticHooks::NotesFocus(this));
     bool const onFocus = TacticHooks::OnFocus(*tactics, target);
     ObjectGuid ownBefore;

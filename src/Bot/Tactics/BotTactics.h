@@ -69,7 +69,6 @@ public:
     void RefreshNaturalTiming(TacticContext context);
     TacticContext GetCheckProbe() const { return checkProbe; }
     uint32 GetSkillNoticeMissPercent() const { return botSkill.GetSkillNoticeMissPercent(); }  // VS15
-    uint32 GetSkillNoticeDelayMs() const { return botSkill.GetSkillNoticeDelayMs(); }          // VS15
     ReactionState const& GetReactionState() const { return botSkill.GetReactionState(); }      // VS15
     ReactionTypeState const& GetReactionTypes() const { return botSkill.GetReactionTypes(); }  // VS15
     // What the bot saw its enemies cast and cancel in the current match (DT.12; bounded), and its own cast and GCD
