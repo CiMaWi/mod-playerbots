@@ -944,7 +944,7 @@ void WaitEndRow(Store const& store, Player* bot, AwarenessRules::WaitClock const
     if (!bot || !AwarenessRules::EndRowDue(store.waitClock, next, store.waitOwner, store.waitRowed))
         return;
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "end", "order",
-                       static_cast<float>(static_cast<std::int64_t>(time(nullptr)) - store.waitClock.since));
+                       static_cast<float>(static_cast<std::int64_t>(GetEpochTime().count()) - store.waitClock.since));
 }
 
 // A clock event of the pick's wait (AwarenessRules::ClockAfter): the wait ends, and its rows may come again
@@ -1473,7 +1473,7 @@ TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t
     // AW55: careful in the stretch after a death (CareStretch), for every caller
     pick.careful = CareStretch(botAI);
     pick.answer = AwarenessRules::PickTarget(picture, candidates.data(), count, pick.careful, before,
-                                             static_cast<std::int64_t>(time(nullptr)), clearPoint);
+                                             static_cast<std::int64_t>(GetEpochTime().count()), clearPoint);
 
     for (std::size_t i = 0; i < pick.answer.judged; ++i)
     {
@@ -1505,7 +1505,7 @@ bool WaitPoint(PlayerbotAI* botAI, Position& point)
     Player* bot = botAI ? botAI->GetBot() : nullptr;
     if (!store || !bot || !AwarenessRules::GrindWalks(store->waiting, store->waitOwner) ||
         store->waitMapId != bot->GetMapId() || store->waitInstanceId != bot->GetInstanceId() ||
-        !AwarenessRules::WaitOpen(store->waitClock, static_cast<std::int64_t>(time(nullptr))))
+        !AwarenessRules::WaitOpen(store->waitClock, static_cast<std::int64_t>(GetEpochTime().count())))
         return false;
     point.Relocate(store->waitX, store->waitY, store->waitZ);
     return true;
@@ -1520,7 +1520,7 @@ AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t loo
     // Nothing left and no wait: the rule changes nothing (every executor tick without a leave stops here)
     if (!left && !store.waiting)
         return AwarenessRules::HoldAct::None;
-    std::int64_t const now = static_cast<std::int64_t>(time(nullptr));
+    std::int64_t const now = static_cast<std::int64_t>(GetEpochTime().count());
     bool const sameMap = store.waitMapId == bot->GetMapId() && store.waitInstanceId == bot->GetInstanceId();
     std::uint32_t const owner = AwarenessRules::HoldOwner(order);
     // The look already answered, its wait open: the same point, the walk there goes on (the next look asks again)
@@ -4099,7 +4099,7 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
     // way or of the bound, which the spirit healer action asks again with them (NextOfDeadAtGrave)
     memo.holdRecheckMs = 0;
     // The seconds as a ghost: from the corpse when it lies here, else from the death edge or the memo's first ask
-    std::int64_t const now = static_cast<std::int64_t>(time(nullptr));
+    std::int64_t const now = static_cast<std::int64_t>(GetEpochTime().count());
     AwarenessRules::GhostClock clock;
     clock.corpse = corpse != nullptr;
     clock.sinceCorpse = corpse ? now - static_cast<std::int64_t>(corpse->GetGhostTime()) : 0;
@@ -4377,7 +4377,7 @@ AwarenessRules::SelfRiseAct SelfRise(PlayerbotAI* botAI, std::uint32_t* bodySeco
         // The seconds since the death edge; a death without its stamp counts from the body's first ask
         if (!store.died && !store.selfRiseStartMs)
             store.selfRiseStartMs = nowMs;
-        std::uint32_t const wall = static_cast<std::uint32_t>(time(nullptr));
+        std::uint32_t const wall = static_cast<std::uint32_t>(GetEpochTime().count());
         AwarenessRules::SelfRiseFacts& facts = store.selfRiseFacts;
         facts.inBattleground = bot->InBattleground() || bot->InArena();
         facts.ownedByPlayer = botAI->HasGameClientMaster();
@@ -4489,7 +4489,7 @@ void OnDeath(Player* bot, Unit* killer, std::uint32_t killerEntry)
         store.deathX = bot->GetPositionX();
         store.deathY = bot->GetPositionY();
     }
-    store.died = std::max<std::uint32_t>(static_cast<std::uint32_t>(time(nullptr)), 1);
+    store.died = std::max<std::uint32_t>(static_cast<std::uint32_t>(GetEpochTime().count()), 1);
     store.leaveDue = false;
     // The death ends the leaving; its walk is not the bot's own goal and is not walked again after the rise, also
     // after the leaving's `done` (AS33)

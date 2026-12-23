@@ -14,6 +14,7 @@
 #include "ReachRule.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Timer.h"
 
 namespace
 {
@@ -244,7 +245,7 @@ bool PummelSwapPossible(PlayerbotAI* botAI)
     // Both stance casts go through PlayerbotAI::CastSpell(name), which stamps "last spell cast time" (seconds)
     time_t const swappedIn = context->GetValue<time_t>("last spell cast time", "berserker stance")->Get();
     time_t const swappedBack = context->GetValue<time_t>("last spell cast time", "battle stance")->Get();
-    if (swappedIn && swappedBack >= swappedIn && time(nullptr) - swappedBack < PUMMEL_RESWAP_GUARD_SECONDS)
+    if (swappedIn && swappedBack >= swappedIn && GetEpochTime().count() - swappedBack < PUMMEL_RESWAP_GUARD_SECONDS)
         return false;
 
     return botAI->CanCastSpell("berserker stance", bot);

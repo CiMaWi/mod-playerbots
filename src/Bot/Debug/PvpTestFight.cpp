@@ -31,6 +31,7 @@
 #include "StringFormat.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"
+#include "Timer.h"
 #include "World.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
@@ -1261,7 +1262,7 @@ bool PvpTestMgr::HandleFightCommand(ChatHandler* handler, PvpTestFightParams& pa
         }
     }
 
-    params.MatchId = Acore::StringFormat("f-{}-{}-{}", params.Kind, std::time(nullptr), ++manager._singleCounter);
+    params.MatchId = Acore::StringFormat("f-{}-{}-{}", params.Kind, GetEpochTime().count(), ++manager._singleCounter);
     WorldSession* session = handler->GetSession();
     ObjectGuid const issuer = session && session->GetPlayer() ? session->GetPlayer()->GetGUID() : ObjectGuid::Empty;
     std::unique_ptr<PvpTestFightJob> job =

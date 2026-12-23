@@ -19,6 +19,7 @@
 #include "Playerbots.h"
 #include "PositionValue.h"
 #include "PullStrategy.h"
+#include "Timer.h"
 
 bool PullStartTrigger::IsActive()
 {
@@ -37,7 +38,7 @@ bool PullEndTrigger::IsActive()
     if (!target || !target->IsInWorld() || !target->IsAlive())
         return true;
 
-    time_t const secondsSincePullStarted = time(nullptr) - strategy->GetPullStartTime();
+    time_t const secondsSincePullStarted = GetEpochTime().count() - strategy->GetPullStartTime();
     if (secondsSincePullStarted >= PullStrategy::GetMaxPullTime())
         return true;
 
