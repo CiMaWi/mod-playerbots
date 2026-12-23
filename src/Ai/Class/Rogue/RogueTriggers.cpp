@@ -73,16 +73,6 @@ bool SecondOpeningTrigger::IsActive()
     return std::ranges::any_of(bot->getAttackers(), [](Unit const* attacker) { return attacker->IsPlayer(); });
 }
 
-bool WeaponToTakeTrigger::IsActive()
-{
-    Unit* const target = AI_VALUE(Unit*, "current target");
-    Player const* const enemy = target ? target->ToPlayer() : nullptr;
-    if (!enemy || !rogue::LivesByWeapon(enemy->getClass()) || enemy->HasUnitState(UNIT_STATE_STUNNED))
-        return false;
-    Unit* const victim = enemy->GetVictim();
-    return victim && enemy->HasUnitState(UNIT_STATE_MELEE_ATTACKING) && enemy->IsWithinMeleeRange(victim);
-}
-
 bool GatesOpenSoonTrigger::IsActive()
 {
     if (!bot->InArena() || bot->HasStealthAura())

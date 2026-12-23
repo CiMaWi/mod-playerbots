@@ -13,8 +13,11 @@
 // after a Vanish. Player-free for the selftest (tests/rogue-opening-selftest.cpp)
 namespace rogue
 {
-// How long an opener may take in reach before the bot goes on without one (no energy, wrong position, immune)
+// How long an opener may take in reach before the bot goes on without one (wrong position, immune)
 inline constexpr std::uint32_t OPENER_MS = 1500;
+// The same while the bot lacks the energy for one, as after a Vanish in the middle of a fight
+inline constexpr std::uint32_t OPENER_ENERGY_MS = 4000;
+inline constexpr std::uint32_t OPENER_ENERGY = 60;
 // Not asked for so long: the approach is over, the next one counts anew
 inline constexpr std::uint32_t ASKED_MS = 1000;
 // At or below this health a Vanish buys the second opening; above it the first still runs
@@ -29,7 +32,7 @@ struct OpeningHold
 
     // A stealthed rogue is about to cast what would break its stealth without opening: true while an opener still has
     // its chance
-    bool Waits(bool inReach, std::uint32_t nowMs)
+    bool Waits(bool inReach, std::uint32_t energy, std::uint32_t nowMs)
     {
         bool const fresh = !reachedMs || nowMs - askedMs > ASKED_MS;
         askedMs = nowMs;
@@ -43,30 +46,13 @@ struct OpeningHold
             reachedMs = nowMs ? nowMs : 1;
             return true;
         }
-        return nowMs - reachedMs < OPENER_MS;
+        return nowMs - reachedMs < (energy < OPENER_ENERGY ? OPENER_ENERGY_MS : OPENER_MS);
     }
 };
 
 constexpr bool OpensAgain(float healthPct, bool playerAttacks)
 {
     return playerAttacks && healthPct <= SECOND_OPENING_HEALTH;
-}
-
-// Whether a player of that class loses most of his damage with his weapon. A hunter shoots with his, but at reach of
-// a Dismantle he is about to leave
-constexpr bool LivesByWeapon(std::uint8_t playerClass)
-{
-    switch (playerClass)
-    {
-        case 1:  // warrior
-        case 2:  // paladin
-        case 4:  // rogue
-        case 6:  // death knight
-        case 7:  // shaman
-            return true;
-        default:
-            return false;
-    }
 }
 }  // namespace rogue
 

@@ -70,7 +70,6 @@ public:
         creators["riposte"] = &RogueTriggerFactoryInternal::riposte;
         creators["opening stun"] = &RogueTriggerFactoryInternal::opening_stun;
         creators["second opening"] = &RogueTriggerFactoryInternal::second_opening;
-        creators["weapon to take"] = &RogueTriggerFactoryInternal::weapon_to_take;
         creators["gates open soon"] = &RogueTriggerFactoryInternal::gates_open_soon;
         creators["target dies before next point"] = &RogueTriggerFactoryInternal::target_dies_before_next_point;
         creators["rupture for hunger"] = &RogueTriggerFactoryInternal::rupture_for_hunger;
@@ -83,7 +82,6 @@ private:
     static Trigger* riposte(PlayerbotAI* botAI) { return new RiposteAvailableTrigger(botAI); }
     static Trigger* opening_stun(PlayerbotAI* botAI) { return new OpeningStunTrigger(botAI); }
     static Trigger* second_opening(PlayerbotAI* botAI) { return new SecondOpeningTrigger(botAI); }
-    static Trigger* weapon_to_take(PlayerbotAI* botAI) { return new WeaponToTakeTrigger(botAI); }
     static Trigger* gates_open_soon(PlayerbotAI* botAI) { return new GatesOpenSoonTrigger(botAI); }
     static Trigger* target_dies_before_next_point(PlayerbotAI* botAI)
     {

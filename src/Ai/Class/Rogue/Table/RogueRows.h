@@ -30,9 +30,6 @@ inline constexpr auto SurviveRows =
 // caster's cast while it is also the Interrupt row's spell (CF.318)
 inline constexpr auto ReliefRow = spec::Rows(spec::Control("kidney shot on snare target", spec::ControlUse::Relieve));
 
-// Rotation: Dismantle at a player who strikes with the weapon he lives by (PvP class matchups VM11)
-inline constexpr auto DisarmRow = spec::Rows(spec::Spender("dismantle").When(spec::Trigger("weapon to take")));
-
 // Hold (KC.203): Blind, the longer hold, first; Gouge while Blind cools. The hold rule is the base's
 inline constexpr auto HoldRows = spec::Rows(spec::Control("blind"), spec::Control("gouge"));
 

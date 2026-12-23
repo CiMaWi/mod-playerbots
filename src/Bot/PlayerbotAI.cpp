@@ -4326,12 +4326,12 @@ bool PlayerbotAI::OpenerFirst(uint32 spellId) const
         return false;
     Unit* const target = aiObjectContext->GetValue<Unit*>("current target")->Get();
     SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
-    if (!target || target == bot || !target->IsPlayer() || !info || info->HasAttribute(SPELL_ATTR0_ONLY_STEALTHED) ||
-        info->HasAttribute(SPELL_ATTR1_ALLOW_WHILE_STEALTHED))
+    if (!target || !target->IsPlayer() || !target->IsAlive() || !bot->IsValidAttackTarget(target) || !info ||
+        info->HasAttribute(SPELL_ATTR0_ONLY_STEALTHED) || info->HasAttribute(SPELL_ATTR1_ALLOW_WHILE_STEALTHED))
         return false;
     return aiObjectContext->GetValue<rogue::OpeningHold>("opening hold")
         ->RefGet()
-        .Waits(bot->IsWithinMeleeRange(target), getMSTime());
+        .Waits(bot->IsWithinMeleeRange(target), bot->GetPower(POWER_ENERGY), getMSTime());
 }
 
 bool PlayerbotAI::LeftOutSpell(uint32 spellId) const

@@ -39,14 +39,6 @@ public:
     bool IsActive() override;
 };
 
-// The target is a player who strikes someone with the weapon he lives by
-class WeaponToTakeTrigger : public Trigger
-{
-public:
-    WeaponToTakeTrigger(PlayerbotAI* botAI) : Trigger(botAI, "weapon to take") {}
-    bool IsActive() override;
-};
-
 // An arena's gates open in a moment and the bot is not stealthed yet
 class GatesOpenSoonTrigger : public Trigger
 {
