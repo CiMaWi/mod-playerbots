@@ -133,7 +133,6 @@
 #include "ReachCounter.h"
 #include "ReachRule.h"
 #include "ReactionEngine.h"
-#include "RogueOpeningRules.h"
 #include "SayAction.h"
 #include "Scene.h"
 #include "ScriptMgr.h"
@@ -165,7 +164,6 @@
 #include "UseBuffsStrategy.h"
 #include "Vehicle.h"
 #include "WalkState.h"
-#include "Without.h"
 #include "WorkTally.h"
 #include "WorldLog.h"
 #include "WorldLogBotState.h"
@@ -4319,33 +4317,6 @@ bool PlayerbotAI::CastSpell(std::string const name, Unit* target, Item* itemTarg
     }
 
     return result;
-}
-
-bool PlayerbotAI::OpenerFirst(uint32 spellId) const
-{
-    if (!bot->IsClass(CLASS_ROGUE) || !bot->HasStealthAura())
-        return false;
-    Unit* const target = aiObjectContext->GetValue<Unit*>("current target")->Get();
-    SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
-    if (!target || !target->IsPlayer() || !target->IsAlive() || !bot->IsValidAttackTarget(target) || !info ||
-        info->HasAttribute(SPELL_ATTR0_ONLY_STEALTHED) || info->HasAttribute(SPELL_ATTR1_ALLOW_WHILE_STEALTHED))
-        return false;
-    return aiObjectContext->GetValue<rogue::OpeningHold>("opening hold")
-        ->RefGet()
-        .Waits(bot->IsWithinMeleeRange(target), bot->GetPower(POWER_ENERGY), getMSTime());
-}
-
-bool PlayerbotAI::LeftOutSpell(uint32 spellId) const
-{
-    uint32 const kinds = Without::Kinds(this);
-    if (!kinds)
-        return false;
-    SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
-    if (!info)
-        return false;
-    uint32 const spellKinds =
-        CombatRecord::KnownOf(bot, info).kinds | (Without::BreakerSpell(spellId) ? Without::TRINKET : 0u);
-    return (spellKinds & kinds) != 0;
 }
 
 bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
