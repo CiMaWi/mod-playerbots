@@ -24,7 +24,7 @@ constexpr CastPay::Cost After(CastPay::Cost interrupt, CastPay::Cost const& cast
 {
     if (cast.power == interrupt.power)
     {
-        std::int64_t const spent = std::int64_t{std::max(cast.cost, 0)} + std::max(cast.extra, 0);
+        std::int64_t const spent = std::int64_t{std::max(cast.cost, 0)} + cast.extra;
         interrupt.current = static_cast<std::uint32_t>(std::max<std::int64_t>(0, interrupt.current - spent));
     }
 

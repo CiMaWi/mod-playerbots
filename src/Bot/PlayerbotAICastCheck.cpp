@@ -38,6 +38,7 @@
 #include "ServerFacade.h"
 #include "SpecTableStrategy.h"
 #include "Spell.h"
+#include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Steering.h"
@@ -190,6 +191,19 @@ static bool HasAmmo(Player* bot)
 // The core's spell_warr_execute turns rage up to this much, the cost included, into damage
 static constexpr uint32 SPELL_EXECUTE_RANK_1 = 5308;
 static constexpr int32 EXECUTE_RAGE_MAX = 300;
+static constexpr uint32 SPELL_SUDDEN_DEATH_PROC = 52437;
+static constexpr uint32 SPELL_SUDDEN_DEATH_RANK_1 = 29723;
+
+// What Execute's effect takes beyond the cost; under Sudden Death it leaves the talent's rage (negative: it refills)
+static int32 ExecuteExtraRage(Player* bot, int32 cost)
+{
+    int32 kept = 0;
+    if (bot->HasAura(SPELL_SUDDEN_DEATH_PROC))
+        if (Aura* const talent = bot->GetAuraOfRankedSpell(SPELL_SUDDEN_DEATH_RANK_1))
+            kept = talent->GetSpellInfo()->Effects[EFFECT_1].CalcValue() * 10;
+
+    return std::min(EXECUTE_RAGE_MAX - cost, static_cast<int32>(bot->GetPower(POWER_RAGE)) - cost - kept);
+}
 
 // The cast gate's reading of the bot (CF.77; CastPayRules.h): what Spell::CheckItems, CheckPower and CheckRuneCost
 // would ask at the cast, without a spell object (a modifier applies, no charge is used)
@@ -213,7 +227,7 @@ CastPay::Cost CastCostOf(Player* bot, SpellInfo const* spellInfo, Item* castItem
             cost.cost = spellInfo->CalcPowerCost(bot, spellInfo->GetSchoolMask());
             cost.current = bot->GetPower(power);
             if (power == POWER_RAGE && spellInfo->GetFirstRankSpell()->Id == SPELL_EXECUTE_RANK_1)
-                cost.extra = std::max(0, EXECUTE_RAGE_MAX - cost.cost);
+                cost.extra = ExecuteExtraRage(bot, cost.cost);
         }
 
         SpellRuneCostEntry const* runes = spellInfo->PowerType == POWER_RUNE && spellInfo->RuneCostID &&
