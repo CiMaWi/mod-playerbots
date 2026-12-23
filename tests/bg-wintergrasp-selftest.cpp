@@ -138,6 +138,32 @@ void TestCrews()
           "the next line once the gate is down");
 }
 
+// Engines set out together, unless nobody comes to build another one or enemies are at the workshop
+void TestEnginesWait()
+{
+    Wintergrasp::Field field = War(true);
+    field.Workshops[0].Owner = Side::Us;
+    SideState state = Army(40, {4949, 2432});
+    for (int i = 0; i < 6; ++i)
+        state.Members[i].Abilities |= ABILITY_BUILDS;
+
+    auto const drive = [&](int member)
+    {
+        state.Members[member].Drives = true;
+        state.Members[member].Holds = TaskKey{TaskKind::Crew, 0};
+    };
+    auto const waits = [&] { return Find(Wintergrasp::Tasks(state, field), TaskKind::Crew, 0)->WaitsAt.has_value(); };
+    drive(0);
+    drive(1);
+    Check(waits(), "two engines wait for a third");
+    drive(2);
+    Check(!waits(), "three set out");
+    state.Members[2].At = {5100, 2841};
+    Check(waits(), "one that is on its way does not count");
+    field.EnginesLeft = 0;
+    Check(!waits(), "nobody waits for an engine that cannot be built");
+}
+
 void TestRank()
 {
     SideState state = Army(40, {4949, 2440});
@@ -252,6 +278,7 @@ int main()
 {
     TestAttackStart();
     TestCrews();
+    TestEnginesWait();
     TestRank();
     TestDefence();
     TestRelic();

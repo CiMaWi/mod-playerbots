@@ -97,13 +97,13 @@ std::string EnginesOf(Battlefield const& war)
             if (!BgSide::Wintergrasp::IsEngine(engine) || BgSide::Wintergrasp::DriverOf(engine) != player)
                 continue;
 
-            float const floor = BgSide::Wintergrasp::FloorAt(*engine->GetMap(),
-                                                             {engine->GetPositionX(), engine->GetPositionY()});
-            text += Acore::StringFormat(
-                " {} {} {:.0f},{:.0f},{:.0f} {:.1f} hp {:.0f} {}{};", team == TEAM_ALLIANCE ? 'A' : 'H',
-                engine->GetEntry(), engine->GetPositionX(), engine->GetPositionY(), engine->GetPositionZ(),
-                engine->GetPositionZ() - floor, engine->GetHealthPct(), engine->isMoving() ? "moves" : "stands",
-                engine->HasUnitState(UNIT_STATE_NOT_MOVE) ? " held" : "");
+            float const floor =
+                BgSide::Wintergrasp::FloorAt(*engine->GetMap(), {engine->GetPositionX(), engine->GetPositionY()});
+            text += Acore::StringFormat(" {} {} {:.0f},{:.0f},{:.0f} {:.1f} hp {:.0f} {}{};",
+                                        team == TEAM_ALLIANCE ? 'A' : 'H', engine->GetEntry(), engine->GetPositionX(),
+                                        engine->GetPositionY(), engine->GetPositionZ(), engine->GetPositionZ() - floor,
+                                        engine->GetHealthPct(), engine->isMoving() ? "moves" : "stands",
+                                        engine->HasUnitState(UNIT_STATE_NOT_MOVE) ? " held" : "");
         }
     }
 

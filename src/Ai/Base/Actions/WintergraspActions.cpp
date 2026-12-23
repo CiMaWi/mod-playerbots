@@ -118,7 +118,8 @@ bool WarTaskAction::Execute(Event /*event*/)
     if (bot->IsInCombat() && AI_VALUE(Unit*, "current target"))
         return false;
 
-    if (task->WaitsAt)
+    // A crew without its engine has one built first
+    if (task->WaitsAt && task->Key.Kind != TaskKind::Crew)
         return GoTo(*task->WaitsAt, AT_SPOT);
 
     switch (task->Key.Kind)
@@ -206,7 +207,8 @@ bool WarTaskAction::Drive(Task const* task)
         return true;
     }
 
-    if (LeavesPlatform(*base))
+    if (LeavesPlatform(*base) ||
+        (task->WaitsAt && Straight(At(*base), *task->WaitsAt) < Wintergrasp::Detail::NEAR_BUILDER))
         return true;
 
     GameObject const* const building = BuildingNear(*base, Defends(*bot));
@@ -335,8 +337,14 @@ std::optional<bool> WarTaskAction::PassWall(Unit const& mover, Point const& at)
 
     if (bot->GetVehicle())
     {
+        // Their portals lead beside the front court, and the walking map knows a way back through its walls
         if (!isInside)
-            return {};
+        {
+            Position const* const slope = Wintergrasp::SlopeBeside(At(mover));
+            return slope ? std::optional(MoveTo(bot->GetMapId(), slope->GetPositionX(), slope->GetPositionY(),
+                                                slope->GetPositionZ()))
+                         : std::nullopt;
+        }
 
         GameObject const* const portal = mover.FindNearestGameObject(Wintergrasp::ENGINE_PORTAL, WHOLE_FORTRESS);
         return portal &&

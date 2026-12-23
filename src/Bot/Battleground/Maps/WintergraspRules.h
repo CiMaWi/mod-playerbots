@@ -63,9 +63,10 @@ struct Field
 
 struct Rules
 {
-    int CrewHands = 6;    // sent to build at a time
-    int QuietGuards = 2;  // at a workshop of ours
-    int FarHands = 8;     // for a workshop that is not the nearest to take
+    int CrewHands = 6;        // sent to build at a time
+    int EnginesTogether = 3;  // of the attackers, that set out from a workshop
+    int QuietGuards = 2;      // at a workshop of ours
+    int FarHands = 8;         // for a workshop that is not the nearest to take
     int Gunners = 4;
     int KeepWatch = 4;    // behind the front gate while no enemy shows there
     int RelicGuards = 3;  // once only the last door holds
@@ -84,6 +85,7 @@ constexpr float WORTH_GUARD = 55.0f;
 constexpr float WORTH_FAR = 50.0f;
 constexpr float WORTH_LINE = 40.0f;
 constexpr float NEAR_LINE = 150.0f;
+constexpr float NEAR_BUILDER = 100.0f;
 
 class Planner
 {
@@ -187,6 +189,14 @@ private:
                member.Holds->Place == place;
     }
 
+    // Engines that have not left the workshop yet
+    int Waiting(int place, Point const& builder) const
+    {
+        return static_cast<int>(
+            std::ranges::count_if(_state.Members, [&](Member const& member)
+                                  { return DrivesFor(member, place) && Straight(member.At, builder) < NEAR_BUILDER; }));
+    }
+
     // Those who may have an engine built and have none
     int Builders() const
     {
@@ -216,6 +226,10 @@ private:
             Task& crew = Add(TaskKind::Crew, place, builder, hands, WORTH_CREW);
             crew.Needs = ABILITY_BUILDS;
             crew.DriveTo = goal;
+            // One engine after the other is lost at the gate. None waits where nobody comes to build, or to be taken
+            if (_field.Attack && place == buildsAt && builders && Waiting(place, builder) < _rules.EnginesTogether &&
+                !Foes(builder))
+                crew.WaitsAt = builder;
         }
 
         return all;
