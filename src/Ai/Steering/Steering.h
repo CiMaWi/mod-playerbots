@@ -485,7 +485,8 @@ void FightRoleReach(PlayerbotAI* botAI, std::uint32_t node);
 void FightRowVetoed(PlayerbotAI* botAI, FightRow row, Multiplier* by);
 // FP5: a row was refused only because the bot moves; in its role's reach the bot stands for REFUSED_HOLD_MS. AU12b: not
 // while the layer steps for a row only a gap between two casts can serve (FightPlaceRules::StepGoesFirst)
-void FightMoveRefused(PlayerbotAI* botAI);
+// VP21: round an obstacle it leaves no hold either; the bot stops for `info` once the chaser is far enough
+void FightMoveRefused(PlayerbotAI* botAI, SpellInfo const* info);
 // AU12b: the layer's order takes such a step now, so a new attack neither stops nor turns the bot: with its casts
 // refused, a caster's filler begins its swing and stood it still for FOREIGN_STOP_MS (run 1797948566039). O(list)
 bool StepsBetweenCasts(PlayerbotAI* botAI);

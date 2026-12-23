@@ -421,6 +421,11 @@ bool CastDebuffSpellAction::isUseful()
     if (!CastAuraSpellAction::isUseful())
         return false;
 
+    // The life time holds against creatures only (KC.85, KC.268): the expected damage says little about a player's
+    // life, who heals and gets out of reach
+    if (target->IsPlayer())
+        return true;
+
     if (TacticHooks::ControlIgnoresLifeTime(botAI, target, spell))
         return true;
 

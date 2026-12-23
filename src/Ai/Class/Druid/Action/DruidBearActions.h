@@ -34,8 +34,6 @@ class CastMaulAction : public CastMeleeSpellAction
 {
 public:
     CastMaulAction(PlayerbotAI* botAI) : CastMeleeSpellAction(botAI, "maul") {}
-
-    bool isUseful() override;
 };
 
 class CastBashAction : public CastMeleeSpellAction

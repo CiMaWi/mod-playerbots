@@ -20,25 +20,30 @@ namespace druid
 inline constexpr auto BalanceRows = spec::Rows(
     // Survive, Dispel
     BarkskinRow, CureRows,
-    // Move, at its head: Moonkin Form; Typhoon to make room from an enemy in melee (option "aoe")
-    spec::Form("moonkin form"), spec::MoveTool("typhoon", spec::Purpose::Escape).Option("aoe"),
+    // Move, at its head: Moonkin Form, then taken again against a root or snare (KC.222); Typhoon to make room from an
+    // enemy in melee (option "aoe")
+    spec::Form("moonkin form"), MoonkinReshiftRow, spec::MoveTool("typhoon", spec::Purpose::Escape).Option("aoe"),
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     race::RaceRows,
+    // Heal: Regrowth on the bot at low health, Healing Touch before it (KC.219)
+    SelfHealRows,
     // Rotation, at its head: Force of Nature's treants, their stance set and spells toggled once per new treant
     // (option "boost", KC.19)
     spec::Pet("set pet stance", spec::PetUse::Order).Option("boost"),
     spec::Pet("toggle pet spell", spec::PetUse::Order).Option("boost"),
     // Rotation
     CcRows, GraspRow, spec::Renewal("faerie fire", Subject::Target), RebirthRow,
-    spec::Recover("innervate", spec::ManaTier::Medium), race::RaceCooldownRows,
+    spec::Recover("innervate", spec::ManaTier::Low), race::RaceCooldownRows,
     spec::Cooldown("force of nature", spec::CooldownUse::Damage).Option("boost"),
     spec::Cooldown("starfall", spec::CooldownUse::Damage).When(spec::Trigger("starfall")).Option("aoe"), HurricaneRows,
-    // Eclipse: Wrath on the solar, Starfire on the lunar
-    spec::Proc("wrath", "eclipse (solar)", spec::Subject::Target),
-    spec::Proc("starfire", "eclipse (lunar)", spec::Subject::Target),
+    // Eclipse (KC.225): Wrath in the Solar, Starfire in the Lunar; their turn terms record the Eclipse seen
+    spec::Proc("wrath", "eclipse (solar)", spec::Subject::Target).When(spec::Trigger("wrath eclipse turn")),
+    spec::Proc("starfire", "eclipse (lunar)", spec::Subject::Target).When(spec::Trigger("starfire eclipse turn")),
     spec::Renewal("insect swarm", Subject::TargetMine), spec::Renewal("moonfire", Subject::TargetMine),
-    // the old defaults: Starfire, Wrath wherever Starfire's eclipse window refuses
-    spec::Spender("starfire"), spec::Spender("wrath"), SwarmOnAttackerRow, MoonfireOnAttackerRow,
+    // Between Eclipses: Wrath until a Lunar has come (Wrath procs it), then Starfire until a Solar; without the talent
+    // Starfire, Wrath where Starfire is unknown or refused (a locked school)
+    spec::Spender("wrath").When(spec::Trigger("wrath eclipse turn")), spec::Spender("starfire"), spec::Spender("wrath"),
+    SwarmOnAttackerRow, MoonfireOnAttackerRow,
     // Filler
     FillerRow);
 

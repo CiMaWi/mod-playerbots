@@ -673,7 +673,7 @@ struct InterruptKickFacts
     bool ItemFits = false;     // its item requirement met by the gear worn now (Shield Bash: a shield)
     bool NeedsShield = false;  // a shield kick (Shield Bash), else a warrior's is Pummel
     InterruptWarriorSpec Warrior = InterruptWarriorSpec::None;
-    bool ArmsSwap = false;  // Arms swaps to Berserker Stance for Pummel (Interrupt.ArmsPummel, the stance known)
+    bool ArmsSwap = false;  // Arms swaps to Berserker Stance for Pummel (both known)
 };
 
 // The warriors' strategies: Protection casts Shield Bash, Fury Pummel, Arms Pummel only through the stance swap
