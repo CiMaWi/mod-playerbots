@@ -467,6 +467,11 @@ bool FightWalkFirst(PlayerbotAI* botAI);
 bool MoveBreaks(SpellInfo const* info, std::int32_t castMs);
 // CF.103: the fight's own order moves the bot now, for its place or for a lead (AU12a). O(list)
 bool FightMoves(PlayerbotAI* botAI);
+// WP63: the flight from enemy players (FleeAttackersAction) has its entries on the layer. O(list)
+bool FleesPlayers(PlayerbotAI const* botAI);
+// The step's own ground test from any place: how far a straight walk stays on the bot's floor (one ray on the mesh, no
+// path search)
+SteeringRules::GroundAnswer GroundFrom(Player* bot, float x, float y, float z, float angle, float yards);
 // The step, from the early block while BotWork::Steer is set; it never takes the update
 void Update(PlayerbotAI* botAI, Player* bot);
 // A teleport empties the list (PlayerbotAI::HandleTeleportAck: the world thread's loop, never while maps update)

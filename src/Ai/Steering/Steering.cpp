@@ -296,6 +296,8 @@ char const* SourceWord(std::uint8_t source)
             return "shift";
         case Source::Stand:
             return "stand";
+        case Source::PvpFlight:
+            return "pvp_flight";
         default:
             return "other";
     }
@@ -945,7 +947,7 @@ WorldPvp::NearThreats ThreatsNow(PlayerbotAI* botAI, Player* bot, Store& store, 
     bool const led = store.threatLed && SteeringRules::Holds(store.list, SourceValue(Source::Walk));
     if (!WorldPvp::Enabled() || store.fightArmed || bot->IsInCombat() || bot->IsFlying() ||
         (bot->IsInWater() && !led) || bot->GetTransport() || bot->GetVehicle() || Awareness::Fleeing(botAI) ||
-        SteeringRules::Holds(store.list, SourceValue(Source::Flight)) || NewRpgTravelAction::AtTransport(botAI))
+        HoldsFlight(store.list) || NewRpgTravelAction::AtTransport(botAI))
         return {};
     Player const* const leader = botAI->GetMaster();
     if (leader && leader != bot && ReachRule::InReach(bot, leader) &&
@@ -2236,11 +2238,8 @@ float ReachNow(Store const& store, SteeringRules::Unit const* anchor)
                                                                          : DefaultReach(store.fightRole, anchor);
 }
 
-// A flight from a lost fight runs
-bool Flees(PlayerbotAI* botAI, Store const& store)
-{
-    return Awareness::Fleeing(botAI) || SteeringRules::Holds(store.list, SourceValue(Source::Flight));
-}
+// A flight from a lost fight or from enemy players runs
+bool Flees(PlayerbotAI* botAI, Store const& store) { return Awareness::Fleeing(botAI) || HoldsFlight(store.list); }
 
 // FP4: the layer orders nothing here
 bool CannotOrder(Player* bot)
@@ -4133,6 +4132,16 @@ bool FightMoves(PlayerbotAI* botAI)
             SteeringRules::Holds(store->list, SourceValue(Source::Shift)) ||
             SteeringRules::Holds(store->list, SourceValue(Source::Stand))) &&
            OwnOrderRuns(botAI->GetBot(), *store);
+}
+
+SteeringRules::GroundAnswer GroundFrom(Player* bot, float x, float y, float z, float angle, float yards)
+{
+    return GroundAt(bot, G3D::Vector3(x, y, z), angle, yards);
+}
+
+bool FleesPlayers(PlayerbotAI const* botAI)
+{
+    return botAI && botAI->steering && SteeringRules::Holds(botAI->steering->list, SourceValue(Source::PvpFlight));
 }
 
 SteeringRules::Report const* Read(PlayerbotAI const* botAI)

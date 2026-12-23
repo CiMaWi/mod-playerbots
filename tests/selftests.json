@@ -617,6 +617,17 @@
             "success": "opened-on-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "flee-entries-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Actions",
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "flee-entries: \\d+ passed, 0 failed"
+        },
+        {
             "file": "flee-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Actions"
