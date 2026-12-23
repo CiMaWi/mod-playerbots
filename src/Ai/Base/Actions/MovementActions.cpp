@@ -2488,6 +2488,11 @@ bool SetFacingTargetAction::isUseful()
     if (AI_VALUE2(bool, "facing", "current target") || NaturalDirectionTurnHolds(botAI) || Steering::FightMoves(botAI))
         return false;
 
+    // The door turns nobody towards an enemy player the bot cannot see (VP24): the action would take every check for
+    // nothing and keep the lower rows out
+    if (IsHiddenEnemyPlayer(bot, AI_VALUE(Unit*, "current target")))
+        return false;
+
     return !bot->isMoving() || !NaturalFacingHere(botAI, getMSTime());
 }
 

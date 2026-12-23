@@ -60,7 +60,7 @@ struct TacticHooks
     static bool IsFocusAct(BotTactics const& tactics, Unit const* target, ObjectGuid ownBefore);
 
     // Before a cast. Tactic natural (the turn), owner pvp/positioning (VP): the cast waits for the bot's turn. Only
-    // after FaceTarget held the cast, so there is no test.
+    // after Face held the cast, so there is no test.
     static void NoteTurnWait(BotTactics& tactics, Unit const* target);
 
     // Before a cast. Tactic natural, owner pvp/positioning (VP): the cast that waited for the turn goes ahead. Test:
