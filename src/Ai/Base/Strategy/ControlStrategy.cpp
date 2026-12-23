@@ -1587,6 +1587,11 @@ bool TeamCcAction::Execute(Event /*event*/)
     state.TeamCcCasting = false;
     if (!cast)
     {
+        // Refused only because the bot walks (PlayerbotAI::CastSpell): the steering holds it, the next try goes out.
+        // Found by the positioning plan (ef8c4076f); trial x9
+        if (Tune::Value(botAI, Tune::Key::Try9, 0.0f) > 0.0f && bot->isMoving() && CcCastMsNow(bot, state, row))
+            return false;
+
         state.FailedMask |= CcOptionBit(static_cast<uint8>(row));
         state.FailedUntilMs = getMSTime() + CC_FAILED_BACKOFF_MS;
         return false;
