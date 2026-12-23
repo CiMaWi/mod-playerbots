@@ -775,7 +775,8 @@ inline void CheckWords(Checker& checker)
     // NE5: a failed approach ends unreached, a spot without its NPC or box still ends no_banker / no_mailbox
     bool unreachedOk = IsInterruption(VisitEnd::Unreached) == false && EquipsAfter(VisitEnd::Unreached) &&
                        VisitEnd::Unreached < VisitEnd::Combat && ApproachFailedEnd() == VisitEnd::Unreached;
-    for (VisitKind kind : {VisitKind::Mail, VisitKind::Bank, VisitKind::Craft, VisitKind::Auction})
+    for (VisitKind kind :
+         {VisitKind::Mail, VisitKind::Bank, VisitKind::Craft, VisitKind::Auction, VisitKind::GuildBank})
     {
         std::set<std::string> words;
         for (size_t end = 0; end < static_cast<size_t>(VisitEnd::Count); ++end)

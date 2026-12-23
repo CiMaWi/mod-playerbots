@@ -42,7 +42,6 @@
 #include "NewRpgInfo.h"
 #include "PlayerbotDungeonRepository.h"
 #include "PlayerbotFactory.h"
-#include "PlayerbotGuildMgr.h"
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
 #include "PvpGearConfig.h"
@@ -280,7 +279,6 @@ bool PlayerbotAIConfig::Initialize()
     AllowGuildBots = sConfigMgr->GetOption<bool>("Playerbots.AllowGuildBots", true);
     AllowTrustedAccountBots = sConfigMgr->GetOption<bool>("Playerbots.AllowTrustedAccountBots", true);
     DisabledWithoutRealPlayer = sConfigMgr->GetOption<bool>("Playerbots.DisabledWithoutRealPlayer", false);
-    RandomBotGuildNearby = sConfigMgr->GetOption<bool>("Playerbots.RandomBotGuildNearby", false);
     RandomBotInvitePlayer = sConfigMgr->GetOption<bool>("Playerbots.RandomBotInvitePlayer", false);
     InviteChat = sConfigMgr->GetOption<bool>("Playerbots.InviteChat", false);
 
@@ -688,9 +686,6 @@ bool PlayerbotAIConfig::Initialize()
     RandomBotAccountPrefix = sConfigMgr->GetOption<std::string>("Playerbots.RandomBotAccountPrefix", "rndbot");
     RandomBotAccountCount = sConfigMgr->GetOption<int32>("Playerbots.RandomBotAccountCount", 0);
     DeleteRandomBotAccounts = sConfigMgr->GetOption<bool>("Playerbots.DeleteRandomBotAccounts", false);
-    RandomBotGuildCount = sConfigMgr->GetOption<int32>("Playerbots.RandomBotGuildCount", 20);
-    RandomBotGuildSizeMax = sConfigMgr->GetOption<int32>("Playerbots.RandomBotGuildSizeMax", 15);
-    DeleteRandomBotGuilds = sConfigMgr->GetOption<bool>("Playerbots.DeleteRandomBotGuilds", false);
 
     BotSendMailEnabled = sConfigMgr->GetOption<bool>("Playerbots.BotSendMailEnabled", true);
 
@@ -961,7 +956,6 @@ bool PlayerbotAIConfig::Initialize()
         sRandomPlayerbotMgr.Init();
     }
 
-    PlayerbotGuildMgr::instance().Init();
     LadderMgr::Instance().LoadRoster();  // Ladder role: drops the teams not hosted here before the registry is built
     sRandomPlayerbotMgr.InitArenaTeams();
     sRandomItemMgr.Init();

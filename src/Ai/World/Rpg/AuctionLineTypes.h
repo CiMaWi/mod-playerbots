@@ -35,7 +35,8 @@ enum class LineOwner : std::uint8_t
     SaleInput,  // economy EC40b: an input of a product to make for sale (SaleInputRules.h PlanOrder)
     Buff,       // economy EC59b: item use's buffs and coatings (ItemMarketRules.h PaidLate), decided after the resale
                 // lines and before the inputs, not at its place here
-    Glyph       // economy EC62c: a glyph one of the bot's talent groups lacks (GlyphRules.h), paid before the buffs
+    Glyph,      // economy EC62c: a glyph one of the bot's talent groups lacks (GlyphRules.h), paid before the buffs
+    Order       // guilds WGU4c: a material of a guild order the bot asked for (GuildOrderWish.h AddOrderLines)
 };
 
 constexpr std::uint8_t NO_USE_SLOT = 0xFF;

@@ -63,6 +63,8 @@ public:
 
     static ObjectGuid GetRandomBot();
     static void Init();
+    // Only because mod-ale (upstream) binds it: the factory puts no bot into a guild (the guild book does)
+    void InitGuild() {}
     void Refresh();
     void Randomize(bool incremental);
     static std::list<uint32> classQuestIds;
@@ -153,7 +155,6 @@ public:
     void InitKeyring();
     void InitReputation();
     void InitAttunementQuests();
-    void InitGuild();
 
 private:
     enum class ProfessionSpecializationSpell : uint32
