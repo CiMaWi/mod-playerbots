@@ -202,9 +202,12 @@ using KeepProvider = KeepAnswer (*)(KeepItemIn const& item, KeepBotIn const& bot
 // it wears now. Its later worth is WT's worth of an upgrade (the Use worth); it is due at its required level. An item
 // of the bot's level or below takes the item usage's answer (CS29b): kept and due exactly when the equip action would
 // wear it, with no score test, so a due item the usage would not wear is released like any kept item whose reason
-// ended.
+// ended. A piece the skill path uses is its material, not gear to wear (profession coverage WPC7e): a quest's hand-in
+// above the bot's level stays carried
 inline KeepAnswer GearForLaterLevel(KeepItemIn const& item, KeepBotIn const& bot)
 {
+    if (item.materialUsed)
+        return {};
     if (item.wearAnswer == WearAnswer::ItemUsage)
     {
         if (!WornByUsage(item.usage))

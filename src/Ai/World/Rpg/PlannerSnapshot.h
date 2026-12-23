@@ -73,8 +73,8 @@ struct ProfessionRung
     std::uint32_t reqLevel{0};
 };
 
-// A profession material the bot holds (professions WR11, FillUpkeep): a trade good, reagent, gem or recipe item, its
-// units in the bags and in the bank
+// A profession material the bot holds (professions WR11, FillUpkeep): a trade good, reagent, gem, recipe item or a
+// hand-in of a quest that teaches (WPC7e), its units in the bags and in the bank; a worn piece is none
 struct MaterialHeld
 {
     std::uint32_t item{0};

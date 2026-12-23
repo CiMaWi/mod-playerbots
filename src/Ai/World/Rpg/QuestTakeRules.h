@@ -380,8 +380,8 @@ inline std::vector<std::uint32_t> BroughtItems(QuestIndex const& index, std::spa
 
 // WPC44a (WPC.37, WPC.40): the takeable items-only quests whose items the bot holds in full, ascending as `takeable`.
 // `loose(item)`: its units in the bags, none worn and none in the bank (the hand-in would take a worn piece);
-// `used(item)`: the units its skill path uses, which are not the quest's. Each quest is judged alone: a stack that is
-// enough for one of two serves both until the first hand-in takes it
+// `used(quest, item)`: the units its skill path uses for something else than the quest (SkillPath::UsedBeside). Each
+// quest is judged alone: a stack that is enough for one of two serves both until the first hand-in takes it
 template <typename LooseUnits, typename UsedUnits>
 std::vector<std::uint32_t> Supplied(QuestIndex const& index, std::span<std::uint32_t const> takeable,
                                     LooseUnits const& loose, UsedUnits const& used)
@@ -395,7 +395,7 @@ std::vector<std::uint32_t> Supplied(QuestIndex const& index, std::span<std::uint
                         {
                             return !IsBrought(objective) ||
                                    loose(objective.target) >=
-                                       used(objective.target) + std::max<std::uint32_t>(objective.count, 1);
+                                       used(id, objective.target) + std::max<std::uint32_t>(objective.count, 1);
                         }))
             supplied.push_back(id);
     return supplied;

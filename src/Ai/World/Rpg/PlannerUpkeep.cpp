@@ -651,12 +651,14 @@ void VisitBankItems(Player* bot, Visit visit)
 }
 
 // A profession material it holds (WR11): a trade good, reagent, gem or recipe item, by item, bags and bank apart. The
-// item class stands in for the recipe index's reagent list, so the snapshot needs no lookup
-void AddMaterial(Snapshot& snapshot, Item const* item, bool bank)
+// item class stands in for the recipe index's reagent list. An item of another class only where a quest that teaches
+// asks for it (WPC7e): the armour smith's hand-ins are armour
+void AddMaterial(Snapshot& snapshot, Item const* item, bool bank, Recipes::RecipeIndex const* recipes)
 {
     ItemTemplate const* proto = item ? item->GetTemplate() : nullptr;
     if (!proto || (proto->Class != ITEM_CLASS_TRADE_GOODS && proto->Class != ITEM_CLASS_REAGENT &&
-                   proto->Class != ITEM_CLASS_RECIPE && proto->Class != ITEM_CLASS_GEM))
+                   proto->Class != ITEM_CLASS_RECIPE && proto->Class != ITEM_CLASS_GEM &&
+                   !(recipes && recipes->IsHandIn(proto->ItemId))))
         return;
     auto found = std::find_if(snapshot.materials.begin(), snapshot.materials.end(),
                               [proto](MaterialHeld const& held) { return held.item == proto->ItemId; });
@@ -954,15 +956,16 @@ void FillUpkeep(Player* bot, Snapshot& snapshot)
         AddWeapon(snapshot, bot, item);
         AddTool(snapshot, item);
     }
+    std::shared_ptr<Recipes::RecipeIndex const> const recipes = RecipeIndexReady() ? CurrentRecipeIndex() : nullptr;
     VisitBagItems(bot,
                   [&](Item const* item)
                   {
                       AddStock(snapshot, index.get(), item, cls);
                       AddWeapon(snapshot, bot, item);
                       AddTool(snapshot, item);
-                      AddMaterial(snapshot, item, false);
+                      AddMaterial(snapshot, item, false, recipes.get());
                   });
-    VisitBankItems(bot, [&](Item const* item) { AddMaterial(snapshot, item, true); });
+    VisitBankItems(bot, [&](Item const* item) { AddMaterial(snapshot, item, true, recipes.get()); });
     std::sort(snapshot.materials.begin(), snapshot.materials.end(),
               [](MaterialHeld const& a, MaterialHeld const& b) { return a.item < b.item; });
     std::sort(snapshot.ownedWeaponSkills.begin(), snapshot.ownedWeaponSkills.end(),

@@ -122,7 +122,9 @@ enum class Fault : std::uint8_t
     QuestNoWay,         // 40: a hand-in without a way is free
     QuestCircle,        // 41: quests that wait on each other make a bill
     QuestUntaught,      // 42: a recipe nobody teaches is learned by a quest that is not there
-    QuestTwice          // 43: a quest counts again for each part of the bill that needs it
+    QuestTwice,         // 43: a quest counts again for each part of the bill that needs it
+    QuestUnclaimed,     // 44: the chosen quest's hand-ins are no claim (before WPC7e)
+    QuestForgotten      // 45: the quest the plan before chose has no say (WPC7e)
 };
 
 inline char const* FaultWord(Fault fault)
@@ -215,10 +217,17 @@ inline char const* FaultWord(Fault fault)
             return "quest_untaught";
         case Fault::QuestTwice:
             return "quest_twice";
+        case Fault::QuestUnclaimed:
+            return "quest_unclaimed";
+        case Fault::QuestForgotten:
+            return "quest_forgotten";
         default:
             return "none";
     }
 }
+
+// WPC7e [E]: the quest the plan before chose stays until another is worth this much of it, so two never take turns
+constexpr double KEPT_QUEST_SHARE = 1.25;
 
 inline char const* ReasonWord(Reason reason)
 {
@@ -407,6 +416,7 @@ struct PathBot
     std::vector<std::uint32_t> toolsHeld;
     std::vector<std::uint32_t> categoriesHeld;  // totem categories its tools cover
     std::vector<Recipes::ItemCount> held;       // bags and bank
+    std::vector<Recipes::ItemCount> banked;     // of them, the units in the bank (WPC7e)
     std::vector<std::uint32_t> recipeItems;     // recipe items held that it has not learned
     std::vector<Recipes::Standing> standings;   // its rank with the factions recipe items name, sorted (WPC41)
     std::vector<std::uint32_t> cooling;         // the known recipes whose wait runs (WPC42, Recipes::Waits)
@@ -420,6 +430,7 @@ struct PathBot
     // products (WPC.21: its worth is the profession's whole later use). Every plan's since economy EC17
     std::vector<std::uint16_t> climbs;
     QuestBill::BotQuests quests;  // WPC7b: what the bill of a quest that teaches reads of the bot
+    std::uint32_t keptQuest{0};   // WPC7e: the quest the plan before chose, 0 none
 };
 
 // A tool the recipes ask for (WR.12, PLAN 3.4): the item, the totem category it covers (0: asked for as the item), and
@@ -567,7 +578,7 @@ struct Learning
 // What the claims of the next stop take from the bags
 struct Claims
 {
-    std::vector<Craft> queue;                          // in cast order: intermediates, uses, then skill
+    std::vector<Craft> queue;                          // in cast order: the quest's, uses, then skill
     std::map<std::uint32_t, std::uint32_t> reserved;   // units taken from what is held
     std::map<std::uint32_t, std::uint32_t> useCasts;   // casts for uses and their intermediates, by spell
     std::map<std::uint32_t, std::uint32_t> afterUses;  // held units the skill crafts may take
@@ -588,6 +599,9 @@ struct Claims
     // theirs; the path wants them like its next materials (Wants)
     std::map<std::uint32_t, std::uint32_t> useWanted;
     std::vector<PerkNote> perks;  // each perk use weighed, with its outcome (the path print)
+    // WPC7e: the held units the chosen quest's hand-ins and their materials take, and the units it still wants
+    std::map<std::uint32_t, std::uint32_t> questHeld;
+    std::map<std::uint32_t, std::uint32_t> questWanted;
 };
 
 // Where the weigher's netting records the path's materials (WR12): the map, the stretch's skill and the skill they are
@@ -1123,6 +1137,7 @@ public:
             if (path.chosen == NONE || stretch.perMinute > path.weighed[path.chosen].perMinute)
                 path.chosen = static_cast<int>(at);
         }
+        ChooseQuest(path);
         // Supply before skill (WR15, PLAN 3.11): the uses are claimed with no chosen stretch too
         if (path.chosen == NONE)
         {
@@ -1151,6 +1166,83 @@ public:
         return path;
     }
 
+    // WPC7e: at most one quest for the path to work on: that of the chosen stretch, else that of the open stretch worth
+    // the most. The one the plan before chose stays while a stretch that learns by it is worth more than nothing (also
+    // one short of gold: its hand-ins cost the gold) and the other is not worth KEPT_QUEST_SHARE of it
+    void ChooseQuest(Path& path) const
+    {
+        struct Worth
+        {
+            double value{0.0};
+            std::uint16_t skill{0};
+        };
+        std::map<std::uint32_t, Worth> worths;
+        auto const firstQuest = [](Stretch const& stretch) -> std::uint32_t
+        {
+            for (PathStep const& step : stretch.steps)
+                if (step.quest)
+                    return step.quest;
+            return 0;
+        };
+        std::uint32_t take = path.chosen == NONE ? 0 : firstQuest(path.weighed[path.chosen]);
+        bool const chosen = take != 0;
+        double best = 0.0;
+        for (Stretch const& stretch : path.weighed)
+        {
+            if ((stretch.reason != Reason::Open && stretch.reason != Reason::GoldShort) || !(stretch.netWorth > 0.0))
+                continue;
+            for (PathStep const& step : stretch.steps)
+                if (step.quest)
+                    if (Worth& worth = worths[step.quest]; stretch.netWorth > worth.value)
+                        worth = {stretch.netWorth, stretch.skill};
+            if (std::uint32_t const quest = firstQuest(stretch);
+                !chosen && quest && stretch.reason == Reason::Open && stretch.netWorth > best)
+            {
+                take = quest;
+                best = stretch.netWorth;
+            }
+        }
+        if (auto const kept = worths.find(_bot.keptQuest);
+            kept != worths.end() && _world.fault != Fault::QuestForgotten &&
+            (!worths.count(take) || worths[take].value < KEPT_QUEST_SHARE * kept->second.value))
+            take = kept->first;
+        auto const taken = worths.find(take);
+        if (taken == worths.end())
+            return;
+        QuestBill::Bill const& bill = BillOf(take, taken->second.skill);
+        if (!bill.Open())
+            return;
+        PathQuest& quest = path.quest;
+        quest.id = take;
+        quest.skill = taken->second.skill;
+        quest.worth = taken->second.value;
+        quest.first = bill.first;
+        quest.firstId = bill.firstId;
+        quest.quests = bill.quests;
+        for (QuestBill::Lack const& lack : bill.lacks)
+            quest.lacking.push_back({lack.item, lack.units});
+        quest.ready = bill.first == QuestBill::First::Quest && BagsHold(bill.firstId);
+    }
+
+    // The bags hold all a quest asks for, none of it in the bank
+    [[nodiscard]] bool BagsHold(std::uint32_t quest) const
+    {
+        std::map<std::uint32_t, std::uint32_t> asked;
+        if (Recipes::QuestSource const* const row = _world.index.QuestOf(quest))
+            for (Recipes::QuestAsk const& ask : row->asks)
+                if (!ask.given)
+                    asked[ask.item] += ask.count;
+        for (Recipes::ItemCount const& item : _bot.banked)
+            if (auto const found = asked.find(item.item); found != asked.end())
+                found->second += item.count;
+        return std::all_of(asked.begin(), asked.end(),
+                           [this](auto const& ask)
+                           {
+                               auto const held = _held.find(ask.first);
+                               return held != _held.end() && held->second >= ask.second;
+                           });
+    }
+
     // The claims' queue, wants and materials into the path, and what its uses bring; then the crafts for sale, the
     // last claim (WA7b, professions WR.6): on the units held beyond what the path uses over its whole stretch and
     // beyond what the queue's crafts take
@@ -1158,7 +1250,11 @@ public:
     {
         path.queue = claims.queue;
         std::vector<Material> materials;
-        path.wants = Wants(path, claims, &materials);
+        std::map<std::uint32_t, std::uint32_t> forQuest = claims.questHeld;
+        path.wants = Wants(path, claims, &materials, &forQuest);
+        path.quest.claimed.clear();
+        for (auto const& [item, units] : forQuest)
+            path.quest.claimed.push_back({item, units});
         path.materials = std::move(materials);
         path.useWorth = claims.useWorth;
         path.foodUnits = claims.foodUnits;
@@ -1188,9 +1284,11 @@ public:
 
     // The chosen stretch's wants: what its casts and made tools use beyond what the uses leave, expanded through the
     // bot's own crafts and its prospecting and milling into the materials it gets (PLAN 3.8, Dependencies): the ore,
-    // not the bars it smelts. materials (WR12): every material the path uses, by item, the uses' claims included
+    // not the bars it smelts. materials (WR12): every material the path uses, by item, the uses' claims included.
+    // forQuest (WPC7e): the units wanted for the chosen quest's hand-ins are added to it
     [[nodiscard]] std::vector<Want> Wants(Path const& path, Claims const& claims,
-                                          std::vector<Material>* materials = nullptr) const
+                                          std::vector<Material>* materials = nullptr,
+                                          std::map<std::uint32_t, std::uint32_t>* forQuest = nullptr) const
     {
         std::vector<Want> wants;
         std::map<std::uint32_t, Material> used;
@@ -1204,14 +1302,15 @@ public:
                 Record(used, item, held - left, 0, 0, 0);
         }
         // A material the auction sells cheapest is priced again without the auction (WA7b: its buy line's ceiling);
-        // without a market none is, and no second pricer is made
-        auto const price = [&](Materials::Pricer const& pricer, Materials::Bot const& bot, bool wantedOnly)
+        // without a market none is, and no second pricer is made. only: those items alone
+        auto const price = [&](Materials::Pricer const& pricer, Materials::Bot const& bot, bool wantedOnly,
+                               std::set<std::uint32_t> const* only = nullptr)
         {
             Materials::Bot alone;
             std::optional<Materials::Pricer> other;
             for (auto& [item, material] : used)
             {
-                if (wantedOnly && !material.wanted)
+                if ((wantedOnly && !material.wanted) || (only && !only->count(item)))
                     continue;
                 Materials::Cost const unit = pricer.UnitCost(item);
                 material.copperEach = CopperOf(unit.value);
@@ -1235,11 +1334,12 @@ public:
         // expanded like the stretch's into what the bot gets and materials of the path as they are, so the bot buys,
         // gathers and keeps them; from what the stretch leaves of the bags
         std::map<std::uint32_t, std::uint32_t> left = claims.afterUses;
-        auto const useWants = [&](Materials::Pricer const& pricer)
+        auto const wantFor = [&](Materials::Pricer const& pricer, std::map<std::uint32_t, std::uint32_t> const& lacking,
+                                 std::map<std::uint32_t, Material>& record)
         {
             std::map<std::uint32_t, std::uint64_t> wanted;
-            for (auto const& [item, units] : claims.useWanted)
-                Net(pricer, item, units, Materials::MAX_DEPTH, {}, left, wanted, {&used, 0, 0});
+            for (auto const& [item, units] : lacking)
+                Net(pricer, item, units, Materials::MAX_DEPTH, {}, left, wanted, {&record, 0, 0});
             for (auto const& [item, count] : wanted)
             {
                 std::uint32_t const units = static_cast<std::uint32_t>(std::min<std::uint64_t>(count, UINT32_MAX));
@@ -1252,7 +1352,26 @@ public:
                         std::min<std::uint64_t>(static_cast<std::uint64_t>(same->count) + units, UINT32_MAX));
             }
         };
+        auto const useWants = [&](Materials::Pricer const& pricer) { wantFor(pricer, claims.useWanted, used); };
         bool const usesWant = !claims.useWanted.empty() && _world.fault != Fault::PerkUnwanted;
+        // WPC7e: the chosen quest's, by the bill's own prices (only recipes the bot knows make anything), so a hand-in
+        // counted at the auction is bought there
+        std::set<std::uint32_t> questItems;
+        auto const questWants = [&]()
+        {
+            for (auto const& [item, units] : claims.questHeld)
+                questItems.insert(item);
+            std::map<std::uint32_t, Material> record;
+            if (!claims.questWanted.empty())
+                wantFor(*_billPricer, claims.questWanted, record);
+            for (auto const& [item, material] : record)
+            {
+                questItems.insert(item);
+                Record(used, item, material.used, material.wanted, 0, 0);
+                if (forQuest)
+                    (*forQuest)[item] += material.used;
+            }
+        };
         if (path.chosen != NONE && path.chosen < static_cast<int>(path.weighed.size()))
         {
             Stretch const& taken = path.weighed[path.chosen];
@@ -1280,6 +1399,7 @@ public:
                 Materials::Bot const ownBot = MaterialBot(0, 0);
                 useWants(Materials::Pricer(_world.index, ownBot));
             }
+            questWants();
             price(pricer, bot, false);
         }
         else if (usesWant)
@@ -1287,8 +1407,13 @@ public:
             Materials::Bot const bot = MaterialBot(0, 0);
             Materials::Pricer const pricer(_world.index, bot);
             useWants(pricer);
+            questWants();
             price(pricer, bot, true);
         }
+        else
+            questWants();
+        if (!questItems.empty())
+            price(*_billPricer, *_billBot, false, &questItems);
         if (materials)
             for (auto const& [item, material] : used)
                 materials->push_back(material);
@@ -1446,9 +1571,10 @@ public:
                 acquired.categories.insert(source.category);
     }
 
-    // The claims of the next stop on the bags: what the bot uses (consumables to their wanted stock, then upgrades),
-    // the intermediates for those, then the chosen stretch's skill crafts from what is left, then (WPC31, others) what
-    // each other held profession's next stretch keeps of what is left and the casts its known recipes make of it
+    // The claims of the next stop on the bags: the chosen quest's hand-ins (WPC7e), what the bot uses (consumables to
+    // their wanted stock, then upgrades), the intermediates for those, then the chosen stretch's skill crafts from what
+    // is left, then (WPC31, others) what each other held profession's next stretch keeps of what is left and the casts
+    // its known recipes make of it
     [[nodiscard]] Claims Claim(Path const& path, bool others = true) const
     {
         Claims claims;
@@ -1594,9 +1720,55 @@ public:
                 return 0;
             return std::min(missing, claims.queue.back().casts * perCast);
         };
+        // WPC7e: the chosen quest's hand-ins, the first claim: every held unit its bill asks for, then what is lacking
+        // made from the bags, and the rest wanted: the materials the bags lack where a recipe the bot knows is the
+        // cheapest way, else the hand-in itself. One whose recipe the bot still has to learn is not wanted yet, nor one
+        // without a source
+        auto const handIns = [&]()
+        {
+            if (!path.quest.id || _world.fault == Fault::QuestUnclaimed)
+                return;
+            QuestBill::Bill const& bill = BillOf(path.quest.id, path.quest.skill);
+            for (Recipes::ItemCount const& ask : bill.asks)
+                takeItem(ask.item, std::min(have(ask.item), ask.count));
+            std::uint64_t units = 0;
+            std::uint64_t makes = 0;
+            for (QuestBill::Lack const& lack : bill.lacks)
+            {
+                std::uint32_t const cast = forUse(lack.item, lack.units);
+                std::uint32_t const missing = lack.units - cast;
+                units += lack.units;
+                makes += cast;
+                if (!missing || lack.recipe)
+                    continue;
+                Materials::Cost const unit = _billPricer->UnitCost(lack.item);
+                if (unit.Blocked())
+                    continue;  // only the quest's executor gets it: nothing would end the want
+                Recipes::Recipe const* const maker =
+                    unit.kind == Materials::Kind::Made ? MakerOf(lack.item, unit.via) : nullptr;
+                if (!maker || !_known.count(maker->spell))
+                {
+                    claims.questWanted[lack.item] += missing;
+                    continue;
+                }
+                std::uint32_t const each = std::max<std::uint32_t>(maker->productCount, 1);
+                for (Recipes::ItemCount const& reagent : maker->reagents)
+                {
+                    std::uint32_t const asked = (missing + each - 1) / each * reagent.count;
+                    std::uint32_t const held = std::min(have(reagent.item), asked);
+                    takeItem(reagent.item, held);
+                    if (asked > held)
+                        claims.questWanted[reagent.item] += asked - held;
+                }
+            }
+            if (units)
+                claims.useWorth += path.quest.worth * static_cast<double>(makes) / static_cast<double>(units);
+            claims.questHeld = claims.reserved;
+        };
         // The wants of one group share its stock (WR15: the slot's entries the bot makes, the dearest to it first)
         auto const uses = [&]()
         {
+            handIns();
             // the held units the wants keep first; a group's wants are listed only while the slot holds less than its
             // stock, so each keeps all it holds
             for (ConsumableWant const& want : _consumables)
@@ -1697,7 +1869,10 @@ public:
                 if (want.item)
                 {
                     Recipes::Recipe const* recipe = KnownMaker(want.item);
-                    if (_held.count(want.item))
+                    // a hand-in of the chosen quest is never worn (WPC7e)
+                    auto const held = _held.find(want.item);
+                    auto const handIn = claims.questHeld.find(want.item);
+                    if (held != _held.end() && (handIn == claims.questHeld.end() || held->second > handIn->second))
                         filled |= want.slots;
                     else if (recipe && worth > 0.0)
                         pieces.push_back({&want, recipe, worth, worth - costOf(*recipe).value});

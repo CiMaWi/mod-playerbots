@@ -1347,6 +1347,12 @@ ItemUsage ItemUpgradeValue::Calculate()
     if (!proto)
         return ITEM_USAGE_NONE;
 
+    // The units the skill path keeps for its quest's hand-ins are not put on (profession coverage WPC7e)
+    if (SkillPath::Path const* const path = botAI->KeepsPossessions() ? Planner::KeptPath(botAI) : nullptr)
+        if (uint32 const kept = SkillPath::HandInUnits(*path, itemId);
+            kept && bot->GetItemCount(itemId, false) <= kept + (bot->HasItemOrGemWithIdEquipped(itemId, 1) ? 1 : 0))
+            return ITEM_USAGE_NONE;
+
     ItemUsage equip = QueryItemUsageForEquip(proto, randomPropertyId);
     if (equip != ITEM_USAGE_NONE)
         return equip;

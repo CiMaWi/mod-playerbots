@@ -1020,6 +1020,23 @@ inline void CheckMaterials(Checker& checker)
     KeepAnswer const part = DecideKeep(UsedMaterial(3003, 20, 5, 0), smith);
     checker.Check(part.laterWorth == 5 * MATERIAL_EACH, "a stack is worth only the units the path uses");
 
+    // WPC7e: a hand-in of the path's quest is armour the bot would wear at 24. Carried it stays, banked it is fetched,
+    // and it is never auction stock; the same piece without the claim waits in the bank for its level
+    KeepItemIn handIn = Gear(3010, 24);
+    handIn.materialUsed = 1;
+    handIn.materialCopperEach = MATERIAL_EACH;
+    handIn.auctionable = true;
+    handIn.auctionWorth = 5000;
+    KeepItemIn plain = Gear(3011, 24);
+    BankPlan const handIns = PlanBankVisit(SmithIn(SMITH_SKILL, {handIn, plain}, {}));
+    BankPlan const handInFetched = PlanBankVisit(SmithIn(SMITH_SKILL, {}, {handIn, plain}));
+    checker.Show("a quest's hand-in and a piece for 24, carried", handIns);
+    checker.Show("the same, banked", handInFetched);
+    checker.Check(Moves(handIns, {{BankChoice::Deposit, 3011}}) &&
+                      Moves(handInFetched, {{BankChoice::Withdraw, 3010}}) && !AuctionStock(handIn, smith).keeps &&
+                      !StockUnits(handIn),
+                  "a quest's hand-in is carried, fetched from the bank and never listed; gear for a level waits there");
+
     // A material of a later step is banked and due at its skill
     BankIn later = SmithIn(SMITH_SKILL, {UsedMaterial(3004, 10, 10, 125)}, {});
     BankPlan const banked = PlanBankVisit(later);

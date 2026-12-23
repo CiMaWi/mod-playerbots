@@ -1302,11 +1302,8 @@ std::vector<std::uint32_t> SuppliedOf(Player* bot, QuestIndex const& quests, std
     std::vector<std::uint32_t> supplied = Take::Supplied(
         quests, takeable, [&items, &units](std::uint32_t item)
         { return units[static_cast<std::size_t>(std::lower_bound(items.begin(), items.end(), item) - items.begin())]; },
-        [path](std::uint32_t item)
-        {
-            SkillPath::Material const* material = path ? SkillPath::MaterialOf(*path, item) : nullptr;
-            return material ? material->used : 0u;
-        });
+        [path](std::uint32_t quest, std::uint32_t item)
+        { return path ? SkillPath::UsedBeside(*path, quest, item) : 0u; });
     // The core completes a quest only with its price and its standing too (Player::CanCompleteQuest)
     std::erase_if(
         supplied,

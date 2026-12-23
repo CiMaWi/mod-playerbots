@@ -819,7 +819,7 @@ void ObjectiveQuests()
 // WPC44a: a quest that asks only for items is taken by the bot whose bags hold them all, less what its path uses
 struct Units
 {
-    std::uint32_t item{0}, bags{0}, worn{0}, bank{0}, path{0};
+    std::uint32_t item{0}, bags{0}, worn{0}, bank{0}, path{0}, own{0};  // own: of path, what it claims for QUEST
 };
 
 constexpr std::uint32_t HELM = 7937, GAUNTLETS = 7927, GEM = 7909;
@@ -862,7 +862,8 @@ int SuppliedCases(bool print, bool countsAll, bool ignoresPath, bool ignoresWord
                 Units const units = of(item);
                 return units.bags + (countsAll ? units.worn + units.bank : 0);
             },
-            [&](std::uint32_t item) { return ignoresPath ? 0u : of(item).path; });
+            [&](std::uint32_t quest, std::uint32_t item)
+            { return ignoresPath ? 0u : of(item).path - (quest == QUEST ? of(item).own : 0); });
         Take::Facts facts = View(BotOf(HUMAN, 20), lists);
         facts.supplied = supplied;
         std::string words;
@@ -887,6 +888,9 @@ int SuppliedCases(bool print, bool countsAll, bool ignoresPath, bool ignoresWord
     expect("one in the bank", verdicts({helms}, {{HELM, 3, 0, 1}, {GAUNTLETS, 2}}), "unsupported");
     expect("used by the path", verdicts({helms}, {{HELM, 4, 0, 0, 1}, {GAUNTLETS, 2}}), "unsupported");
     expect("enough for the path and the quest", verdicts({helms}, {{HELM, 5, 0, 0, 1}, {GAUNTLETS, 2}}), "yes");
+    expect("claimed by the path for the quest itself", verdicts({helms}, {{HELM, 4, 0, 0, 4, 4}, {GAUNTLETS, 2}}),
+           "yes");
+    expect("and one for another use", verdicts({helms}, {{HELM, 4, 0, 0, 5, 4}, {GAUNTLETS, 2}}), "unsupported");
     expect("the path uses more than it holds", verdicts({helms}, {{HELM, 4, 0, 0, 90}, {GAUNTLETS, 2}}), "unsupported");
     QuestRecord script = helms;
     script.event = QuestEvent::Script;
@@ -908,6 +912,7 @@ int SuppliedCases(bool print, bool countsAll, bool ignoresPath, bool ignoresWord
     expect("the stack after the first hand-in", verdicts(two, {{HELM, 1}}), "unsupported unsupported");
     expect("the stack after the first hand-in, enough left", verdicts(two, {{HELM, 3}}), "unsupported yes");
     // The plan's other rules and the game's answer hold for a supplied quest
+    expect("claimed for the one, kept from the other", verdicts(two, {{HELM, 4, 0, 0, 4, 4}}), "yes unsupported");
     QuestRecord red = helms;
     red.level = 30;
     expect("supplied and red", verdicts({red}, {{HELM, 4}, {GAUNTLETS, 2}}), "red");
@@ -935,7 +940,7 @@ void SuppliedQuests()
 {
     SuppliedCases(true, false, false);
     Check(SuppliedCases(false, true, false) == 2, "supplied: the mutant that counts worn and banked units is caught");
-    Check(SuppliedCases(false, false, true) == 2, "supplied: the mutant that takes the path's units is caught");
+    Check(SuppliedCases(false, false, true) == 4, "supplied: the mutant that takes the path's units is caught");
     Check(SuppliedCases(false, false, false, true) == 2, "supplied: the mutant that ignores the items word is caught");
     Check(SuppliedCases(false, false, false, false, true) == 1,
           "supplied: the mutant that opens a row of any word is caught");

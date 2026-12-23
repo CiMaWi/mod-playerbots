@@ -15,6 +15,11 @@
 
 #include "SessionTypes.h"
 
+namespace QuestBill
+{
+enum class First : std::uint8_t;
+}
+
 // The plain result of the skill path (professions plan WR10, PLAN 3.8): the stretches a bot weighed for its
 // professions, the one it takes, and what follows from it (recipes and ranks to buy, materials wanted, crafts for
 // the next stop). State only, so a bot's goals can hold it; the rules are in SkillPathRules.h. Every value is in
@@ -197,6 +202,27 @@ struct PerkNote
     bool claimed{false};  // cast or wanted
 };
 
+struct Units
+{
+    std::uint32_t item{0};
+    std::uint32_t units{0};
+};
+
+// WPC7e (WPC.42): the one quest the path works on: a quest that teaches a recipe, with its whole bill (QuestBill.h).
+// Its hand-ins are the first claim on the bags
+struct PathQuest
+{
+    std::uint32_t id{0};                // 0: none chosen
+    std::uint16_t skill{0};             // the profession that learns by it
+    double worth{0.0};                  // the best net worth of a stretch that learns by it, value units
+    QuestBill::First first{};           // the bill's first open step: what the bot does next
+    std::uint32_t firstId{0};           // that step's recipe, item or quest
+    bool ready{false};                  // the first step is a quest, and the bags hold all it asks for
+    std::vector<std::uint32_t> quests;  // the bill's, in the order they are done
+    std::vector<Units> lacking;         // hand-ins held neither in the bags nor in the bank
+    std::vector<Units> claimed;         // by item: the units the path uses for its hand-ins, held or wanted
+};
+
 struct Path
 {
     std::uint32_t version{PATH_VERSION};
@@ -220,7 +246,17 @@ struct Path
     std::vector<std::pair<std::uint32_t, char const*>> saleSkips;
     // Item use WI22 review: each perk use the claims weighed, with the word of its outcome (PerkNote), the path print
     std::vector<PerkNote> perks;
+    PathQuest quest;  // WPC7e
 };
+
+// The units the path uses of an item for its chosen quest's hand-ins
+inline std::uint32_t HandInUnits(Path const& path, std::uint32_t item)
+{
+    for (Units const& claimed : path.quest.claimed)
+        if (claimed.item == item)
+            return claimed.units;
+    return 0;
+}
 
 // The path's material of an item, or null: a binary search over the few materials (the item usage's lookup)
 inline Material const* MaterialOf(Path const& path, std::uint32_t item)
@@ -228,6 +264,19 @@ inline Material const* MaterialOf(Path const& path, std::uint32_t item)
     auto const found = std::lower_bound(path.materials.begin(), path.materials.end(), item,
                                         [](Material const& material, std::uint32_t id) { return material.item < id; });
     return found != path.materials.end() && found->item == item ? &*found : nullptr;
+}
+
+// The units of an item the path uses for something else than the quest (WPC44a): what it claims for its chosen quest
+// does not count against a quest of that bill
+inline std::uint32_t UsedBeside(Path const& path, std::uint32_t quest, std::uint32_t item)
+{
+    Material const* const material = MaterialOf(path, item);
+    if (!material)
+        return 0;
+    std::vector<std::uint32_t> const& own = path.quest.quests;
+    if (std::find(own.begin(), own.end(), quest) == own.end())
+        return material->used;
+    return material->used - std::min(material->used, HandInUnits(path, item));
 }
 
 // The queue's net worth (WR14), value units: what its crafts for the bot's own use bring (WR15) plus the chosen
@@ -318,6 +367,7 @@ struct PathInputs
     bool anyStretch{false};  // a test's constraint anypath (TestConstraints.h): PathBot::anyStretch
     OwnSales own{};
     std::vector<std::uint32_t> givenUpQuests;  // WPC7b, sorted: the planner's record
+    std::uint32_t keptQuest{0};                // WPC7e: the quest the plan before chose
 };
 }  // namespace SkillPath
 

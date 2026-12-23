@@ -1119,6 +1119,11 @@ public:
         auto const found = _questAt.find(quest);
         return found == _questAt.end() ? nullptr : &_quests[found->second];
     }
+    // WPC7e: one of those quests asks for the item (what the bot holds of it counts, whatever the item's class)
+    [[nodiscard]] bool IsHandIn(std::uint32_t item) const
+    {
+        return std::binary_search(_handIns.begin(), _handIns.end(), item);
+    }
     // Positions in Quests() of the open quests that teach a spell (a recipe or a specialisation), itself or by an item
     [[nodiscard]] std::vector<std::size_t> const& QuestsTeaching(std::uint32_t spell) const
     {
@@ -1801,9 +1806,13 @@ private:
         FinishQuests(_quests);
         _questAt.clear();
         _questsTeaching.clear();
+        _handIns.clear();
         for (std::size_t i = 0; i < _quests.size(); ++i)
         {
             _questAt[_quests[i].quest] = i;
+            for (QuestAsk const& ask : _quests[i].asks)
+                if (!ask.given)
+                    _handIns.push_back(ask.item);
             if (!_quests[i].Open())
                 continue;
             for (QuestTeach const& teach : _quests[i].teaches)
@@ -1813,6 +1822,8 @@ private:
                     teaching.push_back(i);
             }
         }
+        std::sort(_handIns.begin(), _handIns.end());
+        _handIns.erase(std::unique(_handIns.begin(), _handIns.end()), _handIns.end());
         std::sort(_specialisations.begin(), _specialisations.end(), [](Specialisation const& a, Specialisation const& b)
                   { return std::tie(a.skill, a.spell) < std::tie(b.skill, b.spell); });
         _specialisationAt.clear();
@@ -1848,7 +1859,8 @@ private:
     std::vector<DropRow> _drops;
     std::vector<DropSpawn> _dropSpawns;  // not in the dump
     std::vector<QuestSource> _quests;
-    std::uint32_t _otherQuests{0};  // not in the dump
+    std::vector<std::uint32_t> _handIns;  // sorted
+    std::uint32_t _otherQuests{0};        // not in the dump
     std::vector<Specialisation> _specialisations;
     std::vector<ExtraItem> _extras;
     std::unordered_map<std::uint32_t, std::size_t> _questAt;

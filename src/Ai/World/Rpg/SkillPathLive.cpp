@@ -416,6 +416,8 @@ SkillPath::PathInputs PathInputsOf(PlayerbotAI* botAI)
     inputs.own = OwnSalesOf(botAI->GetBot());
     inputs.givenUpQuests =
         QuestFailRecord::GivenUpQuests(botAI->GetBot()->GetGUID().GetCounter(), ClassQuests::GIVE_UP_LIMIT);
+    if (SkillPath::Path const* const kept = KeptPath(botAI))
+        inputs.keptQuest = kept->quest.id;
     return inputs;
 }
 
@@ -696,6 +698,22 @@ std::string PerkText(SkillPath::Path const& path)
                                      perk.worth, perk.cost);
     return perks.empty() ? "none" : perks;
 }
+
+// WPC7e: the quest the path works on, its bill's first open step and the hand-ins it lacks
+std::string QuestText(SkillPath::PathQuest const& quest)
+{
+    if (!quest.id)
+        return "none";
+    char const* const step = quest.first == QuestBill::First::Learn ? "learn"
+                             : quest.first == QuestBill::First::Get ? "get"
+                                                                    : "quest";
+    std::string lacks;
+    for (SkillPath::Units const& lack : quest.lacking)
+        lacks += Acore::StringFormat("{}{} x{}", lacks.empty() ? "" : ", ", lack.item, lack.units);
+    return Acore::StringFormat("{} (worth {:.0f}, {} quests), first: {} {}{}; lacks: {}", quest.id, quest.worth,
+                               quest.quests.size(), step, quest.firstId, quest.ready ? ", ready" : "",
+                               lacks.empty() ? "nothing" : lacks);
+}
 }  // namespace
 
 bool HandlePathCommand(ChatHandler* handler, std::string name, std::string const& verb)
@@ -800,6 +818,7 @@ bool HandlePathCommand(ChatHandler* handler, std::string name, std::string const
         if (taken.steps.size() > PATH_STEPS_SHOWN)
             handler->PSendSysMessage("  ... {} steps in all", taken.steps.size());
     }
+    handler->PSendSysMessage("  quest: {}", QuestText(path->quest));
     std::string buys;
     for (SkillPath::Purchase const& purchase : path->needs)
         buys += Acore::StringFormat("{}{} {} ({}{})", buys.empty() ? "" : ", ", StepWord(purchase.kind), purchase.spell,

@@ -134,6 +134,8 @@ inline SkillPath::PathBot BotOf(Snapshot const& snapshot, SkillPath::PathInputs 
     for (Planner::MaterialHeld const& held : snapshot.materials)
     {
         bot.held.push_back({held.item, held.bags + held.bank});
+        if (held.bank)
+            bot.banked.push_back({held.item, held.bank});
         bot.recipeItems.push_back(held.item);  // the path matches them against recipe items only
     }
     bot.consumables = inputs.consumables;
@@ -147,6 +149,7 @@ inline SkillPath::PathBot BotOf(Snapshot const& snapshot, SkillPath::PathInputs 
             bot.quests.active.push_back(slot.quest);
     std::sort(bot.quests.active.begin(), bot.quests.active.end());
     bot.quests.givenUp = inputs.givenUpQuests;
+    bot.keptQuest = inputs.keptQuest;
     return bot;
 }
 

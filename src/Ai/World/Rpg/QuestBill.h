@@ -169,10 +169,11 @@ struct Bill
     double value{0.0};    // value units: the copper at the bot's need factor, the minutes at its rate
     double copper{0.0};
     double minutes{0.0};
-    std::uint32_t skill{0};              // the skill of the line everything on the bill can be done at
-    std::vector<std::uint32_t> quests;   // in the order they are done, the quest itself last
-    std::vector<std::uint32_t> recipes;  // the recipes it learns for the hand-ins and their materials, in order
-    std::vector<Lack> lacks;
+    std::uint32_t skill{0};                // the skill of the line everything on the bill can be done at
+    std::vector<std::uint32_t> quests;     // in the order they are done, the quest itself last
+    std::vector<std::uint32_t> recipes;    // the recipes it learns for the hand-ins and their materials, in order
+    std::vector<Recipes::ItemCount> asks;  // every hand-in of its quests, held or not, once an item (WPC7e)
+    std::vector<Lack> lacks;               // of them, what the bot does not hold
     First first{First::None};
     std::uint32_t firstId{0};
     std::uint32_t states{0};  // the states the search looked at
@@ -738,9 +739,12 @@ private:
             }
         }
         for (ItemPart const& part : state.items)
+        {
+            bill.asks.push_back({part.item, part.total});
             if (part.lacking)
                 bill.lacks.push_back({part.item, part.lacking,
                                       part.make == NONE ? 0 : FactsOf(part.item).makes[part.make].recipe->spell});
+        }
         FirstStep(state, order.front(), bill);
         return bill;
     }

@@ -90,7 +90,7 @@ constexpr std::uint16_t MINER = static_cast<std::uint16_t>(Skill::Mining);
 constexpr std::uint32_t SEED = 20261120;
 constexpr int SEARCH_WORLDS = 1200;
 constexpr int FAULT_WORLDS = 400;
-constexpr int INVARIANTS = 26;
+constexpr int INVARIANTS = 28;
 constexpr int QUEST_INVARIANTS = 21;  // the first of the quests' (WPC7b)
 
 // ---- a world: the records of an index and the facts the path asks for ----
@@ -308,6 +308,8 @@ std::string Describe(Path const& path)
         out << " w" << want.item << 'x' << want.count;
     for (Craft const& craft : path.queue)
         out << " q" << craft.spell << 'x' << craft.casts;
+    if (path.quest.id)
+        out << " quest " << path.quest.id << " first " << path.quest.firstId << (path.quest.ready ? " ready" : "");
     return out.str();
 }
 
@@ -459,6 +461,22 @@ std::string PathDiff(Path const& a, Path const& b)
         Same(diff, material + "paidCopperEach", left.paidCopperEach, right.paidCopperEach);
     }
     Same(diff, "useWorth", a.useWorth, b.useWorth);
+    Same(diff, "quest.id", a.quest.id, b.quest.id);
+    Same(diff, "quest.skill", a.quest.skill, b.quest.skill);
+    Same(diff, "quest.worth", a.quest.worth, b.quest.worth);
+    Same(diff, "quest.firstId", a.quest.firstId, b.quest.firstId);
+    Same(diff, "quest.ready", a.quest.ready, b.quest.ready);
+    for (auto const units : {&PathQuest::lacking, &PathQuest::claimed})
+    {
+        std::vector<Units> const& left = a.quest.*units;
+        std::vector<Units> const& right = b.quest.*units;
+        Same(diff, "quest.units", left.size(), right.size());
+        for (std::size_t at = 0; diff.empty() && at < left.size(); ++at)
+        {
+            Same(diff, "quest.units.item", left[at].item, right[at].item);
+            Same(diff, "quest.units.units", left[at].units, right[at].units);
+        }
+    }
     Same(diff, "foodUnits", a.foodUnits, b.foodUnits);
     Same(diff, "session", a.session.size(), b.session.size());
     for (std::size_t at = 0; diff.empty() && at < a.session.size(); ++at)
@@ -3655,7 +3673,11 @@ void CheckCase(Case const& one, Fault fault, std::mt19937& rng, Tally& tally, in
             for (auto const& [item, reserved] : claims.reserved)
                 tally.Add(7, reserved > held[item]);
         if (want(8) && path.chosen != NONE)
-            tally.Add(8, claims.useCasts != weigher.Claim(Path{}).useCasts);
+        {
+            Path unchosen;
+            unchosen.quest = path.quest;  // its hand-ins come before the uses (WPC7e)
+            tally.Add(8, claims.useCasts != weigher.Claim(unchosen).useCasts);
+        }
     }
 
     if (want(18) || want(19) || want(20))
@@ -3967,6 +3989,31 @@ Case WithQuests(Case one, std::mt19937& rng)
     return one;
 }
 
+// WPC7e: a case whose quests are likelier chosen: half of the smith recipes are a tailor's, a second profession the bot
+// holds with its own quests; it has the gold and holds some of what the quests ask for, and nothing closes a quest
+Case WithHandIns(Case one, std::mt19937& rng)
+{
+    auto pick = [&rng](int low, int high) { return std::uniform_int_distribution<int>(low, high)(rng); };
+    for (Recipe& recipe : one.world.recipes)
+        if (recipe.spell >= 4001 && recipe.spell <= 4100 && recipe.spell % 2)
+            recipe.skill = TAILOR;
+    for (Rung const& rung : Ladder(TAILOR, 3908))
+        one.world.rungs.push_back(rung);
+    one.bot.skills.push_back({TAILOR, one.bot.skills.front().value, one.bot.skills.front().max});
+    one.bot.money = 1000000;
+    one.bot.level = 60;
+    one.bot.quests.givenUp.clear();
+    std::set<std::uint32_t> given;
+    for (Recipes::QuestSource& quest : one.world.quests)
+    {
+        quest.races = quest.classes = quest.skill = quest.points = 0;
+        for (Recipes::QuestAsk const& ask : quest.asks)
+            if (pick(0, 1) && given.insert(ask.item).second)
+                one.bot.held.push_back({ask.item, static_cast<std::uint32_t>(pick(1, 5))});
+    }
+    return one;
+}
+
 // Whether the bot could be offered the quest, by the core's own tests, worked out apart from the bill
 bool Offered(Case const& one, Recipes::QuestSource const& quest)
 {
@@ -4192,6 +4239,58 @@ int oracleOpen = 0;  // plans the exhaustive search found, and those it shows im
 int oracleClosed = 0;
 int oracleQuestWays = 0;  // of the bills, those that learn a hand-in's recipe
 
+long questsChosen = 0;     // paths of the search with a chosen quest
+long questsHeld = 0;       // of them, with a hand-in held
+long questsContested = 0;  // keeps tried against another quest
+
+// WPC7e: a path's chosen quest against its queue and its materials, each hand-in's held units apart. The queue's casts
+// take from the rest of the bags and from what earlier casts made
+bool TakesHandIns(Case const& one, Path const& path, QuestBill::Bill const& bill, RecipeIndex const& index)
+{
+    std::map<std::uint32_t, std::int64_t> free;
+    for (ItemCount const& item : one.bot.held)
+        free[item.item] += item.count;
+    bool wrong = false;
+    for (ItemCount const& ask : bill.asks)
+    {
+        std::int64_t const held = std::min<std::int64_t>(free[ask.item], ask.count);
+        free[ask.item] -= held;
+        questsHeld += held > 0;
+        Material const* const material = MaterialOf(path, ask.item);
+        wrong = wrong || (held && (!material || material->used < held || HandInUnits(path, ask.item) < held));
+    }
+    for (Craft const& craft : path.queue)
+    {
+        if (craft.source)
+            continue;
+        Recipe const& recipe = *index.RecipeOf(craft.spell);
+        for (ItemCount const& reagent : recipe.reagents)
+            wrong = wrong || (free[reagent.item] -= static_cast<std::int64_t>(reagent.count) * craft.casts) < 0;
+        free[recipe.product] += static_cast<std::int64_t>(recipe.productCount) * craft.casts;
+    }
+    return wrong;
+}
+
+// WPC7e: what each quest a path learns by is worth, and the one it takes without a kept one, worked out apart
+void CheckKept(Case const& one, PathWorld const& world, Path const& path, Tally& tally)
+{
+    std::map<std::uint32_t, double> worth;
+    for (Stretch const& stretch : path.weighed)
+        if (stretch.reason == Reason::Open || stretch.reason == Reason::Chosen || stretch.reason == Reason::GoldShort)
+            for (PathStep const& step : stretch.steps)
+                if (step.quest && stretch.netWorth > 0.0)
+                    worth[step.quest] = std::max(worth[step.quest], stretch.netWorth);
+    for (auto const& [kept, value] : worth)
+    {
+        PathBot bot = one.bot;
+        bot.keptQuest = kept;
+        std::uint32_t const taken = Weigher(bot, world).Weigh().quest.id;
+        bool const beaten = path.quest.id && worth[path.quest.id] >= 1.25 * value;
+        questsContested += path.quest.id && path.quest.id != kept;
+        tally.Add(28, taken != (beaten ? path.quest.id : kept));
+    }
+}
+
 void CheckQuestCase(Case const& one, Fault fault, std::mt19937& rng, Tally& tally, int only)
 {
     auto want = [only](int invariant) { return !only || only == invariant; };
@@ -4289,6 +4388,13 @@ void CheckQuestCase(Case const& one, Fault fault, std::mt19937& rng, Tally& tall
                     tally.Add(21, !Offered(one, *index.QuestOf(step.quest)) ||
                                       !weigher.BillOf(step.quest, stretch.skill).Open());
 
+    questsChosen += path.quest.id != 0;
+    if (want(27))
+        tally.Add(27, path.quest.id ? TakesHandIns(one, path, weigher.BillOf(path.quest.id, path.quest.skill), index)
+                                    : !path.quest.claimed.empty());
+    if (want(28))
+        CheckKept(one, world, path, tally);
+
     if (want(22) && !open.empty())
     {
         // a dearer hand-in: one asked item's price at the vendor, or that of a material, raised
@@ -4382,15 +4488,17 @@ char const* const INVARIANT_NAMES[INVARIANTS + 1] = {
     "24 a bill's quests can be done in its order: no circle (WPC7b)",
     "25 without quests every recipe is learned as before (WPC7b)",
     "26 a bill is the cheapest plan, each part once (WPC7b)",
+    "27 no craft takes a held hand-in of the chosen quest (WPC7e)",
+    "28 the kept quest stays until another is worth a quarter more (WPC7e)",
 };
 
 Fault const FAULTS[INVARIANTS + 1] = {
-    Fault::None,          Fault::TakeNonPositive, Fault::DearerCheaper,   Fault::PoorInverted, Fault::AllowGrey,
-    Fault::BlockedFree,   Fault::FirstFound,      Fault::ReserveUncapped, Fault::SkillFirst,   Fault::IgnoreLock,
-    Fault::OrderTie,      Fault::NoExpand,        Fault::ToolFree,        Fault::WantsOnly,    Fault::RatesInverted,
-    Fault::SaleFirst,     Fault::SaleFirst,       Fault::SaleAtLoss,      Fault::ClaimTwice,   Fault::OtherFirst,
-    Fault::BoundOff,      Fault::QuestMisfit,     Fault::QuestDearer,     Fault::QuestNoWay,   Fault::QuestCircle,
-    Fault::QuestUntaught, Fault::QuestTwice};
+    Fault::None,          Fault::TakeNonPositive, Fault::DearerCheaper,   Fault::PoorInverted,  Fault::AllowGrey,
+    Fault::BlockedFree,   Fault::FirstFound,      Fault::ReserveUncapped, Fault::SkillFirst,    Fault::IgnoreLock,
+    Fault::OrderTie,      Fault::NoExpand,        Fault::ToolFree,        Fault::WantsOnly,     Fault::RatesInverted,
+    Fault::SaleFirst,     Fault::SaleFirst,       Fault::SaleAtLoss,      Fault::ClaimTwice,    Fault::OtherFirst,
+    Fault::BoundOff,      Fault::QuestMisfit,     Fault::QuestDearer,     Fault::QuestNoWay,    Fault::QuestCircle,
+    Fault::QuestUntaught, Fault::QuestTwice,      Fault::QuestUnclaimed,  Fault::QuestForgotten};
 
 void Search(std::ostream& file)
 {
@@ -4425,13 +4533,27 @@ void Search(std::ostream& file)
                     CheckCase(one, Fault::None, questRng, *counted, invariant);
         }
     }
+    // WPC7e: and worlds whose quests are often chosen, for its two and for those on the claims
+    std::mt19937 handInRng(SEED + 27);
+    for (int i = 0; i < SEARCH_WORLDS; ++i)
+    {
+        Case const one = WithHandIns(WithQuests(RandomCase(handInRng), handInRng), handInRng);
+        for (int const invariant : {27, 28})
+            CheckQuestCase(one, Fault::None, handInRng, tally, invariant);
+        if (i < FAULT_WORLDS)
+            for (int const invariant : {7, 8, 10, 11, 13, 15})
+                CheckCase(one, Fault::None, handInRng, tally, invariant);
+    }
     Tally controls;
     for (int invariant = QUEST_INVARIANTS; invariant <= INVARIANTS; ++invariant)
     {
         std::mt19937 faultRng(SEED + invariant);
         for (int i = 0; i < SEARCH_WORLDS; ++i)
-            CheckQuestCase(WithQuests(RandomCase(faultRng), faultRng), FAULTS[invariant], faultRng, controls,
-                           invariant);
+        {
+            Case const quests = WithQuests(RandomCase(faultRng), faultRng);
+            CheckQuestCase(invariant >= 27 ? WithHandIns(quests, faultRng) : quests, FAULTS[invariant], faultRng,
+                           controls, invariant);
+        }
     }
     for (int invariant = 1; invariant < QUEST_INVARIANTS; ++invariant)
     {
@@ -4477,6 +4599,10 @@ void Search(std::ostream& file)
           "WPC7b: the search met bills with and without a plan, and hand-ins whose recipe is learned");
     std::cout << "bills against every plan: " << oracleOpen << " with a plan, " << oracleClosed << " without; "
               << oracleQuestWays << " bills learn a recipe; " << oraclePlans << " plans\n";
+    Check(questsChosen > 100 && questsHeld > 20 && questsContested > 0,
+          "WPC7e: the search met chosen quests, held hand-ins and a kept quest against another");
+    std::cout << "chosen quests: " << questsChosen << " paths, " << questsHeld << " hand-ins held, " << questsContested
+              << " keeps against another\n";
     std::cout << "search: " << SEARCH_WORLDS << " worlds, " << total << " checks\n";
 }
 
@@ -4962,6 +5088,238 @@ void CheckSessionClimb(RecipeIndex const& index, World const& facts)
 // The fixture's decisions and paths; at the given rates when set (their skill-gain step and chances: the yields stay
 // those the fixture was dumped at)
 // WPC7b: a bill's bounds, and what the quest index says of a quest
+// WPC7e (WPC.42): the chosen quest's hand-ins are the first claim. A smith at 50 casts bracers (two bars) and a chain
+// (one pair of bracers) for skill until 62; the climb to the plate at 70 needs the belt, which only quest 6001 teaches,
+// for four bracers. A tailor's quest 6002 asks for thread and teaches what its climb to the robe needs. (a) nothing
+// held: the bars for four bracers are wanted. (b) bars for them: four bracers cast first, not for skill. (c) four
+// bracers held: ready, no cast takes one. (d) two of them in the bank: held, not made again, not ready. (e) a worn pair
+// is in neither list, so it is made. (f) a hand-in with no known recipe is wanted itself. (g) no quest, no claim. (h)
+// what the claim is to other quests. (i) the kept quest
+void CheckQuestHandIns()
+{
+    constexpr std::uint32_t CHAIN = 9993;
+    constexpr std::uint32_t PLATE = 9994;
+    constexpr std::uint32_t ROBE = 9995;
+    constexpr std::uint32_t R_CHAIN = 9003;
+    constexpr std::uint32_t R_PLATE = 9004;
+    constexpr std::uint32_t R_ROBE = 9005;
+    constexpr std::uint32_t SECOND_QUEST = FIRST_QUEST + 1;
+    World world = HandWorld();
+    world.recipes = {MakeRecipe(SMITH, R_BRACERS, BRACERS, {{BAR, 2}}, 55, 62, 2000),
+                     MakeRecipe(SMITH, R_CHAIN, CHAIN, {{BRACERS, 1}}, 55, 62, 2000),
+                     MakeRecipe(SMITH, R_BELT, BELT, {{THREAD, 1}}, 90, 130, 2000),
+                     MakeRecipe(TAILOR, R_HELM, HELM, {{THREAD, 1}}, 90, 130, 2000),
+                     MakeRecipe(SMITH, R_PLATE, PLATE, {{THREAD, 1}}, 90, 130, 2000),
+                     MakeRecipe(TAILOR, R_ROBE, ROBE, {{THREAD, 1}}, 90, 130, 2000)};
+    for (std::uint32_t const item : {CHAIN, PLATE, ROBE})
+        world.items.push_back(Fact(item));
+    world.recipes[2].acquire = world.recipes[3].acquire = 0;
+    world.recipes[4].minRank = world.recipes[5].minRank = 70;
+    world.nodes.clear();
+    world.vendors = {{THREAD, 50, 1, 1, 0}, {BAR, 20, 1, 1, 0}};
+    auto const quest = [&world](std::uint32_t id, std::uint32_t recipe, ItemCount ask)
+    {
+        Recipes::QuestSource source;
+        source.quest = id;
+        source.teaches = {{recipe, 0, false}};
+        source.asks = {{ask.item, ask.count, false}};
+        world.quests.push_back(source);
+        QuestBill::Work work;
+        work.known = true;
+        work.minutes = 1.0;
+        work.giver = work.ender = {true, 0, 0.0f, 0.0f};
+        world.work[id] = work;
+    };
+    quest(FIRST_QUEST, R_BELT, {BRACERS, 4});
+    PathBot bot = HandBot();
+    bot.quests.at = {true, 0, 0.0f, 0.0f};
+    bot.skills = {{SMITH, 50, 75}};
+    bot.knownRecipes = {R_BRACERS, R_CHAIN};
+    bot.uses = {{PLATE, 0, 60000.0f, 20}};
+    auto const pathOf = [&](PathBot const& who, Fault fault = Fault::None)
+    {
+        RecipeIndex const index = world.Index();
+        PathWorld const paths = WorldOf(index, world, fault);
+        return Weigher(who, paths).Weigh();
+    };
+    auto const wantOf = [](Path const& path, std::uint32_t item)
+    {
+        for (Want const& want : path.wants)
+            if (want.item == item)
+                return want.count;
+        return 0u;
+    };
+    auto const takenOf = [](Path const& path, std::uint32_t spell, bool forSkill)
+    {
+        std::uint32_t casts = 0;
+        for (Craft const& craft : path.queue)
+            casts += craft.spell == spell && craft.forSkill == forSkill ? craft.casts : 0;
+        return casts;
+    };
+
+    Path const nothing = pathOf(bot);
+    std::cout << "hand-ins (WPC7e): " << Describe(nothing) << '\n';
+    Material const* const bars = MaterialOf(nothing, BAR);
+    Check(nothing.quest.id == FIRST_QUEST && nothing.quest.first == QuestBill::First::Get &&
+              nothing.quest.firstId == BRACERS && !nothing.quest.ready && nothing.quest.lacking.size() == 1 &&
+              nothing.quest.lacking[0].units == 4,
+          "hand-ins (a): the chosen stretch's quest, its first step to get the four bracers it lacks");
+    Check(HandInUnits(nothing, BAR) == 8 && wantOf(nothing, BAR) >= 8 && bars && bars->wanted >= 8 && bars->source &&
+              nothing.queue.empty(),
+          "hand-ins (a): the eight bars for them are wanted, with their source");
+
+    PathBot withBars = bot;
+    withBars.held = {{BAR, 9}};
+    Path const making = pathOf(withBars);
+    Check(!making.queue.empty() && making.queue[0].spell == R_BRACERS && making.queue[0].casts == 4 &&
+              !making.queue[0].forSkill && making.useWorth > 0.0,
+          "hand-ins (b): the four bracers are made before any skill craft, and the craft stop has a worth");
+    Path const unclaimed = pathOf(withBars, Fault::QuestUnclaimed);
+    Check(!takenOf(unclaimed, R_BRACERS, false), "control quest_unclaimed: none is made for the quest (caught)");
+    PathBot halfBars = bot;
+    halfBars.held = {{BAR, 3}};
+    Path const half = pathOf(halfBars);
+    Check(takenOf(half, R_BRACERS, false) == 1 && HandInUnits(half, BAR) == 8 && !takenOf(half, R_BRACERS, true),
+          "hand-ins (b): bars for one: it is made, the odd bar kept, the other five wanted");
+
+    PathBot full = bot;
+    full.held = {{BRACERS, 4}};
+    Path const ready = pathOf(full);
+    Check(ready.quest.ready && ready.quest.first == QuestBill::First::Quest && ready.quest.firstId == FIRST_QUEST &&
+              ready.quest.lacking.empty(),
+          "hand-ins (c): all in the bags: the quest is its own first step, ready");
+    Check(!takenOf(ready, R_CHAIN, true) && MaterialOf(ready, BRACERS) && MaterialOf(ready, BRACERS)->used >= 4 &&
+              MaterialOf(ready, BRACERS)->copperEach > 0,
+          "hand-ins (c): no skill craft takes one, and they are a material the bot keeps");
+    PathBot more = full;
+    more.held = {{BRACERS, 6}};
+    Check(takenOf(pathOf(more), R_CHAIN, true) <= 2, "hand-ins (c): the two beyond them are the skill craft's");
+    PathBot chainWorn = full;
+    chainWorn.uses.push_back({CHAIN, 0, 50000.0f, 1, 1u});
+    Check(!takenOf(pathOf(chainWorn), R_CHAIN, false), "hand-ins (c): nor does a piece the bot makes for itself");
+    Check(takenOf(pathOf(chainWorn, Fault::QuestUnclaimed), R_CHAIN, false) == 1,
+          "control quest_unclaimed: that piece takes a hand-in (caught)");
+
+    PathBot banked = full;
+    banked.banked = {{BRACERS, 2}};
+    Path const inBank = pathOf(banked);
+    Check(!inBank.quest.ready && inBank.quest.first == QuestBill::First::Quest && inBank.quest.lacking.empty() &&
+              !takenOf(inBank, R_BRACERS, false) && HandInUnits(inBank, BRACERS) == 4,
+          "hand-ins (d): units in the bank are held: none is made again, and the quest waits for them");
+
+    PathBot worn = withBars;
+    worn.held.push_back({BRACERS, 3});
+    worn.uses.push_back({BRACERS, 0, 1.0f, 1, 1u});
+    Path const wearing = pathOf(worn);
+    Check(takenOf(wearing, R_BRACERS, false) == 1 && wearing.quest.lacking.size() == 1 &&
+              wearing.quest.lacking[0].units == 1,
+          "hand-ins (e): three in the bags and one worn, which the held list leaves out: the fourth is made");
+    auto const snapshotBot = [](std::uint32_t bags, std::uint32_t bank)
+    {
+        Planner::Snapshot snapshot;
+        snapshot.level = 20;
+        snapshot.materials = {{BRACERS, bags, bank}};
+        PathInputs inputs;
+        inputs.keptQuest = FIRST_QUEST;
+        return SkillPathBridge::BotOf(snapshot, inputs, {}, {}, {}, 1.0f);
+    };
+    PathBot const bridged = snapshotBot(3, 2);
+    Check(bridged.held[0].count == 5 && bridged.banked.size() == 1 && bridged.banked[0].count == 2 &&
+              bridged.keptQuest == FIRST_QUEST && snapshotBot(3, 0).banked.empty(),
+          "hand-ins (d): the bridge hands on the bank's units and the kept quest");
+    Check(world.Index().IsHandIn(BRACERS) && !world.Index().IsHandIn(THREAD),
+          "hand-ins (e): the index names the items its quests ask for");
+
+    // (f) bracers the bot cannot make, a vendor sells them
+    PathBot buyer = bot;
+    buyer.knownRecipes = {R_CHAIN};
+    buyer.skills = {{SMITH, 62, 75}};  // the climb is the belt's alone
+    world.recipes[0].acquire = 0;
+    world.vendors.push_back({BRACERS, 30, 1, 1, 0});
+    Path const buying = pathOf(buyer);
+    Check(buying.quest.id == FIRST_QUEST && HandInUnits(buying, BRACERS) == 4 && wantOf(buying, BRACERS) >= 4,
+          "hand-ins (f): one no known recipe makes is wanted itself");
+    world.vendors.pop_back();
+    world.work[FIRST_QUEST].itemMinutes = 1.0;
+    Path const looting = pathOf(buyer);
+    Check(looting.quest.id == FIRST_QUEST && looting.quest.lacking.size() == 1 && !wantOf(looting, BRACERS),
+          "hand-ins (f): one that only the quest's executor gets is lacking, not wanted");
+    world.work[FIRST_QUEST].itemMinutes = 0.0;
+    world.recipes[0].acquire = Recipes::ACQUIRE_ON_SKILL_VALUE;
+
+    PathBot done = full;
+    done.quests.rewarded = {FIRST_QUEST};
+    Path const none = pathOf(done);
+    Check(!none.quest.id && none.quest.claimed.empty() && none.quest.quests.empty(),
+          "hand-ins (g): no claim without a chosen quest");
+    Path const poor = [&]
+    {
+        PathBot few = full;
+        few.money = 0;
+        few.keptQuest = FIRST_QUEST;
+        return pathOf(few);
+    }();
+    Check(poor.quest.id == FIRST_QUEST && HandInUnits(poor, BRACERS) == 4,
+          "hand-ins (g): a kept quest whose stretch is short of gold keeps its hand-ins");
+
+    Check(UsedBeside(ready, FIRST_QUEST, BRACERS) == ready.materials[0].used - 4 || ready.materials[0].item != BRACERS,
+          "hand-ins (h): the claim is no other use against the quest itself");
+    Path shared;
+    shared.materials = {{BRACERS, 5}, {CHAIN, 2}};
+    shared.quest.id = FIRST_QUEST;
+    shared.quest.quests = {SECOND_QUEST, FIRST_QUEST};
+    shared.quest.claimed = {{BRACERS, 4}};
+    Check(UsedBeside(shared, FIRST_QUEST, BRACERS) == 1 && UsedBeside(shared, SECOND_QUEST, BRACERS) == 1 &&
+              UsedBeside(shared, 7777, BRACERS) == 5 && UsedBeside(shared, FIRST_QUEST, CHAIN) == 2 &&
+              !UsedBeside(shared, FIRST_QUEST, BELT),
+          "hand-ins (h): nor against another quest of its bill; against any other it is");
+
+    // (i) two quests, each its own profession's; the tailor's is worth what the robe is worth to the bot
+    quest(SECOND_QUEST, R_HELM, {THREAD, 1});
+    auto const chosen = [&](float robeWorth, std::uint32_t kept, Fault fault = Fault::None)
+    {
+        PathBot two = bot;
+        two.skills = {{SMITH, 50, 75}, {TAILOR, 50, 75}};
+        two.uses = {{PLATE, 0, 60000.0f, 20}, {ROBE, 0, robeWorth, 20}};
+        two.keptQuest = kept;
+        return pathOf(two, fault);
+    };
+    auto const worthOf = [](Path const& path, std::uint32_t id)
+    {
+        double best = 0.0;
+        for (Stretch const& stretch : path.weighed)
+            for (PathStep const& step : stretch.steps)
+                if (step.quest == id)
+                    best = std::max(best, stretch.netWorth);
+        return best;
+    };
+    int near = 0;
+    int clear = 0;
+    bool stays = true;
+    bool falls = true;
+    bool forgets = true;
+    for (float robe = 1000.0f; robe < 1000000.0f; robe *= 1.05f)
+    {
+        Path const fresh = chosen(robe, 0);
+        double const share = worthOf(fresh, SECOND_QUEST) / std::max(worthOf(fresh, FIRST_QUEST), 1.0);
+        if (fresh.quest.id != SECOND_QUEST || share <= 1.0)
+            continue;
+        std::uint32_t const kept = chosen(robe, FIRST_QUEST).quest.id;
+        (share < 1.25 ? near : clear) += 1;
+        if (share < 1.25)
+        {
+            stays = stays && kept == FIRST_QUEST;
+            forgets = forgets && chosen(robe, FIRST_QUEST, Fault::QuestForgotten).quest.id == SECOND_QUEST;
+        }
+        else
+            falls = falls && kept == SECOND_QUEST;
+    }
+    std::cout << "kept quest (WPC7e): " << near << " worths just above the kept one's, " << clear << " clearly\n";
+    Check(near && stays, "hand-ins (i): the kept quest stays while the other is worth less than a quarter more");
+    Check(clear && falls, "hand-ins (i): it falls to one worth a quarter more");
+    Check(near && forgets, "control quest_forgotten: a small change turns the bot to the other quest (caught)");
+}
+
 void CheckQuestBounds()
 {
     World world = HandWorld();
@@ -5388,6 +5746,7 @@ int main(int argc, char** argv)
     CheckOwnPiece();
     CheckScrollFirstLot();
     CheckQuestBounds();
+    CheckQuestHandIns();
     std::ostringstream search;
     Search(search);
     std::ostringstream fixture;
