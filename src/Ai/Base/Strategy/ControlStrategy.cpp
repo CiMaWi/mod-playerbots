@@ -363,6 +363,37 @@ bool CcCastStopped(PlayerbotAI* botAI, Player* bot)
     return false;
 }
 
+// Trial x13: without the rows whose cooldown is at least so many seconds, but while an enemy that is no healer and
+// that the bot's side attacks is at or below half health, or one of the bot's side is at or below 40 %
+CcRowMask CcKeepLong(PlayerbotAI* botAI, Player* bot, CcBotState const& state, CcRowMask rows, float seconds)
+{
+    CcRowMask longs = 0;
+    for (uint8 row = 0; row < CC_OPTION_COUNT; ++row)
+        if (rows & CcOptionBit(row))
+            if (SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[row]);
+                info && std::max(info->RecoveryTime, info->CategoryRecoveryTime) >= seconds * 1000.0f)
+                longs |= CcOptionBit(row);
+    if (!longs)
+        return rows;
+
+    std::vector<Player*> const mates = ReachRule::MembersInReach(bot);
+    if (bot->GetHealthPct() <= 40.0f ||
+        std::any_of(mates.begin(), mates.end(), [](Player* mate) { return mate->IsAlive() && mate->GetHealthPct() <= 40.0f; }))
+        return rows;
+    Unit* const current = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
+    for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("fight enemies")->Get())
+    {
+        Unit* const unit = botAI->GetUnit(guid);
+        if (!unit || !unit->IsPlayer() || !unit->IsAlive() || unit->GetHealthPct() > 50.0f ||
+            EnemyPicture::StyleOf(botAI, unit) == EnemyPictureRules::Style::Healer)
+            continue;
+        if (unit == current ||
+            std::any_of(mates.begin(), mates.end(), [guid](Player* mate) { return mate->GetTarget() == guid; }))
+            return rows;
+    }
+    return rows & ~longs;
+}
+
 // Of the rows those without a cast time now
 CcRowMask CcInstantRows(Player* bot, CcBotState const& state, CcRowMask rows)
 {
@@ -1115,6 +1146,8 @@ bool CcReadyTrigger::IsActive()
     // Under an enemy's interrupt only what goes at once: a stopped cast locks the school out
     if (ready && Tune::Value(botAI, Tune::Key::Try1, 1.0f) > 0.0f && CcCastStopped(botAI, bot))
         ready = CcInstantRows(bot, state, ready);
+    if (float const longS = Tune::Value(botAI, Tune::Key::Try13, 0.0f); ready && longS > 0.0f)
+        ready = CcKeepLong(botAI, bot, state, ready, longS);
     // Trial: x7 below 0 no control at all
     if (Tune::Value(botAI, Tune::Key::Try7, 0.0f) < 0.0f)
         ready = 0;
