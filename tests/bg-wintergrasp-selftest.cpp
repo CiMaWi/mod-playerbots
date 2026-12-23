@@ -37,7 +37,8 @@ Wintergrasp::Field War(bool attack)
 
     std::array<float, Wintergrasp::LINES> const x = {5163, 5279, 5397};
     for (int i = 0; i < Wintergrasp::LINES; ++i)
-        field.Lines[i] = {{x[i], 2841}, {x[i] - 45, 2841}, {x[i] + 25, 2841}, {x[i], 2820}, i < 2 ? 2 : 0};
+        field.Lines[i] = {{x[i], 2841},      {x[i] - 45, 2841}, {x[i] - 260, 2900},
+                          {x[i] + 25, 2841}, {x[i], 2820},      i < 2 ? 2 : 0};
 
     field.Towers = {{{{4557, 3624}}, {{4398, 2822}}, {{4459, 1944}}}};
     field.KeepBuilder = {5392, 2708};
@@ -139,11 +140,12 @@ void TestCrews()
           "the next line once the gate is down");
 }
 
-// Engines set out together, unless nobody comes to build another one or enemies are at the workshop
-void TestEnginesWait()
+// Engines and their company go to the gate together
+void TestMuster()
 {
     Wintergrasp::Field field = War(true);
     field.Workshops[0].Owner = Side::Us;
+    Point const muster = field.Lines[0].Muster;
     SideState state = Army(40, {4949, 2432});
     for (int i = 0; i < 6; ++i)
         state.Members[i].Abilities |= ABILITY_BUILDS;
@@ -152,15 +154,33 @@ void TestEnginesWait()
     {
         state.Members[member].Drives = true;
         state.Members[member].Holds = TaskKey{TaskKind::Crew, 0};
+        state.Members[member].At = muster;
     };
-    auto const waits = [&] { return Find(Wintergrasp::Tasks(state, field), TaskKind::Crew, 0)->WaitsAt.has_value(); };
+    auto const waits = [&]
+    {
+        auto const tasks = Wintergrasp::Tasks(state, field);
+        bool const gathers = Find(tasks, TaskKind::Escort, Wintergrasp::LINE)->At.X == muster.X;
+        bool const holds = Find(tasks, TaskKind::Crew, 0)->WaitsAt.has_value();
+        Check(gathers == holds, "engines and company gather at the same time");
+        return holds;
+    };
+    for (int i = 10; i < 20; ++i)
+        state.Members[i].At = muster;
+
     drive(0);
     drive(1);
+    field.Lead = muster;
     Check(waits(), "two engines wait for a third");
     drive(2);
-    Check(!waits(), "three set out");
-    state.Members[2].At = {5100, 2841};
-    Check(waits(), "one that is on its way does not count");
+    Check(!waits(), "three go with their company");
+    state.Members[10].At = state.Home;
+    Check(waits(), "not without it");
+    field.Lead = {muster.X + 60, muster.Y};
+    Check(!waits(), "the others follow the first");
+    state.Members[10].At = muster;
+    field.Lead = muster;
+    state.Members[2].Drives = false;
+    state.Members[2].Holds.reset();
     field.EnginesLeft = 0;
     Check(!waits(), "nobody waits for an engine that cannot be built");
 }
@@ -302,7 +322,7 @@ int main()
 {
     TestAttackStart();
     TestCrews();
-    TestEnginesWait();
+    TestMuster();
     TestTowers();
     TestRank();
     TestDefence();

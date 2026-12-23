@@ -207,9 +207,17 @@ bool WarTaskAction::Drive(Task const* task)
         return true;
     }
 
-    if (LeavesPlatform(*base) ||
-        (task->WaitsAt && Straight(At(*base), *task->WaitsAt) < Wintergrasp::Detail::NEAR_BUILDER))
+    if (LeavesPlatform(*base))
         return true;
+
+    // Those that are past the muster go on
+    if (task->WaitsAt && Straight(At(*base), *task->DriveTo) + Wintergrasp::Detail::PAST_MUSTER >
+                             Straight(*task->WaitsAt, *task->DriveTo))
+    {
+        constexpr float stands = 25.0f;
+        GoTo(*task->WaitsAt, stands);
+        return true;
+    }
 
     GameObject const* const building = BuildingNear(*base, Defends(*bot));
     if (building && base->GetExactDist2d(building) <= shot->Yards + AT_SPOT / 2)

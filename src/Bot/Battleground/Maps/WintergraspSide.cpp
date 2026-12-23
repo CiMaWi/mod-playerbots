@@ -10,6 +10,7 @@
 
 #include "MapSide.h"
 #include "ObjectAccessor.h"
+#include "WintergraspWays.h"
 #include "WorldStatePackets.h"
 
 namespace
@@ -130,6 +131,8 @@ private:
         Wintergrasp::Line line;
         line.At = PointOf(building);
         line.Before = {line.At.X - enginesStand, line.At.Y};
+        // On the ridge before the fortress, which every way to its gate passes; later before the gate that is broken
+        line.Muster = number ? LineOf(0).Before : Wintergrasp::WAY_STOPS[Wintergrasp::RIDGE].At;
         line.Behind = {line.At.X + defendersWait, line.At.Y};
         line.Guns = guns[number];
         line.GunsLeft = number + 1 < Wintergrasp::LINES ? 2 : 0;

@@ -36,6 +36,7 @@ struct Line
 {
     Point At;
     Point Before;  // where engines stand
+    Point Muster;  // where an attack on it gathers, out of its guns' reach
     Point Behind;  // where its defenders wait
     Point Guns;    // on its walls
     int GunsLeft = 0;
@@ -65,7 +66,8 @@ struct Field
 struct Rules
 {
     int CrewHands = 6;        // sent to build at a time
-    int EnginesTogether = 3;  // of the attackers, that set out from a workshop
+    int EnginesTogether = 3;  // of the attackers, that go on from the muster
+    int Company = 10;         // that goes on with them
     int QuietGuards = 2;      // at a workshop of ours
     int FarHands = 8;         // for a workshop that is not the nearest to take
     int Gunners = 4;
@@ -87,7 +89,8 @@ constexpr float WORTH_GUARD = 55.0f;
 constexpr float WORTH_FAR = 50.0f;
 constexpr float WORTH_LINE = 40.0f;
 constexpr float NEAR_LINE = 150.0f;
-constexpr float NEAR_BUILDER = 100.0f;
+constexpr float NEAR_MUSTER = 60.0f;
+constexpr float PAST_MUSTER = 40.0f;
 constexpr float NEAR_TOWER = 200.0f;
 
 class Planner
@@ -192,20 +195,31 @@ private:
                member.Holds->Place == place;
     }
 
-    // Engines that have not left the workshop yet
-    int Waiting(int place, Point const& builder) const
-    {
-        return static_cast<int>(
-            std::ranges::count_if(_state.Members, [&](Member const& member)
-                                  { return DrivesFor(member, place) && Straight(member.At, builder) < NEAR_BUILDER; }));
-    }
-
     // Those who may have an engine built and have none
     int Builders() const
     {
         return static_cast<int>(std::ranges::count_if(
             _state.Members, [](Member const& member)
             { return member.Alive && !member.Led && !member.Drives && (member.Abilities & ABILITY_BUILDS); }));
+    }
+
+    // Engines are faster than those on foot, and one that comes alone is lost at the gate: they and their company
+    // gather before it. Once the first is on its way the others follow
+    bool Gathers(int drivers) const
+    {
+        Line const& line = _field.Lines[_line];
+        if (_field.Lead && Straight(*_field.Lead, line.Before) + PAST_MUSTER < Straight(line.Muster, line.Before))
+            return false;
+
+        int engines = 0;
+        int company = 0;
+        for (Member const& member : _state.Members)
+            if (member.Alive && Straight(member.At, line.Muster) < NEAR_MUSTER)
+                ++(member.Drives ? engines : company);
+
+        int const together =
+            _field.EnginesLeft && Builders() ? _rules.EnginesTogether : std::min(_rules.EnginesTogether, drivers);
+        return engines < together || company < Share(_rules.Company);
     }
 
     // Drivers keep theirs; the next engines are built at one place. The number of those that drive
@@ -229,10 +243,8 @@ private:
             Task& crew = Add(TaskKind::Crew, place, builder, hands, WORTH_CREW);
             crew.Needs = ABILITY_BUILDS;
             crew.DriveTo = goal;
-            // One engine after the other is lost at the gate. None waits where nobody comes to build, or to be taken
-            if (_field.Attack && place == buildsAt && builders && Waiting(place, builder) < _rules.EnginesTogether &&
-                !Foes(builder))
-                crew.WaitsAt = builder;
+            if (_field.Attack && Gathers(all))
+                crew.WaitsAt = _field.Lines[_line].Muster;
         }
 
         return all;
@@ -290,9 +302,10 @@ private:
 
         // Behind the engines: who stands before them stops their shots
         constexpr float behind = 15.0f;
-        Point const at = engines && _field.Lead   ? Point{_field.Lead->X - behind, _field.Lead->Y}
-                         : !engines && Builders() ? _field.Workshops[ours.front()].Builder
-                                                  : line.Before;
+        Point const at = engines && Gathers(engines) ? line.Muster
+                         : engines && _field.Lead    ? Point{_field.Lead->X - behind, _field.Lead->Y}
+                         : !engines && Builders()    ? _field.Workshops[ours.front()].Builder
+                                                     : line.Before;
         Task& company = Add(TaskKind::Escort, LINE + static_cast<int>(_line), at, Free(), WORTH_LINE);
         company.Fits.assign(_rules.Healers, {ABILITY_HEALER, 0});
     }
