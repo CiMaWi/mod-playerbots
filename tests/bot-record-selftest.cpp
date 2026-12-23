@@ -338,7 +338,7 @@ void Visits()
     elwynn.Map = 0;
     elwynn.Zone = 12;
     elwynn.Area = 87;
-    elwynn.Continent = true;
+    elwynn.Continent = 0;
     std::vector<Visited> first = book.Enter(elwynn, now, lastId);
     Check(first.size() == 2 && first[0].Added && first[1].Added && book.Size() == 2 && lastId == 42,
           "a first entry on a continent adds the zone and the continent, each with a new event id");
@@ -401,10 +401,63 @@ void Visits()
         "loading keeps one row per place and only visit rows");
     uint32_t loadedId = 500;
     VisitAt zoneOnly = elwynn;
-    zoneOnly.Continent = false;
+    zoneOnly.Continent.reset();
     std::vector<Visited> back = loaded.Enter(zoneOnly, now + 1000, loadedId);
     Check(back.size() == 1 && !back[0].Added && back[0].Visit.EventId == 41 && loadedId == 500,
           "an entry finds a loaded row: its time moves, no new id");
+
+    // LC41: a start zone on Outland's map counts to another continent; Outland's own zone stays on its map
+    VisitBook starts;
+    uint32_t startId = 0;
+    VisitAt azuremyst;
+    azuremyst.Map = 530;
+    azuremyst.Zone = 3524;
+    azuremyst.Continent = 1;
+    std::vector<Visited> const start = starts.Enter(azuremyst, now, startId);
+    Check(start.size() == 2 && start[0].Visit.Map == 530 && start[1].Visit.Map == 1 &&
+              start[1].Visit.Facts == "visit=continent;",
+          "a start zone gives a zone row on its map and a continent row where it counts to");
+    VisitAt hellfire = azuremyst;
+    hellfire.Zone = 3483;
+    hellfire.Continent = 530;
+    std::vector<Visited> const outland = starts.Enter(hellfire, now + 1, startId);
+    Check(outland.size() == 2 && outland[1].Added && outland[1].Visit.Map == 530 && starts.Size() == 4,
+          "Outland's own zone beside it gives a continent row on 530");
+
+    Row old = start[1].Visit;
+    old.Map = 530;
+    Row kept = start[1].Visit;
+    kept.EventId = 90;
+    for (bool const beside : {false, true})
+    {
+        VisitBook reread;
+        Row moved = old;
+        CountTo(moved, 1);
+        bool const first = reread.Load(moved);
+        bool const second = beside && reread.Load(kept);
+        Check(first && !second && reread.Size() == 1 && reread.Rows()[0].Map == 1,
+              "a continent row stored on the start zone's map loads as one row where it counts to");
+        uint32_t id = 900;
+        std::vector<Visited> const later = reread.Enter(azuremyst, now + 50, id);
+        // the newer of the two is the one kept, whichever is read first
+        for (bool const newerFirst : {false, true})
+        {
+            VisitBook two;
+            Row newer = kept;
+            newer.Time = moved.Time + 10;
+            two.Load(newerFirst ? newer : moved);
+            two.Load(newerFirst ? moved : newer);
+            Check(two.Size() == 1 && two.Rows()[0].EventId == newer.EventId && two.Rows()[0].Time == newer.Time,
+                  "of two stored rows for one continent the newer is kept");
+        }
+        Check(later.size() == 2 && !later[1].Added && later[1].Visit.Time == now + 50 && reread.Size() == 2,
+              "an entry after the load moves its time and adds no continent row");
+    }
+    Row zoneRow = start[0].Visit;
+    CountTo(zoneRow, 1);
+    Row unplaced = old;
+    CountTo(unplaced, std::nullopt);
+    Check(zoneRow.Map == 530 && unplaced.Map == 530, "a zone row and a row of an unplaced zone keep their map");
 
     // Prune and merge: visit rows stand outside the bounds, never merged, even over MAX_PERMANENT of them
     std::vector<Row> rows;

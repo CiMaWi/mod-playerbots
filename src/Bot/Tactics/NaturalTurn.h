@@ -589,7 +589,7 @@ inline TurnStepOut StepTurn(TurnBotState& state, uint32 nowMs, float actualRad, 
     return out;
 }
 
-// tactics selftest turn (also the offline harness): the curve's shape, durations by skill, the error spread, the
+// tests/tactics-selftest, suite turn: the curve's shape, durations by skill, the error spread, the
 // correction and keyboard shares, the packet rule and whole turns stepped at map-tick rates
 template <typename Check>
 void RunTurnChecks(Check&& check)

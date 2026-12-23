@@ -27,6 +27,7 @@
 #include "BridgeBotState.h"
 #include "BridgeNames.h"
 #include "BridgeTexts.h"
+#include "GoalInterface.h"
 #include "PlannerIndexes.h"
 #include "RecordRules.h"
 
@@ -368,11 +369,19 @@ inline bool NameFits(std::string const& key, std::string_view name)
                             (other.find(key) != std::string::npos || key.find(other) != std::string::npos));
 }
 
-// The towns as candidates: each hub under the name of its area and, once per zone (the hub nearest the bot), under
-// the zone's name. nameOf(id) is the game's name of an area or zone id, empty for none.
+// Whether a town stands where the bot's trip ends
+inline bool AtTripEnd(std::optional<MapPoint> const& tripEnd, MapPoint const& at)
+{
+    return tripEnd && tripEnd->mapId == at.mapId &&
+           std::hypot(tripEnd->x - at.x, tripEnd->y - at.y) <= Planner::GoalApply::GIVER_YARDS;
+}
+
+// The towns as candidates: each hub under the name of its area and, once per zone (the hub at the end of the bot's
+// trip, else the one nearest the bot), under the zone's name: the nearest changes on the way there. nameOf(id) is the
+// game's name of an area or zone id, empty for none.
 template <typename NameOf>
 std::vector<WhereCandidate> TownCandidates(Planner::PlannerIndexes const& index, MapPoint const& from,
-                                           NameOf const& nameOf)
+                                           NameOf const& nameOf, std::optional<MapPoint> const& tripEnd = std::nullopt)
 {
     std::vector<WhereCandidate> towns;
     std::vector<std::pair<std::uint32_t, std::size_t>> zoneAt;  // zone id -> its candidate in towns
@@ -393,32 +402,51 @@ std::vector<WhereCandidate> TownCandidates(Planner::PlannerIndexes const& index,
             zoneAt.emplace_back(hub.zoneId, towns.size());
             towns.push_back({zone, BridgeTexts::Lookups::WHERE_TOWN, zone, centre, fact, hub.side});
         }
-        else if (centre.mapId == from.mapId && (towns[seen->second].at.mapId != from.mapId ||
-                                                Yards(from, centre) < Yards(from, towns[seen->second].at)))
-            towns[seen->second] = {zone, BridgeTexts::Lookups::WHERE_TOWN, zone, centre, fact, hub.side};
+        else
+        {
+            MapPoint const& held = towns[seen->second].at;
+            bool const nearer =
+                centre.mapId == from.mapId && (held.mapId != from.mapId || Yards(from, centre) < Yards(from, held));
+            if (!AtTripEnd(tripEnd, held) && (AtTripEnd(tripEnd, centre) || nearer))
+                towns[seen->second] = {zone, BridgeTexts::Lookups::WHERE_TOWN, zone, centre, fact, hub.side};
+        }
     }
     return towns;
 }
 
-// A town the bot knows, named by text (the same rule as a `where` question): its centre as "x,y,z,map", the order
-// resolver's literal; nothing when none fits or none is known. An exact name wins over a part; then the nearer.
-inline std::optional<std::string> TownSpot(BotKnowledge const& bot, std::vector<WhereCandidate> const& towns,
-                                           MapPoint const& from, std::string_view text)
+// A town found by name: the name it was found under, its centre, and the centre as "x,y,z,map" (the order
+// resolver's literal)
+struct TownMatch
+{
+    std::string name;
+    MapPoint at;
+    std::string literal;
+};
+
+// A town the bot knows, named by text (the same rule as a `where` question); nothing when none fits or none is known.
+// An exact name wins over a part, then the town at the end of the bot's trip, then the nearer.
+inline std::optional<TownMatch> TownSpot(BotKnowledge const& bot, std::vector<WhereCandidate> const& towns,
+                                         MapPoint const& from, std::string_view text,
+                                         std::optional<MapPoint> const& tripEnd = std::nullopt)
 {
     std::string const key = NameKey(text);
     WhereCandidate const* best = nullptr;
     bool bestExact = false;
+    bool bestAtEnd = false;
     float bestYards = 0.0f;
     for (WhereCandidate const& town : towns)
     {
         if (!NameFits(key, town.name) || !Knows(bot, town.fact))
             continue;
         bool const exact = NameKey(town.name) == key;
+        bool const atEnd = AtTripEnd(tripEnd, town.at);
         float const yards = town.at.mapId == from.mapId ? Yards(from, town.at) : 1.0e9f;
-        if (!best || (exact && !bestExact) || (exact == bestExact && yards < bestYards))
+        if (!best || (exact && !bestExact) ||
+            (exact == bestExact && ((atEnd && !bestAtEnd) || (atEnd == bestAtEnd && yards < bestYards))))
         {
             best = &town;
             bestExact = exact;
+            bestAtEnd = atEnd;
             bestYards = yards;
         }
     }
@@ -426,7 +454,7 @@ inline std::optional<std::string> TownSpot(BotKnowledge const& bot, std::vector<
         return std::nullopt;
     char spot[96];
     std::snprintf(spot, sizeof(spot), "%.2f,%.2f,%.2f,%u", best->at.x, best->at.y, best->at.z, best->at.mapId);
-    return std::string(spot);
+    return TownMatch{best->name, best->at, spot};
 }
 }  // namespace PlayerbotBridge::Knowledge
 

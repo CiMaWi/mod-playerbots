@@ -22,6 +22,7 @@
 #include "HealthTriggers.h"
 #include "HoldOffAction.h"
 #include "ItemFightTriggers.h"
+#include "KeepAtHandAction.h"
 #include "KiteTacticStrategy.h"
 #include "LfgTriggers.h"
 #include "LootTriggers.h"
@@ -135,6 +136,7 @@ public:
         creators["prep drink"] = &TriggerContext::prep_drink;
         creators["safe to drink"] = &TriggerContext::safe_to_drink;
         creators["world pvp retreat"] = &TriggerContext::world_pvp_retreat;
+        creators["enemy keeps away"] = [](PlayerbotAI* botAI) { return new EnemyKeepsAwayTrigger(botAI); };
         creators["attacker at hand"] = [](PlayerbotAI* botAI) { return new AttackerAtHandTrigger(botAI); };
         creators["fight lost"] = &TriggerContext::fight_lost;
         creators["fleeing"] = [](PlayerbotAI* botAI) { return new FleeingTrigger(botAI); };
@@ -224,8 +226,6 @@ public:
         creators["has rpg target"] = &TriggerContext::has_rpg_target;
         creators["far from rpg target"] = &TriggerContext::far_from_rpg_target;
         creators["near rpg target"] = &TriggerContext::near_rpg_target;
-        creators["no travel target"] = &TriggerContext::no_travel_target;
-        creators["far from travel target"] = &TriggerContext::far_from_travel_target;
         creators["no rti target"] = &TriggerContext::no_rti;
 
         creators["give food"] = &TriggerContext::give_food;
@@ -327,8 +327,6 @@ private:
     static Trigger* buff_ahead(PlayerbotAI* botAI) { return new BuffAheadTrigger(botAI); }
     static Trigger* far_from_rpg_target(PlayerbotAI* botAI) { return new FarFromRpgTargetTrigger(botAI); }
     static Trigger* near_rpg_target(PlayerbotAI* botAI) { return new NearRpgTargetTrigger(botAI); }
-    static Trigger* far_from_travel_target(PlayerbotAI* botAI) { return new FarFromTravelTargetTrigger(botAI); }
-    static Trigger* no_travel_target(PlayerbotAI* botAI) { return new NoTravelTargetTrigger(botAI); }
     static Trigger* no_rpg_target(PlayerbotAI* botAI) { return new NoRpgTargetTrigger(botAI); }
     static Trigger* has_rpg_target(PlayerbotAI* botAI) { return new HasRpgTargetTrigger(botAI); }
     static Trigger* collision(PlayerbotAI* botAI) { return new CollisionTrigger(botAI); }

@@ -33,7 +33,7 @@
 
 class ChatHandler;
 
-// playerbots_travelnode_link.type (TravelNodePathType in TravelNode.h)
+// playerbots_travelnode_link.type
 enum class TravelLinkType : std::uint8_t
 {
     Walk = 1,          // one map; distance in yards

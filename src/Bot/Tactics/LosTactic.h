@@ -434,7 +434,7 @@ inline LosDue LosRegainDue(LosBotState const& state, bool atPoint, bool moving, 
     return LosRelocGuard(state.Relocs, nowMs, params) == LosGuard::Ok ? LosDue::Search : LosDue::Guarded;
 }
 
-// The selftest (tactics selftest los; the offline harness runs the same checks)
+// The selftest (tests/tactics-selftest, suite los)
 template <typename Check>
 void RunLosChecks(Check&& check)
 {

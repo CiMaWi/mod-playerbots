@@ -15,8 +15,8 @@
 #include "ArenaInterrupt.h"
 #include "StringFormat.h"
 
-// G5c-c's fight model for `tactics selftest interrupt` (pure, deterministic, well under a second): one kicker against
-// an enemy healer and an enemy damage caster, in 100 ms steps. The healer's friend loses health on a curve with
+// G5c-c's fight model for tests/tactics-selftest's suite hold (pure, deterministic, well under a second): one kicker
+// against an enemy healer and an enemy damage caster, in 100 ms steps. The healer's friend loses health on a curve with
 // spikes (or is held at one health, SteadyHpPct; the kicker reads its loss over the last 2 s, the trend); the healer
 // answers by its kit; the caster casts a 2.5-3.5 s damage
 // bar every few seconds, and each one it completes hits the kicker's friend, whom the kicker's healer heals at a
@@ -455,7 +455,7 @@ inline InterruptConfig LabConfig()
     return lab;
 }
 
-// G5c-c's checks of `tactics selftest interrupt` (pure): HoldPolicy 0 parity, the need, the cover, the window,
+// G5c-c's checks, the suite hold (pure): HoldPolicy 0 parity, the need, the cover, the window,
 // Patience, Knowledge, the trend, the use draw and the attention gap, the episode state and the fight model's bars
 // (seed: the model's fights; the offline harness checks seeds 1-8). check(ok, what) counts, say(line) reports.
 template <typename Check, typename Say>

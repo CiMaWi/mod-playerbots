@@ -87,8 +87,8 @@ enum class ReactionThinkDepth : uint8
 //   bar gone within EndToleranceMs of its end finished. Anticipate reads it.
 // Movement: avoid aoe as a reaction, stamped with the ground effect's start (a trap or trigger NPC: the first
 //   look); every bot has it where the steering layer asks the engine's multipliers about avoid aoe (CF.115).
-// Times 0-10000 ms. On a running server .reload config then .playerbots rndbot reload: changed prices reach a
-// logged-in bot at its next skill load. .playerbots tactics show <bot> lists the bot's prices.
+// Times 0-10000 ms. On a running server .reload config: changed prices reach a logged-in
+// bot at its next skill load. .playerbots tactics show <bot> lists the bot's prices.
 // The prices are tuning values (Playerbots.Natural.Reaction.<Part>.*, config table rows in NaturalReactionConfig.cpp)
 // without a conf.dist line; `playerbots config Playerbots.Natural.Reaction` prints each with its default and bounds.
 

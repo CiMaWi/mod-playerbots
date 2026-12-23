@@ -62,6 +62,8 @@ local.properties
 # (wow-bots hub, .claude/docs/server-tools.md, Travel graph)
 #
 /data/sql/playerbots/updates/*_playerbots_travelnode*_merged-*.sql
+# Upstream's regenerated travel graph, which our own replaces
+/data/sql/playerbots/updates/*_travelnode_*regen*.sql
 # The known danger table's generated rows (awareness; the hub's tools/awareness/danger-build.js)
 /data/sql/playerbots/updates/*_playerbots_known_danger_rows.sql
 # The quest node targets' generated rows (questing-2; the hub's tools/nav/quest-nodes.js)
