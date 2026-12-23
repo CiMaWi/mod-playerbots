@@ -33,6 +33,9 @@ struct TacticStrategyRow
 };
 
 constexpr uint32 TACTICS_CC = TacticBit(TacticId::Cc) | TacticBit(TacticId::OwnCc);
+// Where healers stand (positioning): in the base scope, with no strategy
+constexpr uint32 TACTICS_COVER =
+    TacticBit(TacticId::Stand) | TacticBit(TacticId::KeepOff) | TacticBit(TacticId::Far28) | TacticBit(TacticId::Hide);
 
 constexpr std::array<TacticStrategyRow, 6> TACTIC_STRATEGY_ROWS = {{
     {TACTICS_CC, "tactic cc", TacticEngine::Combat, false},
