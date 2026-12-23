@@ -89,6 +89,8 @@ constexpr std::size_t MAX_OBJECTIVE_AREAS = 4;  // an objective keeps its larges
 constexpr float GIVER_CELL_YARDS = 200.0f;      // the GiversNear grid
 constexpr std::int32_t POI_TURNIN = -1;         // quest_poi.ObjectiveIndex of the turn-in place
 constexpr std::int32_t POI_FIRST_ITEM = 4;      // item objectives follow the 4 creature or object slots
+constexpr std::int32_t POI_FIRST_FETCH = 10;    // after the 6 item slots: a use's item of ItemDrop (QuestFetchRules.h)
+constexpr std::int32_t FETCH_SLOTS = 4;         // ItemDrop1-4
 constexpr std::int32_t POI_NONE = -2;           // an objective without a POI slot (area triggers)
 constexpr float NO_FLOOR = std::numeric_limits<float>::quiet_NaN();  // a POI point without a baked floor (WT33b)
 
@@ -276,6 +278,7 @@ struct QuestObjective
     // WT36a: an item objective met when the quest is taken: the quest's start item, or a reward of a quest that must be
     // rewarded first (a delivery, a chain's carried item); the feed's capability refusal does not count it open
     bool given{false};
+    std::int32_t needs{POI_NONE};  // a use: the slot of its item where the world gives it (QuestFetchRules.h)
 };
 
 // WT35a: what a quest's event is (QUEST_SPECIAL_FLAGS_EXPLORATION_OR_EVENT without an area trigger): an escort when
@@ -1061,6 +1064,47 @@ private:
                 quest->event = QuestEvent::None;  // its event is the trigger's
             }
 
+        // Where an item objective's item comes from
+        auto const placeItem = [this, &areasOfItem](QuestObjective& objective)
+        {
+            std::vector<ItemSource> const itemSources = sources.SourcesOf(objective.target);
+            objective.sourceKinds = SourceKindsOf(itemSources);
+            objective.seek = SeekEntries(itemSources);
+            objective.seekObjects = SeekObjects(itemSources);
+            objective.areas = areasOfItem(objective.target);
+            if (!objective.areas.empty())
+                objective.placeFrom = PlaceFrom::Sources;
+        };
+        // Questing-coverage: a use's item that the quest lets the world's creatures or chests drop becomes an own
+        // objective before the use (QuestFetchRules.h); one no place gives, or one the bot holds, is not waited for
+        auto const addFetches = [this, &placeItem](QuestRecord& quest)
+        {
+            std::vector<QuestObjective> fetches;
+            auto const waitsFor = [&](std::int32_t slot, std::int32_t own)
+            {
+                if (slot == POI_NONE || slot == own)
+                    return false;
+                for (std::vector<QuestObjective> const* list : {&quest.objectives, &fetches})
+                    for (QuestObjective const& item : *list)
+                        if (item.poiIndex == slot)
+                            return !item.given && !item.areas.empty();
+                if (slot < POI_FIRST_FETCH)
+                    return false;
+                QuestObjective fetch{ObjectiveKind::Item, uses.ItemAt(quest.id, slot), 1, slot, {}};
+                placeItem(fetch);
+                if (fetch.areas.empty())
+                    return false;
+                fetches.push_back(std::move(fetch));
+                return true;
+            };
+            for (QuestObjective& objective : quest.objectives)
+                if (!waitsFor(objective.needs, objective.poiIndex))
+                    objective.needs = POI_NONE;
+            if (!waitsFor(quest.eventUse.needs, POI_NONE))
+                quest.eventUse.needs = POI_NONE;
+            quest.objectives.insert(quest.objectives.end(), fetches.begin(), fetches.end());
+        };
+
         for (QuestRecord& quest : quests)
         {
             for (QuestObjective& objective : quest.objectives)
@@ -1092,14 +1136,8 @@ private:
                     std::vector<AreaPoint> poi = objective.poiIndex != POI_NONE ? poiAreas(quest.id, objective.poiIndex)
                                                                                 : std::vector<AreaPoint>{};
                     ++(objective.polygon ? stats.itemBeforePoi : stats.itemBeforeNone);
-                    std::vector<ItemSource> const itemSources = sources.SourcesOf(objective.target);
-                    objective.sourceKinds = SourceKindsOf(itemSources);
-                    objective.seek = SeekEntries(itemSources);
-                    objective.seekObjects = SeekObjects(itemSources);
-                    objective.areas = areasOfItem(objective.target);
-                    if (!objective.areas.empty())
-                        objective.placeFrom = PlaceFrom::Sources;
-                    else if (!poi.empty())
+                    placeItem(objective);
+                    if (objective.areas.empty() && !poi.empty())
                     {
                         objective.areas = std::move(poi);
                         objective.placeFrom = PlaceFrom::Poi;
@@ -1121,6 +1159,9 @@ private:
                     return;
                 objective.use = HowOf(rule);
                 objective.useKind = rule.kind;
+                if (rule.itemId)
+                    if (UseItem const* item = uses.ItemOf(quest.id, rule.itemId))
+                        objective.needs = item->slot;
                 if (objective.kind == ObjectiveKind::Kill)
                     objective.brings = BringsFor(rule, objective.target, objective.placeFrom == PlaceFrom::Target);
                 // WT35g: an event's use that summons creatures (q6001's Lunaclaw) kills them after the use
@@ -1149,6 +1190,7 @@ private:
                         if ((objective.kind == ObjectiveKind::Kill || objective.kind == ObjectiveKind::Item) &&
                             objective.placeFrom != PlaceFrom::Target && objective.placeFrom != PlaceFrom::Sources)
                             attach(*rule, objective);
+            addFetches(quest);
             // WQC1: a credit another creature's talk gives is worked at that creature's spawns; without a spawn (a
             // scene's creature) there is no talk to go to, and an event stays refused
             auto const placeTalk = [&](QuestObjective& objective)

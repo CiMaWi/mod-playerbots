@@ -358,6 +358,9 @@ Step Next(QuestRecord const& quest, LogState log, Open open, std::uint32_t mapId
         QuestObjective const& objective = ObjectiveAt(quest, i);
         if (WorkOf(objective, team) == Work::Count || !open(objective.poiIndex))
             continue;
+        // Questing-coverage: a use waits for the item its own objective fetches (QuestFetchRules.h)
+        if (objective.needs != POI_NONE && open(objective.needs))
+            continue;
         std::size_t const first = candidates.size();
         std::size_t left = SIZE_MAX;
         for (std::uint32_t a = 0; a < objective.areas.size(); ++a)

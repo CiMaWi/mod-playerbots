@@ -83,13 +83,15 @@ struct UseSpell
     std::uint32_t completes{0};  // the quest its quest-complete effect completes
 };
 
-// A quest's source item (StartItem, ItemDrop1-4) with an on-use spell
+// A quest's source item (StartItem, ItemDrop1-4) or required item with an on-use spell
 struct UseItem
 {
     std::uint32_t questId{0};
     std::uint32_t itemId{0};
     std::uint32_t spellId{0};
     std::vector<std::uint32_t> lockObjects;  // gameobject templates whose lock takes the item as its key, ascending
+    std::int32_t slot{-2};                   // the slot that gets it (POI_FIRST_FETCH.., POI_FIRST_ITEM..); -2: held
+    bool required{false};                    // a required item: used only where the use itself credits
 };
 
 // smart_scripts event 8 on an objective creature
@@ -349,6 +351,24 @@ public:
         for (auto it = range.first; it != range.second; ++it)
             found.push_back(&_items[it->second]);
         return found;
+    }
+
+    // The quest's source item of the entry, null without one
+    UseItem const* ItemOf(std::uint32_t questId, std::uint32_t itemId) const
+    {
+        for (UseItem const* item : ItemsOf(questId))
+            if (item->itemId == itemId)
+                return item;
+        return nullptr;
+    }
+
+    // The entry of the quest's source item that comes in the slot (UseItem::slot), 0 without one
+    std::uint32_t ItemAt(std::uint32_t questId, std::int32_t slot) const
+    {
+        for (UseItem const* item : ItemsOf(questId))
+            if (item->slot == slot)
+                return item->itemId;
+        return 0;
     }
 
     // WT35g: the creatures whose kill credits the entry, ascending (empty: none)
@@ -704,9 +724,10 @@ private:
                 continue;
             QuestUseRule rule;
             std::vector<std::uint32_t> named;
-            if (!ItemRule(quest, item, *spell, rule, named) && !AnywhereRule(quest, item, *spell, rule))
+            bool const made = ItemRule(quest, item, *spell, rule, named) || AnywhereRule(quest, item, *spell, rule);
+            if (!made || (item.required && !rule.credits))
             {
-                ++stats.unnamed;
+                stats.unnamed += item.required ? 0 : 1;
                 continue;
             }
             for (std::uint32_t const goal : OtherGoals(quest, rule, named))

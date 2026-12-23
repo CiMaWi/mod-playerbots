@@ -22,11 +22,13 @@
 #include "NewRpgStatusEnd.h"
 #include "ObjectGuid.h"
 #include "PlannerIndexViews.h"
+#include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "QuestExecRules.h"
+#include "QuestFetchRules.h"
 #include "QuestFieldExec.h"
 #include "QuestIndex.h"
 #include "QuestUseExecRules.h"
@@ -122,6 +124,20 @@ bool AwaitsBroughtForth(NewRpgInfo::DoQuest const& data, char const* word)
     return Planner::QuestExec::AwaitsBroughtForth(Planner::QuestExec::ObjectiveAt(*record, objective), since);
 }
 
+// Questing-coverage: the use has no item now and the world gives another (QuestFetchRules.h): the fetch is next
+bool FetchesFirst(Player* bot, NewRpgInfo::DoQuest const& data)
+{
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    Planner::QuestRecord const* record = index ? index->Find(data.questId) : nullptr;
+    uint32 const objective = Planner::QuestExec::ObjectiveOf(data.place);
+    auto const it = bot->getQuestStatusMap().find(data.questId);
+    if (!record || !data.quest || objective >= Planner::QuestExec::ObjectiveCount(*record) ||
+        it == bot->getQuestStatusMap().end())
+        return false;
+    return Planner::QuestFetch::Waits(Planner::QuestExec::ObjectiveAt(*record, objective), [&](int32 slot)
+                                      { return Planner::LogSlotOpen(bot, data.quest, it->second, slot); });
+}
+
 bool WantsDead(Planner::QuestUseRule const& rule) { return rule.kind == Planner::UseKind::UnitDead || rule.mustBeDead; }
 
 // Dead, or lying as dead (a quest's corpse that is a living creature with the dead stand state or flag)
@@ -214,6 +230,14 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
         // A chain's spent item: the place is kept while what the use brought forth comes (the scan finds it)
         if (!word || AwaitsBroughtForth(data, word))
             return false;
+        if (FetchesFirst(bot, data))
+        {
+            // An order's next count drops the use until the item is there; a lone quest takes its next step
+            if (data.order)
+                return false;
+            LeavePlace(data);
+            return true;
+        }
         // Nothing to use it with: the order ends before any walk (no item is handed out, PLAN 4 WT35b)
         LOG_DEBUG("playerbots", "[New RPG] {} quest {}: {}", bot->GetName(), data.questId, word);
         RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = word});
@@ -449,6 +473,11 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
     Item* item = bot->GetItemByEntry(rule->itemId);
     if (!item)
     {
+        if (FetchesFirst(bot, data))
+        {
+            ClearTarget(data);
+            return true;
+        }
         RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = Planner::QuestExec::NO_ITEM});
         return true;
     }
