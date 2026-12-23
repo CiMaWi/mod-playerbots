@@ -90,6 +90,7 @@ struct Store
     std::uint64_t solvedHealer = 0;       // ... and the own healer; 0: none
     FightCoverRules::Point solvedHealerAt;
     float solvedWalk = FightCoverRules::STAND_WALK_YARDS;  // ... and Wish::walk
+    std::vector<FightCoverRules::Point> solvedThreats;     // ... and Wish::threats
     // The way out of the caster's sight; not found: there is none
     bool exitKnown = false;
     std::uint64_t exitFrom = 0;

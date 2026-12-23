@@ -18,6 +18,7 @@
 #include "BankMailState.h"
 #include "BattleGroundTactics.h"
 #include "BattlefieldScript.h"
+#include "BotCircleMgr.h"
 #include "BotEvents.h"
 #include "BotKind.h"
 #include "BotLinkCensus.h"
@@ -48,7 +49,6 @@
 #include "EarnFeed.h"
 #include "EnemyPicture.h"
 #include "FlightMap.h"
-#include "FocusStrategy.h"
 #include "FriendMgr.h"
 #include "GatherLive.h"
 #include "GatherNodeMgr.h"
@@ -1002,6 +1002,7 @@ public:
         BotStores::RegisterForget("record", [](uint32 guid) { BotRecordMgr::Instance().Forget(guid); });
         BotPastMgr::Instance().Load();  // The bots' past (LC20a): one query per table, before any bot logs in
         BotStores::RegisterForget("past", [](uint32 guid) { BotPastMgr::Instance().Forget(guid); });
+        BotCircleMgr::Instance().Load();  // Who knew whom (LC20d): one query, after the pasts; registers its forget
         QuestFailRecord::Load();  // The quests the bots gave up: one query before any bot logs in; registers a forget
         DungeonVisits::Load();    // The dungeons the bots finished (WD5d): the same
         AcquaintanceMgr::Instance().Load();  // One query for all rows, before any map runs
@@ -1135,6 +1136,8 @@ public:
                          });
             // Cached LFG state per bot, read on map threads
             TimeHookCall("WorldHook LfgStates", [diff] { PlayerbotsMgr::instance().RefreshLfgStates(diff); });
+            // Persistent bots whose creation is not finished; returns at once when there is none
+            TimeHookCall("WorldHook Creations", [] { sRandomPlayerbotMgr.UpdateCreations(); });
             // World thread only; a stall scope of its own, since the manager's tick has timed parts of its own
             {
                 StallScope const managerScope("WorldHook UpdateAI",
@@ -1235,7 +1238,6 @@ public:
     {
         SidePlans::End(bg->GetInstanceID());
         BGTactics::ClearBotStrategies(bg->GetInstanceID());
-        FocusClearArenaMarks(bg);          // Map thread: the team plan's skull and moon go
         MatchLog::OnEnd(bg, winnerTeam);   // Map thread: an arena's record
         PvpGearMgr::QueueMatchEnd(bg);     // Map thread: a rated arena's players get a buy check on the world thread
         BotProfileMgr::QueueMatchEnd(bg);  // Map thread: the bots' skill growth (Playerbots.Skill.Growth.Enable)

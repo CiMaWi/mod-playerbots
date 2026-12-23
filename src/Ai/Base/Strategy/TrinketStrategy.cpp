@@ -14,7 +14,7 @@
 #include "BotTacticsInternal.h"
 #include "CcState.h"
 #include "ControlAuras.h"
-#include "FocusState.h"
+#include "FocusBasics.h"
 #include "Group.h"
 #include "Item.h"
 #include "ItemUse.h"

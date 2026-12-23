@@ -125,6 +125,8 @@ void ShamanNonCombatStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     else if (tab == SHAMAN_TAB_RESTORATION)
     {
         triggers.push_back(new TriggerNode("main hand weapon no imbue", { NextAction("earthliving weapon main hand", 22.0f), }));
+        triggers.push_back(
+            new TriggerNode("ward without earth shield", {NextAction("earth shield on main tank", 21.0f)}));
         triggers.push_back(new TriggerNode("water shield", { NextAction("water shield", 20.0f), }));
     }
 

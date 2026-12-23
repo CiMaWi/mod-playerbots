@@ -738,7 +738,7 @@ uint32 ArenaCoverActiveGates(Battleground* bg);
 bool ArenaCoverLos(Map* map, uint32 phaseMask, CoverVec const& a, CoverVec const& b);
 bool RunArenaCoverScan(ChatHandler* handler, Player* player);
 
-// The selftest (tactics selftest cover; the offline harness runs the same checks): the tables, FindCoverPoint
+// The selftest (tests/tactics-selftest, suite cover): the tables, FindCoverPoint
 // (a hide case, a sweep against a brute-force ring search, see-and-hide, unreachable, gates, the ray budget),
 // CoverIsStillValid, NextCirclePoint, and the scan on a synthetic arena (four discs found, walls dropped)
 template <typename Check>

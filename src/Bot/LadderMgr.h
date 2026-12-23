@@ -147,8 +147,7 @@ private:
         std::vector<ObjectGuid> Members;
         bool LoggedOut = false;
         uint32 WaitedMs = 0;
-        uint32 LogoutIssuedMs = 0;  // WaitedMs when the logouts were last issued
-        uint32 HostedSince = 0;     // Unix time of the last arrive; 0: since the server start
+        uint32 HostedSince = 0;  // Unix time of the last arrive; 0: since the server start
         std::string Note;
         // Set by the depart (or the startup drop of an away team): the team's type and whether it was a pool team
         uint8 Type = 0;

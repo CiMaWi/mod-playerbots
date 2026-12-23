@@ -12,8 +12,9 @@
 
 class PlayerbotAI;
 
-// A quest order given up (questing WT35c). Every give-up ends the order through RpgStatus::End(Abandoned, cause); the
-// status core calls Noted for a DoQuest status ending so, whoever ended it, before the Status row
+// A quest given up (questing WT35c). A free quest status ends through RpgStatus::End(Abandoned, cause); the status core
+// calls Noted for a DoQuest status ending so, whoever ended it, before the Status row. An order whose need closes for a
+// use that fails goes on: CloseWorked calls Noted there
 namespace QuestGiveUp
 {
 // The give-up's report, once per order run (Pursuit::Report): one QuestFail row (the cause, the quest, the whole

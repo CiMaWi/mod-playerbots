@@ -127,10 +127,6 @@ bool MoveToRpgTargetAction::isUseful()
     if (!wo)
         return false;
 
-    TravelTarget* travelTarget = AI_VALUE(TravelTarget*, "travel target");
-    if (travelTarget->isTraveling() && ChooseRpgTargetAction::isFollowValid(bot, *travelTarget->getPosition()))
-        return false;
-
     if (guidP.distance(bot) < INTERACTION_DISTANCE)
         return false;
 

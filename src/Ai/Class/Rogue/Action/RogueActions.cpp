@@ -22,6 +22,9 @@ constexpr uint32 BG_EY_NETHERSTORM_FLAG_SPELL = 34976;
 
 bool CastStealthAction::isUseful()
 {
+    // In an arena the enemies are always near enough to come upon (VM11)
+    if (bot->InArena())
+        return true;
     Unit* target = AI_VALUE(Unit*, "current target");
     if (target && bot->GetDistance(target) >= sPlayerbotAIConfig.SpellDistance)
         return false;
@@ -37,6 +40,8 @@ bool CastStealthAction::isPossible()
 
 bool UnstealthAction::Execute(Event /*event*/)
 {
+    if (bot->InArena())
+        return false;
     // Nothing to end: no turn taken from the bot's work (questing WQ55)
     if (!botAI->HasAura("stealth", bot))
         return false;

@@ -22,7 +22,7 @@ using spec::HealthTier;
 
 inline constexpr auto RestoRows = spec::Rows(
     // Survive
-    spec::Defensive("stoneclaw totem", HealthTier::Low),
+    spec::Defensive("stoneclaw totem", HealthTier::Low), StoneclawShieldRow,
     // Dispel: the party's cures, ungated, Cure Toxins right under the poison and disease rows as their fall-back
     // (INTERFACE 15.20, 15.22); then the option's rows, which merge with these by name
     spec::Dispel("cleanse spirit poison on party", DispelOn::Party, DispelType::Poison),

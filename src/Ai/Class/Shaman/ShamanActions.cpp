@@ -16,6 +16,7 @@
 #include "GridNotifiersImpl.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "ShamanTriggers.h"
 #include "TotemsShamanStrategy.h"
 
 // Only the bot's own standing totem makes the drop useless. An aura of the totem's name says nothing about it: a
@@ -42,11 +43,8 @@ bool CastCleansingTotemAction::isUseful()
     return CastTotemAction::isUseful() && !AI_VALUE2(bool, "has totem", "mana tide totem");
 }
 
-// Will only cast Stoneclaw Totem if low on health and not in a group
-bool CastStoneclawTotemAction::isUseful()
-{
-    return !bot->GetGroup();
-}
+// Alone it draws the enemies off the bot; with its glyph it shields the bot, which helps against players in a group too
+bool CastStoneclawTotemAction::isUseful() { return !bot->GetGroup() || StoneclawShieldTrigger::Shields(bot); }
 
 bool CastThunderstormAction::isUseful()
 {

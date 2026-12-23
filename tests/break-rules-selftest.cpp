@@ -92,6 +92,13 @@ int main()
     Is(With(kill, [](Facts& f) { f.targetHealed = true; }), Reason::Calm, "a kill with a free healer");
     Is(With(kill, [](Facts& f) { f.targetPct = 30.0f; }), Reason::Calm, "a target not low enough");
 
+    Facts const fire = With(Hold(5.0f), [](Facts& f) { f.underFire = true; });
+    Is(fire, Reason::Fire, "a real hold on one who fights, enemies at its side");
+    Is(With(fire, [](Facts& f) { f.heals = true; }), Reason::Calm, "a healer keeps it for a death");
+    Is(With(fire, [](Facts& f) { f.leftS = 2.5f; }), Reason::Calm, "under fire, a hold nearly over");
+    Is(With(fire, [](Facts& f) { f.fightAgeS = 3.0f; }), Reason::Calm, "under fire, a hold of the opening");
+    Is(With(fire, [](Facts& f) { f.movementOnly = true; }), Reason::Calm, "under fire, only a root");
+
     Facts const root = With(Hold(8.0f), [](Facts& f) { f.movementOnly = true; });
     Is(root, Reason::Calm, "a root alone");
     Is(With(root, [](Facts& f) { f.selfLiveS = 3.0f; }), Reason::Calm, "a root in danger: the bot can act");

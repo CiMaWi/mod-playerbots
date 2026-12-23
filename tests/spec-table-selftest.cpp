@@ -2274,8 +2274,8 @@ void TestShedRedirectRows()
                                 action == "fade" || action == "vanish" || action == "soulshatter";
             bool const isRedirect =
                 action == "misdirection on main tank" || action == "tricks of the trade on main tank";
-            // Feign Death's Defensive rows are TestHunterFeign's
-            if (isShed && !(action == "feign death" && row.kind == spec::Kind::Defensive))
+            // Feign Death's Defensive rows are TestHunterFeign's; Vanish has one for a second opening on a player
+            if (isShed && !((action == "feign death" || action == "vanish") && row.kind == spec::Kind::Defensive))
             {
                 ++shed[action];
                 if (row.kind != spec::Kind::Shed || !row.instead.empty() ||
@@ -2523,7 +2523,8 @@ void TestRogueSap()
             bool kick = false;
             for (uint8_t t = 0; t < row.whenCount; ++t)
                 kick = kick || (row.when[t].atom == spec::Atom::Trigger &&
-                                (row.when[t].name == "kick" || row.when[t].name == "kick on enemy healer"));
+                                (row.when[t].name == "kick" || row.when[t].name == "kick on enemy healer" ||
+                                 row.when[t].name == "opening stun"));
             if (!kick)
                 return row.action == "sap" && row.whenCount == 0;
         }
