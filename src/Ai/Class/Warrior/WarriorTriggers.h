@@ -75,4 +75,14 @@ public:
 //     SlamTrigger(PlayerbotAI* botAI) : HasAuraTrigger(botAI, "slam!") {}
 // };
 
+// Heroic Throw may go as a taunt or a closer: not at a player where Gag Order makes it a silence, which waits for a
+// cast (class matchups VM10)
+class HeroicThrowFreeTrigger : public Trigger
+{
+public:
+    HeroicThrowFreeTrigger(PlayerbotAI* botAI) : Trigger(botAI, "heroic throw free") {}
+
+    bool IsActive() override;
+};
+
 #endif

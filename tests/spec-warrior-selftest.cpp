@@ -127,6 +127,7 @@ struct Moment
     bool lost = false;         // the target turned to a member
     bool outOfReach = false;   // the target is out of melee reach
     bool refused = false;      // a cast was just refused for rage
+    bool keepsThrow = false;   // Heroic Throw is a silence kept for a player's cast
     bool rendMissing = false;  // another attacker carries no Rend of the bot
 };
 
@@ -148,6 +149,8 @@ bool TriggerHolds(Moment const& moment, std::string const& name)
 {
     if (name == "charge over")
         return warrior::ChargeStanceRules::ChargeOver(ChargeFacts(moment));
+    if (name == "heroic throw free")
+        return !moment.keepsThrow;
     if (name == "sunder armor")
         return !moment.targetAuras.count("sunder armor");
     if (name == "bloodrage")
@@ -547,6 +550,12 @@ void TestTaunts()
     moment.rage = 50;
     moment.outOfReach = true;
     Expect(prot, moment, "heroic throw", "the enemy is out of Mocking Blow's reach");
+    // class matchups VM10: no taunt or closer spends the throw that waits for a player's cast
+    moment.keepsThrow = true;
+    for (size_t i = 0; i < prot.count; ++i)
+        if (prot.rows[i].action == "heroic throw" && prot.rows[i].kind != spec::Kind::Interrupt)
+            Check(prot.rows[i].whenCount == 1 && !TermHolds(moment, prot.rows[i].when[0]),
+                  "prot: Heroic Throw kept for a cast is no taunt and no closer");
     for (size_t i = 0; i < prot.count; ++i)
         Check(prot.rows[i].instead != "taunt on snare target", "prot: no taunt row beside the taunt rule");
 

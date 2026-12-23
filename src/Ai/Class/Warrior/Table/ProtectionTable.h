@@ -26,13 +26,15 @@ inline constexpr auto ProtectionRows = spec::Rows(
     // Interrupt: the taunts (Mocking Blow while Taunt cools, KC.245), then the interrupts; Heroic Throw stops a
     // player's cast by Gag Order's silence (GroupClaims::SilencesByTalent; without it the row stays silent) and leaves
     // Shield Bash for the next (class matchups VM10)
-    spec::Taunt("taunt"), spec::Taunt("mocking blow"), spec::Taunt("heroic throw"), spec::Taunt("shield slam"),
+    spec::Taunt("taunt"), spec::Taunt("mocking blow"),
+    spec::Taunt("heroic throw").When(spec::Trigger("heroic throw free")), spec::Taunt("shield slam"),
     spec::Interrupt("heroic throw").When(spec::TargetIsPlayer()), spec::Interrupt("shield bash"),
     spec::Interrupt("shield bash on enemy healer", spec::Who::EnemyHealer),
     // Move: the stance heads it, but for a Charge from the Battle Stance taken at rest (KC.247), then Heroic Throw and
     // Charge; walking is the role's node
     spec::Form("defensive stance").When(spec::Trigger("charge over")),
-    spec::MoveTool("heroic throw", spec::Purpose::Close), spec::MoveTool("charge", spec::Purpose::Close),
+    spec::MoveTool("heroic throw", spec::Purpose::Close).When(spec::Trigger("heroic throw free")),
+    spec::MoveTool("charge", spec::Purpose::Close),
     // Flight (awareness AS12b): the move tools, the class's and the race's freeing tools, the hinders
     BerserkerRage, race::RaceRows, EnragedRegeneration,
     // Rotation, at its head: Spell Reflection against a magic spell the target casts at the bot (KC.25)

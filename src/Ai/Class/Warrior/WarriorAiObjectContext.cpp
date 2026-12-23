@@ -65,6 +65,7 @@ public:
         creators["vigilance"] = &WarriorTriggerFactoryInternal::vigilance;
         creators["enrage wanted"] = &WarriorTriggerFactoryInternal::enrage_wanted;
         creators["charge stance"] = &WarriorTriggerFactoryInternal::charge_stance;
+        creators["heroic throw free"] = &WarriorTriggerFactoryInternal::heroic_throw_free;
         creators["charge over"] = &WarriorTriggerFactoryInternal::charge_over;
         creators["long target life"] = &WarriorTriggerFactoryInternal::long_target_life;
         creators["shattering throw trigger"] = &WarriorTriggerFactoryInternal::shattering_throw_trigger;
@@ -81,6 +82,7 @@ private:
     static Trigger* vigilance(PlayerbotAI* botAI) { return new VigilanceTrigger(botAI); }
     static Trigger* enrage_wanted(PlayerbotAI* botAI) { return new EnrageWantedTrigger(botAI); }
     static Trigger* charge_stance(PlayerbotAI* botAI) { return new ChargeStanceTrigger(botAI); }
+    static Trigger* heroic_throw_free(PlayerbotAI* botAI) { return new HeroicThrowFreeTrigger(botAI); }
     static Trigger* charge_over(PlayerbotAI* botAI) { return new ChargeOverTrigger(botAI); }
     static Trigger* long_target_life(PlayerbotAI* botAI) { return new LongTargetLifeTrigger(botAI); }
     static Trigger* shattering_throw_trigger(PlayerbotAI* botAI) { return new ShatteringThrowTrigger(botAI); }

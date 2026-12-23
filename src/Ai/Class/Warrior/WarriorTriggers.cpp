@@ -7,6 +7,7 @@
 #include "WarriorTriggers.h"
 
 #include "ChargeStanceRules.h"
+#include "GroupClaimsBot.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
 #include "WarriorActions.h"
@@ -90,4 +91,13 @@ bool ShatteringThrowTrigger::IsActive()
 {
     return bot->HasSpell(SPELL_SHATTERING_THROW) && !bot->GetSpellHistory()->HasCooldown(SPELL_SHATTERING_THROW) &&
            CastShatteringThrowAction::ImmuneEnemy(bot);
+}
+
+bool HeroicThrowFreeTrigger::IsActive()
+{
+    Unit* const target = AI_VALUE(Unit*, "current target");
+    if (!target || !target->IsPlayer())
+        return true;
+    uint32 const heroicThrow = AI_VALUE2(uint32, "spell id", "heroic throw");
+    return !GroupClaims::SilencesByTalent(sSpellMgr->GetSpellInfo(heroicThrow), bot);
 }
