@@ -21,7 +21,7 @@ namespace Planner
 {
 namespace HandInRoom
 {
-// One carried stack: its worth to the bot and whether it is kept
+// One carried stack: its worth when given up (LootRoom::WorthOf) and whether it is kept
 struct Stack
 {
     std::uint64_t value{0};

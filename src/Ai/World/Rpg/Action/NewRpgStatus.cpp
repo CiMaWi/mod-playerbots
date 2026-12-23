@@ -139,6 +139,11 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
             ProbeIdle(botAI, "scheduled", "-", nullptr);
         return true;
     }
+    // Dungeons-3 WF13 (WF.6): a member inside its run has the status join (PlayerbotAI::UpdateAI gave it), and the
+    // purpose alone ends it (NewRpgDoJoinAction::Execute): no rest for the sickness, no way blocked, no deadline here.
+    // The run's driver leads the member
+    if (NewRpgDoJoinAction::HoldInside(botAI) != GroupPurposeRules::InsideMove::Outside)
+        return false;
     NewRpgStatus status = info.GetStatus();
     // Resurrection sickness (upkeep §3.5): a sick bot rests until the sickness ends. Any other status ends, an errand
     // and a trip as given up (errand_sick, abort:sick); a flight in the air lands first. The status pick, the errand

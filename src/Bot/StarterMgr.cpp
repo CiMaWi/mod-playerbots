@@ -21,6 +21,7 @@
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "Timer.h"
 
 namespace
 {
@@ -32,8 +33,7 @@ static_assert(std::size(BridgeTexts::Starters::DETAIL_LEADS) == StarterRules::KI
 uint64 NowMs()
 {
     return static_cast<uint64>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
-            .count());
+        std::chrono::duration_cast<std::chrono::milliseconds>(Acore::Time::SteadyNow().time_since_epoch()).count());
 }
 
 uint8 RankOf(std::string_view word)

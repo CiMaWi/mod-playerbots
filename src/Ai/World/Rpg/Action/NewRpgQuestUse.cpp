@@ -187,15 +187,6 @@ ItemUse::Request RequestFor(Item* item, Creature* creature, GameObject* go, Plan
     return request;
 }
 
-// The result word of the bot's last ItemUse row (the framework's ring), empty when it has none
-std::string LastUseResult(PlayerbotAI* botAI)
-{
-    if (!botAI->botItems || !botAI->botItems->lastCount)
-        return {};
-    ItemUse::BotItems const& items = *botAI->botItems;
-    return items.lastUses[(items.lastHead + ItemUse::LAST_USES - 1) % ItemUse::LAST_USES].result;
-}
-
 // The use that may have spent its item: AwaitsBroughtForth counts from it
 void NoteUse(NewRpgInfo::DoQuest& data)
 {
@@ -266,6 +257,7 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
         return false;
 
     data.targetGuid = nearest->GetGUID();
+    ResetWalk(data);
     data.targetPos =
         WorldPosition(bot->GetMapId(), nearest->GetPositionX(), nearest->GetPositionY(), nearest->GetPositionZ());
     data.engagedMs = 0;
@@ -285,11 +277,11 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
 
 bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
 {
-    // A fight holds the engagement; the combat actions fight. The pursuit clock bounds the walk and the waits
+    // A fight holds the engagement; the combat actions fight. The pursuit clock bounds the waits in reach, the walk
+    // has its stall bound (WalkOn)
     if (bot->IsInCombat())
         return false;
     uint32 const sinceLast = data.lastEngage ? GetMSTimeDiffToNow(data.lastEngage) : 0;
-    Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, sinceLast);
     data.lastEngage = getMSTime();
     data.chainUse.Engaged(data.questId, Planner::QuestExec::ObjectiveOf(data.place), data.lastEngage);
     uint32 const entry = data.targetGuid.GetEntry();
@@ -297,11 +289,12 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
     // The pending and held uses need no rule: a use may spend its item (a vessel), the hold still waits for the credit
     if (data.usePending)
     {
+        Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, true, sinceLast);
         // A timed use: no second request while it runs; its end is the framework's ItemUse row
         if (ItemUse::Pending(bot))
             return true;
         data.usePending = false;
-        if (LastUseResult(botAI).rfind("interrupted", 0) == 0 && ++data.useTries < Planner::QuestExec::USE_RETRIES)
+        if (ItemUse::LastInterrupted(bot) && ++data.useTries < Planner::QuestExec::USE_RETRIES)
         {
             data.useAskedAt = getMSTime();  // stands still and asks again
             return true;
@@ -348,6 +341,7 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
 
     UseSeen const seen = go ? SeeObject(bot, data, *rule, go) : See(bot, data, *rule, creature);
     UseAct const act = Planner::QuestExec::UseVerdict(seen);
+    Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, act != UseAct::Walk, sinceLast);
     if (act == UseAct::Wait)
         return true;
     if (act == UseAct::Skip)

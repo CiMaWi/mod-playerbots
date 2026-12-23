@@ -231,6 +231,9 @@ protected:
 public:
     // The bot's AI held through the channel of its pending quest use (PlayerbotAI::UpdateAI, as HoldTameChannel)
     static bool HoldUseChannel(PlayerbotAI* botAI);
+    // Planner-5 PY23: the engine's spell hook (AllSpellScript, the caster's map thread): the opening spell the bot cast
+    // at its held quest object went off, so the hold after the use starts
+    static void NoteOpened(Spell const* spell, Unit* caster);
 
 private:
     std::unordered_map<uint64, std::time_t> leftRows;

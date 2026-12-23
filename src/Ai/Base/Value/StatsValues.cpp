@@ -44,28 +44,20 @@ bool IsDeadValue::Calculate()
     return target->getDeathState() != DeathState::Alive;
 }
 
-bool PetIsDeadValue::Calculate()
+PetLife PetLifeOf(Player* bot)
 {
-    if ((bot->GetLevel() < 10 && bot->getClass() == CLASS_HUNTER) || bot->IsMounted())
-    {
-        return false;
-    }
+    if (Pet const* pet = bot->GetPet())
+        return pet->IsAlive() ? PetLife::Alive : PetLife::Dead;
 
-    if (!bot->GetPet())
-    {
-        uint32 ownerid = bot->GetGUID().GetCounter();
-        QueryResult result = CharacterDatabase.Query("SELECT id FROM character_pet WHERE owner = {}", ownerid);
-        if (!result)
-            return false;
+    PetStable const* stable = bot->GetPetStable();
+    PetStable::PetInfo const* stored = stable ? Pet::GetLoadPetInfo(*stable, 0, 0, false).first : nullptr;
+    if (!stored || stored->Type != HUNTER_PET)
+        return PetLife::None;
 
-        return true;
-    }
-
-    if (bot->GetPetGUID() && !bot->GetPet())
-        return true;
-
-    return bot->GetPet() && bot->GetPet()->getDeathState() != DeathState::Alive;
+    return stored->Health ? PetLife::Alive : PetLife::Dead;
 }
+
+bool PetIsDeadValue::Calculate() { return PetLifeOf(bot) == PetLife::Dead; }
 
 bool PetIsHappyValue::Calculate() { return !bot->GetPet() || bot->GetPet()->GetHappinessState() == HAPPY; }
 

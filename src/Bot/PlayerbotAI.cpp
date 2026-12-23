@@ -94,6 +94,7 @@
 #include "NaturalTurn.h"
 #include "NewRpgAction.h"
 #include "NewRpgDoFish.h"
+#include "NewRpgDoJoin.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgStatusEnd.h"
 #include "NewRpgStrategy.h"
@@ -141,6 +142,7 @@
 #include "TestPlayer.h"
 #include "TestProbe.h"
 #include "ThreadCheck.h"
+#include "Timer.h"
 #include "Transport.h"
 #include "TravelLegRules.h"
 #include "Unit.h"
@@ -907,7 +909,7 @@ bool PlayerbotAI::CastWait(UpdateFrame& frame)
             SpellInfo const* spellInfo = currentSpell->GetSpellInfo();
             if (spellInfo)
             {
-                Unit* spellTarget = currentSpell->m_targets.GetUnitTarget();
+                Unit* spellTarget = ObjectAccessor::GetUnit(*bot, currentSpell->m_targets.GetUnitTargetGUID());
                 // Interrupt if target is dead or spell can't target dead units
                 if (spellTarget && !spellTarget->IsAlive() && !spellInfo->IsAllowingDeadTarget())
                 {
@@ -1038,6 +1040,8 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
 
     // Update the bot's group status (moved to helper function)
     UpdateAIGroupMaster();
+    // Dungeons-3 WF13: a member inside its run has the status join and no trip
+    NewRpgDoJoinAction::CheckInside(this);
 
     // Update internal AI
     // LG3: the check's state before its step, for the `Scheduler step:` row after it (counters only)
@@ -1278,7 +1282,7 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
         for (auto it = replies.begin(); it != replies.end();)
         {
             time_t checkTime = it->m_time;
-            if (checkTime && time(0) < checkTime)
+            if (checkTime && GetEpochTime().count() < checkTime)
             {
                 ++it;
                 continue;
@@ -1305,7 +1309,7 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
     if (bot->GetSession()->IsLoggingOut())
     {
         WorldSession* botWorldSessionPtr = bot->GetSession();
-        bool logout = botWorldSessionPtr->ShouldLogOut(time(nullptr));
+        bool logout = botWorldSessionPtr->ShouldLogOut(GetEpochTime().count());
 
         if (!master || !master->IsInWorld() || !master->GetSession() || !master->GetSession()->GetPlayer())
             logout = true;
@@ -1371,7 +1375,7 @@ void PlayerbotAI::HandleCommands()
     for (auto it = chatCommands.begin(); it != chatCommands.end();)
     {
         time_t& checkTime = it->GetTime();
-        if (checkTime && time(nullptr) < checkTime)
+        if (checkTime && GetEpochTime().count() < checkTime)
         {
             ++it;
             continue;
@@ -1459,7 +1463,7 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const& text, Player& fr
         if (filtered.find(i->first) == 0)
         {
             filtered = filtered.substr(3);
-            currentChat = std::pair<ChatMsg, time_t>(i->second, time(0) + 2);
+            currentChat = std::pair<ChatMsg, time_t>(i->second, GetEpochTime().count() + 2);
             break;
         }
     }
@@ -1531,7 +1535,7 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const& text, Player& fr
         }
 
         chatCommands.push_back(
-            ChatCommandHolder(remaining, fromPlayer.GetGUID(), requiredLevel, type, time(0) + index));
+            ChatCommandHolder(remaining, fromPlayer.GetGUID(), requiredLevel, type, GetEpochTime().count() + index));
     }
     else if (filtered == "reset")
     {
@@ -1646,11 +1650,9 @@ void PlayerbotAI::HandleTeleportAck()
         // PA17d: a near teleport during a trip says where from and where to (the bot still stands where it was)
         // A landing beyond a direct walk from the walk's last order ends the leg as a replan, with no order from where
         // it lands (pathing PA115e; NewRpgTravelAction::MoveFarTo reads it)
-        // PA186: only a living bot's trip answers a near teleport. A dead bot or a ghost is moved by the core's repop
-        // or by awareness' dead rule (honesty rows `repop_graveyard`, `spirit_healer_fallback`), never by the trip's
-        // follower (it yields at once, NewRpgTravelAction::Execute); a trip row for it would name the walk for a
-        // jump it did not make, and the trip ends at the revive (`abort:death`)
-        if (HeldTrip* trip = bot->IsAlive() ? botTravel->Trip() : nullptr)
+        // PA186: only a trip its follower steps answers one (a ghost's own, PI8); another dead bot's ends at the revive
+        if (HeldTrip* trip =
+                StatusEnd::FollowerSteps(botTravel->TripHolder(), bot->IsAlive()) ? botTravel->Trip() : nullptr)
             if (TravelLegs::TeleportMoves(LogNearTeleport(bot, *trip)))
                 trip->walkRefused = TravelLegs::FailReason::Moved;
 
@@ -1695,7 +1697,7 @@ void PlayerbotAI::Reset(bool full, bool farTeleport)
     }
 
     WorldSession* botWorldSessionPtr = bot->GetSession();
-    bool logout = botWorldSessionPtr->ShouldLogOut(time(nullptr));
+    bool logout = botWorldSessionPtr->ShouldLogOut(GetEpochTime().count());
 
     // cancel logout
     if (!logout && bot->GetSession()->IsLoggingOut())
@@ -1831,7 +1833,7 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fro
         if (filtered.find(i->first) == 0)
         {
             filtered = filtered.substr(3);
-            currentChat = std::pair<ChatMsg, time_t>(i->second, time(nullptr) + 2);
+            currentChat = std::pair<ChatMsg, time_t>(i->second, GetEpochTime().count() + 2);
             break;
         }
     }
@@ -1892,7 +1894,7 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fro
         }
 
         chatCommands.push_back(
-            ChatCommandHolder(remaining, fromPlayer->GetGUID(), requiredLevel, type, time(nullptr) + index));
+            ChatCommandHolder(remaining, fromPlayer->GetGUID(), requiredLevel, type, GetEpochTime().count() + index));
     }
     else if (filtered == "reset")
     {
@@ -2209,7 +2211,7 @@ void PlayerbotAI::HandleChatPacket(WorldPacket const& packet)
         if (guid1 != bot->GetGUID())
         {
             time_t lastChat = GetAiObjectContext()->GetValue<time_t>("last said", "chat")->Get();
-            bool isPaused = time(0) < lastChat;
+            bool isPaused = GetEpochTime().count() < lastChat;
             bool isFromFreeBot = false;
             sCharacterCache->GetCharacterNameByGuid(guid1, name);
             uint32 accountId = sCharacterCache->GetCharacterAccountIdByGuid(guid1);
@@ -2263,8 +2265,8 @@ void PlayerbotAI::HandleChatPacket(WorldPacket const& packet)
             }
 
             QueueChatResponse(ChatQueuedReply{msgtype, guid1.GetCounter(), guid2.GetCounter(), message, chanName, name,
-                                              time(nullptr) + urand(inCombat ? 10 : 5, inCombat ? 25 : 15)});
-            GetAiObjectContext()->GetValue<time_t>("last said", "chat")->Set(time(0) + urand(5, 25));
+                                              GetEpochTime().count() + urand(inCombat ? 10 : 5, inCombat ? 25 : 15)});
+            GetAiObjectContext()->GetValue<time_t>("last said", "chat")->Set(GetEpochTime().count() + urand(5, 25));
             return;
         }
     }
@@ -2289,6 +2291,8 @@ void PlayerbotAI::ChangeEngine(BotState type)
         currentEngine = engine;
         currentState = type;
         ReInitCurrentEngine();
+        if (type != BOT_STATE_DEAD)
+            RpgStatus::GhostRevived(this);
         // A travelling bot's combat stretches (WT.23): its route follower runs in neither engine. Deaths count at
         // the death itself (WorldLogWriter's death hooks): a quick second death never leaves the dead engine
         if (auto* travel = botTravel->Trip())
@@ -2322,7 +2326,7 @@ void PlayerbotAI::ChangeEngineOnCombat()
     Steering::BeginFight(this);
 
     if (HasStrategy("wait for attack", BOT_STATE_COMBAT))
-        aiObjectContext->GetValue<time_t>("combat start time")->Set(time(nullptr));
+        aiObjectContext->GetValue<time_t>("combat start time")->Set(GetEpochTime().count());
 
     if (HasStrategy("stay", BOT_STATE_COMBAT))
     {
@@ -3981,12 +3985,12 @@ bool PlayerbotAI::TellMasterNoFacing(std::string const text, PlayerbotSecurityLe
 
     time_t lastSaid = whispers[text];
 
-    if (!lastSaid || (time(nullptr) - lastSaid) >= sPlayerbotAIConfig.RepeatDelay / 1000)
+    if (!lastSaid || (GetEpochTime().count() - lastSaid) >= sPlayerbotAIConfig.RepeatDelay / 1000)
     {
-        whispers[text] = time(nullptr);
+        whispers[text] = GetEpochTime().count();
 
         ChatMsg type = CHAT_MSG_WHISPER;
-        if (currentChat.second - time(nullptr) >= 1)
+        if (currentChat.second - GetEpochTime().count() >= 1)
             type = currentChat.first;
 
         WorldPacket data;
@@ -4257,7 +4261,7 @@ bool PlayerbotAI::CastSpell(std::string const name, Unit* target, Item* itemTarg
     bool result = CastSpell(aiObjectContext->GetValue<uint32>("spell id", name)->Get(), target, itemTarget);
     if (result)
     {
-        aiObjectContext->GetValue<time_t>("last spell cast time", name)->Set(time(nullptr));
+        aiObjectContext->GetValue<time_t>("last spell cast time", name)->Set(GetEpochTime().count());
     }
 
     return result;
@@ -4292,7 +4296,17 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         if (PetBarSpell(spellId))
         {
             if (!PetPressable(pet, spellInfo, target))
-                return false;
+            {
+                // KC.41: a press the pet's global cooldown alone refuses (its autocast takes every one) is the core's
+                // pending pet cast, as a press out of range: the pet casts it at its first update after the cooldown,
+                // before its autocast, then turns back to its victim
+                if (!PetWaitsForGlobalCooldown(pet, spellInfo, target))
+                    return false;
+                Unit* const victim = pet->GetVictim();
+                pet->CastWhenWillAvailable(spellId, target, victim ? victim->GetGUID() : ObjectGuid::Empty,
+                                           bot->IsFriendlyTo(target));
+                return true;
+            }
             // CF.125: the pet's press claims for its owner, read before it runs (it may stop the cast it claims)
             GroupClaims::Press const claimPress = GroupClaims::ReadPress(pet, spellInfo, target);
             bot->GetSession()->HandlePetActionHelper(pet, pet->GetGUID(), spellId, ACT_ENABLED, target->GetGUID());
@@ -4635,7 +4649,9 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     // WaitForSpellCast(spell);
     CombatRecord::PressDone(this, press);
 
-    aiObjectContext->GetValue<LastSpellCast&>("last spell cast")->Get().Set(spellId, target->GetGUID(), time(nullptr));
+    aiObjectContext->GetValue<LastSpellCast&>("last spell cast")
+        ->Get()
+        .Set(spellId, target->GetGUID(), GetEpochTime().count());
 
     aiObjectContext->GetValue<PositionMap&>("position")->Get()["random"].Reset();
 
@@ -4820,7 +4836,9 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
         fightTally.NoteBigCooldown();
 
     // WaitForSpellCast(spell);
-    aiObjectContext->GetValue<LastSpellCast&>("last spell cast")->Get().Set(spellId, bot->GetGUID(), time(nullptr));
+    aiObjectContext->GetValue<LastSpellCast&>("last spell cast")
+        ->Get()
+        .Set(spellId, bot->GetGUID(), GetEpochTime().count());
     aiObjectContext->GetValue<PositionMap&>("position")->Get()["random"].Reset();
 
     if (oldSel)

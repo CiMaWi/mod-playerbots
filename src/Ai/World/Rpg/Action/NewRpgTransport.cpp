@@ -499,6 +499,8 @@ void FillFollowers(Player* bot, TravelLegs::Trip const& trip, TravelLegs::Observ
     PlayerbotAI* const leaderAI = GET_PLAYERBOT_AI(bot);
     if (leaderAI && TestConstraints::FollowedAsPlayer(leaderAI->testConstraints))
         return;
+    if (!bot->IsAlive())  // nor does a ghost: its followers live and stay
+        return;
     if (!seen.boardAt || trip.carLetGo || trip.passengerGuid ||
         (trip.boarding != TravelLegs::Boarding::Approach && trip.boarding != TravelLegs::Boarding::Wait))
         return;

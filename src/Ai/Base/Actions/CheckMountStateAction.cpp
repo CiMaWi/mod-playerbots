@@ -22,6 +22,7 @@
 #include "MountRules.h"
 #include "NewRpgAction.h"
 #include "NewRpgDoFish.h"
+#include "PartyMemberToHeal.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotSpellRepository.h"
@@ -406,6 +407,22 @@ bool CheckMountStateAction::CastMount(uint32 spellId) const
     return true;
 }
 
+// KC31: the pick the heal rows read, its facts of this step
+static bool PatientWaitsFor(Player* bot, PlayerbotAI* botAI)
+{
+    if (!bot->GetGroup() || !PlayerbotAI::IsHeal(bot))
+        return false;
+    PartyMemberToHeal* const heal =
+        dynamic_cast<PartyMemberToHeal*>(botAI->GetAiObjectContext()->GetValue<Unit*>("party member to heal"));
+    if (!heal)
+        return false;
+    heal->Get();
+    HealRules::Patient const& patient = heal->Facts();
+    return MountRules::PatientWaits(true, patient.found, patient.urgency,
+                                    static_cast<float>(sPlayerbotAIConfig.MediumHealth), patient.distance,
+                                    botAI->GetRange("heal"));
+}
+
 MountRules::Verdict CheckMountStateAction::AskMountPolicy(Player* bot, PlayerbotAI* botAI, MountRules::Kind wanted)
 {
     MountRules::Facts facts;
@@ -416,6 +433,7 @@ MountRules::Verdict CheckMountStateAction::AskMountPolicy(Player* bot, Playerbot
     facts.lootNear = botAI->HasStrategy("loot", BOT_STATE_NON_COMBAT) &&
                      botAI->GetAiObjectContext()->GetValue<bool>("has available loot")->Get();
     facts.noMount = !TestConstraints::MountsOnItsOwn(botAI->testConstraints);
+    facts.patient = PatientWaitsFor(bot, botAI);
     // A transport leg (waiting at the dock, boarding, aboard), a tame, a craft visit (a recipe is not cast mounted;
     // professions WR8), a fishing trip near its stand (WR16b) or the recovery (AW9, AS15: after a rise or a flight's
     // end; a mounted bot can neither eat nor drink) keeps the bot on foot

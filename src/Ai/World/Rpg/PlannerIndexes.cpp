@@ -13,6 +13,7 @@
 #include <atomic>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <map>
 #include <shared_mutex>
 #include <sstream>
@@ -57,6 +58,7 @@
 #include "Timer.h"
 #include "TravelGraph.h"
 #include "TravelMgr.h"
+#include "WaypointMgr.h"
 #include "World.h"
 #include "WorldLog.h"
 #include "WorldTravelConfig.h"
@@ -256,6 +258,24 @@ uint8 FrontLevel(std::vector<uint8>& levels)
 uint32 zoneDrawLogTimer = 0;
 constexpr uint32 ZONE_DRAW_LOG_MS = 5 * MINUTE * IN_MILLISECONDS;
 
+// PY19: how far the spawn's waypoint path leads from its spawn, 2D. The addon is the core's
+// (Creature::GetCreatureAddon: the spawn's own, else its template's)
+float PathFarYards(ObjectGuid::LowType guid, CreatureData const& data)
+{
+    if (data.movementType != WAYPOINT_MOTION_TYPE)
+        return 0.0f;
+    CreatureAddon const* addon = sObjectMgr->GetCreatureAddon(guid);
+    if (!addon)
+        addon = sObjectMgr->GetCreatureTemplateAddon(data.id);
+    WaypointPath const* path = addon ? sWaypointMgr->GetPath(addon->path_id) : nullptr;
+    if (!path)
+        return 0.0f;
+    float farthest = 0.0f;
+    for (WaypointNode const& node : path->Nodes)
+        farthest = std::max(farthest, std::hypot(node.X - data.posX, node.Y - data.posY));
+    return farthest;
+}
+
 // World thread only: copies what the build needs from the core's stores and TravelMgr's caches (both change at
 // runtime: GM spawns, `.reload config` rebuilds TravelMgr), so the worker reads only this copy
 GatherInput GatherWorld()
@@ -309,6 +329,7 @@ GatherInput GatherWorld()
         spawn.hostileToAlliance = known->second.hostileToAlliance;
         spawn.hostileToHorde = known->second.hostileToHorde;
         spawn.orientation = data.orientation;
+        spawn.pathFarYards = PathFarYards(guid, data);
         if (!ResolveArea(spawn.mapId, spawn.x, spawn.y, spawn.z, spawn.zoneId, spawn.areaId))
         {
             ++input.unresolved;
@@ -580,6 +601,8 @@ void StartPlannerIndexes()
     if (!locks.Empty())
         LOG_INFO("server.loading", "Planner indexes: tier {}: {} services and {} zones in closed places left out",
                  locks.tier, closed.spawns, closed.zones);
+    LOG_INFO("server.loading", "Planner indexes: {} neutral services that walk over {:.0f} yd are no errand stop",
+             LeaveOutFarWalkers(*input), WALKER_FAR_YARDS);
     uint32 const gatherMs = MsSince(gatherStart);
     LOG_INFO("server.loading", "Planner indexes: gathered {} spawns and {} zones in {} ms ({} unresolved)",
              input->spawns.size(), input->zones.size(), gatherMs, input->unresolved);

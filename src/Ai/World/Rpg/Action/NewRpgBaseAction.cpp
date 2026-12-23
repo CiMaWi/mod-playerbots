@@ -228,10 +228,12 @@ WorldTravel::OffMeshRecovery NewRpgBaseAction::RecoverOffMesh(bool snapOnly)
     // The hearthstone when it is ready: the stone's own spell, no bot teleport and no sight check
     char const* refusal = nullptr;
     float castResult = 0.0f;
-    // A follower casts no hearthstone of its own: it would carry it away from its master (pathing PA.53)
+    // A follower casts no hearthstone of its own: it would carry it away from its master (pathing PA.53). A ghost
+    // casts nothing
     bool const follower = botAI->GetTravel().TripHolder() == RpgStatus::FOLLOW_HOLDER ||
                           (botAI->GetMaster() && botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT));
-    bool const hearthReady = !snapOnly && !follower && TestConstraints::HearthAllowed(botAI->testConstraints) &&
+    bool const hearthReady = !snapOnly && !follower && bot->IsAlive() &&
+                             TestConstraints::HearthAllowed(botAI->testConstraints) &&
                              bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1, false) &&
                              !bot->GetSpellHistory()->HasCooldown(HEARTHSTONE_CAST_SPELL) && !bot->IsInCombat() &&
                              !bot->IsNonMeleeSpellCast(false);

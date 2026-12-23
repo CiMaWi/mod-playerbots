@@ -53,7 +53,6 @@
 #include "MoveSpline.h"
 #include "MoveSplineInit.h"
 #include "NewRpgAction.h"
-#include "NewRpgDoJoin.h"
 #include "NewRpgErrandInternal.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
@@ -635,7 +634,8 @@ bool NewRpgTravelAction::ConsumeScheduledWork(PlayerbotAI* botAI)
         ((walkFailure && PassengerOwnsTravel(*bot, *data)) || !TransportGeometry::ReadMembership(*bot).Available))
         return false;
 
-    bool const canMove = bot->IsAlive() && !bot->IsInCombat() && botAI->CanMove();
+    bool const canMove = StatusEnd::FollowerSteps(botAI->GetTravel().TripHolder(), bot->IsAlive()) &&
+                         !bot->IsInCombat() && botAI->CanMove();
     Work const work =
         TravelProgress::ScheduledWork(canMove, reason, botAI->GetTravel().HasLootInteraction(), lootExpired);
     if (work == Work::Recover)
@@ -646,11 +646,14 @@ bool NewRpgTravelAction::ConsumeScheduledWork(PlayerbotAI* botAI)
 bool NewRpgTravelAction::Execute(Event /*event*/)
 {
     auto* data = botAI->GetTravel().Trip();
-    if (!data || !bot->IsAlive() || bot->IsInCombat() || (!bot->IsInFlight() && !botAI->CanMove()))
+    if (!data || bot->IsInCombat() || (!bot->IsInFlight() && !botAI->CanMove()))
         return false;
-    // Dungeons-2 WE3: a member inside its run holds no join trip (a trip kept through the finder's teleport)
-    if (botAI->GetTravel().TripHolder() == static_cast<uint32>(RPG_DO_JOIN) && NewRpgDoJoinAction::EndTripInside(botAI))
-        return true;
+    // A dead bot steps its ghost's own trip only (PI8); a revived one whose engine has not changed yet ends that trip
+    if (!StatusEnd::FollowerSteps(botAI->GetTravel().TripHolder(), bot->IsAlive()))
+    {
+        RpgStatus::GhostRevived(botAI);
+        return false;
+    }
     if (ConsumeScheduledWork(botAI))
         return true;
     if (botAI->GetTravel().HasLootInteraction() && !PassengerOwnsTravel(*bot, *data))

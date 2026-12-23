@@ -12,6 +12,7 @@
 #include "ServerFacade.h"
 #include "TargetValue.h"
 #include "ReachRule.h"
+#include "Timer.h"
 
 constexpr uint32 SPELL_ECLIPSE_SOLAR = 48517;
 constexpr uint32 SPELL_ECLIPSE_LUNAR = 48518;
@@ -71,7 +72,7 @@ bool CastThornsOnMainTankAction::Execute(Event event)
 
 bool CastWrathAction::isUseful()
 {
-    time_t now = time(nullptr);
+    time_t now = GetEpochTime().count();
     time_t solarTime = context->GetValue<time_t>("eclipse solar proc time")->Get();
     time_t lunarTime = context->GetValue<time_t>("eclipse lunar proc time")->Get();
 
@@ -104,7 +105,7 @@ bool CastWrathAction::isUseful()
 
 bool CastStarfireAction::isUseful()
 {
-    time_t now = time(nullptr);
+    time_t now = GetEpochTime().count();
     time_t solarTime = context->GetValue<time_t>("eclipse solar proc time")->Get();
     time_t lunarTime = context->GetValue<time_t>("eclipse lunar proc time")->Get();
 

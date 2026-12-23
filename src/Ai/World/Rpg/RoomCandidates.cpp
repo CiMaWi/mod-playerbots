@@ -10,10 +10,12 @@
 #include "InventorySlots.h"
 #include "ItemDemand.h"
 #include "ItemUsageValue.h"
+#include "LootAction.h"
+#include "MarketRules.h"
 #include "Playerbots.h"
 #include "ProfessionRules.h"
 #include "QuestItemUse.h"
-#include "RandomPlayerbotMgr.h"
+#include "SkillPathLive.h"
 
 namespace
 {
@@ -32,7 +34,8 @@ WorldTravel::RoomFacts FactsOf(Player* bot, ItemTemplate const& proto)
                  (proto.Class == ITEM_CLASS_WEAPON &&
                   (proto.SubClass == ITEM_SUBCLASS_WEAPON_MISC || proto.SubClass == ITEM_SUBCLASS_WEAPON_FISHING_POLE));
     facts.Bag = proto.Class == ITEM_CLASS_CONTAINER || proto.Class == ITEM_CLASS_QUIVER;
-    facts.Key = proto.Class == ITEM_CLASS_KEY;
+    static_assert(WorldTravel::KEY_ITEM_CLASS == ITEM_CLASS_KEY);
+    facts.Key = WorldTravel::KeptFromRoom(proto.Class);
     facts.Hearthstone = proto.ItemId == ITEM_HEARTHSTONE_ENTRY;
     facts.Conjured = proto.IsConjuredConsumable() || proto.ItemLimitCategory == MANA_GEM_LIMIT_CATEGORY;
     facts.Usable = bot->CanUseItem(&proto) == EQUIP_ERR_OK;
@@ -63,7 +66,7 @@ WorldTravel::RoomCandidates WorldTravel::CarriedCandidates(PlayerbotAI* botAI)
 
     // Gear kept for a later level counts at its later worth, from what the bags hold now
     BankMail::RefreshCarriedKeeps(botAI);
-    float const sellMultiplier = static_cast<float>(sRandomPlayerbotMgr.GetSellMultiplier(bot));
+    Market::View const market = Planner::MarketView();
     // The kept stock (planner PN49): a stack the kept units not yet met reach into stays whole
     ItemUse::KeptStacks keptStock(botAI);
     carried.stacks.reserve(carried.items.size());
@@ -78,10 +81,7 @@ WorldTravel::RoomCandidates WorldTravel::CarriedCandidates(PlayerbotAI* botAI)
             ItemUsage const usage = AI_VALUE2(ItemUsage, "item usage", item->GetEntry());
             candidate.ForLater =
                 usage == ITEM_USAGE_BANK && (proto->Class == ITEM_CLASS_WEAPON || proto->Class == ITEM_CLASS_ARMOR);
-            candidate.Worth = ItemUsageValue::ItemWorth(
-                proto, usage, item->GetCount(), sellMultiplier, BankMail::CarriedWorthEach(botAI, item->GetEntry()),
-                ItemUse::DemandWorthEach(botAI, item->GetEntry()),
-                usage == ITEM_USAGE_DISENCHANT ? ItemUsageValue::DisenchantOutletOf(botAI, proto).worthEach : 0);
+            candidate.Worth = LootRoom::WorthOf(botAI, market, proto, item->GetCount(), item->IsSoulBound());
         }
         carried.stacks.push_back(candidate);
     }

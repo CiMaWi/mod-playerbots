@@ -178,6 +178,16 @@ void QuestGroupBoard::NoteSpotBusy(uint64 member, uint32 node)
         entry->stop.spot.Busy(member, getMSTime());
 }
 
+void QuestGroupBoard::NoteKill(uint64 member)
+{
+    if (!_members.load(std::memory_order_relaxed))
+        return;
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    State::Member* own = nullptr;
+    if (_state->EntryOf(member, &own))
+        own->killedMs = Planner::QuestGroupRules::KillStamp(own->killedMs, getMSTime());
+}
+
 void QuestGroupBoard::NoteSpotRelease(uint64 member)
 {
     if (!_members.load(std::memory_order_relaxed))

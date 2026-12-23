@@ -30,7 +30,7 @@ public:
 
     // The last pick's facts (CF.270): read after the value's Get
     HealRules::Patient const& Facts() const { return _facts; }
-    // The last pick's draw (CF.324): the unseen member the heal reach walks to see; empty when none
+    // The last pick's draw (CF.324): the unseen member the heal reach walks to see; empty when none, and out of a fight
     ObjectGuid Draw() const { return _draw; }
     // CF.326: the bot's heal reach reads the draw; a pick never marked names none
     void MarkReach() { _reach = true; }
@@ -60,6 +60,7 @@ private:
     ObjectGuid _draw;
     bool _reach = false;
     uint32 _drawStartMs = 0;
+    uint32 _drawLastMs = 0;  // the last pick (KC32: where a draw ends that the fight's end cut)
     // casttrace only (CF.322): the next time a pick may write its skipped members' rows, at most one pick a second
     uint32 _skipTraceMs = 0;
 };

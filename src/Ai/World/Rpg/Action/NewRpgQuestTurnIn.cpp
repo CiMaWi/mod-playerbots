@@ -17,6 +17,7 @@
 #include "InventorySlots.h"
 #include "ItemDemand.h"
 #include "ItemUsageValue.h"
+#include "ItemWorthRules.h"
 #include "Log.h"
 #include "NewRpgAction.h"
 #include "NewRpgBaseAction.h"

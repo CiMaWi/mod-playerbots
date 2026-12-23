@@ -168,6 +168,7 @@ struct QuestGroupBoard::State
         // review, however many writes it takes to plan it), and a leave said (it says nothing more)
         uint32 since = 0;
         uint64 reviewSeq = 0;
+        uint32 killedMs = 0;  // PY15c: the group's last kill that began a leave wait (QuestGroupRules::KillStamp)
         bool atBreak = false;
         bool leaving = false;
         bool companyNo = false;  // groups-2 GR16d: a company member's last review found it the leaver (CompanyReview)

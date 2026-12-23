@@ -1092,13 +1092,14 @@ bool NewRpgDoQuestAction::WalkOn(NewRpgInfo::DoQuest& data, WorldPosition const 
     char const* const kind = toTarget ? "target" : (ender ? "ender" : "place");
     WorldLogFormat::Alternatives const where{
         {"x", dest.GetPositionX()}, {"y", dest.GetPositionY()}, {toTarget ? "entry" : "place", static_cast<float>(id)}};
-    if (dest != data.walkDest || toTarget != data.walkToTarget)
-    {
+    bool const anew = Planner::QuestExec::WalkRestarts(data.walkDest != WorldPosition(), toTarget, data.walkToTarget,
+                                                       dest == data.walkDest);
+    if (anew)
         ResetWalk(data);
-        data.walkDest = dest;
-        data.walkToTarget = toTarget;
+    data.walkDest = dest;
+    data.walkToTarget = toTarget;
+    if (anew)
         Trace(bot, "walk", kind, yards, questId, where);
-    }
     bool const first = !data.lastWalk;
     uint32 const sinceLast = first ? 0 : GetMSTimeDiffToNow(data.lastWalk);
     data.lastWalk = getMSTime();
@@ -1217,7 +1218,7 @@ void NewRpgDoQuestAction::ClearTarget(NewRpgInfo::DoQuest& data)
     {
         if (Unit* unit = botAI->GetUnit(data.targetGuid))
             if (!unit->IsAlive())
-                AI_VALUE(LootObjectStack*, "available loot")->Add(data.targetGuid);
+                AI_VALUE(LootObjectStack*, "available loot")->AddKill(data.targetGuid);
         // A target let go: the next look is due at once. The seek's interval would make the check's next pass (the
         // work chain) walk to the place as if a look had found nothing
         data.lastScan = 0;
@@ -1236,6 +1237,7 @@ void NewRpgDoQuestAction::ClearTarget(NewRpgInfo::DoQuest& data)
     data.useTries = 0;
     data.useAskedAt = 0;
     data.usePending = false;
+    data.openSpell = 0;
     data.sightPoints = 0;  // QS29: per hold; the left set stays for the status
     data.repointAt = 0;
     ResetWalk(data);

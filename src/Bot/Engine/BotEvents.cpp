@@ -13,6 +13,8 @@
 #include "ItemUsable.h"
 #include "ItemUse.h"
 #include "LoadoutSwap.h"
+#include "NewRpgAction.h"
+#include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -169,17 +171,18 @@ public:
             return;
         }
 
-        Unit* const target = spell->m_targets.GetUnitTarget();
+        Unit* const target = ObjectAccessor::GetUnit(*caster, spell->m_targets.GetUnitTargetGUID());
         if (!target || target == caster || !target->IsPlayer() || !caster->IsHostileTo(target))
             return;
         if (PlayerbotAI* const botAI = BotOf(target))
             botAI->Notify(BotEvents::EnemyCast);
     }
 
-    // Item use and awareness hear every cast and cancel
+    // Item use and awareness hear every cast and cancel, a quest object's use its opening spell (planner-5 PY23)
     void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* /*spellInfo*/, bool /*skipCheck*/) override
     {
         ItemUse::OnSpellCast(spell, caster);
+        NewRpgDoQuestAction::NoteOpened(spell, caster);
         Awareness::OnSpellCast(spell, caster);
     }
 

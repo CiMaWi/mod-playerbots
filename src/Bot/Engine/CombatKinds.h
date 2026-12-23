@@ -45,6 +45,7 @@ enum Kind : std::uint32_t
 namespace Data
 {
 // SpellEffects
+constexpr std::uint32_t EFFECT_HEALTH_LEECH = 9;
 constexpr std::uint32_t EFFECT_HEAL = 10;
 constexpr std::uint32_t EFFECT_PERSISTENT_AREA_AURA = 27;
 constexpr std::uint32_t EFFECT_LEAP = 29;
@@ -131,8 +132,9 @@ constexpr std::uint32_t STATE_HEALTHLESS_20 = 2;
 constexpr std::uint32_t STATE_HEALTHLESS_35 = 13;
 }  // namespace Data
 
-constexpr std::uint32_t CONTROL_MIN_MS = 2000;    // a control effect lasts 2 s or longer
-constexpr std::uint32_t COOLDOWN_MIN_MS = 30000;  // a cooldown (and a defensive's) is 30 s or longer
+constexpr std::uint32_t CONTROL_MIN_MS = 2000;     // a control effect lasts 2 s or longer
+constexpr std::uint32_t COOLDOWN_MIN_MS = 30000;   // a cooldown (and a defensive's) is 30 s or longer
+constexpr std::uint32_t STANDING_MIN_MS = 600000;  // a standing buff lasts 10 min or more (or has no end)
 constexpr std::size_t EFFECTS = 3;
 
 // Whom an effect lands on, from its first implicit target: the caster, an ally, an enemy, either, or anything else
@@ -151,8 +153,9 @@ struct Effect
     std::uint32_t effect = 0;  // 0: the slot holds no effect
     std::uint32_t aura = 0;
     std::uint32_t mechanic = 0;
-    std::int32_t misc = 0;   // a dispel's type
-    std::int32_t value = 0;  // the amount, for its sign
+    std::int32_t misc = 0;    // a dispel's type
+    std::int32_t value = 0;   // the amount, for its sign
+    std::int32_t amount = 0;  // base points plus die sides, as the trace report reads a heal's amount (KC.28)
     Aim aim = Aim::Other;
     bool area = false;        // an area target
     std::uint32_t chain = 0;  // the chain's targets (0 or 1: the one unit)
@@ -218,13 +221,17 @@ constexpr std::uint32_t DispelBit(std::int32_t type)
     }
 }
 
-// One effect's kinds; the spell's own facts decide control's length, a defensive's cooldown
+// One effect's kinds; the spell's own facts decide control's length, a defensive's cooldown. A self-heal is the trace
+// report's (KC.28): a leech (effect or aura) whatever it aims at, since it heals the caster; on the caster a heal
+// effect with an amount above 0, heal max health at any amount, or a heal aura with an amount above 0 that is no
+// standing buff's (10 min or more, or without end: such a heal runs before the fight and answers nothing in it)
 constexpr std::uint32_t EffectKinds(Effect const& e, SpellFacts const& spell)
 {
     using namespace Data;
     std::uint32_t kinds = 0;
     bool const self = e.aim == Aim::Self;
     bool const longCooldown = spell.cooldownMs >= COOLDOWN_MIN_MS;
+    bool const standing = spell.durationMs < 0 || static_cast<std::uint32_t>(spell.durationMs) >= STANDING_MIN_MS;
 
     switch (e.effect)
     {
@@ -249,8 +256,16 @@ constexpr std::uint32_t EffectKinds(Effect const& e, SpellFacts const& spell)
             if (e.value < 0)
                 kinds |= THREAT_DROP;
             break;
+        case EFFECT_HEALTH_LEECH:
+            kinds |= SELF_HEAL;
+            break;
         case EFFECT_HEAL:
         case EFFECT_HEAL_PCT:
+            if (!self)
+                kinds |= HEAL;
+            else if (e.amount > 0)
+                kinds |= SELF_HEAL;
+            break;
         case EFFECT_HEAL_MAX_HEALTH:
             kinds |= self ? SELF_HEAL : HEAL;
             break;
@@ -299,9 +314,15 @@ constexpr std::uint32_t EffectKinds(Effect const& e, SpellFacts const& spell)
             case AURA_FEIGN_DEATH:
                 kinds |= THREAT_DROP;
                 break;
+            case AURA_PERIODIC_LEECH:
+                kinds |= SELF_HEAL;
+                break;
             case AURA_PERIODIC_HEAL:
             case AURA_OBS_MOD_HEALTH:
-                kinds |= self ? SELF_HEAL : HEAL;
+                if (!self)
+                    kinds |= HEAL;
+                else if (e.amount > 0 && !standing)
+                    kinds |= SELF_HEAL;
                 break;
             case AURA_SCHOOL_ABSORB:
             case AURA_SCHOOL_IMMUNITY:
