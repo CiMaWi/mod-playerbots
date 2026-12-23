@@ -25,6 +25,8 @@ constexpr float LEAST_YARDS = 3.0f;   // the smallest radius: the bot rests half
 constexpr float BACK_YARDS = 60.0f;   // so far off the bot goes back by itself; farther the walk is its owner's
 constexpr float STOREY_YARDS = 5.0f;  // at the place, not a storey over or under it
 constexpr float SAME_YARDS = 0.5f;    // handed in again so near it is the same place
+constexpr float SLIDE_YARDS = 3.0f;   // ... and so near its owner has only moved it: the bot is not begun anew
+constexpr std::uint32_t COMING_MS = 30000;  // [E] so long on its way outside a fight, then it is the owner's walk
 
 #ifdef FIGHT_STAND_RULES_MUTANTS
 enum class Mutant : std::uint8_t
@@ -35,7 +37,10 @@ enum class Mutant : std::uint8_t
     LastWins,       // another owner's place replaces the first one's
     OthersEnd,      // anybody ends it
     ThereUnseen,    // the bot is at a place it does not see
-    ThereBelow      // ... or on the storey under it
+    ThereBelow,     // ... or on the storey under it
+    ComesForever,   // a bot that never arrives is told as on its way for good
+    LateInFight,    // the time of a fight or a rest counts as time on the way
+    SlidesFar       // a place elsewhere counts as the old one, moved
 };
 inline Mutant mutant = Mutant::None;
 inline bool Wrong(Mutant which) { return mutant == which; }
@@ -59,13 +64,14 @@ struct Hold
     std::uint8_t owner = 0;
     std::uint32_t mapId = 0;
     std::uint32_t instanceId = 0;
+    std::uint32_t comingMs = 0;  // on its way since then; 0: there, or something goes first
 };
 
 // What an owner is told
 enum class Holding : std::uint8_t
 {
     None,    // no place of this owner's is in force: never handed in, taken back, or lost with the map or a death
-    Away,    // too far off, or no way there: the owner walks the bot nearer
+    Away,    // too far off, no way there, or on its way for COMING_MS: the owner walks the bot to the place
     Coming,  // the bot is not there: on its way, or a fight has it
     There    // within the radius, with the place in sight
 };
@@ -82,6 +88,30 @@ inline bool Same(Named const& a, Named const& b)
 {
     return FightCoverRules::Apart(a.spot, b.spot) < SAME_YARDS && a.radius == b.radius && a.hasWatch == b.hasWatch &&
            (!a.hasWatch || FightCoverRules::Apart(a.watch, b.watch) < SAME_YARDS);
+}
+
+// The same owner's place, moved a little or with another radius or approach: it judges what the bot holds
+inline bool Slides(Named const& a, Named const& b)
+{
+    return FightCoverRules::Apart(a.spot, b.spot) <= SLIDE_YARDS || NAMED_PLACE_WRONG(SlidesFar);
+}
+
+// On the place's storey
+inline bool Level(Cell a, Cell b) { return std::fabs(a.z - b.z) <= STOREY_YARDS || NAMED_PLACE_WRONG(ThereBelow); }
+
+// Hold::comingMs after a step; `waits`: the bot is there or farther off than it goes itself, or a fight or a rest goes
+// first
+inline std::uint32_t ComingSince(std::uint32_t sinceMs, bool waits, std::uint32_t nowMs)
+{
+    if (waits && !NAMED_PLACE_WRONG(LateInFight))
+        return 0;
+    return sinceMs ? sinceMs : std::max<std::uint32_t>(nowMs, 1);
+}
+
+// Something keeps it off for good, a creature's reach over the place for one: its owner has to know
+inline bool Late(std::uint32_t sinceMs, std::uint32_t nowMs)
+{
+    return sinceMs && nowMs - sinceMs >= COMING_MS && !NAMED_PLACE_WRONG(ComesForever);
 }
 
 // The bot has left what the place belongs to, or died: nobody has to take it back
@@ -102,12 +132,12 @@ inline bool MayEnd(Hold const* hold, std::uint8_t owner)
     return hold && (hold->owner == owner || NAMED_PLACE_WRONG(OthersEnd));
 }
 
-// `seen`: the bot saw the place at its last look. `wayless`: its last try to go back found no way
+// `seen`: the bot saw the place at its last look. `wayless`: its last try to go back found no way, or it
+// is Late
 inline Holding HoldingOf(Named const& place, Cell bot, bool seen, bool wayless)
 {
     float const yards = Yards(bot, place.spot);
-    bool const level = std::fabs(bot.z - place.spot.z) <= STOREY_YARDS || NAMED_PLACE_WRONG(ThereBelow);
-    if (yards <= place.radius && level && (seen || NAMED_PLACE_WRONG(ThereUnseen)))
+    if (yards <= place.radius && Level(bot, place.spot) && (seen || NAMED_PLACE_WRONG(ThereUnseen)))
         return Holding::There;
     return yards > BACK_YARDS || wayless ? Holding::Away : Holding::Coming;
 }

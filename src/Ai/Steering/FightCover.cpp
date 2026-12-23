@@ -105,7 +105,7 @@ struct Asks : Ground
         if (anchor)
             return Ray(cell, anchor, anchorByCast);  // the flags of the fight's own look
         ++rays;
-        return FightCover::SeesSpot(bot, floor.cells[cell], spot);
+        return FightCover::SeesPlace(bot, floor.cells[cell], spot);
     }
 };
 
@@ -285,6 +285,11 @@ bool SeesSpot(Player* bot, Cell const& from, Cell const& spot)
     return bot->GetMap()->isInLineOfSight(from.x, from.y, from.z + bot->GetCollisionHeight(), spot.x, spot.y,
                                           spot.z + SPOT_EYE_YARDS, bot->GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS,
                                           VMAP::ModelIgnoreFlags::M2);
+}
+
+bool SeesPlace(Player* bot, Cell const& from, Cell const& spot)
+{
+    return NamedPlaceRules::Level(from, spot) && SeesSpot(bot, from, spot);
 }
 
 bool PathTo(Player* bot, FightCoverRules::Place& way, bool& cut)

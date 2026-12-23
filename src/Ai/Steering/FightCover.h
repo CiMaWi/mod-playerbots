@@ -113,6 +113,9 @@ std::size_t Unseen(Player* bot, FightCoverRules::Cell const& at, Unit const* anc
 // Whether the bot would see a place from `from`: from its eye to a yard over the ground there, past trees
 bool SeesSpot(Player* bot, FightCoverRules::Cell const& from, FightCoverRules::Cell const& spot);
 
+// ... and stands on its storey: what a stand at a named place needs
+bool SeesPlace(Player* bot, FightCoverRules::Cell const& from, FightCoverRules::Cell const& spot);
+
 // The way to the place by the navmesh, for one beyond the search's floor: its first corners, at most WAY_CORNERS.
 // `cut`: they end short of the place, so it is asked again there. False: no whole way
 bool PathTo(Player* bot, FightCoverRules::Place& way, bool& cut);

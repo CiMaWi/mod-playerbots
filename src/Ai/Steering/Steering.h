@@ -397,12 +397,14 @@ bool CannotReach(PlayerbotAI* botAI, ObjectGuid target);
 // - On the bot's own map thread only (its AI's step, its actions, triggers and values): no lock, nothing is posted.
 //   Code on another thread hands in nothing.
 // - The first owner wins: HoldPlace answers false while another's place is in force, and for a bot that is dead or not
-//   in the world. The same place again changes nothing, so an owner may call it at each of its steps; another one
-//   replaces its old one.
+//   in the world. The same place again changes nothing, so an owner may call it at each of its steps. One within
+//   NamedPlaceRules::SLIDE_YARDS of the old is the old one moved; one farther off begins anew: the bot stops and
+//   searches again, so an owner hands in no point that jumps from step to step.
 // - LeavePlace ends it at once: the bot stops and is the AI's again. Without it the place ends with the bot's death,
 //   another map or instance, and the bot's logout: hand it in again after a death.
-// - The owner's walk to the place may end anywhere within NamedPlaceRules::BACK_YARDS. Its later walks (Raw::Order) go
-//   through and pause the place, so it orders none while PlaceHeld says Coming or There
+// - The owner walks the bot while PlaceHeld says Away, to the place itself. Such walks (Raw::Order) go through
+//   and pause the place, so it orders none at Coming or There. Coming turns to Away after NamedPlaceRules::COMING_MS
+//   outside a fight, and stays so until the bot is There or fights
 enum class NamedBy : std::uint8_t
 {
     Task,   // the bot's task: a battleground's flag or base

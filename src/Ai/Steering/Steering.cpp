@@ -2676,6 +2676,21 @@ bool LosesHealer(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules:
     return true;
 }
 
+// Outside a fight a chase or a follow that nobody has ordered since stays on the stack for as long as its target is on
+// the map (an enemy that vanished, the carrier the bot went with): beside a named place (VP16b) it would count as
+// another's move for good
+void DropLeftMove(Player* bot, Store& store)
+{
+    MotionMaster* const motion = bot->GetMotionMaster();
+    MovementGeneratorType const generator = motion->GetCurrentMovementGeneratorType();
+    if ((generator != CHASE_MOTION_TYPE && generator != FOLLOW_MOTION_TYPE) || Carried(bot) || CannotOrder(bot) ||
+        (store.stand && (store.stand->orders.fresh || store.stand->orders.runs)))
+        return;
+    motion->Clear();
+    bot->StopMoving();
+    ++store.stops;
+}
+
 // FP3: a movement that is not the layer's own (a generator on the stack, or a spline the layer did not give; Fight's
 // path is its own while it runs), and since when it has the bot: a new generator starts its own clock (CF13f: a chase
 // given over a point move gets its 5 s)
@@ -3247,7 +3262,7 @@ bool SpotSeen(Player* bot, StandStore& stand, NamedPlaceRules::Named const& name
         ++rays;
         stand.sightId = 0;
         stand.sightMs = FightStandRules::Stamp(now);
-        stand.sight = FightCover::SeesSpot(bot, CellAt(bot), named.spot);
+        stand.sight = FightCover::SeesPlace(bot, CellAt(bot), named.spot);
     }
     return stand.sight;
 }
@@ -3263,7 +3278,7 @@ bool KeepsSpot(Player* bot, StandStore::Kept& kept, NamedPlaceRules::Named const
     if (!kept.known || FightCoverRules::Apart(kept.at, at) > FightStandRules::SAME_PLACE_YARDS)
     {
         ++rays;
-        kept = {at, true, FightCover::SeesSpot(bot, at, named.spot)};
+        kept = {at, true, FightCover::SeesPlace(bot, at, named.spot)};
     }
     return kept.yes;
 }
@@ -3345,7 +3360,7 @@ void StandPlaces(Player* bot, Store& store, std::span<FightCoverRules::Circle co
             if (yards > FightStandRules::NEAR_RADIUS)
             {
                 ++rays;
-                sees = named ? FightCover::SeesSpot(bot, {held.at.x, held.at.y, held.z}, named->spot)
+                sees = named ? FightCover::SeesPlace(bot, {held.at.x, held.at.y, held.z}, named->spot)
                              : SeesFromPoint(bot, held.at.x, held.at.y, held.z, anchor, ActsByCast(bot, anchor));
             }
             f.heldFails = !sees || FightStandRules::OutOfRange(FightStandRules::Yards(held.at, wish.anchor), range);
@@ -3777,15 +3792,25 @@ void StandRows(Player* bot, StandStore& stand, FightStandRules::State const& was
                      static_cast<std::uint32_t>(f.watched), std::lround(yards * 10.0f));
 }
 
+// What the owner of the place in force is told
+NamedPlaceRules::Holding HeldNow(Player* bot, Store const& store, std::uint32_t now)
+{
+    StandStore const* const stand = store.stand.get();
+    return NamedPlaceRules::HoldingOf(store.place->place, CellAt(bot), stand && !stand->sightId && stand->sight,
+                                      (stand && stand->wayless) || NamedPlaceRules::Late(store.place->comingMs, now));
+}
+
 // Outside a fight a bot at the stand of its named place has nothing to ask and nowhere to go: no entry, so that it
-// eats, drinks and is watched over as anywhere. One held off it by something in its way has arrived too
-bool RestsAtPlace(Player* bot, Store const& store)
+// eats, drinks and is watched over as anywhere. One held off it by something in its way has arrived too.
+// Never while its owner is told otherwise, nor before a look at a place that moved
+bool RestsAtPlace(Player* bot, Store const& store, std::uint32_t now)
 {
     if (store.fightArmed || !store.stand)
         return false;
     StandStore const& stand = *store.stand;
     if (stand.state.stance != FightStandRules::Stance::Near || stand.state.why != FightStandRules::Why::Named ||
-        !stand.state.there || stand.orders.fresh || stand.orders.runs)
+        !stand.state.there || stand.orders.fresh || stand.orders.runs || !stand.sightMs ||
+        HeldNow(bot, store, now) != NamedPlaceRules::Holding::There)
         return false;
     float const yards = FightStandRules::Yards(PointOf(bot), stand.state.place.at);
     return yards <= FightStandRules::NEAR_RADIUS ||
@@ -3801,8 +3826,11 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
 {
     using FightPlaceRules::Why;
     NamedPlaceRules::Named const* const named = store.place ? &store.place->place : nullptr;
-    if (named && RestsAtPlace(bot, store))
+    if (named && RestsAtPlace(bot, store, now))
+    {
+        store.place->comingMs = 0;
         return;
+    }
     FightStandRules::Keys keys = StandKeys(botAI);
     float budget = named ? FightStandRules::NEAR_BUDGET_YARDS : FightStandRules::BudgetOf(store.fightRole, keys);
     bool const hides = FightStandRules::HidesHere(store.fightRole, keys);
@@ -3868,6 +3896,8 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
         f.watched = FightStandRules::Watched::Spot;
         f.inRange = yards <= named->radius;
         f.busy = yards > NamedPlaceRules::BACK_YARDS || (!store.fightArmed && (f.casting || bot->IsSitState()));
+        bool const waits = store.fightArmed || f.busy || HeldNow(bot, store, now) == NamedPlaceRules::Holding::There;
+        store.place->comingMs = NamedPlaceRules::ComingSince(store.place->comingMs, waits, now);
     }
     f.mayHide = hides;
     f.mayCircle = circles;
@@ -4279,7 +4309,10 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
         if (store.fightArmed)
             why = KeepFight(botAI, bot, store, now, filled);
         else
+        {
+            DropLeftMove(bot, store);
             WatchMoves(bot, store, now);
+        }
         if (store.fightArmed || store.place)
         {
             KeepStand(botAI, bot, store, why, now, filled);
@@ -5444,6 +5477,17 @@ bool HoldPlace(PlayerbotAI* botAI, NamedBy owner, NamedPlace const& place)
         NamedPlaceRules::Tidy({cell(place.spot), place.radius, place.hasWatch, cell(place.watch)});
     if (store.place && NamedPlaceRules::Same(store.place->place, named))
         return true;
+    // Moved a little: no stop and no new search, the next step judges the stand by the new one
+    if (store.place && NamedPlaceRules::Slides(store.place->place, named))
+    {
+        store.place->place = named;
+        if (store.stand)
+        {
+            store.stand->sightMs = 0;
+            store.stand->exitKept = store.stand->outKept = {};
+        }
+        return true;
+    }
     ForgetPlace(bot, store);
     // What the bot did before, a hide too, was for another task
     if (store.stand)
@@ -5480,9 +5524,7 @@ NamedPlaceRules::Holding PlaceHeld(PlayerbotAI* botAI, NamedBy owner)
     Player* const bot = botAI->GetBot();
     if (NamedPlaceRules::Over(*store->place, bot->IsAlive(), bot->GetMapId(), bot->GetInstanceId()))
         return NamedPlaceRules::Holding::None;
-    StandStore const* const stand = store->stand.get();
-    return NamedPlaceRules::HoldingOf(store->place->place, CellAt(bot), stand && !stand->sightId && stand->sight,
-                                      stand && stand->wayless);
+    return HeldNow(bot, *store, getMSTime());
 }
 
 bool StandHolds(PlayerbotAI* botAI)

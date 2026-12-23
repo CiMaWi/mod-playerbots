@@ -3577,6 +3577,19 @@ void NamedOwners()
     expect(at(30.0f, 5.0f, true, false) == Holding::Coming, "outside: on its way");
     expect(at(30.0f, 5.0f, true, true) == Holding::Away && at(80.0f, 5.0f, true, false) == Holding::Away,
            "without a way, or too far off: its owner's walk");
+    // On its way for good
+    std::uint32_t const since = NP::ComingSince(0, false, 5000);
+    expect(since == 5000 && NP::ComingSince(since, false, 9000) == since, "the time on its way counts from its begin");
+    expect(NP::ComingSince(since, true, 9000) == 0, "... not through a fight, a rest or at the place");
+    expect(!NP::Late(0, 90000) && !NP::Late(since, since + NP::COMING_MS - 1) && NP::Late(since, since + NP::COMING_MS),
+           "after its bound it is its owner's walk");
+    expect(NP::ComingSince(0, false, 0) != 0, "a begin at the clock's zero is one");
+    // An owner that hands in a point a little beside the last one
+    other = hold.place;
+    other.spot.x += 1.0f;
+    expect(!NP::Same(hold.place, other) && NP::Slides(hold.place, other), "a place moved a yard is no new one");
+    other.spot.x += 5.0f;
+    expect(!NP::Slides(hold.place, other), "one elsewhere is");
 }
 
 struct NamedSum
@@ -3818,7 +3831,10 @@ void HoldsPlace(bool prints)
                                                "the last owner wins",
                                                "anybody ends it",
                                                "there without seeing it",
-                                               "there a storey under it"};
+                                               "there a storey under it",
+                                               "on its way for good",
+                                               "a fight counts as time on the way",
+                                               "a place elsewhere is the old one"};
     std::array<bool, std::size(WORDS_OF)> caught{};
     quiet = true;
     for (std::size_t m = 1; m < caught.size(); ++m)
