@@ -9,6 +9,7 @@
 #include "Event.h"
 #include "ItemUsageValue.h"
 #include "Playerbots.h"
+#include "RandomPlayerbotMgr.h"
 
 bool QueryItemUsageAction::Execute(Event event)
 {

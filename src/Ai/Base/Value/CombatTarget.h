@@ -65,8 +65,9 @@ struct Cause
 
 // Whether `invalid target` drops the held target for its cause (CF.110): no cause keeps it, a clause before the
 // predicate drops it; of the predicate's refusals, sight keeps it (choosing and the attack door ask sight, holding
-// does not: the bot follows its target round cover) and the others drop it unless it is the enemy player target. The
-// door refuses every cause, so I-C10 holds one way: the door admits nothing this drops
+// does not: the bot follows its target round cover), a unit the bot does not perceive is dropped at once (VP.1), and
+// the others drop it unless it is the enemy player target. The door refuses every cause, so I-C10 holds one way: the
+// door admits nothing this drops
 constexpr bool DropsHeld(Cause cause, bool enemyPlayer)
 {
     if (!cause)
@@ -75,7 +76,7 @@ constexpr bool DropsHeld(Cause cause, bool enemyPlayer)
         return true;
     if (cause.refusal == EngineRules::Refusal::LineOfSight)
         return false;
-    return !enemyPlayer;
+    return !enemyPlayer || cause.refusal == EngineRules::Refusal::Unseen;
 }
 
 // invalid target's one function (CF.89, I-C10): the first cause that holds for the unit, none when the bot may fight
@@ -84,13 +85,17 @@ constexpr bool DropsHeld(Cause cause, bool enemyPlayer)
 Cause InvalidCause(PlayerbotAI* botAI, Unit* target);
 // The master's order exempts the unit (CF.88: the "ordered target" value)
 bool Ordered(PlayerbotAI* botAI, Unit* unit);
-// The one per-unit control test (CF.88, CF.126 5): the unit is held by a control damage breaks (the core's
-// Unit::HasBreakableByDamageCrowdControlAura; banish aside, as no damage breaks it). The predicate's control clause and
+// The aura half of the control test: a control damage breaks is on the unit, the core's
+// Unit::HasBreakableByDamageCrowdControlAura or Hex, which the core's test misses (GroupClaims::CappedHold, KC.74)
+bool BreakableAura(Unit const* unit);
+// The one per-unit control test (CF.88, CF.126 5): the unit is held by a control damage breaks (BreakableAura; banish
+// aside, as no damage breaks it). The predicate's control clause and
 // the area rule's veto (AreaRules, I-FP10) and the attackers value's free-enemy bit ask it. A grouped bot also reads
 // a seen live Control claim of another bot whose spell damage breaks (CF14b, CF.141, I-CC2)
 bool BreakableControl(PlayerbotAI* botAI, Unit* unit);
-// The longest control on the unit that stops it acting (CF.140 (4), CF.148): the stun, fear, confuse and charm auras
-// and a banish, whether damage breaks them or not; a root or a silence holds nothing. leftMs -1 for one without an end
+// The longest control on the unit that stops it acting (CF.140 (4), CF.148): the stun, fear, confuse and charm auras,
+// Hex (KC.74) and a banish, whether damage breaks them or not; a root or a silence holds nothing. leftMs -1 for one
+// without an end
 struct ControlOn
 {
     bool present = false;

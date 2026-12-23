@@ -5,41 +5,67 @@
  */
 
 #include "WarlockActions.h"
+
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
 #include "Event.h"
 #include "Item.h"
 #include "ObjectGuid.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "Timer.h"
 #include "Unit.h"
+#include "WarlockTriggers.h"
 #include "Upkeep.h"
-#include "ReachRule.h"
-#include <mutex>
-#include <string>
-#include <unordered_map>
-#include <vector>
-
-const int ITEM_SOUL_SHARD = 6265;
-
-// The shards below which a Destruction or Demonology warlock drains for one
-static constexpr uint32 DRAIN_SOUL_SHARD_CAP = 6;
+#include "WarlockShards.h"
+#include "WarlockTap.h"
 
 // Affliction drains as its execute while under 26 shards. The other specs drain only for a shard (upkeep WU7b): a
 // warlock not granted the handed-out shard gets its shards from Drain Soul alone, up to a few for its pet, stones
 // and Shadowburn or Soul Fire; a granted one keeps today's rotation
 bool CastDrainSoulAction::isUseful()
 {
-    uint32 const shards = AI_VALUE2(uint32, "item count", "soul shard");
-    if (botAI->HasStrategy("affli", BOT_STATE_COMBAT))
-        return shards < 26;
-
-    return shards < DRAIN_SOUL_SHARD_CAP && !Upkeep::Granted(bot, UpkeepKind::Reagent);
+    return WarlockShards::DrainSoulAllows(botAI->HasStrategy("affli", BOT_STATE_COMBAT),
+                                          AI_VALUE2(uint32, "item count", "soul shard"),
+                                          Upkeep::Granted(bot, UpkeepKind::Reagent));
 }
 
-// Checks if the bot's health is above a certain threshold, and if so, allows casting Life Tap
-bool CastLifeTapAction::isUseful() { return AI_VALUE2(uint8, "health", "self target") > sPlayerbotAIConfig.LowHealth; }
+// Soul Fire leaves the pet's shard, except under Decimation, where the cast takes none (KC.35, KC.40)
+bool CastSoulFireAction::isUseful()
+{
+    return WarlockShards::SoulFireAllows(AI_VALUE2(uint32, "item count", "soul shard"),
+                                         botAI->HasAura("decimation", bot));
+}
+
+// Life Tap costs health: allowed while health stands above the medium line (KC.33)
+bool CastLifeTapAction::isUseful()
+{
+    return WarlockTap::HealthAllows(AI_VALUE2(uint8, "health", "self target"), sPlayerbotAIConfig.MediumHealth);
+}
+
+// Dark Pact: the pet's mana for the bot's, when the tap may not (KC.33)
+bool CastDarkPactAction::isUseful()
+{
+    Pet* pet = bot->GetPet();
+    return WarlockTap::DarkPactAllows(pet && pet->IsAlive(), pet ? pet->GetPower(POWER_MANA) : 0,
+                                      AI_VALUE2(uint8, "health", "self target"), sPlayerbotAIConfig.MediumHealth);
+}
+
+// Health Funnel costs the bot's health: allowed while health stands above the medium line, as the tap (KC.41)
+bool CastHealthFunnelAction::isUseful()
+{
+    Pet* pet = bot->GetPet();
+    return pet && pet->IsAlive() &&
+           WarlockTap::HealthAllows(AI_VALUE2(uint8, "health", "self target"), sPlayerbotAIConfig.MediumHealth);
+}
 
 // Banish holds only an elemental or a demon
 bool CastBanishOnCcAction::isPossible()
@@ -84,11 +110,19 @@ bool CastShadowflameAction::isUseful()
     return facingTarget && targetClose;
 }
 
-// Checks if the bot knows Seed of Corruption, and prevents the use of Rain of Fire if it does
-bool CastRainOfFireAction::isUseful()
+// KC.32: the radius is the first effect's, read from the spell the bot knows, so a rank's own radius holds
+bool CastHowlOfTerrorAction::isUseful()
 {
+    if (!CastSpellAction::isUseful())
+        return false;
+
     Unit* target = GetTarget();
-    return target && !botAI->HasSpell("seed of corruption");
+    uint32 const spellId = AI_VALUE2(uint32, "spell id", getSpell());
+    SpellInfo const* info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    if (!target || !info || !info->Effects[EFFECT_0].HasRadius())
+        return false;
+
+    return bot->IsWithinDistInMap(target, info->Effects[EFFECT_0].CalcRadius(bot));
 }
 
 // Checks if the enemies are close enough to use Hellfire
@@ -119,19 +153,19 @@ bool CreateSoulShardAction::Execute(Event /*event*/)
 
     ItemPosCountVec dest;
     uint32 count = 1;
-    if (bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, ITEM_SOUL_SHARD, count) == EQUIP_ERR_OK)
+    if (bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, WarlockShards::ITEM, count) == EQUIP_ERR_OK)
     {
-        bot->StoreNewItem(dest, ITEM_SOUL_SHARD, true, Item::GenerateItemRandomPropertyId(ITEM_SOUL_SHARD));
+        bot->StoreNewItem(dest, WarlockShards::ITEM, true, Item::GenerateItemRandomPropertyId(WarlockShards::ITEM));
         SQLTransaction<CharacterDatabaseConnection> trans = CharacterDatabase.BeginTransaction();
         bot->SaveInventoryAndGoldToDB(trans);
         CharacterDatabase.CommitTransaction(trans);
-        Upkeep::Note(bot, UpkeepKind::Reagent, "soul_shard", ITEM_SOUL_SHARD, 1);
+        Upkeep::Note(bot, UpkeepKind::Reagent, "soul_shard", WarlockShards::ITEM, 1);
         return true;
     }
     return false;
 }
 
-// Checks if the bot has less than 6 soul shards, allowing the creation of a new one. A shard from nothing is a
+// Checks if the bot has fewer soul shards than the keep line, allowing a new one. A shard from nothing is a
 // handout: a warlock not granted Reagent (a persistent bot) drains its shards instead
 bool CreateSoulShardAction::isUseful()
 {
@@ -139,15 +173,14 @@ bool CreateSoulShardAction::isUseful()
     if (!bot || !Upkeep::Granted(bot, UpkeepKind::Reagent))
         return false;
 
-    uint32 currentShards = bot->GetItemCount(ITEM_SOUL_SHARD, false);  // false = only bags
-    const uint32 SHARD_CAP = 6;                                    // adjust as needed
+    uint32 currentShards = bot->GetItemCount(WarlockShards::ITEM, false);  // false = only bags
 
-    // Only allow if under cap AND there is space for a new shard
+    // Only allow if under the keep line AND there is space for a new shard
     ItemPosCountVec dest;
     uint32 count = 1;
-    bool hasSpace = (bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, ITEM_SOUL_SHARD, count) == EQUIP_ERR_OK);
+    bool hasSpace = (bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, WarlockShards::ITEM, count) == EQUIP_ERR_OK);
 
-    return (currentShards < SHARD_CAP) && hasSpace;
+    return WarlockShards::HandoutAllows(true, currentShards, hasSpace);
 }
 
 bool CastCreateSoulstoneAction::isUseful()
@@ -171,7 +204,7 @@ bool CastCreateSoulstoneAction::isUseful()
     for (uint32 id : soulstoneIds)
     {
         if (bot->GetItemCount(id, false) > 0)
-            return false;                      // Already has a soulstone
+            return false;  // Already has a soulstone
     }
 
     // Only need to check one soulstone type for bag space (usually the highest-tier)
@@ -196,7 +229,7 @@ bool DestroySoulShardAction::Execute(Event /*event*/)
             {
                 if (Item* pItem = pBag->GetItemByPos(j))
                 {
-                    if (pItem->GetTemplate()->ItemId == ITEM_SOUL_SHARD)
+                    if (pItem->GetTemplate()->ItemId == WarlockShards::ITEM)
                     {
                         bot->DestroyItem(pItem->GetBagSlot(), pItem->GetSlot(), true);
                         return true;  // Only destroy one!
@@ -210,7 +243,7 @@ bool DestroySoulShardAction::Execute(Event /*event*/)
     {
         if (Item* pItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, i))
         {
-            if (pItem->GetTemplate()->ItemId == ITEM_SOUL_SHARD)
+            if (pItem->GetTemplate()->ItemId == WarlockShards::ITEM)
             {
                 bot->DestroyItem(pItem->GetBagSlot(), pItem->GetSlot(), true);
                 return true;
@@ -437,4 +470,16 @@ bool CastCreateFirestoneAction::isUseful()
             return true;
     }
     return false;
+}
+
+bool CastSummonPetAction::isUseful()
+{
+    uint32 const spell = WarlockPetSummonSpell(botAI);
+    return spell && botAI->CanCastSpell(spell, bot);
+}
+
+bool CastSummonPetAction::Execute(Event /*event*/)
+{
+    uint32 const spell = WarlockPetSummonSpell(botAI);
+    return spell && botAI->CastSpell(spell, bot);
 }

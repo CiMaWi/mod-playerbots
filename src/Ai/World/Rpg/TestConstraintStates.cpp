@@ -28,6 +28,7 @@
 #include "TestConstraints.h"
 #include "TestOrders.h"
 #include "Timer.h"
+#include "Tune.h"
 #include "WorldLog.h"
 
 namespace
@@ -122,6 +123,7 @@ void UndoTactics(Player& bot)
         return;
     uint32 const before = botAI->GetTacticMask();
     botAI->SetTacticMask(0);
+    botAI->testTune.reset();
     SyncTacticStrategies(bot, before, 0);
 }
 
@@ -135,7 +137,6 @@ constexpr TestConstraints::StateOps<Player> STATE_OPS[] = {
     {TestConstraints::TACTICS, ApplyTactics, UndoTactics},
 };
 static_assert(TestConstraints::Covered(STATE_OPS) == TestConstraints::APPLIED, "every applied row has apply and undo");
-// A set's two stores hold all 64 bits (ST27b): a 32-bit store would drop the high rows without a warning
 static_assert(std::is_same_v<decltype(PlayerbotAI::testConstraints), TestConstraints::Set> &&
                   std::is_same_v<decltype(TravelOrder::on), TestConstraints::Set> &&
                   std::is_same_v<decltype(TravelOrder::off), TestConstraints::Set>,
@@ -168,6 +169,7 @@ void TravelOrders::DropOwnTarget(Player& bot)
 void TravelOrders::ApplyConstraints(PlayerbotAI* botAI, Player* bot, TravelOrder const& order, bool tripFollows)
 {
     TestConstraints::Set const before = botAI->testConstraints;
+    bool const hadTune = botAI->testTune != nullptr;
     TestConstraints::Set const after = TestConstraints::Next(before, order.on, order.off);
     botAI->testConstraints = after;
     botAI->SetWork(BotWork::Constraints, (after & TestConstraints::STATES) != 0);
@@ -190,15 +192,19 @@ void TravelOrders::ApplyConstraints(PlayerbotAI* botAI, Player* bot, TravelOrder
                      Planner::Goals::KindWord(kind), target);
     }
     // tactics (CF.335): the order's set is the mask before the row's apply reads it; a new set while the row stays on
-    // swaps the strategies here
+    // swaps the strategies here. The order's settings replace the bot's (Tune.h); the undo drops them
     if (order.on & TestConstraints::TACTICS)
     {
         uint32 const was = botAI->GetTacticMask();
         botAI->SetTacticMask(order.tactics);
+        botAI->testTune = order.tune;
         if (before & TestConstraints::TACTICS)
             SyncTacticStrategies(*bot, was, order.tactics);
     }
     TestConstraints::ChangeStates(STATE_OPS, *bot, before, after);
+    // What the bot reads now, when the order gave or took settings
+    if ((order.on | order.off) & TestConstraints::TACTICS && (hadTune || botAI->testTune))
+        LOG_INFO("playerbots", "[Route] {} tune: {}", bot->GetName(), Tune::Describe(botAI));
     std::string const set = TestConstraints::Format(after);
     uint32 const latencyMs = GetMSTimeDiffToNow(order.postedMs);
     LOG_INFO("playerbots", "[Route] {} constraints: {} (taken after {} ms)", bot->GetName(), set, latencyMs);

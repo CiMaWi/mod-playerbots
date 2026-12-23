@@ -76,6 +76,7 @@ constexpr bool Holds(spec::Kind kind, spec::Subject subject, spec::CooldownUse u
                 case spec::Subject::Party:
                 case spec::Subject::Totem:
                 case spec::Subject::Pet:
+                case spec::Subject::Tank:
                     return false;
             }
             return false;

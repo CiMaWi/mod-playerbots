@@ -13,7 +13,9 @@
 
 // The Shadow priest's combat (combat-foundation CFK4 b), one table at every level: rows in band order, the rotation
 // in the old list's order; a spell not learned yet stands unknown and the next row plays. The ranged role backs away
-// from an attacker (15.14). Desperate Prayer and Hymn of Hope stay, though Shadowform forbids them, as before (CF.20)
+// from an attacker (15.14). Desperate Prayer and Hymn of Hope stay, though Shadowform forbids them, as before (CF.20).
+// The damage rows hold the mana line before the form (KC.56, "damage mana"); in Shadowform they always spend. Before
+// the form it heals as any priest (KC.60)
 
 namespace priest
 {
@@ -21,31 +23,47 @@ inline constexpr auto ShadowRows = spec::Rows(
     // Survive: Dispersion beside Desperate Prayer, which the old list held at the same relevance
     spec::Defensive("dispersion", HealthTier::Critical), SurviveRows,
     // Dispel
-    CureRows,
+    CureRows, PurgeRows,
     // Interrupt
     spec::Interrupt("silence"), spec::Interrupt("silence on enemy healer", spec::Who::EnemyHealer),
     // Move: the shield needs no step out of Shadowform, which the spell allows (15.4)
     spec::Form("shadowform"),
     // Flight (awareness AS12b): the move tools, the racials, the hinders
-    race::RaceRows, FleeHinderRows,
+    race::RaceRows,
+    // Heal before the form (KC.60): Shadowform forbids these spells, so each row waits for it to be off
+    spec::Heal("flash heal on party", HealthTier::Low).When(spec::Lacks("shadowform")),
+    spec::Heal("heal on party", HealthTier::Low).When(spec::Lacks("shadowform")),
+    spec::Heal("lesser heal on party", HealthTier::Low).When(spec::Lacks("shadowform")),
+    spec::Heal("renew on party", HealthTier::Medium).When(spec::Lacks("shadowform")), FleeHinderRows,
     // Rotation
-    race::RaceCooldownRows, RotationRows, spec::Recover("dispersion", spec::ManaTier::Low), ManaRows,
+    ShieldRows, race::RaceCooldownRows, RotationRows, spec::Recover("dispersion", spec::ManaTier::Low), ManaRows,
+    InnerFireRows,
     // option "shadow aoe"
-    spec::Aoe("mind sear", spec::Centre::Target, 3).Option("shadow aoe"),
+    spec::Aoe("mind sear", spec::Centre::Target, 3).When(spec::Trigger("damage mana")).Option("shadow aoe"),
     // option "shadow debuff"
-    spec::Renewal("vampiric touch", spec::Subject::TargetMine).Option("shadow debuff"),
-    spec::Renewal("devouring plague", spec::Subject::TargetMine).Option("shadow debuff"),
-    spec::Renewal("shadow word: pain", spec::Subject::TargetMine).Option("shadow debuff"),
+    spec::Renewal("vampiric touch", spec::Subject::TargetMine)
+        .When(spec::Trigger("damage mana"))
+        .Option("shadow debuff"),
+    spec::Renewal("devouring plague", spec::Subject::TargetMine)
+        .When(spec::Trigger("damage mana"))
+        .Option("shadow debuff"),
+    spec::Renewal("shadow word: pain", spec::Subject::TargetMine)
+        .When(spec::Trigger("damage mana"))
+        .Option("shadow debuff"),
     // option "shadow aoe": the other attackers
-    spec::Renewal("shadow word: pain on attacker", spec::Subject::Target)
-        .Instead("shadow word: pain on attacker")
+    spec::Renewal("shadow word: pain on attacker", spec::Subject::Attacker)
+        .Effect("shadow word: pain")
+        .When(spec::Trigger("damage mana"))
         .Option("shadow aoe"),
-    spec::Renewal("vampiric touch on attacker", spec::Subject::Target)
-        .Instead("vampiric touch on attacker")
+    spec::Renewal("vampiric touch on attacker", spec::Subject::Attacker)
+        .Effect("vampiric touch")
+        .When(spec::Trigger("damage mana"))
         .Option("shadow aoe"),
     // Smite is Mind Flay's fall-back (INTERFACE 15.22), refused in Shadowform; Shadow Word: Death casts while moving
-    spec::Spender("mind blast"), spec::Spender("mind flay"), spec::Spender("smite"),
-    spec::Spender("shadow word: death"),
+    spec::Spender("mind blast").When(spec::Trigger("damage mana")),
+    spec::Spender("mind flay").When(spec::Trigger("damage mana")),
+    spec::Spender("smite").When(spec::Trigger("damage mana")),
+    spec::Spender("shadow word: death").When(spec::Trigger("damage mana")),
     // Filler: the wand, then the staff or mace
     spec::Filler("shoot").Requires(spec::Wields(spec::Gear::Wand)), spec::Filler("melee"));
 

@@ -10,6 +10,7 @@
 #include "PlayerbotAI.h"
 #include "RandomPlayerbotMgr.h"
 #include "Spell.h"
+#include "Timer.h"
 
 bool CanFishValue::Calculate()
 {
@@ -44,8 +45,8 @@ bool CanUseFishingBobberValue::Calculate()
 
             // Not ready yet → delay next check
             time_t bobberActiveTime = go->GetRespawnTime() - FISHING_BOBBER_READY_TIME;
-            if (bobberActiveTime > time(0))
-                botAI->SetNextCheckDelay((bobberActiveTime - time(0)) * IN_MILLISECONDS + 500);
+            if (bobberActiveTime > GetEpochTime().count())
+                botAI->SetNextCheckDelay((bobberActiveTime - GetEpochTime().count()) * IN_MILLISECONDS + 500);
             else
                 botAI->SetNextCheckDelay(1000);
 

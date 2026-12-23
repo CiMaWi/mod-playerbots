@@ -26,23 +26,9 @@ public:
     bool IsActive() override;
 };
 
-class SealTrigger : public BuffTrigger
-{
-public:
-    SealTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "seal") {}
-
-    bool IsActive() override;
-};
-
 // judgements
 
 // repentance triggers
-
-class HammerOfJusticeSnareTrigger : public RelieveTargetTrigger
-{
-public:
-    HammerOfJusticeSnareTrigger(PlayerbotAI* botAI) : RelieveTargetTrigger(botAI, "hammer of justice") {}
-};
 
 class ShadowResistanceAuraTrigger : public BuffTrigger
 {
@@ -123,20 +109,6 @@ public:
     NotSensingUndeadTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "not sensing undead") {}
 
     bool IsActive() override;
-};
-
-class BeaconOfLightOnMainTankTrigger : public BuffOnMainTankTrigger
-{
-public:
-    BeaconOfLightOnMainTankTrigger(PlayerbotAI* botAI)
-        : BuffOnMainTankTrigger(botAI, "beacon of light", true) {}
-};
-
-class SacredShieldOnMainTankTrigger : public BuffOnMainTankTrigger
-{
-public:
-    SacredShieldOnMainTankTrigger(PlayerbotAI* botAI)
-        : BuffOnMainTankTrigger(botAI, "sacred shield", false) {}
 };
 
 class HandOfFreedomOnPartyTrigger : public Trigger

@@ -27,6 +27,7 @@
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
 #include "Random.h"
+#include "RandomPlayerbotMgr.h"
 #include "SharedDefines.h"
 #include "StringConvert.h"
 #include "StringFormat.h"

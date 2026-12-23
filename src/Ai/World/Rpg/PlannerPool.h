@@ -11,7 +11,7 @@
 // Submit()s a Job; a worker runs the job's pure function of that snapshot (later also of immutable indexes); the
 // bot's own update TryTake()s the Result and Recheck()s it before use. Post() runs one-off background work. No game
 // object ever reaches a worker. Player-free, so tests/planner-pool-selftest.cpp runs PoolSelftest() on it; the
-// server's instance, FillSnapshot and the per-bot hook live in PlannerService.cpp.
+// server's instance and the per-bot hook live in PlannerService.cpp, FillSnapshot in PlannerFill.cpp.
 
 #include <algorithm>
 #include <array>

@@ -23,6 +23,7 @@
 #include "PvpCover.h"
 #include "Spell.h"
 #include "Steering.h"
+#include "Timer.h"
 #include "Unit.h"
 #include "WorldLog.h"
 
@@ -65,19 +66,19 @@ bool NoFailure(std::string_view reason)
 }
 }  // namespace
 
-LootTarget::LootTarget(ObjectGuid guid) : guid(guid), asOfTime(time(nullptr)) {}
+LootTarget::LootTarget(ObjectGuid guid) : guid(guid), asOfTime(GetEpochTime().count()) {}
 
 LootTarget::LootTarget(ObjectGuid guid, time_t asOfTime) : guid(guid), asOfTime(asOfTime) {}
 
 bool LootTarget::operator<(LootTarget const& other) const { return guid < other.guid; }
 
-bool LootTarget::IsReady() const { return std::chrono::steady_clock::now() >= _retryUntil; }
+bool LootTarget::IsReady() const { return Acore::Time::SteadyNow() >= _retryUntil; }
 
 void LootTarget::Defer()
 {
     _retryCount = std::min<uint8>(_retryCount + 1, MAX_LOOT_RETRY_ATTEMPTS);
-    _retryUntil = std::chrono::steady_clock::now() +
-                  std::min(LOOT_RETRY_MIN_DELAY * (1u << (_retryCount - 1)), LOOT_RETRY_MAX_DELAY);
+    _retryUntil =
+        Acore::Time::SteadyNow() + std::min(LOOT_RETRY_MIN_DELAY * (1u << (_retryCount - 1)), LOOT_RETRY_MAX_DELAY);
 }
 
 void LootTargetList::shrink(time_t fromTime)
@@ -504,7 +505,7 @@ bool LootObjectStack::Add(ObjectGuid guid, float reach)
         // Refresh instead of dropping the re-add, or the entry expires 30s after the first add
         // while the corpse is still there.
         LootTarget target = *itr;
-        target.asOfTime = time(nullptr);
+        target.asOfTime = GetEpochTime().count();
         target.reach = std::max(target.reach, reach);
         availableLoot.erase(itr);
         availableLoot.insert(target);
@@ -512,7 +513,7 @@ bool LootObjectStack::Add(ObjectGuid guid, float reach)
     }
 
     if (availableLoot.size() >= MAX_LOOT_OBJECT_COUNT)
-        availableLoot.shrink(time(nullptr) - 30);
+        availableLoot.shrink(GetEpochTime().count() - 30);
     // A target left for room stays here too (shrink): evicted, a later scan would open it and count its worth again
     if (availableLoot.size() >= MAX_LOOT_OBJECT_COUNT)
         std::erase_if(availableLoot, [](LootTarget const& target) { return target.IsReady() && !target.left.Left; });
@@ -745,7 +746,7 @@ void LootObjectStack::DeferLoot(ObjectGuid guid, std::string_view leftFor)
 
     LootTarget target = *itr;
     availableLoot.erase(itr);
-    target.asOfTime = time(nullptr);
+    target.asOfTime = GetEpochTime().count();
     target.Defer();
     availableLoot.insert(target);
 }
@@ -760,7 +761,7 @@ void LootObjectStack::LeaveLoot(ObjectGuid guid, uint32 stored)
         availableLoot.erase(itr);
     }
 
-    target.asOfTime = time(nullptr);
+    target.asOfTime = GetEpochTime().count();
     target.left.Leave(LootInteraction::FreeAfterStore(WorldTravel::FreeGeneralSlots(bot), stored));
     availableLoot.insert(target);
 }
@@ -838,7 +839,7 @@ LootObject LootObjectStack::GetLoot(float maxDistance) { return GetNearest(maxDi
 
 LootObject LootObjectStack::GetNearest(float maxDistance)
 {
-    availableLoot.shrink(time(nullptr) - 30);
+    availableLoot.shrink(GetEpochTime().count() - 30);
     if (!_chests.Empty())
         ChestStay();  // a chest of a stay that ended is an ordinary target again
 

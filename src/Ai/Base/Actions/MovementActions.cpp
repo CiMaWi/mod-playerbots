@@ -50,6 +50,7 @@
 #include "PositionValue.h"
 #include "PvpCover.h"
 #include "PvpTestCounters.h"
+#include "PvpValues.h"
 #include "Random.h"
 #include "ReachRule.h"
 #include "ServerFacade.h"
@@ -138,7 +139,7 @@ void MovementAction::CreateWp(Player* wpOwner, float x, float y, float z, float 
 
 bool MovementAction::JumpTo(uint32 mapId, float x, float y, float z, MovementPriority priority)
 {
-    if (Steering::Refuses(botAI))
+    if (Steering::Refuses(botAI, WalkKind(), getName()))
         return false;
     UpdateMovementState();
     if (!IsMovingAllowed())
@@ -265,7 +266,7 @@ bool MovementAction::MoveToLOS(WorldObject* target, bool ranged)
         botAI->TellError("All paths not in LOS");
 
     refusal = Refusal::NoLos;
-    refusalDetail = static_cast<uint32>(path.GetPath().size());
+    refusalDetail = path.GetPath().size();
     refusalPathType = type;
     refusalYards = path.GetPath().empty()
                        ? 0.0f
@@ -592,7 +593,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
                             bool backwards)
 {
     lastSearch = SearchEnd{};
-    if (Steering::Refuses(botAI))
+    if (Steering::Refuses(botAI, WalkKind(), getName()))
     {
         refusal = Refusal::Refused;
         return false;
@@ -839,7 +840,7 @@ bool TrackChasePoint(PlayerbotAI* botAI, Player* bot, Unit* target, float reach,
 
 bool MovementAction::ReachCombatTo(Unit* target, float distance)
 {
-    if (!IsMovingAllowed(target))
+    if (!IsMovingAllowed(target) || IsHiddenEnemyPlayer(bot, target))
         return false;
 
     float tx = target->GetPositionX();
@@ -1232,7 +1233,7 @@ void MovementAction::UpdateMovementState()
 
 bool MovementAction::Follow(Unit* target, float distance, float angle)
 {
-    if (Steering::Refuses(botAI))
+    if (Steering::Refuses(botAI, WalkKind(), getName()))
         return false;
     UpdateMovementState();
 
@@ -1343,7 +1344,7 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
 
 bool MovementAction::ChaseTo(WorldObject* obj, float distance)
 {
-    if (Steering::Refuses(botAI))
+    if (Steering::Refuses(botAI, WalkKind(), getName()))
         return false;
     if (!IsMovingAllowed())
     {
@@ -1771,14 +1772,24 @@ bool MovementAction::GrantFightRow(Steering::FightRow row, std::uint64_t anchorI
     return true;
 }
 
+// The enemy the flee action leaves (VP4): the one the bot steps back from; for a melee bot or a tank, which has none
+// and flees only when ordered to (the bridge), its target, unless that is an enemy player it does not perceive
+static Unit* FleeEnemy(PlayerbotAI* botAI)
+{
+    if (Unit* const enemy = Steering::BackEnemy(botAI))
+        return enemy;
+    Unit* const target = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
+    return IsHiddenEnemyPlayer(botAI->GetBot(), target) ? nullptr : target;
+}
+
 // FP2 (CF13g): in a fight the back row keeps the bot out of the enemy's reach while that gains something
 // (FightPlaceRules: FightBack); outside one it runs as before
 bool FleeAction::Execute(Event /*event*/)
 {
     granted = false;
-    Unit* target = AI_VALUE(Unit*, "current target");
-    if (!(target && GrantFightRow(Steering::FightRow::Back, 0)) &&
-        !MoveAway(target, sPlayerbotAIConfig.FleeDistance, true))
+    Unit* enemy = FleeEnemy(botAI);
+    if (!(enemy && GrantFightRow(Steering::FightRow::Back, 0)) &&
+        !MoveAway(enemy, sPlayerbotAIConfig.FleeDistance, true))
         return false;
 
     // G3a: fleeRuns (both arms of a counted match; the Kite tactic zeroes flee for a bot that knows it, DT.3)
@@ -1791,11 +1802,8 @@ bool FleeAction::isUseful()
     if (bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL) != nullptr)
         return false;
 
-    Unit* target = AI_VALUE(Unit*, "current target");
-    if (target && target->IsInWorld() && !bot->IsWithinMeleeRange(target))
-        return false;
-
-    return true;
+    Unit* enemy = FleeEnemy(botAI);
+    return !enemy || bot->IsWithinMeleeRange(enemy);
 }
 
 namespace

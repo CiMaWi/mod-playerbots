@@ -199,6 +199,45 @@ void RunSkillGrowthChecks(Check&& check)
                   std::to_string(rise[knowledge] / Bots) + ", wisdom " + std::to_string(rise[wisdom] / Bots) +
                   ", dexterity " + std::to_string(rise[dexterity] / Bots));
     }
+
+    // 5. The load: with growth on, a saved skill between the first roll and the potential stays; one above or below
+    //    becomes the first roll. With growth off it is always the first roll. The count equals the rows kept
+    for (bool growthOn : {true, false})
+    {
+        uint32 grownCount = 0;
+        uint32 kept = 0;
+        uint32 expectedKept = 0;
+        uint32 wrongBetween = 0;
+        uint32 wrongAbove = 0;
+        uint32 wrongBelow = 0;
+        for (uint32 bot = 0; bot < Bots; ++bot)
+        {
+            uint8 const first = static_cast<uint8>(1 + bot % SKILL_GROWTH_MAX_SKILL);
+            uint8 const potential = SkillGrowthPotential(first, FirstGuid + bot, params);
+            expectedKept += growthOn ? potential - first : 0;
+            for (uint32 row = 1; row <= 100; ++row)
+            {
+                uint8 const saved = static_cast<uint8>(row);
+                SkillAtLoad const loaded = ChooseSkillAtLoad(saved, first, potential, growthOn);
+                grownCount += loaded.Grown ? 1 : 0;
+                kept += saved != first && loaded.Skill == saved ? 1 : 0;
+                if (saved < first)
+                    wrongBelow += loaded.Skill != first ? 1 : 0;
+                else if (saved > potential)
+                    wrongAbove += loaded.Skill != first ? 1 : 0;
+                else
+                    wrongBetween += loaded.Skill != (growthOn ? saved : first) ? 1 : 0;
+            }
+        }
+
+        std::string const name = growthOn ? "load, growth on: " : "load, growth off: ";
+        check(!wrongBetween, name + std::to_string(wrongBetween) + " wrong between first roll and potential");
+        check(!wrongAbove, name + std::to_string(wrongAbove) + " wrong above the potential");
+        check(!wrongBelow, name + std::to_string(wrongBelow) + " wrong below the first roll");
+        check(grownCount == kept && kept == expectedKept, name + "count " + std::to_string(grownCount) +
+                                                              ", rows kept " + std::to_string(kept) + ", expected " +
+                                                              std::to_string(expectedKept));
+    }
 }
 
 #endif

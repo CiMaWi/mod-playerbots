@@ -226,12 +226,30 @@ SpellInfo const* TriggeredBy(SpellInfo const* spellInfo, uint8 i)
     return triggers && effect.TriggerSpell ? sSpellMgr->GetSpellInfo(effect.TriggerSpell) : nullptr;
 }
 
+// The first spell of the totem an effect summons, which the core casts when the totem stands (Totem::InitSummon)
+SpellInfo const* TotemSpellOf(SpellInfo const* spellInfo)
+{
+    for (SpellEffectInfo const& effect : spellInfo->Effects)
+    {
+        if (effect.Effect != SPELL_EFFECT_SUMMON)
+            continue;
+        SummonPropertiesEntry const* const properties = sSummonPropertiesStore.LookupEntry(effect.MiscValueB);
+        if (!properties || properties->Type != SUMMON_TYPE_TOTEM)
+            continue;
+        if (CreatureTemplate const* const totem = sObjectMgr->GetCreatureTemplate(effect.MiscValue))
+            return totem->spells[0] ? sSpellMgr->GetSpellInfo(totem->spells[0]) : nullptr;
+    }
+    return nullptr;
+}
+
 // The levels of triggered spells a spell without an area of its own is followed (CF.172 (2): Starfall's stars)
 constexpr uint8 TRIGGER_LEVELS = 2;
 
 // The spell whose area a cast makes (CF.172 (2), CF.301) and its view: the spell itself when its effects make an area
 // (damageOnly: those that damage), else the first spell its effects trigger whose view makes one, followed at most
-// TRIGGER_LEVELS levels (damageOnly: the effects that damage or pick enemies). nullptr for no area
+// TRIGGER_LEVELS levels (damageOnly: the effects that damage or pick enemies). A totem's spell is the first such level
+// (Magma Totem: its passive, then its pulse; damageOnly: the effects that damage alone, for a totem that only taunts or
+// slows breaks no control). nullptr for no area
 SpellInfo const* AreaSpellOf(Unit* caster, SpellInfo const* spellInfo, bool damageOnly, AreaRules::SpellView& view)
 {
     if (!spellInfo)
@@ -247,13 +265,17 @@ SpellInfo const* AreaSpellOf(Unit* caster, SpellInfo const* spellInfo, bool dama
     for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
         if (SpellInfo const* const triggered = TriggeredBy(spellInfo, i))
             level[count++] = triggered;
+    SpellInfo const* const totemSpell = count ? nullptr : TotemSpellOf(spellInfo);
+    if (totemSpell)
+        level[count++] = totemSpell;
+    Keep const keep = !damageOnly ? Keep::All : totemSpell ? Keep::Damage : Keep::DamageOrEnemies;
     for (uint8 depth = 0; depth < TRIGGER_LEVELS; ++depth)
     {
         std::array<SpellInfo const*, MAX_SPELL_EFFECTS * MAX_SPELL_EFFECTS> next{};
         std::size_t nextCount = 0;
         for (std::size_t k = 0; k < count; ++k)
         {
-            AreaRules::SpellView const found = ViewOf(caster, level[k], damageOnly ? Keep::DamageOrEnemies : Keep::All);
+            AreaRules::SpellView const found = ViewOf(caster, level[k], keep);
             if (AreaRules::ShapeOf(found).kind != AreaRules::ShapeKind::Default)
             {
                 view = found;
@@ -365,7 +387,7 @@ Unit* GroundPlaceOf(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit* target
     ObjectGuid const best =
         botAI->GetAiObjectContext()->GetValue<ObjectGuid>("area ground", static_cast<int32>(spellInfo->Id))->Get();
     Unit* const unit = botAI->GetUnit(best);
-    return unit ? unit : target;
+    return unit && botAI->GetBot()->CanSeeOrDetect(unit) ? unit : target;
 }
 
 std::uint8_t HeldInCastArea(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit* target, AreaRules::Point const* point,
