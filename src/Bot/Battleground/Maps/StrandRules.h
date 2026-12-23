@@ -268,8 +268,8 @@ private:
         if (!most || !hands)
             return std::nullopt;
 
-        float const near = Straight(from, goal) - passed;
-        int const onTheWay = Group(gate, [&](Member const& member) { return Straight(member.At, goal) < near; });
+        float const closer = Straight(from, goal) - passed;
+        int const onTheWay = Group(gate, [&](Member const& member) { return Straight(member.At, goal) < closer; });
         Gathering& gathering = _gatherings[gate];
         if (onTheWay >= (gathering.LeftMs ? gathering.Fewest : std::min(few, hands)) ||
             (gathering.LeftMs && _state.NowMs - *gathering.LeftMs < setsOut))
