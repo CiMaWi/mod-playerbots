@@ -507,6 +507,7 @@ Playerbots.ApplyInstanceStrategies = 1
 # Console: .playerbots encounter list | learn <id> | forget <id> (learn and forget: GM)
 # cleared = only the opened encounters
 # all = every encounter
+# A bot uses the parts of a dungeon or raid strategy only for the encounters it knows, from its next entry on.
 # Default: cleared
 Playerbots.EncounterKnowledge = cleared
 

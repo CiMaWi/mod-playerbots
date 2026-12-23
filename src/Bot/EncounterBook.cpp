@@ -63,7 +63,7 @@ void EncounterBook::Load()
             if (DungeonEncounterList const* encounters =
                     sObjectMgr->GetDungeonEncounterList(map, Difficulty(difficulty)))
                 for (DungeonEncounter const* encounter : *encounters)
-                    _book.Add(encounter->dbcEntry->id,
+                    _book.Add(encounter->dbcEntry->id, difficulty,
                               {map, static_cast<uint32>(encounter->creditType), encounter->creditEntry});
 
     if (QueryResult result = PlayerbotsDatabase.Query(
@@ -98,6 +98,7 @@ void EncounterBook::Publish()
     auto view = std::make_shared<View>();
     view->All = _knowledge == Knowledge::All;
     view->Opened = _book.Opened();
+    view->OpenedInstances = _book.OpenedInstances();
     viewSlot.Publish(std::move(view));
 }
 

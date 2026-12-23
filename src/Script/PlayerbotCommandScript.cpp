@@ -34,6 +34,7 @@
 #include "DungeonCatalog.h"
 #include "DungeonRunMgr.h"
 #include "EncounterBook.h"
+#include "EncounterGateCheck.h"
 #include "EventLog.h"
 #include "EventLogFormat.h"
 #include "FightListValue.h"
@@ -317,6 +318,9 @@ public:
             {"list", EncounterBook::HandleListCommand, SEC_PLAYER, Console::Yes},
             {"learn", EncounterBook::HandleLearnCommand, SEC_GAMEMASTER, Console::Yes},
             {"forget", EncounterBook::HandleForgetCommand, SEC_GAMEMASTER, Console::Yes},
+            // WPE22: read only, but they read bots' engines, which only the world thread's console may
+            {"check", EncounterGateCheck::HandleCheckCommand, SEC_CONSOLE, Console::Yes},
+            {"bot", EncounterGateCheck::HandleBotCommand, SEC_CONSOLE, Console::Yes},
         };
 
         static ChatCommandTable playerbotsCommandTable = {

@@ -12,9 +12,11 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 // The rules of the encounter book (living-world pve-development WPE21, EncounterBook.cpp): which clear counts, and
@@ -79,14 +81,28 @@ inline std::optional<Knowledge> KnowledgeOf(std::string_view word)
     return std::nullopt;
 }
 
+using Instance = std::pair<uint32_t, uint32_t>;  // map and difficulty
+
+// What bots know at one moment. A holder keeps its copy however often the book changes meanwhile
+struct View
+{
+    bool All = false;                       // Playerbots.EncounterKnowledge = all
+    std::unordered_set<uint32_t> Opened{};  // DungeonEncounter ids, those of every difficulty
+    std::set<Instance> OpenedInstances{};   // those with every encounter of that difficulty opened
+
+    bool Knows(uint32_t encounter) const { return All || Opened.contains(encounter); }
+    bool KnowsInstance(Instance const& instance) const { return All || OpenedInstances.contains(instance); }
+};
+
 class Book
 {
 public:
-    // The catalogue: every encounter id with its key
-    void Add(uint32_t encounter, Key const& key)
+    // The catalogue: every encounter id with its difficulty and its key
+    void Add(uint32_t encounter, uint32_t difficulty, Key const& key)
     {
         _keys[encounter] = key;
         _encounters[key].push_back(encounter);
+        _instances[{key.Map, difficulty}].push_back(key);
     }
 
     bool Exists(uint32_t encounter) const { return _keys.contains(encounter); }
@@ -139,9 +155,19 @@ public:
         return opened;
     }
 
+    std::set<Instance> OpenedInstances() const
+    {
+        std::set<Instance> opened;
+        for (auto const& [instance, keys] : _instances)
+            if (std::all_of(keys.begin(), keys.end(), [&](Key const& key) { return _clears.contains(key); }))
+                opened.insert(instance);
+        return opened;
+    }
+
 private:
     std::unordered_map<uint32_t, Key> _keys;
     std::map<Key, std::vector<uint32_t>> _encounters;
+    std::map<Instance, std::vector<Key>> _instances;
     std::map<Key, Clear> _clears;
 };
 }  // namespace EncounterBookRules

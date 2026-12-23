@@ -35,17 +35,8 @@ GuidSet GatherStrategyTargetExclusions(PlayerbotAI* botAI, TargetValueExclusionT
         }
     }
 
-    if (!botAI->HasTargetExclusions())
-        return exclusions;
-
-    for (auto const& strategyName : botAI->GetStrategies(BOT_STATE_COMBAT))
-    {
-        Strategy* strategy = botAI->GetStrategy(strategyName, BOT_STATE_COMBAT);
-        if (!strategy)
-            continue;
-
+    for (Strategy* strategy : botAI->GetExcludingStrategies())
         strategy->AppendTargetExclusions(exclusions, type);
-    }
 
     return exclusions;
 }

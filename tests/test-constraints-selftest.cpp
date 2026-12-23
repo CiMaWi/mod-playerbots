@@ -477,6 +477,15 @@ bool RowWorks(Row const& row)
     if (name == "nofar")
         return untouched && FarHeld(NOFAR) && FarHeld(HOLD | NOFAR) && !FarHeld(0) && !FarHeld(STATES & ~NOFAR) &&
                !FarHeld(HOLD) && !(NOFAR & HOLD) && !EndsStatus(0, NOFAR);
+    // Only the two rows replace what the server lets the bot know of the encounters, none before all (pve-development
+    // WPE22): nothing on the bot changes, the hold never sets them, they end no status
+    if (name == "knowsall")
+        return untouched && KnowsEncounters(KNOWSALL) == true && KnowsEncounters(HOLD | KNOWSALL) == true &&
+               !KnowsEncounters(0) && !KnowsEncounters(STATES & ~(KNOWSALL | KNOWSNONE)) && !KnowsEncounters(HOLD) &&
+               !(KNOWSALL & HOLD) && !EndsStatus(0, KNOWSALL);
+    if (name == "knowsnone")
+        return untouched && KnowsEncounters(KNOWSNONE) == false && KnowsEncounters(KNOWSALL | KNOWSNONE) == false &&
+               !(KNOWSNONE & HOLD) && !EndsStatus(0, KNOWSNONE);
     // A bot forms questing groups while free forming is on, an isolated one only under qgroups (groups and guilds
     // WS13c, WS.31, WS.45; consolidation-3 CN19b): nothing on the bot changes, the hold never sets it, ends no status
     if (name == "qgroups")
@@ -694,7 +703,8 @@ void TestTable()
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
               "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, pullwait, notaunt, "
-              "asks, earnhour, tactics, shortbound, nozonedraw, isolated, questonly, nofar",
+              "asks, earnhour, tactics, shortbound, nozonedraw, isolated, questonly, nofar, "
+              "knowsall, knowsnone",
           "names: every row for refusals");
     // The offer rule (test-tools-4 TV.8): a free bot reads the offers with no crew, an isolated bot its crew's
     Check(ReadsOffer(0, 0, 0) && ReadsOffer(HOLD, 0, 0), "offers: a free bot reads an offer with no crew");

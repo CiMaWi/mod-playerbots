@@ -60,6 +60,19 @@ by racing existing actions, and nothing at or above the pull sequence.
   trigger fires and every rotation spell is on cooldown executes nothing, and a bot that has
   not yet started auto-attack or wanding contributes nothing until a trigger fires.
 
+## Encounter tables of instance strategies
+
+A bot plays with the rules of an encounter only when a person cleared it (`src/Bot/Engine/EncounterGate.h`,
+`Playerbots.EncounterKnowledge`). A dungeon or raid strategy returns its table from `GetEncounterTable()`: one row for
+each trigger, multiplier and target exclusion with its `DungeonEncounter` id, or `GENERAL` for ground danger, devices on
+the way and creatures of no encounter. A rule of several encounters has a row for each. Without a table the bot gets the
+strategy only when every encounter of its instance is open.
+
+- A new rule of a strategy with a table needs its row. `tests/encounter-gate-selftest.cpp` reads the names from the
+  source: write them as literals and add nodes with `triggers.push_back(new TriggerNode("...", ...))`.
+- `AppendTargetExclusions` of such a strategy adds targets only through `Exclude(exclusions, "<row>", guid)`.
+- A new instance strategy needs a line in `src/Bot/InstanceStrategies.h`.
+
 ## Words of the spec tables about an enemy player
 
 A row of a spec table (`src/Bot/Engine/Table/SpecTable.h`) holds up to four terms. The terms below read what the bot has

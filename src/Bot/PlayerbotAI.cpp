@@ -58,6 +58,7 @@
 #include "DispelFacts.h"
 #include "DruidAiObjectContext.h"
 #include "EmoteAction.h"
+#include "EncounterBook.h"
 #include "EnemyPicture.h"
 #include "Engine.h"
 #include "EquipPushRecord.h"
@@ -79,6 +80,7 @@
 #include "GuildMgr.h"
 #include "HeldTrip.h"
 #include "HiddenMemory.h"
+#include "InstanceStrategies.h"
 #include "ItemBuffRules.h"
 #include "ItemUsable.h"
 #include "ItemUse.h"
@@ -2615,173 +2617,67 @@ std::vector<std::string> PlayerbotAI::GetStrategies(BotState type)
 
 void PlayerbotAI::ApplyInstanceStrategies(uint32 mapId, bool tellMaster)
 {
-    static const std::vector<std::string> allInstanceStrategies =
+    TakeEncounterKnowledge();
+    for (InstanceStrategies::Entry const& entry : InstanceStrategies::ENTRIES)
     {
-        "aq20", "aq40", "blacktemple", "bwl", "gruulslair", "hyjal", "icc", "karazhan", "magtheridon",
-        "maraudon", "moltencore", "naxx", "onyxia", "rs", "ssc", "sunwell", "tbc-ac", "tbc-mech", "tbc-mgt",
-        "tbc-ramp", "tbc-seth", "tbc-ub", "tempestkeep", "ulduar", "voa", "wotlk-an", "wotlk-cos",
-        "wotlk-dtk", "wotlk-eoe", "wotlk-fos", "wotlk-gd", "wotlk-hol", "wotlk-hos", "wotlk-nex",
-        "wotlk-occ", "wotlk-ok", "wotlk-os", "wotlk-pos", "wotlk-toc", "wotlk-uk", "wotlk-up",
-        "wotlk-vh", "zulaman", "zulgurub"
-    };
-
-    for (std::string const& strat : allInstanceStrategies)
-    {
-        engines[BOT_STATE_COMBAT]->removeStrategy(strat);
-        engines[BOT_STATE_NON_COMBAT]->removeStrategy(strat);
+        engines[BOT_STATE_COMBAT]->removeStrategy(std::string(entry.Name));
+        engines[BOT_STATE_NON_COMBAT]->removeStrategy(std::string(entry.Name));
     }
 
-    std::string strategyName;
-    switch (mapId)
-    {
-        case 249:
-            strategyName = "onyxia";  // Onyxia's Lair
-            break;
-        case 309:
-            strategyName = "zulgurub";  // Zul'Gurub
-            break;
-        case 349:
-            strategyName = "maraudon";  // Maraudon
-            break;
-        case 409:
-            strategyName = "moltencore";  // Molten Core
-            break;
-        case 469:
-            strategyName = "bwl";  // Blackwing Lair
-            break;
-        case 509:
-            strategyName = "aq20";  // Ruins of Ahn'Qiraj
-            break;
-        case 531:
-            strategyName = "aq40";  // Temple of Ahn'Qiraj
-            break;
-        case 532:
-            strategyName = "karazhan";  // Karazhan
-            break;
-        case 533:
-            strategyName = "naxx";  // Naxxramas
-            break;
-        case 534:
-            strategyName = "hyjal";  // The Battle for Mount Hyjal (Hyjal Summit)
-            break;
-        case 543:
-            strategyName = "tbc-ramp";  // Hellfire Citadel: Hellfire Ramparts
-            break;
-        case 544:
-            strategyName = "magtheridon";  // Magtheridon's Lair
-            break;
-        case 546:
-            strategyName = "tbc-ub";  // Coilfang Reservoir: The Underbog
-            break;
-        case 548:
-            strategyName = "ssc";  // Serpentshrine Cavern
-            break;
-        case 550:
-            strategyName = "tempestkeep";  // Tempest Keep: The Eye
-            break;
-        case 556:
-            strategyName = "tbc-seth";  // Auchindoun: Sethekk Halls
-            break;
-        case 554:
-            strategyName = "tbc-mech";  // Tempest Keep: The Mechanar
-            break;
-        case 558:
-            strategyName = "tbc-ac";  // Auchindoun: Auchenai Crypts
-            break;
-        case 564:
-            strategyName = "blacktemple";  // Black Temple
-            break;
-        case 565:
-            strategyName = "gruulslair";  // Gruul's Lair
-            break;
-        case 568:
-            strategyName = "zulaman";  // Zul'Aman
-            break;
-        case 574:
-            strategyName = "wotlk-uk";  // Utgarde Keep
-            break;
-        case 575:
-            strategyName = "wotlk-up";  // Utgarde Pinnacle
-            break;
-        case 576:
-            strategyName = "wotlk-nex";  // The Nexus
-            break;
-        case 578:
-            strategyName = "wotlk-occ";  // The Oculus
-            break;
-        case 580:
-            strategyName = "sunwell";  // Sunwell Plateau
-            break;
-        case 585:
-            strategyName = "tbc-mgt";  // Magisters' Terrace
-            break;
-        case 595:
-            strategyName = "wotlk-cos";  // The Culling of Stratholme
-            break;
-        case 599:
-            strategyName = "wotlk-hos";  // Halls of Stone
-            break;
-        case 600:
-            strategyName = "wotlk-dtk";  // Drak'Tharon Keep
-            break;
-        case 601:
-            strategyName = "wotlk-an";  // Azjol-Nerub
-            break;
-        case 602:
-            strategyName = "wotlk-hol";  // Halls of Lightning
-            break;
-        case 603:
-            strategyName = "ulduar";  // Ulduar
-            break;
-        case 604:
-            strategyName = "wotlk-gd";  // Gundrak
-            break;
-        case 608:
-            strategyName = "wotlk-vh";  // Violet Hold
-            break;
-        case 615:
-            strategyName = "wotlk-os";  // Obsidian Sanctum
-            break;
-        case 616:
-            strategyName = "wotlk-eoe";  // Eye Of Eternity
-            break;
-        case 619:
-            strategyName = "wotlk-ok";  // Ahn'kahet: The Old Kingdom
-            break;
-        case 624:
-            strategyName = "voa";  // Vault of Archavon
-            break;
-        case 631:
-            strategyName = "icc";  // Icecrown Citadel
-            break;
-        case 632:
-            strategyName = "wotlk-fos";  // The Forge of Souls
-            break;
-        case 650:
-            strategyName = "wotlk-toc";  // Trial of the Champion
-            break;
-        case 658:
-            strategyName = "wotlk-pos";  // Pit of Saron
-            break;
-        case 724:
-            strategyName = "rs";  // Ruby Sanctum
-            break;
-        default:
-            break;
-    }
-
-    if (strategyName.empty())
+    std::string const strategyName(InstanceStrategies::NameOf(mapId));
+    MapEntry const* mapEntry = sMapStore.LookupEntry(mapId);
+    if (strategyName.empty() && !(mapEntry && mapEntry->IsDungeon()))
         return;
+
+    // Without a table the whole strategy waits for the last encounter of its instance: scripts ask HasStrategy
+    Strategy const* strategy = strategyName.empty() ? nullptr : aiObjectContext->GetStrategy(strategyName);
+    if (!strategy || (strategy->GetEncounterTable().empty() && !EncounterGateOf(*strategy, mapId).InstanceKnown))
+    {
+        // Another module's strategy reads the map when it is built (mod-dungeon-clear's target exclusions)
+        engines[BOT_STATE_COMBAT]->Init();
+        engines[BOT_STATE_NON_COMBAT]->Init();
+        return;
+    }
 
     engines[BOT_STATE_COMBAT]->addStrategy(strategyName);
     engines[BOT_STATE_NON_COMBAT]->addStrategy(strategyName);
 
-    if (tellMaster && !strategyName.empty())
+    if (tellMaster)
     {
         std::ostringstream out;
         out << "Added " << strategyName << " instance strategy";
         TellMasterNoFacing(out.str());
     }
+}
+
+void PlayerbotAI::TakeEncounterKnowledge()
+{
+    Map const* map = bot->FindMap();
+    if (!map || (encounterKnowledge.View && encounterKnowledge.Map == map->GetId() &&
+                 encounterKnowledge.Instance == map->GetInstanceId()))
+        return;
+
+    static auto const everything =
+        std::make_shared<EncounterBookRules::View const>(EncounterBookRules::View{.All = true});
+    static auto const nothing = std::make_shared<EncounterBookRules::View const>();
+    std::optional<bool> const tested = TestConstraints::KnowsEncounters(testConstraints);
+    encounterKnowledge.View = tested ? (*tested ? everything : nothing) : EncounterBook::Instance().Current();
+    encounterKnowledge.Map = map->GetId();
+    encounterKnowledge.Instance = map->GetInstanceId();
+    // A raid's heroic modes have no encounters of their own: those of the size count (Map::UpdateEncounterState)
+    encounterKnowledge.Difficulty = map->IsRaid() ? map->GetDifficulty() % 2 : map->GetDifficulty();
+}
+
+EncounterBookRules::View const& PlayerbotAI::GetEncounterKnowledge() const
+{
+    static EncounterBookRules::View const nothing;
+    return encounterKnowledge.View ? *encounterKnowledge.View : nothing;
+}
+
+EncounterGate::Gate PlayerbotAI::EncounterGateOf(Strategy const& strategy, uint32 mapId) const
+{
+    EncounterBookRules::View const& view = GetEncounterKnowledge();
+    return {strategy.GetEncounterTable(), view.KnowsInstance({mapId, encounterKnowledge.Difficulty}), view};
 }
 
 bool PlayerbotAI::IsInNonRaidDungeon() const
@@ -2792,7 +2688,13 @@ bool PlayerbotAI::IsInNonRaidDungeon() const
 
 bool PlayerbotAI::HasTargetExclusions() const
 {
-    return engines[BOT_STATE_COMBAT] && engines[BOT_STATE_COMBAT]->HasTargetExclusions();
+    return !GetExcludingStrategies().empty();
+}
+
+std::vector<Strategy*> const& PlayerbotAI::GetExcludingStrategies() const
+{
+    static std::vector<Strategy*> const none;
+    return engines[BOT_STATE_COMBAT] ? engines[BOT_STATE_COMBAT]->GetExcludingStrategies() : none;
 }
 
 bool PlayerbotAI::DoSpecificAction(std::string const name, Event event, bool silent, std::string const qualifier)

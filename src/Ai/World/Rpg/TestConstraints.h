@@ -10,6 +10,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -206,6 +207,11 @@ constexpr Set QUESTONLY = Bit(66);
 // the planner offers no move to a far place (events WHE3d), so a case's bot plans the quests where the case put it (bit
 // 67)
 constexpr Set NOFAR = Bit(67);
+// pve-development WPE22: what the bot knows of the encounters at its next entry into an instance, in place of
+// Playerbots.EncounterKnowledge and the book: every one, or none (none wins), so both sides of a comparison share one
+// server start (bits 68 and 69)
+constexpr Set KNOWSALL = Bit(68);
+constexpr Set KNOWSNONE = Bit(69);
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
 enum class Kind : std::uint8_t
@@ -360,6 +366,12 @@ constexpr Row ROWS[] = {
      "nothing to apply"},
     {"nofar", Kind::Other, NOFAR,
      "planner's ranking (AddFarRoute): no option moves the lone bot to a far place's quests; nothing to apply"},
+    {"knowsall", Kind::Other, KNOWSALL,
+     "map entry (PlayerbotAI::TakeEncounterKnowledge): the bot knows every encounter from its next entry on; nothing "
+     "to apply"},
+    {"knowsnone", Kind::Other, KNOWSNONE,
+     "map entry (PlayerbotAI::TakeEncounterKnowledge): the bot knows no encounter from its next entry on; nothing to "
+     "apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -600,6 +612,16 @@ inline bool DrawHeld(Set set) { return (set & NODRAW) != 0; }
 inline bool ZoneDrawHeld(Set set) { return (set & NOZONEDRAW) != 0; }
 // nofar, read where the planner's situation is built (Goals::Situation::noFar; nothing to apply or undo)
 inline bool FarHeld(Set set) { return (set & NOFAR) != 0; }
+// knowsall and knowsnone, read where the bot copies what it knows of the encounters (nothing to apply or undo); none:
+// the setting and the book decide
+inline std::optional<bool> KnowsEncounters(Set set)
+{
+    if (set & KNOWSNONE)
+        return false;
+    if (set & KNOWSALL)
+        return true;
+    return std::nullopt;
+}
 // quickorder, read where an order starts (NewRpgQuest.cpp StartOrder sets QuestOrderRun::quick; nothing to apply or
 // undo): a test's field order ends by its stay, paid wait or look time in a quarter of their length
 inline bool OrdersQuickened(Set set) { return (set & QUICKORDER) != 0; }

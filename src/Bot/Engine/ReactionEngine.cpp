@@ -60,12 +60,10 @@ void ReactionEngine::Init()
     Reset();
     ++buildCount;
 
-    hasTargetExclusions = false;
     for (auto& pair : strategies)
     {
         Strategy* strategy = pair.second;
         strategyTypeMask |= strategy->GetType();
-        hasTargetExclusions |= strategy->HasTargetExclusions();
         strategy->builtFor = state;
         strategy->InitReactionMultipliers(multipliers);
         strategy->InitReactionTriggers(triggers);

@@ -9,7 +9,6 @@
 
 #include <memory>
 #include <mutex>
-#include <unordered_set>
 #include <vector>
 
 #include "Define.h"
@@ -24,14 +23,7 @@ class Map;
 class EncounterBook
 {
 public:
-    // What bots know at one moment. A holder keeps its copy however often the book changes meanwhile
-    struct View
-    {
-        bool All = false;                   // Playerbots.EncounterKnowledge = all
-        std::unordered_set<uint32> Opened;  // DungeonEncounter ids, those of every difficulty
-
-        bool Knows(uint32 encounter) const { return All || Opened.contains(encounter); }
-    };
+    using View = EncounterBookRules::View;
 
     static EncounterBook& Instance()
     {

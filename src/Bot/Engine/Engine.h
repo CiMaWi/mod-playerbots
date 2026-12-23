@@ -92,7 +92,9 @@ public:
 
     void removeActionExecutionListener(ActionExecutionListener* listener) { actionExecutionListeners.Remove(listener); }
     bool HasStrategyType(StrategyType type) { return strategyTypeMask & type; }
-    bool HasTargetExclusions() const { return hasTargetExclusions; }
+    // The strategies whose target exclusions the bot plays with, as of the last Init
+    std::vector<Strategy*> const& GetExcludingStrategies() const { return excludingStrategies; }
+    std::vector<TriggerNode*> const& GetTriggers() const { return triggers; }
     std::vector<Multiplier*> const& GetMultipliers() const { return multipliers; }
     // Counts Init calls: a change means the strategies' InitTriggers ran again
     uint32 GetBuildCount() const { return buildCount; }
@@ -137,7 +139,7 @@ protected:
     std::string lastAction;
     std::string lastTried;
     uint32 strategyTypeMask;
-    bool hasTargetExclusions = false;
+    std::vector<Strategy*> excludingStrategies;
     uint32 buildCount = 0;
     // FP2 (CF13c, CF13g): per row of the fight source (Steering::FightRow), the permission that last switched it on;
     // its multipliers are asked at every check while the row is on (the action lives in the AI's context)

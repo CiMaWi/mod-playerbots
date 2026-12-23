@@ -9,6 +9,63 @@
 #include "BWLMultipliers.h"
 #include "Playerbots.h"
 
+namespace
+{
+using EncounterGate::GENERAL;
+using EncounterGate::Kind;
+
+// DungeonEncounter ids
+enum Encounters : uint32
+{
+    ENCOUNTER_RAZORGORE = 610,
+    ENCOUNTER_VAELASTRASZ = 611,
+    ENCOUNTER_BROODLORD_LASHLAYER = 612,
+    ENCOUNTER_FIREMAW = 613,
+    ENCOUNTER_EBONROC = 614,
+    ENCOUNTER_FLAMEGOR = 615,
+    ENCOUNTER_CHROMAGGUS = 616,
+    ENCOUNTER_NEFARIAN = 617
+};
+
+constexpr EncounterGate::Row ENCOUNTER_TABLE[] = {
+    {Kind::Trigger, "often", ENCOUNTER_FIREMAW},
+    {Kind::Trigger, "often", ENCOUNTER_EBONROC},
+    {Kind::Trigger, "often", ENCOUNTER_FLAMEGOR},
+    {Kind::Trigger, "often", ENCOUNTER_NEFARIAN},
+    {Kind::Trigger, "bwl suppression device", GENERAL},
+    {Kind::Trigger, "bwl razorgore fire resistance", ENCOUNTER_RAZORGORE},
+    {Kind::Trigger, "bwl razorgore not mind controlled", ENCOUNTER_RAZORGORE},
+    {Kind::Trigger, "bwl vaelastrasz fire resistance", ENCOUNTER_VAELASTRASZ},
+    {Kind::Trigger, "bwl vaelastrasz positioning", ENCOUNTER_VAELASTRASZ},
+    {Kind::Trigger, "bwl vaelastrasz burning adrenaline", ENCOUNTER_VAELASTRASZ},
+    {Kind::Trigger, "bwl broodlord fire resistance", ENCOUNTER_BROODLORD_LASHLAYER},
+    {Kind::Trigger, "bwl broodlord ranged too close", ENCOUNTER_BROODLORD_LASHLAYER},
+    {Kind::Trigger, "bwl firemaw fire resistance", ENCOUNTER_FIREMAW},
+    {Kind::Trigger, "bwl firemaw not victim", ENCOUNTER_FIREMAW},
+    {Kind::Trigger, "bwl ebonroc not victim", ENCOUNTER_EBONROC},
+    {Kind::Trigger, "bwl ebonroc shadow tank swap", ENCOUNTER_EBONROC},
+    {Kind::Trigger, "bwl flamegor fire resistance", ENCOUNTER_FLAMEGOR},
+    {Kind::Trigger, "bwl flamegor not victim", ENCOUNTER_FLAMEGOR},
+    {Kind::Trigger, "bwl chromaggus fire resistance", ENCOUNTER_CHROMAGGUS},
+    {Kind::Trigger, "bwl affliction bronze", ENCOUNTER_CHROMAGGUS},
+    {Kind::Trigger, "bwl nefarian positioning", ENCOUNTER_NEFARIAN},
+    {Kind::Trigger, "bwl nefarian wild magic", ENCOUNTER_NEFARIAN},
+    {Kind::Trigger, "bwl nefarian corrupted totem", ENCOUNTER_NEFARIAN},
+    {Kind::Trigger, "bwl death talon wyrmguard tank", GENERAL},
+    {Kind::Trigger, "bwl death talon wyrmguard ranged", GENERAL},
+    {Kind::Multiplier, "razorgore tank multiplier", ENCOUNTER_RAZORGORE},
+    {Kind::Multiplier, "vaelastrasz tank multiplier", ENCOUNTER_VAELASTRASZ},
+    {Kind::Multiplier, "vaelastrasz burning adrenaline multiplier", ENCOUNTER_VAELASTRASZ},
+    {Kind::Multiplier, "ebonroc shadow multiplier", ENCOUNTER_EBONROC},
+    {Kind::Multiplier, "nefarian corrupted healing multiplier", ENCOUNTER_NEFARIAN},
+    {Kind::Multiplier, "nefarian corrupted totem multiplier", ENCOUNTER_NEFARIAN},
+    {Kind::Exclusion, "broodlord tanks", ENCOUNTER_BROODLORD_LASHLAYER},
+    {Kind::Exclusion, "nefarian", ENCOUNTER_NEFARIAN},
+};
+}  // namespace
+
+EncounterGate::Table RaidBwlStrategy::GetEncounterTable() const { return ENCOUNTER_TABLE; }
+
 void RaidBwlStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
     triggers.push_back(new TriggerNode("often", {
@@ -86,7 +143,7 @@ void RaidBwlStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExc
             BlackwingLairHelpers::HasBoneConstructAttacker(botAI))
         {
             if (Unit* nefarian = AI_VALUE2(Unit*, "find target", "nefarian"))
-                exclusions.insert(nefarian->GetGUID());
+                Exclude(exclusions, "nefarian", nefarian->GetGUID());
         }
         return;
     }
@@ -110,7 +167,7 @@ void RaidBwlStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExc
             {
                 Unit* unit = botAI->GetUnit(guid);
                 if (unit != broodlord)
-                    exclusions.insert(guid);
+                    Exclude(exclusions, "broodlord tanks", guid);
             }
         }
         else
@@ -122,7 +179,7 @@ void RaidBwlStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExc
             {
                 Unit* unit = botAI->GetUnit(guid);
                 if (BlackwingLairHelpers::IsCorruptedWhelp(unit))
-                    exclusions.insert(guid);
+                    Exclude(exclusions, "broodlord tanks", guid);
             }
         }
     }
@@ -147,12 +204,12 @@ void RaidBwlStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExc
             for (ObjectGuid const guid : AI_VALUE(GuidVector, "attackers"))
             {
                 if (guid != nefarian->GetGUID())
-                    exclusions.insert(guid);
+                    Exclude(exclusions, "nefarian", guid);
             }
         }
         // While a tank holds him, the other tanks stay on the constructs. Loose on the raid, any tank may take him.
         else if (bossVictimPlayer && PlayerbotAI::IsTank(bossVictimPlayer) &&
                  BlackwingLairHelpers::HasBoneConstructAttacker(botAI))
-            exclusions.insert(nefarian->GetGUID());
+            Exclude(exclusions, "nefarian", nefarian->GetGUID());
     }
 }

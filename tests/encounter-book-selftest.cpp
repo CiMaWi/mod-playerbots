@@ -10,6 +10,7 @@
 
 #include <cstdio>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -61,13 +62,13 @@ void Persons()
 Book MakeBook()
 {
     Book book;
-    book.Add(10, {MAP, 0, 100});
-    book.Add(11, {MAP, 0, 101});
-    book.Add(20, {MAP, 0, 100});
-    book.Add(21, {MAP, 0, 102});
-    book.Add(22, {MAP, 0, 101});
-    book.Add(30, {MAP + 1, 0, 101});
-    book.Add(31, {MAP, 1, 101});
+    book.Add(10, 0, {MAP, 0, 100});
+    book.Add(11, 0, {MAP, 0, 101});
+    book.Add(20, 1, {MAP, 0, 100});
+    book.Add(21, 1, {MAP, 0, 102});
+    book.Add(22, 1, {MAP, 0, 101});
+    book.Add(30, 0, {MAP + 1, 0, 101});
+    book.Add(31, 0, {MAP, 1, 101});
     return book;
 }
 
@@ -92,6 +93,28 @@ void Opens()
     Check(book.Learn(22, TIME + 3).has_value(), "a closed encounter opens again");
 }
 
+// An instance is open once every encounter of that map and difficulty is
+void OpensInstances()
+{
+    Book book = MakeBook();
+    Check(book.OpenedInstances().empty(), "a new book: no instance is open");
+    book.Learn(10, TIME);
+    book.Learn(11, TIME);
+    Check(book.OpenedInstances().empty(), "an encounter of the instance is missing: not open");
+    book.Learn(31, TIME);
+    Check(book.OpenedInstances() == std::set<Instance>{{MAP, 0}},
+          "all of the normal mode: open there, not in the heroic mode, which has one more");
+    book.Learn(21, TIME);
+    Check(book.OpenedInstances() == std::set<Instance>{{MAP, 0}, {MAP, 1}}, "the added one too: open in both");
+    book.Forget(20);
+    Check(book.OpenedInstances().empty(), "a closed encounter closes both");
+
+    View const none;
+    View const all{.All = true};
+    Check(!none.Knows(10) && !none.KnowsInstance({MAP, 0}), "an empty view knows nothing");
+    Check(all.Knows(10) && all.KnowsInstance({MAP, 0}), "the setting all knows everything");
+}
+
 void Words()
 {
     Check(KnowledgeOf("cleared") == Knowledge::Cleared && KnowledgeOf("all") == Knowledge::All && !KnowledgeOf("on"),
@@ -103,6 +126,7 @@ int main()
 {
     Persons();
     Opens();
+    OpensInstances();
     Words();
     std::printf("encounter-book: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
