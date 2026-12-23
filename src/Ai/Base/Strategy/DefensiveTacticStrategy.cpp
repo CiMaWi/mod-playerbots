@@ -235,18 +235,6 @@ bool DefensiveAuraUp(Unit const* unit)
            std::any_of(DEFENSIVE_AURAS.begin(), DEFENSIVE_AURAS.end(), up);
 }
 
-namespace
-{
-// 13e-decide: a defensive is up on the unit that stops a physical (or a magic) attacker (DefensiveStopHolds)
-bool DefensiveStopUp(Unit const* unit, bool physical)
-{
-    auto const stops = [unit, physical](uint32 spellId)
-    { return DefensiveStopHolds(ClassifyDefensiveAura(spellId), physical) && unit->HasAura(spellId); };
-    return std::any_of(DEFENSIVE_IMMUNITY_AURAS.begin(), DEFENSIVE_IMMUNITY_AURAS.end(), stops) ||
-           std::any_of(DEFENSIVE_AURAS.begin(), DEFENSIVE_AURAS.end(), stops);
-}
-}  // namespace
-
 void FollowDefensive(PlayerbotAI* botAI, Player* bot, uint32 nowMs)
 {
     DefensiveBotState& state = botAI->GetTactics().GetDefensiveState();
@@ -364,10 +352,6 @@ void ObserveEnemyDefensive(PlayerbotAI* botAI, Unit* enemy, uint32 nowMs)
     bool const known = memory.DefensiveHpPct(guid, nowMs, expireMs) != 0;
     uint32 const hpPct = DefensiveHealthPct(enemy);
     memory.NoteDefensive(guid, hpPct, nowMs, expireMs);
-    bool const physical = DefensiveStopUp(enemy, true);
-    bool const magic = DefensiveStopUp(enemy, false);
-    if (physical || magic)
-        memory.NoteStop(guid, physical, magic, nowMs);
     if (!known)
         LOG_TRACE("playerbots", "Defensive seen: {} saw {} with a defensive up at {} %, skill {}, at {} ms",
                   botAI->GetBot()->GetName(), enemy->GetName(), hpPct, botAI->GetPvpSkill(), nowMs);

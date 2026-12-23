@@ -25,10 +25,8 @@
 // DT.12). The self-defensive trigger fires at or below a skill-lerped health line AND (burst OR focused), or at the
 // critical line, or (low skill) at the opener; low effort presses late. The partner is protected only in PvP (the
 // Protect tactic's scope, DT.3) below a skill-lerped health line. The opponent memory keeps the health at which each
-// enemy was first seen with a defensive up and when it last saw a major one (13e-decide); a bot with enough Foresight
-// holds its burst cooldowns while a defensive that stops its damage is up and, while the enemy has such a defensive
-// believed ready (not seen used within its cooldown), until the enemy uses it (capped, never at low health). The
-// game side is DefensiveTacticStrategy.h/.cpp; the numbers are DefensiveConfig's.
+// enemy was first seen with a defensive up. The game side is DefensiveTacticStrategy.h/.cpp; the numbers are
+// DefensiveConfig's.
 
 // Defensive auras a player sees on an enemy's buff bar and the immunities
 constexpr std::array<uint32, 16> DEFENSIVE_AURAS = {
@@ -55,66 +53,6 @@ constexpr std::array<uint32, 5> DEFENSIVE_IMMUNITY_AURAS = {
     642,    // Divine Shield
     1022,   // Hand of Protection (ranks 1-3)
     5599,  10278,
-};
-
-// 13e-decide: what a defensive aura stops, for the burst hold. Immunity: all damage (ice block, divine shield,
-// deterrence (parries melee, deflects spells and ranged), dispersion (90 % of all damage)); Physical: evasion, hand of
-// protection; Magic: cloak of shadows, anti-magic shell; Minor: the other reductions (barkskin, pain suppression,
-// shield wall, ...), which never hold a burst.
-enum class DefensiveStop : uint8
-{
-    None = 0,
-    Minor,
-    Physical,
-    Magic,
-    Immunity
-};
-
-inline DefensiveStop ClassifyDefensiveAura(uint32 spellId)
-{
-    switch (spellId)
-    {
-        case 45438:
-        case 642:
-        case 19263:
-        case 47585:
-            return DefensiveStop::Immunity;
-        case 5277:
-        case 26669:
-        case 1022:
-        case 5599:
-        case 10278:
-            return DefensiveStop::Physical;
-        case 31224:
-        case 48707:
-            return DefensiveStop::Magic;
-        default:
-            return std::find(DEFENSIVE_AURAS.begin(), DEFENSIVE_AURAS.end(), spellId) != DEFENSIVE_AURAS.end()
-                       ? DefensiveStop::Minor
-                       : DefensiveStop::None;
-    }
-}
-
-// The stop holds a burst of this attacker: an immunity always, a physical or magic stop against that damage type (melee
-// and hunters physical, casters magic), a minor reduction never
-inline bool DefensiveStopHolds(DefensiveStop stop, bool physicalAttacker)
-{
-    return stop == DefensiveStop::Immunity || (stop == DefensiveStop::Physical && physicalAttacker) ||
-           (stop == DefensiveStop::Magic && !physicalAttacker);
-}
-
-// The major defensives an enemy may own (spell = aura): the burst waits for one that stops the attacker (HasSpell)
-constexpr std::array<uint32, 11> MAJOR_DEFENSIVE_SPELLS = {
-    45438,  // Ice Block
-    642,    // Divine Shield
-    19263,  // Deterrence
-    47585,  // Dispersion
-    5277,   // Evasion (ranks 1-2)
-    26669,
-    1022,  // Hand of Protection (ranks 1-3)
-    5599,  10278,
-    31224,  // Cloak of Shadows
-    48707,  // Anti-Magic Shell
 };
 
 // A cooldown spent on oneself or a partner (first ranks): tactics.defSelf / tactics.defPartner
@@ -218,8 +156,6 @@ struct DefensiveParams
     bool OpponentKnows = true;  // Foresight reaches Opponent.FromSkill and Opponent.Enable
     uint32 OpponentLeadPct = 20;
     uint32 OpponentExpireMs = 120000;
-    uint32 BurstHoldMaxMs = 8000;
-    uint32 BurstHoldFloorPct = 30;
 };
 
 constexpr uint32 DEFENSIVE_PROTECT_TANK_HP_PCT = 10;  // a tank is protected only this low (the old picker's line)
@@ -276,8 +212,6 @@ inline DefensiveParams ComputeDefensiveParams(uint8 skill, BotAttributeValues co
         config.OpponentEnable != 0 && (full || attributes.Get(BotAttribute::Foresight) >= config.OpponentFromSkill);
     params.OpponentLeadPct = DefensivePct(lerp(0, config.OpponentLeadPctAtForesight99, foresight));
     params.OpponentExpireMs = config.OpponentExpireMs;
-    params.BurstHoldMaxMs = config.BurstHoldMaxMs;
-    params.BurstHoldFloorPct = std::min(config.BurstHoldFloorPct, 100u);
     return params;
 }
 
@@ -390,96 +324,6 @@ inline bool PartnerNeedsProtect(uint32 hpPct, bool attacked, bool tank, Defensiv
         return false;
 
     return hpPct <= (tank ? std::min(DEFENSIVE_PROTECT_TANK_HP_PCT, params.ProtectHpPct) : params.ProtectHpPct);
-}
-
-// Burst cooldowns against an enemy player (BoostTrigger), 13e-decide reading B: held while a defensive that stops the
-// attacker's damage is up (DefensiveStopHolds; minor reductions never hold), and while the enemy owns such a defensive
-// believed ready (not seen up within its cooldown) until it uses it: at most BurstHoldMaxMs from the first such
-// hold since its last use, and never with the enemy at or below BurstHoldFloorPct. Seen used recently: spent, the burst
-// goes now. 13e-polish: a stop that is up (not an immunity) holds under the same cap, counted per aura episode
-// (BurstUpEpisode), and the same floor; an immunity holds for its whole episode (a burst into it does nothing).
-// No action asks this rule now.
-enum class BurstHold : uint8
-{
-    None = 0,
-    DefensiveUp,
-    Ready
-};
-
-inline char const* BurstHoldName(BurstHold hold)
-{
-    switch (hold)
-    {
-        case BurstHold::DefensiveUp:
-            return "up";
-        case BurstHold::Ready:
-            return "ready";
-        default:
-            return "none";
-    }
-}
-
-struct BurstHoldInput
-{
-    uint32 EnemyHpPct = 100;
-    bool DefensiveUp = false;  // a defensive that stops this attacker's damage is up
-    bool HasStop = false;      // the enemy owns such a defensive (MAJOR_DEFENSIVE_SPELLS)
-    bool StopSeen = false;     // such a defensive was seen up (StopSeenAgeMs ago)
-    uint32 StopSeenAgeMs = 0;
-    // The shortest base cooldown (DBC) of the enemy's such defensives: seen up within it, spent (0: unknown,
-    // Opponent.ExpireMs). Counted from the last sighting of the aura, not the use; shortening talents are not known.
-    uint32 StopCooldownMs = 0;
-    uint32 HeldMs = 0;  // this bot's hold for it, from the first hold since its last use (0: none yet)
-    // 13e-polish: the defensive up is an immunity, and how long this bot has seen it up in this episode
-    bool ImmunityUp = false;
-    uint32 UpHeldMs = 0;
-};
-
-// 13e-polish: one aura episode of an enemy's defensive up, as one bot sees it at its burst checks: the same enemy with
-// a stop up at checks no further apart than DEFENSIVE_UP_EPISODE_GAP_MS. Note returns how long the episode has been
-// seen up (0 at its first check).
-constexpr uint32 DEFENSIVE_UP_EPISODE_GAP_MS = 3000;
-
-struct BurstUpEpisode
-{
-    uint32 Guid = 0;
-    uint32 SinceMs = 0;  // 0: none
-    uint32 LastMs = 0;
-
-    uint32 Note(uint32 guid, uint32 nowMs)
-    {
-        if (SinceMs == 0 || Guid != guid || nowMs - LastMs > DEFENSIVE_UP_EPISODE_GAP_MS)
-        {
-            Guid = guid;
-            SinceMs = nowMs == 0 ? 1 : nowMs;
-        }
-
-        LastMs = nowMs;
-        return nowMs - SinceMs;
-    }
-};
-
-inline BurstHold DecideBurstHold(BurstHoldInput const& input, DefensiveParams const& params)
-{
-    if (!params.OpponentKnows)
-        return BurstHold::None;
-
-    // A stop up at or below the floor, or past the cap in its episode, holds no more (it is seen up, so it is not
-    // believed ready either)
-    if (input.DefensiveUp)
-        return input.ImmunityUp ||
-                       (input.EnemyHpPct > params.BurstHoldFloorPct && input.UpHeldMs < params.BurstHoldMaxMs)
-                   ? BurstHold::DefensiveUp
-                   : BurstHold::None;
-
-    uint32 const spentMs = input.StopCooldownMs != 0 ? input.StopCooldownMs : params.OpponentExpireMs;
-    if (!input.HasStop || (input.StopSeen && input.StopSeenAgeMs <= spentMs))
-        return BurstHold::None;
-
-    if (input.EnemyHpPct <= params.BurstHoldFloorPct || input.HeldMs >= params.BurstHoldMaxMs)
-        return BurstHold::None;
-
-    return BurstHold::Ready;
 }
 
 // tactics.deathsDefReady counts a death once: at the lethal hit (before the kill can end the arena and the harness
@@ -719,7 +563,7 @@ void RunDefensiveChecks(Check&& check)
     check(ClassifyDefensiveCast(1022, false) == DefensiveCastKind::Partner, "blessing of protection is a partner save");
     check(ClassifyDefensiveCast(133, false) == DefensiveCastKind::None, "a fireball is none");
 
-    // The opponent memory and the burst hold (Foresight)
+    // The opponent memory (Foresight)
     {
         OpponentMemory memory;
         memory.Clear(9);
@@ -729,98 +573,6 @@ void RunDefensiveChecks(Check&& check)
         check(memory.DefensiveHpPct(42, 1000 + p99.OpponentExpireMs + 1, p99.OpponentExpireMs) == 0,
               "the memory expires");
 
-        BurstHoldInput input;
-        input.EnemyHpPct = 80;
-        input.DefensiveUp = true;
-        check(DecideBurstHold(input, p99) == BurstHold::DefensiveUp, "no burst into a defensive that is up");
-        input.DefensiveUp = false;
-        check(DecideBurstHold(input, p99) == BurstHold::None, "an enemy without a defensive that stops it: burst");
-        input.HasStop = true;
-        check(DecideBurstHold(input, p99) == BurstHold::Ready, "its defensive never seen used: hold until it is used");
-        input.StopSeen = true;
-        input.StopSeenAgeMs = 5000;
-        check(DecideBurstHold(input, p99) == BurstHold::None, "its defensive used 5 s ago is spent: burst");
-        input.StopSeenAgeMs = p99.OpponentExpireMs + 1;
-        check(DecideBurstHold(input, p99) == BurstHold::Ready, "its defensive may be back: hold");
-        // 13e-decide fix: the defensive's own cooldown when known (ice block 5 min, anti-magic shell 45 s)
-        input.StopCooldownMs = 300000;
-        bool const iceBlockSpent = DecideBurstHold(input, p99) == BurstHold::None;
-        input.StopCooldownMs = 45000;
-        input.StopSeenAgeMs = 50000;
-        check(iceBlockSpent && DecideBurstHold(input, p99) == BurstHold::Ready,
-              "the defensive's own cooldown: ice block seen 2 min ago is spent, anti-magic shell 50 s ago is back");
-        input.StopCooldownMs = 0;
-        input.StopSeenAgeMs = p99.OpponentExpireMs + 1;
-        input.HeldMs = p99.BurstHoldMaxMs - 1;
-        bool const capOpen = DecideBurstHold(input, p99) == BurstHold::Ready;
-        input.HeldMs = p99.BurstHoldMaxMs;
-        check(capOpen && DecideBurstHold(input, p99) == BurstHold::None && p99.BurstHoldMaxMs == 8000,
-              "the hold lasts at most BurstHoldMaxMs (8 s), then the burst goes");
-        input.HeldMs = 0;
-        input.EnemyHpPct = 30;
-        bool const floorBurst = DecideBurstHold(input, p99) == BurstHold::None;
-        input.EnemyHpPct = 31;
-        check(floorBurst && DecideBurstHold(input, p99) == BurstHold::Ready,
-              "at or below the floor (30 %) the burst goes at once");
-        input.EnemyHpPct = 80;
-        check(p1.OpponentKnows == false && DecideBurstHold(input, p1) == BurstHold::None,
-              "below Opponent.FromSkill the bot does not use the memory");
-
-        // 13e-polish: a stop up holds at most BurstHoldMaxMs of its episode and not at or below the floor; an
-        // immunity its whole episode
-        BurstHoldInput up;
-        up.EnemyHpPct = 80;
-        up.DefensiveUp = true;
-        up.HeldMs = 311000;  // a stale ready clock plays no part
-        up.UpHeldMs = p99.BurstHoldMaxMs - 1;
-        bool const upOpen = DecideBurstHold(up, p99) == BurstHold::DefensiveUp;
-        up.UpHeldMs = p99.BurstHoldMaxMs;
-        bool const upCapped = DecideBurstHold(up, p99) == BurstHold::None;
-        up.UpHeldMs = 0;
-        up.EnemyHpPct = p99.BurstHoldFloorPct;
-        bool const upFloor = DecideBurstHold(up, p99) == BurstHold::None;
-        up.EnemyHpPct = p99.BurstHoldFloorPct + 1;
-        check(upOpen && upCapped && upFloor && DecideBurstHold(up, p99) == BurstHold::DefensiveUp,
-              "a stop up holds the burst at most BurstHoldMaxMs of its episode, never at or below the floor");
-        up.ImmunityUp = true;
-        up.EnemyHpPct = 5;
-        up.UpHeldMs = 60000;
-        check(DecideBurstHold(up, p99) == BurstHold::DefensiveUp, "an immunity up holds the burst whatever the clock");
-
-        BurstUpEpisode episode;
-        uint32 const first = episode.Note(42, 1000);
-        uint32 const steady = episode.Note(42, 1000 + DEFENSIVE_UP_EPISODE_GAP_MS);
-        uint32 const later = episode.Note(42, 1000 + 2 * DEFENSIVE_UP_EPISODE_GAP_MS + 1);
-        uint32 const other = episode.Note(43, 1000 + 2 * DEFENSIVE_UP_EPISODE_GAP_MS + 2);
-        check(first == 0 && steady == DEFENSIVE_UP_EPISODE_GAP_MS && later == 0 && other == 0,
-              "the up clock runs per aura episode: a gap or another enemy starts a new one");
-
-        // What a defensive aura stops: immunities hold every attacker, stops their damage type, minors none
-        check(ClassifyDefensiveAura(45438) == DefensiveStop::Immunity &&
-                  ClassifyDefensiveAura(10278) == DefensiveStop::Physical &&
-                  ClassifyDefensiveAura(31224) == DefensiveStop::Magic &&
-                  ClassifyDefensiveAura(22812) == DefensiveStop::Minor &&
-                  ClassifyDefensiveAura(133) == DefensiveStop::None,
-              "ice block immunity, hand of protection physical, cloak magic, barkskin minor, a fireball none");
-        uint32 classified = 0;
-        for (uint32 const aura : DEFENSIVE_AURAS)
-            classified += ClassifyDefensiveAura(aura) != DefensiveStop::None ? 1 : 0;
-        for (uint32 const aura : DEFENSIVE_IMMUNITY_AURAS)
-            classified += ClassifyDefensiveAura(aura) != DefensiveStop::None ? 1 : 0;
-        bool majorsHold = true;
-        for (uint32 const spell : MAJOR_DEFENSIVE_SPELLS)
-        {
-            DefensiveStop const stop = ClassifyDefensiveAura(spell);
-            majorsHold = majorsHold && stop != DefensiveStop::None && stop != DefensiveStop::Minor;
-        }
-        check(classified == DEFENSIVE_AURAS.size() + DEFENSIVE_IMMUNITY_AURAS.size() && majorsHold,
-              "every defensive aura is classified, every major defensive spell stops something");
-        check(DefensiveStopHolds(DefensiveStop::Immunity, true) && DefensiveStopHolds(DefensiveStop::Immunity, false) &&
-                  DefensiveStopHolds(DefensiveStop::Physical, true) &&
-                  !DefensiveStopHolds(DefensiveStop::Physical, false) &&
-                  DefensiveStopHolds(DefensiveStop::Magic, false) && !DefensiveStopHolds(DefensiveStop::Magic, true) &&
-                  !DefensiveStopHolds(DefensiveStop::Minor, true) && !DefensiveStopHolds(DefensiveStop::Minor, false),
-              "evasion holds a warrior, not a mage; cloak a mage, not a warrior; barkskin nobody");
         check(p99.OpponentLeadPct == 20 && p40.OpponentLeadPct < p80.OpponentLeadPct, "the lead grows with Foresight");
     }
 

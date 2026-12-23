@@ -34,19 +34,12 @@ struct ConfigFamily;
 // protect actions (hand of protection, pain suppression, intervene) use it with their own cooldowns. A disc priest
 // with Protect on and a living partner keeps pain suppression for the partner: on itself only at CriticalHpPct (the
 // Defensive tactic's opener, burst and focused presses skip it). Opponent memory (Foresight; from skill
-// Opponent.FromSkill): the bot remembers when each enemy was last seen with a major defensive up (immunities: ice
-// block, divine shield, deterrence, dispersion; physical stops: evasion, hand of protection; magic stops: cloak of
-// shadows, anti-magic shell). It holds its burst while a defensive that stops its own damage is up (an immunity, or the
-// stop of its damage type: melee and hunters physical, casters magic; minor reductions such as barkskin or pain
-// suppression never hold), and while the enemy owns such a defensive not seen up within Opponent.ExpireMs (believed
-// ready) until the enemy uses it: at most BurstHoldMaxMs from the first such hold since its last use (0: no such hold)
-// and never with the enemy at or below BurstHoldFloorPct per cent health. A stop that is up (not an immunity) holds
-// the burst under the same cap, counted per episode of the aura, and the same floor (13e-polish; an immunity holds
-// while it lasts). "Focused" counts only against an enemy team of at least FocusedMinTeam players at the match's start
-// (the arena's size; battlegrounds and the open world always): in 2v2 both enemies on the bot are the normal case, so
-// there only burst and the plain line press. Opponent.Enable 0 turns the memory off. Protect.AttackedWithinMs,
-// Protect.MinGapMs, Opponent.MinEvents and Opponent.LeadPctAtForesight99 (the lead of the hold before 13e-decide) are
-// read but not used.
+// Opponent.FromSkill): the bot remembers at which health each enemy was first seen with a major defensive up, for
+// Opponent.ExpireMs. "Focused" counts only against an enemy team of at least FocusedMinTeam players at the match's
+// start (the arena's size; battlegrounds and the open world always): in 2v2 both enemies on the bot are the normal
+// case, so there only burst and the plain line press. Opponent.Enable 0 turns the memory off.
+// Protect.AttackedWithinMs, Protect.MinGapMs, Opponent.MinEvents and Opponent.LeadPctAtForesight99 are read but not
+// used.
 struct DefensiveConfig
 {
     // The burst sampler: health lost within the window, from a ring of samples taken every SampleMs
@@ -85,10 +78,6 @@ struct DefensiveConfig
     uint32 OpponentMinEvents = 1;
     uint32 OpponentFromSkill = 40;  // addon-level knowledge only from about this skill (DT.12)
     uint32 OpponentExpireMs = 120000;
-    // 13e-decide (reading B): the burst waits for an enemy's major defensive believed ready at most this long (from
-    // the first hold since its last use; 0: no such hold), and never below this health
-    uint32 BurstHoldMaxMs = 8000;
-    uint32 BurstHoldFloorPct = 30;
 };
 
 extern ConfigFamily<DefensiveConfig> const DefensiveFamily;

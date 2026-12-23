@@ -23,7 +23,7 @@ constexpr uint32 MaxEvents = 20;
 constexpr uint32 MaxYards = 100;
 constexpr uint32 MaxEnemies = 8;  // the enemy team's size cap
 
-constexpr std::array<DefensiveRow, 30> DefensiveRows = {{
+constexpr std::array<DefensiveRow, 28> DefensiveRows = {{
     {"BurstWindowMs", &DefensiveConfig::BurstWindowMs, 0, MaxMs},
     {"BurstLossPctAtSkill1", &DefensiveConfig::BurstLossPctAtSkill1, 0, MaxPct},
     {"BurstLossPctAtSkill99", &DefensiveConfig::BurstLossPctAtSkill99, 0, MaxPct},
@@ -52,8 +52,6 @@ constexpr std::array<DefensiveRow, 30> DefensiveRows = {{
     {"Opponent.MinEvents", &DefensiveConfig::OpponentMinEvents, 0, MaxEvents},
     {"Opponent.FromSkill", &DefensiveConfig::OpponentFromSkill, 0, MaxFullSkill},
     {"Opponent.ExpireMs", &DefensiveConfig::OpponentExpireMs, 0, MaxMs},
-    {"BurstHoldMaxMs", &DefensiveConfig::BurstHoldMaxMs, 0, MaxMs},
-    {"BurstHoldFloorPct", &DefensiveConfig::BurstHoldFloorPct, 0, MaxPct},
 }};
 }  // namespace
 
