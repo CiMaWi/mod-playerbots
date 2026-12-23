@@ -22,6 +22,7 @@ bool DropQuestAction::Execute(Event event)
     PlayerbotChatHandler handler(master);
     uint32 entry = handler.extractQuestId(link);
 
+    bool dropped = false;
     // remove all quest entries for 'entry' from quest log
     for (uint16 slot = 0; slot < bot->GetQuestLogSize(); ++slot)
     {
@@ -40,14 +41,14 @@ bool DropQuestAction::Execute(Event event)
             // we ignore unequippable quest items in this case, its' still be equipped
             bot->TakeQuestSourceItem(logQuest, false);
             entry = logQuest;
+            dropped = true;
             break;
         }
     }
 
-    if (!entry)
+    if (!dropped)
         return false;
 
-    bot->RemoveRewardedQuest(entry);
     bot->RemoveActiveQuest(entry, false);
 
     if (botAI->HasStrategy("debug quest", BotState::BOT_STATE_NON_COMBAT) || botAI->HasStrategy("debug rpg", BotState::BOT_STATE_COMBAT))
@@ -127,7 +128,6 @@ bool CleanQuestLogAction::Execute(Event event)
             bot->RemoveTimedQuest(questId);
             bot->TakeQuestSourceItem(questId, false);
             bot->SetQuestStatus(questId, QUEST_STATUS_NONE);
-            bot->RemoveRewardedQuest(questId);
 
             if (botAI->HasStrategy("debug rpg", BotState::BOT_STATE_COMBAT))
             {
@@ -225,7 +225,6 @@ void CleanQuestLogAction::DropQuestType(uint8& numQuest, uint8 wantNum, bool isG
         bot->TakeQuestSourceItem(questId, false);
 
         bot->SetQuestStatus(questId, QUEST_STATUS_NONE);
-        bot->RemoveRewardedQuest(questId);
 
         numQuest--;
 
