@@ -100,7 +100,12 @@ enum class Mutant : std::uint8_t
     SearchesNear,      // FAR: the walks end at SEARCH_WALK_YARDS whatever walk is asked for
     FloorAtOnce,       // FAR: a large floor is asked in one part
     RingsOverlap,      // FAR: a point on the line between two parts is in both
-    WayOutOfReach      // FAR: a long way may leave its anchor's reach
+    WayOutOfReach,     // FAR: a long way may leave its anchor's reach
+    HidesNear,         // HIDDEN: a hidden place is looked for as near as ever, whatever walk is asked for
+    AsksHealers,       // HIDDEN: a healer takes one of the places asked for though it is to be left out
+    GuessesHealer,     // HIDDEN: a class that can heal is a healer, seen healing or not
+    HoldsInShut,       // HIDDEN: a held place is good in shut ground
+    HoldsHalfSeen      // HIDDEN: ... and when only the nearest enemy does not see it
 };
 inline Mutant mutant = Mutant::None;
 inline bool Wrong(Mutant which) { return mutant == which; }
@@ -729,6 +734,83 @@ inline std::size_t TriesFor(std::size_t sweeps)
     return std::clamp<std::size_t>(RAYS_STEP / std::max<std::size_t>(sweeps, 1), 1, TRIES_MAX);
 }
 
+// ---- A place out of the sight of all (Steering::HiddenPlace) ----
+
+constexpr float HIDDEN_WALK_MOST = 24.0f;  // the longest walk to one that may be asked for
+
+// The stand's walk that brings a search of `walk` yards with it: the floor, its cells and its parts follow from that
+// (SearchYards to PartOf); for SEARCH_WALK_YARDS they are the constants
+inline float HiddenStandWalk(float walk)
+{
+#ifndef FIGHT_COVER_RIGHT
+    if (Wrong(Mutant::HidesNear))
+        return STAND_WALK_YARDS;
+#endif
+    return STAND_WALK_YARDS + std::clamp(walk, 0.0f, HIDDEN_WALK_MOST) - SEARCH_WALK_YARDS;
+}
+
+// An enemy player the bot perceives
+struct Foe
+{
+    float yards = 0.0f;
+    std::uint64_t id = 0;
+    bool healer = false;  // ShownHealer
+};
+
+// Whether an enemy is a healer, by what a player sees of it. In doubt it is none: a damage dealer taken for a healer
+// would not be hidden from, a healer taken for a damage dealer costs a longer walk at most
+inline bool ShownHealer(bool canHeal, bool damageForm, bool healForm, bool healSeen)
+{
+#ifndef FIGHT_COVER_RIGHT
+    healSeen = healSeen || Wrong(Mutant::GuessesHealer);
+#endif
+    return canHeal && !damageForm && (healForm || healSeen);
+}
+
+// Whom a place is to be hidden from: the nearest first, as many as `ids` holds, the healers only if wanted
+inline std::size_t HidesFrom(std::span<Foe> foes, bool healers, std::span<std::uint64_t> ids)
+{
+    std::sort(foes.begin(), foes.end(),
+              [](Foe const& a, Foe const& b) { return a.yards != b.yards ? a.yards < b.yards : a.id < b.id; });
+#ifndef FIGHT_COVER_RIGHT
+    healers = healers || Wrong(Mutant::AsksHealers);
+#endif
+    std::size_t count = 0;
+    for (Foe const& foe : foes)
+        if (count < ids.size() && (healers || !foe.healer))
+            ids[count++] = foe.id;
+    return count;
+}
+
+enum class Held : std::uint8_t
+{
+    Holds,
+    Shut,       // in shut ground now
+    Suspected,  // a hidden enemy may be near it
+    Seen        // one of the enemies sees it
+};
+
+// Whether a place the bot has still serves; hidden(i): a ray, enemy i does not see it. No search, at most a ray an
+// enemy
+template <class Hidden>
+Held Holds(Point at, std::span<Circle const> shut, bool suspected, std::size_t enemies, Hidden const& hidden)
+{
+    bool closed = Shut(at, shut);
+#ifndef FIGHT_COVER_RIGHT
+    closed = closed && !Wrong(Mutant::HoldsInShut);
+    if (Wrong(Mutant::HoldsHalfSeen))
+        enemies = std::min<std::size_t>(enemies, 1);
+#endif
+    if (closed)
+        return Held::Shut;
+    if (suspected)
+        return Held::Suspected;
+    for (std::size_t i = 0; i < enemies; ++i)
+        if (!hidden(i))
+            return Held::Seen;
+    return Held::Holds;
+}
+
 // ---- The way ----
 
 // Whether the lattice's own steps lead straight from a to b: no question, so it may miss a straight way by a wall
@@ -818,6 +900,24 @@ Drawn Draw(Floor& floor, Walks const& walks, std::uint16_t cell, std::span<Circl
     place.at = Flat(at);
     place.z = at.z;
     return Drawn::Yes;
+}
+
+// Ends a way on `end` itself instead of the cell nearest to it, where the ground leaves that: half a yard beside a
+// place at the edge of a sight is out of it
+template <class Asks>
+void EndAt(Place& place, Cell end, std::span<Circle const> shut, Asks const& asks)
+{
+    if (!place.found || !place.cornerCount || Apart(place.at, Flat(end)) <= 0.0f)
+        return;
+    std::size_t const last = place.cornerCount - 1u;
+    Point const from = last ? place.corners[last - 1] : place.from;
+    // The way's first point has no height of its own; the last corner's is within the floor's band of it
+    Cell const before{from.x, from.y, place.heights[last ? last - 1 : 0]};
+    if (!PieceFree(from, Flat(end), shut) || !asks.Straight(before, end))
+        return;
+    place.walk += Apart(from, Flat(end)) - Apart(from, place.at);
+    place.corners[last] = place.at = Flat(end);
+    place.heights[last] = place.z = end.z;
 }
 
 // Where along a drawn way the enemies' sight of it ends for good

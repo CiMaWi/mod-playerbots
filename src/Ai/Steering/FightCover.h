@@ -106,18 +106,28 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
 FightCoverRules::Aimed AimOn(Player* bot, FightCoverRules::Place const& place, float radius);
 
 // The way to the place drawn anew from where the bot stands: something moved it off the old one. False: there is none;
-// the way stays as it was
-bool DrawAgain(Player* bot, Store& store, FightCoverRules::Place& way, std::span<FightCoverRules::Circle const> shut);
+// the way stays as it was. `exact`: it ends on the place itself (EndAt), not on the cell nearest to it
+bool DrawAgain(Player* bot, Store& store, FightCoverRules::Place& way, std::span<FightCoverRules::Circle const> shut,
+               bool exact);
+
+// The way to a place the bot knows, on the floor round it, asked now if there is none; not found: there is no way
+// within a search's walk
+FightCoverRules::Place WayTo(Player* bot, Store& store, FightCoverRules::Cell to,
+                             std::span<FightCoverRules::Circle const> shut, std::uint32_t nowMs);
 
 // ---- The nearest place out of the sight of all (positioning INTERFACE.md section 1.11, `HiddenPlace`) ----
 
 constexpr std::size_t HIDDEN_ENEMIES = 5;  // the nearest so many
 constexpr float HIDDEN_YARDS = 60.0f;      // of those within this
 
-// One question, asked over several calls: the floor, one sweep after the other, then the place
+// One question, asked over several calls: the floor (a larger one a part a call), one sweep after the other, then the
+// place
 struct Query
 {
     Store search;
+    float walk = FightCoverRules::SEARCH_WALK_YARDS;  // no place farther than this
+    bool healers = true;                              // enemy healers are hidden from too
+    bool floored = false;                             // the floor for that walk is whole
     std::array<FightCoverRules::Sweep, HIDDEN_ENEMIES> sweeps;
     std::array<std::uint64_t, HIDDEN_ENEMIES> enemies{};
     std::size_t count = 0;
@@ -136,14 +146,20 @@ enum class Answer : std::uint8_t
     Found
 };
 
-// Whether the next Ask needs a Begin: no question runs, nobody asked for a second, or the bot has left its floor
-bool Over(Player* bot, Query const& query, std::uint32_t nowMs);
-// `enemies`: perceived enemy players, the nearest first
-void Begin(Player* bot, Query& query, std::span<std::uint64_t const> enemies, std::uint32_t nowMs);
+// Whether the next Ask needs a Begin: no question runs, it was another one, nobody asked for a second, or the bot has
+// left its floor
+bool Over(Player* bot, Query const& query, float walk, bool healers, std::uint32_t nowMs);
+// `enemies`: the perceived enemy players to hide from, the nearest first
+void Begin(Player* bot, Query& query, std::span<std::uint64_t const> enemies, float walk, bool healers,
+           std::uint32_t nowMs);
 // Asks on with at most RAYS_STEP rays, counted in `rays`. An enemy that is gone or no longer perceived drops out: from
 // then on it is the memory's, whose discs no place may lie in
 Answer Ask(Player* bot, Query& query, HiddenRules::Memory const* memory, std::span<FightCoverRules::Circle const> shut,
            FightCoverRules::Place& place, std::size_t& rays, std::uint32_t nowMs);
+// The same of one place the bot has: a ray an enemy, no floor and no sweep
+FightCoverRules::Held Holds(Player* bot, FightCoverRules::Cell const& at, std::span<std::uint64_t const> enemies,
+                            HiddenRules::Memory const* memory, std::span<FightCoverRules::Circle const> shut,
+                            std::size_t& rays);
 }  // namespace FightCover
 
 #endif
