@@ -178,7 +178,7 @@ void CcCountHeld(Unit const* unit, Player* caster, Aura const* aura)
 DiminishingGroup CcObservedGroup(Unit* unit, Aura const* aura, Player*& casterPlayer)
 {
     casterPlayer = nullptr;
-    DiminishingGroup const group = GetDiminishingReturnsGroupForSpell(aura->GetSpellInfo(), false);
+    DiminishingGroup const group = CcAuraGroup(aura);
     if (!IsPvpTestCcGroup(static_cast<uint32>(group)) || !unit->GetCharmerOrOwnerPlayerOrPlayerItself())
         return DIMINISHING_NONE;
 
@@ -544,7 +544,7 @@ public:
             if (other == aura)
                 continue;
 
-            DiminishingGroup const otherGroup = GetDiminishingReturnsGroupForSpell(other->GetSpellInfo(), false);
+            DiminishingGroup const otherGroup = CcAuraGroup(other);
             uint32 const leftMs = static_cast<uint32>(std::max<int32>(other->GetDuration(), 0));
             if (otherGroup == group)
                 otherLeftMs = std::max(otherLeftMs, leftMs);
