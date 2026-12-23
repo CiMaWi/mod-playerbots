@@ -1995,7 +1995,7 @@ bool WsgObjectiveRouteAction::isUseful()
 {
     Battleground* bg = bot->GetBattleground();
     bool useful = bg && bg->GetBgTypeID(true) == BATTLEGROUND_WS && bg->GetStatus() == STATUS_IN_PROGRESS &&
-                  bot->IsAlive() && !bot->IsImmobilizedState() && !bot->IsNonMeleeSpellCast(false) &&
+                  bot->IsAlive() && !bot->IsImmobilizedState() && !bot->IsNonMeleeSpellCast(false, false, true) &&
                   !PlayerHasFlag::Stays(botAI) &&
                   (!bot->IsInCombat() || PlayerHasFlag::IsUnderWay(botAI) || IsWsgEscortLeftBehind(botAI));
     if (!useful)
@@ -2109,7 +2109,7 @@ bool WsgEscortFollowAction::isUseful()
 {
     Battleground* bg = bot->GetBattleground();
     if (!bg || bg->GetBgTypeID(true) != BATTLEGROUND_WS || bg->GetStatus() != STATUS_IN_PROGRESS || !bot->IsAlive() ||
-        bot->IsImmobilizedState() || bot->IsNonMeleeSpellCast(false))
+        bot->IsImmobilizedState() || bot->IsNonMeleeSpellCast(false, false, true))
         return false;
     if (!context->GetValue<ObjectGuid>("wsg follow carrier")->Get().IsEmpty())
         return true;
@@ -2168,7 +2168,7 @@ bool BGTactics::ShouldYieldWsgTactics(PlayerbotAI* botAI)
     Battleground* bg = player->GetBattleground();
     if (!bg || bg->GetBgTypeID(true) != BATTLEGROUND_WS)
         return false;
-    if (player->IsNonMeleeSpellCast(false))
+    if (player->IsNonMeleeSpellCast(false, false, true))
         return true;
     if (!botAI->IsHeal(player))
         return false;
@@ -5376,7 +5376,7 @@ bool BGTactics::teamFlagTaken()
 bool BGTactics::ClearObsoleteWsgFollow()
 {
     Battleground* bg = bot->GetBattleground();
-    if (!bg || bg->GetBgTypeID(true) != BATTLEGROUND_WS || bot->IsNonMeleeSpellCast(false))
+    if (!bg || bg->GetBgTypeID(true) != BATTLEGROUND_WS || bot->IsNonMeleeSpellCast(false, false, true))
         return false;
     Value<ObjectGuid>* ownership = context->GetValue<ObjectGuid>("wsg follow carrier");
     ObjectGuid guid = ownership->Get();
@@ -5411,7 +5411,7 @@ bool BGTactics::ClearObsoleteWsgFollow()
 
 bool BGTactics::protectFC()
 {
-    if (bot->IsNonMeleeSpellCast(false))
+    if (bot->IsNonMeleeSpellCast(false, false, true))
         return false;
 
     Battleground* bg = bot->GetBattleground();
