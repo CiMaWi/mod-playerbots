@@ -384,6 +384,9 @@ void Styles()
               StyleOf(druid, {Form::Tree, Weapon::Staff}, nullptr) == Style::Healer &&
               StyleOf(druid, {Form::Travel, Weapon::Staff}, nullptr) == Style::Unknown,
           "style: a druid by its form");
+    Check(StyleOf(druid, {Form::None, Weapon::TwoHand}, &caster) == Style::Unknown &&
+              StyleOf(druid, {Form::None, Weapon::Staff}, &caster) == Style::Ranged,
+          "style: a druid out of form with a cat's two-hander stays open");
     Check(StyleOf(priest, {Form::None, Weapon::Staff, true}, nullptr) == Style::Healer &&
               StyleOf(priest, {Form::Shadow, Weapon::Staff, true}, nullptr) == Style::Ranged &&
               StyleOf(priest, {Form::None, Weapon::Staff, true}, &caster) == Style::Ranged &&

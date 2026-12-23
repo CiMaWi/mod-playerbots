@@ -615,6 +615,9 @@ inline Style StyleOf(Enemy const& enemy, Look const& look, Record const* record)
         return Style::Melee;
     if (enemy.playerClass == Druid && damages == 0 && look.deepMana)
         return Style::Healer;
+    // a druid with a cat's or bear's two-hander casts a little between two forms: it stays open
+    if (enemy.playerClass == Druid && look.weapon == Weapon::TwoHand)
+        return Style::Unknown;
     if (enemy.playerClass == Shaman || enemy.playerClass == Druid)
         return damages > 0 ? Style::Ranged : Style::Unknown;
     // a paladin with a shield: a healer or a protector
