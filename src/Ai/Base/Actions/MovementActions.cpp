@@ -1036,8 +1036,7 @@ bool MovementAction::IsMovingAllowed(WorldObject* target)
 void MovementAction::NoteHeldPlace(float x, float y)
 {
     LastMovement const& lastMove = AI_VALUE(LastMovement&, "last movement");
-    if (lastMove.lastMoveShort.GetExactDist2d(x, y) <= CONTACT_DISTANCE &&
-        bot->GetExactDist2d(x, y) > CONTACT_DISTANCE)
+    if (lastMove.lastMoveShort.GetExactDist2d(x, y) <= CONTACT_DISTANCE && bot->GetExactDist2d(x, y) > CONTACT_DISTANCE)
         Steering::NoteMade(botAI, WalkKind());
 }
 
