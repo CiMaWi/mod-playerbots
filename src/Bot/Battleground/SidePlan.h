@@ -17,6 +17,7 @@
 #include "MapSide.h"
 #include "ObjectGuid.h"
 #include "SideAssign.h"
+#include "SideMuster.h"
 #include "SightingBoard.h"
 
 class Battleground;
@@ -65,6 +66,7 @@ private:
         BgSide::SightingBoard Sightings;
         std::unordered_map<BgSide::MemberId, Holder> Holders;
         std::vector<BgSide::Task> Tasks;
+        BgSide::Muster Muster;
         bool Off = false;
     };
 
@@ -73,6 +75,7 @@ private:
     BgSide::SideState StateOf(Battleground& bg, TeamId team, uint32 nowMs) const;
     void Pass(Battleground& bg, TeamId team, uint32 nowMs);
     void Give(BgSide::Member const& member, Holder& holder, BgSide::Task const* task, uint32 nowMs);
+    void GatherTakers(OneSide& side, BgSide::SideState const& state, BgSide::MapRules const& rules) const;
     void NoteArrivals(Battleground const& bg, uint32 nowMs);
     void NotePlaces(BgSide::SideState const& state) const;
 

@@ -325,8 +325,11 @@ bool WsgFlagStateChanged::IsActive()
     // The old assignment says neither where a carrier goes nor who is in reserve
     std::optional<BgSide::Task> const task = context->GetValue<std::optional<BgSide::Task>>("side task")->Get();
     BgSide::TaskKind const kind = task ? task->Key.Kind : BgSide::TaskKind::Reserve;
-    BgSide::Point const goal =
-        task && (kind == BgSide::TaskKind::Carry || kind == BgSide::TaskKind::Reserve) ? task->At : BgSide::Point();
+    BgSide::Point goal;
+    if (task && task->WaitsAt)
+        goal = *task->WaitsAt;
+    else if (task && (kind == BgSide::TaskKind::Carry || kind == BgSide::TaskKind::Reserve))
+        goal = task->At;
     changed |= _taskKind != static_cast<uint8>(kind) || BgSide::Straight(goal, {_taskX, _taskY}) > BgSide::AT_PLACE;
 
     // The same X/Y marker is sent to players requesting BG positions. Sample only for

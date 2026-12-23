@@ -11,6 +11,7 @@
 #include "MatchWatch.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
+#include "Random.h"
 #include "WarsongRules.h"
 
 namespace
@@ -25,6 +26,12 @@ constexpr Point MIDDLE = {1227.446f, 1476.235f};
 constexpr std::array<std::array<Point, 2>, PVP_TEAMS_COUNT> HIDING = {
     std::array{Point{1529.249f, 1456.470f}, Point{1495.807f, 1466.774f}},
     std::array{Point{926.142f, 1460.641f}, Point{924.922f, 1423.672f}}};
+// On open ground before the own lanes
+constexpr std::array<Point, PVP_TEAMS_COUNT> MUSTER = {Point{1329.33f, 1411.13f}, Point{1129.30f, 1461.03f}};
+// Where the three ways across the field pass the middle, as BGTactics::UpdateWsgRouteLane numbers them
+constexpr std::array<Point, 3> LANES = {Point{1245.06f, 1346.12f}, Point{1267.06f, 1463.40f},
+                                        Point{1246.25f, 1533.86f}};
+constexpr uint32 LANE_MS = 40000;  // the same way for a group that sets out together
 // From the opening of the doors
 constexpr uint32 LIMIT_MS = BG_WS_TOTAL_GAME_TIME - 2 * MINUTE * IN_MILLISECONDS;
 constexpr uint32 LATE_MS = 6 * MINUTE * IN_MILLISECONDS;
@@ -85,11 +92,33 @@ public:
             theirs.CarryTo = CarryTo(state, ours, theirs, HIDING[team], _spots[team]);
         else
             _spots[team] = {};
-        return WarsongRulesFor(_rules[team], _bothOutSinceMs ? std::optional(state.NowMs - *_bothOutSinceMs) : std::nullopt,
+        MapRules rules = _rules[team];
+        rules.MusterAt = MUSTER[team];
+        if (rules.OneLane)
+            rules.Lane = LaneFor(team, state);
+        return WarsongRulesFor(rules, _bothOutSinceMs ? std::optional(state.NowMs - *_bothOutSinceMs) : std::nullopt,
                                aim, state.Members.size());
     }
 
 private:
+    // The way with the fewest known enemies, for a while; dice among equals
+    uint8 LaneFor(TeamId team, SideState const& state)
+    {
+        auto& [lane, sinceMs] = _lanes[team];
+        if (lane != ANY_LANE && state.NowMs - sinceMs < LANE_MS)
+            return lane;
+        std::array<int, LANES.size()> foes{};
+        for (size_t i = 0; i < LANES.size(); ++i)
+            foes[i] = state.Enemies(LANES[i]).Number;
+        int const fewest = *std::min_element(foes.begin(), foes.end());
+        uint32 equal = 0;
+        for (size_t i = 0; i < LANES.size(); ++i)
+            if (foes[i] == fewest && urand(1, ++equal) == 1)
+                lane = static_cast<uint8>(i);
+        sinceMs = state.NowMs;
+        return lane;
+    }
+
     Flag ReadFlag(BattlegroundWS const& match, TeamId owner, TeamId team) const
     {
         Flag flag;
@@ -126,6 +155,7 @@ private:
     CaptureWatch _captures;
     std::optional<uint32> _startedMs;
     std::array<CarrierSpot, PVP_TEAMS_COUNT> _spots;
+    std::array<std::pair<uint8, uint32>, PVP_TEAMS_COUNT> _lanes{std::pair(ANY_LANE, 0u), std::pair(ANY_LANE, 0u)};
     std::optional<uint32> _bothOutSinceMs;
     bool _away = false;
 };

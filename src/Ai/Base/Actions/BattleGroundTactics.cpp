@@ -2131,6 +2131,12 @@ std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
 {
     using BgSide::TaskKind;
     BattlegroundWS const* const warsong = bot->GetBattleground()->ToBattlegroundWS();
+    if (task.WaitsAt)
+    {
+        Position point(task.WaitsAt->X, task.WaitsAt->Y, WS_ROAM_POS.GetPositionZ() + 10.0f);
+        constexpr float musterSpread = 8.0f;
+        return bot->GetRandomPoint(point, musterSpread);
+    }
     if (task.Key.AboutFlag && (task.Key.Kind == TaskKind::Recover || task.Key.Kind == TaskKind::Take))
     {
         TeamId const team = bot->GetTeamId();
@@ -4192,12 +4198,17 @@ void BGTactics::UpdateWsgRouteLane()
     uint32 now = getMSTime();
     constexpr uint32 avoidWindow = 20 * IN_MILLISECONDS;
     bool avoidPreviousPath = _wsgAvoidPath && now - _wsgAvoidMs < avoidWindow;
-    MidfieldLane const* chosen = nullptr;
+    std::optional<BgSide::Task> const task =
+        _wsgCarrying ? std::nullopt : AI_VALUE(std::optional<BgSide::Task>, "side task");
+    MidfieldLane const* chosen = task && task->Lane < lanes.size() ? &lanes[task->Lane] : nullptr;
+    bool const isGiven = chosen;
     uint32 lowestDanger = UINT32_MAX;
     uint32 equalChoices = 0;
     constexpr float dangerRadius = 60.0f;
     for (MidfieldLane const& lane : lanes)
     {
+        if (isGiven)
+            break;
         if (avoidPreviousPath && lane.Path == _wsgAvoidPath)
             continue;
         BattleBotWaypoint const& point = lane.Path->at(lane.Point);

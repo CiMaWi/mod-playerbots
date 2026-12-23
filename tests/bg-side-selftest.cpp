@@ -22,6 +22,7 @@
 #include "SideAim.h"
 #include "SideAssign.h"
 #include "SideGroups.h"
+#include "SideMuster.h"
 #include "SideTasks.h"
 #include "SightingBoard.h"
 
@@ -849,6 +850,36 @@ void TestAim()
 }
 }  // namespace
 
+void TestMuster()
+{
+    Point const at = {300.0f, 0.0f};
+    Point const goal = {900.0f, 0.0f};
+    std::vector<Muster::Goer> goers;
+    for (MemberId id = 1; id <= 5; ++id)
+        goers.push_back({id, {100.0f, 0.0f}});
+    Muster muster;
+    auto const waiting = [&](uint32_t nowMs) { return muster.Waiting(goers, at, goal, 4, 20 * SECOND, nowMs).size(); };
+    Check(waiting(NOW) == 5, "all are on their way to the point");
+    for (size_t i = 0; i < 3; ++i)
+        goers[i].At = at;
+    Check(waiting(NOW + SECOND) == 5, "three of four are there: they wait");
+    Check(waiting(NOW + 22 * SECOND) == 2, "after twenty seconds the three set out, two still come");
+    goers[0].Alive = false;
+    goers[1].At = goers[2].At = {500.0f, 0.0f};
+    Check(waiting(NOW + 25 * SECOND) == 2, "who has set out does not turn back");
+    goers[0] = {1, at};
+    goers[3].At = goers[4].At = at;
+    Check(waiting(NOW + 40 * SECOND) == 3, "who fell waits for the next ones");
+    goers[1].Alive = goers[2].Alive = true;
+    goers.push_back({6, at});
+    Check(waiting(NOW + 41 * SECOND) == 0, "four are there: they go at once");
+    goers.assign(1, {7, {400.0f, 0.0f}});
+    Check(waiting(NOW + 42 * SECOND) == 0, "who is past the point goes on");
+    goers.assign(2, {8, at});
+    goers[1].Id = 9;
+    Check(waiting(NOW + 43 * SECOND) == 0, "two are all there are: they go");
+}
+
 int main()
 {
     TestBoard();
@@ -863,6 +894,7 @@ int main()
     TestTogether();
     TestVerdict();
     TestAim();
+    TestMuster();
     std::printf("bg-side selftest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

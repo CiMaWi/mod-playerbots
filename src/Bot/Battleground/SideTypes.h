@@ -136,6 +136,8 @@ struct Fit
     uint16_t Unwanted = 0;  // none of these
 };
 
+constexpr uint8_t ANY_LANE = 255;
+
 struct Task
 {
     TaskKey Key;
@@ -144,6 +146,8 @@ struct Task
     uint8_t Least = 0;  // fewer than this are not worth sending
     uint8_t Spare = 0;  // a flag at its stand: this many more of ours than of theirs, less one; 0 takes it at once
     bool FittestTakes = false;  // who is hurt or heals leaves the flag to a better carrier beside it
+    uint8_t Lane = ANY_LANE;    // the way across the field the whole group takes
+    std::optional<Point> WaitsAt;  // for the rest of its group, before it sets out
     bool Tools = false;         // the carrier uses its class's own means on the run
     float Worth = 0.0f;
     bool Together = false;  // go in as a group

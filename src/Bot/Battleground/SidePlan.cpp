@@ -13,9 +13,7 @@
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "Playerbots.h"
-#include "StringConvert.h"
 #include "Timer.h"
-#include "Tokenize.h"
 #include "World.h"
 #include "WorldLog.h"
 
@@ -243,6 +241,24 @@ void SidePlan::Pass(Battleground& bg, TeamId team, uint32 nowMs)
     for (size_t i = 0; i < state.Members.size(); ++i)
         Give(state.Members[i], side.Holders[state.Members[i].Id], given[i] == NO_TASK ? nullptr : &side.Tasks[given[i]],
              nowMs);
+    if (rules.Muster && rules.MusterAt)
+        GatherTakers(side, state, rules);
+}
+
+void SidePlan::GatherTakers(OneSide& side, SideState const& state, MapRules const& rules) const
+{
+    std::vector<Muster::Goer> goers;
+    Point goal;
+    for (Member const& member : state.Members)
+        if (std::optional<Task> const& task = side.Holders[member.Id].Task;
+            task && task->Key.Kind == TaskKind::Take && task->Together && !member.Human)
+        {
+            goers.push_back({member.Id, member.At, member.Alive});
+            goal = task->At;
+        }
+    for (MemberId const id : side.Muster.Waiting(goers, *rules.MusterAt, goal, rules.Muster,
+                                                 rules.MusterSeconds * IN_MILLISECONDS, state.NowMs))
+        side.Holders[id].Task->WaitsAt = rules.MusterAt;
 }
 
 void SidePlan::Give(Member const& member, Holder& holder, Task const* task, uint32 nowMs)
