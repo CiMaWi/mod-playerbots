@@ -4813,6 +4813,24 @@ SteeringRules::AttentionList const* Attention(PlayerbotAI const* botAI)
 
 bool Refuses(PlayerbotAI* botAI, Raw raw, std::string_view name)
 {
+    if (RefusesOrder(botAI, raw, name))
+        return true;
+    NoteMade(botAI, raw);
+    return false;
+}
+
+void NoteMade(PlayerbotAI* botAI, Raw raw)
+{
+    // FP3: the AI's move or stop goes through; the fight's step leaves the bot to it (a stop for FOREIGN_STOP_MS)
+    Store* const store = botAI ? botAI->steering.get() : nullptr;
+    if (!store || !store->fightArmed || !IsWalk(raw) || store->fightPathing)
+        return;
+    store->fightRaw = true;
+    store->fightRawMs = getMSTime();
+}
+
+bool RefusesOrder(PlayerbotAI* botAI, Raw raw, std::string_view name)
+{
     if (!botAI)
         return false;
     Store* store = botAI->steering.get();
@@ -4824,12 +4842,6 @@ bool Refuses(PlayerbotAI* botAI, Raw raw, std::string_view name)
             NoteOrder(botAI, name);
         else if (store && store->stand && raw == Raw::Own)
             store->stand->orders.Own();
-        // FP3: the AI's move or stop goes through; the fight's step leaves the bot to it (a stop for FOREIGN_STOP_MS)
-        if (store && store->fightArmed && IsWalk(raw) && !store->fightPathing)
-        {
-            store->fightRaw = true;
-            store->fightRawMs = getMSTime();
-        }
         Arm(botAI, raw);
         return false;
     }

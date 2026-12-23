@@ -369,6 +369,11 @@ void NoteWalkBeside(PlayerbotAI* botAI, ObjectGuid unit);
 // it arms the watch (AS16) on a move outside a fight, alive and afoot, and says false; armed, its cost is one flag test
 // `name`: the action that walks (Raw::Order's is in the stance's `end order` row)
 bool Refuses(PlayerbotAI* botAI, Raw raw = Raw::Move, std::string_view name = {});
+// The two halves of it, for a move that may still come to nothing (one already under way, a wait for the last one):
+// RefusesOrder asks and notes the order, NoteMade says that it is given. Only a move or stop that is given has the bot
+// for the fight's step (FP3)
+bool RefusesOrder(PlayerbotAI* botAI, Raw raw, std::string_view name = {});
+void NoteMade(PlayerbotAI* botAI, Raw raw);
 // The same where only the player is at hand; a player no bot AI drives is never refused
 bool Refuses(Player* bot, Raw raw = Raw::Move);
 // Positioning §1.8: a person, an objective or a task wants something else of the bot: its stance against enemy players

@@ -139,7 +139,7 @@ void MovementAction::CreateWp(Player* wpOwner, float x, float y, float z, float 
 
 bool MovementAction::JumpTo(uint32 mapId, float x, float y, float z, MovementPriority priority)
 {
-    if (Steering::Refuses(botAI, WalkKind(), getName()))
+    if (Steering::RefusesOrder(botAI, WalkKind(), getName()))
         return false;
     UpdateMovementState();
     if (!IsMovingAllowed())
@@ -150,6 +150,7 @@ bool MovementAction::JumpTo(uint32 mapId, float x, float y, float z, MovementPri
 
     if (IsWaitingForLastMove(priority))
         return false;
+    Steering::NoteMade(botAI, WalkKind());
 
     float speed = bot->GetSpeed(MOVE_RUN);
     MotionMaster& mm = *bot->GetMotionMaster();
@@ -593,7 +594,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
                             bool backwards)
 {
     lastSearch = SearchEnd{};
-    if (Steering::Refuses(botAI, WalkKind(), getName()))
+    if (Steering::RefusesOrder(botAI, WalkKind(), getName()))
     {
         refusal = Refusal::Refused;
         return false;
@@ -613,6 +614,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
         refusal = Refusal::Waiting;
         return false;
     }
+    Steering::NoteMade(botAI, WalkKind());
 
     // G2c: a walked leg's walk flag goes before any other move (NaturalPath.h)
     if (sPlayerbotAIConfig.NaturalPath.WalkEnable)
@@ -1341,12 +1343,13 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
 
 bool MovementAction::ChaseTo(WorldObject* obj, float distance)
 {
-    if (Steering::Refuses(botAI, WalkKind(), getName()))
+    if (Steering::RefusesOrder(botAI, WalkKind(), getName()))
         return false;
     if (!IsMovingAllowed())
     {
         return false;
     }
+    Steering::NoteMade(botAI, WalkKind());
 
     if (Vehicle* vehicle = bot->GetVehicle())
     {
