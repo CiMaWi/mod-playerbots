@@ -172,7 +172,7 @@ private:
         // Whoever rides back goes in one strong group
         else if (variant == 2)
         {
-            rules.RecallHands = 12;
+            rules.RecallHands = 20;
             rules.RecallMost = 0.6f;
             rules.RecallsAsOne = true;
         }
