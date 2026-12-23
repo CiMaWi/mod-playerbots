@@ -13,6 +13,7 @@
 #include "BattlefieldMgr.h"
 #include "GameTime.h"
 #include "Group.h"
+#include "LoadoutSwap.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "Playerbots.h"
@@ -85,7 +86,9 @@ void KeepFighting(Player* bot)
             botAI->ChangeStrategy("+follow", BOT_STATE_NON_COMBAT);
     }
 
-    fighters.insert(bot->GetGUID());
+    // By the time it is carried out the bot has its place in the side's plan
+    if (fighters.insert(bot->GetGUID()).second)
+        Loadout::QueueConverge(bot);
 }
 
 void Release(Battlefield const& war)
@@ -102,7 +105,10 @@ void Release(Battlefield const& war)
                           return false;
 
                       if (PlayerbotAI* const botAI = player ? GET_PLAYERBOT_AI(player) : nullptr)
+                      {
                           botAI->ResetStrategies();
+                          Loadout::QueueConverge(player);
+                      }
 
                       return true;
                   });

@@ -31,6 +31,7 @@
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
+#include "SidePlan.h"
 #include "SpellAuras.h"
 #include "StatsWeightCalculator.h"
 
@@ -135,7 +136,11 @@ bool MarkEnding(uint32 guid)
 bool OnPvpMap(Player* bot)
 {
     Map* const map = bot->FindMap();
-    return map && map->IsBattlegroundOrArena();
+    if (map && map->IsBattlegroundOrArena())
+        return true;
+
+    // Wintergrasp's war is fought in the open world
+    return !bot->InBattleground() && SidePlans::InMatch(bot);
 }
 
 // The PvP plan each bot's last swap executed (world thread): `loadout plan` prints it, the way back takes the keys
