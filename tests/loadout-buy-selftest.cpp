@@ -281,6 +281,28 @@ void Breaker()
     BuyOffer other = breaker;
     other.entry = 3;
     Check(PickBuys(bare, {breaker, other}).picks.size() == 1, "never two of them");
+    bot.set[SWAP_TRINKET2].ccBreak = true;
+    BuyPick const spare = PickBuys(bot, {Offer(4, INV_TRINKET, 200.0f), Offer(5, INV_TRINKET, 190.0f)});
+    Check(spare.picks.size() == 1 && spare.picks[0].entry == 4, "of two that free, one gives way and one stays");
+}
+
+void Shop()
+{
+    BuyBot bot = Bot();
+    SetItem(bot, SWAP_FINGER1, 1, 11, 100.0f);
+    BuyOffer ring = Offer(1, 11, 100.0f);
+    ring.unique = true;
+    Check(PickBuys(bot, {ring}).picks.empty(), "no second ring of which the bot can have one");
+
+    bot.canDualWield = bot.titanGrip = true;
+    SetItem(bot, SWAP_MAIN_HAND, 10, SWAP_INVTYPE_TWO_HAND, 50.0f);
+    SetItem(bot, SWAP_OFF_HAND, 11, SWAP_INVTYPE_TWO_HAND, 50.0f);
+    BuyOffer sword = Offer(12, SWAP_INVTYPE_TWO_HAND, 100.0f);
+    BuyOffer axe = Offer(13, SWAP_INVTYPE_TWO_HAND, 90.0f);
+    Check(PickBuys(bot, {sword, axe}).picks.size() == 1, "a polearm or staff goes to the main hand only");
+    sword.offHandGrip = axe.offHandGrip = true;
+    BuyPick const both = PickBuys(bot, {sword, axe});
+    Check(both.picks.size() == 2 && both.picks[0].slot != both.picks[1].slot, "a two-hander for each hand");
 }
 
 void Weapons()
@@ -354,7 +376,8 @@ bool Valid(BuyBot const& bot, std::vector<BuyOffer> const& offers, BuyPick const
         if (!offer || choice.slot >= SWAP_SLOTS || ++used[choice.slot] > 1)
             return Fail(1);
 
-        std::array<uint8_t, 2> const slots = BuyDetail::SlotsOf(offer->invType, bot.canDualWield);
+        std::array<uint8_t, 2> const slots =
+            BuyDetail::SlotsOf(offer->invType, bot.canDualWield, bot.titanGrip && offer->offHandGrip);
         if (choice.slot != slots[0] && choice.slot != slots[1])
             return Fail(2);
 
@@ -568,6 +591,7 @@ int main()
     Order();
     Pairs();
     Breaker();
+    Shop();
     Weapons();
     SearchAll();
     std::cout << "loadout-buy: " << passed << " passed, " << failed << " failed\n";

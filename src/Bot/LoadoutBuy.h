@@ -30,9 +30,11 @@ struct SetEntry
     int32_t randomProperty = 0;
 };
 // World thread: what the bot buys next with this purse for this set, largest gain first. atVendors false (a test
-// server's shop, Debug/PvpTestShop): the whole catalogue for honor and arena points alone, no vendor named
+// server's shop, Debug/PvpTestShop): the whole catalogue for honor and arena points alone, no vendor named. The refused
+// entries are not offered
 std::vector<LoadoutRules::BuyChoice> PicksFor(Player* bot, std::array<SetEntry, LoadoutStoreRules::SLOTS> const& set,
-                                              LoadoutRules::BuyCost const& purse, bool atVendors);
+                                              LoadoutRules::BuyCost const& purse, bool atVendors,
+                                              std::vector<uint32> const& refused = {});
 
 // World thread: the bot's picks now (its PvP set, honor, arena points, gold, rating, reputation; the PvP weights of its
 // PvP spec), kept for BuyPickOf. A bot with no PvP set, or none to pay with, has none. Scores only the offers the

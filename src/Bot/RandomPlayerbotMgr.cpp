@@ -1769,8 +1769,7 @@ bool RandomPlayerbotMgr::ProcessBot(uint32 bot)
         }
 
         // do not randomize or teleport immediately after server start (prevent lagging). The events follow the bot's
-        // kind (LifecycleRules::AtLogin): an arena ladder server never randomizes, its bots are ladder members whose
-        // levels, talents and gear come with them from main
+        // kind (LifecycleRules::AtLogin); on an arena-only server ProcessBot leaves a bot at the minimum level as it is
         LifecycleRules::LoginSchedule const login = LifecycleRules::AtLogin(kind);
         if (login.randomize && !GetEventValue(bot, "randomize"))
         {

@@ -8,7 +8,6 @@
 
 #include <algorithm>
 #include <array>
-#include <ctime>
 #include <map>
 #include <optional>
 #include <sstream>
@@ -50,7 +49,6 @@ static_assert(PvpTestShop::SlotCount == EQUIPMENT_SLOT_END, "one loadout slot pe
 namespace
 {
 constexpr uint8 MaxEquipAttempts = 4;
-constexpr uint32 FillableSlots = PvpTestShop::SlotCount - 2;  // no shirt, no tabard
 constexpr uint32 DefaultCheckCount = 20;
 constexpr uint32 MaxCheckCount = 500;
 
@@ -1078,7 +1076,31 @@ std::vector<LoadoutRules::BuyChoice> PvpTestShop::PicksOf(Player* bot, Loadout c
     LoadoutRules::BuyCost purse;
     purse.honor = wallet.Honor;
     purse.arenaPoints = wallet.ArenaPoints;
-    return ::Loadout::PicksFor(bot, set, purse, false);
+    std::vector<uint32> refused;
+    std::vector<LoadoutRules::BuyChoice> picks;
+    for (uint8 attempt = 0; attempt < MaxEquipAttempts; ++attempt)
+    {
+        picks = ::Loadout::PicksFor(bot, set, purse, false, refused);
+        // A check only: the probe item is deleted at once
+        size_t const dropped =
+            std::erase_if(picks,
+                          [bot, &refused](LoadoutRules::BuyChoice const& pick)
+                          {
+                              uint16 dest = 0;
+                              InventoryResult const result = bot->CanEquipNewItem(pick.slot, dest, pick.entry, true);
+                              if (result == EQUIP_ERR_OK || IsStateDependent(result))
+                                  return false;
+
+                              LOG_DEBUG("playerbots", "PvP gear buy: {} cannot equip {} in the {} slot (error {})",
+                                        bot->GetName(), pick.entry, SlotNames[pick.slot], static_cast<uint32>(result));
+                              refused.push_back(pick.entry);
+                              return true;
+                          });
+        // What a refused pick would have cost goes to the others
+        if (!dropped)
+            break;
+    }
+    return picks;
 }
 
 uint32 PvpTestShop::CheckBuys(uint32 guid)
@@ -1110,16 +1132,6 @@ uint32 PvpTestShop::CheckBuys(uint32 guid)
     uint32 bought = 0;
     for (LoadoutRules::BuyChoice const& pick : picks)
     {
-        // A check only: the probe item is deleted at once
-        uint16 dest = 0;
-        InventoryResult const result = bot->CanEquipNewItem(pick.slot, dest, pick.entry, true);
-        if (result != EQUIP_ERR_OK && !IsStateDependent(result))
-        {
-            LOG_DEBUG("playerbots", "PvP gear buy: {} cannot equip {} in the {} slot (error {})", bot->GetName(),
-                      pick.entry, SlotNames[pick.slot], static_cast<uint32>(result));
-            continue;
-        }
-
         CatalogueItem const* item = Catalogue().FindItem(pick.entry);
         spent = LoadoutGrantRules::Paid(spent, pick.cost.honor, pick.cost.arenaPoints);
         LoadoutSlot& data = loadout[pick.slot];

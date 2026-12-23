@@ -183,7 +183,7 @@ LoadoutRules::SwapItem ItemOf(Player* bot, Item* item, uint8 slot, StatsWeightCa
     out.guid = item->GetGUID().GetCounter();
     out.entry = item->GetEntry();
     out.invType = uint8(proto->InventoryType);
-    out.unique = proto->HasFlag(ITEM_FLAG_UNIQUE_EQUIPPABLE);
+    out.unique = proto->HasFlag(ITEM_FLAG_UNIQUE_EQUIPPABLE) || proto->MaxCount == 1;
     out.score = calc.CalculateItem(out.entry, item->GetItemRandomPropertyId(), slot);
     out.usable = !pvp || Usable(bot, item, slot);
     return out;

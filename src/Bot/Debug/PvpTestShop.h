@@ -9,7 +9,6 @@
 
 #include <array>
 #include <deque>
-#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -144,7 +143,7 @@ private:
                         std::vector<uint32> exclude, int8 ccBreak, uint32 maxRating) const;
     Loadout BuildLoadout(Player* bot, uint8 tier, uint32 season, uint32& filled) const;
     void UpdateBuys(uint32 diff);
-    // World thread: what the bot buys next, the pick main buys by (Loadout::PicksFor)
+    // World thread: what the bot buys next, the pick main buys by (Loadout::PicksFor), without what it cannot equip
     static std::vector<LoadoutRules::BuyChoice> PicksOf(Player* bot, Loadout const& loadout, Wallet const& wallet);
     uint32 CheckBuys(uint32 guid);
     // The currency seen at the last check; a rise since then is income (grants and purchases move the mark)

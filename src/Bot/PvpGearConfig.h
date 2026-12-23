@@ -11,9 +11,9 @@
 
 #include "Define.h"
 
-// PvP gear for ladder bots (Playerbots.PvpGear.*, PvpCatalogue.cpp, Debug/PvpTestShop.cpp; PlayerbotAIConfig::PvpGear), read
-// once at config load. The members are named after their keys without the prefix (BuyEnable is Buy.Enable). The
-// conf.dist text above the keys describes the catalogue, the loadout and the buying.
+// PvP gear for ladder bots (Playerbots.PvpGear.*, PvpCatalogue.cpp, Debug/PvpTestShop.cpp;
+// PlayerbotAIConfig::PvpGear), read once at config load. The members are named after their keys without the prefix
+// (BuyEnable is Buy.Enable). The conf.dist text above the keys describes the catalogue, the loadout and the buying.
 struct PvpGearConfig
 {
     // The tiers, lowest first, comma-separated; a tier lists item name prefixes separated by "/". Parsed and checked by

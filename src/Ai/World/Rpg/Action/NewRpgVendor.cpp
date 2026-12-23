@@ -342,8 +342,8 @@ void ShopAtVendor(PlayerbotAI* botAI, Creature* vendor, bool repaired, uint32 mo
 }
 
 // Loadouts WLO6b (PLAN 3.5): the PvP vendor's part of the visit. Each due PvP gear need (the pick's item, its vendor
-// known, the funded gold) that this vendor or one beside it sells at the pick's price (PvpCatalogue::VendorsOf) is queued
-// as one world-thread purchase into the PvP set; the operation rechecks every cost and writes the rows. Nothing here
+// known, the funded gold) that this vendor or one beside it sells at the pick's price (PvpCatalogue::VendorsOf) is
+// queued as one world-thread purchase into the PvP set; the operation rechecks every cost and writes the rows. Nothing here
 // buys or moves an item (the store is the world thread's)
 void PvpAtVendor(PlayerbotAI* botAI, Creature* vendor)
 {

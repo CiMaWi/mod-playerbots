@@ -288,7 +288,8 @@ private:
 }  // namespace
 
 std::vector<LoadoutRules::BuyChoice> PicksFor(Player* bot, std::array<SetEntry, LoadoutStoreRules::SLOTS> const& set,
-                                              LoadoutRules::BuyCost const& purse, bool atVendors)
+                                              LoadoutRules::BuyCost const& purse, bool atVendors,
+                                              std::vector<uint32> const& refused)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("Loadout::PicksFor");
     PvpCatalogue const& mgr = PvpCatalogue::Instance();
@@ -335,6 +336,9 @@ std::vector<LoadoutRules::BuyChoice> PicksFor(Player* bot, std::array<SetEntry, 
                 item.ArenaPoints > state.wallet.arenaPoints || item.Rating > state.rating)
                 continue;
 
+            if (std::find(refused.begin(), refused.end(), item.Entry) != refused.end())
+                continue;
+
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item.Entry);
             if (!proto || proto->RequiredLevel > state.level || !mgr.CanWear(bot, item))
                 continue;
@@ -371,7 +375,9 @@ std::vector<LoadoutRules::BuyChoice> PicksFor(Player* bot, std::array<SetEntry, 
             offer.reqLevel = proto->RequiredLevel;
             offer.repFaction = proto->RequiredReputationFaction;
             offer.repRank = int(proto->RequiredReputationRank);
-            offer.unique = proto->HasFlag(ITEM_FLAG_UNIQUE_EQUIPPABLE);
+            offer.unique = proto->HasFlag(ITEM_FLAG_UNIQUE_EQUIPPABLE) || proto->MaxCount == 1;
+            offer.offHandGrip =
+                proto->SubClass != ITEM_SUBCLASS_WEAPON_POLEARM && proto->SubClass != ITEM_SUBCLASS_WEAPON_STAFF;
             offer.ccBreak = item.CcBreak;
             offer.tier = item.Tier;
             offers.push_back(offer);

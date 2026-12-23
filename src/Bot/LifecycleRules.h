@@ -32,7 +32,7 @@ struct LoginSchedule
     bool teleport;
 };
 
-// The kinds do not overlap on our instances (a living world is neither arena role nor ArenaOnly); the order is the
+// The kinds do not overlap on our instances (a living world is not ArenaOnly); the order is the
 // one the manager tests them in
 constexpr Kind KindOf(bool persistentBot, bool arenaOnly)
 {
