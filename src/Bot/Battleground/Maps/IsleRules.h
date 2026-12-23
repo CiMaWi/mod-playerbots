@@ -19,6 +19,7 @@ constexpr PlaceId NODES = 7;
 constexpr PlaceId BOSS = 7;
 constexpr PlaceId GATE = 8;      // before their gate, where our engines stand
 constexpr PlaceId OUR_KEEP = 9;  // before our commander
+constexpr PlaceId OUR_WALL = 10;  // the guns that look at their engines
 
 struct Node
 {
@@ -41,6 +42,7 @@ struct Field
     std::optional<Point> TheirBoss;
     std::optional<Point> OurBoss;
     Point BeforeTheirGate;
+    std::optional<Point> Guns;  // of ours nearest to an enemy engine that stands before our keep
     bool TheirsIsOpen = false;
     bool OursIsOpen = false;
 };
@@ -53,6 +55,7 @@ struct Rules
     int HoldHands = 8;       // until a place turns
     int QuietGuards = 2;     // at an engine place of ours
     int CrewHands = 4;       // sent to waiting engines of one place at a time
+    int Gunners = 3;
     int WatchHands = 4;      // at our keep, once a gate is broken
     int Healers = 4;         // with those who go for the commander
     float BossShare = 0.4f;  // of the side, before their open gate, then it goes in
@@ -65,6 +68,7 @@ constexpr float WORTH_BOSS = 75.0f;
 constexpr float WORTH_HOLD = 65.0f;
 constexpr float WORTH_FIRST = 60.0f;
 constexpr float WORTH_BACK = 58.0f;
+constexpr float WORTH_GUNS = 57.0f;
 constexpr float WORTH_CREW = 56.0f;
 constexpr float WORTH_GUARD = 55.0f;
 constexpr float WORTH_SUPPLY = 52.0f;
@@ -144,6 +148,10 @@ private:
 
     void KeepOurs()
     {
+        // The time to stop engines is before the gate falls
+        if (_field.Guns && !_field.OursIsOpen)
+            Add(TaskKind::Guard, OUR_WALL, *_field.Guns, Share(_rules.Gunners), 1, WORTH_GUNS);
+
         // Whole gates keep both sides out
         if (!_field.OurBoss || !_field.OursIsOpen)
             return;

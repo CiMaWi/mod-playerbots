@@ -45,6 +45,10 @@ constexpr std::array<std::array<uint32, 3>, PVP_TEAMS_COUNT> GATES = {
     {{BG_IC_GO_ALLIANCE_GATE_1, BG_IC_GO_ALLIANCE_GATE_2, BG_IC_GO_ALLIANCE_GATE_3},
      {BG_IC_GO_HORDE_GATE_1, BG_IC_GO_HORDE_GATE_2, BG_IC_GO_HORDE_GATE_3}}};
 
+// Two groups of guns look at each side's front gate
+constexpr std::array<std::array<Point, 2>, PVP_TEAMS_COUNT> WALLS = {
+    {{Point{428.4f, -780.8f}, Point{426.7f, -884.9f}}, {Point{1137.7f, -688.5f}, Point{1138.9f, -836.4f}}}};
+
 class IsleSide : public MapSide
 {
 public:
@@ -94,6 +98,7 @@ public:
         for (uint32 const number : GATES[team])
             field.OursIsOpen |= IsBroken(bg, number);
 
+        field.Guns = GunsWanted(bg, team);
         state.Extra = Isle::Tasks(state, field);
         return {};
     }
@@ -146,6 +151,34 @@ private:
                        !engine->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) && !engine->GetVehicleKit()->IsVehicleInUse() &&
                        Straight({engine->GetPositionX(), engine->GetPositionY()}, park) < stillThere;
             }));
+    }
+
+    // Our guns nearest to an enemy engine with a driver before our gate: who stands there sees it
+    static std::optional<Point> GunsWanted(Battleground& bg, TeamId team)
+    {
+        constexpr float beforeGate = 90.0f;
+        TeamId const other = Battleground::GetOtherTeamId(team);
+        auto const guns = [&](std::span<uint32 const> engines) -> std::optional<Point>
+        {
+            for (uint32 const number : engines)
+            {
+                Creature const* const engine = bg.GetBgMap()->GetCreature(bg.BgCreatures[number]);
+                if (!engine || !engine->IsAlive() || !engine->GetVehicleKit() ||
+                    !engine->GetVehicleKit()->IsVehicleInUse())
+                    continue;
+
+                Point const at = {engine->GetPositionX(), engine->GetPositionY()};
+                if (Straight(at, BEFORE_GATE[other]) > beforeGate)
+                    continue;
+
+                bool const isFirst = Straight(at, WALLS[team][0]) < Straight(at, WALLS[team][1]);
+                return WALLS[team][isFirst ? 0 : 1];
+            }
+
+            return std::nullopt;
+        };
+        std::optional<Point> const wall = guns(WORKSHOP_ENGINES[other]);
+        return wall ? wall : guns(DOCKS_ENGINES[other]);
     }
 
     // The map shows every player which gates are down

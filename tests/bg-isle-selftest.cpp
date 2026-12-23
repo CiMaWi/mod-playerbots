@@ -182,10 +182,24 @@ void TestDriversKeep()
         Check(kept == 3, "three drivers at the gate stay drivers");
     }
 }
+
+void TestGunners()
+{
+    Isle::Field field = Opening();
+    field.Guns = Point{-10, 30};
+    SideState const state = Army(40, {0, 0});
+    std::vector<Task> tasks = Isle::Tasks(state, field);
+    Task const* const wall = Find(tasks, TaskKind::Guard, Isle::OUR_WALL);
+    Check(wall && wall->Wanted == 3, "three man the guns while an engine stands before the gate");
+    field.OursIsOpen = true;
+    tasks = Isle::Tasks(state, field);
+    Check(!Find(tasks, TaskKind::Guard, Isle::OUR_WALL), "a broken gate is defended below");
+}
 }  // namespace
 
 int main()
 {
+    TestGunners();
     TestDriversKeep();
     TestCrews();
     TestOpening();

@@ -2208,12 +2208,15 @@ bool BGTactics::TakeIsleTask(BattlegroundIC* isle, WorldObject*& objective)
     // Before their gate, or in reserve
     constexpr float spread = 12.0f;
     constexpr float keepsIts = 15.0f;
-    if (bot->GetExactDist2d(task->At.X, task->At.Y) < keepsIts)
+    if (bot->GetExactDist2d(task->At.X, task->At.Y) < (place == Isle::OUR_WALL ? CONTACT_DISTANCE : keepsIts))
         return true;
 
     Position goal(task->At.X, task->At.Y);
-    goal.m_positionZ = bot->GetMap()->GetHeight(goal.GetPositionX(), goal.GetPositionY(), 60.0f);
-    goal = bot->GetRandomPoint(goal, spread);
+    bool const isWall = place == Isle::OUR_WALL;
+    goal.m_positionZ = bot->GetMap()->GetHeight(goal.GetPositionX(), goal.GetPositionY(), isWall ? 92.0f : 60.0f);
+    if (!isWall)
+        goal = bot->GetRandomPoint(goal, spread);
+
     PositionInfo pos;
     pos.Set(goal.GetPositionX(), goal.GetPositionY(), goal.GetPositionZ(), bot->GetMapId());
     context->GetValue<PositionMap&>("position")->Get()["bg objective"] = pos;
@@ -5448,7 +5451,8 @@ bool BGTactics::DefendsOwnKeep()
         return false;
 
     BgSide::PlaceId const keep = bot->GetBgTeamId() == TEAM_ALLIANCE ? NODE_TYPE_GRAVEYARD_A : NODE_TYPE_GRAVEYARD_H;
-    return task->Key.Place == BgSide::Isle::OUR_KEEP || task->Key.Place == keep;
+    return task->Key.Place == BgSide::Isle::OUR_KEEP || task->Key.Place == BgSide::Isle::OUR_WALL ||
+           task->Key.Place == keep;
 }
 
 bool BGTactics::IsLockedInsideKeep()
