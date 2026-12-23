@@ -517,7 +517,8 @@ struct World
 World RandomWorld(std::mt19937& rng)
 {
     auto pick = [&](int percent) { return static_cast<int>(rng() % 100) < percent; };
-    auto range = [&](std::uint32_t low, std::uint32_t high) { return low + rng() % (high - low + 1); };
+    auto range = [&](std::uint32_t low, std::uint32_t high)
+    { return static_cast<std::uint32_t>(low + rng() % (high - low + 1)); };
     auto real = [&](double low, double high) { return std::uniform_real_distribution<double>(low, high)(rng); };
     World world;
     std::uint32_t entry = 1;
@@ -5667,7 +5668,7 @@ void CheckMadeLot()
     std::uint32_t blindUnderAsks = 0;
     std::uint32_t asksLots = 0;
     for (std::uint64_t const paid : {50ull, 137ull, 390ull, 811ull, 2000ull})
-        for (std::uint64_t const asked : {0ull, paid / 2, paid, 3 * paid, 1500ull})
+        for (std::uint64_t const asked : {std::uint64_t{0}, paid / 2, paid, 3 * paid, std::uint64_t{1500}})
             for (std::uint64_t bot = 1; bot <= 8; ++bot)
                 for (std::uint32_t const count : {1u, 5u})
                     for (double const factor : {0.7, 1.0, 1.3})

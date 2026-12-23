@@ -22,8 +22,8 @@
 #include "PlannerRouteCost.h"
 #include "TravelGraph.h"
 
-// The planner pool's checks (PlannerPool.h), shared by tests/planner-pool-selftest.cpp and
-// `playerbots planner selftest` (PlannerService.cpp); only they include this header.
+// The planner pool's checks (PlannerPool.h), for tests/planner-pool-selftest.cpp; only it includes
+// this header.
 namespace Planner
 {
 // The test workload: a few microseconds that depend only on the snapshot (FNV-1a over its main fields), carried in a
@@ -50,7 +50,7 @@ inline std::optional<Payload> PoolTestCompute(Snapshot const& snapshot)
     return Payload{GoalsAnswer{std::move(plan), nullptr, nullptr}};
 }
 
-// The pool's checks (tests/planner-pool-selftest.cpp, `playerbots planner selftest`): queue semantics with a gated
+// The pool's checks (tests/planner-pool-selftest.cpp): queue semantics with a gated
 // worker, a queue without a cap, expiry, failures, Stop, every Recheck verdict, the counter sums, then 4 submitter
 // threads x botsPerThread bots on 2 workers (every result equals the single-thread computation, none lost, none for the
 // wrong bot, an older job never overwrites a newer result), Post tasks run once, IsWorkerThread, the snapshot sizes.

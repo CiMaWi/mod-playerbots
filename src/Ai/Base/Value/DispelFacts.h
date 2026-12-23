@@ -10,6 +10,7 @@
 #include "Define.h"
 #include "DispelRules.h"
 
+class Aura;
 class Player;
 class PlayerbotAI;
 class SpellInfo;
@@ -30,6 +31,10 @@ bool RestAllowed(Player* bot);
 // HasAuraToDispel's: not passive or removed, the duration floor, canDispel's type and names. readyFrees: the mechanics
 // the bot's ready Free rows free (CF.280 (2), read only for the bot itself)
 DispelRules::Tier WorstTier(PlayerbotAI* botAI, Unit* unit, uint32 dispelType, uint64 readyFrees = 0);
+
+// The aura of the worst counted tier among the types of the mask (bits of DispelType), the one longest on the unit
+// among equals; nullptr for none
+Aura const* WorstAura(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask);
 
 // The bot casts a spell on the unit: a dispel's effects there are noted before the cast (See) and kept once it has gone
 // out (Remember)

@@ -8,14 +8,19 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
+#include <set>
 #include <span>
+#include <unordered_map>
 #include <utility>
 
 #include "AiObjectContext.h"
 #include "AoeValues.h"
 #include "AreaRules.h"
+#include "AttackerRowRules.h"
 #include "AttackersValue.h"
 #include "Awareness.h"
+#include "CastAtMeRowRules.h"
 #include "CcTargetValue.h"
 #include "CombatRecord.h"
 #include "CombatTally.h"
@@ -25,6 +30,7 @@
 #include "DBCStores.h"
 #include "DefensiveRules.h"
 #include "DispelRules.h"
+#include "ExclusiveRowRules.h"
 #include "FreeRules.h"
 #include "GenericBuffUtils.h"
 #include "GenericSpellActions.h"
@@ -32,13 +38,18 @@
 #include "GroupClaimsBot.h"
 #include "ItemUsable.h"
 #include "Log.h"
+#include "MemberRowRules.h"
 #include "PartyMemberToDispel.h"
 #include "PartyMemberToHeal.h"
+#include "Pet.h"
+#include "PetRowRules.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "RelieveRowRules.h"
 #include "SharedDefines.h"
 #include "SpecTableStrategy.h"
+#include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
@@ -58,6 +69,7 @@ static_assert(static_cast<uint32>(spec::DispelType::Magic) == DISPEL_MAGIC);
 static_assert(static_cast<uint32>(spec::DispelType::Curse) == DISPEL_CURSE);
 static_assert(static_cast<uint32>(spec::DispelType::Disease) == DISPEL_DISEASE);
 static_assert(static_cast<uint32>(spec::DispelType::Poison) == DISPEL_POISON);
+static_assert(static_cast<uint32>(spec::DispelType::Enrage) == DISPEL_ENRAGE);
 // its mechanics the core's
 static_assert(static_cast<uint32>(spec::Mechanic::Charm) == MECHANIC_CHARM);
 static_assert(static_cast<uint32>(spec::Mechanic::Disoriented) == MECHANIC_DISORIENTED);
@@ -84,9 +96,41 @@ static_assert(static_cast<uint8>(spec::Resource::Runes) == static_cast<uint8>(Co
 static_assert(static_cast<uint8>(spec::Resource::RunicPower) == static_cast<uint8>(CombatTally::Resource::RunicPower));
 static_assert(static_cast<uint8>(spec::Resource::Reagent) == static_cast<uint8>(CombatTally::Resource::Reagent));
 static_assert(static_cast<uint8>(spec::Resource::Ammo) == static_cast<uint8>(CombatTally::Resource::Ammo));
+// the cast-at-me atom's stop auras and magic schools the core's (KC.25)
+static_assert(static_cast<uint32>(CastAtMeRowRules::StopAura::ReflectSpells) == SPELL_AURA_REFLECT_SPELLS);
+static_assert(static_cast<uint32>(CastAtMeRowRules::StopAura::SchoolAbsorb) == SPELL_AURA_SCHOOL_ABSORB);
+static_assert(static_cast<uint32>(CastAtMeRowRules::StopAura::ReflectSpellsSchool) == SPELL_AURA_REFLECT_SPELLS_SCHOOL);
+static_assert(CastAtMeRowRules::MAGIC_SCHOOLS == SPELL_SCHOOL_MASK_MAGIC);
 
 namespace
 {
+
+// KC.25: the schools a rank of the row's spell stops, from its aura effects
+uint32 StoppedSchoolsOf(uint32 spellId)
+{
+    SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    if (!info)
+        return 0;
+    std::array<CastAtMeRowRules::Effect, 3> effects{};
+    for (uint8 i = 0; i < effects.size(); ++i)
+        if (info->Effects[i].Effect == SPELL_EFFECT_APPLY_AURA)
+            effects[i] = {static_cast<uint32_t>(info->Effects[i].ApplyAuraName), info->Effects[i].MiscValue};
+    return CastAtMeRowRules::StoppedSchools(effects);
+}
+
+// KC.25: the unit's current generic spell, prepared or on its way, as the cast-at-me atom reads it
+CastAtMeRowRules::Cast CastOf(Unit* caster, Player* bot)
+{
+    CastAtMeRowRules::Cast facts;
+    Spell* const cast = caster->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+    SpellInfo const* const info = cast ? cast->GetSpellInfo() : nullptr;
+    if (!info)
+        return facts;
+    facts.casting = cast->getState() == SPELL_STATE_PREPARING || cast->getState() == SPELL_STATE_DELAYED;
+    facts.atBot = cast->m_targets.GetUnitTargetGUID() == bot->GetGUID();
+    facts.schools = static_cast<uint32_t>(info->GetSchoolMask());
+    return facts;
+}
 
 // The bot's active power: rage, energy and runic power in points, mana in percent (INTERFACE §4)
 uint32 PowerOf(Player* bot)
@@ -108,6 +152,22 @@ char const* HealthWord(spec::HealthTier tier)
             return "medium health";
         default:
             return "almost full health";
+    }
+}
+
+// The tier lines the health triggers read
+float TierLinePct(spec::HealthTier tier)
+{
+    switch (tier)
+    {
+        case spec::HealthTier::Critical:
+            return static_cast<float>(sPlayerbotAIConfig.CriticalHealth);
+        case spec::HealthTier::Low:
+            return static_cast<float>(sPlayerbotAIConfig.LowHealth);
+        case spec::HealthTier::Medium:
+            return static_cast<float>(sPlayerbotAIConfig.MediumHealth);
+        default:
+            return static_cast<float>(sPlayerbotAIConfig.AlmostFullHealth);
     }
 }
 
@@ -178,9 +238,148 @@ private:
     Powers gainPower = MAX_POWERS;
 };
 
+static_assert(static_cast<uint8>(ExclusiveRowRules::StackRule::Default) == SPELL_GROUP_STACK_RULE_DEFAULT);
+static_assert(static_cast<uint8>(ExclusiveRowRules::StackRule::Exclusive) == SPELL_GROUP_STACK_RULE_EXCLUSIVE);
+static_assert(static_cast<uint8>(ExclusiveRowRules::StackRule::ExclusiveFromSameCaster) ==
+              SPELL_GROUP_STACK_RULE_EXCLUSIVE_FROM_SAME_CASTER);
+static_assert(static_cast<uint8>(ExclusiveRowRules::StackRule::ExclusiveSameEffect) ==
+              SPELL_GROUP_STACK_RULE_EXCLUSIVE_SAME_EFFECT);
+static_assert(static_cast<uint8>(ExclusiveRowRules::StackRule::ExclusiveHighest) ==
+              SPELL_GROUP_STACK_RULE_EXCLUSIVE_HIGHEST);
+
+// KC.21: the scope the core gives a spell's specific (SpellInfo::IsAuraExclusiveBySpecific(PerCaster)With)
+ExclusiveRowRules::Scope ScopeOf(SpellInfo const* info)
+{
+    if (!info || info->GetSpellSpecific() == SPELL_SPECIFIC_NORMAL)
+        return ExclusiveRowRules::Scope::None;
+    if (info->IsAuraExclusiveBySpecificPerCasterWith(info))
+        return ExclusiveRowRules::Scope::PerCaster;
+    return info->IsAuraExclusiveBySpecificWith(info) ? ExclusiveRowRules::Scope::PerTarget
+                                                     : ExclusiveRowRules::Scope::None;
+}
+
+// KC.21: the first ranks the core keeps exclusive (a spell_group or a specific with a scope), by lowercased name. Built
+// once on first use (a thread-safe static) and read only at Resolve, so a row finds an effect the bot does not know
+// (`improved scorch`, a family member it has not learned)
+std::unordered_map<std::string, std::vector<uint32>> const& ExclusiveSpellsByName()
+{
+    static std::unordered_map<std::string, std::vector<uint32>> const index = []()
+    {
+        std::unordered_map<std::string, std::vector<uint32>> built;
+        for (uint32 id = 1; id < sSpellMgr->GetSpellInfoStoreSize(); ++id)
+        {
+            SpellInfo const* const info = sSpellMgr->GetSpellInfo(id);
+            if (!info || !info->SpellName[0] || !*info->SpellName[0] || info->GetFirstRankSpell() != info)
+                continue;
+            SpellSpellGroupMapBounds const groups = sSpellMgr->GetSpellSpellGroupMapBounds(id);
+            if (groups.first == groups.second && ScopeOf(info) == ExclusiveRowRules::Scope::None)
+                continue;
+            std::string name(info->SpellName[0]);
+            std::transform(name.begin(), name.end(), name.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            built[name].push_back(id);
+        }
+        return built;
+    }();
+    return index;
+}
+
+// KC.21: a row effect's facts: the chain the bot knows under the name, else the lowest first rank of the name
+ExclusiveRowRules::SpellFacts FactsOf(AiObjectContext* context, std::string const& name)
+{
+    ExclusiveRowRules::SpellFacts facts;
+    std::unordered_map<std::string, std::vector<uint32>> const& index = ExclusiveSpellsByName();
+    auto const found = name.empty() ? index.end() : index.find(name);
+    if (found == index.end())
+        return facts;
+    uint32 const known = context->GetValue<uint32>("spell id", name)->Get();
+    uint32 const knownFirst = known ? sSpellMgr->GetFirstSpellInChain(known) : 0;
+    facts.firstRank = found->second.front();
+    for (uint32 const id : found->second)
+        if (id == knownFirst)
+            facts.firstRank = id;
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(facts.firstRank);
+    facts.specific = static_cast<uint32>(info->GetSpellSpecific());
+    facts.scope = ScopeOf(info);
+    return facts;
+}
+
+// KC.21 (b): the spells an effect shares a spell_group with a stack rule with, by first rank, nested groups included
+// (GetSpellSpellGroupMapBounds lists a spell's outer groups too; the set is built here, never in a tick)
+std::vector<ExclusiveRowRules::Sibling> SiblingsOf(uint32 firstRank)
+{
+    std::vector<ExclusiveRowRules::Sibling> siblings;
+    if (!firstRank)
+        return siblings;
+    SpellSpellGroupMapBounds const groups = sSpellMgr->GetSpellSpellGroupMapBounds(firstRank);
+    for (auto group = groups.first; group != groups.second; ++group)
+    {
+        SpellGroupStackRule const rule = sSpellMgr->GetSpellGroupStackRule(group->second);
+        if (rule == SPELL_GROUP_STACK_RULE_DEFAULT || rule >= SPELL_GROUP_STACK_RULE_MAX)
+            continue;
+        std::set<uint32> spells;
+        sSpellMgr->GetSetOfSpellsInSpellGroup(group->second, spells);
+        for (uint32 const spell : spells)
+            if (uint32 const first = sSpellMgr->GetFirstSpellInChain(spell); first != firstRank)
+                siblings.push_back({first, static_cast<ExclusiveRowRules::StackRule>(rule)});
+    }
+    return siblings;
+}
+
+static_assert(static_cast<uint32>(MemberRowRules::PeriodicAura::PeriodicDamage) == SPELL_AURA_PERIODIC_DAMAGE);
+static_assert(static_cast<uint32>(MemberRowRules::PeriodicAura::PeriodicHeal) == SPELL_AURA_PERIODIC_HEAL);
+static_assert(static_cast<uint32>(MemberRowRules::PeriodicAura::ObsModHealth) == SPELL_AURA_OBS_MOD_HEALTH);
+static_assert(static_cast<uint32>(MemberRowRules::PeriodicAura::ObsModPower) == SPELL_AURA_OBS_MOD_POWER);
+static_assert(static_cast<uint32>(MemberRowRules::PeriodicAura::PeriodicTriggerSpell) ==
+              SPELL_AURA_PERIODIC_TRIGGER_SPELL);
+static_assert(static_cast<uint32>(MemberRowRules::PeriodicAura::PeriodicEnergize) == SPELL_AURA_PERIODIC_ENERGIZE);
+static_assert(static_cast<uint32>(MemberRowRules::PeriodicAura::PeriodicLeech) == SPELL_AURA_PERIODIC_LEECH);
+static_assert(static_cast<uint32>(MemberRowRules::PeriodicAura::PowerBurn) == SPELL_AURA_POWER_BURN);
+static_assert(static_cast<uint32>(MemberRowRules::PeriodicAura::PeriodicManaLeech) == SPELL_AURA_PERIODIC_MANA_LEECH);
+static_assert(static_cast<uint32>(MemberRowRules::PeriodicAura::PeriodicDummy) == SPELL_AURA_PERIODIC_DUMMY);
+static_assert(static_cast<uint32>(MemberRowRules::PeriodicAura::PeriodicTriggerSpellWithValue) ==
+              SPELL_AURA_PERIODIC_TRIGGER_SPELL_WITH_VALUE);
+
+// KC.22: a spell's facts for the stack answer and the single-target clause, read when the bot's rank changes (the
+// spell_group bounds are a map lookup; no set is built)
+MemberRowRules::StackFacts StackFactsOf(uint32 id)
+{
+    MemberRowRules::StackFacts facts;
+    SpellInfo const* const info = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
+    if (!info)
+        return facts;
+    facts.channeled = info->IsChanneled();
+    facts.dotStacking = info->HasAttribute(SPELL_ATTR3_DOT_STACKING_RULE);
+    facts.paladinAura = info->GetSpellSpecific() == SPELL_SPECIFIC_AURA;
+    facts.perTarget = ScopeOf(info) == ExclusiveRowRules::Scope::PerTarget;
+    facts.singleTarget = info->IsSingleTarget();
+    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+        facts.effects[i] = {static_cast<uint32>(info->Effects[i].ApplyAuraName), info->Effects[i].IsTargetingArea()};
+    SpellSpellGroupMapBounds const groups = sSpellMgr->GetSpellSpellGroupMapBounds(info->GetFirstRankSpell()->Id);
+    for (auto group = groups.first; group != groups.second && !facts.exclusiveGroup; ++group)
+    {
+        SpellGroupStackRule const rule = sSpellMgr->GetSpellGroupStackRule(group->second);
+        facts.exclusiveGroup =
+            rule == SPELL_GROUP_STACK_RULE_EXCLUSIVE || rule == SPELL_GROUP_STACK_RULE_EXCLUSIVE_HIGHEST;
+    }
+    return facts;
+}
+
+// The effect a row's rule counts: its `.Effect`, else the spell its action casts
+std::string RowEffectOf(AiObjectContext* context, spec::Row const& row)
+{
+    std::string cast;
+    if (CastSpellAction* const action = dynamic_cast<CastSpellAction*>(context->GetAction(std::string(row.action))))
+        cast = action->getSpell();
+    return std::string(AttackerRowRules::RowEffect(row.effect, cast, row.action));
+}
+
 // The Renewal rule (CF.79, I-C4): due when the row's effect is missing on its subject, below the row's stack target or
-// with at most the lead of the row's spell left (spec::RenewalDue). Party and Attacker read the unit the old triggers
-// picked (a member, an attacker without the effect); the target's life time stays the action's (CF.18)
+// with at most the lead of the row's spell left (spec::RenewalDue). Party reads the member the old trigger picked, Pet
+// the bot's pet (KC.19), Attacker the unit its action's own target value names, set at Resolve (KC.20, ActOn); the
+// target's life time stays the action's (CF.18). KC.21 (b): a missing effect the unit's other effects exclude is not
+// due. KC.22: Tank reads the `main tank` value and counts the bot's own effect where the spell stacks from two casters;
+// a Party row of a single-target effect is due only while the bot's own is on no unit
 class RenewalTrigger : public Trigger
 {
 public:
@@ -196,43 +395,256 @@ public:
         spellId = context->GetValue<uint32>("spell id", cast.empty() ? effect : cast);
         if (subject == spec::Subject::Party)
             unit = context->GetValue<Unit*>("party member without aura", ai::buff::MakeAuraQualifierForBuff(effect));
-        else if (subject == spec::Subject::Attacker)
-            unit = context->GetValue<Unit*>("attacker without aura", effect);
-        else if (subject != spec::Subject::Self)
+        else if (subject == spec::Subject::Tank)
+            unit = context->GetValue<Unit*>("main tank");
+        else if (subject != spec::Subject::Self && subject != spec::Subject::Pet && subject != spec::Subject::Attacker)
             unit = context->GetValue<Unit*>("current target");
+        // KC.22: a Tank row's count and a Party row's single-target clause read the effect's spell once per rank
+        if (subject == spec::Subject::Tank || subject == spec::Subject::Party)
+            stackSpell = context->GetValue<uint32>("spell id", effect);
     }
 
-    bool IsBuffTrigger() override { return subject == spec::Subject::Self || subject == spec::Subject::Party; }
+    // An Attacker row's unit (KC.20): the row action's own target value; without one the row is never due
+    void ActOn(Value<Unit*>* value) { unit = value; }
+
+    bool IsBuffTrigger() override
+    {
+        return subject == spec::Subject::Self || subject == spec::Subject::Party || subject == spec::Subject::Pet ||
+               subject == spec::Subject::Tank;
+    }
     bool IsDebuffTrigger() override { return !IsBuffTrigger(); }
+
+    // KC.21: the effect's facts, its spell_group siblings, the first ranks of the table's Renewal effects on the same
+    // unit (the bot's own of these is a switch, never a blocker) and its spell id value (the amounts' rank), set at
+    // Resolve; without a first rank nothing excludes the row
+    void Exclude(ExclusiveRowRules::SpellFacts const& spellFacts, std::vector<ExclusiveRowRules::Sibling> siblingList,
+                 std::vector<uint32> chainList, Value<uint32>* effectSpellId)
+    {
+        facts = spellFacts;
+        siblings = std::move(siblingList);
+        chains = std::move(chainList);
+        effectId = effectSpellId;
+    }
+
+    // The unit the rule reads, alive and in the world; nullptr none. Reads the stack facts first (KC.22), so a family
+    // member asked before its own check counts its effect right
+    Unit* On() const
+    {
+        if (stackSpell)
+            ReadStack();
+        Unit* const on = subject == spec::Subject::Pet    ? bot->GetPet()
+                         : unit                           ? unit->Get()
+                         : subject == spec::Subject::Self ? bot
+                                                          : nullptr;
+        return on && on->IsAlive() && on->IsInWorld() ? on : nullptr;
+    }
+
+    // The effect as the rule counts it: the bot's own on a mine subject, anyone's otherwise
+    Aura* Counted(Unit* on) const { return botAI->GetAura(effect, on, mine, false); }
+
+    // KC.21 (a): another source's effect is on the unit and none of the bot's own (a row that counts anyone's)
+    bool ProvidedByOther(Unit* on) const
+    {
+        if (mine)
+            return false;
+        Aura* const any = botAI->GetAura(effect, on, false, false);
+        return any && any->GetCasterGUID() != bot->GetGUID() && !botAI->GetAura(effect, on, true, false);
+    }
+
+    // KC.21 (b): one pass over the unit's applied auras; the row's amounts are read only when a same-effect or highest
+    // sibling is there (CalcValue with the bot's spell mods, at the stack target)
+    bool Blocked(Unit* on) const
+    {
+        if (!facts.firstRank || (siblings.empty() && facts.scope == ExclusiveRowRules::Scope::None))
+            return false;
+        ObjectGuid const own = bot->GetGUID();
+        bool amountsRead = false;
+        ExclusiveRowRules::Amounts amounts{};
+        for (auto const& [id, application] : on->GetAppliedAuras())
+        {
+            Aura const* const aura = application->GetBase();
+            SpellInfo const* const info = aura->GetSpellInfo();
+            if (info->IsPassive())
+                continue;
+            ExclusiveRowRules::Present const present{info->GetFirstRankSpell()->Id,
+                                                     static_cast<uint32>(info->GetSpellSpecific()),
+                                                     aura->GetCasterGUID() == own};
+            ExclusiveRowRules::Block const block = ExclusiveRowRules::BlockedBy(facts, siblings.data(), siblings.size(),
+                                                                                chains.data(), chains.size(), present);
+            if (block == ExclusiveRowRules::Block::Yes)
+                return true;
+            if (block != ExclusiveRowRules::Block::IfCovered)
+                continue;
+            if (!amountsRead)
+            {
+                amounts = RowAmounts(on);
+                amountsRead = true;
+            }
+            ExclusiveRowRules::Amounts theirs{};
+            for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+                if (AuraEffect const* const effectOf = aura->GetEffect(i))
+                    theirs[i] = {static_cast<uint32>(effectOf->GetAuraType()), effectOf->GetAmount()};
+            if (ExclusiveRowRules::Covered(amounts, theirs))
+                return true;
+        }
+        return false;
+    }
 
     bool IsActive() override
     {
-        Unit* const on = unit ? unit->Get() : bot;
-        if (!on || !on->IsAlive() || !on->IsInWorld())
+        Unit* const on = On();
+        if (!on)
+            return false;
+        if (!MemberRowRules::SingleCastFree(subject, singleTarget, singleTarget && OwnSingleCastOut()))
             return false;
         if (subject == spec::Subject::Party && ai::buff::ShouldDeferPartyBuffEvaluationForRecentLogin(bot, on, effect))
             return false;
 
         spec::EffectState state;
-        if (Aura* const aura = botAI->GetAura(effect, on, mine, false))
+        if (Aura* const aura = Counted(on))
         {
             state.present = true;
             state.stacks = aura->GetStackAmount();
             state.leftMs = aura->GetMaxDuration() > 0 ? aura->GetDuration() : -1;
         }
+        else if (Blocked(on))
+            return false;
         // the lead is read only where it decides: the effect at its stack target, with a duration
-        if (!state.present || state.stacks < stackTarget || state.leftMs < 0)
-            return spec::RenewalDue(state, stackTarget, 0);
-        return spec::RenewalDue(state, stackTarget, ai::buff::RenewalLeadMs(bot, spellId->Get()));
+        uint32 const leadMs = !state.present || state.stacks < stackTarget || state.leftMs < 0
+                                  ? 0
+                                  : ai::buff::RenewalLeadMs(bot, spellId->Get());
+        if (subject == spec::Subject::Pet)
+            return PetRowRules::RenewalDue(true, state, stackTarget, leadMs);  // the pet is out here
+        return spec::RenewalDue(state, stackTarget, leadMs);
     }
 
 private:
+    // KC.22: whose effect a Tank row counts and whether the effect is single-target, read when the bot's rank of the
+    // effect changes (one value read per check)
+    void ReadStack() const
+    {
+        uint32 const id = stackSpell->Get();
+        if (id == stackId)
+            return;
+        stackId = id;
+        MemberRowRules::StackFacts const facts = StackFactsOf(id);
+        mine = MemberRowRules::CountsOwn(subject, facts);
+        singleTarget = facts.singleTarget;
+        stackFirst = id ? sSpellMgr->GetFirstSpellInChain(id) : 0;
+    }
+
+    // The bot's own effect of the row's chain is on some unit: the bot's single-cast auras (a handful)
+    bool OwnSingleCastOut() const
+    {
+        for (Aura const* const aura : bot->GetSingleCastAuras())
+            if (aura->GetSpellInfo()->GetFirstRankSpell()->Id == stackFirst)
+                return true;
+        return false;
+    }
+
+    // The row's amounts: the bot's rank of the effect's chain where it knows one, else the first rank
+    ExclusiveRowRules::Amounts RowAmounts(Unit* on) const
+    {
+        ExclusiveRowRules::Amounts amounts{};
+        uint32 id = effectId ? effectId->Get() : 0;
+        if (!id || sSpellMgr->GetFirstSpellInChain(id) != facts.firstRank)
+            id = facts.firstRank;
+        SpellInfo const* const info = sSpellMgr->GetSpellInfo(id);
+        if (!info)
+            return amounts;
+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+            if (info->Effects[i].IsAura())
+                amounts[i] = {static_cast<uint32>(info->Effects[i].ApplyAuraName),
+                              bot->CalculateSpellDamage(on, info, i) * static_cast<int32>(stackTarget)};
+        return amounts;
+    }
+
     std::string effect;
     spec::Subject subject;
     uint32 stackTarget;
-    bool mine;
+    mutable bool mine;
     Value<uint32>* spellId = nullptr;
     Value<Unit*>* unit = nullptr;
+    // KC.22: the effect's spell id value (Tank and Party rows), the rank last read, its first rank, single-target
+    Value<uint32>* stackSpell = nullptr;
+    mutable uint32 stackId = 0;
+    mutable uint32 stackFirst = 0;
+    mutable bool singleTarget = false;
+    ExclusiveRowRules::SpellFacts facts;
+    std::vector<ExclusiveRowRules::Sibling> siblings;
+    std::vector<uint32> chains;
+    Value<uint32>* effectId = nullptr;
+};
+
+// The pet rule (KC.19, PetRowRules.h). Summon: the old `no pet` trigger's facts, at its 5 s interval
+class PetSummonTrigger : public Trigger
+{
+public:
+    PetSummonTrigger(PlayerbotAI* botAI) : Trigger(botAI, "pet summon", PetRowRules::SUMMON_CHECK_MS)
+    {
+        mounted = botAI->GetAiObjectContext()->GetValue<bool>("mounted", "self target");
+    }
+
+    bool IsActive() override
+    {
+        PetRowRules::SummonFacts facts;
+        facts.anyPet =
+            !bot->GetMinionGUID().IsEmpty() || bot->GetPet() || bot->GetGuardianPet() || bot->GetFirstControlled();
+        facts.mounted = !facts.anyPet && mounted->Get();
+        return PetRowRules::SummonDue(facts);
+    }
+
+private:
+    Value<bool>* mounted = nullptr;
+};
+
+// Order: once per new pet for this row (each row keeps its own memory); the pet's guid, else the controllable
+// guardian's, as the old `new pet` trigger read it
+class PetOrderTrigger : public Trigger
+{
+public:
+    PetOrderTrigger(PlayerbotAI* botAI) : Trigger(botAI, "pet order") {}
+
+    bool IsActive() override
+    {
+        ObjectGuid guid;
+        if (Pet* const pet = bot->GetPet())
+            guid = pet->GetGUID();
+        else if (Guardian* const guardian = bot->GetGuardianPet())
+            guid = guardian->GetGUID();
+        return PetRowRules::OrderDue(memory, guid.GetRawValue());
+    }
+
+private:
+    PetRowRules::OrderMemory memory;
+};
+
+// Heal of scope Pet: the bot's pet below the row's tier line while it lives and the bot is not mounted
+class PetHealTrigger : public Trigger
+{
+public:
+    PetHealTrigger(PlayerbotAI* botAI, spec::HealthTier rowTier) : Trigger(botAI, "pet heal"), tier(rowTier)
+    {
+        mounted = botAI->GetAiObjectContext()->GetValue<bool>("mounted", "self target");
+    }
+
+    bool IsActive() override
+    {
+        PetRowRules::HealFacts facts;
+        facts.linePct = TierLinePct(tier);
+        Pet* const pet = bot->GetPet();
+        if (pet && pet->IsAlive())
+        {
+            facts.petAlive = true;
+            facts.healthPct = pet->GetHealthPct();
+            facts.mounted = mounted->Get();
+        }
+        return PetRowRules::HealDue(facts);
+    }
+
+private:
+    spec::HealthTier tier;
+    Value<bool>* mounted = nullptr;
 };
 
 // A Taunt row (CF.125): the target left the bot, and no taunt of another bot of the group is seen on it (never missed)
@@ -419,12 +831,11 @@ public:
         ItemUse::FightDanger const& fight = ItemUse::GetFightDanger(botAI);
         DefensiveRules::Facts facts;
         facts.healthPct = bot->GetHealthPct();
-        facts.linePct = LinePct(tier);
+        facts.linePct = TierLinePct(tier);
         facts.tier = tier;
         facts.danger = fight.danger;
         facts.liveS = fight.liveS;
         facts.fightS = fight.fightS;
-        facts.topEnemyLeft = fight.topEnemyLeft;
         return DefensiveRules::Due(facts, big, [this]() { return OtherBigRuns(); });
     }
 
@@ -435,22 +846,6 @@ private:
             if (bot->HasAura(spellId))
                 return true;
         return false;
-    }
-
-    // The tier lines the health triggers read
-    static float LinePct(spec::HealthTier tier)
-    {
-        switch (tier)
-        {
-            case spec::HealthTier::Critical:
-                return static_cast<float>(sPlayerbotAIConfig.CriticalHealth);
-            case spec::HealthTier::Low:
-                return static_cast<float>(sPlayerbotAIConfig.LowHealth);
-            case spec::HealthTier::Medium:
-                return static_cast<float>(sPlayerbotAIConfig.MediumHealth);
-            default:
-                return static_cast<float>(sPlayerbotAIConfig.AlmostFullHealth);
-        }
     }
 
     spec::HealthTier tier;
@@ -706,8 +1101,15 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, st
                 rule.registered = "group heal setting";
             else if (row.scope == spec::HealScope::GroupHard)
                 rule.registered = "medium group heal setting";
+            else if (row.scope == spec::HealScope::Pet)
+                rule.owned.reset(new PetHealTrigger(botAI, row.health));  // KC.19
             else
-                rule.registered = std::string("party member ") + HealthWord(row.health);
+            {
+                // KC.24: the save scope is due by the protect pick, the unit its action casts on
+                std::string const tier = std::string("party member ") + HealthWord(row.health);
+                rule.registered =
+                    row.scope == spec::HealScope::Protect ? std::string(MemberRowRules::ProtectRule(tier)) : tier;
+            }
             break;
         case spec::Kind::Form:
             owned(new BuffTrigger(botAI, spell));
@@ -741,8 +1143,12 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, st
                 rule.owned.reset(new BuilderNotFullTrigger(botAI, spell));
             break;
         case spec::Kind::Control:
-            // the hold (CF.162): due while its pick, `cc target` for the row's spell, has a unit
-            owned(new HasCcTargetTrigger(botAI, spell));
+            // the hold (CF.162): due while its pick, `cc target` for the row's spell, has a unit; the relieve use
+            // (KC.23): due while `relieve target` for the row's spell has a unit
+            if (RelieveRowRules::RuleOf(row) == RelieveRowRules::ControlRule::RelieveTarget)
+                owned(new RelieveTargetTrigger(botAI, spell));
+            else
+                owned(new HasCcTargetTrigger(botAI, spell));
             break;
         case spec::Kind::Cooldown:
             // a Damage row's big spell: the big cooldown rule (CF.203; Resolve drops it for a short spell); the other
@@ -750,7 +1156,14 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, st
             if (row.use == spec::CooldownUse::Damage)
                 rule.owned.reset(new CooldownRowTrigger(botAI));
             break;
-        default:  // Spender (CF9's cast gate), Filler: no rule; Opener: its gate (spec::GateOf); Pet carries Instead
+        case spec::Kind::Pet:
+            // KC.19: owned directly, the actions that order a pet cast no spell of their own
+            if (row.petUse == spec::PetUse::Summon)
+                rule.owned.reset(new PetSummonTrigger(botAI));
+            else if (row.petUse == spec::PetUse::Order)
+                rule.owned.reset(new PetOrderTrigger(botAI));
+            break;
+        default:  // Spender (CF9's cast gate), Filler: no rule; Opener: its gate (spec::GateOf)
             break;
     }
     return rule;
@@ -783,15 +1196,51 @@ void SpecRowTrigger::Resolve()
     row = &found->Table().rows[index];
     AiObjectContext* const context = botAI->GetAiObjectContext();
 
+    Action* const action = context->GetAction(std::string(row->action));
     std::string castSpell;
-    if (CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(context->GetAction(std::string(row->action))))
+    if (CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(action))
         castSpell = cast->getSpell();
-    std::string const spell = row->effect.empty() ? castSpell : std::string(row->effect);
+    std::string const spell(AttackerRowRules::RowEffect(row->effect, castSpell, row->action));
     rule = KindRule::Make(botAI, *row, spell, castSpell);
+    // KC.20: an Attacker row's unit is its action's own target value, read once here (the value caches per tick)
+    if (RenewalTrigger* const renewal = dynamic_cast<RenewalTrigger*>(rule.owned.get());
+        renewal && action && row->subject == spec::Subject::Attacker)
+        renewal->ActOn(AttackerRowRules::UnitValue(
+            action->GetTargetValue(), [&]() { return context->GetValue<Unit*>("attacker without aura", spell); }));
+    // KC.21: the effect's exclusive facts and siblings, the table's Renewal effects on the same unit and the row's
+    // family among them (the earlier members asked through their own row objects, as the relieve rows are)
+    familyBefore.clear();
+    familySize = 0;
+    renewalRule = nullptr;
+    eligibleKnown = false;
+    if (RenewalTrigger* const renewal = dynamic_cast<RenewalTrigger*>(rule.owned.get());
+        renewal && ExclusiveRowRules::Applies(*row))
+    {
+        ExclusiveRowRules::SpellFacts const facts = FactsOf(context, spell);
+        std::vector<uint32> chains;
+        for (size_t i = 0; i < found->Table().count; ++i)
+        {
+            spec::Row const& other = found->Table().rows[i];
+            if (other.kind != spec::Kind::Renewal || !ExclusiveRowRules::SameUnit(row->subject, other.subject))
+                continue;
+            ExclusiveRowRules::SpellFacts const otherFacts =
+                i == index ? facts : FactsOf(context, RowEffectOf(context, other));
+            if (otherFacts.firstRank)
+                chains.push_back(otherFacts.firstRank);
+            if (!ExclusiveRowRules::SameFamily(*row, facts, other, otherFacts))
+                continue;
+            ++familySize;
+            std::string const name = std::string(spec::ROW_TRIGGER) + "::" + spec::RowQualifier(strategyName, i);
+            if (SpecRowTrigger* const member =
+                    i < index ? dynamic_cast<SpecRowTrigger*>(context->GetTrigger(name)) : nullptr)
+                familyBefore.push_back(member);
+        }
+        renewal->Exclude(facts, SiblingsOf(facts.firstRank), std::move(chains),
+                         facts.firstRank ? context->GetValue<uint32>("spell id", spell) : nullptr);
+        renewalRule = renewal;
+    }
     // CF.318: a relieve row's tool that is also an Interrupt row's spell of this table is kept for a caster's cast
-    RelieveTargetTrigger* const relieve =
-        row->instead.empty() ? nullptr
-                             : dynamic_cast<RelieveTargetTrigger*>(context->GetTrigger(std::string(row->instead)));
+    RelieveTargetTrigger* const relieve = dynamic_cast<RelieveTargetTrigger*>(rule.owned.get());
     if (RelieveTargetValue* const pick =
             relieve ? dynamic_cast<RelieveTargetValue*>(relieve->GetTargetValue()) : nullptr)
     {
@@ -833,14 +1282,13 @@ void SpecRowTrigger::Resolve()
     relieveRows.clear();
     healSpellId = nullptr;
     patient = nullptr;
-    if (gate == spec::Gate::HealYield)
+    // A heal of the bot's pet yields to no relieve row: the yield weighs the party's patient (KC.19)
+    if (gate == spec::Gate::HealYield && row->scope != spec::HealScope::Pet)
     {
-        // The table's relieve rows (CF.153): rows whose trigger is relieve's, asked through their own row object
+        // The table's relieve rows (CF.153, KC.23), asked through their own row object
         for (size_t i = 0; i < found->Table().count; ++i)
         {
-            spec::Row const& other = found->Table().rows[i];
-            if (other.instead.empty() ||
-                !dynamic_cast<RelieveTargetTrigger*>(context->GetTrigger(std::string(other.instead))))
+            if (!RelieveRowRules::IsRelieveRow(found->Table().rows[i]))
                 continue;
             std::string const name = std::string(spec::ROW_TRIGGER) + "::" + spec::RowQualifier(strategyName, i);
             if (SpecRowTrigger* const relieve = dynamic_cast<SpecRowTrigger*>(context->GetTrigger(name)))
@@ -889,9 +1337,15 @@ void SpecRowTrigger::Resolve()
             claimRead = dynamic_cast<NeedCureTrigger*>(shared);
     }
 
+    castAtMeSpell = nullptr;
+    castAtMeId = 0;
+    castAtMeSchools = 0;
     for (uint8 t = 0; t < row->whenCount; ++t)
     {
         spec::Term const& term = row->when[t];
+        // KC.25: the stop schools follow the rank the bot knows
+        if (term.atom == spec::Atom::CastAtMe && !castSpell.empty())
+            castAtMeSpell = context->GetValue<uint32>("spell id", castSpell);
         termNames[t] = std::string(term.name);
         termTriggers[t] = term.atom == spec::Atom::Trigger ? context->GetTrigger(termNames[t]) : nullptr;
         termAnswers[t] = termTriggers[t] ? strategy->AnswerFor(termTriggers[t]) : nullptr;
@@ -956,10 +1410,51 @@ bool SpecRowTrigger::RuleHolds(uint32 now)
     }
     else if (shared)
         due = sharedAnswer->Read(now, shared->CheckIntervalMs(), [this]() { return !!shared->Check(); });
+    // KC.21 (a): only the family's choice can be due
+    if (due && familySize && !FamilyTurn(now))
+        return false;
     // A heal's yield (CF.153) and a dispel's (CF.278), asked only once the row is due
     // CF.290: another bot's claim is read in every check, after the cached answer and before the yields
     return due && !(claimRead && claimRead->Claimed()) &&
            (gate != spec::Gate::HealYield || spec::GateOpen(gate, false, false, HealYields())) && !DispelYields();
+}
+
+// KC.21 (a): an earlier member that is eligible takes the turn; in a family of two or more an effect another source
+// provides passes it on. The row's own standing and terms are Live's, its own block its renewal rule's
+bool SpecRowTrigger::FamilyTurn(uint32 now)
+{
+    if (!ExclusiveRowRules::IsChoice(familyBefore.size(),
+                                     [this, now](size_t i) { return familyBefore[i]->FamilyEligible(now); }))
+        return false;
+    RenewalTrigger* const renewal = static_cast<RenewalTrigger*>(renewalRule);
+    Unit* const on = renewal->On();
+    return on && !ExclusiveRowRules::PassesOn(familySize, renewal->ProvidedByOther(on));
+}
+
+// KC.21 (a): a member asks nothing of other members, so the asking ends; the answer holds for one time stamp (a family
+// of n rows asks at most n - 1 members per row and stamp)
+bool SpecRowTrigger::FamilyEligible(uint32 now)
+{
+    if (!Resolved() || !renewalRule)
+        return false;
+    if (eligibleKnown && eligibleAt == now)
+        return eligible;
+    RenewalTrigger* const renewal = static_cast<RenewalTrigger*>(renewalRule);
+    ExclusiveRowRules::Member member;
+    member.standing = strategy->StandingAt(index, now) == spec::Standing::Known;
+    member.termsHold = member.standing;
+    for (uint8 t = 0; member.termsHold && t < row->whenCount; ++t)
+        member.termsHold = TermHolds(row->when[t], now);
+    Unit* const on = member.termsHold ? renewal->On() : nullptr;
+    if (on)
+    {
+        member.blocked = !renewal->Counted(on) && renewal->Blocked(on);
+        member.providedByOther = renewal->ProvidedByOther(on);
+    }
+    eligible = on && ExclusiveRowRules::Eligible(member, familySize);
+    eligibleAt = now;
+    eligibleKnown = true;
+    return eligible;
 }
 
 // CF.278: the siblings' picks are cached values (a second); a sibling is asked whether it is live only when its pick
@@ -1052,11 +1547,30 @@ bool SpecRowTrigger::TermHolds(spec::Term const& term, uint32 now)
             return term.atom == spec::Atom::TargetHas ? has : !has;
         }
         case spec::Atom::Attackers:
-            return attackers->Get() >= term.number;
+        case spec::Atom::Unattacked:
+            return spec::AttackerTermHolds(term, attackers->Get());
+        case spec::Atom::TargetUnheld:
+        {
+            Unit* const target = currentTarget->Get();
+            return spec::UnheldTermHolds(target != nullptr, target && target->isFrozen(),
+                                         target && target->HasRootAura());
+        }
         case spec::Atom::Solo:
             return !bot->GetGroup();
         case spec::Atom::Grouped:
             return bot->GetGroup() != nullptr;
+        case spec::Atom::CastAtMe:
+        {
+            Unit* const target = currentTarget->Get();
+            if (!target || !castAtMeSpell)
+                return false;
+            if (uint32 const id = castAtMeSpell->Get(); id != castAtMeId)
+            {
+                castAtMeId = id;
+                castAtMeSchools = StoppedSchoolsOf(id);
+            }
+            return CastAtMeRowRules::Holds(castAtMeSchools, CastOf(target, bot));
+        }
         case spec::Atom::Trigger:
         {
             Trigger* const trigger = termTriggers[t];

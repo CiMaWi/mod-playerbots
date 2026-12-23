@@ -15,6 +15,7 @@
 #include "ProfessionConfig.h"
 #include "RandomPlayerbotMgr.h"
 #include "ServerFacade.h"
+#include "Steering.h"
 #include "WorldLog.h"
 
 size_t FindLastSeparator(std::string const text, std::string const sep)
@@ -175,6 +176,7 @@ bool CastCustomSpellAction::Execute(Event event)
         return false;
     }
 
+    Steering::NoteOrder(botAI, getName());
     bool result = spell ? botAI->CastSpell(spell, target, itemTarget) : botAI->CastSpell(text, target, itemTarget);
     if (result)
     {

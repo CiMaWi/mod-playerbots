@@ -14,8 +14,6 @@
 
 class PlayerbotAI;
 
-DEBUFF_ENEMY_TRIGGER(ShadowWordPainOnAttackerTrigger, "shadow word: pain");
-DEBUFF_ENEMY_TRIGGER(VampiricTouchOnAttackerTrigger, "vampiric touch on attacker");
 BUFF_TRIGGER(VampiricEmbraceTrigger, "vampiric embrace");
 CURE_TRIGGER(DispelMagicTrigger, "dispel magic", DISPEL_MAGIC);
 CURE_PARTY_TRIGGER(DispelMagicPartyMemberTrigger, "dispel magic", DISPEL_MAGIC);
@@ -24,6 +22,16 @@ CURE_PARTY_TRIGGER(PartyMemberCureDiseaseTrigger, "cure disease", DISPEL_DISEASE
 BUFF_TRIGGER_A(InnerFireTrigger, "inner fire");
 INTERRUPT_TRIGGER(SilenceTrigger, "silence");
 INTERRUPT_HEALER_TRIGGER(SilenceEnemyHealerTrigger, "silence");
+
+// KC.56: the solo tables' damage rows are due at or above the medium-mana line or in Shadowform
+// (priest::SpendsOnDamage); one aura check and one power read
+class DamageManaTrigger : public Trigger
+{
+public:
+    DamageManaTrigger(PlayerbotAI* botAI) : Trigger(botAI, "damage mana") {}
+
+    bool IsActive() override;
+};
 
 class ShadowProtectionTrigger : public BuffTrigger
 {
@@ -53,15 +61,6 @@ class DivineSpiritOnPartyTrigger : public BuffOnPartyTrigger
 public:
     DivineSpiritOnPartyTrigger(PlayerbotAI* botAI)
         : BuffOnPartyTrigger(botAI, "divine spirit", 8 * IN_MILLISECONDS) {}
-};
-
-class FearWardOnMainTankTrigger : public BuffOnMainTankTrigger
-{
-public:
-    FearWardOnMainTankTrigger(PlayerbotAI* botAI)
-        : BuffOnMainTankTrigger(botAI, "fear ward", false, 2 * IN_MILLISECONDS) {}
-
-    bool IsActive() override;
 };
 
 #endif

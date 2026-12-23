@@ -12,6 +12,10 @@
 
 class PlayerbotAI;
 
+// The path a reach ordered for the fight ends where the bot stands, with its wait; another move goes on. For a target
+// the bot no longer perceives (VP.1)
+void StopReachPath(PlayerbotAI* botAI);
+
 class ReachTargetAction : public MovementAction
 {
 public:
@@ -20,6 +24,7 @@ public:
     {
     }
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     bool Execute(Event event) override;
     bool isUseful() override;
     std::string const GetTargetName() override;
@@ -77,7 +82,14 @@ class ReachPartyMemberToHealAction : public ReachTargetAction
 public:
     ReachPartyMemberToHealAction(PlayerbotAI* botAI);
 
+    bool Execute(Event event) override;
     std::string const GetTargetName() override;
+    // KC32: the last Execute was refused only because the walk this action ordered still runs (HealRules::ReachWalks);
+    // the trace writes no failed reach then
+    bool Walks() const;
+
+private:
+    uint32 _orderedMs = 0;  // the time of the last move this action ordered (LastMovement::msTime)
 };
 
 class ReachPartyMemberToResurrectAction : public ReachTargetAction

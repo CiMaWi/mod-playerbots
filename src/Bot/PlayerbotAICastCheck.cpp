@@ -17,6 +17,7 @@
 #include "CastPayNow.h"
 #include "CastPayRules.h"
 #include "CcState.h"
+#include "CharmInfo.h"
 #include "DBCStores.h"
 #include "Item.h"
 #include "Log.h"
@@ -34,6 +35,7 @@
 #include "SpellMgr.h"
 #include "Steering.h"
 #include "TargetTrial.h"
+#include "TacticHooks.h"
 #include "Timer.h"
 #include "Value.h"
 
@@ -109,6 +111,23 @@ static bool PetCastable(SpellCastResult result)
 bool PetPressable(Pet* pet, SpellInfo const* spellInfo, Unit* target)
 {
     return PetCastable(PetCastCheck(pet, spellInfo, target));
+}
+
+// The conditions under which the core's pending pet cast (Pet::CastPendingSpell) casts once the global cooldown ends:
+// the spell off its own cooldown, the target in the pet's range and sight
+bool PetWaitsForGlobalCooldown(Pet* pet, SpellInfo const* spellInfo, Unit* target)
+{
+    if (!pet || !spellInfo || !target || !spellInfo->StartRecoveryCategory || !pet->GetCharmInfo())
+        return false;
+
+    SpellHistory const* const history = pet->GetSpellHistory();
+    if (history->HasCooldown(spellInfo->Id) || !history->HasGlobalCooldown(spellInfo))
+        return false;
+
+    float maxRange = pet->GetSpellMaxRangeForTarget(target, spellInfo);
+    if (spellInfo->RangeEntry && spellInfo->RangeEntry->Flags == SPELL_RANGE_MELEE)
+        maxRange -= 2 * MIN_MELEE_REACH;
+    return pet->IsWithinLOSInMap(target) && pet->GetDistance(target) < maxRange;
 }
 
 static_assert(MAX_RUNES == CastPay::RUNE_SLOTS && RUNE_DEATH == CastPay::DEATH_RUNE);
@@ -328,6 +347,9 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         SpellCastResult const result = PetCastCheck(bot->GetPet(), petSpell, target);
         if (PetCastable(result))
             return true;
+        // the pet's global cooldown alone: the press waits for it (KC.41, CastSpell's pending pet cast)
+        if (result == SPELL_FAILED_NOT_READY && PetWaitsForGlobalCooldown(bot->GetPet(), petSpell, target))
+            return true;
         switch (result)
         {
             case SPELL_FAILED_NOT_READY:
@@ -418,15 +440,9 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
     if (!itemTarget)
     {
         // Exception for Deep Freeze (44572) - allow cast for damage on immune targets (e.g., bosses)
-        // G4c-d: and the team cc chain onto the team's own cyclone, timed to land after its end (CcLandsInImmunity),
-        // unless an immunity besides the cyclone's blocks it (the state is read only here, never made)
         if (target->IsImmunedToSpell(spellInfo))
         {
-            bool const chainThroughCyclone = tactics->ccState && tactics->ccState->ChainImmuneEndMs &&
-                                             tactics->ccState->PickRow != CC_NO_ROW &&
-                                             tactics->ccState->PickTarget == target->GetGUID() &&
-                                             tactics->ccState->KnownSpell[tactics->ccState->PickRow] == spellid &&
-                                             !CcImmuneBesidesCyclone(target, spellInfo);
+            bool const chainThroughCyclone = TacticHooks::CastsThroughImmunity(*tactics, target, spellInfo, spellid);
             // Deep Freeze; Shattering Throw (64382), which removes the immunity
             if (spellid != 44572 && spellid != 64382 && !chainThroughCyclone)
             {

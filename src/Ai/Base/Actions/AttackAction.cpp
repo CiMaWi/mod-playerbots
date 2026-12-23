@@ -57,6 +57,8 @@ bool AttackMyTargetAction::Execute(Event /*event*/)
 
     botAI->GetAiObjectContext()->GetValue<GuidVector>("prioritized targets")->Set({guid});
     // The master's explicit order (CF.88): its unit is exempt from the control clause and the drop's mark
+    if (AI_VALUE(ObjectGuid, "ordered target") != guid)
+        Steering::NoteOrder(botAI, getName());
     context->GetValue<ObjectGuid>("ordered target")->Set(guid);
     bool result = Attack(botAI->GetUnit(guid));
     if (result)

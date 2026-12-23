@@ -31,23 +31,21 @@ inline constexpr auto ArmsRows = spec::Rows(
     BerserkerRage, race::RaceRows, FleeHamstringRow,
     // Rotation
     spec::Spender("victory rush").When(spec::Trigger("victory rush")),
-    spec::Renewal("battle shout", spec::Subject::Self).Instead("battle shout"),
-    spec::Renewal("rend", spec::Subject::TargetMine),
-    spec::Renewal("rend on attacker", spec::Subject::Target).Instead("rend on attacker"), SweepingStrikesAoe,
-    BladestormAoe, ThunderClapAoe, ShockwaveOnSnareTarget,
+    spec::Renewal("battle shout", spec::Subject::Self), spec::Renewal("rend", spec::Subject::TargetMine),
+    spec::Renewal("rend on attacker", spec::Subject::Attacker).Effect("rend"), SweepingStrikesAoe, BladestormAoe,
+    ThunderClapAoe, ShockwaveOnSnareTarget,
     // Execute works below a fifth of the target's health, or on Sudden Death
     spec::Spender("execute").When(spec::TargetHealthBelow(20)),
     spec::Proc("execute", "sudden death", spec::Subject::Target), ShockwaveAoe,
     spec::Spender("overpower").When(spec::Trigger("overpower")),
     spec::Proc("overpower", "taste for blood", spec::Subject::Target),
-    // the action is no debuff action: the old trigger keeps the rule
-    spec::Renewal("mortal strike", spec::Subject::Target).Instead("mortal strike"),
+    spec::Renewal("mortal strike", spec::Subject::Target),
     // Bloodrage on a cast refused for rage, above its health bound (CF.78)
     spec::Recover("bloodrage", spec::Resource::Rage).When(spec::Trigger("bloodrage")), race::RaceCooldownRows,
     spec::Cooldown("death wish", spec::CooldownUse::Damage), DemoralizingShoutAoe,
     spec::Spender("slam").When(spec::PowerAtLeast(60)), spec::Spender("heroic strike").When(spec::PowerAtLeast(60)),
     // the snare of an enemy that runs or goes for a group member, answered with Hamstring alone (WARRIOR-08, CF.20)
-    spec::Control("hamstring").Instead("hamstring"), CleaveAoe,
+    spec::Control("hamstring", spec::ControlUse::Relieve), CleaveAoe,
     // the old default actions
     spec::Spender("bladestorm"), spec::Spender("mortal strike"), spec::Spender("sunder armor"),
     // Filler
