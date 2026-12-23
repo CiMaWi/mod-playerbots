@@ -15,6 +15,7 @@
 #include "GameObject.h"
 #include "Playerbots.h"
 #include "PvpValues.h"
+#include "SideTypes.h"
 #include "Spell.h"
 
 namespace
@@ -196,6 +197,18 @@ bool PlaceHold::MayFollow(PlayerbotAI* botAI, Unit const* enemy)
         return true;
     FlagRules::Hold const& hold = HoldOf(botAI);
     return FlagRules::MayFollow(enemy->GetExactDist2d(hold.X, hold.Y));
+}
+
+bool PlaceHold::RidesPast(PlayerbotAI* botAI, Unit const* enemy)
+{
+    constexpr float atThePlace = 60.0f;
+    Player* const bot = botAI->GetBot();
+    if (!enemy || !bot->InBattleground() || bot->IsInCombat())
+        return false;
+    std::optional<BgSide::Task> const task =
+        botAI->GetAiObjectContext()->GetValue<std::optional<BgSide::Task>>("side task")->Get();
+    return task && task->RideOn && bot->GetExactDist2d(task->At.X, task->At.Y) > atThePlace &&
+           enemy->GetExactDist2d(task->At.X, task->At.Y) > atThePlace;
 }
 
 std::optional<Position> PlaceHold::WayBack(PlayerbotAI* botAI)

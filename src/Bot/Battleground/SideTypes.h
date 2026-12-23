@@ -151,6 +151,7 @@ struct Task
     bool Tools = false;         // the carrier uses its class's own means on the run
     float Worth = 0.0f;
     bool Together = false;  // go in as a group
+    bool RideOn = false;    // no fight on the way to the place
     TaskEnd End = TaskEnd::Time;
     uint32_t EndsAtMs = 0;  // never 0 for TaskEnd::Time
     std::vector<Fit> Fits;

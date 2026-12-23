@@ -45,7 +45,7 @@ bool AttackEnemyPlayerAction::isUseful()
         return false;
 
     // A guard is not drawn away from its place
-    if (!PlaceHold::MayFollow(botAI, GetTarget()))
+    if (!PlaceHold::MayFollow(botAI, GetTarget()) || PlaceHold::RidesPast(botAI, GetTarget()))
         return false;
 
     return !sPlayerbotAIConfig.IsPvpProhibited(bot->GetZoneId(), bot->GetAreaId());

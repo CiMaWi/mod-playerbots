@@ -44,6 +44,8 @@ struct MapRules
     uint8_t EscortsPressing = 1;
     uint8_t EscortsKeeping = 4;    // with a lead
     uint8_t PressMinutes = 8;      // both flags out for so long: at ten a carrier begins to take more damage
+    uint8_t Groups = 2;            // at most so many at a time go for places
+    bool RideOn = false;           // Task::RideOn of the tasks at a place
     uint8_t PlacesForFlag = 0;     // held before a flag is worth the trip
     float KillSeconds = 22.0f;     // one player needs for one other
     float CastSeconds = 8.0f;      // of the capture
@@ -118,6 +120,8 @@ public:
             AddFlag(flag);
         AddRest();
         Fill();
+        for (Task& task : _tasks)
+            task.RideOn = _rules.RideOn && task.Key.Place != NO_PLACE;
         return std::move(_tasks);
     }
 
@@ -520,7 +524,7 @@ private:
         }
         std::sort(goals.begin(), goals.end(), [](Goal const& a, Goal const& b) { return a.Cost < b.Cost; });
 
-        int groups = free >= 2 * _rules.GroupLeast ? 2 : 1;
+        int groups = std::clamp<int>(free / std::max<int>(_rules.GroupLeast, 1), 1, std::max<int>(_rules.Groups, 1));
         for (Goal const& goal : goals)
         {
             if (!groups || !free)
