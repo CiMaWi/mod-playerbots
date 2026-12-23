@@ -1050,6 +1050,15 @@ struct BotGoals
     std::shared_ptr<Gather::WayKills> wayKills;
 };
 
+// Groups-3 GC22 (GC.14, WS.84): under way on its own far trip: the far goal is held, also behind an interlude, and its
+// order is taken (NextFar) and not reached. Not `running`: the trip itself runs no order, only its hand-in stops do.
+// NextFar clears farOrder at the arrival and at a failed trip; another goal starts with a fresh route (StartActive)
+inline bool OnFarTrip(BotGoals const& goals)
+{
+    Active const* const quest = goals.slot.Holding(Goals::GoalKind::Quest);
+    return quest && IsFarRoute(*quest) && goals.route.farOrder.has_value();
+}
+
 // The bag capacity now (Planner::NoteBagSlots): true when it changed since the last look; the first look records it
 inline bool BagSlotsChanged(BotGoals& goals, std::uint16_t slots)
 {

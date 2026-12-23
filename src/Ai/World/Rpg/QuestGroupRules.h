@@ -325,10 +325,16 @@ struct PlanTurn
         inFlight = job;
         wanted = false;
     }
-    void Answer(std::uint64_t job)
+    // `dropped`: the answer was for an older roster and is not published. The write that brought the new roster could
+    // launch nothing while this job was out, so the next plan is wanted (GC22). An empty answer for the present roster
+    // wants nothing: such a build can fail for a lasting reason, and PlanBound ends that group. A job of an entry that
+    // is gone (its group's purpose ended and began again) is not this one's: it changes nothing
+    void Answer(std::uint64_t job, bool dropped = false)
     {
-        if (inFlight == job)
-            inFlight = 0;
+        if (inFlight != job)
+            return;
+        inFlight = 0;
+        wanted = wanted || dropped;
     }
     // `complete`: every member has written or is away
     bool Due(bool complete) const { return wanted && !inFlight && complete; }
@@ -523,10 +529,6 @@ struct AwayMarks
 // A member off its plan's map is away like one on an errand: its quest goal (the trip to the group's stop) counts as
 // an interlude, so it leaves at AwaySeconds (Review); an activity leaves at once, as on the plan's map
 constexpr Use AwayUse(Use use, bool offMap) { return offMap && use == Use::Quest ? Use::Interlude : use; }
-
-// MayForm's side (WS.84): a bot under way on its own far trip (its far route's goal, GoalApply::IsFarRoute, whose order
-// runs) neither asks nor is asked. A member's trip to its group's stop is its group's share, not its own far trip
-constexpr bool FreeOfFarTrip(bool ownFarGoal, bool orderRuns) { return !(ownFarGoal && orderRuns); }
 
 // Groups-2 GR3b (decision GR.5, WS.84: no plan, no group): a questing purpose has a board plan or ends `no_plan`. The
 // board's world-thread sweep reads each questing group at ready with a member online; `planned`: its board entry holds

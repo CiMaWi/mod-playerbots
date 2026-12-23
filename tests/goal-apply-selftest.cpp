@@ -3188,6 +3188,102 @@ void FarStops()
     }
 }
 
+// Groups-3 GC22 (GC.14): under way on its own far trip (OnFarTrip), read after each step of NextFar as StartFar drives
+// it: true from the first step until the arrival, the failure or another goal, false otherwise
+void FarTripHolds()
+{
+    constexpr std::uint32_t BLOCK_MS = 10 * 60 * 1000;
+    constexpr std::uint64_t LOG0 = 11;
+    constexpr std::uint32_t NOW = 5000;
+    using Word = QuestOrderWord;
+    NodeMemory const none;
+    QuestOrder const a = OrderAt(0, 0, Word::Field, {{1, 0, 3}});
+    QuestOrder const s1 = OrderAt(2, 0, Word::HandIn, {{4, ORDER_HAND_IN, 1}});
+    QuestOrder const f = OrderAt(3, 3, Word::Field, {{7, 0, 2}}, 1);
+    auto const farPlan = [&](std::vector<QuestOrder> stops)
+    {
+        auto plan = std::make_shared<Goals::GoalPlan>();
+        plan->route.orders = {a};
+        plan->route.farRoutes.resize(1);
+        plan->route.farRoutes[0].orders = {f};
+        plan->route.farRoutes[0].handInStops = std::move(stops);
+        return std::shared_ptr<Goals::GoalPlan const>(std::move(plan));
+    };
+    bool there = false;
+    auto const arrived = [&there](QuestOrder const&) { return there; };
+    auto const step = [&](BotGoals& goals) { return NextFar(goals, f.node, none, arrived, LOG0, NOW, BLOCK_MS).step; };
+    Active farGoal = GoalOf(Goals::GoalKind::Quest, f.node, Source::Planner);
+    farGoal.targetType = Goals::TargetType::Route;
+    farGoal.reason = Goals::ROUTE_FAR_REASON;
+    Active nearGoal = farGoal;
+    nearGoal.target = 0;
+    nearGoal.reason = Goals::ROUTE_REASON;
+    auto const chosen = [&](std::vector<QuestOrder> stops)
+    {
+        BotGoals goals;
+        TakePlan(goals, farPlan(std::move(stops)), 1000);
+        goals.slot.Set(farGoal);
+        goals.run.key = GoalKey(farGoal, Executor::Route);
+        goals.run.running = true;
+        there = false;
+        return goals;
+    };
+    {
+        BotGoals goals = chosen({s1});
+        bool const before = !OnFarTrip(goals);  // chosen, its order not taken yet
+        bool const stop = step(goals) == RouteStep::Stop && OnFarTrip(goals);
+        EndRouteOrder(goals, s1, QuestOrderEnd::Done, LOG0, NOW, BLOCK_MS);
+        bool const between = OnFarTrip(goals);
+        bool const trip = step(goals) == RouteStep::Trip && OnFarTrip(goals);
+        Check(before && stop && between && trip,
+              "far trip (GC22): held from the first step: a hand-in stop, its end, the trip (mutant: `running` alone, "
+              "false on the whole trip)");
+        goals.slot.Set(GoalOf(Goals::GoalKind::Errand, 5, Source::Planner));
+        goals.run.outside = true;
+        bool const interlude = OnFarTrip(goals);
+        bool const resumed = goals.slot.End(NOW) && OnFarTrip(goals);
+        bool const again = step(goals) == RouteStep::Trip && OnFarTrip(goals);
+        Check(interlude && resumed && again,
+              "far trip (GC22): held through an interlude and on the trip given again (mutant: the slot's current goal "
+              "alone)");
+        FarTripNotStarted(goals);
+        Check(OnFarTrip(goals), "far trip (GC22): a trip whose start was refused is still the bot's own trip");
+        there = true;
+        bool const order = step(goals) == RouteStep::Order && goals.route.running && !OnFarTrip(goals);
+        Check(order, "far trip (GC22): free on arrival, its order running");
+    }
+    {
+        BotGoals goals = chosen({});
+        bool const trip = step(goals) == RouteStep::Trip && OnFarTrip(goals);
+        goals.run.outside = false;  // it ended by itself short of the place
+        Check(trip && step(goals) == RouteStep::Done && !OnFarTrip(goals), "far trip (GC22): free after a failed trip");
+    }
+    {
+        BotGoals goals = chosen({});
+        step(goals);
+        bool const held = OnFarTrip(goals);
+        StartFacts facts;
+        facts.key = GoalKey(nearGoal, Executor::Route);
+        bool const refused =
+            StartActive(goals, nearGoal.kind, Executor::Route, facts, [] { return false; }) == StartResult::Refused &&
+            OnFarTrip(goals);
+        bool const started =
+            StartActive(goals, nearGoal.kind, Executor::Route, facts,
+                        [&goals]
+                        {
+                            return NextOrder(goals, [](QuestOrderNeed const&) { return true; }, {}).step ==
+                                   RouteStep::Order;
+                        }) == StartResult::Started;
+        goals.slot.Set(nearGoal);
+        Check(held && refused && started && goals.route.running && !OnFarTrip(goals),
+              "far trip (GC22): another goal's refused start keeps the trip, its start ends it (its order runs)");
+        BotGoals dropped = chosen({});
+        step(dropped);
+        dropped.slot.Cancel(Source::Planner);
+        Check(!OnFarTrip(dropped), "far trip (GC22): free once the far goal is cancelled");
+    }
+}
+
 // Questing-4 QU35: with no clock that ranks a goal again, every kind ends by itself (its own end ends the goal, and the
 // idle step's full choice follows), and the stall net watches the kinds without a hard end of their own while the
 // status that carries them out runs. One row a kind, its end driven where its rule is pure here; the trips', the
@@ -4420,6 +4516,7 @@ int main()
     FarRoute();
     MemberFarStop();
     FarStops();
+    FarTripHolds();
     SeenEmpty();
     DangerMemory();
     DangerEntries();

@@ -600,12 +600,13 @@ void QuestGroupBoard::Publish(uint32 group, uint64 job, uint64 token, bool movin
     if (it == _state->groups.end())
         return;  // the purpose ended (Forget)
     State::Entry& entry = it->second;
-    entry.turn.Answer(job);
+    bool const dropped = entry.token != token;
+    entry.turn.Answer(job, dropped);
     // GC21: an answer, also an empty one, closes the asks its job carried; one made while it was out stays
     for (auto& [guid, mate] : entry.members)
         if (mate.pricing == job)
             mate.pricing = 0;
-    if (entry.token != token)
+    if (dropped)
     {
         ++entry.dropped;
         return;
