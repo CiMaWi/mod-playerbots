@@ -803,6 +803,10 @@ public:
     // The next check, of both engines, no later than the earliest due time of what the bot has seen; after the delay
     // was set
     void WakeForDue();
+    // The pace (Pace.h) runs: the bot's combat engine is on and it is not at full ability
+    bool PaceRuns() const;
+    // What is left of the bot's global cooldown or its own cast, the longer one
+    uint32 BusyMs();
     uint32 LastWokenBy() const { return lastWokenBy; }
     // Face the target the way the bot's turn state allows (G2a): true when the bot's facing holds towards it. With
     // the natural facing off this is the instant snap (ServerFacade::SetFacingTo) and always true.
@@ -1039,6 +1043,9 @@ protected:
     // The bot's last action left it busy: a wait, a cast, a global cooldown, out of combat a move
     bool TookTime();
     bool GcdRunning(uint32* leftMs = nullptr);
+    // A check inside the mash gap (Pace.h) sleeps to the gap's end
+    bool SleepsOutGap(uint32 nowMs);
+    uint32 gcdSpell = 0;  // the last cast that began a global cooldown (BusyMs)
     void RunWorkChain(bool minimal);
     BotCheatMask cheatMask = BotCheatMask::none;
     Position jumpDestination = Position();

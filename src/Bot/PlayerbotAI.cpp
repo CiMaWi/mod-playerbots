@@ -657,6 +657,11 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     if (CastWait(frame))
         return;
 
+    if (frame.stoppedForKick)
+        Pace::EndGap(botSkill->GetPace(), frame.nowMs);
+    else if (SleepsOutGap(frame.nowMs))
+        return;
+
     Step(elapsed, minimal, frame);
 }
 

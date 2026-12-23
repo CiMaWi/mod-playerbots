@@ -127,6 +127,15 @@ bool ReachTargetAction::Execute(Event /*event*/)
     return done;
 }
 
+bool ReachTargetAction::MayGrant()
+{
+    if (!permission || !botAI->steering || !botAI->steering->fightArmed)
+        return false;
+
+    Unit* const target = AI_VALUE(Unit*, GetTargetName());
+    return target && !Steering::FightWantsPath(botAI, target->GetGUID().GetRawValue());
+}
+
 bool ReachTargetAction::Reach(Unit* target)
 {
     if (IsHiddenEnemyPlayer(bot, target))

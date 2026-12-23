@@ -64,6 +64,10 @@ public:
     // A friend has a new aura the bot can remove (BotEvents::AllyAura), to be looked at in the bot's next check
     void NoteFriendAura() { friendAura = true; }
     bool FriendAura() const { return friendAura; }
+    // Whether the action the skill multiplier let through last answers an event: then it has paid its reaction and
+    // does not hesitate (Pace.h). Cleared by who asks the multipliers, before it does
+    void NoteAnswer(bool answers) { answer = answers; }
+    bool Answers() const { return answer; }
     // Something the bot did not foresee happened (BotEvents::SURPRISE), and it looks at it lookMs later: the first one
     // since its last check
     void NoteSurprise(uint32 nowMs, uint32 lookMs)
@@ -89,6 +93,7 @@ private:
     uint32 fallMs = 0;
     uint32 dispels = 0;
     bool friendAura = false;
+    bool answer = false;
     uint32 surpriseMs = 0;  // 0 for none
     uint32 surpriseLookMs = 0;
 };

@@ -37,6 +37,8 @@
 //
 // Times are getMSTime() stamps and wrap, as in Reaction.h; none given is earlier than one given before.
 //
+// PacePass.h has the pass, EnginePace.h the engines' side of it.
+//
 // The mash gap stands in for QueueCheckDelayMs and QueueDrawMs of NaturalReaction.h. Those stay until VS11b removes
 // their caller, the queue code of PlayerbotAI::UpdateAI.
 namespace Pace
@@ -226,6 +228,9 @@ inline void NoteBusy(State& state, uint32 leftMs, uint32 nowMs)
 // The end of the mash gap. A press off the global cooldown begins none: the cast right after it shares its gap, as
 // players bind them together
 inline uint32 FreeAt(State const& state) { return state.FreeSinceMs + MashGapMs; }
+
+// The bot broke off its own cast for the press that follows at once: one act, without a gap between
+inline void EndGap(State& state, uint32 nowMs) { state.FreeSinceMs = nowMs - MashGapMs; }
 
 inline bool IsFree(State const& state, uint32 nowMs) { return !Before(nowMs, FreeAt(state)); }
 

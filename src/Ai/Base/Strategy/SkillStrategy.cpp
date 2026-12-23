@@ -633,6 +633,7 @@ bool SkillMultiplier::HasReacted(ActionClass const& actionClass, Action* action,
     if (interrupt && target)
         if (SkillReaction::Event* const late = reactions.LatePick(now, target->GetGUID().GetRawValue()))
         {
+            reactions.NoteAnswer(true);
             bool const wasAnswered = late->Answered;
             bool const passes = reactions.Passes(*late, now);
             if (passes && !wasAnswered)
@@ -646,6 +647,8 @@ bool SkillMultiplier::HasReacted(ActionClass const& actionClass, Action* action,
     // something to remove; whatever else has no event goes at once
     if (!event)
         return actionClass.Answer != ReactionAnswer::Dispel;
+
+    reactions.NoteAnswer(true);
 
     ReactionBusyAnswer busyAnswer = ReactionBusyAnswer::None;
     uint32 ownMs = 0;

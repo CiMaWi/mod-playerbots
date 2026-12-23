@@ -10,6 +10,7 @@
 #include "BotReactions.h"
 #include "BotSkillProfile.h"
 #include "Define.h"
+#include "Pace.h"
 #include "SkillChoice.h"
 
 class Player;
@@ -46,6 +47,10 @@ public:
     uint32 GetSkillNoticeMissPercent() const { return profile.noticeMissPercent; }
     // What the bot has seen and when its answer is due (Reaction.h). Its own map thread only
     BotReactions& Reactions() { return reactions; }
+    // The pace of its presses (Pace.h): what it pressed and wants, and by skill how it hesitates. Its own map thread
+    // only
+    Pace::State& GetPace() { return pace; }
+    Pace::Hesitation const& GetHesitation() const { return hesitation; }
     // Natural reaction (Playerbots.Natural.Reaction.*, NaturalReaction.h): ln(median) and spread of the bot's reaction
     // time
     ReactionState const& GetReactionState() const { return profile.reactionState; }
@@ -72,6 +77,8 @@ private:
     Player* const bot;
     BotSkillProfile profile;
     BotReactions reactions;
+    Pace::State pace;
+    Pace::Hesitation hesitation;
     uint32 attributeTemplate = 0;
 };
 

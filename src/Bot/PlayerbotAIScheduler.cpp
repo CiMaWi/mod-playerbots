@@ -69,7 +69,11 @@ void PlayerbotAI::TakeEvents(bool isCasting)
         inCombat = !inCombat;
         // "attackers" is cached for 1 s; refresh it so the assist actions see the new attacker this tick
         if (inCombat)
+        {
             aiObjectContext->GetValue<GuidVector>("attackers")->Reset();
+            Pace::BeginFight(botSkill->GetPace(), getMSTime());
+        }
+
         seen |= inCombat ? BotEvents::CombatBegin : BotEvents::CombatEnd;
     }
 
@@ -183,6 +187,52 @@ bool PlayerbotAI::GcdRunning(uint32* leftMs)
     return true;
 }
 
+bool PlayerbotAI::PaceRuns() const { return currentState == BOT_STATE_COMBAT && bot->IsAlive() && !botSkill->Full(); }
+
+uint32 PlayerbotAI::BusyMs()
+{
+    // A cast off the global cooldown that came after hides the one that began it
+    LastSpellCast const& last = aiObjectContext->GetValue<LastSpellCast&>("last spell cast")->Get();
+    if (SpellInfo const* const info = last.id ? sSpellMgr->GetSpellInfo(last.id) : nullptr;
+        info && info->StartRecoveryCategory)
+        gcdSpell = last.id;
+
+    uint32 left = 0;
+    SpellHistory const* const history = bot->GetSpellHistory();
+    if (SpellInfo const* const info = gcdSpell ? sSpellMgr->GetSpellInfo(gcdSpell) : nullptr;
+        info && history->HasGlobalCooldown(info))
+        left = history->GetRemainingGlobalCooldown(info);
+
+    Spell* own = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+    if (!own || own->getState() != SPELL_STATE_PREPARING)
+    {
+        own = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+        if (own && own->getState() != SPELL_STATE_CASTING)
+            own = nullptr;
+    }
+
+    return own ? std::max(left, static_cast<uint32>(std::max(0, own->GetCastTimeRemaining()))) : left;
+}
+
+bool PlayerbotAI::SleepsOutGap(uint32 nowMs)
+{
+    if (!PaceRuns() || !bot->IsInCombat())
+        return false;
+
+    Pace::State& pace = botSkill->GetPace();
+    uint32 const busyMs = BusyMs();
+    Pace::NoteBusy(pace, busyMs, nowMs);
+    if (busyMs != 0 || Pace::IsFree(pace, nowMs))
+        return false;
+
+    nextAICheckDelay = Pace::FreeAt(pace) - nowMs;
+    lastCheckDelay = nextAICheckDelay;
+    sleepCause = BotEvents::Cause::Timer;
+    // The check that follows is still the one these events brought
+    wokenBy |= lastWokenBy;
+    return true;
+}
+
 // The first thing the bot waits for and can foresee: its cast's end, and in combat the end of its global cooldown,
 // the next cooldown to end, the energy a trigger found missing, a short wait an action asked for (a turn before a
 // cast). UINT32_MAX for none
@@ -212,7 +262,8 @@ uint32 PlayerbotAI::NextTimerMs()
     if (!bot->IsInCombat())
         return next;
 
-    if (uint32 left = 0; GcdRunning(&left))
+    // With the pace the wait goes on past the global cooldown, to the end of the mash gap (WakeForDue)
+    if (uint32 left = 0; !PaceRuns() && GcdRunning(&left))
         next = std::min(next, left);
 
     // The cooldowns' ends are on the game time's system clock
@@ -245,12 +296,22 @@ void PlayerbotAI::Sleep()
     WakeForDue();
 }
 
-// The earliest due time of what the bot has seen (Reaction.h) is a timer of both its clocks, the cadence's check
-// included and never lifted to TIMER_MIN_MS: the answer goes in the update it is due. A wait an action asked for goes
-// on. During the bot's own cast only its reaction engine can answer; the cast's end wakes the main check
+// The earliest due time of what the bot has seen (Reaction.h), or the next look its pace asks for, is a timer of both
+// its clocks, the cadence's check included and never lifted to TIMER_MIN_MS: the answer goes in the update it is due. A
+// wait an action asked for goes on. During the bot's own cast only its reaction engine can answer; the cast's end wakes
+// the main check
 void PlayerbotAI::WakeForDue()
 {
-    uint32 const dueMs = botSkill->Reactions().NextDue(getMSTime());
+    uint32 const nowMs = getMSTime();
+    uint32 dueMs = botSkill->Reactions().NextDue(nowMs);
+    // The pace's look: the end of the gap or of a hold
+    if (bot->IsInCombat() && PaceRuns())
+    {
+        Pace::State& pace = botSkill->GetPace();
+        Pace::NoteBusy(pace, BusyMs(), nowMs);
+        dueMs = std::min(dueMs, Pace::NextLook(pace, nowMs));
+    }
+
     if (dueMs == std::numeric_limits<uint32>::max())
         return;
 
