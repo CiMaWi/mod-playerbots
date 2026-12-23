@@ -1304,7 +1304,14 @@ private:
                 // An Explore objective keeps its trigger's place (PlaceFrom::Trigger, set above)
                 if (objective.kind == ObjectiveKind::Kill || objective.kind == ObjectiveKind::Object)
                 {
-                    objective.areas = areasOfTarget(objective.target, objective.kind == ObjectiveKind::Object);
+                    // A friendly creature that only stands for the kills of others (q12978): no talk, their spawns
+                    bool const standsFor = objective.kind == ObjectiveKind::Kill &&
+                                           objective.talk.how == TalkHow::Unknown &&
+                                           !uses.CreditsOf(objective.target).empty();
+                    if (standsFor)
+                        objective.talk = {};
+                    else
+                        objective.areas = areasOfTarget(objective.target, objective.kind == ObjectiveKind::Object);
                     if (!objective.areas.empty())
                         objective.placeFrom = PlaceFrom::Target;
                     else if (objective.kind == ObjectiveKind::Kill)

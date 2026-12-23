@@ -51,6 +51,7 @@ constexpr std::uint32_t Q_HIDDEN = 6;    // a foe without a spawn: the quest's o
 constexpr std::uint32_t Q_CLOSED = 7;    // its own creature is spawned, but no player can attack it
 constexpr std::uint32_t Q_SET_DOWN = 8;  // the same, credited for foes beside an item set down
 constexpr std::uint32_t Q_BROUGHT = 9;   // no spawn is its creature, a click brings it out
+constexpr std::uint32_t Q_STANDS = 10;   // a friendly creature is spawned that stands for the kills of others
 constexpr std::uint32_t Q_TALK = 11;     // a talk that turns the talker on the bot
 constexpr std::uint32_t Q_NEAR = 12;     // a walk up to a creature
 constexpr std::uint32_t Q_EMOTE = 13;    // an emote at it
@@ -80,7 +81,7 @@ QuestActFact AtCreature(std::uint32_t quest, ActHow how, TalkHow talk = TalkHow:
 QuestGather Gather()
 {
     QuestGather in;
-    for (std::uint32_t const id : {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 11u, 12u, 13u, 14u, 15u})
+    for (std::uint32_t const id : {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u})
     {
         QuestRecord quest;
         quest.id = id;
@@ -91,12 +92,16 @@ QuestGather Gather()
             quest.objectives.push_back({ObjectiveKind::Kill, GOAL + id, 1, 0, {}});
         else
             quest.event = id == Q_EXPLORE ? QuestEvent::Escort : QuestEvent::Script;
+        if (id == Q_STANDS)
+            quest.objectives.front().talk = {TalkHow::Unknown, 0, 0, ANY_SIDE, 0};
         in.quests.push_back(quest);
         in.targets.push_back(
             {AT + id, id == Q_CLICK || id == Q_BROUGHT, MAP, 100.0f * static_cast<float>(id), 0.0f, 10.0f});
     }
     for (std::uint32_t const id : {Q_SPAWNED, Q_HAND, Q_CLOSED, Q_SET_DOWN})
         in.targets.push_back({GOAL + id, false, MAP, 5000.0f, 0.0f, 10.0f});
+    in.targets.push_back({GOAL + Q_STANDS, false, MAP, 6000.0f, 0.0f, 10.0f});
+    in.uses.killCredits.push_back({AT + Q_STANDS, GOAL + Q_STANDS});
     in.closed = {GOAL + Q_CLOSED, GOAL + Q_SET_DOWN};
     in.brings.push_back({.how = BringHow::Object, .via = AT + Q_BROUGHT, .source = GOAL + Q_BROUGHT});
     in.handBrings.push_back({Q_SET_DOWN, GOAL + Q_SET_DOWN, ITEM, {AT + Q_SET_DOWN}});
@@ -154,6 +159,8 @@ void Acts(QuestIndex const& index)
           "a spawned creature stays the target");
     Check(Works(index, Q_CLOSED, Work::Kill, 700.0f) && Of(index, Q_CLOSED).act.how == ActHow::Fight,
           "but not one that no player can attack");
+    Check(Works(index, Q_STANDS, Work::Kill, 1000.0f) && KillEntries(Of(index, Q_STANDS)).back() == AT + Q_STANDS,
+          "nor one that only stands for the kills of others");
     QuestObjective const& setDown = Of(index, Q_SET_DOWN);
     Check(Works(index, Q_SET_DOWN, Work::Bring, 800.0f) && setDown.bring.first &&
               setDown.bring.entries == Entries{ITEM} &&
