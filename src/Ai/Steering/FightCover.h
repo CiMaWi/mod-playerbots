@@ -39,6 +39,9 @@ struct Wants
     bool standAgain = false;   // the held place failed: solve without waiting for the next sweep
     bool casterAgain = false;  // ... or is seen: sweep the caster anew
     bool exitHeld = false;     // the bot is on its way out already: the exit is not drawn anew from where it stands
+    float walk = FightCoverRules::STAND_WALK_YARDS;  // how far a stand may lie at most; Wish::walk: now
+    bool underway = false;  // the bot is on a long way to its stand: no new look at the main enemy until it is there
+    std::span<FightCoverRules::Circle const> beside;  // what a walk to a stand keeps out of; empty: the shut ground
 };
 
 // One enemy's sweep and where the bot stood for it
@@ -50,11 +53,24 @@ struct Look
     bool live = false;
 };
 
+// A floor for a longer walk, asked a ring a step (FightCoverRules::PartOf); the one before serves until it is whole
+struct Growth
+{
+    std::vector<FightCoverRules::Cell> cells;
+    FightCoverRules::Cell centre;
+    float yards = 0.0f;
+    std::size_t part = 0;
+    bool live = false;
+};
+
 struct Store
 {
     FightCoverRules::Floor floor;
     FightCoverRules::Walks walks;
     bool hasFloor = false;
+    float floorYards = FightCoverRules::FLOOR_YARDS;
+    float searchYards = FightCoverRules::SEARCH_WALK_YARDS;  // the walks of the main enemy's sweep and the stands
+    Growth growth;
     std::uint32_t floorMs = 0;
     Look main;
     Look caster;  // a caster that is not the main enemy
@@ -71,6 +87,7 @@ struct Store
     FightCoverRules::Point solvedAnchor;  // ... and the anchor ...
     std::uint64_t solvedHealer = 0;       // ... and the own healer; 0: none
     FightCoverRules::Point solvedHealerAt;
+    float solvedWalk = FightCoverRules::STAND_WALK_YARDS;  // ... and Wish::walk
     // The way out of the caster's sight; not found: there is none
     bool exitKnown = false;
     std::uint64_t exitFrom = 0;

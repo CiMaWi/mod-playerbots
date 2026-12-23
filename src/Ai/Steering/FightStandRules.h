@@ -82,6 +82,12 @@ constexpr float HEAL_FIRST_PCT = 50.0f;    // ... and one under this from a walk
 constexpr std::uint32_t CIRCLE_MS = 3000;
 constexpr std::uint32_t CIRCLE_GAP_MS = 1000;  // a watch not fed for this long begins anew
 constexpr float CIRCLE_SHRINK_YARDS = 2.0f;
+// A walk longer than STAND_WALK_YARDS (the far keys; without one none of this runs)
+constexpr float FAR_YARDS = 14.0f;
+constexpr float FARTHER_YARDS = 20.0f;
+constexpr float FAR_HEAL_YARDS = 20.0f;      // from here on the walk needs everybody over PATIENT_LINE_PCT (HealLine)
+constexpr std::uint32_t FAR_REST_MS = 8000;  // no other long walk for so long after one that came to nothing
+constexpr std::uint8_t BARE_LOOKS = 2;       // so many looks in a row at a seen exit end the walk to its place
 constexpr std::size_t CASTS_KEPT = 8;
 constexpr std::size_t LEFT_KEPT = 4;
 
@@ -117,7 +123,14 @@ enum class Mutant : std::uint8_t
     HidesAtOthers,     // VP17: ... and whoever its caster has selected
     NoticesAtOnce,     // VP17: a bar is noticed in the step it is first seen
     RecastIsSame,      // VP17: a bar begun anew after a stop is the old one
-    HidesMelee         // VP17: the key makes every role hide
+    HidesMelee,        // VP17: the key makes every role hide
+    LeavesPatient,     // FAR: a long walk asks for no more health than a short one
+    WalksToBare,       // FAR: the walk goes on though its place has no exit any more
+    WalksIntoEnemy,    // FAR: ... or an enemy stands there
+    WalksAgain,        // FAR: a long walk begins at once after one that came to nothing
+    WalksForever,      // FAR: a long walk has no end in time
+    HoldsFromStart,    // FAR: the hold of a place runs while the bot is on its long way there
+    GainOverCover      // FAR: a long walk to the only exit needs the gain too
 };
 
 #ifdef FIGHT_STAND_RULES_MUTANTS
@@ -240,6 +253,7 @@ struct Facts
     // The keys (§1.13)
     float budget = 0.0f;  // the exit budget of its role; 0: no Near
     float gain = NEAR_GAIN_YARDS;
+    float walk = FightCoverRules::STAND_WALK_YARDS;  // how far a stand may lie (WalkOf)
     bool mayHide = false;
     // Near
     Watched watched = Watched::None;
@@ -250,6 +264,7 @@ struct Facts
     // counts
     bool needed = false;
     bool healsFirst = false;
+    float lowestPct = 100.0f;  // the health `needed` was judged by
     std::uint64_t mainEnemy = 0;
     bool searched = false;  // `here` and `best` are of the present anchor and main enemy
     FightCoverRules::Stand here;
@@ -259,6 +274,11 @@ struct Facts
     bool heldAsked = false;  // looked at in this step (CHECK_MS)
     bool heldFails = false;  // it no longer sees the anchor, or lies out of reach or too near
     FightCoverRules::Stand held;
+    // Of a held place the bot is on a long way to: an enemy's ground lies on it, in every step; the main enemy sees the
+    // exit it was chosen for, when exitAsked
+    bool heldEnemy = false;
+    bool exitAsked = false;
+    bool exitBare = false;
     // Behind
     Cast cast;
     bool exitKnown = false;  // the search for this caster is done; false again from the step on that finds the held
@@ -302,6 +322,8 @@ struct State
     std::uint32_t brokeInMs = 0;  // Near: when a walk last broke in on that; 0: never
     bool wasCarried = false;      // Behind: the bot was carried since the place was taken
     std::uint32_t restUntilMs = 0;
+    std::uint32_t farRestMs = 0;  // no long walk until then; 0: none is kept from it
+    std::uint8_t bareLooks = 0;
     std::array<Looked, CASTS_KEPT> casts{};
     std::array<Left, LEFT_KEPT> left{};
 };
@@ -549,6 +571,8 @@ struct Keys
     bool nearRanged = false;
     bool healer = false;
     bool hide = false;
+    bool far14 = false;  // with one of the first two alone; the larger wins
+    bool far20 = false;
 };
 
 // Whether a role hides from casts: a melee bot answers one with its interrupt or goes on
@@ -566,6 +590,36 @@ inline float BudgetOf(FightPlaceRules::Role role, Keys keys)
                         ? keys.nearRanged || (keys.nearHeal && Wrong(Mutant::OneBudget))
                         : false;
     return on ? NEAR_BUDGET_YARDS : 0.0f;
+}
+
+// How far a role's stand may lie
+inline float WalkOf(FightPlaceRules::Role role, Keys keys)
+{
+    if (BudgetOf(role, keys) <= 0.0f)
+        return FightCoverRules::STAND_WALK_YARDS;
+    return keys.far20 ? FARTHER_YARDS : keys.far14 ? FAR_YARDS : FightCoverRules::STAND_WALK_YARDS;
+}
+
+// A long walk costs a healer the heals with a cast time for as long as it takes. So it waits for a moment in which the
+// lowest member can spare them: over HEAL_FIRST_PCT for a short walk, as ever, and the more the longer the walk, up to
+// PATIENT_LINE_PCT. On the way what is left of it counts, so a healer near its place walks on where a far one stops
+inline float HealLine(float walk)
+{
+    float const share =
+        (walk - FightCoverRules::STAND_WALK_YARDS) / (FAR_HEAL_YARDS - FightCoverRules::STAND_WALK_YARDS);
+    return HEAL_FIRST_PCT + (PATIENT_LINE_PCT - HEAL_FIRST_PCT) * std::clamp(share, 0.0f, 1.0f);
+}
+
+// The longest walk that allows now: what the search is asked for, so that it finds the nearer place meanwhile
+inline float WalkNow(float walk, float lowestPct, bool rests)
+{
+    float const least = FightCoverRules::STAND_WALK_YARDS;
+    if (walk <= least || rests)
+        return std::min(walk, least);
+    if (lowestPct >= PATIENT_LINE_PCT)
+        return walk;
+    float const share = (lowestPct - HEAL_FIRST_PCT) / (PATIENT_LINE_PCT - HEAL_FIRST_PCT);
+    return std::min(walk, least + (FAR_HEAL_YARDS - least) * std::max(0.0f, share));
 }
 
 // What a place costs more that the own healer does not see or reach (§1.10): a ranged damage dealer's; 0: nothing
@@ -620,6 +674,7 @@ struct Hurt
 {
     bool needed = false;
     bool healsFirst = false;
+    float lowest = 100.0f;
 };
 
 inline Hurt HurtOf(std::span<Mate const> mates, float reach, float manaPct)
@@ -630,7 +685,7 @@ inline Hurt HurtOf(std::span<Mate const> mates, float reach, float manaPct)
             lowest = std::min(lowest, mate.healthPct);
     if (manaPct < HEAL_MANA_PCT)
         return {};
-    return {lowest < PATIENT_LINE_PCT, lowest < HEAL_FIRST_PCT};
+    return {lowest < PATIENT_LINE_PCT, lowest < HEAL_FIRST_PCT, lowest};
 }
 
 // The fact `ordered` (§1.8): from the order until the first step in which nothing else moves the bot, or a walk of the
@@ -783,6 +838,14 @@ inline Left LastLeft(State const& state, std::uint32_t nowMs)
     return last;
 }
 
+// The bot is on a long way to its place near cover: chosen with a long walk and not there yet (Stepper::Arrives).
+// `walk`: how far its stands may lie
+inline bool OnFarWay(State const& state, float walk)
+{
+    return FightCoverRules::Far(walk) && state.stance == Stance::Near && FightCoverRules::Far(state.place.walk) &&
+           state.why != Why::Circler && state.why != Why::Named;
+}
+
 // One step's work on the state; Step below runs it in the interface's order
 struct Stepper
 {
@@ -796,6 +859,8 @@ struct Stepper
         s = kept;
         if (s.restUntilMs && SteeringRules::Ended(s.restUntilMs, f.nowMs))
             s.restUntilMs = 0;
+        if (s.farRestMs && SteeringRules::Ended(s.farRestMs, f.nowMs))
+            s.farRestMs = 0;
         for (Left& left : s.left)
             if (left.atMs && f.nowMs - left.atMs >= PLACE_HOLD_MS)
                 left = Left{};
@@ -823,6 +888,7 @@ struct Stepper
         s.hidesFrom = 0;
         s.wasCarried = s.pulled = false;
         s.brokeInMs = 0;
+        s.bareLooks = 0;
     }
 
     void Take(Stance stance, Why why, Place const& place)
@@ -838,6 +904,7 @@ struct Stepper
         s.hidesFrom = stance == Stance::Near ? f.mainEnemy : f.cast.caster;
         s.wasCarried = s.pulled = false;
         s.brokeInMs = 0;
+        s.bareLooks = 0;
     }
 
     void Give(float radius)
@@ -969,16 +1036,64 @@ struct Stepper
         return true;
     }
 
-    // Near goes first for nobody: a walk of the fight's, a back step, a heal. A named place knows no patient
-    bool Quiet() const
+    // Near goes first for nobody: a walk of the fight's, a back step, a heal, which a longer `walk` waits for sooner. A
+    // named place knows no patient
+    bool Quiet(float walk = 0.0f) const
     {
-        bool const heals = f.healsFirst || (f.needed && Wrong(Mutant::NearShy));
+        bool const far = FarKey() && FightCoverRules::Far(walk) && !Wrong(Mutant::LeavesPatient);
+        bool const heals =
+            f.healsFirst || (f.needed && Wrong(Mutant::NearShy)) || (far && f.lowestPct < HealLine(walk));
         return f.walksElse || f.backSteps || (heals && !named);
     }
 
     bool TooFar(Place const& place, float more = 0.0f) const
     {
         return Yards(f.at, place.at) > std::max(MOVED_YARDS, place.walk + FightCoverRules::CELL_YARDS) + more;
+    }
+
+    bool FarKey() const { return FightCoverRules::Far(f.walk); }
+
+    // A long walk to a place begins: not while a heal goes first, nor soon after one that came to nothing
+    bool MayGo(Place const& place) const
+    {
+        return !FarKey() || !FightCoverRules::Far(place.walk) ||
+               ((!s.farRestMs || Wrong(Mutant::WalksAgain)) && !Quiet(place.walk));
+    }
+
+    // Whether the best place is worth leaving `from` for. A long walk may cost up to what no cover costs: where the bot
+    // has no exit at all, a place with one in the budget needs no gain
+    bool Gains(FightCoverRules::Stand const& from) const
+    {
+        if (f.best.cost <= from.cost - (Wrong(Mutant::NoHold) ? 0.0f : f.gain))
+            return true;
+        return FarKey() && !Wrong(Mutant::GainOverCover) && from.exitYards >= FightCoverRules::EXIT_FAR_YARDS &&
+               f.best.exitYards <= f.budget && f.best.cost < from.cost;
+    }
+
+    // At the end of a long way the place is one like any other: its hold begins, and its walk is done
+    void Arrives()
+    {
+        if (!OnFarWay(s, f.walk) || Yards(f.at, s.place.at) > NEAR_RADIUS + FightCoverRules::CELL_YARDS)
+            return;
+        s.place.walk = 0.0f;
+        s.bareLooks = 0;
+        if (!Wrong(Mutant::HoldsFromStart))
+            s.placedMs = f.nowMs;
+    }
+
+    // Why a long way is over before its end: what it was begun for is gone, or it takes too long
+    End FarEnds()
+    {
+        if (!OnFarWay(s, f.walk))
+            return End::None;
+        if (f.exitAsked)
+            s.bareLooks = f.exitBare ? static_cast<std::uint8_t>(s.bareLooks + 1) : 0;
+        if (f.heldEnemy && !Wrong(Mutant::WalksIntoEnemy))
+            return End::Shut;
+        bool const bare = s.bareLooks >= BARE_LOOKS && !Wrong(Mutant::WalksToBare);
+        bool const late =
+            f.nowMs - s.placedMs >= 2 * WalkMs(s.place.walk) + PLACE_HOLD_MS && !Wrong(Mutant::WalksForever);
+        return bare || late ? End::Failed : End::None;
     }
 
     // Why the held place of Near is over but for a better one; what ends it for good is not taken again soon
@@ -999,6 +1114,10 @@ struct Stepper
             end = End::Lost;
         else if (f.backSteps && !Wrong(Mutant::NearPulls))
             end = End::Kites;
+        if (end == End::None && !named)
+            end = FarEnds();
+        if (OnFarWay(s, f.walk) && end != End::None && end != End::Lost)
+            s.farRestMs = Stamp(f.nowMs + FAR_REST_MS);
         if (end == End::Shut || end == End::Failed || (end == End::Kites && !Wrong(Mutant::KitesReturn)))
             Leave(s, s.place.at, f.nowMs);
         return end;
@@ -1006,7 +1125,7 @@ struct Stepper
 
     void GiveNear()
     {
-        s.pulled = !Quiet() || Wrong(Mutant::NearPulls);
+        s.pulled = !Quiet(OnFarWay(s, f.walk) ? Yards(f.at, s.place.at) : 0.0f) || Wrong(Mutant::NearPulls);
         if (s.pulled)
             Give(NEAR_RADIUS);
     }
@@ -1051,6 +1170,7 @@ struct Stepper
         // A place whose end is noted already (a hide's, a circler's) is no longer held
         if (s.stance == Stance::Near && r.ended == End::None)
         {
+            Arrives();
             End end = PlaceEnds(!anchored || !wanted);
             if (end == End::None)
             {
@@ -1059,9 +1179,8 @@ struct Stepper
                 bool const loose = Wrong(Mutant::NoHold);
                 bool const better = !Quiet() && f.searched && f.heldAsked && (named || f.mainEnemy) &&
                                     (loose || f.nowMs - s.placedMs >= PLACE_HOLD_MS) && Free(f.best) &&
-                                    (named || f.best.exitYards < FightCoverRules::EXIT_FAR_YARDS) &&
-                                    f.best.cost <= f.held.cost - (loose ? 0.0f : f.gain) &&
-                                    Yards(f.best.place.at, s.place.at) > SAME_PLACE_YARDS;
+                                    (named || f.best.exitYards < FightCoverRules::EXIT_FAR_YARDS) && Gains(f.held) &&
+                                    MayGo(f.best.place) && Yards(f.best.place.at, s.place.at) > SAME_PLACE_YARDS;
                 if (better)
                 {
                     Ends(End::Better);
@@ -1082,16 +1201,17 @@ struct Stepper
         if (!f.searched || (!f.mainEnemy && !named))
             return Open(Why::NoCover);
         bool const here = Free(f.here) && (named || f.here.exitYards <= f.budget);
-        bool const best = Free(f.best) && (named || f.best.exitYards < FightCoverRules::EXIT_FAR_YARDS);
+        bool const covers = Free(f.best) && (named || f.best.exitYards < FightCoverRules::EXIT_FAR_YARDS);
+        bool const best = covers && MayGo(f.best.place);
         // Where it stands unless a gain waits elsewhere: else the hold's end would move it a second time. A named place
         // that gives no cover is held all the same
-        bool const gains = f.best.cost <= f.here.cost - f.gain;
+        bool const gains = Wrong(Mutant::NoHold) ? f.best.cost <= f.here.cost - f.gain : Gains(f.here);
         if (here && !(best && gains))
             Take(Stance::Near, named ? Why::Named : Why::Here, f.here.place);
         else if (best && (gains || named))
             Take(Stance::Near, named ? Why::Named : failed ? Why::Failed : Why::Better, f.best.place);
         else
-            return Open(Why::NoCover);
+            return Open(covers && gains && !best ? Why::Rest : Why::NoCover);
         GiveNear();
     }
 

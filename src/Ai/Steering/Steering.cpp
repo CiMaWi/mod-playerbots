@@ -100,6 +100,8 @@ struct StandStore
     std::uint64_t patient = 0;
     FightCoverRules::Place way;                                         // the held place with the way as last drawn ...
     FightStandRules::Watched watched = FightStandRules::Watched::None;  // ... and what its anchor is
+    bool exitKnown = false;  // the exit it was chosen for, looked at on a long way there
+    FightCoverRules::Cell exit;
     std::uint32_t drawnMs = 0;
     bool noWay = false;  // the last try to draw it anew found none
     std::uint32_t lookedMs = 0;
@@ -2363,8 +2365,9 @@ SteeringRules::Point PointOf(WorldObject const* object) { return {object->GetPos
 // keys near_heal, near_ranged, healer_cost, hide_heal and hide_ranged replace it, and the four tactic ids go with that
 FightStandRules::Keys StandKeys(PlayerbotAI const* botAI)
 {
-    return {botAI->TacticEnabledHere(TacticId::Stand), botAI->TacticEnabledHere(TacticId::StandRanged),
-            botAI->TacticEnabledHere(TacticId::HealReach), botAI->TacticEnabledHere(TacticId::Hide)};
+    return {botAI->TacticEnabledHere(TacticId::Stand),     botAI->TacticEnabledHere(TacticId::StandRanged),
+            botAI->TacticEnabledHere(TacticId::HealReach), botAI->TacticEnabledHere(TacticId::Hide),
+            botAI->TacticEnabledHere(TacticId::Far14),     botAI->TacticEnabledHere(TacticId::Far20)};
 }
 
 // The own healer (positioning INTERFACE.md §1.10), picked anew at most every CHECK_MS; nullptr: none
@@ -2622,7 +2625,20 @@ float NearBudget(PlayerbotAI const* botAI, FightPlaceRules::Role role)
 }
 
 // The ground a stand and its way keep out of (positioning INTERFACE.md §1.4, *Shut ground*): the harmful areas, the
-// default keep-outs, and round the enemy FightBack names what the bot can keep
+// default keep-outs, and round the enemy FightBack names what the bot can keep (EnemyShut)
+void EnemyShut(Player* bot, Store const& store, float speed, Unit const* enemy,
+               std::vector<FightCoverRules::Circle>& shut)
+{
+    FightPlaceRules::Facts pace;
+    pace.speed = speed;
+    pace.enemyReach = enemy->GetMeleeRange(bot);
+    FillEnemyPace(pace, enemy);
+    if (store.fightCastMs)
+        pace.nextCastSeconds = static_cast<float>(store.fightCastMs) / 1000.0f;
+    if (auto const ground = FightCoverRules::EnemyGround(pace, PointOf(enemy), AfterBot(bot, enemy)))
+        shut.push_back(*ground);
+}
+
 std::vector<FightCoverRules::Circle> StandShut(PlayerbotAI* botAI, Player* bot, Store& store,
                                                SteeringRules::Bot const& me, std::uint32_t now)
 {
@@ -2638,16 +2654,7 @@ std::vector<FightCoverRules::Circle> StandShut(PlayerbotAI* botAI, Player* bot, 
     }
     std::uint64_t const id = BackNow(botAI, bot, store, now).enemy;
     if (Unit const* const enemy = id ? ObjectAccessor::GetUnit(*bot, ObjectGuid(id)) : nullptr)
-    {
-        FightPlaceRules::Facts pace;
-        pace.speed = me.speed;
-        pace.enemyReach = enemy->GetMeleeRange(bot);
-        FillEnemyPace(pace, enemy);
-        if (store.fightCastMs)
-            pace.nextCastSeconds = static_cast<float>(store.fightCastMs) / 1000.0f;
-        if (auto const ground = FightCoverRules::EnemyGround(pace, PointOf(enemy), AfterBot(bot, enemy)))
-            shut.push_back(*ground);
-    }
+        EnemyShut(bot, store, me.speed, enemy, shut);
     return shut;
 }
 
@@ -2656,6 +2663,20 @@ bool ReadsFoe(Player const* bot, Player const* foe)
 {
     return foe && foe->IsInWorld() && foe->IsAlive() && foe->GetMap() == bot->GetMap() && !bot->IsFriendlyTo(foe) &&
            !IsHiddenEnemyPlayer(bot, foe);
+}
+
+// What a long walk keeps out of besides `shut`: the ground of every enemy player of the fight, not only of the one
+// FightBack names, for the bot meets them on the way or at its end
+std::vector<FightCoverRules::Circle> FoesShut(Player* bot, Store const& store, float speed)
+{
+    std::vector<FightCoverRules::Circle> foes;
+    for (auto const& [guid, ref] : bot->GetCombatManager().GetPvPCombatRefs())
+    {
+        Unit const* const other = ref ? ref->GetOther(bot) : nullptr;
+        if (Player const* const foe = other ? other->ToPlayer() : nullptr; ReadsFoe(bot, foe))
+            EnemyShut(bot, store, speed, foe, foes);
+    }
+    return foes;
 }
 
 // The cast or channel of an enemy player as its bar shows it, if it goes at one unit it harms: false for a heal, a
@@ -2867,6 +2888,15 @@ void StandPlaces(Player* bot, Store& store, std::span<FightCoverRules::Circle co
     }
     if (anchor)
         wish.anchor = PointOf(anchor);
+    wish.walk = FightStandRules::WalkNow(f.walk, f.lowestPct, stand.state.farRestMs != 0);
+    bool const farWay = FightStandRules::OnFarWay(stand.state, f.walk);
+    std::vector<FightCoverRules::Circle> beside;
+    if (FightCoverRules::Far(f.walk))
+    {
+        beside = FoesShut(bot, store, f.speed);
+        f.heldEnemy = farWay && FightCoverRules::Shut(stand.state.place.at, beside);
+        beside.insert(beside.end(), shut.begin(), shut.end());
+    }
     FightStandRules::Left const left = FightStandRules::LastLeft(stand.state, now);
     wish.hasLeft = left.atMs != 0;
     wish.left = left.at;
@@ -2906,6 +2936,16 @@ void StandPlaces(Player* bot, Store& store, std::span<FightCoverRules::Circle co
                                                 {held.at.x, held.at.y, held.z}, healerSees, wish, shut);
             }
             f.held.cost += FightCoverRules::WALK_WEIGHT * yards;
+            // On a long way the sweep grows old: the exit the place was chosen for is looked at itself
+            Unit const* const enemy = farWay && stand.exitKnown && !f.heldFails && f.mainEnemy
+                                          ? ObjectAccessor::GetUnit(*bot, ObjectGuid(f.mainEnemy))
+                                          : nullptr;
+            if (enemy && !IsHiddenEnemyPlayer(bot, enemy))
+            {
+                ++rays;
+                f.exitAsked = true;
+                f.exitBare = SeesFromPoint(bot, stand.exit.x, stand.exit.y, stand.exit.z, enemy, true);
+            }
         }
     }
 
@@ -2920,6 +2960,9 @@ void StandPlaces(Player* bot, Store& store, std::span<FightCoverRules::Circle co
     wants.anchor = f.anchorId;
     wants.healer = healer ? healer->GetGUID().GetRawValue() : 0;
     wants.standAgain = stand.again;
+    wants.walk = f.walk;
+    wants.underway = farWay && stand.state.pulled;
+    wants.beside = beside;
     if ((wants.stand || wants.caster) && !stand.cover)
         stand.cover = std::make_unique<FightCover::Store>();
     // Without an enemy to leave it only drops its old answers
@@ -3031,6 +3074,7 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
     f.speed = me.speed;
     f.casting = store.fightSawCast;
     f.budget = budget;
+    f.walk = FightStandRules::WalkOf(f.role, StandKeys(botAI));
     f.mayHide = hides;
     if (f.casting)
         f.ownLeftMs = CastLeft(bot);
@@ -3057,6 +3101,7 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
                 mana ? 100.0f * static_cast<float>(bot->GetPower(POWER_MANA)) / static_cast<float>(mana) : 0.0f);
             f.needed = hurt.needed;
             f.healsFirst = hurt.healsFirst;
+            f.lowestPct = hurt.lowest;
             stand.patient = FightStandRules::Patient(
                 {mates.data(), count}, (store.fightAllow & FIGHT_LATCHED) ? store.fightAnchor : 0, stand.patient);
             f.watched = stand.patient ? FightStandRules::Watched::Patient : FightStandRules::Watched::None;
@@ -3121,6 +3166,11 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
     {
         stand.way = r.state.place;
         stand.watched = f.watched;
+        FightCoverRules::Stand const& taken = r.state.why == FightStandRules::Why::Here ? f.here : f.best;
+        stand.exitKnown = taken.exitKnown;
+        stand.exit = taken.exit;
+        if (FightStandRules::OnFarWay(r.state, f.walk))
+            botAI->GetTactics().NoteTacticUse(f.walk > FightStandRules::FAR_YARDS ? TacticId::Far20 : TacticId::Far14);
         ++store.standTaken;
         botAI->GetTactics().NoteTacticUse(f.role == FightPlaceRules::Role::Healer ? TacticId::Stand
                                                                                   : TacticId::StandRanged);
