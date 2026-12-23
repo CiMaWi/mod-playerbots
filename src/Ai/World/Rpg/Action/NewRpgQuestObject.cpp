@@ -260,11 +260,10 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
     ResetWalk(data);
     if (bot->isMoving() && !Steering::Refuses(botAI))
         bot->StopMoving();
+    // Off the mount and on with the use in the same step: the mount action answers the dismount's speed change and
+    // would mount the bot again before the next one, as long as no cast runs
     if (bot->IsMounted())
-    {
-        bot->Dismount();
-        return true;
-    }
+        bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
     if (NewRpgHelpers::RealShapeshift(bot))  // a stance or shadowform stays
     {
         bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
