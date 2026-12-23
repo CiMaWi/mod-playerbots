@@ -129,12 +129,21 @@ enum class DecisionKind : uint8_t
     FightAnswer,      // PvP in the open world (VW16): the tool a fleeing bot pressed at a pursuer (hinder, reason the
                       // hold), or none (no_tool, held, late), value the ms since the flight's start; the pursuer's
                       // class, levels: his minus the bot's; ref his guid
+    Survive,          // PvP survival (VR): what a bot does to live, in fights with players: break or keep (what holds
+                      // it; reason BreakRules' word), protect (reason the row's action), value the seconds to live
+                      // it judged by; ref the spell
+    SideTask,         // battlegrounds (VB10b): a member's task from its side's plan (choice the task, there or none,
+                      // reason the task before or the one it reached, value its seconds; place, wanted, yards), ref
+                      // the match
+    SidePlace,        // battlegrounds (VB10b): every flag and place of a match when one of them changed (choice the
+                      // side it belongs to, reason who assaults it or the flag's state, value the alliance's members
+                      // there), ref the match
     Objective,        // outdoor PvP objectives (WOP13b): a visit's steps, choice go (value the yards), arrive (the
                       // bar, 0 horde to 100 alliance), taken (the count in this visit), each with the point's word as
                       // reason, and end (reason the end's word, value the count taken); the area; ref the point's entry
 };
 
-constexpr size_t DECISION_KIND_COUNT = 63;
+constexpr size_t DECISION_KIND_COUNT = 66;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -149,7 +158,8 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "share",           "follow",          "dungeon",         "walk",            "recover",
     "take",            "earn",            "combat_hold",     "combat_relieve",  "big_cooldown",
     "threat_hold",     "threat_shift",    "heal_draw",       "item_group",      "company",
-    "shift",           "fight_answer",    "objective"};
+    "shift",           "fight_answer",    "survive",         "side_task",       "side_place",
+    "objective"};
 // clang-format on
 static_assert(static_cast<size_t>(DecisionKind::Objective) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
 

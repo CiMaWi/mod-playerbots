@@ -625,6 +625,9 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
             break;
     }
 
+    // As in the combat engine: a healer beside its friends' fight, or a bot in combat with no target, runs this one
+    nonCombatEngine->addStrategy("skill", false);
+
     if (!player->InBattleground())
     {
         // item use WI16: "item fight" here too: a bot in combat with no target runs this engine ("drop target"), as a

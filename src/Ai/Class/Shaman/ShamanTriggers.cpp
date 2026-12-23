@@ -6,11 +6,14 @@
 
 #include "ShamanTriggers.h"
 
+#include <algorithm>
 #include <array>
 #include <ctime>
+#include <iterator>
 #include <utility>
 
 #include "Creature.h"
+#include "EnemyPicture.h"
 #include "InstanceScript.h"
 #include "ItemTemplate.h"
 #include "Player.h"
@@ -21,6 +24,15 @@
 #include "TotemRecallRules.h"
 #include "TotemsShamanStrategy.h"
 #include "Unit.h"
+
+namespace
+{
+template <size_t N>
+bool IsOneOf(uint32 const (&ids)[N], uint32 id)
+{
+    return std::find(std::begin(ids), std::end(ids), id) != std::end(ids);
+}
+}  // namespace
 
 bool MainHandWeaponNoImbueTrigger::IsActive()
 {
@@ -274,6 +286,16 @@ bool NoEarthTotemTrigger::IsActive()
             return false;
     }
 
+    // A totem that answers an enemy player stands while its reason does
+    if (totem && totem->GetDistance(bot) <= 30.0f)
+    {
+        // a fear that was just used is why Tremor Totem stands, so it stays for one that is spent
+        uint32 const may = EnemyPicture::Around(botAI).may;
+        if ((may && IsOneOf(EARTHBIND_TOTEM, currentSpell)) ||
+            ((may & EnemyPictureRules::Fear) && IsOneOf(TREMOR_TOTEM, currentSpell)))
+            return false;
+    }
+
     // If no relevant strategy, only care if the slot is empty or totem is too far away
     if (!requiredSpell)
         return guid.IsEmpty() || !totem || totem->GetDistance(bot) > 30.0f;
@@ -398,6 +420,11 @@ bool NoAirTotemTrigger::IsActive()
 
     uint32 requiredSpell = GetRequiredTotemSpellId(botAI, names, spells, counts, 4);
 
+    // Grounding Totem that answers an enemy player's cast stands until it took one
+    if (totem && totem->GetDistance(bot) <= 30.0f && IsOneOf(GROUNDING_TOTEM, currentSpell) &&
+        EnemyPicture::Around(botAI).casters)
+        return false;
+
     // If no relevant strategy, only care if the slot is empty or totem is too far away
     if (!requiredSpell)
     {
@@ -407,6 +434,14 @@ bool NoAirTotemTrigger::IsActive()
     // Fire if slot is empty or wrong totem or totem is too far away
     return !currentSpell || currentSpell != requiredSpell || !totem || totem->GetDistance(bot) > 30.0f;
 }
+
+bool EarthSlotFreeTrigger::IsActive()
+{
+    Creature* const totem = bot->GetMap()->GetCreature(bot->m_SummonSlot[SUMMON_SLOT_TOTEM_EARTH]);
+    return !totem || !totem->IsAlive() || !IsOneOf(STONECLAW_TOTEM, totem->GetUInt32Value(UNIT_CREATED_BY_SPELL));
+}
+
+bool CastToGroundTrigger::IsActive() { return EnemyPicture::CastToGround(botAI); }
 
 bool SetTotemTrigger::IsActive()
 {

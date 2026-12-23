@@ -115,7 +115,7 @@ struct Facts
     std::int32_t grayLevel{0};               // Acore::XP::GetGrayLevel of the bot's level
     std::span<std::uint32_t const> givenUp;  // sorted: Record::givenUp
     std::uint32_t yellowTakes{0};            // the last plan's (Goals::RoutePlan::yellowTakes); 0 without one
-    std::span<std::uint32_t const> objectiveQuests;  // Take::Facts::objectiveQuests: these may repeat
+    std::span<std::uint32_t const> objectiveQuests{};  // Take::Facts::objectiveQuests: these may repeat
 };
 
 // Why the accept refuses a quest, in the order it asks: the first that holds

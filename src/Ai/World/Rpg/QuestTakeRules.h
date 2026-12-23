@@ -78,7 +78,7 @@ struct Facts
     // Outdoor-pvp-objectives WOP15: the objectives' quests, for a bot that visits one for them. Their work is the
     // visit's, so neither their kind, their repeating nor the executor's refusal keeps the bot from them; whether a
     // repeating one can be had again today is the game's answer alone. Empty for every other caller
-    std::span<std::uint32_t const> objectiveQuests;
+    std::span<std::uint32_t const> objectiveQuests{};
 };
 
 inline bool Holds(std::span<std::uint32_t const> sorted, std::uint32_t id)

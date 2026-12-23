@@ -58,6 +58,10 @@ namespace Tune
 {
 struct TuneSet;  // Tune.h
 }
+namespace Without
+{
+struct Set;  // Without.h
+}
 namespace CombatRecord
 {
 struct State;  // CombatRecord.h
@@ -153,6 +157,11 @@ struct Free
 }  // namespace HiddenMemory
 
 namespace Steering
+{
+struct Store;
+}
+
+namespace EnemyPicture
 {
 struct Store;
 }
@@ -452,7 +461,8 @@ enum : uint32
     ItemUsable = 1u << 12,  // a test's usable print waits (playerbots item usable; ItemUse::TakeUsablePrints)
     Steer = 1u << 13,       // the steering layer has entries, or a test post waits for it (Steering::Update)
     Hidden = 1u << 14,      // an enemy that can hide is near, or was (HiddenMemory::Update clears it)
-    Last = Hidden,          // the highest bit: WorkTally.cpp names each up to it
+    TestCast = 1u << 15,    // a test's casts and hits wait or run (TestCaster::Update)
+    Last = TestCast,        // the highest bit: WorkTally.cpp names each up to it
 };
 }  // namespace BotWork
 
@@ -751,6 +761,8 @@ public:
     void AddPvpTestMissedDeath(uint32 deaths);
     void ReadPvpTestEndState();
     PvpTestCounterBlock const& GetPvpTestCounters() const;
+    // The block to write into while the match counts, else null (Occasion)
+    PvpTestCounterBlock* GetPvpTestCountingBlock() { return pvpTestCounting ? pvpTestCounters.get() : nullptr; }
     void CountPvpTestReceivedCc(uint32 drGroup);
     void CountPvpTestCast(uint32 spellId, uint32 drGroup, bool atImmune);
     void CountPvpTestOwnBreak()
@@ -804,6 +816,9 @@ public:
     Action* LastRan() const { return chainLast; }
     uint32 LastRanMs() const { return chainLastMs; }
     BotEvents::Cause LastCause() const { return lastCause; }
+    // The next check, of both engines, no later than the earliest due time of what the bot has seen; after the delay
+    // was set
+    void WakeForDue();
     uint32 LastWokenBy() const { return lastWokenBy; }
     // Face the target the way the bot's turn state allows (G2a): true when the bot's facing holds towards it. With
     // the natural facing off this is the instant snap (ServerFacade::SetFacingTo) and always true.
@@ -868,6 +883,10 @@ public:
     TestConstraints::Set testConstraints{0};
     // The settings the row `tactics` gave the bot (Tune.h, read by Tune::Value only); null without them; not saved
     std::shared_ptr<Tune::TuneSet const> testTune;
+    // What the row `tactics` leaves out for the bot (Without.h); null without it; not saved
+    std::shared_ptr<Without::Set const> testWithout;
+    // Whether the spell is of a kind a test leaves out (the cast gate of CanCastSpell and CastSpell)
+    bool LeftOutSpell(uint32 spellId) const;
     // A test's crew (`playerbots route crew`, TestConstraints::ReadsOffer): the console writes it on the world thread,
     // the bot's map thread and assembly read it; 0 outside a case; a reset keeps it; not saved
     std::atomic<uint32> testCrew{0};
@@ -920,6 +939,9 @@ public:
     // The group's claims (GroupClaims.h, CF.125): the bot's presses that claim a cast or a unit, made at its first such
     // press; a reader never makes it; not saved
     std::unique_ptr<GroupClaims::Store> groupClaims;
+    // What the bot saw of its enemies (EnemyPicture.h), made at the first note or question in a fight with
+    // players; not saved
+    std::unique_ptr<EnemyPicture::Store> enemyPicture;
     std::unordered_set<uint32> countedQuestCompletions;
     void RecordQuestAccepted(uint32 questId);
     void RecordQuestCompleted(uint32 questId);
@@ -1006,6 +1028,7 @@ protected:
     std::atomic<uint32> events{0};
     bool wasMoving = false;
     bool wasCasting = false;
+    uint32 lastEngineMs = 0;  // the check the engine ran in last
     ObjectGuid lastVictim;
     // CF.336: the pet last seen out; a new one that came out passive is set to the default stance
     ObjectGuid petSeen;

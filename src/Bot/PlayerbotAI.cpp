@@ -31,16 +31,17 @@
 #include "Battleground.h"
 #include "BotEvents.h"
 #include "BotKind.h"
-#include "BotStepRows.h"
-#include "EquipPushRecord.h"
 #include "BotRpgState.h"
 #include "BotSkill.h"
+#include "BotStepRows.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
+#include "EnemyPicture.h"
 #include "BotTravel.h"
 #include "BotTravelInternal.h"
 #include "BridgeQuiet.h"
 #include "BudgetValues.h"
+#include "CastBreakRules.h"
 #include "CcState.h"
 #include "CellImpl.h"
 #include "ChannelMgr.h"
@@ -49,21 +50,22 @@
 #include "ChunkPass.h"
 #include "ClassQuestCompletion.h"
 #include "CombatNames.h"
-#include "CastBreakRules.h"
 #include "CombatRecord.h"
 #include "CombatTrace.h"
 #include "Common.h"
 #include "CreatureData.h"
 #include "DBCStores.h"
+#include "DispelFacts.h"
 #include "EmoteAction.h"
 #include "Engine.h"
+#include "EquipPushRecord.h"
 #include "EventLog.h"
 #include "EventProcessor.h"
 #include "ExternalEventHelper.h"
-#include "FoodActions.h"
 #include "FightEnthusiasm.h"
 #include "FleeRules.h"
 #include "FocusState.h"
+#include "FoodActions.h"
 #include "GameObjectData.h"
 #include "GameTime.h"
 #include "GhostWait.h"
@@ -100,9 +102,10 @@
 #include "NewRpgStatusEnd.h"
 #include "NewRpgStrategy.h"
 #include "ObjectAccessor.h"
-#include "PartyMemberToHeal.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
+#include "Occasion.h"
+#include "PartyMemberToHeal.h"
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
 #include "PetCast.h"
@@ -140,7 +143,9 @@
 #include "SpellMgr.h"
 #include "StallLog.h"
 #include "Steering.h"
+#include "SurvivalWatch.h"
 #include "TacticHooks.h"
+#include "TestCaster.h"
 #include "TestConstraintStates.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"
@@ -154,6 +159,7 @@
 #include "UseBuffsStrategy.h"
 #include "Vehicle.h"
 #include "WalkState.h"
+#include "Without.h"
 #include "WorkTally.h"
 #include "WorldLog.h"
 #include "WorldLogBotState.h"
@@ -673,6 +679,10 @@ bool PlayerbotAI::TestWork(UpdateFrame const& frame)
         if (((early & BotWork::Order) && TravelOrders::TakeAndApply(this, bot)) || (GetWork() & BotWork::Aboard))
             ResetActionDuration();
 
+        // A test's casts and hits (playerbots testcast, testhurt)
+        if (GetWork() & BotWork::TestCast)
+            TestCaster::Update(this, bot);
+
         // A timed item use is followed to its end (its row), before a new order may meet the bot busy
         if (GetWork() & BotWork::ItemTimed)
             ItemUse::Update(this, bot, getMSTime());
@@ -750,6 +760,10 @@ void PlayerbotAI::Observe(uint32 elapsed, UpdateFrame& frame)
             row->Record(static_cast<uint64_t>(elapsed) * 1000);
     }
 
+    // Test bench VT7: a counted match's occasions and samples, on their own clocks
+    if (pvpTestCounting)
+        Occasion::Update(this);
+
     // G0e: the natural tracer's pre-gate point, on its own clock (one relaxed load while nothing is traced)
     if (NaturalTrace::Any())
         NaturalTrace::Sample(bot);
@@ -758,6 +772,10 @@ void PlayerbotAI::Observe(uint32 elapsed, UpdateFrame& frame)
     // (CF.32)
     if (fightTally.IsOpen())
         CombatTally::OnUpdate(this);
+
+    // PvP survival VR8: how the bot lives and dies in a counted match
+    if (pvpTestCounting)
+        SurvivalWatch::Tick(this);
 
     // casttrace: the combat record's sample rows once a second of an open fight, also through a cast (one relaxed
     // load while nothing is traced)
@@ -1070,6 +1088,12 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
         BotStepRows::tally.action.clear();
     }
 
+    // What the bot had in view at its last check is still its event (Reaction.h, Away)
+    constexpr uint32 LONG_WAIT_MS = 1000;
+    if (lastEngineMs && nowMs - lastEngineMs > LONG_WAIT_MS)
+        botSkill->Reactions().Away(lastEngineMs, nowMs);
+
+    lastEngineMs = nowMs;
     if (tactics->timingScope && PerfMonitor::IsEnabled())
     {
         // A stall scope, as every timer that holds other timers (StallLog.h): it keeps the row and names no stall
@@ -1081,6 +1105,7 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
         UpdateAIInternal(elapsed, minimal);
 
     RunWorkChain(minimal);
+    botSkill->Reactions().Looked();
 
     if (stepRows && PerfMonitor::IsEnabled())
     {
@@ -1105,7 +1130,7 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
                 PerfMonitor::CountCall(EmptyEventRow(bit, status));
     }
 
-    // A cast begun in this check: what the bot had in view when it began is still its event after it (Reaction.h, Away)
+    // A cast begun in this check: its window prices a reaction to what begins meanwhile (ReactionBusyState)
     if (Spell* const begun = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
         begun && begun->getState() == SPELL_STATE_PREPARING)
         tactics->NoteOwnCast(begun, nowMs);
@@ -1125,6 +1150,7 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
                 tactics->reactionBusy.GcdEndMs = nowMs + NaturalGcdMs(bot, info);
 
             YieldQueued(nowMs, tactics->reactionBusy.GcdEndMs - nowMs);
+            WakeForDue();
             return;
         }
     }
@@ -4289,11 +4315,24 @@ bool PlayerbotAI::CastSpell(std::string const name, Unit* target, Item* itemTarg
     return result;
 }
 
+bool PlayerbotAI::LeftOutSpell(uint32 spellId) const
+{
+    uint32 const kinds = Without::Kinds(this);
+    if (!kinds)
+        return false;
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
+    if (!info)
+        return false;
+    uint32 const spellKinds =
+        CombatRecord::KnownOf(bot, info).kinds | (Without::BreakerSpell(spellId) ? Without::TRINKET : 0u);
+    return (spellKinds & kinds) != 0;
+}
+
 bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 {
     lastPrepareResult = -1;
-    // A test's nocast bot starts no spell of its own (TestConstraints::CastsOnItsOwn)
-    if (!TestConstraints::CastsOnItsOwn(testConstraints))
+    // A test's nocast bot starts no spell of its own (TestConstraints::CastsOnItsOwn), nor a left-out kind (Without.h)
+    if (!TestConstraints::CastsOnItsOwn(testConstraints) || LeftOutSpell(spellId))
         return false;
     if (!spellId)
         return false;
@@ -4383,8 +4422,8 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
     ObjectGuid oldSel = bot->GetSelectedUnit() ? bot->GetSelectedUnit()->GetGUID() : ObjectGuid();
     // G4e: the own target before the cast (the focus act line, while the harness counts or the tactic is on here),
-    // and an action on the focus target (never the own target), which gives the selection back after the cast, a
-    // failed one too (FocusSelectionAfterCast)
+    // and an action on the focus target (never the own target), which gives the selection back after the cast
+    // (FocusSelectionAfterCast)
     bool const notesFocus = target != bot && (pvpTestCounting || TacticHooks::NotesFocus(this));
     bool const onFocus = TacticHooks::OnFocus(*tactics, target);
     ObjectGuid ownBefore;
@@ -4528,7 +4567,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     // Before prepare(): afterwards the event owns it and GetCastTime() becomes valid; a
     // CanPrepare veto returns before the event exists, so the spell would leak instead.
     // CF.122: so does a bot that walks to a melee reach it stands beyond (FightHold's own predicate)
-    if ((bot->isMoving() || Steering::FightWalkFirst(this)) &&
+    if ((bot->isMoving() || Steering::FightWalkFirst(this) || Steering::StandWaits(this, spellInfo)) &&
         Steering::MoveBreaks(spellInfo, spellInfo->CalcCastTime(bot)))
     {
         // bot->StopMoving();
@@ -4584,6 +4623,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
             ? CombatRecord::PressBefore(this, spellInfo, targets.GetUnitTarget(), targets.HasDst() ? dst : nullptr)
             : CombatRecord::Press{};
 
+    DispelFacts::Seen const dispels = DispelFacts::See(this, spellInfo, target);
     SpellCastResult result = spell->prepare(&targets);
 
     if (result != SPELL_CAST_OK)
@@ -4666,6 +4706,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
     // WaitForSpellCast(spell);
     CombatRecord::PressDone(this, press);
+    DispelFacts::Remember(this, dispels, target);
 
     aiObjectContext->GetValue<LastSpellCast&>("last spell cast")
         ->Get()
@@ -4726,7 +4767,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
 bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* itemTarget)
 {
-    if (!TestConstraints::CastsOnItsOwn(testConstraints))
+    if (!TestConstraints::CastsOnItsOwn(testConstraints) || LeftOutSpell(spellId))
         return false;
 
     if (!spellId)
@@ -4832,7 +4873,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
 
     // Before prepare(): afterwards the event owns and deletes the spell (no double free).
     // A CanPrepare veto returns before the event exists, so the spell would leak instead.
-    if ((bot->isMoving() || Steering::FightWalkFirst(this)) &&
+    if ((bot->isMoving() || Steering::FightWalkFirst(this) || Steering::StandWaits(this, spellInfo)) &&
         Steering::MoveBreaks(spellInfo, spellInfo->CalcCastTime(bot)))
     {
         // bot->StopMoving();

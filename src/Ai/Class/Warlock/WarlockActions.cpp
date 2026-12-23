@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "EnemyPicture.h"
 #include "Event.h"
 #include "Item.h"
 #include "ObjectGuid.h"
@@ -116,8 +117,11 @@ bool CastHowlOfTerrorAction::isUseful()
     if (!CastSpellAction::isUseful())
         return false;
 
-    Unit* target = GetTarget();
     uint32 const spellId = AI_VALUE2(uint32, "spell id", getSpell());
+    if (botAI->GetTacticContext() != TacticContext::Pve)
+        return EnemyPicture::FearReaches(botAI, spellId);
+
+    Unit* target = GetTarget();
     SpellInfo const* info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
     if (!target || !info || !info->Effects[EFFECT_0].HasRadius())
         return false;
