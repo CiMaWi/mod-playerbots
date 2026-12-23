@@ -67,6 +67,18 @@ bool Defended(Unit const* unit)
     return std::any_of(auras.begin(), auras.end(), [unit](uint32 spellId) { return unit->HasAura(spellId); });
 }
 
+bool ShowsProc(Player const* player)
+{
+    return std::any_of(WindowRules::PROCS.begin(), WindowRules::PROCS.end(),
+                       [player](WindowRules::ProcRow const& row)
+                       {
+                           if (row.playerClass != player->getClass())
+                               return false;
+                           Aura const* const aura = player->GetAura(row.spell);
+                           return aura && aura->GetStackAmount() >= row.stacks;
+                       });
+}
+
 // How long an aura may still hold a player at most: the time left is not shown, the spell's length and the moment it
 // landed are
 float AtMostS(Aura const* aura)
@@ -205,12 +217,16 @@ struct Reader
         if (mate)
         {
             member.bursting = EnemyPicture::ShownBurst(botAI, player);
+            member.proc = ShowsProc(player);
             return;
         }
         // Behind its buff a victim is none, in danger or not
         member.defended = member.defended || (!member.healer && Defended(player));
-        member.spent = EnemyPicture::KindsOf(botAI, player).spent &
-                       (EnemyPictureRules::BreakControl | EnemyPictureRules::Defence | EnemyPictureRules::Immunity);
+        EnemyPictureRules::Kinds const kinds = EnemyPicture::KindsOf(botAI, player);
+        member.spent =
+            kinds.spent & (EnemyPictureRules::BreakControl | EnemyPictureRules::Defence | EnemyPictureRules::Immunity);
+        member.answers =
+            kinds.ready & (EnemyPictureRules::Defence | EnemyPictureRules::Immunity | EnemyPictureRules::Escape);
         for (std::size_t i = 0; i < ownCount; ++i)
             if (own[i]->IsAlive() && own[i]->GetTarget() == player->GetGUID())
                 ++member.reachedBy;
@@ -417,6 +433,7 @@ Window WindowOf(PlayerbotAI* botAI)
     window.open = store->window.open;
     window.victim = ObjectGuid(store->window.victim);
     window.shutOut = ObjectGuid(store->window.shutOut);
+    window.lockVictim = store->window.lockVictim;
     window.why = store->window.why;
     window.openMs = window.open ? getMSTime() - store->window.sinceMs : 0;
     window.nextOwnMs = store->nextOwnMs;

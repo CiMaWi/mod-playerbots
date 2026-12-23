@@ -68,6 +68,10 @@ void Opens()
     Window window = WindowOf({}, fight.own, fight.enemy, false, NOW);
     Check(window.open && window.why == (Burst | Spent), "opens: a burst into an enemy without its answers");
     Check(window.victim == 11 && window.shutOut == 12, "opens: the damage dealer dies, the healer is shut out");
+    Check(!window.lockVictim, "opens: nothing to stop on a victim without answers");
+    fight.enemy.members[0].answers = true;
+    Check(WindowOf({}, fight.own, fight.enemy, false, NOW).lockVictim,
+          "opens: a control stops the answers it has left");
     fight.enemy.members[0].spent = false;
     fight.own.members[1].bursting = true;
     Check(WindowOf({}, fight.own, fight.enemy, false, NOW).open, "opens: two bursts");
@@ -79,6 +83,23 @@ void Opens()
     fight = Pair(0.45f);
     fight.enemy.members[1].heldS = 6.0f;
     Check(WindowOf({}, fight.own, fight.enemy, true, NOW).open, "opens: below half, healer held, cooldown ready");
+}
+
+void Procs()
+{
+    Fight fight = Pair(0.45f);
+    fight.own.members[0].proc = true;
+    Check(!WindowOf({}, fight.own, fight.enemy, false, NOW).open, "procs: one on an enemy below half is not enough");
+    Window const window = WindowOf({}, fight.own, fight.enemy, true, NOW);
+    Check(window.open && window.why == (Ready | Low | Proc), "procs: with a cooldown ready it is");
+    fight.own.members[1].proc = true;
+    Check(!WindowOf({}, fight.own, fight.enemy, false, NOW).open, "procs: two count as one");
+    Numbers without;
+    without.proc = 0.0f;
+    Window const none = WindowOf({}, fight.own, fight.enemy, true, NOW, without);
+    Check(!none.open && !(none.why & Proc), "procs: weight 0 leaves them out");
+    fight.own.members[0].alive = fight.own.members[1].proc = false;
+    Check(!(WindowOf({}, fight.own, fight.enemy, true, NOW).why & Proc), "procs: a dead member has none");
 }
 
 void Victims()
@@ -198,6 +219,7 @@ void Random()
 int main()
 {
     Opens();
+    Procs();
     Victims();
     Ends();
     Random();
