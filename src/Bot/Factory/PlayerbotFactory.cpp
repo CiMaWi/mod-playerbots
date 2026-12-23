@@ -1954,11 +1954,13 @@ bool PlayerbotFactory::InitSecondTalentGroup(bool setup)
         return true;
     }
     // The core sets a glyph in the active group only and InitGlyphs reads the group's talents, so the setup is one
-    // cycle (the count is 2 here, never 1): group 2 cleared, its link (no fill-in beyond it), its glyphs, group 1 back
+    // cycle (the count is 2 here, never 1): group 2 cleared, its link (no fill-in beyond it), its glyphs when they are
+    // granted (economy EC62b: a persistent bot buys them), group 1 back
     bot->ActivateSpec(1);
     bot->resetTalents(true);
     LearnCapLink(bot, specNo);
-    InitGlyphs(false);
+    if (Upkeep::Granted(bot, UpkeepKind::Glyph))
+        InitGlyphs(false);
     bot->ActivateSpec(0);
     LearnTalentSpellRanks();
     bot->SendTalentsInfoData(false);

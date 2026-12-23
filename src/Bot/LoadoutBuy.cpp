@@ -18,6 +18,7 @@
 #include "BuyPriceRules.h"
 #include "Creature.h"
 #include "DBCStores.h"
+#include "GlyphReader.h"
 #include "InventorySlots.h"
 #include "Item.h"
 #include "LoadoutGrantRules.h"
@@ -411,7 +412,7 @@ void UpdateBuyPicks(uint32 diff)
     sinceFill += diff;
     if (pickQueue.empty())
     {
-        if (sinceFill < PICK_REFRESH_MS || !PvpGearMgr::Instance().IsLoaded())
+        if (sinceFill < PICK_REFRESH_MS)
             return;
 
         sinceFill = 0;
@@ -424,7 +425,10 @@ void UpdateBuyPicks(uint32 diff)
         Player* bot = ObjectAccessor::FindPlayer(pickQueue.front());
         pickQueue.pop_front();
         if (bot && bot->IsInWorld())
+        {
             RefreshBuyPick(bot);
+            GlyphReader::Refresh(bot);
+        }
     }
 }
 

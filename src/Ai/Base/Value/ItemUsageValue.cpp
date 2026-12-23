@@ -19,6 +19,7 @@
 #include "BankRulesInput.h"
 #include "ChatHelper.h"
 #include "GemReader.h"
+#include "GlyphReader.h"
 #include "GuildTaskMgr.h"
 #include "Item.h"
 #include "ItemDemand.h"
@@ -194,6 +195,12 @@ ItemUsage ItemUsageValue::Calculate()
     // the test constraint `nouse` sockets nothing, so it keeps no gem for it
     if (proto->Class == ITEM_CLASS_GEM && TestConstraints::UsesItemsOnItsOwn(botAI->testConstraints) &&
         GemReader::WouldSocket(bot, proto))
+        return ITEM_USAGE_KEEP;
+
+    // A glyph one of the bot's talent groups lacks stays in the bags until the buff tick puts it in, the PvP group's
+    // until a battleground or an arena (economy EC62b); any other is stock
+    if (proto->Class == ITEM_CLASS_GLYPH && TestConstraints::UsesItemsOnItsOwn(botAI->testConstraints) &&
+        GlyphReader::Keeps(bot, itemId))
         return ITEM_USAGE_KEEP;
 
     // A weapon the bot will learn to use at a weapon master stays in the bags (WU15a): its visit needs it carried

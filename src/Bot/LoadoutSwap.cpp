@@ -15,6 +15,7 @@
 #include <unordered_map>
 
 #include "EventLog.h"
+#include "GlyphReader.h"
 #include "Item.h"
 #include "LoadoutStore.h"
 #include "LoadoutStoreRules.h"
@@ -33,6 +34,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "SpellAuras.h"
 #include "StatsWeightCalculator.h"
+#include "Upkeep.h"
 
 namespace Loadout
 {
@@ -147,7 +149,8 @@ std::unordered_map<uint32, LoadoutRules::SwapPlan>& Plans()
 }
 
 // ActivateSpec, then what the group needs to be whole: the trained ranks carry the group's spec mask, so they are
-// taught while it is active (WLO2); group 2's glyph slots that opened after its setup are filled (empty slots only)
+// taught while it is active (WLO2); only a bot granted its glyphs gets group 2's empty slots filled (economy EC62b: a
+// persistent bot puts in what it bought)
 void Activate(Player* bot, uint8 want)
 {
     if (bot->GetActiveSpec() == want)
@@ -159,8 +162,9 @@ void Activate(Player* bot, uint8 want)
 
     PlayerbotFactory factory(bot, bot->GetLevel());
     factory.LearnTalentSpellRanks();
-    if (want == 1)
+    if (want == 1 && Upkeep::Granted(bot, UpkeepKind::Glyph))
         factory.InitGlyphs(true);
+    GlyphReader::RefreshSoon(bot);
     bot->SendTalentsInfoData(false);
 }
 

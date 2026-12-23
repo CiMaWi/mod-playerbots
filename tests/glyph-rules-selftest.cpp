@@ -643,6 +643,66 @@ void CheckChanges(World const& world)
     Check(!usable({9, 4}, 43392, 80), "Curse of Exhaustion's glyph is not for a warlock without the talent");
 }
 
+// EC62b: what a glyph in the bags is for, and the slots a cast changes
+void CheckHeld(World const& world)
+{
+    using GlyphRules::AnswerFor;
+    using GlyphRules::HeldAnswer;
+    using GlyphRules::HeldFor;
+    using GlyphRules::Place;
+    constexpr std::uint32_t LEVEL = 30;
+    constexpr std::uint32_t HEROIC_STRIKE = 43418;  // major, in the main list
+    constexpr std::uint32_t BATTLE = 43395;         // minor, in the main list
+    constexpr std::uint32_t HAMSTRING = 43417;      // major, in the PvP list
+    constexpr std::uint32_t TAUNT = 43429;          // major, in neither
+    Side main = SideOf(world, {1, 0}, LEVEL);
+    Side pvp = SideOf(world, {1, 3}, LEVEL);
+    GlyphRules::Bot const bot{LEVEL, 1};
+    auto const missing = [&main, &pvp, &bot]
+    {
+        return std::array<std::vector<Place>, 2>{GlyphRules::Missing({main.list, main.slots, main.spells}, bot),
+                                                 GlyphRules::Missing({pvp.list, pvp.slots, pvp.spells}, bot)};
+    };
+    auto const glyphOf = [&world](std::uint32_t item) { return world.data.items.at(item).glyph.glyph; };
+    std::array<std::vector<Place>, 2> const both = missing();
+    std::array<std::uint32_t, GlyphRules::SLOT_COUNT> const empty{};
+    HeldAnswer const strike = AnswerFor(HEROIC_STRIKE, both, 0, empty);
+    HeldAnswer const battle = AnswerFor(BATTLE, both, 0, empty);
+    Check(strike == HeldAnswer{HeldFor::Slot, 0}, "held: a wanted major glyph goes into the first major slot");
+    Check(battle == HeldAnswer{HeldFor::Slot, 1}, "held: a wanted minor glyph goes into the minor slot");
+    Check(AnswerFor(HAMSTRING, both, 0, empty).use == HeldFor::OtherGroup,
+          "held: a glyph of the PvP group waits while the main group is active");
+    Check(AnswerFor(HAMSTRING, both, 1, empty) == HeldAnswer{HeldFor::Slot, 0},
+          "held: it goes in once the PvP group is active");
+    Check(AnswerFor(HEROIC_STRIKE, both, 1, empty).use == HeldFor::OtherGroup,
+          "held: the main group's waits while the PvP group is active");
+    Check(AnswerFor(TAUNT, both, 0, empty).use == HeldFor::Stock, "held: a glyph no group wants is stock");
+    // the kept places are older than the slots: the glyph went in a moment ago
+    std::array<std::uint32_t, GlyphRules::SLOT_COUNT> in{};
+    in[0] = glyphOf(HEROIC_STRIKE);
+    Check(AnswerFor(HEROIC_STRIKE, both, 0, in).use == HeldFor::Stock, "held: a second one of a glyph in its slot");
+    Check(AnswerFor(HAMSTRING, both, 0, in).use == HeldFor::OtherGroup, "held: the other group's still waits");
+    main.slots[0].glyph = glyphOf(HEROIC_STRIKE);
+    main.slots[1].glyph = glyphOf(BATTLE);
+    Check(AnswerFor(HEROIC_STRIKE, missing(), 0, in).use == HeldFor::Stock, "held: stock once the places are new");
+
+    // a cast changes an open slot of the glyph's type, and no other
+    std::uint32_t wasted = 0;
+    std::uint32_t refused = 0;
+    for (std::uint32_t level = 1; level <= LAST_LEVEL; ++level)
+        for (std::uint8_t slot = 0; slot < GlyphRules::SLOT_COUNT; ++slot)
+            for (bool const minor : {false, true})
+            {
+                bool const changes = SlotOpen(level, slot) && world.data.slots[slot].minor == minor;
+                bool const takes = GlyphRules::Takes(slot, world.data.slots[slot].minor, minor, level);
+                wasted += takes && !changes;
+                refused += changes && !takes;
+            }
+    Check(!wasted && !refused, "takes: an open slot of the glyph's type (" + std::to_string(wasted) + " wasted, " +
+                                   std::to_string(refused) + " refused)");
+    Check(!GlyphRules::Takes(GlyphRules::SLOT_COUNT, false, false, LAST_LEVEL), "takes: no slot beyond the last");
+}
+
 void CheckLine(World const& world)
 {
     using AuctionRules::CeilingOf;
@@ -813,6 +873,7 @@ int main(int argc, char** argv)
     {
         CheckData(world);
         CheckChanges(world);
+        CheckHeld(world);
         CheckLine(world);
         CheckInvariants(world);
     }

@@ -53,6 +53,7 @@
 #include "GatherNodeMgr.h"
 #include "GatherPassBy.h"
 #include "GlobalScript.h"
+#include "GlyphReader.h"
 #include "GroupPlaces.h"
 #include "GroupPurposeMgr.h"
 #include "GuildTaskMgr.h"
@@ -476,6 +477,7 @@ public:
         LoadoutStore::OnLogout(player);  // WLO4: its stored Items are freed, their rows stay
         // WLO6b: its PvP buy picks are dropped
         Loadout::ForgetBuyPick(player->GetGUID().GetCounter());
+        GlyphReader::Forget(player->GetGUID().GetCounter());
     }
 
     void OnPlayerCreatureKillCredit(Player* player, Creature* killed) override

@@ -21,7 +21,9 @@ namespace Loadout
 //                          (CalculateTalentsPoints) minus its spent ranks
 //   check <bot> [<level>]  a scenario's verdict: `LOADOUT check <bot>: ok|gap|error, ..`: count 2, group 1 active
 //                          and on the stored spec's tree, group 2 on the paired PvP premade's, spent + free the level's
-//                          points per group, group 2 glyphs from level 15; with a level, the bot must be at it
+//                          points per group; with a level, the bot must be at it
+//   glyphs <bot>           (economy EC62b) the glyphs its groups lack worked out now, as every 300 s: `LOADOUT glyphs
+//                          <bot>: level= active=<0|1> g1=<glyph id per slot> lacks=<slot>:<item>,..|none g2=.. lacks=`
 //   rank <bot>             `LOADOUT check <bot>: ok|gap|error, ranks level <l> <held>/<n> <rank1>:<top>..`: each ranked
 //                          spell the active group's talents teach held at the highest class trainer rank of the level
 //   reset <bot> [<g1> <g2>] the login's check (CheckTalentGroups): `LOADOUT check <bot>: ok|error, reset g1=<step>

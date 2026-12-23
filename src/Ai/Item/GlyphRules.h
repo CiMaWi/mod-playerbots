@@ -160,6 +160,48 @@ inline std::vector<Place> Missing(Group const& group, Bot const& bot)
     return places;
 }
 
+// Whether a glyph's cast on the slot changes it. The game's check asks neither: a cast on a closed slot or on one of
+// the other type spends the glyph for nothing (Spell::EffectApplyGlyph)
+constexpr bool Takes(std::size_t slot, bool slotMinor, bool glyphMinor, std::uint32_t level)
+{
+    return slot < SLOT_COUNT && IsOpen(slot, level) && slotMinor == glyphMinor;
+}
+
+// What a glyph in the bags is for: the group in use has a slot for it, the other group has (it waits for the swap), or
+// neither (stock for the house)
+enum class HeldFor : std::uint8_t
+{
+    Slot,
+    OtherGroup,
+    Stock
+};
+
+struct HeldAnswer
+{
+    HeldFor use{HeldFor::Stock};
+    std::uint8_t slot{0};  // HeldFor::Slot: where it goes
+
+    [[nodiscard]] bool operator==(HeldAnswer const&) const = default;
+};
+
+// missing: per group what Missing found, which may be older than inSlots, what the active group's slots hold now
+inline HeldAnswer AnswerFor(std::uint32_t item, std::span<std::vector<Place> const> missing, std::size_t active,
+                            std::array<std::uint32_t, SLOT_COUNT> const& inSlots)
+{
+    HeldAnswer answer;
+    for (std::size_t group = 0; group < missing.size(); ++group)
+        for (Place const& place : missing[group])
+        {
+            if (place.glyph.item != item)
+                continue;
+            if (group != active)
+                answer.use = HeldFor::OtherGroup;
+            else if (std::find(inSlots.begin(), inSlots.end(), place.glyph.glyph) == inSlots.end())
+                return {HeldFor::Slot, place.slot};
+        }
+    return answer;
+}
+
 // Copper at the neutral exchange: a share of the playing time over the horizon the level band gives a bag
 // (WorldTravel::SlotBand::BagHorizonHours) at the bot's rate (WorldTravel::CurrentRates)
 inline std::uint32_t WorthCopper(bool minor, float earnCopperPerMinute, std::uint32_t horizonHours)
