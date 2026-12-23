@@ -29,7 +29,9 @@ inline constexpr auto SurviveHeadRows = spec::Rows(
 inline constexpr auto RuneTapRow = spec::Rows(spec::Defensive("rune tap", HealthTier::Low));
 
 // Interrupt: Mind Freeze on a cast
-inline constexpr auto InterruptRows = spec::Rows(spec::Interrupt("mind freeze"));
+inline constexpr auto InterruptRows = spec::Rows(
+    spec::Interrupt("mind freeze"), spec::Interrupt("mind freeze on enemy healer", spec::Who::EnemyHealer),
+    spec::Interrupt("strangulate"), spec::Interrupt("strangulate on enemy healer", spec::Who::EnemyHealer));
 
 // Rotation, at its head: Death and Decay on a pack; Pestilence while the glyph is up and a disease of the bot's is
 // about to end

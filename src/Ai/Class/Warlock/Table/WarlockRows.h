@@ -32,7 +32,8 @@ inline constexpr auto SurviveRows = spec::Rows(spec::Shed("soulshatter"));
 // Dispel and Interrupt: the felhunter's Devour Magic on an enemy's magic buff, its Spell Lock on a cast (known only
 // while the felhunter is out)
 inline constexpr auto FelhunterRows =
-    spec::Rows(spec::Dispel("devour magic purge", DispelOn::Enemy, DispelType::Magic), spec::Interrupt("spell lock"));
+    spec::Rows(spec::Dispel("devour magic purge", DispelOn::Enemy, DispelType::Magic), spec::Interrupt("spell lock"),
+               spec::Interrupt("spell lock on enemy healer", spec::Who::EnemyHealer));
 
 // Rotation, at its head after the pet rows: Life Tap at low mana
 inline constexpr auto TapRow = spec::Rows(spec::Recover("life tap", ManaTier::Low));

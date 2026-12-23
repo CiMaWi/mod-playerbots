@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 
@@ -51,7 +52,8 @@ Table Load()
             {"dotGuard", &v.dotGuard}, {"aoeGuard", &v.aoeGuard}, {"petOff", &v.petOff},     {"exclAll", &v.exclAll},
             {"minMs", &v.minMs},       {"keepMs", &v.keepMs},     {"own", &v.own},           {"irank", &v.irank},
             {"ihurt", &v.ihurt},       {"idr", &v.idr},           {"ihold", &v.ihold},
-            {"patient", &v.patient}};
+            {"patient", &v.patient},   {"irows", &v.irows},         {"ifirst", &v.ifirst},     {"ibreak", &v.ibreak},
+            {"bfree", &v.bfree}};
         std::string word;
         while (words >> word)
         {
@@ -142,6 +144,25 @@ float ControlTrial::Score(PlayerbotAI* botAI, Variant const& v, Unit* unit, bool
                     }
                 });
     return score;
+}
+
+bool ControlTrial::MateTargets(Player* bot, Unit* unit)
+{
+    bool targeted = false;
+    ForEachMate(bot, [&](Player* member)
+                { targeted = targeted || (member != bot && member->GetTarget() == unit->GetGUID()); });
+    return targeted;
+}
+
+bool ControlTrial::RowOff(PlayerbotAI* botAI, std::string const& action)
+{
+    static std::set<std::string> const Added = {"counterspell",
+                                                "silencing shot on enemy healer",
+                                                "spell lock on enemy healer",
+                                                "mind freeze on enemy healer",
+                                                "strangulate",
+                                                "strangulate on enemy healer"};
+    return Added.contains(action) && Of(botAI).irows <= 0.0f;
 }
 
 bool ControlTrial::HealerInRange(PlayerbotAI* botAI, float range)

@@ -6,6 +6,8 @@
 
 #include "GenericTriggers.h"
 
+#include "ControlTrial.h"
+
 #include <string>
 
 #include "ArenaInterrupt.h"
@@ -460,6 +462,9 @@ bool InterruptSeesEndedBar(PlayerbotAI* botAI, Unit* target, std::string const& 
 
 bool InterruptSpellTrigger::IsActive()
 {
+    if (ControlTrial::RowOff(botAI, spell))
+        return false;
+
     if (!SpellTrigger::IsActive())
         return false;
 
@@ -674,6 +679,11 @@ bool TargetChangedTrigger::IsActive()
     Unit* oldTarget = context->GetValue<Unit*>("old target")->Get();
     Unit* target = context->GetValue<Unit*>("current target")->Get();
     return target && oldTarget != target;
+}
+
+bool InterruptEnemyHealerTrigger::IsActive()
+{
+    return !ControlTrial::RowOff(botAI, getName()) && SpellTrigger::IsActive();
 }
 
 Value<Unit*>* InterruptEnemyHealerTrigger::GetTargetValue()

@@ -49,6 +49,7 @@
 #include "Spell.h"
 #include "SpellAuraDefines.h"
 #include "SpellAuras.h"
+#include "SkillStrategy.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Tactics.h"
@@ -281,6 +282,8 @@ bool CcToolFits(Player* bot, CcBotState const& state, CcParams const& params, Un
     input.TargetInCombat = unit->IsInCombat();
     input.Rooted = unit->HasUnitState(UNIT_STATE_ROOT);
     input.TeamDotOn = dotGuard && CcTeamDotOn(unit, bot);
+    if (ControlTrial::Of(GET_PLAYERBOT_AI(bot)).bfree > 0.0f && ControlTrial::MateTargets(bot, unit))
+        input.TeamDotOn = true;
     if (params.DrAware)
         input.Levels = state.Memory.Levels(unit->GetGUID().GetRawValue(), nowMs);
     return PickCc(input, state.Spells, params) != CC_NO_ROW;
@@ -1232,8 +1235,28 @@ bool TacticCcMultiplier::IsOldCcAction(Action* action)
     return oldCcActions.emplace(action, old).first->second;
 }
 
+namespace
+{
+// Trial (ControlTrial.h): an interrupt before a dispel, below every defensive
+class InterruptFirstMultiplier : public Multiplier
+{
+public:
+    InterruptFirstMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, "interrupt first") {}
+
+    float GetValue(Action* action) override
+    {
+        return action && ControlTrial::Of(botAI).ifirst > 0.0f &&
+                       SkillNoticeCategoryOf(action->getName()) == SkillNoticeCategory::Interrupt
+                   ? 1.9f
+                   : 1.0f;
+    }
+};
+}  // namespace
+
 void PvpCcStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
 {
+    if (ControlTrial::Loaded())
+        multipliers.push_back(new InterruptFirstMultiplier(botAI));
     multipliers.push_back(new TacticCcMultiplier(botAI));
     // G4c-d: the guards only with their switches (G4c-c review C2: the AoE guard cost as much as tactic cc); a switch
     // turned on later reaches a bot when its engine is built again; G6d-a: a class of Avoid.AoeGuardExemptClasses has
@@ -1562,6 +1585,8 @@ bool CcReadyTrigger::IsActive()
         (config.AvoidDotGuardEnable || trial.dotGuard > 0.0f) &&
         !CcGuardExempt(config.AvoidDotGuardExemptClasses, bot->getClass()) &&
         botAI->TacticEnabledHere(TacticId::OwnCc) && !CcBreaksOwnNow(botAI, state, nowMs) && CcTeamDotOn(target, bot);
+    if (trial.bfree > 0.0f && ControlTrial::MateTargets(bot, target))
+        input.TeamDotOn = true;
     if (params.DrAware)
         input.Levels = state.Memory.Levels(target->GetGUID().GetRawValue(), nowMs);
 

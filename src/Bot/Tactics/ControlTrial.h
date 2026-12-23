@@ -7,8 +7,11 @@
 #ifndef PLAYERBOTS_CONTROLTRIAL_H
 #define PLAYERBOTS_CONTROLTRIAL_H
 
+#include <string>
+
 #include "Define.h"
 
+class Player;
 class PlayerbotAI;
 class Unit;
 
@@ -46,6 +49,10 @@ struct Variant
     float irank = 0.0f;     // an interrupt takes only casts of at least this rank
     float ihurt = 80.0f;    // a heal on a unit below this health % ranks highest
     float idr = 0.0f;       // 1: a control that would land immune is not worth an interrupt
+    float irows = 0.0f;     // 1: every interrupt tool answers the own target's cast and any other enemy's
+    float ifirst = 0.0f;    // 1: an interrupt goes before a dispel
+    float ibreak = 0.0f;    // 1: the own cast is broken off for an interrupt that would come too late after it
+    float bfree = 0.0f;     // 1: no control that damage breaks on a unit a mate has as target
     float ihold = 0.0f;     // 1: nothing below the highest rank while an enemy healer stands in the tool's range
 };
 
@@ -54,6 +61,9 @@ bool Loaded();
 float Score(PlayerbotAI* botAI, Variant const& variant, Unit* unit, bool killOpen);
 bool KillOpen(PlayerbotAI* botAI, Variant const& variant, Unit* besides);
 bool HealerInRange(PlayerbotAI* botAI, float range);
+bool MateTargets(Player* bot, Unit* unit);
+// The rows added for the trial act only where it says so
+bool RowOff(PlayerbotAI* botAI, std::string const& action);
 }  // namespace ControlTrial
 
 #endif
