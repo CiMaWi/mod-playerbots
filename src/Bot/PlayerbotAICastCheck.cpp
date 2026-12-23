@@ -343,6 +343,20 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         return false;
     }
 
+    // No spell aimed at the spirit form helps it, neither the priest's own nor a mate's. Areas reach others, and the
+    // priest's own casts that aim at no unit (Divine Hymn, Lightwell) stay
+    if (target->HasSpiritOfRedemptionAura())
+    {
+        SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellid);
+        bool const aimsAtNone =
+            info && target == bot && !info->NeedsExplicitUnitTarget() && !info->HasEffect(SPELL_EFFECT_HEAL);
+        if (!info || (!info->IsAffectingArea() && !aimsAtNone))
+        {
+            castRefusal = CombatTally::CastRefusal::Target;
+            return false;
+        }
+    }
+
     // A spell the pet has is the pet's cast (CF.90): one the bot presses on the pet bar is asked as the core's pet
     // action asks it, from where the pet stands (a table row sends it nowhere); the others are an autocast toggle
     if (PetCasts(bot, spellid))

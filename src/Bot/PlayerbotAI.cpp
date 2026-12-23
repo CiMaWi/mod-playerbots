@@ -36,6 +36,7 @@
 #include "BotStepRows.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
+#include "EnemyPicture.h"
 #include "BotTravel.h"
 #include "BotTravelInternal.h"
 #include "BridgeQuiet.h"

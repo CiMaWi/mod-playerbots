@@ -47,6 +47,7 @@
 #include "DungeonRunMgr.h"
 #include "DungeonVisits.h"
 #include "EarnFeed.h"
+#include "EnemyPicture.h"
 #include "FlightMap.h"
 #include "FocusStrategy.h"
 #include "FriendMgr.h"
@@ -462,6 +463,7 @@ public:
         NoteFakeKickCast(player, spell);
         // awareness-4 AU60d: a kiting step's cast went off (Steer `kite end`)
         Steering::NoteCastDone(player, spell);
+        EnemyPicture::OnSpellGo(player, spell);
         // A cast that hides, before it takes effect: the bots that see it keep the place
         HiddenMemory::NoteCast(player, spell);
     }

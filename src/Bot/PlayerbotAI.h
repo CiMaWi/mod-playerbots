@@ -161,6 +161,11 @@ namespace Steering
 struct Store;
 }
 
+namespace EnemyPicture
+{
+struct Store;
+}
+
 enum StrategyType : uint32;
 
 bool IsRealPlayer(Player* player);
@@ -934,6 +939,9 @@ public:
     // The group's claims (GroupClaims.h, CF.125): the bot's presses that claim a cast or a unit, made at its first such
     // press; a reader never makes it; not saved
     std::unique_ptr<GroupClaims::Store> groupClaims;
+    // What the bot saw of its enemies (EnemyPicture.h), made at the first note or question in a fight with
+    // players; not saved
+    std::unique_ptr<EnemyPicture::Store> enemyPicture;
     std::unordered_set<uint32> countedQuestCompletions;
     void RecordQuestAccepted(uint32 questId);
     void RecordQuestCompleted(uint32 questId);

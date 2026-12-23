@@ -549,7 +549,8 @@ inline constexpr auto FreeMask =
 inline constexpr auto FreeInstead =
     spec::Rows(spec::MoveTool("escape artist", spec::Purpose::Free).Instead("x"), spec::Filler("melee"));
 inline constexpr auto TooManyWhen =
-    spec::Rows(spec::Spender("x").When(spec::Solo(), spec::Solo(), spec::Solo(), spec::Solo()), spec::Filler("melee"));
+    spec::Rows(spec::Spender("x").When(spec::Solo(), spec::Solo(), spec::Solo(), spec::Solo(), spec::Solo()),
+               spec::Filler("melee"));
 inline constexpr auto TooManyNeeds = spec::Rows(
     spec::Spender("x").Requires(spec::Knows("a"), spec::Knows("b")).Requires(spec::Knows("c")), spec::Filler("melee"));
 // CFK3: a Taunt row shares the Interrupt band in either order, and stands above the Move band
@@ -1700,8 +1701,8 @@ void TestHeldAndUnattacked()
                                 .When(spec::Trigger("no firestarter strategy"), unheld, spec::Attackers(1));
     Check(three.whenCount == 3 && spec::CheckRow(three) == spec::Fault::None,
           "a row of three terms with TargetUnheld passes the row check");
-    spec::Row const four = three.When(unattacked);
-    Check(spec::CheckRow(four) == spec::Fault::TooManyTerms, "a fourth term is still TooManyTerms");
+    spec::Row const five = three.When(unattacked, spec::Solo());
+    Check(spec::CheckRow(five) == spec::Fault::TooManyTerms, "a fifth term is TooManyTerms");
     Check(spec::CheckRow(spec::Recover("evocation", spec::ManaTier::Low).When(unattacked)) == spec::Fault::None,
           "a Recover row with Unattacked passes the row check");
 
@@ -2012,6 +2013,10 @@ bool PriestLineHolds(std::vector<spec::Row> const& rows)
     for (spec::Row const& row : rows)
     {
         bool const line = HasNamedTerm(row, spec::Atom::Trigger, "damage mana");
+        // the tools against players (class matchups) do no damage
+        if (HasTerm(row, spec::Atom::FearableOnMe) || HasTerm(row, spec::Atom::TargetToDrain) ||
+            HasTerm(row, spec::Atom::EnemyReady))
+            continue;
         bool const damageRow = row.kind == spec::Kind::Spender || row.kind == spec::Kind::Aoe ||
                                (row.kind == spec::Kind::Renewal &&
                                 (row.subject == spec::Subject::TargetMine || row.subject == spec::Subject::Target ||
@@ -2111,6 +2116,9 @@ bool PriestScreamHolds(std::vector<spec::Row> const& rows)
     for (spec::Row const& row : rows)
         if (row.kind == spec::Kind::Defensive && row.action == "psychic scream")
         {
+            // against one melee player it comes a line earlier (class matchups VM5)
+            if (HasTerm(row, spec::Atom::FearableOnMe) && row.health == spec::HealthTier::Medium)
+                continue;
             if (row.health != spec::HealthTier::Low || !HasNumberedTerm(row, spec::Atom::Attackers, 2) ||
                 spec::CheckRow(row) != spec::Fault::None)
                 return false;
