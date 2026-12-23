@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "AiObjectContext.h"
@@ -50,8 +51,8 @@ std::vector<QuestTrade::Lack> LacksOf(Player* bot, PlayerbotAI* botAI, QuestReco
     return lacks;
 }
 
-// What the vendors ask for the quest's items the bot lacks, copper
-uint64 VendorCostOf(Player* bot, QuestRecord const& record)
+// What the vendors ask for the quest's items the bot lacks, copper; none when one is not sold to it for its standing
+std::optional<uint64> VendorCostOf(Player* bot, QuestRecord const& record)
 {
     uint64 cost = 0;
     for (QuestObjective const& objective : record.objectives)
@@ -61,6 +62,10 @@ uint64 VendorCostOf(Player* bot, QuestRecord const& record)
             uint32 const lot = std::max<uint32>(item->BuyCount, 1);
             uint32 const held = bot->GetItemCount(item->ItemId);
             uint32 const lacking = objective.count > held ? objective.count - held : 0;
+            if (lacking && item->RequiredReputationFaction &&
+                static_cast<uint32>(bot->GetReputationRank(item->RequiredReputationFaction)) <
+                    item->RequiredReputationRank)
+                return std::nullopt;
             cost += static_cast<uint64>((lacking + lot - 1) / lot) * static_cast<uint64>(item->BuyPrice);
         }
     return cost;
@@ -108,7 +113,8 @@ std::vector<QuestTrade::Want> QuestTradeWants(PlayerbotAI* botAI)
 
 bool TakesTradeQuest(Player* bot, QuestRecord const& record, Quest const& quest)
 {
-    if (!QuestTrade::PaysVendors(VendorCostOf(bot, record), bot->GetMoney()))
+    std::optional<uint64> const cost = VendorCostOf(bot, record);
+    if (!cost || !QuestTrade::PaysVendors(*cost, bot->GetMoney()))
         return false;
     if (!QuestTrade::HasTrade(record))
         return true;

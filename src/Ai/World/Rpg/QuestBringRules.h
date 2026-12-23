@@ -63,7 +63,8 @@ struct BringFact
     float radius{0.0f};  // Trigger: its size. Near: the spawn lies within this of x, y; 0: every spawn brings it
 };
 
-// A vendor that always has the item, for gold alone
+// A vendor of the item for gold alone: one that always has it, or one with a few of it now and then where no vendor
+// always has it
 struct SellFact
 {
     std::uint32_t item{0};

@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <iterator>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -162,6 +163,8 @@ void GatherQuestItems(QuestGather& input, std::function<std::uint8_t(uint32)> co
         }
     }
 
+    std::vector<SellFact> scarce;
+    std::unordered_set<uint32> always;
     for (auto const& [entry, info] : *sObjectMgr->GetCreatureTemplates())
     {
         VendorItemData const* const list =
@@ -169,10 +172,17 @@ void GatherQuestItems(QuestGather& input, std::function<std::uint8_t(uint32)> co
         if (!list)
             continue;
         for (VendorItem const* offer : list->m_items)
-            if (offer && wanted.count(offer->item) && !offer->maxcount && !offer->ExtendedCost &&
-                sConditionMgr->GetConditionsForNpcVendorEvent(entry, offer->item).empty())
-                input.sells.push_back({offer->item, entry, hostileTo(entry)});
+        {
+            if (!offer || !wanted.count(offer->item) || offer->ExtendedCost ||
+                !sConditionMgr->GetConditionsForNpcVendorEvent(entry, offer->item).empty())
+                continue;
+            (offer->maxcount ? scarce : input.sells).push_back({offer->item, entry, hostileTo(entry)});
+            if (!offer->maxcount)
+                always.insert(offer->item);
+        }
     }
+    std::copy_if(scarce.begin(), scarce.end(), std::back_inserter(input.sells),
+                 [&always](SellFact const& sell) { return !always.count(sell.item); });
     std::sort(input.sells.begin(), input.sells.end(), [](SellFact const& a, SellFact const& b)
               { return std::pair(a.item, a.vendor) < std::pair(b.item, b.vendor); });
 }
