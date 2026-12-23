@@ -7355,7 +7355,7 @@ uint32 PlayerbotAI::GetReactDelay()
     // way, which the end of its move wakes, and for one without work. Work is a quest, an errand trip, or a plan
     // asked for by a bot without a status. A wait an action asked for is longer and stays (YieldThread only raises)
     NewRpgStatus const status = rpgInfo.GetStatus();
-    if (bot->IsAlive() && !bot->IsInCombat() && !bot->isMoving() && !bot->IsNonMeleeSpellCast(false) &&
+    if (bot->IsAlive() && !bot->IsInCombat() && !bot->isMoving() && !bot->IsNonMeleeSpellCast(false, false, true) &&
         (status == RPG_DO_QUEST || status == RPG_ERRANDS || status == RPG_OUTDOOR_PVP ||
          (planner.pending && status == RPG_IDLE)))
         return BotEvents::STEP_CHECK_MS;

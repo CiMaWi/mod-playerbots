@@ -855,7 +855,7 @@ bool IccGunshipRocketJumpAction::UseRocketPack(Position const& destination, bool
     if (!bot->HasAura(SPELL_ROCKET_PACK_USEABLE))
         return false;
 
-    if (bot->IsNonMeleeSpellCast(true))
+    if (bot->IsNonMeleeSpellCast(true, false, true))
         return false;
 
     if (bot->CanUseItem(rocketPack) != EQUIP_ERR_OK)

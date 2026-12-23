@@ -139,8 +139,8 @@ bool LivesByCasts(PlayerbotAI* botAI, Unit* target);
 // player's pet, away. True where no players fight: there the rows alone decide
 bool FearReaches(PlayerbotAI* botAI, uint32 spellId);
 
-// Whether an enemy's cast runs that a grounding totem would take: hostile, at one unit of the bot's party near it, and
-// far enough from its end for the totem to stand
+// Whether an enemy's cast runs that is worth a grounding totem, which costs the standing air totem and two global
+// cooldowns: a control at one unit of the bot's party near it, far enough from its end for the totem to stand
 bool CastToGround(PlayerbotAI* botAI);
 }  // namespace EnemyPicture
 
