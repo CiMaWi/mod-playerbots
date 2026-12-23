@@ -108,11 +108,10 @@ struct TryFacts
     bool stands = true;    // on its feet: a cast by a sitting bot only stands it up, or leaves it to its meal
     bool cooling = false;  // the global cooldown runs
     bool rides = false;    // a move that could not be stopped goes on (Steering::Refuses)
-    bool swims = false;
 };
 
 // Whether that try is a failure to wait after: not one a moment changes by itself
-constexpr bool Failed(TryFacts const& facts) { return facts.stands && !facts.cooling && !facts.rides && !facts.swims; }
+constexpr bool Failed(TryFacts const& facts) { return facts.stands && !facts.cooling && !facts.rides; }
 
 // The mounts of one group, each asked once from a drawn start, until one's cast begins: the index, or count when none
 template <typename CastOf>
@@ -131,6 +130,14 @@ constexpr std::uint32_t HOLD_MAX_MS = 5000;
 constexpr std::uint32_t HoldMs(std::uint32_t castMs)
 {
     return castMs ? std::min(castMs + HOLD_MARGIN_MS, HOLD_MAX_MS) : 0;
+}
+
+// What is left at `now` of a hold of delayMs set at setAt (getMSTime)
+constexpr std::uint32_t HoldLeftMs(std::uint32_t setAt, float delayMs, std::uint32_t now)
+{
+    std::uint32_t const passed = now - setAt;
+    std::uint32_t const delay = delayMs > 0.0f ? static_cast<std::uint32_t>(delayMs) : 0;
+    return delay > passed ? delay - passed : 0;
 }
 
 inline char const* HowWord(How how)

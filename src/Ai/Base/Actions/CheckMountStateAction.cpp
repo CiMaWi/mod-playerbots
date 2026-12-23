@@ -319,7 +319,6 @@ bool CheckMountStateAction::Mount()
     failedAt = 0;
     MountRules::TryFacts facts;
     facts.stands = bot->IsStandState();
-    facts.swims = bot->IsInWater();
 
     // Remove current Shapeshift if need be
     if (botInShapeshiftForm != FORM_TRAVEL &&
@@ -374,8 +373,7 @@ bool CheckMountStateAction::Mount()
 
 void CheckMountStateAction::StopForCast() const
 {
-    // No mount cast starts in water, so a swimming bot swims on
-    if (Steering::Refuses(botAI) || bot->IsInWater())
+    if (Steering::Refuses(botAI))
         return;
     // A follow would set the bot off again under the cast
     if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
@@ -388,13 +386,15 @@ void CheckMountStateAction::HoldForCast(uint32 spellId) const
 {
     SpellInfo const* const spellInfo = sSpellMgr->GetSpellInfo(spellId);
     uint32 const holdMs = MountRules::HoldMs(spellInfo ? spellInfo->CalcCastTime(bot) : 0);
+    if (!holdMs)
+        return;
+    // A stronger move's hold keeps its priority and lasts at least as long as the cast
     LastMovement& last = AI_VALUE(LastMovement&, "last movement");
-    // A stronger move's hold stays
-    bool const held =
-        last.priority > MovementPriority::MOVEMENT_NORMAL && last.lastdelayTime + last.msTime > getMSTime();
-    if (holdMs && !held)
-        last.Set(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetOrientation(),
-                 holdMs, MovementPriority::MOVEMENT_NORMAL);
+    uint32 const leftMs = MountRules::HoldLeftMs(last.msTime, last.lastdelayTime, getMSTime());
+    MovementPriority const priority =
+        leftMs ? std::max(last.priority, MovementPriority::MOVEMENT_NORMAL) : MovementPriority::MOVEMENT_NORMAL;
+    last.Set(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetOrientation(),
+             std::max(holdMs, priority > MovementPriority::MOVEMENT_NORMAL ? leftMs : 0), priority);
 }
 
 bool CheckMountStateAction::CastMount(uint32 spellId) const

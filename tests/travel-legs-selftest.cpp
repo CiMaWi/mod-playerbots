@@ -1255,11 +1255,11 @@ void CheckMountTries()
     cools.cooling = true;
     TryFacts rides;
     rides.rides = true;
-    TryFacts swims;
-    swims.swims = true;
-    Check(!MountRules::Failed(sits) && !MountRules::Failed(cools) && !MountRules::Failed(rides) &&
-              !MountRules::Failed(swims),
-          "mount: a try from a seat, in the global cooldown, on the move or in water is asked again at once");
+    Check(!MountRules::Failed(sits) && !MountRules::Failed(cools) && !MountRules::Failed(rides),
+          "mount: a try from a seat, in the global cooldown or on the move is asked again at once");
+    Check(HoldLeftMs(1000, 1500.0f, 1400) == 1100 && HoldLeftMs(1000, 1500.0f, 2500) == 0 &&
+              HoldLeftMs(1000, 0.0f, 1000) == 0 && HoldLeftMs(0xFFFFFF00u, 1000.0f, 0x100) == 488,
+          "mount: what is left of a stronger move's hold, over the clock's wrap too");
     Check(HoldMs(0) == 0 && HoldMs(1500) == 2000 && HoldMs(60000) == HOLD_MAX_MS,
           "mount: the bot's moves wait for the cast and a margin, never long, not for an instant form");
 }
