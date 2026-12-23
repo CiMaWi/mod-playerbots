@@ -114,6 +114,19 @@ struct SimHooks
     void Withdraw(uint32_t) { ++withdrawals; }
     void StepStarted(Request const&) {}
 
+    // PvE development WPE31: a raid's waves
+    uint32_t waves = 0;
+    std::vector<size_t> filled;  // the raid's size, per Filled call
+    std::vector<uint32_t> leftOut;
+    uint32_t regroups = 0;
+    void WaveOver(Request const&) { ++waves; }
+    void Filled(Request const& request) { filled.push_back(RaidCrew(request).size()); }
+    void Regroup(Request const&, std::vector<uint32_t> const& leave)
+    {
+        ++regroups;
+        leftOut.insert(leftOut.end(), leave.begin(), leave.end());
+    }
+
     std::vector<uint32_t> Present(Request const& request)
     {
         std::vector<uint32_t> present;
@@ -121,10 +134,16 @@ struct SimHooks
         for (Slot const& slot : request.slots)
             if (slot.member)
                 party.push_back(slot.member);
+        if (InWaves(request.kind))
+        {
+            party.clear();
+            for (RaidMember const& member : RaidCrew(request))
+                party.push_back(member.guid);
+        }
         for (uint32_t const guid : party)
             if (mix ? (*mix)() % 1000 < presentPerMille : there.count(guid) > 0)
                 present.push_back(guid);
-        lastLookAll = present.size() == request.slots.size() + 1;
+        lastLookAll = present.size() == party.size();
         return present;
     }
 
@@ -212,8 +231,15 @@ void Grammar()
           "a dungeon want without a target: target 0, the earlier one not kept");
     Check(!ParseWant("dungeon d50-60 4 0 1 2 3 600 x", order).empty(), "a non-number target refused");
     Check(!ParseWant("dungeon d50-60 4 0 1 2 3 600 30 1", order).empty(), "a tenth word refused");
+    Check(ParseWant("raid - 34 0 1 2 3 7200 48", order).empty() && order.kind == Kind::Raid && order.target == 48 &&
+              order.seconds == 7200 && order.needs == "34 d1-1",
+          "a raid names its steps and its row, its slots are the row's");
+    Check(!ParseWant("raid d60-60 34 0 1 2 3 7200 48", order).empty() &&
+              !ParseWant("raid - 34 0 1 2 3 7200", order).empty() &&
+              !ParseWant("meet - 34 0 1 2 3 7200 48", order).empty(),
+          "a raid with slots or without its row, and a - of another kind, are refused");
     Check(ParseWant("meet d60-60 12345 0 1 2 3", order).empty() && order.needs == "12345 d60-60", "all five steps");
-    Check(!ParseWant("raid d60-60 1 0 1 2 3", order).empty(), "unknown kind refused");
+    Check(!ParseWant("raids d60-60 1 0 1 2 3", order).empty(), "unknown kind refused");
     Check(!ParseWant("meet d60-60 21 0 1 2 3", order).empty(), "steps out of order refused");
     Check(!ParseWant("meet x60-60 1 0 1 2 3", order).empty(), "unknown role refused");
     Check(!ParseWant("meet d60-60:44 1 0 1 2 3", order).empty(), "a filled slot refused");
@@ -402,6 +428,115 @@ void Takes()
     late.now = now + 5;
     LookAt(third, 9, now + 5, tuning, 2, late);
     Check(late.taken.empty() && !third.Find(9) && late.how[9] == EndReason::Deadline, "no join after the deadline");
+}
+
+// PvE development WPE31: a raid through the looks. `perStep` bots are offered at each earshot step and all take; a look
+// a second, for at most `seconds`; the raid is over when the desk has it no more
+struct RaidRun
+{
+    explicit RaidRun(uint32_t perStep, uint32_t seconds) : hooks(desk, memory, tuning), end(now + seconds)
+    {
+        tuning.raidGatherSeconds = 30;
+        hooks.candidates[7][static_cast<uint8_t>(Step::Earshot)] = perStep;
+        Request request;
+        request.asker = 7;
+        request.kind = Kind::Raid;
+        request.target = 48;
+        request.steps = StepBit(Step::Earshot);
+        request.deadline = end;
+        request.raid.seats = {40, 36, 3, 5, 8, 12, 60, 60};
+        begun = BeginRaid(request, Role::Damage, memory, now, tuning) == Start::Ok && desk.Add(request, now);
+    }
+
+    // Looks until the request is gone or `until` says so; every bot but those in `late` goes to the meeting place
+    template <typename Until>
+    void Look(Until const& until)
+    {
+        for (; now <= end && desk.Find(7) && !until(); ++now)
+        {
+            hooks.now = now;
+            Request* request = desk.Find(7);
+            // A copy: the last answer changes nothing in the map, but Receive writes the offers
+            std::vector<uint32_t> offered;
+            for (auto const& [guid, offer] : request->offered)
+                offered.push_back(guid);
+            for (uint32_t const guid : offered)
+                Receive(*request, {guid, request->serial, true, 1, 60, 1.0f, SPEC_ROLES}, now);
+            if (!offered.empty())
+                desk.Schedule(7, now);
+            for (RaidMember const& member : RaidCrew(*request))
+                if (!late.count(member.guid))
+                    hooks.there.insert(member.guid);
+            for (uint32_t const asker : desk.Due(now))
+                LookAt(desk, asker, now, tuning, 2, hooks);
+            holds = holds && desk.Holds();
+        }
+    }
+
+    Tuning tuning = ShortTuning(10);
+    FailedMemory memory;
+    Desk desk;
+    SimHooks hooks;
+    uint32_t now = 1000;
+    uint32_t end;
+    std::set<uint32_t> late;
+    bool begun = false;
+    bool holds = true;
+};
+
+void Raids()
+{
+    auto const never = [] { return false; };
+
+    RaidRun full(20, 600);
+    full.Look(never);
+    size_t seated = 0;
+    for (std::vector<uint32_t> const& taken : full.hooks.taken)
+        seated += taken.size();
+    Check(full.begun && full.hooks.waves == 4 && full.hooks.filled == std::vector<size_t>{40} && seated == 39 &&
+              full.hooks.readies == 1 && full.hooks.handovers[7] == 1 && !full.hooks.readyWithoutAll && full.holds &&
+              full.now < 1060,
+          "a raid of 40 fills in four waves, gathers once and is handed over");
+
+    // A last step that seats nobody: no join tells the desk that the wave is over
+    RaidRun nobody(0, 600);
+    nobody.Look(never);
+    Check(nobody.hooks.taken.empty() && nobody.hooks.waves == 1 && nobody.hooks.finishes[7] == 1 &&
+              nobody.hooks.how[7] == EndReason::Failed && nobody.holds,
+          "a wave that seats nobody ends the raid failed at once");
+
+    // Late members are left out and replaced once
+    RaidRun late(20, 600);
+    late.Look([&late] { return !late.hooks.filled.empty(); });
+    std::vector<RaidMember> const crew = RaidCrew(*late.desk.Find(7));
+    for (size_t index = 0; index < 3; ++index)
+    {
+        late.late.insert(crew[crew.size() - 1 - index].guid);
+        late.hooks.there.erase(crew[crew.size() - 1 - index].guid);
+    }
+    late.Look(never);
+    Check(late.hooks.regroups == 1 && late.hooks.leftOut.size() == 3 &&
+              std::set<uint32_t>(late.hooks.leftOut.begin(), late.hooks.leftOut.end()) == late.late &&
+              late.hooks.filled == std::vector<size_t>{40, 40} && late.hooks.handovers[7] == 1 && late.holds,
+          "late members leave and their seats are filled once more");
+
+    // The purpose's end from outside while it seeks (a cancel) takes the request out
+    RaidRun cancelled(20, 600);
+    cancelled.Look([&cancelled] { return cancelled.hooks.waves == 2; });
+    bool const there = cancelled.desk.Find(7) != nullptr;
+    cancelled.hooks.Close(7, EndReason::Cancelled, Step::None);
+    cancelled.Look(never);
+    Check(there && !cancelled.desk.Find(7) && cancelled.hooks.finishes[7] == 1 && cancelled.hooks.filled.empty() &&
+              !cancelled.memory.Size(),
+          "a cancelled raid is gone and not remembered as failed");
+
+    // Its asker never comes: the second gathering's time ends it
+    RaidRun alone(20, 600);
+    alone.late.insert(7);
+    alone.Look(never);
+    Check(alone.hooks.how[7] == EndReason::LostMember && alone.hooks.finishes[7] == 1 && !alone.hooks.readies &&
+              alone.holds && alone.memory.Size() == 1,
+          "a raid whose asker never comes ends lost_member and is remembered");
 }
 
 // A hold (the asker not seen yet) uses none of the step's time: it starts with the offers; the round's asked bots
@@ -975,6 +1110,7 @@ int main()
     Nobody();
     Takes();
     HoldRestarts();
+    Raids();
     CityWaitsForArrival();
     Gathering();
     Search();

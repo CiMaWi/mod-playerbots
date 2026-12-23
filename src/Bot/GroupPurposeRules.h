@@ -24,7 +24,7 @@
 // keeps (one per asker, one per group id); the selftest group-purpose-selftest.cpp compiles it.
 namespace GroupPurposeRules
 {
-// Append only: the number is stored (playerbots_group_purpose.kind). Later plans add Raid, GuildEvent
+// Append only: the number is stored (playerbots_group_purpose.kind). Later plans add GuildEvent
 enum class Kind : uint8_t
 {
     Meet = 0,        // be at a place together; ends when all are there
@@ -37,8 +37,11 @@ enum class Kind : uint8_t
                      // ended by membership; origin (and target) hold its aim, the purpose it replaced
     Objective = 5,   // a party for an outdoor PvP objective that one bot alone cannot take (outdoor-pvp-objectives
                      // WOP22), its target the area's zone; goes on past Ready, the asker's visit ends it
+    Raid = 6,        // a raid (PvE development WPE31), its target the catalogue's raid row; seats asked for in waves
+                     // (RaidWaves.h); goes on past Ready
 };
-constexpr std::array<std::string_view, 6> KIND_WORDS = {"meet", "questing", "dungeon", "elite", "company", "objective"};
+constexpr std::array<std::string_view, 7> KIND_WORDS = {"meet",    "questing",  "dungeon", "elite",
+                                                        "company", "objective", "raid"};
 
 // Stored as the number (playerbots_group_purpose.state)
 enum class State : uint8_t
@@ -431,9 +434,20 @@ inline bool RunsObjective(Kind kind, State state) { return kind == Kind::Objecti
 
 // How long a purpose may go on after its hand-over at Ready; 0: for ever (a kind without a deadline)
 constexpr uint32_t OBJECTIVE_RUN_SECONDS = 5400;
+constexpr uint32_t RAID_RUN_SECONDS = 10800;  // WPE.18: three hours of running time
 inline uint32_t RunSeconds(Kind kind, uint32_t dungeonSeconds)
 {
-    return kind == Kind::Dungeon ? dungeonSeconds : kind == Kind::Objective ? OBJECTIVE_RUN_SECONDS : 0;
+    switch (kind)
+    {
+        case Kind::Dungeon:
+            return dungeonSeconds;
+        case Kind::Objective:
+            return OBJECTIVE_RUN_SECONDS;
+        case Kind::Raid:
+            return RAID_RUN_SECONDS;
+        default:
+            return 0;
+    }
 }
 
 // The members a party still needs to go on: more than half of what it set out with

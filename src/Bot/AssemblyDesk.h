@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "AssemblyRules.h"
+#include "RaidWaves.h"
 
 // The assembly manager's game-free part (groups and guilds WS12b, plan section 3.5): the console's request grammar
 // and the desk of live requests with its due heap. The world thread's AssemblyMgr owns one desk; the selftest
@@ -85,6 +86,11 @@ inline WantOrder ObjectiveWant(uint32_t zone, uint32_t slots, uint8_t minLevel, 
     return HelpersWant(Kind::Objective, zone, OBJECTIVE_STEPS, slots, minLevel, maxLevel, map, x, y, z);
 }
 
+// PvE development WPE31: a raid's want names its steps and its catalogue row (the target); the word `-` stands for its
+// slots, which are the row's (BeginRaid). Its needs hold one slot that is never asked for, so they read as any other's
+constexpr std::string_view RAID_SLOTS_WORD = "-";
+constexpr std::string_view RAID_SLOTS_NEEDS = "d1-1";
+
 // Empty on success, else what is wrong
 inline std::string ParseWant(std::string_view text, WantOrder& order)
 {
@@ -96,7 +102,10 @@ inline std::string ParseWant(std::string_view text, WantOrder& order)
     if (!kind)
         return "unknown kind " + std::string(words[0]);
 
-    std::string const needs = std::string(words[2]) + " " + std::string(words[1]);
+    bool const raid = InWaves(*kind);
+    if (raid && (words[1] != RAID_SLOTS_WORD || words.size() != 9))
+        return "a raid wants - for its slots, its seconds and its catalogue row as target";
+    std::string const needs = std::string(words[2]) + " " + std::string(raid ? RAID_SLOTS_NEEDS : words[1]);
     Request probe;
     if (!ParseNeeds(needs, probe))
         return "slots as <role><min>-<max>,.. (roles a t h d) and steps as digits 1 to 5 in order";
@@ -289,7 +298,9 @@ private:
 // members within the meeting radius now (a Gathering request, every GATHER_LOOK_SECONDS); Ready(asker) all stood there:
 // the purpose moves to Ready (a meet ends Done there, and its end finishes the request); HandOver(asker) a request at
 // Ready whose kind goes on (HandsOver, dungeons WD5c, WS3b), which must reach Desk::HandOver: the purpose lives on
-// without it. Every way out schedules the request again, ends it or hands it over
+// without it. A raid (InWaves, RaidWaves.h) has three more: WaveOver(request) a wave that ended, its takers joined;
+// Filled(request) the last one, the raid gathers; Regroup(request, leave) a gathering raid whose late members go, and
+// which may seek again. Every way out schedules the request again, ends it or hands it over
 template <typename Hooks>
 void LookAt(Desk& desk, uint32_t asker, uint32_t now, Tuning const& tuning, uint32_t holdSeconds, Hooks& hooks)
 {
@@ -302,7 +313,32 @@ void LookAt(Desk& desk, uint32_t asker, uint32_t now, Tuning const& tuning, uint
         // Gathering (WS12d): who stands at the meeting place now; the deadline still ends it through Advance
         if (now < request->deadline && request->state == State::Gathering)
         {
-            if (Gather(*request, hooks.Present(*request), now))
+            bool ready = false;
+            if (InWaves(request->kind))
+            {
+                RaidLook const look = GatherRaid(*request, hooks.Present(*request), now, tuning);
+                if (look.move == RaidGather::Ends)
+                {
+                    hooks.Close(asker, request->reason, request->step);
+                    return;
+                }
+                if (look.move == RaidGather::Asks || !look.leave.empty())
+                {
+                    hooks.Regroup(*request, look.leave);
+                    if (!desk.Find(asker))
+                        return;
+                }
+                // The first offers of the search for the replacements go out at the next pass
+                if (look.move == RaidGather::Asks)
+                {
+                    desk.Schedule(asker, now);
+                    return;
+                }
+                ready = look.move == RaidGather::Ready;
+            }
+            else
+                ready = Gather(*request, hooks.Present(*request), now);
+            if (ready)
             {
                 hooks.Ready(asker);
                 request = desk.Find(asker);
@@ -364,6 +400,25 @@ void LookAt(Desk& desk, uint32_t asker, uint32_t now, Tuning const& tuning, uint
             request = desk.Find(asker);
             if (!request)
                 return;
+        }
+        // WPE31: a raid's wave is over and its takers joined (a join that failed started the wave's round again)
+        if (request->raid.waveOver)
+        {
+            hooks.WaveOver(*request);
+            hooks.Withdraw(asker);
+            WaveMove const move = NextWave(*request, now, tuning);
+            if (move == WaveMove::Ends)
+            {
+                hooks.Close(asker, request->reason, request->step);
+                return;
+            }
+            if (move == WaveMove::Gathers)
+                hooks.Filled(*request);
+            else
+                hooks.StepStarted(*request);
+            // The next wave's offers, or the first look at who is there, at the next pass: a pass stays one wave long
+            desk.Schedule(asker, now);
+            return;
         }
         if (request->serial != serial || request->state != State::Assembling)
             hooks.Withdraw(asker);

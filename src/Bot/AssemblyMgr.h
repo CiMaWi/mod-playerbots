@@ -150,7 +150,7 @@ public:
     std::shared_ptr<Inbox const> CurrentInbox() const;
     uint32 Generation() const { return _generation.load(std::memory_order_acquire); }
 
-    // playerbots assembly want <bot> <kind> <slots> <steps> <map> <x> <y> <z> [<seconds>] | list
+    // playerbots assembly want <bot> <kind> <slots> <steps> <map> <x> <y> <z> [<seconds> [<target>]] | list
     static bool HandleWantCommand(ChatHandler* handler, char const* args);
     static bool HandleListCommand(ChatHandler* handler, char const* args);
 
@@ -177,6 +177,16 @@ private:
     void Join(uint32 asker, std::vector<uint32> const& taken, uint32 now, AssemblyRules::Tuning const& tuning);
     // The queued members that cannot come or left (PushCannotCome, PushLeft)
     void TakeGone(uint32 now, AssemblyRules::Tuning const& tuning);
+    // A member out of the asker's group (its `GroupLeave` row with the cause); a group of two is detached from the
+    // purpose first, so the core's disband does not end it
+    void TakeOut(uint32 asker, uint32 guid, char const* cause);
+    // The request's last seat is taken: its row, and the purpose gathers
+    void Filled(AssemblyRules::Request const& request);
+    // A raid's gathering time is over (PvE development WPE31): the late members leave the group, and the purpose
+    // assembles again when their seats are asked for once more
+    void Regroup(AssemblyRules::Request const& request, std::vector<uint32> const& leave);
+    // A loaded raid's seats from the catalogue and its members from the group; false when its row is gone
+    bool RestoreLoadedRaid(AssemblyRules::Request& request, Player* asker);
     // A member lost: out of the request (Lose), out of the group when it cannot come, then a new round at once; false
     // when the bot is no member (a leave that follows its cannot_come)
     bool LoseMember(uint32 asker, uint32 guid, bool cannotCome, uint32 now, AssemblyRules::Tuning const& tuning);

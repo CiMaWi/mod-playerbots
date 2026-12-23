@@ -18,7 +18,9 @@
 #include "AssemblyConfig.h"
 #include "CharacterCache.h"
 #include "Chat.h"
+#include "DisableMgr.h"
 #include "DungeonAsk.h"
+#include "DungeonCatalog.h"
 #include "DungeonWishRules.h"
 #include "EventLog.h"
 #include "FriendMgr.h"
@@ -110,6 +112,15 @@ std::string PartySlots(Group const& group, Request& request)
         return "the members' roles leave no seat in a party";
     request.slots = std::move(party->slots);
     return "";
+}
+
+// PvE development WPE31: why the bot is no member of the raid (None: it may be one), by its own save and the
+// entrance's requirements; the tier is open as a dungeon offer's (its map is not disabled)
+DungeonCatalog::RaidRefusal RaiderRefusal(Player* bot, DungeonCatalog::Entry const& raid, uint32 leaderCopy)
+{
+    return DungeonCatalog::CheckRaider(raid, !sDisableMgr->IsDisabledFor(DISABLE_TYPE_MAP, raid.mapId, nullptr),
+                                       static_cast<uint8>(bot->GetLevel()), DungeonCatalog::RaidFactsOf(bot, raid),
+                                       leaderCopy);
 }
 
 uint32 Now() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
@@ -342,7 +353,9 @@ std::string AssemblyMgr::Want(Player* asker, WantOrder const& order, int64* refu
     request.target = order.target;  // before Begin: the memory of failed requests is by kind and target
     request.worth = order.worth;
     request.workMinutes = order.workMinutes;
-    request.deadline = now + (order.seconds ? order.seconds : sPlayerbotAIConfig.Assembly.DeadlineSeconds);
+    uint32 const search = sPlayerbotAIConfig.Assembly.DeadlineSeconds;
+    bool const raid = InWaves(order.kind);
+    request.deadline = now + (order.seconds ? order.seconds : raid ? RaidSeconds(search, tuning) : search);
     if (!ParseNeeds(order.needs, request))
         return refuse(REFUSED_INVALID, "unreadable needs");
 
@@ -372,7 +385,24 @@ std::string AssemblyMgr::Want(Player* asker, WantOrder const& order, int64* refu
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
             if (Player* member = ref->GetSource(); member && member != asker)
                 request.party.push_back(DungeonAsk::SeatOf(member));
-    switch (Begin(request, _memory, now, tuning))
+    // WPE31: a raid's slots are its catalogue row's, wave after wave; its asker must be able to go itself. `offered`
+    // is the planner's matter, as at a dungeon's want
+    if (raid)
+    {
+        std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+        DungeonCatalog::Entry const* const row = catalogue ? catalogue->FindRaid(request.target) : nullptr;
+        if (!row)
+            return refuse(REFUSED_INVALID, "no such raid in the catalogue");
+        DungeonCatalog::RaidRefusal const wrong =
+            RaiderRefusal(asker, *row, DungeonCatalog::RaidFactsOf(asker, *row).copy);
+        if (wrong != DungeonCatalog::RaidRefusal::None)
+            return refuse(REFUSED_INVALID,
+                          "the asker cannot go in: " +
+                              std::string(DungeonCatalog::RAID_REFUSAL_WORDS[static_cast<size_t>(wrong)]));
+        request.raid.seats = DungeonCatalog::RaidSeatsOf(*row);
+    }
+    switch (raid ? BeginRaid(request, RoleOfMask(DungeonAsk::SpecRoles(asker)), _memory, now, tuning)
+                 : Begin(request, _memory, now, tuning))
     {
         case Start::Ok:
             break;
@@ -415,8 +445,25 @@ void AssemblyMgr::Process(uint32 asker, uint32 now, Tuning const& tuning)
 {
     // A loaded Gathering request goes on (or seeks again when a slot is open)
     Request* request = _desk.Find(asker);
-    if (request && request->state == State::Gathering && _resume.erase(asker))
+    bool const resumes = request && request->state == State::Gathering && _resume.count(asker);
+    if (resumes && InWaves(request->kind) && now < request->deadline)
     {
+        // A raid's members come from the group and its asker's role from its spec: it waits for its asker's login
+        Player* const player = ObjectAccessor::FindConnectedPlayer(PlayerGuid(asker));
+        if (!player)
+        {
+            _desk.Schedule(asker, now + HOLD_SECONDS);
+            return;
+        }
+        if (!RestoreLoadedRaid(*request, player))
+        {
+            Close(asker, EndReason::Cancelled, Step::None);
+            return;
+        }
+    }
+    if (resumes)
+    {
+        _resume.erase(asker);
         Resume(*request, now, tuning);
         if (!Live(*request))
         {
@@ -444,6 +491,18 @@ void AssemblyMgr::Process(uint32 asker, uint32 now, Tuning const& tuning)
         {
             mgr.Join(request.asker, taken, now, tuning);
         }
+        void WaveOver(Request const& request) const
+        {
+            mgr.Emit(request, "wave", static_cast<uint32>(request.step), static_cast<int64>(RaidCrew(request).size()));
+            LOG_INFO("playerbots", "Assembly: a wave of {} is over at step {}, {} of {} seats", NameOf(request.asker),
+                     StepWord(request.step), RaidCrew(request).size(), request.raid.seats.size);
+        }
+        void Filled(Request const& request)
+        {
+            mgr.SaveStep(request);
+            mgr.Filled(request);
+        }
+        void Regroup(Request const& request, std::vector<uint32> const& leave) { mgr.Regroup(request, leave); }
         void Withdraw(uint32 who) { mgr.Withdraw(who); }
         void StepStarted(Request const& started) { mgr.SaveStep(started); }
         void Close(uint32 who, EndReason reason, Step step) { mgr.Close(who, reason, step); }
@@ -462,8 +521,16 @@ bool AssemblyMgr::MakeOffers(Request& request, uint32 now, Tuning const& tuning)
         return false;
 
     // A loaded request starts its current step again (offers are not saved)
-    if (_resume.erase(request.asker))
+    if (_resume.count(request.asker))
     {
+        if (InWaves(request.kind))
+        {
+            Player* const player = ObjectAccessor::FindConnectedPlayer(PlayerGuid(request.asker));
+            // Without its row there are no seats: it holds until its deadline ends it (the start logs a row left out)
+            if (!player || !RestoreLoadedRaid(request, player))
+                return false;
+        }
+        _resume.erase(request.asker);
         Resume(request, now, tuning);
         SaveStep(request);
     }
@@ -514,12 +581,24 @@ bool AssemblyMgr::MakeOffers(Request& request, uint32 now, Tuning const& tuning)
         note.z = purpose->z;
     }
 
+    // WPE31: a raid's offer goes only to bots its entrance would take with the asker's save
+    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue =
+        InWaves(request.kind) ? DungeonCatalog::Current() : nullptr;
+    DungeonCatalog::Entry const* const raid = catalogue ? catalogue->FindRaid(request.target) : nullptr;
+    Player* const raidAsker = raid ? ObjectAccessor::FindConnectedPlayer(PlayerGuid(request.asker)) : nullptr;
+    uint32 const leaderCopy = raidAsker ? DungeonCatalog::RaidFactsOf(raidAsker, *raid).copy : 0;
+    auto const mayRaid = [raid, leaderCopy](uint32 guid)
+    {
+        Player* const bot = ObjectAccessor::FindConnectedPlayer(PlayerGuid(guid));
+        return bot && RaiderRefusal(bot, *raid, leaderCopy) == DungeonCatalog::RaidRefusal::None;
+    };
+
     uint32 made = 0;
     std::vector<uint32> persons;
     std::vector<uint32>& offeredTo = _offeredBy[request.asker];
     for (Offer const& offer : offers)
     {
-        if (!RecordOffer(request, offer))
+        if ((raid && !mayRaid(offer.guid)) || !RecordOffer(request, offer))
             continue;
         // A person's offer is the request's record only (Request::persons): no planner reads an inbox for a person
         if (offer.person)
@@ -786,8 +865,11 @@ void AssemblyMgr::Join(uint32 askerGuid, std::vector<uint32> const& taken, uint3
     Group* group = cannotLead ? nullptr : asker->GetGroup();
     Group* made = nullptr;
     std::vector<Player*> joined;
+    bool const raid = InWaves(request->kind);
     for (uint32 const guid : taken)
     {
+        auto const seat = std::find_if(request->slots.begin(), request->slots.end(),
+                                       [guid](Slot const& slot) { return slot.member == guid; });
         Player* bot = ObjectAccessor::FindConnectedPlayer(PlayerGuid(guid));
         char const* wrong = cannotLead ? cannotLead : JoinRefusal(asker, bot);
         // A grouped bot that passed plays in a questing group: it leaves it first (WS20a2)
@@ -814,7 +896,8 @@ void AssemblyMgr::Join(uint32 askerGuid, std::vector<uint32> const& taken, uint3
             // A raid only from the sixth member
             if (!group->isRaidGroup() && group->GetMembersCount() >= 5)
                 group->ConvertToRaid();
-            if (!group->AddMember(bot))
+            // WPE31: a raider's seat is stored as its role in the group, where a restart reads it (RestoreLoadedRaid)
+            if (!group->AddMember(bot, raid && seat != request->slots.end() ? RoleBit(seat->role) : 0))
                 wrong = "the group refused the member";
         }
         if (!wrong)
@@ -822,8 +905,6 @@ void AssemblyMgr::Join(uint32 askerGuid, std::vector<uint32> const& taken, uint3
             joined.push_back(bot);
             ++_joins;
             // WS17d: the fit it was seated with, as an alternative of the row (WS.51)
-            auto const seat = std::find_if(request->slots.begin(), request->slots.end(),
-                                           [guid](Slot const& slot) { return slot.member == guid; });
             if (seat != request->slots.end())
             {
                 WorldLogFormat::Alternatives const fit{{"fit", static_cast<float>(seat->memberFit)}};
@@ -839,7 +920,10 @@ void AssemblyMgr::Join(uint32 askerGuid, std::vector<uint32> const& taken, uint3
         ++_joinsFailed;
         LOG_INFO("playerbots", "Assembly: {} could not join the group of {}, {}", NameOf(guid), NameOf(askerGuid),
                  wrong);
-        Lose(*request, guid, now, tuning);
+        if (raid)
+            LoseRaider(*request, guid, now, tuning);
+        else
+            Lose(*request, guid, now, tuning);
     }
 
     if (made && joined.empty())
@@ -865,14 +949,37 @@ void AssemblyMgr::Join(uint32 askerGuid, std::vector<uint32> const& taken, uint3
         BuildHeld(bot);
 
     if (request->state == State::Gathering)
-    {
-        // Every slot has its member; the purpose moves to Gathering with the way to the meeting place (WS12d)
-        Emit(*request, "filled", static_cast<uint32>(request->step), static_cast<int64>(request->slots.size()));
-        LOG_INFO("playerbots", "Assembly: the request of {} is filled at step {} ({} members)", NameOf(askerGuid),
-                 StepWord(request->step), request->slots.size());
-        // The members' goal is now the way there; the look comes every GATHER_LOOK_SECONDS (LookAt schedules it)
-        purposes.Move(askerGuid, State::Gathering);
-    }
+        Filled(*request);
+}
+
+void AssemblyMgr::Filled(Request const& request)
+{
+    // Every slot has its member; the purpose moves to Gathering with the way to the meeting place (WS12d)
+    size_t const members = InWaves(request.kind) ? RaidCrew(request).size() - 1 : request.slots.size();
+    Emit(request, "filled", static_cast<uint32>(request.step), static_cast<int64>(members));
+    LOG_INFO("playerbots", "Assembly: the request of {} is filled at step {} ({} members)", NameOf(request.asker),
+             StepWord(request.step), members);
+    // The members' goal is now the way there; the look comes every GATHER_LOOK_SECONDS (LookAt schedules it)
+    GroupPurposeMgr::Instance().Move(request.asker, State::Gathering);
+}
+
+bool AssemblyMgr::RestoreLoadedRaid(Request& request, Player* asker)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("AssemblyMgr::RestoreLoadedRaid");
+    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+    DungeonCatalog::Entry const* const row = catalogue ? catalogue->FindRaid(request.target) : nullptr;
+    if (!row)
+        return false;
+
+    std::vector<RaidMember> members = {{request.asker, RoleOfMask(DungeonAsk::SpecRoles(asker))}};
+    if (Group const* group = asker->GetGroup())
+        for (Group::MemberSlot const& slot : group->GetMemberSlots())
+            if (slot.guid != asker->GetGUID())
+                members.push_back({slot.guid.GetCounter(), RoleOfMask(slot.roles)});
+    RestoreRaid(request, DungeonCatalog::RaidSeatsOf(*row), members);
+    LOG_INFO("playerbots", "Assembly: the raid of {} goes on after a restart with {} of {} seats", asker->GetName(),
+             RaidCrew(request).size(), request.raid.seats.size);
+    return true;
 }
 
 SeatTake AssemblyMgr::TakeSeat(Player* askerPlayer, Player* person)
@@ -966,34 +1073,53 @@ void AssemblyMgr::TakeGone(uint32 now, Tuning const& tuning)
     _takingGone.clear();
 }
 
+void AssemblyMgr::TakeOut(uint32 askerGuid, uint32 guid, char const* cause)
+{
+    GroupPurposeMgr& purposes = GroupPurposeMgr::Instance();
+    GroupPurposeRules::Purpose const* purpose = purposes.ByAsker(askerGuid);
+    uint32 const groupId = purpose ? purpose->group : 0;
+    ObjectGuid const member = PlayerGuid(guid);
+    // The row while the bot still has its group, on its map when online
+    if (Player* bot = ObjectAccessor::FindConnectedPlayer(member))
+        EventLog::Emit(bot, EventLog::EventType::GroupLeave, cause, groupId);
+    else
+        EventLog::EmitAt(guid, WorldLogFormat::Place{}, EventLog::EventType::GroupLeave, cause, groupId);
+    Group* group = groupId ? sGroupMgr->GetGroupByGUID(groupId) : nullptr;
+    if (group && group->IsMember(member))
+    {
+        // The core disbands a group of two with its member, which would end the purpose: it goes on alone first,
+        // and its next take makes a new group. The removal's hooks only queue
+        if (group->GetMembersCount() <= 2)
+            purposes.DetachGroup(askerGuid);
+        group->RemoveMember(member);
+    }
+}
+
+void AssemblyMgr::Regroup(Request const& request, std::vector<uint32> const& leave)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("AssemblyMgr::Regroup");
+    for (uint32 const guid : leave)
+        TakeOut(request.asker, guid, "left_out");
+    LOG_INFO("playerbots", "Assembly: the raid of {} leaves {} late members out, {} there, now {}",
+             NameOf(request.asker), leave.size(), RaidCrew(request).size(), StateWord(request.state));
+    if (request.state == State::Assembling)
+        GroupPurposeMgr::Instance().Move(request.asker, State::Assembling);
+    SaveStep(request);
+}
+
 bool AssemblyMgr::LoseMember(uint32 askerGuid, uint32 guid, bool cannotCome, uint32 now, Tuning const& tuning)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("AssemblyMgr::LoseMember");
     Request* request = _desk.Find(askerGuid);
-    if (!request || !Lose(*request, guid, now, tuning))
+    uint32 const serial = request ? request->serial : 0;
+    if (!request ||
+        !(InWaves(request->kind) ? LoseRaider(*request, guid, now, tuning) : Lose(*request, guid, now, tuning)))
         return false;
 
-    GroupPurposeMgr& purposes = GroupPurposeMgr::Instance();
-    GroupPurposeRules::Purpose const* purpose = purposes.ByAsker(askerGuid);
-    uint32 const groupId = purpose ? purpose->group : 0;
     if (cannotCome)
     {
         ++_cannotCome;
-        ObjectGuid const member = PlayerGuid(guid);
-        // The row while the bot still has its group, on its map when online
-        if (Player* bot = ObjectAccessor::FindConnectedPlayer(member))
-            EventLog::Emit(bot, EventLog::EventType::GroupLeave, "cannot_come", groupId);
-        else
-            EventLog::EmitAt(guid, WorldLogFormat::Place{}, EventLog::EventType::GroupLeave, "cannot_come", groupId);
-        Group* group = groupId ? sGroupMgr->GetGroupByGUID(groupId) : nullptr;
-        if (group && group->IsMember(member))
-        {
-            // The core disbands a group of two with its member, which would end the purpose: it goes on alone first,
-            // and its next take makes a new group. The removal's hooks only queue
-            if (group->GetMembersCount() <= 2)
-                purposes.DetachGroup(askerGuid);
-            group->RemoveMember(member);
-        }
+        TakeOut(askerGuid, guid, "cannot_come");
     }
     else
         ++_left;
@@ -1008,9 +1134,13 @@ bool AssemblyMgr::LoseMember(uint32 askerGuid, uint32 guid, bool cannotCome, uin
         Close(askerGuid, request->reason, request->step);
         return true;
     }
-    // A new round from the first step, its offers in this look (an old step's still out go first)
-    Withdraw(askerGuid);
-    purposes.Move(askerGuid, State::Assembling);
+    // A new round from the first step, its offers in this look (an old step's still out go first). A raid's running
+    // wave or gathering goes on where the member was of an earlier wave (LoseRaider)
+    if (request->serial != serial)
+    {
+        Withdraw(askerGuid);
+        GroupPurposeMgr::Instance().Move(askerGuid, State::Assembling);
+    }
     SaveStep(*request);
     Process(askerGuid, now, tuning);
     return true;
@@ -1034,9 +1164,17 @@ std::vector<uint32> AssemblyMgr::AtMeetingPlace(Request const& request)
     }
 
     std::vector<uint32> party = {request.asker};
-    for (AssemblyRules::Slot const& slot : request.slots)
-        if (slot.member)
-            party.push_back(slot.member);
+    if (InWaves(request.kind))
+    {
+        // A raid's slots hold a part of it only
+        for (RaidMember const& member : RaidCrew(request))
+            if (member.guid != request.asker)
+                party.push_back(member.guid);
+    }
+    else
+        for (AssemblyRules::Slot const& slot : request.slots)
+            if (slot.member)
+                party.push_back(slot.member);
     _gatherYards.clear();
     for (uint32 const guid : party)
     {
@@ -1161,7 +1299,7 @@ bool AssemblyMgr::HandleWantCommand(ChatHandler* handler, char const* args)
                                  order.needs);
     else
         handler->PSendSysMessage("ASSEMBLY want {}: asked, {}, step {} serial {}, {} offers, deadline in {}s",
-                                 bot->GetName(), order.needs, StepWord(request->step), request->serial,
+                                 bot->GetName(), FormatNeeds(*request), StepWord(request->step), request->serial,
                                  request->offered.size(), request->deadline - Now());
     return true;
 }
@@ -1175,11 +1313,15 @@ bool AssemblyMgr::HandleListCommand(ChatHandler* handler, char const* /*args*/)
     {
         bool const hold = mgr._resume.count(request->asker) || !request->offersMade;
         handler->PSendSysMessage(
-            "ASSEMBLY {}: {} target {} state {} step {} serial {} offers {} step left {}s deadline left {}s slots {}{}",
+            "ASSEMBLY {}: {} target {} state {} step {} serial {} offers {} step left {}s deadline left {}s slots "
+            "{}{}{}",
             NameOf(request->asker), KindWord(request->kind), request->target, StateWord(request->state),
             StepWord(request->step), request->serial, request->offered.size(),
             request->stepEnds > now ? request->stepEnds - now : 0,
             request->deadline > now ? request->deadline - now : 0, SlotsText(*request),
+            InWaves(request->kind)
+                ? Acore::StringFormat(" raid {} of {}", RaidCrew(*request).size(), request->raid.seats.size)
+                : std::string(),
             hold ? " (waiting for the who snapshot)" : "");
     }
 

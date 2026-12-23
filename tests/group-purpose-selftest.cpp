@@ -85,7 +85,7 @@ void Moves()
 
 void WordChecks()
 {
-    Check(KindWord(Kind::Meet) == "meet" && ParseKind("meet") == Kind::Meet && !ParseKind("raid"), "kind words");
+    Check(KindWord(Kind::Meet) == "meet" && ParseKind("meet") == Kind::Meet && !ParseKind("raids"), "kind words");
     Check(KindWord(Kind::Questing) == "questing" && ParseKind("questing") == Kind::Questing && ValidKind(1),
           "the questing word, the kind's number appended");
     // Dungeons WD5c: 2 is the dungeon; WS3b: 3 is the elite request
@@ -93,7 +93,7 @@ void WordChecks()
               ParseKind("dungeon") == Kind::Dungeon && ValidKind(2),
           "the dungeon kind is 2");
     Check(static_cast<uint8_t>(Kind::EliteQuest) == 3 && KindWord(Kind::EliteQuest) == "elite" &&
-              ParseKind("elite") == Kind::EliteQuest && ValidKind(3) && !ValidKind(6),
+              ParseKind("elite") == Kind::EliteQuest && ValidKind(3) && !ValidKind(7),
           "the elite kind is 3");
     Check(!ParseKind("") && ValidKind(0), "the empty word names no kind");
     Check(ParseState("gathering") == State::Gathering && !ParseState("none"), "state words");
@@ -568,6 +568,32 @@ void ObjectiveRules()
     Check(!book.Return(1), "it returns to no other kind at its end");
 }
 
+// PvE development WPE31: a raid assembles with a deadline and goes on as itself, for WPE.18's three hours
+void RaidRules()
+{
+    Kind const kind = Kind::Raid;
+    Check(static_cast<uint8_t>(kind) == 6 && KindWord(kind) == "raid" && ParseKind("raid") == kind && ValidKind(6),
+          "the raid's stored number and word");
+    Check(Assembles(kind) && HasDeadline(kind) && !EndsAtReady(kind) && !MembersPlayFree(kind) &&
+              AfterReady(kind) == kind && !QuestingParty(kind) && !ReopensAs(Kind::Questing, kind) &&
+              DisbandReason(kind) == EndReason::Cancelled,
+          "a raid assembles with a deadline, goes on as itself and holds its members");
+    Check(RunSeconds(kind, 7200) == RAID_RUN_SECONDS && RAID_RUN_SECONDS == 3 * 3600, "a raid's running time");
+    Check(!GoesIn(kind, State::Ready, SET_OUT_STEP, 409, 0) && !WaitsToSetOut(kind, State::Ready, 0) &&
+              !TakesRunEnd(kind),
+          "the dungeon party's way in is not a raid's");
+
+    Book book;
+    uint32_t const now = 1000;
+    Purpose lone = Make(1, 0, now + 60);
+    lone.kind = kind;
+    lone.state = InitialState(0, kind);
+    lone.target = 48;
+    Check(book.Set(lone, now) == Book::Result::Ok && book.AttachGroup(1, 9) && book.Move(1, State::Gathering) &&
+              book.Move(1, State::Ready) && book.HandOver(1, now + RunSeconds(kind, 0), now),
+          "a raid's purpose reaches Ready and is handed over with its deadline");
+}
+
 void EliteRules()
 {
     Check(!MembersPlayFree(Kind::EliteQuest) && Assembles(Kind::EliteQuest) && HasDeadline(Kind::EliteQuest) &&
@@ -776,7 +802,7 @@ void Grammars()
               order.map == 0 && order.x < -8913.0f,
           "set without seconds takes the default");
     Check(ParseSet("meet 1 1 2 3 20", order).empty() && order.seconds == 20 && order.map == 1, "set with seconds");
-    Check(!ParseSet("raid 0 1 2 3", order).empty(), "unknown kind refused");
+    Check(!ParseSet("raids 0 1 2 3", order).empty(), "unknown kind refused");
     Check(!ParseSet("meet 0 1 2", order).empty(), "missing place refused");
     Check(!ParseSet("meet 0 1 2 3 0", order).empty(), "zero seconds refused");
     Check(!ParseSet("meet 0 1 x 3", order).empty(), "non-number refused");
@@ -798,7 +824,7 @@ void Grammars()
     Check(ParseCheck("members=0 purpose=none", none) && none.purposeWanted && !none.purpose, "purpose=none");
     CheckWants bad;
     Check(!ParseCheck("", bad) && !ParseCheck("members=x", bad) && !ParseCheck("color=red", bad) &&
-              !ParseCheck("purpose=raid", bad) && !ParseCheck("members", bad),
+              !ParseCheck("purpose=raids", bad) && !ParseCheck("members", bad),
           "malformed checks refused");
 
     Purpose purpose = Make(1, 10, 2000);
@@ -839,6 +865,7 @@ int main()
     RunEndRules();
     EliteRules();
     ObjectiveRules();
+    RaidRules();
     DungeonReturnRules();
     Grammars();
     std::cout << "group-purpose: " << passed << " passed, " << failed << " failed\n";

@@ -403,6 +403,21 @@ inline RaidRefusal CheckRaider(Entry const& raid, bool tierOpen, std::uint8_t le
     return RaidRefusal::None;
 }
 
+// A raid's seats as assembly asks for them (RaidWaves.h, PvE development WPE31)
+inline AssemblyRules::RaidSeats RaidSeatsOf(Entry const& raid)
+{
+    AssemblyRules::RaidSeats seats;
+    seats.size = raid.size;
+    seats.least = LeastToGo(raid.size);
+    seats.tanksMin = raid.row.tanksMin;
+    seats.tanksMax = raid.row.tanksMax;
+    seats.healersMin = raid.row.healersMin;
+    seats.healersMax = raid.row.healersMax;
+    seats.minLevel = raid.askFrom;
+    seats.maxLevel = raid.maxLevel;
+    return seats;
+}
+
 // The wish's facts of the dungeon for one faction; the caller supplies the tier and the walk (negative: none)
 inline DungeonWish::Dungeon ToWish(Entry const& entry, Team team, bool tierOpen, float walkMinutes)
 {

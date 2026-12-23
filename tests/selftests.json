@@ -992,6 +992,16 @@
             "success": "assembly-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "raid-waves-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness",
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel"
+            ],
+            "success": "raid-waves: \\d+ passed, 0 failed"
+        },
+        {
             "file": "elite-quest-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
