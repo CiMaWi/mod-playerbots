@@ -29,6 +29,7 @@ private:
     bool Man(BattlegroundSA& strand, uint32 first, uint32 last);
     bool Hunt(BattlegroundSA& strand, BgSide::Task const& task);
     bool CarryBomb(BattlegroundSA& strand, BgSide::Task const& task);
+    GameObject* LaidCharge(BattlegroundSA& strand);
     bool GoTo(BattlegroundSA& strand, BgSide::Point const& at, float within);
     BgSide::Point ThroughGates(BattlegroundSA& strand, Unit const& mover, BgSide::Point const& at);
 
@@ -36,6 +37,11 @@ private:
     BgSide::Point _wayTo;
     BgSide::Point _wayBy;
     uint32 _wayUntilMs = 0;
+
+    // The laid charge the bot sees, and since when
+    ObjectGuid _charge;
+    uint32 _chargeSinceMs = 0;
+    uint32 _nextLookMs = 0;
 };
 
 #endif
