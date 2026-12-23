@@ -189,7 +189,10 @@ enum class Mutant : std::uint8_t
     BackFromCasters,         // I-FP12: ... or out of a caster's
     LeapsAnywhere,           // I-FP12: a leap away from the target is taken whoever stands in the bot's reach
     HardOnlyJudged,          // I-FP13 (VP4): a fight with an enemy player is hard only by a forecast
-    HardByUnseen             // I-FP13: a player the bot does not perceive makes it hard
+    HardByUnseen,            // I-FP13: a player the bot does not perceive makes it hard
+    PlaceForgetsHealer,      // VP16: the place behind the target is taken whether the healer sees it or not
+    PlaceNeedsHealer,        // VP16: ... and left also when the healer does not see the bot anyway
+    PlaceAsksEachStep        // VP16: the healer's sight of it is asked in each step
 };
 
 inline Mutant mutant = Mutant::None;
@@ -493,6 +496,46 @@ inline void PlaceDisc(float reach, float& out, float& radius)
     if (mutant == Mutant::PlaceTouchesTarget)
         out = radius = reach * 0.5f;
 #endif
+}
+
+// The last look at whether the healer would lose the bot at its place (positioning VP16)
+struct HealerLook
+{
+    std::uint64_t targetId = 0;
+    std::uint32_t atMs = 0;
+    bool loses = false;
+};
+
+// Whether a melee bot leaves the place behind its target alone, because its healer sees it now and would not see it
+// there (positioning INTERFACE.md section 1.10). Asked while the row is wanted: nothing in the place, else at most
+// every SIGHT_RECHECK_MS. `asks`: bool SeesPlace(Point), bool SeesBot(), a ray each, the second only when the first
+// says no. The reach knows nothing of it
+template <class Asks>
+bool PlaceLosesHealer(Facts const& f, Unit const& target, HealerLook& look, Asks const& asks)
+{
+    if (f.role != Role::Melee)
+        return false;
+    float const angle = PlaceAngle(f, target);
+    float out = 0.0f, radius = 0.0f;
+    PlaceDisc(f.reach, out, radius);
+    Point const centre{target.x + out * std::cos(angle), target.y + out * std::sin(angle)};
+    if (SteeringRules::Length(SteeringRules::Sub(Point{f.x, f.y}, centre)) <= radius + PLACE_SLACK_YARDS)
+        return false;
+    bool due = look.targetId != target.id || f.nowMs - look.atMs >= SteeringRules::SIGHT_RECHECK_MS;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    due = due || mutant == Mutant::PlaceAsksEachStep;
+#endif
+    if (due)
+    {
+        look = HealerLook{target.id, f.nowMs, !asks.SeesPlace(centre) && asks.SeesBot()};
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+        if (mutant == Mutant::PlaceNeedsHealer)
+            look.loses = !asks.SeesPlace(centre);
+        if (mutant == Mutant::PlaceForgetsHealer)
+            look.loses = false;
+#endif
+    }
+    return look.loses;
 }
 
 // FightPlace's tries (FP5): whether the row is on this step, the memory moved on

@@ -61,7 +61,9 @@ struct Store
     bool bestDue = false;
     std::uint32_t solvedMs = 0;
     FightCoverRules::Point solvedAt;      // where the bot was then ...
-    FightCoverRules::Point solvedAnchor;  // ... and the anchor
+    FightCoverRules::Point solvedAnchor;  // ... and the anchor ...
+    std::uint64_t solvedHealer = 0;       // ... and the own healer; 0: none
+    FightCoverRules::Point solvedHealerAt;
     // The way out of the caster's sight; not found: there is none
     bool exitKnown = false;
     std::uint64_t exitFrom = 0;

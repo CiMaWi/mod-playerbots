@@ -61,6 +61,12 @@ constexpr float HIDE_RADIUS = 1.0f;
 constexpr float NEAR_RADIUS = 0.5f;
 constexpr float NEAR_BUDGET_YARDS = 6.0f;  // the exit budget: an exit within this walk is near enough
 constexpr float HEAL_MANA_PCT = 30.0f;     // with less mana no member needs this healer
+constexpr float NEAR_GAIN_YARDS = 3.0f;
+constexpr float REACH_SPARE_YARDS = 2.0f;  // a place is chosen this far within the reach, held to the whole of it
+constexpr float LEAST_SPARE_YARDS = 1.0f;  // ... and this far outside a hunter's least range
+constexpr float HEALER_YARDS = 60.0f;      // the own healer is looked for this far
+constexpr float HEALER_COST_YARDS = 4.0f;  // what a place costs more that the own healer does not see or reach
+static_assert(HEALER_COST_YARDS > NEAR_GAIN_YARDS, "else no bot moves for its healer");
 constexpr float MOVED_YARDS = 8.0f;
 constexpr float SAME_PLACE_YARDS = 0.5f;  // half a cell: nearer than that it is the same place
 constexpr float MAIN_NEARER_YARDS = 5.0f;
@@ -97,7 +103,10 @@ enum class Mutant : std::uint8_t
     NearPulls,         // 11: Near has its entry whatever goes first
     NearShy,           // 11: every patient under the line keeps the bot from near cover
     NearStopsReach,    // 12: Near stops the reach
-    FirstFoe           // 15: the main enemy is the first of the list
+    FirstFoe,          // 15: the main enemy is the first of the list
+    ForgetsLeast,      // VP15: a hunter's place may lie within its least range
+    OneBudget,         // VP15: the healers' key turns on the ranged bots too
+    NearestHealer      // VP16: the own healer changes with every step of two healers
 };
 
 #ifdef FIGHT_STAND_RULES_MUTANTS
@@ -219,7 +228,7 @@ struct Facts
     bool mayBreakOwn = false;  // the caller says that the own cast is worth less
     // The keys (§1.13)
     float budget = 0.0f;  // the exit budget of its role; 0: no Near
-    float gain = 3.0f;
+    float gain = NEAR_GAIN_YARDS;
     bool mayHide = false;
     // Near
     Watched watched = Watched::None;
@@ -405,6 +414,71 @@ struct Mate
 inline bool Runs(bool holds, bool pvpFight, float budget)
 {
     return holds || ((pvpFight || Wrong(Mutant::StandsAlone)) && budget > 0.0f);
+}
+
+// What is switched on for the bot (§1.13): near cover for healers and for ranged damage dealers, the own healer's sight
+struct Keys
+{
+    bool nearHeal = false;
+    bool nearRanged = false;
+    bool healer = false;
+};
+
+// The exit budget of a role; 0: it takes no place
+inline float BudgetOf(FightPlaceRules::Role role, Keys keys)
+{
+    bool const on = role == FightPlaceRules::Role::Healer ? keys.nearHeal
+                    : role == FightPlaceRules::Role::Ranged
+                        ? keys.nearRanged || (keys.nearHeal && Wrong(Mutant::OneBudget))
+                        : false;
+    return on ? NEAR_BUDGET_YARDS : 0.0f;
+}
+
+// What a place costs more that the own healer does not see or reach (§1.10): a ranged damage dealer's; 0: nothing
+inline float HealerCostOf(FightPlaceRules::Role role, Keys keys)
+{
+    return role == FightPlaceRules::Role::Ranged && keys.healer ? HEALER_COST_YARDS : 0.0f;
+}
+
+// How far from its anchor the bot serves it: within the reach, and farther than the least range of a hunter's shots
+struct Range
+{
+    float reach = 0.0f;
+    float least = 0.0f;  // 0: none
+};
+
+// The bounds a new place is chosen within; the held one may use up what they spare
+inline void Bound(Range range, FightCoverRules::Wish& wish)
+{
+    wish.most = range.reach - REACH_SPARE_YARDS;
+    wish.least = range.least > 0.0f && !Wrong(Mutant::ForgetsLeast) ? range.least + LEAST_SPARE_YARDS : 0.0f;
+}
+
+// Whether a held place no longer serves its anchor `yards` away. The bot rests up to NEAR_RADIUS from it
+inline bool OutOfRange(float yards, Range range)
+{
+    return yards > range.reach ||
+           (range.least > 0.0f && yards <= range.least + NEAR_RADIUS && !Wrong(Mutant::ForgetsLeast));
+}
+
+// The own healer (§1.10) of the living healers of the group: the nearest. The held one stays unless another is nearer
+// by MAIN_NEARER_YARDS: with two healers in motion the places' worth would change with each step. 0: none
+inline std::uint64_t OwnHealer(std::span<Mate const> healers, std::uint64_t held)
+{
+    Mate const* best = nullptr;
+    Mate const* kept = nullptr;
+    for (Mate const& healer : healers)
+    {
+        if (!healer.id || healer.healthPct <= 0.0f || healer.yards > HEALER_YARDS)
+            continue;
+        if (healer.id == held)
+            kept = &healer;
+        if (!best || (healer.yards != best->yards ? healer.yards < best->yards : healer.id < best->id))
+            best = &healer;
+    }
+    if (kept && best->yards > kept->yards - MAIN_NEARER_YARDS && !Wrong(Mutant::NearestHealer))
+        return held;
+    return best ? best->id : 0;
 }
 
 // The facts `needed` and `healsFirst` of a healer: the lowest member within its heal reach, while it has the mana

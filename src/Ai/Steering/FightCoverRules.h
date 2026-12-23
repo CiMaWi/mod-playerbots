@@ -67,6 +67,7 @@ constexpr std::size_t TRIES_MAX = 4;
 constexpr std::size_t GROUND_MAX = 12;
 constexpr std::size_t WAY_CORNERS = 4;
 constexpr float WAY_SIGHT_YARDS = 3.0f;  // a stand's way is asked for its anchor's sight this far apart
+constexpr std::size_t WAY_RAYS = 3;      // kept for the way of a stand that waits
 constexpr float WALK_WEIGHT = 0.35f;
 constexpr float EXIT_WEIGHT = 1.5f;
 constexpr float DEPTH_WEIGHT = 2.0f;
@@ -89,7 +90,9 @@ enum class Mutant : std::uint8_t
     ForgetsPace,       // 19: a slower one counts its reach only
     WayUnseen,         // 13: a stand's way may leave its anchor's sight
     CornerRadiusWide,  // 20: a corner is a point like the last one
-    CutsCorners        // a diagonal join needs no side cell: ways through thin walls
+    CutsCorners,       // a diagonal join needs no side cell: ways through thin walls
+    ForgetsHealer,     // VP16: a stand out of the own healer's sight costs no more
+    AsksBeside         // VP16: a stand the healer does not see is taken up before others are asked
 };
 inline Mutant mutant = Mutant::None;
 inline bool Wrong(Mutant which) { return mutant == which; }
@@ -843,6 +846,9 @@ Place Exit(Floor& floor, Walks const& walks, std::span<Sweep* const> sweeps, std
 
 inline float Cost(float walk, float exitYards, bool healerSees, Wish const& wish)
 {
+#ifndef FIGHT_COVER_RIGHT
+    healerSees = healerSees || Wrong(Mutant::ForgetsHealer);
+#endif
     return WALK_WEIGHT * walk + EXIT_WEIGHT * std::max(0.0f, std::min(exitYards, EXIT_FAR_YARDS) - wish.budget) +
            (healerSees ? 0.0f : wish.healerCost);
 }
@@ -952,7 +958,11 @@ Stand Best(Floor& floor, Walks const& walks, Sweep* sweep, std::span<Circle cons
     std::uint16_t asked = NO_CELL;  // the last cell that passed its rays
     bool healerSees = true;
     std::uint16_t cover = NO_CELL;  // the last covered cell a ray answered for
-    for (std::size_t tries = 0; tries < TRIES_MAX;)
+    // The cheapest candidate the healer does not see waits until no cheaper one is left, with the rays for its way; the
+    // cells beside it count as in the same shadow, so that the tries go to other places
+    std::uint16_t dim = NO_CELL;
+    std::vector<std::uint8_t> dark(n, 0);
+    for (std::size_t tries = 0;;)
     {
         std::uint16_t best = NO_CELL;
         float least = kept.cost;
@@ -961,33 +971,38 @@ Stand Best(Floor& floor, Walks const& walks, Sweep* sweep, std::span<Circle cons
             if (from->yards[c] > STAND_WALK_YARDS || out[c] || closed[c])
                 continue;
             Point const at = Flat(floor.cells[c]);
-            float const cost = Cost(from->yards[c], exits[c], HealerReaches(at, wish), wish);
+            float const cost = Cost(from->yards[c], exits[c], HealerReaches(at, wish) && !dark[c], wish);
             if (cost >= least || !InReach(at, wish) || (wish.hasLeft && Apart(at, wish.left) < LEFT_YARDS))
                 continue;
             best = static_cast<std::uint16_t>(c);
             least = cost;
         }
-        if (best == NO_CELL)
+        bool const waits = dim != NO_CELL && !kept.place.found;
+        bool const room = tries < TRIES_MAX && rays + 3 + (waits ? WAY_RAYS : 0) <= RAYS_STEP;
+        if (best != NO_CELL && best != asked && best != dim && !room)
+            best = waits && from->yards[dim] <= STAND_WALK_YARDS ? dim : NO_CELL;
+        if (best == NO_CELL || (best != dim && tries == TRIES_MAX))
             break;
 
         auto const leave = [&](float yards)
         {
             for (std::size_t c = 0; c < n; ++c)
-                if (c == best || Apart(floor.cells[c], floor.cells[best]) < yards)
+                if (c == best || (c != dim && Apart(floor.cells[c], floor.cells[best]) < yards))
                     out[c] = 1;
         };
         if (best != asked)
         {
-            // A candidate takes up to three
-            if (rays + 3 > RAYS_STEP)
+            // A candidate takes up to three; the one that waited has its anchor's and its healer's answer
+            bool const again = best == dim;
+            if (again && rays == RAYS_STEP)
                 break;
-            ++tries;
-            ++rays;
+            tries += !again;
+            rays += !again;
             bool sees = true;
 #ifndef FIGHT_COVER_RIGHT
             if (!Wrong(Mutant::TrustsSweep))
 #endif
-                sees = asks.SeesAnchor(best);
+                sees = again || asks.SeesAnchor(best);
             if (!sees)
             {
                 leave(LEFT_YARDS);
@@ -1014,17 +1029,33 @@ Stand Best(Floor& floor, Walks const& walks, Sweep* sweep, std::span<Circle cons
                 cover = exit;
             }
             Point const at = Flat(floor.cells[best]);
-            healerSees = HealerReaches(at, wish);
+            healerSees = !again && HealerReaches(at, wish);
             if (healerSees && wish.hasHealer && wish.healerCost > 0.0f)
             {
                 ++rays;
                 healerSees = asks.SeesHealer(best);
+                bool shadow = !healerSees;
+#ifndef FIGHT_COVER_RIGHT
+                shadow = shadow && !Wrong(Mutant::AsksBeside);
+#endif
+                if (shadow)
+                {
+                    for (std::size_t c = 0; c < n; ++c)
+                        dark[c] = dark[c] || Apart(floor.cells[c], floor.cells[best]) < LEFT_YARDS;
+                    if (dim == NO_CELL)
+                        dim = best;
+                    else
+                        leave(LEFT_YARDS);
+                    continue;
+                }
             }
             asked = best;
         }
 
         Stand stand;
         Drawn const drawn = Draw(floor, *from, best, shut, asks, ground, stand.place);
+        if (best == dim && drawn != Drawn::Closed)
+            dim = NO_CELL;
         if (drawn == Drawn::Closed)
         {
             WalkFrom(floor, walks.bot, shut, redrawn);
