@@ -63,7 +63,7 @@ constexpr std::uint32_t RENEW_LAPSE_MS = 1500;
 constexpr std::uint8_t SOURCE_WALK = 0;
 constexpr std::uint8_t SOURCE_CAST = 1;
 constexpr float CLEARANCE_YARDS = 0.5f;
-constexpr int INVARIANTS = 58;
+constexpr int INVARIANTS = 60;
 constexpr int LIVE_INVARIANT = 12;  // §12's one movement: checked live (AS5d), not here
 constexpr float EPS = 1e-3f;
 // A fleeing bot (AS27a)
@@ -76,7 +76,7 @@ constexpr float CLIP_YARDS = 1.0f;        // invariant 16: a pass at most this d
 constexpr float ENTERED_YARDS = 0.01f;    // invariants 14 and 16: deeper than this is entered
 // Invariant 19: the decisions of the hand-made cases and the search at bf74acc9, before AS27a (none of them flees);
 // renewed at AT60, whose rule 1 drops the disc of a creature that fights someone else or runs home (0x87badffee98cb64f
-// before it), and at the reach that waits for no enemy that does not come (invariant 58; 0x9740c7259145deac before it)
+// before it), and at the reach that waits for no enemy that does not come (invariant 60; 0x9740c7259145deac before it)
 constexpr std::uint64_t NON_FLEEING_FINGERPRINT = 0xa0bdc814c67bdbdcull;
 // The watch (AS16)
 constexpr std::uint32_t WATCH_SEED = 20261214;
@@ -186,6 +186,8 @@ constexpr std::array<char const*, INVARIANTS + 1> OWN_CASE{"",
                                                            "order-end",
                                                            "past-closed",
                                                            "walk-goal",
+                                                           "close-way",
+                                                           "stand-ranks",
                                                            "comes-now"};
 
 struct Tally
@@ -268,7 +270,11 @@ void Fold(std::uint64_t value)
 // The near fill's sight (AT1b): 38 a unit whose sight matters (SightMatters) and that it does not ask of the engine
 // (SightDecides) gains or loses no attention and no nearness by its sight, and one it asks has either in sight; an
 // unknown sight counts the unit, a sight lost lapses SIGHT_LAPSE_SECONDS after the last one seen, one never seen at
-// once, and no older answer replaces a newer
+// once, and no older answer replaces a newer. A close within (VP14a):
+// 58 the bot comes to rest inside its range wherever the ground leads straight there, and its own way leaves no rank
+// above it worse off
+// The stand's rows (positioning VP14a): 59 beside each row they can meet, the upper one's decision wins
+// 60 a reach waits only for an enemy that comes to the bot now
 void Check(int invariant, bool pass, char const* what)
 {
     if (pass)
@@ -1801,7 +1807,7 @@ void CaseChaser()
     Play(world, script, 20, NoStep);
 }
 
-// Invariant 58: a bot that wants to be near an enemy that targets it walks there while the enemy stands (a caster, or
+// Invariant 60: a bot that wants to be near an enemy that targets it walks there while the enemy stands (a caster, or
 // another fighter that waits for the bot) or runs from it, and stands only for one that comes now
 void CaseComesNow()
 {
@@ -1828,12 +1834,12 @@ void CaseComesNow()
         Play(world, script, 1, [&](int, Output const& step, Run const&) { out = step; });
         return out.decision.move;
     };
-    Check(58, first(false, 0.0f) == Move::Go, "the bot waits for an enemy that targets it and stands");
-    Check(58, first(true, 0.0f) == Move::Go, "the bot waits for an enemy that targets it and runs from it");
-    Check(58, first(true, 0.25f * TWO_PI) == Move::Go, "the bot waits for an enemy that targets it and walks past it");
-    Check(58, first(false, 0.0f, true) == Move::Go, "the bot waits for the enemy at whose side its place is");
-    Check(58, first(true, 0.5f * TWO_PI, true) == Move::Stand, "the bot walks to its place at an enemy that comes");
-    Check(58, first(true, 0.5f * TWO_PI) == Move::Stand, "the bot walks into an enemy that comes to it");
+    Check(60, first(false, 0.0f) == Move::Go, "the bot waits for an enemy that targets it and stands");
+    Check(60, first(true, 0.0f) == Move::Go, "the bot waits for an enemy that targets it and runs from it");
+    Check(60, first(true, 0.25f * TWO_PI) == Move::Go, "the bot waits for an enemy that targets it and walks past it");
+    Check(60, first(false, 0.0f, true) == Move::Go, "the bot waits for the enemy at whose side its place is");
+    Check(60, first(true, 0.5f * TWO_PI, true) == Move::Stand, "the bot walks to its place at an enemy that comes");
+    Check(60, first(true, 0.5f * TWO_PI) == Move::Stand, "the bot walks into an enemy that comes to it");
 }
 
 // Invariant 5: a jump in place changes the place only
@@ -1914,6 +1920,112 @@ void CaseBreaksIn()
 }
 
 // Invariant 3: standing keeps everything, so the bot stands even though it went somewhere last
+// VP14a: a close within of a point. Drawn starts, a wall close behind the point; then a cast's hold and a keep-out of
+// a higher rank
+void CaseCloseWay()
+{
+    currentCase = "close-way";
+    Generator gen(SEED);
+    for (int i = 0; i < 400; ++i)
+    {
+        int const kind = i % 4;  // 0, 1 open or a wall behind, 2 the bot's cast holds it, 3 a keep-out beside the way
+        World world = OpenWorld({0.0f, 0.0f});
+        float const turn = gen.Range(0.0f, TWO_PI);
+        float const yards = gen.Range(0.6f, 14.0f);
+        Point const to{std::cos(turn), std::sin(turn)};
+        Point const point = Scale(to, yards);
+        Point const side{-to.y, to.x};
+        if (kind == 1)
+            world.walls.push_back({Add(Add(point, Scale(to, CLEARANCE_YARDS + 0.1f)), Scale(side, 6.0f)),
+                                   Add(Add(point, Scale(to, CLEARANCE_YARDS + 0.1f)), Scale(side, -6.0f))});
+        std::vector<Entry> entries{PointEntry(point, Kind::Within, 0.5f, Rank::TestPlace)};
+        entries[0].close = true;
+        Point const centre = Add(point, Scale(side, 4.0f));
+        if (kind == 2)
+            entries.push_back(PointEntry({0.0f, 0.0f}, Kind::Within, 0.0f, Rank::FightHold));
+        if (kind == 3)
+            entries.push_back(PointEntry(centre, Kind::FartherThan, 4.2f, Rank::TestKeepOut));
+        Input in;
+        in.bot = world.bot;
+        in.entries = entries.data();
+        in.entryCount = entries.size();
+        in.defaultRank = RankOf(Rank::DefaultKeepOut);
+        for (int step = 0; step < 40; ++step)
+        {
+            in.nowMs = 1000 + STEP_MS * static_cast<std::uint32_t>(step);
+            Output const out = Decide(
+                in, [&](float angle, float length) { return GroundOf(world, {in.bot.x, in.bot.y}, angle, length); });
+            in.memory = out.memory;
+            if (out.decision.move != Move::Go)
+                continue;
+            float const go = std::min(out.decision.yards, in.bot.speed * STEP_SECONDS);
+            in.bot.x += std::cos(out.decision.angle) * go;
+            in.bot.y += std::sin(out.decision.angle) * go;
+            Check(58, kind != 3 || Length(Sub(Point{in.bot.x, in.bot.y}, centre)) > 4.2f - RANK_TOLERANCE_YARDS,
+                  "close-way: into a keep-out of a higher rank");
+        }
+        float const apart = Length(Sub(Point{in.bot.x, in.bot.y}, point));
+        if (kind < 2)
+            Check(58, apart <= 0.5f + EPS, "close-way: the bot rests short of the point");
+        if (kind == 2)
+            Check(58, in.bot.x == 0.0f && in.bot.y == 0.0f, "close-way: the bot leaves its cast");
+    }
+}
+
+// Positioning §1.7: the stand's two rows beside each row they can meet; both want the bot, in opposite directions, and
+// the upper one gets it
+void CaseStandRanks()
+{
+    currentCase = "stand-ranks";
+    auto const rankOf = [](Rank rank)
+    {
+        if (mutant == Mutant::HideUnderReach && (rank == Rank::StandHide || rank == Rank::FightReach))
+            rank = rank == Rank::StandHide ? Rank::FightReach : Rank::StandHide;
+        return RankOf(rank);
+    };
+    auto const wins = [&rankOf](Rank upper, Rank lower)
+    {
+        for (float const side : {1.0f, -1.0f})
+            for (bool const first : {true, false})
+            {
+                std::array<Entry, 2> entries{PointEntry({10.0f * side, 0.0f}, Kind::Within, 0.5f, upper),
+                                             PointEntry({-10.0f * side, 0.0f}, Kind::Within, 0.5f, lower)};
+                entries[0].rank = rankOf(upper);
+                entries[1].rank = rankOf(lower);
+                for (std::size_t i = 0; i < entries.size(); ++i)
+                {
+                    Rank const rank = i ? lower : upper;
+                    entries[i].close = rank == Rank::StandHide || rank == Rank::StandNear;
+                }
+                if (!first)
+                    std::swap(entries[0], entries[1]);
+                World world = OpenWorld({0.0f, 0.0f});
+                Input in;
+                in.bot = world.bot;
+                in.entries = entries.data();
+                in.entryCount = entries.size();
+                in.defaultRank = RankOf(Rank::DefaultKeepOut);
+                in.nowMs = 1000;
+                Output const out =
+                    Decide(in, [&](float angle, float yards) { return GroundOf(world, {}, angle, yards); });
+                Check(59, out.decision.move == Move::Go && std::cos(out.decision.angle) * side > 0.9f,
+                      "a row of the stand goes before one above it, or behind one under it");
+            }
+    };
+    for (Rank const above : {Rank::TestKeepOut, Rank::TestHoldStill, Rank::FightDanger, Rank::FightHold,
+                             Rank::DefaultKeepOut, Rank::FightShift})
+        wins(above, Rank::StandHide);
+    for (Rank const under : {Rank::FightReach, Rank::FightKeepLow, Rank::FightPlace, Rank::FightBack, Rank::Walk})
+        wins(Rank::StandHide, under);
+    for (Rank const above :
+         {Rank::TestKeepOut, Rank::TestHoldStill, Rank::FightDanger, Rank::FightHold, Rank::DefaultKeepOut,
+          Rank::Recover, Rank::FightShift, Rank::FightReach, Rank::FightKeepLow, Rank::FightPlace, Rank::FightBack})
+        wins(above, Rank::StandNear);
+    for (Rank const under : {Rank::TestBand, Rank::TestPlace, Rank::Walk})
+        wins(Rank::StandNear, under);
+    Check(59, RankOf(Rank::StandHide) > RankOf(Steering::WAKE_RANK), "a broken row of the stand wakes the AI");
+}
+
 void CaseStandWhenHeld()
 {
     currentCase = "stand-when-held";
@@ -2124,8 +2236,7 @@ void CaseFleeStates()
         script.stunTo = 3;
         bool none = true;
         Play(world, script, 3,
-             [&](int, Output const& out, Run const&)
-             {
+             [&](int, Output const& out, Run const&) {
                  none = none && out.decision.move == Move::None && out.report.state == State::CannotMove &&
                         out.groundTests == 0;
              });
@@ -2480,12 +2591,13 @@ void CaseWatchQuiet()
     {
         constexpr std::uint8_t fight = static_cast<std::uint8_t>(Steering::Source::Fight);
         constexpr std::uint8_t shift = static_cast<std::uint8_t>(Steering::Source::Shift);
+        constexpr std::uint8_t stand = static_cast<std::uint8_t>(Steering::Source::Stand);
         constexpr std::uint8_t walk = static_cast<std::uint8_t>(Steering::Source::Walk);
         constexpr std::uint8_t flight = static_cast<std::uint8_t>(Steering::Source::Flight);
         Check(20, Steering::OnlyFightSources(List{}), "an empty list held another source's entries");
         Entry entry;
-        // The fight's rows alone, the shift's alone, both; each of them alone and beside a flight or a walk
-        for (int held = 1; held < 4; ++held)
+        // The fight's rows, the shift's and the stand's, each alone and together; alone and beside a flight or a walk
+        for (int held = 1; held < 8; ++held)
             for (std::uint8_t const other : {fight, flight, walk})
             {
                 List list;
@@ -2493,6 +2605,8 @@ void CaseWatchQuiet()
                     Replace(list, fight, &entry, 1, 0, 1000);
                 if (held & 2)
                     Replace(list, shift, &entry, 1, 0, 1000);
+                if (held & 4)
+                    Replace(list, stand, &entry, 1, 0, 1000);
                 bool const alone = other == fight;
                 if (!alone)
                     Replace(list, other, &entry, 1, 0, 1000);
@@ -2501,6 +2615,25 @@ void CaseWatchQuiet()
                 Check(20, RefusesRaw(Active(list), false, only) == !alone,
                       "a raw order refused by the fight's own entries, or let through beside another source's");
             }
+        // Positioning §1.8's table: each kind in each stance, alone and beside another source
+        using Steering::Raw;
+        for (int stance = 0; stance < 3; ++stance)
+            for (std::uint8_t const other : {fight, flight, walk})
+                for (Raw const raw : {Raw::Move, Raw::Turn, Raw::Own, Raw::Order})
+                {
+                    List list;
+                    Replace(list, other, &entry, 1, 0, 1000);
+                    Entry place;
+                    place.rank = RankOf(stance == 2 ? Rank::StandHide : Rank::StandNear);
+                    if (stance)
+                        Replace(list, stand, &place, 1, 0, 1000);
+                    bool const refused = other != fight || (stance == 2 && raw != Raw::Order);
+                    Check(20, Steering::RefusesRaw(list, false, raw) == refused,
+                          "a raw order's kind and the stance refuse it, or let it through, against the table");
+                }
+        for (Raw const raw : {Raw::Move, Raw::Own, Raw::Order})
+            Check(20, Steering::IsWalk(raw), "a walk that does not count as one");
+        Check(20, !Steering::IsWalk(Raw::Turn), "a turn counts as a walk");
     }
     for (int bits = 0; bits < 128; ++bits)
     {
@@ -2675,7 +2808,9 @@ void SearchWatch(int worlds, bool record)
     std::array<Unit, UNITS_MAX> units{};
     for (std::size_t u = 0; u < UNITS_MAX; ++u)
     {
-        units[u] = WatchUnit(100 + u, {g.Range(-50.0f, 50.0f), g.Range(-50.0f, 50.0f)}, g.Range(3.0f, 45.0f));
+        // two draws in one call are made last argument first, as MSVC evaluates them: the same worlds everywhere
+        float const reach = g.Range(3.0f, 45.0f);
+        units[u] = WatchUnit(100 + u, {g.Range(-50.0f, 50.0f), g.Range(-50.0f, 50.0f)}, reach);
         units[u].moving = u % 2 == 0;
         units[u].moveAngle = g.Range(0.0f, TWO_PI);
     }
@@ -3844,7 +3979,10 @@ void MakeWalkWorld(WalkWorld& w)
         int const walls = g.Int(1, 3);
         for (int i = 0; i < walls; ++i)
         {
-            Point const centre = Add(Add(start, Scale(dir, g.Range(3.0f, 20.0f))), Scale(normal, g.Range(-8.0f, 8.0f)));
+            // the sideways draw first, as MSVC evaluates the two arguments: FREE_ANSWERS_FINGERPRINT holds everywhere
+            float const aside = g.Range(-8.0f, 8.0f);
+            float const ahead = g.Range(3.0f, 20.0f);
+            Point const centre = Add(Add(start, Scale(dir, ahead)), Scale(normal, aside));
             float const angle = g.Range(0.0f, TWO_PI);
             Point const half = Scale(Point{std::cos(angle), std::sin(angle)}, g.Range(2.0f, 8.0f));
             w.ground.walls.push_back(Wall{Sub(centre, half), Add(centre, half)});
@@ -4150,8 +4288,9 @@ void MakePastWorld(PastWorld& w)
     int const busy = g.Int(0, 2);
     for (int i = 0; i < busy; ++i)
     {
+        float const reach = g.Range(5.0f, 15.0f);
         Unit unit = WatchUnit(300 + static_cast<std::uint64_t>(i),
-                              Add(at, Point{g.Range(-15.0f, 15.0f), g.Range(-8.0f, 8.0f)}), g.Range(5.0f, 15.0f));
+                              Add(at, Point{g.Range(-15.0f, 15.0f), g.Range(-8.0f, 8.0f)}), reach);
         unit.state = g.Chance(0.5f) ? UnitState::RunsHome : UnitState::FightsOther;
         unit.homeX = g.Range(0.0f, length);
         unit.homeY = g.Range(-4.0f, 4.0f);
@@ -4919,6 +5058,8 @@ void HandMade()
     CaseBlink();
     CaseAllowedSpeed();
     CaseBreaksIn();
+    CaseCloseWay();
+    CaseStandRanks();
     CaseStandWhenHeld();
     CaseBetweenDirections();
     CaseCounts();
@@ -5852,7 +5993,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 65> MUTANTS{{
+constexpr std::array<MutantRow, 70> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -5860,7 +6001,7 @@ constexpr std::array<MutantRow, 65> MUTANTS{{
     {Mutant::TiesByOrder, "breaks ties by candidate order alone", 4},
     {Mutant::VelocityFromPlaces, "takes a velocity from two places", 5},
     {Mutant::ChaserStraight, "carries a chaser straight on", 6},
-    {Mutant::WaitsForAnyChaser, "waits for an enemy that targets the bot and does not come", 58},
+    {Mutant::WaitsForAnyChaser, "waits for an enemy that targets the bot and does not come", 60},
     {Mutant::NoLapse, "keeps a list without the lapse", 7},
     {Mutant::NoClock, "reports without the clock", 8},
     {Mutant::LastWorld, "reports from the previous step's world", 9},
@@ -5920,6 +6061,11 @@ constexpr std::array<MutantRow, 65> MUTANTS{{
     {Mutant::WalkGoalOpens, "opens the fight on the walk's named goal", 57},
     {Mutant::WalkGoalNoLapse, "keeps the walk's named goal past its bound", 57},
     {Mutant::FightRefuses, "refuses raw orders while only the fight holds entries", 20},
+    {Mutant::OrderRefused, "keeps an order from a bot behind cover", 20},
+    {Mutant::OrderIsNoWalk, "takes only a plain move for a walk", 20},
+    {Mutant::HideUnderReach, "lets the reach pull a bot out of its hide", 59},
+    {Mutant::NoCloseWay, "rests short of a close point", 58},
+    {Mutant::CloseWayFirst, "walks to a close point whatever a higher rank wants", 58},
 }};
 
 void Mutants()

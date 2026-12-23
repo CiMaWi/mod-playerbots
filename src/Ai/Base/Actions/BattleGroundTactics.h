@@ -310,6 +310,7 @@ class ArenaTactics : public MovementAction
 public:
     ArenaTactics(PlayerbotAI* botAI, std::string const name = "arena tactics") : MovementAction(botAI, name) {}
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     bool Execute(Event event) override;
 
 private:

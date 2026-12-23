@@ -28,49 +28,64 @@ inline constexpr std::string_view FleeTrigger = "enemy too close for auto shot";
 inline constexpr spec::ExtraRoles TrapWeave =
     spec::Also(spec::OptionRole(spec::Role::Melee, "trap weave", "immolation trap no cd"));
 
-// Survive and Dispel: Deterrence at low health, Feign Death on threat, Tranquilizing Shot on an enrage or a magic buff
-inline constexpr auto DefenceRows = spec::Rows(
-    spec::Defensive("deterrence", spec::HealthTier::Low), spec::Shed("feign death"),
-    spec::Dispel("tranquilizing shot", DispelOn::Enemy, DispelType::Magic).Instead("tranquilizing shot enrage"),
-    spec::Dispel("tranquilizing shot", DispelOn::Enemy, DispelType::Magic));
+// Survive and Dispel: at low health Feign Death hands the enemy to the pet; at critical health it ends the fight, so it
+// stands above Deterrence, the other answer at low health. All three ask for an attacker, since Feign Death takes it
+// off without healing (KC.77, KC.84). On threat Feign Death sheds it. Then Tranquilizing Shot on enrage or magic buff
+inline constexpr auto DefenceRows =
+    spec::Rows(spec::Defensive("feign death", spec::HealthTier::Low).When(spec::Trigger("has pet"), spec::Attackers(1)),
+               spec::Defensive("feign death", spec::HealthTier::Critical).When(spec::Attackers(1)),
+               spec::Defensive("deterrence", spec::HealthTier::Low).When(spec::Attackers(1)), spec::Shed("feign death"),
+               spec::Dispel("tranquilizing shot", DispelOn::Enemy, DispelType::Enrage),
+               spec::Dispel("tranquilizing shot", DispelOn::Enemy, DispelType::Magic));
 
-// Move: Disengage in the dead zone, above the role's flee on the same trigger
+// Move: Disengage and Wing Clip in the dead zone, above the role's flee on the same trigger. Wing Clip only while a
+// creature attacks the hunter and it is hurt (KC.78): the hard fights, which the kiting rule steps out of
 inline constexpr auto EscapeRows =
-    spec::Rows(spec::MoveTool("disengage", spec::Purpose::Escape).Instead("enemy too close for auto shot"));
+    spec::Rows(spec::MoveTool("disengage", spec::Purpose::Escape),
+               spec::MoveTool("wing clip", spec::Purpose::Escape).When(spec::Attackers(1), spec::HealthBelow(65)));
 
-// The pet's rows, at the head of every hunter table's Rotation: Mend Pet at medium and at low pet health (INTERFACE
-// 15.6); calling, feeding and the pet's spells stay with the non-combat "pet" list
-inline constexpr auto PetRows = spec::Rows(spec::Pet("mend pet").Instead("hunters pet medium health"),
-                                           spec::Pet("mend pet").Instead("hunters pet low health"));
+// The pet's row, a heal right above every hunter table's Rotation: Mend Pet below the medium line (KC.19; the low line
+// it had too lies under it); feeding, reviving and the pet's spells stay with the non-combat "pet" list
+inline constexpr auto PetRows =
+    spec::Rows(spec::Heal("mend pet", spec::HealthTier::Medium, spec::HealScope::Pet));
 
-// The traps at an enemy in melee, ammunition, the mark, Rapid Fire and the mana aspect; Survival's Lock and Load rows
-// follow them
+// The head of every hunter table's Rotation: a pet that is not out is called in the fight too (KC.76)
+inline constexpr auto CallPetRows = spec::Rows(spec::Pet("call pet", spec::PetUse::Summon));
+
+// Above everything but the pet's call and the racials: Kill Shot, the strongest shot, while the target's health is
+// critical (KC.80)
+inline constexpr auto KillShotRows =
+    spec::Rows(spec::Spender("kill shot").When(spec::Trigger("target critical health")));
+
+// Ammunition, the mark, Rapid Fire and the aspects; Survival's Explosive Shot follows them
 inline constexpr auto UpkeepRows = spec::Rows(
-    spec::Spender("explosive trap").When(spec::Trigger("enemy within melee")),
-    spec::Spender("immolation trap").When(spec::Trigger("enemy within melee")),
     // the ammunition the shots spend, equipped in the fight on a cast refused for it (CF.57, CF.78)
     spec::Recover("equip upgrades packet action", spec::Resource::Ammo).When(spec::Trigger("no ammo")),
     spec::Renewal("hunter's mark", Subject::TargetMine), spec::Cooldown("rapid fire", spec::CooldownUse::Damage),
-    spec::Cooldown("readiness", spec::CooldownUse::Reset).Instead("rapid fire"),
-    spec::Renewal("aspect of the viper", Subject::Self).Instead("aspect of the viper"));
-
-// Misdirection, the options' rows at their old places, the melee answers and the aspects, the snares last
-inline constexpr auto UtilityRows = spec::Rows(
-    spec::Redirect("misdirection on main tank"), spec::Control("scare beast on cc"),
-    spec::Control("freezing trap on cc"), spec::Aoe("volley", spec::Centre::Ground, 3).Option("aoe"),
-    spec::Spender("mongoose bite").When(spec::Trigger("enemy within melee")),
-    spec::Spender("raptor strike").When(spec::Trigger("enemy within melee")),
-    spec::Aoe("multi-shot", spec::Centre::Target, 2).Option("aoe"),
-    spec::Control("wing clip").Instead("enemy within melee"),
-    // one aspect switch group: the factory's "bdps", the hand-set "bspeed" and "rnature" (INTERFACE 15.4, 15.25)
-    spec::Renewal("aspect of the dragonhawk", Subject::Self).Instead("aspect of the dragonhawk").Option("bdps"),
-    spec::Renewal("aspect of the hawk", Subject::Self).Instead("aspect of the dragonhawk").Option("bdps"),
-    spec::Renewal("aspect of the monkey", Subject::Self).Instead("aspect of the dragonhawk").Option("bdps"),
-    spec::Renewal("aspect of the pack", Subject::Self).Instead("aspect of the pack").Option("bspeed"),
-    spec::Renewal("aspect of the cheetah", Subject::Self).Instead("aspect of the pack").Option("bspeed"),
+    // Readiness once Rapid Fire cools and its effect is over, so that it is ready for the next hard fight (KC.81)
+    spec::Cooldown("readiness", spec::CooldownUse::Reset)
+        .When(spec::Trigger("rapid fire on cd"), spec::Lacks("rapid fire")),
+    // one aspect family (KC.21): the hand-set "bspeed" and "rnature" first, the mana aspect under half the low-mana
+    // line and held under 60 % once up, then the factory's "bdps" (INTERFACE 15.4, 15.25)
+    spec::Renewal("aspect of the pack", Subject::Self).Option("bspeed"),
+    spec::Renewal("aspect of the cheetah", Subject::Self).When(spec::Lacks("aspect of the pack")).Option("bspeed"),
     spec::Renewal("aspect of the wild", Subject::Self).Option("rnature"),
-    spec::Control("concussive shot").Instead("has aggro"),
-    spec::Control("concussive shot").Instead("concussive shot on snare target"));
+    spec::Renewal("aspect of the viper", Subject::Self).When(spec::PowerBelow(7)),
+    spec::Renewal("aspect of the viper", Subject::Self).When(spec::PowerBelow(60), spec::Has("aspect of the viper")),
+    spec::Renewal("aspect of the dragonhawk", Subject::Self).Option("bdps"),
+    spec::Renewal("aspect of the hawk", Subject::Self).Option("bdps"),
+    spec::Renewal("aspect of the monkey", Subject::Self).Option("bdps"));
+
+// Misdirection, the options' rows at their old places, Explosive Trap for two or more enemies around the hunter (one
+// enemy gets Immolation Trap, lower in each table; KC.79), the melee answers, the snares last
+inline constexpr auto UtilityRows =
+    spec::Rows(spec::Redirect("misdirection on main tank"), spec::Control("scare beast on cc"),
+               spec::Control("freezing trap on cc"), spec::Aoe("volley", spec::Centre::Ground, 3).Option("aoe"),
+               spec::Aoe("explosive trap", spec::Centre::Self, 2).Option("aoe"),
+               spec::Spender("mongoose bite").When(spec::Trigger("enemy within melee")),
+               spec::Spender("raptor strike").When(spec::Trigger("enemy within melee")),
+               spec::Aoe("multi-shot", spec::Centre::Target, 2).Option("aoe"),
+               spec::Control("concussive shot", spec::ControlUse::Relieve));
 
 // Flight (awareness AS12b, AS.28): Concussive Shot, then Wing Clip, on the nearest chaser in strike reach
 inline constexpr auto FleeHinderRows = spec::Rows(spec::Control("concussive shot").Instead("fleeing in reach"),

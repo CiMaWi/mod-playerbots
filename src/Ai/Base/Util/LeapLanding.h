@@ -13,13 +13,15 @@
 #include "RpgNavMeshSnap.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Steering.h"
 
 namespace LeapLanding
 {
 // Whether the bot's leap by `spellId` away from `target` has a landing (FP9). Both leaps go along the line away from
 // the target, so it is asked before the bot turns; a held bot does not turn, its leap goes along its facing (CF.194).
 // The point is the knockback's own (MotionMaster::MoveKnockbackFrom) and for Blink the collision position at the
-// radius. Map update thread only (NavMeshSnap). A spell without a leap effect is not refused.
+// radius. Map update thread only (NavMeshSnap). A spell without a leap effect is not refused. A landing that does not
+// serve against a chaser that is not the target is none (VP4, Steering::LeapServes).
 inline bool Holds(Player* bot, Unit* target, uint32 spellId)
 {
     SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
@@ -51,6 +53,8 @@ inline bool Holds(Player* bot, Unit* target, uint32 spellId)
     Map* const map = bot->GetMap();
     float const x = landing.GetPositionX();
     float const y = landing.GetPositionY();
+    if (!Steering::LeapServes(bot, target, x, y))
+        return false;
     // The fall counts from the bot's height: over a drop the collision point's own height is already the ground below
     return Judge(std::max(landing.GetPositionZ(), bot->GetPositionZ()), [map, x, y](float z, float vertical)
                  { return NavMeshSnap::HoldsFloor(map, x, y, z, ACROSS_YARDS, vertical); }) != Verdict::None;

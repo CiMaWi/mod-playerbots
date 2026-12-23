@@ -23,6 +23,8 @@ class PlayerbotAI;
 class Unit;
 
 bool IsUnavailableCombatTarget(Player const* player, Unit const* target);
+// ReachRule::Hidden by the engine's sight; false for a unit out of the world or on another map
+bool IsHiddenEnemyPlayer(Player const* player, Unit const* unit);
 bool IsValidWsgCarrier(Player const* player, Unit const* carrier, bool friendly);
 bool CanRespondToWsgCarrier(PlayerbotAI* botAI, Unit* carrier);
 bool IsWsgEscortTargetAllowed(PlayerbotAI* botAI, Unit const* target);

@@ -11,8 +11,8 @@
 //     CombatTarget::InvalidCause, and neither calls CombatTarget::Refusal or IsUnavailableCombatTarget beside it
 //     (comments and string literals blanked first; the scanner has its own cases).
 //  3. CombatTarget::DropsHeld (CF.110): invalid target keeps the held target without a cause and through a loss of
-//     sight, drops it for a clause before the predicate and for every other refusal unless it is the enemy player
-//     target, and drops nothing without a cause (I-C10 one way).
+//     sight, drops it for a clause before the predicate, for a unit the bot does not perceive (VP1b) and for every
+//     other refusal unless it is the enemy player target, and drops nothing without a cause (I-C10 one way).
 // Reads files relative to the current directory (the module root, as the selftests runner sets it).
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/Base/Value /I src/Bot/Engine tests/attack-door-selftest.cpp
@@ -186,6 +186,12 @@ void Held()
             Refusal const refusal = static_cast<Refusal>(r);
             if (refusal == Refusal::LineOfSight)
                 continue;
+            if (refusal == Refusal::Unseen)
+            {
+                Check(DropsHeld(Cause{Clause::Predicate, refusal}, enemy),
+                      ("held: a unit the bot does not perceive is dropped (VP1b)" + who).c_str());
+                continue;
+            }
             Check(DropsHeld(Cause{Clause::Predicate, refusal}, enemy) == !enemy,
                   ("held: the predicate's refusal " + std::to_string(r) + who).c_str());
         }

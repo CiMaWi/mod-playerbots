@@ -497,6 +497,37 @@ void Memory()
     n.Stamp(1, 5000, 0.35f);
     Check(!n.Recent(2, 6000), "a raw 0.35 is not remembered, whatever a skill-1 bot read");
 }
+
+// PvP targets VG9, VG11
+void AgainstPlayers()
+{
+    auto const is = [](Result result, bool use, Reason reason) { return result.use == use && result.reason == reason; };
+    Check(is(DecideForPlayer(1.0f, true), true, Reason::Player), "player: hurt and in reach: use");
+    Check(is(DecideForPlayer(0.51f, true), true, Reason::Player), "player: a little over half passes: use");
+    Check(is(DecideForPlayer(0.5f, true), false, Reason::Guarded), "player: half passes: guarded");
+    Check(is(DecideForPlayer(0.0f, false), false, Reason::Guarded), "player: the guard is named first");
+    Check(is(DecideForPlayer(1.0f, false), false, Reason::Reach), "player: out of reach");
+    Check(std::string(ReasonName(Reason::Reach)) == "reach" && std::string(ReasonName(Reason::Player)) == "player" &&
+              std::string(ReasonName(Reason::Team)) == "team",
+          "player: the reasons' words");
+
+    // every team of 1 to 15 dealers, by who of them profits; the caster is dealer 0, or a healer beside them
+    bool share = true;
+    bool alone = true;
+    for (uint32_t size = 1; size <= 15; ++size)
+        for (uint32_t set = 0; set < (1u << size); ++set)
+        {
+            uint32_t able = 0;
+            for (uint32_t i = 0; i < size; ++i)
+                able += (set >> i) & 1u;
+            bool const half = able >= size - able;
+            share = share && is(DecideForTeam({size, able, true}), half, Reason::Team);
+            alone = alone && (size > 1 || !DecideForTeam({size, able, false}).use);
+        }
+    Check(share, "team: used when at least half profit, by a healer too");
+    Check(alone, "team: a caster that is the only dealer holds");
+    Check(!DecideForTeam({0, 0, false}).use, "team: nobody deals damage: held");
+}
 }  // namespace
 
 int main()
@@ -508,6 +539,7 @@ int main()
     ErrorCurve();
     Laziness();
     Memory();
+    AgainstPlayers();
     std::cout << "cooldown-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

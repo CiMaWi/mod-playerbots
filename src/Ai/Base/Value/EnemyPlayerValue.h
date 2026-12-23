@@ -41,6 +41,8 @@ public:
     {
     }
 
+    // The kept answer reads empty from the moment the bot no longer perceives the enemy
+    Unit* Get() override;
     Unit* Calculate() override;
 
 private:

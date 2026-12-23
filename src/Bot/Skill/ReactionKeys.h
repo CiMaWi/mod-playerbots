@@ -1,0 +1,34 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_REACTIONKEYS_H
+#define PLAYERBOTS_REACTIONKEYS_H
+
+#include <optional>
+
+#include "Define.h"
+#include "Reaction.h"
+
+class Player;
+class PlayerbotAI;
+class Unit;
+
+// The keys of what a player in the bot's seat sees begin (Reaction.h), read from the game: which cast, aura or effect
+// it is and when it started. No value where the bot sees none. A cast's or an aura's identity is never 0.
+namespace ReactionKeys
+{
+// The unit's cast bar, else its channel (its start from the base duration: a hasted channel looks a little older)
+std::optional<SkillReaction::Key> OnCast(Unit const* caster, uint32 nowMs);
+// The aura a dispel of these types (bits of DispelType) is for: of the worst tier (DispelRules), the oldest
+std::optional<SkillReaction::Key> OnDispel(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint32 nowMs);
+// What another unit put on this one to hold it: a loss of control before a root, a root before a silence, that before a
+// slow, the oldest of its kind. movementOnly: roots and slows alone
+std::optional<SkillReaction::Key> OnHold(Unit const* unit, bool movementOnly, uint32 nowMs);
+// The ground effect that has hurt the bot the longest (a trap or a trigger creature has no visible start)
+std::optional<SkillReaction::Key> OnGround(Player const* bot, uint32 nowMs);
+}  // namespace ReactionKeys
+
+#endif

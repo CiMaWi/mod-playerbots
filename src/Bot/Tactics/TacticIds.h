@@ -38,6 +38,15 @@ enum class TacticId : uint8
     Natural,
     Jump,
     FocusTarget,
+    // TEMPORARY (positioning VP14a): healers stand near cover against players (Steering.cpp, NearBudget) only with this
+    // bit, so tacticsA=+stand makes the two sides of a match differ. It goes, with its definition and its
+    // name in tools/pvp-matrix.js, when VT5b's Tune::Value brings the key near_heal (INTERFACE.md §1.13)
+    Stand,
+    // TEMPORARY (positioning VP15): the same for ranged damage dealers; goes with the key near_ranged
+    StandRanged,
+    // TEMPORARY (positioning VP16): a ranged bot near cover and a melee bot behind its target regard the own healer's
+    // sight; goes with the key healer_cost
+    HealReach,
     Count
 };
 
@@ -104,6 +113,9 @@ constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
     {"natural", "Natural", TACTIC_SCOPE_ALL, 0},
     {"jump", "Jump", TACTIC_SCOPE_ARENA, 0},
     {"focustarget", "FocusTarget", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"stand", "Stand", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"standranged", "StandRanged", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"healreach", "HealReach", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
 }};
 
 // Playerbots.Tactics.<ConfigName>.*: one config table family per tactic (TacticsConfig.cpp, prefix from
@@ -223,6 +235,34 @@ static_assert(TacticBaseScopesKnownAtBuild(), "a tactic's base scope lies within
 constexpr bool TacticOnHere(uint8 baseScope, uint32 mask, TacticId id, uint8 scope, TacticContext context)
 {
     return ScopeAllows(baseScope, context) || IsTacticAllowed(mask, id, scope, context);
+}
+
+// One entry per context: the tactics that the mask can turn on there, and those that are on with an empty mask
+constexpr std::array<uint32, TACTIC_CONTEXT_COUNT> BuildTacticsByContext(uint8 TacticDefinition::*scope)
+{
+    std::array<uint32, TACTIC_CONTEXT_COUNT> table{};
+    for (uint32 context = 0; context < TACTIC_CONTEXT_COUNT; ++context)
+    {
+        for (uint32 index = 0; index < TACTIC_COUNT; ++index)
+        {
+            if (ScopeAllows(TACTIC_DEFINITIONS[index].*scope, static_cast<TacticContext>(context)))
+                table[context] |= TacticBit(static_cast<TacticId>(index));
+        }
+    }
+
+    return table;
+}
+
+constexpr std::array<uint32, TACTIC_CONTEXT_COUNT> TACTICS_BY_MASK =
+    BuildTacticsByContext(&TacticDefinition::DefaultScope);
+constexpr std::array<uint32, TACTIC_CONTEXT_COUNT> TACTICS_BY_BASE =
+    BuildTacticsByContext(&TacticDefinition::BaseScope);
+
+// TacticOnHere holds for at least one tactic (BotTactics::AnyOn)
+constexpr bool AnyTacticOnHere(uint32 mask, TacticContext context)
+{
+    uint32 const index = static_cast<uint32>(context);
+    return ((mask & TACTICS_BY_MASK[index]) | TACTICS_BY_BASE[index]) != 0;
 }
 
 #endif

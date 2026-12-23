@@ -13,32 +13,6 @@ class PlayerbotAI;
 
 BUFF_TRIGGER(HornOfWinterTrigger, "horn of winter");
 BUFF_TRIGGER(BoneShieldTrigger, "bone shield");
-// DEBUFF_CHECKISOWNER_TRIGGER(PlagueStrikeDebuffTrigger, "blood plague");
-class PlagueStrikeDebuffTrigger : public DebuffTrigger
-{
-public:
-    PlagueStrikeDebuffTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "blood plague", 1, true, .0f) {}
-};
-
-class PlagueStrike3sDebuffTrigger : public DebuffTrigger
-{
-public:
-    PlagueStrike3sDebuffTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "blood plague", 1, true, .0f, 3000) {}
-};
-
-// DEBUFF_CHECKISOWNER_TRIGGER(IcyTouchDebuffTrigger, "frost fever");
-class IcyTouchDebuffTrigger : public DebuffTrigger
-{
-public:
-    IcyTouchDebuffTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "frost fever", 1, true, .0f) {}
-};
-
-class IcyTouch3sDebuffTrigger : public DebuffTrigger
-{
-public:
-    IcyTouch3sDebuffTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "frost fever", 1, true, .0f, 3000) {}
-};
-
 class PestilenceGlyphTrigger : public SpellTrigger
 {
 public:

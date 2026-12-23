@@ -50,6 +50,8 @@
 #include "NodeTargets.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "PlannerCommands.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerQuestInternal.h"
 #include "PlannerService.h"

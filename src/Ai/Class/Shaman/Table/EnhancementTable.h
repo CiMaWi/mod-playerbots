@@ -20,19 +20,21 @@ namespace shaman
 inline constexpr auto EnhancementRows = spec::Rows(
     // Survive
     spec::Defensive("shamanistic rage", spec::HealthTier::Low),
+    spec::Defensive("stoneclaw totem", spec::HealthTier::Low),
     // Dispel
     spec::Dispel("purge", spec::DispelOn::Enemy, spec::DispelType::Magic), CureRows,
     // Interrupt
     spec::Interrupt("wind shear"), spec::Interrupt("wind shear on enemy healer", spec::Who::EnemyHealer),
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     race::RaceRows,
-    // Rotation: the pet's rows head it, Spirit Walk with them (INTERFACE 15.6)
-    PetRows, spec::Pet("spirit walk").Instead("spirit walk ready"),
+    // Heal: the bot's own at the low tier (KC.65)
+    MaelstromHealRows,
+    // Rotation: the hold heads it (KC.71), then the pet's rows, Spirit Walk with them (INTERFACE 15.6)
+    spec::Control("hex"), PetRows, spec::Pet("spirit walk").Instead("spirit walk ready"),
     spec::Renewal("call of the elements", Subject::Totem)
         .Instead("call of the elements")
         .When(spec::Trigger("enemy within melee")),
-    CasterTotemRows, race::RaceCooldownRows, spec::Cooldown("heroism", spec::CooldownUse::Damage).Option("boost"),
-    spec::Cooldown("bloodlust", spec::CooldownUse::Damage).Option("boost"),
+    CasterTotemRows, race::RaceCooldownRows, LustRows,
     spec::Cooldown("fire elemental totem melee", spec::CooldownUse::Damage).Option("boost"),
     spec::Aoe("fire nova", spec::Centre::Totem, 3).Option("aoe"),
     spec::Recover("shamanistic rage", spec::ManaTier::Medium),
@@ -43,10 +45,10 @@ inline constexpr auto EnhancementRows = spec::Rows(
     spec::Proc("lightning bolt", "maelstrom weapon", spec::Subject::Target, 4),
     spec::Renewal("flame shock", Subject::TargetMine), spec::Renewal("lightning shield", Subject::Self),
     // the old default actions; Feral Spirit is a short summon used as an attack cooldown, Fire Nova on a foe in melee
-    // reach asks for no count
+    // reach asks for no count but for half the mana (KC.68)
     spec::Spender("stormstrike"), spec::Cooldown("feral spirit", spec::CooldownUse::Damage),
     spec::Spender("earth shock"), spec::Spender("lava lash"),
-    spec::Spender("fire nova").When(spec::Trigger("enemy within melee")).Option("aoe"),
+    spec::Spender("fire nova").When(spec::Trigger("enemy within melee"), spec::PowerAtLeast(50)).Option("aoe"),
     // Filler
     spec::Filler("melee"));
 

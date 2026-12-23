@@ -321,8 +321,8 @@ public:
         specTabNames[{CLASS_PRIEST, 1}] = "hpr";
         specTabNames[{CLASS_PRIEST, 2}] = "spr";
         specTabNames[{CLASS_MAGE, 0}] = "arc";
-        specTabNames[{CLASS_MAGE, 1}] = "frost";
-        specTabNames[{CLASS_MAGE, 2}] = "fire";
+        specTabNames[{CLASS_MAGE, 1}] = "fire";
+        specTabNames[{CLASS_MAGE, 2}] = "frost";
         specTabNames[{CLASS_WARRIOR, 0}] = "arms";
         specTabNames[{CLASS_WARRIOR, 1}] = "fury";
         specTabNames[{CLASS_WARRIOR, 2}] = "pwar";

@@ -171,12 +171,6 @@ public:
 
 // Healing Triggers
 
-class EarthShieldOnMainTankTrigger : public BuffOnMainTankTrigger
-{
-public:
-    EarthShieldOnMainTankTrigger(PlayerbotAI* botAI) : BuffOnMainTankTrigger(botAI, "earth shield", false) {}
-};
-
 // Totem Triggers
 
 class TotemTrigger : public Trigger

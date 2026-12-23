@@ -135,6 +135,7 @@ struct RetiredSwitches
     bool NaturalReaction = false;
     bool NaturalEndToEnd = false;
     bool NaturalCadence = false;
+    bool NaturalReactionContexts = false;
     bool MatchLogEnable = false;
     bool PvpGearEnable = false;
     bool PvpWear = false;
@@ -275,6 +276,11 @@ constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredNaturalCadenceRows = 
 }};
 ConfigFamily<RetiredSwitches> const RetiredNaturalCadenceFamily{"Playerbots.Natural.Cadence.Enable",
                                                                 RetiredNaturalCadenceRows};
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredNaturalReactionContextsRows = {{
+    {"", &RetiredSwitches::NaturalReactionContexts, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredNaturalReactionContextsFamily{"Playerbots.Natural.Reaction.Contexts",
+                                                                         RetiredNaturalReactionContextsRows};
 constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredMatchLogEnableRows = {{
     {"", &RetiredSwitches::MatchLogEnable, 0, 0, ConfigKind::Retired},
 }};
@@ -432,6 +438,7 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(RetiredNaturalReactionFamily, RetiredSwitchValues),
         MakeEntry(RetiredNaturalEndToEndFamily, RetiredSwitchValues),
         MakeEntry(RetiredNaturalCadenceFamily, RetiredSwitchValues),
+        MakeEntry(RetiredNaturalReactionContextsFamily, RetiredSwitchValues),
         MakeEntry(RetiredMatchLogEnableFamily, RetiredSwitchValues),
         MakeEntry(RetiredPvpGearEnableFamily, RetiredSwitchValues),
         MakeEntry(RetiredPvpWearFamily, RetiredSwitchValues),
