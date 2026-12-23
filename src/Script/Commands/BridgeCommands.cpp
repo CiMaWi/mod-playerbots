@@ -162,8 +162,8 @@ public:
     // Groups-2 GR20: a test's check of what the bridge reads of a bot, in the fixture check form ("FIXTURE check <bot>:
     // ok|gap, ...", a row of the scenario runner). Terms: <key>=<value> an open state key (ReadBotState's open; none:
     // absent, *: present), <topic>.<row>=<name>[/<word>...] an entry of the topic (name * any) whose text holds each
-    // word, <topic>.<row>#<value> an entry with that value; underscores read as spaces. Console only, like `bridge
-    // state`
+    // word, <topic>.<row>#<value> an entry with that value, follows=<name> whom the bot keeps with (FollowedBy, while
+    // its movement is told as follow; none: nobody); underscores read as spaces. Console only, like `bridge state`
     static bool HandleBridgeCheckCommand(ChatHandler* handler, PlayerIdentifier target, Tail terms)
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
@@ -195,7 +195,15 @@ public:
 
             std::string const want = term.substr(mark + 1);
             bool met = false;
-            if (dot == std::string::npos || dot > mark)
+            if (term.substr(0, mark) == "follows")
+            {
+                Player* bot = botAI->GetBot();
+                Player* followed =
+                    facts.follow ? ObjectAccessor::FindConnectedPlayer(ObjectGuid(PlayerbotBridge::FollowedBy(bot)))
+                                 : nullptr;
+                met = want == (followed ? followed->GetName() : "none");
+            }
+            else if (dot == std::string::npos || dot > mark)
             {
                 auto const found = std::find_if(facts.open.begin(), facts.open.end(),
                                                 [&term, mark](PlayerbotBridge::StateKey const& key)

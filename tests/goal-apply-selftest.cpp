@@ -5362,6 +5362,9 @@ int main()
         }
         Check(answer(BridgeOrder::Quest, [](BridgeFacts& f) { f.questInLog = false; }) == BridgeAnswer::NoSuchQuest,
               "a quest not in the log is no_such_quest (mutant: no no_such_quest)");
+        Check(answer(BridgeOrder::Quest, [](BridgeFacts& f) { f.companyAim = true; }) == BridgeAnswer::GoalHeld &&
+                  answer(BridgeOrder::GoTo, [](BridgeFacts& f) { f.companyAim = true; }) == BridgeAnswer::Done,
+              "a quest order for the company's own aim is goal_held, another order is not (mutant: no goal_held)");
         Check(answer(BridgeOrder::GoTo, [](BridgeFacts& f) { f.questInLog = false; }) == BridgeAnswer::Done &&
                   answer(BridgeOrder::Quest, [](BridgeFacts& f) { f.placeKnown = false; }) == BridgeAnswer::Done,
               "each order checks only its own facts");

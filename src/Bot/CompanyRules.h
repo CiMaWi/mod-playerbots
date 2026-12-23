@@ -189,6 +189,13 @@ inline bool StaysFor(bool reviewStays, uint32_t aimQuest, bool aimQuestOpen)
     return reviewStays || (aimQuest && aimQuestOpen);
 }
 
+// Groups-3 GC4 (GR.6): an order to do the quest the company aims at, still open, takes no member off the company's
+// plan: the person leads there. Another quest, or the aim's once it is done (its hand-in), is ordered as ever
+inline bool HoldsQuestOrder(uint32_t aimQuest, uint32_t quest, bool questOpen)
+{
+    return aimQuest && quest == aimQuest && questOpen;
+}
+
 // Groups-2 GR20 (follow in a company): the reach its plan pins the members within around the person while the person
 // asked them to follow (QuestGroupBoard::FollowReach), instead of QuestGroup PersonReachYards. A tuning value the
 // nights read: above the key's floor of 10 yards, so the pin still finds a node
@@ -310,6 +317,17 @@ inline bool AsksAfterEnd(bool returned, bool release, Kind ended, EndReason reas
 
 // Whether a bot takes a master at all (the accept, a real player's login beside it): never a random bot
 inline bool TakesMaster(Who bot) { return bot != Who::RandomBot; }
+
+// Groups-3 GC4: whom a bot follows, as its conversation is told: its master; without one, the group's leader for a bot
+// that takes a master, and for a random bot the person of its company who asked it to follow (`asked`: 0 while the
+// board holds no follow reach). 0 for nobody
+inline uint64_t Followed(Who bot, uint64_t master, uint64_t leader, uint64_t asked)
+{
+    if (master)
+        return master;
+
+    return TakesMaster(bot) ? leader : asked;
+}
 
 // The master a bot takes in its group (PlayerbotAI::FindNewMaster outside a battleground): none for a random bot;
 // upstream's for the others: the leader when a person or a self bot leads, else the first other person or self bot in

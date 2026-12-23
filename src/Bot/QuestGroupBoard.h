@@ -164,6 +164,8 @@ public:
     // instead of PersonReachYards (GroupRoute::Pin), until the group's board entry goes; a new plan is asked. World
     // thread (the bridge's follow); a group with no board entry yet gets one (its first plan keeps the reach)
     bool FollowReach(uint32 group, float yards);
+    // Groups-3 GC4: whether a follow reach holds for `group`. World thread
+    bool HasFollowReach(uint32 group) const;
     // Groups-2 GR18 (plan 3.6): a member's figures on its group's published plan (shared and alone, the join rule's
     // Member), for a person's ask into the group (CompanyRules::PersonJoins); false, `out` untouched: no plan holds
     // it. Any thread (one atomic load while no group has a board entry)

@@ -39,6 +39,7 @@
 #include "BridgeProfessionsTopic.h"
 #include "BridgeTexts.h"
 #include "CharacterCache.h"
+#include "CompanyRules.h"
 #include "CompanyWishes.h"
 #include "Creature.h"
 #include "DBCStores.h"
@@ -63,6 +64,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "QuestDef.h"
+#include "QuestGroupBoard.h"
 #include "RecordWords.h"
 #include "RouteService.h"
 #include "SkillPathLive.h"
@@ -1183,6 +1185,24 @@ std::vector<AroundEntry> ReadAround(Player* bot, PlayerbotAI* ai)
 }
 }  // namespace
 
+uint64_t FollowedBy(Player* bot)
+{
+    PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
+    Player* master = ai ? ai->GetMaster() : nullptr;
+    Group* group = bot->GetGroup();
+    uint64 asked = 0;
+    if (group)
+    {
+        uint32 const groupId = group->GetGUID().GetCounter();
+        GroupPurposeRules::Purpose const* company = GroupPurposeMgr::Instance().ByGroupNow(groupId);
+        if (company && company->kind == GroupPurposeRules::Kind::Company &&
+            QuestGroupBoard::Instance().HasFollowReach(groupId))
+            asked = ObjectGuid::Create<HighGuid::Player>(company->asker).GetRawValue();
+    }
+    return CompanyRules::Followed(GroupPurposeMgr::WhoIs(bot), master ? master->GetGUID().GetRawValue() : 0,
+                                  group ? group->GetLeaderGUID().GetRawValue() : 0, asked);
+}
+
 bool ReadBotState(ObjectGuid const& botGuid, ObjectGuid const& partnerGuid, BotStateFacts& facts)
 {
     facts = {};
@@ -1249,10 +1269,12 @@ bool ReadBotState(ObjectGuid const& botGuid, ObjectGuid const& partnerGuid, BotS
     }
     if (Player* master = ai->GetMaster(); master && master != bot)
         facts.masterName = master->GetName();
-    facts.follow = ai->HasStrategy("follow", BOT_STATE_NON_COMBAT);
+    // Both strategies are on by default; a random bot that follows nobody has them and still goes by its own plan
+    bool const ownPlan = !CompanyRules::TakesMaster(GroupPurposeMgr::WhoIs(bot)) && !FollowedBy(bot);
+    facts.follow = !ownPlan && ai->HasStrategy("follow", BOT_STATE_NON_COMBAT);
     facts.stay = ai->HasStrategy("stay", BOT_STATE_NON_COMBAT);
     facts.guard = ai->HasStrategy("guard", BOT_STATE_NON_COMBAT);
-    facts.grind = ai->HasStrategy("grind", BOT_STATE_NON_COMBAT);
+    facts.grind = !ownPlan && ai->HasStrategy("grind", BOT_STATE_NON_COMBAT);
     facts.passive = ai->HasStrategy("passive", BOT_STATE_NON_COMBAT);
     // Groups-2 GR20: the group's open keys (purpose, aim, wish, wish_state)
     facts.open = Topics::GroupKeys(GroupInputOf(bot));

@@ -560,6 +560,12 @@ void WiringTable()
           "wiring: each member's facts name its kind (offline by account)");
     Check(!TakesMaster(Who::RandomBot) && TakesMaster(Who::SelfBot) && TakesMaster(Who::AccountBot),
           "wiring: a random bot takes no master at the accept or a login; the others do");
+    Check(Followed(Who::RandomBot, 0, 1, 0) == 0, "followed: a random bot does not follow the leader of its company");
+    Check(Followed(Who::RandomBot, 0, 2, 1) == 1, "followed: once asked, a random bot follows the person who asked");
+    Check(Followed(Who::RandomBot, 3, 2, 1) == 3 && Followed(Who::AccountBot, 3, 2, 0) == 3,
+          "followed: a master comes first");
+    Check(Followed(Who::AccountBot, 0, 2, 0) == 2 && Followed(Who::SelfBot, 0, 2, 0) == 2,
+          "followed: a masterless bot that takes a master follows the leader");
 
     std::vector<WiredRow> const rows = {
         {"a person joins a bot-led questing pair",
@@ -1573,6 +1579,11 @@ void AimRules()
     Check(StaysFor(true, 0, false) && !StaysFor(false, 0, false), "stay: without an aim the review decides");
     Check(StaysFor(false, 52, true), "stay: the aim's quest still open keeps the member");
     Check(!StaysFor(false, 52, false), "stay: the aim's quest done or dropped: the review decides");
+
+    Check(HoldsQuestOrder(52, 52, true), "order: the company's open aim takes no member off the company's plan");
+    Check(!HoldsQuestOrder(52, 52, false), "order: the aim's quest done, its hand-in is ordered as ever");
+    Check(!HoldsQuestOrder(52, 60, true), "order: another quest is ordered as ever");
+    Check(!HoldsQuestOrder(0, 52, true) && !HoldsQuestOrder(0, 0, true), "order: a company without an elite aim");
 
     Check(!PersonInviteOpen(0, false, false), "invite: GroupInvitationPermission 0 declines a person's invitation");
     Check(PersonInviteOpen(1, false, false) && PersonInviteOpen(2, false, false), "invite: permission 1 or 2 opens");
