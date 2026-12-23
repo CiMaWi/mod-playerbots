@@ -308,6 +308,51 @@ void Add(QuestGather& input, std::unordered_set<uint64> const& wanted, BringFact
         }
 }
 
+// An ender that an item calls comes out where the bot uses the item, which many of them allow at the turn-in POI alone.
+// The baked floors have a POI only of quests with other work there, so such a point stands on the ground nearest to the
+// height of the spawn next to it
+void GroundCallPlaces(QuestGather& input)
+{
+    constexpr float NEAR_YARDS = 80.0f;
+    constexpr float RISE_YARDS = 10.0f;  // the ground is searched from so far above the spawn's height
+    std::unordered_set<uint32> called;
+    for (QuestCall const& call : input.calls)
+        if (call.ender)
+            called.insert(call.quest);
+    for (PoiInput& poi : input.pois)
+    {
+        if (poi.objectiveIndex != POI_TURNIN || !called.count(poi.questId) || poi.floors.size() != poi.points.size() ||
+            std::any_of(poi.floors.begin(), poi.floors.end(), [](float floor) { return std::isfinite(floor); }))
+            continue;
+        for (std::size_t i = 0; i < poi.points.size(); ++i)
+        {
+            auto const [x, y] = poi.points[i];
+            float best = NEAR_YARDS * NEAR_YARDS;
+            float z = NO_FLOOR;
+            auto const nearest = [&, x = x, y = y](auto const& spawns)
+            {
+                for (auto const& [guid, data] : spawns)
+                {
+                    float const dx = data.posX - x;
+                    float const dy = data.posY - y;
+                    if (data.mapid == poi.mapId && dx * dx + dy * dy < best)
+                    {
+                        best = dx * dx + dy * dy;
+                        z = data.posZ;
+                    }
+                }
+            };
+            nearest(sObjectMgr->GetAllCreatureData());
+            nearest(sObjectMgr->GetAllGOData());
+            if (!std::isfinite(z))
+                continue;
+            Map const* const map = sMapMgr->CreateBaseMap(poi.mapId);
+            float const ground = map ? map->GetHeight(x, y, z + RISE_YARDS) : INVALID_HEIGHT;
+            poi.floors[i] = ground > INVALID_HEIGHT ? ground : z;
+        }
+    }
+}
+
 // The points of the quest's objectives where the game refuses the item's spell are no places, unless it refuses all
 void KeepUsablePoints(QuestGather& input, uint32 questId, SpellInfo const& spell)
 {
@@ -398,6 +443,8 @@ void GatherCalls(QuestGather& input)
     input.calls.erase(std::unique(input.calls.begin(), input.calls.end(),
                                   [&order](QuestCall const& a, QuestCall const& b) { return order(a) == order(b); }),
                       input.calls.end());
+
+    GroundCallPlaces(input);
 
     std::set<std::tuple<uint32, uint32, bool>> clicked;  // quest, object, ender
     for (auto const& [entry, info] : *sObjectMgr->GetGameObjectTemplates())
