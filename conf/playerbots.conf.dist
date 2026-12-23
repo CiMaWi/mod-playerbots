@@ -1765,7 +1765,9 @@ Playerbots.Company.KnowScore = 60
 # Also: .playerbots ladder teams [pinned|busy] (the teams in memory with rating, MMR, members online, time hosted,
 # busy and pinned), pin <arenaTeamId> [minutes] (a GM pin, test aid; 0 unpins), drain (no arena team member queues;
 # queued members and running matches carry on; not kept over a restart) and undrain. Meant for the hub's ladder
-# tooling. With Playerbots.Ladder.Role = 0 the commands refuse.
+# tooling. The commands refuse with Playerbots.Ladder.Role = 0, and with CharacterDatabase.WorkerThreads or
+# PlayerbotsDatabase.WorkerThreads above 1: a second worker could still be writing a member after the team was
+# reported saved.
 #
 # Ladder role of this server (0 = off, 1 = main, 2 = arena instance). Read at startup.
 # 0 (default): as without the option; the moves are off.

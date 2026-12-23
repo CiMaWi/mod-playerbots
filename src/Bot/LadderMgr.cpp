@@ -16,6 +16,7 @@
 #include "BotArenaTeams.h"
 #include "CharacterCache.h"
 #include "Chat.h"
+#include "Config.h"
 #include "DatabaseEnv.h"
 #include "GameTime.h"
 #include "Group.h"
@@ -78,10 +79,21 @@ char const* RoleName(uint32 role)
     }
 }
 
-constexpr char const* MovesOffText = "Ladder moves are off (needs Playerbots.Ladder.Role = 1 or 2)";
+constexpr char const* MovesOffText =
+    "Ladder moves are off (needs Playerbots.Ladder.Role = 1 or 2, and CharacterDatabase.WorkerThreads and "
+    "PlayerbotsDatabase.WorkerThreads = 1)";
+
+// The save barrier of a departure is a query queued behind the writes: it proves them done only while one worker runs
+// a database's queue in order. The pools read their settings once, at the start.
+bool OneWorkerPerDatabase()
+{
+    static bool const one = sConfigMgr->GetOption<uint8>("CharacterDatabase.WorkerThreads", 1) == 1 &&
+                            sConfigMgr->GetOption<uint8>("PlayerbotsDatabase.WorkerThreads", 1) == 1;
+    return one;
+}
 }  // namespace
 
-bool LadderMgr::MovesOn() { return sPlayerbotAIConfig.Ladder.Role != LADDER_ROLE_OFF; }
+bool LadderMgr::MovesOn() { return sPlayerbotAIConfig.Ladder.Role != LADDER_ROLE_OFF && OneWorkerPerDatabase(); }
 
 void LadderMgr::LoadRoster()
 {
@@ -90,6 +102,9 @@ void LadderMgr::LoadRoster()
     uint32 const role = sPlayerbotAIConfig.Ladder.Role;
     if (role == LADDER_ROLE_OFF || _rosterLoaded)
         return;
+
+    if (!MovesOn())
+        LOG_ERROR("server.loading", "{}", MovesOffText);
 
     _rosterLoaded = true;
     _hostedOnly = role == LADDER_ROLE_ARENA;
@@ -403,7 +418,7 @@ void LadderMgr::UpdateDeparting(uint32 teamId, Move& move)
     SetState(move, State::Saving);
     move.Note = Acore::StringFormat("<{}> rating {} dropped; waits for the save barrier", name, rating);
 
-    // One async worker per DB (CharacterDatabase and PlayerbotsDatabase.WorkerThreads = 1): FIFO, so each answer
+    // One async worker per DB (OneWorkerPerDatabase): FIFO, so each answer
     // follows every write queued before it; the playerbots DB one covers the loadout store's rows (a grant)
     _queryProcessor.AddCallback(
         CharacterDatabase.AsyncQuery("SELECT 1")
