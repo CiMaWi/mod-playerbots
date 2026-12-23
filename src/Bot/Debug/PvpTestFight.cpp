@@ -15,6 +15,7 @@
 #include <set>
 
 #include "AiFactory.h"
+#include "ArenaCcSpells.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "DBCStores.h"
@@ -313,8 +314,7 @@ public:
         if (!caster || caster == unit || !caster->IsHostileTo(unit))
             return;
 
-        botAI->CountPvpTestReceivedCc(
-            static_cast<uint32>(GetDiminishingReturnsGroupForSpell(aura->GetSpellInfo(), false)));
+        botAI->CountPvpTestReceivedCc(static_cast<uint32>(CcAuraGroup(aura)));
     }
 
     void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override { _stats.OnDamage(attacker, victim, damage); }

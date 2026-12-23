@@ -20,6 +20,7 @@
 #include "Battleground.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
+#include "CastPayNow.h"
 #include "CcState.h"
 #include "CombatTarget.h"
 #include "ControlAuras.h"
@@ -154,9 +155,10 @@ bool CcFormTakes(Player const* bot, SpellInfo const* info)
 }
 
 // The rows the bot can start now: known, off cooldown, not waiting after a failed cast, a finisher with combo points
-// on some target (comboMask; CcComboRowsOn keeps it only with points on the CC target), a spell the core takes in the
-// bot's form (CcFormTakes: bash in bear form, maim in cat form; a refused cast would back the row off). A druid does
-// not leave the tree of life for a control: measured, it heals less by more than the control is worth
+// on some target (comboMask; CcComboRowsOn keeps it only with points on the CC target), a spell it can pay now and the
+// core takes in the bot's form (CcFormTakes: bash in bear form, maim in cat form; a refused cast would back the row
+// off). A druid does not leave the tree of life for a control: measured, it heals less by more than the control is
+// worth
 CcRowMask CcReadyRows(Player* bot, CcBotState& state, uint32 nowMs, CcRowMask& comboMask)
 {
     comboMask = 0;
@@ -172,7 +174,7 @@ CcRowMask CcReadyRows(Player* bot, CcBotState& state, uint32 nowMs, CcRowMask& c
             continue;
 
         SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
-        if (!info || !CcFormTakes(bot, info))
+        if (!info || !CcFormTakes(bot, info) || !CanPayNow(bot, info))
             continue;
 
         if (info->NeedsComboPoints())
@@ -973,7 +975,14 @@ bool CcReadyTrigger::IsActive()
     CcRefreshTable(bot, state, nowMs);
     CcRowMask comboMask = 0;
     CcRowMask ready = CcReadyRows(bot, state, nowMs, comboMask);
-    // Under an enemy's interrupt only what goes at once: a stopped cast locks the school out
+    // On the move only what goes at once; a wait that has begun goes on
+    if (ready && bot->isMoving())
+    {
+        ready = CcInstantRows(bot, state, ready);
+        if (!ready)
+            return false;
+    }
+    // Under an enemy's interrupt too: a stopped cast locks the school out
     if (ready && CcCastStopped(botAI, bot))
         ready = CcInstantRows(bot, state, ready);
     state.ReadyMask = ready;
@@ -1191,12 +1200,9 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
         if (!(ready & bit))
             continue;
 
-        // The last test is not the trigger's: without the mana the walk would be for nothing
         SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
         bool const needsForm = info->Stances && !info->HasAttribute(SPELL_ATTR2_ALLOW_WHILE_NOT_SHAPESHIFTED);
-        if (CC_OPTIONS[index].NeedsStealth || needsForm || botAI->LeftOutSpell(info->Id) ||
-            (info->PowerType == POWER_MANA &&
-             info->CalcPowerCost(bot, info->GetSchoolMask()) > static_cast<int32>(bot->GetPower(POWER_MANA))))
+        if (CC_OPTIONS[index].NeedsStealth || needsForm || botAI->LeftOutSpell(info->Id))
             ready &= ~bit;
     }
 
