@@ -3224,7 +3224,6 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
             StopLeft(bot, store, fight, other, why, now);
         }
     }
-    }
     if (!SteeringRules::Active(store.list))
     {
         if (!store.fightArmed)
