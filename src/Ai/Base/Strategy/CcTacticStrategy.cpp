@@ -2155,7 +2155,13 @@ void TacticInterruptStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 bool CcMattersTrigger::IsActive() { return CcBreakAnswer(botAI) != CcBreaker::None; }
 
-bool PvpTrinketAction::isUseful() { return CcBreakAnswer(botAI) == CcBreaker::Trinket; }
+// The old tactic's answer where it is on, else the table row's rule has decided (VR5)
+bool PvpTrinketAction::isUseful()
+{
+    if (botAI->TacticEnabledHere(TacticId::Trinket))
+        return CcBreakAnswer(botAI) == CcBreaker::Trinket;
+    return Live::FightsPlayers(bot) && CcTrinketReady(bot, botAI->GetTactics().GetCcState());
+}
 
 bool PvpTrinketAction::Execute(Event /*event*/)
 {

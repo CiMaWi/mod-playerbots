@@ -55,6 +55,10 @@ struct Pick
     uint32 atMs = 0;
 };
 
+// Whether a freeing tool is spent on what holds the bot in a fight with players (VR5, BreakRules). `frees`: the tool's
+// mechanics; `cooldownMs`: until it could be used again. Writes a survive decision when the answer for a hold changes
+bool BreaksFree(PlayerbotAI* botAI, uint64 frees, uint32 cooldownMs);
+
 // The first Defensive or self-heal row of the bot's table that is due, ready and fits the use. It answers while the
 // non-combat engine runs too. One answer per tick; it presses nothing
 Pick PickFor(PlayerbotAI* botAI, Use use);

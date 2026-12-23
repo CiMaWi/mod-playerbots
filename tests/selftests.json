@@ -1929,6 +1929,13 @@
             "success": "answer-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "break-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival"
+            ],
+            "success": "break-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "live-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Survival"

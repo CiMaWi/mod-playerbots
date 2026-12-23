@@ -1020,10 +1020,24 @@ uint32 SpellIdOf(AiObjectContext* context, std::string_view action)
 class FreeRowTrigger : public Trigger
 {
 public:
-    FreeRowTrigger(PlayerbotAI* botAI, uint64 rowFrees) : Trigger(botAI, "free row"), frees(rowFrees) {}
+    // spell: the tool's, whose cooldown tells what it costs to spend (VR5)
+    FreeRowTrigger(PlayerbotAI* botAI, uint64 rowFrees, std::string const& spell)
+        : Trigger(botAI, "free row"),
+          frees(rowFrees),
+          spellId(botAI->GetAiObjectContext()->GetValue<uint32>("spell id", spell))
+    {
+    }
 
     bool IsActive() override
     {
+        if (Live::FightsPlayers(bot))
+        {
+            uint32 const id = spellId->Get();
+            return (!id || !bot->GetSpellHistory()->HasCooldown(id)) &&
+                   Survival::BreaksFree(botAI, frees, id ? CooldownOf(id) : TRINKET_COOLDOWN_MS);
+        }
+        if (!spellId->Get())
+            return false;  // the worn PvP trinket is for players only
         // O(1) first: the aura lists are walked only while the bot is held
         if (!bot->HasUnitState(UNIT_STATE_CONTROLLED) && !bot->HasAuraType(SPELL_AURA_MOD_ROOT) &&
             !bot->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED))
@@ -1050,6 +1064,14 @@ public:
     }
 
 private:
+    static constexpr uint32 TRINKET_COOLDOWN_MS = 120000;
+
+    static uint32 CooldownOf(uint32 id)
+    {
+        SpellInfo const* const info = sSpellMgr->GetSpellInfo(id);
+        return info ? std::max(info->RecoveryTime, info->CategoryRecoveryTime) : 0;
+    }
+
     static constexpr size_t MAX_HOLDS = 8;
     static constexpr std::array<AuraType, 5> HOLD_AURAS = {SPELL_AURA_MOD_STUN, SPELL_AURA_MOD_FEAR,
                                                            SPELL_AURA_MOD_CONFUSE, SPELL_AURA_MOD_ROOT,
@@ -1081,6 +1103,7 @@ private:
     }
 
     uint64 frees;
+    Value<uint32>* spellId;
 };
 }  // namespace
 
@@ -1137,7 +1160,7 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, st
             break;
         case spec::Kind::MoveTool:
             if (row.purpose == spec::Purpose::Free)
-                owned(new FreeRowTrigger(botAI, row.frees));  // the freeing rule (CF.191)
+                owned(new FreeRowTrigger(botAI, row.frees, spell));  // the freeing rule (CF.191)
             else
                 rule.registered = row.purpose == spec::Purpose::Close ? "enemy out of melee" : "enemy is close";
             break;
