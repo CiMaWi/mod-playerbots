@@ -65,7 +65,7 @@ struct Rules
 {
     int CrewHands = 3;       // sent to the engines of one park at a time
     int GraveyardHands = 3;  // for one that is open
-    int BombHands = 2;       // while no engine is there
+    int BombHands = 6;       // while no engine is there: a gate takes about nine of them
     int Gunners = 2;         // at a gate
     int RelicGuards = 2;     // once the last line but one is down
     float LaneWorth = 3.0f;  // enemies the damaged gate may have more than the other

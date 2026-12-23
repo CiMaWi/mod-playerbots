@@ -22,6 +22,7 @@ using namespace BgSide;
 
 constexpr uint32 OPENS = 21651;  // the cast every banner takes
 constexpr uint32 GUN_SHOT = 49872;
+constexpr uint32 BOMB = 39213;  // the item one carries
 constexpr uint32 HURLS_BOULDER = 52338;
 constexpr float GUN_YARDS = 70.0f;
 
@@ -109,6 +110,8 @@ bool StrandTaskAction::Execute(Event /*event*/)
         }
         case TaskKind::Gunner:
             return Man(strand, Strand::GUNS[place][0], Strand::GUNS[place][1]) || GoTo(strand, task->At, atSpot);
+        case TaskKind::CarryBomb:
+            return CarryBomb(strand, *task);
         case TaskKind::HuntEngine:
             return Hunt(strand, *task) || GoTo(strand, task->At, atSpot);
         default:
@@ -238,10 +241,68 @@ bool StrandTaskAction::Hunt(BattlegroundSA& strand, Task const& task)
     return engine && Straight(At(*engine), task.At) < AT_PLACE && Attack(engine);
 }
 
+// From the nearest heap that no closed line hides to the foot of the gate
+bool StrandTaskAction::CarryBomb(BattlegroundSA& strand, Task const& task)
+{
+    constexpr float atGate = 8.0f;
+    Point const gate = Strand::ObjectAt(Strand::GATE_OBJECTS[task.Key.Place]);
+    if (Item* const bomb = bot->GetItemByEntry(BOMB))
+    {
+        if (GoTo(strand, gate, atGate))
+            return true;
+
+        if (Straight(At(*bot), gate) > atGate + CONTACT_DISTANCE || !bot->IsStopped())
+            return false;
+
+        SpellCastTargets targets;
+        targets.SetUnitTarget(bot);
+        bot->CastItemUseSpell(bomb, targets, 1, 0);
+        return true;
+    }
+
+    // West of a line of gates lies what it hides
+    size_t line = 0;
+    while (line < Strand::LINES.size() && (Strand::IsBroken(strand, Strand::LINES[line].first) ||
+                                           Strand::IsBroken(strand, Strand::LINES[line].second)))
+        ++line;
+
+    constexpr std::array<float, 4> hides = {1450.0f, 1250.0f, 1060.0f, 890.0f};
+    GameObject* nearest = nullptr;
+    float least = std::numeric_limits<float>::max();
+    for (uint32 number = BG_SA_BOMB; number < BG_SA_MAXOBJ; ++number)
+    {
+        GameObject* const heap = bot->GetMap()->GetGameObject(strand.BgObjects[number]);
+        if (!heap || !heap->isSpawned() || (line < hides.size() && heap->GetPositionX() < hides[line]) ||
+            bot->GetExactDist2d(heap) + heap->GetExactDist2d(gate.X, gate.Y) >= least)
+            continue;
+
+        least = bot->GetExactDist2d(heap) + heap->GetExactDist2d(gate.X, gate.Y);
+        nearest = heap;
+    }
+
+    if (!nearest)
+        return GoTo(strand, task.At, atGate);
+
+    if (!bot->IsWithinDistInMap(nearest, INTERACTION_DISTANCE))
+        return GoTo(strand, At(*nearest), CONTACT_DISTANCE);
+
+    if (bot->IsMounted())
+        bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+
+    if (bot->IsInDisallowedMountForm())
+        bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
+
+    WorldPacket packet(CMSG_GAMEOBJ_USE);
+    packet << nearest->GetGUID();
+    bot->GetSession()->HandleGameObjectUseOpcode(packet);
+    return true;
+}
+
+// The relic hangs high above the floor, so its own box says who reaches it
 bool StrandTaskAction::Click(GameObject* object)
 {
     if (!object || !object->isSpawned() || object->HasGameObjectFlag(GO_FLAG_NOT_SELECTABLE) ||
-        !bot->IsWithinDistInMap(object, INTERACTION_DISTANCE))
+        !object->IsWithinDistInMap(bot))
         return false;
 
     if (bot->IsMounted())
