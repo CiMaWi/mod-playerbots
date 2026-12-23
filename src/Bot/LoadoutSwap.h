@@ -39,8 +39,8 @@ LoadoutRules::SwapStep Converge(Player* bot, int8_t want = -1, uint32_t id = 0, 
 // Any thread (the battleground hooks run on the map's): queues one world-thread Converge for a bot
 void QueueConverge(Player* bot);
 
-// World thread: queues the swap to a group once the bot's place wants that group and the bot is able. False while that
-// still has to be waited for
+// World thread: swaps to a group once the bot's place wants that group and the bot is able. False while that still has
+// to be waited for
 bool ConvergeWhenAble(Player* bot, uint8_t group);
 
 // The bot's own map thread, at each map arrival: queues Converge only when the active group is not the wanted one

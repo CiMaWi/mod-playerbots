@@ -13,6 +13,7 @@
 
 namespace ai::paladin
 {
+// The first ranks: a check asks for the whole chain
 static constexpr uint32 SPELL_HAND_OF_PROTECTION = 1022;
 static constexpr uint32 SPELL_HAND_OF_SALVATION = 1038;
 static constexpr uint32 SPELL_HAND_OF_FREEDOM = 1044;
@@ -38,6 +39,7 @@ inline bool OwnLayOnHandsRefused(Unit const* bot)
     return ShieldRefused(bot) || bot->HasAura(SPELL_IMMUNE_SHIELD_MARKER);
 }
 
+// A target holds one Hand of a paladin: the next one ends it, also an immunity
 inline bool HasHandFromCaster(Unit* target, Unit* caster, std::initializer_list<uint32> spellIds)
 {
     if (!target || !caster)
@@ -45,7 +47,7 @@ inline bool HasHandFromCaster(Unit* target, Unit* caster, std::initializer_list<
 
     for (uint32 spellId : spellIds)
     {
-        if (target->HasAura(spellId, caster->GetGUID()))
+        if (target->GetAuraOfRankedSpell(spellId, caster->GetGUID()))
             return true;
     }
 

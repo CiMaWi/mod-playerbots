@@ -1,0 +1,97 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#include "FlightTools.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include "AiObjectContext.h"
+#include "FlightToolRules.h"
+#include "LeapLanding.h"
+#include "ObjectAccessor.h"
+#include "Player.h"
+#include "PlayerbotAI.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+#include "SurvivalPick.h"
+
+namespace FlightTools
+{
+namespace
+{
+using FlightToolRules::Runner;
+using FlightToolRules::Tool;
+
+// Faster on its feet than passive talents make it: a sprint or the like is on
+constexpr float SPED_UP_RATE = 1.25f;
+// A leap goes where the bot looks: the pursuer must be behind it
+constexpr float BEHIND_ARC = 1.2f * static_cast<float>(M_PI);
+
+Runner RunnerOf(Player* bot, Unit const* pursuer)
+{
+    Runner runner;
+    runner.playerClass = bot->getClass();
+    runner.yards = pursuer ? bot->GetDistance(pursuer) : 0.0f;
+    runner.moves = bot->isMoving() && pursuer && !bot->HasInArc(BEHIND_ARC, pursuer);
+    runner.slowed = bot->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED) || bot->HasAuraType(SPELL_AURA_MOD_ROOT);
+    ShapeshiftForm const form = bot->GetShapeshiftForm();
+    runner.faster = form == FORM_TRAVEL || form == FORM_GHOSTWOLF || bot->GetSpeedRate(MOVE_RUN) > SPED_UP_RATE;
+    runner.cat = form == FORM_CAT;
+    runner.underSky = bot->IsOutdoors();
+    return runner;
+}
+
+// The tool's spell when the bot can press it on the run, else 0
+uint32 ReadySpell(PlayerbotAI* botAI, Player* bot, Tool const& tool)
+{
+    uint32 const spell = botAI->GetAiObjectContext()->GetValue<uint32>("spell id", tool.spell)->Get();
+    SpellInfo const* const info = spell ? sSpellMgr->GetSpellInfo(spell) : nullptr;
+    // Some are instant by a talent only
+    return info && !info->CalcCastTime(bot) && Survival::Ready(bot, spell) ? spell : 0;
+}
+}  // namespace
+
+bool Ready(PlayerbotAI* botAI)
+{
+    Player* const bot = botAI->GetBot();
+    Runner const runner = RunnerOf(bot, nullptr);
+    return std::any_of(FlightToolRules::TOOLS.begin(), FlightToolRules::TOOLS.end(), [&](Tool const& tool)
+                       { return FlightToolRules::Serves(tool, runner) && ReadySpell(botAI, bot, tool); });
+}
+
+Pressed Guard(PlayerbotAI* botAI)
+{
+    Player* const bot = botAI->GetBot();
+    // One that hid would show itself again
+    if (bot->HasUnitState(UNIT_STATE_CASTING) || bot->HasStealthAura())
+        return {};
+    Survival::Pick const pick = Survival::PickFor(botAI, Survival::Use::Flight);
+    Unit* const target = pick.spellId ? ObjectAccessor::GetUnit(*bot, pick.target) : nullptr;
+    if (!target || !botAI->CanCastSpell(pick.spellId, target) || !botAI->CastSpell(pick.spellId, target))
+        return {};
+    return {pick.spellId, "guard", pick.reason};
+}
+
+Pressed Away(PlayerbotAI* botAI, Unit* pursuer)
+{
+    Player* const bot = botAI->GetBot();
+    if (bot->HasUnitState(UNIT_STATE_CASTING))
+        return {};
+    Runner const runner = RunnerOf(bot, pursuer);
+    for (int next = FlightToolRules::Next(runner, 0); next != FlightToolRules::NONE;
+         next = FlightToolRules::Next(runner, static_cast<std::size_t>(next) + 1))
+    {
+        Tool const& tool = FlightToolRules::TOOLS[next];
+        uint32 const spell = ReadySpell(botAI, bot, tool);
+        if (tool.way == FlightToolRules::Way::Leap && spell && !LeapLanding::Holds(bot, pursuer, spell))
+            continue;
+        if (spell && botAI->CanCastSpell(spell, bot) && botAI->CastSpell(spell, bot))
+            return {spell, "away", FlightToolRules::Word(tool.way)};
+    }
+    return {};
+}
+}  // namespace FlightTools

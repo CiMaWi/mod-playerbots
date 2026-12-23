@@ -545,8 +545,8 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(PopulationRetireFamily, 4, "Population retire");
         visit(PopulationStreamFamily, 4, "Population stream");
         visit(PopulationFollowFamily, 1, "Population follow");
-        visit(WorldPvpFamily, 7, "World PvP");
-        visit(WorldPvpEnthusiasmFamily, 33, "World PvP enthusiasm");
+        visit(WorldPvpFamily, 4, "World PvP");
+        visit(WorldPvpEnthusiasmFamily, 39, "World PvP enthusiasm");
         visit(WorldTravelFamily, 19, "World travel");
         visit(PvpGearFamily, 5, "PvP gear");
         visit(ArenaRecruitFamily, 8, "Arena recruit");
@@ -1063,21 +1063,18 @@ void TestWorldFamilies()
     FakeReader pvpEmpty;
     LoadConfigFamily(WorldPvpFamily, pvp, pvpEmpty, warn);
     LoadConfigFamily(WorldPvpEnthusiasmFamily, pvp.Enthusiasm, pvpEmpty, warn);
-    Check(pvp.Enable && pvp.ScanYards == 40 && pvp.GhostSpiritHealerSeconds == 300 && pvp.Enthusiasm.Max == 100.0f &&
-              pvp.Enthusiasm.StartCost == 5.0f && pvp.Enthusiasm.BalanceBehind == 0.25f && pvp.FlagMargin == 0.0f &&
-              pvpEmpty.missingWarnings.size() == 5,
-          "world pvp: the defaults; Enable, Flag.Margin, the two hub-set ghost keys and RecoveryPerHour (the reload "
-          "test edits it) are listed");
+    Check(pvp.Enable && pvp.ScanYards == 40 && pvp.Enthusiasm.Max == 100.0f && pvp.Enthusiasm.StartCost == 5.0f &&
+              pvp.Enthusiasm.BalanceBehind == 0.25f && pvp.FlagMargin == 0.0f && pvpEmpty.missingWarnings.size() == 3,
+          "world pvp: the defaults; Enable, Flag.Margin and RecoveryPerHour (the reload test edits it) are listed");
     FakeReader pvpReader;
     pvpReader.values = {{"Playerbots.WorldPvp.ScanYards", "5000"},
-                        {"Playerbots.WorldPvp.GhostRecheckSeconds", "0"},
                         {"Playerbots.WorldPvp.Enthusiasm.Max", "5000"},
                         {"Playerbots.WorldPvp.Enthusiasm.JoinBase", "80"},
                         {"Playerbots.WorldPvp.Enthusiasm.BalanceLead", "0.2"},
                         {"Playerbots.WorldPvp.Flag.Margin", "12.5"}};
     uint32_t const pvpWarnings = LoadConfigFamily(WorldPvpFamily, pvp, pvpReader, warn) +
                                  LoadConfigFamily(WorldPvpEnthusiasmFamily, pvp.Enthusiasm, pvpReader, warn);
-    Check(pvpWarnings == 4 && pvp.ScanYards == 200 && pvp.GhostRecheckSeconds == 1 && pvp.Enthusiasm.Max == 100.0f &&
+    Check(pvpWarnings == 3 && pvp.ScanYards == 200 && pvp.Enthusiasm.Max == 100.0f &&
               pvp.Enthusiasm.JoinBase == 80.0f && pvp.Enthusiasm.BalanceLead == 0.75f && pvp.FlagMargin == 12.5f,
           "world pvp: whole numbers clamp; a float out of range keeps its default (as pvpRange did); each warns");
     WorldPvpConfig badMargin;

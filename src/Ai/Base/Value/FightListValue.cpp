@@ -184,6 +184,13 @@ bool FightListValue::HandleCommand(ChatHandler* handler, PlayerbotAI* botAI, std
 
     Value<List>* const value = botAI->GetAiObjectContext()->GetValue<List>("fight list");
     value->Reset();
+    // A pet or summon of a named enemy may be in the list unnamed: which of them are out no test can say
+    std::map<std::string, std::uint8_t> const named = wanted;
+    auto const ofNamed = [&named](Unit* unit)
+    {
+        Player* const owner = unit && !unit->IsPlayer() ? unit->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+        return owner && named.contains(owner->GetName());
+    };
     std::string text;
     std::string wrong;
     for (Entry const& entry : value->Get())
@@ -194,7 +201,8 @@ bool FightListValue::HandleCommand(ChatHandler* handler, PlayerbotAI* botAI, std
         auto const want = wanted.find(name);
         if (want == wanted.end())
         {
-            wrong += Acore::StringFormat(" extra {}", name);
+            if (!ofNamed(unit))
+                wrong += Acore::StringFormat(" extra {}", name);
             continue;
         }
         if ((entry.why & want->second) != want->second)

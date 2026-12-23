@@ -16,6 +16,7 @@
 #include "AiFactory.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
+#include "BattleGroundTactics.h"
 #include "Battleground.h"
 #include "BattlegroundAV.h"
 #include "BattlegroundIC.h"
@@ -876,6 +877,12 @@ void PvpTestArenaJob::UpdateMonitor(bool slowTick)
         _fightStarted = true;
         _fightStartMs = _totalMs;
         SetCounting(true);
+        if (_params.OldStyle)
+        {
+            BGTactics::SetBotStrategies(_instanceId, {*_params.OldStyle, *_params.OldStyle});
+            LOG_INFO("playerbots", "Battleground instance {}: old play's strategy set to {} in place of the draw",
+                     _instanceId, *_params.OldStyle);
+        }
     }
 
     if (status == STATUS_IN_PROGRESS)

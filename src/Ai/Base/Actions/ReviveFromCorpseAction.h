@@ -87,6 +87,8 @@ public:
 
 private:
     bool Step();
+    // World PvP WP68: a walk away from a player ended and the bot is not clear yet: the next one is searched
+    void NextWalk();
 };
 
 #endif

@@ -189,6 +189,17 @@ void Forced()
     Check(!begins([](FS::Facts& f) { f.chaser.inSight = false; }), "a chaser never seen is not known");
     FS::Facts near = Begins(ring, 0.1f);
     Check(FS::Step(near, {}).state.stance != Stance::Circle, "a tenth of the way round is no lead");
+    // Close by across a small obstacle: in its strike, though the way round would do for one out of sight
+    FC::Ring const small = RingAt(2.6f);
+    FS::Facts strike = Begins(small, 0.27f);
+    FS::Result const seen = FS::Step(strike, {});
+    Check(strike.chaser.yards < strike.chaser.reach && seen.state.stance != Stance::Circle, "nor in its strike");
+    strike.nowMs += 200;
+    strike.chaser.looked = strike.chaser.inSight = false;
+    FS::Result const unlooked = FS::Step(strike, seen.state);
+    Check(unlooked.state.stance != Stance::Circle, "nor in a step that did not look for it");
+    Check(unlooked.state.chased.seenMs == seen.state.chased.seenMs && seen.state.chased.seenMs,
+          "... which forgets nothing");
     near.circlesAll = true;
     FS::Result const under = FS::Step(near, {});
     Check(under.state.stance == Stance::Circle && under.state.why == FS::Why::Reach, "circleall begins under strikes");

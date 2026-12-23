@@ -2063,7 +2063,8 @@ Playerbots.WorldTravel.Traits.AllowEdit = 0
 # enthusiasm (below) is above its fight line and no enemy player is in view, and takes it back when its enthusiasm falls
 # below that line, when it leaves a fight and when a player kills it. In a person's group it does as that person does.
 # Only a bot that wants to fight begins one, on any realm type. With 0 no bot raises its flag, the realm type sets it at
-# login as for other random bots, and no fight needs a choice. `.playerbots fight flag <bot>` shows a bot's flag.
+# login as for other random bots, no fight needs a choice, and no fight counts as lost (FleeLosing, below): a bot leaves
+# by its enthusiasm alone, when it gets away as its attackers stand. `.playerbots fight flag <bot>` shows a bot's flag.
 # (Range: 0-1.) Default: 1
 Playerbots.WorldPvp.Enable = 1
 
@@ -2087,23 +2088,17 @@ Playerbots.WorldPvp.Flag.Margin = 0
 # ends as escaped when the bot is out of PvP combat or half as far again as Flee.EscapeYards from every one of them;
 # as cornered when the nearest, within 10 yd, got no farther from it for Flee.CorneredSeconds (the best distance so
 # far, in steps of 1 yd: a bot that cannot shake a pursuer turns and fights; the time it cannot move, rooted or
-# stunned, does not count, and the measure starts again when it can move); or by its bound after Flee.BoundSeconds.
+# stunned, does not count, and the measure starts again when it can move), or for as long no ground led on in any
+# direction (blocked all round, or on the deck of a lift or a ship), however far off the nearest is, or for as
+# long the bot itself, free to move, stayed within 8 yd of one place; or by its bound after Flee.BoundSeconds.
 # After cornered or the bound it stands and fights and does not flee again in that PvP combat. A persistent bot in the
 # open world flees when it left its fight by its enthusiasm and an enemy player attacks it (Enthusiasm's thresholds,
 # below).
 # (Ranges: EscapeYards 1-2000; CorneredSeconds 1-600; BoundSeconds 1-600.) Defaults: 40, 6, 30
 
-# No camping (persistent bots in the open world). The ghost of a bot whose corpse has an enemy player (alive, of the
-# other team, flagged or not) within GhostEnemyYards waits as a ghost and checks again every GhostRecheckSeconds; once
-# the enemy has gone it runs to its corpse, and GhostSpiritHealerSeconds after its release (counted from the release,
-# never reset by a recheck) it takes the spirit healer instead. (Ranges: GhostEnemyYards 0-2000; GhostRecheckSeconds
-# 1-600; GhostSpiritHealerSeconds 0-86400.) Defaults: 40, 15, 300
-Playerbots.WorldPvp.GhostRecheckSeconds = 15
-Playerbots.WorldPvp.GhostSpiritHealerSeconds = 300
-
 # Enthusiasm (persistent bots in the open world; a bot enters a fight by it, `.playerbots fight enthusiasm <bot>`
-# shows it). Every bot has one value on a scale of 0 to Max points; it is not saved and starts at a random level at
-# login. While the bot is not engaged (in PvP combat with an enemy player) it rises by
+# shows it). Every bot has one value on a scale of 0 to Max points, saved with the bot; without a saved one it
+# starts at a random level. While the bot is not engaged (in PvP combat with an enemy player) it rises by
 # RecoveryPerHour points per hour of play; while engaged it falls by DepletionPerMinute points per minute times the
 # local balance's factor. A PvP death costs DeathEdit points at confidence 0, DeathEditConfident for the most
 # confident bot and DeathEditUnconfident for the least (linear between); a
@@ -2126,17 +2121,27 @@ Playerbots.WorldPvp.Enthusiasm.RecoveryPerHour = 15
 # target; - JoinFactionAttacked when the target attacks a player of the bot's faction, and up to
 # JoinFactionHelpfulness more for the bot most zealous for its faction (none for the least); - JoinGroupAttacked
 # when it attacks a member of the bot's group; + JoinGraveyard within GraveyardYards of a graveyard or spirit healer; -
+# JoinGrudge for a player who killed the bot (itself or its pet) in the last four hours of the server's clock; -
 # JoinObjective at an outdoor PvP objective it wants to hold; from - JoinBalanceMax when the bot's side clearly leads
 # to + JoinBalanceMax when it is clearly behind. It also needs its enthusiasm above its flee threshold (below) by what
 # an even fight drains in 20 s (DepletionPerMinute / 3: 6.67), so a bot that left does not enter again within seconds
 # where its join threshold lies lower. An engaged bot (in PvP combat, or holding an enemy player as its target) leaves
 # the fight when its enthusiasm falls below its flee threshold: FleeBase + FleeCaution x caution (below 0 it never
 # flees), FleeGroupHold lower while a living member of its group within GroupHoldYards yd is in PvP combat (the hold
-# fades as members flee or die). It leaves at once only when it gets away from every enemy player and pet that attacks
-# it (they cannot act, are out of reach, or are held or slowed, and the bot itself can move). Else it fights on until it
-# gets away, at most 30 s. Leaving, it drops its target and calls its pet off; it flees (Flee.*, above) when an enemy
-# player attacks it, else it resumes what it was doing; it and its pet leave alone every enemy player that does not
-# attack it until its PvP combat ends. A bot with a real master never leaves.
+# fades as members flee or die). Below it the bot leaves at once when nobody attacks it or when it has a real chance:
+# it gets away from every enemy player and pet that attacks it (they cannot act, are out of reach, or are held or slowed,
+# and the bot itself can move), it has an instant spell ready that would carry it away, or more attack it than it has
+# allies near to match. Else it fights on until it has one, at most 30 s. Leaving, it drops its target and calls its pet
+# off; it flees (Flee.*, above) when an enemy player attacks it, else it resumes what it was doing; it and its pet leave
+# alone every enemy player that does not attack it until its PvP combat ends. A bot with a real master never leaves.
+# A fight the bot is losing raises its flee threshold by up to FleeLosing points for the leave alone (none of it at
+# caution -1, all of it from 0 on). How far behind it is: the nearest attacker's health share less its own, plus
+# LosingPerFoe for every attacker beyond its side's number (itself, and each player of its group or with a PvP flag up
+# within GroupHoldYards). The term sets in at LosingFrom and is whole at LosingFull.
+# While its side is as many as the attackers it is only for a bot alone that has a chance to get away; below
+# LosingLeastHealth (a share of its own health) every bot fights on. A bot that leaves so keeps no more enthusiasm than
+# its plain flee threshold.
+# (Ranges: FleeLosing 0-1000; LosingLeastHealth 0-1; the other three 0-2.) Defaults: 90, 0.25, 0.35, 0.5, 0.15
 # (Ranges: all points 0-1000; AggressionJoinFactor 0-1; GroupHoldYards 0-2000.) Defaults: 60, 40, 0.25, 20, 30, 15,
 # 50, 40, 20, 30, 15, 20, 15, 40
 

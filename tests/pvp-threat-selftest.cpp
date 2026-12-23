@@ -15,12 +15,14 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "AwarenessRules.h"
 #include "PvpFlagRules.h"
 #include "PvpThreatRules.h"
 #include "SteeringRules.h"
+#include "ThreatWalkRules.h"
 
 using namespace WorldPvp;
 
@@ -117,6 +119,15 @@ void TestRule()
         Check(Why(facts, 80.0) == ThreatWhy::None && Why(facts, 0.0) == ThreatWhy::Unwilling,
               "rule: any other colour is the value's question");
     }
+    // WP62: whom the bot would start on for its grudge is no threat, and a bot below its line still keeps away
+    BotEnthusiasm grudging = Bot(80.0);
+    NoteKiller(grudging, 7, 1000, VALUES);
+    auto const against = [&](uint32_t guid, uint32_t nowSeconds, double value)
+    { return Why(Even(), value, 30.0f - GrudgePoints(grudging, guid, nowSeconds, VALUES)); };
+    Check(against(8, 1001, 80.0) == ThreatWhy::Outnumbered && against(7, 1001, 80.0) == ThreatWhy::None,
+          "grudge: outnumbered, a stranger is a threat and the killer none");
+    Check(against(7, 1000 + PvpKeep::KILLER_SECONDS, 80.0) == ThreatWhy::Outnumbered, "grudge: ends with the memory");
+    Check(against(7, 1001, 59.0) == ThreatWhy::Unwilling, "grudge: below its line the bot keeps away from the killer");
     bool asked = false;
     WhyThreat(Even(), Wish(0.0),
               [&asked]()
@@ -362,6 +373,15 @@ void TestHold()
     Check(wrap.notes[0].holds, "hold: over the clock's wrap");
 }
 
+// The look takes a threat from 70 yd on and lets it go at 90, so none comes and goes at the edge
+void TestNearBy()
+{
+    HeldThreat threat;
+    Check(!NearBy(threat, 71.0f) && NearBy(threat, 70.0f), "near: from the look's reach on");
+    Check(NearBy(threat, 90.0f) && NearBy(threat, 71.0f), "near: ... and kept a little farther out");
+    Check(!NearBy(threat, 91.0f) && !NearBy(threat, 80.0f), "near: ... until it is out of that too");
+}
+
 // The enemy whose fight the bot would join is no threat: the bot goes there itself
 void TestJoins()
 {
@@ -578,6 +598,128 @@ void TestSteering()
     met.unit.player = true;
     Check(!Steer::Takeable(met) && Steer::Moves(met), "steering: a player is never taken and moves on");
 }
+// --- WP68: giving the place up ---
+
+void TestPlaceWhy()
+{
+    PlaceFacts none;
+    Check(WhyGivesUp(none) == PlaceWhy::None, "place: no reason, it stays");
+    for (bool const shortened : {false, true})
+    {
+        std::string const way = shortened ? " (shortened)" : "";
+        uint32_t const by = shortened ? PLACE_SHORT : 1;
+        PlaceFacts facts;
+        facts.shortened = shortened;
+        facts.threatMs = PLACE_DRIVEN_MS / by;
+        Check(WhyGivesUp(facts) == PlaceWhy::None, "place: a threat near drives no bot with its flag down off" + way);
+        facts.flagged = true;
+        Check(WhyGivesUp(facts) == PlaceWhy::Driven, "place: ... but one with its flag up" + way);
+        --facts.threatMs;
+        Check(WhyGivesUp(facts) == PlaceWhy::None, "place: ... and not before the time" + way);
+        for (bool const flagged : {false, true})
+        {
+            PlaceFacts work;
+            work.shortened = shortened;
+            work.flagged = flagged;
+            work.coveredMs = PLACE_COVERED_MS / by;
+            Check(WhyGivesUp(work) == PlaceWhy::Covered, "place: covered work, whatever the flag" + way);
+            work.passes = true;
+            Check(WhyGivesUp(work) == PlaceWhy::None, "place: one that goes past the threats works on" + way);
+            work.passes = false;
+            --work.coveredMs;
+            Check(WhyGivesUp(work) == PlaceWhy::None, "place: covered, but not long enough" + way);
+        }
+        Check(PLACE_COVERED_MS / by + 2 * PLACE_LOOK_MS < SteeringRules::THREAT_PATIENCE_MS / by,
+              "place: judged two looks before the bot would go past" + way);
+    }
+    PlaceFacts left;
+    left.left = true;
+    left.passes = true;
+    Check(WhyGivesUp(left) == PlaceWhy::Left, "place: a fight it left");
+    Check(std::string_view(Word(PlaceWhy::Rose)) == "rose" && std::string_view(Word(PlaceWhy::Covered)) == "covered",
+          "place: the words of the rows");
+    Check(StaysHere(false, false) && !StaysHere(false, true) && !StaysHere(true, false) && !StaysHere(true, true),
+          "place: only a bot with its flag down and nothing elsewhere stays");
+}
+
+void TestPlaceBound()
+{
+    for (uint32_t const start : {0u, 5000u, 0xFFFFFFFFu - 20 * SECOND})
+    {
+        std::string const at = " from " + std::to_string(start);
+        PlaceMemo memo;
+        Check(MayGiveUp(memo, start) && !LeftFight(memo, start), "place: free at first" + at);
+        memo.leftMs = CoverStamp(start);
+        Check(LeftFight(memo, start + PLACE_LEFT_MS - 1) && !LeftFight(memo, start + PLACE_LEFT_MS + 1),
+              "place: a fight it left counts for its time" + at);
+        memo.stayMs = CoverStamp(start);
+        Check(!MayGiveUp(memo, start + PLACE_STAY_MS - 1) && MayGiveUp(memo, start + PLACE_STAY_MS + 1),
+              "place: after an answer that it stays it is not asked at once" + at);
+        memo.gaveUpMs = CoverStamp(start);
+        Check(!MayGiveUp(memo, start + PLACE_BOUND_MS - 1) && MayGiveUp(memo, start + PLACE_BOUND_MS + 1),
+              "place: one in the bound" + at);
+        PlaceMemo quiet;
+        Check(PlaceLookDue(quiet, start, true) && !PlaceLookDue(quiet, start + PLACE_QUIET_LOOK_MS - 1, true) &&
+                  PlaceLookDue(quiet, start + PLACE_LOOK_MS + 1) &&
+                  PlaceLookDue(quiet, start + PLACE_LOOK_MS + PLACE_QUIET_LOOK_MS + 2, true),
+              "place: a look less often while no threat is known" + at);
+        Check(WatchesPlace(false, false, true) && WatchesPlace(false, true, false) &&
+                  WatchesPlace(true, false, false) && !WatchesPlace(false, false, false),
+              "place: a flagged bot that stands looks round for itself" + at);
+        Check(PlaceLookDue(memo, start) && !PlaceLookDue(memo, start + PLACE_LOOK_MS - 1) &&
+                  PlaceLookDue(memo, start + PLACE_LOOK_MS + 1),
+              "place: a look at its cadence" + at);
+    }
+}
+
+void TestStay()
+{
+    ThreatMemo memo;
+    auto const none = [](HeldThreat const&, ThreatEnd) {};
+    ThreatFacts facts;
+    facts.flagged = true;
+    ThreatAnswer const holds{ThreatWhy::Unwilling, false};
+    for (uint32_t s = 0; s <= 60; s += 3)
+    {
+        BeginLook(memo, s * SECOND, none);
+        NoteThreat(memo, 7, facts, holds, 50.0f, s * SECOND);
+        if (s >= 30)
+            NoteThreat(memo, 8, facts, holds, 50.0f, s * SECOND);
+        EndLook(memo, true, s * SECOND, none);
+    }
+    Check(LongestStayMs(memo, 60 * SECOND) == 60 * SECOND, "stay: the longest of two, one unbroken stay");
+    Check(ThreatInPicture(memo, 60 * SECOND), "stay: in the picture");
+    Check(!LongestStayMs(memo, 60 * SECOND + THREAT_HOLD_MS) && !ThreatInPicture(memo, 60 * SECOND + THREAT_HOLD_MS),
+          "stay: an old picture says nothing");
+    BeginLook(memo, 63 * SECOND, none);
+    EndLook(memo, true, 63 * SECOND, none);
+    Check(!LongestStayMs(memo, 63 * SECOND) && !ThreatInPicture(memo, 63 * SECOND), "stay: gone");
+}
+
+void TestRetreat()
+{
+    constexpr float SIGHT = 100.0f;
+    CoverPoint const bot{0, 0, 0};
+    Cover one;
+    one.count = 1;
+    one.reachYards = 40.0f;
+    one.each[0] = {60, 0, 0};
+    Check(JudgeRetreat(Cover(), bot, {200, 0, 0}, SIGHT) == Retreat::Far, "retreat: no threat, any place");
+    Check(JudgeRetreat(one, bot, {60, 39, 0}, SIGHT) == Retreat::None, "retreat: no place in the reach");
+    Check(JudgeRetreat(one, bot, {220, 0, 0}, SIGHT) == Retreat::Past, "retreat: behind the threat");
+    Check(JudgeRetreat(one, bot, {-30, 0, 0}, SIGHT) == Retreat::Near, "retreat: away, but still seen");
+    Check(JudgeRetreat(one, bot, {-160, 0, 0}, SIGHT) == Retreat::Far, "retreat: away");
+    Check(JudgeRetreat(one, bot, {0, 160, 0}, SIGHT) == Retreat::Far, "retreat: to the side");
+    one.each[0] = {20, 0, 0};
+    Check(JudgeRetreat(one, bot, {-160, 0, 0}, SIGHT) == Retreat::Far, "retreat: out of a reach it stands in");
+    Check(JudgeRetreat(one, bot, {160, 0, 0}, SIGHT) == Retreat::Past, "retreat: not deeper into it");
+    one.count = 2;
+    one.each[1] = {-80, 0, 0};
+    Check(JudgeRetreat(one, bot, {-160, 0, 0}, SIGHT) == Retreat::Past, "retreat: another one stands there");
+    Check(JudgeRetreat(one, bot, {0, 160, 0}, SIGHT) == Retreat::Far, "retreat: out between two");
+    Check(Retreat::None < Retreat::Past && Retreat::Past < Retreat::Near && Retreat::Near < Retreat::Far,
+          "retreat: the better, the higher");
+}
 }  // namespace
 
 int main()
@@ -588,11 +730,16 @@ int main()
     TestSides();
     TestAgreement();
     TestHold();
+    TestNearBy();
     TestJoins();
     TestBetweenPictures();
     TestAmount();
     TestAwareness();
     TestSteering();
+    TestPlaceWhy();
+    TestPlaceBound();
+    TestStay();
+    TestRetreat();
     std::printf("pvp-threat: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

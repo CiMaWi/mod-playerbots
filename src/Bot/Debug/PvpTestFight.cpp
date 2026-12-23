@@ -11,6 +11,7 @@
 #include <cmath>
 #include <ctime>
 #include <limits>
+#include <optional>
 #include <set>
 
 #include "AiFactory.h"
@@ -35,6 +36,7 @@
 #include "PvpTestRoster.h"
 #include "Random.h"
 #include "RandomPlayerbotMgr.h"
+#include "RpgNavMeshSnap.h"
 #include "ScriptMgr.h"
 #include "SpellHistory.h"
 #include "SpellInfo.h"
@@ -589,7 +591,29 @@ bool PvpTestFightJob::PrepareSpots(PvpTestFightParams& params, size_t sideASize,
         {
             PvpTestFightRules::Place spot =
                 PvpTestFightRules::MemberSpot(place, params.Gap, params.Swap ? 1 - side : side, index, count);
-            float const ground = map->GetHeight(spot.X, spot.Y, spot.Z + slope + GroundSlack);
+            // the first question loads the grid, with the navmesh the second one asks
+            float ground = map->GetHeight(spot.X, spot.Y, spot.Z + slope + GroundSlack);
+            float x = spot.X;
+            float y = spot.Y;
+            float z = spot.Z;
+            NavMeshSnap::Result const mesh =
+                NavMeshSnap::Nearest(map, x, y, z, PvpTestFightRules::FloorAcross, slope + GroundSlack);
+            std::optional<float> floor;
+            if (mesh == NavMeshSnap::Result::Found)
+            {
+                floor = z;
+                // the floor under a roof or a tent, not its top
+                ground = map->GetHeight(spot.X, spot.Y, z + PvpTestFightRules::FloorHeight);
+            }
+
+            char const* const fault = PvpTestFightRules::SpotFault(mesh != NavMeshSnap::Result::Unknown, floor, ground);
+            if (fault && params.PlaceGiven)
+            {
+                error = Acore::StringFormat("Nobody can walk from {:.1f} {:.1f} on map {} (gap {:.0f}): {}", spot.X,
+                                            spot.Y, place.Map, params.Gap, fault);
+                return false;
+            }
+
             if (ground > INVALID_HEIGHT && std::fabs(ground - place.Z) <= slope + GroundSlack)
                 spot.Z = ground;
             else if (params.PlaceGiven)

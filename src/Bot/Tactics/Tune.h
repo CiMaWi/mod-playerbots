@@ -38,6 +38,10 @@
 //  target.healer: what a healing enemy is worth in the choice of a target (0: no more than another, below: less);
 //    for the bench's opponents
 //  target.keep: how much better another enemy must be before a bot leaves the one it fights; for the same
+//  keepoff.melee: how far a bot that keeps off enemies (tactic `keepoff`) stands from an enemy who fights at hand
+//  keepoff.spell: how far it stands from one who fights from afar (0: it does not mind him)
+//  back.yards: how much distance a step back from a held or slower enemy opens at most
+//  back.early: how far outside a slowed enemy player's reach a step back from him begins
 //  pace: 0 and the bot's presses have no mash gap and no hesitation (Pace.h): the arm without them of a comparison;
 //    counter: the trace's `press` rows
 //  overlook: how much more often than Overlook.h's lines say the bot overlooks what its spec table offers, 0 not at
@@ -54,6 +58,10 @@
     X(TargetKeep, "target.keep", "points", 0.0f, 300.0f)                        \
     X(HoldOff, "hold.off", Tune::ON_OFF, 0.0f, 1.0f)                            \
     X(KeepNear, "keep.near", Tune::ON_OFF, 0.0f, 1.0f)                          \
+    X(KeepOffMelee, "keepoff.melee", "yards", 0.0f, 35.0f)                      \
+    X(KeepOffSpell, "keepoff.spell", "yards", 0.0f, 45.0f)                      \
+    X(BackYards, "back.yards", "yards", 5.0f, 30.0f)                            \
+    X(BackEarly, "back.early", "yards", 0.0f, 15.0f)                            \
     X(Pace, "pace", Tune::ON_OFF, 0.0f, 1.0f)                                   \
     X(Overlook, "overlook", "times", 0.0f, 2.0f)                                \
     X(OverlookProc, "overlook.proc", Tune::ON_OFF, 0.0f, 1.0f)                  \

@@ -753,7 +753,8 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
             facts.executed = actionExecuted;
             facts.executedMove = executedMove;
             facts.layerMoves =
-                (Awareness::Fleeing(botAI) && !bot->movespline->Finalized()) || Steering::FightMoves(botAI);
+                ((Awareness::Fleeing(botAI) || Steering::FleesPlayers(botAI)) && !bot->movespline->Finalized()) ||
+                Steering::FightMoves(botAI);
             facts.casting = bot->IsNonMeleeSpellCast(false, false, true);
             facts.globalCooldown = botAI->forceRebuff.IsOnGlobalCooldown();
             facts.sightFailed = sightFailed;

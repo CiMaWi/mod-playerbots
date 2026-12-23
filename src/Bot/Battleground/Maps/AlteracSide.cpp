@@ -159,28 +159,27 @@ private:
     static Alterac::Rules NumbersOf(uint8 variant)
     {
         Alterac::Rules rules;
-        // One place after the other, with all who are free
-        if (variant >= 1)
+        switch (variant)
         {
-            rules.Window = 1;
-            rules.MiddleHands = 2;
-            rules.CaptainHands = 20;
+            case 1:  // whoever has nothing better goes for their captain first
+                rules.CaptainHands = 40;
+                break;
+            case 2:  // whoever rides back goes in one strong group
+                rules.RecallHands = 20;
+                rules.RecallMost = 0.6f;
+                rules.RecallsAsOne = true;
+                break;
+            case 3:
+                rules.TowersFirst = true;
+                break;
+            case 5:  // more for the captains, fewer in the middle, with company:10
+                rules.MiddleHands = 2;
+                rules.CaptainHands = 20;
+                rules.CaptainGuards = 10;
+                break;
+            default:
+                break;
         }
-
-        // And no farther than the next place until the last one has turned
-        if (variant == 2)
-            rules.FirmYards = 240.0f;
-        // All stay at the last one until it has turned
-        else if (variant == 3 || variant == 5)
-            rules.FirmYards = 1.0f;
-
-        // And some ride back for our captain
-        if (variant >= 4)
-            rules.CaptainGuards = 10;
-
-        // And whoever has nothing better goes for theirs
-        if (variant == 6)
-            rules.CaptainHands = 40;
 
         return rules;
     }

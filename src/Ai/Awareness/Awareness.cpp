@@ -45,7 +45,6 @@
 #include "GameTime.h"
 #include "GearLevelRules.h"
 #include "GenericSpellActions.h"
-#include "GhostWait.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Group.h"
@@ -68,7 +67,11 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "PvpCover.h"
+#include "PvpFlag.h"
+#include "PvpFlagRules.h"
 #include "PvpThreat.h"
+#include "PvpThreatRules.h"
 #include "ReachRule.h"
 #include "RouteService.h"
 #include "RpgMemos.h"
@@ -1125,13 +1128,18 @@ std::string SlotsText(AwarenessRules::UnitList const& list)
 }
 
 // The names in a list, sorted, comma separated, a space as `_`; `none` for empty
-std::string NamesText(Player* bot, Picture const& picture, AwarenessRules::UnitList const& list)
+// `leavesOut`: which units to pass over
+template <typename LeavesOut>
+std::string NamesText(Player* bot, Picture const& picture, AwarenessRules::UnitList const& list,
+                      LeavesOut const& leavesOut)
 {
     std::vector<std::string> names;
     for (std::uint8_t i = 0; i < list.size; ++i)
     {
         std::int16_t const ref = list.refs[i];
-        names.push_back(ref >= 0 && ref < picture.count ? NameOf(bot, picture.units[ref]) : bot->GetName());
+        bool const inPicture = ref >= 0 && ref < picture.count;
+        if (!inPicture || !leavesOut(picture.units[ref]))
+            names.push_back(inPicture ? NameOf(bot, picture.units[ref]) : bot->GetName());
     }
     std::sort(names.begin(), names.end());
     std::string text;
@@ -1139,6 +1147,33 @@ std::string NamesText(Player* bot, Picture const& picture, AwarenessRules::UnitL
         text += (text.empty() ? "" : ",") + name;
     std::replace(text.begin(), text.end(), ' ', '_');
     return text.empty() ? "none" : text;
+}
+
+std::string NamesText(Player* bot, Picture const& picture, AwarenessRules::UnitList const& list)
+{
+    return NamesText(bot, picture, list, [](Seen const&) { return false; });
+}
+
+// The names to hold against what a test asks for in `lists` under `word` (`helpers=` or `enemies=`): without the pets
+// and summons the test does not name, when it names their owner on that side or asks about him (`judged`)
+std::string AskedNamesText(Player* bot, Picture const& picture, AwarenessRules::UnitList const& list,
+                           std::uint64_t judged, std::string_view word, std::vector<std::string> const& lists)
+{
+    std::vector<std::string_view> asked;
+    for (std::string const& text : lists)
+        if (text.starts_with(word))
+            asked = Acore::Tokenize(std::string_view(text).substr(word.size()), ',', false);
+    auto const named = [&asked](std::string const& name)
+    { return std::find(asked.begin(), asked.end(), name) != asked.end(); };
+    auto const leavesOut = [&](Seen const& seen)
+    {
+        Unit* const unit = ObjectAccessor::GetUnit(*bot, ObjectGuid(seen.guid));
+        Player* const owner = unit && !unit->IsPlayer() ? unit->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+        std::string name = unit ? unit->GetName() : "";
+        std::replace(name.begin(), name.end(), ' ', '_');
+        return owner && !named(name) && (owner->GetGUID().GetRawValue() == judged || named(owner->GetName()));
+    };
+    return std::string(word) + NamesText(bot, picture, list, leavesOut);
 }
 
 // Who would join the named target, as `aw look` and `aw check` print it
@@ -1918,7 +1953,7 @@ std::string SortedNames(std::string_view word)
 }
 
 // `aw judge <bot> sides|target <unit>`: the call's answer about the unit PickUnit names (`self` the bot), as a line.
-// `lists`: the exact members the test wants, as SortedNames gives them
+// `lists`: the exact members the test wants, as SortedNames gives them; an unnamed pet of a named member is none
 static bool JudgeUnitCommand(ChatHandler* handler, PlayerbotAI* botAI, Player* bot, std::string_view word, bool sides,
                              std::vector<std::string_view> expect, std::vector<std::string> const& lists)
 {
@@ -1950,9 +1985,10 @@ static bool JudgeUnitCommand(ChatHandler* handler, PlayerbotAI* botAI, Player* b
                                    answer.helpers.size, SlotsText(answer.helpers), answer.enemies.size,
                                    SlotsText(answer.enemies));
         Picture const& judged = botAI->awareness->picture;
-        helpers = "helpers=" + NamesText(bot, judged, answer.helpers);
-        enemies = "enemies=" + NamesText(bot, judged, answer.enemies);
-        text += Acore::StringFormat(" | {} {}", helpers, enemies);
+        text += Acore::StringFormat(" | helpers={} enemies={}", NamesText(bot, judged, answer.helpers),
+                                    NamesText(bot, judged, answer.enemies));
+        helpers = AskedNamesText(bot, judged, answer.helpers, guid, "helpers=", lists);
+        enemies = AskedNamesText(bot, judged, answer.enemies, guid, "enemies=", lists);
         got = {answer.holds ? "holds" : "outweighed", helpers, enemies};
         expect.insert(expect.end(), lists.begin(), lists.end());
     }
@@ -4258,7 +4294,6 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
     facts.deathsInRow = std::max<std::uint32_t>(1, store.row);
     // The grave's facts stay at their defaults here (known, not at it): they decide only which step of the healer's
     // way or of the bound, which the spirit healer action asks again with them (NextOfDeadAtGrave)
-    memo.holdRecheckMs = 0;
     // The seconds as a ghost: from the corpse when it lies here, else from the death edge or the memo's first ask
     std::int64_t const now = static_cast<std::int64_t>(GetEpochTime().count());
     AwarenessRules::GhostClock clock;
@@ -4286,16 +4321,6 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
     }
     facts.corpseYards = bot->GetExactDist2d(corpse);
     facts.reclaimHere = corpse->IsWithinDistInMap(bot, CORPSE_RECLAIM_RADIUS, true);
-    // AW33b: world PvP's hold of the ghost is a fact only on a PvP realm (where its fight rules ask it, AW44); on a
-    // normal realm no enemy player's wait holds a ghost, and no hold's recheck sleeps past the bound
-    if (!facts.ownedByPlayer && sWorld->IsPvPRealm())
-    {
-        WorldPvp::GhostPlan const plan = WorldPvp::PlanGhostFor(botAI, corpse);
-        facts.playerHold = plan.step == WorldPvp::GhostStep::Corpse         ? AwarenessRules::PlayerHold::None
-                           : plan.step == WorldPvp::GhostStep::SpiritHealer ? AwarenessRules::PlayerHold::Healer
-                                                                            : AwarenessRules::PlayerHold::Wait;
-        memo.holdRecheckMs = plan.recheckMs;
-    }
     Player* leader = botAI->GetGroupLeader();
     if (leader && leader != bot)
     {
@@ -4333,6 +4358,12 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
         facts.winnerRises = AwarenessRules::WinnerRises(searched, afterWait, facts.worth);
         facts.best = memo.point;
         facts.atBest = AwarenessRules::AtBest(facts.best, bot->GetPositionX(), bot->GetPositionY());
+        // World PvP WP61: a ghost that players keep from its corpse takes its choice to fight back, whatever killed it:
+        // its flag then ends by the core's timer, and with it the longer reach
+        if (TestConstraints::GiveUpShortened(botAI->testConstraints))
+            facts.playerWaitSeconds /= AwarenessRules::PLAYER_WAIT_SHORT;
+        if (facts.best.onlyPlayers)
+            WorldPvp::Drop(botAI, WorldPvp::FlagReason::Willing);
     }
     return AskAndKeep(memo);
 }
@@ -4340,6 +4371,16 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
 DeadMemo const& NextOfDeadWalkFailed(PlayerbotAI* botAI)
 {
     DeadMemo& memo = OwnStore(botAI).dead;
+    if (AwarenessRules::WaitsWhereItStands(memo.facts, memo.last))
+    {
+        Player const* const bot = botAI->GetBot();
+        memo.facts =
+            AwarenessRules::StandingAtPoint(memo.facts, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+        memo.point = memo.facts.best;
+        memo.pointMs = std::max<std::uint32_t>(getMSTime(), 1);
+        memo.walk = {};
+        return AskAndKeep(memo);
+    }
     // AW50, Addendum 3: line 8's walk to look from the corpse that cannot go on is the look; any other walk has failed
     memo.facts = AwarenessRules::AfterWalkFailed(memo.facts, memo.last);
     memo.lookedAround = memo.lookedAround || memo.facts.lookedAround;
@@ -4578,7 +4619,8 @@ bool RecoverFactsOf(PlayerbotAI* botAI, AwarenessRules::RecoverFacts& facts)
     if (!store || !bot || !bot->IsAlive() || SidePlans::InMatch(bot) || botAI->HasGameClientMaster())
         return false;
     // AS15: the recovery runs after a flight's end as after a rise; the sickness counts for a bot that rose (AW41)
-    facts.resting = store->recovery.on;
+    // World PvP WP61: a bot that rose near a player it keeps away from walks off first
+    facts.resting = store->recovery.on && !(store->leaving.active && store->leaving.fromRise);
     facts.sick = store->rose && bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
     return true;
 }
@@ -5308,6 +5350,41 @@ bool LeaveDue(PlayerbotAI* botAI)
     return store && (judged || store->leaving.active) && botAI->GetBot() && botAI->GetBot()->IsAlive();
 }
 
+bool Leaves(PlayerbotAI const* botAI)
+{
+    Store const* const store = botAI->awareness.get();
+    return store && (store->leaveDue || store->leaving.active);
+}
+
+bool WalksFromPlayer(PlayerbotAI* botAI)
+{
+    Store const* const store = botAI->awareness.get();
+    return store && store->leaving.cause == AwarenessRules::LeaveCause::Player && LeaveWalks(botAI);
+}
+
+void BeginPlayerLeaving(PlayerbotAI* botAI, std::uint32_t mapId, float x, float y, bool fromRise)
+{
+    Leaving& leaving = OwnStore(botAI).leaving;
+    leaving = Leaving{};
+    leaving.active = true;
+    leaving.cause = AwarenessRules::LeaveCause::Player;
+    leaving.startMs = getMSTime();
+    leaving.originMap = mapId;
+    leaving.originX = x;
+    leaving.originY = y;
+    leaving.fromRise = fromRise;
+    if (fromRise)
+        Steering::Clear(botAI, Steering::Source::Recover);
+}
+
+void EndLeaving(PlayerbotAI* botAI)
+{
+    Store& store = OwnStore(botAI);
+    // The recovery's watch is armed anew where the bot is now (RecoveryTick)
+    store.recoverArm = store.recoverArm || (store.leaving.fromRise && store.recovery.on);
+    store.leaving = Leaving{};
+}
+
 bool LeaveWalks(PlayerbotAI* botAI)
 {
     Store const* const store = botAI->awareness.get();
@@ -5329,22 +5406,33 @@ void FindLeavePlace(PlayerbotAI* botAI)
     Leaving& leaving = store->leaving;
     leaving.searched = true;
     TravelGraph const& graph = TravelGraph::Instance();
-    if (!graph.IsReady() || bot->GetMapId() != store->roseMap)
+    if (!graph.IsReady() || bot->GetMapId() != leaving.originMap)
         return;
+    bool const fromPlayer = leaving.cause == AwarenessRules::LeaveCause::Player;
+    WorldPvp::Cover const threats = fromPlayer ? WorldPvp::LookForCover(botAI) : WorldPvp::Cover();
     std::uint8_t const level = static_cast<std::uint8_t>(std::min<std::uint32_t>(bot->GetLevel(), 255));
     float const bx = bot->GetPositionX();
     float const by = bot->GetPositionY();
     float best = AwarenessRules::LEAVE_SEARCH_YARDS;
+    WorldPvp::Retreat bestWay = WorldPvp::Retreat::Past;
     for (std::uint32_t const index : graph.NearestNodes(bot->GetMapId(), bx, by, bot->GetPositionZ(), LEAVE_NODES))
     {
         TravelGraphNode const& node = graph.GetNode(index);
         float const yards = AwarenessRules::PlanarDistance(bx, by, node.x, node.y);
-        if (node.waitStop || yards > best ||
-            AwarenessRules::PlanarDistance(store->roseX, store->roseY, node.x, node.y) <
+        WorldPvp::Retreat const way =
+            fromPlayer ? WorldPvp::JudgeRetreat(threats, {bx, by, bot->GetPositionZ()}, {node.x, node.y, node.z},
+                                                AwarenessRules::PICTURE_YARDS)
+                       : bestWay;
+        if (node.waitStop || yards > AwarenessRules::LEAVE_SEARCH_YARDS || way < bestWay ||
+            (way == bestWay && yards > best) ||
+            AwarenessRules::PlanarDistance(leaving.originX, leaving.originY, node.x, node.y) <
                 AwarenessRules::LEAVE_AWAY_YARDS ||
+            (leaving.walkedBefore && AwarenessRules::PlanarDistance(leaving.beforeX, leaving.beforeY, node.x, node.y) <
+                                         AwarenessRules::LEAVE_AWAY_YARDS) ||
             GroundAt(node.mapId, node.x, node.y, node.z, level, bot->GetTeamId()) == DangerRules::Ground::Deadly)
             continue;
         best = yards;
+        bestWay = way;
         leaving.placeFound = true;
         leaving.placeMap = node.mapId;
         leaving.placeX = node.x;
@@ -5419,6 +5507,11 @@ void JudgeLeave(PlayerbotAI* botAI)
                 // The leaving's steps follow from the next tick (LeaveStep, the action `leave danger`)
                 store->leaving = Leaving{};
                 store->leaving.active = true;
+                store->leaving.cause = cause;
+                store->leaving.startMs = store->roseMs;
+                store->leaving.originMap = store->roseMap;
+                store->leaving.originX = store->roseX;
+                store->leaving.originY = store->roseY;
                 return;
         }
 }

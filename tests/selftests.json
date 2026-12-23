@@ -726,6 +726,20 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "no-way-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Pvp"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "flight-tool-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Pvp"
+            ],
+            "success": "flight-tool-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "hinder-rules-selftest.cpp",
             "includes": [
                 "src/Ai/World/Pvp"
@@ -740,11 +754,38 @@
             "success": "opened-on-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "flee-entries-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Actions",
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "flee-entries: \\d+ passed, 0 failed"
+        },
+        {
             "file": "flee-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Actions"
             ],
             "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "flee-way-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Actions",
+                "src/Ai/Steering",
+                "{core}/src/common/Navigation",
+                "{core}/src/common",
+                "{core}/src/server/game/Movement/MovementGenerators",
+                "{core}/deps/recastnavigation/Detour/Include",
+                "{core}/deps/recastnavigation/Detour/Source"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "flee-way: \\d+ passed, 0 failed"
         },
         {
             "file": "team-activity-selftest.cpp",
@@ -837,11 +878,12 @@
             "success": "pvp-threat: \\d+ passed, 0 failed"
         },
         {
-            "file": "ghost-wait-selftest.cpp",
+            "file": "pvp-cover-selftest.cpp",
             "includes": [
-                "src/Ai/World/Pvp"
+                "src/Ai/World/Pvp",
+                "src/Ai/Steering"
             ],
-            "success": "\\d+ passed, 0 failed"
+            "success": "pvp-cover: \\d+ passed, 0 failed"
         },
         {
             "file": "fish-rules-selftest.cpp",

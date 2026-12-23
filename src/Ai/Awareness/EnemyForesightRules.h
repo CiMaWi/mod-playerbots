@@ -20,6 +20,7 @@
 namespace EnemyPictureRules
 {
 constexpr std::uint32_t MEDALLION = 42292;
+constexpr std::uint32_t EVERY_MAN = 59752;  // for Himself: a human's medallion
 
 // How much a tool decides a fight, and so whose clock is watched first. 0: it has no clock to watch
 constexpr std::uint8_t WeightOf(ToolRow const& row)
@@ -29,8 +30,8 @@ constexpr std::uint8_t WeightOf(ToolRow const& row)
     bool const longClock = row.longestS >= 120;
     if (row.kinds & Immunity)
         return 100;
-    if ((row.kinds & BigHeal) && (row.kinds & Defence))
-        return 95;  // Lay on Hands, Enraged Regeneration
+    if ((row.kinds & BigHeal) && row.longestS >= 600)
+        return 95;  // Lay on Hands
     if ((row.kinds & BreakControl) && !(row.kinds & (Burst | Defence)) && longClock)
         return 90;  // the medallion, Every Man for Himself, Will of the Forsaken
     if ((row.kinds & (Defence | BigHeal)) && longClock)
@@ -41,13 +42,38 @@ constexpr std::uint8_t WeightOf(ToolRow const& row)
         return 65;
     if ((row.kinds & (Stun | Fear | Disorient | Horror | Charm | Silence)) && row.longestS >= 45)
         return 55;
-    if (row.kinds & (Defence | Burst | StopSpell | BigHeal))
+    if ((row.kinds & (Defence | Burst | StopSpell | BigHeal)) ||
+        ((row.kinds & (Stun | Fear | Disorient | Horror | Silence)) && row.longestS >= 20))
         return 50;
     if ((row.kinds & Escape) && row.longestS >= 45)
         return 45;
     if (row.kinds & Interrupt)
         return 40;
     return row.longestS >= 20 ? 20 : 10;
+}
+
+// Who watches, for what decides its own fight
+struct Watcher
+{
+    bool casts = false;        // it lives by casts that an interrupt stops
+    std::uint64_t target = 0;  // the enemy it fights
+};
+
+inline bool Matters(Record const& record, Watcher const& watcher)
+{
+    return (watcher.target && record.enemy.guid == watcher.target) ||
+           (record.healedFriend && StyleOf(record.enemy, Look{}, &record) == Style::Healer);
+}
+
+// The way out of the target and of its healer comes before all: it decides whether a control or a kill holds
+inline std::uint8_t WeightFor(ToolRow const& row, Record const& record, Watcher const& watcher)
+{
+    std::uint8_t const weight = WeightOf(row);
+    if ((row.spell == MEDALLION || row.spell == EVERY_MAN) && Matters(record, watcher))
+        return 110;
+    if (watcher.casts && (row.kinds & (Interrupt | Silence)) && row.longestS)
+        return std::max<std::uint8_t>(weight, 85);
+    return weight;
 }
 
 constexpr std::uint8_t WEIGHT_LOGGED = 65;  // from the resets on: what decides fights
@@ -88,25 +114,27 @@ constexpr std::int8_t OffPct(Mind const& mind, std::uint32_t draw)
 // Whether the clock of this use still runs in the bot's mind
 constexpr bool Watched(Use const& use, std::uint32_t nowMs)
 {
-    return use.tool != NO_TOOL && use.state == UseState::Running &&
+    return use.tool != NO_TOOL && (use.state == UseState::Running || use.state == UseState::MayBeReset) &&
            Since(use.atMs, nowMs) < ClockMs(TOOLS[use.tool].longestS, use);
 }
 
-// Forgets what is too long ago, and of more clocks than the bot can watch the ones that decide least; of equals the one
-// soonest back. That it saw the use at all it keeps, for what it learns of the enemy's habits
-inline void Forget(Memory& memory, Mind const& mind, std::uint32_t nowMs)
+// Forgets what is too long ago, and of more clocks than the bot can watch the ones that decide least; of equals first
+// those of an enemy that matters less, then the one soonest back. That it saw the use at all it keeps, for what it
+// learns of the enemy's habits
+inline void Forget(Memory& memory, Mind const& mind, std::uint32_t nowMs, Watcher const& watcher = {})
 {
     std::size_t watched = 0;
     for (Record& record : memory.records)
         for (Use& use : record.uses)
         {
-            if (use.state == UseState::Running && Since(use.atMs, nowMs) >= mind.rememberMs)
+            if (use.state != UseState::Reset && Since(use.atMs, nowMs) >= mind.rememberMs)
                 use.state = UseState::Forgotten;
             watched += Watched(use, nowMs);
         }
     for (; watched > mind.clocks; --watched)
     {
         Use* least = nullptr;
+        std::uint32_t leastWorth = 0;
         std::uint32_t leastLeftMs = 0;
         for (Record& record : memory.records)
             for (Use& use : record.uses)
@@ -114,11 +142,12 @@ inline void Forget(Memory& memory, Mind const& mind, std::uint32_t nowMs)
                 if (!Watched(use, nowMs))
                     continue;
                 std::uint32_t const leftMs = ClockMs(TOOLS[use.tool].longestS, use) - Since(use.atMs, nowMs);
-                std::uint8_t const weight = WeightOf(TOOLS[use.tool]);
-                std::uint8_t const leastWeight = least ? WeightOf(TOOLS[least->tool]) : 0;
-                if (!least || weight < leastWeight || (weight == leastWeight && leftMs < leastLeftMs))
+                std::uint32_t const worth =
+                    2u * WeightFor(TOOLS[use.tool], record, watcher) + (Matters(record, watcher) ? 1 : 0);
+                if (!least || worth < leastWorth || (worth == leastWorth && leftMs < leastLeftMs))
                 {
                     least = &use;
+                    leastWorth = worth;
                     leastLeftMs = leftMs;
                 }
             }
@@ -435,7 +464,7 @@ struct Ask
 enum class Chance : std::uint8_t
 {
     None,      // it has none, as far as the bot knows
-    Spent,     // seen used, and not back
+    Spent,     // seen used and not back, or forbidden to it by an aura it shows
     MayBe,     // seen used, back by its shortest clock and not by its longest
     Expected,  // never seen, but players like this one have it
     Ready      // it has one, not seen used or surely back
@@ -444,7 +473,7 @@ enum class Chance : std::uint8_t
 struct Foresight
 {
     Chance chance = Chance::None;
-    // Counted from now, of what was seen used: the first of them may be back, is surely back. Of Spent and MayBe
+    // Counted from now: the first of them may be back, is surely back. Of Spent and MayBe
     std::uint32_t earliestMs = 0;
     std::uint32_t latestMs = 0;
 };
@@ -463,22 +492,19 @@ inline Foresight Foresee(Enemy const& enemy, Look const& look, Record const* rec
             !Fits(row, enemy))
             continue;
         bool const known = row.has == Has::Trained || (record && record->known.test(i));
-        if (!known)
+        if (!known && !Expected(row, enemy, tree, expects))
+            continue;
+        Left const left = LeftOf(record, static_cast<std::uint8_t>(i), ask.whom != Whom::Itself, nowMs);
+        if (!left.latestMs)
         {
-            if (Expected(row, enemy, tree, expects))
-                answer.chance = std::max(answer.chance, Chance::Expected);
+            if (known)
+                return Foresight{Chance::Ready};
+            answer.chance = std::max(answer.chance, Chance::Expected);
             continue;
         }
-        Use const* const use = UseOf(record, static_cast<std::uint8_t>(i));
-        if (!use || !Watched(*use, nowMs))
-            return Foresight{Chance::Ready};
-        std::uint32_t const since = Since(use->atMs, nowMs);
-        std::uint32_t const shortest = ClockMs(row.shortestS, *use);
-        std::uint32_t const earliest = shortest > since ? shortest - since : 0;
-        std::uint32_t const latest = ClockMs(row.longestS, *use) - since;
-        answer.chance = std::max(answer.chance, earliest ? Chance::Spent : Chance::MayBe);
-        answer.earliestMs = used ? std::min(answer.earliestMs, earliest) : earliest;
-        answer.latestMs = used ? std::min(answer.latestMs, latest) : latest;
+        answer.chance = std::max(answer.chance, left.earliestMs ? Chance::Spent : Chance::MayBe);
+        answer.earliestMs = used ? std::min(answer.earliestMs, left.earliestMs) : left.earliestMs;
+        answer.latestMs = used ? std::min(answer.latestMs, left.latestMs) : left.latestMs;
         used = true;
     }
     return answer;

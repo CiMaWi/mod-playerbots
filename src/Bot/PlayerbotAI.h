@@ -129,9 +129,9 @@ struct BotLog;
 
 namespace WorldPvp
 {
-struct PvpMemory;
 struct BotEnthusiasm;
 struct FlagState;
+struct PlaceMemo;
 struct ThreatMemo;
 }
 
@@ -927,14 +927,14 @@ public:
     Pursuit::Clocks& pursuitClocks;
     NewRpgStatistic rpgStatistic;
     std::unique_ptr<WorldLog::BotLog> worldLog;  // the world log's state (WorldLogBotState.h), lazily
-    // World PvP's persistence cache and the ghost's wait (GhostWait.h), lazily
-    std::unique_ptr<WorldPvp::PvpMemory> pvpMemory;
     // World PvP's enthusiasm and the bot's killers (FightEnthusiasm.h), lazily; saved by PvpKeep.h
     std::unique_ptr<WorldPvp::BotEnthusiasm> enthusiasm;
     // Why the bot wants its PvP flag up and how far the way down is (PvpFlag.h), lazily; not saved
     std::unique_ptr<WorldPvp::FlagState> pvpFlag;
     // The flagged enemy players the bot keeps away from (PvpThreat.h), at the first one; not saved
     std::unique_ptr<WorldPvp::ThreatMemo> pvpThreats;
+    // The place it may give up because of one (PvpPlace.h), at the first threat or fight it left; not saved
+    std::unique_ptr<WorldPvp::PlaceMemo> pvpPlace;
     // The last search for one near the bot (WorldPvp::LookForThreats)
     std::uint32_t pvpLookMs{0};
     // The fight episode (in PvP combat or engaged) at the last update: its falling edge ends the flight's stand

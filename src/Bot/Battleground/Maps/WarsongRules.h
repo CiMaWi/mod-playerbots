@@ -55,6 +55,21 @@ struct CarrierSpot
     uint32_t SinceMs = 0;
 };
 
+struct Spot
+{
+    Point At;
+    float Z = 0.0f;
+};
+
+// Off the ledge and not yet down: nobody can stand there, a jump was broken off
+inline bool HangsBetween(Spot const& ledge, Spot const& landing, Spot const& at)
+{
+    constexpr float stepped = 1.5f;
+    constexpr float beside = 2.0f;
+    return at.Z < ledge.Z - stepped && at.Z > landing.Z + stepped &&
+           Straight(ledge.At, at.At) + Straight(at.At, landing.At) < Straight(ledge.At, landing.At) + beside;
+}
+
 constexpr float CHASE_YARDS = 40.0f;
 
 // Who is around a carrier on its way

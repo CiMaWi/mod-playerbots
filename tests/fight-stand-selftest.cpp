@@ -1944,6 +1944,7 @@ constexpr WrongRule WRONG[] = {{FS::Mutant::StaysInDanger, 1, "a place in shut g
                                {FS::Mutant::WaitsForever, CHASE, "the wait for a circler has no end"},
                                {FS::Mutant::DetourCircles, CHASE, "a way that gets shorter is a circle"},
                                {FS::Mutant::ForgetsLetGo, CHASE, "a circler left counts again at once"},
+                               {FS::Mutant::LimitsHeld, CHASE, "a bot in a fear lets go"},
                                {FS::Mutant::BlamesCover, WORDS, "a bot nobody shoots at finds no cover"},
                                {FS::Mutant::HidesTheWalk, WORDS, "a place too far for now is none"},
                                {FS::Mutant::OffForAll, OFF, "the healers' key makes ranged bots keep off"},
@@ -1981,6 +1982,7 @@ constexpr WrongRule WRONG[] = {{FS::Mutant::StaysInDanger, 1, "a place in shut g
                                {FS::Mutant::OutForgetsHome, OUT, "the bot does not go back"},
                                {FS::Mutant::NamedAnywhere, HOLD, "it is well out of its place's sight"},
                                {FS::Mutant::NamedStaysAway, HOLD, "it does not go back from afar"},
+                               {FS::Mutant::NamedRests, HOLD, "it stops behind a mate that walks on"},
                                {FS::Mutant::NamedKites, HOLD, "a back step ends a named place"},
                                {FS::Mutant::NamedTakesTurns, HOLD, "a named place and a walk take turns"},
                                {FS::Mutant::NamedBreaksCast, HOLD, "the way back breaks a cast"},
@@ -2733,6 +2735,30 @@ void Chases(bool prints)
         expect(!FS::LetGo(state, chase, 9, 6800), "... or until the bot is after it again");
     }
     expect(all({.player = false}, "a creature").begins == 0, "a creature is followed");
+
+    // A root, a fear or a knockback has the bot: no stance begins, and the first step after it one does
+    currentCase = "chase held";
+    for (bool const carried : {false, true})
+    {
+        FS::Facts f;
+        f.nowMs = 1000;
+        f.steers = f.enemyPlayer = f.circled = true;
+        f.role = Role::Melee;
+        f.speed = 7.0f;
+        f.watched = Watched::Healer;
+        f.anchorId = 7;
+        f.healerSaw.found = true;
+        f.healerSaw.at = {5.0f, 0.0f};
+        f.healerSaw.walk = 5.0f;
+        f.canMove = carried;
+        f.carried = carried;
+        FS::Result const held = FS::Step(f, {});
+        expect(!FS::Circling(held.state) && !held.stopsReach, "a bot that is held or carried off lets nobody go");
+        f.nowMs = 1200;
+        f.canMove = true;
+        f.carried = false;
+        expect(FS::Circling(FS::Step(f, held.state).state), "... but once it is free again it does");
+    }
     expect(all({.enemySpeed = 4.0f}, "a slower enemy").caughtMs > 0, "a slower enemy is caught");
     expect(all({.circles = false}, "an enemy that runs away").begins == 0, "one that runs in sight is no circler");
 }
@@ -3450,6 +3476,53 @@ void NamedForced()
     expect(NearAt(FS::Step(f, FS::State{}), Why::Returns, spot), "no stand near it serves: to the place itself");
     f.spot.found = false;
     expect(!FS::Step(f, FS::State{}).hasEntry, "... not into shut ground");
+
+    // The place is a mate that walks away for 10 s, and no stand serves: each place on the way fails, the way goes on
+    {
+        Point mate{};
+        Point bot{12.0f, 0.0f};
+        FS::Result guard;
+        std::size_t fails = 0;
+        std::size_t halts = 0;
+        for (int step = 0; step < 50; ++step)
+        {
+            FS::Facts g = facts(bot);
+            g.nowMs = 5000 + 200 * step;
+            g.spot = PlaceAt(mate, FS::Yards(bot, mate));
+            g.inRange = FS::Yards(bot, mate) <= 10.0f;
+            g.hereServes = false;
+            g.best = {};
+            g.heldAsked = step % 3 == 2;
+            g.heldFails = g.heldAsked && FS::Yards(guard.state.place.at, mate) > 3.0f;
+            guard = FS::Step(g, guard.state);
+            fails += guard.ended == End::Failed;
+            halts += !guard.hasEntry;
+            if (guard.hasEntry)
+                bot = SR::Add(bot,
+                              SR::Scale(SR::Sub(guard.state.place.at, bot),
+                                        std::min(1.0f, 1.4f / std::max(0.1f, FS::Yards(bot, guard.state.place.at)))));
+            mate.x -= 1.4f;
+        }
+        expect(fails > FS::LEFT_KEPT, "a place behind a mate that walks fails again and again");
+        expect(!halts, "... and the bot goes after it all the same");
+    }
+    // ... but a place that stays where it is and has just failed is not taken again at once, however many are left
+    {
+        FS::Facts g = facts({15.0f, 0.0f});
+        g.best = {};
+        g.hereServes = false;
+        FS::Result back = FS::Step(g, FS::State{});
+        expect(NearAt(back, Why::Returns, spot), "on the way back");
+        for (std::size_t i = 0; i < FS::LEFT_KEPT; ++i)
+            FS::Leave(back.state, {40.0f + 5.0f * i, 0.0f}, g.nowMs + 10 * i);
+        g.nowMs += 200;
+        g.heldAsked = g.heldFails = true;
+        back = FS::Step(g, back.state);
+        expect(back.ended == End::Failed && !back.hasEntry, "a named place that failed rests, the memory full or not");
+        g.heldAsked = g.heldFails = false;
+        g.nowMs += 200;
+        expect(!FS::Step(g, back.state).hasEntry, "... in the next step too");
+    }
 
     // What goes first outside a fight
     f = facts({15.0f, 0.0f});

@@ -26,6 +26,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
+#include "PvpCover.h"
 #include "Steering.h"
 #include "Timer.h"
 #include "WayKillRules.h"
@@ -120,9 +121,28 @@ bool NewRpgDoGatherAction::FarmStop(NewRpgInfo::DoGather& data, bool periodic)
         if (periodic && yards <= FARM_SEEK_START_YARDS)
         {
             std::size_t candidates = 0;
-            target = SoughtTarget::Nearest(
-                bot, {data.creatureEntry}, FARM_SEEK_YARDS,
-                [this, &data](Creature* creature) { return FarmTarget(data, creature); }, candidates);
+            // World PvP WP67b: one a player covers only when there is no other and the bot goes past him
+            WorldPvp::Cover const cover = WorldPvp::LookForCover(botAI);
+            bool leaves = true;
+            bool coveredSeen = false;
+            auto const takes = [&](Creature* creature)
+            {
+                if (!FarmTarget(data, creature))
+                    return false;
+                bool const covered = WorldPvp::Covers(cover, bot, creature);
+                coveredSeen = coveredSeen || covered;
+                return !covered || !leaves;
+            };
+            target = SoughtTarget::Nearest(bot, {data.creatureEntry}, FARM_SEEK_YARDS, takes, candidates);
+            WorldPvp::CoverAct const act =
+                WorldPvp::PickUnderCover(botAI, WorldPvp::CoverWork::Gather, target, coveredSeen, true);
+            if (act == WorldPvp::CoverAct::Wait)
+                return false;
+            if (!target && coveredSeen)
+            {
+                leaves = false;
+                target = SoughtTarget::Nearest(bot, {data.creatureEntry}, FARM_SEEK_YARDS, takes, candidates);
+            }
             if (target)
             {
                 data.targetGuid = target->GetGUID();

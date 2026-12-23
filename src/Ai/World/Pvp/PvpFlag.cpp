@@ -40,6 +40,7 @@ namespace
 {
 // The core's timer from the last hostile act to the end of the flag (Player::UpdatePvPFlag)
 constexpr int64 CORE_TIMER_SECONDS = 300 + 5;
+static_assert(AwarenessRules::PLAYER_WAIT_SECONDS > CORE_TIMER_SECONDS, "a ghost waits its flag out (WP61)");
 
 // A picture is up to 3 s old. A bot farther from where it was taken than a mount gets in that time was moved there by a
 // teleport, so the picture shows another place
@@ -182,9 +183,30 @@ bool HandleFlagCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_vie
         Drop(botAI, FlagReason::Test);
     else if (rest == "willing off")
         Drop(botAI, FlagReason::Willing);
+    // With world PvP off there is nothing of ours to clear: the tests' fixture asks it of every bot on every server
+    else if (rest == "clear")
+    {
+        if (Enabled())
+        {
+            if (bot->HasPlayerFlag(PLAYER_FLAGS_IN_PVP))
+                Request(bot, false);
+            botAI->pvpFlag = std::make_unique<FlagState>();
+            bot->SetPvP(false);
+            bot->pvpInfo.EndTimer = 0;
+        }
+    }
+    else if (rest == "expire")
+    {
+        if (!bot->IsPvP() || !bot->pvpInfo.EndTimer || bot->pvpInfo.IsHostile)
+        {
+            handler->SendErrorMessage("FIGHT flag: {} refused: the core's timer does not run", bot->GetName());
+            return false;
+        }
+        bot->pvpInfo.EndTimer = GameTime::GetGameTime().count() - CORE_TIMER_SECONDS;
+    }
     else if (!rest.empty())
     {
-        handler->SendErrorMessage("Usage: .playerbots fight flag <bot> [test|willing on|off]");
+        handler->SendErrorMessage("Usage: .playerbots fight flag <bot> [test|willing on|off] | clear | expire");
         return false;
     }
 

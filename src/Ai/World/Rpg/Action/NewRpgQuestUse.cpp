@@ -322,7 +322,8 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
         // One the use takes as it is comes before one to fight first (a corpse before the living)
         float const yards = bot->GetDistance(target);
         bool const fights = Planner::QuestExec::NeedsFight(seen);
-        bool const usable = Planner::QuestExec::UseVerdict(seen) != UseAct::Skip && yards < range;
+        bool const usable =
+            Planner::QuestExec::UseVerdict(seen) != UseAct::Skip && yards < range && !LeavesCovered(target);
         useful += usable ? 1 : 0;
         if (usable && std::tie(fights, yards) < std::tie(nearestFights, nearestYards))
         {
