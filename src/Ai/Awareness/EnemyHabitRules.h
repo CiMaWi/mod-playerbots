@@ -27,8 +27,8 @@ enum class Habit : std::uint8_t
 };
 constexpr std::size_t HABITS = static_cast<std::size_t>(Habit::Count);
 
-// What players do in general, in percent [E]: the share a habit is measured against
-constexpr std::array<std::uint8_t, HABITS> USUAL_PCT = {40, 40, 30, 25, 80};
+// What players do in general, in percent, by 1,200 matches of bots (VM17): the share a habit is measured against
+constexpr std::array<std::uint8_t, HABITS> USUAL_PCT = {30, 50, 30, 70, 85};
 
 enum class Tendency : std::uint8_t
 {
