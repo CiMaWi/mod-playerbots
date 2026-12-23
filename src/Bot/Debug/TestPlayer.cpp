@@ -1207,8 +1207,11 @@ void TestPlayerMgr::Character::AcceptInvites(Player* player, uint32 diff)
         packet << uint8(BattlegroundMgr::BGArenaType(queueTypeId)) << uint8(0);
         packet << uint32(bg->GetBgTypeID()) << uint16(0x1F90) << uint8(1);
         _session->HandleBattleFieldPortOpcode(packet);
-        LOG_INFO("playerbots", "TestPlayer: {} accepts the invite of queue type {} (instance {}, map {})", _name,
-                 static_cast<uint32>(queueTypeId), bg->GetInstanceID(), bg->GetMapId());
+        // The core refuses without an answer (in combat) or takes the player out of the queue (deserter), so the log
+        // says which it was
+        LOG_INFO("playerbots", "TestPlayer: {} {} the invite of queue type {} (instance {}, map {})", _name,
+                 player->InBattleground() ? "accepts" : "could not accept", static_cast<uint32>(queueTypeId),
+                 bg->GetInstanceID(), bg->GetMapId());
         return;
     }
 }
