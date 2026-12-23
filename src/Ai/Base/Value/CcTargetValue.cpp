@@ -254,6 +254,12 @@ private:
         if (!in.castOk)
             return ControlRules::HoldDue(in);
 
+        // The cast test passes a unit that looks away; the core refuses Gouge at it
+        bool const needsFace = tool->HasAttribute(SPELL_ATTR0_CU_REQ_TARGET_FACING_CASTER);
+        in.castOk = !needsFace || unit->HasInArc(static_cast<float>(M_PI), bot);
+        if (!in.castOk)
+            return ControlRules::HoldDue(in);
+
         // Nobody walks to the unit for a hold
         in.inRange = trapReach > 0.0f || InToolRange(bot, tool, unit);
         if (!in.inRange)

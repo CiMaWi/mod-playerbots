@@ -265,9 +265,9 @@ CcRowMask CcRowsFor(CcRowMask rows, ControlChoice::Use use)
     return rows;
 }
 
-// Without the rows the unit is immune to now (a stun into Bladestorm): such a cast is refused, and the target would
-// stand in the way of another one
-CcRowMask CcRowsThatTake(CcRowMask rows, CcBotState const& state, Unit* unit)
+// Without the rows the unit is immune to now (a stun into Bladestorm) and those that need its face while it looks away
+// (Gouge): such a cast is refused, and the target would stand in the way of another one
+CcRowMask CcRowsThatTake(CcRowMask rows, Player* bot, CcBotState const& state, Unit* unit)
 {
     for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
     {
@@ -276,7 +276,9 @@ CcRowMask CcRowsThatTake(CcRowMask rows, CcBotState const& state, Unit* unit)
 
         SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
         SpellInfo const* const aura = sSpellMgr->GetSpellInfo(state.Spells[index].AuraSpellId);
-        if (!info || unit->IsImmunedToSpell(info) || (aura && unit->IsImmunedToSpell(aura)))
+        if (!info || unit->IsImmunedToSpell(info) || (aura && unit->IsImmunedToSpell(aura)) ||
+            (info->HasAttribute(SPELL_ATTR0_CU_REQ_TARGET_FACING_CASTER) &&
+             !unit->HasInArc(static_cast<float>(M_PI), bot)))
             rows &= ~CcOptionBit(index);
     }
     return rows;
@@ -415,9 +417,8 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
     auto const lands = [&](std::size_t index, ControlChoice::Use use)
     {
         Unit* const unit = units[index];
-        CcRowMask const rows = CcPetRows(
-            botAI, CcRowsThatTake(CcRowsFor(CcComboRowsOn(bot, state, state.ReadyMask, comboMask, unit), use), state, unit),
-            unit);
+        CcRowMask const usable = CcRowsFor(CcComboRowsOn(bot, state, state.ReadyMask, comboMask, unit), use);
+        CcRowMask const rows = CcPetRows(botAI, CcRowsThatTake(usable, bot, state, unit), unit);
         if (!rows || CcImmuneAll(unit))
             return false;
 
@@ -1058,7 +1059,7 @@ bool CcReadyTrigger::IsActive()
     bool const immuneAll = CcImmuneAll(target);
     bool const throughCyclone = immuneAll && chains && CcImmuneOnlyByCyclone(target);
     if (chosen && !onMoon)
-        ready = CcPetRows(botAI, CcRowsThatTake(ready, state, target), target);
+        ready = CcPetRows(botAI, CcRowsThatTake(ready, bot, state, target), target);
     if (!ready || (immuneAll && !throughCyclone) || CcTeamBehind(bot, params))
     {
         state.ReadySinceMs = 0;
