@@ -314,66 +314,25 @@ Rules::Look LookOf(Player* bot, Player* enemy)
     return Shown(bot, enemy) ? Rules::Look{FormOf(enemy), WeaponOf(enemy)} : Rules::Look{};
 }
 
-constexpr uint32 LOSS_OF_CONTROL = Rules::Stun | Rules::Fear | Rules::Disorient | Rules::Horror | Rules::Charm;
-
-// The kind of control a mechanic belongs to; 0: none
-uint32 KindOfMechanic(int32 mechanic)
-{
-    switch (mechanic)
-    {
-        case MECHANIC_STUN:
-            return Rules::Stun;
-        case MECHANIC_FEAR:
-            return Rules::Fear;
-        case MECHANIC_HORROR:
-            return Rules::Horror;
-        case MECHANIC_CHARM:
-        case MECHANIC_SLEEP:
-            return Rules::Charm;
-        case MECHANIC_POLYMORPH:
-        case MECHANIC_DISORIENTED:
-            return Rules::Disorient;
-        case MECHANIC_SILENCE:
-            return Rules::Silence;
-        case MECHANIC_INTERRUPT:
-            return Rules::Interrupt;
-        case MECHANIC_ROOT:
-            return Rules::Root;
-        case MECHANIC_SNARE:
-            return Rules::Snare;
-        case MECHANIC_DISARM:
-            return Rules::Disarm;
-        default:
-            return 0;
-    }
-}
-
-// The controls under which a player can still press a tool, as Spell::CheckCasterAuras has it
+// The controls under which a player can still press a tool
 uint32 UnderOf(uint32 spellId)
 {
     SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
     if (!info)
         return 0;
-    uint32 under = info->PreventionType == SPELL_PREVENTION_TYPE_SILENCE ? 0 : Rules::Silence;
-    // the medallion and its like
-    if (spellId == MEDALLION || spellId == 59752 || spellId == 19574)
-        return under | LOSS_OF_CONTROL;
-    if (info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_STUNNED) && spellId != 33206)  // Pain Suppression: with a glyph
-        under |= Rules::Stun | Rules::Horror;
-    if (info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_FLEEING))
-        under |= Rules::Fear;
-    if (info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_CONFUSED))
-        under |= Rules::Disorient;
-    if (info->HasAttribute(SPELL_ATTR1_IMMUNITY_PURGES_EFFECT))
-        for (SpellEffectInfo const& effect : info->GetEffects())
-        {
-            if (effect.ApplyAuraName == SPELL_AURA_MECHANIC_IMMUNITY)
-                under |= KindOfMechanic(effect.MiscValue);
-            else if (effect.ApplyAuraName == SPELL_AURA_SCHOOL_IMMUNITY &&
-                     (effect.MiscValue & SPELL_SCHOOL_MASK_ALL) == SPELL_SCHOOL_MASK_ALL)
-                under |= LOSS_OF_CONTROL | Rules::Silence;
-        }
-    return under;
+    Rules::Press press;
+    press.spell = spellId;
+    press.silenced = info->PreventionType != SPELL_PREVENTION_TYPE_SILENCE;
+    press.stunned = info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_STUNNED);
+    press.fleeing = info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_FLEEING);
+    press.confused = info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_CONFUSED);
+    press.purges = info->HasAttribute(SPELL_ATTR1_IMMUNITY_PURGES_EFFECT);
+    for (SpellEffectInfo const& effect : info->GetEffects())
+        if (effect.ApplyAuraName == SPELL_AURA_MECHANIC_IMMUNITY)
+            press.immuneKinds |= Rules::KindOfMechanic(effect.MiscValue);
+        else if (effect.ApplyAuraName == SPELL_AURA_SCHOOL_IMMUNITY)
+            press.immuneSchools |= effect.MiscValue & SPELL_SCHOOL_MASK_ALL;
+    return Rules::UnderOf(press);
 }
 
 // The enemy players of the fight that are shown near the bot
@@ -471,7 +430,6 @@ bool EndsStun(uint32 toolSpell)
         case 59752:  // Every Man for Himself
         case 45438:  // Ice Block
         case 642:    // Divine Shield
-        case 48792:  // Icebound Fortitude
         case 1953:   // Blink
             return true;
         default:
@@ -479,7 +437,8 @@ bool EndsStun(uint32 toolSpell)
     }
 }
 
-// Whether the enemy may have a tool ready, by what the bot saw of it; `wanted` picks among the rows
+// Whether the enemy may have a tool ready, by all the bot saw of it, with what its skill let it forget: for what it
+// learns of the enemy's habits, not for a choice in the fight. `wanted` picks among the rows
 template <class RowFn>
 bool MayHaveReady(PlayerbotAI* botAI, Player const* enemy, uint32 nowMs, RowFn const& wanted)
 {
@@ -491,7 +450,8 @@ bool MayHaveReady(PlayerbotAI* botAI, Player const* enemy, uint32 nowMs, RowFn c
             continue;
         if (row.has == Rules::Has::Chosen && (!record || !record->known.test(i)))
             continue;
-        if (!Rules::OnCooldown(row, Rules::UseOf(record, static_cast<uint8>(i)), nowMs))
+        Rules::Use const* const use = Rules::UseOf(record, static_cast<uint8>(i));
+        if (!use || use->state == Rules::UseState::Reset || Rules::Since(use->atMs, nowMs) >= row.shortestS * Rules::MS)
             return true;
     }
     return false;
@@ -637,8 +597,13 @@ void OnSpellCast(Spell const* spell, Unit* caster)
         Clock& clock = *actor->CustomData.GetDefault<Clock>(CLOCK_KEY);
         uint32& lastMs = heals ? clock.healMs : clock.damageMs;
         if (getMSTimeDiff(lastMs, nowMs) < TEACH_EVERY_MS)
-            return;
-        lastMs = nowMs;
+        {
+            heals = damages = false;
+            if (!tree)
+                return;
+        }
+        else
+            lastMs = nowMs;
     }
 
     uint64 const receiver = (target ? target : caster)->GetGUID().GetRawValue();
@@ -777,15 +742,22 @@ uint32 ImmuneTo(PlayerbotAI* botAI, Unit* enemy)
     uint32 kinds = enemy->HasAura(FEAR_WARD) ? Rules::Fear : 0;
     for (AuraEffect const* effect : enemy->GetAuraEffectsByType(SPELL_AURA_MECHANIC_IMMUNITY))
         if (!effect->GetBase()->IsPassive())
-            kinds |= KindOfMechanic(effect->GetMiscValue());
+            kinds |= Rules::KindOfMechanic(effect->GetMiscValue());
     // a mask: every loss of control and movement
     for (AuraEffect const* effect : enemy->GetAuraEffectsByType(SPELL_AURA_MECHANIC_IMMUNITY_MASK))
         if (!effect->GetBase()->IsPassive())
-            kinds |= LOSS_OF_CONTROL | Rules::Root | Rules::Snare;
+            kinds |= Rules::LOSS_OF_CONTROL | Rules::Root | Rules::Snare;
+    // Ice Block keeps off the schools by two effects
+    uint32 schools = 0;
     for (AuraEffect const* effect : enemy->GetAuraEffectsByType(SPELL_AURA_SCHOOL_IMMUNITY))
-        if (!effect->GetBase()->IsPassive() &&
-            (effect->GetMiscValue() & SPELL_SCHOOL_MASK_ALL) == SPELL_SCHOOL_MASK_ALL)
-            kinds |= LOSS_OF_CONTROL | Rules::Silence | Rules::Interrupt | Rules::Root | Rules::Snare | Rules::Disarm;
+        if (!effect->GetBase()->IsPassive())
+            schools |= effect->GetMiscValue() & SPELL_SCHOOL_MASK_ALL;
+    if (schools == SPELL_SCHOOL_MASK_ALL)
+        kinds |=
+            Rules::LOSS_OF_CONTROL | Rules::Silence | Rules::Interrupt | Rules::Root | Rules::Snare | Rules::Disarm;
+    else if ((schools & SPELL_SCHOOL_MASK_MAGIC) == SPELL_SCHOOL_MASK_MAGIC || enemy->HasAura(CLOAK_OF_SHADOWS) ||
+             enemy->HasAura(ANTI_MAGIC_SHELL))
+        kinds |= Rules::Fear;  // those of players are spells
     return kinds;
 }
 

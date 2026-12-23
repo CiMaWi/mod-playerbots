@@ -269,9 +269,18 @@ constexpr std::size_t RECORDS_MAX = 16;
 constexpr std::size_t SCHOOLS = 7;              // the core's schools, physical first
 constexpr std::uint8_t SCHOOL_COUNT_MAX = 200;  // at this count all of them halve, so that the newer casts weigh more
 
+// What became of a use since: only a running one still says when the tool is back
+enum class UseState : std::uint8_t
+{
+    Running,
+    Reset,     // the enemy cleared the tool's clock: it is back
+    Forgotten  // more than the bot can keep in mind (EnemyForesightRules.h)
+};
+
 struct Use
 {
     std::uint8_t tool = NO_TOOL;
+    UseState state = UseState::Running;
     std::int8_t offPct = 0;  // how wrong the bot has its clock, in percent (EnemyForesightRules.h); above 0: it is
                              // expected back too early
     std::uint32_t atMs = 0;
@@ -383,12 +392,12 @@ inline void NoteTool(Record& record, std::uint8_t tool, std::uint32_t nowMs, std
         if (place->tool != NO_TOOL && (use.tool == NO_TOOL || Since(use.atMs, nowMs) > Since(place->atMs, nowMs)))
             place = &use;
     }
-    *place = Use{tool, offPct, nowMs};
+    *place = Use{tool, UseState::Running, offPct, nowMs};
     record.known.set(tool);
     if (TOOLS[tool].kinds & Reset)
         for (Use& use : record.uses)
             if (use.tool != NO_TOOL && Clears(TOOLS[tool], TOOLS[use.tool]))
-                use = Use{};  // it stays known, and is back
+                use.state = UseState::Reset;
 }
 
 inline void NoteSchools(std::array<std::uint8_t, SCHOOLS>& counts, std::uint32_t schoolMask)
@@ -464,7 +473,7 @@ constexpr std::uint32_t ClockMs(std::uint16_t clockS, Use const& use)
 // Whether it is on its cooldown for sure: seen within its shortest clock
 constexpr bool OnCooldown(ToolRow const& row, Use const* use, std::uint32_t nowMs)
 {
-    return use && Since(use->atMs, nowMs) < ClockMs(row.shortestS, *use);
+    return use && use->state == UseState::Running && Since(use->atMs, nowMs) < ClockMs(row.shortestS, *use);
 }
 
 // What the enemy has, may have ready, and has spent, a mask of kinds each. No record: nothing was seen yet
@@ -511,11 +520,12 @@ inline Back BackOf(Record const& record, std::uint32_t kind, std::uint32_t nowMs
     Back back;
     for (Use const& use : record.uses)
     {
-        if (use.tool == NO_TOOL || !(TOOLS[use.tool].kinds & kind))
+        if (use.tool == NO_TOOL || use.state == UseState::Forgotten || !(TOOLS[use.tool].kinds & kind))
             continue;
+        bool const reset = use.state == UseState::Reset;
         std::uint32_t const since = Since(use.atMs, nowMs);
-        auto const left = [since, &use](std::uint16_t clockS)
-        { return ClockMs(clockS, use) > since ? ClockMs(clockS, use) - since : 0; };
+        auto const left = [since, reset, &use](std::uint16_t clockS)
+        { return !reset && ClockMs(clockS, use) > since ? ClockMs(clockS, use) - since : 0; };
         std::uint32_t const earliest = left(TOOLS[use.tool].shortestS);
         std::uint32_t const latest = left(TOOLS[use.tool].longestS);
         back.earliestMs = back.known ? std::min(back.earliestMs, earliest) : earliest;

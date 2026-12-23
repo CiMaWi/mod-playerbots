@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <initializer_list>
 #include <iostream>
 #include <random>
 #include <string>
@@ -64,7 +65,7 @@ void ForgetOldest(Memory& memory, Mind const& mind, std::uint32_t nowMs)
             for (Use& use : record.uses)
                 if (Watched(use, nowMs) && (!oldest || Since(use.atMs, nowMs) > Since(oldest->atMs, nowMs)))
                     oldest = &use;
-        *oldest = Use{};
+        oldest->state = UseState::Forgotten;
     }
 }
 
@@ -265,6 +266,68 @@ void CheckForesight()
     Check(asks(paladin, Ask{Immunity, Stun | Silence}, under) == Chance::None, "not under both");
     Check(asks(paladin, Ask{Defence, Stun}, under) == Chance::None, "the others are not");
 }
+
+// The spells as Spell.dbc has them (3.3.5a, build 12340)
+void CheckPress()
+{
+    auto const immune = [](std::initializer_list<std::int32_t> mechanics)
+    {
+        std::uint32_t kinds = 0;
+        for (std::int32_t const mechanic : mechanics)
+            kinds |= KindOfMechanic(mechanic);
+        return kinds;
+    };
+    std::uint32_t const every = LOSS_OF_CONTROL | Silence;
+    Press press{45438};
+    press.purges = true;
+    press.immuneSchools = 1 | 126;
+    Check(UnderOf(press) == every, "Ice Block under everything");
+    press.immuneSchools = 1;  // Hand of Protection
+    Check(UnderOf(press) == 0, "Hand of Protection under none, but what the physical school did");
+    press = Press{18499, true};
+    press.purges = true;
+    press.immuneKinds = immune({5, 14, 30});
+    Check(UnderOf(press) == (Silence | Fear), "Berserker Rage under a fear");
+    press = Press{1953};
+    press.purges = true;
+    press.immuneKinds = immune({12, 7});
+    Check(UnderOf(press) == Stun, "Blink under a stun, not under a silence");
+    press = Press{7744, true};
+    press.purges = true;
+    press.immuneKinds = immune({5, 10, 1});
+    Check(UnderOf(press) == (Silence | Fear | Charm), "Will of the Forsaken under fear, charm and sleep");
+    press = Press{48792, true};
+    press.immuneKinds = immune({12});
+    Check(UnderOf(press) == Silence, "Icebound Fortitude not in a stun: it purges nothing");
+    Check(UnderOf(Press{30823, true, true}) == (Silence | Stun), "a stun alone allows no horror");
+    Check(UnderOf(Press{33206, true, true}) == Silence, "Pain Suppression asks for a glyph");
+    Check(UnderOf(Press{19244}) == every, "a pet acts while its owner cannot");
+    Check(UnderOf(Press{MEDALLION, true}) == every, "the medallion under everything");
+}
+
+void CheckStates()
+{
+    Enemy const rogue{7, Rogue, Human, 80};
+    Memory memory;
+    std::uint32_t const now = 9000;
+    Record& record = Touch(memory, rogue, now);
+    NoteTool(record, ToolOf(5277), now);   // Evasion
+    NoteTool(record, ToolOf(59752), now);  // Every Man for Himself
+    NoteTool(record, ToolOf(2983), now);   // Sprint
+    NoteTool(record, ToolOf(14185), now);  // Preparation
+    Back const defence = BackOf(record, Defence, now + 1);
+    Check(defence.known && defence.latestMs == 0, "a reset tool is known to be back");
+    Check(BackOf(record, Escape, now + 1).latestMs == 0, "and is the first of its kind back");
+    Check(Foresee(rogue, Look{}, &record, Ask{Defence}, NONE_UNDER, Expects{}, now + 1).chance == Chance::Ready,
+          "and ready");
+
+    NoteTool(record, ToolOf(5277), now);
+    Forget(memory, Mind{0, KEEP_USE_MS, 0}, now + 1);
+    Use const* const use = UseOf(&record, ToolOf(5277));
+    Check(use && use->state == UseState::Forgotten && !BackOf(record, Defence, now + 1).known &&
+              !OnCooldown(TOOLS[ToolOf(5277)], use, now + 1),
+          "a forgotten use tells no clock, but stays seen");
+}
 }  // namespace
 
 int main()
@@ -273,6 +336,8 @@ int main()
     CheckMind();
     CheckTime();
     CheckForesight();
+    CheckPress();
+    CheckStates();
     std::cout << "enemy-foresight: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

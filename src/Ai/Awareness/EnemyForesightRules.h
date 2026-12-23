@@ -19,6 +19,8 @@
 // weak one hardly any. All numbers that follow skill stand here. Player-free (tests/enemy-foresight-selftest.cpp)
 namespace EnemyPictureRules
 {
+constexpr std::uint32_t MEDALLION = 42292;
+
 // How much a tool decides a fight, and so whose clock is watched first. 0: it has no clock to watch
 constexpr std::uint8_t WeightOf(ToolRow const& row)
 {
@@ -84,19 +86,20 @@ constexpr std::int8_t OffPct(Mind const& mind, std::uint32_t draw)
 // Whether the clock of this use still runs in the bot's mind
 constexpr bool Watched(Use const& use, std::uint32_t nowMs)
 {
-    return use.tool != NO_TOOL && Since(use.atMs, nowMs) < ClockMs(TOOLS[use.tool].longestS, use);
+    return use.tool != NO_TOOL && use.state == UseState::Running &&
+           Since(use.atMs, nowMs) < ClockMs(TOOLS[use.tool].longestS, use);
 }
 
 // Forgets what is too long ago, and of more clocks than the bot can watch the ones that decide least; of equals the one
-// soonest back. That it saw the tool at all it keeps
+// soonest back. That it saw the use at all it keeps, for what it learns of the enemy's habits
 inline void Forget(Memory& memory, Mind const& mind, std::uint32_t nowMs)
 {
     std::size_t watched = 0;
     for (Record& record : memory.records)
         for (Use& use : record.uses)
         {
-            if (use.tool != NO_TOOL && Since(use.atMs, nowMs) >= mind.rememberMs)
-                use = Use{};
+            if (use.state == UseState::Running && Since(use.atMs, nowMs) >= mind.rememberMs)
+                use.state = UseState::Forgotten;
             watched += Watched(use, nowMs);
         }
     for (; watched > mind.clocks; --watched)
@@ -117,7 +120,7 @@ inline void Forget(Memory& memory, Mind const& mind, std::uint32_t nowMs)
                     leastLeftMs = leftMs;
                 }
             }
-        *least = Use{};
+        least->state = UseState::Forgotten;
     }
 }
 
@@ -250,7 +253,6 @@ constexpr std::array USUALS = {
     Usual{Druid, 3, 18562},        // Swiftmend
 };
 
-constexpr std::uint32_t MEDALLION = 42292;
 constexpr std::uint8_t MEDALLION_FROM_LEVEL = 60;  // [E] below it few carry one
 
 // What the bot expects of an enemy that has not shown it
@@ -314,6 +316,111 @@ constexpr bool WorksOn(std::uint32_t spell, Whom whom)
 // The controls that keep its owner from pressing a tool, and the tools' own answer to them: a mask per tool, of the
 // kinds Silence, Stun, Fear, Disorient, Horror and Charm under which it can still be pressed (EnemyPicture::UnderMasks)
 using UnderMasks = std::array<std::uint32_t, TOOLS.size()>;
+
+constexpr std::uint32_t LOSS_OF_CONTROL = Stun | Fear | Disorient | Horror | Charm;
+constexpr std::uint32_t ALL_SCHOOLS = 127;
+
+// The kind of control one of the core's mechanics belongs to; 0: none. What shares the kind Disorient with a polymorph
+// under another mechanic (sap, gouge, a freezing trap) is left out: a tool against those alone does not keep a
+// polymorph off
+constexpr std::uint32_t KindOfMechanic(std::int32_t mechanic)
+{
+    switch (mechanic)
+    {
+        case 1:   // charm
+        case 10:  // sleep
+            return Charm;
+        case 2:   // disoriented
+        case 17:  // polymorph
+            return Disorient;
+        case 3:
+            return Disarm;
+        case 5:   // fear
+        case 23:  // turn
+            return Fear;
+        case 7:
+            return Root;
+        case 9:
+            return Silence;
+        case 11:
+            return Snare;
+        case 12:
+            return Stun;
+        case 24:
+            return Horror;
+        case 26:
+            return Interrupt;
+        default:
+            return 0;
+    }
+}
+
+// What a tool's spell says of pressing it
+struct Press
+{
+    std::uint32_t spell = 0;
+    bool silenced = false;  // a silence does not stop it
+    bool stunned = false;
+    bool fleeing = false;
+    bool confused = false;
+    bool purges = false;            // it can be pressed under what it makes immune to
+    std::uint32_t immuneKinds = 0;  // by mechanic
+    std::uint32_t immuneSchools = 0;
+};
+
+// A pet casts it, whatever holds its owner
+constexpr bool OfPet(std::uint32_t spell)
+{
+    switch (spell)
+    {
+        case 50541:  // Snatch
+        case 50245:  // Pin
+        case 4167:   // Web
+        case 54706:  // Venom Web Spray
+        case 50479:  // Nether Shock
+        case 26090:  // Pummel, the gorilla's
+        case 50519:  // Sonic Blast
+        case 50518:  // Ravage
+        case 47481:  // Gnaw
+        case 33395:  // Freeze
+        case 19244:  // Spell Lock
+        case 6358:   // Seduction
+        case 30151:  // Intercept, the felguard's
+            return true;
+        default:
+            return false;
+    }
+}
+
+// As Spell::CheckCasterAuras has it
+constexpr std::uint32_t UnderOf(Press const& press)
+{
+    if (OfPet(press.spell))
+        return LOSS_OF_CONTROL | Silence;
+    std::uint32_t under = press.silenced ? static_cast<std::uint32_t>(Silence) : 0;
+    switch (press.spell)
+    {
+        case MEDALLION:
+        case 59752:  // Every Man for Himself
+        case 19574:  // Bestial Wrath
+            return under | LOSS_OF_CONTROL;
+        default:
+            break;
+    }
+    if (press.stunned && press.spell != 33206)  // Pain Suppression: only with a glyph
+        under |= Stun;
+    if (press.fleeing)
+        under |= Fear;
+    if (press.stunned && press.fleeing)
+        under |= Horror;  // some horrors stun, others send away
+    if (press.confused)
+        under |= Disorient;
+    if (press.purges)
+        under |= press.immuneKinds & (LOSS_OF_CONTROL | Silence);
+    if (press.purges && press.immuneSchools == ALL_SCHOOLS)
+        under |= LOSS_OF_CONTROL | Silence;
+    return under;
+}
 
 struct Ask
 {
