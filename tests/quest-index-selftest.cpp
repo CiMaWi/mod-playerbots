@@ -842,6 +842,11 @@ void StatBook()
     book.Reward(BOT, STAT_QUEST + 7, 20, OPEN_QUEST_MAX_AGE_MS + MINUTE);
     Check(book.Counts().pruned == 1 && Samples(CellOf(book, STAT_QUEST + 7, 4)) == 0,
           "an open quest older than the cap is forgotten at the flush");
+    book.Accept(BOT, STAT_QUEST + 8, 20, 0);
+    book.TakeDirty(SAMPLE_CAP_MS + MINUTE);
+    book.Reward(BOT, STAT_QUEST + 8, 25, SAMPLE_CAP_MS + 2 * MINUTE);
+    Check(CellOf(book, STAT_QUEST + 8, 4).completed == 1 && Samples(CellOf(book, STAT_QUEST + 8, 4)) == 0,
+          "a quest open for longer than the sample's cap still counts in the band of its accept");
 
     QuestStatsBook loaded;
     QuestStatCell stored = band2;
