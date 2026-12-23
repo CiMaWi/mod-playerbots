@@ -109,8 +109,6 @@ bool AcceptQuestAction::Execute(Event event)
 
 bool AcceptQuestShareAction::Execute(Event event)
 {
-    // The requester (a bridge conversation partner) stands in for a master as the quest's giver
-    Player* master = GetMaster() ? GetMaster() : event.getOwner();
     Player* bot = botAI->GetBot();
 
     WorldPacket& p = event.getPacket();
@@ -161,8 +159,9 @@ bool AcceptQuestShareAction::Execute(Event event)
     if (sharer)
         sharer->SendPushToPartyResponse(bot, QUEST_PARTY_MSG_ACCEPT_QUEST);
 
+    // A timed quest runs on from its sharer's clock (Player::AddQuest reads only that of the giver)
     if (!coreAdded)
-        bot->AddQuest(qInfo, master);
+        bot->AddQuest(qInfo, sharer && sharer->HasQuest(quest) ? sharer : nullptr);
     // WS20c (WS.81): AddQuest writes no QuestAccept row (the core's hook sits above it): a share take is a take
     EventLog::Emit(bot, EventLog::EventType::QuestAccept, "share", qInfo->GetQuestId(), bot->GetQuestLevel(qInfo));
 
@@ -185,12 +184,17 @@ bool AcceptQuestShareAction::Execute(Event event)
 bool ConfirmQuestAction::Execute(Event event)
 {
     Player* bot = botAI->GetBot();
-    Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
 
     WorldPacket& p = event.getPacket();
     p.rpos(0);
     uint32 quest;
     p >> quest;
+
+    // The core marked who asked (HandleQuestgiverAcceptQuestOpcode). This is the answer, taken or not: a kept mark
+    // makes the bot busy for every later share
+    Player* const starter = ObjectAccessor::FindPlayer(bot->GetDivider());
+    bot->SetDivider(ObjectGuid::Empty);
+
     Quest const* qInfo = sObjectMgr->GetQuestTemplate(quest);
 
     if (!qInfo)
@@ -207,7 +211,7 @@ bool ConfirmQuestAction::Execute(Event event)
 
     if (bot->CanAddQuest(qInfo, false))
     {
-        bot->AddQuest(qInfo, requester);
+        bot->AddQuest(qInfo, starter && starter->HasQuest(quest) ? starter : nullptr);
         EventLog::Emit(bot, EventLog::EventType::QuestAccept, "share", qInfo->GetQuestId(), bot->GetQuestLevel(qInfo));
 
         if (bot->CanCompleteQuest(quest))
