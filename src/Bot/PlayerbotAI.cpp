@@ -771,12 +771,9 @@ void PlayerbotAI::Observe(uint32 elapsed, UpdateFrame& frame)
             row->Record(static_cast<uint64_t>(elapsed) * 1000);
     }
 
-    // Test bench VT7: a counted match's occasions and samples, on their own clocks
+    // Test bench VT7: a counted match's occasions, on their own clock
     if (pvpTestCounting)
-    {
         Occasion::Update(this);
-        tactics->SampleCounts(getMSTime());
-    }
 
     // G0e: the natural tracer's pre-gate point, on its own clock (one relaxed load while nothing is traced)
     if (NaturalTrace::Any())
