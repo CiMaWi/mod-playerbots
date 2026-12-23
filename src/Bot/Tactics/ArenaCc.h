@@ -40,7 +40,7 @@ constexpr uint8 CC_SCREAM_REACH_YARDS = 8;    // psychic scream's radius around 
 constexpr uint8 CC_HOWL_REACH_YARDS = 10;     // G4d: howl of terror's radius around the warlock
 constexpr uint8 CC_COLD_REACH_YARDS = 10;     // G4d: hungering cold's radius around the death knight
 constexpr uint32 CC_MISS_WINDOW_MS = 1000;    // one memory answer per enemy, group and second
-constexpr uint32 CC_BREAK_WINDOW_MS = 10000;  // one break, own-break or wrong-target answer per bot and window
+constexpr uint32 CC_BREAK_WINDOW_MS = 10000;  // one own-break or wrong-target answer per bot and window
 
 // Creature types (CREATURE_TYPE_*) as CcOption::CreatureTypeMask bits, like the core's CREATURE_TYPEMASK_*
 constexpr uint32 CcCreatureTypeBit(uint32 creatureType) { return creatureType ? 1u << (creatureType - 1) : 0u; }
@@ -464,7 +464,7 @@ inline bool CcGuardExempt(uint32 classMask, uint8 classId)
 }
 
 // One bot's CC numbers, cached once per skill load (G4b). Knowledge gives DR awareness, chains and the memory's misses;
-// Foresight the chain lead; Wisdom the target and break judgement; Focus the own breaks (none from
+// Foresight the chain lead; Wisdom the target judgement; Focus the own breaks (none from
 // Avoid.OwnBreakNeverFromSkill); Patience the hold; effort
 // (the gate's, from Grit) the stop when behind. Skill 0 is full ability: every threshold passed, the skill-99 values.
 struct CcParams

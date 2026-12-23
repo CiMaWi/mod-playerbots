@@ -89,8 +89,8 @@ void ApplySlow(Player& bot)
         bot.AddAura(TestConstraints::SLOW_SPELL, &bot);
 }
 void UndoSlow(Player& bot) { bot.RemoveAurasDueToSpell(TestConstraints::SLOW_SPELL); }
-// tactics (CF.335): the strategies of the mask `after` go into the combat engine, those only `before` wanted leave; a row
-// of a base scope stays in an engine of that context (TacticStrategies.h, the same rows AiFactory adds)
+// tactics (CF.335): the strategies of the mask `after` go into the combat engine, those only `before` wanted leave; a
+// row of a base scope stays in an engine of that context (TacticStrategies.h, the same rows AiFactory adds)
 void SyncTacticStrategies(Player& bot, uint32 before, uint32 after)
 {
     PlayerbotAI* botAI = GET_PLAYERBOT_AI(&bot);

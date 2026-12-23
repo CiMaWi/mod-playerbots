@@ -26,8 +26,8 @@ enum class TacticFollower : uint8
 };
 
 constexpr uint32 TACTIC_FOLLOWER_COUNT = static_cast<uint32>(TacticFollower::Count);
-constexpr std::array<TacticId, TACTIC_FOLLOWER_COUNT> TACTIC_FOLLOWER_TACTICS = {
-    TacticId::Natural, TacticId::Interrupt, TacticId::FocusTarget};
+constexpr std::array<TacticId, TACTIC_FOLLOWER_COUNT> TACTIC_FOLLOWER_TACTICS = {TacticId::Natural, TacticId::Interrupt,
+                                                                                 TacticId::FocusTarget};
 constexpr std::array<char const*, TACTIC_FOLLOWER_COUNT> TACTIC_FOLLOWER_NAMES = {
     "FeedNaturalTrack", "FollowInterruptFight", "FollowFocusTarget"};
 

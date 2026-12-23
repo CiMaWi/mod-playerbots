@@ -32,8 +32,8 @@ namespace
 {
 constexpr uint32 DRINK_CHEAT_AURA = 25990;    // the food cheat's drink (DrinkAction)
 constexpr float DRINK_PARTNER_YARDS = 40.0f;  // outside an arena a hurt partner counts within this
-constexpr uint32 READ_MS = 200;    // the enemies are looked at this often
-constexpr uint32 BAGS_MS = 10000;  // the bags are looked into again after this
+constexpr uint32 READ_MS = 200;               // the enemies are looked at this often
+constexpr uint32 BAGS_MS = 10000;             // the bags are looked into again after this
 constexpr uint32 HIT_MS = 1000;
 constexpr uint32 STEP_MS = 200;  // the look of a waiting or seated bot
 constexpr float MELEE_YARDS = 8.0f;

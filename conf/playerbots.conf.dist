@@ -2446,7 +2446,6 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # their defaults and bounds. The names and their scopes:
 #   Cc          Arena,Battleground,World   crowd control use and chains
 #   OwnCc       All                        own crowd control kept
-#   Trinket     Arena,Battleground,World   trinket and racials on crowd control that matters
 #   Dispel      All                        partner's crowd control dispelled first
 #   Interrupt   All                        interrupt choice and timing
 #   Fake        Arena,Battleground,World   fake casts
@@ -2501,8 +2500,7 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # Playerbots.Tactics.Avoid.DotGuardExemptClasses = 0
 # Playerbots.Tactics.Avoid.PetCallOffEnable = 0
 # Playerbots.Tactics.Avoid.ExcludeFightEnemies = 0
-# (Ranges: CautiousLowHealthPct 0-100, the switches 0-1; larger values are capped. A class mask
-# keeps bits 0-10, other bits are dropped.)
+# (Ranges: the switches 0-1; larger values are capped. A class mask keeps bits 0-10, other bits are dropped.)
 #
 # Interrupt (G5b; the tactic in the bot's mask, scope All: PvE too). Off (not in the mask), every interrupt
 # trigger kicks the first interruptible cast it sees, and "X on enemy healer" the first helpful cast of an attacker

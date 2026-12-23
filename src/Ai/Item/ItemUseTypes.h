@@ -218,7 +218,7 @@ enum class Caller : std::uint8_t
 };
 
 constexpr std::array<std::string_view, static_cast<std::size_t>(Caller::Count)> CALLER_WORDS = {
-    "fight", "buff",    "upkeep", "quest", "script",  "pvp",    "errand",
+    "fight", "buff",    "upkeep", "quest", "script",  "pvp",   "errand",
     "chat",  "ability", "test",   "rest",  "recover", "object"};
 
 constexpr std::string_view CallerWord(Caller caller)

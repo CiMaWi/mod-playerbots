@@ -450,10 +450,7 @@ class CcTacticUnitScript : public UnitScript
 public:
     explicit CcTacticUnitScript(bool harness) : UnitScript("CcTacticUnitScript", true, CcTacticHooks(harness)) {}
 
-    void OnDamage(Unit* attacker, Unit* victim, uint32& /*damage*/) override
-    {
-        CcCountOwnBreak(attacker, victim);
-    }
+    void OnDamage(Unit* attacker, Unit* victim, uint32& /*damage*/) override { CcCountOwnBreak(attacker, victim); }
 
     // One store each; only the own-break log line reads it
     void ModifyPeriodicDamageAurasTick(Unit* /*target*/, Unit* /*attacker*/, uint32& /*damage*/,

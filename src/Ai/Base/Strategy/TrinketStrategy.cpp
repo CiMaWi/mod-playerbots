@@ -6,16 +6,9 @@
 
 #include "TrinketStrategy.h"
 
-#include <vector>
-
-#include "AiObjectContext.h"
-#include "ArenaCc.h"
 #include "BotTactics.h"
-#include "BotTacticsInternal.h"
 #include "CcState.h"
 #include "ControlAuras.h"
-#include "FocusBasics.h"
-#include "Group.h"
 #include "Item.h"
 #include "ItemUse.h"
 #include "Live.h"
@@ -23,10 +16,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PvpTestCounters.h"
-#include "SpellAuras.h"
 #include "SpellInfo.h"
-#include "SpellMgr.h"
-#include "Timer.h"
 #include "Without.h"
 
 namespace

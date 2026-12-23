@@ -259,8 +259,7 @@ void RunGateChecks(Check&& check, Say&& say)
     dispel.UseChanceAtSkill1 = 0;
     dispel.UseChanceAtSkill99 = 0;
     TacticGateState const off = ComputeTacticGate(params, dispelTactics, 0, FirstGuid);
-    check(off.KnownMask == TACTIC_ALL_MASK &&
-              off.UseChance[static_cast<uint32>(TacticId::Dispel)] == SKILL_GATE_FULL &&
+    check(off.KnownMask == TACTIC_ALL_MASK && off.UseChance[static_cast<uint32>(TacticId::Dispel)] == SKILL_GATE_FULL &&
               off.Effort == SKILL_GATE_FULL && off.Style[0] == SKILL_STYLE_NEUTRAL,
           "skill 0 is not full ability");
     uint32 lowKnows = 0;

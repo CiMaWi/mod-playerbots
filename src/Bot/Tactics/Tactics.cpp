@@ -2310,8 +2310,7 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
     handler->PSendSysMessage(
         "  avoid: pvp trinket {}; dispel tactic {}, pick {} ({}), partners freed {} (last {} ms after the CC); cc "
         "target's trinket ready at {} ms (now {} ms)",
-        wornTrinket ? "worn" : "none",
-        onOff(botAI->TacticEnabledHere(TacticId::Dispel)), nameOf(cc.DispelTarget),
+        wornTrinket ? "worn" : "none", onOff(botAI->TacticEnabledHere(TacticId::Dispel)), nameOf(cc.DispelTarget),
         cc.DispelSpell ? cc.DispelSpell : "none", cc.Dispels, cc.LastDispelAgeMs, trinketReady, nowMs);
 
     // OwnCc (G4b-b): what the bot keeps out of its targets now, its swing

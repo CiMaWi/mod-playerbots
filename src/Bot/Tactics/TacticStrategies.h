@@ -11,8 +11,8 @@
 
 #include "TacticIds.h"
 
-// The strategies the tactics put into a bot's combat engine (CF.335): one list for AiFactory, which builds the engines, and
-// for the test constraint row `tactics`, which adds and removes them on a running bot (TestConstraintStates.cpp). A
+// The strategies the tactics put into a bot's combat engine (CF.335): one list for AiFactory, which builds the engines,
+// and for the test constraint row `tactics`, which adds and removes them on a running bot (TestConstraintStates.cpp). A
 // row is wanted when the bot's mask holds one of its tactics or the engine's build context lies in a base scope of one
 // (CF.338: cc and owncc in an arena's engine); its triggers and multipliers test the tactic's gate at run time.
 // Fake, Natural, Jump, FocusTarget, Stand, StandRanged, HealReach, Hide, Far14, Far20, NoChase, Far28,

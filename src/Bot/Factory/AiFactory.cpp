@@ -286,8 +286,8 @@ void AddBoost(PlayerbotAI* facade, Engine* engine)
         engine->addStrategy("boost", false);
 }
 
-// The tactics' strategies of the combat engine (TacticStrategies.h): a row wanted by the bot's mask or by a base scope of
-// the context the engine is built in
+// The tactics' strategies of the combat engine (TacticStrategies.h): a row wanted by the bot's mask or by a base scope
+// of the context the engine is built in
 void AddTacticStrategies(Player* player, PlayerbotAI* const facade, Engine* engine)
 {
     TacticContext const built = ClassifyTacticContext(player->InArena(), player->InBattleground(), false);
