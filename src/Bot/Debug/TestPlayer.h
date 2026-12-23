@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -87,6 +88,11 @@ public:
     // entrance and its client reports the area trigger (CMSG_AREATRIGGER); the core's own checks decide, no teleport by
     // command. The arrival is acknowledged on a later update; `status` shows the map and the instance
     static bool HandleEnterCommand(ChatHandler* handler, char const* args);
+    // Groups-3 GC12: `finder [as=<test player>] <dungeon> <tank|healer|damage> [accept=<seconds>]`: the client's join
+    // of the dungeon finder for one dungeon (its id in the client's list) with its role (CMSG_LFG_JOIN); with accept=
+    // it clicks "enter" that long after a proposal came (CMSG_LFG_PROPOSAL_RESULT), without it never. The result names
+    // the finder's state after the join; a refused join fails
+    static bool HandleFinderCommand(ChatHandler* handler, char const* args);
     // .playerbots testplayer take [as=<test player>] <bot>: take_seat's stand-in (groups-2 GR19b, lab tests have no
     // bridge): the test player's yes to the seat the bot's request offered it (AssemblyMgr::TakeSeat); the answer
     // (seated, full, over, no_offer) is the verb's result
@@ -117,8 +123,8 @@ public:
     // answers to ready checks opened here
     static bool HandleReadyAnswerCommand(ChatHandler* handler, char const* args);
     // Any thread: a packet sent to a player: a ready check answer (kept when that player opened a check here; a bot's
-    // answer to a test player also writes a `Heard` row, src ready, GC7), or a chat line, a `Heard` row when it is a
-    // bot's line to a test player
+    // answer to a test player also writes a `Heard` row, src ready, GC7), a chat line, a `Heard` row when it is a bot's
+    // line to a test player, or the finder's proposal to a test player (GC12)
     void OnPacketSent(ObjectGuid receiver, WorldPacket const& packet);
     // Any thread: a quest progress notice (kill, item or complete) sent to a player that is no bot
     void CountQuestPacket(uint16 opcode);
@@ -142,6 +148,7 @@ private:
         bool Wish(ChatHandler* handler, std::string const& botName, std::string const& word);
         bool Join(ChatHandler* handler, std::string const& botName);
         bool Enter(ChatHandler* handler, uint32 dungeon);
+        bool Finder(ChatHandler* handler, uint32 dungeon, uint8 role, std::optional<uint32> acceptSeconds);
         bool Take(ChatHandler* handler, std::string const& botName);
         bool Aim(ChatHandler* handler, std::string const& botName, uint32 questId, std::string const& dungeon);
         bool Follow(ChatHandler* handler, std::string const& botName);
@@ -172,6 +179,7 @@ private:
 
         Player* OnlinePlayer() const;
         void AcceptInvites(Player* player, uint32 diff);
+        void AcceptProposal(uint32 diff);
         void StartLoad();
         void OnLoaded(LoginQueryHolder const& holder);
         void StartRoute(Player* player);
@@ -192,6 +200,10 @@ private:
         uint32 _waypoint = 0;
         uint32 _attempts = 0;
         uint32 _portTimer = 0;
+        // Groups-3 GC12: how long after a finder's proposal it accepts (none: never), the open one and its age
+        std::optional<uint32> _acceptMs;
+        uint32 _proposal = 0;
+        uint32 _proposalAge = 0;
     };
 
     TestPlayerMgr() = default;
@@ -204,6 +216,7 @@ private:
     Character* Find(std::string const& name) const;
     void ClearReadyChecks();
     void OnChatSent(ObjectGuid receiver, WorldPacket const& packet);
+    void OnProposal(ObjectGuid receiver, WorldPacket const& packet);
     void OnReadyAnswer(ObjectGuid receiver, ObjectGuid member, uint8 state);
 
     static std::vector<TestPlayerWaypoint> const* FindRoute(std::string const& name);
@@ -223,6 +236,8 @@ private:
     // The test players online, asked from whichever thread sends one of them a chat line (the Heard row)
     std::mutex _hearLock;
     std::set<ObjectGuid> _hearers;
+    // The finder's open proposal to a test player (under _hearLock)
+    std::map<ObjectGuid, uint32> _proposals;
     // Quest progress notices to players that are no bots since the test player's last reset, shown by its status
     std::atomic<uint32> _questKills{0};
     std::atomic<uint32> _questItems{0};

@@ -60,6 +60,8 @@ public:
     static constexpr float VENDOR_REACH_YARDS = 3.0f;
     // The trip in ends this close to the entrance teleport's arrival point, where the portal puts the bot (WD6a)
     static constexpr float INSIDE_REACH_YARDS = 5.0f;
+    // A finder's teleport that did not take the member in is asked again after this
+    static constexpr uint32 TELEPORT_RETRY_SECONDS = 5;
     // Dungeons WD27: a member on its way to a giver looks for it within this distance of its spawn; the walk to the
     // spawn ends this close to it, where a giver not found is taken as gone
     static constexpr float GIVER_SEARCH_YARDS = 30.0f;
@@ -85,6 +87,9 @@ private:
     void WalkOrStay(WorldPosition const& place, float reach);
     // A set-out member's trip in to the dungeon's arrival point (dungeons WD6a)
     bool GoIn(uint32 map, float x, float y, float z);
+    // Groups-3 GC12: a member the finder's teleport left outside (in a fight, dead or falling then) asks for it as a
+    // client's button does, once it can go
+    bool TeleportIn(NewRpgInfo::DoJoin& data);
 };
 
 #endif

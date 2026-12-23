@@ -335,9 +335,11 @@ enum class FinderRole : uint8_t
     Damage
 };
 
-inline std::vector<FinderRole> FinderRoles(std::vector<FinderRole> const& own)
+using FinderSeats = std::array<uint8_t, 3>;  // by FinderRole
+constexpr FinderSeats FINDER_SEATS = {1, 1, 3};
+
+inline std::vector<FinderRole> FinderRoles(std::vector<FinderRole> const& own, FinderSeats free = FINDER_SEATS)
 {
-    std::array<uint8_t, 3> free = {1, 1, 3};
     std::vector<FinderRole> roles(own.size(), FinderRole::Damage);
     std::vector<bool> placed(own.size(), false);
     for (size_t i = 0; i < own.size(); ++i)
@@ -363,6 +365,47 @@ inline std::vector<FinderRole> FinderRoles(std::vector<FinderRole> const& own)
         }
     }
     return roles;
+}
+
+constexpr uint8_t FinderBit(FinderRole role) { return static_cast<uint8_t>(1 << static_cast<uint8_t>(role)); }
+
+// Groups-3 GC12: the roles the bots answer a role check with, in the order of `own`, their own roles. chosen: the
+// roles the others picked (FinderBit masks), which stay theirs; the bots take the seats left (FinderRoles). Of a pick
+// of several roles the one counts that leaves most bots their own. Picks that fit no party take no seat: the finder
+// refuses them whatever the bots say
+inline std::vector<FinderRole> PartyRoles(std::vector<uint8_t> const& chosen, std::vector<FinderRole> const& own)
+{
+    FinderSeats wanted = {0, 0, 0};
+    for (FinderRole const role : own)
+        ++wanted[static_cast<size_t>(role)];
+
+    FinderSeats best = FINDER_SEATS;
+    int most = -1;
+    auto const seat = [&](auto const& next, size_t at, FinderSeats free) -> void
+    {
+        if (at == chosen.size())
+        {
+            int keeps = 0;
+            for (size_t role = 0; role < free.size(); ++role)
+                keeps += std::min(free[role], wanted[role]);
+            if (keeps > most)
+            {
+                most = keeps;
+                best = free;
+            }
+            return;
+        }
+        for (FinderRole const role : {FinderRole::Tank, FinderRole::Healer, FinderRole::Damage})
+        {
+            if (!(chosen[at] & FinderBit(role)) || !free[static_cast<size_t>(role)])
+                continue;
+            FinderSeats left = free;
+            --left[static_cast<size_t>(role)];
+            next(next, at + 1, left);
+        }
+    };
+    seat(seat, 0, FINDER_SEATS);
+    return FinderRoles(own, best);
 }
 
 // Dungeons WD6a (WD.21): what the world thread knows of a set-out party's member and its entry

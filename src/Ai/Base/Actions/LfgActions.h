@@ -24,6 +24,9 @@ protected:
     uint32 GetRoles();
 };
 
+// Answers a proposal of the dungeon finder, once: a bot in a fight or dead waits for its end and declines only when the
+// proposal is about to run out, since a decline blocks its whole group from the finder. The value "lfg proposal" holds
+// the open proposal, for the trigger "lfg proposal active"
 class LfgAcceptAction : public LfgJoinAction
 {
 public:
@@ -31,6 +34,13 @@ public:
 
     bool Execute(Event event) override;
     bool isUseful() override { return true; }
+
+private:
+    void Note(WorldPacket packet);
+
+    uint32 _answered = 0;    // the last proposal answered
+    uint32 _since = 0;       // when the open one came (ms)
+    uint32 _dungeonMap = 0;  // its dungeon's map, for the row
 };
 
 class LfgRoleCheckAction : public LfgJoinAction

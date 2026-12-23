@@ -32,6 +32,7 @@
 #include "ObjectMgr.h"
 #include "ObjectiveMemory.h"
 #include "ObjectiveTable.h"
+#include "Opcodes.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -39,6 +40,8 @@
 #include "TestConstraints.h"
 #include "Timer.h"
 #include "TravelMgr.h"
+#include "WorldPacket.h"
+#include "WorldSession.h"
 
 namespace
 {
@@ -133,6 +136,8 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
                     case GroupPurposeRules::WayIn::Walk:
                         return GoIn(entry->mapId, entry->insideX, entry->insideY, entry->insideZ);
                     case GroupPurposeRules::WayIn::Finder:
+                        if (purpose->byFinder)
+                            return TeleportIn(*data);
                         return Stand(purpose->map, purpose->x, purpose->y, purpose->z);
                     case GroupPurposeRules::WayIn::None:
                         break;
@@ -350,6 +355,19 @@ bool NewRpgDoJoinAction::GoIn(uint32 map, float x, float y, float z)
     // status by itself with its typed end (GoTo); the planner's Join (GoesIn) starts it again. Groups-3 GC9: a member
     // of a person's party that no way leads in stays outside instead, and says so
     WalkOrStay(WorldPosition(map, x, y, z), INSIDE_REACH_YARDS);
+    return true;
+}
+
+bool NewRpgDoJoinAction::TeleportIn(NewRpgInfo::DoJoin& data)
+{
+    uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
+    if (now < data.finderAt || !bot->IsAlive() || bot->IsInCombat() || bot->IsBeingTeleported())
+        return true;
+
+    data.finderAt = now + TELEPORT_RETRY_SECONDS;
+    WorldPacket* packet = new WorldPacket(CMSG_LFG_TELEPORT, 1);
+    *packet << false;  // in, not out
+    bot->GetSession()->QueuePacket(packet);
     return true;
 }
 

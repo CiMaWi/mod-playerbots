@@ -240,6 +240,7 @@ struct Entry
     bool personInside = false;  // a person stands on the dungeon's map
     bool goes = false;          // the member's own answer (Judge)
     bool ending = false;        // the run ended or the party leaves (AtEnd)
+    bool byFinder = false;      // the dungeon finder took the group to this dungeon
 };
 
 // Whether a member goes in: after a person, at every step up to the run's end, so a late or returning bot does too
@@ -292,13 +293,13 @@ inline bool NamesAgain(Purpose const& purpose, bool personInside, bool ending)
 
 // How a member that goes in gets there (GroupPurposeRules::WayInOf). finder: the catalogue names the finder for its
 // faction, which no company's member goes by (Judge); one of a bots' party that a person joined stands at the meeting
-// place
+// place. Groups-3 GC12: a group the finder took there (Entry::byFinder) goes by its teleport, wherever the dungeon is
 inline GroupPurposeRules::WayIn WayInOf(Entry const& entry, bool finder)
 {
     if (!GoesInWithPerson(entry))
         return GroupPurposeRules::WayIn::None;
 
-    return finder ? GroupPurposeRules::WayIn::Finder : GroupPurposeRules::WayIn::Walk;
+    return finder || entry.byFinder ? GroupPurposeRules::WayIn::Finder : GroupPurposeRules::WayIn::Walk;
 }
 
 struct Place

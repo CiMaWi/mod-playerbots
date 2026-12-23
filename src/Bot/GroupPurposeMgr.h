@@ -63,6 +63,7 @@ public:
         // outside (DungeonCompanyRules::Judge), 0 for none
         bool personInside = false;
         bool ending = false;
+        bool byFinder = false;  // the dungeon finder took the group there (groups-3 GC12)
         std::array<uint32, CompanyRules::MAX_BOTS> stays{};
     };
     struct View
@@ -201,10 +202,14 @@ public:
     void QueueRunEnd(uint32 group, bool done);
 
     // Groups-3 GC9. The player's map thread, every map arrival: a person whose group is a company arrived in an
-    // instance; queue only, the world thread makes the company a dungeon party (WalkIn)
+    // instance, or one of a finder group whose party holds a dungeon (GC12); queue only, the world thread makes the
+    // company a dungeon party (WalkIn)
     void NotePersonArrived(Player* player);
     // Any thread: no way leads the member into its dungeon (its trip's answer); queue only. It stays outside
     void QueueNoWay(uint32 group, uint32 member);
+    // The bot's own thread (groups-3 GC12): the finder asks the bot for its role in a group with a person, where the
+    // world thread answers for all its bots at once (AnswerRoleCheck); queue only. False: the bot answers itself
+    bool QueueRoleCheck(Player* bot);
 
     // playerbots group list | purpose <bot> <kind> <map> <x> <y> <z> [<seconds> [<target>]] | purpose end <bot> |
     // check <bot> ..
@@ -224,7 +229,8 @@ private:
         RunDone,  // dungeons WD5c: the driver's run end
         RunFailed,
         PersonArrived,  // groups-3 GC9: a company's person stands in an instance
-        NoWay           // groups-3 GC9: no way leads the member into its dungeon
+        NoWay,          // groups-3 GC9: no way leads the member into its dungeon
+        RoleCheck       // groups-3 GC12: the finder asks the group's bots for their roles
     };
     // A run end held until the members are out (dungeons WD5c)
     struct HeldEnd
@@ -243,6 +249,7 @@ private:
     struct PersonParty
     {
         bool inside = false;    // a person stands on the dungeon's map, as of the last pass
+        bool byFinder = false;  // the finder took the group to the dungeon, as of the last pass (GC12)
         uint32 personInAt = 0;  // since when (game seconds), the entry bound's start; 0: none inside
         // A company's members' answers to the dungeon (Judge, the trip's), by guid; empty for a party bots made, whose
         // members agreed when they took its offer
@@ -281,13 +288,16 @@ private:
     // Groups-3 GC9: the company's person stands in an instance: its purpose becomes the dungeon's
     // (DungeonCompanyRules::Transition), or its bots say why none goes
     void WalkIn(uint32 group, uint32 person, uint32 map);
+    // Groups-3 GC12: once every person has chosen, the group's bots answer the finder's role check with the seats left
+    // (GroupPurposeRules::PartyRoles)
+    static void AnswerRoleCheck(uint32 group);
     // Groups-3 GC9: a member or an answer changed in a group that holds a dungeon purpose. False when it holds none
     // or bots alone
     bool ApplyDungeon(uint32 group);
     // The once-a-second look at the dungeon parties with a person: whether one stands inside
     void WatchPersons(uint32 now);
     // The answers of the group's bots that have none yet; one that stays outside says why. entry null: the place is not
-    // in the catalogue
+    // in the catalogue. Where the finder took the group every bot goes: the finder's own locks judged it
     static void JudgeMembers(Group const* group, uint32 map, DungeonCatalog::Entry const* entry, PersonParty& party);
     static std::vector<DungeonCompanyRules::Member> PartyOf(Group const* group, DungeonCatalog::Entry const* entry,
                                                             PersonParty const& party);

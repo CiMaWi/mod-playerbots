@@ -741,6 +741,13 @@ void Inside()
     Check(WayInOf(entry, false) == GroupPurposeRules::WayIn::Walk &&
               WayInOf(entry, true) == GroupPurposeRules::WayIn::Finder,
           "on foot, or by the finder where the catalogue says so");
+    entry.byFinder = true;
+    Check(WayInOf(entry, false) == GroupPurposeRules::WayIn::Finder,
+          "where the finder took the group, by its teleport");
+    entry.personInside = false;
+    Check(WayInOf(entry, false) == GroupPurposeRules::WayIn::None, "not before the person, by the finder either");
+    entry.personInside = true;
+    entry.byFinder = false;
     entry.ending = true;
     Check(!GoesInWithPerson(entry), "not once the run ended");
 

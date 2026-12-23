@@ -430,6 +430,34 @@ void FinderRules()
     }
     Check(tanks == 1 && healers == 1 && all.size() == 5, "five tanks: one tank, one healer, three damage");
     Check(FinderRoles({}).empty(), "no member, no roles");
+
+    // Groups-3 GC12: a person's choice stands, the bots take the seats left
+    uint8_t const tank = FinderBit(R::Tank);
+    uint8_t const healer = FinderBit(R::Healer);
+    uint8_t const damage = FinderBit(R::Damage);
+    std::vector<R> const four = {R::Tank, R::Healer, R::Damage, R::Damage};
+    Check(PartyRoles({tank}, four) == std::vector<R>({R::Damage, R::Healer, R::Damage, R::Damage}),
+          "the person tanks: the tank bot deals damage");
+    Check(PartyRoles({healer}, four) == std::vector<R>({R::Tank, R::Damage, R::Damage, R::Damage}),
+          "the person heals: the healer bot deals damage");
+    Check(PartyRoles({damage}, four) == four, "the person deals damage: the bots keep their roles");
+    Check(PartyRoles({static_cast<uint8_t>(tank | damage)}, four) == four,
+          "tank or damage: the one that leaves every bot its own");
+    std::vector<R> const noTank = {R::Healer, R::Damage, R::Damage, R::Damage};
+    Check(PartyRoles({static_cast<uint8_t>(tank | damage)}, noTank) == noTank, "the same choice fills the open seat");
+    Check(PartyRoles({tank, damage}, {R::Tank, R::Healer, R::Damage}) ==
+              std::vector<R>({R::Damage, R::Healer, R::Damage}),
+          "two persons keep both choices");
+    Check(PartyRoles({static_cast<uint8_t>(tank | healer), healer}, {R::Damage, R::Damage, R::Damage}) ==
+              std::vector<R>({R::Damage, R::Damage, R::Damage}),
+          "a choice of two gives way to another person's only one");
+    Check(PartyRoles({tank}, {R::Tank}) == std::vector<R>({R::Healer}),
+          "fewer than five: an open seat, never the taken");
+    Check(PartyRoles({tank, tank}, {R::Tank, R::Healer}) == std::vector<R>({R::Tank, R::Healer}),
+          "two persons for one seat fit no party: the bots name their own");
+    for (std::vector<R> const& own :
+         {four, noTank, std::vector<R>({R::Tank, R::Tank, R::Healer, R::Healer, R::Damage})})
+        Check(PartyRoles({}, own) == FinderRoles(own), "bots alone: as before");
 }
 
 // Dungeons WD6b: a set-out party is all in once every member of its group stands in one instance of its dungeon;

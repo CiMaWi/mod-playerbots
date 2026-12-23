@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <map>
 #include <memory>
+#include <optional>
 #include <sstream>
 
 #include "AccountMgr.h"
@@ -32,6 +33,8 @@
 #include "Group.h"
 #include "GroupMgr.h"
 #include "GroupPurposeMgr.h"
+#include "LFGMgr.h"
+#include "LFGPackets.h"
 #include "LadderMgr.h"
 #include "Log.h"
 #include "Matchmaker.h"
@@ -438,6 +441,35 @@ bool TestPlayerMgr::HandleEnterCommand(ChatHandler* handler, char const* args)
         return Fail(handler, "Usage: .playerbots testplayer enter [as=<test player>] <dungeon id>");
 
     return character->Enter(handler, dungeon);
+}
+
+bool TestPlayerMgr::HandleFinderCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    static std::map<std::string, uint8> const roles = {
+        {"tank", lfg::PLAYER_ROLE_TANK}, {"healer", lfg::PLAYER_ROLE_HEALER}, {"damage", lfg::PLAYER_ROLE_DAMAGE}};
+    std::istringstream in(rest);
+    uint32 dungeon = 0;
+    std::string role;
+    std::string accept;
+    in >> dungeon >> role >> accept;
+    auto const chosen = roles.find(role);
+    std::optional<uint32> seconds;
+    if (accept.rfind("accept=", 0) == 0)
+        seconds = Acore::StringTo<uint32>(accept.substr(7));
+    if (!dungeon || chosen == roles.end() || (!accept.empty() && !seconds))
+        return Fail(handler,
+                    "Usage: .playerbots testplayer finder [as=<test player>] <dungeon id> <tank|healer|damage> "
+                    "[accept=<seconds>]");
+
+    return character->Finder(handler, dungeon, chosen->second, seconds);
 }
 
 bool TestPlayerMgr::HandleTakeCommand(ChatHandler* handler, char const* args)
@@ -853,6 +885,42 @@ bool TestPlayerMgr::Character::Enter(ChatHandler* handler, uint32 dungeon)
 
     handler->PSendSysMessage("Test player {} enters {} (map {})", _name, entry->name, entry->mapId);
     LOG_INFO("playerbots", "TestPlayer: {} enters {} (map {})", _name, entry->name, entry->mapId);
+    return true;
+}
+
+bool TestPlayerMgr::Character::Finder(ChatHandler* handler, uint32 dungeon, uint8 role,
+                                      std::optional<uint32> acceptSeconds)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    // As the client sends it: the roles, two flags, the dungeons, three needs, the comment
+    WorldPacket raw(CMSG_LFG_JOIN, 4 + 1 + 1 + 1 + 4 + 1 + 3 + 1);
+    raw << uint32(role | lfg::PLAYER_ROLE_LEADER) << uint8(0) << uint8(0);
+    raw << uint8(1) << uint32(sLFGMgr->GetLFGDungeonEntry(dungeon));
+    raw << uint8(3) << uint8(0) << uint8(0) << uint8(0) << std::string();
+    if (!sScriptMgr->CanPacketReceive(_session, raw))
+        return Fail(handler, "A script refused the finder");
+
+    _acceptMs.reset();
+    if (acceptSeconds)
+        _acceptMs = *acceptSeconds * IN_MILLISECONDS;
+    WorldPackets::LFG::LFGJoin join(std::move(raw));
+    join.Read();
+    _session->HandleLfgJoinOpcode(join);
+
+    // The core answers a refused join by a packet alone
+    Group const* group = player->GetGroup();
+    lfg::LfgState const state = sLFGMgr->GetState(group ? group->GetGUID() : player->GetGUID());
+    if (state != lfg::LFG_STATE_ROLECHECK && state != lfg::LFG_STATE_QUEUED && state != lfg::LFG_STATE_PROPOSAL)
+        return Fail(handler, Acore::StringFormat("Test player {} was refused by the finder for dungeon {} (state {})",
+                                                 _name, dungeon, static_cast<uint32>(state)));
+
+    handler->PSendSysMessage("Test player {} joins the finder for dungeon {} (state {})", _name, dungeon,
+                             static_cast<uint32>(state));
+    LOG_INFO("playerbots", "TestPlayer: {} joins the finder for dungeon {} (state {})", _name, dungeon,
+             static_cast<uint32>(state));
     return true;
 }
 
@@ -1317,8 +1385,32 @@ void TestPlayerMgr::OnChatSent(ObjectGuid receiver, WorldPacket const& packet)
         EventLog::Emit(speaker, EventLog::EventType::Heard, channel, receiver.GetCounter(), type);
 }
 
+void TestPlayerMgr::OnProposal(ObjectGuid receiver, WorldPacket const& packet)
+{
+    // WorldSession::SendLfgUpdateProposal: the dungeon, the state, the proposal
+    constexpr std::size_t StateAt = sizeof(uint32);
+    constexpr std::size_t IdAt = StateAt + sizeof(uint8);
+    if (packet.size() < IdAt + sizeof(uint32))
+        return;
+
+    std::lock_guard<std::mutex> lock(_hearLock);
+    if (!_hearers.count(receiver))
+        return;
+
+    if (packet.read<uint8>(StateAt) == lfg::LFG_PROPOSAL_INITIATING)
+        _proposals[receiver] = packet.read<uint32>(IdAt);
+    else
+        _proposals.erase(receiver);
+}
+
 void TestPlayerMgr::OnPacketSent(ObjectGuid receiver, WorldPacket const& packet)
 {
+    if (packet.GetOpcode() == SMSG_LFG_PROPOSAL_UPDATE)
+    {
+        OnProposal(receiver, packet);
+        return;
+    }
+
     if (packet.GetOpcode() == SMSG_MESSAGECHAT)
     {
         OnChatSent(receiver, packet);
@@ -1494,6 +1586,35 @@ void TestPlayerMgr::Character::AcceptInvites(Player* player, uint32 diff)
                  bg->GetInstanceID(), bg->GetMapId());
         return;
     }
+}
+
+void TestPlayerMgr::Character::AcceptProposal(uint32 diff)
+{
+    if (!_acceptMs)
+        return;
+
+    uint32 open = 0;
+    {
+        TestPlayerMgr& mgr = Instance();
+        std::lock_guard<std::mutex> lock(mgr._hearLock);
+        if (auto const proposal = mgr._proposals.find(_guid); proposal != mgr._proposals.end())
+            open = proposal->second;
+    }
+    if (open != _proposal)
+    {
+        _proposal = open;
+        _proposalAge = 0;
+    }
+    else
+        _proposalAge += diff;
+    if (!_proposal || _proposalAge < *_acceptMs)
+        return;
+
+    _acceptMs.reset();
+    WorldPacket answer(CMSG_LFG_PROPOSAL_RESULT, 5);
+    answer << uint32(_proposal) << true;
+    _session->HandleLfgProposalResultOpcode(answer);
+    LOG_INFO("playerbots", "TestPlayer: {} accepts the finder's proposal {}", _name, _proposal);
 }
 
 bool TestPlayerMgr::Login(ChatHandler* handler, std::string name, std::string const& route, uint8 race, uint8 cls)
@@ -1738,6 +1859,7 @@ void TestPlayerMgr::Character::Update(uint32 diff)
     }
 
     AcceptInvites(player, diff);
+    AcceptProposal(diff);
     // The route would walk or teleport the player out of a battleground
     if (_route && !player->InBattleground())
         UpdateRoute(player, diff);
@@ -1911,6 +2033,7 @@ void TestPlayerMgr::Character::Reset()
         TestPlayerMgr& mgr = TestPlayerMgr::Instance();
         std::lock_guard<std::mutex> lock(mgr._hearLock);
         mgr._hearers.erase(_guid);
+        mgr._proposals.erase(_guid);
     }
 
     _state = State::Idle;
@@ -1925,6 +2048,9 @@ void TestPlayerMgr::Character::Reset()
     _route = nullptr;
     _waypoint = 0;
     _attempts = 0;
+    _acceptMs.reset();
+    _proposal = 0;
+    _proposalAge = 0;
 }
 
 void TestPlayerMgr::Character::Status(ChatHandler* handler)
