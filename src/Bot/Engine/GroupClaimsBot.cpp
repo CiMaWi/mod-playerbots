@@ -118,7 +118,7 @@ bool HealsItself(SpellInfo const* info)
     for (SpellEffectInfo const& effect : info->GetEffects())
         if (effect.Effect == SPELL_EFFECT_HEAL || effect.Effect == SPELL_EFFECT_HEAL_MECHANICAL ||
             effect.Effect == SPELL_EFFECT_HEAL_PCT || effect.Effect == SPELL_EFFECT_HEAL_MAX_HEALTH ||
-            effect.IsAura(SPELL_AURA_PERIODIC_HEAL) || effect.IsAura(SPELL_AURA_OBS_MOD_HEALTH))
+            effect.IsAura(SPELL_AURA_PERIODIC_HEAL))
             return true;
     return false;
 }
