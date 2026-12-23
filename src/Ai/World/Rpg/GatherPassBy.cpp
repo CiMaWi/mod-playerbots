@@ -24,13 +24,16 @@
 #include "LootObjectStack.h"
 #include "MoveSpline.h"
 #include "NewRpgInfo.h"
+#include "NewRpgInternal.h"
 #include "ObjectMgr.h"
+#include "PerfMonitor.h"
 #include "PlannerBotState.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
+#include "SearchBound.h"
 #include "SkillPathLive.h"
 #include "Timer.h"
 #include "WorldLog.h"
@@ -113,10 +116,10 @@ Materials::PlaceRisk LiveRisk(PlayerbotAI* botAI, Player* bot, WorldObject const
 }
 
 // The yards a target adds to the bot's way: to it and on to where the bot moves, less the way it goes; a bot that
-// stands goes there and back
-float DetourYards(Player* bot, WorldObject const* target)
+// stands goes there and back. wayExtra: the yards the way on foot to it has over the straight distance (PY21b)
+float DetourYards(Player* bot, WorldObject const* target, float wayExtra = 0.0f)
 {
-    float const there = bot->GetExactDist(target);
+    float const there = bot->GetExactDist(target) + wayExtra;
     if (bot->movespline && !bot->movespline->Finalized())
     {
         G3D::Vector3 const end = bot->movespline->FinalDestination();
@@ -125,6 +128,15 @@ float DetourYards(Player* bot, WorldObject const* target)
         return std::max(there + after - direct, 0.0f);
     }
     return there * THERE_AND_BACK;
+}
+
+// The walked yards to a node, searched within the travel walk's bound; none where there is no such way (PY21b)
+std::optional<float> WalkYards(Player* bot, GameObject const* go, float straight)
+{
+    PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Gather::Way") : nullptr);
+    return NewRpgInternal::BoundedWalk(bot, {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()},
+                                       {go->GetPositionX(), go->GetPositionY(), go->GetPositionZ()},
+                                       Acore::CornerPath::CostBound(straight));
 }
 
 // The yield of the most units, the take's main material; null without yields
@@ -353,7 +365,21 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach, LootObject const* 
         seen.node.risk = LiveRisk(botAI, bot, go, hostiles);
         seen.node.yields = YieldsOf(sGatherNodeMgr.NodeYields(go->GetEntry()), goals->path.get());
         seen.detourYards = DetourYards(bot, go);
-        Gather::Verdict const verdict = Gather::JudgeNode(seen, GathererOf(bot, *goals->gatherRates));
+        Gather::Gatherer const gatherer = GathererOf(bot, *goals->gatherRates);
+        Gather::Verdict verdict = Gather::JudgeNode(seen, gatherer);
+        // Worth it by the straight distance: judged again by the way on foot (PY21b), searched only then
+        if (verdict.take)
+        {
+            float const straight = bot->GetExactDist(go);
+            float const extra = goals->passes.WayExtra(guid.GetRawValue(), seen.node.skill,
+                                                       {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()},
+                                                       straight, [&] { return WalkYards(bot, go, straight); });
+            if (extra > 0.0f)
+            {
+                seen.detourYards = DetourYards(bot, go, extra);
+                verdict = Gather::JudgeNode(seen, gatherer);
+            }
+        }
         Gather::PassEntry const& entry =
             goals->passes.Judge(guid.GetRawValue(), verdict, seen.detourYards, seen.node.skill, 0, hostiles);
         if (!verdict.take || !entry.admitted)  // a take of a node refused for height earlier in the status is none

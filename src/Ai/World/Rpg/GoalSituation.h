@@ -245,7 +245,6 @@ struct DungeonCandidate
     Place place;             // the meeting place (DungeonCatalog::MeetingOf, WD.26)
     bool firstVisit{false};  // no run of it finished yet (DungeonVisits)
     bool blocked{false};     // assembly's memory of a failed request (dungeons WD5e-ii)
-    bool capped{false};      // the running parties are at the limit (dungeons WE4): the option drops as `cap`
     // The dungeon quests the bot holds or can take there (DungeonWish::QuestsOn), pointing into the job's quest index
     std::vector<DungeonWish::DungeonQuest> quests;
 };

@@ -174,6 +174,11 @@ void CheckSickRests()
         Check(!Upkeep::SickEndsStatus(row.status, false, false, false) &&
                   !Upkeep::SickEndsStatus(row.status, false, false, true),
               word + " never ends for a healthy bot");
+        // PY18b: idle and rest leave loot alone; a goal a sick bot may run loots on its way
+        Check(Upkeep::SickLeavesLoot(row.status, true, false) == row.sickOpen,
+              word + (row.sickOpen ? ": a sick bot leaves loot alone" : ": a sick bot loots on its way"));
+        Check(!Upkeep::SickLeavesLoot(row.status, false, false) && !Upkeep::SickLeavesLoot(row.status, true, true),
+              word + ": a healthy bot and one that follows a person loot as before");
     }
     // Rest: its duration ends it, a sick bot's only once the sickness has ended
     Check(Upkeep::RestEnds(true, false) && !Upkeep::RestEnds(false, false), "rest ends after its duration");

@@ -65,6 +65,7 @@
 #include "QuestFieldExec.h"
 #include "QuestGroupBoard.h"
 #include "QuestGroupRules.h"
+#include "QuestLogWalk.h"
 #include "RandomPlayerbotMgr.h"
 #include "RouteService.h"
 #include "SessionRules.h"
@@ -458,7 +459,18 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
                QuestGroupBoard::Instance().ReadShare(bot->GetGUID().GetRawValue());
     if (at.share)
         at.targetInHand = TargetInHand(botAI, goals);
-    GoalApply::TakePlan(goals, answer->plan, result.takenMs, at);
+    // Planner-5 PY17a: the new route's orders are tested as StartRoute tests them. The log is read once a take, and
+    // only for a running order or the row that names the first order (LogFirstStop)
+    at.mapId = bot->GetMapId();
+    at.leaves = !bot->GetMap()->Instanceable();
+    if ((goals.route.running && !goals.route.farOrder) || WorldLog::Active())
+    {
+        LapseDanger(bot, goals, now);
+        at.memory = GoalApply::RememberedNodes(goals, LogNow(bot), now, BlockMs());
+        at.open = NewRpgInternal::OrderNeedOpen(botAI, bot);
+        at.inLog = [bot](uint32 quest) { return InLog(bot, quest); };
+    }
+    GoalApply::TakePlan(goals, answer->plan, result.takenMs, std::move(at));
     goals.planVersion = result.stateVersion;
     // NQ32: the repair's level, the needs list's wanted stock and training rise at the plan that first finds them: the
     // rise row, as the pressure trigger writes it for the bags (WorldTravel::LogLevelRose). The repair's here too: a
@@ -727,7 +739,10 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
         ++state.stateVersion;
         state.AskPlan(ASK_SITUATION);
         if (state.goals)
+        {
             state.goals->situationChanged = true;
+            GoalApply::EndSickStone(*state.goals, sick);
+        }
     }
     // Groups-2 GR18: a person's invitation no plan answered within its bound is declined `busy` (one atomic load while
     // none is held)
@@ -847,9 +862,11 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
     uint32 const sinceSnapshot = getMSTimeDiff(state.lastSnapshotMs, now);
     bool const first = !state.lastSnapshotMs;
     // Questing-4 QU35: a plan is asked for at moments (AskPlan), with one clock since planner-3 PV3 (PV.1): a bot in a
-    // fallback status asks every FALLBACK_ASK_MS, so its idling ends at the first plan with an option that can start
+    // fallback status asks every FALLBACK_ASK_MS, so its idling ends at the first plan with an option that can start;
+    // the same clock asks for a refused stone's next try (planner-5 PY25)
     if (!first && state.goals &&
-        GoalApply::FallbackAskDue(state.goals->inFallback, sinceSnapshot, FallbackAskMsOf(botAI->testConstraints)))
+        GoalApply::FallbackAskDue(state.goals->inFallback || GoalApply::StoneWaits(*state.goals), sinceSnapshot,
+                                  FallbackAskMsOf(botAI->testConstraints)))
         state.AskPlan(ASK_OTHER);
     bool const due = first || state.snapshotDue;
     if (GoalsDataReady())

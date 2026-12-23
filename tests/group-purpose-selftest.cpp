@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "GroupPurposeRules.h"
+#include "StatusEndRules.h"
 
 namespace
 {
@@ -48,28 +49,6 @@ Purpose Make(uint32_t asker, uint32_t group, uint32_t deadline)
     purpose.state = InitialState(group);
     purpose.deadline = deadline;
     return purpose;
-}
-
-// Dungeons WE4: the party cap counts a dungeon purpose from Ready on, never an ask, never another kind
-void CapRules()
-{
-    State const all[] = {State::Assembling, State::Gathering, State::Ready, State::Ended};
-    Kind const kinds[] = {Kind::Meet, Kind::Questing, Kind::Dungeon, Kind::EliteQuest};
-    int counted = 0;
-    bool others = false;
-    for (Kind const kind : kinds)
-        for (State const state : all)
-        {
-            counted += CountsForCap(kind, state);
-            others = others || (kind != Kind::Dungeon && CountsForCap(kind, state));
-        }
-    Check(counted == 1 && CountsForCap(Kind::Dungeon, State::Ready) && !others, "cap: only a Ready dungeon counts");
-    Check(!CountsForCap(Kind::Dungeon, State::Assembling) && !CountsForCap(Kind::Dungeon, State::Gathering) &&
-              !CountsForCap(Kind::Dungeon, State::Ended),
-          "cap: asking (assembling, gathering) and ended dungeons never count");
-    // A questing group's purpose that reopens as a dungeon request is Assembling again: not counted while it asks
-    Check(!CountsForCap(Kind::Dungeon, InitialState(0)) && CountsForCap(Kind::Dungeon, State::Ready),
-          "cap: a reopened request is not counted; a Ready one stays counted whatever the limit (no hand-over test)");
 }
 
 void Moves()
@@ -380,6 +359,30 @@ void GoInRules()
     Check(!HoldsNoTrip(Kind::Dungeon, State::Ready, RUN_STEP, 0, 0) &&
               !HoldsNoTrip(Kind::Dungeon, State::Ready, RUN_STEP, 0, outside),
           "a purpose without a catalogue dungeon: no rule");
+
+    // Dungeons-3 WF13: every status with every holder of a trip against every purpose step. Inside the run the member
+    // ends with join and no status's trip; anywhere else nothing changes. The follow code's trip is not the member's
+    uint32_t const noTrip = StatusEnd::STATUS_COUNT + 1;  // past the follow code's holder (STATUS_COUNT)
+    for (uint8_t const step : {uint8_t(0), SET_OUT_STEP, ALL_IN_STEP, RUN_STEP})
+        for (uint32_t const botMap : {dungeon, outside})
+            for (uint32_t status = 0; status < StatusEnd::STATUS_COUNT; ++status)
+                for (uint32_t const holder : {status, StatusEnd::STATUS_COUNT, noTrip})
+                {
+                    bool const statusTrip = holder < StatusEnd::STATUS_COUNT;
+                    InsideMove const move =
+                        InsideMoveOf(HoldsNoTrip(Kind::Dungeon, State::Ready, step, dungeon, botMap),
+                                     status == StatusEnd::STATUS_DO_JOIN, statusTrip);
+                    InsideMove expected = InsideMove::Outside;
+                    if (step >= SET_OUT_STEP && botMap == dungeon)
+                    {
+                        expected = InsideMove::Join;
+                        if (status == StatusEnd::STATUS_DO_JOIN)
+                            expected = holder == status ? InsideMove::EndTrip : InsideMove::Keep;
+                    }
+                    Check(move == expected, "one status inside a run: step " + std::to_string(step) + ", map " +
+                                                std::to_string(botMap) + ", status " + std::to_string(status) +
+                                                ", holder " + std::to_string(holder));
+                }
 
     uint32_t const run = 14400;
     uint32_t const ready = 50000;
@@ -826,7 +829,6 @@ void Grammars()
 int main()
 {
     Moves();
-    CapRules();
     WordChecks();
     BookRules();
     HandOverRules();
