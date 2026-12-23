@@ -186,6 +186,36 @@ void WordChecks()
               std::string_view(ServiceWhat(Planner::ServiceKind::QuestGiver)) == "quest giver",
           "the service words follow the planner's kinds");
 
+    // WGU4f: services that are objects are not people; what a spawn is by each flag alone and by their overlaps
+    namespace F = Planner::NpcFlag;
+    using Kind = Planner::ServiceKind;
+    auto const is = [](std::uint32_t flags, Kind kind)
+    {
+        Planner::Service service;
+        service.npcFlags = flags;
+        return KindOf(service) == kind;
+    };
+    Check(is(F::INNKEEPER, Kind::Innkeeper) && is(F::FLIGHTMASTER, Kind::FlightMaster) && is(F::BANKER, Kind::Banker) &&
+              is(F::AUCTIONEER, Kind::Auctioneer) && is(F::TRAINER, Kind::Trainer) &&
+              is(F::TRAINER_CLASS, Kind::Trainer) && is(F::TRAINER_PROFESSION, Kind::Trainer) &&
+              is(F::REPAIR, Kind::Repairer) && is(F::VENDOR, Kind::Vendor) && is(F::QUESTGIVER, Kind::QuestGiver) &&
+              is(0, Kind::QuestGiver),
+          "each flag alone names its kind");
+    Check(is(F::STABLEMASTER, Kind::StableMaster), "a stable master is one, not a quest giver");
+    Check(is(F::GUILDMASTER, Kind::GuildMaster), "a guild master is one, not a quest giver");
+    Check(is(F::PETITIONER, Kind::QuestGiver) && is(F::TABARDDESIGNER, Kind::QuestGiver),
+          "half a guild master's flags make none");
+    Check(is(F::VENDOR | F::STABLEMASTER, Kind::Vendor), "a vendor who is also a stable master stays a vendor");
+    Planner::Service mailbox;
+    mailbox.mailbox = true;
+    Planner::Service station;
+    station.focus = 4;
+    Planner::Service vault;
+    vault.guildBank = true;
+    Check(KindOf(mailbox) == Kind::Mailbox, "a mailbox");
+    Check(KindOf(station) == Kind::Station, "a forge or campfire is a station, not a person");
+    Check(KindOf(vault) == Kind::GuildBank, "a guild vault");
+
     for (char const* text : {L::WHERE_SENTENCE, L::WHERE_UNKNOWN, L::WHERE_PENDING, L::WHERE_TOWN,
                              L::WHERE_OTHER_CONTINENT, L::NOT_SERVED})
         clean &= !HasDigit(text);

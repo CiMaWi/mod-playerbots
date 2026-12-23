@@ -750,6 +750,8 @@ inline uint32_t RetireSelftest(std::vector<std::string>& failures, bool full)
     for (uint32_t bit = 0; bit < RetireProtectBits; ++bit)
         check(SelectRetirees({{100, 15, 0, 1u << bit}}, one, 0, 10, 1).empty(),
               "protection " + RetireReasons(1u << bit, 0, 0) + " alone excludes the bot");
+    check(SelectRetirees({{100, 15, 0, RetireRaidGuild}, {101, 15, 0, 0}}, one, 0, 10, 1) == std::vector<uint32_t>{101},
+          "a raiding guild's member is never picked, another guild's is");
 
     // Score: never above maxScore, and the low scores only after every score-0 bot
     std::vector<RetireCandidate> mixed;
@@ -2459,6 +2461,8 @@ inline uint32_t ReplaceSelftest(std::vector<std::string>& failures, bool full, u
               !StreamDeletable({7, 1, 1, 80, 1, 0}, 80) && !StreamDeletable({7, 1, 1, 80, 0, RetireArenaTeam}, 80) &&
               !StreamDeletable({0, 1, 1, 80, 0, 0}, 80) && !StreamDeletable(plain, 0),
           "deletable: at the cap, score 0, no protection; never below the cap, met, protected or without a cap");
+    check(!StreamDeletable({7, 1, 1, 80, 0, RetireRaidGuild}, 80) && StreamDeletable(plain, 80),
+          "deletable: never a raiding guild's member, another guild's member is");
 
     StreamSettings settings;
     settings.perHour = 30;

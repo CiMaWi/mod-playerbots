@@ -23,19 +23,22 @@
 namespace AuctionRules
 {
 // The line owners (LineOwner) and the line (BuyLine) are in AuctionLineTypes.h, which a visit's state holds
-constexpr std::array<std::string_view, 10> LINE_OWNER_WORDS = {"use",     "bag",        "path", "gear",  "resale",
-                                                               "upgrade", "sale_input", "buff", "glyph", "quest"};
+constexpr std::array<std::string_view, 11> LINE_OWNER_WORDS = {
+    "use", "bag", "path", "gear", "resale", "upgrade", "sale_input", "buff", "glyph", "order", "quest"};
 
 inline std::string_view OwnerWord(LineOwner owner) { return LINE_OWNER_WORDS[static_cast<std::size_t>(owner)]; }
 
 inline std::uint64_t CeilingOf(BuyLine const& line) { return Ceiling(line.ceiling); }
 
 // A line within a visit, which decides each once: its item and the auction it names (0 for any offer). An input to make
-// for sale is a line apart from the bot's own need of the item (item ids stay far under the bit)
+// for sale and a guild order's material are lines apart from the bot's own need of the item (item ids stay far under
+// the bits)
 inline std::uint64_t DecidedKey(BuyLine const& line)
 {
     return (static_cast<std::uint64_t>(line.auctionId) << 32) | line.item |
-           (line.owner == LineOwner::SaleInput ? 0x80000000u : 0u);
+           (line.owner == LineOwner::SaleInput ? 0x80000000u
+            : line.owner == LineOwner::Order   ? 0x40000000u
+                                               : 0u);
 }
 
 // Any owner's line from value units; gettingValue < 0: no other way of getting it

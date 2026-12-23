@@ -12,7 +12,6 @@
 #include "EventLog.h"
 #include "Formations.h"
 #include "GossipDef.h"
-#include "GuildCreateActions.h"
 #include "LastMovementValue.h"
 #include "MovementActions.h"
 #include "PlayerbotTextMgr.h"
@@ -346,8 +345,6 @@ std::string const RpgQueueBgAction::ActionName()
     SET_AI_VALUE(uint32, "bg type", (uint32)AI_VALUE(BattlegroundTypeId, "rpg bg type"));
     return "free bg join";
 }
-
-std::string const RpgBuyPetitionAction::ActionName() { return "buy petition"; }
 
 std::string const RpgUseAction::ActionName() { return "use"; }
 

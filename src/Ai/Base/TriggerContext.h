@@ -18,7 +18,6 @@
 #include "FocusStrategy.h"
 #include "GenericTriggers.h"
 #include "GroupProvisions.h"
-#include "GuildTriggers.h"
 #include "HealthTriggers.h"
 #include "HoldOffAction.h"
 #include "ItemFightTriggers.h"
@@ -267,10 +266,6 @@ public:
         creators["combat stuck"] = &TriggerContext::combat_stuck;
         creators["combat long stuck"] = &TriggerContext::combat_long_stuck;
 
-        creators["petition signed"] = &TriggerContext::petition_signed;
-        creators["buy tabard"] = &TriggerContext::buy_tabard;
-        creators["leave large guild"] = &TriggerContext::leave_large_guild;
-
         creators["rpg"] = &TriggerContext::rpg;
         creators["rpg taxi"] = &TriggerContext::rpg_taxi;
         creators["rpg discover"] = &TriggerContext::rpg_discover;
@@ -283,7 +278,6 @@ public:
         creators["rpg heal"] = &TriggerContext::rpg_heal;
         creators["rpg home bind"] = &TriggerContext::rpg_home_bind;
         creators["rpg queue bg"] = &TriggerContext::rpg_queue_bg;
-        creators["rpg buy petition"] = &TriggerContext::rpg_buy_petition;
         creators["rpg use"] = &TriggerContext::rpg_use;
         creators["rpg spell"] = &TriggerContext::rpg_spell;
         creators["rpg trade useful"] = &TriggerContext::rpg_trade_useful;
@@ -512,9 +506,6 @@ private:
     static Trigger* combat_stuck(PlayerbotAI* botAI) { return new CombatStuckTrigger(botAI); }
     static Trigger* combat_long_stuck(PlayerbotAI* botAI) { return new CombatLongStuckTrigger(botAI); }
     static Trigger* player_wants_in_bg(PlayerbotAI* botAI) { return new PlayerWantsInBattlegroundTrigger(botAI); }
-    static Trigger* petition_signed(PlayerbotAI* botAI) { return new PetitionTurnInTrigger(botAI); }
-    static Trigger* buy_tabard(PlayerbotAI* botAI) { return new BuyTabardTrigger(botAI); }
-    static Trigger* leave_large_guild(PlayerbotAI* botAI) { return new LeaveLargeGuildTrigger(botAI); }
     static Trigger* rpg(PlayerbotAI* botAI) { return new RpgTrigger(botAI); }
     static Trigger* rpg_taxi(PlayerbotAI* botAI) { return new RpgTaxiTrigger(botAI); }
     static Trigger* rpg_discover(PlayerbotAI* botAI) { return new RpgDiscoverTrigger(botAI); }
@@ -527,7 +518,6 @@ private:
     static Trigger* rpg_heal(PlayerbotAI* botAI) { return new RpgHealTrigger(botAI); }
     static Trigger* rpg_home_bind(PlayerbotAI* botAI) { return new RpgHomeBindTrigger(botAI); }
     static Trigger* rpg_queue_bg(PlayerbotAI* botAI) { return new RpgQueueBGTrigger(botAI); }
-    static Trigger* rpg_buy_petition(PlayerbotAI* botAI) { return new RpgBuyPetitionTrigger(botAI); }
     static Trigger* rpg_use(PlayerbotAI* botAI) { return new RpgUseTrigger(botAI); }
     static Trigger* rpg_spell(PlayerbotAI* botAI) { return new RpgUseTrigger(botAI); }
     static Trigger* rpg_trade_useful(PlayerbotAI* botAI) { return new RpgTradeUsefulTrigger(botAI); }
