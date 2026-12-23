@@ -874,6 +874,14 @@
             "success": "guild-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "guild-bank-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot"
+            ],
+            "success": "guild-bank-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "goal-apply-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
