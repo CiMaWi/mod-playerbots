@@ -711,7 +711,7 @@ float TacticCcMultiplier::GetValue(Action* action)
 {
     // Most actions end at the cached lookup
     if (action == nullptr || !IsOldCcAction(action) || !botAI->TacticEnabledHere(TacticId::Cc) ||
-        !CcKnownAtSkill(botAI))
+        !CcKnownAtSkill(botAI) || Tune::Value(botAI, Tune::Key::Try5, 0.0f) > 0.0f)
         return 1.0f;
 
     return 0.0f;
@@ -871,7 +871,8 @@ bool CcRetargetAction::Execute(Event /*event*/)
 
 bool CcReadyTrigger::IsActive()
 {
-    if (!botAI->TacticEnabledHere(TacticId::Cc))
+    // Trial x5: 1 the tactic picks nothing and mutes nothing, so the hold rows act as outside of arenas
+    if (!botAI->TacticEnabledHere(TacticId::Cc) || Tune::Value(botAI, Tune::Key::Try5, 0.0f) > 0.0f)
         return false;
 
     CcBotState& state = botAI->GetTactics().GetCcState();
