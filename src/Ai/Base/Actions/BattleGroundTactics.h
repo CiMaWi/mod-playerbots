@@ -202,6 +202,7 @@ private:
     bool eyJumpDown();
     bool PressesFlag();
     void WaitForCompany(BgSide::Point const& at);
+    void GoForCreature(Creature const* goal);
     bool atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<uint32> const& vFlagIds);
     bool StopCapture();
     bool ReturnToPlace();

@@ -48,7 +48,8 @@ inline bool Burns(Unit const& engine)
 // of what stands nearest
 inline float FloorAt(Map const& map, Point const& at)
 {
-    constexpr float above = 6.0f;
+    // On a slope between two spots the lower one's height lies under the ground
+    constexpr std::array<float, 3> above = {6.0f, 20.0f, 40.0f};
     float nearest = std::numeric_limits<float>::max();
     float height = 0.0f;
     auto const look = [&](float const(&spot)[4])
@@ -68,7 +69,13 @@ inline float FloorAt(Map const& map, Point const& at)
     for (uint32 number = BG_SA_GUN_1; number <= BG_SA_DEMOLISHER_8; ++number)
         look(BG_SA_NpcSpawnlocs[number]);
 
-    return map.GetHeight(at.X, at.Y, height + above);
+    for (float const yards : above)
+    {
+        if (float const floor = map.GetHeight(at.X, at.Y, height + yards); floor > INVALID_HEIGHT)
+            return floor;
+    }
+
+    return height;
 }
 }  // namespace BgSide::Strand
 
