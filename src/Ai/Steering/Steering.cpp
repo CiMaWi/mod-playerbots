@@ -1099,7 +1099,8 @@ void FillNear(PlayerbotAI* botAI, Player* bot, Store& store, RowOf row)
     // VP28: the enemy player a melee bot runs after is seen late
     std::uint32_t const chaseLag =
         store.fightArmed && store.fightRole == FightPlaceRules::Role::Melee
-            ? FightPlaceRules::ChaseLagMs(Tune::Value(botAI, Tune::Key::ChaseLag, 0.0f), botAI->GetPvpSkill())
+            ? FightPlaceRules::ChaseLagMs(Tune::Value(botAI, Tune::Key::ChaseLag, FightPlaceRules::CHASE_LAG_MS),
+                                          botAI->GetPvpSkill())
             : 0;
     std::uint64_t const chased = chaseLag ? FightAnchor(bot, store) : 0;
     for (std::size_t i = 0; i < worker.keptCount; ++i)

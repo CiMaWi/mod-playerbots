@@ -992,6 +992,7 @@ inline void Select(Latch& latch, std::uint64_t selected)
 
 // ---- VP28: a chaser follows where the enemy was a moment ago ----
 
+constexpr float CHASE_LAG_MS = 300.0f;    // at skill 50 (VP28)
 constexpr float CHASE_NEAR_YARDS = 2.0f;  // nearer than this beyond the contact the enemy is seen where it is
 
 // The lag at a skill of 0 to 100, from the one at 50

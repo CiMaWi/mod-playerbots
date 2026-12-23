@@ -44,7 +44,7 @@
 //  pace: 0 and the bot's presses have no mash gap and no hesitation (Pace.h): the arm without them of a comparison;
 //    counter: the trace's `press` rows
 //  chase.lag: a melee bot runs after an enemy player where that was so long ago, at skill 50; a half more at the lowest
-//    skill, a half less at the highest (FightPlaceRules::ChaseLagMs). 0: where it is; read: natural-report.js, slope
+//    skill, a half less at the highest (FightPlaceRules::ChaseLagMs). Default 300; 0: where it is
 #define TUNE_KEYS(X)                                            \
     X(Flee, "flee", Tune::ON_OFF, 0.0f, 1.0f)                   \
     X(CcLead, "cc.lead", "ms", 0.0f, 1500.0f)                   \
