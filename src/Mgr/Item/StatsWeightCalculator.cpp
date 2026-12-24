@@ -57,11 +57,17 @@ constexpr float TANK_THREAT_REDUCTION_WEIGHT = -4.0f;
 // float rounding moved off 0, and the rule's "above 0" must not see it as positive
 constexpr float SCORE_ROUNDING = 0.0001f;
 
-// A bot specced for PvP: resilience per point by role, stamina scaled (not for tanks), spell penetration for casters
+// A bot specced for PvP: resilience per point by role, stamina scaled (not for tanks), run speed, spell
+// penetration for casters, no threat
 constexpr float PVP_PHYSICAL_RESILIENCE_WEIGHT = 4.0f;
 constexpr float PVP_CASTER_RESILIENCE_WEIGHT = 1.7f;
 constexpr float PVP_STAMINA_FACTOR = 1.5f;
-constexpr float PVP_SPELL_PENETRATION_WEIGHT = 0.5f;
+// Against spell power: a gem of it is worth more than a resilience gem with its socket bonus, so a caster takes
+// penetration first, up to its goal
+constexpr float PVP_SPELL_PENETRATION_FACTOR = 2.0f;
+// Per percent of run speed on boots: enough that no other enchant of the slot beats the usual eight percent
+constexpr float PVP_PHYSICAL_RUN_SPEED_WEIGHT = 5.0f;
+constexpr float PVP_CASTER_RUN_SPEED_WEIGHT = 3.0f;
 
 // The rows of the weight table: by class in the client's talent tab order (a class's first row plus its tab), the
 // bear after the druid's three
@@ -517,6 +523,72 @@ StatsWeightCalculator::StatsWeightCalculator(Player* player) : player_(player), 
     enable_item_set_bonus_ = true;
 }
 
+float StatsWeightCalculator::PenetrationGoal() const
+{
+    if (!pvpSpec_ || RoleOf(SpecOf(cls, tab, false)) != WeightRole::Caster)
+        return 0.0f;
+
+    // The best single-school resistance buff a level's opponents carry (its ranks at 76, 68 and 56)
+    return lvl >= 76 ? 130.0f : lvl >= 68 ? 70.0f : lvl >= 56 ? 60.0f : 0.0f;
+}
+
+float StatsWeightCalculator::PenetrationWorth() const
+{
+    return Weights()[SpecOf(cls, tab, false)][STATS_TYPE_SPELL_POWER] * PVP_SPELL_PENETRATION_FACTOR;
+}
+
+float StatsWeightCalculator::PenetrationOf(uint32 enchantId)
+{
+    SpellItemEnchantmentEntry const* enchant = enchantId ? sSpellItemEnchantmentStore.LookupEntry(enchantId) : nullptr;
+    if (!enchant)
+        return 0.0f;
+
+    collector_->Reset();
+    collector_->CollectEnchantStats(enchant);
+    return collector_->stats[STATS_TYPE_SPELL_PENETRATION];
+}
+
+void StatsWeightCalculator::CountPenetration(std::span<Item* const> pieces)
+{
+    gearPenetration_ = 0.0f;
+    gemPenetration_ = 0.0f;
+    if (PenetrationGoal() <= 0.0f)
+        return;
+
+    for (Item const* item : pieces)
+    {
+        if (!item)
+            continue;
+
+        collector_->Reset();
+        collector_->CollectItemStats(item->GetTemplate(), false);
+        gearPenetration_ += collector_->stats[STATS_TYPE_SPELL_PENETRATION];
+        gearPenetration_ += PenetrationOf(item->GetEnchantmentId(PERM_ENCHANTMENT_SLOT));
+        for (uint8 i = 0; i < MAX_GEM_SOCKETS; ++i)
+            gemPenetration_ += PenetrationOf(item->GetEnchantmentId(EnchantmentSlot(SOCK_ENCHANTMENT_SLOT + i)));
+    }
+    collector_->Reset();
+}
+
+// A caster's penetration counts up to what its goal still lacks
+void StatsWeightCalculator::LimitPenetration()
+{
+    if (!pvpSpec_ || RoleOf(SpecOf(cls, tab, false)) != WeightRole::Caster)
+        return;
+
+    float& points = collector_->stats[STATS_TYPE_SPELL_PENETRATION];
+    points = std::min(points, std::max(PenetrationGoal() - heldPenetration_, 0.0f));
+}
+
+float StatsWeightCalculator::CalculateEnchantOver(uint32 enchantId, uint32 replaced, uint32 weaponDelay, bool isRanged)
+{
+    if (PenetrationGoal() > 0.0f)
+        heldPenetration_ = gearPenetration_ + gemPenetration_ - PenetrationOf(replaced);
+    float const score = CalculateEnchant(enchantId, weaponDelay, isRanged);
+    heldPenetration_ = 0.0f;
+    return score;
+}
+
 void StatsWeightCalculator::SetUpForEquipCompare()
 {
     SetItemSetBonus(false);
@@ -629,6 +701,10 @@ float StatsWeightCalculator::Calculate(uint32 itemId, int32 randomPropertyIds, i
     }
 
     ApplyRacialWeaponBonus(proto);
+    // Run speed effects do not add up: the boots are their usual place, and only there they count
+    if (proto->InventoryType != INVTYPE_FEET)
+        collector_->stats[STATS_TYPE_RUN_SPEED] = 0.0f;
+    LimitPenetration();
 
     bool const checkSetBonus = enable_item_set_bonus_;
     std::array<float, STATS_TYPE_MAX> setBonusStats{};
@@ -707,6 +783,9 @@ float StatsWeightCalculator::CalculateEnchant(uint32 enchantId, uint32 weaponDel
     Reset();
 
     collector_->CollectEnchantStats(enchant, 0, weaponDelay, isRanged);
+    if (enchant->GemID)
+        collector_->stats[STATS_TYPE_RUN_SPEED] = 0.0f;
+    LimitPenetration();
 
     if (enable_overflow_penalty_)
         ApplyOverflowPenalty(player_);
@@ -852,12 +931,14 @@ void StatsWeightCalculator::GenerateAdditionalWeights(Player* /*player*/)
 
     WeightRole const role = RoleOf(spec_);
     bool const caster = role == WeightRole::Healer || role == WeightRole::Caster;
+    stats_weights_[STATS_TYPE_THREAT_REDUCTION] = 0.0f;  // no player has a threat list
+    stats_weights_[STATS_TYPE_RUN_SPEED] = caster ? PVP_CASTER_RUN_SPEED_WEIGHT : PVP_PHYSICAL_RUN_SPEED_WEIGHT;
     if (!exclude_resilience_)
         stats_weights_[STATS_TYPE_RESILIENCE] += caster ? PVP_CASTER_RESILIENCE_WEIGHT : PVP_PHYSICAL_RESILIENCE_WEIGHT;
     if (role != WeightRole::Tank)
         stats_weights_[STATS_TYPE_STAMINA] *= PVP_STAMINA_FACTOR;
     if (role == WeightRole::Caster)
-        stats_weights_[STATS_TYPE_SPELL_PENETRATION] += PVP_SPELL_PENETRATION_WEIGHT;
+        stats_weights_[STATS_TYPE_SPELL_PENETRATION] = PenetrationWorth();
 }
 
 void StatsWeightCalculator::CollectItemSetBonus(Player* player, ItemTemplate const* proto, int32 slot,
@@ -908,6 +989,7 @@ void StatsWeightCalculator::CollectItemSetBonus(Player* player, ItemTemplate con
             before[i] = collector_->stats[i];
 
         collector_->CollectSpellStats(spellId, 1.0f, Milliseconds(0));
+        collector_->stats[STATS_TYPE_RUN_SPEED] = before[STATS_TYPE_RUN_SPEED];
 
         for (uint32 i = 0; i < STATS_TYPE_MAX; ++i)
             setBonusStats[i] += collector_->stats[i] - before[i];

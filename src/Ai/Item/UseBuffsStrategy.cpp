@@ -34,6 +34,7 @@
 #include "ItemUseIndex.h"
 #include "ItemUseKinds.h"
 #include "ItemWorthRules.h"
+#include "LoadoutUpkeep.h"
 #include "Map.h"
 #include "MountRules.h"
 #include "Player.h"
@@ -46,6 +47,7 @@
 #include "StatsWeightCalculator.h"
 #include "TestConstraints.h"
 #include "Timer.h"
+#include "UpkeepGear.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 #include "WorldTravelConfig.h"
@@ -107,7 +109,8 @@ struct Holdings
     std::vector<Item*> gems;              // WI22d: the gems in the bags
     std::vector<Item*> glyphs;            // economy EC62b: the glyphs in the bags, one stack per entry
     std::vector<GlyphRules::HeldAnswer> glyphFor;  // per glyph, what it is for
-    std::vector<std::uint32_t> worn;        // with a scroll or a gem held: the worn pieces, their enchants and gems
+    std::vector<std::uint32_t>
+        worn;  // with a scroll or a gem held: the worn and stored pieces, their enchants and gems
     std::vector<ItemUse::BuffReach> reach;  // WI21b: per list entry, a group buff's reach (ReadReach)
 };
 
@@ -188,16 +191,17 @@ void ReadBags(Player* bot, Holdings& held)
     // a scroll's or a gem's piece may change without the bags (a new piece worn, an enchant or a gem put on): the
     // read sees it
     if (!held.scrolls.empty() || !held.gems.empty())
-        for (std::uint8_t slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
-            if (Item* piece = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
-            {
-                held.worn.push_back(piece->GetEntry());
-                held.worn.push_back(piece->GetEnchantmentId(PERM_ENCHANTMENT_SLOT));
-                if (!held.gems.empty())
-                    for (std::uint32_t enchantSlot = SOCK_ENCHANTMENT_SLOT; enchantSlot <= PRISMATIC_ENCHANTMENT_SLOT;
-                         ++enchantSlot)
-                        held.worn.push_back(piece->GetEnchantmentId(EnchantmentSlot(enchantSlot)));
-            }
+        for (UpkeepGear::Body const gear : UpkeepGear::BodiesOf(bot))
+            for (std::uint8_t slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+                if (Item* piece = UpkeepGear::PieceAt(bot, gear, slot))
+                {
+                    held.worn.push_back(piece->GetEntry());
+                    held.worn.push_back(piece->GetEnchantmentId(PERM_ENCHANTMENT_SLOT));
+                    if (!held.gems.empty())
+                        for (std::uint32_t enchantSlot = SOCK_ENCHANTMENT_SLOT;
+                             enchantSlot <= PRISMATIC_ENCHANTMENT_SLOT; ++enchantSlot)
+                            held.worn.push_back(piece->GetEnchantmentId(EnchantmentSlot(enchantSlot)));
+                }
 }
 
 // The spell groups (with their parents: the store expands groups of groups) of each positive aura on the bot that
@@ -289,11 +293,13 @@ std::uint64_t SignatureOf(Holdings const& held)
     return hash;
 }
 
-// WI22d: the held gems' one socket request (the worn piece they gain most on, GemRules.h) and a reason for each
+// WI22d: the held gems' one socket request (the worn piece they gain most on, GemRules.h; with none, the piece of the
+// stored PvP set, VL22) and a reason for each
 // held gem it leaves in the bags: keep (it fits a socket, nothing gains by it) or no_socket
 struct GemPick
 {
     GemReader::Socketing socketing;
+    bool stored{false};
     std::vector<std::pair<std::uint32_t, std::string_view>> skips;
 };
 
@@ -302,10 +308,17 @@ GemPick PickGems(Player* bot, std::vector<Item*> const& gems)
     GemPick pick;
     if (gems.empty())
         return pick;
-    StatsWeightCalculator calculator(bot);
-    calculator.SetUpForEquipCompare();
-    GemReader::Held const held = GemReader::HeldOf(bot, gems, calculator);
-    pick.socketing = GemReader::Best(bot, held, calculator);
+    GemReader::Held held;
+    for (UpkeepGear::Body const gear : UpkeepGear::BodiesOf(bot))
+    {
+        StatsWeightCalculator calculator(bot);
+        UpkeepGear::SetUp(calculator, bot, gear);
+        held = GemReader::HeldOf(bot, gems, calculator);
+        pick.socketing = GemReader::Best(bot, held, calculator, gear);
+        pick.stored = gear == UpkeepGear::Body::PvpSet;
+        if (pick.socketing.piece)
+            break;
+    }
     for (GemRules::Gem const& gem : held.candidates)
     {
         bool const used = std::any_of(pick.socketing.gems.begin(), pick.socketing.gems.end(),
@@ -456,6 +469,23 @@ bool UseNext(Player* bot, ItemUse::BuffState& state, std::uint32_t nowMs)
     while (!state.queue.empty())
     {
         ItemUse::BuffUse const next = state.queue.front();
+        // VL22: a piece of the stored PvP set; the world thread does it and writes the row
+        if (next.storedPiece)
+        {
+            state.queue.erase(state.queue.begin());
+            if (getMSTimeDiff(state.queuedMs, nowMs) > ItemUse::BUFF_QUEUE_MS)
+                continue;
+            Loadout::SetUpgrade upgrade;
+            upgrade.key = next.slot;
+            upgrade.pieceGuid = next.storedPiece;
+            if (!next.Socket())
+                upgrade.scroll = ObjectGuid(next.itemGuid);
+            for (std::size_t i = 0; i < next.gems.size(); ++i)
+                upgrade.gems[i] = ObjectGuid(next.gems[i]);
+            Loadout::QueueSetUpgrade(bot, upgrade);
+            state.triedMs = nowMs;
+            return true;
+        }
         // WI22d: a socket request, CheckSocket then Socket (its one row)
         if (next.Socket())
         {
@@ -681,16 +711,21 @@ bool UseBuffItemsAction::Execute(Event /*event*/)
                                         : use.verdict == EnchantPieces::ScrollVerdict::Stock ? "stock"
                                                                                              : "no_piece";
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::ItemBuff, put ? "use:scroll" : "skip:scroll", reason,
-                           static_cast<float>(use.worth), {{"slot", static_cast<float>(use.slot)}},
+                           static_cast<float>(use.worth),
+                           {{"slot", static_cast<float>(use.slot)}, {"set", use.storedPiece ? 1.0f : 0.0f}},
                            use.scroll->GetEntry());
         if (put)
-            state.queue.push_back(
-                ItemUse::BuffUse{use.scroll->GetGUID().GetRawValue(), use.scroll->GetEntry(), use.slot});
+        {
+            ItemUse::BuffUse scroll{use.scroll->GetGUID().GetRawValue(), use.scroll->GetEntry(), use.slot};
+            scroll.storedPiece = use.storedPiece;
+            state.queue.push_back(scroll);
+        }
     }
     // after the scrolls, before the buff food (eaten sitting)
     if (GemReader::Socketing const& socketing = gems.socketing; socketing.piece)
     {
         ItemUse::BuffUse use{socketing.piece->GetGUID().GetRawValue(), 0, socketing.slot};
+        use.storedPiece = gems.stored ? socketing.piece->GetGUID().GetCounter() : 0;
         for (std::size_t i = 0; i < use.gems.size(); ++i)
             if (Item const* gem = socketing.gems[i])
             {
@@ -698,7 +733,8 @@ bool UseBuffItemsAction::Execute(Event /*event*/)
                 use.entry = use.entry ? use.entry : gem->GetEntry();
             }
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::ItemBuff, "use:gem", "socket", socketing.gain,
-                           {{"slot", static_cast<float>(socketing.slot)}}, use.entry);
+                           {{"slot", static_cast<float>(socketing.slot)}, {"set", gems.stored ? 1.0f : 0.0f}},
+                           use.entry);
         if (use.Socket())
             state.queue.push_back(use);
     }

@@ -1215,6 +1215,19 @@ void StatsCollector::HandleApplyAura(SpellEffectInfo const& effectInfo, SpellInf
                 CollectMagicResistance(statType, val * multiplier);
             break;
         }
+        case SPELL_AURA_MOD_TARGET_RESISTANCE:
+        {
+            // Spell penetration: the amount taken off the target's resistance, stored negative
+            if (effectInfo.MiscValue & SPELL_SCHOOL_MASK_MAGIC)
+                stats[STATS_TYPE_SPELL_PENETRATION] -= val * multiplier;
+            break;
+        }
+        case SPELL_AURA_MOD_INCREASE_SPEED:
+        {
+            if (permanent)
+                stats[STATS_TYPE_RUN_SPEED] += val * multiplier;
+            break;
+        }
         case SPELL_AURA_MOD_THREAT:
         {
             // Percent change of the threat caused; only all-school auras, which is every one on items and enchants

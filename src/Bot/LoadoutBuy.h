@@ -40,7 +40,8 @@ std::vector<LoadoutRules::BuyChoice> PicksFor(Player* bot, std::array<SetEntry, 
 
 // World thread: the bot's picks now (its PvP set, honor, arena points, gold, rating, reputation; the PvP weights of its
 // PvP spec), kept for BuyPickOf. A slot the set leaves empty
-// counts as what the bot wears there. A bot with neither a PvP set nor an arena team, or nothing to pay with, has none.
+// counts as what the bot wears there. A bot that wants no set (LoadoutRules::WantsSet: no piece, no arena team, no
+// battlegrounds), or with nothing to pay with, has none. Below the level cap it chooses from PvpCatalogue::BelowCap.
 // Scores only the offers the wallet, the level and the rating allow and a vendor sells: the nearest spawn that trades
 // with the bot of an entry that sells the item at its catalogue price (its gold with that vendor's reputation discount;
 // before the planner's index is built the pick names no vendor). Marks items (TokenCost) are not offered
@@ -50,7 +51,7 @@ void RefreshBuyPick(Player* bot);
 std::vector<LoadoutRules::BuyChoice> BuyPickOf(uint32_t guid);
 
 // Any thread: the PvP set of a bot that buys at the honor vendors, as the last refresh saw it; empty optional: honor
-// buys this bot nothing (neither a set nor an arena team, or the ladder grants it). Outdoor PvP weighs honor by it
+// buys this bot nothing (it wants no set, or the ladder grants it). Outdoor PvP weighs honor by it
 struct SetPiece
 {
     uint32_t invType;

@@ -130,6 +130,36 @@ inline std::size_t Choose(std::vector<GearWorth::Offer> const& offers, std::uint
     return nearest;
 }
 
+// An offer of one of two lists: a worn piece's or a stored PvP set's (VL22)
+struct Ordered
+{
+    bool stored = false;
+    std::size_t offer = GearWorth::NO_OFFER;  // its position in that list
+};
+
+// The visit's one upgrade over both lists, the worn pieces first: a worn piece's purchase when there is one; none when
+// a worn piece's upgrade is worth its price and only the gold is short (the bot saves for it); else the stored set's
+inline Ordered PickInOrder(std::vector<GearWorth::Offer> const& worn, std::vector<GearWorth::Offer> const& stored,
+                           std::uint64_t spendable)
+{
+    if (std::size_t const picked = Pick(worn, spendable); picked != GearWorth::NO_OFFER)
+        return {false, picked};
+    if (Pick(worn, std::numeric_limits<std::uint64_t>::max()) != GearWorth::NO_OFFER)
+        return {};
+    return {true, Pick(stored, spendable)};
+}
+
+// Choose over both lists: PickInOrder's, else the line that names why nothing is bought, a worn piece's first
+inline Ordered ChooseInOrder(std::vector<GearWorth::Offer> const& worn, std::vector<GearWorth::Offer> const& stored,
+                             std::uint64_t spendable)
+{
+    if (Ordered const picked = PickInOrder(worn, stored, spendable); picked.offer != GearWorth::NO_OFFER)
+        return picked;
+    if (!worn.empty())
+        return {false, Choose(worn, spendable)};
+    return {true, Choose(stored, spendable)};
+}
+
 // Whether a held scroll is put on now rather than kept as stock: its worth to the bot, priced as a purchase, reaches
 // what the market pays for it (typicalCopper, 0 when nothing is known: then any worth). One rule for a bought and a
 // made scroll, so no purchase needs a mark: a made one goes on its maker only when wearing it beats selling it, and a

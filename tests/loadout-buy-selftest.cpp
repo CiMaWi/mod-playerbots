@@ -70,6 +70,7 @@ BuyOffer Offer(uint32_t entry, uint8_t invType, float score, uint32_t honor = 10
     offer.entry = entry;
     offer.invType = invType;
     offer.score = score;
+    offer.reqLevel = 71;  // the gear of the bot's level cap (Bot)
     offer.cost.honor = honor;
     offer.cost.arenaPoints = ap;
     return offer;
@@ -162,7 +163,7 @@ void Skips()
 
 // WLO6b (the scenario's lower levels): a catalogue that starts at required level 71 (lab9's LevelFloor at cap 80)
 // gives a bot of 60 or 70 no pick, each offer skipped by level; the same offers at 80 give one
-void LevelFloor()
+void LowerLevels()
 {
     std::vector<BuyOffer> offers;
     for (uint8_t level = 71; level <= 80; ++level)
@@ -187,6 +188,75 @@ void LevelFloor()
     top.level = 80;
     SetItem(top, SLOT_CHEST, 100, INV_CHEST, 10.0f);
     Check(PickBuys(top, offers).picks.size() == 1, "the same catalogue gives a bot of 80 one chest");
+}
+
+// Arena ladder VL23: a bot that plays battlegrounds buys at every level, the trinket first, then pieces of its level
+// that it keeps for a while
+void BelowCap()
+{
+    Check(!WantsSet({}), "a bot that plays no battlegrounds, has no team and no piece wants no set");
+    Check(WantsSet({false, false, true}) && WantsSet({false, true, false}) && WantsSet({true, false, false}),
+          "battlegrounds, a team or a piece: a set");
+    Check(LevelFloor(19) == 0 && LevelFloor(60) == 0 && LevelFloor(61) == 61 && LevelFloor(70) == 61 &&
+              LevelFloor(71) == 71 && LevelFloor(80) == 71,
+          "the floor goes by the level asked: none to 60, 61 to 70, 71 above");
+
+    // The vendors' ring steps (18, 28, 38, 48, 58) and the trinket without a level, as a bot of the level sees them
+    auto const offersAt = [](uint8_t level)
+    {
+        std::vector<BuyOffer> offers;
+        for (uint8_t step : {18, 28, 38, 48, 58})
+        {
+            BuyOffer ring = Offer(step, INV_FINGER, step, 300);
+            ring.reqLevel = step;
+            ring.nextLevel = level < 58 ? static_cast<uint8_t>((level < 18 ? 0 : (level - 18) / 10 + 1) * 10 + 18) : 0;
+            offers.push_back(ring);
+        }
+        BuyOffer trinket = Offer(1, INV_TRINKET, 0.0f, 2805);
+        trinket.reqLevel = 0;
+        trinket.ccBreak = true;
+        trinket.unique = true;
+        offers.push_back(trinket);
+        return offers;
+    };
+    auto const at = [&offersAt](uint8_t level, uint32_t honor)
+    {
+        BuyBot bot = Bot();
+        bot.level = level;
+        bot.wallet.honor = honor;
+        return PickBuys(bot, offersAt(level));
+    };
+    for (uint8_t level : {19, 39, 59})
+    {
+        std::string const name = "level " + std::to_string(level) + ": ";
+        BuyPick const rich = at(level, 5000);
+        Check(rich.picks.size() >= 2 && rich.picks[0].entry == 1 && rich.picks[1].entry == level - 1u,
+              name + "the trinket first, then the ring of its level");
+        BuyPick const poor = at(level, 2805);
+        Check(poor.picks.size() == 1 && poor.picks[0].entry == 1, name + "honor for the trinket alone buys that");
+        Check(!at(level, 400).picks.empty() && at(level, 400).picks[0].entry == level - 1u,
+              name + "less honor buys the ring");
+    }
+    for (uint8_t level : {24, 27, 34, 47})
+    {
+        BuyPick const late = at(level, 5000);
+        Check(late.picks.size() == 1 && late.picks[0].entry == 1 && SkipOf(late, 18) == BuySkip::Soon,
+              "level " + std::to_string(level) + ": within five levels of the next step the trinket alone");
+    }
+    Check(at(23, 400).picks.size() == 1, "five levels before the next step it still buys");
+    BuyPick const outland = at(63, 5000);
+    Check(outland.picks.size() == 1 && outland.picks[0].entry == 1 && SkipOf(outland, 58) == BuySkip::Outgrown,
+          "level 63: the gear up to 60 is left behind, the trinket is not");
+    BuyPick const north = at(80, 5000);
+    Check(!north.picks.empty() && north.picks[0].entry == 1 && SkipOf(north, 58) == BuySkip::Outgrown,
+          "at the cap without a team: the trinket first");
+
+    BuyBot owner = Bot();
+    owner.level = 39;
+    SetItem(owner, SWAP_TRINKET1, 1, INV_TRINKET, 0.0f);
+    owner.set[SWAP_TRINKET1].ccBreak = true;
+    BuyPick const second = PickBuys(owner, offersAt(39));
+    Check(!second.picks.empty() && second.picks[0].entry == 38, "a bot with the trinket goes on with the pieces");
 }
 
 void Margin()
@@ -402,12 +472,16 @@ bool Valid(BuyBot const& bot, std::vector<BuyOffer> const& offers, BuyPick const
         if (choice.slot != slots[0] && choice.slot != slots[1])
             return Fail(2);
 
+        // The first trinket that frees from control needs no level of the bot's own cap
+        bool const first = offer->ccBreak && !bot.set[SWAP_TRINKET1].ccBreak && !bot.set[SWAP_TRINKET2].ccBreak;
+        if (!first && ((bot.level > 70 && offer->reqLevel < 71) || (bot.level == 70 && offer->reqLevel < 61)))
+            return Fail(3);
+
         if (!offer->usable || bot.level < offer->reqLevel || offer->tier > bot.openTier ||
             bot.rating < offer->arenaRating || !BuyDetail::RankReached(bot, *offer))
             return Fail(3);
 
-        bool const freeFirst = offer->ccBreak && !bot.set[SWAP_TRINKET1].ccBreak && !bot.set[SWAP_TRINKET2].ccBreak;
-        if (!freeFirst && !BuyBeats(offer->score, BuyDetail::ReplacedScore(bot, *offer, choice.slot), margin))
+        if (!first && !BuyBeats(offer->score, BuyDetail::ReplacedScore(bot, *offer, choice.slot), margin))
             return Fail(4);
 
         spent.honor += offer->cost.honor;
@@ -511,7 +585,7 @@ Counters Search(uint32_t seed, int cases, Mutant mutant, bool exercise)
             if (roll(0, 3) == 0)
                 offer.cost.marks.push_back({MARK, roll(1, 30)});
             offer.arenaRating = roll(0, 3) ? 0 : roll(0, 2300);
-            offer.reqLevel = static_cast<uint8_t>(roll(0, 3) ? 70 : roll(70, 82));
+            offer.reqLevel = static_cast<uint8_t>(roll(0, 3) ? std::max<int>(bot.level, 71) : roll(70, 82));
             offer.usable = roll(0, 7) != 0;
             offer.unique = roll(0, 2) == 0;
             offer.tier = static_cast<uint8_t>(roll(0, 3));
@@ -616,7 +690,8 @@ int main()
 {
     Skips();
     Vendors();
-    LevelFloor();
+    LowerLevels();
+    BelowCap();
     Margin();
     Order();
     Pairs();

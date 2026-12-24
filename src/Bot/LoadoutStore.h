@@ -20,7 +20,8 @@ class Player;
 // sets in Factory/LoadoutStoreRules.h). A stored item keeps its item_instance row and has no character_inventory row,
 // as a mailed item; while the bot is online the store holds it as an Item that is in no container, no world and no
 // update queue. A row of set 3 only marks a worn PvP item. The only mover of stored items (R1). World thread only,
-// except WearsPvpSet.
+// except WearsPvpSet, and StoredSlots and StoredItem, which the bot's own map thread may read too: the world thread,
+// the only writer, waits while maps update (MapMgr::Update). It changes nothing on the item.
 namespace LoadoutStore
 {
 // One swap's writes (WLO5b, the two databases' crash window): a primitive given a batch adds its writes to it, and
