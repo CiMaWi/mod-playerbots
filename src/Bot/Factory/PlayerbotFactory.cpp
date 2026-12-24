@@ -4540,8 +4540,8 @@ uint32 PlayerbotFactory::InitMounts(char const* source)
             fast = {35713, 35712, 35714};
             break;
         case RACE_BLOODELF:
-            slow = {33660, 35020, 35022, 35018};
-            fast = {35025, 35025, 35027};
+            slow = {34795, 35020, 35022, 35018};
+            fast = {33660, 35025, 35027};
             break;
         default:
             if (bot->GetTeamId() == TEAM_HORDE)
