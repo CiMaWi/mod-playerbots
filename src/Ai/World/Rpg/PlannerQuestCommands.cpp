@@ -986,7 +986,10 @@ void MarkRewarded(Player* bot, uint32 quest)
         bot->TakeQuestSourceItem(quest, false);
     }
     if (bot->GetQuestStatus(quest) != QUEST_STATUS_NONE)
+    {
         bot->RemoveActiveQuest(quest, false);
+        bot->RemoveTimedQuest(quest);
+    }
     bot->SetRewardedQuest(quest);
 }
 
