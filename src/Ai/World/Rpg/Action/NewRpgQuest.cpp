@@ -748,7 +748,9 @@ bool NewRpgBaseAction::HandInQuest(Quest const* quest, ObjectGuid guid)
 {
     if (!MakeRoomForHandIn(quest))
         return false;
-    TurnInQuest(quest, guid);
+    // The first reward of a talk may take the ender away: the game then refuses the next one
+    if (!TurnInQuest(quest, guid) || bot->GetQuestStatus(quest->GetQuestId()) == QUEST_STATUS_COMPLETE)
+        return false;
     Planner::NoteBusiness(botAI);
     if (botAI->GetMaster())
         botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
@@ -756,7 +758,7 @@ bool NewRpgBaseAction::HandInQuest(Quest const* quest, ObjectGuid guid)
     BroadcastHelper::BroadcastQuestTurnedIn(botAI, bot, quest);
     botAI->RecordQuestRewarded(quest->GetQuestId());
     LOG_DEBUG("playerbots", "[New RPG] {} turned in quest {}", bot->GetName(), quest->GetQuestId());
-    return bot->GetQuestRewardStatus(quest->GetQuestId());
+    return true;
 }
 
 uint32 NewRpgBaseAction::HandInAt(PlayerbotAI* botAI, ObjectGuid guid)

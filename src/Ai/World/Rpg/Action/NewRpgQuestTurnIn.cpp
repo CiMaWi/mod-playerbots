@@ -336,6 +336,8 @@ uint32 NewRpgBaseAction::BestRewardIndex(Quest const* quest)
     {
         for (uint8 i = 0; i < quest->GetRewChoiceItemsCount(); ++i)
         {
+            if (!NewRpgHelpers::CarriesChoice(bot, quest, i))
+                continue;
             ItemUsage usage = AI_VALUE2(ItemUsage, "item usage", quest->RewardChoiceItemId[i]);
             if (usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE)
                 bestUsage = ITEM_USAGE_EQUIP;
@@ -348,6 +350,8 @@ uint32 NewRpgBaseAction::BestRewardIndex(Quest const* quest)
         std::vector<Planner::QuestExec::RewardChoice> choices;
         for (uint8 i = 0; i < quest->GetRewChoiceItemsCount(); ++i)
         {
+            if (!NewRpgHelpers::CarriesChoice(bot, quest, i))
+                continue;
             ItemUsage usage = AI_VALUE2(ItemUsage, "item usage", quest->RewardChoiceItemId[i]);
             if (usage == bestUsage || usage == ITEM_USAGE_REPLACE)
             {
@@ -360,6 +364,6 @@ uint32 NewRpgBaseAction::BestRewardIndex(Quest const* quest)
                     {i, calc.CalculateItem(itemId, 0, rewardSlot), rewardProto ? rewardProto->SellPrice : 0});
             }
         }
-        return Planner::QuestExec::PickReward(choices);
+        return choices.empty() ? NewRpgHelpers::AskedChoice(bot, quest) : Planner::QuestExec::PickReward(choices);
     }
 }

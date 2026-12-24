@@ -732,6 +732,20 @@ void Kinds()
     Check(explored.size() == 1 && explored[0].kind == NeedKind::Talk,
           "an explored slot has no explore need, its other objectives still have theirs");
 
+    // The same flag of the log closes an event that a use rule completes, whose objective is no exploration
+    QuestRecord event = MakeQuest(75, 300, {MakeObjective(ObjectiveKind::Kill, TALKER, 3, 0)});
+    event.event = QuestEvent::Script;
+    event.eventUse.talk = {TalkHow::Select, 0, 0, TEAM_BOTH, TALKER};
+    QuestIndex const events = FixedIndex({event}, SourceGather{});
+    std::vector<QuestSlot> slots = {{75, 0, {}, {}, false}};
+    std::vector<Need> const before = Needs(events, slots, 0, Pricing{}, ALONE);
+    float const whole = WorkLeft(events.quests[0], slots[0]);
+    slots[0].explored = true;
+    std::vector<Need> const after = Needs(events, slots, 0, Pricing{}, ALONE);
+    Check(before.size() == 2 && Near(whole, 1.0) && after.size() == 1 && after[0].kind == NeedKind::Kill &&
+              Near(WorkLeft(events.quests[0], slots[0]), 0.5),
+          "a finished event has no need and leaves the work, the open kill stays");
+
     // Outdoor-pvp-objectives WOP15: a held objective's quest is the visit's work; only its hand-in is the route's
     for (QuestRecord& quest : index.quests)
         quest.flags |= QuestFlag::PVP | QuestFlag::DAILY;

@@ -325,6 +325,22 @@ bool RoomRefusesReward(Player* bot, Quest const* quest, uint32 choice)
     return full;
 }
 
+bool CarriesChoice(Player* bot, Quest const* quest, uint32 choice)
+{
+    ItemPosCountVec dest;
+    InventoryResult const result = bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, quest->RewardChoiceItemId[choice],
+                                                        quest->RewardChoiceItemCount[choice]);
+    return result == EQUIP_ERR_OK || result == EQUIP_ERR_INVENTORY_FULL;
+}
+
+uint32 AskedChoice(Player* bot, Quest const* quest)
+{
+    for (uint32 i = 0; i < quest->GetRewChoiceItemsCount(); ++i)
+        if (CarriesChoice(bot, quest, i))
+            return i;
+    return 0;
+}
+
 bool HandInRewardable(Player* bot, Quest const* quest, uint32 choice, TestConstraints::Set constraints)
 {
     if (bot->CanRewardQuest(quest, choice, false))
@@ -349,7 +365,7 @@ bool HasQuestToAcceptOrReward(Player* bot, WorldObject* object, TestConstraints:
             continue;
         // A full bot's ender is sought too when the room rule makes room there (questing WQ43)
         QuestStatus const& status = bot->GetQuestStatus(item.QuestId);
-        if (status == QUEST_STATUS_COMPLETE && HandInRewardable(bot, quest, 0, constraints))
+        if (status == QUEST_STATUS_COMPLETE && HandInRewardable(bot, quest, AskedChoice(bot, quest), constraints))
         {
             return true;
         }

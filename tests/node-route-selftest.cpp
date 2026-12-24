@@ -1741,6 +1741,52 @@ void FieldThenHandIn()
           "route: the build that remembers no search gives the same plan from seven searches");
 }
 
+// A use waits for the item the quest's own drop gives (QuestObjective::needs), so the log lists only the drop. The
+// route opens the use once it expects the item, and the hand-in only after the use: wolves, the lever, then the clerk
+void FetchThenUse()
+{
+    constexpr std::uint32_t LEVER = 9100;
+    constexpr std::uint32_t KEY = 9101;
+    Fixed f;
+    Planting& p = f.p;
+    p.Node(1, Mid(0), Mid(0));
+    p.Node(2, Mid(2), Mid(0));
+    p.Node(3, Mid(4), Mid(0));
+    p.Link(1, 2);
+    p.Link(2, 3);
+    p.Spawns(1, WOLF, 8);
+    p.Spawn(2, FieldKind::Object, LEVER);
+    p.Spawn(3, FieldKind::Creature, CLERK);
+    PlantFixed(f, "fetch then use");
+    QuestObjective lever = MakeObjective(ObjectiveKind::Object, LEVER, 1, 0);
+    lever.needs = POI_FIRST_ITEM;
+    QuestObjective key = MakeObjective(ObjectiveKind::Item, KEY, 1, POI_FIRST_ITEM);
+    key.sourceKinds = SourceBit(SourceKind::Corpse);
+    QuestRecord quest = MakeQuest(95, 1000, {lever, key});
+    quest.enders = {0};
+    f.index = FixedIndex({quest});
+    f.index.places.push_back(PlaceAt(CLERK, MAP_A, Mid(4), Mid(0)));
+    SourceGather gather;
+    LootRow drop;
+    drop.lootId = WOLF;
+    drop.item = KEY;
+    drop.chance = 100.0f;
+    drop.questRequired = true;
+    gather.tables[static_cast<std::size_t>(SourceKind::Corpse)].push_back(drop);
+    gather.owners.push_back({SourceKind::Corpse, WOLF, WOLF});
+    gather.spawns.push_back({WOLF, false, MAP_A, Mid(0), Mid(0), 0.0f});
+    f.index.sources = SourceTable::Build(std::move(gather));
+    f.ask = RouteAsk(p.PlaceOf(1));
+    Dialled(f);
+    std::vector<QuestSlot> const log = {{95, 0, {}}};
+    f.needs = Needs(f.index, log, 0, f.ask.pricing, 1);
+    Check(f.needs.size() == 1 && f.needs[0].objective == 1, "fetch: the log lists the drop alone");
+    NodeRoute::Plan const plan = RouteOf(f);
+    Check(plan.stops.size() == 3 && Expects(plan.stops[0].order, 95, 1) && Expects(plan.stops[1].order, 95, 0) &&
+              Expects(plan.stops[2].order, 95, HAND_IN),
+          "fetch: the drop, then the use it opens, then the hand-in: " + RouteText(plan));
+}
+
 // Questing-3 QT25 (QT.11): a failed order's node A is remembered, and nothing around it. Node A holds wolves and the
 // ender of a ready quest, node B 60 yd from A (in A's own square) the same wolves, the bot 170 yd from A on the side
 // away from B. Without a memory A is the first stop. A dry: B is the first stop and A gives the hand-in alone; danger
@@ -6758,6 +6804,7 @@ int main(int argc, char** argv)
     PlacesAndTakes();
     GeneratedWorlds(seed);
     FieldThenHandIn();
+    FetchThenUse();
     RememberedNodes();
     Empty();
     HandInHere();
