@@ -2634,7 +2634,7 @@ DungeonCompanyRules::Refused GroupPurposeMgr::HearPerson(uint32 groupId, Dungeon
     uint8 const word = DungeonCompanyRules::Packed(hearing.word);
     if (word != purpose->word && _book.SetWord(purpose->asker, word))
         Save(*purpose);
-    if (CompanyRules::Word const answer = DungeonCompanyRules::AnswerTo(open, heard);
+    if (CompanyRules::Word const answer = DungeonCompanyRules::AnswerTo(open, heard, hearing.word);
         answer != CompanyRules::Word::None)
         CompanyWishes::Board::Instance().Answer(PlayerGuid(speakerGuid).GetRawValue(), answer);
     Player* speaker = ObjectAccessor::FindConnectedPlayer(PlayerGuid(speakerGuid ? speakerGuid : purpose->asker));
