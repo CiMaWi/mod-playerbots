@@ -899,8 +899,8 @@ Objectives::TownVerdict NewRpgOutdoorPvpAction::WatchTown(PlayerbotAI* botAI, Vi
     Objectives::TownFacts facts;
     facts.side = static_cast<uint8>(bot->GetTeamId());
     facts.state = Seen(botAI, row);
-    // What the last click did, by the zone's signs
-    if (data.site < facts.state.roosts.size() && data.actedMs)
+    // What the last click did, by the zone's signs. They may change after Take has closed its try, which then counts
+    if (data.site < facts.state.roosts.size() && (data.actedMs || data.tries))
     {
         Objectives::Roost const sign = facts.state.roosts[data.site];
         TownStep const step = static_cast<TownStep>(data.town);
