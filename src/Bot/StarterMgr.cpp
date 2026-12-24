@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <iterator>
+#include <limits>
 
 #include "BotWatch.h"
 #include "BridgePerception.h"
@@ -67,6 +68,9 @@ StarterRules::Facts FactsOf(Kind kind, std::string_view source, uint32 id, int64
             facts.HandedOut = RecordRules::HandedOut(EventLog::SourceWordOf(EventLog::CurrentSource()));
             facts.Record.Level = id;
             facts.LevelUp = static_cast<int64>(id) > amount;
+            break;
+        case Kind::Quest:
+            facts.HandedOut = RecordRules::HandedOut(EventLog::SourceWordOf(EventLog::CurrentSource()));
             break;
         case Kind::Visit:
             facts.First = true;
@@ -175,7 +179,8 @@ void StarterMgr::Offer(Player* bot, StarterRules::Row const& rowRef, StarterRule
         listeners = _listeners;
     }
 
-    // A real player in the bot's group hears it in the party wherever it is; else the first one that perceives it
+    // A real player in the bot's group hears it in the party wherever it is; else the nearest one of its side that
+    // perceives it within a say
     StarterRules::Seen seen;
     ObjectGuid heard;
     Group* const group = bot->GetGroup();
@@ -186,6 +191,7 @@ void StarterMgr::Offer(Player* bot, StarterRules::Row const& rowRef, StarterRule
         seen.ScopeKey = bot->GetGUID().GetCounter();
         heard = to->GetGUID();
     }
+    float nearest = std::numeric_limits<float>::max();
     for (ObjectGuid const& guid : to ? std::vector<ObjectGuid>{} : listeners)
     {
         Player* const player = ObjectAccessor::FindConnectedPlayer(guid);
@@ -202,8 +208,13 @@ void StarterMgr::Offer(Player* bot, StarterRules::Row const& rowRef, StarterRule
             break;
         }
 
-        if (!seen.Perceived && PlayerbotBridge::Perceives(player, bot))
+        if (!PlayerbotBridge::Perceives(player, bot))
+            continue;
+
+        float const distance = player->GetExactDist(bot);
+        if (StarterRules::TakesSay(player->GetTeamId() == bot->GetTeamId(), distance, nearest))
         {
+            nearest = distance;
             seen.Perceived = true;
             seen.Where = StarterRules::Scope::Say;
             seen.ScopeKey = bot->GetGUID().GetCounter();

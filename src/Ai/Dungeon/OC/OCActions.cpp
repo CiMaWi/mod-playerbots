@@ -33,7 +33,7 @@ bool AvoidUnstableSphereAction::Execute(Event /*event*/)
 
     if (closestSphere && bot->GetExactDist2d(closestSphere) < radius + extraDistance)
     {
-        return MoveAway(closestSphere, fmin(3.0f, bot->GetExactDist2d(closestSphere) - radius + extraDistance));
+        return MoveAway(closestSphere, fmin(3.0f, radius + extraDistance - bot->GetExactDist2d(closestSphere)));
     }
 
     return false;
@@ -141,7 +141,7 @@ bool OccFlyDrakeAction::Execute(Event /*event*/)
         float range = 55.0f;    // Drake range is 60yd
         if (distance > range)
         {
-            mm->MoveForwards(boss, range - distance);
+            mm->MoveForwards(boss, range - 5.0f);
             vehicleBase->SendMovementFlagUpdate();
             return true;
         }
@@ -279,7 +279,7 @@ bool OccDrakeAttackAction::EmeraldDrakeAction(Unit* target)
             {
                 MotionMaster* mm = vehicleBase->GetMotionMaster();
                 mm->Clear(false);
-                mm->MoveForwards(healingTarget, distance - range - 10.0f);
+                mm->MoveForwards(healingTarget, range - 10.0f);
                 vehicleBase->SendMovementFlagUpdate();
                 return false;
             }

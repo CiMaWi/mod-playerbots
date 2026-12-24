@@ -298,9 +298,12 @@ bool QuestGroupBoard::HandleShowCommand(ChatHandler* handler, char const* args)
     }
     else
     {
+        // Without a selection the core answers with the viewer, who comes after the bot it watches
+        Player* const viewer = handler->GetPlayer();
         bot = handler->getSelectedPlayer();
-        if (!bot)
-            bot = BotWatch::WatchedBotOf(handler->GetPlayer());
+        if (!bot || bot == viewer)
+            if (Player* const watched = BotWatch::WatchedBotOf(viewer))
+                bot = watched;
         if (!bot)
         {
             handler->SendErrorMessage("GROUP show: usage show [bot] [members=N] (or select or watch a bot)");
