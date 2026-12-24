@@ -125,7 +125,8 @@ public:
 
     bool Add(ObjectGuid guid, float reach = 0.0f);
     // A dead target of the bot's enters the list with its kill's reach (MoveToLootRules::KillReach) and the
-    // nearest-loot cache (500 ms) is dropped, so the next loot trigger sees the corpse. Returns what Add returns
+    // nearest-loot cache (500 ms) is dropped, so the next loot trigger sees the corpse; so is a loot target that is no
+    // kill of the bot's (planner PX.14). Returns what Add returns
     bool AddKill(ObjectGuid guid);
     void Remove(ObjectGuid guid);
     void Clear();

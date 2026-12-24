@@ -110,6 +110,16 @@ bool PartnersInReach(Player* bot, QuestRecord const& record)
                         });
 }
 
+// A repeatable quest whose reward starts a class quest (QuestRecord::starts): only while that one is wanted
+bool StarterInReach(Player* bot, QuestRecord const& record)
+{
+    if (!record.starts)
+        return true;
+    Quest const* const started = sObjectMgr->GetQuestTemplate(record.starts);
+    return Take::StarterWanted(started && bot->CanTakeQuest(started, false),
+                               bot->HasItemCount(record.startItem, 1, true));
+}
+
 // Profession coverage WPC44a: a quest of traded items takes no unit the bot's skill path uses for something else
 bool SparesPath(Player* bot, PlayerbotAI* botAI, QuestRecord const& record)
 {
@@ -168,7 +178,7 @@ std::vector<QuestTrade::Want> QuestTradeWants(PlayerbotAI* botAI)
 
 bool ItemsInReach(Player* bot, QuestRecord const& record, Quest const& quest)
 {
-    if (!PartnersInReach(bot, record))
+    if (!StarterInReach(bot, record) || !PartnersInReach(bot, record))
         return false;
     std::optional<uint64> const cost = VendorCostOf(bot, record);
     if (!cost || !QuestTrade::PaysVendors(*cost, bot->GetMoney()))

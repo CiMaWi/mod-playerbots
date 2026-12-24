@@ -33,10 +33,11 @@ struct Watch
 // One call of the move to `target`, `distance` yards away: true (and the watch cleared) when the bot has got no
 // nearer for NO_PROGRESS_MS since the target's first call. The clock runs between calls however far apart they come,
 // so a target whose calls are seconds apart (another action claiming the ticks between) is given up too. With
-// pauseRestarts (a chest the chest rule took, QT41: tried once, so a fight on the way must not count against it) a
-// call NO_PROGRESS_MS or more after the one before restarts the clock from where the bot stands then.
+// pauseRestarts (a chest the chest rule took, QT41, tried once, and the bot's own kill, planner PX.14: a fight on the
+// way must not count against them) a call NO_PROGRESS_MS or more after the one before restarts the clock from where the
+// bot stands then. While the steering walks the bot to its own kill (`steered`) the clock stands still (PX.14).
 inline bool GiveUp(Watch& watch, std::uint64_t target, float distance, std::uint32_t nowMs, float contactYards,
-                   bool pauseRestarts = false)
+                   bool pauseRestarts = false, bool steered = false)
 {
     if (target != watch.target)
         watch = Watch{target, distance, nowMs, nowMs};
@@ -45,6 +46,8 @@ inline bool GiveUp(Watch& watch, std::uint64_t target, float distance, std::uint
         watch.distance = distance;
         watch.sinceMs = nowMs;
     }
+    else if (steered)
+        watch.sinceMs += nowMs - watch.lastMs;
     watch.lastMs = nowMs;
 
     if (distance <= contactYards + REACHED_MARGIN_YARDS || nowMs - watch.sinceMs < NO_PROGRESS_MS)
@@ -56,25 +59,47 @@ inline bool GiveUp(Watch& watch, std::uint64_t target, float distance, std::uint
 // A target farther than the yards it may be taken from (`lootYards`, Playerbots.LootDistance, or its `reach`: a chest
 // the chest rule took, a node passed by) is out of the bot's reach: the bot was carried or walked away from it, and a
 // path search to it can hold the map update for most of a second (planner PN41). The pickup's own bound
-// (LootObjectStack::GetNearest) uses the same distance and limit, so a target is never beyond it when picked.
-inline bool Beyond(float distance, float lootYards, float reach) { return distance > std::max(lootYards, reach); }
+// (LootObjectStack::GetNearest) uses the same distance and limit, so a target is never beyond it when picked. While the
+// steering walks the bot to its own kill (`steered`) its way round may lead past the reach: the kill is kept, no path
+// is searched then (planner PX.14); it is judged again once the steering has ended.
+inline bool Beyond(float distance, float lootYards, float reach, bool steered = false)
+{
+    return !steered && distance > std::max(lootYards, reach);
+}
 
 // The `reach` of a kill of the bot's (LootObjectStack::AddKill): a bot that runs its own life goes back for the corpse
 // it dropped from where it fought, outside an instance; elsewhere 0, the loot distance alone
 inline float KillReach(bool ownLife, bool instance) { return ownLife && !instance ? KILL_REACH_YARDS : 0.0f; }
 
-// How an order to move ended: NoWay the mesh has no way within the approach's bound; Held no answer about the way (the
-// last move still runs or is repeated, a passenger, no point in sight)
+// The bot's own kill, fetched before anything else is begun (planner PX.14): a corpse with a kill's reach. An object is
+// none: a wait the steering makes on the way to a chest would hold the bot from its work for it
+inline bool OwnKill(bool corpse, float reach) { return corpse && reach > 0.0f; }
+
+// Which of two loot targets is fetched first: the bot's own kill before anything else, else the nearer one. A chest in
+// sight led the bot away from its kill until the corpse lay beyond its reach (planner PX.14)
+inline bool Sooner(bool ownKill, float distance, bool otherOwnKill, float otherDistance)
+{
+    return ownKill != otherOwnKill ? ownKill : distance < otherDistance;
+}
+
+// How an order to move ended: NoWay the mesh has no way within the approach's bound; Walking the last move still runs
+// or is repeated, or the steering walks the bot to its kill; Held no answer about the way (another refusal of the
+// steering's, a passenger, no point in sight)
 enum class Order : std::uint8_t
 {
     Moved,
     NoWay,
+    Walking,
     Held
 };
 
+// A move the steering refused: while it walks the bot to its own kill (`steered`: round a creature, a wait for one) the
+// walk to the loot goes on under it (planner PX.14); any other refusal of its is no answer about the way
+inline Order Refused(bool steered) { return steered ? Order::Walking : Order::Held; }
+
 enum class Next : std::uint8_t
 {
-    Walk,       // the bot is on its way
+    Walk,       // the bot is on its way: the action keeps the turn, or the next one down chooses a fight (PX4)
     AskTarget,  // order the move to the target itself
     Drop,       // give the target up at once
     Keep        // ask again next tick
@@ -83,7 +108,17 @@ enum class Next : std::uint8_t
 // After the order to the target itself
 inline Next AfterTarget(Order order)
 {
-    return order == Order::Moved ? Next::Walk : order == Order::NoWay ? Next::Drop : Next::Keep;
+    switch (order)
+    {
+        case Order::Moved:
+        case Order::Walking:
+            return Next::Walk;
+        case Order::NoWay:
+            return Next::Drop;
+        case Order::Held:
+            break;
+    }
+    return Next::Keep;
 }
 
 // After the order to a point round the target. A target with a reach of its own (passed by, GatherPassBy) is fetched
@@ -91,7 +126,8 @@ inline Next AfterTarget(Order order)
 // itself, which the bot saw when it was admitted (WR30), and only that one judges the way
 inline Next AfterNear(Order order, float reach)
 {
-    return order != Order::Moved && reach > 0.0f ? Next::AskTarget : AfterTarget(order);
+    bool const onItsWay = order == Order::Moved || order == Order::Walking;
+    return !onItsWay && reach > 0.0f ? Next::AskTarget : AfterTarget(order);
 }
 }  // namespace MoveToLootRules
 

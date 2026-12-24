@@ -61,6 +61,10 @@ namespace QuestFailRows
 {
 struct Sums;  // QuestFailRows.h
 }
+namespace EliteQuest
+{
+struct Party;  // EliteQuestRules.h
+}
 
 class PlannerIndexes;
 class PlannerPool;
@@ -354,6 +358,9 @@ void NodeTargetsGraphFailed();
 // Map thread: the bot's quest log as the planner reads it, one entry per slot (its quest, state, counters and items
 // held); the executor's order counts the log's needs from it (questing WQ19a)
 void FillSlots(Player* bot, std::vector<QuestSlot>& quests);
+// Map thread: a lone bot's fight strength unhurt (EliteQuest::LoneParty), for the needs of its own log; the caller
+// includes EliteQuestRules.h
+EliteQuest::Party LoneParty(Player* bot);
 // Whether the slot of the quest in the bot's log still needs progress: a kill, object or item count, the event
 // (POI_NONE), or a fetch (POI_FIRST_FETCH: the bot holds no such item and a use waits for it, QuestFetchRules.h)
 bool LogSlotOpen(Player const* bot, Quest const* quest, QuestStatusData const& progress, std::int32_t slot);

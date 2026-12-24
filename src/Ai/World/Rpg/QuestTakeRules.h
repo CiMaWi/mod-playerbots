@@ -333,6 +333,17 @@ float Worth(QuestIndex const* index, QuestRecord const& quest, std::uint8_t leve
         .Sum();
 }
 
+// Planner-7 PX8a (PX.10, PX.15): whether a repeatable quest whose reward starts a class quest (QuestRecord::starts) is
+// wanted: the game lets the bot take that class quest now, and the bot holds no such item, in its bags or its bank. So
+// the hand-in ends it: first the item is held, then the class quest is in the log, then it is rewarded
+constexpr bool StarterWanted(bool startedTakeable, bool itemHeld) { return startedTakeable && !itemHeld; }
+
+// Given up: the quest itself, or the class quest its reward starts
+inline bool GivenUp(std::uint32_t quest, std::uint32_t starts, std::span<std::uint32_t const> givenUp)
+{
+    return Holds(givenUp, quest) || (starts && Holds(givenUp, starts));
+}
+
 // The plan's own rules, without the game's answer: a plan asks these alone of a quest its own turn-ins unlock, which
 // the answer, taken before them, cannot hold
 inline std::optional<Reason> Own(QuestRecord const& quest, Facts const& bot)
@@ -342,13 +353,16 @@ inline std::optional<Reason> Own(QuestRecord const& quest, Facts const& bot)
         return Reason::Done;
     if (Holds(bot.inLog, quest.id))
         return Reason::InLog;
-    if (Holds(bot.givenUp, quest.id))
+    if (GivenUp(quest.id, quest.starts, bot.givenUp))
         return Reason::GivenUp;
     if (quest.Has(QuestFlag::SPECIALISATION) && !IsCraftQuest(quest.id, bot.craftQuest))
         return Reason::CraftChoice;
     if (ListedFor(quest, bot.supplied))
         return Reason::Impossible;
-    if (!objective && (quest.flags & REPEAT_FLAGS) && !(quest.partnerOf && Holds(bot.inLog, quest.partnerOf)))
+    // The answer holds a starter only while it is wanted (StarterWanted)
+    bool const asked =
+        (quest.partnerOf && Holds(bot.inLog, quest.partnerOf)) || (quest.starts && Holds(bot.takeable, quest.id));
+    if (!objective && (quest.flags & REPEAT_FLAGS) && !asked)
         return Reason::Repeatable;
     if (!objective && RefusedFor(quest, SideOfRace(bot.race)) && !Holds(bot.supplied, quest.id))
         return Reason::Unsupported;

@@ -256,6 +256,45 @@ void CheckTwoHander()
     Check(!Strength::GearLag(young).slots[Strength::SLOT_OFF_HAND].counts, "a two-hander at 9: off hand left out");
 }
 
+// What a quest's reward item may close lag with (FillUpgrades): the class's armour kind and shields, nothing to the off
+// hand beside a two-hander, and a weapon the main hand may take on that slot
+void CheckRewardFit()
+{
+    using Strength::ArmorSubclassOf;
+    Check(ArmorSubclassOf(Strength::CLASS_MAGE, 80) == Strength::ARMOR_CLOTH &&
+              ArmorSubclassOf(Strength::CLASS_PRIEST, 80) == Strength::ARMOR_CLOTH &&
+              ArmorSubclassOf(Strength::CLASS_WARLOCK, 80) == Strength::ARMOR_CLOTH,
+          "a cloth class wears no plate");
+    Check(ArmorSubclassOf(Strength::CLASS_WARRIOR, 39) == Strength::ARMOR_MAIL &&
+              ArmorSubclassOf(Strength::CLASS_WARRIOR, 40) == Strength::ARMOR_PLATE &&
+              ArmorSubclassOf(Strength::CLASS_PALADIN, 40) == Strength::ARMOR_PLATE &&
+              ArmorSubclassOf(Strength::CLASS_DEATH_KNIGHT, 55) == Strength::ARMOR_PLATE,
+          "plate from 40, a death knight's from the start");
+    Check(ArmorSubclassOf(Strength::CLASS_HUNTER, 39) == Strength::ARMOR_LEATHER &&
+              ArmorSubclassOf(Strength::CLASS_SHAMAN, 40) == Strength::ARMOR_MAIL &&
+              ArmorSubclassOf(Strength::CLASS_DRUID, 80) == Strength::ARMOR_LEATHER &&
+              ArmorSubclassOf(Strength::CLASS_ROGUE, 80) == Strength::ARMOR_LEATHER,
+          "mail from 40 for hunter and shaman, leather for druid and rogue");
+    Check(Strength::ShieldClass(Strength::CLASS_WARRIOR) && Strength::ShieldClass(Strength::CLASS_PALADIN) &&
+              Strength::ShieldClass(Strength::CLASS_SHAMAN) && !Strength::ShieldClass(Strength::CLASS_MAGE) &&
+              !Strength::ShieldClass(Strength::CLASS_DEATH_KNIGHT),
+          "shields for warrior, paladin and shaman alone");
+
+    Gear gear = AtReference(20, Strength::CLASS_WARRIOR);
+    gear.mainHandFillsOffHand = true;
+    Check(Strength::OffHandTaken(gear, Strength::INVENTORY_SHIELD) &&
+              Strength::OffHandTaken(gear, Strength::INVENTORY_HOLDABLE) &&
+              Strength::OffHandTaken(gear, Strength::INVENTORY_OFF_HAND_WEAPON) && !Strength::OffHandTaken(gear, 17),
+          "beside a two-hander a shield is nothing, another two-hander is not");
+    gear.mainHandFillsOffHand = false;
+    Check(!Strength::OffHandTaken(gear, Strength::INVENTORY_SHIELD), "a shield beside a one-hander counts");
+
+    constexpr std::uint32_t BOTH_HANDS = (1u << Strength::SLOT_MAIN_HAND) | (1u << Strength::SLOT_OFF_HAND);
+    Check(Strength::RewardSlot(BOTH_HANDS, Strength::SLOT_OFF_HAND) == Strength::SLOT_MAIN_HAND &&
+              Strength::RewardSlot(1u << Strength::SLOT_OFF_HAND, Strength::SLOT_OFF_HAND) == Strength::SLOT_OFF_HAND,
+          "a weapon the main hand may take closes lag there");
+}
+
 // A level-30 warrior at the reference but for feet of level 20 (lag 10): 12 slots weigh 14
 void CheckFarAbove()
 {
@@ -968,6 +1007,7 @@ int main()
     CheckLevelTwelve();
     CheckEmptySlot();
     CheckTwoHander();
+    CheckRewardFit();
     CheckFarAbove();
     CheckClasses();
     CheckGrades();

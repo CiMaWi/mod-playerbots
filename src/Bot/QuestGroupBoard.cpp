@@ -247,6 +247,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
     uint8 jobAsker = 0;      // WS20f2: the purpose asker (bit i: jobRoster[i])
     bool leftOut = false;    // WSL3g-fix: a member waited out is left out of the job (still the group's)
     uint32 jobReviewed = 0;  // WS13c: the members whose break the job reviews (bit i: jobRoster[i])
+    uint32 jobPriced = 0;    // GC21: the members a person's ask wants priced, weighed too and judged by nothing
     std::vector<uint8> jobLevels;
     bool moving = false;
     float followReach = 0.0f;
@@ -285,9 +286,13 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
             entry.stop.hold.Reset();
             entry.stop.Over();
             entry.ending = false;
+            entry.turn.wanted = false;
             for (auto& [guid, mate] : entry.members)
             {
                 mate.NewRoster();
+                mate.price.reset();
+                mate.priceAsked = false;
+                mate.pricing = 0;
                 mate.offMap = false;
                 mate.offMapSince = 0;
             }
@@ -373,16 +378,9 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                 }
         }
 
-        // Every member has written or is away (one that went away before its first write is left out); the members
-        // waited for until the plan moved on stay out while they are away
-        bool const complete =
-            std::all_of(roster.begin(), roster.end(),
-                        [&entry](uint64 guid)
-                        {
-                            auto const it = entry.members.find(guid);
-                            return it != entry.members.end() && (it->second.inputs.snapshot || it->second.away);
-                        });
-        if (complete && !entry.inFlight && (!entry.published || entry.published->inputSeq < entry.inputSeq))
+        // The members waited for until the plan moved on stay out while they are away
+        if (entry.Complete() && !entry.turn.inFlight &&
+            (!entry.published || entry.published->inputSeq < entry.inputSeq))
         {
             for (uint64 guid : roster)
             {
@@ -398,6 +396,8 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                     jobAsker |= static_cast<uint8>(1u << jobRoster.size());
                 if (mate.reviewSeq && !mate.away && !mate.leaving && !mate.inputs.person && jobRoster.size() < 32)
                     jobReviewed |= 1u << jobRoster.size();
+                if (mate.priceAsked && !mate.inputs.person && jobRoster.size() < 32)
+                    jobPriced |= 1u << jobRoster.size();
                 jobRoster.push_back(guid);
                 jobLevels.push_back(static_cast<uint8>(mate.inputs.snapshot->level));
                 asked.push_back(mate.inputs);
@@ -405,7 +405,15 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
             if (!jobRoster.empty())
             {
                 job = ++_state->ids;
-                entry.inFlight = job;
+                entry.turn.Launch(job);
+                // GC21: an ask is open while this job carries it; a member left out of it can be asked again
+                for (auto& [guid, mate] : entry.members)
+                {
+                    auto const at = std::find(jobRoster.begin(), jobRoster.end(), guid);
+                    if (mate.priceAsked && at != jobRoster.end() && ((jobPriced >> (at - jobRoster.begin())) & 1u))
+                        mate.pricing = job;
+                    mate.priceAsked = false;
+                }
                 ++entry.jobs;
                 token = entry.token;
                 inputSeq = entry.inputSeq;
@@ -440,11 +448,11 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
     // WS13c: the members reviewed as the one rule counts them (friendships, traits: read here, on the map thread)
     std::vector<Planner::QuestGroupRules::Member> social;
     Planner::QuestGroupRules::Tuning const tuning = QuestGroupConfigStorage();
-    if (jobReviewed)
+    if (jobReviewed || jobPriced)
         social = SocialOf(jobRoster, jobLevels, ObjectAccessor::FindConnectedPlayer(ObjectGuid(member)));
     bool const posted = Planner::Pool().Post(
         [this, group, job, token, inputSeq, moving, leftOut, leftNode, held, heldFar, serviceLeft, jobAway, jobAsker,
-         jobReviewed, tuning, followReach, jobRoster = std::move(jobRoster), asked = std::move(asked),
+         jobReviewed, jobPriced, tuning, followReach, jobRoster = std::move(jobRoster), asked = std::move(asked),
          social = std::move(social), data = std::move(data), route = std::move(route)]
         {
             auto const started = std::chrono::steady_clock::now();
@@ -538,13 +546,15 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                         // figure at the person (QuestGroupRules::AtPerson)
                         bool const company =
                             std::any_of(asked.begin(), asked.end(), [](Inputs const& one) { return one.person; });
-                        if (jobReviewed && social.size() == count)
+                        // GC21: the members a person's ask wants priced are weighed too, and judged by nothing
+                        uint32 const jobWeighed = jobReviewed | jobPriced;
+                        if (jobWeighed && social.size() == count)
                         {
                             published->figures = social;
                             published->margins.assign(count, 0.0f);
                             for (size_t i = 0; i < count; ++i)
                             {
-                                if (!((jobReviewed >> i) & 1u))
+                                if (!((jobWeighed >> i) & 1u))
                                     continue;
                                 Planner::GroupRoute::Plan const alone =
                                     BuildMembers(data, route, {asked[i]}, 0, {}, true);
@@ -556,7 +566,8 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                                 published->figures[i].alone = FiguresOf(alone.members[0].route);
                                 published->margins[i] =
                                     Planner::QuestGroupRules::Margin(published->figures[i], tuning, count);
-                                published->reviewed |= 1u << i;
+                                published->weighed |= 1u << i;
+                                published->reviewed |= jobReviewed & (1u << i);
                             }
                             published->leaver =
                                 Planner::QuestGroupRules::Leaver(published->figures, published->reviewed, tuning);
@@ -588,9 +599,13 @@ void QuestGroupBoard::Publish(uint32 group, uint64 job, uint64 token, bool movin
     if (it == _state->groups.end())
         return;  // the purpose ended (Forget)
     State::Entry& entry = it->second;
-    if (entry.inFlight == job)
-        entry.inFlight = 0;
-    if (entry.token != token)
+    bool const dropped = entry.token != token;
+    entry.turn.Answer(job, dropped);
+    // GC21: an answer, also an empty one, closes the asks its job carried; one made while it was out stays
+    for (auto& [guid, mate] : entry.members)
+        if (mate.pricing == job)
+            mate.pricing = 0;
+    if (dropped)
     {
         ++entry.dropped;
         return;
@@ -601,6 +616,9 @@ void QuestGroupBoard::Publish(uint32 group, uint64 job, uint64 token, bool movin
         return;
     }
     published->version = ++entry.versions;
+    for (size_t i = 0; i < published->roster.size() && i < published->figures.size(); ++i)
+        if ((published->weighed >> i) & 1u)
+            entry.members[published->roster[i]].price = published->figures[i];
     // WS20f2 (WS.84): a member off this plan's map is away by map from now (Leaving: AwayUse), back on it present
     uint32 const offNow = std::max<uint32>(getMSTime(), 1);
     for (size_t i = 0; i < published->roster.size() && i < 8; ++i)
@@ -702,10 +720,12 @@ bool QuestGroupBoard::ShareWaiting(uint64 member, uint8 known, uint8 away)
         State::EndStop(entry, change, true);
         return true;
     }
-    if (!entry.published)
-        return false;
     auto const own = entry.members.find(member);
-    if (own == entry.members.end() || own->second.shareAsked || own->second.asked >= entry.published->version)
+    if (own == entry.members.end() || own->second.shareAsked)
+        return false;
+    // GC21: a wanted plan reaches a member now, not at its own next moment (also before the first plan)
+    bool const due = entry.turn.wanted && entry.turn.Due(entry.Complete());
+    if (!due && (!entry.published || own->second.asked >= entry.published->version))
         return false;
     own->second.shareAsked = true;
     return true;
@@ -938,17 +958,34 @@ bool QuestGroupBoard::MateOf(uint64 member, Planner::QuestGroupRules::Member& ou
     if (group == _state->memberGroup.end())
         return false;
     auto const found = _state->groups.find(group->second);
-    if (found == _state->groups.end() || !found->second.published)
+    if (found == _state->groups.end())
         return false;
-    Published const& published = *found->second.published;
-    for (size_t i = 0; i < published.roster.size() && i < published.figures.size(); ++i)
-        if (published.roster[i] == member)
+    auto const own = found->second.members.find(member);
+    if (own == found->second.members.end() || !own->second.price)
+        return false;
+    out.shared = own->second.price->shared;
+    out.alone = own->second.price->alone;
+    return true;
+}
+
+void QuestGroupBoard::AskPrice(uint32 group)
+{
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    auto const found = _state->groups.find(group);
+    if (found == _state->groups.end())
+        return;  // no write yet: its members' first plan comes by itself, the next ask marks them
+    State::Entry& entry = found->second;
+    bool asked = false;
+    for (auto& [guid, mate] : entry.members)
+        if (!mate.price && !mate.away && !mate.inputs.person && !mate.priceAsked && !mate.pricing)
         {
-            out.shared = published.figures[i].shared;
-            out.alone = published.figures[i].alone;
-            return true;
+            mate.priceAsked = true;
+            asked = true;
         }
-    return false;
+    if (!asked)
+        return;
+    ++entry.inputSeq;
+    entry.turn.Want();
 }
 
 QuestGroupBoard::Took QuestGroupBoard::Taken(uint64 member, uint32 firstNode)

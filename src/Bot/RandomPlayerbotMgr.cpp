@@ -3812,6 +3812,9 @@ void RandomPlayerbotMgr::OnPlayerLogout(Player* player)
         }
     }
 
+    // Another person's bot can have taken this player as its master (FindNewMaster)
+    PlayerbotsMgr::instance().ReleaseMaster(player);
+
     std::vector<Player*>::iterator i = std::find(players.begin(), players.end(), player);
     if (i != players.end())
     {

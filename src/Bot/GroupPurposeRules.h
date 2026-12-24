@@ -92,10 +92,13 @@ struct Purpose
     EndReason reason = EndReason::None;
     uint8_t step = 0;   // an assembly's current step while live; at a Failed end the failed one (failed:<step>)
     std::string needs;  // an assembly's needs (section 3.5), empty in WS10
-    // Dungeons WD26: the kind a reopened purpose came from (ReopensAs: Questing), which it returns to at its end
-    // (ReturnsAs); Meet, stored 0, for a purpose set as it is or back to its first kind. A Company's aim (groups-2
-    // GR11): the kind it replaced, with an elite quest's id in target
+    // Dungeons WD26: the kind a reopened purpose came from (ReopensAs): Questing, which it returns to at its end
+    // (ReturnsAs), or a Company, which it does not; Meet, stored 0, for a purpose set as it is or back to its first
+    // kind. A Company's aim (groups-2 GR11): the kind it replaced, with an elite quest's id in target
     Kind origin = Kind::Meet;
+    // Groups-3 GC13: what the person of a dungeon's party said about the run (DungeonCompanyRules::Packed), 0 nothing;
+    // it goes with the dungeon
+    uint8_t word = 0;
 };
 
 template <size_t N>
@@ -151,19 +154,22 @@ inline Kind AfterReady(Kind kind) { return kind == Kind::EliteQuest ? Kind::Ques
 inline bool QuestingParty(Kind kind) { return AfterReady(kind) == Kind::Questing; }
 // A Ready purpose of `from` may take a request of `to` (WS3b): a questing group asks for an elite quest's helpers
 // through its own purpose, which assembles again and comes back at Ready; or for a dungeon (dungeons WD26, WD.32),
-// which runs and returns to questing at its end
+// which runs and returns to questing at its end. A person's company goes to a dungeon the same way (groups-3 GC8), but
+// under a bot as its asker, and ends there: CompanyRules::Step makes the group a company again
 inline bool ReopensAs(Kind from, Kind to)
 {
-    return from == Kind::Questing && (to == Kind::EliteQuest || to == Kind::Dungeon);
+    return (from == Kind::Questing && (to == Kind::EliteQuest || to == Kind::Dungeon)) ||
+           (from == Kind::Company && to == Kind::Dungeon);
 }
 // The kind a purpose that ends while its group lives goes on as (GroupPurposeMgr::QuestOn): its origin when it was
-// reopened, else the kind it goes on as at Ready. The kind itself: it ends (a Company always: its origin is its aim)
+// reopened, else the kind it goes on as at Ready. The kind itself: it ends (a Company always: its origin is its aim; a
+// company's dungeon too: a company is a person's, never its asker's)
 inline Kind ReturnsAs(Purpose const& purpose)
 {
     if (purpose.kind == Kind::Company)
         return Kind::Company;
 
-    return purpose.origin != Kind::Meet ? purpose.origin : AfterReady(purpose.kind);
+    return purpose.origin != Kind::Meet && purpose.origin != Kind::Company ? purpose.origin : AfterReady(purpose.kind);
 }
 // The origin a stored purpose may hold: none, the kind it reopened from, or a Company's aim (questing, an elite quest)
 inline bool OriginFits(Purpose const& purpose)
@@ -324,7 +330,8 @@ inline FinderMove FinderMoveOf(bool group, bool ready, bool queued, bool inside,
 
 // Dungeons WD6c: the finder's roles of a party from each member's own, in group order (the leader first): at most one
 // tank, one healer and three damage dealers, as the finder's role check takes them (LFGMgr::CheckGroupRoles). A member
-// keeps its own role while that role's slot is free; the others fill the free slots in order, tank, healer, damage
+// keeps its own role while that role's slot is free; the others deal damage while a damage slot is free, so a party of
+// fewer than five names no tank or healer that is none, and only then fill the tank's and the healer's
 enum class FinderRole : uint8_t
 {
     Tank,
@@ -332,9 +339,11 @@ enum class FinderRole : uint8_t
     Damage
 };
 
-inline std::vector<FinderRole> FinderRoles(std::vector<FinderRole> const& own)
+using FinderSeats = std::array<uint8_t, 3>;  // by FinderRole
+constexpr FinderSeats FINDER_SEATS = {1, 1, 3};
+
+inline std::vector<FinderRole> FinderRoles(std::vector<FinderRole> const& own, FinderSeats free = FINDER_SEATS)
 {
-    std::array<uint8_t, 3> free = {1, 1, 3};
     std::vector<FinderRole> roles(own.size(), FinderRole::Damage);
     std::vector<bool> placed(own.size(), false);
     for (size_t i = 0; i < own.size(); ++i)
@@ -350,16 +359,58 @@ inline std::vector<FinderRole> FinderRoles(std::vector<FinderRole> const& own)
     {
         if (placed[i])
             continue;
-        for (size_t role = 0; role < free.size(); ++role)
+        for (FinderRole const role : {FinderRole::Damage, FinderRole::Tank, FinderRole::Healer})
         {
-            if (!free[role])
+            uint8_t& slot = free[static_cast<size_t>(role)];
+            if (!slot)
                 continue;
-            --free[role];
-            roles[i] = static_cast<FinderRole>(role);
+            --slot;
+            roles[i] = role;
             break;
         }
     }
     return roles;
+}
+
+constexpr uint8_t FinderBit(FinderRole role) { return static_cast<uint8_t>(1 << static_cast<uint8_t>(role)); }
+
+// Groups-3 GC12: the roles the bots answer a role check with, in the order of `own`, their own roles. chosen: the
+// roles the others picked (FinderBit masks), which stay theirs; the bots take the seats left (FinderRoles). Of a pick
+// of several roles the one counts that leaves most bots their own. Picks that fit no party take no seat: the finder
+// refuses them whatever the bots say
+inline std::vector<FinderRole> PartyRoles(std::vector<uint8_t> const& chosen, std::vector<FinderRole> const& own)
+{
+    FinderSeats wanted = {0, 0, 0};
+    for (FinderRole const role : own)
+        ++wanted[static_cast<size_t>(role)];
+
+    FinderSeats best = FINDER_SEATS;
+    int most = -1;
+    auto const seat = [&](auto const& next, size_t at, FinderSeats free) -> void
+    {
+        if (at == chosen.size())
+        {
+            int keeps = 0;
+            for (size_t role = 0; role < free.size(); ++role)
+                keeps += std::min(free[role], wanted[role]);
+            if (keeps > most)
+            {
+                most = keeps;
+                best = free;
+            }
+            return;
+        }
+        for (FinderRole const role : {FinderRole::Tank, FinderRole::Healer, FinderRole::Damage})
+        {
+            if (!(chosen[at] & FinderBit(role)) || !free[static_cast<size_t>(role)])
+                continue;
+            FinderSeats left = free;
+            --left[static_cast<size_t>(role)];
+            next(next, at + 1, left);
+        }
+    };
+    seat(seat, 0, FINDER_SEATS);
+    return FinderRoles(own, best);
 }
 
 // Dungeons WD6a (WD.21): what the world thread knows of a set-out party's member and its entry
@@ -415,6 +466,20 @@ inline bool AllInside(uint32_t group, uint32_t dungeonMap, std::vector<MemberPla
         if (!member.bot || !member.settled || member.map != dungeonMap || member.instance != instance)
             return false;
     return instance != 0;
+}
+
+// The most members that stand together in one instance of the map (`group check inside=`)
+inline uint32_t MostInside(uint32_t map, std::vector<MemberPlace> const& members)
+{
+    auto const inside = [map](MemberPlace const& member)
+    { return member.settled && member.map == map && member.instance; };
+    uint32_t most = 0;
+    for (MemberPlace const& first : members)
+        if (inside(first))
+            most = std::max<uint32_t>(
+                most, std::count_if(members.begin(), members.end(), [&inside, &first](MemberPlace const& member)
+                                    { return inside(member) && member.instance == first.instance; }));
+    return most;
 }
 
 // The book's deadline rule: a kind with a deadline never stores 0, one without always does
@@ -535,13 +600,17 @@ public:
 
     // A questing group asks for what an elite quest lacks (WS3b) or for a dungeon (WD26): its Ready purpose takes the
     // request's kind, meeting place, target, deadline, needs and step and assembles again, remembering the kind it came
-    // from (origin); its asker and group stay. False when the asker
-    // has none, it is not Ready, the kinds do not reopen (ReopensAs) or the deadline does not fit the new kind
+    // from (origin); its asker and group stay. A company's passes from its person to the request's asker, a bot
+    // (groups-3 GC8). False when the asker has none, it is not Ready, the kinds do not reopen (ReopensAs), the deadline
+    // does not fit the new kind, or a company's request names no free bot
     bool Reopen(uint32_t asker, Purpose const& request, uint32_t now)
     {
         auto const it = _byAsker.find(asker);
         if (it == _byAsker.end() || it->second.state != State::Ready || !ReopensAs(it->second.kind, request.kind) ||
             (HasDeadline(request.kind) ? request.deadline <= now : request.deadline != 0))
+            return false;
+        bool const company = it->second.kind == Kind::Company;
+        if (company && (!request.asker || _byAsker.count(request.asker)))
             return false;
 
         Purpose& reopened = it->second;
@@ -555,7 +624,23 @@ public:
         reopened.deadline = request.deadline;
         reopened.needs = request.needs;
         reopened.step = request.step;
+        reopened.word = 0;
         reopened.state = State::Assembling;
+        return !company || Reseat(asker, request.asker);
+    }
+
+    // Groups-3 GC9: a company's person walked into a catalogue dungeon: its purpose becomes the dungeon's under the
+    // request's asker (Reopen), and since its party exists and stands at the entrance it is Ready and set out at once.
+    // False when the purpose is no company's or Reopen refuses it
+    bool WalkIn(uint32_t owner, Purpose const& request, uint32_t now)
+    {
+        Purpose const* held = ByAsker(owner);
+        if (!held || held->kind != Kind::Company || request.kind != Kind::Dungeon || !Reopen(owner, request, now))
+            return false;
+
+        Purpose& dungeon = _byAsker.find(request.asker)->second;
+        dungeon.state = State::Ready;
+        dungeon.step = SET_OUT_STEP;
         return true;
     }
 
@@ -580,7 +665,10 @@ public:
         it->second.step = 0;
         it->second.deadline = deadline;
         if (!Assembles(next))
+        {
             it->second.origin = Kind::Meet;
+            it->second.word = 0;
+        }
         return true;
     }
 
@@ -605,6 +693,7 @@ public:
         back.step = 0;
         back.deadline = 0;
         back.origin = Kind::Meet;
+        back.word = 0;
         return true;
     }
 
@@ -648,6 +737,17 @@ public:
         if (moved.group)
             _askerOfGroup[moved.group] = to;
         _byAsker.emplace(to, std::move(moved));
+        return true;
+    }
+
+    // Groups-3 GC13: the person's word on a live dungeon's run; false when the asker has none or it is no dungeon
+    bool SetWord(uint32_t asker, uint8_t word)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || it->second.kind != Kind::Dungeon)
+            return false;
+
+        it->second.word = word;
         return true;
     }
 
@@ -710,6 +810,21 @@ public:
         if (!Advance(asker, ALL_IN_STEP, RUN_STEP))
             return false;
         _byAsker.find(asker)->second.deadline = deadline;
+        return true;
+    }
+
+    // Groups-3 GC19: a server stop ended the run of a party with a person, which is not saved over it: the party is
+    // back at the set-out step, so that the person's entry and word start it anew, with a deadline of its own. False
+    // when the asker has none or its party was not all in
+    bool RunStopped(uint32_t asker, uint32_t deadline)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || it->second.kind != Kind::Dungeon || it->second.state != State::Ready ||
+            it->second.step <= SET_OUT_STEP)
+            return false;
+
+        it->second.step = SET_OUT_STEP;
+        it->second.deadline = deadline;
         return true;
     }
 
@@ -930,10 +1045,18 @@ inline bool ParseRoleCount(std::string_view text, RoleCount& roles)
     return true;
 }
 
+// inside=<map>/<n>: n of the group's members, persons too, stand together in one instance of the map
+struct InsideWant
+{
+    uint32_t map = 0;
+    uint32_t members = 0;
+};
+
 // `group check <bot> <expr>`: members=N purpose=<kind>|none state=<state> roles=T/H/D (the group's members by spec,
-// the bot alone without a group), each optional, at least one
+// the bot alone without a group) inside=<map>/<n>, each optional, at least one
 struct CheckWants
 {
+    std::optional<InsideWant> inside;
     std::optional<uint32_t> members;
     bool purposeWanted = false;
     std::optional<Kind> purpose;  // with purposeWanted: none when empty
@@ -984,6 +1107,15 @@ inline bool ParseCheck(std::string_view text, CheckWants& wants)
                 return false;
             wants.roles = roles;
         }
+        else if (key == "inside")
+        {
+            size_t const slash = value.find('/');
+            InsideWant inside;
+            if (slash == std::string_view::npos || !ParseUint(value.substr(0, slash), inside.map) ||
+                !ParseUint(value.substr(slash + 1), inside.members))
+                return false;
+            wants.inside = inside;
+        }
         else
             return false;
     }
@@ -992,8 +1124,10 @@ inline bool ParseCheck(std::string_view text, CheckWants& wants)
 }
 
 // The mismatches of a check ("; " between them), empty when every want holds. purpose: the live purpose of the bot's
-// group (or its own while it has no group), null when none; roles: the group's members by spec
-inline std::string CheckGaps(CheckWants const& wants, uint32_t members, Purpose const* purpose, RoleCount const& roles)
+// group (or its own while it has no group), null when none; roles: the group's members by spec; places: where they
+// stand
+inline std::string CheckGaps(CheckWants const& wants, uint32_t members, Purpose const* purpose, RoleCount const& roles,
+                             std::vector<MemberPlace> const& places = {})
 {
     std::string gaps;
     auto const add = [&gaps](std::string const& part) { gaps += gaps.empty() ? part : "; " + part; };
@@ -1013,6 +1147,10 @@ inline std::string CheckGaps(CheckWants const& wants, uint32_t members, Purpose 
             (purpose ? std::string(StateWord(purpose->state)) : "none"));
     if (wants.roles && !(*wants.roles == roles))
         add("roles want " + RoleText(*wants.roles) + " got " + RoleText(roles));
+    if (wants.inside)
+        if (uint32_t const most = MostInside(wants.inside->map, places); most != wants.inside->members)
+            add("inside " + std::to_string(wants.inside->map) + " want " + std::to_string(wants.inside->members) +
+                " got " + std::to_string(most));
 
     return gaps;
 }

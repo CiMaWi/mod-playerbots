@@ -146,6 +146,11 @@ bool StartOrderedQuest(PlayerbotAI* botAI, Player* bot, uint32 questId);
 // walk what the log needs within `allowance` yards of the way (planner PN48; 0: the place only); false while the
 // indexes build
 bool StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float minutes, float allowance);
+// The executor on a held class quest's step that no node holds (planner-7 PX8c, GoalApply::Executor::Step): DoQuest in
+// order mode at the step's place, a field order at node 0 expecting the needs still open; false when none is, or while
+// the indexes build. `word`: the Status row's
+bool StartStepOrder(PlayerbotAI* botAI, Player* bot, WorldPosition const& place,
+                    std::vector<Planner::QuestOrderNeed> expected, char const* word);
 // The quest's progress in the bot's log, its objectives' counts summed (questing WT35c: the give-up clock restarts when
 // it rises; questing-4 QU36: a credit starts a set-aside round anew)
 uint32 QuestProgress(Player* bot, uint32 questId);

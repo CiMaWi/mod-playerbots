@@ -20,6 +20,7 @@
 #include "Creature.h"
 #include "EngineRules.h"
 #include "GameTime.h"
+#include "ItemUse.h"
 #include "Map.h"
 #include "MotionMaster.h"
 #include "NewRpgInfo.h"
@@ -49,7 +50,7 @@ bool HoldsChannel(PlayerbotAI* botAI, Player* bot, Spell const* channel)
     if (channel->GetSpellInfo()->Id == UpkeepNeeds::SPELL_TAME_BEAST)
         return !breaksOff;
     auto const* data = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    return Planner::QuestExec::HoldsUseChannel(data && data->usePending, true, breaksOff);
+    return Planner::QuestExec::HoldsUseChannel(data && data->usePending && ItemUse::Pending(bot), true, breaksOff);
 }
 
 // What holds the bot (step 3), the first that applies

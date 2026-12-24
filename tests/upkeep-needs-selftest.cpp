@@ -1808,7 +1808,7 @@ void ProfessionNeeds()
               NamedOffer(index, exalted, UpkeepStock::Tool, MINING_PICK),
           "WPC41: any other item's faction offer stays refused, whatever the standing");
     Snapshot holdsPlans = crafter;
-    holdsPlans.stock.push_back({SMITH_PLANS, 1, StockBit(UpkeepStock::Tool)});
+    holdsPlans.materials.push_back({SMITH_PLANS, 1, 0});
     bool plansAgain = false;
     for (Need const& candidate : ComputeNeeds(holdsPlans, index, past).needs)
         plansAgain = plansAgain || (candidate.step == ProfessionStep::Recipe && candidate.item == SMITH_PLANS);

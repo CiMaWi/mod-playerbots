@@ -299,6 +299,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "bridge-dungeon-names-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "bridge-dungeon-names: \\d+ checks, 0 failed"
+        },
+        {
             "file": "bridge-item-rule-selftest.cpp",
             "includes": [
                 "src/Bot"
@@ -1008,6 +1015,16 @@
             "success": "group-purpose: \\d+ passed, 0 failed"
         },
         {
+            "file": "dungeon-company-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "dungeon-company-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "person-invites-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
@@ -1263,6 +1280,9 @@
                 "{repo}/tests/fixtures/recipe-index-dump.txt",
                 "{repo}/tests/fixtures/auction-reference-inputs.txt"
             ],
+            "flags": [
+                "/O2"
+            ],
             "success": "\\d+ passed, 0 failed"
         },
         {
@@ -1472,6 +1492,9 @@
                 "{repo}/tests/fixtures/recipe-index-dump.txt",
                 "{repo}/tests/fixtures/auction-reference-inputs.txt"
             ],
+            "flags": [
+                "/O2"
+            ],
             "success": "\\d+ passed, 0 failed"
         },
         {
@@ -1570,6 +1593,9 @@
             "needs": [
                 "{repo}/tests/fixtures/recipe-index-dump.txt",
                 "{repo}/tests/fixtures/profession-quests.tsv"
+            ],
+            "flags": [
+                "/O2"
             ],
             "success": "SKILL path selftest: \\d+ checks, 0 failed \\(PASS\\)"
         },
@@ -2032,6 +2058,9 @@
                 "{dbc}",
                 "{graph}"
             ],
+            "flags": [
+                "/O2"
+            ],
             "success": "(\\d+)/\\1 passed"
         },
         {
@@ -2361,6 +2390,9 @@
             "needs": [
                 "{graph}"
             ],
+            "flags": [
+                "/O2"
+            ],
             "success": "(\\d+)/\\1 passed"
         },
         {
@@ -2368,6 +2400,13 @@
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
+                "src/Mgr/Travel"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "travel-point-file-selftest.cpp",
+            "includes": [
                 "src/Mgr/Travel"
             ],
             "success": "\\d+ passed, 0 failed"

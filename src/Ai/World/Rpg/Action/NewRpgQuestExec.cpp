@@ -415,15 +415,15 @@ NewRpgDoQuestAction::HeldWork NewRpgDoQuestAction::HeldWorkOf(NewRpgInfo::DoQues
 
 bool NewRpgDoQuestAction::EngageHeld(NewRpgInfo::DoQuest& data)
 {
+    // Planner-3 PV5 (QuestFieldExec::KeepsApproach): a trip first taken for another target is dropped before this
+    // target's approach, a mate's foe's too
+    ApproachView const approach = ApproachState();
+    if (!Planner::QuestFieldExec::KeepsApproach(approach.byTrip, approach.object == data.targetGuid))
+        DropApproach();
     if (data.assist)
         return EngageTarget(data);
     if (LetGoCovered(data))
         return true;
-    // Planner-3 PV5 (QuestFieldExec::KeepsApproach): a trip first taken for another target is dropped before this
-    // target's approach
-    ApproachView const approach = ApproachState();
-    if (!Planner::QuestFieldExec::KeepsApproach(approach.byTrip, approach.object == data.targetGuid))
-        DropApproach();
     if (Unit* const held = botAI->GetUnit(data.targetGuid))
     {
         if (PutOn(data, bot->GetDistance(held)))
@@ -523,7 +523,7 @@ bool BagsRefuseHandIn(Player* bot, uint32 questId)
 {
     Quest const* const quest = sObjectMgr->GetQuestTemplate(questId);
     return quest && bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE && bot->CanRewardQuest(quest, false) &&
-           !bot->CanRewardQuest(quest, 0, false);
+           !bot->CanRewardQuest(quest, NewRpgHelpers::AskedChoice(bot, quest), false);
 }
 
 // questing WQ20: the order's ask of the bot: where it stands, its level, and whether it walks to the place (before the
@@ -1231,9 +1231,11 @@ bool NewRpgDoQuestAction::WalkOn(NewRpgInfo::DoQuest& data, WorldPosition const 
         Trace(bot, "walk_stall", kind, yards, questId, where);
         if (toTarget)
             PassOver(data, "walk");
-        else if (data.order && data.work == static_cast<uint8>(Planner::QuestExec::Work::Explore) && dest != data.pos)
+        else if (data.order && data.work == static_cast<uint8>(Planner::QuestExec::Work::Explore) && dest != data.pos &&
+                 dest != data.spotWalk)
         {
-            // Questing-3 QT32: an order's walk into a trigger counts against its need as a target's walk does (WQ33)
+            // Questing-3 QT32: an order's walk into a trigger counts against its need as a target's walk does (WQ33);
+            // the walk to the group's spot does not
             StandRefusal(data);
             ResetWalk(data);
         }
