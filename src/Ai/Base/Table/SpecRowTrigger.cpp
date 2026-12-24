@@ -727,14 +727,29 @@ public:
     bool IsActive() override
     {
         uint32 const id = spellId->Get();
-        if (!id)
+        if (!id || !Due(id))
             return false;
+        // The action reads it instead of asking its present target (CastSpellAction::AreaCounted)
+        if (asksNoTarget)
+            counted->Set(getMSTime());
+        return true;
+    }
+
+private:
+    bool Due(uint32 id)
+    {
         if (id != shapeId)
         {
             shapeId = id;
             SpellInfo const* const info = sSpellMgr->GetSpellInfo(id);
             shape = AreaShapeOf(bot, info);
             taunt = info && info->HasAura(SPELL_AURA_MOD_TAUNT);
+            asksNoTarget = info && AreaRules::RowAsksNoTarget(centre == spec::Centre::Self, shape.kind,
+                                                              info->HasEffect(SPELL_EFFECT_APPLY_AURA),
+                                                              info->RecoveryTime || info->CategoryRecoveryTime);
+            counted = asksNoTarget ? static_cast<ManualSetValue<uint32>*>(botAI->GetAiObjectContext()->GetValue<uint32>(
+                                         "area counted", static_cast<int32>(id)))
+                                   : nullptr;
             channelS = info && info->IsChanneled() && info->GetDuration() > 0
                            ? static_cast<float>(info->GetDuration()) / IN_MILLISECONDS
                            : 0.0f;
@@ -828,6 +843,9 @@ private:
     AreaRules::Shape shape;
     float channelS = 0.0f;  // the spell's channel time, 0 for no channel
     bool taunt = false;     // the spell has a taunt aura
+    // The action then asks its present target nothing (RowAsksNoTarget): the row notes when it counted
+    bool asksNoTarget = false;
+    ManualSetValue<uint32>* counted = nullptr;
     GuidSet exclusions;
 };
 

@@ -41,6 +41,10 @@ public:
     static bool AutoRepeatsAt(Player* bot, Unit* target);
 
 protected:
+    // An area row has just counted this spell's enemies round the bot (class combat KE3c): the action then asks its
+    // present target for no reach, aura or life
+    bool AreaCounted();
+
     std::string spell;
     float range;
 };

@@ -124,12 +124,15 @@ bool CastHowlOfTerrorAction::isUseful()
     if (botAI->GetTacticContext() != TacticContext::Pve)
         return EnemyPicture::FearReaches(botAI, spellId);
 
-    Unit* target = GetTarget();
     SpellInfo const* info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
-    if (!target || !info || !info->Effects[EFFECT_0].HasRadius())
+    if (!info || !info->Effects[EFFECT_0].HasRadius())
         return false;
 
-    return bot->IsWithinDistInMap(target, info->Effects[EFFECT_0].CalcRadius(bot));
+    // The fear is round the bot: some enemy on it stands inside, wherever the present target is (class combat KE3c)
+    float const yards = info->Effects[EFFECT_0].CalcRadius(bot);
+    Unit::AttackerSet const& attackers = bot->getAttackers();
+    return std::any_of(attackers.begin(), attackers.end(),
+                       [this, yards](Unit const* attacker) { return bot->IsWithinDistInMap(attacker, yards); });
 }
 
 // Checks if the enemies are close enough to use Hellfire

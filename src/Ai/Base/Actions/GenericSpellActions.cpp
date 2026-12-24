@@ -9,6 +9,7 @@
 #include <ctime>
 #include <unordered_set>
 
+#include "AreaRules.h"
 #include "Awareness.h"
 #include "Chat.h"
 #include "DispelFacts.h"
@@ -28,6 +29,7 @@
 #include "SpellMgr.h"
 #include "SurvivalPick.h"
 #include "TacticHooks.h"
+#include "Timer.h"
 #include "WorldPacket.h"
 
 using ai::buff::BuffBelowRefreshTarget;
@@ -115,6 +117,16 @@ bool CastSpellAction::isPossible()
     return botAI->CanCastSpell(spell, GetTarget());
 }
 
+bool CastSpellAction::AreaCounted()
+{
+    uint32 const spellId = AI_VALUE2(uint32, "spell id", spell);
+    if (!spellId)
+        return false;
+
+    uint32 const at = context->GetValue<uint32>("area counted", static_cast<int32>(spellId))->Get();
+    return at && getMSTimeDiff(at, getMSTime()) < AreaRules::COUNTED_MS;
+}
+
 CastMeleeSpellAction::CastMeleeSpellAction(
     PlayerbotAI* botAI, std::string const spell) : CastSpellAction(botAI, spell)
 {
@@ -124,7 +136,7 @@ CastMeleeSpellAction::CastMeleeSpellAction(
 bool CastMeleeSpellAction::isUseful()
 {
     Unit* target = GetTarget();
-    if (!target || !bot->IsWithinMeleeRange(target))
+    if (!target || (!AreaCounted() && !bot->IsWithinMeleeRange(target)))
         return false;
 
     return CastSpellAction::isUseful();
@@ -140,7 +152,7 @@ CastMeleeDebuffSpellAction::CastMeleeDebuffSpellAction(
 bool CastMeleeDebuffSpellAction::isUseful()
 {
     Unit* target = GetTarget();
-    if (!target || !bot->IsWithinMeleeRange(target))
+    if (!target || (!AreaCounted() && !bot->IsWithinMeleeRange(target)))
         return false;
 
     return CastDebuffSpellAction::isUseful();
@@ -456,6 +468,9 @@ bool CastDebuffSpellAction::isUseful()
     Unit* target = GetTarget();
     if (!target || !target->IsAlive() || !target->IsInWorld())
         return false;
+
+    if (AreaCounted())
+        return CastSpellAction::isUseful();
 
     return CastAuraSpellAction::isUseful() && LivesForLastingSpell(botAI, target, spell, needLifeTime);
 }

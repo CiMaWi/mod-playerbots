@@ -272,6 +272,7 @@ public:
         creators["aoe count"] = &ValueContext::aoe_count;
         creators["aoe position"] = &ValueContext::aoe_position;
         creators["area ground"] = &ValueContext::area_ground;
+        creators["area counted"] = &ValueContext::area_counted;
         creators["outfit list"] = &ValueContext::outfit_list_value;
 
         creators["random bot update"] = &ValueContext::random_bot_update_value;
@@ -560,6 +561,7 @@ private:
     static UntypedValue* aoe_count(PlayerbotAI* botAI) { return new AoeCountValue(botAI); }
     static UntypedValue* aoe_position(PlayerbotAI* botAI) { return new AoePositionValue(botAI); }
     static UntypedValue* area_ground(PlayerbotAI* botAI) { return new AreaGroundValue(botAI); }
+    static UntypedValue* area_counted(PlayerbotAI* botAI) { return new AreaCountedValue(botAI); }
     static UntypedValue* outfit_list_value(PlayerbotAI* botAI) { return new OutfitListValue(botAI); }
     static UntypedValue* random_bot_update_value(PlayerbotAI* botAI) { return new RandomBotUpdateValue(botAI); }
     static UntypedValue* nearest_non_bot_players(PlayerbotAI* botAI) { return new NearestNonBotPlayersValue(botAI); }
