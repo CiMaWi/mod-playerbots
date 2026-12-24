@@ -282,6 +282,15 @@ bool NewRpgOutdoorPvpAction::Execute(Event /*event*/)
             RpgStatus::End(botAI, verdict.outcome, {.word = verdict.word});
             return true;
         case Objectives::Step::Next:
+            // A point that was the side's before the bot worked there is no result of its own. Counted
+            // before the wait below, which can end the point for the standard
+            if (data.workedMs)
+            {
+                data.workedMs = 0;
+                ++data.taken;
+                ++botAI->objectiveMemory.results;
+                Note(bot, data, "taken", row.points[data.point].word, data.taken);
+            }
             // The bar is read live, whether both points are held only from the board: a visit that went on by the old
             // board would leave without the standard
             if (row.work == Objectives::Work::Plant)
@@ -290,13 +299,6 @@ bool NewRpgOutdoorPvpAction::Execute(Event /*event*/)
                 if (getMSTimeDiff(data.settleMs, now) < SETTLE_MS)
                     return ForceToWait(LOOK_MS);
                 data.settleMs = data.standardMs = 0;
-            }
-            // A point that was the side's before the bot worked there is no result of its own
-            if (data.workedMs)
-            {
-                ++data.taken;
-                ++botAI->objectiveMemory.results;
-                Note(bot, data, "taken", row.points[data.point].word, data.taken);
             }
             data.tried |= static_cast<uint8>(1u << data.point);
             data.lostWays = 0;
@@ -1214,6 +1216,14 @@ void NewRpgOutdoorPvpAction::OnDeath(Player* player)
 bool NewRpgOutdoorPvpAction::KeepsOnFoot(PlayerbotAI* botAI)
 {
     Visit const* const data = VisitOf(botAI);
-    return data && data->area < Objectives::Area::Count &&
-           Inside(botAI->GetBot(), Objectives::RowOf(data->area), data->point, INSIDE_SHARE);
+    if (!data || data->area >= Objectives::Area::Count)
+        return false;
+    // At a giver and at what it opens the bot gets off its mount (GetsReady): mounting again each time, it would never
+    // come to ask or to open
+    if (data->giverMs && (Fetches(*data) || data->standard == static_cast<uint8>(Objectives::StandardStep::Fetch)))
+        return true;
+    Player* const bot = botAI->GetBot();
+    GameObject* const load = data->load ? botAI->GetGameObject(data->load) : nullptr;
+    return (load && bot->GetExactDist(load) <= SITE_SEARCH_YARDS) ||
+           Inside(bot, Objectives::RowOf(data->area), data->point, INSIDE_SHARE);
 }
