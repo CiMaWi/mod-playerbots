@@ -61,7 +61,7 @@ bool UnstealthTrigger::IsActive()
 
 bool SecondOpeningTrigger::IsActive()
 {
-    if (!rogue::OpensAgain(bot->GetHealthPct(), true))
+    if (!rogue::OpensAgain(bot->GetHealthPct(), bot->GetPower(POWER_ENERGY), true))
         return false;
     return std::ranges::any_of(bot->getAttackers(), [](Unit const* attacker) { return attacker->IsPlayer(); });
 }
@@ -77,5 +77,8 @@ bool FinishingStunTrigger::IsActive()
 bool SlicePointsTrigger::IsActive()
 {
     Unit* const target = AI_VALUE(Unit*, "current target");
-    return !target || !target->IsPlayer() || AI_VALUE2(uint8, "combo", "current target") < rogue::FINISH_POINTS;
+    if (!target || !target->IsPlayer())
+        return true;
+    // Stealthed, the energy is the opener's
+    return !bot->HasStealthAura() && AI_VALUE2(uint8, "combo", "current target") < rogue::FINISH_POINTS;
 }

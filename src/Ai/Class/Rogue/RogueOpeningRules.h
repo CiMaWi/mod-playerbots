@@ -23,6 +23,8 @@ inline constexpr std::uint32_t OPENER_ENERGY = 60;
 inline constexpr std::uint32_t ASKED_MS = 3500;
 // At or below this health a Vanish buys the second opening; above it the first still runs
 inline constexpr float SECOND_OPENING_HEALTH = 60.0f;
+// ... and from this energy on: the rest comes in 2 s, before the enemy finds the rogue at its feet
+inline constexpr std::uint32_t SECOND_OPENING_ENERGY = 40;
 
 // The points on a player: at this many the stun, from this many on no Slice and Dice
 inline constexpr std::uint8_t STUN_POINTS = 4;
@@ -53,9 +55,9 @@ struct OpeningHold
     }
 };
 
-constexpr bool OpensAgain(float healthPct, bool playerAttacks)
+constexpr bool OpensAgain(float healthPct, std::uint32_t energy, bool playerAttacks)
 {
-    return playerAttacks && healthPct <= SECOND_OPENING_HEALTH;
+    return playerAttacks && healthPct <= SECOND_OPENING_HEALTH && energy >= SECOND_OPENING_ENERGY;
 }
 }  // namespace rogue
 
