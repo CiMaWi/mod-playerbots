@@ -358,7 +358,8 @@ std::vector<SkillPath::UseWant> UpgradeUsesOf(PlayerbotAI* botAI)
     SkillPath::UpgradeBot const crafter{
         level, [bot](std::uint16_t skill) { return static_cast<std::uint32_t>(bot->GetSkillValue(skill)); },
         [bot](std::uint32_t spell) { return bot->HasSpell(spell); }, [&index, level](std::uint16_t skill)
-        { return SkillPathBridge::CraftReferenceOf(*TablesFor(index), skill, level); }};
+        { return SkillPathBridge::CraftReferenceOf(*TablesFor(index), skill, level); },
+        Materials::SideBit(bot->GetTeamId())};
 
     std::optional<GearWorth::InputReader> reader;  // set up at the first upgrade
     for (SkillPath::UpgradeCandidate const& candidate : SkillPath::UpgradeCandidates(*index, crafter))

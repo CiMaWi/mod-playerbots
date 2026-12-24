@@ -346,14 +346,15 @@ inline std::uint32_t ItemRecipeSkill(Recipes::Recipe const& recipe, std::uint32_
 // WPC29d: the skill a recipe is first learned and made at by anyone, its orange (LearnOf's ranks without the bot):
 // learned with the skill, its minimum rank; else the lowest of its trainer's rank and its recipe items' skill. None:
 // no trainer and no item teaches it. The index's minRank is 1 for nearly every crafting ability, no orange on its own
-inline std::optional<std::uint32_t> FirstSkill(Recipes::Recipe const& recipe)
+// side: only that side's trainers count (Materials::SideBit)
+inline std::optional<std::uint32_t> FirstSkill(Recipes::Recipe const& recipe, std::uint8_t side = Materials::BOTH_SIDES)
 {
     std::uint32_t const base = std::max<std::uint32_t>(recipe.minRank, 1);
     if (recipe.acquire == Recipes::ACQUIRE_ON_SKILL_LEARN ||
         (recipe.acquire == Recipes::ACQUIRE_ON_SKILL_VALUE && !recipe.trainers && recipe.items.empty()))
         return base;
     std::optional<std::uint32_t> first;
-    if (recipe.trainers)
+    if (recipe.trainers && (recipe.trainerSides & side))
         first = std::max(base, recipe.trainerRank);
     for (Recipes::RecipeSource const& source : recipe.items)
     {

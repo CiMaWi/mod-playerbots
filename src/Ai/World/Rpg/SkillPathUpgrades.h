@@ -44,35 +44,38 @@ struct UpgradeBot
     std::function<std::uint32_t(std::uint16_t)> skill;      // its value, 0 where not held
     std::function<bool(std::uint32_t)> knows;               // a spell
     std::function<std::uint32_t(std::uint16_t)> reference;  // the profession's (WPC.21), asked once a profession
+    std::uint8_t side{Materials::BOTH_SIDES};               // its side's bit (Materials::SideBit); both: not known
 };
 
-// Whether a crafter that knows these spells is taught the recipe, or may use an item that teaches it
-inline bool TaughtTo(Recipes::Recipe const& recipe, std::function<bool(std::uint32_t)> const& knows)
+// Whether a crafter that knows these spells is taught the recipe by a trainer of its side, or may use an item that
+// teaches it
+inline bool TaughtTo(Recipes::Recipe const& recipe, std::uint8_t side, std::function<bool(std::uint32_t)> const& knows)
 {
-    return (recipe.trainers && Recipes::TrainerTeaches(recipe, knows)) ||
+    return (recipe.trainers && (recipe.trainerSides & side) && Recipes::TrainerTeaches(recipe, knows)) ||
            std::any_of(recipe.items.begin(), recipe.items.end(), [&knows](Recipes::RecipeSource const& source)
                        { return !source.ability || knows(source.ability); });
 }
 
 // Whether the bot learns the recipe, or learned it, by a specialisation it has and not without one
-inline bool ByOwnSpecialisation(Recipes::Recipe const& recipe, std::function<bool(std::uint32_t)> const& knows)
+inline bool ByOwnSpecialisation(Recipes::Recipe const& recipe, std::uint8_t side,
+                                std::function<bool(std::uint32_t)> const& knows)
 {
-    return !recipe.acquire && TaughtTo(recipe, knows) &&
-           !TaughtTo(recipe,
+    return !recipe.acquire && TaughtTo(recipe, side, knows) &&
+           !TaughtTo(recipe, side,
                      [&knows](std::uint32_t spell) { return !Recipes::SpecialisationRuleOf(spell) && knows(spell); });
 }
 
 // The specialisation without which the bot learns the recipe nowhere, of those still open to it; 0: it learns it
 // without one, or no single one is enough
 inline std::uint32_t SpecialisationFor(Recipes::Recipe const& recipe,
-                                       std::vector<Recipes::Specialisation const*> const& open,
+                                       std::vector<Recipes::Specialisation const*> const& open, std::uint8_t side,
                                        std::function<bool(std::uint32_t)> const& knows)
 {
     if (recipe.acquire || knows(recipe.spell))
         return 0;
-    auto const learns = [&recipe, &knows](std::uint32_t also)
+    auto const learns = [&recipe, side, &knows](std::uint32_t also)
     {
-        return TaughtTo(recipe,
+        return TaughtTo(recipe, side,
                         [&knows, also](std::uint32_t spell) { return (also && spell == also) || knows(spell); });
     };
     if (learns(0))
@@ -111,8 +114,9 @@ inline std::vector<UpgradeCandidate> UpgradeCandidates(Recipes::RecipeIndex cons
         if (!fact || (fact->itemClass != GEAR_ARMOR && fact->itemClass != GEAR_WEAPON) ||
             fact->requiredLevel > bot.level)
             continue;
-        bool const own = ByOwnSpecialisation(recipe, bot.knows);
-        std::uint32_t const specialisation = own || open.empty() ? 0 : SpecialisationFor(recipe, open, bot.knows);
+        bool const own = ByOwnSpecialisation(recipe, bot.side, bot.knows);
+        std::uint32_t const specialisation =
+            own || open.empty() ? 0 : SpecialisationFor(recipe, open, bot.side, bot.knows);
         if (!own && !specialisation)
         {
             plain.push_back({fact->requiredLevel, recipe.product});
@@ -121,7 +125,8 @@ inline std::vector<UpgradeCandidate> UpgradeCandidates(Recipes::RecipeIndex cons
         // a recipe to learn is worth nothing to the path one rank above the reference (SpecialisationBrings), so its
         // piece is not asked; without one the skill stands in, as in the path (ReferenceOf)
         std::uint32_t const reference = referenceOf(recipe.skill);
-        if (bot.knows(recipe.spell) || Nearness(FirstSkill(recipe).value_or(0), reference ? reference : skill) > 0.0)
+        if (bot.knows(recipe.spell) ||
+            Nearness(FirstSkill(recipe, bot.side).value_or(0), reference ? reference : skill) > 0.0)
             special.push_back({fact->requiredLevel, recipe.product, specialisation});
     }
     auto const order = [](std::vector<UpgradeCandidate>& candidates)

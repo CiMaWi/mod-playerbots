@@ -5809,12 +5809,13 @@ void CheckUpgradeCandidates()
         world.specialisations.push_back(Recipes::SpecialisationOfRules(spell, SMITH));
 
     using Found = std::map<std::uint32_t, std::uint32_t>;  // item -> its specialisation
-    auto const ask = [&world](std::set<std::uint32_t> const& known, std::uint32_t reference, std::uint32_t level = 45)
+    auto const ask = [&world](std::set<std::uint32_t> const& known, std::uint32_t reference, std::uint32_t level = 45,
+                              std::uint8_t side = Materials::BOTH_SIDES)
     {
         RecipeIndex const index = world.Index();
         UpgradeBot const bot{level, [](std::uint16_t skill) { return skill == SMITH ? 215u : 0u; },
                              [&known](std::uint32_t spell) { return known.count(spell) > 0; },
-                             [reference](std::uint16_t) { return reference; }};
+                             [reference](std::uint16_t) { return reference; }, side};
         std::vector<UpgradeCandidate> const list = UpgradeCandidates(index, bot);
         Found found;
         for (UpgradeCandidate const& candidate : list)
@@ -5846,6 +5847,11 @@ void CheckUpgradeCandidates()
           "upgrade pieces: none one rank above the reference (the plate's 210, the plans' 215)");
     Check(special(ask({}, 0)).size() == 2, "upgrade pieces: without a reference the skill stands in");
     Check(special(ask({}, REFERENCE, 29)).empty(), "upgrade pieces: none above the bot's level");
+    world.recipes[plate].trainerSides = Materials::SideBit(0);
+    Check(!special(ask({}, REFERENCE, 45, Materials::SideBit(1))).count(PLATE) &&
+              special(ask({}, REFERENCE, 45, Materials::SideBit(0))).count(PLATE),
+          "upgrade pieces: a lesson whose trainer is the other side's asks nothing");
+    world.recipes[plate].trainerSides = Materials::BOTH_SIDES;
     // any trainer teaches the plate too: a piece like any other
     Recipe again = world.recipes[plate];
     again.spell = 9999;
