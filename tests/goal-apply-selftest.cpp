@@ -3083,7 +3083,7 @@ void FarStopArrival()
 
 // Planner-7 PX2c: a running trip to the group's far stop when a newer share comes. A stop elsewhere ends it; the same
 // stop, or one in the zone of the trip's, does not; while something carries the bot it waits, and the mark is read
-// again ashore. The same for a trip whose goals a far teleport dropped
+// again ashore. The same for a trip that no order holds
 void GroupTripEnds()
 {
     using Word = QuestOrderWord;
@@ -3115,7 +3115,7 @@ void GroupTripEnds()
         plan->ranked.options = {route};
         return plan;
     };
-    // `held`: the bot's goals hold the trip's order; else a far teleport dropped them
+    // `held`: the bot's goals hold the trip's order; else no order does
     auto const onTrip = [&](bool held)
     {
         BotGoals goals;

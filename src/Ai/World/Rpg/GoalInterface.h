@@ -955,7 +955,8 @@ inline bool TellCraftFar(CraftTrips& trips, std::uint32_t quest)
     return quest && std::exchange(trips.toldFar, quest) != quest;
 }
 
-// A bot's planner side on its map thread (Planner::BotState::goals). A reset of the AI starts it anew
+// A bot's planner side on its map thread (Planner::BotState::goals). A reset that ends the status starts it anew
+// (Planner::ResetPlanner)
 struct BotGoals
 {
     Slot slot;
@@ -1257,10 +1258,9 @@ inline bool GoesOnAs(QuestOrder const& running, QuestOrder const& order,
 // anew. Groups-guilds WS17b (WS.48): a questing group's share (at.share) replaces an order at another node than its
 // first stop unless the executor holds a target, and then at that target's end; an order at the share's first node goes
 // on. Planner-7 PX2c: a trip to the group's far stop that is under way (at.trip) also goes on when the new stop lies in
-// the zone of its node. A replaced order leaves its trip (tripLeft, EndsLeftTrip). A far teleport drops the goals and
-// keeps the trip, so a share also leaves a trip that no order holds any more, when it gives an order elsewhere. PX11
-// (PX.6): the bot's death is no breaking moment for a trip that is kept, else a member would drop out of its group's
-// order each time it dies on the way
+// the zone of its node. A replaced order leaves its trip (tripLeft, EndsLeftTrip). A share also leaves a trip that no
+// order holds, when it gives an order elsewhere. PX11 (PX.6): the bot's death is no breaking moment for a trip that is
+// kept, else a member would drop out of its group's order each time it dies on the way
 inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh, OrderAtPlan const& at = {})
 {
     bool const provisional = std::exchange(goal.provisional, false);
@@ -2566,8 +2566,8 @@ inline std::size_t RouteOptionOf(Goals::Ranked const& ranked, std::uint32_t targ
 
 // Planner-7 PX2c: whether the running trip to the group's far stop at node `trip` (0: no such trip) ends now because
 // the group has left that stop. Never while something carries the bot (`carried`: a transport, a flight, a teleport):
-// the mark stays and is read again after the landing. A trip that no order holds any more (a far teleport dropped the
-// goals) ends only for a plan with a route to start
+// the mark stays and is read again after the landing. A trip that no order holds ends only for a plan with a route to
+// start
 inline bool EndsLeftTrip(BotGoals const& goals, std::uint32_t trip, bool carried)
 {
     if (!trip || goals.route.tripLeft != trip || carried)
