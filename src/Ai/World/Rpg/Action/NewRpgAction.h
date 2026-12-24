@@ -201,6 +201,9 @@ protected:
     // questing WQ19a: the executor on an order (QuestFieldExec.h): its tick, its look (one per kind over every open
     // need's entries) and the need it picks, which becomes the executor's quest and objective
     bool DoOrder(NewRpgInfo::DoQuest& data);
+    // The order's danger (NewRpgQuestDanger.cpp): true when the check ends here, the target or spot passed or the order
+    // ended `danger`
+    bool EndsInDanger(NewRpgInfo::DoQuest& data);
     bool LookOrder(NewRpgInfo::DoQuest& data);
     // Groups-guilds WS17f (WS.49): at its group's held stop a member walks to the group's spot (`to_spot`) or stands
     // there while another is busy, as its last look answered (spotWord)

@@ -15,12 +15,12 @@
 #include <string_view>
 #include <vector>
 
-#include "BlockedWayRules.h"
+#include "BlockedWayTypes.h"
 #include "FightPlaceRules.h"
 #include "ObjectGuid.h"
 #include "SteeringRanks.h"
 #include "SteeringRules.h"
-#include "WayRoundRules.h"
+#include "WayRoundTypes.h"
 
 class ChatHandler;
 class Multiplier;

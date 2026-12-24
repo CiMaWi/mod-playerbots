@@ -8,36 +8,18 @@
 #define _PLAYERBOT_BLOCKEDWAYRULES_H
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
+
+#include "BlockedWayTypes.h"
 
 // What shut a walk's way (awareness-supervised INTERFACE.md §6): the creatures' places and radii, kept for NOTE_MS.
 // The way round reads them as circles not seen now; the route search leaves out every walk that passes within one
 namespace BlockedWay
 {
 constexpr std::uint32_t NOTE_MS = 10 * 60 * 1000;
-constexpr std::size_t SPOTS_MAX = 16;
-
-struct Spot
-{
-    std::uint64_t id = 0;  // the creature
-    std::uint32_t mapId = 0;
-    float x = 0.0f;
-    float y = 0.0f;
-    float z = 0.0f;
-    float radius = 0.0f;
-    float bandYards = 0.0f;  // the circle holds within this height of z
-    std::uint32_t notedMs = 0;
-};
-
-struct Notes
-{
-    std::array<Spot, SPOTS_MAX> spots{};
-    std::size_t count = 0;
-};
 
 #ifdef BLOCKED_WAY_MUTANTS
 enum class Mutant : std::uint8_t

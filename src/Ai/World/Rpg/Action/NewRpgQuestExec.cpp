@@ -655,66 +655,8 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         BotStepRows::tally.part = poll;
     };
     partRow("quest exec danger", BotStepRows::PartDanger);
-    // Awareness AS13 (AS.29): a flight does not end the order; the danger awareness raised while it ran does, `danger`,
-    // read at every step of the order out of combat (its walk, wait and engage alike: a bot fleeing on its way to the
-    // target never reaches the engage while the danger lasts; ASL1). AwarenessRules::DangerEndsOrder is the rule
-    if (!bot->IsInCombat())
-    {
-        // Awareness AS18c (AS.33, AS.55, AV.41): the walk found no way round a creature: with no trip under it
-        // (Steering::TakeBlocked), or as the end of the order's trip, which replanned by itself first
-        // (RpgStatus::TakeTripBlocked); the order ends `danger`, awareness's `way_blocked`
-        std::vector<BlockedWay::Spot> shut;
-        bool const blocked = !botAI->GetTravel().Trip() &&
-                             (Steering::TakeBlocked(botAI, nullptr, &shut) || RpgStatus::TakeTripBlocked(botAI));
-        // AS.65, AV.27: a walk to a held target or to a field spot passes it over and another is picked; the order ends
-        // only at the third in one order (AwarenessRules::PassesBlocked), with no spot left, or on a walk to another
-        // place of its own
-        if (blocked)
-        {
-            if (blockedOrderAt != run.startedAt)
-            {
-                blockedOrderAt = run.startedAt;
-                blockedPasses = 0;
-            }
-            botAI->GetTravel().NoteBlocked(shut);
-            // a held target's every walk is to it, the one its attack ordered too
-            bool const toTarget = !data.targetGuid.IsEmpty();
-            WorldPosition const aim =
-                run.waitSpot ? WorldPosition(run.order.mapId, run.waitX, run.waitY, run.waitZ) : data.pos;
-            float const pointYards =
-                Planner::QuestFieldExec::OrderYards(run.order.mapId == bot->GetMapId(), bot->GetDistance(data.pos));
-            // the node's point too: the trip to it may still have run when the spot was drawn
-            bool const toSpot = !toTarget && (data.walkDest == aim || data.walkDest == data.pos) &&
-                                Planner::QuestFieldExec::PassesSpot(run, NewRpgInternal::GROUP_SPOT_PLACE, pointYards);
-            if (AwarenessRules::PassesBlocked(toTarget || toSpot, blockedPasses))
-            {
-                if (toTarget)
-                {
-                    PassOver(data, "way_blocked");
-                    return true;
-                }
-                if (NewRpgInternal::PassWaitPlace(bot, data))
-                {
-                    ResetWalk(data);
-                    return true;
-                }
-            }
-        }
-        if (blocked)
-            Awareness::RaiseOrderDanger(botAI, AwarenessRules::DangerCause::WayBlocked, run.startedAt);
-        Awareness::AfterFlight const after = Awareness::ReadAfterFlight(botAI);
-        if (blocked || AwarenessRules::DangerEndsOrder(after.danger, GetMSTimeDiffToNow(after.dangerMs),
-                                                       GetMSTimeDiffToNow(run.startedAt), false))
-        {
-            Planner::QuestOrderEnd const end = Planner::QuestOrderEnd::Danger;
-            // Awareness AS33: the event this order ends on ends no other (AwarenessRules::SpendOrderDanger)
-            Awareness::SpendOrderDanger(botAI);
-            NewRpgHelpers::StandFromOrderWait(botAI, Planner::QuestOrderEndName(end));
-            ClearTarget(data);
-            RpgStatus::End(botAI, Planner::QuestFieldExec::OutcomeOf(end), {.word = Planner::QuestOrderEndName(end)});
-            return true;
-        }
-    }
+    if (EndsInDanger(data))
+        return true;
     // Awareness AS13 (AS.38): after a survived flight the pass-overs of the moment are looked at again, the look due
     // (ASL1: a look that ends the relook and forgets none writes `relook dropped`, where the bot stands to the stretch)
     if (data.relookAt)

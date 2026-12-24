@@ -16,6 +16,8 @@
 #include <limits>
 #include <type_traits>
 
+#include "WayRoundTypes.h"
+
 // The way round (awareness-supervised INTERFACE.md §1): the cheapest way over the floor in sight that keeps out of the
 // notice circles. Game-free, std only, no allocation, for the selftest (tests/way-round-selftest.cpp). The caller
 // keeps a Floor and a Walk with each walk; one Scratch per thread is enough.
@@ -104,15 +106,6 @@ inline Mutant mutant = Mutant::None;
 inline bool keptShort = false;  // a kept answer that fell short was used: the caller's ground was not asked
 inline bool Is(Mutant one) { return mutant == one; }
 #endif
-
-struct Spot
-{
-    float x = 0.0f;
-    float y = 0.0f;
-    float z = 0.0f;
-
-    bool operator==(Spot const&) const = default;
-};
 
 inline float Yards(Spot const& a, Spot const& b) { return std::hypot(a.x - b.x, a.y - b.y); }
 // With the height, for a way that passes above itself

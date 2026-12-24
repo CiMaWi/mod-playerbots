@@ -1134,7 +1134,7 @@ struct Creature
 {
     Circle circle;  // as the caller marks it once the creature is seen
     Habit habit = Habit::Stands;
-    Spot home;
+    Spot homeAt;
     Spot to;
     bool evades = false;  // the fight never begins
     bool dead = false;
@@ -1507,7 +1507,7 @@ Trip Make(Dice& dice, Kind const& kind)
         }
         if (kind.moves && dice.Of(kind.moves) == 0)
             creature.habit = kind.habit;
-        creature.home = creature.to = circle.at;
+        creature.homeAt = creature.to = circle.at;
         creature.evades = kind.evades;
         trip.creatures.push_back(creature);
     }
@@ -1547,7 +1547,8 @@ void MoveCreatures(Dice& dice, Trip& trip, WalkOut const& out)
         {
             if (creature.habit == Habit::Wanders && dice.Of(30))
                 continue;  // it pauses
-            creature.to = {creature.home.x + dice.In(-14.0f, 14.0f), creature.home.y + dice.In(-14.0f, 14.0f), 0.0f};
+            creature.to = {creature.homeAt.x + dice.In(-14.0f, 14.0f), creature.homeAt.y + dice.In(-14.0f, 14.0f),
+                           0.0f};
         }
         float const left = Yards(at, creature.to);
         if (left < 0.01f)
