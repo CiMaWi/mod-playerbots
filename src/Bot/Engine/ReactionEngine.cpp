@@ -63,12 +63,13 @@ void ReactionEngine::Init()
     ++buildCount;
 
     uint32 typeMask = 0;
-    hasTargetExclusions = false;
+    targetExcluders.clear();
     for (auto& pair : strategies)
     {
         Strategy* strategy = pair.second;
         typeMask |= strategy->GetType();
-        hasTargetExclusions |= strategy->HasTargetExclusions();
+        if (strategy->HasTargetExclusions())
+            targetExcluders.push_back(strategy);
         strategy->builtFor = state;
         strategy->InitReactionMultipliers(multipliers);
         strategy->InitReactionTriggers(triggers);

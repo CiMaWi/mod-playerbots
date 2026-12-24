@@ -28,6 +28,7 @@
 #include "GenericSpellActions.h"
 #include "Group.h"
 #include "GroupClaimsBot.h"
+#include "Map.h"
 #include "Pet.h"
 #include "PetRules.h"
 #include "Player.h"
@@ -293,6 +294,17 @@ void CcWaitRow(CcBotState& state, int8 row, uint32 waitMs)
     state.FailedMask |= CcOptionBit(static_cast<uint8>(row));
 }
 
+// The tactic (Cc, OwnCc) is on for the bot. Instances stay with their own strategies and the hold rows, also when a
+// player is fought there (a charmed member)
+bool CcHere(PlayerbotAI* botAI, TacticId id)
+{
+    if (!botAI->TacticEnabledHere(id))
+        return false;
+
+    Map const* const map = botAI->GetBot()->FindMap();
+    return map && !map->IsDungeon();
+}
+
 // The control target and what it may get
 struct CcTargetPick
 {
@@ -343,7 +355,7 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
     Unit* const current = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
     // A rogue's combo points decide between a stun and damage: that is a rule of its class (class matchups)
     bool const stunsOwn = bot->getClass() != CLASS_ROGUE;
-    bool const sparesDamaged = botAI->TacticEnabledHere(TacticId::OwnCc) && !CcBreaksOwnNow(botAI, state, nowMs);
+    bool const sparesDamaged = CcHere(botAI, TacticId::OwnCc) && !CcBreaksOwnNow(botAI, state, nowMs);
     std::vector<Player*> const mates = ReachRule::MembersInReach(bot);
 
     std::vector<Unit*> units;
@@ -457,7 +469,7 @@ uint8 CcEnemiesNear(PlayerbotAI* botAI, Player* bot, float yards)
 
 }  // namespace
 
-bool CcTacticActs(PlayerbotAI* botAI) { return botAI->TacticEnabledHere(TacticId::Cc) && CcKnownAtSkill(botAI); }
+bool CcTacticActs(PlayerbotAI* botAI) { return CcHere(botAI, TacticId::Cc) && CcKnownAtSkill(botAI); }
 
 bool CcOldActionName(std::string_view name, bool crowdControlAction)
 {
@@ -468,8 +480,8 @@ bool CcOldActionName(std::string_view name, bool crowdControlAction)
 
 float TacticCcMultiplier::GetValue(Action* action)
 {
-    // Most actions end at the cached lookup
-    if (action == nullptr || !IsOldCcAction(action) || !CcTacticActs(botAI))
+    // A fight against creatures ends at the context, most actions at the cached lookup
+    if (action == nullptr || !botAI->TacticEnabledHere(TacticId::Cc) || !IsOldCcAction(action) || !CcTacticActs(botAI))
         return 1.0f;
 
     // The tactic controls players; a creature stays with the hold rows
@@ -513,7 +525,7 @@ std::vector<ObjectGuid> const& CcOwnExclusions(PlayerbotAI* botAI)
 {
     // Every bot's target picks ask: a bot without the tactic gets no state of its own for it
     static std::vector<ObjectGuid> const NONE;
-    if (!botAI->TacticEnabledHere(TacticId::OwnCc))
+    if (!CcHere(botAI, TacticId::OwnCc))
         return NONE;
 
     CcBotState& state = botAI->GetTactics().GetCcState();
@@ -568,7 +580,7 @@ bool CcTargetKeptOut(PlayerbotAI* botAI, Unit const* target)
 
 bool OwnCcTargetTrigger::IsActive()
 {
-    return botAI->TacticEnabledHere(TacticId::OwnCc) && CcTargetKeptOut(botAI, AI_VALUE(Unit*, "current target"));
+    return CcHere(botAI, TacticId::OwnCc) && CcTargetKeptOut(botAI, AI_VALUE(Unit*, "current target"));
 }
 
 bool CcRetargetAction::isUseful() { return CcTargetKeptOut(botAI, AI_VALUE(Unit*, "current target")); }
@@ -605,7 +617,7 @@ bool CcRetargetAction::Execute(Event /*event*/)
 
 bool CcReadyTrigger::IsActive()
 {
-    if (!botAI->TacticEnabledHere(TacticId::Cc))
+    if (!CcHere(botAI, TacticId::Cc))
         return false;
 
     CcBotState& state = botAI->GetTactics().GetCcState();

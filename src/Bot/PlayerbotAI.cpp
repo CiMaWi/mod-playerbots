@@ -2764,9 +2764,11 @@ bool PlayerbotAI::IsInNonRaidDungeon() const
     return mapEntry && mapEntry->IsNonRaidDungeon();
 }
 
-bool PlayerbotAI::HasTargetExclusions() const
+void PlayerbotAI::AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType type)
 {
-    return engines[BOT_STATE_COMBAT] && engines[BOT_STATE_COMBAT]->HasTargetExclusions();
+    if (Engine const* const engine = engines[BOT_STATE_COMBAT])
+        for (Strategy* const strategy : engine->GetTargetExcluders())
+            strategy->AppendTargetExclusions(exclusions, type);
 }
 
 bool PlayerbotAI::DoSpecificAction(std::string const name, Event event, bool silent, std::string const qualifier)

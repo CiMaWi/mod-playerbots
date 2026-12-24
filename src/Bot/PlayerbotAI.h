@@ -463,6 +463,8 @@ enum : uint32
 };
 }  // namespace BotWork
 
+enum class TargetValueExclusionType : uint8;
+
 class PlayerbotAI : public PlayerbotAIBase
 {
     // Consumes queued chat commands from FindReaction(); needs HandleCommands().
@@ -502,7 +504,8 @@ public:
     Strategy* GetStrategy(std::string const name, BotState type);
     void ApplyInstanceStrategies(uint32 mapId, bool tellMaster = false);
     bool IsInNonRaidDungeon() const;
-    bool HasTargetExclusions() const;
+    // Adds the units that the combat strategies keep out of the target picks
+    void AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType type);
     void EvaluateHealerDpsStrategy();
     bool ContainsStrategy(StrategyType type);
     bool HasStrategy(std::string const name, BotState type);

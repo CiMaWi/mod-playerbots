@@ -8,14 +8,12 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <vector>
 
 #include "ArenaCc.h"
 #include "ArenaCcSpells.h"
 #include "Battleground.h"
 #include "BotTactics.h"
-#include "BotTacticsInternal.h"
 #include "CcState.h"
 #include "ControlAuras.h"
 #include "FocusBasics.h"
@@ -391,7 +389,7 @@ public:
         // G5a: an enemy's trinket use, seen by its immunity aura (a spell id test first; no DR group)
         if (CcTrinketUseSpell(aura->GetId()))
         {
-            if (sPlayerbotAIConfig.TacticCc.CcOpponentMemoryEnable)
+            if (sPlayerbotAIConfig.TacticCc.CcOpponentMemoryEnable && unit->GetMap()->IsBattlegroundOrArena())
                 CcNoteEnemyTrinket(unit, aura);
 
             return;
@@ -457,7 +455,8 @@ public:
         uint32 const nowMs = getMSTime();
         CcForEachObserver(unit, caster, [&](Player* /*member*/, CcBotState& state)
                           { state.Memory.Ended(enemy, static_cast<uint8>(group), nowMs, otherLeftMs); });
-        if (control && !byDamage && sPlayerbotAIConfig.TacticCc.CcOpponentMemoryEnable && unit->IsPlayer())
+        if (control && !byDamage && sPlayerbotAIConfig.TacticCc.CcOpponentMemoryEnable && unit->IsPlayer() &&
+            unit->GetMap()->IsBattlegroundOrArena())
             CcNoteOpponentAnswer(unit, caster, aura, mode, nowMs);
     }
 };
