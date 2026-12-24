@@ -43,8 +43,8 @@ struct Field
     std::optional<Point> TheirBoss;
     std::optional<Point> OurBoss;
     Point BeforeTheirGate;
-    std::optional<Point> Lead;  // of our engines with a driver the one nearest to their gate
-    std::optional<Point> Guns;  // of ours nearest to an enemy engine that stands before our keep
+    std::optional<Point> Lead;       // of our engines with a driver the one nearest to their gate
+    std::optional<Point> Guns;       // of ours nearest to an enemy engine that stands before our keep
     std::optional<Point> TheirLead;  // of their engines with a driver the one nearest to our gate
     bool TheirsIsOpen = false;
     uint32_t TheirsOpenForMs = 0;
@@ -61,7 +61,7 @@ struct Rules
     int QuietGuards = 2;      // at an engine place of ours
     int CrewHands = 4;        // sent to waiting engines of one place at a time
     int Gunners = 3;
-    int Hunters = 0;  // go for their engine on its way to our gate or before it; 0: nobody
+    int Hunters = 6;  // go for their engine on its way to our gate or before it; 0: nobody
     int WatchHands = 4;         // at our keep, once a gate is broken
     int Healers = 4;            // with those who go for the commander
     float BossShare = 0.4f;     // of the side, before their open gate, then it goes in

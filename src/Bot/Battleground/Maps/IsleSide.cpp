@@ -172,7 +172,7 @@ private:
         else if (variant == 3)
             rules.PlaceOnTheWay = false;
         else if (variant == 4)
-            rules.Hunters = 6;
+            rules.Hunters = 0;
 
         return rules;
     }
