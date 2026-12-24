@@ -2211,16 +2211,18 @@ public:
             {
                 double value{0.0};
                 bool sourceless{false};
+                std::uint64_t fees{0};
                 std::set<std::uint32_t> learns;  // the recipes to learn for what the bags lack, their fees in the value
             };
             std::optional<Materials::Bot> ownBot;
             std::optional<Materials::Bot> learnerBot;
             std::optional<Materials::Pricer> ownPricer;
             std::optional<Materials::Pricer> learnerPricer;
+            // ED11a: the fees of the recipes the claimed pieces learn; the gold pays all of them together
+            std::uint64_t claimedFees = 0;
             auto const costBy = [&](Recipes::Recipe const& recipe, Materials::Pricer const& lacking)
             {
                 OwnCost cost;
-                std::uint64_t fees = 0;
                 for (Recipes::ItemCount const& reagent : recipe.reagents)
                 {
                     bool const lacks = have(reagent.item) < reagent.count;
@@ -2232,10 +2234,10 @@ public:
                     for (Recipes::Recipe const* const part : unit.learns)
                         if (std::uint32_t const spell = Recipes::CastSpell(part->spell);
                             !claims.useLearns.count(spell) && cost.learns.insert(spell).second)
-                            fees += DirectOf(*part).fee;
+                            cost.fees += DirectOf(*part).fee;
                 }
-                cost.value += static_cast<double>(fees) * _rates.factor;
-                cost.sourceless = cost.sourceless || (fees && fees > _bot.money);
+                cost.value += static_cast<double>(cost.fees) * _rates.factor;
+                cost.sourceless = cost.sourceless || (cost.fees && claimedFees + cost.fees > _bot.money);
                 return cost;
             };
             // the cheaper of its parts by the recipes the bot has and by those it can learn and pay (WPC50)
@@ -2279,6 +2281,7 @@ public:
                         claims.useWanted[reagent.item] += reagent.count - held;
                 }
                 claims.useLearns.insert(cost.learns.begin(), cost.learns.end());
+                claimedFees += cost.fees;
                 return note("wanted", true);
             };
             struct OwnPiece

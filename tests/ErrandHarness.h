@@ -3583,6 +3583,56 @@ inline void TownVisit(std::vector<Check>& checks)
         "taught:" + TownSteps(taughtTrip) + "; no learn: " + CraftCauseWord(CraftTownOf(noLearn).Cause) +
             TownSteps(noLearnTrip) + "; other learn:" + TownSteps(otherTrip) +
             "; no trainer:" + TownSteps(unreachedTrip));
+
+    // ED11a: a smith whose craft gives 2 points a cast, reference 100, bars for more than 25 casts at the house: the
+    // run makes no cast past the skill cap, the bot's own or that of the rank the trip learns first
+    constexpr uint32_t RANK = 2020;
+    constexpr uint32_t REFERENCE = 100;
+    auto const smithAt = [](uint32_t skill, uint32_t max, uint32_t rankCap)
+    {
+        ErrandSnapshot bot = TownAfter(TownCrafters()[1], SessionRules::Lag(REFERENCE, skill));
+        bot.Craft.Spell = 0;
+        CraftLine& line = bot.Craft.Line;
+        line.Skill = skill;
+        LimitToCap(line, max, rankCap ? TripRank{RANK, rankCap} : TripRank{});
+        line.PointsPerCast = SessionRules::CraftPoints(skill, line.Cap, 90, 130, 1, 2);
+        if (rankCap)
+            bot.Profession = {RANK, true};
+        return bot;
+    };
+    auto const withTrainer = [](ErrandSnapshot bot)
+    {
+        bot.Stops.push_back({PROFESSION_TRAINER, At(450.0f, 0.0f), SERVICE_PROFESSION_TRAINER});
+        return bot;
+    };
+    auto const ranksFirst = [](TripPlan const& plan)
+    {
+        std::size_t const rank = StepOfKind(plan, ErrandKind::Profession);
+        std::size_t const craft = StepOfKind(plan, ErrandKind::Craft);
+        return rank != none && craft != none && rank < craft;
+    };
+    ErrandSnapshot const ownCap = smithAt(50, 75, 0);
+    ErrandSnapshot const ranked = withTrainer(smithAt(50, 75, 150));
+    ErrandSnapshot const capped = withTrainer(smithAt(75, 75, 150));
+    ErrandSnapshot const farRank = smithAt(75, 75, 150);
+    CraftTown const plainRun = CraftTownOf(ownCap);
+    Add(checks, "town (ED11a): a smith at 50 of 75 makes the 13 casts that give a point, not the lag's 25",
+        plainRun.Casts == 13 && plainRun.Points == 25.0f && !ownCap.Craft.Line.RankBy,
+        std::to_string(plainRun.Casts) + " casts, " + std::to_string(plainRun.Points) + " points");
+    TripPlan const rankedTrip = Plan(ranked, Request(ranked), TripProviders());
+    Add(checks, "town (ED11a): with the next rank on the trip it makes 25, after the trainer",
+        CraftTownOf(ranked).Casts == 25 && ranksFirst(rankedTrip),
+        std::to_string(CraftTownOf(ranked).Casts) + " casts;" + TownSteps(rankedTrip));
+    TripPlan const cappedTrip = Plan(capped, Request(capped), TripProviders());
+    TripPlan const farTrip = Plan(farRank, Request(farRank), TripProviders());
+    Add(checks,
+        "town (ED11a): at 75 of 75 the trip's rank opens the run, after the trainer (controls: no trainer in reach, no "
+        "craft; no rank, no_recipe with its lag)",
+        CraftTownOf(capped).Casts == 13 && ranksFirst(cappedTrip) && !PlanHasKind(farTrip, ErrandKind::Craft) &&
+            CraftTownOf(smithAt(75, 75, 0)).Cause == CraftCause::NoRecipe &&
+            smithAt(75, 75, 0).Craft.Line.LagPoints == 25,
+        std::to_string(CraftTownOf(capped).Casts) + " casts, " + CraftCauseWord(CraftTownOf(capped).Cause) + ";" +
+            TownSteps(cappedTrip) + "; no trainer:" + TownSteps(farTrip));
 }
 
 // ---- The record of failed attempts at the trip start (NR9; NR8: stops planned where a trip had just died) ----

@@ -298,6 +298,8 @@ struct CraftLine
     bool Carried = false;   // the bot lights the station itself
     bool Cooling = false;   // economy EC60: but not now, its spell cools: no run
     uint32_t Skill = 0;     // economy EC61: the line's skill value
+    uint32_t Cap = 0;       // economy ED11a: the skill cap of the run, with the trip's rank (LimitToCap)
+    uint32_t RankBy = 0;    // the trainer spell of the rank the run needs for its points; 0 = none
     uint32_t Slots = 0;     // bag slots its first cast takes beyond what its reagents free
     uint32_t LagPoints = 0;
     float PointsPerCast = 0.0f;  // the points a cast is expected to give at the craft's colour
@@ -811,6 +813,23 @@ inline CraftPart KeptPart(CraftPart const& before, CraftLine const& line, bool p
     return before.For && before.For == next ? before : CraftPart{};
 }
 
+// The profession rank the trip's profession learn gives; Spell 0 = none
+struct TripRank
+{
+    uint32_t Spell = 0;  // the trainer spell (ErrandSnapshot::Profession)
+    uint32_t Cap = 0;    // the skill cap it gives
+};
+
+// Economy ED11a: a craft gains no point past the skill cap, so the run's lag ends at the cap: the bot's own (`max`),
+// or that of the rank the trip learns. At the cap without a rank the lag stays, and no cast gives a point (no_recipe)
+inline void LimitToCap(CraftLine& line, uint32_t max, TripRank const& rank)
+{
+    line.Cap = std::max(max, rank.Cap);
+    if (line.Cap > line.Skill)
+        line.LagPoints = std::min(line.LagPoints, line.Cap - line.Skill);
+    line.RankBy = rank.Cap > max && line.Skill + line.LagPoints > max ? rank.Spell : 0;
+}
+
 // One of the snapshot's stops offers all of `services`
 inline bool HasServices(std::vector<ServiceStop> const& stops, uint32_t services)
 {
@@ -933,7 +952,7 @@ inline void ProvideCraft(ErrandSnapshot const& snapshot, std::vector<ErrandOffer
         craft.Service = line.Focus && !line.Carried ? SERVICE_STATION : SERVICE_TOWN;
         craft.WorthCopper = town.WorthCopper;
         craft.Id = line.Recipe;
-        craft.Learns = line.Known ? 0 : line.TaughtBy;
+        craft.Learns = line.Known ? line.RankBy : line.TaughtBy;
         offers.push_back(craft);
     }
     // A product that finds no room even after the trip's sale is not planned
@@ -1507,9 +1526,9 @@ inline bool SellsAt(TripStop const& stop)
                        { return (errand.Service & (SERVICE_VENDOR | SERVICE_REPAIR)) != 0; });
 }
 
-// Economy EC45: a craft whose recipe the trip learns comes after the profession stop that teaches it (at that stop the
-// trainer comes before the craft): its station's stop moves behind it or, without a station, the errand alone. Without
-// that stop on the trip the craft is left out, as the bot could not cast it
+// Economy EC45: a craft whose recipe or skill rank (ED11a) the trip learns comes after the profession stop that teaches
+// it (at that stop the trainer comes before the craft): its station's stop moves behind it or, without a station, the
+// errand alone. Without that stop on the trip the craft is left out, as the bot could not cast it
 inline void LearnBeforeCraft(std::vector<TripStop>& stops)
 {
     auto const at = [&stops](std::size_t i) { return stops.begin() + static_cast<std::ptrdiff_t>(i); };

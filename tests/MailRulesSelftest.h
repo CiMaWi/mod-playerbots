@@ -343,6 +343,10 @@ inline void CheckWaiting(Checker& checker)
     VisitPlan const full =
         PlanMailVisit({MakeMail(1, 0, {MakeUntakeable(11, 5000), MakeItem(12, 300)})}, Space(0), MailOptions{});
     checker.Check(UniqueMailIds(full).empty(), "a mail with an item left for space is not remembered as unique");
+
+    checker.Check(AuctionMailCopper(0, {{35, 20}}) == 700, "a returned stack of 20 is worth 20 units (ED11a)");
+    checker.Check(AuctionMailCopper(1000, {{35, 2}, {10, 0}}) == 1080 && AuctionMailCopper(1000, {}) == 1000,
+                  "the money and every item count, one of unknown size as one unit");
 }
 
 // Planner PW12: the unspent record (UnspentRules.h). The mail half is stored from a real plan's verdicts

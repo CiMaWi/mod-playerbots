@@ -2576,6 +2576,37 @@ void CheckOwnPiece()
     std::reverse(dearer.uses.begin(), dearer.uses.end());
     Check(castsOf(pathOf(dearer), R_CHEST_B) == 1,
           "own piece (e): a refused piece leaves its slot to another, whatever the wants' order");
+
+    // ED11a: two pieces for two slots, each short of a part of its own that a trainer teaches for 600 copper
+    constexpr std::uint32_t PLATES = 2854;
+    constexpr std::uint32_t STUDS = 2855;
+    constexpr std::uint32_t R_PLATES = 9104;
+    constexpr std::uint32_t R_STUDS = 9105;
+    world.recipes[0].reagents = {{PLATES, 1}};
+    world.recipes[2].reagents = {{STUDS, 1}};
+    for (auto const& [spell, item] : {std::pair{R_PLATES, PLATES}, std::pair{R_STUDS, STUDS}})
+    {
+        Recipe part = MakeRecipe(SMITH, spell, item, {{BARS, 1}}, 20, 40, 3000);
+        Trainer(part, 20, 600);
+        world.recipes.push_back(part);
+        world.items.push_back(Fact(item));
+    }
+    RecipeIndex const parted = world.Index();
+    PathBot two = bot;
+    two.knownRecipes = {R_CHEST_A, R_GLOVES};
+    two.uses = {{CHEST_A, 0, 40000.0f, 1, SLOT_CHEST}, {GLOVES, 0, 30000.0f, 1, SLOT_HANDS}};
+    auto const wanted = [&](std::uint32_t money)
+    {
+        two.money = money;
+        PathWorld const paths = WorldOf(parted, world);
+        Path const path = Weigher(two, paths).Weigh();
+        return std::pair{wordOf(path, CHEST_A), wordOf(path, GLOVES)};
+    };
+    using Words = std::pair<std::string, std::string>;
+    Check(wanted(1199) == Words{"wanted", "no_source"},
+          "own piece (f): two fees that together pass the gold give one piece, the one most worth");
+    Check(wanted(1200) == Words{"wanted", "wanted"} && wanted(599) == Words{"no_source", "no_source"},
+          "own piece (f): gold for both gives both, gold for none gives none");
 }
 
 // WPC35b: a product no vendor pays for and nobody lists sells in a climb as its crafter's first lot (AH11g), as

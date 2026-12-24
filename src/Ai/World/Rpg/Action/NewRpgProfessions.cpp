@@ -442,11 +442,13 @@ void PartLines(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& i
             line.Recipe = made.spell;
             line.Known = true;
             line.Skill = nextLine.Skill;
+            line.Cap = nextLine.Cap;
+            line.RankBy = nextLine.RankBy;
             line.LagPoints = nextLine.LagPoints;
             line.PointMinutes = nextLine.PointMinutes;
             line.SpendCopper = nextLine.SpendCopper;
-            line.PointsPerCast = SessionRules::CraftPoints(line.Skill, bot->GetPureMaxSkillValue(made.skill),
-                                                           made.yellow, made.grey, 1, index.Rates().Step(true));
+            line.PointsPerCast =
+                SessionRules::CraftPoints(line.Skill, line.Cap, made.yellow, made.grey, 1, index.Rates().Step(true));
             if (!(line.PointsPerCast > 0.0f))
                 continue;
             FillStation(bot, made.focus, line);
@@ -502,8 +504,15 @@ void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const
         Planner::UpkeepIndexReady() ? Planner::CurrentUpkeepIndex() : nullptr;
     // Economy EC45: a recipe the trip's trainer stop teaches (the errand start's profession learn) counts as known
     line.TaughtBy = !line.Known && upkeep ? upkeep->TradeskillSpell(cast) : 0;
-    line.PointsPerCast = SessionRules::CraftPoints(value, bot->GetPureMaxSkillValue(stretch.skill), recipe->yellow,
-                                                   recipe->grey, 1, index->Rates().Step(true));
+    // The errand start's profession learn may be the next rank of this skill, which lifts the cap before the craft
+    WorldTravel::TripRank rank;
+    if (uint32 const sold = upkeep ? snapshot.Profession.Spell : 0)
+        for (Recipes::Rung const& rung : index->Ladder(stretch.skill))
+            if (upkeep->TradeskillSpell(rung.spell) == sold)
+                rank = {sold, rung.cap};
+    WorldTravel::LimitToCap(line, bot->GetPureMaxSkillValue(stretch.skill), rank);
+    line.PointsPerCast =
+        SessionRules::CraftPoints(value, line.Cap, recipe->yellow, recipe->grey, 1, index->Rates().Step(true));
     if (!WorldTravel::KnownOnTrip(snapshot) || !(line.PointsPerCast > 0.0f))
         return;
     FillStation(bot, recipe->focus, line);
