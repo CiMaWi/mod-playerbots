@@ -190,6 +190,9 @@ private:
             case 7:  // more stay at a tower of theirs: most were won back before they burnt
                 rules.TowerHands = 10;
                 break;
+            case 8:  // with waitforrest:1: who fell comes back with others and not alone to the same enemies
+                rules.RecallsTogether = true;
+                break;
             default:
                 break;
         }

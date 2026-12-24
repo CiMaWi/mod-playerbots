@@ -70,6 +70,7 @@ struct Rules
     float RecallMost = 0.334f;        // of the side, for one place of ours
     bool TowersFirst = false;         // of their places: only a burnt tower costs them reinforcements
     bool RecallsAsOne = false;        // all who ride back go for one place after the other
+    bool RecallsTogether = false;     // who rides back waits near the place for the rest of his group (WaitForRest)
     // Reinforcements: when what is under attack would leave no more, half the side rides back
     uint32_t FewLeft = 75;
     bool LastAll = true;  // then that half goes at once, shared by all that is in danger, and before their boss
@@ -310,6 +311,7 @@ private:
                                                   : WORTH_GRAVEYARD_BACK);
         task.EndsAtMs = node.TurnsAtMs;
         task.End = TaskEnd::Relieved;
+        task.Together = _rules.RecallsTogether;
     }
 
     void SaveCaptain()
