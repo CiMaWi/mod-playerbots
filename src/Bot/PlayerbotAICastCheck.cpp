@@ -506,9 +506,9 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         {
             bool const chainThroughCyclone = TacticHooks::CastsThroughImmunity(*tactics, target, spellInfo, spellid);
             // KE4a: a creature immune to the tool's own effects whose running cast the core's extra interrupt stops
-            Unit* const source = PetCasts(bot, spellid) ? static_cast<Unit*>(bot->GetPet()) : static_cast<Unit*>(bot);
-            bool const stopsCast = source && target->IsCreature() && !target->IsCharmedOwnedByPlayerOrPlayer() &&
-                                   GroupClaims::StopsCast(spellInfo, target, source);
+            // (the pet's spells returned above)
+            bool const stopsCast = target->IsCreature() && !target->IsCharmedOwnedByPlayerOrPlayer() &&
+                                   GroupClaims::StopsCast(spellInfo, target, bot);
             // Deep Freeze; Shattering Throw (64382), which removes the immunity
             if (spellid != 44572 && spellid != 64382 && !chainThroughCyclone && !stopsCast)
             {

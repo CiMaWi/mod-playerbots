@@ -84,6 +84,20 @@ Key ClassifyAt(std::uint64_t unit, bool enemy, Effects const& effects, Cast cons
     return Classify(press);
 }
 
+// FightStops: only a creature's cast that still ran counts
+void CountsStopChecks()
+{
+    Press press;
+    press.creature = true;
+    Check(CountsStop(Kind::Interrupt, press), "a stop of a creature's cast counts");
+    Check(!CountsStop(Kind::Control, press), "a control alone is no stop");
+    press.late = true;
+    Check(!CountsStop(Kind::Interrupt, press), "a press after the cast's end stopped nothing");
+    press.late = false;
+    press.creature = false;
+    Check(!CountsStop(Kind::Interrupt, press), "a player's guardian or a charmed creature does not count");
+}
+
 void ClassifyChecks()
 {
     Cast const cast = Casting(100, 5000);
@@ -695,6 +709,7 @@ void IntentChecks()
 
 int main()
 {
+    CountsStopChecks();
     ClassifyChecks();
     StopMatrix();
     StoreChecks();

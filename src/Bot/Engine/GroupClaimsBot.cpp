@@ -423,6 +423,7 @@ Press ReadPress(Unit const* caster, SpellInfo const* info, Unit* target)
 
     press.unit = target->GetGUID().GetRawValue();
     press.enemy = caster->IsHostileTo(target);
+    press.creature = OwnCreature(target);
     press.effects = ToolEffects(info, target, caster);
     press.cast = ReadRunning(target).cast;
     return press;
@@ -443,13 +444,14 @@ void Write(PlayerbotAI* owner, Press const& press, uint32 spellId, uint32 castMs
     owner->groupClaims->Write(key, spellId, nowMs, castMs);
 
     // FightStops: a creature's cast the press stops, by its kind
-    if (key.kind == Kind::Interrupt && !press.late && ObjectGuid(press.unit).IsCreatureOrVehicle())
+    if (CountsStop(key.kind, press))
     {
         SpellInfo const* const cast = sSpellMgr->GetSpellInfo(press.cast.spell);
         SpellInfo const* const tool = sSpellMgr->GetSpellInfo(spellId);
         if (cast && tool)
-            owner->fightTally.NoteStop(KindOf(IsHeal(cast), Summons(cast), ControlCast(cast), cast->IsAffectingArea()),
-                                       CombatTally::LongTool(tool->RecoveryTime, tool->CategoryRecoveryTime));
+            owner->fightTally.NoteStop(
+                KindOf(IsHeal(cast), Summons(cast), ControlCast(cast), cast->IsAffectingArea()),
+                CombatTally::LongStop(tool->RecoveryTime, tool->CategoryRecoveryTime, press.picked));
     }
 }
 

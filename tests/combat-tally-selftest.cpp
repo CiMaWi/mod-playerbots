@@ -563,6 +563,8 @@ void TestActs()
     Check(StopsId(many) == (31u | 31u << 10 | 31u << 20 | 31u << 25 | 1u << 30) && StopsAmount(many) == 31,
           "FightStops saturates each field without spilling into the next");
     Check(LongTool(20000, 0) && LongTool(0, 60000) && !LongTool(19999, 10000), "a long tool: 20 s or longer");
+    Check(LongStop(60000, 0, true) && !LongStop(60000, 0, false) && !LongStop(10000, 0, true),
+          "a long tool's stop counts only on its interrupt pick");
 
     using CombatRecordRules::CanStop;
     constexpr std::uint32_t CAST = CombatRecordRules::CAST_FLAG_INTERRUPT;

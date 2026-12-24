@@ -351,8 +351,16 @@ struct Press
     bool enemy = false;
     Effects effects{};
     Cast cast{};
-    bool late = false;  // the cast was over before the press (CastWatch): claimed, but nothing was stopped
+    bool late = false;      // the cast was over before the press (CastWatch): claimed, but nothing was stopped
+    bool creature = false;  // the unit is a creature no player owns or charms
+    bool picked = false;    // the unit is the tool's interrupt pick (read only for a long tool)
 };
+
+// Whether a press's claim counts as a stopped cast (FightStops; class-combat-3 KE4a): a creature's, still running
+constexpr bool CountsStop(Kind kind, Press const& press)
+{
+    return kind == Kind::Interrupt && press.creature && !press.late;
+}
 
 // A press's claim by its effect (CF.125): it stops the unit's cast, else puts a control on it, else dispels, else
 // taunts an enemy; a press with no unit, or that does none of these, claims nothing (kind None)

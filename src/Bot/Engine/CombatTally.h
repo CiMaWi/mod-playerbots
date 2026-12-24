@@ -260,6 +260,13 @@ constexpr bool LongTool(std::uint32_t recoveryMs, std::uint32_t categoryRecovery
     return std::max(recoveryMs, categoryRecoveryMs) >= LONG_TOOL_MS;
 }
 
+// A stop counts as a long tool's only on the unit the tool's interrupt pick names: a long control or relief that
+// happens to meet a cast was not spent on it
+constexpr bool LongStop(std::uint32_t recoveryMs, std::uint32_t categoryRecoveryMs, bool picked)
+{
+    return picked && LongTool(recoveryMs, categoryRecoveryMs);
+}
+
 constexpr bool HasStops(Summary const& s)
 {
     return std::any_of(s.stops.begin(), s.stops.end(), [](std::uint32_t count) { return count != 0; });

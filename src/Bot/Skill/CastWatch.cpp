@@ -13,6 +13,7 @@
 #include "BotSkill.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
+#include "CombatTally.h"
 #include "GroupClaimsBot.h"
 #include "Log.h"
 #include "Map.h"
@@ -218,8 +219,15 @@ Unit* LatePress(PlayerbotAI* botAI, std::string const& toolName)
 GroupClaims::Press ReadPress(PlayerbotAI* botAI, Unit const* source, SpellInfo const* tool, Unit* target)
 {
     GroupClaims::Press press = GroupClaims::ReadPress(source, tool, target);
-    if (!press.unit || press.cast.running)
+    if (!press.unit)
         return press;
+    if (press.cast.running)
+    {
+        // FightStops asks, of a long tool alone, whether the press goes to the unit its interrupt pick names
+        press.picked = press.creature && CombatTally::LongTool(tool->RecoveryTime, tool->CategoryRecoveryTime) &&
+                       GroupClaims::PickCast(botAI, tool->Id) == target;
+        return press;
+    }
 
     uint32 const nowMs = getMSTime();
     if (SkillReaction::Event* const late = botAI->GetBotSkill().Reactions().LatePick(nowMs, press.unit);
