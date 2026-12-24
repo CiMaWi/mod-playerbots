@@ -333,10 +333,13 @@ struct PathWorld
     std::function<QuestBill::Work(std::uint32_t)> questWork{};
 };
 
-// A recipe item's skill: the skill its recipe is learned at, its yellow less ITEM_RECIPE_YELLOW_GAP (LearnOf)
-inline std::uint32_t ItemRecipeSkill(Recipes::Recipe const& recipe)
+// A recipe item's skill: the skill its recipe is learned at, the item's own rank (WPC49) and at least the recipe's
+// base; an item without one (rank 0) is guessed, the yellow less ITEM_RECIPE_YELLOW_GAP (LearnOf)
+inline std::uint32_t ItemRecipeSkill(Recipes::Recipe const& recipe, std::uint32_t rank = 0)
 {
     std::uint32_t const base = std::max<std::uint32_t>(recipe.minRank, 1);
+    if (rank)
+        return std::max(base, rank);
     return std::max(base, recipe.yellow > ITEM_RECIPE_YELLOW_GAP ? recipe.yellow - ITEM_RECIPE_YELLOW_GAP : 1u);
 }
 
@@ -352,8 +355,11 @@ inline std::optional<std::uint32_t> FirstSkill(Recipes::Recipe const& recipe)
     std::optional<std::uint32_t> first;
     if (recipe.trainers)
         first = std::max(base, recipe.trainerRank);
-    if (!recipe.items.empty())
-        first = first ? std::min(*first, ItemRecipeSkill(recipe)) : ItemRecipeSkill(recipe);
+    for (Recipes::RecipeSource const& source : recipe.items)
+    {
+        std::uint32_t const skill = ItemRecipeSkill(recipe, source.rank);
+        first = first ? std::min(*first, skill) : skill;
+    }
     return first;
 }
 
@@ -711,11 +717,11 @@ public:
         };
         if (Trains(recipe, also))
             offer(std::max(base, recipe.trainerRank), recipe.trainerCopper);
-        std::uint32_t const itemSkill = ItemRecipeSkill(recipe);
         for (Recipes::RecipeSource const& source : recipe.items)
         {
             if (!MayUse(source, also))
                 continue;
+            std::uint32_t const itemSkill = ItemRecipeSkill(recipe, source.rank);
             if (_recipeItems.count(source.item))
                 offer(itemSkill, 0);
             else if (CanBuyRecipe(source) && source.buyCopper)
@@ -2323,7 +2329,8 @@ private:
     // asks for (WR.27: a specialisation's recipe is never planned for a bot without the specialisation)
     [[nodiscard]] bool Trains(Recipes::Recipe const& recipe, std::uint32_t also = 0) const
     {
-        return recipe.trainers && _bot.level >= recipe.trainerLevel && Recipes::TrainerTeaches(recipe, Knows(also));
+        return recipe.trainers && (recipe.trainerSides & _bot.side) && _bot.level >= recipe.trainerLevel &&
+               Recipes::TrainerTeaches(recipe, Knows(also));
     }
 
     // Whether the bot knows an ability; also: one it is taken to know (WPC43), 0: none
@@ -2448,7 +2455,7 @@ private:
     // WPC41: a vendor sells the bot the item for gold alone
     [[nodiscard]] bool CanBuyRecipe(Recipes::RecipeSource const& source) const
     {
-        return Recipes::CanBuyRecipe(source, RankOf());
+        return Recipes::CanBuyRecipe(source, _bot.side, RankOf());
     }
 
     // What one unit fetches: a vendor's price, or a listing's proceeds where the market pays more (auction house

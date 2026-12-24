@@ -5989,7 +5989,7 @@ void CheckRecipeMarket()
     auto const rankOf = [&standings](std::uint32_t faction) { return Recipes::RankIn(standings, faction); };
     auto const usable = [&](std::uint32_t item) { return Recipes::HoldsStanding(sources.at(item), rankOf); };
     auto const goldVendor = [&](std::uint32_t item)
-    { return Recipes::CanBuyRecipe(sources.at(item), rankOf) ? sources.at(item).buyCopper : 0u; };
+    { return Recipes::CanBuyRecipe(sources.at(item), 1, rankOf) ? sources.at(item).buyCopper : 0u; };
     auto const anyVendor = [&](std::uint32_t item)
     { return sources.at(item).vendors ? sources.at(item).buyCopper : 0u; };
     auto const itemsOf = [&](auto const& usableBy, auto const& vendorOf)
@@ -6008,6 +6008,18 @@ void CheckRecipeMarket()
           "control: the count of vendors stops the token item's line (caught)");
     Check(itemsOf(anyone, goldVendor) == std::vector<std::uint32_t>{9500, 9501, 9502},
           "control: the rank ignored buys an item the core lets the bot not use (caught)");
+
+    // WPC49: a pattern one side's vendor sells: the house's line opens for the other side only
+    Recipes::RecipeSource oneSide{9500, 1, 400, 1};
+    oneSide.goldSides = 1;
+    std::vector<Need> const sided = {{Kind::Learn, 5001, 150, 9500}};
+    auto const linesFor = [&](std::uint8_t side)
+    {
+        auto const vendorOf = [&](std::uint32_t) { return Recipes::CanBuyRecipe(oneSide, side, rankOf) ? 400u : 0u; };
+        return BuyList(RecipeLines(sided, Kind::Learn, atReserve, nobody, nobody, anyone, payoutOf, vendorOf)).size();
+    };
+    Check(linesFor(1) == 0 && linesFor(2) == 1,
+          "WPC49: no line where the bot's side has the vendor, one for the other");
 
     // the sell side: what the item teaches, and whether a craft learns it
     struct Spell

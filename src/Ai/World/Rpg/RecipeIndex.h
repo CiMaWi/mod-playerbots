@@ -15,6 +15,7 @@
 #include <exception>
 #include <iomanip>
 #include <map>
+#include <optional>
 #include <set>
 #include <span>
 #include <sstream>
@@ -145,6 +146,9 @@ struct SpellRow
     bool discovery{false};  // its mechanic is discovery: a cast may find a recipe (SkillDiscovery)
 };
 
+// WPC49: a side bit per team (1 << team) that a trainer or a vendor is not hostile to; a dump before v11 reads both
+constexpr std::uint8_t BOTH_SIDE_BITS = 3;
+
 struct TrainerRow
 {
     std::uint32_t trainer{0};  // the first creature entry of the core's trainer
@@ -155,6 +159,7 @@ struct TrainerRow
     std::uint32_t reqRank{0};
     std::uint32_t reqLevel{0};
     std::array<std::uint32_t, 3> reqAbility{};  // spells the learner must know (Trainer::Spell::ReqAbility, WR.27)
+    std::uint8_t sides{BOTH_SIDE_BITS};         // WPC49: of every creature entry with this trainer
 };
 
 struct RecipeItemRow  // an item whose use teaches a spell
@@ -171,6 +176,8 @@ struct RecipeItemRow  // an item whose use teaches a spell
     std::uint32_t standingFaction{0};  // the standing the item's use asks (its template); 0: none
     std::uint32_t standingRank{0};
     std::uint32_t ability{0};  // WPC43: the spell its user must know (its template), a specialisation; 0: none
+    std::uint8_t goldSides{BOTH_SIDE_BITS};  // WPC49: of the gold vendors
+    std::uint32_t rank{0};                   // WPC49: the item's RequiredSkillRank; 0: none
 };
 
 // Economy EC63: a recipe a cast can find (skill_discovery_template), from the caster's skill on
@@ -473,6 +480,22 @@ DropBuild BuildDrops(std::vector<std::uint32_t> items, SourcesOf const& sourcesO
     return build;
 }
 
+// WPC49: a disenchant group's skill, the lowest one that at least 5 % of its voting items ask (a few test and
+// deprecated items must not pull a group down); 0 and below are no vote. None without a vote
+inline std::optional<std::uint32_t> DisenchantSkill(std::vector<std::int32_t> asked)
+{
+    asked.erase(std::remove_if(asked.begin(), asked.end(), [](std::int32_t skill) { return skill <= 0; }), asked.end());
+    std::sort(asked.begin(), asked.end());
+    for (auto first = asked.begin(); first != asked.end();)
+    {
+        auto const next = std::upper_bound(first, asked.end(), *first);
+        if (static_cast<std::size_t>(next - first) * 20 >= asked.size())
+            return static_cast<std::uint32_t>(*first);
+        first = next;
+    }
+    return std::nullopt;
+}
+
 struct Gather
 {
     std::vector<AbilityRow> abilities;
@@ -487,7 +510,8 @@ struct Gather
     std::vector<QuestSource> quests;  // WPC7a: the quests that teach, and those before them
     std::uint32_t otherQuests{0};     // quests that teach something, but nothing of a profession
     std::vector<ExtraItem> extras;
-    ServerRates rates;  // the yields above are at these (WR29)
+    ServerRates rates;               // the yields above are at these (WR29)
+    std::uint32_t unvotedGroups{0};  // WPC49: disenchant groups left out, no item of them votes on the skill
 };
 
 struct LockedLeftOut
@@ -673,7 +697,9 @@ struct RecipeSource
     std::uint32_t tokenVendors{0};
     std::uint32_t standingFaction{0};
     std::uint32_t standingRank{0};
-    std::uint32_t ability{0};  // WPC43, dumped from v10
+    std::uint32_t ability{0};                // WPC43, dumped from v10
+    std::uint8_t goldSides{BOTH_SIDE_BITS};  // WPC49, dumped from v11, as rank
+    std::uint32_t rank{0};
 };
 
 struct Discovery
@@ -707,6 +733,7 @@ struct Recipe
     std::uint32_t trainerCopper{0};
     std::uint32_t trainerRank{0};
     std::uint32_t trainerLevel{0};
+    std::uint8_t trainerSides{BOTH_SIDE_BITS};  // WPC49: the sides some trainer row of it takes; dumped from v11
     std::vector<RecipeSource> items;
     // The profession spells the trainer row asks the learner to know (a specialisation such as Gnomish Engineer,
     // WR.27); a trainer row without any wins. Rank spells (the ladder's) and spells off the profession lines (riding)
@@ -905,6 +932,7 @@ public:
             TrainerRow row;
             std::vector<std::uint32_t> abilities;
             std::uint32_t count{0};
+            std::uint8_t sides{0};
         };
         std::set<std::uint32_t> specialisations;  // WPC7a: what a trainer row asks for or an extra item needs
         for (ExtraItem const& extra : gather.extras)
@@ -931,13 +959,15 @@ public:
                     best.abilities = abilities;
                 }
                 ++best.count;
+                best.sides |= row.sides;
             }
         }
 
         std::unordered_map<std::uint32_t, std::vector<RecipeSource>> items;
         for (RecipeItemRow const& row : gather.recipeItems)
             items[row.taught].push_back({row.item, row.vendors, row.buyCopper, row.goldVendors, row.goldLimited,
-                                         row.tokenVendors, row.standingFaction, row.standingRank, row.ability});
+                                         row.tokenVendors, row.standingFaction, row.standingRank, row.ability,
+                                         row.goldSides, row.rank});
 
         // A recipe the index leaves out (a locked one) stays in its pool: the core's cast can find it
         std::unordered_map<std::uint32_t, std::vector<Discovery>> pools;
@@ -983,6 +1013,7 @@ public:
                 recipe.trainerRank = trainer->second.row.reqRank;
                 recipe.trainerLevel = trainer->second.row.reqLevel;
                 recipe.trainerAbilities = trainer->second.abilities;
+                recipe.trainerSides = trainer->second.sides;
             }
             if (auto const source = items.find(recipe.spell); source != items.end())
                 recipe.items = source->second;
@@ -1099,6 +1130,13 @@ public:
     [[nodiscard]] std::vector<Recipe> const& Recipes() const { return _recipes; }
     // WPC41: the factions its recipe items and the quests that teach ask a standing with, once each, sorted
     [[nodiscard]] std::vector<std::uint32_t> const& StandingFactions() const { return _standingFactions; }
+
+    // WPC49: false for a recipe item no gold vendor of the side sells; true for one some does and for any other item
+    [[nodiscard]] bool ShopsToSide(std::uint32_t item, std::uint8_t side) const
+    {
+        auto const found = _shopSides.find(item);
+        return found == _shopSides.end() || (found->second & side);
+    }
     // The recipe of a spell, or null (a hash lookup: a craft visit reads it at every step)
     [[nodiscard]] Recipe const* RecipeOf(std::uint32_t spell) const
     {
@@ -1286,7 +1324,7 @@ public:
     [[nodiscard]] std::string Dump(std::string const& moduleRev, std::string const& coreRev) const
     {
         std::ostringstream out;
-        out << "# recipe-index-dump v10 module " << moduleRev << " core " << coreRev << " records " << Records()
+        out << "# recipe-index-dump v11 module " << moduleRev << " core " << coreRev << " records " << Records()
             << '\n';
         out << "# rates " << RatesText(_rates) << '\n';  // v7: the server's rates the yields are at (WR29)
         out << "#R\tskill\tspell\tname\tminRank\tyellow\tgrey\traceMask\tclassMask\tacquire\teffect\tproduct\t"
@@ -1329,7 +1367,8 @@ public:
                                  std::to_string(s.buyCopper) + ":" + std::to_string(s.goldVendors) + ":" +
                                  std::to_string(s.goldLimited) + ":" + std::to_string(s.tokenVendors) + ":" +
                                  std::to_string(s.standingFaction) + ":" + std::to_string(s.standingRank) + ":" +
-                                 std::to_string(s.ability);  // v10
+                                 std::to_string(s.ability) + ":" +                            // v10
+                                 std::to_string(s.goldSides) + ":" + std::to_string(s.rank);  // v11
                       });
             out << '\t';
             WriteList(out, r.trainerAbilities, [](std::uint32_t id) { return std::to_string(id); });
@@ -1344,7 +1383,7 @@ public:
             WriteList(out, r.discovers, found);
             out << '\t';
             WriteList(out, r.chanceFinds, found);
-            out << '\t' << (r.discoversBySkill ? 1 : 0) << '\n';
+            out << '\t' << (r.discoversBySkill ? 1 : 0) << '\t' << static_cast<int>(r.trainerSides) << '\n';
         }
         for (Rung const& l : _rungs)
             out << "L\t" << l.skill << '\t' << l.spell << '\t' << Clean(l.name) << '\t' << l.cap << '\t' << l.step
@@ -1450,7 +1489,7 @@ public:
                     line.rfind("# recipe-index-dump v4", 0) == 0 || line.rfind("# recipe-index-dump v5", 0) == 0 ||
                     line.rfind("# recipe-index-dump v6", 0) == 0 || line.rfind("# recipe-index-dump v7", 0) == 0 ||
                     line.rfind("# recipe-index-dump v8", 0) == 0 || line.rfind("# recipe-index-dump v9", 0) == 0 ||
-                    line.rfind("# recipe-index-dump v10", 0) == 0)
+                    line.rfind("# recipe-index-dump v10", 0) == 0 || line.rfind("# recipe-index-dump v11", 0) == 0)
                 {
                     header = true;
                     std::size_t const at = line.rfind("records ");
@@ -1468,7 +1507,8 @@ public:
             {
                 // v6 adds the trainer's abilities, v8 the scroll, the vellum class and level (WPC35), v9 the waits and
                 // the pools (WPC40)
-                if (f[0] == "R" && (f.size() == 23 || f.size() == 24 || f.size() == 27 || f.size() == 33))
+                if (f[0] == "R" &&
+                    (f.size() == 23 || f.size() == 24 || f.size() == 27 || f.size() == 33 || f.size() == 34))
                 {
                     Recipe r;
                     r.skill = static_cast<std::uint16_t>(U(f[1]));
@@ -1516,6 +1556,11 @@ public:
                                 s.standingFaction = U(c.at(6));
                                 s.standingRank = U(c.at(7));
                                 s.ability = c.size() > 8 ? U(c.at(8)) : 0;
+                                if (c.size() > 10)  // v11
+                                {
+                                    s.goldSides = static_cast<std::uint8_t>(U(c.at(9)));
+                                    s.rank = U(c.at(10));
+                                }
                             }
                             r.items.push_back(s);
                         }
@@ -1529,7 +1574,9 @@ public:
                         r.vellumClass = U(f[25]);
                         r.vellumLevel = U(f[26]);
                     }
-                    if (f.size() == 33)
+                    if (f.size() == 34)
+                        r.trainerSides = static_cast<std::uint8_t>(U(f[33]));
+                    if (f.size() >= 33)
                     {
                         r.cooldownSeconds = U(f[27]);
                         r.cooldownCategory = U(f[28]);
@@ -1682,7 +1729,7 @@ public:
         {
             error = header ? "record count " + std::to_string(total) + " differs from the header's " +
                                  std::to_string(declared)
-                           : "no recipe-index-dump v2 to v10 header";
+                           : "no recipe-index-dump v2 to v11 header";
             return false;
         }
         index = FromRecords(std::move(recipes), std::move(rungs), std::move(processes), std::move(items),
@@ -1777,6 +1824,7 @@ private:
                 _madeBy[_recipes[i].product].push_back(i);
         }
         FinishStandings();
+        FinishShops();
         std::sort(_vendors.begin(), _vendors.end(),
                   [](VendorRow const& a, VendorRow const& b) { return a.item < b.item; });
         _vendorAt.clear();
@@ -1798,6 +1846,14 @@ private:
         }
         FinishDrops();
         FinishLearning();
+    }
+
+    void FinishShops()
+    {
+        _shopSides.clear();
+        for (Recipe const& recipe : _recipes)
+            for (RecipeSource const& source : recipe.items)
+                _shopSides[source.item] |= source.goldVendors ? source.goldSides : 0;
     }
 
     void FinishStandings()
@@ -1868,6 +1924,7 @@ private:
     std::vector<Process> _processes;
     std::vector<ItemFact> _items;
     std::unordered_map<std::uint32_t, std::size_t> _itemAt;
+    std::unordered_map<std::uint32_t, std::uint8_t> _shopSides;  // per recipe item: the sides a gold vendor serves
     std::vector<VendorRow> _vendors;
     std::vector<NodeRow> _nodes;
     std::vector<DropRow> _drops;

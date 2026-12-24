@@ -1331,6 +1331,80 @@ void CheckAuctionRecipes()
     Check(shop && shop->fee == 400, "control: a vendor-sold pattern keeps the vendor's price (400), not the house's");
 }
 
+// WPC49: a vendor serves its side, and an item's own rank is when the recipe is learned by it
+void CheckSidesAndRanks()
+{
+    constexpr std::uint32_t PATTERN = 9500;
+    constexpr std::uint32_t PRICE = 400;
+    constexpr std::uint32_t LISTED = 150;
+    constexpr std::uint8_t ALLIANCE = 1;
+    constexpr std::uint8_t HORDE = 2;
+    // the helm's recipe (orange 90) from one source; the option at 100, its fee, and whether the path buys the item
+    auto const run = [&](RecipeSource const& source, std::uint8_t side, std::uint32_t listed, std::uint32_t at)
+    {
+        World world = HandWorld();
+        Recipe& helm = world.recipes[5];
+        helm.acquire = helm.trainers = helm.trainerCopper = helm.trainerRank = 0;
+        helm.items = {source};
+        world.items.push_back(Fact(PATTERN));
+        world.recipes.push_back(MakeRecipe(SMITH, 9003, 9993, {{THREAD, 1}}, 140, 180, 1500));
+        Trainer(world.recipes.back(), 125, 100);
+        world.items.push_back(Fact(9993));
+        RecipeIndex const index = world.Index();
+        auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+        if (listed)
+        {
+            snapshot->items[PATTERN].typical.unitPrice = listed;
+            snapshot->items[PATTERN].typical.basis = AuctionIndex::PriceBasis::Offers;
+        }
+        PathWorld paths = WorldOf(index, world);
+        paths.market = Market::View{snapshot, {}, {}, {}};
+        PathBot bot = HandBot();
+        bot.side = side;
+        bot.skills = {{SMITH, at, 150}, {MINER, 100, 150}};
+        bot.anyStretch = true;
+        std::optional<std::uint32_t> fee;
+        for (Option const& option : Weigher(bot, paths).Options(SMITH, at))
+            if (option.id == R_HELM)
+                fee = option.fee;
+        Path const path = Weigh(bot, paths);
+        bool const needed = std::any_of(path.needs.begin(), path.needs.end(),
+                                        [](Purchase const& need) { return need.spell == R_HELM; });
+        return std::pair(fee, needed);
+    };
+    RecipeSource alliance{PATTERN, 1, PRICE, 1};
+    alliance.goldSides = ALLIANCE;
+    auto const own = run(alliance, ALLIANCE, LISTED, 100);
+    auto const other = run(alliance, HORDE, LISTED, 100);
+    auto const never = run(alliance, HORDE, 0, 100);
+    Check(own.first == PRICE && other.first == LISTED,
+          "WPC49: the vendor's side buys the pattern there (400), the other pays the house's price (150)");
+    Check(!never.first && !never.second, "WPC49: without a price at the house the other side never has it in its path");
+    RecipeSource both = alliance;
+    both.goldSides = ALLIANCE | HORDE;
+    Check(run(both, HORDE, 0, 100).first == PRICE, "control: with the side ignored the other side buys it too");
+
+    // the guess is the yellow less the gap; an item's rank above it is learned later, one below it earlier
+    Recipe const helm = HandWorld().recipes[5];
+    std::uint32_t const guess = ItemRecipeSkill(helm);
+    RecipeSource later{PATTERN, 1, PRICE, 1};
+    later.rank = guess + 20;
+    RecipeSource earlier = later;
+    earlier.rank = guess - 5;
+    Recipe item = helm;
+    item.acquire = item.trainers = 0;
+    item.items = {later};
+    std::optional<std::uint32_t> const late = FirstSkill(item);
+    item.items = {earlier};
+    std::optional<std::uint32_t> const early = FirstSkill(item);
+    item.items = {RecipeSource{PATTERN, 1, PRICE, 1}};
+    Check(late == guess + 20 && early == guess - 5 && FirstSkill(item) == guess,
+          "WPC49: the item's rank is the skill it is first learned at; rank 0 keeps the guess");
+    Check(!run(later, ALLIANCE, 0, guess).first && run(earlier, ALLIANCE, 0, guess - 5).first == PRICE &&
+              run(RecipeSource{PATTERN, 1, PRICE, 1}, ALLIANCE, 0, guess).first == PRICE,
+          "WPC49: not offered below the item's rank, offered from it (control: rank ignored, offered at the guess)");
+}
+
 // WPC41 (WPC.41): "a vendor sells it" means this bot can buy it there. The world of CheckAuctionRecipes with the helm's
 // sources and the bot's standing varied; each with the case beside it that differs in that one input
 void CheckRecipeTerms()
@@ -6464,7 +6538,7 @@ void CheckVendorTerms(std::ostream& file, RecipeIndex const& index, World const&
                 if (recipe.spell == spell)
                     return !recipe.trainers && !recipe.items.empty() &&
                            std::none_of(recipe.items.begin(), recipe.items.end(), [&rankOf](RecipeSource const& source)
-                                        { return Recipes::CanBuyRecipe(source, rankOf); });
+                                        { return Recipes::CanBuyRecipe(source, Materials::BOTH_SIDES, rankOf); });
             return false;
         };
         for (Purchase const& need : path.needs)
@@ -6621,6 +6695,7 @@ int main(int argc, char** argv)
     CheckHand();
     CheckAuctionRecipes();
     CheckRecipeTerms();
+    CheckSidesAndRanks();
     CheckAbilityGuard();
     CheckDropSources();
     CheckDependencies();

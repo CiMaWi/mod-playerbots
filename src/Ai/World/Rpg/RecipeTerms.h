@@ -43,11 +43,12 @@ bool HoldsStanding(Source const& source, RankOf const& rankOf)
     return HoldsStanding(source.standingFaction, source.standingRank, rankOf);
 }
 
-// Some vendor takes gold alone for the item, and the bot has the standing it asks
+// Some vendor of the bot's side (side: its bit, Materials::SideBit) takes gold alone for the item (WPC49), and the bot
+// has the standing it asks
 template <class Source, class RankOf>
-bool CanBuyRecipe(Source const& source, RankOf const& rankOf)
+bool CanBuyRecipe(Source const& source, std::uint8_t side, RankOf const& rankOf)
 {
-    return source.goldVendors && HoldsStanding(source, rankOf);
+    return source.goldVendors && (source.goldSides & side) && HoldsStanding(source, rankOf);
 }
 }  // namespace Recipes
 

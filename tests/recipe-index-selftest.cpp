@@ -267,6 +267,66 @@ void CheckTerms(RecipeIndex const& built, std::string const& how)
           how + ": a craft's own pool is its chance finds, not what a research reads");
 }
 
+// WPC49: a vendor's side and an item's own skill, read back and from an older dump; a group's disenchant skill
+void CheckSidesAndRanks(RecipeIndex const& built)
+{
+    RecipeIndex world = built;
+    std::string const text = world.Dump("test", "core");
+    std::uint8_t const alliance = 1;
+    std::uint8_t const horde = 2;
+    auto const none = [](std::uint32_t) { return Recipes::NO_STANDING; };
+    // the first source of the potion three times over: one side's vendor, the other's, a neutral one
+    std::string const at = "6000:2:2000:2:0:0:0:0:0:";
+    Check(text.find(at + "3:0") != std::string::npos, "v11 writes both sides and rank 0 by default");
+    for (std::uint8_t const sides : {alliance, horde, std::uint8_t(3)})
+    {
+        std::string edited = text;
+        edited.replace(edited.find(at + "3:0"), at.size() + 3, at + std::to_string(sides) + ":175");
+        RecipeIndex back;
+        std::string error;
+        bool const parsed = RecipeIndex::Parse(edited, back, error);
+        Check(parsed && back.Dump("test", "core") == edited, "a source's side and rank round trip: " + error);
+        Recipe const* potion = parsed ? Find(back, 3000) : nullptr;
+        if (!potion || potion->items.empty())
+            continue;
+        Recipes::RecipeSource const& source = potion->items[0];
+        Check(source.rank == 175 && Recipes::CanBuyRecipe(source, alliance, none) == ((sides & alliance) != 0) &&
+                  Recipes::CanBuyRecipe(source, horde, none) == ((sides & horde) != 0) &&
+                  back.ShopsToSide(6000, alliance) == ((sides & alliance) != 0) && back.ShopsToSide(2447, horde),
+              "a vendor serves its side alone, a neutral one both; another item is nobody's recipe");
+    }
+    std::string const older =
+        std::regex_replace(std::regex_replace(text, std::regex("(\\d+(:\\d+){8}):\\d+:\\d+"), "$1"),
+                           std::regex("(\nR\t[^\n]*)\t\\d+(?=\n)"), "$1");
+    std::string ten = older;
+    ten.replace(ten.find(" v11 "), 5, " v10 ");
+    RecipeIndex fromTen;
+    std::string error;
+    bool const parsed = RecipeIndex::Parse(ten, fromTen, error);
+    Recipe const* potion = parsed ? Find(fromTen, 3000) : nullptr;
+    Check(potion && potion->items[0].goldSides == 3 && !potion->items[0].rank && potion->trainerSides == 3 &&
+              fromTen.Dump("test", "core") == text,
+          "a v10 dump reads as both sides and rank 0: " + error);
+
+    // the groups' votes as the live items give them (disenchant ids 6, 33, 48, 32)
+    auto const group = [](std::vector<std::pair<std::int32_t, std::size_t>> const& counts)
+    {
+        std::vector<std::int32_t> asked;
+        for (auto const& [skill, count] : counts)
+            asked.insert(asked.end(), count, skill);
+        return asked;
+    };
+    auto const of = [](std::vector<std::int32_t> const& asked) { return Recipes::DisenchantSkill(asked).value_or(0); };
+    std::vector<std::int32_t> const six = group({{0, 2}, {100, 348}});
+    std::vector<std::int32_t> const thirtyTwo = group({{25, 1}, {225, 199}});
+    Check(of(six) == 100 && of(group({{0, 3}, {275, 202}})) == 275 &&
+              of(group({{0, 7}, {200, 364}, {225, 525}})) == 200 && of(thirtyTwo) == 225,
+          "a group's disenchant skill is the lowest one 5 % of its voting items ask");
+    Check(*std::min_element(six.begin(), six.end()) == 0 && *std::min_element(thirtyTwo.begin(), thirtyTwo.end()) == 25,
+          "control: the lowest item would give 0 and 25");
+    Check(!Recipes::DisenchantSkill(group({{0, 2}, {-1, 1}})), "a group without a vote has no skill");
+}
+
 // WPC40: the live seventeen chance rows of skill_discovery_template (spell, reqSpell, chance) on their crafts: five
 // with a casting spell of their own, twelve found by any discovery craft of the skill line without a pool
 void CheckChancePools()
@@ -729,7 +789,7 @@ void CheckScrolls()
 void CheckDump(RecipeIndex const& index)
 {
     std::string const text = index.Dump("test", "core");
-    Check(text.rfind("# recipe-index-dump v10 module test core core records ", 0) == 0, "dump header");
+    Check(text.rfind("# recipe-index-dump v11 module test core core records ", 0) == 0, "dump header");
     RecipeIndex back;
     std::string error;
     Check(RecipeIndex::Parse(text, back, error), "the dump parses: " + error);
@@ -740,9 +800,10 @@ void CheckDump(RecipeIndex const& index)
     CheckTerms(back, "read back");
 
     // A v8 dump (no waits, no pools, three numbers per source) still reads: its vendors count as gold alone
-    std::string v8 = std::regex_replace(text, std::regex("(\\d+:\\d+:\\d+):\\d+:\\d+:\\d+:\\d+:\\d+:\\d+"), "$1");
-    v8 = std::regex_replace(v8, std::regex("(\nR\t[^\n]*?)(\t[^\t\n]*){6}(?=\n)"), "$1");
-    v8.replace(v8.find(" v10 "), 5, " v8 ");
+    std::string v8 =
+        std::regex_replace(text, std::regex("(\\d+:\\d+:\\d+):\\d+:\\d+:\\d+:\\d+:\\d+:\\d+:\\d+:\\d+"), "$1");
+    v8 = std::regex_replace(v8, std::regex("(\nR\t[^\n]*?)(\t[^\t\n]*){7}(?=\n)"), "$1");
+    v8.replace(v8.find(" v11 "), 5, " v8 ");
     RecipeIndex fromEight;
     Check(RecipeIndex::Parse(v8, fromEight, error), "a v8 dump still parses: " + error);
     Recipe const* sold = Find(fromEight, 3000);
@@ -771,7 +832,7 @@ void CheckDump(RecipeIndex const& index)
         if (line.rfind("#D", 0) == 0 || line.rfind("D\t", 0) == 0)
             continue;
         if (line.rfind("R\t", 0) == 0)
-            for (int column = 0; column < 10; ++column)  // v9's six, v8's scroll and vellum, v6's abilities
+            for (int column = 0; column < 11; ++column)  // v11's one, v9's six, v8's scroll and vellum, v6's abilities
                 line.erase(line.rfind('\t'));
         if (!line.empty() && line[0] != '#')
             ++records;
@@ -1632,14 +1693,14 @@ void CheckDumpedFixture(std::string const& root)
     Check(ReadFile(root + "/tests/fixtures/recipe-index-dump.txt", text), "the dumped fixture is readable");
     Check(RecipeIndex::Parse(text, index, error), "the dumped fixture parses: " + error);
     std::string const again = index.Dump("x", "y");
-    if (text.rfind("# recipe-index-dump v10", 0) == 0)  // past the header line
+    if (text.rfind("# recipe-index-dump v11", 0) == 0)  // past the header line
         Check(again.substr(again.find('\n')) == text.substr(text.find('\n')),
               "the dumped fixture reads back unchanged");
     else
     {
         RecipeIndex reread;
         Check(RecipeIndex::Parse(again, reread, error) && reread.Records() == index.Records(),
-              "an older fixture reads back as v10 with the same records");
+              "an older fixture reads back as v11 with the same records");
     }
     {
         // WPC35: every enchant that names a scroll gets its scroll's row, on the lowest vellum tier its level allows
@@ -1711,6 +1772,7 @@ int main(int argc, char** argv)
     CheckEconomyLoot();
     CheckRates(index);
     CheckDump(index);
+    CheckSidesAndRanks(index);
     CheckAbilities(index);
     CheckDrops(index);
     CheckLocked(index);

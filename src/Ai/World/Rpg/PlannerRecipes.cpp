@@ -62,6 +62,18 @@ namespace Planner
 {
 namespace
 {
+// WPC49: the sides a creature of this faction template is not hostile to (templates 1 and 2 stand for them)
+std::uint8_t SidesNotHostile(uint32 factionId)
+{
+    FactionTemplateEntry const* faction = sFactionTemplateStore.LookupEntry(factionId);
+    std::uint8_t sides = 0;
+    for (uint32 team = 0; faction && team < 2; ++team)
+        if (FactionTemplateEntry const* side = sFactionTemplateStore.LookupEntry(team + 1))
+            if (!faction->IsHostileTo(*side))
+                sides |= static_cast<std::uint8_t>(1u << team);
+    return sides;
+}
+
 enum class RecipeIndexState : uint8
 {
     NotStarted,
@@ -448,6 +460,12 @@ Recipes::Gather GatherRecipes()
     for (auto const& [entry, creature] : *templates)
         entries.push_back(entry);
     std::sort(entries.begin(), entries.end());
+    // WPC49: a trainer object serves several creature entries; it takes the sides of all of them
+    std::unordered_map<Trainer::Trainer const*, std::uint8_t> trainerSides;
+    for (uint32 const entry : entries)
+        if (Trainer::Trainer const* trainer = sObjectMgr->GetTrainer(entry))
+            if (CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry))
+                trainerSides[trainer] |= SidesNotHostile(creature->faction);
     for (uint32 const entry : entries)
     {
         Trainer::Trainer const* trainer = sObjectMgr->GetTrainer(entry);
@@ -474,6 +492,7 @@ Recipes::Gather GatherRecipes()
             row.reqLevel = spell.ReqLevel;
             for (std::size_t i = 0; i < row.reqAbility.size() && i < spell.ReqAbility.size(); ++i)
                 row.reqAbility[i] = spell.ReqAbility[i];
+            row.sides = trainerSides[trainer];
             gather.trainers.push_back(row);
         }
     }
@@ -482,6 +501,7 @@ Recipes::Gather GatherRecipes()
     std::unordered_set<uint32> recipeItems;
     std::map<uint32, Recipes::ProcessRow> disenchants;
     std::map<uint32, std::vector<uint32>> disenchantSales;  // the vendor sales of a disenchant group's items (WR14d)
+    std::map<uint32, std::vector<int32>> disenchantAsks;    // and the skill each asks (WPC49)
     std::vector<Recipes::ProcessRow> sources;
     std::unordered_set<uint32> questStarters;  // WPC7a: quests an item, a creature or an object begins
     for (ItemTemplate const* proto : *sObjectMgr->GetItemTemplateStoreFast())
@@ -505,6 +525,7 @@ Recipes::Gather GatherRecipes()
                 row.standingFaction = proto->RequiredReputationFaction;
                 row.standingRank = proto->RequiredReputationRank;
                 row.ability = proto->RequiredSpell;
+                row.rank = proto->RequiredSkillRank;
                 gather.recipeItems.push_back(row);
                 recipeItems.insert(proto->ItemId);
                 items.insert(proto->ItemId);
@@ -525,6 +546,7 @@ Recipes::Gather GatherRecipes()
                     row.standingFaction = proto->RequiredReputationFaction;
                     row.standingRank = proto->RequiredReputationRank;
                     row.ability = proto->RequiredSpell;
+                    row.rank = proto->RequiredSkillRank;
                     gather.recipeItems.push_back(row);
                     recipeItems.insert(proto->ItemId);
                     items.insert(proto->ItemId);
@@ -555,10 +577,9 @@ Recipes::Gather GatherRecipes()
                 row.kind = Recipes::ProcessKind::Disenchant;
                 row.source = proto->DisenchantID;
                 row.skill = SKILL_ENCHANTING;
-                row.rank = proto->RequiredDisenchantSkill;
                 row.minLevel = row.maxLevel = proto->ItemLevel;
             }
-            row.rank = std::min<uint32>(row.rank, proto->RequiredDisenchantSkill);
+            disenchantAsks[proto->DisenchantID].push_back(static_cast<int32>(proto->RequiredDisenchantSkill));
             row.minLevel = std::min<uint32>(row.minLevel, proto->ItemLevel);
             row.maxLevel = std::max<uint32>(row.maxLevel, proto->ItemLevel);
             row.qualityMask |= 1u << std::min<uint32>(proto->Quality, 31);
@@ -571,6 +592,13 @@ Recipes::Gather GatherRecipes()
         std::vector<uint32>& sales = disenchantSales[id];
         std::nth_element(sales.begin(), sales.begin() + sales.size() / 2, sales.end());
         row.saleCopper = sales.empty() ? 0 : sales[sales.size() / 2];
+        std::optional<uint32> const skill = Recipes::DisenchantSkill(disenchantAsks[id]);
+        if (!skill)
+        {
+            ++gather.unvotedGroups;
+            continue;
+        }
+        row.rank = *skill;
         sources.push_back(std::move(row));
     }
 
@@ -613,12 +641,16 @@ Recipes::Gather GatherRecipes()
                 continue;
             if (recipeItems.count(sold->item))
             {
-                Recipes::RecipeItemRow& sale = sales[sold->item];
+                auto const [at, added] = sales.try_emplace(sold->item);
+                Recipes::RecipeItemRow& sale = at->second;
+                if (added)
+                    sale.goldSides = 0;
                 ++sale.vendors;
                 if (sold->ExtendedCost)
                     ++sale.tokenVendors;
                 else
                 {
+                    sale.goldSides |= SidesNotHostile(creature->faction);
                     ++sale.goldVendors;
                     if (sold->maxcount)
                         ++sale.goldLimited;
@@ -636,6 +668,7 @@ Recipes::Gather GatherRecipes()
         Recipes::RecipeItemRow const& sale = sales[row.item];
         row.vendors = sale.vendors;
         row.goldVendors = sale.goldVendors;
+        row.goldSides = sale.goldSides;
         row.goldLimited = sale.goldLimited;
         row.tokenVendors = sale.tokenVendors;
     }
@@ -929,9 +962,10 @@ void StartRecipeIndex()
     gatherMsValue.store(gatherMs);
     LOG_INFO("server.loading",
              "Recipe index: gathered {} skill line abilities, {} spells, {} trainer rows, {} recipe items, {} "
-             "processing sources, {} items in {} ms; server rates {}",
+             "processing sources ({} disenchant groups without a skill left out), {} items in {} ms; server rates {}",
              input->abilities.size(), input->spells.size(), input->trainers.size(), input->recipeItems.size(),
-             input->processes.size(), input->items.size(), gatherMs, Recipes::RatesText(input->rates));
+             input->processes.size(), input->unvotedGroups, input->items.size(), gatherMs,
+             Recipes::RatesText(input->rates));
     auto const creatureStart = std::chrono::steady_clock::now();
     dropWorld = std::make_shared<Recipes::DropWorld>(GatherDropWorld());
     std::size_t const closedSpawns = Recipes::LeaveOutClosed(*dropWorld, locks);

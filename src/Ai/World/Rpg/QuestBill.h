@@ -776,15 +776,19 @@ public:
         {
             if (teach.spell != Recipes::CastSpell(recipe.spell))
                 continue;
+            std::uint32_t itemRank = 0;  // WPC49: the rewarded item's own
             if (teach.item && std::any_of(recipe.items.begin(), recipe.items.end(),
                                           [&](Recipes::RecipeSource const& source)
                                           {
-                                              return source.item == teach.item &&
-                                                     (!Recipes::HoldsStanding(source, rank) ||
-                                                      (source.ability && !knows(source.ability)));
+                                              if (source.item != teach.item)
+                                                  return false;
+                                              itemRank = source.rank;
+                                              return !Recipes::HoldsStanding(source, rank) ||
+                                                     (source.ability && !knows(source.ability));
                                           }))
                 continue;
-            std::uint32_t const at = teach.item ? std::max(learn.base, learn.itemSkill) : learn.base;
+            std::uint32_t const at =
+                teach.item ? std::max(learn.base, itemRank ? itemRank : learn.itemSkill) : learn.base;
             skill = found ? std::min(skill, at) : at;
             found = true;
         }

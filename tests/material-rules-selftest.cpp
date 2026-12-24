@@ -759,6 +759,13 @@ void CheckDisenchant()
     disenchant.rank = 25;
     RecipeIndex const high = RecipeIndex::FromRecords({}, {}, {disenchant}, items, {}, {});
     Check(Pricer(high, enchanter).UnitCost(DUST).Blocked(), "a group above the bot's skill is no source");
+    // WPC49: a group two stray items pulled to 0 asks what the rest of it does
+    std::vector<std::int32_t> asked(348, 100);
+    asked.insert(asked.end(), 2, 0);
+    disenchant.rank = Recipes::DisenchantSkill(asked).value_or(0);
+    RecipeIndex const six = RecipeIndex::FromRecords({}, {}, {disenchant}, items, {}, {});
+    Check(disenchant.rank == 100 && Pricer(six, enchanter).UnitCost(DUST).Blocked(),
+          "skill 1 makes no dust of group 6");
     disenchant.rank = 1;
     disenchant.saleCopper = 0;
     RecipeIndex const unknown = RecipeIndex::FromRecords({}, {}, {disenchant}, items, {}, {});

@@ -1217,8 +1217,13 @@ std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<u
             return proto && Recipes::HoldsStanding(proto->RequiredReputationFaction, proto->RequiredReputationRank,
                                                    [bot](uint32 faction) { return RankWith(bot, faction); });
         };
-        for (AuctionRules::BuyLine const& line : AuctionRules::RecipeLines(path->needs, SkillPath::StepKind::Learn,
-                                                                           weight, known, held, usable, payout, vendor))
+        // WPC49: a recipe item only the other side's vendors sell is the house's to sell
+        std::shared_ptr<Recipes::RecipeIndex const> const recipes = CurrentRecipeIndex();
+        uint8 const side = Materials::SideBit(bot->GetTeamId());
+        auto const recipeVendor = [&recipes, &vendor, side](uint32 item)
+        { return recipes && !recipes->ShopsToSide(item, side) ? 0u : vendor(item); };
+        for (AuctionRules::BuyLine const& line : AuctionRules::RecipeLines(
+                 path->needs, SkillPath::StepKind::Learn, weight, known, held, usable, payout, recipeVendor))
             lines.push_back(line);
     }
     Guilds::AddOrderLines(botAI, lines, heldInAll, vendor);
