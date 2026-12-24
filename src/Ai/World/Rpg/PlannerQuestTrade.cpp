@@ -115,14 +115,14 @@ bool SparesPath(Player* bot, PlayerbotAI* botAI, QuestRecord const& record)
 {
     GoalApply::BotGoals const* const goals = botAI->planner.goals.get();
     SkillPath::Path const* const path = goals ? goals->path.get() : nullptr;
-    return !path || std::none_of(record.objectives.begin(), record.objectives.end(),
-                                 [bot, path, &record](QuestObjective const& objective)
-                                 {
-                                     uint32 const used = objective.trade
-                                                             ? SkillPath::UsedBeside(*path, record.id, objective.target)
-                                                             : 0;
-                                     return used && bot->GetItemCount(objective.target) < used + objective.count;
-                                 });
+    return !path || std::all_of(record.objectives.begin(), record.objectives.end(),
+                                [bot, path, &record](QuestObjective const& objective)
+                                {
+                                    return !objective.trade ||
+                                           QuestTrade::Spares(bot->GetItemCount(objective.target),
+                                                              SkillPath::UsedBeside(*path, record.id, objective.target),
+                                                              objective.count);
+                                });
 }
 
 uint64 BudgetOf(Player* bot, PlayerbotAI* botAI, Quest const& quest)
