@@ -173,6 +173,9 @@ private:
             case 1:  // whoever has nothing better goes for their captain first
                 rules.CaptainHands = 40;
                 break;
+            case 2:  // their boss only when none of their towers strengthens him
+                rules.TowersForBoss = 4;
+                break;
             case 5:  // the former numbers, with company:0
                 rules.MiddleHands = 5;
                 rules.CaptainHands = 13;
