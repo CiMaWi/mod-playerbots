@@ -277,17 +277,42 @@ struct BalanceEntry
     float healthShare = 1.0f;
 };
 
-// The bot's side's share of the weighted total, 0.5 when even or when nobody counts
-inline float LocalBalance(std::span<BalanceEntry const> entries, EnthusiasmValues const& values)
+// Numbers count for more than their sum (WP69): a side of n equals is as strong as n^HEADS_EXPONENT of them. The lower
+// end of what fights measured (1.6 to 1.9)
+constexpr double HEADS_EXPONENT = 1.6;
+
+// Weight.Red fits a bot of RED_LOW_LEVEL, where five levels are worth most: from there the weight goes in a line to
+// RED_WEIGHT_HIGH at RED_HIGH_LEVEL and stays there
+constexpr uint32_t RED_LOW_LEVEL = 19;
+constexpr uint32_t RED_HIGH_LEVEL = 29;
+constexpr float RED_WEIGHT_HIGH = 2.25f;
+
+// What a player of this level colour counts for a bot of `level`
+inline float WeightOf(Colour colour, uint32_t level, EnthusiasmValues const& values)
+{
+    float const weight = values.weights[static_cast<size_t>(colour)];
+    if (colour != Colour::Red || weight <= RED_WEIGHT_HIGH)
+        return weight;
+    float const share = (static_cast<float>(std::clamp(level, RED_LOW_LEVEL, RED_HIGH_LEVEL)) - RED_LOW_LEVEL) /
+                        (RED_HIGH_LEVEL - RED_LOW_LEVEL);
+    return weight + (RED_WEIGHT_HIGH - weight) * share;
+}
+
+// The bot's side's share of both sides' strength, 0.5 when even or when nobody counts. A side's strength is
+// (sum of q^(1/HEADS_EXPONENT))^HEADS_EXPONENT, q a player's weight times its health share: so one who is grey or
+// nearly dead does not count as a head. `level`: the bot's
+inline float LocalBalance(std::span<BalanceEntry const> entries, uint32_t level, EnthusiasmValues const& values)
 {
     double own = 0.0;
     double other = 0.0;
     for (BalanceEntry const& entry : entries)
     {
-        double const weight = static_cast<double>(values.weights[static_cast<size_t>(entry.colour)]) *
-                              std::clamp(entry.healthShare, 0.0f, 1.0f);
-        (entry.ownSide ? own : other) += weight;
+        double const worth =
+            static_cast<double>(WeightOf(entry.colour, level, values)) * std::clamp(entry.healthShare, 0.0f, 1.0f);
+        (entry.ownSide ? own : other) += std::pow(worth, 1.0 / HEADS_EXPONENT);
     }
+    own = std::pow(own, HEADS_EXPONENT);
+    other = std::pow(other, HEADS_EXPONENT);
     double const total = own + other;
     return total > 0.0 ? static_cast<float>(own / total) : EVEN_BALANCE;
 }

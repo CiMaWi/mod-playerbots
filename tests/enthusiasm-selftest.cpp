@@ -713,9 +713,14 @@ void TestScanFloor()
                 for (int flags = 0; flags < 8; ++flags)
                     for (int b = 0; b <= 20; ++b)
                     {
-                        JoinFacts facts{
-                            aggression,       helpfulness,      static_cast<Colour>(colour),  (flags & 1) != 0,
-                            (flags & 2) != 0, (flags & 4) != 0, 0.05f * static_cast<float>(b)};
+                        JoinFacts facts;
+                        facts.aggression = aggression;
+                        facts.helpfulness = helpfulness;
+                        facts.colour = static_cast<Colour>(colour);
+                        facts.targetAttacksFaction = (flags & 1) != 0;
+                        facts.targetAttacksGroup = (flags & 2) != 0;
+                        facts.nearGraveyard = (flags & 4) != 0;
+                        facts.balance = 0.05f * static_cast<float>(b);
                         if (JoinThreshold(facts, v) < lowest)
                             problem += " aggression " + Number(aggression) + " below " + Number(lowest) + ";";
                         facts.atObjective = true;
@@ -767,7 +772,7 @@ void TestEngagedBounded()
 void TestBalance()
 {
     EnthusiasmValues const v = Defaults();
-    Check(LocalBalance({}, v) == EVEN_BALANCE, "nobody counts: 0.5");
+    Check(LocalBalance({}, 40, v) == EVEN_BALANCE, "nobody counts: 0.5");
 
     Lcg random{42u};
     std::string problem;
@@ -784,7 +789,7 @@ void TestBalance()
         }
         for (size_t i = entries.size() - 1; i > 0; --i)
             std::swap(entries[i], entries[random.Next() % (i + 1)]);
-        float const balance = LocalBalance(entries, v);
+        float const balance = LocalBalance(entries, 40, v);
         if (!Near(balance, 0.5, 1e-6))
             problem += " list " + std::to_string(list) + ": " + Number(balance) + ";";
     }
@@ -796,11 +801,14 @@ void TestBalance()
     yellow.push_back({false, Colour::Yellow, 1.0f});
     std::vector<BalanceEntry> red = two;
     red.push_back({false, Colour::Red, 1.0f});
-    float const before = LocalBalance(two, v);
-    float const withYellow = LocalBalance(yellow, v);
-    float const withRed = LocalBalance(red, v);
-    Check(withRed < withYellow && withYellow < before && Near(before, 2.0 / 3.0) && Near(withYellow, 0.5) &&
-              Near(withRed, 2.0 / 7.0),
+    float const before = LocalBalance(two, 40, v);
+    float const withYellow = LocalBalance(yellow, 40, v);
+    float const withRed = LocalBalance(red, 40, v);
+    // Two against one is 2^1.6 to 1; the red one of a bot of 40 weighs 2.25
+    double const one = std::pow(2.0, 1.6);
+    double const beside = std::pow(1.0 + std::pow(2.25, 1.0 / 1.6), 1.6);
+    Check(withRed < withYellow && withYellow < before && Near(before, one / (one + 1.0), 1e-5) &&
+              Near(withYellow, 0.5) && Near(withRed, one / (one + beside), 1e-5),
           "a red enemy moves it more than a yellow one: " + Number(before) + " -> " + Number(withYellow) +
               " (yellow), " + Number(withRed) + " (red)");
 
@@ -808,7 +816,7 @@ void TestBalance()
     hurt[1].healthShare = 0.5f;
     std::vector<BalanceEntry> dead = two;
     dead[1].healthShare = 0.0f;
-    Check(LocalBalance(hurt, v) < before && Near(LocalBalance(dead, v), 0.5),
+    Check(LocalBalance(hurt, 40, v) < before && Near(LocalBalance(dead, 40, v), 0.5),
           "a hurt ally counts less, a dead one not at all");
 
     bool monotone = true;

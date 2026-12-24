@@ -416,7 +416,7 @@ Around LookAround(PlayerbotAI* botAI, Player* bot, EnthusiasmValues const& value
             StandsWith(colour, bot->GetExactDist(player), player->IsPvP(), bot->IsInSameGroupWith(player), values))
             ++around.allies;
     }
-    around.balance = LocalBalance(entries, values);
+    around.balance = LocalBalance(entries, level, values);
     return around;
 }
 
