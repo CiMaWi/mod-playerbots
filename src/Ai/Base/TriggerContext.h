@@ -11,7 +11,6 @@
 #include "BotStateTriggers.h"
 #include "ControlStrategy.h"
 #include "CureTriggers.h"
-#include "DispelStrategy.h"
 #include "FishingTriggers.h"
 #include "GenericTriggers.h"
 #include "GroupProvisions.h"
@@ -118,7 +117,6 @@ public:
         creators["not dps target active"] = &TriggerContext::not_dps_target_active;
         creators["cc ready"] = &TriggerContext::cc_ready;
         creators["own cc target"] = &TriggerContext::own_cc_target;
-        creators["dispel cc on party"] = &TriggerContext::dispel_cc_on_party;
         creators["search hidden"] = &TriggerContext::search_hidden;
         creators["world pvp retreat"] = &TriggerContext::world_pvp_retreat;
         creators["enemy keeps away"] = [](PlayerbotAI* botAI) { return new EnemyKeepsAwayTrigger(botAI); };
@@ -395,7 +393,6 @@ private:
     static Trigger* not_dps_target_active(PlayerbotAI* botAI) { return new NotDpsTargetActiveTrigger(botAI); }
     static Trigger* cc_ready(PlayerbotAI* botAI) { return new CcReadyTrigger(botAI); }
     static Trigger* own_cc_target(PlayerbotAI* botAI) { return new OwnCcTargetTrigger(botAI); }
-    static Trigger* dispel_cc_on_party(PlayerbotAI* botAI) { return new DispelCcOnPartyTrigger(botAI); }
     static Trigger* search_hidden(PlayerbotAI* botAI) { return new SearchHiddenTrigger(botAI); }
     static Trigger* world_pvp_retreat(PlayerbotAI* botAI) { return new WorldPvpRetreatTrigger(botAI); }
     static Trigger* fight_lost(PlayerbotAI* botAI) { return new FightLostTrigger(botAI); }

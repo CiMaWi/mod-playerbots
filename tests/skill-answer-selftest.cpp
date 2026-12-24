@@ -228,7 +228,6 @@ ActionAnswer OldAnswer(std::string const& name)
         {"lichborne", C::CrowdControlBreak},
         {"hand of freedom", C::CrowdControlBreak},
         {"master's call", C::CrowdControlBreak},
-        {"dispel cc on party", C::Dispel},
         {"dps assist", C::TargetSwitch},
         {"tank assist", C::TargetSwitch},
         {"attack enemy player", C::TargetSwitch},
@@ -538,9 +537,9 @@ void TestRules()
           "Arcane Torrent for its power and a form that lowers threat do not wait, a threat drop does");
 
     bool names = true;
-    for (char const* const action : {"dps assist", "tank assist", "attack enemy player", "attack enemy flag carrier",
-                                     "cc retarget", "avoid aoe", "team cc", "dispel cc on party", "attack",
-                                     "attack my target", "strike totem", "search hidden", "healthstone", "flee"})
+    for (char const* const action :
+         {"dps assist", "tank assist", "attack enemy player", "attack enemy flag carrier", "cc retarget", "avoid aoe",
+          "team cc", "attack", "attack my target", "strike totem", "search hidden", "healthstone", "flee"})
         names = names && OfName(action) == OldAnswer(action);
     Check(names, "what is no spell answers as before");
 }

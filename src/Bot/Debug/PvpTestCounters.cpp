@@ -97,15 +97,6 @@ uint32 GetPvpTestCastGroup(SpellInfo const* spellInfo)
 
 void PlayerbotAI::SetPvpTestCounting(bool on)
 {
-    // G5c-c: an open hold episode never spans two records (a forced Interrupt mask ends here, so the match end's own
-    // close may never run); not counted
-    if (tactics->interruptState)
-    {
-        uint32 const nowMs = getMSTime();
-        uint32 const heldMs = tactics->interruptState->Hold.HeldMs(nowMs);
-        NoteInterruptHoldEnd(this, tactics->interruptState->EndMatch(), heldMs, "match", nowMs, false);
-    }
-
     if (on)
     {
         // The block before the flag: a count that sees the flag finds it

@@ -151,8 +151,6 @@ constexpr ActionAnswer OfName(std::string_view action)
         return LEAVE_GROUND;
     if (action == "team cc")
         return CONTROL;
-    if (action == "dispel cc on party")
-        return DISPEL;
     return NO_ANSWER;
 }
 }  // namespace AnswerRowRules

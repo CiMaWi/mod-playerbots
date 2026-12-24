@@ -8,12 +8,10 @@
 
 #include <algorithm>
 
-#include "ArenaInterrupt.h"
 #include "Battleground.h"
 #include "BotTacticsInternal.h"
 #include "CcState.h"
 #include "FocusBasics.h"
-#include "FocusTargetState.h"
 #include "Group.h"
 #include "LoneKeys.h"
 #include "MapMgr.h"
@@ -108,14 +106,6 @@ void BotTactics::SetSkill(uint8 skill)
         FillParams(*pathState, skill, attributes, effort);
 }
 
-FocusTargetState& BotTactics::GetFocusTarget()
-{
-    if (!focusTarget)
-        focusTarget = std::make_unique<FocusTargetState>();
-
-    return *focusTarget;
-}
-
 CcBotState& BotTactics::GetCcState()
 {
     if (!ccState)
@@ -125,14 +115,6 @@ CcBotState& BotTactics::GetCcState()
     }
 
     return *ccState;
-}
-
-InterruptBotState& BotTactics::GetInterruptState()
-{
-    if (!interruptState)
-        interruptState = std::make_unique<InterruptBotState>();
-
-    return *interruptState;
 }
 
 FakeBotState& BotTactics::GetFakeState()
@@ -229,7 +211,7 @@ bool BotTactics::OnCheck(uint32 nowMs, bool busyModel, TacticContext probed)
     PlayerbotAIConfig const& config = sPlayerbotAIConfig;
     TacticCheckInputs inputs;
     inputs.Counting = botAI->IsPvpTestCounting();
-    inputs.Leftover = opponentMemory.MatchId != 0 || (focusTarget && focusTarget->Pick.Guid != 0);
+    inputs.Leftover = opponentMemory.MatchId != 0;
     inputs.Mask = botAI->GetTacticMask();
     inputs.Stored = botAI->GetTacticContext();
     inputs.Probed = probed;
@@ -256,14 +238,6 @@ bool BotTactics::OnCheck(uint32 nowMs, bool busyModel, TacticContext probed)
                                                         : nullptr);
         FeedNaturalTrack(botAI, bot, nowMs);
     }
-
-    // G5c-c: the Interrupt tactic's match and the enemies' health trend, only while it follows the kick
-    if (InterruptFollows(sPlayerbotAIConfig.TacticInterrupt))
-        FollowInterruptFight(botAI, bot, nowMs);
-
-    // G4e: the focus target, while the FocusTarget tactic is on here or a focus is left to clear
-    if (botAI->TacticEnabledHere(TacticId::FocusTarget) || (focusTarget && focusTarget->Pick.Guid != 0))
-        FollowFocusTarget(botAI, bot, nowMs);
 
     return true;
 }
@@ -325,22 +299,13 @@ void BotTactics::LogLiveMiss() const
     if (match || opponentMemory.MatchId != 0)
         LOG_INFO("playerbots", "Live miss: ObserveOpponents {}", bot->GetName());
 
-    std::array<bool, TACTIC_FOLLOWER_COUNT> const passes = {
-        config.NaturalTrack.Enable && botAI->TacticEnabledHere(TacticId::Natural),
-        InterruptFollows(config.TacticInterrupt) && botAI->TacticEnabledHere(TacticId::Interrupt),
-        botAI->TacticEnabledHere(TacticId::FocusTarget) || (focusTarget && focusTarget->Pick.Guid != 0)};
-    for (uint32 index = 0; index < TACTIC_FOLLOWER_COUNT; ++index)
-    {
-        if (passes[index])
-            LOG_INFO("playerbots", "Live miss: {} {}", TACTIC_FOLLOWER_NAMES[index], bot->GetName());
-    }
+    if (config.NaturalTrack.Enable && botAI->TacticEnabledHere(TacticId::Natural))
+        LOG_INFO("playerbots", "Live miss: FeedNaturalTrack {}", bot->GetName());
 }
 
 // CastSpell calls AfterCast once the cast is prepared (the hooks before it: TacticHooks.h)
 void BotTactics::AfterCast(uint32 spellId, SpellInfo const* spellInfo, Spell* spell, Unit* target, CastNote const& note)
 {
-    TacticHooks::NoteKick(botAI, bot, target, spellInfo, note);
-
     if (note.counting)
     {
         botAI->CountPvpTestCast(spellId, note.drGroup, note.atImmune);
@@ -367,7 +332,7 @@ void BotTactics::AfterCast(uint32 spellId, SpellInfo const* spellInfo, Spell* sp
                       ccState ? ccState->Params.DrMissPct : 0, static_cast<uint32>(DIMINISHING_LEVEL_IMMUNE), nowMs);
         }
 
-        CountInterruptHit(botAI, target, note.interruptHit, getMSTime());
+        CountInterruptHit(botAI, target, note.interruptHit, note.ownBefore);
         // tactics.ccOnTarget (G4b): the planned CC target is the group's moon in an arena, else the bot's kept one
         if (IsPvpTestCcGroup(note.drGroup) && target != bot)
         {
@@ -382,10 +347,6 @@ void BotTactics::AfterCast(uint32 spellId, SpellInfo const* spellInfo, Spell* sp
                 botAI->CountTactic(TacticCounter::CcOnTarget);
         }
     }
-
-    // G4e: focus and switch actions (the harness's counters, tactics show, the trace line)
-    if (note.notesFocus)
-        NoteFocusAct(botAI, bot, spellInfo, target, note.oldSel, note.ownBefore, note.counting, note.drGroup);
 
     TacticHooks::DecideFake(botAI, bot, spellId);
 

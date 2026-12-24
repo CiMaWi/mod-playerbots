@@ -18,7 +18,6 @@
 
 #include "ArenaCc.h"
 #include "ArenaCcSpells.h"
-#include "ArenaFocusConfig.h"
 #include "ArenaInterrupt.h"
 #include "ArenaInterruptSpells.h"
 #include "BotAttributes.h"
@@ -30,7 +29,6 @@
 #include "ControlStrategy.h"
 #include "EngineRules.h"
 #include "FocusBasics.h"
-#include "FocusTargetState.h"
 #include "Group.h"
 #include "Item.h"
 #include "NaturalCast.h"
@@ -193,23 +191,23 @@ void RunScopeSelftest(ChatHandler* handler)
     check(!ParseTacticScope("Arena,", scope, error), "parse 'Arena,' accepted");
 
     // Mask edits
-    uint32 const dispel = TacticBit(TacticId::Dispel);
+    uint32 const fake = TacticBit(TacticId::Fake);
     uint32 const cc = TacticBit(TacticId::Cc);
     uint32 mask = 0;
-    check(ApplyTacticMaskEdit(dispel | cc, "", mask, error) && mask == 0, "empty edit");
-    check(ApplyTacticMaskEdit(0, "+dispel", mask, error) && mask == dispel, "+dispel");
-    check(ApplyTacticMaskEdit(dispel | cc, "-dispel", mask, error) && mask == cc, "-dispel");
-    check(ApplyTacticMaskEdit(0, "+dispel,+CC", mask, error) && mask == (dispel | cc), "+dispel,+CC");
-    check(ApplyTacticMaskEdit(0, "+dispel,-dispel", mask, error) && mask == 0, "+dispel,-dispel");
+    check(ApplyTacticMaskEdit(fake | cc, "", mask, error) && mask == 0, "empty edit");
+    check(ApplyTacticMaskEdit(0, "+fake", mask, error) && mask == fake, "+fake");
+    check(ApplyTacticMaskEdit(fake | cc, "-fake", mask, error) && mask == cc, "-fake");
+    check(ApplyTacticMaskEdit(0, "+fake,+CC", mask, error) && mask == (fake | cc), "+fake,+CC");
+    check(ApplyTacticMaskEdit(0, "+fake,-fake", mask, error) && mask == 0, "+fake,-fake");
     check(ApplyTacticMaskEdit(0, "+all,-cc", mask, error) && mask == (TACTIC_ALL_MASK & ~cc), "+all,-cc");
     check(ApplyTacticMaskEdit(TACTIC_ALL_MASK, "-all", mask, error) && mask == 0, "-all");
-    check(!ApplyTacticMaskEdit(0, "dispel", mask, error), "edit without sign accepted");
+    check(!ApplyTacticMaskEdit(0, "fake", mask, error), "edit without sign accepted");
     check(!ApplyTacticMaskEdit(0, "+moon", mask, error), "unknown tactic accepted");
-    check(!ApplyTacticMaskEdit(0, "+dispel,,-cc", mask, error), "empty entry accepted");
+    check(!ApplyTacticMaskEdit(0, "+fake,,-cc", mask, error), "empty entry accepted");
     check(FormatTacticMask(0) == "none", "format of the empty mask");
-    check(ParseTacticSet("dispel+CC", mask, error) && mask == (dispel | cc), "set dispel+CC");
-    check(!ParseTacticSet("", mask, error) && !ParseTacticSet("dispel+", mask, error) &&
-              !ParseTacticSet("-cc", mask, error) && !ParseTacticSet("dispel+moon", mask, error),
+    check(ParseTacticSet("fake+CC", mask, error) && mask == (fake | cc), "set fake+CC");
+    check(!ParseTacticSet("", mask, error) && !ParseTacticSet("fake+", mask, error) &&
+              !ParseTacticSet("-cc", mask, error) && !ParseTacticSet("fake+moon", mask, error),
           "a set is names joined by '+': none empty, no sign, no unknown name");
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)
     {
@@ -298,25 +296,10 @@ struct CcReferenceDr
         if (Active[group] && atMs < EndMs[group])
             EndMs[group] = atMs;
     }
-
-    // The CC aura a bot sees on the target: the group whose aura ends last, 0 for none
-    void Visible(uint32 nowMs, uint8& group, uint32& endMs)
-    {
-        Advance(nowMs);
-        group = 0;
-        endMs = 0;
-        for (uint8 index = 1; index < CC_DR_GROUP_COUNT; ++index)
-        {
-            if (Active[index] && (!group || EndMs[index] > endMs))
-            {
-                group = index;
-                endMs = EndMs[index];
-            }
-        }
-    }
 };
 
-// G5b: the Interrupt tactic's pure policy (ArenaInterrupt.h) and its spell facts (ArenaInterruptSpells.h, DBC)
+// What a player sees of a cast: its kind (ArenaInterrupt.h) from the DBC (ArenaInterruptSpells.h), and the cancels the
+// opponent memory counts
 void RunInterruptSelftest(ChatHandler* handler)
 {
     namespace Int = ArenaInterrupt;
@@ -378,7 +361,7 @@ void RunInterruptSelftest(ChatHandler* handler)
               Acore::StringFormat("spell {} interrupts as {}", spellId, static_cast<uint32>(expected)));
     }
 
-    // G5c-c: the kicks aimed at one enemy (the kick spells a match registers); Arcane Torrent (every rank) is none
+    // The kicks aimed at one enemy; Arcane Torrent (every rank) is none
     constexpr std::array<std::pair<uint32, bool>, 12> Aimed = {{{1766, true},
                                                                 {6552, true},
                                                                 {72, true},
@@ -398,143 +381,15 @@ void RunInterruptSelftest(ChatHandler* handler)
               Acore::StringFormat("spell {} is a kick aimed at one enemy: {}", spellId, expected ? "yes" : "no"));
     }
 
-    SpellInfo const* const shieldBash = sSpellMgr->GetSpellInfo(72);
-    check(shieldBash && shieldBash->EquippedItemClass == ITEM_CLASS_ARMOR &&
-              (shieldBash->EquippedItemSubClassMask & (1 << ITEM_SUBCLASS_ARMOR_SHIELD)) != 0,
-          "Shield Bash needs a shield (an Arms warrior without one never registers it)");
-
-    // Score: a heal on a low friend > a CC > a heal > damage > other (none)
-    constexpr uint8 Urgent = 30;
-    check(Int::Score(Int::Kind::Heal, 20, Urgent) > Int::Score(Int::Kind::Cc, 100, Urgent),
-          "a heal on a low friend outranks a CC");
-    check(Int::Score(Int::Kind::Cc, 100, Urgent) > Int::Score(Int::Kind::Heal, 80, Urgent), "a CC outranks a heal");
-    check(Int::Score(Int::Kind::Heal, 80, Urgent) > Int::Score(Int::Kind::Damage, 100, Urgent),
-          "a heal outranks damage");
-    check(Int::Score(Int::Kind::Damage, 100, Urgent) > 0 && Int::Score(Int::Kind::Other, 100, Urgent) == 0,
-          "damage scores, other does not");
-
-    // The deep path: known, then full ability, else Wisdom's deep percent
-    ReactionTypeState types;
-    types.ThinkDeepPercent = 0;
-    check(!Int::UsesDeep(false, true, types, 1), "a bot that does not know the tactic takes the shortcut");
-    check(Int::UsesDeep(true, true, types, 1), "full ability judges");
-    check(!Int::UsesDeep(true, false, types, 1), "deep percent 0 takes the shortcut");
-    types.ThinkDeepPercent = 100;
-    check(Int::UsesDeep(true, false, types, 1), "deep percent 100 judges");
-
-    // The numbers at the conf.dist defaults; skill 0 has the skill-99 ones
-    InterruptConfig const config{};
-    constexpr float Exponent = 1.0f;
-    constexpr uint8 Neutral = 50;
-    constexpr uint8 KnownFromSkill = 50;  // the lab overlay's Playerbots.Tactics.Interrupt.KnownFromSkill
-    Int::Params const p99 = Int::ComputeParams(99, Neutral, 99, Exponent, config);
-    Int::Params const p0 = Int::ComputeParams(0, Neutral, 0, Exponent, config);
-    check(p0.HealShare == p99.HealShare && p0.Sigma == p99.Sigma, "skill 0 has the skill-99 numbers");
-    check(std::fabs(p99.HealShare - config.HealSharePctAtSkill99 / 100.0f) < 0.001f && p99.PatienceShare == 0.0f,
-          "skill 99, Patience 50: the heal share is HealSharePctAtSkill99, no patience share");
-
-    auto const kicksAt = [](Int::Decision const& decision, uint32 elapsedMs)
-    { return decision.Kick && elapsedMs >= decision.CommitMs; };
-    constexpr uint64 Hash = 0x5EEDULL;
-    constexpr uint32 HealMs = 2500;
-    Int::Input heal;
-    heal.CastKind = Int::Kind::Heal;
-    heal.CastMs = HealMs;
-    heal.TargetHpPct = 70;
-    heal.Deep = 99 >= KnownFromSkill;
-    Int::Decision const skilled = Int::Decide(heal, p99, Hash);
-    check(skilled.Kick && !kicksAt(skilled, HealMs / 5),
-          Acore::StringFormat("a heal at 20 % waits at skill 99 (commit at {} ms)", skilled.CommitMs));
-    check(skilled.Why == Int::Reason::Heal, "the skilled kick on a heal is a heal decision");
-    Int::Input weak = heal;
-    weak.Deep = 40 >= KnownFromSkill;
-    Int::Decision const shortcut = Int::Decide(weak, Int::ComputeParams(40, Neutral, 40, Exponent, config), Hash);
-    check(kicksAt(shortcut, HealMs / 5) && shortcut.Why == Int::Reason::Shortcut,
-          "a heal at 20 % is kicked at once at skill 40 (the shortcut)");
-    check(kicksAt(shortcut, 0), "the shortcut kicks from the bar's start (the reaction model times it)");
-
-    Int::Input poly;
-    poly.Deep = true;
-    poly.CastKind = Int::Kind::Cc;
-    poly.CastMs = 1500;
-    check(kicksAt(Int::Decide(poly, p99, Hash), 0), "a polymorph at 0 % is kicked");
-
-    Int::Input fireball;
-    fireball.Deep = true;
-    fireball.CastKind = Int::Kind::Damage;
-    fireball.CastMs = 3000;
-    fireball.HealerInRange = true;
-    Int::Decision const held = Int::Decide(fireball, p99, Hash);
-    check(!held.Kick && held.Why == Int::Reason::HoldForHealer, "a fireball is skipped while a healer is in range");
-    Int::Params noHold = p99;
-    noHold.HoldForHealer = false;
-    check(Int::Decide(fireball, noHold, Hash).Kick, "with HoldForHealer 0 the fireball is kicked");
-    fireball.HealerInRange = false;
-    Int::Decision const unheld = Int::Decide(fireball, p99, Hash);
-    check(unheld.Kick && !kicksAt(unheld, 0) && kicksAt(unheld, 2700),
-          Acore::StringFormat("a fireball without a healer in range is kicked at its share (commit at {} ms)",
-                              unheld.CommitMs));
-
-    Int::Input urgent = heal;
-    urgent.TargetHpPct = 20;
-    Int::Decision const urgentKick = Int::Decide(urgent, p99, Hash);
-    check(kicksAt(urgentKick, HealMs / 10) && urgentKick.Why == Int::Reason::UrgentHeal,
-          "a heal on a friend at 20 % health is kicked at once");
-    Int::Input other;
-    other.Deep = true;
-    other.CastMs = 1500;
-    check(!Int::Decide(other, p99, Hash).Kick, "an other cast gets no kick from a judging bot");
-
-    // Commit shares spread around the configured value (skill 99, Patience 50); skill 50 commits earlier, a patient
-    // bot later
-    constexpr uint32 Draws = 400;
-    auto const meanShare = [&](Int::Input const& input, Int::Params const& params, double* sd, float* low, float* high)
-    {
-        double sum = 0.0;
-        double sumSquares = 0.0;
-        for (uint32 draw = 0; draw < Draws; ++draw)
-        {
-            float const share = Int::Decide(input, params, SplitMix64(1000 + draw)).Share;
-            sum += share;
-            sumSquares += static_cast<double>(share) * share;
-            if (low)
-                *low = std::min(*low, share);
-
-            if (high)
-                *high = std::max(*high, share);
-        }
-
-        double const mean = sum / Draws;
-        if (sd)
-            *sd = std::sqrt(std::max(0.0, sumSquares / Draws - mean * mean));
-
-        return mean;
-    };
-    double sd = 0.0;
-    float low = 1.0f;
-    float high = 0.0f;
-    double const mean = meanShare(heal, p99, &sd, &low, &high);
-    handler->PSendSysMessage(
-        "TACTICS selftest interrupt: heal commit share over {} draws: mean {:.3f}, sd {:.3f}, {:.3f} to {:.3f} "
-        "(configured {:.2f})",
-        Draws, mean, sd, low, high, p99.HealShare);
-    check(std::fabs(mean - p99.HealShare) < 0.03, "the commit shares centre on the configured heal share");
-    check(sd > 0.03, "the commit shares spread");
-    check(high > low && high <= p99.MaxShare + 1e-6f, "the commit shares are not constant and stay below MaxShare");
-    double const mean50 =
-        meanShare(heal, Int::ComputeParams(50, Neutral, 50, Exponent, config), nullptr, nullptr, nullptr);
-    check(mean50 < mean - 0.1, Acore::StringFormat("skill 50 commits earlier ({:.3f})", mean50));
-    double const meanPatient =
-        meanShare(heal, Int::ComputeParams(99, 100, 99, Exponent, config), nullptr, nullptr, nullptr);
-    check(meanPatient > mean + 0.05, Acore::StringFormat("a patient bot commits later ({:.3f})", meanPatient));
-
-    // Three cancels seen from a caster raise a skilled kicker's commit share for that caster
+    // Three cancels seen from a caster: its fake rate
     OpponentMemory memory;
     memory.Clear(1);
     constexpr uint32 Faker = 77;
     constexpr uint32 Honest = 78;
     constexpr uint32 GreaterHeal = 2060;
+    constexpr uint32 HealMs = 2500;
     constexpr uint32 Tolerance = 100;
+    constexpr uint32 MinCasts = 3;
     uint32 nowMs = 10000;
     for (uint32 cast = 0; cast < 3; ++cast)
     {
@@ -549,45 +404,8 @@ void RunInterruptSelftest(ChatHandler* handler)
     OpponentMemorySlot const* const fakerSlot = memory.Find(Faker);
     check(fakerSlot && fakerSlot->CancelsSeen == 3 && fakerSlot->CastsSeen == 3,
           "the memory saw three cancels in three casts");
-    check(
-        memory.FakeRate(Faker, config.CancelMinCasts) == 1.0f && memory.FakeRate(Honest, config.CancelMinCasts) == 0.0f,
-        "fake rate 1 for the faker, 0 for the honest caster");
-    Int::Input fakerHeal = heal;
-    fakerHeal.FakeRate = memory.FakeRate(Faker, config.CancelMinCasts);
-    double const meanFaker = meanShare(fakerHeal, p99, nullptr, nullptr, nullptr);
-    uint32 earlier = 0;
-    for (uint32 draw = 0; draw < Draws; ++draw)
-    {
-        if (Int::Decide(fakerHeal, p99, SplitMix64(1000 + draw)).Share <
-            Int::Decide(heal, p99, SplitMix64(1000 + draw)).Share)
-            ++earlier;
-    }
-
-    check(meanFaker > mean + 0.05,
-          Acore::StringFormat("a skilled kicker waits longer on the faker ({:.3f})", meanFaker));
-    check(earlier == 0, Acore::StringFormat("no draw commits earlier on the faker ({} did)", earlier));
-
-    // The decision slots: a pushed-back bar is the same cast, the newest per enemy, the slot asked longest ago goes
-    InterruptBotState state;
-    InterruptCastSlot& first = state.Take(100);
-    first.Guid = 5;
-    first.SpellId = GreaterHeal;
-    first.StartMs = 100;
-    first.SeenMs = 100;
-    check(state.Find(5, GreaterHeal, 400, HealMs / 2) == &first, "a pushed-back bar is the same cast");
-    check(state.Find(5, GreaterHeal, 3000, HealMs / 2) == nullptr, "a new bar of the same spell is a new cast");
-    InterruptCastSlot& second = state.Take(200);
-    second.Guid = 5;
-    second.SpellId = GreaterHeal;
-    second.StartMs = 3000;
-    second.SeenMs = 200;
-    check(state.Latest(5) == &second, "the enemy's newest decision is its latest cast");
-    state.Take(300).Guid = 6;
-    state.Slots[2].SeenMs = 300;
-    state.Take(400).Guid = 7;
-    state.Slots[3].SeenMs = 400;
-    check(&state.Take(5000) == &state.Slots[0], "a full table gives up the slot asked longest ago");
-
+    check(memory.FakeRate(Faker, MinCasts) == 1.0f && memory.FakeRate(Honest, MinCasts) == 0.0f,
+          "fake rate 1 for the faker, 0 for the honest caster");
     handler->PSendSysMessage("TACTICS selftest interrupt: {} ({} checks, {} failed)", failures ? "FAIL" : "PASS",
                              checks, failures);
 }
@@ -728,16 +546,8 @@ void RunCcSelftest(ChatHandler* handler)
     input.Levels[Fear] = 1;
     fresher = fresher && PickCc(input, synthetic, aware) == Polymorph;
     check(fresher, "a DR-aware bot does not prefer the group with less DR");
-    input.Levels = {};
-    input.ActiveGroup = Fear;
-    bool alternates = PickCc(input, synthetic, aware) == Polymorph;
-    input.ActiveGroup = Disorient;
-    alternates = alternates && PickCc(input, synthetic, aware) == FearOption;
     input.ReadyMask = CcOptionBit(Polymorph);
-    alternates =
-        alternates && PickCc(input, synthetic, aware) == CC_NO_ROW && PickCc(input, synthetic, unaware) == Polymorph;
-    check(alternates, "a DR-aware bot casts the DR group already on the target");
-    input.ActiveGroup = 0;
+    input.Levels = {};
     input.Levels[Disorient] = 2;
     check(PickCc(input, synthetic, aware) == CC_NO_ROW && PickCc(input, synthetic, unaware) == Polymorph,
           "a DR-aware bot casts a third CC of a group (a quarter of its duration)");
@@ -748,7 +558,6 @@ void RunCcSelftest(ChatHandler* handler)
     undead.ReadyMask = CcOptionBit(Shackle);
     undead.DistanceYards = 10.0f;
     bool playerOnly = PickCc(undead, synthetic, aware) == CC_NO_ROW;
-    undead.TargetIsPlayer = false;
     undead.CreatureType = CREATURE_TYPE_BEAST;
     playerOnly = playerOnly && PickCc(undead, synthetic, aware) == CC_NO_ROW;
     undead.CreatureType = CREATURE_TYPE_UNDEAD;
@@ -797,119 +606,6 @@ void RunCcSelftest(ChatHandler* handler)
     howl.ReadyMask = CcOptionBit(FearOption) | CcOptionBit(Polymorph);
     howls = howls && PickCc(howl, synthetic, aware) == Polymorph;
     check(howls, "howl of terror is not picked before fear when instant or near two enemies, or is picked otherwise");
-
-    // 4. ChainDue: at once on a free target, never over the partner's cast, castMs + leadMs before the end
-    CcChainView view;
-    bool chain = ChainDue(view, 1500, 300, false);
-    view.PartnerCastPending = true;
-    chain = chain && !ChainDue(view, 1500, 300, true);
-    view.PartnerCastPending = false;
-    view.AuraOnTarget = true;
-    view.RemainingMs = 1801;
-    chain = chain && !ChainDue(view, 1500, 300, true);
-    view.RemainingMs = 1800;
-    chain = chain && ChainDue(view, 1500, 300, true) && !ChainDue(view, 1500, 300, false);
-    check(chain, "ChainDue does not start castMs + leadMs before the end, or chains over the partner's cast");
-
-    // 5. Two bots at skill 99 control one healer for 60 s in 100 ms ticks: the mage's polymorph and the warlock's fear,
-    // each bot with its own memory of the CC it saw land, the world as the core's rules
-    {
-        constexpr uint64 Healer = 9001;
-        constexpr uint32 Tick = 100;
-        constexpr uint32 Length = 60000;
-        struct TimelineBot
-        {
-            uint64 Guid = 0;
-            int8 Option = CC_NO_ROW;
-            DrMemory Memory;
-            bool Casting = false;
-            uint32 LandMs = 0;
-        };
-        std::array<TimelineBot, 2> bots;
-        bots[0].Guid = 101;
-        bots[0].Option = Polymorph;
-        bots[1].Guid = 102;
-        bots[1].Option = FearOption;
-        CcReferenceDr world;
-        uint32 landings = 0;
-        uint32 chained = 0;
-        bool immune = false;
-        bool third = false;
-        bool gap = false;
-        bool sameGroup = false;
-        bool memoryWrong = false;
-        for (uint32 now = 0; now <= Length; now += Tick)
-        {
-            for (TimelineBot& bot : bots)
-            {
-                if (!bot.Casting || now < bot.LandMs)
-                    continue;
-
-                bot.Casting = false;
-                CcSpellData const& spell = synthetic[bot.Option];
-                uint8 activeGroup = 0;
-                uint32 activeEnd = 0;
-                world.Visible(now, activeGroup, activeEnd);
-                if (activeGroup)
-                {
-                    ++chained;
-                    gap = gap || activeEnd - now > aware.ChainLeadMs;
-                    sameGroup = sameGroup || activeGroup == spell.Group;
-                }
-
-                uint8 const level = world.Level(spell.Group, now);
-                for (TimelineBot const& observer : bots)
-                    memoryWrong = memoryWrong || observer.Memory.Level(Healer, spell.Group, now) != level;
-
-                third = third || level >= 2;
-                uint32 const duration = world.Land(spell, now);
-                immune = immune || !duration;
-                if (!duration)
-                    continue;
-
-                ++landings;
-                for (TimelineBot& observer : bots)
-                    observer.Memory.Observe(Healer, spell.Group, now, duration, aware.DrMissPct, observer.Guid);
-            }
-
-            for (size_t index = 0; index < bots.size(); ++index)
-            {
-                TimelineBot& bot = bots[index];
-                if (bot.Casting)
-                    continue;
-
-                CcPickInput pick;
-                pick.ReadyMask = CcOptionBit(bot.Option);
-                pick.DistanceYards = 10.0f;
-                uint32 activeEnd = 0;
-                world.Visible(now, pick.ActiveGroup, activeEnd);
-                pick.Levels = bot.Memory.Levels(Healer, now);
-                int8 const option = PickCc(pick, synthetic, aware);
-                if (option == CC_NO_ROW)
-                    continue;
-
-                CcChainView seen;
-                seen.AuraOnTarget = pick.ActiveGroup != 0;
-                seen.RemainingMs = seen.AuraOnTarget ? activeEnd - now : 0;
-                seen.PartnerCastPending = bots[1 - index].Casting;
-                if (!ChainDue(seen, synthetic[option].CastMs, aware.ChainLeadMs, aware.Chains))
-                    continue;
-
-                immune = immune || pick.Levels[synthetic[option].Group] >= CC_DR_LEVEL_IMMUNE;
-                bot.Casting = true;
-                bot.LandMs = now + synthetic[option].CastMs;
-            }
-        }
-
-        check(landings == 6 && chained == 4,
-              Acore::StringFormat("the two-bot timeline landed {} CC, {} of them chained (expected 6 and 4)", landings,
-                                  chained));
-        check(!immune, "a bot cast at a target its memory or the core holds immune");
-        check(!gap, "a chained CC landed more than the lead before the current one's end");
-        check(!sameGroup, "a chain did not alternate DR groups");
-        check(!third, "a third CC of a group landed before the 15 s reset");
-        check(!memoryWrong, "a bot's memory differed from the core's DR at a landing");
-    }
 
     // 6. The memory itself: the strict 15 s reset after the end, an early end, the cap at immune, the oldest enemy
     // making room
@@ -1101,14 +797,11 @@ void RunCcSelftest(ChatHandler* handler)
     // 10. The parameters over skill and attributes
     {
         CcParams const full = ComputeCcParams(0, BotAttributeValues{}, Linear, config);
-        check(full.DrAware && full.Chains && full.DrMissPct == 0 && full.ChainLeadMs == 300 &&
-                  full.WrongTargetPct == 0 && full.HoldMs == 0,
+        check(full.DrAware && full.DrMissPct == 0 && full.WrongTargetPct == 0 && full.HoldMs == 0,
               "skill 0 is not full ability");
         CcParams const thirty = params(30);
         CcParams const fifty = params(50);
-        check(!thirty.DrAware && !thirty.Chains && fifty.DrAware && !fifty.Chains && fifty.DrMissPct == 20 &&
-                  params(70).Chains,
-              "DR awareness from 40 or chains from 65 do not hold");
+        check(!thirty.DrAware && fifty.DrAware && fifty.DrMissPct == 20, "DR awareness from 40 does not hold");
         BotAttributeValues patient = plain(50);
         patient.Value[static_cast<uint32>(BotAttribute::Patience)] = 100;
         CcParams const holder = ComputeCcParams(50, patient, Linear, config);
@@ -1168,8 +861,8 @@ void RunCcSelftest(ChatHandler* handler)
               "a paladin's table is not its rows at their last ranks, or has another class's row");
     }
 
-    // 13. G4a NOTE 2: TargetIsPlayer (the rows usable on players) apart from DrAsPlayer (the PvP cap and the
-    // player-only DR on a player's pet), and the creature-only rows by creature type
+    // 13. The rows of some creature types by the target's own, a player's form too; DrAsPlayer (the PvP cap and the
+    // player-only DR) on a player's pet
     {
         constexpr int8 Hibernate = CcOptionIndex("hibernate on cc");
         constexpr int8 Banish = CcOptionIndex("banish on cc");
@@ -1184,17 +877,22 @@ void RunCcSelftest(ChatHandler* handler)
             return PickCc(input, pets, aware) == row;
         };
         CcPickInput beastPet;
-        beastPet.TargetIsPlayer = false;
         beastPet.CreatureType = CREATURE_TYPE_BEAST;
         beastPet.DistanceYards = 10.0f;
         CcPickInput demonPet = beastPet;
         demonPet.CreatureType = CREATURE_TYPE_DEMON;
         CcPickInput player;
+        player.CreatureType = CREATURE_TYPE_HUMANOID;
         player.DistanceYards = 10.0f;
+        CcPickInput animalForm = player;
+        animalForm.CreatureType = CREATURE_TYPE_BEAST;
         check(picks(beastPet, Hibernate) && !picks(beastPet, Banish) && picks(beastPet, Polymorph) &&
                   picks(demonPet, Banish) && !picks(demonPet, Hibernate) && !picks(player, Hibernate) &&
                   !picks(player, Banish) && picks(player, Polymorph),
-              "hibernate is not for beasts, banish not for demons, or either is cast on a player");
+              "hibernate is not for beasts, banish not for demons, or either is cast on a player without a form");
+        check(picks(animalForm, Hibernate) && !picks(animalForm, Banish) &&
+                  ExpectedMs(pets[Hibernate], 0, animalForm.DrAsPlayer) == 10000,
+              "a player in an animal form is not hibernated, or not under the cap of players");
         CcPickInput wildBeast = beastPet;
         wildBeast.DrAsPlayer = false;
         check(ExpectedMs(pets[Hibernate], 1, beastPet.DrAsPlayer) == 5000 &&
@@ -1314,51 +1012,7 @@ void RunCcSelftest(ChatHandler* handler)
                                   highBreaks ? "breaks" : "never", low.OwnBreakPct, lowWindows));
     }
 
-    // 18. G4c chain clock: the gap to the team's previous CC on the enemy (negative on top of it, positive after it,
-    // a chain up to CC_CHAIN_WINDOW_MS after its end), the later end kept, an early end, the oldest enemy replaced
-    {
-        CcChainClock clock;
-        int32 gap = 0;
-        uint8 previous = 0;
-        bool none = !clock.Gap(Enemy, 1000, CC_CHAIN_WINDOW_MS, gap, previous);
-        clock.Land(Enemy, Disorient, 1000, 8000);
-        bool const onTop =
-            clock.Gap(Enemy, 8760, CC_CHAIN_WINDOW_MS, gap, previous) && gap == -240 && previous == Disorient;
-        bool const after = clock.Gap(Enemy, 9000 + CC_CHAIN_WINDOW_MS, CC_CHAIN_WINDOW_MS, gap, previous) &&
-                           gap == static_cast<int32>(CC_CHAIN_WINDOW_MS);
-        bool const late = !clock.Gap(Enemy, 9001 + CC_CHAIN_WINDOW_MS, CC_CHAIN_WINDOW_MS, gap, previous);
-        clock.Land(Enemy, Fear, 2000, 2000);
-        bool const kept =
-            clock.Gap(Enemy, 9000, CC_CHAIN_WINDOW_MS, gap, previous) && gap == 0 && previous == Disorient;
-        clock.Ended(Enemy, 5000, 0);
-        bool const early = clock.Gap(Enemy, 5500, CC_CHAIN_WINDOW_MS, gap, previous) && gap == 500;
-        clock.Land(Enemy, Fear, 5500, 4000);
-        bool const next = clock.Gap(Enemy, 9300, CC_CHAIN_WINDOW_MS, gap, previous) && gap == -200 && previous == Fear;
-        for (uint64 other = 1; other <= CC_MEMORY_ENEMIES; ++other)
-            clock.Land(Enemy + other, Stun, 6000 + static_cast<uint32>(other), 1000);
-
-        none = none && !clock.Gap(Enemy, 7000, CC_CHAIN_WINDOW_MS, gap, previous) &&
-               clock.Gap(Enemy + CC_MEMORY_ENEMIES, 7000, CC_CHAIN_WINDOW_MS, gap, previous);
-        check(none && onTop && after && late && kept && early && next,
-              Acore::StringFormat("chain clock: none {} on top {} after {} late {} kept {} early {} next {}", none,
-                                  onTop, after, late, kept, early, next));
-    }
-
-    // 19. G4c: the wake before a chain's moment (0 when due, or waiting on the partner's cast)
-    {
-        CcChainView wait;
-        wait.AuraOnTarget = true;
-        wait.RemainingMs = 1000;
-        bool const early = CcChainWaitMs(wait, 0, 240) == 760 && CcChainWaitMs(wait, 1500, 240) == 0;
-        wait.PartnerCastPending = true;
-        bool const partner = CcChainWaitMs(wait, 0, 240) == 0;
-        wait.PartnerCastPending = false;
-        wait.AuraOnTarget = false;
-        check(early && partner && CcChainWaitMs(wait, 0, 240) == 0,
-              "the chain's wake is not remaining - cast - lead, or wakes while due or on the partner's cast");
-    }
-
-    // 20. G4c: the loss-of-control groups match the rows' kinds (the chains' auras, ccHeldMs)
+    // 20. G4c: the loss-of-control groups match the rows' kinds (ccHeldMs)
     {
         CcSpellTable const& table = GetCcSpellTable();
         std::string mismatches;
@@ -1376,43 +1030,8 @@ void RunCcSelftest(ChatHandler* handler)
               Acore::StringFormat("loss-of-control groups and row kinds differ: {}", mismatches));
     }
 
-    // 22. G4c the chain's choice at skill 80 (chains) and 20 (none): polymorph on the target, the next CC is fear (the
-    // other group), started castMs + lead before the end; with fear immune in the memory no row (the bot waits);
-    // without chains nothing goes on the controlled target
-    {
-        CcParams const high = params(80);
-        CcParams const low = params(20);
-        CcSpellTable table{};
-        table[Polymorph] = makeSpell(Disorient, DRTYPE_PLAYER, 10000, 10000, 1500, 30.0f);
-        table[FearOption] = makeSpell(Fear, DRTYPE_PLAYER, 10000, 10000, 1500, 20.0f);
-        CcPickInput input;
-        input.ReadyMask = CcOptionBit(Polymorph) | CcOptionBit(FearOption);
-        input.DistanceYards = 10.0f;
-        input.ActiveGroup = Disorient;
-        int8 const next = PickCc(input, table, high);
-        CcChainView chainView;
-        chainView.AuraOnTarget = true;
-        chainView.RemainingMs = 1500 + high.ChainLeadMs + 1;
-        bool const notYet = !ChainDue(chainView, 1500, high.ChainLeadMs, high.Chains) &&
-                            CcChainWaitMs(chainView, 1500, high.ChainLeadMs) == 1;
-        chainView.RemainingMs = 1500 + high.ChainLeadMs;
-        bool const due = ChainDue(chainView, 1500, high.ChainLeadMs, high.Chains);
-        input.Levels[Fear] = CC_DR_LEVEL_IMMUNE;
-        int8 const immune = PickCc(input, table, high);
-        bool const lowWaits = !low.Chains && !ChainDue(chainView, 1500, low.ChainLeadMs, low.Chains);
-        check(high.Chains && next == FearOption && notYet && due && immune == CC_NO_ROW && lowWaits,
-              Acore::StringFormat("chain at 80 (lead {} ms): next {}, not yet {}, due {}, fear immune -> {}; at 20 "
-                                  "chains {}",
-                                  high.ChainLeadMs, next == CC_NO_ROW ? "none" : CC_OPTIONS[next].Action, notYet, due,
-                                  immune == CC_NO_ROW ? "none" : CC_OPTIONS[immune].Action, low.Chains));
-        handler->PSendSysMessage(
-            "TACTICS selftest cc: chain lead {} ms at skill 80, {} ms at skill 99; chains from "
-            "skill {}",
-            high.ChainLeadMs, params(99).ChainLeadMs, config.CcChainsFromSkill);
-    }
-
-    // 23. G4c-b DotGuard: with the team's periodic damage on the target no CC that damage breaks (polymorph), a stun
-    // still goes; G4c-a review NOTE 1: a chain (ControlOnly) takes no root
+    // 23. Only what damage does not break asked for (Use::Solid): no CC that damage breaks (polymorph), a stun
+    // still goes; G4c-a review NOTE 1: ControlOnly takes no root
     {
         constexpr int8 Hammer = CcOptionIndex("hammer of justice");
         constexpr int8 Roots = CcOptionIndex("entangling roots on cc");
@@ -1430,125 +1049,46 @@ void RunCcSelftest(ChatHandler* handler)
         int8 const dot = PickCc(input, table, high);
         input.ReadyMask = CcOptionBit(Polymorph);
         int8 const dotOnly = PickCc(input, table, high);
-        CcPickInput chain;
-        chain.ReadyMask = CcOptionBit(Polymorph) | CcOptionBit(Roots);
-        chain.DistanceYards = 10.0f;
-        chain.ActiveGroup = Disorient;
-        int8 const rootFree = PickCc(chain, table, high);
-        chain.ControlOnly = true;
-        int8 const rootChain = PickCc(chain, table, high);
+        CcPickInput moon;
+        moon.ReadyMask = CcOptionBit(Polymorph) | CcOptionBit(Roots);
+        moon.DistanceYards = 10.0f;
+        moon.Levels[Disorient] = CC_DR_LEVEL_IMMUNE;
+        int8 const rootFree = PickCc(moon, table, high);
+        moon.ControlOnly = true;
+        int8 const rootMoon = PickCc(moon, table, high);
         auto const rowName = [](int8 row) { return row == CC_NO_ROW ? "none" : CC_OPTIONS[row].Action; };
         check(
-            clean == Polymorph && dot == Hammer && dotOnly == CC_NO_ROW && rootFree == Roots && rootChain == CC_NO_ROW,
-            Acore::StringFormat("dot guard: clean {}, dot {}, dot with polymorph only {}; chain: root free {}, root "
-                                "in a chain {}",
-                                rowName(clean), rowName(dot), rowName(dotOnly), rowName(rootFree), rowName(rootChain)));
+            clean == Polymorph && dot == Hammer && dotOnly == CC_NO_ROW && rootFree == Roots && rootMoon == CC_NO_ROW,
+            Acore::StringFormat("solid only: clean {}, solid {}, solid with polymorph only {}; root free {}, root "
+                                "with control only {}",
+                                rowName(clean), rowName(dot), rowName(dotOnly), rowName(rootFree), rowName(rootMoon)));
     }
 
-    // 24. G4c-b opponent memory: the dispel mean from OpponentMinEvents dispels, per enemy; trinkets counted; a new
-    // match forgets the old one
+    // 24. G4c-b opponent memory: the dispels and their delays, per enemy; trinkets counted; a new match forgets the
+    // old one
     {
         constexpr uint32 Match = 11;
         CcOpponentMemory memory;
         memory.Dispelled(Match, Enemy, 1000, 100);
-        uint32 const one = memory.DispelMeanMs(Match, Enemy, 2);
         memory.Dispelled(Match, Enemy, 2000, 200);
-        uint32 const two = memory.DispelMeanMs(Match, Enemy, 2);
-        uint32 const other = memory.DispelMeanMs(Match, Enemy + 1, 1);
+        CcOpponentMemory::Slot const* const dispeller = memory.Find(Match, Enemy);
+        bool const dispels = dispeller && dispeller->Dispels == 2 && dispeller->DispelSumMs == 3000 &&
+                             !dispeller->Trinkets && !memory.Find(Match, Enemy + 1);
         memory.Trinketed(Match, Enemy + 1, 300);
         CcOpponentMemory::Slot const* const trinket = memory.Find(Match, Enemy + 1);
         bool const trinketSeen =
             trinket && trinket->Trinkets == 1 && trinket->LastTrinketMs == 300 && !trinket->Dispels;
-        uint32 const otherMatch = memory.DispelMeanMs(Match + 1, Enemy, 1);
+        bool const otherMatch = !memory.Find(Match + 1, Enemy);
         memory.Trinketed(Match + 1, Enemy + 2, 400);
-        uint32 const cleared = memory.DispelMeanMs(Match, Enemy, 1);
-        bool const next = memory.Find(Match + 1, Enemy + 2) && !memory.Find(Match + 1, Enemy);
-        check(one == 0 && two == 1500 && other == 0 && trinketSeen && otherMatch == 0 && cleared == 0 && next,
-              Acore::StringFormat("opponent memory: after one dispel {}, after two {}, other enemy {}, trinket seen "
-                                  "{}, other match {}, after the match changed {}, new match kept {}",
-                                  one, two, other, trinketSeen, otherMatch, cleared, next));
+        bool const next =
+            memory.Find(Match + 1, Enemy + 2) && !memory.Find(Match + 1, Enemy) && !memory.Find(Match, Enemy);
+        check(dispels && trinketSeen && otherMatch && next,
+              Acore::StringFormat("opponent memory: dispels {}, trinket {}, other match {}, new match {}", dispels,
+                                  trinketSeen, otherMatch, next));
     }
 
-    // 25. G4c-b the chain's moment by the memory: the dispel's mean less the margin, counted from the landing; the
-    // aura's end when that comes sooner or nothing is known; due at once between that moment and the dispel's mean
-    // (the aura's end again once the dispel is overdue: 25b)
-    {
-        CcParams const high = params(80);
-        uint32 const unknown = CcChainRemainingMs(8000, 500, 0, 300);
-        uint32 const early = CcChainRemainingMs(8000, 500, 1500, 300);
-        uint32 const late = CcChainRemainingMs(600, 500, 9000, 300);
-        uint32 const overdue = CcChainRemainingMs(8000, 1300, 1500, 300);
-        CcChainView chainView;
-        chainView.AuraOnTarget = true;
-        chainView.RemainingMs = early;
-        bool const castDue = ChainDue(chainView, 1500, high.ChainLeadMs, true);
-        bool const instantWaits = !ChainDue(chainView, 0, high.ChainLeadMs, true) &&
-                                  CcChainWaitMs(chainView, 0, high.ChainLeadMs) == early - high.ChainLeadMs;
-        check(unknown == 8000 && early == 700 && late == 600 && overdue == 0 && castDue && instantWaits,
-              Acore::StringFormat("chain by memory: unknown {}, early {}, late {}, overdue {}; a 1.5 s cast due {}, an "
-                                  "instant waits {}",
-                                  unknown, early, late, overdue, castDue, instantWaits));
-    }
-
-    // 25b. G4c-c (G4c-b review NOTE 1): a dispel that does not come this time; past the remembered dispel moment the
-    // aura's end counts again, so the chain waits for it (lead before the end) instead of casting at once. G4c-d: the
-    // moment is the mean plus the margin, so the due window (mean - margin to mean + margin) outlasts a reaction
-    {
-        CcParams const high = params(80);
-        uint32 const atMean = CcChainRemainingMs(6500, 1500, 1500, 300);
-        uint32 const inMargin = CcChainRemainingMs(6400, 1700, 1500, 300);
-        uint32 const absent = CcChainRemainingMs(6400, 1900, 1500, 300);
-        CcChainView chainView;
-        chainView.AuraOnTarget = true;
-        chainView.RemainingMs = absent;
-        bool const castWaits = !ChainDue(chainView, 1500, high.ChainLeadMs, true) &&
-                               CcChainWaitMs(chainView, 1500, high.ChainLeadMs) == absent - 1500 - high.ChainLeadMs;
-        chainView.RemainingMs = 1500 + high.ChainLeadMs;
-        bool const dueAtEnd = ChainDue(chainView, 1500, high.ChainLeadMs, true);
-        check(atMean == 0 && inMargin == 0 && absent == 6400 && castWaits && dueAtEnd,
-              Acore::StringFormat("chain by memory, dispel absent: at the mean {}, within the margin after it {}, "
-                                  "past it {}; a 1.5 s cast waits {}, due lead before the end {}",
-                                  atMean, inMargin, absent, castWaits, dueAtEnd));
-    }
-
-    // 25c. G4c-d: a chain onto the team's cyclone lands AfterMs after its end (a 1.5 s cast starts castMs - AfterMs
-    // before it, an instant only once it is over; CcLandsInImmunity holds a cast that would land inside it); the
-    // bot's learned delay (ReactMs) moves the moment sooner; the busy guard holds a cast or global cooldown that ends
-    // after the moment; the delay is learned wholly from the first chain, then by a quarter
-    {
-        CcChainView view;
-        view.AuraOnTarget = true;
-        view.ImmuneUntilEnd = true;
-        view.AfterMs = 100;
-        view.RemainingMs = 2000;
-        bool const cycloneWaits = !ChainDue(view, 1500, 242, true) && CcChainWaitMs(view, 1500, 242) == 600;
-        view.RemainingMs = 1400;
-        bool const cycloneDue = ChainDue(view, 1500, 242, true);
-        view.RemainingMs = 1;
-        bool const instantWaits = !ChainDue(view, 0, 242, true) && CcChainWaitMs(view, 0, 242) == 1;
-        bool const held =
-            CcLandsInImmunity(1000, 0, 1100) && !CcLandsInImmunity(1000, 1500, 2400) && !CcLandsInImmunity(1000, 0, 0);
-        view.ImmuneUntilEnd = false;
-        view.ReactMs = 700;
-        view.RemainingMs = 1500 + 700 + 242;
-        bool const reactDue = ChainDue(view, 1500, 242, true);
-        view.RemainingMs += 1;
-        bool const reactWaits = !ChainDue(view, 1500, 242, true) && CcChainWaitMs(view, 1500, 242) == 1;
-        bool const guard = CcChainBlocksCast(1000, 1000, 1500) && CcChainBlocksCast(2000, 1000, 1) &&
-                           !CcChainBlocksCast(1000, 2600, 1500) && CcChainBlocksCast(1000, 2499, 1500) &&
-                           !CcChainBlocksCast(1000, 1000, 0);
-        uint32 const first = CcLearnChainReactMs(300, 800, false);
-        uint32 const next = CcLearnChainReactMs(800, 400, true);
-        check(cycloneWaits && cycloneDue && instantWaits && held && reactDue && reactWaits && guard && first == 800 &&
-                  next == 700,
-              Acore::StringFormat("chain timing: cyclone waits {}, due {}, instant waits {}, held in immunity {}; "
-                                  "reaction allowance due {}, waits {}; busy guard {}; learned delay {} then {}",
-                                  cycloneWaits, cycloneDue, instantWaits, held, reactDue, reactWaits, guard, first,
-                                  next));
-    }
-
-    // 26. G4c-b AoE guard: the areas read from the spell store (around the caster, at the target, a cone, a chain;
-    // none for a single target or a DoT) and the cover test with the margin
+    // 26. The areas read from the spell store (around the caster, at the target, a cone, a chain; none for a single
+    // target or a DoT)
     {
         struct AreaCase
         {
@@ -1581,20 +1121,11 @@ void RunCcSelftest(ChatHandler* handler)
                     Acore::StringFormat("{}{} {:.1f} yd", radii.empty() ? "" : ", ", area.SpellId, found.RadiusYards);
         }
 
-        check(wrong.empty(), "aoe guard areas: " + wrong);
-        CcSpellArea const nova{CcAreaCentre::Caster, 10.0f};
-        CcSpellArea const cone{CcAreaCentre::Cone, 10.0f};
-        CcSpellArea const blizzard{CcAreaCentre::Target, 8.0f};
-        bool const covers =
-            CcAreaCovers(nova, 2.0f, 11.5f, 30.0f, false) && !CcAreaCovers(nova, 2.0f, 12.5f, 0.0f, true) &&
-            CcAreaCovers(cone, 2.0f, 5.0f, 30.0f, true) && !CcAreaCovers(cone, 2.0f, 5.0f, 30.0f, false) &&
-            CcAreaCovers(blizzard, 2.0f, 40.0f, 9.5f, false) && !CcAreaCovers(blizzard, 2.0f, 1.0f, 10.5f, true) &&
-            !CcAreaCovers(CcSpellArea{}, 2.0f, 0.0f, 0.0f, true);
-        check(covers, "aoe guard cover test");
-        handler->PSendSysMessage("TACTICS selftest cc: aoe guard radii [{}]", radii);
+        check(wrong.empty(), "spell areas: " + wrong);
+        handler->PSendSysMessage("TACTICS selftest cc: spell area radii [{}]", radii);
     }
 
-    // 9. G5a: the aura -> kind table, the dispel pick, the cleansers' spells and the opponent memory's trinket uses
+    // 9. G5a: the aura -> kind table and the opponent memory's trinket uses
     {
         auto const m = [](uint32 mechanic) { return CcMechanicBit(mechanic); };
         struct KindCase
@@ -1630,60 +1161,6 @@ void RunCcSelftest(ChatHandler* handler)
                                       static_cast<uint32>(kind)));
         }
 
-        auto const pick = [](std::vector<CcDispelCandidate> const& members)
-        {
-            int32 chosen = -1;
-            CcDispelCandidate best;
-            for (size_t index = 0; index < members.size(); ++index)
-            {
-                if (CcDispelBetter(members[index], best))
-                {
-                    best = members[index];
-                    chosen = static_cast<int32>(index);
-                }
-            }
-
-            return chosen;
-        };
-        CcDispelCandidate const none;
-        CcDispelCandidate const rooted{true, CcKind::Root};
-        CcDispelCandidate const polied{true, CcKind::Incapacitate};
-        CcDispelCandidate const feared{true, CcKind::Fear};
-        CcDispelCandidate const snared{true, CcKind::Snare};
-        CcDispelCandidate const stunned{true, CcKind::Stun};
-        check(pick({rooted, none}) == 0, "the bot's own root is not dispelled");
-        check(pick({rooted, polied}) == 1, "the bot's root before a partner's polymorph");
-        check(pick({none, polied, feared}) == 1, "not the first partner's loss of control");
-        check(pick({none, snared}) == -1, "a snare is dispelled");
-        check(pick({none, none}) == -1, "nothing to dispel gives a pick");
-        check(pick({none, rooted, stunned}) == 2, "a root before a stun");
-
-        CcCleanserSpells priest;
-        priest.DispelMagic = true;
-        CcCleanserSpells paladin;
-        paladin.Cleanse = true;
-        CcCleanserSpells purifier;
-        purifier.Purify = true;
-        CcCleanserSpells shaman;
-        shaman.CleanseSpirit = true;
-        auto const is = [](char const* spell, std::string_view name)
-        { return spell && std::string_view(spell) == name; };
-        check(is(CcDispelSpellFor(CLASS_PRIEST, DISPEL_MAGIC, priest), "dispel magic") &&
-                  !CcDispelSpellFor(CLASS_PRIEST, DISPEL_CURSE, priest),
-              "priest: polymorph no or hex yes");
-        check(is(CcDispelSpellFor(CLASS_SHAMAN, DISPEL_CURSE, shaman), "cleanse spirit") &&
-                  !CcDispelSpellFor(CLASS_SHAMAN, DISPEL_MAGIC, shaman),
-              "shaman: hex no or polymorph yes");
-        check(is(CcDispelSpellFor(CLASS_PALADIN, DISPEL_MAGIC, paladin), "cleanse") &&
-                  is(CcDispelSpellFor(CLASS_PALADIN, DISPEL_POISON, paladin), "cleanse") &&
-                  is(CcDispelSpellFor(CLASS_PALADIN, DISPEL_POISON, purifier), "purify") &&
-                  !CcDispelSpellFor(CLASS_PALADIN, DISPEL_MAGIC, purifier),
-              "paladin: cleanse or purify table");
-        check(!CcDispelSpellFor(CLASS_PRIEST, DISPEL_POISON, priest) &&
-                  !CcDispelSpellFor(CLASS_MAGE, DISPEL_MAGIC, priest) &&
-                  !CcDispelSpellFor(CLASS_SHAMAN, DISPEL_NONE, shaman),
-              "a priest frees wyvern sting, or a mage or an undispellable CC is freed");
-
         constexpr uint32 TrinketMatch = 77;
         CcOpponentMemory memory;
         bool const first = memory.Trinketed(TrinketMatch, Enemy, 1000);
@@ -1699,29 +1176,7 @@ void RunCcSelftest(ChatHandler* handler)
         check(!memory.Find(TrinketMatch, Enemy), "a new match keeps the last match's trinkets");
     }
 
-    // 10. A dispel counted when its CC goes (7 checks; G5a review)
-    {
-        CcPendingDispel pending;
-        pending.Target = Enemy;
-        pending.AuraSpell = 118;
-        pending.CastMs = 1000;
-        pending.Spell = "dispel magic";
-        check(CcDispelFreed(pending, Enemy, 118, true, 1500, CC_DISPEL_CONFIRM_MS), "the dispelled CC is not counted");
-        check(!CcDispelFreed(pending, Enemy, 118, false, 1500, CC_DISPEL_CONFIRM_MS), "an expiry counts as a dispel");
-        check(!CcDispelFreed(pending, Enemy, 12826, true, 1500, CC_DISPEL_CONFIRM_MS),
-              "another debuff dispelled counts the CC");
-        check(!CcDispelFreed(pending, Enemy + 1, 118, true, 1500, CC_DISPEL_CONFIRM_MS), "another member's CC counts");
-        check(CcDispelFreed(pending, Enemy, 118, true, 1000 + CC_DISPEL_CONFIRM_MS, CC_DISPEL_CONFIRM_MS) &&
-                  !CcDispelFreed(pending, Enemy, 118, true, 1001 + CC_DISPEL_CONFIRM_MS, CC_DISPEL_CONFIRM_MS),
-              "the confirm window's end");
-        check(!CcDispelFreed(CcPendingDispel(), 0, 0, true, 0, CC_DISPEL_CONFIRM_MS), "no cast counts a dispel");
-        CcPendingDispel wrapped = pending;
-        wrapped.CastMs = 0xFFFFFF00u;
-        check(CcDispelFreed(wrapped, Enemy, 118, true, 0x100u, CC_DISPEL_CONFIRM_MS),
-              "the clock's wrap loses the dispel");
-    }
-
-    // 27. G4d: the twelve rows that had none (their classes and the core's DR groups), hungering cold's aura (a
+    // 27. G4d: the thirteen rows that had none (their classes and the core's DR groups), hungering cold's aura (a
     // database script casts it), bash and maim only in their forms, the self-centred reach, the 64-bit row masks
     {
         struct NewRow
@@ -1730,7 +1185,7 @@ void RunCcSelftest(ChatHandler* handler)
             uint8 PlayerClass;
             uint8 Group;
         };
-        static constexpr std::array<NewRow, 12> NewRows = {{
+        static constexpr std::array<NewRow, 13> NewRows = {{
             {"hex", CLASS_SHAMAN, DIMINISHING_DISORIENT},
             {"howl of terror", CLASS_WARLOCK, DIMINISHING_FEAR},
             {"death coil", CLASS_WARLOCK, DIMINISHING_HORROR},
@@ -1743,8 +1198,9 @@ void RunCcSelftest(ChatHandler* handler)
             {"hungering cold", CLASS_DEATH_KNIGHT, DIMINISHING_DISORIENT},
             {"bash", CLASS_DRUID, DIMINISHING_CONTROLLED_STUN},
             {"maim", CLASS_DRUID, DIMINISHING_CONTROLLED_STUN},
+            {"freezing arrow", CLASS_HUNTER, DIMINISHING_DISORIENT},
         }};
-        bool present = CC_OPTION_COUNT == 30;
+        bool present = CC_OPTION_COUNT == 31;
         std::string missing;
         std::string groups;
         for (NewRow const& expected : NewRows)
@@ -1762,7 +1218,7 @@ void RunCcSelftest(ChatHandler* handler)
                                               groupName(spells[row].Group), groupName(expected.Group));
         }
 
-        check(present, Acore::StringFormat("not 30 rows, or a G4d row is missing or in another class: {}", missing));
+        check(present, Acore::StringFormat("not 31 rows, or a G4d row is missing or in another class: {}", missing));
         check(groups.empty(), Acore::StringFormat("a G4d row's DR group differs from the plan's: {}", groups));
 
         constexpr int8 Hex = CcOptionIndex("hex");
@@ -1779,6 +1235,12 @@ void RunCcSelftest(ChatHandler* handler)
                   GetCcAuraSpell(sSpellMgr->GetSpellInfo(CC_OPTIONS[Cold].SpellId)) == sSpellMgr->GetSpellInfo(51209),
               Acore::StringFormat("hungering cold's aura is spell {} for {} ms (51209 for 10000 expected)",
                                   spells[Cold].AuraSpellId, spells[Cold].BaseMs));
+
+        constexpr int8 Arrow = CcOptionIndex("freezing arrow");
+        static_assert(Arrow != CC_NO_ROW, "freezing arrow is in CC_OPTIONS");
+        check(spells[Arrow].AuraSpellId == 60210 && spells[Arrow].PvpCapMs == 10000 && spells[Arrow].RangeYards > 30.0f,
+              Acore::StringFormat("freezing arrow's aura is spell {}, {} ms on a player, range {:.0f} yd",
+                                  spells[Arrow].AuraSpellId, spells[Arrow].PvpCapMs, spells[Arrow].RangeYards));
 
         // G4d-a review NOTE 1: the shout's target gets only 20511 (the core's script), so its own landing matches
         constexpr int8 Shout = CcOptionIndex("intimidating shout");
@@ -2062,61 +1524,6 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
 
     uint32 const nowMs = getMSTime();
     auto const nameOf = [](ObjectGuid guid) { return guid.IsEmpty() ? std::string("none") : GuidName(guid); };
-    // The Interrupt tactic (G5b): the numbers at the bot's skill and Patience, and its decisions so far
-    {
-        PlayerbotAIConfig const& config = sPlayerbotAIConfig;
-        ArenaInterrupt::Params const interrupt = ArenaInterrupt::ComputeParams(
-            botAI->GetPvpSkill(), botAI->GetBotSkill().GetAttribute(BotAttribute::Patience),
-            botAI->GetBotSkill().GetAttribute(BotAttribute::Knowledge), config.SkillGate.CurveExponent,
-            config.TacticInterrupt);
-        InterruptBotState const& decisions = botAI->GetTactics().GetInterruptState();
-        handler->PSendSysMessage(
-            "  interrupt: {}; heal share {:.2f}, damage {:.2f}, cc {:.2f}, sigma {:.2f}, patience {:+.2f}; judged heal "
-            "{} "
-            "cc {} damage {} other {}, shortcuts {}, skipped {}, kicks let go {}",
-            botAI->TacticEnabledHere(TacticId::Interrupt) ? "on here" : "off here", interrupt.HealShare,
-            interrupt.DamageShare, interrupt.CcShare, interrupt.Sigma, interrupt.PatienceShare,
-            decisions.Decided[static_cast<uint32>(ArenaInterrupt::Kind::Heal)],
-            decisions.Decided[static_cast<uint32>(ArenaInterrupt::Kind::Cc)],
-            decisions.Decided[static_cast<uint32>(ArenaInterrupt::Kind::Damage)],
-            decisions.Decided[static_cast<uint32>(ArenaInterrupt::Kind::Other)], decisions.Shortcuts, decisions.Skips,
-            decisions.Kicks);
-        // G5c-c: the hold policy's numbers at the bot's Knowledge and Patience, the window's reaction, the episodes
-        uint32 const windowMs =
-            ArenaInterrupt::HoldReactionMs(reaction, botAI->GetBotSkill().GetReactionTypes(), ReactionEase::Common,
-                                           timing.PingMs + timing.DisplayMs, timing.MinMs);
-        bool const kickReady = decisions.KickReady(nowMs);
-        handler->PSendSysMessage(
-            "  interrupt hold: policy {}; use {:.2f}, attention {:.0f} ms; know {:.2f}, dilution {:.2f}, trend {:.0f} "
-            "ms, longest hold {} ms, window reaction {} ms; held {}, episodes {} (paid {}, vain {}, missed {}, expired "
-            "{}){}; kick {} {} ms, kick spells {}",
-            interrupt.Hold.Enable ? 1 : 0, interrupt.UseShare, interrupt.AttentionMs, interrupt.Hold.KnowShare,
-            interrupt.Hold.KnowDilution, interrupt.Hold.TrendMs, interrupt.Hold.MaxHoldMs, windowMs, decisions.Holds,
-            decisions.HoldEpisodes, decisions.HoldsPaid, decisions.HoldsVain, decisions.HoldsMissed,
-            decisions.HoldsExpired, decisions.Hold.Active ? ", one open" : "", kickReady ? "ready for" : "ready in",
-            kickReady ? decisions.KickReadyMs(nowMs) : decisions.KickReadyAtMs - nowMs,
-            std::count_if(decisions.KickSpells.begin(), decisions.KickSpells.end(),
-                          [](InterruptKickSpell const& kick) { return kick.SpellId != 0; }));
-    }
-    // G4e: the focus target (the Dexterity gate, the moon's share by Teamwork, the pick and the actions on it)
-    {
-        PlayerbotAIConfig const& config = sPlayerbotAIConfig;
-        FocusTargetState const& target = botAI->GetTactics().GetFocusTarget();
-        uint8 const dexterity = botAI->GetBotSkill().GetAttribute(BotAttribute::Dexterity);
-        uint8 const threshold = REACTION_PARAMS.Ease.FocusDexterity;
-        uint8 const teamwork =
-            botAI->GetPvpSkill() == 0 ? 99 : botAI->GetBotSkill().GetAttribute(BotAttribute::Teamwork);
-        handler->PSendSysMessage(
-            "  focus target: {}, capable {} (dexterity {}, threshold {}), moon share {:.2f}; focus {} ({}) for {} ms, "
-            "picks {}; kicks {}, cc {} on it, switch kicks {}",
-            botAI->TacticEnabledHere(TacticId::FocusTarget) ? "on here" : "off here",
-            FocusTargetCapable(botAI->GetPvpSkill(), dexterity, threshold) ? "yes" : "no", dexterity, threshold,
-            FocusMoonShare(teamwork, config.TacticFocus.FocusTargetMoonPctAtTeamwork1,
-                           config.TacticFocus.FocusTargetMoonPctAtTeamwork99),
-            target.Pick.Guid ? GuidName(ObjectGuid(target.Pick.Guid)) : std::string("none"),
-            FocusSourceName(target.Pick.Source), target.Pick.Guid ? getMSTimeDiff(target.Pick.SinceMs, nowMs) : 0u,
-            target.Pick.Picks, target.Kicks, target.Ccs, target.SwitchKicks);
-    }
     // G5e: the Fake tactic (its numbers, what it decided, cancelled and baited, the kicks it saw)
     {
         FakeBotState const& fake = botAI->GetTactics().GetFakeState();
@@ -2188,18 +1595,11 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
     }
 
     handler->PSendSysMessage(
-        "  cc: dr aware {}, chains {}, wrong target {} %, own break {} %, hold {} ms; rows [{}]; target {}; last pick "
+        "  cc: dr aware {}, wrong target {} %, own break {} %, hold {} ms; rows [{}]; target {}; last pick "
         "{} on {}; casts {}",
-        cc.Params.DrAware ? "yes" : "no", cc.Params.Chains ? "yes" : "no", cc.Params.WrongTargetPct,
-        cc.Params.OwnBreakPct, cc.Params.HoldMs, ccRows, nameOf(cc.CcTarget),
-        cc.PickRow != CC_NO_ROW ? CC_OPTIONS[cc.PickRow].Action : "none", nameOf(cc.PickTarget), cc.Casts);
-    handler->PSendSysMessage(
-        "  cc chain: {}, lead {} ms, waits {}, chained {}, last gap {} ms, re-cc {}, react {} ms ({}), guard mutes {}",
-        !cc.Params.Chains                           ? "no (skill)"
-        : sPlayerbotAIConfig.TacticCc.CcChainEnable ? "on"
-                                                    : "off (Cc.ChainEnable 0)",
-        cc.Params.ChainLeadMs, cc.ChainWaits, cc.ChainsLanded, cc.LastChainGapMs, cc.ReCcsLanded, cc.ChainReactMs,
-        cc.ChainReactLearned ? "learned" : "not yet", cc.ChainGuardMutes);
+        cc.Params.DrAware ? "yes" : "no", cc.Params.WrongTargetPct, cc.Params.OwnBreakPct, cc.Params.HoldMs, ccRows,
+        nameOf(cc.CcTarget), cc.PickRow != CC_NO_ROW ? CC_OPTIONS[cc.PickRow].Action : "none", nameOf(cc.PickTarget),
+        cc.Casts);
     // G4c-d (G4c-c review 4b): the pick's group on its target as the bot's memory and the core count it
     Unit* const pickUnit =
         cc.PickRow != CC_NO_ROW && !cc.PickTarget.IsEmpty() ? botAI->GetUnit(cc.PickTarget) : nullptr;
@@ -2212,20 +1612,15 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
             static_cast<uint32>(cc.Memory.Level(cc.PickTarget.GetRawValue(), pickGroup, nowMs)),
             static_cast<uint32>(pickUnit->GetDiminishing(static_cast<DiminishingGroup>(pickGroup))));
     }
-    auto const onOff = [](bool on) { return on ? "on" : "off"; };
-    // G4c-b: the own-break guards and the opponent memory of the CC target (this match)
+    // G4c-b: the opponent memory of the CC target (this match)
     CcConfig const& ccConfig = sPlayerbotAIConfig.TacticCc;
     CcOpponentMemory::Slot const* const seen =
         cc.CcTarget.IsEmpty() ? nullptr
                               : cc.Opponents.Find(botAI->GetBot()->GetInstanceId(), cc.CcTarget.GetRawValue());
-    handler->PSendSysMessage(
-        "  cc guards: aoe {} (exempt classes {}), dot {} (exempt classes {}), pet call-off {} ({} called off), fight "
-        "enemies {}; opponent memory {}: cc target dispels {} (mean {} ms), trinkets {}",
-        onOff(ccConfig.AvoidAoeGuardEnable), ccConfig.AvoidAoeGuardExemptClasses, onOff(ccConfig.AvoidDotGuardEnable),
-        ccConfig.AvoidDotGuardExemptClasses, onOff(ccConfig.AvoidPetCallOffEnable), cc.PetCallOffs,
-        onOff(ccConfig.AvoidExcludeFightEnemies), onOff(ccConfig.CcOpponentMemoryEnable), seen ? seen->Dispels : 0,
-        seen && seen->Dispels ? seen->DispelSumMs / seen->Dispels : 0, seen ? seen->Trinkets : 0);
-    // G5a: the PvP trinket and the Dispel tactic
+    handler->PSendSysMessage("  opponent memory {}: cc target dispels {} (mean {} ms), trinkets {}",
+                             ccConfig.CcOpponentMemoryEnable ? "on" : "off", seen ? seen->Dispels : 0,
+                             seen && seen->Dispels ? seen->DispelSumMs / seen->Dispels : 0, seen ? seen->Trinkets : 0);
+    // G5a: the PvP trinket
     bool wornTrinket = false;
     for (uint8 const slot : {EQUIPMENT_SLOT_TRINKET1, EQUIPMENT_SLOT_TRINKET2})
     {
@@ -2236,11 +1631,8 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
     uint32 const trinketReady = cc.CcTarget.IsEmpty() ? 0
                                                       : cc.Opponents.TrinketReadyMs(botAI->GetBot()->GetInstanceId(),
                                                                                     cc.CcTarget.GetRawValue());
-    handler->PSendSysMessage(
-        "  avoid: pvp trinket {}; dispel tactic {}, pick {} ({}), partners freed {} (last {} ms after the CC); cc "
-        "target's trinket ready at {} ms (now {} ms)",
-        wornTrinket ? "worn" : "none", onOff(botAI->TacticEnabledHere(TacticId::Dispel)), nameOf(cc.DispelTarget),
-        cc.DispelSpell ? cc.DispelSpell : "none", cc.Dispels, cc.LastDispelAgeMs, trinketReady, nowMs);
+    handler->PSendSysMessage("  avoid: pvp trinket {}; cc target's trinket ready at {} ms (now {} ms)",
+                             wornTrinket ? "worn" : "none", trinketReady, nowMs);
 
     // OwnCc (G4b-b): what the bot keeps out of its targets now, its swing
     std::string keptOut;

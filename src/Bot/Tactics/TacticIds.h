@@ -17,17 +17,14 @@
 // and format functions and the GM commands are in Tactics.h.
 
 // Bot tactics (Playerbots.Tactics.*): one id per tactic, shared by the config keys, the PvP harness arguments
-// (tacticsA=+dispel,-fake), the GM commands and the activation counters. Adding a tactic: one entry before Count and
+// (tacticsA=+hide,-fake), the GM commands and the activation counters. Adding a tactic: one entry before Count and
 // one definition in the same place of TACTIC_DEFINITIONS.
 enum class TacticId : uint8
 {
     Cc,
     OwnCc,
-    Dispel,
-    Interrupt,
     Fake,
     Natural,
-    FocusTarget,
     // TEMPORARY (positioning VP14a): healers stand near cover against players (Steering.cpp, NearBudget): in arenas
     // every healer (base scope; the tune key cover:0 is the side without), elsewhere with this bit. It goes, with its
     // definition and its name in tools/pvp-matrix.js, when VT5b's Tune::Value brings the key near_heal (INTERFACE.md
@@ -116,20 +113,18 @@ struct TacticDefinition
     char const* Name;
     char const* ConfigName;
     uint8 DefaultScope;
-    // The contexts in which the tactic is every bot's rule, with no key and no mask (CF.338), all in arenas: Cc, OwnCc,
-    // and the healers' cover (positioning, 2026-12-23: Stand, KeepOff, Far28, Hide)
+    // The contexts in which the tactic is every bot's rule, with no key and no mask (CF.338): Cc and OwnCc in arenas
+    // and battlegrounds, the healers' cover (positioning, 2026-12-23: Stand, KeepOff, Far28, Hide) in arenas
     uint8 BaseScope;
 };
 
 // Default scopes per DT.9. Natural acts in PvE only in sight of a real player (the tactic tests that itself).
 constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
-    {"cc", "Cc", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, TACTIC_SCOPE_ARENA},
-    {"owncc", "OwnCc", TACTIC_SCOPE_ALL, TACTIC_SCOPE_ARENA},
-    {"dispel", "Dispel", TACTIC_SCOPE_ALL, 0},
-    {"interrupt", "Interrupt", TACTIC_SCOPE_ALL, 0},
+    {"cc", "Cc", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD,
+     TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND},
+    {"owncc", "OwnCc", TACTIC_SCOPE_ALL, TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND},
     {"fake", "Fake", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"natural", "Natural", TACTIC_SCOPE_ALL, 0},
-    {"focustarget", "FocusTarget", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"stand", "Stand", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, TACTIC_SCOPE_ARENA},
     {"standranged", "StandRanged", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"healreach", "HealReach", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},

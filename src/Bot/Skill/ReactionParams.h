@@ -40,7 +40,7 @@ enum class ReactionExpects : uint8
 };
 
 // How hard the answer is to give: a common button, a rare one (defensive cooldowns, crowd-control breaks), an action
-// on the focus target (G4e) or on a new target (a unit other than the bot's target)
+// on a focus target (priced, but no action is at it now) or on a new target (a unit other than the bot's target)
 enum class ReactionEase : uint8
 {
     Common = 0,
@@ -74,7 +74,7 @@ enum class ReactionThinkDepth : uint8
 //   (0-100) more miss share; an event that outranks every pending one (interrupt, defensive, cc break, dispel,
 //   crowd control, target switch) keeps TopProtect (0-1) of both off.
 // Ease (Dexterity): the price of the answer's button: Common (interrupts, dispels, crowd control) < Rare
-//   (defensive cooldowns, cc breaks, strangulate, mass dispel) < Focus (an action on the focus target, G4e;
+//   (defensive cooldowns, cc breaks, strangulate, mass dispel) < Focus (no action is priced at it now;
 //   below FocusDexterity, 1-99, a new target's price) < NewTarget (a target switch, or an action on an enemy
 //   other than the bot's target). Each price is raised to 1 ms above the one before at both ends if needed, so
 //   the order holds at every Dexterity.

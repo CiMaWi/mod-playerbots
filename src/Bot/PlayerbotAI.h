@@ -773,7 +773,7 @@ public:
         if (pvpTestCounting)
             AddPvpTestOwnBreak();
     }
-    // G5a: the bot dispelled a partner's CC that had been on it ageMs (dispel cc on party)
+    // G5a: the bot dispelled a partner's CC that had been on it ageMs
     void CountPvpTestPartnerDispel(uint32 ageMs)
     {
         if (pvpTestCounting)
@@ -958,6 +958,7 @@ public:
     std::unique_ptr<EnemyPicture::Store> enemyPicture;
     // How the bot reads its team's fight in an arena (TeamRead.h), made when first asked; not saved
     std::unique_ptr<TeamRead::Store> teamRead;
+    uint32 teamWordsMs{0};  // when it last looked whether a person in its arena team needs a word (TeamWords.h)
     std::unordered_set<uint32> countedQuestCompletions;
     void RecordQuestAccepted(uint32 questId);
     void RecordQuestCompleted(uint32 questId);

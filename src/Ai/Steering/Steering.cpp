@@ -23,7 +23,6 @@
 #include "AiFactory.h"
 #include "AiObjectContext.h"
 #include "ArenaCc.h"
-#include "ArenaFocusTarget.h"
 #include "ArenaInterrupt.h"
 #include "ArenaInterruptSpells.h"
 #include "Awareness.h"
@@ -184,7 +183,7 @@ struct HiddenStore
     std::uint32_t mapId = 0;
     std::uint32_t instanceId = 0;
     FightCover::Query query;
-    FocusHealersSeen healers;  // the enemies seen healing
+    HealersSeen healers;  // the enemies seen healing
     // HiddenHolds' last answer
     FightCoverRules::Held held = FightCoverRules::Held::Holds;
     FightCoverRules::Cell heldAt;
@@ -3045,7 +3044,7 @@ bool BarOf(Player const* foe, FightStandRules::Cast& cast)
     return true;
 }
 
-// How long this bot takes from seeing a bar to answering it: the reaction the interrupt tactic counts with (skill VS8
+// How long this bot takes from seeing a bar to answering it: the reaction every interrupt counts with (skill VS8
 // retired the notice delay beside it)
 std::uint32_t NoticeMs(PlayerbotAI* botAI)
 {
@@ -3053,8 +3052,8 @@ std::uint32_t NoticeMs(PlayerbotAI* botAI)
     if (skill.Full())
         return 0;
     ReactionParams const& reaction = REACTION_PARAMS;
-    return ArenaInterrupt::HoldReactionMs(skill.GetReactionState(), skill.GetReactionTypes(), ReactionEase::Common,
-                                          reaction.PingMs + reaction.DisplayMs, reaction.MinMs);
+    return ExpectedReactionMs(skill.GetReactionState(), skill.GetReactionTypes(), ReactionEase::Common,
+                              reaction.PingMs + reaction.DisplayMs, reaction.MinMs);
 }
 
 // The bars of the step (positioning INTERFACE.md §1.5): of the enemy players in the bot's fight, and of those in the
@@ -5697,7 +5696,7 @@ bool StandWaits(PlayerbotAI* botAI, SpellInfo const* info)
 namespace
 {
 // Whether the enemy is a healer as a player sees it: one of the four classes, in no damage form, seen healing (a bar
-// now or before, kept like the focus target's) or in the form only healers have. No talent is read
+// now or before, from its last casts) or in the form only healers have. No talent is read
 bool ReadsHealer(PlayerbotAI* botAI, HiddenStore& hidden, Player* foe)
 {
     if (!InterruptHealerClass(foe->getClass()))

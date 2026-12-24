@@ -268,7 +268,17 @@ inline uint32 MisledMs(uint32 drawMs, float share)
     return static_cast<uint32>(static_cast<float>(drawMs) * share + 0.5f);
 }
 
-// The hash of an enemy cast for the Interrupt tactic's deep check: guid, category and start time
+// The bot's expected reaction to something it waits for: the reaction model's median plus extraMs (ping and display),
+// the button and the deep check, anticipated (Foresight)
+inline uint32 ExpectedReactionMs(ReactionState const& state, ReactionTypeState const& types, ReactionEase ease,
+                                 uint32 extraMs, uint32 minMs)
+{
+    uint32 const median = static_cast<uint32>(std::exp(state.Mu) + 0.5f) + extraMs + EaseCostMs(types, ease) +
+                          ThinkCostMs(types, ReactionThinkDepth::Deep);
+    return AnticipatedMs(median, types.AnticipateShare, minMs);
+}
+
+// The hash of an enemy cast: guid, category and start time
 inline uint64 ReactionEventHash(uint64 guid, uint8 category, uint32 startMs)
 {
     return SplitMix64((guid << 32) ^ (static_cast<uint64>(category) << 56) ^ startMs ^ ReactionSalt::Event);

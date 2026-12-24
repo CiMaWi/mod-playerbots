@@ -20,12 +20,11 @@
 
 // Crowd-control policy (PLAN 3.15, G4a): which CC a bot has (CC_OPTIONS, one row per CC that has an action), how long
 // the next one lasts (ExpectedMs), what the bot remembers of the CC it saw land on each enemy (DrMemory, addon-level:
-// DT.12 forbids the core's hidden counters), which CC it casts (PickCc) and when the next one of a chain starts
-// (ChainDue). Pure functions of plain values a human in the seat sees (auras with durations, cast bars, the combat
-// log): no bots, no config singleton, no allocation. Their rolls hash the caller's seed (a guid) per window
-// (RollWindow), so the same input gives the same answer. The core's data of each row (DR group, duration of the rank
-// the bot knows, PvP cap, cast time, range) come from ArenaCcSpells.h. G4b's ControlStrategy (tactic cc, cc ready,
-// team cc) calls it; .playerbots tactics selftest cc too.
+// DT.12 forbids the core's hidden counters) and which CC it casts (PickCc). Pure functions of plain values a human in
+// the seat sees (auras with durations, cast bars, the combat log): no bots, no config singleton, no allocation. Their
+// rolls hash the caller's seed (a guid) per window (RollWindow), so the same input gives the same answer. The core's
+// data of each row (DR group, duration of the rank the bot knows, PvP cap, cast time, range) come from ArenaCcSpells.h.
+// G4b's ControlStrategy (tactic cc, cc ready, team cc) calls it; .playerbots tactics selftest cc too.
 
 constexpr uint8 CC_DR_GROUP_COUNT = 21;   // the core's DiminishingGroup values, 0-20 (PvpTestCounters.h's names)
 constexpr uint8 CC_DR_LEVEL_IMMUNE = 3;   // DIMINISHING_LEVEL_IMMUNE: after three CC of a group the target is immune
@@ -90,49 +89,48 @@ struct CcOption
     uint8 PlayerClass;   // CLASS_*
     uint32 SpellId;      // first rank; the bot casts the highest rank it knows
     CcKind Kind;
-    uint8 ReachYards;      // 0: the spell's range from the core; else a placed or self-centred spell's reach
-    bool BreaksOnDamage;   // damage ends it early (the own-break share applies)
-    bool UsableOnPlayers;  // false: only creature types players lack (undead, beasts, demons, elementals, dragonkin)
-    bool NeedsStealth;     // sap, cheap shot
+    uint8 ReachYards;             // 0: the spell's range from the core; else a placed or self-centred spell's reach
+    bool BreaksOnDamage;          // damage ends it early (the own-break share applies)
+    bool NeedsStealth;            // sap, cheap shot
     bool NeedsTargetOutOfCombat;  // sap
-    uint32 CreatureTypeMask;      // the creature types it works on (CcCreatureTypeBit), 0 = any; a player is none
+    uint32 CreatureTypeMask;      // the creature types it works on (CcCreatureTypeBit), 0 = any; a player's: its form's
 };
 
 // The CC rows (G4d, DT.4: every class has one now).
 // The talent CC (shadowfury, psychic horror, scatter shot, wyvern sting, concussion blow, hungering cold) is a row of
 // a bot only when it knows the spell (BuildCcBotTable); bash and maim only in their form (CcReadyRows).
-constexpr std::array<CcOption, 30> CC_OPTIONS = {{
-    {"polymorph", CLASS_MAGE, 118, CcKind::Incapacitate, 0, true, true, false, false, 0},
-    {"cyclone on cc", CLASS_DRUID, 33786, CcKind::Cyclone, 0, false, true, false, false, 0},
-    {"hibernate on cc", CLASS_DRUID, 2637, CcKind::Sleep, 0, true, false, false, false, CC_BEAST_DRAGONKIN},
-    {"entangling roots on cc", CLASS_DRUID, 339, CcKind::Root, 0, true, true, false, false, 0},
-    {"fear on cc", CLASS_WARLOCK, 5782, CcKind::Fear, 0, true, true, false, false, 0},
-    {"banish on cc", CLASS_WARLOCK, 710, CcKind::Banish, 0, false, false, false, false, CC_DEMON_ELEMENTAL},
-    {"freezing trap", CLASS_HUNTER, 1499, CcKind::Incapacitate, CC_TRAP_REACH_YARDS, true, true, false, false, 0},
-    {"scare beast on cc", CLASS_HUNTER, 1513, CcKind::Fear, 0, true, false, false, false, CC_BEAST},
-    {"sap", CLASS_ROGUE, 6770, CcKind::Incapacitate, 0, true, true, true, true, 0},
-    {"blind", CLASS_ROGUE, 2094, CcKind::Disorient, 0, true, true, false, false, 0},
-    {"gouge", CLASS_ROGUE, 1776, CcKind::Incapacitate, 0, true, true, false, false, 0},
-    {"kidney shot", CLASS_ROGUE, 408, CcKind::Stun, 0, false, true, false, false, 0},
-    {"cheap shot", CLASS_ROGUE, 1833, CcKind::Stun, 0, false, true, true, false, 0},
-    {"repentance", CLASS_PALADIN, 20066, CcKind::Incapacitate, 0, true, true, false, false, 0},
-    {"hammer of justice", CLASS_PALADIN, 853, CcKind::Stun, 0, false, true, false, false, 0},
-    {"turn undead", CLASS_PALADIN, 10326, CcKind::Fear, 0, true, false, false, false, CC_UNDEAD_DEMON},
-    {"psychic scream", CLASS_PRIEST, 8122, CcKind::Fear, CC_SCREAM_REACH_YARDS, true, true, false, false, 0},
-    {"shackle undead", CLASS_PRIEST, 9484, CcKind::Incapacitate, 0, false, false, false, false, CC_UNDEAD},
-    {"hex", CLASS_SHAMAN, 51514, CcKind::Incapacitate, 0, true, true, false, false, 0},
-    {"howl of terror", CLASS_WARLOCK, 5484, CcKind::Fear, CC_HOWL_REACH_YARDS, true, true, false, false, 0},
-    {"death coil", CLASS_WARLOCK, 6789, CcKind::Horror, 0, false, true, false, false, 0},
-    {"shadowfury", CLASS_WARLOCK, 30283, CcKind::Stun, 0, false, true, false, false, 0},
-    {"psychic horror", CLASS_PRIEST, 64044, CcKind::Horror, 0, false, true, false, false, 0},
-    {"scatter shot", CLASS_HUNTER, 19503, CcKind::Disorient, 0, true, true, false, false, 0},
-    {"wyvern sting", CLASS_HUNTER, 19386, CcKind::Sleep, 0, true, true, false, false, 0},
-    {"intimidating shout", CLASS_WARRIOR, 5246, CcKind::Fear, 0, true, true, false, false, 0},
-    {"concussion blow", CLASS_WARRIOR, 12809, CcKind::Stun, 0, false, true, false, false, 0},
-    {"hungering cold", CLASS_DEATH_KNIGHT, 49203, CcKind::Incapacitate, CC_COLD_REACH_YARDS, true, true, false, false,
-     0},
-    {"bash", CLASS_DRUID, 5211, CcKind::Stun, 0, false, true, false, false, 0},
-    {"maim", CLASS_DRUID, 22570, CcKind::Stun, 0, false, true, false, false, 0},
+constexpr std::array<CcOption, 31> CC_OPTIONS = {{
+    {"polymorph", CLASS_MAGE, 118, CcKind::Incapacitate, 0, true, false, false, 0},
+    {"cyclone on cc", CLASS_DRUID, 33786, CcKind::Cyclone, 0, false, false, false, 0},
+    {"hibernate on cc", CLASS_DRUID, 2637, CcKind::Sleep, 0, true, false, false, CC_BEAST_DRAGONKIN},
+    {"entangling roots on cc", CLASS_DRUID, 339, CcKind::Root, 0, true, false, false, 0},
+    {"fear on cc", CLASS_WARLOCK, 5782, CcKind::Fear, 0, true, false, false, 0},
+    {"banish on cc", CLASS_WARLOCK, 710, CcKind::Banish, 0, false, false, false, CC_DEMON_ELEMENTAL},
+    {"freezing trap", CLASS_HUNTER, 1499, CcKind::Incapacitate, CC_TRAP_REACH_YARDS, true, false, false, 0},
+    {"freezing arrow", CLASS_HUNTER, 60192, CcKind::Incapacitate, 0, true, false, false, 0},
+    {"scare beast on cc", CLASS_HUNTER, 1513, CcKind::Fear, 0, true, false, false, CC_BEAST},
+    {"sap", CLASS_ROGUE, 6770, CcKind::Incapacitate, 0, true, true, true, 0},
+    {"blind", CLASS_ROGUE, 2094, CcKind::Disorient, 0, true, false, false, 0},
+    {"gouge", CLASS_ROGUE, 1776, CcKind::Incapacitate, 0, true, false, false, 0},
+    {"kidney shot", CLASS_ROGUE, 408, CcKind::Stun, 0, false, false, false, 0},
+    {"cheap shot", CLASS_ROGUE, 1833, CcKind::Stun, 0, false, true, false, 0},
+    {"repentance", CLASS_PALADIN, 20066, CcKind::Incapacitate, 0, true, false, false, 0},
+    {"hammer of justice", CLASS_PALADIN, 853, CcKind::Stun, 0, false, false, false, 0},
+    {"turn undead", CLASS_PALADIN, 10326, CcKind::Fear, 0, true, false, false, CC_UNDEAD_DEMON},
+    {"psychic scream", CLASS_PRIEST, 8122, CcKind::Fear, CC_SCREAM_REACH_YARDS, true, false, false, 0},
+    {"shackle undead", CLASS_PRIEST, 9484, CcKind::Incapacitate, 0, false, false, false, CC_UNDEAD},
+    {"hex", CLASS_SHAMAN, 51514, CcKind::Incapacitate, 0, true, false, false, 0},
+    {"howl of terror", CLASS_WARLOCK, 5484, CcKind::Fear, CC_HOWL_REACH_YARDS, true, false, false, 0},
+    {"death coil", CLASS_WARLOCK, 6789, CcKind::Horror, 0, false, false, false, 0},
+    {"shadowfury", CLASS_WARLOCK, 30283, CcKind::Stun, 0, false, false, false, 0},
+    {"psychic horror", CLASS_PRIEST, 64044, CcKind::Horror, 0, false, false, false, 0},
+    {"scatter shot", CLASS_HUNTER, 19503, CcKind::Disorient, 0, true, false, false, 0},
+    {"wyvern sting", CLASS_HUNTER, 19386, CcKind::Sleep, 0, true, false, false, 0},
+    {"intimidating shout", CLASS_WARRIOR, 5246, CcKind::Fear, 0, true, false, false, 0},
+    {"concussion blow", CLASS_WARRIOR, 12809, CcKind::Stun, 0, false, false, false, 0},
+    {"hungering cold", CLASS_DEATH_KNIGHT, 49203, CcKind::Incapacitate, CC_COLD_REACH_YARDS, true, false, false, 0},
+    {"bash", CLASS_DRUID, 5211, CcKind::Stun, 0, false, false, false, 0},
+    {"maim", CLASS_DRUID, 22570, CcKind::Stun, 0, false, false, false, 0},
 }};
 
 // The rows as bits (the known, ready and failed masks): room for 64 rows (G4d widened it; G5c/G4e add rows freely)
@@ -175,12 +173,12 @@ constexpr CcRowMask CcClassMask(uint8 playerClass)
     return mask;
 }
 
-// A class with a CC it can use on players
+// A class with a CC it can use on players in any form
 constexpr bool CcClassHasOption(uint8 playerClass)
 {
     for (CcOption const& option : CC_OPTIONS)
     {
-        if (option.PlayerClass == playerClass && option.UsableOnPlayers)
+        if (option.PlayerClass == playerClass && !option.CreatureTypeMask)
             return true;
     }
 
@@ -232,7 +230,6 @@ namespace CcSalt
 constexpr uint64 DrMiss = 0x428A2F98D728AE22ULL;
 constexpr uint64 WrongTarget = 0x7137449123EF65CDULL;
 constexpr uint64 OwnBreak = 0xB5C0FBCFEC4D3B2FULL;
-constexpr uint64 ChainAfter = 0x3956C25BF348B538ULL;
 }  // namespace CcSalt
 
 // The shared roll: one answer per seed, salt and window of windowMs (each seed's windows start at its own phase), the
@@ -454,24 +451,13 @@ private:
     std::array<Enemy, CC_MEMORY_ENEMIES> Enemies{};
 };
 
-// G6d-a: a bot of a class in the mask (1 << (class - 1), Avoid.*GuardExemptClasses) skips that own-break guard. A DoT
-// class (affliction warlock, shadow priest) has its periodic damage on every enemy, so the DoT guard would take its
-// fear away whenever it keeps its team's CC, which a skilled bot does more often than a weak one
-inline bool CcGuardExempt(uint32 classMask, uint8 classId)
-{
-    return classId >= 1 && classId <= 32 && (classMask & (1u << (classId - 1))) != 0;
-}
-
-// One bot's CC numbers, cached once per skill load (G4b). Knowledge gives DR awareness, chains and the memory's misses;
-// Foresight the chain lead; Wisdom the target judgement; Focus the own breaks (none from
-// Avoid.OwnBreakNeverFromSkill); Patience the hold. Skill 0 is full ability: every threshold passed, the skill-99
-// values.
+// One bot's CC numbers, cached once per skill load (G4b). Knowledge gives DR awareness and the memory's misses; Wisdom
+// the target judgement; Focus the own breaks (none from Avoid.OwnBreakNeverFromSkill); Patience the hold. Skill 0 is
+// full ability: every threshold passed, the skill-99 values.
 struct CcParams
 {
     bool DrAware = false;
-    bool Chains = false;
     uint8 DrMissPct = 0;
-    uint32 ChainLeadMs = 0;
     uint32 MinExpectedMs = 0;
     uint8 WrongTargetPct = 0;
     uint32 HoldMs = 0;
@@ -498,9 +484,7 @@ inline CcParams ComputeCcParams(uint8 skill, BotAttributeValues const& attribute
 
     CcParams params;
     params.DrAware = knowledge >= config.CcDrAwareFromSkill;
-    params.Chains = params.DrAware && knowledge >= config.CcChainsFromSkill;
     params.DrMissPct = percent(lerp(config.CcDrMissPctAtSkill1, config.CcDrMissPctAtSkill99, BotAttribute::Knowledge));
-    params.ChainLeadMs = lerp(config.CcChainLeadMsAtSkill1, config.CcChainLeadMsAtSkill99, BotAttribute::Foresight);
     params.MinExpectedMs = config.CcMinExpectedMs;
     params.WrongTargetPct =
         percent(lerp(config.CcWrongTargetPctAtSkill1, config.CcWrongTargetPctAtSkill99, BotAttribute::Wisdom));
@@ -513,20 +497,18 @@ inline CcParams ComputeCcParams(uint8 skill, BotAttributeValues const& attribute
 }
 
 // What a bot sees when it chooses its CC: the rows it can cast now (G4b: known, off cooldown, combo points), the
-// target, the CC aura on it now (visible, by spell id) and its own memory of the target (DrMemory::Levels)
+// target and its own memory of the target (DrMemory::Levels)
 struct CcPickInput
 {
     CcRowMask ReadyMask = 0;     // CcOptionBit per row
-    bool TargetIsPlayer = true;  // a player: only the rows UsableOnPlayers
     bool DrAsPlayer = true;      // the target or its owner is a player (a pet): the PvP cap and player-only DR apply
-    uint8 CreatureType = 0;      // CREATURE_TYPE_* of a creature target (a row's CreatureTypeMask)
+    uint8 CreatureType = 0;      // CREATURE_TYPE_* of the target now, a player's form too (a row's CreatureTypeMask)
     float DistanceYards = 0.0f;  // as the spell's range check measures it
     bool Stealthed = false;
     bool TargetInCombat = true;
-    uint8 ActiveGroup = 0;     // DR group of the CC aura on the target now (the one that ends last), 0 = none
     bool Rooted = false;       // the target is rooted now (visible): no root on top of it
-    bool ControlOnly = false;  // the arena moon or a chain: only a CC that takes control away (not a root)
-    bool TeamDotOn = false;    // G4c-b DotGuard: the team's periodic damage hits the target (no CC damage breaks)
+    bool ControlOnly = false;  // the arena moon: only a CC that takes control away (not a root)
+    bool TeamDotOn = false;    // only a CC that damage does not break (ControlChoice::Use::Solid)
     std::array<uint8, CC_DR_GROUP_COUNT> Levels{};
     // G4d-c: the self-centred rows (CC_SELF_AOE_ROWS) instant now (Improved Howl of Terror), and the enemies (players
     // and their pets, the target too) within CC_SELF_AOE_COUNT_YARDS of the bot; filled only when such a row is ready
@@ -534,12 +516,10 @@ struct CcPickInput
     uint8 AoeEnemies = 0;
 };
 
-// A player takes the rows usable on players; a creature (a pet too) the rows whose creature types include its own
-inline bool CcOptionUsableOn(CcOption const& option, bool targetIsPlayer, uint8 creatureType)
+// The rows whose creature types include the target's own now. A player's is that of its form (a druid as an animal and
+// a shaman as a wolf are beasts), so Hibernate and Scare Beast work on it for as long as it keeps the form
+inline bool CcOptionUsableOn(CcOption const& option, uint8 creatureType)
 {
-    if (targetIsPlayer)
-        return option.UsableOnPlayers;
-
     return !option.CreatureTypeMask || (option.CreatureTypeMask & CcCreatureTypeBit(creatureType)) != 0;
 }
 
@@ -560,8 +540,8 @@ inline uint32 CcComboDurationMs(int32 minMs, int32 maxMs, uint8 points)
 // The CC to cast, CC_NO_ROW for none: the usable row that lasts longest, a loss of control before a root whatever their
 // lengths (a root on a player lasts 10 s, cyclone 6 s; G4b-a review B1); no root on a rooted target, none on the moon,
 // none that damage breaks on a target the team's periodic damage hits (TeamDotOn: the DoT would break it). A DR-aware
-// bot also skips what its memory says lands immune or shorter than MinExpectedMs and the group of the CC already on
-// the target (a chain alternates groups); a bot without DR awareness casts into DR, believing every CC lands in full.
+// bot also skips what its memory says lands immune or shorter than MinExpectedMs; a bot without DR awareness casts into
+// DR, believing every CC lands in full.
 // G4d-c: within one DR group a usable self-centred row that is instant now or reaches a second enemy goes before the
 // group's other rows (howl of terror before fear: the same DR, no cast or more enemies; fear lasts longer and won
 // every pick before, so no warlock ever howled)
@@ -580,8 +560,7 @@ inline int8 PickCc(CcPickInput const& input, CcSpellTable const& spells, CcParam
 
         CcOption const& option = CC_OPTIONS[index];
         CcSpellData const& spell = spells[index];
-        if (!spell.Valid || spell.Group >= CC_DR_GROUP_COUNT ||
-            !CcOptionUsableOn(option, input.TargetIsPlayer, input.CreatureType) ||
+        if (!spell.Valid || spell.Group >= CC_DR_GROUP_COUNT || !CcOptionUsableOn(option, input.CreatureType) ||
             (option.NeedsStealth && !input.Stealthed) || (option.NeedsTargetOutOfCombat && input.TargetInCombat) ||
             !CcOptionReaches(option, spell, input.DistanceYards))
             continue;
@@ -591,15 +570,7 @@ inline int8 PickCc(CcPickInput const& input, CcSpellTable const& spells, CcParam
             (input.TeamDotOn && (option.BreaksOnDamage || spell.DamageInterrupts)))
             continue;
 
-        uint8 level = 0;
-        if (params.DrAware)
-        {
-            if (input.ActiveGroup && spell.Group == input.ActiveGroup)
-                continue;
-
-            level = input.Levels[spell.Group];
-        }
-
+        uint8 const level = params.DrAware ? input.Levels[spell.Group] : 0;
         uint32 const expectedMs = ExpectedMs(spell, level, input.DrAsPlayer);
         if (params.DrAware && (!expectedMs || expectedMs < params.MinExpectedMs))
             continue;
@@ -635,92 +606,7 @@ inline int8 PickCc(CcPickInput const& input, CcSpellTable const& spells, CcParam
     return best;
 }
 
-// What the bot sees of the CC on its CC target (DT.1: the visible aura and the partner's visible cast bar, nothing
-// shared in private)
-struct CcChainView
-{
-    bool AuraOnTarget = false;        // a CC aura of the team on it
-    uint32 RemainingMs = 0;           // the aura's remaining duration
-    bool PartnerCastPending = false;  // the partner's cast bar on the target shows a CC
-    // G4c-d: the team's cyclone keeps the target immune until its end: the chain lands AfterMs after the end instead
-    // of the lead before it (a CC landing inside it is lost)
-    bool ImmuneUntilEnd = false;
-    uint32 AfterMs = 0;
-    uint32 ReactMs = 0;  // G4c-d: the bot's own delay from the chain's moment to its cast: it starts that much sooner
-};
-
-// The remaining time of the team's CC at which a chaining bot starts: its CC (castMs) lands leadMs before the end, or
-// AfterMs after it on an aura that keeps the target immune; ReactMs sooner (G4c-d)
-inline uint32 CcChainStartAtMs(CcChainView const& view, uint32 castMs, uint32 leadMs)
-{
-    uint32 const before = castMs + view.ReactMs + (view.ImmuneUntilEnd ? 0 : leadMs);
-    uint32 const after = view.ImmuneUntilEnd ? view.AfterMs : 0;
-    return before > after ? before - after : 0;
-}
-
-// Whether the bot starts its CC now: never over the partner's pending cast; at once when no CC is on the target; a
-// chaining bot starts at CcChainStartAtMs before the aura's end, so its CC lands leadMs before the current one ends
-inline bool ChainDue(CcChainView const& view, uint32 castMs, uint32 leadMs, bool chains)
-{
-    if (view.PartnerCastPending)
-        return false;
-
-    if (!view.AuraOnTarget)
-        return true;
-
-    return chains && view.RemainingMs <= CcChainStartAtMs(view, castMs, leadMs);
-}
-
-// How long a chaining bot that is not due yet waits (ChainDue false with the aura on and no pending cast), 0 when
-// it is due or waits on something else: cc ready wakes then instead of a whole refresh later (G4c)
-inline uint32 CcChainWaitMs(CcChainView const& view, uint32 castMs, uint32 leadMs)
-{
-    uint32 const startAtMs = CcChainStartAtMs(view, castMs, leadMs);
-    if (view.PartnerCastPending || !view.AuraOnTarget || view.RemainingMs <= startAtMs)
-        return 0;
-
-    return view.RemainingMs - startAtMs;
-}
-
-// G4c-d: a cast started now that lands before immuneEndMs (the team's cyclone's end plus AfterMs; 0 = none) is lost:
-// the bot holds it (a short cast or an instant whose reaction passed early)
-inline bool CcLandsInImmunity(uint32 nowMs, uint32 castMs, uint32 immuneEndMs)
-{
-    return immuneEndMs && static_cast<int32>(nowMs + castMs - immuneEndMs) < 0;
-}
-
-// G4c-d busy guard: a cast, channel or global cooldown of busyMs started now ends after the chain's moment dueAtMs
-// (a moment passed counts as now)
-inline bool CcChainBlocksCast(uint32 nowMs, uint32 dueAtMs, uint32 busyMs)
-{
-    int32 const leftMs = static_cast<int32>(dueAtMs - nowMs);
-    return busyMs > static_cast<uint32>(std::max<int32>(leftMs, 0));
-}
-
-// G4c-d: the bot's own delay from a chain's moment to its cast (its reaction and cadence), learned from its chains:
-// the first sample wholly, then a quarter of each
-inline uint32 CcLearnChainReactMs(uint32 currentMs, uint32 sampleMs, bool learned)
-{
-    return learned ? (currentMs * 3 + sampleMs + 2) / 4 : sampleMs;
-}
-
-// G4c-b: the chain's end as a chaining bot expects it. The aura's remaining time; with the opponent memory sooner when
-// the team's CC on this enemy was seen dispelled dispelMeanMs after landing on average (0 = not known): the next CC
-// then lands marginMs before that moment. elapsedMs = how long the aura is up. 0 = due now. Once the remembered
-// dispel moment has passed by marginMs without a dispel (G4c-c, G4c-b review NOTE 1; G4c-d: mean + margin, so the
-// due window from mean - margin is wide enough for the bot's reaction), the aura's end counts again, so an absent
-// dispel does not make the chain land on top of a CC with seconds left.
-inline uint32 CcChainRemainingMs(uint32 remainingMs, uint32 elapsedMs, uint32 dispelMeanMs, uint32 marginMs)
-{
-    if (!dispelMeanMs || elapsedMs > dispelMeanMs + marginMs)
-        return remainingMs;
-
-    uint32 const dispelAtMs = dispelMeanMs > marginMs ? dispelMeanMs - marginMs : 0;
-    uint32 const dispelLeftMs = dispelAtMs > elapsedMs ? dispelAtMs - elapsedMs : 0;
-    return std::min(remainingMs, dispelLeftMs);
-}
-
-// The DR groups whose CC takes control away (the chains' groups, CcKindLosesControl's kinds): every CC group but
+// The DR groups whose CC takes control away (CcKindLosesControl's kinds): every CC group but
 // roots, disarm, silence, banish (the target is immune) and the rest (DiminishingGroup values)
 constexpr bool CcGroupLosesControl(uint8 group)
 {
@@ -742,96 +628,6 @@ constexpr bool CcGroupLosesControl(uint8 group)
             return false;
     }
 }
-
-// When the team's loss-of-control CC on each enemy ends, as one bot saw it land and leave (G4c: the chain gap
-// counter tactics.chainGapMs). The latest end of the team's CC on the enemy; a fixed array, the oldest enemy makes
-// room.
-class CcChainClock
-{
-public:
-    // A team CC landing now follows the previous one (signedGapMs = now - its end: negative on top of it, positive
-    // after it) when that one is still up or ended at most windowMs ago
-    bool Gap(uint64 enemy, uint32 nowMs, uint32 windowMs, int32& signedGapMs, uint8& previousGroup) const
-    {
-        for (Slot const& slot : Slots)
-        {
-            if (slot.Guid != enemy || !enemy)
-                continue;
-
-            signedGapMs = static_cast<int32>(nowMs - slot.EndMs);
-            previousGroup = slot.Group;
-            return signedGapMs <= static_cast<int32>(windowMs);
-        }
-
-        return false;
-    }
-
-    // A team CC of the group seen landing for durationMs: the enemy stays controlled until the later end
-    void Land(uint64 enemy, uint8 group, uint32 nowMs, uint32 durationMs)
-    {
-        if (!enemy)
-            return;
-
-        Slot& slot = Find(enemy, nowMs);
-        uint32 const endMs = nowMs + durationMs;
-        if (static_cast<int32>(slot.EndMs - nowMs) <= 0 || static_cast<int32>(endMs - slot.EndMs) > 0)
-        {
-            slot.EndMs = endMs;
-            slot.Group = group;
-        }
-    }
-
-    // A team CC seen ending early (damage, dispel, trinket): the control ends now, or with the team's other CC still
-    // up for otherLeftMs
-    void Ended(uint64 enemy, uint32 nowMs, uint32 otherLeftMs)
-    {
-        uint32 const endMs = nowMs + otherLeftMs;
-        for (Slot& slot : Slots)
-        {
-            if (slot.Guid == enemy && enemy && static_cast<int32>(slot.EndMs - endMs) > 0)
-                slot.EndMs = endMs;
-        }
-    }
-
-    void Clear() { Slots = {}; }
-
-private:
-    struct Slot
-    {
-        uint64 Guid = 0;  // 0 = free
-        uint32 SeenMs = 0;
-        uint32 EndMs = 0;
-        uint8 Group = 0;  // the DR group of the CC that ends last
-    };
-
-    Slot& Find(uint64 enemy, uint32 nowMs)
-    {
-        Slot* target = &Slots[0];
-        for (Slot& slot : Slots)
-        {
-            if (slot.Guid == enemy)
-            {
-                target = &slot;
-                break;
-            }
-
-            if (!slot.Guid || (target->Guid &&
-                               static_cast<uint32>(nowMs - slot.SeenMs) > static_cast<uint32>(nowMs - target->SeenMs)))
-                target = &slot;
-        }
-
-        if (target->Guid != enemy)
-        {
-            *target = Slot{};
-            target->Guid = enemy;
-        }
-
-        target->SeenMs = nowMs;
-        return *target;
-    }
-
-    std::array<Slot, CC_MEMORY_ENEMIES> Slots{};
-};
 
 constexpr uint16 CC_OPPONENT_MAX_EVENTS = 1000;  // events counted per enemy and match (the mean's sum stays in range)
 constexpr uint32 CC_OPPONENT_MAX_MS = 60000;     // a dispel delay is counted up to this
@@ -885,16 +681,6 @@ public:
     {
         Slot const* const slot = Find(matchKey, enemy);
         return slot && slot->Trinkets ? slot->LastTrinketMs + CC_OPPONENT_TRINKET_COOLDOWN_MS : 0;
-    }
-
-    // The mean delay of the enemy's dispels of the team's CC this match, 0 below minEvents of them (at least one)
-    uint32 DispelMeanMs(uint32 matchKey, uint64 enemy, uint32 minEvents) const
-    {
-        Slot const* const slot = Find(matchKey, enemy);
-        if (!slot || !slot->Dispels || slot->Dispels < minEvents)
-            return 0;
-
-        return slot->DispelSumMs / slot->Dispels;
     }
 
     Slot const* Find(uint32 matchKey, uint64 enemy) const
@@ -955,7 +741,7 @@ private:
     uint32 MatchKey = 0;
 };
 
-// G4c-b AoE guard: where a damage spell's area is centred (ArenaCcSpells.h CcResolveSpellArea reads it from the spell
+// Where a damage spell's area is centred (ArenaCcSpells.h CcResolveSpellArea reads it from the spell
 // store) and how far it reaches
 enum class CcAreaCentre : uint8
 {
@@ -971,26 +757,6 @@ struct CcSpellArea
     CcAreaCentre Centre = CcAreaCentre::None;
     float RadiusYards = 0.0f;
 };
-
-// Whether a held enemy is in the area: its distance from the caster and from the spell's target, and whether it is in
-// front of the caster (a cone); marginYards for its movement and size
-inline bool CcAreaCovers(CcSpellArea const& area, float marginYards, float fromCasterYards, float fromTargetYards,
-                         bool inFront)
-{
-    float const reach = area.RadiusYards + marginYards;
-    switch (area.Centre)
-    {
-        case CcAreaCentre::Caster:
-            return fromCasterYards <= reach;
-        case CcAreaCentre::Cone:
-            return inFront && fromCasterYards <= reach;
-        case CcAreaCentre::Target:
-        case CcAreaCentre::Chain:
-            return fromTargetYards <= reach;
-        default:
-            return false;
-    }
-}
 
 // The rolls of the shares, one answer per bot and CC_BREAK_WINDOW_MS: the CC goes on whoever is near instead of the CC
 // target; the bot's damage breaks its team's CC
@@ -1022,8 +788,8 @@ constexpr uint32 CC_AURA_CYCLONE = 1u << 7;  // the cyclone itself (it has no me
 
 constexpr uint64 CcMechanicBit(uint32 mechanic) { return 1ULL << mechanic; }
 
-// What a CC aura on a unit is (G5a: the bot's own CC it breaks, a partner's it dispels), from its mechanics (the
-// spell's and its effects', SpellInfo::GetAllEffectsMechanicMask) and aura types; false: no CC
+// What a CC aura on a unit is (G5a: the bot's own that it breaks, a partner's that is dispelled), from its mechanics
+// (the spell's and its effects', SpellInfo::GetAllEffectsMechanicMask) and aura types; false: no CC
 inline bool CcKindOfAura(uint64 mechanics, uint32 auraBits, CcKind& kind)
 {
     auto const has = [mechanics](uint32 mechanic) { return (mechanics & CcMechanicBit(mechanic)) != 0; };
@@ -1055,84 +821,6 @@ inline bool CcKindOfAura(uint64 mechanics, uint32 auraBits, CcKind& kind)
         return false;
 
     return true;
-}
-
-// G5a dispel cc on party: a CC worth a cleanser's global cooldown is a loss of control or a root (snares and
-// silences stay with the class's plain cleanses)
-constexpr bool CcDispelWorth(CcKind kind) { return CcKindLosesControl(kind) || kind == CcKind::Root; }
-
-// One party member's worst CC the bot's class removes (Has false: none)
-struct CcDispelCandidate
-{
-    bool Has = false;
-    CcKind Kind = CcKind::Root;
-};
-
-// The members are offered self first, then the partners in group order: a later one replaces the best so far only
-// with a loss of control against a root
-inline bool CcDispelBetter(CcDispelCandidate const& candidate, CcDispelCandidate const& best)
-{
-    if (!candidate.Has || !CcDispelWorth(candidate.Kind))
-        return false;
-
-    if (!best.Has)
-        return true;
-
-    return CcKindLosesControl(candidate.Kind) && !CcKindLosesControl(best.Kind);
-}
-
-// The cleanser spells a bot knows (G5a)
-struct CcCleanserSpells
-{
-    bool DispelMagic = false;
-    bool Cleanse = false;
-    bool Purify = false;
-    bool CleanseSpirit = false;
-    bool CureToxins = false;
-};
-
-// The spell a cleanser frees a CC of the dispel type with (nullptr: none of its spells removes it): priest dispel
-// magic (magic); paladin cleanse (magic, poison, disease) or purify (poison, disease); shaman cleanse spirit (curse,
-// poison, disease: hex is a curse in this core) or cure toxins (poison, disease). Wyvern sting is a poison.
-inline char const* CcDispelSpellFor(uint8 classId, uint32 dispelType, CcCleanserSpells const& known)
-{
-    bool const magic = dispelType == DISPEL_MAGIC;
-    bool const toxin = dispelType == DISPEL_POISON || dispelType == DISPEL_DISEASE;
-    switch (classId)
-    {
-        case CLASS_PRIEST:
-            return magic && known.DispelMagic ? "dispel magic" : nullptr;
-        case CLASS_PALADIN:
-            if (known.Cleanse && (magic || toxin))
-                return "cleanse";
-
-            return toxin && known.Purify ? "purify" : nullptr;
-        case CLASS_SHAMAN:
-            if (known.CleanseSpirit && (dispelType == DISPEL_CURSE || toxin))
-                return "cleanse spirit";
-
-            return toxin && known.CureToxins ? "cure toxins" : nullptr;
-        default:
-            return nullptr;
-    }
-}
-
-// G5a review: a cast of dispel cc on party, waiting for its CC to go (the dispel removes a random debuff of its type,
-// so the CC may stay): the member (raw guid), the CC aura's spell, the cast's time and spell
-struct CcPendingDispel
-{
-    uint64 Target = 0;
-    uint32 AuraSpell = 0;
-    uint32 CastMs = 0;
-    char const* Spell = nullptr;
-};
-
-// The CC aura left the member by a dispel (AURA_REMOVE_BY_ENEMY_SPELL) within windowMs of the cast it was for
-inline bool CcDispelFreed(CcPendingDispel const& pending, uint64 target, uint32 auraSpell, bool byDispel, uint32 nowMs,
-                          uint32 windowMs)
-{
-    return byDispel && pending.AuraSpell && pending.Target == target && pending.AuraSpell == auraSpell &&
-           nowMs - pending.CastMs <= windowMs;
 }
 
 #endif

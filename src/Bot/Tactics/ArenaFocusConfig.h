@@ -12,29 +12,21 @@
 template <typename Struct>
 struct ConfigFamily;
 
-// The numbers of the focus target (G4e, Playerbots.Tactics.FocusTarget.*), read once at config load
-// (PlayerbotAIConfig::TacticFocus); the initial values are the defaults (proposals, not tuned). Kept apart from
-// ArenaFocusTarget.h so that the logic can change without rebuilding every PlayerbotAIConfig.h user. Config table
-// rows: ArenaFocusConfig.cpp (".playerbots config Playerbots.Tactics.FocusTarget." prints them).
+// The keys of the removed tactics Hold, Plan, Interrupt and FocusTarget: known, so an old config that sets one gets no
+// warning, and never read. Rows: ArenaFocusConfig.cpp.
 struct FocusConfig
 {
-    // The target of the retired rows (the keys of the removed tactics Hold and Plan, old configs may still set them);
-    // never read
-    bool Retired = false;
-    // The chance the picker takes the group's moon over the enemy healer, lerped by Teamwork, and the score an
-    // interrupt on the focus gains over other casts of its kind
-    uint32 FocusTargetMoonPctAtTeamwork1 = 50;
-    uint32 FocusTargetMoonPctAtTeamwork99 = 100;
-    uint32 FocusTargetKickBonus = 50;
+    bool Retired = false;  // the target of every row
 };
 
 extern ConfigFamily<FocusConfig> const RetiredHoldFamily;
 extern ConfigFamily<FocusConfig> const RetiredPlanFamily;
 extern ConfigFamily<FocusConfig> const RetiredFocusFamily;
-extern ConfigFamily<FocusConfig> const FocusTargetFamily;
+extern ConfigFamily<FocusConfig> const RetiredDispelFamily;
+extern ConfigFamily<FocusConfig> const RetiredInterruptFamily;
+extern ConfigFamily<FocusConfig> const RetiredFocusTargetFamily;
 
-// The one instance (ArenaFocusConfig.cpp), filled by the config walk. Only PlayerbotAIConfig's constructor calls this:
-// readers use sPlayerbotAIConfig.TacticFocus.
+// The one instance (ArenaFocusConfig.cpp); only PlayerbotAIConfig's constructor calls this.
 FocusConfig& FocusConfigStorage();
 
 #endif

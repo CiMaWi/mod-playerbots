@@ -22,13 +22,17 @@
 class PlayerbotAI;
 class Unit;
 
-// The Cc tactic in play (G4b, PLAN 3.15; the policy in ArenaCc.h, per-bot state in CcState.h). Added to every arena
-// engine (its base scope, CF.338) and to the combat engines of a bot whose mask (the test constraint row `tactics`,
-// CF.335) holds the Cc or OwnCc tactic (AiFactory, TacticStrategies.h); each part tests its tactic at run time, so
-// where the tactic is off nothing changes and the hold rows act as before.
+// The Cc tactic in play (G4b, PLAN 3.15; the policy in ArenaCc.h, per-bot state in CcState.h). Added to the engine of
+// every arena and battleground (its base scope, CF.338) and to the combat engines of a bot whose mask (the test
+// constraint row `tactics`, CF.335) holds the Cc or OwnCc tactic (AiFactory, TacticStrategies.h); each part tests its
+// tactic at run time, so where the tactic is off nothing changes and the hold rows act as before.
 
-// Mutes the hold rows' old actions (polymorph and the "* on cc" ones) where the Cc tactic acts: enabled here
-// (mask and scope) and known at the bot's skill. Two systems on one bot double-cast and fight over DR (DT.3). Named
+// The Cc tactic acts for the bot: enabled here (mask and scope) and known at its skill. The muted hold
+// rows (CcOldActionName) then leave players and their pets to it ("cc target") and hold only creatures
+bool CcTacticActs(PlayerbotAI* botAI);
+
+// Mutes the hold rows' old actions (polymorph and the "* on cc" ones) at players and their pets where the Cc tactic
+// acts. Two systems on one bot double-cast and fight over DR (DT.3). Named
 // "pvp cc" so that the engine (strategies by name) asks it before the "skill" multiplier: a muted action does not
 // start a notice or reaction event.
 class TacticCcMultiplier : public Multiplier
@@ -55,7 +59,7 @@ public:
 };
 
 // "cc ready" -> "team cc": the bot's CC (PickCc over its known, ready rows) on the team's CC target: the moon in an
-// arena; elsewhere, or in an arena without a moon, the enemy player that ControlChoice.h picks
+// arena; elsewhere the player marked for control first; else the enemy player that ControlChoice.h picks
 class TacticCcStrategy : public Strategy
 {
 public:
@@ -75,9 +79,8 @@ public:
 bool CcOldActionName(std::string_view name, bool crowdControlAction);
 
 // The Cc tactic is active (gate), the bot is not casting, a row is ready, the CC target is alive, not immune and not
-// controlled (a chaining bot, G4c: or held by its team's CC, the chain due), the patient hold and the low-effort stop
-// let it, PickCc has a row and the target is in sight. The answer is cached for CC_READY_REFRESH_MS (CcBotState;
-// shorter when a chain is due sooner), so a tick costs one flag test and a time compare.
+// controlled, the patient hold and the low-effort stop let it, PickCc has a row and the target is in sight. The answer
+// is cached for CC_READY_REFRESH_MS (CcBotState), so a tick costs one flag test and a time compare.
 class CcReadyTrigger : public Trigger
 {
 public:
@@ -96,8 +99,8 @@ struct CcWished
 
 // Read-only: nothing the trigger keeps changes. A target up to `farther` yards beyond the reach counts where no moon
 // names one. `underway`: the bot walks for it already, so neither the patient hold nor a refused cast's wait ends the
-// wish. Rows that need stealth, combo points or a form are left out, and so is a chain. Not cached: the caller asks at
-// most every CC_READY_REFRESH_MS
+// wish. Rows that need stealth, combo points or a form are left out. Not cached: the caller asks at most
+// every CC_READY_REFRESH_MS
 CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway);
 
 // Casts the picked row's highest known rank on the trigger's target (a CrowdControl action of the skill strategy's
@@ -131,19 +134,6 @@ public:
 
     bool Execute(Event event) override;
     bool isUseful() override;
-};
-
-// The class interrupts the specs' own strategies lack (G5c, DT.4): mage counterspell on the current target, priest
-// silence and hunter silencing shot where the spec's strategy does not wire them.
-// The triggers are TacticInterruptTrigger wrappers (act only where the Interrupt tactic is on) of the class's own
-// interrupt triggers, so they take part in G5b's decision; the nodes are chosen once here, by class and known spell.
-class TacticInterruptStrategy : public Strategy
-{
-public:
-    TacticInterruptStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
-
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "tactic interrupt"; }
 };
 
 // The OwnCc list of the bot (refreshed at most every CC_EXCLUDE_REFRESH_MS; empty with OwnCc not enabled here)
