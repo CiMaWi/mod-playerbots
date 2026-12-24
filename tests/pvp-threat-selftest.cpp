@@ -184,7 +184,7 @@ void TestSides()
 {
     using Players = std::vector<SidePlayer>;
     auto const shift = [](Players const& players, std::size_t foe)
-    { return BalanceJoinShift(BalanceAgainst(players, foe, VALUES), VALUES); };
+    { return BalanceJoinShift(BalanceAgainst(players, foe, 40, VALUES), VALUES); };
     SidePlayer const bot{0.0f, 0.0f, true, Colour::Yellow, 1.0f};
     auto const foe = [](float x, float y = 0.0f) { return SidePlayer{x, y, false, Colour::Yellow, 1.0f}; };
     auto const ally = [](float x) { return SidePlayer{x, 0.0f, true, Colour::Yellow, 1.0f}; };
@@ -233,7 +233,7 @@ void TestAgreement()
                                                                    {30.0f, 0.0f, false, colour, health}};
                                 if (enemies == 2)
                                     players.push_back({35.0f, 0.0f, false, Colour::Yellow, 1.0f});
-                                bot.balance = BalanceAgainst(players, 1, VALUES);
+                                bot.balance = BalanceAgainst(players, 1, 40, VALUES);
                                 bot.nearGraveyard = (mask & 4) != 0;
 
                                 Entering entering;
