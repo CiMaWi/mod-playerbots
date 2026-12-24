@@ -571,6 +571,34 @@ void Pairs()
         t.pvp[11] = Plain(9, 0, 48, true, true);
         Check(!HasWear(PlanSwap(t, SWAP_MARGIN), 11), "a unique PvP ring never joins the same entry worn beside it");
     }
+    // VL20: the trinket that frees from control goes on whatever its stats
+    {
+        SwapState s;
+        s.worn[12] = Plain(1, 0, 100);
+        s.worn[13] = Plain(2, 0, 80);
+        s.pvp[12] = Plain(3, 0, 0);
+        s.pvp[12].ccBreak = true;
+        SwapPlan const one = PlanSwap(s, SWAP_MARGIN);
+        Check(one.moves.size() == 1 && Moved(one, 13, 12), "better trinkets worn: it takes the weaker one's slot");
+        s.pvp[13] = Plain(4, 0, 90);
+        SwapPlan const both = PlanSwap(s, SWAP_MARGIN);
+        Check(both.moves.size() == 1 && Moved(both, 13, 12),
+              "both PvP trinkets stored: it takes the slot the other one would have, the weaker of the two");
+        s.pvp[12].usable = false;
+        Check(!Moved(PlanSwap(s, SWAP_MARGIN), 12, 12) && !Moved(PlanSwap(s, SWAP_MARGIN), 13, 12),
+              "one the bot cannot use stays off");
+        s.pvp[12].usable = true;
+        s.worn[12].ccBreak = true;
+        Check(!Moved(PlanSwap(s, SWAP_MARGIN), 12, 12) && !Moved(PlanSwap(s, SWAP_MARGIN), 13, 12),
+              "one worn already is enough: the stats decide");
+        SwapState t;
+        t.worn[12] = Plain(5, 0, 0);
+        t.worn[12].ccBreak = true;
+        t.worn[13] = Plain(6, 0, 80);
+        t.pvp[13] = Plain(7, 0, 90);
+        SwapPlan const kept = PlanSwap(t, SWAP_MARGIN);
+        Check(kept.moves.size() == 1 && Moved(kept, 13, 13), "a PvP trinket never takes off the only one of the kind");
+    }
 }
 
 // ---- the oracle of the pair rule: every injective placement of the present items, scored by the plan's three keys
@@ -836,7 +864,7 @@ std::string CheckEntered(Model const& home, Model const& now, SwapPlan const& pl
             {
                 SwapItem const& w = home.worn[move.wear];
                 float const base = w.guid ? std::max(w.score, 0.0f) : 0.0f;
-                if (home.pvp[move.from].score < base * margin)
+                if (!home.pvp[move.from].ccBreak && home.pvp[move.from].score < base * margin)
                     return "an item below the margin went on";
             }
         }
@@ -862,6 +890,10 @@ std::string CheckEntered(Model const& home, Model const& now, SwapPlan const& pl
         if (pairMove[p] && x.guid && y.guid && x.entry == y.entry && x.unique && y.unique)
             return "two of one unique entry on a pair";
     }
+    auto const frees = [](SwapItem const& item) { return item.guid && item.ccBreak && item.usable; };
+    if ((frees(home.pvp[12]) || frees(home.pvp[13]) || frees(home.worn[12]) || frees(home.worn[13])) &&
+        !frees(now.worn[12]) && !frees(now.worn[13]))
+        return "no trinket that frees from control is worn, though the bot has one";
     if (weaponMove)
     {
         float const sumNow = ScoreIf(now.worn[15]) + ScoreIf(now.worn[16]);
@@ -917,6 +949,7 @@ Model RandomHome(std::mt19937& rng, uint64_t& guid, int mode)
             item.guid = guid++;
             item.entry = 1 + uint32_t(rng() % 4);
             item.unique = pct(rng) < 30;
+            item.ccBreak = InPair(slot, 12) && item.entry == 4;
             item.score = DrawScore(rng, mode);
             item.usable = side == 0 || pct(rng) < 85;
             if (slot == 15)
