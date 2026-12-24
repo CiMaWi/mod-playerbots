@@ -130,6 +130,10 @@ void Table()
     Check(Leaver(reviewed, 0b1111u, tuning) == 3, "a member reviewed too and shorter still leaves first");
     Check(Leaver(reviewed, 0b0100u, tuning) == -1 && Leaver(reviewed, 0u, tuning) == -1,
           "nobody leaves when those reviewed stay");
+    // Groups-3 GC21: the job weighs the members to price too, but only the review's mask judges
+    Check(
+        Leaver(reviewed, 0b0101u, tuning) == 0 && Shortfall(reviewed[3], tuning, 4) > Shortfall(reviewed[0], tuning, 4),
+        "a member only priced never leaves, however short it falls");
     // Groups-2 GR16d (plan 3.4(c)): a company member with nothing of its own near its person and work of its own
     // elsewhere does not stay and is the leaver; one with no work of its own anywhere stays; the person, never
     // reviewed, is never the leaver
@@ -1384,6 +1388,14 @@ void RestHoldTable()
         }
         Check(looks <= 6, "rest hold: a mate that never gets to full holds the member at most WaitSeconds");
     }
+    {
+        Tuning const defaults;
+        RestWait wait;
+        RestStepOf(wait, true, 1000, defaults);
+        RestAnswer const next = RestStepOf(wait, true, 131000, defaults);
+        Check(next.step == RestStep::Hold && next.begun,
+              "rest hold: a hold not looked at for a long while (a fight between) starts anew");
+    }
     // The far stop's bound (fact 7): the order that takes it brings its trip as walkMinutes, so the bound is twice the
     // trip and the stay; a plan from mid-way at the same node does not take it again
     {
@@ -1473,9 +1485,6 @@ void AwayByMap()
                   Verdict::Rate,
           "away by map (invariant 5): off the map past AwaySeconds the member leaves away, before it stays whatever "
           "its rates; on the map its rates decide");
-    Check(!FreeOfFarTrip(true, true) && FreeOfFarTrip(true, false) && FreeOfFarTrip(false, true) &&
-              FreeOfFarTrip(false, false),
-          "far trip (invariant 6): a bot whose own far route's order runs neither asks nor is asked");
 
     // The sweep: the rule's words over random rosters
     std::mt19937 random(20261220);
@@ -2083,6 +2092,277 @@ void EventSearch()
     std::printf("events: %d stop rows as before, %d the counters lost, %d waits, %d moves\n", same, lost, waits, moves);
 }
 
+// Groups-3 GC21: a plan asked for by someone else than a member (PlanTurn)
+void PlanTurnTable()
+{
+    PlanTurn turn;
+    Check(!turn.Due(true) && !turn.inFlight, "plan turn: nothing wanted, nothing due");
+    turn.Want();
+    Check(turn.Due(true) && !turn.Due(false), "plan turn: due once wanted, nothing out and all written");
+    turn.Launch(7);
+    Check(!turn.wanted && turn.inFlight == 7 && !turn.Due(true), "plan turn: a launch clears the want");
+    turn.Want();
+    Check(!turn.Due(true), "plan turn: never due with a job out");
+    turn.Answer(6);
+    Check(turn.inFlight == 7, "plan turn: another job's answer leaves the flag");
+    turn.Answer(7);
+    Check(!turn.inFlight && turn.Due(true), "plan turn: a want made while a job was out is due at its answer");
+}
+
+// Groups-3 GC22: PlanTurn in the board's own order of things (Write, ShareWaiting, AskPrice, Publish, Forget), over
+// random orders of writes, roster changes, absences, price asks and answers (published, dropped, empty). Invariants:
+// 1. never two jobs out for a group; 2. once every member has written (or is away) and no job is out, the group has a
+// plan, or its last job for this roster answered empty, or a member is asked; 3. an empty answer alone asks nobody;
+// 4. left alone it comes to rest: its members' asks launch a job each and stop
+struct TurnModel
+{
+    struct Mate
+    {
+        bool written = false;
+        bool away = false;
+        bool asked = false;  // ShareWaiting asked it: its write comes
+    };
+    struct Job
+    {
+        std::uint64_t id = 0;
+        std::uint64_t token = 0;
+        std::uint64_t seq = 0;
+    };
+    PlanTurn turn;
+    std::vector<int> group;   // the group's roster now
+    std::vector<int> roster;  // the entry's, as its last write had it
+    std::map<int, Mate> mates;
+    std::vector<Job> out;  // the workers' jobs, those of an entry forgotten too
+    std::uint64_t ids = 0;
+    std::uint64_t token = 0;
+    std::uint64_t seq = 0;
+    std::optional<std::uint64_t> plan;  // the published plan's inputSeq
+    bool empty = false;                 // the last answer for this roster gave no plan
+    bool two = false;
+
+    bool Complete() const
+    {
+        return token && std::all_of(roster.begin(), roster.end(),
+                                    [this](int id)
+                                    {
+                                        auto const it = mates.find(id);
+                                        return it != mates.end() && (it->second.written || it->second.away);
+                                    });
+    }
+    // The entry's own job is out at a worker
+    bool Out() const
+    {
+        return std::any_of(out.begin(), out.end(), [this](Job const& job) { return job.id == turn.inFlight; });
+    }
+    void Write(int member, std::vector<int> const& away)
+    {
+        if (!token || roster != group)
+        {
+            std::erase_if(mates, [this](auto const& mate)
+                          { return std::find(group.begin(), group.end(), mate.first) == group.end(); });
+            for (auto& [id, mate] : mates)
+                mate.away = false;
+            token = ++ids;
+            roster = group;
+            plan.reset();
+            empty = false;
+            ++seq;
+            turn.wanted = false;
+        }
+        for (int id : roster)
+        {
+            bool const gone = std::find(away.begin(), away.end(), id) != away.end();
+            if (mates[id].away != gone)
+                ++seq;
+            mates[id].away = gone;
+        }
+        mates[member].asked = false;
+        mates[member].written = true;
+        if (!Complete() || turn.inFlight || (plan && *plan >= seq))
+            return;
+        two = two || Out();
+        Job const job{++ids, token, seq};
+        turn.Launch(job.id);
+        out.push_back(job);
+    }
+    // A member's planner tick; true: it is asked for a write now
+    bool Tick(int member)
+    {
+        auto const it = mates.find(member);
+        if (it == mates.end() || it->second.asked || !turn.Due(Complete()))
+            return false;
+        it->second.asked = true;
+        return true;
+    }
+    void AskPrice()
+    {
+        if (!token || std::none_of(mates.begin(), mates.end(), [](auto const& mate) { return !mate.second.away; }))
+            return;
+        ++seq;
+        turn.Want();
+    }
+    void Answer(std::size_t at, bool built)
+    {
+        Job const job = out[at];
+        out.erase(out.begin() + static_cast<std::ptrdiff_t>(at));
+        if (!token)
+            return;
+        bool const dropped = job.token != token;
+        turn.Answer(job.id, dropped);
+        if (dropped)
+            return;
+        empty = !built;
+        if (built)
+            plan = job.seq;
+    }
+    void Forget()
+    {
+        turn = {};
+        roster.clear();
+        mates.clear();
+        token = seq = 0;
+        plan.reset();
+        empty = false;
+    }
+    bool AnyAsked() const
+    {
+        return std::any_of(mates.begin(), mates.end(), [](auto const& mate) { return mate.second.asked; });
+    }
+};
+
+void PlanTurnSearch()
+{
+    std::mt19937 random(20261224);
+    auto const pick = [&random](int low, int high) { return std::uniform_int_distribution<int>(low, high)(random); };
+    std::string first;
+    std::size_t drops = 0;
+    std::size_t orphans = 0;
+    std::size_t empties = 0;
+    std::size_t prices = 0;
+    std::size_t rests = 0;
+    for (int run = 0; run < 20000 && first.empty(); ++run)
+    {
+        TurnModel board;
+        board.group = {0, 1};
+        std::string trace;
+        auto const fail = [&](char const* what)
+        {
+            if (first.empty())
+                first = "run " + std::to_string(run) + ", " + what + ":" + trace;
+        };
+        auto const awayNow = [&]()
+        {
+            std::vector<int> away;
+            for (int id : board.group)
+                if (pick(0, 5) == 0)
+                    away.push_back(id);
+            return away;
+        };
+        int const steps = pick(3, 25);
+        for (int i = 0; i < steps && first.empty(); ++i)
+        {
+            int const member = board.group[static_cast<std::size_t>(pick(0, static_cast<int>(board.group.size()) - 1))];
+            switch (pick(0, 9))
+            {
+                case 0:
+                case 1:
+                case 2:
+                    trace += " write" + std::to_string(member);
+                    board.Write(member, awayNow());
+                    break;
+                case 3:
+                    trace += " tick" + std::to_string(member);
+                    board.Tick(member);
+                    break;
+                case 4:
+                case 5:
+                {
+                    int const other = pick(0, 4);
+                    auto const at = std::find(board.group.begin(), board.group.end(), other);
+                    if (at == board.group.end())
+                        board.group.push_back(other);
+                    else if (board.group.size() > 2)
+                        board.group.erase(at);
+                    std::sort(board.group.begin(), board.group.end());
+                    trace += " roster" + std::to_string(other);
+                    break;
+                }
+                case 6:
+                    trace += " price";
+                    ++prices;
+                    board.AskPrice();
+                    break;
+                case 7:
+                    if (pick(0, 3) == 0)
+                    {
+                        trace += " forget";
+                        board.Forget();
+                    }
+                    break;
+                default:
+                    if (!board.out.empty())
+                    {
+                        std::size_t const at =
+                            static_cast<std::size_t>(pick(0, static_cast<int>(board.out.size()) - 1));
+                        bool const built = pick(0, 2) != 0;
+                        bool const present = board.token && board.out[at].token == board.token;
+                        bool const wanted = board.turn.wanted;
+                        orphans += board.token && board.out[at].id != board.turn.inFlight ? 1 : 0;
+                        drops += board.token && !present && board.out[at].id == board.turn.inFlight ? 1 : 0;
+                        trace += present ? (built ? " plan" : " empty") : " dropped";
+                        board.Answer(at, built);
+                        if (present && !built)
+                        {
+                            ++empties;
+                            if (board.turn.wanted != wanted)
+                                fail("an empty answer asked");
+                        }
+                    }
+                    break;
+            }
+            if (board.two)
+                fail("two jobs out");
+            // The entry's roster is the group's: a change its members have not written yet is their write's
+            if (board.token && board.roster == board.group && board.Complete() && !board.turn.inFlight && !board.plan &&
+                !board.empty && !board.AnyAsked() && !board.turn.Due(true))
+                fail("no plan, no job, nobody asked");
+        }
+        // Left alone: the members tick, those asked write, the answers come
+        if (!board.token || board.roster != board.group || !first.empty())
+            continue;
+        ++rests;
+        std::vector<int> away;
+        for (int id : board.roster)
+            if (board.mates[id].away)
+                away.push_back(id);
+        bool still = false;
+        for (int round = 0; round < 6 && !still; ++round)
+        {
+            still = board.out.empty();
+            while (!board.out.empty())
+                board.Answer(0, true);
+            for (int id : board.roster)
+                still = !board.Tick(id) && still;
+            for (int id : board.roster)
+                if (board.mates[id].asked)
+                {
+                    still = false;
+                    board.Write(id, away);
+                }
+        }
+        if (!still)
+            fail("no rest: a member is asked again and again");
+        else if (board.Complete() && !board.plan && !board.empty)
+            fail("at rest without a plan");
+    }
+    std::printf("info: plan turn search: %zu dropped, %zu of a gone entry, %zu empty, %zu price asks, %zu rests\n",
+                drops, orphans, empties, prices, rests);
+    Check(first.empty() && drops > 0 && orphans > 0 && empties > 0 && prices > 0 && rests > 0,
+          "plan turn search (GC22): one job at a time, and a written group has a plan, an empty answer or an asked "
+          "member" +
+              (first.empty() ? std::string() : "; first: " + first));
+}
+
 int main()
 {
     Table();
@@ -2104,6 +2384,8 @@ int main()
     ApartTable();
     EventTable();
     EventSearch();
+    PlanTurnTable();
+    PlanTurnSearch();
     std::printf("quest-group-rules: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

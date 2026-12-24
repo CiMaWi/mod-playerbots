@@ -69,8 +69,12 @@ public:
     // World thread (GroupPurposeMgr::NoteRunStarted): the driver started the run of the asker's purpose; its map and
     // instance from a member inside. Not tracked while preparing or saved, or without a member inside
     void NoteRunStarted(uint32 asker, uint32 group);
+    // World thread (GroupPurposeMgr::ApplyDungeon): whether a person is in the party (DungeonRunRules::Book::SetPerson)
+    void NotePerson(uint32 asker, bool withPerson);
     // World thread (GroupPurposeMgr's run end): the run ended and its purpose holds `end` until the members are out
     void NoteRunEnded(uint32 asker, GroupPurposeRules::EndReason end);
+    // World thread (GroupPurposeMgr, groups-3 GC18): the members inside walk out by the driver
+    void WalkOut(uint32 asker);
     // World thread (GroupPurposeMgr::EndPurpose, every end, ForgetBot too): the run goes, and its row
     void NotePurposeEnded(uint32 asker);
 

@@ -44,6 +44,7 @@
 #include "CompanyWishes.h"
 #include "Creature.h"
 #include "DBCStores.h"
+#include "DungeonCatalog.h"
 #include "Formulas.h"
 #include "GameObject.h"
 #include "GameTime.h"
@@ -908,7 +909,22 @@ Topics::GroupInput GroupInputOf(Player* bot)
         }
     }
     if (std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot))
+    {
         in.purpose = std::string(GroupPurposeRules::KindWord(purpose->kind));
+        // Groups-3 GC13: a dungeon party with a person tells which one, who goes first and what it waits for
+        std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue =
+            purpose->withPerson ? DungeonCatalog::Current() : nullptr;
+        if (DungeonCatalog::Entry const* entry = catalogue ? catalogue->Find(purpose->target) : nullptr)
+        {
+            in.dungeon = entry->name;
+            if (purpose->run.first == bot->GetGUID().GetCounter())
+                in.goesFirst = Topics::GOES_FIRST_SELF;
+            else if (Player const* first =
+                         ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(purpose->run.first)))
+                in.goesFirst = first->GetName();
+            in.waitsFor = DungeonCompanyRules::WaitWord(purpose->run.waits);
+        }
+    }
     GroupPurposeRules::Purpose const* company =
         group ? GroupPurposeMgr::Instance().ByGroup(group->GetGUID().GetCounter()) : nullptr;
     if (company && company->kind == GroupPurposeRules::Kind::Company)

@@ -3200,6 +3200,102 @@ void FarStops()
     }
 }
 
+// Groups-3 GC22 (GC.14): under way on its own far trip (OnFarTrip), read after each step of NextFar as StartFar drives
+// it: true from the first step until the arrival, the failure or another goal, false otherwise
+void FarTripHolds()
+{
+    constexpr std::uint32_t BLOCK_MS = 10 * 60 * 1000;
+    constexpr std::uint64_t LOG0 = 11;
+    constexpr std::uint32_t NOW = 5000;
+    using Word = QuestOrderWord;
+    NodeMemory const none;
+    QuestOrder const a = OrderAt(0, 0, Word::Field, {{1, 0, 3}});
+    QuestOrder const s1 = OrderAt(2, 0, Word::HandIn, {{4, ORDER_HAND_IN, 1}});
+    QuestOrder const f = OrderAt(3, 3, Word::Field, {{7, 0, 2}}, 1);
+    auto const farPlan = [&](std::vector<QuestOrder> stops)
+    {
+        auto plan = std::make_shared<Goals::GoalPlan>();
+        plan->route.orders = {a};
+        plan->route.farRoutes.resize(1);
+        plan->route.farRoutes[0].orders = {f};
+        plan->route.farRoutes[0].handInStops = std::move(stops);
+        return std::shared_ptr<Goals::GoalPlan const>(std::move(plan));
+    };
+    bool there = false;
+    auto const arrived = [&there](QuestOrder const&) { return there; };
+    auto const step = [&](BotGoals& goals) { return NextFar(goals, f.node, none, arrived, LOG0, NOW, BLOCK_MS).step; };
+    Active farGoal = GoalOf(Goals::GoalKind::Quest, f.node, Source::Planner);
+    farGoal.targetType = Goals::TargetType::Route;
+    farGoal.reason = Goals::ROUTE_FAR_REASON;
+    Active nearGoal = farGoal;
+    nearGoal.target = 0;
+    nearGoal.reason = Goals::ROUTE_REASON;
+    auto const chosen = [&](std::vector<QuestOrder> stops)
+    {
+        BotGoals goals;
+        TakePlan(goals, farPlan(std::move(stops)), 1000);
+        goals.slot.Set(farGoal);
+        goals.run.key = GoalKey(farGoal, Executor::Route);
+        goals.run.running = true;
+        there = false;
+        return goals;
+    };
+    {
+        BotGoals goals = chosen({s1});
+        bool const before = !OnFarTrip(goals);  // chosen, its order not taken yet
+        bool const stop = step(goals) == RouteStep::Stop && OnFarTrip(goals);
+        EndRouteOrder(goals, s1, QuestOrderEnd::Done, LOG0, NOW, BLOCK_MS);
+        bool const between = OnFarTrip(goals);
+        bool const trip = step(goals) == RouteStep::Trip && OnFarTrip(goals);
+        Check(before && stop && between && trip,
+              "far trip (GC22): held from the first step: a hand-in stop, its end, the trip (mutant: `running` alone, "
+              "false on the whole trip)");
+        goals.slot.Set(GoalOf(Goals::GoalKind::Errand, 5, Source::Planner));
+        goals.run.outside = true;
+        bool const interlude = OnFarTrip(goals);
+        bool const resumed = goals.slot.End(NOW) && OnFarTrip(goals);
+        bool const again = step(goals) == RouteStep::Trip && OnFarTrip(goals);
+        Check(interlude && resumed && again,
+              "far trip (GC22): held through an interlude and on the trip given again (mutant: the slot's current goal "
+              "alone)");
+        FarTripNotStarted(goals);
+        Check(OnFarTrip(goals), "far trip (GC22): a trip whose start was refused is still the bot's own trip");
+        there = true;
+        bool const order = step(goals) == RouteStep::Order && goals.route.running && !OnFarTrip(goals);
+        Check(order, "far trip (GC22): free on arrival, its order running");
+    }
+    {
+        BotGoals goals = chosen({});
+        bool const trip = step(goals) == RouteStep::Trip && OnFarTrip(goals);
+        goals.run.outside = false;  // it ended by itself short of the place
+        Check(trip && step(goals) == RouteStep::Done && !OnFarTrip(goals), "far trip (GC22): free after a failed trip");
+    }
+    {
+        BotGoals goals = chosen({});
+        step(goals);
+        bool const held = OnFarTrip(goals);
+        StartFacts facts;
+        facts.key = GoalKey(nearGoal, Executor::Route);
+        bool const refused =
+            StartActive(goals, nearGoal.kind, Executor::Route, facts, [] { return false; }) == StartResult::Refused &&
+            OnFarTrip(goals);
+        bool const started =
+            StartActive(goals, nearGoal.kind, Executor::Route, facts,
+                        [&goals]
+                        {
+                            return NextOrder(goals, [](QuestOrderNeed const&) { return true; }, {}).step ==
+                                   RouteStep::Order;
+                        }) == StartResult::Started;
+        goals.slot.Set(nearGoal);
+        Check(held && refused && started && goals.route.running && !OnFarTrip(goals),
+              "far trip (GC22): another goal's refused start keeps the trip, its start ends it (its order runs)");
+        BotGoals dropped = chosen({});
+        step(dropped);
+        dropped.slot.Cancel(Source::Planner);
+        Check(!OnFarTrip(dropped), "far trip (GC22): free once the far goal is cancelled");
+    }
+}
+
 // Questing-4 QU35: with no clock that ranks a goal again, every kind ends by itself (its own end ends the goal, and the
 // idle step's full choice follows), and the stall net watches the kinds without a hard end of their own while the
 // status that carries them out runs. One row a kind, its end driven where its rule is pure here; the trips', the
@@ -4476,6 +4572,7 @@ int main()
     FarRoute();
     MemberFarStop();
     FarStops();
+    FarTripHolds();
     SeenEmpty();
     DangerMemory();
     DangerEntries();
@@ -5499,12 +5596,58 @@ int main()
         Check(BridgePause(pausing, true, 1000) && !pausing.slot.Query().Is() && pausing.paused &&
                   !pausing.run.running && !pausing.stalled,
               "a pause ends the planner's goal without a stall");
-        Check(StillPaused(pausing, 1000 + PAUSE_MS - 1) && pausing.paused, "a paused bot waits");
-        Check(!StillPaused(pausing, 1000 + PAUSE_MS) && !pausing.paused, "a pause ends by itself after PAUSE_MS");
+        Check(StillPaused(pausing, 1000 + PAUSE_MS - 1, false) && pausing.paused, "a paused bot waits");
+        Check(!StillPaused(pausing, 1000 + PAUSE_MS, false) && !pausing.paused,
+              "a pause ends by itself after PAUSE_MS");
         BotGoals wrapped;
         BridgePause(wrapped, true, 0xFFFFFF00u);
-        Check(StillPaused(wrapped, 0xFFFFFF80u) && StillPaused(wrapped, 0x100u),
+        Check(StillPaused(wrapped, 0xFFFFFF80u, false) && StillPaused(wrapped, 0x100u, false),
               "the pause's age survives the clock's wrap");
+
+        // GC25: a "wait here" pauses the plan for as long as the bot stays, and only the stay's own end frees it
+        BotGoals staying;
+        staying.slot.Set(GoalOf(Goals::GoalKind::Quest, 1, Source::Planner));
+        BridgePause(staying, true, 1000);
+        staying.stayPause = true;
+        Check(StillPaused(staying, 1000 + 3 * PAUSE_MS, true) && staying.paused,
+              "a stay's pause holds past ten minutes (mutant: the bot walks off a wait)");
+        Check(!StillPaused(staying, 1001, false) && !staying.paused && !staying.stayPause,
+              "a stay's pause ends with the strategy");
+        BotGoals plain;
+        BridgePause(plain, true, 1000);
+        Check(!StillPaused(plain, 1000 + PAUSE_MS, true), "pause_plan ends after ten minutes also for a standing bot");
+        BotGoals both;
+        BridgePause(both, true, 1000);
+        both.stayPause = true;
+        BridgePause(both, true, 2000);
+        Check(both.stayPause && StillPaused(both, 2000 + PAUSE_MS, true),
+              "pause_plan told to a waiting bot keeps the stay's pause");
+        BridgePause(both, false, 3000);
+        Check(!both.paused && !both.stayPause, "a resume ends a stay's pause");
+        BotGoals freed;
+        BridgePause(freed, true, 1000);
+        freed.stayPause = true;
+        Check(TakeBridgeGoal(freed, go) && !freed.stayPause, "a goal order ends the stay's pause");
+        EndStayPause(freed);
+        Check(freed.slot.Query().source == Source::Bridge && freed.slot.Query().kind == go.kind,
+              "a goal order after a stay keeps its new goal (mutant: the stay's end resumes and cancels it)");
+        BotGoals released;
+        BridgePause(released, true, 1000);
+        released.stayPause = true;
+        released.situationChanged = false;
+        EndStayPause(released);
+        Check(!released.paused && !released.stayPause && released.situationChanged,
+              "a stay's end frees the plan and asks for a fresh one");
+        BotGoals paused;
+        BridgePause(paused, true, 1000);
+        EndStayPause(paused);
+        Check(paused.paused, "an order that ends no stay's pause leaves pause_plan alone");
+
+        Check(!StayOver(true, true, 1000, 1000 + 3 * PAUSE_MS), "a wait asked from the group lasts while he is there");
+        Check(StayOver(true, false, 1000, 1001), "it ends when he is offline or gone from the group");
+        Check(!StayOver(false, false, 1000, 1000 + PAUSE_MS - 1) && StayOver(false, true, 1000, 1000 + PAUSE_MS),
+              "a wait asked from outside the group lasts ten minutes at most");
+        Check(!StayOver(false, false, 0xFFFFFF00u, 0x100u), "the wait's age survives the clock's wrap");
 
         // The published view: OnIdle publishes a stale one, also for a bot that then waits for its plan
         BotGoals viewed;
@@ -5521,8 +5664,9 @@ int main()
         Check(!ViewStale(viewed), "an empty slot's end changes nothing");
         BridgePause(viewed, true, 100);
         MarkPublished(viewed);
-        Check(StillPaused(viewed, 100 + PAUSE_MS - 1) && !ViewStale(viewed), "a pause that goes on keeps the view");
-        Check(!StillPaused(viewed, 100 + PAUSE_MS) && ViewStale(viewed),
+        Check(StillPaused(viewed, 100 + PAUSE_MS - 1, false) && !ViewStale(viewed),
+              "a pause that goes on keeps the view");
+        Check(!StillPaused(viewed, 100 + PAUSE_MS, false) && ViewStale(viewed),
               "a pause's end by itself makes the view stale (mutant: the bot stays busy)");
         BotGoals resumed;
         TakeBridgeGoal(resumed, grind);
