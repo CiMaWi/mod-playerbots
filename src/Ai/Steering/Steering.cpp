@@ -4686,6 +4686,8 @@ void KeepShift(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now,
         ShiftRow(bot, store, result.lead, result.ended, now);
     if (result.began)
     {
+        // The bot turns back now: the heading it kept towards its target would hold it for up to a second
+        store.memory.lastDirection = SteeringRules::NO_DIRECTION;
         ++store.shiftLeads;
         ShiftRow(bot, store, result.lead, FightShiftRules::End::None, now);
     }
