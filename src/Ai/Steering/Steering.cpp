@@ -1099,12 +1099,23 @@ void FillNear(PlayerbotAI* botAI, Player* bot, Store& store, RowOf row)
                                               ? KeptHeights(bot, store.keptHeights)
                                               : HeightsNow(bot);
     float const petYards = worker.keptCount ? PetYards(bot) : 0.0f;
+    // VP28: the enemy player a melee bot runs after, seen late; the near picture itself keeps it where it is
+    std::uint32_t const chaseLag =
+        store.fightArmed && store.fightRole == FightPlaceRules::Role::Melee
+            ? FightPlaceRules::ChaseLagMs(Tune::Value(botAI, Tune::Key::ChaseLag, FightPlaceRules::CHASE_LAG_MS),
+                                          botAI->GetPvpSkill())
+            : 0;
+    std::uint64_t const chased = chaseLag ? FightAnchor(bot, store) : 0;
+    store.chased = {};
     for (std::size_t i = 0; i < worker.keptCount; ++i)
     {
         bool const threat =
             std::any_of(threats.each.begin(), threats.each.begin() + threats.count,
                         [&](WorldPvp::NearThreat const& entry) { return entry.player == worker.kept[i]; });
         SteeringRules::Unit& unit = store.units[i] = Describe(bot, worker.kept[i], way, threat ? threatReach : 0.0f);
+        if (chased && unit.id == chased && unit.player && unit.side == SteeringRules::Side::Enemy)
+            store.chased = FightPlaceRules::ChasedAt(store.chaseView, unit, {bot->GetPositionX(), bot->GetPositionY()},
+                                                     std::max(store.fightReach, unit.closesTo), now, chaseLag);
         if (store.fightArmed)
         {
             store.fightsUs[i] = FightsUs(bot, worker.kept[i]);
@@ -1468,6 +1479,8 @@ void ForgetFight(Player* bot, Store& store)
     store.fightMelee = false;
     store.fightWalkFirst = false;
     store.fightMemory = FightPlaceRules::Memory{};
+    store.chaseView = {};
+    store.chased = {};
     store.fightRefused = false;
     store.fightSawCast = false;
     store.fightCastEnded = false;
@@ -2888,8 +2901,6 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
             f.enemyReach = enemy->GetMeleeRange(bot);
             f.enemyCasts = EnemyCasts(enemy);
             f.enemyIsPlayers = enemy->IsControlledByPlayer();
-            f.backYards = Tune::Value(botAI, Tune::Key::BackYards, f.backYards);
-            f.earlyYards = Tune::Value(botAI, Tune::Key::BackEarly, f.earlyYards);
             FillEnemyPace(f, enemy);
             if (store.fightCastMs)
                 f.nextCastSeconds = static_cast<float>(store.fightCastMs) / 1000.0f;
@@ -4031,11 +4042,6 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
             !named && FightStandRules::KeepsOffHere(f.role, keys)
                 ? FightStandRules::ThreatsOf({foes.data(), foeCount}, f.idle ? 0 : f.anchorId, threats)
                 : 0;
-        for (std::size_t i = 0; i < threatCount; ++i)
-        {
-            threats[i].meleeYards = Tune::Value(botAI, Tune::Key::KeepOffMelee, threats[i].meleeYards);
-            threats[i].spellYards = Tune::Value(botAI, Tune::Key::KeepOffSpell, threats[i].spellYards);
-        }
         // The whole of the decision to give the own cast up: what comes takes control, and nobody needs the bot (§1.5)
         f.mayBreakOwn = f.cast.control && !f.needed;
         shut = StandShut(botAI, bot, store, me, now);
@@ -4444,6 +4450,7 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     in.bot = BotOf(bot);
     in.units = store.units.data();
     in.unitCount = store.unitCount;
+    in.chased = store.chased.id ? &store.chased : nullptr;
     in.entries = store.list.entries.data();
     in.entryCount = store.list.count;
     in.defaultRank = RankValue(Rank::DefaultKeepOut);
@@ -5277,15 +5284,8 @@ bool EnemyCasts(Unit const* unit) { return unit->IsNonMeleeSpellCast(false, fals
 
 bool HeldNear(Player* bot, Unit* enemy)
 {
-    if (!enemy || !enemy->IsPlayer())
-        return false;
-    float const yards = bot->GetExactDist2d(enemy);
-    if (enemy->isFrozen() || enemy->HasRootAura())
-        return yards < FightPlaceRules::HELD_YARDS;
-    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
-    float const early = botAI ? Tune::Value(botAI, Tune::Key::BackEarly, 0.0f) : 0.0f;
-    return early > 0.0f && yards < enemy->GetMeleeRange(bot) + early &&
-           enemy->GetSpeed(MOVE_RUN) < bot->GetSpeed(MOVE_RUN);
+    return enemy && enemy->IsPlayer() && (enemy->isFrozen() || enemy->HasRootAura()) &&
+           bot->GetExactDist2d(enemy) < FightPlaceRules::HELD_YARDS;
 }
 
 void NoteTooClose(PlayerbotAI* botAI)
