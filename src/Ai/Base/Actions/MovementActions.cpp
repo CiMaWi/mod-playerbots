@@ -2391,12 +2391,15 @@ bool MoveToLootAction::Execute(Event /*event*/)
 
     // A target beyond its reach (the bot carried or walked away from it) is dropped before any path search (PN41)
     float const distance = bot->GetDistance(target);
-    if (MoveToLootRules::Beyond(distance, sPlayerbotAIConfig.LootDistance, availableLoot->Reach(loot.guid)))
+    float const reach = availableLoot->Reach(loot.guid);
+    bool const ownKill = MoveToLootRules::OwnKill(loot.guid.IsCreature(), reach);
+    bool const steered = ownKill && Steering::Walks(botAI);
+    if (MoveToLootRules::Beyond(distance, sPlayerbotAIConfig.LootDistance, reach, steered))
         return drop("beyond_reach");
 
     // A target the bot is not getting closer to (blocked path, pulled elsewhere)
     if (MoveToLootRules::GiveUp(lootWatch, loot.guid.GetRawValue(), distance, getMSTime(),
-                                sPlayerbotAIConfig.ContactDistance, loot.chest))
+                                sPlayerbotAIConfig.ContactDistance, loot.chest || ownKill, steered))
         return drop("no_progress");
 
     // EC57: the last refused move to this target stays noted for its drop when this look orders one
@@ -2414,9 +2417,12 @@ bool MoveToLootAction::Execute(Event /*event*/)
     {
         if (moved)
             return MoveToLootRules::Order::Moved;
+        if (refusal == Refusal::Duplicate || refusal == Refusal::Waiting)
+            return MoveToLootRules::Order::Walking;
+        if (refusal == Refusal::Refused)
+            return MoveToLootRules::Refused(steered);
         return refusal == Refusal::NoHeight ? MoveToLootRules::Order::NoWay : MoveToLootRules::Order::Held;
     };
-    float const reach = availableLoot->Reach(loot.guid);
 
     // One failed path search ends the walk round the target: an unreachable one costs a search, not nine (PN41)
     refusal = Refusal::None;

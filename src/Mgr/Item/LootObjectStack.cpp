@@ -494,8 +494,17 @@ bool LootObjectStack::AddKill(ObjectGuid guid)
 {
     bool const instance = bot->GetMap()->Instanceable();
     bool const added = Add(guid, MoveToLootRules::KillReach(BotKind::KeepsPossessions(bot), instance));
-    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
-        botAI->GetAiObjectContext()->GetValue<LootObject>("nearest loot")->Reset();
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    if (!botAI)
+        return added;
+
+    AiObjectContext* const context = botAI->GetAiObjectContext();
+    context->GetValue<LootObject>("nearest loot")->Reset();
+    // The walk to a chest or a node keeps its target while it runs: the kill comes before it (planner PX.14)
+    ObjectGuid const target = context->GetValue<LootObject>("loot target")->Get().guid;
+    if (target && !HasInteraction() && !MoveToLootRules::OwnKill(target.IsCreature(), Reach(target)) &&
+        MoveToLootRules::OwnKill(guid.IsCreature(), Reach(guid)))
+        ClearSelection(target);
     return added;
 }
 
@@ -886,6 +895,7 @@ LootObject LootObjectStack::GetNearest(float maxDistance)
 
     LootObject nearest;
     float nearestDistance = std::numeric_limits<float>::max();
+    bool nearestOwnKill = false;
     std::optional<uint32> freeSlots;  // read once, and only when a target was left for room
 
     for (LootTargetList::iterator i = availableLoot.begin(); i != availableLoot.end();)
@@ -916,7 +926,9 @@ LootObject LootObjectStack::GetNearest(float maxDistance)
         float distance = bot->GetDistance(worldObj);
 
         // A target the pass-by gate let through (professions WR13c) is fetched from its reach
-        if (distance >= nearestDistance || (maxDistance && distance > std::max(maxDistance, i->reach)))
+        bool const ownKill = MoveToLootRules::OwnKill(guid.IsCreature(), i->reach);
+        if (!MoveToLootRules::Sooner(ownKill, distance, nearestOwnKill, nearestDistance) ||
+            (maxDistance && distance > std::max(maxDistance, i->reach)))
         {
             ++i;
             continue;
@@ -931,6 +943,7 @@ LootObject LootObjectStack::GetNearest(float maxDistance)
         }
 
         nearestDistance = distance;
+        nearestOwnKill = ownKill;
         nearest = lootObject;
         ++i;
     }
