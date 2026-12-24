@@ -209,6 +209,9 @@ constexpr Set NOFAR = Bit(67);
 // an ordered trip walks to its goal by the mesh's own way however far it is, where the graph's roads would lead it
 // round (world PvP WP67a: a case's bot must pass the player its case puts on the way; bit 68)
 constexpr Set STRAIGHT = Bit(68);
+// an outdoor PvP area the bot may choose is its forced choice, so a case about that choice does not hang on what else
+// the bot could do (outdoor-pvp-objectives WOP16; bit 69)
+constexpr Set OBJECTIVES = Bit(69);
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
 enum class Kind : std::uint8_t
@@ -366,6 +369,9 @@ constexpr Row ROWS[] = {
     {"nofar", Kind::Other, NOFAR,
      "planner's ranking (AddFarRoute): no option moves the lone bot to a far place's quests; nothing to apply"},
     {"straight", Kind::Other, STRAIGHT, "route request: a goal the mesh reaches is walked to directly at any distance"},
+    {"objectives", Kind::Other, OBJECTIVES,
+     "planner situation (AddObjectives): an outdoor PvP area no rule refuses the bot is a forced option; nothing to "
+     "apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -619,6 +625,9 @@ inline bool OrdersQuickened(Set set) { return (set & QUICKORDER) != 0; }
 inline bool PlansSlowed(Set set) { return (set & SLOWPLAN) != 0; }
 // joins, read where the planner's situation is built (Goals::Situation::joinsForced; nothing to apply or undo)
 inline bool JoinsForced(Set set) { return (set & JOINS) != 0; }
+// objectives, read where the planner's situation is built (Goals::Situation::objectivesForced; nothing to apply or
+// undo)
+inline bool ObjectivesForced(Set set) { return (set & OBJECTIVES) != 0; }
 // nomeet, read where a member would walk to its party's meeting place (NewRpgDoJoin.cpp; nothing to apply or undo)
 inline bool MeetRefused(Set set) { return (set & NOMEET) != 0; }
 // passive, read by PlayerbotAI::DoNextAction before the engine's call (nothing to apply or undo): no combat, non-combat

@@ -1038,6 +1038,7 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
     situation.meeting = GuildMeetingOf(botAI, bot);
     situation.dead = !bot->IsAlive();
     situation.joinsForced = TestConstraints::JoinsForced(botAI->testConstraints);
+    situation.objectivesForced = TestConstraints::ObjectivesForced(botAI->testConstraints);
     situation.noDraw = TestConstraints::DrawHeld(botAI->testConstraints);
     situation.noZoneDraw = TestConstraints::ZoneDrawHeld(botAI->testConstraints);
     situation.noFar = TestConstraints::FarHeld(botAI->testConstraints);
