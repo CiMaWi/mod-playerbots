@@ -131,9 +131,11 @@ enum class Reason : std::uint8_t
     TooFar,       // WPC45b: the way to the path's quest takes longer than it is worth (value: its minutes)
     Chosen,       // WPC7c: the path taken learns by this quest, the one before did not (value: its worth)
     Taken,        // WPC7c: the bot accepted the path's quest or one that comes before it
-    Done          // WPC7c: the bot handed it in
+    Done,         // WPC7c: the bot handed it in
+    NeedsStanding,  // WPC3: a recipe only a standing keeps from it (value: its worth)
+    NeedsTokens     // WPC3: a recipe sold for tokens alone
 };
-constexpr std::size_t REASON_COUNT = 44;
+constexpr std::size_t REASON_COUNT = 46;
 constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
     "use_soon",       "held_recipe",
     "access",         "income",
@@ -157,6 +159,7 @@ constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
     "settled",        "cooling",
     "too_far",        "chosen",
     "taken",          "done",
+    "needs_standing", "needs_tokens",
 };
 
 constexpr std::string_view ChoiceWord(Choice choice)

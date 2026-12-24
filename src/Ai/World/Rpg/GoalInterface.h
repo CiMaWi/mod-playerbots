@@ -1079,8 +1079,9 @@ struct BotGoals
     std::vector<std::pair<std::uint32_t, std::uint32_t>> chainUpgrades;  // Snapshot::chainUpgrades, read with them
     // The skill path the newest plan brought (professions WR11), rebuilt with every plan; null: none yet
     std::shared_ptr<SkillPath::Path const> path;
-    std::uint32_t pathMs{0};  // its snapshot's time
-    CraftTrips craftTrips;    // WPC45b
+    std::uint32_t pathMs{0};     // its snapshot's time
+    std::uint32_t missedDay{0};  // WPC3: the day its missed recipes were last written
+    CraftTrips craftTrips;       // WPC45b
     // The newest plan's gather rates (professions WR13c), null: none yet, so nothing is gated; and the nodes and
     // hides the pass-by gate judged in the running status (GatherPassBy.h)
     std::shared_ptr<Materials::Rates const> gatherRates;

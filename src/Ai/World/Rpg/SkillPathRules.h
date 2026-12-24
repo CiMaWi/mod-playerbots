@@ -1286,6 +1286,7 @@ public:
             Claims const claims = Claim(path);
             TakeClaims(path, claims);
             NeedWorthwhile(path);
+            NoteMissed(path);
             return path;
         }
         Stretch& taken = path.weighed[path.chosen];
@@ -1317,6 +1318,7 @@ public:
         Claims const claims = Claim(path);
         TakeClaims(path, claims);
         NeedWorthwhile(path);
+        NoteMissed(path);
         return path;
     }
 
@@ -1479,6 +1481,71 @@ public:
             left -= one.copper;
             NeedRecipe(path, Recipes::CastSpell(one.recipe->spell), NeedCause::Worth);
         }
+    }
+
+    // WPC3: the recipes of the held professions that only a standing or tokens keep from the bot: none that a trainer,
+    // a quest, a held item, another vendor or the house teaches it, its skill and specialisation reached. A token
+    // vendor has no side in the index, so tokens are told to both sides
+    void NoteMissed(Path& path) const
+    {
+        path.wantedStandings.clear();
+        path.wantedTokens.clear();
+        std::vector<Worthwhile> const made = MadeAlready();
+        for (SkillLevel const& level : _skills)
+        {
+            auto const found = level.value ? _recipesOf->find(level.skill) : _recipesOf->end();
+            if (found == _recipesOf->end())
+                continue;
+            for (std::size_t const position : found->second)
+            {
+                Recipes::Recipe const& recipe = _world.index.Recipes()[position];
+                if (recipe.items.empty() || !Learnable(recipe) || DirectOf(recipe).ok || LearnOf(recipe).quest ||
+                    (recipe.product && KnownMaker(recipe.product)))
+                    continue;
+                Recipes::RecipeSource const* standing = nullptr;
+                Recipes::RecipeSource const* tokens = nullptr;
+                for (Recipes::RecipeSource const& source : recipe.items)
+                {
+                    if ((source.ability && !Knows()(source.ability)) ||
+                        ItemRecipeSkill(recipe, source.rank) > level.value)
+                        continue;
+                    if (source.goldVendors && (source.goldSides & _bot.side) && source.buyCopper &&
+                        !Recipes::HoldsStanding(source, RankOf()))
+                    {
+                        if (!standing || source.standingRank < standing->standingRank)
+                            standing = &source;
+                    }
+                    else if (!source.goldVendors && source.tokenVendors)
+                        tokens = &source;
+                }
+                Recipes::RecipeSource const* const source = standing ? standing : tokens;
+                if (!source)
+                    continue;
+                Learning learning;
+                learning.fee = standing ? source->buyCopper : 0;
+                double const worth = WorthOf(recipe, learning, level.value, made, {}).net;
+                if (!(worth > 0.0))
+                    continue;
+                (standing ? path.wantedStandings : path.wantedTokens)
+                    .push_back({source->standingFaction, source->standingRank, recipe.spell, source->item, worth});
+            }
+        }
+        KeepBest(path.wantedStandings, true);
+        KeepBest(path.wantedTokens, false);
+    }
+
+    // WPC3: the MISSED_MAX worth most, the best first; perFaction: each faction's best alone
+    static void KeepBest(std::vector<MissedRecipe>& missed, bool perFaction)
+    {
+        std::sort(missed.begin(), missed.end(), [](MissedRecipe const& a, MissedRecipe const& b)
+                  { return a.worth != b.worth ? a.worth > b.worth : a.spell < b.spell; });
+        std::set<std::uint32_t> factions;
+        if (perFaction)
+            missed.erase(std::remove_if(missed.begin(), missed.end(), [&factions](MissedRecipe const& one)
+                                        { return !factions.insert(one.faction).second; }),
+                         missed.end());
+        if (missed.size() > MISSED_MAX)
+            missed.resize(MISSED_MAX);
     }
 
     // What a recipe learned now brings over its materials, its fee and its parts' recipes not yet in `bought`; over

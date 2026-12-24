@@ -261,6 +261,18 @@ struct PathQuest
     std::vector<Units> claimed;         // by item: the units the path uses for its hand-ins, held or wanted
 };
 
+// WPC3 (WPC.34): a recipe the bot does not know and cannot learn another way, kept from it by a standing its vendor
+// asks or sold for tokens alone; told, never planned. Faction and rank 0: none asked
+struct MissedRecipe
+{
+    std::uint32_t faction{0};
+    std::uint32_t rank{0};
+    std::uint32_t spell{0};
+    std::uint32_t item{0};  // the recipe item
+    double worth{0.0};      // what it would bring over materials and fee, value units
+};
+constexpr std::size_t MISSED_MAX = 3;
+
 struct Path
 {
     std::uint32_t version{PATH_VERSION};
@@ -286,6 +298,10 @@ struct Path
     std::vector<PerkNote> perks;
     PathQuest quest;                                  // WPC7e
     std::vector<SpecialisationNote> specialisations;  // WPC7c
+    // WPC3, at most MISSED_MAX each, the best first: by standing one entry per faction with its best recipe
+    // (reputation's WRI12 reads it), by tokens one per recipe
+    std::vector<MissedRecipe> wantedStandings;
+    std::vector<MissedRecipe> wantedTokens;
 };
 
 // WPC45a: the quest the path's bill does next, once the bags hold all it asks for; 0: none

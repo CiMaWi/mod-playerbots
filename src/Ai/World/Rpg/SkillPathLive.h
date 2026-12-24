@@ -111,6 +111,10 @@ void TakeSecondChoice(PlayerbotAI* botAI, Player* bot, SkillPath::Path const* be
 // buy (`wanted`) or no longer buys (`settled`). A login's first path writes its own once more
 void NoteWantedRecipes(Player* bot, SkillPath::Path const* before, SkillPath::Path const& path);
 
+// The bot's thread, as it takes a plan's path (WPC3): a `profession` `recipe` row per recipe only a standing
+// (`needs_standing`) or tokens (`needs_tokens`) keep from the bot, once a day; written: that day, kept per bot
+void NoteMissedRecipes(Player* bot, SkillPath::Path const& path, std::uint32_t& written);
+
 // The bot's thread, as it takes a plan's path (WPC7c): a `profession` `quest` row when the quest the path learns by
 // changed: `chosen` with its worth, bill and lesson, `settled` for one left undone. A login's first path writes its own
 // once more

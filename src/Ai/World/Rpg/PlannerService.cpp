@@ -555,6 +555,7 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     {
         TakeSecondChoice(botAI, bot, before.get(), *goals.path);
         NoteWantedRecipes(bot, before.get(), *goals.path);
+        NoteMissedRecipes(bot, *goals.path, goals.missedDay);
         NoteChosenQuest(bot, before.get(), *goals.path);
     }
     // A recipe item the bot can use is learned at once (professions WR14c, PLAN 3.9): each plan taken looks at the

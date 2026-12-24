@@ -1418,6 +1418,101 @@ void CheckSidesAndRanks()
     Check(needsOf(ALLIANCE) == 2 && needsOf(HORDE) == 1, "WPC49: no vendor's need for a pattern the side is not sold");
 }
 
+// WPC3 (WPC.34): the recipes only a standing or tokens keep from a crafter, told with their worth. A smith at 150 and
+// recipes its vendors keep behind four factions, or sell for tokens alone
+void CheckMissedRecipes()
+{
+    constexpr std::uint32_t PATTERN = 9500;
+    constexpr std::uint32_t PRICE = 400;
+    constexpr std::uint32_t HONORED = 5;
+    constexpr std::uint32_t FIRST_FACTION = 529;
+    constexpr std::uint32_t MADE = 9950;
+    constexpr std::uint32_t SPELL = 9050;
+    struct Kept
+    {
+        std::uint32_t sells;                // what its product fetches
+        std::vector<RecipeSource> sources;  // its recipe items
+        bool trainer{false};
+    };
+    auto const asks = [](std::uint32_t item, std::uint32_t faction)
+    { return RecipeSource{item, 1, PRICE, 1, 0, 0, faction, HONORED}; };
+    auto const tokens = [](std::uint32_t item) { return RecipeSource{item, 1, PRICE, 0, 0, 1, 0, 0}; };
+
+    auto const run = [&](std::vector<Kept> const& kept, std::map<std::uint32_t, std::int32_t> const& ranks = {},
+                         std::map<std::uint32_t, std::uint32_t> const& listed = {}, bool crafter = true)
+    {
+        World world = HandWorld();
+        for (std::uint32_t i = 0; i < kept.size(); ++i)
+        {
+            world.recipes.push_back(MakeRecipe(SMITH, SPELL + i, MADE + i, {{THREAD, 1}}, 140, 180, 1500));
+            world.recipes.back().items = kept[i].sources;
+            if (kept[i].trainer)
+                Trainer(world.recipes.back(), 125, 100);
+            world.items.push_back(Fact(MADE + i));
+            world.sell[MADE + i] = kept[i].sells;
+            for (RecipeSource const& source : kept[i].sources)
+                world.items.push_back(Fact(source.item));
+        }
+        RecipeIndex const index = world.Index();
+        auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+        for (auto const& [item, copper] : listed)
+        {
+            snapshot->items[item].typical.unitPrice = copper;
+            snapshot->items[item].typical.basis = AuctionIndex::PriceBasis::Offers;
+        }
+        PathWorld paths = WorldOf(index, world);
+        paths.market = Market::View{snapshot, {}, {}, {}};
+        PathBot bot = HandBot();
+        bot.skills = {{SMITH, 150, 225}, {MINER, 150, 225}};
+        if (!crafter)
+            bot.skills.clear();
+        bot.anyStretch = true;
+        for (auto const& [faction, rank] : ranks)
+            bot.standings.push_back({faction, rank});
+        return Weigh(bot, paths);
+    };
+    auto const spells = [](std::vector<MissedRecipe> const& missed)
+    {
+        std::vector<std::uint32_t> found;
+        for (MissedRecipe const& one : missed)
+            found.push_back(one.spell);
+        return found;
+    };
+    using Spells = std::vector<std::uint32_t>;
+
+    Kept const one{2000, {asks(PATTERN, FIRST_FACTION)}};
+    Path const path = run({one});
+    Check(spells(path.wantedStandings) == Spells{SPELL} && path.wantedStandings[0].faction == FIRST_FACTION &&
+              path.wantedStandings[0].rank == HONORED && path.wantedStandings[0].item == PATTERN &&
+              path.wantedStandings[0].worth > 0.0 && path.wantedTokens.empty(),
+          "WPC3: a recipe only a standing keeps from the bot is listed with faction, rank, item and worth");
+    Check(std::none_of(path.needs.begin(), path.needs.end(), [](Purchase const& need) { return need.spell == SPELL; }),
+          "WPC3: it is told, not planned");
+    Check(run({one}, {{FIRST_FACTION, HONORED}}).wantedStandings.empty(), "WPC3: gone once the standing is held");
+    Check(run({one}, {}, {}, false).wantedStandings.empty(), "WPC3: empty for a non-crafter");
+    Check(run({{2000, {asks(PATTERN, FIRST_FACTION)}, true}}).wantedStandings.empty() &&
+              run({{2000, {asks(PATTERN, FIRST_FACTION), RecipeSource{PATTERN + 1, 1, PRICE, 1}}}})
+                  .wantedStandings.empty() &&
+              run({{2000, {asks(PATTERN, FIRST_FACTION), RecipeSource{PATTERN + 1}}}}, {}, {{PATTERN + 1, 150}})
+                  .wantedStandings.empty(),
+          "WPC3: not listed when a trainer, a free vendor item or the house teaches it");
+
+    // five recipes of four factions, the first faction with two
+    std::vector<Kept> const many = {{1000, {asks(PATTERN, FIRST_FACTION)}},
+                                    {3000, {asks(PATTERN + 1, FIRST_FACTION)}},
+                                    {4000, {asks(PATTERN + 2, FIRST_FACTION + 1)}},
+                                    {2000, {asks(PATTERN + 3, FIRST_FACTION + 2)}},
+                                    {1500, {asks(PATTERN + 4, FIRST_FACTION + 3)}}};
+    Check(spells(run(many).wantedStandings) == Spells{SPELL + 2, SPELL + 1, SPELL + 3},
+          "WPC3: each faction's best recipe, the three worth most, the best first");
+
+    Kept const forTokens{2000, {tokens(PATTERN)}};
+    Path const priced = run({forTokens});
+    Check(spells(priced.wantedTokens) == Spells{SPELL} && priced.wantedStandings.empty() &&
+              run({forTokens}, {}, {{PATTERN, 150}}).wantedTokens.empty(),
+          "WPC3: a recipe sold for tokens alone is listed, not when the house lists it");
+}
+
 // WPC41 (WPC.41): "a vendor sells it" means this bot can buy it there. The world of CheckAuctionRecipes with the helm's
 // sources and the bot's standing varied; each with the case beside it that differs in that one input
 void CheckRecipeTerms()
@@ -8067,6 +8162,7 @@ int main(int argc, char** argv)
     CheckHand();
     CheckAuctionRecipes();
     CheckRecipeTerms();
+    CheckMissedRecipes();
     CheckSidesAndRanks();
     CheckAbilityGuard();
     CheckDropSources();

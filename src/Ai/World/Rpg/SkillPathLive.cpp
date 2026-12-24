@@ -664,6 +664,24 @@ void NoteWantedRecipes(Player* bot, SkillPath::Path const* before, SkillPath::Pa
             row(purchase, Professions::Reason::Settled);
 }
 
+void NoteMissedRecipes(Player* bot, SkillPath::Path const& path, std::uint32_t& written)
+{
+    std::uint32_t const day = static_cast<std::uint32_t>(GameTime::GetGameTime().count() / DAY);
+    if (!WorldLog::Active() || written == day || (path.wantedStandings.empty() && path.wantedTokens.empty()))
+        return;
+    written = day;
+    auto const rows = [bot](std::vector<SkillPath::MissedRecipe> const& missed, Professions::Reason reason)
+    {
+        for (SkillPath::MissedRecipe const& one : missed)
+            WorldLog::Decision(
+                bot, WorldLogFormat::DecisionKind::Profession, Professions::ChoiceWord(Professions::Choice::Recipe),
+                Professions::ReasonWord(reason), static_cast<float>(one.worth),
+                {{"faction", static_cast<float>(one.faction)}, {"rank", static_cast<float>(one.rank)}}, one.item);
+    };
+    rows(path.wantedStandings, Professions::Reason::NeedsStanding);
+    rows(path.wantedTokens, Professions::Reason::NeedsTokens);
+}
+
 namespace
 {
 // What the quest teaches, a specialisation before a recipe; 0 without the index
