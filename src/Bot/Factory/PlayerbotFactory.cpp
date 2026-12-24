@@ -27,6 +27,7 @@
 #include "EventLogFormat.h"
 #include "GemReader.h"
 #include "GemRules.h"
+#include "GlyphReader.h"
 #include "GuildMgr.h"
 #include "InventoryAction.h"
 #include "Item.h"
@@ -1775,6 +1776,72 @@ uint32 PlayerbotFactory::PairedPvpSpecNo(uint32 cls, uint32 specNo, uint32 seed)
     return pairing.index < 0 ? 0 : uint32(pairing.index) + 1;
 }
 
+// The class's talents by tab page, row and column (a link step's first three numbers)
+static uint32 TalentKey(uint32 tab, uint32 row, uint32 col) { return (tab << 16) | (row << 8) | col; }
+
+static std::unordered_map<uint32, TalentEntry const*> TalentsByPlace(uint32 classMask)
+{
+    std::unordered_map<uint32, TalentEntry const*> talents;
+    for (uint32 i = 0; i < sTalentStore.GetNumRows(); ++i)
+    {
+        TalentEntry const* talentInfo = sTalentStore.LookupEntry(i);
+        TalentTabEntry const* tabInfo = talentInfo ? sTalentTabStore.LookupEntry(talentInfo->TalentTab) : nullptr;
+        if (tabInfo && (classMask & tabInfo->ClassMask))
+            talents[TalentKey(tabInfo->tabpage, talentInfo->Row, talentInfo->Col)] = talentInfo;
+    }
+    return talents;
+}
+
+static uint32 TalentRankOf(Player* bot, TalentEntry const* talentInfo, uint8 group)
+{
+    for (uint32 rank = MAX_TALENT_RANK; rank > 0; --rank)
+        if (talentInfo->RankID[rank - 1] && bot->HasTalent(talentInfo->RankID[rank - 1], group))
+            return rank;
+    return 0;
+}
+
+// A link's steps in order as far as the points go, raise(talent, rank) buying what it can of a talent. A bot that
+// learned its first talents in another order (VM29) can meet a step whose row is not open yet: such a step waits for
+// the next pass, so that no point is left for the fill-in while the link still has a place for it
+template <typename Points, typename Raise>
+static void LearnSteps(Player* bot, std::vector<std::vector<uint32>> const& link, Points const& points,
+                       Raise const& raise)
+{
+    std::unordered_map<uint32, TalentEntry const*> const talents = TalentsByPlace(bot->getClassMask());
+    for (uint32 before = points() + 1; points() && points() < before;)
+    {
+        before = points();
+        for (std::vector<uint32> const& p : link)
+        {
+            if (!points())
+                return;
+            if (p.size() < 4 || IsAboveTalentExpansionLimit(bot, p[1], p[2]))
+                continue;
+            auto const it = talents.find(TalentKey(p[0], p[1], p[2]));
+            if (it == talents.end())
+                continue;
+            if (it->second->DependsOn)
+                if (TalentEntry const* dependsOn = sTalentStore.LookupEntry(it->second->DependsOn))
+                    raise(dependsOn, it->second->DependsOnRank + 1);
+            raise(it->second, p[3]);
+        }
+    }
+}
+
+// Into the active group, by the core's own rules
+static void LearnStepsActive(Player* bot, std::vector<std::vector<uint32>> const& link)
+{
+    LearnSteps(
+        bot, link, [bot]() { return bot->GetFreeTalentPoints(); },
+        [bot](TalentEntry const* talentInfo, uint32 want)
+        {
+            uint32 const have = TalentRankOf(bot, talentInfo, bot->GetActiveSpec());
+            uint32 const to = std::min(want, have + bot->GetFreeTalentPoints());
+            if (to > have)
+                bot->LearnTalent(talentInfo->TalentID, to - 1);
+        });
+}
+
 // The cap's link in its order as far as the free points go; a talent the bot holds counts its ranks
 void PlayerbotFactory::LearnCapLink(Player* bot, uint32 specNo)
 {
@@ -1783,73 +1850,7 @@ void PlayerbotFactory::LearnCapLink(Player* bot, uint32 specNo)
         uint32 points[3] = {0, 0, 0};
         StampGroup(bot, bot->GetActiveSpec(), specNo, GroupTreePoints(bot, bot->GetActiveSpec(), points));
     }
-    if (!bot->GetFreeTalentPoints())
-        return;
-    uint32 classMask = bot->getClassMask();
-    std::unordered_map<uint32, std::vector<TalentEntry const*>> spells_row;
-    for (uint32 i = 0; i < sTalentStore.GetNumRows(); ++i)
-    {
-        TalentEntry const* talentInfo = sTalentStore.LookupEntry(i);
-        if (!talentInfo)
-            continue;
-
-        TalentTabEntry const* talentTabInfo = sTalentTabStore.LookupEntry(talentInfo->TalentTab);
-        if (!talentTabInfo)
-            continue;
-
-        if ((classMask & talentTabInfo->ClassMask) == 0)
-            continue;
-
-        spells_row[talentInfo->Row].push_back(talentInfo);
-    }
-    for (std::vector<uint32> const& p : CapLink(bot->getClass(), specNo, bot->GetLevel()))
-    {
-        uint32 tab = p[0], row = p[1], col = p[2], lvl = p[3];
-        if (IsAboveTalentExpansionLimit(bot, row, col))
-            continue;
-
-        uint32 talentID = 0;
-        uint32 learnLevel = 0;
-        std::vector<TalentEntry const*>& spells = spells_row[row];
-        if (spells.size() <= 0)
-        {
-            return;
-        }
-        for (TalentEntry const* talentInfo : spells)
-        {
-            if (talentInfo->Col != col)
-            {
-                continue;
-            }
-            TalentTabEntry const* talentTabInfo = sTalentTabStore.LookupEntry(talentInfo->TalentTab);
-            if (talentTabInfo->tabpage != tab)
-            {
-                continue;
-            }
-            if (talentInfo->DependsOn)
-            {
-                bot->LearnTalent(talentInfo->DependsOn,
-                                 std::min(talentInfo->DependsOnRank, bot->GetFreeTalentPoints() - 1));
-            }
-            talentID = talentInfo->TalentID;
-
-            uint32 currentTalentRank = 0;
-            for (uint8 rank = 0; rank < MAX_TALENT_RANK; ++rank)
-            {
-                if (talentInfo->RankID[rank] && bot->HasTalent(talentInfo->RankID[rank], bot->GetActiveSpec()))
-                {
-                    currentTalentRank = rank + 1;
-                    break;
-                }
-            }
-            learnLevel = std::min(lvl, bot->GetFreeTalentPoints() + currentTalentRank) - 1;
-        }
-        bot->LearnTalent(talentID, learnLevel);
-        if (bot->GetFreeTalentPoints() == 0)
-        {
-            break;
-        }
-    }
+    LearnStepsActive(bot, CapLink(bot->getClass(), specNo, bot->GetLevel()));
 }
 
 uint32 PlayerbotFactory::GroupSpecNo(Player* bot, uint8 group, bool store)
@@ -1903,46 +1904,29 @@ void PlayerbotFactory::LearnCapLinkInto(Player* bot, uint8 group, uint32 specNo)
         return;
     uint32 budget = total - spent;
     uint8 const mask = 1 << group;
-    uint32 const classMask = bot->getClassMask();
-    // the class's talents by tab page, row and column, the cap link's keys
-    std::unordered_map<uint32, TalentEntry const*> talents;
-    for (uint32 i = 0; i < sTalentStore.GetNumRows(); ++i)
+    // A talent raised to want ranks as far as the points go, by the core's rules (addTalent asks for none: the row's
+    // points and the prerequisite are checked here). The higher rank is added in one call with no old rank (an old
+    // rank would strip the active group's aura), then the lower rank's row loses the group's bit
+    auto const raise = [bot, group, mask, &budget, &points](TalentEntry const* talentInfo, uint32 want)
     {
-        TalentEntry const* talentInfo = sTalentStore.LookupEntry(i);
-        TalentTabEntry const* tabInfo = talentInfo ? sTalentTabStore.LookupEntry(talentInfo->TalentTab) : nullptr;
-        if (tabInfo && (classMask & tabInfo->ClassMask))
-            talents[(tabInfo->tabpage << 16) | (talentInfo->Row << 8) | talentInfo->Col] = talentInfo;
-    }
-    // A talent raised to want ranks as far as the points go: the higher rank is added in one call with no old rank
-    // (an old rank would strip the active group's aura), then the lower rank's row loses the group's bit
-    auto const raise = [bot, group, mask, &budget](TalentEntry const* talentInfo, uint32 want)
-    {
-        uint32 have = 0;
-        for (uint32 rank = MAX_TALENT_RANK; rank > 0 && !have; --rank)
-            if (talentInfo->RankID[rank - 1] && bot->HasTalent(talentInfo->RankID[rank - 1], group))
-                have = rank;
+        TalentTabEntry const* tabInfo = sTalentTabStore.LookupEntry(talentInfo->TalentTab);
+        if (!tabInfo || tabInfo->tabpage >= 3 || points[tabInfo->tabpage] < talentInfo->Row * MAX_TALENT_RANK)
+            return;
+        if (TalentEntry const* dependsOn =
+                talentInfo->DependsOn ? sTalentStore.LookupEntry(talentInfo->DependsOn) : nullptr)
+            if (TalentRankOf(bot, dependsOn, group) < talentInfo->DependsOnRank + 1)
+                return;
+        uint32 const have = TalentRankOf(bot, talentInfo, group);
         uint32 const to = std::min<uint32>(std::min<uint32>(want, MAX_TALENT_RANK), have + budget);
         if (to <= have || !talentInfo->RankID[to - 1] || !bot->addTalent(talentInfo->RankID[to - 1], mask, 0))
             return;
         if (have)
             bot->_removeTalent(talentInfo->RankID[have - 1], mask);
         budget -= to - have;
+        points[tabInfo->tabpage] += to - have;
     };
-    for (std::vector<uint32> const& p : CapLink(bot->getClass(), specNo, bot->GetLevel()))
-    {
-        if (p.size() < 4 || IsAboveTalentExpansionLimit(bot, p[1], p[2]))
-            continue;
-        auto const it = talents.find((p[0] << 16) | (p[1] << 8) | p[2]);
-        if (it == talents.end())
-            continue;
-        TalentEntry const* talentInfo = it->second;
-        if (talentInfo->DependsOn)
-            if (TalentEntry const* dependsOn = sTalentStore.LookupEntry(talentInfo->DependsOn))
-                raise(dependsOn, talentInfo->DependsOnRank + 1);
-        raise(talentInfo, p[3]);
-        if (!budget)
-            break;
-    }
+    LearnSteps(
+        bot, CapLink(bot->getClass(), specNo, bot->GetLevel()), [&budget]() { return budget; }, raise);
 }
 
 bool PlayerbotFactory::InitSecondTalentGroup(bool setup, bool fixture)
@@ -2141,60 +2125,7 @@ void PlayerbotFactory::InitTalentsByParsedSpecLink(Player* bot, std::vector<std:
     {
         bot->resetTalents(true);
     }
-    uint32 classMask = bot->getClassMask();
-    std::unordered_map<uint32, std::vector<TalentEntry const*>> spells_row;
-    for (uint32 i = 0; i < sTalentStore.GetNumRows(); ++i)
-    {
-        TalentEntry const* talentInfo = sTalentStore.LookupEntry(i);
-        if (!talentInfo)
-            continue;
-
-        TalentTabEntry const* talentTabInfo = sTalentTabStore.LookupEntry(talentInfo->TalentTab);
-        if (!talentTabInfo)
-            continue;
-
-        if ((classMask & talentTabInfo->ClassMask) == 0)
-            continue;
-
-        spells_row[talentInfo->Row].push_back(talentInfo);
-    }
-    for (std::vector<uint32>& p : parsedSpecLink)
-    {
-        uint32 tab = p[0], row = p[1], col = p[2], lvl = p[3];
-        if (IsAboveTalentExpansionLimit(bot, row, col))
-            continue;
-
-        uint32 talentID = -1;
-
-        std::vector<TalentEntry const*>& spells = spells_row[row];
-        if (spells.size() <= 0)
-        {
-            return;
-        }
-        for (TalentEntry const* talentInfo : spells)
-        {
-            if (talentInfo->Col != col)
-            {
-                continue;
-            }
-            TalentTabEntry const* talentTabInfo = sTalentTabStore.LookupEntry(talentInfo->TalentTab);
-            if (talentTabInfo->tabpage != tab)
-            {
-                continue;
-            }
-            if (talentInfo->DependsOn)
-            {
-                bot->LearnTalent(talentInfo->DependsOn,
-                                 std::min(talentInfo->DependsOnRank, bot->GetFreeTalentPoints() - 1));
-            }
-            talentID = talentInfo->TalentID;
-        }
-        bot->LearnTalent(talentID, std::min(lvl, bot->GetFreeTalentPoints()) - 1);
-        if (bot->GetFreeTalentPoints() == 0)
-        {
-            break;
-        }
-    }
+    LearnStepsActive(bot, parsedSpecLink);
     bot->SendTalentsInfoData(false);
 }
 
@@ -5048,6 +4979,26 @@ void PlayerbotFactory::InitGlyphs(bool increment, bool fixture)
     if (!maxSlot)
         return;
 
+    auto const put = [this](uint8 slot, uint32 glyph)
+    {
+        GlyphPropertiesEntry const* const properties = sGlyphPropertiesStore.LookupEntry(glyph);
+        if (!properties)
+            return;
+        bot->CastSpell(bot, properties->SpellId,
+                       TriggerCastFlags(TRIGGERED_FULL_MASK &
+                                        ~(TRIGGERED_IGNORE_SHAPESHIFT | TRIGGERED_IGNORE_CASTER_AURASTATE)));
+        bot->SetGlyph(slot, glyph, true);
+    };
+
+    // A random bot's groups have their premade written down (class matchups VM30); another bot's is guessed below
+    if (sRandomPlayerbotMgr.IsRandomBot(bot))
+    {
+        for (GlyphRules::Place const& place : GlyphReader::Granted(bot))
+            put(place.slot, place.glyph.glyph);
+        bot->SendTalentsInfoData(false);
+        return;
+    }
+
     uint8 cls = bot->getClass();
     uint8 tab = AiFactory::GetPlayerSpecTab(bot);
     /// @todo: fix cat druid hardcode
@@ -5202,11 +5153,6 @@ void PlayerbotFactory::InitGlyphs(bool increment, bool fixture)
             tab = 6;
     }
 
-    // The talents above only guess the premade, and miss it where a build lacks the marker or a tree's rule answers
-    // first (the fire mage's and the cat's "pvp" builds). A random bot's groups have theirs written down
-    if (sRandomPlayerbotMgr.IsRandomBot(bot))
-        tab = GroupSpecNo(bot, bot->GetActiveSpec(), false);
-
     std::list<uint32> glyphs;
     ItemTemplateContainer const* itemTemplates = sObjectMgr->GetItemTemplateStore();
     for (ItemTemplateContainer::const_iterator i = itemTemplates->begin(); i != itemTemplates->end(); ++i)
@@ -5286,11 +5232,7 @@ void PlayerbotFactory::InitGlyphs(bool increment, bool fixture)
             {
                 continue;
             }
-            GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(glyph);
-            bot->CastSpell(bot, glyphEntry->SpellId,
-                           TriggerCastFlags(TRIGGERED_FULL_MASK &
-                                            ~(TRIGGERED_IGNORE_SHAPESHIFT | TRIGGERED_IGNORE_CASTER_AURASTATE)));
-            bot->SetGlyph(realSlot, glyph, true);
+            put(realSlot, glyph);
             chosen.insert(glyph);
         }
         else
@@ -5325,12 +5267,7 @@ void PlayerbotFactory::InitGlyphs(bool increment, bool fixture)
                     continue;
 
                 chosen.insert(id);
-                GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(id);
-                bot->CastSpell(bot, glyphEntry->SpellId,
-                               TriggerCastFlags(TRIGGERED_FULL_MASK &
-                                                ~(TRIGGERED_IGNORE_SHAPESHIFT | TRIGGERED_IGNORE_CASTER_AURASTATE)));
-
-                bot->SetGlyph(realSlot, id, true);
+                put(realSlot, id);
                 //found = true; //not used, line marked for removal.
                 break;
             }

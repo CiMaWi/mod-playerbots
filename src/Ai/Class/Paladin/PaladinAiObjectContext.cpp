@@ -141,7 +141,7 @@ private:
     static Trigger* devotion_aura(PlayerbotAI* botAI) { return new DevotionAuraTrigger(botAI); }
     static Trigger* ward_without_beacon_of_light(PlayerbotAI* botAI)
     {
-        return new WardBareTrigger(botAI, "beacon of light", true);
+        return new WardBareTrigger(botAI, "beacon of light", true, WardOf::Side, true);
     }
     static Trigger* ward_without_sacred_shield(PlayerbotAI* botAI)
     {

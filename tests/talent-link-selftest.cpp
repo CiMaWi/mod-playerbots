@@ -9,12 +9,13 @@
 // TalentTab.dbc (argv[1] = the module root, argv[2] = the dbc folder). Today's links are reported (the list of those
 // the check refuses is printed, it does not fail the run: their fixing is a later step's); the fixture of bad links
 // (tests/fixtures/talent-link-bad.txt) must be refused with the named fault kind, or the run fails.
-// Also: argv[3] = a single link to check as "<class> <level> <link>".
+// Also: argv[3] = a single link to check as "<class> <level> <link>", or "--order" to print each button's level.
 // Global progression GP45: the link rule (src/Mgr/Talent/TalentEraRules.h) and the era reset over today's links, with a
 // model of the factory's learn (PlayerbotFactory::LearnCapLink) and of Player::LearnTalent; the factory code itself is
 // proven live.
 // Loadouts WLO10: every premade link at 60, 70 and 80 holds the move-tool talents of its main tree (the fight tables'
 // spec::MoveTool rows that are talents) wherever the tree's points reach the talent's row.
+// Class matchups VM29: the learning order (src/Mgr/Talent/TalentOrderRules.h) of every premade link.
 // Class matchups VM15: no "pvp" link buys a talent that only changes an ability nothing presses.
 
 #include <algorithm>
@@ -31,10 +32,13 @@
 
 #include "TalentEraRules.h"
 #include "TalentLinkRules.h"
+#include "TalentOrderRules.h"
 
 namespace
 {
 using TalentLinkRules::Tabs;
+
+std::set<std::uint32_t> buttons;  // the talents whose first rank is no passive spell (Spell.dbc)
 
 int passed = 0;
 int failed = 0;
@@ -133,17 +137,12 @@ std::vector<std::string> Words(std::string const& line)
         words.push_back(word);
     return words;
 }
-// GP45. A premade link's learn steps as PlayerbotAIConfig::ParseTempTalentsOrder makes them: each tab's talents by
-// row and column, the tab with the most steps first
-struct Step
-{
-    std::uint32_t tab = 0;
-    std::uint32_t row = 0;
-    std::uint32_t col = 0;
-    std::uint32_t rank = 0;
-};
 
-std::vector<Step> Order(Tabs const& tabs, std::string const& link)
+using TalentOrderRules::Step;
+
+// A premade link row by row: each tab's talents by row and column, the tab with the most steps first (the learning
+// order before VM29, and the build a stored loadout stamp hashes)
+std::vector<Step> RowByRow(Tabs const& tabs, std::string const& link)
 {
     std::vector<std::string> const parts = TalentLinkRules::SplitTabs(link);
     std::vector<std::vector<Step>> orders(3);
@@ -157,6 +156,18 @@ std::vector<Step> Order(Tabs const& tabs, std::string const& link)
     for (std::vector<Step> const& tabOrder : orders)
         order.insert(order.end(), tabOrder.begin(), tabOrder.end());
     return order;
+}
+
+// GP45, VM29. The learn steps as PlayerbotAIConfig::ParseTempTalentsOrder makes them
+std::vector<Step> Order(Tabs const& tabs, std::string const& link)
+{
+    std::vector<TalentOrderRules::Talent> talents;
+    for (Step const& step : RowByRow(tabs, link))
+        for (TalentLinkRules::Talent const& talent : tabs[step.tab])
+            if (talent.row == step.row && talent.col == step.col)
+                talents.push_back({talent.id, step.tab, step.row, step.col, talent.dependsOn, talent.dependsOnRank,
+                                   buttons.count(talent.id) != 0, step.rank});
+    return TalentOrderRules::ButtonsFirst(talents);
 }
 
 // One talent group of a bot, its level and its talent_cap mark
@@ -198,23 +209,30 @@ void LearnTalent(Bot& bot, std::uint32_t tab, TalentLinkRules::Talent const& tal
     bot.ranks[talent.id] = rank;
 }
 
-// PlayerbotFactory::LearnCapLink: each step in order as far as the free points go, a prerequisite just before its
-// dependant, a talent the bot holds counting its ranks
-void LearnLink(Tabs const& tabs, Bot& bot, std::string const& link)
+// PlayerbotFactory's LearnSteps: each step in order as far as the free points go, a prerequisite just before its
+// dependant, a talent the bot holds counting its ranks; passes until nothing more is bought
+void LearnSteps(Tabs const& tabs, Bot& bot, std::vector<Step> const& steps)
 {
-    for (Step const& step : Order(tabs, link))
+    for (std::uint32_t before = bot.free + 1; bot.free && bot.free < before;)
     {
-        if (!bot.free)
-            return;
-        TalentLinkRules::Talent const* talent = Find(tabs, step.tab, step.row, step.col);
-        if (!talent)
-            continue;
-        if (talent->dependsOn)
-            if (TalentLinkRules::Talent const* dep = Find(tabs, step.tab, 0, 0, talent->dependsOn))
-                LearnTalent(bot, step.tab, *dep, std::min(talent->dependsOnRank + 1, bot.free));
-        LearnTalent(bot, step.tab, *talent, std::min(step.rank, bot.free + bot.ranks[talent->id]));
+        before = bot.free;
+        for (Step const& step : steps)
+        {
+            if (!bot.free)
+                return;
+            TalentLinkRules::Talent const* talent = Find(tabs, step.tab, step.row, step.col);
+            if (!talent)
+                continue;
+            if (talent->dependsOn)
+                if (TalentLinkRules::Talent const* dep = Find(tabs, step.tab, 0, 0, talent->dependsOn))
+                    LearnTalent(bot, step.tab, *dep,
+                                std::min(talent->dependsOnRank + 1, bot.free + bot.ranks[dep->id]));
+            LearnTalent(bot, step.tab, *talent, std::min(step.rank, bot.free + bot.ranks[talent->id]));
+        }
     }
 }
+
+void LearnLink(Tabs const& tabs, Bot& bot, std::string const& link) { LearnSteps(tabs, bot, Order(tabs, link)); }
 
 std::map<std::uint32_t, std::uint32_t> RanksOf(Tabs const& tabs, std::string const& link)
 {
@@ -416,6 +434,92 @@ void EraCases(std::map<std::uint32_t, Tabs> const& classes, std::map<std::string
     std::cout << "era: " << checked << " specs through the five cases\n";
 }
 
+// VM29. Buttons first, over every link at 60, 70 and 80: the order starts in the link's main tree, every point of it is
+// legal, levelling from 10 leaves no point over and ends in the link, no main-tree button comes later than row by row,
+// and a bot that learned row by row up to any level goes on into the same link. argv[3] = "--order"
+// prints each button's level
+void OrderCases(std::map<std::uint32_t, Tabs> const& classes, std::map<std::string, SpecLinks> const& specs,
+                std::map<std::string, std::string> const& names, bool print)
+{
+    int checked = 0;
+    int earlier = 0;
+    int bears = 0;
+    auto const levels = [](Tabs const& tabs, SpecLinks const& links, std::uint32_t cap, std::vector<Step> const& steps,
+                           std::string const& what)
+    {
+        std::map<std::uint32_t, std::uint32_t> first;  // talent id -> the level it is learned at
+        Bot bot;
+        for (bot.level = 10; bot.level <= cap; ++bot.level)
+        {
+            bot.free = PointsAt(bot.level) - Spent(bot);
+            LearnSteps(tabs, bot, steps);
+            std::string const fault = TalentLinkRules::Check(tabs, LinkOf(tabs, bot), bot.level);
+            if (bot.free || !fault.empty())
+                Expect(false, what + " at " + std::to_string(bot.level) + ": " + std::to_string(bot.free) +
+                                  " points over " + fault);
+            for (auto const& [id, rank] : Held(bot))
+                first.emplace(id, bot.level);
+        }
+        Expect(Held(bot) == RanksOf(tabs, links.at(cap)), what + " ends in the link");
+        return first;
+    };
+    for (auto const& [key, links] : specs)
+    {
+        std::uint32_t const cls = static_cast<std::uint32_t>(std::stoul(key));
+        if (!classes.count(cls))
+            continue;
+        Tabs const& tabs = classes.at(cls);
+        for (std::uint32_t const cap : {60u, 70u, 80u})
+        {
+            if (!links.count(cap))
+                continue;
+            ++checked;
+            std::string const what = "order: " + key + "." + std::to_string(cap);
+            std::vector<Step> const old = RowByRow(tabs, links.at(cap));
+            std::vector<Step> const steps = Order(tabs, links.at(cap));
+            std::uint32_t const main = old.front().tab;
+            Expect(steps.front().tab == main, what + " starts in the main tree");
+            std::map<std::uint32_t, std::uint32_t> const then = levels(tabs, links, cap, steps, what);
+            std::map<std::uint32_t, std::uint32_t> const now = levels(tabs, links, cap, old, what + " row by row");
+            for (std::uint32_t tab = 0; tab < 3; ++tab)
+                for (TalentLinkRules::Talent const& talent : tabs[tab])
+                    if (buttons.count(talent.id) && then.count(talent.id))
+                    {
+                        Expect(tab != main || then.at(talent.id) <= now.at(talent.id),
+                               what + " brings talent " + std::to_string(talent.id) + " no later");
+                        earlier += then.at(talent.id) < now.at(talent.id);
+                        if (print)
+                            std::cout << "button\t" << cap << "\t" << key << "\t"
+                                      << (names.count(key) ? names.at(key) : "") << "\t" << talent.id << "\t"
+                                      << now.at(talent.id) << "\t" << then.at(talent.id) << "\n";
+                    }
+            if (RanksOf(tabs, links.at(cap)).count(TalentOrderRules::TALENT_THICK_HIDE))
+            {
+                ++bears;
+                Bot bear;
+                bear.level = 20;  // Cat Form's level: from here on the talent tells the bear from the cat
+                bear.free = PointsAt(bear.level);
+                LearnSteps(tabs, bear, steps);
+                Expect(Held(bear)[TalentOrderRules::TALENT_THICK_HIDE] == 3, what + " is a bear at 20");
+            }
+            for (std::uint32_t level = 10; level < cap; ++level)
+            {
+                Bot bot;
+                bot.level = level;
+                bot.free = PointsAt(level);
+                LearnSteps(tabs, bot, old);
+                LevelTo(tabs, bot, links, cap, cap);
+                if (Held(bot) != RanksOf(tabs, links.at(cap)))
+                    Expect(false, what + ": row by row to " + std::to_string(level) + ", then buttons first");
+            }
+        }
+    }
+    Expect(checked >= 150, "order: links at 60, 70 and 80: " + std::to_string(checked));
+    Expect(bears >= 3, "order: links of bears: " + std::to_string(bears));
+    Expect(earlier >= 150, "order: buttons that come earlier: " + std::to_string(earlier));
+    std::cout << "order: " << checked << " links, " << earlier << " buttons earlier\n";
+}
+
 // WLO10. The move tools of the fight tables (spec::MoveTool rows in src/Ai/Class/*/Table and RaceRows.h) that are
 // talents; the others are trained spells or racials. Each is found by its id and checked by its rank-1 spell.
 struct MoveTool
@@ -582,7 +686,8 @@ int main(int argc, char** argv)
         return 2;
     }
 
-    if (argc > 3)  // one link: "<class> <level> <link>"
+    bool const printOrder = argc > 3 && std::string(argv[3]) == "--order";
+    if (argc > 3 && !printOrder)  // one link: "<class> <level> <link>"
     {
         std::vector<std::string> const words = Words(argv[3]);
         if (words.size() != 3 || !classes.count(static_cast<std::uint32_t>(std::stoul(words[0]))))
@@ -729,12 +834,21 @@ int main(int argc, char** argv)
     std::map<std::string, SpecLinks> specs;  // "<class>.<spec>" -> its links
     for (std::vector<std::string> const& entry : links)
         specs[entry[0] + "." + entry[1]][static_cast<std::uint32_t>(std::stoul(entry[2]))] = entry[3];
-    EraRules();
-    EraCases(classes, specs);
-
     std::map<std::uint32_t, std::uint32_t> spellOf;  // talent id -> rank-1 spell
     for (auto const& row : ReadDbc(dbcDir / "Talent.dbc"))
         spellOf[row[0]] = row[4];
+    std::set<std::uint32_t> active;
+    for (auto const& row : ReadDbc(dbcDir / "Spell.dbc"))
+        if (row.size() > 4 && !(row[4] & 0x40))  // Attributes, SPELL_ATTR0_PASSIVE
+            active.insert(row[0]);
+    for (auto const& [talent, spell] : spellOf)
+        if (active.count(spell))
+            buttons.insert(talent);
+    Expect(buttons.size() >= 150, "buttons among the talents: " + std::to_string(buttons.size()));
+
+    EraRules();
+    EraCases(classes, specs);
+    OrderCases(classes, specs, names, printOrder);
     MoveToolCases(classes, specs, names, spellOf);
     IdleTalentCases(classes, specs, names);
 

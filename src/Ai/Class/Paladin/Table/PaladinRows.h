@@ -148,7 +148,9 @@ inline constexpr spec::Row HealerDpsJudgementOfLight =
 inline constexpr spec::Row HealerDpsConsecration =
     spec::Spender("consecration").When(spec::Trigger("healer should attack"), DamageManaLine).Option("healer dps");
 inline constexpr spec::Row HealerDpsExorcism =
-    spec::Spender("exorcism").When(spec::Trigger("healer should attack"), DamageManaLine).Option("healer dps");
+    spec::Spender("exorcism")
+        .When(spec::Trigger("healer should attack"), DamageManaLine, spec::Trigger("mana to spare"))
+        .Option("healer dps");
 
 // Flight (awareness AS12b, AS.28): Hand of Freedom frees the bot itself from a root or slow (CF.192); Hammer of Justice
 // on a chaser

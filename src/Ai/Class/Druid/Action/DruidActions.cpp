@@ -12,6 +12,7 @@
 #include "ServerFacade.h"
 #include "TargetValue.h"
 #include "ReachRule.h"
+#include "Thrift.h"
 
 namespace
 {
@@ -44,7 +45,8 @@ std::vector<NextAction> CastAbolishPoisonOnPartyAction::getAlternatives()
 bool CastLifebloomOnMainTankAction::isUseful()
 {
     Unit* target = GetTarget();
-    if (!target || !target->IsAlive() || !CastSpellAction::isUseful())
+    if (!target || !target->IsAlive() || !CastSpellAction::isUseful() ||
+        !ThriftRules::Rolls(Thrift::Of(bot), target->GetHealthPct()))
         return false;
 
     Aura* lifebloom = botAI->GetAura("lifebloom", target, true, true);

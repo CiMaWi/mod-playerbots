@@ -23,6 +23,7 @@ using spec::HealthTier;
 inline constexpr auto RestoRows = spec::Rows(
     // Survive
     spec::Defensive("stoneclaw totem", HealthTier::Low), StoneclawShieldRow,
+    // "mana to spare" (ThriftRules.h, VM25): not for this table's healer in an arena once the gates are open
     // Dispel: the party's cures, ungated, Cure Toxins right under the poison and disease rows as their fall-back
     // (INTERFACE 15.20, 15.22); then the option's rows, which merge with these by name
     spec::Dispel("cleanse spirit poison on party", DispelOn::Party, DispelType::Poison),
@@ -30,7 +31,7 @@ inline constexpr auto RestoRows = spec::Rows(
     spec::Dispel("cleanse spirit disease on party", DispelOn::Party, DispelType::Disease),
     spec::Dispel("cure toxins disease on party", DispelOn::Party, DispelType::Disease),
     spec::Dispel("cleanse spirit curse on party", DispelOn::Party, DispelType::Curse),
-    spec::Dispel("purge", DispelOn::Enemy, DispelType::Magic), CureRows,
+    spec::Dispel("purge", DispelOn::Enemy, DispelType::Magic).When(spec::Trigger("mana to spare")), CureRows,
     // Interrupt
     spec::Interrupt("wind shear"), spec::Interrupt("wind shear on enemy healer", spec::Who::EnemyHealer),
     // Flight (awareness AS12b): the move tools and the racials
@@ -52,17 +53,24 @@ inline constexpr auto RestoRows = spec::Rows(
     spec::Heal("riptide on party", HealthTier::AlmostFull),
     spec::Heal("lesser healing wave on party", HealthTier::AlmostFull),
     // Rotation: the pet's rows head it (INTERFACE 15.6)
-    PetRows, spec::Renewal("call of the elements", Subject::Totem).Instead("call of the elements"), AnswerTotemRows,
-    SnareRow, CasterTotemRows, race::RaceCooldownRows, LustRows,
+    PetRows,
+    spec::Renewal("call of the elements", Subject::Totem)
+        .Instead("call of the elements")
+        .When(spec::Trigger("mana to spare")),
+    AnswerTotemRows, SnareRow, CasterTotemRows, race::RaceCooldownRows, LustRows,
     spec::Renewal("earth shield on main tank", Subject::Tank), spec::Recover("mana tide totem", spec::ManaTier::Medium),
     spec::Renewal("water shield", Subject::Self),
     // option "healer dps": damage while nobody needs a heal
     spec::Aoe("chain lightning", spec::Centre::Target, 3)
         .When(spec::Trigger("healer should attack"))
         .Option("healer dps"),
-    spec::Renewal("flame shock", Subject::TargetMine).When(spec::Trigger("healer should attack")).Option("healer dps"),
+    spec::Renewal("flame shock", Subject::TargetMine)
+        .When(spec::Trigger("healer should attack"), spec::Trigger("mana to spare"))
+        .Option("healer dps"),
     spec::Spender("lava burst").When(spec::Trigger("healer should attack")).Option("healer dps"),
-    spec::Spender("lightning bolt").When(spec::Trigger("healer should attack")).Option("healer dps"),
+    spec::Spender("lightning bolt")
+        .When(spec::Trigger("healer should attack"), spec::Trigger("mana to spare"))
+        .Option("healer dps"),
     // Filler
     spec::Filler("melee"));
 

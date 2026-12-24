@@ -15,10 +15,10 @@
 
 // The rules of a premade talent link (Playerbots.PremadeSpecLink.<class>.<spec>.<level>), over a plain table of
 // the class's talents so a selftest (and a later step on new links) needs no server: it parses, has the points of
-// its level, and its order (ParseTempTalentsOrder's: a tab's talents by row and column, one point at a time) respects
-// the rows' gate (5 points per row spent in the tab first) and every talent's prerequisite. Like the factory, which
-// learns a prerequisite just before its dependant, a prerequisite the link takes high enough is learned first even
-// when its digit comes later (same row, higher column).
+// its level, and its order (a tab's talents by row and column, one point at a time; the order a bot learns them in is
+// TalentOrderRules') respects the rows' gate (5 points per row spent in the tab first) and every talent's
+// prerequisite. Like the factory, which learns a prerequisite just before its dependant, a prerequisite the link takes
+// high enough is learned first even when its digit comes later (same row, higher column).
 namespace TalentLinkRules
 {
 struct Talent

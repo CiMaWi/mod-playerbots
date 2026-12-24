@@ -42,8 +42,10 @@ inline constexpr auto HolyRows = spec::Rows(
     spec::Heal("holy light on party", HealthTier::AlmostFull),
     // Flight (awareness AS12b): the hinders
     FleeHinderRows,
-    // Rotation: the heals under the shield, Beacon of Light and Sacred Shield on the main tank, then the cooldowns
-    BubbleHealRows, SnareRows, spec::Renewal("beacon of light on main tank", Subject::Tank),
+    // Rotation: the heals under the shield, Beacon of Light (in an arena only before the gates open, VM25) and Sacred
+    // Shield on the main tank, then the cooldowns
+    BubbleHealRows, SnareRows,
+    spec::Renewal("beacon of light on main tank", Subject::Tank).When(spec::Trigger("mana to spare")),
     spec::Renewal("sacred shield on main tank", Subject::Tank), ThreatRows, race::RaceCooldownRows,
     spec::Cooldown("avenging wrath", spec::CooldownUse::Damage).When(spec::Trigger("medium group heal setting")),
     spec::Recover("divine illumination", spec::ManaTier::Medium), HoldRows,
