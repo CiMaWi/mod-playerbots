@@ -4032,6 +4032,16 @@ void CheckQueueRule()
     patient.line.endTime = 3600;
     Check(Consider(patient, buyer).price == 100 && Consider(patient, byWorth(LineOwner::Bag)).price == 570,
           "bid by worth: within two hours today bids the least raise (100), by worth 570");
+    // Economy-2 EDL1: a worth over the purse
+    auto const purseBid = [&](std::uint64_t spendable)
+    {
+        return Consider(patient,
+                        BidderBuyer(Wallet(600, spendable), BidderKind::Worth, LineOwner::Bag, FACTION_FEES, config));
+    };
+    Check(purseBid(300).kind == BuyKind::Bid && purseBid(300).price == 300 && purseBid(100).price == 100,
+          "bid by worth: a bot with less gold than its worth bids the gold it may spend");
+    Check(purseBid(99).kind == BuyKind::Skip && purseBid(99).reason == AuctionWords::Reason::Budget,
+          "bid by worth: control: without the gold for the least bid it skips for budget");
     BuyLine wanted;
     wanted.item = 2589;
     wanted.units = 8;

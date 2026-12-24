@@ -549,8 +549,9 @@ inline std::uint64_t WorthBid(OfferInput const& offer, std::uint64_t ceilingPerU
 
 // One offer: its buyout when within the ceiling and in hand; else a bid when the buyout is missing, over the
 // ceiling or not in hand, the auction ends within the patience, a bid slot is free, the bid is within the
-// ceiling and in hand: the next bid, or by worth when at least the next. The full price must be in hand (the core
-// checks it so even for a raise or a leader's buyout). A bot that leads an auction does not raise its own bid
+// ceiling and in hand: the next bid, or by worth when at least the next, at most the gold in hand. The full price must
+// be in hand (the core checks it so even for a raise or a leader's buyout). A bot that leads an auction does not raise
+// its own bid
 inline BuyChoice Consider(OfferInput const& offer, BuyInput const& in)
 {
     using AuctionWords::Reason;
@@ -571,7 +572,8 @@ inline BuyChoice Consider(OfferInput const& offer, BuyInput const& in)
         budget = true;
     }
     std::uint64_t const next = NextBid(line);
-    std::uint64_t const bid = in.bidByWorth ? WorthBid(offer, in.ceilingPerUnit) : next;
+    std::uint64_t const bid =
+        in.bidByWorth ? std::min(WorthBid(offer, in.ceilingPerUnit), std::max(in.spendable, next)) : next;
     bool const biddable = line.bidder != in.ownGuid && (!line.buyout || next < line.buyout) &&
                           line.endTime - in.now <= in.patienceSeconds;
     bool cap = false;
