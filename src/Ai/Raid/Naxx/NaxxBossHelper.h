@@ -28,8 +28,8 @@ class Aura;
 
 const uint32 NAXX_MAP_ID = 533;
 
-// The helpers keep their boss from tick to tick, and an action's helper from fight to fight. The boss is deleted with its
-// map, so the pointer is compared with what the guid finds before it is read.
+// The helpers keep their boss from tick to tick, and an action's helper from fight to fight. The boss is deleted with
+// its map, so the pointer is compared with what the guid finds before it is read.
 inline bool IsRememberedUnitAlive(Player* bot, Unit* unit, ObjectGuid guid)
 {
     return ObjectAccessor::GetUnit(*bot, guid) == unit && unit->IsAlive();
