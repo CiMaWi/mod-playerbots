@@ -66,6 +66,7 @@ public:
     void PlaceUnits(UnitPlacer* placer);
     void Move(float dx, float dy);
     uint32 Size() const { return units.size(); }
+    void Clear();
 
 private:
     WorldLocation center;
@@ -98,13 +99,14 @@ class ArrowFormation : public MoveAheadFormation
 {
 public:
     ArrowFormation(PlayerbotAI* botAI)
-        : MoveAheadFormation(botAI, "arrow"), masterUnit(nullptr), botUnit(nullptr), built(false)
+        : MoveAheadFormation(botAI, "arrow"), masterUnit(nullptr), botUnit(nullptr)
     {
     }
 
     WorldLocation GetLocationInternal() override;
 
 private:
+    // The slots from the group as it is now: members come, go and change their role
     void Build();
     void FillSlotsExceptMaster();
     void AddMasterToSlot();
@@ -117,7 +119,6 @@ private:
     FormationSlot healers;
     FormationUnit* masterUnit;
     FormationUnit* botUnit;
-    bool built;
 };
 
 #endif
