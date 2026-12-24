@@ -273,8 +273,9 @@ bool IccLichKingNecroticPlagueAction::Execute(Event /*event*/)
 
         float const dist = bot->GetDistance(unit);
 
-        Unit* victim = unit->GetVictim();
-        if (victim && PlayerbotAI::IsAssistTank(victim->ToPlayer()))
+        // A pet or a guardian can hold it as well
+        Player* victim = unit->GetVictim() ? unit->GetVictim()->ToPlayer() : nullptr;
+        if (victim && PlayerbotAI::IsAssistTank(victim))
         {
             if (dist < minDist)
             {
