@@ -80,16 +80,21 @@ struct PvpGrant
     uint32_t added = 0;
     uint32_t replaced = 0;
     uint32_t discarded = 0;
-    uint32_t held = 0;    // the items set 1 holds after it
+    uint32_t held = 0;      // the items set 1 holds after it
+    uint32_t enchants = 0;  // the pass over the set (none when nothing changed): its pieces with an enchant, the gems
+    uint32_t gems = 0;      // set, and the gems whose condition does not hold (a meta gem)
+    uint32_t inactive = 0;
     std::string slots;    // <key>:<entry>,.. of set 1 after it
     std::string refused;  // <key>:<why>,..
-    bool Changed() const { return added || replaced || discarded || !refused.empty(); }
+    bool Changed() const { return added || replaced || discarded || enchants || gems || !refused.empty(); }
 };
 
 // World thread, test-only: store set 1 made the wanted entries (per key, 0: none; LoadoutGrantRules::PlanOf): an equal
 // entry kept, so a repeated grant creates nothing; every other stored item discarded (LoadoutStore::Discard, one
 // batch), then each new item created into its key (LoadoutStore::Add, a second batch: a replace is two) with a Loadout
-// `pvp stored` id 1 row. The store refuses every move while the bot wears its PvP set
+// `pvp stored` id 1 row. A changed set, and one stored bare, is enchanted and gemmed as a whole by the active spec's
+// PvP weights (PlayerbotFactory::EnchantAndGem, arena ladder VL21), the kept items too: a meta gem's condition counts
+// over the set. The store refuses every move while the bot wears its PvP set
 PvpGrant GrantPvpSet(Player* bot, std::array<uint32_t, LoadoutStoreRules::SLOTS> const& wanted);
 }  // namespace Loadout
 
