@@ -15,6 +15,7 @@
 #include "AuctionBuyList.h"
 #include "AuctionHouseMgr.h"
 #include "AuctionIndex.h"
+#include "AuctionVisit.h"
 #include "BankMailService.h"
 #include "BankMailState.h"
 #include "CraftRules.h"
@@ -342,8 +343,24 @@ void FillStation(Player* bot, uint32 focus, WorldTravel::CraftLine& line)
     line.Cooling = own == CraftRules::OwnFire::Cooling;
 }
 
-// A recipe's reagents as the bags, the bank and the mail hold them and as the bot's side's house lists them for the
-// line's casts within the path's buy line (FillHouse); the line's points are set before
+// A reagent of the line (its item and what a cast takes are set) as the bags, the bank and the mail hold it and as the
+// bot's side's house lists it for the line's casts within the path's buy line (FillHouse); the line's points are set
+// before
+void FillReagent(PlayerbotAI* botAI, Player* bot, RunMarket const& market, WorldTravel::CraftLine const& line,
+                 WorldTravel::CraftReagent& unit)
+{
+    unit.Bags = Guilds::OwnInBags(bot, unit.Item);
+    unit.Bank = bot->GetItemCount(unit.Item, true) - bot->GetItemCount(unit.Item, false);
+    unit.Mail = BankMail::UnitsOf(botAI->bankMail.mail.units, unit.Item);
+    auto const buyLine =
+        std::find_if(market.buyList.begin(), market.buyList.end(), [&unit](AuctionRules::BuyLine const& want)
+                     { return want.item == unit.Item && want.owner == AuctionRules::LineOwner::Path; });
+    AuctionIndex::ItemEntry const* entry = buyLine != market.buyList.end() ? market.index->Find(unit.Item) : nullptr;
+    if (entry)
+        WorldTravel::FillHouse(line, unit, *buyLine, entry->offers, static_cast<uint8>(market.house->houseId));
+}
+
+// A recipe's reagents on the line (FillReagent)
 void FillReagents(PlayerbotAI* botAI, Player* bot, Recipes::Recipe const& recipe, RunMarket const& market,
                   WorldTravel::CraftLine& line)
 {
@@ -354,16 +371,7 @@ void FillReagents(PlayerbotAI* botAI, Player* bot, Recipes::Recipe const& recipe
         WorldTravel::CraftReagent& unit = line.Reagents.emplace_back();
         unit.Item = reagent.item;
         unit.PerCast = reagent.count;
-        unit.Bags = Guilds::OwnInBags(bot, reagent.item);
-        unit.Bank = bot->GetItemCount(reagent.item, true) - bot->GetItemCount(reagent.item, false);
-        unit.Mail = BankMail::UnitsOf(botAI->bankMail.mail.units, reagent.item);
-        auto const buyLine =
-            std::find_if(market.buyList.begin(), market.buyList.end(), [&reagent](AuctionRules::BuyLine const& want)
-                         { return want.item == reagent.item && want.owner == AuctionRules::LineOwner::Path; });
-        AuctionIndex::ItemEntry const* entry =
-            buyLine != market.buyList.end() ? market.index->Find(reagent.item) : nullptr;
-        if (entry)
-            WorldTravel::FillHouse(line, unit, *buyLine, entry->offers, static_cast<uint8>(market.house->houseId));
+        FillReagent(botAI, bot, market, line, unit);
     }
 }
 
@@ -374,7 +382,7 @@ std::vector<WorldTravel::ServiceStop> SupplyVendors(Player* bot, Planner::Planne
     uint32 const casts = WorldTravel::RunCasts(line);
     std::vector<uint32> lacking;
     for (WorldTravel::CraftReagent const& unit : line.Reagents)
-        if (uint64(unit.Bags) + unit.Bank + unit.Mail < WorldTravel::RunUnits(casts, unit.PerCast))
+        if (uint64(unit.Bags) + unit.Bank + unit.Mail < WorldTravel::RunUnits(casts, unit))
             lacking.push_back(unit.Item);
     std::vector<WorldTravel::ServiceStop> stops;
     if (lacking.empty())
@@ -410,6 +418,42 @@ std::vector<WorldTravel::ServiceStop> SupplyVendors(Player* bot, Planner::Planne
                          WorldTravel::SERVICE_VENDOR | WorldTravel::SERVICE_SUPPLY_VENDOR});
     }
     return stops;
+}
+
+// Economy ED5d: the next craft's line once per herb the bot can mill for one of its reagents, that reagent as the herb,
+// each with its supply vendors
+void MilledLines(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes, float reachYards,
+                 Recipes::RecipeIndex const& index, SkillPath::Path const& path, RunMarket const& market,
+                 WorldTravel::CraftLine const& next, std::vector<WorldTravel::CraftLine>& milled,
+                 std::vector<std::vector<WorldTravel::ServiceStop>>& vendors)
+{
+    if (!bot->HasSpell(Recipes::ProcessSpell(Recipes::ProcessKind::Mill)))
+        return;
+    for (std::size_t slot = 0; slot < next.Reagents.size(); ++slot)
+        for (std::size_t const at : index.YieldedBy(next.Reagents[slot].Item))
+        {
+            Recipes::Process const& process = index.Processes()[at];
+            if (process.kind != Recipes::ProcessKind::Mill || process.rank > next.Skill)
+                continue;
+            WorldTravel::CraftReagent herb;
+            herb.Item = process.source;
+            herb.PerCast = next.Reagents[slot].PerCast;
+            herb.Pigment = next.Reagents[slot].Item;
+            herb.Takes = std::max<uint32>(process.consumed, 1);
+            for (Recipes::Yield const& yield : process.yields)
+                if (yield.item == herb.Pigment)
+                    herb.Yields += yield.expected;
+            if (!(herb.Yields > 0.0))
+                continue;
+            FillReagent(botAI, bot, market, next, herb);
+            if (!SkillPath::MaterialOf(path, herb.Item))
+                herb.Bank = 0;  // the bank visit withdraws only what the path uses
+            WorldTravel::CraftLine line = next;
+            line.Reagents[slot] = herb;
+            line.Slots = std::max<uint32>(line.Slots, 1);  // a milling cast asks a free slot
+            vendors.push_back(SupplyVendors(bot, indexes, reachYards, line));
+            milled.push_back(std::move(line));
+        }
 }
 
 // Economy ED5a: the lines of the known recipes of `next`'s craft that make one of its reagents, each with the supply
@@ -514,8 +558,22 @@ void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const
     FillReagents(botAI, bot, *recipe, market, line);
     std::vector<WorldTravel::ServiceStop> supply = SupplyVendors(bot, indexes, reachYards, line);
 
-    // Economy ED5a: no source gives a cast of it, but the bot makes a part it lacks: the run makes that part
-    if (!WorldTravel::CraftCastsWithin(line, 1, {true, true, true, true}, std::numeric_limits<uint64>::max()))
+    auto const givesCast = [&line]
+    { return WorldTravel::CraftCastsWithin(line, 1, {true, true, true, true}, std::numeric_limits<uint64>::max()); };
+    // Economy ED5d: no source gives a cast of it, but the bot can mill the pigment it lacks
+    if (!givesCast())
+    {
+        std::vector<WorldTravel::CraftLine> milled;
+        std::vector<std::vector<WorldTravel::ServiceStop>> vendors;
+        MilledLines(botAI, bot, indexes, reachYards, *index, *path, market, line, milled, vendors);
+        if (std::size_t const at = WorldTravel::MilledCraftOf(line, milled); at < milled.size())
+        {
+            line = std::move(milled[at]);
+            supply = std::move(vendors[at]);
+        }
+    }
+    // Economy ED5a: nor that, but the bot makes a part it lacks: the run makes that part
+    if (!givesCast())
     {
         std::vector<WorldTravel::CraftLine> parts;
         std::vector<std::vector<WorldTravel::ServiceStop>> vendors;
@@ -572,13 +630,19 @@ void NoteTownRun(PlayerbotAI* botAI, Player* bot, WorldTravel::ErrandSnapshot co
     run.crafted = run.postDue = run.began = run.open = run.cut = false;
     run.planned = at ? WorldTravel::CraftTriedOf(snapshot) : WorldTravel::CraftTried{};
     run.part = WorldTravel::KeptPart(run.part, line, at != nullptr);
+    run.herb = {};
+    run.milled = false;
     run.orders.clear();
     run.held.clear();
     run.vendor.clear();
     if (at)
     {
         for (WorldTravel::CraftReagent const& unit : line.Reagents)
+        {
             run.held.emplace_back(unit.Item, unit.Bags + unit.Bank + unit.Mail);
+            if (unit.Takes)
+                run.herb = unit;
+        }
         run.vendor.assign(town.VendorUnits.begin(), town.VendorUnits.end());
     }
 
@@ -618,39 +682,33 @@ void BuyCraftSupply(PlayerbotAI* botAI, Player* bot, Creature* vendor)
     using Professions::Choice;
     using Professions::Reason;
     BankMail::TownRun& run = botAI->bankMail.townRun;
-    std::shared_ptr<Recipes::RecipeIndex const> const index =
-        run.recipe && !run.crafted ? Planner::CurrentRecipeIndex() : nullptr;
-    Recipes::Recipe const* recipe = index ? index->RecipeOf(run.recipe) : nullptr;
-    VendorItemData const* items = recipe ? vendor->GetVendorItems() : nullptr;
+    VendorItemData const* items = run.recipe && !run.crafted ? vendor->GetVendorItems() : nullptr;
     if (!items)
         return;
 
-    for (Recipes::ItemCount const& reagent : recipe->reagents)
+    // economy EC21: only what the plan buys here; a unit the house lists cheaper comes from there, by mail
+    for (auto& [item, planned] : run.vendor)
     {
-        uint32 const slot = VendorSlotOf(items, reagent.item);
-        ItemTemplate const* proto = slot < items->GetItemCount() ? sObjectMgr->GetItemTemplate(reagent.item) : nullptr;
-        uint64 const wanted = WorldTravel::RunUnits(run.casts, reagent.count);
+        uint32 const slot = VendorSlotOf(items, item);
+        ItemTemplate const* proto = slot < items->GetItemCount() ? sObjectMgr->GetItemTemplate(item) : nullptr;
+        uint64 const wanted = BankMail::RunBuyUnits(run, item);
         // The bank's units were withdrawn at the stop's start or are on the trip; the mail's are taken at the town
-        uint64 const held = HeldUnits(botAI, bot, reagent.item);
-        // economy EC21: only what the plan buys here; a unit the house lists cheaper comes from there, by mail
-        auto const planned =
-            std::find_if(run.vendor.begin(), run.vendor.end(),
-                         [&reagent](std::pair<uint32, uint32> const& unit) { return unit.first == reagent.item; });
-        if (!proto || planned == run.vendor.end() || held >= wanted)
+        uint64 const held = HeldUnits(botAI, bot, item);
+        if (!proto || held >= wanted)
             continue;
-        uint64 const units = std::min<uint64>(wanted - held, planned->second);
+        uint64 const units = std::min<uint64>(wanted - held, planned);
         uint32 const perLot = std::max<uint32>(proto->BuyCount, 1);
         uint32 const lots =
             static_cast<uint32>(std::min<uint64>((units + perLot - 1) / perLot, std::numeric_limits<uint8>::max()));
-        uint32 const before = bot->GetItemCount(reagent.item, false);
+        uint32 const before = bot->GetItemCount(item, false);
         uint64 const money = bot->GetMoney();
-        uint32 const bought = BuyLots(bot, vendor, slot, reagent.item, lots);
-        uint32 const after = bot->GetItemCount(reagent.item, false);
-        planned->second -= std::min(planned->second, after > before ? after - before : 0u);  // held now (ED5c)
+        uint32 const bought = BuyLots(bot, vendor, slot, item, lots);
+        uint32 const after = bot->GetItemCount(item, false);
+        planned -= std::min(planned, after > before ? after - before : 0u);  // held now (ED5c)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession, Professions::ChoiceWord(Choice::Reagent),
                            Professions::ReasonWord(bought == lots ? Reason::Access : Reason::GoldShort),
                            static_cast<float>(money > bot->GetMoney() ? money - bot->GetMoney() : 0),
-                           {{"units", static_cast<float>(after > before ? after - before : 0)}}, reagent.item);
+                           {{"units", static_cast<float>(after > before ? after - before : 0)}}, item);
     }
 }
 }  // namespace NewRpgInternal

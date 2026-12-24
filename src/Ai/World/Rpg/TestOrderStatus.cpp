@@ -197,6 +197,7 @@ bool TravelOrders::StartStatus(PlayerbotAI* botAI, Player* bot, TravelOrder cons
         run.held.clear();
         run.vendor.clear();
         run.part = {};
+        run.herb = {};
     }
     // walkflush: the moves before the order are written ahead of its Status row, so the walk's rows are its own
     TravelOrders::FlushWalk(botAI);

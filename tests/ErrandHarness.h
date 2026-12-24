@@ -3417,6 +3417,70 @@ inline void TownVisit(std::vector<Check>& checks)
         std::string("no point: ") + CraftCauseWord(runs(greyLine).Cause) +
             "; unsold: " + CraftCauseWord(runs(unsoldLine).Cause));
 
+    // ED5d: a pigment nobody offers is wanted as its herbs: Moonglow Ink takes 2 pigments, 5 herbs give 6, 35 points of
+    // lag at 2 a cast
+    constexpr uint32_t INK = 52843;
+    constexpr uint32_t PIGMENT = 39151;
+    constexpr uint32_t HERB = 2449;
+    CraftLine ink = ring;
+    ink.Recipe = INK;
+    ink.LagPoints = 35;
+    ink.Reagents = {{PIGMENT, 2}};
+    auto const herbs = [&ink](uint32_t bags, uint32_t listed)
+    {
+        CraftLine line = ink;
+        line.Reagents = {{HERB, 2, bags, 0, 0, listed, 5, 0, PIGMENT, 5, 6.0}};
+        return line;
+    };
+    auto const inkOf = [](CraftLine const& next, std::vector<CraftLine> const& milled)
+    {
+        std::size_t const at = MilledCraftOf(next, milled);
+        return at < milled.size() ? milled[at] : next;
+    };
+    auto const inkText = [&runText](CraftTown const& run) { return runText(run) + " " + CraftCauseWord(run.Cause); };
+    CraftLine const chosenInk = inkOf(ink, {herbs(0, 0), herbs(0, 40)});
+    CraftReagent const& herb = chosenInk.Reagents[0];
+    CraftTown const inkRun = runs(chosenInk);
+    Add(checks, "town (ED5d): an ink without a pigment and its herb are one run: 18 casts, 6 mills, 30 herbs at 5 c",
+        inkRun.Casts == 18 && inkRun.BuyCopper == 150 && inkRun.Auction && herb.Takes && MillCasts(herb, 18) == 6 &&
+            RunUnits(18, herb) == 30,
+        inkText(inkRun));
+    CraftTown const fewHerbs = runs(inkOf(ink, {herbs(0, 20)}));
+    CraftTown const heldHerbs = runs(inkOf(ink, {herbs(30, 0)}));
+    Add(checks, "town (ED5d): 20 listed herbs give 12 casts; 30 held ones give 18 and nothing is bought",
+        fewHerbs.Casts == 12 && fewHerbs.BuyCopper == 100 && heldHerbs.Casts == 18 && !heldHerbs.BuyCopper &&
+            !heldHerbs.Auction,
+        inkText(fewHerbs) + "; held " + inkText(heldHerbs));
+    CraftLine inkHeld = ink;
+    inkHeld.Reagents[0].Bags = 2;
+    CraftLine inkListed = ink;
+    inkListed.Reagents[0].HouseUnits = 2;
+    CraftLine inkVial = ink;  // another reagent lacks too: the herb brings no ink
+    inkVial.Reagents.push_back({3371, 1});
+    CraftLine vialHerbs = herbs(0, 40);
+    vialHerbs.Reagents.push_back({3371, 1});
+    Add(checks,
+        "town (ED5d): no herb, fewer than a cast mills or another reagent lacking: nothing_buyable; a pigment held or "
+        "listed: the ink's own run, no mill",
+        runs(inkOf(ink, {herbs(0, 0)})).Cause == CraftCause::NothingBuyable &&
+            runs(inkOf(ink, {herbs(4, 0)})).Cause == CraftCause::NothingBuyable &&
+            runs(inkOf(inkVial, {vialHerbs})).Cause == CraftCause::NothingBuyable &&
+            !inkOf(inkHeld, {herbs(0, 40)}).Reagents[0].Takes && !inkOf(inkListed, {herbs(0, 40)}).Reagents[0].Takes,
+        std::string("no herb: ") + CraftCauseWord(runs(inkOf(ink, {herbs(0, 0)})).Cause));
+    // The visit and the claim. The house has no pigment, so a line for it would cut the run's casts to none
+    CraftReagent const milled = herbs(0, 40).Reagents[0];
+    Add(checks,
+        "town (ED5d): the run claims 30 herbs and 36 pigments, the herbs until the mill, and buys herbs alone; 20 "
+        "herbs "
+        "held leave 12 casts",
+        RunKeeps(18, HERB, 2, milled, false) == 30 && RunKeeps(18, PIGMENT, 2, milled, false) == 36 &&
+            RunKeeps(18, HERB, 2, milled, true) == 0 && RunKeeps(18, PIGMENT, 2, milled, true) == 36 &&
+            RunBuys(18, HERB, 2, milled, false) == 30 && RunBuys(18, PIGMENT, 2, milled, false) == 0 &&
+            RunBuys(18, PIGMENT, 2, {}, false) == 36 && MillGives(milled, 20) / 2 == 12 && MillGives(milled, 4) == 0,
+        std::to_string(RunKeeps(18, HERB, 2, milled, false)) + " herbs kept, " +
+            std::to_string(RunBuys(18, PIGMENT, 2, milled, false)) + " pigments bought, " +
+            std::to_string(MillGives(milled, 20)) + " pigments of 20 herbs");
+
     // ED5a: the parts stay claimed from the sale for the path's next craft: by the planned run, and after it while that
     // craft is still the next (a trip without a run, a further part run refused); its own run claims them itself
     CraftPart const made = KeptPart({}, chosen, true);

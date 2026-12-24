@@ -609,9 +609,11 @@ void MarkEntryTried(Player* bot, uint32 entry, std::vector<uint32>& tried)
 
 namespace
 {
-// The units a cast of the town run's craft takes of an entry; 0 none
+// The units a cast of the town run's craft takes of an entry, of the herb it mills the pigments; 0 none
 uint32 RunPerCast(TownRun const& run, uint32 entry)
 {
+    if (run.herb.Takes && run.herb.Item == entry)
+        return run.herb.PerCast;
     std::shared_ptr<Recipes::RecipeIndex const> const index = run.recipe ? Planner::CurrentRecipeIndex() : nullptr;
     if (Recipes::Recipe const* const recipe = index ? index->RecipeOf(run.recipe) : nullptr)
         for (Recipes::ItemCount const& reagent : recipe->reagents)
@@ -625,18 +627,17 @@ uint32 RunPerCast(TownRun const& run, uint32 entry)
 uint32 TownRunUnits(TownRun const& run, uint32 entry)
 {
     uint32 const part = run.part.Item == entry ? run.part.Units : 0;
-    return std::max(part, WorldTravel::RunUnits(std::max<uint32>(run.casts, 1), RunPerCast(run, entry)));
+    return std::max(part, WorldTravel::RunKeeps(std::max<uint32>(run.casts, 1), entry, RunPerCast(run, entry), run.herb,
+                                                run.milled));
+}
+
+uint32 RunBuyUnits(TownRun const& run, uint32 entry)
+{
+    return run.crafted ? 0 : WorldTravel::RunBuys(run.casts, entry, RunPerCast(run, entry), run.herb, run.milled);
 }
 
 namespace
 {
-// Economy ED5c: the units the visit buys of an entry for the town run's casts, held ones included, until its craft: the
-// run's own reagents, not the part it claims for a later craft (TownRunUnits)
-uint32 RunBuyUnits(TownRun const& run, uint32 entry)
-{
-    return run.crafted ? 0 : WorldTravel::RunUnits(run.casts, RunPerCast(run, entry));
-}
-
 // The units of an entry the run may use, counted as the buy list counts them (Planner::BuyListOf): bags, bank and mail,
 // without what is held for the crafts of guild orders
 uint32 RunHeldUnits(PlayerbotAI* botAI, Player* bot, uint32 entry)
@@ -656,8 +657,10 @@ bool CutRunCasts(PlayerbotAI* botAI, Player* bot, uint32 entry)
         return false;
     auto const vendor = std::find_if(run.vendor.begin(), run.vendor.end(),
                                      [entry](std::pair<uint32, uint32> const& unit) { return unit.first == entry; });
-    uint32 const left = AuctionRules::RunCastsLeft(run.casts, RunPerCast(run, entry), RunHeldUnits(botAI, bot, entry),
-                                                   vendor != run.vendor.end() ? vendor->second : 0);
+    uint64 const units = uint64(RunHeldUnits(botAI, bot, entry)) + (vendor != run.vendor.end() ? vendor->second : 0);
+    bool const herb = run.herb.Takes && run.herb.Item == entry;
+    uint32 const left = AuctionRules::RunCastsLeft(run.casts, RunPerCast(run, entry),
+                                                   herb ? WorldTravel::MillGives(run.herb, units) : units, 0);
     if (left >= run.casts)
         return false;
     run.casts = left;

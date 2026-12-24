@@ -760,7 +760,7 @@ inline float RunPoints(CraftLine const& line, uint32_t casts)
 inline void FillHouse(CraftLine const& line, CraftReagent& unit, AuctionRules::BuyLine const& want,
                       AuctionIndex::CurrentOffers const& offers, uint8_t houseId)
 {
-    uint32_t const most = RunUnits(RunCasts(line), unit.PerCast);
+    uint32_t const most = RunUnits(RunCasts(line), unit);
     uint64_t const ceiling = AuctionRules::CeilingOf(want);
     uint64_t units = 0;
     for (AuctionIndex::OfferLine const& offer : offers.cheapest)
@@ -780,14 +780,14 @@ inline void FillHouse(CraftLine const& line, CraftReagent& unit, AuctionRules::B
 // EC21, as the path's materials take their cheapest source): the house up to its listed units where it lists them
 // below a supply vendor's price, the vendor for the rest. `copper` is what the purchases cost, `town` notes the sources
 // taken and the units bought at a vendor
-inline bool CraftCastsFit(CraftLine const& line, uint64_t casts, CraftSources const& from, uint64_t& copper,
+inline bool CraftCastsFit(CraftLine const& line, uint32_t casts, CraftSources const& from, uint64_t& copper,
                           CraftTown& town)
 {
     copper = 0;
     town.VendorUnits.clear();
     for (CraftReagent const& reagent : line.Reagents)
     {
-        uint64_t lack = casts * reagent.PerCast;
+        uint64_t lack = RunUnits(casts, reagent);
         auto const take = [&lack](bool allowed, uint64_t units)
         {
             uint64_t const used = allowed ? std::min(lack, units) : 0;
@@ -835,6 +835,19 @@ inline uint32_t CraftCastsWithin(CraftLine const& line, uint32_t most, CraftSour
             high = mid - 1;
     }
     return low;
+}
+
+// Economy ED5d: a pigment nobody offers is wanted as the herbs that give it. While no source gives a cast of the path's
+// next craft: the first of `milled` (the same craft with one reagent as a herb of it, CraftReagent::Pigment) that finds
+// its reagents, by its position; none: milled.size()
+inline std::size_t MilledCraftOf(CraftLine const& next, std::vector<CraftLine> const& milled)
+{
+    CraftSources const every{true, true, true, true};
+    if (CraftCastsWithin(next, 1, every, UINT64_MAX))
+        return milled.size();
+    auto const found = std::find_if(milled.begin(), milled.end(), [&every](CraftLine const& line)
+                                    { return CraftCastsWithin(line, 1, every, UINT64_MAX) > 0; });
+    return static_cast<std::size_t>(found - milled.begin());
 }
 
 // Economy ED5a: the craft a town run makes. The path's next craft while the bags, the bank, the mail, a vendor and the

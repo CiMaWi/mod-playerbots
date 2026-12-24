@@ -101,6 +101,20 @@ std::optional<CraftOrder> TownRunCraft(PlayerbotAI* botAI, Player* bot, TownRun 
     return CraftOrder{run.recipe, 0, recipe->focus, casts};
 }
 
+// Economy ED5d: the milling the town run's craft waits for, once: the herb's casts for the run, at most what the bags
+// hold. Null: nothing to mill
+std::optional<CraftOrder> TownRunMill(PlayerbotAI* botAI, Player* bot, TownRun const& run)
+{
+    uint32 const milling = Recipes::ProcessSpell(Recipes::ProcessKind::Mill);
+    uint32 stacks = 0;
+    if (!run.herb.Takes || run.milled || !bot->HasSpell(milling) ||
+        !ProcessableItem(bot, milling, run.herb.Item, stacks) ||
+        RecordRefuses(botAI, bot, milling, run.herb.Item, nullptr))
+        return std::nullopt;
+    uint32 const casts = WorldTravel::MillCasts(run.herb, std::max<uint32>(run.casts, 1));
+    return CraftOrder{milling, run.herb.Item, 0, std::min(casts, stacks)};
+}
+
 // Economy EC40b: a sale order's craft (SaleInputs::Run) as the units it bought and its spare ones allow, at most what
 // the bags hold now (the purchases came by mail), marked for sale at what the inputs cost. Null: none
 std::optional<CraftOrder> SaleOrderCraft(PlayerbotAI* botAI, Player* bot, SaleInputs::Order const& order)
@@ -234,16 +248,25 @@ bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
         run.began = true;
         return true;
     }
-    // Economy EC15b: then the town run's own craft, once
+    // Economy EC15b: then the town run's own craft, once; ED5d: after its milling, whose visit the stop waits for
     char const* runRefusal = nullptr;
     if (first && run.recipe && !run.crafted)
     {
-        std::optional<CraftOrder> order = TownRunCraft(botAI, bot, run, runRefusal);
+        std::optional<CraftOrder> order = TownRunMill(botAI, bot, run);
+        bool const mill = order.has_value();
+        if (!mill)
+            order = TownRunCraft(botAI, bot, run, runRefusal);
         if (order && !StationFor(bot, *order, reach, spot))
             runRefusal = OwnFireOf(bot, order->focus) == CraftRules::OwnFire::Cooling ? "fire_cooling" : "no_station";
         else if (order && BeginCraftVisit(botAI, *order, spot ? &*spot : nullptr))
         {
-            run.crafted = run.began = run.open = true;
+            run.began = true;
+            if (mill)
+            {
+                run.milled = true;
+                return true;
+            }
+            run.crafted = run.open = true;
             run.postDue = run.postDue || run.post;
             return true;
         }

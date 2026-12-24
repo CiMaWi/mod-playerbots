@@ -8,6 +8,7 @@
 #define _PLAYERBOT_CRAFTLINETYPES_H
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -27,6 +28,11 @@ struct CraftReagent
     uint32_t HouseUnits = 0;    // listed within the buy line's ceiling
     uint32_t HouseCopper = 0;   // a listed unit's price, at most that ceiling
     uint32_t VendorCopper = 0;  // a supply vendor's price a unit; 0 = no vendor sells it
+    // Economy ED5d: the item is a herb the run mills for the reagent the craft takes: PerCast counts that pigment, all
+    // other units are herbs. Takes 0 = the craft takes the item itself
+    uint32_t Pigment = 0;
+    uint32_t Takes = 0;   // herbs a milling cast uses
+    double Yields = 0.0;  // pigments it is expected to give
 };
 
 // Economy ED5c: the units a town run needs of a reagent for its casts. The plan counts this number, the visit buys it
@@ -34,6 +40,45 @@ struct CraftReagent
 inline uint32_t RunUnits(uint32_t casts, uint32_t perCast)
 {
     return static_cast<uint32_t>(std::min<uint64_t>(static_cast<uint64_t>(casts) * perCast, UINT32_MAX));
+}
+
+// Economy ED5d: a yield's sum may miss a whole number by a rounding error
+constexpr double YIELD_SLACK = 1e-6;
+
+// The milling casts that give the pigments of `casts` casts
+inline uint32_t MillCasts(CraftReagent const& herb, uint32_t casts)
+{
+    double const mills = std::ceil(static_cast<double>(casts) * herb.PerCast / herb.Yields - YIELD_SLACK);
+    return static_cast<uint32_t>(std::min(mills, static_cast<double>(UINT32_MAX)));
+}
+
+// The pigments `units` herbs are expected to give
+inline uint32_t MillGives(CraftReagent const& herb, uint64_t units)
+{
+    double const pigments = std::floor(static_cast<double>(units / herb.Takes) * herb.Yields + YIELD_SLACK);
+    return static_cast<uint32_t>(std::min(pigments, static_cast<double>(UINT32_MAX)));
+}
+
+// The units of a line's reagent for `casts` casts: a herb's are those the run mills
+inline uint32_t RunUnits(uint32_t casts, CraftReagent const& reagent)
+{
+    return reagent.Takes ? RunUnits(MillCasts(reagent, casts), reagent.Takes) : RunUnits(casts, reagent.PerCast);
+}
+
+// The units of an entry the run keeps from the sale; `perCast` what a cast takes of it, `herb` the run's herb (Takes 0
+// = none), claimed until it was milled
+inline uint32_t RunKeeps(uint32_t casts, uint32_t entry, uint32_t perCast, CraftReagent const& herb, bool milled)
+{
+    if (herb.Takes && entry == herb.Item)
+        return milled ? 0 : RunUnits(casts, herb);
+    return RunUnits(casts, perCast);
+}
+
+// The units of an entry the run buys: what it keeps, but no pigment it mills, so a house without that pigment does not
+// cut its casts
+inline uint32_t RunBuys(uint32_t casts, uint32_t entry, uint32_t perCast, CraftReagent const& herb, bool milled)
+{
+    return herb.Takes && entry == herb.Pigment ? 0 : RunKeeps(casts, entry, perCast, herb, milled);
 }
 
 // Economy ED5a: a town run that makes a part of the path's next craft; For 0 = it makes the next craft itself
