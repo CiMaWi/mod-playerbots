@@ -96,6 +96,14 @@ public:
     // it clicks "enter" that long after a proposal came (CMSG_LFG_PROPOSAL_RESULT), without it never. The result names
     // the finder's state after the join; a refused join fails
     static bool HandleFinderCommand(ChatHandler* handler, char const* args);
+    // Groups-3 GC17, a death as the client answers it. A test player that died in a dungeon stays dead until one of
+    // these; anywhere else it rises by itself. `release [as=<test player>]` releases its spirit (CMSG_REPOP_REQUEST);
+    // `runback [as=<test player>] <dungeon>` walks the ghost to the dungeon's entrance and reports the area trigger
+    // there (CMSG_AREATRIGGER), which lets it in and raises it; `rise [as=<test player>] yes|no` answers a raise a
+    // member offers (CMSG_RESURRECT_RESPONSE)
+    static bool HandleReleaseCommand(ChatHandler* handler, char const* args);
+    static bool HandleRunBackCommand(ChatHandler* handler, char const* args);
+    static bool HandleRiseCommand(ChatHandler* handler, char const* args);
     // .playerbots testplayer take [as=<test player>] <bot>: take_seat's stand-in (groups-2 GR19b, lab tests have no
     // bridge): the test player's yes to the seat the bot's request offered it (AssemblyMgr::TakeSeat); the answer
     // (seated, full, over, no_offer) is the verb's result
@@ -153,6 +161,9 @@ private:
         bool Join(ChatHandler* handler, std::string const& botName);
         bool Enter(ChatHandler* handler, uint32 dungeon);
         bool Finder(ChatHandler* handler, uint32 dungeon, uint8 role, std::optional<uint32> acceptSeconds);
+        bool Release(ChatHandler* handler);
+        bool RunBack(ChatHandler* handler, uint32 dungeon);
+        bool Rise(ChatHandler* handler, bool yes);
         bool Take(ChatHandler* handler, std::string const& botName);
         bool Aim(ChatHandler* handler, std::string const& botName, uint32 questId, std::string const& dungeon);
         bool Follow(ChatHandler* handler, std::string const& botName);
@@ -188,6 +199,7 @@ private:
         void OnLoaded(LoginQueryHolder const& holder);
         void StartRoute(Player* player);
         void UpdateRoute(Player* player, uint32 diff);
+        void UpdateRunBack(Player* player, uint32 diff);
         bool HandleTeleport(Player* player);
 
         State _state = State::Idle;
@@ -208,6 +220,9 @@ private:
         std::optional<uint32> _acceptMs;
         uint32 _proposal = 0;
         uint32 _proposalAge = 0;
+        // Groups-3 GC17: the entrance trigger its ghost runs to (0: none), and the time to its next step
+        uint32 _runBack = 0;
+        uint32 _runBackTimer = 0;
     };
 
     TestPlayerMgr() = default;

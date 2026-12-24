@@ -39,6 +39,9 @@ struct AssemblyConfig
     uint32 DungeonSaySeconds = 20;
     // 1..3600 (groups-3 GC16): a person low on health or mana that stands beside the tank this long counts as ready
     uint32 DungeonReadySeconds = 20;
+    // 1..3600 (groups-3 GC17): a bot of a person's dungeon party is not back this long after a wipe: the others ask the
+    // person whether to leave
+    uint32 DungeonRecoverSeconds = 600;
     // 10..3600 (dungeons-2 WE5): a set-out dungeon party whose members are not all inside this long after its set-out
     // ends failed, never_in (the nights' longest entry after a set-out: about 30 minutes)
     uint32 DungeonEntrySeconds = 1800;

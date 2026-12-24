@@ -951,7 +951,7 @@ struct Look
     uint32_t askLeaveSeconds = ASK_LEAVE_SECONDS;
     uint32_t saySeconds = SAY_SECONDS;
     uint32_t readySeconds = READY_SECONDS;
-    uint32_t recoverSeconds = RECOVER_SECONDS;
+    uint32_t recoverSeconds = RECOVER_SECONDS;  // Playerbots.Assembly.DungeonRecoverSeconds
 };
 
 // What the owner keeps between two looks. Not stored: after a restart the clocks begin anew, only the word stays

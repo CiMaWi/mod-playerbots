@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -35,6 +36,7 @@
 #include "GroupMgr.h"
 #include "GroupProvisions.h"
 #include "GroupScript.h"
+#include "InstanceSaveMgr.h"
 #include "LFGMgr.h"
 #include "Log.h"
 #include "Map.h"
@@ -290,6 +292,18 @@ void NotePace(Player const* user, DungeonCompanyRules::Party const& members, uin
             look.userBeside = !user->isMoving() && yards <= DungeonCompanyRules::BESIDE_YARDS;
     }
     look.userNear = inReach || !anyBot;
+}
+
+// Groups-3 GC17: the bosses down in the party's instance, the place of a wipe. By a member's bind: after a wipe the
+// whole party may have released
+uint32 BossesDown(Group const* group, DungeonCompanyRules::Party const& members, uint32 map)
+{
+    for (DungeonCompanyRules::Member const& member : members)
+        if (InstancePlayerBind const* bind =
+                sInstanceSaveMgr->PlayerGetBoundInstance(PlayerGuid(member.guid), map, group->GetDungeonDifficulty());
+            bind && bind->save)
+            return static_cast<uint32>(std::popcount(bind->save->GetCompletedEncounterMask()));
+    return 0;
 }
 
 DungeonCompanyRules::Entry EntryFactsOf(GroupPurposeMgr::ViewEntry const& purpose, Player const* bot)
@@ -2338,6 +2352,10 @@ DungeonCompanyRules::Look GroupPurposeMgr::LookOf(Purpose const& purpose, Group 
                                (member.alive && inside(ObjectAccessor::FindConnectedPlayer(PlayerGuid(member.guid))));
                     });
     look.botInside = AnyBotInDungeon(group->GetGUID().GetCounter());
+    look.livesInside =
+        std::any_of(members.begin(), members.end(), [&inside](DungeonCompanyRules::Member const& member)
+                    { return member.alive && inside(ObjectAccessor::FindConnectedPlayer(PlayerGuid(member.guid))); });
+    look.place = entry ? BossesDown(group, members, entry->mapId) : 0;
     if (Player const* speaker = ObjectAccessor::FindConnectedPlayer(PlayerGuid(party.watch.speaker)))
         if (std::optional<CompanyWishes::Board::Told> const told =
                 CompanyWishes::Board::Instance().TellOf(speaker->GetGUID().GetRawValue());
@@ -2348,6 +2366,7 @@ DungeonCompanyRules::Look GroupPurposeMgr::LookOf(Purpose const& purpose, Group 
     look.askLeaveSeconds = sPlayerbotAIConfig.Assembly.DungeonAskLeaveSeconds;
     look.saySeconds = sPlayerbotAIConfig.Assembly.DungeonSaySeconds;
     look.readySeconds = sPlayerbotAIConfig.Assembly.DungeonReadySeconds;
+    look.recoverSeconds = sPlayerbotAIConfig.Assembly.DungeonRecoverSeconds;
     return look;
 }
 

@@ -125,6 +125,9 @@ std::map<std::string, uint8> const NewCharacterRaces = {
     {"undead", RACE_UNDEAD_PLAYER}, {"tauren", RACE_TAUREN},   {"troll", RACE_TROLL},
 };
 
+// How often a ghost that runs back looks where it stands
+constexpr uint32 RunBackStepMs = 1000;
+
 constexpr char const* LoginUsage =
     "Usage: .playerbots testplayer login <character> [route=<name>] [race=<race name or id>] [class=<id>]";
 }  // namespace
@@ -489,6 +492,52 @@ bool TestPlayerMgr::HandleFinderCommand(ChatHandler* handler, char const* args)
                     "[accept=<seconds>]");
 
     return character->Finder(handler, dungeon, chosen->second, seconds);
+}
+
+bool TestPlayerMgr::HandleReleaseCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    return character && character->Release(handler);
+}
+
+bool TestPlayerMgr::HandleRunBackCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    uint32 dungeon = 0;
+    if (!(in >> dungeon) || !dungeon)
+        return Fail(handler, "Usage: .playerbots testplayer runback [as=<test player>] <dungeon id>");
+
+    return character->RunBack(handler, dungeon);
+}
+
+bool TestPlayerMgr::HandleRiseCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    std::string answer;
+    if (!(in >> answer) || (answer != "yes" && answer != "no"))
+        return Fail(handler, "Usage: .playerbots testplayer rise [as=<test player>] yes|no");
+
+    return character->Rise(handler, answer == "yes");
 }
 
 bool TestPlayerMgr::HandleTakeCommand(ChatHandler* handler, char const* args)
@@ -969,6 +1018,115 @@ bool TestPlayerMgr::Character::Finder(ChatHandler* handler, uint32 dungeon, uint
 }
 
 // take_seat's stand-in (groups-2 GR19b): every answer is the verb's result, said with its word
+bool TestPlayerMgr::Character::Release(ChatHandler* handler)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    if (player->IsAlive() || player->HasPlayerFlag(PLAYER_FLAGS_GHOST))
+        return Fail(handler, Acore::StringFormat("Test player {} is no body to release", _name));
+
+    WorldPacket packet(CMSG_REPOP_REQUEST, 1);
+    packet << uint8(0);
+    _session->HandleRepopRequestOpcode(packet);
+    if (!player->HasPlayerFlag(PLAYER_FLAGS_GHOST))
+        return Fail(handler, Acore::StringFormat("Test player {} could not release", _name));
+
+    handler->PSendSysMessage("Test player {} released its spirit", _name);
+    LOG_INFO("playerbots", "TestPlayer: {} released its spirit", _name);
+    return true;
+}
+
+bool TestPlayerMgr::Character::RunBack(ChatHandler* handler, uint32 dungeon)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    if (!player->IsInWorld() || player->IsBeingTeleported())
+        return Fail(handler, Acore::StringFormat("Test player {} is being teleported; try again", _name));
+
+    if (!player->HasPlayerFlag(PLAYER_FLAGS_GHOST))
+        return Fail(handler, Acore::StringFormat("Test player {} is no ghost", _name));
+
+    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+    DungeonCatalog::Entry const* entry = catalogue ? catalogue->Find(dungeon) : nullptr;
+    AreaTrigger const* trigger = entry ? sObjectMgr->GetAreaTrigger(entry->row.trigger) : nullptr;
+    if (!trigger)
+        return Fail(handler, Acore::StringFormat("No dungeon {} in the catalogue", dungeon));
+
+    if (player->GetMapId() != trigger->map || player->GetCorpseLocation().GetMapId() != entry->mapId)
+        return Fail(handler, Acore::StringFormat("Test player {} cannot run back to {}: its ghost is on map {}, its "
+                                                 "body on map {}",
+                                                 _name, entry->name, player->GetMapId(),
+                                                 player->GetCorpseLocation().GetMapId()));
+
+    _route = nullptr;
+    _routeName.clear();
+    _runBack = entry->row.trigger;
+    _runBackTimer = 0;
+    float const yards = player->GetExactDist(trigger->x, trigger->y, trigger->z);
+    handler->PSendSysMessage("Test player {} runs back to {} ({:.0f} yd)", _name, entry->name, yards);
+    LOG_INFO("playerbots", "TestPlayer: {} runs back to {} ({:.0f} yd)", _name, entry->name, yards);
+    return true;
+}
+
+void TestPlayerMgr::Character::UpdateRunBack(Player* player, uint32 diff)
+{
+    AreaTrigger const* trigger = _runBack ? sObjectMgr->GetAreaTrigger(_runBack) : nullptr;
+    if (!trigger || !player->HasPlayerFlag(PLAYER_FLAGS_GHOST) || player->GetMapId() != trigger->map)
+    {
+        _runBack = 0;
+        return;
+    }
+
+    _runBackTimer = _runBackTimer > diff ? _runBackTimer - diff : 0;
+    if (_runBackTimer)
+        return;
+
+    _runBackTimer = RunBackStepMs;
+    if (player->IsInAreaTriggerRadius(trigger))
+    {
+        player->GetMotionMaster()->Clear(true);
+        player->StopMoving();
+        WorldPacket report(CMSG_AREATRIGGER, 4);
+        report << uint32(_runBack);
+        _session->HandleAreaTriggerOpcode(report);
+        LOG_INFO("playerbots", "TestPlayer: {} is back at the entrance: {}", _name,
+                 player->IsBeingTeleportedFar() ? "let in" : "refused, tried again");
+        return;
+    }
+
+    if (player->GetMotionMaster()->GetCurrentMovementGeneratorType() != POINT_MOTION_TYPE)
+        player->GetMotionMaster()->MovePoint(0, trigger->x, trigger->y, trigger->z, FORCED_MOVEMENT_NONE, 0.0f, 0.0f,
+                                             true);
+}
+
+bool TestPlayerMgr::Character::Rise(ChatHandler* handler, bool yes)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    Player* raiser = nullptr;
+    if (Group* group = player->GetGroup())
+        for (GroupReference* ref = group->GetFirstMember(); ref && !raiser; ref = ref->next())
+            if (Player* member = ref->GetSource(); member && player->isResurrectRequestedBy(member->GetGUID()))
+                raiser = member;
+    if (player->IsAlive() || !raiser)
+        return Fail(handler, Acore::StringFormat("Test player {} has no raise to answer", _name));
+
+    WorldPacket packet(CMSG_RESURRECT_RESPONSE, 9);
+    packet << raiser->GetGUID();
+    packet << uint8(yes ? 1 : 0);
+    _session->HandleResurrectResponseOpcode(packet);
+    handler->PSendSysMessage("Test player {} answers the raise of {}: {}", _name, raiser->GetName(),
+                             yes ? "yes" : "no");
+    LOG_INFO("playerbots", "TestPlayer: {} answers the raise of {}: {}", _name, raiser->GetName(), yes ? "yes" : "no");
+    return true;
+}
+
 bool TestPlayerMgr::Character::Take(ChatHandler* handler, std::string const& botName)
 {
     Player* player = OnlinePlayer();
@@ -1895,8 +2053,10 @@ void TestPlayerMgr::Character::Update(uint32 diff)
     if (HandleTeleport(player) || !player->IsInWorld())
         return;
 
-    // Dead in a battleground or arena: the match decides
-    if (!player->IsAlive() && !player->InBattleground())
+    // Dead in a battleground or arena: the match decides. Dead in a dungeon: release, runback and rise do (GC17)
+    MapEntry const* diedOn =
+        sMapStore.LookupEntry(player->HasCorpse() ? player->GetCorpseLocation().GetMapId() : player->GetMapId());
+    if (!player->IsAlive() && !player->InBattleground() && !(diedOn && diedOn->IsDungeon()))
     {
         player->ResurrectPlayer(1.0f);
         player->SpawnCorpseBones();
@@ -1904,6 +2064,7 @@ void TestPlayerMgr::Character::Update(uint32 diff)
 
     AcceptInvites(player, diff);
     AcceptProposal(diff);
+    UpdateRunBack(player, diff);
     // The route would walk or teleport the player out of a battleground
     if (_route && !player->InBattleground())
         UpdateRoute(player, diff);
@@ -2095,6 +2256,8 @@ void TestPlayerMgr::Character::Reset()
     _acceptMs.reset();
     _proposal = 0;
     _proposalAge = 0;
+    _runBack = 0;
+    _runBackTimer = 0;
 }
 
 void TestPlayerMgr::Character::Status(ChatHandler* handler)
