@@ -55,6 +55,8 @@ enum class Mutant : std::uint8_t
     EngineYields,
     IdleReplaces,
     HideHoldsOrder,
+    StoppedStillRuns,
+    RepeatKeepsLowerOwner,
     Count
 };
 
@@ -253,9 +255,16 @@ inline bool SameOrder(Order const& one, Order const& other)
            same(one.angle, other.angle);
 }
 
+// A stop ends the spline alone: the order keeps its slot until the core's next update, or longer for a follow. So an
+// order that was stopped is over for whoever asks next, although it has its number still
+inline bool WasStopped(MoveRecord const& record)
+{
+    return record.stopOwner != Owner::None && !Wrong(Mutant::StoppedStillRuns);
+}
+
 inline bool StillRuns(MoveRecord const& record, Order const& order, Look const& look)
 {
-    return IsLaunch(order.word) && SameOrder(record.asked, order) && OwnRuns(record, look);
+    return IsLaunch(order.word) && SameOrder(record.asked, order) && OwnRuns(record, look) && !WasStopped(record);
 }
 
 // ---- The answer ----
@@ -279,17 +288,19 @@ inline Answer Decide(MoveRecord const& record, Order const& order, Look const& l
         (order.kind != Steering::Raw::Order || Wrong(Mutant::HideHoldsOrder)))
         return Answer::Refused;
 
-    if (StillRuns(record, order, look))
+    // A higher owner gives the same order anew: a repeat leaves the record alone, and the lower owner's could be taken
+    // away again by those that the higher one goes before
+    Standing const has = StandingOf(record.asked.owner, record.asked.source);
+    if (StillRuns(record, order, look) && (asks >= has || Wrong(Mutant::RepeatKeepsLowerOwner)))
         return Answer::StillRuns;
 
     bool const byPriority = asks == Standing::Action && IsLaunch(order.word);
     if (byPriority && Holds(hold, nowMs) &&
         (order.priority < hold.priority || (order.priority == hold.priority && !Wrong(Mutant::HoldYieldsToEqual))))
         return Answer::Held;
-    if (!runs)
+    if (!runs || WasStopped(record))
         return Answer::Made;
 
-    Standing const has = StandingOf(record.asked.owner, record.asked.source);
     if (asks > has && !Wrong(Mutant::FootworkReplaces))
         return Answer::Refused;
     if (byPriority && has == Standing::Action &&

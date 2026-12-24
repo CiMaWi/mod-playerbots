@@ -342,6 +342,33 @@ void TurnsAndRepeats()
     Check(door.Ask(Walk(50.0f)) == Answer::Held && same(), "a held order does not stamp the record");
 }
 
+// Unit::StopMoving leaves the order in its slot until the motion master's next update
+void AfterAStop()
+{
+    Door door;
+    door.Ask(Walk(30.0f, FORCED));
+    std::uint32_t const first = door.engine.active;
+    door.Ask(StopBy(Owner::Action));
+    door.engine.active = first;
+    Check(door.Settle() == End::Runs, "a stopped order leaves its slot with the core's next update");
+    Door lower = door;
+    Check(door.Ask(Walk(30.0f, FORCED)) == Answer::Made && door.record.order != first,
+          "the same order after a stop is a new one");
+    Check(lower.Ask(Walk(9.0f, WANDER)) == Answer::Made, "a stopped order keeps nobody waiting");
+}
+
+void HigherRepeats()
+{
+    Door door;
+    door.Ask(Steers(Source::Fight, 30.0f));
+    Check(door.Ask(Walk(30.0f, WANDER)) == Answer::Made, "an action's order to the footwork's place is its own");
+    Check(door.Ask(Steers(Source::Fight, 9.0f)) == Answer::Refused, "... so the footwork waits for it");
+    Check(door.Ask(Steers(Source::Fight, 30.0f)) == Answer::StillRuns, "the footwork's repeat takes nothing over");
+    Check(door.record.asked.owner == Owner::Action, "... and the action keeps its order");
+    Check(door.Ask(Steers(Source::Flight, 30.0f)) == Answer::Made, "the flight to an action's place is its own");
+    Check(door.Ask(Walk(9.0f, FORCED)) == Answer::Refused, "... so no action replaces it");
+}
+
 void Precedence()
 {
     struct Row
@@ -553,6 +580,8 @@ void Prove(int streams)
     Identity();
     Ends();
     TurnsAndRepeats();
+    AfterAStop();
+    HigherRepeats();
     Precedence();
     HoldsAndLayer();
     Watch();
@@ -575,7 +604,9 @@ constexpr char const* MUTANTS[] = {"identity by the spline id alone",
                                    "the footwork replaces an action's order",
                                    "an order goes through the engine's control",
                                    "the idle movement replaces an ended order",
-                                   "a hide refuses an order"};
+                                   "a hide refuses an order",
+                                   "a stopped order still runs",
+                                   "a repeat by a higher owner leaves the lower one its order"};
 static_assert(std::size(MUTANTS) + 1 == static_cast<std::size_t>(BM::Mutant::Count), "a name for each wrong rule");
 }  // namespace
 
