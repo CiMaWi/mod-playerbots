@@ -24,6 +24,7 @@
 #include "CellImpl.h"
 #include "Chat.h"
 #include "Creature.h"
+#include "DBCStores.h"
 #include "EventLog.h"
 #include "FightLinkRules.h"
 #include "FleeConfig.h"
@@ -563,13 +564,17 @@ bool FightsGroup(Unit* unit, Player* side, Map const* map, Group const* group)
                        [&](Group::MemberSlot const& slot) { return Fights(unit, side, map, slot.guid); });
 }
 
-// Whether this creature keeps a town of the bot's side against the enemy. Its PvP flag, which its faction gives it,
+// Whether this creature keeps a town of the bot's side against the enemy's. Its PvP flag, which its faction gives it,
 // says that it defends the place: the guard flag is missing on most towns' defenders (Honor Hold, Thrallmar,
-// Southshore). Those of a neutral town have it too, but are hostile to nobody there
+// Southshore)
 bool KeepsTown(Creature const* creature, Player const* bot, Player const* enemy)
 {
-    return creature && creature->IsAlive() && creature->IsPvP() && !creature->IsControlledByPlayer() &&
-           creature->IsFriendlyTo(bot) && creature->IsHostileTo(enemy);
+    if (!creature || !creature->IsAlive() || !creature->IsPvP() || creature->IsControlledByPlayer())
+        return false;
+    FactionTemplateEntry const* const faction = creature->GetFactionTemplateEntry();
+    auto const maskOf = [](Player const* player)
+    { return player->GetTeamId() == TEAM_ALLIANCE ? FACTION_MASK_ALLIANCE : FACTION_MASK_HORDE; };
+    return faction && DefendsSide(faction->friendlyMask, faction->hostileMask, maskOf(bot), maskOf(enemy));
 }
 
 // Whether the bot would defend a town of its side against this enemy (WP.36): it stands in a town, whose defenders say
@@ -588,7 +593,6 @@ bool DefendsTown(PlayerbotAI* botAI, Player* bot, Player* enemy, bool faction)
                        [&](AwarenessRules::Seen const& seen)
                        {
                            return seen.type == AwarenessRules::UnitType::Creature &&
-                                  seen.side == AwarenessRules::Side::Ally &&
                                   KeepsTown(ObjectAccessor::GetCreature(*bot, ObjectGuid(seen.guid)), bot, enemy);
                        });
 }

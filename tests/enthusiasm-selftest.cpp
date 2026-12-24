@@ -877,6 +877,11 @@ void TestBalance()
     Check(Near(JoinThreshold(facts, v), plain), "town: beside its graveyard it is defended as elsewhere");
     facts.defendsTown = false;
     Check(Near(JoinThreshold(facts, v), plain + 40.0), "town: the row stays for everybody else");
+    // Masks: Alliance 2, Horde 4. The templates of Tarren Mill and Thrallmar, Southshore and Honor Hold, Booty Bay
+    Check(DefendsSide(4, 10, 4, 2) && !DefendsSide(4, 10, 2, 4), "town: a Horde defender is the Horde's alone");
+    Check(DefendsSide(2, 12, 2, 4) && !DefendsSide(2, 12, 4, 2), "town: an Alliance defender is the Alliance's alone");
+    Check(!DefendsSide(0, 8, 4, 2) && !DefendsSide(0, 8, 2, 4), "town: a neutral town's guard is nobody's");
+    Check(!DefendsSide(4, 8, 4, 2) && !DefendsSide(7, 8, 4, 2), "town: who does not fight the enemy defends nothing");
 
     bool monotone = true;
     for (int b = 0; b < 20; ++b)

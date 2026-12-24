@@ -364,6 +364,14 @@ inline bool FightOngoing(JoinFacts const& facts) { return facts.targetAttacksFac
 // Whether the graveyard row applies: it keeps bots from camping a graveyard, not from defending a town beside one
 inline bool GraveyardCounts(JoinFacts const& facts) { return facts.nearGraveyard && !facts.defendsTown; }
 
+// Whether a creature defends the places of the bot's side against the enemy's: by the masks of its faction template,
+// not by the bot's reputation, for a side's defenders are neutral to many of its players (an orc in Tarren Mill). A
+// neutral town's guards have no side in their masks
+constexpr bool DefendsSide(uint32_t friendlyMask, uint32_t hostileMask, uint32_t ownMask, uint32_t enemyMask)
+{
+    return (friendlyMask & ownMask) && !(hostileMask & ownMask) && (hostileMask & enemyMask);
+}
+
 // The threshold before the other rows: joinBase - joinAggression x aggression. When the fight is already ongoing the
 // Aggression term counts at joinAggressionFactor of its size
 inline float JoinBaseThreshold(float aggression, bool ongoing, EnthusiasmValues const& values)
