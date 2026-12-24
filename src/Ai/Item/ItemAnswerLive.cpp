@@ -23,9 +23,9 @@
 #include "ItemUsageValue.h"
 #include "ObjectMgr.h"
 #include "ObjectiveTokens.h"
+#include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
-#include "PlannerService.h"
 #include "Playerbots.h"
 #include "QuestItemUse.h"
 #include "RoomCandidates.h"
@@ -134,8 +134,7 @@ struct LiveReader::State
             {
                 if (keep.entry != entry)
                     continue;
-                bool const food =
-                    keep.slot == ItemUse::DemandSlot::Food || keep.slot == ItemUse::DemandSlot::Drink;
+                bool const food = keep.slot == ItemUse::DemandSlot::Food || keep.slot == ItemUse::DemandSlot::Drink;
                 Claimed& claim = food ? provision : potion;
                 claim.units = std::max(claim.units, keep.keepUnits);
                 claim.worthEach = std::max(claim.worthEach, keep.worthCopperEach);
@@ -163,6 +162,26 @@ struct LiveReader::State
         claims.push_back({why, decision->second.keep, conjured ? MADE_AGAIN_WORTH : AgainEach(proto)});
     }
 
+    // A quest starter the bot can take, as the item usage answers it
+    bool StartsQuest(ItemKey const& key) const
+    {
+        std::string qualifier = std::to_string(key.first);
+        if (key.second)
+            qualifier += "," + std::to_string(key.second);
+        return botAI->GetAiObjectContext()->GetValue<ItemUsage>("item usage", qualifier)->Get() == ITEM_USAGE_QUEST;
+    }
+
+    // CN.37: a stone or gem the bot can use and no rule names is worth the cast that makes it again. Conjured food
+    // and water are demand's alone
+    void ReadMade(ItemTemplate const* proto, std::vector<Claimed>& claims) const
+    {
+        WorldTravel::RoomFacts const facts = WorldTravel::RoomFactsOf(bot, *proto);
+        bool const food = proto->Class == ITEM_CLASS_CONSUMABLE && proto->SubClass == ITEM_SUBCLASS_FOOD;
+        if (facts.Conjured && facts.Usable && !food &&
+            std::none_of(claims.begin(), claims.end(), [](Claimed const& claim) { return claim.units != 0; }))
+            claims.push_back({Claim::Potion, 1, MADE_AGAIN_WORTH});
+    }
+
     // Gear about to be worn or for a later level, recipes, gems, glyphs, weapons to learn and tokens
     void ReadOwn(ItemTemplate const* proto, ItemKey const& key, std::uint32_t total, std::vector<Item*> const& held,
                  std::vector<Claimed>& claims)
@@ -181,8 +200,7 @@ struct LiveReader::State
             std::string qualifier = std::to_string(entry);
             if (key.second)
                 qualifier += "," + std::to_string(key.second);
-            ItemUsage const usage =
-                botAI->GetAiObjectContext()->GetValue<ItemUsage>("item upgrade", qualifier)->Get();
+            ItemUsage const usage = botAI->GetAiObjectContext()->GetValue<ItemUsage>("item upgrade", qualifier)->Get();
             // WG.7: a BAD_EQUIP piece is no upgrade to keep
             if (usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE || usage == ITEM_USAGE_BROKEN_EQUIP)
                 claims.push_back({Claim::Gear, 1, gearWorth()});
@@ -220,9 +238,9 @@ struct LiveReader::State
             recipe.recipeRank = static_cast<std::uint16_t>(std::min<uint32>(proto->RequiredSkillRank, 65535));
             // A recipe's taught spell is its second spell (the first is the learning cast)
             recipe.recipeKnown = bot->HasSpell(proto->Spells[1].SpellId);
-            bool const pathLearns = path && std::any_of(path->needs.begin(), path->needs.end(),
-                                                        [entry](SkillPath::Purchase const& need)
-                                                        { return need.item == entry; });
+            bool const pathLearns =
+                path && std::any_of(path->needs.begin(), path->needs.end(),
+                                    [entry](SkillPath::Purchase const& need) { return need.item == entry; });
             BankMail::KeepAnswer const answer = BankMail::RecipeForLater(recipe, keepBot);
             if (pathLearns || answer.keeps)
                 claims.push_back({Claim::RecipeLater, 1, again, 0, answer.dueSkill});
@@ -250,14 +268,14 @@ struct LiveReader::State
         if (vendor)
             offers[0] = {Outlet::Vendor, vendor};
 
-        bool const bound = first ? first->IsSoulBound()
-                                 : proto->Bonding == BIND_WHEN_PICKED_UP || proto->Bonding == BIND_QUEST_ITEM;
+        bool const bound =
+            first ? first->IsSoulBound() : proto->Bonding == BIND_WHEN_PICKED_UP || proto->Bonding == BIND_QUEST_ITEM;
         // The listing is a lot's worth: at most one stack
         std::uint32_t const lot = std::min(total, std::max<uint32>(proto->GetMaxStackSize(), 1));
         if (reference && !bound && lot && BankMail::AuctionMayHold(proto, *reference) &&
             !(first && AuctionMemory::UnsoldToVendor(botAI, first)))
-            if (std::uint32_t const worth = BankMail::AwayWorth(botAI, proto, lot, vendor * lot, 0, fees,
-                                                                reference.get(), index.get()))
+            if (std::uint32_t const worth =
+                    BankMail::AwayWorth(botAI, proto, lot, vendor * lot, 0, fees, reference.get(), index.get()))
                 offers[1] = {Outlet::Listing, worth / lot};
 
         if (proto->DisenchantID && bot->HasSkill(SKILL_ENCHANTING) &&
@@ -327,6 +345,7 @@ Reading LiveReader::Read(ItemKey const& key, std::uint32_t extra)
     s.ReadCrafts(proto, quest, reading.claims);
     s.ReadStock(proto, reading.claims);
     s.ReadOwn(proto, key, total, reading.stacks, reading.claims);
+    s.ReadMade(proto, reading.claims);
     std::erase_if(reading.claims, [](Claimed const& claim) { return !claim.units; });
     reading.offers = s.OffersOf(proto, total, reading.stacks);
 
@@ -336,7 +355,7 @@ Reading LiveReader::Read(ItemKey const& key, std::uint32_t extra)
     bool const irreplaceable = !proto->SellPrice && !proto->BuyPrice && !facts.Conjured && !facts.QuestItem &&
                                proto->Bonding != NO_BIND && key.first != WarlockShards::ITEM;
     reading.untouchable = facts.Tool || facts.Bag || facts.Key || facts.Hearthstone || facts.Charter ||
-                          (facts.OwnedQuestItem && !quest) || irreplaceable;
+                          (facts.OwnedQuestItem && !quest) || irreplaceable || (!quest && s.StartsQuest(key));
     return reading;
 }
 }  // namespace ItemAnswer

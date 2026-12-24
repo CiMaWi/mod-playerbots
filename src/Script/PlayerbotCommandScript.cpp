@@ -39,6 +39,7 @@
 #include "GearSweep.h"
 #include "GroupPurposeMgr.h"
 #include "GuildTaskMgr.h"
+#include "ItemAnswerCommands.h"
 #include "ItemFightCommands.h"
 #include "ItemUseCommands.h"
 #include "LabCopies.h"
@@ -219,6 +220,7 @@ public:
         // Item use WI2c: the index census, one record and the dump (read only); WI3: a test's use order; WI8a: the
         // test's Ahead of a bot; WI9a: a bot's demand (read only)
         static ChatCommandTable playerbotsItemCommandTable = {
+            {"answer", ItemAnswer::HandleAnswerCommand, SEC_PLAYER, Console::Yes},
             {"census", ItemUse::HandleCensusCommand, SEC_PLAYER, Console::Yes},
             {"info", ItemUse::HandleInfoCommand, SEC_PLAYER, Console::Yes},
             {"dump", ItemUse::HandleDumpCommand, SEC_PLAYER, Console::Yes},
