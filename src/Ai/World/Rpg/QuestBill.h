@@ -227,7 +227,10 @@ private:
         Learn learn;
         std::vector<Lesson> lessons;  // for its materials, each after those it needs itself
         std::vector<std::pair<std::uint32_t, std::uint32_t>> quests;  // the quests that teach it, the skill to learn at
+        bool fromHeld{false};  // it takes held units of materials nothing prices, at no cost (HeldFor)
     };
+
+    using Units = std::map<std::uint32_t, std::uint64_t>;
 
     struct ItemFacts
     {
@@ -403,6 +406,12 @@ private:
                 }
             if (!make.learn.known && !make.learn.direct && make.quests.empty())
                 continue;
+            // the materials nothing prices from what the bot holds: a way of its own, for as many units as that makes
+            Make held = make;
+            Units taken;
+            held.fromHeld = true;
+            if (MakeUnit(recipe, MADE_DEPTH, held.unit, held.lessons, 1, &taken) && !taken.empty())
+                facts.makes.push_back(std::move(held));
             // a known recipe that needs no lesson for its materials is in the base price
             if (MakeUnit(recipe, MADE_DEPTH, make.unit, make.lessons) && (!make.learn.known || !make.lessons.empty()))
                 facts.makes.push_back(std::move(make));
@@ -426,21 +435,31 @@ private:
     }
 
     // What a cast's product costs a unit. A material the bot has no source for is made by the first recipe it can still
-    // learn without a quest, a lesson of its own: the choice reads no price, so a dearer material never changes it
-    bool MakeUnit(Recipes::Recipe const& recipe, std::uint32_t depth, Price& unit, std::vector<Lesson>& lessons)
+    // learn without a quest, a lesson of its own: the choice reads no price, so a dearer material never changes it.
+    // taken: such a material comes from what the bot holds instead, at no cost; the units `units` products take
+    bool MakeUnit(Recipes::Recipe const& recipe, std::uint32_t depth, Price& unit, std::vector<Lesson>& lessons,
+                  std::uint64_t units = 0, Units* taken = nullptr)
     {
+        std::uint64_t const casts = (units + recipe.productCount - 1) / recipe.productCount;
         unit = {true, 0.0, 0.0, Materials::CastMinutes(static_cast<float>(recipe.castMs))};
         unit.value = unit.minutes * _world.minuteValue;
         for (Recipes::ItemCount const& reagent : recipe.reagents)
         {
             Price each = _world.price(reagent.item);
+            if (!each.ok && taken && _world.held(reagent.item))
+            {
+                (*taken)[reagent.item] += casts * reagent.count;
+                each = Price{true};
+            }
             if (!each.ok && depth)
                 for (std::size_t const position : _world.index.MadeBy(reagent.item))
                 {
                     Recipes::Recipe const& maker = _world.index.Recipes()[position];
                     Learn const learn = LearnOf(maker);
                     std::vector<Lesson> with = lessons;
-                    if (!learn.may || (!learn.known && !learn.direct) || !MakeUnit(maker, depth - 1, each, with))
+                    Units more = taken ? *taken : Units{};
+                    if (!learn.may || (!learn.known && !learn.direct) ||
+                        !MakeUnit(maker, depth - 1, each, with, casts * reagent.count, taken ? &more : nullptr))
                     {
                         each.ok = false;
                         continue;
@@ -449,6 +468,8 @@ private:
                                                      [&maker](Lesson const& known) { return known.recipe == &maker; }))
                         with.push_back({&maker, learn});
                     lessons = std::move(with);
+                    if (taken)
+                        *taken = std::move(more);
                     break;
                 }
             if (!each.ok)
@@ -456,6 +477,32 @@ private:
             Sum(unit, each, reagent.count);
         }
         unit = Times(unit, 1.0 / recipe.productCount);
+        return true;
+    }
+
+    // What is held covers the materials nothing prices (Make::fromHeld) of every hand-in made so far, each unit used
+    // once and beside those handed in themselves; else the item that runs short. What they take only grows with the
+    // state
+    bool HeldFor(State const& state, std::uint32_t& item)
+    {
+        Units taken;
+        for (ItemPart const& part : state.items)
+            if (part.decided && part.make != NONE && FactsOf(part.item).makes[part.make].fromHeld)
+            {
+                Price unit;
+                std::vector<Lesson> lessons;
+                MakeUnit(*FactsOf(part.item).makes[part.make].recipe, MADE_DEPTH, unit, lessons, part.lacking, &taken);
+            }
+        for (auto const& [material, units] : taken)
+        {
+            std::uint64_t handed = 0;
+            for (ItemPart const& part : state.items)
+                if (part.item == material)
+                    handed = part.total - part.lacking;
+            item = material;
+            if (units + handed > _world.held(material))
+                return false;
+        }
         return true;
     }
 
@@ -564,6 +611,11 @@ private:
         double const value = CostOf(state).value;
         if (_best && value >= _bestValue)
             return;
+        if (std::uint32_t item = 0; !HeldFor(state, item))
+        {
+            Fail(state, Why::NoWay, item);
+            return;
+        }
         if (state.next < state.quests.size())
         {
             Expand(std::move(state));

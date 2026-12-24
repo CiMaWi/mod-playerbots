@@ -5155,8 +5155,37 @@ void CheckQuestCase(Case const& one, Tally& tally, int only)
         Materials::Bot learned = materials;
         learned.known = &known;
         Materials::Pricer const after(index, learned);
-        return std::any_of(bill.lacks.begin(), bill.lacks.end(),
-                           [&after](QuestBill::Lack const& lack) { return after.UnitCost(lack.item).Blocked(); });
+        // or make of what the bags hold beside the hand-ins, each unit once
+        std::map<std::uint32_t, std::uint64_t> free;
+        for (ItemCount const& item : one.bot.held)
+            free[item.item] += item.count;
+        for (ItemCount const& ask : bill.asks)
+            free[ask.item] -= std::min<std::uint64_t>(free[ask.item], ask.count);
+        std::function<bool(std::uint32_t, std::uint64_t, int)> const gets =
+            [&](std::uint32_t item, std::uint64_t units, int depth)
+        {
+            if (!after.UnitCost(item).Blocked())
+                return true;
+            if (free[item] >= units)
+            {
+                free[item] -= units;
+                return true;
+            }
+            for (Recipe const& recipe : index.Recipes())
+            {
+                if (!depth || recipe.product != item || !known.count(recipe.spell))
+                    continue;
+                std::map<std::uint32_t, std::uint64_t> const before = free;
+                std::uint64_t const casts = (units + recipe.productCount - 1) / recipe.productCount;
+                if (std::all_of(recipe.reagents.begin(), recipe.reagents.end(), [&](ItemCount const& reagent)
+                                { return gets(reagent.item, casts * reagent.count, depth - 1); }))
+                    return true;
+                free = before;
+            }
+            return false;
+        };
+        return !std::all_of(bill.lacks.begin(), bill.lacks.end(), [&gets](QuestBill::Lack const& lack)
+                            { return gets(lack.item, lack.units, QuestBill::MADE_DEPTH + 1); });
     };
     for (std::uint32_t const quest : open)
     {
@@ -6067,6 +6096,38 @@ void CheckQuestHandIns()
     Path const half = pathOf(halfBars);
     Check(takenOf(half, R_BRACERS, false) == 1 && HandInUnits(half, BAR) == 8 && !takenOf(half, R_BRACERS, true),
           "hand-ins (b): bars for one: it is made, the odd bar kept, the other five wanted");
+
+    // bars nothing sells, gives or makes: what the bags hold of them is their source, at no cost, each unit once
+    {
+        World const sold = world;
+        std::erase_if(world.vendors, [](VendorRow const& row) { return row.item == BAR; });
+        world.nodes.clear();
+        auto const billOf = [&](std::uint32_t bars, std::uint32_t bracers = 0)
+        {
+            PathBot holder = bot;
+            holder.held = {{BAR, bars}, {BRACERS, bracers}};
+            RecipeIndex const index = world.Index();
+            PathWorld const paths = WorldOf(index, world);
+            return QuestBill::Bill(Weigher(holder, paths).BillOf(FIRST_QUEST, SMITH));
+        };
+        QuestBill::Bill const held = billOf(8);
+        Check(held.Open() && held.copper == 0.0 && held.lacks.size() == 1 && held.lacks[0].units == 4,
+              "hand-ins (b): bars nothing prices are taken from the bags, for nothing");
+        Check(billOf(7).why == QuestBill::Why::NoWay && billOf(7).at == BAR && billOf(0).why == QuestBill::Why::NoWay,
+              "hand-ins (b): one bar short, or none held, there is no way");
+        Check(billOf(6, 1).Open() && !billOf(5, 1).Open(), "hand-ins (b): only the bracers it lacks take bars");
+        world.quests[0].asks.push_back({BAR, 2, false});
+        Check(billOf(10).Open() && !billOf(9).Open(),
+              "hand-ins (b): a bar handed in itself is not worked into bracers too");
+        world.quests[0].asks.pop_back();
+        PathBot capped = bot;
+        capped.skills = {{SMITH, 62, 75}};  // the climb is the belt's alone
+        capped.held = {{BAR, 8}};
+        Path const makes = pathOf(capped);
+        Check(makes.quest.id == FIRST_QUEST && takenOf(makes, R_BRACERS, false) == 4,
+              "hand-ins (b): and the quest is taken, the four made");
+        world = sold;
+    }
 
     PathBot full = bot;
     full.held = {{BRACERS, 4}};
