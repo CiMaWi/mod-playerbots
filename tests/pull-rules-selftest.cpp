@@ -347,6 +347,7 @@ void CheckPlan(Camp const& camp, Plan const& plan, float shot)
     }
     Check(6, camp.Clear(plan.open, plan.stand), "no floor on the way back");
     Check(6, camp.Sees(plan.open, target.at), "the target is not seen from the notice point");
+    Check(6, camp.Sees(plan.stand, plan.open), "the way back is not seen from the stand point");
     float const open = Yards(plan.open, target.at);
     if (shot > 0.0f)
     {
