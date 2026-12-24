@@ -328,7 +328,7 @@ ItemUsage ItemUsageValue::Calculate()
     }
     // A recipe item is stock only when a craft learns it (EC20): one nobody can learn goes to a vendor
     bool const recipeSold = AuctionRules::RecipeMayBeStock(
-        proto->Class, proto->Class != ITEM_CLASS_RECIPE || Planner::CraftLearns(TaughtSpellOf(proto)));
+        proto->Class, proto->Class != ITEM_CLASS_RECIPE || Planner::CraftLearns(proto->ItemId, TaughtSpellOf(proto)));
     if (!isSoulbound && recipeSold &&
         AuctionRules::MayBeStock(proto->Class, proto->Quality, proto->InventoryType, proto->SellPrice, proto->Bonding,
                                  valued))
@@ -624,9 +624,10 @@ bool ItemUsageValue::KeepsByCount(ItemTemplate const* proto, SkillPath::Path con
         return path ? IsItemNeededForClassSpell(proto) : IsItemNeededForUsefullSpell(proto, lowBagSpace);
     }
     // A recipe the bot may learn and does not know (EC20: the taught spell is the second, not the third, which no
-    // recipe has, so every recipe of a held craft was kept, known ones too)
+    // recipe has, so every recipe of a held craft was kept, known ones too); a book while its pool can teach (WPC46)
     if (proto->Class == ITEM_CLASS_RECIPE)
-        return !bot->HasSpell(TaughtSpellOf(proto)) && bot->CanUseItem(proto) == EQUIP_ERR_OK;
+        return !Planner::RecipeItemKnown(bot, proto->ItemId, TaughtSpellOf(proto)) &&
+               bot->CanUseItem(proto) == EQUIP_ERR_OK;
     return false;
 }
 

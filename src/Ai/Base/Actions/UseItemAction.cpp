@@ -30,7 +30,6 @@
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
-#include "SkillDiscovery.h"
 #include "Steering.h"
 #include "TestConstraints.h"
 
@@ -515,15 +514,13 @@ bool UseRandomRecipe::Execute(Event /*event*/)
 
     // Every recipe the bot can learn now, each once by name (professions WR12; it took only the last one)
     std::set<std::string> names;
-    std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
     for (Item* recipe : recipes)
     {
         ItemTemplate const* proto = recipe->GetTemplate();
         // The taught spell is the recipe's second spell (the first is the learning cast, 483). A book has none
         // (profession coverage WPC46): it is opened while its pool holds a recipe the bot can learn
-        Recipes::Book const* const book = index ? index->BookOf(proto->ItemId) : nullptr;
-        bool const learns = book ? !HasDiscoveredAllSpells(book->spell, bot) : !bot->HasSpell(proto->Spells[1].SpellId);
-        if (learns && bot->CanUseItem(proto) == EQUIP_ERR_OK)
+        if (!Planner::RecipeItemKnown(bot, proto->ItemId, proto->Spells[1].SpellId) &&
+            bot->CanUseItem(proto) == EQUIP_ERR_OK)
             names.insert(proto->Name1);
     }
 

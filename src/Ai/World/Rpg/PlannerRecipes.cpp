@@ -51,6 +51,7 @@
 #include "PlayerbotAIConfig.h"
 #include "ProfessionRules.h"
 #include "QuestIndex.h"
+#include "SkillDiscovery.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StringFormat.h"
@@ -1024,10 +1025,18 @@ void StartRecipeIndex()
 
 std::shared_ptr<Recipes::RecipeIndex const> CurrentRecipeIndex() { return recipeBook.Current(); }
 
-bool CraftLearns(std::uint32_t spell)
+bool CraftLearns(std::uint32_t item, std::uint32_t spell)
 {
     std::shared_ptr<Recipes::RecipeIndex const> const index = CurrentRecipeIndex();
-    return !index || (spell && index->RecipeOf(spell));
+    return !index || index->BookOf(item) || (spell && index->RecipeOf(spell));
+}
+
+bool RecipeItemKnown(Player* bot, std::uint32_t item, std::uint32_t spell)
+{
+    std::shared_ptr<Recipes::RecipeIndex const> const index = CurrentRecipeIndex();
+    if (Recipes::Book const* const book = index ? index->BookOf(item) : nullptr)
+        return HasDiscoveredAllSpells(book->spell, bot);
+    return bot->HasSpell(spell);
 }
 
 bool RecipeIndexReady() { return recipeState.load(std::memory_order_acquire) == RecipeIndexState::Ready; }
