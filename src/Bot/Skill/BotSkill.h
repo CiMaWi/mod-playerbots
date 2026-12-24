@@ -71,8 +71,6 @@ public:
     bool TakeNoticed() { return std::exchange(noticed, false); }
     // The bot's role may have changed
     void ReadOverlooks();
-    // The bot's test settings (Tune.h) have changed
-    void ReadTest();
     // The part of Full that is true in a creature fight with the option on
     bool PveFullAbility() const;
     // The stagger the engine adds to the bot's next AI check (YieldThread's CheckStaggerMs)
@@ -86,7 +84,7 @@ public:
     // only
     Pace::State& GetPace() { return pace; }
     Pace::Hesitation const& GetHesitation() const { return hesitation; }
-    // Natural reaction (Playerbots.Natural.Reaction.*, NaturalReaction.h): ln(median) and spread of the bot's reaction
+    // Natural reaction (NaturalReaction.h): ln(median) and spread of the bot's reaction
     // time
     ReactionState const& GetReactionState() const { return profile.reactionState; }
     // G0h3's reaction types: the choice, load, ease, think, anticipation and queue prices from the bot's attributes
@@ -108,10 +106,6 @@ public:
     void SetAttributeTemplate(uint32 templateGuid) { attributeTemplate = templateGuid; }
 
 private:
-    // Everything that follows from the skill, each part from its test's own where it has one. What the bot saw and
-    // pressed is forgotten
-    void Derive();
-
     PlayerbotAI* const botAI;
     Player* const bot;
     BotSkillProfile profile;
@@ -125,7 +119,6 @@ private:
     uint32 attributeTemplate = 0;
     uint8 skill = 0;
     uint8 firstRoll = 0;
-    bool partsSet = false;  // a test gives a part of the skill
 };
 
 #endif

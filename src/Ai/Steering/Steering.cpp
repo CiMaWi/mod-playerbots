@@ -3051,7 +3051,7 @@ std::uint32_t NoticeMs(PlayerbotAI* botAI)
     BotSkill const& skill = botAI->GetBotSkill();
     if (skill.Full())
         return 0;
-    ReactionParams const& reaction = sPlayerbotAIConfig.NaturalReaction;
+    ReactionParams const& reaction = REACTION_PARAMS;
     return ArenaInterrupt::HoldReactionMs(skill.GetReactionState(), skill.GetReactionTypes(), ReactionEase::Common,
                                           reaction.PingMs + reaction.DisplayMs, reaction.MinMs);
 }

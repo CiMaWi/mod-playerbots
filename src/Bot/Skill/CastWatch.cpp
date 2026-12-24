@@ -136,8 +136,7 @@ void Began(Spell const* spell, Unit const* caster)
                          slot && slot->ViewEndMs != 0 && slot->CastId != IdentityOf(spell))
                          CloseCastSeen(botAI, bot, caster, *slot, nowMs);
                      memory.NoteCast(guid, spell->GetSpellInfo()->Id, nowMs + static_cast<uint32>(spell->GetCastTime()),
-                                     nowMs, sPlayerbotAIConfig.NaturalReaction.Memory.EndToleranceMs,
-                                     IdentityOf(spell));
+                                     nowMs, REACTION_PARAMS.Memory.EndToleranceMs, IdentityOf(spell));
                  });
 }
 

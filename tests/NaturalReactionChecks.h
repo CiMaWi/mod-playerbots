@@ -306,21 +306,17 @@ void RunReactionChecks(Check&& check, Say&& say, ReactionParams const& params, f
                                     rate, cancels, casts, static_cast<float>(cancels) / casts));
 
         // The busy bot: its own cast stops for a kick of an important cast only when it would end too late; no kick a
-        // busy bot reaches only within the margin of the cast's end; the stop off by its flag
-        ReactionReevalParams rules = params.Reeval;
-        rules.Enable = true;
+        // busy bot reaches only within the margin of the cast's end
+        ReactionReevalParams const rules = params.Reeval;
         uint32 const important = rules.ImportantCastMs;
         uint32 const margin = rules.BusyMarginMs;
         uint32 const ownLeft = std::max(rules.MinOwnRemainingMs, 1000u);
-        ReactionReevalParams rulesOff = rules;
-        rulesOff.Enable = false;
-        check(StopOwnCastForKick(rules, important, ownLeft, ownLeft) &&
-                  !StopOwnCastForKick(rules, important, ownLeft + margin + 1, ownLeft) &&
-                  (important == 0 || !StopOwnCastForKick(rules, important - 1, ownLeft, ownLeft)) &&
-                  (rules.MinOwnRemainingMs == 0 ||
-                   !StopOwnCastForKick(rules, important, 1, rules.MinOwnRemainingMs - 1)) &&
-                  !StopOwnCastForKick(rulesOff, important, ownLeft, ownLeft),
-              "the own cast is not stopped for an important kick it would make too late, or is stopped otherwise");
+        check(
+            StopOwnCastForKick(rules, important, ownLeft, ownLeft) &&
+                !StopOwnCastForKick(rules, important, ownLeft + margin + 1, ownLeft) &&
+                (important == 0 || !StopOwnCastForKick(rules, important - 1, ownLeft, ownLeft)) &&
+                (rules.MinOwnRemainingMs == 0 || !StopOwnCastForKick(rules, important, 1, rules.MinOwnRemainingMs - 1)),
+            "the own cast is not stopped for an important kick it would make too late, or is stopped otherwise");
         check(InterruptOutOfReach(rules, 2000, 1000, 2000 + margin) &&
                   InterruptOutOfReach(rules, 2000, -500, 2000 + margin) &&
                   !InterruptOutOfReach(rules, 1999, 1000, 2000 + margin) &&
@@ -331,19 +327,6 @@ void RunReactionChecks(Check&& check, Say&& say, ReactionParams const& params, f
         check(BusyFreeDueMs(-350, 200) == -200 && BusyFreeDueMs(-100, 200) == -100 && BusyFreeDueMs(550, 0) == 550 &&
                   BusyFreeDueMs(-350, 0) == 0,
               "the kick's due without the busy time is not the due time from the own cast's start on");
-
-        // None in the backoff after a stop the kick did not follow, one again after it; a followed stop leaves the
-        // next cast its own
-        ReactionBusyState busy;
-        bool const first = busy.MayStop(10000);
-        busy.NoteStop(10000, 7, 2139);
-        busy.NoteStopUnfollowed(10000);
-        bool const backedOff = !busy.MayStop(10001) && !busy.MayStop(9999 + REACTION_STOP_BACKOFF_MS);
-        bool const again = busy.MayStop(10000 + REACTION_STOP_BACKOFF_MS);
-        busy.NoteStop(10000 + REACTION_STOP_BACKOFF_MS, 7, 2139);
-        check(first && backedOff && again && busy.MayStop(10100 + REACTION_STOP_BACKOFF_MS) &&
-                  busy.UnfollowedStops == 1 && busy.StoppedCasts == 2,
-              "the busy stop's backoff after an unfollowed stop");
 
         say(
             std::format("types at attribute 50: choice {:.0f} ms per doubling, load {} ms / {} %, ease "

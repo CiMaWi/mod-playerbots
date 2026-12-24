@@ -39,7 +39,6 @@
 #include "NaturalCastConfig.h"
 #include "NaturalMoveConfig.h"
 #include "NaturalPathConfig.h"
-#include "NaturalReactionConfig.h"
 #include "NaturalTraceConfig.h"
 #include "NaturalTurnConfig.h"
 #include "PopulationConfig.h"
@@ -527,14 +526,6 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(SkillGrowthFamily, 5, "Skill growth");
         visit(SkillAttributeLoadingFamily, 12, "Skill attribute loadings");
         visit(SkillAttributeSpreadFamily, 12, "Skill attribute spreads");
-        visit(ReactionFamily, 13, "Reaction");
-        visit(ReactionChoiceFamily, 3, "Reaction choice");
-        visit(ReactionLoadFamily, 7, "Reaction load");
-        visit(ReactionEaseFamily, 9, "Reaction ease");
-        visit(ReactionThinkFamily, 8, "Reaction think");
-        visit(ReactionAnticipateFamily, 4, "Reaction anticipate");
-        visit(ReactionReevalFamily, 4, "Reaction reeval");
-        visit(ReactionMemoryFamily, 2, "Reaction memory");
         visit(NaturalFacingFamily, 22, "Natural facing");
         visit(NaturalTrackFamily, 24, "Natural track");
         visit(NaturalPathFamily, 25, "Natural path");
@@ -863,45 +854,6 @@ void TestSkillFamilies()
     Check(LoadConfigFamily(SkillFamily, skill, reader, warn) == 1 && skill.Distribution == "normal" &&
               !skill.DistributionUniform && skill.Max == 99.0f,
           "skill: an unknown distribution keeps normal with a warning");
-}
-
-// CS22f: the natural reaction (Max at least Min, the ease prices strictly rising, the contexts text into a mask)
-void TestReactionFamilies()
-{
-    ReactionParams reaction;
-    ReactionEaseParams ease;
-    std::vector<std::string> warnings;
-    auto const warn = [&warnings](std::string const& text) { warnings.push_back(text); };
-
-    FakeReader empty;
-    LoadConfigFamily(ReactionFamily, reaction, empty, warn);
-    LoadConfigFamily(ReactionEaseFamily, ease, empty, warn);
-    Check(reaction.MedianMsAtSkill1 == 1000.0f && reaction.DisplayMs == 30 && reaction.BehindMaxMs == 400,
-          "reaction: the defaults");
-    Check(ease.MsAt1[3] == 450 && ease.MsAt99[1] == 80 && ease.FocusDexterity == 40, "reaction: the ease defaults");
-    Check(std::count(empty.missingWarnings.begin(), empty.missingWarnings.end(), "Playerbots.Natural.Reaction.MinMs") ==
-                  1 &&
-              std::count(empty.missingWarnings.begin(), empty.missingWarnings.end(),
-                         "Playerbots.Natural.Reaction.Ease.RareMsAtSkill1") == 0,
-          "reaction: a missing listed key warns, an unlisted price does not");
-
-    FakeReader reader;
-    reader.values = {{"Playerbots.Natural.Reaction.BehindPenaltyMinMs", "500"},
-                     {"Playerbots.Natural.Reaction.BehindPenaltyMaxMs", "300"},
-                     {"Playerbots.Natural.Reaction.ConeDegrees", "5"},
-                     {"Playerbots.Natural.Reaction.MinMs", "20000"}};
-    uint32 const warned = LoadConfigFamily(ReactionFamily, reaction, reader, warn);
-    Check(warned == 2 && reaction.BehindMinMs == 500 && reaction.BehindMaxMs == 500 && reaction.ConeDegrees == 10.0f &&
-              reaction.MinMs == 10000,
-          "reaction: Max raised to Min, two values clamped with a warning");
-
-    reader.values = {{"Playerbots.Natural.Reaction.Ease.CommonMsAtSkill1", "500"},
-                     {"Playerbots.Natural.Reaction.Ease.RareMsAtSkill99", "5"},
-                     {"Playerbots.Natural.Reaction.Ease.FocusDexterity", "120"}};
-    LoadConfigFamily(ReactionEaseFamily, ease, reader, warn);
-    Check(ease.MsAt1[0] == 500 && ease.MsAt1[1] == 501 && ease.MsAt1[2] == 502 && ease.MsAt1[3] == 503 &&
-              ease.MsAt99[0] == 0 && ease.MsAt99[1] == 5 && ease.MsAt99[2] == 120 && ease.FocusDexterity == 99,
-          "reaction: each ease price raised to 1 ms above the one before, the dexterity clamped");
 }
 
 // CS22g: the natural facing, track, path and trace
@@ -1265,7 +1217,6 @@ int main(int argc, char** argv)
     TestSkillFamilies();
     TestAttributeFamilies();
     TestGrowthFamily();
-    TestReactionFamilies();
     TestNaturalMoveFamilies();
     TestWorldFamilies();
     TestDistChecks(dist);

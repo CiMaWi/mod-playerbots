@@ -100,11 +100,6 @@ public:
     // The own cast's window as the bot sees it: at the end of the check that began it (the bot sleeps to the
     // cast's end, so no check may see it run) and at each check while it runs
     void NoteOwnCast(Spell* spell, uint32 nowMs);
-    // The own cast, in UpdateAI while a spell prepares: OnOwnCast stamps its window and decides the busy stop for a
-    // kick (true: the bot stops it); NoteUnfollowedStop, after the engines ran for a bot OnOwnCast stopped, notes a
-    // stop the kick did not follow
-    bool OnOwnCast(Spell* currentSpell, uint32 ownLeft, bool busyModel, uint32 nowMs);
-    void NoteUnfollowedStop(uint32 nowMs);
     // The natural pre-gate stepper (G5e's cancel instant, G2a's turn steps): called from UpdateAI before the AI
     // gates on every Player::Update while its work bit is set (SetNaturalPreGate(true)). nowMs = getMSTime().
     void StepNaturalPreGate(uint32 nowMs);

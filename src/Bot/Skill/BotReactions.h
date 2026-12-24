@@ -22,7 +22,7 @@ class BotReactions
 {
 public:
     // The bot's (new) skill; what it had seen is forgotten. World thread while the maps wait, as BotSkill::SetSkill
-    void SetSkill(BotSkillProfile const& profile, uint8 speed, uint64 guid);
+    void SetSkill(BotSkillProfile const& profile, uint64 guid);
 
     SkillReaction::Event& Open(SkillReaction::Key const& key, uint32 nowMs);
     void Add(SkillReaction::Event& event, SkillReaction::Additions const& additions, uint32 nowMs);

@@ -1147,20 +1147,6 @@ void RunTimer()
           "one skipped or due, answered or not, occupies the bot no more");
     Check(!SR::Passes(ring, Look(ring, bot, Cast(base, BOLT, 2), now), now), "skipped");
 
-    // Made due: now, whatever was missed, skipped or would be added
-    SR::Bot const blind = MakeBot(1, 4711, 100);
-    SR::Ring kick;
-    SR::Event& event = Look(kick, blind, Cast(base), base);
-    SR::Skip(event);
-    SR::MakeDue(event, base + 300);
-    SR::Additions additions;
-    additions.Options = 8;
-    additions.Behind = true;
-    SR::Add(kick, event, blind, PARAMS, additions, base + 300);
-    Check(!event.Missed && SR::Due(event) == base + 300 && SR::Passes(kick, event, base + 300), "made due");
-    SR::MakeDue(event, base + 900);
-    Check(SR::Due(event) == base + 300, "made due later");
-
     // A due time beyond the quiet gap: a look before it, and looks that come when the timer says let the answer go in
     // the tick it is due, whatever the length
     SR::Bot const slow = MakeBot(1, 4711, 100);

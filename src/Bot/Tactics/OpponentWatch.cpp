@@ -47,83 +47,6 @@ uint32 NaturalGcdMs(Player* bot, SpellInfo const* info)
 
 namespace
 {
-// The bot's own interrupt by class (the interrupt triggers' spells; a warlock's is its pet's and needs no stop)
-char const* OwnInterruptName(uint8 playerClass)
-{
-    switch (playerClass)
-    {
-        case CLASS_MAGE:
-            return "counterspell";
-        case CLASS_SHAMAN:
-            return "wind shear";
-        case CLASS_ROGUE:
-            return "kick";
-        case CLASS_DEATH_KNIGHT:
-            return "mind freeze";
-        case CLASS_HUNTER:
-            return "silencing shot";
-        case CLASS_PALADIN:
-            return "hammer of justice";
-        case CLASS_DRUID:
-            return "bash";
-        default:
-            return nullptr;
-    }
-}
-}  // namespace
-
-// User note 1 (G0h3-b): a casting bot sees its target's cast bar like any player. Once its reaction is over (the due
-// time of its event of that cast, Reaction.h, and the shortcut's think cost where it is not in yet) it stops its own
-// cast for a ready kick of an important cast that its own cast would end too late for; the engine's kick follows in the
-// same check. One stop per enemy cast (the trigger that picks the kick may not fire: a mage kicks only an enemy healer,
-// a resto shaman's heal outranks its wind shear), and none within REACTION_STOP_BACKOFF_MS after a stop the kick did
-// not follow.
-bool StopOwnCastForKickDue(PlayerbotAI* botAI, Player* bot, uint32 ownLeftMs, uint32 nowMs)
-{
-    ReactionParams const& params = sPlayerbotAIConfig.NaturalReaction;
-    AiObjectContext* const context = botAI->GetAiObjectContext();
-    Unit* const enemy = context->GetValue<Unit*>("current target")->Get();
-    if (!enemy || !enemy->IsInWorld() || !enemy->IsAlive() || !bot->IsHostileTo(enemy))
-        return false;
-
-    Spell* const cast = enemy->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-    if (!cast || cast->getState() != SPELL_STATE_PREPARING || cast->GetCastTime() <= 0 || !cast->GetSpellInfo())
-        return false;
-
-    uint32 const castMs = static_cast<uint32>(cast->GetCastTime());
-    uint32 const enemyLeft = static_cast<uint32>(std::clamp(cast->GetCastTimeRemaining(), 0, cast->GetCastTime()));
-    if (!StopOwnCastForKick(params.Reeval, castMs, enemyLeft, ownLeftMs))
-        return false;
-
-    ReactionBusyState& busy = botAI->GetTactics().GetReactionBusy();
-    std::optional<SkillReaction::Key> const key = ReactionKeys::OnCast(enemy, nowMs);
-    if (!key)
-        return false;
-
-    // One stop per enemy cast
-    SkillReaction::Event& event = botAI->GetBotSkill().Reactions().Open(*key, nowMs);
-    uint32 const thinkMs = event.Added ? 0 : botAI->GetBotSkill().GetReactionTypes().ThinkShortcutMs;
-    uint32 const dueMs = event.DueMs + thinkMs;
-    if (event.Stopped || SkillReaction::Before(nowMs, dueMs) || !busy.MayStop(nowMs))
-        return false;
-
-    char const* const kickName = OwnInterruptName(bot->getClass());
-    uint32 const kickId = kickName ? context->GetValue<uint32>("spell id", kickName)->Get() : 0;
-    if (!kickId || !botAI->IsInterruptableSpellCasting(enemy, kickName) || !botAI->CanCastSpell(kickId, enemy, true))
-        return false;
-
-    LOG_TRACE("playerbots.reaction", "busy stop skill {} spell {} cast {} left {} own {} late {} at {}",
-              botAI->GetPvpSkill(), key->Id, castMs, enemyLeft, ownLeftMs, nowMs - dueMs, nowMs);
-    event.Stopped = true;
-    busy.NoteStop(nowMs, enemy->GetGUID().GetCounter(), kickId);
-    if (PerfMonitor::IsEnabled())
-        PerfMonitor::CountBlock(sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalReaction::StoppedOwnCast"));
-
-    return true;
-}
-
-namespace
-{
 // G5b: whether the bot is the one of its group that counts what its side sees once (the lowest guid of the bots alive
 // in its map): every bot of a side watches the same enemy heal, tactics.intHealDone counts it once
 bool CountsForGroup(Player* bot)
@@ -171,7 +94,7 @@ bool StillCasts(Unit const* unit, OpponentMemorySlot const& slot)
 // The bar the bot saw is gone: into its memory as run out, cut or broken off
 void CloseCastSeen(PlayerbotAI* botAI, Player* bot, Unit const* unit, OpponentMemorySlot const& slot, uint32 nowMs)
 {
-    uint32 const tolerance = sPlayerbotAIConfig.NaturalReaction.Memory.EndToleranceMs;
+    uint32 const tolerance = REACTION_PARAMS.Memory.EndToleranceMs;
     uint32 const goneMs = slot.BrokenMs ? slot.BrokenMs : nowMs;
     bool const interrupted = !unit || (slot.BrokenMs != 0 && SeesInterrupted(botAI, unit, slot));
     // G5b: an enemy heal seen to its end (tactics.intHealDone), once per heal for the bot's group

@@ -544,7 +544,7 @@ bool BotTactics::DecideInterrupt(Unit* enemy)
                                            : nullptr);
                 ArenaInterrupt::InterruptHoldInput& hold = input.Hold;
                 casting = FillInterruptHold(botAI, bot, enemy, params, state, nowMs, hold);
-                ReactionParams const& reaction = config.NaturalReaction;
+                ReactionParams const& reaction = REACTION_PARAMS;
                 hold.ReactionMs = ArenaInterrupt::HoldReactionMs(botSkill.GetReactionState(),
                                                                  botSkill.GetReactionTypes(), ReactionEase::Common,
                                                                  reaction.PingMs + reaction.DisplayMs, reaction.MinMs);

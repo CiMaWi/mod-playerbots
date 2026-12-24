@@ -12,11 +12,11 @@
 #include <cmath>
 
 #include "Define.h"
-#include "NaturalReactionConfig.h"
+#include "ReactionParams.h"
 #include "SplitMix64.h"
 #include "TacticGate.h"
 
-// Natural reaction times and attention (Playerbots.Natural.Reaction.*): the curves and the prices. A reaction is
+// Natural reaction times and attention (ReactionParams.h holds the numbers): the curves and the prices. A reaction is
 // log-normal with a median and a spread lerped over skill, at least MinMs, drawn from a hash through the inverse normal
 // CDF (no generator state). An event behind the bot (outside its view cone) costs a penalty, and so does a change of
 // focus from another category. What an event is, when it is due and whether its answer may go: Reaction.h.
@@ -68,8 +68,7 @@ struct ReactionTypeInputs
 enum class ReactionBusyAnswer : uint8
 {
     None = 0,
-    StoppedOwnCast,  // it stopped its own cast for the kick (user note 1)
-    Skipped          // its kick could land only at the cast's end or after it (user note 2)
+    Skipped = 2  // its kick could land only at the cast's end or after it (user note 2)
 };
 
 // One per bot: the category the bot attends to (0 = none) and when it last acted on it
@@ -286,7 +285,7 @@ inline uint32 CheckStaggerMs(uint64 guid)
 inline bool StopOwnCastForKick(ReactionReevalParams const& params, uint32 enemyCastMs, uint32 enemyRemainingMs,
                                uint32 ownRemainingMs)
 {
-    return params.Enable && enemyCastMs >= params.ImportantCastMs && ownRemainingMs >= params.MinOwnRemainingMs &&
+    return enemyCastMs >= params.ImportantCastMs && ownRemainingMs >= params.MinOwnRemainingMs &&
            ownRemainingMs + params.BusyMarginMs >= enemyRemainingMs;
 }
 
@@ -305,43 +304,14 @@ inline bool InterruptOutOfReach(ReactionReevalParams const& params, uint32 ready
 // ownMs: the due time stays at the bar's start, so it is the same one, but no earlier than the own cast's start
 inline int32 BusyFreeDueMs(int32 dueInMs, uint32 ownMs) { return std::max(dueInMs, -static_cast<int32>(ownMs)); }
 
-// After a stop for a kick the engine did not cast (it chose another action or target), no stop for this long
-constexpr uint32 REACTION_STOP_BACKOFF_MS = 30000;
-
-// Per bot (G0h3-b, its own update only): the bot's own cast and GCD as it last saw them, a stop for a kick and a
-// skipped kick, and the busy path's counts
+// Per bot (G0h3-b, its own update only): the bot's own cast and GCD as it last saw them, and the kicks it let go
+// because being busy made them late
 struct ReactionBusyState
 {
     uint32 CastStartMs = 0;
     uint32 CastEndMs = 0;
     uint32 GcdEndMs = 0;
-    uint32 NoStopUntilMs = 0;  // 0: none
-    uint32 KickStopMs = 0;
-    uint32 KickTargetGuid = 0;
-    uint32 KickSpellId = 0;
-    uint32 StoppedCasts = 0;
-    uint32 UnfollowedStops = 0;
     uint32 SkippedBusy = 0;
-
-    // None within the backoff after a stop the kick did not follow
-    bool MayStop(uint32 nowMs) const { return NoStopUntilMs == 0 || static_cast<int32>(nowMs - NoStopUntilMs) >= 0; }
-
-    void NoteStop(uint32 nowMs, uint32 targetGuid, uint32 kickSpellId)
-    {
-        KickStopMs = nowMs;
-        KickTargetGuid = targetGuid;
-        KickSpellId = kickSpellId;
-        NoStopUntilMs = 0;
-        ++StoppedCasts;
-    }
-
-    // The engine's check after the stop did not cast the kick: no stop for the backoff
-    void NoteStopUnfollowed(uint32 nowMs)
-    {
-        KickStopMs = 0;
-        NoStopUntilMs = std::max(1u, nowMs + REACTION_STOP_BACKOFF_MS);
-        ++UnfollowedStops;
-    }
 };
 
 // The opponent memory (G0h3-b; DT.12): per bot and match, what the bot saw each enemy cast, bounded to

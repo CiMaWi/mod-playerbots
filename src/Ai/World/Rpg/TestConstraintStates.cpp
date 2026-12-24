@@ -208,7 +208,7 @@ void TravelOrders::ApplyConstraints(PlayerbotAI* botAI, Player* bot, TravelOrder
     }
     TestConstraints::ChangeStates(STATE_OPS, *bot, before, after);
     if ((order.on | order.off) & TestConstraints::TACTICS)
-        botAI->GetBotSkill().ReadTest();
+        botAI->GetBotSkill().ReadOverlooks();
     // What the bot reads now, when the order gave or took settings
     if ((order.on | order.off) & TestConstraints::TACTICS && (hadTune || botAI->testTune))
         LOG_INFO("playerbots", "[Route] {} tune: {}", bot->GetName(), Tune::Describe(botAI));

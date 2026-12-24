@@ -508,9 +508,7 @@ bool ReactionEngine::InterruptBreaksNow(Action* reaction, uint32 ownLeftMs) cons
 
     uint32 const castMs = static_cast<uint32>(cast->GetCastTime());
     uint32 const enemyLeft = static_cast<uint32>(std::clamp(cast->GetCastTimeRemaining(), 0, cast->GetCastTime()));
-    bool const naturalBusyStop =
-        sPlayerbotAIConfig.NaturalReaction.Reeval.Enable && botAI->GetTactics().BusyModel(botAI->GetPvpSkill());
-    return CastBreak::InterruptBreaks(naturalBusyStop, castMs, enemyLeft, ownLeftMs);
+    return CastBreak::InterruptBreaks(castMs, enemyLeft, ownLeftMs);
 }
 
 // The base's area rule: the channel is an AoE row's spell (any rank) and no such row's count holds

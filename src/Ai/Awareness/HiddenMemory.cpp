@@ -725,7 +725,7 @@ HiddenSearch::Skill SearchSkill(PlayerbotAI* botAI)
     BotSkill const& skill = botAI->GetBotSkill();
     if (skill.Full())
         return HiddenSearch::SkillOf(0, 0);
-    ReactionParams const& reaction = sPlayerbotAIConfig.NaturalReaction;
+    ReactionParams const& reaction = REACTION_PARAMS;
     std::uint32_t const noticeMs =
         ArenaInterrupt::HoldReactionMs(skill.GetReactionState(), skill.GetReactionTypes(), ReactionEase::Common,
                                        reaction.PingMs + reaction.DisplayMs, reaction.MinMs);

@@ -70,9 +70,8 @@ private:
     // The price of the answer, from values the bot has already built
     SkillReaction::Additions PriceOf(ActionClass const& actionClass, SkillReaction::Event const& event, Unit* target,
                                      uint32 nowMs);
-    // An interrupt and the bot's own cast (G0h3-b). MeetKickStop: the bot stopped its cast for this kick, so it is due
-    // now. MeetOwnCast: the own cast left no time for it. ButtonTooLate: this button's cooldown or the GCD does
-    bool MeetKickStop(SkillReaction::Event& event, Unit* target, uint32 nowMs);
+    // An interrupt and the bot's own cast (G0h3-b). MeetOwnCast: the own cast left no time for it.
+    // ButtonTooLate: this button's cooldown or the GCD does
     bool MeetOwnCast(SkillReaction::Event& event, Unit* target, uint32 ownMs, uint32 nowMs);
     // The spell of the action has to wait for the bot's global cooldown
     bool OnGlobalCooldown(ActionClass const& actionClass) const;

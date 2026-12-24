@@ -75,7 +75,7 @@ void FollowFocusTarget(PlayerbotAI* botAI, Player* bot, uint32 nowMs)
     uint8 const skill = botAI->GetPvpSkill();
     if (!botAI->GetTactics().TacticActive(TacticId::FocusTarget) ||
         !FocusTargetCapable(skill, botAI->GetBotSkill().GetAttribute(BotAttribute::Dexterity),
-                            config.NaturalReaction.Ease.FocusDexterity))
+                            REACTION_PARAMS.Ease.FocusDexterity))
     {
         focus.Pick.Set(0, FocusSource::None, nowMs);
         return;

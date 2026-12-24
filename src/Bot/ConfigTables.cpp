@@ -37,7 +37,6 @@
 #include "NaturalCastConfig.h"
 #include "NaturalMoveConfig.h"
 #include "NaturalPathConfig.h"
-#include "NaturalReactionConfig.h"
 #include "NaturalTraceConfig.h"
 #include "NaturalTurnConfig.h"
 #include "PlayerbotAIConfig.h"
@@ -286,6 +285,26 @@ constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredNaturalMemoryRows = {
 }};
 ConfigFamily<RetiredSwitches> const RetiredNaturalMemoryFamily{"Playerbots.Natural.Reaction.Memory.Enable",
                                                                RetiredNaturalMemoryRows};
+// The numbers of a reaction are constants now (ReactionParams.h)
+constexpr std::array<ConfigRow<RetiredSwitches>, 15> RetiredNaturalNumbersRows = {{
+    {"MedianMsAtSkill1", &RetiredSwitches::NaturalReaction, 0, 0, ConfigKind::Retired},
+    {"MedianMsAtSkill99", &RetiredSwitches::NaturalReaction, 0, 0, ConfigKind::Retired},
+    {"SigmaAtSkill1", &RetiredSwitches::NaturalReaction, 0, 0, ConfigKind::Retired},
+    {"SigmaAtSkill99", &RetiredSwitches::NaturalReaction, 0, 0, ConfigKind::Retired},
+    {"MinMs", &RetiredSwitches::NaturalReaction, 0, 0, ConfigKind::Retired},
+    {"BehindPenaltyMinMs", &RetiredSwitches::NaturalReaction, 0, 0, ConfigKind::Retired},
+    {"BehindPenaltyMaxMs", &RetiredSwitches::NaturalReaction, 0, 0, ConfigKind::Retired},
+    {"SwitchCostMinMs", &RetiredSwitches::NaturalReaction, 0, 0, ConfigKind::Retired},
+    {"SwitchCostMaxMs", &RetiredSwitches::NaturalReaction, 0, 0, ConfigKind::Retired},
+    {"ConeDegrees", &RetiredSwitches::NaturalReaction, 0, 0, ConfigKind::Retired},
+    {"FocusTimeoutMs", &RetiredSwitches::NaturalReaction, 0, 0, ConfigKind::Retired},
+    {"PingMs", &RetiredSwitches::NaturalReaction, 0, 0, ConfigKind::Retired},
+    {"DisplayMs", &RetiredSwitches::NaturalReaction, 0, 0, ConfigKind::Retired},
+    {"Ease.FocusDexterity", &RetiredSwitches::NaturalReaction, 0, 0, ConfigKind::Retired},
+    {"Reeval.Enable", &RetiredSwitches::NaturalReaction, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredNaturalNumbersFamily{"Playerbots.Natural.Reaction.",
+                                                                RetiredNaturalNumbersRows};
 constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredNaturalReactionRows = {{
     {"", &RetiredSwitches::NaturalReaction, 0, 0, ConfigKind::Retired},
 }};
@@ -438,14 +457,6 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(SkillGrowthFamily, sPlayerbotAIConfig.SkillGrowth),
         MakeEntry(SkillAttributeLoadingFamily, sPlayerbotAIConfig.SkillAttributes),
         MakeEntry(SkillAttributeSpreadFamily, sPlayerbotAIConfig.SkillAttributes),
-        MakeEntry(ReactionFamily, sPlayerbotAIConfig.NaturalReaction),
-        MakeEntry(ReactionChoiceFamily, sPlayerbotAIConfig.NaturalReaction.Choice),
-        MakeEntry(ReactionLoadFamily, sPlayerbotAIConfig.NaturalReaction.Load),
-        MakeEntry(ReactionEaseFamily, sPlayerbotAIConfig.NaturalReaction.Ease),
-        MakeEntry(ReactionThinkFamily, sPlayerbotAIConfig.NaturalReaction.Think),
-        MakeEntry(ReactionAnticipateFamily, sPlayerbotAIConfig.NaturalReaction.Anticipate),
-        MakeEntry(ReactionReevalFamily, sPlayerbotAIConfig.NaturalReaction.Reeval),
-        MakeEntry(ReactionMemoryFamily, sPlayerbotAIConfig.NaturalReaction.Memory),
         MakeEntry(NaturalFacingFamily, sPlayerbotAIConfig.NaturalFacing),
         MakeEntry(NaturalTrackFamily, sPlayerbotAIConfig.NaturalTrack),
         MakeEntry(NaturalPathFamily, sPlayerbotAIConfig.NaturalPath),
@@ -506,6 +517,7 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(RetiredNaturalQueueTimesFamily, RetiredSwitchValues),
         MakeEntry(RetiredNaturalMemoryFamily, RetiredSwitchValues),
         MakeEntry(RetiredNaturalReactionFamily, RetiredSwitchValues),
+        MakeEntry(RetiredNaturalNumbersFamily, RetiredSwitchValues),
         MakeEntry(RetiredNaturalEndToEndFamily, RetiredSwitchValues),
         MakeEntry(RetiredNaturalCadenceFamily, RetiredSwitchValues),
         MakeEntry(RetiredNaturalCadenceCheckMsFamily, RetiredSwitchValues),

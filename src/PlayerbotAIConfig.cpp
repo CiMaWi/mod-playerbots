@@ -136,7 +136,6 @@ PlayerbotAIConfig::PlayerbotAIConfig()
       SkillGrowth(SkillGrowthParamsStorage()),
       SkillGate(TacticGateParamsStorage()),
       SkillAttributes(BotAttributeParamsStorage()),
-      NaturalReaction(ReactionParamsStorage()),
       ArenaOnly(ArenaOnlyConfigStorage()),
       Tactics(TacticsConfigStorage()),
       TacticFocus(FocusConfigStorage()),

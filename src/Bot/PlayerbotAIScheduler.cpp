@@ -184,7 +184,7 @@ uint32 PlayerbotAI::EventReactMs()
     if (HasGameClientMaster())
         return 0;
 
-    ReactionParams const& params = sPlayerbotAIConfig.NaturalReaction;
+    ReactionParams const& params = REACTION_PARAMS;
     return params.MinMs + SkillReaction::TransitMs(params);
 }
 

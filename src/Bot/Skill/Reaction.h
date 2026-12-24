@@ -123,7 +123,6 @@ struct Event
     bool AfterBar = false;  // that answer was tried on a bar already gone: it cut nothing
     bool Picked = false;    // the bot chose it as the cast to stop
     bool Skipped = false;   // no answer will do
-    bool Stopped = false;   // the bot stopped its own cast for the answer
     bool Closed = false;    // something newer took its place
     bool BarGone = false;
     bool RanOut = false;  // with BarGone: at its foreseeable end
@@ -519,16 +518,6 @@ inline void Pick(Event& event, uint32 barEndMs)
 
 // No answer can come in time (or need come): none for this event any more
 inline void Skip(Event& event) { event.Skipped = true; }
-
-// The reaction has been had elsewhere (the bot stopped its own cast for this answer): due now, nothing added
-inline void MakeDue(Event& event, uint32 nowMs)
-{
-    event.Skipped = false;
-    event.Missed = false;
-    event.Added = true;
-    if (Before(nowMs, event.DueMs))
-        event.DueMs = nowMs;
-}
 
 // From now to the earliest due time ahead, UINT32_MAX without one: a timer of the bot. One that is over is not named,
 // or the timer would never rest. What has no visible start is over once the bot has not looked for QuietGapMs, so where
