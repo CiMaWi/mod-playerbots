@@ -1114,7 +1114,7 @@ bool TestPlayerMgr::Character::Rise(ChatHandler* handler, bool yes)
             if (Player* member = ref->GetSource(); member && player->isResurrectRequestedBy(member->GetGUID()))
                 raiser = member;
     if (player->IsAlive() || !raiser)
-        return Fail(handler, Acore::StringFormat("Test player {} has no raise to answer", _name));
+        return Fail(handler, Acore::StringFormat("Test player {} rise refused no_raise: nobody offers it one", _name));
 
     WorldPacket packet(CMSG_RESURRECT_RESPONSE, 9);
     packet << raiser->GetGUID();

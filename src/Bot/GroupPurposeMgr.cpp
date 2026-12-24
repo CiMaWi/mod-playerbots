@@ -1088,6 +1088,21 @@ bool GroupPurposeMgr::QueueRoleCheck(Player* bot)
     return true;
 }
 
+void GroupPurposeMgr::NoteRaiseOffered(Player* player)
+{
+    if (IsPersonPlayer(player))
+        _raises.Offered(player->GetGUID().GetRawValue());
+}
+
+void GroupPurposeMgr::NoteDied(Player const* player) { _raises.Died(player->GetGUID().GetRawValue()); }
+
+bool GroupPurposeMgr::HadItsRaise(Player const* member) const
+{
+    Group const* group = member->GetGroup();
+    bool const withPerson = group && RunFactsOf(group->GetGUID().GetCounter()).withPerson;
+    return _raises.Spent(member->GetGUID().GetRawValue(), withPerson);
+}
+
 void GroupPurposeMgr::NoteReadyCheck(Player* person, WorldPacket const& packet)
 {
     constexpr size_t GUID_SIZE = sizeof(uint64);

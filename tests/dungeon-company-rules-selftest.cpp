@@ -1705,6 +1705,22 @@ void Pace()
     Check(!HoldsPull(Facts{}, true), "pace: bots alone are held by nothing");
 }
 
+// The one raise per death of a person in a dungeon party (GC17)
+void OneRaise()
+{
+    RaiseOffers offers;
+    constexpr uint64_t PERSON = 1;
+    constexpr uint64_t OTHER = 2;
+    Check(!offers.Spent(PERSON, true), "raise: a person's first offer of a death is open");
+    offers.Offered(PERSON);
+    Check(offers.Spent(PERSON, true), "raise: an offer that reached it is the only one of this death");
+    Check(!offers.Spent(OTHER, true), "raise: another member's is its own");
+    Check(!offers.Spent(PERSON, false), "raise: outside a dungeon party with a person nothing is held back");
+    offers.Offered(PERSON);
+    offers.Died(PERSON);
+    Check(!offers.Spent(PERSON, true), "raise: the next death has an offer of its own");
+}
+
 int main()
 {
     int dungeons = 0;
@@ -1735,6 +1751,7 @@ int main()
     ReadyChecks();
     Owner();
     AfterWipe();
+    OneRaise();
     HelpAndEnd();
     Pace();
 

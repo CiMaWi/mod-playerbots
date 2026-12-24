@@ -226,6 +226,11 @@ public:
     // Any thread (groups-3 GC13): a packet of a ready check as a person got it: the check it opened itself, or a
     // member's answer to it; queue only. Once all have said ready it is the person's word (Heard::ReadyCheck)
     void NoteReadyCheck(Player* person, WorldPacket const& packet);
+    // Any thread (groups-3 GC17, DungeonCompanyRules::RaiseOffers): a raise was offered to the player (its packet went
+    // out), the player died, and whether a dead member had its one raise. Every way a bot raises a member asks the last
+    void NoteRaiseOffered(Player* player);
+    void NoteDied(Player const* player);
+    bool HadItsRaise(Player const* member) const;
 
     // playerbots group list | purpose <bot> <kind> <map> <x> <y> <z> [<seconds> [<target>]] | purpose end <bot> |
     // check <bot> ..
@@ -351,6 +356,8 @@ private:
     static void RebuildMembers(uint32 group);
 
     // Shared with the hooks
+    DungeonCompanyRules::RaiseOffers _raises;
+
     std::mutex _queueMutex;
     std::vector<HookEvent> _queue;
     std::atomic<bool> _queued{false};

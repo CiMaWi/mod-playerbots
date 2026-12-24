@@ -438,9 +438,12 @@ public:
                PLAYERHOOK_CAN_PLAYER_USE_GUILD_CHAT, PLAYERHOOK_CAN_PLAYER_USE_CHANNEL_CHAT, PLAYERHOOK_ON_GIVE_EXP,
                PLAYERHOOK_ON_BEFORE_TELEPORT, PLAYERHOOK_ON_MONEY_CHANGED, PLAYERHOOK_ON_VICTIM_REWARD_AFTER,
                PLAYERHOOK_ON_SPELL_CAST, PLAYERHOOK_ON_SET_SKILL, PLAYERHOOK_ON_MAP_CHANGED,
-               PLAYERHOOK_ON_PVP_KILL, PLAYERHOOK_ON_PLAYER_KILLED_BY_CREATURE})
+               PLAYERHOOK_ON_PVP_KILL, PLAYERHOOK_ON_PLAYER_KILLED_BY_CREATURE, PLAYERHOOK_ON_PLAYER_JUST_DIED})
     {
     }
+
+    // The player's own thread, once per death, before anyone can offer it a raise (groups-3 GC17)
+    void OnPlayerJustDied(Player* player) override { GroupPurposeMgr::Instance().NoteDied(player); }
 
     // The match's map thread: the killer's side knows of the death
     void OnPlayerPVPKill(Player* killer, Player* killed) override { SidePlans::NoteKill(killer, killed); }
@@ -925,6 +928,9 @@ public:
         if (packet.GetOpcode() == MSG_RAID_READY_CHECK_CONFIRM ||
             (!botAI && (packet.GetOpcode() == SMSG_MESSAGECHAT || packet.GetOpcode() == SMSG_LFG_PROPOSAL_UPDATE)))
             TestPlayerMgr::Instance().OnPacketSent(player->GetGUID(), packet);
+
+        if (packet.GetOpcode() == SMSG_RESURRECT_REQUEST)
+            GroupPurposeMgr::Instance().NoteRaiseOffered(player);
 
         // The quest progress notices a real player gets, counted for the test seam (the watch's check)
         uint16 const opcode = packet.GetOpcode();

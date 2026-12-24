@@ -11,8 +11,10 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <mutex>
 #include <optional>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -231,6 +233,37 @@ inline std::vector<AssemblyRules::Slot> OpenSeats(Party const& party, uint8_t mi
     seats.resize(std::min(seats.size(), DungeonWish::PARTY_SIZE - party.size()));
     return seats;
 }
+
+// GC17: the raises persons were offered. A person of a dungeon party is offered one per death: declined, it is left in
+// peace and comes back as it likes. Everything of ours that raises a member asks this one memory. Any thread
+class RaiseOffers
+{
+public:
+    // An offer reached the person, whoever made it
+    void Offered(uint64_t person)
+    {
+        std::lock_guard<std::mutex> const guard(_lock);
+        _had.insert(person);
+    }
+    // The person died: a new death, a new offer
+    void Died(uint64_t person)
+    {
+        std::lock_guard<std::mutex> const guard(_lock);
+        _had.erase(person);
+    }
+    // Whether the dead member is offered nothing more; withPerson: its group is a dungeon party with a person
+    bool Spent(uint64_t member, bool withPerson) const
+    {
+        if (!withPerson)
+            return false;
+        std::lock_guard<std::mutex> const guard(_lock);
+        return _had.count(member) != 0;
+    }
+
+private:
+    mutable std::mutex _lock;
+    std::unordered_set<uint64_t> _had;
+};
 
 struct Entry
 {
