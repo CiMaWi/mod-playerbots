@@ -140,7 +140,8 @@ enum class Mutant : std::uint8_t
     CommitIntoDanger,
     CommitIntoFresh,
     CommitOverStanding,
-    CommitInFlight
+    CommitInFlight,
+    FleeIntoWall
 };
 
 inline Mutant mutant = Mutant::None;
@@ -1018,9 +1019,11 @@ struct Output
     Prepared prepared;
     std::uint32_t groundTests = 0;
     std::uint32_t refused = 0;
-    std::uint32_t measured = 0;  // rank breaks computed
-    bool committed = false;      // the commitment kept the heading against the ranks' turn
-    bool looked = false;         // ... or asked the ground ahead for it: one ground test more
+    std::uint32_t measured = 0;   // rank breaks computed
+    bool committed = false;       // the commitment kept the heading against the ranks' turn
+    bool looked = false;          // ... or asked the ground ahead for it: one ground test more
+    std::uint32_t fleeLooks = 0;  // a fleeing bot's asks for the ground a second ahead: as many ground tests more
+    std::uint32_t endsSoon = 0;   // the directions, as bits, whose ground ends within that second
 };
 
 // The breaks two candidates may differ by and be equal at a rank: the tolerance, but no more than the best break
@@ -1233,7 +1236,7 @@ inline float DepthInLastWorld(Entry const& entry, float depth)
 
 // One step's decision, report and memory (§6, §9). `ground(angle, yards)` returns a GroundAnswer; it is asked in the
 // order of preference, only for what is about to be ordered, until one passes; a
-// commitment asks once more (Output::looked).
+// commitment asks once more (Output::looked), a fleeing bot near a fresh creature once more per direction (fleeLooks).
 template <typename GroundTest>
 Output Decide(Input const& in, GroundTest&& ground)
 {
@@ -1284,6 +1287,18 @@ Output Decide(Input const& in, GroundTest&& ground)
     bool noGround = false;
     bool noWay = false;
     std::array<std::uint8_t, OPTIONS> set{};
+    // A fleeing bot's keep-outs are judged over a second of the move, the ground only over the order's stretch: a
+    // heading into a wall looks like a way past a creature, and the bot runs into the pocket between the two, from
+    // which every way that leads away enters the creature (AV6a). So while some heading enters a fresh creature, the
+    // ground must last as long as the judgement, unless it lasts so long on none
+    float const fleeSecond = p.bot.speed * static_cast<float>(FLEE_INTERVALS) * INTERVAL_SECONDS;
+    std::size_t const fresh = std::min<std::size_t>(in.defaultRank, RANKS_MAX - 1);
+    bool fleeLook = false;
+    for (std::size_t c = 0; c < DIRECTIONS && !fleeLook && p.flees && p.canMove && p.keepOutRank[fresh]; ++c)
+        fleeLook = breakAt(c * STOPS, fresh) > KEPT_YARDS;
+#ifdef STEERING_RULES_MUTANTS
+    fleeLook = fleeLook && mutant != Mutant::FleeIntoWall;
+#endif
     // The commitment (AV.13): no flight keeps a heading so, and a bot that stood has none
     bool commit = in.commitMs && p.canMove && !p.flees && in.memory.lastDirection != NO_DIRECTION &&
                   now - in.memory.headedAtMs < in.commitMs;
@@ -1301,8 +1316,14 @@ Output Decide(Input const& in, GroundTest&& ground)
             bool gaining = false;
             for (std::size_t c = 0; c < DIRECTIONS && !gaining; ++c)
                 gaining = p.gains[c] && !refused[c];
+            std::uint32_t open = 0;
             for (std::size_t c = 0; c < DIRECTIONS; ++c)
                 if (!refused[c] && (!gaining || p.gains[c]))
+                    open |= 1u << c;
+            if (open & ~out.endsSoon)
+                open &= ~out.endsSoon;
+            for (std::size_t c = 0; c < DIRECTIONS; ++c)
+                if (open & (1u << c))
                     for (std::size_t s = 0; s < STOPS; ++s)
                         set[count++] = static_cast<std::uint8_t>(c * STOPS + s);
         }
@@ -1376,11 +1397,21 @@ Output Decide(Input const& in, GroundTest&& ground)
             break;
         }
 #endif
-        if (out.groundTests >= GROUND_TESTS_MAX + (out.looked ? 1 : 0))
+        if (out.groundTests >= GROUND_TESTS_MAX + (out.looked ? 1 : 0) + out.fleeLooks)
         {
             noWay = p.flees;
             pick = STANDING;
             break;
+        }
+        if (fleeLook && !(out.endsSoon & (1u << pick)))
+        {
+            ++out.fleeLooks;
+            ++out.groundTests;
+            if (!Passes(ground(DirectionAngle(pick), fleeSecond), fleeSecond))
+            {
+                out.endsSoon |= 1u << pick;
+                continue;
+            }
         }
         answers[pick] = ground(DirectionAngle(pick), p.yards);
         ++out.groundTests;

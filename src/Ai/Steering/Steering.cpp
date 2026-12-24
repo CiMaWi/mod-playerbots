@@ -2608,7 +2608,7 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     store.refusedNow = 0;
     // A step under a way takes the test the way's question took: else the bot stands at a corner of the mesh
     bool const way = std::any_of(in.entries, in.entries + in.entryCount, [](Entry const& e) { return e.way; });
-    // The commitment asks farther than the order's stretch: its answer refuses no direction
+    // The commitment and a fleeing bot's look ask farther than the order's stretch: their answers refuse no direction
     float const stretch = in.bot.speed * SteeringRules::ORDER_SECONDS;
     auto ground = [bot, &from, &store, way, stretch](float angle, float yards)
     {

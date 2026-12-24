@@ -70,6 +70,7 @@ constexpr std::uint32_t FLEE_SEED = 20261213;
 constexpr int FLEE_WORLDS = 160;
 constexpr int FLEE_MUTANT_WORLDS = 60;
 constexpr int FLEE_STEPS = 60;
+constexpr float FLEE_SECONDS = 1.0f;      // how far ahead a fleeing bot judges the fresh creatures (AS.41)
 constexpr float FLEE_REACH_YARDS = 5.0f;  // a melee chaser's strike reach
 constexpr float CLIP_YARDS = 1.0f;        // invariant 16: a pass at most this deep into melee creatures is a clip
 constexpr float ENTERED_YARDS = 0.01f;    // invariants 14 and 16: deeper than this is entered
@@ -260,6 +261,7 @@ void Fold(std::uint64_t value)
 // loses no attention and no nearness by its sight, and one it asks has either in sight; an unknown sight counts the
 // unit, a sight lost lapses SIGHT_LAPSE_SECONDS after the last one seen, one never seen at once, and no older answer
 // replaces a newer
+// AV6a: for 14, 16 and 18 a heading whose ground ends within the second is no way out
 void Check(int invariant, bool pass, char const* what)
 {
     if (pass)
@@ -626,8 +628,8 @@ bool Within90(std::size_t a, std::size_t b)
 }
 
 // The directions a fleeing bot's rule narrows, by the test's own measure: the open ones that gain, or every open one
-// where none does
-std::uint32_t FilterSet(Prepared const& p, std::uint32_t refused)
+// where none does; of these without the ones it found to end `soon`, unless it found that of all (AV6a)
+std::uint32_t FilterSet(Prepared const& p, std::uint32_t refused, std::uint32_t soon)
 {
     std::uint32_t open = 0;
     std::uint32_t gaining = 0;
@@ -638,7 +640,8 @@ std::uint32_t FilterSet(Prepared const& p, std::uint32_t refused)
             if (GainsOn(p, c))
                 gaining |= 1u << c;
         }
-    return gaining ? gaining : open;
+    std::uint32_t const set = gaining ? gaining : open;
+    return set & ~soon ? set & ~soon : set;
 }
 
 // The nearest a segment comes to the origin (relative places)
@@ -699,7 +702,7 @@ void CheckRanks(World const& world, Output const& out, std::size_t last)
     std::array<bool, OPTIONS> walkable{};
     std::array<std::array<float, RANKS_MAX>, OPTIONS> breaks{};
     bool same = true;
-    std::uint32_t const filtered = p.flees ? FilterSet(p, refusedNow) : 0;
+    std::uint32_t const filtered = p.flees ? FilterSet(p, refusedNow, out.endsSoon) : 0;
     for (std::size_t c = 0; c < CANDIDATES; ++c)
     {
         bool const open =
@@ -707,6 +710,9 @@ void CheckRanks(World const& world, Output const& out, std::size_t last)
         // The ground's truth: a refusal the fake ground would not give is a fault of the decision
         if (c != STANDING && (refusedNow & (1u << c)))
             Check(2, !Walkable(world, from, c, p.yards), "a walkable direction was refused");
+        if (c != STANDING && (out.endsSoon & (1u << c)))
+            Check(2, p.flees && !Walkable(world, from, c, p.bot.speed * FLEE_SECONDS),
+                  "a direction with ground for a second was left out");
         for (std::size_t i = 0; i < p.rankCount; ++i)
         {
             std::size_t const r = p.ranks[i];
@@ -797,9 +803,9 @@ std::size_t RankCause(Prepared const& p, std::size_t rank)
 }
 
 // Invariant 18 (b): the first cause of a fleeing bot's turn away from `held`, by the rule's own measures and tolerance:
-// the ground refused it; the filter removed it; else, narrowing the filter's options rank by rank as the rule does, the
-// first rank after which no option of a direction within 90 degrees of it is left
-std::size_t TurnCauseOf(Prepared const& p, std::size_t held)
+// the ground refused it, or ends within the second; the filter removed it; else, narrowing the filter's options rank by
+// rank as the rule does, the first rank after which no option of a direction within 90 degrees of it is left
+std::size_t TurnCauseOf(Prepared const& p, std::size_t held, std::uint32_t soon)
 {
     if (refusedNow & (1u << held))
         return TURN_GROUND;
@@ -812,9 +818,13 @@ std::size_t TurnCauseOf(Prepared const& p, std::size_t held)
             if (p.gains[c])
                 gaining |= 1u << c;
         }
-    std::uint32_t const set = gaining ? gaining : open;
+    std::uint32_t set = gaining ? gaining : open;
     if (!(set & (1u << held)))
         return TURN_FILTER;
+    if (set & ~soon)
+        set &= ~soon;
+    if (!(set & (1u << held)))
+        return TURN_GROUND;
     std::array<bool, OPTIONS> equal{};
     for (std::size_t o = 0; o < STANDING_OPTION; ++o)
         equal[o] = (set >> CandidateOf(o)) & 1u;
@@ -906,7 +916,7 @@ void CheckFlee(Output const& out, Run& run)
           "no way said while the ground left a direction");
     if (d.move != Move::Go)
         return;
-    std::uint32_t const options = FilterSet(p, refusedNow);
+    std::uint32_t const options = FilterSet(p, refusedNow, out.endsSoon);
     bool clear = false;
     bool clip = false;
     for (std::size_t c = 0; c < DIRECTIONS; ++c)
@@ -932,7 +942,7 @@ void CheckFlee(Output const& out, Run& run)
     }
     if (IsDirection(previous) && !Within90(d.candidate, static_cast<std::size_t>(previous)))
     {
-        std::size_t const cause = TurnCauseOf(p, static_cast<std::size_t>(previous));
+        std::size_t const cause = TurnCauseOf(p, static_cast<std::size_t>(previous), out.endsSoon);
         ++turnCause[cause];
         Check(18, cause != TURN_NONE, "a fleeing bot turned more than 90 degrees with no cause above its direction");
         if (Traced())
@@ -1328,8 +1338,9 @@ Output PlayStep(World& world, Run& run, bool isStatic)
     // 10
     Check(10,
           allocated == 0 && log.calls == out.groundTests &&
-              out.groundTests <= GROUND_TESTS_MAX + (out.looked ? 1 : 0) &&
-              out.groundTests <= out.refused + 1 + (out.looked ? 1 : 0) && p.unitCount <= UNITS_MAX &&
+              out.groundTests <= GROUND_TESTS_MAX + (out.looked ? 1 : 0) + out.fleeLooks &&
+              out.fleeLooks <= DIRECTIONS &&
+              out.groundTests <= out.refused + 1 + (out.looked ? 1 : 0) + out.fleeLooks && p.unitCount <= UNITS_MAX &&
               p.listCount <= LIST_MAX && p.entryCount <= ENTRIES_MAX,
           "a step allocated, or tested more ground than it ordered on");
     // 11
@@ -2241,13 +2252,15 @@ void CaseFleeBeside()
     Check(17, world.bot.x > 20.0f, "flee-beside: the bot got away past the creature");
 }
 
+bool corridorsOnly = false;  // the mode `corridors`: every corridor that fails is printed
+
 // Invariants 15 and 16 on generated corridors closed by two creatures whose radii meet where they stand: two melee
 // creatures, the bot passes between them (where it crosses their line it is nearer the middle than half way to either);
-// a caster and a melee creature whose radii barely overlap, the bot never enters the caster's
-void CaseFleeCorridors(bool caster)
+// a caster and a melee creature whose radii barely overlap, the bot never enters the caster's. `only`: one of them
+void CaseFleeCorridors(bool caster, std::uint32_t seed = SEED, int only = -1)
 {
     currentCase = caster ? "flee-caster" : "flee-between";
-    Generator g(SEED + (caster ? 77u : 33u));
+    Generator g(seed + (caster ? 77u : 33u));
     // Before the closed way the bot keeps out of the radii while a step to the side still does over the look-ahead
     // (invariant 14), so it reaches the gap late: the case gives it 16 s and prints the latest crossing
     int latest = -1;
@@ -2268,6 +2281,8 @@ void CaseFleeCorridors(bool caster)
         Point const lower{ahead, -half};
         world.bodies.push_back(Fresh(10, upper, radius, caster));
         world.bodies.push_back(Fresh(11, lower, radius, false));
+        if (only >= 0 && variant != only)
+            continue;
         bool crossed = false;
         float crossing = 0.0f;
         float nearestCaster = std::numeric_limits<float>::max();
@@ -2285,6 +2300,13 @@ void CaseFleeCorridors(bool caster)
                  nearestCaster = std::min(nearestCaster, NearestOnSegment(Sub(last, upper), Sub(at, upper)));
                  last = at;
              });
+        if (corridorsOnly &&
+            (!crossed || (caster ? nearestCaster < radius - ENTERED_YARDS : std::fabs(crossing) >= half / 2.0f)))
+            std::printf(
+                "%s seed %u corridor %d: half %.2f radius %.2f ahead %.2f start %.2f home (%.1f, %.1f): %s, "
+                "crossing y %.2f, %.2f yd into the caster\n",
+                currentCase, seed, variant, half, radius, ahead, start, script.walk[0].x, script.walk[0].y,
+                crossed ? "crossed" : "not crossed", crossing, caster ? radius - nearestCaster : 0.0f);
         if (caster)
             Check(16, crossed && nearestCaster >= radius - ENTERED_YARDS,
                   "flee-caster: the bot entered the caster's radius where the melee creature's would do");
@@ -2292,7 +2314,7 @@ void CaseFleeCorridors(bool caster)
             Check(15, crossed && std::fabs(crossing) < half / 2.0f,
                   "flee-between: the bot did not pass between the two melee creatures");
     }
-    if (!tally.quiet)
+    if (!tally.quiet && only < 0)
         std::printf("%s: the latest crossing of the 12 corridors at step %d of 80\n", currentCase, latest);
 }
 
@@ -3247,6 +3269,9 @@ void HandMade()
     CaseFleeBeside();
     CaseFleeCorridors(false);
     CaseFleeCorridors(true);
+    // Two of the 13 of 1,200 in which the bot ran into the pocket between the wall and the caster (AV6a)
+    CaseFleeCorridors(true, 36000108, 1);
+    CaseFleeCorridors(true, 6000018, 8);
     CaseFleeTurn();
     CaseMoment(true);
     CaseMoment(false);
@@ -4302,7 +4327,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 58> MUTANTS{{
+constexpr std::array<MutantRow, 59> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -4361,6 +4386,7 @@ constexpr std::array<MutantRow, 58> MUTANTS{{
     {Mutant::CommitIntoFresh, "keeps a heading into a fresh creature's circle", 61},
     {Mutant::CommitOverStanding, "keeps a heading over standing", 61},
     {Mutant::CommitInFlight, "keeps a fleeing bot's heading", 61},
+    {Mutant::FleeIntoWall, "takes a heading into a wall for a fleeing bot's way out", 16},
 }};
 
 void Mutants()
@@ -4613,8 +4639,37 @@ int Seeds(std::uint32_t first, int count, std::uint32_t commitMs)
     return failed ? 1 : 0;
 }
 
+// `corridors <first> <count>`: a fleeing bot's corridors from other seeds, each that fails with its numbers.
+// `corridor <seed> <number>`: the steps of one, between two melee creatures, then beside a caster
+int Corridors(char** argv)
+{
+    std::uint32_t const first = static_cast<std::uint32_t>(std::strtoul(argv[2], nullptr, 10));
+    int const count = std::atoi(argv[3]);
+    corridorsOnly = true;
+    tally.quiet = true;
+    if (std::strcmp(argv[1], "corridor") == 0)
+    {
+        for (bool const caster : {false, true})
+        {
+            traceCase = caster ? "flee-caster" : "flee-between";
+            CaseFleeCorridors(caster, first, count);
+        }
+        return 0;
+    }
+    for (int i = 0; i < count; ++i)
+        for (bool const caster : {false, true})
+            CaseFleeCorridors(caster, (first + static_cast<std::uint32_t>(i)) * 1000003u);
+    std::printf(
+        "corridors: %d seeds from %u, %d of a kind; failing checks: between two melee %ld, beside a caster %ld,"
+        " all %ld\n",
+        count, first, count * 12, tally.failedBy[15], tally.failedBy[16], tally.failed);
+    return tally.failed ? 1 : 0;
+}
+
 int main(int argc, char** argv)
 {
+    if (argc == 4 && std::strncmp(argv[1], "corridor", 8) == 0)
+        return Corridors(argv);
     if (argc >= 4 && std::strcmp(argv[1], "seeds") == 0)
         return Seeds(static_cast<std::uint32_t>(std::strtoul(argv[2], nullptr, 10)), std::atoi(argv[3]),
                      argc > 4 ? static_cast<std::uint32_t>(std::strtoul(argv[4], nullptr, 10)) : 0);
