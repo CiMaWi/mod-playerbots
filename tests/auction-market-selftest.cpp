@@ -57,6 +57,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -4747,6 +4748,7 @@ struct JointArm
 {
     std::string name;
     MarketStates::JointRules rules;
+    Fault fault{Fault::None};
 };
 
 // The switches by their words, for --rules: "all" or a list, "no-" before a word takes it out
@@ -4953,8 +4955,11 @@ void CheckJointRun(Result const& run, std::string const& what)
 {
     CheckClean(run, what);
     Check(
-        !run.scrollsOverBound && !run.equalReplaced && !run.outOfOrder && !run.raisedOverAsks && !run.inputsWithoutAsks,
-        what + ": no scroll over its bound, no equal enchant replaced, funded in order, no input without asks");
+        !run.scrollsOverBound && !run.equalReplaced && !run.outOfOrder && !run.raisedOverAsks &&
+            !run.inputsWithoutAsks && !run.inputsOverShare,
+        what +
+            ": no scroll over its bound, no equal enchant replaced, funded in order, no input without asks or past the "
+            "share");
 }
 
 void JointReport(std::string const& repo, std::uint32_t seedCount, std::string const& only)
@@ -4986,18 +4991,29 @@ void JointReport(std::string const& repo, std::uint32_t seedCount, std::string c
         add("all on, asks as built", "all,asks-on");
         add("all on, asks (b) stepped", "all,asks-stepped");
         add("all on, asks (c) empty shelf", "all,asks-empty-shelf");
+        for (double const standFor : {1.0, 10.0})
+        {
+            add("all on, a rich bot's sale counts " + Whole(standFor) + (standFor > 1.0 ? " times" : " time"), "all");
+            arms.back().rules.salesStandFor = standFor;
+        }
+        add("control: all on, every seller asks a fifth more", "all");
+        arms.back().fault = Fault::AsksOverBelief;
     }
     constexpr std::size_t OFF = 0;
     constexpr std::size_t ON = 1;
     constexpr std::size_t RATE_ALONE = 7;
     constexpr std::size_t NO_RATE = 8;
+    constexpr std::size_t NO_SCROLL_WORTH = 13;
     constexpr std::size_t SCARCE = 14;
     constexpr std::size_t FIRST_ASKS = 15;
+    constexpr std::size_t COUNTS_ONCE = 18;
+    constexpr std::size_t COUNTS_TEN = 19;
+    constexpr std::size_t CONTROL = 20;
     std::vector<std::vector<Result>> runs(arms.size());
     for (std::size_t arm = 0; arm < arms.size(); ++arm)
         for (std::uint32_t seed = 1; seed <= seedCount; ++seed)
         {
-            runs[arm].push_back(Sim(JointMarket(arms[arm].rules, sources, LIVE_RATE, seed)).Run());
+            runs[arm].push_back(Sim(JointMarket(arms[arm].rules, sources, LIVE_RATE, seed), arms[arm].fault).Run());
             CheckJointRun(runs[arm].back(), "joint print, " + arms[arm].name + " seed " + std::to_string(seed));
         }
 
@@ -5036,6 +5052,8 @@ void JointReport(std::string const& repo, std::uint32_t seedCount, std::string c
                                     : "FIRES: " + fired) +
                    " | " + (near.empty() ? "-" : near) + " | " + (thin.empty() ? "-" : thin) + " | " + gold + " |\n";
     }
+    if (only.empty())
+        Check(fires[CONTROL], "joint print: the stop condition fires on prices that do run away (the control)");
     std::cout
         << "# Every price rule in one market (PLAN ED2b): the tables\n\n"
         << "Seeds 1 to " << seedCount << ", " << RUN_HOURS << " model hours, copper; a number is the median seed's.\n\n"
@@ -5055,8 +5073,9 @@ void JointReport(std::string const& repo, std::uint32_t seedCount, std::string c
             return found == prices.end() ? -1.0 : static_cast<double>(found->second.unitPrice);
         };
     };
-    std::vector<std::size_t> const shown =
-        only.empty() ? std::vector<std::size_t>{OFF, ON, NO_RATE, SCARCE} : std::vector<std::size_t>{OFF, ON};
+    std::vector<std::size_t> const shown = only.empty()
+                                               ? std::vector<std::size_t>{OFF, ON, NO_RATE, NO_SCROLL_WORTH, SCARCE}
+                                               : std::vector<std::size_t>{OFF, ON};
     std::cout
         << "\n## Prices and units\n\n| good | rules | typical price at day 1 / 7 / 14 / 21 | sold | to a vendor | "
            "units sold, week 2 > week 3 | trend, % a day | stop condition |\n|---|---|---|---|---|---|---|---|\n";
@@ -5143,6 +5162,76 @@ void JointReport(std::string const& repo, std::uint32_t seedCount, std::string c
                                                      static_cast<double>(std::max<std::uint64_t>(gold.earned, 1));
                                           }))
                       << " % |\n";
+        }
+
+    std::cout << "\n## Gear a level 41 and a level 44 bot buys over the run\n\n"
+              << "| bots | rules | pieces a bot | copper a piece |\n|---|---|---|---|\n";
+    // the rich bots are the market's last, in RICH_BOTS' order
+    auto const gearOf = [](Result const& run, std::size_t from, std::size_t to)
+    {
+        std::size_t bots = 0;
+        for (auto const& [group, gold] : run.groupGold)
+            bots += gold.bots;
+        std::pair<double, double> sum;
+        for (std::size_t at = from; at < to; ++at)
+            if (auto const found = run.piecesOf.find(static_cast<std::uint32_t>(bots - RICH_BOTS.size() + at));
+                found != run.piecesOf.end())
+            {
+                sum.first += static_cast<double>(found->second.first);
+                sum.second += static_cast<double>(found->second.second);
+            }
+        return std::pair{sum.first / static_cast<double>(to - from), sum.second / std::max(sum.first, 1.0)};
+    };
+    constexpr std::size_t NEW = 5;  // of RICH_BOTS, those of level 41
+    for (auto const& [name, from, to] : {std::tuple<std::string_view, std::size_t, std::size_t>{"level 41", 0, NEW},
+                                         {"the poorest of level 41", 0, 1},
+                                         {"level 44", NEW, RICH_BOTS.size()}})
+        for (std::size_t const arm : {NO_RATE, ON, COUNTS_ONCE, COUNTS_TEN})
+            std::cout << "| " << name << " | " << arms[arm].name << " | "
+                      << Whole(MedianSeed(runs[arm], [&, from = from, to = to](Result const& run)
+                                          { return gearOf(run, from, to).first; }))
+                      << " | "
+                      << Whole(MedianSeed(runs[arm], [&, from = from, to = to](Result const& run)
+                                          { return gearOf(run, from, to).second; }))
+                      << " |\n";
+
+    // Twice the time: whether the scrolls' climb ends, and whether ED2c's worth makes it
+    constexpr std::size_t WEEKS = 6;
+    std::cout << "\n## Scrolls over " << WEEKS << " weeks\n\n"
+              << "| good | rules | typical price at the end of week 1 to " << WEEKS << " | units sold in each week |\n"
+              << "|---|---|---|---|\n";
+    std::array<std::vector<Result>, 2> longRuns;
+    std::array<std::size_t, 2> const longArms = {ON, NO_SCROLL_WORTH};
+    for (std::size_t at = 0; at < longArms.size(); ++at)
+        for (std::uint32_t seed = 1; seed <= seedCount; ++seed)
+        {
+            longRuns[at].push_back(
+                Sim(JointMarket(arms[longArms[at]].rules, sources, LIVE_RATE, seed, WEEKS * 168.0)).Run());
+            CheckJointRun(longRuns[at].back(), "joint print, " + arms[longArms[at]].name + ", " +
+                                                   std::to_string(WEEKS) + " weeks, seed " + std::to_string(seed));
+        }
+    for (std::uint32_t const item : {SCROLLS[0].item, SCROLLS[1].item, SCROLLS[2].item, DUST, VELLUM})
+        for (std::size_t at = 0; at < longArms.size(); ++at)
+        {
+            std::string prices;
+            std::string units;
+            for (std::size_t week = 0; week < WEEKS; ++week)
+            {
+                std::string const cut = week ? " / " : "";
+                prices += cut + CopperOrDash(MedianSeed(longRuns[at], priceAt((week + 1) * 7, item)));
+                units += cut + Whole(MedianSeed(longRuns[at],
+                                                [week, item](Result const& run)
+                                                {
+                                                    std::uint64_t sold = 0;
+                                                    for (std::size_t hour = week * 168; hour < (week + 1) * 168; ++hour)
+                                                        if (auto const found = run.hours[hour].saleUnits.find(item);
+                                                            found != run.hours[hour].saleUnits.end())
+                                                            sold += found->second;
+                                                    return sold;
+                                                }));
+            }
+            std::cout << "| " << JointName(item) << " | " << arms[longArms[at]].name << " | " << prices << " | "
+                      << units << " |\n";
         }
 
     std::cout
@@ -5278,6 +5367,14 @@ void CheckJoint(std::string const& repo)
         rules.*one = false;
         Check(Digest(run(rules)) != Digest(on), "joint: with one rule taken out the market moves");
     }
+
+    // The stop condition can fire in this market: where every seller asks a fifth over its belief, prices run away
+    Result const calm = Sim(JointMarket(JOINT_OFF, sources, LIVE_RATE, 1)).Run();
+    Result const planted = Sim(JointMarket(JOINT_ON, sources, LIVE_RATE, 1), Fault::AsksOverBelief).Run();
+    auto const climbing = std::count_if(RICH_GEAR.begin(), RICH_GEAR.end(),
+                                        [&](std::uint32_t item) { return StopOf(calm, planted, item).climbs; });
+    Check(climbing >= 3, "joint: control, a planted runaway fires the stop reading (" + std::to_string(climbing) +
+                             " of 6 pieces of gear)");
 }
 
 void RunPreset(std::string const& repo, std::string const& name, double hours, std::uint32_t seed, bool print,

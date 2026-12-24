@@ -34,6 +34,10 @@
 // assumption [E]
 namespace MarketStates
 {
+// [E] w7's rich bots sell many goods, here only gear: a sale counts this often in a rich bot's income record (not in
+// its purse), so that about half of its income is sales and follows the simulated prices as strongly as on w7
+constexpr double SALES_STAND_FOR = 5.0;
+
 struct JointRules
 {
     bool inputs{false};       // EC40b: crafters buy inputs to make for sale
@@ -44,6 +48,7 @@ struct JointRules
     bool rateCeiling{false};  // ED1
     MarketSim::AskRule asks{MarketSim::AskRule::Off};  // ED.2
     bool vellum{true};                                 // no rule: vellum stands on offer, as on w7's shelf
+    double salesStandFor{SALES_STAND_FOR};
 };
 constexpr JointRules JOINT_OFF{};
 constexpr JointRules JOINT_ON{true, true, true, true, true, true};
@@ -99,9 +104,6 @@ constexpr double RICH_SPENT_SHARE = 0.5;     // [E] of its outside income; the o
 constexpr std::uint32_t SLOTS_EACH = 3;      // [E] slots one of the items below stands for
 // Real looted gear of level 40 and 41 (item levels 45 and 46), one a slot: shoulders, chest, waist, legs, wrists, sword
 constexpr std::array<std::uint32_t, 6> RICH_GEAR = {14432, 14237, 14258, 14257, 14268, 15215};
-// [E] w7's rich bots sell many goods, here only gear: a sale counts this often in a rich bot's income record (not in
-// its purse), so that about half of its income is sales and follows the simulated prices as strongly as on w7
-constexpr double SALES_STAND_FOR = 5.0;
 
 constexpr std::uint32_t BEGINNERS = 20;
 constexpr std::uint32_t BEGINNER_LEVEL = 8;
@@ -405,7 +407,7 @@ inline MarketSim::Market JointMarket(JointRules const& rules, JointSources const
         double const outside = rate * RICH_OUTSIDE_SHARE;
         rich.incomePerHour = outside * (1.0 - RICH_SPENT_SHARE) * WorldTravel::MINUTES_PER_HOUR;
         bot.living = LivingOf(rich, outside * RICH_SPENT_SHARE);
-        bot.salesStandFor = SALES_STAND_FOR;
+        bot.salesStandFor = rules.salesStandFor;
         bool const newcomer = one.level == RICH_BOTS.front().level;
         bot.group = newcomer ? JOINT_NEWCOMERS : JOINT_SETTLED;
         bot.useKind = richKind + (newcomer ? 0 : 1);
@@ -419,6 +421,10 @@ inline MarketSim::Market JointMarket(JointRules const& rules, JointSources const
                                 -static_cast<double>((at + slot) % WORN_BEHIND) * GearWorth::HoursPerLevel(one.level)});
         market.bots.push_back(bot);
     }
+    if (hours > RUN_HOURS)  // the given materials last a longer run too
+        for (MarketSim::BotSetup& bot : market.bots)
+            for (auto& [item, units] : bot.reagents)
+                units = static_cast<std::uint32_t>(units * hours / RUN_HOURS);
     if (rules.rateCeiling)
     {
         for (MarketSim::Band& band : market.bands)

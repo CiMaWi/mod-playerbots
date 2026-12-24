@@ -474,7 +474,8 @@ enum class Fault : std::uint8_t
     ServedAsksRaise,     // asks that offers answer go on raising it (EC53)
     ShareIgnored,        // a scroll's line loses its upper price, the share of the purse (economy 2 ED2a)
     PresentIgnored,      // a wearer's read forgets the enchant its piece carries (economy 2 ED2a)
-    PartDropped          // the carried part of a disenchant's yield is no unit made (economy 2 ED2a)
+    PartDropped,         // the carried part of a disenchant's yield is no unit made (economy 2 ED2a)
+    AsksOverBelief       // every seller asks a fifth over its belief, so each sale lifts the next price (ED2b)
 };
 
 enum class Invariant : std::uint8_t
@@ -767,6 +768,7 @@ struct Result
     std::uint64_t equalReplaced{0};
     std::uint64_t scrollsOverBound{0};
     std::map<std::uint32_t, GroupGold> groupGold;
+    std::map<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>> piecesOf;  // by bot: gear bought, its copper
     std::vector<std::map<std::uint32_t, double>> dayRates;  // by day, a group's median rate (Market::measuresRates)
     std::map<std::uint32_t, std::uint64_t> skillCasts;      // the path's casts by product, 0: an enchant on own gear
     std::vector<std::uint32_t> skills;                      // the path crafters' skills at the end
@@ -1488,6 +1490,8 @@ private:
             in.askedEach =
                 AskedEachBy(_market.asks, AsksEachOf(lot.item), known && known->offers.auctions, in, _market.config);
         in.beliefFactor = AuctionRules::SellerDraw(bot.drawId, bot.greed, now, lot.item, in);
+        if (_fault == Fault::AsksOverBelief)
+            in.beliefFactor *= 1.2;
         return in;
     }
 
@@ -2610,7 +2614,13 @@ private:
         type.unitsBought += AuctionRules::Units(auction.facts.count);
         if (_market.wears && buyer.scrollTerms.count(auction.facts.item))
             Wear(buyer, auction.facts.item, auction.facts.count, price, now);
-        else if (!PutOnPiece(buyer, auction.facts.item, auction.facts.count, now))
+        else if (PutOnPiece(buyer, auction.facts.item, auction.facts.count, now))
+        {
+            auto& [pieces, copper] = _result.piecesOf[BotOf(auction.facts.bidder)];
+            pieces += AuctionRules::Units(auction.facts.count);
+            copper += price;
+        }
+        else
         {
             std::uint32_t const bag = buyer.smallestBag;
             Deliver(buyer, auction.facts.item, auction.facts.count);
