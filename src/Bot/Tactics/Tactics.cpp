@@ -2212,6 +2212,7 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
             static_cast<uint32>(cc.Memory.Level(cc.PickTarget.GetRawValue(), pickGroup, nowMs)),
             static_cast<uint32>(pickUnit->GetDiminishing(static_cast<DiminishingGroup>(pickGroup))));
     }
+    auto const onOff = [](bool on) { return on ? "on" : "off"; };
     // G4c-b: the own-break guards and the opponent memory of the CC target (this match)
     CcConfig const& ccConfig = sPlayerbotAIConfig.TacticCc;
     CcOpponentMemory::Slot const* const seen =
