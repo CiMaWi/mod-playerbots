@@ -321,6 +321,10 @@ inline bool ReleasesAtEnd(bool release, Kind ended, bool withPerson)
     return release && !(withPerson && ended == Kind::Dungeon);
 }
 
+// Groups-3 GC19: an item a bot would only sell and cannot use itself is left to a person in the roll that can use it.
+// needs: the bot's vote is a need
+inline bool LeavesRoll(bool needs, bool botCanUse, bool personCanUse) { return !needs && !botCanUse && personCanUse; }
+
 // Whether a purpose's end asks Step for the group that lives on (GroupPurposeMgr::EndPurpose): `returned`, the purpose
 // went back to questing (a dungeon's run end, an elite request's: QuestOn); else one that ended without its release,
 // but not the company's own end nor the replace that makes one. A release takes the members out, but for a dungeon's

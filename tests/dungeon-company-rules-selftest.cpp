@@ -1308,6 +1308,50 @@ void WayOut()
         run.Pass(2);
         Check(run.ending.what == Finish::End, "way out: and ends it with a bot inside");
     }
+    for (bool const leads : {false, true})
+    {
+        // GC19: a logout inside, whoever goes first
+        Owned run;
+        started(run);
+        if (leads)
+            run.Say(Heard::IllLead);
+        run.party[0].online = run.look.userInside = false;
+        run.Pass(run.look.leaveSeconds);
+        Check(!run.facts.ends && run.facts.waits == Wait::LoggedOut && run.says.empty() && DeadlineWaits(run.watch),
+              "logout: the party waits its bound");
+        run.Pass(2);
+        Check(run.facts.ends && run.ending.what == Finish::WalkOut, "logout: then the bots walk out");
+        run.look.botInside = false;
+        run.Pass();
+        Check(run.ending.what == Finish::End && run.ending.reason == EndReason::Cancelled, "logout: and it ends");
+
+        Owned back;
+        started(back);
+        back.party[0].online = back.look.userInside = false;
+        back.Pass(back.look.leaveSeconds - 5);
+        back.party[0].online = back.look.userInside = true;
+        back.Pass(20);
+        Check(!back.facts.ends && back.facts.waits == Wait::None, "logout: back in time, the run goes on");
+    }
+    {
+        // GC19: after a server stop the watch is new and the step is the set-out's
+        Owned run;
+        started(run);
+        run.Say(Heard::YouLead);
+        run.look.word = After(run.look.word, Heard::Stop);
+        run.watch = {};
+        run.look.step = GroupPurposeRules::SET_OUT_STEP;
+        run.party[0].online = run.look.userInside = false;
+        run.Pass(2 * run.look.leaveSeconds);
+        Check(!run.facts.ends && !run.facts.mayStart && run.facts.first == 3 && !DeadlineWaits(run.watch),
+              "stop: the bots wait for the person, up to the purpose's deadline");
+        run.party[0].online = true;
+        run.AllIn();
+        run.Pass(2);
+        Check(!run.facts.mayStart && run.Open() == WishKind::StartRun, "stop: the person back in, it is asked anew");
+        run.Say(Heard::Go);
+        Check(run.facts.mayStart, "stop: and starts at its word");
+    }
     Check(GoesOnWithout(true, 1, 1) && !GoesOnWithout(true, 0, 2) && !GoesOnWithout(true, 2, 0) &&
               !GoesOnWithout(false, 1, 1),
           "late: a person's party with a bot inside goes on without the late ones");
@@ -1790,7 +1834,7 @@ void Pace()
     Check(DeadlineWaits(run.watch), "pace: the person online, the wait has no end");
     run.party[0].online = false;
     run.Pass();
-    Check(!DeadlineWaits(run.watch), "pace: a logout leaves the deadline");
+    Check(DeadlineWaits(run.watch), "pace: a logout has its own bound, not the purpose's deadline");
 
     Check(!HoldsPull(Facts{}, true), "pace: bots alone are held by nothing");
 }

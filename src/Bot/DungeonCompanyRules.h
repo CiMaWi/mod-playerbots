@@ -437,6 +437,7 @@ enum class Heard : uint8_t
     Hold,
     ReadyCheck,  // the person's ready check, answered ready by everyone
     Wipe,        // all died: the retry needs a new word
+    Stop,        // the server stopped: the run begins anew at a new word
     GoOut,       // the person agrees to leave
     StayIn,      // the person would not leave yet
     Back         // the person came back in: a later way out asks anew
@@ -460,6 +461,7 @@ inline Word After(Word word, Heard heard)
             word.run = Run::Hold;
             break;
         case Heard::Wipe:
+        case Heard::Stop:
             word.run = Run::Unsaid;
             word.leave = Leave::Unsaid;
             break;
@@ -1007,7 +1009,8 @@ struct Look
     uint32_t recoverSeconds = RECOVER_SECONDS;  // Playerbots.Assembly.DungeonRecoverSeconds
 };
 
-// What the owner keeps between two looks. Not stored: after a restart the clocks begin anew, only the word stays
+// What the owner keeps between two looks. Not stored: after a restart the clocks begin anew, and of the word who goes
+// first stays (Heard::Stop)
 struct Watch
 {
     uint32_t first = 0;    // who goes first
@@ -1058,9 +1061,9 @@ inline bool Wiped(Watch& watch, Party const& party, bool allIn, bool livesInside
     return true;
 }
 
-// The person's party has no deadline while the person, once inside, is online: the wait for it has no end of its own,
-// and AtEnd ends its way out. A logout leaves the deadline: one that passed meanwhile ends the purpose at once (GC19)
-inline bool DeadlineWaits(Watch const& watch) { return watch.wasIn && watch.online; }
+// The person's party has no deadline once the person was inside: the wait for it has no end of its own, and AtEnd ends
+// its way out and the wait after a logout
+inline bool DeadlineWaits(Watch const& watch) { return watch.wasIn; }
 
 struct Seen
 {

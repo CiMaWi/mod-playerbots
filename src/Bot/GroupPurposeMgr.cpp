@@ -143,21 +143,25 @@ void NoteVisits(uint32 groupId, uint32 dungeon)
     }
 }
 
-// WS.27: a questing group loots free for all, so a member's tagged kill and its loot are open to every member (the
-// core stores group loot at a group's creation and after a restart)
-void LootFreeForAll(Group* group)
+// Groups-3 GC19: while a person leads the loot method is the person's
+void SetLoot(Group* group, LootMethod method)
 {
-    group->SetLootMethod(FREE_FOR_ALL);
+    CompanyRules::Roster const roster = GroupPurposeMgr::RosterOf(group);
+    if (std::any_of(roster.begin(), roster.end(), [](CompanyRules::Member const& member)
+                    { return member.leader && member.who == CompanyRules::Who::Person; }))
+        return;
+
+    group->SetLootMethod(method);
     group->SendUpdate();
 }
 
+// WS.27: a questing group loots free for all, so a member's tagged kill and its loot are open to every member (the
+// core stores group loot at a group's creation and after a restart)
+void LootFreeForAll(Group* group) { SetLoot(group, FREE_FOR_ALL); }
+
 // Dungeons WD26: a questing group's dungeon loots as a party assembly made does (the core's group loot at a group's
 // creation), so its run rolls for its drops as any party's; back to questing it loots free for all again (QuestOn)
-void LootAsParty(Group* group)
-{
-    group->SetLootMethod(GROUP_LOOT);
-    group->SendUpdate();
-}
+void LootAsParty(Group* group) { SetLoot(group, GROUP_LOOT); }
 
 // Dungeons WD26: the `GroupLeave` cause of a recruit that leaves a questing group back from a dungeon above the
 // questing rule's four members
@@ -543,7 +547,22 @@ void GroupPurposeMgr::Update(uint32 diff)
         for (uint32 const asker : askers)
             EndPurpose(asker, EndReason::Cancelled, 0, false);
         for (uint32 const group : persons)
+        {
+            // Groups-3 GC19: its run was not saved over the stop. It begins anew at the person's entry and word
+            uint32 const asker = _book.ByGroup(group)->asker;
+            if (_book.RunStopped(asker, Now() + sPlayerbotAIConfig.Assembly.DungeonRunSeconds))
+            {
+                Purpose const& purpose = *_book.ByAsker(asker);
+                _book.SetWord(asker,
+                              DungeonCompanyRules::Packed(DungeonCompanyRules::After(
+                                  DungeonCompanyRules::Unpacked(purpose.word), DungeonCompanyRules::Heard::Stop)));
+                Save(purpose);
+                Publish();
+                LOG_INFO("playerbots", "Group purpose: the dungeon run of {} (group {}) waits for its person anew",
+                         NameOf(asker), group);
+            }
             ApplyDungeon(group);
+        }
     }
 
     WatchPersons(Now());
@@ -2135,6 +2154,9 @@ bool GroupPurposeMgr::PassLead(uint32 groupId, uint32 person)
         return false;
 
     uint32 const from = group->GetLeaderGUID().GetCounter();
+    // Free for all is the way of the bots' own questing party, nothing the person chose
+    if (group->GetLootMethod() == FREE_FOR_ALL)
+        LootAsParty(group);
     group->ChangeLeader(guid);
     group->SendUpdate();
     EmitPerson(person, EventLog::EventType::GroupJoin, groupId, PERSON_LEAD_WORD);
@@ -2332,6 +2354,9 @@ bool GroupPurposeMgr::ApplyDungeon(uint32 groupId)
     }
     if (outcome.move == DungeonCompanyRules::Move::Reseat)
         PassDungeon(held->asker, outcome.asker);
+    // A run with a person is no part of a server stop's preparation (GC19)
+    if (Purpose const* const seated = _book.ByGroup(groupId))
+        DungeonRunMgr::Instance().NotePerson(seated->asker, withPerson);
 
     std::vector<uint32> stays;
     if (withPerson)

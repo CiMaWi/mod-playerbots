@@ -813,6 +813,21 @@ public:
         return true;
     }
 
+    // Groups-3 GC19: a server stop ended the run of a party with a person, which is not saved over it: the party is
+    // back at the set-out step, so that the person's entry and word start it anew, with a deadline of its own. False
+    // when the asker has none or its party was not all in
+    bool RunStopped(uint32_t asker, uint32_t deadline)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || it->second.kind != Kind::Dungeon || it->second.state != State::Ready ||
+            it->second.step <= SET_OUT_STEP)
+            return false;
+
+        it->second.step = SET_OUT_STEP;
+        it->second.deadline = deadline;
+        return true;
+    }
+
     // Takes the live purpose out and returns it ended with its reason; nothing when there is none (an end of an end)
     std::optional<Purpose> End(uint32_t asker, EndReason reason, uint8_t step = 0)
     {

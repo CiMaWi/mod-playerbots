@@ -549,6 +549,12 @@ void AllInRules()
               !restarted.RunStarted(2, now + 5000) && !restarted.AllIn(2) && restarted.WaitingToSetOut().empty() &&
               restarted.ByAsker(2)->deadline == now + 900,
           "a restart keeps a started run started, with its saved deadline");
+    // Groups-3 GC19: the run of a party with a person is not saved over a stop
+    Check(restarted.RunStopped(2, now + 7000) && restarted.ByAsker(2)->step == SET_OUT_STEP &&
+              restarted.ByAsker(2)->deadline == now + 7000 && !restarted.RunStopped(2, now + 9000) &&
+              !restarted.RunStopped(9, now + 9000),
+          "a stopped run is back at the set-out step, once, with a deadline of its own");
+    Check(restarted.AllIn(2) && restarted.RunStarted(2, now + 8000), "and it can be started again");
     std::optional<Purpose> const ended = book.End(2, EndReason::Done);
     Check(ended && EndCode(EndReason::Done, ended->step) == 1, "the run's steps are not an end's");
 

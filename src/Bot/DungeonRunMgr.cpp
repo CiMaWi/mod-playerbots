@@ -59,6 +59,11 @@ uint32 DungeonMap(uint32 asker)
     auto const entry = view->byAsker.find(asker);
     return entry != view->byAsker.end() ? GroupPurposeMgr::DungeonMapOf(entry->second) : 0;
 }
+
+CompanyRules::Roster RosterOf(uint32 groupId)
+{
+    return GroupPurposeMgr::RosterOf(groupId ? sGroupMgr->GetGroupByGUID(groupId) : nullptr);
+}
 }  // namespace
 
 void DungeonRunMgr::Load()
@@ -126,7 +131,8 @@ void DungeonRunMgr::Startup(uint32 now)
         if (purpose->kind == GroupPurposeRules::Kind::Dungeon)
             purposes.push_back(
                 {purpose->asker, purpose->step,
-                 purpose->step == GroupPurposeRules::RUN_STEP ? MembersOf(purpose->asker) : std::vector<uint32>()});
+                 purpose->step == GroupPurposeRules::RUN_STEP ? MembersOf(purpose->asker) : std::vector<uint32>(),
+                 CompanyRules::FirstPerson(RosterOf(purpose->group)) != 0});
 
     StartupResult const result = _book.Startup(now, _loaded, purposes);
     for (uint32 const asker : result.dropRows)
@@ -156,6 +162,12 @@ void DungeonRunMgr::Startup(uint32 now)
         // The record taken: the members it names and the seconds since the server started
         EmitRow(asker, run->record.map, "restored", static_cast<uint32>(run->record.members.size()), uptime);
     }
+    // Groups-3 GC19: a party with a person has no record. Its bots are there when the person comes back
+    for (uint32 const asker : result.waiting)
+        if (GroupPurposeRules::Purpose const* purpose = GroupPurposeMgr::Instance().ByAsker(asker))
+            for (CompanyRules::Member const& member : RosterOf(purpose->group))
+                if (member.who == CompanyRules::Who::RandomBot)
+                    logins.push_back(member.guid);
     _loaded.clear();
     if (!logins.empty())
     {
@@ -164,8 +176,9 @@ void DungeonRunMgr::Startup(uint32 now)
         std::string command = "login";
         for (uint32 const guid : logins)
             command += " " + std::to_string(guid);
-        LOG_INFO("playerbots", "Dungeon run: {} saved runs, {} purposes without a record; their members log in",
-                 result.login.size() - noRecord, noRecord);
+        LOG_INFO("playerbots",
+                 "Dungeon run: {} saved runs, {} purposes without a record, {} with a person; their members log in",
+                 result.login.size() - noRecord, noRecord, result.waiting.size());
         RandomPlayerbotMgr::HandlePlayerbotConsoleCommand(nullptr, command.c_str());
     }
     Refresh();
@@ -460,9 +473,20 @@ void DungeonRunMgr::NoteRunStarted(uint32 asker, uint32 groupId)
         if (!_book.Start(asker, member->GetMapId(), member->GetInstanceId()))
             LOG_INFO("playerbots", "Dungeon run: the run of {} is not tracked ({})", asker,
                      _book.MayStartRuns() ? "tracked already" : "a stop is being prepared");
+        NotePerson(asker, CompanyRules::FirstPerson(RosterOf(groupId)) != 0);
         return;
     }
     LOG_INFO("playerbots", "Dungeon run: the run of {} is not tracked (no member inside)", asker);
+}
+
+void DungeonRunMgr::NotePerson(uint32 asker, bool withPerson)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("DungeonRunMgr::NotePerson");
+    if (!_book.SetPerson(asker, withPerson) || !_hasDriver)
+        return;
+
+    if (auto const hook = withPerson ? _driver.unhold : _driver.hold)
+        hook(asker);
 }
 
 void DungeonRunMgr::NoteRunEnded(uint32 asker, GroupPurposeRules::EndReason end)
@@ -506,7 +530,7 @@ std::string DungeonRunMgr::Detail(uint32 asker, Book::Run const& run) const
             return saved != _savedText.end() ? saved->second : std::string();
         }
         default:
-            return std::string();
+            return run.withPerson ? "with a person" : std::string();
     }
 }
 

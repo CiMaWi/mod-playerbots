@@ -1741,6 +1741,14 @@ void PersonButtonRules()
         Check(LeavesKeyToPerson(row.selfBot, row.otherPersonMaster, row.personInGroup) == row.leaves,
               std::string("key: ") + row.name);
 }
+
+// Groups-3 GC19: what a bot would only sell is left to a person that can use it
+void RollRules()
+{
+    Check(LeavesRoll(false, false, true), "roll: only the person can use it, the bot passes");
+    Check(!LeavesRoll(true, false, true) && !LeavesRoll(false, true, true) && !LeavesRoll(false, false, false),
+          "roll: a need, an item of the bot's own use and one nobody uses stay the bot's vote");
+}
 }  // namespace
 
 int main()
@@ -1767,6 +1775,7 @@ int main()
     JoinTable();
     AimRules();
     PersonButtonRules();
+    RollRules();
     std::cout << "company-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }
