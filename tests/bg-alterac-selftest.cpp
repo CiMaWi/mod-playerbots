@@ -198,15 +198,12 @@ void TestTowers()
         field.CaptainCalls = calls;
         last = Tasks(state, field);
         all = Find(last, TaskKind::Relieve, OUR_TOWER);
-        Check(all && all->Wanted == 5, "our captain's call does not change what a tower gets");
+        Check(all && all->Wanted == 5, "our captain's call does not bring the end nearer for a tower");
         Check(static_cast<bool>(Find(last, TaskKind::Relieve, Alterac::OUR_CAPTAIN)) == calls, "but he gets help");
     }
     field.OurCaptain.reset();
     field.CaptainCalls = false;
     field.Left = 100;
-    field.Ours[1] = other;
-    field.OurCaptain.reset();
-    field.CaptainCalls = false;
     field.Theirs[0].Burnt = field.Theirs[1].Burnt = false;
     field.Ours[0].Burnt = true;
     field.Ours[0].Assault = Side::Nobody;

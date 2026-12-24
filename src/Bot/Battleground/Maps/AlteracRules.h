@@ -85,7 +85,7 @@ struct Gathering
 
 namespace Detail
 {
-constexpr float WORTH_LAST_TOWER = 80.0f;  // or our captain: near the end
+constexpr float WORTH_LAST_TOWER = 80.0f;  // near the end; our captain is worth as much then
 constexpr float WORTH_BOSS = 75.0f;
 constexpr float WORTH_OUR_CAPTAIN = 73.0f;  // his death costs more than a tower
 constexpr float WORTH_TOWER_BACK = 72.0f;
@@ -236,7 +236,7 @@ private:
     }
 
     // What is under attack counts as lost: with two towers attacked the match hangs on them earlier than with one.
-    // "More" is what else falls. Our captain's call comes and goes, so it must not decide about the towers
+    // "More" is what else falls. Our captain's call comes and goes, so it must not decide whether the end is near
     bool HangsOnIt(uint32_t more = 0) const
     {
         auto const isAttacked = [](Node const& node)
