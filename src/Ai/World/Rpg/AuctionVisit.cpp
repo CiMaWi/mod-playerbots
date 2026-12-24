@@ -1161,8 +1161,8 @@ VisitTurn AwaitListing(PlayerbotAI* botAI, Player* bot)
     return VisitTurn{VisitNext::Continue};
 }
 
-// The copper the market leaves in the purse, from the trip's needs list (ErrandNeeds, cached per trip state); without
-// a needs list nothing is spendable
+}  // namespace
+
 uint64 MarketKeptNow(PlayerbotAI* botAI)
 {
     std::shared_ptr<Planner::UpkeepIndex const> const upkeep =
@@ -1171,6 +1171,9 @@ uint64 MarketKeptNow(PlayerbotAI* botAI)
         upkeep ? NewRpgInternal::ErrandNeeds(botAI, upkeep) : nullptr;
     return needs ? UpkeepNeeds::MarketKept(needs->needs) : std::numeric_limits<uint64>::max();
 }
+
+namespace
+{
 
 // A PerfMonitor row of the buy step (map-thread microseconds since `started`)
 void RecordStep(std::string_view row, std::chrono::steady_clock::time_point started)

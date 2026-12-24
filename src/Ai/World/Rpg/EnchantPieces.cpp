@@ -14,6 +14,7 @@
 #include "AuctionIndex.h"
 #include "AuctionPricing.h"
 #include "AuctionReference.h"
+#include "AuctionVisit.h"
 #include "BankMailState.h"
 #include "DBCStores.h"
 #include "GameTime.h"
@@ -199,9 +200,8 @@ EnchantPieces::Worn EnchantPieces::Read(Player* bot, SpellInfo const* info, uint
 
 namespace
 {
-// The purse above the kept plan's reserve. A visit keeps at least that much, so no held scroll is weighed with less
-// gold than the visit that bought it had left. MarketKeptNow would compute the needs, and the perks are read for every
-// plan
+// The purse above the kept plan's reserve, for the perks: they are read for every plan, and MarketKeptNow would compute
+// the needs
 uint64 SpendableByPlan(PlayerbotAI* botAI)
 {
     Planner::GoalApply::BotGoals const* goals = botAI->planner.goals.get();
@@ -435,7 +435,10 @@ std::vector<EnchantPieces::ScrollUse> EnchantPieces::ScrollUsesOf(PlayerbotAI* b
     std::vector<ScrollUse> uses;
     if (scrolls.empty())
         return uses;
-    ScrollReader const reader(botAI);
+    // The gold a purchase is weighed with now, as the visit that bought the scroll read it: a bot without a plan yet
+    // has a purse too
+    ScrollReader const reader(botAI,
+                              AuctionRules::Spendable(botAI->GetBot()->GetMoney(), BankMail::MarketKeptNow(botAI), 0));
     std::shared_ptr<AuctionIndex::Snapshot const> const index = AuctionIndex::Current();
     std::size_t best = std::numeric_limits<std::size_t>::max();  // none yet
     for (Item* scroll : scrolls)

@@ -8320,6 +8320,7 @@ void CheckQuestChains(std::string const& root, std::ostream& file, std::string c
 // no standing asked) and by the index's own terms. The before side is a second index that says so
 void CheckVendorTerms(std::ostream& file, RecipeIndex const& index, World const& facts)
 {
+    constexpr float SLOW_EARNER = 3.0f;        // times the band's time a copper takes to earn
     constexpr float WANTED_WORTH = 100000.0f;  // copper: more than any such recipe and its materials
     std::vector<Recipe> recipes;
     for (Recipe const& recipe : index.Recipes())
@@ -8421,7 +8422,10 @@ void CheckVendorTerms(std::ostream& file, RecipeIndex const& index, World const&
         bot.level = 60;
         bot.cls = ProfessionRules::WARRIOR;
         bot.money = FLUSH_COPPER_PER_LEVEL * bot.level;
+        // a slow earner: with dear time a dearer recipe never pays
         bot.rates = RatesOf(bot.level, Planner::Goals::NEED_FLUSH);
+        bot.rates.exchange *= SLOW_EARNER;
+        bot.rates.factor *= SLOW_EARNER;
         bot.skills = {{recipe.skill, skill, std::min<std::uint32_t>(PATH_TOP, (skill / 75 + 1) * 75)}};
         bot.zones = {12, 40, 38, 44, 10, 11, 33, 405, 45, 47, 440, 51, 361, 28, 490};
         AllTools(real, bot);

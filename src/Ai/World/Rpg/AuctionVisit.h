@@ -52,6 +52,9 @@ bool BeginAuctionVisit(PlayerbotAI* botAI, AuctioneerSpot const& spot);
 // (none of them weapon or armour: no gear step). `far` (a test's start, AH3) starts the
 // visit at any distance the search finds, as an errand's visit starts wherever the stop's spot finds the bot
 bool HandleAuctionVisitCommand(ChatHandler* handler, char const* args);
+// The bot's map thread: the copper the market leaves in the purse, from the trip's needs list (ErrandNeeds, cached per
+// trip state); without a needs list nothing is spendable
+uint64 MarketKeptNow(PlayerbotAI* botAI);
 // World thread, the fixture's `grow` verb (a test seam, AH3): a bot under a test constraint whose next listing of the
 // item goes out finds its stack grown by the units right after the sell packet is queued
 void ArmAuctionGrow(Player* bot, uint32 entry, uint32 units);

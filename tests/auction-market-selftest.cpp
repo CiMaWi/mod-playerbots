@@ -3944,9 +3944,12 @@ void CheckCraftedUse(std::string const& repo)
     Check(Digest(on) == Digest(run(true, false)), "crafted use: the same seed gives the same run");
     Result const control = run(true, true, true);
     GlyphRead const forgets = ReadGlyphs(fixtures, control);
-    Check(forgets.low + forgets.high > forgets.slots,
-          "crafted use: control, buyers who forget their glyphs buy more lots than they have slots (" +
-              std::to_string(forgets.low + forgets.high) + " of " + std::to_string(forgets.slots) + ")");
+    // How many lots the makers bring depends on what else pays them, so the same market with buyers who see their
+    // glyphs is the measure
+    GlyphRead const sees = ReadGlyphs(fixtures, run(true, true));
+    Check(forgets.low + forgets.high > sees.low + sees.high,
+          "crafted use: control, buyers who forget their glyphs buy more lots than those who see them (" +
+              std::to_string(forgets.low + forgets.high) + " against " + std::to_string(sees.low + sees.high) + ")");
     std::uint64_t const cheap = SoldOf(control, DEAR_FLASK).first;
     Check(cheap > 0,
           "crafted use: control, the same flasks under their use are bought (" + std::to_string(cheap) + ")");
