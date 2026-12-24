@@ -243,11 +243,11 @@ constexpr Word LEG_WORDS[] = {{"timeout", "took too long"},
                               {"way_blocked", "the way is blocked"}};
 
 // `none` has no words: a route no tie decided names its first stop alone
-constexpr Word TIE_WORDS_SAID[] = {{"at_hand", "it is right here"},    {"under_way", "already on the way"},
-                                   {"begun", "already begun"},         {"need_train", "a trainer is there"},
-                                   {"need_sell", "a vendor is there"}, {"need_repair", "a repairer is there"},
-                                   {"need_shop", "a shop is there"},   {"yellow", "more quests to hand in"},
-                                   {"walk", "it is nearest"},          {"draw", "it felt like it"}};
+constexpr Word TIE_WORDS_SAID[] = {
+    {"at_hand", "it is right here"},      {"under_way", "already on the way"},   {"begun", "already begun"},
+    {"need_train", "a trainer is there"}, {"need_sell", "a vendor is there"},    {"need_repair", "a repairer is there"},
+    {"need_shop", "a shop is there"},     {"yellow", "more quests to hand in"},  {"walk", "it is nearest"},
+    {"draw", "it felt like it"},          {"own_area", "still work around here"}};
 
 constexpr Word LEAVE_WORDS[] = {{"rule", "better off alone"},
                                 {"activity", "something else to do"},

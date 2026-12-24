@@ -109,6 +109,7 @@ struct Depth
     // questing-4 QU48 (QU.36): the draw among equal new starts in the bot's zone (NodeRoute::Draw) over each node's
     // zone; no zones: no draw, today's route
     NodeZones const* drawZones{nullptr};
+    NodeZones const* areas{nullptr};  // planner-7 PX9: each node's area (NodeRoute::Ask::areas); null: no such key
     float drawMargin{NodeRoute::DRAW_MARGIN};
     std::uint32_t drawControlPercent{NodeRoute::DRAW_CONTROL_PERCENT};
 };
@@ -417,6 +418,8 @@ inline NodeRoute::Ask AskOf(Snapshot const& bot, RouteContext const& context, Go
     ask.pricing = listing.pricing;
     ask.meter = meter;
     ask.services = situation.wantedServices;
+    ask.area = bot.area;
+    ask.areas = depth.areas;
     ask.maxStops = depth.maxStops;
     ask.horizonMinutes = depth.horizonMinutes;
     ask.boundMinutes = depth.boundMinutes;
@@ -774,6 +777,7 @@ inline Goals::RouteBuild Builder(TravelGraph const& graph, std::shared_ptr<NodeT
         if (zones)
         {
             depth.drawZones = zones.get();
+            depth.areas = zones.get();
             depth.drawControlPercent = drawControlPercent;
         }
         // The user, 2026-12-14 (zone balance): the first numbers with the zone draws of the job's crowding snapshot
