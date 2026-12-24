@@ -20,43 +20,13 @@
 #include "ThreatManager.h"
 #include "ThreatValues.h"
 
-class FindTargetForTankStrategy : public FindNonCcTargetStrategy
-{
-public:
-    FindTargetForTankStrategy(PlayerbotAI* botAI) : FindNonCcTargetStrategy(botAI), minThreat(0) {}
-
-    void CheckAttacker(Unit* creature, ThreatManager* threatMgr) override
-    {
-        if (!creature || !creature->IsAlive())
-            return;
-
-        Player* bot = botAI->GetBot();
-        float threat = threatMgr->GetThreat(bot);
-        if (!result)
-        {
-            minThreat = threat;
-            result = creature;
-        }
-        // neglect if victim is main tank, or no victim (for untauntable target)
-        if (Unit* victim = threatMgr->CanHaveThreatList() ? threatMgr->GetCurrentVictim() : creature->GetVictim())
-        {
-            if (victim->ToPlayer() && PlayerbotAI::IsMainTank(victim->ToPlayer()))
-                return;
-        }
-        if (minThreat >= threat)
-        {
-            minThreat = threat;
-            result = creature;
-        }
-    }
-
-protected:
-    float minThreat;
-};
-
 TankTargetRules::Victim TankVictimOf(Player* bot, Unit* enemy)
 {
-    Unit* victim = enemy->CanHaveThreatList() ? enemy->GetThreatMgr().GetCurrentVictim() : enemy->GetVictim();
+    return VictimClass(bot, enemy->CanHaveThreatList() ? enemy->GetThreatMgr().GetCurrentVictim() : enemy->GetVictim());
+}
+
+TankTargetRules::Victim VictimClass(Player* bot, Unit* victim)
+{
     if (!victim)
         return TankTargetRules::Victim::None;
     if (victim == bot)

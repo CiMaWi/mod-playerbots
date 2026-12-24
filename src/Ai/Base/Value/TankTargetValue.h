@@ -16,6 +16,8 @@ class Unit;
 
 // Whom the enemy attacks, as the tank counts it; TankTargetRules::Lost on it says whether the enemy is lost
 TankTargetRules::Victim TankVictimOf(Player* bot, Unit* enemy);
+// The same for a victim already known
+TankTargetRules::Victim VictimClass(Player* bot, Unit* victim);
 
 class TankTargetValue : public RtiTargetValue
 {

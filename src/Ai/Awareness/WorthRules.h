@@ -484,8 +484,9 @@ inline PricedUnit PricedOf(Seen const& unit)
 // The fight's price squared (thousandths squared), W^2 times the health it costs. Each acting enemy costs its strength
 // for as long as it lives, killed one after another in the order by health share, lowest first: of all orders the one
 // that costs least, so neither the input's order nor a rise of one enemy's health can lower it. The bot itself kills
-// the lowest absolute health first (DpsTargetValue), the same order for enemies of equal maximum health. An enemy that
-// cannot act comes after them, for its own kill alone; when it acts again the fight is judged again
+// by CreatureTargetRules, whose last place is the most damage for the health left: the same order for enemies of equal
+// maximum health and damage. An enemy that cannot act comes after them, for its own kill alone; when it acts again the
+// fight is judged again
 inline double PriceSquared(PricedUnit const* units, std::size_t count)
 {
     std::array<PricedUnit, PICTURE_SIZE> sorted{};

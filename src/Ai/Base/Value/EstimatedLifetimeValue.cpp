@@ -18,18 +18,30 @@
 #include "ReachRule.h"
 #include "SharedDefines.h"
 
-float EstimatedLifeSeconds(PlayerbotAI* botAI, Unit* target, bool othersOnly)
+LifeReading ReadLife(PlayerbotAI* botAI)
 {
     AiObjectContext* const context = botAI->GetAiObjectContext();
+    LifeReading reading;
     EstimatedGroupDpsValue* const group =
         dynamic_cast<EstimatedGroupDpsValue*>(context->GetValue<float>("estimated group dps"));
     if (!group)
-        return std::numeric_limits<float>::infinity();
-    float const total = group->Get();
-    float const others = total - group->OwnDps();
-    return LifeRules::Seconds(static_cast<float>(target->GetHealth()), othersOnly ? others : total,
-                              target->IsCharmedOwnedByPlayerOrPlayer(), others > 0.0f,
-                              context->GetValue<uint8>("attacker count")->Get());
+        return reading;
+    reading.groupDps = group->Get();
+    reading.othersDps = reading.groupDps - group->OwnDps();
+    reading.attackers = context->GetValue<uint8>("attacker count")->Get();
+    return reading;
+}
+
+float EstimatedLifeSeconds(LifeReading const& reading, Unit* target, bool othersOnly)
+{
+    return LifeRules::Seconds(static_cast<float>(target->GetHealth()),
+                              othersOnly ? reading.othersDps : reading.groupDps,
+                              target->IsCharmedOwnedByPlayerOrPlayer(), reading.othersDps > 0.0f, reading.attackers);
+}
+
+float EstimatedLifeSeconds(PlayerbotAI* botAI, Unit* target, bool othersOnly)
+{
+    return EstimatedLifeSeconds(ReadLife(botAI), target, othersOnly);
 }
 
 float EstimatedLifetimeValue::Calculate()

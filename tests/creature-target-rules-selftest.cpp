@@ -133,6 +133,9 @@ void TestHealers()
     Takes(Enemy(1), Heals(30.0f, 110.0f), "faster than it heals, but not clearly: not the healer");
     Takes(Enemy(1), Heals(30.0f, 25.0f), "slower than it heals: not the healer");
     Takes(Enemy(1), Heals(CreatureHealRules::HEAL_UNREAD, 2000.0f), "an unread amount: no healer first");
+    Takes(Enemy(1, 10.0f), Heals(20.0f), "no tank: the most damage for health before one that heals", false);
+    Takes(With(Heals(20.0f), [](Facts& each) { each.dps = 20.0f; }), Enemy(1),
+          "no tank: one that heals comes first by its damage for health alone", false);
 }
 
 void TestHold()
@@ -163,7 +166,7 @@ int ByPlace(Facts const& left, Facts const& right, bool tank)
         (left.dying || left.fleeing) - (right.dying || right.fleeing),
         tank ? 0 : left.inReach - right.inReach,
         rank(left.victim) - rank(right.victim),
-        heals(left) - heals(right),
+        tank ? heals(left) - heals(right) : 0,
     };
     for (int const difference : differences)
         if (difference)
@@ -261,7 +264,7 @@ struct Tally
     int picks = 0;
     int changes = 0;
     int healers = 0;       // a healer named first for its healing
-    int healersLeft = 0;   // a healer that is not clearly outpaced, among the enemies
+    int healersLeft = 0;   // a healer named first for something else
     int agreed = 0;        // pairs of bots compared
     int apart = 0;         // of them on two nearly equal enemies
     int disagreement = 0;  // (a), (d)
@@ -332,7 +335,7 @@ void Fight(Random& random, bool alike, Tally& tally)
             present[bot] = guid;
             ++tally.picks;
             Facts const& now = seen[bot][chosen[bot]];
-            bool const outpaced = now.healsPerS > 1.0f && groupDps > 4.0f * now.healsPerS;
+            bool const outpaced = tank && now.healsPerS > 1.0f && groupDps > 4.0f * now.healsPerS;
             tally.healers += outpaced;
             tally.healersLeft += now.healsPerS > 1.0f && !outpaced;
             std::size_t const old = indexOf(before[bot]);
@@ -407,8 +410,8 @@ void TestFights()
         for (int fight = 0; fight < 40000; ++fight)
             Fight(random, alike, tally);
         std::printf(
-            "%s: %d fights (%d of two or three without a tank), %d picks, %d changes, healer first %d, not outpaced "
-            "%d, %d pairs, %d apart on near equals\n",
+            "%s: %d fights (%d of two or three without a tank), %d picks, %d changes, healer first %d, for "
+            "something else %d, %d pairs, %d apart on near equals\n",
             alike ? "one view" : "own views", tally.fights, tally.withoutTank, tally.picks, tally.changes,
             tally.healers, tally.healersLeft, tally.agreed, tally.apart);
         Check(!tally.disagreement, "(a), (d): no two bots apart on enemies that are not nearly equal");
