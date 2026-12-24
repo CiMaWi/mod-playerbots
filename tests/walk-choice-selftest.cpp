@@ -2720,6 +2720,44 @@ void PlayersByHand()
     }
     ++world;
     {
+        // A search cut short does not say that no way leads past: asked again, it finds one, or is none the fourth time
+        Met met;
+        met.Step();
+        met.Passes();
+        met.told.result = Result::Bounds;
+        met.Asks();
+        Check(K3, met.out.why == Why::CutShort && !met.out.straight, "straight on after a search cut short");
+        met.told.result = Result::Round;
+        met.Asks();
+        Check(K3, met.out.answer == Answer::Round && !met.out.straight, "no way past after a search cut short",
+              static_cast<float>(met.out.answer));
+
+        Met never;
+        never.Step();
+        never.Passes();
+        never.told.result = Result::Bounds;
+        never.Asks();
+        int const first = never.told.searches;
+        std::uint32_t const passed = never.UntilStraight();
+        Check(K3, never.told.searches - first == CUT_SHORT_MAX - 1 && passed <= CUT_SHORT_MAX * WATCH_MS,
+              "four searches cut short do not end in straight on", static_cast<float>(passed));
+
+        // ... also with a way found between them
+        Met now;
+        now.Step();
+        now.Passes();
+        int cuts = 0;
+        for (int asked = 0; asked < 20 && !now.out.straight; ++asked)
+        {
+            now.told.result = asked % 2 ? Result::Round : Result::Bounds;
+            now.Asks();
+            cuts += now.out.why == Why::CutShort;
+        }
+        Check(K3, now.out.straight && cuts == CUT_SHORT_MAX, "a pass goes on over searches cut short",
+              static_cast<float>(cuts));
+    }
+    ++world;
+    {
         // A way round that the bot does not get along
         Met met;
         met.told.result = Result::Round;
@@ -3812,7 +3850,7 @@ struct PlayerRow
     SteeringRules::Mutant known = SteeringRules::Mutant::None;
 };
 
-constexpr std::array<PlayerRow, 18> PLAYER_MUTANTS{{
+constexpr std::array<PlayerRow, 19> PLAYER_MUTANTS{{
     {Mutant::PlayerUnseen, "walks through a player's circle behind a wall", K1},
     {Mutant::PlayerClocksRun, "runs its clocks while a player shuts the route", K2},
     {Mutant::PlayerNoReason, "answers a player as a creature", K2},
@@ -3821,6 +3859,7 @@ constexpr std::array<PlayerRow, 18> PLAYER_MUTANTS{{
     {Mutant::PlayerAtUnitLeftOut, "waits for a unit in a player's circle", K2},
     {Mutant::PassHeld, "runs no clock on the way past", K3},
     {Mutant::PassNeverStraight, "never goes straight on", K3},
+    {Mutant::StraightWhenCutShort, "goes straight on when a search was cut short", K3},
     {Mutant::FightsInReach, "fights in a player's reach", K4},
     {Mutant::PastInReach, "runs past a creature in a player's reach", K4},
     {Mutant::PastThePlayer, "runs past a player", K4},

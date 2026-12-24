@@ -92,6 +92,7 @@ enum class Mutant : std::uint8_t
     PlayerAtUnitLeftOut,
     PassHeld,
     PassNeverStraight,
+    StraightWhenCutShort,
     FightsInReach,
     PastInReach,
     PastThePlayer,
@@ -233,6 +234,7 @@ struct WalkState
     std::uint8_t roundTurns = 0;
     WayRoundRules::Spot roundFrom;
     WayRoundRules::Spot roundAt;
+    std::uint8_t passCuts = 0;  // the searches cut short since it passes that player
 };
 
 // The answer and the numbers that decided it. The way of `round`, `fight` and `run_past`, its edges and the cost of the
@@ -956,10 +958,18 @@ private:
         return false;
     }
 
-    // The bot passes the players that shut the route, and the way past them is none or leads nowhere
+    // The bot passes the players that shut the route, and the way past them is none or leads nowhere. A search cut
+    // short says neither: it is asked again, but CUT_SHORT_MAX of them in one pass are no way
     void GoStraight(bool struck)
     {
-        _straight = _given.passes && _leader && (struck || _s.answer == Answer::Wait || _s.answer == Answer::GiveUp);
+        if (!_given.passes)
+            _s.passCuts = 0;
+        bool unknown = _given.passes && _leader && _s.why == Why::CutShort && ++_s.passCuts < CUT_SHORT_MAX;
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        unknown = unknown && !Is(Mutant::StraightWhenCutShort);
+#endif
+        _straight = _given.passes && _leader && !unknown &&
+                    (struck || _s.answer == Answer::Wait || _s.answer == Answer::GiveUp);
 #ifdef WALK_CHOICE_RULES_MUTANTS
         _straight = _straight && !Is(Mutant::PassNeverStraight);
 #endif
