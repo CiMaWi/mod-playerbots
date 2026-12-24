@@ -127,6 +127,9 @@ public:
     // bot has opened the window `trade [as=<test player>] offer <copper>` sets that money and accepts
     static bool HandleShareCommand(ChatHandler* handler, char const* args);
     static bool HandleTradeCommand(ChatHandler* handler, char const* args);
+    // Groups-3 GC19: `loot [as=<test player>] free|round|group|need`: the group's leader sets the loot method, as the
+    // client's menu does (CMSG_LOOT_METHOD, the threshold kept)
+    static bool HandleLootCommand(ChatHandler* handler, char const* args);
     // Queues a 2v2 arena (rated: in a 2v2 team with the character, founded if missing) grouped with a character;
     // "leave" leaves the queue. The test player accepts every battleground invite
     static bool HandleArenaQueueCommand(ChatHandler* handler, char const* args);
@@ -177,6 +180,7 @@ private:
         bool Share(ChatHandler* handler, uint32 questId);
         bool Trade(ChatHandler* handler, std::string const& botName);
         bool TradeOffer(ChatHandler* handler, uint32 copper);
+        bool Loot(ChatHandler* handler, std::string const& word);
         bool ArenaQueue(ChatHandler* handler, std::string const& partnerName, bool rated);
         bool OpenReadyCheck(ChatHandler* handler, std::string const& target);
         void Update(uint32 diff);

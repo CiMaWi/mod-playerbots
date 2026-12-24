@@ -72,9 +72,27 @@ Planner::SharedSlot<GroupPurposeMgr::View> viewSlot;
 constexpr uint32 PASS_MS = 1000;
 constexpr char const* CHECK_USAGE =
     "GROUP check: wants <bot> members=N purpose=<kind>|none state=<state> roles=<tanks>/<healers>/<damage> "
-    "inside=<map>/<n> leader=<name> master=none finder=<finder state> role=<finder role>";
+    "inside=<map>/<n> leader=<name> loot=free|round|master|group|need master=none finder=<finder state> "
+    "role=<finder role>";
 
 uint32 Now() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
+
+char const* LootWord(LootMethod method)
+{
+    switch (method)
+    {
+        case FREE_FOR_ALL:
+            return "free";
+        case ROUND_ROBIN:
+            return "round";
+        case MASTER_LOOT:
+            return "master";
+        case NEED_BEFORE_GREED:
+            return "need";
+        default:
+            return "group";
+    }
+}
 
 ObjectGuid PlayerGuid(uint32 counter) { return ObjectGuid::Create<HighGuid::Player>(counter); }
 
@@ -2895,8 +2913,10 @@ bool GroupPurposeMgr::HandleCheckCommand(ChatHandler* handler, char const* args)
     auto const [name, rest] = SplitName(args);
     // Groups-2 GR12a: leader=<name> (the group's leader) and master=none (the bot's master, as the bridge state reads
     // it) are the company's words; the others are the rules' (ParseCheck). Groups-3 GC12: finder=<state> (the group's
-    // state in the dungeon finder) and role=<role> (the bot's own role there, `none` before a role check ended)
+    // state in the dungeon finder) and role=<role> (the bot's own role there, `none` before a role check ended). GC19:
+    // loot=<method> (the group's loot method)
     std::string leaderWant;
+    std::string lootWant;
     std::string finderWant;
     std::string roleWant;
     bool masterNone = false;
@@ -2905,6 +2925,8 @@ bool GroupPurposeMgr::HandleCheckCommand(ChatHandler* handler, char const* args)
     {
         if (word.rfind("leader=", 0) == 0)
             leaderWant = std::string(word.substr(7));
+        else if (word.rfind("loot=", 0) == 0)
+            lootWant = std::string(word.substr(5));
         else if (word.rfind("finder=", 0) == 0)
             finderWant = std::string(word.substr(7));
         else if (word.rfind("role=", 0) == 0)
@@ -2965,6 +2987,9 @@ bool GroupPurposeMgr::HandleCheckCommand(ChatHandler* handler, char const* args)
     std::string const leader = group ? NameOf(group->GetLeaderGUID().GetCounter()) : std::string("none");
     if (!leaderWant.empty() && leader != leaderWant)
         gap("leader want " + leaderWant + " got " + leader);
+    std::string const loot(group ? LootWord(group->GetLootMethod()) : "none");
+    if (!lootWant.empty() && loot != lootWant)
+        gap("loot want " + lootWant + " got " + loot);
     std::string const finder(FinderStateWord(sLFGMgr->GetState(group ? group->GetGUID() : bot->GetGUID())));
     if (!finderWant.empty() && finder != finderWant)
         gap("finder want " + finderWant + " got " + finder);

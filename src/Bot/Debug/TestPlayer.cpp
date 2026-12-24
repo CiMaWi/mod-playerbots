@@ -1471,6 +1471,46 @@ bool TestPlayerMgr::HandleTradeCommand(ChatHandler* handler, char const* args)
     return character->Trade(handler, word);
 }
 
+bool TestPlayerMgr::HandleLootCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    std::string word;
+    in >> word;
+    return character->Loot(handler, word);
+}
+
+bool TestPlayerMgr::Character::Loot(ChatHandler* handler, std::string const& word)
+{
+    static std::map<std::string, LootMethod> const methods = {
+        {"free", FREE_FOR_ALL}, {"round", ROUND_ROBIN}, {"group", GROUP_LOOT}, {"need", NEED_BEFORE_GREED}};
+    auto const method = methods.find(word);
+    if (method == methods.end())
+        return Fail(handler, "Usage: .playerbots testplayer loot [as=<test player>] free|round|group|need");
+
+    Player* player = OnlinePlayer();
+    Group* group = player ? player->GetGroup() : nullptr;
+    if (!group)
+        return Fail(handler, Acore::StringFormat("Test player {} is in no group", _name));
+
+    WorldPacket packet(CMSG_LOOT_METHOD, 4 + 8 + 4);
+    packet << uint32(method->second) << ObjectGuid::Empty << uint32(group->GetLootThreshold());
+    _session->HandleLootMethodOpcode(packet);
+    // The core drops a choice it does not allow (no leader, a finder group) without a word
+    if (group->GetLootMethod() != method->second)
+        return Fail(handler, Acore::StringFormat("Test player {} may not set the loot method", _name));
+
+    handler->PSendSysMessage("Test player {} set the loot method {}", _name, word);
+    return true;
+}
+
 bool TestPlayerMgr::Character::Share(ChatHandler* handler, uint32 questId)
 {
     Player* player = OnlinePlayer();
