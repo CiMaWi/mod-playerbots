@@ -112,11 +112,7 @@ void TestOpening()
 
     Alterac::Field graveyardFirst = Opening();
     graveyardFirst.Theirs[0].Tower = false;
-    Alterac::Rules towers;
-    Check(Find(Tasks(Army(40, {0, 0}), graveyardFirst, towers), TaskKind::Take, FIRST_TOWER),
-          "in the order of the way");
-    towers.TowersFirst = true;
-    Check(Find(Tasks(Army(40, {0, 0}), graveyardFirst, towers), TaskKind::Take, FIRST_TOWER + 1), "or a tower first");
+    Check(Find(Tasks(Army(40, {0, 0}), graveyardFirst), TaskKind::Take, FIRST_TOWER), "in the order of the way");
 }
 
 void TestTowers()
@@ -164,7 +160,9 @@ void TestTowers()
     last = Tasks(state, field, few);
     all = Find(last, TaskKind::Relieve, OUR_TOWER);
     Check(all && all->Wanted == 5, "without that rule five go");
-    field.Theirs[0].Burnt = field.Theirs[1].Burnt = true;
+    for (Alterac::Node& node : field.Theirs)
+        node.Burnt = true;
+
     last = Tasks(state, field);
     all = Find(last, TaskKind::Relieve, OUR_TOWER);
     Task const* const boss = Find(last, TaskKind::BossGroup, Alterac::BOSS);
@@ -233,29 +231,6 @@ void TestTowers()
     tasks = Tasks(Army(40, {500, 0}), field, rules);
     Check(Find(tasks, TaskKind::Relieve, OUR_TOWER) && Find(tasks, TaskKind::Relieve, OUR_GRAVEYARD),
           "two places, two groups");
-    rules.RecallsAsOne = true;
-    tasks = Tasks(Army(40, {500, 0}), field, rules);
-    Task const* const together = Find(tasks, TaskKind::Relieve, OUR_TOWER);
-    Check(together && together->Wanted == 12 && !Find(tasks, TaskKind::Relieve, OUR_GRAVEYARD),
-          "as one: all of them for the tower first");
-    state = Army(40, {500, 0});
-    state.Enemies = [](Point const& at) { return Crowd{static_cast<uint8_t>(at.X < 50 ? 20 : 0), 0, 0, 0}; };
-    tasks = Tasks(state, field, rules);
-    Check(Find(tasks, TaskKind::Relieve, OUR_TOWER) && Find(tasks, TaskKind::Relieve, OUR_TOWER)->Wanted == 21,
-          "as one: also against half their side");
-    field.Ours[0].Owner = Side::Them;
-    field.Ours[0].Assault = Side::Us;
-    tasks = Tasks(Army(40, {500, 0}), field, rules);
-    Check(Find(tasks, TaskKind::HoldAssault, OUR_TOWER) && Find(tasks, TaskKind::Relieve, OUR_GRAVEYARD),
-          "as one: who holds a place on its way back to us stays");
-    field.Ours[0] = field.Ours[1];
-    field.Ours[0].Id = OUR_TOWER;
-    field.Ours[0].Assault = Side::Nobody;
-    field.Ours[0].Owner = Side::Them;
-    field.Ours[0].TurnsAtMs = 0;
-    tasks = Tasks(Army(40, {500, 0}), field, rules);
-    Check(Find(tasks, TaskKind::Relieve, OUR_GRAVEYARD) && !Find(tasks, TaskKind::Relieve, OUR_TOWER),
-          "as one: before one that is lost already comes one that can still be reached");
 }
 
 void TestBoss()
@@ -264,9 +239,14 @@ void TestBoss()
     field.Middle.Owner = Side::Us;
     field.MineIsOurs = true;
     field.Theirs[0].Burnt = field.Theirs[1].Burnt = true;
+    Check(!Find(Tasks(Army(40, {1200, 0}), field), TaskKind::BossGroup, Alterac::BOSS),
+          "two of their towers still help him");
+    for (Alterac::Node& node : field.Theirs)
+        node.Burnt = true;
+
     std::vector<Task> tasks = Tasks(Army(40, {1200, 0}), field);
     Task const* boss = Find(tasks, TaskKind::BossGroup, Alterac::BOSS);
-    Check(boss && Straight(boss->At, field.Rally) < 1, "with two towers burnt the side gathers before him");
+    Check(boss && Straight(boss->At, field.Rally) < 1, "with their towers burnt the side gathers before him");
     Check(boss && boss->Wanted == 40 && !Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN), "all of it");
     field.Rally = {1969, 0};
     SideState half = Army(40, {1200, 0});
@@ -285,25 +265,7 @@ void TestBoss()
     field.Boss.reset();
     Check(!Find(Tasks(Army(40, {1200, 0}), field), TaskKind::BossGroup, Alterac::BOSS), "he is dead");
 }
-void TestFirm()
-{
-    Alterac::Field field = Opening();
-    field.Captain.reset();
-    field.Theirs[0].Assault = Side::Us;
-    field.Theirs[0].TurnsAtMs = 200000;
-    Alterac::Rules rules;
-    rules.Window = 1;
-    std::vector<Task> tasks = Tasks(Army(40, {1000, 0}), field, rules);
-    Check(Find(tasks, TaskKind::Take, FIRST_TOWER + 1), "without the rule they go on at once");
-    rules.FirmYards = 50.0f;
-    tasks = Tasks(Army(40, {1000, 0}), field, rules);
-    Task const* const held = Find(tasks, TaskKind::HoldAssault, FIRST_TOWER);
-    Check(!Find(tasks, TaskKind::Take, FIRST_TOWER + 1), "firm: nobody goes far on before the place has turned");
-    Check(held && held->Wanted > 30 && Hands(tasks) == 40, "firm: all who are free stay there");
-    rules.FirmYards = 150.0f;
-    tasks = Tasks(Army(40, {1000, 0}), field, rules);
-    Check(Find(tasks, TaskKind::Take, FIRST_TOWER + 1), "firm: a place close by is taken meanwhile");
-}
+
 void TestCaptain()
 {
     Alterac::Field field = Opening();
@@ -458,7 +420,6 @@ void TestOurCaptain()
 int main()
 {
     TestOpening();
-    TestFirm();
     TestCaptain();
     TestOurCaptain();
     TestLastTower();
