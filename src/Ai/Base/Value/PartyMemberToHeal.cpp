@@ -11,6 +11,8 @@
 #include <limits>
 #include <string_view>
 
+#include "BattlegroundEY.h"
+#include "BattlegroundWS.h"
 #include "BotTactics.h"
 #include "CombatRecord.h"
 #include "GroupClaimsBot.h"
