@@ -7010,6 +7010,22 @@ int main()
         EndRun(unjudged, LOG);
         Check(!progressed.stallRow && unjudged.stallRow && !unjudged.stallRow->judged,
               "XP gained writes no stall; a run that ended with no judged end stalls with no outcome");
+        BotGoals empty;
+        start(empty, GoalKind::Fish);
+        EndRun(empty, LOG, 100);
+        BotGoals catching;
+        start(catching, GoalKind::Fish);
+        GoalApply::NoteCatch(catching);
+        EndRun(catching, LOG, 100);
+        bool const fishing =
+            empty.stallRow && !MayStart(empty, KEY, LOG) && !catching.stallRow && !MayStart(catching, KEY, LOG);
+        start(catching, GoalKind::Grind);
+        catching.stalled.reset();
+        GoalApply::NoteCatch(catching);
+        EndRun(catching, LOG, 100);
+        Check(fishing && catching.stallRow,
+              "a fishing run with a catch blocks its water and writes no stall row; without one it writes it; the "
+              "next run forgets the catch and another kind takes none (PX.11)");
     }
 
     // AW38b (awareness, Batch K3): a run whose status ended with Danger (a risen bot gave up its goal and left) blocks

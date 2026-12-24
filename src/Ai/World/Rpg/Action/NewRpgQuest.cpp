@@ -1432,10 +1432,10 @@ std::optional<Planner::QuestOrderEnd> QuestGiveUp::OrderEnded(PlayerbotAI* botAI
         NewRpgHelpers::LogAccept take(bot);
         auto const atGiver = [bot, &spots](uint32 questId)
         { return Planner::QuestFieldExec::AtGiver(spots, questId, bot->GetPositionX(), bot->GetPositionY()); };
-        auto const mayTake = [&take](uint32 questId)
+        auto const mayTake = [&take, bot](uint32 questId)
         {
             Quest const* const quest = sObjectMgr->GetQuestTemplate(questId);
-            return quest && take.Allows(quest);
+            return quest && take.Allows(quest) && bot->CanAddQuest(quest, false);
         };
         for (uint32 const questId : Planner::QuestFieldExec::RefusedTakes(run, *own, atGiver, mayTake))
         {

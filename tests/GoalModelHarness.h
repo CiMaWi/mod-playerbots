@@ -5432,8 +5432,8 @@ inline void SessionTripStops(std::vector<Check>& checks)
     Situation alone = Base(15);
     alone.nodes = {herbs(71, 0, 0.0f, 0.0f)};
     GoalPlan const lap = Goals::PlanGoals(bot, RouteContext{}, alone);
-    std::uint32_t const tripFirst = trip.gatherStops.empty() ? 0 : trip.gatherStops.front();
-    std::uint32_t const lapFirst = lap.gatherStops.empty() ? 0 : lap.gatherStops.front();
+    std::uint32_t const tripFirst = trip.CircuitOf(83) ? 83 : 0;
+    std::uint32_t const lapFirst = lap.CircuitOf(71) ? 71 : 0;
     bool const chosenTrip =
         trip.ranked.session && trip.ranked.session->verdict.chosen && trip.ranked.session->chosen.zone == 40;
     Add(checks,
@@ -5510,8 +5510,7 @@ inline void SessionLineZone(std::vector<Check>& checks)
     GoalPlan const elsewhere = replan(circuit(93, HERBALISM, 41));
     GoalPlan const otherLine = replan(circuit(95, MINING, 40));
     Option const* keptOption = marked(kept);
-    bool const keptMarked =
-        keptOption && keptOption->target == 91 && !kept.gatherStops.empty() && kept.gatherStops.front() == 91;
+    bool const keptMarked = keptOption && keptOption->target == 91 && kept.CircuitOf(91);
     // the old rule compared the first stop alone: a goal without its line and zone holds 91 not
     bool const mutant =
         !Goals::SessionHolds(Goals::SessionGoal{goal.kind, goal.target}, GoalKind::Gather, 91, HERBALISM, 40);

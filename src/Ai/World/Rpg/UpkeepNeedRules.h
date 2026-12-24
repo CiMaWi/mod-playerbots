@@ -1324,9 +1324,9 @@ void AddProfessions(NeedList& list, UpkeepIndex const& index, Snapshot const& sn
         {
             // A recipe a vendor sells (WR14b): a stock need of its recipe item that the shop buys as it buys a tool;
             // the maintenance's recipe use learns it once it is in the bags (held: no need)
-            bool const held =
-                std::any_of(snapshot.stock.begin(), snapshot.stock.end(), [&purchase](Planner::StockItem const& entry)
-                            { return entry.item == purchase.item && entry.count; });
+            bool const held = std::any_of(snapshot.materials.begin(), snapshot.materials.end(),
+                                          [&purchase](Planner::MaterialHeld const& entry)
+                                          { return entry.item == purchase.item && entry.bags + entry.bank > 0; });
             VendorOffer const* offer = held ? nullptr : NamedOffer(index, snapshot, UpkeepStock::Tool, purchase.item);
             if (!offer || !offer->buyPrice)
                 continue;

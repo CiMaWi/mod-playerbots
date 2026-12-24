@@ -467,28 +467,28 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                 RpgStatus::Start(botAI, std::move(gather), word);
                 return true;
             }
-            bool const circuit = plan && !plan->gatherStops.empty() && plan->gatherStops.front() == goal.target;
+            Goals::GoalPlan::GatherCircuit const* const circuit = plan ? plan->CircuitOf(goal.target) : nullptr;
             uint32 creatures = 0;
             if (circuit)
             {
-                gather.circuit.assign(plan->gatherStops.begin(), plan->gatherStops.end());
-                gather.laps = std::max<uint32>(plan->gatherLaps, 1);
+                gather.circuit.assign(circuit->stops.begin(), circuit->stops.end());
+                gather.laps = std::max<uint32>(circuit->laps, 1);
                 creatures = static_cast<uint32>(
-                    std::count_if(plan->gatherStops.begin(), plan->gatherStops.end(), Gather::IsCreatureStop));
+                    std::count_if(circuit->stops.begin(), circuit->stops.end(), Gather::IsCreatureStop));
                 // The span the observed rate counts (WPC13b): its zone and way as the circuit row names them
                 gather.spanStartMs = std::max<uint32>(getMSTime(), 1);
                 gather.span.zone = bot->GetZoneId();
                 gather.span.way =
-                    GatherRate::WayOf(static_cast<uint32>(plan->gatherStops.size()), plan->gatherHerbStops, creatures);
-                gather.visit = PlaceFeed::Begin(bot, PlaceOfLap(plan->gatherStops, plan->gatherHerbStops));  // EC36b
+                    GatherRate::WayOf(static_cast<uint32>(circuit->stops.size()), circuit->herbStops, creatures);
+                gather.visit = PlaceFeed::Begin(bot, PlaceOfLap(circuit->stops, circuit->herbStops));  // EC36b
             }
             RpgStatus::Start(botAI, std::move(gather), word);
             if (circuit)
                 WorldLog::Decision(
                     bot, WorldLogFormat::DecisionKind::Profession, Professions::ChoiceWord(Professions::Choice::Gather),
-                    Professions::ReasonWord(Professions::Reason::Circuit), static_cast<float>(plan->gatherStops.size()),
-                    {{"laps", static_cast<float>(std::max<uint32>(plan->gatherLaps, 1))},
-                     {"herbs", static_cast<float>(plan->gatherHerbStops)},
+                    Professions::ReasonWord(Professions::Reason::Circuit), static_cast<float>(circuit->stops.size()),
+                    {{"laps", static_cast<float>(std::max<uint32>(circuit->laps, 1))},
+                     {"herbs", static_cast<float>(circuit->herbStops)},
                      {"creatures", static_cast<float>(creatures)}},
                     goal.target);
             if (circuit)

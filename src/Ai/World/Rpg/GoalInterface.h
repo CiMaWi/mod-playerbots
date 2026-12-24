@@ -846,6 +846,7 @@ struct Run
     std::uint64_t startGain{0};  // the bot's copper plus its bag items' count at the start (Planner GainNow)
     bool gainCounts{false};      // GainIsProgress(kind): a gain of them is progress
     bool danger{false};          // its judged last outcome is Danger (NoteStatusEnd, AW38b): kept until the run ends
+    bool caught{false};          // a fishing trip of it caught something (NoteCatch): its block writes no stall row
 };
 
 // A stall EndRun recorded, until the planner writes its event row (GoalStalled): the goal's kind and what last
@@ -2803,6 +2804,13 @@ inline bool MissedWaits(BotGoals const& goals, Active const& goal, std::uint8_t 
 // changed log still lifts every stall (LiftStalls). A run marked by Danger (AW38b) stalls whatever it gained and
 // whatever ended its later statuses, at the log of its end. A route's run never stalls here: its failed orders are
 // remembered by their nodes (EndOrder, FailOrder), and its orders' ends in place fail it (EndInPlace)
+// A fishing trip with a catch is no stall (PX.11): the pause at that water stays, but no row is written for it
+inline void NoteCatch(BotGoals& goals)
+{
+    if (goals.run.running && goals.run.kind == Goals::GoalKind::Fish)
+        goals.run.caught = true;
+}
+
 inline void EndRun(BotGoals& goals, std::uint64_t log, std::uint64_t xp, std::uint32_t nowMs, std::uint32_t blockMs,
                    std::uint64_t gain = 0)
 {
@@ -2822,7 +2830,7 @@ inline void EndRun(BotGoals& goals, std::uint64_t log, std::uint64_t xp, std::ui
     ProgressMark const start{goals.run.startLog, goals.run.startXp, goals.run.startGain};
     if (!danger && (outside || MarkProgressed(start, {log, xp, gain}, goals.run.xpCounts, goals.run.gainCounts)))
         return;
-    if (BlockKey(goals, goals.run.key, log, nowMs, blockMs))
+    if (BlockKey(goals, goals.run.key, log, nowMs, blockMs) && !goals.run.caught)
         goals.stallRow = StallRow{goals.run.kind, goals.run.judged, goals.run.lastOutcome, goals.run.lastNote};
 }
 

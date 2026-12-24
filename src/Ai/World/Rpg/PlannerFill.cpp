@@ -83,6 +83,7 @@
 #include "QuestGroupRules.h"
 #include "QuestLogWalk.h"
 #include "QuestPlaceGate.h"
+#include "RandomItemMgr.h"
 #include "RandomPlayerbotMgr.h"
 #include "ReputationMgr.h"
 #include "RouteService.h"
@@ -1338,13 +1339,27 @@ void FillUpgrades(Player* bot, Snapshot& snapshot)
             InventoryResult const use = bot->CanUseItem(proto);
             if (use != EQUIP_ERR_OK && use != EQUIP_ERR_CANT_EQUIP_LEVEL_I)
                 return;
+            // The core asks a template for no armour or weapon kind; an armour's is that of the level it is worn from
+            if (proto->Class == ITEM_CLASS_WEAPON && !sRandomItemMgr.CanEquipWeapon(proto, bot->getClass()))
+                return;
+            if (proto->Class == ITEM_CLASS_ARMOR &&
+                !sRandomItemMgr.CanEquipArmorKind(proto, bot->getClass(),
+                                                  std::max<uint32>(bot->GetLevel(), proto->RequiredLevel)))
+                return;
+            static_assert(Strength::INVENTORY_SHIELD == INVTYPE_SHIELD &&
+                          Strength::INVENTORY_HOLDABLE == INVTYPE_HOLDABLE &&
+                          Strength::INVENTORY_OFF_HAND_WEAPON == INVTYPE_WEAPONOFFHAND &&
+                          Strength::SLOT_MAIN_HAND == EQUIPMENT_SLOT_MAINHAND);
+            if (Strength::OffHandTaken(worn.gear, proto->InventoryType))
+                return;
             if (!reader)
                 reader.emplace(botAI);
             if (std::optional<GearWorth::LiveInput> const input = reader->Read(proto, 0))
             {
                 std::uint32_t const itemLevel =
                     proto->ScalingStatDistribution ? Strength::ReferenceItemLevel(worn.gear.level) : proto->ItemLevel;
-                float const closed = Strength::ClosedLag(worn.gear, input->slot, itemLevel);
+                std::uint8_t const slot = Strength::RewardSlot(input->slots, input->slot);
+                float const closed = Strength::ClosedLag(worn.gear, slot, itemLevel);
                 best = std::max(best, static_cast<std::uint32_t>(std::lround(closed * Take::LAG_UNITS)));
             }
         };

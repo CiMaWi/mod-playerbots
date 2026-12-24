@@ -1763,7 +1763,7 @@ void ProfessionNeeds()
               plans->useItems[0] == SMITH_PLANS,
           "a recipe the path buys from a vendor is a due stock need of its recipe item at that vendor (WR14b)");
     Snapshot holdsPlans = crafter;
-    holdsPlans.stock.push_back({SMITH_PLANS, 1, StockBit(UpkeepStock::Tool)});
+    holdsPlans.materials.push_back({SMITH_PLANS, 1, 0});
     bool plansAgain = false;
     for (Need const& candidate : ComputeNeeds(holdsPlans, index, past).needs)
         plansAgain = plansAgain || (candidate.step == ProfessionStep::Recipe && candidate.item == SMITH_PLANS);

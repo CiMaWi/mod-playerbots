@@ -1457,7 +1457,8 @@ private:
         }
         // A lagging line's town run (economy EC42): its worth in value units; a trip of its own names no vendor, the
         // errand entry plans the run's stops (CraftTownOf there too)
-        if (townRun)
+        bool const craftHeld = _situation.questingOnly && (ownDue || atHand);
+        if (townRun && !craftHeld)
         {
             option.expected += run.worthCopper * _model.need.exchange;
             if (option.reason.empty())
@@ -1469,7 +1470,7 @@ private:
         }
         // The craft queue (professions WR14b): its net worth; a trip of its own names no vendor, the errand entry plans
         // the station stop (the craft errand's own detour rule)
-        else if (craft)
+        else if (craft && !craftHeld)
         {
             option.expected += queue.worth;
             if (option.reason.empty())
@@ -2011,10 +2012,21 @@ struct GoalPlan
     std::vector<std::pair<std::uint32_t, float>> classBonus;  // the class quests with the unlock bonus (WU20a)
     std::vector<ClassQuests::Due> classFailed;  // failed doable class quests: the map thread completes them (WU21a)
     RoutePlan route;                            // the quest route (questing WQ18a)
-    // The gather circuit offered (professions WR13b): its stops in walk order, herb stops among them and laps
-    std::vector<std::uint32_t> gatherStops;
-    std::uint32_t gatherHerbStops{0};
-    std::uint32_t gatherLaps{1};
+    // The circuits of the gather goals the plan may start (professions WR13b): each ranked gather option's and the
+    // variation's, whose target is the first stop
+    struct GatherCircuit
+    {
+        std::vector<std::uint32_t> stops;  // in walk order
+        std::uint32_t herbStops{0};
+        std::uint32_t laps{1};
+    };
+    std::vector<GatherCircuit> gatherCircuits;
+    GatherCircuit const* CircuitOf(std::uint32_t target) const
+    {
+        auto const it = std::find_if(gatherCircuits.begin(), gatherCircuits.end(),
+                                     [target](GatherCircuit const& one) { return one.stops.front() == target; });
+        return it != gatherCircuits.end() ? &*it : nullptr;
+    }
     // Strength SG8: the earning's circuit (Situation::earn), its stops in walk order (walked until the earning ends)
     std::vector<std::uint32_t> earnStops;
     std::uint32_t gatherRefusedItem{0};  // Situation::gatherRefusedItem: the map thread's skip row (WR20c)
@@ -2469,34 +2481,17 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
     plan.routeGaps = situation.routeGaps;
     plan.ranked = Rank(bot, situation);
     SettleOffers(plan.ranked);
-    // The circuit of the gather goal the plan may start (the executor runs it only when its first stop is the goal's
-    // target): the session's gather option, else the best ranked one, else the variation's; the first node with stops
-    // when none matches. Economy EC6b: a checkpoint offers a lap and catch-up trips side by side, so the first node
-    // need not be the chosen one
-    std::uint32_t gatherTarget = 0;
-    for (Option const& option : plan.ranked.options)
-        if (option.kind == GoalKind::Gather && (!gatherTarget || option.session))
-        {
-            gatherTarget = option.target;
-            if (option.session)
-                break;
-        }
-    if (!gatherTarget && plan.ranked.variation && plan.ranked.variation->kind == GoalKind::Gather)
-        gatherTarget = plan.ranked.variation->target;
-    GatherNode const* gatherNode = nullptr;
-    for (GatherNode const& node : situation.nodes)
-        if (!node.stops.empty() && (!gatherNode || node.stops.front() == gatherTarget))
-        {
-            gatherNode = &node;
-            if (node.stops.front() == gatherTarget)
-                break;
-        }
-    if (gatherNode)
+    // The circuit of every gather goal the plan may start: the ranked ones and the variation
+    auto const offered = [&plan](std::uint32_t target)
     {
-        plan.gatherStops = gatherNode->stops;
-        plan.gatherHerbStops = gatherNode->herbStops;
-        plan.gatherLaps = std::max<std::uint32_t>(gatherNode->laps, 1);
-    }
+        auto const is = [target](Option const& option)
+        { return option.kind == GoalKind::Gather && option.target == target; };
+        return std::any_of(plan.ranked.options.begin(), plan.ranked.options.end(), is) ||
+               (plan.ranked.variation && is(*plan.ranked.variation));
+    };
+    for (GatherNode const& node : situation.nodes)
+        if (!node.stops.empty() && offered(node.stops.front()) && !plan.CircuitOf(node.stops.front()))
+            plan.gatherCircuits.push_back({node.stops, node.herbStops, std::max<std::uint32_t>(node.laps, 1)});
     if (situation.earn)
         plan.earnStops = situation.earn->stops;
     plan.gatherRefusedItem = situation.gatherRefusedItem;
