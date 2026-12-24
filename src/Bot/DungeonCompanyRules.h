@@ -563,11 +563,11 @@ inline Waiting WaitsFor(Scene const& scene)
         return on(Wait::Members, scene.entrySeconds);
     if (scene.run == Run::Hold)
         return on(Wait::Held);
-    if (!scene.started)
-        return on(Wait::StartWord);
-    // Behind a person that goes first the party follows
+    // Behind a person that goes first the party follows, and no start is asked for
     if (scene.userLeads)
         return waiting;
+    if (!scene.started)
+        return on(Wait::StartWord);
     if (!scene.userNear)
         return on(Wait::Away);
     if (scene.userLow)
@@ -668,6 +668,7 @@ struct Asking
     uint32_t wipes = 0;                                          // of this run
     uint32_t exits = 0;                                          // how often the person left the dungeon
     CompanyRules::WishKind open = CompanyRules::WishKind::None;  // the speaker's open wish now
+    bool userLeads = false;                                      // the person goes first: no run starts
 };
 
 // What the party asks its person now: to leave, before a first or a new start. The target counts the question's
@@ -683,7 +684,7 @@ inline CompanyRules::WishNow RunWish(Asking const& asking)
     if (asking.end != Finish::None && asking.end != Finish::AskLeave)
         return {};
 
-    bool const starts = asking.allIn && !asking.started;
+    bool const starts = asking.allIn && !asking.started && !asking.userLeads;
     // A run that goes again with the person inside asks nothing, however often the party died there
     bool const leaves = asking.end == Finish::AskLeave && (!asking.started || !asking.userInside);
     if (leaves && (asking.word.leave == Leave::Unsaid || !starts))
@@ -1039,7 +1040,7 @@ inline Seen See(Watch& watch, Party const& party, Look const& look)
     watch.waitSaid = watch.waitSaid || seen.line == WAIT_FOR_YOU;
     watch.doneSaid = watch.doneSaid || seen.line == RUN_DONE;
 
-    seen.asks = RunWish({allIn, started, in, seen.word, ending.what, 0, watch.exits, open});
+    seen.asks = RunWish({allIn, started, in, seen.word, ending.what, 0, watch.exits, open, watch.first == user});
     seen.facts =
         FactsOf(watch.first, {true, allIn, seen.word.run, in, look.userYards, look.userFights}, waiting, ending);
     return seen;

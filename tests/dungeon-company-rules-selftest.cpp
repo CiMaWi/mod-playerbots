@@ -1150,19 +1150,36 @@ void Owner()
         Owned run;
         run.AllIn();
         Check(run.Say(Heard::IllLead) == Refused::None && run.facts.first == 1 && run.watch.speaker == 3,
-              "owner: the person goes first, the open question stays with its bot");
+              "owner: the person goes first");
         run.Pass(10);
-        Check(run.says.size() == 1, "owner: and is not asked again by another");
+        Check(run.Open() == WishKind::None && run.facts.waits == Wait::None && run.says.size() == 1,
+              "owner: behind it nobody waits for a word to start, the open question ends");
         run.Say(Heard::Go);
         run.look.step = GroupPurposeRules::RUN_STEP;
         run.Pass(3);
         Check(run.watch.speaker == 5 && !run.board.TellOf(3), "owner: then the asker speaks behind the person");
         Check(run.Say(Heard::YouLead) == Refused::None && run.facts.first == 3 && run.watch.speaker == 3,
               "owner: and the tank bot when it goes first again");
+        run.party[1].alive = false;
+        run.Pass();
+        Check(run.facts.first == 1, "owner: while its only tank bot is dead the person goes first");
+        run.party[1].alive = true;
+        run.Pass();
+        Check(run.facts.first == 3, "owner: and the tank bot again once it is raised");
         run.party.erase(run.party.begin() + 1);
         run.Pass();
         Check(run.facts.first == 1 && run.watch.speaker == 5, "owner: without its tank bot the person goes first");
         Check(run.Say(Heard::YouLead) == Refused::NoTank, "owner: and no bot can");
+    }
+    {
+        Owned run;
+        run.party.erase(run.party.begin() + 1);
+        run.AllIn();
+        run.Pass(600);
+        Check(run.facts.first == 1 && run.says.empty() && run.facts.waits == Wait::None,
+              "owner: without a tank bot nobody asks for a start");
+        Check(run.Say(Heard::Hold) == Refused::None && run.facts.held && run.facts.waits == Wait::Held,
+              "owner: the person's wait holds the party behind it too");
     }
     {
         Owned run;
@@ -1224,6 +1241,8 @@ void HelpAndEnd()
     Check(WaitsFor(scene).say, "then it is said");
     scene.userLeads = true;
     Check(WaitsFor(scene).what == Wait::None, "a person that goes first is followed");
+    scene.started = false;
+    Check(WaitsFor(scene).what == Wait::None, "behind a person that goes first there is no start to wait for");
 
     EndFacts facts;
     facts.withPerson = facts.userInside = facts.botInside = true;
