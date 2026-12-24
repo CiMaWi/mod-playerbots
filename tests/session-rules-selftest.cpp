@@ -227,6 +227,13 @@ void CheckHand()
     Check(CraftReference({{10, 1}, {15, 30}, {20, 100}}, 20) == 30 && CraftReference({{10, 1}}, 20) == 0 &&
               CraftReference({{25, 10}}, 20) == 0 && CraftReference({{3, 1}}, 3) == 1,
           "craft reference: the lowest orange of the products within five levels below the bot's, up to it");
+    Check(CraftReference({{16, 1, true}, {20, 30}, {18, 100}}, 20) == 30 &&
+              CraftReference({{16, 40, true}, {20, 25, true}}, 20) == 25,
+          "craft reference: a product without a required level sets none unless the window has no other");
+    Check(CraftPoints(50, 150, 70, 90, 1, 2) == 2.0f && CraftPoints(50, 150, 70, 90, 10, 2) == 20.0f &&
+              CraftPoints(74, 75, 70, 90, 1, 2) == 1.0f && CraftPoints(80, 150, 70, 90, 1, 2) == 1.0f &&
+              CraftPoints(50, 150, 70, 90, 1, 0) == 1.0f,
+          "craft points: a cast gives the server's step at its chance, at most to the cap");
     Check(Lag(75, 40) == 35 && Lag(40, 75) == 0 && Lag(0, 0) == 0, "lag: the reference less the skill, never below 0");
     // WPC29: the counted form gives the same median as one entry per node, and the share above the skill
     Check(AskedReference({}) == 0 && AskedReference({{75, 2}, {1, 2}}) == GatherReference({1, 1, 75, 75}) &&

@@ -332,7 +332,8 @@ void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const
                      [&stretch](SessionRules::SkillState const& skill) { return skill.skill == stretch.skill; });
     if (state == path->session.end() || !state->crafter || !SessionRules::Lags(*state))
         return;
-    uint32 const value = bot->GetSkillValue(stretch.skill);
+    // The pure skill, as the path and the reference read it (economy ED5a): a racial bonus gains no point
+    uint32 const value = bot->GetPureSkillValue(stretch.skill);
     line.LagPoints = SessionRules::Lag(state->reference, value);
     auto const next = std::find_if(stretch.steps.begin(), stretch.steps.end(),
                                    [value, &index](SkillPath::PathStep const& step)
@@ -353,8 +354,8 @@ void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const
         Planner::UpkeepIndexReady() ? Planner::CurrentUpkeepIndex() : nullptr;
     // Economy EC45: a recipe the trip's trainer stop teaches (the errand start's profession learn) counts as known
     line.TaughtBy = !line.Known && upkeep ? upkeep->TradeskillSpell(cast) : 0;
-    line.PointsPerCast =
-        SessionRules::CraftPoints(value, bot->GetMaxSkillValue(stretch.skill), recipe->yellow, recipe->grey, 1);
+    line.PointsPerCast = SessionRules::CraftPoints(value, bot->GetPureMaxSkillValue(stretch.skill), recipe->yellow,
+                                                   recipe->grey, 1, index->Rates().Step(true));
     if (!WorldTravel::KnownOnTrip(snapshot) || !(line.PointsPerCast > 0.0f))
         return;
     line.Focus = recipe->focus;

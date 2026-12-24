@@ -288,6 +288,14 @@ static std::uint32_t ProductLevel(std::uint32_t item)
     return proto ? (proto->RequiredLevel ? proto->RequiredLevel : proto->ItemLevel) : 0;
 }
 
+// Whether an item is worn or used from a level: a crafter's reference reads the other products only when its window
+// has no such one (SessionRules::CraftReference)
+static bool RequiresLevel(std::uint32_t item)
+{
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
+    return proto && proto->RequiredLevel;
+}
+
 // The weigher's tables of the published recipe index (logic cost LG21), built by the first job that sees an index and
 // kept for it: a republished index (the drop rows) has another pointer and gets its own. They are immutable, so every
 // worker reads the same object; a job in flight keeps the one it took. ProductLevel reads the item store, as above
@@ -299,7 +307,7 @@ static std::shared_ptr<SkillPath::Tables const> TablesFor(std::shared_ptr<Recipe
     std::lock_guard<std::mutex> const guard(lock);
     if (builtFor != index || !built)
     {
-        built = SkillPathBridge::BuildTables(*index, ProductLevel);
+        built = SkillPathBridge::BuildTables(*index, ProductLevel, RequiresLevel);
         builtFor = index;
     }
     return built;
@@ -592,7 +600,10 @@ std::shared_ptr<SkillPath::Path const> NeedsWithPath(Snapshot const& snapshot, U
                                      SkillPath::ClimbWay::Shared,
                                      TablesFor(data.recipes),
                                      SkillPath::SecondWay::Subset,
-                                     std::move(questWork)};
+                                     std::move(questWork),
+                                     SkillPath::PartsWay::Learned,
+                                     SkillPath::WorthWay::Net,
+                                     RequiresLevel};
     SkillPathBridge::Computed computed =
         SkillPathBridge::Compute(snapshot, upkeep, rates, inputs, world, BracketsOf(data.indexes.get(), snapshot.team),
                                  CategoriesOf(snapshot.toolsHeld));

@@ -44,6 +44,7 @@ struct Tables
         std::uint32_t spell{0};
         std::uint32_t level{0};
         std::uint32_t orange{0};
+        bool unrequired{false};  // the product has no required level
     };
 
     std::map<std::uint16_t, std::vector<std::size_t>> recipesOf;  // positions in the index's recipes, by spell

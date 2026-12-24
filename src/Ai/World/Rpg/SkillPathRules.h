@@ -351,6 +351,8 @@ struct PathWorld
     std::function<QuestBill::Work(std::uint32_t)> questWork{};
     PartsWay parts{PartsWay::Learned};  // the selftest's mutant arms (WPC50); Learned everywhere else
     WorthWay worth{WorthWay::Net};      // alike; Net everywhere else
+    // Economy ED5a: whether a product item has a required level (SessionRules::CraftReference); empty: every one has
+    std::function<bool(std::uint32_t)> requiresLevel{};
 };
 
 // A recipe item's skill: the skill its recipe is learned at, the item's own rank (WPC49) and at least the recipe's

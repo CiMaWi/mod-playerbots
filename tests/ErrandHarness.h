@@ -21,6 +21,7 @@
 #include "ErrandRules.h"
 #include "FailedAttemptRules.h"
 #include "RuneRules.h"
+#include "SessionRules.h"
 #include "UnspentRules.h"
 #include "UpkeepNeedRules.h"
 
@@ -2823,8 +2824,9 @@ constexpr uint32_t SUPPLY_VENDOR = 105;  // trade supplies, 70 yd off the square
 constexpr uint32_t TOWN_ROUTE_VENDOR = 106;  // a vendor on the bot's route, 50 yd out, far from the town
 constexpr uint32_t TOWN_POINTS_SMALL = 5;
 constexpr uint32_t TOWN_POINTS_LARGE = 40;
-constexpr uint32_t TOWN_HELD_CASTS = 2;    // the bags hold the reagents of this many casts
-constexpr uint32_t TOWN_HOUSE_CASTS = 50;  // the house lists this many casts' units within the buy lines' ceilings
+constexpr uint32_t TOWN_HELD_CASTS = 2;        // the bags hold the reagents of this many casts
+constexpr uint32_t TOWN_STEP_HOUSE_CASTS = 6;  // the step check's house: this many casts' units
+constexpr uint32_t TOWN_HOUSE_CASTS = 50;      // the house lists this many casts' units within the buy lines' ceilings
 
 // A crafter of the print: its line's next craft (harness values: orange, a point a cast), the station it needs and its
 // reagents: units a cast, a house unit's price within the ceiling, a vendor's (0: no vendor sells it), units banked
@@ -3293,6 +3295,25 @@ inline void TownVisit(std::vector<Check>& checks)
         TripOpened(town) && PlanHasKind(town, ErrandKind::Craft) && !TripOpened(bareTrip) &&
             !PlanHasKind(bareTrip, ErrandKind::Craft),
         Describe(town) + "; nothing: " + Describe(bareTrip));
+
+    // ED5a: a cast gives the server's skill-up step. The bags and the house hold the bars of a few casts at a smith at
+    // skill 50 (yellow 70): at a step of 1 their points do not pay the run, at 2 they do
+    auto const stepped = [&smith](std::uint32_t step)
+    {
+        ErrandSnapshot bot = TownAfter(smith, TOWN_POINTS_LARGE);
+        bot.Craft.Line.PointsPerCast = SessionRules::CraftPoints(50, 150, 70, 90, 1, step);
+        bot.Craft.Line.Reagents[0].HouseUnits = TOWN_STEP_HOUSE_CASTS * smith.Reagents[0].PerCast;
+        return bot;
+    };
+    ErrandSnapshot const one = stepped(1);
+    ErrandSnapshot const two = stepped(2);
+    TripPlan const oneTrip = Plan(one, Request(one), TripProviders());
+    TripPlan const twoTrip = Plan(two, Request(two), TripProviders());
+    Add(checks, "town: a skill-up step of 2 makes a run pay that a step of 1 refuses (ED5a)",
+        !TripOpened(oneTrip) && TownCause(one, oneTrip) == "detour_not_worth" && TripOpened(twoTrip) &&
+            CraftAfterItsSupply(twoTrip),
+        "step 1: " + TownRow(one, TripProviders(), oneTrip, TownCause(one, oneTrip)) +
+            "; step 2: " + TownRow(two, TripProviders(), twoTrip, TownCause(two, twoTrip)));
 
     // The refusal's cause. Control: the full run has none and makes the lag's 40 casts; a station craft without a town
     // makes what its bags hold
