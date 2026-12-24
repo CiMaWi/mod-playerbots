@@ -302,8 +302,8 @@ void CcCountDispelRemoval(Unit* unit, Aura const* aura)
 // G5a opponent memory (Cc.OpponentMemoryEnable): an enemy player's trinket use seen by its immunity aura landing
 // (DT.12: the combat log shows it), whether or not a CC of the team was on it. Every hostile bot on the battleground
 // or arena map with the Cc tactic and DR awareness remembers it (Trinkets, LastTrinketMs: TrinketReadyMs); the same
-// use seen again by the CC it removed counts once (CcOpponentMemory::Trinketed). The open world keeps the removal
-// source only (no walk over a continent's players).
+// use seen again by the CC it removed counts once (CcOpponentMemory::Trinketed). Matches only: the memory
+// counts per match.
 void CcNoteEnemyTrinket(Unit* unit, Aura const* aura)
 {
     if (!unit->IsPlayer() || aura->GetCasterGUID() != unit->GetGUID())
@@ -389,7 +389,7 @@ public:
         // G5a: an enemy's trinket use, seen by its immunity aura (a spell id test first; no DR group)
         if (CcTrinketUseSpell(aura->GetId()))
         {
-            if (sPlayerbotAIConfig.TacticCc.CcOpponentMemoryEnable && unit->GetMap()->IsBattlegroundOrArena())
+            if (sPlayerbotAIConfig.TacticCc.CcOpponentMemoryEnable)
                 CcNoteEnemyTrinket(unit, aura);
 
             return;

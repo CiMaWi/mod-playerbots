@@ -728,7 +728,8 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
     BotTactics& tactics = botAI->GetTactics();
     CcBotState const& kept = tactics.GetCcState();
     Player* const bot = botAI->GetBot();
-    if (!kept.TableBuilt || !kept.KnownMask || !bot->IsAlive() || !tactics.TacticActive(TacticId::Cc))
+    if (!kept.TableBuilt || !kept.KnownMask || !bot->IsAlive() || !CcHere(botAI, TacticId::Cc) ||
+        !tactics.TacticActive(TacticId::Cc))
         return {};
 
     // The shared helpers note what they find in the state: here in a copy

@@ -114,7 +114,8 @@ struct TacticDefinition
     char const* ConfigName;
     uint8 DefaultScope;
     // The contexts in which the tactic is every bot's rule, with no key and no mask (CF.338): Cc and OwnCc
-    // against players everywhere, the healers' cover (positioning, 2026-12-23: Stand, KeepOff, Far28, Hide) in arenas
+    // against players (not in instances, CcHere), the healers' cover (positioning, 2026-12-23: Stand, KeepOff, Far28,
+    // Hide) in arenas
     uint8 BaseScope;
 };
 
