@@ -76,7 +76,7 @@ private:
     static constexpr uint32_t CARRIER_MS = 30000;
     static constexpr uint32_t CLEAR_MS = 8000;
     static constexpr int MANY_MORE = 2;
-    static constexpr float BEFORE_FLAG = 100.0f;  // who meets them so near our flag speaks for it; on foot that is at 85
+    static constexpr float BEFORE_FLAG = 100.0f;  // who meets them so near our flag speaks for it: 85 on foot
 
     struct Spot
     {

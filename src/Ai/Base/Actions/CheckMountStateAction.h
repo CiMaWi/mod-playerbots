@@ -93,6 +93,8 @@ public:
     // water over it (TravelLegs::FLY_NO_GROUND: none). The one sampler of a fly leg's descent, a dismount's log and
     // the body a killed flyer lies on (TravelLegs::BodyZ takes the higher of the two)
     static std::pair<float, float> FloorBelow(Player* bot);
+    // Whether the bot is in a form that RunForm gave it
+    static bool InRunForm(Player const* bot);
     static void LoadPreferredMounts();
     // A deleted bot's entry (BotStores::Delete); world thread
     static void ForgetBot(uint32 guid);
@@ -106,6 +108,8 @@ private:
     // The spell a bot that cannot ride now runs a long way in a battleground with (Travel Form, Ghost Wolf), 0 for none:
     // below the riding level, or with the flag. Its next cast ends the form (PlayerbotAI::CastSpell)
     uint32 RunForm() const;
+    // It is there, or has to drink
+    bool RunFormEnds() const;
     float CalculateDismountDistance() const;
     float CalculateMountDistance() const;
     void ClearStaleFlightFlags();

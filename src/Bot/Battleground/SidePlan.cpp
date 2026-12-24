@@ -100,6 +100,12 @@ uint16 ClassAbilities(uint8 playerClass)
 // What the class only learns later than a battleground takes it
 uint16 AbilitiesToCome(uint8 playerClass, uint8 level)
 {
+    constexpr uint8 shieldBash = 12;
+    constexpr uint8 kick = 12;
+    constexpr uint8 runForm = 16;
+    constexpr uint8 windShear = 16;
+    constexpr uint8 handOfFreedom = 18;
+    constexpr uint8 dispelMagic = 18;
     constexpr uint8 freezingTrap = 20;
     constexpr uint8 cripplingPoison = 20;
     constexpr uint8 catForm = 20;
@@ -107,16 +113,24 @@ uint16 AbilitiesToCome(uint8 playerClass, uint8 level)
     constexpr uint8 curseOfExhaustion = 30;
     switch (playerClass)
     {
+        case CLASS_WARRIOR:
+            return level < shieldBash ? ABILITY_INTERRUPTS : 0;
+        case CLASS_PALADIN:
+            return level < handOfFreedom ? ABILITY_FREES : 0;
+        case CLASS_PRIEST:
+            return level < dispelMagic ? ABILITY_FREES : 0;
+        case CLASS_SHAMAN:
+            return (level < runForm ? ABILITY_QUICK : 0) | (level < windShear ? ABILITY_INTERRUPTS : 0);
         case CLASS_HUNTER:
             return level < freezingTrap ? ABILITY_CONTROLS : 0;
         case CLASS_ROGUE:
-            return level < cripplingPoison ? ABILITY_SLOWS : 0;
+            return (level < kick ? ABILITY_INTERRUPTS : 0) | (level < cripplingPoison ? ABILITY_SLOWS : 0);
         case CLASS_MAGE:
             return level < counterspell ? ABILITY_INTERRUPTS : 0;
         case CLASS_WARLOCK:
             return level < curseOfExhaustion ? ABILITY_SLOWS : 0;
         case CLASS_DRUID:
-            return level < catForm ? ABILITY_STEALTH : 0;
+            return (level < runForm ? ABILITY_QUICK : 0) | (level < catForm ? ABILITY_STEALTH : 0);
         default:
             return 0;
     }

@@ -117,6 +117,11 @@ bool CheckMountStateAction::Execute(Event event)
     }
     if (!botAI->HasPendingDismount())
         ClearStaleFlightFlags();
+    if (RunFormEnds())
+    {
+        botAI->RemoveShapeshift();
+        return true;
+    }
     // In the air by the real height over the floor (the higher of ground and water), not the flag: a bot on its flyer
     // on the ground keeps the flag, one in the air may lack it (TravelLegs::FightStepOf)
     bool const flyer = bot->HasIncreaseMountedFlightSpeedAura() || bot->HasFlyAura();
@@ -264,6 +269,8 @@ bool CheckMountStateAction::isUseful()
     master = GetMaster();
 
     // Get shapeshift states, only applicable when there's a master
+    botInShapeshiftForm = FORM_NONE;
+    masterInShapeshiftForm = FORM_NONE;
     if (master)
     {
         botInShapeshiftForm = bot->GetShapeshiftForm();
@@ -288,7 +295,7 @@ bool CheckMountStateAction::isUseful()
         return false;
 
     // Not useful when level lower than minimum required
-    if (bot->GetLevel() < sPlayerbotAIConfig.UseGroundMountAtMinLevel && !RunForm())
+    if (bot->GetLevel() < sPlayerbotAIConfig.UseGroundMountAtMinLevel && !RunForm() && !RunFormEnds())
         return false;
 
     // Allow mounting while transformed only if the form allows it
@@ -329,7 +336,7 @@ uint32 CheckMountStateAction::RunForm() const
     uint32 const spell = bot->getClass() == CLASS_SHAMAN              ? SPELL_GHOST_WOLF
                          : bot->getClass() == CLASS_DRUID && !carries ? SPELL_TRAVEL_FORM
                                                                       : 0;
-    if (!spell || !bot->HasSpell(spell))
+    if (!spell || !bot->HasSpell(spell) || bot->GetPowerPct(POWER_MANA) < sPlayerbotAIConfig.MediumMana)
         return 0;
 
     std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
@@ -346,14 +353,40 @@ uint32 CheckMountStateAction::RunForm() const
     return met ? 0 : spell;
 }
 
+bool CheckMountStateAction::InRunForm(Player const* bot)
+{
+    ShapeshiftForm const form = bot->GetShapeshiftForm();
+    return bot->InBattleground() &&
+           (form == FORM_GHOSTWOLF ||
+            (form == FORM_TRAVEL && bot->GetLevel() < sPlayerbotAIConfig.UseGroundMountAtMinLevel));
+}
+
+bool CheckMountStateAction::RunFormEnds() const
+{
+    constexpr float there = 25.0f;
+    if (!InRunForm(bot) || bot->HasAura(BG_WS_SPELL_WARSONG_FLAG) || bot->HasAura(BG_WS_SPELL_SILVERWING_FLAG))
+        return false;
+
+    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    return !task || bot->GetExactDist2d(task->At.X, task->At.Y) < there ||
+           bot->GetPowerPct(POWER_MANA) < sPlayerbotAIConfig.LowMana;
+}
+
 bool CheckMountStateAction::Mount()
 {
-    if (uint32 const form = RunForm())
-        return CastMount(form);
-
     if (!MountRules::RetryDue(failedAt, getMSTime()))
         return false;
     failedAt = 0;
+    if (uint32 const form = RunForm())
+    {
+        if (bot->GetSpellHistory()->HasGlobalCooldown(sSpellMgr->AssertSpellInfo(form)))
+            return false;
+        bool const begun = CastMount(form);
+        if (!begun)
+            failedAt = std::max<uint32>(getMSTime(), 1);
+        return begun;
+    }
+
     MountRules::TryFacts facts;
     facts.stands = bot->IsStandState();
 
