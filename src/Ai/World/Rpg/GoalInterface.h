@@ -1108,7 +1108,7 @@ inline bool Remembered(NodeMemory const& memory, QuestOrder const& order)
         return std::binary_search(memory.places.begin(), memory.places.end(), PlaceSubject(order).id);
     auto const holds = [&order](std::vector<std::uint32_t> const& nodes)
     { return std::binary_search(nodes.begin(), nodes.end(), order.node); };
-    return (holds(memory.shut) || (order.word == QuestOrderWord::Field && holds(memory.dry)));
+    return holds(memory.shut) || (order.word == QuestOrderWord::Field && holds(memory.dry));
 }
 
 inline bool HasDanger(NodeMemory const& memory, std::uint32_t node)
@@ -2647,7 +2647,8 @@ struct ErrandAt
     std::uint64_t gold{0};
 };
 
-// The book's subject of an interlude: its kind, target and reason
+// The book's subject of an interlude: its kind, target and reason. Full bags have two words by the vendor's distance
+// (GoalModel), which changes on the way: one errand, or its other word would start it again at once
 inline FailureBook::Subject ErrandSubject(Active const& goal)
 {
     constexpr std::uint64_t FNV_OFFSET = 14695981039346656037ULL;
@@ -2657,7 +2658,9 @@ inline FailureBook::Subject ErrandSubject(Active const& goal)
     mix(static_cast<std::uint64_t>(goal.kind));
     mix(static_cast<std::uint64_t>(goal.targetType));
     mix(goal.target);
-    for (char const letter : goal.reason)
+    std::string_view const reason = goal.reason;
+    constexpr std::string_view BAGS_FULL = "bags_full";
+    for (char const letter : reason.starts_with(BAGS_FULL) ? BAGS_FULL : reason)
         mix(static_cast<unsigned char>(letter));
     return {FailureBook::SubjectKind::Errand, hash};
 }

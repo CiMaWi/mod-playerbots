@@ -6820,6 +6820,22 @@ int main()
               "a bag errand that finished with nothing sold waits and counts as the goal's miss, one that sold clears "
               "it (mutant: any finished errand clears)");
         Check(!bagWaits("repair", false), "another errand reads nothing of what was sold");
+        {
+            auto const bagsAt = [](std::uint32_t vendor, char const* reason)
+            {
+                Active goal = GoalOf(GoalKind::Errand, vendor, Source::Planner);
+                goal.reason = reason;
+                return goal;
+            };
+            BotGoals goals;
+            goals.slot.Set(bagsAt(54, "bags_full_vendor_near"));
+            NoteInterludeEnd(goals, GoalKind::Errand, Outcome::Stuck, {NOW});
+            Check(WaitsFor(goals, bagsAt(54, "bags_full"), NOW + 1) &&
+                      !WaitsFor(goals, bagsAt(55, "bags_full"), NOW + 1) &&
+                      !WaitsFor(goals, bagsAt(54, "repair"), NOW + 1),
+                  "a failed bag errand waits under both its words, another vendor or need does not (mutant: the plain "
+                  "reason, the trip starts again once the bot is farther from the vendor)");
+        }
         // NR14: an errand to a stop of its own (riding, training, the tame) that finished without what it went for
         // waits out the retry time as the due repair does: the due stop ranks first and would start the trip again
         auto const ownEnd = [](char const* reason, bool done, Outcome outcome)
