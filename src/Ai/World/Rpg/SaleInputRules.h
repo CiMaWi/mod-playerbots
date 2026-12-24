@@ -148,6 +148,18 @@ inline std::uint32_t LimitEach(std::uint32_t unitPrice, Choice const& choice)
                : static_cast<std::uint32_t>(std::max(limit, 0.0));
 }
 
+// What a buyer pays at most for the only input of a cast that brings `proceeds` (cut and deposit off): the highest
+// whole price they still beat by the margin, as Decide asks; 0 none. An enchanter's price for a green it breaks down,
+// read by the green's seller (economy 2 ED2a, AH.45)
+inline std::uint64_t BuyerPays(double proceeds, double margin = MARGIN)
+{
+    double const cost = 1.0 + std::max(margin, 0.0);
+    double most = std::ceil(proceeds / cost) - 1.0;
+    if (most > 0.0 && !(proceeds > most * cost))
+        most -= 1.0;
+    return most > 0.0 ? static_cast<std::uint64_t>(most) : 0;
+}
+
 // ---- one product's order (EC40b): which inputs to buy, from what the crafter holds and what the house offers ----
 struct Reagent
 {
@@ -253,6 +265,69 @@ inline std::uint32_t UnitsLeft(OrderInput const& input, std::uint32_t casts)
     std::uint64_t const need = static_cast<std::uint64_t>(casts) * input.perCast;
     std::uint64_t const have = static_cast<std::uint64_t>(input.spare) + input.bought;
     return need > have ? static_cast<std::uint32_t>(need - have) : 0;
+}
+
+// ---- the asks for the inputs an order finds nowhere (economy 2 ED2a) ----
+struct InputAsk
+{
+    std::uint32_t item{0};
+    std::uint32_t product{0};
+    std::uint32_t units{0};
+    std::uint32_t limitEach{0};  // copper: the most the crafter pays for one
+};
+
+struct AskPlan
+{
+    Choice choice;  // the order's, had the missing inputs stood at their known prices
+    std::vector<InputAsk> asks;
+};
+
+// The asks a crafter leaves for the inputs of a product that stand nowhere (Reagent::price 0): the units its casts lack
+// of them at the most it would pay (LimitEach), where the product pays at the price it knows of each (knownPrice(item)
+// copper a unit: the typical price, else the reference value; an input without one: no ask). Only what the product's
+// own open asks pay a cast counts (askedPerCast: Weigher::AskedProceeds, cut and deposit off), never its typical price
+// nor a price made from its inputs.
+// The bound: a cast's limits together are at most the product's asks / (1 + MARGIN), less the cut. So an ask lies under
+// what the buyers behind it pay, each further link under the one before, and asks that feed each other in a ring
+// shrink with every step: no ask raises itself.
+// Only the market simulation calls it: live it would make new asks
+template <class KnownPrice>
+AskPlan AsksForInputs(std::uint32_t product, std::vector<Reagent> reagents, Input const& in, double askedPerCast,
+                      KnownPrice&& knownPrice)
+{
+    AskPlan plan;
+    std::vector<std::uint32_t> missing;
+    for (Reagent& reagent : reagents)
+    {
+        if (!reagent.perCast || reagent.price)
+            continue;
+        reagent.price = knownPrice(reagent.item);
+        if (!reagent.price)
+            return plan;
+        missing.push_back(reagent.item);
+    }
+    if (missing.empty())
+        return plan;
+    Plan const order = PlanOrder(reagents, in, [askedPerCast](double) { return askedPerCast; });
+    plan.choice = order.choice;
+    for (OrderInput const& input : order.order.inputs)
+    {
+        std::uint32_t const units = UnitsLeft(input, order.order.casts);
+        if (units && input.limitEach && std::find(missing.begin(), missing.end(), input.item) != missing.end())
+            plan.asks.push_back({input.item, product, units, input.limitEach});
+    }
+    return plan;
+}
+
+// One ask an item (the record keeps one a buyer, EC47): of two products that lack it the one that pays more for it; the
+// other asks once that one is served
+inline void AddAsk(std::vector<InputAsk>& asks, InputAsk const& ask)
+{
+    auto const same = std::find_if(asks.begin(), asks.end(), [&ask](InputAsk const& a) { return a.item == ask.item; });
+    if (same == asks.end())
+        asks.push_back(ask);
+    else if (ask.limitEach > same->limitEach)
+        *same = ask;
 }
 
 // The casts one input's units allow, at most the order's

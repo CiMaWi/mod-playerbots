@@ -310,6 +310,10 @@ struct InputPlan
     std::vector<std::pair<std::uint32_t, SaleInputs::Reason>> decisions;  // one per product weighed
     std::vector<std::uint32_t> unoffered;  // the inputs a NoOffer decision read on offer nowhere, one per decision
     std::uint64_t committed{0};            // copper of the share the lines may take
+    // Economy 2 ED2a: the asks for inputs that stand nowhere (SaleInputs::AsksForInputs), one an item, and the inputs
+    // no product of the crafter lacks any more, whose ask ends
+    std::vector<SaleInputs::InputAsk> asks;
+    std::vector<std::uint32_t> settled;
 };
 
 class CraftSource
@@ -323,6 +327,12 @@ public:
                              std::uint64_t /*spendable*/) const
     {
         return {};
+    }
+    // Economy 2 ED2a: how much of what the buyers of an asked input's product offer (their asks' median limit, written
+    // apart from the rule) the ask gives away, for the input's part of one cast: 1 all of it
+    virtual double GivenAway(AuctionIndex::Snapshot const& /*snapshot*/, SaleInputs::InputAsk const& /*ask*/) const
+    {
+        return 0.0;
     }
     // Economy 2 ED2a: what one of a held item gives broken down (its expected units by item); empty: it stays whole
     virtual std::vector<std::pair<std::uint32_t, double>> Breaks(std::uint32_t /*item*/) const { return {}; }
@@ -338,6 +348,15 @@ struct Planted
     Lot lot;
     std::uint32_t buyout{0};
     std::uint32_t hours{12};
+};
+
+// What a green's seller holds as its floor (economy 2 ED2a): its materials' worth (AH.45, the server's), what a buyer
+// who disenchants it pays, or the worth and once unsold that price (AuctionRules::WithDisenchantOnce)
+enum class GreenFloor : std::uint8_t
+{
+    Worth,
+    Buyer,
+    BuyerOnceUnsold
 };
 
 struct Market
@@ -359,6 +378,7 @@ struct Market
     // What a unit's disenchant materials bring at auction, the seller's floor (ItemUsageValue::DisenchantSaleWorthEach,
     // AuctionRules::WithDisenchant); empty: none
     std::function<std::uint64_t(AuctionIndex::Snapshot const&, std::uint32_t)> disenchantEach;
+    GreenFloor greenFloor{GreenFloor::Worth};
     std::shared_ptr<UseSource> uses;  // empty: no use wants (economy EC59a)
     bool sellersSeeAsks{false};       // economy EC53: the asks no offer answers raise every seller's belief
     // The reference value sellers read by item, a share of the goods' (AH14b's cold starts); an item absent reads 1
@@ -389,6 +409,7 @@ enum class Fault : std::uint8_t
     ServedAsksRaise,     // asks that offers answer go on raising it (EC53)
     ShareIgnored,        // a scroll's line loses its upper price, the share of the purse (economy 2 ED2a)
     PresentIgnored,      // a wearer's read forgets the enchant its piece carries (economy 2 ED2a)
+    InputAskTenfold,     // a crafter asks for an input at ten times what it would pay (economy 2 ED2a)
     PartDropped          // the carried part of a disenchant's yield is no unit made (economy 2 ED2a)
 };
 
@@ -499,6 +520,8 @@ struct ItemTally
     std::uint64_t crafterVendored{0};  // units the crafters that buy inputs took to a vendor (EC47)
     std::uint64_t disenchanted{0};     // units broken down (economy 2 ED2a)
     std::uint64_t come{0};             // units that came by
+    std::uint64_t inputAsks{0};        // asks crafters left for it as an input (economy 2 ED2a)
+    std::uint64_t stepped{0};          // listings at a disenchanting buyer's price after an unsold one (ED2a)
     // An input's decisions by its product (EC40a), and the decisions that found this item on offer nowhere
     std::array<std::uint64_t, SaleInputs::REASON_COUNT> inputReasons{};
     std::uint64_t unoffered{0};
@@ -676,6 +699,10 @@ struct Result
     std::uint64_t scrollsOverBound{0};
     std::uint64_t scrollsStocked{0};
     std::map<std::uint32_t, GroupGold> groupGold;
+    // Economy 2 ED2a: the visits and products whose asks for inputs give away more than their buyers offer less the
+    // margin (none under the rule), and the most given away (1: all they offer)
+    std::uint64_t inputAsksOver{0};
+    double inputAskMost{0.0};
 
     bool Clean() const
     {
@@ -1321,11 +1348,15 @@ private:
         // every made lot here is a sale craft's; without the switch it alone reads the asks (EC47)
         AuctionRules::AsMade(in, lot.costToMake, true, bot.drawId, lot.item,
                              _market.sellersSeeAsks ? 0 : ::Market::AsksPriceEach(_snapshot.Find(lot.item)));
-        if (_market.disenchantEach)
-            AuctionRules::WithDisenchant(in, _market.disenchantEach(_snapshot, lot.item));
+        std::uint64_t const worthEach = _market.disenchantEach ? _market.disenchantEach(_snapshot, lot.item) : 0;
         if (_market.sellersSeeAsks)
             in.askedEach = AsksEachOf(lot.item);
         in.beliefFactor = AuctionRules::SellerDraw(bot.drawId, bot.greed, now, lot.item, in);
+        std::uint64_t const buyerEach = SaleInputs::BuyerPays(static_cast<double>(worthEach));
+        if (_market.greenFloor == GreenFloor::BuyerOnceUnsold)
+            AuctionRules::WithDisenchantOnce(in, _market.config, worthEach, buyerEach);
+        else
+            AuctionRules::WithDisenchant(in, _market.greenFloor == GreenFloor::Buyer ? buyerEach : worthEach);
         return in;
     }
 
@@ -1535,6 +1566,8 @@ private:
             }
             Trace(bot, lot, now, "listed");
             CountRaised(bot, lot, ask, now);
+            if (_market.greenFloor == GreenFloor::BuyerOnceUnsold)
+                _result.items[lot.item].stepped += AskOf(bot, lot, true, now).atFloor ? 1 : 0;
             List(index, lot, ask, now);
         }
         bot.stock = std::move(remaining);
@@ -1917,6 +1950,36 @@ private:
         _result.inputCopper += spent;
         _result.inputsOverShare +=
             static_cast<double>(spent) > std::floor(SaleInputs::SHARE * static_cast<double>(spendable)) ? 1 : 0;
+        AskForInputs(index, plan, now);
+    }
+
+    // Economy 2 ED2a: the visit's asks for inputs that stand nowhere go into the record every other ask is in, one a
+    // buyer and item, with its age; an input no product lacks any more ends its ask, as a purchase does (Decide)
+    void AskForInputs(std::uint32_t index, InputPlan const& plan, std::int64_t now)
+    {
+        for (std::uint32_t const item : plan.settled)
+        {
+            if (_fault != Fault::ServedKept)
+                _book.Served(item, Guid(index));
+            if (auto const buyer = _result.items[item].asked.find(Guid(index));
+                buyer != _result.items[item].asked.end())
+                buyer->second = false;
+        }
+        std::map<std::uint32_t, double> given;  // by product
+        for (SaleInputs::InputAsk ask : plan.asks)
+        {
+            if (_fault == Fault::InputAskTenfold)
+                ask.limitEach *= 10;
+            given[ask.product] += _bots[index].crafts->GivenAway(_snapshot, ask);
+            _book.Ask({ask.item, ask.limitEach, ask.units, now, _fault == Fault::AskWithoutBuyer ? 0 : Guid(index)});
+            ++_result.items[ask.item].inputAsks;
+            _result.items[ask.item].asked[Guid(index)] = true;
+        }
+        for (auto const& [product, share] : given)
+        {
+            _result.inputAsksOver += share * (1.0 + SaleInputs::MARGIN) <= 1.0 ? 0 : 1;
+            _result.inputAskMost = std::max(_result.inputAskMost, share);
+        }
     }
 
     // AuctionVisit.cpp BuyNext and AwaitPurchase: the buy list once per visit at the published offers and the bot's

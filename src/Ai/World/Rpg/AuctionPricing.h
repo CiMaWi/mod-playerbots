@@ -263,6 +263,8 @@ struct AskInput
     // asks (Market::OpenAsksEach); 0 none. Only the market simulation sets it
     std::uint64_t askedEach{0};
     double beliefFactor{1.0};
+    // The lot lists at its floor even where its belief lies above it (WithDisenchantOnce); only the market simulation
+    bool atFloor{false};
 };
 
 // The market's state the queue rule read for a listing (AH10); None before it is read
@@ -339,9 +341,11 @@ inline double UnsoldStep(AskInput const& in, AuctionConfig const& config)
 
 // A lot whose floor backs its price, so the queue rule lists it at its floor where its own price lies under it: a lot
 // made for sale where no lot stands ahead (AH.17), and a lot whose price lies under what its disenchant materials
-// bring until an unsold step: then it gives up (AH.45)
+// bring until an unsold step: then it gives up (AH.45). A lot set to its floor (AskInput::atFloor) always does
 inline bool ListsAtFloor(AskInput const& in, std::uint64_t belief, bool standing)
 {
+    if (in.atFloor)
+        return true;
     if (in.madeForSale)
         return !standing;
     return in.disenchantWorth > belief && !in.expiredSteps;
@@ -370,6 +374,25 @@ inline std::uint64_t OwnBelief(AskInput const& in, AuctionConfig const& config)
         stepped >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(stepped);
     double const lot = static_cast<double>(base) * std::max(in.beliefFactor, 0.0);
     return lot >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(lot);
+}
+
+// A green's floor with one step down (economy 2 ED2a, for AH.45): WithDisenchant's whole worth, and the first time the
+// lot went unsold and its belief lies under that worth, one listing at what a buyer who disenchants it pays
+// (`buyerEach` a unit, SaleInputs::BuyerPays) before it gives up. A lot made for sale keeps its own rule. Set last, as
+// the belief is read. Only the market simulation calls it
+inline void WithDisenchantOnce(AskInput& in, AuctionConfig const& config, std::uint64_t worthEach,
+                               std::uint64_t buyerEach)
+{
+    std::uint64_t const worth = std::min(worthEach * Units(in.count), MAX_LOT_PRICE);
+    auto const under = [&in, &config, worth](std::uint32_t steps)
+    {
+        AskInput at = in;
+        at.expiredSteps = steps;
+        return OwnBelief(at, config) < worth;
+    };
+    in.atFloor = !in.madeForSale && buyerEach && in.expiredSteps && under(in.expiredSteps) &&
+                 (in.expiredSteps == 1 || !under(in.expiredSteps - 1));
+    WithDisenchant(in, in.atFloor ? buyerEach : worthEach);
 }
 
 // The belief: the seller's own, at least what the buyers left without the item would have paid (EC53), read after the
@@ -968,7 +991,7 @@ inline AskResult QueueTerms(AskInput const& in, AuctionConfig const& config, Que
     chanceAndFloor();
     // A lot whose floor backs its price lists at its floor (ListsAtFloor). Behind standing lots the chance is read
     // again at that price, and the lot holds where the floor at that chance lies above it (AH.36)
-    if (result.floor != NEVER_LISTS && result.ask < result.floor &&
+    if (result.floor != NEVER_LISTS && (result.ask < result.floor || in.atFloor) &&
         ListsAtFloor(in, view.belief, view.queue.Standing()))
     {
         result.ask = std::min(result.floor, MAX_LOT_PRICE);

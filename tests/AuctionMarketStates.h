@@ -918,6 +918,14 @@ public:
                     _made.push_back(&recipe);
     }
 
+    // Economy 2 ED2a: an input that stands nowhere leaves an ask (SaleInputs::AsksForInputs); the price known of one is
+    // its typical price, else its reference value here
+    void AskForInputs(std::unordered_map<std::uint32_t, std::uint32_t> references)
+    {
+        _asksInputs = true;
+        _references = std::move(references);
+    }
+
     void SeeAsks() { _seesAsks = true; }  // economy EC53: its market view follows the open asks (sellersSeeAsks)
 
     std::vector<MarketSim::Made> Casts(AuctionIndex::Snapshot const& snapshot,
@@ -962,6 +970,14 @@ public:
             return entry ? entry->offers.cheapestUnitBuyout : 0u;
         };
         std::uint64_t committed = 0;
+        struct Missed
+        {
+            Recipes::Recipe const* recipe{nullptr};
+            std::vector<SaleInputs::Reagent> reagents;
+            SaleInputs::Input in;
+        };
+        std::vector<Missed> missed;
+        std::vector<std::uint32_t> wanted;  // inputs of a product still wanted
         for (Recipes::Recipe const* recipe : _made)
         {
             std::uint32_t const each = std::max<std::uint32_t>(recipe->productCount, 1);
@@ -990,6 +1006,11 @@ public:
                     if (!reagent.price)
                         plan.unoffered.push_back(reagent.item);
             committed += planned.choice.spendCap;
+            if (in.openUnits && in.lists)
+                for (SaleInputs::Reagent const& reagent : reagents)
+                    wanted.push_back(reagent.item);
+            if (planned.choice.reason == SaleInputs::Reason::NoOffer)
+                missed.push_back({recipe, reagents, in});
             for (SaleInputs::OrderInput const& input : planned.order.inputs)
                 if (std::uint32_t const units = SaleInputs::UnitsLeft(input, planned.order.casts))
                     plan.lines.push_back({AuctionRules::LineOf(AuctionRules::LineOwner::SaleInput, input.item, units,
@@ -997,12 +1018,56 @@ public:
                                           recipe->product});
         }
         plan.committed = committed;
+        if (!_asksInputs)
+            return plan;
+        // the asks after the purchases, within what these left of the share
+        for (Missed& miss : missed)
+        {
+            miss.in.committed = committed;
+            SaleInputs::AskPlan const asked = SaleInputs::AsksForInputs(
+                miss.recipe->product, miss.reagents, miss.in, weigher.AskedProceeds(*miss.recipe),
+                [this, &snapshot](std::uint32_t item) { return KnownPrice(snapshot, item); });
+            committed += asked.choice.spendCap;
+            for (SaleInputs::InputAsk ask : asked.asks)
+            {
+                ask.units -= std::min(ask.units, unitsOf(&own.stock, ask.item));  // units it carries to sell
+                if (ask.units)
+                    SaleInputs::AddAsk(plan.asks, ask);
+            }
+        }
+        for (Recipes::Recipe const* recipe : _made)
+            for (Recipes::ItemCount const& reagent : recipe->reagents)
+                if (std::find(wanted.begin(), wanted.end(), reagent.item) == wanted.end())
+                    plan.settled.push_back(reagent.item);
         return plan;
+    }
+
+    double GivenAway(AuctionIndex::Snapshot const& snapshot, SaleInputs::InputAsk const& ask) const override
+    {
+        AuctionIndex::ItemEntry const* entry = snapshot.Find(ask.product);
+        double const offered = entry ? ::Market::AskedEach(entry->unmet) : 0.0;
+        for (Recipes::Recipe const* recipe : _made)
+            for (Recipes::ItemCount const& reagent : recipe->reagents)
+                if (recipe->product == ask.product && reagent.item == ask.item && offered > 0.0)
+                    return static_cast<double>(ask.limitEach) * reagent.count /
+                           (offered * std::max<std::uint32_t>(recipe->productCount, 1));
+        return 1.0;
     }
 
     std::uint32_t LotOf(std::uint32_t item) const override { return StackOf(item); }
 
 protected:
+    std::uint32_t KnownPrice(AuctionIndex::Snapshot const& snapshot, std::uint32_t item) const
+    {
+        AuctionIndex::ItemEntry const* entry = snapshot.Find(item);
+        if (entry && entry->typical.unitPrice)
+            return entry->typical.unitPrice;
+        auto const found = _references.find(item);
+        return found == _references.end() ? 0 : found->second;
+    }
+
+    bool _asksInputs{false};  // economy 2 ED2a
+
     ::Market::View ViewOf(AuctionIndex::Snapshot const& snapshot) const
     {
         ::Market::View view{std::make_shared<AuctionIndex::Snapshot const>(snapshot), _fees, _config, {}};
@@ -1036,6 +1101,7 @@ private:
     std::unordered_map<std::uint32_t, std::uint32_t> _stacks;  // the stack of an item listed (EC19); none: the whole
     bool _buysInputs{false};                                   // economy EC40a: Inputs answers
     bool _seesAsks{false};
+    std::unordered_map<std::uint32_t, std::uint32_t> _references;  // economy 2 ED2a
     std::vector<Recipes::Recipe const*> _made;  // the known recipes that make a product from reagents
 };
 

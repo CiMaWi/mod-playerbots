@@ -4660,6 +4660,47 @@ void CheckEnchant(std::string const& repo)
     Check(chain.items[GREEN].disenchanted > 0 && !run(CHAIN_OFF).items[GREEN].disenchanted,
           "enchant: an enchanter buys greens for the asks on dust, none without the rules");
 
+    // The two remedies: an enchanter's asks for its inputs, and the green's floor that leaves the enchanter its margin
+    ChainRules const both = RemedyRules(true, GreenFloor::BuyerOnceUnsold);
+    Result remedied = run(both);
+    CheckClean(remedied, "enchant, both remedies");
+    auto const asksOf = [](Result& result)
+    {
+        std::uint64_t asks = 0;
+        for (std::uint32_t const item : CHAIN_MATERIALS)
+            asks += result.items[item].inputAsks;
+        return asks;
+    };
+    auto const twice = [](Result const& result)
+    {
+        std::int64_t over = 0;
+        for (std::uint32_t const item : CHAIN_MATERIALS)
+            over = std::max(over, AskPathOf(result, item).over);
+        return over;
+    };
+    Check(!asksOf(chain) && !chain.items[GREEN].stepped,
+          "enchant: control, without the remedies no input is asked for and no green steps to the buyer's price");
+    Check(asksOf(remedied) > 0 && !remedied.inputAsksOver && remedied.inputAskMost > 0.0,
+          "enchant: " + std::to_string(asksOf(remedied)) + " asks for inputs, " +
+              std::to_string(remedied.inputAsksOver) +
+              " leave no margin of what the product's buyers offer (the most given away " +
+              Tenths(100.0 * remedied.inputAskMost) + " %)");
+    Check(twice(remedied) <= 0 && asksOf(remedied) > 0,
+          "enchant: no buyer's ask is counted twice or after it was served (" + std::to_string(twice(remedied)) + ")");
+    Check(remedied.items[GREEN].stepped > 0 && remedied.items[GREEN].disenchanted > chain.items[GREEN].disenchanted,
+          "enchant: greens step to the buyer's price (" + std::to_string(remedied.items[GREEN].stepped) +
+              ") and more are broken down (" + std::to_string(remedied.items[GREEN].disenchanted) + ", " +
+              std::to_string(chain.items[GREEN].disenchanted) + " without)");
+    Result buyerFloor = run(RemedyRules(false, GreenFloor::Buyer));
+    CheckClean(buyerFloor, "enchant, greens at the buyer's price");
+    Check(buyerFloor.items[GREEN].disenchanted > chain.items[GREEN].disenchanted,
+          "enchant: greens listed at the buyer's price are broken down (" +
+              std::to_string(buyerFloor.items[GREEN].disenchanted) + ")");
+    Check(run(both, Fault::InputAskTenfold).inputAsksOver > 0,
+          "enchant: control, asks at ten times the limit leave no margin of what the buyers offer");
+    Check(twice(run(both, Fault::AskWithoutBuyer)) > 0 && twice(run(both, Fault::ServedKept)) > 0,
+          "enchant: control, asks without a buyer or kept after a purchase are counted again");
+
     // The same on a shelf of dear and cheap scrolls, where each fault shows
     auto const shelf = [&parts](Fault fault) { return Sim(ScrollShelfMarket(parts, 1), fault).Run(); };
     Result const shown = shelf(Fault::None);
@@ -4730,20 +4771,27 @@ void EnchantReport(std::string const& repo, std::uint32_t seedCount)
         std::string name;
         ChainRules rules;
     };
-    std::vector<ArmRow> const arms = {{"off: the server today", CHAIN_OFF},
-                                      {"on, without the share", {true, false, true, 1.0}},
-                                      {"on: share 5 %", CHAIN_ON},
-                                      {"half the share, 2.5 %", {true, true, true, 0.5}},
-                                      {"double the share, 10 %", {true, true, true, 2.0}},
-                                      {"5 %, sellers do not hold greens at their dust", {true, true, true, 1.0, false}},
-                                      {"inputs on offer, without the share", {true, false, true, 1.0, true, true}},
-                                      {"inputs on offer, share 5 %", CHAIN_SUPPLIED},
-                                      {"inputs on offer, 2.5 %", {true, true, true, 0.5, true, true}},
-                                      {"inputs on offer, 10 %", {true, true, true, 2.0, true, true}}};
+    std::vector<ArmRow> const arms = {
+        {"off: the server today", CHAIN_OFF},
+        {"on, without the share", {true, false, true, 1.0}},
+        {"on: share 5 %", CHAIN_ON},
+        {"half the share, 2.5 %", {true, true, true, 0.5}},
+        {"double the share, 10 %", {true, true, true, 2.0}},
+        {"5 %, sellers do not hold greens at their dust", {true, true, true, 1.0, false}},
+        {"inputs on offer, without the share", {true, false, true, 1.0, true, true}},
+        {"inputs on offer, share 5 %", CHAIN_SUPPLIED},
+        {"inputs on offer, 2.5 %", {true, true, true, 0.5, true, true}},
+        {"inputs on offer, 10 %", {true, true, true, 2.0, true, true}},
+        {"A: asks for inputs", RemedyRules(true, GreenFloor::Worth)},
+        {"B1: greens at the buyer's price", RemedyRules(false, GreenFloor::Buyer)},
+        {"B2: at the buyer's price once unsold", RemedyRules(false, GreenFloor::BuyerOnceUnsold)},
+        {"A + B1", RemedyRules(true, GreenFloor::Buyer)},
+        {"A + B2", RemedyRules(true, GreenFloor::BuyerOnceUnsold)}};
     constexpr std::size_t ON = 2;
     constexpr std::size_t NO_FLOOR = 5;
     constexpr std::size_t SUPPLIED = 7;
-    constexpr std::array<std::size_t, 4> READ = {0, ON, NO_FLOOR, SUPPLIED};
+    constexpr std::size_t REMEDIES = 10;  // from here on
+    constexpr std::array<std::size_t, 9> READ = {0, ON, NO_FLOOR, SUPPLIED, 10, 11, 12, 13, 14};
     std::vector<std::vector<Result>> runs(arms.size());
     for (std::size_t arm = 0; arm < arms.size(); ++arm)
         for (std::uint32_t seed = 1; seed <= seedCount; ++seed)
@@ -4753,6 +4801,9 @@ void EnchantReport(std::string const& repo, std::uint32_t seedCount)
             Check(!runs[arm].back().scrollsOverBound && !runs[arm].back().equalReplaced,
                   "enchant print, " + arms[arm].name + " seed " + std::to_string(seed) +
                       ": no scroll over its bound, no equal or better enchant replaced");
+            Check(!runs[arm].back().inputAsksOver, "enchant print, " + arms[arm].name + " seed " +
+                                                       std::to_string(seed) +
+                                                       ": every ask leaves the margin of its buyers' offer");
         }
     auto const median = [&runs](std::size_t arm, auto const& of)
     {
@@ -4884,7 +4935,7 @@ void EnchantReport(std::string const& repo, std::uint32_t seedCount)
         std::cout << " |\n";
     }
 
-    constexpr std::array<std::size_t, 3> DECIDED = {ON, NO_FLOOR, SUPPLIED};
+    constexpr std::array<std::size_t, 8> DECIDED = {ON, NO_FLOOR, SUPPLIED, 10, 11, 12, 13, 14};
     std::cout << "\n## The enchanters' input decisions, all seeds (one a visit and product)\n\n| arm | product";
     for (char const* const word : SaleInputs::REASON_WORDS)
         std::cout << " | " << word;
@@ -4913,6 +4964,59 @@ void EnchantReport(std::string const& repo, std::uint32_t seedCount)
             std::cout << (item == GREEN ? " " : ", ") << names.at(item) << " " << count;
         }
         std::cout << ".\n";
+    }
+
+    std::cout
+        << "\n## Two remedies (units a run, the median seed; copper)\n\n"
+        << "| rules | scrolls bought, a run / all seeds | greens broken down / to a vendor | dust sold / to a "
+        << "vendor | vellum sold / to a vendor | a seller's income from greens: listed / vendor / together | "
+        << "seeds in which that is more than under the plan's rules | asks "
+        << "for greens / dust / essence / vellum, all seeds | the most an ask gives away | greens stepped down |\n"
+        << "|---|---|---|---|---|---|---|---|---|---|\n";
+    auto const listedIncome = [&parts](Result& run)
+    {
+        KindTally const tally = run.ByKind()[parts.goods.front().classId];
+        return (static_cast<double>(tally.gold) - static_cast<double>(tally.cuts) -
+                static_cast<double>(tally.depositsLost)) /
+               SELLERS;
+    };
+    auto const vendorIncome = [&parts](Result& run)
+    { return static_cast<double>(run.items[GREEN].vendored) * parts.goods.front().sellPrice / SELLERS; };
+    for (std::size_t arm = 0; arm < arms.size(); ++arm)
+    {
+        if (arm != 0 && arm != ON && arm < REMEDIES)
+            continue;
+        std::uint64_t scrolls = 0;
+        double most = 0.0;
+        std::array<std::uint64_t, CHAIN_MATERIALS.size()> asks{};
+        for (Result& run : runs[arm])
+        {
+            scrolls += run.scrollSales.size();
+            most = std::max(most, run.inputAskMost);
+            for (std::size_t at = 0; at < asks.size(); ++at)
+                asks[at] += run.items[CHAIN_MATERIALS[at]].inputAsks;
+        }
+        auto const soldAndVendored = [&median, arm](std::uint32_t item)
+        {
+            return median(arm, [item](Result const& run) { return ReadGood(run, item).sold; }) + " / " +
+                   median(arm, [item](Result const& run) { return ReadGood(run, item).vendored; });
+        };
+        std::uint32_t more = 0;
+        for (std::size_t seed = 0; seed < runs[arm].size(); ++seed)
+            more += listedIncome(runs[arm][seed]) + vendorIncome(runs[arm][seed]) >
+                            listedIncome(runs[ON][seed]) + vendorIncome(runs[ON][seed])
+                        ? 1
+                        : 0;
+        std::cout << "| " << arms[arm].name << " | "
+                  << median(arm, [](Result const& run) { return run.scrollSales.size(); }) << " / " << scrolls << " | "
+                  << median(arm, [](Result& run) { return run.items[GREEN].disenchanted; }) << " / "
+                  << median(arm, [](Result& run) { return run.items[GREEN].vendored; }) << " | "
+                  << soldAndVendored(DUST) << " | " << soldAndVendored(VELLUM) << " | "
+                  << signedMedian(arm, listedIncome) << " / " << signedMedian(arm, vendorIncome) << " / "
+                  << signedMedian(arm, [&](Result& run) { return listedIncome(run) + vendorIncome(run); }) << " | "
+                  << more << " of " << runs[arm].size() << " | " << asks[0] << " / " << asks[1] << " / " << asks[2]
+                  << " / " << asks[3] << " | " << Tenths(100.0 * most) << " % | "
+                  << median(arm, [](Result& run) { return run.items[GREEN].stepped; }) << " |\n";
     }
 
     bool fired = false;

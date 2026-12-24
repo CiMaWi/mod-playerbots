@@ -7274,6 +7274,214 @@ void CheckGreenForAsks()
     RuleShown(firstOnly > 0, "green for asks control: every green at the first one's worth overpays the last " +
                                  std::to_string(firstOnly) + " times");
 }
+
+// Economy 2 ED2a's remedies. B: a green's floor leaves a disenchanting buyer its margin
+void CheckGreenFloorForBuyer()
+{
+    std::uint64_t bought = 0;
+    std::uint64_t dearer = 0;
+    std::uint64_t atWorth = 0;
+    std::uint64_t trials = 0;
+    auto const buys = [](double proceeds, std::uint64_t price)
+    {
+        SaleInputs::Input in;
+        in.askedUnits = in.openUnits = 1;
+        in.proceedsPerCast = proceeds;
+        in.inputsPerCast = static_cast<double>(price);
+        in.spendable = std::numeric_limits<std::uint32_t>::max();
+        return SaleInputs::Decide(in).reason == SaleInputs::Reason::Buy;
+    };
+    for (std::uint32_t proceeds = 3; proceeds < 20000; proceeds += 7)
+    {
+        ++trials;
+        std::uint64_t const pays = SaleInputs::BuyerPays(proceeds);
+        bought += pays && buys(proceeds, pays) ? 1 : 0;
+        dearer += buys(proceeds, pays + 1) ? 1 : 0;
+        atWorth += buys(proceeds, proceeds) ? 1 : 0;
+    }
+    Check(bought == trials && !dearer && !SaleInputs::BuyerPays(0.0),
+          "green floor: the buyer's price is the highest the buy rule takes (" + std::to_string(bought) + " of " +
+              std::to_string(trials) + ", a copper more " + std::to_string(dearer) + " times)");
+    Check(!atWorth, "green floor control: at its whole worth (AH.45) the buy rule never takes a green");
+
+    constexpr std::uint64_t WORTH = 3000;
+    std::uint64_t const pays = SaleInputs::BuyerPays(static_cast<double>(WORTH));
+    Fees const clock = ServerClockFees();
+    AuctionConfig const live = AtClock({}, clock);
+    AuctionIndex::CurrentOffers const empty;
+    for (std::uint64_t const own : {std::uint64_t{1200}, std::uint64_t{2900}, std::uint64_t{4000}})
+    {
+        std::string const name = "green floor, own price " + std::to_string(own) + ": ";
+        auto const terms = [&](std::uint32_t steps, int floor)
+        {
+            AskInput in = Lot(1, 100, clock);
+            in.typical.unitPrice = static_cast<std::uint32_t>(own);
+            in.typical.sample = 3;
+            in.itemRecord.sales = 10.0;
+            in.itemRecord.hours = 40.0;
+            in.expiredSteps = steps;
+            in.shelf = &empty;
+            if (floor == 2)
+                WithDisenchantOnce(in, live, WORTH, pays);
+            else
+                WithDisenchant(in, floor == 1 ? pays : WORTH);
+            return Ask(in, live);
+        };
+        auto const lists = [](AskResult const& result) { return result.kind == AskResult::Kind::List; };
+        AskResult const today = terms(0, 0);
+        AskResult const first = terms(0, 2);
+        Check(lists(today) && first.ask == today.ask && first.floor == today.floor && first.startBid == today.startBid,
+              name + "the first listing stands as today, at " + std::to_string(first.ask));
+        std::uint32_t atBuyer = 0;
+        std::uint32_t todayAtBuyer = 0;
+        std::uint32_t last = 0;
+        std::uint32_t buyerAt = 0;
+        for (std::uint32_t steps = 1; steps <= live.RelistLimit; ++steps)
+        {
+            AskResult const once = terms(steps, 2);
+            if (lists(once))
+                last = steps;
+            if (lists(once) && once.ask == pays)
+            {
+                ++atBuyer;
+                buyerAt = steps;
+            }
+            todayAtBuyer += lists(terms(steps, 0)) && terms(steps, 0).ask <= pays ? 1 : 0;
+        }
+        Check(atBuyer == 1 && last == buyerAt,
+              name + "unsold it is listed once at the buyer's " + std::to_string(pays) + ", then given up");
+        Check(!todayAtBuyer, name + "control, today it never is");
+        Check(lists(terms(0, 1)) && (own > pays || terms(0, 1).ask == pays),
+              name + "with the buyer's price as its floor it stands at " + std::to_string(terms(0, 1).ask));
+    }
+}
+
+// A: a crafter asks for the inputs it finds nowhere, never at more than its product's buyers offer
+void CheckAsksForInputs()
+{
+    using SaleInputs::Reagent;
+    constexpr std::uint32_t PRODUCT = 1;
+    constexpr std::uint32_t DUST_IN = 2;
+    constexpr std::uint32_t VELLUM_IN = 3;
+    SaleInputs::Input in;
+    in.askedUnits = in.openUnits = 3;
+    in.spendable = 10000000;
+    std::vector<Reagent> const both = {{DUST_IN, 2, 1, 0, 0}, {VELLUM_IN, 1, 0, 0, 0}};
+    auto const known = [](std::uint32_t item) { return item == DUST_IN ? 800u : 400u; };
+    auto const ask = [&](std::vector<Reagent> const& reagents, SaleInputs::Input const& wanted, double asked)
+    { return SaleInputs::AsksForInputs(PRODUCT, reagents, wanted, asked, known).asks; };
+
+    std::vector<SaleInputs::InputAsk> const asks = ask(both, in, 11000.0);
+    Check(asks.size() == 2 && asks[0].item == DUST_IN && asks[0].units == 5 && asks[1].units == 3 &&
+              2 * asks[0].limitEach + asks[1].limitEach <= 10000 && 2 * asks[0].limitEach + asks[1].limitEach > 9900,
+          "input asks: three scrolls asked for lack 5 dust and 3 vellums, together at 10,000 of 11,000 a cast");
+    std::vector<Reagent> stands = both;
+    stands[1].price = 500;
+    std::vector<SaleInputs::InputAsk> const one = ask(stands, in, 11000.0);
+    Check(one.size() == 1 && one[0].item == DUST_IN, "input asks: only the input that stands nowhere");
+    stands[0].price = 900;
+    Check(ask(stands, in, 11000.0).empty(), "input asks: none where every input stands");
+    Check(ask(both, in, 2100.0).empty() && !ask(both, in, 2300.0).empty(),
+          "input asks: none for a product that does not pay at the inputs' known prices");
+    SaleInputs::Input answered = in;
+    answered.openUnits = 0;
+    SaleInputs::Input unlisted = in;
+    unlisted.lists = false;
+    Check(ask(both, answered, 11000.0).empty() && ask(both, unlisted, 11000.0).empty(),
+          "input asks: none for answered asks or a product it lists no more");
+    std::vector<Reagent> held = both;
+    held[0].spare = 6;
+    std::vector<SaleInputs::InputAsk> const rest = ask(held, in, 11000.0);
+    Check(rest.size() == 1 && rest[0].item == VELLUM_IN && rest[0].units == 3,
+          "input asks: none for an input it holds enough of");
+    Check(SaleInputs::AsksForInputs(PRODUCT, both, in, 11000.0, [](std::uint32_t) { return 0u; }).asks.empty(),
+          "input asks: none at a price nobody knows");
+    std::vector<SaleInputs::InputAsk> list;
+    SaleInputs::AddAsk(list, {DUST_IN, 1, 5, 300});
+    SaleInputs::AddAsk(list, {DUST_IN, 4, 2, 900});
+    SaleInputs::AddAsk(list, {DUST_IN, 5, 9, 100});
+    Check(list.size() == 1 && list[0].product == 4 && list[0].units == 2,
+          "input asks: one ask an item, the product's that pays most for it");
+
+    // Random orders: a cast's limits with its other inputs' prices never pass its asks less the margin
+    std::uint64_t asked = 0;
+    std::uint64_t over = 0;
+    for (std::uint32_t const seed : SEEDS)
+    {
+        std::mt19937 rng(seed + 977);
+        Dice dice{rng};
+        for (int trial = 0; trial < 4000; ++trial)
+        {
+            std::vector<Reagent> reagents;
+            for (std::uint32_t item = 1; item <= dice.Range(1, 4); ++item)
+                reagents.push_back({item, dice.Range(1, 4), dice.Range(0, 5), dice.Range(0, 1) * dice.Range(1, 3000),
+                                    dice.Range(0, 300)});
+            SaleInputs::Input order;
+            order.askedUnits = order.openUnits = dice.Range(1, 20);
+            order.productsPerCast = dice.Range(1, 3);
+            order.spendable = dice.Range(1000, 4000000);
+            double const offered = dice.Range(100, 60000);
+            std::vector<SaleInputs::InputAsk> const found =
+                SaleInputs::AsksForInputs(PRODUCT, reagents, order, offered,
+                                          [&](std::uint32_t item) { return 100 * item; })
+                    .asks;
+            if (found.empty())
+                continue;
+            ++asked;
+            double cast = 0.0;
+            for (SaleInputs::InputAsk const& each : found)
+                cast += static_cast<double>(each.limitEach) * reagents[each.item - 1].perCast;
+            over += cast * (1.0 + SaleInputs::MARGIN) > offered + 0.01 ? 1 : 0;
+        }
+    }
+    RuleShown(asked && !over, "input asks: of " + std::to_string(asked) + " random orders " + std::to_string(over) +
+                                  " ask for a cast's inputs at more than its asks less the margin");
+
+    // A ring: two goods made of each other, one buyer's ask of 10,000 at the start and none after. Each round the maker
+    // of one asks for the other at what the last ask pays it
+    auto const ring = [&](bool rule)
+    {
+        std::uint32_t limit = 10000;
+        std::uint32_t most = 0;
+        for (int round = 0; round < 40 && limit; ++round)
+        {
+            YieldAsks const want{1, limit};
+            double const proceeds = YieldMarket(want, {}).AskedOf(ASKED_DUST, 0);
+            SaleInputs::Input single;
+            single.askedUnits = single.openUnits = 1;
+            single.spendable = 100000000;
+            std::vector<SaleInputs::InputAsk> const next =
+                SaleInputs::AsksForInputs(PRODUCT, {{DUST_IN, 1, 0, 0, 0}}, single, proceeds,
+                                          [](std::uint32_t) { return 1u; })
+                    .asks;
+            // the control: the maker lists at a step over the ask and asks for its input at that price
+            limit = rule ? (next.empty() ? 0 : next[0].limitEach)
+                         : static_cast<std::uint32_t>(TopAsk(limit, AuctionConfig{}));
+            most = std::max(most, limit);
+        }
+        return std::pair{limit, most};
+    };
+    auto const [end, most] = ring(true);
+    auto const [grownEnd, grownMost] = ring(false);
+    Check(most > 0 && most < 10000.0 * 0.95 / 1.1 + 1.0 && end <= 30,
+          "input asks: in a ring the first ask of 10,000 is followed by at most " + std::to_string(most) +
+              ", after 40 rounds " + std::to_string(end));
+    Check(grownEnd > 10000 && grownMost == grownEnd,
+          "input asks control: an ask a step over the one it serves climbs, to " + std::to_string(grownEnd));
+
+    // Greens for others' asks
+    GreenBuy::Asked const wants = GreenBuy::AskedFor(
+        YieldMarket({12, 400}, {3, 1000}), {{ASKED_DUST, YIELD_SELL, {}, true}, {ASKED_ESSENCE, YIELD_SELL, {}, true}});
+    SaleInputs::AskPlan const greens = GreenBuy::AskForGreens(AskedGreen(), wants, 4343, 200, 1000000, 0);
+    double const worth = GreenBuy::Worth(AskedGreen(), wants.lacking);
+    Check(greens.asks.size() == 1 && greens.asks[0].units == 5 && greens.asks[0].limitEach >= 200 &&
+              greens.asks[0].limitEach * (1.0 + SaleInputs::MARGIN) <= worth,
+          "input asks: 5 greens for 12 dust and 3 essences, each under what its materials bring");
+    Check(GreenBuy::AskForGreens(AskedGreen(), wants, 4343, 0, 1000000, 0).asks.empty() &&
+              GreenBuy::AskForGreens(AskedGreen(), wants, 4343, static_cast<std::uint32_t>(worth), 1000000, 0)
+                  .asks.empty(),
+          "input asks: none for a green no price is known of, or that does not pay");
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -7314,6 +7522,8 @@ int main(int argc, char** argv)
     CheckAskedPrice();
     CheckYieldAsks();
     CheckGreenForAsks();
+    CheckGreenFloorForBuyer();
+    CheckAsksForInputs();
     CheckBuyer();
     CheckFlipperRules();
     CheckRecipeMarket();

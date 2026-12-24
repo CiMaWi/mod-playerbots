@@ -102,10 +102,18 @@ struct ChainRules
     double shareFactor{1.0};   // times ScrollWorth::SPEND_SHARE
     bool dustFloor{true};      // a green's seller never lists under what its dust brings (AH.45, live)
     bool inputsLooted{false};  // sellers bring dust, essence and vellum too, so the scrolls' inputs stand on offer
+    // The two remedies for the stalled chain, proposed: an enchanter asks for the inputs and greens it finds nowhere,
+    // and a green's floor leaves the enchanter who breaks it down its margin
+    bool inputAsks{false};
+    MarketSim::GreenFloor greenFloor{MarketSim::GreenFloor::Worth};
 };
 constexpr ChainRules CHAIN_OFF{};
 constexpr ChainRules CHAIN_ON{true, true, true, 1.0};
 constexpr ChainRules CHAIN_SUPPLIED{true, true, true, 1.0, true, true};
+constexpr ChainRules RemedyRules(bool inputAsks, MarketSim::GreenFloor floor)
+{
+    return {true, true, true, 1.0, true, false, inputAsks, floor};
+}
 
 struct ChainParts
 {
@@ -172,6 +180,15 @@ public:
         plan.decisions.emplace_back(GREEN, choice.reason);
         if (choice.reason == SaleInputs::Reason::NoOffer)
             plan.unoffered.push_back(GREEN);
+        if (_asksInputs && choice.reason == SaleInputs::Reason::NoOffer)
+            for (SaleInputs::InputAsk const& ask :
+                 GreenBuy::AskForGreens(*process, asked, GREEN, KnownPrice(snapshot, GREEN), spendable, plan.committed)
+                     .asks)
+                SaleInputs::AddAsk(plan.asks, ask);
+        if (_asksInputs &&
+            (choice.reason == SaleInputs::Reason::NoAsks || choice.reason == SaleInputs::Reason::Answered ||
+             choice.reason == SaleInputs::Reason::GivenUp))
+            plan.settled.push_back(GREEN);
         plan.committed += choice.spendCap;
         AuctionIndex::ItemEntry const* dust = snapshot.Find(DUST);
         if (choice.casts)
@@ -179,6 +196,17 @@ public:
                                                        SaleInputs::LimitEach(price, choice), -1.0, 1.0f, 0),
                                   dust && !dust->unmet.Empty() ? DUST : ESSENCE});
         return plan;
+    }
+
+    double GivenAway(AuctionIndex::Snapshot const& snapshot, SaleInputs::InputAsk const& ask) const override
+    {
+        if (ask.item != GREEN)
+            return SaleCrafter::GivenAway(snapshot, ask);
+        double offered = 0.0;
+        for (Recipes::Yield const& yield : _index->DisenchantOf(GREEN_GROUP)->yields)
+            if (AuctionIndex::ItemEntry const* entry = snapshot.Find(yield.item))
+                offered += yield.expected * ::Market::AskedEach(entry->unmet);
+        return offered > 0.0 ? static_cast<double>(ask.limitEach) / offered : 1.0;
     }
 
     std::vector<std::pair<std::uint32_t, double>> Breaks(std::uint32_t item) const override
@@ -426,6 +454,13 @@ inline MarketSim::Market EnchantMarket(ChainParts const& parts, ChainRules const
     }
     auto const enchants = std::make_shared<EnchanterSource>(parts.index, enchanter, sell, market.fees, market.config,
                                                             stacks, rules.yieldAsks);
+    if (rules.inputAsks)
+    {
+        std::unordered_map<std::uint32_t, std::uint32_t> references;
+        for (MarketSim::Goods const& goods : parts.goods)
+            references[goods.item] = static_cast<std::uint32_t>(goods.reference);
+        enchants->AskForInputs(std::move(references));
+    }
     for (std::uint32_t at = 0; at < ENCHANTERS; ++at)
     {
         MarketSim::BotSetup bot = BotOf(MarketSim::BuyerType::Plain, RESALE_BAND, FLUSH_MONEY, RESERVE);
@@ -441,6 +476,7 @@ inline MarketSim::Market EnchantMarket(ChainParts const& parts, ChainRules const
         market.bots.push_back(maker);
 
     market.wears = std::make_shared<ScrollWearers>(parts.scrolls, rules);
+    market.greenFloor = rules.greenFloor;
     if (!rules.dustFloor)
         return market;
     market.disenchantEach = [index = parts.index, fees = market.fees, config = market.config,
