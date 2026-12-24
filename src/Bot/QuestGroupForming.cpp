@@ -149,6 +149,7 @@ void MarkGroupMoment(Group* group)
         if (Player* member = ref->GetSource())
             if (PlayerbotAI* ai = GET_PLAYERBOT_AI(member))
             {
+                ++ai->planner.stateVersion;  // a job out from before the join would spend the moment
                 ai->planner.AskPlan(Planner::ASK_SITUATION);
                 if (ai->planner.goals)
                     ai->planner.goals->group = true;

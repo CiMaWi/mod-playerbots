@@ -1572,6 +1572,46 @@ inline Ranked VisitTown(QuestIndex const& index, std::vector<QuestSlot> const& l
     return Rank(bot, situation);
 }
 
+// PX13 (PX.8): a lone bot's elite quest: the planner's route filter and home rating list it exactly when the
+// executor's needs do, by one strength at full health, so a wounded recount drops no order
+inline void LoneElite(std::vector<Check>& checks)
+{
+    constexpr std::uint8_t LEVEL = 14;
+    Place const at{EASTERN, -9700.0f, 120.0f, 0.0f};
+    std::vector<RatedQuest> const one = {{176, at}};
+    QuestIndex index = RatingIndex(one);
+    index.quests[0].flags = QuestFlag::ELITE;
+    index.quests[0].foeLevel = 11;
+    index.quests[0].foeRank = static_cast<std::uint8_t>(AwarenessRules::Rank::Elite);
+    std::vector<QuestSlot> const log = RatingLog(one);
+    Situation const situation = Base();
+    std::string seen;
+    bool same = true;
+    int worked = 0;
+    for (std::uint32_t const worth : {125u, 200u, 400u})
+    {
+        QuestFields::Pricing executor;
+        executor.level = LEVEL;
+        executor.party = EliteQuest::LoneParty(worth, LEVEL);
+        for (std::uint8_t const health : {std::uint8_t{100}, std::uint8_t{30}})
+        {
+            Snapshot bot = Bot(LEVEL, FLUSH);
+            bot.worthHundredths = worth;
+            bot.healthPct = health;
+            bot.quests = log;
+            bool const needs = !QuestFields::Needs(index, log, bot.team, executor, bot.groupSize).empty();
+            bool const route = RouteWorks(bot, index, situation, log[0]);
+            bool const home = HomeRating(index, bot, {}, at, false) == 1;
+            same = same && route == needs && home == needs;
+            worked += needs && health == 100 ? 1 : 0;
+            seen += std::to_string(worth) + "@" + std::to_string(health) + ":" + std::to_string(needs) +
+                    std::to_string(route) + std::to_string(home) + " ";
+        }
+    }
+    Add(checks, "lone elite (PX13): planner, home rating and executor agree at three strengths, wounded too",
+        same && worked > 0 && worked < 3, seen);
+}
+
 inline void RestAndHearth(std::vector<Check>& checks)
 {
     for (int const caution : {STRONG_TRAIT, -STRONG_TRAIT})
@@ -2493,13 +2533,14 @@ inline void HiddenStops(std::vector<Check>& checks)
 
     in.delta = Delta{};
     in.delta.situation = true;
-    // QU37: an offer ranks before the quest goal whatever their figures
-    Option offer = Made(GoalKind::Join, 3, 50.0f);
-    offer.reason = "offer";
-    Ranked const clear = Fresh({offer, Made(GoalKind::Quest, 40, 100.0f)});
+    // QU37, PX2b: the way to its party's meeting place ranks before the quest goal whatever their figures
+    Option meeting = Made(GoalKind::Join, 3, 50.0f);
+    meeting.reason = GATHERING_REASON;
+    meeting.forced = true;
+    Ranked const clear = Fresh({meeting, Made(GoalKind::Quest, 40, 100.0f)});
     in.fresh = &clear;
     Replan const switched = ReplanDecision(in);
-    Add(checks, "replan: an offer ranked above the quest goal wins at a situation moment",
+    Add(checks, "replan: the way to its party's meeting place wins over the quest goal at a situation moment",
         switched.verdict == ReplanVerdict::Switch && switched.chosen && switched.chosen->kind == GoalKind::Join,
         ReplanWord(switched.verdict));
 }
@@ -5423,8 +5464,8 @@ inline void SessionTripStops(std::vector<Check>& checks)
     Situation alone = Base(15);
     alone.nodes = {herbs(71, 0, 0.0f, 0.0f)};
     GoalPlan const lap = Goals::PlanGoals(bot, RouteContext{}, alone);
-    std::uint32_t const tripFirst = trip.gatherStops.empty() ? 0 : trip.gatherStops.front();
-    std::uint32_t const lapFirst = lap.gatherStops.empty() ? 0 : lap.gatherStops.front();
+    std::uint32_t const tripFirst = trip.CircuitOf(83) ? 83 : 0;
+    std::uint32_t const lapFirst = lap.CircuitOf(71) ? 71 : 0;
     bool const chosenTrip =
         trip.ranked.session && trip.ranked.session->verdict.chosen && trip.ranked.session->chosen.zone == 40;
     Add(checks,
@@ -5501,8 +5542,7 @@ inline void SessionLineZone(std::vector<Check>& checks)
     GoalPlan const elsewhere = replan(circuit(93, HERBALISM, 41));
     GoalPlan const otherLine = replan(circuit(95, MINING, 40));
     Option const* keptOption = marked(kept);
-    bool const keptMarked =
-        keptOption && keptOption->target == 91 && !kept.gatherStops.empty() && kept.gatherStops.front() == 91;
+    bool const keptMarked = keptOption && keptOption->target == 91 && kept.CircuitOf(91);
     // the old rule compared the first stop alone: a goal without its line and zone holds 91 not
     bool const mutant =
         !Goals::SessionHolds(Goals::SessionGoal{goal.kind, goal.target}, GoalKind::Gather, 91, HERBALISM, 40);
@@ -5563,6 +5603,7 @@ inline std::vector<Check> SyntheticChecks()
     NeedLevelsCrossings(checks);
     WantedAtStop(checks);
     RestAndHearth(checks);
+    LoneElite(checks);
     HearthInvariant(checks);
     Gathering(checks);
     Fishing(checks);

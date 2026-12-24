@@ -32,6 +32,7 @@
 #include "GroupPurposeMgr.h"
 #include "Log.h"
 #include "Map.h"
+#include "MapMgr.h"
 #include "ObjectAccessor.h"
 #include "PerfMonitor.h"
 #include "PlannerIndexViews.h"
@@ -130,16 +131,31 @@ uint32 Now() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
 
 ObjectGuid PlayerGuid(uint32 counter) { return ObjectGuid::Create<HighGuid::Player>(counter); }
 
-// The step city's arrival (WS12e): the who entry stands at a bank spot of its side's capitals. Judged on the entry,
-// since the step's candidates are measured from it
-bool AtCapital(Planner::WhoEntry const& entry)
+// The step city's arrival (WS12e): the who entry stands at a bank spot of its side's capitals, one with a bit in
+// `worth` (PX2d). Judged on the entry, since the step's candidates are measured from it
+bool AtCapital(Planner::WhoEntry const& entry, uint8 worth)
 {
-    for (WorldLocation const& spot : sTravelMgr.CapitalSpots(static_cast<TeamId>(entry.team)))
-        if (entry.mapId == spot.GetMapId() &&
-            AssemblyRules::AtMeeting(entry.x - spot.GetPositionX(), entry.y - spot.GetPositionY(),
-                                     entry.z - spot.GetPositionZ()))
+    std::vector<WorldLocation> const spots = sTravelMgr.CapitalSpots(static_cast<TeamId>(entry.team));
+    for (size_t index = 0; index < spots.size(); ++index)
+        if ((worth & (1u << index)) && entry.mapId == spots[index].GetMapId() &&
+            AssemblyRules::AtMeeting(entry.x - spots[index].GetPositionX(), entry.y - spots[index].GetPositionY(),
+                                     entry.z - spots[index].GetPositionZ()))
             return true;
     return false;
+}
+
+// PX2d: the side's capital spots as CitiesWorth reads them, in CapitalSpots' order
+std::vector<CitySpot> CitySpotsOf(TeamId team)
+{
+    std::vector<CitySpot> spots;
+    for (WorldLocation const& spot : sTravelMgr.CapitalSpots(team))
+    {
+        float const x = spot.GetPositionX();
+        float const y = spot.GetPositionY();
+        float const z = spot.GetPositionZ();
+        spots.push_back({spot.GetMapId(), sMapMgr->GetZoneId(PHASEMASK_NORMAL, spot.GetMapId(), x, y, z), x, y, z});
+    }
+    return spots;
 }
 
 std::string NameOf(uint32 guid)
@@ -539,12 +555,6 @@ bool AssemblyMgr::MakeOffers(Request& request, uint32 now, Tuning const& tuning)
         SaveStep(request);
     }
 
-    // The city's offers wait for the asker in a capital: the look holds the request, and the step's time starts then
-    if (request.step == Step::City && !AtCapital(*asker))
-        return false;
-
-    PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_TOTAL, "Assembly offers");
-    std::shared_ptr<FriendRules::FriendView const> const friends = Friends::View();
     std::shared_ptr<GroupPurposeMgr::View const> const purposes = GroupPurposeMgr::Instance().CurrentView();
     // The who entry may be a refresh old: a bot it does not hold is checked again on the purpose view now (the world
     // tick runs between map updates, so its group may be read). A questing group that plays holds nobody (WS20a)
@@ -560,8 +570,33 @@ bool AssemblyMgr::MakeOffers(Request& request, uint32 now, Tuning const& tuning)
     };
     // GR19a: a person's acquaintance score with the asker (the world thread's store)
     auto const knows = [&request](uint32 guid) { return FriendMgr::Knows(request.asker, guid); };
-    std::vector<Offer> const offers =
-        Candidates(request, *asker, *who, friends->Of(request.asker), held, knows, tuning);
+
+    // PX2d: the city step's who list is read before the walk, once per step so the way does not change under the
+    // asker. With no capital worth it the step is passed over: no offers from where the asker stands
+    if (request.step == Step::City)
+    {
+        if (!request.cities)
+        {
+            request.cities =
+                CitiesWorth(request, *asker, *who, CitySpotsOf(static_cast<TeamId>(asker->team)), held, knows, tuning);
+            _cities[request.asker] = *request.cities;
+            // Published before the asker plans again, so its planner reads this step's capitals
+            PublishInbox();
+            if (Player* player = ObjectAccessor::FindConnectedPlayer(PlayerGuid(request.asker)))
+                if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(player))
+                    Planner::SituationChanged(botAI);
+        }
+        // The city's offers wait for the asker in such a capital: the look holds the request, and the step's time
+        // starts then
+        if (*request.cities && !AtCapital(*asker, *request.cities))
+            return false;
+    }
+
+    PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_TOTAL, "Assembly offers");
+    std::shared_ptr<FriendRules::FriendView const> const friends = Friends::View();
+    std::vector<Offer> offers;
+    if (request.step != Step::City || *request.cities)
+        offers = Candidates(request, *asker, *who, friends->Of(request.asker), held, knows, tuning);
 
     GroupPurposeRules::Purpose const* purpose = GroupPurposeMgr::Instance().ByAsker(request.asker);
     OfferNote note;
@@ -669,6 +704,7 @@ void AssemblyMgr::OnPurposeEnded(uint32 asker, EndReason reason, uint8 step)
 
     Withdraw(asker);
     _resume.erase(asker);
+    _cities.erase(asker);
     std::optional<Request> const ended = _desk.Finish(asker, reason, step, _memory, Now(), TuningNow());
     if (!ended)
         return;
@@ -687,6 +723,7 @@ void AssemblyMgr::HandOver(uint32 asker)
     PLAYERBOT_CHECK_WORLD_THREAD("AssemblyMgr::HandOver");
     Withdraw(asker);
     _resume.erase(asker);
+    _cities.erase(asker);
     std::optional<Request> const handed = _desk.HandOver(asker);
     if (!handed)
         return;
@@ -1183,6 +1220,7 @@ void AssemblyMgr::PublishInbox()
     PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_TOTAL, "Assembly inbox");
     auto inbox = std::make_shared<Inbox>();
     inbox->byBot = _inbox;
+    inbox->cities = _cities;
     inbox->sequence = ++_inboxSequence;
     _memory.ForEach(Kind::Dungeon, Now(), [&inbox](uint32 asker, uint32 target, uint32 until)
                     { inbox->dungeonBlocks.emplace((static_cast<uint64>(asker) << 32) | target, until); });

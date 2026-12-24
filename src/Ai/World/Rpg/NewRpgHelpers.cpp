@@ -183,17 +183,18 @@ Planner::QuestLog::Offer OfferOf(Player* bot, Quest const* quest, Planner::Quest
         std::uint32_t const id = record->id;
         supplied = Planner::SuppliedOf(bot, *index, {&id, 1}, goals ? goals->path.get() : nullptr);
     }
-    return {
-        .id = quest->GetQuestId(),
-        .level = quest->GetQuestLevel(),
-        .repeats = (quest->IsDaily() || quest->IsWeekly() || quest->IsRepeatable()) && !(record && record->partnerOf),
-        .holidayEnded = HolidayEnded(quest),
-        // questing-4 QU5: and the index's race mask, which keeps a class quest version for its home's races
-        .gameAllows = bot->CanTakeQuest(quest, false) && (!record || (record->AllowsRaces(bot->getRaceMask()) &&
-                                                                      Planner::ItemsInReach(bot, *record, *quest))),
-        .listed = record && Planner::ListedFor(*record, supplied),
-        .greenWork = greenWork,
-        .specialises = record && record->Has(Planner::QuestFlag::SPECIALISATION)};
+    return {.id = quest->GetQuestId(),
+            .level = quest->GetQuestLevel(),
+            .repeats = (quest->IsDaily() || quest->IsWeekly() || quest->IsRepeatable()) &&
+                       !(record && (record->partnerOf || record->starts)),
+            .starts = record ? record->starts : 0,
+            .holidayEnded = HolidayEnded(quest),
+            // questing-4 QU5: and the index's race mask, which keeps a class quest version for its home's races
+            .gameAllows = bot->CanTakeQuest(quest, false) && (!record || (record->AllowsRaces(bot->getRaceMask()) &&
+                                                                          Planner::ItemsInReach(bot, *record, *quest))),
+            .listed = record && Planner::ListedFor(*record, supplied),
+            .greenWork = greenWork,
+            .specialises = record && record->Has(Planner::QuestFlag::SPECIALISATION)};
 }
 }  // namespace
 
@@ -348,6 +349,22 @@ bool RoomRefusesReward(Player* bot, Quest const* quest, uint32 choice)
     return full;
 }
 
+bool CarriesChoice(Player* bot, Quest const* quest, uint32 choice)
+{
+    ItemPosCountVec dest;
+    InventoryResult const result = bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, quest->RewardChoiceItemId[choice],
+                                                        quest->RewardChoiceItemCount[choice]);
+    return result == EQUIP_ERR_OK || result == EQUIP_ERR_INVENTORY_FULL;
+}
+
+uint32 AskedChoice(Player* bot, Quest const* quest)
+{
+    for (uint32 i = 0; i < quest->GetRewChoiceItemsCount(); ++i)
+        if (CarriesChoice(bot, quest, i))
+            return i;
+    return 0;
+}
+
 bool HandInRewardable(Player* bot, Quest const* quest, uint32 choice, TestConstraints::Set constraints)
 {
     if (bot->CanRewardQuest(quest, choice, false))
@@ -372,7 +389,7 @@ bool HasQuestToAcceptOrReward(Player* bot, WorldObject* object, TestConstraints:
             continue;
         // A full bot's ender is sought too when the room rule makes room there (questing WQ43)
         QuestStatus const& status = bot->GetQuestStatus(item.QuestId);
-        if (status == QUEST_STATUS_COMPLETE && HandInRewardable(bot, quest, 0, constraints))
+        if (status == QUEST_STATUS_COMPLETE && HandInRewardable(bot, quest, AskedChoice(bot, quest), constraints))
         {
             return true;
         }

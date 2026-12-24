@@ -118,6 +118,7 @@
 #include "PetCast.h"
 #include "PetRules.h"
 #include "PetsAction.h"
+#include "PlannerService.h"
 #include "Player.h"
 #include "PlayerTargetPick.h"
 #include "PlayerbotAIConfig.h"
@@ -2382,6 +2383,13 @@ void PlayerbotAI::DoNextAction(bool min)
         if (Battleground* bg = bot->GetBattleground())
             if (bg->GetBgTypeID(true) == BATTLEGROUND_WS)
                 aiObjectContext->GetValue<WsgRouteState>("wsg route")->Reset();
+
+        // Questing-4 QU34: a breaking moment for the running order; the planner's hook never runs for a dead bot
+        if (!bot->InBattleground())
+        {
+            planner.died = true;
+            Planner::SituationChanged(this);
+        }
 
         ChangeEngine(BOT_STATE_DEAD);
         NoteReturn(this, "to_dead");

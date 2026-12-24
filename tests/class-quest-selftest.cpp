@@ -1310,6 +1310,8 @@ void Wiring()
         capped.travel = [](Planner::Place const&, Planner::Place const&) { return Planner::TRAVEL_CAPPED; };
         Planner::RouteContext none = farContext;
         none.travel = [](Planner::Place const&, Planner::Place const&) { return Planner::TRAVEL_NO_ROUTE; };
+        Planner::RouteContext unsure = farContext;
+        unsure.travel = [](Planner::Place const&, Planner::Place const&) { return Planner::TRAVEL_UNSURE; };
         Planner::QuestIndex otherMap = far;
         for (Planner::QuestPlace& place : otherMap.places)
             place.mapId += 1;
@@ -1321,14 +1323,20 @@ void Wiring()
         Route const no = G::ClassQuestRoute(bot, none, model, CLASS_QUEST, ASKER, gaps, best);
         Route const graph = G::ClassQuestRoute(bot, noGraph, model, CLASS_QUEST, ASKER, gaps, best);
         Route const giverless = G::ClassQuestRoute(bot, farContext, model, 42, ASKER, gaps, best);
+        Route const stuck = G::ClassQuestRoute(bot, unsure, model, CLASS_QUEST, ASKER, gaps, best);
         std::size_t const at = static_cast<std::size_t>(Planner::RouteCaller::ClassQuest);
         Check(walk == Route::Yes && trip && cut == Route::Unknown && no == Route::No && graph == Route::Unknown &&
-                  giverless == Route::Unknown && gaps.capped[at] == 1 && gaps.noRoute[at] == 1,
+                  giverless == Route::Unknown && stuck == Route::Unknown && gaps.capped[at] == 1 &&
+                  gaps.noRoute[at] == 2,
               "wiring: the route test answers yes, unknown for a search cut short (-2), another map without a graph or "
-              "a quest without a giver (PZ1a: missing data grants nothing), no for -1");
+              "a quest without a giver (PZ1a: missing data grants nothing) or a way unsure (-3, PX8d), no for -1");
         G::GoalPlan const cappedPlan = G::PlanGoals(Planner::TakeFixture::Answered(bot, capped), capped, GovernedAt());
         Check(cappedPlan.classBonus.empty() && !HasClassOption(cappedPlan.ranked),
               "wiring: a search cut short gives no bonus and no trip (unknown: nothing is failed either)");
+        G::GoalPlan const unsurePlan = G::PlanGoals(Planner::TakeFixture::Answered(bot, unsure), unsure, GovernedAt());
+        G::GoalPlan const nonePlan = G::PlanGoals(Planner::TakeFixture::Answered(bot, none), none, GovernedAt());
+        Check(unsurePlan.classFailed.empty() && !nonePlan.classFailed.empty(),
+              "wiring: a way unsure fails no class quest, so nothing is granted; a way really missing does (PX8d)");
     }
     // The feed (WT35d, SituationOf): the bot's failure record at GIVE_UP_LIMIT
     std::uint32_t constexpr RECORD_BOT = 21;

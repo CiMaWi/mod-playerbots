@@ -47,19 +47,6 @@
 namespace
 {
 uint32 Now() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
-
-// The step's offer is still in the bot's inbox: its takers are not seated yet
-bool StillOffered(Player* bot, NewRpgInfo::DoJoin const& data)
-{
-    std::shared_ptr<AssemblyMgr::Inbox const> const inbox = AssemblyMgr::Instance().CurrentInbox();
-    auto const it = inbox->byBot.find(bot->GetGUID().GetCounter());
-    if (it == inbox->byBot.end())
-        return false;
-    for (AssemblyMgr::OfferNote const& note : it->second)
-        if (note.asker == data.asker && note.serial == data.serial)
-            return true;
-    return false;
-}
 }  // namespace
 
 bool NewRpgDoJoinAction::Execute(Event /*event*/)
@@ -100,8 +87,6 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
         return true;
     }
 
-    // The world thread seats the takers and joins them in the same pass that withdraws the step's offers, before it
-    // publishes the inbox: a bot that sees its offer gone and is in no group of the asker was passed over
     Group const* const group = bot->GetGroup();
     bool const asker = data->asker == bot->GetGUID().GetCounter();
     if (asker || (group && group->IsMember(ObjectGuid::Create<HighGuid::Player>(data->asker))))
@@ -175,18 +160,8 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
             return true;  // Assembling again (a member was lost): the bot waits for the slot's new member
         return Gather(*data, purpose->map, purpose->x, purpose->y, purpose->z);
     }
-    if (data->joined)
-    {
-        RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = "left"});
-        return true;
-    }
-    if (!StillOffered(bot, *data))
-    {
-        // The asker's choice, not the bot's failure: an end from outside the goal, not judged
-        RpgStatus::End(botAI, StatusEnd::Outcome::Interrupted, {.word = "passed_over"});
-        return true;
-    }
-    return true;  // the step has not ended yet
+    RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = "left"});
+    return true;
 }
 
 bool NewRpgDoJoinAction::Meet(NewRpgInfo::DoJoin::GuildMeet& meet)

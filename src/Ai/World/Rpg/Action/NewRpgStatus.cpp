@@ -331,8 +331,7 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
         }
         case RPG_DO_JOIN:
         {
-            // DO_JOIN -> IDLE: a wait that neither the join, the step nor the purpose ended by its deadline
-            // (NewRpgDoJoinAction: the step's end and a grace, then the purpose's deadline)
+            // DO_JOIN -> IDLE: a wait the purpose did not end by its deadline and a grace (NewRpgDoJoinAction)
             if (Planner::StatusOver(botAI, status, NewRpgDoJoinAction::PastDeadline(botAI)))
                 return true;
             break;

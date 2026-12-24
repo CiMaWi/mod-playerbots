@@ -542,7 +542,7 @@ Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, C
         // entry would keep the bot from a node it never fought at (WSL3c review: entries at hand-in nodes hundreds
         // of yards from the fight)
         // WS20e (WS.83): only a fight the route refuses for the bot unhurt and not careful is an entry: the bot alone
-        // at full health, as the route reads a lone bot (GoalRoute::FighterOf)
+        // at full health, as the route reads a lone bot (EliteQuest::LoneParty)
         Planner::QuestOrderRun& run = *data.order;
         std::array<Planner::EliteQuest::Fighter, 1> const unhurt{
             Planner::EliteQuest::Fighter{Awareness::WorthHundredths(botAI), 100, bot->GetLevel()}};

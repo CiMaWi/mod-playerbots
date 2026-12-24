@@ -87,6 +87,7 @@ struct GroupInput
     bool suggestion{false};  // the wish is the group's choice
     std::string invitedTo;   // the leader of the group the bot holds an open invitation to; empty: none
     std::string dungeon;     // the dungeon of a party with a person, by name; empty: none
+    bool outside{false};     // the bot has not entered that dungeon yet
     std::string goesFirst;   // who goes first there, by name, GOES_FIRST_SELF for the bot itself; empty: none
     std::string waitsFor;    // what the party waits for (DungeonCompanyRules::WaitWord); empty: nothing
 };
@@ -164,6 +165,8 @@ inline void GroupItems(GroupInput const& in, std::vector<BotStateItem>& items)
     if (!in.dungeon.empty())
     {
         std::string text = std::string(L::GROUP_DUNGEON) + Spoken(in.dungeon);
+        if (in.outside)
+            text += L::GROUP_NOT_INSIDE;
         if (in.goesFirst == GOES_FIRST_SELF)
             text += L::GROUP_FIRST_ME;
         else if (!in.goesFirst.empty())
@@ -203,7 +206,7 @@ inline std::vector<StateKey> GroupKeys(GroupInput const& in)
         keys.push_back({"invited_to", in.invitedTo});
     if (!in.dungeon.empty())
     {
-        keys.push_back({"dungeon", in.dungeon});
+        keys.push_back({"dungeon", in.outside ? in.dungeon + BridgeTexts::Lookups::GROUP_NOT_INSIDE : in.dungeon});
         if (!in.goesFirst.empty())
             keys.push_back({"goes_first", in.goesFirst});
         if (!in.waitsFor.empty())

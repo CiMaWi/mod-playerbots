@@ -679,7 +679,13 @@ bool NewRpgDoQuestAction::UseInFight(PlayerbotAI* botAI)
         if (ItemUse::Pending(bot))
             return true;
         data->usePending = false;
-        data->actedAt = std::max<uint32>(getMSTime(), 1);
+        if (!ItemUse::LastInterrupted(bot, UsedItem(bot, *data)))
+            data->actedAt = std::max<uint32>(getMSTime(), 1);
+        else if (++data->useTries >= Planner::QuestExec::USE_RETRIES)
+        {
+            data->useInFight = false;  // broken again and again: the fight goes on
+            return false;
+        }
     }
     if (data->actedAt)
     {
@@ -721,6 +727,11 @@ bool NewRpgDoQuestAction::UseInFight(PlayerbotAI* botAI)
     ItemUse::UseResult const result = ItemUse::Use(bot, RequestFor(item, creature, nullptr, *rule));
     TraceUse(bot, *rule, Planner::QuestExec::UseRowWord(result.outcome, result.cause), bot->GetDistance(foe),
              foe->GetEntry());
+    if (result.outcome == ItemUse::Outcome::Used || result.outcome == ItemUse::Outcome::Pending)
+    {
+        NoteUse(*data);
+        data->lastingPasses = 0;
+    }
     if (result.outcome == ItemUse::Outcome::Used)
         data->actedAt = std::max<uint32>(getMSTime(), 1);
     else if (result.outcome == ItemUse::Outcome::Pending)
@@ -734,7 +745,7 @@ bool NewRpgDoQuestAction::HoldUseChannel(PlayerbotAI* botAI)
 {
     Player* bot = botAI->GetBot();
     auto const* data = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    if (!Planner::QuestExec::HoldsUseChannel(data && data->usePending,
+    if (!Planner::QuestExec::HoldsUseChannel(data && data->usePending && ItemUse::Pending(bot),
                                              bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL) != nullptr,
                                              UpkeepNeeds::TameBreaksOff(bot->GetHealthPct())))
         return false;

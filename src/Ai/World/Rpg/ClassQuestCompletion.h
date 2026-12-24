@@ -32,7 +32,7 @@ void Request(Player* bot, ClassQuests::When when);
 void CompleteFailed(Player* bot, std::vector<ClassQuests::Due> const& due);
 // A waiting request of this bot, once both indexes are ready: one atomic load while none waits (PlayerbotAI::UpdateAI)
 void Drain(Player* bot);
-// The bot logs out: a request it still waits with goes (the login asks again)
+// The bot logs out: a request it still waits with is kept for its next one (the login asks one)
 void Forget(Player* bot);
 // The class-quest table's spells the bot knows (learns and reward spells), sorted: O(table)
 std::vector<std::uint32_t> KnownSpells(Player* bot);

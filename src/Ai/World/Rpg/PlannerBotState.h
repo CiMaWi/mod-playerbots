@@ -83,11 +83,17 @@ struct BotState
     uint32 purposeGroup{0};
     uint32 purposeBits{0};
     // Assembly's offers (groups and guilds WS12c): the inbox generation last looked at, the signature of the bot's
-    // offers then (a change plans again), and the offers it answered, (asker, serial): each is answered once and left
-    // out of its next situations; the ones gone from its inbox are dropped
+    // offers then (a change plans again), and the offers it answered: each is answered once and left out of its next
+    // situations; the ones gone from its inbox are dropped, so a take listed here is open (planner-7 PX2b)
     uint32 offerGeneration{0};
     uint64 offerSignature{0};
-    std::vector<std::pair<uint32, uint32>> offersAnswered;
+    struct OfferAnswered
+    {
+        uint32 asker{0};
+        uint32 serial{0};
+        bool take{false};
+    };
+    std::vector<OfferAnswered> offersAnswered;
     // The guild's meeting (guilds WGU3b): when it was last looked at, the start of the one it is time to decide on
     // (MeetingDue; 0 none), and the start and word of the last `attend` row (NoteAttendance)
     uint32 meetingLookMs{0};
@@ -104,7 +110,8 @@ struct BotState
     uint8 dueWhy{0};                     // Ask bits since the last job
     AskClass jobClass{AskClass::First};  // of the job that is out
     // Questing-4 QU34: breaking moments since the last plan taken (GoalApply::OrderAtPlan): the order reported its node
-    // as seen empty (questing-3 QT30, NodeSeenEmpty), the bot died (PlannerHook)
+    // as seen empty (questing-3 QT30, NodeSeenEmpty), the bot died (PlayerbotAI::
+    // DoNextAction)
     bool emptied{false};
     bool died{false};
     bool stalled{false};  // questing-4 QU35: the stall net asked (StepStallNet), a breaking moment too

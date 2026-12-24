@@ -35,7 +35,7 @@ namespace Planner
 namespace BenchFixture
 {
 constexpr std::uint32_t MAGIC = 0x46514250u;  // "PBQF"
-constexpr std::uint32_t FORMAT = 18;          // 18: acts, gated places and every list of the gather
+constexpr std::uint32_t FORMAT = 19;          // 19: the class quest a repeatable quest's reward starts
 
 template <typename S, typename T>
 concept Is = std::is_same_v<std::remove_const_t<S>, T>;
@@ -139,7 +139,8 @@ void Fields(Io& io, S& s)
     io(s.id, s.level, s.minLevel, s.maxLevel, s.raceMask, s.classMask, s.zoneOrSort, s.type, s.suggestedPlayers,
        s.flags, s.xpBase, s.holidayRuns, s.holidayPays, s.copperReward, s.prev, s.next, s.nextInChain, s.exclusiveGroup,
        s.breadcrumbFor, s.givers, s.enders, s.objectives, s.prevAny, s.event, s.wearItem, s.wearAura, s.eventUse,
-       s.refused, s.impossible, s.worldState, s.abroadRaces, s.foeLevel, s.foeRank, s.partnerOf, s.partnerItem);
+       s.refused, s.impossible, s.worldState, s.abroadRaces, s.foeLevel, s.foeRank, s.partnerOf, s.partnerItem,
+       s.starts, s.startItem);
 }
 
 template <typename Io, Is<QuestRelation> S>

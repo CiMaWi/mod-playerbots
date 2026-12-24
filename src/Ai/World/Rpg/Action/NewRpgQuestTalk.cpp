@@ -214,6 +214,9 @@ bool NewRpgDoQuestAction::SeekTalk(NewRpgInfo::DoQuest& data, float maxYards)
         entry = static_cast<uint32>(quest->RequiredNpcOrGo[slot]);
     if (!entry)
         return false;
+    // No talker is held yet: an area trigger's message (EngageTrigger) is no hello
+    data.actedAt = 0;
+    data.selected = false;
 
     float const range = std::min(maxYards, sPlayerbotAIConfig.SightDistance);
     std::list<Creature*> creatures;
