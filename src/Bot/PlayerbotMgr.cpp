@@ -2027,7 +2027,10 @@ void PlayerbotsMgr::ReleaseMaster(Player const* player)
 {
     for (auto const& [guid, ai] : _playerbotsAIMap)
     {
-        PlayerbotAI* const botAI = guid != player->GetGUID() && ai->IsBotAI() ? dynamic_cast<PlayerbotAI*>(ai) : nullptr;
+        if (guid == player->GetGUID() || !ai->IsBotAI())
+            continue;
+
+        PlayerbotAI* const botAI = dynamic_cast<PlayerbotAI*>(ai);
         if (botAI && botAI->GetMaster() == player)
             botAI->SetMaster(nullptr);
     }

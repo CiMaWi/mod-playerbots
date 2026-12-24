@@ -42,9 +42,9 @@ namespace
 // and one of its flights; vendor, trainer, banker, mail, auction, guildbank: an errand trip of one stop; wander_npc,
 // roam: no place (the status picks around the bot's start); fish: a fishing trip at the place, the entry its minutes
 // (0: Fish::TRIP_MINUTES)
-constexpr char const* STATUS_WORDS[] = {"grind",   "camp",   "quest", "gather",  "pvp",       "flight",     "vendor",
-                                        "trainer", "banker", "mail",  "auction", "guildbank", "wander_npc", "roam",
-                                        "fish"};
+constexpr char const* STATUS_WORDS[] = {"grind",   "camp",      "quest",      "gather", "pvp",
+                                        "flight",  "vendor",    "trainer",    "banker", "mail",
+                                        "auction", "guildbank", "wander_npc", "roam",   "fish"};
 
 int32 FirstOpenObjective(Player* bot, Quest const* quest)
 {
