@@ -21,7 +21,6 @@
 #include "SideAssign.h"
 #include "SideCalls.h"
 #include "SideCompany.h"
-#include "SideLosses.h"
 #include "SideMuster.h"
 #include "SideOrders.h"
 #include "SightingBoard.h"
@@ -100,7 +99,6 @@ private:
         bool ShunsOnTheWay = false;  // to a place, on a map without a muster point
         BgSide::Company Company;
         BgSide::CallBook Calls;
-        BgSide::LostAttacks Losses;
         BgSide::OrderBook Orders;
         bool Off = false;
     };

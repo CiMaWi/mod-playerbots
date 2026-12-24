@@ -25,7 +25,6 @@
 #include "SideCalls.h"
 #include "SideCompany.h"
 #include "SideGroups.h"
-#include "SideLosses.h"
 #include "SideMuster.h"
 #include "SideOrders.h"
 #include "SideTasks.h"
@@ -278,17 +277,6 @@ void TestPlaces()
         Board board;
         board.Own({ST}).Put(3, AT[ST]).Put(12, AT[BS]);
         CheckState(board, "Guard ST 3, Take BS 6, Take LM 6", "the only place has three guards");
-    }
-    {
-        Board board;
-        board.Rules.Groups = 1;
-        board.Own({ST, BS}).Put(2, AT[ST]).Put(13, AT[BS]).Foe(4, AT[LM]);
-        CheckState(board, "Guard ST 2, Guard BS 2, Take LM 11", "the nearest place, whoever is known there");
-        board.Rules.FoeYards = 40.0f;
-        CheckState(board, "Guard ST 2, Guard BS 2, Take FA 11", "a little further where nobody is known");
-        for (size_t i = 2; i < 15; ++i)
-            board.State.Members[i].Holds = TaskKey{TaskKind::Take, LM};
-        CheckState(board, "Guard ST 2, Guard BS 2, Take LM 11", "but who is under way does not turn for four");
     }
     {
         Board board;
@@ -551,13 +539,7 @@ void TestFlags()
         board.Rules.RestForFlag = true;
         board.Own({ST, BS, FA, LM}).Put(15, AT[BS]);
         board.State.Flags[0] = {Side::Nobody, FlagState::Carried, EYE_FLAG, Side::Them};
-        CheckState(board, "Guard ST 1, Guard BS 1, Guard FA 1, Guard LM 1, Recover flag 11", "without a limit all go");
-        board.Rules.MostForFlag = 5;
-        CheckState(board, "Guard ST 1, Guard BS 1, Guard FA 1, Guard LM 1, Recover flag 9, Reserve 2",
-                   "with one the others stay near the towers");
-        board.Rules.MostForFlag = 3;
-        CheckState(board, "Guard ST 1, Guard BS 1, Guard FA 1, Guard LM 1, Recover flag 7, Reserve 4",
-                   "a limit below a group's size still sends that many");
+        CheckState(board, "Guard ST 1, Guard BS 1, Guard FA 1, Guard LM 1, Recover flag 11", "all four are held: the others go after it");
     }
     {
         // Eleven bots and four persons who stand idle at the base
@@ -698,127 +680,6 @@ void TestIdlePersons()
             texts[person] = Text(tasks);
         }
         Check(texts[0] == texts[1], "a person who carries: " + texts[1] + ", a bot: " + texts[0]);
-    }
-}
-
-// Eleven attack the last tower against six; what happens to the goal as they fall
-void TestLostAttacks()
-{
-    auto const begin = [](Board& board)
-    {
-        board.State.Places.pop_back();
-        board.Rules.Groups = 1;
-        board.Own({ST, BS}).Put(2, AT[ST]).Put(2, AT[BS]).Put(11, AT[LM]).Foe(6, AT[LM]);
-        for (size_t i = 4; i < 15; ++i)
-            board.State.Members[i].Holds = TaskKey{TaskKind::Take, LM};
-    };
-    auto const fall = [](Board& board, size_t from, size_t to)
-    {
-        for (size_t i = from; i < to; ++i)
-            board.State.Members[i].Alive = false;
-    };
-    {
-        Board board;
-        begin(board);
-        LostAttacks losses;
-        Check(losses.Listen(board.State).empty(), "nobody has fallen");
-        fall(board, 4, 8);
-        Check(losses.Listen(board.State).empty(), "four of eleven: it goes on");
-        fall(board, 8, 10);
-        Check(losses.Listen(board.State) == std::vector<PlaceId>{LM}, "six of eleven, five left against six: lost");
-        board.State.Closed = {LM};
-        Check(Text(board.Tasks()).find("Take LM") == std::string::npos, "no group goes there");
-        board.Rules.Groups = 2;
-        CheckState(board, "Guard ST 2, Guard BS 2, Take FA 11", "but all to the other");
-        std::string const open = [&]
-        {
-            board.State.Closed.clear();
-            return Text(board.Tasks());
-        }();
-        board.State.Closed = {FA, LM};
-        Check(Text(board.Tasks()) == open, "with no other goal it is as if none were closed");
-        board.State.NowMs += 29 * SECOND;
-        Check(losses.Listen(board.State) == std::vector<PlaceId>{LM}, "for one wave");
-        board.State.NowMs += SECOND;
-        Check(losses.Listen(board.State).empty(), "then it is open again");
-    }
-    {
-        Board board;
-        begin(board);
-        board.Foes = {{AT[LM], 2}};
-        LostAttacks losses;
-        losses.Listen(board.State);
-        fall(board, 4, 10);
-        Check(losses.Listen(board.State).empty(), "five left against two win it");
-    }
-    {
-        Board board;
-        begin(board);
-        LostAttacks losses;
-        losses.Listen(board.State);
-        fall(board, 4, 8);
-        losses.Listen(board.State);
-        board.State.NowMs += 31 * SECOND;
-        fall(board, 8, 10);
-        Check(losses.Listen(board.State).empty(), "who fell a wave ago does not count");
-    }
-    {
-        Board board;
-        begin(board);
-        LostAttacks losses;
-        losses.Listen(board.State);
-        fall(board, 4, 10);
-        Check(!losses.Listen(board.State).empty(), "lost");
-        board.State.NowMs += 5 * SECOND;
-        board.Own({LM});
-        Check(losses.Listen(board.State).empty(), "a place that is ours is not closed");
-    }
-    {
-        Board board;
-        begin(board);
-        LostAttacks losses;
-        losses.Listen(board.State);
-        fall(board, 4, 10);
-        board.Assault(LM, Side::Us, 60);
-        Check(losses.Listen(board.State).empty(), "their flag is ours for now: it has not failed");
-        board.Assault(LM, Side::Nobody, 0);
-        Check(losses.Listen(board.State).empty(), "and those who fell for it do not count later");
-    }
-    {
-        Board board;
-        begin(board);
-        for (size_t i = 4; i < 15; ++i)
-            board.State.Members[i].At = AT[ST];
-        LostAttacks losses;
-        losses.Listen(board.State);
-        fall(board, 4, 10);
-        Check(losses.Listen(board.State).empty(), "who falls far from it does not count");
-    }
-    {
-        Board board;
-        begin(board);
-        board.Foes.clear();
-        LostAttacks losses;
-        losses.Listen(board.State);
-        fall(board, 4, 10);
-        Check(losses.Listen(board.State).empty(), "nor where no defender is known");
-    }
-    {
-        // Four fall, stand up and fall again: seven are left, and only with both times it is half of them
-        Board board;
-        begin(board);
-        board.Foes = {{AT[LM], 8}};
-        LostAttacks losses;
-        losses.Listen(board.State);
-        fall(board, 4, 8);
-        Check(losses.Listen(board.State).empty(), "four of eleven are not half");
-        board.State.NowMs += 10 * SECOND;
-        for (size_t i = 4; i < 8; ++i)
-            board.State.Members[i].Alive = true;
-        losses.Listen(board.State);
-        board.State.NowMs += 10 * SECOND;
-        fall(board, 4, 8);
-        Check(losses.Listen(board.State) == std::vector<PlaceId>{LM}, "who falls twice counts twice");
     }
 }
 
@@ -1557,7 +1418,6 @@ int main()
     TestLosses();
     TestFlags();
     TestIdlePersons();
-    TestLostAttacks();
     TestSequence();
     TestStill();
     TestPeople();

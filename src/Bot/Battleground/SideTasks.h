@@ -64,13 +64,11 @@ struct MapRules
     // So many enemies more than ours at a place that gets no help, and nobody is sent there to guard it. 0: guards stay
     uint8_t Yields = 0;
     bool GoesOn = false;           // whether a side that holds enough places and leads still takes more
-    bool ClosesLost = false;       // after an attack that failed no group goes there for a wave (SideLosses.h)
     bool WaitForRest = false;      // a group for a place closes up before it goes in (SideGroups.h)
     uint8_t RideOn = 0;            // Task::RideOn of the tasks at a place
     bool Presses = false;          // Task::Presses of the tasks at a place
     uint8_t PlacesForFlag = 0;     // held before a flag is worth the trip
     bool RestForFlag = false;      // who has nothing else to do goes for a flag of nobody, also before that
-    uint8_t MostForFlag = 0;       // of those: the others stay near the places. 0: all go
     // So many keep the stand of a flag that belongs to nobody, also while it is away: who stands there when it comes
     // back takes it. 0: they go once it is there
     uint8_t MiddleHands = 0;
@@ -81,7 +79,6 @@ struct MapRules
     float AssaultSeconds = 60.0f;  // until a place turns; 0 where heads are counted instead
     float HeadSeconds = 60.0f;     // there: until a place turns with one enemy more than ours
     float GoalStick = 200.0f;      // yards another goal must be nearer by to replace the one under way
-    float FoeYards = 0.0f;         // of way a group goes further for each enemy known there less than at another place
     bool BothOut = false;          // both flags have left their stands: a fallen one is part of the same hunt
     Point Middle;                  // where a reserve waits on a map without places
 };
@@ -536,12 +533,11 @@ private:
                 return;
             // A person who has no task cannot be sent: counted for the flag it would cost a place its bots
             int const bots = std::max(left - IdlePersons(), 0);
-            int const goers = _rules.MostForFlag ? std::min<int>(bots, _rules.MostForFlag) : bots;
             // Too few would only fall one by one
-            if (_rules.RestForFlag && (bots >= _rules.GroupLeast || _small) && SendForFlag(goers))
+            if (_rules.RestForFlag && (bots >= _rules.GroupLeast || _small) && SendForFlag(bots))
             {
-                if (left > goers)
-                    AddReserve(Centre(), left - goers);
+                if (left > bots)
+                    AddReserve(Centre(), left - bots);
                 return;
             }
 
@@ -682,23 +678,12 @@ private:
                 underWay |= member.Holds == key;
             }
             float const mean = counted ? way / static_cast<float>(counted) : 0.0f;
-            int const enemies = _state.Enemies(place.At).Number;
-            goals.push_back({&place,
-                             (mean + _rules.FoeYards * static_cast<float>(enemies)) / place.Worth -
-                                 (underWay ? _rules.GoalStick : 0.0f),
-                             enemies});
+            goals.push_back(
+                {&place, mean / place.Worth - (underWay ? _rules.GoalStick : 0.0f), _state.Enemies(place.At).Number});
         }
         std::sort(goals.begin(), goals.end(), [](Goal const& a, Goal const& b) { return a.Cost < b.Cost; });
 
         int groups = std::clamp<int>(free / std::max<int>(_rules.GroupLeast, 1), 1, std::max<int>(_rules.Groups, 1));
-        // Where an attack has just failed nobody goes while there is another goal, and all go to those
-        auto const isClosed = [&](Goal const& goal)
-        { return std::ranges::find(_state.Closed, goal.At->Id) != _state.Closed.end(); };
-        if (std::ranges::any_of(goals, isClosed) && !std::ranges::all_of(goals, isClosed))
-        {
-            std::erase_if(goals, isClosed);
-            groups = std::min(groups, static_cast<int>(goals.size()));
-        }
         for (Goal const& goal : goals)
         {
             if (!groups || !free)
