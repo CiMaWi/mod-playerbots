@@ -375,7 +375,8 @@ void FillReagents(PlayerbotAI* botAI, Player* bot, Recipes::Recipe const& recipe
     }
 }
 
-// The nearest supply vendors that sell a reagent the bot lacks for the line's casts, and their prices on the line
+// The nearest supply vendors that always stock a reagent the bot lacks for the line's casts, and their prices on the
+// line. A limited stock is not counted on: a run planned 18 casts on a vendor's 3 herbs (economy ED5d)
 std::vector<WorldTravel::ServiceStop> SupplyVendors(Player* bot, Planner::PlannerIndexes const& indexes,
                                                     float reachYards, WorldTravel::CraftLine& line)
 {
@@ -389,12 +390,16 @@ std::vector<WorldTravel::ServiceStop> SupplyVendors(Player* bot, Planner::Planne
         return stops;
 
     constexpr std::size_t SUPPLY_VENDORS = 2;
+    auto const stocks = [](VendorItemData const* items, uint32 item)
+    {
+        uint32 const slot = VendorSlotOf(items, item);
+        return slot < items->GetItemCount() && !items->GetItem(slot)->maxcount;
+    };
     auto const usable = [&](Planner::Service const& spot)
     {
         VendorItemData const* items = sObjectMgr->GetNpcVendorItemList(spot.entry);
         return items && Planner::Usable(bot, spot.factionTemplate, spot.zoneId) &&
-               std::any_of(lacking.begin(), lacking.end(),
-                           [items](uint32 item) { return VendorSlotOf(items, item) < items->GetItemCount(); });
+               std::any_of(lacking.begin(), lacking.end(), [&](uint32 item) { return stocks(items, item); });
     };
     for (Planner::Nearby const& found :
          indexes.NearestWhere(Planner::ServiceKind::Vendor, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
@@ -404,9 +409,7 @@ std::vector<WorldTravel::ServiceStop> SupplyVendors(Player* bot, Planner::Planne
         VendorItemData const* items = sObjectMgr->GetNpcVendorItemList(spot.entry);
         for (WorldTravel::CraftReagent& unit : line.Reagents)
         {
-            ItemTemplate const* proto = VendorSlotOf(items, unit.Item) < items->GetItemCount()
-                                            ? sObjectMgr->GetItemTemplate(unit.Item)
-                                            : nullptr;
+            ItemTemplate const* proto = stocks(items, unit.Item) ? sObjectMgr->GetItemTemplate(unit.Item) : nullptr;
             if (!proto)
                 continue;
             uint32 const price = static_cast<uint32>(std::max<int32>(proto->BuyPrice, 0));
