@@ -20,7 +20,6 @@ constexpr uint32 MaxMs = 120000;
 constexpr uint32 MaxPct = 100;
 constexpr uint32 MaxSkill = 100;  // 100: no bot below full ability
 constexpr uint32 MaxSwitch = 1;
-constexpr uint32 MaxEvents = 20;
 constexpr uint32 MaxMarginYards = 20;
 constexpr uint32 MaxClassMask = UINT32_MAX;       // read whole, then Finish drops the bits of no class
 constexpr uint32 ClassMaskAll = (1u << 11) - 1u;  // the 11 classes, bit class - 1
