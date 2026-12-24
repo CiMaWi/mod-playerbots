@@ -113,6 +113,76 @@ void TestPlaces()
     Check(Pick(stuck, 0, true) == 0, "the only enemy, though the bot cannot act on it");
 }
 
+void TestPersons()
+{
+    auto const fought = [](Facts enemy, std::uint32_t ms)
+    {
+        enemy.humanMs = ms;
+        return enemy;
+    };
+    Facts const persons = fought(Enemy(9), 2500);
+    Takes(persons, On(Victim::Healer, 1), "a person's enemy before the healer's attacker");
+    Takes(persons, Heals(20.0f, 200.0f, 1), "a person's enemy before one that heals");
+    Takes(persons, Enemy(1, 100.0f), "a person's enemy before the most damage, whomever the bot is on", true, 1);
+    Takes(With(Enemy(9), [](Facts& each) { each.ordered = true; }), fought(Enemy(1), 9000),
+          "a mark before a person's enemy");
+    Takes(With(Enemy(9), [](Facts& each) { each.dying = true; }), fought(Enemy(1), 9000),
+          "a dying one before a person's enemy");
+    Takes(Enemy(9), With(fought(Enemy(1), 9000), [](Facts& each) { each.inReach = false; }),
+          "no tank: the near one before a person's far one", false);
+    Takes(fought(Enemy(9), 4000), fought(Enemy(1, 100.0f), 3900), "two persons, two enemies: the one fought longer",
+          true, 1);
+}
+
+void TestPersonFights()
+{
+    constexpr std::uint32_t START = 0xFFFFFFFFu - 1000u;  // the clock turns over on the way
+    PersonFights fights;
+    fights.Note(5, START);
+    Check(!fights.For(5, START), "a first look is no fight");
+    for (std::uint32_t ms = 500; ms <= 2000; ms += 500)
+        fights.Note(5, START + ms);
+    Check(!fights.For(5, START + 2000), "2 s are not enough");
+    fights.Note(5, START + 2500);
+    Check(fights.For(5, START + 2500) == 2500, "2.5 s are, over the clock's turn");
+    Check(!fights.For(5, START + 2600), "turned away: no longer its enemy");
+    Check(!fights.For(6, START + 2500), "another enemy is not");
+    fights.Note(5, START + 4000);
+    Check(fights.For(5, START + 4000) == 4000, "back within the gap: it goes on");
+    fights.Note(5, START + 5501);
+    Check(!fights.For(5, START + 5501), "back after the gap: it begins anew");
+
+    PersonFights both;
+    for (std::uint32_t ms = 0; ms <= 3000; ms += 500)
+    {
+        both.Note(1, 100 + ms);
+        if (ms >= 500)
+            both.Note(2, 100 + ms);
+    }
+    Check(both.For(1, 3100) == 3000 && both.For(2, 3100) == 2500, "two persons on two enemies, each with its time");
+    for (std::uint64_t guid = 11; guid <= 13; ++guid)
+        both.Note(guid, 3600);
+    both.Note(2, 3600);
+    Check(both.For(2, 3600) == 3000, "a fifth enemy takes the place of the one seen longest ago");
+    Check(!PersonFights().For(0, 0), "no enemy, no fight");
+}
+
+void TestTank()
+{
+    Tank const tank{true, true, true, 40.0f};
+    Check(TankCounts(tank), "a living tank in the same fight 40 yd off");
+    auto const without = [&](auto change)
+    {
+        Tank other = tank;
+        change(other);
+        return !TankCounts(other);
+    };
+    Check(without([](Tank& other) { other.alive = false; }), "a dead tank");
+    Check(without([](Tank& other) { other.inCombat = false; }), "a tank out of combat");
+    Check(without([](Tank& other) { other.sameFight = false; }), "a tank in another fight");
+    Check(without([](Tank& other) { other.yards = 41.0f; }), "a tank too far off");
+}
+
 void TestReach()
 {
     auto const farOff = [](Facts enemy)
@@ -160,11 +230,12 @@ int ByPlace(Facts const& left, Facts const& right, bool tank)
     {
         return victim == Victim::Healer ? 3 : victim == Victim::Member ? 2 : victim == Victim::Pet ? 1 : 0;
     };
-    std::array<int, 6> const differences{
+    std::array<int, 7> const differences{
         left.canAct - right.canAct,
         left.ordered - right.ordered,
         (left.dying || left.fleeing) - (right.dying || right.fleeing),
         tank ? 0 : left.inReach - right.inReach,
+        static_cast<int>(left.humanMs) - static_cast<int>(right.humanMs),
         rank(left.victim) - rank(right.victim),
         tank ? heals(left) - heals(right) : 0,
     };
@@ -205,6 +276,7 @@ Facts AnyEnemy(Random& random, std::uint64_t guid)
     enemy.victim = random.Chance(60) ? Victim::OtherTank : VICTIMS[random.Below(6)];
     enemy.ordered = random.Chance(8);
     enemy.fleeing = random.Chance(8);
+    enemy.humanMs = random.Chance(8) ? 2500 + 500 * random.Below(3) : 0;
     if (random.Chance(35))
         enemy.healsPerS = random.Chance(20) ? 1.0f : 10.0f * static_cast<float>(1 + random.Below(12));
     return enemy;
@@ -397,6 +469,7 @@ void Fight(Random& random, bool alike, Tally& tally)
             changed.victim = other.victim;
             changed.fleeing = other.fleeing;
             changed.ordered = other.ordered;
+            changed.humanMs = other.humanMs;
         }
     }
 }
@@ -428,6 +501,9 @@ void TestFights()
 int main()
 {
     TestPlaces();
+    TestPersons();
+    TestPersonFights();
+    TestTank();
     TestReach();
     TestHealers();
     TestHold();

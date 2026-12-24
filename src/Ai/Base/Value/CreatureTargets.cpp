@@ -10,6 +10,8 @@
 
 #include "CreatureHealers.h"
 #include "Group.h"
+#include "GroupIntentsBot.h"
+#include "PlayerTargetPick.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
@@ -18,27 +20,43 @@
 #include "TankTargetValue.h"
 #include "TargetRules.h"
 #include "ThreatValues.h"
+#include "Timer.h"
 
 namespace
 {
 constexpr float REACH_MARGIN_YD = 5.0f;  // an enemy so far beyond the bot's range still counts as in its reach
 constexpr uint8 SKULL_ICON = 7;
 
-bool LivingTankInReach(Player* bot)
+static_assert(CreatureTargetRules::PersonFights::DWELL_MS == TargetPick::HUMAN_DWELL_MS &&
+              CreatureTargetRules::PersonFights::GAP_MS == TargetPick::HUMAN_GAP_MS);
+
+// Notes the creature that member fights now if it is a person. The bot's notes then, else nullptr
+CreatureTargetRules::PersonFights const* NotePerson(PlayerbotAI* botAI, Player* member, uint32 nowMs)
 {
-    if (bot->IsAlive() && PlayerbotAI::IsTank(bot))
-        return true;
+    if (!IsPersonPlayer(member))
+        return nullptr;
+    Unit* const creature = GroupIntents::CreatureFoughtBy(botAI->GetBot(), member);
+    if (!creature)
+        return nullptr;
+    CreatureTargetRules::PersonFights& fights =
+        botAI->GetAiObjectContext()->GetValue<CreatureTargetRules::PersonFights&>("person fights")->Get();
+    fights.Note(creature->GetGUID().GetRawValue(), nowMs);
+    return &fights;
+}
+
+// Calls see for each living mate the bot may read
+template <class See>
+void EachMate(Player* bot, See const& see)
+{
     Group* const group = bot->GetGroup();
     if (!group)
-        return false;
+        return;
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (member != bot && ReachRule::InReach(bot, member) && member->IsAlive() &&
-            member->GetExactDist(bot) <= sPlayerbotAIConfig.SightDistance && PlayerbotAI::IsTank(member))
-            return true;
+        if (member != bot && ReachRule::InReach(bot, member) && member->IsAlive())
+            see(member);
     }
-    return false;
 }
 
 // Its own weapon damage a second; spells are not counted
@@ -56,7 +74,30 @@ CreatureTargetReader::CreatureTargetReader(PlayerbotAI* botAI) : botAI(botAI), l
     if (Group const* group = bot->GetGroup())
         skull = group->GetTargetIcon(SKULL_ICON);
     ranged = PlayerbotAI::IsRanged(bot);
-    tankInReach = LivingTankInReach(bot);
+    nowMs = getMSTime();
+    SeeTank(bot);
+    EachMate(bot,
+             [this](Player* member)
+             {
+                 SeeTank(member);
+                 if (CreatureTargetRules::PersonFights const* fights = NotePerson(this->botAI, member, nowMs))
+                     personFights = fights;
+             });
+}
+
+// Kept when it counts but for the fight, which Read asks enemy by enemy
+void CreatureTargetReader::SeeTank(Player* member)
+{
+    if (tankCount == tanks.size())
+        return;
+    CreatureTargetRules::Tank tank;
+    tank.alive = member->IsAlive();
+    tank.inCombat = member->IsInCombat();
+    tank.yards = member->GetExactDist(botAI->GetBot());
+    tank.sameFight = true;
+    if (!CreatureTargetRules::TankCounts(tank) || !PlayerbotAI::IsTank(member))
+        return;
+    tanks[tankCount++] = {member, tank};
 }
 
 // Whether the bot keeps its place, so that an enemy out of its reach stays there
@@ -96,6 +137,12 @@ CreatureTargetRules::Facts CreatureTargetReader::Read(Unit* enemy)
     float const range = ranged ? sPlayerbotAIConfig.SpellDistance : sPlayerbotAIConfig.MeleeDistance;
     bool const strikes = ranged ? distance <= range : bot->IsWithinMeleeRange(enemy);
 
+    for (std::size_t i = 0; i < tankCount && !tankInReach; ++i)
+    {
+        tanks[i].tank.sameFight = tanks[i].player->GetCombatManager().IsInCombatWith(enemy);
+        tankInReach = CreatureTargetRules::TankCounts(tanks[i].tank);
+    }
+
     CreatureTargetRules::Facts facts;
     facts.guid = guid.GetRawValue();
     facts.canAct = strikes || (!Held() && !Steering::CannotReach(botAI, guid));
@@ -104,8 +151,9 @@ CreatureTargetRules::Facts CreatureTargetReader::Read(Unit* enemy)
     facts.dying = EstimatedLifeSeconds(life, enemy) <= TargetRules::FINISH_CREATURE_S;
     facts.fleeing = RunsByItself(enemy);
     facts.inReach = distance < range + REACH_MARGIN_YD;
+    facts.humanMs = personFights ? personFights->For(facts.guid, nowMs) : 0;
     facts.victim = VictimOf(enemy);
-    facts.healsPerS = tankInReach ? CreatureHealPerSecond(enemy->GetEntry()) : 0.0f;
+    facts.healsPerS = tankCount ? CreatureHealPerSecond(enemy->GetEntry()) : 0.0f;
     facts.groupDps = life.groupDps;
     facts.dps = WeaponDps(enemy);
     facts.health = static_cast<float>(enemy->GetHealth());
@@ -114,9 +162,16 @@ CreatureTargetRules::Facts CreatureTargetReader::Read(Unit* enemy)
 
 Unit* PickCreatureTarget(PlayerbotAI* botAI, std::vector<Unit*> const& enemies)
 {
-    // The usual fight has one enemy: nothing to compare
-    if (enemies.size() < 2)
-        return enemies.empty() ? nullptr : enemies.front();
+    if (enemies.empty())
+        return nullptr;
+    // The usual fight has one enemy: nothing to compare. A person's time on it counts from here, so that a second one
+    // that joins does not draw the bots off it
+    if (enemies.size() == 1)
+    {
+        uint32 const nowMs = getMSTime();
+        EachMate(botAI->GetBot(), [botAI, nowMs](Player* member) { NotePerson(botAI, member, nowMs); });
+        return enemies.front();
+    }
 
     CreatureTargetReader reader(botAI);
     std::vector<CreatureTargetRules::Facts> facts;

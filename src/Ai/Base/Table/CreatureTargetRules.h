@@ -8,6 +8,7 @@
 #define _PLAYERBOT_CREATURETARGETRULES_H
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -29,7 +30,7 @@ struct Facts
     bool dying = false;
     bool fleeing = false;  // running for help
     bool inReach = true;
-    std::uint32_t humanMs = 0;  // how long a person of the group has fought it; not read yet (KE2d)
+    std::uint32_t humanMs = 0;  // how long a person of the group has fought it (PersonFights), 0: none, or not yet
     // As the group sees it: a bot that is no tank enters itself as Healer or Member, never as Me
     TankTargetRules::Victim victim = TankTargetRules::Victim::None;
     float healsPerS = 0.0f;  // CreatureHealPerSecond
@@ -37,6 +38,69 @@ struct Facts
     float dps = 0.0f;        // its own weapon damage a second
     float health = 0.0f;     // what it has left
 };
+
+// Which creatures the persons of the group fight and since when, as one bot sees it (KE.5). A creature a person has
+// fought for DWELL_MS is the one it wants dead; a shorter look is none
+class PersonFights
+{
+public:
+    static constexpr std::uint32_t DWELL_MS = 2500;  // [E] as TargetPick::HUMAN_DWELL_MS
+    static constexpr std::uint32_t GAP_MS = 1500;    // [E] not seen to for longer: it begins anew
+
+    // A person fights guid at nowMs. With every place taken the one seen longest ago goes
+    void Note(std::uint64_t guid, std::uint32_t nowMs)
+    {
+        Fight* slot = &fights.front();
+        for (Fight& fight : fights)
+        {
+            if (fight.guid == guid)
+            {
+                if (nowMs - fight.seenMs > GAP_MS)
+                    fight.sinceMs = nowMs;
+                fight.seenMs = nowMs;
+                return;
+            }
+            if (slot->guid && (!fight.guid || nowMs - fight.seenMs > nowMs - slot->seenMs))
+                slot = &fight;
+        }
+        *slot = {guid, nowMs, nowMs};
+    }
+
+    // For how long a person that still fights guid at nowMs has done so; 0 below DWELL_MS
+    std::uint32_t For(std::uint64_t guid, std::uint32_t nowMs) const
+    {
+        for (Fight const& fight : fights)
+            if (fight.guid == guid && guid && fight.seenMs == nowMs)
+                return nowMs - fight.sinceMs >= DWELL_MS ? nowMs - fight.sinceMs : 0;
+        return 0;
+    }
+
+private:
+    struct Fight
+    {
+        std::uint64_t guid = 0;
+        std::uint32_t sinceMs = 0;
+        std::uint32_t seenMs = 0;
+    };
+    std::array<Fight, 4> fights{};
+};
+
+// A tank of the group, as the bot sees it
+struct Tank
+{
+    bool alive = false;
+    bool inCombat = false;
+    bool sameFight = false;  // in combat with one of the enemies the bot chooses from
+    float yards = 0.0f;
+};
+
+constexpr float TANK_REACH_YD = 40.0f;  // [E] a taunt's reach and a few steps
+
+// Whether it holds the enemies the bot leaves alone (KE.12)
+constexpr bool TankCounts(Tank const& tank)
+{
+    return tank.alive && tank.inCombat && tank.sameFight && tank.yards <= TANK_REACH_YD;
+}
 
 // How much more damage for its health another enemy has to promise to take the bot off its present target
 constexpr double CLEAR_GAIN = 1.25;  // [E]
@@ -52,15 +116,16 @@ constexpr bool HealerFirst(float healsPerS, float groupDps)
     return healsPerS > 0.0f && healsPerS != CreatureHealRules::HEAL_UNREAD && groupDps > OUTPACE_FACTOR * healsPerS;
 }
 
-// The places above damage for health, the smaller the sooner. The bot's own reach counts only without a living tank in
-// reach, who would hold the far ones. A healer comes first only with one: a live trial that took it first won fewer
-// fights without a tank and as many with one (KE.12)
+// The places above damage for health, the smaller the sooner. The bot's own reach counts only without a tank that
+// counts (TankCounts), who would hold the far ones. Of two enemies that persons fight the one fought longer comes
+// first. A healer comes first only with one: a live trial that took it first won fewer fights without a tank and as
+// many with one (KE.12)
 inline auto Places(Facts const& enemy, bool tankInReach)
 {
     int const lost = TankTargetRules::Lost(enemy.victim) ? static_cast<int>(enemy.victim)
                                                          : static_cast<int>(TankTargetRules::Victim::None);
     return std::make_tuple(!enemy.canAct, !enemy.ordered, !(enemy.dying || enemy.fleeing),
-                           !tankInReach && !enemy.inReach, lost,
+                           !tankInReach && !enemy.inReach, -static_cast<std::int64_t>(enemy.humanMs), lost,
                            !(tankInReach && HealerFirst(enemy.healsPerS, enemy.groupDps)));
 }
 
