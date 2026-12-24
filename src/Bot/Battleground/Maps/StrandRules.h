@@ -405,6 +405,19 @@ private:
 };
 }  // namespace Detail
 
+// Whether a defender on foot goes to take the fuse out of a laid charge: after the moment it takes to notice it, while
+// it can still be done before the charge goes off, and unless enough others are nearer to it
+inline bool TakesFuse(float yards, float seenSeconds, int nearer)
+{
+    constexpr float fuse = 10.0f;
+    constexpr float notices = 1.0f;
+    constexpr float cast = 2.0f;
+    constexpr float reach = 4.0f;
+    constexpr int enough = 2;
+    float const arrives = std::max(yards - reach, 0.0f) / RUN_SPEED;
+    return nearer < enough && seenSeconds >= notices && seenSeconds + arrives + cast < fuse;
+}
+
 inline std::vector<Task> Tasks(SideState const& state, Field const& field, Rules const& rules, Gatherings& gatherings)
 {
     return Detail::Planner(state, field, rules, gatherings).Run();
