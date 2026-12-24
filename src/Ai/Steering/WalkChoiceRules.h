@@ -32,6 +32,8 @@ constexpr float BESIDE_YARDS = 1.0f;  // so near a creature to fight counts as i
 constexpr float NEARER_YARDS = 0.1f;  // a way that leads on by this much leads nearer to a circle
 constexpr std::uint32_t PROGRESS_MS = 20000;
 constexpr float PROGRESS_YARDS = 10.0f;
+// So often a way round a player may turn the bot back where it came from before it stands (INTERFACE.md §9)
+constexpr std::uint8_t ROUND_TURNS = 4;
 constexpr std::uint8_t CUT_SHORT_MAX = 4;  // this many searches cut short in a row are no way
 // A run past (INTERFACE.md §4) looks at this much of the route, or at all of it when it ends before
 constexpr float PAST_YARDS = 85.0f;
@@ -95,7 +97,9 @@ enum class Mutant : std::uint8_t
     PastThePlayer,
     AnyCircleIsAPlayer,
     PlayerStandsAtTheRim,
-    GivenBackInSight
+    GivenBackInSight,
+    RoundWithoutEnd,
+    RoundShutForGood
 };
 inline Mutant mutant = Mutant::None;
 inline bool Is(Mutant one) { return mutant == one; }
@@ -222,6 +226,13 @@ struct WalkState
     float waitCost = WayRoundRules::NO_WAY;  // the least at the first of the waits that count
 
     bool held = false;  // at the last question a player shut the route and the bot did not pass: every clock stands
+    // The ways round that player since the hold began: the least they cost where the bot last got on, how often they
+    // turned it back since, and where it stood when one did. At ROUND_TURNS it waits, while a player stands at
+    // `roundAt`
+    float roundCost = WayRoundRules::NO_WAY;
+    std::uint8_t roundTurns = 0;
+    WayRoundRules::Spot roundFrom;
+    WayRoundRules::Spot roundAt;
 };
 
 // The answer and the numbers that decided it. The way of `round`, `fight` and `run_past`, its edges and the cost of the
@@ -840,6 +851,8 @@ private:
         // An answer struck now is struck from the next look on: one look, one search
         Lead(Found(_s.found));
         std::uint8_t const strikes = Found(_s.found) ? Progress(_s.found.cost + cut - _s.unitYards) : std::uint8_t{0};
+        if (_s.held && Found(_s.found))
+            RoundGoes(_s.found.cost + cut - _s.unitYards);
         Choose(cutShort);
         _s.struck |= strikes;
         _s.askMs = WayRoundRules::ASK_MS;
@@ -883,7 +896,64 @@ private:
             _s.triedMs = 0;
             _s.triedYards = 0.0f;
         }
+        if (holds && !_s.held)
+        {
+            _s.roundCost = WayRoundRules::NO_WAY;
+            _s.roundTurns = _s.roundTurns < ROUND_TURNS ? 0 : ROUND_TURNS;
+            _s.roundFrom = _in.bot;
+        }
         _s.held = holds;
+    }
+
+    // Under a hold no clock runs; the ways round are measured by what a watcher sees. One that costs PROGRESS_YARDS
+    // less than any before gets on; without one the bot turns back ROUND_TURNS times at most, then it waits. The
+    // player's leaving its place opens them again
+    void RoundGoes(float cost)
+    {
+        if (_s.roundTurns >= ROUND_TURNS && !StandsAt(_s.roundAt))
+        {
+            _s.roundCost = WayRoundRules::NO_WAY;
+            _s.roundTurns = 0;
+        }
+        if (_s.roundTurns >= ROUND_TURNS)
+            return;
+        if (cost <= _s.roundCost - PROGRESS_YARDS || _s.roundCost >= WayRoundRules::NO_WAY)
+        {
+            _s.roundCost = cost;
+            _s.roundTurns = 0;
+            _s.roundFrom = _in.bot;
+            return;
+        }
+        if (_s.found.way.count < 2 || WayRoundRules::Yards(_s.roundFrom, _in.bot) < WayRoundRules::FLOOR_STEP_YARDS)
+            return;
+        WayRoundRules::Spot const& next = _s.found.way.points[1];
+        bool const back = !_s.found.kept && (_in.bot.x - _s.roundFrom.x) * (next.x - _in.bot.x) +
+                                                    (_in.bot.y - _s.roundFrom.y) * (next.y - _in.bot.y) <
+                                                0.0f;
+        _s.roundFrom = _in.bot;
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        if (Is(Mutant::RoundWithoutEnd))
+            return;
+#endif
+        if (!back || ++_s.roundTurns < ROUND_TURNS)
+            return;
+        for (std::size_t c = 0; c < _in.circleCount; ++c)
+            if (_in.circles[c].id == _leader)
+                _s.roundAt = _in.circles[c].at;
+    }
+
+    // Whether a player that shuts the route stands here
+    bool StandsAt(WayRoundRules::Spot const& at) const
+    {
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        if (Is(Mutant::RoundShutForGood))
+            return true;
+#endif
+        for (std::size_t c = 0; c < _in.circleCount; ++c)
+            if (IsPlayer(c) && (_s.found.shuts >> c & 1u) &&
+                WayRoundRules::Yards(_in.circles[c].at, at) < PROGRESS_YARDS)
+                return true;
+        return false;
     }
 
     // The bot passes the players that shut the route, and the way past them is none or leads nowhere
@@ -1085,6 +1155,9 @@ private:
 #ifdef WALK_CHOICE_RULES_MUTANTS
         held = held && !Is(Mutant::PlayerNoReason);
 #endif
+        // The ways round a player only turned it back: it stands, whatever the search says now
+        if (held && _s.roundTurns >= ROUND_TURNS)
+            return Take(Answer::Wait, Why::Threat, _leader);
         if (found)
         {
             if (std::uint64_t const fight = EnteredBy(_in, _s.found.way, 1, Fights()).fight)

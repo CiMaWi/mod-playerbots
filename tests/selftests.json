@@ -2081,7 +2081,8 @@
         {
             "file": "threat-walk-selftest.cpp",
             "includes": [
-                "src/Ai/Steering"
+                "src/Ai/Steering",
+                "src/Ai/Awareness"
             ],
             "flags": [
                 "/O2"

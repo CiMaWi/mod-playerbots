@@ -102,7 +102,8 @@ enum class Mutant : std::uint8_t
     PairAtOnce,
     PairInEverySearch,
     GuessThroughThePlayer,
-    AnswersLeftWithTheFloor
+    AnswersLeftWithTheFloor,
+    RimAnywhere
 };
 inline Mutant mutant = Mutant::None;
 inline bool keptShort = false;  // a kept answer that fell short was used: the caller's ground was not asked
@@ -591,6 +592,7 @@ public:
         for (std::size_t i = 0; i < _sampleCount; ++i)
             answer.shuts |= ShutOn(_s.samples[i]);
 
+        _leads = (answer.shuts & _in.players) != 0;
         bool const clear = !Meets(_in, MEET_YARDS, NO_WAY, _active) && !SearchesClear();
         bool const has = walk.has && Yards(walk.goal, _in.goal) <= SAME_GOAL_YARDS && KeepsAny();
         if (clear && !has)
@@ -734,6 +736,17 @@ private:
 #else
         return true;
 #endif
+    }
+
+    // Ground not seen ends a way round a player only where the bot is nearer to the walk's end than it is now: along a
+    // rock that goes on past the sight it would walk to and fro (INTERFACE.md §9)
+    bool RimLeadsOn(Spot const& at) const
+    {
+#ifdef WAY_ROUND_RULES_MUTANTS
+        if (Is(Mutant::RimAnywhere))
+            return true;
+#endif
+        return !_leads || Yards(at, _in.goal) < Yards(_in.bot, _in.goal);
     }
 
     // A way that ends at the rim replaces no kept way, not even one that ends there too
@@ -1365,7 +1378,7 @@ private:
                     if (_onRoute)
                         Relax(v, static_cast<std::uint16_t>(ON_ROUTE + _s.linkPool[link].sample), start);
                 }
-            if (rim && Yards(at, _in.bot) > _in.numbers.sightYards - FLOOR_STEP_YARDS && !_s.shut[v])
+            if (rim && Yards(at, _in.bot) > _in.numbers.sightYards - FLOOR_STEP_YARDS && !_s.shut[v] && RimLeadsOn(at))
                 if (float const total = cost + _in.numbers.rim * GuessYards(_in, at, _s.yards[v]); total < leastRim)
                 {
                     leastRim = total;
@@ -1894,6 +1907,7 @@ private:
     std::size_t _wallCount = 0;
     float _beyondRoute = 0.0f;
     bool _routeFailed = false;
+    bool _leads = false;    // a player shuts the route
     bool _guesses = true;   // where the ground ended is taken for a wall
     bool _onRoute = false;  // the search walks the route's points too
     bool _pairs = false;    // and may go from one fight into the next

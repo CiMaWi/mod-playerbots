@@ -150,6 +150,10 @@ struct Store
     SteeringRules::Point holdAt;
     SteeringRules::Way kept;
     std::uint32_t roundMs = 0;
+    // AV.52: those players as the look gave them last; one the walk's way round led out of the look stays a while
+    // (KeepOutOfLook)
+    std::array<SteeringRules::ThreatSeen, SteeringRules::THREATS_KNOWN_MAX> threatsSeen{};
+    std::size_t threatsSeenCount = 0;
     // The recovery's stay (AS15, AS.56, §19.5): where the bot rested when a creature came near (the entry's point
     // while it holds), and how often the entry was set
     float recoverX = 0.0f;

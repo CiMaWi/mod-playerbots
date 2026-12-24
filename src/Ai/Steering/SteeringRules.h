@@ -151,8 +151,9 @@ enum class Mutant : std::uint8_t
     HideUnderReach,  // the rank table: StandHide and FightReach swapped (the selftest's)
     NoCloseWay,
     CloseWayFirst,
-    GroundAskedOnce,     // GroundAgain: a walk that goes nowhere is not asked again
-    GroundNotWalkedBack  // GroundAgain: an answer from beyond a real edge counts
+    GroundAskedOnce,      // GroundAgain: a walk that goes nowhere is not asked again
+    GroundNotWalkedBack,  // GroundAgain: an answer from beyond a real edge counts
+    ThreatLetGo           // ThreatWalkRules.h: a player out of the look is gone at once (walk-choice's selftest)
 };
 
 inline Mutant mutant = Mutant::None;
@@ -904,10 +905,7 @@ inline void UnitTrack(Unit const& unit, Point const* bot, Point* track, bool cha
         track[k] = Add(track[0], Scale(velocity, static_cast<float>(k) * INTERVAL_SECONDS));
 }
 
-inline void UnitTrack(Unit const& unit, Point const* bot, Point* track)
-{
-    UnitTrack(unit, bot, track, Chases(unit));
-}
+inline void UnitTrack(Unit const& unit, Point const* bot, Point* track) { UnitTrack(unit, bot, track, Chases(unit)); }
 
 inline void AnchorTrack(Prepared const& p, std::size_t e, Point const* bot, Point* track)
 {
@@ -2087,7 +2085,7 @@ inline bool KeepOutComes(Watcher const& bot, Unit const& unit)
 // Attention (AS.31): a creature that would attack has it within ATTENTION_YARDS, or when the bot's movement enters its
 // default keep-out's disc within ATTENTION_SECONDS (KeepOutComes). A reach shorter than 30 yd counts too: a rider
 // enters it from beyond 30 yd within the second. WP67a: a player the bot keeps away from has it wherever the near
-// picture holds it (ThreatWalkRules.h asks whether it is in the way)
+// picture holds it (whether it is in the way, the walk's circles say: WayCircleRules.h)
 inline bool HasAttention(Watcher const& bot, Unit const& unit)
 {
     if (!WouldAttack(unit))

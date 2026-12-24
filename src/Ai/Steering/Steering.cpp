@@ -1035,23 +1035,27 @@ bool InTheAir(Player* bot)
     return TravelLegs::InTheAir(bot->GetPositionZ(), std::max(groundZ, waterZ));
 }
 
-// WP67a: the players the bot keeps away from now (WorldPvp::LookForThreats). None while it fights or flees, whose
-// rules move it then (a player's keep-out would take it from the creature it fights); for a follower, whose leader
-// keeps away for all; in the air, for the layer's steps need the ground (it would hang there); while it swims,
-// or stands at a ship's dock or deck; and once it goes past them, but for its walk, which passes on their far side
-// (THREAT_PASS_YARDS). A way round or a wait that led it into the water goes on there: it would walk back out into the
-// reach, again and again
-WorldPvp::NearThreats ThreatsNow(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
+// WP67a: whether the bot heeds the players it keeps away from. Not while it fights or flees, whose rules move it then
+// (a player's keep-out would take it from the creature it fights); not a follower, whose leader keeps away for all; not
+// in the air, for the layer's steps need the ground (it would hang there); nor while it swims, or stands at a ship's
+// dock or deck. A way round or a wait that led it into the water goes on there: it would walk back out into the reach,
+// again and again
+bool HeedsThreats(PlayerbotAI* botAI, Player* bot, Store const& store)
 {
     bool const led = store.threatLed && SteeringRules::Holds(store.list, SourceValue(Source::Walk));
     if (!WorldPvp::Enabled() || store.fightArmed || bot->IsInCombat() || (bot->IsInWater() && !led) ||
         bot->GetTransport() || bot->GetVehicle() || Awareness::Fleeing(botAI) || HoldsFlight(store.list) ||
         NewRpgTravelAction::AtTransport(botAI) || InTheAir(bot))
-        return {};
+        return false;
     Player const* const leader = botAI->GetMaster();
-    if (leader && leader != bot && ReachRule::InReach(bot, leader) &&
-        bot->IsWithinDistInMap(leader, sPlayerbotAIConfig.SightDistance))
-        return {};
+    return !leader || leader == bot || !ReachRule::InReach(bot, leader) ||
+           !bot->IsWithinDistInMap(leader, sPlayerbotAIConfig.SightDistance);
+}
+
+// The players the bot keeps away from now (WorldPvp::LookForThreats), for one that heeds them (HeedsThreats). None once
+// it goes past them, but for its walk, which passes on their far side (THREAT_PASS_YARDS)
+WorldPvp::NearThreats ThreatsNow(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
+{
     WorldPvp::NearThreats threats = WorldPvp::LookForThreats(botAI);
     if (SteeringRules::GoesPast(store.threatStop, bot->IsPvP(), threats.count > 0, now))
     {
@@ -1061,6 +1065,64 @@ WorldPvp::NearThreats ThreatsNow(PlayerbotAI* botAI, Player* bot, Store& store, 
     }
     WorldPvp::OpenService(botAI, threats);
     return threats;
+}
+
+static_assert(SteeringRules::THREATS_KNOWN_MAX == WorldPvp::THREATS_NEAR_MAX,
+              "the walk knows every player of the look");
+
+// AV.52: the players `threats` gives are noted as `store.units` has them. One it no longer gives because the way round
+// it led the bot out of the look (SteeringRules::StaysKnown) stays in the near picture where it was last, standing, for
+// the walk and for the layer alike, while `keeps`; else it is gone. `count`: the units; returns them with those that
+// stay
+std::size_t KeepOutOfLook(Player* bot, Store& store, WorldPvp::NearThreats const& threats, bool keeps,
+                          std::array<SteeringRules::SightMemo, SteeringRules::UNITS_MAX>& sight, std::size_t count,
+                          SteeringRules::WayHeights const& way, std::uint32_t now)
+{
+    std::array<SteeringRules::ThreatSeen, SteeringRules::THREATS_KNOWN_MAX> const before = store.threatsSeen;
+    std::size_t const beforeCount = store.threatsSeenCount;
+    auto const at = [&store, &count](std::uint64_t id)
+    {
+        return static_cast<std::size_t>(std::find_if(store.units.begin(), store.units.begin() + count,
+                                                     [id](SteeringRules::Unit const& unit) { return unit.id == id; }) -
+                                        store.units.begin());
+    };
+    store.threatsSeenCount = 0;
+    for (std::size_t i = 0; i < threats.count; ++i)
+        if (std::size_t const u = at(threats.each[i].player->GetGUID().GetRawValue()); u < count)
+            store.threatsSeen[store.threatsSeenCount++] = {store.units[u], now};
+    std::size_t const given = store.threatsSeenCount;
+    SteeringRules::Point const here{bot->GetPositionX(), bot->GetPositionY()};
+    for (std::size_t i = 0; keeps && i < beforeCount && store.threatsSeenCount < store.threatsSeen.size(); ++i)
+    {
+        SteeringRules::ThreatSeen seen = before[i];
+        if (std::any_of(store.threatsSeen.begin(), store.threatsSeen.begin() + given,
+                        [&seen](SteeringRules::ThreatSeen const& one) { return one.unit.id == seen.unit.id; }) ||
+            !SteeringRules::StaysKnown({seen.unit.x, seen.unit.y}, here, WorldPvp::THREAT_LOOK_YARDS,
+                                       getMSTimeDiff(seen.seenMs, now)))
+            continue;
+        // The near picture still holds it as any other player, or not at all
+        std::size_t const u = at(seen.unit.id);
+        if (u >= store.units.size())
+            break;
+        seen.unit.moving = false;
+        // The bot's own flag may have changed since
+        seen.unit.aggroReach =
+            WorldPvp::ThreatReachYards(bot->IsPvP() ? WorldPvp::Threat::Attackable : WorldPvp::Threat::Near);
+        seen.unit.heightToBot =
+            SteeringRules::HeightToWay(SteeringRules::KeepOutAnchor(seen.unit), seen.unit.z,
+                                       seen.unit.aggroReach + SteeringRules::AGGRO_MARGIN_YARDS + PetYards(bot),
+                                       way.points.data(), way.z.data(), way.count);
+        store.threatsSeen[store.threatsSeenCount++] = seen;
+        store.units[u] = seen.unit;
+        if (u < count)
+            continue;
+        ++count;
+        sight[u].id = seen.unit.id;
+        for (std::size_t m = 0; m < store.sightCount; ++m)
+            if (store.sight[m].id == seen.unit.id)
+                sight[u] = store.sight[m];
+    }
+    return count;
 }
 
 void FillNear(PlayerbotAI* botAI, Player* bot, Store& store, RowOf row)
@@ -1082,7 +1144,8 @@ void FillNear(PlayerbotAI* botAI, Player* bot, Store& store, RowOf row)
             worker.named[worker.namedCount++] = anchor;
     }
     Cell::VisitObjects(bot, worker, NEAR_YARDS);
-    WorldPvp::NearThreats const threats = ThreatsNow(botAI, bot, store, getMSTime());
+    bool const heeds = HeedsThreats(botAI, bot, store);
+    WorldPvp::NearThreats const threats = heeds ? ThreatsNow(botAI, bot, store, getMSTime()) : WorldPvp::NearThreats{};
     for (std::size_t i = 0; i < threats.count; ++i)
         worker.OfferThreat(threats.each[i].player);
     store.threatMs = threats.count ? std::max<std::uint32_t>(getMSTime(), 1) : 0;
@@ -1100,7 +1163,8 @@ void FillNear(PlayerbotAI* botAI, Player* bot, Store& store, RowOf row)
     std::array<SteeringRules::SightMemo, SteeringRules::UNITS_MAX> sight{};
     std::uint32_t pictured = 0;
     std::uint32_t rays = 0;
-    SteeringRules::WayHeights const way = !worker.keptCount ? SteeringRules::WayHeights{}
+    bool const none = !worker.keptCount && !store.threatsSeenCount;
+    SteeringRules::WayHeights const way = none ? SteeringRules::WayHeights{}
                                           : store.way && SteeringRules::Holds(store.list, SourceValue(Source::Walk))
                                               ? HeightsOfWay(bot, *store.way)
                                               : HeightsNow(bot);
@@ -1158,8 +1222,14 @@ void FillNear(PlayerbotAI* botAI, Player* bot, Store& store, RowOf row)
         SteeringRules::SightInto(memo, now, unit);
     }
     store.unitCount = worker.keptCount;
+    if (threats.count || store.threatsSeenCount)
+        store.unitCount =
+            KeepOutOfLook(bot, store, threats,
+                          heeds && !store.threatStop.passes &&
+                              SteeringRules::Holds(store.list, SourceValue(Source::Walk)) && WorldPvp::KeepsAway(botAI),
+                          sight, worker.keptCount, way, now);
     store.sight = sight;
-    store.sightCount = worker.keptCount;
+    store.sightCount = store.unitCount;
     if (pictured)
         sightPictureAll.fetch_add(pictured, std::memory_order_relaxed);
     if (rays)

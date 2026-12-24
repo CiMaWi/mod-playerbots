@@ -36,10 +36,12 @@ constexpr std::uint32_t THREAT_PATIENCE_CONTEST_MS = 5000;
 // (PvpPlace)
 constexpr std::uint32_t THREAT_PATIENCE_SHORT = 6;
 constexpr std::uint32_t THREAT_FREE_MS = 10000;  // this long with none in the way, and the next one counts anew
+constexpr std::size_t THREATS_KNOWN_MAX = 8;     // as many as the look gives (WorldPvp::THREATS_NEAR_MAX)
 constexpr float THREAT_REST_YARDS = 10.0f;       // a rest is led this much out of the reach ...
 constexpr float THREAT_REST_SIT_YARDS = 5.0f;    // ... and goes on from this much, not to stand at its edge
-// The reach a player keeps once the bot goes past it
-constexpr float THREAT_PASS_YARDS = 2.0f;
+// The reach a player keeps once the bot goes past it: a road within 3 yd of that (WayRoundRules::MEET_YARDS) is left
+// for the far side, and with no room beside it the bot goes straight on
+constexpr float THREAT_PASS_YARDS = 5.0f;
 
 // How long threats have held the bot up, over all of them: a walk's waits and ways round, a rest's moves
 struct ThreatStop
@@ -108,6 +110,26 @@ inline bool InThreatReach(Point at, Unit const* units, std::size_t unitCount, fl
             return true;
     return false;
 }
+
+// The walk still counts a player that the near picture no longer gives: the way round it led the bot out of the look
+// for players (`lookYards`, WorldPvp::THREAT_LOOK_YARDS). It is where it was last, for as long as the count of the time
+// held up lasts without one; let go at once it would call the bot back to what it goes round. One that was gone nearer
+// is gone. Asked while the walk source holds and the bot does not go past
+inline bool StaysKnown(Point last, Point bot, float lookYards, std::uint32_t goneMs)
+{
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::ThreatLetGo)
+        return false;
+#endif
+    return Length(Sub(last, bot)) >= lookYards && goneMs < THREAT_FREE_MS;
+}
+
+// A player as the look gave it last
+struct ThreatSeen
+{
+    Unit unit;
+    std::uint32_t seenMs = 0;
+};
 
 // The way on past the walk's own end, for a trip whose next waypoints the way round a player leaves behind
 // (LeftBehind): `onward` is those waypoints, `longest` the yards kept
