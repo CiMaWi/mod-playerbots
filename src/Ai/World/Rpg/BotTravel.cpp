@@ -416,7 +416,13 @@ void BotTravel::NoteBlocked(std::vector<BlockedWay::Spot> const& spots)
         BlockedWay::Note(blocked, spot, now);
 }
 
-std::vector<BlockedWay::Spot> BotTravel::BlockedSpots() const { return BlockedWay::Live(blocked, getMSTime()); }
+std::vector<BlockedWay::Spot> BotTravel::BlockedSpots() const
+{
+    // Nothing attacks a ghost: what shut the living bot's way shuts no way of its trip
+    if (HoldsGhostTrip())
+        return {};
+    return BlockedWay::Live(blocked, getMSTime());
+}
 
 std::optional<FailedAttempts::Noted> BotTravel::NoteFailure(std::string_view word,
                                                             FailedAttempts::Failure const& failure, uint32 tripId)

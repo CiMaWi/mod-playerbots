@@ -2319,7 +2319,8 @@ bool KeepWay(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
                                            end->GetPositionZ() + way.endOff.z});
     WayRouteRules::Route const rest =
         WayRouteRules::Rest(way.route, {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()});
-    bool const look = getMSTimeDiff(store.holdLookMs, now) >= WalkChoiceRules::WATCH_MS;
+    // A bot that flees attacks nobody on its way
+    bool const look = !HoldsFlight(store.list) && getMSTimeDiff(store.holdLookMs, now) >= WalkChoiceRules::WATCH_MS;
     SteeringRules::AttentionList attention;
     if (look)
     {
