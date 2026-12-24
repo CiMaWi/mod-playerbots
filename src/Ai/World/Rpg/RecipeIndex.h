@@ -1786,7 +1786,8 @@ public:
         }
 
         std::size_t const total = recipes.size() + rungs.size() + processes.size() + items.size() + vendors.size() +
-                                  nodes.size() + drops.size() + quests.size() + specialisations.size() + extras.size();
+                                  nodes.size() + drops.size() + quests.size() + specialisations.size() + extras.size() +
+                                  books.size();
         if (!header || total != declared)
         {
             error = header ? "record count " + std::to_string(total) + " differs from the header's " +

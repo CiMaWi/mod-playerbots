@@ -806,6 +806,14 @@ void CheckDump(RecipeIndex const& index)
     CheckTerms(index, "built");
     CheckTerms(back, "read back");
 
+    // WPC46: a book is a record like any other
+    RecipeIndex const booked =
+        RecipeIndex::FromRecords({}, {}, {}, {}, {}, {}, {}, {{8000, 8001, ALCHEMY, 425, {{1000, 0, 100.0f}}}});
+    std::string const bookText = booked.Dump("test", "core");
+    bool const bookRead = RecipeIndex::Parse(bookText, back, error);
+    Check(bookRead && back.Records() == 1 && back.Dump("test", "core") == bookText, "a book round trips: " + error);
+    RecipeIndex::Parse(text, back, error);
+
     // A v8 dump (no waits, no pools, three numbers per source) still reads: its vendors count as gold alone
     std::string v8 =
         std::regex_replace(text, std::regex("(\\d+:\\d+:\\d+):\\d+:\\d+:\\d+:\\d+:\\d+:\\d+:\\d+:\\d+"), "$1");

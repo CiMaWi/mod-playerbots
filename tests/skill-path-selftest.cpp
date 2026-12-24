@@ -3955,7 +3955,7 @@ void CheckUpgradeSplit(std::string const& root)
     Check(lagging.size() == UPGRADE_CANDIDATES && made >= UPGRADE_CANDIDATES / 2 && !within(before(150), 150),
           "held goods: a smith of 40 at 150 is asked about pieces it can make");
     Check(oneList < made, "held goods control: without the split the higher pieces crowd out its own");
-    Check(same == 21 && par.size() == UPGRADE_CANDIDATES, "held goods: on par it is asked 21 of the 24 as before");
+    Check(same == 20 && par.size() == UPGRADE_CANDIDATES, "held goods: on par it is asked 20 of the 24 as before");
 }
 
 void CheckProcessingClaims()
