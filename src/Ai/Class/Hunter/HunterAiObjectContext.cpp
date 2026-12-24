@@ -134,7 +134,6 @@ public:
         creators["wyvern sting"] = &HunterAiObjectContextInternal::wyvern_sting;
         creators["concussive shot on enemy"] = &HunterAiObjectContextInternal::concussive_shot_on_enemy;
         creators["viper sting on enemy"] = &HunterAiObjectContextInternal::viper_sting_on_enemy;
-        creators["viper sting on enemy healer"] = &HunterAiObjectContextInternal::viper_sting_on_enemy_healer;
         creators["viper sting"] = &HunterAiObjectContextInternal::viper_sting;
         creators["scorpid sting"] = &HunterAiObjectContextInternal::scorpid_sting;
         creators["hunter's mark"] = &HunterAiObjectContextInternal::hunters_mark;
@@ -204,7 +203,6 @@ private:
     {
         return new CastOnEnemyAction(botAI, "concussive shot");
     }
-    static Action* viper_sting_on_enemy_healer(PlayerbotAI* botAI) { return new CastViperStingOnHealerAction(botAI); }
     static Action* viper_sting_on_enemy(PlayerbotAI* botAI) { return new CastOnEnemyAction(botAI, "viper sting"); }
     static Action* viper_sting(PlayerbotAI* botAI) { return new CastViperStingAction(botAI); }
     static Action* scorpid_sting(PlayerbotAI* botAI) { return new CastScorpidStingAction(botAI); }

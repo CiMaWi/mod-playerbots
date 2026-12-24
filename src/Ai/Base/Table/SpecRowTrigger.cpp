@@ -1728,8 +1728,6 @@ bool SpecRowTrigger::TermHolds(spec::Term const& term, uint32 now)
             return EnemyPicture::ToCatch(botAI, currentTarget->Get());
         case spec::Atom::TargetToDrain:
             return EnemyPicture::ToDrain(botAI, currentTarget->Get());
-        case spec::Atom::HealerToDrain:
-            return EnemyPicture::HealerToDrain(botAI) != nullptr;
         case spec::Atom::TargetToWeaken:
             return EnemyPicture::ToWeaken(botAI, currentTarget->Get());
         case spec::Atom::TargetCasts:

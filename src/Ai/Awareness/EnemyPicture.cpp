@@ -1076,38 +1076,6 @@ bool ToDrain(PlayerbotAI* botAI, Unit* target)
            !MateBurstsOn(botAI->GetBot(), player);
 }
 
-// The living enemies the bot has known as healers in this match, those out of sight too
-uint8 KnownHealers(PlayerbotAI* botAI)
-{
-    uint32 const nowMs = getMSTime();
-    uint8 healers = 0;
-    for (Rules::Record const& record : StoreOf(botAI).memory.records)
-        if (record.enemy.guid && Rules::Since(record.seenMs, nowMs) <= Rules::FORGET_MS &&
-            Rules::StyleOf(record.enemy, Rules::Look{}, &record) == Rules::Style::Healer)
-        {
-            Player const* const enemy = ObjectAccessor::GetPlayer(*botAI->GetBot(), ObjectGuid(record.enemy.guid));
-            healers += enemy && enemy->IsAlive();
-        }
-    return healers;
-}
-
-Unit* HealerToDrain(PlayerbotAI* botAI)
-{
-    constexpr uint32 VIPER_STING = 3034;
-    constexpr float STING_YARDS = 35.0f;
-    bool const arena = botAI->GetTacticContext() == TacticContext::Arena;
-    if (!arena || !Rules::ManaDecides(KnownHealers(botAI)))
-        return nullptr;
-    Player* const bot = botAI->GetBot();
-    Player* least = nullptr;
-    for (Player* const enemy : ShownEnemies(botAI))
-        if (ToDrain(botAI, enemy) && (!least || enemy->GetPowerPct(POWER_MANA) < least->GetPowerPct(POWER_MANA)) &&
-            !enemy->HasAura(VIPER_STING) && !enemy->HasBreakableByDamageCrowdControlAura() &&
-            bot->IsWithinDistInMap(enemy, STING_YARDS) && bot->IsWithinLOSInMap(enemy))
-            least = enemy;
-    return least;
-}
-
 bool ToWeaken(PlayerbotAI* botAI, Unit* target)
 {
     Player* const player = PlayerOf(target);

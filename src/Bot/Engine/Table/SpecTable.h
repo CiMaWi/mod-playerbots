@@ -269,7 +269,6 @@ enum class Atom : uint8_t
     TargetToSnare,   // a melee player that comes for the bot, neither slowed nor able to shed it
     TargetToCatch,   // a shooter, caster or healer that leaves the bot's melee reach, not slowed
     TargetToDrain,   // a healer whose mana is worth more than its health now
-    HealerToDrain,   // an enemy healer in reach to drain, in a match that mana decides
     TargetToWeaken,  // a player with a healer on its side, whose heals nothing weakens yet
     TargetCasts,     // it lives by its casts
     NoEnemyReady,    // no enemy of the fight can have one of the kinds ready
@@ -326,7 +325,6 @@ constexpr Term TargetSheds() { return MakeTerm(Atom::TargetSheds, 0); }
 constexpr Term TargetToSnare() { return MakeTerm(Atom::TargetToSnare, 0); }
 constexpr Term TargetToCatch() { return MakeTerm(Atom::TargetToCatch, 0); }
 constexpr Term TargetToDrain() { return MakeTerm(Atom::TargetToDrain, 0); }
-constexpr Term HealerToDrain() { return MakeTerm(Atom::HealerToDrain, 0); }
 constexpr Term TargetToWeaken() { return MakeTerm(Atom::TargetToWeaken, 0); }
 constexpr Term TargetCasts() { return MakeTerm(Atom::TargetCasts, 0); }
 constexpr Term NoEnemyReady(uint32_t kinds) { return MakeTerm(Atom::NoEnemyReady, kinds); }

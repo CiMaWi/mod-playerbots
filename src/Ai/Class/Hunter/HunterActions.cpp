@@ -5,9 +5,7 @@
  */
 
 #include "HunterActions.h"
-
 #include "Bag.h"
-#include "EnemyPicture.h"
 #include "Event.h"
 #include "GenericSpellActions.h"
 #include "LeapLanding.h"
@@ -30,8 +28,6 @@ bool CastViperStingAction::isUseful()
     return CastAuraSpellAction::isUseful() && AI_VALUE2(uint8, "mana", "self target") < 50 &&
            AI_VALUE2(uint8, "mana", "current target") >= 30;
 }
-
-Unit* CastViperStingOnHealerAction::GetTarget() { return EnemyPicture::HealerToDrain(botAI); }
 
 bool CastAspectOfTheHawkAction::isUseful()
 {

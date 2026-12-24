@@ -893,12 +893,6 @@ constexpr bool ToDrain(Style style, float healthPct, float manaPct)
     return style == Style::Healer && healthPct >= KILL_HEALTH && manaPct >= DRAIN_MANA;
 }
 
-// An arena match against this many healers lasts for minutes and is won by whose healers run dry last (arena-teams
-// VA9); against one, a shot at the target is worth as much
-constexpr std::uint8_t LONG_MATCH_HEALERS = 2;
-
-constexpr bool ManaDecides(std::uint8_t healers) { return healers >= LONG_MATCH_HEALERS; }
-
 constexpr std::int32_t WEAKENED_PCT = -40;  // [E] the strikes and the poison that halve heals; lesser marks leave room
 
 // A player whose heals are worth weakening: one of its side heals, and nothing weakens them yet

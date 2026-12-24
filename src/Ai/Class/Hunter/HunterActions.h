@@ -336,20 +336,6 @@ public:
     bool isUseful() override;
 };
 
-// At the enemy healer whose mana a long match is about (EnemyPicture::HealerToDrain)
-class CastViperStingOnHealerAction : public CastSpellAction
-{
-public:
-    CastViperStingOnHealerAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "viper sting") {}
-
-    std::string const& getName() override
-    {
-        static std::string const name = "viper sting on enemy healer";
-        return name;
-    }
-    Unit* GetTarget() override;
-};
-
 class CastSerpentStingAction : public CastDebuffSpellAction
 {
 public:

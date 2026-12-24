@@ -139,8 +139,6 @@ Crowd Around(PlayerbotAI* botAI);
 bool ToSnare(PlayerbotAI* botAI, Unit* target);
 bool ToCatch(PlayerbotAI* botAI, Unit* target);
 bool ToDrain(PlayerbotAI* botAI, Unit* target);
-// In a match that mana decides: the enemy healer in reach and sight, unstung, that has the least mana left
-Unit* HealerToDrain(PlayerbotAI* botAI);
 bool LivesByCasts(PlayerbotAI* botAI, Unit* target);
 bool ToWeaken(PlayerbotAI* botAI, Unit* target);
 

@@ -22,7 +22,7 @@ inline constexpr auto SurvivalRows = spec::Rows(
     // Flight (awareness AS12b): the move tools, the racials, the hinders; between them the Heal band's Mend Pet (KC.19)
     race::RaceRows, PetRows, FleeHinderRows,
     // Rotation
-    CallPetRows, race::RaceCooldownRows, KillShotRows, AutoShotRow, LongMatchRow, WeakenRow, SnareRows, UpkeepRows,
+    CallPetRows, race::RaceCooldownRows, KillShotRows, AutoShotRow, WeakenRow, SnareRows, UpkeepRows,
     spec::Spender("explosive shot"),
     // the second enemy sleeps at range, before the trap, which lies at the hunter's feet (KC.82)
     spec::Control("wyvern sting"), UtilityRows,
