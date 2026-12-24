@@ -80,7 +80,7 @@ bool OpenTo(Dungeon const& dungeon, std::uint8_t level, bool lockedOut)
 bool HasQuestReason(Bot const& bot)
 {
     for (DungeonQuest const& entry : bot.quests)
-        if (entry.quest && Planner::Take::ColourShare(Planner::Take::ColourOf(*entry.quest, bot.level)) > 0.0f &&
+        if (entry.quest && Planner::Take::ColourShare(Planner::Take::ColourOf(*entry.quest, bot.level, 0)) > 0.0f &&
             (entry.quest->xpBase > 0 || entry.classBonus > 0.0f))
             return true;
     return false;

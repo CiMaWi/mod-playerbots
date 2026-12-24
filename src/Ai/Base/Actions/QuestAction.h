@@ -21,7 +21,7 @@ class Object;
 class QuestAction : public Action
 {
 public:
-    QuestAction(PlayerbotAI* botAI, std::string const name) : Action(botAI, name) { }
+    QuestAction(PlayerbotAI* botAI, std::string const name) : Action(botAI, name) {}
     bool Execute(Event event) override;
     // Shared quest-accept path (guards, packet, sync fallback, broadcast); also used for quest-starting items
     bool AcceptQuest(Quest const* quest, ObjectGuid questGiver);
@@ -29,7 +29,8 @@ public:
     static constexpr int32 GREY_QUEST_LEVEL_BAND = 10;
     // Whether the bot can and should accept this quest: for a bot the quest log's rule covers the one accept
     // (questing WQ34, NewRpgHelpers::LogAccept); else core eligibility (level/race/class/rep/chain/...) plus the
-    // module's "no grey quests" level band (same as QuestValues.cpp). Null-safe.
+    // module's "no grey quests" level band (same as QuestValues.cpp) and no specialisation the bot did not choose
+    // (NewRpgHelpers::SpecialisesUnchosen). Null-safe.
     // Used for quest-starting items (selection, use and item valuation) only; the NPC/GO quest-giver
     // path and player-driven sharing keep the core's CanTakeQuest + dialog-status behaviour.
     static bool CanAcceptQuest(Player* bot, Quest const* quest);

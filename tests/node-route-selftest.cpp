@@ -5303,6 +5303,27 @@ void GoalRouteTakes()
           "goals: the build's six parts and four counts reported once each; the meter counts its searches, offers and "
           "the take asked");
 
+    // Profession coverage WPC45b: at its giver the route's first order takes the path's quest, grey as it is, and no
+    // trip goes there; without it the grey quest is none of the route's
+    Snapshot smith = GoalBot(60, 0, p.PlaceOf(2), {});
+    QuestIndex grey = index;
+    for (QuestRecord& record : grey.quests)
+        record.level = 10;
+    RouteContext greyContext;
+    greyContext.quests = &grey;
+    Goals::GoalPlan const passes =
+        Goals::PlanGoals(TakeFixture::Answered(smith, greyContext), greyContext, situation, build);
+    smith.craftQuest = 91;
+    smith.craftMinutes = 30.0f;
+    Goals::GoalPlan const takes =
+        Goals::PlanGoals(TakeFixture::Answered(smith, greyContext), greyContext, situation, build);
+    Check(TakesOf(passes.route, 91) == 0 && !takes.route.orders.empty() && takes.route.orders[0].node == 2 &&
+              Expects(takes.route.orders[0], 91, TAKE) &&
+              std::none_of(takes.ranked.options.begin(), takes.ranked.options.end(),
+                           [](Goals::Option const& option) { return option.craftQuest; }),
+          "goals: at the giver the first order takes the skill path's grey quest: " +
+              GoalText(takes.route, takes.ranked));
+
     Goals::Situation gaveUp = situation;
     gaveUp.givenUpQuests = {91};
     Snapshot rewarded = bot;

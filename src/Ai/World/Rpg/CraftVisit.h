@@ -75,8 +75,8 @@ std::optional<CraftOrder> RecipeOrder(Player* bot, uint32 spell, uint32 casts, c
 // The craft errand (WR14), the bot's map thread (reads its bags): the skill path's first queued craft from position
 // from on that the bot knows, whose reagents the bags hold, that no record of a visit that made nothing at the bot's
 // present state refuses (planner PN9, CraftRules::FailedCraft) and, for an enchant, that a worn piece of the bot's own
-// takes (WPC34, EnchantRules::PieceFor); at = its position in the queue. queueWorthCopper = the queue's net worth in
-// copper (SkillPath::QueueWorth). Null: none
+// takes (WPC34, EnchantRules::PieceFor), and whose wait does not run (WPC42); at = its position in the queue.
+// queueWorthCopper = the queue's net worth in copper (SkillPath::QueueWorth). Null: none
 std::optional<CraftOrder> QueuedCraft(PlayerbotAI* botAI, std::size_t from, std::size_t& at, float& queueWorthCopper);
 // The first of those queued crafts that needs a station (WR14b): what a trip to a station is for; a craft without one
 // does at any stop. Null: none
@@ -99,6 +99,9 @@ bool StationFor(Player* bot, CraftOrder& order, float reach, std::optional<Stati
 // it needs one) CraftRules::ChooseStation finds within reach yards (a cook: a burning fire or its own, WR15). tried
 // moves past the crafts looked at. False: none started
 bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach);
+// World thread or the bot's map thread, a memory read: the wait of a recipe cast once per wait runs (WPC42; its shared
+// category's too). Never asked of the core for a recipe without one
+bool Cooling(Player* bot, Recipes::Recipe const& recipe);
 // Class combat 2 KD4b, the bot's map thread: the runes a death knight's worn weapons lack (EnchantPieces::DueRunes)
 // that no record of a failed cast refuses; none for a bot that keeps no possessions. The planner's rune need, the
 // trip's forge stop and the cast there read it

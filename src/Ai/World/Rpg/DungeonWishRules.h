@@ -248,7 +248,8 @@ inline bool Eligible(Dungeon const& dungeon, std::uint8_t level, bool lockedOut,
 }
 
 // The bot's dungeon quests by questing's worth: the colour share of each quest's count and its reward item's upgrade
-// (no index: no follow-up term, Unclear 5), the item doubled while strength says the gear is behind
+// (no index: no follow-up term, Unclear 5; no skill path works a dungeon quest, so no craftQuest), the item doubled
+// while strength says the gear is behind
 inline float QuestCount(Bot const& bot)
 {
     bool const gearBehind = Strength::LevelOf(Strength::Part::Gear, bot.strength) != Strength::PartLevel::Fine;
@@ -258,7 +259,7 @@ inline float QuestCount(Bot const& bot)
         if (!entry.quest)
             continue;
         auto const bonusOf = [&entry](std::uint32_t) { return entry.classBonus; };
-        count += Planner::Take::PartsOf(nullptr, *entry.quest, bot.level, 0, 0, entry.upgradeTenths, bonusOf,
+        count += Planner::Take::PartsOf(nullptr, *entry.quest, bot.level, 0, 0, 0, entry.upgradeTenths, bonusOf,
                                         Planner::Take::ITEM_CEILING_QUESTS, 0, gearBehind)
                      .Sum();
     }

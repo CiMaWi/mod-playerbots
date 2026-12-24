@@ -31,7 +31,9 @@
 
 #include "GearWorthRules.h"
 #include "GoalModel.h"
+#include "QuestExecRules.h"
 #include "QuestPlanTypes.h"
+#include "QuestTakeFixture.h"
 #include "QuestTakeRules.h"
 #include "StrengthRules.h"
 
@@ -167,6 +169,7 @@ void Table()
     add("rewarded", "done", same, Done({QUEST}));
     add("in the log", "in_log", same, InLog({QUEST}));
     add("given up", "given_up", same, GaveUp({QUEST}));
+    add("teaches a specialisation", "craft_choice", [](QuestRecord& q) { q.flags = QuestFlag::SPECIALISATION; });
     add("daily", "repeatable", [](QuestRecord& q) { q.flags = QuestFlag::DAILY; });
     add("seasonal", "repeatable", [](QuestRecord& q) { q.flags = QuestFlag::SEASONAL; });
     add("refused for the side", "unsupported", [](QuestRecord& q) { q.refused[0] = 1; });
@@ -242,8 +245,8 @@ void Table()
     for (std::size_t i = 0; i < seen.size(); ++i)
         Check(seen[i], std::string("table: no case for ") + Take::WORDS[i]);
     std::array<std::string, static_cast<std::size_t>(Reason::Count)> const words = {
-        "done", "in_log", "given_up", "impossible",  "repeatable", "unsupported",
-        "red",  "grey",   "kind",     "elite_group", "game",       "breadcrumb"};
+        "done", "in_log", "given_up", "craft_choice", "impossible", "repeatable", "unsupported",
+        "red",  "grey",   "kind",     "elite_group",  "game",       "breadcrumb"};
     for (std::size_t i = 0; i < words.size(); ++i)
         Check(words[i] == Take::WORDS[i], std::string("word ") + std::to_string(i) + ": " + Take::WORDS[i]);
 }
@@ -308,6 +311,8 @@ QuestRecord Generated(std::mt19937& rng, std::uint32_t id)
     quest.refused[1] = static_cast<std::uint8_t>(roll(5));
     if (roll(5))
         quest.impossible = "data";  // WQ38
+    if (id % 23 == 0)
+        quest.flags |= QuestFlag::SPECIALISATION;  // WPC45a; no draw, so the others stay as they were
     return quest;
 }
 
@@ -326,6 +331,7 @@ bool OwnRuleLeaves(QuestRecord const& quest, Take::Facts const& bot, Lists const
     std::uint8_t const side = SideOfRace(bot.race);
     return Take::Holds(lists.rewarded, quest.id) || Take::Holds(lists.inLog, quest.id) ||
            Take::Holds(lists.givenUp, quest.id) || !quest.impossible.empty() ||
+           ((quest.flags & QuestFlag::SPECIALISATION) && quest.id != bot.craftQuest) ||
            (quest.flags & (QuestFlag::DAILY | QuestFlag::WEEKLY | QuestFlag::REPEATABLE | QuestFlag::SEASONAL)) ||
            (side < SIDES && quest.refused[side]) || level >= static_cast<std::int32_t>(bot.level) + 5 ||
            (quest.level > 0 && quest.level <= GameGrey(bot.level)) ||
@@ -353,20 +359,20 @@ void Colours()
     {
         QuestRecord quest;
         quest.level = row.level;
-        Take::Colour const colour = Take::ColourOf(quest, 20);
+        Take::Colour const colour = Take::ColourOf(quest, 20, 0);
         Check(colour == row.colour, "colour of a level " + std::to_string(row.level) + " quest at 20");
         Check(Take::ColourShare(colour) == row.share, "share of a level " + std::to_string(row.level) + " quest");
-        Check(Take::IsRed(quest, 20) == (row.colour == Take::Colour::Red), "red is the colour's");
+        Check(Take::IsRed(quest, 20, 0) == (row.colour == Take::Colour::Red), "red is the colour's");
     }
     QuestRecord high;
     high.level = 60;
-    Check(Take::ColourOf(high, 0) == Take::Colour::Yellow, "no bot level: no colour is asked");
+    Check(Take::ColourOf(high, 0, 0) == Take::Colour::Yellow, "no bot level: no colour is asked");
     // A level 3 bot in a start area: no grey line yet, a level 7 quest is orange, a level 8 quest red
     QuestRecord seven;
     seven.level = 7;
     QuestRecord eight;
     eight.level = 8;
-    Check(Take::ColourOf(seven, 3) == Take::Colour::Orange && Take::ColourOf(eight, 3) == Take::Colour::Red,
+    Check(Take::ColourOf(seven, 3, 0) == Take::Colour::Orange && Take::ColourOf(eight, 3, 0) == Take::Colour::Red,
           "level 3: a level 7 quest is orange, a level 8 quest red");
     Check(Take::LevelXp(10) == 840.0f && Take::LevelXp(14) == 980.0f && Take::LevelXp(5) == 450.0f &&
               Take::LevelXp(0) == 80.0f && Take::LevelXp(200) == 22050.0f,
@@ -476,7 +482,7 @@ void Worths(std::uint32_t seed)
     auto const none = [](std::uint32_t) { return 0.0f; };
     auto const worthOf = [](QuestIndex const& index, QuestRecord const& quest, std::uint8_t level,
                             std::uint32_t upgrade, auto const& bonusOf)
-    { return Take::Worth(&index, quest, level, HUMAN, MAGE, upgrade, bonusOf); };
+    { return Take::Worth(&index, quest, level, 0, HUMAN, MAGE, upgrade, bonusOf); };
 
     // The table: a level 10 bot, an orange quest of level 14 with money and a yellow one of level 10
     QuestRecord orange;
@@ -546,13 +552,13 @@ void Worths(std::uint32_t seed)
         float const ceiling = Take::ITEM_CEILING_QUESTS;
         auto const itemOf = [&](std::uint32_t tenths, bool behind = false)
         {
-            return Take::PartsOf(&index, quest, level, HUMAN, MAGE, tenths, bonusOf, Take::ITEM_CEILING_QUESTS, 0,
+            return Take::PartsOf(&index, quest, level, 0, HUMAN, MAGE, tenths, bonusOf, Take::ITEM_CEILING_QUESTS, 0,
                                  behind)
                 .item;
         };
         float const item = itemOf(upgrade);
         float const larger = itemOf(2 * upgrade);
-        float const share = Take::ColourShare(Take::ColourOf(quest, level));
+        float const share = Take::ColourShare(Take::ColourOf(quest, level, 0));
         bool const counts = quest.xpBase && share > 0.0f;
         Check(std::fabs(upgraded - plain - item) <= tolerance(upgraded),
               who + ": the item's part is what the upgrade adds to the quest");
@@ -584,7 +590,7 @@ void Worths(std::uint32_t seed)
         float const dry = worthOf(without, moneyless, level, 0, bonusOf);
         Check(plain == dry, who + ": the quest's and its follow-up's money count nothing (" + std::to_string(plain) +
                                 " against " + std::to_string(dry) + ")");
-        Take::WorthParts const parts = Take::PartsOf(&index, quest, level, HUMAN, MAGE, 0, bonusOf);
+        Take::WorthParts const parts = Take::PartsOf(&index, quest, level, 0, HUMAN, MAGE, 0, bonusOf);
         float const counted = parts.colourShare * parts.count;
         float const own = quest.xpBase ? 1.0f : 0.0f;
         Check(std::fabs(counted - share * (own + bonus)) <= tolerance(counted),
@@ -651,7 +657,7 @@ void UpgradeSizes()
     QuestIndex const index = IndexOf({yellow, dry, orange});
     float const ceiling = Take::ITEM_CEILING_QUESTS;
     auto const itemOf = [&](std::uint32_t id, std::uint32_t tenths, bool behind)
-    { return Take::PartsOf(&index, *index.Find(id), LEVEL, HUMAN, MAGE, tenths, none, ceiling, 0, behind).item; };
+    { return Take::PartsOf(&index, *index.Find(id), LEVEL, 0, HUMAN, MAGE, tenths, none, ceiling, 0, behind).item; };
     Check(near(itemOf(1, 20, false), 2.0f) && near(itemOf(1, 30, false), 3.0f) && itemOf(1, 0, false) == 0.0f,
           "SG9: a yellow quest's item counts the weighted levels it closes as quests (2 and 3), nothing for none");
     Check(near(itemOf(1, 20, true), 4.0f) && near(itemOf(1, 20, true), 2.0f * itemOf(1, 20, false)) &&
@@ -683,12 +689,13 @@ void ChainRewards()
     // The upgrade among the rewards: `gives` pays `copper`, every other quest nothing
     auto const found = [](QuestIndex const& index, std::uint32_t gives, std::uint32_t copper = COPPER)
     {
-        return Take::ChainUpgrade(index, *index.Find(1), LEVEL, HUMAN, MAGE, [gives, copper](QuestRecord const& quest)
+        return Take::ChainUpgrade(index, *index.Find(1), LEVEL, 0, HUMAN, MAGE,
+                                  [gives, copper](QuestRecord const& quest)
                                   { return quest.id == gives ? copper : 0u; });
     };
     auto const partsOf = [&](QuestIndex const& index, std::uint32_t chain, bool behind = false)
     {
-        return Take::PartsOf(&index, *index.Find(1), LEVEL, HUMAN, MAGE, 0, none, Take::ITEM_CEILING_QUESTS, chain,
+        return Take::PartsOf(&index, *index.Find(1), LEVEL, 0, HUMAN, MAGE, 0, none, Take::ITEM_CEILING_QUESTS, chain,
                              behind);
     };
 
@@ -753,7 +760,7 @@ void QuestCounts()
     auto const worth = [&](std::uint32_t id, std::uint32_t upgrade = 0, float bonus = 0.0f)
     {
         auto const bonusOf = [id, bonus](std::uint32_t asked) { return asked == id ? bonus : 0.0f; };
-        return Take::Worth(&index, *index.Find(id), LEVEL, HUMAN, MAGE, upgrade, bonusOf);
+        return Take::Worth(&index, *index.Find(id), LEVEL, 0, HUMAN, MAGE, upgrade, bonusOf);
     };
     auto const near = [](float a, float b) { return std::fabs(a - b) < 1e-4f; };
     Check(near(worth(1), 1.0f) && near(worth(2), Take::SIDE_COLOUR_SHARE) && near(worth(3), Take::SIDE_COLOUR_SHARE) &&
@@ -815,6 +822,230 @@ void ObjectiveQuests()
     Check(ask(other, {}, true) == "repeatable", "objective: a quest outside the list keeps every rule");
 }
 
+// WPC44a: a quest that asks only for items is taken by the bot whose bags hold them all, less what its path uses
+struct Units
+{
+    std::uint32_t item{0}, bags{0}, worn{0}, bank{0}, path{0}, own{0};  // own: of path, what it claims for QUEST
+};
+
+constexpr std::uint32_t HELM = 7937, GAUNTLETS = 7927, GEM = 7909;
+constexpr std::uint32_t SECOND = 101;  // another quest for the same helms
+
+QuestRecord ItemQuest(std::uint32_t id, std::vector<std::pair<std::uint32_t, std::uint32_t>> const& items)
+{
+    QuestRecord quest = Plain(id);
+    std::int32_t slot = POI_FIRST_ITEM;
+    for (auto const& [item, count] : items)
+        quest.objectives.push_back({ObjectiveKind::Item, item, count, slot++, {}});
+    return quest;
+}
+
+// `countsAll`: the mutant that counts worn and banked units, as Player::GetItemCount does; `ignoresPath`: the one that
+// gives the quest the path's units. WPC44b: `ignoresWord`: the one that refuses a quest listed as `items` whatever the
+// bags hold; `anyWord`: the one that opens a row of any word to the holder
+int SuppliedCases(bool print, bool countsAll, bool ignoresPath, bool ignoresWord = false, bool anyWord = false)
+{
+    int wrong = 0;
+    auto const verdicts = [&](std::vector<QuestRecord> quests, std::vector<Units> const& held)
+    {
+        QuestExec::MarkRefusals(quests);
+        for (QuestRecord& quest : quests)
+            if (anyWord && Listed(quest))
+                quest.impossible = ITEMS_CAUSE;
+        QuestIndex const index = IndexOf(std::move(quests));
+        Lists lists;
+        lists.takeable = {QUEST, SECOND};
+        auto const of = [&held](std::uint32_t item)
+        {
+            auto const it =
+                std::find_if(held.begin(), held.end(), [item](Units const& units) { return units.item == item; });
+            return it == held.end() ? Units{} : *it;
+        };
+        std::vector<std::uint32_t> const supplied = Take::Supplied(
+            index, lists.takeable,
+            [&](std::uint32_t item)
+            {
+                Units const units = of(item);
+                return units.bags + (countsAll ? units.worn + units.bank : 0);
+            },
+            [&](std::uint32_t quest, std::uint32_t item)
+            { return ignoresPath ? 0u : of(item).path - (quest == QUEST ? of(item).own : 0); });
+        Take::Facts facts = View(BotOf(HUMAN, 20), lists);
+        facts.supplied = supplied;
+        std::string words;
+        for (QuestRecord const& quest : index.quests)
+            words += (words.empty() ? "" : " ") +
+                     (ignoresWord && Listed(quest) ? std::string("impossible") : Answer(Take::May(quest, facts)));
+        return words;
+    };
+    auto const expect = [&](char const* name, std::string const& got, std::string const& want)
+    {
+        wrong += got == want ? 0 : 1;
+        if (print)
+            Check(got == want, std::string("supplied: ") + name + ": " + got + ", expected " + want);
+    };
+    QuestRecord const helms = ItemQuest(QUEST, {{HELM, 4}, {GAUNTLETS, 2}});
+    expect("nothing held", verdicts({helms}, {}), "unsupported");
+    expect("held in full", verdicts({helms}, {{HELM, 4}, {GAUNTLETS, 2}}), "yes");
+    expect("more than asked", verdicts({helms}, {{HELM, 9}, {GAUNTLETS, 2}}), "yes");
+    expect("one short", verdicts({helms}, {{HELM, 3}, {GAUNTLETS, 2}}), "unsupported");
+    expect("one item missing", verdicts({helms}, {{HELM, 4}}), "unsupported");
+    expect("one worn", verdicts({helms}, {{HELM, 3, 1}, {GAUNTLETS, 2}}), "unsupported");
+    expect("one in the bank", verdicts({helms}, {{HELM, 3, 0, 1}, {GAUNTLETS, 2}}), "unsupported");
+    expect("used by the path", verdicts({helms}, {{HELM, 4, 0, 0, 1}, {GAUNTLETS, 2}}), "unsupported");
+    expect("enough for the path and the quest", verdicts({helms}, {{HELM, 5, 0, 0, 1}, {GAUNTLETS, 2}}), "yes");
+    expect("claimed by the path for the quest itself", verdicts({helms}, {{HELM, 4, 0, 0, 4, 4}, {GAUNTLETS, 2}}),
+           "yes");
+    expect("and one for another use", verdicts({helms}, {{HELM, 4, 0, 0, 5, 4}, {GAUNTLETS, 2}}), "unsupported");
+    expect("the path uses more than it holds", verdicts({helms}, {{HELM, 4, 0, 0, 90}, {GAUNTLETS, 2}}), "unsupported");
+    QuestRecord script = helms;
+    script.event = QuestEvent::Script;
+    expect("a script's event besides", verdicts({script}, {{HELM, 4}, {GAUNTLETS, 2}}), "unsupported");
+    QuestRecord kill = helms;
+    kill.objectives.push_back({ObjectiveKind::Kill, 1, 3, 0, {}});
+    expect("a kill besides", verdicts({kill}, {{HELM, 4}, {GAUNTLETS, 2}}), "unsupported");
+    // A world item beside a made one: both are held, or the taken quest would stay open without a need
+    QuestRecord looted = helms;
+    looted.objectives[1].sourceKinds = SourceBit(SourceKind::Corpse);
+    expect("a looted item missing", verdicts({looted}, {{HELM, 4}}), "unsupported");
+    expect("a looted item held", verdicts({looted}, {{HELM, 4}, {GAUNTLETS, 2}}), "yes");
+    QuestRecord given = ItemQuest(QUEST, {{HELM, 1}, {GEM, 1}});
+    given.objectives[1].given = true;
+    expect("the taking gives the other item", verdicts({given}, {{HELM, 1}}), "yes");
+    // One stack for two quests: each is offered until the first hand-in took it
+    std::vector<QuestRecord> const two{ItemQuest(QUEST, {{HELM, 4}}), ItemQuest(SECOND, {{HELM, 3}})};
+    expect("a stack for one of two quests", verdicts(two, {{HELM, 5}}), "yes yes");
+    expect("the stack after the first hand-in", verdicts(two, {{HELM, 1}}), "unsupported unsupported");
+    expect("the stack after the first hand-in, enough left", verdicts(two, {{HELM, 3}}), "unsupported yes");
+    // The plan's other rules and the game's answer hold for a supplied quest
+    expect("claimed for the one, kept from the other", verdicts(two, {{HELM, 4, 0, 0, 4, 4}}), "yes unsupported");
+    QuestRecord red = helms;
+    red.level = 30;
+    expect("supplied and red", verdicts({red}, {{HELM, 4}, {GAUNTLETS, 2}}), "red");
+    QuestRecord listed = helms;
+    // WPC44b (WPC.40): a quest listed for items alone is open to the bot that holds them, and to no other
+    listed.impossible = "items";
+    expect("listed for its items, held", verdicts({listed}, {{HELM, 4}, {GAUNTLETS, 2}}), "yes");
+    expect("listed for its items, one short", verdicts({listed}, {{HELM, 3}, {GAUNTLETS, 2}}), "impossible");
+    // 288 and 2848: a creature drops the item in the data, so the executor refuses nothing; the list alone closes them
+    QuestRecord unrefused = ItemQuest(QUEST, {{HELM, 4}});
+    unrefused.objectives[0].sourceKinds = SourceBit(SourceKind::Corpse);
+    unrefused.impossible = "items";
+    expect("listed for a lootable item, held", verdicts({unrefused}, {{HELM, 4}}), "yes");
+    expect("listed for a lootable item, one short", verdicts({unrefused}, {{HELM, 3}}), "impossible");
+    listed.impossible = "ours";
+    expect("listed with another word, held", verdicts({listed}, {{HELM, 4}, {GAUNTLETS, 2}}), "impossible");
+    expect("listed with another word, nothing held", verdicts({listed}, {}), "impossible");
+    QuestRecord other = helms;
+    other.id = 102;
+    expect("held but not in the game's answer", verdicts({other}, {{HELM, 4}, {GAUNTLETS, 2}}), "unsupported");
+    return wrong;
+}
+
+void SuppliedQuests()
+{
+    SuppliedCases(true, false, false);
+    Check(SuppliedCases(false, true, false) == 2, "supplied: the mutant that counts worn and banked units is caught");
+    Check(SuppliedCases(false, false, true) == 4, "supplied: the mutant that takes the path's units is caught");
+    Check(SuppliedCases(false, false, false, true) == 2, "supplied: the mutant that ignores the items word is caught");
+    Check(SuppliedCases(false, false, false, false, true) == 1,
+          "supplied: the mutant that opens a row of any word is caught");
+    // A chain's later quest is judged when it comes: the refusal still ends the chain's worth
+    std::vector<QuestRecord> one{ItemQuest(QUEST, {{HELM, 1}})};
+    QuestExec::MarkRefusals(one);
+    Check(QuestExec::AsksItemsOnly(one[0]) && !Take::Follows(one[0], HUMAN, MAGE),
+          "supplied: an items-only quest follows nothing");
+    // The main line's fetch objectives (slot 10 and up) are no required items
+    one[0].objectives.push_back({ObjectiveKind::Item, GEM, 1, POI_FIRST_ITEM + POI_ITEM_SLOTS, {}});
+    std::vector<std::uint32_t> const answer{QUEST};
+    Check(Take::BroughtItems(IndexOf(one), answer) == std::vector<std::uint32_t>{HELM},
+          "supplied: only the required-item slots are asked for");
+}
+
+// Profession coverage WPC45a: the quest the skill path chose counts as yellow at every level, for its colour, its worth
+// and the take; a quest that teaches a specialisation is taken as that quest only. The control of each check is the
+// same bot without the choice
+void CraftChoice()
+{
+    constexpr std::uint8_t LEVEL = 60;  // grey to 51, red from 65
+    constexpr std::uint32_t OTHER = 300;
+    auto const none = [](std::uint32_t) { return 0.0f; };
+    for (std::int32_t level = 1; level <= 70; ++level)
+    {
+        std::string const what = "craft quest of level " + std::to_string(level) + ": ";
+        QuestRecord chosen = Plain(QUEST);
+        chosen.level = level;
+        chosen.xpBase = 840;
+        QuestRecord other = chosen;
+        other.id = OTHER;
+        Lists lists;
+        lists.takeable = {QUEST, OTHER};
+        std::sort(lists.takeable.begin(), lists.takeable.end());
+        Take::Facts const plain = View(BotOf(HUMAN, LEVEL), lists);
+        Take::Facts crafts = plain;
+        crafts.craftQuest = QUEST;
+        std::string const before = level <= 51 ? "grey" : level >= 65 ? "red" : "yes";
+        Check(Take::ColourOf(chosen, LEVEL, QUEST) == Take::Colour::Yellow && !Take::IsGrey(chosen, LEVEL, QUEST) &&
+                  !Take::IsRed(chosen, LEVEL, QUEST) && Answer(Take::May(chosen, crafts)) == "yes",
+              what + "yellow and taken");
+        Check(Answer(Take::May(chosen, plain)) == before && Answer(Take::May(other, crafts)) == before &&
+                  Take::ColourOf(other, LEVEL, QUEST) == Take::ColourOf(other, LEVEL, 0),
+              what + "not without the choice, nor another quest beside it");
+        Check(Take::Worth(nullptr, chosen, LEVEL, QUEST, HUMAN, MAGE, 0, none) == 1.0f &&
+                  Take::Worth(nullptr, other, LEVEL, QUEST, HUMAN, MAGE, 0, none) ==
+                      Take::Worth(nullptr, other, LEVEL, 0, HUMAN, MAGE, 0, none),
+              what + "worth a yellow quest, another as before");
+
+        // One that teaches a specialisation: refused at every colour, with its items held and listed for them too
+        chosen.flags = other.flags = QuestFlag::SPECIALISATION;
+        std::vector<std::uint32_t> const supplied = lists.takeable;
+        for (bool const listed : {false, true})
+        {
+            if (listed)
+                chosen.impossible = other.impossible = ITEMS_CAUSE;
+            Take::Facts held = plain;
+            held.supplied = supplied;
+            Take::Facts choice = crafts;
+            choice.supplied = supplied;
+            Check(Answer(Take::May(chosen, held)) == "craft_choice" &&
+                      Answer(Take::May(other, choice)) == "craft_choice" && Answer(Take::May(chosen, choice)) == "yes",
+                  what + "a specialisation is taken by choice alone" + (listed ? ", listed" : ""));
+        }
+        chosen.impossible.clear();
+        Check(Answer(Take::May(chosen, plain)) == "craft_choice", what + "without its items it is no choice either");
+    }
+
+    // An opener's worth and its chain's upgrade read the follow-up's colour
+    QuestRecord opener = Plain(QUEST);
+    opener.level = LEVEL;
+    opener.xpBase = 840;
+    opener.nextInChain = OTHER;
+    QuestRecord grey = Plain(OTHER);
+    grey.level = 40;
+    grey.xpBase = 840;
+    QuestIndex const chain = IndexOf({opener, grey});
+    auto const followUp = [&](std::uint32_t craftQuest)
+    { return Take::PartsOf(&chain, opener, LEVEL, craftQuest, HUMAN, MAGE, 0, none).followUp; };
+    auto const upgrade = [&](std::uint32_t craftQuest)
+    {
+        return Take::ChainUpgrade(chain, opener, LEVEL, craftQuest, HUMAN, MAGE,
+                                  [](QuestRecord const& quest) { return quest.id == OTHER ? 10u : 0u; });
+    };
+    Check(followUp(0) == 0.0f && followUp(OTHER) == Take::CHAIN_SHARE && upgrade(0) == 0 && upgrade(OTHER) == 10,
+          "craft quest: as a follow-up it counts as yellow, and so does the upgrade it pays");
+
+    // The game's answer in the fixtures leaves out a grey quest, but not the path's
+    Snapshot bot;
+    bot.race = HUMAN;
+    bot.cls = MAGE;
+    bot.level = LEVEL;
+    TakeFixture::Answer(bot, chain);
+    bool const without = Take::Holds(bot.takeable, OTHER);
+    bot.craftQuest = OTHER;
+    TakeFixture::Answer(bot, chain);
+    Check(!without && Take::Holds(bot.takeable, OTHER), "craft quest: the grey one is in the answer");
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
@@ -822,6 +1053,8 @@ int main(int argc, char** argv)
         seed = static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10));
     Table();
     ObjectiveQuests();
+    SuppliedQuests();
+    CraftChoice();
     GameAnswer();
     Colours();
     GeneratedCases(seed);
