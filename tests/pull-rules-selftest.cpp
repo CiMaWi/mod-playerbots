@@ -6,8 +6,8 @@
 
 // The plan of a pull (src/Ai/Awareness/PullRules.h; awareness-supervised INTERFACE.md §5): the invariants L1 to L5 over
 // made-up camps with the real way round, each plan also carried out among creatures that notice, chase and call for
-// help as the core's do; F6 is the plan's form (nearest, floor, sight, the shot, the wait). One wrong rule or more for
-// each.
+// help as the core's do; F6 is the plan's form (nearest, floor, sight, the shot, the wait) and Q7 what one call may ask
+// (AV.53). One wrong rule or more for each.
 
 #define PULL_RULES_MUTANTS
 
@@ -29,7 +29,8 @@ namespace
 using namespace PullRules;
 using WayRoundRules::Between;
 
-constexpr int INVARIANTS = 6;
+constexpr int INVARIANTS = 7;
+constexpr char const* NAMES = "-LLLLLFQ";
 constexpr int WORLDS = 1500;
 constexpr float SPEED = 7.0f;
 constexpr float CHASE_SPEED = 8.0f;
@@ -49,8 +50,7 @@ void Check(int invariant, bool ok, char const* what, float a = 0.0f, float b = 0
 {
     ++(ok ? passed : failed)[invariant];
     if (!ok && !quiet && failed[invariant] <= 5)
-        std::printf("FAILED %c%d %s %d: %s (%.2f, %.2f)\n", invariant == 6 ? 'F' : 'L', invariant, place, world, what,
-                    a, b);
+        std::printf("FAILED %c%d %s %d: %s (%.2f, %.2f)\n", NAMES[invariant], invariant, place, world, what, a, b);
 }
 
 struct Dice
@@ -82,7 +82,8 @@ struct Wall
 {
     Spot a;
     Spot b;
-    bool low = false;  // a ditch: no floor, but seen across
+    bool low = false;    // a ditch: no floor, but seen across
+    bool hedge = false;  // walked through, but not seen through
 };
 
 struct Camp
@@ -101,7 +102,7 @@ struct Camp
         float const length = reach;
         for (Wall const& wall : walls)
         {
-            if (sight && wall.low)
+            if (sight ? wall.low : wall.hedge)
                 continue;
             float const p = cross(wall.a, wall.b, a);
             float const q = cross(wall.a, wall.b, b);
@@ -126,15 +127,28 @@ std::unique_ptr<WayRoundRules::Scratch> const scratch = std::make_unique<WayRoun
 struct Asks
 {
     Camp const& camp;
+    int ways = 0;
+    int questions = 0;
+    Spot end{};  // of the last way asked
 
-    WayRoundRules::Answer Way(WayRoundRules::Input const& in) const
+    WayRoundRules::Answer Way(WayRoundRules::Input const& in)
     {
+        ++ways;
+        end = in.goal;
         WayRoundRules::Walk walk;
         auto const ground = [this](Spot const& a, Spot const& b) { return camp.Reach(a, b); };
         return WayRoundRules::Ask(in, *theFloor, walk, *scratch, ground);
     }
-    float Ground(Spot const& a, Spot const& b) const { return camp.Reach(a, b); }
-    bool Sees(Spot const& a, Spot const& b) const { return camp.Sees(a, b); }
+    float Ground(Spot const& a, Spot const& b)
+    {
+        ++questions;
+        return camp.Reach(a, b);
+    }
+    bool Sees(Spot const& a, Spot const& b)
+    {
+        ++questions;
+        return camp.Sees(a, b);
+    }
     bool Answers(std::int16_t slot) const
     {
         return camp.mobs[static_cast<std::size_t>(slot)].faction == camp.mobs[0].faction;
@@ -147,6 +161,7 @@ struct Question
     std::vector<Circle> circles;
     Input in;
     Plan plan;
+    int calls = 0;
 
     explicit Question(Camp const& camp, float shot = 0.0f, float spent = 0.0f)
     {
@@ -205,7 +220,31 @@ struct Question
         in.shotYards = shot;
         in.shotLeastYards = shot > 0.0f ? 8.0f : 0.0f;
         in.spentSeconds = spent;
-        plan = Find(in, Asks{camp});
+        Ask(camp);
+    }
+
+    // Until the plan is answered
+    void Ask(Camp const& camp)
+    {
+        Tried tried;
+        std::vector<float> directions;
+        do
+        {
+            Asks asks{camp};
+            plan = Find(in, tried, asks);
+            ++calls;
+            Check(7, asks.ways <= 1, "more than one way asked in a call", static_cast<float>(asks.ways));
+            Check(7, asks.questions <= 24, "too many questions in a call", static_cast<float>(asks.questions));
+            if (asks.ways != 1)
+                continue;
+            float const direction = std::atan2(asks.end.y - camp.mobs[0].at.y, asks.end.x - camp.mobs[0].at.x);
+            for (float const before : directions)
+                Check(7, std::abs(before - direction) > 0.001f, "the same direction asked again", direction);
+            directions.push_back(direction);
+        } while (plan.why == NoPull::NotYet && calls < 40);
+        Check(7, plan.why != NoPull::NotYet && calls <= 4 && directions.size() <= 3, "it asks on and on",
+              static_cast<float>(calls), static_cast<float>(directions.size()));
+        Check(7, !tried.sectors && !tried.ways, "an answer leaves what was tried");
     }
 };
 
@@ -564,19 +603,10 @@ void DrawnCamps()
     Check(6, Yards(plan.stand, {}) <= 18.0f, "a stand point farther than it need be", Yards(plan.stand, {}));
     Check(6, plan.stand.x > 10.0f, "led to the far side of the target", plan.stand.x);
 
-    // No cell of the floor lies there, but the bot came that way
-    place = "where it walked";
+    place = "without floor";
     theFloor->Build(bot, nullptr, 0);
-    Camp const alone{{At(0.0f, 0.0f)}, {}, bot};
-    Question walked(alone);
-    Check(6, walked.plan.why == NoPull::Leash, "a stand point without ground", why(walked.plan));
-    Spot const trail[]{{30.0f, 0.0f, 0.0f}, {20.0f, 0.0f, 0.0f}};
-    walked.in.walked = trail;
-    walked.in.walkedCount = std::size(trail);
-    walked.plan = Find(walked.in, Asks{alone});
-    CheckPlan(alone, walked.plan, 0.0f);
-    Check(6, walked.plan.Found() && Yards(walked.plan.stand, trail[1]) < 0.01f, "no pull back to where it walked",
-          why(walked.plan));
+    Question const nowhere({{At(0.0f, 0.0f)}, {}, bot});
+    Check(6, nowhere.plan.why == NoPull::Leash, "a stand point without floor", why(nowhere.plan));
 
     // It takes about 9 s
     plan = Drawn("asked again after 12 s", {{At(0.0f, 0.0f)}, {}, bot}, 0.0f, 12.0f);
@@ -647,6 +677,16 @@ void DrawnCamps()
         Check(6, plan.Found(), "no pull where the ground is cut", why(plan));
     }
 
+    // A hedge round it: from no place on any side is it seen, which takes more questions than one call has
+    camp = {{At(0.0f, 0.0f)}, {}, bot};
+    for (float const side : {-6.0f, 6.0f})
+    {
+        camp.walls.push_back({{side, -6.0f, 0.0f}, {side, 6.0f, 0.0f}, false, true});
+        camp.walls.push_back({{-6.0f, side, 0.0f}, {6.0f, side, 0.0f}, false, true});
+    }
+    plan = Drawn("behind a hedge", camp, 30.0f);
+    Check(6, plan.why == NoPull::Sight, "a shot through a hedge", why(plan));
+
     // A player beside the lane the bot stands in; the way back out of it is long
     camp = {{At(0.0f, 0.0f)},
             {{{28.0f, -6.0f, 0.0f}, {100.0f, -6.0f, 0.0f}}, {{28.0f, 6.0f, 0.0f}, {100.0f, 6.0f, 0.0f}}},
@@ -714,6 +754,10 @@ constexpr MutantRow MUTANTS[] = {
     {Mutant::AnyStrength, 6, "the strength is not judged"},
     {Mutant::FarthestStand, 6, "the farthest stand point"},
     {Mutant::ShootsNoticed, 6, "shoots from inside its circle"},
+    {Mutant::WaysAtOnce, 7, "asks for all ways at once"},
+    {Mutant::QuestionsNotCounted, 7, "the questions are not counted"},
+    {Mutant::TriedForgotten, 7, "forgets the directions it tried"},
+    {Mutant::CallsNotCounted, 7, "asks as often as it likes"},
 };
 }  // namespace
 
@@ -725,7 +769,7 @@ int main(int argc, char** argv)
     long bad = 0;
     for (int i = 1; i <= INVARIANTS; ++i)
     {
-        std::printf("%c%d: %ld passed, %ld failed\n", i == 6 ? 'F' : 'L', i, passed[i], failed[i]);
+        std::printf("%c%d: %ld passed, %ld failed\n", NAMES[i], i, passed[i], failed[i]);
         good += passed[i];
         bad += failed[i] + (passed[i] == 0);
     }
@@ -743,7 +787,7 @@ int main(int argc, char** argv)
         mutant = Mutant::None;
         bool const caught = failed[row.invariant] > 0;
         std::printf("mutant \"%s\": %s by %c%d (%ld)\n", row.rule, caught ? "caught" : "NOT caught",
-                    row.invariant == 6 ? 'F' : 'L', row.invariant, failed[row.invariant]);
+                    NAMES[row.invariant], row.invariant, failed[row.invariant]);
         ++(caught ? good : bad);
     }
     std::printf("pull-rules: %ld passed, %ld failed\n", good, bad);

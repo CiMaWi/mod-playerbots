@@ -39,15 +39,17 @@ constexpr float WAY_WIDER_YARDS = 3.0f;      // the way keeps this far outside: 
 constexpr float NOTICE_INSIDE_YARDS = 1.0f;  // the notice point lies this far inside the target's circle
 constexpr float OUTSIDE_YARDS = 2.0f;        // ... and the way reaches it from this far outside
 constexpr float MELEE_YARDS = 4.0f;          // no nearer than this to the target
-constexpr float SHOT_STEP_YARDS = 2.0f;      // between two places to shoot from
 constexpr float LEASH_YARDS = 30.0f;         // the core's CreatureLeashRadius
 constexpr float LEASH_MARGIN_YARDS = 5.0f;
 constexpr float NOTICE_WAIT_SECONDS = 3.0f;  // at the notice point, then nearer
 constexpr float PULL_SECONDS = 30.0f;        // from the first step to the fight at the stand point
 
-constexpr std::size_t SECTORS = 8;   // one stand point for each direction from the target is asked about
-constexpr std::size_t WAYS_MAX = 3;  // way searches of one plan
-constexpr std::size_t WALKED_MAX = 32;
+constexpr std::size_t SECTORS = 32;     // directions from the target; one stand point is asked about in each
+constexpr std::size_t WAYS_MAX = 3;     // way searches of one plan, one in a call (AV.53)
+constexpr std::uint8_t CALLS_MAX = 4;   // of one plan: every half second, a bot stands no longer than 2 s for it
+constexpr unsigned QUESTIONS_MAX = 24;  // of floor and sight in one call
+constexpr int SHOT_PLACES = 7;          // asked in one direction, from the farthest to the nearest
+static_assert(3 * SHOT_PLACES + 1 <= QUESTIONS_MAX, "a direction must fit into a call");
 
 // Why there is no pull; in the order the tests are made, so the last one any stand point came to is the answer
 enum class NoPull : std::uint8_t
@@ -66,14 +68,15 @@ enum class NoPull : std::uint8_t
     Joins,    // another joins on the way
     Late,     // it takes too long
     Strong,   // too strong alone, here or without the helpers at the stand point
+    NotYet,   // this call's questions are used up: ask again with the same Tried
     Count
 };
 
 constexpr char const* Word(NoPull why)
 {
     constexpr std::array<char const*, static_cast<std::size_t>(NoPull::Count)> WORDS{
-        "none",   "unknown", "busy",  "company", "leash", "stand", "call",
-        "notice", "ground",  "sight", "way",     "joins", "late",  "strong"};
+        "none",   "unknown", "busy", "company", "leash", "stand",  "call",   "notice",
+        "ground", "sight",   "way",  "joins",   "late",  "strong", "not_yet"};
     return why < NoPull::Count ? WORDS[static_cast<std::size_t>(why)] : "?";
 }
 
@@ -95,7 +98,11 @@ enum class Mutant : std::uint8_t
     SightNotAsked,
     AnyStrength,
     FarthestStand,
-    ShootsNoticed
+    ShootsNoticed,
+    WaysAtOnce,
+    QuestionsNotCounted,
+    TriedForgotten,
+    CallsNotCounted
 };
 
 #ifdef PULL_RULES_MUTANTS
@@ -111,9 +118,7 @@ struct Input
     std::int16_t target = AwarenessRules::NOT_IN_PICTURE;
     // Bot, speed, circles, players and numbers of the walk's question; its goal and route are the plan's
     WayRoundRules::Input way;
-    WayRoundRules::Floor const* floor = nullptr;  // read around the bot
-    Spot const* walked = nullptr;                 // places the bot walked, at most WALKED_MAX count
-    std::size_t walkedCount = 0;
+    WayRoundRules::Floor const* floor = nullptr;  // read around the bot; its cells are the stand points
     float spentSeconds = 0.0f;  // since the pull's first step, when the plan is asked again on the way
     float callRadius = 10.0f;   // the core's CreatureFamilyAssistanceRadius
     // The range of an attack from afar; 0: none, the bot goes to be noticed
@@ -132,18 +137,49 @@ struct Plan
     Spot stand;
     WayRoundRules::Way way;  // to `open`
     float seconds = 0.0f;    // at most, until the fight at `stand`
-    std::uint8_t ways = 0;   // searches made
 
     bool Found() const { return why == NoPull::None; }
+};
+
+// What the calls about one target have tried, kept by the caller from a `NotYet` to the next call; every other answer
+// empties it. Empty it, too, when the target has gone on: the directions are the target's
+struct Tried
+{
+    std::uint32_t sectors = 0;
+    std::uint8_t ways = 0;
+    std::uint8_t calls = 0;
+    NoPull why = NoPull::Unknown;  // the plan's, so far
+    std::uint64_t creature = 0;
+    bool wait = false;
 };
 
 template <class Asks>
 class Finder
 {
 public:
-    Finder(Input const& in, Asks& asks) : _in(in), _picture(*in.picture), _asks(asks) {}
+    Finder(Input const& in, Tried& tried, Asks& asks) : _in(in), _picture(*in.picture), _tried(tried), _asks(asks) {}
 
     Plan Find()
+    {
+        Search();
+        // Asked often enough: what was tried is the answer. A call that was not enough has tried one direction at least
+        if (_plan.why == NoPull::NotYet && ++_tried.calls >= CALLS_MAX && !Wrong(Mutant::CallsNotCounted))
+            Resume();
+        if (_plan.why != NoPull::NotYet)
+            _tried = {};
+        return _plan;
+    }
+
+private:
+    struct Candidate
+    {
+        float yards;
+        float botYards;
+        std::uint16_t step;  // how many of the floor's steps farther than it need be
+        std::uint16_t cell;
+    };
+
+    Plan const& Search()
     {
         if (_in.target < 0 || _in.target >= _picture.count || !_in.floor || _in.way.speed <= 0.0f)
             return _plan;
@@ -164,35 +200,37 @@ public:
         _plan.why = NoPull::Leash;
         Collect();
 
-        std::uint32_t tried = 0;
-        for (std::size_t i = 0; i < _count && _plan.ways < WAYS_MAX; ++i)
+        if (_tried.sectors)
+            Resume();
+        bool wayAsked = false;
+        for (std::size_t i = 0; i < _count && _tried.ways < WAYS_MAX; ++i)
         {
-            Spot const& stand = StandAt(_order[i].place);
+            Spot const& stand = StandAt(_order[i].cell);
             std::uint32_t const sector = 1u << SectorOf(stand);
-            if ((tried & sector) || !Passes(stand, _order[i].yards))
+            if ((_tried.sectors & sector) || !Passes(stand, _order[i].yards))
                 continue;
-            tried |= sector;
-            if (Asked(stand, _order[i].yards))
+            if ((wayAsked && !Wrong(Mutant::WaysAtOnce)) || !MayAsk())
+                return Refused(NoPull::NotYet);
+            std::uint8_t const ways = _tried.ways;
+            bool const found = Asked(stand, _order[i].yards);
+            if (found)
                 return _plan;
+            // Cut short, the direction is asked again first of all
+            if (_cut)
+                return Refused(NoPull::NotYet);
+            wayAsked = wayAsked || _tried.ways != ways;
+            if (!Wrong(Mutant::TriedForgotten))
+                _tried.sectors |= sector;
+            _tried.why = _plan.why;
+            _tried.creature = _plan.creature;
+            _tried.wait = _plan.wait;
         }
         return _plan;
     }
 
-private:
-    struct Candidate
-    {
-        float yards;
-        float botYards;
-        std::uint16_t step;   // how many of the floor's steps farther than it need be
-        std::uint16_t place;  // a cell, then the walked places
-    };
-
     Seen const& Target() const { return _picture.units[static_cast<std::size_t>(_in.target)]; }
 
-    Spot const& StandAt(std::uint16_t place) const
-    {
-        return place < _in.floor->count ? _in.floor->cells[place].at : _in.walked[place - _in.floor->count];
-    }
+    Spot const& StandAt(std::uint16_t cell) const { return _in.floor->cells[cell].at; }
 
     std::size_t SectorOf(Spot const& stand) const
     {
@@ -205,6 +243,14 @@ private:
     {
         _plan.why = why;
         return _plan;
+    }
+
+    // The answer so far of the calls before
+    void Resume()
+    {
+        _plan.why = _tried.why;
+        _plan.creature = _tried.creature;
+        _plan.wait = _tried.wait;
     }
 
     // A stand point fell out here, because of this creature. The farthest any came is the plan's answer
@@ -378,22 +424,21 @@ private:
     // a step of the floor all are as near: there the one nearest to the bot is first
     void Collect()
     {
-        std::size_t const walked = std::min(_in.walkedCount, WALKED_MAX);
-        for (std::size_t p = 0; p < _in.floor->count + walked; ++p)
+        for (std::size_t c = 0; c < _in.floor->count; ++c)
         {
-            Spot const& stand = StandAt(static_cast<std::uint16_t>(p));
+            Spot const& stand = StandAt(static_cast<std::uint16_t>(c));
             float const yards = Yards(stand, _at);
             if (yards >= _nearest && (NearHome(stand) || Wrong(Mutant::NoLeash)))
                 _order[_count++] = {yards, Yards(stand, Bot()),
                                     static_cast<std::uint16_t>((yards - _nearest) / WayRoundRules::FLOOR_STEP_YARDS),
-                                    static_cast<std::uint16_t>(p)};
+                                    static_cast<std::uint16_t>(c)};
         }
         std::sort(_order.begin(), _order.begin() + static_cast<std::ptrdiff_t>(_count),
                   [](Candidate const& a, Candidate const& b)
                   {
                       if (a.step != b.step)
                           return (a.step < b.step) != Wrong(Mutant::FarthestStand);
-                      return a.botYards != b.botYards ? a.botYards < b.botYards : a.place < b.place;
+                      return a.botYards != b.botYards ? a.botYards < b.botYards : a.cell < b.cell;
                   });
     }
 
@@ -457,22 +502,34 @@ private:
         return 0;
     }
 
+    bool MayAsk() const { return _questions < QUESTIONS_MAX || Wrong(Mutant::QuestionsNotCounted); }
+
+    // One question less; false: none is left in this call
+    bool Counted()
+    {
+        _cut = _cut || !MayAsk();
+        ++_questions;
+        return !_cut;
+    }
+
     bool Floored(Spot const& a, Spot const& b)
     {
         float const yards = Yards(a, b);
         return yards <= WayRoundRules::REACH_SLACK_YARDS || Wrong(Mutant::GroundNotAsked) ||
-               _asks.Ground(a, b) + WayRoundRules::REACH_SLACK_YARDS >= yards;
+               (Counted() && _asks.Ground(a, b) + WayRoundRules::REACH_SLACK_YARDS >= yards);
     }
 
-    bool Sees(Spot const& a, Spot const& b) { return Wrong(Mutant::SightNotAsked) || _asks.Sees(a, b); }
+    bool Sees(Spot const& a, Spot const& b) { return Wrong(Mutant::SightNotAsked) || (Counted() && _asks.Sees(a, b)); }
 
     // The tests that ask the map, and the plan
     bool Asked(Spot const& stand, float yards)
     {
         bool const shoots = _in.shotYards > 0.0f;
-        float from = std::min(_farthest, yards);
-        while (true)
+        float const farthest = std::min(_farthest, yards);
+        for (int place = 0; place < SHOT_PLACES; ++place)
         {
+            float const from =
+                farthest - (farthest - _nearest) * static_cast<float>(place) / static_cast<float>(SHOT_PLACES - 1);
             Spot const open = Towards(stand, from, yards);
             if (shoots && !OpensAt(open, stand))
                 return false;
@@ -480,10 +537,10 @@ private:
                 return Falls(NoPull::Ground);
             if (Sees(open, _at) && (Yards(open, stand) <= 0.0f || Sees(stand, open)))
                 return Planned(open, stand, yards);
-            if (from <= _nearest)
-                return Falls(NoPull::Sight);
-            from = std::max(_nearest, from - SHOT_STEP_YARDS);
+            if (_cut || farthest <= _nearest)
+                break;
         }
+        return Falls(NoPull::Sight);
     }
 
     bool Planned(Spot const& open, Spot const& stand, float standYards)
@@ -508,7 +565,7 @@ private:
         way.final = true;
         way.circles = _circles.data();
         way.circleCount = _circleCount;
-        ++_plan.ways;
+        ++_tried.ways;
         WayRoundRules::Answer const answer = _asks.Way(way);
         bool const found =
             answer.result == WayRoundRules::Result::Clear || answer.result == WayRoundRules::Result::Round;
@@ -550,8 +607,11 @@ private:
 
     Input const& _in;
     Picture const& _picture;
+    Tried& _tried;
     Asks& _asks;
     Plan _plan;
+    unsigned _questions = 0;
+    bool _cut = false;  // a question more was needed
     Spot _at;
     std::uint32_t _answers = 0;
     std::array<Circle, WayRoundRules::CIRCLES_MAX> _circles{};
@@ -560,21 +620,21 @@ private:
     float _outside = 0.0f;
     float _nearest = 0.0f;
     float _farthest = 0.0f;
-    std::array<Candidate, WayRoundRules::CELLS_MAX + WALKED_MAX> _order;
+    std::array<Candidate, WayRoundRules::CELLS_MAX> _order;
     std::size_t _count = 0;
 };
 
-// The plan for one target. asks:
+// The plan for one target, or `NotYet`: one call asks for one way and QUESTIONS_MAX times for floor and sight. asks:
 //   Way(WayRoundRules::Input const&) -> WayRoundRules::Answer, over the same floor, with a walk of its own
 //   Ground(a, b) -> how many yards of the straight line have floor
 //   Sees(a, b) -> whether a unit at a sees one at b
 //   Answers(slot) -> whether the engine lets this unit answer the target's call against the bot, its place left out
 template <class Asks>
-Plan Find(Input const& in, Asks&& asks)
+Plan Find(Input const& in, Tried& tried, Asks&& asks)
 {
     if (!in.picture)
         return {};
-    return Finder<std::remove_reference_t<Asks>>(in, asks).Find();
+    return Finder<std::remove_reference_t<Asks>>(in, tried, asks).Find();
 }
 }  // namespace PullRules
 
