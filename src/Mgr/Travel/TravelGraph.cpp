@@ -6,6 +6,8 @@
 
 #include "TravelGraph.h"
 
+#include <optional>
+
 #include "Chat.h"
 #include "ConditionMgr.h"
 #include "DBCStores.h"
@@ -25,6 +27,7 @@
 #include "Timer.h"
 #include "TransportMgr.h"
 #include "TravelLegRules.h"
+#include "TravelPointFile.h"
 
 namespace
 {
@@ -32,6 +35,24 @@ namespace
 // row table as one result, and the pool's one synchronous connection (PlayerbotsDatabase.SynchThreads = 1) is free
 // again for the world thread after each chunk
 constexpr uint32 PATH_CHUNK_NODES = 100;
+
+// The points as the last load from the table wrote them (TravelPointFile.h), in the server's working directory
+constexpr char const* POINT_FILE = "travel-graph-points.bin";
+
+// What the path table looked like at its last change: a MyISAM table carries the time of its last write. Empty, and
+// then no file is read or written, for another engine, for a write of the last seconds (a second one would carry the
+// same time) and when the answer could come from the server's day-old statistics: the first query turns those off for
+// its connection, and the second says whether it ran on that one
+std::string PathTableStamp()
+{
+    PlayerbotsDatabase.DirectExecute("SET SESSION information_schema_stats_expiry = 0");
+    QueryResult result = PlayerbotsDatabase.Query(
+        "SELECT CONCAT_WS('|', TABLE_SCHEMA, CREATE_TIME, UPDATE_TIME, TABLE_ROWS, DATA_LENGTH, INDEX_LENGTH) "
+        "FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'playerbots_travelnode_path' "
+        "AND ENGINE = 'MyISAM' AND UPDATE_TIME < NOW() - INTERVAL 5 SECOND "
+        "AND @@SESSION.information_schema_stats_expiry = 0");
+    return result ? result->Fetch()[0].Get<std::string>() : std::string();
+}
 
 // GP8: the tier's closed places and the zone of each node on a map with a closed zone. Start() reads them on the world
 // thread before the loader starts (the engine's area lookup is not for the loader thread); the loader only reads them
@@ -477,9 +498,27 @@ void TravelGraph::Load()
         return fail("the path point count could not be read");
     builder.ReservePoints(expectedPoints);
 
-    // Points of a node id past the last node would have no link anyway
     uint32 peakChunkRows = 0;
-    for (uint32 first = 0; first <= builder.MaxNodeId(); first += PATH_CHUNK_NODES)
+    auto const addPoint = [&builder, &rows](TravelPointFile::Row const& row)
+    {
+        builder.AddPoint(row.fromId, row.toId, row.nr, row.mapId, row.x, row.y, row.z);
+        ++rows[2];
+    };
+    std::string const stamp = PathTableStamp();
+    bool fromFile = false;
+    {
+        TravelPointFile::Reader file;
+        fromFile = file.Open(POINT_FILE, stamp) && file.Points() == expectedPoints;
+        if (fromFile)
+            file.ForEach(addPoint);
+    }
+
+    std::optional<TravelPointFile::Writer> writer;
+    if (!fromFile && !stamp.empty())
+        writer.emplace(POINT_FILE);
+
+    // Points of a node id past the last node would have no link anyway
+    for (uint32 first = 0; !fromFile && first <= builder.MaxNodeId(); first += PATH_CHUNK_NODES)
     {
         if (_stop.load())
         {
@@ -497,10 +536,12 @@ void TravelGraph::Load()
             do
             {
                 Field* fields = result->Fetch();
-                builder.AddPoint(fields[0].Get<uint32>(), fields[1].Get<uint32>(), fields[2].Get<uint32>(),
-                                 fields[3].Get<uint32>(), fields[4].Get<float>(), fields[5].Get<float>(),
-                                 fields[6].Get<float>());
-                ++rows[2];
+                TravelPointFile::Row const row{
+                    fields[0].Get<uint32>(), fields[1].Get<uint32>(), fields[2].Get<uint32>(), fields[3].Get<uint32>(),
+                    fields[4].Get<float>(),  fields[5].Get<float>(),  fields[6].Get<float>()};
+                addPoint(row);
+                if (writer)
+                    writer->Add(row);
             } while (result->NextRow());
         }
         std::this_thread::yield();
@@ -509,13 +550,20 @@ void TravelGraph::Load()
     if (rows[2] != expectedPoints)
         return fail(Acore::StringFormat("{} of {} path points read (a chunk query failed)", rows[2], expectedPoints));
 
+    // A table that changed while it was read has another stamp by now: no file then
+    if (writer && PathTableStamp() == stamp && !writer->Finish(stamp))
+        LOG_WARN("playerbots", "[Route] travel graph: {} could not be written, the next start reads the table again",
+                 POINT_FILE);
+    writer.reset();
+
     if (!builder.Finish(*this, error))
         return fail(error);
 
     uint32 const loadMs = GetMSTimeDiffToNow(startMs);
-    LOG_INFO("playerbots", "[Route] travel graph: {} nodes, {} links, {} points loaded in {} ms, {:.1f} MB",
+    LOG_INFO("playerbots", "[Route] travel graph: {} nodes, {} links, {} points loaded in {} ms, {:.1f} MB, points {}",
              _stats.nodes, _stats.links, _stats.points, loadMs,
-             static_cast<double>(_stats.memoryBytes) / (1024.0 * 1024.0));
+             static_cast<double>(_stats.memoryBytes) / (1024.0 * 1024.0),
+             fromFile ? "from the file" : "from the table");
     LOG_INFO("playerbots", "[Route] {}", NodeKindsLine(_stats, _round));
     if (_stats.unknownNodeKinds)
         LOG_WARN("playerbots",
