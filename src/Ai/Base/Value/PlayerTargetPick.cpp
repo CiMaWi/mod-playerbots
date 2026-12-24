@@ -14,6 +14,7 @@
 #include "AiFactory.h"
 #include "Awareness.h"
 #include "Battleground.h"
+#include "BotSkill.h"
 #include "CombatManager.h"
 #include "CombatRecord.h"
 #include "CombatTarget.h"
