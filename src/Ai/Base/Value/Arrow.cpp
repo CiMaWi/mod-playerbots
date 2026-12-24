@@ -64,13 +64,16 @@ WorldLocation ArrowFormation::GetLocationInternal()
 
 void ArrowFormation::Build()
 {
-    if (built)
-        return;
+    // Anew each time: members come and go, change their role, or were out of reach before
+    tanks.Clear();
+    melee.Clear();
+    ranged.Clear();
+    healers.Clear();
+    masterUnit = nullptr;
+    botUnit = nullptr;
 
     FillSlotsExceptMaster();
     AddMasterToSlot();
-
-    built = true;
 }
 
 FormationSlot* ArrowFormation::FindSlot(Player* member)
@@ -162,7 +165,9 @@ void FormationSlot::Move(float dx, float dy)
         unit->SetLocation(unit->GetX() + dx, unit->GetY() + dy);
 }
 
-FormationSlot::~FormationSlot()
+FormationSlot::~FormationSlot() { Clear(); }
+
+void FormationSlot::Clear()
 {
     for (FormationUnit* unit : units)
         delete unit;
