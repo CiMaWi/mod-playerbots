@@ -803,17 +803,16 @@ inline BuyInput SpreadBuyer(BuyInput buyer, std::uint64_t bot, std::uint64_t vis
     return buyer;
 }
 
-// Whether a line answers price against worth (AH.34): every line but the bag for full bags, which pays up to its
-// ceiling (AH.5), and the flipper's resale line, whose ceiling follows the price from below (AH.35),
-// and an input to make for sale, whose ceiling is the margin's (EC40b), where the item's
-// reference value lies under the line's ceiling, both as the bot estimates them (factor: the visit's draw, which only a
-// line that CarriesDraw takes)
+// Whether a line answers price against worth (AH.34; a bag for full bags too, ED.10): every line but the flipper's
+// resale line, whose ceiling follows the price from below (AH.35), and an input to make for sale, whose ceiling is the
+// margin's (EC40b), where the item's reference value lies under the line's ceiling, both as the bot estimates them
+// (factor: the visit's draw, which only a line that CarriesDraw takes)
 inline bool AnswersPrice(BuyLine const& line, std::uint64_t reference, double factor)
 {
     if (!CarriesDraw(line.owner))
         factor = 1.0;
-    return line.owner != LineOwner::Bag && line.owner != LineOwner::Resale && line.owner != LineOwner::SaleInput &&
-           reference && static_cast<double>(reference) * std::max(factor, 0.0) < static_cast<double>(CeilingOf(line));
+    return line.owner != LineOwner::Resale && line.owner != LineOwner::SaleInput && reference &&
+           static_cast<double>(reference) * std::max(factor, 0.0) < static_cast<double>(CeilingOf(line));
 }
 
 // A line's price limit per unit at one visit (AH.34), drawn evenly between the item's reference value and the line's

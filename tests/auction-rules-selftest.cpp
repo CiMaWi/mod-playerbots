@@ -5935,10 +5935,13 @@ void CheckBuyer()
     BuyLine const bag = BagLine(2590, 1200, 0, {});
     std::uint32_t kept = 0;
     std::uint32_t redrawn = 0;
+    std::uint32_t bagDrawn = 0;
     for (std::uint64_t bot = 1; bot <= 200; ++bot)
     {
         std::uint64_t const limit = DemandLimit(use, REFERENCE, 1.0, bot, VISIT);
-        kept += DemandLimit(bag, REFERENCE, 1.0, bot, VISIT) == CeilingOf(bag) &&
+        std::uint64_t const bagLimit = DemandLimit(bag, REFERENCE, 1.0, bot, VISIT);
+        bagDrawn += bagLimit >= REFERENCE && bagLimit < CeilingOf(bag);
+        kept += DemandLimit(bag, 0, 1.0, bot, VISIT) == CeilingOf(bag) &&
                 DemandLimit(use, 0, 1.0, bot, VISIT) == CeilingOf(use) &&
                 limit == DemandLimit(use, REFERENCE, 1.0, bot, VISIT);
         BuyLine other = use;
@@ -5947,8 +5950,10 @@ void CheckBuyer()
                    limit != DemandLimit(other, REFERENCE, 1.0, bot, VISIT);
     }
     BuyerShown(kept == 200 && redrawn > 190,
-               "demand: the bag and an item without a reference value keep the ceiling, a visit's draw repeats; " +
+               "demand: an item without a reference value keeps the ceiling, a visit's draw repeats; " +
                    std::to_string(redrawn) + " of 200 bots draw anew at the next visit and for another item");
+    BuyerShown(bagDrawn > 190, "demand: a bag's limit lies between its reference value and its ceiling (ED.10) for " +
+                                   std::to_string(bagDrawn) + " of 200 bots");
     // A path's and a guild order's line carry no draw: neither the ceiling nor the reference value moves with it. The
     // ceiling of 1200 is far over the first reference value and near the second
     for (LineOwner const owner : {LineOwner::Path, LineOwner::Order, LineOwner::Use})
@@ -6042,13 +6047,15 @@ void CheckBuyer()
         boughtWithin += limit >= 1000 && mid.kind == BuyKind::Buyout;
         controls += skipped(ChooseAtVisit(above, use, HOUSE_NEUTRAL, {}, purse, limit), Reason::OverCeiling) &&
                     skipped(ChooseAtVisit(above, bag, HOUSE_NEUTRAL, {}, purse, bagLimit), Reason::OverCeiling) &&
-                    ChooseAtVisit(within, bag, HOUSE_NEUTRAL, {}, purse, bagLimit).kind == BuyKind::Buyout &&
+                    (ChooseAtVisit(within, bag, HOUSE_NEUTRAL, {}, purse, bagLimit).kind == BuyKind::Buyout) ==
+                        (bagLimit >= 1000) &&
                     ChooseAtVisit(within, use, HOUSE_NEUTRAL, {}, purse, unreferenced).kind == BuyKind::Buyout;
     }
-    BuyerShown(overLimit > 0 && boughtWithin > 0 && overLimit + boughtWithin == 200 && controls == 200,
-               "demand: a lot of 1000 within the ceiling is skipped over_limit by " + std::to_string(overLimit) +
-                   " of 200 bots, bought by the others; controls: a lot over the ceiling stays over_ceiling, the bag "
-                   "and an item without a reference value buy it");
+    BuyerShown(
+        overLimit > 0 && boughtWithin > 0 && overLimit + boughtWithin == 200 && controls == 200,
+        "demand: a lot of 1000 within the ceiling is skipped over_limit by " + std::to_string(overLimit) +
+            " of 200 bots, bought by the others; controls: a lot over the ceiling stays over_ceiling, a bag follows "
+            "its own limit and an item without a reference value buys");
     std::uint32_t same = 0;
     std::uint32_t cases = 0;
     std::uint32_t renamed = 0;
