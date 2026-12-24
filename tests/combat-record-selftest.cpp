@@ -6,7 +6,8 @@
 
 // Offline proof of what the combat record's hooks compute (combat-foundation CFM3a; src/Bot/Engine/
 // CombatRecordRules.h, MEASURES §1): the overheal, the heal slot (an empty slot, a periodic heal's second store),
-// the health before a heal, the damage table (merge, overflow to the rest row), the hostile-only rule for periodic
+// the health before a heal, the damage table (merge, overflow to the rest row, overkill, self-damage, what comes
+// between two pulls), the hostile-only rule for periodic
 // calls, the targets window, the key and seconds packing, the off and dispel words, the unit row's first drop
 // (CFM13b). It also times the hook's off path
 // (CombatRecord::Any with no traced bot), the cost every server pays per hook call.
@@ -89,6 +90,37 @@ void Table()
     Check(CountsAsDamage(true, true), "periodic on a hostile target counts");
     Check(!CountsAsDamage(true, false), "periodic on a friend (a heal's tick) does not count");
     Check(DEALT_WORDS[static_cast<std::size_t>(DealtMode::Rest)] == "rest", "dealt words: rest last");
+}
+
+// Overkill, self-damage and what comes between two pulls
+void Counted()
+{
+    Check(DoneOf(500, 120, false) == 120, "overkill: a hit counts no more than the victim's health");
+    Check(DoneOf(80, 120, false) == 80 && Landed(500, 120) == 120, "overkill: a smaller hit is whole, taken too");
+    Check(DoneOf(50, 1000, true) == 0, "self-damage: not damage done");
+    Check(Landed(50, 1000) == 50, "self-damage: still damage taken");
+
+    DealtTable table;
+    table.AddHealed(300, 1000);
+    table.ClearStale(9000);
+    Check(table.totals.healed == 0, "between pulls: a heal older than 1 s is not the next fight's");
+
+    table.Add(DealtMode::Direct, 133, 400, 7, 10000);
+    table.ClearStale(10000 + DEALT_STALE_MS);
+    Check(table.used == 1, "pull: a spell's damage 1 s before the fight stays");
+
+    table.AddHealed(300, 20000);
+    table.ClearStale(25000);
+    table.AddHealed(40, 25000);
+    table.ClearStale(25500);
+    Check(table.used == 0 && table.totals.healed == 40, "between pulls: an add out of combat drops the older one");
+
+    table.AddDone(10, false, 25600);
+    table.AddDone(20, true, 25700);
+    table.AddTaken(30, 0xFFFFFF00u);
+    table.ClearStale(200);
+    Check(table.totals.done == 10 && table.totals.pet == 20 && table.totals.taken == 30,
+          "stale: the last entry's age across the clock's wrap");
 }
 
 void Targets()
@@ -406,6 +438,7 @@ int main()
 {
     Heal();
     Table();
+    Counted();
     Targets();
     Packing();
     UnitDrops();

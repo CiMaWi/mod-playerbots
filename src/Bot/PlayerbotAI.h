@@ -938,6 +938,9 @@ public:
     // When the bot last held off an attacker at hand (open-world fights VW13), 0: never. Not in the enthusiasm: a bot
     // that is not persistent has none
     uint32 heldOffMs{0};
+    // A flight holds back the visit of the zone it ends in (BotRecordMgr::OnZoneEnter, RecordRules::EntersZone); only the
+    // bot's map thread touches it
+    bool landingDue{false};
     // The item use path's timed use until its row (ItemUse.h), lazily; not saved
     std::unique_ptr<ItemUse::BotItems> botItems;
     // The usable list and the situation's cache (ItemUsable.h), lazily; not saved
@@ -1030,7 +1033,7 @@ protected:
     PlayerbotSecurity security;
     std::map<std::string, time_t> whispers;
     std::pair<ChatMsg, time_t> currentChat;
-    static std::set<std::string> unsecuredCommands;
+    static std::set<std::string> const unsecuredCommands;
     // Written by RefreshLfgState (world thread, maps parked) and by MarkLfgJoinQueued (the bot's own update)
     lfg::LfgState lfgBotState = lfg::LFG_STATE_NONE;
     lfg::LfgState lfgGroupState = lfg::LFG_STATE_NONE;

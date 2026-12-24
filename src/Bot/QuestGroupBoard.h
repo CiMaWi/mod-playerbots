@@ -162,10 +162,13 @@ public:
     bool FollowReach(uint32 group, float yards);
     // Groups-3 GC4: whether a follow reach holds for `group`. World thread
     bool HasFollowReach(uint32 group) const;
-    // Groups-2 GR18 (plan 3.6): a member's figures on its group's published plan (shared and alone, the join rule's
-    // Member), for a person's ask into the group (CompanyRules::PersonJoins); false, `out` untouched: no plan holds
-    // it. Any thread (one atomic load while no group has a board entry)
+    // Groups-2 GR18 (plan 3.6): a member's price (its figures, shared and alone, the join rule's Member) for a
+    // person's ask into the group (CompanyRules::PersonJoins); false, `out` untouched: no job has weighed it since the
+    // roster last changed. Any thread (one atomic load while no group has a board entry)
     bool MateOf(uint64 member, Planner::QuestGroupRules::Member& out);
+    // Groups-3 GC21 (GC.15): a person's ask found a member of `group` unpriced: its next plan, wanted now, weighs the
+    // unpriced members that are present. A second ask while one is open changes nothing. Any thread
+    void AskPrice(uint32 group);
     // Any thread, each planner tick of a questing member (one atomic load while no group has a board entry): true once
     // per version when its group published a newer plan than the one its last job read; true too while the member's
     // view of who is away (`known`, `away`, by the board's roster) differs from the board's, and once when the group's

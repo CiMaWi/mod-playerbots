@@ -1729,6 +1729,57 @@ void ShareGreen()
     }
 }
 
+// Profession coverage WPC45a: the quest the skill path chose (Snapshot::craftQuest) counts as yellow in the whole plan:
+// the route takes it grey or green beside three yellow ones, and another member's share of it is taken. The control is
+// the same bot without the choice
+void CraftQuestTaken()
+{
+    for (std::int32_t const level : {10, 15})  // grey and green for a bot of level 20
+        for (bool const crafts : {false, true})
+        {
+            World world;
+            for (std::uint32_t id = 1; id <= 4; ++id)
+            {
+                world.Node(id, 300.0f * static_cast<float>(id - 1));
+                if (id > 1)
+                    world.Link(id - 1, id);
+            }
+            world.Spawn(2, FIRST_CREATURE, 8);
+            world.Npc(4, FIRST_NPC);
+            world.Quest(FIRST_QUEST, 2, {{FIRST_CREATURE, 4}}, FIRST_NPC, FIRST_NPC, QuestFlag::SHAREABLE);
+            for (std::uint32_t extra = 1; extra <= QuestLog::YELLOW_TAKES_IN_REACH; ++extra)
+                world.Quest(FIRST_QUEST + extra, 2, {{FIRST_CREATURE, 4}}, FIRST_NPC, FIRST_NPC);
+            Check(world.Plant(), "craft quest: the graph plants");
+            for (QuestRecord& record : world.index.quests)
+                record.level = record.id == FIRST_QUEST ? level : 20;
+            std::string const what =
+                std::string(level == 10 ? "grey" : "green") + (crafts ? ", chosen" : ", not chosen");
+            Bot bot = MakeBot(world, 12, 20, 1, {});
+            bot.snapshot.craftQuest = crafts ? FIRST_QUEST : 0;
+            TakeFixture::Answer(bot.snapshot, world.index);
+
+            std::vector<Bot> const alone = {bot};
+            GroupRoute::Plan const own = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, alone));
+            GoalRoute::Listing listing = GoalRoute::ListingOf(bot.snapshot, bot.context, bot.situation, {});
+            NodeRoute::Meter meter;
+            GoalRoute::ListNeeds(listing, world.index, bot.snapshot, bot.situation, 1, bot.snapshot.position.map, 0.0f,
+                                 0.0f, 0, meter);
+            bool const listed = std::any_of(listing.needs.begin(), listing.needs.end(),
+                                            [](QuestFields::Need const& need) { return need.quest == FIRST_QUEST; });
+            std::uint32_t const yellow = QuestLog::YELLOW_TAKES_IN_REACH + (crafts ? 1 : 0);
+            Check(listed == crafts && listing.yellowTakes == yellow && own.members[0].yellowTakes == yellow,
+                  "craft quest (" + what + "): the route's take, and one of its yellow ones");
+            Check(listing.pricing.craftQuest == bot.snapshot.craftQuest &&
+                      NodeRoute::Yellow(FIRST_QUEST, world.index, 20, listing.pricing.craftQuest) == crafts,
+                  "craft quest (" + what + "): its hand-in counts as yellow in a tie");
+
+            std::vector<Bot> const both = {MakeBot(world, 11, 20, 1, {Slot(FIRST_QUEST)}), bot};
+            GroupRoute::Plan const plan = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, both));
+            Check(plan.members[1].shares.size() == (crafts ? 1u : 0u),
+                  "craft quest (" + what + "): the holder's share is taken by the one that chose it");
+        }
+}
+
 // --- Generated worlds
 
 struct Gen
@@ -3537,6 +3588,7 @@ int main(int argc, char** argv)
     SlowestWalk();
     ShareTakes();
     ShareGreen();
+    CraftQuestTaken();
     EliteQuests();
     EliteReach();
     DangerMemory();

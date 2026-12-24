@@ -314,9 +314,24 @@ inline bool Offerable(Request const& request, uint32_t guid)
            (request.only.empty() || std::find(request.only.begin(), request.only.end(), guid) != request.only.end());
 }
 
-// Groups-2 GR19a (GR.12): the kinds whose requests may offer a seat to a person. An elite quest's party may take one
-// (GR19b asks); a dungeon's not yet (dungeons DV4 decides), nor a meet, a questing group or a company
-inline bool OffersPersons(Kind kind) { return kind == Kind::EliteQuest; }
+// Groups-2 GR19a (GR.12): the kinds whose requests may offer a seat to a person. An elite quest's party and a
+// dungeon's (groups-3 GC11, GC.4) may take one (GR19b asks); not a meet, a questing group or a company
+inline bool OffersPersons(Kind kind) { return kind == Kind::EliteQuest || kind == Kind::Dungeon; }
+
+// The index of the open slot the roles and level are seated in, a slot of its own role before an any slot; the
+// slots' size when none takes it
+inline size_t SeatFor(Request const& request, uint8_t roles, uint8_t level)
+{
+    size_t seat = request.slots.size();
+    for (size_t index = 0; index < request.slots.size(); ++index)
+    {
+        Slot const& slot = request.slots[index];
+        if (!slot.member && SlotTakes(slot, roles, level) &&
+            (seat == request.slots.size() || (request.slots[seat].role == Role::Any && slot.role != Role::Any)))
+            seat = index;
+    }
+    return seat;
+}
 
 // Empty when the request may begin, else what is wrong
 inline std::string Validate(Request const& request, uint32_t now)
@@ -696,14 +711,11 @@ inline SeatTake TakeSeat(Request& request, Answer const& take, uint32_t now)
     if (!request.persons.count(take.guid))
         return SeatTake::NoOffer;
     uint8_t const roles = take.roles ? take.roles : ClassRoles(take.classId);
-    Slot* seat = nullptr;
-    if (request.state == State::Assembling)
-        for (Slot& slot : request.slots)
-            if (!slot.member && SlotTakes(slot, roles, take.level) &&
-                (!seat || (seat->role == Role::Any && slot.role != Role::Any)))
-                seat = &slot;
-    if (!seat)
+    size_t const index =
+        request.state == State::Assembling ? SeatFor(request, roles, take.level) : request.slots.size();
+    if (index == request.slots.size())
         return SeatTake::Full;
+    Slot* const seat = &request.slots[index];
 
     seat->member = take.guid;
     seat->memberClass = take.classId;

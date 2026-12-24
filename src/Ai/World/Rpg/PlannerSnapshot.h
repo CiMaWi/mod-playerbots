@@ -17,6 +17,7 @@
 #include "ClassReagentTypes.h"
 #include "PlaceMemoryState.h"
 #include "ProfessionRules.h"
+#include "RecipeTermTypes.h"
 #include "RouteRules.h"
 #include "StrengthTypes.h"
 #include "TraitRules.h"
@@ -74,8 +75,8 @@ struct ProfessionRung
     std::uint32_t reqLevel{0};
 };
 
-// A profession material the bot holds (professions WR11, FillUpkeep): a trade good, reagent, gem or recipe item, its
-// units in the bags and in the bank
+// A profession material the bot holds (professions WR11, FillUpkeep): a trade good, reagent, gem, recipe item or a
+// hand-in of a quest that teaches (WPC7e), its units in the bags and in the bank; a worn piece is none
 struct MaterialHeld
 {
     std::uint32_t item{0};
@@ -139,6 +140,13 @@ struct Snapshot
     // The game's answer (questing WQ41a, decision WQ.47): the quests of the index the core's CanTakeQuest lets the
     // bot take now, sorted; filled by FillTakeable on the bot's map thread, empty in a snapshot built without it
     std::vector<std::uint32_t> takeable;
+    // WPC44a: of takeable, the quests that ask only for items and whose items the bags hold (Take::Supplied), sorted;
+    // filled by FillSupplied on the bot's map thread
+    std::vector<std::uint32_t> supplied;
+    // WPC45a: the quest the last plan's skill path does next, ready to be done (CraftQuestOf); 0: none. It counts as
+    // yellow at every level (Take::ColourOf), and a quest that teaches a specialisation is taken as this one only
+    std::uint32_t craftQuest{0};
+    float craftMinutes{0.0f};  // WPC45b: the minutes it may still cost (SkillPath::PathQuest::minutes)
     // questing-2 QS5 (d): the quests of the log and of takeable whose best reward item closes lag on its slot, with
     // the lag in tenths of a weighted level (strength SG9, Strength::ClosedLag), sorted by quest; filled by
     // FillUpgrades on the bot's map thread (the planner's threads score no item), empty in a snapshot built without it
@@ -228,6 +236,8 @@ struct Snapshot
     // pole), item ids once each, sorted
     std::vector<std::uint32_t> knownRecipes;
     std::vector<std::uint32_t> toolsHeld;
+    // WPC42: those of them cast once per wait (Recipes::Waits) whose wait runs, sorted
+    std::vector<std::uint32_t> coolingRecipes;
     // The skill path's held materials (WR11): bags and bank, by item; the upkeep stock keeps only its own kinds
     std::vector<MaterialHeld> materials;
     // The items a held stack takes another of, the bags of their own kind included: what a lap may still take without
@@ -238,6 +248,8 @@ struct Snapshot
     // (the rungs a trainer teaches, by skill then cap); the tools' vendors are the upkeep index's Tool offers (WR5b)
     std::optional<ProfessionRules::BotProfessions> person;
     std::vector<ProfessionRung> ladders;
+    // WPC41: the bot's rank with each faction a recipe item names (RecipeIndex::StandingFactions), sorted by faction
+    std::vector<Recipes::Standing> standings;
 
     // What a gatherer knows of its zone's spawn points (WR13d, GatherLive.cpp FillGatherSight; a herbalist or miner
     // only): those within its sight (the map's visibility range) that hold a node, and those within it that hold none
@@ -272,7 +284,7 @@ struct Snapshot
     std::size_t ApproxBytes() const
     {
         return sizeof(Snapshot) + skills.capacity() * sizeof(Skill) + quests.capacity() * sizeof(QuestSlot) +
-               (rewardedQuests.capacity() + takeable.capacity()) * sizeof(std::uint32_t) +
+               (rewardedQuests.capacity() + takeable.capacity() + supplied.capacity()) * sizeof(std::uint32_t) +
                stock.capacity() * sizeof(StockItem) +
                (upgrades.capacity() + chainUpgrades.capacity()) * sizeof(upgrades[0]) +
                ownedWeaponSkills.capacity() * sizeof(OwnedWeapon) +
@@ -283,6 +295,7 @@ struct Snapshot
                (gatherRefused.capacity() + leftAreas.capacity()) * sizeof(WorldTravel::SightPoint) +
                places.memory.places.capacity() * sizeof(GatherPlaces::Place) +
                places.memory.waiting.capacity() * sizeof(GatherPlaces::Waiting) +
+               coolingRecipes.capacity() * sizeof(std::uint32_t) + standings.capacity() * sizeof(Recipes::Standing) +
                ladders.capacity() * sizeof(ProfessionRung) + materials.capacity() * sizeof(MaterialHeld) +
                (knownClassSpells.capacity() + knownRidingSpells.capacity() + canLearnClassSpells.capacity() +
                 canLearnRidingSpells.capacity() + offListMetClassSpells.capacity()) *

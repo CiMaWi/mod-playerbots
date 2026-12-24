@@ -16,6 +16,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -67,6 +68,8 @@ constexpr std::uint16_t DUNGEON_ENDER = 0x0200;  // every ender spawn lies on a 
 constexpr std::uint16_t SHAREABLE = 0x0400;
 // Dungeons WD27 (WD.33): every worked objective lies on one dungeon's map (MarkDungeonObjectives)
 constexpr std::uint16_t DUNGEON_OBJECTIVES = 0x0800;
+// Profession coverage WPC7a: its reward teaches a profession's specialisation (ProfessionQuests.h)
+constexpr std::uint16_t SPECIALISATION = 0x1000;
 }  // namespace QuestFlag
 
 enum class ObjectiveKind : std::uint8_t
@@ -92,9 +95,11 @@ constexpr std::size_t MAX_OBJECTIVE_AREAS = 4;  // an objective keeps its larges
 constexpr float GIVER_CELL_YARDS = 200.0f;      // the GiversNear grid
 constexpr std::int32_t POI_TURNIN = -1;         // quest_poi.ObjectiveIndex of the turn-in place
 constexpr std::int32_t POI_FIRST_ITEM = 4;      // item objectives follow the 4 creature or object slots
-constexpr std::int32_t POI_FIRST_FETCH = 10;    // after the 6 item slots: a use's item of ItemDrop (QuestFetchRules.h)
-constexpr std::int32_t FETCH_SLOTS = 4;         // ItemDrop1-4
-constexpr std::int32_t POI_NONE = -2;           // an objective without a POI slot (area triggers)
+constexpr std::int32_t POI_ITEM_SLOTS = 6;      // the core's required-item slots, from POI_FIRST_ITEM on
+// after the item slots: a use's item of ItemDrop (QuestFetchRules.h)
+constexpr std::int32_t POI_FIRST_FETCH = POI_FIRST_ITEM + POI_ITEM_SLOTS;
+constexpr std::int32_t FETCH_SLOTS = 4;                              // ItemDrop1-4
+constexpr std::int32_t POI_NONE = -2;                                // an objective without a POI slot (area triggers)
 constexpr float NO_FLOOR = std::numeric_limits<float>::quiet_NaN();  // a POI point without a baked floor (WT33b)
 
 // A spawn of a quest giver or ender
@@ -1863,6 +1868,17 @@ inline bool RefusedFor(QuestRecord const& quest, std::uint8_t side) { return sid
 
 // WQ38: whether the quest is on the list of quests known to be impossible (QuestRecord::impossible)
 inline bool Listed(QuestRecord const& quest) { return !quest.impossible.empty(); }
+
+// WPC44b (WPC.40): the cause word of a quest listed only for items a bot may bring from elsewhere (traded or bought)
+constexpr char const* ITEMS_CAUSE = "items";
+
+// WPC44b: Listed for a bot: a quest listed as `items` is open to it while it holds them. `supplied`: the quests whose
+// items the bot holds (SuppliedOf, Snapshot::supplied), ascending
+inline bool ListedFor(QuestRecord const& quest, std::span<std::uint32_t const> supplied)
+{
+    return Listed(quest) &&
+           !(quest.impossible == ITEMS_CAUSE && std::binary_search(supplied.begin(), supplied.end(), quest.id));
+}
 
 // Whether a character of this race, class and level may take the quest (the template's limits; chain and
 // reputation rules are not here). WT36a: and the executor does every objective of it for the race's side; WQ38: and

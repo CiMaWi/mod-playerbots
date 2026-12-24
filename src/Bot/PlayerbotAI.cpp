@@ -41,6 +41,7 @@
 #include "BotTacticsInternal.h"
 #include "BotTravel.h"
 #include "BotTravelInternal.h"
+#include "BridgeAbilities.h"
 #include "BridgeQuiet.h"
 #include "BudgetValues.h"
 #include "CastBreakRules.h"
@@ -343,7 +344,9 @@ std::vector<std::string> split(std::string const s, char delim);
 char* strstri(char const* str1, char const* str2);
 std::string& trim(std::string& s);
 
-std::set<std::string> PlayerbotAI::unsecuredCommands;
+// Filled before any map thread runs, as chatMap
+std::set<std::string> const PlayerbotAI::unsecuredCommands = {"who",   "wts", "sendmail",  "invite",
+                                                              "leave", "lfg", "pvp stats", "rpg status"};
 
 PlayerbotChatHandler::PlayerbotChatHandler(Player* pMasterPlayer) : ChatHandler(pMasterPlayer->GetSession()) {}
 
@@ -880,10 +883,9 @@ bool PlayerbotAI::Gates(uint32 elapsed, bool minimal, UpdateFrame& frame)
         return true;
     }
 
+    // No travel trace line: a bot waits here on most ticks, a hundred times a second on a small server
     if (!CanUpdateAI())
     {
-        if (traceTravel)
-            LogTravelGate(*bot, *traceTravel, maintenanceMs, "action_delay");
         NoteReturn(this, "action_delay");
         return true;
     }
@@ -1254,6 +1256,9 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
 
     NoteBotPet(bot, petSeen);
 
+    if (planner.stayOrder.asker)
+        PlayerbotBridge::EndStayIfOver(this);
+
     if (strategySnapshotRequested.load(std::memory_order_relaxed))
         TakeStrategySnapshot();
     if (combatTableSnapshotRequested.load(std::memory_order_relaxed))
@@ -1424,7 +1429,12 @@ void PlayerbotAI::HandleCommands()
     }
 }
 
-std::map<std::string, ChatMsg> chatMap;
+// Filled before any map thread runs, so that two of them never fill it at once
+static std::map<std::string, ChatMsg> const chatMap = {{"#w ", CHAT_MSG_WHISPER},
+                                                       {"#p ", CHAT_MSG_PARTY},
+                                                       {"#r ", CHAT_MSG_RAID},
+                                                       {"#a ", CHAT_MSG_ADDON},
+                                                       {"#g ", CHAT_MSG_GUILD}};
 void PlayerbotAI::HandleCommand(uint32 type, std::string const& text, Player& fromPlayer, const uint32 lang)
 {
     if (!bot || BotKind::RefusesCommand(bot, &fromPlayer))
@@ -1466,16 +1476,8 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const& text, Player& fr
         filtered = filtered.substr(sPlayerbotAIConfig.CommandPrefix.size());
     }
 
-    if (chatMap.empty())
-    {
-        chatMap["#w "] = CHAT_MSG_WHISPER;
-        chatMap["#p "] = CHAT_MSG_PARTY;
-        chatMap["#r "] = CHAT_MSG_RAID;
-        chatMap["#a "] = CHAT_MSG_ADDON;
-        chatMap["#g "] = CHAT_MSG_GUILD;
-    }
     currentChat = std::pair<ChatMsg, time_t>(CHAT_MSG_WHISPER, 0);
-    for (std::map<std::string, ChatMsg>::iterator i = chatMap.begin(); i != chatMap.end(); ++i)
+    for (auto i = chatMap.begin(); i != chatMap.end(); ++i)
     {
         if (filtered.find(i->first) == 0)
         {
@@ -1775,19 +1777,7 @@ void PlayerbotAI::LeaveOrDisbandGroup(char const* cause)
 
 bool PlayerbotAI::IsAllowedCommand(std::string const text)
 {
-    if (unsecuredCommands.empty())
-    {
-        unsecuredCommands.insert("who");
-        unsecuredCommands.insert("wts");
-        unsecuredCommands.insert("sendmail");
-        unsecuredCommands.insert("invite");
-        unsecuredCommands.insert("leave");
-        unsecuredCommands.insert("lfg");
-        unsecuredCommands.insert("pvp stats");
-        unsecuredCommands.insert("rpg status");
-    }
-
-    for (std::set<std::string>::iterator i = unsecuredCommands.begin(); i != unsecuredCommands.end(); ++i)
+    for (auto i = unsecuredCommands.begin(); i != unsecuredCommands.end(); ++i)
     {
         if (text.find(*i) == 0)
         {
@@ -1831,17 +1821,8 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fro
         filtered = filtered.substr(sPlayerbotAIConfig.CommandPrefix.size());
     }
 
-    if (chatMap.empty())
-    {
-        chatMap["#w "] = CHAT_MSG_WHISPER;
-        chatMap["#p "] = CHAT_MSG_PARTY;
-        chatMap["#r "] = CHAT_MSG_RAID;
-        chatMap["#a "] = CHAT_MSG_ADDON;
-        chatMap["#g "] = CHAT_MSG_GUILD;
-    }
-
     currentChat = std::pair<ChatMsg, time_t>(CHAT_MSG_WHISPER, 0);
-    for (std::map<std::string, ChatMsg>::iterator i = chatMap.begin(); i != chatMap.end(); ++i)
+    for (auto i = chatMap.begin(); i != chatMap.end(); ++i)
     {
         if (filtered.find(i->first) == 0)
         {

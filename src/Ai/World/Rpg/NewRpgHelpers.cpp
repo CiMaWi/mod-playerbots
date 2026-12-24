@@ -122,12 +122,12 @@ std::uint32_t YellowTakes(Player* bot)
 }
 
 // PN22: the green rule's work left of a quest of the bot's log (QuestLogRules' GreenWork); 0 while the index builds
-float HeldGreenWork(Player* bot, uint32 questId, HeldSlots& kept)
+float HeldGreenWork(Player* bot, uint32 questId, std::uint32_t craftQuest, HeldSlots& kept)
 {
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
     Planner::QuestRecord const* const record = index ? index->Find(questId) : nullptr;
     // the colour first: the log's slots are read only for a green quest
-    if (!record || Planner::QuestLog::GreenWork(*record, bot->GetLevel(), 1.0f) == 0.0f)
+    if (!record || Planner::QuestLog::GreenWork(*record, bot->GetLevel(), craftQuest, 1.0f) == 0.0f)
         return 0.0f;
     if (!kept.filled)
     {
@@ -156,22 +156,33 @@ Planner::QuestLog::Held LogHeld(Player* bot, Quest const* quest, HeldSlots& kept
                                  .ready = status == QUEST_STATUS_COMPLETE,
                                  .failed = status == QUEST_STATUS_FAILED,
                                  .holidayEnded = HolidayEnded(quest),
-                                 .yellowTakes = YellowTakes(bot)};
+                                 .yellowTakes = YellowTakes(bot),
+                                 .craftQuest = Planner::CraftQuestOf(bot)};
     // Runs at every tick of the giver search: nothing is read unless enough yellow takes are counted
     if (!held.ready && held.yellowTakes >= Planner::QuestLog::YELLOW_TAKES_IN_REACH)
-        held.greenWork = HeldGreenWork(bot, held.id, kept);
+        held.greenWork = HeldGreenWork(bot, held.id, held.craftQuest, kept);
     return held;
 }
 
 namespace
 {
 // The offer as the one accept reads it; its repeat kinds are the quest index's (PlannerQuests.cpp FlagsOf)
-Planner::QuestLog::Offer OfferOf(Player* bot, Quest const* quest, Planner::QuestIndex const* index)
+Planner::QuestLog::Offer OfferOf(Player* bot, Quest const* quest, Planner::QuestIndex const* index,
+                                 std::uint32_t craftQuest)
 {
     Planner::QuestRecord const* record = index ? index->Find(quest->GetQuestId()) : nullptr;
-    float const greenWork =
-        record ? Planner::QuestLog::GreenWork(*record, bot->GetLevel(), Planner::QuestFields::WorkLeft(*record, {}))
-               : 0.0f;
+    float const greenWork = record ? Planner::QuestLog::GreenWork(*record, bot->GetLevel(), craftQuest,
+                                                                  Planner::QuestFields::WorkLeft(*record, {}))
+                                   : 0.0f;
+    // WPC44b: a quest listed for items alone is open while the bot holds them
+    std::vector<std::uint32_t> supplied;
+    if (record && record->impossible == Planner::ITEMS_CAUSE)
+    {
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+        auto const* goals = botAI ? botAI->planner.goals.get() : nullptr;
+        std::uint32_t const id = record->id;
+        supplied = Planner::SuppliedOf(bot, *index, {&id, 1}, goals ? goals->path.get() : nullptr);
+    }
     return {.id = quest->GetQuestId(),
             .level = quest->GetQuestLevel(),
             .repeats = (quest->IsDaily() || quest->IsWeekly() || quest->IsRepeatable()) &&
@@ -181,8 +192,9 @@ Planner::QuestLog::Offer OfferOf(Player* bot, Quest const* quest, Planner::Quest
             // questing-4 QU5: and the index's race mask, which keeps a class quest version for its home's races
             .gameAllows = bot->CanTakeQuest(quest, false) && (!record || (record->AllowsRaces(bot->getRaceMask()) &&
                                                                           Planner::ItemsInReach(bot, *record, *quest))),
-            .listed = record && Planner::Listed(*record),
-            .greenWork = greenWork};
+            .listed = record && Planner::ListedFor(*record, supplied),
+            .greenWork = greenWork,
+            .specialises = record && record->Has(Planner::QuestFlag::SPECIALISATION)};
 }
 }  // namespace
 
@@ -195,6 +207,7 @@ Planner::QuestLog::Refusal LogAccept::Refuses(Quest const* quest)
         _givenUp = OrderRecord(GET_PLAYERBOT_AI(_bot), _bot)->givenUp;
         _index = Planner::Quests();
         _yellowTakes = YellowTakes(_bot);
+        _craftQuest = Planner::CraftQuestOf(_bot);
         if (_objectiveQuests.empty())
             _objectiveQuests = ObjectiveQuests::OfVisit(GET_PLAYERBOT_AI(_bot));
     }
@@ -205,9 +218,12 @@ Planner::QuestLog::Refusal LogAccept::Refuses(Quest const* quest)
                                     quest->GetRequiredClasses() != 0,
                                     record && (record->abroadRaces & _bot->getRaceMask()), HolidayRuns(quest)))
         return Planner::QuestLog::Refusal::Abroad;
-    Planner::QuestLog::Facts const facts{
-        .grayLevel = _grayLevel, .givenUp = _givenUp, .yellowTakes = _yellowTakes, .objectiveQuests = _objectiveQuests};
-    return Planner::QuestLog::Refuses(OfferOf(_bot, quest, _index.get()), facts);
+    Planner::QuestLog::Facts const facts{.grayLevel = _grayLevel,
+                                         .givenUp = _givenUp,
+                                         .yellowTakes = _yellowTakes,
+                                         .objectiveQuests = _objectiveQuests,
+                                         .craftQuest = _craftQuest};
+    return Planner::QuestLog::Refuses(OfferOf(_bot, quest, _index.get(), _craftQuest), facts);
 }
 
 bool LogAccept::Allows(Quest const* quest) { return Refuses(quest) == Planner::QuestLog::Refusal::None; }
@@ -215,15 +231,23 @@ bool LogAccept::Allows(Quest const* quest) { return Refuses(quest) == Planner::Q
 bool LogAccepts(PlayerbotAI* botAI, Player* bot, Quest const* quest)
 {
     if (!KeepsLogRule(botAI))
-        return true;
+        return !SpecialisesUnchosen(bot, quest);
     LogAccept take(bot);
     return take.Allows(quest);
+}
+
+bool SpecialisesUnchosen(Player* bot, Quest const* quest)
+{
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    Planner::QuestRecord const* const record = index ? index->Find(quest->GetQuestId()) : nullptr;
+    return record && record->Has(Planner::QuestFlag::SPECIALISATION) &&
+           Planner::QuestLog::SpecialisesUnchosen(record->id, true, Planner::CraftQuestOf(bot));
 }
 
 bool FreeBotTakes(Player* bot, Quest const* quest)
 {
     return bot->CanTakeQuest(quest, false) && bot->CanAddQuest(quest, false) && IsQuestWorthDoing(bot, quest) &&
-           IsQuestCapableDoing(bot, quest);
+           IsQuestCapableDoing(bot, quest) && !SpecialisesUnchosen(bot, quest);
 }
 
 bool CanInteractWithQuestGiver(Player* bot, Object* questGiver)

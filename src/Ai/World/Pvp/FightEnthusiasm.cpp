@@ -300,7 +300,7 @@ void ReadContext(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 n
     // From the published view: the group's person may be on another map
     std::optional<GroupPurposeMgr::ViewEntry> const purpose =
         Enabled() && bot->GetGroup() ? GroupPurposeMgr::Instance().PurposeOf(bot) : std::nullopt;
-    state.personsGroup = purpose && purpose->kind == GroupPurposeRules::Kind::Company;
+    state.personsGroup = purpose && (purpose->kind == GroupPurposeRules::Kind::Company || purpose->withPerson);
     state.prohibitedZone = sPlayerbotAIConfig.IsPvpProhibited(bot->GetZoneId(), bot->GetAreaId());
 }
 

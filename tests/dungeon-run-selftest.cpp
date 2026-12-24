@@ -661,6 +661,61 @@ void TableCases()
         Check(StateOf(book, 1) == State::Restoring && !book.Find(5), "startup: a row restores; earlier steps alone");
     }
     {
+        // Groups-3 GC19: a preparation with one run of a party with a person ends as if it were not there
+        for (bool const leaving : {false, true})
+        {
+            Book alone;
+            Book mixed;
+            for (Book* const book : {&alone, &mixed})
+                book->Start(1, MapOf(1), InstanceOf(1));
+            mixed.Start(2, MapOf(2), InstanceOf(2));
+            Check(!mixed.SetPerson(2, true) && !mixed.SetPerson(9, true), "person: no hold outside a preparation");
+            if (leaving)
+                mixed.End(2, GroupPurposeRules::EndReason::Done);
+            RunFacts away = Calm(2);
+            away.members[0].online = false;
+            RunFacts fights = Calm(1);
+            fights.members[0].combat = true;
+            Check(alone.Prepare(100, 60).held == mixed.Prepare(100, 60).held, "person: its run is not held");
+            Check(!Pass(alone, 101, {{1, fights}}).saved && !Pass(mixed, 101, {{1, fights}, {2, away}}).saved,
+                  "person: the bots' run is waited for");
+            PassResult const one = Pass(alone, 102);
+            PassResult const two = Pass(mixed, 102, {{2, away}});
+            Check(one.saved && two.saved && one.write.size() == 1 && two.write.size() == 1 && two.write[0].asker == 1,
+                  "person: the save comes as soon, without its run");
+            State const before = leaving ? State::Leaving : State::Running;
+            Check(StateOf(mixed, 2) == before, "person: its run stays what it was");
+            ReleaseResult const off = mixed.Cancel();
+            Check(off.released == std::vector<uint32_t>{1} && off.deleteRows == std::vector<uint32_t>{1} &&
+                      StateOf(mixed, 2) == before,
+                  "person: a stop called off changes nothing for it");
+        }
+    }
+    {
+        // the person leaves or joins during the preparation: the bots' own run is held, the person's is not
+        Book book;
+        book.Start(1, MapOf(1), InstanceOf(1));
+        book.SetPerson(1, true);
+        book.Prepare(100, 60);
+        Check(book.SetPerson(1, false) && StateOf(book, 1) == State::Preparing && !book.SetPerson(1, false),
+              "person: gone in a preparation, the run is held");
+        Check(book.SetPerson(1, true) && StateOf(book, 1) == State::Running, "person: back, the hold is lifted");
+        PassResult const saved = Pass(book, 101);
+        Check(saved.saved && saved.write.empty(), "person: alone it ends the preparation at once");
+    }
+    {
+        // after the stop: no verdict, a row goes, and the bots of a party that had set out log in
+        Book book;
+        StartupResult const start = book.Startup(0, {Row(1), Row(2)},
+                                                 {{1, RUN_STEP, {}},
+                                                  {2, RUN_STEP, {}, true},
+                                                  {3, GroupPurposeRules::SET_OUT_STEP, {}, true},
+                                                  {4, 0, {}, true}});
+        Check(start.dropRows == std::vector<uint32_t>{2} && start.login == std::vector<uint32_t>{1} &&
+                  start.waiting == std::vector<uint32_t>({2, 3}) && !book.Find(2),
+              "person: nothing is restored, its bots log in");
+    }
+    {
         // a run-step purpose without a row: no verdict before its members are online (the walk out reaches only
         // members in the world), then no_record; at the latest at the restore wait; its end deletes no row
         Record noRow;

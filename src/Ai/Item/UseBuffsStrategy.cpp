@@ -36,9 +36,11 @@
 #include "ItemWorthRules.h"
 #include "Map.h"
 #include "MountRules.h"
+#include "ObjectMgr.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "QuestDef.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
@@ -109,15 +111,36 @@ struct Holdings
     std::vector<GlyphRules::HeldAnswer> glyphFor;  // per glyph, what it is for
     std::vector<std::uint32_t> worn;        // with a scroll or a gem held: the worn pieces, their enchants and gems
     std::vector<ItemUse::BuffReach> reach;  // WI21b: per list entry, a group buff's reach (ReadReach)
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> questUnits;  // what the log's quests ask for: item, units
 };
 
 // The weapon slots a coating goes on, in order (the ranged slot's weapon is no melee weapon)
 constexpr std::array<std::uint8_t, 2> COAT_SLOTS = {EQUIPMENT_SLOT_MAINHAND, EQUIPMENT_SLOT_OFFHAND};
 
+// The items the quests in the log ask for, the ones ready to hand in too
+void ReadQuestUnits(Player* bot, Holdings& held)
+{
+    for (std::uint16_t slot = 0; slot < bot->GetQuestLogSize(); ++slot)
+        if (Quest const* quest = sObjectMgr->GetQuestTemplate(bot->GetQuestSlotQuestId(slot)))
+            for (std::uint8_t i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
+                if (quest->RequiredItemId[i])
+                    held.questUnits.emplace_back(quest->RequiredItemId[i], quest->RequiredItemCount[i]);
+}
+
+// The bot holds no unit of the item beyond what its quests ask for
+bool AllForQuests(Player const* bot, std::uint32_t entry, Holdings const& held)
+{
+    std::uint32_t wanted = 0;
+    for (auto const& [item, units] : held.questUnits)
+        if (item == entry)
+            wanted += units;
+    return wanted && bot->GetItemCount(entry) <= wanted;
+}
+
 void AddItem(Player* bot, Item* item, ItemUseIndex const& index, Holdings& held)
 {
     ItemTemplate const* proto = item ? item->GetTemplate() : nullptr;
-    if (!proto || Guilds::AllForOrders(bot, proto->ItemId))
+    if (!proto || Guilds::AllForOrders(bot, proto->ItemId) || AllForQuests(bot, proto->ItemId, held))
         return;
     // WI22b: scopes (class 7) and arcanums (class 12) are enchanting items too; the rest is consumables only
     if (EnchantPieces::ScrollSpellOf(proto))
@@ -179,6 +202,7 @@ void AddItem(Player* bot, Item* item, ItemUseIndex const& index, Holdings& held)
 void ReadBags(Player* bot, Holdings& held)
 {
     ItemUseIndex const& index = ItemUseIndex::Get();
+    ReadQuestUnits(bot, held);
     for (std::uint8_t slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
         AddItem(bot, bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot), index, held);
     for (std::uint8_t bag = INVENTORY_SLOT_BAG_START; bag < INVENTORY_SLOT_BAG_END; ++bag)

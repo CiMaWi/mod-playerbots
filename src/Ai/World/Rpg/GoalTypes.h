@@ -42,6 +42,16 @@ inline bool HearthErrandReason(std::string_view reason)
 {
     return reason == SICK_HEARTH_REASON || reason == BOUND_HEARTH_REASON;
 }
+// GC23 (GC.16): a goal whose place is on another map says so with this suffix on its reason (GoalModel's MarkOtherMap)
+constexpr char const* OTHER_MAP_SUFFIX = "_other_map";
+// The reason without that suffix: the word the goal's kind and its class read (the stored reason keeps it)
+inline std::string_view ReasonOnMap(std::string_view reason)
+{
+    std::string_view const suffix = OTHER_MAP_SUFFIX;
+    if (reason.ends_with(suffix))
+        reason.remove_suffix(suffix.size());
+    return reason;
+}
 // NR14 (NR.14): an errand to a stop of its own (OwnStop), named by the stop it starts with
 constexpr char const* TRAINING_REASON = "training";
 constexpr char const* RIDING_REASON = "riding";
@@ -426,8 +436,9 @@ struct Inn
     std::uint32_t rating{0};
 };
 
-// A lone trip to the next place of a class quest with the unlock bonus (upkeep WU20a; planner-6 PZ1a): the giver of a
-// step not taken yet, the nearest field with an open objective of a held step, or the hand-in of a complete one
+// A lone trip to the next place of a class quest with the unlock bonus (upkeep WU20a; planner-6 PZ1a), or of the skill
+// path's quest (WPC45b): the giver of a step not taken yet, the nearest field with an open objective of a held step, or
+// the hand-in of a complete one
 struct ClassTrip
 {
     std::uint32_t quest{0};

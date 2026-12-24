@@ -25,6 +25,7 @@
 #include "ItemWorthRules.h"
 #include "PlannerPool.h"
 #include "ProfessionRules.h"
+#include "RecipeTerms.h"
 #include "TraitRules.h"
 #include "UpkeepIndex.h"
 #include "UpkeepRules.h"
@@ -389,12 +390,18 @@ inline float RidingHorizonHours(std::uint8_t level)
     return hours;
 }
 
-// The vendor offers a bot may buy for a stock kind: gold only, its level, class, race, skill; no reputation rows;
+// The vendor offers a bot may buy for a stock kind: gold only, its level, class, race, skill; no reputation rows but a
+// recipe item's whose standing the bot has (WPC41, the skill path's own rule: RecipeTerms.h);
 // ammo of the ranged weapon's type (arrows for bows and crossbows, bullets for guns) and at least as good as the
 // equipped ammo (the item usage sells worse ammo: ItemUsageValue::QueryItemUsageForAmmo)
 inline bool OfferFits(VendorOffer const& offer, Snapshot const& snapshot, UpkeepStock kind)
 {
-    if (!offer.GoldOnly() || offer.requiredLevel > snapshot.level || offer.requiredFaction)
+    if (!offer.GoldOnly() || offer.requiredLevel > snapshot.level)
+        return false;
+    if (offer.requiredFaction &&
+        (kind != UpkeepStock::Tool || !offer.recipe ||
+         !Recipes::HoldsStanding(offer.requiredFaction, offer.requiredFactionRank, [&snapshot](std::uint32_t faction)
+                                 { return Recipes::RankIn(snapshot.standings, faction); })))
         return false;
     if (kind == UpkeepStock::Ammo &&
         (!snapshot.ammoSubClass || offer.subClass != snapshot.ammoSubClass || offer.damage < snapshot.ammoDamage))

@@ -134,6 +134,36 @@ std::optional<Ask> GearAsk(std::vector<CraftedUses::Piece> const& pieces, Buyer 
             return ask;
     return std::nullopt;
 }
+
+// The scroll or gem asked for (profession coverage WPC48): none where the visit's upgrade line has an offer
+// (`offered`). Of the unlisted ones (`read`: Upgrade -> Read; a listed one is the upgrade line's) the most worth above
+// its reference value, of equals the cheaper to make, then the lower item. One the bot cannot pay is not read: its
+// weighing is the dear part
+template <typename ReadUpgrade>
+std::optional<Ask> UpgradeAsk(std::vector<CraftedUses::Upgrade> const& upgrades, Buyer const& buyer, bool offered,
+                              ReadUpgrade&& read)
+{
+    std::optional<Ask> best;
+    if (offered)
+        return best;
+    for (CraftedUses::Upgrade const& upgrade : upgrades)
+    {
+        if (buyer.spendable < upgrade.copper)
+            continue;
+        Read const seen = read(upgrade);
+        if (seen.offerCopper || seen.worth <= upgrade.copper)
+            continue;
+        std::uint32_t const limit = GearWorth::CeilingOf(seen.worth, 0, buyer.weight);
+        if (limit < upgrade.copper)
+            continue;
+        std::uint32_t const surplus = seen.worth - upgrade.copper;
+        std::uint32_t const bestSurplus = best ? best->worth - best->reference : 0;
+        // the pieces come by item, so among full equals the first stands
+        if (!best || surplus > bestSurplus || (surplus == bestSurplus && upgrade.copper < best->reference))
+            best = Ask{upgrade.item, upgrade.spell, seen.slot, seen.worth, upgrade.copper, limit};
+    }
+    return best;
+}
 }  // namespace CraftedAsks
 
 #endif

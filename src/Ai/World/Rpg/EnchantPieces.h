@@ -13,6 +13,7 @@
 
 #include "AuctionBuyList.h"
 #include "AuctionIndexRules.h"
+#include "CraftedAsks.h"
 #include "Define.h"
 #include "EnchantRules.h"
 #include "GemRules.h"
@@ -111,6 +112,12 @@ private:
 // not bought again
 std::optional<AuctionRules::BuyLine> ScrollLineAt(PlayerbotAI* botAI, AuctionIndex::Snapshot const& snapshot,
                                                   uint8 houseId, std::vector<uint32> const& only, uint64 spendable);
+
+// The gem or scroll the bot asks for at a visit whose upgrade line has no offer (profession coverage WPC48,
+// CraftedAsks::UpgradeAsk): of those a player could make, the one most worth to it above its reference value, by the
+// worth UpgradeOf gives a listed one; none for a bot that keeps no possessions, or that holds it (bags, bank or mail)
+std::optional<CraftedAsks::Ask> AskAt(PlayerbotAI* botAI, AuctionIndex::Snapshot const& snapshot, uint8 houseId,
+                                      std::vector<uint32> const& only, uint64 spendable);
 
 // What becomes of a held scroll at the buff tick
 enum class ScrollVerdict : uint8

@@ -13,7 +13,6 @@
 #include "Bag.h"
 #include "BankMailService.h"
 #include "BankMailState.h"
-#include "CellImpl.h"
 #include "CheckMountStateAction.h"
 #include "CraftRecord.h"
 #include "CraftRules.h"
@@ -23,8 +22,6 @@
 #include "EventLog.h"
 #include "GameObject.h"
 #include "GoalInterface.h"
-#include "GridNotifiers.h"
-#include "GridNotifiersImpl.h"
 #include "GuildOrderBoard.h"
 #include "InventorySlots.h"
 #include "Item.h"
@@ -222,6 +219,8 @@ std::optional<VisitEnd> EndOfVerdict(CraftRules::Verdict verdict)
         case CraftRules::Verdict::NoMaterials:
         case CraftRules::Verdict::NoTool:
             return VisitEnd::NoMaterials;
+        case CraftRules::Verdict::Cooling:
+            return VisitEnd::Cooling;
         case CraftRules::Verdict::BagsFull:
             return VisitEnd::BagsFull;
         case CraftRules::Verdict::NoStation:
@@ -304,6 +303,7 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
                           : end == VisitEnd::NoMaterials ? Reason::NoSource
                           : end == VisitEnd::NoStation || end == VisitEnd::NoSpot || end == VisitEnd::Unreached
                               ? Reason::NoStation
+                          : end == VisitEnd::Cooling  ? Reason::Cooling
                           : end != VisitEnd::Done     ? Reason::Locked
                           : visit.lastResult >= 0     ? Reason::NotReady
                           : enchant && !visit.refused ? Reason::NotWorthIt
@@ -428,7 +428,8 @@ std::optional<VisitEnd> CheckCast(Player* bot, CraftVisitData& visit, Item*& tar
         Recipes::Recipe const* recipe = RecipeOf(*index, visit.spell);
         if (!recipe)
             return VisitEnd::Done;
-        CraftRules::RecipeView const view = ViewOf(*recipe);
+        CraftRules::RecipeView view = ViewOf(*recipe);
+        view.cooling = Cooling(bot, *recipe);
         if (std::optional<VisitEnd> const end = EndOfVerdict(CraftRules::Check(view, BagsOf(bot, view, true))))
             return end;
         // WPC34: an enchant goes on a worn piece of the bot's own; with none that takes it nothing is cast
@@ -701,58 +702,11 @@ constexpr VisitKindRow CRAFT_VISIT{.startWord = "craft",
                                    .end = &WriteCraftEnd};
 }  // namespace
 
-CraftRules::OwnFire OwnFireOf(Player* bot, uint32 focus)
+bool Cooling(Player* bot, Recipes::Recipe const& recipe)
 {
-    using CraftRules::OwnFire;
-    uint32 const spell = CraftRules::OwnStationSpell(focus);
-    SpellInfo const* info = spell && bot->HasSpell(spell) ? sSpellMgr->GetSpellInfo(spell) : nullptr;
-    if (!info)
-        return OwnFire::None;
-    // The cast's own item tests (Spell::CheckItems): the reagents unless the bot casts without them, then the tools
-    // (Basic Campfire: Simple Wood and Flint and Tinder, WR15 run 4: no tool, LastPrepareResult -1)
-    if (!bot->CanNoReagentCast(info))
-        for (uint32 i = 0; i < MAX_SPELL_REAGENTS; ++i)
-            if (info->Reagent[i] > 0 &&
-                !bot->HasItemCount(static_cast<uint32>(info->Reagent[i]), info->ReagentCount[i]))
-                return OwnFire::None;
-    for (uint32 const tool : info->Totem)
-        if (tool && !bot->HasItemCount(tool))
-            return OwnFire::None;
-    for (uint32 const category : info->TotemCategory)
-        if (category && !bot->HasItemTotemCategory(category))
-            return OwnFire::None;
-    return bot->GetSpellHistory()->HasCooldown(info) ? OwnFire::Cooling : OwnFire::Ready;
-}
-
-bool FireBurnsNear(Player* bot, uint32 focus)
-{
-    // The core's own check (Spell::CheckCast), so a fire found here serves the cast
-    GameObject* fire = nullptr;
-    Acore::GameObjectFocusCheck check(bot, focus);
-    Acore::GameObjectSearcher<Acore::GameObjectFocusCheck> searcher(bot, fire, check);
-    Cell::VisitObjects(bot, searcher, STATION_SEARCH_YARDS);
-    return fire != nullptr;
-}
-
-std::optional<StationSpot> FindStationSpot(Player* bot, uint32 focus, char const*& refusal)
-{
-    refusal = nullptr;
-    std::shared_ptr<Planner::PlannerIndexes const> const indexes =
-        Planner::IndexesReady() ? Planner::Indexes() : nullptr;
-    if (!bot || !indexes)
-    {
-        refusal = "the planner's indexes are not ready";
-        return std::nullopt;
-    }
-    std::vector<Planner::Nearby> const nearest = indexes->StationNearest(focus, bot->GetMapId(), bot->GetPositionX(),
-                                                                         bot->GetPositionY(), bot->GetPositionZ(), 1);
-    if (nearest.empty())
-    {
-        refusal = "no_spot (no station of the focus on the map)";
-        return std::nullopt;
-    }
-    Planner::Service const& service = indexes->services[nearest.front().index];
-    return StationSpot{service.mapId, service.x, service.y, service.z, service.entry, nearest.front().distance};
+    SpellInfo const* info =
+        Recipes::Waits(recipe) ? sSpellMgr->GetSpellInfo(Recipes::CastSpell(recipe.spell)) : nullptr;
+    return info && bot->GetSpellHistory()->HasCooldown(info);
 }
 
 VisitKindRow const& CraftVisitRow() { return CRAFT_VISIT; }

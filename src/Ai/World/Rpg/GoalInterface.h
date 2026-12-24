@@ -971,6 +971,41 @@ enum class StoneRefused : std::uint8_t
     Bound
 };
 
+// Profession coverage WPC45b: what a bot's plans found of the trips to its skill path's quests. Memory only
+struct CraftTrips
+{
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> noWay;  // (quest, when a plan found no way to its next place)
+    std::uint32_t toldFar{0};                                    // the quest last told as too far
+};
+
+// So long a quest without a way stays out of the path's bills; then a plan may choose it and ask again [E]
+constexpr std::uint32_t CRAFT_NO_WAY_MS = 60 * 60 * 1000;
+
+// The quests out of the path's bills now, ascending
+inline std::vector<std::uint32_t> CraftNoWay(CraftTrips const& trips, std::uint32_t now)
+{
+    std::vector<std::uint32_t> quests;
+    for (auto const& [quest, since] : trips.noWay)
+        if (now - since < CRAFT_NO_WAY_MS)
+            quests.push_back(quest);
+    std::sort(quests.begin(), quests.end());
+    return quests;
+}
+
+// A plan taken found no way to the quest's next place; the ones whose time is over are forgotten
+inline void NoteCraftNoWay(CraftTrips& trips, std::uint32_t quest, std::uint32_t now)
+{
+    std::erase_if(trips.noWay, [quest, now](auto const& seen)
+                  { return seen.first == quest || now - seen.second >= CRAFT_NO_WAY_MS; });
+    trips.noWay.emplace_back(quest, now);
+}
+
+// Whether a plan's too far quest is to be told: once, until another one is
+inline bool TellCraftFar(CraftTrips& trips, std::uint32_t quest)
+{
+    return quest && std::exchange(trips.toldFar, quest) != quest;
+}
+
 // A bot's planner side on its map thread (Planner::BotState::goals). A reset of the AI starts it anew
 struct BotGoals
 {
@@ -1039,6 +1074,7 @@ struct BotGoals
     QuestLog::Round pickups;  // a bot on an order: the accepts since its last plan (NotePickup)
     bool paused{false};       // the bridge paused the bot's plan (BridgePause)
     std::uint32_t pausedMs{0};
+    bool stayPause{false};              // the pause belongs to a "wait here" and lasts as long as it (GC25)
     std::uint32_t publishedChanges{0};  // the slot's change count and the pause as last published (MarkPublished)
     bool publishedPaused{false};
     bool shortOpen{false};  // a NeedShort window is open: the plans taken since its begin had a shortfall
@@ -1075,7 +1111,9 @@ struct BotGoals
     std::vector<std::pair<std::uint32_t, std::uint32_t>> chainUpgrades;  // Snapshot::chainUpgrades, read with them
     // The skill path the newest plan brought (professions WR11), rebuilt with every plan; null: none yet
     std::shared_ptr<SkillPath::Path const> path;
-    std::uint32_t pathMs{0};  // its snapshot's time
+    std::uint32_t pathMs{0};     // its snapshot's time
+    std::uint32_t missedDay{0};  // WPC3: the day its missed recipes were last written
+    CraftTrips craftTrips;       // WPC45b
     // The newest plan's gather rates (professions WR13c), null: none yet, so nothing is gated; and the nodes and
     // hides the pass-by gate judged in the running status (GatherPassBy.h)
     std::shared_ptr<Materials::Rates const> gatherRates;
@@ -1083,6 +1121,15 @@ struct BotGoals
     // Economy EC9b: the kill on the way it holds (WayKillRules.h), made at its first look for one
     std::shared_ptr<Gather::WayKills> wayKills;
 };
+
+// Groups-3 GC22 (GC.14, WS.84): under way on its own far trip: the far goal is held, also behind an interlude, and its
+// order is taken (NextFar) and not reached. Not `running`: the trip itself runs no order, only its hand-in stops do.
+// NextFar clears farOrder at the arrival and at a failed trip; another goal starts with a fresh route (StartActive)
+inline bool OnFarTrip(BotGoals const& goals)
+{
+    Active const* const quest = goals.slot.Holding(Goals::GoalKind::Quest);
+    return quest && IsFarRoute(*quest) && goals.route.farOrder.has_value();
+}
 
 // The bag capacity now (Planner::NoteBagSlots): true when it changed since the last look; the first look records it
 inline bool BagSlotsChanged(BotGoals& goals, std::uint16_t slots)
@@ -3251,6 +3298,7 @@ inline bool TakeBridgeGoal(BotGoals& goals, Active goal)
     if (!goals.slot.Set(std::move(goal)))
         return false;
     goals.paused = false;
+    goals.stayPause = false;
     return true;
 }
 
@@ -3265,19 +3313,40 @@ inline bool BridgePause(BotGoals& goals, bool pause, std::uint32_t nowMs)
         goals.slot.Cancel(Source::Bridge);
         goals.run.running = false;
     }
+    // A pause_plan told to a waiting bot keeps the stay's pause: the wait holds until the next order (GC.23)
+    goals.stayPause = pause && goals.stayPause;
     goals.paused = pause;
     goals.pausedMs = pause ? nowMs : 0;
     goals.situationChanged = goals.situationChanged || !pause;
     return pause || bridgeGoal;
 }
 
-// An idle bot's plan is still paused; a pause older than PAUSE_MS ends here
-inline bool StillPaused(BotGoals& goals, std::uint32_t nowMs)
+// An idle bot's plan is still paused. A stay's pause lasts while the bot stays (stays: it has the strategy "stay");
+// any other pause older than PAUSE_MS ends here
+inline bool StillPaused(BotGoals& goals, std::uint32_t nowMs, bool stays)
 {
-    if (goals.paused && nowMs - goals.pausedMs < PAUSE_MS)
+    if (goals.paused && (goals.stayPause ? stays : nowMs - goals.pausedMs < PAUSE_MS))
         return true;
     goals.paused = false;
+    goals.stayPause = false;
     return false;
+}
+
+// GC25: the stay is over. Only its own pause ends, and no goal is touched: the order that ended the stay may have set
+// one
+inline void EndStayPause(BotGoals& goals)
+{
+    if (!goals.stayPause)
+        return;
+    goals.stayPause = false;
+    goals.paused = false;
+    goals.situationChanged = true;
+}
+
+// GC.24: a wait asked from the bot's group ends when the asker is offline or gone from it; any other lasts PAUSE_MS
+inline bool StayOver(bool shared, bool askerWith, std::uint32_t sinceMs, std::uint32_t nowMs)
+{
+    return shared ? !askerWith : nowMs - sinceMs >= PAUSE_MS;
 }
 
 // The published view no longer shows the bot's slot or pause: a goal's end or a pause's end publishes at the next

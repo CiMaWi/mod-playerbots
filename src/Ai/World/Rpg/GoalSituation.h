@@ -401,7 +401,11 @@ struct Situation
     std::vector<ClassTrip> classTrips;                        // PlanGoals fills: to the next place of each bonus quest
     std::vector<std::pair<std::uint32_t, std::uint32_t>> classCrumbs;  // PlanGoals: (quest, its breadcrumb in the log)
     std::vector<ClassQuests::Due> classFailed;  // PlanGoals fills: the failed doable quests to complete (WU21a)
-    RouteGaps routeGaps;                        // PlanGoals: the candidates its fills left out for want of a route
+    // WPC45b, PlanGoals fills (FillCraftQuest): to the next place of the skill path's quest (Snapshot::craftQuest), and
+    // that quest where no way leads to it
+    std::optional<ClassTrip> craftTrip;
+    std::uint32_t craftNoWay{0};
+    RouteGaps routeGaps;  // PlanGoals: the candidates its fills left out for want of a route
     // Assembly (groups and guilds WS12c): the bot's open offers, the roles its spec fills (a mask as OfferRoleFits
     // reads it), whether it is dead, and a test's joins (TestConstraints): each offer it may take is a forced Join
     std::vector<JoinOffer> offers;

@@ -169,6 +169,8 @@ struct Pricing
     // held or opened elite or group quest it holds against gives needs at any group size (EliteQuest::Allows), and the
     // takes get it as Take::Facts::party. size 0: none
     EliteQuest::Party party{};
+    // WPC45a: the quest its skill path chose, yellow at every level (Snapshot::craftQuest)
+    std::uint32_t craftQuest{0};
 };
 
 inline float UnlockBonusOf(Pricing const& pricing, std::uint32_t quest)
@@ -189,7 +191,8 @@ inline float TasteOf(QuestRecord const& quest, Pricing const& pricing, QuestInde
 inline Take::WorthParts QuestParts(QuestRecord const& quest, Pricing const& pricing, QuestIndex const& index)
 {
     Take::WorthParts parts = Take::PartsOf(
-        &index, quest, pricing.level, pricing.race, pricing.cls, Take::UpgradeOf(pricing.upgrades, quest.id),
+        &index, quest, pricing.level, pricing.craftQuest, pricing.race, pricing.cls,
+        Take::UpgradeOf(pricing.upgrades, quest.id),
         [&pricing](std::uint32_t id) { return UnlockBonusOf(pricing, id); }, pricing.rough.itemCeiling,
         Take::UpgradeOf(pricing.chainUpgrades, quest.id), pricing.gearBehind);
     float const taste = TasteOf(quest, pricing, index);
@@ -597,7 +600,7 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
     for (QuestSlot const& slot : log)
     {
         QuestRecord const* quest = slot.quest ? index.Find(slot.quest) : nullptr;
-        if (!quest || Take::Holds(givenUp, quest->id) || Take::IsRed(*quest, pricing.level))
+        if (!quest || Take::Holds(givenUp, quest->id) || Take::IsRed(*quest, pricing.level, pricing.craftQuest))
             continue;
         float const worth = QuestWorth(*quest, pricing, index);
         if (slot.state & QuestPlan::SLOT_COMPLETE)
@@ -653,7 +656,7 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
 // skill an area needs (AreaUsable)
 template <typename HasSkill>
 std::uint32_t QuestsNear(QuestIndex const& index, std::span<QuestSlot const> log, std::uint8_t team, std::uint8_t level,
-                         std::uint32_t groupSize, EliteQuest::Party const& party,
+                         std::uint32_t craftQuest, std::uint32_t groupSize, EliteQuest::Party const& party,
                          std::span<std::uint32_t const> givenUp, Place const& place, float reach, HasSkill hasSkill)
 {
     auto const within = [&place, reach](std::uint32_t map, float x, float y)
@@ -662,7 +665,7 @@ std::uint32_t QuestsNear(QuestIndex const& index, std::span<QuestSlot const> log
     for (QuestSlot const& slot : log)
     {
         QuestRecord const* quest = slot.quest ? index.Find(slot.quest) : nullptr;
-        if (!quest || Take::Holds(givenUp, quest->id) || Take::IsRed(*quest, level))
+        if (!quest || Take::Holds(givenUp, quest->id) || Take::IsRed(*quest, level, craftQuest))
             continue;
         bool calls = false;
         if (slot.state & QuestPlan::SLOT_COMPLETE)

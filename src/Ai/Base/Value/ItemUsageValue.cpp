@@ -328,7 +328,7 @@ ItemUsage ItemUsageValue::Calculate()
     }
     // A recipe item is stock only when a craft learns it (EC20): one nobody can learn goes to a vendor
     bool const recipeSold = AuctionRules::RecipeMayBeStock(
-        proto->Class, proto->Class != ITEM_CLASS_RECIPE || Planner::CraftLearns(TaughtSpellOf(proto)));
+        proto->Class, proto->Class != ITEM_CLASS_RECIPE || Planner::CraftLearns(proto->ItemId, TaughtSpellOf(proto)));
     if (!isSoulbound && recipeSold &&
         AuctionRules::MayBeStock(proto->Class, proto->Quality, proto->InventoryType, proto->SellPrice, proto->Bonding,
                                  valued))
@@ -344,9 +344,35 @@ bool ItemUsageValue::BeatsWornScore(float score, float wornScore)
     return score > std::max(wornScore, 0.0f) * sPlayerbotAIConfig.EquipUpgradeThreshold;
 }
 
-ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, int32 randomPropertyId)
+InventoryResult ItemUsageValue::CanUseKnowing(Player const* bot, ItemTemplate const* proto, uint32 asKnown)
 {
-    if (bot->CanUseItem(itemProto) != EQUIP_ERR_OK)
+    if (!asKnown || !proto || proto->RequiredSpell != asKnown)
+        return bot->CanUseItem(proto);
+    ItemTemplate known = *proto;
+    known.RequiredSpell = 0;
+    return bot->CanUseItem(&known);
+}
+
+InventoryResult ItemUsageValue::CanUseKnowing(Player const* bot, Item* item, uint32 asKnown)
+{
+    InventoryResult const result = bot->CanUseItem(item);
+    ItemTemplate const* const proto = item ? item->GetTemplate() : nullptr;
+    if (result != EQUIP_ERR_NO_REQUIRED_PROFICIENCY || !asKnown || !proto || proto->RequiredSpell != asKnown)
+        return result;
+    if (InventoryResult const known = CanUseKnowing(bot, proto, asKnown); known != EQUIP_ERR_OK)
+        return known;
+    // what the core asks of the item after its template
+    if (item->GetSkill() && !bot->GetSkillValue(item->GetSkill()))
+        return result;
+    if (proto->RequiredReputationFaction &&
+        uint32(bot->GetReputationRank(proto->RequiredReputationFaction)) < proto->RequiredReputationRank)
+        return EQUIP_ERR_CANT_EQUIP_REPUTATION;
+    return EQUIP_ERR_OK;
+}
+
+ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, int32 randomPropertyId, uint32 asKnown)
+{
+    if (CanUseKnowing(bot, itemProto, asKnown) != EQUIP_ERR_OK)
         return ITEM_USAGE_NONE;
 
     if (itemProto->InventoryType == INVTYPE_NON_EQUIP)
@@ -361,6 +387,10 @@ ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, 
 
     uint16 dest;
     InventoryResult result = botAI->CanEquipItem(NULL_SLOT, dest, pItem, true, true);
+    // its refusal for the spell the bot is taken to know: what it asks after that (two hands, a second weapon) goes by
+    // the slot found below
+    if (asKnown && result == EQUIP_ERR_NO_REQUIRED_PROFICIENCY)
+        result = CanUseKnowing(bot, pItem, asKnown);
     pItem->RemoveFromUpdateQueueOf(bot);
     delete pItem;
 
@@ -594,9 +624,10 @@ bool ItemUsageValue::KeepsByCount(ItemTemplate const* proto, SkillPath::Path con
         return path ? IsItemNeededForClassSpell(proto) : IsItemNeededForUsefullSpell(proto, lowBagSpace);
     }
     // A recipe the bot may learn and does not know (EC20: the taught spell is the second, not the third, which no
-    // recipe has, so every recipe of a held craft was kept, known ones too)
+    // recipe has, so every recipe of a held craft was kept, known ones too); a book while its pool can teach (WPC46)
     if (proto->Class == ITEM_CLASS_RECIPE)
-        return !bot->HasSpell(TaughtSpellOf(proto)) && bot->CanUseItem(proto) == EQUIP_ERR_OK;
+        return !Planner::RecipeItemKnown(bot, proto->ItemId, TaughtSpellOf(proto)) &&
+               bot->CanUseItem(proto) == EQUIP_ERR_OK;
     return false;
 }
 
@@ -1362,7 +1393,13 @@ ItemUsage ItemUpgradeValue::Calculate()
     if (Guilds::AllForOrders(bot, itemId))
         return ITEM_USAGE_NONE;
 
-    ItemUsage equip = QueryItemUsageForEquip(proto, randomPropertyId);
+    // The units the skill path keeps for its quest's hand-ins are not put on (profession coverage WPC7e)
+    if (SkillPath::Path const* const path = botAI->KeepsPossessions() ? Planner::KeptPath(botAI) : nullptr)
+        if (uint32 const kept = SkillPath::HandInUnits(*path, itemId);
+            kept && bot->GetItemCount(itemId, false) <= kept + (bot->HasItemOrGemWithIdEquipped(itemId, 1) ? 1 : 0))
+            return ITEM_USAGE_NONE;
+
+    ItemUsage equip = QueryItemUsageForEquip(proto, randomPropertyId, asKnown);
     if (equip != ITEM_USAGE_NONE)
         return equip;
 

@@ -574,8 +574,8 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                               purpose->state == GroupPurposeRules::State::Assembling &&
                               purpose->step == static_cast<uint8>(AssemblyRules::Step::City);
             // Dungeons WD6a: a set-out party's member on its way in takes the same status again
-            if (!GroupPurposeRules::StillMeeting(purpose->kind, purpose->state, purpose->step) &&
-                !GroupPurposeMgr::GoesIn(*purpose, bot) && (!city || !Placed(bot, goal.place, false)))
+            if (!GroupPurposeMgr::Meets(*purpose, bot) && !GroupPurposeMgr::GoesIn(*purpose, bot) &&
+                (!city || !Placed(bot, goal.place, false)))
                 return false;
             NewRpgInfo::DoJoin join;
             if (city)

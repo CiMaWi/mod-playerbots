@@ -132,6 +132,7 @@ struct RecipeView
     std::vector<Reagent> reagents;
     std::vector<std::uint32_t> tools;           // item ids that must be in the bags
     std::vector<std::uint32_t> toolCategories;  // totem category ids that must be held
+    bool cooling{false};                        // its wait runs: the core casts it no sooner (WPC42)
 };
 
 struct BagState
@@ -176,6 +177,7 @@ struct BagState
 enum class Verdict : std::uint8_t
 {
     Castable,
+    Cooling,      // the recipe's wait still runs (WPC42)
     NoMaterials,  // a reagent is short
     NoTool,
     BagsFull,  // no room for the product
@@ -188,6 +190,8 @@ inline std::string_view VerdictWord(Verdict verdict)
     {
         case Verdict::Castable:
             return "castable";
+        case Verdict::Cooling:
+            return "cooling";
         case Verdict::NoMaterials:
             return "no_materials";
         case Verdict::NoTool:
@@ -203,6 +207,8 @@ inline std::string_view VerdictWord(Verdict verdict)
 // Cast, or the first cause against it (in the order of the visit's ends)
 inline Verdict Check(RecipeView const& recipe, BagState const& bags)
 {
+    if (recipe.cooling)
+        return Verdict::Cooling;
     for (Reagent const& reagent : recipe.reagents)
         if (bags.Held(reagent.item) < reagent.count)
             return Verdict::NoMaterials;
@@ -321,7 +327,8 @@ inline bool SameState(FailedCraft const& record, FailedCraft const& now)
 constexpr std::size_t FAILED_CRAFTS_KEPT = 8;
 
 // The visit ends that leave a record when nothing was made: the station's or the core's own answer. A timeout, combat,
-// a teleport, a reset, a death, a map change and a logout interrupt the craft, which is offered again
+// a teleport, a reset, a death, a map change and a logout interrupt the craft, which is offered again; so is one whose
+// wait ran (cooling), once it is over
 inline bool LeavesRecord(BankMail::VisitEnd end, std::uint32_t made)
 {
     if (made)

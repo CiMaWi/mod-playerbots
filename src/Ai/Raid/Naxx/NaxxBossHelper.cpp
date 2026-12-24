@@ -32,7 +32,7 @@ namespace
 
 bool HeiganBossHelper::UpdateBossAI()
 {
-    if (_unit && (!_unit->IsInWorld() || !_unit->IsAlive() || !_unit->IsInCombat()))
+    if (_unit && (!IsRememberedUnitAlive(bot, _unit, _guid) || !_unit->IsInCombat()))
         Reset();
 
     if (!_unit)
@@ -46,6 +46,8 @@ bool HeiganBossHelper::UpdateBossAI()
         _unit = AI_VALUE2(Unit*, "find target", "heigan the unclean");
         if (!_unit)
             return false;
+
+        _guid = _unit->GetGUID();
     }
 
     uint32 now = getMSTime();

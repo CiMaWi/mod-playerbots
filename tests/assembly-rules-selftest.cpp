@@ -1667,9 +1667,10 @@ void AskedRows()
 bool TruthPersonOffered(Request const& request, WhoEntry const& asker, WhoEntry const& person, uint32_t score,
                         Tuning const& tuning)
 {
-    if (request.kind != Kind::EliteQuest || request.state != State::Assembling || person.team != asker.team ||
-        person.grouped || (person.purpose && TruthHolds(person.purposeKind, person.purposeState)) ||
-        request.persons.count(person.guid) || person.guid == request.asker || HasMember(request, person.guid))
+    if ((request.kind != Kind::EliteQuest && request.kind != Kind::Dungeon) || request.state != State::Assembling ||
+        person.team != asker.team || person.grouped ||
+        (person.purpose && TruthHolds(person.purposeKind, person.purposeState)) || request.persons.count(person.guid) ||
+        person.guid == request.asker || HasMember(request, person.guid))
         return false;
     bool slot = false;
     for (Slot const& open : request.slots)
@@ -1841,10 +1842,29 @@ void PersonOffers()
             other.step = step;
             none = none && PersonGuids(Candidates(other, asker, who, {}, whoHeld, knows, tuning)).empty();
         }
-        Check(none == (other.kind != Kind::EliteQuest) && OffersPersons(other.kind) == (other.kind == Kind::EliteQuest),
-              "GR19a: only an elite request offers a person; a dungeon, meet, questing or company request none (" +
+        bool const offers = other.kind == Kind::EliteQuest || other.kind == Kind::Dungeon;
+        Check(none == !offers && OffersPersons(other.kind) == offers,
+              "GR19a, GC11: only an elite and a dungeon request offer a person; a meet, questing or company request "
+              "none (" +
                   std::string(GroupPurposeRules::KindWord(other.kind)) + ")");
     }
+
+    Request dungeon = MakeRequest({Role::Any, Role::Tank, Role::Healer}, 15, 25, Steps({Step::Zone}), now + 600);
+    dungeon.kind = Kind::Dungeon;
+    Check(Begin(dungeon, memory, now, tuning) == Start::Ok, "GC11: a dungeon request begins");
+    Check(SeatFor(dungeon, RoleBit(Role::Tank), 20) == 1 && SeatFor(dungeon, RoleBit(Role::Healer), 20) == 2 &&
+              SeatFor(dungeon, RoleBit(Role::Damage), 20) == 0 &&
+              SeatFor(dungeon, RoleBit(Role::Tank), 40) == dungeon.slots.size(),
+          "GC11: a person is asked for the seat of its role, else the any seat; out of the band for none");
+    dungeon.slots[0].member = 90;
+    Check(SeatFor(dungeon, RoleBit(Role::Damage), 20) == dungeon.slots.size() &&
+              !PersonGuids(Candidates(dungeon, asker, who, {}, whoHeld, knows, tuning)).count(54),
+          "GC11: a person without a free role is never asked (54 is a mage, no open slot takes it)");
+    dungeon.slots[0].member = 0;
+    Check(PersonGuids(Candidates(dungeon, asker, who, {}, whoHeld, knows, tuning)).count(54) == 1 &&
+              RecordOffer(dungeon, {54, 0, true}) &&
+              !PersonGuids(Candidates(dungeon, asker, who, {}, whoHeld, knows, tuning)).count(54),
+          "GC11: a dungeon request asks a person once");
 
     // The record: once per request (a new round keeps it), never in offered or asked
     elite.step = Step::Zone;

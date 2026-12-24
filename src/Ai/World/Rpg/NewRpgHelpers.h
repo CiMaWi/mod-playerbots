@@ -88,9 +88,10 @@ void KeepLogKillValues(PlayerbotAI* botAI, Player* bot, std::uint64_t& log);
 
 // Questing WQ34 (WQ.46): whether a bot KeepsLogRule covers takes a quest, QuestLogRules' Accepts with the game's
 // answer for that quest (CanTakeQuest, WQ41), its holiday and whether the quest index lists it as impossible (not
-// listed while the index builds). The facts (the grey level, the failure record, the index) are read at the first
-// quest that asks and kept for the one search or menu; an accept changes none of them. The bot takes nothing in
-// another race's start zone, and in its first zone only in its own but a class quest (FarTaste::TakesIn). Map thread
+// listed while the index builds). The facts (the grey level, the failure record, the path's quest, the index) are read
+// at the first quest that asks and kept for the one search or menu; an accept changes none of them. The bot takes
+// nothing in another race's start zone, and in its first zone only in its own but a class quest (FarTaste::TakesIn).
+// Map thread
 class LogAccept
 {
 public:
@@ -111,17 +112,23 @@ private:
     bool _built{false};
     std::int32_t _grayLevel{0};
     std::uint32_t _yellowTakes{0};
+    std::uint32_t _craftQuest{0};  // Planner::CraftQuestOf
     std::vector<std::uint32_t> _givenUp;
     std::span<std::uint32_t const> _objectiveQuests;
     std::shared_ptr<Planner::QuestIndex const> _index;  // null while it builds
 };
 
 // The one accept for a single quest outside a giver's menu (a start item, a shared quest, a party's escort, the
-// accept-all action): LogAccept's for a bot KeepsLogRule covers, else nothing more than the caller's own checks
+// accept-all action): LogAccept's for a bot KeepsLogRule covers, else SpecialisesUnchosen beside the caller's own
+// checks
 bool LogAccepts(PlayerbotAI* botAI, Player* bot, Quest const* quest);
 
+// Whether the quest teaches a specialisation the bot's skill path did not choose (WPC.43): no accept of a bot's own
+// takes it, whatever drives the bot. False while the quest index builds
+bool SpecialisesUnchosen(Player* bot, Quest const* quest);
+
 // Whether a bot KeepsLogRule does not cover takes a quest a giver offers: upstream's filter (the game's checks, worth
-// and capable doing)
+// and capable doing) and SpecialisesUnchosen
 bool FreeBotTakes(Player* bot, Quest const* quest);
 
 // Player::CanInteractWithQuestGiver without the distance check.

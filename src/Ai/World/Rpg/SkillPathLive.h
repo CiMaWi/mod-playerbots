@@ -39,12 +39,14 @@ namespace Planner
 struct Snapshot;
 class UpkeepIndex;
 class PlannerIndexes;
+class QuestIndex;
 
 // The published data a job's path reads: immutable values, kept alive by the job
 struct PathData
 {
     std::shared_ptr<Recipes::RecipeIndex const> recipes;
     std::shared_ptr<PlannerIndexes const> indexes;
+    std::shared_ptr<QuestIndex const> quests;  // WPC7b; null until the recipe index leaves the dungeon quests out
     GatherRate::View gatherRates;  // the observed minutes per take (WPC13b); empty before the first publication
 };
 
@@ -104,6 +106,23 @@ void AddKeptPath(PlayerbotAI* botAI, UpkeepNeeds::NeedRates& rates);
 // The bot's thread, as it takes a plan's path: the second choice applied (a second gatherer stored as its person,
 // BotProfessionMgr::ChooseSecond) and a `profession` decision row when it differs from the plan before's
 void TakeSecondChoice(PlayerbotAI* botAI, Player* bot, SkillPath::Path const* before, SkillPath::Path const& path);
+
+// The bot's thread, as it takes a plan's path (WPC41): a `profession` `recipe` row per recipe item the path begins to
+// buy (`wanted`) or no longer buys (`settled`). A login's first path writes its own once more
+void NoteWantedRecipes(Player* bot, SkillPath::Path const* before, SkillPath::Path const& path);
+
+// The bot's thread, as it takes a plan's path (WPC3): a `profession` `recipe` row per recipe only a standing
+// (`needs_standing`) or tokens (`needs_tokens`) keep from the bot, once a day; written: that day, kept per bot
+void NoteMissedRecipes(Player* bot, SkillPath::Path const& path, std::uint32_t& written);
+
+// The bot's thread, as it takes a plan's path (WPC7c): a `profession` `quest` row when the quest the path learns by
+// changed: `chosen` with its worth, bill and lesson, `settled` for one left undone. A login's first path writes its own
+// once more
+void NoteChosenQuest(Player* bot, SkillPath::Path const* before, SkillPath::Path const& path);
+
+// The bot's thread, at an accept or a hand-in: the same row, `taken` or `done`, when the quest is on the kept path's
+// bill
+void NoteQuestStep(Player* bot, std::uint32_t quest, bool done);
 
 // World thread: `playerbots professions path <bot>`, the path computed now from a fresh snapshot (the stretches
 // weighed, the one chosen, its next steps, the second choice) beside the path the bot keeps. `path <bot> stock` (a GM

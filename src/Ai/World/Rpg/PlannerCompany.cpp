@@ -364,23 +364,10 @@ bool CompanyWishStep(PlayerbotAI* botAI, Player* bot, Group* group, bool& asks)
     uint32 const id = group->GetGUID().GetCounter();
     CompanyWishes::Ticked const step = board.Tick(guid, id, getMSTime(), back, CompanyConfigStorage());
     CompanyRules::Wish const& wish = step.wish;
-    std::string_view const kind = CompanyRules::WishKindWord(wish.kind);
-    CompanyRules::WishClass const cls = CompanyRules::ClassOf(wish.kind);
-    if (step.say)
-    {
-        std::string_view const reason = step.errand.reason.empty() ? kind : std::string_view(step.errand.reason);
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Company, "wish", kind, wish.urgency,
-                           {{CompanyRules::WishClassWord(cls), 0.0f}, {reason, 0.0f}}, id);
-        StarterMgr::Instance().OnWish(
-            bot, cls == CompanyRules::WishClass::GroupChoice ? StarterRules::Kind::Suggest : StarterRules::Kind::Wish,
-            kind);
-    }
-    if (step.before != wish.state)
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Company, "wish_state",
-                           CompanyRules::WishStateWord(wish.state), wish.urgency, {{kind, 0.0f}}, id);
+    StarterMgr::OnWishStep(bot, id, step);
     if (wish.state != CompanyRules::WishState::Going || step.before == CompanyRules::WishState::Going)
         return false;
-    switch (cls)
+    switch (CompanyRules::ClassOf(wish.kind))
     {
         case CompanyRules::WishClass::OwnNeed:
             asks = true;
@@ -388,7 +375,8 @@ bool CompanyWishStep(PlayerbotAI* botAI, Player* bot, Group* group, bool& asks)
         case CompanyRules::WishClass::Leaving:
             if (char const* cause = GoalApply::CompanyLeaveCause(wish))
             {
-                LOG_INFO("playerbots", "Company: {} leaves {} ({} {})", bot->GetName(), id, cause, kind);
+                LOG_INFO("playerbots", "Company: {} leaves {} ({} {})", bot->GetName(), id, cause,
+                         CompanyRules::WishKindWord(wish.kind));
                 board.Forget(guid);
                 botAI->LeaveOrDisbandGroup(cause);
                 return true;
@@ -409,7 +397,7 @@ bool CompanyWishStep(PlayerbotAI* botAI, Player* bot, Group* group, bool& asks)
 }  // namespace
 
 // Groups and guilds WS13c (WS.36): a questing member's verdict (QuestGroupBoard::Leaving). Its chosen goal by questing
-// 4's kinds: an activity (the class quest, grind, a zone move or a trip elsewhere, an interest)
+// 4's kinds: an activity (the class quest, the skill path's quest, grind, a zone move or a trip elsewhere, an interest)
 // leaves at once; an interlude keeps it up to AwaySeconds; the quest goal stays while the one rule holds at
 // its breaks; groups-2 GR26b: its own trip to another continent than the group's stop leaves `apart` (the class quest
 // here, the stone home before its cast: StartSickHearth). Writes `decision:qgroup` (stay or leave, the cause; value the
@@ -429,7 +417,7 @@ bool QuestGroupLeave(PlayerbotAI* botAI, Player* bot, Group* group, GoalApply::B
     if (goals)
     {
         GoalApply::Active const& goal = goals->slot.Query();
-        bool const classQuest = QuestGroupRules::IsClassQuest(goal);
+        bool const classQuest = QuestGroupRules::IsClassQuest(goal) || goal.craftQuest;
         // WS3b, PX2b: a Join is the way to its own party's meeting place, never an activity of its own. A member that
         // took an offer leaves its group at the seat (AssemblyMgr::Join, GroupLeave offer)
         activity = goal.kind != Goals::GoalKind::Join &&

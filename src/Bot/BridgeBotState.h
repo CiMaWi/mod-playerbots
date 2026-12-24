@@ -87,7 +87,8 @@ struct BotStateFacts
     // LC7: the bot's recent deeds from its record, newest first, one in-world sentence each (RecordWords.h Deeds)
     std::vector<std::string> deeds;
     // LCB4: further state keys, one row each (StateKey); the bridge module forwards them with no edit. Groups-2 GR20:
-    // purpose, aim, wish and wish_state, text each, only while it has a value (BridgeGroupTopic.h GroupKeys).
+    // purpose, aim, wish, wish_state, invited_to, dungeon, goes_first and waits_for, text each, only while it has a
+    // value (BridgeGroupTopic.h GroupKeys).
     std::vector<StateKey> open;
 };
 
@@ -188,7 +189,8 @@ enum class BotStateTopic : uint8_t
 //               value = level, extra = class id, the text its class and role words, a player, the leader; code 2
 //               the purpose it serves: name = kind word; code 3 a company's aim: name = questing or the elite
 //               quest's title, value = its quest id; code 4 the bot's wish, code 5 its suggestion (a wish that is the
-//               group's choice): name = kind word, the text its reason and state words.
+//               group's choice): name = kind word, the text its reason and state words; code 6 the dungeon of a
+//               party with a person: name = the dungeon, the text who goes first and what the party waits for.
 // No topic carries a trait value or the hidden PvP skill: traits appear only as words. No text holds a number.
 struct BotStateItem
 {

@@ -404,6 +404,7 @@ struct NewRpgInfo
         // and the want it queues on arrival with the place it then stands at as the meeting place; empty: no walk
         std::optional<WorldPosition> walk;
         std::shared_ptr<AssemblyRules::WantOrder const> want;
+        uint32 finderAt{0};  // the game time from which the finder's teleport is asked again (groups-3 GC12)
         // Guilds WGU3b: the bot goes to its guild's meeting and waits there; no asker and no offer stand behind it.
         // Its place and times are read from the guild book's view
         struct GuildMeet

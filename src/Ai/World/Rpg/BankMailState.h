@@ -194,6 +194,8 @@ struct AuctionVisitData
     uint32 bagAsk{0};
     uint32 bagAskWorth{0};
     uint32 gearAsk{0};
+    // Profession coverage WPC48: the gem or scroll nobody lists that the bot asks for at this visit; 0 = none
+    uint32 upgradeAsk{0};
     uint32 gearOffered{0};
     // Resale (AH22): a flipper's lines, built once after the gear lines (AuctionVisit.cpp BuildResaleLines); one
     // purchase per visit
