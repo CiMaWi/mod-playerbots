@@ -963,6 +963,7 @@ void Areas(Counts& counts)
     counts.Check(kept(middle, MINUTE) && kept(inside, MINUTE), "area: no pick within it");
     counts.Check(!kept(outside, MINUTE) && !kept(At(500.0f, 0.0f, 1), MINUTE), "area: outside it, or on another map");
     counts.Check(FailedAttempts::IsPlaceRefused<R>(record, middle, MINUTE).empty() &&
+                     !FailedAttempts::IsRefused<R>(record, PlaceKey(middle), MINUTE) &&
                      FailedAttempts::Refusal<R>(record, middle, failure.spot, MINUTE).empty() &&
                      !FailedAttempts::RefusesStartAt<R>(record, failure.spot, MINUTE),
                  "area: a walk through it and a start in it stay");
