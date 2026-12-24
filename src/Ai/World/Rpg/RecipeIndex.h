@@ -1172,6 +1172,11 @@ public:
     {
         return std::binary_search(_handIns.begin(), _handIns.end(), item);
     }
+    // WPC51: what a craft or a quest counts whatever its class: a recipe uses or makes it, or IsHandIn
+    [[nodiscard]] bool IsMaterial(std::uint32_t item) const
+    {
+        return std::binary_search(_craftItems.begin(), _craftItems.end(), item) || IsHandIn(item);
+    }
     // Positions in Quests() of the open quests that teach a spell (a recipe or a specialisation), itself or by an item
     [[nodiscard]] std::vector<std::size_t> const& QuestsTeaching(std::uint32_t spell) const
     {
@@ -1894,6 +1899,16 @@ private:
         }
         std::sort(_handIns.begin(), _handIns.end());
         _handIns.erase(std::unique(_handIns.begin(), _handIns.end()), _handIns.end());
+        _craftItems.clear();
+        for (Recipe const& recipe : _recipes)
+        {
+            if (recipe.product)
+                _craftItems.push_back(recipe.product);
+            for (ItemCount const& reagent : recipe.reagents)
+                _craftItems.push_back(reagent.item);
+        }
+        std::sort(_craftItems.begin(), _craftItems.end());
+        _craftItems.erase(std::unique(_craftItems.begin(), _craftItems.end()), _craftItems.end());
         std::sort(_specialisations.begin(), _specialisations.end(), [](Specialisation const& a, Specialisation const& b)
                   { return std::tie(a.skill, a.spell) < std::tie(b.skill, b.spell); });
         _specialisationAt.clear();
@@ -1930,8 +1945,9 @@ private:
     std::vector<DropRow> _drops;
     std::vector<DropSpawn> _dropSpawns;  // not in the dump
     std::vector<QuestSource> _quests;
-    std::vector<std::uint32_t> _handIns;  // sorted
-    std::uint32_t _otherQuests{0};        // not in the dump
+    std::vector<std::uint32_t> _handIns;     // sorted
+    std::vector<std::uint32_t> _craftItems;  // every recipe's reagents and products, sorted (WPC51)
+    std::uint32_t _otherQuests{0};           // not in the dump
     std::vector<Specialisation> _specialisations;
     std::vector<ExtraItem> _extras;
     std::unordered_map<std::uint32_t, std::size_t> _questAt;
@@ -1947,6 +1963,14 @@ private:
     std::unordered_map<std::uint32_t, std::vector<std::size_t>> _yieldedBy;
     std::unordered_map<std::uint32_t, std::size_t> _disenchantAt;
 };
+
+// Whether the snapshot records a held item as a material (WR11): the core's item classes gem (3), reagent (5), trade
+// goods (7) and recipe (9), and of another class what the index counts (IsMaterial, WPC51); no index: the classes alone
+inline bool HeldAsMaterial(std::uint32_t itemClass, std::uint32_t item, RecipeIndex const* index)
+{
+    return itemClass == 3 || itemClass == 5 || itemClass == 7 || itemClass == 9 || (index && index->IsMaterial(item));
+}
+
 // WPC43: the units a cast makes on average for a crafter: the recipe's own, and the extra items of its specialisation
 // (the core multiplies the cast's units by one more for each); knows(spell): the crafter knows the specialisation
 template <class Knows>

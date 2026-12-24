@@ -664,15 +664,12 @@ void VisitBankItems(Player* bot, Visit visit)
                     visit(item);
 }
 
-// A profession material it holds (WR11): a trade good, reagent, gem or recipe item, by item, bags and bank apart. The
-// item class stands in for the recipe index's reagent list. An item of another class only where a quest that teaches
-// asks for it (WPC7e): the armour smith's hand-ins are armour
+// A profession material it holds (WR11), by item, bags and bank apart: a trade good, reagent, gem or recipe item, and
+// of any class what a recipe uses or makes or a quest that teaches asks for (Recipes::HeldAsMaterial)
 void AddMaterial(Snapshot& snapshot, Item const* item, bool bank, Recipes::RecipeIndex const* recipes)
 {
     ItemTemplate const* proto = item ? item->GetTemplate() : nullptr;
-    if (!proto || (proto->Class != ITEM_CLASS_TRADE_GOODS && proto->Class != ITEM_CLASS_REAGENT &&
-                   proto->Class != ITEM_CLASS_RECIPE && proto->Class != ITEM_CLASS_GEM &&
-                   !(recipes && recipes->IsHandIn(proto->ItemId))))
+    if (!proto || !Recipes::HeldAsMaterial(proto->Class, proto->ItemId, recipes))
         return;
     auto found = std::find_if(snapshot.materials.begin(), snapshot.materials.end(),
                               [proto](MaterialHeld const& held) { return held.item == proto->ItemId; });

@@ -492,8 +492,8 @@ struct Claims
     std::map<std::uint32_t, std::uint32_t> afterUses;  // held units the skill crafts may take
     double useWorth{0.0};                              // value units: what the uses' crafts make is worth (WR15)
     std::uint32_t foodUnits{0};                        // units of upkeep's food the uses' crafts make (WR15)
-    // held units a consumable want keeps for direct use, up to its stock (auction item 10): no craft takes them, and
-    // they are no path material (item use keeps them)
+    // held units a consumable want keeps for direct use, up to its stock (auction item 10), and one of each piece to
+    // wear (WPC51): no craft takes them, and they are no path material (item use keeps them)
     std::map<std::uint32_t, std::uint32_t> keptForUse;
     // WPC31: held units each other held profession's next stretch keeps, after the uses and the chosen stretch, at most
     // OTHER_KEPT_STACKS stacks of an item over all of them; they are path materials of that profession's skill
@@ -2109,6 +2109,13 @@ public:
                     held->second -= kept;
                     if (kept)
                         claims.keptForUse[want.item] += kept;
+                }
+            // a piece it wants to wear is no reagent (WPC51): one held unit of each stays
+            for (UseWant const& want : _uses)
+                if (auto const held = left.find(want.item); want.item && held != left.end() && held->second)
+                {
+                    --held->second;
+                    ++claims.keptForUse[want.item];
                 }
             std::map<std::uint32_t, std::uint32_t> groupMissing;
             for (ConsumableWant const& want : _consumables)

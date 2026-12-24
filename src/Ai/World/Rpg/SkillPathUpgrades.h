@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -19,8 +20,9 @@
 #include "SkillPathRules.h"
 
 // Which products of a bot's professions are asked whether it would wear them (professions WR12, SkillPathLive.cpp
-// UpgradeUsesOf): the check builds an item each, so only the most demanding ones its level allows, within the skill the
-// path's nearness reaches. A piece only a specialist learns to make stands outside that number (profession coverage
+// UpgradeUsesOf): the check builds an item each, so only the most demanding ones its level allows, half of them of
+// recipes it knows and half of ones it could learn within the skill the path's nearness reaches (WPC51; a half's unused
+// places go to the other). A piece only a specialist learns to make stands outside that number (profession coverage
 // WPC7c): behind the pieces of the higher levels no specialisation would ever be worth anything, and one taken would
 // lose the use it was taken for
 namespace SkillPath
@@ -45,6 +47,7 @@ struct UpgradeBot
     std::function<bool(std::uint32_t)> knows;               // a spell
     std::function<std::uint32_t(std::uint16_t)> reference;  // the profession's (WPC.21), asked once a profession
     std::uint8_t side{Materials::BOTH_SIDES};               // its side's bit (Materials::SideBit); both: not known
+    bool split{true};                                       // the selftest's mutant arm: one list for all (WPC51)
 };
 
 // Whether a crafter that knows these spells is taught the recipe by a trainer of its side, or may use an item that
@@ -101,15 +104,27 @@ inline std::vector<UpgradeCandidate> UpgradeCandidates(Recipes::RecipeIndex cons
             at->second = bot.reference(skill);
         return at->second;
     };
-    std::vector<UpgradeCandidate> plain;
+    std::vector<UpgradeCandidate> known;
+    std::vector<UpgradeCandidate> learnable;
     std::vector<UpgradeCandidate> special;
     for (Recipes::Recipe const& recipe : index.Recipes())
     {
         if (recipe.effect != Recipes::Effect::Make || !recipe.product)
             continue;
         std::uint32_t const skill = bot.skill(recipe.skill);
-        if (!skill || recipe.minRank > skill + UPGRADE_SKILL_REACH)
+        if (!skill)
             continue;
+        // a recipe it knows always passes; another by the skill it is first learned at, one only a quest teaches by
+        // the recipe item's guess (the index's minRank is 1 for nearly every recipe)
+        bool const knows = bot.knows(recipe.spell);
+        if (!knows)
+        {
+            std::optional<std::uint32_t> first = FirstSkill(recipe, bot.side);
+            if (!first && !index.QuestsTeaching(recipe.spell).empty())
+                first = ItemRecipeSkill(recipe);
+            if (!first || *first > skill + UPGRADE_SKILL_REACH)
+                continue;
+        }
         Recipes::ItemFact const* fact = index.Item(recipe.product);
         if (!fact || (fact->itemClass != GEAR_ARMOR && fact->itemClass != GEAR_WEAPON) ||
             fact->requiredLevel > bot.level)
@@ -119,14 +134,13 @@ inline std::vector<UpgradeCandidate> UpgradeCandidates(Recipes::RecipeIndex cons
             own || open.empty() ? 0 : SpecialisationFor(recipe, open, bot.side, bot.knows);
         if (!own && !specialisation)
         {
-            plain.push_back({fact->requiredLevel, recipe.product});
+            (knows ? known : learnable).push_back({fact->requiredLevel, recipe.product});
             continue;
         }
         // a recipe to learn is worth nothing to the path one rank above the reference (SpecialisationBrings), so its
         // piece is not asked; without one the skill stands in, as in the path (ReferenceOf)
         std::uint32_t const reference = referenceOf(recipe.skill);
-        if (bot.knows(recipe.spell) ||
-            Nearness(FirstSkill(recipe, bot.side).value_or(0), reference ? reference : skill) > 0.0)
+        if (knows || Nearness(FirstSkill(recipe, bot.side).value_or(0), reference ? reference : skill) > 0.0)
             special.push_back({fact->requiredLevel, recipe.product, specialisation});
     }
     auto const order = [](std::vector<UpgradeCandidate>& candidates)
@@ -138,11 +152,25 @@ inline std::vector<UpgradeCandidate> UpgradeCandidates(Recipes::RecipeIndex cons
                         [](UpgradeCandidate const& a, UpgradeCandidate const& b) { return a.item == b.item; }),
             candidates.end());
     };
-    order(plain);
+    order(known);
+    order(learnable);
     order(special);
     std::set<std::uint32_t> withoutOne;
-    for (UpgradeCandidate const& candidate : plain)
+    for (UpgradeCandidate const& candidate : known)
         withoutOne.insert(candidate.item);
+    // an item a known recipe makes is a known one, whatever else makes it
+    std::erase_if(learnable,
+                  [&withoutOne](UpgradeCandidate const& candidate) { return withoutOne.count(candidate.item) > 0; });
+    for (UpgradeCandidate const& candidate : learnable)
+        withoutOne.insert(candidate.item);
+    std::size_t const half = UPGRADE_CANDIDATES / 2;
+    std::size_t const spare = learnable.size() < half ? half - learnable.size() : 0;
+    std::size_t const ofKnown = bot.split ? std::min(known.size(), half + spare) : known.size();
+    std::size_t const ofLearnable =
+        bot.split ? std::min(learnable.size(), UPGRADE_CANDIDATES - ofKnown) : learnable.size();
+    std::vector<UpgradeCandidate> plain(known.begin(), known.begin() + static_cast<std::ptrdiff_t>(ofKnown));
+    plain.insert(plain.end(), learnable.begin(), learnable.begin() + static_cast<std::ptrdiff_t>(ofLearnable));
+    order(plain);
     if (plain.size() > UPGRADE_CANDIDATES)
         plain.resize(UPGRADE_CANDIDATES);
     for (UpgradeCandidate const& candidate : special)

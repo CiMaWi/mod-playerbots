@@ -3327,6 +3327,179 @@ void CheckKeptReagent()
           "kept reagent control: without the want the skill casts and the sale take all ten");
 }
 
+// WPC51: held potions and pieces count. Minor Healing Potion is the reagent of the Lesser one; a piece of armour the
+// bot wants to wear is one too
+void CheckHeldGoods()
+{
+    constexpr std::uint32_t MINOR = 118;
+    constexpr std::uint32_t LESSER = 858;
+    constexpr std::uint32_t PIECE = 9750;
+    constexpr std::uint32_t TRIM = 9751;
+    constexpr std::uint32_t R_LESSER = 2337;
+    constexpr std::uint32_t R_MINOR = 2330;
+    constexpr std::uint32_t R_TRIM = 9752;
+    constexpr std::uint32_t CONSUMABLE = 0;  // the core's item class
+    constexpr std::uint16_t ALCHEMY = static_cast<std::uint16_t>(Skill::Alchemy);
+    World world = SupplyWorld();
+    world.recipes = {MakeRecipe(ALCHEMY, R_LESSER, LESSER, {{MINOR, 2}}, 55, 85, 1500),
+                     MakeRecipe(ALCHEMY, R_MINOR, MINOR, {{MEAT, 1}}, 1, 30, 1500),
+                     MakeRecipe(ALCHEMY, R_TRIM, TRIM, {{PIECE, 1}}, 45, 65, 1500)};
+    for (std::uint32_t const id : {MINOR, LESSER, PIECE, TRIM})
+        world.items.push_back(Fact(id));
+    world.sell[MINOR] = 1;
+    world.sell[PIECE] = 1;
+    world.sell[MEAT] = 1;
+    RecipeIndex const index = world.Index();
+    PathWorld const paths = WorldOf(index, world);
+
+    Check(Recipes::HeldAsMaterial(CONSUMABLE, MINOR, &index) && Recipes::HeldAsMaterial(CONSUMABLE, LESSER, &index) &&
+              Recipes::HeldAsMaterial(4, PIECE, &index) && !Recipes::HeldAsMaterial(CONSUMABLE, 4540, &index),
+          "held goods: a recipe's reagent or product is a material whatever its class, another item is none");
+    auto const bot = [](RecipeIndex const* counted)
+    {
+        PathBot alchemist = HandBot();
+        alchemist.skills = {{ALCHEMY, 60, 150}};
+        alchemist.knownRecipes = {R_LESSER, R_TRIM};
+        if (Recipes::HeldAsMaterial(CONSUMABLE, MINOR, counted))
+            alchemist.held = {{MINOR, 20}};
+        return alchemist;
+    };
+    auto const chosenOf = [](std::uint32_t recipe)
+    {
+        Path path;
+        Stretch stretch;
+        stretch.skill = ALCHEMY;
+        PathStep step;
+        step.kind = StepKind::Craft;
+        step.id = recipe;
+        step.from = 60;
+        step.to = 90;
+        step.casts = 30.0;
+        stretch.steps.push_back(step);
+        path.weighed.push_back(stretch);
+        path.chosen = 0;
+        return path;
+    };
+    auto const castsOf = [&](PathBot const& who, std::uint32_t recipe)
+    {
+        std::uint32_t casts = 0;
+        for (Craft const& craft : Weigher(who, paths).Claim(chosenOf(recipe)).queue)
+            if (craft.spell == recipe)
+                casts += craft.casts;
+        return casts;
+    };
+    Check(castsOf(bot(&index), R_LESSER) == 10, "held goods: twenty potions held give ten casts");
+    Check(castsOf(bot(nullptr), R_LESSER) == 0, "held goods control: the class filter back records none");
+    PathBot drinker = bot(&index);
+    drinker.consumables = {{MINOR, 6, 20, 5.0f}};
+    Check(castsOf(drinker, R_LESSER) == 7, "held goods: the potions the bot keeps to drink stay");
+
+    PathBot wearer = bot(&index);
+    wearer.held = {{PIECE, 1}};
+    PathBot const careless = wearer;
+    wearer.uses = {{PIECE, 0, 500.0f, 20}};
+    Check(castsOf(careless, R_TRIM) == 1, "held goods control: a piece nobody wants to wear is a reagent");
+    Check(castsOf(wearer, R_TRIM) == 0, "held goods: a piece that is an upgrade is not used up");
+
+    // no first lot of a potion while one is held: the market lists none
+    PathBot brewer = bot(&index);
+    brewer.knownRecipes = {R_MINOR};
+    brewer.held = {{MEAT, 8}};
+    PathBot holder = brewer;
+    holder.held.push_back({MINOR, 1});
+    PathWorld market = WorldOf(index, world);
+    auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+    snapshot->items[MINOR].record = {10.0, 24.0};
+    AuctionIndex::TypicalPrice& meat = snapshot->items[MEAT].typical;
+    meat.unitPrice = 100;
+    meat.sample = 10;
+    meat.weight = 10.0;
+    market.market = Market::View{snapshot, {}, {}, [](std::uint32_t) { return 5u; }};
+    market.own.drawId = 1;
+    auto const lotOf = [&market](PathBot const& who)
+    {
+        Weigher const weigher(who, market);
+        Path path;
+        weigher.TakeClaims(path, weigher.Claim(path));
+        return std::count_if(path.queue.begin(), path.queue.end(),
+                             [](Craft const& craft) { return craft.spell == R_MINOR && craft.forSale; });
+    };
+    Check(lotOf(brewer) == 1, "held goods: a first lot of a potion nobody lists is made");
+    Check(lotOf(holder) == 0, "held goods: none while one is held");
+}
+
+// WPC51: which pieces a smith of 40 is asked about, over the fixture's recipes
+void CheckUpgradeSplit(std::string const& root)
+{
+    std::ifstream in(root + "/tests/fixtures/recipe-index-dump.txt", std::ios::binary);
+    std::string const text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    RecipeIndex index;
+    std::string error;
+    Check(RecipeIndex::Parse(text, index, error), "held goods: the fixture parses: " + error);
+    constexpr std::uint32_t LEVEL = 40;
+    auto const gear = [&index](Recipe const& recipe)
+    {
+        ItemFact const* fact = recipe.product ? index.Item(recipe.product) : nullptr;
+        return recipe.skill == SMITH && recipe.effect == Recipes::Effect::Make && fact &&
+               (fact->itemClass == GEAR_ARMOR || fact->itemClass == GEAR_WEAPON) && fact->requiredLevel <= LEVEL;
+    };
+    // the smith knows what it could first learn up to `learned`
+    auto const ask = [&index](std::uint32_t skill, std::uint32_t learned, bool split)
+    {
+        UpgradeBot const bot{LEVEL,
+                             [skill](std::uint16_t of) { return of == SMITH ? skill : 0u; },
+                             [&index, learned](std::uint32_t spell)
+                             {
+                                 Recipe const* const recipe = index.RecipeOf(spell);
+                                 return recipe && FirstSkill(*recipe).value_or(1000) <= learned;
+                             },
+                             [](std::uint16_t) { return 0u; },
+                             Materials::BOTH_SIDES,
+                             split};
+        std::set<std::uint32_t> items;
+        for (UpgradeCandidate const& candidate : UpgradeCandidates(index, bot))
+            if (!candidate.specialisation)
+                items.insert(candidate.item);
+        return items;
+    };
+    // how many of them a recipe within the skill makes
+    auto const within = [&index, &gear](std::set<std::uint32_t> const& items, std::uint32_t skill)
+    {
+        std::set<std::uint32_t> made;
+        for (Recipe const& recipe : index.Recipes())
+            if (gear(recipe) && items.count(recipe.product) && FirstSkill(recipe).value_or(1000) <= skill)
+                made.insert(recipe.product);
+        return made.size();
+    };
+    // the choice before: the highest required levels within the index's minRank, 1 for nearly every recipe
+    auto const before = [&index, &gear](std::uint32_t skill)
+    {
+        std::set<std::pair<int, std::uint32_t>> ordered;
+        for (Recipe const& recipe : index.Recipes())
+            if (gear(recipe) && recipe.minRank <= skill + UPGRADE_SKILL_REACH &&
+                !SkillPath::ByOwnSpecialisation(recipe, Materials::BOTH_SIDES, [](std::uint32_t) { return true; }))
+                ordered.insert({-static_cast<int>(index.Item(recipe.product)->requiredLevel), recipe.product});
+        std::set<std::uint32_t> items;
+        for (auto at = ordered.begin(); at != ordered.end() && items.size() < UPGRADE_CANDIDATES; ++at)
+            items.insert(at->second);
+        return items;
+    };
+    std::set<std::uint32_t> const lagging = ask(150, 150, true);
+    std::set<std::uint32_t> const par = ask(200, 200, true);
+    std::set<std::uint32_t> const was = before(200);
+    std::size_t const same =
+        std::count_if(par.begin(), par.end(), [&was](std::uint32_t item) { return was.count(item) > 0; });
+    std::size_t const made = within(lagging, 150);
+    std::size_t const oneList = within(ask(150, 150, false), 150);
+    std::cout << "upgrade split: at 150 asks " << lagging.size() << ", " << made << " made now, before "
+              << within(before(150), 150) << ", one list " << oneList << "; on par " << same << " of " << par.size()
+              << " as before\n";
+    Check(lagging.size() == UPGRADE_CANDIDATES && made >= UPGRADE_CANDIDATES / 2 && !within(before(150), 150),
+          "held goods: a smith of 40 at 150 is asked about pieces it can make");
+    Check(oneList < made, "held goods control: without the split the higher pieces crowd out its own");
+    Check(same == 21 && par.size() == UPGRADE_CANDIDATES, "held goods: on par it is asked 21 of the 24 as before");
+}
+
 void CheckProcessingClaims()
 {
     constexpr std::uint16_t SCRIBE = static_cast<std::uint16_t>(Skill::Inscription);
@@ -7555,6 +7728,8 @@ int main(int argc, char** argv)
     CheckQuestHandIns();
     CheckSpecialisations();
     CheckUpgradeCandidates();
+    CheckUpgradeSplit(root);
+    CheckHeldGoods();
     CheckQuestMilestones();
     std::ostringstream search;
     Search(search);

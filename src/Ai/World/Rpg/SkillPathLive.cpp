@@ -356,7 +356,7 @@ std::vector<SkillPath::UseWant> UpgradeUsesOf(PlayerbotAI* botAI)
             bot->HasSpell(recipe.spell))
             perks.push_back(recipe.spell);
     SkillPath::UpgradeBot const crafter{
-        level, [bot](std::uint16_t skill) { return static_cast<std::uint32_t>(bot->GetSkillValue(skill)); },
+        level, [bot](std::uint16_t skill) { return static_cast<std::uint32_t>(bot->GetPureSkillValue(skill)); },
         [bot](std::uint32_t spell) { return bot->HasSpell(spell); }, [&index, level](std::uint16_t skill)
         { return SkillPathBridge::CraftReferenceOf(*TablesFor(index), skill, level); },
         Materials::SideBit(bot->GetTeamId())};
