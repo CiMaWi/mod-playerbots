@@ -6,9 +6,11 @@
 
 #include "DruidShapeshiftActions.h"
 
+#include "Awareness.h"
 #include "NaturalTurn.h"
 #include "PartyMemberToHeal.h"
 #include "Playerbots.h"
+#include "ReshiftRules.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
@@ -156,12 +158,27 @@ bool CastCasterFormAction::isUseful()
 bool CastReshiftAction::Execute(Event /*event*/)
 {
     bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
+    shiftedMs = std::max<uint32>(getMSTime(), 1);
     return botAI->CastSpell(spell, bot);
 }
 
 bool CastReshiftAction::isUseful()
 {
     if (!bot->HasAura(formAura))
+        return false;
+
+    ReshiftRules::Facts facts;
+    facts.melee = !PlayerbotAI::IsRanged(bot);
+    if (facts.melee)
+    {
+        Unit* const target = AI_VALUE(Unit*, "current target");
+        facts.targetInReach =
+            target && bot->IsWithinCombatRange(target, sPlayerbotAIConfig.MeleeDistance + CONTACT_DISTANCE);
+        facts.fleeing = Awareness::Moments(botAI).fleeing;
+    }
+    facts.shifted = shiftedMs != 0;
+    facts.sinceMs = facts.shifted ? getMSTimeDiff(shiftedMs, getMSTime()) : 0;
+    if (!ReshiftRules::Worth(facts))
         return false;
 
     SpellInfo const* const info = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", spell));

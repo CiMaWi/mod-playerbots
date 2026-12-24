@@ -1096,6 +1096,13 @@
             "success": "defensive-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "reshift-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Class/Druid/Action"
+            ],
+            "success": "reshift-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "free-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Table",
