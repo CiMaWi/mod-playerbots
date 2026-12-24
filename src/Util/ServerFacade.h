@@ -98,13 +98,19 @@ public:
     bool IsDistanceLessOrEqualThan(float dist1, float dist2);
 
     /**
-     * @brief Set bot facing towards a world object.
+     * @brief The instant turn, with its packet (none while rooted): the inner call of PlayerbotAI::Face (VP24), the
+     * door a fighting bot turns by.
      *
-     * @param bot   Player bot to rotate.
-     * @param wo    Target world object.
-     * @param force If true, force facing even while moving.
+     * @param bot         Player bot to rotate.
+     * @param orientation The orientation to write, in radians.
      */
-    void SetFacingTo(Player* bot, WorldObject* wo, bool force = false);
+    void SetFacingTo(Player* bot, float orientation);
+
+    /**
+     * @brief Turn a player at once towards an object. For mod-dungeon-clear; a bot of this module turns by
+     * PlayerbotAI::Face.
+     */
+    void SetFacingTo(Player* bot, WorldObject* object);
 
     /**
      * @brief Get the current chase target of a unit.

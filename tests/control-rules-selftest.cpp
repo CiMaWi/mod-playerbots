@@ -45,7 +45,7 @@ Word Oracle(HoldInput const& in)
         {Word::Danger, !m && in.danger < 0.4f},
         {Word::Immune, !in.lands},
         {Word::Occupied, in.occupied},
-        {Word::Cast, !in.castOk},
+        {Word::Cast, !in.castOk || !in.inRange},
         {Word::Health, !m && in.healthPct <= in.healthBar},
         {Word::Tank, !m && in.heldByTank},
         {Word::Pack, !m && in.inPack},
@@ -66,15 +66,16 @@ bool AllHold(HoldInput const& in)
     bool reasons = in.marked || (in.healthPct > in.healthBar && !in.heldByTank && !in.inPack);
     bool danger = in.marked || in.danger >= 0.4f;
     bool notTarget = !in.isTarget || in.marked;
-    return notTarget && danger && reasons && in.lands && !in.occupied && in.castOk && !in.controlled &&
-           in.dr != DrStep::Quarter && in.dr != DrStep::Immune && !in.claimed && !(in.toolBreaks && in.dot);
+    return notTarget && danger && reasons && in.lands && !in.occupied && in.castOk && in.inRange &&
+           !in.controlled && in.dr != DrStep::Quarter && in.dr != DrStep::Immune && !in.claimed &&
+           !(in.toolBreaks && in.dot);
 }
 
-// Every cell of the grid: the eleven bits, the danger, the health and the DR step
+// Every cell of the grid: the twelve bits, the danger, the health and the DR step
 template <class Visit>
 void EachCell(Visit visit)
 {
-    for (int bits = 0; bits < (1 << 11); ++bits)
+    for (int bits = 0; bits < (1 << 12); ++bits)
         for (float danger : {0.0f, 0.39f, 0.4f, 0.9f})
             for (float health : {0.0f, 64.0f, 65.0f, 66.0f, 100.0f})
                 for (DrStep step : {DrStep::Full, DrStep::Half, DrStep::Quarter, DrStep::Immune})
@@ -91,6 +92,7 @@ void EachCell(Visit visit)
                     in.toolBreaks = bits & 256;
                     in.dot = bits & 512;
                     in.occupied = bits & 1024;
+                    in.inRange = bits & 2048;
                     in.danger = danger;
                     in.healthPct = health;
                     in.healthBar = 65.0f;
@@ -127,7 +129,7 @@ void Grid()
                 notDueOk = notDueOk && !AllHold(in);
         });
     bool const oracleOk = OracleHolds(HoldDue);
-    Check(cells == 2048u * 4 * 5 * 4, "the grid has every cell");
+    Check(cells == 4096u * 4 * 5 * 4, "the grid has every cell");
     Check(oracleOk, "the first failing word is the oracle's in every cell of the grid");
     Check(dueOk, "I-CC1: a unit the rule calls due passes every test");
     Check(notDueOk, "I-CC1: a unit that fails a test is not due");
@@ -141,6 +143,14 @@ void Grid()
                   return HoldDue(without);
               }),
           "mutant refused: HoldDue without the occupied line");
+    Check(!OracleHolds(
+              [](HoldInput const& in)
+              {
+                  HoldInput without = in;
+                  without.inRange = true;
+                  return HoldDue(without);
+              }),
+          "mutant refused: HoldDue without the range");
 }
 
 HoldInput Free()
@@ -177,6 +187,11 @@ void Order()
     in.lands = false;
     in.castOk = false;
     Check(HoldDue(in) == Word::Immune, "immune before the cast test");
+    in = Free();
+    in.marked = true;
+    in.inRange = false;
+    Check(HoldDue(in) == Word::Cast, "a unit out of the tool's range is not due, the mark's neither");
+    Check(!EndsPick(HoldDue(in), false), "out of range the pick goes on to the next unit");
     in = Free();
     in.occupied = true;
     in.castOk = false;

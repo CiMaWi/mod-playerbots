@@ -47,12 +47,14 @@ constexpr char const* PlanUsage =
 
 constexpr char const* Usage =
     "Usage: .playerbots pvptest arena <teamA|name,name[,..]> <teamB|name,name[,..]> (a roster of 2, 3 or 5 names, a "
-    "full side in a battleground, sets the size, a team plays 2v2) [map=na|be|rl|ds|rv|ws|ab|ey|random] (ws, ab, ey: "
+    "full side in a battleground, sets the size, a team plays 2v2) [map=na|be|rl|ds|rv|ws|ab|ey|av|ic|random] (ws to "
+    "ic: "
     "Warsong Gulch, Arathi Basin, Eye of the Storm) [rated=0|1] "
     "[level=<n>|<lo>-<hi>] [seed=<n>] [skillA=<1-99>] [skillB=<1-99>] [tacticsA=<+name,-name>] "
     "[tacticsB=<+name,-name>] [tuneA=<key>:<value>+..] [tuneB=<key>:<value>+..] [withoutA=<action>+kind:<kind>] "
     "[withoutB=..] [trace=0|1] "
     "[planA=off|<rule>:<n>,..] [planB=..] (battlegrounds: the side plays without the side plan, or with other numbers) "
+    "[style=0|1|2] (battlegrounds: the old play's strategy, instead of a draw) "
     "[state=<name>] (ws, ab: starts from the set state <LogsDir>/pvptest/states/<name>.txt, BgStartState.h) "
     "[copyA=<template>] [copyB=<template>] (quote team names with spaces; tactics edits start from the empty mask, "
     "an empty value means no tactic; copyX: the side plays as lab copies of the template, which gives the skill)";
@@ -202,6 +204,8 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
 
             (key == "plana" ? params.PlanA : params.PlanB) = ToLower(value);
         }
+        else if (key == "style" && Acore::StringTo<uint8>(value).value_or(3) < 3)
+            params.OldStyle = *Acore::StringTo<uint8>(value);
         else if (key == "state")
         {
             std::string stateError;
@@ -230,9 +234,10 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
     {
         size_t const size = 1 + std::count(sides[0].begin(), sides[0].end(), ',');
         ForcedGround const* const ground = FindForcedGround(options.MapKey);
-        if (size != 2 && size != 3 && size != 5 && (!ground || size != ground->Roster))
+        // Down to half a side: then two matches of forty fit beside each other on one lab
+        if (size != 2 && size != 3 && size != 5 && (!ground || size > ground->Roster || 2 * size < ground->Roster))
             return CommandFail(handler, Acore::StringFormat("A roster of {} names: a match is 2v2, 3v3 or 5v5, or "
-                                                            "a full side with map=ws|ab|ey",
+                                                            "half to a full side with map=ws|ab|ey|av|ic",
                                                             size));
 
         params.ArenaType = static_cast<uint8>(size);
@@ -268,8 +273,8 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
     if (params.Rated && IsForcedGround(params.Map))
         return CommandFail(handler, "a battleground plays unrated");
 
-    if ((params.PlanA || params.PlanB) && !IsForcedGround(params.Map))
-        return CommandFail(handler, "planA / planB only with map=ws|ab|ey");
+    if ((params.PlanA || params.PlanB || params.OldStyle) && !IsForcedGround(params.Map))
+        return CommandFail(handler, "planA / planB / style only with map=ws|ab|ey|av|ic|sa");
 
     std::set<ObjectGuid> const inUse = manager.MembersInUse();
     for (PvpTestSide const* side : {&sideA, &sideB})
@@ -419,7 +424,7 @@ bool PvpTestMgr::HandlePlanStartCommand(ChatHandler* handler, char const* args)
         return CommandFail(handler, error);
 
     if (IsForcedGround(scratch.Map))
-        return CommandFail(handler, "map=ws|ab|ey is for single matches (.playerbots pvptest arena)");
+        return CommandFail(handler, "map=ws|ab|ey|av|ic is for single matches (.playerbots pvptest arena)");
 
     // The pool: "random", "teams:<team>;<team>;..." or "bots:<name>,<name>,..."
     size_t const colon = poolSpec.find(':');

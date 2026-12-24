@@ -32,6 +32,8 @@
 #include "GameTime.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
+#include "GuildBook.h"
+#include "KeptTeams.h"
 #include "LFGMgr.h"
 #include "LadderMgr.h"
 #include "LifecycleRules.h"
@@ -54,6 +56,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "ScriptMgr.h"
 #include "StringFormat.h"
+#include "TeamActivity.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
 #include "World.h"
@@ -392,7 +395,8 @@ Retire& GetRetire()
 bool InArenaTeam(CharacterCacheEntry const& entry) { return LoadoutGrantRules::InArenaTeam(entry.ArenaTeamId); }
 
 // The protections the world thread knows without a query: online, away, a clone account, a circle whose shared past
-// tells of the bot, and the character cache's arena teams and group (the pass's query checks those again in the DB)
+// tells of the bot, the character cache's arena teams and group (the pass's query checks those again in the DB) and a
+// raiding bot guild's membership (the guild book's view; guilds WGU.6, also for global progression's replacement GP52)
 uint32 MemoryProtect(Retire const& retire, uint32 guid)
 {
     ObjectGuid const playerGuid = ObjectGuid::Create<HighGuid::Player>(guid);
@@ -413,6 +417,14 @@ uint32 MemoryProtect(Retire const& retire, uint32 guid)
 
     if (!entry->GroupGuid.IsEmpty())
         protect |= PopulationPolicy::RetireGrouped;
+
+    if (entry->GuildId)
+    {
+        std::shared_ptr<Guilds::GuildView const> const view = Guilds::View();
+        auto const guild = view->find(entry->GuildId);
+        if (guild != view->end() && GuildRules::KeptFromReplacement(guild->second.aim, GuildRules::Rank::Member))
+            protect |= PopulationPolicy::RetireRaidGuild;
+    }
 
     return protect | BotCircleMgr::Instance().RetireProtect(guid);
 }
@@ -2180,7 +2192,7 @@ PopulationPolicy::LogoutFacts Population::LogoutFactsOf(Player* bot)
     for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS && !facts.ladderMoving; ++slot)
     {
         uint32 const teamId = bot->GetArenaTeamId(slot);
-        facts.ladderMoving = teamId && LadderMgr::Instance().IsMoving(teamId);
+        facts.ladderMoving = teamId && TeamActivity::Instance().IsMoving(teamId);
     }
 
     Map* map = bot->FindMap();
@@ -2192,6 +2204,7 @@ PopulationPolicy::LogoutFacts Population::LogoutFactsOf(Player* bot)
     Group const* group = bot->GetGroup();
     facts.purpose = GroupPurposeMgr::Instance().ByAsker(bot->GetGUID().GetCounter()) ||
                     (group && GroupPurposeMgr::Instance().ByGroup(group->GetGUID().GetCounter()));
+    facts.keptTeam = KeptTeams::Instance().IsKept(bot->GetGUID());
     return facts;
 }
 
@@ -2403,6 +2416,15 @@ bool Population::LoginBefore(uint32 a, uint32 b)
     uint32 const minSession = rotation.settings.minSessionSeconds;
     return PopulationPolicy::RotationSchedule::Before(rotation.schedule.Key(a, now, minSession),
                                                       rotation.schedule.Key(b, now, minSession));
+}
+
+bool Population::LogoutBefore(uint32 a, uint32 b)
+{
+    Rotation const& rotation = GetRotation();
+    uint32 const now = Now();
+    uint32 const minSession = rotation.settings.minSessionSeconds;
+    return PopulationPolicy::RotationSchedule::LogoutBefore(rotation.schedule.Key(a, now, minSession),
+                                                            rotation.schedule.Key(b, now, minSession));
 }
 
 void Population::NoteLogin(uint32 guid) { GetRotation().schedule.Note(guid, true, Now()); }

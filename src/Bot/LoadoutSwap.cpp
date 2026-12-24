@@ -14,6 +14,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "AmmoFit.h"
 #include "EventLog.h"
 #include "GlyphReader.h"
 #include "Item.h"
@@ -32,6 +33,7 @@
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
+#include "SidePlan.h"
 #include "SpellAuras.h"
 #include "StatsWeightCalculator.h"
 
@@ -136,7 +138,11 @@ bool MarkEnding(uint32 guid)
 bool OnPvpMap(Player* bot)
 {
     Map* const map = bot->FindMap();
-    return map && map->IsBattlegroundOrArena();
+    if (map && map->IsBattlegroundOrArena())
+        return true;
+
+    // Wintergrasp's war is fought in the open world
+    return !bot->InBattleground() && SidePlans::InMatch(bot);
 }
 
 // The PvP plan each bot's last swap executed (world thread): `loadout plan` prints it, the way back takes the keys
@@ -169,10 +175,13 @@ void Activate(Player* bot, uint8 want)
 
 // A PvP item could take the slot now, by the parts of CanEquipItem that do not depend on what is worn (level, skill,
 // armour proficiency, class, the slot); dual wield and Titan's Grip are the plan's (canDualWield, titanGrip), the
-// slot being free is the take-offs'. The put-on's CanEquipItem decides in the end (a refusal is a mismatch)
+// slot being free is the take-offs'. The put-on's CanEquipItem decides in the end (a refusal is a mismatch). A hunter
+// keeps a bow it can fire instead of a gun it has no bullets for, and the other way round (AmmoFit::Disarms)
 bool Usable(Player* bot, Item* item, uint8 slot)
 {
-    return bot->CanUseItem(item, false) == EQUIP_ERR_OK && bot->FindEquipSlot(item->GetTemplate(), slot, true) == slot;
+    return bot->CanUseItem(item, false) == EQUIP_ERR_OK &&
+           bot->FindEquipSlot(item->GetTemplate(), slot, true) == slot &&
+           (slot != EQUIPMENT_SLOT_RANGED || !AmmoFit::Disarms(bot, item->GetTemplate()));
 }
 
 LoadoutRules::SwapItem ItemOf(Player* bot, Item* item, uint8 slot, StatsWeightCalculator& calc, bool pvp)
@@ -185,7 +194,7 @@ LoadoutRules::SwapItem ItemOf(Player* bot, Item* item, uint8 slot, StatsWeightCa
     out.guid = item->GetGUID().GetCounter();
     out.entry = item->GetEntry();
     out.invType = uint8(proto->InventoryType);
-    out.unique = proto->HasFlag(ITEM_FLAG_UNIQUE_EQUIPPABLE);
+    out.unique = proto->HasFlag(ITEM_FLAG_UNIQUE_EQUIPPABLE) || proto->MaxCount == 1;
     out.score = calc.CalculatePiece(item, slot);
     out.usable = !pvp || Usable(bot, item, slot);
     return out;
@@ -335,6 +344,10 @@ GearDone Apply(Player* bot, PlayerbotAI* botAI, uint8 want, bool gearPvp)
     }
     else
         Activate(bot, 0);
+
+    // a gun after a bow, or back: the selected ammunition follows the weapon
+    if (done.moved)
+        AmmoFit::Fit(bot);
 
     // the shares stay (other talents and other gear change the maximum); a druid in a form loses its mana in
     // ActivateSpec
@@ -574,6 +587,26 @@ void QueueConverge(Player* bot)
         return;
 
     PlayerbotWorldThreadProcessor::instance().QueueOperation(std::make_unique<LoadoutSwapOperation>(bot->GetGUID()));
+}
+
+bool ConvergeWhenAble(Player* bot, uint8_t group)
+{
+    using LoadoutRules::SwapStep;
+    if (!OwnsBuild(bot))
+        return true;
+
+    LoadoutRules::SwapInput const in = InputOf(bot, -1);
+    if (in.want != group)
+        return false;
+
+    bool const holds = !LoadoutStore::StoredSlots(bot, LoadoutStoreRules::PVP_SET).empty();
+    SwapStep const step = LoadoutRules::SwapStepOf(in, LoadoutRules::GearMatches(in.want, WearsPvpSet(bot), holds));
+    // Here and now, and once: a set that differs from the worn one by no item is never "worn", so asking whether the
+    // gear matches afterwards would swap every second
+    if (step == SwapStep::Swap)
+        Converge(bot);
+
+    return step != SwapStep::Defer && step != SwapStep::Wait;
 }
 
 void OnMapChanged(Player* bot)

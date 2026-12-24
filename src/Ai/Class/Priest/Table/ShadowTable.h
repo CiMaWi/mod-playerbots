@@ -13,7 +13,8 @@
 
 // The Shadow priest's combat (combat-foundation CFK4 b), one table at every level: rows in band order, the rotation
 // in the old list's order; a spell not learned yet stands unknown and the next row plays. The ranged role backs away
-// from an attacker (15.14). Desperate Prayer and Hymn of Hope stay, though Shadowform forbids them, as before (CF.20).
+// from an attacker (15.14). Hymn of Hope stays, though Shadowform forbids it, as before (CF.20); for Desperate Prayer
+// the bot leaves the form against players (PvP survival VR18), else it stays as Hymn of Hope does.
 // The damage rows hold the mana line before the form (KC.56, "damage mana"); in Shadowform they always spend. Before
 // the form it heals as any priest (KC.60)
 

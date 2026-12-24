@@ -30,6 +30,10 @@ inline constexpr auto ArcaneRows = spec::Rows(
     spec::Cooldown("presence of mind", spec::CooldownUse::Damage).When(spec::Lacks("arcane power")).Option("boost"),
     spec::Cooldown("icy veins", spec::CooldownUse::Damage).Option("boost"),
     spec::Cooldown("mirror image", spec::CooldownUse::Damage).Option("boost"), AoeRows, ArmorRows,
+    // Against a player what is instant and short comes first (class matchups VM10): a long cast is interrupted, and the
+    // stacks cost more mana than a fight of players leaves
+    spec::Spender("arcane barrage").When(spec::TargetIsPlayer()),
+    spec::Proc("arcane missiles", "missile barrage", spec::Subject::Target).When(spec::TargetIsPlayer()),
     // Missile Barrage on four Arcane Blast stacks, and on any proc where Arcane Blast is not learned yet (KC.47)
     spec::Proc("arcane missiles", "missile barrage", spec::Subject::Target).When(spec::Has("arcane blast", 4)),
     spec::Proc("arcane missiles", "missile barrage", spec::Subject::Target).Requires(spec::NotKnows("arcane blast")),

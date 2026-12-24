@@ -31,7 +31,7 @@ inline constexpr auto SurviveRows =
 inline constexpr auto ReliefRow = spec::Rows(spec::Control("kidney shot on snare target", spec::ControlUse::Relieve));
 
 // Hold (KC.203): Blind, the longer hold, first; Gouge while Blind cools. The hold rule is the base's
-inline constexpr auto HoldRows = spec::Rows(spec::Control("blind"), spec::Control("gouge"));
+inline constexpr auto HoldRows = spec::Rows(spec::Control("blind on cc"), spec::Control("gouge on cc"));
 
 // Interrupt: Kick, Kidney Shot (a stun stops any cast of a unit it lands on: CF.125), Kick on an enemy healer
 inline constexpr auto InterruptRows = spec::Rows(spec::Interrupt("kick"), spec::Interrupt("kidney shot"),
@@ -56,6 +56,11 @@ inline constexpr auto PositionalOpenerRows =
     spec::Rows(spec::Opener("ambush").When(spec::Trigger("behind target")),
                spec::Opener("garrote").When(spec::Trigger("behind target")),
                spec::Opener("cheap shot").When(spec::Trigger("not behind target")));
+
+// The points on a player (PvP class matchups VM11): the stun it still holds first, and Slice and Dice only from few
+inline constexpr auto SliceRows =
+    spec::Rows(spec::Spender("kidney shot").When(spec::Trigger("finishing stun")),
+               spec::Renewal("slice and dice", Subject::Self).When(spec::Trigger("points for slice and dice")));
 
 // Tricks of the Trade on the main tank: a Redirect row (CF.255)
 inline constexpr auto TricksRow = spec::Rows(spec::Redirect("tricks of the trade on main tank"));

@@ -26,6 +26,7 @@
 #include "Playerbots.h"
 #include "Spell.h"
 #include "SpellAuras.h"
+#include "SpellHistory.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "TemporarySummon.h"
@@ -64,6 +65,19 @@ struct Hit
     ObjectGuid enemy;
 };
 
+struct Kill
+{
+    uint32 entry = 0;
+    uint32 health = 0;
+    uint32 left = 0;
+    uint32 pauseMs = 0;
+    // The step
+    ObjectGuid creature;
+    uint32 nextMs = 0;  // 0: at once
+    uint32 startMs = 0;
+    uint32 hurtMs = 0;  // 0: whole
+};
+
 struct Watch
 {
     ObjectGuid unit;
@@ -79,9 +93,11 @@ struct Bench
 {
     std::vector<Order> newOrders;
     std::vector<Hit> newHits;
+    std::vector<Kill> newKills;
     bool stop = false;
 
     std::vector<Order> orders;
+    std::vector<Kill> kills;
     std::vector<Watch> watches;
     std::unordered_map<uint32, ObjectGuid> creatures;
 };
@@ -98,16 +114,12 @@ std::shared_ptr<Bench> BenchOf(ObjectGuid bot)
     return bench;
 }
 
-Unit* CreatureOf(Bench& bench, Player* bot, uint32 entry)
+Creature* Summon(Player* bot, uint32 entry, uint32 health, float yards = CREATURE_YARDS)
 {
-    ObjectGuid& guid = bench.creatures[entry];
-    if (Unit* const known = guid ? ObjectAccessor::GetUnit(*bot, guid) : nullptr)
-        return known;
-
     float x = 0.0f;
     float y = 0.0f;
     float z = 0.0f;
-    bot->GetNearPoint(bot, x, y, z, bot->GetObjectSize(), CREATURE_YARDS, bot->GetOrientation());
+    bot->GetNearPoint(bot, x, y, z, bot->GetObjectSize(), yards, bot->GetOrientation());
     TempSummon* const creature = bot->SummonCreature(entry, x, y, z, bot->GetOrientation() + static_cast<float>(M_PI),
                                                      TEMPSUMMON_TIMED_DESPAWN, CREATURE_LIFE_MS);
     if (!creature)
@@ -116,12 +128,24 @@ Unit* CreatureOf(Bench& bench, Player* bot, uint32 entry)
     creature->SetReactState(REACT_PASSIVE);
     creature->SetFaction(CREATURE_FACTION);
     creature->SetLevel(bot->GetLevel());
-    creature->SetMaxHealth(CREATURE_HEALTH);
-    creature->SetHealth(CREATURE_HEALTH);
+    creature->SetMaxHealth(health);
+    creature->SetHealth(health);
     creature->GetMotionMaster()->Clear();
     creature->GetMotionMaster()->MoveIdle();
     creature->SetControlled(true, UNIT_STATE_ROOT);
-    guid = creature->GetGUID();
+    return creature;
+}
+
+Unit* CreatureOf(Bench& bench, Player* bot, uint32 entry)
+{
+    ObjectGuid& guid = bench.creatures[entry];
+    if (Unit* const known = guid ? ObjectAccessor::GetUnit(*bot, guid) : nullptr)
+        return known;
+
+    Creature* const creature = Summon(bot, entry, CREATURE_HEALTH);
+    if (creature)
+        guid = creature->GetGUID();
+
     return creature;
 }
 
@@ -228,6 +252,62 @@ bool StepCast(Bench& bench, Player* bot, Order& order, uint32 nowMs)
     order.casting = true;
     LOG_INFO("playerbots", "TESTCAST start caster {} target {} spell {} cast {} at {}", casterGuid,
              target->GetGUID().GetRawValue(), order.spell, order.castMs, nowMs);
+    return true;
+}
+
+// The bot's attackers are those with threat on it; a passive creature gives none by itself
+void Engage(Creature* creature, Player* bot)
+{
+    if (!creature->IsInCombatWith(bot))
+        creature->SetInCombatWith(bot);
+
+    if (!creature->GetThreatMgr().IsThreatenedBy(bot))
+        creature->GetThreatMgr().AddThreat(bot, 1.0f, nullptr, true, true);
+}
+
+// False once the last one is dead
+bool StepKill(Player* bot, Kill& kill, uint32 nowMs)
+{
+    if (kill.creature)
+    {
+        Creature* const creature = ObjectAccessor::GetCreature(*bot, kill.creature);
+        if (creature && creature->IsAlive())
+        {
+            if (!kill.hurtMs && creature->GetHealth() < creature->GetMaxHealth())
+                kill.hurtMs = std::max<uint32>(1, nowMs);
+
+            Engage(creature, bot);
+            return true;
+        }
+
+        --kill.left;
+        LOG_INFO("playerbots", "TESTCAST kill {} creature {} after {} hurt {} at {}", bot->GetName(), kill.left,
+                 nowMs - kill.startMs, kill.hurtMs ? nowMs - kill.hurtMs : 0, nowMs);
+        // No loot to walk to
+        if (creature)
+            creature->DespawnOrUnsummon();
+
+        kill.creature.Clear();
+        kill.nextMs = std::max<uint32>(1, nowMs + kill.pauseMs);
+        return kill.left != 0;
+    }
+
+    if ((kill.nextMs && static_cast<int32>(nowMs - kill.nextMs) < 0) || !bot->IsAlive() || bot->IsInCombat())
+        return true;
+
+    bot->SetFullHealth();
+    bot->SetPower(POWER_MANA, bot->GetMaxPower(POWER_MANA));
+    bot->GetSpellHistory()->ResetAllCooldowns();
+    // A melee bot stands in reach, so that no path is needed
+    float const yards = PlayerbotAI::IsMelee(bot) ? 0.0f : CREATURE_YARDS;
+    if (Creature* const creature = Summon(bot, kill.entry, kill.health, yards))
+    {
+        kill.creature = creature->GetGUID();
+        kill.startMs = nowMs;
+        kill.hurtMs = 0;
+        Engage(creature, bot);
+    }
+
     return true;
 }
 
@@ -391,6 +471,33 @@ bool HandleHurtCommand(ChatHandler* handler, char const* args)
     return true;
 }
 
+bool HandleKillCommand(ChatHandler* handler, char const* args)
+{
+    std::istringstream in(args ? args : "");
+    std::string name;
+    Kill kill;
+    if (!(in >> name >> kill.entry >> kill.health >> kill.left >> kill.pauseMs) || !kill.health || !kill.left ||
+        !sObjectMgr->GetCreatureTemplate(kill.entry))
+    {
+        handler->SendErrorMessage("Usage: playerbots testkill <bot> <creature entry> <health> <n> <pauseMs>");
+        return false;
+    }
+
+    kill.left = std::min(kill.left, MAX_CASTS);
+    Player* const bot = FindBot(handler, name);
+    if (!bot)
+        return false;
+
+    {
+        std::lock_guard<std::mutex> guard(benchesLock);
+        BenchOf(bot->GetGUID())->newKills.push_back(kill);
+    }
+
+    GET_PLAYERBOT_AI(bot)->AddWork(BotWork::TestCast);
+    handler->PSendSysMessage("TESTCAST: {} kills", name);
+    return true;
+}
+
 void Update(PlayerbotAI* botAI, Player* bot)
 {
     if (!bot->IsInWorld() || bot->IsBeingTeleported())
@@ -404,6 +511,8 @@ void Update(PlayerbotAI* botAI, Player* bot)
         bench = BenchOf(bot->GetGUID());
         std::move(bench->newOrders.begin(), bench->newOrders.end(), std::back_inserter(bench->orders));
         bench->newOrders.clear();
+        std::move(bench->newKills.begin(), bench->newKills.end(), std::back_inserter(bench->kills));
+        bench->newKills.clear();
         hits.swap(bench->newHits);
         stop = std::exchange(bench->stop, false);
     }
@@ -418,19 +527,25 @@ void Update(PlayerbotAI* botAI, Player* bot)
                 creature->DespawnOrUnsummon();
 
         bench->creatures.clear();
+        for (Kill const& kill : bench->kills)
+            if (Creature* const creature = ObjectAccessor::GetCreature(*bot, kill.creature))
+                creature->DespawnOrUnsummon();
+
+        bench->kills.clear();
     }
 
     std::erase_if(bench->orders, [&](Order& order) { return !StepCast(*bench, bot, order, nowMs); });
+    std::erase_if(bench->kills, [&](Kill& kill) { return !StepKill(bot, kill, nowMs); });
     std::erase_if(bench->watches, [&](Watch& watch) { return !StepWatch(bot, watch, nowMs); });
     for (Hit const& hit : hits)
         Hurt(*bench, bot, hit, nowMs);
 
-    if (!bench->orders.empty() || !bench->watches.empty())
+    if (!bench->orders.empty() || !bench->watches.empty() || !bench->kills.empty())
         return;
 
     // Under the lock, so a post meanwhile keeps its bit
     std::lock_guard<std::mutex> guard(benchesLock);
-    if (bench->newOrders.empty() && bench->newHits.empty() && !bench->stop)
+    if (bench->newOrders.empty() && bench->newHits.empty() && bench->newKills.empty() && !bench->stop)
         botAI->EndWork(BotWork::TestCast);
 }
 }  // namespace TestCaster

@@ -20,6 +20,7 @@
 
 #include "ErrandRules.h"
 #include "FailedAttemptRules.h"
+#include "RuneRules.h"
 #include "UnspentRules.h"
 #include "UpkeepNeedRules.h"
 
@@ -68,6 +69,8 @@ constexpr uint32_t CRAFT_SPELL = 2660;       // Rough Sharpening Stone
 constexpr uint32_t CRAFT_FOCUS = 1;          // the anvil's spell focus
 constexpr uint32_t WEAPON_SPELL = 198;       // One-Handed Maces
 constexpr uint32_t BEAST = 299;              // a tameable beast's creature entry (WU21b)
+constexpr uint32_t GUILD_MASTER = 9989;      // sells guild charters (guilds WGU1c)
+constexpr uint32_t GUILD_VAULT = 9990;       // a guild vault (guilds WGU2b)
 constexpr uint32_t STABLE_MASTER = 9988;     // a stable master's creature entry (WU21c)
 constexpr uint8_t RACE_HUMAN = 1;
 constexpr uint8_t RACE_ORC = 2;
@@ -993,23 +996,25 @@ inline int RankOf(ErrandKind kind)
     {
         case ErrandKind::BankWithdraw:
             return 0;
-        case ErrandKind::Sell:
+        case ErrandKind::GuildBank:
             return 1;
-        case ErrandKind::Auction:
+        case ErrandKind::Sell:
             return 2;
-        case ErrandKind::Mail:
+        case ErrandKind::Auction:
             return 3;
-        case ErrandKind::Craft:
+        case ErrandKind::Mail:
             return 4;
-        case ErrandKind::BankDeposit:
+        case ErrandKind::Craft:
             return 5;
+        case ErrandKind::BankDeposit:
+            return 6;
         default:
             return -1;
     }
 }
 
 // The order at a stop that has them all (economy EC15a, the town run's: the tip had the deposit before the mailbox):
-// banker withdrawal, sale, auction, mailbox, craft, deposit
+// banker withdrawal, guild bank, sale, auction, mailbox, craft, deposit
 inline bool OrderHolds(TripPlan const& plan)
 {
     for (TripStop const& stop : plan.Stops)
@@ -2166,6 +2171,37 @@ inline void OrderedTrainerTrip(std::vector<Check>& checks)
         "stops " + std::to_string(handIn.size()));
 }
 
+// Class combat 2 KD4b: a runeforge's stop joins the trip beside it, behind the class trainer that may teach the rune;
+// the planner's own forge comes first behind the hand-ins, and a trip that passes none has no such stop
+inline void RuneForgeStop(std::vector<Check>& checks)
+{
+    struct Stop
+    {
+        char const* what;
+        float x;
+    };
+    Stop const forge{"forge", 50.0f};
+    auto const beside = [&forge](Stop const& stop) { return std::abs(stop.x - forge.x) <= RuneRules::JOIN_YARDS; };
+    auto const order = [&](std::vector<Stop> stops, bool ordered, std::size_t lead)
+    {
+        bool const placed = RuneRules::PlaceForge(stops, forge, ordered, lead, beside);
+        std::string text = placed ? "" : "none:";
+        for (Stop const& stop : stops)
+            text += std::string(text.empty() ? "" : " ") + stop.what;
+        return text;
+    };
+    std::string const trained = order({{"trainer", 0.0f}, {"vendor", 5000.0f}}, false, 0);
+    std::string const passed = order({{"vendor", 5000.0f}}, false, 0);
+    std::string const alone = order({}, true, 0);
+    std::string const handIn = order({{"hand_in", 3000.0f}, {"vendor", 5000.0f}}, true, 1);
+    std::string const taught = order({{"hand_in", 3000.0f}, {"trainer", 0.0f}, {"vendor", 5000.0f}}, true, 1);
+    Add(checks, "rune: the training trip takes the forge beside its trainer, behind it; a trip elsewhere takes none",
+        trained == "trainer forge vendor" && passed == "none: vendor", trained + " / " + passed);
+    Add(checks, "rune: the ordered forge is a trip alone, comes behind the hand-ins, and behind a trainer beside it",
+        alone == "forge" && handIn == "hand_in forge vendor" && taught == "hand_in trainer forge vendor",
+        alone + " / " + handIn + " / " + taught);
+}
+
 // Training not due with the trainer off the route: the detour is refused, the route stays
 inline void TrainingRefused(std::vector<Check>& checks)
 {
@@ -2442,11 +2478,94 @@ inline void StableTrip(std::vector<Check>& checks)
             static_cast<uint8_t>(ErrandKind::Auction) == 17 && ServiceBitsDistinct() &&
             !(TRAINER_SERVICES & SERVICE_AUCTIONEER),
         "");
-    // The loadouts plan's kind and service (WLO6b): appended last, named, the PvP vendor a bit of its own, no trainer
-    Add(checks, "pvp gear: the errand kind is named pvp_gear and appended last, the PvP vendor's bit distinct",
-        std::string(ErrandKindName(ErrandKind::PvpGear)) == "pvp_gear" && ERRAND_KIND_COUNT == 19 &&
-            static_cast<uint8_t>(ErrandKind::PvpGear) + 1 == ERRAND_KIND_COUNT && ServiceBitsDistinct() &&
+    // The loadouts plan's kind and service (WLO6b): appended, named, the PvP vendor a bit of its own, no trainer
+    Add(checks, "pvp gear: the errand kind is named pvp_gear and appended, the PvP vendor's bit distinct",
+        std::string(ErrandKindName(ErrandKind::PvpGear)) == "pvp_gear" &&
+            static_cast<uint8_t>(ErrandKind::PvpGear) == 18 && ServiceBitsDistinct() &&
             SERVICE_PVP_VENDOR < (1u << SERVICE_STOCK_SHIFT) && !(TRAINER_SERVICES & SERVICE_PVP_VENDOR),
+        "");
+}
+
+// Guilds WGU1c: what the bot has to do at a guild master is a trip of its own there, past a nearer vendor; without a
+// task none is offered, and without a guild master in reach it is refused
+inline void GuildMasterTrip(std::vector<Check>& checks)
+{
+    ErrandSnapshot bot = Bot(10, 0);
+    bot.MasterTask = 1;
+    bot.Stops = {{PLAIN_VENDOR, At(60.0f, 0.0f), SERVICE_VENDOR},
+                 {GUILD_MASTER, At(600.0f, 0.0f), SERVICE_GUILD_MASTER}};
+    TripPlan const plan = Plan(bot, Request(bot));
+    bool const own = plan.Stops.size() == 1 && plan.Stops[0].Id == GUILD_MASTER &&
+                     HasErrand(plan.Stops[0], ErrandKind::Charter) && plan.Stops[0].Errands[0].Due &&
+                     plan.Refused.empty();
+    Add(checks, "guild master: a trip of its own to buy or turn in the charter", own, Describe(plan));
+
+    ErrandSnapshot idle = bot;
+    idle.MasterTask = 0;
+    TripPlan const none = Plan(idle, Request(idle));
+    ErrandSnapshot away = bot;
+    away.Stops.pop_back();
+    TripPlan const refused = Plan(away, Request(away));
+    Add(checks, "guild master: nothing to do there, no trip; none in reach, the errand refused",
+        none.Stops.empty() && none.Refused.empty() && refused.Stops.empty() && refused.Refused.size() == 1 &&
+            refused.Refused[0].Offer.Kind == ErrandKind::Charter,
+        Describe(none) + " / " + Describe(refused));
+
+    Add(checks, "guild master: the errand kind is named charter and appended, its service bit distinct",
+        std::string(ErrandKindName(ErrandKind::Charter)) == "charter" &&
+            static_cast<uint8_t>(ErrandKind::Charter) == 19 && ServiceBitsDistinct() &&
+            SERVICE_GUILD_MASTER < (1u << SERVICE_STOCK_SHIFT) && !(TRAINER_SERVICES & SERVICE_GUILD_MASTER),
+        "");
+}
+
+// Guilds WGU2b: the guild's bank joins a stop with a vault beside it, before the vendor; alone it makes no trip, and a
+// closed bank (no tab, nothing to do there) or a bot outside the trip rules is offered none. When it is worth it the
+// bot goes there for its own sake, if it is near (WGU4e)
+inline void GuildBankJoins(std::vector<Check>& checks)
+{
+    ErrandSnapshot bot = GovernedBot(0, 12);
+    bot.GuildBankOpen = true;
+    WithServices(bot, {{HUB_VENDOR, At(300.0f, 0.0f), SERVICE_VENDOR}},
+                 {{GUILD_VAULT, At(310.0f, 10.0f), SERVICE_GUILD_BANK}});
+    TripPlan const plan = Plan(bot, Request(bot), TripProviders());
+    bool const joined = plan.Stops.size() == 1 && HasErrand(plan.Stops[0], ErrandKind::GuildBank) &&
+                        HasErrand(plan.Stops[0], ErrandKind::Sell) && OrderHolds(plan);
+    Add(checks, "guild bank: joins the stop at the vendor, before the sale", joined, Describe(plan));
+
+    ErrandSnapshot closed = bot;
+    closed.GuildBankOpen = false;
+    TripPlan const none = Plan(closed, Request(closed), TripProviders());
+    ErrandSnapshot content = GovernedBot(20, 0);
+    content.GuildBankOpen = true;
+    WithServices(content, {}, {{GUILD_VAULT, At(310.0f, 10.0f), SERVICE_GUILD_BANK}});
+    TripPlan const again = Plan(content, Request(content), TripProviders());
+    content.GuildBankTrip = true;
+    TripPlan const alone = Plan(content, Request(content), TripProviders());
+    WithServices(content, {}, {{GUILD_VAULT, At(3000.0f, 0.0f), SERVICE_GUILD_BANK}});
+    TripPlan const far = Plan(content, Request(content), TripProviders());
+    Add(checks,
+        "guild bank: closed to the bot, no errand; only to join, no trip; worth one, to a near vault, not a far one",
+        !PlanHasKind(none, ErrandKind::GuildBank) && again.Stops.empty() && PlanHasKind(alone, ErrandKind::GuildBank) &&
+            far.Stops.empty() && far.Refused.size() == 1,
+        Describe(none) + " / " + Describe(again) + " / " + Describe(alone) + " / " + Describe(far));
+
+    // Guilds WGU4c: a guildmate waits for a mail
+    ErrandSnapshot owing = GovernedBot(20, 0);
+    WithServices(owing, {}, {{MAILBOX_ID, At(310.0f, 10.0f), SERVICE_MAILBOX}});
+    TripPlan const idle = Plan(owing, Request(owing), TripProviders());
+    owing.OrderMail = true;
+    TripPlan const near = Plan(owing, Request(owing), TripProviders());
+    WithServices(owing, {}, {{MAILBOX_ID, At(3000.0f, 0.0f), SERVICE_MAILBOX}});
+    TripPlan const distant = Plan(owing, Request(owing), TripProviders());
+    Add(checks, "guild order: a mail owed makes a trip to a near mailbox, none to a far one",
+        !PlanHasKind(idle, ErrandKind::Mail) && PlanHasKind(near, ErrandKind::Mail) && distant.Stops.empty() &&
+            distant.Refused.size() == 1,
+        Describe(near) + " / " + Describe(distant));
+
+    Add(checks, "guild bank: the errand kind is named guild_bank and appended last, its service bit distinct",
+        std::string(ErrandKindName(ErrandKind::GuildBank)) == "guild_bank" && ERRAND_KIND_COUNT == 21 &&
+            ServiceBitsDistinct() && SERVICE_GUILD_BANK < (1u << SERVICE_STOCK_SHIFT) &&
+            !(TRAINER_SERVICES & SERVICE_GUILD_BANK),
         "");
 }
 
@@ -3746,11 +3865,14 @@ inline std::vector<Check> SyntheticChecks(uint64_t seed = DEFAULT_SEED)
     TrainingAtVendor(checks);
     TrainingTrip(checks);
     OrderedTrainerTrip(checks);
+    RuneForgeStop(checks);
     TrainingRefused(checks);
     RidingTrip(checks);
     RidingWithoutVendor(checks);
     RidingCrowded(checks);
     PvpGearTrip(checks);
+    GuildMasterTrip(checks);
+    GuildBankJoins(checks);
     WeaponTrip(checks);
     WeaponAtVendor(checks);
     ProfessionTrips(checks);

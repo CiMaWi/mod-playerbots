@@ -61,6 +61,8 @@ public:
     std::vector<int> Run()
     {
         PlaceCarriers();
+        // Before the people: one who stands beside an engine does not take it from its driver
+        PlaceDrivers();
         PlaceHumans();
         KeepHolders();
         FillOpen();
@@ -72,6 +74,13 @@ private:
     bool IsFreeBot(size_t member) const
     {
         return _given[member] == NO_TASK && !_state.Members[member].Human && !_state.Members[member].Led;
+    }
+
+    // A player's own bots stay with that player until the player sends them somewhere; to come along they need no order
+    static bool Heeds(Member const& member, Task const& task)
+    {
+        return !member.Human && (!member.Led || (task.Asker != NO_MEMBER && task.Asker == member.Leader &&
+                                                 task.Key.Kind != TaskKind::Escort));
     }
 
     void Give(size_t member, size_t task)
@@ -95,25 +104,87 @@ private:
         }
     }
 
-    // A person counts for the task that fits what they do; nobody hands it to them
+    // A person counts for the task that fits what they do; nobody hands it to them. Nor are they the bots they ask for.
+    // Their own bots that keep a place with them count as hands there and hold no task
     void PlaceHumans()
     {
         for (size_t m = 0; m < _state.Members.size(); ++m)
         {
             Member const& member = _state.Members[m];
-            if (!member.Human || !member.Alive || _given[m] != NO_TASK)
+            if ((!member.Human && !member.Led) || !member.Alive || _given[m] != NO_TASK)
                 continue;
             for (size_t t = 0; t < _tasks.size(); ++t)
             {
-                bool const there = Straight(member.At, _tasks[t].At) <= AT_PLACE;
+                if (_tasks[t].Asker != NO_MEMBER)
+                    continue;
+
+                bool const there = !member.Passing && Straight(member.At, _tasks[t].At) <= AT_PLACE;
                 bool const onTheWay = member.Heading != NO_PLACE && member.Heading == _tasks[t].Key.Place;
+                if (member.Led && !KeepsWithItsPlayer(member, _tasks[t]))
+                    continue;
+
                 if (_filled[t] < _tasks[t].Wanted && (there || onTheWay))
+                {
+                    if (member.Human)
+                        Give(m, t);
+                    else
+                        ++_filled[t];
+                    break;
+                }
+            }
+        }
+    }
+
+    // The player stays there too, and has not sent this one elsewhere
+    bool KeepsWithItsPlayer(Member const& member, Task const& task) const
+    {
+        TaskKind const kind = task.Key.Kind;
+        if (kind != TaskKind::Guard && kind != TaskKind::Relieve && kind != TaskKind::HoldAssault)
+            return false;
+
+        if (std::any_of(_tasks.begin(), _tasks.end(),
+                        [&](Task const& other) {
+                            return other.Asker == member.Leader && other.Key.Kind != TaskKind::Escort &&
+                                   member.Holds == other.Key;
+                        }))
+            return false;
+
+        return std::any_of(_state.Members.begin(), _state.Members.end(),
+                           [&](Member const& player) {
+                               return player.Id == member.Leader && player.Alive && !player.Passing &&
+                                      Straight(player.At, task.At) <= AT_PLACE;
+                           });
+    }
+
+    // Who drives an engine keeps it: walkers with the same task stand nearer to where the engines wait
+    void PlaceDrivers()
+    {
+        for (size_t m = 0; m < _state.Members.size(); ++m)
+        {
+            if (!IsFreeBot(m) || !_state.Members[m].Alive || !_state.Members[m].Drives || !_state.Members[m].Holds)
+                continue;
+
+            for (size_t t = 0; t < _tasks.size(); ++t)
+            {
+                if (_tasks[t].Key.Kind == TaskKind::Crew && _tasks[t].Key == *_state.Members[m].Holds &&
+                    _filled[t] < _tasks[t].Wanted)
                 {
                     Give(m, t);
                     break;
                 }
             }
         }
+    }
+
+    bool Can(size_t member, size_t task) const
+    {
+        return (_state.Members[member].Abilities & _tasks[task].Needs) == _tasks[task].Needs;
+    }
+
+    bool IsDriver(size_t member) const
+    {
+        return _given[member] != NO_TASK && _state.Members[member].Drives &&
+               _tasks[_given[member]].Key.Kind == TaskKind::Crew;
     }
 
     float Cost(size_t m, size_t t) const
@@ -149,12 +220,12 @@ private:
         std::vector<std::vector<size_t>> holders(_tasks.size());
         for (size_t m = 0; m < _state.Members.size(); ++m)
         {
-            if (!IsFreeBot(m) || !_state.Members[m].Holds)
+            if (_given[m] != NO_TASK || !_state.Members[m].Holds)
                 continue;
             int kept = NO_TASK;
             for (size_t t = 0; t < _tasks.size(); ++t)
             {
-                if (_tasks[t].Key.Kind == TaskKind::Carry)
+                if (_tasks[t].Key.Kind == TaskKind::Carry || !Can(m, t) || !Heeds(_state.Members[m], _tasks[t]))
                     continue;
                 if (_tasks[t].Key == *_state.Members[m].Holds)
                 {
@@ -208,7 +279,7 @@ private:
         for (size_t m = 0; m < _state.Members.size(); ++m)
         {
             Member const& member = _state.Members[m];
-            if (_given[m] != from || member.Human || member.Led)
+            if (_given[m] != from || !Heeds(member, _tasks[task]) || IsDriver(m) || !Can(m, task))
                 continue;
             float const cost = Cost(m, task) + Misfit(member, fit) +
                                (!fit.Wanted && (member.Abilities & asked) ? NEEDED_ELSEWHERE : 0.0f);
@@ -250,7 +321,7 @@ private:
         // More hands than slots (a person does something of their own): they join the last task that takes any number
         for (size_t m = 0; m < _state.Members.size(); ++m)
             for (size_t t = _tasks.size(); t-- > 0 && IsFreeBot(m);)
-                if (_tasks[t].Key.Kind != TaskKind::Carry)
+                if (_tasks[t].Key.Kind != TaskKind::Carry && Can(m, t))
                     Give(m, t);
     }
 
@@ -274,11 +345,13 @@ private:
             for (size_t other = 0; other < _state.Members.size(); ++other)
             {
                 Member const& holder = _state.Members[other];
-                if (_fresh[other] || holder.Human || holder.Led || _given[other] == NO_TASK || !holder.Alive)
+                if (_fresh[other] || holder.Human || holder.Led || _given[other] == NO_TASK || !holder.Alive ||
+                    IsDriver(other))
                     continue;
                 size_t const theirs = _given[other];
                 if (theirs == mine || _tasks[theirs].Key.Kind == TaskKind::Carry ||
-                    _tasks[theirs].Worth >= _tasks[mine].Worth)
+                    _tasks[theirs].Worth >= _tasks[mine].Worth || !Can(m, theirs) || !Can(other, mine) ||
+                    !Heeds(_state.Members[m], _tasks[theirs]))
                     continue;
                 float const gain = Fitted(m, mine) + Fitted(other, theirs) - Fitted(other, mine) - Fitted(m, theirs);
                 if (gain > bestGain)

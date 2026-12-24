@@ -788,13 +788,15 @@ inline void Errands(std::vector<Check>& checks)
     // the bags larger than the smallest one carried within the walk limit
     constexpr float RUN_YARDS_PER_SECOND = 7.0f;
     Situation live = Base();
-    FillErrandInputs(live, {{77, 60.0f, false}, {78, 400.0f, true}, {79, 9000.0f, true}},
-                     {{4496, 80, 120.0f, 400, 6}, {4497, 80, 120.0f, 300, 4}, {4498, 81, 9000.0f, 400, 10}},
-                     RUN_YARDS_PER_SECOND, 4);
+    FillErrandInputs(
+        live, {{77, 60.0f, false}, {78, 400.0f, true}, {79, 9000.0f, true}},
+        {{4496, 80, 120.0f, 400, 6, {1, 2.0f, 3.0f}}, {4497, 80, 120.0f, 300, 4}, {4498, 81, 9000.0f, 400, 10}},
+        RUN_YARDS_PER_SECOND, 4);
     bool const filled = live.bags.vendor.id == 77 && !live.bags.vendor.repairs && live.bags.vendor.walkMinutes > 0.0f &&
                         live.bags.repairer.id == 78 && live.bags.repairer.repairs && live.bagOffers.size() == 1 &&
                         live.bagOffers[0].item == 4496 && live.bagOffers[0].vendor == 80 &&
-                        live.bagOffers[0].replacedSlots == 4;
+                        live.bagOffers[0].replacedSlots == 4 && live.bagOffers[0].place.map == 1 &&
+                        live.bagOffers[0].place.x == 2.0f && live.bagOffers[0].place.y == 3.0f;
     Add(checks, "live inputs: the nearest vendor, the nearest repairer and the bag offers in reach", filled,
         std::to_string(live.bags.vendor.id) + " " + std::to_string(live.bags.repairer.id) + " " +
             std::to_string(live.bagOffers.size()));
@@ -1811,6 +1813,12 @@ inline void RestAndHearth(std::vector<Check>& checks)
         "hearth (live inputs): an inn with a live no_route, unreachable_poi, trip_deaths or inn_no_walk entry is "
         "dropped, the next inn ranks",
         kept.empty(), kept);
+    std::string_view const area = FailedAttempts::AREA_CAUSE;
+    Ranked const ground = inTown(seen, failedAt(area.data(), {EASTERN, -9461.0f, 21.0f, 0.0f}), farBound);
+    Ranked const farGround = inTown(seen, failedAt(area.data(), {EASTERN, -9861.0f, 21.0f, 0.0f}), farBound);
+    Add(checks, "hearth (live inputs): the ground given up because of a player takes its inns along (WP68)",
+        !Has(ground, GoalKind::Hearth) && Has(farGround, GoalKind::Hearth),
+        Summary(ground) + " | " + Summary(farGround));
     Ranked const beside = inTown(seen, failedAt("abort:no_route", {EASTERN, -9452.0f, 20.0f, 0.0f}), farBound);
     Ranked const apart = inTown(seen, failedAt("abort:no_route", {EASTERN, -9448.0f, 20.0f, 0.0f}), farBound);
     Add(checks, "hearth (live inputs): a failed place 8 yd from an inn's spot drops the inn, one 12 yd off does not",
@@ -4022,6 +4030,7 @@ inline void OwnStops(std::vector<Check>& checks)
     constexpr std::uint32_t RIDING_TRAINER = 4732;
     constexpr std::uint32_t MOUNT_VENDOR = 384;
     constexpr std::uint32_t BEAST = 2956;
+    constexpr std::uint32_t GUILD_KEEPER = 4974;
     constexpr std::uint32_t TAME_BEAST = 1515;
     constexpr std::uint32_t RIDING_PRICE = 40000;
     constexpr std::uint32_t SPELL_PRICE = 100;
@@ -4193,6 +4202,59 @@ inline void OwnStops(std::vector<Check>& checks)
             dropped(heldRanked, NOFIGHT_REASON),
         Summary(tamed) + " / " + Summary(sickRanked) + " / " + Summary(heldRanked));
 
+    // Guilds WGU1c: a founder's charter at the guild master is a trip of its own while the gold above what the needs
+    // keep pays it; a full charter is turned in whatever the gold
+    Situation charter = base;
+    charter.guildMaster = {true, GUILD_KEEPER, {0, 100.0f, 0.0f, 0.0f}, 0, WALK, false};
+    charter.guildMasterCopper = 1000;
+    charter.bagKept = bot.money - 1000;
+    Situation shortCharter = charter;
+    shortCharter.bagKept = bot.money - 999;
+    Situation turnIn = shortCharter;
+    turnIn.guildMasterCopper = 0;
+    Ranked const buys = Rank(bot, charter);
+    Ranked const waits = Rank(bot, shortCharter);
+    Ranked const brings = Rank(bot, turnIn);
+    Add(checks, "own stop: the guild master's trip, bought only with the gold above what the needs keep",
+        TopIs(buys, GoalKind::Errand, GUILD_KEEPER, CHARTER_REASON) && !Has(waits, GoalKind::Errand) &&
+            TopIs(brings, GoalKind::Errand, GUILD_KEEPER, CHARTER_REASON),
+        Summary(buys) + " / " + Summary(waits) + " / " + Summary(brings));
+
+    // Guilds WGU4e: a guildmate waits for a mail, or the guild's bank for the bot: a trip of its own to a near mailbox
+    // or vault at an order's end, never pressing
+    {
+        constexpr float NEAR_WALK = 1.0f;
+        constexpr float PAST_WALK = 4.0f;
+        auto const favour = [&base](float mail, float bank)
+        {
+            Situation situation = base;
+            situation.favours = {mail, bank};
+            return situation;
+        };
+        auto const wanted = [](Ranked const& ranked, char const* reason)
+        {
+            return TopIs(ranked, GoalKind::Errand, 0, reason) && Top(ranked)->level == NeedLevel::Wanted &&
+                   Top(ranked)->peaceful;
+        };
+        Ranked const mail = Rank(bot, favour(NEAR_WALK, -1.0f));
+        Ranked const bank = Rank(bot, favour(-1.0f, NEAR_WALK));
+        Ranked const owesBoth = Rank(bot, favour(NEAR_WALK, NEAR_WALK));
+        Ranked const idle = Rank(bot, favour(-1.0f, -1.0f));
+        Ranked const past = Rank(bot, favour(PAST_WALK, PAST_WALK));
+        Snapshot ill = bot;
+        ill.sickMs = 60000;
+        ill.sickErrandOpen = true;
+        Ranked const resting = Rank(ill, favour(NEAR_WALK, NEAR_WALK));
+        Add(checks,
+            "favour: an order's mail or the guild's bank near makes a wanted errand, both one named by the mail",
+            wanted(mail, ORDER_MAIL_REASON) && wanted(bank, GUILD_BANK_REASON) && wanted(owesBoth, ORDER_MAIL_REASON) &&
+                errands(owesBoth) == 1 && Top(owesBoth)->expected > Top(mail)->expected,
+            Summary(mail) + " / " + Summary(bank) + " / " + Summary(owesBoth));
+        Add(checks, "favour: none owed, one too far to pay the round trip, or a sick bot: no errand",
+            !Has(idle, GoalKind::Errand) && !Has(past, GoalKind::Errand) && !Has(resting, GoalKind::Errand),
+            Summary(idle) + " / " + Summary(past) + " / " + Summary(resting));
+    }
+
     // Riding and training pass the sick gate like any errand: peaceful, and offered when the stop is in the safe area
     Snapshot sickBot = bot;
     sickBot.sickMs = 60000;
@@ -4311,6 +4373,35 @@ inline void OwnStops(std::vector<Check>& checks)
         "near trainer and a map without a route are left out, a nearer map past the allowance is not asked",
         farPlaced.training.walkMinutes == FAR_WALK && journeys == NeedBridge::TRAINER_SEARCHES,
         std::to_string(farPlaced.training.walkMinutes) + " min, " + std::to_string(journeys) + " journeys");
+
+    // Class combat 2 KD4b: a weapon without its rune (the map thread's due) is a trip of its own to the runeforge the
+    // journey reaches, named by the rune; training due with it names the one errand; no due rune, or no route to any
+    // forge, makes none
+    {
+        constexpr std::uint32_t RUNE = 53344;
+        constexpr std::uint32_t FORGE = 190557;
+        auto const runed = [&](Situation situation, bool due, std::uint32_t map)
+        {
+            situation.rune.due = due;
+            situation.rune.target = RUNE;
+            situation.forgesSeen = {{FORGE, -1.0f, false, {map, 5.0f, 0.0f, 0.0f}}};
+            NeedBridge::PlaceRuneStop(situation, bot.position, journey);
+            return situation;
+        };
+        Ranked const rune = Rank(bot, runed(base, true, KALIMDOR_MAP));
+        Ranked const right = Rank(bot, runed(base, false, KALIMDOR_MAP));
+        Ranked const noRoute = Rank(bot, runed(base, true, OUTLAND_MAP));
+        Ranked const withTraining = Rank(bot, runed(filled(base, {training(SPELL_PRICE, true)}), true, KALIMDOR_MAP));
+        Option const* const top = Top(rune);
+        Add(checks,
+            "own stop (KD4b): a weapon that lacks its rune is the trip to the forge the journey reaches; the right "
+            "rune or no route makes none; due training names the trip both share",
+            TopIs(rune, GoalKind::Errand, RUNE, RUNE_REASON) && top->trainerEntry == FORGE &&
+                top->place.map == KALIMDOR_MAP && top->level >= NeedLevel::Pressing && top->peaceful &&
+                !Has(right, GoalKind::Errand) && !Has(noRoute, GoalKind::Errand) &&
+                TopIs(withTraining, GoalKind::Errand, CLASS_TRAINER, TRAINING_REASON) && errands(withTraining) == 1,
+            Summary(rune) + " / " + Summary(right) + " / " + Summary(noRoute) + " / " + Summary(withTraining));
+    }
 
     // The trip of its own: pressing training is offered the trainer 45 minutes and a continent away (no price in
     // experience); a running order with little of its quest left keeps it waiting, the checkpoint takes it; one

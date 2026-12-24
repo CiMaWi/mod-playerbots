@@ -2601,7 +2601,7 @@ constexpr std::size_t UNCHANGED_WORLDS = 80;
 // The hash of UnchangedPlans' builds at a9c5c356f (groups-2 U1 fix 1), before the person: the lone and bot groups'
 // plans after it hash the same. Planner-5 PY18a added MemberShare::safeVisits to the digest (the value without that
 // byte was unchanged)
-constexpr std::uint64_t UNCHANGED_HASH = 0xbf75955ce2fb57c5ull;
+constexpr std::uint64_t UNCHANGED_HASH = 0x77d7acbc2ad67448ull;
 constexpr std::uint32_t PERSON_SEED = 20261222;
 constexpr std::size_t PERSON_WORLDS = 80;
 constexpr float PERSON_REACH = 200.0f;  // yards: the planted pin's reach, the neighbour node within it

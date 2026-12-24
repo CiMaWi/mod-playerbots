@@ -7,10 +7,13 @@
 #include "CarrierToolAction.h"
 
 #include <array>
+#include <string_view>
 
+#include "CastSource.h"
 #include "Playerbots.h"
 #include "PvpTriggers.h"
 #include "SideTypes.h"
+#include "SurvivalPick.h"
 
 namespace
 {
@@ -89,13 +92,15 @@ char const* CarrierToolAction::FindTool(bool isFar)
     bool const moves = bot->isMoving();
     // A cat that dashes is faster as it is
     bool const runs = moves && isFar && !botAI->HasAura("dash", bot);
+    CastSourceScope const castSource(botAI, ESCAPE_PRESS_SOURCE);  // every tool saves the carrier or gets it on
     for (auto const& [ofClass, spell, use, belowHealth] : TOOLS)
     {
         bool const fits = (use == When::Running && runs) || (use == When::Chased && closed && moves) ||
                           (use == When::Hunted && hunted) || (use == When::Closed && closed) ||
                           (use == When::Snared && snared);
         if (ofClass == bot->getClass() && fits && bot->GetHealthPct() < belowHealth && !botAI->HasAura(spell, bot) &&
-            botAI->CanCastSpell(spell, bot))
+            botAI->CanCastSpell(spell, bot) &&
+            !(std::string_view(spell) == "mana shield" && Survival::KeepsManaForIceBlock(bot)))
             return spell;
     }
     return nullptr;
@@ -104,7 +109,7 @@ char const* CarrierToolAction::FindTool(bool isFar)
 bool CarrierToolAction::isUseful()
 {
     _tool = nullptr;
-    if (!PlayerHasFlag::Carries(bot) || bot->IsNonMeleeSpellCast(false))
+    if (!PlayerHasFlag::Carries(bot) || bot->IsNonMeleeSpellCast(false, false, true))
         return false;
     std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
     if (task && task->Tools)
@@ -112,4 +117,8 @@ bool CarrierToolAction::isUseful()
     return _tool;
 }
 
-bool CarrierToolAction::Execute(Event /*event*/) { return _tool && botAI->CastSpell(_tool, bot); }
+bool CarrierToolAction::Execute(Event /*event*/)
+{
+    CastSourceScope const castSource(botAI, ESCAPE_PRESS_SOURCE);
+    return _tool && botAI->CastSpell(_tool, bot);
+}

@@ -635,6 +635,20 @@ inline constexpr char const* GROUP_AIM_QUESTING = "questing";
 // How the act group_aim reads in the bot's state. {quest} stands for the parameter of that name.
 inline constexpr char const* GROUP_AIM_STATE = "making {quest} the party's aim";
 
+// The catalogue's sentence of the act side_order (battlegrounds VB20a), and of its parameters.
+inline constexpr char const* SIDE_ORDER_SENTENCE =
+    "In a battleground, have bots of your side do what the person you are talking to asks: the nearest that fit go.";
+inline constexpr char const* SIDE_ORDER_ORDER =
+    "guard a place, take it, help there, come with the person, or free: take their last order back.";
+inline constexpr char const* const SIDE_ORDER_WORDS[] = {"guard", "take", "help", "come", "free"};
+inline constexpr char const* SIDE_ORDER_PLACE =
+    "A place of this battleground by its name, or here: where the person is.";
+inline constexpr char const* SIDE_ORDER_HERE = "here";
+inline constexpr char const* SIDE_ORDER_NUMBER = "How many bots are asked for.";
+
+// How the act side_order reads in the bot's state. {order}, {place} stand for the parameters of that name.
+inline constexpr char const* SIDE_ORDER_STATE = "passing on the order to {order}: {place}";
+
 // The catalogue's sentence of the act share_quest.
 inline constexpr char const* SHARE_QUEST_SENTENCE = "Share a quest of your log with your group.";
 
@@ -1035,9 +1049,10 @@ inline constexpr char const* DETAIL_LEADS[] = {
 // ---------------------------------------------------------------------------------------------
 namespace Places
 {
-// One observation of a turn that answers a player's line in guild chat or a channel; the bridge itself words such a
-// line as said to the bot.
+// One observation of a turn that answers a player's line in guild or battleground chat or a channel; the bridge itself
+// words such a line as said to the bot.
 inline constexpr char const* GUILD = "It was said in guild chat.";
+inline constexpr char const* BATTLEGROUND = "It was said in battleground chat.";
 inline constexpr char const* GENERAL = "It was said in the General channel.";
 inline constexpr char const* TRADE = "It was said in the Trade channel.";
 inline constexpr char const* LOCAL_DEFENSE = "It was said in the LocalDefense channel.";
@@ -1320,7 +1335,7 @@ struct WhereService
     char const* What;
     std::array<char const*, 5> Asked;
 };
-inline constexpr std::array<WhereService, 12> WHERE_SERVICES = {{
+inline constexpr std::array<WhereService, 14> WHERE_SERVICES = {{
     {"vendor", {"vendor", "vendors", "merchant", "shop", "trader"}},
     {"bag vendor", {"bag vendor", "bags", "bag", "", ""}},
     {"repairs", {"repairs", "repair", "armorer", "", ""}},
@@ -1333,6 +1348,8 @@ inline constexpr std::array<WhereService, 12> WHERE_SERVICES = {{
     {"quest giver", {"quest giver", "quest givers", "quests", "", ""}},
     {"stable master", {"stable master", "stables", "stable", "", ""}},
     {"crafting station", {"", "", "", "", ""}},
+    {"guild master", {"guild master", "guild charter", "tabard designer", "", ""}},
+    {"guild vault", {"", "", "", "", ""}},
 }};
 
 // The who, what and zone topics (LC18b, BridgeLookupRules.h): who a person is, what an item or a quest is, what a land

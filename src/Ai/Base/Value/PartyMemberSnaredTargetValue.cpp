@@ -26,7 +26,7 @@ public:
         if (unit->GetMapId() != botAI->GetBot()->GetMapId())
             return false;
 
-        if (!botAI->GetBot()->IsWithinLOSInMap(unit))
+        if (!PartyMemberValue::CastSees(botAI->GetBot(), unit))
             return false;
 
         return botAI->IsMovementImpaired(unit) && !botAI->HasAnyAuraOf(unit, "stealth", "prowl", nullptr);

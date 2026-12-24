@@ -11,7 +11,6 @@
 
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
-#include "LeapLandingRules.h"
 #include "Log.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
@@ -20,6 +19,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "PvpTestCounters.h"
+#include "PvpValues.h"
 #include "ServerFacade.h"
 #include "Unit.h"
 
@@ -78,158 +78,138 @@ bool StepNaturalTurn(Player* bot, TurnBotState& state, uint32 nowMs)
         bot->SetOrientation(out.Orientation);
 
     // As the snap: no packet while rooted
-    if (!bot->IsRooted())
+    if (out.Packet && !bot->IsRooted())
     {
-        if (out.Spline)
-            bot->SetFacingTo(out.SplineRad);
-
-        if (out.Packet)
-        {
-            PerfMonitorScope scope(
-                PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalTurn::Packet") : nullptr);
-            bot->SendMovementFlagUpdate(true);
-        }
+        PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalTurn::Packet")
+                                                        : nullptr);
+        bot->SendMovementFlagUpdate(true);
     }
 
     return state.Active();
 }
 
-// G2a: face the target the natural way where NaturalFacingHere says so, else the instant snap (as before; also for a
-// moving bot, whose path sets its facing; there the "set facing" action waits for the bot to stand, 13e-polish, so only
-// a cast or a swing on the move snaps). A turn under way to the same object goes on; anything else starts a new
-// one from the bot's orientation now. A bot without control (stunned, feared in place) gets the snap too: the stepper
-// stops a turn there, and a refused cast would only be retried every CastRetryMs. True when the target is inside the
-// core's 180-degree spell arc (Spell.cpp CheckCast), so a cast may go ahead while the turn finishes.
-bool PlayerbotAI::FaceTarget(WorldObject* target, TurnSnapSite site)
+namespace
 {
-    if (!target)
+// A point's or an orientation's direction turn belongs to its caller; no guid has this high part
+uint64 DirectionKeyOf(TurnGoal const& goal, TurnSnapSite site)
+{
+    constexpr uint64 noGuid = uint64(1) << 63;
+    return goal.Target ? goal.Target->GetGUID().GetRawValue() : noGuid | static_cast<uint64>(site);
+}
+
+// A new turn of the bot's: planned from the orientation it has now, stepped from the next update on
+TurnPlan PlanTurnNow(Player const* bot, TurnBotState& state, float goalRad, uint32 nowMs)
+{
+    TurnRefreshRules(state.Params, sPlayerbotAIConfig.NaturalFacing);
+    return PlanTurn(state.Params, bot->GetOrientation(), goalRad, nowMs,
+                    TurnHash(bot->GetGUID().GetCounter(), nowMs, state.Turns));
+}
+}  // namespace
+
+// The one door through which a fighting bot turns (VP24), to an object, a point or a direction (TurnGoal). TurnWayOf
+// says how: not at all (stunned; a hidden enemy player), with the natural flick (G2a, where NaturalFacingHere says
+// so), or at once. A flick under way to the same goal goes on, anything else starts a new one. The answer: whether a
+// cast that needs the goal may go now. For an object that is the core's 180-degree arc (Spell.cpp CheckCast), so the
+// cast may go while the flick finishes; for a direction the end of its flick, and at once for a bot that cannot turn
+// (CF.194: its leap goes the way it faces). While a direction turn waits for its cast, a turn to an object leaves it
+// alone (TurnDirectionHolds). A direction that is not reached within TURN_DIRECTION_GIVE_UP_MS is written at once.
+bool PlayerbotAI::Face(TurnGoal const& goal, TurnSnapSite site)
+{
+    if (goal.NeedsTarget() && !goal.Target)
         return false;
 
     uint32 const nowMs = getMSTime();
-    if (bot->isMoving() || bot->HasUnitState(UNIT_STATE_LOST_CONTROL) || !NaturalFacingHere(this, nowMs))
+    bool const isObject = goal.What == TurnGoal::Kind::Object;
+    Unit const* const unit = goal.Target ? goal.Target->ToUnit() : nullptr;
+    TurnFacts facts;
+    facts.Controlled = bot->HasUnitState(UNIT_STATE_CONTROLLED);
+    facts.Hidden = unit && IsHiddenEnemyPlayer(bot, unit);
+    facts.Airborne = bot->HasUnitState(UNIT_STATE_LOST_CONTROL);
+    facts.Moving = bot->isMoving();
+    facts.Here = NaturalFacingHere(this, nowMs);
+    TurnWay const way = TurnWayOf(facts);
+    if (way == TurnWay::Keep)
+    {
+        if (!isObject && tactics->turnState)
+            TurnDirectionEnd(*tactics->turnState);
+
+        return !isObject || (!facts.Hidden && bot->HasInArc(static_cast<float>(M_PI), goal.Target));
+    }
+
+    float const bearing = goal.Target                          ? bot->GetAngle(goal.Target)
+                          : goal.What == TurnGoal::Kind::Point ? bot->GetAngle(goal.X, goal.Y)
+                                                               : 0.0f;
+    float const goalRad = goal.GoalRad(bearing);
+    // Why and from where the bot snapped, so a run can attribute its half turns (LOG_TRACE's arguments are lazy)
+    auto const snap = [&](char const* why)
     {
         if (tactics->turnState)
         {
             tactics->turnState->Stop();
             ++tactics->turnState->Snaps;
+            // A leap goes now: an earlier attempt holds nothing
+            if (!isObject)
+                TurnDirectionEnd(*tactics->turnState);
         }
 
         PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalTurn::Snap")
                                                         : nullptr);
-        // G2a measurement (13e-decide): why and from where the bot snapped, so a run can attribute instant 180s. The
-        // why is the branch's cause: natural facing off here snaps whatever else holds, else moving, else no control
-        // (read only for the trace line: LOG_TRACE's arguments are lazy)
-        auto const why = [this, nowMs]()
-        {
-            return !NaturalFacingHere(this, nowMs) ? TurnSnapWhy::NotHere
-                   : bot->isMoving()               ? TurnSnapWhy::Moving
-                                                   : TurnSnapWhy::NoControl;
-        };
         LOG_TRACE("playerbots", "Turn: {} snaps {} deg to {} ({}, {}), at {} ms", bot->GetName(),
-                  static_cast<int32>(
-                      std::fabs(TurnDelta(bot->GetOrientation(), bot->GetAngle(target))) / TURN_RAD_PER_DEG + 0.5f),
-                  target->GetName(), TurnSnapWhyName(why()), TurnSnapSiteName(site), nowMs);
-        ServerFacade::instance().SetFacingTo(bot, target);
+                  static_cast<int32>(std::fabs(TurnDelta(bot->GetOrientation(), goalRad)) / TURN_RAD_PER_DEG + 0.5f),
+                  goal.Target ? goal.Target->GetName() : "a direction", why, TurnSnapSiteName(site), nowMs);
+        ServerFacade::instance().SetFacingTo(bot, goalRad);
         return true;
+    };
+    if (way == TurnWay::Instant)
+        return snap(TurnSnapWhyName(!facts.Here    ? TurnSnapWhy::NotHere
+                                    : facts.Moving ? TurnSnapWhy::Moving
+                                                   : TurnSnapWhy::NoControl));
+
+    TurnBotState& state = tactics->GetTurnState();
+    uint64 const key = DirectionKeyOf(goal, site);
+    if (isObject)
+    {
+        if ((state.Turning() && state.TargetGuid == key) || TurnDirectionHolds(state, nowMs))
+            return bot->HasInArc(static_cast<float>(M_PI), goal.Target);
+    }
+    else
+    {
+        switch (TurnDirectionNext(state, key, bot->GetOrientation(), goalRad, nowMs))
+        {
+            case TurnDirectionStep::Wait:
+                return false;
+            case TurnDirectionStep::Ready:
+                TurnDirectionEnd(state);
+                return true;
+            case TurnDirectionStep::Snap:
+                return snap("gave up");
+            case TurnDirectionStep::Turn:
+                break;
+        }
     }
 
     PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalTurn::Face")
                                                     : nullptr);
-    TurnBotState& state = tactics->GetTurnState();
-    uint64 const targetGuid = target->GetGUID().GetRawValue();
-    // A direction turn that holds (blink back's 180 before its cast, TurnDirectionHolds) is not turned back: the
-    // orientation stays, the answer is the arc's
-    if ((!state.Turning() || state.TargetGuid != targetGuid) && !TurnDirectionHolds(state, nowMs))
-    {
-        TurnRefreshRules(state.Params, sPlayerbotAIConfig.NaturalFacing);
-        float const targetRad = bot->GetAngle(target);
-        TurnPlan const plan = PlanTurn(state.Params, bot->GetOrientation(), targetRad, nowMs,
-                                       TurnHash(bot->GetGUID().GetCounter(), nowMs, state.Turns));
-        state.Begin(plan, targetGuid, nowMs);
-        if (plan.Leg.Spline && !bot->IsRooted())
-            bot->SetFacingTo(plan.Leg.Goal());
+    TurnPlan const plan = PlanTurnNow(bot, state, goalRad, nowMs);
+    if (isObject)
+        state.Begin(plan, key, nowMs);
+    else
+        TurnDirectionBegin(state, plan, key, nowMs);
 
-        tactics->SetNaturalPreGate(true);
-        CountTactic(TacticCounter::TurnFlicks);
-        LOG_TRACE("playerbots",
-                  "Turn: {} turns {} deg to {} in {} ms ({}), error {:.1f} deg, correction in {} ms (0: none), "
-                  "skill {}, at {} ms",
-                  bot->GetName(), state.LastTurnDeg, target->GetName(), plan.Leg.DurMs,
-                  plan.Leg.Keyboard ? "keyboard" : (plan.Leg.Spline ? "spline" : "flick"), state.LastErrorDeg,
-                  plan.Correct ? plan.CorrectDelayMs : 0u, GetPvpSkill(), nowMs);
-    }
-
-    return bot->HasInArc(static_cast<float>(M_PI), target);
+    tactics->SetNaturalPreGate(true);
+    CountTactic(TacticCounter::TurnFlicks);
+    LOG_TRACE("playerbots",
+              "Turn: {} turns {} deg to {} ({}) in {} ms ({}), error {:.1f} deg, correction in {} ms (0: none), "
+              "skill {}, at {} ms",
+              bot->GetName(), state.LastTurnDeg, goal.Target ? goal.Target->GetName() : "a direction",
+              TurnSnapSiteName(site), plan.Leg.DurMs, plan.Leg.Keyboard ? "keyboard" : "flick", state.LastErrorDeg,
+              isObject && plan.Correct ? plan.CorrectDelayMs : 0u, GetPvpSkill(), nowMs);
+    return isObject && bot->HasInArc(static_cast<float>(M_PI), goal.Target);
 }
 
-// G2a: a direction turn before a cast that goes the way the bot faces (NaturalTurn.h TurnDirectionNext). Where
-// NaturalFacingHere says so and the bot stands in control, a natural turn to the target's angle plus offsetRad (no
-// correction: a direction, not an object) and false until its flick is over, so the caller waits; while it holds,
-// FaceTarget and "set facing" turn nothing back (TurnDirectionHolds). An attempt whose turns cannot finish within
-// TURN_DIRECTION_GIVE_UP_MS (someone else turns the bot back) takes the instant write. Else the instant orientation
-// write as before (no packet) and true.
 bool NaturalTurnForCast(PlayerbotAI* botAI, Unit* target, float offsetRad)
 {
-    Player* const bot = botAI->GetBot();
-    uint32 const nowMs = getMSTime();
-    // CF.194 (N1): a stunned, feared or confused bot cannot turn; the cast goes the way it faces
-    if (!LeapLanding::TurnsFirst(bot->HasUnitState(UNIT_STATE_CONTROLLED)))
-    {
-        if (sPlayerbotAIConfig.NaturalFacing.Enable)
-            TurnDirectionEnd(botAI->GetTactics().GetTurnState());
-        return true;
-    }
-    if (bot->isMoving() || bot->HasUnitState(UNIT_STATE_LOST_CONTROL) || !NaturalFacingHere(botAI, nowMs))
-    {
-        if (sPlayerbotAIConfig.NaturalFacing.Enable)
-            TurnDirectionEnd(
-                botAI->GetTactics().GetTurnState());  // the cast goes now: an earlier attempt holds nothing
-
-        bot->SetOrientation(bot->GetAngle(target) + offsetRad);
-        return true;
-    }
-
-    TurnBotState& state = botAI->GetTactics().GetTurnState();
-    uint64 const key = target->GetGUID().GetRawValue();
-    float const goalRad = TurnWrap(bot->GetAngle(target) + offsetRad);
-    TurnDirectionStep const step = TurnDirectionNext(state, key, bot->GetOrientation(), goalRad, nowMs);
-    if (step == TurnDirectionStep::Wait)
-        return false;
-
-    if (step == TurnDirectionStep::Ready || step == TurnDirectionStep::Snap)
-    {
-        if (step == TurnDirectionStep::Snap)
-        {
-            state.Stop();
-            ++state.Snaps;
-            bot->SetOrientation(goalRad);
-            LOG_TRACE("playerbots", "Turn: {} gives up a turn to {} deg off {} after {} ms, instant, at {} ms",
-                      bot->GetName(), static_cast<int32>(offsetRad / TURN_RAD_PER_DEG + 0.5f), target->GetName(),
-                      nowMs - state.DirectionSinceMs, nowMs);
-        }
-
-        TurnDirectionEnd(state);
-        return true;
-    }
-
-    PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalTurn::Direction")
-                                                    : nullptr);
-    TurnRefreshRules(state.Params, sPlayerbotAIConfig.NaturalFacing);
-    TurnPlan const plan = PlanTurn(state.Params, bot->GetOrientation(), goalRad, nowMs,
-                                   TurnHash(bot->GetGUID().GetCounter(), nowMs, state.Turns));
-    TurnDirectionBegin(state, plan, key, nowMs);
-    if (plan.Leg.Spline && !bot->IsRooted())
-        bot->SetFacingTo(plan.Leg.Goal());
-
-    botAI->GetTactics().SetNaturalPreGate(true);
-    botAI->CountTactic(TacticCounter::TurnFlicks);
-    LOG_TRACE(
-        "playerbots",
-        "Turn: {} turns {} deg to {} deg off {} in {} ms ({}), error {:.1f} deg, no correction, skill {}, at {} ms",
-        bot->GetName(), state.LastTurnDeg, static_cast<int32>(offsetRad / TURN_RAD_PER_DEG + 0.5f), target->GetName(),
-        plan.Leg.DurMs, plan.Leg.Keyboard ? "keyboard" : (plan.Leg.Spline ? "spline" : "flick"), state.LastErrorDeg,
-        botAI->GetPvpSkill(), nowMs);
-    return false;
+    return botAI->Face(TurnGoal::OffFrom(target, offsetRad), TurnSnapSite::Leap);
 }
 
 bool NaturalDirectionTurnHolds(PlayerbotAI* botAI)

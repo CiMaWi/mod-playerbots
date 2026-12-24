@@ -10,6 +10,7 @@
 #include "GenericSpellActions.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "Ward.h"
 
 class PlayerbotAI;
 
@@ -198,7 +199,13 @@ DEBUFF_ENEMY_ACTION(CastVampiricTouchOnAttackerAction, "vampiric touch");
 DEBUFF_CHECKISOWNER_ACTION(CastDevouringPlagueAction, "devouring plague");
 DEBUFF_ACTION(CastHexOfWeaknessAction, "hex of weakness");
 BUFF_ACTION(CastShadowguardAction, "shadowguard");
-HEAL_ACTION(CastDesperatePrayerAction, "desperate prayer");
+// Against players a priest in Shadowform, which refuses the prayer, leaves the form for it (PvP survival VR18)
+class CastDesperatePrayerAction : public CastHealingSpellAction
+{
+public:
+    CastDesperatePrayerAction(PlayerbotAI* botAI) : CastHealingSpellAction(botAI, "desperate prayer") {}
+    bool Execute(Event event) override;
+};
 SPELL_ACTION_U(CastStarshardsAction, "starshards",
                (AI_VALUE2(uint8, "mana", "self target") > 50 && AI_VALUE(Unit*, "current target") &&
                 AI_VALUE2(float, "distance", "current target") > 15.0f));
@@ -234,11 +241,11 @@ public:
 // KC13e-1: the channel at a hostile target (the heal on a friend stays CastPenanceOnPartyAction)
 SPELL_ACTION(CastPenanceAction, "penance");
 
-// KC13e-1: the shield on the main tank; Weakened Soul stops it, the core refuses it
-class CastPowerWordShieldOnMainTankAction : public BuffOnMainTankAction
+// KC13e-1: the shield on the main tank, against players on the ward (VR15); Weakened Soul stops it, the core refuses it
+class CastPowerWordShieldOnMainTankAction : public BuffOnWardAction
 {
 public:
-    CastPowerWordShieldOnMainTankAction(PlayerbotAI* botAI) : BuffOnMainTankAction(botAI, "power word: shield") {}
+    CastPowerWordShieldOnMainTankAction(PlayerbotAI* botAI) : BuffOnWardAction(botAI, "power word: shield", false) {}
 
     bool isUseful() override;
 };

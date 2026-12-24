@@ -57,7 +57,6 @@ public:
     Player* CreateRandomBot(WorldSession* session, uint8 cls,
                             std::unordered_map<NameRaceAndGender, std::vector<std::string>>& names, uint8 race = 0);
     static void CreateRandomBots();
-    static std::string const CreateRandomGuildName();
     static uint32 CalculateTotalAccountCount();
     static uint32 CalculateAvailableCharsPerAccount();
     // GP20: whether a Death Knight may be made (PopulationPolicy::DeathKnightMayBeMade over Playerbots.
@@ -69,15 +68,14 @@ public:
 
     // Arena team management
     static void AssignBotToArenaTeam(Player* bot);
+    // Whether the bot joins or founds a world team: in a living world only one that likes it (TraitRules::LikesArena)
+    static bool WantsArenaTeam(Player* bot);
     // Both levels are in the same arena bracket (a team can only queue when all its members are in the captain's)
     static bool SameArenaBracket(uint8 level, uint8 otherLevel);
     static void DeleteBotArenaTeams();
-    static uint32 GetBotArenaTeamCount(ArenaType type);
-    // World thread: the team is in the bot arena team registry (the joins and the formation fill it)
-    static bool IsRegisteredBotArenaTeam(uint8 type, uint32 teamId);
-    // World thread: a 2v2 team of captain and partner (online or not), founded by an online bot, which leaves it at
-    // once unless it is the captain. Not in the bot arena team registry (main's ladder pool). Returns the team id or 0
-    static uint32 CreatePairArenaTeam(Player* founder, ObjectGuid captain, ObjectGuid partner);
+    // World thread: a ladder team of these members (online or not), the first its captain, founded by an online bot,
+    // which leaves it at once unless it is the captain. nullptr when it failed
+    static ArenaTeam* CreateLadderTeam(Player* founder, uint8 type, std::vector<ObjectGuid> const& members);
     // World thread, Playerbots.ArenaTeam.Seed.Enable: a complete team that never played gets its seeded rating, its
     // members' personal ratings and MMR follow; true when it did (the team is saved)
     static bool SeedTeamRating(ArenaTeam* team);
@@ -110,8 +108,6 @@ private:
     static std::string GetLocalizedNameSelector(bool localized, std::string const& column);
 
     static inline std::vector<std::string> _availableArenaTeamNames;
-    static inline std::map<ArenaType, std::vector<uint32>> _botArenaTeamRegistry;
-    static inline std::map<ArenaType, uint32> _configTargets;
     // Whether the name table has a column for the default DBC locale
     static inline std::atomic<bool> _guildNamesLocalized{false};
     static inline std::atomic<bool> _arenaTeamNamesLocalized{false};

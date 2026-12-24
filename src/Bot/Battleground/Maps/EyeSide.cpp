@@ -25,6 +25,8 @@ constexpr std::array<Point, EY_POINTS_MAX> TOWERS = {Point{2044.173f, 1727.503f}
                                                      Point{2286.245f, 1404.683f}, Point{2284.720f, 1728.457f}};
 // Points a second from 0 to 4 towers (BG_EY_TickPoints every two seconds)
 constexpr std::array<float, EY_POINTS_MAX + 1> INCOME = {0.0f, 0.5f, 1.0f, 2.5f, 5.0f};
+// A flag a minute is worth as much as a tower or two
+constexpr float FLAGS_COUNT = 1.6f;
 // A tower is worth this much of a detour for each enemy known there less than at another
 constexpr float YARDS_PER_FOE = 60.0f;
 
@@ -34,14 +36,20 @@ MapRules EyeRules()
     rules.Middle = STAND;
     rules.AssaultSeconds = 0.0f;  // heads turn a tower
     rules.PlacesForFlag = 2;
+    rules.MiddleHands = 5;
+    rules.QuietGuards = 1;
+    rules.Reliefs = 0;
+    rules.Yields = 2;
+    rules.GoesOn = true;
+    rules.Groups = 3;
     rules.RideOn = 1;
     return rules;
 }
 
-class EyeSide : public MapSide
+class EyeSide : public BattlegroundSide
 {
 public:
-    EyeSide() : MapSide(EyeRules()) {}
+    EyeSide() : BattlegroundSide(EyeRules()) {}
 
     bool Watch(Battleground const& bg, uint32 nowMs) override
     {
@@ -69,7 +77,7 @@ public:
         state.Flags.push_back(ReadFlag(match, team));
         return AimForPlaces(static_cast<float>(bg.GetTeamScore(team)),
                             static_cast<float>(bg.GetTeamScore(Battleground::GetOtherTeamId(team))),
-                            static_cast<float>(BG_EY_MAX_TEAM_SCORE), INCOME, held);
+                            static_cast<float>(BG_EY_MAX_TEAM_SCORE), INCOME, held, FLAGS_COUNT);
     }
 
     MapRules Decide(TeamId team, Aim const& /*aim*/, SideState& state) override
@@ -78,6 +86,15 @@ public:
         if (flag.CarriedBy == Side::Us)
             flag.CarryTo = SafestTower(state, flag.At);
         return _rules[team];
+    }
+
+    std::vector<Landmark> Landmarks(TeamId /*team*/) const override
+    {
+        return {{"bg_place_fel_reaver", "Fel Reaver", TOWERS[POINT_FEL_REAVER]},
+                {"bg_place_blood_elf", "Blood Elf", TOWERS[POINT_BLOOD_ELF]},
+                {"bg_place_draenei_ruins", "Draenei Ruins", TOWERS[POINT_DRAENEI_RUINS]},
+                {"bg_place_mage_tower", "Mage Tower", TOWERS[POINT_MAGE_TOWER]},
+                {"bg_place_middle", "middle", STAND}};
     }
 
 private:

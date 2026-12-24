@@ -109,6 +109,19 @@ public:
     CastBlindAction(PlayerbotAI* botAI) : CastDebuffSpellAction(botAI, "blind") {}
 };
 
+// The hold rows' pair (KC.203): on the extra enemy of `cc target`. The plain ones go to the bot's own target
+class CastBlindCcAction : public CastCrowdControlSpellAction
+{
+public:
+    CastBlindCcAction(PlayerbotAI* botAI) : CastCrowdControlSpellAction(botAI, "blind") {}
+};
+
+class CastGougeCcAction : public CastCrowdControlSpellAction
+{
+public:
+    CastGougeCcAction(PlayerbotAI* botAI) : CastCrowdControlSpellAction(botAI, "gouge") {}
+};
+
 class CastBladeFlurryAction : public CastBuffSpellAction
 {
 public:

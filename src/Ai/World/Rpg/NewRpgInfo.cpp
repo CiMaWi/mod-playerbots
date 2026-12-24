@@ -150,6 +150,9 @@ std::string NewRpgInfo::ToString(HeldTrip const* trip)
             out << "DO_JOIN";
             out << "\nasker: " << arg.asker << "\ndeadline: " << arg.deadline
                 << "\njoined: " << arg.joined;
+            if (arg.meet)
+                out << "\nguild meeting: " << arg.meet->guild << " at " << arg.meet->start
+                    << (arg.meet->arrived ? ", there" : ", on the way");
         }
         else if constexpr (std::is_same_v<T, Travel>)
         {

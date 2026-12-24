@@ -30,6 +30,11 @@ constexpr float GHOST_LOOK_YARDS = 60.0f;
 constexpr float ARRIVE_YARDS = 3.0f;
 constexpr float GRAVE_SEARCH_YARDS = 20.0f;
 constexpr std::uint32_t UNCLEAR_WAIT_SECONDS = 30;
+// World PvP WP61: the same wait where only enemy players keep every point near the corpse from being clear [E]. Longer
+// than a flag lasts after the wish has gone (PvpFlag.cpp asserts it), for once the ghost's own flag is down their reach
+// is shorter; a test's shortgiveup shortens it
+constexpr std::uint32_t PLAYER_WAIT_SECONDS = 330;
+constexpr std::uint32_t PLAYER_WAIT_SHORT = 12;
 // AW50: how long a ghost keeps its waiting point before a better one may replace it (MovesOn; tuning: half the wait,
 // so within it the point changes at most once after the first choice)
 constexpr std::uint32_t POINT_HOLD_SECONDS = 15;
@@ -49,14 +54,6 @@ constexpr float RISE_HEALTH_PCT = 50.0f;
 constexpr std::uint32_t GRAVE_DANGER_WAIT_SECONDS = 60;
 static_assert(GRAVE_DANGER_WAIT_SECONDS >= UNCLEAR_WAIT_SECONDS, "the danger wait ends after the wait for a point");
 
-// World PvP's answer for a corpse an enemy player stands at (a fact here, AW.12)
-enum class PlayerHold : std::uint8_t
-{
-    None,
-    Wait,
-    Healer
-};
-
 // What the rule knows of a dead bot (INTERFACE.md §3.4, the table of facts)
 struct DeadFacts
 {
@@ -65,10 +62,9 @@ struct DeadFacts
     std::uint32_t ghostSeconds = 0;  // the smaller of the seconds since the death and since the login
     bool corpseHere = true;          // a corpse on the ghost's map
     float corpseYards = 0.0f;
-    bool reclaimHere = false;       // the core's distance test of a reclaim passes here
-    std::uint32_t deathsInRow = 1;  // 1 for a first death
-    bool ownedByPlayer = false;     // the bot's master is a real player
-    PlayerHold playerHold = PlayerHold::None;
+    bool reclaimHere = false;          // the core's distance test of a reclaim passes here
+    std::uint32_t deathsInRow = 1;     // 1 for a first death
+    bool ownedByPlayer = false;        // the bot's master is a real player
     bool leaderAtCorpse = false;       // the living leader stands within RISE_YARDS of the corpse
     bool atLeader = false;             // within spell distance of it
     bool leaderDown = false;           // the real player leading the bot lies dead near it
@@ -76,12 +72,13 @@ struct DeadFacts
     SafePoint best;                    // the search around the corpse; filled within GHOST_LOOK_YARDS
     bool atBest = false;               // within ARRIVE_YARDS of best
     std::uint32_t unclearSeconds = 0;  // since the first look without a clear point, 0 for none
-    bool corpseWalkFailed = false;     // the walk to the corpse or the point could not start this tick
-    bool healerChosen = false;         // this death already took the healer's way
-    bool dangerHealer = false;         // AS.64: and took it at the danger wait's end (the memo's cause grave_danger)
-    bool boundTaken = false;           // AW50: this death already took the bound's steps where no way was left
-    bool lookedAround = false;  // AW50: a look of this death had every candidate in view or was made at the corpse
-    bool winnerRises = false;   // AW50, Addendum 3: this look's search found a point to rise at now (WinnerRises)
+    std::uint32_t playerWaitSeconds = PLAYER_WAIT_SECONDS;
+    bool corpseWalkFailed = false;  // the walk to the corpse or the point could not start this tick
+    bool healerChosen = false;      // this death already took the healer's way
+    bool dangerHealer = false;      // AS.64: and took it at the danger wait's end (the memo's cause grave_danger)
+    bool boundTaken = false;        // AW50: this death already took the bound's steps where no way was left
+    bool lookedAround = false;      // AW50: a look of this death had every candidate in view or was made at the corpse
+    bool winnerRises = false;       // AW50, Addendum 3: this look's search found a point to rise at now (WinnerRises)
     bool graveKnown = true;
     bool atGravePoint = false;  // AW33b: within GRAVE_SEARCH_YARDS of the grave's point (planar), where it revives
     bool healerInRange = false;
@@ -237,10 +234,11 @@ inline bool TakeableAtRise(PointAnswer const& answer, double worth)
 
 // AS.64: at the danger wait's end the body is the less bad of two deadly places where the bot, rising at half health,
 // outlives what reaches the point by its own worth: the point in view and its weight below W x sqrt(0.5), the take's
-// test at the rise's health without the reserve (1.41 at the start worth: one ordinary creature up to a level above)
+// test at the rise's health without the reserve (1.41 at the start worth: one ordinary creature up to a level above).
+// WP61: nor here beside a player the bot keeps away from
 inline bool SurvivesAtRise(PointAnswer const& answer, double worth)
 {
-    return answer.inView && answer.weight < Strength(worth, 0, RISE_HEALTH_PCT);
+    return answer.inView && !answer.players && answer.weight < Strength(worth, 0, RISE_HEALTH_PCT);
 }
 
 // A step of the corpse's way; of the healer's way (a step of the bound has the reason wait_ended); a revive
@@ -319,6 +317,28 @@ inline DeadFacts AfterWalkFailed(DeadFacts facts, DeadStep const& last)
     return facts;
 }
 
+// World PvP WP61: a ghost whose walk to the point it would wait at does not get there (a ledge) waits for the players
+// at its corpse as well where it stands, once the reclaim reaches from there; on the healer's way it would pay for a
+// few yards
+constexpr bool WaitsWhereItStands(DeadFacts const& facts, DeadStep const& last)
+{
+    return last == DeadStep{DeadAct::WalkPoint, DeadReason::NoClearPoint} && facts.best.onlyPlayers &&
+           facts.reclaimHere;
+}
+
+// The facts such a ghost is asked again with: its own place is the kept point
+inline DeadFacts StandingAtPoint(DeadFacts facts, float x, float y, float z)
+{
+    facts.best.x = x;
+    facts.best.y = y;
+    facts.best.z = z;
+    facts.best.index = -1;
+    facts.best.answer = facts.own;
+    facts.best.clear = facts.own.clear && facts.own.inView;
+    facts.atBest = true;
+    return facts;
+}
+
 // AS33 (AS32 fault 6): MovementAction::MoveTo seeks its path only to the map's height under the target
 // (SearchForBestPath), and finds none at a corpse off the mesh (in a hole of it, as at the Kolkar pools: the corpse
 // half a yard above that height, every probe the same height), even where the walk's own path search reaches the
@@ -350,11 +370,11 @@ constexpr bool ReachesCorpse(bool pathFound, float endCorpseYards)
 
 // AW50, no way left (rule line 2): a closed healer's way, a failed walk out of the reclaim's reach (Addendum 3; was
 // beyond GHOST_LOOK_YARDS, which it implies: within the reach the ghost can still rise where it stands), not a player's
-// bot and no enemy player's hold that asks for the healer. Nothing the wait depends on changes during the death: the
-// grave and its healer are fixed, and a path search from the same place gives the same answer
+// bot. Nothing the wait depends on changes during the death: the grave and its healer are fixed, and a path search from
+// the same place gives the same answer
 constexpr bool NoWayLeft(DeadFacts const& facts)
 {
-    return ClosedRise(facts) && WalkFailed(facts) && !facts.reclaimHere && facts.playerHold != PlayerHold::Healer;
+    return ClosedRise(facts) && WalkFailed(facts) && !facts.reclaimHere;
 }
 
 // The healer's way (rule line 3): wait without a grave; at the grave's point the healer's revive or a wait for one;
@@ -408,19 +428,17 @@ inline DeadStep NextOfDead(DeadFacts const& facts)
                                                                         : step;
     }
     // 3. The healer's way, kept once chosen. Closed for this death while the corpse lies here and its grave had no
-    // healer (AW30b) or (AW38a) lies in ground deadly for the bot as that revive leaves it. On either closure an enemy
-    // player's hold that asks for the healer waits as line 4 does; a walk that cannot start waits at the grave
-    // without a healer, on the danger closure alone where the ghost stands (tried again next tick); the corpse's way
-    // follows. AW38a: a second death in a row at a corpse in deadly ground takes an open way (a player would). AS.64:
-    // the healer taken at the danger wait's end (line 8) is kept for the death, also beyond GHOST_LOOK_YARDS
+    // healer (AW30b) or (AW38a) lies in ground deadly for the bot as that revive leaves it. On either closure a walk
+    // that cannot start waits at the grave without a healer, on the danger closure alone where the ghost stands (tried
+    // again next tick); the corpse's way follows. AW38a: a second death in a row at a corpse in deadly ground takes an
+    // open way (a player would). AS.64: the healer taken at the danger wait's end (line 8) is kept for the death, also
+    // beyond GHOST_LOOK_YARDS
     bool const healerClosed = facts.graveWithoutHealer && facts.corpseHere;
     bool const dangerClosed = facts.graveGround == Ground::Deadly && facts.corpseHere;
     if (healerClosed || dangerClosed)
     {
         if (dangerClosed && facts.dangerHealer)
             return HealerWayStep(facts, DeadReason::GraveDanger);
-        if (facts.playerHold == PlayerHold::Healer)
-            return {DeadAct::Wait, DeadReason::Player};
         if (WalkFailed(facts))
             return healerClosed ? DeadStep{DeadAct::WaitGrave, DeadReason::NoHealer}
                                 : DeadStep{DeadAct::Wait, DeadReason::NoPath};
@@ -436,18 +454,13 @@ inline DeadStep NextOfDead(DeadFacts const& facts)
         else if (facts.deathsInRow >= ROW_DEADLY_AT && facts.corpseGround == Ground::Deadly && !facts.ownedByPlayer &&
                  !facts.leaderAtCorpse)
             healer = DeadReason::DeadlyGround;
-        else if (facts.playerHold == PlayerHold::Healer)
-            healer = DeadReason::CorpseCamped;
         else if (WalkFailed(facts))
             healer = DeadReason::NoPath;
         if (facts.healerChosen || healer != DeadReason::None)
             return HealerWayStep(facts, healer);
     }
-    // 4. An enemy player at the corpse
-    if (facts.playerHold == PlayerHold::Wait)
-        return {DeadAct::Wait, DeadReason::Player};
-    // 5. The leader at the corpse: the group is its support
-    if (facts.leaderAtCorpse)
+    // 5. The leader at the corpse: the group is its support, but not against a player the bot keeps away from (WP61)
+    if (facts.leaderAtCorpse && !facts.best.playerReaches)
         return facts.atLeader && facts.reclaimHere ? RiseUnlessLeaderDown(facts, DeadReason::Leader)
                                                    : DeadStep{DeadAct::WalkPoint, DeadReason::Leader};
     // 6. Too far to see what stands at the corpse
@@ -479,11 +492,15 @@ inline DeadStep NextOfDead(DeadFacts const& facts)
     // wait's step goes on, as only the kept point's hold keeps the ghost from it, and the hold ends within
     // POINT_HOLD_SECONDS; only then the exits. AS.64: on the danger closure the wait lasts GRAVE_DANGER_WAIT_SECONDS
     // on its clock; then the body where the bot outlives its rise at the best point (SurvivesAtRise) at a first death
-    // in a row (ROW_DEADLY_AT: a bot that rose here and died again takes the grave), else the healer, kept (line 3)
+    // in a row (ROW_DEADLY_AT: a bot that rose here and died again takes the grave), else the healer, kept (line 3).
+    // WP61: where players alone keep a point from being clear, the ghost waits for them (playerWaitSeconds) before
+    // those exits; a rise beside a creature within the line comes first, as ever
     if (facts.best.unseen > 0 && !facts.lookedAround && facts.corpseYards > ARRIVE_YARDS)
         return {DeadAct::WalkCorpse, DeadReason::NoClearPoint};
-    DeadStep const waitStep = facts.best.found && !facts.atBest ? DeadStep{DeadAct::WalkPoint, DeadReason::NoClearPoint}
-                                                                : DeadStep{DeadAct::Wait, DeadReason::NoClearPoint};
+    bool const camped = facts.best.onlyPlayers;
+    DeadStep const waitStep = facts.best.found && !facts.atBest
+                                  ? DeadStep{DeadAct::WalkPoint, DeadReason::NoClearPoint}
+                                  : DeadStep{DeadAct::Wait, camped ? DeadReason::Player : DeadReason::NoClearPoint};
     if (!afterWait)
         return waitStep;
     DeadReason const why = ClosedRise(facts) ? DeadReason::ReachedHolds : DeadReason::ReachedOne;
@@ -491,7 +508,7 @@ inline DeadStep NextOfDead(DeadFacts const& facts)
         return RiseUnlessLeaderDown(facts, why);
     if (facts.best.found && TakeableAtRise(facts.best.answer, facts.worth))
         return {DeadAct::WalkPoint, why};
-    if (facts.winnerRises)
+    if (facts.winnerRises || (camped && facts.unclearSeconds < facts.playerWaitSeconds))
         return waitStep;
     if (facts.ownedByPlayer)
         return {DeadAct::Wait, DeadReason::NoClearPoint};
@@ -506,11 +523,11 @@ inline DeadStep NextOfDead(DeadFacts const& facts)
                                                 : DeadStep{DeadAct::WalkPoint, DeadReason::GraveDanger};
         return HealerWayStep(facts, DeadReason::GraveDanger);
     }
-    return HealerWayStep(facts, DeadReason::NoClearPoint);
+    return HealerWayStep(facts, camped ? DeadReason::CorpseCamped : DeadReason::NoClearPoint);
 }
 
-// AW33b: the delay a step of the dead hands the AI: the step's own (world PvP's hold asks up to an hour), never longer
-// than the time left to the bound, 1 ms at least (the AI's next update), so the bound's step is asked when it falls due
+// AW33b: the delay a step of the dead hands the AI: the step's own, never longer than the time left to the bound, 1 ms
+// at least (the AI's next update), so the bound's step is asked when it falls due
 constexpr std::uint32_t DeadDelayMs(std::uint32_t stepDelayMs, std::uint32_t ghostSeconds)
 {
     std::uint32_t const leftMs = ghostSeconds < GHOST_BOUND_SECONDS ? (GHOST_BOUND_SECONDS - ghostSeconds) * 1000 : 0;
@@ -771,6 +788,8 @@ inline SafePoint KeepPoint(SafePoint kept, std::uint32_t& keptMs, SafePoint cons
     kept.unseen = searched.unseen;
     kept.tests = searched.tests;
     kept.outOfTests = searched.outOfTests;
+    kept.playerReaches = searched.playerReaches;
+    kept.onlyPlayers = searched.onlyPlayers;
     return kept;
 }
 

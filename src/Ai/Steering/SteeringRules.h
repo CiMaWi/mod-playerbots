@@ -89,6 +89,7 @@ enum class Mutant : std::uint8_t
     StandingWinsTie,
     KeepOutAheadWithMargin,
     AwayAboveKeepOuts,
+    FleesFromOldPlace,
     TrailBehind,
     WatchRefuses,
     AttentionNearOnly,
@@ -317,8 +318,8 @@ enum class Anchor : std::uint8_t
 };
 
 // DefaultRank and DefaultDrop are a source's override of the layer's default for the unit it names (§4). AwayFrom
-// states that the bot flees (AS.39 to AS.41, §19.9): its point is the home of a creature that fights the bot; it has no
-// range and measures nothing
+// states that the bot flees (AS.39 to AS.41, §19.9): its point is the home of a creature that fights the bot, its unit
+// an enemy player to get away from (world PvP WP63); it has no range and measures nothing
 enum class Kind : std::uint8_t
 {
     FartherThan,
@@ -654,24 +655,36 @@ struct Prepared
     bool canMove = false;
     float yards = 0.0f;  // the order's stretch
     bool flees = false;  // a source states that the bot flees: an AwayFrom entry (AS.39)
-    Point away;          // the filter (AS.40): the sum of the unit vectors from the chasers' homes to the bot
+    Point away;          // the filter (AS.40): the sum of the unit vectors from the points it flees from to the bot
     std::array<bool, DIRECTIONS> gains{};  // the directions along which the sum of the distances from the homes grows
     std::array<bool, ENTRIES_MAX> neutral{};  // a fleeing bot's within whose point lies on no gaining heading (AS.47)
 };
 
 // The filter of a fleeing bot (AS.40, F1 settled point 5): the sum of its planar distances from its chasers' homes. A
 // direction gains when the sum's gradient leads within 90 degrees of it; the sum being convex, it then grows along the
-// whole straight run. Where the vector vanishes none gains
+// whole straight run. Where the vector vanishes none gains. WP63: a unit the bot flees from is taken where the near
+// picture has it now, one the picture lacks at the entry's place, where its source last saw it
 inline void PrepareFilter(Prepared& p)
 {
     p.flees = false;
     p.away = {};
     for (std::size_t e = 0; e < p.listCount; ++e)
     {
-        Entry const& entry = p.entries[e];
+        Entry& entry = p.entries[e];
         if (entry.kind != Kind::AwayFrom)
             continue;
         p.flees = true;
+        bool bound = entry.anchor == Anchor::Unit;
+#ifdef STEERING_RULES_MUTANTS
+        bound = bound && mutant != Mutant::FleesFromOldPlace;
+#endif
+        for (std::size_t u = 0; bound && u < p.unitCount; ++u)
+            if (p.units[u].id == entry.unitId)
+            {
+                entry.x = p.units[u].x;
+                entry.y = p.units[u].y;
+                break;
+            }
         Point const from = Sub(Point{p.bot.x, p.bot.y}, Point{entry.x, entry.y});
         float const yards = Length(from);
         if (yards >= HOME_NEAR_YARDS)
@@ -1199,6 +1212,7 @@ std::int8_t CloseWay(Prepared const& p, std::size_t pick, BreakAt& breakAt)
     {
         Entry const& entry = p.entries[p.byRank[i]];
         if (entry.close && entry.kind == Kind::Within && entry.anchor == Anchor::Point &&
+            !p.neutral[p.byRank[i]] &&  // a fleeing bot's point behind it (AS.47)
             Length(Sub(Point{entry.x, entry.y}, Point{p.bot.x, p.bot.y})) > entry.range + KEPT_YARDS)
             close = static_cast<std::int8_t>(p.byRank[i]);
     }
@@ -1391,7 +1405,9 @@ Output Decide(Input const& in, GroundTest&& ground)
 
     Decision& d = out.decision;
     std::int8_t close = NO_UNIT;
-    if (p.canMove && !noGround && !noWay && !p.flees && out.groundTests < GROUND_TESTS_MAX)
+    // A fleeing bot goes it too (WP63: the next point of its way round), also where no direction has its whole stretch:
+    // one test more
+    if (p.canMove && !noGround && (p.flees || out.groundTests < GROUND_TESTS_MAX))
         close = CloseWay(p, pick, breakAt);
     if (close != NO_UNIT)
     {
@@ -1412,6 +1428,7 @@ Output Decide(Input const& in, GroundTest&& ground)
             d.endY = answer.endY;
             d.endZ = answer.endZ;
             d.last = last;
+            noWay = false;
         }
         else
             close = NO_UNIT;

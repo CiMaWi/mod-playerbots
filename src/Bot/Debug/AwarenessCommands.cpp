@@ -213,13 +213,18 @@ std::string SlotsText(AwarenessRules::UnitList const& list)
 }
 
 // The names in a list, sorted, comma separated, a space as `_`; `none` for empty
-std::string NamesText(Player* bot, Picture const& picture, AwarenessRules::UnitList const& list)
+// `leavesOut`: which units to pass over
+template <typename LeavesOut>
+std::string NamesText(Player* bot, Picture const& picture, AwarenessRules::UnitList const& list,
+                      LeavesOut const& leavesOut)
 {
     std::vector<std::string> names;
     for (std::uint8_t i = 0; i < list.size; ++i)
     {
         std::int16_t const ref = list.refs[i];
-        names.push_back(ref >= 0 && ref < picture.count ? NameOf(bot, picture.units[ref]) : bot->GetName());
+        bool const inPicture = ref >= 0 && ref < picture.count;
+        if (!inPicture || !leavesOut(picture.units[ref]))
+            names.push_back(inPicture ? NameOf(bot, picture.units[ref]) : bot->GetName());
     }
     std::sort(names.begin(), names.end());
     std::string text;
@@ -227,6 +232,33 @@ std::string NamesText(Player* bot, Picture const& picture, AwarenessRules::UnitL
         text += (text.empty() ? "" : ",") + name;
     std::replace(text.begin(), text.end(), ' ', '_');
     return text.empty() ? "none" : text;
+}
+
+std::string NamesText(Player* bot, Picture const& picture, AwarenessRules::UnitList const& list)
+{
+    return NamesText(bot, picture, list, [](Seen const&) { return false; });
+}
+
+// The names to hold against what a test asks for in `lists` under `word` (`helpers=` or `enemies=`): without the pets
+// and summons the test does not name, when it names their owner on that side or asks about him (`judged`)
+std::string AskedNamesText(Player* bot, Picture const& picture, AwarenessRules::UnitList const& list,
+                           std::uint64_t judged, std::string_view word, std::vector<std::string> const& lists)
+{
+    std::vector<std::string_view> asked;
+    for (std::string const& text : lists)
+        if (text.starts_with(word))
+            asked = Acore::Tokenize(std::string_view(text).substr(word.size()), ',', false);
+    auto const named = [&asked](std::string const& name)
+    { return std::find(asked.begin(), asked.end(), name) != asked.end(); };
+    auto const leavesOut = [&](Seen const& seen)
+    {
+        Unit* const unit = ObjectAccessor::GetUnit(*bot, ObjectGuid(seen.guid));
+        Player* const owner = unit && !unit->IsPlayer() ? unit->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+        std::string name = unit ? unit->GetName() : "";
+        std::replace(name.begin(), name.end(), ' ', '_');
+        return owner && !named(name) && (owner->GetGUID().GetRawValue() == judged || named(owner->GetName()));
+    };
+    return std::string(word) + NamesText(bot, picture, list, leavesOut);
 }
 
 // Who would join the named target, as `aw look` and `aw check` print it
@@ -584,7 +616,7 @@ std::string SortedNames(std::string_view word)
 }
 
 // `aw judge <bot> sides|target <unit>`: the call's answer about the unit PickUnit names (`self` the bot), as a line.
-// `lists`: the exact members the test wants, as SortedNames gives them
+// `lists`: the exact members the test wants, as SortedNames gives them; an unnamed pet of a named member is none
 static bool JudgeUnitCommand(ChatHandler* handler, PlayerbotAI* botAI, Player* bot, std::string_view word, bool sides,
                              std::vector<std::string_view> expect, std::vector<std::string> const& lists)
 {
@@ -616,9 +648,10 @@ static bool JudgeUnitCommand(ChatHandler* handler, PlayerbotAI* botAI, Player* b
                                    answer.helpers.size, SlotsText(answer.helpers), answer.enemies.size,
                                    SlotsText(answer.enemies));
         Picture const& judged = botAI->awareness->picture;
-        helpers = "helpers=" + NamesText(bot, judged, answer.helpers);
-        enemies = "enemies=" + NamesText(bot, judged, answer.enemies);
-        text += Acore::StringFormat(" | {} {}", helpers, enemies);
+        text += Acore::StringFormat(" | helpers={} enemies={}", NamesText(bot, judged, answer.helpers),
+                                    NamesText(bot, judged, answer.enemies));
+        helpers = AskedNamesText(bot, judged, answer.helpers, guid, "helpers=", lists);
+        enemies = AskedNamesText(bot, judged, answer.enemies, guid, "enemies=", lists);
         got = {answer.holds ? "holds" : "outweighed", helpers, enemies};
         expect.insert(expect.end(), lists.begin(), lists.end());
     }

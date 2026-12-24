@@ -209,6 +209,9 @@ struct Request
     // WS17d: who is in the party before the slots (the asker and its group), for the fit; not saved, so empty after a
     // restart (then the seated members only)
     std::vector<Planner::QuestGroupRules::Seat> party;
+    // The only bots and persons that may be offered (a guild meeting's party); empty: everyone the step reaches. Not
+    // saved, so a request resumed after a restart offers as one without a list
+    std::vector<uint32_t> only;
 };
 
 inline std::string_view RoleWord(Role role)
@@ -301,12 +304,14 @@ inline bool Live(Request const& request)
     return request.state == State::Assembling || request.state == State::Gathering;
 }
 
-// Not the asker, a member, one offered in this round (a person: in this request) or one that could not come
+// On the request's list if it has one, not the asker, a member, one offered in this round (a person: in this request)
+// or one that could not come
 inline bool Offerable(Request const& request, uint32_t guid)
 {
     return request.state == State::Assembling && guid && guid != request.asker && !IsMember(request, guid) &&
            !request.asked.count(guid) && !request.persons.count(guid) &&
-           std::find(request.lost.begin(), request.lost.end(), guid) == request.lost.end();
+           std::find(request.lost.begin(), request.lost.end(), guid) == request.lost.end() &&
+           (request.only.empty() || std::find(request.only.begin(), request.only.end(), guid) != request.only.end());
 }
 
 // Groups-2 GR19a (GR.12): the kinds whose requests may offer a seat to a person. An elite quest's party may take one

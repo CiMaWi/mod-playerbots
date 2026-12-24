@@ -115,6 +115,8 @@ inline bool ThingKnown(BotKnowledge const& bot, ThingFact const& thing, bool has
 
 // The most lines of one answer (the topic rows' limit)
 constexpr std::size_t LOOKUP_SHOWN = 3;
+// The longest line the wire takes; a longer one is cut there
+constexpr std::size_t LOOKUP_LINE_BYTES = 200;
 
 enum class LookupRow : std::uint8_t
 {
@@ -364,14 +366,23 @@ inline std::string ZoneText(BotKnowledge const& bot, ZoneFact const& zone)
             towns.push_back(town.fact.noSide ? town.name
                                              : town.name + L::TOWN_SIDES[static_cast<std::size_t>(town.fact.side)]);
         }
-    for (std::size_t index = 0; index < towns.size(); ++index)
+    auto const line = [&text, &towns](std::size_t count)
     {
-        char const* join = index == 0                  ? L::LOOKUP_KNOW_TOWNS
-                           : index + 1 == towns.size() ? L::LOOKUP_AND
-                                                       : L::LOOKUP_SEP;
-        text.append(join).append(towns[index]);
-    }
-    return text.append(L::LOOKUP_END);
+        std::string out = text;
+        for (std::size_t index = 0; index < count; ++index)
+        {
+            char const* join = index == 0           ? L::LOOKUP_KNOW_TOWNS
+                               : index + 1 == count ? L::LOOKUP_AND
+                                                    : L::LOOKUP_SEP;
+            out.append(join).append(towns[index]);
+        }
+        return out.append(L::LOOKUP_END);
+    };
+    // Whole towns only: the line is cut at LOOKUP_LINE_BYTES on its way
+    std::size_t count = towns.size();
+    while (count && line(count).size() > LOOKUP_LINE_BYTES)
+        --count;
+    return line(count);
 }
 
 // The zone answer: the lands the place rule lets the bot know; at most LOOKUP_SHOWN lines; none: the unknown line

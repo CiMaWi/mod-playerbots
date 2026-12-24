@@ -35,7 +35,8 @@ struct WorldPvpEnthusiasmConfig
     // up to -JoinFactionHelpfulness more by the bot's zeal for its faction (LC.47: the helpfulness trait is gone, the
     // option keeps its name) when the target attacks a player of the bot's faction;
     // -JoinGroupAttacked when it attacks a group member; +JoinGraveyard within GraveyardYards of a graveyard;
-    // -JoinObjective at an outdoor PvP objective the bot wants to hold;
+    // -JoinObjective at an outdoor PvP objective the bot wants to hold; -JoinGrudge for a target that killed the bot
+    // in the last four hours;
     // -JoinBalanceMax..+JoinBalanceMax by the local balance. When the target already attacks a player of the bot's
     // faction or a group member, the Aggression term counts at AggressionJoinFactor of its size (0..1)
     float JoinBase = 60.0f;
@@ -46,6 +47,7 @@ struct WorldPvpEnthusiasmConfig
     float JoinFactionHelpfulness = 15.0f;
     float JoinGroupAttacked = 50.0f;
     float JoinGraveyard = 40.0f;
+    float JoinGrudge = 20.0f;
     float JoinObjective = 20.0f;
     float JoinBalanceMax = 30.0f;
     // Flee threshold: FleeBase + FleeCaution x caution, FleeGroupHold lower while a living group member within
@@ -54,6 +56,16 @@ struct WorldPvpEnthusiasmConfig
     float FleeCaution = 20.0f;
     float FleeGroupHold = 15.0f;
     uint32_t GroupHoldYards = 40;
+    // A fight that is being lost raises the flee threshold by up to FleeLosing (none of it for the most daring bot).
+    // How far behind the bot is: the nearest attacker's health share less its own, plus LosingPerFoe for each attacker
+    // beyond its side's number. The term sets in at LosingFrom and is whole at LosingFull. One on one it is for a bot
+    // alone that has a chance to get away; the others fight on, as does one below LosingLeastHealth of its own health:
+    // running would help it no more
+    float FleeLosing = 90.0f;
+    float LosingFrom = 0.25f;
+    float LosingFull = 0.35f;
+    float LosingPerFoe = 0.5f;
+    float LosingLeastHealth = 0.15f;
     // The local balance: living players within BalanceYards, weighted by level colour to the bot times health share;
     // the bot's side clearly leads at a share of BalanceLead or more and is clearly behind at BalanceBehind or less,
     // where the depletion factor reaches DepletionFactorLead and DepletionFactorBehind (1 when even)
@@ -83,13 +95,6 @@ struct WorldPvpConfig
     uint32_t ScanYards = 40;
     uint32_t GraveyardYards = 80;
 
-    // --- The ghost's wait (WP7, GhostWait.h) ---
-    // A ghost waits while an enemy is within GhostEnemyYards of its corpse, checks again every GhostRecheckSeconds and
-    // takes the spirit healer after GhostSpiritHealerSeconds
-    uint32_t GhostEnemyYards = 40;
-    uint32_t GhostRecheckSeconds = 15;
-    uint32_t GhostSpiritHealerSeconds = 300;
-
     // --- Enthusiasm (WP22, read; WP23/WP24 decide by it) ---
     WorldPvpEnthusiasmConfig Enthusiasm;
 };
@@ -107,7 +112,7 @@ WorldPvpConfig& WorldPvpConfigStorage();
 
 namespace WorldPvp
 {
-// The yards of "nothing there" (no enemy at a corpse, no graveyard on a map)
+// The yards of "nothing there" (no graveyard on a map)
 constexpr float FAR_YARDS = 1.0e9f;
 }  // namespace WorldPvp
 

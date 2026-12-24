@@ -37,7 +37,7 @@
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotFactory.h"
 #include "Playerbots.h"
-#include "PvpGearMgr.h"
+#include "PvpTestShop.h"
 #include "SpellMgr.h"
 #include "StringFormat.h"
 
@@ -326,15 +326,15 @@ void PvpSet(ChatHandler* handler, Player* bot, std::string const& rest)
     }
     else
     {
-        PvpGearMgr::Loadout loadout{};
-        if (!PvpGearMgr::Instance().PreviewLoadout(bot, rest, loadout, label))
+        PvpTestShop::Loadout loadout{};
+        if (!PvpTestShop::Instance().PreviewLoadout(bot, rest, loadout, label))
         {
             handler->PSendSysMessage("FIXTURE pvpset {}: error, PvP gear is off or has no tier '{}'", bot->GetName(),
                                      rest);
             return;
         }
 
-        for (uint8 slot = 0; slot < PvpGearMgr::SlotCount; ++slot)
+        for (uint8 slot = 0; slot < PvpTestShop::SlotCount; ++slot)
             if (loadout[slot].Item)
                 picks.emplace_back(slot, loadout[slot].Item);
     }
@@ -361,7 +361,7 @@ void PvpSet(ChatHandler* handler, Player* bot, std::string const& rest)
 
 // The arena team of the slot left: its captaincy to another member first, a team of one disbanded; true when left.
 // A slot naming a team the manager does not hold is cleared too: the player's own field is what
-// PvpGearMgr::IsLadderBot reads (WLO7b's "stale" ids on lab9 were the honor points read as a fourth slot: WLO7c)
+// PvpCatalogue::IsLadderBot reads (WLO7b's "stale" ids on lab9 were the honor points read as a fourth slot: WLO7c)
 bool LeaveTeam(Player* player, uint8 slot)
 {
     uint32 const teamId = player->GetArenaTeamId(slot);
@@ -480,7 +480,7 @@ void Team(ChatHandler* handler, Player* bot, std::string const& rest)
 
     uint32 granted = 0;
     for (Player* member : members)
-        granted += PvpGearMgr::Instance().GrantLadderSet(member, "team") ? 1 : 0;
+        granted += PvpTestShop::Instance().GrantLadderSet(member, "team") ? 1 : 0;
 
     std::string const reply = Acore::StringFormat("FIXTURE team {}: ok, {}v{} '{}' members {} granted {}",
                                                   bot->GetName(), type, type, name, names, granted);

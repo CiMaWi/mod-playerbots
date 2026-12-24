@@ -32,6 +32,7 @@
 #include "GatherRules.h"
 #include "GoalInterface.h"
 #include "GroupPurposeMgr.h"
+#include "GuildBook.h"
 #include "NewRpgDoJoin.h"
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInfo.h"
@@ -578,6 +579,25 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
             RpgStatus::Start(botAI, std::move(join), word);
             return true;
         }
+        case GoalApply::Executor::Meet:
+        {
+            // The guild's meeting (guilds WGU3b): the way there and the wait, bounded by the book's meeting, which the
+            // status reads again at each step
+            uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
+            std::optional<Guilds::GuildMeeting> const meeting = Guilds::StandingMeeting(goal.target, now);
+            if (!meeting || bot->GetGuildId() != goal.target || !Placed(bot, goal.place, true) ||
+                !GuildRules::IsTimeToCome(meeting->time, now, std::nullopt, true))
+                return false;
+            NewRpgInfo::DoJoin join;
+            join.meet = {goal.target, meeting->time.start};
+            join.deadline = meeting->time.start + GuildRules::MEETING_WAIT + NewRpgDoJoinAction::JOIN_GRACE_SECONDS;
+            NoteAttendance(botAI, bot, GuildRules::AttendanceWord(GuildRules::Attendance::Comes), goal.target,
+                           meeting->time.start,
+                           WorldTravel::WalkMinutes(bot->GetExactDist(goal.place.x, goal.place.y, goal.place.z),
+                                                    bot->GetSpeed(MOVE_RUN)));
+            RpgStatus::Start(botAI, std::move(join), word);
+            return true;
+        }
         case GoalApply::Executor::Ask:
         {
             // An elite quest's request (groups and guilds WS3b): the want goes to the world thread (AssemblyMgr::Want,
@@ -661,6 +681,11 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                 {
                     order.trainer = goal.trainerEntry;
                     order.trainerPlace = PositionOf(goal.place);
+                }
+                else if (goal.reason == Goals::RUNE_REASON && goal.trainerEntry)
+                {
+                    order.forge = goal.trainerEntry;
+                    order.forgePlace = PositionOf(goal.place);
                 }
                 order.strengthGear = goal.reason == Goals::STRENGTH_GEAR_REASON;  // strength SG7: the buy trip
                 if (goal.kind == Goals::GoalKind::BuyBag)

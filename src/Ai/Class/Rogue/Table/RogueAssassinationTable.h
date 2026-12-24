@@ -31,8 +31,7 @@ inline constexpr auto AssassinationRows = spec::Rows(
     // The points held on a target that dies before the next point (KC.201), above Slice and Dice: a dying target
     // takes none
     spec::Spender("envenom").When(spec::Trigger("target dies before next point")),
-    spec::Spender("eviscerate").When(spec::Trigger("target dies before next point")),
-    spec::Renewal("slice and dice", Subject::Self),
+    spec::Spender("eviscerate").When(spec::Trigger("target dies before next point")), SliceRows,
     // Hunger for Blood's bleed (KC.205, the port of upstream #3082): a Rupture at low points when the buff is due and
     // the target does not bleed, then the buff (its action needs the bleed)
     spec::Spender("rupture").When(spec::Trigger("rupture for hunger")),

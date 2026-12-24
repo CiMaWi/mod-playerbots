@@ -193,7 +193,7 @@ static void DirectWalkOf(Player* bot, TravelRoute::Request& request)
     TravelRoute::Point const& to = request.goal;
     float const straight = TravelRoute::Distance(from, to);
     if (from.mapId != bot->GetMapId() || to.mapId != from.mapId || bot->GetTransport() ||
-        straight > TravelRoute::DIRECT_YARDS)
+        (straight > TravelRoute::DIRECT_YARDS && !request.straight))
         return;
 
     PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Travel::DirectWalk")
@@ -239,7 +239,8 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
     TravelRoute::Request request = TravelLegs::NextRequest(
         snapshot, {data.dest.GetMapId(), data.dest.GetPositionX(), data.dest.GetPositionY(), data.dest.GetPositionZ()},
         FailedAttempts::LiveEntries(botAI->GetTravel().Failures(), getMSTime()));
-    request.freeRides = TestConstraints::RidesFree(botAI->testConstraints);  // a test's case that must ride
+    request.freeRides = TestConstraints::RidesFree(botAI->testConstraints);     // a test's case that must ride
+    request.straight = TestConstraints::WalksStraight(botAI->testConstraints);  // and one that must pass a place
     EndsByWalk(bot, request);
     DirectWalkOf(bot, request);
     data.goalWalks.clear();  // a leave's rest (TakeShortcut)

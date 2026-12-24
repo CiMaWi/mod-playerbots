@@ -34,6 +34,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Group.h"
+#include "GuildOrderBoard.h"
 #include "HiddenMemory.h"
 #include "Item.h"
 #include "ItemOfferRules.h"
@@ -127,7 +128,7 @@ void CopyFight(BotUsable& usable)
 
 void AddCarried(Player* bot, BotUsable& usable, Item* item, std::unordered_set<std::uint32_t>& seen)
 {
-    if (!item || !seen.insert(item->GetEntry()).second)
+    if (!item || !seen.insert(item->GetEntry()).second || Guilds::AllForOrders(bot, item->GetEntry()))
         return;
     ItemRef const ref{item->GetEntry(), 0, SLOT_BAGS};
     for (Record const& record : ItemUseIndex::Get().OfItem(item->GetEntry()))
@@ -301,7 +302,7 @@ bool AddUnit(Situation& situation, Player* bot, Unit* unit, bool sightKnown = fa
     listed.controlled = CombatTarget::BreakableAura(unit);
     listed.held = CombatTarget::ReadControl(unit).present;  // CF.148: the hold's test, which the danger reads
     listed.flees = unit->HasUnitState(UNIT_STATE_FLEEING);
-    listed.casts = unit->IsNonMeleeSpellCast(false);
+    listed.casts = unit->IsNonMeleeSpellCast(false, false, true);
     listed.friendly = bot->IsFriendlyTo(unit);
     // CF.124: the victim is the bot or a living member of its group within the listing's yards (the group danger's
     // attackers; a pet is no member, so an enemy on a pet waits)
@@ -649,21 +650,10 @@ bool NewVerdict(BotUsable& usable, std::uint32_t spellId, CooldownRules::Result 
     if (usable.bigFight != usable.fightSerial)
     {
         usable.bigFight = usable.fightSerial;
-        usable.bigSpells.fill(0);
-        usable.bigNoted.fill(0);
+        usable.bigNotes = {};
     }
-    std::size_t slot = 0;
-    while (slot < BIG_NOTED && usable.bigSpells[slot] && usable.bigSpells[slot] != spellId)
-        ++slot;
-    if (slot == BIG_NOTED)
-        return false;
-    std::uint8_t const mark =
-        static_cast<std::uint8_t>((result.use ? 0x80 : 0) | (static_cast<std::uint8_t>(result.reason) + 1));
-    if (usable.bigSpells[slot] == spellId && usable.bigNoted[slot] == mark)
-        return false;
-    usable.bigSpells[slot] = spellId;
-    usable.bigNoted[slot] = mark;
-    return true;
+    return usable.bigNotes.Note(
+        spellId, static_cast<std::uint8_t>((result.use ? 0x80 : 0) | (static_cast<std::uint8_t>(result.reason) + 1)));
 }
 
 // The big_cooldown row (CF.205, world-log.md): per fight and spell at the first verdict, again when the choice or its
@@ -1001,10 +991,7 @@ bool BurstOnPlayer(PlayerbotAI* botAI, std::uint32_t spellId)
     if (!usable || usable->bigFight != usable->fightSerial)
         return false;
     std::uint8_t const mark = static_cast<std::uint8_t>(0x80 | (static_cast<int>(CooldownRules::Reason::Player) + 1));
-    for (std::size_t i = 0; i < BIG_NOTED; ++i)
-        if (usable->bigSpells[i] == spellId)
-            return usable->bigNoted[i] == mark;
-    return false;
+    return usable->bigNotes.MarkOf(spellId) == mark;
 }
 
 bool BurstsNow(PlayerbotAI* botAI, Unit* target, std::uint32_t spellId, bool* holds)
@@ -1227,6 +1214,12 @@ Request FightRequest(Player* bot, Offer const& offer, UsableEntry const& entry)
     request.spellId = record ? record->spellId : 0;
     request.target = offer.target;
     return request;
+}
+
+void DropOffer(PlayerbotAI* botAI)
+{
+    if (botAI && botAI->botUsable)
+        botAI->botUsable->offerMs = 0;
 }
 
 void BlockOffered(PlayerbotAI* botAI, UsableEntry const& entry, Cause cause)

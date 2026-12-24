@@ -18,6 +18,7 @@
 #include "Playerbots.h"
 #include "RetributionTable.h"
 #include "SpecTableStrategy.h"
+#include "Ward.h"
 
 class PaladinStrategyFactoryInternal : public NamedObjectContext<Strategy>
 {
@@ -113,6 +114,8 @@ public:
         creators["retribution aura"] = &PaladinTriggerFactoryInternal::retribution_aura;
         creators["devotion aura"] = &PaladinTriggerFactoryInternal::devotion_aura;
         creators["concentration aura"] = &PaladinTriggerFactoryInternal::concentration_aura;
+        creators["ward without beacon of light"] = &PaladinTriggerFactoryInternal::ward_without_beacon_of_light;
+        creators["ward without sacred shield"] = &PaladinTriggerFactoryInternal::ward_without_sacred_shield;
         creators["shadow resistance aura"] = &PaladinTriggerFactoryInternal::shadow_resistance_aura;
         creators["frost resistance aura"] = &PaladinTriggerFactoryInternal::frost_resistance_aura;
         creators["fire resistance aura"] = &PaladinTriggerFactoryInternal::fire_resistance_aura;
@@ -135,6 +138,14 @@ private:
     static Trigger* crusader_aura(PlayerbotAI* botAI) { return new CrusaderAuraTrigger(botAI); }
     static Trigger* retribution_aura(PlayerbotAI* botAI) { return new RetributionAuraTrigger(botAI); }
     static Trigger* devotion_aura(PlayerbotAI* botAI) { return new DevotionAuraTrigger(botAI); }
+    static Trigger* ward_without_beacon_of_light(PlayerbotAI* botAI)
+    {
+        return new WardBareTrigger(botAI, "beacon of light", true);
+    }
+    static Trigger* ward_without_sacred_shield(PlayerbotAI* botAI)
+    {
+        return new WardBareTrigger(botAI, "sacred shield", false);
+    }
     static Trigger* concentration_aura(PlayerbotAI* botAI) { return new ConcentrationAuraTrigger(botAI); }
     static Trigger* shadow_resistance_aura(PlayerbotAI* botAI) { return new ShadowResistanceAuraTrigger(botAI); }
     static Trigger* frost_resistance_aura(PlayerbotAI* botAI) { return new FrostResistanceAuraTrigger(botAI); }

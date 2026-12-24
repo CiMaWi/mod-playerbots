@@ -257,11 +257,16 @@ struct SafePoint
     std::uint32_t unseen = 0;  // candidates not in view
     std::uint32_t tests = 0;   // new walkable tests this call made
     bool outOfTests = false;   // the call stopped at a candidate it could not test; the next call goes on
+    // World PvP WP61, of the candidates in view: a player the bot keeps away from reaches one; and such players alone
+    // keep one from being clear
+    bool playerReaches = false;
+    bool onlyPlayers = false;
 };
 
 // The search's order (§3.3): a clear candidate by the larger clearance capped at COMFORT_YARDS, else the least
 // reached (AW50, Addendum 3: the lower weight, which the ghost's tests after the wait read; then fewer reaching, lower
-// top level, larger clearance); then the nearer to `from`, then the lower index
+// top level, larger clearance); then the nearer to `from`, then the lower index. WP61: before the weight the fewer
+// players, for beside one the bot keeps away from it never rises
 inline bool Safer(PointAnswer const& a, float aYards, std::size_t aIndex, PointAnswer const& b, float bYards,
                   std::size_t bIndex)
 {
@@ -276,6 +281,8 @@ inline bool Safer(PointAnswer const& a, float aYards, std::size_t aIndex, PointA
     }
     else
     {
+        if (a.players != b.players)
+            return a.players < b.players;
         if (a.weight != b.weight)
             return a.weight < b.weight;
         if (a.reaching != b.reaching)
@@ -311,6 +318,8 @@ SafePoint FindSafePoint(Picture const& picture, float fromX, float fromY, Spot c
             ++safe.unseen;
             continue;
         }
+        safe.playerReaches = safe.playerReaches || answers[i].players > 0;
+        safe.onlyPlayers = safe.onlyPlayers || (answers[i].players > 0 && answers[i].players == answers[i].reaching);
         yards[i] = PlanarDistance(fromX, fromY, candidates[i].x, candidates[i].y);
         order[inView++] = static_cast<std::uint8_t>(i);
     }

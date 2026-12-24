@@ -19,6 +19,8 @@ namespace BreakRules
 {
 constexpr float LEAST_SECONDS = 2.0f;     // a hold with less left ends about as soon as the tool works
 constexpr float CHEAP_SECONDS = 3.0f;     // a short tool pays from this much left
+constexpr float FIRE_SECONDS = 3.0f;      // under fire one who does not heal breaks a hold with this much left
+constexpr float FIRE_FIGHT_S = 5.0f;      // but not a hold of the opening
 constexpr float RESERVE_SECONDS = 1.5f;   // while a longer hold may come, a death must be this much nearer
 constexpr float RESERVE_FIGHT_S = 30.0f;  // so long into a fight an unseen tool counts as ready
 constexpr float KILL_PCT = 25.0f;         // the target is nearly dead below this
@@ -30,6 +32,7 @@ enum class Reason : std::uint8_t
     Save,      // somebody would die in the hold
     Kill,      // the target would live through it
     Flight,    // the bot runs for its life and cannot
+    Fire,      // a real hold on one who fights, while enemies are at its side
     Reach,     // a melee bot is kept from its target; a short tool only
     Cheap,     // a tool that comes back soon, against a real loss of control
                // keep
@@ -45,7 +48,7 @@ enum class Reason : std::uint8_t
 
 constexpr std::string_view Word(Reason reason)
 {
-    constexpr std::string_view WORDS[] = {"save", "kill",   "flight", "reach",     "cheap",   "short",
+    constexpr std::string_view WORDS[] = {"save", "kill",   "flight", "fire",      "reach",   "cheap", "short",
                                           "hit",  "dispel", "tool",   "no_answer", "reserve", "calm"};
     static_assert(sizeof(WORDS) / sizeof(WORDS[0]) == static_cast<std::size_t>(Reason::Count));
     return reason < Reason::Count ? WORDS[static_cast<std::size_t>(reason)] : std::string_view("calm");
@@ -70,6 +73,8 @@ struct Facts
     float targetPct = 100.0f;
     float targetLiveS = 3600.0f;
     bool targetHealed = true;  // a free healer stands by the target
+    bool heals = false;        // the bot heals: its tool is kept for a death
+    bool underFire = false;    // an enemy player is at the bot or at a mate
     float fightAgeS = 3600.0f;
     float judged = 1.0f;  // how the bot misjudges the hold's length, one draw per hold; 1: it does not
 };
@@ -110,6 +115,8 @@ constexpr Reason Decide(Facts const& facts)
     }
     if (facts.targetPct < KILL_PCT && facts.targetLiveS < leftS && !facts.targetHealed)
         return Reason::Kill;
+    if (!facts.heals && facts.underFire && leftS >= FIRE_SECONDS && facts.fightAgeS >= FIRE_FIGHT_S)
+        return Reason::Fire;
     return facts.shortTool && leftS >= CHEAP_SECONDS ? Reason::Cheap : Reason::Calm;
 }
 }  // namespace BreakRules
