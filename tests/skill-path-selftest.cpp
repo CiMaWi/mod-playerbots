@@ -3411,8 +3411,9 @@ void CheckFinds(std::string const& root)
     };
     Check(climb(30.0f) == climb(-1.0f) && climb(30.0f) != -1.0, "finds (l): the climb does not count the find");
 
-    // The real index, as wct-research's alchemy cases set it up: an alchemist of 70 at 450 of 450 that lacks the last
-    // recipe of its research's pool, whose product and materials the house prices
+    // The real index, as wct-research's alchemy cases set it up: an alchemist of 80 at 450 of 450 that lacks the last
+    // recipe of its research's pool, whose product and materials the house prices. Its reference is the live one of its
+    // level (FillReferences): 400 at 80; at 70 it is 325 (item 31080), a rank below the pool's 400 (finds (f))
     constexpr std::uint32_t ALCHEMY_RESEARCH = 60893;
     constexpr std::uint32_t R_LAST = 62410;
     constexpr std::uint32_t LAST = 8827;
@@ -3424,10 +3425,10 @@ void CheckFinds(std::string const& root)
     Check(RecipeIndex::Parse(text, real, error) && real.Rates().discovery == 1.0f,
           "finds (m): a dump without the discovery rate parses: " + error);
     PathBot alchemist = HandBot();
-    alchemist.level = 70;
+    alchemist.level = 80;
     alchemist.money = 10000;
     alchemist.skills = {{static_cast<std::uint16_t>(Skill::Alchemy), 450, 450}};
-    alchemist.references = {{static_cast<std::uint16_t>(Skill::Alchemy), 375}};
+    alchemist.references = {{static_cast<std::uint16_t>(Skill::Alchemy), 400}};
     alchemist.held = {{36901, 20}, {36903, 20}, {36907, 8}, {40411, 8}};
     alchemist.knownRecipes = {ALCHEMY_RESEARCH};
     for (Recipes::Discovery const& find : real.RecipeOf(ALCHEMY_RESEARCH)->discovers)
@@ -3437,6 +3438,11 @@ void CheckFinds(std::string const& root)
     Path const one = pathIn(alchemist, house);
     std::cout << "finds (WPC2): the alchemist " << QueueText(one.queue) << " " << word(one, ALCHEMY_RESEARCH) << "\n";
     Check(casts(one, ALCHEMY_RESEARCH) == 1, "finds (m): the alchemist researches its last recipe");
+    PathBot early = alchemist;
+    early.level = 70;
+    early.references = {{static_cast<std::uint16_t>(Skill::Alchemy), 325}};
+    Check(!casts(pathIn(early, house), ALCHEMY_RESEARCH) && word(pathIn(early, house), ALCHEMY_RESEARCH) == "no_worth",
+          "finds (m): at 70 the find lies a rank above its reference");
     alchemist.knownRecipes.push_back(R_LAST);
     Check(!casts(pathIn(alchemist, house), ALCHEMY_RESEARCH) &&
               word(pathIn(alchemist, house), ALCHEMY_RESEARCH) == "nothing_to_find",
