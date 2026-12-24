@@ -17,6 +17,7 @@
 #include "CombatManager.h"
 #include "CombatRecord.h"
 #include "CombatTarget.h"
+#include "EnemyPicture.h"
 #include "FightListRules.h"
 #include "Group.h"
 #include "GroupClaimsBot.h"
@@ -448,6 +449,7 @@ Facts FactsOf(PlayerbotAI* botAI, State& state, Unit* unit, GroupIntents::Seen c
     }
     Player const* const player = unit->ToPlayer();
     facts.healer = player && LooksLikeHealer(player, sight);
+    facts.immune = facts.healer && (EnemyPicture::KindsOf(botAI, unit).may & EnemyPictureRules::Immunity) != 0;
     facts.tough = TargetRules::ToughShare(static_cast<float>(unit->GetHealth()), sides.averageHealth,
                                           player ? ArmourSeen(player) : 0.0f, sides.physical);
     if (Group* const group = bot->GetGroup())
