@@ -299,7 +299,8 @@ bool NewRpgDoQuestAction::EngageBring(NewRpgInfo::DoQuest& data)
         Trace(bot, word ? "not_bought" : "bought", word ? word : "vendor",
               static_cast<float>(bot->GetItemCount(objective->target)), data.questId,
               {{"entry", static_cast<float>(entry)}, {"item", static_cast<float>(objective->target)}});
-        // An empty shelf or an empty purse passes by itself: the need closes for this order, and the quest is not given up
+        // An empty shelf or an empty purse passes by itself: the need closes for this order, and the quest is not given
+        // up
         if (word)
             return CloseWorked(data, word, std::string_view(word) == NOT_SOLD);
         StandWorked(data);

@@ -108,8 +108,8 @@ uint32 PhasesAt(Player const* bot, QuestPlace const& place)
                if (!row.IsFitToRequirements(bot, place.zoneId, place.areaId))
                    return false;
                phases |= PhasesOf(row.spellId);
-               if (std::vector<int32> const* const linked = sSpellMgr->GetSpellLinked(
-                       static_cast<int32>(row.spellId) + static_cast<int32>(SPELL_LINK_AURA)))
+               if (std::vector<int32> const* const linked =
+                       sSpellMgr->GetSpellLinked(static_cast<int32>(row.spellId) + static_cast<int32>(SPELL_LINK_AURA)))
                    for (int32 const spell : *linked)
                        if (spell > 0)
                            phases |= PhasesOf(static_cast<uint32>(spell));
