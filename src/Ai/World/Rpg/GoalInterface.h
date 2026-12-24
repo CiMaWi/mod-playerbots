@@ -2797,13 +2797,6 @@ inline bool MissedWaits(BotGoals const& goals, Active const& goal, std::uint8_t 
     return nowMs - goals.missed.lastMs < WorldTravel::StuckAvoidMs(FAILED_GOAL_WAIT_MS, goals.missed.repeats);
 }
 
-// The running goal's executor ended: its key stalls for the block time (BlockKey) when the log is as it was at the
-// goal's start; a changed log lifts every stall. A grind, gather or money goal that gained XP made progress, and so
-// did a gather or money goal that gained items or copper (gain: GainNow, WR20c): it does not stall, and the others
-// stay stalled (a kill on the way lifts nothing). A run ended from outside (NoteStatusEnd) closes without a stall; a
-// changed log still lifts every stall (LiftStalls). A run marked by Danger (AW38b) stalls whatever it gained and
-// whatever ended its later statuses, at the log of its end. A route's run never stalls here: its failed orders are
-// remembered by their nodes (EndOrder, FailOrder), and its orders' ends in place fail it (EndInPlace)
 // A fishing trip with a catch is no stall (PX.11): the pause at that water stays, but no row is written for it
 inline void NoteCatch(BotGoals& goals)
 {
@@ -2811,6 +2804,13 @@ inline void NoteCatch(BotGoals& goals)
         goals.run.caught = true;
 }
 
+// The running goal's executor ended: its key stalls for the block time (BlockKey) when the log is as it was at the
+// goal's start; a changed log lifts every stall. A grind, gather or money goal that gained XP made progress, and so
+// did a gather or money goal that gained items or copper (gain: GainNow, WR20c): it does not stall, and the others
+// stay stalled (a kill on the way lifts nothing). A run ended from outside (NoteStatusEnd) closes without a stall; a
+// changed log still lifts every stall (LiftStalls). A run marked by Danger (AW38b) stalls whatever it gained and
+// whatever ended its later statuses, at the log of its end. A route's run never stalls here: its failed orders are
+// remembered by their nodes (EndOrder, FailOrder), and its orders' ends in place fail it (EndInPlace)
 inline void EndRun(BotGoals& goals, std::uint64_t log, std::uint64_t xp, std::uint32_t nowMs, std::uint32_t blockMs,
                    std::uint64_t gain = 0)
 {
