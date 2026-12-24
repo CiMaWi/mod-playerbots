@@ -457,7 +457,7 @@ enum class WishClass : uint8_t
     None,
     OwnNeed,     // an errand, a class quest elsewhere, the forced hearth: an interlude, back to the person after it
     Leaving,     // the stay rule says no, the activity changes, another offer ranks first: final
-    GroupChoice  // the next place, the far move, the group's service stop, a quest to share
+    GroupChoice  // the next place, the far move, the group's service stop, a quest to share, a dungeon's start, its end
 };
 
 enum class WishKind : uint8_t
@@ -473,6 +473,9 @@ enum class WishKind : uint8_t
     NextPlace,    // the free plan's next stop (target: its node)
     FarMove,      // the free plan's far move (target: its zone)
     ServiceStop,  // the free plan's service stop
+    // Groups-3 GC13, a dungeon party's questions to its person (DungeonCompanyRules::RunWish; target: the occasion)
+    StartRun,      // all are in: shall the run start, or start again after a wipe
+    LeaveDungeon,  // the person is long gone, or the party died twice at one place: shall it leave
     Count
 };
 
@@ -489,7 +492,9 @@ constexpr std::array<char const*, static_cast<size_t>(WishKind::Count)> WISH_KIN
     "share",
     "next_place",
     "far_move",
-    "service_stop"};
+    "service_stop",
+    "start_run",
+    "leave_dungeon"};
 // clang-format on
 constexpr std::array<char const*, 4> WISH_CLASS_WORDS = {"none", "own_need", "leaving", "group_choice"};
 
@@ -515,11 +520,17 @@ inline WishClass ClassOf(WishKind kind)
         case WishKind::NextPlace:
         case WishKind::FarMove:
         case WishKind::ServiceStop:
+        case WishKind::StartRun:
+        case WishKind::LeaveDungeon:
             return WishClass::GroupChoice;
         default:
             return WishClass::None;
     }
 }
+
+// Groups-3 GC13 (GC.7, GC.8): a wish the whole party waits on. It is said once per occasion (its target), waits for the
+// person's word however long, and a "wait" holds it without an end
+inline bool AsksPerson(WishKind kind) { return kind == WishKind::StartRun || kind == WishKind::LeaveDungeon; }
 
 inline char const* WishClassWord(WishClass cls)
 {
@@ -702,6 +713,7 @@ struct Heard
     bool holding = false;
     uint32_t heldAt = 0;
     bool blockingHeld = false;  // held once at blocking urgency in this episode (until done): an own need only once
+    uint32_t target = 0;        // what was said last (AsksPerson: its occasion)
 };
 
 // A member's wish record (the board's entry; not stored: rebuilt from the plan). Times in ms of the caller's clock
@@ -766,6 +778,7 @@ inline void Say(Stepped& out, uint32_t now)
     heard.said = true;
     heard.saidAt = now;
     heard.heard = wish.urgency;
+    heard.target = wish.target;
     heard.holding = false;
     out.say = true;
 }
@@ -780,7 +793,8 @@ inline void Finish(Wish& wish, uint32_t now)
 }
 
 // A wish arises (a new one, or one back after it ended or lapsed): held again while the person's hold of its kind
-// runs, quiet while its kind was said within a hold, else said; a higher urgency than the person heard is said
+// runs, quiet while its kind was said within a hold, else said; a higher urgency than the person heard is said. A
+// question to the person (AsksPerson) goes by its occasion instead of the clock
 inline void Arise(Stepped& out, WishNow const& now, uint32_t at, uint32_t holdMs)
 {
     Wish& wish = out.wish;
@@ -789,8 +803,10 @@ inline void Arise(Stepped& out, WishNow const& now, uint32_t at, uint32_t holdMs
     wish.urgency = now.urgency;
     Heard& heard = HeardOf(wish);
     bool const rose = heard.said && wish.urgency > heard.heard;
-    bool const holdRuns = heard.holding && at - heard.heldAt < holdMs;
-    bool const recent = heard.said && at - heard.saidAt < holdMs;
+    bool const asks = AsksPerson(wish.kind);
+    bool const asked = asks && heard.said && heard.target == wish.target;
+    bool const holdRuns = heard.holding && (asks ? asked : at - heard.heldAt < holdMs);
+    bool const recent = asks ? asked : heard.said && at - heard.saidAt < holdMs;
     if (rose || (!holdRuns && !recent))
     {
         Say(out, at);
@@ -804,7 +820,8 @@ inline void Arise(Stepped& out, WishNow const& now, uint32_t at, uint32_t holdMs
 // held on wish_hold until the hold has passed (then said again; a blocking own need goes) or its urgency rose a step
 // (said again), going at once on wish_go, lapsed silently when its reason is gone; a group's choice reaches going only
 // on wish_go and lapses unanswered after a hold; going ends done at its act's end or its reason's; a dismissal ends
-// every wish. A blocking own need is held at most once per episode. O(1)
+// every wish. A blocking own need is held at most once per episode. A question to the person (AsksPerson) waits, said
+// or held, until its word or until its reason is gone. O(1)
 inline Stepped Step(Wish const& wish, Tick const& tick, Clocks const& clocks)
 {
     Clocks const bounded = Bounded(clocks);
@@ -868,7 +885,7 @@ inline Stepped Step(Wish const& wish, Tick const& tick, Clocks const& clocks)
             Detail::Say(out, now);
             return out;
         }
-        if (heard.holding && now - heard.heldAt < holdMs)
+        if (AsksPerson(next.kind) || (heard.holding && now - heard.heldAt < holdMs))
             return out;
         heard.holding = false;
         if (blocking)
@@ -879,7 +896,7 @@ inline Stepped Step(Wish const& wish, Tick const& tick, Clocks const& clocks)
     }
     if (cls == WishClass::GroupChoice)
     {
-        if (now - next.since >= holdMs)
+        if (!AsksPerson(next.kind) && now - next.since >= holdMs)
             Detail::Enter(next, WishState::Lapsed, now);
         return out;
     }

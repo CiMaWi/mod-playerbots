@@ -932,10 +932,11 @@ using StepFn = Stepped (*)(Wish const&, Tick const&, Clocks const&);
 WishRun SearchWishes(StepFn step, uint64_t seed, uint32_t sequences)
 {
     constexpr size_t KINDS = static_cast<size_t>(WishKind::Count);
-    WishNow const pool[] = {{WishKind::Errand, 0, 1},     {WishKind::ClassQuest, 0, 1}, {WishKind::Hearth, 0, 2},
-                            {WishKind::StayNo, 0, 0},     {WishKind::Offer, 0, 0},      {WishKind::Share, 31, 0},
-                            {WishKind::Share, 32, 0},     {WishKind::NextPlace, 7, 0},  {WishKind::FarMove, 12, 0},
-                            {WishKind::ServiceStop, 0, 0}};
+    WishNow const pool[] = {{WishKind::Errand, 0, 1},      {WishKind::ClassQuest, 0, 1}, {WishKind::Hearth, 0, 2},
+                            {WishKind::StayNo, 0, 0},      {WishKind::Offer, 0, 0},      {WishKind::Share, 31, 0},
+                            {WishKind::Share, 32, 0},      {WishKind::NextPlace, 7, 0},  {WishKind::FarMove, 12, 0},
+                            {WishKind::ServiceStop, 0, 0}, {WishKind::StartRun, 1, 0},   {WishKind::StartRun, 2, 0},
+                            {WishKind::LeaveDungeon, 1, 0}};
     constexpr uint32_t POOL = sizeof(pool) / sizeof(pool[0]);
     WishRun run;
     Rng rng{seed};
@@ -955,6 +956,7 @@ WishRun SearchWishes(StepFn step, uint64_t seed, uint32_t sequences)
             uint32_t heldAt = 0;
             bool blockingHeld = false;
             uint32_t blockingHeldMs = 0;
+            uint32_t target = 0;
         };
         std::array<Memory, KINDS> memory{};
         Wish wish;
@@ -990,6 +992,9 @@ WishRun SearchWishes(StepFn step, uint64_t seed, uint32_t sequences)
             bool const reasonHeld = current.kind == before.kind && current.target == before.target;
             bool const entered = !sameBefore || before.state != after.state;
             bool const blocking = cls == WishClass::OwnNeed && after.urgency >= URGENCY_BLOCKING;
+            // Groups-3 GC13: a question to the person knows no clock: once per occasion, open until a word or its
+            // reason
+            bool const asks = after.kind == WishKind::StartRun || after.kind == WishKind::LeaveDungeon;
             auto const fail = [&run, sequence, i](std::string const& what)
             { run.broken = what + " (sequence " + std::to_string(sequence) + ", step " + std::to_string(i) + ")"; };
             // Before the step: a blocking own need's time in held
@@ -1001,8 +1006,9 @@ WishRun SearchWishes(StepFn step, uint64_t seed, uint32_t sequences)
             bool const ended = (before.state == WishState::Going && !(sameBefore && after.state == WishState::Going)) ||
                                (after.state == WishState::Done && sameBefore && before.state != WishState::Done);
             if (ended && beforeKind < KINDS)
-                memory[beforeKind] =
-                    Memory{memory[beforeKind].said, memory[beforeKind].saidAt, memory[beforeKind].heard};
+                memory[beforeKind] = Memory{
+                    memory[beforeKind].said,  memory[beforeKind].saidAt, memory[beforeKind].heard, false, 0, false, 0,
+                    memory[beforeKind].target};
             // A say: only into said, and within a hold of the kind's last say or hold only at a higher urgency
             if (out.say)
             {
@@ -1010,7 +1016,7 @@ WishRun SearchWishes(StepFn step, uint64_t seed, uint32_t sequences)
                 if (after.state != WishState::Said)
                     fail("a say outside said");
                 uint32_t const quietFrom = mind.holding ? std::max(mind.saidAt, mind.heldAt) : mind.saidAt;
-                bool const early = mind.said && now - quietFrom < hold;
+                bool const early = mind.said && (asks ? mind.target == after.target : now - quietFrom < hold);
                 if (early && after.urgency <= mind.heard)
                     fail("a held or said wish said again early");
                 if (early)
@@ -1019,6 +1025,7 @@ WishRun SearchWishes(StepFn step, uint64_t seed, uint32_t sequences)
                 mind.saidAt = now;
                 mind.heard = after.urgency;
                 mind.holding = false;
+                mind.target = after.target;
             }
             else if (after.state == WishState::Said && entered)
                 ++run.quiet;
@@ -1054,9 +1061,12 @@ WishRun SearchWishes(StepFn step, uint64_t seed, uint32_t sequences)
             // Every state's exit within its bound
             if (after.state == WishState::Said && cls != WishClass::GroupChoice && now - after.since >= grace)
                 fail("a said wish past its grace (no exit)");
-            if (after.state == WishState::Said && cls == WishClass::GroupChoice && now - after.since >= hold)
+            if (asks && sameBefore && reasonHeld && word == Word::None && after.state != before.state &&
+                after.state != WishState::Going && (before.state == WishState::Said || before.state == WishState::Held))
+                fail("a question to the person ended by the clock");
+            if (!asks && after.state == WishState::Said && cls == WishClass::GroupChoice && now - after.since >= hold)
                 fail("an unanswered group's choice past its hold (no exit)");
-            if (after.state == WishState::Held && !(mind.holding && now - mind.heldAt < hold))
+            if (!asks && after.state == WishState::Held && !(mind.holding && now - mind.heldAt < hold))
                 fail("a held wish past its hold (no exit)");
             if (before.state == WishState::Going && (acted || word == Word::Dismiss || !reasonHeld) && sameBefore &&
                 after.state == WishState::Going)

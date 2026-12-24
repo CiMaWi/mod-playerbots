@@ -12,7 +12,8 @@
 // 4. no run starts without a word, a ready check or the person's own step, and no two go first;
 // 5. every wait ends by the person's act or a named bound, never by silence alone;
 // 6. a party of bots alone answers as GroupPurposeRules does.
-// Then the plan's single answers by name.
+// Then the words of a run (GC13): each word at each moment has one answer, a refused one its reason, and a generated
+// person's words against the wishes that ask for them. Then the plan's single answers by name.
 
 #include <algorithm>
 #include <cstdint>
@@ -22,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "BridgeTexts.h"
 #include "DungeonCompanyRules.h"
 
 namespace
@@ -791,6 +793,214 @@ void FirstAndStart()
           "a wipe asks for a new word and keeps who goes first");
 }
 
+using CompanyRules::WishKind;
+using CompanyRules::WishNow;
+using CompanyRules::WishState;
+
+// Every kept word, every word heard and every moment
+void EveryWord()
+{
+    int taken = 0;
+    int refused = 0;
+    int wrong = 0;
+    for (uint8_t packed = 0; packed < WORD_COUNT; ++packed)
+        for (uint8_t said = 0; said <= static_cast<uint8_t>(Heard::Back); ++said)
+            for (uint32_t bits = 0; bits < 16; ++bits)
+                for (WishKind const open :
+                     {WishKind::None, WishKind::StartRun, WishKind::LeaveDungeon, WishKind::Errand})
+                {
+                    Word const word = Unpacked(packed);
+                    Heard const heard = static_cast<Heard>(said);
+                    Moment const moment{(bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0, open};
+                    Hearing const hearing = Hear(word, heard, moment);
+                    Word const& now = hearing.word;
+                    bool ok = Packed(Unpacked(Packed(now))) == Packed(now) && Packed(word) == packed;
+                    bool const leads = heard == Heard::IllLead || heard == Heard::YouLead;
+                    bool const answers = heard == Heard::Go || heard == Heard::Hold || heard == Heard::ReadyCheck;
+                    if (hearing.why == Refused::None)
+                        ++taken;
+                    else
+                    {
+                        ++refused;
+                        ok = ok && Packed(now) == packed && (leads || answers);
+                        ok = ok && (hearing.why == Refused::NoWish) == answers;
+                        ok = ok && (hearing.why != Refused::NoDungeon || !moment.dungeon) &&
+                             (hearing.why != Refused::NoTank || (moment.dungeon && !moment.tankBot));
+                    }
+                    // Outside a dungeon party the person's words go elsewhere
+                    if (!moment.dungeon && (leads || answers))
+                        ok = ok && hearing.why != Refused::None;
+                    // Who goes first changes by its own two words only, the way out by an answer to its question only
+                    ok = ok && (leads || now.lead == word.lead);
+                    if (answers && open != WishKind::LeaveDungeon)
+                        ok = ok && now.leave == word.leave;
+                    ok = ok && (heard != Heard::ReadyCheck || now.leave != Leave::Go || word.leave == Leave::Go);
+                    // Nobody outside starts or holds the run
+                    if (answers && !moment.userInside)
+                        ok = ok && now.run == word.run;
+                    // "Wait" on a run that goes is the pause, "go ahead" its end
+                    if (heard == Heard::Hold && moment.dungeon && moment.userInside && moment.started &&
+                        open != WishKind::LeaveDungeon && word.leave != Leave::Go)
+                        ok = ok && now.run == Run::Hold && Hear(now, Heard::Go, moment).word.run == Run::Go;
+                    wrong += ok ? 0 : 1;
+                }
+    std::cout << "words: " << taken << " taken, " << refused << " refused\n";
+    Check(!wrong && taken && refused, "each word at each moment has one answer: " + std::to_string(wrong) + " wrong");
+    Check(Packed(Unpacked(WORD_COUNT)) == 0 && Packed(Unpacked(255)) == 0, "a number no word has says nothing");
+}
+
+// A generated person against the party's questions: the speaker's wish is fed by RunWish and stepped by
+// CompanyRules::Step, a word is heard by Hear and handed on to the wish as Go or Hold. The run starts by MayStart
+void Questions(uint32_t seed, int& starts, int& leaves, int& says)
+{
+    Dice dice(seed);
+    CompanyRules::Clocks const clocks{5, 10};
+    CompanyRules::Wish wish;
+    Word word;
+    bool started = false;
+    bool inside = true;
+    bool dead = false;
+    uint32_t wipes = 0;
+    uint32_t exits = 0;
+    uint32_t away = 0;
+    std::set<std::pair<WishKind, uint32_t>> said;
+    std::string const at = " (seed " + std::to_string(seed) + ")";
+    for (uint32_t second = 1; second < 4000; second += 1 + dice.Below(60))
+    {
+        auto const open = [&wish] { return CompanyRules::Detail::Open(wish.state) ? wish.kind : WishKind::None; };
+        auto const asked = [&]
+        {
+            EndFacts end;
+            end.withPerson = true;
+            end.userInside = inside;
+            end.userAlive = !dead;
+            end.awaySeconds = inside ? 0 : second - away;
+            end.wipesHere = wipes;
+            end.leaveWord = word.leave == Leave::Go;
+            end.botInside = true;
+            end.now = second;
+            end.leavingSince = second;
+            end.leaveSeconds = LEAVE_SECONDS;
+            return RunWish({!dead && inside, started, inside, word, AtEnd(end).what, wipes, exits, open()});
+        };
+        uint32_t const event = dice.Below(12);
+        CompanyRules::Word handed = CompanyRules::Word::None;
+        if (event == 0 && inside && started)
+        {
+            started = false;
+            dead = true;
+            ++wipes;
+            word = After(word, Heard::Wipe);
+        }
+        else if (event == 1 && dead)
+            dead = false;
+        else if (event == 2 && inside && !dead)
+        {
+            inside = false;
+            away = second;
+            ++exits;
+        }
+        else if (event == 3 && !inside)
+        {
+            inside = true;
+            word = After(word, Heard::Back);
+        }
+        else if (event < 7 && event > 3)
+        {
+            Heard const heard = event == 4 ? Heard::Go : event == 5 ? Heard::Hold : Heard::ReadyCheck;
+            Moment const moment{true, inside, started, true, open()};
+            Hearing const hearing = Hear(word, heard, moment);
+            if (moment.open != WishKind::None && inside && !started && word.leave != Leave::Go)
+                Check(hearing.why == Refused::None, "7: an open question takes every answer" + at);
+            word = hearing.word;
+            if (hearing.why == Refused::None && moment.open != WishKind::None)
+                handed = heard == Heard::Hold || (heard == Heard::ReadyCheck && moment.open == WishKind::LeaveDungeon)
+                             ? CompanyRules::Word::Hold
+                             : CompanyRules::Word::Go;
+        }
+
+        WishNow const now = asked();
+        CompanyRules::Stepped const step = CompanyRules::Step(wish, {second * 1000, handed, now, false}, clocks);
+        wish = step.wish;
+        if (step.say)
+        {
+            ++says;
+            Check(said.insert({wish.kind, wish.target}).second, "7: a question is said once per occasion" + at);
+            Check(wish.kind != WishKind::StartRun || (word.run == Run::Unsaid && !started),
+                  "7: a start already answered is not asked" + at);
+        }
+        if (wish.kind == WishKind::LeaveDungeon && wish.state == WishState::Going)
+        {
+            Check(word.leave == Leave::Go, "7: the party leaves by the person's word only" + at);
+            ++leaves;
+            return;
+        }
+        if (now.kind != WishKind::None)
+            Check(CompanyRules::Detail::Same(wish, now) && CompanyRules::Detail::Open(wish.state),
+                  "7: what is asked stays open until its answer" + at);
+        StartFacts facts{true, inside && !dead, word.run, inside, 0.0f, false};
+        if (!started && MayStart(facts) != Start::No)
+        {
+            Check(word.run == Run::Go, "7: the run starts by the person's word" + at);
+            started = true;
+            ++starts;
+        }
+    }
+}
+
+void Lines()
+{
+    Member const user{1, Who::Person, true};
+    Member const tank{3, Who::RandomBot, false, true, true, true};
+    Member const mage{5, Who::RandomBot};
+    Check(SpeakerOf({user, tank, mage}, 3, 5) == 3 && SpeakerOf({user, tank, mage}, 1, 5) == 5,
+          "the bot that goes first speaks, behind a person the asker does");
+    Member dead = tank;
+    dead.alive = false;
+    Check(HasTankBot({user, dead}) && !HasTankBot({user, mage}), "a dead tank bot is still the party's tank");
+
+    Waiting waiting;
+    waiting.say = true;
+    int lines = 0;
+    for (uint8_t wait = 0; wait <= static_cast<uint8_t>(Wait::Rest); ++wait)
+    {
+        waiting.what = static_cast<Wait>(wait);
+        lines += LineOf(waiting, Finish::None, false) == WAIT_FOR_YOU ? 1 : 0;
+        std::string const word = WaitWord(waiting.what);
+        bool worded = waiting.what == Wait::None;
+        for (BridgeTexts::Lookups::WaitText const& text : BridgeTexts::Lookups::GROUP_WAITS)
+            worded = worded || word == text.Word;
+        Check(worded && word.empty() == (waiting.what == Wait::None), "a wait has its word and its text: " + word);
+    }
+    Check(lines == 4, "a wait for the person is said: dead, outside, away, at rest");
+    waiting.say = false;
+    Check(LineOf(waiting, Finish::None, false).empty() && LineOf(waiting, Finish::Follow, false) == RUN_DONE &&
+              LineOf(waiting, Finish::Follow, true).empty(),
+          "a wait is said when it is due, the run's end once");
+
+    namespace S = BridgeTexts::Starters;
+    int sentences = 0;
+    for (WishKind const kind : {WishKind::StartRun, WishKind::LeaveDungeon})
+        sentences +=
+            S::SentenceOf(CompanyRules::WishKindWord(kind)) && S::SentenceOf(CompanyRules::WishKindWord(kind))->Asks;
+    for (std::string_view const line : {WAIT_FOR_YOU, RUN_DONE})
+        sentences += S::SentenceOf(line) && !S::SentenceOf(line)->Asks;
+    Check(sentences == 4 && std::size(S::DETAIL_SENTENCES) == 4 && !S::SentenceOf("next_place"),
+          "each question and each line of a dungeon party has its sentence");
+
+    StartFacts start{true, true, Run::Go, true, 0.0f, false};
+    Facts facts = FactsOf(3, start, {}, {});
+    Check(facts.first == 3 && facts.withPerson && facts.mayStart && !facts.held && !facts.ends, "facts: it may start");
+    start.run = Run::Hold;
+    facts = FactsOf(3, start, {Wait::Held}, {});
+    Check(!facts.mayStart && facts.held && facts.waits == Wait::Held, "facts: held");
+    start.run = Run::Go;
+    facts = FactsOf(3, start, {}, {Finish::WalkOut, EndReason::Cancelled});
+    Check(!facts.mayStart && facts.ends, "facts: a party on its way out starts nothing");
+    facts = FactsOf(3, {false, true}, {}, {});
+    Check(!facts.first && !facts.withPerson && facts.mayStart && !facts.held, "facts: bots alone elect by themselves");
+}
+
 void HelpAndEnd()
 {
     Scene scene;
@@ -1018,6 +1228,15 @@ int main()
     Seats();
     Inside();
     FirstAndStart();
+    EveryWord();
+    int byWord = 0;
+    int leaves = 0;
+    int says = 0;
+    for (uint32_t seed = 1; seed <= 3000; ++seed)
+        Questions(seed, byWord, leaves, says);
+    std::cout << "questions: " << says << " said, " << byWord << " starts, " << leaves << " left\n";
+    Check(says > 3000 && byWord > 1000 && leaves > 300, "the generated words reach starts, waits and leaves");
+    Lines();
     HelpAndEnd();
 
     std::cout << "dungeon-company-rules: " << passed << " passed, " << failed << " failed\n";

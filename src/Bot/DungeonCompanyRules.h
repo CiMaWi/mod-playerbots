@@ -355,11 +355,37 @@ enum class Run : uint8_t
     Hold
 };
 
+// The person's answer to a bot that would leave the dungeon (the wish leave_dungeon)
+enum class Leave : uint8_t
+{
+    Unsaid,
+    Go,
+    Stay
+};
+
 struct Word
 {
     Lead lead = Lead::Unsaid;
     Run run = Run::Unsaid;
+    Leave leave = Leave::Unsaid;
 };
+
+// The word as the purpose's row keeps it (one number, 0: nothing said); a number no word has reads as nothing said
+constexpr uint8_t WORD_COUNT = 27;
+
+inline uint8_t Packed(Word const& word)
+{
+    return static_cast<uint8_t>(static_cast<uint8_t>(word.lead) + 3 * static_cast<uint8_t>(word.run) +
+                                9 * static_cast<uint8_t>(word.leave));
+}
+
+inline Word Unpacked(uint8_t packed)
+{
+    if (packed >= WORD_COUNT)
+        return {};
+
+    return {static_cast<Lead>(packed % 3), static_cast<Run>(packed / 3 % 3), static_cast<Leave>(packed / 9)};
+}
 
 enum class Heard : uint8_t
 {
@@ -368,7 +394,10 @@ enum class Heard : uint8_t
     Go,
     Hold,
     ReadyCheck,  // the person's ready check, answered ready by everyone
-    Wipe         // all died: the retry needs a new word
+    Wipe,        // all died: the retry needs a new word
+    GoOut,       // the person agrees to leave
+    StayIn,      // the person would not leave yet
+    Back         // the person came back in: a later way out asks anew
 };
 
 inline Word After(Word word, Heard heard)
@@ -390,6 +419,17 @@ inline Word After(Word word, Heard heard)
             break;
         case Heard::Wipe:
             word.run = Run::Unsaid;
+            word.leave = Leave::Unsaid;
+            break;
+        case Heard::GoOut:
+            word.leave = Leave::Go;
+            break;
+        case Heard::StayIn:
+            word.leave = Leave::Stay;
+            break;
+        case Heard::Back:
+            if (word.leave == Leave::Stay)
+                word.leave = Leave::Unsaid;
             break;
     }
     return word;
@@ -598,6 +638,184 @@ inline Ending AtEnd(EndFacts const& facts)
         return {Finish::AskLeave, EndReason::None};
 
     return {};
+}
+
+// The words of a run (GC13, plan section 3.5 to 3.8). What the party asks is a wish of the group's choice
+// (CompanyRules::WishKind StartRun, LeaveDungeon) that one bot holds and says; what the person answers is a Heard
+
+// The bot that speaks for the party: the one that goes first, else (the person goes first) the purpose's asker
+inline uint32_t SpeakerOf(Party const& party, uint32_t first, uint32_t asker)
+{
+    bool const bot = std::any_of(party.begin(), party.end(), [first](Member const& member)
+                                 { return member.guid == first && member.who == Who::RandomBot; });
+    return bot ? first : asker;
+}
+
+inline bool HasTankBot(Party const& party)
+{
+    return std::any_of(party.begin(), party.end(),
+                       [](Member const& member) { return member.who == Who::RandomBot && member.tank && member.goes; });
+}
+
+struct Asking
+{
+    bool allIn = false;
+    bool started = false;
+    bool userInside = false;
+    Word word;
+    Finish end = Finish::None;                                   // AtEnd's answer
+    uint32_t wipes = 0;                                          // of this run
+    uint32_t exits = 0;                                          // how often the person left the dungeon
+    CompanyRules::WishKind open = CompanyRules::WishKind::None;  // the speaker's open wish now
+};
+
+// What the party asks its person now: to leave, before a first or a new start. The target counts the question's
+// occasions, so each is said once (CompanyRules::AsksPerson). An answered question is not asked anew, but one that is
+// still open stays itself until its act began: it then ends done
+inline CompanyRules::WishNow RunWish(Asking const& asking)
+{
+    using CompanyRules::WishKind;
+    using CompanyRules::WishNow;
+    WishNow const leave{WishKind::LeaveDungeon, asking.wipes + asking.exits, 0};
+    if (asking.word.leave == Leave::Go)
+        return asking.open == WishKind::LeaveDungeon ? leave : WishNow{};
+    if (asking.end != Finish::None && asking.end != Finish::AskLeave)
+        return {};
+
+    bool const starts = asking.allIn && !asking.started;
+    // A run that goes again with the person inside asks nothing, however often the party died there
+    bool const leaves = asking.end == Finish::AskLeave && (!asking.started || !asking.userInside);
+    if (leaves && (asking.word.leave == Leave::Unsaid || !starts))
+        return leave;
+    if (starts && (asking.word.run == Run::Unsaid || asking.open == WishKind::StartRun))
+        return {WishKind::StartRun, asking.wipes, 0};
+
+    return {};
+}
+
+// Where a word of the person meets the party
+struct Moment
+{
+    bool dungeon = false;     // the group is a dungeon party with a person
+    bool userInside = false;  // the person stands in the dungeon
+    bool started = false;
+    bool tankBot = false;                                        // HasTankBot
+    CompanyRules::WishKind open = CompanyRules::WishKind::None;  // what the party asks (RunWish)
+};
+
+enum class Refused : uint8_t
+{
+    None,
+    NoDungeon,  // lead_way outside a dungeon party with a person
+    NoTank,     // lead_way you: no bot of the party tanks
+    NoWish      // nothing is asked, held or running that the word could answer
+};
+
+struct Hearing
+{
+    Word word;  // the word the purpose keeps from now on; as before when refused
+    Refused why = Refused::None;
+};
+
+// The one answer to each word at each moment. "Go ahead" answers what is asked: the leave, else the start; it ends a
+// pause too. "Wait" declines the leave, else holds the start or pauses the run without an end. A ready check answered
+// ready is never a yes to leaving: it goes for another try
+inline Hearing Hear(Word const& word, Heard heard, Moment const& moment)
+{
+    auto const refuse = [&word](Refused why) { return Hearing{word, why}; };
+    auto const take = [&word](Heard taken) { return Hearing{After(word, taken), Refused::None}; };
+    switch (heard)
+    {
+        case Heard::IllLead:
+            return moment.dungeon ? take(heard) : refuse(Refused::NoDungeon);
+        case Heard::YouLead:
+            if (!moment.dungeon)
+                return refuse(Refused::NoDungeon);
+            return moment.tankBot ? take(heard) : refuse(Refused::NoTank);
+        case Heard::Go:
+        case Heard::Hold:
+        case Heard::ReadyCheck:
+            break;
+        default:
+            return take(heard);
+    }
+
+    if (!moment.dungeon || word.leave == Leave::Go)
+        return refuse(Refused::NoWish);
+    bool const leaveOpen = moment.open == CompanyRules::WishKind::LeaveDungeon;
+    if (leaveOpen && heard != Heard::ReadyCheck)
+        return take(heard == Heard::Go ? Heard::GoOut : Heard::StayIn);
+    if (!moment.userInside)
+        return refuse(Refused::NoWish);
+    if (heard == Heard::Hold)
+        return take(heard);
+    if (moment.started && word.run != Run::Hold)
+        return refuse(Refused::NoWish);
+
+    Hearing hearing = take(heard);
+    if (leaveOpen)
+        hearing.word = After(hearing.word, Heard::StayIn);
+    return hearing;
+}
+
+// Lines of the speaker that ask nothing (the starter suggest's details, BridgeTexts::Starters::DETAIL_SENTENCES)
+constexpr std::string_view WAIT_FOR_YOU = "wait_for_you";
+constexpr std::string_view RUN_DONE = "run_done";
+
+// The line due now, empty for none: the run's end once, else a wait for the person once (WaitsFor's `say`). The start
+// is asked by its wish; "wait" was the person's own word; a person logged out hears nothing; bots on their way in are
+// no wait for the person
+inline std::string_view LineOf(Waiting const& waiting, Finish end, bool doneSaid)
+{
+    if (end == Finish::Follow)
+        return doneSaid ? std::string_view{} : RUN_DONE;
+    if (!waiting.say)
+        return {};
+
+    switch (waiting.what)
+    {
+        case Wait::Dead:
+        case Wait::Outside:
+        case Wait::Away:
+        case Wait::Rest:
+            return WAIT_FOR_YOU;
+        default:
+            return {};
+    }
+}
+
+// The word of a wait, the open state key waits_for (BridgeGroupTopic.h); empty for none
+constexpr std::array<char const*, 9> WAIT_WORDS = {"",           "logged_out", "dead", "outside", "members",
+                                                   "start_word", "held",       "away", "rest"};
+static_assert(WAIT_WORDS.size() == static_cast<std::size_t>(Wait::Rest) + 1, "a word per wait");
+
+inline char const* WaitWord(Wait wait)
+{
+    auto const index = static_cast<std::size_t>(wait);
+    return index < WAIT_WORDS.size() ? WAIT_WORDS[index] : "";
+}
+
+// The driver's one read of a dungeon party, published with the purpose's view and set by a change
+struct Facts
+{
+    uint32_t first = 0;  // who goes first, a bot or the person; 0: a party of bots, the driver's own election
+    bool withPerson = false;
+    bool mayStart = false;
+    bool held = false;  // the person paused it: the driver stands where it is
+    bool ends = false;  // the bots take the way out
+    Wait waits = Wait::None;
+};
+
+inline Facts FactsOf(uint32_t first, StartFacts const& start, Waiting const& waiting, Ending const& ending)
+{
+    Facts facts;
+    facts.withPerson = start.withPerson;
+    facts.first = start.withPerson ? first : 0;
+    facts.ends = ending.what == Finish::WalkOut || ending.what == Finish::End;
+    facts.held = start.withPerson && start.run == Run::Hold;
+    facts.mayStart = !facts.ends && MayStart(start) != Start::No;
+    facts.waits = waiting.what;
+    return facts;
 }
 }  // namespace DungeonCompanyRules
 

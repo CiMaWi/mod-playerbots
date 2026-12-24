@@ -638,6 +638,19 @@ inline constexpr char const* GROUP_AIM_QUESTING = "questing";
 // How the act group_aim reads in the bot's state. {quest} stands for the parameter of that name.
 inline constexpr char const* GROUP_AIM_STATE = "making {quest} the party's aim";
 
+// The catalogue's sentence of the act lead_way (groups-3 GC13): in a dungeon with a person, who goes first.
+inline constexpr char const* LEAD_WAY_SENTENCE =
+    "Settle who goes first through the dungeon you are in with the person you are talking to.";
+
+// The parameter who of lead_way: one of the two words LEAD_WAY_ME, LEAD_WAY_YOU, as the person means them.
+inline constexpr char const* LEAD_WAY_WHO =
+    "me: the person goes first and you follow; you: your party's tank goes first and they follow.";
+inline constexpr char const* LEAD_WAY_ME = "me";
+inline constexpr char const* LEAD_WAY_YOU = "you";
+
+// How the act lead_way reads in the bot's state.
+inline constexpr char const* LEAD_WAY_STATE = "settling who goes first";
+
 // The catalogue's sentence of the act share_quest.
 inline constexpr char const* SHARE_QUEST_SENTENCE = "Share a quest of your log with your group.";
 
@@ -854,7 +867,8 @@ inline constexpr char const* NEEDS_SHORT_FOR = " short for ";
 // GROUP_OPEN, its class word, GROUP_AND and its role word, GROUP_PERSON for a player, GROUP_LEADS for the leader, a
 // full stop. The purpose, aim and wish lines: their start, the words, a full stop; a wish's reason in GROUP_REASON_*.
 inline constexpr char const* GROUP_SENTENCE =
-    "Your group: its members with class and role, who leads, what it is for, its aim, and the wish you said.";
+    "Your group: its members with class and role, who leads, what it is for, its aim, the dungeon you are in with who "
+    "goes first and what you wait for, and the wish you said.";
 inline constexpr char const* GROUP_NONE = "I am in no group.";
 inline constexpr char const* GROUP_ME = " (me)";
 inline constexpr char const* GROUP_OPEN = ": ";
@@ -868,6 +882,25 @@ inline constexpr char const* GROUP_PURPOSE = "The group's purpose: ";
 inline constexpr char const* GROUP_AIM = "The group's aim: ";
 inline constexpr char const* GROUP_WISH = "My wish: ";
 inline constexpr char const* GROUP_SUGGEST = "My suggestion for the group: ";
+// Groups-3 GC13: a dungeon party's line: GROUP_DUNGEON and the dungeon's name, who goes first (GROUP_FIRST_ME for the
+// bot itself, else GROUP_AND, the name and GROUP_FIRST), GROUP_AND and what the party waits for (GROUP_WAITS, by its
+// word, DungeonCompanyRules::WAIT_WORDS), a full stop.
+inline constexpr char const* GROUP_DUNGEON = "Our dungeon: ";
+inline constexpr char const* GROUP_FIRST_ME = ", I go first";
+inline constexpr char const* GROUP_FIRST = " goes first";
+struct WaitText
+{
+    char const* Word;
+    char const* Text;
+};
+inline constexpr WaitText GROUP_WAITS[] = {{"logged_out", "we wait for the player, who has logged out"},
+                                           {"dead", "we wait for the player, who is dead"},
+                                           {"outside", "we wait for the player to come in"},
+                                           {"members", "we wait for the rest of us to come in"},
+                                           {"start_word", "we wait for the player's word to start"},
+                                           {"held", "the player asked us to wait"},
+                                           {"away", "we wait for the player to catch up"},
+                                           {"rest", "we wait for the player to rest"}};
 inline constexpr char const* GROUP_REASON_OPEN = " (";
 inline constexpr char const* GROUP_REASON_CLOSE = ")";
 }  // namespace Lookups
@@ -971,6 +1004,10 @@ inline constexpr char const* WINGS_MARAUDON =
 inline constexpr char const* WINGS_DIRE_MAUL =
     "Dire Maul has three wings: East, West and North. Ask which one they mean.";
 
+// What the model is told when the reason is no_dungeon or no_tank (lead_way, groups-3 GC13).
+inline constexpr char const* NO_DUNGEON = "You are in no dungeon together with them.";
+inline constexpr char const* NO_TANK = "No one but them could tank for you, so they have to go first.";
+
 // What the model is told when the reason is quest_declined (accept_quest, LC33): why the bot takes no such quest.
 inline constexpr char const* QUEST_GREY = "That quest is beneath you by now.";
 inline constexpr char const* QUEST_REPEATS = "That quest comes round again and again; you do not take such quests.";
@@ -1050,6 +1087,32 @@ inline constexpr char const* SENTENCES[] = {"You just put on an item that is bet
 // spaces), in the same order; empty: the kind says no detail. The chat module ends the cause with it.
 inline constexpr char const* DETAIL_LEADS[] = {
     "", "", "", "", "", "", "", "What you want:", "The idea:", "Your answer:", "The dungeon and their role:"};
+
+// Groups-3 GC13: the details that are told by a sentence of their own, in place of the kind's sentence and lead: what
+// a dungeon party asks its person (the wish kinds start_run and leave_dungeon) and what it only says (wait_for_you,
+// run_done: Asks false, no wish stands behind them). The hub's notes find each by its beginning (prompt-texts.mjs
+// CAUSE_KINDS).
+struct DetailSentence
+{
+    char const* Detail;
+    char const* Sentence;
+    bool Asks;
+};
+inline constexpr DetailSentence DETAIL_SENTENCES[] = {
+    {"start_run", "Your party is in the dungeon and ready, and only the player's word to start is missing.", true},
+    {"leave_dungeon", "You just thought that your party had better leave this dungeon.", true},
+    {"wait_for_you", "Your party in the dungeon is waiting for the player.", false},
+    {"run_done", "Your party has just finished this dungeon.", false}};
+
+// The row of a detail that has its own sentence, nullptr for any other
+constexpr DetailSentence const* SentenceOf(std::string_view detail)
+{
+    for (DetailSentence const& row : DETAIL_SENTENCES)
+        if (detail == row.Detail)
+            return &row;
+
+    return nullptr;
+}
 }  // namespace Starters
 
 // ---------------------------------------------------------------------------------------------
@@ -1272,6 +1335,7 @@ inline constexpr char const* ROW_GROUP_PURPOSE = "purpose";
 inline constexpr char const* ROW_GROUP_AIM = "aim";
 inline constexpr char const* ROW_GROUP_WISH = "wish";
 inline constexpr char const* ROW_GROUP_SUGGESTION = "suggestion";
+inline constexpr char const* ROW_GROUP_DUNGEON = "dungeon";
 inline constexpr char const* ROW_NEED_PASSING = "passing";
 inline constexpr char const* ROW_NEED_RESERVE = "reserve";
 inline constexpr char const* ROW_NEED_SAVING = "saving";
