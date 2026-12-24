@@ -252,7 +252,9 @@ void LfgAcceptAction::Note(WorldPacket packet)
         uint8 answer = 0;
         uint8 accepted = 0;
         packet >> role >> self >> inDungeon >> sameGroup >> answer >> accepted;
-        answered = answered || (self && answer);
+        // A silent proposal (the group queues again) marks its own members accepted beforehand, and it goes on only
+        // when one of them sends its answer
+        answered = answered || (!silent && self && answer);
     }
 
     auto* const open = botAI->GetAiObjectContext()->GetValue<uint32>("lfg proposal");
