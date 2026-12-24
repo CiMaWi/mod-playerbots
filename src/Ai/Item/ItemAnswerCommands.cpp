@@ -152,7 +152,7 @@ char const* FewerCause(Sides const& sides, std::string_view bankKeep)
         return "ask_conjured_provision";
     if (proto->IsConjuredConsumable())
         return "conjured_no_use_CN37";
-    if (!proto->SellPrice && !sides.ClaimsAny())
+    if (!proto->SellPrice && !proto->BuyPrice && !sides.ClaimsAny())
         return "ask_no_vendor_price";
     if (sides.usage == ITEM_USAGE_NONE && !sides.ClaimsAny())
         return "no_use_is_spare_CN20";
@@ -174,7 +174,7 @@ char const* UntouchableCause(Sides const& sides, bool oldStays)
             return "ask_empty_slot_piece";
         // The old code keeps all no vendor pays for; CN.37 only what neither money nor work brings back
         if (!sides.proto->SellPrice)
-            return "ask_no_vendor_price";
+            return sides.proto->BuyPrice ? "money_brings_back_CN37" : "ask_no_vendor_price";
         return "price_not_priceless_CN20";
     }
     if (sides.answer.untouchable)
