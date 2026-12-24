@@ -747,8 +747,7 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
         goals.notStarted = {GoalApply::Refusal::Replace, GoalApply::Executor::None};  // planner-4 PW1
         return GoalApply::StartResult::Refused;
     }
-    if (GoalApply::RetryWaits(goals, goal.kind, now) ||
-        GoalApply::MissedWaits(goals, goal, bot->GetLevel(), now, bot->GetMoney()))
+    if (GoalApply::ErrandWaits(goals, goal, ErrandNow(bot)))
     {
         retrySkips.fetch_add(1, std::memory_order_relaxed);
         return GoalApply::StartResult::Retry;
@@ -778,9 +777,10 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
     // Strength SG8 (PLAN 3.6): an interlude keeps the strength goal it interrupts (the needs' trip does not end an
     // earning): its run is set aside while the goal's status hands over and given back once the interlude holds
     std::optional<GoalApply::StrengthRun> aside = GoalApply::SetStrengthAside(goals, goal.kind);
-    GoalApply::StartResult const result = GoalApply::StartActive(
-        goals, goal.kind, executor, {key, log, XpNow(bot), true, now, BlockMs(), GainNow(bot, goal.kind), notYet},
-        [&] { return StartGoal(botAI, bot, goals, goal, executor, tests, word); });
+    GoalApply::StartResult const result =
+        GoalApply::StartActive(goals, goal.kind, executor,
+                               {key, log, XpNow(bot), true, GameMs(), bot->GetLevel(), GainNow(bot, goal.kind), notYet},
+                               [&] { return StartGoal(botAI, bot, goals, goal, executor, tests, word); });
     GoalApply::NoteStoneStart(goals, goal.reason, result, goals.notStarted.path);
     if (result != GoalApply::StartResult::Started && aside)
         goals.strengthRun = std::move(aside);
@@ -788,7 +788,7 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
     if (result == GoalApply::StartResult::Stalled)
         stalledSkips.fetch_add(1, std::memory_order_relaxed);
     if (result == GoalApply::StartResult::Refused)
-        GoalApply::NoteRefused(goals, goal, bot->GetLevel(), now);
+        GoalApply::NoteRefused(goals, goal, ErrandNow(bot));
     if (result != GoalApply::StartResult::Started)
         return result;
     // NQ29: the need row (world-log upkeep need_<level>): an option a need made started, the option's reason, the most

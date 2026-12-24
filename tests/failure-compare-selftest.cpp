@@ -4,8 +4,8 @@
  * or (at your option) any later version.
  */
 
-// Consolidation-4 CN24a2: the old failure lists (GoalInterface.h: the real code; the lists of nodes and of quests,
-// which CN24b1 and CN24b2 took out of it, copies: OldNodes, OldQuests) and the book (FailureBook.h) get the same random
+// Consolidation-4 CN24a2: the old failure lists (copies of what CN24b1, CN24b2 and CN24c took out of GoalInterface.h:
+// OldBlocks, OldNodes, OldQuests, OldErrands) and the book (FailureBook.h) get the same random
 // events and the same questions after each one.
 //
 // The invariant (PLAN 3.2). From any state of the book, a bot whose every order ends at once on the spot runs out of
@@ -34,6 +34,8 @@
 //   D10 reset        empty after a map change                         kept
 //   D11 errands      a second errand overwrites the first             both held
 //   D12 size         8 and 8, oldest pushed out                       32, shared
+//
+// No difference: a fishing trip with a catch pauses its water 10 min each time (PX.11), a success before each entry.
 //
 // Two differences the user decided, each with its switch:
 //   CN.59 two causes  one cause per node or quest, the newest; an     each has its own entry
@@ -146,6 +148,7 @@ enum class EventKind : std::uint8_t
     GoalFailed,
     GoalRefused,
     GoalProgress,
+    GoalCaught,    // a fishing trip with a catch
     GivesNothing,  // every listed node seen empty and no respawn known, or the stall net twice
     TargetsDead,
     EnderAway,
@@ -205,11 +208,108 @@ std::uint64_t KeyOf(std::uint32_t goal) { return (static_cast<std::uint64_t>(GA:
 
 // ---- The old lists ----
 
+// The blocked goals as GoalInterface.h had them until CN24c, all for one log signature
+struct OldBlocks
+{
+    static constexpr std::uint64_t ORDER_KEY = 1ULL << 63;
+    static constexpr std::size_t MAX_STALLED = 8;
+
+    struct Block
+    {
+        std::uint64_t key{0};
+        std::uint32_t sinceMs{0};
+    };
+    std::uint64_t log{0};
+    std::vector<Block> blocks;
+
+    static bool Holds(Block const& block, std::uint32_t nowMs)
+    {
+        return static_cast<std::int32_t>(nowMs - block.sinceMs) < static_cast<std::int32_t>(BLOCK);
+    }
+
+    bool MayStart(std::uint64_t key, std::uint64_t atLog, std::uint32_t nowMs) const
+    {
+        return log != atLog || std::none_of(blocks.begin(), blocks.end(), [&](Block const& block)
+                                            { return block.key == key && Holds(block, nowMs); });
+    }
+
+    void Write(std::uint64_t key, std::uint64_t atLog, std::uint32_t nowMs)
+    {
+        if (log != atLog)
+            blocks.clear();
+        log = atLog;
+        std::erase_if(blocks, [&](Block const& block) { return block.key == key || !Holds(block, nowMs); });
+        if (blocks.size() >= MAX_STALLED)
+            blocks.erase(blocks.begin());
+        blocks.push_back({key, nowMs});
+    }
+
+    // A changed log lifts every goal's block; an order's written at this very log stays
+    void Lift(std::uint64_t atLog)
+    {
+        if (log == atLog)
+            std::erase_if(blocks, [](Block const& block) { return !(block.key & ORDER_KEY); });
+        else
+            blocks.clear();
+    }
+};
+
+// The waits of failed and missed errands as GoalInterface.h had them until CN24c
+struct OldErrands
+{
+    static constexpr std::uint32_t WAIT_MS = 5 * MINUTE;
+
+    std::array<std::uint32_t, static_cast<std::size_t>(Goals::GoalKind::Count)> failedMs{};
+    std::optional<std::uint32_t> missed;  // the errand
+    std::uint8_t level{0};
+    std::uint32_t lastMs{0};
+    std::uint32_t repeats{0};
+
+    bool SameMissed(std::uint32_t errand, std::uint8_t nowLevel) const { return missed == errand && level == nowLevel; }
+
+    void Miss(std::uint32_t errand, Now const& now)
+    {
+        repeats = SameMissed(errand, now.level) ? std::min(repeats + 1, WorldTravel::STUCK_REPEAT_MAX) : 0;
+        missed = errand;
+        level = now.level;
+        lastMs = now.Ms32();
+    }
+
+    // A trip ended by its deaths stamps no kind, but a bag trip's does
+    void Fail(std::uint32_t errand, bool tripDeaths, Now const& now)
+    {
+        Goals::GoalKind const kind = ERRANDS[errand].kind;
+        if (kind != Goals::GoalKind::Errand || !tripDeaths)
+            failedMs[static_cast<std::size_t>(kind)] = std::max<std::uint32_t>(now.Ms32(), 1);
+        Miss(errand, now);
+    }
+
+    void Done(std::uint32_t errand, Now const& now)
+    {
+        failedMs[static_cast<std::size_t>(ERRANDS[errand].kind)] = 0;
+        if (SameMissed(errand, now.level))
+            missed.reset();
+    }
+
+    bool Waits(std::uint32_t errand, Now const& now) const
+    {
+        std::uint32_t const failed = failedMs[static_cast<std::size_t>(ERRANDS[errand].kind)];
+        if (failed && now.Ms32() - failed < WAIT_MS)
+            return true;
+        if (!SameMissed(errand, now.level))
+            return false;
+        std::uint64_t const price = ERRANDS[errand].price;
+        if (repeats >= 1 && (!price || now.gold < price))
+            return true;
+        return now.Ms32() - lastMs < WorldTravel::StuckAvoidMs(WAIT_MS, repeats);
+    }
+};
+
 // The lists of nodes as GoalInterface.h had them until CN24b1: a failed order's node was a block among the goals' (one
 // list, one log), its cause here in bits 32 to 39 of the key; a judged danger had its own list of 8
 struct OldNodes
 {
-    static constexpr std::uint64_t NODE_BLOCK = GA::ORDER_KEY | 1ULL << 62;
+    static constexpr std::uint64_t NODE_BLOCK = OldBlocks::ORDER_KEY | 1ULL << 62;
     static constexpr std::size_t MAX_DANGER = 8;
 
     struct DangerSeen
@@ -249,24 +349,24 @@ struct OldNodes
             danger, [&](DangerSeen const& seen) { return seen.entry.level < level || nowMs - seen.sinceMs >= BLOCK; });
     }
 
-    void Remember(GA::BotGoals& goals, std::uint32_t node, GA::OrderFail cause, std::uint64_t log, std::uint32_t nowMs)
+    void Remember(OldBlocks& blocks, std::uint32_t node, GA::OrderFail cause, std::uint64_t log, std::uint32_t nowMs)
     {
         if (cause == GA::OrderFail::Danger && std::any_of(danger.begin(), danger.end(), [node](DangerSeen const& seen)
                                                           { return seen.entry.node == node; }))
             return;
-        if (goals.stalled && goals.stalled->log == log)
-            std::erase_if(goals.stalled->blocks, [node](GA::Block const& block) { return IsNode(block.key, node); });
-        GA::BlockKey(goals, NODE_BLOCK | static_cast<std::uint64_t>(cause) << 32 | node, log, nowMs, BLOCK);
+        if (blocks.log == log)
+            std::erase_if(blocks.blocks, [node](OldBlocks::Block const& block) { return IsNode(block.key, node); });
+        blocks.Write(NODE_BLOCK | static_cast<std::uint64_t>(cause) << 32 | node, log, nowMs);
     }
 
-    Planner::NodeMemory Read(GA::BotGoals const& goals, std::uint64_t log, std::uint32_t nowMs) const
+    Planner::NodeMemory Read(OldBlocks const& blocks, std::uint64_t log, std::uint32_t nowMs) const
     {
         Planner::NodeMemory memory;
         for (DangerSeen const& seen : danger)
             memory.danger.push_back(seen.entry);
-        if (goals.stalled && goals.stalled->log == log)
-            for (GA::Block const& block : goals.stalled->blocks)
-                if ((block.key & NODE_BLOCK) == NODE_BLOCK && GA::BlockHolds(block, nowMs, BLOCK))
+        if (blocks.log == log)
+            for (OldBlocks::Block const& block : blocks.blocks)
+                if ((block.key & NODE_BLOCK) == NODE_BLOCK && OldBlocks::Holds(block, nowMs))
                     ((block.key >> 32 & 0xFF) == static_cast<std::uint64_t>(GA::OrderFail::Dry) ? memory.dry
                                                                                                 : memory.shut)
                         .push_back(static_cast<std::uint32_t>(block.key));
@@ -370,19 +470,10 @@ struct OldQuests
 struct OldSide
 {
     GA::BotGoals goals;
+    OldBlocks blocks;
     OldNodes nodes;
     OldQuests quests;
-
-    static GA::Active ErrandGoal(std::uint32_t index)
-    {
-        GA::Active goal;
-        goal.kind = ERRANDS[index].kind;
-        goal.target = ERRANDS[index].target;
-        goal.reason = ERRANDS[index].reason;
-        goal.price = ERRANDS[index].price;
-        goal.source = GA::Source::Planner;
-        return goal;
-    }
+    OldErrands errands;
 
     // The verdict of a third ender away. `event.sameDanger` is written for the other sides
     bool Tell(Event& event, Now const& now)
@@ -393,17 +484,17 @@ struct OldSide
             case EventKind::Order:
                 EndOrder(event, now);
                 break;
-            case EventKind::GoalFailed:
             case EventKind::GoalProgress:
-            {
-                std::uint64_t const xp = event.kind == EventKind::GoalProgress && !event.logChanges ? 1 : 0;
-                std::uint64_t const startLog = event.logChanges ? now.log + 1000 : now.log;
-                StartRun(event.index, startLog, ms, false, true);
-                GA::EndRun(goals, now.log, xp, ms, BLOCK);
+                if (event.logChanges)
+                    blocks.Lift(now.log);
                 break;
-            }
             case EventKind::GoalRefused:
-                StartRun(event.index, now.log, ms, true, false);
+                if (!blocks.MayStart(KeyOf(event.index), now.log, ms))
+                    break;  // it was not started
+                [[fallthrough]];
+            case EventKind::GoalFailed:
+            case EventKind::GoalCaught:
+                blocks.Write(KeyOf(event.index), now.log, ms);
                 break;
             case EventKind::GivesNothing:
                 if (event.viaStalls)
@@ -427,19 +518,13 @@ struct OldSide
                 OldQuests::Drop(quests.away, event.quest);
                 break;
             case EventKind::ErrandFailed:
-            case EventKind::ErrandDone:
-            {
-                bool const done = event.kind == EventKind::ErrandDone;
-                GA::Active const goal = ErrandGoal(event.index);
-                goals.slot.Set(goal);
-                goals.bagBought = done;
-                GA::NoteInterludeEnd(goals, goal.kind,
-                                     done ? StatusEnd::Outcome::Finished : StatusEnd::Outcome::TimedOut, ms, false,
-                                     now.level, event.tripDeaths ? "trip_deaths" : nullptr);
+                errands.Fail(event.index, event.tripDeaths, now);
                 break;
-            }
+            case EventKind::ErrandDone:
+                errands.Done(event.index, now);
+                break;
             case EventKind::ErrandRefused:
-                GA::NoteRefused(goals, ErrandGoal(event.index), now.level, ms);
+                errands.Miss(event.index, now);
                 break;
             case EventKind::Credit:
                 nodes.ClearHeld({event.node, event.fight.strength, event.fight.level});
@@ -449,8 +534,10 @@ struct OldSide
                 break;
             case EventKind::Reset:
                 goals = {};
+                blocks = {};
                 nodes = {};
                 quests = {};
+                errands = {};
                 break;
             default:
                 break;
@@ -464,7 +551,7 @@ struct OldSide
         nodes.Lapse(now.level, now.Ms32());
         std::erase_if(goals.questRounds, [&now](QA::Round const& round) { return round.quest == now.goneQuest; });
         _heldQuests = quests.Read(now);
-        _memory = nodes.Read(goals, now.log, now.Ms32());
+        _memory = nodes.Read(blocks, now.log, now.Ms32());
     }
 
     bool Refuses(Question const& question, Now const& now, Strengths const& strengths) const
@@ -485,30 +572,15 @@ struct OldSide
             case SubjectKind::Quest:
                 return std::find(_heldQuests.begin(), _heldQuests.end(), id) != _heldQuests.end();
             case SubjectKind::Goal:
-                return !GA::MayStart(goals, question.subject.id, now.log, now.Ms32(), BLOCK);
+                return !blocks.MayStart(question.subject.id, now.log, now.Ms32());
             default:
-            {
-                GA::Active const goal = ErrandGoal(id - 1);
-                return GA::RetryWaits(goals, goal.kind, now.Ms32()) ||
-                       GA::MissedWaits(goals, goal, now.level, now.Ms32(), now.gold);
-            }
+                return errands.Waits(id - 1, now);
         }
     }
 
 private:
     Planner::NodeMemory _memory;
     std::vector<std::uint32_t> _heldQuests;
-
-    void StartRun(std::uint32_t goal, std::uint64_t log, std::uint32_t ms, bool stallRule, bool starts)
-    {
-        GA::StartFacts facts;
-        facts.key = KeyOf(goal);
-        facts.log = log;
-        facts.stallRule = stallRule;
-        facts.nowMs = ms;
-        facts.blockMs = BLOCK;
-        GA::StartActive(goals, Goals::GoalKind::Grind, GA::Executor::Grind, facts, [starts] { return starts; });
-    }
 
     void Empty(std::uint32_t quest, std::optional<QA::Respawn> const& respawn, Now const& now)
     {
@@ -543,7 +615,7 @@ private:
                 quests.SetAside(quest, true, now);
         bool const judged = event.fight.strength != 0;
         if (GA::RemembersNode(spot, judged))
-            nodes.Remember(goals, event.node, cause, now.log, now.Ms32());
+            nodes.Remember(blocks, event.node, cause, now.log, now.Ms32());
     }
 };
 
@@ -633,6 +705,9 @@ struct NewSide
                     break;  // it was not started
                 [[fallthrough]];
             case EventKind::GoalFailed:
+            case EventKind::GoalCaught:
+                if (event.kind == EventKind::GoalCaught)
+                    Success({SubjectKind::Goal, KeyOf(event.index)});
                 Add(FailureOf({SubjectKind::Goal, KeyOf(event.index)}, Cause::GoalStalled, now), now);
                 break;
             case EventKind::GoalProgress:
@@ -846,6 +921,9 @@ struct Reference
                     break;  // it was not started
                 [[fallthrough]];
             case EventKind::GoalFailed:
+            case EventKind::GoalCaught:
+                if (event.kind == EventKind::GoalCaught)
+                    Drop([&](Record const& one) { return one.subject.id == KeyOf(event.index); });
                 WriteBlock(Make(Store::Block, {SubjectKind::Goal, KeyOf(event.index)}, Cause::GoalStalled, now), now);
                 break;
             case EventKind::GoalProgress:
@@ -1313,8 +1391,9 @@ private:
 
     bool IsFailure(EventKind kind) const
     {
-        return kind == EventKind::Order || kind == EventKind::GoalFailed || kind == EventKind::GivesNothing ||
-               kind == EventKind::TargetsDead || kind == EventKind::EnderAway || kind == EventKind::ErrandFailed;
+        return kind == EventKind::Order || kind == EventKind::GoalFailed || kind == EventKind::GoalCaught ||
+               kind == EventKind::GivesNothing || kind == EventKind::TargetsDead || kind == EventKind::EnderAway ||
+               kind == EventKind::ErrandFailed;
     }
 
     Event Next()
@@ -1358,7 +1437,7 @@ private:
         }
         else if (pick < 38)
         {
-            event.kind = std::array{EventKind::GoalFailed, EventKind::GoalFailed, EventKind::GoalRefused,
+            event.kind = std::array{EventKind::GoalFailed, EventKind::GoalCaught, EventKind::GoalRefused,
                                     EventKind::GoalProgress}[_random.Below(4)];
             event.index = 1 + _random.Below(GOALS);
             event.logChanges = event.kind == EventKind::GoalProgress && _random.OneIn(2);
@@ -1467,8 +1546,7 @@ private:
     void Step(Event& event)
     {
         // A goal the old list holds is not started, so nothing was refused
-        if (event.kind == EventKind::GoalRefused &&
-            !GA::MayStart(_old.goals, KeyOf(event.index), _now.log, _now.Ms32(), BLOCK))
+        if (event.kind == EventKind::GoalRefused && !_old.blocks.MayStart(KeyOf(event.index), _now.log, _now.Ms32()))
             event.kind = EventKind::Clock;
         bool const oldThird = _old.Tell(event, _now);
         bool const newThird = _new.Tell(event, _now);

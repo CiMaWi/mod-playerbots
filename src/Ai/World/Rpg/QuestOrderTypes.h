@@ -269,6 +269,7 @@ struct NodeMemory
     std::vector<EmptiedNode> emptied;
     std::vector<DangerNode> danger;
     std::vector<std::uint32_t> lone{};
+    std::vector<std::uint64_t> places{};  // failed orders without a node (GoalApply::PlaceSubject), sorted
 
     bool operator==(NodeMemory const& other) const = default;
 };

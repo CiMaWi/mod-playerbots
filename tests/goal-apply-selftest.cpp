@@ -35,9 +35,6 @@ namespace
 using namespace Planner;
 using namespace Planner::GoalApply;
 
-// The gold of a bot that can pay a missed trip (NQ33: a price of 1 copper): its timed wait, not its hold, is under test
-constexpr std::uint64_t MISSED_RICH = 1;
-
 int passed = 0;
 int failed = 0;
 
@@ -65,309 +62,153 @@ Active Typed(Goals::GoalKind kind, Goals::TargetType targetType, char const* rea
     return goal;
 }
 
-// The block time of the cases before WQ6b: Planner.BlockMinutes' default, 10 minutes
-constexpr std::uint32_t BLOCK = 10 * 60 * 1000;
+// A failure's first pause
+constexpr std::uint32_t BLOCK = FailureBook::FIRST_PAUSE_MS;
 
-// The cases before WQ6b (the stall rule's keys and its release by the log): the clock stands still at 0, so a block
-// holds until the log changes, which is what they test. WQ6b's search below runs the clock
-bool MayStart(BotGoals const& goals, std::uint64_t key, std::uint64_t log)
+// The cases of the stall rule's keys: the clock stands still at 0, the level is 0
+bool MayStart(BotGoals const& goals, std::uint64_t key) { return GoalApply::MayStart(goals, key, 0, 0); }
+
+void EndRun(BotGoals& goals, std::uint64_t log, std::uint64_t xp = 0) { GoalApply::EndRun(goals, log, xp, 0, 0); }
+
+// The goals the book holds as stalled
+std::size_t Stalls(BotGoals const& goals)
 {
-    return GoalApply::MayStart(goals, key, log, 0, BLOCK);
+    return std::count_if(goals.failures.entries.begin(), goals.failures.entries.end(),
+                         [](FailureBook::Entry const& entry)
+                         { return entry.cause == FailureBook::Cause::GoalStalled; });
 }
 
-void EndRun(BotGoals& goals, std::uint64_t log, std::uint64_t xp = 0) { GoalApply::EndRun(goals, log, xp, 0, BLOCK); }
-
-// WQ6b's search (every block ends): what one option met at an idle
-enum class Attempt : std::uint8_t
+// Whether the interlude in the slot waits for its next try
+bool Waits(BotGoals goals, std::uint64_t ms, std::uint8_t level = 0, std::uint64_t gold = 0)
 {
-    Started,
-    Refused,
-    Blocked  // not attempted: its key is blocked
-};
+    Active const goal = goals.slot.Query();
+    return ErrandWaits(goals, goal, {ms, level, gold});
+}
 
-constexpr std::uint64_t SEARCH_LOG = 77;  // the quest log, which never changes in the search
-
-// The rule under test: the header's StartActive and EndRun on one bot's goals, each goal ended by itself. Every
-// block it sets must come with its GoalStalled row, a refused start's with the word refused
-struct HeaderRule
+bool WaitsFor(BotGoals goals, Active const& goal, std::uint64_t ms, std::uint8_t level = 0, std::uint64_t gold = 0)
 {
+    return ErrandWaits(goals, goal, {ms, level, gold});
+}
+
+// WQ6b (CN24c: in the book): the stall loop with the clock running. A goal that ends without progress, or whose start
+// is refused, may start again after 10, 20, 40, 80 and 80 min, each time with its one row; another goal's stall and a
+// changed log free nothing
+void StallsInTheBook()
+{
+    constexpr std::uint64_t KEY = 21;
+    constexpr std::uint64_t OTHER = 22;
+    constexpr std::uint64_t LOG = 7;
+    constexpr std::uint8_t LEVEL = 5;
+    for (bool const refused : {false, true})
+    {
+        BotGoals goals;
+        std::uint64_t ms = 1000;
+        bool right = true;
+        for (std::uint64_t const times : {1, 2, 4, 8, 8})
+        {
+            StartResult const result = StartActive(goals, Goals::GoalKind::Grind, Executor::Grind,
+                                                   {KEY, LOG, 0, true, ms, LEVEL}, [refused] { return !refused; });
+            right = right && result == (refused ? StartResult::Refused : StartResult::Started);
+            GoalApply::EndRun(goals, LOG, 0, ms, LEVEL);
+            std::optional<StallRow> const row = std::exchange(goals.stallRow, std::nullopt);
+            right = right && row && row->refused == refused;
+            std::uint64_t const until = ms + times * BLOCK;
+            int starts = 0;
+            StartResult const early =
+                StartActive(goals, Goals::GoalKind::Grind, Executor::Grind, {KEY, LOG + 1, 0, true, until - 1, LEVEL},
+                            [&starts]
+                            {
+                                ++starts;
+                                return true;
+                            });
+            right = right && early == StartResult::Stalled && !starts && !goals.stallRow &&
+                    GoalApply::MayStart(goals, KEY, until, LEVEL) &&
+                    GoalApply::MayStart(goals, KEY, until - 1, LEVEL + 1) &&
+                    GoalApply::MayStart(goals, OTHER, until - 1, LEVEL);
+            ms = until;
+        }
+        Check(right, refused ? "WQ6b: a goal whose start is refused waits 10, 20, 40, 80, 80 min, a row each time; a "
+                               "changed log frees nothing (D1), a level does, another goal is free"
+                             : "WQ6b: a goal that ends without progress waits 10, 20, 40, 80, 80 min, a row each "
+                               "time; a changed log frees nothing (D1), a level does, another goal is free");
+    }
     BotGoals goals;
-    std::uint32_t blockMs{0};
-    std::size_t rowFaults{0};
-
-    Attempt Try(std::uint64_t key, bool refuses, std::uint32_t nowMs)
+    for (std::uint64_t const ms : {std::uint64_t{0}, std::uint64_t{BLOCK}})
     {
-        StartFacts const facts{key, SEARCH_LOG, 0, true, nowMs, blockMs};
-        StartResult const result =
-            StartActive(goals, Goals::GoalKind::Quest, Executor::Deliver, facts, [refuses] { return !refuses; });
-        Attempt const got = result == StartResult::Started   ? Attempt::Started
-                            : result == StartResult::Refused ? Attempt::Refused
-                                                             : Attempt::Blocked;
-        rowFaults +=
-            got == Attempt::Refused ? !(goals.stallRow && goals.stallRow->refused) : goals.stallRow.has_value();
-        goals.stallRow.reset();
-        return got;
+        BeginRun(goals, KEY, LOG);
+        GoalApply::EndRun(goals, LOG, 0, ms, LEVEL);
     }
-
-    void End(std::uint64_t, std::uint32_t nowMs)
-    {
-        NoteStatusEnd(goals, StatusEnd::Outcome::Finished, true);
-        GoalApply::EndRun(goals, SEARCH_LOG, 0, nowMs, blockMs);
-        rowFaults += !(goals.stallRow && !goals.stallRow->refused && goals.stallRow->judged);
-        goals.stallRow.reset();
-    }
-
-    std::size_t Size() const { return goals.stalled ? goals.stalled->blocks.size() : 0; }
-};
-
-// A copy of the rule to mutate, the mutants' proof that the search sees each fault. With every switch on it makes the
-// header's decisions (checked)
-struct ModelRule
-{
-    bool timed{true};          // false, the mutant endless: a block lifts only by the log (the rule before WQ6b)
-    bool refusalBlocks{true};  // false, the mutant refused not blocked: a refused start leaves no block
-    bool refreshes{true};      // false, the mutant not refreshed: a listed key is not blocked anew
-    std::uint32_t blockMs{0};
-    std::vector<Block> blocks;
-
-    bool Held(std::uint64_t key, std::uint32_t nowMs) const
-    {
-        return std::any_of(blocks.begin(), blocks.end(), [&](Block const& block)
-                           { return block.key == key && (!timed || nowMs - block.sinceMs < blockMs); });
-    }
-
-    void Set(std::uint64_t key, std::uint32_t nowMs)
-    {
-        auto const listed =
-            std::find_if(blocks.begin(), blocks.end(), [key](Block const& block) { return block.key == key; });
-        if (listed == blocks.end())
-            blocks.push_back({key, nowMs});
-        else if (refreshes)
-            listed->sinceMs = nowMs;
-    }
-
-    Attempt Try(std::uint64_t key, bool refuses, std::uint32_t nowMs)
-    {
-        if (Held(key, nowMs))
-            return Attempt::Blocked;
-        if (!refuses)
-            return Attempt::Started;
-        if (refusalBlocks)
-            Set(key, nowMs);
-        return Attempt::Refused;
-    }
-
-    void End(std::uint64_t key, std::uint32_t nowMs) { Set(key, nowMs); }
-
-    std::size_t Size() const { return blocks.size(); }
-};
-
-struct SearchOption
-{
-    std::uint64_t key{0};
-    bool refuses{false};  // its start is refused; else its goal runs the goal time and ends without progress
-};
-
-struct SearchAttempt
-{
-    std::uint64_t atMs{0};  // since the search's start
-    std::size_t option{0};
-    Attempt got{Attempt::Started};
-    bool operator==(SearchAttempt const&) const = default;
-};
-
-struct SearchTrace
-{
-    std::vector<SearchAttempt> attempts;
-    bool live{true};     // A: every option attempted by the time the bot idled the block time and a fallback status
-    bool rated{true};    // B: no option attempted again before the block time passed since its last block began
-    bool bounded{true};  // the list never longer than MAX_STALLED
-    std::uint64_t worstIdleMs{0};
-};
-
-constexpr std::int64_t NOT_BLOCKED = std::numeric_limits<std::int64_t>::min();
-
-// One bot from one state, over several windows of the block time and a fallback status. At each idle it attempts
-// the options in rank order until one starts; a started goal runs goalMs and ends without progress; an idle that
-// starts nothing lasts one fallback status (the worst case: a plan may end it sooner). blockedAt: when each option's
-// block began, ms since the start (negative: before it), NOT_BLOCKED for none
-template <typename Rule>
-SearchTrace Simulate(Rule& rule, std::vector<SearchOption> const& options, std::vector<std::int64_t> blockedAt,
-                     std::uint32_t startMs, std::uint32_t blockMs, std::uint32_t goalMs)
-{
-    SearchTrace trace;
-    std::uint64_t const horizon = 6ULL * (blockMs + FALLBACK_STATUS_MS) + goalMs;
-    std::uint64_t const bound = static_cast<std::uint64_t>(blockMs) + FALLBACK_STATUS_MS;
-    std::vector<std::uint64_t> idled(options.size(), 0);  // the fallback time since the option's last attempt
-    std::uint64_t at = 0;
-    while (at < horizon)
-    {
-        bool started = false;
-        for (std::size_t i = 0; i < options.size() && !started; ++i)
-        {
-            Attempt const got = rule.Try(options[i].key, options[i].refuses, startMs + static_cast<std::uint32_t>(at));
-            if (got == Attempt::Blocked)
-                continue;
-            trace.attempts.push_back({at, i, got});
-            trace.live = trace.live && idled[i] <= bound;
-            trace.rated = trace.rated && (blockedAt[i] == NOT_BLOCKED ||
-                                          static_cast<std::int64_t>(at) - blockedAt[i] >= std::int64_t{blockMs});
-            trace.worstIdleMs = std::max(trace.worstIdleMs, idled[i]);
-            idled[i] = 0;
-            if (got == Attempt::Started)
-            {
-                started = true;
-                at += goalMs;
-                rule.End(options[i].key, startMs + static_cast<std::uint32_t>(at));
-            }
-            blockedAt[i] = static_cast<std::int64_t>(at);
-        }
-        if (!started)
-        {
-            at += FALLBACK_STATUS_MS;
-            for (std::uint64_t& idle : idled)
-                idle += FALLBACK_STATUS_MS;
-        }
-        trace.bounded = trace.bounded && rule.Size() <= MAX_STALLED;
-    }
-    for (std::uint64_t const idle : idled)
-    {
-        trace.live = trace.live && idle <= bound;
-        trace.worstIdleMs = std::max(trace.worstIdleMs, idle);
-    }
-    return trace;
+    BeginRun(goals, OTHER, LOG);
+    GoalApply::EndRun(goals, LOG + 1, 0, 2 * BLOCK, LEVEL);
+    bool const kept = !GoalApply::MayStart(goals, KEY, 2 * BLOCK, LEVEL);
+    BeginRun(goals, KEY, LOG);
+    GoalApply::EndRun(goals, LOG + 1, 0, 3 * BLOCK, LEVEL);
+    bool const forgotten = !Stalls(goals);
+    BeginRun(goals, KEY, LOG);
+    GoalApply::EndRun(goals, LOG, 0, 4 * BLOCK, LEVEL);
+    Check(kept && forgotten && GoalApply::MayStart(goals, KEY, 5 * BLOCK, LEVEL),
+          "progress forgets the goal's own stalls and their count, never another goal's (D7; mutants: EndRun without "
+          "Success, or a changed log clears the book)");
 }
 
-// WQ6b (the stopgap of WQ.33): every block ends. A plan of one to three options, each with an executor, each either
-// refused at its start or ending without progress after its goal's time; the quest log never changes. From every set
-// of blocked keys with every remaining time (0, 1 ms, half, all but 1 ms, all of the block time), at both block times
-// (WQ6d's 1 minute, the default 10) and goal times of 1 s, 5 and 30 minutes: (A) each option is attempted by the time
-// the bot idled the block time and one fallback status since its last attempt, so a bot is never idle longer while
-// any option has an executor; (B) an option whose goal ended without progress or whose start was refused is not
-// attempted again before the block time passed. Long goals may hold a lower option back, but never idle
-void EveryBlockEnds()
+// CN.40: an order without a node is kept by its service's creature, else by its square, and passed over while it holds
+void OrdersWithoutANode()
 {
-    std::uint32_t const blockTimes[] = {60 * 1000, BLOCK};
-    std::uint32_t const goalTimes[] = {1000, 5 * 60 * 1000, 30 * 60 * 1000};
-    // The reference start, one whose blocks began before the clock's 0, one that crosses 2^32 seven minutes in
-    std::uint32_t const starts[] = {1000000, 1000, 0xFFFFFFFFu - 7 * 60 * 1000 + 1};
-    std::size_t states = 0;
-    std::size_t bad = 0;
-    std::size_t wrapBad = 0;
-    std::size_t modelBad = 0;
-    std::size_t rowFaults = 0;
-    std::size_t endlessBreaksA = 0;
-    std::size_t refusedBreaksB = 0;
-    std::size_t staleBreaksB = 0;
-    std::uint64_t worstIdleMs = 0;
-    for (std::uint32_t const blockMs : blockTimes)
-        for (std::uint32_t const goalMs : goalTimes)
-            for (std::size_t count = 1; count <= 3; ++count)
-            {
-                std::uint32_t const remaining[] = {0, 1, blockMs / 2, blockMs - 1, blockMs};
-                std::size_t const choices = std::size(remaining) + 1;  // free, or blocked with one remaining time
-                std::size_t inits = 1;
-                for (std::size_t i = 0; i < count; ++i)
-                    inits *= choices;
-                for (std::size_t refusals = 0; refusals < (std::size_t{1} << count); ++refusals)
-                    for (std::size_t init = 0; init < inits; ++init)
-                    {
-                        std::vector<SearchOption> options;
-                        std::vector<std::int64_t> blockedAt;
-                        std::size_t rest = init;
-                        for (std::size_t i = 0; i < count; ++i)
-                        {
-                            options.push_back({i + 1, ((refusals >> i) & 1) != 0});
-                            std::size_t const choice = rest % choices;
-                            rest /= choices;
-                            blockedAt.push_back(choice ? -static_cast<std::int64_t>(blockMs - remaining[choice - 1])
-                                                       : NOT_BLOCKED);
-                        }
-                        auto const blocksAt = [&](std::uint32_t startMs)
-                        {
-                            std::vector<Block> blocks;
-                            for (std::size_t i = 0; i < count; ++i)
-                                if (blockedAt[i] != NOT_BLOCKED)
-                                    blocks.push_back(
-                                        {options[i].key, startMs + static_cast<std::uint32_t>(blockedAt[i])});
-                            return blocks;
-                        };
-                        auto const header = [&](std::uint32_t startMs)
-                        {
-                            HeaderRule rule;
-                            rule.blockMs = blockMs;
-                            std::vector<Block> blocks = blocksAt(startMs);
-                            if (!blocks.empty())
-                                rule.goals.stalled = Stalled{SEARCH_LOG, std::move(blocks)};
-                            SearchTrace const trace = Simulate(rule, options, blockedAt, startMs, blockMs, goalMs);
-                            rowFaults += rule.rowFaults;
-                            return trace;
-                        };
-                        auto const model = [&](bool timed, bool refusalBlocks, bool refreshes)
-                        {
-                            ModelRule rule{timed, refusalBlocks, refreshes, blockMs, blocksAt(starts[0])};
-                            return Simulate(rule, options, blockedAt, starts[0], blockMs, goalMs);
-                        };
-                        SearchTrace const real = header(starts[0]);
-                        ++states;
-                        bad += !(real.live && real.rated && real.bounded && !real.attempts.empty());
-                        worstIdleMs = std::max(worstIdleMs, real.worstIdleMs);
-                        wrapBad +=
-                            header(starts[1]).attempts != real.attempts || header(starts[2]).attempts != real.attempts;
-                        modelBad += model(true, true, true).attempts != real.attempts;
-                        endlessBreaksA += !model(false, true, true).live;
-                        refusedBreaksB += !model(true, false, true).rated;
-                        staleBreaksB += !model(true, true, false).rated;
-                    }
-            }
-    std::printf(
-        "info: WQ6b every block ends: %zu states, %zu counterexamples, worst idle %llu s before an attempt; "
-        "mutants: endless breaks A in %zu, refused not blocked breaks B in %zu, not refreshed breaks B in %zu\n",
-        states, bad, static_cast<unsigned long long>(worstIdleMs / 1000), endlessBreaksA, refusedBreaksB, staleBreaksB);
-    Check(states == 11304 && bad == 0 && rowFaults == 0,
-          "WQ6b every block ends: from every set of blocked keys and remaining times, each option is attempted within "
-          "the block time and one fallback status of idling, none again before its block time passed, the list "
-          "bounded, every block with its GoalStalled row (refused for a refused start)");
-    Check(wrapBad == 0, "the same decisions when the blocks began before the clock's 0 or the clock crosses 2^32");
-    Check(modelBad == 0, "the mutants' model with every switch on makes the header's decisions in every state");
-    Check(endlessBreaksA > 0,
-          "(mutant: endless, a block lifts only by the log, the rule before WQ6b) breaks A: the bot idles on");
-    Check(refusedBreaksB > 0, "(mutant: refused not blocked) breaks B: a refused option is tried at every idle");
-    Check(staleBreaksB > 0,
-          "(mutant: not refreshed, a listed key is not blocked anew) breaks B: a second end without progress after "
-          "the block ended blocks nothing");
-
-    // The release by the log, kept: a changed log lifts every block at once, before its time
+    using Word = QuestOrderWord;
+    auto const at = [](std::uint32_t service, std::uint64_t cell)
     {
-        BotGoals goals;
-        for (std::uint64_t key = 1; key <= 3; ++key)
-        {
-            BeginRun(goals, key, 5);
-            GoalApply::EndRun(goals, 5, 0, 1000, BLOCK);
-        }
-        bool const held = !GoalApply::MayStart(goals, 1, 5, 2000, BLOCK) &&
-                          !GoalApply::MayStart(goals, 3, 5, 2000, BLOCK) &&
-                          GoalApply::MayStart(goals, 3, 5, 1000 + BLOCK, BLOCK);
-        bool const lifted =
-            GoalApply::MayStart(goals, 1, 6, 2000, BLOCK) && GoalApply::MayStart(goals, 2, 6, 2000, BLOCK);
-        BeginRun(goals, 4, 5);
-        GoalApply::EndRun(goals, 6, 0, 2000, BLOCK);
-        Check(held && lifted && !goals.stalled,
-              "a block holds for its time, and a changed log lifts every block at once before it (the release by the "
-              "log, kept)");
-    }
-    // The list stays bounded: blocks that ended leave it at the next block
+        QuestOrder order;
+        order.word = Word::Way;
+        order.stop = QuestStopKind::Service;
+        order.serviceEntry = service;
+        order.cell = cell;
+        return order;
+    };
+    auto const planOf = [](std::vector<QuestOrder> orders)
     {
+        auto plan = std::make_shared<Goals::GoalPlan>();
+        plan->route.orders = std::move(orders);
+        return plan;
+    };
+    auto const memory = [](BotGoals const& goals, std::uint64_t ms)
+    { return HeldPlanMemory(goals, RememberedNodes(goals, 3, ms, static_cast<std::uint32_t>(ms))); };
+    auto const anyOpen = [](QuestOrderNeed const&) { return true; };
+    QuestOrder const vendor = at(54, 9);
+    QuestOrder const origin = at(0, 0);  // the square of map 0 whose key is 0
+    QuestOrder const beside = at(0, 54);
+    for (QuestOrder const& failing : {vendor, origin, beside})
+    {
+        bool right = true;
         BotGoals goals;
-        bool within = true;
-        for (std::uint32_t i = 0; i < 40; ++i)
+        std::uint64_t ms = 1000;
+        for (std::uint64_t const times : {1, 2, 4, 8, 8})
         {
-            BeginRun(goals, 100 + i, 5);
-            GoalApply::EndRun(goals, 5, 0, i * 20000, 60 * 1000);
-            within = within && goals.stalled && goals.stalled->blocks.size() <= MAX_STALLED;
+            TakePlan(goals, planOf({failing}), 1000);
+            goals.route = {};
+            RouteNext const next = AdvanceRoute(goals, anyOpen, memory(goals, ms));
+            right = right && next.step == RouteStep::Order;
+            right = right && EndRouteOrder(goals, failing, QuestOrderEnd::Time, {1, 0, ms, 3}, false) &&
+                    std::exchange(goals.stallRow, std::nullopt).has_value();
+            std::uint64_t const until = ms + times * BLOCK;
+            NodeMemory const held = memory(goals, until - 1);
+            for (QuestOrder const& order : {vendor, origin, beside})
+                right = right && Remembered(held, order) == (PlaceSubject(order) == PlaceSubject(failing));
+            // The next plan names it again: passed over, the order after it is given
+            QuestOrder const after = at(77, 1);
+            BotGoals again = goals;
+            TakePlan(again, planOf({failing, after}), 2000);
+            again.route = {};
+            RouteNext const passes = AdvanceRoute(again, anyOpen, held);
+            right = right && passes.order && passes.order->serviceEntry == 77 && memory(goals, until).places.empty();
+            ms = until;
         }
-        Check(within && goals.stalled->blocks.size() == 3,
-              "the block list stays within MAX_STALLED; blocks that ended leave it (20 s apart, 1 minute: 3 stay)");
+        goals.route.running = failing;
+        EndRouteOrder(goals, failing, QuestOrderEnd::Done, {1, 0, ms - 1, 3});
+        Check(right && goals.failures.entries.empty(),
+              failing.serviceEntry ? "CN.40: a failed service order is kept by its creature for 10, 20, 40, 80, 80 "
+                                     "min and passed over; done forgets it (mutants: no entry, no reader)"
+              : failing.cell       ? "CN.40: a failed order without a service is kept by its square"
+                                   : "CN.40: the square with key 0 is kept too (mutant: the key untagged)");
     }
 }
 }  // namespace
@@ -390,7 +231,7 @@ QuestOrder OrderAt(std::int32_t cellX, std::int32_t cellY, QuestOrderWord word, 
 }
 
 // An order's failure and the book's nodes at one time on both clocks, for a bot of level 0
-FailedAt FailedWhen(std::uint64_t log, std::uint32_t ms) { return {log, ms, 10 * 60 * 1000, ms, 0}; }
+FailedAt FailedWhen(std::uint64_t log, std::uint32_t ms) { return {log, ms, ms, 0}; }
 NodeMemory NodesAt(BotGoals const& goals, std::uint32_t ms) { return RememberedNodes(goals, 0, ms, ms); }
 // As a held plan's order is read by a bot in no party
 NodeMemory AloneAt(BotGoals const& goals, std::uint32_t ms) { return HeldPlanMemory(goals, NodesAt(goals, ms)); }
@@ -429,7 +270,6 @@ void RouteRules()
     constexpr std::uint32_t BLOCK_MS = 10 * 60 * 1000;
     constexpr std::uint64_t LOG0 = 11;
     constexpr std::uint64_t LOG1 = 12;
-    constexpr std::uint64_t LOG2 = 13;
     constexpr std::uint64_t HUB_KEY = 40;
     using Word = QuestOrderWord;
     Active const routeGoal = Typed(Goals::GoalKind::Quest, Goals::TargetType::Route, Goals::ROUTE_REASON, 0);
@@ -457,9 +297,9 @@ void RouteRules()
                 {
                     QuestOrder way = OrderAt(x, y, Word::Way, {}, map);
                     way.node = 0;  // a way or a test order at a point keeps its square's key
-                    std::uint64_t const key = OrderBlockKey(way);
+                    std::uint64_t const key = PlaceSubject(way).id;
                     ++keys;
-                    meet += !IsOrderBlock(key) || IsRouteKey(key);
+                    meet += !(key & ORDER_STOP);
                     orderKeys.push_back(key);
                 }
         std::sort(orderKeys.begin(), orderKeys.end());
@@ -472,12 +312,10 @@ void RouteRules()
                         Active goal = GoalOf(static_cast<Goals::GoalKind>(kind), target, Source::Planner);
                         goal.targetType = static_cast<Goals::TargetType>(type);
                         std::uint64_t const key = GoalKey(goal, static_cast<Executor>(executor));
-                        meet += IsOrderBlock(key);
                         meet += IsRouteKey(key) != (static_cast<Executor>(executor) == Executor::Route);
                     }
         Check(keys > 1000 && meet == 0,
-              "route: the block keys of points, of goals and of routes never meet, every one distinct (mutant: the "
-              "tag at bit 40)");
+              "route: the ids of orders at a point are distinct and tagged, and only a route's goal key is a route's");
     }
 
     // AdvanceRoute over every set of open needs
@@ -528,7 +366,7 @@ void RouteRules()
             idle.ready = true;
             idle.freshPlan = goals.plan && !goals.planUsed;  // PlannerService's IdleInput
             idle.jobComing = true;
-            notDue += !freshBefore || DecideIdle(idle).action == IdleAction::Apply || goals.stalled.has_value();
+            notDue += !freshBefore || DecideIdle(idle).action == IdleAction::Apply || (Stalls(goals) != 0);
         }
         Check(
             wrong == 0 && started > 0,
@@ -577,7 +415,7 @@ void RouteRules()
         TakePlan(goals, RouteOf({x, beside, xField, xHandIn, otherMap}), 1000);
         BeginRun(goals, routeKey, LOG0);
         bool const first = sameAs(AdvanceRoute(goals, anyOpen, {}), x);
-        BlockKey(goals, HUB_KEY, LOG1, start - 1000, BLOCK_MS);  // a goal's stall at the log the order ends at
+        StallGoal(goals, HUB_KEY, start - 1000, 0);
         bool const fresh = EndOrder(goals, QuestOrderEnd::Dry, FailedWhen(LOG1, start));
         // WQ18b: the memory's row, which the service writes at once (Planner::OnOrderEnd, NoteStalled)
         bool const dryRow = goals.stallRow && goals.stallRow->node == x.node;
@@ -587,9 +425,8 @@ void RouteRules()
                   memory.dry == std::vector<std::uint32_t>{x.node} && memory.shut.empty(),
               "route: an order that ended dry remembers its node as dry, the node in its row (mutant: EndOrder "
               "blocks nothing, or the route's key)");
-        Check(goals.stalled && goals.stalled->blocks.size() == 1 && MayStart(goals, routeKey, LOG1, start, BLOCK_MS) &&
-                  MayStart(goals, HUB_KEY + 1, LOG1, start, BLOCK_MS) &&
-                  !MayStart(goals, HUB_KEY, LOG1, start, BLOCK_MS),
+        Check(Stalls(goals) == 1 && GoalApply::MayStart(goals, routeKey, start, 0) &&
+                  GoalApply::MayStart(goals, HUB_KEY + 1, start, 0) && !GoalApply::MayStart(goals, HUB_KEY, start, 0),
               "route: the dry end blocks nothing else: not the route, no other goal, no other node");
         Check(NodesAt(goals, start + BLOCK_MS - 1) == memory && NodesAt(goals, start + BLOCK_MS) == NodeMemory{},
               "route: the node stays remembered for the block time and no longer");
@@ -603,16 +440,11 @@ void RouteRules()
                   NodesAt(goals, start + 2) == memory,
               "route: at a dry node a field order is never the next, its hand-in is; an order 60 yd off at another "
               "node and one on another map are (mutants: AdvanceRoute without the memory, the square rule)");
-        // The route's goal ends with the log changed since its start: every goal's stall is lifted, the node
-        // remembered at this log stays remembered
-        EndRun(goals, LOG1, 0, start + 5000, BLOCK_MS);
-        Check(NodesAt(goals, start + 5000) == memory && MayStart(goals, HUB_KEY, LOG1, start + 5000, BLOCK_MS) &&
+        // The route's goal ends with the log changed since its start: another goal's stall and the node stay (D1)
+        GoalApply::EndRun(goals, LOG1, 0, start + 5000, 0);
+        Check(NodesAt(goals, start + 5000) == memory && !GoalApply::MayStart(goals, HUB_KEY, start + 5000, 0) &&
                   !goals.stallRow,
-              "route: the end of the route's goal after a changed log lifts the goals' stalls and keeps the node "
-              "remembered (mutant: EndRun resets the list)");
-        LiftStalls(goals, LOG2);
-        Check(NodesAt(goals, start + 5000) == memory,
-              "route: a changed log lifts every stall and frees no node (CN.24)");
+              "route: the end of the route's goal after a changed log keeps the other goal's stall and the node");
     }
     {
         std::size_t blocked = 0;
@@ -623,30 +455,29 @@ void RouteRules()
             TakePlan(goals, RouteOf({OrderAt(0, 0, Word::Field, {{1, 0, 3}})}), 1000);
             BeginRun(goals, routeKey, LOG0);
             AdvanceRoute(goals, anyOpen, {});
-            blocked += EndOrder(goals, end, FailedWhen(LOG0, 5000)) || goals.stalled.has_value() ||
-                       goals.route.running.has_value();
-            EndRun(goals, LOG0, 0, 6000, BLOCK_MS);
-            blocked += goals.stalled.has_value() || goals.stallRow.has_value();
+            blocked +=
+                EndOrder(goals, end, FailedWhen(LOG0, 5000)) || (Stalls(goals) != 0) || goals.route.running.has_value();
+            GoalApply::EndRun(goals, LOG0, 0, 6000, 0);
+            blocked += (Stalls(goals) != 0) || goals.stallRow.has_value();
         }
         BotGoals other;
         BeginRun(other, HUB_KEY, LOG0);
-        EndRun(other, LOG0, 0, 6000, BLOCK_MS);
-        Check(blocked == 0 && other.stalled && other.stallRow,
+        GoalApply::EndRun(other, LOG0, 0, 6000, 0);
+        Check(blocked == 0 && Stalls(other) && other.stallRow,
               "route: no other end of an order blocks anything, and a route's goal that ends without progress is not "
               "stalled as another goal's is (mutant: EndRun blocks the route's key)");
         BotGoals refused;
         StartFacts facts;
         facts.key = routeKey;
         facts.log = LOG0;
-        facts.nowMs = 7000;
-        facts.blockMs = BLOCK_MS;
+        facts.gameMs = 7000;
         StartResult const result =
             StartActive(refused, Goals::GoalKind::Quest, Executor::Route, facts, []() { return false; });
         StartFacts hub = facts;
         hub.key = HUB_KEY;
         BotGoals refusedHub;
         StartActive(refusedHub, Goals::GoalKind::Quest, Executor::Deliver, hub, []() { return false; });
-        Check(result == StartResult::Refused && !refused.stalled && !refused.stallRow && refusedHub.stalled,
+        Check(result == StartResult::Refused && !Stalls(refused) && !refused.stallRow && Stalls(refusedHub),
               "route: a refused start of the route blocks nothing either; another goal's still blocks its key");
     }
 
@@ -786,8 +617,7 @@ void RouteRules()
         StartFacts facts;
         facts.key = HUB_KEY;
         facts.log = LOG0;
-        facts.nowMs = 2000;
-        facts.blockMs = BLOCK_MS;
+        facts.gameMs = 2000;
         StartActive(goals, Goals::GoalKind::Grind, Executor::Grind, facts, []() { return false; });
         bool const keptOnRefusal = goals.route.running && goals.route.next == 1;
         StartActive(goals, Goals::GoalKind::Errand, Executor::Errand, facts, []() { return true; });
@@ -813,7 +643,6 @@ void SeenEmpty()
 {
     constexpr std::uint32_t BLOCK_MS = 10 * 60 * 1000;
     constexpr std::uint64_t LOG0 = 11;
-    constexpr std::uint64_t LOG1 = 12;
     using Word = QuestOrderWord;
     using Emptied = std::vector<EmptiedNode>;
     auto const anyOpen = [](QuestOrderNeed const&) { return true; };
@@ -846,7 +675,7 @@ void SeenEmpty()
               "empty: a node seen empty is remembered with the seconds since, which only grow: past the block time "
               "and at another log too, across the clock's wrap (mutant: the memory is a block)");
         bool const noBlock =
-            fresh.dry.empty() && fresh.shut.empty() && !goals.stalled && !goals.stallRow && !Remembered(fresh, a);
+            fresh.dry.empty() && fresh.shut.empty() && !Stalls(goals) && !goals.stallRow && !Remembered(fresh, a);
         bool const given = sameAs(NextOrder(goals, anyOpen, fresh), a);
         Check(noBlock && given,
               "empty: it blocks nothing and writes no row: the node's field order is still given (mutant: a node "
@@ -854,13 +683,11 @@ void SeenEmpty()
         // a dry end at the node: the dry memory closes its field work for the block time, the emptiness stays beside
         bool const dryNew = EndRouteOrder(goals, a, QuestOrderEnd::Dry, FailedWhen(LOG0, start + 1000));
         NodeMemory const both = NodesAt(goals, start + 2000);
-        LiftStalls(goals, LOG1);
-        NodeMemory const lifted = NodesAt(goals, start + 2000);
         NoteEmpty(goals, a.node, start + 5000);
         NodeMemory const again = NodesAt(goals, start + 6000);
         Check(dryNew && both.dry == std::vector<std::uint32_t>{a.node} && both.emptied == Emptied{{a.node, 2.0f}} &&
-                  Remembered(both, a) && lifted == both && again.emptied == Emptied{{a.node, 1.0f}},
-              "empty: a dry end at the node closes its field work beside it, a changed log lifts neither, and a node "
+                  Remembered(both, a) && again.emptied == Emptied{{a.node, 1.0f}},
+              "empty: a dry end at the node closes its field work beside it, and a node "
               "seen empty again counts from the newer look");
         for (std::uint32_t i = 0; i < MAX_EMPTIED + 2; ++i)
             NoteEmpty(goals, 100 - i, start + 10000 + i);
@@ -1745,7 +1572,7 @@ void RouteSwitch()
         TakePlan(idle, RouteOf({a, b}), 1000);
         bool const noneRunning = !EndRouteOrder(idle, a, QuestOrderEnd::Dry, FailedWhen(LOG0, 2000));
         Check(elsewhere && otherWord && noneRunning && goals.route.running && SameOrder(*goals.route.running, a) &&
-                  !goals.stalled && !goals.stallRow && !idle.stalled,
+                  !Stalls(goals) && !goals.stallRow && !Stalls(idle),
               "switch: the end of an order that is not the route's running one (a test's order elsewhere, another "
               "word, none running) ends nothing and blocks nothing (mutant: EndRouteOrder without SameOrder)");
     }
@@ -1756,7 +1583,7 @@ void RouteSwitch()
               QuestOrderEnd::NoEnder, QuestOrderEnd::Bags, QuestOrderEnd::EnderAway})
         {
             BotGoals goals = running({a, b});
-            quiet += !EndRouteOrder(goals, a, end, FailedWhen(LOG0, 2000)) && !goals.route.running && !goals.stalled &&
+            quiet += !EndRouteOrder(goals, a, end, FailedWhen(LOG0, 2000)) && !goals.route.running && !Stalls(goals) &&
                      !goals.stallRow && NodesAt(goals, 2000) == NodeMemory{};
         }
         BotGoals goals = running({a, b});
@@ -2229,10 +2056,10 @@ void RouteSwitch()
         BotGoals other = running({a, b});
         bool const notItsOrder =
             !FailRouteOrder(other, c, StatusEnd::Outcome::Stuck, "no_walk", FailedWhen(LOG0, 2000)) &&
-            other.route.running && !other.stalled && !other.stallRow;
+            other.route.running && !Stalls(other) && !other.stallRow;
         BotGoals stayed = running({a, b});
         bool const stayPassed = !EndRouteOrder(stayed, a, QuestOrderEnd::Time, FailedWhen(LOG0, 2000), true) &&
-                                !stayed.stalled && sameAs(NextOrder(stayed, anyOpen, none), b);
+                                !Stalls(stayed) && sameAs(NextOrder(stayed, anyOpen, none), b);
         Check(unreached && failed == 4 && takenOver == 5 && notItsOrder && stayPassed,
               "switch: an order whose place could not be reached (time before the arrival; its status stuck, "
               "abandoned, timed out by a walk or given up for danger, AW38b) remembers its node whole (unreached, "
@@ -2663,12 +2490,12 @@ void RouteInPlace()
                               : EndRouteOrder(bot.goals, ended, QuestOrderEnd::Replaced, FailedWhen(endLog, bot.nowMs));
         if (node)
             bot.rows.push_back(*std::exchange(bot.goals.stallRow, std::nullopt));
-        if (route && EndInPlace(bot.goals, end, endLog, bot.nowMs, BLOCK_MS))
+        if (route && EndInPlace(bot.goals, end, endLog, bot.nowMs, 0))
             bot.rows.push_back(*std::exchange(bot.goals.stallRow, std::nullopt));
         bot.log = endLog;
     };
     auto const going = [&](Bot const& bot)
-    { return bot.goals.run.running && MayStart(bot.goals, routeKey, bot.log, bot.nowMs, BLOCK_MS); };
+    { return bot.goals.run.running && GoalApply::MayStart(bot.goals, routeKey, bot.nowMs, 0); };
 
     {
         Bot bot = begin();
@@ -2677,7 +2504,7 @@ void RouteInPlace()
         bool const afterTwo = going(bot) && bot.rows.size() == 1;
         order(bot, spot, spot, true, LOG0);
         StallRow const last = bot.rows.empty() ? StallRow{} : bot.rows.back();
-        Check(afterTwo && !bot.goals.run.running && !MayStart(bot.goals, routeKey, LOG0, bot.nowMs, BLOCK_MS) &&
+        Check(afterTwo && !bot.goals.run.running && !GoalApply::MayStart(bot.goals, routeKey, bot.nowMs, 0) &&
                   bot.rows.size() == 3 && std::string(bot.rows[1].note) == "no_walk" &&
                   last.kind == Goals::GoalKind::Quest && last.judged && last.outcome == StatusEnd::Outcome::Abandoned &&
                   std::string(last.note) == IN_PLACE_WORD,
@@ -2688,8 +2515,7 @@ void RouteInPlace()
         StartFacts facts;
         facts.key = routeKey;
         facts.log = LOG0;
-        facts.nowMs = bot.nowMs + 1000;
-        facts.blockMs = BLOCK_MS;
+        facts.gameMs = bot.nowMs + 1000;
         int starts = 0;
         StartResult const again = StartActive(bot.goals, Goals::GoalKind::Quest, Executor::Route, facts,
                                               [&]()
@@ -2698,12 +2524,10 @@ void RouteInPlace()
                                                   return true;
                                               });
         Check(!bot.goals.run.running && again == StartResult::Stalled && starts == 0 &&
-                  MayStart(bot.goals, HUB_KEY, LOG0, facts.nowMs, BLOCK_MS) &&
-                  MayStart(bot.goals, routeKey, LOG0, bot.nowMs + BLOCK_MS + 1, BLOCK_MS) &&
-                  MayStart(bot.goals, routeKey, LOG1, facts.nowMs, BLOCK_MS),
+                  GoalApply::MayStart(bot.goals, HUB_KEY, facts.gameMs, 0) &&
+                  GoalApply::MayStart(bot.goals, routeKey, bot.nowMs + BLOCK_MS + 1, 0),
               "route in place: a fresh plan then starts no route order (the run no longer goes on, a new route goal "
-              "stalls) while the bot's other goals may start; the block ends with the block time or a changed log "
-              "(mutant: no bound)");
+              "stalls) while the bot's other goals may start; the stall ends with its pause (mutant: no bound)");
     }
     {
         Bot moved = begin();
@@ -2750,7 +2574,7 @@ void RouteInPlace()
             QuestOrder const ended = *goals.route.running;
             FailRouteOrder(goals, ended, StatusEnd::Outcome::Abandoned, "no_walk", FailedWhen(LOG0, nowMs += 1000));
         }
-        Check(goals.run.running && MayStart(goals, routeKey, LOG0, nowMs, BLOCK_MS) && goals.inPlace.count == 0,
+        Check(goals.run.running && GoalApply::MayStart(goals, routeKey, nowMs, 0) && goals.inPlace.count == 0,
               "route in place: an order's end without the bot's spot (a test's order, EndRouteOrder alone) counts "
               "nothing");
     }
@@ -3225,14 +3049,6 @@ void FarStopArrival()
         FarStopNext const back = NextFarStop(goals, far, false);
         Check(back.step == FarStopStep::Trip && back.trips == 1,
               "far stop (f-3): the same stop later in the goal begins with a trip (mutant: failed before any trip)");
-    }
-    {
-        Block block;
-        block.sinceMs = 1000;
-        bool const early = BlockHolds(block, 999, 500);  // a caller's clock read just before the block's
-        block.sinceMs = std::numeric_limits<std::uint32_t>::max() - 100;
-        bool const wraps = BlockHolds(block, 100, 500) && !BlockHolds(block, 500, 500);
-        Check(early && wraps, "block (f-5): it holds for a clock read just before it began, and over the clock's wrap");
     }
 }
 
@@ -4807,14 +4623,14 @@ void NoOptionHome()
         PlannedAnswer const casting = PlannedEnd(hearth, cast);
         PlannedAnswer const arrived = PlannedEnd(hearth, atBind);
         BotGoals goals;
-        NoteRefused(goals, hearth, 10, 1000);
+        NoteRefused(goals, hearth, {1000, 10});
         Active repair = hearth;
         repair.reason = "repair";
         BotGoals missed;
-        NoteRefused(missed, repair, 10, 1000);
+        NoteRefused(missed, repair, {1000, 10});
         Check(casting.planned && !casting.ends && arrived.ends && arrived.outcome == StatusEnd::Outcome::Arrived &&
-                  std::string(arrived.word) == "hearth_bind" && !MissedWaits(goals, hearth, 10, 2000, 0) &&
-                  MissedWaits(missed, repair, 10, 2000, 0) && HearthErrandReason(BOUND_HEARTH_REASON) &&
+                  std::string(arrived.word) == "hearth_bind" && !WaitsFor(goals, hearth, 2000, 10) &&
+                  WaitsFor(missed, repair, 2000, 10) && HearthErrandReason(BOUND_HEARTH_REASON) &&
                   HearthErrandReason(SICK_HEARTH_REASON) && !HearthErrandReason("repair"),
               "PW1: the stone home's rest ends at the bind without sickness (hearth_bind); a refused cast is no miss, "
               "the next plan offers it again");
@@ -5082,7 +4898,7 @@ int main()
                 goals.run.running = true;
                 ++kinds;
                 if (rule(goals, HOLD, Next(HOLD, 0, HOLD & ~NOQUEST)) && !goals.slot.Query().Is() &&
-                    !goals.run.running && !goals.stalled)
+                    !goals.run.running && !Stalls(goals))
                     ++ended;
             }
             return ended == kinds;
@@ -5120,10 +4936,10 @@ int main()
 
         // A start refused before the hold left only its block: nothing in the slot, so Release ends no goal
         BotGoals refused;
-        BlockKey(refused, 13, 5, 0, BLOCK);
-        bool const blocked = !MayStart(refused, 13, 5);
-        Check(blocked && !Release(refused) && MayStart(refused, 13, 5),
-              "a release with an empty slot drops the stall list, so the refused start may start");
+        StallGoal(refused, 13, 0, 0);
+        bool const blocked = !MayStart(refused, 13);
+        Check(blocked && !Release(refused) && MayStart(refused, 13),
+              "a release with an empty slot clears the book, so the refused start may start");
 
         Goals::Ranked empty;
         empty.ok = true;
@@ -5141,8 +4957,8 @@ int main()
             goals.run = {77, 5, 100, XpIsProgress(kind), true, false, kind};
             goals.run.startGain = 10;
             goals.run.gainCounts = GainIsProgress(kind);
-            GoalApply::EndRun(goals, 5, 100, 0, BLOCK, gain);
-            return goals.stalled.has_value();
+            GoalApply::EndRun(goals, 5, 100, 0, 0, gain);
+            return (Stalls(goals) != 0);
         };
         Check(!stalls(Goals::GoalKind::Gather, 11) && !stalls(Goals::GoalKind::Money, 11),
               "a gather or money goal that gained items or copper made progress");
@@ -5619,32 +5435,21 @@ int main()
               "a quest item collected changes it (mutant: level and slots only); XP is no input, kills lift nothing");
 
         BotGoals goals;
-        Check(MayStart(goals, 40, before), "no stall yet: the goal runs");
+        Check(MayStart(goals, 40), "no stall yet: the goal runs");
         BeginRun(goals, 40, before);
         EndRun(goals, before);
-        Check(!goals.run.running && !MayStart(goals, 40, before), "the goal stalled: it does not run again");
-        // Mutant: a stall that ignores the log would also refuse after progress
-        Check(MayStart(goals, 40, LogSignature(taken, 10, items)) && MayStart(goals, 40, LogSignature(log, 11, items)),
-              "a changed log or level lifts the stall (mutant: stall by key only)");
+        Check(!goals.run.running && !MayStart(goals, 40), "the goal stalled: it does not run again");
         EndRun(goals, LogSignature(counted, 10, items));
-        Check(!MayStart(goals, 40, before), "a goal whose run already ended marks and lifts nothing");
+        Check(!MayStart(goals, 40), "a goal whose run already ended marks and lifts nothing");
         // Two goals that leave the log as it was: each runs once, then both stay stalled
-        Check(MayStart(goals, 41, before), "the next goal runs once");
+        Check(MayStart(goals, 41), "the next goal runs once");
         BeginRun(goals, 41, before);
         EndRun(goals, before);
-        Check(!MayStart(goals, 41, before) && !MayStart(goals, 40, before),
+        Check(!MayStart(goals, 41) && !MayStart(goals, 40),
               "back at the first goal both stay stalled (mutant: one stall entry, the bot bounces between them)");
         BeginRun(goals, 40, before);
         EndRun(goals, LogSignature(counted, 10, items));
-        Check(!goals.stalled && MayStart(goals, 40, before), "a goal that made progress lifts every stall");
-        for (std::uint64_t key = 100; key < 100 + MAX_STALLED + 1; ++key)
-        {
-            BeginRun(goals, key, before);
-            EndRun(goals, before);
-        }
-        Check(goals.stalled && goals.stalled->blocks.size() == MAX_STALLED && MayStart(goals, 100, before) &&
-                  !MayStart(goals, 101, before),
-              "the stall list is bounded: the oldest key starts again first");
+        Check(MayStart(goals, 40) && !MayStart(goals, 41), "a goal that made progress lifts its own stall only (D1)");
     }
 
     // Change 2 (consolidation CS14e): the status core tells the run why its status ended (NoteStatusEnd). An end the
@@ -5663,7 +5468,7 @@ int main()
         auto const stalls = [](BotGoals& goals, std::uint64_t xp = 100)
         {
             EndRun(goals, LOG, xp);
-            return !goals.run.running && !MayStart(goals, KEY, LOG);
+            return !goals.run.running && !MayStart(goals, KEY);
         };
         auto const endedBy = [&begun, &stalls](Outcome outcome)
         {
@@ -5708,7 +5513,8 @@ int main()
             BeginRun(goals, KEY + 1, LOG);
             NoteStatusEnd(goals, Outcome::Interrupted, true);
             EndRun(goals, LOG + 1);
-            Check(!goals.stalled && MayStart(goals, KEY, LOG), "an outside end with a changed log lifts every stall");
+            Check(!MayStart(goals, KEY) && MayStart(goals, KEY + 1),
+                  "an outside end with a changed log stalls nothing and lifts no other goal's stall");
             NoteStatusEnd(goals, Outcome::Interrupted, true);
             Check(!goals.run.outside, "an end while no run runs marks nothing");
             BeginRun(goals, KEY, LOG);
@@ -5792,7 +5598,7 @@ int main()
                         continue;
                     bool const tracked = !grindOnly || executor == Executor::Grind;
                     std::uint64_t const key = GoalKey(option, executor);
-                    if (tracked && !MayStart(goals, key, log))
+                    if (tracked && !MayStart(goals, key))
                         continue;
                     if (tracked)
                         BeginRun(goals, key, log);
@@ -5822,14 +5628,8 @@ int main()
         TakePlan(goals, plan, 1000);
         BeginRun(goals, GoalKey(delivery, ExecutorFor(delivery, otherMap)), 77);
         EndRun(goals, 77);
-        Check(MayStart(goals, GoalKey(delivery, ExecutorFor(delivery, onMap)), 77),
+        Check(MayStart(goals, GoalKey(delivery, ExecutorFor(delivery, onMap))),
               "after the trip the turn-in at the ender starts (mutant: one key per goal blocks it)");
-        // Progress lifts every stall: the grind and the delivery run again
-        BeginRun(goals, GoalKey(grind, Executor::Grind), 77);
-        EndRun(goals, 77);
-        Check(MayStart(goals, GoalKey(grind, Executor::Grind), 78) &&
-                  MayStart(goals, GoalKey(delivery, Executor::Travel), 78),
-              "a changed log lets every stalled goal start again");
         // Interludes have no run: a rest during a run keeps it, so the run ends (and is judged) once
         Reach const restReach;
         Check(ExecutorFor(Typed(Goals::GoalKind::SickWait, Goals::TargetType::Default, "rest"), restReach) ==
@@ -5851,8 +5651,9 @@ int main()
         Check(mutantRuns == 6, "(mutant: stall by target) a goal runs at every idle");
     }
 
-    // WQ6b: the same loops with the clock running, over every state: every block ends
-    EveryBlockEnds();
+    // The same loops with the clock running
+    StallsInTheBook();
+    OrdersWithoutANode();
 
     // WT18a: the XP exemption. A grind, gather or money run that gained XP ends without a stall; a quest run's XP is no
     // progress (a kill on the way), and a grind with neither XP nor a log change stalls
@@ -5861,26 +5662,24 @@ int main()
         BeginRun(goals, 50, 7, 1000, XpIsProgress(Goals::GoalKind::Grind));
         Check(goals.run.startXp == 1000 && goals.run.xpCounts, "a grind's run keeps its XP at the start");
         EndRun(goals, 7, 1400);
-        Check(!goals.run.running && MayStart(goals, 50, 7),
-              "a grind that gained XP does not stall (mutant: XP ignored)");
+        Check(!goals.run.running && MayStart(goals, 50), "a grind that gained XP does not stall (mutant: XP ignored)");
         BeginRun(goals, 50, 7, 1400, true);
         EndRun(goals, 7, 1400);
-        Check(!MayStart(goals, 50, 7), "a grind without XP and without a log change stalls");
+        Check(!MayStart(goals, 50), "a grind without XP and without a log change stalls");
         BeginRun(goals, 51, 7, 1400, XpIsProgress(Goals::GoalKind::Gather));
         EndRun(goals, 7, 1500);
-        Check(MayStart(goals, 51, 7) && !MayStart(goals, 50, 7),
+        Check(MayStart(goals, 51) && !MayStart(goals, 50),
               "a gather that gained XP does not stall, the grind's stall stays (mutant: XP lifts every stall)");
         BeginRun(goals, 52, 7, 1500, XpIsProgress(Goals::GoalKind::Quest));
         EndRun(goals, 7, 1900);
-        Check(!MayStart(goals, 52, 7),
-              "a quest goal's XP is no progress: it stalls (mutant: XP counts for every kind)");
+        Check(!MayStart(goals, 52), "a quest goal's XP is no progress: it stalls (mutant: XP counts for every kind)");
         Check(XpIsProgress(Goals::GoalKind::Money) && !XpIsProgress(Goals::GoalKind::TravelElsewhere) &&
                   !XpIsProgress(Goals::GoalKind::SickWait),
               "money counts its XP, a trip and a rest do not");
         std::uint64_t const levelUp = std::uint64_t{11} << 32;
         BeginRun(goals, 53, 7, (std::uint64_t{10} << 32) | 9000, true);
         EndRun(goals, 7, levelUp);
-        Check(MayStart(goals, 53, 7), "a level gained (XP back to 0) is still XP gained in the level and XP number");
+        Check(MayStart(goals, 53), "a level gained (XP back to 0) is still XP gained in the level and XP number");
     }
 
     // WT18a: the bridge's goal orders through the plausibility gate
@@ -6013,7 +5812,7 @@ int main()
         pausing.slot.Set(GoalOf(Goals::GoalKind::Quest, 1, Source::Planner));
         BeginRun(pausing, 40, 5);
         Check(BridgePause(pausing, true, 1000) && !pausing.slot.Query().Is() && pausing.paused &&
-                  !pausing.run.running && !pausing.stalled,
+                  !pausing.run.running && !Stalls(pausing),
               "a pause ends the planner's goal without a stall");
         Check(StillPaused(pausing, 1000 + PAUSE_MS - 1, false) && pausing.paused, "a paused bot waits");
         Check(!StillPaused(pausing, 1000 + PAUSE_MS, false) && !pausing.paused,
@@ -6174,17 +5973,15 @@ int main()
         auto const unchanged = [](BotGoals const& goals)
         {
             return goals.run.running && goals.run.key == OLD_KEY && !goals.run.outside && goals.route.next == 1 &&
-                   goals.slot.Query().kind == Goals::GoalKind::Grind && !goals.stalled;
+                   goals.slot.Query().kind == Goals::GoalKind::Grind && !Stalls(goals);
         };
 
         BotGoals refused = running();
         bool const refusedOnce = StartActive(refused, Goals::GoalKind::Quest, Executor::Deliver,
-                                             {NEW_KEY, LOG, 0, true, 0, BLOCK}, refuses) == StartResult::Refused;
-        bool const refusedBlocked = refused.stalled && refused.stalled->blocks.size() == 1 &&
-                                    refused.stalled->blocks[0].key == NEW_KEY && !MayStart(refused, NEW_KEY, LOG) &&
-                                    refused.stallRow && refused.stallRow->refused &&
-                                    refused.stallRow->kind == Goals::GoalKind::Quest;
-        refused.stalled.reset();
+                                             {NEW_KEY, LOG, 0, true}, refuses) == StartResult::Refused;
+        bool const refusedBlocked = Stalls(refused) == 1 && !MayStart(refused, NEW_KEY) && refused.stallRow &&
+                                    refused.stallRow->refused && refused.stallRow->kind == Goals::GoalKind::Quest;
+        refused.failures = {};
         refused.stallRow.reset();
         Check(refusedOnce && calls == 1 && ends == 0 && unchanged(refused) && refusedBlocked,
               "a refused start ends nothing: the run, its progress and the slot as before (mutant: progress lost); "
@@ -6196,8 +5993,8 @@ int main()
                   calls == 0 && ends == 0 && unchanged(none),
               "an option without an executor is not started and ends nothing");
         BotGoals stalled = running();
-        stalled.stalled = Stalled{LOG, {{NEW_KEY, 0}}};
-        Check(StartActive(stalled, Goals::GoalKind::Grind, Executor::Grind, {NEW_KEY, LOG, 0, true, 0, BLOCK},
+        StallGoal(stalled, NEW_KEY, 0, 0);
+        Check(StartActive(stalled, Goals::GoalKind::Grind, Executor::Grind, {NEW_KEY, LOG, 0, true},
                           startsOver(stalled)) == StartResult::Stalled &&
                   calls == 0 && ends == 0 && stalled.run.key == OLD_KEY && !stalled.run.outside,
               "a stalled option is not started and ends nothing");
@@ -6210,19 +6007,20 @@ int main()
         bool const started = StartActive(switched, Goals::GoalKind::Grind, Executor::Grind, {NEW_KEY, LOG, 0},
                                          startsOver(switched)) == StartResult::Started;
         Check(started && ends == 1 && switched.run.running && switched.run.key == NEW_KEY && !switched.run.outside &&
-                  switched.route.next == 0 && !switched.stalled,
+                  switched.route.next == 0 && !Stalls(switched),
               "a switch that starts ends one status, closes the old run without a stall and begins the new one "
               "unmarked (mutant: the run begun before the start)");
         NoteStatusEnd(switched, Outcome::Finished, true);
         EndRun(switched, LOG);
-        Check(switched.stalled && switched.stalled->blocks.size() == 1 && switched.stalled->blocks[0].key == NEW_KEY,
+        Check(Stalls(switched) == 1 && !MayStart(switched, NEW_KEY),
               "the switched-to goal's own end is judged: its key stalls, the old one does not");
 
         BotGoals changed = running();
-        changed.stalled = Stalled{LOG, {{99, 0}}};
+        StallGoal(changed, 99, 0, 0);
+        StallGoal(changed, OLD_KEY, 0, 0);
         StartActive(changed, Goals::GoalKind::Grind, Executor::Grind, {NEW_KEY, LOG + 1, 0}, startsOver(changed));
-        Check(!changed.stalled && changed.run.startLog == LOG + 1,
-              "closing the old run at a changed log still lifts the stalls");
+        Check(!MayStart(changed, 99) && MayStart(changed, OLD_KEY) && changed.run.startLog == LOG + 1,
+              "closing the old run at a changed log forgets its own stall, not another goal's");
 
         // An errand order wins over a running goal: no run of its own, the goal resumes with its run
         BotGoals errand = running();
@@ -6245,7 +6043,7 @@ int main()
             "an errand the entry refuses changes nothing");
         // NQ5: a start that cannot be tried this second calls no executor and notes nothing, plan after plan
         {
-            StartFacts facts{NEW_KEY, LOG, 0, true, 1000, BLOCK};
+            StartFacts facts{NEW_KEY, LOG, 0, true, 1000};
             facts.notYet = true;
             BotGoals later = running();
             calls = 0;
@@ -6255,7 +6053,7 @@ int main()
                     all && StartActive(later, order.kind, Executor::Errand, facts, refuses) == StartResult::NotYet &&
                     StartActive(later, Goals::GoalKind::Hearth, Executor::Bind, facts, refuses) == StartResult::NotYet;
             Check(all && calls == 0 && unchanged(later) && !later.stallRow && !later.situationChanged &&
-                      !RetryWaits(later, order.kind, 1001) && !MissedWaits(later, order, 20, 1001, MISSED_RICH),
+                      !WaitsFor(later, order, 1001),
                   "a start that cannot begin this second leaves no wait and no block and asks for no plan "
                   "(mutant: it counts as a refusal)");
         }
@@ -6287,7 +6085,7 @@ int main()
         NoteStatusEnd(bind, Outcome::Arrived, true);  // the bind trip's own end (RPG_TRAVEL)
         bool const bindResumed = bind.slot.End(0) && bind.slot.Query().kind == Goals::GoalKind::Grind;
         ContinueRun(bind);
-        Check(bindResumed && bind.run.running && bind.run.key == OLD_KEY && !bind.run.outside && !bind.stalled,
+        Check(bindResumed && bind.run.running && bind.run.key == OLD_KEY && !bind.run.outside && !Stalls(bind),
               "after the bind the interrupted goal resumes with its run, unstalled");
         BotGoals refusedBind = running();
         Check(StartActive(refusedBind, hearth.kind, Executor::Bind, {NEW_KEY, LOG}, refuses) == StartResult::Refused &&
@@ -6326,15 +6124,15 @@ int main()
               "a plan taken before the bind fails its recheck after it (mutant: the version is not compared)");
     }
 
-    // A failed interlude stamps its kind's retry time (WT63c, 3.19 (6)): the planner passes the kind over until then, a
-    // success clears the stamp, and the goal it interrupted resumes without a stall
+    // A failed interlude goes to the book (WT63c, 3.19 (6)): the planner passes it over until its pause ends, a success
+    // forgets it, and the goal it interrupted resumes without a stall
     {
         using StatusEnd::Outcome;
         constexpr std::uint64_t QUEST_KEY = 11;
         constexpr std::uint64_t ERRAND_KEY = 12;
         constexpr std::uint64_t LOG = 22;
         constexpr std::uint32_t NOW = 1000;
-        constexpr std::uint32_t RETRY = FAILED_GOAL_WAIT_MS;
+        constexpr std::uint32_t RETRY = BLOCK;
         auto const starts = [] { return true; };
         BotGoals goals;
         Active const quest = GoalOf(Goals::GoalKind::Quest, 7, Source::Planner);
@@ -6347,61 +6145,45 @@ int main()
         NoteStatusEnd(goals, Outcome::Interrupted, false);  // the quest's status, cut by the errand's start
         goals.slot.Set(errand);
         NoteStatusEnd(goals, Outcome::TimedOut, true);
-        NoteInterludeEnd(goals, errand.kind, Outcome::TimedOut, NOW);
-        Check(questStarted && errandStarted && RetryWaits(goals, Goals::GoalKind::Errand, NOW + 1) &&
-                  RetryWaits(goals, Goals::GoalKind::Errand, NOW + RETRY - 1) &&
-                  !RetryWaits(goals, Goals::GoalKind::Errand, NOW + RETRY),
+        NoteInterludeEnd(goals, errand.kind, Outcome::TimedOut, {NOW});
+        Check(questStarted && errandStarted && WaitsFor(goals, errand, NOW + 1) &&
+                  WaitsFor(goals, errand, NOW + RETRY - 1) && !WaitsFor(goals, errand, NOW + RETRY),
               "a failed errand is passed over for the retry time, then weighed again (mutant: no stamp)");
-        Check(
-            !RetryWaits(goals, Goals::GoalKind::BuyBag, NOW + 1) && !RetryWaits(goals, Goals::GoalKind::Quest, NOW + 1),
-            "the stamp holds back its own kind only");
+        Check(!WaitsFor(goals, GoalOf(Goals::GoalKind::Errand, 78, Source::Planner), NOW + 1) &&
+                  !WaitsFor(goals, GoalOf(Goals::GoalKind::BuyBag, 77, Source::Planner), NOW + 1),
+              "the failure holds back its own errand only (D5; mutant: the kind waits)");
         bool const resumed = goals.slot.End(0) && goals.slot.Query().kind == Goals::GoalKind::Quest;
         ContinueRun(goals);
         Check(resumed && goals.run.running && goals.run.key == QUEST_KEY && !goals.run.outside &&
-                  MayStart(goals, QUEST_KEY, LOG),
+                  MayStart(goals, QUEST_KEY),
               "after the failed errand the interrupted goal resumes with its run and does not stall");
-        NoteInterludeEnd(goals, Goals::GoalKind::Errand, Outcome::Interrupted, NOW + 5);
-        Check(RetryWaits(goals, Goals::GoalKind::Errand, NOW + 6), "an end from outside leaves the stamp as it was");
+        NoteInterludeEnd(goals, Goals::GoalKind::Errand, Outcome::Interrupted, {NOW + 5});
+        Check(WaitsFor(goals, errand, NOW + 6), "an end from outside leaves the failure as it was");
         goals.slot.Set(errand);  // its next start (NQ20: one judged end per start)
-        NoteInterludeEnd(goals, Goals::GoalKind::Errand, Outcome::Finished, NOW + 10);
-        Check(!RetryWaits(goals, Goals::GoalKind::Errand, NOW + 11), "a finished errand clears the stamp");
+        NoteInterludeEnd(goals, Goals::GoalKind::Errand, Outcome::Finished, {NOW + 10});
+        Check(!WaitsFor(goals, errand, NOW + 11), "a finished errand forgets its failure");
         BotGoals other;
-        NoteInterludeEnd(other, Goals::GoalKind::BuyBag, Outcome::Interrupted, NOW);
-        NoteInterludeEnd(other, Goals::GoalKind::Quest, Outcome::TimedOut, NOW);
-        Check(
-            !RetryWaits(other, Goals::GoalKind::BuyBag, NOW + 1) && !RetryWaits(other, Goals::GoalKind::Quest, NOW + 1),
-            "an interrupted interlude and a goal that is no interlude stamp nothing");
-        NoteInterludeEnd(other, Goals::GoalKind::SickWait, Outcome::TimedOut, NOW);
-        Check(!RetryWaits(other, Goals::GoalKind::SickWait, NOW + 1),
-              "a rest that ran its time stamps nothing (mutant: every rest waits out the retry time)");
-        constexpr std::uint32_t LATE = 0xFFFFFF00u;
-        other.slot.Set(GoalOf(Goals::GoalKind::BuyBag, 4498, Source::Planner));
-        NoteInterludeEnd(other, Goals::GoalKind::BuyBag, Outcome::Stuck, LATE);
-        Check(RetryWaits(other, Goals::GoalKind::BuyBag, 0x100u), "the wait holds across the clock's wrap");
-        // Planner PN11 (PN10's cause B1): a repair errand ended on its trip's third death (GoToRules: trip_deaths is
-        // Abandoned) is the camp repairer's miss alone and stamps no kind, so the other repairer starts at once
+        NoteInterludeEnd(other, Goals::GoalKind::BuyBag, Outcome::Interrupted, {NOW});
+        NoteInterludeEnd(other, Goals::GoalKind::Quest, Outcome::TimedOut, {NOW});
+        Check(other.failures.entries.empty(), "an interrupted interlude and a goal that is no interlude write nothing");
+        NoteInterludeEnd(other, Goals::GoalKind::SickWait, Outcome::TimedOut, {NOW});
+        Check(other.failures.entries.empty(),
+              "a rest that ran its time writes nothing (mutant: every rest waits out a pause)");
+        // Planner PN11 (PN10's cause B1): a repair errand ended on its trip's third death is the camp repairer's
+        // failure alone, so the other repairer starts at once; when that trip dies out too, both are held (D11)
         BotGoals camp;
         Active campRepair = GoalOf(Goals::GoalKind::Errand, 1669, Source::Planner);
         campRepair.reason = "repair";
         Active townRepair = GoalOf(Goals::GoalKind::Errand, 1668, Source::Planner);
         townRepair.reason = "repair";
         camp.slot.Set(campRepair);
-        NoteInterludeEnd(camp, Goals::GoalKind::Errand, Outcome::Abandoned, NOW, true, 19, "trip_deaths");
-        Check(
-            !RetryWaits(camp, Goals::GoalKind::Errand, NOW + 1) && MissedWaits(camp, campRepair, 19, NOW + 1, 1000) &&
-                !MissedWaits(camp, townRepair, 19, NOW + 1, 1000),
-            "PN11: an errand abandoned on deaths holds its own stop only (mutant: the kind stamp holds every errand)");
-        BotGoals walkless;
-        walkless.slot.Set(campRepair);
-        NoteInterludeEnd(walkless, Goals::GoalKind::Errand, Outcome::Abandoned, NOW, true, 19, "no_walk");
-        Check(RetryWaits(walkless, Goals::GoalKind::Errand, NOW + 1), "an errand abandoned for another cause stamps");
-        // The town repairer's trip dies out too. One miss is remembered, now the town's: what still holds 1669 is the
-        // trip_deaths refusal of its place (FillErrandSeen, ErrandHarness I1), not this state
+        NoteInterludeEnd(camp, Goals::GoalKind::Errand, Outcome::Abandoned, {NOW, 19}, true);
+        bool const campOnly = WaitsFor(camp, campRepair, NOW + 1, 19) && !WaitsFor(camp, townRepair, NOW + 1, 19);
         camp.slot.Set(townRepair);
-        NoteInterludeEnd(camp, Goals::GoalKind::Errand, Outcome::Abandoned, NOW, true, 19, "trip_deaths");
-        Check(!RetryWaits(camp, Goals::GoalKind::Errand, NOW + 1) && MissedWaits(camp, townRepair, 19, NOW + 1, 1000) &&
-                  !MissedWaits(camp, campRepair, 19, NOW + 1, 1000),
-              "a second death end holds the second stop and stamps no kind either");
+        NoteInterludeEnd(camp, Goals::GoalKind::Errand, Outcome::Abandoned, {NOW, 19}, true);
+        Check(campOnly && WaitsFor(camp, townRepair, NOW + 1, 19) && WaitsFor(camp, campRepair, NOW + 1, 19),
+              "PN11: an abandoned errand holds its own stop only, and a second one is held beside it (mutants: the "
+              "kind waits, one errand is kept)");
         // NQL4a (goal-train60-A): the plan taken during a trip ranked the trip first; at the trip's end the service
         // moves the state version on, so that plan is no longer fresh and the idle step waits for the end's own plan.
         // A quest order's end keeps the plan it runs on
@@ -6425,8 +6207,8 @@ int main()
                   "NQL4a: after an errand or a bag trip the plan from before it is not applied, the end's plan is "
                   "waited for (mutant: the trainer twice); a quest's or gather's end applies the held plan");
         }
-        // WT63d: a bind that failed (the trip timed out, got stuck or was abandoned) stamps the hearth kind; the goal
-        // it interrupted resumes without a stall; a bind set (arrived) clears the stamp
+        // WT63d: a bind that failed (the trip timed out, got stuck or was abandoned) waits; the goal it interrupted
+        // resumes without a stall; a bind set (arrived) forgets it
         BotGoals hearth;
         Active const quest2 = GoalOf(Goals::GoalKind::Quest, 7, Source::Planner);
         StartActive(hearth, quest2.kind, Executor::Deliver, {QUEST_KEY, LOG}, starts);
@@ -6440,56 +6222,51 @@ int main()
         for (Outcome const outcome : {Outcome::TimedOut, Outcome::Stuck, Outcome::Abandoned})
         {
             BotGoals each;
-            NoteInterludeEnd(each, Goals::GoalKind::Hearth, outcome, NOW);
-            allFailures = allFailures && RetryWaits(each, Goals::GoalKind::Hearth, NOW + RETRY - 1) &&
-                          !RetryWaits(each, Goals::GoalKind::Hearth, NOW + RETRY) &&
-                          !RetryWaits(each, Goals::GoalKind::Errand, NOW + 1);
+            each.slot.Set(bind);
+            NoteInterludeEnd(each, Goals::GoalKind::Hearth, outcome, {NOW});
+            allFailures = allFailures && Waits(each, NOW + RETRY - 1) && !Waits(each, NOW + RETRY);
         }
         NoteStatusEnd(hearth, Outcome::Stuck, true);
-        NoteInterludeEnd(hearth, hearth.slot.Query().kind, Outcome::Stuck, NOW);
-        bool const passedOver = RetryWaits(hearth, Goals::GoalKind::Hearth, NOW + 1);
+        NoteInterludeEnd(hearth, hearth.slot.Query().kind, Outcome::Stuck, {NOW});
+        bool const passedOver = Waits(hearth, NOW + 1);
         bool const bindResumed = hearth.slot.End(0) && hearth.slot.Query().kind == Goals::GoalKind::Quest;
         ContinueRun(hearth);
         Check(bindStarted && allFailures && passedOver && bindResumed && hearth.run.running &&
-                  hearth.run.key == QUEST_KEY && MayStart(hearth, QUEST_KEY, LOG),
-              "a failed bind stamps the hearth's retry time and the interrupted goal resumes unstalled (mutant: no "
-              "stamp for hearth)");
-        NoteInterludeEnd(hearth, Goals::GoalKind::Hearth, Outcome::Arrived, NOW + 10);
-        Check(!RetryWaits(hearth, Goals::GoalKind::Hearth, NOW + 11), "a bind set at the inn clears the stamp");
-        // WT63d-b: an arrival at the inn whose bind did not take is no arrival: it stamps the hearth kind, so the
-        // planner does not send the bot to an inn again within the retry time (lab14: a bot ordered the same inn six
-        // times in 54 s while its bind never took); a bind that took clears it
+                  hearth.run.key == QUEST_KEY && MayStart(hearth, QUEST_KEY),
+              "a failed bind waits and the interrupted goal resumes unstalled (mutant: no entry for a hearth)");
+        hearth.slot.Set(bind);
+        NoteInterludeEnd(hearth, Goals::GoalKind::Hearth, Outcome::Arrived, {NOW + 10});
+        Check(!Waits(hearth, NOW + 11), "a bind set at the inn forgets the failure");
+        // WT63d-b: an arrival at the inn whose bind did not take is no arrival: it failed, so the planner does not send
+        // the bot to that inn again at once (lab14: a bot ordered the same inn six times in 54 s while its bind never
+        // took); a bind that took forgets it
+        auto const innEnd = [&bind](BotGoals& at, Outcome outcome, std::uint64_t ms)
+        {
+            at.slot.Set(bind);
+            NoteInterludeEnd(at, Goals::GoalKind::Hearth, outcome, {ms});
+        };
         BotGoals loop;
-        loop.slot.Set(bind);
-        NoteInterludeEnd(loop, loop.slot.Query().kind, WorldTravel::InnEndOf(false, WorldTravel::InnStep::Bind).outcome,
-                         NOW);
-        bool const unboundStamps = RetryWaits(loop, Goals::GoalKind::Hearth, NOW + RETRY - 1);
+        innEnd(loop, WorldTravel::InnEndOf(false, WorldTravel::InnStep::Bind).outcome, NOW);
         BotGoals stuckOut;
-        NoteInterludeEnd(stuckOut, Goals::GoalKind::Hearth,
-                         WorldTravel::InnEndOf(false, WorldTravel::InnStep::Fail).outcome, NOW);
+        innEnd(stuckOut, WorldTravel::InnEndOf(false, WorldTravel::InnStep::Fail).outcome, NOW);
         BotGoals took;
-        NoteInterludeEnd(took, Goals::GoalKind::Hearth, Outcome::Abandoned, NOW);
-        took.slot.Set(bind);
-        NoteInterludeEnd(took, Goals::GoalKind::Hearth, WorldTravel::InnEndOf(true, WorldTravel::InnStep::Bind).outcome,
-                         NOW + 1);
-        Check(unboundStamps && RetryWaits(stuckOut, Goals::GoalKind::Hearth, NOW + 1) &&
-                  !RetryWaits(took, Goals::GoalKind::Hearth, NOW + 2),
-              "an unbound arrival at the inn stamps the hearth's retry time, a bind that took clears it (mutant: the "
-              "unbound end arrives)");
+        innEnd(took, Outcome::Abandoned, NOW);
+        innEnd(took, WorldTravel::InnEndOf(true, WorldTravel::InnStep::Bind).outcome, NOW + 1);
+        Check(Waits(loop, NOW + RETRY - 1) && Waits(stuckOut, NOW + 1) && !Waits(took, NOW + 2),
+              "an unbound arrival at the inn fails, a bind that took forgets it (mutant: the unbound end arrives)");
 
         // NQ20: only the interlude's own end is judged: the walk away from the danger that ended the errand arrives,
         // another status ends, and the same errand still waits; a new start of it is judged again
         BotGoals fled;
         Active const sale = GoalOf(Goals::GoalKind::Errand, 77, Source::Planner);
         fled.slot.Set(sale);
-        NoteInterludeEnd(fled, sale.kind, Outcome::Danger, NOW);
-        NoteInterludeEnd(fled, sale.kind, Outcome::Arrived, NOW + 1);
-        NoteInterludeEnd(fled, sale.kind, Outcome::Finished, NOW + 2);
-        bool const waits =
-            RetryWaits(fled, sale.kind, NOW + RETRY - 1) && MissedWaits(fled, sale, 0, NOW + RETRY - 1, MISSED_RICH);
+        NoteInterludeEnd(fled, sale.kind, Outcome::Danger, {NOW});
+        NoteInterludeEnd(fled, sale.kind, Outcome::Arrived, {NOW + 1});
+        NoteInterludeEnd(fled, sale.kind, Outcome::Finished, {NOW + 2});
+        bool const waits = Waits(fled, NOW + RETRY - 1);
         fled.slot.Set(sale);
-        NoteInterludeEnd(fled, sale.kind, Outcome::Arrived, NOW + RETRY);
-        Check(waits && !RetryWaits(fled, sale.kind, NOW + RETRY + 1),
+        NoteInterludeEnd(fled, sale.kind, Outcome::Arrived, {NOW + RETRY});
+        Check(waits && fled.failures.entries.empty(),
               "an errand ended by danger still waits after later statuses end; its next start is judged (mutant: any "
               "status end is the goal's)");
     }
@@ -6954,12 +6731,12 @@ int main()
             NoteStatusEnd(goals, first.outcome, true, first.word);
             EndRun(goals, 5, 100);
         }
-        Check(!first.ends && goals.run.running && !goals.stalled && !goals.stallRow,
+        Check(!first.ends && goals.run.running && !Stalls(goals) && !goals.stallRow,
               "the interrupted walk resumes and runs on: no judged end at once, no stall without XP (mutant: "
               "order_overrun at the resume stalls the key)");
     }
 
-    // WT63e: the hearth's ends (WT63d-b) and the retry stamps per interlude kind (3.19 (6)); a bag trip without its bag
+    // WT63e: the hearth's ends (WT63d-b) and the failures per interlude kind (3.19 (6)); a bag trip without its bag
     {
         using Goals::GoalKind;
         using StatusEnd::Outcome;
@@ -6974,16 +6751,18 @@ int main()
         {
             BotGoals goals;
             goals.bagBought = bagBought;
-            NoteInterludeEnd(goals, kind, outcome, NOW);
-            return RetryWaits(goals, kind, NOW + 1);
+            goals.slot.Set(GoalOf(kind, 7, Source::Planner));
+            NoteInterludeEnd(goals, kind, outcome, {NOW});
+            return Waits(goals, NOW + 1);
         };
         auto const clears = [](GoalKind kind, Outcome outcome, bool bagBought)
         {
             BotGoals goals;
-            goals.failedMs[static_cast<std::size_t>(kind)] = NOW;
+            goals.slot.Set(GoalOf(kind, 7, Source::Planner));
+            NoteErrandFailed(goals, goals.slot.Query(), {NOW});
             goals.bagBought = bagBought;
-            NoteInterludeEnd(goals, kind, outcome, NOW + 1);
-            return !RetryWaits(goals, kind, NOW + 2);
+            NoteInterludeEnd(goals, kind, outcome, {NOW + 1});
+            return !Waits(goals, NOW + 2);
         };
         bool table = true;
         for (GoalKind kind : {GoalKind::Errand, GoalKind::BuyBag, GoalKind::Hearth})
@@ -6995,10 +6774,10 @@ int main()
                 table = table && !stamps(kind, outside, false) && !clears(kind, outside, true);
         }
         Check(table,
-              "errand, buy_bag and hearth stamp on timed out, stuck or abandoned, clear on arrived or "
+              "errand, buy_bag and hearth fail on timed out, stuck or abandoned, forget it on arrived or "
               "finished; an end from outside changes nothing");
         Check(stamps(GoalKind::BuyBag, Outcome::Finished, false) && !stamps(GoalKind::Errand, Outcome::Finished, false),
-              "a bag trip that finished without its bag stamps the buy_bag retry (mutant: any finish clears)");
+              "a bag trip that finished without its bag failed (mutant: any finish is a success)");
         // NE2 review: an errand that finished with its repair still due (a repairer dead or gone, a stand point off
         // the mesh) waits out the retry time, so the due repair, which ranks first, does not start the same trip again
         // at once; with the repair done it clears; an end from outside and a bag trip read nothing of it
@@ -7006,16 +6785,14 @@ int main()
         {
             BotGoals goals;
             goals.bagBought = true;
-            NoteInterludeEnd(goals, kind, outcome, NOW, repairDue);
-            return RetryWaits(goals, kind, at);
+            goals.slot.Set(GoalOf(kind, 7, Source::Planner));
+            NoteInterludeEnd(goals, kind, outcome, {NOW}, repairDue);
+            return Waits(goals, at);
         };
-        constexpr std::uint32_t RETRY = FAILED_GOAL_WAIT_MS;
-        BotGoals repaired;
-        repaired.failedMs[static_cast<std::size_t>(GoalKind::Errand)] = NOW;
-        NoteInterludeEnd(repaired, GoalKind::Errand, Outcome::Finished, NOW + 1, false);
+        constexpr std::uint32_t RETRY = BLOCK;
         Check(repairEnd(GoalKind::Errand, Outcome::Finished, true, NOW + RETRY - 1) &&
                   !repairEnd(GoalKind::Errand, Outcome::Finished, true, NOW + RETRY) &&
-                  !RetryWaits(repaired, GoalKind::Errand, NOW + 2),
+                  clears(GoalKind::Errand, Outcome::Finished, true),
               "an errand that finished with its repair still due waits out the retry time, one that repaired clears "
               "it (mutant: any finished errand clears, the due repair restarts the trip at once)");
         Check(!repairEnd(GoalKind::Errand, Outcome::Interrupted, true, NOW + 1) &&
@@ -7024,7 +6801,7 @@ int main()
               "nothing");
         // NQ23: an errand for full bags that finished with nothing sold misses, as a repair still due does: the same
         // full bags would start the same trip again at once
-        auto const bagEnd = [](char const* reason, bool sold, bool& waits, bool& missed)
+        auto const bagWaits = [](char const* reason, bool sold)
         {
             BotGoals goals;
             Goals::Option option;
@@ -7033,25 +6810,16 @@ int main()
             Active const goal = FromOption(option, Source::Planner, NOW);
             goals.slot.Set(goal);
             goals.sold = sold;
-            NoteInterludeEnd(goals, GoalKind::Errand, Outcome::Finished, NOW + 1);
-            waits = RetryWaits(goals, GoalKind::Errand, NOW + 2);
-            missed = MissedWaits(goals, goal, 0, NOW + 2, MISSED_RICH);
+            NoteInterludeEnd(goals, GoalKind::Errand, Outcome::Finished, {NOW + 1});
+            return Waits(goals, NOW + 2);
         };
-        bool bagWaits = false;
-        bool bagMissed = false;
         bool bagRight = true;
         for (char const* reason : {"bags_full", "bags_full_vendor_near"})
-        {
-            bagEnd(reason, false, bagWaits, bagMissed);
-            bagRight = bagRight && bagWaits && bagMissed;
-            bagEnd(reason, true, bagWaits, bagMissed);
-            bagRight = bagRight && !bagWaits && !bagMissed;
-        }
+            bagRight = bagRight && bagWaits(reason, false) && !bagWaits(reason, true);
         Check(bagRight,
               "a bag errand that finished with nothing sold waits and counts as the goal's miss, one that sold clears "
               "it (mutant: any finished errand clears)");
-        bagEnd("repair", false, bagWaits, bagMissed);
-        Check(!bagWaits && !bagMissed, "another errand reads nothing of what was sold");
+        Check(!bagWaits("repair", false), "another errand reads nothing of what was sold");
         // NR14: an errand to a stop of its own (riding, training, the tame) that finished without what it went for
         // waits out the retry time as the due repair does: the due stop ranks first and would start the trip again
         auto const ownEnd = [](char const* reason, bool done, Outcome outcome)
@@ -7061,8 +6829,8 @@ int main()
             errand.reason = reason;
             goals.slot.Set(std::move(errand));
             goals.ownStopDone = done;
-            NoteInterludeEnd(goals, GoalKind::Errand, outcome, NOW);
-            return RetryWaits(goals, GoalKind::Errand, NOW + 1);
+            NoteInterludeEnd(goals, GoalKind::Errand, outcome, {NOW});
+            return Waits(goals, NOW + 1);
         };
         bool ownMissed = true;
         for (char const* reason : {Goals::TRAINING_REASON, Goals::RIDING_REASON, Goals::PET_REASON, Goals::RUNE_REASON,
@@ -7073,121 +6841,91 @@ int main()
               "an errand to a stop of its own that finished without its result waits out the retry time, one that got "
               "it clears; an end from outside and another errand read nothing of it (mutant: any finish clears, the "
               "due stop restarts the trip at once)");
-        // NR14c: the missed goal's own wait doubles per miss in a row (5, 10, 20, then 40 min): a due stop that keeps
-        // failing, or whose start keeps refusing, is tried less and less often; its success, a miss of another goal
-        // or a new level starts the count anew, and another goal of the kind waits only the kind's retry time
+        // NR14c: the pause doubles per failure in a row: a due stop that keeps failing, or whose start keeps refusing,
+        // is tried less and less often; its success or a new level starts the count anew
         {
             constexpr std::uint8_t LEVEL = 20;
             Active riding = GoalOf(GoalKind::Errand, 4732, Source::Planner);
             riding.reason = Goals::RIDING_REASON;
-            riding.price = MISSED_RICH;  // priced and rich enough: the timed waits, not the hold, are under test
             Active training = GoalOf(GoalKind::Errand, 911, Source::Planner);
             training.reason = Goals::TRAINING_REASON;
-            training.price = MISSED_RICH;
-            BotGoals goals;
-            goals.slot.Set(Active{riding});
-            auto const missAt = [&goals](std::uint32_t at)
+            auto const missAt = [](BotGoals& goals, Active const& goal, std::uint64_t at)
             {
-                goals.slot.Set(Active{goals.slot.Query()});  // the goal's next start
+                goals.slot.Set(Active{goal});
                 goals.ownStopDone = false;
-                NoteInterludeEnd(goals, GoalKind::Errand, Outcome::Finished, at, false, LEVEL);
+                NoteInterludeEnd(goals, GoalKind::Errand, Outcome::Finished, {at, LEVEL});
             };
-            // waits exactly `times` retry times from `at`
-            auto const waitsFor = [&goals](Active const& goal, std::uint32_t at, std::uint32_t times)
+            // waits exactly `times` first pauses from `at`
+            auto const waitsFor = [](BotGoals const& goals, Active const& goal, std::uint64_t at, std::uint64_t times)
             {
-                return MissedWaits(goals, goal, LEVEL, at + times * RETRY - 1, MISSED_RICH) &&
-                       !MissedWaits(goals, goal, LEVEL, at + times * RETRY, MISSED_RICH);
+                return WaitsFor(goals, goal, at + times * RETRY - 1, LEVEL) &&
+                       !WaitsFor(goals, goal, at + times * RETRY, LEVEL);
             };
-            std::uint32_t at = NOW;
+            BotGoals goals;
+            BotGoals refused;
+            std::uint64_t at = NOW;
             bool grows = true;
-            for (std::uint32_t const times : {1u, 2u, 4u, 8u, 8u})
+            for (std::uint64_t const times : {1, 2, 4, 8, 8})
             {
-                missAt(at);
-                grows = grows && waitsFor(riding, at, times);
+                missAt(goals, riding, at);
+                NoteRefused(refused, riding, {at, LEVEL});
+                grows = grows && waitsFor(goals, riding, at, times) && waitsFor(refused, riding, at, times);
                 at += times * RETRY;
             }
-            Check(grows && !MissedWaits(goals, training, LEVEL, NOW + 1, MISSED_RICH) &&
-                      !RetryWaits(goals, GoalKind::Errand, at - RETRY),
-                  "a goal missed in a row waits 5, 10, 20, 40 and again 40 minutes; another goal of the kind waits "
-                  "only the kind's 5 minutes (mutant: the wait stays 5 minutes, the due stop loops for ever)");
-            Check(!MissedWaits(goals, riding, LEVEL + 1, at - 1, MISSED_RICH),
-                  "a new level starts the count anew: its due needs are new (mutant: the level is not compared)");
-            missAt(at);
+            Check(grows && !WaitsFor(goals, training, at - 1, LEVEL) && !WaitsFor(refused, training, at - 1, LEVEL),
+                  "an errand that fails, or whose start is refused, in a row waits 10, 20, 40, 80 and again 80 min; "
+                  "another one is free (mutants: no doubling; refusals write nothing)");
+            Check(!WaitsFor(goals, riding, at - 1, LEVEL + 1), "a new level frees it: its due needs are new");
+            missAt(goals, training, at);
+            missAt(goals, riding, at);
+            bool const both = WaitsFor(goals, training, at + 1, LEVEL) && WaitsFor(goals, riding, at + 1, LEVEL);
             goals.slot.Set(Active{riding});
             goals.ownStopDone = true;
-            NoteInterludeEnd(goals, GoalKind::Errand, Outcome::Finished, at + 1, false, LEVEL);
-            bool const cleared = !MissedWaits(goals, riding, LEVEL, at + 2, MISSED_RICH);
-            missAt(at + 2);
-            bool const anew = waitsFor(riding, at + 2, 1);
-            goals.slot.Set(Active{training});
-            missAt(at + 3);
-            goals.slot.Set(Active{riding});
-            missAt(at + 4);
-            Check(cleared && anew && waitsFor(riding, at + 4, 1),
-                  "the goal's success ends its count, and so does a miss of another goal (mutant: the count never "
-                  "resets)");
-            BotGoals refused;
-            NoteRefused(refused, riding, LEVEL, NOW);
-            bool const once = MissedWaits(refused, riding, LEVEL, NOW + RETRY - 1, MISSED_RICH) &&
-                              !MissedWaits(refused, riding, LEVEL, NOW + RETRY, MISSED_RICH);
-            NoteRefused(refused, riding, LEVEL, NOW + RETRY);
-            bool const twice = MissedWaits(refused, riding, LEVEL, NOW + 3 * RETRY - 1, MISSED_RICH) &&
-                               !MissedWaits(refused, riding, LEVEL, NOW + 3 * RETRY, MISSED_RICH);
+            NoteInterludeEnd(goals, GoalKind::Errand, Outcome::Finished, {at + 1, LEVEL});
+            bool const cleared = !WaitsFor(goals, riding, at + 2, LEVEL) && WaitsFor(goals, training, at + 2, LEVEL);
+            missAt(goals, riding, at + 2);
+            Check(both && cleared && waitsFor(goals, riding, at + 2, 1),
+                  "two errands are held at once (D11), and an errand's success ends its own count (D7)");
+            // CN.27: a map change (Planner::ResetPlanner keeps the book) frees no errand
+            BotGoals moved;
+            moved.failures = goals.failures;
+            Check(WaitsFor(moved, riding, at + 3, LEVEL), "a failed errand outlives a map change (D10)");
             BotGoals rested;
-            NoteRefused(rested, GoalOf(GoalKind::SickWait, 0, Source::Planner), LEVEL, NOW);
-            Check(once && twice && !RetryWaits(refused, GoalKind::Errand, NOW + 1) &&
-                      !MissedWaits(rested, GoalOf(GoalKind::SickWait, 0, Source::Planner), LEVEL, NOW + 1, MISSED_RICH),
-                  "a refused start waits as a miss and grows the same way; it holds back only that goal, a rest's "
-                  "refusal nothing (mutant: refusals stamp nothing, every plan runs the errand start again)");
+            NoteRefused(rested, GoalOf(GoalKind::SickWait, 0, Source::Planner), {NOW, LEVEL});
             Active stone = GoalOf(GoalKind::Errand, 0, Source::Planner);
             stone.reason = Goals::SICK_HEARTH_REASON;
-            BotGoals stoneRefused;
-            NoteRefused(stoneRefused, stone, LEVEL, NOW);
-            Check(!MissedWaits(stoneRefused, stone, LEVEL, NOW + 1, MISSED_RICH) &&
-                      !RetryWaits(stoneRefused, GoalKind::Errand, NOW + 1),
-                  "a refused sick hearth is tried again at the next plan (mutant: it waits 5 minutes as a miss)");
-            // NQ33: two misses of one target for one cause hold the goal back with no end of time until its cause
-            // changed: the level, another target, or the bot's gold reaching the price the missed trip needed
+            NoteRefused(rested, stone, {NOW, LEVEL});
+            Check(rested.failures.entries.empty(),
+                  "a refused rest or sick hearth is tried again at the next plan (mutant: it waits 10 minutes)");
+            // NQ33, CN.40: gold ends the pause of a trip that lacked it, time always does; a trip that failed with the
+            // price in the purse waits its time
+            constexpr std::uint32_t PRICE = 50;
+            Active bag = GoalOf(GoalKind::BuyBag, 4500, Source::Planner);
+            bag.reason = "bag_worth_price";
+            bag.price = PRICE;
+            Active other = bag;
+            other.target = 4501;
+            auto const bagMissed = [&bag](std::uint64_t gold)
             {
-                constexpr std::uint32_t PRICE = 50;
-                Active bag = GoalOf(GoalKind::BuyBag, 4500, Source::Planner);
-                bag.reason = "bag_worth_price";
-                bag.price = PRICE;
-                BotGoals held;
-                held.slot.Set(Active{bag});
-                NoteInterludeEnd(held, GoalKind::BuyBag, Outcome::Finished, NOW, false, LEVEL);
-                bool const oneMiss =
-                    MissedWaits(held, bag, LEVEL, NOW + RETRY - 1, 0) && !MissedWaits(held, bag, LEVEL, NOW + RETRY, 0);
-                held.slot.Set(Active{bag});
-                NoteInterludeEnd(held, GoalKind::BuyBag, Outcome::Finished, NOW + RETRY, false, LEVEL);
-                std::uint32_t const years = NOW + 1000 * RETRY;
-                Check(oneMiss && MissedWaits(held, bag, LEVEL, years, 0),
-                      "a bag trip that missed twice is held back for good while nothing changed; one miss keeps "
-                      "today's 5 minutes (mutant: the wait still ends, the bot walks to the vendor every 40 minutes)");
-                Check(MissedWaits(held, bag, LEVEL, years, 1) && MissedWaits(held, bag, LEVEL, years, PRICE - 1),
-                      "gold below the price keeps the hold (mutant: one looted copper lifts it)");
-                Check(!MissedWaits(held, bag, LEVEL, years, PRICE) && !MissedWaits(held, bag, LEVEL, years, PRICE + 1),
-                      "gold at the price lifts the hold (mutant: the hold never ends, an infinite loop of no offers)");
-                Active other = GoalOf(GoalKind::BuyBag, 4501, Source::Planner);
-                other.reason = bag.reason;
-                Check(!MissedWaits(held, bag, LEVEL + 1, years, 0) && !MissedWaits(held, other, LEVEL, years, 0),
-                      "a new level or another vendor brings the offer back, poor as the bot is");
-                // price 0 (a bind costs nothing): gold never lifts the hold
-                Active bind = GoalOf(GoalKind::Hearth, 77, Source::Planner);
-                bind.reason = "bind";
-                BotGoals free;
-                free.slot.Set(Active{bind});
-                NoteInterludeEnd(free, GoalKind::Hearth, Outcome::Abandoned, NOW, false, LEVEL);
-                free.slot.Set(Active{bind});
-                NoteInterludeEnd(free, GoalKind::Hearth, Outcome::Abandoned, NOW + RETRY, false, LEVEL);
-                Check(MissedWaits(free, bind, LEVEL, years, 1000000) && !MissedWaits(free, bind, LEVEL + 1, years, 0),
-                      "a goal with no price is lifted by level or target only, never by gold");
-            }
+                BotGoals missing;
+                missing.slot.Set(Active{bag});
+                NoteInterludeEnd(missing, GoalKind::BuyBag, Outcome::Finished, {NOW, LEVEL, gold});
+                return missing;
+            };
+            BotGoals const poor = bagMissed(PRICE - 1);
+            BotGoals const rich = bagMissed(PRICE);
+            Check(WaitsFor(poor, bag, NOW + 1, LEVEL, PRICE - 1) && !WaitsFor(poor, bag, NOW + 1, LEVEL, PRICE) &&
+                      !WaitsFor(poor, bag, NOW + RETRY, LEVEL, 0) && !WaitsFor(poor, other, NOW + 1, LEVEL, 0),
+                  "gold at the price ends the pause early, time ends it always (D6; mutant: a hold without end)");
+            Check(WaitsFor(rich, bag, NOW + RETRY - 1, LEVEL, 2 * PRICE) &&
+                      !WaitsFor(rich, bag, NOW + RETRY, LEVEL, 2 * PRICE),
+                  "a trip that failed with the price in the purse waits its time (mutant: the price is always "
+                  "written, a rich bot starts the same trip again at once)");
         }
         bool rest = true;
         for (Outcome outcome : {Outcome::TimedOut, Outcome::Stuck, Outcome::Abandoned, Outcome::Finished})
             rest = rest && !stamps(GoalKind::SickWait, outcome, false);
-        Check(rest, "a rest stamps nothing: its order_overrun is no failure to retry");
+        Check(rest, "a rest writes nothing: its order_overrun is no failure to retry");
     }
 
     // WT63e: the run keeps its last judged outcome and note; a stall's row carries them (3.19 (6))
@@ -7225,7 +6963,7 @@ int main()
             NoteStatusEnd(goals, from, true);
             outside = outside && goals.run.judged && goals.run.lastOutcome == Outcome::TimedOut;
             EndRun(goals, LOG, 100);
-            outside = outside && !goals.stallRow && !goals.stalled;
+            outside = outside && !goals.stallRow && !Stalls(goals);
         }
         Check(outside,
               "an end from outside (interrupted, ordered, sick) stalls nothing and keeps the earlier judged "
@@ -7253,14 +6991,26 @@ int main()
         start(catching, GoalKind::Fish);
         GoalApply::NoteCatch(catching);
         EndRun(catching, LOG, 100);
-        bool const fishing =
-            empty.stallRow && !MayStart(empty, KEY, LOG) && !catching.stallRow && !MayStart(catching, KEY, LOG);
+        bool const fishing = empty.stallRow && !MayStart(empty, KEY) && !catching.stallRow && !MayStart(catching, KEY);
+        bool steady = true;
+        std::uint64_t ms = 0;
+        catching.failures = {};
+        for (int trip = 0; trip < 5; ++trip, ms += BLOCK)
+        {
+            BeginRun(catching, KEY, LOG, 100);
+            catching.run.kind = GoalKind::Fish;
+            GoalApply::NoteCatch(catching);
+            GoalApply::EndRun(catching, LOG, 100, ms, 0);
+            steady = steady && !catching.stallRow && !GoalApply::MayStart(catching, KEY, ms + BLOCK - 1, 0) &&
+                     GoalApply::MayStart(catching, KEY, ms + BLOCK, 0);
+        }
+        catching.failures = {};
         start(catching, GoalKind::Grind);
-        catching.stalled.reset();
         GoalApply::NoteCatch(catching);
         EndRun(catching, LOG, 100);
-        Check(fishing && catching.stallRow,
-              "a fishing run with a catch blocks its water and writes no stall row; without one it writes it; the "
+        Check(fishing && steady && catching.stallRow,
+              "a fishing run with a catch pauses its water, the first pause each time, and writes no stall row; "
+              "without one it writes it; the "
               "next run forgets the catch and another kind takes none (PX.11)");
     }
 
@@ -7276,7 +7026,6 @@ int main()
         {
             goals.slot.Set(GoalOf(kind, static_cast<std::uint32_t>(key), Source::Planner));
             StartFacts facts{key, LOG, 100};
-            facts.blockMs = BLOCK;
             facts.gain = gain;
             return StartActive(goals, kind, Executor::Grind, facts, [] { return true; });
         };
@@ -7292,14 +7041,14 @@ int main()
         start(grind, GoalKind::Grind, KEY);
         left(grind);
         EndRun(grind, LOG, 150);
-        bool const grindBlocked = !MayStart(grind, KEY, LOG) && grind.stallRow && grind.stallRow->judged &&
+        bool const grindBlocked = !MayStart(grind, KEY) && grind.stallRow && grind.stallRow->judged &&
                                   grind.stallRow->outcome == Outcome::Danger &&
                                   std::string(grind.stallRow->note) == "danger";
         BotGoals gather;
         start(gather, GoalKind::Gather, KEY, 20);
         left(gather);
-        GoalApply::EndRun(gather, LOG, 150, 0, BLOCK, 25);
-        Check(grindBlocked && !MayStart(gather, KEY, LOG),
+        GoalApply::EndRun(gather, LOG, 150, 0, 0, 25);
+        Check(grindBlocked && !MayStart(gather, KEY),
               "a run ended by danger blocks its goal despite XP and loot gained and a later interrupted and arrived "
               "end; its row carries danger and its note (mutants: outside or progress read first, the later end "
               "overwrites the outcome)");
@@ -7318,8 +7067,8 @@ int main()
         start(relogged, GoalKind::Grind, KEY);
         NoteStatusEnd(relogged, Outcome::Danger, true);
         EndRun(relogged, LOG + 1, 150);
-        Check(!MayStart(later, KEY, LOG) && later.stallRow && std::string(later.stallRow->note) == "abort:danger" &&
-                  !MayStart(resumed, KEY, LOG) && !MayStart(relogged, KEY, LOG + 1),
+        Check(!MayStart(later, KEY) && later.stallRow && std::string(later.stallRow->note) == "abort:danger" &&
+                  !MayStart(resumed, KEY) && !MayStart(relogged, KEY),
               "the danger mark holds through a later judged end and a resumed executor (ContinueRun), and a "
               "changed log still blocks the goal at the new log (mutant: ContinueRun clears it)");
         BotGoals plain;
@@ -7331,24 +7080,24 @@ int main()
         start(interlude, GoalKind::Grind, KEY);
         interlude.slot.Set(GoalOf(GoalKind::Errand, 2, Source::Planner));
         NoteStatusEnd(interlude, Outcome::Danger, true);
-        Check(!plain.stalled && !plain.stallRow && !interlude.run.danger,
+        Check(!Stalls(plain) && !plain.stallRow && !interlude.run.danger,
               "without a danger end of its own a run ends as before: XP gained, no stall; an interlude's danger "
               "end marks nothing");
         BotGoals next;
         start(next, GoalKind::Grind, KEY);
         left(next);
         start(next, GoalKind::Grind, NEXT);
-        bool const fresh = next.run.running && next.run.key == NEXT && !next.run.danger && !MayStart(next, KEY, LOG);
+        bool const fresh = next.run.running && next.run.key == NEXT && !next.run.danger && !MayStart(next, KEY);
         next.stallRow.reset();
         NoteStatusEnd(next, Outcome::Arrived, true);
         EndRun(next, LOG, 150);
-        bool const nextFree = MayStart(next, NEXT, LOG) && !next.stallRow;
+        bool const nextFree = MayStart(next, NEXT) && !next.stallRow;
         BotGoals route;
         std::uint64_t const routeKey = (static_cast<std::uint64_t>(Executor::Route) << 56) | 1;
         start(route, GoalKind::Quest, routeKey);
         NoteStatusEnd(route, Outcome::Danger, true);
         EndRun(route, LOG);
-        Check(fresh && nextFree && MayStart(route, routeKey, LOG),
+        Check(fresh && nextFree && MayStart(route, routeKey),
               "the mark does not carry into the next run (blocked goal stays blocked, the next one gains and is "
               "free); a route's run never stalls, its order fails instead (FailsOrder)");
 
@@ -7399,7 +7148,7 @@ int main()
             if (FailRouteOrder(goals, order, outcome, StatusEnd::Word(outcome), FailedWhen(LOG, nodeNowMs),
                                RemembersNode(end, false)))
                 rows.push_back(*std::exchange(goals.stallRow, std::nullopt));
-            if (route && CountsInPlace(end) && EndInPlace(goals, ended, LOG, nodeNowMs, BLOCK))
+            if (route && CountsInPlace(end) && EndInPlace(goals, ended, LOG, nodeNowMs, 0))
                 rows.push_back(*std::exchange(goals.stallRow, std::nullopt));
             if (EndsRunHere(end))
                 EndRunHere(goals);
@@ -7422,7 +7171,7 @@ int main()
         };
         bool const sameDanger = rows.size() == 5 && rows[0].outcome == Outcome::Danger &&
                                 looped.failures.entries.size() == 5 && noQuest(looped) && !inPlaceRow(rows) &&
-                                GoalApply::MayStart(looped, hubRoute, LOG, NOW, BLOCK);
+                                GoalApply::MayStart(looped, hubRoute, NOW, 0);
         BotGoals moved = onRoute();
         std::vector<StallRow> movedRows;
         leaves(moved, rise, rise, Outcome::Danger, false, movedRows);
@@ -7499,9 +7248,8 @@ int main()
         BotGoals far = onRoute();
         far.spotEnds.begun = elsewhere;
         bool const farCounted = SpotEndOf(far, OrderFail::Unreached, true, 0, rise, LOG, clockMs) == SpotEnd::Counted;
-        Check(refusedRows.empty() && !refusedBot.stalled &&
-                  GoalApply::MayStart(refusedBot, hubRoute, LOG, NOW, BLOCK) && ranRows.size() == 4 &&
-                  inPlaceRow(ranRows) && farCounted,
+        Check(refusedRows.empty() && !Stalls(refusedBot) && GoalApply::MayStart(refusedBot, hubRoute, NOW, 0) &&
+                  ranRows.size() == 4 && inPlaceRow(ranRows) && farCounted,
               "PV3: three refused starts in a row block no node and not the route (the route is startable), three "
               "failed walks that ran block three nodes and the route (abandoned/in_place), and a failed walk 30 yd "
               "from its start is counted (mutant: SpotEndOf ignores refusedHere)");
@@ -7509,12 +7257,12 @@ int main()
         // Planner-3 PV3 (PV.1): a fallback status asks a plan every FALLBACK_ASK_MS, and a blocked key that lapsed
         // can start at the next one
         BotGoals idle = onRoute();
-        BlockKey(idle, hubRoute, LOG, NOW, BLOCK);
+        StallGoal(idle, hubRoute, NOW, 0);
         NoteFallback(idle, Fallback::Stalled, NOW);
         Check(!FallbackAskDue(false, 60000) && !FallbackAskDue(true, FALLBACK_ASK_MS - 1) &&
                   FallbackAskDue(idle.inFallback, FALLBACK_ASK_MS) && FALLBACK_ASK_MS < FALLBACK_STATUS_MS &&
-                  !GoalApply::MayStart(idle, hubRoute, LOG, NOW + FALLBACK_ASK_MS, BLOCK) &&
-                  GoalApply::MayStart(idle, hubRoute, LOG, NOW + BLOCK + FALLBACK_ASK_MS, BLOCK),
+                  !GoalApply::MayStart(idle, hubRoute, NOW + FALLBACK_ASK_MS, 0) &&
+                  GoalApply::MayStart(idle, hubRoute, NOW + BLOCK + FALLBACK_ASK_MS, 0),
               "PV3: a bot in a fallback status asks a plan from FALLBACK_ASK_MS after its last job, well before the "
               "status's bound, and its route starts at the first ask after the block lapsed (mutant: no ask)");
     }

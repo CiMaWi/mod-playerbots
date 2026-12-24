@@ -77,7 +77,7 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
     if (state.goals)
     {
         GoalApply::NoteStatusEnd(*state.goals, outcome, toIdle, note);
-        // The interlude that holds the slot ended: a failure stamps its kind's retry time (3.19 (6)); an errand that
+        // The interlude that holds the slot ended: a failure goes to the book (3.19 (6)); an errand that
         // finished reads whether its repair, or the favour it went for, is still due (once, only at that end)
         Goals::GoalKind const kind = state.goals->slot.Query().kind;
         // NQL4a: a trip's end changed what the plans before it priced; the held plan and a job still out are not used
@@ -86,8 +86,7 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
         bool const stillDue = kind == Goals::GoalKind::Errand && outcome == StatusEnd::Outcome::Finished &&
                               (WorldTravel::RepairLevelOf(botAI->GetBot()) >= WorldTravel::NeedLevel::Pressing ||
                                FavourStays(botAI, state.goals->slot.Query().reason));
-        GoalApply::NoteInterludeEnd(*state.goals, kind, outcome, getMSTime(), stillDue, botAI->GetBot()->GetLevel(),
-                                    note);
+        GoalApply::NoteInterludeEnd(*state.goals, kind, outcome, ErrandNow(botAI->GetBot()), stillDue);
         LogStrengthEnd(botAI, *state.goals);       // strength SG7: a buy trip's end row
         GoalApply::NoteStrengthEnd(*state.goals);  // strength SG6: a strength goal's end, however it ends
         // WPC29: the session's goal ended by its executor; the next plan, without its mark, goes on with the quests
@@ -315,14 +314,13 @@ SpotAnswer AnswerSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goal
 // Planner-3 PV3: after the node's memory: an end that counts goes to the count of ends in place, a refused start and
 // a same danger end the route's run with its key free, and the same danger asks a plan. A hurt bot at the same camp
 // again heals first, whether the run goes on or not
-void EndAtSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, SpotAnswer const& spot, uint64 log,
-               uint32 now)
+void EndAtSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, SpotAnswer const& spot, uint64 log)
 {
     if (spot.healsFirst)
         RestToFullAction::HealFirst(botAI, bot);
     if (GoalApply::CountsInPlace(spot.end))
     {
-        if (GoalApply::EndInPlace(goals, SpotOf(bot), log, now, BlockMs()))
+        if (GoalApply::EndInPlace(goals, SpotOf(bot), log, GameMs(), bot->GetLevel()))
             NoteStalled(bot, goals);  // the route goal's row
         return;
     }
@@ -399,7 +397,7 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, 
             QuestGroupBoard::Instance().NoteOrderFailed(bot->GetGUID().GetRawValue(), order.node);
     }
     if (route)
-        EndAtSpot(botAI, bot, goals, spot, at.log, at.nowMs);
+        EndAtSpot(botAI, bot, goals, spot, at.log);
     // Questing-4 QU36: a field quest the stall net ended ASIDE_STALLS orders of in one round is set aside
     if (route && end == QuestOrderEnd::Stall)
     {
@@ -463,7 +461,7 @@ void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outco
             QuestGroupBoard::Instance().NoteOrderFailed(bot->GetGUID().GetRawValue(), order.node);
     }
     if (route)
-        EndAtSpot(botAI, bot, goals, spot, at.log, at.nowMs);
+        EndAtSpot(botAI, bot, goals, spot, at.log);
 }
 
 namespace

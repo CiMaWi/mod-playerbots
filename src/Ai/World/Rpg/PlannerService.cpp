@@ -1006,8 +1006,8 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
 
     // The current goal goes on: the route's next order (questing WQ18b: StartRoute
     // gives the order again when its executor did not end it), or the goal an interlude interrupted. A goal whose
-    // executor ended ends its run (GoalApply::EndRun): its key stalls for the block time (BlockMs) when the log is as
-    // it was at its start, unless its status was ended from outside (GoalApply::NoteStatusEnd); its executor starting
+    // executor ended ends its run (GoalApply::EndRun): its key stalls when it made
+    // no progress, unless its status was ended from outside (GoalApply::NoteStatusEnd); its executor starting
     // again clears that mark
     if (goals.slot.Query().Is())
     {
@@ -1046,7 +1046,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
             (state.pending || state.snapshotDue))
             return {false, true, "awaits_plan"};
         if (goals.run.running && !Goals::IsInterlude(current.kind))
-            GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot, goals.run.kind));
+            GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), GameMs(), bot->GetLevel(), GainNow(bot, goals.run.kind));
         NoteStalled(bot, goals);
         std::uint32_t const behindMs = goals.slot.PreviousStartedMs();
         if (goals.slot.End(now))
@@ -1075,7 +1075,8 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
                 SituationChanged(botAI);
             }
             if (goals.run.running)
-                GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot, goals.run.kind));
+                GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), GameMs(), bot->GetLevel(),
+                                  GainNow(bot, goals.run.kind));
             NoteStalled(bot, goals);
             goals.slot.End(now);
         }
@@ -1233,10 +1234,11 @@ GoalApply::BridgeAnswer BridgeGoal(PlayerbotAI* botAI, Player* bot, GoalApply::B
     char const* const word = order == BridgeOrder::Errands     ? "errand"
                              : order == BridgeOrder::SetHearth ? "inn"
                                                                : WorldLog::STATUS_REASON_OTHER;
-    GoalApply::StartResult const result = GoalApply::StartActive(
-        goals, goal.kind, executor,
-        {GoalApply::GoalKey(goal, executor), LogNow(bot), XpNow(bot), false, now, BlockMs(), GainNow(bot, goal.kind)},
-        [&] { return StartGoal(botAI, bot, goals, goal, executor, tests, word); });
+    GoalApply::StartResult const result =
+        GoalApply::StartActive(goals, goal.kind, executor,
+                               {GoalApply::GoalKey(goal, executor), LogNow(bot), XpNow(bot), false, GameMs(),
+                                bot->GetLevel(), GainNow(bot, goal.kind)},
+                               [&] { return StartGoal(botAI, bot, goals, goal, executor, tests, word); });
     NoteStalled(bot, goals);
     if (result != GoalApply::StartResult::Started)
         return GoalApply::BridgeRefused(order);

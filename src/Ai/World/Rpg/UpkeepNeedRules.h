@@ -1769,8 +1769,8 @@ constexpr bool PetErrandDue(Need const& need) { return need.kind == UpkeepKind::
 // The tame at the beast's spawn (§3.11, WU21b-2): the hunter casts Tame Beast from TAME_CAST_YARDS and channels while
 // the beast fights it; below TAME_BREAK_OFF_HEALTH_PCT it breaks the channel off and fights the beast. A new try waits
 // until the health is back to TAME_START_HEALTH_PCT, for TAME_REST_MS at most (a bot never stalls), and a stop casts
-// TAME_MAX_TRIES times at most; then it is given up and the need plans a new trip after the missed goal's wait
-// (GoalApply::MissedWaits). Tuning values, read from the nights
+// TAME_MAX_TRIES times at most; then it is given up and the need plans a new trip after the failed errand's pause
+// (GoalApply::ErrandWaits). Tuning values, read from the nights
 constexpr float TAME_CAST_YARDS = 20.0f;
 constexpr float TAME_BREAK_OFF_HEALTH_PCT = 35.0f;
 constexpr float TAME_START_HEALTH_PCT = 60.0f;

@@ -219,11 +219,11 @@ bool SafeWalkTo(Player* bot, PlannerIndexes const& indexes, Upkeep::SafeAreas co
 // visit buys that bag, whose worth and price the plan weighed (an order skips the worth rules, 3.19 (7)); once bought
 // (NoteBagBought) 0, so the trip's later stops buy no second one (WT63e). O(1)
 std::uint32_t OrderedBag(PlayerbotAI* botAI);
-// The errand's vendor visit bought the ordered bag: the order is done, and its trip's end clears the retry stamp
-// (GoalApply::NoteInterludeEnd: a bag trip that finished without its bag stamps it). O(1)
+// The errand's vendor visit bought the ordered bag: the order is done, and its trip's end is a success
+// (GoalApply::NoteInterludeEnd: a bag trip that finished without its bag failed). O(1)
 void NoteBagBought(PlayerbotAI* botAI);
 // NR14: a trip's trainer taught the spells or the riding rank, a vendor sold the mount, or the tame took: an errand to
-// a stop of its own got what it went for, and its trip's end clears the retry stamp (GoalApply::NoteInterludeEnd). O(1)
+// a stop of its own got what it went for, and its trip's end is a success (GoalApply::NoteInterludeEnd). O(1)
 void NoteOwnStopDone(PlayerbotAI* botAI);
 // NQ23: a vendor took something of the bot's: an errand for full bags that ends without it missed
 // (GoalApply::NoteInterludeEnd). O(1)

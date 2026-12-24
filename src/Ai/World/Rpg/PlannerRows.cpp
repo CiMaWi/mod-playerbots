@@ -113,9 +113,6 @@ void RecordPerf(std::uint64_t computeUs, std::uint64_t waitUs)
         row->Record(computeUs);
 }
 
-// How long a planner goal's key stays blocked (GoalApply::BlockKey, questing WQ6b)
-uint32 BlockMs() { return sPlayerbotAIConfig.WorldTravel.PlannerBlockMinutes * MINUTE * IN_MILLISECONDS; }
-
 // Groups-guilds WS16d-1 (WS.40): a danger entry's row, `quest_field danger_mark` (written; reason the order's word) or
 // `danger_clear` (reason GoalApply::DangerCleared::why; WS20e: `evicted`, pushed out of the book); value the node,
 // alternatives the fight's strength in ordinary creatures and the level it was judged at (WS20e2: the mark's own row,
@@ -160,7 +157,9 @@ FailureBook::RefusedQuests QuestsNow(Player* bot, GoalApply::BotGoals& goals)
         [bot](uint32 quest) { return bot->GetQuestStatus(quest) == QUEST_STATUS_COMPLETE; }, GameMs());
 }
 
-GoalApply::FailedAt FailedNow(Player* bot) { return {LogNow(bot), getMSTime(), BlockMs(), GameMs(), bot->GetLevel()}; }
+GoalApply::FailedAt FailedNow(Player* bot) { return {LogNow(bot), getMSTime(), GameMs(), bot->GetLevel()}; }
+
+GoalApply::ErrandAt ErrandNow(Player* bot) { return {GameMs(), bot->GetLevel(), bot->GetMoney()}; }
 
 // CN.40: a place not reached is left as long as travel refuses it, when travel has an entry for it
 void TravelsEnd(PlayerbotAI* botAI, QuestOrder const& order, GoalApply::FailedAt& at)
@@ -180,7 +179,7 @@ std::atomic<uint64> planWaits{0};         // idle stretches that waited for a co
 std::atomic<uint64> scopeRefused{0};      // a bot found out of scope right before its job
 std::atomic<uint64> stalledSkips{0};      // an option not started: its key stalled (GoalApply::MayStart)
 std::atomic<uint64> switchNotStarted{0};  // a switch or a fallback's plan started nothing: no executor, stall, refusal
-std::atomic<uint64> retrySkips{0};        // an interlude passed over: its kind failed within the retry time (WT63c)
+std::atomic<uint64> retrySkips{0};        // an interlude passed over: it failed a while ago (GoalApply::ErrandWaits)
 std::array<std::atomic<uint64>, static_cast<std::size_t>(GoalApply::Fallback::Count)> fallbacks{};
 
 std::mutex viewsMutex;
