@@ -121,7 +121,7 @@ inline constexpr auto HolySealRows =
 // rule's
 inline constexpr auto AuraRows = spec::Rows(
     spec::Renewal("retribution aura", Subject::Self).Option("baoe"),
-    spec::Renewal("devotion aura", Subject::Self).When(spec::Lacks("retribution aura")).Option("baoe"),
+    spec::Renewal("devotion aura", Subject::Self).Option("baoe"),  // also under another's Retribution Aura
     spec::Renewal("devotion aura", Subject::Self).Option("barmor"),
     spec::Renewal("concentration aura", Subject::Self).Option("bcast"),
     spec::Renewal("devotion aura", Subject::Self).Requires(spec::NotKnows("concentration aura")).Option("bcast"),

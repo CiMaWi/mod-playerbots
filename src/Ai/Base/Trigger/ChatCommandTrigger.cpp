@@ -6,17 +6,18 @@
 
 #include "ChatCommandTrigger.h"
 #include "AiObjectContext.h"
+#include "ObjectAccessor.h"
 #include "Playerbots.h"
 
 ChatCommandTrigger::ChatCommandTrigger(PlayerbotAI* botAI, std::string const command)
-    : Trigger(botAI, command), triggered(false), owner(nullptr)
+    : Trigger(botAI, command), triggered(false)
 {
 }
 
 void ChatCommandTrigger::ExternalEvent(std::string const paramName, Player* eventPlayer)
 {
     param = paramName;
-    owner = eventPlayer;
+    ownerGuid = eventPlayer ? eventPlayer->GetGUID() : ObjectGuid::Empty;
     if (!triggered)
         context->NotePendingChatCommand();
 
@@ -28,7 +29,7 @@ Event ChatCommandTrigger::Check()
     if (!triggered)
         return Event();
 
-    return Event(getName(), param, owner);
+    return Event(getName(), param, ownerGuid ? ObjectAccessor::FindConnectedPlayer(ownerGuid) : nullptr);
 }
 
 void ChatCommandTrigger::Reset()

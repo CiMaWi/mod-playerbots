@@ -7,6 +7,7 @@
 #include "RoomCandidates.h"
 
 #include "BankRulesInput.h"
+#include "GuildRules.h"
 #include "InventorySlots.h"
 #include "ItemDemand.h"
 #include "ItemUsageValue.h"
@@ -37,6 +38,7 @@ WorldTravel::RoomFacts FactsOf(Player* bot, ItemTemplate const& proto)
     static_assert(WorldTravel::KEY_ITEM_CLASS == ITEM_CLASS_KEY);
     facts.Key = WorldTravel::KeptFromRoom(proto.Class);
     facts.Hearthstone = proto.ItemId == ITEM_HEARTHSTONE_ENTRY;
+    facts.Charter = proto.ItemId == GuildRules::CHARTER_ITEM;
     facts.Conjured = proto.IsConjuredConsumable() || proto.ItemLimitCategory == MANA_GEM_LIMIT_CATEGORY;
     facts.Usable = bot->CanUseItem(&proto) == EQUIP_ERR_OK;
     facts.VendorPrice = proto.SellPrice != 0;

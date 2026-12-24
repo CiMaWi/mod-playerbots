@@ -19,6 +19,7 @@
 #include "BotSkill.h"
 #include "BotStepRows.h"
 #include "BotTravel.h"
+#include "CastSource.h"
 #include "CombatNames.h"
 #include "CombatRecord.h"
 #include "CombatTally.h"
@@ -88,12 +89,6 @@ bool ClearRefusal(PlayerbotAI* botAI, bool watched)
         botAI->castRefusal = CombatTally::CastRefusal::None;
     return true;
 }
-
-// Event::GetSource() returns a copy; the world log's recorder reads the trigger name without one
-struct EventSourceAccess : Event
-{
-    static std::string const& Of(Event const& event) { return event.*(&EventSourceAccess::source); }
-};
 
 // PA58a trace (debug log, G183): a held trip on a walk leg whose follower has not acted for 20 s, at most once per
 // 10 s; the tick's line names the action it ran instead and the follower's own fate in it
@@ -189,8 +184,6 @@ Engine::~Engine(void)
 
 void Engine::Reset()
 {
-    strategyTypeMask = 0;
-
     ActionNode* action = nullptr;
 
     while ((action = queue.Pop()) != nullptr)
@@ -229,11 +222,12 @@ void Engine::Init()
     Reset();
     ++buildCount;
 
+    uint32 typeMask = 0;
     hasTargetExclusions = false;
     for (std::map<std::string, Strategy*>::iterator i = strategies.begin(); i != strategies.end(); i++)
     {
         Strategy* strategy = i->second;
-        strategyTypeMask |= strategy->GetType();
+        typeMask |= strategy->GetType();
         hasTargetExclusions |= strategy->HasTargetExclusions();
         strategy->builtFor = state;
         strategy->InitMultipliers(multipliers);
@@ -243,6 +237,7 @@ void Engine::Init()
             actionNodeFactories.creators[iter.first] = iter.second;
         }
     }
+    strategyTypeMask.store(typeMask, std::memory_order_relaxed);
 
     if (testMode)
     {
@@ -462,6 +457,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
         uint32 const created = basket->getCreated();
         uint8 const marks = basket->getMarks();
         Event event = basket->getEvent();
+        CastSourceScope const castSource(botAI, event);
         ActionNode* actionNode = queue.Pop();  // NOTE: Pop() deletes basket
         Action* action = InitializeAction(actionNode);
 
@@ -581,7 +577,10 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                         : nullptr;
                 // An action that casts nothing leaves no stale prepare result for the no-power test below
                 if (castRead)
+                {
                     botAI->ClearPrepareResult();
+                    CombatRecord::NoteCastWait(botAI, nullptr);
+                }
                 lastTried = action->getName();
                 {
                     Pace::GoingOut const goingOut = pass.GoesOut(row);
@@ -665,10 +664,14 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                     otherFailed |= watched && !failedNoPower && !failedForm && CombatTally::IsCast(action);
                     CombatTrace::RejectReason const failed =
                         failedNoPower ? CombatTrace::RejectReason::NoPower : CombatTrace::RejectReason::Failed;
+                    float causeValue = 1.0f;
+                    std::string const cause =
+                        rejects || offTraced ? CombatTrace::FailedCause(botAI, causeValue) : std::string();
                     if (rejects)
-                        rejects->Add(botAI, action, action->getName(), failed, relevance);
+                        rejects->Add(botAI, action, action->getName(), failed, relevance, cause, causeValue);
                     if (offTraced)
-                        CombatTrace::OffEngineRejected(botAI, action, action->getName(), failed, relevance);
+                        CombatTrace::OffEngineRejected(botAI, action, action->getName(), failed, relevance, cause,
+                                                       causeValue);
                     MultiplyAndPush(actionNode->getAlternatives(), relevance + 0.003f, false, event, "alt");
                 }
             }
@@ -943,6 +946,7 @@ ActionResult Engine::ExecuteAction(std::string const name, Event event, std::str
             q->Qualify(qualifier);
     }
 
+    CastSourceScope const castSource(botAI, event);
     if (!action->isUseful())
     {
         delete actionNode;
@@ -967,13 +971,14 @@ ActionResult Engine::ExecuteAction(std::string const name, Event event, std::str
 
 void Engine::addStrategy(std::string const name, bool init)
 {
-    removeStrategy(name, init);
+    // One Init at the end: one per removed sibling would show other threads the bot without a role (HasStrategyType)
+    removeStrategy(name, false);
 
     if (Strategy* strategy = aiObjectContext->GetStrategy(name))
     {
         std::set<std::string> siblings = aiObjectContext->GetSiblingStrategy(name);
         for (std::set<std::string>::iterator i = siblings.begin(); i != siblings.end(); i++)
-            removeStrategy(*i, init);
+            removeStrategy(*i, false);
 
         LogAction("S:+%s", strategy->getName().c_str());
         strategies[strategy->getName()] = strategy;
@@ -1039,11 +1044,12 @@ bool Engine::removeStrategy(std::string const name, bool init)
     return true;
 }
 
-void Engine::removeAllStrategies()
+void Engine::removeAllStrategies(bool init)
 {
     strategies.clear();
     defaultsKept = false;
-    Init();
+    if (init)
+        Init();
 }
 
 void Engine::toggleStrategy(std::string const name)

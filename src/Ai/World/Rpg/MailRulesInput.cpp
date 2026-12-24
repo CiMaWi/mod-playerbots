@@ -11,6 +11,8 @@
 #include "AiObjectContext.h"
 #include "BankMailConfig.h"
 #include "GameTime.h"
+#include "GuildBankStore.h"
+#include "GuildOrderWork.h"
 #include "ItemDemand.h"
 #include "ItemUsageValue.h"
 #include "ItemWorthRules.h"
@@ -101,6 +103,11 @@ std::vector<MailIn> BuildMailIn(PlayerbotAI* botAI)
         in.unread = !(mail->checked & MAIL_CHECK_MASK_READ);
         in.hasText = (mail->checked & MAIL_CHECK_MASK_HAS_BODY) != 0;
         in.money = mail->money;
+        uint32 order = 0;
+        GuildOrderRules::MailRead const read = Guilds::ReadOrderMail(bot, mail, order);
+        in.orderPending = read.step == GuildOrderRules::MailStep::Tell;
+        in.orderOver = read.step == GuildOrderRules::MailStep::SendBack;
+        in.order = read.tell ? order : 0;
         bool unresolved = false;
         for (MailItemInfo const& info : mail->items)
         {
@@ -144,5 +151,29 @@ MailOptions BuildMailOptions(std::vector<uint32_t> const& uniqueMails)
     options.mailsPerVisit = sPlayerbotAIConfig.BankMail.MailsPerVisit;
     options.uniqueMails = uniqueMails;
     return options;
+}
+
+std::vector<SendItemIn> BuildSendIn(PlayerbotAI* botAI, MailSendOrder const& order)
+{
+    Player const* bot = botAI->GetBot();
+    std::vector<SendItemIn> items;
+    items.reserve(order.items.size());
+    for (uint32 const itemGuid : order.items)
+    {
+        SendItemIn& in = items.emplace_back();
+        Item const* item = bot->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(itemGuid));
+        // The core would take worn and banked items too; an order is for the bags
+        in.held = item && Player::IsInventoryPos(item->GetBagSlot(), item->GetSlot());
+        if (!in.held)
+            continue;
+        in.entry = item->GetEntry();
+        in.count = item->GetCount();
+        in.free = order.order ? Guilds::MailUnitsFor(botAI, order.order, order.receiver, in.entry)
+                              : GuildBankStore::FreeInBags(bot, in.entry);
+        // The core's own tests (WorldSession::HandleSendMail)
+        in.bound = !item->CanBeTraded(true) || item->GetTemplate()->HasFlag(ITEM_FLAG_CONJURED) ||
+                   item->GetUInt32Value(ITEM_FIELD_DURATION);
+    }
+    return items;
 }
 }  // namespace BankMail

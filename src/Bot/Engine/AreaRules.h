@@ -19,7 +19,8 @@
 // Area spells at their own centre (combat-foundation CF14a, CF.126, I-FP10), free of core objects so
 // tests/area-rules-selftest.cpp proves them offline: the spell's shape (a circle, a cone, a chain or the 8 yd default)
 // read from its effects, placed at the row's centre; the fight's enemies counted in it; the two vetoes (a control
-// damage breaks while the fight has a free enemy, a creature outside the fight); the ground place.
+// damage breaks while the fight has a free enemy; for the cast gate, an idle creature); a chain's jumps; the ground
+// place.
 namespace AreaRules
 {
 // A spell that shows no shape (a single-target spell in an area row, an area behind a dummy or a spell triggered more
@@ -49,6 +50,7 @@ struct Shape
     float radius = DEFAULT_RADIUS;   // the circle's, the cone's reach, the chain's jump
     float arc = 0.0f;                // a cone's whole angle, radians
     std::uint32_t chainTargets = 0;  // a chain's most targets, its first one included (0: no cap)
+    bool bounces = false;            // a chain that goes on from unit to unit (WalkChain)
 };
 
 // The spell's data as the shape reads it (the wiring fills it from SpellInfo, once per spell id)
@@ -152,6 +154,7 @@ inline Shape ShapeOf(SpellView const& spell)
         shape.radius = JumpRadius(spell.damageClass, chainHeal, spell.jumpDistance);
         shape.arc = shape.kind == ShapeKind::Cone ? PI : 0.0f;
         shape.chainTargets = chain;
+        shape.bounces = shape.kind == ShapeKind::Chain && bouncesFar;
     }
     return shape;
 }
@@ -266,12 +269,65 @@ inline bool Contains(Area const& area, Point const& p, float size, float boundar
     return std::fabs(off) <= area.shape.arc / 2.0f;
 }
 
-// One pass over the fight's enemies and the bystanders (CF.126 3, 5)
+// How far from its first target the core looks for a chain's units (Spell::SearchChainTargets); the radius for any
+// other shape
+inline float SearchRadius(Shape const& shape)
+{
+    return shape.bounces && shape.chainTargets > 2 ? shape.radius * static_cast<float>(shape.chainTargets - 1)
+                                                   : shape.radius;
+}
+
+// A unit a chain may jump to
+struct Link
+{
+    Point pos;
+    float size = 0.0f;
+    bool hit = false;  // WalkChain: the chain reaches it
+};
+
+inline float DistanceSq(Point const& a, Point const& b)
+{
+    float const dx = a.x - b.x;
+    float const dy = a.y - b.y;
+    float const dz = a.z - b.z;
+    return dx * dx + dy * dy + dz * dz;
+}
+
+// The units a bouncing chain hits after its first target, as Spell::SearchChainTargets picks them: from the last one
+// hit to the nearest other unit within one jump (both bodies counted) and in sight, until its targets are used up.
+// `links` leaves the first target out; sees(from, to) asks the sight between two of them, from null for the first
+// target
+template <typename Sees>
+void WalkChain(Shape const& shape, Link const& first, std::span<Link> links, Sees&& sees)
+{
+    Link const* from = &first;
+    for (std::uint32_t jump = 1; jump < shape.chainTargets; ++jump)
+    {
+        Link* next = nullptr;
+        float nextSq = 0.0f;
+        for (Link& link : links)
+        {
+            float const reach = shape.radius + from->size + link.size;
+            float const distSq = DistanceSq(from->pos, link.pos);
+            if (link.hit || distSq > reach * reach || (next && distSq >= nextSq) ||
+                !sees(from == &first ? nullptr : from, &link))
+                continue;
+            next = &link;
+            nextSq = distSq;
+        }
+        if (!next)
+            return;
+        next->hit = true;
+        from = next;
+    }
+}
+
+// One pass over the units of an area (CF.126 3, 5)
 struct Tally
 {
     std::uint32_t hits = 0;   // the fight's enemies in the shape, less the strategies' area exclusions
     bool controlled = false;  // one in the shape is under a control damage breaks
-    bool idle = false;        // a creature outside the fight is in the shape
+    bool idle = false;        // an idle creature is in the shape (the cast gate's pass alone reads it)
 };
 
 inline void AddEnemy(Tally& tally, bool inArea, bool excluded, bool controlled)
@@ -284,11 +340,40 @@ inline void AddEnemy(Tally& tally, bool inArea, bool excluded, bool controlled)
         tally.controlled = true;
 }
 
-inline void AddBystander(Tally& tally, bool inArea)
+// A creature an attack spell would wake (KD.7): whatever its level, not what already fights, so a tank still gathers
+struct Creature
 {
-    if (inArea)
-        tally.idle = true;
+    bool alive = true;
+    bool critter = false;
+    bool inCombat = false;
+    bool ownTarget = false;  // what the cast or the bot is aimed at
+};
+
+inline bool Idle(Creature const& creature)
+{
+    return creature.alive && !creature.critter && !creature.inCombat && !creature.ownTarget;
 }
+
+// KD.7: a row that gets the bot away, holds an enemy or saves the bot may wake an idle creature; an attack row, and a
+// cast from no table row, never does. It goes by the row, not the spell: Blast Wave has rows of both sorts
+inline bool MayWake(spec::Row const* row)
+{
+    if (!row)
+        return false;
+    switch (row->kind)
+    {
+        case spec::Kind::Defensive:
+        case spec::Kind::Control:
+            return true;
+        case spec::Kind::MoveTool:
+            return row->purpose == spec::Purpose::Escape || row->purpose == spec::Purpose::Free;
+        default:
+            return false;
+    }
+}
+
+// What an escape pressed outside the tables counts as (ESCAPE_PRESS_SOURCE)
+inline constexpr spec::Row ESCAPE_PRESS_ROW = spec::MoveTool("escape press", spec::Purpose::Escape);
 
 // A chain hits at most its targets; a row whose count is above them never fires (CF.126 3)
 inline bool CanReach(Shape const& shape, std::uint32_t count)
@@ -310,10 +395,18 @@ inline bool Enough(Shape const& shape, Tally const& tally, std::uint32_t count)
 // (AttackersValue::FreeEnemy, CF.88's bit); with every enemy under a control the area may break one
 inline bool BreaksControl(Tally const& tally, bool freeEnemy) { return tally.controlled && freeEnemy; }
 
-// The row's rule: enough in the shape, no control broken, no creature woken (I-FP10)
+// The row's rule: enough in the shape, no control broken (I-FP10); the idle creatures are the cast gate's
 inline bool Live(Shape const& shape, Tally const& tally, std::uint32_t count, bool freeEnemy)
 {
-    return Enough(shape, tally, count) && !BreaksControl(tally, freeEnemy) && !tally.idle;
+    return Enough(shape, tally, count) && !BreaksControl(tally, freeEnemy);
+}
+
+// The cast gate's rule: rowOf() gives the table row the cast comes from (null for none), asked only for an idle
+// creature
+template <typename RowOf>
+bool GateRefuses(Tally const& tally, bool freeEnemy, RowOf&& rowOf)
+{
+    return BreaksControl(tally, freeEnemy) || (tally.idle && !MayWake(rowOf()));
 }
 
 // The ground place (CF.126 4): the attacker within the spell's range with the most attackers within the radius round

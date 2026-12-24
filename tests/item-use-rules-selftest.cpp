@@ -22,6 +22,7 @@
 #include <vector>
 
 #define ITEM_USE_RULES_MUTANTS
+#include "CooldownRules.h"
 #include "ItemUseFacts.h"
 #include "ItemUseRules.h"
 
@@ -250,6 +251,19 @@ void Expect(Cause got, Cause want, std::string const& what)
 
 void HandCases()
 {
+    CooldownRules::BigNotes notes;
+    bool eight = true;
+    for (std::uint32_t spell = 1; spell <= 8; ++spell)
+        eight = notes.Note(spell, 0x81) && eight;
+    for (std::uint32_t spell = 1; spell <= 8; ++spell)
+        eight = eight && notes.MarkOf(spell) == 0x81 && !notes.Note(spell, 0x81);
+    Check(eight, "eight big effects of a fight are kept");
+    Check(notes.Note(3, 2) && notes.MarkOf(3) == 2 && !notes.Note(9, 0x81) && !notes.MarkOf(9),
+          "a new verdict replaces the old one, a ninth effect is not kept");
+    Check(!RestsAfter(Cause::NoControl) && !RestsAfter(Cause::Busy) && !RestsAfter(Cause::None),
+          "an offer refused for lost control stands again at the next tick");
+    Check(RestsAfter(Cause::Handler) && RestsAfter(Cause::Range) && RestsAfter(Cause::NotReady),
+          "an offer refused for a cause that holds rests");
     Record const potion = Potion();
     Request const selfAsk = Ask(potion, TargetKind::Self);
     TargetView hurt = Self();

@@ -123,7 +123,7 @@ void CheckSourceWords()
         {"check mail", "mail"},
         {"accept trade", "trade"},
         {"craft random item", "craft"},
-        {"disenchant random item", "craft"},
+        {"disenchant", "craft"},
         {"revive from corpse", "corpse"},
         {"spirit healer", "spirit_healer"},
         {"self resurrect", "self resurrect"},

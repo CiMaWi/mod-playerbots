@@ -14,17 +14,18 @@
 #include "BankMailConfig.h"
 #include "BankMailService.h"
 #include "BankMailState.h"
-#include "EarnFeed.h"
 #include "EventLog.h"
 #include "GameObject.h"
 #include "GameTime.h"
+#include "GuildBook.h"
+#include "GuildOrderWork.h"
 #include "InventorySlots.h"
 #include "Log.h"
 #include "Mail.h"
+#include "MailPackets.h"
 #include "MailRulesInput.h"
+#include "MailSend.h"
 #include "Map.h"
-#include "Opcodes.h"
-#include "PlaceFeed.h"
 #include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "Player.h"
@@ -34,8 +35,6 @@
 #include "Timer.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
-#include "WorldPacket.h"
-#include "WorldSession.h"
 
 namespace BankMail
 {
@@ -43,23 +42,6 @@ namespace
 {
 // The bot looks for the mailbox once it is this close to the spawn (the spawn is the mailbox's own position)
 constexpr float MAILBOX_SEARCH_YARDS = 20.0f;
-// A mailbox packet: the mailbox guid and the mail id, some with one more uint32
-constexpr size_t MAIL_PACKET_BYTES = sizeof(uint64) + sizeof(uint32);
-
-bool Queue(Player* bot, OpcodeClient opcode, ObjectGuid const& mailbox, uint32 mailId, std::optional<uint32> last)
-{
-    WorldSession* session = bot ? bot->GetSession() : nullptr;
-    if (!session)
-        return false;
-
-    // QueuePacket takes ownership; the world thread runs the handler when it drains the bot's session
-    WorldPacket* packet = new WorldPacket(opcode, MAIL_PACKET_BYTES + (last ? sizeof(uint32) : 0));
-    *packet << mailbox << mailId;
-    if (last)
-        *packet << *last;
-    session->QueuePacket(packet);
-    return true;
-}
 
 bool SameStep(Step const& left, Step const& right)
 {
@@ -114,6 +96,10 @@ void TakeAnswer(Player* bot, MailVisitData& visit)
                 ++verdict->itemsTaken;
         }
     }
+    // The materials of an open order went back; one that is over hears nothing
+    else if (step.kind == StepKind::Return && shows && step.order)
+        GuildBook::Instance().TellOrder(step.order, bot->GetGUID().GetCounter(),
+                                        GuildOrderRules::Event::MaterialsReturned);
     visit.answered.push_back(step);
 }
 
@@ -125,8 +111,11 @@ void WriteMailRows(Player* bot, MailVisitData const& visit, VisitPlan const& las
         MailVerdict row = first;
         auto now = std::find_if(last.verdicts.begin(), last.verdicts.end(),
                                 [&first](MailVerdict const& known) { return known.mailId == first.mailId; });
-        row.choice = now != last.verdicts.end() ? now->choice : MailChoice::Take;
-        row.reason = now != last.verdicts.end() ? now->reason : MailReason::Emptied;
+        // Gone from the list: emptied, or returned to its sender
+        bool const returned = std::any_of(visit.answered.begin(), visit.answered.end(), [&first](Step const& step)
+                                          { return step.kind == StepKind::Return && step.mailId == first.mailId; });
+        row.choice = now != last.verdicts.end() ? now->choice : returned ? MailChoice::Return : MailChoice::Take;
+        row.reason = now != last.verdicts.end() ? now->reason : returned ? MailReason::OrderOver : MailReason::Emptied;
         row.itemsLeft = now != last.verdicts.end() ? now->itemsLeft : 0;
         row.worthLeft = now != last.verdicts.end() ? now->worthLeft : 0;
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Mail, ChoiceWord(row.choice), ReasonWord(row.reason),
@@ -136,6 +125,11 @@ void WriteMailRows(Player* bot, MailVisitData const& visit, VisitPlan const& las
                             {"left", static_cast<float>(row.itemsLeft)}},
                            row.mailId);
     }
+}
+// The drain that answers the step queued last has not run
+bool DrainIsDue(Player* bot, MailVisitData const& visit)
+{
+    return static_cast<uint32>(GameTime::GetGameTimeMS().count()) == visit.stepTick || bot->IsBeingTeleported();
 }
 
 uint32 LimitSeconds() { return sPlayerbotAIConfig.BankMail.MailVisitDeadlineSeconds; }
@@ -160,9 +154,14 @@ bool MailboxInReach(Player* bot, WorldObject const& mailbox, float& /*range*/)
 VisitTurn AwaitAnswer(PlayerbotAI* botAI, Player* bot)
 {
     MailVisitData& visit = botAI->bankMail.mailData;
-    if (static_cast<uint32>(GameTime::GetGameTimeMS().count()) == visit.stepTick || bot->IsBeingTeleported())
+    if (DrainIsDue(bot, visit))
         return VisitTurn{VisitNext::Pending};
-    TakeAnswer(bot, visit);
+    if (visit.sendAwaited)
+        FinishSend(botAI, bot, ReadSend(bot, visit));
+    else if (visit.splitGuid)
+        TakeSplit(bot, visit);
+    else
+        TakeAnswer(bot, visit);
     return VisitTurn{VisitNext::Continue};
 }
 
@@ -171,6 +170,8 @@ VisitTurn AwaitAnswer(PlayerbotAI* botAI, Player* bot)
 VisitTurn QueueNext(PlayerbotAI* botAI, Player* bot)
 {
     MailVisitData& visit = botAI->bankMail.mailData;
+    if (!visit.planned)
+        Guilds::TellOrderMails(bot);
     VisitPlan const plan = PlanMailVisit(BuildMailIn(botAI), BuildBagSpace(bot), visit.options);
     if (!visit.planned)
     {
@@ -191,7 +192,7 @@ VisitTurn QueueNext(PlayerbotAI* botAI, Player* bot)
                                                      [&planned](Step const& done) { return SameStep(planned, done); });
                              });
     if (next == plan.steps.end())
-        return VisitTurn{VisitNext::End, VisitEnd::Done};
+        return visit.send ? StartSend(botAI, bot) : StartOrderMail(botAI, bot);
 
     visit.moneyBefore = bot->GetMoney();
     if (!QueueMailStep(bot, botAI->bankMail.visit.object, *next))
@@ -208,6 +209,11 @@ bool WriteMailEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, Visi
 {
     MailVisitData& visit = botAI->bankMail.mailData;
     char const* how = VisitEndWord(VisitKind::Mail, end);
+    if (visit.send)
+        FinishSend(botAI, bot,
+                   !visit.sendAwaited       ? SendWord::Cut
+                   : DrainIsDue(bot, visit) ? SendWord::Unanswered
+                                            : ReadSend(bot, visit));
     // Once the visit planned at the mailbox, the rows come from the live list's plan (the step that found nothing
     // left to queue planned the same list). Mail list read: the bot's own map thread inside its AI update, or the
     // world thread (BankMailState.h)
@@ -255,46 +261,6 @@ constexpr VisitKindRow MAIL_VISIT{.startWord = "mail",
                                   .end = &WriteMailEnd};
 }  // namespace
 
-bool QueueMarkRead(Player* bot, ObjectGuid const& mailbox, uint32 mailId)
-{
-    return Queue(bot, CMSG_MAIL_MARK_AS_READ, mailbox, mailId, std::nullopt);
-}
-
-bool QueueTakeMoney(Player* bot, ObjectGuid const& mailbox, uint32 mailId)
-{
-    // An auction sale's money is income when the take pays it (economy EC4); the hook does not see the mail
-    Mail const* const mail = bot ? bot->GetMail(mailId) : nullptr;
-    EarnFeed::NoteTake(bot, mail);
-    PlaceFeed::NoteAuctionSale(bot, mail);  // economy EC36b
-    return Queue(bot, CMSG_MAIL_TAKE_MONEY, mailbox, mailId, std::nullopt);
-}
-
-bool QueueTakeItem(Player* bot, ObjectGuid const& mailbox, uint32 mailId, uint32 itemLowGuid)
-{
-    return Queue(bot, CMSG_MAIL_TAKE_ITEM, mailbox, mailId, itemLowGuid);
-}
-
-bool QueueDelete(Player* bot, ObjectGuid const& mailbox, uint32 mailId)
-{
-    constexpr uint32 NO_MAIL_TEMPLATE = 0;
-    return Queue(bot, CMSG_MAIL_DELETE, mailbox, mailId, NO_MAIL_TEMPLATE);
-}
-
-bool QueueMailStep(Player* bot, ObjectGuid const& mailbox, Step const& step)
-{
-    switch (step.kind)
-    {
-        case StepKind::MarkRead:
-            return QueueMarkRead(bot, mailbox, step.mailId);
-        case StepKind::TakeMoney:
-            return QueueTakeMoney(bot, mailbox, step.mailId);
-        case StepKind::TakeItem:
-            return QueueTakeItem(bot, mailbox, step.mailId, step.itemGuid);
-        default:
-            return QueueDelete(bot, mailbox, step.mailId);
-    }
-}
-
 std::optional<MailboxSpot> FindMailboxSpot(Player* bot, char const*& refusal)
 {
     refusal = nullptr;
@@ -341,12 +307,21 @@ std::optional<MailboxSpot> MailboxSpotNear(Player* bot, uint32 mapId, float x, f
 
 VisitKindRow const& MailVisitRow() { return MAIL_VISIT; }
 
-bool BeginMailVisit(PlayerbotAI* botAI, MailboxSpot const& spot)
+bool BeginMailVisit(PlayerbotAI* botAI, MailboxSpot const& spot, MailSendOrder const* send)
 {
     if (!BeginVisit(botAI, VisitKind::Mail, &spot))
         return false;
     botAI->bankMail.mailData = MailVisitData{};
     botAI->bankMail.mailData.options = BuildMailOptions(botAI->bankMail.mail.uniqueMails);
+    if (send)
+    {
+        botAI->bankMail.mailData.send = *send;
+        // Each item once: the core charges the postage per line
+        std::vector<uint32>& items = botAI->bankMail.mailData.send->items;
+        std::sort(items.begin(), items.end());
+        items.erase(std::unique(items.begin(), items.end()), items.end());
+        botAI->bankMail.lastSend = MailSendResult{.receiver = send->receiver};
+    }
     return true;
 }
 

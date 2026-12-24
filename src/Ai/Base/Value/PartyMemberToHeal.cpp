@@ -158,7 +158,7 @@ void CollectHeals(PlayerbotAI* botAI, HealsUnderWay& heals)
 float TimeToLiveOf(PlayerbotAI* botAI, Unit* unit)
 {
     if (Live::FightsPlayers(unit))
-        return Live::Of(botAI, unit).burstS;
+        return Live::Unhealed(botAI, unit).burstS;
     float measured = 0.0f;
     if (Player* const player = unit->ToPlayer())
         if (PlayerbotAI* const memberAI = GET_PLAYERBOT_AI(player))

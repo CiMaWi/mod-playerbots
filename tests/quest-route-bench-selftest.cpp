@@ -228,6 +228,17 @@ void Completeness()
     Listed<FieldSpawn>("FieldSpawn");
     Listed<NodeTargetBuildRow>("NodeTargetBuildRow");
     Listed<NodeTargetRow>("NodeTargetRow");
+    Listed<QuestBring>("QuestBring");
+    Listed<BringFact>("BringFact");
+    Listed<MakePart>("MakePart");
+    Listed<MakeFact>("MakeFact");
+    Listed<SellFact>("SellFact");
+    Listed<HandBring>("HandBring");
+    Listed<QuestCall>("QuestCall");
+    Listed<QuestAct>("QuestAct");
+    Listed<ActPlace>("ActPlace");
+    Listed<ActRow>("ActRow");
+    Listed<QuestActFact>("QuestActFact");
 }
 
 // --- A generated world on Elwynn's ground (map 0), so the shipped graph's searches find ways

@@ -98,6 +98,9 @@ struct Rejects
              std::string const& veto = {}, float vetoValue = 0.0f);
 };
 
+// Why the last cast attempt of a failed action was refused, for its reject row: `facing`, `walk_first` or `moving` with
+// the value 1, or `prepare` with the core's SpellCastResult; empty when no cast was refused there
+std::string FailedCause(PlayerbotAI* botAI, float& value);
 // The spell id of a CastSpellAction ("spell id" of its spell), else 0
 uint32 SpellOf(PlayerbotAI* botAI, Action* action);
 // combat_action: an executed action, its target's kind after the execute; a cast at another unit names the unit the

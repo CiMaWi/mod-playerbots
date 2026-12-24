@@ -1224,6 +1224,15 @@ inline bool ParseRowQualifier(std::string_view qualifier, std::string_view& stra
     return true;
 }
 
+// The source of a row's event ("<strategy>#<index> <action>", SpecRowTrigger::getName) back into the row's strategy and
+// index; false for any other source
+inline bool ParseRowSource(std::string_view source, std::string_view& strategy, size_t& index)
+{
+    size_t const hash = source.rfind('#');
+    return hash != std::string_view::npos &&
+           ParseRowQualifier(source.substr(0, source.find(' ', hash)), strategy, index);
+}
+
 // The kinds the reaction engine asks while the bot casts or channels (CF.81): the generator also emits their rows from
 // InitReactionTriggers; the combat engine keeps them for every other moment
 constexpr bool IsCastReaction(Kind kind) { return kind == Kind::Defensive || kind == Kind::Interrupt; }

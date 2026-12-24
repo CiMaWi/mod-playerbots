@@ -27,6 +27,7 @@
 #include "ArenaInterrupt.h"
 #include "ArenaInterruptSpells.h"
 #include "Awareness.h"
+#include "AwarenessStore.h"
 #include "BotEvents.h"
 #include "BotTactics.h"
 #include "CastBreakRules.h"
@@ -83,6 +84,8 @@
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "SteeringSourceRules.h"
+#include "SteeringStore.h"
 #include "StringFormat.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"
@@ -852,7 +855,7 @@ SteeringRules::Unit Describe(Player* bot, Unit* unit, SteeringRules::WayHeights 
     else if (unit->IsInCombat() && victim)
         seen.state = victim == bot ? SteeringRules::UnitState::FightsBot : SteeringRules::UnitState::FightsOther;
 
-    // The engine's proximity aggro (Creature::CanStartAttack), as the first plan reads it (Awareness.cpp)
+    // The engine's proximity aggro (Creature::CanStartAttack), as the first plan reads it (AwarenessInternal.h, Worker)
     if (npc && !bot->IsImmuneToNPC() && unit->IsHostileTo(bot) && creature->HasReactState(REACT_AGGRESSIVE) &&
         !creature->IsCivilian() && !creature->IsImmuneToPC())
         seen.aggroReach = creature->GetAggroRange(bot) + creature->m_CombatDistance;
@@ -2653,13 +2656,15 @@ SteeringRules::Point PointOf(WorldObject const* object) { return {object->GetPos
 // keys near_heal, near_ranged, healer_cost, hide_heal and hide_ranged replace it, and the four tactic ids go with that
 FightStandRules::Keys StandKeys(PlayerbotAI const* botAI)
 {
-    return {botAI->TacticEnabledHere(TacticId::Stand),         botAI->TacticEnabledHere(TacticId::StandRanged),
-            botAI->TacticEnabledHere(TacticId::HealReach),     botAI->TacticEnabledHere(TacticId::Hide),
-            botAI->TacticEnabledHere(TacticId::Far14),         botAI->TacticEnabledHere(TacticId::Far20),
-            botAI->TacticEnabledHere(TacticId::NoChase),       botAI->TacticEnabledHere(TacticId::Far28),
-            botAI->TacticEnabledHere(TacticId::Wide),          botAI->TacticEnabledHere(TacticId::Circle),
-            botAI->TacticEnabledHere(TacticId::CircleAll),     botAI->TacticEnabledHere(TacticId::KeepOff),
-            botAI->TacticEnabledHere(TacticId::KeepOffRanged), botAI->TacticEnabledHere(TacticId::StepOut),
+    // The arena's base tactics cannot be left out by name, so a test switches them off together
+    bool const cover = Tune::Value(botAI, Tune::Key::Cover, true);
+    return {cover && botAI->TacticEnabledHere(TacticId::Stand), botAI->TacticEnabledHere(TacticId::StandRanged),
+            botAI->TacticEnabledHere(TacticId::HealReach),      cover && botAI->TacticEnabledHere(TacticId::Hide),
+            botAI->TacticEnabledHere(TacticId::Far14),          botAI->TacticEnabledHere(TacticId::Far20),
+            botAI->TacticEnabledHere(TacticId::NoChase),        cover && botAI->TacticEnabledHere(TacticId::Far28),
+            botAI->TacticEnabledHere(TacticId::Wide),           botAI->TacticEnabledHere(TacticId::Circle),
+            botAI->TacticEnabledHere(TacticId::CircleAll),      cover && botAI->TacticEnabledHere(TacticId::KeepOff),
+            botAI->TacticEnabledHere(TacticId::KeepOffRanged),  botAI->TacticEnabledHere(TacticId::StepOut),
             botAI->TacticEnabledHere(TacticId::KeepOffIdle)};
 }
 

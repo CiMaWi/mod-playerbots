@@ -299,11 +299,12 @@ std::vector<std::vector<uint32>> TravelMgr::GetOptimalFlightDestinations(Player*
     {
         lastNode = node;
         std::vector<uint32> path = TaxiGraph::instance().FindTaxiPath(fromNode, node);
-        if (path.empty() || (discoveredOnly && !StartingHistory::PathKnown(path, known)))
-        {
-            lastWhy = path.empty() ? "no_path" : "unknown_path";
-            return std::vector<uint32>();
-        }
+        bool const unknownStop = discoveredOnly && !path.empty() && !StartingHistory::PathKnown(path, known);
+        // The shortest path has a stop the bot has not discovered: another one may lead over known stops alone
+        if (unknownStop)
+            path = TaxiGraph::instance().FindTaxiPath(fromNode, node, known);
+        if (path.empty())
+            lastWhy = unknownStop ? "unknown_path" : "no_path";
         return path;
     };
     auto const pick = [](std::size_t count) { return static_cast<std::size_t>(urand(0, count - 1)); };

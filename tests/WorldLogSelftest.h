@@ -446,7 +446,7 @@ inline void CheckDecisions(Checker& checker)
         "combat_offengine target auction gear way leave population quest_field assemble offer fight engine "
         "plan_moment strength qgroup share follow dungeon walk recover take earn combat_hold combat_relieve "
         "big_cooldown threat_hold threat_shift heal_draw item_group company shift fight_answer survive side_task "
-        "side_place objective picture side_call side_turn arena overlook other ",
+        "side_place objective guild guild_bank guild_order picture side_call side_turn arena overlook other ",
         "a word per decision kind");
 
     uint32_t const visit = PackVisitCounts(3, 12, VISIT_COUNT_MAX + 5);

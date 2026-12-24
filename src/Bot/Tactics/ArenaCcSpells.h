@@ -17,6 +17,7 @@
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "PvpTestCounters.h"
+#include "ReachRule.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
@@ -69,6 +70,13 @@ inline SpellInfo const* GetCcAuraSpell(SpellInfo const* spellInfo)
     }
 
     return spellInfo;
+}
+
+// The group a control on a unit counts in: the core keeps the stuns and roots that an aura sets off (Intimidation,
+// Impact, Entrapment) apart from those that are cast
+inline DiminishingGroup CcAuraGroup(Aura const* aura)
+{
+    return GetDiminishingReturnsGroupForSpell(aura->GetSpellInfo(), aura->GetTriggeredByAuraSpellInfo() != nullptr);
 }
 
 inline CcSpellData ResolveCcSpell(uint32 spellId)
@@ -291,7 +299,7 @@ inline bool CcTeamControlAura(Unit const* unit, Player const* bot, uint32& remai
     for (auto const& [spellId, application] : unit->GetAppliedAuras())
     {
         Aura const* const aura = application->GetBase();
-        uint8 const auraGroup = static_cast<uint8>(GetDiminishingReturnsGroupForSpell(aura->GetSpellInfo(), false));
+        uint8 const auraGroup = static_cast<uint8>(CcAuraGroup(aura));
         int32 const leftMs = aura->GetDuration();
         if (!CcGroupLosesControl(auraGroup) || leftMs <= 0 || (found && static_cast<uint32>(leftMs) <= remainingMs) ||
             !CcTeamCaster(aura->GetCaster(), bot))
@@ -317,7 +325,7 @@ inline bool CcTeamCastingCcAt(Player const* bot, ObjectGuid target)
     for (GroupReference const* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player const* const member = ref->GetSource();
-        if (!member || member == bot || !member->IsInMap(bot))
+        if (!member || member == bot || !ReachRule::InReach(bot, member))
             continue;
 
         Spell const* const spell = member->GetCurrentSpell(CURRENT_GENERIC_SPELL);

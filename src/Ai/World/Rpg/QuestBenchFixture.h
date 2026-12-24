@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_QUESTBENCHFIXTURE_H
 #define _PLAYERBOT_QUESTBENCHFIXTURE_H
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -14,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -33,7 +35,7 @@ namespace Planner
 namespace BenchFixture
 {
 constexpr std::uint32_t MAGIC = 0x46514250u;  // "PBQF"
-constexpr std::uint32_t FORMAT = 16;          // 16: a use beyond a nearest distance (questing-coverage)
+constexpr std::uint32_t FORMAT = 18;          // 18: acts, gated places and every list of the gather
 
 template <typename S, typename T>
 concept Is = std::is_same_v<std::remove_const_t<S>, T>;
@@ -42,7 +44,8 @@ concept Is = std::is_same_v<std::remove_const_t<S>, T>;
 template <typename Io, Is<QuestPlace> S>
 void Fields(Io& io, S& s)
 {
-    io(s.mapId, s.x, s.y, s.z, s.entry, s.isObject, s.zoneId, s.areaId, s.camp, s.hostileTo, s.otherPhase, s.spawn);
+    io(s.mapId, s.x, s.y, s.z, s.entry, s.isObject, s.zoneId, s.areaId, s.camp, s.hostileTo, s.otherPhase, s.spawn,
+       s.gatePhase, s.gateFaction, s.gateSides);
 }
 
 template <typename Io, Is<AreaPoint> S>
@@ -60,20 +63,74 @@ void Fields(Io& io, S& s)
 template <typename Io, Is<QuestBring> S>
 void Fields(Io& io, S& s)
 {
-    io(s.how, s.entries, s.reach);
+    io(s.how, s.entries, s.reach, s.first, s.opens, s.key, s.parts);
+}
+
+template <typename Io, Is<MakePart> S>
+void Fields(Io& io, S& s)
+{
+    io(s.slot, s.item, s.count);
+}
+
+template <typename Io, Is<MakeFact> S>
+void Fields(Io& io, S& s)
+{
+    io(s.quest, s.item, s.via, s.opens, s.key, s.parts);
+}
+
+template <typename Io, Is<SellFact> S>
+void Fields(Io& io, S& s)
+{
+    io(s.item, s.vendor, s.hostileTo);
+}
+
+template <typename Io, Is<HandBring> S>
+void Fields(Io& io, S& s)
+{
+    io(s.quest, s.goal, s.item, s.foes, s.anchor);
+}
+
+template <typename Io, Is<QuestCall> S>
+void Fields(Io& io, S& s)
+{
+    io(s.quest, s.item, s.person, s.isObject, s.ender);
+}
+
+template <typename Io, Is<QuestAct> S>
+void Fields(Io& io, S& s)
+{
+    io(s.how, s.entries, s.foes, s.emote, s.yards, s.holdMs);
+}
+
+template <typename Io, Is<ActPlace> S>
+void Fields(Io& io, S& s)
+{
+    io(s.mapId, s.x, s.y, s.z, s.radius, s.trigger);
+}
+
+template <typename Io, Is<ActRow> S>
+void Fields(Io& io, S& s)
+{
+    io(s.questId, s.goal, s.act, s.creature, s.needs, s.places, s.byHand);
+}
+
+template <typename Io, Is<QuestActFact> S>
+void Fields(Io& io, S& s)
+{
+    io(s.row, s.talk);
 }
 
 template <typename Io, Is<BringFact> S>
 void Fields(Io& io, S& s)
 {
-    io(s.how, s.via, s.source, s.sourceObject, s.quest, s.friendlyTo, s.mapId, s.x, s.y, s.z, s.radius);
+    io(s.how, s.via, s.source, s.sourceObject, s.step, s.quest, s.friendlyTo, s.mapId, s.x, s.y, s.z, s.radius);
 }
 
 template <typename Io, Is<QuestObjective> S>
 void Fields(Io& io, S& s)
 {
     io(s.kind, s.target, s.count, s.poiIndex, s.areas, s.placeFrom, s.polygon, s.sourceKinds, s.seek, s.seekObjects,
-       s.talk, s.use, s.useKind, s.brings, s.given, s.bring, s.needs);
+       s.talk, s.use, s.useKind, s.brings, s.given, s.trade, s.partner, s.bring, s.act, s.needs);
 }
 
 template <typename Io, Is<QuestRecord> S>
@@ -81,8 +138,8 @@ void Fields(Io& io, S& s)
 {
     io(s.id, s.level, s.minLevel, s.maxLevel, s.raceMask, s.classMask, s.zoneOrSort, s.type, s.suggestedPlayers,
        s.flags, s.xpBase, s.holidayRuns, s.holidayPays, s.copperReward, s.prev, s.next, s.nextInChain, s.exclusiveGroup,
-       s.breadcrumbFor, s.givers, s.enders, s.objectives, s.prevAny, s.event, s.eventUse, s.refused, s.impossible,
-       s.worldState, s.abroadRaces, s.foeLevel, s.foeRank);
+       s.breadcrumbFor, s.givers, s.enders, s.objectives, s.prevAny, s.event, s.wearItem, s.wearAura, s.eventUse,
+       s.refused, s.impossible, s.worldState, s.abroadRaces, s.foeLevel, s.foeRank, s.partnerOf, s.partnerItem);
 }
 
 template <typename Io, Is<QuestRelation> S>
@@ -198,7 +255,8 @@ void Fields(Io& io, S& s)
 template <typename Io, Is<QuestGather> S>
 void Fields(Io& io, S& s)
 {
-    io(s.quests, s.relations, s.places, s.targets, s.pois, s.triggers, s.uses, s.sources, s.unresolved, s.brings);
+    io(s.quests, s.relations, s.places, s.targets, s.pois, s.triggers, s.uses, s.sources, s.unresolved, s.brings,
+       s.handBrings, s.acts, s.closed, s.calls, s.sells, s.makes, s.traded);
 }
 
 template <typename Io, Is<FieldSpawn> S>
@@ -228,6 +286,14 @@ struct IsVector : std::false_type
 };
 template <typename T, typename A>
 struct IsVector<std::vector<T, A>> : std::true_type
+{
+};
+template <typename T>
+struct IsSet : std::false_type
+{
+};
+template <typename T>
+struct IsSet<std::unordered_set<T>> : std::true_type
 {
 };
 template <typename T>
@@ -288,6 +354,13 @@ private:
             else
                 for (auto const& element : value)
                     One(element);
+        }
+        else if constexpr (Detail::IsSet<T>::value)
+        {
+            // Sorted, so equal sets write equal bytes
+            std::vector<typename T::value_type> sorted(value.begin(), value.end());
+            std::sort(sorted.begin(), sorted.end());
+            One(sorted);
         }
         else if constexpr (Detail::IsArray<T>::value)
         {
@@ -370,6 +443,12 @@ private:
                 for (auto& element : value)
                     One(element);
             }
+        }
+        else if constexpr (Detail::IsSet<T>::value)
+        {
+            std::vector<typename T::value_type> read;
+            One(read);
+            value = T(read.begin(), read.end());
         }
         else if constexpr (Detail::IsArray<T>::value)
         {

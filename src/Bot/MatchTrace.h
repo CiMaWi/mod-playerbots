@@ -125,8 +125,6 @@ public:
     // The bot reads a new phase of its team's fight (TeamReadRules::Phase) about a unit (0 = none), with the seconds
     // until its own side and the enemy lose their next member (-1 = unknown)
     static void OnTeamPhase(Player* bot, uint8 phase, ObjectGuid unit, float ownS, float enemyS);
-    // The bot reads a chance to kill the unit (WindowRules.h), or its end; points and why as the rules give them
-    static void OnTeamWindow(Player* bot, bool open, ObjectGuid victim, float points, uint8 why);
 
     // The traces line of .playerbots matchlog status
     static std::string StatusText();

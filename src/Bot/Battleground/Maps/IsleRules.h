@@ -45,6 +45,7 @@ struct Field
     std::optional<Point> Lead;  // of our engines with a driver the one nearest to their gate
     std::optional<Point> Guns;  // of ours nearest to an enemy engine that stands before our keep
     bool TheirsIsOpen = false;
+    uint32_t TheirsOpenForMs = 0;
     bool OursIsOpen = false;
 };
 
@@ -58,14 +59,16 @@ struct Rules
     int QuietGuards = 2;      // at an engine place of ours
     int CrewHands = 4;        // sent to waiting engines of one place at a time
     int Gunners = 3;
-    int WatchHands = 4;      // at our keep, once a gate is broken
-    int Healers = 4;         // with those who go for the commander
-    float BossShare = 0.4f;  // of the side, before their open gate, then it goes in
+    int WatchHands = 4;         // at our keep, once a gate is broken
+    int Healers = 4;            // with those who go for the commander
+    float BossShare = 0.4f;     // of the side, before their open gate, then it goes in
+    bool PlaceOnTheWay = true;  // when that hangs and no place near the way is ours, some take one first
 };
 
 namespace Detail
 {
 constexpr float WORTH_KEEP = 85.0f;
+constexpr float WORTH_PLACE_ON_THE_WAY = 78.0f;
 constexpr float WORTH_BOSS = 75.0f;
 constexpr float WORTH_HOLD = 65.0f;
 constexpr float WORTH_FIRST = 60.0f;
@@ -185,8 +188,8 @@ private:
             return;
         }
 
-        int const small = Share(_rules.SupplyHands) + Share(_rules.AirHands) + Share(_rules.SecondHands);
-        int const most = std::max(_hands - small, 1);
+        int const helpers = Share(_rules.SupplyHands) + Share(_rules.AirHands) + Share(_rules.SecondHands);
+        int const most = std::max(_hands - helpers, 1);
         if (isOurs)
         {
             int const hands = std::max(Share(_rules.HoldHands), Foes(node.At) + 1);
@@ -274,6 +277,57 @@ private:
             Add(TaskKind::Take, node.Id, node.At, Share(hands), 1, worth);
     }
 
+    // The dead come back at the nearest place of ours. With none on the way they return from our own keep one by one,
+    // and before the gate there are never enough to go in
+    void TakePlaceOnTheWay()
+    {
+        std::vector<Node const*> nodes = {&_field.Air};
+        for (Node const& node : _field.Engines)
+            nodes.push_back(&node);
+
+        if (std::ranges::any_of(
+                nodes, [](Node const* node) { return node->Owner == Side::Us && node->Assault != Side::Them; }))
+            return;
+
+        auto const holders = [&](Node const* node)
+        {
+            return std::ranges::count_if(
+                _state.Members, [&](Member const& member)
+                { return member.Alive && !member.Led && member.Holds && member.Holds->Place == node->Id; });
+        };
+        // Nobody sees the watch of a place far off, so the first enemy at theirs must not send them to the next one
+        constexpr int clearlyFewer = 5;
+        Node const* const held = *std::ranges::max_element(nodes, {}, holders);
+        Task* best = nullptr;
+        int bestFoes = 0;
+        Point at;
+        for (Node const* node : nodes)
+        {
+            auto const task =
+                std::ranges::find_if(_tasks, [&](Task const& other) { return other.Key.Place == node->Id; });
+            if (task == _tasks.end())
+                continue;
+
+            // One whose time runs for us needs only to be held
+            int const foes = ComesToUs(*node)                ? -1 - clearlyFewer
+                             : node == held && holders(node) ? Foes(node->At) - clearlyFewer
+                                                             : Foes(node->At);
+            if (!best || foes < bestFoes)
+            {
+                best = &*task;
+                bestFoes = foes;
+                at = node->At;
+            }
+        }
+
+        if (!best)
+            return;
+
+        int const usual = Share(_rules.SecondHands);
+        best->Wanted = static_cast<uint8_t>(std::clamp(Foes(at) + 2, usual, std::max(usual, _hands / 2)));
+        best->Worth = WORTH_PLACE_ON_THE_WAY;
+    }
+
     void GoIn()
     {
         int const needed = std::max(1, static_cast<int>(static_cast<float>(_hands) * _rules.BossShare));
@@ -286,6 +340,11 @@ private:
         int const inside = countNear(_field.TheirKeep.At, NEAR_GATE);
         int const gathered = countNear(_field.BeforeTheirGate, NEAR_GATE) + inside;
         bool const goesIn = gathered >= needed || 2 * inside >= needed;
+        // A side that sets off together is there sooner, and a detour would only cost it the start
+        constexpr uint32_t hangsAfterMs = 150 * 1000;
+        if (!goesIn && _rules.PlaceOnTheWay && _field.TheirsOpenForMs >= hangsAfterMs)
+            TakePlaceOnTheWay();
+
         // The banner inside gives the graveyard there: then the dead come back beside their commander
         bool const bannerFirst =
             _field.TheirKeep.Owner != Side::Us && _field.TheirKeep.Assault != Side::Us && inside < needed;

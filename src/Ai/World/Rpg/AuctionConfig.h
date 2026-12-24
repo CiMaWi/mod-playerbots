@@ -15,29 +15,6 @@
 template <typename Struct>
 struct ConfigFamily;
 
-// The imperfect actors (AH26 to AH30, AH.32): each element a switch, all off in the struct's defaults (the market
-// simulation sets them per arm); the server's switches are LiveAuctionConfig's, each on from the step that wires it
-struct AuctionImperfection
-{
-    bool Estimate = false;     // a bot's error on an item's price, kept for a slow period
-    bool Memories = false;     // a bot's own blend of the short and the long memory of the price
-    bool Undercut = false;     // undercut, join or list above by chance: the stock ahead, patience, money sense, gold
-    bool Habits = false;       // the depth and look of a price as the bot's habits
-    bool NonReaders = false;   // a minority prices from its estimate without reading the shelf
-    bool Speculation = false;  // a bot with money sense lists a rising, fast-selling good above the lowest
-    bool Reserve = false;      // the start bid drawn between the lot's floor and the expected price
-    bool Margin = false;       // the margin up to the buyout drawn
-    bool Length = false;       // the listing's length drawn around the state's
-    bool WayBack = false;      // an item a bot stopped listing returns (AH28's trace decides how)
-    bool Unsold = false;       // after an unsold listing: lower, the same, to the bank or a vendor, by chance and trait
-    bool Holders = false;      // holders whose bank stock sells above the long memory
-    bool LotSizes = false;     // lots in varied sizes
-    bool MarkUp = false;       // a crafter's mark-up over the materials' cost
-    bool Demand = false;       // a visit's price limit per line drawn between the reference value and the ceiling
-    bool Bidders = false;      // three kinds of bidder by bot
-    bool NominalStart = false;  // the starting sale chance in nominal hours
-};
-
 // The numbers of persistent bots' auction house trade (Playerbots.Auction.*), read once at config load
 // (PlayerbotAIConfig::Auction) through the rows in AuctionConfig.cpp; the initial values are the defaults. Kept apart
 // from PlayerbotAIConfig.h so that later members do not rebuild every user of that header. Std only, so the selftests
@@ -69,42 +46,10 @@ struct AuctionConfig
     // Chance.ItemPriorHours (1-1000): listing hours of an item the starting rate stands in for
     std::uint32_t ChanceItemPriorHours = 48;
 
-    // Not rows (AH10): the market simulation sets these per arm, the server takes LiveAuctionConfig's. A bid of the
-    // bot's worth less a margin, waiting as long as the need allows (else the least raise within two hours); the
-    // belief draw's size in percent of the belief (0: off); the running seconds of a 12, 24 and 48 h listing (0: the
-    // nominal hours scaled by Rate.Auction.Time); the imperfect actors
-    bool BidByWorth = false;
-    std::uint32_t DrawPercent = 0;
+    // Not a row (AH10): the running seconds of a 12, 24 and 48 h listing (0: the nominal hours scaled by
+    // Rate.Auction.Time); only the market simulation sets it
     std::array<std::uint32_t, 3> RunningSeconds{};
-    AuctionImperfection Imperfect;
 };
-
-// The server's rule (AH11c, AH.7): the queue rule with the seller's chances, the way back, the unsold reaction (AH11d)
-// and the buyer's demand (AH11e), the holders (AH11f), the crafter's mark-up (AH11g) and the bidders (AH22); the rows
-// keep their defaults until the config walk
-inline AuctionConfig LiveAuctionConfig()
-{
-    AuctionConfig config;
-    AuctionImperfection& on = config.Imperfect;
-    on.Estimate = true;
-    on.Memories = true;
-    on.Undercut = true;
-    on.Habits = true;
-    on.NonReaders = true;
-    on.Speculation = true;
-    on.Reserve = true;
-    on.Margin = true;
-    on.Length = true;
-    on.WayBack = true;
-    on.Unsold = true;
-    on.LotSizes = true;
-    on.NominalStart = true;
-    on.Demand = true;
-    on.Holders = true;
-    on.MarkUp = true;
-    on.Bidders = true;
-    return config;
-}
 
 extern ConfigFamily<AuctionConfig> const AuctionFamily;
 

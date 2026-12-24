@@ -351,6 +351,31 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
               "c2) the search without a goal does not price the landing's node from the teleport");
     }
 
+    // c3) Death Gate (KD4a): the table names it for the death knight alone, and a death knight in either capital
+    //     reaches a trainer on the hold's lower level by the gate and a walk (the landing is spell 53822's, as the core
+    //     reads it over the gate); without the spell the route holds no teleport
+    check(std::count_if(CLASS_TELEPORTS.begin(), CLASS_TELEPORTS.end(), [](ClassTeleportSpell const& entry)
+                        { return entry.spell == 50977 && entry.classId == 6; }) == 1,
+          "c3) Death Gate is not the death knight's class teleport");
+    Point const capitals[] = {{0, -9003.46f, 870.031f, 29.6206f}, {1, 1469.85f, -4221.52f, 58.9939f}};
+    for (std::uint8_t team = 0; team < 2; ++team)
+    {
+        Snapshot knight;
+        knight.position = capitals[team];
+        knight.team = team;
+        knight.level = 58;
+        knight.money = 10000;
+        Request toTrainer{knight, {0, 2527.73f, -5549.21f, 377.185f}};
+        check(legCount(Search(graph, toTrainer, StuckEdges{}, aStar), LegType::Teleport) == 0,
+              "c3) a teleport leg without Death Gate");
+        toTrainer.snapshot.teleports.push_back({50977, {0, 2353.53f, -5665.82f, 382.249f}, 10.0f, 0});
+        Result const gated = Search(graph, toTrainer, StuckEdges{}, aStar);
+        if (sound(gated, toTrainer, "c3) capital -> Ebon Hold's trainer, Death Gate known"))
+            check(gated.legs.size() == 2 && gated.legs.front().type == LegType::Teleport &&
+                      gated.legs.front().object == 50977 && gated.legs.back().type == LegType::Walk,
+                  "c3) the route is not Death Gate, then a walk: " + describe(gated));
+    }
+
     // d) Stuck edges: flag the first graph edge of the walk in a); one flag makes it dearer or avoided, three skip it,
     //    and the book's flags expire after the avoid window
     std::uint32_t flaggedFrom = TravelGraph::NO_NODE;

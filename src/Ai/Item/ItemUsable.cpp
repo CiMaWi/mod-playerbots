@@ -35,6 +35,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Group.h"
+#include "GuildOrderBoard.h"
 #include "HiddenMemory.h"
 #include "Item.h"
 #include "ItemOfferRules.h"
@@ -54,6 +55,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ScriptMgr.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
@@ -127,7 +129,7 @@ void CopyFight(BotUsable& usable)
 
 void AddCarried(Player* bot, BotUsable& usable, Item* item, std::unordered_set<std::uint32_t>& seen)
 {
-    if (!item || !seen.insert(item->GetEntry()).second)
+    if (!item || !seen.insert(item->GetEntry()).second || Guilds::AllForOrders(bot, item->GetEntry()))
         return;
     ItemRef const ref{item->GetEntry(), 0, SLOT_BAGS};
     for (Record const& record : ItemUseIndex::Get().OfItem(item->GetEntry()))
@@ -384,8 +386,8 @@ bool HealerRezReady(Player* bot, Group* group)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (member && member->IsInWorld() && member->GetMap() == bot->GetMap() &&
-            (member == bot || bot->IsWithinDistInMap(member, FRIEND_YARDS)) && RezReady(member))
+        if (ReachRule::InReach(bot, member) && (member == bot || bot->IsWithinDistInMap(member, FRIEND_YARDS)) &&
+            RezReady(member))
             return true;
     }
     return false;
@@ -403,7 +405,7 @@ void SampleGroup(Situation& situation, Player* bot, bool withDead, std::uint8_t 
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (!member || member == bot || !member->IsInWorld() || member->GetMap() != bot->GetMap())
+        if (!member || member == bot || !ReachRule::InReach(bot, member))
             continue;
         if (!member->IsAlive())
             ++situation.groupDead;
@@ -469,8 +471,8 @@ std::uint8_t MatesWorn(Player* bot)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (!member || member == bot || !member->IsInWorld() || !member->IsAlive() ||
-            member->GetMap() != bot->GetMap() || !bot->IsWithinDistInMap(member, GROUP_OBJECT_WALK_YARDS))
+        if (!member || member == bot || !ReachRule::InReach(bot, member) || !member->IsAlive() ||
+            !bot->IsWithinDistInMap(member, GROUP_OBJECT_WALK_YARDS))
             continue;
         if (GearWantsRepair(member) && worn < 255)
             ++worn;
@@ -652,21 +654,11 @@ bool NewVerdict(BotUsable& usable, std::uint32_t spellId, CooldownRules::Result 
     if (usable.bigFight != usable.fightSerial)
     {
         usable.bigFight = usable.fightSerial;
-        usable.bigSpells.fill(0);
-        usable.bigNoted.fill(0);
+        usable.bigNotes = {};
     }
-    std::size_t slot = 0;
-    while (slot < BIG_NOTED && usable.bigSpells[slot] && usable.bigSpells[slot] != spellId)
-        ++slot;
-    if (slot == BIG_NOTED)
-        return false;
-    std::uint8_t const mark = static_cast<std::uint8_t>((result.use ? BIG_USE : 0) | (onPlayer ? BIG_ON_PLAYER : 0) |
-                                                        (static_cast<std::uint8_t>(result.reason) + 1));
-    if (usable.bigSpells[slot] == spellId && usable.bigNoted[slot] == mark)
-        return false;
-    usable.bigSpells[slot] = spellId;
-    usable.bigNoted[slot] = mark;
-    return true;
+    return usable.bigNotes.Note(spellId,
+                                static_cast<std::uint8_t>((result.use ? BIG_USE : 0) | (onPlayer ? BIG_ON_PLAYER : 0) |
+                                                          (static_cast<std::uint8_t>(result.reason) + 1)));
 }
 
 // The big_cooldown row (CF.205, world-log.md): per fight and spell at the first verdict, again when the choice or its
@@ -1025,10 +1017,7 @@ bool BurstOnPlayer(PlayerbotAI* botAI, std::uint32_t spellId)
     if (!usable || usable->bigFight != usable->fightSerial)
         return false;
     constexpr std::uint8_t MARK = BIG_USE | BIG_ON_PLAYER;
-    for (std::size_t i = 0; i < BIG_NOTED; ++i)
-        if (usable->bigSpells[i] == spellId)
-            return (usable->bigNoted[i] & MARK) == MARK;
-    return false;
+    return (usable->bigNotes.MarkOf(spellId) & MARK) == MARK;
 }
 
 bool BurstsNow(PlayerbotAI* botAI, Unit* target, std::uint32_t spellId, bool* holds)
@@ -1159,8 +1148,7 @@ public:
             for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* member = ref->GetSource();
-                if (member && member != bot_ && member->IsInWorld() && member->GetMap() == bot_->GetMap() &&
-                    member->HasAura(spellId_, caster))
+                if (member && member != bot_ && ReachRule::InReach(bot_, member) && member->HasAura(spellId_, caster))
                     ++reached;
             }
         WorldLog::Decision(bot_, WorldLogFormat::DecisionKind::ItemGroup, "reached",
@@ -1192,8 +1180,8 @@ GroupReach GroupReachNow(Player* bot, UsableEntry const& entry)
         for (GroupReference* ref = group->GetFirstMember(); ref && situation.unitCount < MAX_NEAR; ref = ref->next())
         {
             Player* member = ref->GetSource();
-            if (!member || member == bot || !member->IsInWorld() || member->GetMap() != bot->GetMap() ||
-                !member->IsAlive() || (entry.radiusYards > 0.0f && !bot->IsWithinDistInMap(member, entry.radiusYards)))
+            if (!member || member == bot || !ReachRule::InReach(bot, member) || !member->IsAlive() ||
+                (entry.radiusYards > 0.0f && !bot->IsWithinDistInMap(member, entry.radiusYards)))
                 continue;
             NearUnit& unit = situation.units[situation.unitCount++];
             unit.guid = member->GetGUID().GetRawValue();
@@ -1252,6 +1240,12 @@ Request FightRequest(Player* bot, Offer const& offer, UsableEntry const& entry)
     request.spellId = record ? record->spellId : 0;
     request.target = offer.target;
     return request;
+}
+
+void DropOffer(PlayerbotAI* botAI)
+{
+    if (botAI && botAI->botUsable)
+        botAI->botUsable->offerMs = 0;
 }
 
 void BlockOffered(PlayerbotAI* botAI, UsableEntry const& entry, Cause cause)

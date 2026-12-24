@@ -13,8 +13,11 @@
 #include "ArenaFocusTarget.h"
 #include "ArenaInterrupt.h"
 #include "BotTactics.h"
+#include "CastPayNow.h"
 #include "CombatRecord.h"
+#include "GameTime.h"
 #include "GenericSpellActions.h"
+#include "InterruptReserve.h"
 #include "PerfMonitor.h"
 #include "Playerbots.h"
 #include "ReactionKeys.h"
@@ -192,11 +195,18 @@ float SkillMultiplier::GetValue(Action* action)
         return 1.0f;
 
     ActionAnswer const answer = SkillAnswers::Of(botAI, action);
-    SkillNoticeCategory const category = answer.Category;
-    if (category == SkillNoticeCategory::None)
+    if (answer.Category == SkillNoticeCategory::None && reserveSpellId == 0)
         return 1.0f;
 
     ActionClass const& actionClass = GetClass(action, answer);
+    return Notice(actionClass, action) > 0.0f && !SpendsReserve(actionClass) ? 1.0f : 0.0f;
+}
+
+float SkillMultiplier::Notice(ActionClass const& actionClass, Action* action)
+{
+    SkillNoticeCategory const category = actionClass.Category;
+    if (category == SkillNoticeCategory::None)
+        return 1.0f;
 
     // Reactions only, without a counter: the heals and avoid aoe (G0h3-b)
     bool const uncounted = category == SkillNoticeCategory::Movement || category == SkillNoticeCategory::Heal;
@@ -542,12 +552,49 @@ bool SkillMultiplier::HasReacted(ActionClass const& actionClass, Action* action,
 
     bool const wasAnswered = event->Answered;
     if (tooLate || !reactions.Passes(*event, now))
+    {
+        if (interrupt && !tooLate && event->What.Type == SkillReaction::Kind::Cast &&
+            SkillReaction::IsOpen(*event, now))
+            Reserve(actionClass, action);
         return false;
+    }
 
     if (!wasAnswered)
         TraceEvent("pass", botAI, actionClass.Category, *event, busyAnswer, ownMs, now);
 
     return true;
+}
+
+void SkillMultiplier::Reserve(ActionClass const& actionClass, Action* action)
+{
+    Milliseconds const pass = GameTime::GetGameTimeMS();
+    if (reserveSpellId != 0 && reservePass == pass)
+        return;
+
+    // A pet's interrupt costs the bot nothing
+    uint32 const spellId = actionClass.SpellId ? actionClass.SpellId->Get() : 0;
+    if (!spellId || !bot->HasSpell(spellId) || !action->isPossible())
+        return;
+
+    reserveSpellId = spellId;
+    reservePass = pass;
+}
+
+bool SkillMultiplier::SpendsReserve(ActionClass const& actionClass)
+{
+    if (reserveSpellId == 0 || actionClass.Answer == ReactionAnswer::Interrupt || !actionClass.SpellId)
+        return false;
+
+    if (reservePass != GameTime::GetGameTimeMS())
+    {
+        reserveSpellId = 0;
+        return false;
+    }
+
+    SpellInfo const* const interrupt = sSpellMgr->GetSpellInfo(reserveSpellId);
+    uint32 const spellId = actionClass.SpellId->Get();
+    SpellInfo const* const cast = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    return interrupt && cast && InterruptReserve::Holds(true, CastCostOf(bot, interrupt), CastCostOf(bot, cast));
 }
 
 bool SkillMultiplier::MeetKickStop(SkillReaction::Event& event, Unit* target, uint32 nowMs)

@@ -47,10 +47,11 @@
 //   it is that much shorter than the best route without it, as a flight's fare is weighed (FareSeconds). Only from
 //   the start: using it later arrives no earlier (max(cooldown, t) + 10 s is never less than cooldown + 10 s)
 //   A cooldown above HEARTH_WAIT_CAP_MS (3 min) is no edge: the follower never waits that long
-// - class teleport (PA117g): a spell of the bot's class that carries it to one place (CLASS_TELEPORTS; the place is the
-//   core's spell_target_position), its cast plus the remaining cooldown, from the bot's position to that place, which
-//   joins its END_NODES nearest nodes as the bind point does. Only from the start, as the hearthstone; no worth: a
-//   spell without the stone's long cooldown keeps nothing for later. A cooldown above HEARTH_WAIT_CAP_MS is no edge
+// - class teleport (PA117g): a spell of the bot's class that carries it to one place, by itself or by the gate it opens
+//   (CLASS_TELEPORTS; the place is the core's spell_target_position), its cast plus the remaining cooldown, from the
+//   bot's position to that place, which joins its END_NODES nearest nodes as the bind point does. Only from the start,
+//   as the hearthstone; no worth: a spell without the stone's long cooldown keeps nothing for later. A cooldown above
+//   HEARTH_WAIT_CAP_MS is no edge
 // - an edge flagged by Stuck events costs Params::stuckPenalty times more, and is skipped after STUCK_SKIP_FLAGS
 // - the request's refused entries (Refusals: the live entries of the bot's record of failed attempts and the
 //   search's own closures) leave out what failed: a graph link (either way), a walk off the graph (both ends within
@@ -164,7 +165,9 @@ struct ClassTeleportSpell
     std::uint8_t classId;
     std::uint32_t spell;
 };
-constexpr std::array<ClassTeleportSpell, 1> CLASS_TELEPORTS{{{11, 18960}}};  // the druid's (CLASS_DRUID 11)
+// The druid's (CLASS_DRUID 11) and the death knight's Death Gate (CLASS_DEATH_KNIGHT 6, KD4a), which opens a gate to
+// click
+constexpr std::array<ClassTeleportSpell, 2> CLASS_TELEPORTS{{{11, 18960}, {6, 50977}}};
 
 // A class teleport the bot knows, filled from the core: where it lands, its cast and its cooldown left
 struct Teleport

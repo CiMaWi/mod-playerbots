@@ -1155,9 +1155,8 @@ void CheckUnmetAsks()
     poor.spendable = 100;
     Check(!IsUnmetAsk(AuctionRules::ChooseBuy({offer}, poor), LineOwner::Use, false),
           "unmet control: an offer the purse cannot pay leaves no mark");
-    Check(
-        AuctionRules::UnmetLimitEach(1000, 700, true) == 700 && AuctionRules::UnmetLimitEach(1000, 700, false) == 1000,
-        "unmet: the limit is the ceiling, with demand at most the drawn limit");
+    Check(AuctionRules::UnmetLimitEach(1000, 700) == 700 && AuctionRules::UnmetLimitEach(1000, 1200) == 1000,
+          "unmet: the limit is the ceiling, at most the drawn limit");
 
     // The book
     Book book;

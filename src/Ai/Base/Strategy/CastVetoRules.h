@@ -14,14 +14,14 @@
 namespace CastVeto
 {
 // A hard cast (cast time above 0; not a channel, which deals damage from its first tick; not an area at a place, which
-// hits others) at the bot's hostile current target is vetoed when its cast time exceeds the target's expected life:
-// its health over the others' damage per second (the group's estimate less the bot's own, as the bot deals none
-// while it casts). Others' damage of 0, a bot alone, vetoes nothing
-constexpr bool Vetoes(std::uint32_t castMs, bool channel, bool areaAtPlace, std::uint64_t health, float othersDps)
+// hits others) at the bot's hostile current target is vetoed when its cast time exceeds the target's expected life by
+// the others' damage alone (EstimatedLifeSeconds with othersOnly; the bot deals none while it casts). A bot alone has
+// no others' damage: the life is infinite and nothing is vetoed
+constexpr bool Vetoes(std::uint32_t castMs, bool channel, bool areaAtPlace, float lifeS)
 {
-    if (castMs == 0 || channel || areaAtPlace || othersDps <= 0.0f)
+    if (castMs == 0 || channel || areaAtPlace)
         return false;
-    return static_cast<float>(castMs) > 1000.0f * static_cast<float>(health) / othersDps;
+    return static_cast<float>(castMs) > 1000.0f * lifeS;
 }
 
 // The multiplier's value: a veto, never a fraction (R4)

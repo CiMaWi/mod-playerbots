@@ -129,8 +129,8 @@ bool EmoteActionBase::Emote(Unit* target, uint32 type, bool textEmote)
     else
         bot->HandleEmoteCommand(type);
 
-    if (oldSelection)
-        bot->SetTarget(oldSelection);
+    if (target)
+        bot->SetSelection(oldSelection);
 
     return true;
 }

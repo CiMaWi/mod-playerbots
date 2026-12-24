@@ -373,6 +373,18 @@ void CandidatesTable()
     offers = Candidates(request, asker, who, friends, held, tuning);
     Check(offers.size() == 3 && Guids(offers) == std::set<uint32_t>{10, 14, 17}, "city: earshot and zone, each once");
 
+    // A list (Request::only): only listed guildmates; an empty one offers as before
+    request.step = Step::Guild;
+    request.only = {7, 8, 10};
+    Check(Guids(Candidates(request, asker, who, friends, held, tuning)) == std::set<uint32_t>{7},
+          "list: a listed guildmate, not a held one and not a listed stranger");
+    request.only = {8, 10};
+    Check(Candidates(request, asker, who, friends, held, tuning).empty(), "list: an unlisted guildmate is not offered");
+    Check(!RecordOffer(request, {7, 0}), "list: no offer to an unlisted bot is recorded");
+    request.only.clear();
+    Check(Guids(Candidates(request, asker, who, friends, held, tuning)) == std::set<uint32_t>{7},
+          "list: an empty one offers as without one");
+
     // Only a healer is open: a mage fits no open slot, the priest does
     request.slots[0].member = 30;
     request.slots[1] = {Role::Healer, 15, 25};
@@ -1723,6 +1735,14 @@ void PersonOffers()
                 Check(offer.friendship == (knows(offer.guid) >= tuning.friendScore ? knows(offer.guid) : 0),
                       "GR19a: a person's friendship is its acquaintance score at the friend score, else 0");
     }
+    elite.step = Step::Zone;
+    elite.only = {14, 54};
+    std::vector<Offer> const listed = Candidates(elite, asker, who, {}, whoHeld, knows, tuning);
+    Check(BotOffers(listed) == std::vector<std::pair<uint32_t, uint32_t>>{{14, 0}} &&
+              PersonGuids(listed) == std::set<uint32_t>{54},
+          "list: bots and persons alike are offered only when listed");
+    elite.only.clear();
+
     elite.step = Step::Friends;
     Check(PersonGuids(Candidates(elite, asker, who, {}, whoHeld, tuning)).empty(),
           "GR19a: without the acquaintance scores the friends step reaches no person");

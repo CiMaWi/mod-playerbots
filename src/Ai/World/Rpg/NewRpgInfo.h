@@ -94,7 +94,7 @@ struct NewRpgInfo
         uint32 lastScan{0};
         uint32 creditTrigger{0};  // planner-4 PW3: the trigger the last credit message went for, and when
         uint32 creditAt{0};
-        uint32 lastEngage{0};      // the last engage tick out of a fight
+        uint32 lastEngage{0};  // the last engage tick out of a fight
         Planner::ChainUse chainUse{};
         uint32 engagedMs{0};       // the held target's pursuit clock (QuestExec::Pursue)
         bool ticking{false};       // the engage tick before counted
@@ -131,9 +131,10 @@ struct NewRpgInfo
         // actedAt), and the need's count before the use
         uint32 openSpell{0};
         uint16 openCount{0};
-        bool selected{false};  // WT35f: the held talk creature's option was picked (after its hello, actedAt)
-        uint8 useTries{0};     // WT35b: the framework's retriable refusals at the held use target, the last ask
-        uint32 useAskedAt{0};  // and whether a timed use at it runs (its row ends it)
+        bool selected{false};   // WT35f: the held talk creature's option was picked (after its hello, actedAt)
+        uint8 useTries{0};      // WT35b: the framework's retriable refusals at the held use target, the last ask
+        uint32 wearAskedAt{0};  // when the quest's disguise was last put on (QuestRecord::wearItem)
+        uint32 useAskedAt{0};   // and whether a timed use at it runs (its row ends it)
         bool usePending{false};
         // A hidden source (QuestExec::Work::Bring): the look or the hold is the act's, not its source's; the last
         // act's time (0: none) and how many of the objective's items the bot held at it
@@ -144,7 +145,7 @@ struct NewRpgInfo
         uint8 useStep{0};        // the uses done at the held target (HandUse::step)
         bool useInFight{false};  // the held target is fought down until the use takes it (QuestExec::UseAct::Fight)
         bool useWeak{false};     // that use takes a weak target only
-        bool useOthers{false};   // the use had other targets in sight when it took this one (PassOver)
+        bool useOthers{false};   // the use had several targets in sight when it took this one (PassOver)
         ObjectGuid useFoe{};     // while the attack is asked: the creature fought before the use at the held target
         uint32 useHoldMs{0};     // how long the last use is held for its credit (QuestExec::HoldMs)
         uint32 useWaitMs{0};     // questing-3 QT9: the cooldown left at a not_ready refusal, waited out from useAskedAt
@@ -362,17 +363,26 @@ struct NewRpgInfo
         WorldPosition stableBeastAt{};
         uint32 stableSinceMs{0};
         uint32 tameStabled{0};
+        // The guild master at this stop (guilds WGU1c): what the bot asked the guild book to do there, and when
+        uint32 guildMasterEntry{0};
+        uint8 masterTask{0};  // GuildRules::MasterTask; 0 = not asked yet
+        uint32 masterAskedMs{0};
         std::vector<ErrandTurnIn> turnIns;
         // The bank and mail errands of the stop (WB8b), each cleared when its visit starts: a banker visit before
         // the vendor part when it withdraws (it deposits in the same visit), after it when it only deposits; the
         // mailbox last, once the sale has made room
         bool bankBefore{false};
+        bool guildBank{false};  // the guild's bank, before the vendor part (guilds WGU2b)
         bool bankAfter{false};
         bool mail{false};
         // The craft errand (professions WR14): the skill path's queued crafts done here, before the deposit; the
         // queue's crafts looked at so far (one craft visit each, a bounded number per stop)
         bool craft{false};
         uint8 craftsTried{0};
+        // Class combat 2 KD4b: the stop is a runeforge, where a death knight puts the runes its weapons lack on; the
+        // casts started there
+        bool rune{false};
+        uint8 runesTried{0};
         // The auction errand (auction house WA3b): an auctioneer visit lists the bag stock, before the deposit
         bool auction{false};
     };
@@ -393,6 +403,15 @@ struct NewRpgInfo
         // and the want it queues on arrival with the place it then stands at as the meeting place; empty: no walk
         std::optional<WorldPosition> walk;
         std::shared_ptr<AssemblyRules::WantOrder const> want;
+        // Guilds WGU3b: the bot goes to its guild's meeting and waits there; no asker and no offer stand behind it.
+        // Its place and times are read from the guild book's view
+        struct GuildMeet
+        {
+            uint32 guild{0};
+            uint32 start{0};
+            bool arrived{false};
+        };
+        std::optional<GuildMeet> meet;
     };
     struct Errands
     {

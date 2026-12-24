@@ -10,6 +10,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "Duration.h"
 #include "Multiplier.h"
 #include "Reaction.h"
 #include "ReactionAnswer.h"
@@ -32,6 +33,8 @@ ActionAnswer Of(PlayerbotAI* botAI, Action* action);
 // Returns 0 for an action of a notice category until the bot has reacted to what the action answers, in every fight:
 // one event per key and one due time for it (Reaction.h, BotReactions.h), whichever action asks and however often. At
 // full ability everything passes at once and no event is opened.
+// While an interrupt waits for that reaction alone, it also returns 0 for a lower action that would spend what the
+// interrupt costs (InterruptReserve.h).
 class SkillMultiplier : public Multiplier
 {
 public:
@@ -50,6 +53,12 @@ private:
     };
 
     ActionClass const& GetClass(Action* action, ActionAnswer answer);
+    // GetValue without the interrupt's reserve
+    float Notice(ActionClass const& actionClass, Action* action);
+    // The interrupt could go now but for the reaction: keep its cost from the lower actions of this engine pass. The
+    // first such button of a pass counts: it is the one the bot will press
+    void Reserve(ActionClass const& actionClass, Action* action);
+    bool SpendsReserve(ActionClass const& actionClass);
     // For a bot that is not in combat itself. Its combat engine answers a fight about to begin; beside one, only what
     // helps a friend who fights does. What it does in peace answers nothing
     bool AnswersFight(ActionClass const& actionClass, Action* action);
@@ -71,6 +80,11 @@ private:
 
     // Per bot: the actions of a bot's context live as long as the bot, so the pointer is a stable key
     std::unordered_map<Action*, ActionClass> categories;
+
+    // The interrupt kept payable and the game time of its engine pass. The engine asks an interrupt before every lower
+    // action and again in each pass while it is due, so an old stamp means that nothing waits
+    uint32 reserveSpellId = 0;
+    Milliseconds reservePass{};
 };
 
 class SkillStrategy : public Strategy

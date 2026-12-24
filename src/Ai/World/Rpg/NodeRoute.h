@@ -8,6 +8,8 @@
 #define _PLAYERBOT_NODEROUTE_H
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -945,6 +947,7 @@ inline void LeftByStay(Offer const& stay, std::span<Need const> ahead, std::vect
             continue;
         std::size_t const first = left.size();
         float workLeft = 0.0f;
+        std::array<float, QuestFields::MEMBER_BITS> held{};  // by member, as QuestFields::Repull
         for (std::uint32_t i = 0; i < ahead.size(); ++i)
         {
             Need const& need = ahead[i];
@@ -954,14 +957,23 @@ inline void LeftByStay(Offer const& stay, std::span<Need const> ahead, std::vect
             for (NeedCredits const& one : stay.opened)
                 taken += one.need == i ? Route::Detail::Taken(need, one.credits) : 0;
             float const count = static_cast<float>(need.left - std::min(taken, need.left));
-            workLeft += count * need.workPerCredit;
+            float const work = count * need.workPerCredit;
+            workLeft += work;
+            for (std::uint32_t member = 0; member < held.size(); ++member)
+                if (need.members & (1u << member))
+                    held[member] += work;
             left.push_back({i, count, need.worthPerCredit});
         }
         for (std::size_t k = first; k < left.size(); ++k)
         {
             Need const& need = ahead[left[k].need];
-            if (need.workPerCredit > 0.0f)
-                left[k].worthPerCredit = QuestFields::PullPerCredit(need.worth, need.workPerCredit, workLeft);
+            if (!(need.workPerCredit > 0.0f))
+                continue;
+            float mine = need.members ? 0.0f : workLeft;
+            for (std::uint32_t member = 0; member < held.size(); ++member)
+                if (need.members & (1u << member))
+                    mine += held[member] / static_cast<float>(std::popcount(need.members));
+            left[k].worthPerCredit = QuestFields::PullPerCredit(need.worth, need.workPerCredit, mine);
         }
     }
 }

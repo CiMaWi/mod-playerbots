@@ -336,6 +336,59 @@ struct Shut
     std::uint32_t forMs = 0;  // 0: not shown
 };
 
+// Wraps with the core's clock
+constexpr std::uint32_t Since(std::uint32_t atMs, std::uint32_t nowMs) { return nowMs - atMs; }
+
+// The locks that run on a player, each school by its own clock: a lock of a second school ends none before it
+struct Locks
+{
+    std::array<std::uint32_t, SCHOOLS> atMs{};
+    std::array<std::uint32_t, SCHOOLS> forMs{};
+
+    std::uint32_t Left(std::size_t school, std::uint32_t nowMs) const
+    {
+        std::uint32_t const since = Since(atMs[school], nowMs);
+        return since < forMs[school] ? forMs[school] - since : 0;
+    }
+
+    // A school that is locked already keeps its clock: an interrupt stops no cast of it
+    void Note(std::uint8_t schools, std::uint32_t lastMs, std::uint32_t nowMs)
+    {
+        for (std::size_t i = 0; i < SCHOOLS; ++i)
+            if ((schools & (1u << i)) && !Left(i, nowMs))
+            {
+                atMs[i] = nowMs;
+                forMs[i] = lastMs;
+            }
+    }
+
+    // The schools locked now, a bit each
+    std::uint8_t Running(std::uint32_t nowMs) const
+    {
+        std::uint8_t schools = 0;
+        for (std::size_t i = 0; i < SCHOOLS; ++i)
+            if (Left(i, nowMs))
+                schools |= 1u << i;
+        return schools;
+    }
+
+    // How long all of the schools yet stay locked; 0: one of them is free
+    std::uint32_t LeftOfAll(std::uint8_t schools, std::uint32_t nowMs) const
+    {
+        std::uint32_t least = 0;
+        for (std::size_t i = 0; i < SCHOOLS; ++i)
+        {
+            if (!(schools & (1u << i)))
+                continue;
+            std::uint32_t const left = Left(i, nowMs);
+            if (!left)
+                return 0;
+            least = least ? std::min(least, left) : left;
+        }
+        return least;
+    }
+};
+
 struct Record
 {
     Enemy enemy;
@@ -349,18 +402,13 @@ struct Record
     bool healedFriend = false;  // kept once seen
     std::uint32_t healMs = 0;   // the last heal seen, and whom it was for; no receiver: none seen
     std::uint64_t healReceiver = 0;
-    std::uint8_t lockedSchools = 0;  // by the last lock seen on it
-    std::uint32_t lockMs = 0;
-    std::uint32_t lockForMs = 0;
+    Locks locks;  // as seen on it
 };
 
 struct Memory
 {
     std::array<Record, RECORDS_MAX> records{};
 };
-
-// Wraps with the core's clock
-constexpr std::uint32_t Since(std::uint32_t atMs, std::uint32_t nowMs) { return nowMs - atMs; }
 
 inline Record const* Find(Memory const& memory, std::uint64_t guid, std::uint32_t nowMs)
 {
@@ -506,55 +554,10 @@ inline void NoteHeal(Record& record, std::uint32_t schoolMask, std::uint64_t rec
 
 inline void NoteLock(Record& record, std::uint8_t schoolMask, std::uint32_t forMs, std::uint32_t nowMs)
 {
-    record.lockedSchools = schoolMask;
-    record.lockForMs = forMs;
-    record.lockMs = nowMs;
+    record.locks.Note(schoolMask, forMs, nowMs);
 }
 
-inline std::uint8_t LockedSchools(Record const& record, std::uint32_t nowMs)
-{
-    return Since(record.lockMs, nowMs) < record.lockForMs ? record.lockedSchools : 0;
-}
-
-// The locks that run on a player itself, each school by its own clock: a lock of a second school ends none before it
-struct Locks
-{
-    std::array<std::uint32_t, SCHOOLS> atMs{};
-    std::array<std::uint32_t, SCHOOLS> forMs{};
-
-    std::uint32_t Left(std::size_t school, std::uint32_t nowMs) const
-    {
-        std::uint32_t const since = Since(atMs[school], nowMs);
-        return since < forMs[school] ? forMs[school] - since : 0;
-    }
-
-    // A school that is locked already keeps its clock: an interrupt stops no cast of it
-    void Note(std::uint8_t schools, std::uint32_t lastMs, std::uint32_t nowMs)
-    {
-        for (std::size_t i = 0; i < SCHOOLS; ++i)
-            if ((schools & (1u << i)) && !Left(i, nowMs))
-            {
-                atMs[i] = nowMs;
-                forMs[i] = lastMs;
-            }
-    }
-
-    // How long all of the schools yet stay locked; 0: one of them is free
-    std::uint32_t LeftOfAll(std::uint8_t schools, std::uint32_t nowMs) const
-    {
-        std::uint32_t least = 0;
-        for (std::size_t i = 0; i < SCHOOLS; ++i)
-        {
-            if (!(schools & (1u << i)))
-                continue;
-            std::uint32_t const left = Left(i, nowMs);
-            if (!left)
-                return 0;
-            least = least ? std::min(least, left) : left;
-        }
-        return least;
-    }
-};
+inline std::uint8_t LockedSchools(Record const& record, std::uint32_t nowMs) { return record.locks.Running(nowMs); }
 
 inline Use const* UseOf(Record const* record, std::uint8_t tool)
 {

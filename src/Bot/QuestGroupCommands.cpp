@@ -104,7 +104,7 @@ bool QuestGroupBoard::HandleCheckCommand(ChatHandler* handler, char const* args)
     {
         handler->SendErrorMessage(
             "QGROUP check: usage check <bot> [members=N] [version=V] [held=yes|no] [shared=yes|no] [loot=free|other] "
-            "[stop=N|mine] [gaveway=N]");
+            "[stop=N|mine] [gaveway=N] [away=yes|no]");
         return false;
     }
     std::string const name(words.front());
@@ -233,6 +233,13 @@ bool QuestGroupBoard::HandleCheckCommand(ChatHandler* handler, char const* args)
             uint32 const gave = entry ? entry->gaveWay : 0;
             if (std::to_string(gave) != value)
                 gap(Acore::StringFormat("gaveway {} not {}", gave, value));
+        }
+        // Map chunks 2 MD4a: the board has this member away (IsAway), what a mate beyond its reach goes by
+        else if (key == "away" && (value == "yes" || value == "no"))
+        {
+            bool const away = entry && entry->members.count(self) && entry->members.at(self).away;
+            if (away != (value == "yes"))
+                gap(Acore::StringFormat("away {}", away ? "yes" : "no"));
         }
         else if (key == "loot" && (value == "free" || value == "other"))
         {

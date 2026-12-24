@@ -52,6 +52,12 @@ void ServerFacade::SetFacingTo(Player* bot, float orientation)
         bot->SendMovementFlagUpdate(true);
 }
 
+void ServerFacade::SetFacingTo(Player* bot, WorldObject* object)
+{
+    if (bot)
+        SetFacingTo(bot, bot->GetAngle(object));
+}
+
 Unit* ServerFacade::GetChaseTarget(Unit* target)
 {
     MovementGenerator* movementGen = target->GetMotionMaster()->top();

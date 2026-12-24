@@ -5855,7 +5855,7 @@ bool ArenaTactics::Execute(Event /*event*/)
             PathGenerator path(bot);
             path.CalculatePath(target->GetPositionX(), target->GetPositionY(), target->GetPositionZ(), false);
 
-            if (path.GetPathType() != PATHFIND_NOPATH)
+            if (!(path.GetPathType() & PATHFIND_NOPATH))
             {
                 bot->CastStop();
 

@@ -13,7 +13,10 @@
 #include <vector>
 
 #include "AttackersValue.h"
+#include "CellImpl.h"
 #include "Creature.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
 #include "Item.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
@@ -30,6 +33,7 @@
 #include "Spell.h"
 #include "Steering.h"
 #include "TargetedMovementGenerator.h"
+#include "TemporarySummon.h"
 #include "Timer.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
@@ -38,6 +42,7 @@ namespace
 {
 constexpr float MOVED_YARDS = 1.0f;  // the giver's step between two looks
 constexpr float FOE_YARDS = 50.0f;
+constexpr float ARENA_YARDS = 90.0f;  // from a giver on the stands to the foe its scene brings out below (q12427)
 constexpr float REST_HEALTH = 55.0f;
 constexpr float REST_MANA = 30.0f;
 constexpr float RESTED = 90.0f;           // a meal begun goes on to here
@@ -82,6 +87,20 @@ WorldPosition EndOf(Player* bot, Planner::QuestRecord const& record, uint32 give
     }
     return end;
 }
+
+// What the giver's scene brought out against the bot: a foe of the arena that waits to be fought (q9962)
+struct SceneFoeCheck
+{
+    Player* bot;
+    ObjectGuid giver;
+
+    bool operator()(Creature* creature) const
+    {
+        TempSummon const* const summon = creature->ToTempSummon();
+        return summon && summon->GetSummonerGUID() == giver && creature->IsAlive() && creature->IsHostileTo(bot) &&
+               bot->IsWithinDistInMap(creature, ARENA_YARDS);
+    }
+};
 
 bool Follows(Creature* giver, Player* bot)
 {
@@ -138,6 +157,9 @@ Unit* GuardQuestSceneAction::FoeOf(Creature* giver) const
     std::list<Creature*> summoned;
     if (std::vector<uint32> const& foes = botAI->rpgMemos.scene.foes; !foes.empty())
         bot->GetCreatureListWithEntryInGrid(summoned, foes, FOE_YARDS);
+    SceneFoeCheck const check{bot, giver->GetGUID()};
+    Acore::CreatureListSearcher<SceneFoeCheck const> searcher(bot, summoned, check);
+    Cell::VisitObjects(bot, searcher, ARENA_YARDS);
     std::vector<Unit*> units(giver->getAttackers().begin(), giver->getAttackers().end());
     units.insert(units.end(), summoned.begin(), summoned.end());
     for (Unit* unit : units)
@@ -246,9 +268,16 @@ bool GuardQuestSceneAction::Execute(Event /*event*/)
             bot->SetSelection(attacker->GetGUID());
             if (bot->IsMounted())
                 bot->Dismount();
-            // Out of sight or already fought: the bot closes up with the giver, where its attacker is
+            // Out of sight or already fought: the bot closes up with the giver, where its attacker is, or with a foe
+            // that waits elsewhere in the arena (q12427's, 65 yd off and below the stands)
             if (!Attack(attacker))
-                Beside(giver);
+            {
+                if (giver->getAttackers().count(attacker) || bot->IsInCombat())
+                    Beside(giver);
+                else
+                    MoveTo(attacker->GetMapId(), attacker->GetPositionX(), attacker->GetPositionY(),
+                           attacker->GetPositionZ());
+            }
             return true;
         case Act::Rest:
             return false;

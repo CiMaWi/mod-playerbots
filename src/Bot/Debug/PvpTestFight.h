@@ -142,6 +142,8 @@ private:
     void UpdateChallenge();
     void UpdateDuel();
     void UpdateBrawl();
+    // Everyone is in the world; else nothing is judged on this check, and who stays away fails the fight
+    bool AllPresent();
     void WatchOpening();
     // Sets the start state of every bot and keeps it for the record; false when it failed the job
     bool ApplyStartStates();
@@ -171,6 +173,7 @@ private:
     std::vector<std::string> _names;
     std::vector<bool> _loginRequested;
     std::vector<bool> _arrived;
+    std::vector<uint32> _absentChecks;  // of each member, checks of the fight in a row out of the world
     std::vector<Origin> _origins;
     size_t _sideASize = 0;
     Stage _stage = Stage::Gather;

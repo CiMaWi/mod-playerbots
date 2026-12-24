@@ -31,8 +31,6 @@
 //  flee: 0 and the bot never takes the base `flee` action (FleeAction); counter fleeRuns
 //  cc.lead: how long before the team's crowd control ends a chaining bot lands the next one (the default is the
 //    skill's Playerbots.Tactics.Cc.ChainLeadMsAtSkill*); counters chainGapMs, chainEarlyMs, chains
-//  cc.choice: 1 and the enemy to control is chosen by ControlChoice.h, 0 the one with the highest maximum health
-//  cc.stun: 1 and the bot's own target gets a stun too, for cc.choice 1; both count in the counters of cc.cast
 //  def.hp: against players every Defensive row is due from this health, whatever its tier; for the bench's careful
 //    opponents; counters svBig, svSmall
 //  target.healer: what a healing enemy is worth in the choice of a target (0: no more than another, below: less);
@@ -42,6 +40,9 @@
 //  keepoff.spell: how far it stands from one who fights from afar (0: it does not mind him)
 //  back.yards: how much distance a step back from a held or slower enemy opens at most
 //  back.early: how far outside a slowed enemy player's reach a step back from him begins
+//  cover: 0 and a healer has no place near cover, nor any bot one behind it: the arm without the arena's base tactics
+//    stand, keepoff, far28 and hide, also where the side's tactic set names them; no counter of its own: `.playerbots
+//    tactics stats` counts both sides together
 //  pace: 0 and the bot's presses have no mash gap and no hesitation (Pace.h): the arm without them of a comparison;
 //    counter: the trace's `press` rows
 //  overlook: how much more often than Overlook.h's lines say the bot overlooks what its spec table offers, 0 not at
@@ -52,8 +53,6 @@
 #define TUNE_KEYS(X)                                                            \
     X(Flee, "flee", Tune::ON_OFF, 0.0f, 1.0f)                                   \
     X(CcLead, "cc.lead", "ms", 0.0f, 1500.0f)                                   \
-    X(CcChoice, "cc.choice", Tune::ON_OFF, 0.0f, 1.0f)                          \
-    X(CcStun, "cc.stun", Tune::ON_OFF, 0.0f, 1.0f)                              \
     X(DefHp, "def.hp", "%", 10.0f, 90.0f)                                       \
     X(TargetHealer, "target.healer", "points", -100.0f, 100.0f)                 \
     X(TargetKeep, "target.keep", "points", 0.0f, 300.0f)                        \
@@ -63,6 +62,7 @@
     X(KeepOffSpell, "keepoff.spell", "yards", 0.0f, 45.0f)                      \
     X(BackYards, "back.yards", "yards", 5.0f, 30.0f)                            \
     X(BackEarly, "back.early", "yards", 0.0f, 15.0f)                            \
+    X(Cover, "cover", Tune::ON_OFF, 0.0f, 1.0f)                                 \
     X(Pace, "pace", Tune::ON_OFF, 0.0f, 1.0f)                                   \
     X(Overlook, "overlook", "times", 0.0f, 2.0f)                                \
     X(OverlookLasts, "overlook.lasts", "times", 0.5f, 6.0f)                     \

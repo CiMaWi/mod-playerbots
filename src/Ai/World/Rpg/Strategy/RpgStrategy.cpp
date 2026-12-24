@@ -149,14 +149,6 @@ void RpgStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     );
     triggers.push_back(
         new TriggerNode(
-            "rpg buy petition",
-            {
-                NextAction("rpg buy petition", 1.140f)
-            }
-        )
-    );
-    triggers.push_back(
-        new TriggerNode(
             "rpg use",
             {
                 NextAction("rpg use", 1.102f)

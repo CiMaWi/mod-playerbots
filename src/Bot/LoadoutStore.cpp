@@ -25,6 +25,7 @@
 #include "Player.h"
 #include "PlayerbotsDatabase.h"
 #include "RandomPlayerbotMgr.h"
+#include "RecordRules.h"
 #include "StringFormat.h"
 #include "ThreadCheck.h"
 
@@ -246,7 +247,10 @@ std::string RestoreBody(Batch& batch, Player* bot, uint8 set, uint8 key, uint8 d
 
         // The empty slot's branch of EquipItem sets the item ITEM_CHANGED; ITEM_NEW makes the batch's inventory save
         // insert the inventory row the store deleted (and replace the item row)
-        bot->EquipItem(pos, item, true);
+        {
+            EventLog::SourceScope const back(RecordRules::GEAR_BACK_SOURCE);
+            bot->EquipItem(pos, item, true);
+        }
         item->SetState(ITEM_NEW, bot);
         bot->ItemAddedQuestCheck(item->GetEntry(), item->GetCount());
         batch.writes->putOn = true;

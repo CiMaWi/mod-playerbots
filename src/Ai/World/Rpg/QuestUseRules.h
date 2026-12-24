@@ -654,7 +654,7 @@ private:
         std::array<std::vector<std::uint32_t>, USE_KINDS> entries;
         for (HitCredit const& hit : credits->second)
             if (Casts(spell, hit.spellId))
-                entries[static_cast<std::size_t>(KindOf(hit))].push_back(hit.entry);
+                entries[static_cast<std::size_t>(KindOf(hit, spell))].push_back(hit.entry);
         for (UseKind const kind : {UseKind::UnitAlive, UseKind::UnitDead, UseKind::Object})
         {
             std::vector<std::uint32_t>& list = entries[static_cast<std::size_t>(kind)];
@@ -672,16 +672,22 @@ private:
         return false;
     }
 
-    static UseKind KindOf(HitCredit const& hit)
+    // The item's spell may want the target dead where the script does not ask (q12166)
+    static UseKind KindOf(HitCredit const& hit, UseSpell const& spell)
     {
-        return hit.isObject ? UseKind::Object : hit.dead ? UseKind::UnitDead : UseKind::UnitAlive;
+        if (hit.isObject)
+            return UseKind::Object;
+        return hit.dead || spell.requiresDead ? UseKind::UnitDead : UseKind::UnitAlive;
     }
 
-    // Whether the spell's own effect gives the objective: the credit of its kill goal, or the quest's completion
+    // Whether the spell's own effect gives the objective: the credit of its kill goal, the item it makes, or the
+    // quest's completion
     static bool SpellGives(UseQuest const& quest, UseSpell const& spell, std::uint32_t objective)
     {
         if (objective >= quest.goals.size())
             return objective == USE_COMPLETES_QUEST && spell.completes == quest.id;
+        if (quest.goals[objective].first == UseGoalKind::Item)
+            return spell.creates && spell.creates == quest.goals[objective].second;
         return quest.goals[objective].first == UseGoalKind::Kill &&
                std::binary_search(spell.credits.begin(), spell.credits.end(), quest.goals[objective].second);
     }
@@ -699,6 +705,9 @@ private:
     static bool AnywhereRule(UseQuest const& quest, UseItem const& item, UseSpell const& spell, QuestUseRule& rule)
     {
         std::optional<std::uint32_t> const given = GivenBySpell(quest, spell);
+        // An item that is made anywhere is no use at a place (QuestBringRules.h, BringHow::Make)
+        if (given && *given < quest.goals.size() && quest.goals[*given].first == UseGoalKind::Item)
+            return false;
         if (!given || !quest.giver || spell.focusId || !item.lockObjects.empty() ||
             (spell.targets & (UseTarget::OBJECT | UseTarget::DEAD)) != 0)
             return false;
@@ -975,8 +984,9 @@ private:
         auto const credits = _hitCredits.find(quest.goals[rule.objective].second);
         for (std::uint32_t const entry : rule.entries)
             if (credits == _hitCredits.end() ||
-                std::none_of(credits->second.begin(), credits->second.end(), [&](HitCredit const& hit)
-                             { return hit.entry == entry && KindOf(hit) == rule.kind && Casts(*spell, hit.spellId); }))
+                std::none_of(
+                    credits->second.begin(), credits->second.end(), [&](HitCredit const& hit)
+                    { return hit.entry == entry && KindOf(hit, *spell) == rule.kind && Casts(*spell, hit.spellId); }))
                 return "entry " + std::to_string(entry) + " does not credit the objective for the spell";
         return {};
     }
