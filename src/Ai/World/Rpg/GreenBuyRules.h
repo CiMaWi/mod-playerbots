@@ -172,22 +172,6 @@ inline SaleInputs::Choice DecideForAsks(Recipes::Process const& process, Asked c
     }
     return SaleInputs::Decide(in);
 }
-
-// The greens an enchanter asks for where none of the group stands (SaleInputs::AsksForInputs' rule): as many as it
-// would buy at `knownPrice` (the green's typical price, else its reference value; 0: no ask), each at most what the
-// last one's materials bring at their buyers' asks, less the margin. Only the market simulation calls it
-inline SaleInputs::AskPlan AskForGreens(Recipes::Process const& process, Asked const& asked, std::uint32_t green,
-                                        std::uint32_t knownPrice, std::uint64_t spendable, std::uint64_t committed)
-{
-    SaleInputs::AskPlan plan;
-    if (!knownPrice)
-        return plan;
-    plan.choice = DecideForAsks(process, asked, knownPrice, spendable, committed);
-    std::uint32_t const limit = SaleInputs::LimitEach(knownPrice, plan.choice);
-    if (plan.choice.casts && limit)
-        plan.asks.push_back({green, green, plan.choice.casts, limit});
-    return plan;
-}
 }  // namespace GreenBuy
 
 #endif
