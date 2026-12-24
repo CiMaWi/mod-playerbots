@@ -235,13 +235,6 @@ struct View
         return ProceedsEach(asked, entry->record, sellPrice, AskedLot(item), fees, config);
     }
 
-    // A disenchant's or a craft's yield (economy 2 ED2a, EC.19): dust and essences are worth what their buyers' asks
-    // pay, so the larger of a listing's proceeds and the open asks', whatever sellersSeeAsks says
-    [[nodiscard]] double YieldProceedsOf(std::uint32_t item, std::uint32_t sellPrice) const
-    {
-        return std::max(ProceedsOf(item, sellPrice), AskedOf(item, sellPrice));
-    }
-
     // What one unit fetches at best: the vendor's price or a listing's proceeds (the skill path's income term)
     [[nodiscard]] double SaleOf(std::uint32_t item, double vendorCopper) const
     {

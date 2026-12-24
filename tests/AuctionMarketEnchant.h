@@ -33,10 +33,10 @@
 #include "SkillPathTables.h"
 
 // Economy 2 ED2a (EC.19) in the market simulation: the chain green, dust, scroll, wearer (--preset enchant). Sellers
-// loot greens; levelling enchanters break down their own, buy more for their path's dust and for the asks on it, climb
-// by enchants on their gear or by scrolls, whichever their path takes, and sell scrolls; scribes make the vellum;
-// wearers buy or ask for scrolls. The items, recipes and reference values are the fixtures' real ones; w7 marks a
-// number read off lab30's world w7 on 2026-12-25 (1,992 bots); every other number is an assumption [E]
+// loot greens; levelling enchanters break down their own, buy more for their path's dust, climb by enchants on their
+// gear or by scrolls, whichever their path takes, and sell scrolls; scribes make the vellum; wearers buy or ask for
+// scrolls. The items, recipes and reference values are the fixtures' real ones; w7 marks a number read off lab30's
+// world w7 on 2026-12-25 (1,992 bots); every other number is an assumption [E]
 namespace MarketStates
 {
 constexpr std::uint32_t GREEN = LINEN_PANTS;
@@ -110,7 +110,6 @@ constexpr double LOOTED_VELLUM = 0.3;
 // to find the link that stops the chain
 struct ChainRules
 {
-    bool yieldAsks{false};     // dust and essences are worth their asks; greens are bought for them
     bool share{false};         // a scroll is worth a share of the purse
     bool asksByPrice{false};   // a scroll is asked for where the price, not the worth, passes its reference value
     double shareFactor{1.0};   // times ScrollWorth::SPEND_SHARE
@@ -118,8 +117,8 @@ struct ChainRules
     bool inputsLooted{false};  // sellers bring dust, essence and vellum too, so the scrolls' inputs stand on offer
 };
 constexpr ChainRules CHAIN_OFF{};
-constexpr ChainRules CHAIN_ON{true, true, true, 1.0};
-constexpr ChainRules CHAIN_SUPPLIED{true, true, true, 1.0, false, true};
+constexpr ChainRules CHAIN_ON{true, true, 1.0};
+constexpr ChainRules CHAIN_SUPPLIED{true, true, 1.0, false, true};
 
 struct ChainParts
 {
@@ -130,83 +129,18 @@ struct ChainParts
 
 // What a disenchant of one green brings at auction, 0 where no yield can be listed for anything
 // (ItemUsageValue.cpp DisenchantYieldsOf without a path)
-inline std::uint64_t DisenchantEach(Recipes::Process const& process, ::Market::View const& view, bool yieldAsks)
+inline std::uint64_t DisenchantEach(Recipes::Process const& process, ::Market::View const& view)
 {
     std::vector<WorldTravel::OutletYield> yields;
     bool listed = false;
     for (Recipes::Yield const& yield : process.yields)
     {
-        auto const proceeds = static_cast<std::uint32_t>(yieldAsks ? view.YieldProceedsOf(yield.item, 0)
-                                                                   : view.ProceedsOf(yield.item, 0));
+        auto const proceeds = static_cast<std::uint32_t>(view.ProceedsOf(yield.item, 0));
         listed = listed || proceeds;
         yields.push_back({yield.expected, WorldTravel::YieldWorthEach(0, 0, proceeds)});
     }
     return listed ? WorldTravel::DisenchantWorth(yields) : 0;
 }
-
-// An enchanter: the scrolls as any sale craft; then, with the share its scrolls' inputs left, greens for the asks on
-// their yields (GreenBuy::DecideForAsks)
-class EnchanterSource : public SaleCrafter
-{
-public:
-    EnchanterSource(std::shared_ptr<Recipes::RecipeIndex const> index, SkillPath::PathBot bot,
-                    std::unordered_map<std::uint32_t, std::uint32_t> sell, AuctionRules::Fees fees,
-                    AuctionConfig config, std::unordered_map<std::uint32_t, std::uint32_t> stacks, bool greens)
-        : SaleCrafter(std::move(index), std::move(bot), std::move(sell), fees, config, std::move(stacks), true),
-          _relistLimit(config.RelistLimit),
-          _greens(greens)
-    {
-    }
-
-    MarketSim::InputPlan Inputs(AuctionIndex::Snapshot const& snapshot, MarketSim::CrafterOwn const& own,
-                                std::uint64_t spendable) const override
-    {
-        MarketSim::InputPlan plan = SaleCrafter::Inputs(snapshot, own, spendable);
-        Recipes::Process const* process = _greens ? _index->DisenchantOf(GREEN_GROUP) : nullptr;
-        if (!process)
-            return plan;
-        auto const unitsOf = [](std::map<std::uint32_t, std::uint32_t> const& units, std::uint32_t item)
-        {
-            auto const found = units.find(item);
-            return found == units.end() ? 0u : found->second;
-        };
-        std::vector<GreenBuy::AskedYield> yields;
-        for (Recipes::Yield const& yield : process->yields)
-            yields.push_back({yield.item,
-                              static_cast<std::uint32_t>(SellOf(yield.item)),
-                              {unitsOf(own.standing, yield.item), unitsOf(own.stock, yield.item)},
-                              !own.stepsOf || own.stepsOf(yield.item) <= _relistLimit});
-        GreenBuy::Asked asked = GreenBuy::AskedFor(ViewOf(snapshot), yields);
-        GreenBuy::Expect(*process, own.reagents ? unitsOf(*own.reagents, GREEN) : 0, asked.lacking);
-        AuctionIndex::ItemEntry const* entry = snapshot.Find(GREEN);
-        std::uint32_t const price = entry ? entry->offers.cheapestUnitBuyout : 0;
-        SaleInputs::Choice const choice = GreenBuy::DecideForAsks(*process, asked, price, spendable, plan.committed);
-        plan.decisions.emplace_back(GREEN, choice.reason);
-        if (choice.reason == SaleInputs::Reason::NoOffer)
-            plan.unoffered.push_back(GREEN);
-        plan.committed += choice.spendCap;
-        AuctionIndex::ItemEntry const* dust = snapshot.Find(DUST);
-        if (choice.casts)
-            plan.lines.push_back({AuctionRules::LineOf(AuctionRules::LineOwner::SaleInput, GREEN, choice.casts,
-                                                       SaleInputs::LimitEach(price, choice), -1.0, 1.0f, 0),
-                                  dust && !dust->unmet.Empty() ? DUST : ESSENCE});
-        return plan;
-    }
-
-    std::vector<std::pair<std::uint32_t, double>> Breaks(std::uint32_t item) const override
-    {
-        std::vector<std::pair<std::uint32_t, double>> yields;
-        Recipes::Process const* process = item == GREEN ? _index->DisenchantOf(GREEN_GROUP) : nullptr;
-        if (process)
-            for (Recipes::Yield const& yield : process->yields)
-                yields.emplace_back(yield.item, yield.expected);
-        return yields;
-    }
-
-private:
-    std::uint32_t _relistLimit;
-    bool _greens;
-};
 
 // The enchanters (economy 2 ED2a, EC.19): each levels its enchanting along the server's own skill path (SkillPath::
 // Weigher over the real recipes) and sells what the path leaves. At a visit it learns at the trainer what the path
@@ -215,13 +149,13 @@ private:
 // own gear or the same one on a vellum as the path chooses (CraftOptionAt, WPC35b), and lists the scrolls. A skill-up
 // is drawn at the core's chance. A stand-in for CraftStop.cpp and CraftVisit.cpp; the town run casts all its queue
 // holds
-class LevellingEnchanter : public EnchanterSource
+class LevellingEnchanter : public SaleCrafter
 {
 public:
     LevellingEnchanter(std::shared_ptr<Recipes::RecipeIndex const> index, SkillPath::PathBot bot,
                        std::unordered_map<std::uint32_t, std::uint32_t> sell, AuctionRules::Fees fees,
-                       AuctionConfig config, std::unordered_map<std::uint32_t, std::uint32_t> stacks, bool greens)
-        : EnchanterSource(std::move(index), std::move(bot), std::move(sell), fees, config, std::move(stacks), greens),
+                       AuctionConfig config, std::unordered_map<std::uint32_t, std::uint32_t> stacks)
+        : SaleCrafter(std::move(index), std::move(bot), std::move(sell), fees, config, std::move(stacks), true),
           _tables(std::make_shared<SkillPath::Tables const>(SkillPath::IndexTables(*_index)))
     {
         // the recipes that take goods of this market or a vendor's
@@ -337,6 +271,16 @@ public:
         return lines;
     }
 
+    std::vector<std::pair<std::uint32_t, double>> Breaks(std::uint32_t item) const override
+    {
+        std::vector<std::pair<std::uint32_t, double>> yields;
+        Recipes::Process const* process = item == GREEN ? _index->DisenchantOf(GREEN_GROUP) : nullptr;
+        if (process)
+            for (Recipes::Yield const& yield : process->yields)
+                yields.emplace_back(yield.item, yield.expected);
+        return yields;
+    }
+
     // ItemUsageValue.cpp: a persistent enchanter's unwanted green is broken down where its materials are worth more to
     // it than the vendor pays (DisenchantYieldsOf with its kept path)
     bool BreaksLoot(AuctionIndex::Snapshot const& snapshot, std::uint32_t item) const override
@@ -374,7 +318,7 @@ public:
             units -= std::min(units, Keeps(item));
         MarketSim::CrafterOwn left = own;
         left.reagents = &spare;
-        return EnchanterSource::Inputs(snapshot, left, spendable);
+        return SaleCrafter::Inputs(snapshot, left, spendable);
     }
 
     std::vector<MarketSim::Made> Casts(AuctionIndex::Snapshot const& snapshot,
@@ -682,8 +626,7 @@ private:
 };
 
 inline std::shared_ptr<LevellingEnchanter> LevellerOf(ChainParts const& parts, Leveller const& leveller,
-                                                      AuctionRules::Fees const& fees, AuctionConfig const& config,
-                                                      bool greens)
+                                                      AuctionRules::Fees const& fees, AuctionConfig const& config)
 {
     std::unordered_map<std::uint32_t, std::uint32_t> sell;
     for (MarketSim::Goods const& goods : parts.goods)
@@ -698,8 +641,7 @@ inline std::shared_ptr<LevellingEnchanter> LevellerOf(ChainParts const& parts, L
     auto enchanter = std::make_shared<LevellingEnchanter>(
         parts.index, bot, sell, fees, config,
         std::unordered_map<std::uint32_t, std::uint32_t>{
-            {DUST, 20}, {ESSENCE, 10}, {VELLUM, 20}, {SCROLLS[0].item, 5}, {SCROLLS[1].item, 5}, {SCROLLS[2].item, 5}},
-        greens);
+            {DUST, 20}, {ESSENCE, 10}, {VELLUM, 20}, {SCROLLS[0].item, 5}, {SCROLLS[1].item, 5}, {SCROLLS[2].item, 5}});
     if (leveller.skill > WAND_SKILL)
         enchanter->Know(WAND_SPELL);
     return enchanter;
@@ -778,7 +720,7 @@ inline MarketSim::Market EnchantMarket(ChainParts const& parts, ChainRules const
         MarketSim::BotSetup bot = BotOf(MarketSim::BuyerType::Plain, BUYER_BAND, RESERVE + leveller.spendable, RESERVE);
         bot.buysInputs = true;
         bot.townRun = true;
-        bot.crafts = LevellerOf(parts, leveller, market.fees, market.config, rules.yieldAsks);
+        bot.crafts = LevellerOf(parts, leveller, market.fees, market.config);
         bot.group = CHAIN_ENCHANTERS;
         market.bots.push_back(bot);
     }
@@ -789,7 +731,6 @@ inline MarketSim::Market EnchantMarket(ChainParts const& parts, ChainRules const
 
     market.wears = std::make_shared<ScrollWearers>(parts.scrolls, rules);
     market.disenchantEach = [index = parts.index, fees = market.fees, config = market.config,
-                             yieldAsks = rules.yieldAsks,
                              cached = std::make_shared<std::pair<std::uint64_t, std::uint64_t>>()](
                                 AuctionIndex::Snapshot const& snapshot, std::uint32_t item) -> std::uint64_t
     {
@@ -798,7 +739,7 @@ inline MarketSim::Market EnchantMarket(ChainParts const& parts, ChainRules const
         if (cached->first != snapshot.sequence || !snapshot.sequence)
         {
             ::Market::View const view{std::make_shared<AuctionIndex::Snapshot const>(snapshot), fees, config, {}};
-            *cached = {snapshot.sequence, DisenchantEach(*index->DisenchantOf(GREEN_GROUP), view, yieldAsks)};
+            *cached = {snapshot.sequence, DisenchantEach(*index->DisenchantOf(GREEN_GROUP), view)};
         }
         return cached->second;
     };

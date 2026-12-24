@@ -4670,7 +4670,7 @@ PathChoice ChoiceOf(MarketStates::ChainParts const& parts, std::uint32_t askers,
         unmet.topLimit = limit;
         unmet.limits.assign(askers, limit);
     }
-    auto const enchanter = LevellerOf(parts, LEVELLERS[0], {}, {}, true);
+    auto const enchanter = LevellerOf(parts, LEVELLERS[0], {}, {});
     std::map<std::uint32_t, std::uint32_t> const held = {{DUST, 20}};
     MarketSim::PathTurn turn;
     turn.own.reagents = &held;
@@ -4744,10 +4744,6 @@ void CheckEnchant(std::string const& repo)
 
     Result chain = run(CHAIN_ON);
     CheckClean(chain, "enchant, nothing looted but greens");
-    // the path buys greens with or without the rules (WPC.27); these decisions are the asks' own (ED2a)
-    auto const forAsks = [](Result& of) { return of.items[GREEN].inputReasons[Slot(SaleInputs::Reason::Buy)]; };
-    std::uint64_t const bought = forAsks(on) + forAsks(chain);
-    Check(bought > 0, "enchant: an enchanter buys greens for the asks on dust (" + std::to_string(bought) + ")");
 
     std::uint64_t const forSkill = ScrollsForSkill(chain);
     auto const onGear = chain.skillCasts.find(0);
@@ -4832,15 +4828,15 @@ void EnchantReport(std::string const& repo, std::uint32_t seedCount)
         ChainRules rules;
     };
     std::vector<ArmRow> const arms = {{"off: the server today", CHAIN_OFF},
-                                      {"on, without the share", {true, false, true, 1.0}},
+                                      {"on, without the share", {false, true, 1.0}},
                                       {"on: share 5 %", CHAIN_ON},
-                                      {"half the share, 2.5 %", {true, true, true, 0.5}},
-                                      {"double the share, 10 %", {true, true, true, 2.0}},
-                                      {"5 %, vellum on offer", {true, true, true, 1.0, true}},
-                                      {"inputs on offer, without the share", {true, false, true, 1.0, false, true}},
+                                      {"half the share, 2.5 %", {true, true, 0.5}},
+                                      {"double the share, 10 %", {true, true, 2.0}},
+                                      {"5 %, vellum on offer", {true, true, 1.0, true}},
+                                      {"inputs on offer, without the share", {false, true, 1.0, false, true}},
                                       {"inputs on offer, share 5 %", CHAIN_SUPPLIED},
-                                      {"inputs on offer, 2.5 %", {true, true, true, 0.5, false, true}},
-                                      {"inputs on offer, 10 %", {true, true, true, 2.0, false, true}}};
+                                      {"inputs on offer, 2.5 %", {true, true, 0.5, false, true}},
+                                      {"inputs on offer, 10 %", {true, true, 2.0, false, true}}};
     constexpr std::size_t ON = 2;
     constexpr std::size_t VELLUM_ONLY = 5;
     constexpr std::size_t SUPPLIED = 7;
@@ -5033,9 +5029,9 @@ void EnchantReport(std::string const& repo, std::uint32_t seedCount)
         std::cout << " | " << word;
     std::cout << " |\n|---|---|---|---|---|---|---|---|---|\n";
     for (std::size_t const arm : DECIDED)
-        for (std::uint32_t const item : {GREEN, SCROLLS[0].item, SCROLLS[1].item, SCROLLS[2].item})
+        for (std::uint32_t const item : {SCROLLS[0].item, SCROLLS[1].item, SCROLLS[2].item})
         {
-            std::cout << "| " << arms[arm].name << " | " << (item == GREEN ? "a green to disenchant" : names.at(item));
+            std::cout << "| " << arms[arm].name << " | " << names.at(item);
             for (std::size_t reason = 0; reason < SaleInputs::REASON_COUNT; ++reason)
             {
                 std::uint64_t count = 0;
@@ -5048,12 +5044,12 @@ void EnchantReport(std::string const& repo, std::uint32_t seedCount)
     for (std::size_t const arm : DECIDED)
     {
         std::cout << "\nOn offer nowhere, times, " << arms[arm].name << ":";
-        for (std::uint32_t const item : CHAIN_MATERIALS)
+        for (std::uint32_t const item : {DUST, ESSENCE, VELLUM})
         {
             std::uint64_t count = 0;
             for (Result& run : runs[arm])
                 count += run.items[item].unoffered;
-            std::cout << (item == GREEN ? " " : ", ") << names.at(item) << " " << count;
+            std::cout << (item == DUST ? " " : ", ") << names.at(item) << " " << count;
         }
         std::cout << ".\n";
     }

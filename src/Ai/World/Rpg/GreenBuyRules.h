@@ -8,16 +8,13 @@
 #define _PLAYERBOT_GREENBUYRULES_H
 
 #include <algorithm>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <unordered_map>
 #include <vector>
 
-#include "MarketRules.h"
 #include "RecipeIndex.h"
-#include "SaleInputRules.h"
 
 // A green bought at auction to disenchant (profession coverage WPC18, PLAN 3.9, DECISIONS WPC.27): an enchanter whose
 // skill path lacks dust or essences buys a green of a group its skill breaks down. A green's worth to the path is, per
@@ -25,10 +22,7 @@
 // yield's own path line (AuctionBuyList.h PathLines: the lower of the path's worth and the cost of getting it
 // otherwise); a yield the stretch does not lack adds nothing. So the green line pays at most the worth of the materials
 // the stretch lacks, and for a yield never more than that yield's own line would. Pure and std only:
-// tests/material-rules-selftest.cpp checks it against the economy reference's disenchant case.
-// An enchanter also buys a green for the asks on its yields (economy 2 ED2a, EC.19): the same worth with the asks'
-// units and proceeds as what is lacking (AskedFor), weighed as an input to make for sale (DecideForAsks);
-// tests/auction-rules-selftest.cpp checks that part
+// tests/material-rules-selftest.cpp checks it against the economy reference's disenchant case
 namespace GreenBuy
 {
 // What the stretch lacks of one material: its units and its path line's ceiling per unit (copper)
@@ -96,81 +90,6 @@ inline std::optional<std::size_t> Choose(std::vector<Candidate> const& candidate
             chosen = i;
     }
     return chosen;
-}
-
-// ---- a green for the asks on its yields ----
-
-// A material the enchanter could sell
-struct AskedYield
-{
-    std::uint32_t item{0};
-    std::uint32_t sellPrice{0};
-    SaleInputs::Own own;  // its lots standing and the units it holds; held greens come off with Expect
-    bool lists{true};     // SaleInputs::Input::lists of the material
-};
-
-struct Asked
-{
-    Lacking lacking;                     // each material with asks: the open units (0: answered) at what one fetches
-    std::vector<std::uint32_t> givenUp;  // of them those the enchanter lists no more; they add no worth
-};
-
-inline Asked AskedFor(Market::View const& market, std::vector<AskedYield> const& yields)
-{
-    Asked asked;
-    for (AskedYield const& yield : yields)
-    {
-        AuctionIndex::ItemEntry const* entry = market.Empty() ? nullptr : market.snapshot->Find(yield.item);
-        if (!entry || entry->unmet.Empty())
-            continue;
-        double const each = yield.lists ? std::floor(market.AskedOf(yield.item, yield.sellPrice)) : 0.0;
-        asked.lacking[yield.item] = {static_cast<double>(SaleInputs::OpenUnits(*entry, yield.own)),
-                                     static_cast<std::uint64_t>(each)};
-        if (!yield.lists)
-            asked.givenUp.push_back(yield.item);
-    }
-    return asked;
-}
-
-// The greens of one group to buy at `price` copper each: a cast is one green, its proceeds what the last of them still
-// adds (each green before it adds as much or more, since every yield counts only while units of it are open). After a
-// purchase the caller takes the greens off with Expect before it asks for another group
-inline SaleInputs::Choice DecideForAsks(Recipes::Process const& process, Asked const& asked, std::uint64_t price,
-                                        std::uint64_t spendable, std::uint64_t committed)
-{
-    SaleInputs::Input in;
-    in.inputsPerCast = static_cast<double>(price);
-    in.spendable = spendable;
-    in.committed = committed;
-    in.lists = false;
-    for (Recipes::Yield const& yield : process.yields)
-    {
-        auto const found = asked.lacking.find(yield.item);
-        if (found == asked.lacking.end() || !(yield.expected > 0.0))
-            continue;
-        in.askedUnits = 1;
-        if (!(found->second.units > 0.0))
-            continue;
-        in.openUnits = 1;
-        if (std::find(asked.givenUp.begin(), asked.givenUp.end(), yield.item) == asked.givenUp.end())
-            in.lists = true;
-    }
-    if (!in.openUnits)
-        return SaleInputs::Decide(in);
-
-    Lacking left = asked.lacking;
-    in.proceedsPerCast = Worth(process, left);
-    double const least = in.inputsPerCast * (1.0 + SaleInputs::MARGIN);
-    while (in.openUnits < Market::MAX_LOT)
-    {
-        Expect(process, 1, left);
-        double const next = Worth(process, left);
-        if (!(next > least))
-            break;
-        in.proceedsPerCast = next;
-        ++in.openUnits;
-    }
-    return SaleInputs::Decide(in);
 }
 }  // namespace GreenBuy
 
