@@ -2032,7 +2032,7 @@ WantedIds WantedOf(Store const& store, Targets const& targets)
 }
 
 // The nearest wanted creature with attention that the bot takes is attacked as before the way round (AT62); true: the
-// fight began. `pullNext`: one of them whose pull is asked about next (AV.53)
+// fight began. `pullNext`: the nearest of them whose pull is still to be asked about (AV.53)
 bool AttackWanted(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::AttentionList const& attention,
                   Targets const& targets, WayRouteRules::Route const& route, std::uint64_t& pullNext, std::uint32_t now)
 {
@@ -2043,9 +2043,12 @@ bool AttackWanted(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::
     }
     std::array<SteeringRules::Met, SteeringRules::UNITS_MAX> met{};
     std::size_t const metCount = MetOf(store, attention, targets, met);
+    std::array<PullBudgetRules::Wish, SteeringRules::UNITS_MAX> wishes;
+    std::size_t wishCount = 0;
     for (std::size_t i = 0; i < metCount; ++i)
         if ((met[i].wanted || met[i].unit.id == store.chosen.id) && Judge(botAI, met[i]))
-            pullNext = met[i].unit.id;
+            wishes[wishCount++] = {met[i].unit.id, bot->GetExactDist2d(met[i].unit.x, met[i].unit.y)};
+    pullNext = PullBudgetRules::Next(std::span(wishes).first(wishCount));
     if (store.chosen.id)
         KeepChosenMark(botAI, bot, store, LineOf(route), std::span(met).first(metCount), now);
     float const pet = PetYards(bot);
@@ -6211,12 +6214,11 @@ void Update(PlayerbotAI* botAI, Player* bot)
         bool const castEnded = store->fightSawCast && FightPlaceRules::CastEnded(store->fightSawCast, CastingNow(bot));
         if (store->due || castEnded || (steps && SteeringRules::Ended(store->nextStepMs, now)))
             Step(botAI, bot, *store, now);
-        bool const pulls = StepPull(botAI, bot, *store);
-        if (SteeringRules::Active(store->list))
-            return;
-        if (store->watching && SteeringRules::Ended(store->nextWatchMs, now))
+        if (!SteeringRules::Active(store->list) && store->watching && SteeringRules::Ended(store->nextWatchMs, now))
             Watch(botAI, bot, *store, now);
-        if (store->watching || store->fightArmed || store->place || pulls)
+        // After the walk's look: no call in the update in which that asked its way (AV.53)
+        bool const pulls = StepPull(botAI, bot, *store);
+        if (SteeringRules::Active(store->list) || store->watching || store->fightArmed || store->place || pulls)
             return;
     }
     botAI->EndWork(BotWork::Steer);
