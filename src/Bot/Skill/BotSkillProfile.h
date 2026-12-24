@@ -8,6 +8,7 @@
 #define _PLAYERBOT_BOTSKILLPROFILE_H
 
 #include <array>
+#include <optional>
 
 #include "BotAttributes.h"
 #include "NaturalReaction.h"
@@ -24,12 +25,12 @@ struct BotSkillProfile
     uint32 noticeMissPercent = 0;
 };
 
-// guid: the hashes' guid, the bot's own or a lab copy's template
+// guid: the hashes' guid, the bot's own or a lab copy's template; style: its personality, if it has one
 inline BotSkillProfile ComputeBotSkillProfile(SkillConfig const& skillConfig, BotAttributeParams const& attributeParams,
                                               TacticGateParams const& gateParams,
                                               std::array<TacticSettings, TACTIC_COUNT> const& tactics,
                                               ReactionParams const& reactionParams, uint8 skill, uint8 firstRoll,
-                                              uint64 guid)
+                                              uint64 guid, std::optional<BotStyle> const& style = std::nullopt)
 {
     BotSkillProfile profile;
     // The attributes from the skill and the guid (BotAttributes.h; with the defaults every ability is the skill).
@@ -38,8 +39,15 @@ inline BotSkillProfile ComputeBotSkillProfile(SkillConfig const& skillConfig, Bo
                                                skillConfig.Min, skillConfig.Max};
     profile.attributes = ComputeBotAttributes(attributeParams, distribution, skill, firstRoll, guid);
     // The tactic gate from the knowledge, discipline, grit and style attributes (skill 0: full ability)
-    profile.tacticGate =
-        ComputeTacticGate(gateParams, tactics, AttributeGateInputs(attributeParams, profile.attributes, skill), guid);
+    bool const styled = style && skill != 0;
+    if (styled)
+        SetStyle(profile.attributes, *style);
+
+    TacticGateInputs inputs = AttributeGateInputs(attributeParams, profile.attributes, skill);
+    if (styled)
+        inputs.StyleMask = (1u << SKILL_STYLE_TRAIT_COUNT) - 1u;
+
+    profile.tacticGate = ComputeTacticGate(gateParams, tactics, inputs, guid);
     // Speed carries the reaction draw; Focus D4's miss share
     uint8 const speed = profile.attributes.Get(BotAttribute::Speed);
     profile.reactionState = ComputeReactionState(reactionParams, speed, gateParams.CurveExponent);

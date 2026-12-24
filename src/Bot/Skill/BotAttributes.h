@@ -210,6 +210,27 @@ inline BotAttributeValues ComputeBotAttributes(BotAttributeParams const& params,
     return values;
 }
 
+// The three style traits of a bot's one personality (BotTraitMgr, -100..100), here on the 0-100 scale. A bot without
+// one keeps the traits drawn above
+struct BotStyle
+{
+    uint8 Aggression = SKILL_STYLE_NEUTRAL;
+    uint8 Caution = SKILL_STYLE_NEUTRAL;
+    uint8 Patience = SKILL_STYLE_NEUTRAL;
+};
+
+inline uint8 StyleFromTrait(int32 value)
+{
+    return static_cast<uint8>(SKILL_STYLE_NEUTRAL + std::clamp<int32>(value, -100, 100) / 2);
+}
+
+inline void SetStyle(BotAttributeValues& values, BotStyle const& style)
+{
+    values.Value[static_cast<uint32>(BotAttribute::Aggression)] = style.Aggression;
+    values.Value[static_cast<uint32>(BotAttribute::Caution)] = style.Caution;
+    values.Value[static_cast<uint32>(BotAttribute::Patience)] = style.Patience;
+}
+
 // What the tactic gate reads: knowledge, discipline and grit, EffortSpread's jitter only while grit is the skill, and
 // each style trait from the personality once its spread is set (else G0g's StyleSpread draw)
 inline TacticGateInputs AttributeGateInputs(BotAttributeParams const& params, BotAttributeValues const& values,
