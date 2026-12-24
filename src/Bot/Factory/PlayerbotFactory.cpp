@@ -3163,11 +3163,11 @@ void PlayerbotFactory::InitBags(bool destroyOld)
         if (!CanEquipUnseenItem(slot, dest, newItemId))
             continue;
 
-        if (old_bag && destroyOld)
-            bot->DestroyItem(INVENTORY_SLOT_BAG_0, slot, true);
+        if (old_bag && !destroyOld)
+            continue;
 
         if (old_bag)
-            continue;
+            bot->DestroyItem(INVENTORY_SLOT_BAG_0, slot, true);
 
         bot->EquipNewItem(dest, newItemId, true);
         // if (newItem)
