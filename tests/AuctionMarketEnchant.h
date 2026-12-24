@@ -74,9 +74,6 @@ constexpr std::array<double, 20> WEARER_PURSES = {0.00083, 0.0033, 0.01, 0.03, 0
 constexpr std::size_t POOR_WEARERS = 5;
 constexpr double WEARER_INCOME = POOR_INCOME;   // [E] copper an hour left after a wearer's other spending
 constexpr double GREENS_PER_SELLER_HOUR = 0.5;  // [E]
-// w7's spendable gold of its crafters at the same twenty steps (sale_inputs rows, 1,586 bots)
-constexpr std::array<std::uint64_t, 20> W7_PURSES = {
-    0, 0, 0, 0, 0, 1, 87, 269, 646, 1493, 2325, 4023, 7181, 13052, 19392, 29178, 46306, 66794, 131394, 543833};
 // The enchanters: 254 of w7's bots, so five beside thirty others and four scribes, at the 10th, 30th, 50th, 70th and
 // 90th percentile of its skills and of its crafters' spendable gold. None there has passed 105
 struct Leveller
@@ -109,8 +106,8 @@ constexpr double LOOTED_DUST = 1.0;
 constexpr double LOOTED_ESSENCE = 0.4;
 constexpr double LOOTED_VELLUM = 0.3;
 
-// The new rules, each alone switchable; off is the server's behaviour today. The last three change the market:
-// the first two find the link that stops the chain
+// The new rules, each alone switchable; off is the server's behaviour today. The last two change the market,
+// to find the link that stops the chain
 struct ChainRules
 {
     bool yieldAsks{false};     // dust and essences are worth their asks; greens are bought for them
@@ -119,7 +116,6 @@ struct ChainRules
     double shareFactor{1.0};   // times ScrollWorth::SPEND_SHARE
     bool vellumLooted{false};  // sellers bring vellum too, as much as with inputsLooted
     bool inputsLooted{false};  // sellers bring dust, essence and vellum too, so the scrolls' inputs stand on offer
-    bool w7Purses{false};      // the wearers carry w7's purses, not the night's
 };
 constexpr ChainRules CHAIN_OFF{};
 constexpr ChainRules CHAIN_ON{true, true, true, 1.0};
@@ -130,8 +126,6 @@ struct ChainParts
     std::shared_ptr<Recipes::RecipeIndex const> index;
     std::vector<MarketSim::Goods> goods;
     std::vector<CraftedUses::Upgrade> scrolls;  // with their reference values
-    std::uint64_t dustReference{0};
-    std::uint64_t vellumReference{0};
 };
 
 // What a disenchant of one green brings at auction, 0 where no yield can be listed for anything
@@ -771,8 +765,8 @@ inline MarketSim::Market EnchantMarket(ChainParts const& parts, ChainRules const
     for (std::size_t at = 0; at < WEARER_PURSES.size(); ++at)
     {
         auto const night = static_cast<std::uint64_t>(WEARER_PURSES[at] * static_cast<double>(WEARER_SPENDABLE));
-        MarketSim::BotSetup bot = BotOf(MarketSim::BuyerType::Plain, BUYER_BAND,
-                                        WEARER_RESERVE + (rules.w7Purses ? W7_PURSES[at] : night), WEARER_RESERVE);
+        MarketSim::BotSetup bot =
+            BotOf(MarketSim::BuyerType::Plain, BUYER_BAND, WEARER_RESERVE + night, WEARER_RESERVE);
         bot.lootShare = 0.0;
         double const age = ScrollWearers::Life() * static_cast<double>(at) / static_cast<double>(WEARER_PURSES.size());
         bot.worn = {{CHEST, -age}, {WRISTS, age - ScrollWearers::Life()}};

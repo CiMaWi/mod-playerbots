@@ -596,13 +596,11 @@ struct TypeTally
 // draw), the share of its spendable gold at the visit and which of the two set the line's price
 struct ScrollSale
 {
-    std::uint32_t item{0};
     std::uint64_t price{0};
     std::uint64_t timePays{0};
     double share{0.0};
     std::uint64_t spendable{0};
     bool byShare{false};
-    std::uint32_t bot{0};
 };
 
 struct GroupGold
@@ -697,14 +695,13 @@ struct Result
     std::uint64_t raisedOverAsks{0};
     std::array<std::int64_t, WorldTravel::LEVEL_BAND_COUNT> bandGold{};
     // Economy 2 ED2a: the scrolls wearers bought; those put on, of them over a weaker enchant, over an equal or better
-    // one and those bought over the larger of time and share (both none under the rule); those bought and kept as
-    // stock; the purses by BotSetup::group
+    // one and those bought over the larger of time and share (both none under the rule); the purses by
+    // BotSetup::group
     std::vector<ScrollSale> scrollSales;
     std::uint64_t scrollsWorn{0};
     std::uint64_t weakerReplaced{0};
     std::uint64_t equalReplaced{0};
     std::uint64_t scrollsOverBound{0};
-    std::uint64_t scrollsStocked{0};
     std::map<std::uint32_t, GroupGold> groupGold;
     std::map<std::uint32_t, std::uint64_t> skillCasts;  // the path's casts by product, 0: an enchant on own gear
     std::vector<std::uint32_t> skills;                  // the path crafters' skills at the end
@@ -2136,7 +2133,6 @@ private:
         AuctionRules::CopperWeight const weight = WeightOf(bot);
         double const factor = Draw(bot, now, want.line.item, AuctionRules::DrawSide::Buyer);
         ScrollSale& terms = bot.scrollTerms[want.line.item];
-        terms.item = want.line.item;
         terms.timePays = AuctionRules::CeilingOf(
             AuctionRules::DrawnLine(GearWorth::GearLine(want.line.item, want.timeWorth, 0, weight), factor));
         terms.share = want.share;
@@ -2151,7 +2147,6 @@ private:
         std::uint32_t const index = static_cast<std::uint32_t>(&bot - _bots.data());
         ScrollSale sale = bot.scrollTerms[item];
         sale.price = price;
-        sale.bot = index;
         _result.scrollsOverBound +=
             static_cast<double>(price) > std::max(static_cast<double>(sale.timePays), sale.share);
         _result.scrollSales.push_back(sale);
@@ -2168,7 +2163,6 @@ private:
             ++_result.unitsUsed;
             --units;
         }
-        _result.scrollsStocked += units;
         if (units)
             bot.stock.push_back({item, units});
     }

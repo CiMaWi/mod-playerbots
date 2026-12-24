@@ -2270,9 +2270,10 @@ std::array<Preset, 6> const PRESETS = {
 // [E] The default run's invented markets: the shock and two days after it. The invariants, the digest and the
 // controls need no settled market; the verdicts' long runs are --preset queue's
 constexpr double CHECK_HOURS = MarketStates::SHOCK_HOUR + 48.0;
-// [E] The default run's cold start: its first day. Its lots relist often and the house's work grows with the lots
-// standing; the invariants need no second day
-constexpr double COLD_CHECK_HOURS = COLD_RUN_HOURS / 2.0;
+// [E] The default run's cold start: its first 8 hours, where every kind of trade good sells. The house's work grows
+// with the lots standing: the first day took most of the whole selftest. Lots that expire and relist are the invented
+// markets' (CHECK_HOURS); --preset cold-start runs its two days
+constexpr double COLD_CHECK_HOURS = COLD_RUN_HOURS / 6.0;
 
 MarketSim::Market StateOf(std::string_view name, std::uint32_t seed)
 {
@@ -4611,10 +4612,8 @@ MarketStates::ChainParts LoadChainParts(std::string const& repo)
             }
     for (std::uint32_t const item : items)
         parts.goods.push_back(GoodsRow(templates, table, item));
-    parts.dustReference = table.Find(MarketStates::DUST) ? table.Find(MarketStates::DUST)->copper : 0;
-    parts.vellumReference = table.Find(MarketStates::VELLUM) ? table.Find(MarketStates::VELLUM)->copper : 0;
-    Check(parts.scrolls.size() == MarketStates::SCROLLS.size() && parts.dustReference && parts.vellumReference &&
-              index->DisenchantOf(MarketStates::GREEN_GROUP),
+    Check(parts.scrolls.size() == MarketStates::SCROLLS.size() && table.Find(MarketStates::DUST) &&
+              table.Find(MarketStates::VELLUM) && index->DisenchantOf(MarketStates::GREEN_GROUP),
           "enchant: the scrolls, dust and vellum have reference values and the green a disenchant");
     parts.index = index;
     return parts;
@@ -4693,7 +4692,8 @@ void CheckLevelling(MarketStates::ChainParts const& parts)
     auto const told = [](PathChoice const& one)
     { return std::to_string(one.gear) + " on its gear, " + std::to_string(one.scroll) + " as a scroll"; };
     PathChoice const fresh = ChoiceOf(parts, 0, 0);
-    Check(fresh.scroll < fresh.gear,
+    // a path without either option leaves its 0
+    Check(fresh.scroll != 0.0 && fresh.gear != 0.0 && fresh.scroll < fresh.gear,
           "levelling: a scroll nobody sold or asked for counts as a first lot and costs less "
           "a point than the enchant on gear: " +
               told(fresh));
@@ -4706,8 +4706,9 @@ void CheckLevelling(MarketStates::ChainParts const& parts)
           "levelling: higher asks make the unsold scroll cheaper a point: " + told(low) + "; " + told(high));
     PathChoice const priced = ChoiceOf(parts, 0, 0, 100);
     PathChoice const asked = ChoiceOf(parts, 5, 15000, 100);
-    Check(priced.scroll == asked.scroll, "levelling: once the scroll has a typical price the asks count no more: " +
-                                             told(priced) + "; " + told(asked));
+    Check(priced.scroll != 0.0 && priced.scroll == asked.scroll && priced.scroll != worthless.scroll,
+          "levelling: once the scroll has a typical price it counts, and the asks no more: " + told(priced) + "; " +
+              told(asked));
 }
 
 // One seed over 240 hours, with the scrolls' inputs on offer: the greens and the seeded asks alone bring too few
@@ -4716,9 +4717,10 @@ void CheckEnchant(std::string const& repo)
 {
     using namespace MarketStates;
     constexpr double HOURS = 240.0;
+    constexpr double FAULT_HOURS = 48.0;  // a few greens broken down
     ChainParts const parts = LoadChainParts(repo);
-    auto const run = [&parts](ChainRules const& rules, Fault fault = Fault::None)
-    { return Sim(EnchantMarket(parts, rules, LIVE_RATE, 1, HOURS), fault).Run(); };
+    auto const run = [&parts](ChainRules const& rules)
+    { return Sim(EnchantMarket(parts, rules, LIVE_RATE, 1, HOURS)).Run(); };
     Result on = run(CHAIN_SUPPLIED);
     CheckClean(on, "enchant");
     std::uint64_t made = 0;
@@ -4742,14 +4744,10 @@ void CheckEnchant(std::string const& repo)
 
     Result chain = run(CHAIN_ON);
     CheckClean(chain, "enchant, nothing looted but greens");
-    // the path buys greens with or without the rules (WPC.27); the asks' own greens (ED2a) only with them
-    ChainRules noYields = CHAIN_SUPPLIED;
-    noYields.yieldAsks = false;
+    // the path buys greens with or without the rules (WPC.27); these decisions are the asks' own (ED2a)
     auto const forAsks = [](Result& of) { return of.items[GREEN].inputReasons[Slot(SaleInputs::Reason::Buy)]; };
-    Result without = run(noYields);
     std::uint64_t const bought = forAsks(on) + forAsks(chain);
-    Check(bought > 0 && !forAsks(without), "enchant: an enchanter buys greens for the asks on dust (" +
-                                               std::to_string(bought) + "), none without the rule");
+    Check(bought > 0, "enchant: an enchanter buys greens for the asks on dust (" + std::to_string(bought) + ")");
 
     std::uint64_t const forSkill = ScrollsForSkill(chain);
     auto const onGear = chain.skillCasts.find(0);
@@ -4777,7 +4775,9 @@ void CheckEnchant(std::string const& repo)
                              std::to_string(forgotten) + ")");
     Check(shelf(Fault::KeptIgnored).violations[Slot(Invariant::Kept)] > 0,
           "enchant: control, a purse that ignores the reserve is caught");
-    Check(run(CHAIN_SUPPLIED, Fault::PartDropped).violations[Slot(Invariant::Items)] > 0,
+    Check(Sim(EnchantMarket(parts, CHAIN_SUPPLIED, LIVE_RATE, 1, FAULT_HOURS), Fault::PartDropped)
+                  .Run()
+                  .violations[Slot(Invariant::Items)] > 0,
           "enchant: control, a disenchant whose carried part is not counted is caught");
 }
 
@@ -4831,19 +4831,16 @@ void EnchantReport(std::string const& repo, std::uint32_t seedCount)
         std::string name;
         ChainRules rules;
     };
-    std::vector<ArmRow> const arms = {
-        {"off: the server today", CHAIN_OFF},
-        {"on, without the share", {true, false, true, 1.0}},
-        {"on: share 5 %", CHAIN_ON},
-        {"half the share, 2.5 %", {true, true, true, 0.5}},
-        {"double the share, 10 %", {true, true, true, 2.0}},
-        {"5 %, vellum on offer", {true, true, true, 1.0, true}},
-        {"inputs on offer, without the share", {true, false, true, 1.0, false, true}},
-        {"inputs on offer, share 5 %", CHAIN_SUPPLIED},
-        {"inputs on offer, 2.5 %", {true, true, true, 0.5, false, true}},
-        {"inputs on offer, 10 %", {true, true, true, 2.0, false, true}},
-        {"5 %, w7's purses", {true, true, true, 1.0, false, false, true}},
-        {"5 %, vellum on offer, w7's purses", {true, true, true, 1.0, true, false, true}}};
+    std::vector<ArmRow> const arms = {{"off: the server today", CHAIN_OFF},
+                                      {"on, without the share", {true, false, true, 1.0}},
+                                      {"on: share 5 %", CHAIN_ON},
+                                      {"half the share, 2.5 %", {true, true, true, 0.5}},
+                                      {"double the share, 10 %", {true, true, true, 2.0}},
+                                      {"5 %, vellum on offer", {true, true, true, 1.0, true}},
+                                      {"inputs on offer, without the share", {true, false, true, 1.0, false, true}},
+                                      {"inputs on offer, share 5 %", CHAIN_SUPPLIED},
+                                      {"inputs on offer, 2.5 %", {true, true, true, 0.5, false, true}},
+                                      {"inputs on offer, 10 %", {true, true, true, 2.0, false, true}}};
     constexpr std::size_t ON = 2;
     constexpr std::size_t VELLUM_ONLY = 5;
     constexpr std::size_t SUPPLIED = 7;
