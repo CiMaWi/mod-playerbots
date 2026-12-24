@@ -699,10 +699,13 @@ void TableCases()
         Check(FormatMembers({1, 22, 333}) == "1 22 333", "members: formatted");
         Check(ParseMembers("1 22 333") == std::vector<uint32_t>({1, 22, 333}), "members: parsed");
         Check(ParseMembers("  7\t8 ").has_value(), "members: spaces and tabs");
-        for (std::string_view const bad :
-             {"", "   ", "0", "1 0", "1 x", "1 -2", "+3", "1 1", "1 2 3 4 5 6", "4294967296", "1.5"})
+        for (std::string_view const bad : {"", "   ", "0", "1 0", "1 x", "1 -2", "+3", "1 1", "4294967296", "1.5"})
             Check(!ParseMembers(bad), "members: refuses '" + std::string(bad) + "'");
-        Check(FormatMembers({}).empty() && FormatMembers({1, 2, 3, 4, 5, 6}).empty(), "members: format refuses");
+        std::string crowd;
+        for (uint32_t const guid : GuidsOf(1, 41))
+            crowd += std::to_string(guid) + ' ';
+        Check(!ParseMembers(crowd), "members: refuses more than a raid");
+        Check(FormatMembers({}).empty() && FormatMembers(GuidsOf(1, 41)).empty(), "members: format refuses");
         Check(FormatMembers({4294967295u, 4294967294u, 4294967293u, 4294967292u, 4294967291u}).size() <=
                   MAX_MEMBERS_CHARS,
               "members: five widest guids fit the column");
@@ -1038,29 +1041,50 @@ void Search(std::uint64_t seed)
     Check(saves > 2000 && restarts > 200 && resumes > 50, "the search reached saves, restarts and resumes");
 }
 
-// WPE40: a stop during a raid: forty members do not fit the row yet (WPE43), so the raid ends no_record at the restart
+// WPE43: a stop during a raid: a run of forty is saved, its row's text holds the longest guids, and it resumes once all
+// are back; one missing at the wait ends it member_missing. A row of more than forty is none
 void RaidStop()
 {
     std::vector<uint32_t> members;
-    for (uint32_t guid = 1; guid <= 40; ++guid)
-        members.push_back(guid);
-    Record record;
-    record.asker = 1;
-    record.map = 409;
-    record.instance = 7;
-    record.members = members;
-    Check(FormatMembers(members).empty() && !Admissible(record), "a raid's row is not admissible yet");
+    for (uint32_t i = 0; i < 40; ++i)
+        members.push_back(4294967295u - i);
+
     Book book;
-    StartupResult const start = book.Startup(100, {record}, {{1, RUN_STEP, members}});
-    Check(Has(start.dropRows, 1) && Has(start.login, 1) && book.Find(1) && book.Find(1)->noRecord,
-          "its row goes and its members log in");
-    RestoreFacts facts;
+    Check(book.Start(1, 409, 7) && book.Prepare(100, 60).held.size() == 1, "raid: the stop holds the run");
+    RunFacts inside;
     for (uint32_t const guid : members)
-        facts.members.push_back({guid, true, true, 409, 7});
-    PassResult const pass =
-        book.Pass(101, [](uint32_t) { return RunFacts(); }, [&facts](uint32_t, Record const&) { return facts; }, WAIT);
-    Check(pass.acts.size() == 1 && pass.acts[0].act == Act::WalkOut && pass.acts[0].reason == EndReason::NoRecord,
-          "once they are online it ends no_record and they walk out");
+        inside.members.push_back({guid, true, true, 409, 7, false, false});
+    RunFacts fighting = inside;
+    fighting.members[39].combat = true;
+    Check(!Pass(book, 101, {{1, fighting}}).saved, "raid: the fortieth member's fight holds the save");
+    PassResult const saved = Pass(book, 102, {{1, inside}});
+    Record const* written = Written(saved, 1);
+    Check(written && written->kind == SaveKind::Settled && written->members == members, "raid: forty members saved");
+    if (!written)
+        return;
+    std::string const text = FormatMembers(written->members);
+    Check(text.size() == MAX_MEMBERS_CHARS - 1 && ParseMembers(text) == members && Admissible(*written),
+          "raid: the longest row comes back");
+
+    Record record = *written;
+    record.members = *ParseMembers(text);
+    for (bool const all : {true, false})
+    {
+        Book next;
+        StartupResult const start = next.Startup(200, {record}, {{1, RUN_STEP, members}});
+        Check(start.dropRows.empty() && Has(start.login, 1) && StateOf(next, 1) == State::Restoring,
+              "raid: its row restores");
+        RestoreFacts lacking = Matching(record);
+        lacking.members[39].online = false;
+        Check(Pass(next, 201, {}, {{1, lacking}}).acts.empty(), "raid: it waits for the fortieth member");
+        PassResult const pass = all ? Pass(next, 202) : Pass(next, 200 + WAIT, {}, {{1, lacking}});
+        Check(pass.acts.size() == 1 && (all ? pass.acts[0].act == Act::Resume && StateOf(next, 1) == State::Running
+                                            : pass.acts[0].reason == EndReason::MemberMissing),
+              all ? "raid: it resumes" : "raid: a member missing at the wait ends it");
+    }
+
+    record.members.push_back(1);
+    Check(FormatMembers(record.members).empty() && !Admissible(record), "raid: more than forty are no row");
 }
 
 // WPE40: whole evenings of a raid, in GroupPurposeMgr::Update's order: the driver's run end, the held ends, the

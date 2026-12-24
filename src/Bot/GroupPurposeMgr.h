@@ -112,6 +112,10 @@ public:
     // (step GroupPurposeRules::ALL_IN_STEP, which the once-a-second pass sets); RUN_STEP, saved and published, once.
     // False when the asker's party is not all in
     bool NoteRunStarted(uint32 asker);
+    // World thread (PvE development WPE43, mod-dungeon-clear): the driver resumed the run of the asker's purpose after
+    // a server stop, `elapsedSeconds` into it: a raid gets the running time it had left (ResumedDeadline), saved and
+    // published. A party keeps its deadline
+    void NoteRunResumed(uint32 asker, uint32 elapsedSeconds);
     // World thread (dungeons WD9c): a restored run that cannot go on ends its purpose `reason` (failed, or a leaving
     // row's stored end) as a run end does: held until no bot member stands in a dungeon, at the latest
     // Playerbots.Assembly.DungeonLeaveSeconds. False without a purpose or with an end already held

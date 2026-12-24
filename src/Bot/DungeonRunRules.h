@@ -26,9 +26,9 @@
 // are opaque here. The selftest dungeon-run-selftest.cpp compiles it.
 namespace DungeonRunRules
 {
-constexpr size_t MAX_MEMBERS = 5;
-constexpr size_t MAX_REASON_CHARS = 32;   // playerbots_dungeon_run.reason
-constexpr size_t MAX_MEMBERS_CHARS = 80;  // playerbots_dungeon_run.members
+constexpr size_t MAX_MEMBERS = 40;         // a raid (PvE development WPE43)
+constexpr size_t MAX_REASON_CHARS = 32;    // playerbots_dungeon_run.reason
+constexpr size_t MAX_MEMBERS_CHARS = 440;  // playerbots_dungeon_run.members: 40 guids of up to 10 digits
 
 enum class State : uint8_t
 {

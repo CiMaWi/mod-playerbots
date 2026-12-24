@@ -612,6 +612,9 @@ void RaidRules()
     // WPE40: the ends its driver does not bring
     uint32_t const due = 5000;
     Check(RaidEnds(36, 36, due, due - 1, false) == EndReason::None, "the least number, in time: it goes on");
+    Check(ResumedDeadline(5000, 100, 30) == 5070 && ResumedDeadline(5000, 100, 0) == 5100 &&
+              ResumedDeadline(5000, 100, 100) == 5000 && ResumedDeadline(5000, 100, 101) == 5000,
+          "WPE43: a resumed raid has the running time it had left at the stop");
     Check(RaidEnds(35, 36, due, due - 1, false) == EndReason::TooFew &&
               RaidEnds(35, 36, due, due - 1, true) == EndReason::None,
           "one fewer: it ends, after the fight");

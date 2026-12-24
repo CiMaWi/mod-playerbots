@@ -930,7 +930,8 @@ void GroupPurposeMgr::EndRaids(uint32 now)
     std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
     for (uint32 const asker : raids)
     {
-        if (_heldEnds.count(asker))
+        // WPE43: a raid on its way back from a server stop has its members offline; its restore judges it first
+        if (_heldEnds.count(asker) || DungeonRunMgr::Instance().AwaitsRestore(asker))
             continue;
         Purpose const* purpose = _book.ByAsker(asker);
         Group* group = purpose->group ? sGroupMgr->GetGroupByGUID(purpose->group) : nullptr;
@@ -1316,6 +1317,21 @@ bool GroupPurposeMgr::NoteRunStarted(uint32 asker)
     // The run is tracked for a stop (WD9c): its map and instance from a member inside
     DungeonRunMgr::Instance().NoteRunStarted(asker, purpose->group);
     return true;
+}
+
+void GroupPurposeMgr::NoteRunResumed(uint32 asker, uint32 elapsedSeconds)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::NoteRunResumed");
+    Purpose const* purpose = _book.ByAsker(asker);
+    if (!purpose || purpose->kind != Kind::Raid)
+        return;
+
+    uint32 const now = Now();
+    _book.SetDeadline(asker, ResumedDeadline(now, RAID_RUN_SECONDS, elapsedSeconds));
+    Save(*purpose);
+    Publish();
+    LOG_INFO("playerbots", "Group purpose: the raid run of {} (group {}) goes on after a stop, {} s to its deadline",
+             NameOf(asker), purpose->group, SecondsLeft(*purpose, now));
 }
 
 // World thread (dungeons WD9c): the restore's end of a run, held as a run end is (EndHeldRuns ends the purpose). No

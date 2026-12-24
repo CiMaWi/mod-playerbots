@@ -466,6 +466,13 @@ inline uint32_t RunSeconds(Kind kind, uint32_t dungeonSeconds)
     }
 }
 
+// PvE development WPE43: the deadline of a raid whose run resumed after a server stop. Its evening is running time, so
+// the stop does not count: what the run had left at the stop starts again now
+inline uint32_t ResumedDeadline(uint32_t now, uint32_t runSeconds, uint32_t elapsedSeconds)
+{
+    return now + (elapsedSeconds < runSeconds ? runSeconds - elapsedSeconds : 0);
+}
+
 // The members a party still needs to go on: more than half of what it set out with
 constexpr uint32_t LeastMembers(uint32_t party) { return party / 2 + 1; }
 
@@ -744,7 +751,8 @@ public:
     // has none or its party is not set out
     bool AllIn(uint32_t asker) { return Advance(asker, SET_OUT_STEP, ALL_IN_STEP); }
 
-    // PvE development WPE40: a fixture's shorter (or longer) time to the deadline. False for a purpose without one
+    // PvE development WPE40: a new deadline for a live purpose (a fixture's clock, a raid's resumed run). False for a
+    // purpose without one
     bool SetDeadline(uint32_t asker, uint32_t deadline)
     {
         auto const it = _byAsker.find(asker);

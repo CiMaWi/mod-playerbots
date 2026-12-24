@@ -76,6 +76,9 @@ public:
     // World thread (GroupPurposeMgr::EndRaid, PvE development WPE40): the purpose's own end stops its run, whose
     // members walk out; the end is held as after NoteRunEnded
     void StopRun(uint32 asker, GroupPurposeRules::EndReason end);
+    // World thread (GroupPurposeMgr::EndRaids, PvE development WPE43): the asker's run may still come back from a stop.
+    // Its members may be offline, so nothing else judges it yet; true for every asker before the first pass
+    bool AwaitsRestore(uint32 asker) const;
     // World thread (GroupPurposeMgr::EndPurpose, every end, ForgetBot too): the run goes, and its row
     void NotePurposeEnded(uint32 asker);
 

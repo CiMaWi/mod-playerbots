@@ -480,6 +480,14 @@ void DungeonRunMgr::StopRun(uint32 asker, GroupPurposeRules::EndReason end)
         _driver.stop(asker, GroupPurposeRules::EndWord(end).data());
 }
 
+bool DungeonRunMgr::AwaitsRestore(uint32 asker) const
+{
+    if (!_started)
+        return true;
+    Book::Run const* run = _book.Find(asker);
+    return run && run->state == State::Restoring;
+}
+
 void DungeonRunMgr::NotePurposeEnded(uint32 asker)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("DungeonRunMgr::NotePurposeEnded");
