@@ -62,8 +62,9 @@ constexpr float SCORE_ROUNDING = 0.0001f;
 constexpr float PVP_PHYSICAL_RESILIENCE_WEIGHT = 4.0f;
 constexpr float PVP_CASTER_RESILIENCE_WEIGHT = 1.7f;
 constexpr float PVP_STAMINA_FACTOR = 1.5f;
-// Against spell power: above it, so a caster takes penetration first, up to its goal
-constexpr float PVP_SPELL_PENETRATION_FACTOR = 1.25f;
+// Against spell power: a gem of it is worth more than a resilience gem with its socket bonus, so a caster takes
+// penetration first, up to its goal
+constexpr float PVP_SPELL_PENETRATION_FACTOR = 2.0f;
 // Per percent of run speed on boots: enough that no other enchant of the slot beats the usual eight percent
 constexpr float PVP_PHYSICAL_RUN_SPEED_WEIGHT = 5.0f;
 constexpr float PVP_CASTER_RUN_SPEED_WEIGHT = 3.0f;
