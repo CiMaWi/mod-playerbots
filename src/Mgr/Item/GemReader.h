@@ -12,6 +12,7 @@
 
 #include "Define.h"
 #include "GemRules.h"
+#include "UpkeepGearRules.h"
 
 class Item;
 class Player;
@@ -29,8 +30,10 @@ using Shares = std::array<float, GemRules::SOCKETS>;
 GemRules::Gem GemOf(ItemTemplate const* proto, uint32 enchantId, StatsWeightCalculator* calculator);
 // The gem a socket's enchant stands for; entry 0 when it holds none
 GemRules::Gem GemOfEnchant(uint32 enchantId, StatsWeightCalculator* calculator);
-// The gems on the bot's equipped pieces but the one in exceptSlot, as the core counts them for metas and caps
-GemRules::Body BodyOf(Player* bot, uint8 exceptSlot, StatsWeightCalculator* calculator);
+// The gems on the bot's equipped pieces but the one in exceptSlot, as the core counts them for metas and caps; of the
+// stored PvP set: on what the bot has on when it wears the set (VL22)
+GemRules::Body BodyOf(Player* bot, uint8 exceptSlot, StatsWeightCalculator* calculator,
+                      UpkeepGear::Body gear = UpkeepGear::Body::Worn);
 // A piece's sockets, its gems and the rest of its worth (the template and permanent enchant, the socket bonus)
 GemRules::Piece PieceOf(Item const* item, StatsWeightCalculator& calculator);
 // The share of each socket's gem that the piece's score counts (GemRules::Activation): 1, a meta gem's by its condition
@@ -56,9 +59,11 @@ struct Socketing
     std::array<Item*, GemRules::SOCKETS> gems{};
     float gain = 0.0f;
 };
-Socketing Best(Player* bot, Held const& held, StatsWeightCalculator& calculator);
+Socketing Best(Player* bot, Held const& held, StatsWeightCalculator& calculator,
+               UpkeepGear::Body gear = UpkeepGear::Body::Worn);
 
-// The worn pieces with sockets, each with the rest of the body, read once for many gems (the visit's listed gems)
+// The worn pieces with sockets, or the stored PvP set's (VL22), each with the rest of the body, read once for many gems
+// (the visit's listed gems)
 struct Worn
 {
     std::vector<Item*> items;
@@ -66,18 +71,18 @@ struct Worn
     std::vector<GemRules::Piece> pieces;
     std::vector<GemRules::Body> bodies;
 };
-Worn WornOf(Player* bot, StatsWeightCalculator& calculator);
+Worn WornOf(Player* bot, StatsWeightCalculator& calculator, UpkeepGear::Body gear = UpkeepGear::Body::Worn);
 // What one gem of the entry gains on the worn piece it gains most on (the auction line's and the vendor's worth of a
 // listed gem, WI22d); piece null when it gains nothing or the bot may not use it
 Socketing GainOf(Player* bot, Worn const& worn, ItemTemplate const* proto, StatsWeightCalculator& calculator);
-// Whether the gem fits a socket of a worn piece at all (a held gem that does not is no keep)
+// Whether the gem fits a socket of a worn or stored piece at all (a held gem that does not is no keep)
 bool FitsWorn(Player* bot, GemRules::Gem const& gem);
-// Whether one of these gems would go into a worn piece now: the bags keep it until the buff tick sockets it
+// Whether one of these gems would go into a worn or stored piece now: the bags keep it until the buff tick sockets it
 bool WouldSocket(Player* bot, ItemTemplate const* proto);
-// What a socket added to the worn piece gains with these candidates (GemRules::SocketGain; item-use WI22e): the
-// buckle's and a blacksmith's socket are worth the best gem the bot holds or would buy for it
-float SocketGainOf(Player* bot, Item const* item, std::vector<GemRules::Gem> const& candidates,
-                   StatsWeightCalculator& calculator);
+// What a socket added to the body's piece in the slot gains with these candidates (GemRules::SocketGain; item-use
+// WI22e): the buckle's and a blacksmith's socket are worth the best gem the bot holds or would buy for it
+float SocketGainOf(Player* bot, Item const* item, uint8 slot, std::vector<GemRules::Gem> const& candidates,
+                   StatsWeightCalculator& calculator, UpkeepGear::Body gear = UpkeepGear::Body::Worn);
 }  // namespace GemReader
 
 #endif
