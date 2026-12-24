@@ -102,7 +102,7 @@ void TestOpening()
     miners.MineHands = 2;
     Check(Find(Tasks(Army(40, {0, 0}), Opening(), miners), TaskKind::Take, Alterac::MINE), "with hands, some do");
     Task const* const captain = Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN);
-    Check(captain && captain->Wanted == 13 && captain->Fits.size() == 4, "a third goes for the captain, with healers");
+    Check(captain && captain->Wanted == 20 && captain->Fits.size() == 4, "half goes for the captain, with healers");
     Check(Find(tasks, TaskKind::Take, FIRST_TOWER) && Find(tasks, TaskKind::Take, FIRST_TOWER + 1) &&
               !Find(tasks, TaskKind::Take, FIRST_TOWER + 2),
           "two of their places at a time");
@@ -305,9 +305,11 @@ void TestCaptain()
 {
     Alterac::Field field = Opening();
     field.CaptainRally = {1050, 150};
+    Alterac::Rules thirteen;
+    thirteen.CaptainHands = 13;
     auto const goal = [&](SideState const& state)
     {
-        std::vector<Task> const tasks = Tasks(state, field);
+        std::vector<Task> const tasks = Tasks(state, field, thirteen);
         Task const* const captain = Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN);
         return captain ? std::optional<Point>(captain->At) : std::nullopt;
     };
