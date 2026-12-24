@@ -554,6 +554,9 @@ void TestFlags()
         board.Rules.MostForFlag = 5;
         CheckState(board, "Guard ST 1, Guard BS 1, Guard FA 1, Guard LM 1, Recover flag 9, Reserve 2",
                    "with one the others stay near the towers");
+        board.Rules.MostForFlag = 3;
+        CheckState(board, "Guard ST 1, Guard BS 1, Guard FA 1, Guard LM 1, Recover flag 7, Reserve 4",
+                   "a limit below a group's size still sends that many");
     }
     {
         // Eleven bots and four persons who stand idle at the base
@@ -639,6 +642,38 @@ void Walk(Board& board, std::vector<Task> const& tasks, std::vector<int> const& 
         }
     }
     board.State.NowMs += static_cast<uint32_t>(seconds * SECOND);
+}
+
+// Eye: four persons stand idle; the tasks stay as they are from pass to pass, wherever that is
+void TestIdlePersons()
+{
+    for (Point const& at : {BASE, AT[ST], AT[BS], AT[FA], EYE_FLAG})
+        for (int const middle : {9, 11})
+        {
+            Board board;
+            board.State.Places.pop_back();
+            board.State.Flags = {{Side::Nobody, FlagState::Dropped, EYE_FLAG}};
+            board.Rules.AssaultSeconds = 0.0f;
+            board.Rules.PlacesForFlag = 4;
+            board.Rules.QuietGuards = 1;
+            board.Rules.GoesOn = true;
+            board.Rules.RestForFlag = true;
+            board.Own({ST, BS, FA}).Put(4, at).Put(1, AT[ST]).Put(middle, AT[BS]).Put(1, AT[FA]);
+            for (size_t i = 0; i < 4; ++i)
+                board.State.Members[i].Human = true;
+
+            std::string first;
+            for (int pass = 0; pass < 4; ++pass)
+            {
+                std::vector<Task> tasks;
+                Pass(board, tasks);
+                std::string const text = Text(tasks) + "; to the tower " + std::to_string(CountAt(board, LM, true));
+                if (!pass)
+                    first = text;
+                Check(text == first, "idle persons change no task: " + text + ", first " + first);
+            }
+            Check(CountAt(board, LM, true) >= 4, "and cost the tower's group none of its bots: " + first);
+        }
 }
 
 void TestSequence()
@@ -1375,6 +1410,7 @@ int main()
     TestPlaces();
     TestLosses();
     TestFlags();
+    TestIdlePersons();
     TestSequence();
     TestStill();
     TestPeople();

@@ -531,7 +531,8 @@ private:
             // A person who has no task cannot be sent: counted for the flag it would cost a place its bots
             int const bots = std::max(left - IdlePersons(), 0);
             int const goers = _rules.MostForFlag ? std::min<int>(bots, _rules.MostForFlag) : bots;
-            if (_rules.RestForFlag && SendForFlag(goers))
+            // Too few would only fall one by one
+            if (_rules.RestForFlag && (bots >= _rules.GroupLeast || _small) && SendForFlag(goers))
             {
                 if (left > goers)
                     AddReserve(Centre(), left - goers);
@@ -542,16 +543,44 @@ private:
         }
     }
 
+    // Persons who fill none of the tasks so far and do not stand by the flag. Counted from where they are, not from
+    // what they hold: that comes from the last pass, and the tasks would change with every one
     int IdlePersons() const
     {
-        return static_cast<int>(std::count_if(_state.Members.begin(), _state.Members.end(), [](Member const& member)
-                                              { return member.Human && !member.Led && !member.Holds; }));
+        std::vector<int> open;
+        for (Task const& task : _tasks)
+            open.push_back(task.Wanted);
+
+        int idle = 0;
+        for (Member const& member : _state.Members)
+            if (member.Human && !member.Led && !(member.Alive && FillsOne(member, open)))
+                ++idle;
+        return idle;
     }
 
-    // With a place to bring it to; too few would only fall one by one
+    bool FillsOne(Member const& person, std::vector<int>& open) const
+    {
+        for (size_t t = 0; t < _tasks.size(); ++t)
+        {
+            bool const there = !person.Passing && Straight(person.At, _tasks[t].At) <= AT_PLACE;
+            bool const onTheWay = person.Heading != NO_PLACE && person.Heading == _tasks[t].Key.Place;
+            if (open[t] > 0 && (there || onTheWay))
+            {
+                --open[t];
+                return true;
+            }
+        }
+        return std::any_of(_state.Flags.begin(), _state.Flags.end(),
+                           [&](Flag const& flag) {
+                               return flag.Owner == Side::Nobody && !person.Passing &&
+                                      Straight(person.At, flag.At) <= AT_PLACE;
+                           });
+    }
+
+    // With a place to bring it to
     bool SendForFlag(int hands)
     {
-        if (!_held || hands < 1 || (hands < _rules.GroupLeast && !_small))
+        if (!_held || hands < 1)
             return false;
 
         for (Flag const& flag : _state.Flags)
