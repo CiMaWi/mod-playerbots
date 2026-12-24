@@ -286,12 +286,19 @@ inline bool TrinketFits(std::array<bool, SWAP_SLOTS> const& ccBreakAt, bool ccBr
     return ccBreak ? ccBreakAt[slot] || !other : !ccBreakAt[slot] || other;
 }
 
+// No trinket slot of the set holds the trinket that frees from control: an offer of it is bought whatever its stats
+inline bool FirstBreaker(std::array<bool, SWAP_SLOTS> const& ccBreakAt, BuyOffer const& offer)
+{
+    return offer.ccBreak && !ccBreakAt[SWAP_TRINKET1] && !ccBreakAt[SWAP_TRINKET2];
+}
+
 inline bool TwoHander(uint8_t invType) { return invType == SWAP_INVTYPE_TWO_HAND; }
 }  // namespace BuyDetail
 
 // The picks of one bot over the offers, `margin` the swap's margin. Pure: the same inputs give the same picks.
 // Static checks first (usable, level, step, reputation, rating, the margin against the best slot), then the offers by
-// gain (largest first, ties: the lower gold, then honor + arena points, then the entry), each paid from what the
+// gain (the trinket that frees from control first while the set has none, whatever its stats; then the largest, ties:
+// the lower gold, then honor + arena points, then the entry), each paid from what the
 // earlier picks left, one pick per slot, a ring or trinket on the weaker of its two slots
 inline BuyPick PickBuys(BuyBot const& bot, std::vector<BuyOffer> const& offers, float margin = SWAP_MARGIN)
 {
@@ -334,7 +341,7 @@ inline BuyPick PickBuys(BuyBot const& bot, std::vector<BuyOffer> const& offers, 
                     continue;
 
                 float const replaced = BuyDetail::ReplacedScore(bot, offer, slot);
-                if (BuyBeats(offer.score, replaced, margin))
+                if (BuyDetail::FirstBreaker(ccBreakAt, offer) || BuyBeats(offer.score, replaced, margin))
                 {
                     if (!beats || offer.score - replaced > best)
                     {
@@ -355,8 +362,12 @@ inline BuyPick PickBuys(BuyBot const& bot, std::vector<BuyOffer> const& offers, 
     }
 
     std::sort(candidates.begin(), candidates.end(),
-              [&offers](Candidate const& a, Candidate const& b)
+              [&offers, &ccBreakAt](Candidate const& a, Candidate const& b)
               {
+                  bool const breakerA = BuyDetail::FirstBreaker(ccBreakAt, offers[a.offer]);
+                  if (breakerA != BuyDetail::FirstBreaker(ccBreakAt, offers[b.offer]))
+                      return breakerA;
+
                   if (a.gain != b.gain)
                       return a.gain > b.gain;
 
@@ -433,7 +444,7 @@ inline BuyPick PickBuys(BuyBot const& bot, std::vector<BuyOffer> const& offers, 
             }
 
             float const replaced = BuyDetail::ReplacedScore(bot, offer, slot);
-            if (!BuyBeats(offer.score, replaced, margin))
+            if (!BuyDetail::FirstBreaker(ccBreakAt, offer) && !BuyBeats(offer.score, replaced, margin))
             {
                 refusal = BuySkip::BelowThreshold;
                 continue;
