@@ -37,6 +37,9 @@ constexpr uint16 RIDES = 75;                               // the riding skill
 constexpr uint16 RIDES_FAST = 150;
 constexpr float RIDE_SPEED = RUN_SPEED * 1.6f;
 constexpr float FAST_RIDE_SPEED = RUN_SPEED * 2.0f;
+constexpr float RUN_FORM_SPEED = RUN_SPEED * 1.4f;
+constexpr uint32 TRAVEL_FORM = 783;
+constexpr uint32 GHOST_WOLF = 2645;
 
 constexpr std::array<std::string_view, static_cast<size_t>(TaskKind::Count)> TASK_WORDS = {
     "guard",   "relieve", "take", "hold",   "carry",      "escort",     "recover",
@@ -94,9 +97,48 @@ uint16 ClassAbilities(uint8 playerClass)
     }
 }
 
+// What the class only learns later than a battleground takes it
+uint16 AbilitiesToCome(uint8 playerClass, uint8 level)
+{
+    constexpr uint8 shieldBash = 12;
+    constexpr uint8 kick = 12;
+    constexpr uint8 runForm = 16;
+    constexpr uint8 windShear = 16;
+    constexpr uint8 handOfFreedom = 18;
+    constexpr uint8 dispelMagic = 18;
+    constexpr uint8 freezingTrap = 20;
+    constexpr uint8 cripplingPoison = 20;
+    constexpr uint8 catForm = 20;
+    constexpr uint8 counterspell = 24;
+    constexpr uint8 curseOfExhaustion = 30;
+    switch (playerClass)
+    {
+        case CLASS_WARRIOR:
+            return level < shieldBash ? ABILITY_INTERRUPTS : 0;
+        case CLASS_PALADIN:
+            return level < handOfFreedom ? ABILITY_FREES : 0;
+        case CLASS_PRIEST:
+            return level < dispelMagic ? ABILITY_FREES : 0;
+        case CLASS_SHAMAN:
+            return (level < runForm ? ABILITY_QUICK : 0) | (level < windShear ? ABILITY_INTERRUPTS : 0);
+        case CLASS_HUNTER:
+            return level < freezingTrap ? ABILITY_CONTROLS : 0;
+        case CLASS_ROGUE:
+            return (level < kick ? ABILITY_INTERRUPTS : 0) | (level < cripplingPoison ? ABILITY_SLOWS : 0);
+        case CLASS_MAGE:
+            return level < counterspell ? ABILITY_INTERRUPTS : 0;
+        case CLASS_WARLOCK:
+            return level < curseOfExhaustion ? ABILITY_SLOWS : 0;
+        case CLASS_DRUID:
+            return (level < runForm ? ABILITY_QUICK : 0) | (level < catForm ? ABILITY_STEALTH : 0);
+        default:
+            return 0;
+    }
+}
+
 uint16 AbilitiesOf(Player* player)
 {
-    uint16 abilities = ClassAbilities(player->getClass());
+    uint16 abilities = ClassAbilities(player->getClass()) & ~AbilitiesToCome(player->getClass(), player->GetLevel());
     if (PlayerbotAI::IsHeal(player, true))
         abilities |= ABILITY_HEALER;
     else if (PlayerbotAI::IsTank(player, true))
@@ -111,6 +153,8 @@ uint16 AbilitiesOf(Player* player)
 float SpeedOf(Player const* player)
 {
     uint16 const riding = player->GetSkillValue(SKILL_RIDING);
+    if (riding < RIDES && (player->HasSpell(TRAVEL_FORM) || player->HasSpell(GHOST_WOLF)))
+        return RUN_FORM_SPEED;
     return riding >= RIDES_FAST ? FAST_RIDE_SPEED : riding >= RIDES ? RIDE_SPEED : RUN_SPEED;
 }
 
@@ -673,6 +717,13 @@ void SidePlan::See(Player* member, GuidVector const& enemies)
             seen.push_back({guid.GetRawValue(), {enemy->GetPositionX(), enemy->GetPositionY()}});
     std::lock_guard<std::mutex> const lock(side.SightingLock);
     side.Sightings.See(it->first, seen, nowMs);
+}
+
+bool SidePlan::IsLookDue(Player const* member) const
+{
+    OneSide const& side = _sides[member->GetBgTeamId()];
+    auto const it = side.Holders.find(IdOf(member));
+    return !side.Off && it != side.Holders.end() && getMSTime() - it->second.SeenMs >= SEE_MS;
 }
 
 void SidePlan::Fell(Player const* killer, Player const* killed)

@@ -3977,6 +3977,14 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
             : CombatRecord::Press{};
 
     DispelFacts::Seen const dispels = DispelFacts::See(this, spellInfo, target);
+    // The form a bot ran in ends with a cast it does not allow, as a player's does, if the cast goes without it
+    if (CheckMountStateAction::InRunForm(bot) && spellInfo->CheckShapeshift(bot->GetShapeshiftForm()) != SPELL_CAST_OK)
+    {
+        Spell probe(bot, spellInfo, TRIGGERED_IGNORE_SHAPESHIFT);
+        probe.m_targets = targets;
+        if (probe.CheckCast(true) == SPELL_CAST_OK)
+            RemoveShapeshift();
+    }
     SpellCastResult result = spell->prepare(&targets);
 
     if (result != SPELL_CAST_OK)

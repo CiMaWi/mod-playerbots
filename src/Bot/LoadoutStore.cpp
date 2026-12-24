@@ -673,6 +673,25 @@ std::string Add(Player* bot, uint8 set, uint8 key, Item* item, Batch* batch)
     return Run(bot, batch, [&](Batch& b) { return AddBody(b, bot, set, key, item); });
 }
 
+bool SaveItem(Player* bot, uint8 set, uint8 key, Batch* batch)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("LoadoutStore::SaveItem");
+    Item* const item = StoredItem(bot, set, key);
+    if (!item)
+        return false;
+
+    Run(bot, batch,
+        [&](Batch& b)
+        {
+            // as AddBody: the owner's save must not write an inventory row for it
+            item->RemoveFromUpdateQueueOf(bot);
+            item->SaveToDB(b.writes->chars);
+            ++b.writes->charCount;
+            return std::string();
+        });
+    return true;
+}
+
 std::string Discard(Player* bot, uint8 set, uint8 key, Batch* batch)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("LoadoutStore::Discard");
