@@ -115,6 +115,7 @@
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
 #include "PetCast.h"
+#include "PetRules.h"
 #include "PetsAction.h"
 #include "Player.h"
 #include "PlayerTargetPick.h"
@@ -2339,6 +2340,8 @@ void PlayerbotAI::ChangeEngineOnCombat()
     NewRpgDoFishAction::OnCombat(this);
     // The steering layer's fight source steps while the fight lasts (CF13c, PHASES-D-E.md FP1)
     Steering::BeginFight(this);
+    // A respawned creature keeps its GUID
+    aiObjectContext->GetValue<PetRules::SentOrder>("pet attack order")->Reset();
 
     if (HasStrategy("wait for attack", BOT_STATE_COMBAT))
         aiObjectContext->GetValue<time_t>("combat start time")->Set(GetEpochTime().count());
@@ -3817,6 +3820,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
             if (tactics->turnState && tactics->turnState->Active())
             {
                 TacticHooks::NoteTurnWait(*tactics, target);
+                CombatRecord::NoteCastWait(this, "facing");
                 SetNextCheckDelay(sPlayerbotAIConfig.NaturalFacing.CastRetryMs);
                 LookAgainIn(sPlayerbotAIConfig.NaturalFacing.CastRetryMs);
             }
@@ -3936,6 +3940,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         // bot->StopMoving();
         // FP5 (CF13c): refused only because the bot moves; inside its role's reach the fight source holds it
         // REFUSED_HOLD_MS so the next check casts, outside it the bot keeps walking (the rule decides)
+        CombatRecord::NoteCastWait(this, bot->isMoving() ? "moving" : "walk_first");
         Steering::FightMoveRefused(this, spellInfo);
         SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
         delete spell;
@@ -4241,6 +4246,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
         Steering::MoveBreaks(spellInfo, spellInfo->CalcCastTime(bot)))
     {
         // bot->StopMoving();
+        CombatRecord::NoteCastWait(this, bot->isMoving() ? "moving" : "walk_first");
         Steering::FightMoveRefused(this, spellInfo);  // FP5 (CF13c), as the unit cast's wait; CF.122 as there
         SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
         delete spell;
@@ -6768,32 +6774,6 @@ uint32 PlayerbotAI::ComputeReactDelay()
     // Out of combat and outside a match, every bot checks every 1.5 to 4.5 s, resting or not: a fallback, since events,
     // the end of a move and STEP_CHECK_MS wake it. As often as the average bot when skill still stretched it (VS12)
     return base * urand(15, 45);
-}
-
-void PlayerbotAI::PetFollow()
-{
-    Pet* pet = bot->GetPet();
-    if (!pet)
-        return;
-    pet->AttackStop();
-    pet->CastStop();
-    pet->ClearInPetCombat();
-    pet->GetMotionMaster()->MoveFollow(bot, PET_FOLLOW_DIST, pet->GetFollowAngle());
-    if (pet->ToPet())
-        pet->ToPet()->ClearCastWhenWillAvailable();
-    CharmInfo* charmInfo = pet->GetCharmInfo();
-    if (!charmInfo)
-        return;
-    charmInfo->SetCommandState(COMMAND_FOLLOW);
-
-    charmInfo->SetIsCommandAttack(false);
-    charmInfo->SetIsAtStay(false);
-    charmInfo->SetIsReturning(true);
-    charmInfo->SetIsCommandFollow(true);
-    charmInfo->SetIsFollowing(false);
-    charmInfo->RemoveStayPosition();
-    charmInfo->SetForcedSpell(0);
-    charmInfo->SetForcedTargetGUID();
 }
 
 float PlayerbotAI::GetItemScoreMultiplier(ItemQualities quality)

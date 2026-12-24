@@ -48,7 +48,7 @@ struct Goal
     std::uint16_t homeRating{0};
     // NQ25: a training goal's trainer, the creature the journey was priced to (its spawn is `place`): the errand's
     // first stop
-    std::uint32_t trainerEntry{0};
+    std::uint32_t trainerEntry{0};  // the class trainer's creature, the rune trip's runeforge
     // NQ33: the copper the trip needs (a bag's offer price, the cheapest repair); 0 = none, gold never lifts its hold
     std::uint32_t price{0};
     // Groups and guilds WS3a, WS3b: an EliteQuest goal's request (EliteOffer): the members it lacks, the band's middle

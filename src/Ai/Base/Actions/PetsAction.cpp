@@ -639,6 +639,9 @@ bool PetAttackAction::Execute(Event /*event*/)
         bot->GetSession()->HandlePetActionHelper(unit, unit->GetGUID(), COMMAND_ATTACK, ACT_COMMAND, target->GetGUID());
         attacks |= unit->GetVictim() == target;
     }
+    if (attacks)
+        context->GetValue<PetRules::SentOrder>("pet attack order")
+            ->Set({target->GetGUID().GetRawValue(), pet->GetGUID().GetRawValue()});
     return attacks;
 }
 

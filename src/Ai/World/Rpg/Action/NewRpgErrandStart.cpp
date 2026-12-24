@@ -608,7 +608,8 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     // A map without a vendor that trades with the bot still has its trainers (WU12 NOTE 4): a due class training, a
     // riding rank or a weapon skill to learn plans its trainer trip
     bool const trainerWanted = index && ((trainingDue && training->trainer) || (riding && riding->trainer) ||
-                                         (weapon && weapon->trainer) || (professionDue && profession->trainer));
+                                         (weapon && weapon->trainer) || (professionDue && profession->trainer)) ||
+                               order.forge;
     // A trip for the mail or the bank needs no vendor either (WB8b)
     bool const bankMailWanted =
         !botAI->HasGameClientMaster() && (BankMail::ErrandWaits(botAI->bankMail, bot->GetLevel(),
@@ -839,7 +840,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     std::optional<NewRpgInfo::ErrandStop> const spot = OrderedSpot(botAI, *indexes, order);
     if (spot)
     {
-        request.OrderedEntry = order.trainer ? order.trainer : order.vendor;
+        request.OrderedEntry = order.trainer ? order.trainer : order.forge ? order.forge : order.vendor;
         request.OrderedPlace = {spot->pos.GetMapId(), spot->pos.GetPositionX(), spot->pos.GetPositionY(),
                                 spot->pos.GetPositionZ()};
     }
@@ -949,8 +950,14 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     }
 
     // An order is not refused by worth (planning 3.19 (7)): the vendor it names is on the trip
-    bool const ordered = OrderedStop(order, spot, plan.BeforeOrdered, stops);
-    anyVendor = (ordered && !order.trainer) || anyVendor;
+    bool ordered = OrderedStop(order, spot, plan.BeforeOrdered, stops);
+    // A weapon without its rune: the order's forge, else one beside a stop (the ordered trainer's among them)
+    if (!order.forge || spot)
+        ordered = (PlaceForgeStop(botAI, *indexes, index.get(), training, order.forge ? spot : std::nullopt,
+                                  plan.BeforeOrdered, stops) &&
+                   order.forge) ||
+                  ordered;
+    anyVendor = (ordered && !order.trainer && !order.forge) || anyVendor;
     anyTrainer = (ordered && order.trainer) || anyTrainer;
     // The world log's decision row: the sellable stacks and free slots, the trip's stops and errands it weighed
     WorldLogFormat::Alternatives weighed;
@@ -959,9 +966,9 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                    {"free_slots", static_cast<float>(snapshot.FreeSlots)},
                    {"stops", static_cast<float>(stops.size())},
                    {"errands", static_cast<float>(errandCount)}};
-    // NQ25: the planner named a class trainer and none could be placed (its spawn refused): no trip without it, the
-    // planner's own fallback follows
-    if (order.trainer && !ordered)
+    // NQ25: the planner named a class trainer or a runeforge and none could be placed (its spawn refused): no trip
+    // without it, the planner's own fallback follows
+    if ((order.trainer || order.forge) && !ordered)
     {
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "skip", "no_stop", 0.0f, weighed);
         return false;
@@ -985,7 +992,8 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     // The trip's row names the vendor, else the trainer, else its first errand (turn_in, mail, bank_withdraw)
     char const* tripWord = anyVendor ? "vendor" : "trainer";
     if (!anyVendor && !anyTrainer)
-        tripWord = plan.Stops.front().Errands.empty()
+        tripWord = order.forge || plan.Stops.empty() ? "rune"
+                   : plan.Stops.front().Errands.empty()
                        ? "turn_in"
                        : WorldTravel::ErrandKindName(plan.Stops.front().Errands.front().Kind);
     RpgStatus::Start(botAI, RpgStatus::ErrandTrip(std::move(stops), bot->GetMoney()), order.word);

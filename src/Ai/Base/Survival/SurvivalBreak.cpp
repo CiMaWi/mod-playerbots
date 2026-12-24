@@ -15,6 +15,7 @@
 #include "Awareness.h"
 #include "BotTactics.h"
 #include "BreakRules.h"
+#include "CastPayNow.h"
 #include "GenericSpellActions.h"
 #include "GroupClaimsBot.h"
 #include "ItemUsable.h"
@@ -179,17 +180,6 @@ bool HeldBack(Player const* bot, uint32 spellId)
            bot->GetSpellHistory()->IsSchoolLocked(info->GetSchoolMask());
 }
 
-namespace
-{
-// An aura on the bot that forbids the tool on itself for now: weakened soul, forbearance, hypothermia
-bool Barred(Player const* bot, uint32 spellId)
-{
-    SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
-    return info && ((info->ExcludeCasterAuraSpell && bot->HasAura(info->ExcludeCasterAuraSpell)) ||
-                    (info->ExcludeTargetAuraSpell && bot->HasAura(info->ExcludeTargetAuraSpell)));
-}
-}  // namespace
-
 Answers ReadyAnswers(PlayerbotAI* botAI, uint32 hold, uint32 holdSpellId)
 {
     Player* const bot = botAI->GetBot();
@@ -220,7 +210,8 @@ Answers ReadyAnswers(PlayerbotAI* botAI, uint32 hold, uint32 holdSpellId)
             continue;
         }
         AnswerRules::Tool const tool = ToolOf(spellId);
-        if (tool.kind == AnswerRules::Kind::None || !AnswerRules::Fits(tool, physicalShare) || Barred(bot, spellId))
+        if (tool.kind == AnswerRules::Kind::None || !AnswerRules::Fits(tool, physicalShare) ||
+            AuraBarsCast(bot, sSpellMgr->GetSpellInfo(spellId)))
             continue;
         held.selfAnswer = true;
         if (!held.selfTool && tool.instant && WorksIn(bot, spellId, hold, holdSpellId))

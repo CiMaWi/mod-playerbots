@@ -32,7 +32,8 @@ enum class CastRefusal : std::uint8_t
     Impossible,
     PowerGate,
     Reagents,
-    Held  // CF.169 (1): an area at its own centre holds a unit under a control damage breaks, a free enemy alive
+    Held  // CF.169 (1): an area at its own centre holds a unit under a control damage breaks, a free enemy alive; or an
+          // attack's area holds an idle creature (KD.7)
 };
 
 // What a gate waits for or a cast lacks (CF.77; INTERFACE §3.1, Recover names one): the core's Powers values first

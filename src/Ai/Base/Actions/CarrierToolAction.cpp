@@ -9,6 +9,7 @@
 #include <array>
 #include <string_view>
 
+#include "CastSource.h"
 #include "Playerbots.h"
 #include "PvpTriggers.h"
 #include "SideTypes.h"
@@ -91,6 +92,7 @@ char const* CarrierToolAction::FindTool(bool isFar)
     bool const moves = bot->isMoving();
     // A cat that dashes is faster as it is
     bool const runs = moves && isFar && !botAI->HasAura("dash", bot);
+    CastSourceScope const castSource(botAI, ESCAPE_PRESS_SOURCE);  // every tool saves the carrier or gets it on
     for (auto const& [ofClass, spell, use, belowHealth] : TOOLS)
     {
         bool const fits = (use == When::Running && runs) || (use == When::Chased && closed && moves) ||
@@ -115,4 +117,8 @@ bool CarrierToolAction::isUseful()
     return _tool;
 }
 
-bool CarrierToolAction::Execute(Event /*event*/) { return _tool && botAI->CastSpell(_tool, bot); }
+bool CarrierToolAction::Execute(Event /*event*/)
+{
+    CastSourceScope const castSource(botAI, ESCAPE_PRESS_SOURCE);
+    return _tool && botAI->CastSpell(_tool, bot);
+}

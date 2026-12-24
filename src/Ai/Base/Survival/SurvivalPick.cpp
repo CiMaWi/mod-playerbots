@@ -15,6 +15,7 @@
 #include "AiObjectContext.h"
 #include "ArenaStart.h"
 #include "Battleground.h"
+#include "CastSource.h"
 #include "GenericSpellActions.h"
 #include "ItemUsable.h"
 #include "Live.h"
@@ -272,8 +273,10 @@ Pick Choose(PlayerbotAI* botAI)
         if (!due || !due->Live())
             continue;
         Unit* const target = tool.kind == AnswerRules::Kind::Control ? cast->GetTarget() : bot;
+        CastSourceScope const castSource(botAI, due->getName());
         if (!target || !botAI->CanCastSpell(spellId, target))
             continue;
+        pick.source = due->getName();
         pick.spellId = spellId;
         pick.target = target->GetGUID();
         pick.reason = row.action;
