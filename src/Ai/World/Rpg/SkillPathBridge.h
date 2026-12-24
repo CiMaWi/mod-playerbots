@@ -274,6 +274,17 @@ inline UpkeepNeeds::NeedRates WithPath(UpkeepNeeds::NeedRates rates, SkillPath::
     return rates;
 }
 
+// WPC49: the upkeep index's vendor offers ask no side. A recipe item no vendor of the bot's side sells is the auction
+// line's alone: a vendor's need would hold gold for a buy that never happens
+inline UpkeepNeeds::NeedRates WithPath(UpkeepNeeds::NeedRates rates, SkillPath::Path const& path,
+                                       Recipes::RecipeIndex const& index, std::uint8_t side)
+{
+    rates = WithPath(rates, path);
+    std::erase_if(rates.pathPurchases, [&index, side](UpkeepNeeds::PathPurchase const& purchase)
+                  { return purchase.item && !index.ShopsToSide(purchase.item, side); });
+    return rates;
+}
+
 constexpr std::uint32_t FIRST_CAP = 75;  // a new profession's cap before its first rank
 
 // A profession weighed from its first point, as if the bot had just learned it, beside the skills it holds (their
@@ -617,7 +628,7 @@ inline Computed Compute(Snapshot const& snapshot, Planner::UpkeepIndex const& up
     computed.path.second = SecondOf(snapshot, bot, ShortOfGold(snapshot, computed.needs, rates.earnCopperPerMinute),
                                     rates.gathererLevel, world);
     Clock::time_point const weighed = Clock::now();
-    computed.needs = UpkeepNeeds::ComputeNeeds(snapshot, upkeep, WithPath(base, computed.path));
+    computed.needs = UpkeepNeeds::ComputeNeeds(snapshot, upkeep, WithPath(base, computed.path, world.index, bot.side));
     computed.needsMicros = micros(started, needed) + micros(weighed, Clock::now());
     computed.weighMicros = micros(needed, weighed);
     return computed;

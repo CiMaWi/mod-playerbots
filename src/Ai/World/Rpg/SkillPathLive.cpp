@@ -608,8 +608,10 @@ std::shared_ptr<SkillPath::Path const> NeedsWithPath(Snapshot const& snapshot, U
 void AddKeptPath(PlayerbotAI* botAI, UpkeepNeeds::NeedRates& rates)
 {
     GoalApply::BotGoals const* goals = botAI ? botAI->planner.goals.get() : nullptr;
-    if (goals && goals->path)
-        rates = SkillPathBridge::WithPath(rates, *goals->path);
+    std::shared_ptr<Recipes::RecipeIndex const> const recipes = CurrentRecipeIndex();
+    if (goals && goals->path && recipes)
+        rates =
+            SkillPathBridge::WithPath(rates, *goals->path, *recipes, Materials::SideBit(botAI->GetBot()->GetTeamId()));
 }
 
 void TakeSecondChoice(PlayerbotAI* botAI, Player* bot, SkillPath::Path const* before, SkillPath::Path const& path)

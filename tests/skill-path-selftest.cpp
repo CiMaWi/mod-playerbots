@@ -1403,6 +1403,16 @@ void CheckSidesAndRanks()
     Check(!run(later, ALLIANCE, 0, guess).first && run(earlier, ALLIANCE, 0, guess - 5).first == PRICE &&
               run(RecipeSource{PATTERN, 1, PRICE, 1}, ALLIANCE, 0, guess).first == PRICE,
           "WPC49: not offered below the item's rank, offered from it (control: rank ignored, offered at the guess)");
+
+    // the upkeep needs: the other side's vendor gets no need for the pattern, a trainer's recipe keeps its own
+    World shop = HandWorld();
+    shop.recipes[5].items = {alliance};
+    RecipeIndex const sold = shop.Index();
+    Path buys;
+    buys.needs = {{StepKind::Learn, R_HELM, PRICE, PATTERN}, {StepKind::Learn, R_BRACERS, PRICE, 0}};
+    auto const needsOf = [&](std::uint8_t side)
+    { return SkillPathBridge::WithPath({}, buys, sold, side).pathPurchases.size(); };
+    Check(needsOf(ALLIANCE) == 2 && needsOf(HORDE) == 1, "WPC49: no vendor's need for a pattern the side is not sold");
 }
 
 // WPC41 (WPC.41): "a vendor sells it" means this bot can buy it there. The world of CheckAuctionRecipes with the helm's
