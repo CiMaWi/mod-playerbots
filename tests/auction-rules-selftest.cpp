@@ -15,6 +15,8 @@
 // as markdown for the user. Exit code 1 on a failed check.
 // WA2b (AuctionPricing.h): the economy reference's auction cases as fixed values, planted asks and purchases, a
 // seeded search over markets and bots for ten invariants with their controls, and the printed decisions.
+// Economy 2 ED2a: dust and essences worth their asks (Market::View::YieldProceedsOf) and a green bought for them
+// (GreenBuyRules.h DecideForAsks): one case a reason, then random asks against the greens' worth counted apart.
 // Economy EC55a (CraftedUses.h Pieces, CraftedAsks.h): the bags and gear of the dumped recipes, and with
 // `<exe> <repo> --asks <worn.tsv> <items.tsv>` what a pool of bots would ask for, as markdown (PrintAsks).
 #include <algorithm>
@@ -48,6 +50,7 @@
 #include "CraftLineTypes.h"
 #include "CraftedAsks.h"
 #include "GearWorthRules.h"
+#include "GreenBuyRules.h"
 #include "MarketRules.h"
 #include "ProfessionRules.h"
 #include "RecipeIndex.h"
@@ -7081,6 +7084,196 @@ void PrintAsks(std::string const& root, std::string const& wornPath, std::string
         std::cout << " |\n";
     }
 }
+
+// ---- economy 2 ED2a: dust and essences for their asks ----
+constexpr std::uint32_t ASKED_DUST = 10940;
+constexpr std::uint32_t ASKED_ESSENCE = 10938;
+constexpr std::uint32_t YIELD_SELL = 10;  // copper a vendor pays for a unit of either
+
+// Group 1's green (fixture recipe-index-dump.txt): 2.4 Strange Dust and 0.6 Lesser Magic Essence
+Process const& AskedGreen()
+{
+    static Process const green = []
+    {
+        Process process;
+        process.source = 1;
+        process.yields = {{ASKED_DUST, 2.4}, {ASKED_ESSENCE, 0.6}};
+        return process;
+    }();
+    return green;
+}
+
+struct YieldAsks
+{
+    std::uint32_t units{0};
+    std::uint32_t limit{0};    // copper a unit
+    std::uint32_t offered{0};  // units standing at `offer`
+    std::uint32_t offer{0};
+    std::uint32_t typical{0};
+};
+
+::Market::View YieldMarket(YieldAsks const& dust, YieldAsks const& essence)
+{
+    auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+    for (auto const& [item, asks] : {std::pair{ASKED_DUST, dust}, std::pair{ASKED_ESSENCE, essence}})
+    {
+        AuctionIndex::ItemEntry& entry = snapshot->items[item];
+        if (asks.units)
+            entry.unmet = {1, asks.units, asks.limit, {asks.limit}};
+        if (asks.typical)
+            entry.typical = {asks.typical, 9, 9.0};
+        entry.offers.units = asks.offered;
+        entry.offers.cheapestUnitBuyout = asks.offered ? asks.offer : 0;
+    }
+    ::Market::View view;
+    view.snapshot = snapshot;
+    view.fees = FACTION_FEES;
+    return view;
+}
+
+void CheckYieldAsks()
+{
+    // what an enchanter that uses neither material itself gets for a green, as the server builds it
+    auto const greenWorth = [](::Market::View const& view, bool listed)
+    {
+        std::vector<WorldTravel::OutletYield> yields;
+        for (Recipes::Yield const& yield : AskedGreen().yields)
+        {
+            double const proceeds =
+                listed ? view.ProceedsOf(yield.item, YIELD_SELL) : view.YieldProceedsOf(yield.item, YIELD_SELL);
+            yields.push_back(
+                {yield.expected, WorldTravel::YieldWorthEach(0, YIELD_SELL, static_cast<std::uint32_t>(proceeds))});
+        }
+        return WorldTravel::DisenchantWorth(yields);
+    };
+    constexpr std::uint32_t VENDOR = 100;  // copper: green 4343 at a vendor
+    std::uint32_t before = 0;
+    bool rises = true;
+    for (std::uint32_t const limit : {200u, 400u, 800u, 1600u})
+    {
+        ::Market::View const view = YieldMarket({20, limit}, {});
+        std::uint32_t const worth = greenWorth(view, false);
+        std::cout << "yield asks: 20 dust asked at " << limit << " c: a green is worth " << worth << " c, " << VENDOR
+                  << " c at a vendor, " << greenWorth(view, true) << " c without the asks\n";
+        rises = rises && worth > before && worth > VENDOR && !view.sellersSeeAsks;
+        before = worth;
+    }
+    Check(rises, "yield asks: a green is worth its dust's asks, over the vendor, more with their price");
+    ::Market::View const open = YieldMarket({20, 800}, {});
+    Check(greenWorth(open, true) < VENDOR && open.ProceedsOf(ASKED_DUST, YIELD_SELL) == 0.0,
+          "yield asks control: the listing's proceeds alone read no ask, as the live callers still do");
+    ::Market::View const answered = YieldMarket({20, 800, 20, 700}, {});
+    Check(answered.YieldProceedsOf(ASKED_DUST, YIELD_SELL) == 0.0 && greenWorth(answered, false) < VENDOR,
+          "yield asks: answered asks add nothing");
+    ::Market::View const dear = YieldMarket({20, 100, 0, 0, 3000}, {});
+    Check(dear.YieldProceedsOf(ASKED_DUST, YIELD_SELL) == dear.ProceedsOf(ASKED_DUST, YIELD_SELL) &&
+              dear.ProceedsOf(ASKED_DUST, YIELD_SELL) > 0.0,
+          "yield asks: a market that pays more than the asks is not lowered");
+}
+
+void CheckGreenForAsks()
+{
+    using SaleInputs::Reason;
+    constexpr std::uint64_t RICH = 1000000;
+    auto const asked = [](YieldAsks const& dust, YieldAsks const& essence, SaleInputs::Own own = {}, bool lists = true)
+    {
+        return GreenBuy::AskedFor(YieldMarket(dust, essence),
+                                  {{ASKED_DUST, YIELD_SELL, own, lists}, {ASKED_ESSENCE, YIELD_SELL, {}, lists}});
+    };
+    auto const decide =
+        [](GreenBuy::Asked const& wants, std::uint64_t price, std::uint64_t spendable, std::uint64_t committed = 0)
+    { return GreenBuy::DecideForAsks(AskedGreen(), wants, price, spendable, committed); };
+
+    GreenBuy::Asked const wants = asked({12, 400}, {3, 1000});
+    double const first = GreenBuy::Worth(AskedGreen(), wants.lacking);
+    SaleInputs::Choice const buy = decide(wants, 200, RICH);
+    std::cout << "green for asks: 12 dust at 400 c and 3 essences at 1000 c make a green worth " << first
+              << " c; at 200 c " << buy.casts << " are bought, each at most " << SaleInputs::LimitEach(200, buy)
+              << " c\n";
+    Check(buy.reason == Reason::Buy && buy.casts == 5 && first > 220.0 && SaleInputs::LimitEach(200, buy) >= 200,
+          "green for asks: bought for the 12 dust and 3 essences asked, 5 greens");
+    Check(decide(asked({}, {}), 200, RICH).reason == Reason::NoAsks &&
+              decide(asked({0, 0, 0, 0, 900}, {}), 200, RICH).reason == Reason::NoAsks,
+          "green for asks: nobody asks, none bought, whatever the dust sells for");
+    Check(decide(asked({12, 400, 12, 300}, {}), 200, RICH).reason == Reason::Answered &&
+              decide(asked({12, 400}, {}, {0, 12}), 200, RICH).reason == Reason::Answered,
+          "green for asks: asks answered by an offer or by the enchanter's own dust");
+    Check(decide(wants, static_cast<std::uint64_t>(first / 1.05), RICH).reason == Reason::Margin,
+          "green for asks: 5 % over the green is under the margin");
+    Check(decide(wants, 200, 700).reason == Reason::Share && decide(wants, 200, RICH, RICH / 4).reason == Reason::Share,
+          "green for asks: a share under one green, or taken before");
+    Check(decide(asked({12, 400}, {3, 1000}, {}, false), 200, RICH).reason == Reason::GivenUp,
+          "green for asks: an enchanter that lists the dust no more");
+    Check(decide(wants, 0, RICH).reason == Reason::NoOffer, "green for asks: no green stands");
+
+    // One essence asked: a green gives 0.6 of one, so it is worth 0.6 of the ask
+    GreenBuy::Asked const one = asked({}, {1, 1000});
+    std::uint64_t const each = one.lacking.count(ASKED_ESSENCE) ? one.lacking.at(ASKED_ESSENCE).ceilingEach : 0;
+    std::uint64_t const between = each * 8 / 10;
+    Process whole = AskedGreen();
+    for (Recipes::Yield& yield : whole.yields)
+        yield.expected = std::ceil(yield.expected);
+    Check(each && decide(one, between, RICH).reason == Reason::Margin,
+          "green for asks: a part of a unit is worth its part");
+    Check(GreenBuy::DecideForAsks(whole, one, between, RICH, 0).reason == Reason::Buy,
+          "green for asks control: yields rounded up to units buy it");
+
+    // Greens held to disenchant answer the asks first
+    GreenBuy::Asked rest = asked({12, 400}, {});
+    GreenBuy::Expect(AskedGreen(), 4, rest.lacking);
+    Check(decide(rest, 200, RICH).casts == 1, "green for asks: 4 greens held of the 5 that serve 12 dust, 1 bought");
+    GreenBuy::Expect(AskedGreen(), 1, rest.lacking);
+    Check(decide(rest, 200, RICH).reason != Reason::Buy, "green for asks: 5 held, none bought");
+
+    // Random asks: what the greens bring, counted apart from the rule, pays each its highest price and the margin
+    std::uint64_t bought = 0;
+    std::uint64_t under = 0;
+    std::uint64_t firstOnly = 0;
+    std::uint64_t overShare = 0;
+    for (std::uint32_t const seed : SEEDS)
+    {
+        std::mt19937 rng(seed + 211);
+        Dice dice{rng};
+        for (int trial = 0; trial < 4000; ++trial)
+        {
+            GreenBuy::Asked const random =
+                asked({dice.Range(0, 40), dice.Range(50, 2000)}, {dice.Range(0, 10), dice.Range(50, 6000)});
+            std::uint64_t const price = dice.Range(50, 3000);
+            std::uint64_t const spendable = dice.Range(1000, 400000);
+            SaleInputs::Choice const choice = decide(random, price, spendable);
+            if (choice.reason != Reason::Buy)
+                continue;
+            ++bought;
+            auto const bring = [&](std::uint32_t greens)
+            {
+                double copper = 0.0;
+                for (Recipes::Yield const& yield : AskedGreen().yields)
+                    if (auto const found = random.lacking.find(yield.item); found != random.lacking.end())
+                        copper += std::min(greens * yield.expected, found->second.units) *
+                                  static_cast<double>(found->second.ceilingEach);
+                return copper;
+            };
+            double const cost = 1.0 + SaleInputs::MARGIN;
+            double const most = static_cast<double>(SaleInputs::LimitEach(static_cast<std::uint32_t>(price), choice));
+            double const last = bring(choice.casts) - bring(choice.casts - 1);
+            under += last + 0.01 < most * cost ? 1 : 0;
+            overShare +=
+                static_cast<double>(choice.spendCap) > SaleInputs::SHARE * static_cast<double>(spendable) ? 1 : 0;
+            // the control: every green that still serves a unit, at the first one's worth
+            std::uint32_t greens = 0;
+            for (Recipes::Yield const& yield : AskedGreen().yields)
+                if (auto const found = random.lacking.find(yield.item); found != random.lacking.end())
+                    greens =
+                        std::max(greens, static_cast<std::uint32_t>(std::ceil(found->second.units / yield.expected)));
+            firstOnly += greens && bring(greens) - bring(greens - 1) < static_cast<double>(price) * cost ? 1 : 0;
+        }
+    }
+    RuleShown(bought && !under && !overShare, "green for asks: of " + std::to_string(bought) + " random purchases " +
+                                                  std::to_string(under) + " pay the last green more than it adds, " +
+                                                  std::to_string(overShare) + " pass the share");
+    RuleShown(firstOnly > 0, "green for asks control: every green at the first one's worth overpays the last " +
+                                 std::to_string(firstOnly) + " times");
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -7119,6 +7312,8 @@ int main(int argc, char** argv)
     CheckWorthShare();
     CheckMadeLot();
     CheckAskedPrice();
+    CheckYieldAsks();
+    CheckGreenForAsks();
     CheckBuyer();
     CheckFlipperRules();
     CheckRecipeMarket();

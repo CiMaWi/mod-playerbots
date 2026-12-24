@@ -115,7 +115,8 @@ inline std::uint32_t Worth(WorthInput const& in)
 }
 
 // An upgrade's buy line, priced as a bag's (AH.5): the worth over the bot's share, at most the price of a vendor that
-// stocks it (vendorCopper 0: none does)
+// stocks it (vendorCopper 0: none does). A scroll priced beyond time (ScrollWorth::Value) gives its bound as that
+// price: a buyer's draw moves the worth, never this price
 inline AuctionRules::BuyLine GearLine(std::uint32_t item, std::uint32_t worthCopper, std::uint32_t vendorCopper,
                                       AuctionRules::CopperWeight weight)
 {
@@ -189,6 +190,7 @@ struct Offer
     std::uint32_t worth{0};  // copper, as are the price and the ceiling
     std::uint32_t price{0};
     std::uint32_t ceiling{0};
+    std::uint32_t bound{0};  // a scroll's price bound for its line (GearLine's vendorCopper); 0: none
 };
 
 constexpr std::size_t NO_OFFER = std::numeric_limits<std::size_t>::max();

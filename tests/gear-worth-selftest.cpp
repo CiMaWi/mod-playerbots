@@ -16,6 +16,9 @@
 // band's median bot, and the exit's gate verdict. Scrolls (profession coverage WPC36, ScrollWorthRules.h): never
 // over an equal or better enchant, never above the worth at the bot's share, a fresher piece and a bot nearer the cap
 // pay more, a replaced piece gives way to another fitting one or the market; then the scroll worths by level and slot.
+// The worth beyond time (economy 2 ED2a): over random bots a drawn line never passes the larger of the time worth's
+// line and the share of the spendable gold, and a larger gain never pays less, each with its control; then the two
+// terms for the level 25 wearers of the market simulation.
 // The asks for what a crafter could make (economy EC55a, CraftedAsks.h): hand cases, then a search over random pieces
 // and bots that counts the plan's invariants with a checker written from the facts; each control is an ask broken on
 // purpose. Usage: gear-worth-selftest. Exit code 1 on a failed check.
@@ -1070,6 +1073,195 @@ void CheckScroll()
     Check(!ScrollWorth::Applies(299, 300, reserve), "apply: worth less than it sells for, kept as stock");
 }
 
+// ---- a scroll's worth beyond time (economy 2 ED2a, ScrollWorth::ValueOf) ----
+AuctionRules::BuyLine ScrollLine(ScrollWorth::Value const& value, AuctionRules::CopperWeight weight)
+{
+    return GearWorth::GearLine(1, value.worth, value.bound, weight);
+}
+
+// The share of the spendable gold as the plan words it, written apart from the rule
+double ShareOfPurse(double gain, std::uint64_t spendable)
+{
+    return ScrollWorth::SPEND_SHARE * static_cast<double>(spendable) * std::min(gain / ScrollWorth::FULL_GAIN, 1.0);
+}
+
+// The night's median level 20 to 39 bot has this much above its reserve
+constexpr std::uint64_t MEDIAN_SPENDABLE = static_cast<std::uint64_t>(MEDIAN_MONEY[1] - MEDIAN_RESERVE[1]);
+
+struct Purse
+{
+    std::uint64_t spendable;
+    AuctionRules::CopperWeight weight;
+};
+
+// A bot with this much above its band's median reserve
+Purse PurseOf(std::uint32_t level, std::uint64_t spendable)
+{
+    std::uint32_t const band = WorldTravel::LevelBand(level);
+    std::uint64_t const reserve = static_cast<std::uint64_t>(MEDIAN_RESERVE[band]);
+    Planner::Snapshot bot;
+    bot.level = static_cast<std::uint8_t>(level);
+    bot.money = reserve + spendable;
+    Planner::Goals::Need const need = Planner::Goals::NeedFor(bot, Planner::Goals::Weights{}, reserve,
+                                                              Planner::Goals::BandEarnCopperPerMinute(bot.level));
+    return {spendable, {need.exchange, need.factor}};
+}
+
+ScrollWorth::Bot WithPurse(ScrollWorth::Bot bot, Purse const& purse)
+{
+    bot.spendable = purse.spendable;
+    bot.priceShare = AuctionRules::PriceShare(purse.weight);
+    return bot;
+}
+
+void CheckScrollShare()
+{
+    using AuctionRules::CeilingOf;
+    using AuctionRules::DrawnLine;
+    EnchantRules::Enchant const enchant{ENCHANT_ID, 0, false};
+
+    // The median level 25 bot of the night pays beyond time; without gold to spend, as before
+    Purse const rich = PurseOf(25, MEDIAN_SPENDABLE);
+    ScrollWorth::Piece const fresh = ScrollPiece(SLOT_WRISTS, 25 + FRESH_AHEAD, 3.0f);
+    ScrollWorth::Value const before = ScrollWorth::ValueOn(fresh, enchant, ScrollBot(25));
+    ScrollWorth::Value const beyond = ScrollWorth::ValueOn(fresh, enchant, WithPurse(ScrollBot(25), rich));
+    Check(CeilingOf(ScrollLine(beyond, rich.weight)) > CeilingOf(ScrollLine(before, rich.weight)) && beyond.bound,
+          "share: a level 25 bot with the median purse pays more than the time a scroll saves");
+    Check(before.worth && !before.bound && before.worth == GearWorth::Worth(ScrollWorth::InputOf(fresh, ScrollBot(25))),
+          "share: nothing spendable, the time worth");
+
+    // What gives nothing gives nothing at any purse
+    std::uint32_t paid = 0;
+    for (std::uint64_t const spendable : {std::uint64_t{0}, std::uint64_t{5000}, std::uint64_t{100000000}})
+    {
+        ScrollWorth::Bot const bot = WithPurse(ScrollBot(25), PurseOf(25, spendable));
+        for (ScrollWorth::Piece const& piece :
+             {ScrollPiece(SLOT_WRISTS, 22, 3.0f), ScrollPiece(SLOT_WRISTS, 10, 3.0f),
+              ScrollPiece(SLOT_WRISTS, 27, 3.0f, OTHER_ENCHANT, 3.0f),
+              ScrollPiece(SLOT_WRISTS, 27, 3.0f, OTHER_ENCHANT, 9.0f), ScrollPiece(SLOT_WRISTS, 27, 3.0f, ENCHANT_ID),
+              ScrollPiece(SLOT_WRISTS, 27, 0.0f), ScrollPiece(SLOT_WRISTS, 27, NOT_A_NUMBER),
+              ScrollPiece(SLOT_WRISTS, 27, INFINITE)})
+            paid += ScrollWorth::ValueOn(piece, enchant, bot).worth ? 1 : 0;
+    }
+    Check(paid == 0, "share: an outgrown piece, an equal or better enchant and no gain stay worth 0 (" +
+                         std::to_string(paid) + " paid)");
+    ScrollWorth::Bot broken = WithPurse(ScrollBot(25), rich);
+    broken.priceShare = NOT_A_NUMBER;
+    Check(ScrollWorth::ValueOn(fresh, enchant, broken).worth == before.worth,
+          "share: a price share that is no number leaves the time worth");
+
+    // Two pieces at one share: the piece worn longer
+    std::vector<ScrollWorth::Piece> const hands = {ScrollPiece(SLOT_MAIN_HAND, 24, 3.0f),
+                                                   ScrollPiece(SLOT_MAIN_HAND + 1, 27, 3.0f)};
+    ScrollWorth::Target const target =
+        ScrollWorth::Best(hands, enchant, WithPurse(ScrollBot(25), PurseOf(25, 9000000)));
+    Check(target.piece == 1 && target.bound, "share: of two pieces at the same share, the one worn longer");
+    GearWorth::Offer const offer = ScrollWorth::OfferOf(1, SLOT_WRISTS, beyond.worth, 1, rich.weight, beyond.bound);
+    Check(offer.ceiling == CeilingOf(ScrollLine(beyond, rich.weight)) && offer.bound == beyond.bound,
+          "share: a listed scroll's ceiling is its line's");
+
+    // Random bots: rising gains on one piece and purse
+    constexpr int BOTS = 20000;
+    constexpr int GAINS = 12;
+    std::mt19937 rng(2);
+    auto const real = [&rng](double low, double high)
+    { return std::uniform_real_distribution<double>(low, high)(rng); };
+    std::uint64_t over = 0;
+    std::uint64_t overUnbound = 0;
+    std::uint64_t falls = 0;
+    std::uint64_t fallsCut = 0;
+    std::uint64_t underUnlifted = 0;
+    std::uint64_t beyondTime = 0;
+    std::uint64_t changed = 0;
+    for (int i = 0; i < BOTS; ++i)
+    {
+        std::uint32_t const level = 1 + rng() % 80;
+        ScrollWorth::Bot const plain = ScrollBot(level);
+        // short of gold to flush: the need factor over the neutral exchange from 0.05 to 20
+        Purse const purse{static_cast<std::uint64_t>(std::pow(10.0, real(0.0, 8.0))),
+                          {2.0f, static_cast<float>(2.0 * std::pow(20.0, real(-1.0, 1.0)))}};
+        ScrollWorth::Bot const bot = WithPurse(plain, purse);
+        std::uint32_t const itemLevel = level + rng() % 12;
+        std::uint64_t last = 0;
+        std::uint64_t lastCut = 0;
+        double gain = 0.0;
+        for (int step = 0; step < GAINS; ++step)
+        {
+            gain += real(0.0, 0.015);
+            float const points = static_cast<float>(gain / (1.0 - gain) * plain.summedScore);
+            ScrollWorth::Piece const piece = ScrollPiece(SLOT_CHEST, itemLevel, points);
+            ScrollWorth::Value const value = ScrollWorth::ValueOn(piece, enchant, bot);
+            ScrollWorth::Value const today = ScrollWorth::ValueOn(piece, enchant, plain);
+            double const share = ShareOfPurse(GearWorth::Gain(ScrollWorth::InputOf(piece, bot)), purse.spendable);
+            double const draw = real(0.5, 2.0);
+            double const most = std::max(
+                static_cast<double>(CeilingOf(DrawnLine(ScrollLine(today, purse.weight), draw))), std::floor(share));
+            over += static_cast<double>(CeilingOf(DrawnLine(ScrollLine(value, purse.weight), draw))) > most ? 1 : 0;
+            ScrollWorth::Value unbound = value;
+            unbound.bound = 0;
+            overUnbound +=
+                static_cast<double>(CeilingOf(DrawnLine(ScrollLine(unbound, purse.weight), draw))) > most + 1.0 ? 1 : 0;
+
+            std::uint64_t const ceiling = CeilingOf(ScrollLine(value, purse.weight));
+            falls += ceiling < last ? 1 : 0;
+            last = ceiling;
+            std::uint64_t const time = CeilingOf(ScrollLine(today, purse.weight));
+            beyondTime += ceiling > time ? 1 : 0;
+            changed += ceiling < time ? 1 : 0;
+            // the controls: the share as a top-up of the gains under the full one alone; the plain larger of the two
+            // copper sums, one a worth and one a price
+            std::uint64_t const cut = share < ShareOfPurse(1.0, purse.spendable) ? ceiling : time;
+            fallsCut += cut < lastCut ? 1 : 0;
+            lastCut = cut;
+            ScrollWorth::Value unlifted = today;
+            if (share > today.worth)
+                unlifted = {static_cast<std::uint32_t>(share), static_cast<std::uint32_t>(share), today.time};
+            underUnlifted += CeilingOf(ScrollLine(unlifted, purse.weight)) < time ? 1 : 0;
+        }
+    }
+    std::string const lines = std::to_string(BOTS * GAINS) + " drawn scroll lines";
+    Check(over == 0, "share: of " + lines + " " + std::to_string(over) + " pass the larger of time and the share");
+    Check(overUnbound > 0, "share control: without the bound " + std::to_string(overUnbound) + " pass it");
+    Check(falls == 0 && changed == 0, "share: a larger gain never pays less (" + std::to_string(falls) +
+                                          " falls), nor any scroll less than its time (" + std::to_string(changed) +
+                                          ")");
+    Check(fallsCut > 0,
+          "share control: a share for the gains under the full one alone falls " + std::to_string(fallsCut) + " times");
+    Check(underUnlifted > 0, "share control: the share unlifted by the bot's price share pays under the time worth " +
+                                 std::to_string(underUnlifted) + " times");
+    Check(beyondTime > 0, "share: " + std::to_string(beyondTime) + " lines pay beyond time");
+    std::cout << "scroll share: " << lines << ", " << beyondTime << " beyond time, " << over
+              << " over the bound (control " << overUnbound << "), " << falls << " falls (control " << fallsCut << "), "
+              << changed << " under the time worth (control " << underUnlifted << ")\n";
+
+    // A bought scroll weighed again with the purse it was paid from: smaller, so stock; its price added back, worn
+    std::uint64_t stock = 0;
+    std::uint64_t stockPaidBack = 0;
+    std::uint64_t bought = 0;
+    for (int i = 0; i < BOTS; ++i)
+    {
+        std::uint64_t const spendable = static_cast<std::uint64_t>(std::pow(10.0, real(3.0, 7.0)));
+        ScrollWorth::Piece const piece = ScrollPiece(SLOT_CHEST, 27, static_cast<float>(real(0.5, 12.0)));
+        auto const valueAt = [&](std::uint64_t gold)
+        { return ScrollWorth::ValueOn(piece, enchant, WithPurse(ScrollBot(25), {gold, rich.weight})); };
+        ScrollWorth::Value const value = valueAt(spendable);
+        if (!value.bound)
+            continue;
+        // the lot at the top of what it pays, the market's typical price the same
+        std::uint32_t const price = static_cast<std::uint32_t>(CeilingOf(ScrollLine(value, rich.weight)));
+        if (!price)
+            continue;
+        ++bought;
+        stock += !ScrollWorth::Applies(valueAt(spendable - price).worth, price, rich.weight) ? 1 : 0;
+        stockPaidBack += !ScrollWorth::Applies(valueAt(spendable - price + price).worth, price, rich.weight) ? 1 : 0;
+    }
+    Check(bought && stock > 0 && stockPaidBack == 0,
+          "share: of " + std::to_string(bought) + " scrolls bought at their ceiling " + std::to_string(stock) +
+              " are stock again at the purse left, " + std::to_string(stockPaidBack) + " with the price added back");
+    std::cout << "scroll share, worn after the purchase: " << bought << " bought at their ceiling, " << stock
+              << " stock again at the purse left, " << stockPaidBack << " with their price added to it\n";
+}
+
 // The printed worths by level and slot: one modelled bot a row
 struct ScrollRow
 {
@@ -1137,6 +1329,41 @@ void PrintScrollTable()
                   << GearWorth::HoursWorn(in) << " | " << worth << " | " << ceiling << " | "
                   << (ceiling >= SCROLL_ASK ? "yes" : "no") << " |\n";
     }
+}
+
+// The two terms for the wearers the market simulation has: level 25, one bracer and one chest piece
+void PrintScrollShare()
+{
+    struct Enchant
+    {
+        char const* name;
+        std::uint8_t slot;
+        float points;
+    };
+    std::cout
+        << "\n## A scroll's worth beyond time (economy 2 ED2a)\n\nLevel 25, a piece " << FRESH_AHEAD
+        << " item levels above the bot, the score model above [E]; the last purse of each is the night's median. Share "
+        << std::fixed << std::setprecision(2) << ScrollWorth::SPEND_SHARE << " [E] of the spendable gold at a gain of "
+        << ScrollWorth::FULL_GAIN << " [E]. Copper; a price is the worth over the price share (below 1: rich).\n\n"
+        << "| scroll | points [E] | gain % | spendable | price share | time worth T | T as a price | "
+           "share S as a price | worth | pays at most |\n|---|---|---|---|---|---|---|---|---|---|\n";
+    for (Enchant const& one :
+         {Enchant{"38679 bracer, health +5", SLOT_WRISTS, 0.5f}, Enchant{"38771 bracer, stamina +1", SLOT_WRISTS, 1.0f},
+          Enchant{"38773 chest, health +15", SLOT_CHEST, 1.5f}, Enchant{"chest, all stats +2", SLOT_CHEST, 10.0f}})
+        for (std::uint64_t const spendable : {std::uint64_t{5000}, std::uint64_t{50000}, std::uint64_t{180000},
+                                              std::uint64_t{1000000}, MEDIAN_SPENDABLE})
+        {
+            Purse const purse = PurseOf(25, spendable);
+            ScrollWorth::Bot const bot = WithPurse(ScrollBot(25), purse);
+            ScrollWorth::Piece const piece = ScrollPiece(one.slot, 25 + FRESH_AHEAD, one.points);
+            double const gain = GearWorth::Gain(ScrollWorth::InputOf(piece, bot));
+            ScrollWorth::Value const value = ScrollWorth::ValueOn(piece, {ENCHANT_ID, 0, false}, bot);
+            std::cout << "| " << one.name << " | " << std::fixed << std::setprecision(1) << one.points << " | "
+                      << std::setprecision(2) << gain * 100.0 << " | " << spendable << " | " << bot.priceShare << " | "
+                      << value.time << " | " << GearWorth::CeilingOf(value.time, 0, purse.weight) << " | "
+                      << ScrollWorth::SpendBound(gain, spendable) << " | " << value.worth << " | "
+                      << AuctionRules::CeilingOf(ScrollLine(value, purse.weight)) << " |\n";
+        }
 }
 
 // ---- the asks for what a crafter could make (economy EC55a) ----
@@ -1433,10 +1660,12 @@ int main()
     CheckPickHands();
     CheckNoOfferSlot();
     CheckScroll();
+    CheckScrollShare();
     CheckAsks();
     CheckUpgradeAsks();
     PrintLadder();
     PrintScrollTable();
+    PrintScrollShare();
 
     std::cout << "\ngear-worth: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
