@@ -480,8 +480,7 @@ WeightRole RoleOf(uint8 spec)
 bool HasRoleStrategy(Player* player)
 {
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player);
-    return botAI &&
-           (botAI->ContainsStrategy(STRATEGY_TYPE_MELEE) || botAI->ContainsStrategy(STRATEGY_TYPE_RANGED));
+    return botAI && (botAI->ContainsStrategy(STRATEGY_TYPE_MELEE) || botAI->ContainsStrategy(STRATEGY_TYPE_RANGED));
 }
 }  // namespace
 
