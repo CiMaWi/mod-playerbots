@@ -130,7 +130,8 @@ int main()
     }
 
     // The reset list (RpgStatus::Reset): the status starts over unless a far teleport keeps a trip, which keeps its
-    // start; the planner's view and the RPG memos start fresh; a test's constraints and the skill path stay (NR15b)
+    // start; the planner's view and the RPG memos start fresh; travel's record of failed attempts, a test's constraints
+    // and the skill path stay (NR15b, CN24r)
     struct StatusModel
     {
         std::uint32_t startT{0};
@@ -144,12 +145,14 @@ int main()
             StatusModel status{4000, 7};
             int planner = 3;
             int memos = 2;
+            int failures = 4;
             std::uint64_t const testSet = 0x21 | (std::uint64_t{1} << 40);  // a test's set, a bit past 31 in it
             std::uint64_t constraints = testSet;
             int path = 5;
             StatusEnd::ApplyReset(list.status, status);
             StatusEnd::ApplyReset(list.planner, planner);
             StatusEnd::ApplyReset(list.rpgMemos, memos);
+            StatusEnd::ApplyReset(list.failures, failures);
             StatusEnd::ApplyReset(list.testConstraints, constraints);
             StatusEnd::ApplyReset(list.skillPath, path);
             bool const kept = farTeleport != 0 && isTravel != 0;
@@ -163,6 +166,9 @@ int main()
             std::snprintf(detail, sizeof(detail), "far teleport %d, trip %d: skill path %d", farTeleport, isTravel,
                           path);
             counts.Check(path == 5, "reset list", detail);
+            std::snprintf(detail, sizeof(detail), "far teleport %d, trip %d: failures %d", farTeleport, isTravel,
+                          failures);
+            counts.Check(failures == 4, "reset list", detail);
             // The held trip follows its holder's status (WT64f): kept with it, else ended as Interrupted
             StatusEnd::TripHold<int> hold;
             if (isTravel != 0)

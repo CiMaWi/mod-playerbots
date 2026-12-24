@@ -33,7 +33,8 @@ struct QuestSceneMemo
 };
 
 // The RPG actions' memos of the bot (PlayerbotAI::rpgMemos): the ghost's searches, the quest giver
-// talked to. A reset starts them fresh (StatusEnd::ResetOf); failed attempts are travel's record (BotTravel::Failures)
+// talked to. A reset starts them fresh (StatusEnd::ResetOf); it keeps the failed attempts, which are travel's record
+// (BotTravel::Failures)
 struct RpgMemos
 {
     // GHOST (SpiritHealerAction): the last spirit healer search

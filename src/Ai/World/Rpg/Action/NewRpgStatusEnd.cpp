@@ -363,7 +363,7 @@ void RpgStatus::Reset(PlayerbotAI* botAI, bool farTeleport)
     }
     Planner::ResetPlanner(botAI, list);
     StatusEnd::ApplyReset(list.rpgMemos, botAI->rpgMemos);
-    botAI->GetTravel().ResetFailures(list.rpgMemos);  // the record of failed attempts with the memos
+    botAI->GetTravel().ResetFailures(list.failures);
     StatusEnd::ApplyReset(list.testConstraints, botAI->testConstraints);
     WorldLog::NoteStatus(botAI->GetBot(), oldStatus, info.GetStatus(), farTeleport ? "teleport" : "reset");
 }
