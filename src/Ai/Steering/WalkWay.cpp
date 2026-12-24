@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "Awareness.h"
+#include "BotTravel.h"
 #include "EngineRules.h"
 #include "GameTime.h"
 #include "Map.h"
@@ -124,6 +125,7 @@ void ReadCircles(PlayerbotAI* botAI, Player* bot, Store const& store, std::span<
     way.circleCount = 0;
     way.hidden = 0;
     way.moves = 0;
+    way.noted = 0;
     for (std::uint8_t i = 0; i < picture.count; ++i)
     {
         AwarenessRules::Seen const& seen = picture.units[i];
@@ -146,6 +148,24 @@ void ReadCircles(PlayerbotAI* botAI, Player* bot, Store const& store, std::span<
             way.hidden |= bit;
         if (WayCircleRules::Moves(seen))
             way.moves |= bit;
+    }
+    // AV5a: what shut a way lately stays, as circles not seen now
+    for (BlockedWay::Spot const& spot : botAI->GetTravel().BlockedSpots())
+    {
+        auto const end = way.circles.begin() + static_cast<std::ptrdiff_t>(way.circleCount);
+        if (way.circleCount >= way.circles.size() || spot.mapId != bot->GetMapId() ||
+            std::find(wanted.begin(), wanted.end(), spot.id) != wanted.end() ||
+            std::any_of(way.circles.begin(), end,
+                        [&spot](WayRoundRules::Circle const& circle) { return circle.id == spot.id; }))
+            continue;
+        WayRoundRules::Circle circle;
+        circle.id = spot.id;
+        circle.at = {spot.x, spot.y, spot.z};
+        circle.radius = spot.radius;
+        circle.bandYards = spot.bandYards;
+        circle.entry = WayRoundRules::Entry::Unseen;
+        way.noted |= 1u << way.circleCount;
+        way.circles[way.circleCount++] = circle;
     }
 }
 
@@ -171,6 +191,11 @@ void MarkCircles(PlayerbotAI* botAI, WayStore& way, std::uint32_t now)
     {
         WayRoundRules::Circle& circle = way.circles[c];
         WayMark& mark = way.marks[c];
+        if (way.noted >> c & 1u)
+        {
+            mark = WayMark{};
+            continue;
+        }
         auto const end = before.begin() + static_cast<std::ptrdiff_t>(beforeCount);
         auto const old =
             std::find_if(before.begin(), end, [&circle](WayMark const& one) { return one.id == circle.id; });

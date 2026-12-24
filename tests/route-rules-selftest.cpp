@@ -314,6 +314,15 @@ std::uint32_t NoWalkReplanSelftest(TravelGraph const& graph, std::filesystem::pa
     TravelRoute::RefuseWalk(viaNodes, near.snapshot.position, near.goal);
     std::uint32_t const firstRefused =
         firstNode(TravelRoute::Search(graph, viaNodes, TravelRoute::StuckEdges{}, TravelRoute::Params{}));
+    // AV5a: a creature that shut the way, midway on the direct walk: the route goes another way
+    TravelRoute::Request shut = near;
+    shut.blocked = {{1, at.mapId, at.x + 45.0f, at.y, at.z, 10.0f, 100.0f, 0}};
+    TravelRoute::Result const round = TravelRoute::Search(graph, shut, TravelRoute::StuckEdges{}, {});
+    TravelRoute::Refusals const shutOnly = TravelRoute::RefusalsOf(shut);
+    check(shutOnly.AvoidsWalk(near.snapshot.position, near.goal) && !shutOnly.AvoidsWalk(near.goal, near.goal) &&
+              firstNode(round) != TravelGraph::NO_NODE,
+          "a shut circle on the direct walk is walked through");
+
     Loop const start = loop(near,
                             [&](TravelLegs::Waypoint const& from, TravelLegs::Waypoint const& to)
                             {

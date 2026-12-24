@@ -399,6 +399,15 @@ char const* StuckBookSource(std::string_view word)
 }
 }  // namespace
 
+void BotTravel::NoteBlocked(std::vector<BlockedWay::Spot> const& spots)
+{
+    uint32 const now = getMSTime();
+    for (BlockedWay::Spot const& spot : spots)
+        BlockedWay::Note(blocked, spot, now);
+}
+
+std::vector<BlockedWay::Spot> BotTravel::BlockedSpots() const { return BlockedWay::Live(blocked, getMSTime()); }
+
 std::optional<FailedAttempts::Noted> BotTravel::NoteFailure(std::string_view word,
                                                             FailedAttempts::Failure const& failure, uint32 tripId)
 {

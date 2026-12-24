@@ -561,6 +561,13 @@
             "success": "equip-push: \\d+ passed, 0 failed, 0 mutants survived"
         },
         {
+            "file": "blocked-way-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "blocked-way: \\d+ passed, 0 failed, 0 mutants survived"
+        },
+        {
             "file": "chest-rules-selftest.cpp",
             "includes": [
                 "src/Mgr/Item"

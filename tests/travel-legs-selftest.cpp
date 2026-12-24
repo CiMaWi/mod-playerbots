@@ -1100,6 +1100,19 @@ void CheckEventSources()
           "events: death words");
 }
 
+// AV5a: after a blocked way, a search without a route ends the trip as blocked
+void CheckWayBlockedEnd()
+{
+    Trip trip = StartedTrip(FullRoute());
+    Check(TravelLegs::EndsAs(trip, FailReason::NoRoute) == FailReason::NoRoute, "way blocked: none yet, no_route");
+    Check(TravelLegs::AfterFailure(trip, FailReason::WayBlocked) == TravelLegs::Recovery::Replan && trip.wayBlocked,
+          "way blocked: the trip remembers it and replans");
+    Check(TravelLegs::AfterFailure(trip, FailReason::NoRoute) == TravelLegs::Recovery::Abort &&
+              TravelLegs::EndsAs(trip, FailReason::NoRoute) == FailReason::WayBlocked &&
+              TravelLegs::EndsAs(trip, FailReason::Death) == FailReason::Death,
+          "way blocked: no other way ends the trip way_blocked, another end keeps its own word");
+}
+
 // Deaths (PlayerbotAI's engine changes, NoteLife): the second on a leg fails it as death and the next route leaves its
 // edge out; the third on the trip ends it. A leg's combat seconds and mount word
 void CheckDeathsAndRecord()
@@ -5154,6 +5167,7 @@ int main()
     CheckEventSources();
     CheckStaticPortal();
     CheckPortalLanding();
+    CheckWayBlockedEnd();
     CheckDeathsAndRecord();
     CheckTripDeaths();
     CheckSickEnd();

@@ -1888,7 +1888,11 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
         store.walkShutCount = 0;
         for (std::size_t c = 0; c < way.circleCount && store.walkShutCount < store.walkShut.size(); ++c)
             if (way.state.found.shuts >> c & 1u)
-                store.walkShut[store.walkShutCount++] = way.circles[c].id;
+            {
+                WayRoundRules::Circle const& circle = way.circles[c];
+                store.walkShut[store.walkShutCount++] = {circle.id,   bot->GetMapId(), circle.at.x,     circle.at.y,
+                                                         circle.at.z, circle.radius,   circle.bandYards};
+            }
     }
     else if (getMSTimeDiff(way.gaveUpMs, now) >= SteeringRules::BLOCKED_HOLD_MS)
     {
@@ -3506,7 +3510,7 @@ void NoteRefusedAttack(PlayerbotAI* botAI, Unit const* target, char const* why)
     WalkRow(bot, *store, "refused", why, bot->GetExactDist2d(target), guid);
 }
 
-bool TakeBlocked(PlayerbotAI* botAI, std::vector<ObjectGuid>* by)
+bool TakeBlocked(PlayerbotAI* botAI, std::vector<ObjectGuid>* by, std::vector<BlockedWay::Spot>* shut)
 {
     Store* store = botAI ? botAI->steering.get() : nullptr;
     if (!store || !store->blockedMs)
@@ -3516,7 +3520,9 @@ bool TakeBlocked(PlayerbotAI* botAI, std::vector<ObjectGuid>* by)
     store->blockedMs = 0;
     if (by && fresh)
         for (std::size_t i = 0; i < store->walkShutCount; ++i)
-            by->push_back(ObjectGuid(store->walkShut[i]));
+            by->push_back(ObjectGuid(store->walkShut[i].id));
+    if (shut && fresh)
+        shut->assign(store->walkShut.begin(), store->walkShut.begin() + store->walkShutCount);
     // The walk ends here. A stamp nobody took in time, as before a fight, ends nothing: the walk's state goes on
     if (fresh || store->hold == SteeringRules::WalkHold::Blocked)
         store->way.reset();

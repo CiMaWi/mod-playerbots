@@ -45,6 +45,7 @@ struct WayStore
     std::size_t circleCount = 0;
     std::uint32_t hidden = 0;  // WalkIn::hidden and WalkIn::moves over `circles`
     std::uint32_t moves = 0;
+    std::uint32_t noted = 0;  // bit i: circle i is a note of BlockedWay, not a creature of the picture
     std::array<WayMark, WayRoundRules::CIRCLES_MAX> marks{};
     std::size_t markCount = 0;
     std::uint32_t markedMs = 0;
