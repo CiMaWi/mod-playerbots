@@ -39,6 +39,8 @@ inline constexpr float THREAT_LEAD_KEEP = THREAT_LEAD / 2;
 inline constexpr uint32 HOLD_LIMIT_MS = 10 * IN_MILLISECONDS;
 
 bool IsOnyxia(Unit* unit);
+// Her Fireball has an id of its own in the 25-player lair
+bool IsFireball(Unit const& onyxia, uint32 spellId);
 Unit* FindOnyxia(Player* bot);
 // A swing (not a healer's, so healers stay in their combat engine), Auto Shot, wand, channel or cast in
 // flight with her as the unit target; not a cast bar still filling or a ground channel
