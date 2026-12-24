@@ -113,15 +113,16 @@ struct TacticDefinition
     char const* Name;
     char const* ConfigName;
     uint8 DefaultScope;
-    // The contexts in which the tactic is every bot's rule, with no key and no mask (CF.338): Cc and OwnCc in arenas
-    // and battlegrounds, the healers' cover (positioning, 2026-12-23: Stand, KeepOff, Far28, Hide) in arenas
+    // The contexts in which the tactic is every bot's rule, with no key and no mask (CF.338): Cc against players
+    // everywhere, OwnCc in arenas and battlegrounds, the healers' cover (positioning, 2026-12-23: Stand, KeepOff,
+    // Far28, Hide) in arenas
     uint8 BaseScope;
 };
 
 // Default scopes per DT.9. Natural acts in PvE only in sight of a real player (the tactic tests that itself).
 constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
     {"cc", "Cc", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD,
-     TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND},
+     TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD},
     {"owncc", "OwnCc", TACTIC_SCOPE_ALL, TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND},
     {"fake", "Fake", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"natural", "Natural", TACTIC_SCOPE_ALL, 0},
@@ -242,19 +243,19 @@ constexpr uint32 TacticsWithBaseScope()
     return mask;
 }
 
-// An engine knows only the arena and the battleground when it is built (AiFactory), so no base scope goes beyond them
-constexpr bool TacticBaseScopesKnownAtBuild()
+// No tactic is a rule of the fights against creatures: the class tables decide those
+constexpr bool TacticBaseScopesLeavePveOut()
 {
     for (TacticDefinition const& definition : TACTIC_DEFINITIONS)
     {
-        if ((definition.BaseScope & ~(TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND)) != 0)
+        if ((definition.BaseScope & TACTIC_SCOPE_PVE) != 0)
             return false;
     }
 
     return true;
 }
 
-static_assert(TacticBaseScopesKnownAtBuild(), "a tactic's base scope lies within Arena | Battleground");
+static_assert(TacticBaseScopesLeavePveOut(), "a tactic's base scope leaves Pve out");
 
 // The gate of PlayerbotAI::TacticEnabledHere (CF.338, CF.335): on in the tactic's base scope, else by the mask's bit
 // and the scope

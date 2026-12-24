@@ -511,6 +511,11 @@ void TacticCcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueEx
 
 std::vector<ObjectGuid> const& CcOwnExclusions(PlayerbotAI* botAI)
 {
+    // Every bot's target picks ask: a bot without the tactic gets no state of its own for it
+    static std::vector<ObjectGuid> const NONE;
+    if (!botAI->TacticEnabledHere(TacticId::OwnCc))
+        return NONE;
+
     CcBotState& state = botAI->GetTactics().GetCcState();
     uint32 const nowMs = getMSTime();
     // 0: no moment stored; to FocusBefore it lies ahead once the server has run for 24.9 days
@@ -519,9 +524,6 @@ std::vector<ObjectGuid> const& CcOwnExclusions(PlayerbotAI* botAI)
 
     state.ExcludedUntilMs = nowMs + CC_EXCLUDE_REFRESH_MS;
     state.Excluded.clear();
-    if (!botAI->TacticEnabledHere(TacticId::OwnCc))
-        return state.Excluded;
-
     Player* const bot = botAI->GetBot();
     // The skill model (CcBreaksOwnNow): below the known skill, or in the own-break window, the bot breaks it
     bool const breaksOwn = CcBreaksOwnNow(botAI, state, nowMs);
