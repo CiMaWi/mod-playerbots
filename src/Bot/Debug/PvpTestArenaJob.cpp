@@ -801,6 +801,27 @@ void PvpTestArenaJob::CaptureScores(Battleground const* arena)
     }
 }
 
+void PvpTestArenaJob::CaptureGear()
+{
+    for (PvpTestSideRecord& sideRecord : _record.Sides)
+        for (PvpTestBotRecord& bot : sideRecord.Bots)
+        {
+            Player* const player = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(bot.Guid));
+            if (PlayerbotAI* const botAI = player ? GET_PLAYERBOT_AI(player) : nullptr)
+                bot.GearScore = botAI->GetEquipGearScore(player);
+        }
+}
+
+std::string PvpTestArenaJob::NeverEntered() const
+{
+    for (PvpTestSideRecord const& sideRecord : _record.Sides)
+        for (PvpTestBotRecord const& bot : sideRecord.Bots)
+            if (!bot.Entered)
+                return bot.Name;
+
+    return "";
+}
+
 PvpTestMatchRecord PvpTestArenaJob::BuildRecord() const
 {
     PvpTestMatchRecord record = _record;
@@ -877,6 +898,7 @@ void PvpTestArenaJob::UpdateMonitor(bool slowTick)
         _fightStarted = true;
         _fightStartMs = _totalMs;
         SetCounting(true);
+        CaptureGear();
         if (_params.OldStyle)
         {
             BGTactics::SetBotStrategies(_instanceId, {*_params.OldStyle, *_params.OldStyle});
@@ -896,6 +918,13 @@ void PvpTestArenaJob::UpdateMonitor(bool slowTick)
         PvPTeamId const winner = arena->GetWinner();
         _result.FightMs = _fightStarted ? _totalMs - _fightStartMs : 0;
         CaptureScores(arena);
+        // A side that was not whole has not lost
+        if (std::string const absent = NeverEntered(); !absent.empty())
+        {
+            Fail(Acore::StringFormat("{} never entered the match", absent));
+            return;
+        }
+
         if (winner == PVP_TEAM_ALLIANCE)
         {
             _result.Outcome = "winner";

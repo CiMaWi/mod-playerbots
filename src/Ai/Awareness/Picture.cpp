@@ -505,8 +505,6 @@ void Build(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs, s
     {
         Unit* unit = ObjectAccessor::GetUnit(*bot, ObjectGuid(picture.units[i].guid));
         picture.units[i].inSight = unit && bot->IsWithinLOSInMap(unit);
-        if (botAI && unit && picture.units[i].type == UnitType::Player)
-            HiddenMemory::Meet(botAI, unit);
     }
     picture.builtMs = nowMs;
     store.built = true;
@@ -520,6 +518,11 @@ void Fill(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs, st
     auto const started = std::chrono::steady_clock::now();
 
     Build(botAI, bot, store, nowMs, dead);
+    // Not in Build: a scene's Snapshot leaves the bot's memory as it is
+    for (std::size_t i = 0; botAI && i < store.picture.count; ++i)
+        if (store.picture.units[i].type == UnitType::Player)
+            if (Unit* const unit = ObjectAccessor::GetUnit(*bot, ObjectGuid(store.picture.units[i].guid)))
+                HiddenMemory::Meet(botAI, unit);
     WorldPvp::MarkThreats(botAI, bot, store.picture, nowMs);
     Picture const& picture = store.picture;
 
