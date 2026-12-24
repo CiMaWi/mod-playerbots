@@ -150,7 +150,7 @@ constexpr std::int8_t OffPct(Mind const& mind, ToolRow const& row, Draws const& 
     std::uint32_t const lateS =
         std::min<std::uint32_t>(loaded ? mind.lateLoadedS : mind.lateS, row.longestS / LATE_SHARE_MOST);
     std::int32_t const off = (mind.errorPct * Bell(draws.use) + mind.lastingPct * Bell(draws.bot)) / 100 -
-                             static_cast<std::int32_t>(lateS * 100 / row.longestS);
+                             static_cast<std::int32_t>((lateS * 100 + row.longestS / 2) / row.longestS);
     return static_cast<std::int8_t>(std::clamp(off, -LATE_MOST_PCT, EARLY_MOST_PCT));
 }
 

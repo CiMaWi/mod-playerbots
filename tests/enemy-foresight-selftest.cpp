@@ -186,7 +186,7 @@ void CheckError()
     Mind const late{3, 0, 0, 0, 3, 10};
     Draws const even{0x7F7F8080u, 0x7F7F8080u, 1};
     Check(OffPct(late, shield, even, false) == -1 && OffPct(late, shield, even, true) == -3 &&
-              OffPct(late, kick, even, true) == -20,
+              OffPct(late, kick, even, true) == -20 && OffPct(late, TOOLS[ToolOf(LAY_ON_HANDS)], even, true) == -1,
           "a loaded bot notes it late");
     Check(OffPct(MindOf(0), shield, Draws{0, 0, 0}, true) == 0 && KeepOf(MindOf(0), 0) == 0,
           "full ability is never wrong");
@@ -227,6 +227,14 @@ void CheckMind()
     Check(last.clocks == 6 && last.halfLifeS == 2700 && last.errorPct == 12 && !last.lastingPct && !last.lateS &&
               last.lateLoadedS == 2 && last.vague && MindOf(50).clocks == 3 && MindOf(25).halfLifeS == 450,
           "the best watches a handful, not all");
+    auto const errs = [](std::uint8_t ability, int error, int lasting, int late, int loaded)
+    {
+        Mind const mind = MindOf(ability);
+        return mind.errorPct == error && mind.lastingPct == lasting && mind.lateS == late && mind.lateLoadedS == loaded;
+    };
+    Check(errs(1, 20, 25, 3, 10) && errs(25, 19, 18, 3, 9) && errs(50, 18, 10, 2, 7) && errs(75, 15, 0, 0, 4) &&
+              errs(99, 12, 0, 0, 2) && MindOf(75).clocks == 4 && MindOf(75).vague && !MindOf(74).vague,
+          "the numbers of the table");
     Check(!MindOf(0).errorPct && !MindOf(0).halfLifeS && MindOf(0).clocks >= USES_MAX * RECORDS_MAX,
           "full ability forgets nothing");
 
@@ -270,6 +278,27 @@ void CheckTime()
     Check(chance(Mind{1}, start + 2) == Chance::Ready, "without room it is ready again");
     Check(chance(practised, start + 2) == Chance::MayBe && chance(practised, start + 1200 * MS) == Chance::Ready,
           "the practised eye says maybe until the clock is over");
+
+    // A vague use ends like any other: with its time, with a reset, and from the end of what it gave
+    auto const vague = [&](std::uint8_t playerClass, std::uint32_t spell)
+    {
+        Record record;
+        record.enemy = Enemy{1, playerClass, Human, 80};
+        NoteTool(record, ToolOf(spell), start, Kept{0, 3});
+        record.uses.front().state = UseState::Vague;
+        return record;
+    };
+    Memory aged;
+    Touch(aged, paladin, start) = vague(Paladin, DIVINE_SHIELD);
+    Forget(aged, practised, start + 3 * KEEP_UNIT_MS);
+    Check(UseOf(Find(aged, 1, start), ToolOf(DIVINE_SHIELD))->state == UseState::Forgotten,
+          "a vague use is forgotten too");
+    Record mage = vague(Mage, 45438);
+    NoteTool(mage, ToolOf(11958), start + 5);
+    Check(UseOf(&mage, ToolOf(45438))->state == UseState::Reset, "a reset clears a vague use");
+    Record swift = vague(Druid, 17116);
+    NoteEnd(swift, ToolOf(17116), start + 5000);
+    Check(UseOf(&swift, ToolOf(17116))->atMs == start + 5000, "a vague clock too starts when the effect ends");
 }
 
 void CheckForesight()

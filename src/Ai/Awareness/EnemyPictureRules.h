@@ -483,7 +483,7 @@ constexpr bool StartsAtEnd(std::uint32_t firstRank)
 inline void NoteEnd(Record& record, std::uint8_t tool, std::uint32_t nowMs)
 {
     for (Use& use : record.uses)
-        if (use.tool == tool && use.state == UseState::Running)
+        if (use.tool == tool && (use.state == UseState::Running || use.state == UseState::Vague))
             use.atMs = nowMs;
 }
 
