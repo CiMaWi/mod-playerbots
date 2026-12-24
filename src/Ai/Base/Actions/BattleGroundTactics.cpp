@@ -3328,7 +3328,7 @@ bool BGTactics::moveToObjective(bool ignoreDist)
     bool const isWaiting = task && task->WaitsAt;
     // An older goal leads a gunner out of the keep again, and an engine drives on
     bool const isAtEngines =
-        task && bgType == BATTLEGROUND_IC &&
+        task && bgType == BATTLEGROUND_IC && !bot->GetVehicle() &&
         (task->Key.Place == BgSide::Isle::OUR_WALL || task->Key.Place == BgSide::Isle::THEIR_ENGINE);
     bool const isByTask = isAtEngines || bgType == BATTLEGROUND_AB || bgType == BATTLEGROUND_EY ||
                           bgType == BATTLEGROUND_AV || isWaiting ||

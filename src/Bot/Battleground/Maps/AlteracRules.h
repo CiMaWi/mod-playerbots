@@ -61,7 +61,7 @@ struct Rules
     int CaptainLeast = 8;             // gathered before his house, then they go in: he kills fewer one by one
     int CaptainGuards = 10;           // ride back when ours calls and nobody has seen how many are there; 0: never
     int Healers = 3;                  // with those who go for a captain or a boss
-    // Burnt before the boss is worth a try: each takes strength from him, and meanwhile nobody holds or takes a place
+    // Burnt before the boss is worth a try: each takes strength from him, and the try takes the whole side
     int TowersForBoss = 4;
     size_t Window = 2;                // so many of their places are attacked at a time
     float BossShare = 0.5f;           // of the side, gathered before it goes in
