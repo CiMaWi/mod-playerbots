@@ -16,6 +16,7 @@
 #include <utility>
 
 class Item;
+class StatsWeightCalculator;
 
 namespace Trainer
 {
