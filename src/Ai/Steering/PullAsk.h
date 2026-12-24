@@ -48,7 +48,7 @@ bool PullRuns(Store const& store);
 bool BeginAct(PlayerbotAI* botAI, Player* bot, Store& store, std::uint64_t target);
 PullActRules::Result StepAct(PlayerbotAI* botAI, Player* bot, Store& store);
 // The combat engine took the fight over: Fight when the creature comes for the bot alone, whose way back is the fight's
-// from now on, with the stand point; the pull is over in either case
+// from now on, with the stand point; else Joined. The pull is over. None: the bot attacks and has not struck yet
 PullActRules::End HandOverAct(Player* bot, Store& store, WayRoundRules::Spot& stand, std::uint64_t& creature);
 // At each update of the layer: the open plan's next call. False: nothing is kept any more
 bool StepPull(PlayerbotAI* botAI, Player* bot, Store& store);

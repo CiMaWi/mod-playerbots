@@ -454,8 +454,12 @@ PullActRules::End HandOverAct(Player* bot, Store& store, WayRoundRules::Spot& st
 {
     PullActRules::State const act = store.pull->act;
     Fighters const fighters = FightersOf(bot, act.id);
-    // One the bot has just attacked comes for it
-    bool const comes = fighters.target || (bot->GetVictim() && bot->GetVictim()->GetGUID().GetRawValue() == act.id);
+    // One the bot attacks comes for it with the first blow; led back before that, it would stay where it is
+    bool const strikes = bot->GetVictim() && bot->GetVictim()->GetGUID().GetRawValue() == act.id;
+    if (strikes && !fighters.target && !fighters.others)
+        return PullActRules::End::None;
+    Creature const* const enemy = ObjectAccessor::GetCreature(*bot, ObjectGuid(act.id));
+    bool const comes = fighters.target || (enemy && !enemy->IsAlive());
     PullActRules::End const end = comes && !fighters.others ? PullActRules::End::Fight : PullActRules::End::Joined;
     stand = act.plan.stand;
     creature = act.id;

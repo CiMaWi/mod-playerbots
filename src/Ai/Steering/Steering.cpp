@@ -2566,14 +2566,18 @@ void HandPullOver(Player* bot, Store& store, std::uint32_t now)
 {
     WayRoundRules::Spot stand;
     std::uint64_t creature = 0;
-    if (HandOverAct(bot, store, stand, creature) == PullActRules::End::Fight)
+    // The attack moves the bot from here on, not the pull
+    SteeringRules::Clear(store.list, SourceValue(Source::Walk));
+    PullActRules::End const end = HandOverAct(bot, store, stand, creature);
+    if (end == PullActRules::End::None)
+        return;
+    if (end == PullActRules::End::Fight)
     {
         FightShiftRules::GivePull(store.shift->state, creature, {bot->GetPositionX(), bot->GetPositionY()},
                                   {stand.x, stand.y}, bot->GetSpeed(MOVE_RUN), now);
         ++store.shiftLeads;
         ShiftRow(bot, store, store.shift->state.lead, FightShiftRules::End::None, now);
     }
-    SteeringRules::Clear(store.list, SourceValue(Source::Walk));
     store.walkWord = nullptr;
     WalkRow(bot, store, "back", "pull", static_cast<float>(getMSTimeDiff(store.walkBeginMs, now)), 0);
 }
