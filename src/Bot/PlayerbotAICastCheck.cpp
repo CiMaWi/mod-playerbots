@@ -27,6 +27,7 @@
 #include "CombatTarget.h"
 #include "DBCStores.h"
 #include "EnemyPicture.h"
+#include "GroupClaimsBot.h"
 #include "Item.h"
 #include "Log.h"
 #include "ObjectMgr.h"
@@ -504,8 +505,12 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
             (!bot->IsFriendlyTo(target) || target->IsImmunedToSpell(spellInfo, bot)))
         {
             bool const chainThroughCyclone = TacticHooks::CastsThroughImmunity(*tactics, target, spellInfo, spellid);
+            // KE4a: a creature immune to the tool's own effects whose running cast the core's extra interrupt stops
+            // (the pet's spells returned above)
+            bool const stopsCast = target->IsCreature() && !target->IsCharmedOwnedByPlayerOrPlayer() &&
+                                   GroupClaims::StopsCast(spellInfo, target, bot);
             // Deep Freeze; Shattering Throw (64382), which removes the immunity
-            if (spellid != 44572 && spellid != 64382 && !chainThroughCyclone)
+            if (spellid != 44572 && spellid != 64382 && !chainThroughCyclone && !stopsCast)
             {
                 if (!sPlayerbotAIConfig.LogInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
                     LOG_DEBUG("playerbots", "target is immuned to spell - target name: {}, spellid: {}, bot name: {}",

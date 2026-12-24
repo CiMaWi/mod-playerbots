@@ -218,6 +218,89 @@ void Cases()
         Check(CaseViolations(m.rule, false) + GridViolations(m.rule) > 0, std::string("mutant caught: ") + m.name);
 }
 
+// class-combat-3 KE1b: the finishers' Rupture by the target's life, and Slice and Dice's points (KE.2)
+using ComboFinishRules::SliceFacts;
+using RuptureRule = std::function<bool(bool, float)>;
+using SliceRule = std::function<bool(SliceFacts const&)>;
+
+struct RuptureCase
+{
+    char const* name;
+    bool player;
+    float lifeS;
+    bool due;
+};
+
+std::vector<RuptureCase> const RUPTURE_CASES = {
+    {"a creature with 8 s: no", false, 8.0f, false},
+    {"a creature with 12 s: yes", false, 12.0f, true},
+    {"a creature with 20 s: yes", false, 20.0f, true},
+    {"a player with 8 s: as before", true, 8.0f, true},
+};
+
+int RuptureViolations(RuptureRule const& rule)
+{
+    int bad = 0;
+    for (RuptureCase const& c : RUPTURE_CASES)
+        bad += rule(c.player, c.lifeS) != c.due;
+    return bad;
+}
+
+struct SliceCase
+{
+    char const* name;
+    SliceFacts facts;  // has target, player, points, finish points, enemies, level, life
+    bool due;
+};
+
+std::vector<SliceCase> const SLICE_CASES = {
+    {"no target: as before", {false, false, 0, 4, 0, 10, 0.0f}, true},
+    {"level 41, one creature, long life: never", {true, false, 2, 4, 1, 41, 100.0f}, false},
+    {"level 42, one creature, 9 s: yes", {true, false, 2, 4, 1, 42, 9.0f}, true},
+    {"level 42, one creature, 8 s: no", {true, false, 2, 4, 1, 42, 8.0f}, false},
+    {"level 41, two enemies, 8 s: as before", {true, false, 2, 4, 2, 41, 8.0f}, true},
+    {"a player, few points: as before", {true, true, 2, 4, 1, 20, 8.0f}, true},
+    {"a player, full points: the finisher", {true, true, 4, 4, 1, 80, 100.0f}, false},
+    {"a player among two, full points: the finisher", {true, true, 4, 4, 2, 80, 100.0f}, false},
+};
+
+int SliceViolations(SliceRule const& rule, bool print)
+{
+    int bad = 0;
+    for (SliceCase const& c : SLICE_CASES)
+        if (rule(c.facts) != c.due)
+        {
+            ++bad;
+            if (print)
+                std::cout << "  slice case: " << c.name << "\n";
+        }
+    return bad;
+}
+
+void RuptureAndSlice()
+{
+    Check(RuptureViolations(ComboFinishRules::RuptureWorth) == 0, "rupture meets every case");
+    Check(RuptureViolations([](bool, float) { return true; }) > 0, "mutant caught: rupture on any life");
+    Check(RuptureViolations([](bool, float lifeS) { return lifeS >= 12.0f; }) > 0, "mutant caught: players gated");
+    Check(RuptureViolations([](bool player, float lifeS) { return player || lifeS > 12.0f; }) > 0,
+          "mutant caught: rupture strict boundary");
+
+    Check(SliceViolations(ComboFinishRules::SliceWorth, true) == 0, "slice and dice meets every case");
+    auto const with = [](auto change)
+    {
+        return SliceRule(
+            [change](SliceFacts f)
+            {
+                change(f);
+                return ComboFinishRules::SliceWorth(f);
+            });
+    };
+    Check(SliceViolations(with([](SliceFacts& f) { f.level = 80; }), false) > 0, "mutant caught: no level line");
+    Check(SliceViolations(with([](SliceFacts& f) { f.lifeS = 100.0f; }), false) > 0, "mutant caught: no life line");
+    Check(SliceViolations(with([](SliceFacts& f) { f.enemies = 1; }), false) > 0, "mutant caught: packs ignored");
+    Check(SliceViolations(with([](SliceFacts& f) { f.player = false; }), false) > 0, "mutant caught: players ignored");
+}
+
 void Window()
 {
     Check(ComboFinishRules::NextPointS(Make(1, 1.0f, 1.0f, 0.0f)) == 5.5f, "from empty: 45 / 10 + 1 = 5.5 s");
@@ -236,6 +319,7 @@ int main()
 {
     Cases();
     Window();
+    RuptureAndSlice();
     std::cout << "rogue-finish: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

@@ -146,7 +146,7 @@ bool RsHalionAvoidConesAction::Execute(Event )
             bot->AttackStop();
         if (Pet* pet = bot->GetPet())
             if (pet->GetVictim())
-                pet->AttackStop();
+                botAI->StopPetAttack();
     }
 
     if (melee && addsUp)
@@ -553,7 +553,7 @@ bool RsHalionP2AvoidConesAction::Execute(Event )
             bot->AttackStop();
         if (Pet* pet = bot->GetPet())
             if (pet->GetVictim())
-                pet->AttackStop();
+                botAI->StopPetAttack();
     }
 
     if (PlayerbotAI::IsTank(bot))

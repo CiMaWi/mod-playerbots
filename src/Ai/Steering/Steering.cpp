@@ -1794,14 +1794,17 @@ std::size_t MetOf(Store const& store, SteeringRules::AttentionList const& attent
 }
 
 // What the awareness picture says of a creature (AS.51): whether the bot takes it (a unit the picture lacks is
-// unknown). A creature the combat engine dropped is left while its mark lasts (AS18c fix round 2): the attack door
-// refuses it
+// unknown). A creature the combat engine dropped or the bot left as out of reach is left while its mark holds (AS18c fix
+// round 2): the attack door refuses it
 void Judge(PlayerbotAI* botAI, SteeringRules::Met& met)
 {
     AwarenessRules::TargetAnswer const answer = Awareness::JudgeTarget(botAI, met.unit.id);
-    EngineRules::DropMarks const& dropped = botAI->EngineDropMarks();
-    bool const refused =
-        !dropped.Empty() && dropped.Holds(met.unit.id, static_cast<std::uint64_t>(GameTime::GetGameTimeMS().count()));
+    // The unit is looked up for a running mark alone
+    Unit* const unit =
+        botAI->EngineDropMarks().Holds(met.unit.id, static_cast<std::uint64_t>(GameTime::GetGameTimeMS().count()))
+            ? ObjectAccessor::GetUnit(*botAI->GetBot(), ObjectGuid(met.unit.id))
+            : nullptr;
+    bool const refused = unit && CombatTarget::Marked(botAI, unit);
     met.judged = answer.take && !refused                                  ? SteeringRules::Judged::Take
                  : answer.reason == AwarenessRules::TargetReason::Unknown ? SteeringRules::Judged::Unknown
                                                                           : SteeringRules::Judged::Leave;

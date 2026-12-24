@@ -11,6 +11,7 @@
 #include "Multiplier.h"
 #include "NearestNpcsValue.h"
 #include "ObjectAccessor.h"
+#include "PetRules.h"
 #include "Playerbots.h"
 #include "RtiValue.h"
 #include "Vehicle.h"
@@ -1086,6 +1087,8 @@ bool IccSindragosaFrostBombAction::Execute(Event /*event*/)
 
         if (myZoneAllProtected)
         {
+            // The pet is called off: the next order is sent again
+            context->GetValue<PetRules::SentOrder>("pet attack order")->Reset();
             for (Creature* pet : pets)
             {
                 if (!pet || !pet->IsAlive())

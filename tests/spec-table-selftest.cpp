@@ -1862,8 +1862,9 @@ void TestPaladinIdle()
     std::vector<std::string> wrong;
     spec::TableView const ret = paladin::RetributionTable.View();
     size_t const retExorcism = plain(ret, "exorcism");
-    if (retExorcism == ret.count || retExorcism != plain(ret, "divine storm") + 1 || !onLine(ret.rows[retExorcism]))
-        wrong.push_back("ret: Exorcism on the line right below Divine Storm");
+    // KE7a: The Art of War's row stands between them
+    if (retExorcism == ret.count || retExorcism != plain(ret, "divine storm") + 2 || !onLine(ret.rows[retExorcism]))
+        wrong.push_back("ret: Exorcism on the line below Divine Storm and the proc row");
     size_t const retConsecration = plain(ret, "consecration");
     if (retConsecration == ret.count || retConsecration < retExorcism || !onLine(ret.rows[retConsecration]))
         wrong.push_back("ret: the tail Consecration on the line");
@@ -2088,8 +2089,28 @@ void TestBearRage()
           "the bear's Enrage only below 20 rage; Mangle, Maul, Enrage without Instead");
 }
 
+// KE5a (KE.13): one row for the three druid tables, no tier and no option: the receiver rule says when
+bool OneInnervateRow(spec::TableView const& table)
+{
+    size_t rows = 0;
+    size_t right = 0;
+    for (size_t i = 0; i < table.count; ++i)
+    {
+        spec::Row const& row = table.rows[i];
+        if (std::string_view(row.action).substr(0, 9) != "innervate")
+            continue;
+        ++rows;
+        right += row.kind == spec::Kind::Cooldown && row.use == spec::CooldownUse::Recover && row.option.empty() &&
+                         row.whenCount == 1 && row.when[0].atom == spec::Atom::Trigger &&
+                         row.when[0].name == "innervate due"
+                     ? 1
+                     : 0;
+    }
+    return rows == 1 && right == 1;
+}
+
 // KC.225: Balance's Eclipse cycle. The two Proc rows read their Eclipse and carry the turn terms that record it;
-// between Eclipses Wrath on its turn, then Starfire, then Wrath as the fallback; Innervate at Low mana
+// between Eclipses Wrath on its turn, then Starfire, then Wrath as the fallback; the one Innervate row
 void TestBalanceEclipse()
 {
     spec::TableView const table = druid::BalanceTable.View();
@@ -2100,7 +2121,6 @@ void TestBalanceEclipse()
     size_t wrathTurn = table.count;
     size_t starfire = table.count;
     size_t wrath = table.count;
-    size_t innervateLow = 0;
     for (size_t i = 0; i < table.count; ++i)
     {
         spec::Row const& row = table.rows[i];
@@ -2115,18 +2135,17 @@ void TestBalanceEclipse()
             starfire = std::min(starfire, i);
         else if (row.kind == spec::Kind::Spender && action == "wrath" && row.whenCount == 0 && i > starfire)
             wrath = std::min(wrath, i);
-        else if (action == "innervate" && row.mana == spec::ManaTier::Low)
-            ++innervateLow;
     }
     Check(solarProc == 1 && lunarProc == 1, "Balance's Eclipse Proc rows carry the turn terms that record the Eclipse");
     Check(wrathTurn < starfire && starfire < wrath && wrath < table.count,
           "Balance between Eclipses: Wrath on its turn, then Starfire, then Wrath as the fallback");
-    Check(innervateLow == 1, "Balance's Innervate at Low mana");
+    Check(OneInnervateRow(table), "Balance's one Innervate row, due by the receiver rule");
+    Check(OneInnervateRow(druid::CatTable.View()), "the cat's one Innervate row, due by the receiver rule");
 }
 
 // KC.220, KC.221: Restoration. One tree form row while grouped (the only Instead); Wild Growth one group row; Swiftmend
 // at Critical and Low only; medium Rejuvenation, Nourish, Regrowth; almost full Rejuvenation (and the instant Healing
-// Touch); Innervate at Low mana; Lifebloom a Renewal row on the tank at three stacks; the blankets Renewal rows on the
+// Touch); the one Innervate row; Lifebloom a Renewal row on the tank at three stacks; the blankets Renewal rows on the
 // party while grouped
 void TestRestoLadder()
 {
@@ -2146,7 +2165,6 @@ void TestRestoLadder()
     size_t wildOther = 0;
     size_t swiftWrong = 0;
     size_t swift = 0;
-    size_t innervateLow = 0;
     size_t lifebloom = 0;
     size_t blankets = 0;
     std::vector<std::string> medium;
@@ -2174,8 +2192,6 @@ void TestRestoLadder()
         if (row.kind == spec::Kind::Heal && row.scope == HealScope::One && row.health == spec::HealthTier::AlmostFull &&
             row.whenCount == 0)
             almostFull.push_back(action);
-        if (action == "innervate" && row.kind == spec::Kind::Recover && row.mana == spec::ManaTier::Low)
-            ++innervateLow;
         if (action == "lifebloom on main tank" && row.kind == spec::Kind::Renewal &&
             row.subject == spec::Subject::Tank && row.stacks == 3 && row.whenCount == 0)
             ++lifebloom;
@@ -2191,8 +2207,8 @@ void TestRestoLadder()
     Check(medium == std::vector<std::string>{"rejuvenation on party", "nourish on party", "regrowth on party"} &&
               almostFull == std::vector<std::string>{"rejuvenation on party"},
           "Restoration: medium Rejuvenation, Nourish, Regrowth; almost full Rejuvenation");
-    Check(innervateLow == 1 && lifebloom == 1 && blankets == 2,
-          "Restoration: Innervate at Low mana, Lifebloom rolling on the tank, the blankets as party Renewal rows");
+    Check(OneInnervateRow(table) && lifebloom == 1 && blankets == 2,
+          "Restoration: one Innervate row, Lifebloom rolling on the tank, the blankets as party Renewal rows");
 }
 
 // CF.191, CF.192: every class table's freeing tools are Free rows with their masks and without Instead; the racials,
@@ -2350,8 +2366,10 @@ void TestShedRedirectRows()
                                 action == "fade" || action == "vanish" || action == "soulshatter";
             bool const isRedirect =
                 action == "misdirection on main tank" || action == "tricks of the trade on main tank";
-            // Feign Death's Defensive rows are TestHunterFeign's; Vanish has one for a second opening on a player
-            if (isShed && !((action == "feign death" || action == "vanish") && row.kind == spec::Kind::Defensive))
+            // Feign Death's Defensive rows are TestHunterFeign's; Vanish has one for a second opening on a player, and
+            // its flight row is TestSavers'
+            if (isShed && !((action == "feign death" || action == "vanish") && row.kind == spec::Kind::Defensive) &&
+                !(action == "vanish" && row.kind == spec::Kind::MoveTool))
             {
                 ++shed[action];
                 if (row.kind != spec::Kind::Shed || !row.instead.empty() ||
@@ -2971,7 +2989,7 @@ bool MageRowDue(spec::Row const& row, MageSurviveState const& state)
     if (row.kind == spec::Kind::Defensive)
         holds = row.health == spec::HealthTier::Low && state.lowHealth;
     else if (row.kind == spec::Kind::Recover)
-        holds = row.mana == spec::ManaTier::Low && state.lowMana;
+        holds = row.mana == spec::ManaTier::Medium && state.lowMana;
     else if (row.kind == spec::Kind::Aoe)
         holds = row.centre == spec::Centre::Self && state.around >= row.count;
     for (uint8_t t = 0; t < row.whenCount; ++t)
@@ -3307,7 +3325,8 @@ bool PriestInnerFireHolds(std::vector<spec::Row> const& rows)
         spec::CheckRow(*fire) != spec::Fault::None || !HasNamedTerm(*fire, spec::Atom::Trigger, "damage mana"))
         return false;
     size_t hymn = 0;
-    return PriestRowAt(rows, "hymn of hope", hymn) && hymn < at;
+    spec::Row const* mana = PriestRowAt(rows, "hymn of hope", hymn);
+    return mana && mana->mana == spec::ManaTier::Medium && hymn < at;
 }
 
 bool PriestPurgeHolds(std::vector<spec::Row> const& rows)
@@ -3337,8 +3356,8 @@ bool DruidPoisonHolds(std::vector<spec::Row> const& rows)
 
 void TestDruidPoison()
 {
-    for (spec::TableView const& table : {druid::BalanceTable.View(), druid::RestoTable.View(), druid::CatTable.View(),
-                                         druid::BearTable.View()})
+    for (spec::TableView const& table :
+         {druid::BalanceTable.View(), druid::RestoTable.View(), druid::CatTable.View(), druid::BearTable.View()})
     {
         std::vector<spec::Row> rows = RowsOf(table);
         Check(DruidPoisonHolds(rows), std::string(table.name) + ": Cure Poison until Abolish Poison is known");
@@ -3672,6 +3691,253 @@ void TestShamanOrderAndLust()
     Check(!ShamanLustHolds(mutant), "resto: mutant: Bloodlust without its Lacks term fails the rule");
 }
 
+// KE7a: four rows
+bool Ke7aEnhancementHolds(std::vector<spec::Row> const& rows)
+{
+    size_t chains = 0;
+    size_t bolts = 0;
+    for (spec::Row const& row : rows)
+    {
+        bool const chain = row.action == "chain lightning" && HasNamedTerm(row, spec::Atom::Has, "maelstrom weapon");
+        bool const bolt = row.kind == spec::Kind::Proc && row.action == "lightning bolt";
+        if (!chain && !bolt)
+            continue;
+        uint32_t const stacks = bolt ? row.stacks : row.when[0].number;
+        if ((chain && row.count != 2) || HasNamedTerm(row, spec::Atom::Trigger, "enemy out of melee") != (stacks == 4))
+            return false;
+        ++(chain ? chains : bolts);
+    }
+    return chains == 2 && bolts == 2;
+}
+
+bool Ke7aShadowHolds(std::vector<spec::Row> const& rows)
+{
+    std::string order;
+    for (spec::Row const& row : rows)
+    {
+        if (row.action != "mind blast" && row.action != "mind flay" && row.action != "smite")
+            continue;
+        if (!HasNamedTerm(row, spec::Atom::Trigger, "damage mana"))
+            return false;
+        order += std::string(row.action);
+        if (HasNamedTerm(row, spec::Atom::TargetToSnare, ""))
+            order += "(snare)";
+        if (HasNamedTerm(row, spec::Atom::Lacks, "shadowform"))
+            order += "(no form)";
+        order += ",";
+    }
+    return order == "mind blast,mind flay(snare),smite(no form),mind flay,";
+}
+
+bool Ke7aExorcismHolds(std::vector<spec::Row> const& rows)
+{
+    int proc = -1;
+    int plain = -1;
+    for (size_t i = 0; i < rows.size(); ++i)
+    {
+        if (rows[i].action != "exorcism" || !rows[i].option.empty())
+            continue;
+        if (rows[i].kind == spec::Kind::Proc)
+            proc = static_cast<int>(i);
+        else
+            plain = static_cast<int>(i);
+    }
+    return proc >= 0 && plain > proc && HasNamedTerm(rows[plain], spec::Atom::Trigger, "exorcism by hand");
+}
+
+// The instant Flash of Light asks for the proc's own aura (a trigger on a timed aura): Has of the name also finds
+// the passive talent
+bool Ke7aArtOfWarHealHolds(std::vector<spec::Row> const& rows)
+{
+    size_t asks = 0;
+    for (spec::Row const& row : rows)
+    {
+        if (HasNamedTerm(row, spec::Atom::Has, "the art of war"))
+            return false;
+        if (row.action == "flash of light" && HasNamedTerm(row, spec::Atom::Trigger, "the art of war"))
+            ++asks;
+    }
+    return asks == 1;
+}
+
+// The builder's rows: the 60 energy wait, and the row without it that opens on `open`
+bool Ke7aWaitHolds(std::vector<spec::Row> const& rows, std::string_view action, bool (*open)(spec::Row const&))
+{
+    size_t waits = 0;
+    size_t free = 0;
+    for (spec::Row const& row : rows)
+    {
+        if (row.action != action || row.kind != spec::Kind::Builder)
+            continue;
+        if (HasNamedTerm(row, spec::Atom::PowerAtLeast, ""))
+            ++waits;
+        else if (open(row))
+            ++free;
+        else
+            return false;
+    }
+    return waits == 1 && free == 1;
+}
+
+// The free one waits in stealth, where an opener's energy may still be missing (KEL1); the 60 energy row does not
+bool Kel1OpenerFirstHolds(std::vector<spec::Row> const& rows, std::string_view action)
+{
+    size_t free = 0;
+    for (spec::Row const& row : rows)
+        if (row.action == action && row.kind == spec::Kind::Builder)
+        {
+            bool const waits = HasNamedTerm(row, spec::Atom::PowerAtLeast, "");
+            if (waits == HasNamedTerm(row, spec::Atom::Lacks, "stealth"))
+                return false;
+            free += waits ? 0 : 1;
+        }
+    return free == 1;
+}
+
+void TestKe7aRows()
+{
+    std::vector<spec::Row> const enh = RowsOf(shaman::EnhancementTable.View());
+    Check(Ke7aEnhancementHolds(enh),
+          "ke7a: enhancement: Chain Lightning at two, the four-stack rows only out of melee");
+    std::vector<spec::Row> mutant = enh;
+    for (spec::Row& row : mutant)
+        if (row.action == "chain lightning")
+            row.count = 3;
+    Check(!Ke7aEnhancementHolds(mutant), "ke7a: mutant: Chain Lightning at three fails");
+    mutant = enh;
+    for (spec::Row& row : mutant)
+        if (row.action == "lightning bolt")
+            row = WithoutTerm(row, spec::Atom::Trigger);
+    Check(!Ke7aEnhancementHolds(mutant), "ke7a: mutant: the four-stack bolt in melee fails");
+
+    std::vector<spec::Row> const shadow = RowsOf(priest::ShadowTable.View());
+    Check(Ke7aShadowHolds(shadow), "ke7a: shadow: Smite above Mind Flay outside the form, the slow above it");
+    mutant = shadow;
+    for (spec::Row& row : mutant)
+        if (row.action == "smite")
+            row = WithoutTerm(row, spec::Atom::Lacks);
+    Check(!Ke7aShadowHolds(mutant), "ke7a: mutant: Smite in Shadowform fails");
+
+    std::vector<spec::Row> const ret = RowsOf(paladin::RetributionTable.View());
+    Check(Ke7aExorcismHolds(ret), "ke7a: ret: The Art of War's Exorcism above the plain one, which asks by hand");
+    mutant = ret;
+    for (spec::Row& row : mutant)
+        if (row.action == "exorcism")
+            row = WithoutTerm(row, spec::Atom::Trigger);
+    Check(!Ke7aExorcismHolds(mutant), "ke7a: mutant: the plain Exorcism in melee fails");
+
+    for (spec::TableView const& table :
+         {paladin::RetributionTable.View(), paladin::ProtectionTable.View(), paladin::OffhealTable.View()})
+        Check(Ke7aArtOfWarHealHolds(RowsOf(table)),
+              std::string(table.name) + ": ke7a: the instant Flash of Light asks for the proc's own aura");
+
+    auto const knivesFree = [](spec::Row const& row)
+    { return HasNamedTerm(row, spec::Atom::Trigger, "knives not due"); };
+    auto const noMutilate = [](spec::Row const& row)
+    { return row.needCount == 1 && row.needs[0].need == spec::Need::NotKnows && row.needs[0].spell == "mutilate"; };
+    auto const inFront = [](spec::Row const& row)
+    { return HasNamedTerm(row, spec::Atom::Trigger, "not behind target"); };
+    std::vector<spec::Row> const combat = RowsOf(rogue::CombatTable.View());
+    std::vector<spec::Row> const assassin = RowsOf(rogue::AssassinationTable.View());
+    std::vector<spec::Row> const subtlety = RowsOf(rogue::SubtletyTable.View());
+    Check(Ke7aWaitHolds(combat, "sinister strike", knivesFree),
+          "ke7a: combat: Sinister Strike waits only while Fan of Knives can be due");
+    Check(Ke7aWaitHolds(assassin, "sinister strike", noMutilate),
+          "ke7a: assassination: no wait while Mutilate is unknown");
+    Check(Ke7aWaitHolds(subtlety, "hemorrhage", inFront), "ke7a: subtlety: no wait when not behind the target");
+    using Rotation = std::pair<std::vector<spec::Row> const*, std::string_view>;
+    for (auto const& [rows, builder] : {Rotation{&combat, "sinister strike"}, Rotation{&assassin, "sinister strike"},
+                                        Rotation{&subtlety, "hemorrhage"}})
+    {
+        Check(Kel1OpenerFirstHolds(*rows, builder), "kel1: out of stealth the opener comes before the free builder");
+        mutant = *rows;
+        for (spec::Row& row : mutant)
+            if (row.action == builder)
+                row = WithoutTerm(row, spec::Atom::Lacks);
+        Check(!Kel1OpenerFirstHolds(mutant, builder), "kel1: mutant: a free builder that ends stealth fails");
+    }
+    mutant = subtlety;
+    for (spec::Row& row : mutant)
+        if (row.action == "hemorrhage")
+            row = WithoutTerm(row, spec::Atom::Trigger);
+    Check(!Ke7aWaitHolds(mutant, "hemorrhage", inFront), "ke7a: mutant: the free Hemorrhage without its term fails");
+    mutant = combat;
+    for (spec::Row& row : mutant)
+        if (row.action == "sinister strike")
+            row = WithoutTerm(row, spec::Atom::Trigger);
+    Check(!Ke7aWaitHolds(mutant, "sinister strike", knivesFree),
+          "ke7a: mutant: combat's free Sinister Strike without its term fails");
+    mutant = assassin;
+    for (spec::Row& row : mutant)
+        if (row.action == "sinister strike")
+            row.needCount = 0;
+    Check(!Ke7aWaitHolds(mutant, "sinister strike", noMutilate),
+          "ke7a: mutant: assassination's free Sinister Strike with Mutilate known fails");
+}
+
+// class-combat-3 KE1b: Retribution's seal family, Command above the stacking seals only solo; the finishers' Rupture
+// rows ask for the target's life, Hunger for Blood's bleed does not
+bool Ke1bRetSealHolds(std::vector<spec::Row> const& rows)
+{
+    std::vector<spec::Row> seals;
+    for (spec::Row const& row : rows)
+        if (row.action.starts_with("seal of ") && row.action != "seal of wisdom")
+            seals.push_back(row);
+    std::array<std::string_view, 5> const order = {"seal of command", "seal of corruption", "seal of vengeance",
+                                                   "seal of command", "seal of righteousness"};
+    if (seals.size() != order.size())
+        return false;
+    for (size_t i = 0; i < order.size(); ++i)
+        if (seals[i].action != order[i] || seals[i].whenCount != (i == 0 ? 1 : 0))
+            return false;
+    return seals[0].when[0].atom == spec::Atom::Solo;
+}
+
+bool Ke1bRuptureHolds(std::vector<spec::Row> const& rows)
+{
+    size_t finishers = 0;
+    for (spec::Row const& row : rows)
+    {
+        if (row.action != "rupture")
+            continue;
+        bool const life = HasNamedTerm(row, spec::Atom::Trigger, "target lives for rupture");
+        if (HasNamedTerm(row, spec::Atom::Trigger, "rupture for hunger"))
+        {
+            if (life)
+                return false;
+            continue;
+        }
+        if (!life || !HasTerm(row, spec::Atom::Combo))
+            return false;
+        ++finishers;
+    }
+    return finishers == 1;
+}
+
+void TestKe1bRows()
+{
+    std::vector<spec::Row> const ret = RowsOf(paladin::RetributionTable.View());
+    Check(Ke1bRetSealHolds(ret), "ke1b: ret: Seal of Command above the stacking seals, solo only");
+    std::vector<spec::Row> mutant = ret;
+    for (spec::Row& row : mutant)
+        if (row.action == "seal of command")
+            row = WithoutTerm(row, spec::Atom::Solo);
+    Check(!Ke1bRetSealHolds(mutant), "ke1b: mutant: Seal of Command first in a group too fails");
+    Check(!Ke1bRetSealHolds(RowsOf(paladin::OffhealTable.View())), "ke1b: mutant: the shared seal rows fail");
+
+    for (spec::TableView const& table :
+         {rogue::AssassinationTable.View(), rogue::CombatTable.View(), rogue::SubtletyTable.View()})
+    {
+        std::vector<spec::Row> const rows = RowsOf(table);
+        Check(Ke1bRuptureHolds(rows), "ke1b: " + std::string(table.name) + ": the finisher Rupture asks for life");
+        std::vector<spec::Row> bare = rows;
+        for (spec::Row& row : bare)
+            if (row.action == "rupture")
+                row = WithoutTerm(row, spec::Atom::Trigger);
+        Check(!Ke1bRuptureHolds(bare), "ke1b: " + std::string(table.name) + ": mutant: Rupture without the term");
+    }
+}
+
 // KC14d-1 (KC.67, KC.68): every shaman table drops Magma Totem for three enemies round the bot, above the rows that
 // drop the option's fire totem
 bool ShamanMagmaHolds(std::vector<spec::Row> const& rows)
@@ -3834,6 +4100,103 @@ void TestShamanEmergency()
           "resto: mutant: the Nature's Swiftness heal at the critical tier fails the rule");
 }
 
+// KE.9: no group heal with a cast time stands above a heal for a dying member; the instant ones may
+bool DyingFirstHolds(std::vector<spec::Row> const& rows)
+{
+    bool found = false;
+    bool dyingAfter = false;
+    for (auto row = rows.rbegin(); row != rows.rend(); ++row)
+    {
+        if (row->kind != spec::Kind::Heal)
+            continue;
+        if (row->action == "prayer of healing on party" || row->action == "chain heal on party" ||
+            row->action == "divine hymn")
+        {
+            found = true;
+            if (dyingAfter)
+                return false;
+        }
+        dyingAfter = dyingAfter || row->health == spec::HealthTier::Critical;
+    }
+    return found;
+}
+
+// KE5b: Evasion at low health, and below medium health only against two attackers
+bool RogueEvasionHolds(std::vector<spec::Row> const& rows)
+{
+    int low = 0;
+    int medium = 0;
+    for (spec::Row const& row : rows)
+        if (row.action == "evasion")
+        {
+            if (row.kind != spec::Kind::Defensive || spec::CheckRow(row) != spec::Fault::None)
+                return false;
+            if (row.health == spec::HealthTier::Low && !row.whenCount)
+                ++low;
+            else if (row.health == spec::HealthTier::Medium && row.whenCount == 1 &&
+                     HasNumberedTerm(row, spec::Atom::Attackers, 2))
+                ++medium;
+            else
+                return false;
+        }
+    return low == 1 && medium == 1;
+}
+
+// KE5b: on a flight a rogue alone Vanishes before it Sprints; in a group it never does
+bool RogueFlightHolds(std::vector<spec::Row> const& rows)
+{
+    int vanish = -1;
+    int sprint = -1;
+    for (std::size_t i = 0; i < rows.size(); ++i)
+    {
+        spec::Row const& row = rows[i];
+        if (row.kind != spec::Kind::MoveTool || row.instead != "fleeing in reach")
+            continue;
+        if (row.action == "vanish" && row.purpose == spec::Purpose::Escape && HasTerm(row, spec::Atom::Solo))
+            vanish = static_cast<int>(i);
+        else if (row.action == "sprint")
+            sprint = static_cast<int>(i);
+        else
+            return false;
+    }
+    return vanish >= 0 && vanish < sprint;
+}
+
+void TestSavers()
+{
+    for (spec::TableView const& table :
+         {priest::HolyHealTable.View(), priest::DiscTable.View(), shaman::RestoTable.View()})
+    {
+        std::string const name(table.name);
+        std::vector<spec::Row> const rows = RowsOf(table);
+        Check(DyingFirstHolds(rows), name + ": a dying member before every group heal with a cast time");
+        std::vector<spec::Row> mutant = rows;
+        auto const group =
+            std::find_if(mutant.begin(), mutant.end(), [](spec::Row const& row)
+                         { return row.action == "prayer of healing on party" || row.action == "chain heal on party"; });
+        auto const dying =
+            std::find_if(mutant.rbegin(), mutant.rend(), [](spec::Row const& row)
+                         { return row.kind == spec::Kind::Heal && row.health == spec::HealthTier::Critical; });
+        bool const both = group != mutant.end() && dying != mutant.rend();
+        if (both)
+            std::iter_swap(group, dying);
+        Check(both && !DyingFirstHolds(mutant), name + ": mutant: the group heal above a critical heal fails the rule");
+    }
+    for (spec::TableView const& table :
+         {rogue::AssassinationTable.View(), rogue::CombatTable.View(), rogue::SubtletyTable.View()})
+    {
+        std::string const name(table.name);
+        std::vector<spec::Row> const rows = RowsOf(table);
+        Check(RogueEvasionHolds(rows), name + ": Evasion at low health, at medium only against two");
+        Check(RogueFlightHolds(rows), name + ": a rogue alone Vanishes on a flight, before Sprint");
+        std::vector<spec::Row> mutant = rows;
+        for (spec::Row& row : mutant)
+            if (row.kind == spec::Kind::MoveTool && row.action == "vanish")
+                row = WithoutTerm(row, spec::Atom::Solo);
+        Check(!RogueFlightHolds(mutant), name + ": mutant: Vanish without Solo fails the rule");
+    }
+}
+
 // The hunter's pet (KC.76): each table calls it in the fight by one Summon row, the first of its Rotation
 // under the two flight rows, with no term or option
 bool HunterPetHolds(std::vector<spec::Row> const& rows)
@@ -3856,7 +4219,8 @@ void TestHunterPet()
         std::vector<spec::Row> const rows = RowsOf(table);
         Check(HunterPetHolds(rows), name + ": Call Pet is the one Summon row and heads the Rotation");
 
-        auto const at = [](std::vector<spec::Row>& list) {
+        auto const at = [](std::vector<spec::Row>& list)
+        {
             return std::find_if(list.begin(), list.end(),
                                 [](spec::Row const& row) { return row.action == "call pet"; });
         };
@@ -4297,6 +4661,7 @@ int main()
     TestRelieveUse();
     TestRogueSubtlety();
     TestRogueSap();
+    TestKe1bRows();
     TestRogueUtility();
     TestSurvivalTools();
     TestHeldAndUnattacked();
@@ -4313,9 +4678,11 @@ int main()
     TestShamanSelfHeal();
     TestShamanHex();
     TestShamanOrderAndLust();
+    TestKe7aRows();
     TestShamanFireTotem();
     TestShamanTotemRecall();
     TestShamanEmergency();
+    TestSavers();
     TestHunterPet();
     TestHunterFeign();
     TestHunterEscape();

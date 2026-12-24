@@ -51,9 +51,12 @@ public:
     Unit* Calculate() override;
     // CF.318 (3): set by the table's relieve row
     void KeepForCasts(bool keep) { keepForCasts = keep; }
+    // The last pick is a stun at an attacker of the bot (read after Get)
+    bool StunsAtBot() const { return stunsAtBot; }
 
 private:
     bool keepForCasts = false;
+    bool stunsAtBot = false;
 };
 
 // The time a hold buys is used (CF14d, CF.154, CF.187): a heal is due in it (the patient, `party member to heal`,
