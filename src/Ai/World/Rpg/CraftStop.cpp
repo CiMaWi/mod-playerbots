@@ -362,7 +362,9 @@ std::optional<CraftOrder> DisenchantOrder(PlayerbotAI* botAI)
         // Not what came from the guild bank (guilds WGU2b): of its entry only the units beyond the marked ones
         uint32 const free = GuildBankStore::FreeInBags(bot, item->GetEntry());
         uint32 casts = 0;
-        if (uint32 const entry = free ? ProcessableItem(bot, DISENCHANT_SPELL, item->GetEntry(), casts) : 0)
+        uint32 const entry = free ? ProcessableItem(bot, DISENCHANT_SPELL, item->GetEntry(), casts) : 0;
+        // Not one a failed visit refuses (full bags): the stop would repeat that visit
+        if (entry && !RecordRefuses(botAI, bot, DISENCHANT_SPELL, entry, nullptr))
             return CraftOrder{DISENCHANT_SPELL, entry, 0,
                               std::clamp<uint32>(std::min(casts, free), 1, STOP_PROCESS_CASTS)};
     }
@@ -374,14 +376,12 @@ void NoteDisenchant(PlayerbotAI* botAI, Player* bot, uint32 entry, uint32 count)
     ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
     if (!botAI || !bot || !proto || !botAI->KeepsPossessions())
         return;
-    // WPC18: a green bought to disenchant; the mark goes once the visit takes every unit the bags hold
-    bool const bought = BoughtToDisenchant(botAI->bankMail, entry);
-    if (bought && count >= bot->GetItemCount(entry, false))
-        std::erase(botAI->bankMail.disenchantBought, entry);
     if (!WorldLog::Active())
         return;
     ItemUsageValue::DisenchantOutlet const outlet = ItemUsageValue::DisenchantOutletOf(botAI, proto);
     float const sellNow = static_cast<float>(proto->SellPrice);  // plain copper, as the outlet weighs it (WR14d)
+    // WPC18: a green bought to disenchant; its mark stays until the visit's end (WriteCraftEnd)
+    bool const bought = BoughtToDisenchant(botAI->bankMail, entry);
     Professions::Reason const reason = bought              ? Professions::Reason::Bought
                                        : outlet.usedByPath ? Professions::Reason::UseSoon
                                                            : Professions::Reason::Income;

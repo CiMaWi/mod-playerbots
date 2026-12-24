@@ -38,6 +38,7 @@
 #include "BotKind.h"
 #include "CellImpl.h"
 #include "Chat.h"
+#include "CraftRules.h"
 #include "CraftVisit.h"
 #include "Creature.h"
 #include "EnchantPieces.h"
@@ -352,10 +353,39 @@ void Won(AuctionEntry const* auction, Player* buyer)
                    buyout ? "buyout" : "bid", auction->item_template, auction->bid);
 }
 
+namespace
+{
+// World thread: another bid of the bidder on the item, in any house
+bool OtherBidStands(AuctionEntry const* lost, ObjectGuid bidder)
+{
+    for (AuctionHouseObject* house : AuctionIndex::Houses())
+        for (auto const& [id, lot] : house->GetAuctions())
+            if (id != lost->Id && lot->bidder == bidder && lot->item_template == lost->item_template)
+                return true;
+    return false;
+}
+
+// Economy ED10a: a lost bid ends the green's mark to disenchant, unless the bot holds a unit or another own bid stands
+void DropMarkOfLostBid(AuctionEntry const* auction, Player* bidder)
+{
+    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bidder);
+    uint32 const entry = auction->item_template;
+    if (!botAI || !BankMail::BoughtToDisenchant(botAI->bankMail, entry))
+        return;
+    uint32 const held = bidder->GetItemCount(entry, true);
+    uint32 const waiting = BankMail::UnitsOf(botAI->bankMail.mail.units, entry);
+    // The houses are read only while the bot holds none
+    bool const otherBid = !held && !waiting && OtherBidStands(auction, bidder->GetGUID());
+    if (CraftRules::LostBidDropsMark(held, waiting, otherBid))
+        std::erase(botAI->bankMail.disenchantBought, entry);
+}
+}  // namespace
+
 // AuctionOutbid: src outbid, amount = the new bid (the old one comes back by mail)
 void Outbid(AuctionEntry const* auction, Player* bidder, uint32 newPrice)
 {
     EventLog::Emit(bidder, EventLog::EventType::AuctionOutbid, "outbid", auction->item_template, newPrice);
+    DropMarkOfLostBid(auction, bidder);
 }
 
 void Held(uint32 sellerLow, uint32 entry)

@@ -293,8 +293,9 @@ struct BotBankMail
     // that worth counts toward no errand offer until the state changes (UnspentRules.h; NewRpgErrandStart.cpp)
     UnspentRecord unspent;
     // Profession coverage WPC18: the entries of greens the bot bought at auction to disenchant for its skill path,
-    // oldest first; item use gives them to the disenchant outlet, never to a vendor, the auction or a slot, and a
-    // disenchant visit that takes every held unit of one drops it (CraftVisit.cpp NoteDisenchant). In memory only
+    // oldest first; item use gives them to the disenchant outlet, never to a vendor, the auction or a slot. A mark ends
+    // with the disenchant that takes the last held unit (CraftVisit.cpp WriteCraftEnd) or with a lost bid
+    // (AuctionVisit.cpp Outbid). In memory only
     std::vector<uint32> disenchantBought;
     // Guilds WGU2b: what the bot knows of its guild's bank, the question it has on its way there and its visit; null
     // until it asks for the first time. It outlives a reset: a move queued before one still ends with its mark
