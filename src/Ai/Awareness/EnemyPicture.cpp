@@ -28,6 +28,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
@@ -80,10 +81,7 @@ struct Clock : public DataMap::Base
 {
     uint32 damageMs = 0;
     uint32 healMs = 0;
-    uint8 lockedSchools = 0;
-    uint32 lockMs = 0;
-    uint32 lockForMs = 0;
-    Rules::Locks locks;  // the same by school, for the locked one itself (OwnLockMs)
+    Rules::Locks locks;
 };
 
 Rules::Enemy EnemyOf(Player const* enemy)
@@ -337,7 +335,7 @@ void NoteLock(Unit* caster, Unit* target, SpellInfo const* info, uint32 nowMs)
         return;
 
     Clock& clock = *locked->CustomData.GetDefault<Clock>(CLOCK_KEY);
-    uint8 const known = getMSTimeDiff(clock.lockMs, nowMs) < clock.lockForMs ? clock.lockedSchools : 0;
+    uint8 const known = clock.locks.Running(nowMs);
     uint8 schools = 0;
     for (uint32 i = SPELL_SCHOOL_HOLY; i < MAX_SPELL_SCHOOL; ++i)
         if (!(known & (1 << i)) && locked->GetSpellHistory()->IsSchoolLocked(static_cast<SpellSchoolMask>(1 << i)))
@@ -346,9 +344,6 @@ void NoteLock(Unit* caster, Unit* target, SpellInfo const* info, uint32 nowMs)
         return;
 
     uint32 const forMs = static_cast<uint32>(info->GetDuration());
-    clock.lockedSchools = schools;
-    clock.lockMs = nowMs;
-    clock.lockForMs = forMs;
     clock.locks.Note(schools, forMs, nowMs);
     PerfMonitorScope scope(PerfRow());
     // The one it stopped knows who did not let its cast through (NoteLetThrough)
@@ -489,7 +484,7 @@ bool MateBurstsOn(Player* bot, Player const* enemy)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const mate = ref->GetSource();
-        if (mate && mate != bot && mate->IsInWorld() && mate->IsInMap(bot) && mate->GetTarget() == enemy->GetGUID() &&
+        if (mate && mate != bot && ReachRule::InReach(bot, mate) && mate->GetTarget() == enemy->GetGUID() &&
             ShowsBurst(mate))
             return true;
     }

@@ -49,6 +49,7 @@
 #include "PvpKeep.h"
 #include "PvpPlace.h"
 #include "Random.h"
+#include "ReachRule.h"
 #include "ScriptMgr.h"
 #include "SidePlan.h"
 #include "Spell.h"
@@ -234,9 +235,9 @@ Attackers AttackersOf(Player* bot)
     return attackers;
 }
 
-// The group row: a member other than the bot, in the world on the bot's map (this thread's), alive, within
-// groupHoldYards and in PvP combat (GroupMemberHolds), and whether one of them is a person; also whether a person is on
-// this map at all and shows its PvP flag (WP59). Engine state only, never a member's AI
+// The group row: a member other than the bot, within reach (ReachRule), alive, within groupHoldYards and in PvP combat
+// (GroupMemberHolds), and whether one of them is a person; also whether a person is within reach at all and shows its
+// PvP flag (WP59). Engine state only, never a member's AI
 GroupHold GroupHoldAround(Player* bot, EnthusiasmValues const& values)
 {
     Group* const group = bot->GetGroup();
@@ -247,7 +248,7 @@ GroupHold GroupHoldAround(Player* bot, EnthusiasmValues const& values)
     for (GroupReference* reference = group->GetFirstMember(); reference; reference = reference->next())
     {
         Player* const member = reference->GetSource();
-        if (!member || member == bot || !member->IsInWorld() || member->GetMap() != map)
+        if (!member || member == bot || !ReachRule::InReach(bot, member))
             continue;
         GroupMember entry;
         entry.alive = member->IsAlive();
@@ -458,7 +459,7 @@ void DismissGuardians(Player* bot)
 
 // On the disengaged edge: the bot's pet gets its react state back if it is still passive. Not by guid: a pet that was
 // unsummoned and summoned again meanwhile comes back passive under a new guid (Pet saves its react state), and a new
-// one is held passive (HoldsPetBack); a pet whose stance somebody ordered meanwhile stays as it is
+// one is held passive (PetStaysBack); a pet whose stance somebody ordered meanwhile stays as it is
 void RestorePet(Player* bot, uint8_t react)
 {
     Pet* const pet = react != NO_PET_REACT ? bot->GetPet() : nullptr;
@@ -859,15 +860,15 @@ void NoteEnthusiasmDeath(Player* killer, Player* killed)
     uint32 const nowMs = getMSTime();
     EnthusiasmValues const& values = Values();
     EditOne(killed, EditCause::Death, nowMs, values, killer);
-    // Only members on the victim's map: it is this thread's; a member elsewhere is another map thread's
+    // Only members within the victim's reach: a member elsewhere may be another thread's
     Group* const group = killed->GetGroup();
     if (!group)
         return;
     for (GroupReference* reference = group->GetFirstMember(); reference; reference = reference->next())
     {
         Player* const member = reference->GetSource();
-        if (member && member != killed && member != killer && member->IsInWorld() &&
-            member->GetMap() == killed->GetMap() && member->IsWithinDist(killed, values.groupDeathYards))
+        if (member && member != killed && member != killer && ReachRule::InReach(killed, member) &&
+            member->IsWithinDist(killed, values.groupDeathYards))
             EditOne(member, EditCause::GroupDeath, nowMs, values);
     }
 }
@@ -1195,9 +1196,9 @@ bool LeftAlone(PlayerbotAI* botAI, Unit* unit)
     return LeftAloneBy(*state, attacks) || (noWay && !attacks);
 }
 
-bool HoldsPetBack(PlayerbotAI* botAI, uint8_t react)
+bool PetStaysBack(PlayerbotAI* botAI, uint8_t react)
 {
-    return botAI && botAI->enthusiasm && HoldsPetBack(*botAI->enthusiasm, react);
+    return botAI && botAI->enthusiasm && PetStaysBack(*botAI->enthusiasm, react);
 }
 
 bool LeavesFlee(PlayerbotAI* botAI)

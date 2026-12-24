@@ -69,32 +69,35 @@ bool CastThornsOnMainTankAction::Execute(Event event)
 // Tree of Life refuses Moonfire, Wrath and Starfire: the healer dps rows step out of it (INTERFACE 15.4)
 std::vector<NextAction> CastWrathAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastSpellAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()), CastSpellAction::getPrerequisites());
 }
 
 std::vector<NextAction> CastStarfireAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastSpellAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()), CastSpellAction::getPrerequisites());
 }
 
 std::vector<NextAction> CastMoonfireAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastDebuffSpellAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()), CastDebuffSpellAction::getPrerequisites());
 }
 
 std::vector<NextAction> CastEntanglingRootsCcAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastCrowdControlSpellAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()),
+                             CastCrowdControlSpellAction::getPrerequisites());
 }
 
 std::vector<NextAction> CastHibernateCcAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastCrowdControlSpellAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()),
+                             CastCrowdControlSpellAction::getPrerequisites());
 }
 
 std::vector<NextAction> CastCycloneCcAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastCrowdControlSpellAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()),
+                             CastCrowdControlSpellAction::getPrerequisites());
 }
 
 // The self heals and the cures step out of the bot's form as the party heals do, once the mana covers the spell and
@@ -106,7 +109,8 @@ bool CastRejuvenationAction::isUseful()
 
 std::vector<NextAction> CastRejuvenationAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastHealingSpellAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()),
+                             CastHealingSpellAction::getPrerequisites());
 }
 
 bool CastRegrowthAction::isUseful()
@@ -116,7 +120,8 @@ bool CastRegrowthAction::isUseful()
 
 std::vector<NextAction> CastRegrowthAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastHealingSpellAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()),
+                             CastHealingSpellAction::getPrerequisites());
 }
 
 bool CastHealingTouchAction::isUseful()
@@ -126,7 +131,8 @@ bool CastHealingTouchAction::isUseful()
 
 std::vector<NextAction> CastHealingTouchAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastHealingSpellAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()),
+                             CastHealingSpellAction::getPrerequisites());
 }
 
 bool CastCurePoisonOnPartyAction::isUseful()
@@ -146,17 +152,17 @@ bool CastDruidRemoveCurseOnPartyAction::isUseful()
 
 std::vector<NextAction> CastCurePoisonOnPartyAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CurePartyMemberAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()), CurePartyMemberAction::getPrerequisites());
 }
 
 std::vector<NextAction> CastAbolishPoisonOnPartyAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CurePartyMemberAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()), CurePartyMemberAction::getPrerequisites());
 }
 
 std::vector<NextAction> CastDruidRemoveCurseOnPartyAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CurePartyMemberAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()), CurePartyMemberAction::getPrerequisites());
 }
 
 bool CastTyphoonAction::isUseful()
@@ -219,7 +225,8 @@ std::vector<NextAction> CastReviveAction::getPrerequisites()
 
 std::vector<NextAction> CastRebirthAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), ResurrectPartyMemberAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()),
+                             ResurrectPartyMemberAction::getPrerequisites());
 }
 
 bool CastRebirthAction::isUseful()
@@ -243,22 +250,22 @@ bool CastInnervateOnHealerAction::isPossible()
 
 std::vector<NextAction> CastInnervateOnHealerAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastSpellAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()), CastSpellAction::getPrerequisites());
 }
 
 std::vector<NextAction> CastRejuvenationOnPartyAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), HealPartyMemberAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()), HealPartyMemberAction::getPrerequisites());
 }
 
 std::vector<NextAction> CastRegrowthOnPartyAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), HealPartyMemberAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()), HealPartyMemberAction::getPrerequisites());
 }
 
 std::vector<NextAction> CastHealingTouchOnPartyAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), HealPartyMemberAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()), HealPartyMemberAction::getPrerequisites());
 }
 
 Unit* CastRejuvenationOnNotFullAction::GetTarget()

@@ -13,7 +13,6 @@
 #include "EnemyPicture.h"
 #include "FoodActions.h"
 #include "GameTime.h"
-#include "GatherPassBy.h"
 #include "Group.h"
 #include "ItemUse.h"
 #include "Live.h"
@@ -25,6 +24,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellAuras.h"
@@ -113,7 +113,7 @@ void NotifyDispellers(Player const* player, Aura const* aura)
     for (GroupReference const* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (!member || member == player || !member->IsInMap(player))
+        if (!member || member == player || !ReachRule::InReach(player, member) || !member->IsInMap(player))
             continue;
 
         PlayerbotAI* const botAI = GET_PLAYERBOT_AI(member);
@@ -180,12 +180,7 @@ public:
 
         Player const* const player = victim->ToPlayer();
         if (!player)
-        {
-            // Economy EC9b: the bot's own hit on its kill on the way
-            if (PlayerbotAI* const botAI = BotOf(attacker))
-                GatherPassBy::NoteWayHit(botAI, victim->GetGUID());
             return;
-        }
         bool const crosses = BotEvents::CrossesHealthBand(victim->GetHealth(), damage, victim->GetMaxHealth());
         if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(const_cast<Player*>(player)))
         {

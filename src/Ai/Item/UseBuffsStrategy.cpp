@@ -24,6 +24,7 @@
 #include "GlyphReader.h"
 #include "GlyphRules.h"
 #include "Group.h"
+#include "GuildOrderBoard.h"
 #include "Item.h"
 #include "ItemBotFacts.h"
 #include "ItemBuffRules.h"
@@ -116,7 +117,7 @@ constexpr std::array<std::uint8_t, 2> COAT_SLOTS = {EQUIPMENT_SLOT_MAINHAND, EQU
 void AddItem(Player* bot, Item* item, ItemUseIndex const& index, Holdings& held)
 {
     ItemTemplate const* proto = item ? item->GetTemplate() : nullptr;
-    if (!proto)
+    if (!proto || Guilds::AllForOrders(bot, proto->ItemId))
         return;
     // WI22b: scopes (class 7) and arcanums (class 12) are enchanting items too; the rest is consumables only
     if (EnchantPieces::ScrollSpellOf(proto))

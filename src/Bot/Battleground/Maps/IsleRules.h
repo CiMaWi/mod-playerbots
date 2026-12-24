@@ -188,8 +188,8 @@ private:
             return;
         }
 
-        int const small = Share(_rules.SupplyHands) + Share(_rules.AirHands) + Share(_rules.SecondHands);
-        int const most = std::max(_hands - small, 1);
+        int const helpers = Share(_rules.SupplyHands) + Share(_rules.AirHands) + Share(_rules.SecondHands);
+        int const most = std::max(_hands - helpers, 1);
         if (isOurs)
         {
             int const hands = std::max(Share(_rules.HoldHands), Foes(node.At) + 1);

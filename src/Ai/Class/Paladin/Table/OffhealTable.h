@@ -38,9 +38,9 @@ inline constexpr auto OffhealRows = spec::Rows(
     spec::Aoe("consecration", spec::Centre::Self, 3), race::RaceCooldownRows,
     spec::Cooldown("avenging wrath", spec::CooldownUse::Damage), HoldRows,
     spec::Proc("exorcism", "the art of war", spec::Subject::Target), PleaRows, AuraRows,
-    // its own Retribution Aura (no option), Devotion standing in while that is not learned
+    // its own Retribution Aura (no option), Devotion standing in while that is not learned or another's is up
     spec::Renewal("retribution aura", Subject::Self),
-    spec::Renewal("devotion aura", Subject::Self).When(spec::Lacks("retribution aura")),
+    spec::Renewal("devotion aura", Subject::Self),
     // the old defaults; Judgement of Light stands in for Judgement of Wisdom
     spec::Spender("hammer of wrath"), spec::Spender("judgement of wisdom"), spec::Spender("judgement of light"),
     spec::Spender("crusader strike"), spec::Spender("divine storm"),

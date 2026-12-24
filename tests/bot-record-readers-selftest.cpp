@@ -209,6 +209,13 @@ void Sentences()
           "a death without a killer names the place");
     Check(Sentence(rows[9], SELF, names) == "You fought beside Aldric in Northshire Valley.",
           "a fight names a companion bot");
+    // Brug is an orc, the bot a human: a Fight row lists the enemies first, then the fight's other bots of both sides
+    Check(Sentence(RowOf(Kind::Fight, NOW, 40, "fight=1;", "b12"), SELF, names) ==
+              "You fought Brug in Northshire Valley.",
+          "a fight with a bot of the other side names it as the foe");
+    Check(Sentence(RowOf(Kind::Fight, NOW, 40, "fight=1;", "b12 b11"), SELF, names) ==
+              "You fought beside Aldric in Northshire Valley.",
+          "a companion is of the bot's own side, also after an enemy");
     Check(Sentence(RowOf(Kind::Fight, NOW, 40, "fight=1;", "b7 n448"), SELF, names) ==
               "You fought Hogger in Northshire Valley.",
           "a fight names its creature, never the bot itself as companion");
@@ -379,6 +386,9 @@ void Readers()
     Check(known[1].Name == "Nameless" && known[1].Text == "Nameless slew enemies with you.",
           "known: then the latest; a bot without people words is named plainly");
     Check(known[3].Name == "Ceyla" && known[3].Value == 2, "known: value is days since the last shared event");
+    std::vector<Entry> const foe = KnownBots({RowOf(Kind::Fight, NOW, 40, "fight=1;", "b12")}, SELF, NOW, names);
+    Check(foe.size() == 1 && foe[0].Text == "Brug, an orc warrior, crossed paths with you.",
+          "known: an enemy of a fight never fought beside the bot");
     bool notSelf = true;
     for (Entry const& entry : known)
         notSelf = notSelf && entry.Name != "Self" && !HasDigit(entry.Text);

@@ -13,6 +13,7 @@
 
 #include "HiddenRules.h"
 #include "Map.h"
+#include "NamedPlaceRules.h"
 #include "ObjectAccessor.h"
 #include "PathGenerator.h"
 #include "PerfMonitor.h"

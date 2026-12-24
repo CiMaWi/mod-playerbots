@@ -19,6 +19,7 @@
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "ReachRule.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -36,8 +37,10 @@ bool UseOffered(PlayerbotAI* botAI, Player* bot, ItemUse::Offer const& offer, It
     if (cause != ItemUse::Cause::None)
     {
         // no row (the old trinket action's rule); a refusal that holds lets the next answer have its turn
-        if (cause != ItemUse::Cause::Busy)
+        if (ItemUse::RestsAfter(cause))
             ItemUse::BlockOffered(botAI, *entry, cause);
+        else if (cause == ItemUse::Cause::NoControl)
+            ItemUse::DropOffer(botAI);
         return false;
     }
 
@@ -53,8 +56,7 @@ bool UseOffered(PlayerbotAI* botAI, Player* bot, ItemUse::Offer const& offer, It
         ItemUse::FollowGroupUse(bot, used, result.spellId, asked);
     // a refusal after Check said yes (the game's handler: Cause::Handler) blocks the entry as Check's would, so the
     // offer does not name it again at the next tick with a rebuild and a refused row each time
-    if (result.outcome == ItemUse::Outcome::Refused && result.cause != ItemUse::Cause::None &&
-        result.cause != ItemUse::Cause::Busy)
+    if (result.outcome == ItemUse::Outcome::Refused && ItemUse::RestsAfter(result.cause))
         ItemUse::BlockOffered(botAI, used, result.cause);
     // the count, the cooldown and the offer change with the use: the list and the offer are made again
     ItemUse::MarkUsableDirty(botAI);
@@ -413,7 +415,7 @@ bool PlaceGroupObjectAction::Execute(Event /*event*/)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (member && member->IsInWorld() && member->GetMap() == bot->GetMap() && member->IsAlive() &&
+        if (ReachRule::InReach(bot, member) && member->IsAlive() &&
             bot->IsWithinDistInMap(member, ItemUse::GROUP_OBJECT_YARDS) && Gains(member, kind) && facts.gainers < 255)
             ++facts.gainers;
     }

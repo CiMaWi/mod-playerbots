@@ -133,7 +133,8 @@ void CheckCauses()
 
     Check(InStationReach(4.9f, 5.0f) && InStationReach(5.0f, 5.0f) && !InStationReach(5.1f, 5.0f),
           "the station's own range is inclusive");
-    Check(IsStationFocus(Focus::FORGE) && !IsStationFocus(2), "the station focus set");
+    Check(IsStationFocus(Focus::FORGE) && IsStationFocus(Focus::RUNEFORGE) && !IsStationFocus(2),
+          "the station focus set");
 }
 
 void CheckCounts()

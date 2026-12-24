@@ -56,7 +56,7 @@ Unit* EnemyHealerTargetValue::BestInterruptTarget(std::string const& spell)
     uint32 const toolId = botAI->GetAiObjectContext()->GetValue<uint32>("spell id", spell)->Get();
     uint32 const nowMs = getMSTime();
     InterruptConfig const& config = sPlayerbotAIConfig.TacticInterrupt;
-    if (static_cast<int32>(nowMs - bestUntilMs) >= 0)
+    if (!bestUntilMs || static_cast<int32>(nowMs - bestUntilMs) >= 0)
     {
         // At most TACTIC_FIGHT_ENEMIES_MAX units, every HealerCacheMs; the target's casts are the plain trigger's
         bestUntilMs = nowMs + std::max<uint32>(1, config.HealerCacheMs);

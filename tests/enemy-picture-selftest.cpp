@@ -444,6 +444,11 @@ void Examples()
 
     NoteLock(record, 32, 4 * MS, start);
     Check(LockedSchools(record, start + 3 * MS) == 32 && LockedSchools(record, start + 4 * MS) == 0, "a lock ends");
+    NoteLock(record, 8, 5 * MS, start + 10 * MS);
+    NoteLock(record, 64, 5 * MS, start + 12 * MS);
+    Check(LockedSchools(record, start + 13 * MS) == (8 | 64) && LockedSchools(record, start + 15 * MS) == 64 &&
+              LockedSchools(record, start + 17 * MS) == 0,
+          "two locks of two schools run side by side, each to its own end");
 
     // The bot's own locks: nature (8), 2 s later arcane (64)
     Locks locks;

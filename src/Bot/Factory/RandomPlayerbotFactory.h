@@ -57,7 +57,6 @@ public:
     Player* CreateRandomBot(WorldSession* session, uint8 cls,
                             std::unordered_map<NameRaceAndGender, std::vector<std::string>>& names, uint8 race = 0);
     static void CreateRandomBots();
-    static std::string const CreateRandomGuildName();
     static uint32 CalculateTotalAccountCount();
     static uint32 CalculateAvailableCharsPerAccount();
     // GP20: whether a Death Knight may be made (PopulationPolicy::DeathKnightMayBeMade over Playerbots.

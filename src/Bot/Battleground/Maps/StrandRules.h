@@ -7,6 +7,10 @@
 #ifndef PLAYERBOTS_STRANDRULES_H
 #define PLAYERBOTS_STRANDRULES_H
 
+#include <array>
+#include <optional>
+#include <utility>
+
 #include "SideTasks.h"
 
 // What a side of Strand of the Ancients does in one round, from what every player's map shows. Free of game types

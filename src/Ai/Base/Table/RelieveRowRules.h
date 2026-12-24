@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_RELIEVEROWRULES_H
 #define PLAYERBOTS_RELIEVEROWRULES_H
 
+#include <cstddef>
 #include <cstdint>
 
 #include "SpecTable.h"
@@ -49,6 +50,17 @@ inline ControlRule RuleOf(spec::Row const& row)
 
 // A relieve row of a table: the rows a long heal yields to (CF.153) and the rows the KeepForCasts wiring reads
 inline bool IsRelieveRow(spec::Row const& row) { return RuleOf(row) == ControlRule::RelieveTarget; }
+
+// CF.318: a relieve row's tool is kept for a caster's cast when an Interrupt row of the table casts the same spell
+// (idOf(row): the spell id the bot knows). An unknown spell (0) keeps nothing
+template <typename IdOf>
+inline bool KeptForCasts(spec::Row const* rows, std::size_t count, std::uint32_t ownId, IdOf&& idOf)
+{
+    for (std::size_t i = 0; ownId && i < count; ++i)
+        if (rows[i].kind == spec::Kind::Interrupt && idOf(rows[i]) == ownId)
+            return true;
+    return false;
+}
 }  // namespace RelieveRowRules
 
 #endif

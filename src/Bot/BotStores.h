@@ -66,6 +66,7 @@ inline constexpr BotRow BotRows[] = {
     {BotRowDb::Playerbots, "playerbots_bot_earning", "guid", false, BotRowOwner::Playerbots},
     {BotRowDb::Playerbots, "playerbots_bot_places", "guid", false, BotRowOwner::Playerbots},
     {BotRowDb::Playerbots, "playerbots_bot_quest_fail", "guid", false, BotRowOwner::Playerbots},
+    {BotRowDb::Playerbots, "playerbots_bot_guild_bank", "guid", false, BotRowOwner::Playerbots},
     {BotRowDb::Playerbots, "playerbots_bot_dungeon", "guid", false, BotRowOwner::Playerbots},
     {BotRowDb::Playerbots, "playerbots_bot_pvp", "guid", false, BotRowOwner::Playerbots},
     {BotRowDb::Playerbots, "playerbots_bot_arena", "guid", false, BotRowOwner::Playerbots},
@@ -77,6 +78,10 @@ inline constexpr BotRow BotRows[] = {
     {BotRowDb::Playerbots, "playerbots_loadout_store", "guid", false, BotRowOwner::Playerbots},
     {BotRowDb::Playerbots, "playerbots_ladder_roster", "guid", false, BotRowOwner::Playerbots},
     {BotRowDb::Playerbots, "playerbots_preferred_mounts", "guid", false, BotRowOwner::Playerbots},
+    {BotRowDb::Playerbots, "playerbots_guild_charter", "owner", false, BotRowOwner::Playerbots},
+    {BotRowDb::Playerbots, "playerbots_guild_member", "guid", false, BotRowOwner::Playerbots},
+    {BotRowDb::Playerbots, "playerbots_guild_order", "asker", false, BotRowOwner::Playerbots},
+    {BotRowDb::Playerbots, "playerbots_guild_order", "crafter", false, BotRowOwner::Playerbots},
     {BotRowDb::Playerbots, "playerbots_guild_tasks", "owner", false, BotRowOwner::Playerbots},
     {BotRowDb::Playerbots, "playerbots_custom_strategy", "owner", false, BotRowOwner::Playerbots},
 };

@@ -713,13 +713,20 @@ std::string Read(std::filesystem::path const& path)
     return std::regex_replace(text, std::regex("//[^\n]*"), "");
 }
 
-// From where a function gets a unit to its question nothing is read of it
+// From every place where the code gets a unit to its question nothing is read of it
 bool AsksFirst(std::string const& code, std::string const& gets)
 {
-    std::size_t const from = code.find(gets);
-    std::size_t const asks = from == std::string::npos ? from : code.find("HiddenMemory::Perceives(bot, unit)", from);
-    return asks != std::string::npos &&
-           code.substr(from + gets.size(), asks - from - gets.size()).find("unit->") == std::string::npos;
+    std::size_t from = code.find(gets);
+    if (from == std::string::npos)
+        return false;
+    for (; from != std::string::npos; from = code.find(gets, from + gets.size()))
+    {
+        std::size_t const asks = code.find("HiddenMemory::Perceives(bot, unit)", from);
+        if (asks == std::string::npos ||
+            code.substr(from + gets.size(), asks - from - gets.size()).find("unit->") != std::string::npos)
+            return false;
+    }
+    return true;
 }
 
 bool LooksUp(std::string const& code)

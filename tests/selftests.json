@@ -315,9 +315,17 @@
         {
             "file": "cast-veto-selftest.cpp",
             "includes": [
-                "src/Ai/Base/Strategy"
+                "src/Ai/Base/Strategy",
+                "src/Ai/Base/Value"
             ],
             "success": "cast-veto selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "life-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Value"
+            ],
+            "success": "life-rules selftest: \\d+ passed, 0 failed"
         },
         {
             "file": "attack-door-selftest.cpp",
@@ -1150,6 +1158,54 @@
             "success": "friend-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "guild-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot"
+            ],
+            "success": "guild-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "guild-bank-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot"
+            ],
+            "success": "guild-bank-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "guild-order-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot"
+            ],
+            "success": "guild-order-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "guild-order-ask-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot"
+            ],
+            "success": "guild-order-ask: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "guild-order-legs-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot"
+            ],
+            "success": "guild-order-legs: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "guild-order-ledger-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot"
+            ],
+            "success": "guild-order-ledger: \\d+ passed, 0 failed"
+        },
+        {
             "file": "goal-apply-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
@@ -1322,6 +1378,8 @@
         {
             "file": "item-use-rules-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Table",
+                "src/Bot/Engine/Table",
                 "src/Ai/Item"
             ],
             "args": [
@@ -1432,6 +1490,13 @@
                 "{repo}/tests/fixtures/item-use-dump.txt"
             ],
             "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "rune-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "RUNE rules selftest: \\d+ checks, 0 failed \\(PASS\\)"
         },
         {
             "file": "craft-rules-selftest.cpp",
@@ -1589,6 +1654,17 @@
             "success": "replayed \\d+ moments"
         },
         {
+            "file": "quest-act-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness",
+                "src/Ai/Item"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "quest-bring-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
@@ -1738,6 +1814,16 @@
         },
         {
             "file": "quest-fetch-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "quest-trade-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
@@ -2150,6 +2236,14 @@
                 "src/Bot/Engine"
             ],
             "success": "cast-pay selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "interrupt-reserve-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine",
+                "src/Bot/Skill"
+            ],
+            "success": "interrupt-reserve selftest: \\d+ passed, 0 failed"
         },
         {
             "file": "combat-tally-selftest.cpp",

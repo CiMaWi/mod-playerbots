@@ -27,6 +27,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
+#include "ReachRule.h"
 #include "SharedDefines.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -321,8 +322,8 @@ void BotRecordMgr::OnEvent(Player* player, EventLog::EventType type, std::string
         for (GroupReference* ref = party->GetFirstMember(); ref; ref = ref->next())
         {
             Player* const member = ref->GetSource();
-            if (!member || member == player || !member->IsInWorld() || member->GetMap() != player->GetMap() ||
-                !member->IsAlive() || !member->IsAtGroupRewardDistance(player))
+            if (!member || member == player || !ReachRule::InReach(player, member) || !member->IsAlive() ||
+                !member->IsAtGroupRewardDistance(player))
                 continue;
 
             AppendToken(event.Others, PersonToken(member));

@@ -11,6 +11,7 @@
 #include "ObjectMgr.h"
 #include "Playerbots.h"
 #include "SpellMgr.h"
+#include <mutex>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -23,40 +24,42 @@ namespace
 
 void EquipGlyphsAction::BuildGlyphCache()
 {
-    if (!s_GlyphCache.empty())
-        return;
-
-    ItemTemplateContainer const* store = sObjectMgr->GetItemTemplateStore();
-
-    for (auto const& kv : *store)
+    // Filled once and then only read: bots on several map threads can run this at the same time
+    static std::once_flag once;
+    std::call_once(once, []()
     {
-        uint32 itemId = kv.first;
-        ItemTemplate const* proto = &kv.second;
-        if (!proto || proto->Class != ITEM_CLASS_GLYPH)
-            continue;
+        ItemTemplateContainer const* store = sObjectMgr->GetItemTemplateStore();
 
-        // inspect item spell
-        for (uint32 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+        for (auto const& kv : *store)
         {
-            uint32 spellId = proto->Spells[i].SpellId;
-            if (!spellId) continue;
+            uint32 itemId = kv.first;
+            ItemTemplate const* proto = &kv.second;
+            if (!proto || proto->Class != ITEM_CLASS_GLYPH)
+                continue;
 
-            SpellInfo const* si = sSpellMgr->GetSpellInfo(spellId);
-            if (!si)         continue;
-
-            for (uint8 eff = 0; eff <= EFFECT_2; ++eff)
+            // inspect item spell
+            for (uint32 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
             {
-                if (si->Effects[eff].Effect != SPELL_EFFECT_APPLY_GLYPH)
-                    continue;
+                uint32 spellId = proto->Spells[i].SpellId;
+                if (!spellId) continue;
 
-                uint32 glyphId = si->Effects[eff].MiscValue;
-                if (!glyphId) continue;
+                SpellInfo const* si = sSpellMgr->GetSpellInfo(spellId);
+                if (!si)         continue;
 
-                if (auto const* gp = sGlyphPropertiesStore.LookupEntry(glyphId))
-                    s_GlyphCache[itemId] = {gp, proto};
+                for (uint8 eff = 0; eff <= EFFECT_2; ++eff)
+                {
+                    if (si->Effects[eff].Effect != SPELL_EFFECT_APPLY_GLYPH)
+                        continue;
+
+                    uint32 glyphId = si->Effects[eff].MiscValue;
+                    if (!glyphId) continue;
+
+                    if (auto const* gp = sGlyphPropertiesStore.LookupEntry(glyphId))
+                        s_GlyphCache[itemId] = {gp, proto};
+                }
             }
         }
-    }
+    });
 }
 
 EquipGlyphsAction::GlyphInfo const* EquipGlyphsAction::GetGlyphInfo(uint32 itemId)
@@ -109,43 +112,38 @@ bool EquipGlyphsAction::Execute(Event event)
         return false;
     }
 
-    // 2) prepare a empty slots table ?
-    bool used[6] = {false,false,false,false,false,false};
-
-    // 3) for each glyph, find the first available and compatible socket
+    // 2) choose the first free and compatible socket for each glyph: a refusal changes nothing
+    bool used[MAX_GLYPH_SLOT_INDEX] = {};
+    std::vector<uint8> slots;
     for (auto const* g : glyphs)
     {
-        bool placed = false;
-
-        for (uint8 i = 0; i < MAX_GLYPH_SLOT_INDEX; ++i)
+        uint8 slot = 0;
+        for (; slot < MAX_GLYPH_SLOT_INDEX; ++slot)
         {
-            if (used[i]) continue;
-
-            uint32 slotId   = bot->GetGlyphSlot(i);
-            auto const* gs  = sGlyphSlotStore.LookupEntry(slotId);
-            if (!gs || gs->TypeFlags != g->prop->TypeFlags)
-                continue;                                   // major/minor don't match
-
-            // Remove aura if exist
-            uint32 cur = bot->GetGlyph(i);
-            if (cur)
-                if (auto* old = sGlyphPropertiesStore.LookupEntry(cur))
-                    bot->RemoveAurasDueToSpell(old->SpellId);
-
-            // Apply new one
-            bot->CastSpell(bot, g->prop->SpellId, true);
-            bot->SetGlyph(i, g->prop->Id, true);
-
-            used[i] = true;
-            placed  = true;
-            break;
+            auto const* gs = sGlyphSlotStore.LookupEntry(bot->GetGlyphSlot(slot));
+            if (!used[slot] && gs && gs->TypeFlags == g->prop->TypeFlags)
+                break;
         }
 
-        if (!placed)
+        if (slot == MAX_GLYPH_SLOT_INDEX)
         {
             botAI->TellMaster("Not enought empty sockets for all glyphs.");
             return false;
         }
+
+        used[slot] = true;
+        slots.push_back(slot);
+    }
+
+    // 3) every old effect goes before a new one comes: the same glyph may move to another socket
+    for (uint8 slot : slots)
+        if (auto const* old = sGlyphPropertiesStore.LookupEntry(bot->GetGlyph(slot)))
+            bot->RemoveAurasDueToSpell(old->SpellId);
+
+    for (std::size_t i = 0; i < slots.size(); ++i)
+    {
+        bot->CastSpell(bot, glyphs[i]->prop->SpellId, true);
+        bot->SetGlyph(slots[i], glyphs[i]->prop->Id, true);
     }
 
     botAI->TellMaster("Glyphs updated.");

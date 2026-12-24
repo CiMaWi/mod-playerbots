@@ -90,7 +90,7 @@ KalecgosTankGuids GetExpectedTankAssignmentGuids(Player* player)
     if (!group)
         return tankGuids;
 
-    ObjectGuid const mainTankGuid = PlayerbotAI::GetMainTankGuid(group);
+    ObjectGuid const mainTankGuid = PlayerbotAI::GetMainTankGuid(player);
 
     Player* mainTank = nullptr;
     std::vector<Player*> assistTanks;

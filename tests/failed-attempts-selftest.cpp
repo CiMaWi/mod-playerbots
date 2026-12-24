@@ -330,6 +330,13 @@ template <typename R>
 void Spots(Counts& counts)
 {
     Record record;
+    // A goal just refused beside the spot does not swallow the spot's own entry
+    Record beside;
+    FailedAttempts::Note<R>(beside, PlaceKey(At(SPOT.X, SPOT.Y + 6.0f)), "no_route", 0, BASE);
+    FailedAttempts::NoteFailure<R>(beside, "off_mesh", On(Leg::LocalPiece), 0, BASE);
+    counts.Check(beside.count == 2 && FailedAttempts::StartRefusedBy<R>(beside, SPOT, MINUTE, false) == "off_mesh",
+                 "spot: written beside a live goal entry, and refuses a start");
+
     std::optional<Noted> const off = FailedAttempts::NoteFailure<R>(record, "off_mesh", On(Leg::LocalPiece), 0, BASE);
     counts.Check(off == Noted::Added, "spot: off_mesh writes an entry");
     counts.Check(FailedAttempts::RefusesStartAt<R>(record, SPOT, MINUTE) &&
@@ -956,6 +963,7 @@ void Areas(Counts& counts)
     counts.Check(kept(middle, MINUTE) && kept(inside, MINUTE), "area: no pick within it");
     counts.Check(!kept(outside, MINUTE) && !kept(At(500.0f, 0.0f, 1), MINUTE), "area: outside it, or on another map");
     counts.Check(FailedAttempts::IsPlaceRefused<R>(record, middle, MINUTE).empty() &&
+                     !FailedAttempts::IsRefused<R>(record, PlaceKey(middle), MINUTE) &&
                      FailedAttempts::Refusal<R>(record, middle, failure.spot, MINUTE).empty() &&
                      !FailedAttempts::RefusesStartAt<R>(record, failure.spot, MINUTE),
                  "area: a walk through it and a start in it stay");
