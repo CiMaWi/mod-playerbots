@@ -160,7 +160,9 @@ void TestTowers()
     last = Tasks(state, field, few);
     all = Find(last, TaskKind::Relieve, OUR_TOWER);
     Check(all && all->Wanted == 5, "without that rule five go");
-    field.Theirs[0].Burnt = field.Theirs[1].Burnt = true;
+    for (Alterac::Node& node : field.Theirs)
+        node.Burnt = true;
+
     last = Tasks(state, field);
     all = Find(last, TaskKind::Relieve, OUR_TOWER);
     Task const* const boss = Find(last, TaskKind::BossGroup, Alterac::BOSS);
@@ -237,9 +239,14 @@ void TestBoss()
     field.Middle.Owner = Side::Us;
     field.MineIsOurs = true;
     field.Theirs[0].Burnt = field.Theirs[1].Burnt = true;
+    Check(!Find(Tasks(Army(40, {1200, 0}), field), TaskKind::BossGroup, Alterac::BOSS),
+          "two of their towers still help him");
+    for (Alterac::Node& node : field.Theirs)
+        node.Burnt = true;
+
     std::vector<Task> tasks = Tasks(Army(40, {1200, 0}), field);
     Task const* boss = Find(tasks, TaskKind::BossGroup, Alterac::BOSS);
-    Check(boss && Straight(boss->At, field.Rally) < 1, "with two towers burnt the side gathers before him");
+    Check(boss && Straight(boss->At, field.Rally) < 1, "with their towers burnt the side gathers before him");
     Check(boss && boss->Wanted == 40 && !Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN), "all of it");
     field.Rally = {1969, 0};
     SideState half = Army(40, {1200, 0});
