@@ -68,7 +68,7 @@ struct MapRules
     uint8_t RideOn = 0;            // Task::RideOn of the tasks at a place
     bool Presses = false;          // Task::Presses of the tasks at a place
     uint8_t PlacesForFlag = 0;     // held before a flag is worth the trip
-    bool RestForFlag = false;      // who has nothing else to do goes for a flag that belongs to nobody, also before that
+    bool RestForFlag = false;      // who has nothing else to do goes for a flag of nobody, also before that
     uint8_t MostForFlag = 0;       // of those: the others stay near the places. 0: all go
     // So many keep the stand of a flag that belongs to nobody, also while it is away: who stands there when it comes
     // back takes it. 0: they go once it is there
@@ -80,6 +80,7 @@ struct MapRules
     float AssaultSeconds = 60.0f;  // until a place turns; 0 where heads are counted instead
     float HeadSeconds = 60.0f;     // there: until a place turns with one enemy more than ours
     float GoalStick = 200.0f;      // yards another goal must be nearer by to replace the one under way
+    float FoeYards = 0.0f;         // of way a group goes further for each enemy known there less than at another place
     bool BothOut = false;          // both flags have left their stands: a fallen one is part of the same hunt
     Point Middle;                  // where a reserve waits on a map without places
 };
@@ -134,8 +135,7 @@ public:
     {
         // Who carries is busy with that, led or not
         for (Member const& member : state.Members)
-            _hands += !member.Led || std::any_of(state.Flags.begin(), state.Flags.end(), [&](Flag const& flag)
-                                                 { return flag.CarriedBy == Side::Us && flag.Carrier == member.Id; });
+            _hands += !member.Led || IsCarrier(member);
         _small = _hands < rules.SmallSide;
         for (Place const& place : state.Places)
             _held += place.Owner == Side::Us && place.Assault != Side::Them;
@@ -187,6 +187,12 @@ private:
     {
         return static_cast<int>(std::count_if(_state.Members.begin(), _state.Members.end(),
                                               [&](Member const& member) { return member.Holds == relief; }));
+    }
+
+    bool IsCarrier(Member const& member) const
+    {
+        return std::any_of(_state.Flags.begin(), _state.Flags.end(), [&](Flag const& flag)
+                           { return flag.CarriedBy == Side::Us && flag.Carrier == member.Id; });
     }
 
     // Bound to a held place: its guards do not count as help for another
@@ -530,7 +536,8 @@ private:
             // A person who has no task cannot be sent: counted for the flag it would cost a place its bots
             int const bots = std::max(left - IdlePersons(), 0);
             int const goers = _rules.MostForFlag ? std::min<int>(bots, _rules.MostForFlag) : bots;
-            if (_rules.RestForFlag && SendForFlag(goers))
+            // Too few would only fall one by one
+            if (_rules.RestForFlag && (bots >= _rules.GroupLeast || _small) && SendForFlag(goers))
             {
                 if (left > goers)
                     AddReserve(Centre(), left - goers);
@@ -541,16 +548,44 @@ private:
         }
     }
 
+    // Persons who fill none of the tasks so far and do not stand by the flag. Counted from where they are, not from
+    // what they hold: that comes from the last pass, and the tasks would change with every one
     int IdlePersons() const
     {
-        return static_cast<int>(std::count_if(_state.Members.begin(), _state.Members.end(), [](Member const& member)
-                                              { return member.Human && !member.Led && !member.Holds; }));
+        std::vector<int> open;
+        for (Task const& task : _tasks)
+            open.push_back(task.Key.Kind == TaskKind::Carry ? 0 : task.Wanted);  // the carrier's alone
+
+        int idle = 0;
+        for (Member const& member : _state.Members)
+            if (member.Human && !member.Led && !IsCarrier(member) && !(member.Alive && FillsOne(member, open)))
+                ++idle;
+        return idle;
     }
 
-    // With a place to bring it to; too few would only fall one by one
+    bool FillsOne(Member const& person, std::vector<int>& open) const
+    {
+        for (size_t t = 0; t < _tasks.size(); ++t)
+        {
+            bool const there = !person.Passing && Straight(person.At, _tasks[t].At) <= AT_PLACE;
+            bool const onTheWay = person.Heading != NO_PLACE && person.Heading == _tasks[t].Key.Place;
+            if (open[t] > 0 && (there || onTheWay))
+            {
+                --open[t];
+                return true;
+            }
+        }
+        return std::any_of(_state.Flags.begin(), _state.Flags.end(),
+                           [&](Flag const& flag) {
+                               return flag.Owner == Side::Nobody && !person.Passing &&
+                                      Straight(person.At, flag.At) <= AT_PLACE;
+                           });
+    }
+
+    // With a place to bring it to
     bool SendForFlag(int hands)
     {
-        if (!_held || hands < 1 || (hands < _rules.GroupLeast && !_small))
+        if (!_held || hands < 1)
             return false;
 
         for (Flag const& flag : _state.Flags)
@@ -646,8 +681,11 @@ private:
                 underWay |= member.Holds == key;
             }
             float const mean = counted ? way / static_cast<float>(counted) : 0.0f;
-            goals.push_back(
-                {&place, mean / place.Worth - (underWay ? _rules.GoalStick : 0.0f), _state.Enemies(place.At).Number});
+            int const enemies = _state.Enemies(place.At).Number;
+            goals.push_back({&place,
+                             (mean + _rules.FoeYards * static_cast<float>(enemies)) / place.Worth -
+                                 (underWay ? _rules.GoalStick : 0.0f),
+                             enemies});
         }
         std::sort(goals.begin(), goals.end(), [](Goal const& a, Goal const& b) { return a.Cost < b.Cost; });
 
