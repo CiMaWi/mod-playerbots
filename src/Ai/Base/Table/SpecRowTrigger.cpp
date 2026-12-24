@@ -23,6 +23,7 @@
 #include "Awareness.h"
 #include "BotTactics.h"
 #include "CastAtMeRowRules.h"
+#include "CastSource.h"
 #include "CcTargetValue.h"
 #include "CombatRecord.h"
 #include "CombatTally.h"
@@ -50,6 +51,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "RelieveRowRules.h"
+#include "ResolveRules.h"
 #include "SharedDefines.h"
 #include "SpecTableStrategy.h"
 #include "Spell.h"
@@ -676,9 +678,8 @@ AreaRules::Point PointOf(WorldObject const* object)
 
 // An Aoe row's rule (CF14a, CF.126, I-FP10): the fight's enemies in the spell's own shape at the row's centre, at least
 // the row's count (less the strategies' area exclusions), with no unit under a control damage breaks while the fight
-// has a free enemy and no creature outside the fight in the shape (AreaRules). One pass over `attackers` per check;
-// the shape read once per spell id; the bystanders (`area bystanders`: the creatures of `possible targets`, at most
-// once a second per bot, shared by every area row, CF.130) read only for a check the count and the control veto pass
+// has a free enemy in the shape (AreaRules); idle creatures are the cast gate's (KD.7). One pass over `attackers` per
+// check; the shape read once per spell id
 class AreaRowTrigger : public Trigger
 {
 public:
@@ -689,7 +690,6 @@ public:
         spellId = context->GetValue<uint32>("spell id", spell);
         attackers = context->GetValue<GuidVector>("attackers");
         currentTarget = context->GetValue<Unit*>("current target");
-        bystanders = context->GetValue<GuidVector>("area bystanders");
     }
 
     bool IsActive() override
@@ -729,25 +729,7 @@ public:
             AreaRules::AddEnemy(tally, in, in && excluding && exclusions.count(guid),
                                 in && CombatTarget::BreakableControl(botAI, unit));
         }
-        if (!AreaRules::Enough(shape, tally, count))
-            return false;
-        bool const freeEnemy = tally.controlled && AttackersValue::FreeEnemy(botAI);
-        if (AreaRules::BreaksControl(tally, freeEnemy))
-            return false;
-
-        for (ObjectGuid const guid : bystanders->RefGet())
-        {
-            if (std::find(enemies.begin(), enemies.end(), guid) != enemies.end())
-                continue;
-            Unit* const unit = botAI->GetUnit(guid);
-            if (!unit || !unit->IsAlive() || unit->IsCritter())
-                continue;
-            AreaRules::AddBystander(
-                tally, AreaRules::Contains(area, PointOf(unit), unit->GetObjectSize(), unit->GetBoundaryRadius()));
-            if (tally.idle)
-                break;
-        }
-        return AreaRules::Live(shape, tally, count, freeEnemy);
+        return AreaRules::Live(shape, tally, count, tally.controlled && AttackersValue::FreeEnemy(botAI));
     }
 
 private:
@@ -789,7 +771,6 @@ private:
     Value<uint32>* spellId = nullptr;
     Value<GuidVector>* attackers = nullptr;
     Value<Unit*>* currentTarget = nullptr;
-    Value<GuidVector>* bystanders = nullptr;
     Value<ObjectGuid>* ground = nullptr;
     uint32 shapeId = 0;
     AreaRules::Shape shape;
@@ -1283,9 +1264,6 @@ void SpecRowTrigger::Resolve()
         strategy = nullptr;
         return;
     }
-    if (found == strategy)
-        return;
-
     strategy = found;
     row = &found->Table().rows[index];
     AiObjectContext* const context = botAI->GetAiObjectContext();
@@ -1339,13 +1317,9 @@ void SpecRowTrigger::Resolve()
             relieve ? dynamic_cast<RelieveTargetValue*>(relieve->GetTargetValue()) : nullptr)
     {
         uint32 const ownId = castSpell.empty() ? 0 : context->GetValue<uint32>("spell id", castSpell)->Get();
-        bool interrupt = false;
-        for (size_t i = 0; i < found->Table().count && !interrupt; ++i)
-        {
-            spec::Row const& other = found->Table().rows[i];
-            interrupt = ownId && other.kind == spec::Kind::Interrupt && SpellIdOf(context, other.action) == ownId;
-        }
-        pick->KeepForCasts(interrupt);
+        pick->KeepForCasts(RelieveRowRules::KeptForCasts(found->Table().rows, found->Table().count, ownId,
+                                                         [context](spec::Row const& other)
+                                                         { return SpellIdOf(context, other.action); }));
     }
     if (DefensiveRowTrigger* const defensive = dynamic_cast<DefensiveRowTrigger*>(rule.owned.get()))
     {
@@ -1384,16 +1358,15 @@ void SpecRowTrigger::Resolve()
         }
         defensive->Hold(big, std::move(others), tool, std::move(earlier));
     }
-    undecidedCooldown = nullptr;
-    if (dynamic_cast<CooldownRowTrigger*>(rule.owned.get()))
+    if (CooldownRowTrigger* const cooldown = dynamic_cast<CooldownRowTrigger*>(rule.owned.get()))
     {
-        if (castSpell.empty())
-            rule.owned.reset();
+        uint32 const ownId = castSpell.empty() ? 0 : context->GetValue<uint32>("spell id", castSpell)->Get();
+        // CF.203: big by the measure's test; a short spell keeps no rule and is used when ready
+        auto const big = [](uint32 id) { return CombatRecord::BigCooldown(sSpellMgr->GetSpellInfo(id)); };
+        if (ResolveRules::KeepsCooldown(ownId, big))
+            cooldown->Hold(ownId);
         else
-        {
-            undecidedCooldown = context->GetValue<uint32>("spell id", castSpell);
-            DecideCooldown();
-        }
+            rule.owned.reset();
     }
     gate = spec::GateOf(*row);
     relieveRows.clear();
@@ -1481,27 +1454,20 @@ bool SpecRowTrigger::IsActive()
     return live;
 }
 
-void SpecRowTrigger::DecideCooldown()
-{
-    uint32 const id = undecidedCooldown->Get();
-    if (!id)
-        return;
-    undecidedCooldown = nullptr;
-    // CF.203: big by the measure's test; a short spell keeps no rule and is used when ready
-    if (CombatRecord::BigCooldown(sSpellMgr->GetSpellInfo(id)))
-        static_cast<CooldownRowTrigger*>(rule.owned.get())->Hold(id);
-    else
-        rule.owned.reset();
-}
-
 bool SpecRowTrigger::Resolved()
 {
     uint32 const build = botAI->GetCombatEngineBuild();
-    if (!resolvedOnce || build != resolvedBuild)
+    auto const standing = [this]() -> uint32
     {
-        resolvedOnce = true;
-        resolvedBuild = build;
+        if (!strategy)
+            return 0;
+        strategy->StandingAt(index, getMSTime());  // refreshes when due
+        return strategy->StandingVersion();
+    };
+    if (ResolveRules::Due(seen, build, standing))
+    {
         Resolve();
+        seen = {build, standing(), true};
     }
     return strategy != nullptr;
 }
@@ -1511,6 +1477,8 @@ bool SpecRowTrigger::Live()
     if (!Resolved())
         return false;
 
+    // a control's rule asks the cast test at its pick (CcTargetValue)
+    CastSourceScope const castSource(botAI, displayName);
     uint32 const now = getMSTime();
     return spec::IsLive(
         *row, strategy->StandingAt(index, now), [this, now]() { return RuleHolds(now); },
@@ -1530,11 +1498,6 @@ bool SpecRowTrigger::RuleHolds(uint32 now)
     // without Instead is due only in stealth (INTERFACE §15.4, §15.11)
     if (!spec::GateOpen(gate, gate == spec::Gate::NoAgainQueued && botAI->CombatAgainQueued(),
                         gate == spec::Gate::Stealthed && bot->HasStealthAura()))
-        return false;
-    // KC29: only a row whose spell stands known is asked for its rule, so a spell never learned costs nothing here
-    if (undecidedCooldown)
-        DecideCooldown();
-    if (undecidedCooldown)
         return false;
     bool due = true;
     if (rule.owned)

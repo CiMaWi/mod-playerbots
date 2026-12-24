@@ -42,11 +42,8 @@ float CastVetoMultiplier::GetValue(Action* action)
     if (!castMs)
         return 1.0f;
 
-    float othersDps = 0.0f;
-    if (EstimatedGroupDpsValue* group =
-            dynamic_cast<EstimatedGroupDpsValue*>(context->GetValue<float>("estimated group dps")))
-        othersDps = group->Get() - group->OwnDps();
-    return CastVeto::Value(CastVeto::Vetoes(castMs, channel, areaAtPlace, target->GetHealth(), othersDps));
+    float const lifeS = EstimatedLifeSeconds(botAI, target, true);
+    return CastVeto::Value(CastVeto::Vetoes(castMs, channel, areaAtPlace, lifeS));
 }
 
 void CombatStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)

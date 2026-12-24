@@ -20,6 +20,7 @@
 
 #include "ErrandRules.h"
 #include "FailedAttemptRules.h"
+#include "RuneRules.h"
 #include "UnspentRules.h"
 #include "UpkeepNeedRules.h"
 
@@ -2170,6 +2171,37 @@ inline void OrderedTrainerTrip(std::vector<Check>& checks)
         "stops " + std::to_string(handIn.size()));
 }
 
+// Class combat 2 KD4b: a runeforge's stop joins the trip beside it, behind the class trainer that may teach the rune;
+// the planner's own forge comes first behind the hand-ins, and a trip that passes none has no such stop
+inline void RuneForgeStop(std::vector<Check>& checks)
+{
+    struct Stop
+    {
+        char const* what;
+        float x;
+    };
+    Stop const forge{"forge", 50.0f};
+    auto const beside = [&forge](Stop const& stop) { return std::abs(stop.x - forge.x) <= RuneRules::JOIN_YARDS; };
+    auto const order = [&](std::vector<Stop> stops, bool ordered, std::size_t lead)
+    {
+        bool const placed = RuneRules::PlaceForge(stops, forge, ordered, lead, beside);
+        std::string text = placed ? "" : "none:";
+        for (Stop const& stop : stops)
+            text += std::string(text.empty() ? "" : " ") + stop.what;
+        return text;
+    };
+    std::string const trained = order({{"trainer", 0.0f}, {"vendor", 5000.0f}}, false, 0);
+    std::string const passed = order({{"vendor", 5000.0f}}, false, 0);
+    std::string const alone = order({}, true, 0);
+    std::string const handIn = order({{"hand_in", 3000.0f}, {"vendor", 5000.0f}}, true, 1);
+    std::string const taught = order({{"hand_in", 3000.0f}, {"trainer", 0.0f}, {"vendor", 5000.0f}}, true, 1);
+    Add(checks, "rune: the training trip takes the forge beside its trainer, behind it; a trip elsewhere takes none",
+        trained == "trainer forge vendor" && passed == "none: vendor", trained + " / " + passed);
+    Add(checks, "rune: the ordered forge is a trip alone, comes behind the hand-ins, and behind a trainer beside it",
+        alone == "forge" && handIn == "hand_in forge vendor" && taught == "hand_in trainer forge vendor",
+        alone + " / " + handIn + " / " + taught);
+}
+
 // Training not due with the trainer off the route: the detour is refused, the route stays
 inline void TrainingRefused(std::vector<Check>& checks)
 {
@@ -3833,6 +3865,7 @@ inline std::vector<Check> SyntheticChecks(uint64_t seed = DEFAULT_SEED)
     TrainingAtVendor(checks);
     TrainingTrip(checks);
     OrderedTrainerTrip(checks);
+    RuneForgeStop(checks);
     TrainingRefused(checks);
     RidingTrip(checks);
     RidingWithoutVendor(checks);

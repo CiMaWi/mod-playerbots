@@ -579,8 +579,9 @@ public:
     virtual bool IsActive() override;
 };
 
-// CF.306: the pet, or a guardian of its kind, follows the bot's attack (PetRules::Orders); checked at most every
-// 500 ms, so an order the core refuses repeats at most twice a second
+// CF.306: the pet, or a guardian of its kind, follows the bot's attack (PetRules::Orders), by one order per
+// target (PetRules::SentOrder). Checked at most every 500 ms: only an order the core refuses repeats, and it takes no
+// turn
 class PetAttackTrigger : public Trigger
 {
 public:

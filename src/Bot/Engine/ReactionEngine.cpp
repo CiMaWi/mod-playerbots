@@ -12,6 +12,7 @@
 
 #include "Action.h"
 #include "BotTactics.h"
+#include "CastSource.h"
 #include "CombatRecord.h"
 #include "CombatTrace.h"
 #include "Event.h"
@@ -115,6 +116,7 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow 
                 bool const skipReactionPrerequisites = reactionItem->isSkipPrerequisites();
                 float reactionRelevance = reactionItem->getRelevance();
                 Event const reactionEvent = reactionItem->getEvent();
+                CastSourceScope const castSource(botAI, reactionEvent);
 
                 // Pop() removes the basket Peek() returned and deletes it; the node is ours.
                 ActionNode* reactionNode = queue.Pop();
@@ -249,6 +251,7 @@ bool ReactionEngine::StartReaction()
         // action's duration to PlayerbotAI::SetActionDuration, which routes reactions back
         // to SetReactionDuration below.
         Action* const action = incomingReaction.GetAction();
+        CastSourceScope const castSource(botAI, incomingReaction.GetEvent());
         reactionExecuted = ListenAndExecute(action, incomingReaction.GetEvent());
         if (reactionExecuted)
         {

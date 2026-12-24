@@ -18,6 +18,7 @@
 #include "Awareness.h"
 #include "BotStepRows.h"
 #include "BotTravel.h"
+#include "CastSource.h"
 #include "CombatNames.h"
 #include "CombatRecord.h"
 #include "CombatTally.h"
@@ -87,12 +88,6 @@ bool ClearRefusal(PlayerbotAI* botAI, bool watched)
         botAI->castRefusal = CombatTally::CastRefusal::None;
     return true;
 }
-
-// Event::GetSource() returns a copy; the world log's recorder reads the trigger name without one
-struct EventSourceAccess : Event
-{
-    static std::string const& Of(Event const& event) { return event.*(&EventSourceAccess::source); }
-};
 
 // PA58a trace (debug log, G183): a held trip on a walk leg whose follower has not acted for 20 s, at most once per
 // 10 s; the tick's line names the action it ran instead and the follower's own fate in it
@@ -446,6 +441,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
             continue;
 
         Event event = basket->getEvent();
+        CastSourceScope const castSource(botAI, event);
         ActionNode* actionNode = queue.Pop();  // NOTE: Pop() deletes basket
         Action* action = InitializeAction(actionNode);
 
@@ -532,7 +528,10 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                         : nullptr;
                 // An action that casts nothing leaves no stale prepare result for the no-power test below
                 if (castRead)
+                {
                     botAI->ClearPrepareResult();
+                    CombatRecord::NoteCastWait(botAI, nullptr);
+                }
                 lastTried = action->getName();
                 actionExecuted = ListenAndExecute(action, event);
                 if (pmo)
@@ -604,10 +603,14 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                     otherFailed |= watched && !failedNoPower && !failedForm && CombatTally::IsCast(action);
                     CombatTrace::RejectReason const failed =
                         failedNoPower ? CombatTrace::RejectReason::NoPower : CombatTrace::RejectReason::Failed;
+                    float causeValue = 1.0f;
+                    std::string const cause =
+                        rejects || offTraced ? CombatTrace::FailedCause(botAI, causeValue) : std::string();
                     if (rejects)
-                        rejects->Add(botAI, action, action->getName(), failed, relevance);
+                        rejects->Add(botAI, action, action->getName(), failed, relevance, cause, causeValue);
                     if (offTraced)
-                        CombatTrace::OffEngineRejected(botAI, action, action->getName(), failed, relevance);
+                        CombatTrace::OffEngineRejected(botAI, action, action->getName(), failed, relevance, cause,
+                                                       causeValue);
                     MultiplyAndPush(actionNode->getAlternatives(), relevance + 0.003f, false, event, "alt");
                 }
             }
@@ -867,6 +870,7 @@ ActionResult Engine::ExecuteAction(std::string const name, Event event, std::str
             q->Qualify(qualifier);
     }
 
+    CastSourceScope const castSource(botAI, event);
     if (!action->isUseful())
     {
         delete actionNode;

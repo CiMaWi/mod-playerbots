@@ -276,9 +276,17 @@
         {
             "file": "cast-veto-selftest.cpp",
             "includes": [
-                "src/Ai/Base/Strategy"
+                "src/Ai/Base/Strategy",
+                "src/Ai/Base/Value"
             ],
             "success": "cast-veto selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "life-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Value"
+            ],
+            "success": "life-rules selftest: \\d+ passed, 0 failed"
         },
         {
             "file": "attack-door-selftest.cpp",
@@ -1349,6 +1357,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "rune-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "RUNE rules selftest: \\d+ checks, 0 failed \\(PASS\\)"
+        },
+        {
             "file": "craft-rules-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
@@ -2073,6 +2088,14 @@
                 "src/Bot/Engine"
             ],
             "success": "cast-pay selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "interrupt-reserve-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine",
+                "src/Bot/Skill"
+            ],
+            "success": "interrupt-reserve selftest: \\d+ passed, 0 failed"
         },
         {
             "file": "combat-tally-selftest.cpp",

@@ -13,6 +13,7 @@
 #include "ArenaCover.h"
 #include "Battleground.h"
 #include "BotTactics.h"
+#include "CastSource.h"
 #include "Event.h"
 #include "GridTerrainData.h"
 #include "Group.h"
@@ -451,6 +452,7 @@ bool KiteStepAction::Execute(Event /*event*/)
                     KiteControlled(chaser))
                     return false;
 
+                CastSourceScope const castSource(botAI, ESCAPE_PRESS_SOURCE);
                 snareRow = KitePickSnare(bot->getClass(),
                                          [&](KiteSnareRow const& row)
                                          {
@@ -524,6 +526,7 @@ bool KiteStepAction::Execute(Event /*event*/)
 
     if (move == KiteMove::Snare)
     {
+        CastSourceScope const castSource(botAI, ESCAPE_PRESS_SOURCE);
         KiteSnareRow const& row = KITE_SNARES[snareRow];
         if (!botAI->CastSpell(row.Spell, row.OnSelf ? bot : chaser))
         {

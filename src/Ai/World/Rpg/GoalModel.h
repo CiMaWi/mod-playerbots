@@ -1344,12 +1344,12 @@ private:
         // The level a sick bot's stone errand answers (AddSickHearthErrand): bags with nothing to sell ask no trip
         NeedLevel const sickLevel = std::max(repairLevel, bags.sellableSlots ? bagsLevel : NeedLevel::None);
         // NR14 (NR.14): the stops of their own upkeep makes due, in the needs' fixed order (training, riding, the pet),
-        // and the guild master's;
+        // then a death knight's rune (KD4b), and the guild master's;
         // the first known one names the trip when nothing above does, the trip takes the others as any trip does. The
         // tame fights: a sick bot or one under a test's nofight is not offered it (NR.4)
-        OwnStop const* const owns[] = {&_situation.training, &_situation.riding, &_situation.pet,
+        OwnStop const* const owns[] = {&_situation.training, &_situation.riding, &_situation.pet, &_situation.rune,
                                        &_situation.guildMaster};
-        char const* const ownReasons[] = {TRAINING_REASON, RIDING_REASON, PET_REASON, CHARTER_REASON};
+        char const* const ownReasons[] = {TRAINING_REASON, RIDING_REASON, PET_REASON, RUNE_REASON, CHARTER_REASON};
         std::size_t first = std::size(owns);
         std::uint32_t ownDue = 0;
         bool strengthStop = false;  // the trip takes the visit Choose named (SG6): it is the strength option

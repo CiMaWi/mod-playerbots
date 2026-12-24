@@ -53,7 +53,6 @@
 #include "FriendMgr.h"
 #include "GatherLive.h"
 #include "GatherNodeMgr.h"
-#include "GatherPassBy.h"
 #include "GlobalScript.h"
 #include "GlyphReader.h"
 #include "GroupPlaces.h"
@@ -579,9 +578,6 @@ public:
 
         // G0j-b: a lab copy logged out by another path than LogoutPlayerBot, before the logout's save
         LabCopyMgr::Instance().OnLogout(player);
-        // Economy EC9b: a pet held at a kill on the way is saved with its own react state
-        if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player))
-            GatherPassBy::FreeWayPet(botAI);
         LoadoutStore::OnLogout(player);  // WLO4: its stored Items are freed, their rows stay
         // WLO6b: its PvP buy picks are dropped
         Loadout::ForgetBuyPick(player->GetGUID().GetCounter());

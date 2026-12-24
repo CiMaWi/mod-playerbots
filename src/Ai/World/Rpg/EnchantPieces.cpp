@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <limits>
 
+#include "AiFactory.h"
 #include "AiObjectContext.h"
 #include "AuctionIndex.h"
 #include "AuctionPricing.h"
@@ -20,6 +21,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "RuneRules.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StatsWeightCalculator.h"
@@ -53,7 +55,50 @@ EnchantEffect EnchantEffectOf(SpellInfo const* info)
     }
     return {};
 }
+
+// pick(tank, weapon, usable, wears) over the death knight's weapon in the slot (RuneRules); 0 without one
+template <typename Pick>
+uint32 RuneFor(Player* bot, uint8 slot, Pick const& pick)
+{
+    if (!bot || bot->getClass() != CLASS_DEATH_KNIGHT ||
+        (slot != EQUIPMENT_SLOT_MAINHAND && slot != EQUIPMENT_SLOT_OFFHAND))
+        return 0;
+    Item const* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+    ItemTemplate const* proto = item ? item->GetTemplate() : nullptr;
+    if (!proto || proto->Class != ITEM_CLASS_WEAPON)
+        return 0;
+    // The core's own test (Spell::CheckItems): the weapon's level against the spell's
+    uint32 const level = proto->RequiredLevel ? proto->RequiredLevel : proto->ItemLevel;
+    auto const usable = [&](uint32 spell)
+    {
+        SpellInfo const* info = bot->HasSpell(spell) ? sSpellMgr->GetSpellInfo(spell) : nullptr;
+        return info && item->IsFitToSpellRequirements(info) &&
+               (level >= info->BaseLevel || info->HasAttribute(SPELL_ATTR2_ALLOW_LOW_LEVEL_BUFF));
+    };
+    uint32 const present = item->GetEnchantmentId(PERM_ENCHANTMENT_SLOT);
+    auto const wears = [present](uint32 spell)
+    { return present && present == EnchantEffectOf(sSpellMgr->GetSpellInfo(spell)).id; };
+    RuneRules::Weapon const weapon{proto->InventoryType == INVTYPE_2HWEAPON, slot == EQUIPMENT_SLOT_OFFHAND};
+    return pick(AiFactory::GetPlayerSpecTab(bot) == DEATH_KNIGHT_TAB_BLOOD, weapon, usable, wears);
+}
 }  // namespace
+
+uint32 EnchantPieces::RuneOf(Player* bot, uint8 slot)
+{
+    return RuneFor(bot, slot, [](bool tank, RuneRules::Weapon const& weapon, auto const& usable, auto const&)
+                   { return RuneRules::Best(tank, weapon, usable); });
+}
+
+std::vector<EnchantPieces::DueRune> EnchantPieces::DueRunes(Player* bot)
+{
+    std::vector<DueRune> due;
+    for (uint8 const slot : {EQUIPMENT_SLOT_MAINHAND, EQUIPMENT_SLOT_OFFHAND})
+        if (uint32 const spell =
+                RuneFor(bot, slot, [](bool tank, RuneRules::Weapon const& weapon, auto const& usable, auto const& wears)
+                        { return RuneRules::Missing(tank, weapon, usable, wears); }))
+            due.push_back({slot, spell});
+    return due;
+}
 
 uint32 EnchantPieces::PermanentEnchantOf(uint32 spell) { return EnchantEffectOf(sSpellMgr->GetSpellInfo(spell)).id; }
 
@@ -102,6 +147,8 @@ EnchantPieces::Worn EnchantPieces::Read(Player* bot, SpellInfo const* info, uint
         Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
         if (!item || !item->IsFitToSpellRequirements(info))
             continue;
+        if (enchantSlot == EnchantRules::PERMANENT_SLOT && RuneOf(bot, slot))
+            continue;  // KD4b: a death knight's weapon carries its rune
         ItemTemplate const* proto = item->GetTemplate();
         ScrollWorth::Piece piece;
         piece.piece.slot = slot;

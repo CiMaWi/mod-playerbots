@@ -11,7 +11,6 @@
 #include "CheckMountStateAction.h"
 #include "EventLog.h"
 #include "GameObject.h"
-#include "GatherPassBy.h"
 #include "Log.h"
 #include "LootObjectStack.h"
 #include "Map.h"
@@ -322,8 +321,6 @@ void BotTravel::PreGate(uint32 maintenanceMs, HeldTrip* travel, std::optional<Tr
         TravelTransportGeometry::DiscardMotion(*bot, vesselOff.passengerMotion);
         vesselOff = HeldTrip{};
     }
-    // Economy EC9b: the pet held at a kill on the way, and given back however the pick ended
-    GatherPassBy::KeepWayPet(botAI);
     bool const revalidateProgress = passengerCadence.Revalidate;
     PassengerAdapter passenger(*bot, traceTravel);
     // Boarding has one owner (WT62, WT.48): a bot on no transport is probed only for the vessel it means to board

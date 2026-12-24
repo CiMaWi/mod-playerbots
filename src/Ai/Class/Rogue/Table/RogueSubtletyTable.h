@@ -31,10 +31,11 @@ inline constexpr auto SubtletyRows = spec::Rows(
     ReliefRow, TricksRow, TricksDpsRow,
     // Shadow Dance (KC.207): the stealth abilities under the dance's aura, which gives no stealth aura, so they are
     // Rotation rows stated on it (Premeditation with no points held, Ambush by its own weapon and position gates); the
-    // dance itself once the energy for them is prepared
+    // dance itself once the energy for them is prepared and only from behind the target, where Ambush can follow
     spec::Builder("premeditation").When(spec::Has("shadow dance")),
     spec::Builder("ambush").When(spec::Has("shadow dance")),
-    spec::Cooldown("shadow dance", spec::CooldownUse::Damage).When(spec::PowerAtLeast(80)),
+    spec::Cooldown("shadow dance", spec::CooldownUse::Damage)
+        .When(spec::PowerAtLeast(80), spec::Trigger("behind target")),
     // The points held on a target that dies before the next point (KC.201), above Slice and Dice: a dying target
     // takes none
     spec::Spender("eviscerate").When(spec::Trigger("target dies before next point")),

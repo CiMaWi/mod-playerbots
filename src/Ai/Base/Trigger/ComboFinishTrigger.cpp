@@ -7,6 +7,7 @@
 #include "ComboFinishTrigger.h"
 
 #include "ComboFinishRules.h"
+#include "EstimatedLifetimeValue.h"
 #include "Playerbots.h"
 #include "SpellMgr.h"
 #include "World.h"
@@ -31,8 +32,7 @@ bool ComboFinishTrigger::IsActive()
     if (!info)
         return false;
 
-    facts.targetHealth = static_cast<float>(target->GetHealth());
-    facts.groupDps = AI_VALUE(float, "estimated group dps");
+    facts.lifeS = EstimatedLifeSeconds(botAI, target);
     facts.energy = static_cast<float>(bot->GetPower(POWER_ENERGY));
     facts.builderCost = static_cast<float>(std::max(0, info->CalcPowerCost(bot, info->GetSchoolMask())));
     // The core's income (Player::Regenerate): 10 per second plus the regen modifiers, times the energy rate

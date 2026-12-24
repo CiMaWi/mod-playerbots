@@ -356,6 +356,19 @@ void Rejects::Add(PlayerbotAI* botAI, Action* action, std::string const& name, R
     row.reason = reason;
 }
 
+std::string FailedCause(PlayerbotAI* botAI, float& value)
+{
+    if (int32 const result = botAI->LastPrepareResult(); result >= 0)
+    {
+        value = static_cast<float>(result);
+        return "prepare";
+    }
+
+    value = 1.0f;
+    char const* const wait = CombatRecord::StateOf(botAI).castWait;
+    return wait ? wait : "";
+}
+
 RejectReason ReasonOf(CombatTally::CastRefusal refusal)
 {
     switch (refusal)
@@ -465,9 +478,9 @@ void Rejected(PlayerbotAI* botAI, Rejects const& rejects, std::size_t limit, uin
             continue;
 
         WorldLogFormat::Alternatives alternatives;
-        if (row.reason == RejectReason::Vetoed && !row.veto.empty())
+        if (!row.veto.empty())
             alternatives.Add({row.veto, row.vetoValue});
-        else if (swinging)
+        if (swinging && row.reason != RejectReason::Vetoed)
             alternatives.Add({"swinging", 1.0f});
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatReject, row.name,
                            REJECT_WORDS[static_cast<std::size_t>(row.reason)], row.relevance, alternatives, row.spell);
@@ -634,7 +647,7 @@ void OffEngineRejected(PlayerbotAI* botAI, Action* action, std::string const& na
         return;
 
     WorldLogFormat::Alternatives alternatives;
-    if (reason == RejectReason::Vetoed && !veto.empty())
+    if (!veto.empty())
         alternatives.Add({veto, vetoValue});
     WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::CombatOffengine, name,
                        REJECT_WORDS[static_cast<std::size_t>(reason)], relevance, alternatives, SpellOf(botAI, action));

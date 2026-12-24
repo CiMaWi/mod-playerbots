@@ -30,6 +30,7 @@
 #include "PaladinActions.h"
 #include "PathGenerator.h"
 #include "Pet.h"
+#include "PetRules.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 #include "RogueActions.h"
@@ -1232,6 +1233,9 @@ bool IsControllableMinion(Unit* unit)
 
 void CallBackPets(Player* bot)
 {
+    if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot))
+        botAI->GetAiObjectContext()->GetValue<PetRules::SentOrder>("pet attack order")->Reset();
+
     for (Unit* controlled : bot->m_Controlled)
     {
         Creature* pet = controlled->ToCreature();
