@@ -156,6 +156,14 @@ struct Rates
     float runSpeed{Planner::QuestPlan::DEFAULT_RUN_SPEED};  // yards per second
 };
 
+// How the bot comes by a recipe it does not know (WPC50): it comes with the skill, or it is learned first (step)
+struct Teaching
+{
+    bool offered{false};
+    bool step{false};
+    std::uint32_t skill{0};  // from this skill on
+};
+
 struct Bot
 {
     std::unordered_map<std::uint16_t, std::uint32_t> skills;  // skill line -> value
@@ -179,6 +187,9 @@ struct Bot
     // Minutes per take as bots get them per zone and way (professions WPC13b): a node's gathering and a kill take the
     // estimate over their static minutes, the prior; empty: the static rule
     GatherRate::View gatherRates;
+    // WPC50: how the bot comes by a recipe it does not know, at whatever skill; empty: every recipe of its rank makes
+    // (nothing is known of the bot's trainers and shops)
+    std::function<Teaching(Recipes::Recipe const&)> teaches;
 
     [[nodiscard]] bool Reaches(std::uint32_t zone) const
     {
@@ -210,8 +221,16 @@ struct Cost
     double minutes{0.0};     // minutes one unit takes to get (gathering and casts, its inputs' included)
     double copperPaid{0.0};  // copper paid per unit (its inputs' included)
     std::uint32_t via{0};    // the item bought, the zone gathered in, the recipe spell or the processed item
+    // The index's recipes still to learn for it, its inputs' first, each once (WPC50); their fees are not in the value
+    std::vector<Recipes::Recipe const*> learns{};
 
     [[nodiscard]] bool Blocked() const { return kind == Kind::Blocked; }
+    void Learns(std::vector<Recipes::Recipe const*> const& more)
+    {
+        for (Recipes::Recipe const* recipe : more)
+            if (std::find(learns.begin(), learns.end(), recipe) == learns.end())
+                learns.push_back(recipe);
+    }
     // The value as neutral copper
     [[nodiscard]] double CopperWorth(Rates const& rates) const
     {
@@ -513,8 +532,16 @@ private:
     // Its inputs plus its cast, over the items one cast makes; the walk to a station counts as zero here
     [[nodiscard]] Cost Made(Solver& solver, Recipes::Recipe const& recipe, std::uint32_t depth) const
     {
-        if ((_bot.knownOnly || _bot.Skill(recipe.skill) < recipe.minRank) && !_bot.Knows(recipe.spell))
-            return BlockedBy(Cause::NoSource);
+        bool learned = false;
+        if (!_bot.Knows(recipe.spell))
+        {
+            Teaching const teaching = _bot.knownOnly ? Teaching{}
+                                      : _bot.teaches ? _bot.teaches(recipe)
+                                                     : Teaching{true, false, recipe.minRank};
+            if (!teaching.offered || _bot.Skill(recipe.skill) < teaching.skill)
+                return BlockedBy(Cause::NoSource);
+            learned = teaching.step;
+        }
         Cost cost;
         for (Recipes::ItemCount const& reagent : recipe.reagents)
         {
@@ -524,7 +551,10 @@ private:
             cost.value += input.value * reagent.count;
             cost.minutes += input.minutes * reagent.count;
             cost.copperPaid += input.copperPaid * reagent.count;
+            cost.Learns(input.learns);
         }
+        if (learned)
+            cost.Learns({&recipe});
         double const cast = CastMinutes(static_cast<float>(recipe.castMs));
         cost.value += cast * _bot.rates.minuteValue;
         cost.minutes += cast;
@@ -569,6 +599,7 @@ private:
         cost.minutes = (input.minutes * consumed + cast) / expected;
         cost.copperPaid = input.copperPaid * consumed / expected;
         cost.via = process.source;
+        cost.learns = input.learns;
         return cost;
     }
 

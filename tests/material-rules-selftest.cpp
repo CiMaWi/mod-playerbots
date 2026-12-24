@@ -162,6 +162,38 @@ Bot HandBot()
     return bot;
 }
 
+// WPC50: which recipes make a part. A bot told how it comes by a recipe (teaches) makes by one only where it knows it,
+// it comes with the skill or it can learn it at the skill it holds, and the cost names the recipes to learn, the
+// inputs' first, each once, the value without their fees; without that every recipe of its rank makes
+void CheckTeaches()
+{
+    std::vector<Recipe> recipes = {MakeRecipe(Skill::Mining, 2657, BAR, {{ORE, 1}}, 0),
+                                   MakeRecipe(Skill::Blacksmithing, 2663, BRACERS, {{BAR, 2}, {THREAD, 1}}, 5000),
+                                   MakeRecipe(Skill::Blacksmithing, 90011, CYCLE_A, {{BRACERS, 1}, {BAR, 1}}, 0)};
+    std::vector<VendorRow> const vendors = {{THREAD, 50, 5, 3, 0}, {ORE, 10, 1, 1, 0}};
+    RecipeIndex const index = RecipeIndex::FromRecords(recipes, {}, {}, {}, vendors, {});
+    Bot bot = HandBot();
+    double const free = Pricer(index, bot).UnitCost(CYCLE_A).value;
+    Check(free > 0.0 && Pricer(index, bot).UnitCost(CYCLE_A).learns.empty(), "teaches: without it every recipe makes");
+    std::map<std::uint32_t, Teaching> how = {
+        {2657, {true, true, 75}}, {2663, {true, true, 100}}, {90011, {true, false, 1}}};
+    bot.teaches = [&how](Recipe const& recipe) { return how[recipe.spell]; };
+    Pricer const pricer(index, bot);
+    Cost const cost = pricer.UnitCost(CYCLE_A);
+    Check(
+        cost.value == free && cost.learns.size() == 2 && cost.learns[0]->spell == 2657 && cost.learns[1]->spell == 2663,
+        "teaches: the recipes to learn are named, the inputs' first, each once, at the same value");
+    how[2657].skill = 101;
+    Check(pricer.UnitCost(BAR).Blocked() && pricer.UnitCost(CYCLE_A).Blocked(),
+          "teaches: a recipe above the skill the bot holds makes nothing (control: its rank alone allows it)");
+    std::set<std::uint32_t> const known = {2657};
+    bot.known = &known;
+    Check(!pricer.UnitCost(BAR).Blocked() && pricer.UnitCost(CYCLE_A).learns.size() == 1,
+          "teaches: one it knows makes at any skill and is not learned");
+    how[2663].offered = false;
+    Check(pricer.UnitCost(BRACERS).Blocked(), "teaches: a recipe nobody teaches the bot makes nothing");
+}
+
 // WPC35: a scroll costs its dust and its vellum. The enchant spell's derived recipe (keyed apart) makes the scroll from
 // the spell's reagents and one vellum of the tier the spell takes; a bot that knows the spell knows the scroll's
 // recipe below its rank. Controls: the gear enchant row makes nothing, and a bot below the rank that does not know the
@@ -1405,6 +1437,7 @@ int main(int argc, char** argv)
     CheckAuction();
     CheckProceeds();
     CheckScroll();
+    CheckTeaches();
     Search();
     MarketSearch();
     Tables(argc > 1 ? argv[1] : ".");

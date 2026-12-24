@@ -291,6 +291,16 @@ struct ToolSource
     std::uint32_t copper{0};
 };
 
+// What a part made by a recipe the bot does not know counts as (WPC50). A test seam: only the selftest sets another
+// than Learned
+enum class PartsWay : std::uint8_t
+{
+    Learned,  // makeable where the recipe can be learned, its fee paid once and the recipe a step of the stretch
+    Rank,     // makeable at the recipe's first rank, whoever teaches it (the mutant: the rule before WPC50)
+    NoFee,    // the mutant that leaves the fee out
+    NoNeed    // the mutant that leaves the learning out
+};
+
 // How the weigh climbs a skill's milestones (logic cost LG20). A test seam: only the selftest sets another than Shared
 enum class ClimbWay : std::uint8_t
 {
@@ -331,6 +341,7 @@ struct PathWorld
     // WPC7b: what the quest index says of a quest for the bot's side (SkillPathBridge::QuestWorkOf); empty: no recipe
     // is learned by a quest
     std::function<QuestBill::Work(std::uint32_t)> questWork{};
+    PartsWay parts{PartsWay::Learned};  // the selftest's mutant arms (WPC50); Learned everywhere else
 };
 
 // A recipe item's skill: the skill its recipe is learned at, the item's own rank (WPC49) and at least the recipe's
@@ -379,16 +390,35 @@ struct ToolGet
     double fees{0.0};          // the vendor's price and the learn's
     double copper{0.0};
     double minutes{0.0};
+    std::vector<Recipes::Recipe const*>
+        parts{};  // recipes to learn for its reagents (WPC50); their fees: Option::parts
 
     [[nodiscard]] double Value() const { return materials + time + fees; }
 };
 
-// The tools a climb has got so far, and the waits its casts have taken (WPC42, Recipes::WaitKey)
+// The tools a climb has got so far, the waits its casts have taken (WPC42, Recipes::WaitKey) and what is left to pay
+// of the recipes it learned, 1 to 0 of each fee (WPC50); a recipe not listed is unpaid
 struct Acquired
 {
     std::set<std::uint32_t> items;
     std::set<std::uint32_t> categories;
     std::set<std::uint64_t> waits;
+    std::map<std::uint32_t, double> feesLeft;
+
+    [[nodiscard]] double FeeLeft(std::uint32_t spell) const
+    {
+        auto const found = feesLeft.find(spell);
+        return found == feesLeft.end() ? 1.0 : found->second;
+    }
+    void PayFee(std::uint32_t spell, double share) { feesLeft[spell] = std::max(FeeLeft(spell) - share, 0.0); }
+};
+
+// A recipe an option learns for one of its parts (WPC50), and the share of its fee the option carries
+struct PartLearn
+{
+    std::uint32_t spell{0};
+    std::uint32_t fee{0};
+    double share{0.0};
 };
 
 // One way to make the next skill-up: its fields count what one skill-up costs (the casts or takes it takes), which
@@ -405,13 +435,15 @@ struct Option
     double share{0.0};   // the fee's share (value units)
     double copper{0.0};  // copper paid less copper the product fetches, the fee's share included
     double minutes{0.0};
-    std::uint32_t learn{0};      // the recipe to learn first
-    std::uint32_t fee{0};        // its full price
-    std::uint32_t quest{0};      // the quest that teaches it (WPC7b)
-    double learnMinutes{0.0};    // that quest's bill in minutes; their share is in the fields above
-    std::vector<ToolGet> tools;  // missing tools got first; their cost is in the fields above, once
-    std::uint32_t points{1};     // the points the skill-up gives
-    std::uint64_t wait{0};       // the wait its one cast takes (WPC42); 0: none
+    std::uint32_t learn{0};        // the recipe to learn first
+    std::uint32_t fee{0};          // its full price
+    std::uint32_t quest{0};        // the quest that teaches it (WPC7b)
+    double learnMinutes{0.0};      // that quest's bill in minutes; their share is in the fields above
+    double learnShare{0.0};        // the part of the fee and the bill in the fields above, 0 to 1
+    std::vector<PartLearn> parts;  // the recipes to learn for its parts, their shares in the fields above (WPC50)
+    std::vector<ToolGet> tools;    // missing tools got first; their cost is in the fields above, once
+    std::uint32_t points{1};       // the points the skill-up gives
+    std::uint64_t wait{0};         // the wait its one cast takes (WPC42); 0: none
 
     // The casts or takes of one skill-up
     [[nodiscard]] double Casts() const { return chance > 0 ? static_cast<double>(PER_MILLE) / chance : 0.0; }
@@ -465,7 +497,8 @@ struct Claims
     // item use WI22e (WI.16): the reagents a perk's cast lacks beyond what the bags hold once the uses have claimed
     // theirs; the path wants them like its next materials (Wants)
     std::map<std::uint32_t, std::uint32_t> useWanted;
-    std::vector<PerkNote> perks;  // each perk use weighed, with its outcome (the path print)
+    std::set<std::uint32_t> useLearns;  // the recipes to learn that make them (WPC50)
+    std::vector<PerkNote> perks;        // each perk use weighed, with its outcome (the path print)
     // WPC7e: the held units the chosen quest's hand-ins and their materials take, and the units it still wants
     std::map<std::uint32_t, std::uint32_t> questHeld;
     std::map<std::uint32_t, std::uint32_t> questWanted;
@@ -570,8 +603,15 @@ public:
     Weigher(Weigher const&) = delete;
     Weigher& operator=(Weigher const&) = delete;
 
+    // Whose recipes make a part (WPC50): those the bot knows or gets with the skill, or also those it can learn
+    enum class Makers : std::uint8_t
+    {
+        Known,
+        Learnable
+    };
+
     // The material rules' bot at a skill of one profession
-    [[nodiscard]] Materials::Bot MaterialBot(std::uint16_t skill, std::uint32_t at) const
+    [[nodiscard]] Materials::Bot MaterialBot(std::uint16_t skill, std::uint32_t at, Makers makers = Makers::Known) const
     {
         Materials::Bot materials;
         for (SkillLevel const& level : _skills)
@@ -587,19 +627,41 @@ public:
         materials.auctionCopper = _world.market.BuyCopperOf();
         materials.greenCopper = _world.market.GreenCopperOf();
         materials.gatherRates = _world.gatherRates;
+        if (_world.parts != PartsWay::Rank)
+            materials.teaches = [this, makers](Recipes::Recipe const& recipe)
+            {
+                Learning const learning = DirectOf(recipe);
+                return Materials::Teaching{learning.ok && (makers == Makers::Learnable || !learning.step),
+                                           learning.step, learning.skill};
+            };
         return materials;
     }
 
-    // MaterialBot kept per skill across calls with only that skill's level set: no other field reads the skill or the
-    // level (LG20). Valid until the next call for the skill; the reference arm builds it anew in scratch
-    [[nodiscard]] Materials::Bot const& MaterialBotAt(std::uint16_t skill, std::uint32_t at,
+    // MaterialBot whose parts are also made by the recipes the path learns (`learning` outlives it): what it wants and
+    // the price of it (WPC50)
+    [[nodiscard]] Materials::Bot MaterialBotOf(std::uint16_t skill, std::uint32_t at,
+                                               std::set<std::uint32_t> const& learning) const
+    {
+        Materials::Bot materials = MaterialBot(skill, at);
+        if (materials.teaches)
+            materials.teaches = [&learning, own = materials.teaches](Recipes::Recipe const& recipe)
+            {
+                return learning.count(Recipes::CastSpell(recipe.spell)) ? Materials::Teaching{true, false, 0}
+                                                                        : own(recipe);
+            };
+        return materials;
+    }
+
+    // MaterialBot kept per skill and makers across calls with only that skill's level set: no other field reads the
+    // skill or the level (LG20). Valid until the next call for the skill; the reference arm builds it anew in scratch
+    [[nodiscard]] Materials::Bot const& MaterialBotAt(std::uint16_t skill, std::uint32_t at, Makers makers,
                                                       std::optional<Materials::Bot>& scratch) const
     {
         if (_world.climb == ClimbWay::Each)
-            return scratch.emplace(MaterialBot(skill, at));
-        auto const [found, added] = _materialBots.try_emplace(skill);
+            return scratch.emplace(MaterialBot(skill, at, makers));
+        auto const [found, added] = _materialBots.try_emplace({skill, makers});
         if (added)
-            found->second = MaterialBot(skill, at);
+            found->second = MaterialBot(skill, at, makers);
         found->second.skills[skill] = at;
         return found->second;
     }
@@ -608,16 +670,29 @@ public:
     // and the recipe only, LG20); a recipe from elsewhere and the reference arm work it out each time
     [[nodiscard]] Learning LearnOf(Recipes::Recipe const& recipe) const
     {
+        return Kept(_learnings, recipe, [this, &recipe]() { return LearnAnew(recipe); });
+    }
+
+    // LearnDirect's answer, kept like LearnOf's (WPC50: the pricer asks it for every maker)
+    [[nodiscard]] Learning DirectOf(Recipes::Recipe const& recipe) const
+    {
+        return Kept(_directs, recipe, [this, &recipe]() { return LearnDirect(recipe); });
+    }
+
+    template <class Work>
+    [[nodiscard]] Learning Kept(std::vector<std::optional<Learning>>& kept, Recipes::Recipe const& recipe,
+                                Work const& work) const
+    {
         std::vector<Recipes::Recipe> const& recipes = _world.index.Recipes();
         std::less<Recipes::Recipe const*> const before;
         if (_world.climb == ClimbWay::Each || recipes.empty() || before(&recipe, recipes.data()) ||
             !before(&recipe, recipes.data() + recipes.size()))
-            return LearnAnew(recipe);
-        if (_learnings.empty())
-            _learnings.resize(recipes.size());
-        std::optional<Learning>& learning = _learnings[static_cast<std::size_t>(&recipe - recipes.data())];
+            return work();
+        if (kept.empty())
+            kept.resize(recipes.size());
+        std::optional<Learning>& learning = kept[static_cast<std::size_t>(&recipe - recipes.data())];
         if (!learning)
-            learning = LearnAnew(recipe);
+            learning = work();
         return *learning;
     }
 
@@ -740,21 +815,37 @@ public:
                                               Acquired const& acquired = Acquired{}, std::uint32_t max = 0) const
     {
         std::vector<Option> options;
-        std::optional<Materials::Bot> scratch;
-        Materials::Pricer const pricer(_world.index, MaterialBotAt(skill, at, scratch));
-        std::unordered_map<std::uint32_t, Materials::Cost> costs;
-        auto const cost = [&](std::uint32_t item) -> Materials::Cost const&
+        // the parts' prices with every maker the bot can learn, and with those it has: asked only where a part's recipe
+        // has a fee to pay (CraftOption)
+        struct Prices
         {
-            auto found = costs.find(item);
-            if (found == costs.end())
-                found = costs.emplace(item, pricer.UnitCost(item)).first;
+            std::optional<Materials::Bot> scratch;
+            std::optional<Materials::Pricer> pricer;
+            std::unordered_map<std::uint32_t, Materials::Cost> costs;
+        };
+        Prices learnable;
+        Prices known;
+        auto const costBy = [&](Prices& prices, Makers makers, std::uint32_t item) -> Materials::Cost const&
+        {
+            auto found = prices.costs.find(item);
+            if (found == prices.costs.end())
+            {
+                if (!prices.pricer)
+                    prices.pricer.emplace(_world.index, MaterialBotAt(skill, at, makers, prices.scratch));
+                found = prices.costs.emplace(item, prices.pricer->UnitCost(item)).first;
+            }
             return found->second;
         };
+        auto const cost = [&](std::uint32_t item) -> Materials::Cost const&
+        { return costBy(learnable, Makers::Learnable, item); };
+        auto const ownCost = [&](std::uint32_t item) -> Materials::Cost const&
+        { return costBy(known, Makers::Known, item); };
         if (auto const found = _recipesOf->find(skill); found != _recipesOf->end())
             for (std::size_t const position : found->second)
             {
                 Option option;
-                if (CraftOption(_world.index.Recipes()[position], at, cost, acquired, Points(true, at, max), option))
+                if (CraftOption(_world.index.Recipes()[position], at, cost, ownCost, acquired, Points(true, at, max),
+                                option))
                     options.push_back(std::move(option));
             }
         GatherOptions(skill, at, Points(false, at, max), options);
@@ -1163,9 +1254,16 @@ public:
         for (PathStep const& step : taken.steps)
             if (step.kind == StepKind::Learn || step.kind == StepKind::Rank ||
                 (step.kind == StepKind::Tool && !(step.casts > 0.0)))
+            {
+                // a part's recipe may be another profession's (WPC50: the smith's smelt)
+                std::uint16_t skill = taken.skill;
+                if (step.kind == StepKind::Learn && !RecipeOf(skill, step.id))
+                    if (Recipes::Recipe const* const recipe = _world.index.RecipeOf(step.id))
+                        skill = recipe->skill;
                 path.needs.push_back({step.kind, step.id, static_cast<std::uint32_t>(step.copper),
-                                      step.kind == StepKind::Learn ? BoughtRecipeItem(taken.skill, step) : 0u,
-                                      taken.skill, step.quest});
+                                      step.kind == StepKind::Learn ? BoughtRecipeItem(skill, step) : 0u, skill,
+                                      step.quest});
+            }
         NeedQuestRecipe(path);
         Claims const claims = Claim(path);
         TakeClaims(path, claims);
@@ -1235,9 +1333,14 @@ public:
     // skill for it. It names no quest: a trainer or a shop has it
     void NeedQuestRecipe(Path& path) const
     {
-        if (!path.quest.id || path.quest.first != QuestBill::First::Learn)
-            return;
-        Recipes::Recipe const* const recipe = _world.index.RecipeOf(path.quest.firstId);
+        if (path.quest.id && path.quest.first == QuestBill::First::Learn)
+            NeedRecipe(path, path.quest.firstId);
+    }
+
+    // A recipe to buy now at its own price, once, where the bot has the skill for it
+    void NeedRecipe(Path& path, std::uint32_t spell) const
+    {
+        Recipes::Recipe const* const recipe = _world.index.RecipeOf(spell);
         Learning const learning = recipe ? LearnDirect(*recipe) : Learning{};
         if (!learning.step || SkillValue(recipe->skill) < learning.skill ||
             std::any_of(path.needs.begin(), path.needs.end(), [recipe](Purchase const& need)
@@ -1275,6 +1378,8 @@ public:
     // beyond what the queue's crafts take
     void TakeClaims(Path& path, Claims const& claims) const
     {
+        for (std::uint32_t const spell : claims.useLearns)
+            NeedRecipe(path, spell);
         path.queue = claims.queue;
         std::vector<Material> materials;
         std::map<std::uint32_t, std::uint32_t> forQuest = claims.questHeld;
@@ -1366,7 +1471,7 @@ public:
         {
             std::map<std::uint32_t, std::uint64_t> wanted;
             for (auto const& [item, units] : lacking)
-                Net(pricer, item, units, Materials::MAX_DEPTH, {}, left, wanted, {&record, 0, 0});
+                Net(pricer, item, units, Materials::MAX_DEPTH, left, wanted, {&record, 0, 0});
             for (auto const& [item, count] : wanted)
             {
                 std::uint32_t const units = static_cast<std::uint32_t>(std::min<std::uint64_t>(count, UINT32_MAX));
@@ -1402,17 +1507,17 @@ public:
         if (path.chosen != NONE && path.chosen < static_cast<int>(path.weighed.size()))
         {
             Stretch const& taken = path.weighed[path.chosen];
-            std::set<std::uint32_t> learning;
+            std::set<std::uint32_t> learning = claims.useLearns;
             std::map<std::uint32_t, std::uint64_t> totals;
             std::map<std::uint32_t, std::uint32_t> firstSkill;  // the skill of the first step that uses an item
             StretchTotals(taken, learning, totals, firstSkill);
-            Materials::Bot const bot = MaterialBot(taken.skill, taken.from);
+            Materials::Bot const bot = MaterialBotOf(taken.skill, taken.from, learning);
             Materials::Pricer const pricer(_world.index, bot);
             std::map<std::uint32_t, std::uint64_t> wanted;
             for (auto const& [item, total] : totals)
             {
                 std::uint32_t const due = firstSkill[item] > taken.from ? firstSkill[item] : 0;
-                Net(pricer, item, total, Materials::MAX_DEPTH, learning, left, wanted,
+                Net(pricer, item, total, Materials::MAX_DEPTH, left, wanted,
                     {&used, ClampSkill(taken.skill), ClampSkill(due)});
             }
             for (auto const& [item, count] : wanted)
@@ -1423,7 +1528,7 @@ public:
                 Record(used, item, kept.units, 0, kept.skill, 0);
             if (usesWant)
             {
-                Materials::Bot const ownBot = MaterialBot(0, 0);
+                Materials::Bot const ownBot = MaterialBotOf(0, 0, learning);
                 useWants(Materials::Pricer(_world.index, ownBot));
             }
             questWants();
@@ -1431,7 +1536,7 @@ public:
         }
         else if (usesWant)
         {
-            Materials::Bot const bot = MaterialBot(0, 0);
+            Materials::Bot const bot = MaterialBotOf(0, 0, claims.useLearns);
             Materials::Pricer const pricer(_world.index, bot);
             useWants(pricer);
             questWants();
@@ -1479,19 +1584,19 @@ public:
 
     // The held units left once the chosen stretch has netted its whole stretch from them, as Wants nets (WPC31: a
     // shared material goes to the chosen stretch first, beyond the casts the bags allow now)
-    [[nodiscard]] std::map<std::uint32_t, std::uint32_t> AfterChosen(Path const& path,
-                                                                     std::map<std::uint32_t, std::uint32_t> left) const
+    [[nodiscard]] std::map<std::uint32_t, std::uint32_t> AfterChosen(Path const& path, Claims const& claims) const
     {
+        std::map<std::uint32_t, std::uint32_t> left = claims.afterUses;
         Stretch const& taken = path.weighed[path.chosen];
-        std::set<std::uint32_t> learning;
+        std::set<std::uint32_t> learning = claims.useLearns;
         std::map<std::uint32_t, std::uint64_t> totals;
         std::map<std::uint32_t, std::uint32_t> firstSkill;
         StretchTotals(taken, learning, totals, firstSkill);
-        Materials::Bot const bot = MaterialBot(taken.skill, taken.from);
+        Materials::Bot const bot = MaterialBotOf(taken.skill, taken.from, learning);
         Materials::Pricer const pricer(_world.index, bot);
         std::map<std::uint32_t, std::uint64_t> wanted;
         for (auto const& [item, total] : totals)
-            Net(pricer, item, total, Materials::MAX_DEPTH, learning, left, wanted);
+            Net(pricer, item, total, Materials::MAX_DEPTH, left, wanted);
         return left;
     }
 
@@ -1532,12 +1637,12 @@ public:
             std::min(std::ceil(value / static_cast<double>(_rates.exchange)), static_cast<double>(UINT32_MAX)));
     }
 
-    // Nets a quantity of an item against what is left in the bags, and expands the rest through a recipe the bot knows
-    // or the stretch learns, or through prospecting and milling, as the material rules price it (bounded by their
-    // depth and quantity); what stays is wanted
+    // Nets a quantity of an item against what is left in the bags, and expands the rest through a recipe or through
+    // prospecting and milling, as the material rules price it (bounded by their depth and quantity); what stays is
+    // wanted. The pricer's bot makes only by what it knows or the path learns (MaterialBotOf)
     void Net(Materials::Pricer const& pricer, std::uint32_t item, std::uint64_t quantity, std::uint32_t depth,
-             std::set<std::uint32_t> const& learning, std::map<std::uint32_t, std::uint32_t>& left,
-             std::map<std::uint32_t, std::uint64_t>& wanted, MaterialRecord const& record = {}) const
+             std::map<std::uint32_t, std::uint32_t>& left, std::map<std::uint32_t, std::uint64_t>& wanted,
+             MaterialRecord const& record = {}) const
     {
         std::uint32_t& held = left[item];
         std::uint64_t const fromHeld = std::min<std::uint64_t>(held, quantity);
@@ -1550,13 +1655,12 @@ public:
         if (depth && quantity <= Materials::MAX_QUANTITY)
         {
             Materials::Cost const unit = pricer.UnitCost(item);
-            if (Recipes::Recipe const* recipe = unit.kind == Materials::Kind::Made ? MakerOf(item, unit.via) : nullptr;
-                recipe && (_known.count(recipe->spell) || learning.count(Recipes::CastSpell(recipe->spell))))
+            if (Recipes::Recipe const* recipe = unit.kind == Materials::Kind::Made ? MakerOf(item, unit.via) : nullptr)
             {
                 std::uint64_t const each = std::max<std::uint32_t>(recipe->productCount, 1);
                 std::uint64_t const casts = (quantity + each - 1) / each;
                 for (Recipes::ItemCount const& reagent : recipe->reagents)
-                    Net(pricer, reagent.item, casts * reagent.count, depth - 1, learning, left, wanted, record);
+                    Net(pricer, reagent.item, casts * reagent.count, depth - 1, left, wanted, record);
                 return;
             }
             if (unit.kind == Materials::Kind::Processed)
@@ -1572,8 +1676,8 @@ public:
                     if (!(expected > 0.0))
                         continue;
                     std::uint64_t const casts = static_cast<std::uint64_t>(std::ceil(quantity / expected));
-                    Net(pricer, process.source, casts * std::max<std::uint32_t>(process.consumed, 1), depth - 1,
-                        learning, left, wanted, record);
+                    Net(pricer, process.source, casts * std::max<std::uint32_t>(process.consumed, 1), depth - 1, left,
+                        wanted, record);
                     return;
                 }
         }
@@ -1592,6 +1696,19 @@ public:
         for (ToolSource const& source : _world.tools)
             if (source.item == item && source.category)
                 acquired.categories.insert(source.category);
+    }
+
+    // An option's shares of the recipes it learns, paid by the climb that takes it (WPC50); a tool's recipe is paid in
+    // full
+    static void Pay(Acquired& acquired, Option const& option)
+    {
+        if (option.learn)
+            acquired.PayFee(option.learn, option.learnShare);
+        for (PartLearn const& part : option.parts)
+            acquired.PayFee(part.spell, part.share);
+        for (ToolGet const& tool : option.tools)
+            if (tool.learn)
+                acquired.PayFee(tool.learn, 1.0);
     }
 
     // The claims of the next stop on the bags: the chosen quest's hand-ins (WPC7e), what the bot uses (consumables to
@@ -1825,26 +1942,46 @@ public:
             {
                 double value{0.0};
                 bool sourceless{false};
+                std::set<std::uint32_t> learns;  // the recipes to learn for what the bags lack, their fees in the value
             };
             std::optional<Materials::Bot> ownBot;
+            std::optional<Materials::Bot> learnerBot;
             std::optional<Materials::Pricer> ownPricer;
+            std::optional<Materials::Pricer> learnerPricer;
+            auto const costBy = [&](Recipes::Recipe const& recipe, Materials::Pricer const& lacking)
+            {
+                OwnCost cost;
+                std::uint64_t fees = 0;
+                for (Recipes::ItemCount const& reagent : recipe.reagents)
+                {
+                    bool const lacks = have(reagent.item) < reagent.count;
+                    Materials::Cost const unit = (lacks ? lacking : *ownPricer).UnitCost(reagent.item);
+                    if (!unit.Blocked())
+                        cost.value += unit.value * reagent.count;
+                    else if (lacks)
+                        cost.sourceless = true;
+                    for (Recipes::Recipe const* const part : unit.learns)
+                        if (std::uint32_t const spell = Recipes::CastSpell(part->spell);
+                            !claims.useLearns.count(spell) && cost.learns.insert(spell).second)
+                            fees += DirectOf(*part).fee;
+                }
+                cost.value += static_cast<double>(fees) * _rates.factor;
+                cost.sourceless = cost.sourceless || (fees && fees > _bot.money);
+                return cost;
+            };
+            // the cheaper of its parts by the recipes the bot has and by those it can learn and pay (WPC50)
             auto const costOf = [&](Recipes::Recipe const& recipe)
             {
                 if (!ownPricer)
                 {
                     ownBot.emplace(MaterialBot(0, 0));
                     ownPricer.emplace(_world.index, *ownBot);
+                    learnerBot.emplace(MaterialBot(0, 0, Makers::Learnable));
+                    learnerPricer.emplace(_world.index, *learnerBot);
                 }
-                OwnCost cost;
-                for (Recipes::ItemCount const& reagent : recipe.reagents)
-                {
-                    Materials::Cost const unit = ownPricer->UnitCost(reagent.item);
-                    if (!unit.Blocked())
-                        cost.value += unit.value * reagent.count;
-                    else if (have(reagent.item) < reagent.count)
-                        cost.sourceless = true;
-                }
-                return cost;
+                OwnCost const own = costBy(recipe, *ownPricer);
+                OwnCost const learner = costBy(recipe, *learnerPricer);
+                return !learner.sourceless && (own.sourceless || learner.value < own.value) ? learner : own;
             };
             auto const makeOwn = [&](Recipes::Recipe const& recipe, std::uint32_t item, double worth) -> bool
             {
@@ -1872,6 +2009,7 @@ public:
                     if (reagent.count > held)
                         claims.useWanted[reagent.item] += reagent.count - held;
                 }
+                claims.useLearns.insert(cost.learns.begin(), cost.learns.end());
                 return note("wanted", true);
             };
             struct OwnPiece
@@ -1969,7 +2107,7 @@ public:
                                 [&free](auto const& entry) { return free.count(entry.first) && free.at(entry.first); }))
                 {
                     netted = true;
-                    std::map<std::uint32_t, std::uint32_t> const after = AfterChosen(path, claims.afterUses);
+                    std::map<std::uint32_t, std::uint32_t> const after = AfterChosen(path, claims);
                     for (auto& [item, units] : free)
                         if (auto const found = after.find(item); found != after.end())
                             units = std::min(units, found->second);
@@ -2608,11 +2746,12 @@ private:
         double inputs{0.0};  // its materials, copper at the neutral exchange (InputCopper)
     };
 
-    // One cast of a recipe with the skill at `at`; none when a material has no source
+    // One cast of a recipe with the skill at `at`, its parts by every recipe the bot can learn by then, their fees left
+    // out; none when a material has no source
     [[nodiscard]] std::optional<CastCost> CastCostOf(Recipes::Recipe const& recipe, std::uint32_t at) const
     {
         std::optional<Materials::Bot> scratch;
-        Materials::Pricer const pricer(_world.index, MaterialBotAt(recipe.skill, at, scratch));
+        Materials::Pricer const pricer(_world.index, MaterialBotAt(recipe.skill, at, Makers::Learnable, scratch));
         CastCost cost{Materials::CastMinutes(static_cast<float>(recipe.castMs)) * _rates.minuteValue, 0.0};
         for (Recipes::ItemCount const& reagent : recipe.reagents)
         {
@@ -2700,6 +2839,7 @@ private:
             get.materials += unit.value * reagent.count;
             get.minutes += unit.minutes * reagent.count;
             get.copper += unit.copperPaid * reagent.count;
+            get.parts.insert(get.parts.end(), unit.learns.begin(), unit.learns.end());
         }
         double const castMinutes = Materials::CastMinutes(static_cast<float>(maker->castMs));
         get.maker = maker->spell;
@@ -2720,9 +2860,27 @@ private:
         return true;
     }
 
+    // One skill-up by a recipe. Its parts are priced by every recipe the bot can learn (cost), the fees not yet paid
+    // counted by their share, or by those it has (own), whichever is cheaper (WPC50)
+    template <class CostOf, class OwnCostOf>
+    bool CraftOption(Recipes::Recipe const& recipe, std::uint32_t at, CostOf const& cost, OwnCostOf const& own,
+                     Acquired const& acquired, std::uint32_t points, Option& option) const
+    {
+        if (!CraftOptionAt(recipe, at, cost, acquired, points, option))
+            return false;
+        if (std::any_of(option.parts.begin(), option.parts.end(),
+                        [](PartLearn const& part) { return part.fee && part.share > 0.0; }))
+        {
+            Option without;
+            if (CraftOptionAt(recipe, at, own, acquired, points, without) && without.value <= option.value)
+                option = std::move(without);
+        }
+        return true;
+    }
+
     template <class CostOf>
-    bool CraftOption(Recipes::Recipe const& recipe, std::uint32_t at, CostOf const& cost, Acquired const& acquired,
-                     std::uint32_t points, Option& option) const
+    bool CraftOptionAt(Recipes::Recipe const& recipe, std::uint32_t at, CostOf const& cost, Acquired const& acquired,
+                       std::uint32_t points, Option& option) const
     {
         if (recipe.effect != Recipes::Effect::Make && recipe.effect != Recipes::Effect::Enchant)
             return false;
@@ -2757,7 +2915,10 @@ private:
         double materials = 0.0;
         double minutes = 0.0;
         double copper = 0.0;
-        double inputs = 0.0;  // the first lot's materials, copper at the neutral exchange (InputCopper)
+        double inputs = 0.0;    // the first lot's materials, copper at the neutral exchange (InputCopper)
+        Materials::Cost parts;  // the recipes to learn for the reagents and the tools' (WPC50)
+        for (ToolGet const& tool : option.tools)
+            parts.Learns(tool.parts);
         for (Recipes::ItemCount const& reagent : recipe.reagents)
         {
             Materials::Cost const& unit = cost(reagent.item);
@@ -2766,6 +2927,7 @@ private:
             materials += unit.value * reagent.count;
             minutes += unit.minutes * reagent.count;
             copper += unit.copperPaid * reagent.count;
+            parts.Learns(unit.learns);
             if (firstLot)
                 inputs += InputCopper(unit, reagent.item) * reagent.count;
         }
@@ -2794,9 +2956,21 @@ private:
                                                    : recipe.grey > learning.skill ? recipe.grey - learning.skill
                                                                                   : 1,
                                                    1);
-            option.share = learning.value / served * points;
-            option.copper += learning.fee / served * points;
-            option.minutes += learning.minutes / served * points;
+            option.learnShare = std::min(points / served, acquired.FeeLeft(option.learn));
+            option.share = learning.value * option.learnShare;
+            option.copper += learning.fee * option.learnShare;
+            option.minutes += learning.minutes * option.learnShare;
+        }
+        // a part's recipe is paid over the points the option's recipe still serves, once in the whole climb
+        for (Recipes::Recipe const* const part : parts.learns)
+        {
+            std::uint32_t const spell = Recipes::CastSpell(part->spell);
+            std::uint32_t const fee = DirectOf(*part).fee;
+            double const served = wait || recipe.grey <= at ? points : std::max(recipe.grey - at, points);
+            double const share = _world.parts == PartsWay::NoFee ? 0.0 : acquired.FeeLeft(spell) * points / served;
+            option.parts.push_back({spell, fee, share});
+            option.share += fee * static_cast<double>(_rates.factor) * share;
+            option.copper += fee * share;
         }
         // the tools it gets first count in full at this point; the climb has them from here on
         for (ToolGet const& tool : option.tools)
@@ -2938,6 +3112,12 @@ private:
             acquired.waits.insert(option.wait);
         if (option.learn && learned.insert(option.learn).second)
             AddPurchase(stretch, StepKind::Learn, option.learn, at, option.fee, option.quest, option.learnMinutes);
+        // WPC50: the recipes its parts need are learned here too: needs of the path, and makers of what it wants
+        if (_world.parts != PartsWay::NoNeed)
+            for (PartLearn const& part : option.parts)
+                if (learned.insert(part.spell).second)
+                    AddPurchase(stretch, StepKind::Learn, part.spell, at, part.fee);
+        Pay(acquired, option);
         // a missing tool is a step of its own before the cast: bought (no casts) or made (one cast)
         double toolCopper = 0.0;
         double toolMinutes = 0.0;
@@ -3071,10 +3251,11 @@ private:
     // positions in the index's recipes by skill: the index's tables (LG21) or the weigher's own
     std::map<std::uint16_t, std::vector<std::size_t>> _ownRecipesOf;
     std::map<std::uint16_t, std::vector<std::size_t>> const* _recipesOf{&_ownRecipesOf};
-    std::map<std::uint16_t, std::vector<NodeKind>> _nodesOf;        // by zone and entry
-    mutable std::unordered_map<std::uint32_t, double> _sold;        // Sell's answers with a market
-    mutable std::vector<std::optional<Learning>> _learnings;        // LearnOf's, by the recipe's position (LG20)
-    mutable std::map<std::uint16_t, Materials::Bot> _materialBots;  // MaterialBotAt's, by skill (LG20)
+    std::map<std::uint16_t, std::vector<NodeKind>> _nodesOf;  // by zone and entry
+    mutable std::unordered_map<std::uint32_t, double> _sold;  // Sell's answers with a market
+    mutable std::vector<std::optional<Learning>> _learnings;  // LearnOf's, by the recipe's position (LG20)
+    mutable std::vector<std::optional<Learning>> _directs;    // DirectOf's, alike (WPC50)
+    mutable std::map<std::pair<std::uint16_t, Makers>, Materials::Bot> _materialBots;  // MaterialBotAt's (LG20)
     // WPC7b: the bills by quest and line, and the bot, its pricer and the prices they are worked out with
     mutable std::map<std::pair<std::uint32_t, std::uint16_t>, QuestBill::Bill> _bills;
     mutable std::set<std::uint32_t> _billKnown;
