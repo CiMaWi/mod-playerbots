@@ -94,7 +94,8 @@ enum class Mutant : std::uint8_t
     PastInReach,
     PastThePlayer,
     AnyCircleIsAPlayer,
-    PlayerStandsAtTheRim
+    PlayerStandsAtTheRim,
+    GivenBackInSight
 };
 inline Mutant mutant = Mutant::None;
 inline bool Is(Mutant one) { return mutant == one; }
@@ -691,7 +692,13 @@ private:
             _s.askMs = 0;
             return;
         }
-        if (!WayRoundRules::Meets(_in, WayRoundRules::LEAVE_YARDS, sight))
+        // Over the whole rest: far aside of it, the bot would be sent back to what it goes round (AV.51)
+        float rest = WayRoundRules::NO_WAY;
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        if (Is(Mutant::GivenBackInSight))
+            rest = sight;
+#endif
+        if (!WayRoundRules::Meets(_in, WayRoundRules::LEAVE_YARDS, rest, Counted()))
         {
 #ifdef WALK_CHOICE_RULES_MUTANTS
             if (Is(Mutant::ForgottenGivenBack))
@@ -728,6 +735,18 @@ private:
 #endif
         if (SeenNow() || (Walks() && Closed()))
             _s.askMs = 0;
+    }
+
+    // The circles that count (WayRoundRules::Walk::counted): in sight, or once so on this walk
+    std::uint32_t Counted() const
+    {
+        std::uint32_t mask = 0;
+        auto const end = _s.walk.counted.begin() + static_cast<std::ptrdiff_t>(_s.walk.countedCount);
+        for (std::size_t c = 0; c < _in.circleCount; ++c)
+            if (WayRoundRules::InSight(_in, _in.circles[c]) ||
+                std::find(_s.walk.counted.begin(), end, _in.circles[c].id) != end)
+                mask |= 1u << c;
+        return mask;
     }
 
     bool SeenNow() const

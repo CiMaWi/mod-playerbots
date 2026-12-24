@@ -139,6 +139,7 @@ struct Walker
     std::unique_ptr<Scratch> scratch = std::make_unique<Scratch>();
     Walk walk;
     std::vector<Piece> passed;  // since the floor was read
+    std::vector<Piece> fell;    // asked and short, since the walk began
     long asked = 0;
     double us = 0.0;
     std::size_t allocated = 0;
@@ -146,7 +147,11 @@ struct Walker
     std::set<std::uint64_t> known;  // the circles in sight at a question so far
     bool learned = false;           // the last question met a circle or ground it did not know before
 
-    explicit Walker(World const& made) : w(made), bot(made.route.front()), route(made.route) { passed.reserve(4096); }
+    explicit Walker(World const& made) : w(made), bot(made.route.front()), route(made.route)
+    {
+        passed.reserve(4096);
+        fell.reserve(1024);
+    }
 
     void Ground()
     {
@@ -196,7 +201,11 @@ struct Walker
             if (reach + REACH_SLACK_YARDS >= Yards(a, b))
                 passed.push_back({a, b});
             else
+            {
                 learned = true;
+                if (fell.size() < fell.capacity())
+                    fell.push_back({a, b});
+            }
             return reach;
         };
         Input const in = In();
@@ -1418,6 +1427,32 @@ void LearnsWhereItStands()
     Check(7, answer.result == Result::None, "a bot beside the floor is never told that no way is left");
 }
 
+// W7: what fell short is not asked again when the bot's floor is read anew: a pocket between two walls beside a wide
+// circle, walked into and out again (AV.51)
+void KeptOverANewFloor()
+{
+    World w = Drawn(Spot{}, {160.0f, 0.0f, 0.0f}, {ShutAt(60.0f, 20.0f, 28.5f)});
+    w.walls = {{{60.0f, -3.0f, 0.0f}, {60.0f, -48.5f, 0.0f}}, {{60.0f, -48.5f, 0.0f}, {15.0f, -48.5f, 0.0f}}};
+    Walker walker(w);
+    int floors = 0;
+    for (int look = 0; look < 60 && Yards(walker.bot, w.goal) > 1.0f; ++look)
+    {
+        Spot const middle = walker.floor->middle;
+        Answer const answer = walker.Ask();
+        floors += !(walker.floor->middle == middle);
+        if (Found(answer))
+            walker.Go(answer.way, ASK_YARDS);
+    }
+    int again = 0;
+    for (std::size_t i = 0; i < walker.fell.size(); ++i)
+        for (std::size_t k = 0; k < i; ++k)
+            again += walker.fell[k].from == walker.fell[i].from && walker.fell[k].to == walker.fell[i].to;
+    Check(7, floors > 1 && !walker.fell.empty(), "no floor is read anew after a step fell short",
+          static_cast<float>(floors));
+    Check(7, !again, "the ground is asked again for a step that fell short", static_cast<float>(again));
+    Check(7, Yards(walker.bot, w.goal) <= 1.0f, "a walk out of a pocket does not arrive", walker.bot.x, walker.bot.y);
+}
+
 // W10: on open ground a way round a group beside the route keeps 5 yd from each of it
 void GroupBeside()
 {
@@ -1526,6 +1561,7 @@ void All(int worlds)
     SwayingCreature();
     CutShort();
     LearnsWhereItStands();
+    KeptOverANewFloor();
     GroupBeside();
     double most = 0.0;
     Worst(dice, worlds / 4, most);
@@ -1876,14 +1912,14 @@ void WideCircles(int worlds, bool moves)
         }
         Check(11, !all.missed && all.row <= ROW_MOST, "a walk stands beside a wide circle where the grid finds a way",
               static_cast<float>(all.missed), static_cast<float>(all.row));
-        // Beside walls a walk may go to and fro in a pocket; the caller's patience ends that
+        // Asked every 2 s and with the source never given back; the walk's own looks and patience are K7's
         Check(11,
               wide.terrain == Terrain::Open ? all.arrived == all.walks : !TooMany(all.walks - all.arrived, all.walks),
               "walks round a wide circle do not arrive", static_cast<float>(all.arrived));
         if (wide.terrain != Terrain::Open)
             continue;
         Check(11, !all.none && !all.cut, "no way round a wide circle on open ground", static_cast<float>(all.none));
-        Check(11, all.back * 100 <= all.walks, "walks round a wide circle come back", static_cast<float>(all.back));
+        Check(11, !TooMany(all.back, all.walks), "walks round a wide circle come back", static_cast<float>(all.back));
         Check(11, !all.longer, "a way round a wide circle is over its share", all.most);
     }
     // One that moves: nobody gets out of the way of a faster one, and one that ends at the walk's end shuts it
@@ -1918,7 +1954,7 @@ struct MutantRow
     void (*drawn)() = nullptr;  // the world made by hand that catches it by itself; else the made-up ones do
 };
 
-constexpr std::array<MutantRow, 31> MUTANTS{{
+constexpr std::array<MutantRow, 32> MUTANTS{{
     {Mutant::CirclesStandStill, "takes a creature on a path where it stands now", 1},
     {Mutant::NoGround, "asks no ground", 2},
     {Mutant::ClearRouteSearched, "searches a way where the route is clear", 3},
@@ -1951,6 +1987,7 @@ constexpr std::array<MutantRow, 31> MUTANTS{{
     {Mutant::PairAtOnce, "enters both circles at one yard", 9, OneByOne},
     {Mutant::PairInEverySearch, "fights two though another way leads on", 9, OneByOne},
     {Mutant::GuessThroughThePlayer, "guesses the rest straight through a player's circle", 11, PlayersThatMove},
+    {Mutant::AnswersLeftWithTheFloor, "forgets what the ground answered with the bot's floor", 7, KeptOverANewFloor},
 }};
 }  // namespace
 

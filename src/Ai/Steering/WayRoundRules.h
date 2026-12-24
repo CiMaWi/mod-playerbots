@@ -101,7 +101,8 @@ enum class Mutant : std::uint8_t
     PairFromInside,
     PairAtOnce,
     PairInEverySearch,
-    GuessThroughThePlayer
+    GuessThroughThePlayer,
+    AnswersLeftWithTheFloor
 };
 inline Mutant mutant = Mutant::None;
 inline bool keptShort = false;  // a kept answer that fell short was used: the caller's ground was not asked
@@ -235,8 +236,9 @@ struct Asked
     float reached = 0.0f;
 };
 
-// The floor of one disc as cells joined to their neighbours. A closed step stays closed as long as the floor is kept,
-// and so do the ground's answers: a question from the same place goes on where the last one was cut short
+// The floor of one disc as cells joined to their neighbours. A closed step stays closed as long as the floor is kept.
+// The ground's answers outlive it, until the caller frees it with the walk source: a question from the same place goes
+// on where the last one was cut short, and a floor read anew has the walls found before (AV.51)
 struct Floor
 {
     Spot middle;
@@ -283,7 +285,10 @@ struct Floor
         midJ = Index(around.y);
         count = 0;
         full = false;
-        askedCount = askedHere = 0;
+#ifdef WAY_ROUND_RULES_MUTANTS
+        if (Is(Mutant::AnswersLeftWithTheFloor))
+            askedCount = askedHere = 0;
+#endif
         first.fill(NO_CELL);
         for (std::size_t p = 0; p < pointCount; ++p)
         {
@@ -379,7 +384,7 @@ struct Answer
 };
 
 // True when a circle and `margin` lie on the first `within` yards of the route; the walk source starts with MEET_YARDS
-// and ends without LEAVE_YARDS, both within the sight. among: bit i for circle i
+// within the sight and ends without LEAVE_YARDS on all of it. among: bit i for circle i
 inline bool Meets(Input const& in, float margin, float within, std::uint32_t among = 0xFFFFFFFFu)
 {
     float yards = 0.0f;

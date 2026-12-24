@@ -8,7 +8,7 @@
 // over made-up walks with the real way round, among creatures that stand, wander, or close every gap, and over ways
 // told by hand; one wrong rule or more for each. C8: the layer (SteeringRules::Decide) walks the way that was found,
 // past a creature at another height and with a pet out (§3, 2b; AV.35). C9: running past (§4, P1 to P3; AV.42 to
-// AV.44, AV.46): when it begins and ends, and the flight's rows walked by the layer. K1 to K6: players on the way (§9).
+// AV.44, AV.46): when it begins and ends, and the flight's rows walked by the layer. K1 to K7: players on the way (§9).
 
 #define WALK_CHOICE_RULES_MUTANTS
 #define WAY_ROUND_RULES_MUTANTS
@@ -24,6 +24,7 @@
 #include <map>
 #include <memory>
 #include <new>
+#include <queue>
 #include <random>
 #include <set>
 #include <utility>
@@ -72,14 +73,15 @@ constexpr int K3 = K1 + 2;
 constexpr int K4 = K1 + 3;
 constexpr int K5 = K1 + 4;
 constexpr int K6 = K1 + 5;
+constexpr int K7 = K1 + 6;
 constexpr float SPEED = 7.0f;
 constexpr std::uint32_t TICK_MS = 100;
 constexpr float THERE_YARDS = 1.5f;
 
 struct Tally
 {
-    std::array<long, K6 + 1> passed{};
-    std::array<long, K6 + 1> failed{};
+    std::array<long, K7 + 1> passed{};
+    std::array<long, K7 + 1> failed{};
 };
 
 Tally tally;
@@ -3280,6 +3282,281 @@ void Players(int worlds)
     PassGaps(dice, worlds / 3);
 }
 
+// ---- K7: whole walks round one player, read as what a player sees (AV.51)
+
+enum class Motion : std::uint8_t
+{
+    Stands,
+    Ahead,
+    On,
+    Crosses
+};
+
+struct Scene
+{
+    char const* name = "";
+    int walls = 0;  // 1: across the shorter way round, from the circle outward; 2: and back toward the bot, a pocket
+    Motion motion = Motion::Stands;
+};
+
+struct Seen
+{
+    int walks = 0;
+    int stands = 0;     // longer than STAND_SECONDS at a time while the grid finds a way
+    int patiences = 0;  // ended by the patience
+    float longest = 0.0f;
+
+    void Add(Seen const& other)
+    {
+        walks += other.walks;
+        stands += other.stands;
+        patiences += other.patiences;
+        longest = std::max(longest, other.longest);
+    }
+};
+
+constexpr float STAND_SECONDS = 2.5f;
+
+// Whether a grid of 1 yd finds a way outside every circle, each where it is when the bot gets there: out of the 60 yd
+// of sight, or to a nearer end
+bool GridFinds(Trip const& trip, float speed)
+{
+    struct Node
+    {
+        float yards;
+        int at;
+        bool operator<(Node const& other) const { return yards > other.yards; }
+    };
+    constexpr int HALF = 61;
+    constexpr int WIDE = 2 * HALF + 1;
+    constexpr float SIGHT = 60.0f;
+    Spot const& goal = trip.path.back();
+    float const straight = Yards(trip.bot, goal);
+    Spot const ahead{(goal.x - trip.bot.x) / straight, (goal.y - trip.bot.y) / straight, 0.0f};
+    auto const spotOf = [&](int at)
+    {
+        float const x = static_cast<float>(at / WIDE - HALF);
+        float const y = static_cast<float>(at % WIDE - HALF);
+        return Spot{trip.bot.x + ahead.x * x - ahead.y * y, trip.bot.y + ahead.y * x + ahead.x * y, 0.0f};
+    };
+    auto const shut = [&](Spot const& spot, float yards)
+    {
+        return std::any_of(
+            trip.circles.begin(), trip.circles.end(), [&](Circle const& circle)
+            { return WayRoundRules::EdgeAt(circle, spot, yards / speed) < WayRoundRules::CELL_MARGIN_YARDS; });
+    };
+    std::vector<float> least(static_cast<std::size_t>(WIDE) * WIDE, NO_WAY);
+    std::priority_queue<Node> queue;
+    queue.push({0.0f, HALF * WIDE + HALF});
+    least[HALF * WIDE + HALF] = 0.0f;
+    while (!queue.empty())
+    {
+        Node const node = queue.top();
+        queue.pop();
+        if (node.yards > least[static_cast<std::size_t>(node.at)])
+            continue;
+        Spot const at = spotOf(node.at);
+        float const left = Yards(at, goal);
+        if (straight > SIGHT ? Yards(at, trip.bot) > SIGHT - 1.5f : left <= 1.0f && trip.Reach(at, goal) >= left)
+            return true;
+        for (int i = -2; i <= 2; ++i)
+            for (int j = -2; j <= 2; ++j)
+            {
+                // The 16 directions of a knight's and a king's step
+                int const a = node.at / WIDE + i;
+                int const b = node.at % WIDE + j;
+                if (std::max(std::abs(i), std::abs(j)) - std::min(std::abs(i), std::abs(j)) > 1 ||
+                    std::abs(i * j) == 4 || (!i && !j) || a < 0 || b < 0 || a >= WIDE || b >= WIDE)
+                    continue;
+                int const next = a * WIDE + b;
+                Spot const to = spotOf(next);
+                float const yards = node.yards + Yards(at, to);
+                if (yards >= least[static_cast<std::size_t>(next)] || Yards(to, trip.bot) > SIGHT || shut(to, yards) ||
+                    shut(Between(at, to, 0.5f), (node.yards + yards) * 0.5f) || trip.Reach(at, to) < Yards(at, to))
+                    continue;
+                least[static_cast<std::size_t>(next)] = yards;
+                queue.push({yards, next});
+            }
+    }
+    return false;
+}
+
+// One walk of 150 to 200 yd with the caller's part: its patience, its small circle, the floor freed with the source
+void SeenWalk(Dice& dice, Scene const& scene, float radius, float aside, float speed, Seen& sum)
+{
+    constexpr float SEEN_YARDS = 70.0f;
+    constexpr float FORGOTTEN_SECONDS = 20.0f;
+    constexpr float NEAR_YARDS = 45.0f;
+    constexpr float TICK = static_cast<float>(TICK_MS) / 1000.0f;
+    constexpr std::uint32_t FREE_MS = 10000;
+    constexpr std::uint32_t LAST_MS = 900000;
+    float const length = dice.In(150.0f, 200.0f);
+    Spot const off{dice.In(-2.0f, 2.0f), dice.In(-2.0f, 2.0f), 0.0f};  // against the lattice
+    float const angle = dice.In(0.0f, 6.283f);
+    float const side = dice.Of(2) ? 1.0f : -1.0f;
+    auto const along = [&](float a, float b)
+    {
+        return Spot{std::cos(angle) * a - std::sin(angle) * b * side, std::sin(angle) * a + std::cos(angle) * b * side,
+                    0.0f};
+    };
+    auto const at = [&](float a, float b)
+    {
+        Spot const spot = along(a, b);
+        return Spot{off.x + spot.x, off.y + spot.y, 0.0f};
+    };
+    Trip trip;
+    trip.path = {at(0.0f, 0.0f), at(length, 0.0f)};
+    trip.bot = trip.path.front();
+    float const middle = dice.In(SEEN_YARDS + 5.0f, length - radius - 5.0f);
+    float const goes = std::array<float, 3>{2.5f, 7.0f, 14.0f}[static_cast<std::size_t>(dice.Of(3))];
+    Creature player;
+    player.player = true;
+    player.pet = 3.5f;
+    Spot stands = at(middle, aside);
+    if (scene.motion == Motion::Ahead)
+        player.velocity = along(goes, 0.0f);
+    else if (scene.motion == Motion::On)
+    {
+        stands = at(middle + goes * middle / speed, aside);
+        player.velocity = along(-goes, 0.0f);
+    }
+    else if (scene.motion == Motion::Crosses)
+    {
+        stands = at(middle, aside - goes * middle / speed);
+        player.velocity = along(0.0f, goes);
+    }
+    player.circle = ReachAt(stands.x, stands.y, radius);
+    player.circle.id = 100;
+    if (scene.walls)
+    {
+        float const outer = aside - radius - dice.In(10.0f, 40.0f);
+        trip.walls.push_back({at(middle, -3.0f), at(middle, outer)});
+        if (scene.walls > 1)
+            trip.walls.push_back({at(middle, outer), at(middle - dice.In(15.0f, 45.0f), outer)});
+    }
+    std::uint32_t const patienceMs = radius > 40.0f ? 180000 : 60000;
+    float unseen = FORGOTTEN_SECONDS;
+    bool on = false;  // the caller's stop
+    bool way = false;
+    bool patience = false;
+    bool ended = false;
+    std::uint32_t sinceMs = 0;
+    std::uint32_t lastMs = 0;
+    std::uint32_t nearMs = 0;
+    float run = 0.0f;
+    float most = 0.0f;
+    for (std::uint32_t nowMs = 1; !ended && nowMs < LAST_MS; nowMs += TICK_MS)
+    {
+        unseen = Yards(player.circle.at, trip.bot) <= SEEN_YARDS ? 0.0f : unseen + TICK;
+        trip.creatures.clear();
+        if (unseen < FORGOTTEN_SECONDS)
+            trip.creatures.push_back(player);
+        trip.Ground();
+        WalkIn in = trip.In(nowMs);
+        in.way.speed = speed;
+        for (Circle& circle : trip.circles)
+            MovesOn(circle, player.velocity.x, player.velocity.y, in.way);
+        trip.searches = 0;
+        WalkOut const out = Step(trip.state, in, trip);
+        if (!trip.state.on && trip.floored)
+        {
+            trip.floor = std::make_unique<WayRoundRules::Floor>();
+            trip.floored = false;
+        }
+        bool const waits = out.answer == Answer::Wait;
+        if (trip.searches)
+            way = waits && GridFinds(trip, speed);
+        trip.straight = trip.straight || out.straight;
+        if (out.why == Why::Threat && !trip.passes)
+        {
+            if (!on || nowMs - lastMs >= FREE_MS)
+                sinceMs = nowMs;
+            on = true;
+            lastMs = nowMs;
+            if (nowMs - sinceMs >= patienceMs)
+            {
+                trip.passes = patience = true;
+                nearMs = nowMs;
+            }
+        }
+        if (Yards(player.circle.at, trip.bot) < NEAR_YARDS)
+            nearMs = nowMs;
+        player.circle.at.x += player.velocity.x * TICK;
+        player.circle.at.y += player.velocity.y * TICK;
+        if (trip.passes && nowMs - nearMs >= FREE_MS)
+            trip.passes = trip.straight = on = false;
+        ended = (out.answer == Answer::GiveUp && !out.straight) || Yards(trip.bot, trip.path.back()) <= THERE_YARDS;
+        run = waits && way ? run + TICK : 0.0f;
+        most = std::max(most, run);
+        if (waits)
+            continue;
+        Spot aim = out.aim;
+        if (out.answer == Answer::Nothing || out.answer == Answer::GiveUp)
+            aim = *std::find_if(trip.route.begin(), trip.route.end() - 1,
+                                [&](Spot const& one) { return Yards(one, trip.bot) > 0.5f; });
+        if (float const left = Yards(trip.bot, aim); left > 0.0f)
+            trip.bot = Between(trip.bot, aim, std::min(1.0f, speed * TICK / left));
+    }
+    Check(K7, ended, "a walk round a player without an end");
+    ++sum.walks;
+    sum.stands += most > STAND_SECONDS + 0.5f * TICK;
+    sum.patiences += patience;
+    sum.longest = std::max(sum.longest, most);
+}
+
+Seen SeenWalks(Dice& dice, Scene const& scene, float radius, int walks)
+{
+    Seen sum;
+    for (world = 0; world < walks; ++world)
+        SeenWalk(dice, scene, radius, 10.0f * static_cast<float>(world % 4), world / 4 % 2 ? 14.0f : 7.0f, sum);
+    if (!quiet)
+        std::printf(
+            "round one player, %s, circle %.1f yd: %d walks, %d stand over %.1f s with a way there, %.1f s at "
+            "most, %d ended by the patience\n",
+            scene.name, radius, sum.walks, sum.stands, STAND_SECONDS, sum.longest, sum.patiences);
+    return sum;
+}
+
+void AtMostOneOfAHundred(int count, int of, char const* what)
+{
+    Check(K7, count * 100 <= of, what, static_cast<float>(count), static_cast<float>(of));
+}
+
+// A pocket between two walls beside a reach of 28.5 yd. Many walks: the wrong rule fails about 3 of 100
+void Pocket()
+{
+    constexpr int POCKET_WALKS = 800;
+    place = "a pocket";
+    Dice dice{std::mt19937(SEED + 2)};
+    Seen const seen = SeenWalks(dice, Scene{place, 2}, 28.5f, POCKET_WALKS);
+    AtMostOneOfAHundred(seen.stands, seen.walks, "walks stand in a pocket though there is a way");
+    AtMostOneOfAHundred(seen.patiences, seen.walks, "walks in a pocket are ended by the patience");
+}
+
+void RoundOnePlayer()
+{
+    constexpr int SCENE_WALKS = 80;
+    Pocket();
+    Dice dice{std::mt19937(SEED + 3)};
+    Seen all;
+    Seen standing;
+    for (Scene const& scene : {Scene{"it stands"}, Scene{"it stands, a wall", 1}, Scene{"it stands, a pocket", 2},
+                               Scene{"it walks ahead", 0, Motion::Ahead}, Scene{"it comes on", 0, Motion::On},
+                               Scene{"it crosses", 0, Motion::Crosses}, Scene{"it crosses, a wall", 1, Motion::Crosses},
+                               Scene{"it comes on, a pocket", 2, Motion::On}})
+        for (float const radius : {28.5f, 43.5f})
+        {
+            place = scene.name;
+            Seen const seen = SeenWalks(dice, scene, radius, SCENE_WALKS);
+            all.Add(seen);
+            if (scene.motion == Motion::Stands)
+                standing.Add(seen);
+        }
+    place = "round one player";
+    AtMostOneOfAHundred(all.stands, all.walks, "walks stand though there is a way");
+    AtMostOneOfAHundred(standing.patiences, standing.walks, "walks round one that stands are ended by the patience");
+}
+
 struct MutantRow
 {
     Mutant mutant;
@@ -3337,9 +3614,10 @@ struct PlayerRow
     char const* rule;
     int invariant;
     WayRoundRules::Mutant way = WayRoundRules::Mutant::None;
+    void (*drawn)() = nullptr;  // the walks that catch it; else Players
 };
 
-constexpr std::array<PlayerRow, 14> PLAYER_MUTANTS{{
+constexpr std::array<PlayerRow, 15> PLAYER_MUTANTS{{
     {Mutant::PlayerUnseen, "walks through a player's circle behind a wall", K1},
     {Mutant::PlayerClocksRun, "runs its clocks while a player shuts the route", K2},
     {Mutant::PlayerNoReason, "answers a player as a creature", K2},
@@ -3354,6 +3632,8 @@ constexpr std::array<PlayerRow, 14> PLAYER_MUTANTS{{
     {Mutant::AnyCircleIsAPlayer, "takes a creature for a player", K5},
     {Mutant::PlayerStandsAtTheRim, "has a player stand at the rim of the sight", K6},
     {Mutant::None, "has a player stand where it is", K6, WayRoundRules::Mutant::CirclesStandStill},
+    {Mutant::GivenBackInSight, "gives the source back when the next 60 yd are clear", K7, WayRoundRules::Mutant::None,
+     Pocket},
 }};
 
 // The wrong rules of the layer under a way and in a run past: caught by LayerWalks
@@ -3392,9 +3672,10 @@ int main()
     All(WORLDS);
     LayerWalks();
     Players(WORLDS);
+    RoundOnePlayer();
     long failed = 0;
     long passed = 0;
-    for (int i = 1; i <= K6; ++i)
+    for (int i = 1; i <= K7; ++i)
     {
         std::printf("%c%d: %ld checks passed, %ld failed\n", LetterOf(i), NumberOf(i), tally.passed[i],
                     tally.failed[i]);
@@ -3423,7 +3704,10 @@ int main()
         tally = {};
         mutant = row.mutant;
         WayRoundRules::mutant = row.way;
-        Players(WORLDS / 6);
+        if (row.drawn)
+            row.drawn();
+        else
+            Players(WORLDS / 6);
         mutant = Mutant::None;
         WayRoundRules::mutant = WayRoundRules::Mutant::None;
         bool const caught = tally.failed[row.invariant] > 0;
