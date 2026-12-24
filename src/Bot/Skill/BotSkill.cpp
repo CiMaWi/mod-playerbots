@@ -9,6 +9,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "Timer.h"
 
 BotSkill::BotSkill(PlayerbotAI* botAI, Player* bot) : botAI(botAI), bot(bot) {}
 
@@ -23,7 +24,12 @@ void BotSkill::SetSkill(uint8 skill, uint8 firstRoll)
     profile = ComputeBotSkillProfile(config.Skill, config.SkillAttributes, config.SkillGate, config.Tactics.Settings,
                                      config.NaturalReaction, skill, firstRoll, guid);
     // Its answers are the bot's own draws: copies of one template must not press in the same tick
-    reactions.SetSkill(profile, bot ? bot->GetGUID().GetCounter() : 0);
+    uint64 const own = bot ? bot->GetGUID().GetCounter() : 0;
+    reactions.SetSkill(profile, own);
+    uint8 const speed = skill == 0 ? 0 : profile.attributes.Get(BotAttribute::Speed);
+    hesitation = Pace::ComputeHesitation(own, speed, config.SkillGate.CurveExponent);
+    pace = Pace::State();
+    Pace::BeginFight(pace, getMSTime());
 }
 
 bool BotSkill::Full() const
@@ -57,19 +63,4 @@ bool BotSkill::Uses(Choice const& choice, uint64 occasion) const
 
 bool BotSkill::PveFullAbility() const { return sPlayerbotAIConfig.Skill.FullAbilityInPvE && !botAI->IsPvpFight(); }
 
-float BotSkill::GetEffectiveSkillReactFactor(bool stretchOff) const
-{
-    // In the natural cadence's contexts the reaction carries the skill, unless Natural.Cadence.SkillStretch keeps the
-    // stretch (G6d-a)
-    if (profile.reactFactor == 1.0f || !sPlayerbotAIConfig.Skill.ReactActive ||
-        !SkillStretchApplies(stretchOff, sPlayerbotAIConfig.NaturalCadence.SkillStretch))
-        return 1.0f;
-    if (PveFullAbility())
-        return 1.0f;
-    return profile.reactFactor;
-}
-
-uint32 BotSkill::GetCheckStaggerMs() const
-{
-    return CheckStaggerMs(bot->GetGUID().GetCounter(), botAI->checkStaggerMs);
-}
+uint32 BotSkill::GetCheckStaggerMs() const { return CheckStaggerMs(bot->GetGUID().GetCounter()); }

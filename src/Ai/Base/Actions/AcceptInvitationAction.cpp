@@ -41,6 +41,22 @@ bool PersonInviteOpen(Player* bot, Player* inviter)
     return CompanyRules::PersonInviteOpen(sPlayerbotAIConfig.GroupInvitationPermission, bot->InBattlegroundQueue(),
                                           sameGuild);
 }
+
+// The group rules of WorldSession::HandleGroupInviteOpcode, which answers an invitee in a group before it asks them
+bool CanInviteNow(Player* inviter)
+{
+    Group* group = inviter->GetGroup();
+    if (group && group->isBFGroup())
+        return false;
+    if (group && group->isBGGroup())
+        group = inviter->GetOriginalGroup();
+    if (!group)
+        group = inviter->GetGroupInvite();
+    if (!group)
+        return true;
+    bool const mayInvite = group->IsLeader(inviter->GetGUID()) || group->IsAssistant(inviter->GetGUID());
+    return mayInvite && !group->IsFull();
+}
 }  // namespace
 
 bool AcceptInvitationAction::Execute(Event event)
@@ -104,7 +120,7 @@ bool AcceptInvitationAction::NoteGroupedInvite(std::string const& inviterName)
     Group* group = bot->GetGroup();
     if (!inviter || !group || group->IsMember(inviter->GetGUID()) || !sRandomPlayerbotMgr.IsRandomBot(bot) ||
         !IsPersonPlayer(inviter) || botAI->IsOpposing(inviter) || bot->InBattleground() || group->isRaidGroup() ||
-        !PersonInviteOpen(bot, inviter))
+        !PersonInviteOpen(bot, inviter) || !CanInviteNow(inviter))
         return false;
     // A group of bots only: a person's company or another person's group holds the bot
     if (CompanyRules::Holds(GroupPurposeMgr::RosterOf(group), CompanyRules::Who::Person))
@@ -126,7 +142,7 @@ bool AcceptInvitationAction::AnswerPerson(PlayerbotAI* botAI, ObjectGuid inviter
     if (take && grouped)
     {
         // WS.77: the take owns the leave; the row while it is still a member, then the person's invite again
-        if (Group* group = bot->GetGroup(); group && !group->IsMember(inviterGuid))
+        if (Group* group = bot->GetGroup(); group && !group->IsMember(inviterGuid) && CanInviteNow(inviter))
         {
             EventLog::Emit(bot, EventLog::EventType::GroupLeave, "offer", group->GetGUID().GetCounter());
             group->RemoveMember(bot->GetGUID());

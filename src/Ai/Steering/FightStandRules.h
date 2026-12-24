@@ -23,9 +23,10 @@
 // Where a bot stands against enemy players, and why (positioning INTERFACE.md §1, VP13): the facts of one step and a
 // small state in, the stance and at most one entry out. Open: no entry. Near: within reach of a place with its anchor
 // in sight and an exit close by. Behind: out of one caster's sight until its cast is over. Circle: round an obstacle,
-// away from a melee player that is after the bot (§1.18; its geometry is FightCircleRules'). A pure function of the
-// facts, the state and the time, called at the layer's step after Fight's. Game-free, std only, no allocation. Proven
-// by tests/fight-stand-selftest.cpp against the interface's invariants 1 to 12 and 15.
+// away from a melee player that is after the bot (§1.18; its geometry is FightCircleRules'). StepOut: a healer goes to
+// where its control reaches an enemy, casts it and goes back (§1.20). A pure function of the facts, the state and the
+// time, called at the layer's step after Fight's. Game-free, std only, no allocation. Proven by
+// tests/fight-stand-selftest.cpp against the interface's invariants 1 to 12 and 15.
 //
 // Choices the interface leaves open:
 // - The entry's point is the place. The caller puts Aim's corner there (§1.4) and the row's rank: StandHide for Behind,
@@ -34,6 +35,9 @@
 //   answer may be older than the end. All of them are kept, not the last alone, else two bad places take turns; with no
 //   room for one more, no place is taken. `Kites` counts: beside an enemy that casts, FightBack's row is on and the
 //   place's ground is not shut, so the bot would walk in and out.
+// - A named place (VP16b) is never left for good while its owner wants it: a back step or a walk that breaks in on it
+//   makes it quiet for PLACE_HOLD_MS, where a place of the bot's own would end. A stand that no longer serves is
+//   replaced by another within the radius, or by the way to the place itself (Why::Returns).
 // - A cast is known by when its bar began, so it is recognised whenever it was last looked at. The casts of CASTS_KEPT
 //   casters are kept: with one alone, two casters would be answered in turns.
 // - While a hide's new place is searched, its entry stays, but none leads into shut ground.
@@ -103,6 +107,18 @@ constexpr std::uint8_t BARE_LOOKS = 2;       // so many looks in a row at a seen
 constexpr float OFF_WALK_YARDS = 20.0f;
 constexpr float OFF_SPARE_YARDS = 5.0f;
 constexpr float OFF_WALK_SHARE = 0.15f;
+// A ranged damage dealer keeps off only while it could do no damage anyway (Keys::keepOffIdle, §1.21)
+constexpr float IDLE_LOW_PCT = 35.0f;            // [E] under this a cast at it is worth more than its own
+constexpr std::uint32_t IDLE_LINGER_MS = 1000;   // [E] at its place it stays so long: another lock may follow
+constexpr float IDLE_HEALER_COST_YARDS = 40.0f;  // more than the enemies' nearness can cost: its healer goes first
+// A place an owner named (§1.11, VP16b)
+constexpr float NAMED_WALK_YARDS = FAR_YARDS;  // its stand may lie so far from where the bot is
+constexpr float NAMED_SPARE_YARDS = 1.0f;      // ... and is chosen this far within the radius: the bot rests beside it
+constexpr float NAMED_LEFT_YARDS = 3.0f;       // this far off its stand the bot has left it, and arrives anew
+constexpr float WATCH_COST_YARDS = 20.0f;      // what a stand costs more that does not see the approach
+static_assert(WATCH_COST_YARDS > FightCoverRules::EXIT_WEIGHT * (FightCoverRules::EXIT_FAR_YARDS - NEAR_BUDGET_YARDS) +
+                                     FightCoverRules::WALK_WEIGHT * NAMED_WALK_YARDS + NEAR_GAIN_YARDS,
+              "else an exit is worth more than the approach");
 constexpr std::size_t CASTS_KEPT = 8;
 constexpr std::size_t LEFT_KEPT = 4;
 // Circle (§1.18)
@@ -116,6 +132,17 @@ constexpr std::uint32_t SWING_MS = 1500;  // [E] a chaser that stays in its reac
 constexpr std::uint32_t STRIKES_MAX = 2;
 constexpr std::uint32_t CIRCLE_MAX_MS = 20000;
 constexpr std::uint32_t AGAIN_MS = 8000;  // [E] no other circle for so long after one
+// StepOut (§1.20); it begins with every member over PATIENT_LINE_PCT ...
+constexpr float OUT_NEEDED_PCT = 55.0f;       // [E] ... and ends with one under this: the cast takes 1.5 s
+constexpr float OUT_WALK_YARDS = 6.0f;        // [E] the walk to the point at most (14 yd gained nothing)
+constexpr float OUT_SPARE_YARDS = 3.0f;       // [E] the point lies this far within the control's reach ...
+constexpr float OUT_THERE_YARDS = 1.0f;       // ... and the bot stands for the cast from this far within it on
+constexpr std::uint32_t OUT_MAX_MS = 5000;    // [E] so long it waits for its control to go out
+constexpr std::uint32_t OUT_REST_MS = 8000;   // [E] no other step out for so long after one
+constexpr std::uint32_t OUT_KNOWN_MS = 2000;  // [E] an enemy unseen by the bot and its patient for longer is none
+static_assert(OUT_SPARE_YARDS > OUT_THERE_YARDS + NEAR_RADIUS, "else the bot rests at its point and is not there");
+static_assert(OUT_WALK_YARDS <= FightCoverRules::SEARCH_WALK_YARDS, "else no floor holds the walk");
+static_assert(OUT_WALK_YARDS / FightPlaceRules::RUN_SPEED * 1000.0f < OUT_MAX_MS / 2, "else no time for the cast");
 
 // The selftest's wrong rules; outside its build Wrong is false at compile time
 enum class Mutant : std::uint8_t
@@ -166,6 +193,7 @@ enum class Mutant : std::uint8_t
     WaitsForever,      // VP19: the wait for a circler has no end
     DetourCircles,     // VP19: a way round a wall counts as a circle though it gets shorter
     ForgetsLetGo,      // VP19: a circler left for another target counts again at once
+    LimitsHeld,        // VP19: a bot that is held or carried off lets go too
     BlamesCover,       // WORDS: a bot without a caster to leave says that there is no cover
     HidesTheWalk,      // WORDS: ... and one that waits for a long walk
     CirclesSlowed,     // CIRCLE: a slowed chaser is circled too
@@ -174,12 +202,52 @@ enum class Mutant : std::uint8_t
     CirclesStruck,     // CIRCLE: strikes end nothing
     CirclesForever,    // CIRCLE: nor does CIRCLE_MAX_MS
     CirclesAgain,      // CIRCLE: a circle begins at once after another
+    CirclesUnlooked,   // CIRCLE: ... and one begins in a step that did not look for the chaser
     CirclesOn,         // CIRCLE: ... and goes on though its chaser went after another
     OffForAll,         // OFF: the healers' key makes the ranged bots keep off too
     OffNeedsCover,     // OFF: a place without an exit is none
     OffRunsOn,         // OFF: a walk follows the one before at once
     OffRestsNear,      // OFF: the bot is well where it stands whoever is near
-    OffFromTarget      // OFF: a ranged bot keeps off its own target too
+    OffFromTarget,     // OFF: a ranged bot keeps off its own target too
+    IdleForAll,        // OFF: the idle dealers' key makes the healers keep off too
+    IdleBesideFree,    // OFF: a dealer is idle though one enemy can be hit
+    IdleUnhurt,        // OFF: ... and before a cast at it whatever its health
+    IdleUnnoticed,     // OFF: ... that it has not noticed yet
+    IdleWalksLate,     // OFF: a walk begins though the time left does not cover it
+    IdleFlickers,      // OFF: it leaves its place in the step in which its lock ends
+    IdleWalksOn,       // OFF: ... or walks on to it after that
+    IdleLeavesHealer,  // OFF: it takes a place its own healer does not see or reach
+    OutForAll,         // OUT: the healers' key makes the ranged bots step out too
+    OutLeavesPatient,  // OUT: a step out begins with a member under the line
+    OutIntoCast,       // OUT: ... with a cast to hide from coming
+    OutUnderBlade,     // OUT: ... beside a back step
+    OutWhileBusy,      // OUT: ... in an own cast or another walk
+    OutInSight,        // OUT: ... though the control goes out from where the bot stands
+    OutFar,            // OUT: ... for any walk
+    OutAgain,          // OUT: ... at once after another
+    OutStays,          // OUT: it goes on after its control
+    OutForgetsWish,    // OUT: ... without a wish, or for another enemy
+    OutPastPatient,    // OUT: ... with a member under the line
+    OutSoonNeeded,     // OUT: it ends for a member hardly hurt
+    OutStaysInCast,    // OUT: ... in a cast to hide from
+    OutStaysStruck,    // OUT: ... beside a back step
+    OutForever,        // OUT: ... for any time
+    OutToBare,         // OUT: ... to a point that no longer serves
+    OutInDanger,       // OUT: ... that lies in shut ground
+    OutCarried,        // OUT: ... though the bot was carried off
+    OutRunsOn,         // OUT: the bot does not stand when the control reaches
+    OutForgetsHome,    // OUT: the place it left is not taken again
+    NamedAnywhere,     // HOLD: the bot is well wherever it stands
+    NamedStaysAway,    // HOLD: it goes back only to a stand in reach of the search
+    NamedRests,        // HOLD: ... nor while as many places are left as the state keeps
+    NamedKites,        // HOLD: a back step ends the place
+    NamedTakesTurns,   // HOLD: the walks that break in on it and the way back take turns
+    NamedBreaksCast,   // HOLD: the way back goes before a cast or a rest outside a fight
+    NamedHidesOff,     // HOLD: a hide leads out of its radius or its sight
+    NamedStepsOff,     // HOLD: ... a step out for a control
+    NamedCircles,      // HOLD: ... a circle
+    NamedChases,       // HOLD: ... the place of the melee limit
+    NamedSettles       // HOLD: on its way to the place itself it takes no stand
 };
 
 #ifdef FIGHT_STAND_RULES_MUTANTS
@@ -195,6 +263,7 @@ enum class Stance : std::uint8_t
     Near,
     Behind,
     Circle,
+    StepOut,
     Count
 };
 
@@ -233,6 +302,11 @@ enum class Why : std::uint8_t
     // Circle
     Chaser,  // before the chaser is in its strike reach
     Reach,   // the chaser was in it already (Keys::circleAll)
+    // StepOut
+    OutOfReach,  // the enemy is too far off for the control
+    OutOfSight,  // ... or only out of sight
+    Back,        // Near: at the place the bot stepped out of
+    Returns,     // Near: no stand is known: to the place its owner named
     Count
 };
 
@@ -264,6 +338,8 @@ enum class End : std::uint8_t
     Other,   // is after another
     Struck,  // had the bot in its reach STRIKES_MAX times
     Crowd,   // has another melee player beside it
+    Steps,   // Near: StepOut begins
+    Went,    // StepOut: a control went off
     Count
 };
 
@@ -295,6 +371,20 @@ struct Cast
     std::uint32_t dueMs = 0;  // when the bot has noticed it; the caller's
 };
 
+// The facts of a step out for a control (§1.20)
+struct Out
+{
+    std::uint64_t target = 0;  // the enemy of the wish, known to the bot; 0: none
+    std::uint32_t spell = 0;
+    bool inReach = false;
+    bool there = false;            // in reach and in sight from where the bot stands: the control goes out from here
+    FightCoverRules::Place place;  // the nearest point for it, when a look has just found one
+    bool fails = false;            // the held point no longer serves
+    bool shut = false;             // ... or lies in shut ground
+    bool keeps = true;             // `place` lies within the named place's radius and sight; without one: true
+    bool cast = false;             // a control of the bot's went off since the stance began
+};
+
 struct Facts
 {
     std::uint32_t nowMs = 0;
@@ -315,7 +405,13 @@ struct Facts
     // The keys (§1.13)
     float budget = 0.0f;      // the exit budget of its role; 0: no Near; EXIT_FAR_YARDS: cover counts for nothing
     bool keepsOff = false;    // its key is on and the search was given an enemy to keep off (Wish::threats)
+    bool idle = false;        // ... only for as long as it can do no damage (Idles); a place its healer sees and ...
+    float idleWalk = 0.0f;    // ... the walk that is worth the time left (IdleWalk)
     bool hereServes = false;  // ... and it sees its anchor from where it stands, within the bounds of a new place
+    // A named place (Watched::Spot)
+    bool inRange = true;  // the bot is within its radius
+    bool busy = false;    // outside a fight it casts or sits, or it is too far off to go back by itself
+    Place spot;           // the place itself; not found: it lies in shut ground
     float gain = NEAR_GAIN_YARDS;
     float walk = FightCoverRules::STAND_WALK_YARDS;  // how far a stand may lie (WalkOf)
     bool mayHide = false;
@@ -348,6 +444,7 @@ struct Facts
     bool exitKnown = false;  // the search for this caster is done; false again from the step on that finds the held
                              // place seen or shut or the bot carried, until the new sweep is done
     Place exit;
+    bool exitKeeps = true;   // it lies within the named place's radius and sight; without one: true
     bool placeSeen = false;  // the caster's ray to the held place is free
     bool castEnded = false;  // the cast hidden from is over ...
     bool sawBot = false;     // ... and the caster had the bot in sight then
@@ -364,6 +461,10 @@ struct Facts
     FightCircleRules::Chaser chaser;               // while the bot circles the same one
     bool ringShut = false;                         // where the last step's walk led lies in shut ground
     std::uint32_t castWantedMs = 0;  // the length of a cast refused a moment ago because the bot moves; 0: none
+    // StepOut (§1.20). `heldShut` is then the place the bot stepped out of
+    bool mayStepOut = false;
+    float servedPct = 100.0f;  // the lowest health of the members the healer serves and its own, mana or not
+    Out out;
 };
 
 // A cast looked at, and whether it is decided: hidden from, or not
@@ -394,6 +495,8 @@ struct State
     Cast cast;                    // the cast hidden from
     bool pulled = false;          // Near: the step before gave its entry
     std::uint32_t brokeInMs = 0;  // Near: when a walk last broke in on that; 0: never
+    std::uint32_t yieldsMs = 0;   // a named place gives no entry until then; 0: it does
+    bool there = false;           // ... the bot has arrived at its stand and not left it since
     bool wasCarried = false;      // Behind: the bot was carried since the place was taken
     std::uint32_t restUntilMs = 0;
     std::uint32_t farRestMs = 0;  // no long walk until then; 0: none is kept from it
@@ -409,6 +512,11 @@ struct State
     std::uint32_t struckMs = 0;      // the last one; 0: none
     std::uint32_t otherMs = 0;       // the chaser has another selected since; 0: it has the bot
     std::uint32_t circleRestMs = 0;  // none begins until then; 0: none is kept from it
+    // StepOut
+    std::uint64_t outTarget = 0;
+    std::uint32_t outSpell = 0;
+    Place home;                   // Near's place it began at; not found: none
+    std::uint32_t outRestMs = 0;  // none begins until then; 0: none is kept from it
 };
 
 struct Result
@@ -424,6 +532,7 @@ struct Result
     End ended = End::None;           // of the stance or place before
     Stay stays = Stay::None;         // this step decided not to hide
     bool changed = false;            // stance or place: one world-log row and, for Behind, a wake
+    bool arrived = false;            // the bot is at the stand of a named place, first or again
 };
 
 inline bool WorthHiding(Cast const& cast, std::uint32_t longMs = LONG_CAST_MS)
@@ -684,6 +793,8 @@ struct Keys
     bool circleAll = false;      // the same, and also under the chaser's strikes
     bool keepOff = false;        // healers keep out of the range of the enemies' spells ...
     bool keepOffRanged = false;  // ... and ranged damage dealers
+    bool stepOut = false;        // healers step out of their place for a control
+    bool keepOffIdle = false;    // ranged damage dealers keep off while they can do no damage
 };
 
 // Whether a role goes round an obstacle
@@ -694,7 +805,17 @@ inline bool CirclesHere(FightPlaceRules::Role role, Keys keys)
 }
 
 // The stances that have the whole bot: no walk of the AI's own, no reach (§1.8)
-inline bool HoldsBot(Stance stance) { return stance == Stance::Behind || stance == Stance::Circle; }
+inline bool HoldsBot(Stance stance)
+{
+    return stance == Stance::Behind || stance == Stance::Circle || stance == Stance::StepOut;
+}
+
+// Whether a role steps out for a control
+inline bool StepsOutHere(FightPlaceRules::Role role, Keys keys)
+{
+    return keys.stepOut && (role == FightPlaceRules::Role::Healer ||
+                            (role == FightPlaceRules::Role::Ranged && Wrong(Mutant::OutForAll)));
+}
 
 // Whether a role hides from casts: a melee bot answers one with its interrupt or goes on
 inline bool HidesHere(FightPlaceRules::Role role, Keys keys)
@@ -716,6 +837,75 @@ inline bool KeepsOffHere(FightPlaceRules::Role role, Keys keys)
     return role == FightPlaceRules::Role::Healer   ? keys.keepOff
            : role == FightPlaceRules::Role::Ranged ? keys.keepOffRanged || (keys.keepOff && Wrong(Mutant::OffForAll))
                                                    : false;
+}
+
+// ---- When a ranged damage dealer can do no damage (§1.21) ----
+
+// Whether a role keeps off for as long as it is idle. With keepOffRanged it always does
+inline bool IdlesHere(FightPlaceRules::Role role, Keys keys)
+{
+    return keys.keepOffIdle && !keys.keepOffRanged &&
+           (role == FightPlaceRules::Role::Ranged ||
+            (role == FightPlaceRules::Role::Healer && Wrong(Mutant::IdleForAll)));
+}
+
+// How long yet, by what the bot knows; 0: not at all
+struct Idle
+{
+    std::uint32_t lockedMs = 0;  // its damage is locked by an interrupt, or it is silenced
+    std::uint32_t barredMs = 0;  // no enemy it perceives can be hit (BarredMs)
+    std::uint32_t dangerMs = 0;  // it is low and a cast is on its way to it (DangerMs)
+
+    bool Any() const { return lockedMs || barredMs || dangerMs; }
+};
+
+// `foes`: how long each perceived enemy yet is immune or in a control no one breaks, 0: it can be hit. The first that
+// is free counts. An enemy the bot does not perceive is not among them, so it changes nothing
+inline std::uint32_t BarredMs(std::span<std::uint32_t const> foes)
+{
+    if (foes.empty())
+        return 0;
+    return Wrong(Mutant::IdleBesideFree) ? *std::max_element(foes.begin(), foes.end())
+                                         : *std::min_element(foes.begin(), foes.end());
+}
+
+// What is left of the longest noticed cast at a bot that is low, after Read
+inline std::uint32_t DangerMs(Watches const& watches, float ownPct, std::uint32_t nowMs)
+{
+    if (ownPct >= IDLE_LOW_PCT && !Wrong(Mutant::IdleUnhurt))
+        return 0;
+    std::uint32_t most = 0;
+    for (Watch const& watch : watches)
+        if (watch.bar.cast.caster && watch.seenMs &&
+            (SteeringRules::Ended(watch.bar.cast.dueMs, nowMs) || Wrong(Mutant::IdleUnnoticed)))
+            most = std::max(most, watch.bar.cast.leftMs);
+    return most;
+}
+
+// The longest walk worth the time: there and back before its damage is free again; out of a cast's reach there alone
+inline float IdleWalk(Idle const& idle, float speed)
+{
+    std::uint32_t const there = idle.dangerMs - std::min(idle.dangerMs, ARRIVE_SLACK_MS);
+    std::uint32_t const ms = std::max(std::max(idle.lockedMs, idle.barredMs) / 2, there);
+    return static_cast<float>(ms) / 1000.0f * (speed > 0.0f ? speed : FightPlaceRules::RUN_SPEED);
+}
+
+// Whether the bot keeps off in this step. It begins at once. A bot that has reached its place stays a moment longer;
+// one still on the way there turns to its fight at once. `lastMs`: the last step with a reason, the caller's; 0: none
+inline bool Idles(Idle const& idle, State const& state, Point at, std::uint32_t& lastMs, std::uint32_t nowMs)
+{
+    if (idle.Any())
+    {
+        lastMs = Stamp(nowMs);
+        return true;
+    }
+    bool const there = state.stance == Stance::Near && (SteeringRules::Length(SteeringRules::Sub(at, state.place.at)) <=
+                                                            NEAR_RADIUS + FightCoverRules::CELL_YARDS ||
+                                                        Wrong(Mutant::IdleWalksOn));
+    if (lastMs && there && nowMs - lastMs < IDLE_LINGER_MS && !Wrong(Mutant::IdleFlickers))
+        return true;
+    lastMs = 0;
+    return false;
 }
 
 // Whether a budget asks for cover at all
@@ -837,6 +1027,16 @@ inline Hurt HurtOf(std::span<Mate const> mates, float reach, float manaPct)
     return {lowest < PATIENT_LINE_PCT, lowest < HEAL_FIRST_PCT, lowest};
 }
 
+// The fact `servedPct`. Unlike `needed` it regards no mana: a member in need is no moment for a step out either way
+inline float ServedPct(std::span<Mate const> mates, float reach, float ownPct)
+{
+    float lowest = ownPct;
+    for (Mate const& mate : mates)
+        if (mate.id && mate.healthPct > 0.0f && mate.yards <= reach)
+            lowest = std::min(lowest, mate.healthPct);
+    return lowest;
+}
+
 // The fact `ordered` (§1.8): from the order until the first step in which nothing else moves the bot, or a walk of the
 // AI's own for the fight came. An order is in at least one step's facts
 struct Orders
@@ -921,16 +1121,16 @@ inline bool Circles(Circler& watch, std::uint64_t target, bool inSight, float ya
 inline char const* WordOf(Why why)
 {
     static constexpr std::array<char const*, static_cast<std::size_t>(Why::Count)> WORDS{
-        "none",   "noenemy", "off", "noanchor", "noshooter", "nocover", "rest",   "here", "better",
-        "failed", "named",   "off", "circler",  "cast",      "control", "chaser", "reach"};
+        "none", "noenemy", "off",  "noanchor", "noshooter", "nocover", "rest",  "here",  "better", "failed", "named",
+        "off",  "circler", "cast", "control",  "chaser",    "reach",   "reach", "sight", "back",   "returns"};
     return WORDS[static_cast<std::size_t>(why)];
 }
 
 inline char const* WordOf(End end)
 {
     static constexpr std::array<char const*, static_cast<std::size_t>(End::Count)> WORDS{
-        "none",  "broken", "landed", "needed", "long",   "seen", "shut", "moved", "lost",   "better", "failed",
-        "hides", "kites",  "order",  "fight",  "slowed", "held", "gone", "other", "struck", "crowd"};
+        "none",  "broken", "landed", "needed", "long", "seen", "shut",  "moved",  "lost",  "better", "failed", "hides",
+        "kites", "order",  "fight",  "slowed", "held", "gone", "other", "struck", "crowd", "steps",  "cast"};
     return WORDS[static_cast<std::size_t>(end)];
 }
 
@@ -944,38 +1144,47 @@ inline char const* WordOf(Stay stay)
 inline char const* WordOf(Stance stance)
 {
     static constexpr std::array<char const*, static_cast<std::size_t>(Stance::Count)> WORDS{"open", "near", "behind",
-                                                                                            "circle"};
+                                                                                            "circle", "stepout"};
     return WORDS[static_cast<std::size_t>(stance)];
 }
 
 inline float Yards(Point a, Point b) { return SteeringRules::Length(SteeringRules::Sub(a, b)); }
 
+// Whether a place the bot has left lies at this point
+inline bool NearLeft(State const& state, Point at)
+{
+    return !Wrong(Mutant::TakesFailed) &&
+           std::any_of(state.left.begin(), state.left.end(), [at](Left const& left)
+                       { return left.atMs && Yards(at, left.at) <= FightCoverRules::LEFT_YARDS; });
+}
+
+// ... or so many are left that the search has to rest
 inline bool IsLeft(State const& state, Point at)
 {
     if (Wrong(Mutant::TakesFailed))
         return false;
-    std::size_t live = 0;
-    for (Left const& left : state.left)
-    {
-        if (!left.atMs)
-            continue;
-        ++live;
-        if (Yards(at, left.at) <= FightCoverRules::LEFT_YARDS)
-            return true;
-    }
-    return live == LEFT_KEPT && !Wrong(Mutant::KeepsLastFailed);
+    bool const all = std::all_of(state.left.begin(), state.left.end(), [](Left const& left) { return left.atMs != 0; });
+    return NearLeft(state, at) || (all && !Wrong(Mutant::KeepsLastFailed));
 }
 
 inline void Leave(State& state, Point at, std::uint32_t nowMs)
 {
     if (Wrong(Mutant::KeepsLastFailed))
         state.left.fill(Left{});
+    // A free entry, else the oldest: the way back to a named place goes on while all are taken, and must not be begun
+    // again to the place that has just failed
+    Left* entry = &state.left.front();
     for (Left& left : state.left)
+    {
         if (!left.atMs)
         {
-            left = Left{at, Stamp(nowMs)};
-            return;
+            entry = &left;
+            break;
         }
+        if (nowMs - left.atMs > nowMs - entry->atMs)
+            entry = &left;
+    }
+    *entry = Left{at, Stamp(nowMs)};
 }
 
 // The last place left, for the search's wish; none: atMs 0
@@ -993,7 +1202,7 @@ inline Left LastLeft(State const& state, std::uint32_t nowMs)
 inline bool OnFarWay(State const& state, float walk)
 {
     return FightCoverRules::Far(walk) && state.stance == Stance::Near && FightCoverRules::Far(state.place.walk) &&
-           state.why != Why::Circler && state.why != Why::Named;
+           state.why != Why::Circler && state.why != Why::Named && state.why != Why::Back;
 }
 
 // What is left of the way to a place from `at`, by the corners ahead of the leg `at` is nearest to
@@ -1178,6 +1387,24 @@ std::size_t Track(Chase& chase, State const& state, Chased const& target, std::u
     return rays;
 }
 
+// ---- The step out for a control (§1.20) ----
+
+// Whether nothing keeps the bot from a step out, before anyone asks for whom and where to: no ray
+inline bool MayStepOut(Facts const& f, State const& s)
+{
+    auto const rests = [&f](std::uint32_t untilMs) { return untilMs && !SteeringRules::Ended(untilMs, f.nowMs); };
+    if (!f.mayStepOut || !f.steers || !f.enemyPlayer || f.ordered || HoldsBot(s.stance) || Circling(s) ||
+        rests(s.restUntilMs))
+        return false;
+    bool const comes = f.mayHide && f.cast.caster && WorthHiding(f.cast) && !Answered(s, f.cast, f.nowMs);
+    // A bot on its way to its place goes there first
+    bool const busy = f.casting || f.walksElse || !f.canMove || f.carried ||
+                      (s.stance == Stance::Near && Yards(f.at, s.place.at) > NEAR_RADIUS + FightCoverRules::CELL_YARDS);
+    return (f.servedPct >= PATIENT_LINE_PCT || Wrong(Mutant::OutLeavesPatient)) &&
+           (!comes || Wrong(Mutant::OutIntoCast)) && (!f.backSteps || Wrong(Mutant::OutUnderBlade)) &&
+           (!busy || Wrong(Mutant::OutWhileBusy)) && (!rests(s.outRestMs) || Wrong(Mutant::OutAgain));
+}
+
 // One step's work on the state; Step below runs it in the interface's order
 struct Stepper
 {
@@ -1197,6 +1424,10 @@ struct Stepper
             s.offRestMs = 0;
         if (s.circleRestMs && SteeringRules::Ended(s.circleRestMs, f.nowMs))
             s.circleRestMs = 0;
+        if (s.outRestMs && SteeringRules::Ended(s.outRestMs, f.nowMs))
+            s.outRestMs = 0;
+        if (s.yieldsMs && SteeringRules::Ended(s.yieldsMs, f.nowMs))
+            s.yieldsMs = 0;
         for (Left& left : s.left)
             if (left.atMs && f.nowMs - left.atMs >= PLACE_HOLD_MS)
                 left = Left{};
@@ -1210,6 +1441,8 @@ struct Stepper
             r.ended = end;
         if (s.stance == Stance::Circle)
             s.circleRestMs = Stamp(f.nowMs + AGAIN_MS);
+        if (s.stance == Stance::StepOut)
+            s.outRestMs = Stamp(f.nowMs + OUT_REST_MS);
     }
 
     void Open(Why why)
@@ -1224,7 +1457,7 @@ struct Stepper
         s.place = Place{};
         s.sees = 0;
         s.hidesFrom = 0;
-        s.wasCarried = s.pulled = false;
+        s.wasCarried = s.pulled = s.there = false;
         s.brokeInMs = 0;
         s.bareLooks = 0;
     }
@@ -1240,7 +1473,7 @@ struct Stepper
         s.placedMs = f.nowMs;
         s.sees = stance == Stance::Near ? f.anchorId : 0;
         s.hidesFrom = stance == Stance::Near ? f.mainEnemy : f.cast.caster;
-        s.wasCarried = s.pulled = false;
+        s.wasCarried = s.pulled = s.there = false;
         s.brokeInMs = 0;
         s.bareLooks = 0;
     }
@@ -1290,7 +1523,7 @@ struct Stepper
             {
                 bool const same = Yards(f.exit.at, s.place.at) <= SAME_PLACE_YARDS;
                 std::uint32_t const left = f.cast.caster == s.cast.caster ? f.cast.leftMs : 0;
-                if (!f.exit.found || (same && bad != End::Moved) || WalkMs(f.exit.edge) + ARRIVE_SLACK_MS > left)
+                if (!ExitServes() || (same && bad != End::Moved) || WalkMs(f.exit.edge) + ARRIVE_SLACK_MS > left)
                     end = bad;
                 else if (same)
                     s.wasCarried = false;
@@ -1315,6 +1548,10 @@ struct Stepper
         Ends(end);
         return false;
     }
+
+    // A hide or a step out from a named place stays within its radius and its sight
+    bool ExitServes() const { return f.exit.found && (f.exitKeeps || Wrong(Mutant::NamedHidesOff)); }
+    bool OutServes() const { return f.out.place.found && (f.out.keeps || Wrong(Mutant::NamedStepsOff)); }
 
     // The decision about a cast at the bot (§1.5's rows). True: Behind begins
     bool Decides()
@@ -1343,7 +1580,7 @@ struct Stepper
             return stay(Stay::Needed);
         if (!f.exitKnown)
             return stay(Stay::Late);
-        if (!f.exit.found)
+        if (!ExitServes())
             return stay(Stay::NoCover);
         std::uint32_t const walk = WalkMs(f.exit.edge);
         if (walk + ARRIVE_SLACK_MS > f.cast.totalMs && !Wrong(Mutant::HidesLate))
@@ -1378,6 +1615,8 @@ struct Stepper
     // named place knows no patient
     bool Quiet(float walk = 0.0f) const
     {
+        if (named && (s.yieldsMs || (f.busy && !Wrong(Mutant::NamedBreaksCast))))
+            return true;
         bool const farWalk = FarKey() && FightCoverRules::Far(walk) && !Wrong(Mutant::LeavesPatient);
         bool const heals =
             f.healsFirst || (f.needed && Wrong(Mutant::NearShy)) || (farWalk && f.lowestPct < HealLine(walk));
@@ -1396,6 +1635,8 @@ struct Stepper
     {
         if (f.keepsOff && !named && s.offRestMs && !Wrong(Mutant::OffRunsOn))
             return false;
+        if (f.idle && !named && place.walk > f.idleWalk && !Wrong(Mutant::IdleWalksLate))
+            return false;
         return !FarKey() || !FightCoverRules::Far(place.walk) ||
                ((!s.farRestMs || Wrong(Mutant::WalksAgain)) && !Quiet(place.walk));
     }
@@ -1410,9 +1651,17 @@ struct Stepper
                AsksCover(f.budget) && f.best.exitYards <= f.budget && f.best.cost < from.cost;
     }
 
+    // An idle bot leaves its healer for no place
+    bool HealerServes(FightCoverRules::Stand const& stand) const
+    {
+        return !f.idle || named || stand.healerSees || Wrong(Mutant::IdleLeavesHealer);
+    }
+
     // Whether a place is one: with an exit, or for a bot that keeps off enemies any
     bool Serves(FightCoverRules::Stand const& stand) const
     {
+        if (!HealerServes(stand))
+            return false;
         return named || stand.exitYards < FightCoverRules::EXIT_FAR_YARDS ||
                (f.keepsOff && !Wrong(Mutant::OffNeedsCover));
     }
@@ -1420,7 +1669,9 @@ struct Stepper
     // Where the bot stands no exit in the budget is needed out of the enemies' range
     bool WellHere() const
     {
-        return named || (AsksCover(f.budget) && f.here.exitYards <= f.budget) ||
+        if (named)
+            return f.hereServes || Wrong(Mutant::NamedAnywhere);
+        return (AsksCover(f.budget) && f.here.exitYards <= f.budget) ||
                (f.keepsOff && f.hereServes && (f.here.off < f.gain || Wrong(Mutant::OffRestsNear)));
     }
 
@@ -1464,20 +1715,23 @@ struct Stepper
     // Why the held place of Near is over but for a better one; what ends it for good is not taken again soon
     End PlaceEnds(bool gone)
     {
-        bool const breaksIn = s.pulled && f.walksElse;
+        bool const breaksIn = s.pulled && (f.walksElse || (named && f.backSteps));
         bool const again = breaksIn && s.brokeInMs && f.nowMs - s.brokeInMs < PLACE_HOLD_MS;
         if (breaksIn)
             s.brokeInMs = Stamp(f.nowMs);
+        if (named && again && !Wrong(Mutant::NamedTakesTurns))
+            s.yieldsMs = Stamp(f.nowMs + PLACE_HOLD_MS);
+        bool const kites = f.backSteps && (!named || Wrong(Mutant::NamedKites));
         End end = End::None;
         if (f.heldShut && !Wrong(Mutant::StaysInDanger))
             end = End::Shut;
         else if (!named && TooFar(s.place, FightCoverRules::SWEEP_MOVED_YARDS))
             end = End::Moved;
-        else if ((f.heldAsked && f.heldFails) || (again && !Wrong(Mutant::TakesTurns)))
+        else if ((f.heldAsked && f.heldFails) || (again && !named && !Wrong(Mutant::TakesTurns)))
             end = End::Failed;
         else if (gone)
             end = End::Lost;
-        else if (f.backSteps && !Wrong(Mutant::NearPulls))
+        else if (kites && !Wrong(Mutant::NearPulls))
             end = End::Kites;
         if (end == End::None && !named)
             end = FarEnds();
@@ -1589,7 +1843,7 @@ struct Stepper
     // True: Circle begins. The chaser is followed in every step, so that one just out of sight is known
     bool CircleBegins()
     {
-        if (!f.mayCircle || !f.ring || !f.chaser.id)
+        if (!f.mayCircle || !f.ring || !f.chaser.id || (named && !Wrong(Mutant::NamedCircles)))
         {
             s.chased = {};
             return false;
@@ -1598,7 +1852,9 @@ struct Stepper
         FightCircleRules::Chaser const& chaser = f.chaser;
         bool const slowed = chaser.slowed && !Wrong(Mutant::CirclesSlowed);
         bool const rests = s.circleRestMs && !Wrong(Mutant::CirclesAgain);
-        if (rests || r.castsUntilMs || !chaser.after || !chaser.alone || chaser.speed <= 0.0f || slowed ||
+        // Without a look a chaser at hand would pass for one out of sight
+        bool const unlooked = !chaser.looked && !Wrong(Mutant::CirclesUnlooked);
+        if (rests || unlooked || r.castsUntilMs || !chaser.after || !chaser.alone || chaser.speed <= 0.0f || slowed ||
             chaser.faster || !s.chased.seenMs || f.nowMs - s.chased.seenMs > KNOWN_MS || HealsFirst() || !f.canMove ||
             f.carried || f.casting || (f.backSteps && !f.circlesAll) || !f.ringClear || f.ringShut || !Leads(bot))
             return false;
@@ -1610,9 +1866,97 @@ struct Stepper
         return true;
     }
 
+    // Why a step out is over. Once the control goes off nothing but its cast counts
+    End OutEnds() const
+    {
+        Out const& out = f.out;
+        if (out.cast && !Wrong(Mutant::OutStays))
+            return f.casting ? End::None : End::Went;
+        if (f.servedPct < (Wrong(Mutant::OutSoonNeeded) ? PATIENT_LINE_PCT : OUT_NEEDED_PCT) &&
+            !Wrong(Mutant::OutPastPatient))
+            return End::Needed;
+        if (f.mayHide && f.cast.caster && WorthHiding(f.cast) && !Answered(s, f.cast, f.nowMs) &&
+            !Wrong(Mutant::OutStaysInCast))
+            return End::Hides;
+        if (f.backSteps && !Wrong(Mutant::OutStaysStruck))
+            return End::Kites;
+        if (f.carried && !Wrong(Mutant::OutCarried))
+            return End::Moved;
+        if (out.target != s.outTarget && !Wrong(Mutant::OutForgetsWish))
+            return End::Gone;
+        if (f.nowMs - s.sinceMs >= OUT_MAX_MS && !Wrong(Mutant::OutForever))
+            return End::Long;
+        if (out.shut && !out.there && !Wrong(Mutant::OutInDanger))
+            return End::Shut;
+        return out.fails && !out.there && !OutServes() && !Wrong(Mutant::OutToBare) ? End::Failed : End::None;
+    }
+
+    void GiveOut()
+    {
+        r.stopsReach = true;
+        Give(NEAR_RADIUS);
+        if (f.out.cast || (f.out.there && !Wrong(Mutant::OutRunsOn)))
+        {
+            r.entry.x = f.at.x;
+            r.entry.y = f.at.y;
+        }
+    }
+
+    // True: a step out begins or goes on, or the bot has its place back
+    bool StepsOut()
+    {
+        if (s.stance == Stance::StepOut)
+        {
+            End const end = OutEnds();
+            if (end != End::None)
+            {
+                Ends(end);
+                return Returns();
+            }
+            if (f.out.fails && OutServes())
+                s.place = f.out.place;
+            s.outSpell = f.out.target ? f.out.spell : s.outSpell;
+            GiveOut();
+            return true;
+        }
+        if (!MayStepOut(f, s) || !f.out.target || (f.out.there && !Wrong(Mutant::OutInSight)) || !OutServes() ||
+            (f.out.place.walk > OUT_WALK_YARDS && !Wrong(Mutant::OutFar)))
+            return false;
+        s.home = s.stance == Stance::Near ? s.place : Place{};
+        Ends(End::Steps);
+        Take(Stance::StepOut, f.out.inReach ? Why::OutOfSight : Why::OutOfReach, f.out.place);
+        s.hidesFrom = 0;
+        s.outTarget = f.out.target;
+        s.outSpell = f.out.spell;
+        GiveOut();
+        return true;
+    }
+
+    // Back to the place the bot stepped out of: the search would keep it from one more walk so soon (`offRestMs`,
+    // `farRestMs`), and what it was chosen for still holds. One that no longer serves ends at its next look
+    bool Returns()
+    {
+        bool const anchored = f.watched != Watched::None && f.anchorId && f.budget > 0.0f;
+        if (!s.home.found || !anchored || f.heldShut || f.backSteps || IsLeft(s, s.home.at) ||
+            Wrong(Mutant::OutForgetsHome))
+            return false;
+        Place home = s.home;
+        home.walk = std::max(OUT_WALK_YARDS, Yards(f.at, home.at));
+        Take(Stance::Near, Why::Back, home);
+        GiveNear();
+        return true;
+    }
+
     // The melee limit. True: it has the bot
     bool Limits()
     {
+        // The target of a bot with a named place is let go by its owner's rule, not here
+        if (named && !Wrong(Mutant::NamedChases))
+        {
+            if (Circling(s))
+                Ends(End::Lost);
+            return false;
+        }
         if (Circling(s))
         {
             End const end = PlaceEnds(!f.healerSaw.found);
@@ -1625,7 +1969,9 @@ struct Stepper
         else
         {
             bool const melee = f.role == FightPlaceRules::Role::Melee || f.role == FightPlaceRules::Role::Tank;
-            if (!melee || !f.circled || f.backSteps || !f.healerSaw.found || !f.enemyPlayer ||
+            // One that is held or carried off begins no stance: that would break the engine's move off (BreakPath)
+            bool const held = (!f.canMove || f.carried) && !Wrong(Mutant::LimitsHeld);
+            if (!melee || held || !f.circled || f.backSteps || !f.healerSaw.found || !f.enemyPlayer ||
                 IsLeft(s, f.healerSaw.at) || TooFar(f.healerSaw))
                 return false;
             Ends(End::Better);
@@ -1639,6 +1985,41 @@ struct Stepper
     bool Free(FightCoverRules::Stand const& stand) const
     {
         return stand.place.found && !IsLeft(s, stand.place.at) && !TooFar(stand.place);
+    }
+
+    // To the named place itself: the bot has left it, or no stand near the bot serves
+    bool GoesBack()
+    {
+        // A goal, not a find of the search: places left on the way behind a moving mate do not count against it
+        bool const left = Wrong(Mutant::NamedRests) ? IsLeft(s, f.spot.at) : NearLeft(s, f.spot.at);
+        if (!named || !f.spot.found || left || Wrong(Mutant::NamedStaysAway))
+            return false;
+        Take(Stance::Near, Why::Returns, f.spot);
+        GiveNear();
+        return true;
+    }
+
+    // On the way there the first stand that serves is taken, or where the bot stands, if that does
+    bool Settles()
+    {
+        if (s.why != Why::Returns || !f.searched || Wrong(Mutant::NamedSettles))
+            return false;
+        bool const best = Free(f.best);
+        if (!best && !(Free(f.here) && WellHere()))
+            return false;
+        Ends(End::Better);
+        Take(Stance::Near, Why::Named, best ? f.best.place : f.here.place);
+        return true;
+    }
+
+    // The bot is at the stand of its named place: told once, until it was off it
+    void Arrival()
+    {
+        if (s.stance != Stance::Near || s.why != Why::Named)
+            return;
+        float const yards = Yards(f.at, s.place.at);
+        r.arrived = !s.there && yards <= NEAR_RADIUS + FightCoverRules::CELL_YARDS;
+        s.there = r.arrived || (s.there && yards <= NAMED_LEFT_YARDS);
     }
 
     void Near()
@@ -1655,6 +2036,8 @@ struct Stepper
             {
                 s.sees = f.anchorId;
                 s.hidesFrom = f.mainEnemy;
+                if (Settles())
+                    return GiveNear();
                 bool const loose = Wrong(Mutant::NoHold);
                 bool const better = !Quiet() && f.searched && f.heldAsked && (named || f.mainEnemy || f.keepsOff) &&
                                     (loose || f.nowMs - s.placedMs >= PLACE_HOLD_MS) && Free(f.best) &&
@@ -1679,9 +2062,12 @@ struct Stepper
             return Open(Why::Rest);
         if (!f.mainEnemy && !f.keepsOff && !named)
             return Open(Wrong(Mutant::BlamesCover) ? Why::NoCover : Why::NoShooter);
+        // The search looks round the bot: from outside the radius it goes back at once
+        if (named && !f.inRange && !(f.searched && Free(f.best)) && GoesBack())
+            return;
         if (!f.searched)
             return Open(Why::NoCover);
-        bool const here = Free(f.here) && WellHere();
+        bool const here = Free(f.here) && HealerServes(f.here) && WellHere();
         bool const covers = Free(f.best) && Serves(f.best);
         bool const best = covers && MayGo(f.best.place);
         // Where it stands unless a gain waits elsewhere: else the hold's end would move it a second time. A named place
@@ -1691,6 +2077,8 @@ struct Stepper
             Take(Stance::Near, named ? Why::Named : Why::Here, f.here.place);
         else if (best && (gains || named))
             Goes(f.here, failed ? Why::Failed : Why::Better);
+        else if (GoesBack())
+            return;
         else
         {
             // One beyond the walk that allows now is not asked for (WalkNow), only seen in the sweep
@@ -1721,7 +2109,7 @@ struct Stepper
         if (s.restUntilMs)
             return Open(Why::Rest);
         bool const hides = f.role == FightPlaceRules::Role::Healer || f.role == FightPlaceRules::Role::Ranged;
-        if ((f.enemyPlayer && hides && (Decides() || CircleBegins())) || Limits())
+        if ((f.enemyPlayer && hides && (Decides() || CircleBegins() || StepsOut())) || Limits())
             return;
         Near();
         r.stopsReach = Wrong(Mutant::NearStopsReach) && s.stance == Stance::Near;
@@ -1733,6 +2121,7 @@ inline Result Step(Facts const& facts, State const& kept)
 {
     Stepper step(facts, kept);
     step.Run();
+    step.Arrival();
     return step.r;
 }
 
@@ -1751,6 +2140,8 @@ struct Tally
     std::uint32_t circles = 0;
     std::uint32_t strikes = 0;      // on them
     std::uint32_t circleCasts = 0;  // casts with a cast time begun on them
+    std::uint32_t outs = 0;         // steps out for a control ...
+    std::uint32_t outCasts = 0;     // ... and those in which one went off
     bool casting = false;           // in the last step
 };
 
@@ -1773,6 +2164,8 @@ inline void Count(Tally& tally, State const& was, Facts const& f, Result const& 
         tally.strikes += r.state.strikes - was.strikes;
         tally.circleCasts += f.casting && !tally.casting;
     }
+    tally.outs += was.stance != Stance::StepOut && r.state.stance == Stance::StepOut;
+    tally.outCasts += r.ended == End::Went;
     tally.casting = f.casting;
     tally.broken += r.ended == End::Broken;
     tally.landed += r.ended == End::Landed;

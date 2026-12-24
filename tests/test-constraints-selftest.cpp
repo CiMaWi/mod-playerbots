@@ -385,6 +385,12 @@ bool RowWorks(Row const& row)
         return untouched && RidesFree(FREERIDE) && RidesFree(HOLD | FREERIDE) && !RidesFree(0) &&
                !RidesFree(STATES & ~FREERIDE) && !RidesFree(HOLD) && TaxiAllowed(FREERIDE) &&
                OwnFlyingAllowed(FREERIDE) && (FREERIDE & HOLD) == 0 && !EndsStatus(0, FREERIDE);
+    // Only straight walks a trip directly at any distance; nothing on the bot changes, the hold never sets it, it ends
+    // no status, the rides keep their price
+    if (name == "straight")
+        return untouched && WalksStraight(STRAIGHT) && WalksStraight(HOLD | STRAIGHT) && !WalksStraight(0) &&
+               !WalksStraight(STATES & ~STRAIGHT) && !WalksStraight(HOLD) && !RidesFree(STRAIGHT) &&
+               !WalksFree(STRAIGHT) && !(STRAIGHT & HOLD) && !EndsStatus(0, STRAIGHT);
     // Only freewalk ends a walk leg by a teleport; nothing on the bot changes, the hold never sets it, it ends no
     // status, the rides keep their price
     if (name == "freewalk")
@@ -708,7 +714,7 @@ void TestTable()
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
               "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, pullwait, notaunt, "
-              "asks, earnhour, tactics, shortbound, nozonedraw, isolated, questonly, nofar, "
+              "asks, earnhour, tactics, shortbound, nozonedraw, isolated, questonly, nofar, straight, "
               "knowsall, knowsnone, simbuffs",
           "names: every row for refusals");
     // The offer rule (test-tools-4 TV.8): a free bot reads the offers with no crew, an isolated bot its crew's

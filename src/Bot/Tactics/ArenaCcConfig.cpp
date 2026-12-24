@@ -50,17 +50,10 @@ constexpr std::array<Row, 15> CcRows = {{
     {"DispelMarginMs", &CcConfig::CcDispelMarginMs, 0, MaxMs},
 }};
 
-constexpr std::array<Row, 17> AvoidRows = {{
+constexpr std::array<Row, 10> AvoidRows = {{
     {"OwnBreakPctAtSkill1", &CcConfig::AvoidOwnBreakPctAtSkill1, 0, MaxPct},
     {"OwnBreakPctAtSkill99", &CcConfig::AvoidOwnBreakPctAtSkill99, 0, MaxPct},
     {"OwnBreakNeverFromSkill", &CcConfig::AvoidOwnBreakNeverFromSkill, 0, MaxSkill},
-    {"WastedBreakPctAtSkill1", &CcConfig::AvoidWastedBreakPctAtSkill1, 0, MaxPct},
-    {"WastedBreakPctAtSkill99", &CcConfig::AvoidWastedBreakPctAtSkill99, 0, MaxPct},
-    {"IgnoreRootsFromSkill", &CcConfig::AvoidIgnoreRootsFromSkill, 0, MaxSkill},
-    {"MinLeftMs", &CcConfig::AvoidMinLeftMs, 0, MaxMs},
-    {"LowHealthPct", &CcConfig::AvoidLowHealthPct, 0, MaxPct},
-    {"WastedBreakNeverFromSkill", &CcConfig::AvoidWastedBreakNeverFromSkill, 0, MaxSkill},
-    {"CautiousLowHealthPct", &CcConfig::AvoidCautiousLowHealthPct, 0, MaxPct},
     {"AoeGuardEnable", &CcConfig::AvoidAoeGuardEnable, 0, MaxSwitch},
     {"AoeGuardMarginYards", &CcConfig::AvoidAoeGuardMarginYards, 0, MaxMarginYards},
     {"DotGuardEnable", &CcConfig::AvoidDotGuardEnable, 0, MaxSwitch},

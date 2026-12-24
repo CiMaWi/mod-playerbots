@@ -16,21 +16,20 @@
 // them can act for. Game-free; the tactic selftests' "followers" suite proves that the test admits every follower
 // whose own guard can pass.
 
-// The four tactic-keyed followers of OnCheck (the opponent memory has no tactic bit: MemoryIn below)
+// The three tactic-keyed followers of OnCheck (the opponent memory has no tactic bit: MemoryIn below)
 enum class TacticFollower : uint8
 {
     Natural,      // FeedNaturalTrack: Natural.Track.Enable and the Natural tactic here
     Interrupt,    // FollowInterruptFight: InterruptFollows and the Interrupt tactic here
     FocusTarget,  // FollowFocusTarget: the FocusTarget tactic here (or a pick left to clear: leftover)
-    Defensive,    // FollowDefensive: the Defensive tactic here (or the harness counting: counting)
     Count
 };
 
 constexpr uint32 TACTIC_FOLLOWER_COUNT = static_cast<uint32>(TacticFollower::Count);
-constexpr std::array<TacticId, TACTIC_FOLLOWER_COUNT> TACTIC_FOLLOWER_TACTICS = {
-    TacticId::Natural, TacticId::Interrupt, TacticId::FocusTarget, TacticId::Defensive};
+constexpr std::array<TacticId, TACTIC_FOLLOWER_COUNT> TACTIC_FOLLOWER_TACTICS = {TacticId::Natural, TacticId::Interrupt,
+                                                                                 TacticId::FocusTarget};
 constexpr std::array<char const*, TACTIC_FOLLOWER_COUNT> TACTIC_FOLLOWER_NAMES = {
-    "FeedNaturalTrack", "FollowInterruptFight", "FollowFocusTarget", "FollowDefensive"};
+    "FeedNaturalTrack", "FollowInterruptFight", "FollowFocusTarget"};
 
 constexpr uint8 TacticFollowerBit(TacticFollower follower) { return 1u << static_cast<uint32>(follower); }
 

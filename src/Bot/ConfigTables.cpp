@@ -13,11 +13,8 @@
 
 #include "AcquaintanceConfig.h"
 #include "ArenaCcConfig.h"
-#include "ArenaCoverConfig.h"
-#include "ArenaDefensiveConfig.h"
 #include "ArenaFocusConfig.h"
 #include "ArenaInterruptConfig.h"
-#include "ArenaKiteConfig.h"
 #include "ArenaOnlyConfig.h"
 #include "ArenaRecruitConfig.h"
 #include "ArenaTeamConfig.h"
@@ -134,10 +131,17 @@ struct RetiredSwitches
     bool NaturalMovement = false;
     bool NaturalThink = false;
     bool NaturalQueue = false;
+    bool NaturalQueueTimes = false;
     bool NaturalMemory = false;
     bool NaturalReaction = false;
     bool NaturalEndToEnd = false;
     bool NaturalCadence = false;
+    bool NaturalCadenceCheckMs = false;
+    bool NaturalCadenceStaggerMs = false;
+    bool NaturalCadenceContexts = false;
+    bool NaturalCadenceSkillStretch = false;
+    bool ReactFactorAtSkill1 = false;
+    bool ReactFactorAtSkill99 = false;
     bool NaturalReactionContexts = false;
     bool MatchLogEnable = false;
     bool PvpGearEnable = false;
@@ -155,10 +159,19 @@ struct RetiredSwitches
     bool AutoAvoidAoe = false;
     bool TellWhenAvoidAoe = false;
     bool TacticsEnable = false;
+    bool SeeCancelLag = false;
+    bool ServerTickMs = false;
+    bool LadderPoolTeams = false;
 };
 
 RetiredSwitches RetiredSwitchValues;
 
+// The ladder's team numbers by size: Playerbots.Ladder.Teams2v2, Teams3v3 and Teams5v5
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredLadderPoolTeamsRows = {{
+    {"", &RetiredSwitches::LadderPoolTeams, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredLadderPoolTeamsFamily{"Playerbots.Ladder.PoolTeams",
+                                                                 RetiredLadderPoolTeamsRows};
 // CF.335: the tactic system's switch; the test constraint row `tactics` switches a tactic on for a bot
 constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredTacticsEnableRows = {{
     {"", &RetiredSwitches::TacticsEnable, 0, 0, ConfigKind::Retired},
@@ -261,6 +274,15 @@ constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredNaturalQueueRows = {{
 }};
 ConfigFamily<RetiredSwitches> const RetiredNaturalQueueFamily{"Playerbots.Natural.Reaction.Queue.Enable",
                                                               RetiredNaturalQueueRows};
+// The wait after the bot's own cast is the mash gap now (Pace.h)
+constexpr std::array<ConfigRow<RetiredSwitches>, 4> RetiredNaturalQueueTimesRows = {{
+    {"MinMsAtSkill1", &RetiredSwitches::NaturalQueueTimes, 0, 0, ConfigKind::Retired},
+    {"MaxMsAtSkill1", &RetiredSwitches::NaturalQueueTimes, 0, 0, ConfigKind::Retired},
+    {"MinMsAtSkill99", &RetiredSwitches::NaturalQueueTimes, 0, 0, ConfigKind::Retired},
+    {"MaxMsAtSkill99", &RetiredSwitches::NaturalQueueTimes, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredNaturalQueueTimesFamily{"Playerbots.Natural.Reaction.Queue.",
+                                                                   RetiredNaturalQueueTimesRows};
 constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredNaturalMemoryRows = {{
     {"", &RetiredSwitches::NaturalMemory, 0, 0, ConfigKind::Retired},
 }};
@@ -281,6 +303,36 @@ constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredNaturalCadenceRows = 
 }};
 ConfigFamily<RetiredSwitches> const RetiredNaturalCadenceFamily{"Playerbots.Natural.Cadence.Enable",
                                                                 RetiredNaturalCadenceRows};
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredNaturalCadenceCheckMsRows = {{
+    {"", &RetiredSwitches::NaturalCadenceCheckMs, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredNaturalCadenceCheckMsFamily{"Playerbots.Natural.Cadence.CheckMs",
+                                                                       RetiredNaturalCadenceCheckMsRows};
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredNaturalCadenceStaggerMsRows = {{
+    {"", &RetiredSwitches::NaturalCadenceStaggerMs, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredNaturalCadenceStaggerMsFamily{"Playerbots.Natural.Cadence.StaggerMs",
+                                                                         RetiredNaturalCadenceStaggerMsRows};
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredNaturalCadenceContextsRows = {{
+    {"", &RetiredSwitches::NaturalCadenceContexts, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredNaturalCadenceContextsFamily{"Playerbots.Natural.Cadence.Contexts",
+                                                                        RetiredNaturalCadenceContextsRows};
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredNaturalCadenceSkillStretchRows = {{
+    {"", &RetiredSwitches::NaturalCadenceSkillStretch, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredNaturalCadenceSkillStretchFamily{"Playerbots.Natural.Cadence.SkillStretch",
+                                                                            RetiredNaturalCadenceSkillStretchRows};
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredReactFactorAtSkill1Rows = {{
+    {"", &RetiredSwitches::ReactFactorAtSkill1, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredReactFactorAtSkill1Family{"Playerbots.Skill.ReactFactorAtSkill1",
+                                                                     RetiredReactFactorAtSkill1Rows};
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredReactFactorAtSkill99Rows = {{
+    {"", &RetiredSwitches::ReactFactorAtSkill99, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredReactFactorAtSkill99Family{"Playerbots.Skill.ReactFactorAtSkill99",
+                                                                      RetiredReactFactorAtSkill99Rows};
 constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredNaturalReactionContextsRows = {{
     {"", &RetiredSwitches::NaturalReactionContexts, 0, 0, ConfigKind::Retired},
 }};
@@ -356,6 +408,16 @@ constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredTellWhenAvoidAoeRows 
 }};
 ConfigFamily<RetiredSwitches> const RetiredTellWhenAvoidAoeFamily{"Playerbots.TellWhenAvoidAoe",
                                                                   RetiredTellWhenAvoidAoeRows};
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredSeeCancelLagRows = {{
+    {"", &RetiredSwitches::SeeCancelLag, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredSeeCancelLagFamily{"Playerbots.Tactics.Interrupt.SeeCancelLag",
+                                                              RetiredSeeCancelLagRows};
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredServerTickMsRows = {{
+    {"", &RetiredSwitches::ServerTickMs, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredServerTickMsFamily{"Playerbots.Natural.Reaction.ServerTickMs",
+                                                              RetiredServerTickMsRows};
 
 // CS22c-j add one line per family
 std::vector<ConfigTableEntry> BuildRegistry()
@@ -365,19 +427,14 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(ProfessionFamily, sPlayerbotAIConfig.Professions),
         MakeEntry(AuctionFamily, sPlayerbotAIConfig.Auction),
         MakeEntry(QuestingFamily, sPlayerbotAIConfig.Questing),
-        MakeEntry(HoldFamily, sPlayerbotAIConfig.TacticFocus),
-        MakeEntry(FocusFamily, sPlayerbotAIConfig.TacticFocus),
+        MakeEntry(RetiredHoldFamily, sPlayerbotAIConfig.TacticFocus),
+        MakeEntry(RetiredPlanFamily, sPlayerbotAIConfig.TacticFocus),
+        MakeEntry(RetiredFocusFamily, sPlayerbotAIConfig.TacticFocus),
         MakeEntry(FocusTargetFamily, sPlayerbotAIConfig.TacticFocus),
         MakeEntry(CcFamily, sPlayerbotAIConfig.TacticCc),
         MakeEntry(AvoidFamily, sPlayerbotAIConfig.TacticCc),
         MakeEntry(InterruptFamily, sPlayerbotAIConfig.TacticInterrupt),
-        MakeEntry(DefensiveFamily, sPlayerbotAIConfig.TacticDefensive),
         MakeEntry(FakeFamily, sPlayerbotAIConfig.TacticFake),
-        MakeEntry(LosFamily, sPlayerbotAIConfig.TacticLos),
-        MakeEntry(PillarFamily, sPlayerbotAIConfig.TacticPillar),
-        MakeEntry(KiteFamily, sPlayerbotAIConfig.TacticKite),
-        MakeEntry(DrinkFamily, sPlayerbotAIConfig.TacticDrink),
-        MakeEntry(JumpFamily, sPlayerbotAIConfig.TacticJump),
         MakeEntry(SkillFamily, sPlayerbotAIConfig.Skill, SkillCodeTails),
         MakeEntry(SkillGateFamily, sPlayerbotAIConfig.SkillGate),
         MakeEntry(SkillGrowthFamily, sPlayerbotAIConfig.SkillGrowth),
@@ -389,10 +446,8 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(ReactionEaseFamily, sPlayerbotAIConfig.NaturalReaction.Ease),
         MakeEntry(ReactionThinkFamily, sPlayerbotAIConfig.NaturalReaction.Think),
         MakeEntry(ReactionAnticipateFamily, sPlayerbotAIConfig.NaturalReaction.Anticipate),
-        MakeEntry(ReactionQueueFamily, sPlayerbotAIConfig.NaturalReaction.Queue),
         MakeEntry(ReactionReevalFamily, sPlayerbotAIConfig.NaturalReaction.Reeval),
         MakeEntry(ReactionMemoryFamily, sPlayerbotAIConfig.NaturalReaction.Memory),
-        MakeEntry(CadenceFamily, sPlayerbotAIConfig.NaturalCadence),
         MakeEntry(NaturalFacingFamily, sPlayerbotAIConfig.NaturalFacing),
         MakeEntry(NaturalTrackFamily, sPlayerbotAIConfig.NaturalTrack),
         MakeEntry(NaturalPathFamily, sPlayerbotAIConfig.NaturalPath),
@@ -451,10 +506,17 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(RetiredNaturalMovementFamily, RetiredSwitchValues),
         MakeEntry(RetiredNaturalThinkFamily, RetiredSwitchValues),
         MakeEntry(RetiredNaturalQueueFamily, RetiredSwitchValues),
+        MakeEntry(RetiredNaturalQueueTimesFamily, RetiredSwitchValues),
         MakeEntry(RetiredNaturalMemoryFamily, RetiredSwitchValues),
         MakeEntry(RetiredNaturalReactionFamily, RetiredSwitchValues),
         MakeEntry(RetiredNaturalEndToEndFamily, RetiredSwitchValues),
         MakeEntry(RetiredNaturalCadenceFamily, RetiredSwitchValues),
+        MakeEntry(RetiredNaturalCadenceCheckMsFamily, RetiredSwitchValues),
+        MakeEntry(RetiredNaturalCadenceStaggerMsFamily, RetiredSwitchValues),
+        MakeEntry(RetiredNaturalCadenceContextsFamily, RetiredSwitchValues),
+        MakeEntry(RetiredNaturalCadenceSkillStretchFamily, RetiredSwitchValues),
+        MakeEntry(RetiredReactFactorAtSkill1Family, RetiredSwitchValues),
+        MakeEntry(RetiredReactFactorAtSkill99Family, RetiredSwitchValues),
         MakeEntry(RetiredNaturalReactionContextsFamily, RetiredSwitchValues),
         MakeEntry(RetiredMatchLogEnableFamily, RetiredSwitchValues),
         MakeEntry(RetiredPvpGearEnableFamily, RetiredSwitchValues),
@@ -472,6 +534,9 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(RetiredAutoAvoidAoeFamily, RetiredSwitchValues),
         MakeEntry(RetiredTellWhenAvoidAoeFamily, RetiredSwitchValues),
         MakeEntry(RetiredTacticsEnableFamily, RetiredSwitchValues),
+        MakeEntry(RetiredSeeCancelLagFamily, RetiredSwitchValues),
+        MakeEntry(RetiredServerTickMsFamily, RetiredSwitchValues),
+        MakeEntry(RetiredLadderPoolTeamsFamily, RetiredSwitchValues),
     };
     // One family per tactic (Playerbots.Tactics.<ConfigName>.)
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)

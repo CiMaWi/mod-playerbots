@@ -19,6 +19,7 @@
 #include "CompanyWishes.h"
 #include "DungeonVisits.h"
 #include "DungeonWishRules.h"
+#include "FailedAttemptRules.h"
 #include "FriendMgr.h"
 #include "GatherRules.h"
 #include "GoalInterface.h"
@@ -494,6 +495,34 @@ bool RememberNode(PlayerbotAI* botAI, std::uint32_t node, std::string_view cause
 bool Owns(PlayerbotAI* botAI)
 {
     return GoalApply::Owns(botAI->KeepsPossessions(), TestConstraints::GateOf(botAI->testConstraints).planner);
+}
+
+PlanPlaces PlacesWithin(PlayerbotAI* botAI, std::vector<WorldTravel::SightPoint> const& areas)
+{
+    PlanPlaces found;
+    GoalApply::BotGoals const* const goals = botAI->planner.goals.get();
+    if (!Owns(botAI) || !goals || !goals->plan || !goals->plan->ranked.ok)
+        return found;
+    auto const count = [&](uint32 mapId, float x, float y, float z)
+    {
+        if (!mapId && x == 0.0f && y == 0.0f)
+            return;
+        ++found.places;
+        found.within += FailedAttempts::InAnyArea(areas, {mapId, x, y, z}) ? 1 : 0;
+    };
+    std::vector<QuestOrder> const& orders = goals->plan->route.orders;
+    for (std::size_t i = goals->route.next; i < orders.size(); ++i)
+        count(orders[i].mapId, orders[i].x, orders[i].y, orders[i].z);
+    for (Goals::Option const& option : goals->plan->ranked.options)
+        if (option.kind != Goals::GoalKind::SickWait)
+            count(option.place.map, option.place.x, option.place.y, option.place.z);
+    return found;
+}
+
+bool HasElsewhere(PlayerbotAI* botAI, WorldTravel::SightPoint const& place)
+{
+    PlanPlaces const found = PlacesWithin(botAI, {place});
+    return found.places > found.within;
 }
 
 void QuestTurnedReady(PlayerbotAI* botAI)

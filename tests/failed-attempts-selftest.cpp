@@ -137,6 +137,7 @@ enum class Expect
     Fly,
     Hearth,
     Teleport,
+    Area,  // the ground around the goal (world PvP WP68)
     Wrong  // an entry of the right kind with the wrong key
 };
 
@@ -160,6 +161,8 @@ Expect Classify(std::optional<Key> const& key)
             return key->way == Way::Flying        ? Expect::Fly
                    : key->way == Way::Hearthstone ? Expect::Hearth
                                                   : Expect::Teleport;
+        case Kind::Area:
+            return !key->spot && Same(key->from, GOAL) ? Expect::Area : Expect::Wrong;
     }
     return Expect::Wrong;
 }
@@ -231,6 +234,8 @@ constexpr Case CASES[] = {
     {"inn_no_walk", Leg::OffGraphWalk, false, Expect::Goal},  // an inn trip's no_walk end: the inn's place (NE3)
     {"inn_no_walk", Leg::GraphWalk, false, Expect::Goal},
     {"gather_no_walk", Leg::LocalPiece, false, Expect::Goal},  // a gather walk's no_walk end: the stop (WPC9)
+    {FailedAttempts::AREA_CAUSE, Leg::None, false, Expect::Area},
+    {FailedAttempts::AREA_CAUSE, Leg::Fly, false, Expect::Area},
 };
 
 // The trip's own ends (TravelLegs' "abort:" sources that are no failed leg) and the inn trip's event
@@ -325,6 +330,13 @@ template <typename R>
 void Spots(Counts& counts)
 {
     Record record;
+    // A goal just refused beside the spot does not swallow the spot's own entry
+    Record beside;
+    FailedAttempts::Note<R>(beside, PlaceKey(At(SPOT.X, SPOT.Y + 6.0f)), "no_route", 0, BASE);
+    FailedAttempts::NoteFailure<R>(beside, "off_mesh", On(Leg::LocalPiece), 0, BASE);
+    counts.Check(beside.count == 2 && FailedAttempts::StartRefusedBy<R>(beside, SPOT, MINUTE, false) == "off_mesh",
+                 "spot: written beside a live goal entry, and refuses a start");
+
     std::optional<Noted> const off = FailedAttempts::NoteFailure<R>(record, "off_mesh", On(Leg::LocalPiece), 0, BASE);
     counts.Check(off == Noted::Added, "spot: off_mesh writes an entry");
     counts.Check(FailedAttempts::RefusesStartAt<R>(record, SPOT, MINUTE) &&
@@ -598,14 +610,14 @@ void Table(Counts& counts)
         tripWords = tripWords && FailedAttempts::FindCause(word);
     counts.Check(tripWords, "table: a row for every trip end");
 
-    // In step with GoTo's table: every GoTo word has a row, every row is a GoTo word but the three GoTo never sees
+    // In step with GoTo's table: every GoTo word has a row, every row is a GoTo word but the four GoTo never sees
     // (no_start is GoTo's word too since the PA160 fix round: the trip's ask refused where no route starts)
     bool goTo = true;
     for (GoTo::CauseRow const& row : GoTo::CAUSES)
         goTo = goTo && FailedAttempts::FindCause(row.word);
     for (CauseRow const& row : FailedAttempts::CAUSES)
-        goTo = goTo &&
-               (InGoToCauses(row.word) || row.word == "none" || row.word == "inn_failed" || row.word == "inn_no_walk");
+        goTo = goTo && (InGoToCauses(row.word) || row.word == "none" || row.word == "inn_failed" ||
+                        row.word == "inn_no_walk" || row.word == FailedAttempts::AREA_CAUSE);
     counts.Check(goTo, "table: in step with GoTo::CAUSES");
 
     // An end from outside, a service or the bot's own mishap writes nothing (awareness AS18c's way_blocked ends a trip
@@ -931,6 +943,48 @@ void Picks(Counts& counts)
     counts.Check(targetsEnough && giverSearches == 0, "npc walk: the giver search is asked only when no NPC is left");
 }
 
+// World PvP WP68: the ground a bot gave up because of a player keeps every pick out, and nothing else
+template <typename R>
+void Areas(Counts& counts)
+{
+    constexpr float EDGE = FailedAttempts::AREA_YARDS;
+    SightPoint const middle = At(500.0f, 0.0f);
+    SightPoint const inside = At(500.0f + EDGE - 1.0f, 0.0f);
+    SightPoint const outside = At(500.0f + EDGE + 1.0f, 0.0f);
+    FailedAttempts::Failure failure;
+    failure.goal = middle;
+    failure.spot = At(400.0f, 0.0f);
+    Record record;
+    counts.Check(FailedAttempts::NoteFailure<R>(record, FailedAttempts::AREA_CAUSE, failure, 0, BASE) == Noted::Added &&
+                     record.count == 1 && Same(record.entries[0].key.from, middle),
+                 "area: noted around the place given up, not where the bot stood");
+    auto const kept = [&record](SightPoint const& place, std::uint32_t nowMs)
+    { return !FailedAttempts::PickRefusedBy<R>(record, place, nowMs).empty(); };
+    counts.Check(kept(middle, MINUTE) && kept(inside, MINUTE), "area: no pick within it");
+    counts.Check(!kept(outside, MINUTE) && !kept(At(500.0f, 0.0f, 1), MINUTE), "area: outside it, or on another map");
+    counts.Check(FailedAttempts::IsPlaceRefused<R>(record, middle, MINUTE).empty() &&
+                     !FailedAttempts::IsRefused<R>(record, PlaceKey(middle), MINUTE) &&
+                     FailedAttempts::Refusal<R>(record, middle, failure.spot, MINUTE).empty() &&
+                     !FailedAttempts::RefusesStartAt<R>(record, failure.spot, MINUTE),
+                 "area: a walk through it and a start in it stay");
+    std::vector<SightPoint> places = {inside, outside, middle};
+    FailedAttempts::KeepOffered<R>(record, places, failure.spot, MINUTE,
+                                   [](SightPoint const& place) { return std::optional<SightPoint>(place); });
+    counts.Check(places.size() == 1 && Same(places[0], outside) &&
+                     !FailedAttempts::Offered<R>(record, inside, failure.spot, MINUTE),
+                 "area: the pickers read it");
+    std::vector<SightPoint> const areas = FailedAttempts::LiveAreas<R>(record, MINUTE);
+    counts.Check(areas.size() == 1 && FailedAttempts::InAnyArea(areas, inside) &&
+                     !FailedAttempts::InAnyArea(areas, outside) && !FailedAttempts::InAnyArea({}, middle),
+                 "area: the planner's copy says the same");
+    counts.Check(!kept(middle, BASE) && FailedAttempts::LiveAreas<R>(record, BASE).empty(), "area: it expires");
+    failure.goal = inside;
+    counts.Check(
+        FailedAttempts::NoteFailure<R>(record, FailedAttempts::AREA_CAUSE, failure, BASE, BASE) == Noted::Repeated &&
+            kept(inside, BASE + 11 * MINUTE),
+        "area: given up there again soon, it lasts longer");
+}
+
 template <typename R>
 void Suite(Counts& counts)
 {
@@ -946,6 +1000,7 @@ void Suite(Counts& counts)
     StuckBook<R>(counts);
     ResetAndCopy<R>(counts);
     Picks<R>(counts);
+    Areas<R>(counts);
 }
 
 // The mutants: each breaks one rule
@@ -1004,6 +1059,22 @@ struct WidePlace : Rules
         if (stored.kind == Kind::Place && asked.kind == Kind::Place)
             return Near(stored.from, asked.from);
         return Rules::SameKey(stored, asked);
+    }
+};
+
+struct NarrowArea : Rules
+{
+    static bool InArea(Key const& key, SightPoint const& place)
+    {
+        return key.kind == Kind::Area && Near(key.from, place);
+    }
+};
+
+struct AreaAsPlace : Rules
+{
+    static bool SameKey(Key const& stored, Key const& asked)
+    {
+        return Rules::SameKey(stored, asked) || (stored.kind == Kind::Area && InArea(stored, asked.from));
     }
 };
 
@@ -1267,6 +1338,8 @@ int main()
         {"mutant killed: a spot entry refuses only a route's start", Suite<SpotRefusesOnlyRoutes>},
         {"mutant killed: a no_start spot offers a pick", Suite<NoStartRefusesNoPick>},
         {"mutant killed: the reset keeps the entries", Suite<ResetKeeps>},
+        {"mutant killed: the ground given up matches as a place does", Suite<NarrowArea>},
+        {"mutant killed: the ground given up refuses walks", Suite<AreaAsPlace>},
         {"mutant killed: the pick ignores the record", Suite<PickIgnoresRecord>},
         {"mutant killed: the pick ignores a refused spot", Suite<PickIgnoresSpot>},
         {"mutant killed: a local piece writes its link", Suite<LocalPieceLink>},

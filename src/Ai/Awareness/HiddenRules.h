@@ -309,6 +309,7 @@ struct Record
     Occasion occasion = Occasion::Fight;
     Sample last;
     bool noticed = true;          // false: lost neither in sight nor framed; no search, no guard
+    bool fought = false;          // it was on the bot's PvP references while it was watched
     std::uint32_t lostMs = 0;     // when it stopped being perceived, not noticed: last.ms; every end counts from here
     float blindYards = NO_YARDS;  // eyes teach only nearer than this
     std::uint32_t movedMs = 0;    // the places stand at this moment
@@ -731,7 +732,8 @@ inline Change Lose(Memory& memory, EnemyKey key, bool framed, std::uint32_t bot,
     record.level = watch->level;
     record.hide = hide;
     record.last = watch->last;
-    record.occasion = OccasionOf(hide, record.last.healthPct, watch->fought);
+    record.fought = watch->fought;
+    record.occasion = OccasionOf(hide, record.last.healthPct, record.fought);
     record.noticed = saw || framed;
     std::uint32_t const gapMs = nowMs - record.last.ms;
     if (!record.noticed && gapMs >= PLACED_MS)
@@ -871,7 +873,8 @@ inline Change Told(Memory& memory, Call const& call, std::uint32_t bot, std::uin
     record.level = call.level;
     record.hide = HideBy(call.playerClass, 0);
     record.last = {call.x, call.y, call.z, 0.0f, false, 100.0f, call.seenMs};
-    record.occasion = OccasionOf(record.hide, record.last.healthPct, watch && watch->fought);
+    record.fought = watch && watch->fought;
+    record.occasion = OccasionOf(record.hide, record.last.healthPct, record.fought);
     record.lostMs = call.seenMs;
     record.movedMs = call.seenMs;
     record.rng = Seed(bot, call.key, call.seenMs);
@@ -1289,14 +1292,9 @@ struct Best
     float share = 0.0f;  // of the record's places left, those within the radius that the bot thinks of
 };
 
-// The spot for an area of `radius`: the place whose circle holds most of the places of the `intents` largest start
-// shares. Tries at most CANDIDATES_MAX of them; castable(float x, float y) answers range, ground and the line to the
-// spot, and is asked only where a spot would be better than the best so far
-template <class Castable>
-Best BestPlace(Record const& record, float radius, std::uint8_t intents, Castable const& castable)
+// The `intents` largest start shares: the aims the bot thinks of
+inline std::array<bool, INTENTS> ThoughtOf(Record const& record, std::uint8_t intents)
 {
-    if (!record.placed)
-        return {};
     Shares const shares = StartShares(record.occasion);
     std::array<std::size_t, INTENTS> order{};
     for (std::size_t i = 0; i < INTENTS; ++i)
@@ -1306,6 +1304,31 @@ Best BestPlace(Record const& record, float radius, std::uint8_t intents, Castabl
     std::array<bool, INTENTS> thought{};
     for (std::size_t i = 0; i < std::min<std::size_t>(intents, INTENTS); ++i)
         thought[order[i]] = true;
+    return thought;
+}
+
+// The share of the record's places left that lie within `radius` of the spot, as Best::share
+inline float ShareAt(Record const& record, Point spot, float radius, std::uint8_t intents)
+{
+    if (!record.placed)
+        return 0.0f;
+    std::array<bool, INTENTS> const thought = ThoughtOf(record, intents);
+    std::size_t held = 0;
+    for (std::size_t i = 0; i < PLACES; ++i)
+        held += !record.places.gone[i] && thought[static_cast<std::size_t>(record.places.intent[i])] &&
+                YardsBetween(record.places.x[i], record.places.y[i], spot.x, spot.y) < radius;
+    return static_cast<float>(held) / record.left;
+}
+
+// The spot for an area of `radius`: the place whose circle holds most of the places of the `intents` largest start
+// shares. Tries at most CANDIDATES_MAX of them; castable(float x, float y) answers range, ground and the line to the
+// spot, and is asked only where a spot would be better than the best so far
+template <class Castable>
+Best BestPlace(Record const& record, float radius, std::uint8_t intents, Castable const& castable)
+{
+    if (!record.placed)
+        return {};
+    std::array<bool, INTENTS> const thought = ThoughtOf(record, intents);
 
     std::array<Point, PLACES> places;
     std::size_t count = 0;

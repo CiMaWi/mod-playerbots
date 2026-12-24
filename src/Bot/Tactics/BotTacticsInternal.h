@@ -65,6 +65,8 @@ extern std::atomic<uint32> tacticsSeen;
 uint32 NaturalGcdMs(Player* bot, SpellInfo const* info);
 bool StopOwnCastForKickDue(PlayerbotAI* botAI, Player* bot, uint32 ownLeftMs, uint32 nowMs);
 void ObserveOpponents(PlayerbotAI* botAI, Player* bot, bool observe, uint32 nowMs);
+// The bar in the slot is gone: at the bot's check, or as the enemy begins its next cast before that (CastWatch)
+void CloseCastSeen(PlayerbotAI* botAI, Player* bot, Unit const* unit, OpponentMemorySlot const& slot, uint32 nowMs);
 void FeedNaturalTrack(PlayerbotAI* botAI, Player* bot, uint32 nowMs);
 // The definition gives count its default (true); callers in other files pass it.
 void NoteInterruptHoldEnd(PlayerbotAI* botAI, InterruptHoldEnd end, uint32 heldMs, char const* cause, uint32 nowMs,

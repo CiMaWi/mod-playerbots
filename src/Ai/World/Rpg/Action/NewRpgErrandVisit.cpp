@@ -50,6 +50,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
+#include "RuneRules.h"
 #include "SaleInputRules.h"
 #include "SellAction.h"
 #include "Upkeep.h"
@@ -518,6 +519,14 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
         return true;
     }
 
+    // KD4b: the runes at the forge, behind the trainer that may have taught one
+    if (stop.rune)
+    {
+        BankMail::RuneStop(botAI, stop.runesTried, WorldTravel::STOP_JOIN_YARDS + VENDOR_SEARCH_YARDS, stop.rune,
+                           data->visited);
+        return true;
+    }
+
     // The stable part of the stop (WU21c): the stable master stands at the stop; the bot walks into reach and stores
     // its unwanted pet. Once it is stored, the tame of the wanted beast joins the rest of the trip where it adds the
     // fewest yards (WUL11: as the next stop it led the bot past the stops it came for)
@@ -678,6 +687,86 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
     return true;
 }
 
+namespace
+{
+// NQ20: the record of failed attempts keeps the bot from picking the place
+bool PlaceRefused(PlayerbotAI* botAI, WorldPosition const& place)
+{
+    return !FailedAttempts::PickRefusedBy(botAI->GetTravel().Failures(),
+                                          WorldTravel::SightPoint{place.GetMapId(), place.GetPositionX(),
+                                                                  place.GetPositionY(), place.GetPositionZ()},
+                                          getMSTime())
+                .empty();
+}
+
+// A stop with no part left. NQL4a: one whose class trainer went to the ordered trainer is no stop
+bool BareStop(NewRpgInfo::ErrandStop const& stop)
+{
+    return !stop.vendorEntry && !stop.trainerEntry && !stop.mountRank && !stop.tameEntry && !stop.stableEntry &&
+           !stop.guildMasterEntry && stop.turnIns.empty() && !stop.bankBefore && !stop.bankAfter && !stop.guildBank &&
+           !stop.mail && !stop.craft && !stop.rune && !stop.auction;
+}
+}  // namespace
+
+bool NewRpgInternal::PlaceForgeStop(PlayerbotAI* botAI, Planner::PlannerIndexes const& indexes,
+                                    Planner::UpkeepIndex const* index, UpkeepNeeds::Need const* training,
+                                    std::optional<NewRpgInfo::ErrandStop> const& ordered, std::size_t lead,
+                                    std::vector<NewRpgInfo::ErrandStop>& stops)
+{
+    Player* bot = botAI->GetBot();
+    if (!ordered && BankMail::RunesToCast(botAI, bot).empty())
+        return false;
+    NewRpgInfo::ErrandStop forge;
+    if (ordered)
+    {
+        forge = *ordered;
+        auto const teaches = [&](Planner::Service const& spawn)
+        {
+            return Planner::Usable(bot, spawn.factionTemplate, spawn.zoneId) && !SpawnRefused(botAI, spawn) &&
+                   std::any_of(index->trainers.begin(), index->trainers.end(),
+                               [&](Planner::UpkeepTrainer const& trainer)
+                               {
+                                   return trainer.kind == Planner::TrainerKind::Class &&
+                                          trainer.requirement == bot->getClass() &&
+                                          std::binary_search(trainer.entries.begin(), trainer.entries.end(),
+                                                             spawn.entry) &&
+                                          UpkeepNeeds::Teaches(*index, trainer, training->lastSpell);
+                               });
+        };
+        if (index && training)
+            for (Planner::Nearby const& found : indexes.NearestWhere(
+                     Planner::ServiceKind::Trainer, forge.pos.GetMapId(), forge.pos.GetPositionX(),
+                     forge.pos.GetPositionY(), forge.pos.GetPositionZ(), 1, teaches, RuneRules::JOIN_YARDS))
+            {
+                Planner::Service const& spawn = indexes.services[found.index];
+                NewRpgInfo::ErrandStop trainer;
+                trainer.pos = WorldPosition(spawn.mapId, spawn.x, spawn.y, spawn.z);
+                trainer.trainerEntry = spawn.entry;
+                WorldTravel::PutOrderedTrainerFirst(stops, spawn.entry, &trainer, BareStop, lead);
+            }
+    }
+    else
+    {
+        for (auto stop = stops.rbegin(); stop != stops.rend() && !forge.rune; ++stop)
+            for (Planner::Nearby const& found :
+                 indexes.StationNearest(CraftRules::Focus::RUNEFORGE, stop->pos.GetMapId(), stop->pos.GetPositionX(),
+                                        stop->pos.GetPositionY(), stop->pos.GetPositionZ(), 1, RuneRules::JOIN_YARDS))
+            {
+                Planner::Service const& spawn = indexes.services[found.index];
+                forge.pos = WorldPosition(spawn.mapId, spawn.x, spawn.y, spawn.z);
+                forge.rune = !SpawnRefused(botAI, spawn);
+            }
+        if (!forge.rune)
+            return false;
+    }
+    return RuneRules::PlaceForge(stops, forge, ordered.has_value(), lead,
+                                 [&forge](NewRpgInfo::ErrandStop const& stop)
+                                 {
+                                     return stop.pos.GetMapId() == forge.pos.GetMapId() &&
+                                            stop.pos.GetExactDist(forge.pos) <= RuneRules::JOIN_YARDS;
+                                 });
+}
+
 std::optional<NewRpgInfo::ErrandStop> NewRpgInternal::OrderedSpot(PlayerbotAI* botAI,
                                                                   Planner::PlannerIndexes const& indexes,
                                                                   ErrandOrder const& order)
@@ -691,12 +780,17 @@ std::optional<NewRpgInfo::ErrandStop> NewRpgInternal::OrderedSpot(PlayerbotAI* b
         // the record refuses (NQ20) is none
         stop.pos = order.trainerPlace;
         stop.trainerEntry = order.trainer;
-        if (!FailedAttempts::IsPlaceRefused(botAI->GetTravel().Failures(),
-                                            WorldTravel::SightPoint{stop.pos.GetMapId(), stop.pos.GetPositionX(),
-                                                                    stop.pos.GetPositionY(), stop.pos.GetPositionZ()},
-                                            getMSTime())
-                 .empty())
+        if (PlaceRefused(botAI, stop.pos))
             return std::nullopt;
+        return stop;
+    }
+    if (order.forge)
+    {
+        // A plan taken before the runes were cast still names the forge: no trip for a weapon that has its rune
+        if (BankMail::RunesToCast(botAI, botAI->GetBot()).empty() || PlaceRefused(botAI, order.forgePlace))
+            return std::nullopt;
+        stop.pos = order.forgePlace;
+        stop.rune = true;
         return stop;
     }
     if (!order.vendor)
@@ -724,14 +818,7 @@ bool NewRpgInternal::OrderedStop(ErrandOrder const& order, std::optional<NewRpgI
         return false;
     if (order.trainer)
     {
-        // NQL4a: a stop whose class trainer went to the ordered one and that has no other part is no stop
-        auto const bare = [](NewRpgInfo::ErrandStop const& other)
-        {
-            return !other.vendorEntry && !other.trainerEntry && !other.mountRank && !other.tameEntry &&
-                   !other.stableEntry && !other.guildMasterEntry && other.turnIns.empty() && !other.bankBefore &&
-                   !other.bankAfter && !other.guildBank && !other.mail && !other.craft && !other.auction;
-        };
-        return WorldTravel::PutOrderedTrainerFirst(stops, order.trainer, spot ? &*spot : nullptr, bare, lead);
+        return WorldTravel::PutOrderedTrainerFirst(stops, order.trainer, spot ? &*spot : nullptr, BareStop, lead);
     }
     if (!order.vendor)
         return false;
@@ -756,8 +843,8 @@ uint32 NewRpgInternal::SellableSlots(PlayerbotAI* botAI) { return SellAction(bot
 
 bool NewRpgInternal::SpawnRefused(PlayerbotAI* botAI, Planner::Service const& spawn)
 {
-    return !FailedAttempts::IsPlaceRefused(botAI->GetTravel().Failures(),
-                                           WorldTravel::SightPoint{spawn.mapId, spawn.x, spawn.y, spawn.z}, getMSTime())
+    return !FailedAttempts::PickRefusedBy(botAI->GetTravel().Failures(),
+                                          WorldTravel::SightPoint{spawn.mapId, spawn.x, spawn.y, spawn.z}, getMSTime())
                 .empty();
 }
 

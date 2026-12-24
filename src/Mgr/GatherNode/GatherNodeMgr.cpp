@@ -407,7 +407,8 @@ bool GatherNodeMgr::IsVerifiablyDown(Map* map, WorldPosition const& pos, ObjectG
 
 GatherNodeSpawn const* GatherNodeMgr::GetNearestLiveNode(Player* bot,
                                                          std::unordered_set<ObjectGuid::LowType> const& visited,
-                                                         float radius)
+                                                         float radius,
+                                                         std::function<bool(GatherNodeSpawn const&)> const& leaves)
 {
     auto mapItr = _nodes.find(bot->GetMapId());
     if (mapItr == _nodes.end())
@@ -438,7 +439,7 @@ GatherNodeSpawn const* GatherNodeMgr::GetNearestLiveNode(Player* bot,
             if (!map->IsGridLoaded(node.pos.GetPositionX(), node.pos.GetPositionY()))
                 continue;
 
-            if (!FindLiveNode(map, node.spawnId))
+            if (!FindLiveNode(map, node.spawnId) || leaves(node))
                 continue;
 
             nearest = &node;

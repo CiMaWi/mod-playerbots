@@ -18,6 +18,7 @@
 #include "BankMailState.h"
 #include "BattleGroundTactics.h"
 #include "BattlefieldScript.h"
+#include "BotArenaTeams.h"
 #include "BotCircleMgr.h"
 #include "BotEvents.h"
 #include "BotKind.h"
@@ -41,7 +42,6 @@
 #include "DBUpdater.h"
 #include "DangerRules.h"
 #include "DatabaseEnv.h"
-#include "DefensiveTacticStrategy.h"
 #include "DungeonCatalog.h"
 #include "DungeonOffer.h"
 #include "DungeonRunMgr.h"
@@ -50,11 +50,9 @@
 #include "EncounterBook.h"
 #include "EnemyPicture.h"
 #include "FlightMap.h"
-#include "FocusStrategy.h"
 #include "FriendMgr.h"
 #include "GatherLive.h"
 #include "GatherNodeMgr.h"
-#include "GatherPassBy.h"
 #include "GlobalScript.h"
 #include "GlyphReader.h"
 #include "GroupPlaces.h"
@@ -64,8 +62,10 @@
 #include "GuildTaskMgr.h"
 #include "HiddenMemory.h"
 #include "ItemUseIndex.h"
+#include "KeptTeams.h"
 #include "LabCopies.h"
 #include "LadderMgr.h"
+#include "LadderTeams.h"
 #include "LoadoutBuy.h"
 #include "LoadoutStore.h"
 #include "LoadoutSwap.h"
@@ -91,7 +91,8 @@
 #include "PlayerbotWorldThreadProcessor.h"
 #include "PlayerbotsDatabase.h"
 #include "PlayerbotsRequiredTables.h"
-#include "PvpGearMgr.h"
+#include "PvpCatalogue.h"
+#include "PvpTestShop.h"
 #include "PvpKeep.h"
 #include "PvpTest.h"
 #include "PvpTestUtil.h"
@@ -103,8 +104,8 @@
 #include "Scene.h"
 #include "ScriptMgr.h"
 #include "ServerScript.h"
-#include "SidePlan.h"
 #include "SessionScript.h"
+#include "SidePlan.h"
 #include "Stage.h"
 #include "StallLog.h"
 #include "Steering.h"
@@ -112,7 +113,9 @@
 #include "TestOrders.h"
 #include "TestPlayer.h"
 #include "TravelGraph.h"
+#include "UnitScript.h"
 #include "UnreachedSpawns.h"
+#include "WarWatch.h"
 #include "WorldLogBotState.h"
 #include "WorldLogWriter.h"
 #include "WorldScript.h"
@@ -427,6 +430,15 @@ public:
     }
 };
 
+class PlayerbotsUnitScript : public UnitScript
+{
+public:
+    PlayerbotsUnitScript() : UnitScript("PlayerbotsUnitScript", true, {UNITHOOK_ON_AURA_APPLY}) {}
+
+    // The unit's map thread, every aura of every unit: the callee filters first
+    void OnAuraApply(Unit* unit, Aura* aura) override { HiddenMemory::NoteAura(unit, aura); }
+};
+
 class PlayerbotsPlayerScript : public PlayerScript
 {
 public:
@@ -477,11 +489,9 @@ public:
         BotProfessionMgr::NoteSkillChange(player, skillId, value, newValue);
     }
 
-    // The caster's map thread, every cast of every player: each part filters first. G5d: a bot's self or partner
-    // defensive (tactics.defSelf/defPartner bookkeeping); G5e: the kick memory and kicksBaited.
+    // The caster's map thread, every cast of every player: each part filters first
     void OnPlayerSpellCast(Player* player, Spell* spell, bool /*skipCheck*/) override
     {
-        NoteDefensiveCast(player, spell);
         // G5e: a kick seen used (the kick memory of the bots that see it, tactics.kicksBaited)
         NoteFakeKickCast(player, spell);
         // awareness-4 AU60d: a kiting step's cast went off (Steer `kite end`)
@@ -580,9 +590,6 @@ public:
 
         // G0j-b: a lab copy logged out by another path than LogoutPlayerBot, before the logout's save
         LabCopyMgr::Instance().OnLogout(player);
-        // Economy EC9b: a pet held at a kill on the way is saved with its own react state
-        if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player))
-            GatherPassBy::FreeWayPet(botAI);
         LoadoutStore::OnLogout(player);  // WLO4: its stored Items are freed, their rows stay
         // WLO6b: its PvP buy picks are dropped
         Loadout::ForgetBuyPick(player->GetGUID().GetCounter());
@@ -1109,9 +1116,10 @@ public:
         BotStores::RegisterForget("guild book", [](uint32 guid) { GuildBook::Instance().ForgetBot(guid); });
         // What the bots took from their guild's bank: one query; registers its forget
         GuildBankStore::Load();
-        PvpGearMgr::Instance().Load();  // Catalogue from the PvP vendors (the loadouts are memory only)
+        PvpCatalogue::Instance().Load();
+        PvpTestShop::Instance().Load();  // reads the catalogue
         LoadoutStore::Load();  // The loadout store (WLO4): one query, before any bot logs in; registers its forget
-        BotStores::RegisterForget("pvp gear", [](uint32 guid) { PvpGearMgr::Instance().ForgetBot(guid); });
+        BotStores::RegisterForget("pvp gear", [](uint32 guid) { PvpTestShop::Instance().ForgetBot(guid); });
         Awareness::LoadGraveSides();  // AW38a: which side may use each grave, one query before any bot dies
         BotProfessionMgr::instance().Load();  // One query for all rows, before any bot logs in; registers its forget
         EarnFeed::Load();                     // The bots' income records (economy EC4): the same
@@ -1212,14 +1220,19 @@ public:
                          });
             // Opt-in; bot arena team rosters, every UpdateSeconds
             TimeHookCall("WorldHook ArenaTeamFormation", [diff] { ArenaTeamFormation::Instance().Update(diff); });
+            // Wintergrasp: a timer add; once a second its invitations and the plans of its sides
+            TimeHookCall("WorldHook War", [diff] { WarWatch::Update(diff); });
             // Opt-in PvP test jobs; returns at once when none runs
             TimeHookCall("WorldHook PvpTest", [diff] { PvpTestMgr::Instance().Update(diff); });
             // Opt-in arena team moves; returns at once when none is pending
             TimeHookCall("WorldHook Ladder", [diff] { LadderMgr::Instance().Update(diff); });
+            TimeHookCall("WorldHook LadderTeams", [diff] { LadderTeams::Instance().Update(diff); });
+            // Main: whole ladder teams kept online; returns at once with any other role
+            TimeHookCall("WorldHook KeptTeams", [diff] { KeptTeams::Instance().Update(diff); });
             // Opt-in answers to real players' arena queues; idle without one
             TimeHookCall("WorldHook Matchmaker", [diff] { Matchmaker::Instance().Update(diff); });
             // Deferred PvP gear unwears, opt-in buying; returns at once when idle
-            TimeHookCall("WorldHook PvpGear", [diff] { PvpGearMgr::Instance().Update(diff); });
+            TimeHookCall("WorldHook PvpGear", [diff] { PvpTestShop::Instance().Update(diff); });
             // Queued world-thread operations (arena group formation, PvP gear swaps, ...)
             TimeHookCall("WorldHook Operations", [diff] { PlayerbotWorldThreadProcessor::instance().Update(diff); });
             // Grown skills for logged-in bots outside a fight; returns at once when none is queued
@@ -1311,6 +1324,9 @@ public:
         }
 
         BGTactics::SetBotStrategies(bg->GetInstanceID(), data);
+        // Rounds against the old play spread by these draws
+        LOG_INFO("playerbots", "Battleground {} instance {}: old play's strategy alliance {}, horde {}", uint32(bgType),
+                 bg->GetInstanceID(), data.allianceStrategy, data.hordeStrategy);
     }
 
     // World thread, after all maps
@@ -1337,16 +1353,16 @@ public:
     {
         SidePlans::End(bg->GetInstanceID());
         BGTactics::ClearBotStrategies(bg->GetInstanceID());
-        FocusClearArenaMarks(bg);          // Map thread: the team plan's skull and moon go
         MatchLog::OnEnd(bg, winnerTeam);   // Map thread: an arena's record
-        PvpGearMgr::QueueMatchEnd(bg);     // Map thread: a rated arena's players get a buy check on the world thread
+        BotArenaTeams::QueueMatchEnd(bg, winnerTeam);  // Map thread: the bots' losses in their arena teams
+        PvpTestShop::QueueMatchEnd(bg);     // Map thread: a rated arena's players get a buy check on the world thread
         BotProfileMgr::QueueMatchEnd(bg);  // Map thread: the bots' skill growth (Playerbots.Skill.Growth.Enable)
     }
 
     // Map thread: the PvP build and set go on (queued to the world thread)
     void OnBattlegroundAddPlayer(Battleground* /*bg*/, Player* player) override
     {
-        PvpGearMgr::QueueGrant(player);  // loadouts WLO7: a ladder bot's set 1 on a test server, before the swap
+        PvpTestShop::QueueGrant(player);  // loadouts WLO7: a ladder bot's set 1 on a test server, before the swap
         Loadout::QueueConverge(player);  // loadouts WLO3: the PvP build and set, before the gates open
     }
 
@@ -1368,7 +1384,6 @@ public:
 void AddPlayerbotsSecureLoginScripts();
 void AddPlayerbotsSelfBotAfkScripts();
 void AddPvpTestFightScripts();
-void AddGhostWaitScripts();
 void AddWorldPvpScripts();
 void AddCcTacticScripts(bool harness);
 void AddItemUsableScripts();
@@ -1399,6 +1414,7 @@ void AddPlayerbotsScripts()
     new PlayerbotsBattlefieldScript();
     new PlayerbotsDatabaseScript();
     new PlayerbotsPlayerScript();
+    new PlayerbotsUnitScript();
     new PlayerbotsMiscScript();
     new PlayerbotsServerScript();
     new PlayerbotsSessionScript();
@@ -1416,7 +1432,6 @@ void AddPlayerbotsScripts()
     if (pvpTestHooks)
         AddPvpTestFightScripts();
     AddWorldPvpScripts();
-    AddGhostWaitScripts();
     AddCcTacticScripts(pvpTestHooks);
     AddBotEventScripts();
     AddItemUsableScripts();

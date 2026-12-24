@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -19,13 +20,18 @@
 #include "Battleground.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
+#include "CastPayNow.h"
 #include "CcState.h"
 #include "CombatTarget.h"
 #include "ControlAuras.h"
-#include "FocusState.h"
+#include "ControlChoice.h"
+#include "EnemyPicture.h"
+#include "FocusBasics.h"
 #include "GenericSpellActions.h"
 #include "Group.h"
+#include "GroupClaimsBot.h"
 #include "Pet.h"
+#include "PetRules.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -35,6 +41,7 @@
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Steering.h"
 #include "Timer.h"
 #include "Tune.h"
 
@@ -53,17 +60,17 @@ constexpr float CcRetargetRelevance = ACTION_HIGH + 28.0f;
 
 // The hold rows' old crowd-control actions (mage, druid, warlock, hunter). The priest's Shackle Undead and the
 // paladin's Turn Evil hold by the same rule and are not muted (CF.162); the paladin's Repentance is the tactic's too.
-// Other rogue, paladin and priest CC (blind, sap, hammer of justice, psychic scream, ...) belong to class rotations and
-// stay; "team cc" casts them on the CC target.
-// G4d fix: Action::getName() is the action's own name, not its creator's name. The CastCrowdControlSpellAction
-// classes (CastPolymorphAction, CastCycloneCcAction, CastHibernateCcAction, CastEntanglingRootsCcAction,
-// CastFearOnCcAction, CastBanishOnCcAction) are named by their spell; the hunter's CastScareBeastCcAction (CFK6:
-// named by its spell, as its plain sibling) "scare beast" and CastFreezingTrap (made by both "freezing trap" and
-// "freezing trap on cc") "freezing trap".
-// The druid's plain CastHibernateAction and CastEntanglingRootsAction (balance, kiting) share the spell names of the
-// cc ones but are no CastCrowdControlSpellAction: they stay (CcOldActionName, IsOldCcAction)
-constexpr std::array<std::string_view, 7> OldCcSpellActions = {"polymorph", "cyclone", "hibernate", "entangling roots",
-                                                               "fear",      "banish",  "repentance"};
+// Other rogue, paladin and priest CC (the plain blind and gouge, sap, hammer of justice, psychic scream, ...) belong to
+// class rotations and stay; "team cc" casts them on the CC target.
+// G4d fix: Action::getName() is the action's own name, not its creator's name. The CastCrowdControlSpellAction classes
+// (CastPolymorphAction, CastCycloneCcAction, CastHibernateCcAction, CastEntanglingRootsCcAction, CastFearOnCcAction,
+// CastBanishOnCcAction, CastBlindCcAction, CastGougeCcAction) are named by their spell; the hunter's
+// CastScareBeastCcAction (CFK6: named by its spell, as its plain sibling) "scare beast" and CastFreezingTrap (made by
+// both "freezing trap" and "freezing trap on cc") "freezing trap".
+// The druid's plain CastHibernateAction and CastEntanglingRootsAction (balance, kiting) share the spell names of the cc
+// ones but are no CastCrowdControlSpellAction: they stay (CcOldActionName, IsOldCcAction)
+constexpr std::array<std::string_view, 9> OldCcSpellActions = {
+    "polymorph", "cyclone", "hibernate", "entangling roots", "fear", "banish", "repentance", "blind", "gouge"};
 constexpr std::array<std::string_view, 2> OldCcOtherActions = {"scare beast", "freezing trap"};
 
 // Known at the bot's skill (the gate's KnownFrom; full ability knows every tactic), whatever this window's use roll
@@ -138,12 +145,21 @@ void CcRefreshTable(Player* bot, CcBotState& state, uint32 nowMs)
     state.TableBuiltMs = nowMs;
 }
 
+// The form test as Spell::CheckCast makes it: an aura may lift it (metamorphosis for the warlock's controls)
+bool CcFormTakes(Player const* bot, SpellInfo const* info)
+{
+    for (AuraEffect const* const ignore : bot->GetAuraEffectsByType(SPELL_AURA_MOD_IGNORE_SHAPESHIFT))
+        if (ignore->IsAffectedOnSpell(info))
+            return true;
+
+    return info->CheckShapeshift(bot->GetShapeshiftForm()) == SPELL_CAST_OK;
+}
+
 // The rows the bot can start now: known, off cooldown, not waiting after a failed cast, a finisher with combo points
-// on some target (comboMask; CcComboRowsOn keeps it only with points on the CC target), a spell with Stances only in a
-// form the core accepts (G4d: bash in bear form, maim in cat form; the bot does not shift for a CC, and a failed cast
-// would back the row off). The test holds for every such row: sap and cheap shot need stealth (PickCc's NeedsStealth
-// already asked for it; Shadow Dance's IGNORE_SHAPESHIFT is not honoured), hibernate is not ready in a feral form;
-// psychic scream and shackle undead carry ALLOW_WHILE_NOT_SHAPESHIFTED and stay ready
+// on some target (comboMask; CcComboRowsOn keeps it only with points on the CC target), a spell it can pay now and the
+// core takes in the bot's form (CcFormTakes: bash in bear form, maim in cat form; a refused cast would back the row
+// off). A druid does not leave the tree of life for a control: measured, it heals less by more than the control is
+// worth
 CcRowMask CcReadyRows(Player* bot, CcBotState& state, uint32 nowMs, CcRowMask& comboMask)
 {
     comboMask = 0;
@@ -159,7 +175,7 @@ CcRowMask CcReadyRows(Player* bot, CcBotState& state, uint32 nowMs, CcRowMask& c
             continue;
 
         SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
-        if (!info || (info->Stances && info->CheckShapeshift(bot->GetShapeshiftForm()) != SPELL_CAST_OK))
+        if (!info || !CcFormTakes(bot, info) || !CanPayNow(bot, info))
             continue;
 
         if (info->NeedsComboPoints())
@@ -241,25 +257,194 @@ float CcLongestReach(CcBotState const& state, CcRowMask ready)
     return reach;
 }
 
-// The team's CC target: the moon in an arena (DT.1: the group's icon; none while it is set but out of reach; onMoon);
-// otherwise the strongest enemy (highest max health, a player or player-controlled) of "fight enemies" within the
-// longest ready reach other than the bot's own target and the skull, kept CC_TARGET_KEEP_MS
-Unit* CcFindTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, uint32 nowMs, float reach, bool& onMoon)
+// The rows of CC_OPTIONS a unit may get for its use: the own target only a stun or a horror
+CcRowMask CcRowsFor(CcRowMask rows, ControlChoice::Use use)
 {
-    onMoon = false;
-    Group* const group = bot->GetGroup();
-    if (group && botAI->GetTacticContext() == TacticContext::Arena)
+    if (use != ControlChoice::Use::Stay)
+        return rows;
+
+    for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
+        if (CC_OPTIONS[index].Kind != CcKind::Stun && CC_OPTIONS[index].Kind != CcKind::Horror)
+            rows &= ~CcOptionBit(index);
+    return rows;
+}
+
+// Without the rows the unit is immune to now (a stun into Bladestorm) and those that need its face while it looks away
+// (Gouge): such a cast is refused, and the target would stand in the way of another one
+CcRowMask CcRowsThatTake(CcRowMask rows, Player* bot, CcBotState const& state, Unit* unit)
+{
+    for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
     {
-        ObjectGuid const moon = group->GetTargetIcon(FOCUS_ICON_MOON);
-        if (!moon.IsEmpty())
-        {
-            Unit* const unit = botAI->GetUnit(moon);
-            bool const valid = unit && unit->IsInMap(bot) && unit->IsAlive() && bot->IsValidAttackTarget(unit);
-            onMoon = valid;
-            return valid ? unit : nullptr;
-        }
+        if (!(rows & CcOptionBit(index)))
+            continue;
+
+        SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
+        SpellInfo const* const aura = sSpellMgr->GetSpellInfo(state.Spells[index].AuraSpellId);
+        if (!info || unit->IsImmunedToSpell(info) || (aura && unit->IsImmunedToSpell(aura)) ||
+            (info->HasAttribute(SPELL_ATTR0_CU_REQ_TARGET_FACING_CASTER) &&
+             !unit->HasInArc(static_cast<float>(M_PI), bot)))
+            rows &= ~CcOptionBit(index);
+    }
+    return rows;
+}
+
+// What PickCc asks about the unit itself
+CcPickInput CcInputFor(Player* bot, CcBotState const& state, CcParams const& params, Unit* target, CcRowMask ready,
+                       uint32 nowMs)
+{
+    CcPickInput input;
+    input.ReadyMask = ready;
+    input.TargetIsPlayer = target->IsPlayer();
+    input.DrAsPlayer = target->GetCharmerOrOwnerPlayerOrPlayerItself() != nullptr;
+    input.CreatureType = static_cast<uint8>(target->GetCreatureType());
+    input.DistanceYards = bot->GetDistance(target);
+    input.Stealthed = bot->HasStealthAura();
+    input.TargetInCombat = target->IsInCombat();
+    input.Rooted = target->HasUnitState(UNIT_STATE_ROOT);
+    if (params.DrAware)
+        input.Levels = state.Memory.Levels(target->GetGUID().GetRawValue(), nowMs);
+    return input;
+}
+
+// The bot leaves a row alone for so long, and those that wait already until the later end
+void CcWaitRow(CcBotState& state, int8 row, uint32 waitMs)
+{
+    uint32 const untilMs = getMSTime() + waitMs;
+    if (!state.FailedMask || FocusBefore(state.FailedUntilMs, untilMs))
+        state.FailedUntilMs = untilMs;
+    state.FailedMask |= CcOptionBit(static_cast<uint8>(row));
+}
+
+// The control target and what it may get
+struct CcTargetPick
+{
+    Unit* unit = nullptr;
+    ControlChoice::Use use = ControlChoice::Use::Any;
+    bool onMoon = false;
+};
+
+// An enemy player that is not held and may have an interrupt ready, as far as the bot knows, is near enough for it
+bool CcCastStopped(PlayerbotAI* botAI, Player* bot)
+{
+    for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("fight enemies")->Get())
+    {
+        Unit* const unit = botAI->GetUnit(guid);
+        if (unit && unit->IsPlayer() && unit->IsInMap(bot) && unit->IsAlive() &&
+            bot->GetDistance(unit) <= ControlChoice::InterruptYards(unit->getClass()) && !CcUnitControlled(unit) &&
+            EnemyPicture::Foresee(botAI, unit, {EnemyPictureRules::Interrupt, 0}).chance >=
+                EnemyPictureRules::Chance::Expected)
+            return true;
+    }
+    return false;
+}
+
+// Of the rows those without a cast time now
+CcRowMask CcInstantRows(Player* bot, CcBotState const& state, CcRowMask rows)
+{
+    for (uint8 row = 0; row < CC_OPTION_COUNT; ++row)
+        if ((rows & CcOptionBit(row)) && CcCastMsNow(bot, state, static_cast<int8>(row)))
+            rows &= ~CcOptionBit(row);
+    return rows;
+}
+
+// The enemy player ControlChoice.h picks among "fight enemies", by what the bot sees of them. A target other than the
+// bot's own is kept CC_TARGET_KEEP_MS. With `farther` it is a wish: the bot would walk so many yards for it and into
+// its sight
+CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, CcParams const& params,
+                            CcRowMask comboMask, uint32 nowMs, std::optional<float> farther = std::nullopt)
+{
+    Group* const group = bot->GetGroup();
+    ObjectGuid const skull = group ? group->GetTargetIcon(FOCUS_ICON_SKULL) : ObjectGuid::Empty;
+    Unit* const current = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
+    // A rogue's combo points decide between a stun and damage: that is a rule of its class (class matchups)
+    bool const stunsOwn = bot->getClass() != CLASS_ROGUE && Tune::Value(botAI, Tune::Key::CcStun, true);
+    bool const sparesDamaged = botAI->TacticEnabledHere(TacticId::OwnCc) && !CcBreaksOwnNow(botAI, state, nowMs);
+    std::vector<Player*> const mates = ReachRule::MembersInReach(bot);
+
+    std::vector<Unit*> units;
+    std::vector<ControlChoice::Enemy> enemies;
+    std::size_t kept = ControlChoice::Choice::NONE;
+    for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("fight enemies")->Get())
+    {
+        Unit* const unit = botAI->GetUnit(guid);
+        if (!unit || !unit->IsPlayer() || !unit->IsInMap(bot) || !unit->IsAlive())
+            continue;
+
+        EnemyPictureRules::Style const style = EnemyPicture::StyleOf(botAI, unit);
+        ControlChoice::Enemy enemy;
+        enemy.healer = style == EnemyPictureRules::Style::Healer;
+        enemy.ranged = style == EnemyPictureRules::Style::Ranged;
+        enemy.casting = EnemyPicture::RunningCast(botAI, unit).info != nullptr;
+        enemy.ownTarget = unit == current;
+        for (Player* const mate : mates)
+            enemy.mateOn = enemy.mateOn || (sparesDamaged && mate != bot && mate->GetTarget() == guid);
+        enemy.teamDot = sparesDamaged && CcTeamDotOn(unit, bot);
+        enemy.held = CcUnitControlled(unit);
+        enemy.claimed = GroupClaims::SeenControl(botAI, unit).claimed || CcTeamCastingCcAt(bot, guid);
+        enemy.leftAlone = enemy.ownTarget ? !stunsOwn : guid == skull;
+        enemy.healthPct = static_cast<uint8>(unit->GetHealthPct());
+        if (guid == state.CcTarget && FocusBefore(nowMs, state.CcTargetUntilMs))
+            kept = enemies.size();
+        units.push_back(unit);
+        enemies.push_back(enemy);
     }
 
+    auto const lands = [&](std::size_t index, ControlChoice::Use use)
+    {
+        Unit* const unit = units[index];
+        CcRowMask const usable = CcRowsFor(CcComboRowsOn(bot, state, state.ReadyMask, comboMask, unit), use);
+        CcRowMask const rows = CcRowsThatTake(usable, bot, state, unit);
+        if (!rows || CcImmuneAll(unit))
+            return false;
+
+        CcPickInput input = CcInputFor(bot, state, params, unit, rows, nowMs);
+        input.TeamDotOn = use == ControlChoice::Use::Solid;
+        input.DistanceYards = std::max(0.0f, input.DistanceYards - farther.value_or(0.0f));
+        return PickCc(input, state.Spells, params) != CC_NO_ROW && (farther || Steering::SeesToAct(bot, unit));
+    };
+    ControlChoice::Choice const choice = ControlChoice::Choose(enemies, kept, lands);
+    if (choice.job == ControlChoice::Job::Kill)
+    {
+        if (state.CcTarget == units[choice.index]->GetGUID())
+            state.CcTarget = ObjectGuid::Empty;
+    }
+    else if (choice.index != kept || kept == ControlChoice::Choice::NONE)
+    {
+        state.CcTarget = ObjectGuid::Empty;
+        if (choice.index != ControlChoice::Choice::NONE)
+        {
+            state.CcTarget = units[choice.index]->GetGUID();
+            state.CcTargetUntilMs = nowMs + CC_TARGET_KEEP_MS;
+        }
+    }
+    if (choice.index == ControlChoice::Choice::NONE)
+        return {};
+    return CcTargetPick{units[choice.index], ControlChoice::UseOf(enemies[choice.index]), false};
+}
+
+// The team's CC target of the plan: the moon in an arena (DT.1: the group's icon). False without one; a moon that is
+// set but out of reach is true with no unit
+bool CcMoonTarget(PlayerbotAI* botAI, Player* bot, CcTargetPick& pick)
+{
+    Group* const group = bot->GetGroup();
+    if (!group || botAI->GetTacticContext() != TacticContext::Arena)
+        return false;
+
+    ObjectGuid const moon = group->GetTargetIcon(FOCUS_ICON_MOON);
+    if (moon.IsEmpty())
+        return false;
+
+    Unit* const unit = botAI->GetUnit(moon);
+    pick.onMoon = unit && unit->IsInMap(bot) && unit->IsAlive() && bot->IsValidAttackTarget(unit);
+    pick.unit = pick.onMoon ? unit : nullptr;
+    return true;
+}
+
+// cc.choice 0: the strongest enemy (highest max health, a player or player-controlled) of "fight enemies" within the
+// longest ready reach other than the bot's own target and the skull, kept CC_TARGET_KEEP_MS
+Unit* CcStrongestTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, uint32 nowMs, float reach)
+{
+    Group* const group = bot->GetGroup();
     ObjectGuid const skull = group ? group->GetTargetIcon(FOCUS_ICON_SKULL) : ObjectGuid::Empty;
     Unit* const current = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
     ObjectGuid const own = current ? current->GetGUID() : ObjectGuid::Empty;
@@ -501,12 +686,13 @@ private:
 
 // G4c-b pet call-off (Avoid.PetCallOffEnable): the bot's pets and guardians stop attacking, and stop a cast at, an
 // enemy the bot keeps out (at the list's refresh, on the bot's own update)
-void CcCallOffPets(Player* bot, CcBotState& state)
+void CcCallOffPets(PlayerbotAI* botAI, CcBotState& state)
 {
     auto const held = [&](ObjectGuid const& guid)
     {
         return !guid.IsEmpty() && std::find(state.Excluded.begin(), state.Excluded.end(), guid) != state.Excluded.end();
     };
+    Player* const bot = botAI->GetBot();
     for (Unit* const controlled : bot->m_Controlled)
     {
         if (!controlled || !controlled->IsInMap(bot))
@@ -528,7 +714,10 @@ void CcCallOffPets(Player* bot, CcBotState& state)
         }
 
         if (calledOff)
+        {
             ++state.PetCallOffs;
+            botAI->GetAiObjectContext()->GetValue<PetRules::SentOrder>("pet attack order")->Reset();
+        }
     }
 }
 }  // namespace
@@ -651,7 +840,8 @@ std::vector<ObjectGuid> const& CcOwnExclusions(PlayerbotAI* botAI)
 {
     CcBotState& state = botAI->GetTactics().GetCcState();
     uint32 const nowMs = getMSTime();
-    if (FocusBefore(nowMs, state.ExcludedUntilMs))
+    // 0: no moment stored; to FocusBefore it lies ahead once the server has run for 24.9 days
+    if (state.ExcludedUntilMs && FocusBefore(nowMs, state.ExcludedUntilMs))
         return state.Excluded;
 
     state.ExcludedUntilMs = nowMs + CC_EXCLUDE_REFRESH_MS;
@@ -706,7 +896,7 @@ std::vector<ObjectGuid> const& CcOwnExclusions(PlayerbotAI* botAI)
             consider(victim ? victim->GetGUID() : ObjectGuid::Empty);
         }
 
-        CcCallOffPets(bot, state);
+        CcCallOffPets(botAI, state);
     }
 
     return state.Excluded;
@@ -735,7 +925,7 @@ bool CcRetargetAction::Execute(Event /*event*/)
         return false;
 
     ObjectGuid const guid = current->GetGUID();
-    for (CurrentSpellTypes const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+    for (CurrentSpellTypes const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL, CURRENT_AUTOREPEAT_SPELL})
     {
         Spell* const spell = bot->GetCurrentSpell(type);
         if (spell && spell->m_targets.GetUnitTargetGUID() == guid)
@@ -748,6 +938,7 @@ bool CcRetargetAction::Execute(Event /*event*/)
     Pet* const pet = bot->GetPet();
     if (pet && pet->GetVictim() == current)
         pet->AttackStop();
+    context->GetValue<PetRules::SentOrder>("pet attack order")->Reset();
 
     context->GetValue<Unit*>("current target")->Set(nullptr);
     bot->SetSelection(ObjectGuid::Empty);
@@ -764,7 +955,7 @@ bool CcReadyTrigger::IsActive()
 
     CcBotState& state = botAI->GetTactics().GetCcState();
     uint32 const nowMs = getMSTime();
-    if (FocusBefore(nowMs, state.PickUntilMs))
+    if (state.PickUntilMs && FocusBefore(nowMs, state.PickUntilMs))
         return state.PickRow != CC_NO_ROW;
 
     state.PickUntilMs = nowMs + CC_READY_REFRESH_MS;
@@ -772,11 +963,12 @@ bool CcReadyTrigger::IsActive()
     state.PickIsChain = false;
     Player* const bot = botAI->GetBot();
     bool const guarding = state.ChainGuardUntilMs && FocusBefore(nowMs, state.ChainGuardUntilMs);
-    if (!bot->IsAlive() || bot->IsNonMeleeSpellCast(false) || !botAI->GetTactics().TacticActive(TacticId::Cc))
+    if (!bot->IsAlive() || bot->IsNonMeleeSpellCast(false, false, true) ||
+        !botAI->GetTactics().TacticActive(TacticId::Cc))
     {
         // G4c-d F4: a cast of the bot's own still running at the chain's moment delays the chain (counted at its
         // landing, tactics.chainBusy); the guard stays while it runs
-        if (guarding && bot->IsAlive() && bot->IsNonMeleeSpellCast(false))
+        if (guarding && bot->IsAlive() && bot->IsNonMeleeSpellCast(false, false, true))
         {
             state.ChainGuardUntilMs = nowMs + CC_CHAIN_GUARD_KEEP_MS;
             if (!FocusBefore(nowMs, state.ChainDueAtMs))
@@ -790,10 +982,33 @@ bool CcReadyTrigger::IsActive()
     CcRefreshTable(bot, state, nowMs);
     CcRowMask comboMask = 0;
     CcRowMask ready = CcReadyRows(bot, state, nowMs, comboMask);
+    // On the move only what goes at once; a wait that has begun goes on
+    if (ready && bot->isMoving())
+    {
+        ready = CcInstantRows(bot, state, ready);
+        if (!ready)
+            return false;
+    }
+    // Under an enemy's interrupt too: a stopped cast locks the school out
+    if (ready && CcCastStopped(botAI, bot))
+        ready = CcInstantRows(bot, state, ready);
     state.ReadyMask = ready;
-    bool onMoon = false;
-    Unit* const ccTarget =
-        ready ? CcFindTarget(botAI, bot, state, nowMs, CcLongestReach(state, ready), onMoon) : nullptr;
+    CcConfig const& config = sPlayerbotAIConfig.TacticCc;
+    bool const chosen = Tune::Value(botAI, Tune::Key::CcChoice, true);
+    CcParams params = state.Params;
+    if (chosen)
+        params.MinExpectedMs = std::min(params.MinExpectedMs, CC_WORTH_MS);
+    bool const chains = params.Chains && config.CcChainEnable != 0;
+    CcTargetPick pick;
+    if (ready && !CcMoonTarget(botAI, bot, pick))
+    {
+        if (chosen)
+            pick = CcChooseTarget(botAI, bot, state, params, comboMask, nowMs);
+        else
+            pick.unit = CcStrongestTarget(botAI, bot, state, nowMs, CcLongestReach(state, ready));
+    }
+    Unit* const ccTarget = pick.unit;
+    bool const onMoon = pick.onMoon;
     if (!ccTarget)
     {
         state.ReadySinceMs = 0;
@@ -801,21 +1016,23 @@ bool CcReadyTrigger::IsActive()
     }
 
     // A wrong-target window: the CC goes on the bot's own target instead (whoever is near; low skill)
-    CcParams const& params = state.Params;
     Unit* const current = AI_VALUE(Unit*, "current target");
     Unit* target = ccTarget;
     if (CcWrongTarget(params, bot->GetGUID().GetCounter(), nowMs) && current && current != ccTarget &&
         current->IsAlive() && bot->IsValidAttackTarget(current))
+    {
         target = current;
+        pick.use = ControlChoice::Use::Any;
+    }
 
     // No CC on a target immune to all (cyclone, banish, a bubble); a root on it is seen in PickCc (no root on top,
     // the loss-of-control rows still go). G4c-d F1: a chaining bot goes on through its team's own cyclone (nothing
     // else keeps the target immune) and lands just after its end.
-    ready = CcComboRowsOn(bot, state, ready, comboMask, target);
-    CcConfig const& config = sPlayerbotAIConfig.TacticCc;
-    bool const chains = params.Chains && config.CcChainEnable != 0;
+    ready = CcRowsFor(CcComboRowsOn(bot, state, ready, comboMask, target), pick.use);
     bool const immuneAll = CcImmuneAll(target);
     bool const throughCyclone = immuneAll && chains && CcImmuneOnlyByCyclone(target);
+    if (chosen && !onMoon)
+        ready = CcRowsThatTake(ready, bot, state, target);
     if (!ready || (immuneAll && !throughCyclone) || CcTeamBehind(bot, params))
     {
         state.ReadySinceMs = 0;
@@ -860,34 +1077,27 @@ bool CcReadyTrigger::IsActive()
     if (chains)
         view.PartnerCastPending = CcTeamCastingCcAt(bot, target->GetGUID());
 
-    // A patient bot holds a ready CC for the kill window: its own target low; a chain under way is not held
+    // A patient bot holds a ready CC for the kill window: its own target low; a chain under way is not held, nor what
+    // helps to kill the own target itself
     if (!state.ReadySinceMs)
         state.ReadySinceMs = nowMs;
 
     bool const killWindow =
         current && current != target && current->IsAlive() && current->GetHealthPct() <= CC_KILL_WINDOW_PCT;
-    if ((!view.AuraOnTarget && CcHolds(params, nowMs - state.ReadySinceMs, killWindow)) || CcHealerNeeded(bot))
+    bool const holdable = !view.AuraOnTarget && pick.use != ControlChoice::Use::Stay;
+    if ((holdable && CcHolds(params, nowMs - state.ReadySinceMs, killWindow)) || CcHealerNeeded(bot))
         return false;
 
-    CcPickInput input;
-    input.ReadyMask = ready;
-    input.TargetIsPlayer = target->IsPlayer();
-    input.DrAsPlayer = target->GetCharmerOrOwnerPlayerOrPlayerItself() != nullptr;
-    input.CreatureType = static_cast<uint8>(target->GetCreatureType());
-    input.DistanceYards = bot->GetDistance(target);
-    input.Stealthed = bot->HasStealthAura();
-    input.TargetInCombat = target->IsInCombat();
-    input.Rooted = target->HasUnitState(UNIT_STATE_ROOT);
+    CcPickInput input = CcInputFor(bot, state, params, target, ready, nowMs);
     // A chain adds control only (G4c-a review NOTE 1: a root's damage would break the team's CC and control nothing)
     input.ControlOnly = (onMoon && target == ccTarget) || view.AuraOnTarget;
     input.ActiveGroup = activeGroup;
     // G4c-b DotGuard: no CC that damage breaks on a target the team's periodic damage hits (a bot that keeps its
     // team's CC); G6d-a: not for a class of Avoid.DotGuardExemptClasses
     input.TeamDotOn =
-        config.AvoidDotGuardEnable && !CcGuardExempt(config.AvoidDotGuardExemptClasses, bot->getClass()) &&
-        botAI->TacticEnabledHere(TacticId::OwnCc) && !CcBreaksOwnNow(botAI, state, nowMs) && CcTeamDotOn(target, bot);
-    if (params.DrAware)
-        input.Levels = state.Memory.Levels(target->GetGUID().GetRawValue(), nowMs);
+        pick.use == ControlChoice::Use::Solid ||
+        (config.AvoidDotGuardEnable && !CcGuardExempt(config.AvoidDotGuardExemptClasses, bot->getClass()) &&
+         botAI->TacticEnabledHere(TacticId::OwnCc) && !CcBreaksOwnNow(botAI, state, nowMs) && CcTeamDotOn(target, bot));
 
     // G4d-c: a ready self-centred row (howl of terror) goes before its group's other rows when it is instant now or
     // reaches a second enemy (PickCc); asked only while one is ready
@@ -940,7 +1150,7 @@ bool CcReadyTrigger::IsActive()
         return false;
     }
 
-    if (!bot->IsWithinLOSInMap(target))
+    if (!Steering::SeesToAct(bot, target))
         return false;
 
     // G4c-d: a chain due now: the guard holds the bot's other casts until it goes, the moment is kept for the delay
@@ -970,6 +1180,117 @@ bool CcReadyTrigger::IsActive()
     return true;
 }
 
+// The trigger's tests in its order, without reach and sight; a change there belongs here too
+CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
+{
+    BotTactics& tactics = botAI->GetTactics();
+    CcBotState const& kept = tactics.GetCcState();
+    Player* const bot = botAI->GetBot();
+    if (!kept.TableBuilt || !kept.KnownMask || !bot->IsAlive() || !tactics.TacticActive(TacticId::Cc))
+        return {};
+
+    // The shared helpers note what they find in the state: here in a copy
+    CcBotState state = kept;
+    uint32 const nowMs = getMSTime();
+    if (underway)
+        state.FailedMask = 0;
+
+    CcRowMask comboMask = 0;
+    CcRowMask ready = CcReadyRows(bot, state, nowMs, comboMask);
+    if (ready && CcCastStopped(botAI, bot))
+        ready = CcInstantRows(bot, state, ready);
+    // Nobody walks up to an enemy for a control round himself
+    ready &= ~(comboMask | CC_SELF_AOE_ROWS);
+    for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
+    {
+        CcRowMask const bit = CcOptionBit(index);
+        if (!(ready & bit))
+            continue;
+
+        SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
+        bool const needsForm = info->Stances && !info->HasAttribute(SPELL_ATTR2_ALLOW_WHILE_NOT_SHAPESHIFTED);
+        if (CC_OPTIONS[index].NeedsStealth || needsForm || botAI->LeftOutSpell(info->Id))
+            ready &= ~bit;
+    }
+
+    if (!ready)
+        return {};
+
+    // The same choice as the trigger's, or the bot would walk for an enemy it then leaves alone
+    state.ReadyMask = ready;
+    bool const chosen = Tune::Value(botAI, Tune::Key::CcChoice, true);
+    CcParams params = state.Params;
+    if (chosen)
+        params.MinExpectedMs = std::min(params.MinExpectedMs, CC_WORTH_MS);
+    CcTargetPick pick;
+    if (!CcMoonTarget(botAI, bot, pick))
+    {
+        float const reach = CcLongestReach(state, ready);
+        // First what the trigger itself takes from here, then one in reach out of sight, then one the walk brings near
+        for (std::optional<float> const more : {std::optional<float>{}, std::optional{0.0f}, std::optional{farther}})
+        {
+            if (pick.unit)
+                break;
+            if (chosen)
+                pick = CcChooseTarget(botAI, bot, state, params, comboMask, nowMs, more);
+            else
+                pick.unit = CcStrongestTarget(botAI, bot, state, nowMs, reach + more.value_or(0.0f));
+        }
+    }
+    Unit* const target = pick.unit;
+    if (!target || CcWrongTarget(params, bot->GetGUID().GetCounter(), nowMs) || CcImmuneAll(target) ||
+        CcUnitControlled(target) || CcTeamBehind(bot, params) || CcHealerNeeded(bot))
+        return {};
+
+    ready = CcRowsFor(ready, pick.use);
+    if (chosen && !pick.onMoon)
+        ready = CcRowsThatTake(ready, bot, state, target);
+    if (!ready)
+        return {};
+
+    CcConfig const& config = sPlayerbotAIConfig.TacticCc;
+    if (params.Chains && config.CcChainEnable && CcTeamCastingCcAt(bot, target->GetGUID()))
+        return {};
+
+    Unit* const current = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
+    bool const killWindow =
+        current && current != target && current->IsAlive() && current->GetHealthPct() <= CC_KILL_WINDOW_PCT;
+    bool const holdable = !underway && pick.use != ControlChoice::Use::Stay;
+    if (holdable && CcHolds(params, state.ReadySinceMs ? nowMs - state.ReadySinceMs : 0, killWindow))
+        return {};
+
+    CcPickInput input;
+    input.ReadyMask = ready;
+    input.TargetIsPlayer = target->IsPlayer();
+    input.DrAsPlayer = target->GetCharmerOrOwnerPlayerOrPlayerItself() != nullptr;
+    input.CreatureType = static_cast<uint8>(target->GetCreatureType());
+    input.DistanceYards = bot->GetDistance(target);
+    input.TargetInCombat = target->IsInCombat();
+    input.Rooted = target->HasUnitState(UNIT_STATE_ROOT);
+    input.ControlOnly = pick.onMoon;
+    input.TeamDotOn =
+        pick.use == ControlChoice::Use::Solid ||
+        (config.AvoidDotGuardEnable && !CcGuardExempt(config.AvoidDotGuardExemptClasses, bot->getClass()) &&
+         botAI->TacticEnabledHere(TacticId::OwnCc) && !CcBreaksOwnNow(botAI, state, nowMs) && CcTeamDotOn(target, bot));
+    if (params.DrAware)
+        input.Levels = state.Memory.Levels(target->GetGUID().GetRawValue(), nowMs);
+
+    // A row that reaches the target already is the one the trigger would pick
+    int8 row = PickCc(input, state.Spells, params);
+    float const between = bot->GetExactDist(target) - input.DistanceYards;
+    if (row == CC_NO_ROW)
+    {
+        // Only a row the walk brings into reach, not a better one of short range
+        input.DistanceYards = std::max(0.0f, input.DistanceYards - farther);
+        row = PickCc(input, state.Spells, params);
+    }
+
+    if (row == CC_NO_ROW)
+        return {};
+
+    return {target->GetGUID(), state.KnownSpell[row], CcLongestReach(state, CcOptionBit(row)) + between};
+}
+
 Unit* TeamCcAction::GetTarget()
 {
     CcBotState& state = botAI->GetTactics().GetCcState();
@@ -994,7 +1315,21 @@ bool TeamCcAction::isPossible()
 
     Unit* const target = GetTarget();
     uint32 const spellId = state.KnownSpell[state.PickRow];
-    return target && spellId && botAI->CanCastSpell(spellId, target, true);
+    if (!target || !spellId)
+        return false;
+    if (botAI->CanCastSpell(spellId, target, true))
+        return true;
+
+    // What the bot cannot cast now must not stand in the way of its other controls
+    Player* const bot = botAI->GetBot();
+    if (!bot->IsNonMeleeSpellCast(false, false, true) &&
+        !bot->GetSpellHistory()->HasGlobalCooldown(sSpellMgr->GetSpellInfo(spellId)))
+    {
+        CcWaitRow(state, state.PickRow, CC_REFUSED_WAIT_MS);
+        state.PickRow = CC_NO_ROW;
+        state.PickUntilMs = 0;
+    }
+    return false;
 }
 
 bool TeamCcAction::Execute(Event /*event*/)
@@ -1016,8 +1351,12 @@ bool TeamCcAction::Execute(Event /*event*/)
     state.TeamCcCasting = false;
     if (!cast)
     {
-        state.FailedMask |= CcOptionBit(static_cast<uint8>(row));
-        state.FailedUntilMs = getMSTime() + CC_FAILED_BACKOFF_MS;
+        // Refused before the core saw it: the bot still walks or turns to the target (PlayerbotAI::CastSpell). The next
+        // try goes out
+        if (botAI->LastPrepareResult() < 0)
+            return false;
+
+        CcWaitRow(state, row, CC_FAILED_BACKOFF_MS);
         return false;
     }
 

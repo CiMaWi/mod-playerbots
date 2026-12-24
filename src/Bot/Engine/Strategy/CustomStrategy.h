@@ -8,7 +8,6 @@
 #define PLAYERBOTS_CUSTOMSTRATEGY_H
 
 #include "Strategy.h"
-#include <map>
 
 class PlayerbotAI;
 
@@ -20,8 +19,6 @@ public:
     void InitTriggers(std::vector<TriggerNode*>& triggers) override;
     std::string const getName() override { return std::string("custom::" + qualifier); }
     void Reset();
-
-    static std::map<std::string, std::string> actionLinesCache;
 
 private:
     std::vector<std::string> actionLines;

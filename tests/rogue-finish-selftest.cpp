@@ -14,9 +14,11 @@
 // on a failed check.
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -46,10 +48,7 @@ bool Real(Facts const& f) { return ComboFinishRules::DiesBeforeNextPoint(f); }
 
 // Mutants
 // the base's old rule: three points held, the target dead within 3 s
-bool MutOldBase(Facts const& f)
-{
-    return f.comboPoints >= 3 && f.groupDps > 0.0f && f.targetHealth / f.groupDps <= 3.0f;
-}
+bool MutOldBase(Facts const& f) { return f.comboPoints >= 3 && f.lifeS <= 3.0f; }
 // no global cooldown in the window
 bool MutNoGcd(Facts const& f)
 {
@@ -81,7 +80,7 @@ bool MutNoPoints(Facts const& f)
 // the boundary exclusive
 bool MutStrict(Facts const& f)
 {
-    return f.comboPoints > 0 && f.groupDps > 0.0f && f.targetHealth / f.groupDps < ComboFinishRules::NextPointS(f);
+    return f.comboPoints > 0 && std::isfinite(f.lifeS) && f.lifeS > 0.0f && f.lifeS < ComboFinishRules::NextPointS(f);
 }
 // spends only from two points
 bool MutTwoPoints(Facts const& f) { return f.comboPoints >= 2 && Real(f); }
@@ -93,23 +92,33 @@ bool MutRogueCost(Facts const& f)
     return Real(g);
 }
 
+// an unknown life counted as one: no estimate and no income would claim the death
+bool MutNoEstimateGuard(Facts const& f)
+{
+    return f.comboPoints > 0 && f.lifeS > 0.0f && f.lifeS <= ComboFinishRules::NextPointS(f);
+}
+
 struct Named
 {
     char const* name;
     Rule rule;
 };
 
-std::vector<Named> const MUTANTS = {{"old base rule", MutOldBase},     {"no gcd", MutNoGcd},
-                                    {"energy ignored", MutNoEnergy},   {"base income", MutBaseIncome},
-                                    {"no point guard", MutNoPoints},   {"strict boundary", MutStrict},
-                                    {"from two points", MutTwoPoints}, {"rogue's cost", MutRogueCost}};
+std::vector<Named> const MUTANTS = {{"old base rule", MutOldBase},
+                                    {"no gcd", MutNoGcd},
+                                    {"energy ignored", MutNoEnergy},
+                                    {"base income", MutBaseIncome},
+                                    {"no point guard", MutNoPoints},
+                                    {"strict boundary", MutStrict},
+                                    {"from two points", MutTwoPoints},
+                                    {"rogue's cost", MutRogueCost},
+                                    {"no estimate guard", MutNoEstimateGuard}};
 
 Facts Make(uint32_t points, float health, float dps, float energy, float cost = 45.0f, float income = 10.0f)
 {
     Facts f;
     f.comboPoints = points;
-    f.targetHealth = health;
-    f.groupDps = dps;
+    f.lifeS = dps > 0.0f ? health / dps : std::numeric_limits<float>::infinity();
     f.energy = energy;
     f.builderCost = cost;
     f.energyPerSecond = income;
@@ -133,6 +142,7 @@ std::vector<Case> const CASES = {
     {"two points, energy above the cost, dead in 0.8 s: spend", Make(2, 80.0f, 100.0f, 90.0f), true},
     {"no points, dead at once: nothing to spend", Make(0, 10.0f, 100.0f, 0.0f), false},
     {"no damage estimate: no claim", Make(3, 10.0f, 0.0f, 0.0f), false},
+    {"no damage estimate and no income: no claim", Make(3, 10.0f, 0.0f, 0.0f, 45.0f, 0.0f), false},
     {"a dead target: no claim", Make(3, 0.0f, 100.0f, 0.0f), false},
     {"boundary: dead in exactly the 5.5 s window: spend", Make(1, 550.0f, 100.0f, 0.0f), true},
     {"20 per second (Adrenaline Rush), cost 40: window 3 s, dead in 4 s: build",

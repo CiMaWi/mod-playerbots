@@ -23,13 +23,19 @@ namespace Live
 struct Reading
 {
     bool known = false;                         // false: another map, or an enemy the bot does not see
-    float liveS = LiveRules::NO_LOSS_SECONDS;   // with the direct heals that land in time
     float burstS = LiveRules::NO_LOSS_SECONDS;  // without any heal
     LiveRules::Loss loss;                       // what was measured
 };
 
-// The reading of a unit, kept KEPT_MS per bot and unit
-Reading Of(PlayerbotAI* botAI, Unit* unit);
+struct HealedReading : Reading
+{
+    float liveS = LiveRules::NO_LOSS_SECONDS;  // with the direct heals that land in time
+};
+
+// The reading of a unit, kept KEPT_MS per bot and unit. The heals under way cost a look at every healer: only who asks
+// for liveS takes Of
+Reading Unhealed(PlayerbotAI* botAI, Unit* unit);
+HealedReading Of(PlayerbotAI* botAI, Unit* unit);
 
 // A fight with a player's side in it: a PvP combat reference
 bool FightsPlayers(Unit const* unit);

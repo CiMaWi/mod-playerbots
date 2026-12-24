@@ -48,19 +48,34 @@ constexpr std::array HEADS_RULES = {HeadsRule{"quietguards", &MapRules::QuietGua
                                     HeadsRule{"pressminutes", &MapRules::PressMinutes},
                                     HeadsRule{"muster", &MapRules::Muster},
                                     HeadsRule{"musterseconds", &MapRules::MusterSeconds},
+                                    HeadsRule{"musterkeeps", &MapRules::MusterKeeps},
                                     HeadsRule{"musterhunt", &MapRules::MusterHunt},
+                                    HeadsRule{"shuns", &MapRules::Shuns},
                                     HeadsRule{"runners", &MapRules::Runners},
                                     HeadsRule{"escorts", &MapRules::Escorts},
                                     HeadsRule{"takespare", &MapRules::TakeSpare},
                                     HeadsRule{"rideon", &MapRules::RideOn},
                                     HeadsRule{"groups", &MapRules::Groups},
-                                    HeadsRule{"placesforflag", &MapRules::PlacesForFlag}};
-constexpr std::array CHOICE_RULES = {
-    ChoiceRule{"restescorts", &MapRules::RestEscorts},   ChoiceRule{"escortsstick", &MapRules::EscortsStick},
-    ChoiceRule{"fittesttakes", &MapRules::FittestTakes}, ChoiceRule{"carriertools", &MapRules::CarrierTools},
-    ChoiceRule{"onelane", &MapRules::OneLane},           ChoiceRule{"quietlane", &MapRules::QuietLane},
-    ChoiceRule{"waitforrest", &MapRules::WaitForRest},   ChoiceRule{"trades", &MapRules::Trades},
-    ChoiceRule{"carrierturns", &MapRules::CarrierTurns}};
+                                    HeadsRule{"placesforflag", &MapRules::PlacesForFlag},
+                                    HeadsRule{"middlehands", &MapRules::MiddleHands},
+                                    HeadsRule{"company", &MapRules::Company},
+                                    HeadsRule{"variant", &MapRules::Variant},
+                                    HeadsRule{"reliefs", &MapRules::Reliefs},
+                                    HeadsRule{"yields", &MapRules::Yields},
+                                    HeadsRule{"carrierwaits", &MapRules::CarrierWaits},
+                                    HeadsRule{"meetguards", &MapRules::MeetGuards}};
+constexpr std::array CHOICE_RULES = {ChoiceRule{"restescorts", &MapRules::RestEscorts},
+                                     ChoiceRule{"escortsstick", &MapRules::EscortsStick},
+                                     ChoiceRule{"fittesttakes", &MapRules::FittestTakes},
+                                     ChoiceRule{"carriertools", &MapRules::CarrierTools},
+                                     ChoiceRule{"onelane", &MapRules::OneLane},
+                                     ChoiceRule{"quietlane", &MapRules::QuietLane},
+                                     ChoiceRule{"musterhome", &MapRules::MusterHome},
+                                     ChoiceRule{"waitforrest", &MapRules::WaitForRest},
+                                     ChoiceRule{"trades", &MapRules::Trades},
+                                     ChoiceRule{"carrierturns", &MapRules::CarrierTurns},
+                                     ChoiceRule{"presses", &MapRules::Presses},
+                                     ChoiceRule{"goeson", &MapRules::GoesOn}};
 constexpr std::array NUMBER_RULES = {NumberRule{"killseconds", &MapRules::KillSeconds},
                                      NumberRule{"goalstick", &MapRules::GoalStick}};
 
@@ -112,6 +127,12 @@ std::unique_ptr<MapSide> MapSide::For(Battleground const& bg)
             return MakeArathiSide();
         case BATTLEGROUND_EY:
             return MakeEyeSide();
+        case BATTLEGROUND_AV:
+            return MakeAlteracSide();
+        case BATTLEGROUND_IC:
+            return MakeIsleSide();
+        case BATTLEGROUND_SA:
+            return MakeStrandSide();
         default:
             return nullptr;
     }

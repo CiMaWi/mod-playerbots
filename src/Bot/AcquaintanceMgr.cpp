@@ -28,7 +28,6 @@
 #include "Guild.h"
 #include "GuildMgr.h"
 #include "GuildScript.h"
-#include "LadderMgr.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -43,6 +42,7 @@
 #include "ScriptMgr.h"
 #include "StringConvert.h"
 #include "StringFormat.h"
+#include "TeamActivity.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
 #include "WorldSession.h"
@@ -517,7 +517,7 @@ void AcquaintanceMgr::Apply(AcquaintanceEvent kind, uint32 player, uint32 bot, u
 
     // Playerbots.Ladder.ContactMinutes: a direct contact or an invited group pins the bot's arena team
     if (direct || kind == AcquaintanceEvent::GroupJoin)
-        LadderMgr::Instance().NoteContact(bot, now);
+        TeamActivity::Instance().NoteContact(bot, now);
 }
 
 void AcquaintanceMgr::AddTime(AcquaintanceTally tally, uint32 player, uint32 bot, uint32 seconds)

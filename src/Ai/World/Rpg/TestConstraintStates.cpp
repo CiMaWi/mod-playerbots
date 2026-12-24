@@ -100,8 +100,6 @@ void SyncTacticStrategies(Player& bot, uint32 before, uint32 after)
     bool const cleanser = TacticCleanser(bot.getClass());
     for (TacticStrategyRow const& row : TACTIC_STRATEGY_ROWS)
     {
-        if (row.Engine == TacticEngine::BattlegroundNonCombat && !bot.InBattleground())
-            continue;
         BotState const state = row.Engine == TacticEngine::Combat ? BOT_STATE_COMBAT : BOT_STATE_NON_COMBAT;
         bool const was = TacticRowWanted(row, before, built, cleanser);
         bool const is = TacticRowWanted(row, after, built, cleanser);

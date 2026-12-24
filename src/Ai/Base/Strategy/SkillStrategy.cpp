@@ -13,7 +13,10 @@
 #include "ArenaFocusTarget.h"
 #include "ArenaInterrupt.h"
 #include "BotTactics.h"
+#include "CastPayNow.h"
+#include "GameTime.h"
 #include "GenericSpellActions.h"
+#include "InterruptReserve.h"
 #include "PerfMonitor.h"
 #include "Playerbots.h"
 #include "ReactionKeys.h"
@@ -58,9 +61,11 @@ std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
         {"strangulate", C::Interrupt},
         {"strangulate on enemy healer", C::Interrupt},
         {"spell lock", C::Interrupt},
+        {"spell lock on enemy healer", C::Interrupt},
         {"silence", C::Interrupt},
         {"silence on enemy healer", C::Interrupt},
         {"silencing shot", C::Interrupt},
+        {"silencing shot on enemy healer", C::Interrupt},
         {"counterspell", C::Interrupt},
         {"counterspell on enemy healer", C::Interrupt},
         {"bash", C::Interrupt},
@@ -93,6 +98,7 @@ std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
         {"pain suppression on party", C::Defensive},
         {"guardian spirit on party", C::Defensive},
         {"hand of freedom on party", C::Defensive},
+        {"master's call on party", C::Defensive},
         {"dispersion", C::Defensive},
         {"blink back", C::Defensive},
         {"stoneform", C::Defensive},
@@ -169,6 +175,7 @@ std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
         {"heroic fury", C::CrowdControlBreak},
         {"lichborne", C::CrowdControlBreak},
         {"hand of freedom", C::CrowdControlBreak},
+        {"master's call", C::CrowdControlBreak},
         // Freeing a party member from crowd control (G5a's Dispel tactic)
         {"dispel cc on party", C::Dispel},
         // Target switches ("attack my target" is a command from the master and is not delayed)
@@ -179,12 +186,6 @@ std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
         {"attack enemy flag carrier", C::TargetSwitch},
         // Out of a ground effect (G0h3-b; a reaction only)
         {"avoid aoe", C::Movement},
-        // Cover and line of sight (G2e, G2f; reactions only, Playerbots.Natural.Reaction.Positioning.Enable)
-        {"regain los", C::Positioning},
-        {"break los", C::Positioning},
-        {"pillar step", C::Positioning},
-        // A kite episode's first step is a reaction to the melee (G3a)
-        {"kite step", C::Positioning},
     };
     return table;
 }
@@ -232,7 +233,8 @@ ReactionAnswer LookupAnswer(std::string const& name, SkillNoticeCategory categor
 {
     // What only helps the feet
     static std::unordered_set<std::string> const movement = {"hand of freedom", "hand of freedom on party",
-                                                             "escape artist", "heroic fury"};
+                                                             "escape artist", "heroic fury",
+                                                             "master's call", "master's call on party"};
     if (movement.count(name))
         return ReactionAnswer::BreakMovement;
 
@@ -252,8 +254,6 @@ ReactionAnswer LookupAnswer(std::string const& name, SkillNoticeCategory categor
             return ReactionAnswer::SwitchTarget;
         case SkillNoticeCategory::Movement:
             return ReactionAnswer::LeaveGround;
-        case SkillNoticeCategory::Positioning:
-            return ReactionAnswer::TakePosition;
         default:
             return ReactionAnswer::None;
     }
@@ -298,7 +298,6 @@ uint8 ReactionImportance(SkillNoticeCategory category)
         case SkillNoticeCategory::Defensive:
             return 6;
         case SkillNoticeCategory::Movement:
-        case SkillNoticeCategory::Positioning:
         case SkillNoticeCategory::Heal:
             return 5;
         case SkillNoticeCategory::CrowdControlBreak:
@@ -333,8 +332,6 @@ char const* SkillNoticeCategoryName(SkillNoticeCategory category)
             return "target switch";
         case SkillNoticeCategory::Movement:
             return "movement";
-        case SkillNoticeCategory::Positioning:
-            return "positioning";
         case SkillNoticeCategory::Heal:
             return "heal";
         default:
@@ -351,18 +348,17 @@ float SkillMultiplier::GetValue(Action* action)
         return 1.0f;
 
     ActionClass const& actionClass = GetClass(action);
+    return Notice(actionClass, action) > 0.0f && !SpendsReserve(actionClass) ? 1.0f : 0.0f;
+}
+
+float SkillMultiplier::Notice(ActionClass const& actionClass, Action* action)
+{
     SkillNoticeCategory const category = actionClass.Category;
     if (category == SkillNoticeCategory::None)
         return 1.0f;
 
-    // Reactions only, without a counter: the heals, avoid aoe (G0h3-b), and with their Positioning part regain los,
-    // break los and pillar step (G2e, G2f), else at once
-    bool const positioning = category == SkillNoticeCategory::Positioning;
-    bool const uncounted =
-        positioning || category == SkillNoticeCategory::Movement || category == SkillNoticeCategory::Heal;
-    if (positioning && !sPlayerbotAIConfig.NaturalReaction.PositioningEnable)
-        return 1.0f;
-
+    // Reactions only, without a counter: the heals and avoid aoe (G0h3-b)
+    bool const uncounted = category == SkillNoticeCategory::Movement || category == SkillNoticeCategory::Heal;
     if (botAI->GetBotSkill().Full())
         return 1.0f;
 
@@ -408,9 +404,8 @@ SkillMultiplier::ActionClass const& SkillMultiplier::GetClass(Action* action)
     }
 
     actionClass.Ease = LookupEase(name, actionClass.Category);
-    if (actionClass.Category != SkillNoticeCategory::None)
-        if (CastSpellAction* const spellAction = dynamic_cast<CastSpellAction*>(action))
-            actionClass.SpellId = context->GetValue<uint32>("spell id", spellAction->getSpell());
+    if (CastSpellAction* const spellAction = dynamic_cast<CastSpellAction*>(action))
+        actionClass.SpellId = context->GetValue<uint32>("spell id", spellAction->getSpell());
 
     return categories.emplace(action, actionClass).first->second;
 }
@@ -451,20 +446,12 @@ SkillReaction::Event* SkillMultiplier::OpenEvent(ActionClass const& actionClass,
     {
         case ReactionAnswer::Interrupt:
         {
-            std::optional<SkillReaction::Key> cast = ReactionKeys::OnCast(target, nowMs);
-            // The Interrupt tactic's press on a bar that is gone (TacticHooks::InterruptDue; both go with VS9) answers
-            // that cast: a new event would add a second reaction to it
-            if (!cast && target)
-                if (InterruptCastSlot const* const slot = TacticHooks::DecidedCast(botAI, target);
-                    slot && slot->SeeLagMs != 0 && slot->ActiveAtMs != 0 &&
-                    nowMs - slot->ActiveAtMs <= ArenaInterrupt::SEE_COMMITTED_PRESS_MS)
-                    cast = SkillReaction::Key{Kind::Cast, unit, slot->SpellId, slot->StartMs};
-
+            std::optional<SkillReaction::Key> const cast = ReactionKeys::OnCast(target, nowMs);
             if (!cast)
                 return open({Kind::Control, unit, 0, firstLookMs});
 
             SkillReaction::Event* const event = open(*cast);
-            SkillReaction::Pick(*event);
+            SkillReaction::Pick(*event, nowMs + ReactionKeys::BarLeftMs(target));
             return event;
         }
         case ReactionAnswer::Control:
@@ -524,8 +511,6 @@ SkillReaction::Event* SkillMultiplier::OpenEvent(ActionClass const& actionClass,
                 return nullptr;
 
             return open(ReactionKeys::OnHealth(target, firstLookMs));
-        case ReactionAnswer::TakePosition:
-            return open({Kind::Danger, 0, dangerId, firstLookMs});
         case ReactionAnswer::SwitchTarget:
             return open({Kind::BetterTarget, unit, 0, firstLookMs});
         default:
@@ -636,21 +621,29 @@ bool SkillMultiplier::HasReacted(ActionClass const& actionClass, Action* action,
     ReactionBusyState const& busy = botAI->GetTactics().GetReactionBusy();
     uint32 const now = getMSTime();
     bool const interrupt = actionClass.Answer == ReactionAnswer::Interrupt;
-    if (!target && actionClass.Answer != ReactionAnswer::LeaveGround &&
-        actionClass.Answer != ReactionAnswer::TakePosition)
+    if (!target && actionClass.Answer != ReactionAnswer::LeaveGround)
         target = action->GetTarget();
 
     // A press the bot could no longer hold back when the bar it picked went
     if (interrupt && target)
-        if (SkillReaction::Event* const late = reactions.LatePick(now);
-            late && late->What.Unit == target->GetGUID().GetRawValue())
-            return reactions.Passes(*late, now);
+        if (SkillReaction::Event* const late = reactions.LatePick(now, target->GetGUID().GetRawValue()))
+        {
+            reactions.NoteAnswer(true);
+            bool const wasAnswered = late->Answered;
+            bool const passes = reactions.Passes(*late, now);
+            if (passes && !wasAnswered)
+                TraceEvent("late", botAI, actionClass.Category, *late, ReactionBusyAnswer::None, 0, now);
+
+            return passes;
+        }
 
     SkillReaction::Event* const event = OpenEvent(actionClass, target, now);
     // Nothing seen, so no event: one would occupy the bot (its load) and wake it for nothing. A dispel waits for
     // something to remove; whatever else has no event goes at once
     if (!event)
         return actionClass.Answer != ReactionAnswer::Dispel;
+
+    reactions.NoteAnswer(true);
 
     ReactionBusyAnswer busyAnswer = ReactionBusyAnswer::None;
     uint32 ownMs = 0;
@@ -694,12 +687,49 @@ bool SkillMultiplier::HasReacted(ActionClass const& actionClass, Action* action,
 
     bool const wasAnswered = event->Answered;
     if (tooLate || !reactions.Passes(*event, now))
+    {
+        if (interrupt && !tooLate && event->What.Type == SkillReaction::Kind::Cast &&
+            SkillReaction::IsOpen(*event, now))
+            Reserve(actionClass, action);
         return false;
+    }
 
     if (!wasAnswered)
         TraceEvent("pass", botAI, actionClass.Category, *event, busyAnswer, ownMs, now);
 
     return true;
+}
+
+void SkillMultiplier::Reserve(ActionClass const& actionClass, Action* action)
+{
+    Milliseconds const pass = GameTime::GetGameTimeMS();
+    if (reserveSpellId != 0 && reservePass == pass)
+        return;
+
+    // A pet's interrupt costs the bot nothing
+    uint32 const spellId = actionClass.SpellId ? actionClass.SpellId->Get() : 0;
+    if (!spellId || !bot->HasSpell(spellId) || !action->isPossible())
+        return;
+
+    reserveSpellId = spellId;
+    reservePass = pass;
+}
+
+bool SkillMultiplier::SpendsReserve(ActionClass const& actionClass)
+{
+    if (reserveSpellId == 0 || actionClass.Answer == ReactionAnswer::Interrupt || !actionClass.SpellId)
+        return false;
+
+    if (reservePass != GameTime::GetGameTimeMS())
+    {
+        reserveSpellId = 0;
+        return false;
+    }
+
+    SpellInfo const* const interrupt = sSpellMgr->GetSpellInfo(reserveSpellId);
+    uint32 const spellId = actionClass.SpellId->Get();
+    SpellInfo const* const cast = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    return interrupt && cast && InterruptReserve::Holds(true, CastCostOf(bot, interrupt), CastCostOf(bot, cast));
 }
 
 bool SkillMultiplier::MeetKickStop(SkillReaction::Event& event, Unit* target, uint32 nowMs)

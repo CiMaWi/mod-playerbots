@@ -1,0 +1,35 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_LIFERULES_H
+#define PLAYERBOTS_LIFERULES_H
+
+#include <cstdint>
+#include <limits>
+
+// How long a target still lives (class-combat-2 KD9): its health over the damage per second that reaches it. Pure, no
+// game types: EstimatedLifeSeconds (EstimatedLifetimeValue.h) reads the facts, tests/life-rules-selftest.cpp proves it
+namespace LifeRules
+{
+constexpr float PLAYER_DAMAGE_SHARE = 0.25f;  // [E] of the estimate, in a fight with players
+constexpr float PACK_DAMAGE_SHARE = 0.5f;     // of the estimate, where a group fights two or more creatures
+
+// `dps`: the estimate, for creatures made as if all of it hit this one. `grouped`: it counts somebody besides the bot.
+// `creatures`: how many the bot's side fights. Against a player only the player share holds. No damage: no end
+inline float Seconds(float health, float dps, bool againstPlayer, bool grouped, std::uint32_t creatures)
+{
+    if (dps <= 0.0f)
+        return std::numeric_limits<float>::infinity();
+    float share = 1.0f;
+    if (againstPlayer)
+        share = PLAYER_DAMAGE_SHARE;
+    else if (grouped && creatures >= 2)
+        share = PACK_DAMAGE_SHARE;
+    return health / (dps * share);
+}
+}  // namespace LifeRules
+
+#endif

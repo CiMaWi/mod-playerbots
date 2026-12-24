@@ -22,25 +22,14 @@ class PlayerbotAI;
 class DrinkAction : public UseItemAction
 {
 public:
-    DrinkAction(PlayerbotAI* botAI)
-        : UseItemAction(botAI, "drink", false, "", ItemUse::Caller::Upkeep), _ownCaller(ItemUse::Caller::Upkeep)
-    {
-    }
+    DrinkAction(PlayerbotAI* botAI) : UseItemAction(botAI, "drink", false, "", ItemUse::Caller::Upkeep) {}
 
     bool Execute(Event event) override;
     bool isUseful() override;
     bool isPossible() override;
 
-protected:
-    // The tactic drinks (G3b: prep drink, safe drink) are DrinkActions under their own names; the item stays "drink"
-    DrinkAction(PlayerbotAI* botAI, std::string const name)
-        : UseItemAction(botAI, name, false, "drink", ItemUse::Caller::Tactic), _ownCaller(ItemUse::Caller::Tactic)
-    {
-    }
-
 private:
-    ItemUse::Caller const _ownCaller;  // the use's caller outside a meal (MealCaller)
-    uint32 _noMealMs{0};               // the last refusal for want of a drink (NQ27's rest row)
+    uint32 _noMealMs{0};  // the last refusal for want of a drink (NQ27's rest row)
 };
 
 class EatAction : public UseItemAction

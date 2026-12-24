@@ -38,6 +38,11 @@ void TestHold()
     again.Waits(true, 100, 1000);
     Check(again.Waits(true, 100, 60000), "a later fight counts anew");
 
+    // Looks a regular check apart are one approach
+    rogue::OpeningHold slow;
+    Check(slow.Waits(true, 100, 1000) && slow.Waits(true, 100, 2210) && !slow.Waits(true, 100, 3420),
+          "asked every 1.2 s: goes on after 1.5 s");
+
     rogue::OpeningHold tired;
     Check(tired.Waits(true, 20, 5000), "in reach without energy: waits");
     Check(tired.Waits(true, 20, 5900) && tired.Waits(true, 40, 6800) && tired.Waits(true, 50, 7700),

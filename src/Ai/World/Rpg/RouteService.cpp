@@ -6,6 +6,7 @@
 
 #include "RouteService.h"
 
+#include <algorithm>
 #include <chrono>
 
 #include "BattlefieldMgr.h"
@@ -14,8 +15,10 @@
 #include "DBCStructure.h"
 #include "FlightMap.h"
 #include "Group.h"
+#include "GameObjectData.h"
 #include "Log.h"
 #include "NewRpgOutdoorPvP.h"
+#include "ObjectMgr.h"
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
@@ -117,6 +120,37 @@ Snapshot FillSnapshot(Player const* bot, std::uint32_t requestId)
     return snapshot;
 }
 
+std::uint32_t TeleportGate(std::uint32_t spell)
+{
+    if (SpellInfo const* info = sSpellMgr->GetSpellInfo(spell))
+        for (SpellEffectInfo const& effect : info->Effects)
+            if (effect.Effect == SPELL_EFFECT_TRANS_DOOR)
+                return static_cast<std::uint32_t>(std::max(0, effect.MiscValue));
+    return 0;
+}
+
+namespace
+{
+// The spell that carries the bot: the teleport itself, or for one that opens a gate what a click on the gate casts. The
+// gate's spell is a script effect whose value names the teleport (the core's spell_dk_death_gate)
+std::uint32_t CarryingSpell(std::uint32_t spell)
+{
+    std::uint32_t const gate = TeleportGate(spell);
+    if (!gate)
+        return spell;
+    GameObjectTemplate const* object = sObjectMgr->GetGameObjectTemplate(gate);
+    SpellInfo const* click = object && object->type == GAMEOBJECT_TYPE_SPELLCASTER
+                                 ? sSpellMgr->GetSpellInfo(object->spellcaster.spellId)
+                                 : nullptr;
+    if (!click)
+        return 0;
+    for (SpellEffectInfo const& effect : click->Effects)
+        if (effect.Effect == SPELL_EFFECT_SCRIPT_EFFECT)
+            return static_cast<std::uint32_t>(std::max(0, effect.CalcValue()));
+    return click->Id;
+}
+}  // namespace
+
 std::vector<Teleport> ClassTeleports(std::uint8_t classId)
 {
     std::vector<Teleport> teleports;
@@ -125,14 +159,16 @@ std::vector<Teleport> ClassTeleports(std::uint8_t classId)
         if (entry.classId != classId)
             continue;
         SpellInfo const* info = sSpellMgr->GetSpellInfo(entry.spell);
-        if (!info)
+        std::uint32_t const carrying = CarryingSpell(entry.spell);
+        SpellInfo const* carrier = sSpellMgr->GetSpellInfo(carrying);
+        if (!info || !carrier)
             continue;
         for (uint8 effect = 0; effect < MAX_SPELL_EFFECTS; ++effect)
         {
-            if (info->Effects[effect].Effect != SPELL_EFFECT_TELEPORT_UNITS)
+            if (carrier->Effects[effect].Effect != SPELL_EFFECT_TELEPORT_UNITS)
                 continue;
             SpellTargetPosition const* at =
-                sSpellMgr->GetSpellTargetPosition(entry.spell, static_cast<SpellEffIndex>(effect));
+                sSpellMgr->GetSpellTargetPosition(carrying, static_cast<SpellEffIndex>(effect));
             if (at)
                 teleports.push_back({entry.spell,
                                      {at->target_mapId, at->target_X, at->target_Y, at->target_Z},

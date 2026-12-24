@@ -116,6 +116,8 @@ bool OutfitAction::Execute(Event event)
         for (uint32 itemid : items)
         {
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemid);
+            if (!proto)
+                continue;
 
             if (remove)
             {

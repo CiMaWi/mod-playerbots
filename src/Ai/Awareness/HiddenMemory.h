@@ -11,7 +11,9 @@
 #include <optional>
 
 #include "HiddenRules.h"
+#include "HiddenSearchRules.h"
 
+class Aura;
 class ObjectGuid;
 class Player;
 class PlayerbotAI;
@@ -33,6 +35,8 @@ void Meet(PlayerbotAI* botAI, Unit* unit);
 void Update(PlayerbotAI* botAI, Player* bot);
 // The caster's map thread, before the cast takes effect: a cast that hides, for every bot that sees it
 void NoteCast(Player* caster, Spell const* spell);
+// The unit's map thread, any aura put on: a Sap on a player is evidence for the bots of its group, in a fight or not
+void NoteAura(Unit* unit, Aura const* aura);
 
 // Readers: what the bot knows, never where the enemy is
 std::optional<HiddenRules::Recalled> Recall(PlayerbotAI const* botAI, ObjectGuid enemy);
@@ -40,6 +44,15 @@ HiddenRules::Memory const* Read(PlayerbotAI const* botAI);  // nullptr without a
 // Ask before any read of a unit in the bot's fight. A creature that no player controls is always Live
 HiddenRules::Judged Judge(PlayerbotAI* botAI, Unit* unit);
 bool Shown(PlayerbotAI* botAI, Unit* unit);  // Judge answers Live; false for nullptr
+
+// The search for the enemy lost last (HiddenSearchRules.h), and after it the guard, which is Update's alone and casts
+// nothing. Both live in the store and run only with TacticId::Search
+bool SearchDue(PlayerbotAI const* botAI);  // one pointer test for a bot that remembers nobody
+HiddenSearch::Skill SearchSkill(PlayerbotAI* botAI);
+void NoteSearch(PlayerbotAI* botAI, HiddenSearch::Order const& order, HiddenSearch::Area const& area, bool channel);
+void NoteNoSearch(PlayerbotAI* botAI, HiddenSearch::Answer answer);
+// On guard beside its teammate, on the way there, or where it stands because the enemy would go for the bot itself
+bool GuardStays(PlayerbotAI* botAI);
 }  // namespace HiddenMemory
 
 #endif

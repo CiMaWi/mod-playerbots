@@ -47,10 +47,11 @@
 //   it is that much shorter than the best route without it, as a flight's fare is weighed (FareSeconds). Only from
 //   the start: using it later arrives no earlier (max(cooldown, t) + 10 s is never less than cooldown + 10 s)
 //   A cooldown above HEARTH_WAIT_CAP_MS (3 min) is no edge: the follower never waits that long
-// - class teleport (PA117g): a spell of the bot's class that carries it to one place (CLASS_TELEPORTS; the place is the
-//   core's spell_target_position), its cast plus the remaining cooldown, from the bot's position to that place, which
-//   joins its END_NODES nearest nodes as the bind point does. Only from the start, as the hearthstone; no worth: a
-//   spell without the stone's long cooldown keeps nothing for later. A cooldown above HEARTH_WAIT_CAP_MS is no edge
+// - class teleport (PA117g): a spell of the bot's class that carries it to one place, by itself or by the gate it opens
+//   (CLASS_TELEPORTS; the place is the core's spell_target_position), its cast plus the remaining cooldown, from the
+//   bot's position to that place, which joins its END_NODES nearest nodes as the bind point does. Only from the start,
+//   as the hearthstone; no worth: a spell without the stone's long cooldown keeps nothing for later. A cooldown above
+//   HEARTH_WAIT_CAP_MS is no edge
 // - an edge flagged by Stuck events costs Params::stuckPenalty times more, and is skipped after STUCK_SKIP_FLAGS
 // - the request's refused entries (Refusals: the live entries of the bot's record of failed attempts and the
 //   search's own closures) leave out what failed: a graph link (either way), a walk off the graph (both ends within
@@ -164,7 +165,9 @@ struct ClassTeleportSpell
     std::uint8_t classId;
     std::uint32_t spell;
 };
-constexpr std::array<ClassTeleportSpell, 1> CLASS_TELEPORTS{{{11, 18960}}};  // the druid's (CLASS_DRUID 11)
+// The druid's (CLASS_DRUID 11) and the death knight's Death Gate (CLASS_DEATH_KNIGHT 6, KD4a), which opens a gate to
+// click
+constexpr std::array<ClassTeleportSpell, 2> CLASS_TELEPORTS{{{11, 18960}, {6, 50977}}};
 
 // A class teleport the bot knows, filled from the core: where it lands, its cast and its cooldown left
 struct Teleport
@@ -292,6 +295,9 @@ struct Request
     // links with its ride, so a crossing is the cheapest way between its two ends, also where the direct walk is
     // shorter (WT70g: a lift's wait point stands up to 85 yd from its stop). Its leg keeps the links' own seconds
     bool freeRides{false};
+    // A test's straight (TestConstraints::WalksStraight): the direct walk the mesh found is the route, at any distance;
+    // neither the graph's nodes nor own flying lead from the start
+    bool straight{false};
 };
 
 // The search's own closures of a request: a failed air link and flying after FLY_TRIES failed flights (Search),
@@ -396,6 +402,9 @@ inline Refusals RefusalsOf(Request const& request)
                 break;
             case FailedAttempts::Kind::Start:
                 // No route starts at the bot's spot (no_start): the start search's own answer, nothing to refuse
+                break;
+            case FailedAttempts::Kind::Area:
+                // World PvP WP68: a pick's matter; a route may cross the ground, and the way out of it begins there
                 break;
             case FailedAttempts::Kind::Way:
                 switch (key.way)
@@ -979,9 +988,12 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
     };
     bool const startAtNode = atNode(startNodes, startYards, start, true);
     bool const goalAtNode = atNode(goalNodes, goalYards, goal, false);
-    bool const direct = !costs && !(startAtNode && goalAtNode) && start.mapId == goal.mapId &&
-                        Distance(start, goal) <= DIRECT_YARDS && !refusals.AvoidsWalk(start, goal) &&
+    bool const straight = request.straight && request.direct.yards;
+    bool const direct = !costs && (straight || !(startAtNode && goalAtNode)) && start.mapId == goal.mapId &&
+                        (straight || Distance(start, goal) <= DIRECT_YARDS) && !refusals.AvoidsWalk(start, goal) &&
                         (!request.direct.known || request.direct.yards);
+    if (straight && direct)
+        startNodes.clear();
     result.counts = CountsOf(
         refusals, startNodes.size(), goalNodes.size(),
         !costs && !refusals.flying && bot.MayFlyOn(goal.mapId) && (!bot.takeoffHere || refusals.NoTakeoffAt(start)));
@@ -1029,7 +1041,8 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
     // the map threads' checks: priced, never flown). Without a goal no fly edges, and indoors reads the start's map's
     FlightRules::FlightMapSet const* maps = params.flightMaps.get();
     FlightRules::HeightMap const* flyMap = maps ? maps->Find(costs ? start.mapId : goal.mapId) : nullptr;
-    bool const flying = !costs && !refusals.flying && bot.MayFlyOn(goal.mapId) && (!maps || flyMap);
+    bool const flying =
+        !costs && !refusals.flying && !(straight && direct) && bot.MayFlyOn(goal.mapId) && (!maps || flyMap);
     FlightRules::FlightParams const hop = maps ? maps->params : FlightRules::FlightParams{};
     // No takeoff at the point: the bot's own spot when it may not take off there, or a spot refused for a takeoff
     auto const noTakeoffAt = [&](Point const& point)

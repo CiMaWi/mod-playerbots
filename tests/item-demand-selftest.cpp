@@ -113,6 +113,7 @@ constexpr std::uint32_t MAMMOTH_MEAL = 34754;
 constexpr std::uint32_t INSTANT_POISON = 43231;
 constexpr std::uint32_t DEADLY_POISON = 43233;
 constexpr std::uint32_t SLOWING_POISON = 3775;
+constexpr std::uint32_t WOUNDING_POISON = 43235;
 constexpr std::uint32_t SHARPENING_STONE = 23529;
 constexpr std::uint32_t WIZARD_OIL = 36900;
 constexpr std::uint32_t SARONITE_BOMB = 41119;  // engineering 350
@@ -164,6 +165,8 @@ PoisonKind PoisonOf(std::uint32_t entry)
         return PoisonKind::Deadly;
     if (name.find("Crippling Poison") != std::string::npos)
         return PoisonKind::Slowing;
+    if (name.find("Wound Poison") != std::string::npos)
+        return PoisonKind::Wounding;
     return PoisonKind::None;
 }
 
@@ -824,6 +827,15 @@ void SlowingCases()
     Check(KeepOf(both, SLOWING_POISON).verdict == DemandVerdict::Keep && KeepOf(both, SLOWING_POISON).keepUnits == 20 &&
               KeepOf(both, SLOWING_POISON).held == 25,
           "a rogue keeps one stack of the slowing poison beside a full stock");
+    Holding poisons;
+    poisons.Add(SLOWING_POISON, 20);
+    poisons.Add(WOUNDING_POISON, 30);
+    DemandInput rogue = Bot(4, 80, Role::Melee, poisons);
+    rogue.mainHand = Weapon(SUB_DAGGER, 13);
+    rogue.offHand = Weapon(SUB_DAGGER, 13);
+    DemandAnswer const wounding = Demand(rogue);
+    Check(KeepOf(wounding, SLOWING_POISON).keepUnits == 20 && KeepOf(wounding, WOUNDING_POISON).keepUnits == 20,
+          "a rogue keeps one stack of the slowing and one of the wounding poison");
 }
 
 void SkillCases()

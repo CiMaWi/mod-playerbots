@@ -12,6 +12,7 @@
 #include "NaturalTurn.h"
 #include "Pet.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "StatsValues.h"
 #include "Timer.h"
@@ -19,6 +20,8 @@
 
 // Only a living pet comes when called
 bool CastCallPetAction::isUseful() { return PetLifeOf(bot) == PetLife::Alive && CastBuffSpellAction::isUseful(); }
+
+bool CastMastersCallAction::isUseful() { return PetLifeOf(bot) == PetLife::Alive && CastBuffSpellAction::isUseful(); }
 
 bool CastViperStingAction::isUseful()
 {
@@ -155,7 +158,10 @@ bool CastDisengageAction::Execute(Event event)
     // naturally it turns to the target first and leaps once the flick is over (the check counts as acted), else the
     // instant write as before
     if (!NaturalTurnForCast(botAI, target, 0.0f))
+    {
+        botAI->LookAgainIn(sPlayerbotAIConfig.NaturalFacing.CastRetryMs);
         return true;
+    }
 
     return CastSpellAction::Execute(event);
 }

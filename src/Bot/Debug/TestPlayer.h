@@ -63,6 +63,7 @@ public:
     static bool HandlePartyCommand(ChatHandler* handler, char const* args);
     // Guild chat, and a line on a channel the test player is on ("<channel name>: <text>"), the same way
     static bool HandleGuildChatCommand(ChatHandler* handler, char const* args);
+    static bool HandleBattlegroundChatCommand(ChatHandler* handler, char const* args);
     static bool HandleChannelCommand(ChatHandler* handler, char const* args);
     // Groups a character with the test player as the leader (as an accepted invite), or "none" leaves the group
     static bool HandleGroupCommand(ChatHandler* handler, char const* args);
@@ -102,9 +103,11 @@ public:
     // bot has opened the window `trade [as=<test player>] offer <copper>` sets that money and accepts
     static bool HandleShareCommand(ChatHandler* handler, char const* args);
     static bool HandleTradeCommand(ChatHandler* handler, char const* args);
-    // Queues a 2v2 arena (rated: in a 2v2 team with the character, founded if missing) grouped with a character;
-    // "leave" leaves the queue. The test player accepts every battleground invite
+    // Queues an arena grouped with one, two or four characters, comma-separated: 2v2, 3v3, 5v5 (rated: in a team of
+    // that size with them, founded if missing); "leave" leaves the queue. The test player accepts every battleground
+    // invite
     static bool HandleArenaQueueCommand(ChatHandler* handler, char const* args);
+    static bool HandleBattlegroundQueueCommand(ChatHandler* handler, char const* args);
     // .playerbots testplayer charter [as=<test player>] <bot> guild|arena [check] (guilds WGU1c): the person's charter
     // offered to a bot through the test player's session. The charter is put into the core's store without the vendor
     // (a guild or a 2v2 one; the bot's answer is what is tested); "check" answers a FIXTURE check row: signed or not
@@ -133,6 +136,7 @@ private:
         bool Whisper(ChatHandler* handler, std::string const& target, std::string const& text);
         bool Party(ChatHandler* handler, std::string const& text);
         bool GuildChat(ChatHandler* handler, std::string const& text);
+        bool BattlegroundChat(ChatHandler* handler, std::string const& text);
         bool ChannelChat(ChatHandler* handler, std::string const& channel, std::string const& text);
         bool GroupWith(ChatHandler* handler, std::string const& target);
         bool Invite(ChatHandler* handler, std::string const& target);
@@ -149,7 +153,8 @@ private:
         bool Share(ChatHandler* handler, uint32 questId);
         bool Trade(ChatHandler* handler, std::string const& botName);
         bool TradeOffer(ChatHandler* handler, uint32 copper);
-        bool ArenaQueue(ChatHandler* handler, std::string const& partnerName, bool rated);
+        bool ArenaQueue(ChatHandler* handler, std::string const& partnerNames, bool rated);
+        bool BattlegroundQueue(ChatHandler* handler, uint32 type);
         bool Charter(ChatHandler* handler, std::string const& botName, uint8 type, bool check);
         bool OpenReadyCheck(ChatHandler* handler, std::string const& target);
         void Update(uint32 diff);

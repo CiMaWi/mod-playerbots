@@ -18,6 +18,7 @@
 #include "Playerbots.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "WorldPvp.h"
 #include "WorldSession.h"
 #include <algorithm>
 #include <array>
@@ -586,7 +587,7 @@ void NoteBotPet(Player* bot, ObjectGuid& petSeen)
     if (!pet || pet->GetReactState() != REACT_PASSIVE)
         return;
     ReactStates const react = DefaultPetReact();
-    if (react == REACT_PASSIVE)
+    if (react == REACT_PASSIVE || WorldPvp::PetStaysBack(GET_PLAYERBOT_AI(bot), react))
         return;
     pet->SetReactState(react);
     if (CharmInfo* charmInfo = pet->GetCharmInfo())
@@ -638,6 +639,9 @@ bool PetAttackAction::Execute(Event /*event*/)
         bot->GetSession()->HandlePetActionHelper(unit, unit->GetGUID(), COMMAND_ATTACK, ACT_COMMAND, target->GetGUID());
         attacks |= unit->GetVictim() == target;
     }
+    if (attacks)
+        context->GetValue<PetRules::SentOrder>("pet attack order")
+            ->Set({target->GetGUID().GetRawValue(), pet->GetGUID().GetRawValue()});
     return attacks;
 }
 
@@ -671,7 +675,13 @@ bool SetPetStanceAction::Execute(Event /*event*/)
 
     // The default pet stance from the configuration
     std::string stanceText;
-    ReactStates const react = DefaultPetReact(&stanceText);
+    ReactStates react = DefaultPetReact(&stanceText);
+    // A bot that left its fight in the open world keeps its pet passive until the fight is over
+    if (WorldPvp::PetStaysBack(botAI, react))
+    {
+        react = REACT_PASSIVE;
+        stanceText = "passive (the bot left its fight)";
+    }
 
     // Apply the stance to all target creatures (pets/guardians)
     for (Creature* target : targets)

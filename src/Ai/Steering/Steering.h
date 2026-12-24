@@ -15,6 +15,7 @@
 
 #include "FightCoverRules.h"
 #include "ObjectGuid.h"
+#include "Position.h"
 #include "SteeringRanks.h"
 #include "SteeringRules.h"
 
@@ -26,7 +27,11 @@ class PlayerbotAI;
 class SpellInfo;
 class Unit;
 class WorldObject;
-struct Position;
+
+namespace NamedPlaceRules
+{
+enum class Holding : std::uint8_t;
+}
 
 // The steering layer's game side (awareness-2 AS5b; INTERFACE.md §3, §5, §7, §10, §13). Sources add ranked entries
 // with a lapse on the bot's map thread; while any source has entries, the layer steps on its own clock from the early
@@ -38,6 +43,8 @@ struct Position;
 // attention. It issues no order and refuses none. The store itself is in SteeringStore.h.
 namespace Steering
 {
+struct FlightWay;
+
 constexpr float NEAR_YARDS = 50.0f;  // the near picture's radius (§3)
 
 // Replaces the source's entries; each ends lapseMs from now (capped at LAPSE_CAP_MS); the next step comes at the next
@@ -101,6 +108,8 @@ bool GoneRound(PlayerbotAI* botAI, float x, float y);
 // caller takes or which it passes by its own choice. It stays named until it is dead or gone (up to
 // SteeringRules::WALK_BESIDE_MAX at once, the oldest goes)
 void NoteWalkBeside(PlayerbotAI* botAI, ObjectGuid unit);
+// For a caller whose goal has changed while the creatures it named still live
+void ForgetWalkBeside(PlayerbotAI* botAI);
 
 // The refusal (§7): every low-level movement order of the bot's AI asks this first and is not given when it says true.
 // True while the layer is active; counted. A refused move returns as a move that failed, a refused stop or turn is
@@ -108,6 +117,11 @@ void NoteWalkBeside(PlayerbotAI* botAI, ObjectGuid unit);
 // it arms the watch (AS16) on a move outside a fight, alive and afoot, and says false; armed, its cost is one flag test
 // `name`: the action that walks (Raw::Order's is in the stance's `end order` row)
 bool Refuses(PlayerbotAI* botAI, Raw raw = Raw::Move, std::string_view name = {});
+// The two halves of it, for a move that may still come to nothing (one already under way, a wait for the last one):
+// RefusesOrder asks and notes the order, NoteMade says that it is given, or that its place is still held
+// (MovementAction::NoteHeldPlace). Only then has it the bot for the fight's step (FP3)
+bool RefusesOrder(PlayerbotAI* botAI, Raw raw, std::string_view name = {});
+void NoteMade(PlayerbotAI* botAI, Raw raw);
 // The same where only the player is at hand; a player no bot AI drives is never refused
 bool Refuses(Player* bot, Raw raw = Raw::Move);
 // Positioning §1.8: a person, an objective or a task wants something else of the bot: its stance against enemy players
@@ -120,6 +134,39 @@ bool StandHolds(PlayerbotAI* botAI);
 // Positioning VP19: the bot let go of this target, which led it round something out of its healer's sight: the target
 // choice counts it as one it cannot act on, unless it is in reach
 bool CannotReach(PlayerbotAI* botAI, ObjectGuid target);
+// Positioning §1.11 (VP16b): whoever gives the bot a place as its task (a flag, a base) hands it in, and the bot stands
+// within `radius` of it with the place in sight, of such stands one that sees `watch` (the approach) before one that
+// does not, and beside an enemy it perceives one with cover close by. With or without a fight: a fight's own walks go
+// first, afterwards it goes back. Who goes, how many and how long stay the owner's.
+// - On the bot's own map thread only (its AI's step, its actions, triggers and values): no lock, nothing is posted.
+//   Code on another thread hands in nothing.
+// - The first owner wins: HoldPlace answers false while another's place is in force, and for a bot that is dead or not
+//   in the world. The same place again changes nothing, so an owner may call it at each of its steps. One within
+//   NamedPlaceRules::SLIDE_YARDS of the old is the old one moved; one farther off begins anew: the bot stops and
+//   searches again, so an owner hands in no point that jumps from step to step.
+// - LeavePlace ends it at once: the bot stops and is the AI's again. Without it the place ends with the bot's death,
+//   another map or instance, and the bot's logout: hand it in again after a death.
+// - The owner walks the bot while PlaceHeld says Away, to the place itself. Such walks (Raw::Order) go through
+//   and pause the place, so it orders none at Coming or There. Coming turns to Away after NamedPlaceRules::COMING_MS
+//   outside a fight, and stays so until the bot is There or fights
+enum class NamedBy : std::uint8_t
+{
+    Task,   // the bot's task: a battleground's flag or base
+    Guard,  // somebody to guard (VP23)
+    Count
+};
+struct NamedPlace
+{
+    Position spot;        // on the ground
+    float radius = 0.0f;  // never farther from it than this; at least NamedPlaceRules::LEAST_YARDS
+    bool hasWatch = false;
+    Position watch;  // a point on the way in, on the ground
+};
+bool HoldPlace(PlayerbotAI* botAI, NamedBy owner, NamedPlace const& place);
+void LeavePlace(PlayerbotAI* botAI, NamedBy owner);
+// Whether the bot is at this owner's place (NamedPlaceRules::Holding): None, Away (the owner walks it nearer), Coming,
+// There. A few comparisons, no ray: for each AI step
+NamedPlaceRules::Holding PlaceHeld(PlayerbotAI* botAI, NamedBy owner);
 // ... and the cast gate refuses a cast that a move breaks: while the bot walks out of sight, and one that would run
 // past the moment a hide is planned for. FightMoveRefused leaves no hold for either
 bool StandWaits(PlayerbotAI* botAI, SpellInfo const* info);
@@ -155,8 +202,14 @@ bool Carried(Player* bot);
 void Recover(PlayerbotAI* botAI);
 // WP67a: a bot that rests to full asks this at each step of its rest, for an ordinary rest has no watch: when a player
 // it keeps away from is near, the source Recover leads it off as it leads a recovery, and the rest goes on there. No
-// creature moves it. A bot held up too long with its flag down rests where it is (SteeringRules::HoldsUp)
+// creature moves it. A bot held up too long rests where it is (SteeringRules::HoldsUp)
 void GuardRest(PlayerbotAI* botAI);
+// WP67b: whether the bot goes past the players it keeps away from. `waits`: it has nothing to do but what they cover,
+// so this counts against its patience as a walk they hold up does (one count over all of them, SteeringRules::HoldsUp).
+// Ask it only while such a player is near
+bool HeldByThreat(PlayerbotAI* botAI, bool waits);
+// How far outside a unit's reach the bot's walk keeps: the margin and its pet's distance
+float KeepOutYards(Player const* bot);
 
 // The fight source (CF13c, PHASES-D-E.md FP1 to FP5): the rows an action switches on (FP2)
 enum class FightRow : std::uint8_t
@@ -189,15 +242,22 @@ bool FightWantsPath(PlayerbotAI* botAI, std::uint64_t anchorId);
 // FP4 (CF13f): the action orders that path now (`on`: its move stamps no foreign stop), or has ordered it (`moved`):
 // the move it started is Fight's own while it runs to its end, so the step does not count it as another code's (FP3)
 void FightPathOrdering(PlayerbotAI* botAI, bool on, bool moved = false);
-// FP4 (CF13f): the bot sees the unit, asked of the engine at most every SIGHT_RECHECK_MS for each of the last two
+// FP4 (CF13f): SeesToAct with a memo: asked of the engine at most every SIGHT_RECHECK_MS for each of the last two
 // units asked (the reach triggers and actions: an enemy, a patient). True with no layer
 bool Sees(PlayerbotAI* botAI, Unit* unit);
 // The floor walked straight from a place, up to `yards` (SteeringRules::GroundAgain): the one way the layer and the
 // search for places ask it
 SteeringRules::GroundAnswer GroundFrom(Player* bot, float x, float y, float z, float angle, float yards);
+// VP3: whether the bot acts on the unit by a cast, which trees and lamps (M2 models) do not stop: on a friend, and a
+// ranged bot (a healer is one) on everything. A melee bot's blow at an enemy needs the full sight
+bool ActsByCast(Player* bot, Unit const* unit);
+// VP3: whether the bot can act on the unit from where it stands, by sight alone: the one question of the choice, the
+// attack door, the reach and the cast. One ray, no memo (Sees has one). It says nothing about stealth: a caller that
+// picks an enemy asks CanSeeOrDetect as well
+bool SeesToAct(Player* bot, Unit const* unit);
 // CF.330: the bot would see the target from a path point: the map's sight from the point at the bot's eye height to
-// the target's eye, all checks. `castSight`: as a cast's check (M2 doodads ignored: a friend's, the line-of-sight
-// tactic's); else as Sees (the full sight, an enemy's)
+// the target's eye, all checks. `castSight`: as a cast's check (M2 doodads ignored; ActsByCast says when), else the
+// full sight
 bool SeesFromPoint(Player* bot, float x, float y, float z, WorldObject const* target, bool castSight);
 // AU12a: the bot sees a place from where it stands: from its eye to its eye height over the ground there, all checks
 bool SeesPoint(Player* bot, float x, float y, float z);
@@ -215,9 +275,9 @@ bool LeapServes(Player* bot, Unit const* target, float x, float y);
 bool EnemyCasts(Unit const* unit);
 void NoteTooClose(PlayerbotAI* botAI);
 bool NeedsDistance(PlayerbotAI* botAI, std::uint32_t nowMs);
-// An enemy player that a root holds within FightPlaceRules::HELD_YARDS: a step from him is worth it out of his reach too
-// (open-world fights VW.22)
-bool HeldNear(Player* bot, Unit* enemy);
+// An enemy player that a root holds within FightPlaceRules::HELD_YARDS: a step from him is worth it out of his reach
+// too (open-world fights VW.22)
+bool HeldNear(Player* bot, Unit* enemy);  // or slowed and near (tune key back.early)
 // AU60d: a cast of any player's is over, or its channel begins (OnPlayerSpellCast, the caster's map thread): the
 // outcome of a bot's step from a held or slower enemy (`Steer` rows `kite`)
 void NoteCastDone(Player* caster, Spell* spell);
@@ -243,6 +303,15 @@ bool FightWalkFirst(PlayerbotAI* botAI);
 bool MoveBreaks(SpellInfo const* info, std::int32_t castMs);
 // CF.103: the fight's own order moves the bot now, for its place or for a lead (AU12a). O(list)
 bool FightMoves(PlayerbotAI* botAI);
+// WP63: the flight from enemy players (FleeAttackersAction) has its entries on the layer. O(list)
+bool FleesPlayers(PlayerbotAI const* botAI);
+// WP63: that flight's way round, which the layer walks to its end or until the bot lost it (its AI is woken then);
+// beside the flight's entries, whose homes and trail it puts on the leg under way. A clear of the source ends it
+void SetFlightWay(PlayerbotAI* botAI, FlightWay const& way);
+bool RunsFlightWay(PlayerbotAI const* botAI);
+// That flight's ground test from any place: how far a straight walk stays on the bot's floor (GroundPast: rays on the
+// mesh, no path search)
+SteeringRules::GroundAnswer FlightGroundFrom(Player* bot, float x, float y, float z, float angle, float yards);
 // The step, from the early block while BotWork::Steer is set; it never takes the update
 void Update(PlayerbotAI* botAI, Player* bot);
 // A teleport empties the list (PlayerbotAI::HandleTeleportAck: the world thread's loop, never while maps update)

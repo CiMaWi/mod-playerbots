@@ -13,11 +13,12 @@
 #include <string>
 
 #include "AiObjectContext.h"
+#include "ArenaStart.h"
 #include "Battleground.h"
+#include "CastSource.h"
 #include "GenericSpellActions.h"
 #include "ItemUsable.h"
 #include "Live.h"
-#include "LosTactic.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -153,7 +154,7 @@ AnswerRules::Tool ToolOf(uint32 spellId)
 
 float PhysicalShare(PlayerbotAI* botAI, Player* player)
 {
-    Live::Reading const own = Live::Of(botAI, player);
+    Live::Reading const own = Live::Unhealed(botAI, player);
     if (own.loss.measured)
         return own.loss.physicalShare;
     float physical = 0.0f;
@@ -213,10 +214,19 @@ bool Ready(Player* bot, uint32 spellId)
                static_cast<int32>(bot->GetPower(static_cast<Powers>(info->PowerType)));
 }
 
+bool KeepsManaForIceBlock(Player* bot)
+{
+    constexpr uint32 SPELL_ICE_BLOCK = 45438;
+    constexpr uint32 SPELL_HYPOTHERMIA = 41425;
+    constexpr float LAST_MANA = 15.0f;
+    return bot->getClass() == CLASS_MAGE && bot->GetPowerPct(POWER_MANA) < LAST_MANA && Live::FightsPlayers(bot) &&
+           !bot->HasAura(SPELL_HYPOTHERMIA) && Ready(bot, SPELL_ICE_BLOCK);
+}
+
 float LiveAfter(PlayerbotAI* botAI, uint32 spellId, AnswerRules::Tool const& tool, float physicalShare)
 {
     Player* const bot = botAI->GetBot();
-    Live::Reading const own = Live::Of(botAI, bot);
+    Live::HealedReading const own = Live::Of(botAI, bot);
     SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
     float const health = bot->GetHealthPct() / 100.0f;
     float const loss = own.burstS < LiveRules::NO_LOSS_SECONDS && own.burstS > 0.0f ? health / own.burstS : 0.0f;
@@ -232,7 +242,7 @@ bool Saves(Player const* bot, AnswerRules::Tool const& tool)
     return bg && bg->GetStatus() == STATUS_IN_PROGRESS &&
            AnswerRules::Saves(
                tool, true,
-               LosSinceGatesMs(bg->GetStartTime(), sWorld->getIntConfig(CONFIG_ARENA_PREP_TIME) * IN_MILLISECONDS));
+               ArenaSinceGatesMs(bg->GetStartTime(), sWorld->getIntConfig(CONFIG_ARENA_PREP_TIME) * IN_MILLISECONDS));
 }
 
 namespace
@@ -253,7 +263,7 @@ Pick Choose(PlayerbotAI* botAI)
             continue;
         CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(context->GetAction(std::string(row.action)));
         uint32 const spellId = cast ? context->GetValue<uint32>("spell id", cast->getSpell())->Get() : 0;
-        if (!Ready(bot, spellId))
+        if (!Ready(bot, spellId) || (row.action == "mana shield" && KeepsManaForIceBlock(bot)))
             continue;
         AnswerRules::Tool const tool = ToolOf(spellId);
         if (!tool.instant || tool.stops)
@@ -263,8 +273,10 @@ Pick Choose(PlayerbotAI* botAI)
         if (!due || !due->Live())
             continue;
         Unit* const target = tool.kind == AnswerRules::Kind::Control ? cast->GetTarget() : bot;
+        CastSourceScope const castSource(botAI, due->getName());
         if (!target || !botAI->CanCastSpell(spellId, target))
             continue;
+        pick.source = due->getName();
         pick.spellId = spellId;
         pick.target = target->GetGUID();
         pick.reason = row.action;

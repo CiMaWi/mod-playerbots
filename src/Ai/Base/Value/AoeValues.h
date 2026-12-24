@@ -41,19 +41,21 @@ bool CastAreaOf(Player* bot, SpellInfo const* spellInfo, Unit* target, AreaRules
 // most attackers round it ("area ground"); a unit another caller names stays the place
 Unit* GroundPlaceOf(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit* target);
 
-// The held units a cast's damaging area would hit (CF.300): the area CastAreaOf places (a ground spell at a unit: at
-// the place the cast lands on, GroundPlaceOf), searched as the core's Spell searches its shape (its enemy check), the
-// units alive under a control damage breaks (CombatTarget::BreakableControl). The pointers live for the call only
+// What a cast's area would hit (CF.300): the area CastAreaOf places (a ground spell at a unit: at the place the cast
+// lands on, GroundPlaceOf), searched as the core's Spell searches its shape (its enemy check, a chain from unit to
+// unit). The pointers live for the call only
 struct HeldInArea
 {
     AreaRules::Area area;
-    bool placed = false;  // CastAreaOf placed an area: the spell has a damaging one
-    std::array<Unit*, 4> units{};
+    bool placed = false;           // an area was placed: the spell has one of the asked sort
+    std::array<Unit*, 4> units{};  // alive, under a control damage breaks (CombatTarget::BreakableControl)
     std::uint8_t count = 0;
+    bool idle = false;  // it holds an idle creature (AreaRules::Idle)
 };
-// The cast gate's search (CF.300) and the press's trace: stops at `cap` units (at most four); the count found
+// The one search of the cast gate and the press's trace; the count of held units in the damaging area, at most `cap`
+// (at most four). askIdle: also whether an area of any effect on enemies holds an idle creature (KD.7)
 std::uint8_t HeldInCastArea(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit* target, AreaRules::Point const* point,
-                            std::uint8_t cap, HeldInArea& found);
+                            std::uint8_t cap, bool askIdle, HeldInArea& found);
 // The spell aims a cone from its caster: the press faces its target (CF.126 2)
 bool AreaIsCone(SpellInfo const* spellInfo);
 
@@ -66,20 +68,6 @@ public:
     AreaGroundValue(PlayerbotAI* botAI) : CalculatedValue<ObjectGuid>(botAI, "area ground", 1 * IN_MILLISECONDS) {}
 
     ObjectGuid Calculate() override;
-};
-
-// The creatures near the bot for the area rows' bystander veto (CF14a, CF.130): the creatures of `possible targets`
-// (one grid search), at most once a second per bot, shared by every area row; read only by a row whose count and
-// control veto already pass
-class AreaBystandersValue : public ObjectGuidListCalculatedValue
-{
-public:
-    AreaBystandersValue(PlayerbotAI* botAI)
-        : ObjectGuidListCalculatedValue(botAI, "area bystanders", 1 * IN_MILLISECONDS)
-    {
-    }
-
-    GuidVector Calculate() override;
 };
 
 class AoePositionValue : public CalculatedValue<WorldLocation>

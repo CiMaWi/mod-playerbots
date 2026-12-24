@@ -18,13 +18,14 @@ namespace Steering
 // The parts of the AI that add entries; each owns its entries and sees its own part of the report
 enum class Source : std::uint8_t
 {
-    Test,     // the as-steer scenario's source (AS5d)
-    Flight,   // the flight from a lost fight (AS11b, INTERFACE.md §19.2)
-    Walk,     // the walk's way round a creature (AS18, INTERFACE.md §19.7)
-    Recover,  // the recovery's stay while a creature is near (AS15, AS.56, INTERFACE.md §19.5)
-    Fight,    // a fight's place, computed at each of the layer's steps (CF13c, PHASES-D-E.md FP1; FightPlaceRules.h)
-    Shift,    // movement in a fight because of a creature not in it (AU11, awareness-4 INTERFACE.md §1)
-    Stand,    // where the bot stands against enemy players (positioning VP14a, INTERFACE.md §1; FightStandRules.h)
+    Test,       // the as-steer scenario's source (AS5d)
+    Flight,     // the flight from a lost fight (AS11b, INTERFACE.md §19.2)
+    Walk,       // the walk's way round a creature (AS18, INTERFACE.md §19.7)
+    Recover,    // the recovery's stay while a creature is near (AS15, AS.56, INTERFACE.md §19.5)
+    Fight,      // a fight's place, computed at each of the layer's steps (CF13c, PHASES-D-E.md FP1; FightPlaceRules.h)
+    Shift,      // movement in a fight because of a creature not in it (AU11, awareness-4 INTERFACE.md §1)
+    Stand,      // where the bot stands against enemy players (positioning VP14a, INTERFACE.md §1; FightStandRules.h)
+    PvpFlight,  // the flight from enemy players (world PvP WP63; FleeEntries.h)
     Count
 };
 
@@ -37,10 +38,13 @@ enum class Rank : std::uint8_t
     FightDanger,     // out of each harmful area near the bot: above all but the tests, so no creature keeps it in fire
     FightHold,       // stand while its own cast prepares or a channel runs: a fresh creature's reach breaks no cast
     DefaultKeepOut,  // the layer's own: farther than a creature's aggro reach plus the margin (INTERFACE.md §4)
-    // The flight's rows (AS.26, §19.1), below the default so a flight pulls no fresh creature, and in AS.27's order:
-    FlightHome,   // farther than 35 yd from each chaser's home: the reset is the goal, so it outranks the reach
-    FlightReach,  // farther than each chaser's strike reach: broken while a faster chaser keeps up (AS.25)
-    FlightTrail,  // near the way the bot came: the direction, lowest, so it never buys a break of the two above
+    // The flight's rows (AS.26, §19.1), below the default so a flight pulls no fresh creature, and in AS.27's order.
+    // Two sources state them, each its own entries: Flight from creatures, PvpFlight from enemy players
+    FlightHome,   // away from each chaser's home (the reset is the goal, so it outranks the reach), or from each player
+    FlightReach,  // farther than each chaser's strike reach: broken while a faster chaser keeps up (AS.25); or than the
+                  // reach of an enemy player who is not in the fight
+    FlightTrail,  // near the way the bot came, or the way out the look round found: the direction, lowest, so it never
+                  // buys a break of the two above
     // Source::Recover (AS15, AS.30): stay within about 2 yd of where the bot rested; below the default keep-out and
     // the flight's rows, so a creature that comes near moves the bot out of its reach and nothing pulls it back in
     Recover,

@@ -245,6 +245,15 @@ public:
     bool IsActive() override;
 };
 
+// Stoneclaw Totem shields the bot itself: it has the glyph and fights players
+class StoneclawShieldTrigger : public Trigger
+{
+public:
+    StoneclawShieldTrigger(PlayerbotAI* botAI) : Trigger(botAI, "stoneclaw shield") {}
+    static bool Shields(Player* bot);
+    bool IsActive() override { return Shields(bot); }
+};
+
 // Set Strategy Assigned Totems
 
 class SetTotemTrigger : public Trigger

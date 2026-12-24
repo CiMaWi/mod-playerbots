@@ -422,8 +422,8 @@ inline bool DemandSlotOf(UsableEntry const& entry, Record const& record, bool us
     return false;
 }
 
-// What a rogue keeps of its slowing poison: one stack
-inline constexpr std::uint32_t SLOWING_POISON_STOCK = 20;
+// What a rogue keeps of each of its poisons against players: one stack
+inline constexpr std::uint32_t DUEL_POISON_STOCK = 20;
 
 namespace DemandDetail
 {
@@ -665,7 +665,8 @@ inline DemandAnswer Demand(DemandInput const& input)
     std::size_t heldItems = 0;  // the cap counts held and offered entries apart: an offer never pushes a held one out
     std::size_t offeredItems = 0;
     std::size_t madeItems = 0;  // nor does what the bot makes push an offer out
-    std::uint32_t slowingLeft = SLOWING_POISON_STOCK;
+    std::uint32_t slowingLeft = DUEL_POISON_STOCK;
+    std::uint32_t woundingLeft = DUEL_POISON_STOCK;
     for (std::size_t const i : order)
     {
         UsableEntry const& entry = input.list[i];
@@ -696,22 +697,26 @@ inline DemandAnswer Demand(DemandInput const& input)
         if (input.cls == UpkeepNeeds::CLASS_ROGUE && item.record->exclude == Exclude::Coating &&
             !item.record->needs.classMask)
             item.made = false;
-        // A rogue's slowing poison is for fights with players only (BuffBot::slows): no hand's stock, a stack is kept
-        if (item.poison == PoisonKind::Slowing)
+        // A rogue's slowing and wounding poisons are for fights with players only (BuffBot::slows): no hand's stock, a
+        // stack of each is kept
+        if (item.poison == PoisonKind::Slowing || item.poison == PoisonKind::Wounding)
         {
-            if (entry.count == 0 || slowingLeft == 0)
+            std::uint32_t& left = item.poison == PoisonKind::Slowing ? slowingLeft : woundingLeft;
+            if (entry.count == 0 || left == 0)
                 continue;
-            bool const usable = item.canUse && CoatsWeapons(input.cls) && input.offHand.found &&
-                                DemandDetail::NeedsMet(input, item.record->needs) &&
-                                Detail::ItemFits(*item.record, input.offHand);
+            bool const fits = (input.offHand.found && Detail::ItemFits(*item.record, input.offHand)) ||
+                              (item.poison == PoisonKind::Wounding && input.mainHand.found &&
+                               Detail::ItemFits(*item.record, input.mainHand));
+            bool const usable =
+                item.canUse && CoatsWeapons(input.cls) && fits && DemandDetail::NeedsMet(input, item.record->needs);
             DemandKeep keep;
             keep.entry = entry.item.entry;
             keep.slot = DemandSlot::CoatOff;
             keep.held = entry.count;
-            keep.keepUnits = usable ? std::min(entry.count, slowingLeft) : 0;
+            keep.keepUnits = usable ? std::min(entry.count, left) : 0;
             keep.verdict = usable ? DemandVerdict::Keep : DemandVerdict::Unusable;
             keep.worthCopperEach = usable ? std::max<std::uint32_t>(entry.replaceCopper, 1) : 0;
-            slowingLeft -= keep.keepUnits;
+            left -= keep.keepUnits;
             answer.keeps.push_back(keep);
             continue;
         }

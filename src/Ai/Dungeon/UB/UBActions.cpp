@@ -110,7 +110,7 @@ bool UBClearUnderbatBackAction::Execute(Event /*event*/)
         if (!GetLashingUnderbat(bot, attackers))
             return false;
     }
-    else if (bot->IsNonMeleeSpellCast(true) && !GetLashingUnderbat(bot, attackers))
+    else if (bot->IsNonMeleeSpellCast(true, false, true) && !GetLashingUnderbat(bot, attackers))
         return false;
 
     if (throttled)

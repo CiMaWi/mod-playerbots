@@ -42,6 +42,8 @@ struct BattlegroundInfo
     // Bots (Battleground)
     uint32 bgHordeBotCount = 0;
     uint32 bgAllianceBotCount = 0;
+    std::array<uint32, PVP_TEAMS_COUNT> BgHealers{};
+    std::array<uint32, PVP_TEAMS_COUNT> BgOpenSinceMs{};  // since when a side has free spots, 0 when it is full
 
     // Players (Arena)
     uint32 ratedArenaPlayerCount = 0;
@@ -55,6 +57,12 @@ struct BattlegroundInfo
     std::map<uint32, uint32> bgInstanceCapacity;
     std::map<uint32, std::array<uint32, 2>> bgInstanceBots;
     uint32 bgAutoJoinTarget = 0;
+
+    uint32 BgMembers(TeamId team) const
+    {
+        return team == TEAM_ALLIANCE ? bgAllianceBotCount + bgAlliancePlayerCount
+                                     : bgHordeBotCount + bgHordePlayerCount;
+    }
 
     uint32 DemandedBgSlotsPerTeam(uint32 queueTeamSize, TeamId team) const
     {
@@ -220,14 +228,10 @@ public:
     static bool HandleArenaOnlyStatusCommand(ChatHandler* handler, char const* args);
     static bool HandleArenaOnlySelftestCommand(ChatHandler* handler, char const* args);
     // Playerbots.ArenaOnly.Enable, any thread: one idle cycle of a bot (back from a battleground -> next queue, ms)
-    // and one rated join attempt of a captain (sent: the queue packet went out; else the team was not ready)
+    // and one rated join attempt of a captain (sent: it is in the queue; else the team was not ready or
+    // the core refused it, ArenaJoins has the reasons)
     static void NoteArenaOnlyIdle(uint32 ms);
     static void NoteArenaOnlyJoin(bool sent);
-    // Any thread, a captain of a standing arena group: busyMember set = its join held back for a member still in a
-    // battleground or queue (counted, the wait timed, the first 200 logged under ArenaOnly); null = the group queues
-    static void NoteArenaGroupReady(Player* captain, Player* busyMember);
-    // Playerbots.ArenaOnly.Enable, any thread: an arena join found no battlemaster loaded on the captain's map
-    static void NoteArenaOnlyNoBattlemaster();
     // Playerbots.ArenaOnly.Enable, any thread: an invite accepted by BGStatusCheckAction without the status round trip
     static void NoteArenaOnlyInviteAccepted();
     // Playerbots.ArenaOnly.Enable, the bot's own thread: a random bot has its match strategies only while it stands on
@@ -250,8 +254,6 @@ public:
     void Remove(Player* bot);
     // Loads the bot's events into the cache unless loaded; world thread (bot login), so map threads find them cached.
     void PreloadEvents(uint32 bot);
-    ObjectGuid GetBattleMasterGUID(Player* bot, BattlegroundTypeId bgTypeId);
-    CreatureData const* GetCreatureDataByEntry(uint32 entry);
     void LoadBattleMastersCache();
     std::map<uint32, std::map<uint32, BattlegroundInfo>> BattlegroundData;
     std::map<uint32, std::map<uint32, std::map<TeamId, uint32>>> VisualBots;
@@ -343,6 +345,8 @@ private:
     void GetBots();
     std::vector<uint32> GetBgBots(uint32 bracket);
     time_t BgCheckTimer;
+    void NoteOpenSides();
+    std::map<std::pair<uint32, uint32>, std::array<uint32, PVP_TEAMS_COUNT>> _bgOpenSinceMs;  // by queue and bracket
     time_t LfgCheckTimer;
     time_t PlayersCheckTimer;
     time_t RealPlayerLastTimeSeen = 0;
@@ -381,7 +385,6 @@ private:
     // std::map<uint32, std::vector<WorldLocation>> rpgLocsCache;
     std::map<uint32, std::map<uint32, std::vector<WorldLocation>>> rpgLocsCacheLevel;
     std::map<TeamId, std::map<BattlegroundTypeId, std::vector<uint32>>> BattleMastersCache;
-    std::unordered_map<uint32, ObjectGuid::LowType> BattleMasterSpawnIds;
     std::unordered_map<uint32, BotEventCache> eventCache;
     std::mutex _eventCacheLock;
     std::atomic<uint32> _offThreadEventLoads{0};  // lazy event loads that ran off the world thread

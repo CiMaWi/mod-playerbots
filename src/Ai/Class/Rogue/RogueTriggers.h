@@ -23,15 +23,8 @@ public:
     RiposteAvailableTrigger(PlayerbotAI* botAI) : SpellCanBeCastTrigger(botAI, "riposte") {}
 };
 
-// PvP class matchups VM11 (RogueOpeningRules.h). The opening stun on an enemy player it still holds
-class OpeningStunTrigger : public Trigger
-{
-public:
-    OpeningStunTrigger(PlayerbotAI* botAI) : Trigger(botAI, "opening stun") {}
-    bool IsActive() override;
-};
-
-// A hurt rogue under a player's attack: a Vanish gives it a second opening
+// PvP class matchups VM11 (RogueOpeningRules.h): a hurt rogue under a player's attack, whose Vanish gives it a second
+// opening
 class SecondOpeningTrigger : public Trigger
 {
 public:
@@ -39,11 +32,19 @@ public:
     bool IsActive() override;
 };
 
-// An arena's gates open in a moment and the bot is not stealthed yet
-class GatesOpenSoonTrigger : public Trigger
+// Points enough for the stun, and an enemy player it still holds
+class FinishingStunTrigger : public Trigger
 {
 public:
-    GatesOpenSoonTrigger(PlayerbotAI* botAI) : Trigger(botAI, "gates open soon") {}
+    FinishingStunTrigger(PlayerbotAI* botAI) : Trigger(botAI, "finishing stun") {}
+    bool IsActive() override;
+};
+
+// Slice and Dice may take the points: always but on a player, where a finisher is worth more than its length
+class SlicePointsTrigger : public Trigger
+{
+public:
+    SlicePointsTrigger(PlayerbotAI* botAI) : Trigger(botAI, "points for slice and dice") {}
     bool IsActive() override;
 };
 

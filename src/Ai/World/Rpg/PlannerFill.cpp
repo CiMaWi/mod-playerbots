@@ -39,6 +39,8 @@
 #include "DungeonVisits.h"
 #include "DungeonWishRules.h"
 #include "EarnFeed.h"
+#include "EnchantPieces.h"
+#include "FailedAttemptRules.h"
 #include "FarTaste.h"
 #include "Formulas.h"
 #include "GatherLive.h"
@@ -75,6 +77,7 @@
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
+#include "PvpPlace.h"
 #include "QuestFailRecord.h"
 #include "QuestGroupConfig.h"
 #include "QuestGroupRules.h"
@@ -642,7 +645,9 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
             if (!proto || proto->Class != ITEM_CLASS_CONTAINER || proto->SubClass != ITEM_SUBCLASS_CONTAINER)
                 continue;
             uint32 const price = static_cast<uint32>(std::max<int32>(proto->BuyPrice, 0));
-            Goals::BagSeen const seen{proto->ItemId, vendor.entry, found.distance, price, proto->ContainerSlots};
+            Goals::BagSeen const seen{proto->ItemId,         vendor.entry,
+                                      found.distance,        price,
+                                      proto->ContainerSlots, {vendor.mapId, vendor.x, vendor.y, vendor.z}};
             auto const same = std::find_if(bags.begin() + first, bags.end(),
                                            [&seen](Goals::BagSeen const& bag) { return bag.slots == seen.slots; });
             if (same == bags.end())
@@ -721,6 +726,38 @@ float AuctioneerWalkMinutes(PlayerbotAI* botAI, Player* bot)
                                bot->GetPositionZ(), 1, keep, WorldTravel::ERRAND_MAX_WALK_MINUTES * MINUTE * runSpeed))
         return WorldTravel::WalkMinutes(found.distance, runSpeed);
     return std::numeric_limits<float>::infinity();
+}
+
+// Class combat 2 KD4b: a death knight whose worn weapon lacks its rune, and each map's nearest runeforge (the bot's map
+// from where it stands, the others from its bind, as the class trainers), which the job prices by the journey
+// (NeedBridge::PlaceRuneStop). A few spell lookups; the forges only while a rune is due. Not for a sick bot
+void FillRuneStop(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& indexes, Goals::Situation& situation)
+{
+    std::vector<EnchantPieces::DueRune> const due = BankMail::RunesToCast(botAI, bot);
+    if (due.empty())
+        return;
+    situation.rune.due = true;
+    situation.rune.target = due.front().spell;
+    uint32 const here = bot->GetMapId();
+    std::vector<uint32> maps{here};
+    if (bot->m_homebindMapId != here)
+        maps.push_back(bot->m_homebindMapId);
+    for (uint32 const map : indexes.MapsWith(ServiceKind::Station))
+        if (map != here && map != bot->m_homebindMapId)
+            maps.push_back(map);
+    for (uint32 const map : maps)
+    {
+        bool const atBind = map != here;
+        for (Nearby const& found : indexes.StationNearest(
+                 CraftRules::Focus::RUNEFORGE, map, atBind ? bot->m_homebindX : bot->GetPositionX(),
+                 atBind ? bot->m_homebindY : bot->GetPositionY(), atBind ? bot->m_homebindZ : bot->GetPositionZ(), 1))
+        {
+            Service const& forge = indexes.services[found.index];
+            situation.forgesSeen.push_back(
+                {forge.entry, atBind ? -1.0f : WorldTravel::WalkMinutes(found.distance, bot->GetSpeed(MOVE_RUN)), false,
+                 Place{forge.mapId, forge.x, forge.y, forge.z}});
+        }
+    }
 }
 
 // Guilds WGU1c: the nearest guild master of the bot's side within the errand walk, for a bot with something to do there
@@ -1037,6 +1074,8 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
         FillErrandSeen(botAI, bot, *indexes, situation, sick ? &*sick : nullptr, questing);
         GoalApply::BotGoals const* const goals = botAI->planner.goals.get();
         FillOwnStopsSeen(bot, *indexes, goals ? goals->plan.get() : nullptr, situation, sick ? &*sick : nullptr);
+        if (!sick)
+            FillRuneStop(botAI, bot, *indexes, situation);
         if (situation.governed)
             FillGuildMaster(bot, *indexes, situation, sick ? &*sick : nullptr);
         if (!sick)
@@ -1099,6 +1138,8 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
     // its danger entries (groups-guilds WS16d-1), those a level-up or the block time cleared gone first
     LapseDanger(bot, goals, now);
     inputs.situation.remembered = GoalApply::RememberedNodes(goals, LogNow(bot), now, BlockMs());
+    // World PvP WP68: the quest route's nodes there give nothing (GoalBuilder::InLeftArea for every other option)
+    WorldPvp::ShutAreaNodes(inputs.snapshot.leftAreas, inputs.situation.remembered.shut);
     // Questing-4 QU36: the quests set aside, less those a level, a credit or the log's change brought back
     inputs.situation.setAsideQuests = QuestAside::Returns(
         goals.aside, bot->GetLevel(),
@@ -1450,6 +1491,8 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
             snapshot.skills.push_back(
                 {static_cast<uint16>(skill), value, static_cast<uint16>(bot->GetPureMaxSkillValue(skill))});
     FillGatherSight(bot, snapshot);
+    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
+        snapshot.leftAreas = WorldPvp::LeftAreas(botAI);
     FillQuests(bot, snapshot);
     snapshot.hasHearthstone = bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1);
     snapshot.hearth = {bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ};

@@ -13,6 +13,7 @@
 
 class Player;
 class PlayerbotAI;
+class SpellInfo;
 class Unit;
 
 // Whether a bot may fight a unit, as a refusal code (EngineRules::Refusal; None: it may). The one predicate both
@@ -21,7 +22,7 @@ namespace CombatTarget
 {
 // AttackersValue::IsPossibleTarget's tests. A PvP-prohibited player or pet also stops the bot's pets attacking it
 EngineRules::Refusal PossibleRefusal(Unit* attacker, Player* bot);
-// PossibleRefusal, then line of sight (AttackersValue::IsValidTarget)
+// PossibleRefusal, then the sight the bot's role needs to act (Steering::SeesToAct; AttackersValue::IsValidTarget)
 EngineRules::Refusal ValidRefusal(Unit* attacker, Player* bot);
 // The current target's test: gone, other map, flags, visibility, the control clause (RefusedForControl), friendly,
 // then ValidRefusal. The attack door (AttackAction::Attack) asks it for every attack
@@ -113,6 +114,9 @@ ControlOn ReadControl(Unit* unit);
 // enemy (AttackersValue::FreeEnemy) and the master did not order the unit. The predicate and the picks' seam
 // (GatherStrategyTargetExclusions) ask it, so no pick offers the door a unit it refuses (I-C9)
 bool RefusedForControl(PlayerbotAI* botAI, Unit* unit);
+// The core answers "evade" to the bot's spell at the unit now (KD.1): WorldObject::SpellHitResult's test of a creature
+// in its evade state or under its reach mark. No refusal of the target: the mark comes and goes
+bool EvadesSpell(Player const* bot, Unit const* unit, SpellInfo const* spellInfo);
 }  // namespace CombatTarget
 
 #endif

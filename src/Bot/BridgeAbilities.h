@@ -160,6 +160,8 @@ struct AbilityRow
     // 7. The selftest proves each row applies and gives each listed refusal. Each applied, failed or refused order
     //    writes one BridgeAct event to the world log: source word Name, id the Refusal (0 when none), amount the
     //    Result.
+    // 8. Done in a battleground, and nowhere else; every other row is refused there.
+    bool InBattleground = false;
 };
 
 // Null for a value outside the enum.
@@ -170,7 +172,7 @@ std::span<AbilityRow const> AbilityRows();
 
 // The number of Intent values (BridgeAbilities.cpp checks that each has a row). A new verb is appended to Intent and
 // given its row.
-constexpr std::size_t IntentCount = static_cast<std::size_t>(Intent::GroupAim) + 1;
+constexpr std::size_t IntentCount = static_cast<std::size_t>(Intent::SideOrder) + 1;
 
 // The refusals every row may give, in check order (Battleground, Travelling, Dead).
 std::span<Refusal const> CommonRefusals();

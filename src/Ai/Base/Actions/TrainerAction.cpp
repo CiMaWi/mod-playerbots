@@ -592,9 +592,10 @@ bool RemoveGlyphAction::Execute(Event /*event*/)
 {
     for (uint32 slotIndex = 0; slotIndex < MAX_GLYPH_SLOT_INDEX; ++slotIndex)
     {
-        bot->SetGlyph(slotIndex, 0, true);
+        WorldPacket packet(CMSG_REMOVE_GLYPH, 4);
+        packet << slotIndex;
+        bot->GetSession()->HandleRemoveGlyph(packet);
     }
-    bot->SendTalentsInfoData(false);
     return true;
 }
 

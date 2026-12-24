@@ -13,7 +13,6 @@
 
 #include "AccountMgr.h"
 #include "AiFactory.h"
-#include "DruidAiObjectContext.h"
 #include "AiObjectContext.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
@@ -22,6 +21,8 @@
 #include "ClassQuestCompletion.h"
 #include "DBCStores.h"
 #include "DBCStructure.h"
+#include "DruidAiObjectContext.h"
+#include "EnchantPieces.h"
 #include "EventLog.h"
 #include "EventLogFormat.h"
 #include "GemReader.h"
@@ -89,7 +90,14 @@ enum RoguePoisonId
     DEADLY_POISON_VII = 22054,
     DEADLY_POISON_VIII = 43232,
     DEADLY_POISON_IX = 43233,
-    CRIPPLING_POISON = 3775
+    CRIPPLING_POISON = 3775,
+    WOUND_POISON = 10918,
+    WOUND_POISON_II = 10920,
+    WOUND_POISON_III = 10921,
+    WOUND_POISON_IV = 10922,
+    WOUND_POISON_V = 22055,
+    WOUND_POISON_VI = 43234,
+    WOUND_POISON_VII = 43235
 };
 
 enum SharpeningStoneId
@@ -1200,6 +1208,14 @@ void PlayerbotFactory::InitConsumables()
                 break;
             }
             // against players (UseBuffsStrategy.cpp, BuffBot::slows)
+            for (uint32 itemId : {WOUND_POISON_VII, WOUND_POISON_VI, WOUND_POISON_V, WOUND_POISON_IV, WOUND_POISON_III,
+                                  WOUND_POISON_II, WOUND_POISON})
+                if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId))
+                    if (proto->RequiredLevel <= level)
+                    {
+                        items.push_back({itemId, 20});
+                        break;
+                    }
             if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(CRIPPLING_POISON))
                 if (proto->RequiredLevel <= level)
                     items.push_back({CRIPPLING_POISON, 20});
@@ -4945,7 +4961,14 @@ void PlayerbotFactory::CleanupConsumables() // remove old consumables as part of
                                     DEADLY_POISON_IV,
                                     DEADLY_POISON_III,
                                     DEADLY_POISON_II,
-                                    DEADLY_POISON};
+                                    DEADLY_POISON,
+                                    WOUND_POISON_VII,
+                                    WOUND_POISON_VI,
+                                    WOUND_POISON_V,
+                                    WOUND_POISON_IV,
+                                    WOUND_POISON_III,
+                                    WOUND_POISON_II,
+                                    WOUND_POISON};
 
     for (Item* item : items)
     {
@@ -5310,7 +5333,13 @@ void PlayerbotFactory::InitGlyphs(bool increment, bool fixture)
     bot->SendTalentsInfoData(false);
 }
 
-void PlayerbotFactory::CancelAuras() { bot->RemoveAllAuras(); }
+void PlayerbotFactory::CancelAuras()
+{
+    // Passive auras stay: a passive ability's aura is applied when it is learned, and an incremental pass keeps the
+    // spells, so the bot would know the ability without its aura until the next login
+    bot->RemoveOwnedAuras([](Aura const* aura) { return !aura->IsPassive(); });
+    bot->RemoveAppliedAuras([](AuraApplication const* app) { return !app->GetBase()->IsPassive(); });
+}
 
 void PlayerbotFactory::InitInventory()
 {
@@ -5714,12 +5743,16 @@ void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
         if (!item || !item->GetOwner())
             continue;
 
-        if (item->GetTemplate() && item->GetTemplate()->Quality < ITEM_QUALITY_UNCOMMON)
+        // Class combat 2 KD4b: a death knight's weapon gets its rune, whatever its quality, and no other enchant
+        uint32 const rune = EnchantPieces::RuneOf(bot, slot);
+        if (!rune && item->GetTemplate() && item->GetTemplate()->Quality < ITEM_QUALITY_UNCOMMON)
             continue;
-        int32 bestEnchantId = -1;
+        int32 bestEnchantId = rune ? static_cast<int32>(EnchantPieces::PermanentEnchantOf(rune)) : -1;
         float bestScore = 0;
         for (uint32 const& enchantSpell : enchantSpellIdCache)
         {
+            if (rune)
+                break;
             SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(enchantSpell);
             if (!spellInfo)
                 continue;
