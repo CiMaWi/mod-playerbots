@@ -1103,6 +1103,21 @@
             "success": "defensive-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "thrift-rules-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine/Table",
+                "src/Ai/Awareness",
+                "src/Ai/Base/Survival",
+                "src/Ai/Base/Table",
+                "tests/stubs/table",
+                "src/Ai/Base/Value",
+                "src/Ai/Class/Druid/Table",
+                "src/Ai/Class/Paladin/Table",
+                "src/Ai/Class/Shaman/Table"
+            ],
+            "success": "thrift-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "reshift-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Class/Druid/Action"

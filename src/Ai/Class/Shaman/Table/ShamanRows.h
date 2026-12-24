@@ -59,6 +59,13 @@ constexpr spec::Row Totem(std::string_view action, std::string_view trigger, std
     return spec::Renewal(action, Subject::Totem).Instead(trigger).Option(option);
 }
 
+// A totem that helps the attack or the armour: a healer leaves it out in an arena once the gates are open
+// (ThriftRules.h)
+constexpr spec::Row DearTotem(std::string_view action, std::string_view trigger, std::string_view option)
+{
+    return Totem(action, trigger, option).When(spec::Trigger("mana to spare"));
+}
+
 // The caster's totems: every set row (the totem on the bar) above every drop row (the totem in the world), as the
 // old strategies' 60 and 55. The rows right under a drop row are its old node's alternatives (INTERFACE 15.22); a set
 // row's fall-back is the old build-time choice, for a totem not learned yet. Wrath of Air falls to Grounding, not to
@@ -89,16 +96,17 @@ inline constexpr auto CasterTotemRows = spec::Rows(
     Totem("set nature resistance totem", "set nature resistance totem", "nature resistance"),
     Totem("set grounding totem", "set grounding totem", "grounding"),
     // drop: earth
-    Totem("strength of earth totem", "no earth totem", "strength of earth"),
-    Totem("stoneskin totem", "no earth totem", "strength of earth"),
-    Totem("stoneskin totem", "no earth totem", "stoneskin"), Totem("tremor totem", "no earth totem", "tremor"),
+    DearTotem("strength of earth totem", "no earth totem", "strength of earth"),
+    DearTotem("stoneskin totem", "no earth totem", "strength of earth"),
+    DearTotem("stoneskin totem", "no earth totem", "stoneskin"), Totem("tremor totem", "no earth totem", "tremor"),
     Totem("earthbind totem", "no earth totem", "earthbind"),
     // drop: fire; Magma Totem for three enemies in its pulse at the bot (KC.67), above the option's totem
-    spec::Aoe("magma totem", spec::Centre::Self, 3).Option("aoe"), Totem("searing totem", "no fire totem", "searing"),
-    Totem("magma totem", "no fire totem", "magma"), Totem("searing totem", "no fire totem", "magma"),
-    Totem("flametongue totem", "no fire totem", "flametongue"), Totem("searing totem", "no fire totem", "flametongue"),
-    Totem("totem of wrath", "no fire totem", "wrath"), Totem("flametongue totem", "no fire totem", "wrath"),
-    Totem("searing totem", "no fire totem", "wrath"),
+    spec::Aoe("magma totem", spec::Centre::Self, 3).When(spec::Trigger("mana to spare")).Option("aoe"),
+    DearTotem("searing totem", "no fire totem", "searing"), DearTotem("magma totem", "no fire totem", "magma"),
+    DearTotem("searing totem", "no fire totem", "magma"),
+    DearTotem("flametongue totem", "no fire totem", "flametongue"),
+    DearTotem("searing totem", "no fire totem", "flametongue"), Totem("totem of wrath", "no fire totem", "wrath"),
+    DearTotem("flametongue totem", "no fire totem", "wrath"), DearTotem("searing totem", "no fire totem", "wrath"),
     Totem("frost resistance totem", "no fire totem", "frost resistance"),
     // drop: water
     Totem("healing stream totem", "no water totem", "healing stream"),
@@ -107,8 +115,8 @@ inline constexpr auto CasterTotemRows = spec::Rows(
     Totem("cleansing totem", "no water totem", "cleansing"), Totem("mana spring totem", "no water totem", "cleansing"),
     Totem("fire resistance totem", "no water totem", "fire resistance"),
     // drop: air
-    Totem("wrath of air totem", "no air totem", "wrath of air"),
-    Totem("grounding totem", "no air totem", "wrath of air"), Totem("windfury totem", "no air totem", "windfury"),
+    DearTotem("wrath of air totem", "no air totem", "wrath of air"),
+    Totem("grounding totem", "no air totem", "wrath of air"), DearTotem("windfury totem", "no air totem", "windfury"),
     Totem("grounding totem", "no air totem", "windfury"),
     Totem("nature resistance totem", "no air totem", "nature resistance"),
     Totem("grounding totem", "no air totem", "grounding"));
