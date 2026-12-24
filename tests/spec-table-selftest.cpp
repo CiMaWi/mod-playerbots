@@ -2140,6 +2140,7 @@ void TestBalanceEclipse()
     Check(wrathTurn < starfire && starfire < wrath && wrath < table.count,
           "Balance between Eclipses: Wrath on its turn, then Starfire, then Wrath as the fallback");
     Check(OneInnervateRow(table), "Balance's one Innervate row, due by the receiver rule");
+    Check(OneInnervateRow(druid::CatTable.View()), "the cat's one Innervate row, due by the receiver rule");
 }
 
 // KC.220, KC.221: Restoration. One tree form row while grouped (the only Instead); Wild Growth one group row; Swiftmend

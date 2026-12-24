@@ -40,8 +40,9 @@ struct Facts
 };
 
 // The creature each person of the group fights and since when, as one bot sees it (KE.5). A creature a person has
-// fought for DWELL_MS is the one it wants dead; a shorter look is none. A person has one fight: another creature, or
-// none, ends it, so one who goes back and forth between two begins anew each time
+// fought for DWELL_MS is the one it wants dead; a shorter look is none. A person has one fight: another creature ends
+// it at once, so one who goes back and forth between two begins anew each time. No creature (one who heals by
+// selection looks at a friend) leaves its time alone for FRIEND_MS from the first such look, then ends it
 class PersonFights
 {
 public:
@@ -50,27 +51,46 @@ public:
     // Longer than its longest usual cast or channel it did not look for another reason (another fight, a flight, a
     // death), and the old look says nothing about now
     static constexpr std::uint32_t LOOK_MS = 10000;
+    static constexpr std::uint32_t FRIEND_MS = 1500;  // [E] a heal's global cooldown
 
-    // The bot looks at person at nowMs, who fights guid (0: no creature). With every place taken the person seen
-    // longest ago goes
+    // The bot looks at person at nowMs, who fights guid (0: no creature). With every place taken the person looked at
+    // longest ago goes, never one already noted at this look
     void Note(std::uint64_t person, std::uint64_t guid, std::uint32_t nowMs)
     {
-        Fight* slot = &fights.front();
+        Fight* slot = nullptr;
         for (Fight& fight : fights)
         {
-            if (fight.person == person)
+            if (fight.person == person && person)
             {
-                if (fight.guid != guid || nowMs - fight.seenMs > LOOK_MS)
-                    fight.sinceMs = nowMs;
-                fight.guid = guid;
-                fight.seenMs = nowMs;
+                if (guid)
+                {
+                    if (fight.guid != guid || nowMs - fight.seenMs > LOOK_MS)
+                        fight.sinceMs = nowMs;
+                    fight.guid = guid;
+                    fight.seenMs = fight.lookMs = nowMs;
+                    fight.away = false;
+                }
+                else if (fight.away && nowMs - fight.awayMs > FRIEND_MS)
+                    fight = {};
+                else
+                {
+                    if (!fight.away)
+                        fight.awayMs = nowMs;
+                    fight.away = true;
+                    fight.lookMs = nowMs;
+                }
                 return;
             }
-            if (slot->person && (!fight.person || nowMs - fight.seenMs > nowMs - slot->seenMs))
+            if (!fight.person)
+            {
+                if (!slot || slot->person)
+                    slot = &fight;
+            }
+            else if (fight.lookMs != nowMs && (!slot || (slot->person && nowMs - fight.lookMs > nowMs - slot->lookMs)))
                 slot = &fight;
         }
-        if (guid)
-            *slot = {person, guid, nowMs, nowMs};
+        if (guid && slot)
+            *slot = {person, guid, nowMs, nowMs, nowMs, 0, false};
     }
 
     // For how long a person that still fights guid at nowMs has done so, the longest of them; 0 below DWELL_MS
@@ -89,7 +109,10 @@ private:
         std::uint64_t person = 0;
         std::uint64_t guid = 0;
         std::uint32_t sinceMs = 0;
-        std::uint32_t seenMs = 0;
+        std::uint32_t seenMs = 0;  // the last look at which it fought a creature
+        std::uint32_t lookMs = 0;  // the last look at all
+        std::uint32_t awayMs = 0;  // the first look without a creature since seenMs, where away
+        bool away = false;
     };
     std::array<Fight, 4> fights{};
 };

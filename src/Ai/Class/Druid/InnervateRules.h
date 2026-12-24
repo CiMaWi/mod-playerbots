@@ -24,8 +24,9 @@ constexpr int SELF = -1;
 constexpr int NOBODY = -2;
 
 // The living healer in reach with the least mana, below `line` % and lower than the druid's own, without an Innervate:
-// its index. Else the druid itself (SELF) while it is below the line without one, else NOBODY
-inline int Receiver(std::vector<Healer> const& healers, float ownPct, bool ownHasAura, float line)
+// its index. Else the druid itself (SELF) while it is below `selfLine` % without one, else NOBODY. The two lines differ
+// in a feral form, which the druid leaves for itself only very low on mana (KE.13)
+inline int Receiver(std::vector<Healer> const& healers, float ownPct, bool ownHasAura, float line, float selfLine)
 {
     int pick = NOBODY;
     float least = line < ownPct ? line : ownPct;
@@ -39,14 +40,14 @@ inline int Receiver(std::vector<Healer> const& healers, float ownPct, bool ownHa
     }
     if (pick != NOBODY)
         return pick;
-    return !ownHasAura && ownPct < line ? SELF : NOBODY;
+    return !ownHasAura && ownPct < selfLine ? SELF : NOBODY;
 }
 
-// Before a drink the druid keeps its Innervate while a healer of the group is lower than itself
-inline bool HealerLower(std::vector<Healer> const& healers, float ownPct)
+// Before a drink the druid keeps its Innervate while a healer of the group is lower than itself and below `line` %
+inline bool HealerLower(std::vector<Healer> const& healers, float ownPct, float line)
 {
     for (Healer const& healer : healers)
-        if (healer.alive && healer.inReach && healer.manaPct < ownPct)
+        if (healer.alive && healer.inReach && healer.manaPct < ownPct && healer.manaPct < line)
             return true;
     return false;
 }

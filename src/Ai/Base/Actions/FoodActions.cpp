@@ -272,6 +272,9 @@ bool RestToFullAction::Meal(PlayerbotAI* botAI, Player* bot, Event event, ItemUs
         Upkeep::ManaToolStep const step =
             Upkeep::ManaToolStepOf(tool->Runs(), beforeDrink, Upkeep::FoodCheat(botAI),
                                    beforeDrink && tool->HealerFirst(), missing, tool->Gain());
+        // before the action is asked: its checks refuse a seated bot
+        if (Upkeep::ManaToolStandsUp(step, bot->IsSitState(), eating || drinking))
+            bot->SetStandState(UNIT_STAND_STATE_STAND);
         if (step == Upkeep::ManaToolStep::Hold ||
             (step == Upkeep::ManaToolStep::Use && botAI->DoSpecificAction("mana tool", meal, true)))
             return true;

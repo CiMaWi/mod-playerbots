@@ -251,7 +251,8 @@ bool DruidManaToolAction::isPossible() { return InnervateReady(botAI, bot); }
 bool DruidManaToolAction::HealerFirst()
 {
     std::vector<Player*> healers;
-    return InnervateRules::HealerLower(InnervateHealers(botAI, healers), bot->GetPowerPct(POWER_MANA));
+    return InnervateRules::HealerLower(InnervateHealers(botAI, healers), bot->GetPowerPct(POWER_MANA),
+                                       static_cast<float>(sPlayerbotAIConfig.MediumMana));
 }
 
 bool DruidManaToolAction::Execute(Event event)

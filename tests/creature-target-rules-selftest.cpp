@@ -186,7 +186,18 @@ void TestPersonFights()
     paused.Note(P, 0, 3100);
     Check(!paused.For(5, 3100), "it fights no creature");
     paused.Note(P, 5, 3600);
-    Check(!paused.For(5, 3600), "after a look at which it fought none it begins anew");
+    Check(paused.For(5, 3600) == 3500, "a look at a friend leaves the time alone");
+    paused.Note(P, 0, 4100);
+    paused.Note(P, 0, 4100 + PersonFights::FRIEND_MS);
+    paused.Note(P, 5, 6100);
+    Check(paused.For(5, 6100) == 6000, "no creature for up to 1.5 s does not end it");
+    paused.Note(P, 0, 6600);
+    paused.Note(P, 0, 6601 + PersonFights::FRIEND_MS);
+    paused.Note(P, 5, 8600);
+    Check(!paused.For(5, 8600), "after more than 1.5 s without a creature it begins anew");
+    paused.Note(P, 0, 9100);
+    paused.Note(P, 6, 9600);
+    Check(!paused.For(5, 9600) && !paused.For(6, 9600), "another creature ends it at once");
 
     PersonFights two;
     for (std::uint32_t ms = 0; ms <= 3000; ms += 500)
@@ -206,6 +217,21 @@ void TestPersonFights()
         two.Note(person, 11, 4100);
     two.Note(P, 1, 4100);
     Check(two.For(1, 4100) == 4000, "a fifth person takes the place of the one seen longest ago");
+
+    // Five persons, four places: the four noted first keep theirs and count
+    PersonFights five;
+    for (std::uint32_t ms = 0; ms <= 3000; ms += 500)
+        for (std::uint64_t person = 1; person <= 5; ++person)
+            five.Note(person, 20 + person, 100 + ms);
+    Check(five.For(21, 3100) == 3000 && five.For(22, 3100) == 3000 && five.For(23, 3100) == 3000 &&
+              five.For(24, 3100) == 3000 && !five.For(25, 3100),
+          "five persons: none is evicted at the look that saw it");
+    // Persons 2 to 4 stop: their places are free once the 1.5 s end, the fifth counts
+    for (std::uint32_t ms = 3500; ms <= 9000; ms += 500)
+        for (std::uint64_t person = 1; person <= 5; ++person)
+            five.Note(person, person >= 2 && person <= 4 ? 0 : 20 + person, 100 + ms);
+    Check(five.For(25, 9100) >= PersonFights::DWELL_MS && five.For(21, 9100) == 9000,
+          "a person who stopped fighting frees its place");
 }
 
 void TestTank()

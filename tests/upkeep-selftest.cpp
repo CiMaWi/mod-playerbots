@@ -428,6 +428,11 @@ void CheckManaTool()
     Check(step(true, true, false, false, 900) == ManaToolStep::Hold &&
               step(true, false, true, true, 0) == ManaToolStep::Hold,
           "the rest holds its tick while the mana tool runs");
+    Check(Upkeep::ManaToolStandsUp(ManaToolStep::Use, true, false) &&
+              !Upkeep::ManaToolStandsUp(ManaToolStep::Use, true, true) &&
+              !Upkeep::ManaToolStandsUp(ManaToolStep::Use, false, false) &&
+              !Upkeep::ManaToolStandsUp(ManaToolStep::None, true, false),
+          "a seated bot without a meal stands up for the tool");
 }
 }  // namespace
 

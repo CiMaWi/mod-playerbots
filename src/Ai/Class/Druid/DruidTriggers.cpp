@@ -9,6 +9,7 @@
 #include "Player.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
+#include "SpellMgr.h"
 #include "TargetValue.h"
 
 bool MarkOfTheWildTrigger::IsActive()
@@ -74,7 +75,8 @@ bool EclipseTurnTrigger::IsActive()
     return false;
 }
 
-std::vector<InnervateRules::Healer> InnervateHealers(PlayerbotAI* botAI, std::vector<Player*>& players)
+std::vector<InnervateRules::Healer> InnervateHealers(PlayerbotAI* botAI, std::vector<Player*>& players,
+                                                     float spellRange)
 {
     Player* const bot = botAI->GetBot();
     std::vector<InnervateRules::Healer> healers;
@@ -87,21 +89,27 @@ std::vector<InnervateRules::Healer> InnervateHealers(PlayerbotAI* botAI, std::ve
             continue;
 
         players.push_back(player);
+        bool const inReach =
+            spellRange <= 0.0f || (bot->IsWithinCombatRange(player, spellRange) && bot->IsWithinLOSInMap(player));
         healers.push_back(
-            {player->GetPowerPct(POWER_MANA), player->IsAlive(), true, botAI->HasAura("innervate", player)});
+            {player->GetPowerPct(POWER_MANA), player->IsAlive(), inReach, botAI->HasAura("innervate", player)});
     }
     return healers;
 }
 
 Unit* InnervateTargetValue::Calculate()
 {
-    if (!AI_VALUE2(uint32, "spell id", "innervate"))
+    SpellInfo const* const spell = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", "innervate"));
+    if (!spell)
         return nullptr;
 
     std::vector<Player*> players;
-    std::vector<InnervateRules::Healer> const healers = InnervateHealers(botAI, players);
+    std::vector<InnervateRules::Healer> const healers = InnervateHealers(botAI, players, spell->GetMaxRange(true, bot));
+    ShapeshiftForm const form = bot->GetShapeshiftForm();
+    bool const feral = form == FORM_CAT || form == FORM_BEAR || form == FORM_DIREBEAR;
+    float const line = static_cast<float>(sPlayerbotAIConfig.MediumMana);
     int const pick = InnervateRules::Receiver(healers, bot->GetPowerPct(POWER_MANA), botAI->HasAura("innervate", bot),
-                                              static_cast<float>(sPlayerbotAIConfig.MediumMana));
+                                              line, feral ? static_cast<float>(sPlayerbotAIConfig.LowMana) : line);
     if (pick == InnervateRules::NOBODY)
         return nullptr;
     return pick == InnervateRules::SELF ? static_cast<Unit*>(bot) : players[pick];

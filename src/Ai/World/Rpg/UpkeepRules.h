@@ -239,6 +239,12 @@ constexpr ManaToolStep ManaToolStepOf(bool running, bool beforeDrink, bool foodC
                                                                                 : ManaToolStep::None;
 }
 
+// A tool cannot be cast sitting: a seated bot without a meal stands up for it, else that rest gets none
+constexpr bool ManaToolStandsUp(ManaToolStep step, bool seated, bool mealRuns)
+{
+    return step == ManaToolStep::Use && seated && !mealRuns;
+}
+
 // AT8 (awareness-3): the rest's tick. A bot that needs a meal starts no piece while it moves (the piece would break),
 // while the steering layer has it, while a loot waits (looting comes first) or while the core still flags it in combat
 // (no food then). It holds the tick meanwhile, so nothing below the rest takes it away. A bot that is full, or has

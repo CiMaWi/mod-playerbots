@@ -501,6 +501,21 @@ void Cases()
         now.at = then;
         now.at.unit.z = UNREACHED_MOVED_YARDS + 1.0f;
         Check(!marks.Holds(5, later, read), "unreached: at neither place once the unit moved");
+        // a second mark within 10 yd of the latest pair keeps the older one
+        marks.AddUnreached(6, later, then);
+        marks.AddUnreached(6, later, moved);
+        Places near = moved;
+        near.bot.x += 2.0f;
+        marks.AddUnreached(6, later, near);
+        now.at = then;
+        Check(marks.Holds(6, later, read), "unreached: a mark at the same place keeps the first place");
+        now.at = near;
+        Check(marks.Holds(6, later, read), "unreached: and holds at the latest");
+        Places far = near;
+        far.bot.x += 40.0f;
+        marks.AddUnreached(6, later, far);
+        now.at = moved;
+        Check(marks.Holds(6, later, read), "unreached: a mark farther on keeps the pair before it");
         marks.AddUnreached(5, later + DROP_MARK_MS, then);
         now.at = moved;
         Check(!marks.Holds(5, later + DROP_MARK_MS, read), "unreached: an ended mark's place is no longer one");

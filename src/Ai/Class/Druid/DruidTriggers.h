@@ -167,8 +167,10 @@ public:
     bool IsActive() override;
 };
 
-// The healers of the group other than the bot, as InnervateRules reads them; `players` gets them in the same order
-std::vector<InnervateRules::Healer> InnervateHealers(PlayerbotAI* botAI, std::vector<Player*>& players);
+// The healers of the group other than the bot, as InnervateRules reads them; `players` gets them in the same order. In
+// reach: with a spell range only those within it and in sight, without one (0) every member on the map
+std::vector<InnervateRules::Healer> InnervateHealers(PlayerbotAI* botAI, std::vector<Player*>& players,
+                                                     float spellRange = 0.0f);
 
 // KE5a: who the druid's Innervate goes to (InnervateRules::Receiver), nobody without the spell
 class InnervateTargetValue : public PartyMemberValue
