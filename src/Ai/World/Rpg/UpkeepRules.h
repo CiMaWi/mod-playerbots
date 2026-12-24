@@ -204,10 +204,11 @@ constexpr bool RestGoesOn(bool resting, float health, float mana, bool dead, flo
 }
 
 // CN24h (CN.65): a bot that broke off twice at one spot heals first: from any health to full health, then it goes back.
-// It ends at full health or at death; mana is the rest to full's own matter (RestGoesOn)
-constexpr bool HealFirstGoesOn(bool healFirst, float health, bool dead)
+// It ends at full health, or once the bot has no order of its own to go back to (`over`: RestToFullAction::
+// HealFirstOver); mana is the rest to full's own matter (RestGoesOn)
+constexpr bool HealFirstGoesOn(bool healFirst, float health, bool over)
 {
-    return healFirst && !dead && health < REST_FULL_PERCENT;
+    return healFirst && !over && health < REST_FULL_PERCENT;
 }
 
 // CN24h: a rest with no meal gives the tick up, so the bot walks on; a bot that heals first sits until its health came

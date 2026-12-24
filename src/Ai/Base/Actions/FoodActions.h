@@ -62,6 +62,10 @@ public:
     // too. A food-cheat bot has no rest to full (UseFoodStrategy): nothing is asked of it
     static void HealFirst(PlayerbotAI* botAI, Player* bot);
     static bool HealsFirst(PlayerbotAI* botAI, Player* bot);
+    // No order of its own to go back to: it is dead, follows a person or is in a battleground
+    static bool HealFirstOver(PlayerbotAI* botAI, Player* bot);
+    // At a death: the dead engine polls no rest, so the trigger could not end it itself
+    static void EndHealFirst(PlayerbotAI* botAI);
 
     // NQ31, AS15 (AS.57): the rest's meal step, one for the rest to full and awareness's `recover`: a drink when mana
     // is short and none runs, else food when health is short and none runs; true while a meal started or runs. AT2a:

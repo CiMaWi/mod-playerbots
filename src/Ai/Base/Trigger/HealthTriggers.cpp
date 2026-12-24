@@ -21,7 +21,7 @@ bool RestToFullTrigger::IsActive()
                                      static_cast<float>(maxMana)
                                : -1.0f;
     bool const wasResting = _resting || _healFirst;
-    _healFirst = Upkeep::HealFirstGoesOn(_healFirst, bot->GetHealthPct(), !bot->IsAlive());
+    _healFirst = Upkeep::HealFirstGoesOn(_healFirst, bot->GetHealthPct(), RestToFullAction::HealFirstOver(botAI, bot));
     _resting = Upkeep::RestGoesOn(_resting, bot->GetHealthPct(), mana, !bot->IsAlive(), sPlayerbotAIConfig.LowHealth,
                                   sPlayerbotAIConfig.MediumMana);
     // AU.26: a rest to full is not walking time

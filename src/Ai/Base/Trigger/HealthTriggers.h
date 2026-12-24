@@ -83,6 +83,7 @@ public:
 
     // CN24h (CN.65): the bot heals to full health before anything below the rest goes on (Upkeep::HealFirstGoesOn)
     void HealFirst() { _healFirst = true; }
+    void EndHealFirst() { _healFirst = false; }
     bool HealsFirst() const { return _healFirst; }
 
 private:

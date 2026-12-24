@@ -1215,7 +1215,7 @@ void HealFirst()
               !HealsFirst(SpotEnd::Refused, 60.0f) && !NearSpot(camp, away),
           "heal first: a danger beyond 10 yd, a counted end and a refused start ask no rest");
     Check(!Upkeep::HealFirstGoesOn(true, 60.0f, true) && !Upkeep::RestWaitsUnfed(true, true),
-          "heal first: death ends it, and no bot sits it out under water");
+          "heal first: death, a person's lead or a battleground ends it, and no bot sits it out under water");
 }
 
 // Planner-4 PW2: the spot of one danger lapses by game time, a chain of ends renews its stamp; each mutant is one

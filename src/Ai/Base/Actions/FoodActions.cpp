@@ -318,7 +318,19 @@ bool RestToFullAction::HealsFirst(PlayerbotAI* botAI, Player* bot)
 {
     RestToFullTrigger const* const trigger = RestTriggerOf(botAI);
     // The trigger's own flag waits for its next look, so a bot already full reads no
-    return trigger && Upkeep::HealFirstGoesOn(trigger->HealsFirst(), bot->GetHealthPct(), !bot->IsAlive());
+    return trigger && trigger->HealsFirst() &&
+           Upkeep::HealFirstGoesOn(true, bot->GetHealthPct(), HealFirstOver(botAI, bot));
+}
+
+bool RestToFullAction::HealFirstOver(PlayerbotAI* botAI, Player* bot)
+{
+    return !bot->IsAlive() || botAI->HasGameClientMaster() || bot->InBattleground();
+}
+
+void RestToFullAction::EndHealFirst(PlayerbotAI* botAI)
+{
+    if (RestToFullTrigger* const trigger = RestTriggerOf(botAI))
+        trigger->EndHealFirst();
 }
 
 bool RestToFullAction::Execute(Event event)
@@ -366,13 +378,14 @@ bool RestToFullAction::Execute(Event event)
 // The combat flag is no refusal: it lingers after a kill, and the rest holds its tick through it (RestStepOf)
 bool RestToFullAction::isPossible()
 {
-    char const* const why = bot->IsMounted() ? "mounted" : DisallowedFoodWhy(botAI, bot);
+    char const* const state = DisallowedFoodWhy(botAI, bot);
+    char const* const why = bot->IsMounted() ? "mounted" : state;
     if (!why)
         return true;
-    // CN24h: a mount on the ground and a druid's form are no reason to go back hurt (Execute takes them off)
-    if (HealsFirst(botAI, bot) && !bot->IsFlying() &&
-        (bot->IsMounted() ? !TravelHoldsUpkeep(botAI)
-                          : bot->getClass() == CLASS_DRUID && std::string_view(why) == "form"))
+    // CN24h: a mount on the ground and a druid's form are no reason to go back hurt (Execute takes them off). Under
+    // water the form stays: `aquatic form` would take it again at once, and break the meal
+    bool const form = state && std::string_view(state) == "form" && bot->getClass() == CLASS_DRUID;
+    if ((!state || (form && !bot->IsUnderWater())) && !bot->IsFlying() && HealsFirst(botAI, bot))
         return true;
     NoteHold(botAI, bot, "disallowed:", why);
     return false;
