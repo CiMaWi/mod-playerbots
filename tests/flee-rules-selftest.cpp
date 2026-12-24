@@ -272,6 +272,18 @@ void TestStepGround()
     Check(StepKeepsGround(true, false, 10.0f, -40.0f, drop), "step: swimming over deep water is taken");
     Check(StepKeepsGround(true, false, 149.4f, 105.8f, drop), "step: flying over a drop is taken");
 }
+
+void TestHeadings()
+{
+    float const limit = 0.785f;
+    float const turn = 6.2831853f;
+    Check(HeadingsWithin(0.1f, turn - 0.1f, limit), "headings: 0.1 and 2 pi - 0.1 are close");
+    Check(HeadingsWithin(turn - 0.1f, 0.1f, limit), "headings: 2 pi - 0.1 and 0.1 are close");
+    Check(HeadingsWithin(0.0f, turn - 0.001f, limit), "headings: 0 and just under 2 pi are close");
+    Check(!HeadingsWithin(0.5f, turn - 0.5f, limit), "headings: a radian apart over 0 is not close");
+    Check(!HeadingsWithin(0.0f, 3.14f, limit), "headings: opposite are not close");
+    Check(HeadingsWithin(1.0f, 1.5f, limit), "headings: half a radian apart are close");
+}
 }  // namespace
 
 int main()
@@ -284,6 +296,7 @@ int main()
     TestDue();
     TestEpisode();
     TestStepGround();
+    TestHeadings();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

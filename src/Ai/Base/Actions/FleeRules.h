@@ -8,6 +8,7 @@
 #define _PLAYERBOT_FLEERULES_H
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 // The flight from attacking enemy players (FleeAttackersAction): its state and the rules that begin and end it.
@@ -159,6 +160,14 @@ inline void EpisodeEnd(Flight& flight) { flight.stood = false; }
 inline bool StepKeepsGround(bool offMesh, bool grounded, float botZ, float endGroundZ, float maxDrop)
 {
     return !offMesh || !grounded || botZ - endGroundZ <= maxDrop;
+}
+
+// Whether two headings in [0, 2 pi) differ by less than `limit` radians, the short way round
+inline bool HeadingsWithin(float first, float second, float limit)
+{
+    constexpr float FULL_TURN = 6.2831853f;
+    float const apart = std::fabs(first - second);
+    return std::min(apart, FULL_TURN - apart) < limit;
 }
 }  // namespace FleeRules
 
