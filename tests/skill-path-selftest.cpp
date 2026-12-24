@@ -3117,9 +3117,9 @@ void CheckResearch()
     };
     auto const word = [](Path const& path) -> std::string
     {
-        for (auto const& [spell, why] : path.saleSkips)
-            if (spell == RESEARCH)
-                return why;
+        for (SaleSkip const& skip : path.saleSkips)
+            if (skip.spell == RESEARCH)
+                return skip.word;
         return "";
     };
     auto const says = [&](std::string const& what, Path const& path)
@@ -3271,9 +3271,9 @@ void CheckFinds(std::string const& root)
     };
     auto const word = [](Path const& path, std::uint32_t spell) -> std::string
     {
-        for (auto const& [skipped, why] : path.saleSkips)
-            if (skipped == spell)
-                return why;
+        for (SaleSkip const& skip : path.saleSkips)
+            if (skip.spell == spell)
+                return skip.word;
         return "";
     };
     auto const refused = [&](Path const& path, char const* why)
@@ -3413,7 +3413,7 @@ void CheckFinds(std::string const& root)
 
     // The real index, as wct-research's alchemy cases set it up: an alchemist of 80 at 450 of 450 that lacks the last
     // recipe of its research's pool, whose product and materials the house prices. Its reference is the live one of its
-    // level (FillReferences): 400 at 80; at 70 it is 325 (item 31080), a rank below the pool's 400 (finds (f))
+    // level (FillReferences): 375 at 80; at 70 it is 325 (item 31080), a rank below the pool's 400 (finds (f))
     constexpr std::uint32_t ALCHEMY_RESEARCH = 60893;
     constexpr std::uint32_t R_LAST = 62410;
     constexpr std::uint32_t LAST = 8827;
@@ -3428,7 +3428,7 @@ void CheckFinds(std::string const& root)
     alchemist.level = 80;
     alchemist.money = 10000;
     alchemist.skills = {{static_cast<std::uint16_t>(Skill::Alchemy), 450, 450}};
-    alchemist.references = {{static_cast<std::uint16_t>(Skill::Alchemy), 400}};
+    alchemist.references = {{static_cast<std::uint16_t>(Skill::Alchemy), 375}};
     alchemist.held = {{36901, 20}, {36903, 20}, {36907, 8}, {40411, 8}};
     alchemist.knownRecipes = {ALCHEMY_RESEARCH};
     for (Recipes::Discovery const& find : real.RecipeOf(ALCHEMY_RESEARCH)->discovers)
@@ -3438,6 +3438,23 @@ void CheckFinds(std::string const& root)
     Path const one = pathIn(alchemist, house);
     std::cout << "finds (WPC2): the alchemist " << QueueText(one.queue) << " " << word(one, ALCHEMY_RESEARCH) << "\n";
     Check(casts(one, ALCHEMY_RESEARCH) == 1, "finds (m): the alchemist researches its last recipe");
+    // Its need for money does not decide it: the find and the reagents are both money. The live prices and the least
+    // and the most share the lab's bots had; the find's worth over the exchange alone was 28884 against 33000 at the
+    // least
+    PathWorld live = worldOf(real, marketOf({{LAST, 344296}, {LAST_HERB, 100}}));
+    live.sellCopper = [](std::uint32_t item) -> double
+    {
+        return item == 36903 ? 1250.0 : item == 40411 ? 2500.0 : item == 36901 || item == 36907 ? 750.0 : 0.0;
+    };
+    for (float const share : {0.027f, 0.179f})
+    {
+        PathBot rich = alchemist;
+        rich.rates.exchange = 2.2f;
+        rich.rates.factor = rich.rates.exchange * share;
+        Path const cast = pathIn(rich, live);
+        Check(casts(cast, ALCHEMY_RESEARCH) == 1,
+              "finds (n): cast at a need share of " + std::to_string(share) + "; got " + word(cast, ALCHEMY_RESEARCH));
+    }
     PathBot early = alchemist;
     early.level = 70;
     early.references = {{static_cast<std::uint16_t>(Skill::Alchemy), 325}};

@@ -1653,7 +1653,7 @@ public:
         path.saleSkips.clear();
         if (_world.market.Empty())
         {
-            path.saleSkips.emplace_back(0, "no_market");
+            path.saleSkips.push_back({0, "no_market"});
             return;
         }
         std::map<std::uint32_t, std::uint32_t> spare;
@@ -2444,9 +2444,8 @@ public:
     // none while one stands or is held, while its unsold steps pass the relist limit, or where its floor lies above its
     // first ask. A craft that can find a recipe earns that chance's worth too (WPC2, FindWorth): it may be made for
     // less than its materials then, and is listed for what it fetches
-    [[nodiscard]] std::vector<Craft> SaleCrafts(
-        Path const& path, std::map<std::uint32_t, std::uint32_t>& spare,
-        std::vector<std::pair<std::uint32_t, char const*>>* skips = nullptr) const
+    [[nodiscard]] std::vector<Craft> SaleCrafts(Path const& path, std::map<std::uint32_t, std::uint32_t>& spare,
+                                                std::vector<SaleSkip>* skips = nullptr) const
     {
         std::vector<Craft> crafts;
         if (_world.market.Empty())
@@ -2507,10 +2506,10 @@ public:
                 if (recipe.effect != Recipes::Effect::Make || !recipe.product || !_known.count(recipe.spell))
                     continue;
                 // the path print says why a known recipe made nothing for sale (EC19)
-                auto const skip = [&](char const* word)
+                auto const skip = [&](char const* word, double worth = 0.0, double cost = 0.0)
                 {
                     if (skips)
-                        skips->emplace_back(recipe.spell, word);
+                        skips->push_back({recipe.spell, word, worth, cost});
                 };
                 char const* const blocked = kept.count(recipe.product)    ? "kept"
                                             : queued.count(recipe.spell)  ? "queued"
@@ -2558,7 +2557,7 @@ public:
                 double const net = proceeds - inputs + finds;
                 if (!(proceeds > 0.0) || !(net > 0.0))
                 {
-                    skip(proceeds > 0.0 ? "net" : "no_proceeds");
+                    skip(proceeds > 0.0 ? "net" : "no_proceeds", proceeds + finds, inputs);
                     continue;
                 }
                 double const asked = AskedProceeds(recipe);
@@ -2578,7 +2577,7 @@ public:
             if (waits.count(wait))
             {
                 if (skips)
-                    skips->emplace_back(sale.recipe->spell, "wait");
+                    skips->push_back({sale.recipe->spell, "wait"});
                 continue;
             }
             products.insert(sale.recipe->product);
@@ -2595,7 +2594,7 @@ public:
             if (!casts)
             {
                 if (skips)
-                    skips->emplace_back(sale.recipe->spell, "no_casts");
+                    skips->push_back({sale.recipe->spell, "no_casts"});
                 continue;
             }
             if (wait)
@@ -2628,10 +2627,11 @@ public:
                 Learning const learning = LearnOf(recipe);
                 if (!learning.ok || at < learning.skill)
                     continue;
+                double worth = 0.0;
                 double cost = 0.0;
-                if (char const* const word = ResearchBlocked(path, recipe, at, learning, spare, cost))
+                if (char const* const word = ResearchBlocked(path, recipe, at, learning, spare, worth, cost))
                 {
-                    path.saleSkips.emplace_back(recipe.spell, word);
+                    path.saleSkips.push_back({recipe.spell, word, worth, cost});
                     continue;
                 }
                 if (learning.known)
@@ -2673,10 +2673,12 @@ public:
             path.needs.push_back(best);
     }
 
-    // Why a research spell is not cast (the path print's word), or null with the reagents' cost
+    // Why a research spell is not cast (the path print's word), or null; with what a find is worth and the reagents'
+    // cost, once both are known
     [[nodiscard]] char const* ResearchBlocked(Path const& path, Recipes::Recipe const& research, std::uint32_t at,
                                               Learning const& learning,
-                                              std::map<std::uint32_t, std::uint32_t> const& spare, double& cost) const
+                                              std::map<std::uint32_t, std::uint32_t> const& spare, double& worth,
+                                              double& cost) const
     {
         if (!CanFind(research.discovers, at))
             return "nothing_to_find";
@@ -2691,8 +2693,7 @@ public:
                 return "no_spare";
         Materials::Bot const bot = MaterialBot(research.skill, at);
         Materials::Pricer const pricer(_world.index, bot);
-        double const worth =
-            PoolWorth(research.discovers, research.skill, at, pricer, learning.known ? Finder::Any : Finder::Asked);
+        worth = PoolWorth(research.discovers, research.skill, at, pricer, learning.known ? Finder::Any : Finder::Asked);
         if (!(worth > 0.0))
             return "no_worth";
         cost = InputsOf(research, pricer);
@@ -2709,10 +2710,11 @@ public:
         Any
     };
 
-    // WPC2 (WPC.31, WPC.45): what one find of a pool is worth, copper at the neutral exchange: the mean, over the
-    // recipes the bot can still find, of the larger of what the open asks would leave over the materials (AskedCasts,
-    // as the crafts for sale count an ask) and what the recipe brings (AddRecipe, by its nearness as BringsOf counts
-    // it). A recipe the index leaves out can be found and is worth nothing
+    // WPC2 (WPC.31, WPC.45): what one find of a pool is worth, copper as the bot's own need weighs it (Need.factor:
+    // reagents, a book's price and a sale's proceeds are plain copper): the mean, over the recipes the bot can still
+    // find, of the larger of what the open asks would leave over the materials (AskedCasts, as the crafts for sale
+    // count an ask) and what the recipe brings (AddRecipe, by its nearness as BringsOf counts it). A recipe the index
+    // leaves out can be found and is worth nothing
     [[nodiscard]] double PoolWorth(std::vector<Recipes::Discovery> const& pool, std::uint16_t skill, std::uint32_t at,
                                    Materials::Pricer const& pricer, Finder finder = Finder::Any) const
     {
@@ -2730,11 +2732,11 @@ public:
             if (double const asked = found->product ? AskedProceeds(*found) : 0.0; asked > 0.0)
                 asks = std::max(asked - InputsOf(*found, pricer), 0.0) * AskedCasts(*found);
             double own = 0.0;
-            if (finder == Finder::Any && _rates.exchange > 0.0f)
+            if (finder == Finder::Any && _rates.factor > 0.0f)
             {
                 Brings brings;
                 AddRecipe(brings, *found, at, Nearness(discovery.skill, ReferenceOf(skill)));
-                own = brings.Total() / static_cast<double>(_rates.exchange);
+                own = brings.Total() / static_cast<double>(_rates.factor);
             }
             worth += std::max(asks, own);
         }

@@ -84,6 +84,15 @@ struct Brings
     }
 };
 
+// Why a known recipe or a research spell made nothing for sale, with the two sides a `net` one was weighed by, copper
+struct SaleSkip
+{
+    std::uint32_t spell{0};
+    char const* word{""};
+    double worth{0.0};
+    double cost{0.0};
+};
+
 // What a stretch costs, in value units
 struct Costs
 {
@@ -293,7 +302,7 @@ struct Path
     std::vector<SessionRules::SkillState> session;
     // Economy EC19: the known recipes the crafts for sale skipped (EC63: and the research spells), with the word why
     // (the path print); spell 0 names why none was weighed
-    std::vector<std::pair<std::uint32_t, char const*>> saleSkips;
+    std::vector<SaleSkip> saleSkips;
     // Item use WI22 review: each perk use the claims weighed, with the word of its outcome (PerkNote), the path print
     std::vector<PerkNote> perks;
     PathQuest quest;                                  // WPC7e
