@@ -61,7 +61,6 @@ public:
     FormationSlot() {}
     virtual ~FormationSlot();
 
-    void Clear();
     void AddLast(FormationUnit* unit) { units.push_back(unit); }
     void InsertAtCenter(FormationUnit* unit) { units.insert(units.begin() + (units.size() + 1) / 2, unit); }
     void PlaceUnits(UnitPlacer* placer);
@@ -98,7 +97,10 @@ private:
 class ArrowFormation : public MoveAheadFormation
 {
 public:
-    ArrowFormation(PlayerbotAI* botAI) : MoveAheadFormation(botAI, "arrow"), masterUnit(nullptr), botUnit(nullptr) {}
+    ArrowFormation(PlayerbotAI* botAI)
+        : MoveAheadFormation(botAI, "arrow"), masterUnit(nullptr), botUnit(nullptr), built(false)
+    {
+    }
 
     WorldLocation GetLocationInternal() override;
 
@@ -115,6 +117,7 @@ private:
     FormationSlot healers;
     FormationUnit* masterUnit;
     FormationUnit* botUnit;
+    bool built;
 };
 
 #endif
