@@ -4492,8 +4492,8 @@ void SessionKeepsLaps()
     };
     using Laps = std::vector<std::pair<std::uint32_t, std::uint32_t>>;
     Goals::SessionGoal const trip{Goals::GoalKind::Gather, 100, mining, own};
-    std::vector<Goals::GatherNode> const verdict{lap(200, mining, 0),   lap(200, mining, own), lap(300, herbs, own),
-                                                 lap(400, mining, 40),  lap(500, mining, 0),   lap(600, mining, own),
+    std::vector<Goals::GatherNode> const verdict{lap(200, mining, 0),  lap(200, mining, own), lap(300, herbs, own),
+                                                 lap(400, mining, 40), lap(500, mining, 0),   lap(600, mining, own),
                                                  lap(600, herbs, own)};
     std::vector<Goals::GatherNode> const kept = Goals::SessionLaps(verdict, trip, own);
     Check(zones(kept) == Laps{{200, own}, {300, 0}, {400, 40}, {500, 0}, {600, own}} && kept[4].skill == mining,

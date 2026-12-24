@@ -1223,13 +1223,14 @@ struct Passes
 // while a stop costs more walking and its own minutes (a gathering, a kill) at its place than its expected worth
 // (worth x share), the worst such stop leaves. A lap shorter than its longest respawn (a creature's as a node's) is
 // walked once; else it laps as often as the session holds, so no spawn is visited again before it is back. Creature
-// stops stay only for a bot short of gold or when one of those kept gives a material it wants (GivesWanted, WR.24);
-// else the circuit is built again from the nodes alone, whatever the creatures' XP. Minutes per take as bots get them
-// (WPC13b): the circuit built at the static rule gives the prior (its lap's minutes per expected take); each way's
-// factor is its zone's estimate over that prior; the circuit is built once more with every stop's walk and minutes in
-// the pruning times its way's factor and the lap's minutes times the factors' mean over the expected takes, so a
-// one-way circuit that keeps its stops takes the estimate's minutes per take. Its takes per stop are the plan's, or the
-// share of stops the bots took there where the plan is off by more than SHARE_OFF (EC57)
+// stops stay only for a bot short of gold or when one of those kept gives a material it wants (GivesWanted, WR.24) or a
+// lagging skinner a point (GivesLagPoint, EC.11); else the circuit is built again from the nodes alone, whatever the
+// creatures' XP. Minutes per take as bots get them (WPC13b): the circuit built at the static rule gives the prior (its
+// lap's minutes per expected take); each way's factor is its zone's estimate over that prior; the circuit is built once
+// more with every stop's walk and minutes in the pruning times its way's factor and the lap's minutes times the
+// factors' mean over the expected takes, so a one-way circuit that keeps its stops takes the estimate's minutes per
+// take. Its takes per stop are the plan's, or the share of stops the bots took there where the plan is off by more than
+// SHARE_OFF (EC57)
 namespace Detail
 {
 using Factors = std::array<double, GatherRate::WAYS>;
