@@ -22,7 +22,8 @@
 //   D1 log           any log change frees nodes and goals             only a credit of a quest the entry is about
 //   D2 empty camp    10 min                                           the respawn (at most 10 min) or a living target
 //   D3 level         frees danger, set-asides and the missed errand   frees every entry
-//   D4 doubling      10 min each time                                 10, 20, 40, 80 min
+//   D4 doubling      10 min each time                                 10, 20, 40, 80 min; one count for
+//                                                                     danger, judged or not
 //   D5 errand pause  5 min for the whole kind, then 5, 10, 20, 40     10 min and doubled, this errand only
 //   D6 endless hold  second miss until gold or level; a quest that    time ends all, gold ends an errand early
 //                    gives nothing until level or credit
@@ -911,15 +912,20 @@ private:
     // Writes the failure; its repeats
     std::uint32_t Write(Record one, Now const& now)
     {
-        auto const prior = std::find_if(
-            _records.begin(), _records.end(), [&](Record const& other)
-            { return other.subject == one.subject && other.cause == one.cause && other.store == one.store; });
-        if (prior != _records.end())
+        // Danger judged and danger not judged at one node are two records with one count
+        std::vector<Record> priors;
+        std::copy_if(_records.begin(), _records.end(), std::back_inserter(priors),
+                     [&](Record const& other) { return other.subject == one.subject && other.cause == one.cause; });
+        if (!priors.empty())
         {
-            bool const counts = !Live(*prior, now) || one.store == Store::Away ||
-                                (one.store == Store::Errand && !New(Rule::ErrandPause));
-            one.repeats = prior->repeats + (counts ? 1 : 0);
-            _records.erase(prior);
+            bool const counts =
+                std::none_of(priors.begin(), priors.end(), [&](Record const& other) { return Live(other, now); }) ||
+                one.store == Store::Away || (one.store == Store::Errand && !New(Rule::ErrandPause));
+            for (Record const& prior : priors)
+                one.repeats = std::max(one.repeats, prior.repeats);
+            one.repeats += counts ? 1 : 0;
+            Drop([&](Record const& other)
+                 { return other.subject == one.subject && other.cause == one.cause && other.store == one.store; });
         }
         MakeRoom(one.store, now);
         one.sinceMs = now.ms;

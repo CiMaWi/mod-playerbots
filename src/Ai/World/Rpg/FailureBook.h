@@ -135,6 +135,9 @@ inline constexpr std::array<Row, static_cast<std::size_t>(Cause::Count)> CAUSES 
 
 constexpr Row const& RowOf(Cause cause) { return CAUSES[static_cast<std::size_t>(cause)]; }
 
+// Causes with the same answer here share one count of repeats: judged or not, a fight there drove the bot off
+constexpr Cause CountedAs(Cause cause) { return cause == Cause::DangerUnjudged ? Cause::Danger : cause; }
+
 constexpr bool Ends(std::uint8_t event, Cause cause) { return (RowOf(cause).endedBy & event) != 0; }
 
 // A fight in thousandths judged at `level` as the party's level (DangerNode); strength 0: none
@@ -246,9 +249,10 @@ inline bool AsStrong(Fight won, Fight held)
 }
 }  // namespace Detail
 
-// Writes a failure; the newest replaces the entry of the same subject and cause. While that entry still holds (a party
-// was driven off again), its pause starts anew and does not double (CN.58); only a count in a row goes on. Nothing is
-// written for a subject the cause does not know
+// Writes a failure; the newest replaces the entry of the same subject and cause. Its pause doubles with each repeat
+// (CN.25), judged and unjudged danger counted together. While an entry of that count still holds (a party was driven
+// off again), the pause starts anew and does not double (CN.58); only a count in a row goes on. Nothing is written for
+// a subject the cause does not know
 inline Added Add(Book& book, Failure failure, std::uint64_t nowMs)
 {
     Added added;
@@ -258,16 +262,23 @@ inline Added Add(Book& book, Failure failure, std::uint64_t nowMs)
     if (!failure.subject.id || !(row.subjects & Bit(failure.subject.kind)) ||
         (failure.cause == Cause::Danger && failure.heldUnhurt))
         return added;
-    auto const found = std::find_if(book.entries.begin(), book.entries.end(), [&failure](Entry const& entry)
-                                    { return entry.subject == failure.subject && entry.cause == failure.cause; });
-    if (found != book.entries.end())
+    bool known = false;
+    bool holds = false;
+    for (Entry const& entry : book.entries)
     {
-        Phase const phase = PhaseOf(*found, failure.level, nowMs);
-        bool const counts = phase == Phase::Repeat || row.pause == Pause::InRow;
-        if (phase != Phase::Gone)
-            added.repeats = found->repeats + (counts ? 1 : 0);
-        book.entries.erase(found);
+        if (entry.subject != failure.subject || CountedAs(entry.cause) != CountedAs(failure.cause))
+            continue;
+        Phase const phase = PhaseOf(entry, failure.level, nowMs);
+        if (phase == Phase::Gone)
+            continue;
+        known = true;
+        holds = holds || phase == Phase::Live;
+        added.repeats = std::max(added.repeats, entry.repeats);
     }
+    if (known && (!holds || row.pause == Pause::InRow))
+        ++added.repeats;
+    std::erase_if(book.entries, [&failure](Entry const& entry)
+                  { return entry.subject == failure.subject && entry.cause == failure.cause; });
     if (book.entries.size() >= MAX_ENTRIES)
         added.evicted = Detail::Evict(book, failure.level, nowMs);
 

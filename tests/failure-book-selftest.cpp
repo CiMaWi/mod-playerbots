@@ -343,6 +343,37 @@ void CheckSpecials(Counts& counts, std::uint64_t start)
     counts.Check(Refused(strong, node, StrongLone(), start) && !Refused(strong, node, InParty(STRONG), start),
                  name + "driven off again, nobody judged it: the lone bot stays away");
 
+    // Judged or not, one count of repeats at a place (CN.25), and two entries
+    for (bool const judgedFirst : {true, false})
+    {
+        Book turns;
+        std::uint64_t nowMs = start;
+        bool doubles = true;
+        bool isJudged = judgedFirst;
+        for (std::uint64_t const minutes : {10, 20, 40, 80, 80})
+        {
+            Added const turn = Add(turns, FailureOf(isJudged ? danger : unjudged), nowMs);
+            doubles =
+                doubles && turn.untilMs == nowMs + minutes * MINUTE && ShutFor(turns, node, nowMs, minutes * MINUTE);
+            nowMs = turn.untilMs;
+            isJudged = !isJudged;
+        }
+        counts.Check(doubles && turns.entries.size() == 2,
+                     name + (judgedFirst ? "judged, unjudged" : "unjudged, judged") + " in turn: 10 to 80 minutes");
+    }
+    // The other of the two while one holds: as long as that one, no repeat (CN.58)
+    Book during;
+    Add(during, FailureOf(danger), start);
+    Add(during, FailureOf(danger), start + 10 * MINUTE);
+    Added const other = Add(during, FailureOf(unjudged), start + 15 * MINUTE);
+    counts.Check(other.repeats == 1 && other.untilMs == start + 35 * MINUTE &&
+                     !Refused(during, node, InParty(WEAK), start + 30 * MINUTE) &&
+                     Refused(during, node, InParty(WEAK), start + 30 * MINUTE - 1),
+                 name + "unjudged while a judged one holds: the same length, the judged end stays");
+    counts.Check(Add(during, FailureOf(danger), start + 35 * MINUTE).repeats == 2, name + "then the next is a repeat");
+    counts.Check(Add(during, FailureOf(unreached), start + 80 * MINUTE).repeats == 0,
+                 name + "another cause there counts by itself");
+
     // A credit ends the hold, not the memory: the next failure is a repeat
     Book credit;
     Add(credit, FailureOf(danger), start);
