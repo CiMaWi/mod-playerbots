@@ -41,7 +41,7 @@ std::uint8_t PartsOf(DungeonWish::JoinerParts const& parts)
 float Worth(Planner::Goals::JoinOffer const& offer, Planner::Snapshot const& bot, Planner::Goals::OfferReasons& reasons)
 {
     std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
-    DungeonCatalog::Entry const* const entry = catalogue ? catalogue->Find(offer.target) : nullptr;
+    DungeonCatalog::Entry const* const entry = catalogue ? catalogue->FindAny(offer.target) : nullptr;
     if (!entry)
         return 0.0f;
 
@@ -52,7 +52,8 @@ float Worth(Planner::Goals::JoinOffer const& offer, Planner::Snapshot const& bot
 
     DungeonWish::Bot facts;
     facts.level = bot.level;
-    // A normal five-player dungeon binds nobody beyond its run; heroic lockouts come with heroics (WD10)
+    // A normal five-player dungeon binds nobody beyond its run; heroic lockouts come with heroics (WD10). Assembly
+    // offers no raid to a bot saved elsewhere
     facts.lockedOut = false;
     facts.firstVisit = !DungeonVisits::Finished(ObjectGuid(bot.bot).GetCounter(), entry->row.id);
     facts.strength = bot.strength;
@@ -63,12 +64,18 @@ float Worth(Planner::Goals::JoinOffer const& offer, Planner::Snapshot const& bot
     // The walk is the offer's, to the meeting place (AddOffers answered no_way before a provider for none); the
     // entrance's trip is the party's after Ready (WD6a)
     DungeonWish::Dungeon const dungeon = DungeonCatalog::ToWish(*entry, team, offer.tierOpen, offer.walkMinutes);
-    DungeonWish::JoinerParts const parts = DungeonWish::JoinerPartsOf(dungeon, facts, offer.friendAsker, tuning);
+    DungeonWish::JoinerParts const parts = offer.kind == static_cast<std::uint8_t>(GroupPurposeRules::Kind::Raid)
+                                               ? DungeonWish::JoinerReasons(facts, offer.friendAsker, tuning)
+                                               : DungeonWish::JoinerPartsOf(dungeon, facts, offer.friendAsker, tuning);
     reasons.quests = parts.quests;
     reasons.parts = PartsOf(parts);
     return parts.Sum();
 }
 }  // namespace
 
-void Register() { Planner::Goals::OfferWorths()[static_cast<std::size_t>(GroupPurposeRules::Kind::Dungeon)] = Worth; }
+void Register()
+{
+    Planner::Goals::OfferWorths()[static_cast<std::size_t>(GroupPurposeRules::Kind::Dungeon)] = Worth;
+    Planner::Goals::OfferWorths()[static_cast<std::size_t>(GroupPurposeRules::Kind::Raid)] = Worth;
+}
 }  // namespace DungeonOffer

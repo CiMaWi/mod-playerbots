@@ -403,6 +403,14 @@ inline RaidRefusal CheckRaider(Entry const& raid, bool tierOpen, std::uint8_t le
     return RaidRefusal::None;
 }
 
+// Whether some raid takes this level (PvE development WPE32): who comes to a guild's raid and buys for it. Which raid
+// it will be is not known before the ask
+inline bool IsRaidLevel(std::vector<Entry> const& raids, std::uint8_t level)
+{
+    return std::any_of(raids.begin(), raids.end(),
+                       [level](Entry const& raid) { return level >= raid.askFrom && level <= raid.maxLevel; });
+}
+
 // A raid's seats as assembly asks for them (RaidWaves.h, PvE development WPE31)
 inline AssemblyRules::RaidSeats RaidSeatsOf(Entry const& raid)
 {

@@ -108,7 +108,7 @@ Goals::GuildMeeting GuildMeetingOf(PlayerbotAI* botAI, Player* bot)
         return facts;
 
     uint32 const now = GameNow();
-    std::optional<Guilds::GuildMeeting> const meeting = Guilds::StandingMeeting(guild, now);
+    std::optional<Guilds::GuildMeeting> const meeting = Guilds::MeetingOf(bot, now);
     if (!meeting)
         return facts;
 
@@ -137,7 +137,7 @@ bool MeetingDue(Planner::BotState& state, Player* bot, uint32 nowMs)
 
     state.meetingLookMs = nowMs;
     uint32 const now = GameNow();
-    std::optional<Guilds::GuildMeeting> const meeting = Guilds::StandingMeeting(guild, now);
+    std::optional<Guilds::GuildMeeting> const meeting = Guilds::MeetingOf(bot, now);
     bool const due = meeting && GuildRules::IsTimeToCome(meeting->time, now, WalkToMeeting(bot, *meeting), false);
     uint32 const start = due ? meeting->time.start : 0;
     if (start == state.meetingDue)
@@ -202,10 +202,10 @@ std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* b
         offer.waitMinutes = note.ends > now ? static_cast<float>(note.ends - now) / MINUTE : 0.0f;
         for (AssemblyRules::Slot const& slot : note.open)
             offer.slots.push_back({static_cast<uint8>(slot.role), slot.minLevel, slot.maxLevel});
-        if (offer.kind == static_cast<uint8>(GroupPurposeRules::Kind::Dungeon))
+        if (GroupPurposeRules::EntersInstance(note.kind))
         {
             std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
-            DungeonCatalog::Entry const* const entry = catalogue ? catalogue->Find(note.target) : nullptr;
+            DungeonCatalog::Entry const* const entry = catalogue ? catalogue->FindAny(note.target) : nullptr;
             offer.tierOpen = entry && !sDisableMgr->IsDisabledFor(DISABLE_TYPE_MAP, entry->mapId, nullptr);
             offer.friendAsker = FriendOrGuildMate(bot, note.asker);
         }

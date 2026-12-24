@@ -13,6 +13,7 @@
 
 #include "AiFactory.h"
 #include "AssemblyConfig.h"
+#include "AssemblyDesk.h"
 #include "AssemblyMgr.h"
 #include "AssemblyRules.h"
 #include "Chat.h"
@@ -123,6 +124,18 @@ std::string AskFor(Player* asker, uint32 dungeon, std::vector<uint32> only)
     if (!wrong.empty())
         return wrong;
 
+    want.order.only = std::move(only);
+    return AssemblyMgr::Instance().Ask(asker, want);
+}
+
+std::string AskForRaid(Player* asker, DungeonCatalog::Entry const& raid, std::vector<uint32> only)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("DungeonAsk::AskForRaid");
+    DungeonCatalog::Meeting const meeting = MeetingFor(asker, raid);
+    AssemblyMgr::QueuedWant want;
+    want.asker = asker->GetGUID().GetCounter();
+    want.reason = REASON_MEETING;
+    want.order = AssemblyRules::RaidWant(raid.row.id, meeting.mapId, meeting.x, meeting.y, meeting.z);
     want.order.only = std::move(only);
     return AssemblyMgr::Instance().Ask(asker, want);
 }

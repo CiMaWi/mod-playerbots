@@ -182,6 +182,48 @@ void Cases()
     Check(NextWave(wave, now, tuning) == WaveMove::Ends && wave.reason == EndReason::Failed,
           "no tank found: the raid does not go");
 
+    // A list (WPE32): the listed are asked first, no farther than the guild step; no role is dry by it
+    Request listed = Asker(TWENTY, now + 100000);
+    listed.only = {2, 3};
+    BeginRaid(listed, Role::Damage, FailedMemory{}, now, tuning);
+    Check(listed.step == Step::Guild && Offerable(listed, 2) && !Offerable(listed, 4),
+          "the first wave asks only the listed");
+    listed.offersMade = true;
+    Advance(listed, now, tuning);
+    Check(listed.raid.waveOver && listed.step == Step::Guild, "a listed wave asks no farther than the guild");
+    Check(NextWave(listed, now, tuning) == WaveMove::Asks && !listed.raid.dry && Offerable(listed, 4) &&
+              Asked(listed.slots, Role::Tank) == TWENTY.tanksMax && listed.step == Step::Guild,
+          "none of the listed took a seat: the next wave asks everyone, tanks again too");
+    listed.offersMade = true;
+    Advance(listed, now, tuning);
+    Check(listed.step == Step::Earshot && !listed.raid.waveOver, "without the list the wave goes on to the next step");
+
+    // A guild's meeting: 3 tanks (2 to 4), 6 healers (5 to 10) and 35 damage dealers (11 to 45) came, all willing. They
+    // have their seats before anybody else is asked, and the seats of the roles they lack stay open
+    auto const roleOf = [](uint32_t guid) { return guid <= 4 ? Role::Tank : guid <= 10 ? Role::Healer : Role::Damage; };
+    Request meeting = Asker(FORTY, now + 100000);
+    for (uint32_t guid = 2; guid <= 45; ++guid)
+        meeting.only.push_back(guid);
+    BeginRaid(meeting, Role::Tank, FailedMemory{}, now, tuning);
+    int listedWaves = 0;
+    while (!meeting.only.empty() && listedWaves < 20)
+    {
+        ++listedWaves;
+        for (Slot& slot : meeting.slots)
+            for (uint32_t guid = 2; guid <= 45 && !slot.member; ++guid)
+                if (roleOf(guid) == slot.role && Offerable(meeting, guid))
+                    slot.member = guid;
+        meeting.raid.waveOver = true;
+        NextWave(meeting, now, tuning);
+    }
+    RaidCount const seated = CountRaid(RaidCrew(meeting));
+    Check(seated.tanks == 4 && seated.healers == 6 && seated.all == 33,
+          "who came is seated before anybody else is asked: " + std::to_string(seated.all) + " of 33");
+    Check(meeting.state == State::Assembling && Offerable(meeting, 99) && !meeting.raid.dry &&
+              Asked(meeting.slots, Role::Tank) == 1 && Asked(meeting.slots, Role::Healer) == 6 &&
+              meeting.slots.size() == 7,
+          "then everyone is asked for the roles they lack");
+
     // The missing are replaced once, then left out
     Request late = Gathered(TWENTY, now, tuning);
     uint32_t const bound = late.raid.gatherEnds;

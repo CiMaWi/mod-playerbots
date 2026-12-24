@@ -38,6 +38,7 @@
 #include "GuildMgr.h"
 #include "GuildPackets.h"
 #include "GuildsConfig.h"
+#include "InstanceSaveMgr.h"
 #include "Log.h"
 #include "MapMgr.h"
 #include "ObjectAccessor.h"
@@ -77,7 +78,11 @@ constexpr uint32 MAX_FIXTURE_DAYS = 3650;
 constexpr std::string_view EVENT_AT = "at=";
 constexpr std::string_view EVENT_END = "end";
 constexpr std::string_view PARTIES_REFUSED = "refused";  // assembly took no party of the split
-constexpr size_t MOTD_LENGTH = 128;                      // characters: the client's limit and the core's column
+constexpr std::string_view RAID_ASKED = "asked";
+constexpr std::string_view RAID_NONE = "no_raid";       // none is open and free for enough members any more
+constexpr std::string_view RAID_NO_ASKER = "no_asker";  // no leader or officer there that may go to the guild's copy
+constexpr std::string_view RAID_REFUSED = "refused";    // assembly refused every asker
+constexpr size_t MOTD_LENGTH = 128;                     // characters: the client's limit and the core's column
 constexpr char const* SHOW_USAGE = "GUILDS show: wants <member or guild name>";
 constexpr char const* CHECK_USAGE =
     "GUILDS check: wants <member, bot or guild name>, then any of entry=yes, entry=none, aim=, members=, target=, "
@@ -142,6 +147,45 @@ std::vector<GuildRules::MeetingDungeon> OpenDungeons(TeamId team)
             !sDisableMgr->IsDisabledFor(DISABLE_TYPE_MAP, entry.mapId, nullptr))
             dungeons.push_back({entry.row.id, entry.askFrom, entry.maxLevel});
     return dungeons;
+}
+
+bool IsCleared(InstanceSave const& save)
+{
+    DungeonEncounterList const* encounters = sObjectMgr->GetDungeonEncounterList(save.GetMapId(), save.GetDifficulty());
+    return encounters && std::all_of(encounters->begin(), encounters->end(),
+                                     [mask = save.GetCompletedEncounterMask()](DungeonEncounter const* encounter)
+                                     { return mask & (1u << encounter->dbcEntry->encounterIndex); });
+}
+
+// PvE development WPE32: the raids that are open now, with the members' saves that still stand at `start`. The binds
+// are the core's for every character, online or not
+std::vector<GuildRules::MeetingRaid> OpenRaids(std::vector<GuildRules::Raider> const& members, uint32 start)
+{
+    std::vector<GuildRules::MeetingRaid> raids;
+    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+    if (!catalogue)
+        return raids;
+
+    for (DungeonCatalog::Entry const& entry : catalogue->raids)
+    {
+        if (sDisableMgr->IsDisabledFor(DISABLE_TYPE_MAP, entry.mapId, nullptr))
+            continue;
+
+        GuildRules::MeetingRaid raid{entry.row.id, entry.row.tier, entry.size, entry.askFrom, entry.maxLevel, {}};
+        for (GuildRules::Raider const& member : members)
+        {
+            InstancePlayerBind const* bind = sInstanceSaveMgr->PlayerGetBoundInstance(
+                PlayerGuid(member.guid), entry.mapId, RAID_DIFFICULTY_10MAN_NORMAL);  // a Classic raid's only one
+            if (!bind || !bind->perm || !bind->save)
+                continue;
+
+            time_t const ends = bind->extended ? bind->save->GetExtendedResetTime() : bind->save->GetResetTime();
+            if (ends > static_cast<time_t>(start))
+                raid.saves.push_back({member.guid, bind->save->GetInstanceId(), IsCleared(*bind->save)});
+        }
+        raids.push_back(std::move(raid));
+    }
+    return raids;
 }
 
 ObjectGuid ItemGuid(uint32 guid) { return ObjectGuid::Create<HighGuid::Item>(guid); }
@@ -447,13 +491,19 @@ bool HandOver(Guild& guild, uint32 heir, Player* leader)
     return true;
 }
 
+char const* DefaultNotice(GuildRules::MeetingKind kind)
+{
+    return kind == GuildRules::MeetingKind::Raid
+               ? "Raid on %month/%day at %time server time. Meet in %place, bring food and potions."
+               : "Dungeon run on %month/%day at %time server time. Meet in %place, we go in parties of five.";
+}
+
 // The same text at each call: one row per name, and an absolute time. The language is the module's
 std::string NoticeOf(Guilds::GuildMeeting const& meeting)
 {
     std::tm const start = Acore::Time::TimeBreakdown(meeting.time.start);
     std::string text = PlayerbotTextMgr::instance().GetBotTextOrDefault(
-        "guild_meeting_" + std::string(GuildRules::MeetingKindWord(meeting.kind)),
-        "Dungeon run on %month/%day at %time server time. Meet in %place, we go in parties of five.",
+        "guild_meeting_" + std::string(GuildRules::MeetingKindWord(meeting.kind)), DefaultNotice(meeting.kind),
         {{"%month", std::to_string(start.tm_mon + 1)},
          {"%day", std::to_string(start.tm_mday)},
          {"%time", Acore::StringFormat("{:02}:{:02}", start.tm_hour, start.tm_min)},
@@ -572,6 +622,18 @@ std::optional<Guilds::GuildMeeting> Guilds::StandingMeeting(uint32 guild, uint32
         return std::nullopt;
 
     return row->second.meeting;
+}
+
+std::optional<Guilds::GuildMeeting> Guilds::MeetingOf(Player const* bot, uint32 now)
+{
+    std::optional<GuildMeeting> const meeting = StandingMeeting(bot->GetGuildId(), now);
+    if (!meeting || meeting->kind != GuildRules::MeetingKind::Raid)
+        return meeting;
+
+    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+    if (!catalogue || !DungeonCatalog::IsRaidLevel(catalogue->raids, static_cast<uint8>(bot->GetLevel())))
+        return std::nullopt;
+    return meeting;
 }
 
 GuildRules::MasterTask Guilds::MasterTaskOf(uint32 bot)
@@ -1746,12 +1808,83 @@ void GuildBook::Meet(uint32 id, uint32 now)
     Entry& entry = found->second;
     if (!GuildRules::IsStanding(entry.meeting.time, now) && guild->GetMemberCount() >= GuildRules::MEETING_MEMBERS)
         PlanNext(id, entry.meeting.time, now);
+    if (!entry.formed && entry.meeting.kind == GuildRules::MeetingKind::Raid && now >= entry.nextRaidAsk &&
+        GuildRules::IsTimeToRaid(entry.meeting.time, now))
+        AskRaid(id, entry, *guild, now);
     if (!entry.formed && GuildRules::IsTimeToForm(entry.meeting.time, now))
     {
         entry.formed = true;
         FormParties(id, entry, *guild);
     }
     KeepNotice(*guild, entry.meeting, now);
+}
+
+std::vector<GuildRules::Raider> GuildBook::ActiveOf(Entry const& entry, Guild const& guild, uint32 now) const
+{
+    std::vector<GuildRules::Raider> active;
+    for (GuildRules::MemberFacts const& member : MembersOf(entry, guild, now))
+        if (GuildRules::IsActive(member))
+            active.push_back({member.guid, sCharacterCache->GetCharacterLevelByGuid(PlayerGuid(member.guid))});
+    return active;
+}
+
+void GuildBook::AskRaid(uint32 id, Entry& entry, Guild const& guild, uint32 now)
+{
+    entry.nextRaidAsk = now + GuildRules::RAID_ASK_EVERY;
+    std::vector<GuildRules::Raider> const active = ActiveOf(entry, guild, now);
+    std::vector<GuildRules::MeetingRaid> const raids = OpenRaids(active, now);
+    std::optional<GuildRules::RaidChoice> const choice = GuildRules::PickRaid(entry.aim, active, raids);
+    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+    DungeonCatalog::Entry const* const raid = choice && catalogue ? catalogue->FindRaid(raids[choice->at].id) : nullptr;
+
+    std::string_view word = RAID_NONE;
+    uint32 asker = guild.GetLeaderGUID().GetCounter();
+    std::vector<uint32> came;
+    if (raid)
+    {
+        std::vector<GuildRules::RaidLead> present;
+        for (uint32 const guid : entry.arrived)
+        {
+            if (!AttendeeAt(entry.meeting, id, guid))
+                continue;
+
+            came.push_back(guid);
+            Player* bot = ObjectAccessor::FindPlayer(PlayerGuid(guid));
+            DungeonCatalog::RaidFacts const facts = DungeonCatalog::RaidFactsOf(bot, *raid);
+            bool const mayGo = DungeonCatalog::CheckRaider(*raid, true, static_cast<uint8>(bot->GetLevel()), facts,
+                                                           choice->copy) == DungeonCatalog::RaidRefusal::None;
+            present.push_back({guid, static_cast<GuildRules::Rank>(bot->GetRank()), facts.copy, mayGo});
+        }
+
+        std::vector<uint32> const askers = GuildRules::RaidAskers(std::move(present), choice->copy);
+        word = askers.empty() ? RAID_NO_ASKER : RAID_REFUSED;
+        for (uint32 const guid : askers)
+        {
+            std::vector<uint32> others;
+            std::copy_if(came.begin(), came.end(), std::back_inserter(others),
+                         [guid](uint32 member) { return member != guid; });
+            Player* bot = ObjectAccessor::FindPlayer(PlayerGuid(guid));
+            if (!DungeonAsk::AskForRaid(bot, *raid, std::move(others)).empty())
+                continue;
+
+            Emit(bot, "raid", id, raid->row.id);
+            word = RAID_ASKED;
+            asker = guid;
+            entry.formed = true;
+            break;
+        }
+    }
+
+    if (word == entry.raidWord)
+        return;
+
+    entry.raidWord = word;
+    WorldLog::Decision(asker, WorldLogFormat::DecisionKind::Guild, "raid", word,
+                       static_cast<float>(raid ? raid->row.id : 0),
+                       {{"attendees", static_cast<float>(came.size())},
+                        {"arrived", static_cast<float>(entry.arrived.size())},
+                        {"copy", static_cast<float>(choice ? choice->copy : 0)}},
+                       id);
 }
 
 void GuildBook::PushArrival(uint32 guild, uint32 bot)
@@ -1828,14 +1961,10 @@ std::string_view GuildBook::PlanNext(uint32 id, GuildRules::Meeting const& last,
 {
     Entry& entry = _entries.at(id);
     Guild const& guild = *sGuildMgr->GetGuildById(id);
-    std::vector<std::pair<uint32, uint32>> active;  // guid counter and level
+    std::vector<GuildRules::Raider> const active = ActiveOf(entry, guild, now);
     std::vector<uint32> levels;
-    for (GuildRules::MemberFacts const& member : MembersOf(entry, guild, now))
-        if (GuildRules::IsActive(member))
-        {
-            active.emplace_back(member.guid, sCharacterCache->GetCharacterLevelByGuid(PlayerGuid(member.guid)));
-            levels.push_back(active.back().second);
-        }
+    for (GuildRules::Raider const& member : active)
+        levels.push_back(member.level);
 
     GuildRules::LevelBand const band = GuildRules::FullestBand(std::move(levels));
     std::optional<GuildRules::Meeting> const time =
@@ -1843,10 +1972,14 @@ std::string_view GuildBook::PlanNext(uint32 id, GuildRules::Meeting const& last,
     if (!time)
         return "too few members of one level band, or one stands";
 
+    std::vector<GuildRules::MeetingRaid> const raids =
+        entry.aim == GuildRules::Aim::Raiding ? OpenRaids(active, time->start) : std::vector<GuildRules::MeetingRaid>();
+    std::optional<GuildRules::RaidChoice> const raid = GuildRules::PickRaid(entry.aim, active, raids);
+    GuildRules::MeetingKind const kind = raid ? GuildRules::MeetingKind::Raid : GuildRules::MeetingKind::DungeonRun;
     std::shared_ptr<Planner::WhoSnapshot const> const who = Planner::Who();
     std::vector<GuildRules::MeetingSpot> members;
     for (auto const& [guid, level] : active)
-        if (GuildRules::IsInBand(band, level))
+        if (raid ? GuildRules::IsInRaidBand(raids[raid->at], level) : GuildRules::IsInBand(band, level))
             if (Planner::WhoEntry const* listed = who ? who->Find(guid) : nullptr)
                 members.push_back({listed->mapId, listed->zoneId, listed->x, listed->y});
     if (members.empty())
@@ -1868,8 +2001,8 @@ std::string_view GuildBook::PlanNext(uint32 id, GuildRules::Meeting const& last,
     bool const inn = *place < inns.size();
     WorldLocation const& spot = inn ? inns[*place].loc : capitals[*place - inns.size()];
     uint32 const area = inn ? inns[*place].areaId : sMapMgr->GetZoneId(PHASEMASK_NORMAL, spot);
-    entry.meeting = {GuildRules::MeetingKind::DungeonRun,
-                     *time,
+    entry.meeting = {kind,
+                     GuildRules::MeetingFrom(time->start, kind),
                      area,
                      spot.GetMapId(),
                      spot.GetPositionX(),
@@ -1877,6 +2010,8 @@ std::string_view GuildBook::PlanNext(uint32 id, GuildRules::Meeting const& last,
                      spot.GetPositionZ()};
     entry.arrived.clear();
     entry.formed = false;
+    entry.nextRaidAsk = 0;
+    entry.raidWord = {};
     _dirty.insert(id);
     Emit(guild.GetLeaderGUID().GetCounter(), "event", id, band.members);
     return {};
@@ -2795,7 +2930,7 @@ bool GuildBook::HandleEventCommand(ChatHandler* handler, char const* args)
     if (why.empty() && ends)
         meeting.time.end = now;  // the book's pass clears the message, as at any end
     if (why.empty() && moves)
-        meeting.time = GuildRules::MeetingFrom(static_cast<uint32>(int64(now) + *shift));
+        meeting.time = GuildRules::MeetingFrom(static_cast<uint32>(int64(now) + *shift), meeting.kind);
     if (why.empty() && !ends)
         KeepNotice(*subject.guild, meeting, now);
     book._dirty.insert(subject.id);

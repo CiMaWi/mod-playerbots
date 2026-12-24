@@ -64,6 +64,9 @@ using GuildView = std::unordered_map<uint32, ViewRow>;  // by guild id
 std::shared_ptr<GuildView const> View();
 // Any thread, from that view: the guild's meeting that stands at this game time
 std::optional<GuildMeeting> StandingMeeting(uint32 guild, uint32 now);
+// Any thread that may read the bot: its guild's standing meeting, if it is for the bot: a raid is not for a member
+// below the raids' levels (PvE development WPE32)
+std::optional<GuildMeeting> MeetingOf(Player const* bot, uint32 now);
 
 using MasterTasks = std::unordered_map<uint32, GuildRules::MasterTask>;  // by the bot's guid counter
 
@@ -131,7 +134,9 @@ public:
         uint32 invitedAt = 0;                           // game time
         std::unordered_map<uint32, uint32> refusals{};  // by the bot's guid counter: the game time of its no
         std::set<uint32> arrived{};  // guid counters: who came to the current meeting, there now or not
-        bool formed = false;         // the current meeting's parties were asked for, or there was none to ask for
+        bool formed = false;     // the current meeting's raid or parties were asked for, or there was none to ask for
+        uint32 nextRaidAsk = 0;  // game time
+        std::string_view raidWord = {};  // the last try's (AskRaid)
     };
 
     struct Charter
@@ -280,9 +285,15 @@ private:
     // the others
     std::vector<GuildOrderRules::Crafter> CraftersOf(Entry const& entry,
                                                      GuildOrderRules::WishRecipe const& recipe) const;
-    // Plans the next meeting when none stands, forms the standing one's parties in time, and keeps its announcement
+    // Plans the next meeting when none stands, asks for its raid or forms its parties in time, and keeps its
+    // announcement
     void Meet(uint32 id, uint32 now);
-    // The meeting after `last`, at a place near its members that are online; empty when planned, else the reason
+    std::vector<GuildRules::Raider> ActiveOf(Entry const& entry, Guild const& guild, uint32 now) const;
+    // One try to ask for the meeting's raid, picked anew: by the leader or an officer at the meeting
+    // (GuildRules::RaidAskers), offered first to the others there. The row gives the outcome when it changes
+    void AskRaid(uint32 id, Entry& entry, Guild const& guild, uint32 now);
+    // The meeting after `last`, a raid where GuildRules::PickRaid finds one, at a place near its members that are
+    // online; empty when planned, else the reason
     std::string_view PlanNext(uint32 id, GuildRules::Meeting const& last, uint32 now);
     // The members at the meeting, split into parties (GuildRules::SplitMeeting), each asked for; the row says why none
     void FormParties(uint32 id, Entry const& entry, Guild const& guild);

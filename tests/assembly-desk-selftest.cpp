@@ -234,6 +234,11 @@ void Grammar()
     Check(ParseWant("raid - 34 0 1 2 3 7200 48", order).empty() && order.kind == Kind::Raid && order.target == 48 &&
               order.seconds == 7200 && order.needs == "34 d1-1",
           "a raid names its steps and its row, its slots are the row's");
+    WantOrder const guilds = RaidWant(48, 0, 1.0f, 2.0f, 3.0f);
+    Request guildRaid;
+    Check(ParseNeeds(guilds.needs, guildRaid) && guildRaid.steps == STEP_MASK && guilds.kind == Kind::Raid &&
+              guilds.target == 48 && !guilds.seconds,
+          "a guild's raid: every step, the family's deadline");
     Check(!ParseWant("raid d60-60 34 0 1 2 3 7200 48", order).empty() &&
               !ParseWant("raid - 34 0 1 2 3 7200", order).empty() &&
               !ParseWant("meet - 34 0 1 2 3 7200 48", order).empty(),

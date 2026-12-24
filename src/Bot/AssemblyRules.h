@@ -243,7 +243,8 @@ struct Request
     std::vector<Planner::QuestGroupRules::Seat> party;
     RaidState raid;  // Kind::Raid only
     // The only bots and persons that may be offered (a guild meeting's party); empty: everyone the step reaches. Not
-    // saved, so a request resumed after a restart offers as one without a list
+    // saved, so a request resumed after a restart offers as one without a list. A raid's holds for its first
+    // waves (WPE32, RaidWaves.h), which ask no farther than the guild step
     std::vector<uint32_t> only;
 };
 
@@ -1030,8 +1031,11 @@ inline Change Advance(Request& request, uint32_t now, Tuning const& tuning)
     request.offered.clear();
     request.offersMade = false;
 
-    // WPE31: a raid's wave is over when it is full or its last step is; NextWave decides how it goes on
-    if (InWaves(request.kind) && (!OpenSlots(request) || NextStep(request.steps, request.step) == Step::None))
+    // WPE31: a raid's wave is over when it is full or its last step is; NextWave decides how it goes on. WPE32: a
+    // listed wave asks only friends and guild, where its list is
+    Step const next = NextStep(request.steps, request.step);
+    if (InWaves(request.kind) &&
+        (!OpenSlots(request) || next == Step::None || (!request.only.empty() && next > Step::Guild)))
     {
         request.raid.waveOver = true;
         return change;
@@ -1044,7 +1048,6 @@ inline Change Advance(Request& request, uint32_t now, Tuning const& tuning)
         return change;
     }
 
-    Step const next = NextStep(request.steps, request.step);
     if (next == Step::None)
     {
         // Groups-2 GR19b: a person's offer is open: the last step waits for its yes (TakeSeat) until personUntil

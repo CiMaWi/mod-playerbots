@@ -12,8 +12,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <optional>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "TraitRules.h"
@@ -734,9 +736,10 @@ inline bool KeptFromReplacement(Aim aim, Rank rank) { return aim == Aim::Raiding
 // Members of a guild come together at a place and leave it in parties of five; it is no group. The times are game time
 enum class MeetingKind : uint8_t
 {
-    DungeonRun
+    DungeonRun,
+    Raid  // PvE development WPE32; stored by its number: append only
 };
-constexpr std::array<std::string_view, 1> MEETING_KIND_WORDS = {"dungeon_run"};
+constexpr std::array<std::string_view, 2> MEETING_KIND_WORDS = {"dungeon_run", "raid"};
 
 constexpr std::string_view MeetingKindWord(MeetingKind kind)
 {
@@ -750,6 +753,7 @@ constexpr uint32_t MEETING_NOTICE = HOUR / 2;        // at least so long between
 constexpr uint32_t MEETING_WAIT = HOUR / 4;          // after the start, for those who come late
 constexpr uint32_t MEETING_FORMS_BEFORE = 60;        // seconds before the wait ends: its parties are asked for
 constexpr uint32_t MEETING_LASTS = 2 * HOUR;         // after the wait: a dungeon run
+constexpr uint32_t RAID_MEETING_LASTS = 4 * HOUR;    // after the wait: the search and the way, a raid evening of three
 
 struct LevelBand
 {
@@ -788,7 +792,10 @@ struct Meeting
 
 inline bool IsStanding(Meeting const& meeting, uint32_t now) { return now < meeting.end; }
 
-constexpr Meeting MeetingFrom(uint32_t start) { return {start, start + MEETING_WAIT + MEETING_LASTS}; }
+constexpr Meeting MeetingFrom(uint32_t start, MeetingKind kind = MeetingKind::DungeonRun)
+{
+    return {start, start + MEETING_WAIT + (kind == MeetingKind::Raid ? RAID_MEETING_LASTS : MEETING_LASTS)};
+}
 
 // The last part of the wait: who comes late is counted, and who gets no seat is let go by the wait's own end
 constexpr bool IsTimeToForm(Meeting const& meeting, uint32_t now)
@@ -841,6 +848,123 @@ inline std::optional<Meeting> PlanMeeting(MeetingFacts const& facts)
     uint32_t const start = facts.last.end ? std::max(facts.last.end + gap, soonest)
                                           : soonest + static_cast<uint32_t>(TraitRules::NextRandom(state) % gap);
     return MeetingFrom(start);
+}
+
+// The raid of a raiding guild's meeting (PvE development WPE32). A guild short of members fills its raid from friends
+// and the city, so its own need not be the whole raid
+
+constexpr uint32_t RAID_MEMBERS_PART = 2;  // a guild sets out with a half of the raid's size of its own
+constexpr uint32_t RAID_COPY_PART = 4;     // the copy a quarter of the size is saved to is the guild's own raid
+
+struct Raider
+{
+    uint32_t guid = 0;  // once in the list
+    uint32_t level = 0;
+};
+
+// A member's save that still stands when the meeting starts
+struct RaidSave
+{
+    uint32_t guid = 0;
+    uint32_t copy = 0;     // not 0
+    bool cleared = false;  // nothing is left to kill in the copy
+};
+
+// A raid that is open: the caller has left out the closed ones
+struct MeetingRaid
+{
+    uint32_t id = 0;
+    uint32_t tier = 0;
+    uint32_t size = 0;
+    uint32_t askFrom = 0;
+    uint32_t maxLevel = 0;
+    std::vector<RaidSave> saves;  // the members'
+};
+
+struct RaidChoice
+{
+    std::size_t at = 0;  // into the raids
+    uint32_t copy = 0;   // the copy the guild goes on with, 0 = a new one
+};
+
+inline bool IsInRaidBand(MeetingRaid const& raid, uint32_t level)
+{
+    return level >= raid.askFrom && level <= raid.maxLevel;
+}
+
+// The raid the guild's next meeting is for; nothing: another aim, or no open raid has enough members that are free for
+// it (of its levels, not saved to another copy). The guild's own begun raid goes first, then the lowest tier, then the
+// lowest id: a cleared one leaves no member free, so the guild goes on to the next until the saves end
+inline std::optional<RaidChoice> PickRaid(Aim aim, std::vector<Raider> const& members,
+                                          std::vector<MeetingRaid> const& raids)
+{
+    if (aim != Aim::Raiding)
+        return std::nullopt;
+
+    std::optional<RaidChoice> best;
+    auto const rank = [&raids](RaidChoice const& choice)
+    { return std::make_tuple(choice.copy == 0, raids[choice.at].tier, raids[choice.at].id); };
+    for (std::size_t at = 0; at < raids.size(); ++at)
+    {
+        MeetingRaid const& raid = raids[at];
+        uint32_t unsaved = 0;
+        std::map<uint32_t, uint32_t> begun;  // members by copy
+        for (Raider const& member : members)
+        {
+            if (!IsInRaidBand(raid, member.level))
+                continue;
+
+            auto const save = std::find_if(raid.saves.begin(), raid.saves.end(),
+                                           [&member](RaidSave const& held) { return held.guid == member.guid; });
+            if (save == raid.saves.end())
+                ++unsaved;
+            else if (!save->cleared)
+                ++begun[save->copy];
+        }
+
+        RaidChoice choice{at, 0};
+        uint32_t saved = 0;
+        for (auto const& [copy, holders] : begun)
+            if (holders * RAID_COPY_PART >= raid.size && holders > saved)
+            {
+                choice.copy = copy;
+                saved = holders;
+            }
+        if ((unsaved + saved) * RAID_MEMBERS_PART >= raid.size && (!best || rank(choice) < rank(*best)))
+            best = choice;
+    }
+    return best;
+}
+
+constexpr uint32_t RAID_ASK_EVERY = 60;  // seconds between two tries to ask for the raid
+
+// From the start until the dungeon parties' time: then who came goes in parties instead
+constexpr bool IsTimeToRaid(Meeting const& meeting, uint32_t now)
+{
+    return now < meeting.end && now >= meeting.start && now < meeting.start + MEETING_WAIT - MEETING_FORMS_BEFORE;
+}
+
+// A member at the meeting
+struct RaidLead
+{
+    uint32_t guid = 0;
+    Rank rank = Rank::Initiate;
+    uint32_t copy = 0;   // the copy it is saved to, 0 = none
+    bool mayGo = false;  // the raid's entrance would take it
+};
+
+// Who may ask for the raid, the best first: the leader, then the officers. The raid goes to its asker's copy, so that
+// must be the guild's
+inline std::vector<uint32_t> RaidAskers(std::vector<RaidLead> present, uint32_t copy)
+{
+    std::erase_if(present, [copy](RaidLead const& member)
+                  { return !member.mayGo || member.copy != copy || member.rank > Rank::Officer; });
+    std::sort(present.begin(), present.end(), [](RaidLead const& a, RaidLead const& b)
+              { return a.rank != b.rank ? a.rank < b.rank : a.guid < b.guid; });
+    std::vector<uint32_t> askers;
+    for (RaidLead const& member : present)
+        askers.push_back(member.guid);
+    return askers;
 }
 
 // The parties of a meeting (plan section 3.5): as many dungeon parties of one tank, one healer and three damage
@@ -1118,8 +1242,8 @@ inline bool IsTimeToCome(Meeting const& meeting, uint32_t now, std::optional<flo
     return setOut || now >= start - lead;
 }
 
-// Whether a member goes to its guild's meeting; its level does not matter. One that set out does not change its mind,
-// whatever its way looks like meanwhile: only what holds it back ends the way
+// Whether a member goes to its guild's meeting; its level matters only for a raid (Guilds::MeetingOf). One that set out
+// does not change its mind, whatever its way looks like meanwhile: only what holds it back ends the way
 inline Attendance JudgeAttendance(AttendFacts const& facts)
 {
     if (!IsTimeToCome(facts.meeting, facts.now, facts.walkMinutes, facts.setOut))

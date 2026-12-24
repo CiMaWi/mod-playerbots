@@ -21,6 +21,8 @@
 //   stored needs keep their format; the members of the earlier waves are raid.aboard.
 // - A wave asks for the row's seats less the members there are: tanks and healers up to the row's most, then damage.
 //   A role that a whole search left open is dry and not asked for again; its seats go to damage dealers.
+// - A request with a list (a guild meeting's, WPE32) asks only the listed first, wave after wave, until none of them
+//   takes a seat any more. The seats of a role they lack stay open for it. Then everyone is asked, no role dry.
 // - The raid gathers once nothing is left to ask for. It ends Failed as soon as a dry role is below the row's least, or
 //   the least number can no longer be reached.
 // - Gathering, it waits raidGatherSeconds for who is not there. Then they are left out and their seats asked for once
@@ -73,15 +75,20 @@ inline RaidCount CountRaid(std::vector<RaidMember> const& crew)
     return count;
 }
 
-// The next wave's open slots, tanks before healers before damage dealers; empty: nothing left to ask for
-inline std::vector<Slot> WaveSlots(RaidSeats const& seats, RaidCount const& have, uint8_t dry)
+// The next wave's open slots, tanks before healers before damage dealers; empty: nothing left to ask for. The seats of
+// a dry role go to damage dealers, or with `listed` stay open
+inline std::vector<Slot> WaveSlots(RaidSeats const& seats, RaidCount const& have, uint8_t dry, bool listed = false)
 {
     std::vector<Slot> slots;
     uint32_t room = seats.size > have.all ? seats.size - have.all : 0;
     auto const ask = [&](Role role, uint32_t wanted)
     {
         if (dry & RoleBit(role))
+        {
+            if (listed)
+                room -= std::min(wanted, room);
             return;
+        }
         for (wanted = std::min(wanted, room); wanted; --wanted, --room)
             if (slots.size() < MAX_SLOTS)
             {
@@ -182,7 +189,8 @@ inline void StartGathering(Request& request, uint32_t now, Tuning const& tuning)
 // The next wave is asked for; false when nothing is left to ask for
 inline bool StartWave(Request& request, uint32_t now, Tuning const& tuning)
 {
-    std::vector<Slot> slots = WaveSlots(request.raid.seats, CountRaid(RaidCrew(request)), request.raid.dry);
+    std::vector<Slot> slots =
+        WaveSlots(request.raid.seats, CountRaid(RaidCrew(request)), request.raid.dry, !request.only.empty());
     if (slots.empty())
         return false;
 
@@ -216,6 +224,14 @@ inline WaveMove NextWave(Request& request, uint32_t now, Tuning const& tuning)
     for (Slot const& slot : request.slots)
         if (!slot.member)
             request.raid.dry |= RoleBit(slot.role);
+    if (!request.only.empty())
+    {
+        if (StartWave(request, now, tuning))
+            return WaveMove::Asks;
+        // The list is used up; what it lacked says nothing about the others
+        request.only.clear();
+        request.raid.dry = 0;
+    }
     if (RaidHopeless(request.raid.seats, CountRaid(RaidCrew(request)), request.raid.dry))
     {
         End(request, EndReason::Failed);

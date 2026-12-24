@@ -316,12 +316,10 @@ struct JoinerParts
     float Sum() const { return quests + gear + firstVisit + friendAsker; }
 };
 
-inline JoinerParts JoinerPartsOf(Dungeon const& dungeon, Bot const& bot, bool friendAsker, Tuning const& tuning)
+// The reasons alone, of a bot that is known to be eligible
+inline JoinerParts JoinerReasons(Bot const& bot, bool friendAsker, Tuning const& tuning)
 {
     JoinerParts parts;
-    if (!Eligible(dungeon, bot.level, bot.lockedOut, tuning))
-        return parts;
-
     parts.quests = QuestCount(bot);
     if (Strength::LevelOf(Strength::Part::Gear, bot.strength) != Strength::PartLevel::Fine)
         parts.gear = tuning.gearQuests;
@@ -330,6 +328,12 @@ inline JoinerParts JoinerPartsOf(Dungeon const& dungeon, Bot const& bot, bool fr
     if (friendAsker)
         parts.friendAsker = tuning.friendQuests;
     return parts;
+}
+
+inline JoinerParts JoinerPartsOf(Dungeon const& dungeon, Bot const& bot, bool friendAsker, Tuning const& tuning)
+{
+    return Eligible(dungeon, bot.level, bot.lockedOut, tuning) ? JoinerReasons(bot, friendAsker, tuning)
+                                                               : JoinerParts{};
 }
 
 // Orders offers among themselves only; 0: no reason, the offer is declined

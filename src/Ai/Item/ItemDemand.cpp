@@ -19,9 +19,12 @@
 #include "BankMailState.h"
 #include "BotTraitMgr.h"
 #include "CraftedUses.h"
+#include "GameTime.h"
 #include "GlyphReader.h"
 #include "GroupPurposeMgr.h"
+#include "GuildBook.h"
 #include "GuildOrderBoard.h"
+#include "GuildRules.h"
 #include "Item.h"
 #include "ItemBotFacts.h"
 #include "ItemMarketRules.h"
@@ -403,7 +406,12 @@ std::uint32_t HeldCount(std::vector<DemandHeld> const& held, std::uint32_t entry
 bool RaidSet(Player const* bot)
 {
     std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
-    return purpose && purpose->kind == GroupPurposeRules::Kind::Raid;
+    if (purpose && purpose->kind == GroupPurposeRules::Kind::Raid)
+        return true;
+
+    std::optional<Guilds::GuildMeeting> const meeting =
+        Guilds::MeetingOf(bot, static_cast<uint32>(GameTime::GetGameTime().count()));
+    return meeting && meeting->kind == GuildRules::MeetingKind::Raid;
 }
 
 bool DemandAnswers(PlayerbotAI* botAI)

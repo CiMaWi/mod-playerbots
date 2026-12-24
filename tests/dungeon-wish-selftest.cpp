@@ -438,6 +438,9 @@ void Joiners()
     Dungeon unoffered = dungeon;
     unoffered.offered = false;
     Check(Near(JoinerWorth(unoffered, all, true, tuning), 0.0f), "every reason but unoffered: 0");
+    Check(Near(JoinerReasons(all, true, tuning).Sum(), 10.0f) &&
+              Near(JoinerReasons(BotAt(18, none), false, tuning).Sum(), 0.0f),
+          "the reasons alone, as a raid's offer counts them");
 }
 
 void Memory()

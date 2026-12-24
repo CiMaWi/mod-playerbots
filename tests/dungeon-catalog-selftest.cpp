@@ -409,6 +409,7 @@ void Raids()
     Check(judged(true, 8, true, 8) == RaidRefusal::None, "the leader's save picks the copy");
     Check(judged(true, 0, true, 8) == RaidRefusal::None, "an unsaved member joins the leader's copy");
     Check(CheckRaider(raid, true, 59, RaidFacts{0, true}, 0) == RaidRefusal::Band, "below the band");
+    Check(IsRaidLevel({raid}, 60) && !IsRaidLevel({raid}, 59) && !IsRaidLevel({}, 60), "a level some raid takes");
 }
 
 // The dungeon finder's records, read as the talent selftest reads its tables: header (records, fields, record size,

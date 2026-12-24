@@ -92,6 +92,22 @@ inline WantOrder ObjectiveWant(uint32_t zone, uint32_t slots, uint8_t minLevel, 
 constexpr std::string_view RAID_SLOTS_WORD = "-";
 constexpr std::string_view RAID_SLOTS_NEEDS = "d1-1";
 
+// A guild's raid (WPE32): every step, the family's deadline
+constexpr std::string_view RAID_STEPS = "12345";
+
+inline WantOrder RaidWant(uint32_t raid, uint32_t map, float x, float y, float z)
+{
+    WantOrder order;
+    order.kind = Kind::Raid;
+    order.target = raid;
+    order.needs = std::string(RAID_STEPS) + ' ' + std::string(RAID_SLOTS_NEEDS);
+    order.map = map;
+    order.x = x;
+    order.y = y;
+    order.z = z;
+    return order;
+}
+
 // Empty on success, else what is wrong
 inline std::string ParseWant(std::string_view text, WantOrder& order)
 {

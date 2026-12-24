@@ -25,6 +25,9 @@
 // in two parties, each party is one tank, one healer and three damage dealers all in its dungeon's band with an asker
 // among them, no dungeon's band still holds a party among the leftovers, a split without a party names why, and the
 // order of the input changes nothing.
+// The raid of a raiding guild's meeting (PvE development WPE32) is searched with random members, raids and saves: the
+// guild has a half of the raid's size free for it, nobody counts who is saved elsewhere, a copy it goes on with is held
+// by a quarter of the size and has something left, a begun raid goes before a new one, and no pick means none fits.
 // Apart from that world, random runs, stops and crashes of a server prove the spans of running time against the time it
 // truly ran. Orders get their "every one ends" with the step that adds them.
 
@@ -99,6 +102,7 @@ struct Rules
     NoticeStep (*judgeNotice)(Meeting const&, uint32_t, bool) = JudgeNotice;
     Attendance (*judgeAttendance)(AttendFacts const&) = JudgeAttendance;
     MeetingSplit (*splitMeeting)(std::vector<Attendee>, std::vector<MeetingDungeon>, uint32_t, uint32_t) = SplitMeeting;
+    std::optional<RaidChoice> (*pickRaid)(Aim, std::vector<Raider> const&, std::vector<MeetingRaid> const&) = PickRaid;
 };
 
 // ---- The invariants of a meeting's split, written apart from the rule
@@ -298,6 +302,94 @@ private:
     uint32_t _lastLook = 0;
     uint32_t _now = 1790000000;
 };
+
+// ---- The invariants of a meeting's raid, written apart from the rule
+
+// The members in the raid's levels that are saved to `copy`, 0 = to none
+uint32_t HeldBy(MeetingRaid const& raid, std::vector<Raider> const& members, uint32_t copy)
+{
+    uint32_t held = 0;
+    for (Raider const& member : members)
+    {
+        uint32_t own = 0;
+        for (RaidSave const& save : raid.saves)
+            if (save.guid == member.guid)
+                own = save.copy;
+        held += member.level >= raid.askFrom && member.level <= raid.maxLevel && own == copy;
+    }
+    return held;
+}
+
+bool IsClearedCopy(MeetingRaid const& raid, uint32_t copy)
+{
+    return std::any_of(raid.saves.begin(), raid.saves.end(),
+                       [copy](RaidSave const& save) { return save.copy == copy && save.cleared; });
+}
+
+// The guild may go to the raid in this copy (0: a new one)
+bool MayRaid(MeetingRaid const& raid, std::vector<Raider> const& members, uint32_t copy)
+{
+    uint32_t const unsaved = HeldBy(raid, members, 0);
+    if (!copy)
+        return unsaved * 2 >= raid.size;
+    uint32_t const held = HeldBy(raid, members, copy);
+    return !IsClearedCopy(raid, copy) && held * 4 >= raid.size && (unsaved + held) * 2 >= raid.size;
+}
+
+std::string RaidSearch(Rules const& rules)
+{
+    uint64_t state = 32;
+    auto const random = [&state](uint32_t below)
+    { return static_cast<uint32_t>(TraitRules::NextRandom(state) % below); };
+    std::array<uint32_t, 3> seen = {};  // none, a new copy, a begun one
+    for (uint32_t run = 0; run < 3000; ++run)
+    {
+        std::vector<Raider> members;
+        for (uint32_t i = 0, count = 5 + random(55); i < count; ++i)
+            members.push_back({i + 1, random(4) ? 60 : 50 + random(10)});
+        std::vector<MeetingRaid> raids;
+        for (uint32_t i = 0, count = random(4); i < count; ++i)
+        {
+            MeetingRaid raid{100 + i, 1 + random(3), random(2) ? 40u : 20u, 55 + random(6), 60, {}};
+            std::array<bool, 3> const cleared = {random(2) == 0, random(2) == 0, random(2) == 0};
+            uint32_t const savedOfTen = random(11);
+            uint32_t const copies = 1 + random(3);
+            for (Raider const& member : members)
+                if (random(10) < savedOfTen)
+                {
+                    uint32_t const copy = random(copies);
+                    raid.saves.push_back({member.guid, 10 * (i + 1) + copy, cleared[copy]});
+                }
+            raids.push_back(raid);
+        }
+
+        std::optional<RaidChoice> const choice = rules.pickRaid(Aim::Raiding, members, raids);
+        std::string const at = "run " + std::to_string(run) + ": ";
+        bool anyNew = false;
+        bool anyBegun = false;
+        for (std::size_t i = 0; i < raids.size(); ++i)
+        {
+            anyNew = anyNew || MayRaid(raids[i], members, 0);
+            for (uint32_t copy = 0; copy < 3; ++copy)
+                anyBegun = anyBegun || MayRaid(raids[i], members, 10 * (static_cast<uint32_t>(i) + 1) + copy);
+        }
+        ++seen[!choice ? 0 : choice->copy ? 2 : 1];
+        if (!choice)
+        {
+            if (anyNew || anyBegun)
+                return at + "a raid the guild may go to is not picked";
+            continue;
+        }
+        if (choice->at >= raids.size() || !MayRaid(raids[choice->at], members, choice->copy))
+            return at + "the guild may not go to the picked raid";
+        if (anyBegun && !choice->copy)
+            return at + "a new raid before the begun one";
+        for (MeetingRaid const& raid : raids)
+            if (!choice->copy && raid.tier < raids[choice->at].tier && MayRaid(raid, members, 0))
+                return at + "a lower tier is left out";
+    }
+    return *std::min_element(seen.begin(), seen.end()) < 100 ? "the search hardly sees one of the answers" : "";
+}
 
 MeetingFacts Meets(Aim aim, uint32_t members, Meeting last, uint32_t now)
 {
@@ -769,6 +861,71 @@ std::vector<std::string> CaseFails(Rules const& rules, int& cases)
     shortGap.raidingGap = 60;
     std::optional<Meeting> const soon = rules.planMeeting(shortGap);
     expect(soon && soon->start < now + 121, "meeting: a short gap makes a short notice");
+
+    // Its raid
+    expect(MeetingKindWord(MeetingKind::DungeonRun) == "dungeon_run" && MeetingKindWord(MeetingKind::Raid) == "raid",
+           "meeting: the kinds have their words");
+    expect(MeetingFrom(now, MeetingKind::Raid).start == now &&
+               MeetingFrom(now, MeetingKind::Raid).end == now + 4 * HOUR + HOUR / 4,
+           "meeting: a raid's lasts longer");
+    std::string const wrongRaid = RaidSearch(rules);
+    if (!wrongRaid.empty())
+        std::cout << "  raid: " << wrongRaid << "\n";
+    expect(wrongRaid.empty(), "raid: the invariants hold for random guilds");
+    auto const guildOf = [](uint32_t atCap, uint32_t below)
+    {
+        std::vector<Raider> members;
+        for (uint32_t i = 0; i < atCap + below; ++i)
+            members.push_back({i + 1, i < atCap ? 60u : 40u});
+        return members;
+    };
+    auto const saved = [](MeetingRaid raid, uint32_t first, uint32_t count, uint32_t copy, bool cleared)
+    {
+        for (uint32_t i = 0; i < count; ++i)
+            raid.saves.push_back({first + i, copy, cleared});
+        return raid;
+    };
+    auto const picks =
+        [&rules](std::vector<Raider> const& members, std::vector<MeetingRaid> const& raids, uint32_t id, uint32_t copy)
+    {
+        std::optional<RaidChoice> const choice = rules.pickRaid(Aim::Raiding, members, raids);
+        return choice && raids[choice->at].id == id && choice->copy == copy;
+    };
+    MeetingRaid const first{48, 1, 40, 60, 60, {}};
+    MeetingRaid const second{50, 2, 40, 60, 60, {}};
+    std::vector<Raider> const fortyFive = guildOf(45, 0);
+    expect(picks(fortyFive, {first}, 48, 0), "raid: a raiding guild of 45 meets for the open raid");
+    expect(!rules.pickRaid(Aim::Questing, fortyFive, {first}) && !rules.pickRaid(Aim::Social, fortyFive, {first}),
+           "raid: a guild of another aim does not");
+    expect(!rules.pickRaid(Aim::Raiding, fortyFive, {}), "raid: none is open");
+    expect(picks(guildOf(20, 30), {first}, 48, 0) && !rules.pickRaid(Aim::Raiding, guildOf(19, 30), {first}),
+           "raid: a half of the size at its levels is enough, the others do not count");
+    expect(picks(fortyFive, {second, first}, 48, 0), "raid: the lowest tier first, in whatever order they come");
+    expect(picks(fortyFive, {first, saved(second, 1, 30, 7, false)}, 50, 7), "raid: the begun one before a new one");
+    expect(picks(fortyFive, {saved(first, 1, 40, 7, true), second}, 50, 0) &&
+               !rules.pickRaid(Aim::Raiding, fortyFive, {saved(first, 1, 40, 7, true)}),
+           "raid: a cleared one is over until the saves end");
+    expect(picks(fortyFive, {saved(first, 1, 9, 7, false)}, 48, 0) &&
+               picks(fortyFive, {saved(first, 1, 10, 7, false)}, 48, 7),
+           "raid: a few members' save with another guild is not the guild's");
+    expect(picks(fortyFive, {saved(saved(first, 1, 12, 7, false), 13, 20, 8, false)}, 48, 8),
+           "raid: of two begun copies the one more members hold");
+
+    // Who asks for it, and when
+    using Guids = std::vector<uint32_t>;
+    std::vector<RaidLead> const leads = {{9, Rank::Officer, 0, true}, {3, Rank::Veteran, 0, true},
+                                         {5, Rank::Officer, 0, true}, {7, Rank::Leader, 0, true},
+                                         {2, Rank::Officer, 4, true}, {1, Rank::Officer, 0, false}};
+    expect(RaidAskers(leads, 0) == Guids({7, 5, 9}),
+           "raid: the leader asks, else an officer; none that is saved elsewhere or may not go in, no lower rank");
+    expect(RaidAskers(leads, 4) == Guids({2}) && RaidAskers(leads, 6).empty(),
+           "raid: a begun one is asked for by who holds its save");
+    Meeting const evening = MeetingFrom(now, MeetingKind::Raid);
+    uint32_t const formsAt = now + MEETING_WAIT - MEETING_FORMS_BEFORE;
+    expect(!IsTimeToRaid(evening, now - 1) && IsTimeToRaid(evening, now) && IsTimeToRaid(evening, formsAt - 1) &&
+               !IsTimeToRaid(evening, formsAt) && IsTimeToForm(evening, formsAt),
+           "raid: asked for from the start until the parties' time");
+    expect(!IsTimeToRaid({now, now + 5}, now + 5), "raid: an ended meeting asks for none");
 
     // Its announcement
     Meeting const standing = {now + HOUR, now + 3 * HOUR};
@@ -2402,6 +2559,38 @@ constexpr Control CONTROLS[] = {
              for (MeetingDungeon& dungeon : dungeons)
                  dungeon.maxLevel += 5;
              return SplitMeeting(std::move(attendees), std::move(dungeons), guild, start);
+         };
+     },
+     false},
+    {"every guild raids",
+     [](Rules& r)
+     {
+         r.pickRaid = [](Aim, std::vector<Raider> const& members, std::vector<MeetingRaid> const& raids)
+         { return PickRaid(Aim::Raiding, members, raids); };
+     },
+     false},
+    {"saves do not count",
+     [](Rules& r)
+     {
+         r.pickRaid = [](Aim aim, std::vector<Raider> const& members, std::vector<MeetingRaid> const& raids)
+         {
+             std::vector<MeetingRaid> unsaved = raids;
+             for (MeetingRaid& raid : unsaved)
+                 raid.saves.clear();
+             return PickRaid(aim, members, unsaved);
+         };
+     },
+     false},
+    {"a cleared raid is gone to again",
+     [](Rules& r)
+     {
+         r.pickRaid = [](Aim aim, std::vector<Raider> const& members, std::vector<MeetingRaid> const& raids)
+         {
+             std::vector<MeetingRaid> begun = raids;
+             for (MeetingRaid& raid : begun)
+                 for (RaidSave& save : raid.saves)
+                     save.cleared = false;
+             return PickRaid(aim, members, begun);
          };
      },
      false},
