@@ -22,6 +22,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Timer.h"
+#include "WorldLog.h"
 
 namespace
 {
@@ -127,6 +128,23 @@ void StarterMgr::OnWish(Player* bot, StarterRules::Kind kind, std::string_view w
         return;
 
     Offer(bot, StarterRules::TABLE[index], {}, nullptr, StarterRules::Scope::Whisper, what);
+}
+
+void StarterMgr::OnWishStep(Player* bot, uint32 group, CompanyWishes::Ticked const& step)
+{
+    CompanyRules::Wish const& wish = step.wish;
+    std::string_view const kind = CompanyRules::WishKindWord(wish.kind);
+    CompanyRules::WishClass const cls = CompanyRules::ClassOf(wish.kind);
+    if (step.say)
+    {
+        std::string_view const reason = step.errand.reason.empty() ? kind : std::string_view(step.errand.reason);
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Company, "wish", kind, wish.urgency,
+                           {{CompanyRules::WishClassWord(cls), 0.0f}, {reason, 0.0f}}, group);
+        Instance().OnWish(bot, cls == CompanyRules::WishClass::GroupChoice ? Kind::Suggest : Kind::Wish, kind);
+    }
+    if (step.before != wish.state)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Company, "wish_state",
+                           CompanyRules::WishStateWord(wish.state), wish.urgency, {{kind, 0.0f}}, group);
 }
 
 void StarterMgr::OnAnswer(Player* bot, Player* person, std::string_view reply)

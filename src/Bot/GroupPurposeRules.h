@@ -96,6 +96,9 @@ struct Purpose
     // (ReturnsAs), or a Company, which it does not; Meet, stored 0, for a purpose set as it is or back to its first
     // kind. A Company's aim (groups-2 GR11): the kind it replaced, with an elite quest's id in target
     Kind origin = Kind::Meet;
+    // Groups-3 GC13: what the person of a dungeon's party said about the run (DungeonCompanyRules::Packed), 0 nothing;
+    // it goes with the dungeon
+    uint8_t word = 0;
 };
 
 template <size_t N>
@@ -621,6 +624,7 @@ public:
         reopened.deadline = request.deadline;
         reopened.needs = request.needs;
         reopened.step = request.step;
+        reopened.word = 0;
         reopened.state = State::Assembling;
         return !company || Reseat(asker, request.asker);
     }
@@ -661,7 +665,10 @@ public:
         it->second.step = 0;
         it->second.deadline = deadline;
         if (!Assembles(next))
+        {
             it->second.origin = Kind::Meet;
+            it->second.word = 0;
+        }
         return true;
     }
 
@@ -686,6 +693,7 @@ public:
         back.step = 0;
         back.deadline = 0;
         back.origin = Kind::Meet;
+        back.word = 0;
         return true;
     }
 
@@ -729,6 +737,17 @@ public:
         if (moved.group)
             _askerOfGroup[moved.group] = to;
         _byAsker.emplace(to, std::move(moved));
+        return true;
+    }
+
+    // Groups-3 GC13: the person's word on a live dungeon's run; false when the asker has none or it is no dungeon
+    bool SetWord(uint32_t asker, uint8_t word)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || it->second.kind != Kind::Dungeon)
+            return false;
+
+        it->second.word = word;
         return true;
     }
 

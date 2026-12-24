@@ -50,7 +50,7 @@ int main()
                                Intent::Roll,         Intent::Ready,     Intent::Mark,     Intent::Formation,
                                Intent::FocusHealing, Intent::Cast,      Intent::UseItem,  Intent::ShareQuest,
                                Intent::AcceptQuest};
-    for (int act = 0; act <= static_cast<int>(Intent::GroupAim); ++act)
+    for (int act = 0; act <= static_cast<int>(Intent::LeadWay); ++act)
     {
         Intent const operation = static_cast<Intent>(act);
         bool keeps = false;

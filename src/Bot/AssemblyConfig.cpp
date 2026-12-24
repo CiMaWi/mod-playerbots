@@ -15,7 +15,7 @@ namespace
 using AssemblyRow = ConfigRow<AssemblyConfig>;
 
 // Every key is listed in conf.dist: a scenario overlay sets them to seconds (the plan's section 3.7)
-constexpr std::array<AssemblyRow, 12> AssemblyRows = {{
+constexpr std::array<AssemblyRow, 13> AssemblyRows = {{
     {"FriendsSeconds", &AssemblyConfig::FriendsSeconds, 1, 3600, ConfigKind::TuningListed},
     {"GuildSeconds", &AssemblyConfig::GuildSeconds, 1, 3600, ConfigKind::TuningListed},
     {"EarshotSeconds", &AssemblyConfig::EarshotSeconds, 1, 3600, ConfigKind::TuningListed},
@@ -25,6 +25,7 @@ constexpr std::array<AssemblyRow, 12> AssemblyRows = {{
     {"MemorySeconds", &AssemblyConfig::MemorySeconds, 1, 604800, ConfigKind::TuningListed},
     {"DungeonRunSeconds", &AssemblyConfig::DungeonRunSeconds, 60, 604800, ConfigKind::TuningListed},
     {"DungeonLeaveSeconds", &AssemblyConfig::DungeonLeaveSeconds, 1, 3600, ConfigKind::TuningListed},
+    {"DungeonAskLeaveSeconds", &AssemblyConfig::DungeonAskLeaveSeconds, 1, 3600, ConfigKind::TuningListed},
     {"DungeonEntrySeconds", &AssemblyConfig::DungeonEntrySeconds, 10, 3600, ConfigKind::TuningListed},
     {"DungeonProvisionsWaitSeconds", &AssemblyConfig::DungeonProvisionsWaitSeconds, 1, 3600, ConfigKind::TuningListed},
     {"DungeonQuestBoundYards", &AssemblyConfig::DungeonQuestBoundYards, 0, 2000, ConfigKind::TuningListed},

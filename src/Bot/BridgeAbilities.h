@@ -20,6 +20,7 @@
 #include "BridgeBotState.h"
 #include "BridgeIntentEffect.h"
 #include "BridgeTexts.h"
+#include "CompanyRules.h"
 
 class PlayerbotAI;
 
@@ -171,7 +172,7 @@ std::span<AbilityRow const> AbilityRows();
 
 // The number of Intent values (BridgeAbilities.cpp checks that each has a row). A new verb is appended to Intent and
 // given its row.
-constexpr std::size_t IntentCount = static_cast<std::size_t>(Intent::GroupAim) + 1;
+constexpr std::size_t IntentCount = static_cast<std::size_t>(Intent::LeadWay) + 1;
 
 // The refusals every row may give, in check order (Battleground, Travelling, Dead).
 std::span<Refusal const> CommonRefusals();
@@ -189,6 +190,13 @@ Result PersonAim(Player* bot, uint32_t questId, uint32_t dungeonId);
 // Groups-3 GC10: the catalogue's dungeon a name means (DungeonOf): None with its finder id, UnknownName, or the refusal
 // that names the wings it fits
 Refusal DungeonNamed(std::string const& name, uint32_t& dungeonId);
+// Groups-3 GC13: the person's word on the bot's wish or, in a dungeon party, on its run (wish_hold, wish_go), and who
+// goes first there (lead_way; `person`: the person does); the refusing term's word, None when it may. World thread
+Refusal PersonWishWord(Player* bot, CompanyRules::Word word);
+Refusal PersonLeadWord(Player* bot, bool person);
+// Their effects. World thread
+Result PersonWish(Player* bot, CompanyRules::Word word, Refusal& why);
+Result PersonLead(Player* bot, bool person, Refusal& why);
 // Groups-2 GR20: follow's effect for a person of the bot's group, after the row's group checks: a random bot in a
 // company keeps the person in follow reach, in another group a bridge goal to the person, never a master; an alt
 // takes the person as master. World thread

@@ -361,23 +361,10 @@ bool CompanyWishStep(PlayerbotAI* botAI, Player* bot, Group* group, bool& asks)
     uint32 const id = group->GetGUID().GetCounter();
     CompanyWishes::Ticked const step = board.Tick(guid, id, getMSTime(), back, CompanyConfigStorage());
     CompanyRules::Wish const& wish = step.wish;
-    std::string_view const kind = CompanyRules::WishKindWord(wish.kind);
-    CompanyRules::WishClass const cls = CompanyRules::ClassOf(wish.kind);
-    if (step.say)
-    {
-        std::string_view const reason = step.errand.reason.empty() ? kind : std::string_view(step.errand.reason);
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Company, "wish", kind, wish.urgency,
-                           {{CompanyRules::WishClassWord(cls), 0.0f}, {reason, 0.0f}}, id);
-        StarterMgr::Instance().OnWish(
-            bot, cls == CompanyRules::WishClass::GroupChoice ? StarterRules::Kind::Suggest : StarterRules::Kind::Wish,
-            kind);
-    }
-    if (step.before != wish.state)
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Company, "wish_state",
-                           CompanyRules::WishStateWord(wish.state), wish.urgency, {{kind, 0.0f}}, id);
+    StarterMgr::OnWishStep(bot, id, step);
     if (wish.state != CompanyRules::WishState::Going || step.before == CompanyRules::WishState::Going)
         return false;
-    switch (cls)
+    switch (CompanyRules::ClassOf(wish.kind))
     {
         case CompanyRules::WishClass::OwnNeed:
             asks = true;
@@ -385,7 +372,8 @@ bool CompanyWishStep(PlayerbotAI* botAI, Player* bot, Group* group, bool& asks)
         case CompanyRules::WishClass::Leaving:
             if (char const* cause = GoalApply::CompanyLeaveCause(wish))
             {
-                LOG_INFO("playerbots", "Company: {} leaves {} ({} {})", bot->GetName(), id, cause, kind);
+                LOG_INFO("playerbots", "Company: {} leaves {} ({} {})", bot->GetName(), id, cause,
+                         CompanyRules::WishKindWord(wish.kind));
                 board.Forget(guid);
                 botAI->LeaveOrDisbandGroup(cause);
                 return true;

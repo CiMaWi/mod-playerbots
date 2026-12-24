@@ -116,6 +116,7 @@ public:
             {"leave", TestPlayerMgr::HandleLeaveCommand, SEC_GAMEMASTER, Console::Yes},
             {"decline", TestPlayerMgr::HandleDeclineCommand, SEC_GAMEMASTER, Console::Yes},
             {"wish", TestPlayerMgr::HandleWishCommand, SEC_GAMEMASTER, Console::Yes},
+            {"lead", TestPlayerMgr::HandleLeadCommand, SEC_GAMEMASTER, Console::Yes},
             {"join", TestPlayerMgr::HandleJoinCommand, SEC_GAMEMASTER, Console::Yes},
             {"enter", TestPlayerMgr::HandleEnterCommand, SEC_GAMEMASTER, Console::Yes},
             {"finder", TestPlayerMgr::HandleFinderCommand, SEC_GAMEMASTER, Console::Yes},

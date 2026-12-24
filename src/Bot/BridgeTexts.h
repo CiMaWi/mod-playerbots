@@ -647,6 +647,7 @@ inline constexpr char const* LEAD_WAY_WHO =
     "me: the person goes first and you follow; you: your party's tank goes first and they follow.";
 inline constexpr char const* LEAD_WAY_ME = "me";
 inline constexpr char const* LEAD_WAY_YOU = "you";
+inline constexpr char const* const LEAD_WAY_WORDS[] = {LEAD_WAY_ME, LEAD_WAY_YOU};
 
 // How the act lead_way reads in the bot's state.
 inline constexpr char const* LEAD_WAY_STATE = "settling who goes first";

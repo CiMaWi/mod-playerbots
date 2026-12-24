@@ -13,7 +13,8 @@
 // 5. every wait ends by the person's act or a named bound, never by silence alone;
 // 6. a party of bots alone answers as GroupPurposeRules does.
 // Then the words of a run (GC13): each word at each moment has one answer, a refused one its reason, and a generated
-// person's words against the wishes that ask for them. Then the plan's single answers by name.
+// person's words against the wishes that ask for them; the party's owner (See) once a second on the real board. Then
+// the plan's single answers by name.
 
 #include <algorithm>
 #include <cstdint>
@@ -24,6 +25,7 @@
 #include <vector>
 
 #include "BridgeTexts.h"
+#include "CompanyWishes.h"
 #include "DungeonCompanyRules.h"
 
 namespace
@@ -1001,6 +1003,213 @@ void Lines()
     Check(!facts.first && !facts.withPerson && facts.mayStart && !facts.held, "facts: bots alone elect by themselves");
 }
 
+// A ready check: the person's word once every member that goes said ready
+void ReadyChecks()
+{
+    Party const party = {{1, Who::Person, true}, {2, Who::Person}, {3, Who::RandomBot}, {4, Who::RandomBot}};
+    Party outside = party;
+    outside[3].goes = false;
+    ReadyCheck check;
+    Check(!AllReady(check, party, 3, true), "ready: no check is open");
+    check = {1, {}};
+    Check(!AllReady(check, party, 3, true) && !AllReady(check, party, 3, true) && !AllReady(check, party, 4, true) &&
+              AllReady(check, party, 2, true) && !check.by,
+          "ready: all but the one that asked, each once, and it is over");
+    Check(!AllReady(check, party, 2, true), "ready: a late answer to a finished check says nothing");
+    check = {1, {}};
+    Check(!AllReady(check, party, 3, true) && !AllReady(check, party, 4, false) && !check.by &&
+              !AllReady(check, party, 2, true),
+          "ready: one that is not ready ends it");
+    check = {1, {}};
+    Check(
+        !AllReady(check, outside, 4, false) && !AllReady(check, outside, 3, true) && AllReady(check, outside, 2, true),
+        "ready: a bot that stays outside is not asked");
+    Check(AnswerTo(WishKind::StartRun, Heard::ReadyCheck) == CompanyRules::Word::Go &&
+              AnswerTo(WishKind::LeaveDungeon, Heard::ReadyCheck) == CompanyRules::Word::Hold &&
+              AnswerTo(WishKind::LeaveDungeon, Heard::Go) == CompanyRules::Word::Go &&
+              AnswerTo(WishKind::Errand, Heard::Go) == CompanyRules::Word::None &&
+              AnswerTo(WishKind::StartRun, Heard::IllLead) == CompanyRules::Word::None,
+          "ready: a word answers the open question of the party only");
+}
+
+// The party's owner as the game runs it (GroupPurposeMgr::SeeParty): See once a second, its question on the board
+struct Owned
+{
+    Party party = {{1, Who::Person, true}, {3, Who::RandomBot, false, true, true, true}, {5, Who::RandomBot}};
+    Watch watch;
+    Look look;
+    Facts facts;
+    CompanyWishes::Board board;
+    std::vector<std::pair<uint32_t, std::string>> says;  // the speaker, what it said
+
+    Owned()
+    {
+        look.now = 1000;
+        look.ready = true;
+        look.step = GroupPurposeRules::SET_OUT_STEP;
+        look.asker = 5;
+        look.leaveSeconds = 900;
+        look.entrySeconds = 30;
+        look.askLeaveSeconds = 60;
+    }
+
+    void Pass(uint32_t seconds = 1)
+    {
+        for (uint32_t i = 0; i < seconds; ++i)
+        {
+            ++look.now;
+            Once();
+        }
+    }
+
+    WishKind Open() const
+    {
+        auto const told = board.TellOf(watch.speaker);
+        return told && CompanyRules::Detail::Open(told->wish.state) ? told->wish.kind : WishKind::None;
+    }
+
+    void Once()
+    {
+        look.open = Open();
+        Seen const seen = See(watch, party, look);
+        look.word = seen.word;
+        if (seen.forget)
+            board.Forget(seen.forget);
+        if (seen.asks.kind != WishKind::None || board.Open(watch.speaker))
+        {
+            board.NotePlan(watch.speaker, 9, seen.asks, {}, false);
+            CompanyWishes::Ticked const step = board.Tick(watch.speaker, 9, look.now * 1000, false, {5, 10});
+            if (step.say)
+                says.emplace_back(watch.speaker, CompanyRules::WishKindWord(step.wish.kind));
+        }
+        if (!seen.line.empty())
+            says.emplace_back(watch.speaker, seen.line);
+        facts = seen.facts;
+    }
+
+    // GroupPurposeMgr::HearPerson
+    Refused Say(Heard heard)
+    {
+        Moment const moment{true, look.userInside, look.step >= GroupPurposeRules::RUN_STEP, HasTankBot(party), Open()};
+        Hearing const hearing = Hear(look.word, heard, moment);
+        if (hearing.why != Refused::None)
+            return hearing.why;
+        look.word = hearing.word;
+        if (CompanyRules::Word const answer = AnswerTo(moment.open, heard); answer != CompanyRules::Word::None)
+            board.Answer(watch.speaker, answer);
+        Once();
+        return Refused::None;
+    }
+
+    void AllIn()
+    {
+        Pass();
+        look.userInside = true;
+        Pass();
+        look.botsIn = look.botInside = true;
+        look.step = GroupPurposeRules::ALL_IN_STEP;
+        Pass();
+    }
+};
+
+void Owner()
+{
+    {
+        Owned run;
+        run.Pass(100);
+        Check(run.says.empty() && !run.facts.mayStart && run.facts.waits == Wait::Outside && run.facts.first == 3,
+              "owner: before the person came in nothing is said");
+        run.AllIn();
+        Check(run.says.size() == 1 && run.says[0] == std::pair<uint32_t, std::string>{3, "start_run"} &&
+                  !run.facts.mayStart && run.facts.waits == Wait::StartWord,
+              "owner: all in, the tank bot asks");
+        run.Pass(600);
+        Check(run.says.size() == 1 && !run.facts.mayStart, "owner: it asks once and waits however long");
+        Check(run.Say(Heard::Hold) == Refused::None && run.facts.held && !run.facts.mayStart, "owner: held at once");
+        run.Pass(600);
+        Check(run.says.size() == 1 && run.facts.held, "owner: a hold has no end and is not asked again");
+        Check(run.Say(Heard::Go) == Refused::None && run.facts.mayStart && !run.facts.held, "owner: go starts");
+        run.look.step = GroupPurposeRules::RUN_STEP;
+        run.Pass(2);
+        Check(run.Open() == WishKind::None && run.facts.waits == Wait::None, "owner: the start answers the question");
+        Check(run.Say(Heard::Go) == Refused::NoWish, "owner: go on a run that goes answers nothing");
+        Check(run.Say(Heard::Hold) == Refused::None && run.facts.held && run.Open() == WishKind::None,
+              "owner: a pause has no wish on the board");
+        Check(run.Say(Heard::Go) == Refused::None && !run.facts.held && run.facts.mayStart, "owner: it goes on");
+        Check(run.says.size() == 1, "owner: a word needs no line");
+    }
+    {
+        Owned run;
+        run.AllIn();
+        run.look.userYards = AHEAD_YARDS + 1.0f;
+        run.Pass();
+        Check(run.facts.mayStart && run.look.word.run == Run::Unsaid, "owner: the person walks ahead");
+        Check(run.Say(Heard::Hold) == Refused::None && !run.facts.mayStart, "owner: wait outranks its step");
+    }
+    {
+        Owned run;
+        run.AllIn();
+        Check(run.Say(Heard::IllLead) == Refused::None && run.facts.first == 1 && run.watch.speaker == 3,
+              "owner: the person goes first, the open question stays with its bot");
+        run.Pass(10);
+        Check(run.says.size() == 1, "owner: and is not asked again by another");
+        run.Say(Heard::Go);
+        run.look.step = GroupPurposeRules::RUN_STEP;
+        run.Pass(3);
+        Check(run.watch.speaker == 5 && !run.board.TellOf(3), "owner: then the asker speaks behind the person");
+        Check(run.Say(Heard::YouLead) == Refused::None && run.facts.first == 3 && run.watch.speaker == 3,
+              "owner: and the tank bot when it goes first again");
+        run.party.erase(run.party.begin() + 1);
+        run.Pass();
+        Check(run.facts.first == 1 && run.watch.speaker == 5, "owner: without its tank bot the person goes first");
+        Check(run.Say(Heard::YouLead) == Refused::NoTank, "owner: and no bot can");
+    }
+    {
+        Owned run;
+        run.AllIn();
+        run.Say(Heard::Go);
+        run.look.step = GroupPurposeRules::RUN_STEP;
+        run.Pass(2);
+        run.says.clear();
+        run.party[0].alive = false;
+        run.look.userInside = false;
+        run.Pass(SAY_SECONDS + 100);
+        Check(run.says.size() == 1 && run.says[0].second == WAIT_FOR_YOU && run.facts.waits == Wait::Dead,
+              "owner: a dead person is waited for, said once, and is not away");
+        run.party[0].alive = true;
+        run.Pass(59);
+        Check(run.Open() == WishKind::None, "owner: a person just out is not asked");
+        run.Pass(3);
+        Check(run.Open() == WishKind::LeaveDungeon && run.watch.exits == 1, "owner: out for long, the party asks");
+        Check(run.Say(Heard::Hold) == Refused::None && run.look.word.leave == Leave::Stay && !run.facts.ends,
+              "owner: stay");
+        run.look.userInside = true;
+        run.Pass(2);
+        Check(run.look.word.leave == Leave::Unsaid && run.Open() == WishKind::None, "owner: back in, all is forgotten");
+        run.look.userInside = false;
+        run.says.clear();
+        run.Pass(62);
+        Check(std::count(run.says.begin(), run.says.end(), std::pair<uint32_t, std::string>{3, "leave_dungeon"}) == 1,
+              "owner: out again it asks anew");
+        Check(run.Say(Heard::Go) == Refused::None && run.facts.ends && !run.facts.mayStart, "owner: they leave");
+        run.Pass(5);
+        Check(run.facts.ends && run.Say(Heard::Hold) == Refused::NoWish, "owner: a party on its way out goes");
+    }
+    {
+        Owned run;
+        run.Pass();
+        run.look.userInside = true;
+        run.Pass(10);
+        Check(run.facts.waits == Wait::Members && run.says.empty(), "owner: the bots are on their way in");
+        run.Pass(60);
+        Check(run.facts.waits == Wait::StartWord, "owner: past the bound nobody waits for the missing");
+        run.look.driverEnd = EndReason::Done;
+        run.Pass(5);
+        Check(std::count(run.says.begin(), run.says.end(), std::pair<uint32_t, std::string>{3, "run_done"}) == 1,
+              "owner: the run's end is said once");
+    }
+}
+
 void HelpAndEnd()
 {
     Scene scene;
@@ -1237,6 +1446,8 @@ int main()
     std::cout << "questions: " << says << " said, " << byWord << " starts, " << leaves << " left\n";
     Check(says > 3000 && byWord > 1000 && leaves > 300, "the generated words reach starts, waits and leaves");
     Lines();
+    ReadyChecks();
+    Owner();
     HelpAndEnd();
 
     std::cout << "dungeon-company-rules: " << passed << " passed, " << failed << " failed\n";

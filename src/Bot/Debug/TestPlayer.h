@@ -80,6 +80,9 @@ public:
     // Groups-2 GR16: `wish [as=<test player>] <bot> hold|go`, the person's word on a company member's wish as the
     // bridge's wish_hold and wish_go rows give it (CompanyWishes::Board::Answer), for cases with the bridge off
     static bool HandleWishCommand(ChatHandler* handler, char const* args);
+    // Groups-3 GC13: `testplayer lead [as=<test player>] <bot> me|you`: who goes first in the dungeon party's run, as
+    // the bridge's lead_way (PlayerbotBridge::PersonLead). In such a party `wish` is the word on the run
+    static bool HandleLeadCommand(ChatHandler* handler, char const* args);
     // Groups-2 GR18: the bridge's join_group for a person into a bot's group of bots, for cases with the bridge off:
     // the group's join rule (PlayerbotBridge::PersonJoinWord) refuses with its word, else the group's leader invites
     // the test player and it accepts
@@ -146,6 +149,7 @@ private:
         bool Leave(ChatHandler* handler);
         bool Decline(ChatHandler* handler);
         bool Wish(ChatHandler* handler, std::string const& botName, std::string const& word);
+        bool Lead(ChatHandler* handler, std::string const& botName, std::string const& who);
         bool Join(ChatHandler* handler, std::string const& botName);
         bool Enter(ChatHandler* handler, uint32 dungeon);
         bool Finder(ChatHandler* handler, uint32 dungeon, uint8 role, std::optional<uint32> acceptSeconds);

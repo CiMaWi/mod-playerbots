@@ -17,22 +17,18 @@
 
 #include "CompanyRules.h"
 #include "Define.h"
+#include "DungeonCompanyRules.h"
 #include "GroupPurposeRules.h"
 
 namespace DungeonCatalog
 {
 struct Entry;
 }
-namespace DungeonCompanyRules
-{
-enum class Answer : uint8_t;
-struct Member;
-struct Place;
-}  // namespace DungeonCompanyRules
 
 class ChatHandler;
 class Group;
 class Player;
+class WorldPacket;
 
 // The purposes of bot-led groups (groups and guilds WS10, plan section 3.2): why a group exists and when it ends. The
 // world thread owns the book (GroupPurposeRules::Book): it loads the table playerbots_group_purpose at startup, sets,
@@ -65,6 +61,9 @@ public:
         bool ending = false;
         bool byFinder = false;  // the dungeon finder took the group there (groups-3 GC12)
         std::array<uint32, CompanyRules::MAX_BOTS> stays{};
+        // Groups-3 GC13: who goes first and whether the run may start, is held or ends; of a party of bots only
+        // whether all are in
+        DungeonCompanyRules::Facts run;
     };
     struct View
     {
@@ -128,6 +127,13 @@ public:
     // the party keeps the dungeon with those it has, `answer seats` where some stay open. False for any other purpose,
     // whose request ends
     bool KeepDungeon(uint32 asker);
+    // World thread (groups-3 GC13): what the dungeon party of `group` answers to its person's word (Hear); a group
+    // that is none answers NoDungeon to a lead, NoWish to the rest. HearAnswer reads only; HearPerson keeps the word
+    // with the purpose, answers the party's open question with it and publishes the facts
+    DungeonCompanyRules::Refused HearAnswer(uint32 group, DungeonCompanyRules::Heard heard);
+    DungeonCompanyRules::Refused HearPerson(uint32 group, DungeonCompanyRules::Heard heard);
+    // World thread (groups-3 GC13): the group is a dungeon party with a person, whose words go to HearPerson
+    bool HearsRunWords(uint32 group);
     // World thread (WS3b): a questing group asks for an elite quest's helpers: its Ready purpose reopens as the
     // order's request (Book::Reopen); saved, published, `Purpose assembling`. False when the book refuses it
     bool Reopen(uint32 asker, GroupPurposeRules::SetOrder const& order);
@@ -152,6 +158,9 @@ public:
 
     // Any thread: the published view (never null after Load)
     std::shared_ptr<View const> CurrentView() const;
+    // Any thread (groups-3 GC13): the driver's one read of the group's dungeon party: who goes first, whether its run
+    // may start, is held or ends; nothing for a group without a dungeon purpose
+    DungeonCompanyRules::Facts RunFactsOf(uint32 group) const;
     // Any thread: the group has a live purpose
     bool HasLivePurpose(uint32 group) const;
     // Any thread (WS1a): the group serves a live purpose: its own, or its leader's as an asker whose group the world
@@ -210,6 +219,9 @@ public:
     // The bot's own thread (groups-3 GC12): the finder asks the bot for its role in a group with a person, where the
     // world thread answers for all its bots at once (AnswerRoleCheck); queue only. False: the bot answers itself
     bool QueueRoleCheck(Player* bot);
+    // Any thread (groups-3 GC13): a packet of a ready check as a person got it: the check it opened itself, or a
+    // member's answer to it; queue only. Once all have said ready it is the person's word (Heard::ReadyCheck)
+    void NoteReadyCheck(Player* person, WorldPacket const& packet);
 
     // playerbots group list | purpose <bot> <kind> <map> <x> <y> <z> [<seconds> [<target>]] | purpose end <bot> |
     // check <bot> ..
@@ -230,7 +242,9 @@ private:
         RunFailed,
         PersonArrived,  // groups-3 GC9: a company's person stands in an instance
         NoWay,          // groups-3 GC9: no way leads the member into its dungeon
-        RoleCheck       // groups-3 GC12: the finder asks the group's bots for their roles
+        RoleCheck,      // groups-3 GC12: the finder asks the group's bots for their roles
+        ReadyOpened,    // groups-3 GC13: a person opened a ready check
+        ReadyAnswer     // groups-3 GC13: a member's answer to it (map: 1 ready)
     };
     // A run end held until the members are out (dungeons WD5c)
     struct HeldEnd
@@ -254,6 +268,14 @@ private:
         // A company's members' answers to the dungeon (Judge, the trip's), by guid; empty for a party bots made, whose
         // members agreed when they took its offer
         std::unordered_map<uint32, DungeonCompanyRules::Answer> answers;
+        // Groups-3 GC13: the run's words. What is kept between two looks, the published facts, where the person came
+        // in (Look::userYards), its open ready check
+        DungeonCompanyRules::Watch watch;
+        DungeonCompanyRules::Facts facts;
+        float entryX = 0.0f;
+        float entryY = 0.0f;
+        float entryZ = 0.0f;
+        DungeonCompanyRules::ReadyCheck readyCheck;
     };
 
     GroupPurposeMgr() = default;
@@ -296,6 +318,17 @@ private:
     bool ApplyDungeon(uint32 group);
     // The once-a-second look at the dungeon parties with a person: whether one stands inside
     void WatchPersons(uint32 now);
+    // Groups-3 GC13: what the look at the group's party reads (DungeonCompanyRules::See)
+    DungeonCompanyRules::Look LookOf(GroupPurposeRules::Purpose const& purpose, Group const* group,
+                                     DungeonCompanyRules::Party const& members, PersonParty const& party) const;
+    // Groups-3 GC13: the group's answer to a word, and the question that is open
+    DungeonCompanyRules::Hearing HearingOf(uint32 group, DungeonCompanyRules::Heard heard,
+                                           CompanyRules::WishKind& open);
+    // Groups-3 GC13: one look at the group's party with a person: its speaker's question and line, its word and its
+    // facts. True when the facts changed: the caller publishes
+    bool SeeParty(uint32 group);
+    // The group's party has no person any more, or its purpose ended: its speaker's question goes with it
+    void DropParty(uint32 group);
     // The answers of the group's bots that have none yet; one that stays outside says why. entry null: the place is not
     // in the catalogue. Where the finder took the group every bot goes: the finder's own locks judged it
     static void JudgeMembers(Group const* group, uint32 map, DungeonCatalog::Entry const* entry, PersonParty& party);

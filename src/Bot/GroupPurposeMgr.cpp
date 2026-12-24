@@ -18,6 +18,7 @@
 #include "AssemblyRules.h"
 #include "CharacterCache.h"
 #include "Chat.h"
+#include "CompanyWishes.h"
 #include "DBCStores.h"
 #include "DisableMgr.h"
 #include "DungeonAsk.h"
@@ -47,12 +48,16 @@
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
 #include "QuestGroupBoard.h"
+#include "QuestGroupConfig.h"
 #include "QuestGroupRules.h"
 #include "QuestIndex.h"
 #include "RandomPlayerbotMgr.h"
 #include "SharedDefines.h"
+#include "StarterMgr.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
+#include "WorldLog.h"
+#include "WorldPacket.h"
 
 using namespace GroupPurposeRules;
 
@@ -421,6 +426,7 @@ void GroupPurposeMgr::Load()
             purpose.needs = fields[10].Get<std::string>();
             purpose.step = fields[11].Get<uint8>();
             purpose.origin = static_cast<Kind>(fields[12].Get<uint8>());
+            purpose.word = fields[13].Get<uint8>();
             Book::Result const admitted = _book.Admit(purpose);
             if (admitted == Book::Result::Ok)
                 continue;
@@ -703,6 +709,7 @@ bool GroupPurposeMgr::NameDungeon(uint32 groupId, uint32 dungeon)
     Purpose const purpose = *_book.ByAsker(outcome.asker);
     DeleteRow(owner);
     Save(purpose);
+    SeeParty(groupId);
     Publish();
     LootAsParty(group);
     Emit(purpose, "set", SecondsLeft(purpose, now));
@@ -862,6 +869,13 @@ std::shared_ptr<GroupPurposeMgr::View const> GroupPurposeMgr::CurrentView() cons
     static std::shared_ptr<View const> const empty = std::make_shared<View const>();
     std::shared_ptr<View const> view = viewSlot.Current();
     return view ? view : empty;
+}
+
+DungeonCompanyRules::Facts GroupPurposeMgr::RunFactsOf(uint32 group) const
+{
+    std::shared_ptr<View const> const view = CurrentView();
+    auto const found = view->byGroup.find(group);
+    return found != view->byGroup.end() ? found->second.run : DungeonCompanyRules::Facts{};
 }
 
 bool GroupPurposeMgr::HasLivePurpose(uint32 group) const { return group && CurrentView()->byGroup.count(group); }
@@ -1025,6 +1039,24 @@ bool GroupPurposeMgr::QueueRoleCheck(Player* bot)
     return true;
 }
 
+void GroupPurposeMgr::NoteReadyCheck(Player* person, WorldPacket const& packet)
+{
+    constexpr size_t GUID_SIZE = sizeof(uint64);
+    if (packet.size() < GUID_SIZE)
+        return;
+    bool const answer = packet.GetOpcode() == MSG_RAID_READY_CHECK_CONFIRM;
+    if ((!answer && packet.GetOpcode() != MSG_RAID_READY_CHECK) || (answer && packet.size() < GUID_SIZE + 1))
+        return;
+    Group const* group = person->GetGroup();
+    ObjectGuid const member(packet.read<uint64>(0));
+    // Another's check is that member's word
+    if (!group || (!answer && member != person->GetGUID()) || !IsPersonPlayer(person))
+        return;
+
+    Push({answer ? HookKind::ReadyAnswer : HookKind::ReadyOpened, group->GetGUID().GetCounter(), member.GetCounter(),
+          answer && packet.read<uint8>(GUID_SIZE) ? 1u : 0u});
+}
+
 void GroupPurposeMgr::Push(HookEvent const& event)
 {
     std::lock_guard<std::mutex> lock(_queueMutex);
@@ -1126,6 +1158,20 @@ void GroupPurposeMgr::Drain()
             case HookKind::RoleCheck:
                 AnswerRoleCheck(event.group);
                 break;
+            case HookKind::ReadyOpened:
+                if (auto const party = _personParties.find(event.group); party != _personParties.end())
+                    party->second.readyCheck = {event.member, {}};
+                break;
+            case HookKind::ReadyAnswer:
+            {
+                auto const party = _personParties.find(event.group);
+                Group const* group = party != _personParties.end() ? sGroupMgr->GetGroupByGUID(event.group) : nullptr;
+                if (group &&
+                    DungeonCompanyRules::AllReady(party->second.readyCheck, PartyOf(group, nullptr, party->second),
+                                                  event.member, event.map != 0))
+                    HearPerson(event.group, DungeonCompanyRules::Heard::ReadyCheck);
+                break;
+            }
             case HookKind::NoWay:
             {
                 // Only a company's member may stay outside; a party bots made ends at its entry bound as before
@@ -1168,6 +1214,7 @@ void GroupPurposeMgr::Save(Purpose const& purpose) const
     stmt->SetData(10, purpose.needs);
     stmt->SetData(11, purpose.step);
     stmt->SetData(12, static_cast<uint8>(purpose.origin));
+    stmt->SetData(13, purpose.word);
     PlayerbotsDatabase.Execute(stmt);
 }
 
@@ -1196,7 +1243,11 @@ void GroupPurposeMgr::Publish()
             for (auto const& [member, answer] : party->second.answers)
                 if (answer != DungeonCompanyRules::Answer::Goes && stays < entry.stays.size())
                     entry.stays[stays++] = member;
+            entry.run = party->second.facts;
         }
+        else if (purpose->kind == Kind::Dungeon)
+            entry.run = DungeonCompanyRules::FactsOf(
+                0, {false, purpose->state == State::Ready && purpose->step >= ALL_IN_STEP}, {}, {});
         view->byAsker.emplace(purpose->asker, entry);
         if (purpose->group)
             view->byGroup.emplace(purpose->group, entry);
@@ -1254,7 +1305,7 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
     _finderJoins.erase(asker);
     _setOutAt.erase(asker);
     if (ended->group)
-        _personParties.erase(ended->group);
+        DropParty(ended->group);
     // The purpose's dungeon run goes with it, and its saved row (WD9c)
     DungeonRunMgr::Instance().NotePurposeEnded(asker);
 
@@ -1785,7 +1836,7 @@ bool GroupPurposeMgr::QuestOn(uint32 asker, EndReason reason, uint8 step)
         _entries.erase(asker);
         _finderJoins.erase(asker);
         _setOutAt.erase(asker);
-        _personParties.erase(purpose.group);
+        DropParty(purpose.group);
         DungeonRunMgr::Instance().NotePurposeEnded(asker);
         // A finished dungeon is reset, so the group's next run of it is a fresh one (WF3)
         if (reason == EndReason::Done)
@@ -2099,6 +2150,7 @@ void GroupPurposeMgr::WalkIn(uint32 groupId, uint32 personGuid, uint32 map)
     Purpose const purpose = *_book.ByAsker(outcome.asker);
     DeleteRow(owner);
     Save(purpose);
+    SeeParty(groupId);
     Publish();
     LootAsParty(group);
     Emit(purpose, "set", SecondsLeft(purpose, now));
@@ -2151,12 +2203,14 @@ bool GroupPurposeMgr::ApplyDungeon(uint32 groupId)
         PassDungeon(held->asker, outcome.asker);
 
     std::vector<uint32> stays;
-    if (!withPerson)
+    if (withPerson)
+        SeeParty(groupId);
+    else
     {
         for (auto const& [member, answer] : party.answers)
             if (answer != DungeonCompanyRules::Answer::Goes)
                 stays.push_back(member);
-        _personParties.erase(groupId);
+        DropParty(groupId);
         LOG_INFO("playerbots", "Group purpose: the dungeon party of group {} goes on without its person", groupId);
     }
     Publish();
@@ -2202,6 +2256,7 @@ void GroupPurposeMgr::WatchPersons(uint32 now)
             JudgeMembers(group, entry->mapId, entry, party);
         if (party.answers.size() != answers)
             judged.push_back(groupId);
+        changed = SeeParty(groupId) || changed;
     }
     if (changed)
         Publish();
@@ -2209,6 +2264,176 @@ void GroupPurposeMgr::WatchPersons(uint32 now)
         KeepDungeon(asker);
     for (uint32 const groupId : judged)
         ApplyDungeon(groupId);
+}
+
+DungeonCompanyRules::Look GroupPurposeMgr::LookOf(Purpose const& purpose, Group const* group,
+                                                  DungeonCompanyRules::Party const& members,
+                                                  PersonParty const& party) const
+{
+    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+    DungeonCatalog::Entry const* const entry = catalogue ? catalogue->Find(purpose.target) : nullptr;
+    auto const inside = [entry](Player const* member)
+    {
+        return entry && member && member->IsInWorld() && !member->IsBeingTeleported() &&
+               member->GetMapId() == entry->mapId;
+    };
+    DungeonCompanyRules::Look look;
+    look.now = Now();
+    look.ready = purpose.state == State::Ready;
+    look.step = purpose.step;
+    look.asker = purpose.asker;
+    look.word = DungeonCompanyRules::Unpacked(purpose.word);
+    if (auto const held = _heldEnds.find(purpose.asker); held != _heldEnds.end())
+        look.driverEnd = held->second.reason;
+    if (Player const* user = ObjectAccessor::FindConnectedPlayer(PlayerGuid(DungeonCompanyRules::UserOf(members)));
+        inside(user))
+    {
+        look.userInside = true;
+        look.userFights = user->IsInCombat();
+        // The look that sees it come in measures from there on
+        if (party.watch.in)
+            look.userYards = user->GetExactDist(party.entryX, party.entryY, party.entryZ);
+    }
+    look.botsIn =
+        std::all_of(members.begin(), members.end(),
+                    [&inside](DungeonCompanyRules::Member const& member)
+                    {
+                        return member.who == CompanyRules::Who::Person || !member.goes ||
+                               (member.alive && inside(ObjectAccessor::FindConnectedPlayer(PlayerGuid(member.guid))));
+                    });
+    look.botInside = AnyBotInDungeon(group->GetGUID().GetCounter());
+    if (Player const* speaker = ObjectAccessor::FindConnectedPlayer(PlayerGuid(party.watch.speaker)))
+        if (std::optional<CompanyWishes::Board::Told> const told =
+                CompanyWishes::Board::Instance().TellOf(speaker->GetGUID().GetRawValue());
+            told && CompanyRules::Detail::Open(told->wish.state))
+            look.open = told->wish.kind;
+    look.leaveSeconds = sPlayerbotAIConfig.Assembly.DungeonLeaveSeconds;
+    look.entrySeconds = sPlayerbotAIConfig.Assembly.DungeonEntrySeconds;
+    look.askLeaveSeconds = sPlayerbotAIConfig.Assembly.DungeonAskLeaveSeconds;
+    return look;
+}
+
+// The party's questions arise here and not in the speaker's planner, which lets a dungeon purpose rest: they come from
+// the party's facts, which the world thread reads. The wish itself is the company members' (CompanyWishes::Board,
+// CompanyRules::Step), so its rows, its starter and the state key are theirs
+bool GroupPurposeMgr::SeeParty(uint32 groupId)
+{
+    auto const held = _personParties.find(groupId);
+    Purpose const* purpose = _book.ByGroup(groupId);
+    Group const* group = held != _personParties.end() && purpose && purpose->kind == Kind::Dungeon
+                             ? sGroupMgr->GetGroupByGUID(groupId)
+                             : nullptr;
+    if (!group)
+        return false;
+
+    PersonParty& party = held->second;
+    DungeonCompanyRules::Party const members = PartyOf(group, nullptr, party);
+    DungeonCompanyRules::Look const look = LookOf(*purpose, group, members, party);
+    bool const cameIn = look.userInside && !party.watch.in;
+    DungeonCompanyRules::Seen const seen = DungeonCompanyRules::See(party.watch, members, look);
+    if (cameIn)
+        if (Player const* user = ObjectAccessor::FindConnectedPlayer(PlayerGuid(DungeonCompanyRules::UserOf(members))))
+            user->GetPosition(party.entryX, party.entryY, party.entryZ);
+
+    uint8 const word = DungeonCompanyRules::Packed(seen.word);
+    if (word != purpose->word && _book.SetWord(purpose->asker, word))
+        Save(*purpose);
+
+    CompanyWishes::Board& board = CompanyWishes::Board::Instance();
+    if (seen.forget)
+        board.Forget(PlayerGuid(seen.forget).GetRawValue());
+    Player* speaker = ObjectAccessor::FindConnectedPlayer(PlayerGuid(party.watch.speaker));
+    if (IsBot(speaker) && speaker->IsInWorld())
+    {
+        uint64 const guid = speaker->GetGUID().GetRawValue();
+        // A question, or the one that ends now
+        if (seen.asks.kind != CompanyRules::WishKind::None || board.Open(guid))
+        {
+            board.NotePlan(guid, groupId, seen.asks, {}, false);
+            StarterMgr::OnWishStep(speaker, groupId,
+                                   board.Tick(guid, groupId, getMSTime(), false, CompanyConfigStorage()));
+        }
+        if (!seen.line.empty())
+            StarterMgr::Instance().OnWish(speaker, StarterRules::Kind::Suggest, seen.line);
+    }
+
+    bool const changed = seen.facts != party.facts;
+    party.facts = seen.facts;
+    return changed;
+}
+
+void GroupPurposeMgr::DropParty(uint32 groupId)
+{
+    auto const party = _personParties.find(groupId);
+    if (party == _personParties.end())
+        return;
+
+    if (party->second.watch.speaker)
+        CompanyWishes::Board::Instance().Forget(PlayerGuid(party->second.watch.speaker).GetRawValue());
+    _personParties.erase(party);
+}
+
+bool GroupPurposeMgr::HearsRunWords(uint32 groupId)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::HearsRunWords");
+    Drain();
+    Purpose const* purpose = _book.ByGroup(groupId);
+    return purpose && purpose->kind == Kind::Dungeon && _personParties.count(groupId);
+}
+
+DungeonCompanyRules::Hearing GroupPurposeMgr::HearingOf(uint32 groupId, DungeonCompanyRules::Heard heard,
+                                                        CompanyRules::WishKind& open)
+{
+    open = CompanyRules::WishKind::None;
+    Group const* group = HearsRunWords(groupId) ? sGroupMgr->GetGroupByGUID(groupId) : nullptr;
+    if (!group)
+        return DungeonCompanyRules::Hear({}, heard, {});
+
+    Purpose const& purpose = *_book.ByGroup(groupId);
+    PersonParty const& party = _personParties.find(groupId)->second;
+    DungeonCompanyRules::Party const members = PartyOf(group, nullptr, party);
+    DungeonCompanyRules::Look const look = LookOf(purpose, group, members, party);
+    open = look.open;
+    DungeonCompanyRules::Moment moment;
+    moment.dungeon = true;
+    moment.userInside = look.userInside;
+    moment.started = look.ready && look.step >= RUN_STEP;
+    moment.tankBot = DungeonCompanyRules::HasTankBot(members);
+    moment.open = open;
+    return DungeonCompanyRules::Hear(look.word, heard, moment);
+}
+
+DungeonCompanyRules::Refused GroupPurposeMgr::HearAnswer(uint32 groupId, DungeonCompanyRules::Heard heard)
+{
+    CompanyRules::WishKind open;
+    return HearingOf(groupId, heard, open).why;
+}
+
+DungeonCompanyRules::Refused GroupPurposeMgr::HearPerson(uint32 groupId, DungeonCompanyRules::Heard heard)
+{
+    CompanyRules::WishKind open;
+    DungeonCompanyRules::Hearing const hearing = HearingOf(groupId, heard, open);
+    if (hearing.why != DungeonCompanyRules::Refused::None)
+        return hearing.why;
+
+    Purpose const* purpose = _book.ByGroup(groupId);
+    uint32 const speakerGuid = _personParties.find(groupId)->second.watch.speaker;
+    uint8 const word = DungeonCompanyRules::Packed(hearing.word);
+    if (word != purpose->word && _book.SetWord(purpose->asker, word))
+        Save(*purpose);
+    if (CompanyRules::Word const answer = DungeonCompanyRules::AnswerTo(open, heard);
+        answer != CompanyRules::Word::None)
+        CompanyWishes::Board::Instance().Answer(PlayerGuid(speakerGuid).GetRawValue(), answer);
+    Player* speaker = ObjectAccessor::FindConnectedPlayer(PlayerGuid(speakerGuid ? speakerGuid : purpose->asker));
+    if (IsBot(speaker))
+        WorldLog::Decision(speaker, WorldLogFormat::DecisionKind::Company, "run_word",
+                           DungeonCompanyRules::HeardWord(heard), word, {{CompanyRules::WishKindWord(open), 0.0f}},
+                           groupId);
+    LOG_INFO("playerbots", "Group purpose: the dungeon party of group {} heard {} (word {})", groupId,
+             DungeonCompanyRules::HeardWord(heard), word);
+    if (SeeParty(groupId))
+        Publish();
+    return DungeonCompanyRules::Refused::None;
 }
 
 void GroupPurposeMgr::PassDungeon(uint32 from, uint32 to)

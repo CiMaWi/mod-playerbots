@@ -25,7 +25,6 @@
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "CompanyRules.h"
-#include "CompanyWishes.h"
 #include "Creature.h"
 #include "DatabaseEnv.h"
 #include "DungeonCatalog.h"
@@ -387,6 +386,26 @@ bool TestPlayerMgr::HandleWishCommand(ChatHandler* handler, char const* args)
         return Fail(handler, "Usage: .playerbots testplayer wish [as=<test player>] <bot> hold|go");
 
     return character->Wish(handler, botName, word);
+}
+
+bool TestPlayerMgr::HandleLeadCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    std::string botName;
+    std::string who;
+    in >> botName >> who;
+    if (botName.empty() || (who != BridgeTexts::Acts::LEAD_WAY_ME && who != BridgeTexts::Acts::LEAD_WAY_YOU))
+        return Fail(handler, "Usage: .playerbots testplayer lead [as=<test player>] <bot> me|you");
+
+    return character->Lead(handler, botName, who);
 }
 
 bool TestPlayerMgr::HandleWalkCommand(ChatHandler* handler, char const* args)
@@ -840,11 +859,36 @@ bool TestPlayerMgr::Character::Wish(ChatHandler* handler, std::string const& bot
         return Fail(handler, Acore::StringFormat("wish refused not_with_you: {} is not in {}'s group", botName, _name));
 
     CompanyRules::Word const answer = word == "hold" ? CompanyRules::Word::Hold : CompanyRules::Word::Go;
-    if (!CompanyWishes::Board::Instance().Answer(bot->GetGUID().GetRawValue(), answer))
-        return Fail(handler, Acore::StringFormat("wish refused no_wish: {} has no open wish", botName));
+    PlayerbotBridge::Refusal why = PlayerbotBridge::Refusal::None;
+    if (PlayerbotBridge::PersonWish(bot, answer, why) != PlayerbotBridge::Result::Applied)
+        return Fail(handler, Acore::StringFormat("wish refused {}: {} has no open wish",
+                                                 PlayerbotBridge::RefusalWords(why).Word, botName));
 
     handler->PSendSysMessage("Test player {} answered wish_{} to {}", _name, word, botName);
     LOG_INFO("playerbots", "TestPlayer: {} answered wish_{} to {}", _name, word, botName);
+    return true;
+}
+
+// The bridge row lead_way: the bot in the test player's group (not_with_you), then its own refusals
+bool TestPlayerMgr::Character::Lead(ChatHandler* handler, std::string const& botName, std::string const& who)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    Player* bot = ObjectAccessor::FindPlayerByName(botName);
+    Group* group = player->GetGroup();
+    if (!bot || !group || !group->IsMember(bot->GetGUID()))
+        return Fail(handler, Acore::StringFormat("lead refused not_with_you: {} is not in {}'s group", botName, _name));
+
+    PlayerbotBridge::Refusal why = PlayerbotBridge::Refusal::None;
+    if (PlayerbotBridge::PersonLead(bot, who == BridgeTexts::Acts::LEAD_WAY_ME, why) !=
+        PlayerbotBridge::Result::Applied)
+        return Fail(handler, Acore::StringFormat("Test player {} lead_way {} {}: refused {}", _name, botName, who,
+                                                 PlayerbotBridge::RefusalWords(why).Word));
+
+    handler->PSendSysMessage("Test player {} lead_way {} {}: applied", _name, botName, who);
+    LOG_INFO("playerbots", "TestPlayer: {} said lead_way {} to {}", _name, who, botName);
     return true;
 }
 

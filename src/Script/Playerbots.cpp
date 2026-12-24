@@ -936,7 +936,11 @@ public:
             playerbotMgr->HandleMasterOutgoingPacket(packet);
 
         if (!botAI)
+        {
             FeedCompanyBots(player, packet, false);
+            if (packet.GetOpcode() == MSG_RAID_READY_CHECK || packet.GetOpcode() == MSG_RAID_READY_CHECK_CONFIRM)
+                GroupPurposeMgr::Instance().NoteReadyCheck(player, packet);
+        }
     }
 
     bool CanPacketReceive(WorldSession* session, WorldPacket const& packet) override

@@ -833,12 +833,16 @@ Result AcceptOnce(ActFacts const& act)
     return act.Bot->FindQuestSlot(act.QuestId) < act.Bot->GetQuestLogSize() ? Result::Applied : Result::Failed;
 }
 
-// Groups-2 GR16 (GR.9): the person's word on a company member's wish (CompanyWishes::Board, its step reads it at the
-// member's next planner tick). A member with no open wish refuses no_wish.
-Refusal WishCheck(ActFacts const& act)
-{
-    return CompanyWishes::Board::Instance().Open(act.Bot->GetGUID().GetRawValue()) ? Refusal::None : Refusal::NoWish;
-}
+// Groups-2 GR16 (GR.9), groups-3 GC13: wish_hold and wish_go (PersonWishWord, PersonWish below; the test player's wish
+// stand-in calls them too), and lead_way
+Refusal WishHoldCheck(ActFacts const& act) { return PersonWishWord(act.Bot, CompanyRules::Word::Hold); }
+Refusal WishGoCheck(ActFacts const& act) { return PersonWishWord(act.Bot, CompanyRules::Word::Go); }
+
+// The index of `me` in LEAD_WAY_WORDS
+constexpr uint8_t LEAD_ME = 0;
+Refusal LeadCheck(ActFacts const& act) { return PersonLeadWord(act.Bot, act.Request.Choice == LEAD_ME); }
+
+Result LeadOnce(ActFacts const& act, Refusal& why) { return PersonLead(act.Bot, act.Request.Choice == LEAD_ME, why); }
 
 // take_seat's own rule (groups-2 GR20, U3 review): a person in another group cannot be seated (the join would fail
 // after the seat was taken, and the seat would be lost, AssemblyMgr::TakeSeat); a second take finds its offer gone
@@ -873,15 +877,6 @@ Result TakeSeatOnce(ActFacts const& act, Refusal& why)
             why = Refusal::NoOffer;
             break;
     }
-    return Result::Rejected;
-}
-
-Result WishOnce(ActFacts const& act, CompanyRules::Word word, Refusal& why)
-{
-    if (CompanyWishes::Board::Instance().Answer(act.Bot->GetGUID().GetRawValue(), word))
-        return Result::Applied;
-
-    why = Refusal::NoWish;
     return Result::Rejected;
 }
 
@@ -936,6 +931,8 @@ constexpr ParamRow AimParams[] = {{"quest",
                                    {},
                                    UnitFilter::Anyone,
                                    QuestFrom::Aim}};
+constexpr ParamRow LeadWayParams[] = {
+    {"who", ParamKind::Choice, OrderField::Choice, BridgeTexts::Acts::LEAD_WAY_WHO, BridgeTexts::Acts::LEAD_WAY_WORDS}};
 constexpr ParamRow AcceptQuestParams[] = {{"quest",
                                            ParamKind::Quest,
                                            OrderField::QuestId,
@@ -976,6 +973,7 @@ constexpr Refusal AcceptRefusals[] = {Refusal::NotInGroup,   Refusal::UnknownNam
                                       Refusal::QuestAbroad};
 
 constexpr Refusal WishRefusals[] = {Refusal::NotWithYou, Refusal::NoWish};
+constexpr Refusal LeadRefusals[] = {Refusal::NotWithYou, Refusal::NoDungeon, Refusal::NoTank};
 constexpr Refusal SeatRefusals[] = {Refusal::GroupFull, Refusal::Over, Refusal::NoOffer, Refusal::CannotNow};
 constexpr Refusal AimRefusals[] = {Refusal::NotWithYou,           Refusal::NoCompany,       Refusal::UnknownName,
                                    Refusal::WingsMonastery,       Refusal::WingsStratholme, Refusal::WingsMaraudon,
@@ -1029,7 +1027,9 @@ constexpr RefusalText RefusalTexts[] = {
     {Refusal::WingsBlackrockDepths, "which_wing", BridgeTexts::Refusals::WINGS_BLACKROCK_DEPTHS},
     {Refusal::WingsStratholme, "which_wing", BridgeTexts::Refusals::WINGS_STRATHOLME},
     {Refusal::WingsMaraudon, "which_wing", BridgeTexts::Refusals::WINGS_MARAUDON},
-    {Refusal::WingsDireMaul, "which_wing", BridgeTexts::Refusals::WINGS_DIRE_MAUL}};
+    {Refusal::WingsDireMaul, "which_wing", BridgeTexts::Refusals::WINGS_DIRE_MAUL},
+    {Refusal::NoDungeon, "no_dungeon", BridgeTexts::Refusals::NO_DUNGEON},
+    {Refusal::NoTank, "no_tank", BridgeTexts::Refusals::NO_TANK}};
 
 constexpr bool RefusalTextsInOrder()
 {
@@ -1037,7 +1037,7 @@ constexpr bool RefusalTextsInOrder()
         if (static_cast<std::size_t>(RefusalTexts[index].Code) != index)
             return false;
 
-    return static_cast<std::size_t>(Refusal::WingsDireMaul) + 1 == std::size(RefusalTexts);
+    return static_cast<std::size_t>(Refusal::NoTank) + 1 == std::size(RefusalTexts);
 }
 static_assert(RefusalTextsInOrder(), "one text per Refusal, in the enum's order");
 
@@ -1348,9 +1348,9 @@ constexpr AbilityRow Rows[] = {
      .Params = {},
      .Group = GroupRule::PartnerInGroup,
      .GroupRefusal = Refusal::NotWithYou,
-     .Check = WishCheck,
+     .Check = WishHoldCheck,
      .Refusals = WishRefusals,
-     .Effect = [](ActFacts const& act, Refusal& why) { return WishOnce(act, CompanyRules::Word::Hold, why); },
+     .Effect = [](ActFacts const& act, Refusal& why) { return PersonWish(act.Bot, CompanyRules::Word::Hold, why); },
      .Done = Completion::AtOnce,
      .StatePhrase = BridgeTexts::Acts::WISH_HOLD_STATE},
     {.Operation = Intent::WishGo,
@@ -1359,9 +1359,9 @@ constexpr AbilityRow Rows[] = {
      .Params = {},
      .Group = GroupRule::PartnerInGroup,
      .GroupRefusal = Refusal::NotWithYou,
-     .Check = WishCheck,
+     .Check = WishGoCheck,
      .Refusals = WishRefusals,
-     .Effect = [](ActFacts const& act, Refusal& why) { return WishOnce(act, CompanyRules::Word::Go, why); },
+     .Effect = [](ActFacts const& act, Refusal& why) { return PersonWish(act.Bot, CompanyRules::Word::Go, why); },
      .Done = Completion::AtOnce,
      .StatePhrase = BridgeTexts::Acts::WISH_GO_STATE},
     // No group rule: it seats the person in the bot's group (or makes the group)
@@ -1387,7 +1387,19 @@ constexpr AbilityRow Rows[] = {
      .Refusals = AimRefusals,
      .Effect = AimOnce,
      .Done = Completion::AtOnce,
-     .StatePhrase = BridgeTexts::Acts::GROUP_AIM_STATE}};
+     .StatePhrase = BridgeTexts::Acts::GROUP_AIM_STATE},
+    // Groups-3 GC13: who goes first in the dungeon party's run
+    {.Operation = Intent::LeadWay,
+     .Name = "lead_way",
+     .Sentence = BridgeTexts::Acts::LEAD_WAY_SENTENCE,
+     .Params = LeadWayParams,
+     .Group = GroupRule::PartnerInGroup,
+     .GroupRefusal = Refusal::NotWithYou,
+     .Check = LeadCheck,
+     .Refusals = LeadRefusals,
+     .Effect = LeadOnce,
+     .Done = Completion::AtOnce,
+     .StatePhrase = BridgeTexts::Acts::LEAD_WAY_STATE}};
 
 static_assert(std::size(Rows) == IntentCount, "every Intent has a row");
 
@@ -1449,6 +1461,73 @@ Refusal PersonAimWord(Player* bot, Player* person, uint32 questId, uint32 dungeo
     }
     return Refusal::None;
 }
+
+namespace
+{
+uint32 GroupIdOf(Player* bot) { return bot->GetGroup() ? bot->GetGroup()->GetGUID().GetCounter() : 0; }
+
+DungeonCompanyRules::Heard RunWordOf(CompanyRules::Word word)
+{
+    return word == CompanyRules::Word::Hold ? DungeonCompanyRules::Heard::Hold : DungeonCompanyRules::Heard::Go;
+}
+
+DungeonCompanyRules::Heard LeadOf(bool person)
+{
+    return person ? DungeonCompanyRules::Heard::IllLead : DungeonCompanyRules::Heard::YouLead;
+}
+
+Refusal RunRefusal(DungeonCompanyRules::Refused refused)
+{
+    switch (refused)
+    {
+        case DungeonCompanyRules::Refused::None:
+            break;
+        case DungeonCompanyRules::Refused::NoDungeon:
+            return Refusal::NoDungeon;
+        case DungeonCompanyRules::Refused::NoTank:
+            return Refusal::NoTank;
+        case DungeonCompanyRules::Refused::NoWish:
+            return Refusal::NoWish;
+    }
+    return Refusal::None;
+}
+
+Result RunResult(uint32 group, DungeonCompanyRules::Heard heard, Refusal& why)
+{
+    why = RunRefusal(GroupPurposeMgr::Instance().HearPerson(group, heard));
+    return why == Refusal::None ? Result::Applied : Result::Rejected;
+}
+}  // namespace
+
+// Groups-2 GR16 (GR.9): the person's word on a company member's wish (CompanyWishes::Board, its step reads it at the
+// member's next planner tick). A member with no open wish refuses no_wish. Groups-3 GC13: said to any bot of a dungeon
+// party with a person, it is the word on the run, which the party's owner hears; a pause has no wish on the board
+Refusal PersonWishWord(Player* bot, CompanyRules::Word word)
+{
+    GroupPurposeMgr& purposes = GroupPurposeMgr::Instance();
+    if (uint32 const group = GroupIdOf(bot); group && purposes.HearsRunWords(group))
+        return RunRefusal(purposes.HearAnswer(group, RunWordOf(word)));
+
+    return CompanyWishes::Board::Instance().Open(bot->GetGUID().GetRawValue()) ? Refusal::None : Refusal::NoWish;
+}
+
+Result PersonWish(Player* bot, CompanyRules::Word word, Refusal& why)
+{
+    if (uint32 const group = GroupIdOf(bot); group && GroupPurposeMgr::Instance().HearsRunWords(group))
+        return RunResult(group, RunWordOf(word), why);
+    if (CompanyWishes::Board::Instance().Answer(bot->GetGUID().GetRawValue(), word))
+        return Result::Applied;
+
+    why = Refusal::NoWish;
+    return Result::Rejected;
+}
+
+Refusal PersonLeadWord(Player* bot, bool person)
+{
+    return RunRefusal(GroupPurposeMgr::Instance().HearAnswer(GroupIdOf(bot), LeadOf(person)));
+}
+
+Result PersonLead(Player* bot, bool person, Refusal& why) { return RunResult(GroupIdOf(bot), LeadOf(person), why); }
 
 Result PersonAim(Player* bot, uint32 questId, uint32 dungeonId)
 {

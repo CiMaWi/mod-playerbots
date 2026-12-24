@@ -200,6 +200,34 @@ void BookRules()
               book.ByAsker(35)->state == State::Ready && book.Holds(),
           "the group keeps its purpose under its new asker, the old one is free");
     Check(book.Reseat(35, 34) && book.ByGroup(43)->asker == 34, "and back");
+
+    // Groups-3 GC13: the person's word lives with the dungeon: it moves with the purpose and ends with it
+    Book words;
+    Purpose company;
+    company.asker = 70;
+    company.group = 80;
+    company.kind = Kind::Company;
+    company.origin = Kind::Questing;
+    company.state = State::Ready;
+    Check(words.Set(company, 1000) == Book::Result::Ok && !words.SetWord(70, 5) && !words.SetWord(99, 5),
+          "a company keeps no word, nor does nobody");
+    Purpose dungeon;
+    dungeon.asker = 71;
+    dungeon.kind = Kind::Dungeon;
+    dungeon.target = 12;
+    dungeon.deadline = 2000;
+    dungeon.word = 7;
+    Check(words.WalkIn(70, dungeon, 1000) && !words.ByAsker(71)->word, "a dungeon begins with nothing said");
+    Check(words.SetWord(71, 5) && words.Reseat(71, 72) && words.ByAsker(72)->word == 5, "the word passes on");
+    Purpose questing = company;
+    questing.asker = 73;
+    questing.group = 81;
+    questing.kind = Kind::Questing;
+    questing.origin = Kind::Meet;
+    dungeon.asker = 73;
+    Check(words.Set(questing, 1000) == Book::Result::Ok && words.Reopen(73, dungeon, 1000) && words.SetWord(73, 4) &&
+              words.Return(73) && !words.ByAsker(73)->word,
+          "a group back to questing has forgotten it");
     Check(book.End(30, DisbandReason(Kind::Questing)) && book.End(34, EndReason::Cancelled) && book.Size() == 1 &&
               book.Holds(),
           "Questing ends like any purpose");

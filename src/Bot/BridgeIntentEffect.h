@@ -49,7 +49,10 @@ namespace PlayerbotBridge
 // the request ended, NoOffer when it offered the person none. GroupAim (group_aim, groups-2 GR20) the person names what
 // its company is for, questing or an elite quest of the bot's log (GroupPurposeMgr::SetAim) or a dungeon by name
 // (groups-3 GC10, GroupPurposeMgr::NameDungeon): NoCompany when the bot's group holds none, NotWithYou when another
-// owns it, Wings* when the name fits several wings, DungeonLevel, NoWay or NotThere when no bot of it goes.
+// owns it, Wings* when the name fits several wings, DungeonLevel, NoWay or NotThere when no bot of it goes. LeadWay
+// (lead_way, groups-3 GC13) the person of a dungeon party goes first itself or lets the party's tank bot
+// (GroupPurposeMgr::HearPerson): NoDungeon outside such a party, NoTank when no bot of it tanks. In such a party
+// WishHold and WishGo are the person's words on the run: the pause, the start and the going on.
 enum class Intent : uint8_t
 {
     Follow,
@@ -81,7 +84,8 @@ enum class Intent : uint8_t
     WishHold,
     WishGo,
     TakeSeat,
-    GroupAim
+    GroupAim,
+    LeadWay
 };
 
 enum class Result : uint8_t
@@ -148,7 +152,10 @@ enum class Refusal : uint8_t
     WingsBlackrockDepths,
     WingsStratholme,
     WingsMaraudon,
-    WingsDireMaul
+    WingsDireMaul,
+    // LeadWay (groups-3 GC13):
+    NoDungeon,  // the bot is in no dungeon party with the person.
+    NoTank      // no bot of the party tanks.
 };
 
 // Formation only: the wire shapes, mapped to playerbots formations (close -> near, spread -> far, line -> line).
@@ -250,6 +257,7 @@ constexpr bool EndsStay(Intent operation)
         case Intent::WishGo:
         case Intent::TakeSeat:
         case Intent::GroupAim:
+        case Intent::LeadWay:
             return true;
     }
 

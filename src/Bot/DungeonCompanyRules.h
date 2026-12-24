@@ -595,7 +595,8 @@ struct EndFacts
     bool botInside = false;     // a bot member still stands in the dungeon
     uint32_t leavingSince = 0;  // when the way out began (a party of bots: its run's end), 0: not yet
     uint32_t now = 0;
-    uint32_t leaveSeconds = 0;  // Playerbots.Assembly.DungeonLeaveSeconds
+    uint32_t leaveSeconds = 0;                     // Playerbots.Assembly.DungeonLeaveSeconds
+    uint32_t askLeaveSeconds = ASK_LEAVE_SECONDS;  // Playerbots.Assembly.DungeonAskLeaveSeconds
 };
 
 enum class Finish : uint8_t
@@ -634,7 +635,7 @@ inline Ending AtEnd(EndFacts const& facts)
         return {};
     if (done)
         return {Finish::Follow, EndReason::None};
-    if ((out && facts.awaySeconds >= ASK_LEAVE_SECONDS) || facts.wipesHere >= ASK_LEAVE_WIPES)
+    if ((out && facts.awaySeconds >= facts.askLeaveSeconds) || facts.wipesHere >= ASK_LEAVE_WIPES)
         return {Finish::AskLeave, EndReason::None};
 
     return {};
@@ -804,6 +805,8 @@ struct Facts
     bool held = false;  // the person paused it: the driver stands where it is
     bool ends = false;  // the bots take the way out
     Wait waits = Wait::None;
+
+    bool operator==(Facts const&) const = default;
 };
 
 inline Facts FactsOf(uint32_t first, StartFacts const& start, Waiting const& waiting, Ending const& ending)
@@ -816,6 +819,229 @@ inline Facts FactsOf(uint32_t first, StartFacts const& start, Waiting const& wai
     facts.mayStart = !facts.ends && MayStart(start) != Start::No;
     facts.waits = waiting.what;
     return facts;
+}
+
+// The word of a heard word, for its row; empty for one the party's owner notes itself
+inline char const* HeardWord(Heard heard)
+{
+    switch (heard)
+    {
+        case Heard::IllLead:
+            return "me";
+        case Heard::YouLead:
+            return "you";
+        case Heard::Go:
+            return "go";
+        case Heard::Hold:
+            return "hold";
+        case Heard::ReadyCheck:
+            return "ready";
+        default:
+            return "";
+    }
+}
+
+// The person's word on the question that is open: a ready check is a yes to the start, never to leaving (Hear)
+inline CompanyRules::Word AnswerTo(CompanyRules::WishKind open, Heard heard)
+{
+    if (!CompanyRules::AsksPerson(open))
+        return CompanyRules::Word::None;
+
+    switch (heard)
+    {
+        case Heard::Go:
+            return CompanyRules::Word::Go;
+        case Heard::Hold:
+            return CompanyRules::Word::Hold;
+        case Heard::ReadyCheck:
+            return open == CompanyRules::WishKind::StartRun ? CompanyRules::Word::Go : CompanyRules::Word::Hold;
+        default:
+            return CompanyRules::Word::None;
+    }
+}
+
+// A person's ready check while its answers come in
+struct ReadyCheck
+{
+    uint32_t by = 0;  // the person that opened it, 0: none is open
+    std::vector<uint32_t> ready;
+};
+
+// One answer to the open check. True: every member that goes has said ready now, which ends the check; one that is not
+// ready ends it without that
+inline bool AllReady(ReadyCheck& check, Party const& party, uint32_t member, bool ready)
+{
+    auto const counts = [&check](Member const& one)
+    { return one.guid != check.by && (one.who == Who::Person || one.goes); };
+    if (!check.by || std::none_of(party.begin(), party.end(),
+                                  [&counts, member](Member const& one) { return one.guid == member && counts(one); }))
+        return false;
+    if (!ready)
+    {
+        check = {};
+        return false;
+    }
+    if (std::find(check.ready.begin(), check.ready.end(), member) == check.ready.end())
+        check.ready.push_back(member);
+    if (!std::all_of(party.begin(), party.end(),
+                     [&check, &counts](Member const& one)
+                     {
+                         return !counts(one) ||
+                                std::find(check.ready.begin(), check.ready.end(), one.guid) != check.ready.end();
+                     }))
+        return false;
+
+    check = {};
+    return true;
+}
+
+// What the owner of a dungeon party with a person reads of the game at one look: once a second, and at every word
+struct Look
+{
+    uint32_t now = 0;
+    bool ready = false;  // the purpose is Ready; before that its step is assembly's
+    uint8_t step = 0;    // the purpose's: SET_OUT_STEP, ALL_IN_STEP, RUN_STEP
+    uint32_t asker = 0;
+    Word word;
+    EndReason driverEnd = EndReason::None;
+    bool userInside = false;
+    bool userFights = false;
+    float userYards = 0.0f;  // from where the person came in
+    bool botsIn = false;     // every bot that goes is inside and alive
+    bool botInside = false;
+    CompanyRules::WishKind open = CompanyRules::WishKind::None;  // the speaker's open wish
+    uint32_t leaveSeconds = 0;
+    uint32_t entrySeconds = 0;
+    uint32_t askLeaveSeconds = ASK_LEAVE_SECONDS;
+};
+
+// What the owner keeps between two looks. Not stored: after a restart the clocks begin anew, only the word stays
+struct Watch
+{
+    uint32_t first = 0;    // who goes first
+    uint32_t speaker = 0;  // the bot that holds the party's questions
+    bool wasIn = false;    // the person has been inside
+    bool in = false;       // it is, as of the last look
+    bool online = true;
+    uint32_t exits = 0;         // how often it left the dungeon
+    uint32_t awaySince = 0;     // since it logged out or left, 0: it did not
+    uint32_t missingSince = 0;  // since a bot that goes is not in or dead, 0: all are in
+    Wait waits = Wait::None;
+    uint32_t waitSince = 0;
+    bool waitSaid = false;
+    bool doneSaid = false;
+};
+
+struct Seen
+{
+    Facts facts;
+    Word word;                   // the word to keep from now on
+    CompanyRules::WishNow asks;  // the speaker's question
+    std::string_view line;       // the speaker's line (LineOf)
+    uint32_t forget = 0;         // the speaker before, whose question is no longer the party's; 0: the same speaks on
+};
+
+// One look at the party: who goes first and speaks, what it asks, says and waits for, and the driver's facts
+inline Seen See(Watch& watch, Party const& party, Look const& look)
+{
+    auto const find = [&party](uint32_t guid)
+    {
+        auto const found =
+            std::find_if(party.begin(), party.end(), [guid](Member const& member) { return member.guid == guid; });
+        return guid && found != party.end() ? &*found : nullptr;
+    };
+    Seen seen;
+    seen.word = look.word;
+    uint32_t const user = UserOf(party);
+    Member const* const person = find(user);
+    bool const online = person && person->online;
+    bool const alive = person && person->alive;
+    bool const in = online && look.userInside;
+    // A ghost on its way back is not away
+    bool const away = watch.wasIn && (!online || (alive && !in));
+    if (in && watch.awaySince)
+        seen.word = After(seen.word, Heard::Back);
+    if (!away)
+        watch.awaySince = 0;
+    else if (!watch.awaySince || online != watch.online)
+    {
+        watch.awaySince = look.now;
+        watch.exits += online ? 1 : 0;
+    }
+    watch.in = in;
+    watch.wasIn = watch.wasIn || in;
+    watch.online = online;
+
+    CompanyRules::WishKind open = look.open;
+    watch.first = WayLeader(party, seen.word.lead, watch.first);
+    Member const* const speaker = find(watch.speaker);
+    bool const asking = CompanyRules::AsksPerson(open) && speaker && speaker->who == Who::RandomBot && speaker->online;
+    // A question stays with the bot that asked it
+    if (uint32_t const next = asking ? watch.speaker : SpeakerOf(party, watch.first, look.asker); next != watch.speaker)
+    {
+        seen.forget = watch.speaker;
+        watch.speaker = next;
+        open = CompanyRules::WishKind::None;
+    }
+
+    bool const setOut = look.ready && look.step >= GroupPurposeRules::SET_OUT_STEP;
+    bool const allIn = look.ready && look.step >= GroupPurposeRules::ALL_IN_STEP;
+    bool const started = look.ready && look.step >= GroupPurposeRules::RUN_STEP;
+    uint32_t const awaySeconds = watch.awaySince ? look.now - watch.awaySince : 0;
+
+    EndFacts end;
+    end.withPerson = true;
+    end.driverEnd = look.driverEnd;
+    end.userLeads = watch.first == user;
+    end.userOnline = online;
+    end.userAlive = alive;
+    // A person that was never in has left nothing
+    end.userInside = in || !watch.wasIn;
+    end.awaySeconds = awaySeconds;
+    end.leaveWord = seen.word.leave == Leave::Go;
+    end.botInside = look.botInside;
+    end.now = look.now;
+    end.leaveSeconds = look.leaveSeconds;
+    end.askLeaveSeconds = look.askLeaveSeconds;
+    Ending const ending = AtEnd(end);
+
+    if (look.botsIn || !watch.wasIn)
+        watch.missingSince = 0;
+    else if (!watch.missingSince)
+        watch.missingSince = look.now;
+    Scene scene;
+    scene.withPerson = setOut;
+    scene.started = started;
+    scene.userLeads = watch.first == user;
+    scene.run = seen.word.run;
+    // Past its bound the party goes on without the missing
+    scene.botsIn = look.botsIn || (watch.missingSince && look.now - watch.missingSince >= look.entrySeconds);
+    scene.userOnline = online;
+    scene.userAlive = alive;
+    scene.userInside = in;
+    scene.userFights = look.userFights;
+    scene.userNear = true;
+    scene.leaveSeconds = look.leaveSeconds;
+    scene.entrySeconds = look.entrySeconds;
+    scene.waited = online ? 0 : awaySeconds;
+    if (Wait const waits = WaitsFor(scene).what; waits != watch.waits)
+    {
+        watch.waits = waits;
+        watch.waitSince = look.now;
+        watch.waitSaid = false;
+    }
+    scene.waited = online ? look.now - watch.waitSince : awaySeconds;
+    scene.said = watch.waitSaid;
+    Waiting const waiting = WaitsFor(scene);
+    if (watch.wasIn)
+        seen.line = LineOf(waiting, ending.what, watch.doneSaid);
+    watch.waitSaid = watch.waitSaid || seen.line == WAIT_FOR_YOU;
+    watch.doneSaid = watch.doneSaid || seen.line == RUN_DONE;
+
+    seen.asks = RunWish({allIn, started, in, seen.word, ending.what, 0, watch.exits, open});
+    seen.facts =
+        FactsOf(watch.first, {true, allIn, seen.word.run, in, look.userYards, look.userFights}, waiting, ending);
+    return seen;
 }
 }  // namespace DungeonCompanyRules
 
