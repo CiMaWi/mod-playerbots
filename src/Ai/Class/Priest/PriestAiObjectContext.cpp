@@ -168,6 +168,7 @@ public:
         creators["vampiric touch on attacker"] = &PriestAiObjectContextInternal::vampiric_touch_on_attacker;
         creators["vampiric embrace"] = &PriestAiObjectContextInternal::vampiric_embrace;
         creators["dispersion"] = &PriestAiObjectContextInternal::dispersion;
+        creators["mana tool"] = &PriestAiObjectContextInternal::mana_tool;
         creators["shadow protection"] = &PriestAiObjectContextInternal::shadow_protection;
         creators["shadow protection on party"] = &PriestAiObjectContextInternal::shadow_protection_on_party;
         creators["shackle undead"] = &PriestAiObjectContextInternal::shackle_undead;
@@ -212,6 +213,7 @@ private:
     static Action* shadow_protection(PlayerbotAI* botAI) { return new CastShadowProtectionAction(botAI); }
     static Action* power_infusion(PlayerbotAI* botAI) { return new CastPowerInfusionAction(botAI); }
     static Action* inner_focus(PlayerbotAI* botAI) { return new CastInnerFocusAction(botAI); }
+    static Action* mana_tool(PlayerbotAI* botAI) { return new PriestManaToolAction(botAI); }
     static Action* dispersion(PlayerbotAI* botAI) { return new CastDispersionAction(botAI); }
     static Action* vampiric_embrace(PlayerbotAI* botAI) { return new CastVampiricEmbraceAction(botAI); }
     static Action* vampiric_touch(PlayerbotAI* botAI) { return new CastVampiricTouchAction(botAI); }

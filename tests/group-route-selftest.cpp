@@ -47,6 +47,7 @@
 #include <utility>
 #include <vector>
 
+#include "GoalInterface.h"
 #include "GoalRoute.h"
 #include "GroupRoute.h"
 #include "NodeTargets.h"
@@ -966,6 +967,31 @@ void ServiceStops()
     std::vector<Bot> const oneBare = {bots[0]};
     Check(SameRoute(build(one).route, build(oneBare).route),
           "service stop: a group of one is the bot's own route, its errands its own planner's");
+    // Planner-7 PX1: the waiting member's way is refused: the vendor is reported, and the next plan leaves it out
+    using GoalApply::FailOfEnd;
+    using GoalApply::FailOfOutcome;
+    using GoalApply::WaitingShareFailed;
+    bool reports = listed;
+    if (listed)
+    {
+        QuestOrder const& waiting = plan.members[2].route.orders.front();
+        reports = WaitingShareFailed(waiting, FailOfOutcome(StatusEnd::Outcome::Danger)) == VENDOR &&
+                  WaitingShareFailed(waiting, FailOfEnd(QuestOrderEnd::Time, false)) == VENDOR &&
+                  !WaitingShareFailed(waiting, FailOfOutcome(StatusEnd::Outcome::Interrupted)) &&
+                  !WaitingShareFailed(waiting, FailOfEnd(QuestOrderEnd::Time, true)) &&
+                  !WaitingShareFailed(plan.members[0].route.orders.front(), FailOfOutcome(StatusEnd::Outcome::Danger));
+    }
+    Check(reports,
+          "service stop (PX1): a waiting share that fails reports its vendor, a take-over, a stay that passed and a "
+          "member with errands none (mutants: the node reported, a take-over counted)");
+    std::vector<Bot> without = placed;
+    for (Bot& bot : without)
+        std::erase_if(bot.situation.servicePlaces,
+                      [](WorldTravel::WantedService const& place) { return place.Entry == VENDOR; });
+    GroupRoute::Plan const next = build(without);
+    Check(std::none_of(next.route.orders.begin(), next.route.orders.end(),
+                       [](QuestOrder const& order) { return order.serviceEntry == VENDOR; }),
+          "service stop (PX1): the next plan has no stop at the place reported: " + OrdersText(next.route));
 }
 
 // The far stop: the members at node 1 hold a quest whose wolves are far east (node 2, beyond each step's bound), its
@@ -3277,13 +3303,13 @@ void EliteQuests()
     GroupRoute::Plan const heldTwo = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, holders));
     Check(Listed(heldTwo, ELITE_UP) && !OfferedSlots(heldTwo, ELITE_UP),
           "elite: a pair one of whom holds the elite quest lists it (" + EliteText(heldTwo) + ")");
-    // A hurt lone bot does not hold even the normal target: the quest is offered, not listed
+    // PX13: a lone bot is read unhurt, as its executor reads its log: its health changes neither list nor offer
     std::vector<Bot> hurt = {MakeBot(world, 47, LEVEL, 1, {})};
     hurt.front().snapshot.healthPct = 30;
     GroupRoute::Plan const weak = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, hurt));
-    Check(!Listed(weak, NORMAL) && OfferedSlots(weak, NORMAL) > 0,
-          "elite: a lone bot at 30 % health lists none of the normal target's quest and gets the offer (" +
-              EliteText(weak) + ")");
+    Check(
+        Listed(weak, NORMAL) && !OfferedSlots(weak, NORMAL),
+        "elite (PX13): a lone bot at 30 % health lists the normal target's quest, as unhurt (" + EliteText(weak) + ")");
 }
 
 // Groups and guilds WS20b (WS.80) invariants 1 and 5: an elite offer only for a quest whose target a node of the bot's

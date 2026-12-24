@@ -220,6 +220,31 @@ constexpr bool CastKeepsMeal(bool seated, bool mealRuns, bool inCombat, bool hea
     return seated && mealRuns && !inCombat && !(healsOther && targetHealthPct < criticalPct);
 }
 
+// KE5a: a ready mana tool goes before a drink, once the missing mana is at least what the tool gives: not under the
+// food cheat (it stops the cast) and, for a tool a healer can take, not while a healer of the group is lower. The rest
+// holds its tick while the tool runs: the next step would walk the bot off its channel
+enum class ManaToolStep : uint8_t
+{
+    None,
+    Use,
+    Hold,
+};
+
+constexpr ManaToolStep ManaToolStepOf(bool running, bool beforeDrink, bool foodCheat, bool healerLower,
+                                      uint32_t missing, uint32_t gain)
+{
+    if (running)
+        return ManaToolStep::Hold;
+    return beforeDrink && !foodCheat && !healerLower && gain && missing >= gain ? ManaToolStep::Use
+                                                                                : ManaToolStep::None;
+}
+
+// A tool cannot be cast sitting: a seated bot without a meal stands up for it, else that rest gets none
+constexpr bool ManaToolStandsUp(ManaToolStep step, bool seated, bool mealRuns)
+{
+    return step == ManaToolStep::Use && seated && !mealRuns;
+}
+
 // AT8 (awareness-3): the rest's tick. A bot that needs a meal starts no piece while it moves (the piece would break),
 // while the steering layer has it, while a loot waits (looting comes first) or while the core still flags it in combat
 // (no food then). It holds the tick meanwhile, so nothing below the rest takes it away. A bot that is full, or has

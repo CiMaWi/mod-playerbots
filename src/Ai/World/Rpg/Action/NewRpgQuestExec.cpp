@@ -415,15 +415,15 @@ NewRpgDoQuestAction::HeldWork NewRpgDoQuestAction::HeldWorkOf(NewRpgInfo::DoQues
 
 bool NewRpgDoQuestAction::EngageHeld(NewRpgInfo::DoQuest& data)
 {
+    // Planner-3 PV5 (QuestFieldExec::KeepsApproach): a trip first taken for another target is dropped before this
+    // target's approach, a mate's foe's too
+    ApproachView const approach = ApproachState();
+    if (!Planner::QuestFieldExec::KeepsApproach(approach.byTrip, approach.object == data.targetGuid))
+        DropApproach();
     if (data.assist)
         return EngageTarget(data);
     if (LetGoCovered(data))
         return true;
-    // Planner-3 PV5 (QuestFieldExec::KeepsApproach): a trip first taken for another target is dropped before this
-    // target's approach
-    ApproachView const approach = ApproachState();
-    if (!Planner::QuestFieldExec::KeepsApproach(approach.byTrip, approach.object == data.targetGuid))
-        DropApproach();
     if (Unit* const held = botAI->GetUnit(data.targetGuid))
     {
         if (PutOn(data, bot->GetDistance(held)))
@@ -523,7 +523,7 @@ bool BagsRefuseHandIn(Player* bot, uint32 questId)
 {
     Quest const* const quest = sObjectMgr->GetQuestTemplate(questId);
     return quest && bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE && bot->CanRewardQuest(quest, false) &&
-           !bot->CanRewardQuest(quest, 0, false);
+           !bot->CanRewardQuest(quest, NewRpgHelpers::AskedChoice(bot, quest), false);
 }
 
 // questing WQ20: the order's ask of the bot: where it stands, its level, and whether it walks to the place (before the
@@ -723,45 +723,8 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         BotStepRows::tally.part = poll;
     };
     partRow("quest exec danger", BotStepRows::PartDanger);
-    // Awareness AS13 (AS.29): a flight does not end the order; the danger awareness raised while it ran does, `danger`,
-    // read at every step of the order out of combat (its walk, wait and engage alike: a bot fleeing on its way to the
-    // target never reaches the engage while the danger lasts; ASL1). AwarenessRules::DangerEndsOrder is the rule
-    if (!bot->IsInCombat())
-    {
-        // Awareness AS18c (AS.33, AS.55): the walk found no way round a creature (Steering::TakeBlocked): with no trip
-        // under it the order ends `danger`, awareness's `way_blocked` (a trip takes it as a stretch it gave up)
-        bool const blocked = !botAI->GetTravel().Trip() && Steering::TakeBlocked(botAI);
-        // AS.65: a walk to a held target passes that target over and the next look picks another; the order ends only
-        // at the third in one order (AwarenessRules::PassesBlocked) or on a walk to its place
-        if (blocked)
-        {
-            if (blockedOrderAt != run.startedAt)
-            {
-                blockedOrderAt = run.startedAt;
-                blockedPasses = 0;
-            }
-            bool const toTarget = data.walkToTarget && !data.targetGuid.IsEmpty();
-            if (AwarenessRules::PassesBlocked(toTarget, blockedPasses))
-            {
-                PassOver(data, "way_blocked");
-                return true;
-            }
-        }
-        if (blocked)
-            Awareness::RaiseOrderDanger(botAI, AwarenessRules::DangerCause::WayBlocked, run.startedAt);
-        Awareness::AfterFlight const after = Awareness::ReadAfterFlight(botAI);
-        if (blocked || AwarenessRules::DangerEndsOrder(after.danger, GetMSTimeDiffToNow(after.dangerMs),
-                                                       GetMSTimeDiffToNow(run.startedAt), false))
-        {
-            Planner::QuestOrderEnd const end = Planner::QuestOrderEnd::Danger;
-            // Awareness AS33: the event this order ends on ends no other (AwarenessRules::SpendOrderDanger)
-            Awareness::SpendOrderDanger(botAI);
-            NewRpgHelpers::StandFromOrderWait(botAI, Planner::QuestOrderEndName(end));
-            ClearTarget(data);
-            RpgStatus::End(botAI, Planner::QuestFieldExec::OutcomeOf(end), {.word = Planner::QuestOrderEndName(end)});
-            return true;
-        }
-    }
+    if (EndsInDanger(data))
+        return true;
     // Awareness AS13 (AS.38): after a survived flight the pass-overs of the moment are looked at again, the look due
     // (ASL1: a look that ends the relook and forgets none writes `relook dropped`, where the bot stands to the stretch)
     if (data.relookAt)
@@ -1235,9 +1198,11 @@ bool NewRpgDoQuestAction::WalkOn(NewRpgInfo::DoQuest& data, WorldPosition const 
         Trace(bot, "walk_stall", kind, yards, questId, where);
         if (toTarget)
             PassOver(data, "walk");
-        else if (data.order && data.work == static_cast<uint8>(Planner::QuestExec::Work::Explore) && dest != data.pos)
+        else if (data.order && data.work == static_cast<uint8>(Planner::QuestExec::Work::Explore) && dest != data.pos &&
+                 dest != data.spotWalk)
         {
-            // Questing-3 QT32: an order's walk into a trigger counts against its need as a target's walk does (WQ33)
+            // Questing-3 QT32: an order's walk into a trigger counts against its need as a target's walk does (WQ33);
+            // the walk to the group's spot does not
             StandRefusal(data);
             ResetWalk(data);
         }

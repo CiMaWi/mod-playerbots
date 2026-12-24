@@ -4,7 +4,7 @@
  * or (at your option) any later version.
  */
 
-// PvP survival VR6 (ProtectRules.h): whom a bot protects with a tool, verdict by verdict, and who comes next.
+// PvP survival VR6, KE.3 (ProtectRules.h): whom a bot protects with a tool, verdict by verdict, and who comes next.
 
 #include <iostream>
 #include <string>
@@ -77,6 +77,12 @@ int main()
     tank.tank = true;
     Check(Decide(tank, HAND, alone) == Verdict::Drops, "a tank keeps his enemies");
     Check(Decide(tank, SUPPRESSION, alone) == Verdict::Press, "a tank is suppressed for");
+    tank.covered = 0.4f;
+    Check(Decide(tank, SUPPRESSION, alone) == Verdict::Covered, "a tank under a strong protection needs no second");
+    tank.covered = 0.0f;
+    Check(PickOf({tank}, SUPPRESSION) == 0 && PickOf({tank}, HAND) == NOBODY, "a dying tank alone: suppression only");
+    tank.guessed = true;
+    Check(Decide(tank, SUPPRESSION, alone) == Verdict::Safe, "against creatures an expected loss presses nothing");
     Mate carrier = Dying(3.0f);
     carrier.flagCarrier = true;
     Check(Decide(carrier, HAND, alone) == Verdict::Drops, "a carrier keeps his flag");
@@ -94,6 +100,14 @@ int main()
     Mate claimed = Dying(3.0f);
     claimed.claimed = true;
     Check(Decide(claimed, HAND, alone) == Verdict::Claimed, "two protectors: the second one keeps his tool");
+
+    auto const under = [](std::uint32_t running)
+    { return [running](std::uint32_t spell) { return spell == running; }; };
+    Check(Saved(true, under(0)), "a claim holds until the aura is there");
+    Check(Saved(false, under(33206)), "under Pain Suppression whose claim has ended: no second saver");
+    Check(Saved(false, under(47788)), "under Guardian Spirit whose claim has ended: no second saver");
+    Check(!Saved(false, under(0)), "no claim and no aura, as after a failed cast: the next one may save him");
+    Check(!Saved(false, under(139)), "a heal over time is no saver");
 
     Mate controlled = Dying(3.0f);
     controlled.controlReady = true;

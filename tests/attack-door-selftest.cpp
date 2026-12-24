@@ -183,7 +183,7 @@ void Grep()
     // The pairs beside the door
     std::string const engage = Body(Blank(ReadFile("src/Ai/World/Rpg/Action/NewRpgQuestAttack.cpp")),
                                     "bool NewRpgDoQuestAction::EngageTarget(");
-    std::string const opens = Body(Blank(ReadFile("src/Ai/Steering/Steering.cpp")), "void AttackWalk(");
+    std::string const opens = Body(Blank(ReadFile("src/Ai/Steering/Steering.cpp")), "bool AttackWalk(");
     Check(engage.find("Steering::SeesToAct(") != std::string::npos && engage.find("IsWithinLOS") == std::string::npos,
           "VP3: the quest's engagement asks the role's sight only");
     Check(opens.find("SeesToAct(") != std::string::npos && opens.find("IsWithinLOS") == std::string::npos,

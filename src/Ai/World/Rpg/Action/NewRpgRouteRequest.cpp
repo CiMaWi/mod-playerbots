@@ -241,6 +241,7 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
         FailedAttempts::LiveEntries(botAI->GetTravel().Failures(), getMSTime()));
     request.freeRides = TestConstraints::RidesFree(botAI->testConstraints);     // a test's case that must ride
     request.straight = TestConstraints::WalksStraight(botAI->testConstraints);  // and one that must pass a place
+    request.blocked = botAI->GetTravel().BlockedSpots();
     EndsByWalk(bot, request);
     DirectWalkOf(bot, request);
     data.goalWalks.clear();  // a leave's rest (TakeShortcut)
@@ -360,7 +361,8 @@ bool NewRpgTravelAction::TakeRoute(HeldTrip& data)
                             {"goal_nodes", static_cast<float>(counts.goalNodes)},
                             {"refused", static_cast<float>(TravelRoute::RefusedCount(counts))}},
                            data.tripId);
-        if (route.failure == TravelRoute::Failure::NoStartNode)
+        // AV5a: where creatures shut the way, a start without a walk is theirs, not a spot the bot is stuck at
+        if (route.failure == TravelRoute::Failure::NoStartNode && !data.trip.wayBlocked)
             return StartRefused(data, data.startJoinsNone);
         return LegFailed(data, TravelLegs::FailReason::NoRoute);
     }

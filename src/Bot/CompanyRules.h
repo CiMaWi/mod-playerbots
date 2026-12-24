@@ -149,23 +149,31 @@ inline Purpose MakeCompany(uint32_t owner, uint32_t group, Aim aim)
     return company;
 }
 
-// Groups-2 GR20 (group_aim): what the person may name as its company's aim: questing (quest 0) or an elite quest of
-// the bot's log that asks a group. NotCompany: the bot's group holds no company; NotOwner: the person does not own it;
-// NotGroup: the named quest asks no group
+// Groups-2 GR20 (group_aim): what the person may name as its company's aim: questing (quest 0), an elite quest of the
+// bot's log that asks a group, or a dungeon (groups-3 GC10). NotCompany: the bot's group holds no company; NotOwner:
+// the person does not own it; NotGroup: the named quest asks no group; NoRoom: the group is above a dungeon's five or a
+// raid; Level, NoWay, NotThere: no bot of the company goes there (DungeonCompanyRules::CompanyReply)
 enum class AimReply : uint8_t
 {
     Set,
     NotCompany,
     NotOwner,
-    NotGroup
+    NotGroup,
+    NoRoom,
+    Level,
+    NoWay,
+    NotThere
 };
 
 struct AimAsk
 {
-    bool company = false;     // the bot's group holds a company
-    bool owner = false;       // the person owns it
-    uint32_t quest = 0;       // 0: questing
-    bool groupQuest = false;  // the quest asks a group (elite, or suggested for more than one player)
+    bool company = false;                 // the bot's group holds a company
+    bool owner = false;                   // the person owns it
+    uint32_t quest = 0;                   // 0: questing
+    bool groupQuest = false;              // the quest asks a group (elite, or suggested for more than one player)
+    uint32_t dungeon = 0;                 // a dungeon's finder id instead of a quest
+    bool room = true;                     // the group is no raid and at most a dungeon's five
+    AimReply reply = AimReply::NotThere;  // the company's answer to the dungeon
 };
 
 inline AimReply AimAsked(AimAsk const& ask)
@@ -174,6 +182,8 @@ inline AimReply AimAsked(AimAsk const& ask)
         return AimReply::NotCompany;
     if (!ask.owner)
         return AimReply::NotOwner;
+    if (ask.dungeon)
+        return ask.room ? ask.reply : AimReply::NoRoom;
     if (ask.quest && !ask.groupQuest)
         return AimReply::NotGroup;
     return AimReply::Set;
@@ -304,15 +314,27 @@ inline bool Releases(Outcome const& outcome)
     return outcome.move == Move::End && outcome.reason == EndReason::PersonLeft;
 }
 
+// Whether a purpose's end, asked to release its bots, does (GroupPurposeMgr::EndPurpose): a dungeon's party with a
+// person stays together, as the person's company again (groups-3 GC8, GC.4)
+inline bool ReleasesAtEnd(bool release, Kind ended, bool withPerson)
+{
+    return release && !(withPerson && ended == Kind::Dungeon);
+}
+
+// Groups-3 GC19: an item a bot would only sell and cannot use itself is left to a person in the roll that can use it.
+// needs: the bot's vote is a need
+inline bool LeavesRoll(bool needs, bool botCanUse, bool personCanUse) { return !needs && !botCanUse && personCanUse; }
+
 // Whether a purpose's end asks Step for the group that lives on (GroupPurposeMgr::EndPurpose): `returned`, the purpose
 // went back to questing (a dungeon's run end, an elite request's: QuestOn); else one that ended without its release,
-// but not the company's own end nor the replace that makes one. A release takes the members out
-inline bool AsksAfterEnd(bool returned, bool release, Kind ended, EndReason reason)
+// but not the company's own end nor the replace that makes one. A release takes the members out, but for a dungeon's
+// party with a person (withPerson, ReleasesAtEnd)
+inline bool AsksAfterEnd(bool returned, bool release, Kind ended, EndReason reason, bool withPerson = false)
 {
     if (returned)
         return true;
 
-    return !release && ended != Kind::Company && reason != EndReason::Replaced;
+    return !ReleasesAtEnd(release, ended, withPerson) && ended != Kind::Company && reason != EndReason::Replaced;
 }
 
 // Whether a bot takes a master at all (the accept, a real player's login beside it): never a random bot
@@ -363,12 +385,25 @@ inline bool WaitsForRaise(Who bot, bool masterIsPerson, Roster const& roster, ui
     return sinceDeathSeconds < raiseSeconds || sinceFightSeconds < raiseSeconds;
 }
 
-// GC5 (GR.23): whether a bot stands with a person, so nothing takes it away unsaid: a bot whose master is a person, as
-// before (an account alt), and a member of a company (random bots, which have no master). `purpose` is the cached kind
-// of the bot's group purpose
-inline bool StandsWithPerson(bool masterIsPerson, std::optional<Kind> const& purpose)
+// Groups-3 GC17: beside whom a dead bot waits for its raise: the group's leader, and a bot that leads itself its
+// master, so that one whose person went on without it still releases. 0: a random bot that leads, which only the bound
+// ends
+inline uint64_t WaitsBeside(uint64_t bot, uint64_t leader, uint64_t master) { return leader == bot ? master : leader; }
+
+// Whether a dead bot in a group releases now. The wait for the raise is asked first, also for a bot that leads the
+// group: the others release once their leader has, and a living healer would stand alone. waits: WaitsForRaise.
+// beside, outOfSight: the one it waits beside is in the bot's own dungeon or raid, or out of sight
+inline bool ReleasesNow(bool hasLeader, bool waits, bool beside, bool outOfSight)
 {
-    return masterIsPerson || purpose == Kind::Company;
+    return !hasLeader || !waits || (!beside && outOfSight);
+}
+
+// GC5 (GR.23): whether a bot stands with a person, so nothing takes it away unsaid: a bot whose master is a person, as
+// before (an account alt), and a member of a company (random bots, which have no master) or of a dungeon party with a
+// person (GC8). `purpose` is the cached kind of the bot's group purpose, withPerson the view's
+inline bool StandsWithPerson(bool masterIsPerson, std::optional<Kind> const& purpose, bool withPerson = false)
+{
+    return masterIsPerson || purpose == Kind::Company || (withPerson && purpose == Kind::Dungeon);
 }
 
 // GC7 (GR.25): the user's packets that also reach the random bots of their own group; every other packet of theirs is
@@ -439,7 +474,7 @@ enum class WishClass : uint8_t
     None,
     OwnNeed,     // an errand, a class quest elsewhere, the forced hearth: an interlude, back to the person after it
     Leaving,     // the stay rule says no, the activity changes, another offer ranks first: final
-    GroupChoice  // the next place, the far move, the group's service stop, a quest to share
+    GroupChoice  // the next place, the far move, the group's service stop, a quest to share, a dungeon's start, its end
 };
 
 enum class WishKind : uint8_t
@@ -455,6 +490,9 @@ enum class WishKind : uint8_t
     NextPlace,    // the free plan's next stop (target: its node)
     FarMove,      // the free plan's far move (target: its zone)
     ServiceStop,  // the free plan's service stop
+    // Groups-3 GC13, a dungeon party's questions to its person (DungeonCompanyRules::RunWish; target: the occasion)
+    StartRun,      // all are in: shall the run start, or start again after a wipe
+    LeaveDungeon,  // the person is long gone, or the party died twice at one place: shall it leave
     Count
 };
 
@@ -471,7 +509,9 @@ constexpr std::array<char const*, static_cast<size_t>(WishKind::Count)> WISH_KIN
     "share",
     "next_place",
     "far_move",
-    "service_stop"};
+    "service_stop",
+    "start_run",
+    "leave_dungeon"};
 // clang-format on
 constexpr std::array<char const*, 4> WISH_CLASS_WORDS = {"none", "own_need", "leaving", "group_choice"};
 
@@ -497,11 +537,17 @@ inline WishClass ClassOf(WishKind kind)
         case WishKind::NextPlace:
         case WishKind::FarMove:
         case WishKind::ServiceStop:
+        case WishKind::StartRun:
+        case WishKind::LeaveDungeon:
             return WishClass::GroupChoice;
         default:
             return WishClass::None;
     }
 }
+
+// Groups-3 GC13 (GC.7, GC.8): a wish the whole party waits on. It is said once per occasion (its target), waits for the
+// person's word however long, and a "wait" holds it without an end
+inline bool AsksPerson(WishKind kind) { return kind == WishKind::StartRun || kind == WishKind::LeaveDungeon; }
 
 inline char const* WishClassWord(WishClass cls)
 {
@@ -684,6 +730,7 @@ struct Heard
     bool holding = false;
     uint32_t heldAt = 0;
     bool blockingHeld = false;  // held once at blocking urgency in this episode (until done): an own need only once
+    uint32_t target = 0;        // what was said last (AsksPerson: its occasion)
 };
 
 // A member's wish record (the board's entry; not stored: rebuilt from the plan). Times in ms of the caller's clock
@@ -696,6 +743,14 @@ struct Wish
     uint32_t since = 0;  // entered its state
     std::array<Heard, static_cast<size_t>(WishKind::Count)> heardOf{};
 };
+
+// Groups-3 GC20: goes on the person's word only (Step): a group's choice that was said, and a dungeon party's question
+// that the person holds, for that hold has no end of its own
+inline bool WaitsForWord(Wish const& wish)
+{
+    return (wish.state == WishState::Said && ClassOf(wish.kind) == WishClass::GroupChoice) ||
+           (wish.state == WishState::Held && AsksPerson(wish.kind));
+}
 
 // The person's word on a member's wish: wish_hold, wish_go, leave_group (a dismissal)
 enum class Word : uint8_t
@@ -748,6 +803,7 @@ inline void Say(Stepped& out, uint32_t now)
     heard.said = true;
     heard.saidAt = now;
     heard.heard = wish.urgency;
+    heard.target = wish.target;
     heard.holding = false;
     out.say = true;
 }
@@ -762,7 +818,8 @@ inline void Finish(Wish& wish, uint32_t now)
 }
 
 // A wish arises (a new one, or one back after it ended or lapsed): held again while the person's hold of its kind
-// runs, quiet while its kind was said within a hold, else said; a higher urgency than the person heard is said
+// runs, quiet while its kind was said within a hold, else said; a higher urgency than the person heard is said. A
+// question to the person (AsksPerson) goes by its occasion instead of the clock
 inline void Arise(Stepped& out, WishNow const& now, uint32_t at, uint32_t holdMs)
 {
     Wish& wish = out.wish;
@@ -771,8 +828,10 @@ inline void Arise(Stepped& out, WishNow const& now, uint32_t at, uint32_t holdMs
     wish.urgency = now.urgency;
     Heard& heard = HeardOf(wish);
     bool const rose = heard.said && wish.urgency > heard.heard;
-    bool const holdRuns = heard.holding && at - heard.heldAt < holdMs;
-    bool const recent = heard.said && at - heard.saidAt < holdMs;
+    bool const asks = AsksPerson(wish.kind);
+    bool const asked = asks && heard.said && heard.target == wish.target;
+    bool const holdRuns = heard.holding && (asks ? asked : at - heard.heldAt < holdMs);
+    bool const recent = asks ? asked : heard.said && at - heard.saidAt < holdMs;
     if (rose || (!holdRuns && !recent))
     {
         Say(out, at);
@@ -786,7 +845,8 @@ inline void Arise(Stepped& out, WishNow const& now, uint32_t at, uint32_t holdMs
 // held on wish_hold until the hold has passed (then said again; a blocking own need goes) or its urgency rose a step
 // (said again), going at once on wish_go, lapsed silently when its reason is gone; a group's choice reaches going only
 // on wish_go and lapses unanswered after a hold; going ends done at its act's end or its reason's; a dismissal ends
-// every wish. A blocking own need is held at most once per episode. O(1)
+// every wish. A blocking own need is held at most once per episode. A question to the person (AsksPerson) waits, said
+// or held, until its word or until its reason is gone. O(1)
 inline Stepped Step(Wish const& wish, Tick const& tick, Clocks const& clocks)
 {
     Clocks const bounded = Bounded(clocks);
@@ -850,7 +910,7 @@ inline Stepped Step(Wish const& wish, Tick const& tick, Clocks const& clocks)
             Detail::Say(out, now);
             return out;
         }
-        if (heard.holding && now - heard.heldAt < holdMs)
+        if (AsksPerson(next.kind) || (heard.holding && now - heard.heldAt < holdMs))
             return out;
         heard.holding = false;
         if (blocking)
@@ -861,7 +921,7 @@ inline Stepped Step(Wish const& wish, Tick const& tick, Clocks const& clocks)
     }
     if (cls == WishClass::GroupChoice)
     {
-        if (now - next.since >= holdMs)
+        if (!AsksPerson(next.kind) && now - next.since >= holdMs)
             Detail::Enter(next, WishState::Lapsed, now);
         return out;
     }

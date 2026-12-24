@@ -84,6 +84,14 @@ constexpr bool DropsHeld(Cause cause, bool enemyPlayer)
 // it: unavailable, nofight, left_alone, then the predicate (Refusal). `invalid target` and the attack door
 // (AttackAction::Attack) ask it and nothing beside it, so the door admits no unit the value drops in one state
 Cause InvalidCause(PlayerbotAI* botAI, Unit* target);
+// Whether the bot's DropMarks refuse the unit now. Every pick asks it: PossibleRefusal, the walk's judgement and the
+// quest executor's choice (an ordered unit is the predicate's to except)
+bool Marked(PlayerbotAI* botAI, Unit const* unit);
+// The bot leaves a unit it cannot reach (KE2e), until either has moved, the unit reaches it or the time ends. place:
+// the reason of its row (`engine mark`), "leave" or "clock"
+void LeaveUnreached(PlayerbotAI* botAI, Unit* unit, char const* place);
+// The leave-combat hook: LeaveUnreached for the creature whose reach mark made the core's clock end the fight
+void NoteClockEnd(PlayerbotAI* botAI);
 // The bot leaves the unit alone for lastMs (EngineRules::DropMarks): every pick, the attack door and `invalid target`
 // refuse it until then. For a module that knows the unit is no fight (mod-dungeon-clear: a creature nobody can reach)
 void LeaveAlone(PlayerbotAI* botAI, Unit* unit, std::uint32_t lastMs);

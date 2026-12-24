@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <span>
 #include <utility>
 #include <vector>
@@ -149,6 +150,56 @@ inline std::vector<QuestFields::Need> Opened(QuestIndex const& index, Ask const&
     return ask.safe ? QuestFields::SafeVisits(index, std::move(opened), ask.team, *ask.safe) : opened;
 }
 
+// The uses that waited for an item (QuestFields::Needs leaves them out) the log now expects as fetched: a need of the
+// quest whose item's need has no credit left, not in the log yet; each holder of `members` its own (0: the bot)
+inline std::vector<QuestFields::Need> Freed(QuestIndex const& index, Ask const& ask,
+                                            std::span<QuestFields::Need const> needs, std::uint32_t quest,
+                                            std::uint8_t members)
+{
+    std::vector<QuestFields::Need> freed;
+    QuestRecord const* record = index.Find(quest);
+    if (!record)
+        return freed;
+    for (std::uint32_t member = 0; member < (members ? QuestFields::MEMBER_BITS : 1); ++member)
+    {
+        std::uint8_t const holder = members ? static_cast<std::uint8_t>(1u << member) : 0;
+        if (members && !(members & holder))
+            continue;
+        auto const logged = [&needs, quest, holder](std::uint32_t objective)
+        {
+            return std::find_if(
+                needs.begin(), needs.end(), [quest, objective, holder](QuestFields::Need const& need)
+                { return need.quest == quest && need.objective == objective && (!holder || (need.members & holder)); });
+        };
+        QuestSlot slot;
+        slot.quest = quest;
+        bool fetched = false;
+        for (std::uint32_t at = 0; at < record->objectives.size(); ++at)
+        {
+            std::int32_t const item = record->objectives[at].poiIndex - POI_FIRST_ITEM;
+            auto const need = logged(at);
+            if (record->objectives[at].kind != ObjectiveKind::Item || item < 0 ||
+                item >= static_cast<std::int32_t>(slot.items.size()) || need == needs.end() || need->left)
+                continue;
+            slot.items[static_cast<std::size_t>(item)] = std::numeric_limits<std::uint16_t>::max();
+            fetched = true;
+        }
+        if (!fetched)
+            continue;
+        Ask const own = HolderAsk(ask, holder);
+        for (QuestFields::Need& need : QuestFields::Needs(index, std::span<QuestSlot const>(&slot, 1), own.team,
+                                                          own.pricing, own.groupSize, own.givenUp))
+            if (need.objective < ORDER_TAKE && QuestExec::ObjectiveAt(*record, need.objective).needs != POI_NONE &&
+                logged(need.objective) == needs.end())
+            {
+                need.members = holder;
+                freed.push_back(std::move(need));
+            }
+    }
+    QuestFields::MergeHolders(freed);
+    return ask.safe ? QuestFields::SafeVisits(index, std::move(freed), ask.team, *ask.safe) : freed;
+}
+
 }  // namespace Detail
 
 // The log after an order as the plan expects it: the expected credits off their needs, the pull of each quest worked
@@ -194,6 +245,8 @@ inline void Advance(QuestIndex const& index, Ask const& ask, Log& log, QuestOrde
     }
     for (auto const& [quest, members] : worked)
     {
+        std::vector<QuestFields::Need> const freed = Detail::Freed(index, ask, log.needs, quest, members);
+        log.needs.insert(log.needs.end(), freed.begin(), freed.end());
         QuestFields::Repull(log.needs, quest);
         std::uint8_t ready = 0;  // the holders whose credits of the quest are all expected
         for (std::uint32_t member = 0; member < QuestFields::MEMBER_BITS; ++member)

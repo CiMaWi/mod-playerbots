@@ -38,11 +38,15 @@ inline constexpr auto AssassinationRows = spec::Rows(
     spec::Renewal("hunger for blood", Subject::Self),
     spec::Cooldown("cold blood", spec::CooldownUse::Damage).When(spec::Combo(4)),
     // Envenom at four combo points (its action needs the bot's own Deadly Poison on the target), Rupture on a durable
-    // target (the action's 6 s life gate), Eviscerate as their link; no Expose Armor (KC.204)
-    spec::Spender("envenom").When(spec::Combo(4)), spec::Spender("rupture").When(spec::Combo(4)),
+    // target (12 s of life: `target lives for rupture`), Eviscerate as their link; no Expose Armor (KC.204)
+    spec::Spender("envenom").When(spec::Combo(4)),
+    spec::Spender("rupture").When(spec::Combo(4), spec::Trigger("target lives for rupture")),
     spec::Spender("eviscerate").When(spec::Combo(4)), FlurryAoeRow, FlurryBoostRow, RushRow, KnivesRow,
     // Mutilate and Backstab when the bot can pay (the cast gate), Sinister Strike at high energy as their link
-    spec::Builder("mutilate"), spec::Builder("backstab"), spec::Builder("sinister strike").When(spec::PowerAtLeast(60)),
+    spec::Builder("mutilate"), spec::Builder("backstab"),
+    // without Mutilate, Sinister Strike is the builder and waits for energy only in stealth, for the opener
+    spec::Builder("sinister strike").Requires(spec::NotKnows("mutilate")).When(spec::Lacks("stealth")),
+    spec::Builder("sinister strike").When(spec::PowerAtLeast(60)),
     // Filler
     FillerRows);
 

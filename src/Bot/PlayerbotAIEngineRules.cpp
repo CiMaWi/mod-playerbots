@@ -20,6 +20,7 @@
 #include "Creature.h"
 #include "EngineRules.h"
 #include "GameTime.h"
+#include "ItemUse.h"
 #include "Map.h"
 #include "MotionMaster.h"
 #include "NewRpgInfo.h"
@@ -49,7 +50,7 @@ bool HoldsChannel(PlayerbotAI* botAI, Player* bot, Spell const* channel)
     if (channel->GetSpellInfo()->Id == UpkeepNeeds::SPELL_TAME_BEAST)
         return !breaksOff;
     auto const* data = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    return Planner::QuestExec::HoldsUseChannel(data && data->usePending, true, breaksOff);
+    return Planner::QuestExec::HoldsUseChannel(data && data->usePending && ItemUse::Pending(bot), true, breaksOff);
 }
 
 // What holds the bot (step 3), the first that applies
@@ -255,6 +256,9 @@ void PlayerbotAI::AskEngineRules()
             break;
         }
         case EngineRules::Act::Leave:
+            // Remembered first (KE2e), so no pick chooses it again while neither moves
+            if (unit && decision.refusal == EngineRules::Refusal::Unreachable)
+                CombatTarget::LeaveUnreached(this, unit, "leave");
             Awareness::TakeFlight(this, Awareness::FlightCause::Unfightable);
             break;
         case EngineRules::Act::Drop:
