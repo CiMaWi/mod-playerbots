@@ -16,6 +16,7 @@
 #include "BotTravel.h"
 #include "DBCStores.h"
 #include "Event.h"
+#include "FoodActions.h"
 #include "GridTerrainData.h"
 #include "LastMovementValue.h"
 #include "Map.h"
@@ -440,7 +441,8 @@ MountRules::Verdict CheckMountStateAction::AskMountPolicy(Player* bot, Playerbot
     facts.onFoot = TravelKeepsOnFoot(botAI) ||
                    BankMail::VisitRunsOf(botAI->bankMail.visit, BankMail::VisitKind::Craft) ||
                    NewRpgDoFishAction::KeepsOnFoot(botAI, bot) || NewRpgOutdoorPvpAction::KeepsOnFoot(botAI) ||
-                   (Awareness::RecoverFactsOf(botAI, recover) && AwarenessRules::KeepsOnFoot(recover));
+                   (Awareness::RecoverFactsOf(botAI, recover) && AwarenessRules::KeepsOnFoot(recover)) ||
+                   RestToFullAction::HealsFirst(botAI, bot);  // CN24h: or a bot that heals first
     return MountRules::Policy(facts, wanted);
 }
 

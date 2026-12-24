@@ -203,6 +203,17 @@ constexpr bool RestGoesOn(bool resting, float health, float mana, bool dead, flo
     return !RestFull(health, mana) && (resting || health < lowHealth || (mana >= 0.0f && mana < lowMana));
 }
 
+// CN24h (CN.65): a bot that broke off twice at one spot heals first: from any health to full health, then it goes back.
+// It ends at full health or at death; mana is the rest to full's own matter (RestGoesOn)
+constexpr bool HealFirstGoesOn(bool healFirst, float health, bool dead)
+{
+    return healFirst && !dead && health < REST_FULL_PERCENT;
+}
+
+// CN24h: a rest with no meal gives the tick up, so the bot walks on; a bot that heals first sits until its health came
+// back by itself. Under water it does not sit: its breath runs out
+constexpr bool RestWaitsUnfed(bool healsFirst, bool underWater) { return healsFirst && !underWater; }
+
 // While it rests a bot takes a new piece only once that kind's meal has ended, and sits while a meal of a pool it
 // still fills runs: every hold ends with its meal, every new piece uses up an item, so every rest ends
 constexpr bool MealHolds(bool needHealth, bool needMana, bool eating, bool drinking)

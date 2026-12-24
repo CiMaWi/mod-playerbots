@@ -1159,6 +1159,65 @@ void DangerPredicate()
           "unhurt side, RemembersNode without the judgement)");
 }
 
+// Consolidation-4 CN24h (CN.65): a hurt bot that breaks off twice at one spot heals to full health before it goes back,
+// with food or without; a first danger end, another cause and a full bot ask no rest. `asked` false: the rule is out
+struct HealRun
+{
+    std::uint32_t seconds{0};  // held at the rest
+    float backAt{0.0f};        // the health it goes back with
+};
+
+HealRun HealsAfter(std::vector<SpotEnd> const& ends, float health, bool food, bool asked)
+{
+    constexpr float LOW_HEALTH = 45.0f;
+    bool healFirst = false;
+    for (SpotEnd const end : ends)
+        healFirst = healFirst || (asked && HealsFirst(end, health));
+    HealRun run;
+    bool resting = false;
+    for (; run.seconds < 1000; ++run.seconds, health = std::min(100.0f, health + (food ? 5.0f : 1.0f)))
+    {
+        // RestToFullTrigger::IsActive and RestToFullAction::Execute
+        healFirst = Upkeep::HealFirstGoesOn(healFirst, health, false);
+        resting = Upkeep::RestGoesOn(resting, health, -1.0f, false, LOW_HEALTH, 0.0f);
+        if (!(healFirst || resting) || !(food || Upkeep::RestWaitsUnfed(healFirst, false)))
+            break;
+    }
+    run.backAt = health;
+    return run;
+}
+
+void HealFirst()
+{
+    BotGoals goals;
+    BotSpot const camp{0, 100.0f, 100.0f};
+    BotSpot const near{0, 106.0f, 100.0f};
+    BotSpot const away{0, 111.0f, 100.0f};
+    auto const danger = [&goals](BotSpot const& at, std::uint64_t ms)
+    { return SpotEndOf(goals, OrderFail::Danger, false, at, 5, ms); };
+    SpotEnd const first = danger(camp, 1'000'000);
+    SpotEnd const second = danger(near, 1'040'000);
+    std::vector<SpotEnd> const twice{first, second};
+    bool heals = true;
+    for (bool const food : {true, false})
+        for (float const health : {46.0f, 60.0f, 99.0f})
+        {
+            HealRun const run = HealsAfter(twice, health, food, true);
+            heals = heals && run.seconds > 0 && run.backAt == 100.0f;
+            heals = heals && HealsAfter(twice, health, food, false).backAt == health;  // red without the rule
+        }
+    Check(heals,
+          "heal first: twice off within 10 yd, a hurt bot goes back at full health, fed or not (without the rule it "
+          "goes back as hurt as it left)");
+    Check(HealsAfter({first}, 60.0f, true, true).seconds == 0 && HealsAfter(twice, 100.0f, true, true).seconds == 0,
+          "heal first: a first danger end and a bot at full health wait for nothing");
+    Check(!HealsFirst(danger(BotSpot{0, 117.5f, 100.0f}, 1'080'000), 60.0f) && !HealsFirst(SpotEnd::Counted, 60.0f) &&
+              !HealsFirst(SpotEnd::Refused, 60.0f) && !NearSpot(camp, away),
+          "heal first: a danger beyond 10 yd, a counted end and a refused start ask no rest");
+    Check(!Upkeep::HealFirstGoesOn(true, 60.0f, true) && !Upkeep::RestWaitsUnfed(true, true),
+          "heal first: death ends it, and no bot sits it out under water");
+}
+
 // Planner-4 PW2: the spot of one danger lapses by game time, a chain of ends renews its stamp; each mutant is one
 // switch of LapseRun
 struct LapseMutant
@@ -4879,6 +4938,7 @@ int main()
     DangerEntries();
     DangerSpanLapse();
     DangerPredicate();
+    HealFirst();
     SetAside();
     RouteInPlace();
     GrindRules();

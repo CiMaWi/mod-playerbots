@@ -22,6 +22,7 @@
 #include "DungeonVisits.h"
 #include "DungeonWishRules.h"
 #include "FailedAttemptRules.h"
+#include "FoodActions.h"
 #include "FriendMgr.h"
 #include "GatherRules.h"
 #include "GoalInterface.h"
@@ -308,7 +309,7 @@ SpotAnswer AnswerSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goal
 }
 
 // Planner-3 PV3: after the node's memory: an end that counts goes to the count of ends in place, a refused start and
-// a same danger end the route's run with its key free, and the same danger asks a plan
+// a same danger end the route's run with its key free, and the same danger asks a plan and heals a hurt bot first
 void EndAtSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, GoalApply::SpotEnd end, uint64 log,
                uint32 now)
 {
@@ -323,6 +324,8 @@ void EndAtSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
     GoalApply::EndRunHere(goals);
     if (end == GoalApply::SpotEnd::SameDanger)
         botAI->planner.AskPlan(ASK_SITUATION);
+    if (GoalApply::HealsFirst(end, bot->GetHealthPct()))
+        RestToFullAction::HealFirst(botAI, bot);
 }
 }  // namespace
 

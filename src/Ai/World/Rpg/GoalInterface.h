@@ -35,6 +35,7 @@
 #include "SkillPathTypes.h"
 #include "StallNet.h"
 #include "StatusEndRules.h"
+#include "UpkeepRules.h"
 
 // WT16: the goals interface (3.12) and the rules for applying the planner's answers. Player-free, so the offline
 // selftest (tests/goal-apply-selftest.cpp) checks them; PlannerService.cpp applies them on the bot's map thread.
@@ -2243,6 +2244,13 @@ constexpr bool RemembersNode(SpotEnd end, bool judged)
 }
 
 constexpr bool EndsRunHere(SpotEnd end) { return end == SpotEnd::Refused || end == SpotEnd::SameDanger; }
+
+// CN24h (CN.65): a hurt bot at the same danger again heals to full health before it goes back; the spot and the quest
+// stay open and the book gets no entry
+constexpr bool HealsFirst(SpotEnd end, float healthPct)
+{
+    return end == SpotEnd::SameDanger && healthPct < Upkeep::REST_FULL_PERCENT;
+}
 
 // A Refused or SameDanger end (EndsRunHere): the route's run ends with its key free, so the idle step ends its goal
 // and a plan decides what comes next (the planner asks one); the count of ends in place starts anew

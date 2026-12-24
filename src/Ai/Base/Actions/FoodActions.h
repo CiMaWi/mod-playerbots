@@ -48,7 +48,8 @@ private:
 
 // NQ31 (NQ.19): a hurt bot eats and drinks to full before its order goes on, as it loots first. It starts the half
 // of the meal still missing (a drink first, as the base AI ordered them; both run together), then sits while a meal
-// of a pool it still fills runs. A bot with nothing to eat or drink goes on and regains as the game gives
+// of a pool it still fills runs. A bot with nothing to eat or drink goes on and regains as the game gives; one that
+// heals first (HealFirst) sits until its health is back
 class RestToFullAction : public Action
 {
 public:
@@ -56,6 +57,11 @@ public:
 
     bool Execute(Event event) override;
     bool isPossible() override;
+
+    // CN24h (CN.65): the bot heals to full health before its order goes on, whatever its health is now and with no food
+    // too. A food-cheat bot has no rest to full (UseFoodStrategy): nothing is asked of it
+    static void HealFirst(PlayerbotAI* botAI, Player* bot);
+    static bool HealsFirst(PlayerbotAI* botAI, Player* bot);
 
     // NQ31, AS15 (AS.57): the rest's meal step, one for the rest to full and awareness's `recover`: a drink when mana
     // is short and none runs, else food when health is short and none runs; true while a meal started or runs. AT2a:
