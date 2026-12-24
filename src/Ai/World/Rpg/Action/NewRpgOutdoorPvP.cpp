@@ -230,6 +230,17 @@ bool StandardIsDue(PlayerbotAI* botAI, Visit const& data, Objectives::AreaRow co
     return row.work == Objectives::Work::Plant && !data.single && !data.noStandard &&
            Objectives::StandardDue(Seen(botAI, row), static_cast<uint8>(botAI->GetBot()->GetTeamId()));
 }
+
+// The visit's point has become the side's. One that was so before the bot worked there is no result of its own
+void CountPoint(PlayerbotAI* botAI, Visit& data, Objectives::AreaRow const& row)
+{
+    if (data.point >= row.points.size() || !data.workedMs)
+        return;
+    data.workedMs = 0;
+    ++data.taken;
+    ++botAI->objectiveMemory.results;
+    Note(botAI->GetBot(), data, "taken", row.points[data.point].word, data.taken);
+}
 }  // namespace
 
 bool NewRpgOutdoorPvpAction::Execute(Event /*event*/)
@@ -282,15 +293,7 @@ bool NewRpgOutdoorPvpAction::Execute(Event /*event*/)
             RpgStatus::End(botAI, verdict.outcome, {.word = verdict.word});
             return true;
         case Objectives::Step::Next:
-            // A point that was the side's before the bot worked there is no result of its own. Counted
-            // before the wait below, which can end the point for the standard
-            if (data.workedMs)
-            {
-                data.workedMs = 0;
-                ++data.taken;
-                ++botAI->objectiveMemory.results;
-                Note(bot, data, "taken", row.points[data.point].word, data.taken);
-            }
+            CountPoint(botAI, data, row);
             // The bar is read live, whether both points are held only from the board: a visit that went on by the old
             // board would leave without the standard
             if (row.work == Objectives::Work::Plant)
@@ -795,6 +798,9 @@ Objectives::StandardVerdict NewRpgOutdoorPvpAction::WatchStandard(PlayerbotAI* b
     Objectives::StandardVerdict const verdict = Objectives::JudgeStandard(facts);
     if (static_cast<uint8>(verdict.step) != data.standard)
     {
+        // Due means that both points are held: the board may say so before the visit has read the bar of its own
+        if (verdict.step == Objectives::StandardStep::Fetch)
+            CountPoint(botAI, data, row);
         data.standard = static_cast<uint8>(verdict.step);
         data.setOutMs = now;
         data.giverMs = 0;
