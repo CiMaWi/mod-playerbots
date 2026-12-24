@@ -187,8 +187,9 @@ EnchantPieces::Worn EnchantPieces::Read(Player* bot, SpellInfo const* info, uint
         {
             bool const ranged = proto->IsRangedWeapon();
             if (piece.piece.present)
-                piece.piece.presentScore = scorer->CalculateEnchant(piece.piece.present, proto->Delay, ranged);
-            piece.piece.score = scorer->CalculateEnchant(enchantId, proto->Delay, ranged);
+                piece.piece.presentScore =
+                    scorer->CalculateEnchantOver(piece.piece.present, piece.piece.present, proto->Delay, ranged);
+            piece.piece.score = scorer->CalculateEnchantOver(enchantId, piece.piece.present, proto->Delay, ranged);
         }
         worn.pieces.push_back(piece);
         worn.items.push_back(item);

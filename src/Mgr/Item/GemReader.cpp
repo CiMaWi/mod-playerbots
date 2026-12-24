@@ -94,6 +94,12 @@ GemRules::Gem GemOf(ItemTemplate const* proto, uint32 enchantId, StatsWeightCalc
     gem.entry = proto->ItemId;
     gem.enchant = enchantId;
     gem.colour = static_cast<uint8>(properties->color);
+    if (calculator && calculator->PenetrationGoal() > 0.0f)
+    {
+        gem.goalPoints = calculator->PenetrationOf(enchantId);
+        gem.goalWorth = calculator->PenetrationWorth();
+        gem.goalRoom = calculator->GemPenetrationRoom();
+    }
     gem.score = calculator ? calculator->CalculateEnchant(enchantId) : 0.0f;
     gem.unique = proto->HasFlag(ITEM_FLAG_UNIQUE_EQUIPPABLE);
     if (ItemLimitCategoryEntry const* limit =

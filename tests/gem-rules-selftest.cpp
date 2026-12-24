@@ -599,6 +599,26 @@ Draw RandomDraw(std::mt19937& rng)
     for (Gem const& g : d.cands)
         if (g.unique && rng() % 4 == 0)
             d.body.uniques.push_back(g.entry);
+
+    // Every other draw has a stat with a goal over the set (arena ladder VL24)
+    if (rng() % 2)
+    {
+        float const room = static_cast<float>(rng() % 90);
+        d.body.goalPoints = static_cast<float>(rng() % 100);
+        auto const give = [room](Gem& g)
+        {
+            if (!g.entry || g.colour == META || g.entry % 3)
+                return;
+            g.goalPoints = static_cast<float>(5 + g.entry * 7 % 21);
+            g.goalWorth = 1.25f;
+            g.goalRoom = room;
+            g.score += g.goalPoints * g.goalWorth;
+        };
+        for (Gem& g : d.cands)
+            give(g);
+        for (Gem& g : d.piece.gem)
+            give(g);
+    }
     return d;
 }
 
@@ -639,6 +659,39 @@ int main(int argc, char** argv)
                 factorySame, factoryDiffer);
     for (auto const& [reason, n] : differReasons)
         std::printf("  differ %3d: %s\n", n, reason.c_str());
+
+    // (g) a stat with a goal over the set (arena ladder VL24): the gems fill what the gear lacks and stop there
+    for (float const room : {0.0f, 25.0f, 60.0f, 1000.0f})
+    {
+        Gem plain;
+        plain.entry = 1;
+        plain.colour = BLUE;
+        plain.score = 20.0f;
+        Gem goal = plain;
+        goal.entry = 2;
+        goal.goalPoints = 25.0f;
+        goal.goalWorth = 1.25f;
+        goal.goalRoom = room;
+        goal.score = goal.goalPoints * goal.goalWorth;
+        std::vector<GemRules::SetPiece> set(4);
+        for (GemRules::SetPiece& at : set)
+        {
+            at.piece.socket = {BLUE, BLUE, 0};
+            at.candidates = {plain, goal};
+        }
+        auto const nothing = [](std::size_t, GemRules::Pick const&) {};
+        GemRules::GemSet(set, [](std::size_t) {}, nothing);
+        int taken = 0;
+        for (GemRules::SetPiece const& at : set)
+            for (Gem const& g : at.piece.gem)
+                taken += g.entry == 2;
+        // 60: a third gem would add 10 of its 25 points, worth less than the plain one
+        int const want = room == 0.0f ? 0 : room == 25.0f ? 1 : room == 60.0f ? 2 : 8;
+        Check(taken == want, "goal gems with room " + std::to_string(room) + ": " + std::to_string(taken));
+        GemRules::GemSet(
+            set, [](std::size_t) {},
+            [](std::size_t, GemRules::Pick const& pick) { Check(!pick.Any(), "a set at its goal stays as it is"); });
+    }
 
     // (f) a bare set gemmed as a whole (arena ladder VL21, a granted PvP set): every socket filled, the meta gem on,
     // the caps kept over the set, and a second pass loses nothing
