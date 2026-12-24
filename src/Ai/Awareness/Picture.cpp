@@ -468,7 +468,7 @@ double WorthNow(PlayerbotAI* botAI)
 
 namespace
 {
-void FillSelf(PlayerbotAI* botAI, Player* bot, AwarenessRules::Self& self)
+void FillSelf(PlayerbotAI const* botAI, Player* bot, AwarenessRules::Self& self)
 {
     self.guid = bot->GetGUID().GetRawValue();
     self.x = bot->GetPositionX();
@@ -490,8 +490,8 @@ void FillSelf(PlayerbotAI* botAI, Player* bot, AwarenessRules::Self& self)
 }
 
 // The picture itself, what Fill and the scene's Snapshot share: the self, the one grid visit, the links and the line
-// of sight of the kept units
-void Build(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs, std::vector<std::uint32_t>* dead)
+// of sight of the kept units. The bot's AI is const: a scene leaves the bot's memory (HiddenMemory) as it is
+void Build(PlayerbotAI const* botAI, Player* bot, Store& store, std::uint32_t nowMs, std::vector<std::uint32_t>* dead)
 {
     Picture& picture = store.picture;
     picture = Picture{};
@@ -518,7 +518,6 @@ void Fill(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs, st
     auto const started = std::chrono::steady_clock::now();
 
     Build(botAI, bot, store, nowMs, dead);
-    // Not in Build: a scene's Snapshot leaves the bot's memory as it is
     for (std::size_t i = 0; botAI && i < store.picture.count; ++i)
         if (store.picture.units[i].type == UnitType::Player)
             if (Unit* const unit = ObjectAccessor::GetUnit(*bot, ObjectGuid(store.picture.units[i].guid)))
@@ -599,7 +598,7 @@ bool Answers(Player const* bot, Creature const* caller, Creature const* callee)
            AnswersUnsighted(caller, callee, bot, Hidden(bot));
 }
 
-void Snapshot(PlayerbotAI* botAI, Player* subject, Store& into)
+void Snapshot(PlayerbotAI const* botAI, Player* subject, Store& into)
 {
     if (!subject || !subject->IsInWorld())
     {

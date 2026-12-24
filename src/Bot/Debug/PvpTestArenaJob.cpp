@@ -962,6 +962,12 @@ void PvpTestArenaJob::UpdateMonitor(bool slowTick)
         _result.FightMs = _fightStarted ? _totalMs - _fightStartMs : 0;
         arena->EndBattleground(PVP_TEAM_NEUTRAL);
         CaptureScores(arena);
+        if (std::string const absent = NeverEntered(); !absent.empty())
+        {
+            Fail(Acore::StringFormat("{} never entered the match", absent));
+            return;
+        }
+
         EnterStage(Stage::TearDown);
     }
 }
