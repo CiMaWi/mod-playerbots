@@ -55,8 +55,7 @@ struct DeadMemo
     AwarenessRules::DeadReason healerReason = AwarenessRules::DeadReason::None;
     bool graveWithoutHealer = false;  // a search at the grave found no healer (GraveFacts::searched)
     AwarenessRules::DeadStep last;
-    std::uint32_t lastMs = 0;         // 0: no step yet
-    std::uint32_t holdRecheckMs = 0;  // world PvP's recheck while it holds the ghost (playerHold Wait)
+    std::uint32_t lastMs = 0;  // 0: no step yet
     AwarenessRules::DeadFacts facts;
     AwarenessRules::WalkWatch walk;  // AW33b: the walk under way and its window (WalkStalled)
     // PB15a: the way of the walk's last order and the target it was ordered to (NoteWalkWay; empty: none)
@@ -97,11 +96,20 @@ struct WalkStart
     float walked = 0.0f;
 };
 
-// AW38b: a leaving under way (INTERFACE.md §3.6): begun by a Leave of a bot that is not sick, ended by its Done and
-// by a death. The walk's place is searched once (FindLeavePlace); the counts are the step's (LeaveStepFacts)
+// AW38b: a leaving under way (INTERFACE.md §3.6): begun by a Leave of a bot that is not sick, or because of a player
+// (BeginPlayerLeaving), ended by its Done and by a death. The walk's place is searched once per walk (FindLeavePlace);
+// the counts are the step's (LeaveStepFacts)
 struct Leaving
 {
     bool active = false;
+    AwarenessRules::LeaveCause cause = AwarenessRules::LeaveCause::Ground;
+    // World PvP WP61: it rose near a player it keeps away from; it walks first and recovers after (RecoverFactsOf)
+    bool fromRise = false;
+    // When and where from: the rise, or the moment and the place the bot gave up
+    std::uint32_t startMs = 0;
+    std::uint32_t originMap = 0;
+    float originX = 0.0f;
+    float originY = 0.0f;
     bool searched = false;
     bool placeFound = false;
     std::uint32_t placeMap = 0;
@@ -109,6 +117,12 @@ struct Leaving
     float placeY = 0.0f;
     float placeZ = 0.0f;
     bool walkBegun = false;
+    // World PvP WP68: the place of the walk before this one, when the bot is under way because of a player and was not
+    // clear at its end, and the walks that failed
+    bool walkedBefore = false;
+    float beforeX = 0.0f;
+    float beforeY = 0.0f;
+    std::uint32_t walksFailed = 0;
     std::uint32_t hearthTries = 0;
     std::uint32_t waitStartMs = 0;
     AwarenessRules::LeaveAct lastAct = AwarenessRules::LeaveAct::Yield;

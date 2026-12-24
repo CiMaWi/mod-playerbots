@@ -19,6 +19,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "GroupClaimsBot.h"
+#include "HiddenMemory.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
 #include "Spell.h"
@@ -421,12 +422,13 @@ bool IdleCreature(PlayerbotAI* botAI, Unit* unit, Unit* target, Unit* at)
 class ChainReach
 {
 public:
-    ChainReach(AreaRules::Shape const& shape, Unit* first, std::list<WorldObject*> const& objects)
+    ChainReach(Player* bot, AreaRules::Shape const& shape, Unit* first, std::list<WorldObject*> const& objects)
     {
         for (WorldObject* const object : objects)
         {
             Unit* const unit = object->ToUnit();
-            if (!unit || unit == first)
+            // A jump over a unit the bot does not see would tell of it
+            if (!unit || unit == first || !HiddenMemory::Perceives(bot, unit))
                 continue;
             units.push_back(unit);
             links.push_back({AreaPointOf(unit), unit->GetObjectSize()});
@@ -552,7 +554,8 @@ std::uint8_t HeldInCastArea(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit
         if (!heldAsked && !idleAsked)
             break;
         Unit* const unit = object->ToUnit();
-        if (!unit || !unit->IsAlive())
+        // A refusal for a unit the bot does not see would tell of it
+        if (!unit || !HiddenMemory::Perceives(bot, unit) || !unit->IsAlive())
             continue;
         bool const held = heldAsked && CombatTarget::BreakableControl(botAI, unit);
         bool const idle = idleAsked && IdleCreature(botAI, unit, target, at);
@@ -568,7 +571,7 @@ std::uint8_t HeldInCastArea(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit
             if (!at)
                 continue;
             if (!reach)
-                reach.emplace(shape, at, objects);
+                reach.emplace(bot, shape, at, objects);
             if (!reach->Hits(unit))
                 continue;
         }

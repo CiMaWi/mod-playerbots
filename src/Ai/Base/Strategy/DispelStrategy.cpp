@@ -12,7 +12,7 @@
 #include "BotTactics.h"
 #include "CcState.h"
 #include "ControlAuras.h"
-#include "FocusState.h"
+#include "FocusBasics.h"
 #include "Group.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -20,6 +20,7 @@
 #include "ReachRule.h"
 #include "Spell.h"
 #include "SpellInfo.h"
+#include "Steering.h"
 #include "Timer.h"
 
 namespace
@@ -38,7 +39,7 @@ void CcRefreshDispelPick(PlayerbotAI* botAI, CcBotState& state, uint32 nowMs)
     state.DispelAuraSpell = 0;
     state.DispelSpell = nullptr;
     Player* const bot = botAI->GetBot();
-    if (!bot->IsAlive() || bot->IsNonMeleeSpellCast(false) || bot->HasUnitState(UNIT_STATE_CONTROLLED) ||
+    if (!bot->IsAlive() || bot->IsNonMeleeSpellCast(false, false, true) || bot->HasUnitState(UNIT_STATE_CONTROLLED) ||
         !botAI->GetTactics().TacticActive(TacticId::Dispel))
         return;
 
@@ -84,7 +85,7 @@ void CcRefreshDispelPick(PlayerbotAI* botAI, CcBotState& state, uint32 nowMs)
                             }
                         });
         if (!CcDispelBetter(candidate, best) ||
-            (unit != bot && (!bot->IsWithinDistInMap(unit, CcDispelRangeYards) || !bot->IsWithinLOSInMap(unit))))
+            (unit != bot && (!bot->IsWithinDistInMap(unit, CcDispelRangeYards) || !Steering::SeesToAct(bot, unit))))
             return;
 
         best = candidate;
@@ -101,7 +102,7 @@ void CcRefreshDispelPick(PlayerbotAI* botAI, CcBotState& state, uint32 nowMs)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (member && member != bot && ReachRule::InReach(bot, member) && member->IsAlive() && member->IsInMap(bot))
+        if (member && member != bot && ReachRule::InReach(bot, member) && member->IsAlive())
             offer(member, false);
     }
 }
@@ -115,7 +116,8 @@ Unit* CcDispelPick(PlayerbotAI* botAI)
 
     CcBotState& state = botAI->GetTactics().GetCcState();
     uint32 const nowMs = getMSTime();
-    if (!FocusBefore(nowMs, state.DispelUntilMs))
+    // 0: none picked yet; to FocusBefore it lies ahead once the server has run for 24.9 days
+    if (!state.DispelUntilMs || !FocusBefore(nowMs, state.DispelUntilMs))
         CcRefreshDispelPick(botAI, state, nowMs);
 
     if (state.DispelTarget.IsEmpty())

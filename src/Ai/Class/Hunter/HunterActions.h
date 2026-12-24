@@ -178,6 +178,28 @@ public:
         BuffOnMainTankAction(botAI, "misdirection", true) {}
 };
 
+// The pet frees its master or, "on party", a member from roots and snares
+class CastMastersCallAction : public CastBuffSpellAction
+{
+public:
+    CastMastersCallAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "master's call") {}
+
+    bool isUseful() override;
+};
+
+class CastMastersCallOnPartyAction : public CastMastersCallAction, public PartyMemberActionNameSupport
+{
+public:
+    CastMastersCallOnPartyAction(PlayerbotAI* botAI)
+        : CastMastersCallAction(botAI), PartyMemberActionNameSupport("master's call")
+    {
+    }
+
+    Value<Unit*>* GetTargetValue() override { return context->GetValue<Unit*>("party member snared target"); }
+    std::string const GetTargetName() override { return "party member snared target"; }
+    std::string const& getName() override { return PartyMemberActionNameSupport::getName(); }
+};
+
 class CastFeignDeathAction : public CastBuffSpellAction
 {
 public:

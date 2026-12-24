@@ -445,6 +445,7 @@ public:
     RandomTrigger(PlayerbotAI* botAI, std::string const name, int32 probability = 7);
 
     bool IsActive() override;
+    bool IsCheckedSeldom() const override { return true; }
 
 protected:
     int32 probability;
@@ -941,7 +942,8 @@ public:
     bool IsActive() override;
 };
 
-// AW38b: a rise the leaving has not judged yet (awareness INTERFACE.md §3.6). Constant time: one flag of the store
+// AW38b: a rise the leaving has not judged yet (awareness INTERFACE.md §3.6). Constant time: one flag of the store. Or
+// the bot has a reason to give its place up because of a player (WorldPvp::PlaceDue, WP68)
 class LeavingTrigger : public Trigger
 {
 public:

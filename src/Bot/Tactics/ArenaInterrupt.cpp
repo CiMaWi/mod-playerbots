@@ -15,7 +15,7 @@
 #include "Battleground.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
-#include "FocusState.h"
+#include "FocusTargetState.h"
 #include "Log.h"
 #include "NaturalReaction.h"
 #include "PerfMonitor.h"
@@ -507,14 +507,6 @@ bool BotTactics::DecideInterrupt(Unit* enemy)
         slot->SpellId = bar.Info->Id;
         slot->StartMs = startMs;
         slot->CastMs = bar.CastMs;
-        // 13e-decide (Interrupt.SeeCancelLag): the bar's end reaches the bot with its reaction delay
-        if (config.TacticInterrupt.SeeCancelLag)
-        {
-            ReactionParams const& reaction = config.NaturalReaction;
-            slot->SeeLagMs = ArenaInterrupt::HoldReactionMs(botSkill.GetReactionState(), botSkill.GetReactionTypes(),
-                                                            ReactionEase::Common, reaction.PingMs + reaction.DisplayMs,
-                                                            reaction.MinMs);
-        }
         uint64 const hash = ReactionEventHash(bot->GetGUID().GetCounter(),
                                               static_cast<uint8>(SkillNoticeCategory::Interrupt), startMs) ^
                             enemyGuid;
@@ -618,7 +610,7 @@ bool BotTactics::DecideInterrupt(Unit* enemy)
                   hold.FriendHpPct, hold.FriendLossPctPerS, decision.Hold.ProjectedHpPct, decision.Hold.HpHigh,
                   decision.Hold.Need, hold.RecentCastHeal ? 1 : 0, hold.InstantCover ? 1 : 0, hold.HealCastMs,
                   hold.ReactionMs, decision.Hold.Reachable ? 1 : 0, decision.Hold.Motivation, hold.HeldMs,
-                  hold.Expired ? 1 : 0, focusState && focusState->Target.Is(enemy->GetGUID()) ? 1 : 0);
+                  hold.Expired ? 1 : 0, focusTarget && focusTarget->Is(enemy->GetGUID()) ? 1 : 0);
     }
 
     slot->SeenMs = nowMs;

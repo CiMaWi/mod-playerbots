@@ -46,7 +46,7 @@
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
 #include "ReachCounter.h"
-#include "PvpGearMgr.h"
+#include "PvpTestShop.h"
 #include "PvpTestUtil.h"
 #include "RandomPlayerbotMgr.h"
 #include "SharedDefines.h"
@@ -713,7 +713,7 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
     // G6b: the fixed attributes read the first roll (0 = the skill while growth is off)
     botAI->SetPvpSkill(skill, BotProfileMgr::instance().FirstRoll(low));
     // Loadouts WLO7: on a test server a ladder bot's PvP set is granted into the store (after LoadoutStore::LoadFor)
-    PvpGearMgr::Instance().OnBotLogin(bot);
+    PvpTestShop::Instance().OnBotLogin(bot);
     // LC18e: the login's zone is a visit (the login's own zone entry ran before the bot had its AI)
     BotRecordMgr::Instance().OnZoneEnter(bot, bot->GetZoneId(), bot->GetAreaId());
 

@@ -11,8 +11,10 @@
 #include <optional>
 
 #include "AiObjectContext.h"
+#include "AmmoFit.h"
 #include "AoeValues.h"
 #include "AttackersValue.h"
+#include "BotEvents.h"
 #include "BotRpgState.h"
 #include "BotTactics.h"
 #include "CastBreakRules.h"
@@ -24,6 +26,7 @@
 #include "CombatRecord.h"
 #include "CombatTarget.h"
 #include "DBCStores.h"
+#include "EnemyPicture.h"
 #include "Item.h"
 #include "Log.h"
 #include "ObjectMgr.h"
@@ -171,18 +174,8 @@ static bool HasAmmo(Player* bot)
         case ITEM_SUBCLASS_WEAPON_GUN:
         case ITEM_SUBCLASS_WEAPON_BOW:
         case ITEM_SUBCLASS_WEAPON_CROSSBOW:
-        {
-            uint32 const ammo = bot->GetUInt32Value(PLAYER_AMMO_ID);
-            if (!ammo)
-                return bot->HasAura(46699);  // Requires No Ammo
-
-            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(ammo);
-            if (!proto || proto->Class != ITEM_CLASS_PROJECTILE)
-                return false;
-
-            uint32 const fits = subClass == ITEM_SUBCLASS_WEAPON_GUN ? ITEM_SUBCLASS_BULLET : ITEM_SUBCLASS_ARROW;
-            return proto->SubClass == fits && bot->HasItemCount(ammo);
-        }
+            return AmmoFit::Selected(bot, weapon->GetTemplate()) ||
+                   (!bot->GetUInt32Value(PLAYER_AMMO_ID) && bot->HasAura(46699));  // Requires No Ammo
         default:
             return true;
     }
@@ -524,6 +517,14 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
             // Otherwise, allow Deep Freeze even if immune
         }
 
+        // VM: a shield the bot has seen on an enemy player reflects, deflects or takes up this spell: for its few
+        // seconds the engine goes on to what works, another target among it
+        if (target != bot && EnemyPicture::TurnsAway(this, target, spellInfo))
+        {
+            castRefusal = CombatTally::CastRefusal::Target;
+            return false;
+        }
+
         // A spell with no unit aim still reaches the others around it
         if (spellInfo->NeedsExplicitUnitTarget() && CombatTarget::EvadesSpell(bot, target, spellInfo))
         {
@@ -748,7 +749,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, float x, float y, float z, bool c
     }
 }
 
-bool PlayerbotAI::OpenerFirst(uint32 spellId) const
+bool PlayerbotAI::OpenerFirst(uint32 spellId)
 {
     if (!bot->IsClass(CLASS_ROGUE) || !bot->HasStealthAura())
         return false;
@@ -757,9 +758,14 @@ bool PlayerbotAI::OpenerFirst(uint32 spellId) const
     if (!target || !target->IsPlayer() || !target->IsAlive() || !bot->IsValidAttackTarget(target) || !info ||
         info->HasAttribute(SPELL_ATTR0_ONLY_STEALTHED) || info->HasAttribute(SPELL_ATTR1_ALLOW_WHILE_STEALTHED))
         return false;
-    return aiObjectContext->GetValue<rogue::OpeningHold>("opening hold")
-        ->RefGet()
-        .Waits(bot->IsWithinMeleeRange(target), bot->GetPower(POWER_ENERGY), getMSTime());
+    bool const inReach = bot->IsWithinMeleeRange(target);
+    bool const waits = aiObjectContext->GetValue<rogue::OpeningHold>("opening hold")
+                           ->RefGet()
+                           .Waits(inReach, bot->GetPower(POWER_ENERGY), getMSTime());
+    // In reach the wait is a matter of seconds, and nothing tells the bot of its end
+    if (waits && inReach)
+        LookAgainIn(BotEvents::STEP_CHECK_MS);
+    return waits;
 }
 
 bool PlayerbotAI::LeftOutSpell(uint32 spellId) const

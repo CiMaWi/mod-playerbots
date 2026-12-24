@@ -497,7 +497,7 @@ bool IccSindragosaFrostBeaconAction::TryDropTombFlares(Unit const* boss)
     if (!flare)
         return false;
 
-    if (bot->IsNonMeleeSpellCast(false))
+    if (bot->IsNonMeleeSpellCast(false, false, true))
         return false;
     if (bot->CanUseItem(flare) != EQUIP_ERR_OK)
         return false;

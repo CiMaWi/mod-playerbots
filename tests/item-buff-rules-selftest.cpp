@@ -674,6 +674,8 @@ PoisonKind PoisonKindOfEntry(std::uint32_t entry)
         return PoisonKind::Deadly;
     if (name.find("Crippling Poison") != std::string::npos)
         return PoisonKind::Slowing;
+    if (name.find("Wound Poison") != std::string::npos)
+        return PoisonKind::Wounding;
     return PoisonKind::None;
 }
 
@@ -897,6 +899,42 @@ void CoatCases()
               mainOver(duelist, PoisonKind::Deadly) == BuffReason::Coated,
           "coat: the last slowing poison stays on");
     threeKinds.list[0].count = 2;
+
+    // The wounding poison: the main hand's against players, the off hand's of a rogue who lives by the stacks
+    Holding fourKinds = Hold({3775, 43231, 43233, 43235});
+    for (UsableEntry& entry : fourKinds.list)
+    {
+        entry.kind = Kind::Coating;
+        entry.count = 2;
+        entry.rank = Rec(entry.item.entry).itemLevel;
+    }
+    BuffBot swordsHunt = swords;
+    swordsHunt.slows = false;
+    Check(CoatEntry(Coat(swords, fourKinds, rogueSword), fourKinds) == 43235 &&
+              CoatEntry(Coat(swords, fourKinds, rogueSword, true), fourKinds) == 3775 &&
+              CoatEntry(Coat(duelist, fourKinds, rogueSword), fourKinds) == 43233 &&
+              CoatEntry(Coat(duelist, fourKinds, rogueSword, true), fourKinds) == 43235,
+          "coat: against players the wounding poison on the main hand, beside the stacks on the off hand");
+    Check(CoatEntry(Coat(swordsHunt, fourKinds, rogueSword), fourKinds) == 43231 &&
+              CoatEntry(Coat(swordsHunt, fourKinds, rogueSword, true), fourKinds) == 43233 &&
+              CoatEntry(Coat(hunter, fourKinds, rogueSword), fourKinds) == 43231,
+          "coat: no wounding poison against creatures");
+    auto const wounds = [&](BuffBot const& bot, bool offHand, PoisonKind kind)
+    {
+        std::vector<PoisonKind> kinds;
+        for (UsableEntry const& entry : fourKinds.list)
+            kinds.push_back(PoisonKindOfEntry(entry.item.entry));
+        return PickCoating(bot, fourKinds.list, fourKinds.records, {}, worn, offHand, kinds, kind).reason !=
+               BuffReason::Coated;
+    };
+    Check(wounds(swords, false, PoisonKind::Instant) && !wounds(swords, false, PoisonKind::Wounding) &&
+              !wounds(swords, true, PoisonKind::Slowing) && wounds(duelist, true, PoisonKind::Slowing) &&
+              !wounds(duelist, true, PoisonKind::Wounding) && !wounds(duelist, false, PoisonKind::Deadly) &&
+              wounds(swordsHunt, false, PoisonKind::Wounding),
+          "coat: the wounding poison takes its hand over and leaves it with the players");
+    fourKinds.list[3].count = 0;
+    Check(!wounds(swords, false, PoisonKind::Wounding) && !wounds(duelist, true, PoisonKind::Wounding),
+          "coat: the last wounding poison stays on");
     poisons.list[0].count = 0;
     Check(CoatEntry(Coat(rogue, poisons, rogueSword), poisons) == 43233,
           "coat: the deadly poison fills the main hand when the instant is used up");

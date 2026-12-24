@@ -106,10 +106,17 @@ public:
     }
 };
 
+// The warlock looks for a missing stone every few seconds: the preparation of an arena lasts half a minute or a minute,
+// and the gates take away the stone it brought (the trigger's own 30 seconds let that time pass)
 class WarlockConjuredItemTrigger : public ItemCountTrigger
 {
 public:
-    WarlockConjuredItemTrigger(PlayerbotAI* botAI, std::string const item) : ItemCountTrigger(botAI, item, 1) {}
+    static constexpr int32 INTERVAL_MS = 3 * IN_MILLISECONDS;
+
+    WarlockConjuredItemTrigger(PlayerbotAI* botAI, std::string const item)
+        : ItemCountTrigger(botAI, item, 1, INTERVAL_MS)
+    {
+    }
     bool IsActive() override;
 };
 

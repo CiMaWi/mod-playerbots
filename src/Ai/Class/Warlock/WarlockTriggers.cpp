@@ -166,6 +166,7 @@ static WarlockPetRule::Pet WantedPet(PlayerbotAI* botAI)
                 : botAI->HasStrategy("destro", BOT_STATE_COMBAT) ? WarlockPetRule::Tab::Destruction
                                                                  : WarlockPetRule::Tab::Demonology;
     facts.grouped = bot->GetGroup() != nullptr;
+    facts.amongPlayers = bot->InBattleground();
     for (WarlockPetDef const& pd : pets)
         facts.knows[static_cast<size_t>(pd.kind)] = bot->HasSpell(pd.spellId);
     return WarlockPetRule::PetFor(facts);

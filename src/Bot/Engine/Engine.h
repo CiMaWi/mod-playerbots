@@ -7,17 +7,19 @@
 #ifndef PLAYERBOTS_ENGINE_H
 #define PLAYERBOTS_ENGINE_H
 
+#include <array>
+#include <atomic>
+#include <map>
+#include <unordered_map>
+#include <vector>
+
+#include "EnginePace.h"
 #include "Multiplier.h"
 #include "PlayerbotAIAware.h"
 #include "Queue.h"
 #include "Strategy.h"
 #include "Trigger.h"
 #include "TriggerPass.h"
-#include <array>
-#include <atomic>
-#include <map>
-#include <unordered_map>
-#include <vector>
 
 class Action;
 class ActionNode;
@@ -121,16 +123,21 @@ private:
 protected:
     void LogAction(char const* format, ...);
     bool MultiplyAndPush(std::vector<NextAction> const& actions, float forceRelevance, bool skipPrerequisites,
-                         Event const& event, char const* pushType);
+                         Event const& event, char const* pushType, uint8 marks = PacePass::MARK_NONE);
     void Reset();
     void ProcessTriggers(bool minimal) { ProcessTriggers(triggers, triggerLists, minimal); }
     // One list of trigger nodes with the walks kept for it (the reaction engine also asks its cast reactions, CF.81)
     void ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::Lists& lists, bool minimal);
-    void PushAgain(ActionNode* actionNode, float relevance, Event event);
+    void PushAgain(ActionNode* actionNode, float relevance, Event event, uint8 marks);
     virtual Action* InitializeAction(ActionNode* actionNode);
     virtual bool ListenAndExecute(Action* action, Event event);
 
+    // Queues the first row that stepped back in this pass again, to be asked next; false without one. above: the
+    // relevance it has to outrank
+    bool QueueHeld(EnginePass& pass, float above = 0.0f);
+
     Queue queue;
+    EnginePace pace;
     std::vector<TriggerNode*> triggers;
     std::vector<Multiplier*> multipliers;
     AiObjectContext* aiObjectContext;

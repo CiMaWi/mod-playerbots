@@ -23,7 +23,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
-#include "PvpGearMgr.h"
+#include "PvpTestShop.h"
 #include "RandomPlayerbotMgr.h"
 #include "StringConvert.h"
 #include "StringFormat.h"
@@ -116,13 +116,13 @@ char const* RestoreTalents(Player* copy, std::string const& ownTalents, bool tal
 // The loadout the bot wears in a match (a copy's: the template's), as a count and a hash of the item entries
 std::string LoadoutSummary(uint32 guid)
 {
-    PvpGearMgr::Loadout const* loadout = PvpGearMgr::Instance().Find(guid);
+    PvpTestShop::Loadout const* loadout = PvpTestShop::Instance().Find(guid);
     if (!loadout)
         return "none";
 
     uint32 items = 0;
     uint64 hash = 1469598103934665603ULL;
-    for (PvpGearMgr::LoadoutSlot const& slot : *loadout)
+    for (PvpTestShop::LoadoutSlot const& slot : *loadout)
     {
         if (slot.Item)
             ++items;
@@ -191,7 +191,7 @@ bool LabCopyMgr::Pin(Player* templatePlayer, Player* copy, std::string& error, s
         record.TalentsChanged = true;
     }
 
-    bool const loadout = PvpGearMgr::Instance().PinLoadout(copyGuid, templateGuid);
+    bool const loadout = PvpTestShop::Instance().PinLoadout(copyGuid, templateGuid);
     // The template's guid draws the attributes and the gate in SetPvpSkill, with the template's skill
     copyAI->GetTactics().SetAttributeTemplate(templateGuid);
     copyAI->SetPvpSkill(templateAI->GetPvpSkill(), templateAI->GetPvpSkillFirstRoll());
@@ -220,7 +220,7 @@ bool LabCopyMgr::Unpin(uint32 copyGuid, std::string& error, std::string& detail)
         return false;
     }
 
-    PvpGearMgr::Instance().UnpinLoadout(copyGuid);
+    PvpTestShop::Instance().UnpinLoadout(copyGuid);
     Player* copy = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(copyGuid));
     PlayerbotAI* copyAI = copy ? GET_PLAYERBOT_AI(copy) : nullptr;
     if (!copyAI)
@@ -255,7 +255,7 @@ void LabCopyMgr::OnLogout(Player* bot)
 
     // Before the logout's save, so the character rows get the own talents and the next login is the bot itself
     PLAYERBOT_CHECK_WORLD_THREAD("LabCopyMgr::OnLogout");
-    PvpGearMgr::Instance().UnpinLoadout(pinned->first);
+    PvpTestShop::Instance().UnpinLoadout(pinned->first);
     if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot))
         botAI->GetTactics().SetAttributeTemplate(0);
 

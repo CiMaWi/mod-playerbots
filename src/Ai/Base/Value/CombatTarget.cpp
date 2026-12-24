@@ -17,6 +17,7 @@
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
+#include "Steering.h"
 #include "TestConstraints.h"
 #include "WorldPvp.h"
 
@@ -155,7 +156,7 @@ Refusal CombatTarget::ValidRefusal(Unit* attacker, Player* bot)
     EngineRules::Refusal const possible = PossibleRefusal(attacker, bot);
     if (possible != Refusal::None)
         return possible;
-    return bot->IsWithinLOSInMap(attacker) ? Refusal::None : Refusal::LineOfSight;
+    return Steering::SeesToAct(bot, attacker) ? Refusal::None : Refusal::LineOfSight;
 }
 
 Refusal CombatTarget::Refusal(Player* bot, Unit* target)

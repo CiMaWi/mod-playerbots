@@ -37,8 +37,10 @@ bool UseOffered(PlayerbotAI* botAI, Player* bot, ItemUse::Offer const& offer, It
     if (cause != ItemUse::Cause::None)
     {
         // no row (the old trinket action's rule); a refusal that holds lets the next answer have its turn
-        if (cause != ItemUse::Cause::Busy)
+        if (ItemUse::RestsAfter(cause))
             ItemUse::BlockOffered(botAI, *entry, cause);
+        else if (cause == ItemUse::Cause::NoControl)
+            ItemUse::DropOffer(botAI);
         return false;
     }
 
@@ -54,8 +56,7 @@ bool UseOffered(PlayerbotAI* botAI, Player* bot, ItemUse::Offer const& offer, It
         ItemUse::FollowGroupUse(bot, used, result.spellId, asked);
     // a refusal after Check said yes (the game's handler: Cause::Handler) blocks the entry as Check's would, so the
     // offer does not name it again at the next tick with a rebuild and a refused row each time
-    if (result.outcome == ItemUse::Outcome::Refused && result.cause != ItemUse::Cause::None &&
-        result.cause != ItemUse::Cause::Busy)
+    if (result.outcome == ItemUse::Outcome::Refused && ItemUse::RestsAfter(result.cause))
         ItemUse::BlockOffered(botAI, used, result.cause);
     // the count, the cooldown and the offer change with the use: the list and the offer are made again
     ItemUse::MarkUsableDirty(botAI);
@@ -69,7 +70,8 @@ constexpr std::uint32_t WALK_PAUSE_MS = ItemUse::CABLES_WALK_MS;
 // the test's nouse: no request of the bot's own
 bool MayUse(Player* bot)
 {
-    return ItemUse::Allowed(bot, ItemUse::Caller::Fight) && !ItemUse::Pending(bot) && !bot->IsNonMeleeSpellCast(true);
+    return ItemUse::Allowed(bot, ItemUse::Caller::Fight) && !ItemUse::Pending(bot) &&
+           !bot->IsNonMeleeSpellCast(true, false, true);
 }
 }  // namespace
 
@@ -181,7 +183,7 @@ ItemUse::ObjectFacts FactsOf(Player* bot, GameObject* object, ItemUse::GroupObje
     ItemUse::ObjectFacts facts;
     facts.kind = kind;
     facts.inFight = bot->IsInCombat();
-    facts.busy = bot->IsNonMeleeSpellCast(false);
+    facts.busy = bot->IsNonMeleeSpellCast(false, false, true);
     facts.clicked = clicked;
     ObjectGuid const ownerGuid = object->GetOwnerGUID();
     facts.owner = ownerGuid && ownerGuid == bot->GetGUID();

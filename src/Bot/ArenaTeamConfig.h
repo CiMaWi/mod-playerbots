@@ -14,7 +14,7 @@
 // The bot arena teams' formation and seeding (Playerbots.ArenaTeam.*, ArenaTeamFormation.cpp,
 // RandomPlayerbotFactory.cpp; PlayerbotAIConfig::ArenaTeamOptions), read once at config load. The members are named
 // after their keys without the prefix: SeedEnable is Seed.Enable, CompLearningFile is CompLearning.File. The conf.dist
-// text above the keys describes the formation and the comp learning.
+// text above the keys describes the formation and the line-up strengths.
 struct ArenaTeamConfig
 {
     // Seed.*: a new bot team's rating and MMR from its members' skill percentiles plus noise (test servers)
@@ -24,9 +24,9 @@ struct ArenaTeamConfig
     // Formation: on unless Ladder.Role = 2 (PlayerbotAIConfig::ApplyLadderRole); a test sets 0 for fixed teams
     bool FormationEnable = true;
     uint32 UpdateSeconds = 60;         // 5-3600: the pass interval
-    uint32 MaxRoster2v2 = 4;           // 2-4: the most members a team holds
-    uint32 MaxRoster3v3 = 6;           // 3-6
-    uint32 MaxRoster5v5 = 10;          // 5-10
+    uint32 MaxRoster2v2 = 3;           // 2-4: the most members a team holds
+    uint32 MaxRoster3v3 = 4;           // 3-6
+    uint32 MaxRoster5v5 = 6;           // 5-10
     uint32 MinMembers = 2;             // 2-10, never below the team size: fewer members recruit
     bool RandomPair = true;            // the queuing members are a random set of the roster
     bool RepickEachQueue = true;       // with RandomPair, a larger roster re-forms its group after every match
@@ -36,16 +36,15 @@ struct ArenaTeamConfig
     uint32 MinTeamStaySeconds = 600;   // 0-86400: no member leaves this soon after the team's last change
     uint32 ToleranceBottom = 40;       // 1-98 skill points: the largest gap to the team's mean a recruit may have
     uint32 ToleranceTop = 8;           // 1-98
-    float SynergyWeight = 0.4f;        // 0-1: the share of class synergy in the score
+    float SynergyWeight = 0.4f;        // 0-1: the share of class synergy in the score without line-up strengths
     uint32 RecruitsPerPass = 4;        // 0-100: the most recruits per pass, over all teams
+    uint32 WorldMatchesPerHour = 0;    // 0-120: a living world's teams play each other (Matchmaker)
     uint32 RecruitAboveMinChance = 0;  // 0-100 percent per pass: a team above MinMembers takes one more member
-    // CompLearning.*: the partner score learns comp strength from comp-strength.json (G6f)
-    bool CompLearningEnable = false;
+    // CompLearning.*: the partner score holds the line-up's strength from comp-strength.json (CompStrength.h)
+    bool CompLearningEnable = true;
     std::string CompLearningFile;                 // empty = comp-strength.json in the configs folder
-    float CompLearningWeightBottom = 0.2f;        // 0-1: the share of the learned value in the score
+    float CompLearningWeightBottom = 0.2f;        // 0-1: the share of the strength in the score
     float CompLearningWeightTop = 0.5f;           // 0-1
-    float CompLearningExploreBottom = 0.3f;       // 0-2: the exploration factor
-    float CompLearningExploreTop = 0.05f;         // 0-2
     float CompLearningTemperatureBottom = 0.25f;  // 0.01-10: the softmax temperature of the recruit pick
     float CompLearningTemperatureTop = 0.05f;     // 0.01-10
 };

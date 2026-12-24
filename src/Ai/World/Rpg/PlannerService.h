@@ -23,6 +23,7 @@
 #include "QuestStatEvents.h"
 #include "SkillPathTypes.h"
 #include "StatusEndRules.h"
+#include "WorldTravelRules.h"
 
 enum NewRpgStatus : int;
 
@@ -107,6 +108,17 @@ RepairPrice PriceRepair(Player* bot);
 // A planner bot (GoalApply::Owns): it keeps its possessions and no test holds its planner. Only the planner starts
 // what such a bot does; a bot that keeps none or whose planner a test holds keeps upstream's paths. O(1)
 bool Owns(PlayerbotAI* botAI);
+// World PvP WP68: whether the plan the bot holds has anything outside the ground around a place that it would give up
+// (FailedAttempts::AREA_YARDS): an option or an order still to come. False without a plan. O(options and orders)
+bool HasElsewhere(PlayerbotAI* botAI, WorldTravel::SightPoint const& place);
+// The options and coming orders of the plan the bot holds, and how many of them lie within grounds it gave up (a
+// test's look, `playerbots fight place`)
+struct PlanPlaces
+{
+    std::size_t places = 0;
+    std::size_t within = 0;
+};
+PlanPlaces PlacesWithin(PlayerbotAI* botAI, std::vector<WorldTravel::SightPoint> const& areas);
 // The errand trigger's edge for a planner bot (full bags, gear due for repair): a snapshot is due, and the fresh plan
 // is weighed against the running goal as a changed situation (Goals::ReplanDecision); a job out from before the change
 // is not used (the state version moves on). O(1)

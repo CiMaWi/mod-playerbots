@@ -81,6 +81,19 @@ std::vector<PetCase> PetCases()
                      Bot(level, tab, grouped), expected});
             }
 
+    // Among players (class matchups VM10): Destruction brings the Felhunter from 30, the others stay as they are
+    auto const amongPlayers = [](uint32_t level, Tab tab, bool grouped)
+    {
+        Facts facts = Bot(level, tab, grouped);
+        facts.amongPlayers = true;
+        return facts;
+    };
+    cases.push_back({"destruction 80 in an arena", amongPlayers(80, Tab::Destruction, true), Pet::Felhunter});
+    cases.push_back({"destruction 30 alone in an arena", amongPlayers(30, Tab::Destruction, false), Pet::Felhunter});
+    cases.push_back({"destruction 29 in a battleground", amongPlayers(29, Tab::Destruction, true), Pet::Imp});
+    cases.push_back({"demonology 80 in an arena", amongPlayers(80, Tab::Demonology, true), Pet::Felguard});
+    cases.push_back({"affliction 80 in an arena", amongPlayers(80, Tab::Affliction, true), Pet::Felhunter});
+
     // a pool bot lowered below a summon's level keeps the spell: the band decides
     cases.push_back({"a demonology bot of 40 that kept the felguard",
                      []

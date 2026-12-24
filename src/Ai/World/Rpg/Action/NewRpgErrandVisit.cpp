@@ -689,13 +689,13 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
 
 namespace
 {
-// NQ20: the record of failed attempts refuses the place
+// NQ20: the record of failed attempts keeps the bot from picking the place
 bool PlaceRefused(PlayerbotAI* botAI, WorldPosition const& place)
 {
-    return !FailedAttempts::IsPlaceRefused(botAI->GetTravel().Failures(),
-                                           WorldTravel::SightPoint{place.GetMapId(), place.GetPositionX(),
-                                                                   place.GetPositionY(), place.GetPositionZ()},
-                                           getMSTime())
+    return !FailedAttempts::PickRefusedBy(botAI->GetTravel().Failures(),
+                                          WorldTravel::SightPoint{place.GetMapId(), place.GetPositionX(),
+                                                                  place.GetPositionY(), place.GetPositionZ()},
+                                          getMSTime())
                 .empty();
 }
 
@@ -843,8 +843,8 @@ uint32 NewRpgInternal::SellableSlots(PlayerbotAI* botAI) { return SellAction(bot
 
 bool NewRpgInternal::SpawnRefused(PlayerbotAI* botAI, Planner::Service const& spawn)
 {
-    return !FailedAttempts::IsPlaceRefused(botAI->GetTravel().Failures(),
-                                           WorldTravel::SightPoint{spawn.mapId, spawn.x, spawn.y, spawn.z}, getMSTime())
+    return !FailedAttempts::PickRefusedBy(botAI->GetTravel().Failures(),
+                                          WorldTravel::SightPoint{spawn.mapId, spawn.x, spawn.y, spawn.z}, getMSTime())
                 .empty();
 }
 

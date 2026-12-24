@@ -2209,6 +2209,7 @@ void TestFreeRows()
         {"heroic fury", spec::MechanicMask(Mechanic::Root)},
         {"blink back", spec::MechanicMask(Mechanic::Stun, Mechanic::Root)},
         {"hand of freedom", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
+        {"master's call", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
         {"lichborne", spec::MechanicMask(Mechanic::Charm, Mechanic::Fear, Mechanic::Sleep)},
         {"reshift cat form", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
         {"reshift bear form", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
@@ -2588,6 +2589,65 @@ void TestRogueUtility()
           "mutant: the dps Tricks without the grouped term is caught");
 }
 
+// Survival VR11: what answers danger stands in the tables of every class: a Defensive row on the bot itself, and for a
+// class that can save a member that row too. A tool of one tree is asked in that tree's table only
+void TestSurvivalTools()
+{
+    struct Tool
+    {
+        spec::TableView view;
+        std::string_view action;
+        spec::Kind kind;
+    };
+    auto const has = [](spec::TableView const& view, std::string_view action, spec::Kind kind)
+    {
+        return std::any_of(view.rows, view.rows + view.count,
+                           [&](spec::Row const& row) { return row.action == action && row.kind == kind; });
+    };
+    constexpr spec::Kind self = spec::Kind::Defensive;
+    constexpr spec::Kind mate = spec::Kind::Heal;
+    std::vector<Tool> tools;
+    auto const all = [&tools](std::initializer_list<spec::TableView> views,
+                              std::initializer_list<std::pair<std::string_view, spec::Kind>> actions)
+    {
+        for (spec::TableView const& view : views)
+            for (auto const& [action, kind] : actions)
+                tools.push_back({view, action, kind});
+    };
+    all({deathknight::BloodTable.View(), deathknight::FrostTable.View(), deathknight::UnholyTable.View()},
+        {{"icebound fortitude", self}, {"death pact", self}});
+    all({deathknight::BloodTable.View()}, {{"vampiric blood", self}, {"rune tap", self}});
+    all({deathknight::UnholyTable.View()}, {{"anti-magic zone", self}});
+    all({druid::BalanceTable.View(), druid::BearTable.View(), druid::CatTable.View(), druid::RestoTable.View()},
+        {{"barkskin", self}});
+    all({hunter::BeastMasteryTable.View(), hunter::MarksmanshipTable.View(), hunter::SurvivalTable.View()},
+        {{"deterrence", self}, {"feign death", self}});
+    all({mage::ArcaneTable.View(), mage::FireTable.View(), mage::FrostTable.View()},
+        {{"ice block", self}, {"mana shield", self}});
+    all({paladin::HolyTable.View(), paladin::ProtectionTable.View(), paladin::RetributionTable.View()},
+        {{"divine shield", self},
+         {"divine protection", self},
+         {"hand of protection on party", mate},
+         {"hand of sacrifice on party", mate}});
+    all({priest::DiscTable.View(), priest::HolyHealTable.View(), priest::ShadowTable.View()},
+        {{"desperate prayer", self}, {"psychic scream", self}});
+    all({priest::DiscTable.View()}, {{"pain suppression", self}, {"pain suppression on party", mate}});
+    all({priest::HolyHealTable.View()}, {{"guardian spirit on party", mate}});
+    all({priest::ShadowTable.View()}, {{"dispersion", self}});
+    all({rogue::AssassinationTable.View(), rogue::CombatTable.View(), rogue::SubtletyTable.View()},
+        {{"evasion", self}, {"cloak of shadows", self}, {"vanish", self}});
+    all({shaman::ElementalTable.View(), shaman::EnhancementTable.View(), shaman::RestoTable.View()},
+        {{"stoneclaw totem", self}});
+    all({shaman::EnhancementTable.View()}, {{"shamanistic rage", self}});
+    all({warlock::AfflictionTable.View(), warlock::DemonologyTable.View(), warlock::DestructionTable.View()},
+        {{"death coil", self}, {"howl of terror", self}});
+    all({warrior::ArmsTable.View(), warrior::FuryTable.View()}, {{"retaliation", self}});
+    all({warrior::ProtectionTable.View()}, {{"shield wall", self}, {"last stand", self}});
+    for (Tool const& tool : tools)
+        Check(has(tool.view, tool.action, tool.kind),
+              std::string(tool.view.name) + ": " + std::string(tool.action) + " answers danger");
+}
+
 // KC16e-3 (KC.209): the Sap opener heads every rogue table's openers (the stealth set's interrupting Cheap Shot, a
 // reaction to a cast, stays above it); its pick is a creature the bot may attack out of combat, of a sappable type, not
 // held, not the target, within the assistance radius of the target; the row is due only while the target does not fight
@@ -2617,6 +2677,25 @@ void TestRogueSap()
     Check(sapFirst(rogue::AssassinationTable.View()) && sapFirst(rogue::CombatTable.View()) &&
               sapFirst(rogue::SubtletyTable.View()),
           "sap: the first opener of the assassin, combat and subtlety tables");
+    // class matchups VM11: on a player the stun takes the points before Slice and Dice, and a cat stuns before it bites
+    auto const before =
+        [](spec::TableView const& view, std::string_view first, std::string_view trigger, std::string_view second)
+    {
+        for (size_t i = 0; i < view.count; ++i)
+        {
+            spec::Row const& row = view.rows[i];
+            if (row.action == second)
+                return false;
+            if (row.action == first && row.whenCount == 1 && row.when[0].name == trigger)
+                return true;
+        }
+        return false;
+    };
+    for (spec::TableView const& view :
+         {rogue::AssassinationTable.View(), rogue::CombatTable.View(), rogue::SubtletyTable.View()})
+        Check(before(view, "kidney shot", "finishing stun", "slice and dice"),
+              std::string("player points: the stun before Slice and Dice, ") + std::string(view.name));
+    Check(before(druid::CatTable.View(), "pounce", "opening stun", "ravage"), "a cat's stunning opener comes first");
     static constexpr auto sapBelow =
         spec::Rows(spec::Opener("garrote").When(spec::PowerAtLeast(60)), spec::Opener("sap"), spec::Opener("ambush"));
     Check(!sapFirst(spec::TableView{"mutant", spec::Role::Melee, 0, sapBelow.rows.data(), sapBelow.rows.size()}),
@@ -2771,6 +2850,32 @@ std::string_view FirstBlastPhaseSpell(spec::TableView const& table, BlastState c
             return row.action;
     }
     return {};
+}
+
+// Class matchups VM10: against a player the short spells stand before the long filler, and no other row of the kind
+// asks for a player, so that a creature gets the old order
+void TestShortSpellsAtPlayers()
+{
+    auto const place = [](spec::TableView const& table, std::string_view action, bool player)
+    {
+        for (size_t i = 0; i < table.count; ++i)
+        {
+            spec::Row const& row = table.rows[i];
+            bool const attack = row.kind == spec::Kind::Spender || row.kind == spec::Kind::Proc;
+            if (attack && row.action == action && HasTerm(row, spec::Atom::TargetIsPlayer) == player)
+                return static_cast<int>(i);
+        }
+        return -1;
+    };
+    spec::TableView const arcane = mage::ArcaneTable.View();
+    int const barrage = place(arcane, "arcane barrage", true);
+    int const missiles = place(arcane, "arcane missiles", true);
+    int const blast = place(arcane, "arcane blast", false);
+    Check(barrage >= 0 && barrage < missiles && missiles < blast && blast < place(arcane, "arcane barrage", false),
+          "arcane: Barrage and Missiles before Blast at a player, Blast before Barrage at a creature");
+    spec::TableView const fire = mage::FireTable.View();
+    int const scorch = place(fire, "scorch", true);
+    Check(scorch >= 0 && scorch < place(fire, "fireball", false), "fire: Scorch before Fireball at a player");
 }
 
 void TestArcaneBlastPhase()
@@ -3981,6 +4086,11 @@ bool HunterShotsHolds(std::vector<spec::Row> const& rows, bool survival)
                 return false;
         return true;
     };
+    // Auto Shot starts beside the other shots: right after Kill Shot, and as the filler in reach
+    auto const next = spender + 1;
+    if (next == rows.end() || next->action != "auto shot" || next->kind != spec::Kind::Spender || next->whenCount ||
+        next->needCount)
+        return false;
     size_t explosive = 0, arcane = 0, steady = 0, killShots = 0, arcaneAt = 0, steadyAt = 0;
     for (size_t i = 0; i < rows.size(); ++i)
     {
@@ -4021,7 +4131,7 @@ void TestHunterShots()
         bool const survival = name == "surv";
         std::vector<spec::Row> const rows = RowsOf(table);
         Check(HunterShotsHolds(rows, survival),
-              name + ": Kill Shot first, Arcane Shot without Explosive Shot, no twins");
+              name + ": Kill Shot first, then Auto Shot, Arcane Shot without Explosive Shot, no twins");
 
         auto const at = [](std::vector<spec::Row>& list, std::string_view action)
         { return std::find_if(list.begin(), list.end(), [&](spec::Row const& row) { return row.action == action; }); };
@@ -4038,6 +4148,9 @@ void TestHunterShots()
         std::iter_swap(at(mutant, "arcane shot"), at(mutant, "steady shot"));
         Check(!HunterShotsHolds(mutant, survival), name + ": mutant: Arcane Shot below Steady Shot fails the rule");
         mutant = rows;
+        std::iter_swap(at(mutant, "auto shot"), at(mutant, "steady shot"));
+        Check(!HunterShotsHolds(mutant, survival), name + ": mutant: Auto Shot below the other shots fails the rule");
+        mutant = rows;
         mutant.push_back(spec::Spender("steady shot"));
         Check(!HunterShotsHolds(mutant, survival), name + ": mutant: a second equal row fails the rule");
         if (!survival)
@@ -4049,7 +4162,8 @@ void TestHunterShots()
 }
 
 // KC15d-1 (KC.81): Intimidation is a Threat Cooldown that waits for its trigger and an attacker; Readiness a Reset
-// Cooldown that waits for Rapid Fire to cool with its effect over; the two flight rows are the only Instead rows
+// Cooldown that waits for Rapid Fire to cool with its effect over; the two flight rows and Master's Call on a member
+// are the only Instead rows
 bool HunterOwnHolds(std::vector<spec::Row> const& rows, bool beastMastery)
 {
     size_t intimidations = 0, readiness = 0, instead = 0;
@@ -4057,7 +4171,8 @@ bool HunterOwnHolds(std::vector<spec::Row> const& rows, bool beastMastery)
     {
         if (!row.instead.empty())
         {
-            if (row.instead != "fleeing in reach" || row.kind != spec::Kind::Control)
+            bool const call = row.action == "master's call on party" && row.instead == row.action;
+            if (!call && (row.instead != "fleeing in reach" || row.kind != spec::Kind::Control))
                 return false;
             ++instead;
         }
@@ -4077,7 +4192,7 @@ bool HunterOwnHolds(std::vector<spec::Row> const& rows, bool beastMastery)
             ++readiness;
         }
     }
-    return intimidations == (beastMastery ? 1u : 0u) && readiness == 1 && instead == 2;
+    return intimidations == (beastMastery ? 1u : 0u) && readiness == 1 && instead == 3;
 }
 
 // KC15e-1 (KC.82): Survival holds the second enemy with Wyvern Sting, above Freezing Trap; the other specs have no row
@@ -4119,7 +4234,7 @@ void TestHunterOwn()
         bool const beastMastery = name == "bm";
         std::vector<spec::Row> const rows = RowsOf(table);
         Check(HunterOwnHolds(rows, beastMastery),
-              name + ": Intimidation and Readiness by their terms, two Instead rows");
+              name + ": Intimidation and Readiness by their terms, three Instead rows");
         if (!beastMastery)
             continue;
         std::vector<spec::Row> mutant = rows;
@@ -4183,7 +4298,9 @@ int main()
     TestRogueSubtlety();
     TestRogueSap();
     TestRogueUtility();
+    TestSurvivalTools();
     TestHeldAndUnattacked();
+    TestShortSpellsAtPlayers();
     TestArcaneBlastPhase();
     TestMageEscapeAttackers();
     TestMageSurvivalRows();

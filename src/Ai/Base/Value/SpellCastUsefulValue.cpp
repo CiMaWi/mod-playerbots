@@ -21,9 +21,10 @@ bool SpellCastUsefulValue::Calculate()
     if ((spellInfo->Attributes & SPELL_ATTR0_ON_NEXT_SWING_NO_DAMAGE) != 0 ||
         (spellInfo->Attributes & SPELL_ATTR0_ON_NEXT_SWING) != 0)
     {
+        // One spell waits for the next swing. Another one would only take its place, and two rows that are due together
+        // (Heroic Strike and Cleave) then cancel each other at every check until the swing comes
         if (Spell* spell = bot->GetCurrentSpell(CURRENT_MELEE_SPELL))
-            if (spell->m_spellInfo->Id == spellid && spell->IsNextMeleeSwingSpell() &&
-                bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING))
+            if (spell->IsNextMeleeSwingSpell() && bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING))
                 return false;
     }
     else

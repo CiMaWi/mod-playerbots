@@ -19,15 +19,16 @@
 #include "ItemUsageValue.h"
 #include "ItemUse.h"
 #include "ItemUseIndex.h"
+#include "ItemUseRules.h"
 #include "LootObjectStack.h"
 #include "MountRules.h"
+#include "NaturalTurn.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgOutdoorPvP.h"
 #include "ObjectUse.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
-#include "ServerFacade.h"
 #include "Steering.h"
 #include "TestConstraints.h"
 
@@ -85,7 +86,7 @@ bool UseItemAction::UseGameObject(ObjectGuid guid)
         (go->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_INTERACT_COND) && !go->ActivateToQuest(bot)))
         return fail("gameobject_not_eligible_error", "Game object is not currently eligible for interaction");
 
-    if (!bot->IsAlive() || bot->IsInFlight() || bot->m_mover != bot || bot->IsNonMeleeSpellCast(false) ||
+    if (!bot->IsAlive() || bot->IsInFlight() || bot->m_mover != bot || bot->IsNonMeleeSpellCast(false, false, true) ||
         bot->GetLootGUID())
         return fail("gameobject_cannot_interact_error",
                     "Cannot interact while dead, flying, remotely controlled, casting, or looting");
@@ -144,7 +145,7 @@ bool UseItemAction::UseGameObject(ObjectGuid guid)
 
     if (bot->isMoving() && !Steering::Refuses(botAI))
         bot->StopMoving();
-    ServerFacade::instance().SetFacingTo(bot, go);
+    botAI->Face(TurnGoal::At(go), TurnSnapSite::UseObject);
 
     // Planner-5 PY23: by its lock, as a client opens it
     ObjectUse::Result const used = ObjectUse::Use(bot, go, ItemUse::Caller::Chat);
@@ -196,7 +197,7 @@ bool UseItemAction::UseItem(Item* item, ObjectGuid goGuid, Unit* unitTarget)
         return false;
     }
 
-    if (bot->IsNonMeleeSpellCast(false))
+    if (bot->IsNonMeleeSpellCast(false, false, true))
     {
         NoteRestHold(botAI, bot, caller, "use_gate:casting");
         return false;
@@ -376,21 +377,24 @@ bool UseItemAction::UseItem(Item* item, ObjectGuid goGuid, Unit* unitTarget)
     }
 
     // Check first: a caller that polls (its trigger holds while a cast runs) writes no row per update, and a use the
-    // core would refuse never stops a walk
-    bool const mustStop = bot->isMoving() && !Steering::Refuses(botAI);
+    // core would refuse never stops a walk, nor asks the steering layer for the stop (ItemUse::OnTheWalk)
     uint32 engine = 0;
     ItemUse::Cause const cause = ItemUse::Check(bot, request, &engine);
     // The engine refuses food and drink to a walking bot, which the stop below mends; it answers before it looks at a
     // mount, so a mounted bot's answer stands
-    bool const walkOnly =
-        mustStop && !bot->IsMounted() && cause == ItemUse::Cause::Engine && engine == SPELL_FAILED_MOVING;
-    if (cause != ItemUse::Cause::None && !walkOnly)
+    bool const movingOnly = !bot->IsMounted() && cause == ItemUse::Cause::Engine && engine == SPELL_FAILED_MOVING;
+    // An item without a cast (a mana gem) is used on the walk: a bot that has to keep moving in a fight never stood
+    // still long enough for it
+    bool const walksOn = cause == ItemUse::Cause::None || Steering::StepsBetweenCasts(botAI);
+    ItemUse::WalkAnswer const answer =
+        ItemUse::OnTheWalk(bot->isMoving(), cause, movingOnly, walksOn, [this]() { return !Steering::Refuses(botAI); });
+    if (answer == ItemUse::WalkAnswer::Refuse)
     {
         NoteRestHold(botAI, bot, caller, "check:", ItemUse::CauseWord(cause));
         return false;
     }
 
-    if (mustStop)
+    if (answer == ItemUse::WalkAnswer::Stop)
     {
         bot->StopMoving();
         botAI->SetNextCheckDelay(sPlayerbotAIConfig.GlobalCoolDown);

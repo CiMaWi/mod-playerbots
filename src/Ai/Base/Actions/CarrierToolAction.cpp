@@ -7,11 +7,13 @@
 #include "CarrierToolAction.h"
 
 #include <array>
+#include <string_view>
 
 #include "CastSource.h"
 #include "Playerbots.h"
 #include "PvpTriggers.h"
 #include "SideTypes.h"
+#include "SurvivalPick.h"
 
 namespace
 {
@@ -97,7 +99,8 @@ char const* CarrierToolAction::FindTool(bool isFar)
                           (use == When::Hunted && hunted) || (use == When::Closed && closed) ||
                           (use == When::Snared && snared);
         if (ofClass == bot->getClass() && fits && bot->GetHealthPct() < belowHealth && !botAI->HasAura(spell, bot) &&
-            botAI->CanCastSpell(spell, bot))
+            botAI->CanCastSpell(spell, bot) &&
+            !(std::string_view(spell) == "mana shield" && Survival::KeepsManaForIceBlock(bot)))
             return spell;
     }
     return nullptr;
@@ -106,7 +109,7 @@ char const* CarrierToolAction::FindTool(bool isFar)
 bool CarrierToolAction::isUseful()
 {
     _tool = nullptr;
-    if (!PlayerHasFlag::Carries(bot) || bot->IsNonMeleeSpellCast(false))
+    if (!PlayerHasFlag::Carries(bot) || bot->IsNonMeleeSpellCast(false, false, true))
         return false;
     std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
     if (task && task->Tools)

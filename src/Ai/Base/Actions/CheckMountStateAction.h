@@ -58,6 +58,9 @@ public:
     bool Mount();
 
     static void CompleteDismount(Player* bot);
+    // Takes the flying flags from a bot without a flight aura. A bot that lost its mount in the air keeps them, and no
+    // cast passes while they stand (PlayerbotAI::CanCastSpell)
+    static void ClearStaleFlightFlags(Player* bot);
     // A bot above the engine's ground falls onto it as a player does: the engine's fall and its damage, the mount kept
     // (CompleteDismount's fall; pathing PA31: a bot off its floor without a flying mount, Ground::Act::Fall); a bot
     // standing on the navmesh makes no fall (Ground::FallFloor, G338). caller: the trace's word
@@ -93,6 +96,8 @@ public:
     // water over it (TravelLegs::FLY_NO_GROUND: none). The one sampler of a fly leg's descent, a dismount's log and
     // the body a killed flyer lies on (TravelLegs::BodyZ takes the higher of the two)
     static std::pair<float, float> FloorBelow(Player* bot);
+    // Orders a bot on its flying mount in a straight line to a point in the air or below it, past the mesh
+    static void OrderAirLine(Player* bot, float x, float y, float z);
     static void LoadPreferredMounts();
     // A deleted bot's entry (BotStores::Delete); world thread
     static void ForgetBot(uint32 guid);
@@ -106,7 +111,6 @@ private:
     static std::unordered_map<uint32, PreferredMountCache> mountCache;
     float CalculateDismountDistance() const;
     float CalculateMountDistance() const;
-    void ClearStaleFlightFlags();
     bool ShouldFollowMasterMountState(Player* master, bool noAttackers, bool shouldMount) const;
     bool ShouldDismountForMaster(Player* master) const;
     int32 CalculateMasterMountSpeed(Player* master) const;

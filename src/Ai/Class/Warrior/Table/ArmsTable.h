@@ -33,7 +33,9 @@ inline constexpr auto ArmsRows = spec::Rows(
     // Rotation, at its head: Shattering Throw at an enemy that is immune, no dispel of magic (KC.246)
     spec::Spender("shattering throw").When(spec::Trigger("shattering throw trigger")),
     spec::Spender("victory rush").When(spec::Trigger("victory rush")),
-    spec::Renewal("battle shout", spec::Subject::Self), spec::Renewal("rend", spec::Subject::TargetMine),
+    // against a player whose side has a healer: the wound that halves its heals
+    spec::Spender("mortal strike").When(spec::TargetToWeaken()), spec::Renewal("battle shout", spec::Subject::Self),
+    spec::Renewal("rend", spec::Subject::TargetMine),
     spec::Renewal("rend on attacker", spec::Subject::Attacker).Effect("rend"), SweepingStrikesAoe, BladestormAoe,
     ThunderClapAoe,
     // Execute works below a fifth of the target's health, or on Sudden Death

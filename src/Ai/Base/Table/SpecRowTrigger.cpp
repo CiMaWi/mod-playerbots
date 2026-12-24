@@ -66,6 +66,7 @@
 #include "ThreatStrategy.h"
 #include "Timer.h"
 #include "TrinketStrategy.h"
+#include "Tune.h"
 #include "Value.h"
 #include "World.h"
 #include "WorldLog.h"
@@ -384,7 +385,8 @@ std::string RowEffectOf(AiObjectContext* context, spec::Row const& row)
 // with at most the lead of the row's spell left (spec::RenewalDue). Party reads the member the old trigger picked, Pet
 // the bot's pet (KC.19), Attacker the unit its action's own target value names, set at Resolve (KC.20, ActOn); the
 // target's life time stays the action's (CF.18). KC.21 (b): a missing effect the unit's other effects exclude is not
-// due. KC.22: Tank reads the `main tank` value and counts the bot's own effect where the spell stacks from two casters;
+// due. KC.22: Tank reads its action's own target value (the main tank, or against players the ward) and counts the
+// bot's own effect where the spell stacks from two casters;
 // a Party row of a single-target effect is due only while the bot's own is on no unit
 class RenewalTrigger : public Trigger
 {
@@ -410,7 +412,8 @@ public:
             stackSpell = context->GetValue<uint32>("spell id", effect);
     }
 
-    // An Attacker row's unit (KC.20): the row action's own target value; without one the row is never due
+    // An Attacker row's unit (KC.20): the row action's own target value; without one the row is never due. A Tank row's
+    // too (VR15): against players its protection goes to the member they go for
     void ActOn(Value<Unit*>* value) { unit = value; }
 
     bool IsBuffTrigger() override
@@ -843,7 +846,10 @@ private:
     // to an earlier step's (a hold, a short cooldown) that is due, enough and not held back
     bool DueAgainstPlayers(DefensiveRules::Facts facts, float burstS)
     {
-        if (AnswerRules::SAVE_ON && burstS > DefensiveRules::TierSeconds(spec::HealthTier::Critical) &&
+        // a test's careful side answers earlier (Tune.h def.hp)
+        float const early = Tune::Value(botAI, Tune::Key::DefHp, 0.0f);
+        facts.linePct = std::max(facts.linePct, early);
+        if (AnswerRules::SAVE_ON && early == 0.0f && burstS > DefensiveRules::TierSeconds(spec::HealthTier::Critical) &&
             Survival::Saves(bot, tool))
         {
             facts.tier = spec::HealthTier::Critical;
@@ -1279,6 +1285,9 @@ void SpecRowTrigger::Resolve()
         renewal && action && row->subject == spec::Subject::Attacker)
         renewal->ActOn(AttackerRowRules::UnitValue(
             action->GetTargetValue(), [&]() { return context->GetValue<Unit*>("attacker without aura", spell); }));
+    if (RenewalTrigger* const renewal = dynamic_cast<RenewalTrigger*>(rule.owned.get());
+        renewal && row->subject == spec::Subject::Tank && dynamic_cast<BuffOnMainTankAction*>(action))
+        renewal->ActOn(action->GetTargetValue());
     // KC.21: the effect's exclusive facts and siblings, the table's Renewal effects on the same unit and the row's
     // family among them (the earlier members asked through their own row objects, as the relieve rows are)
     familyBefore.clear();
@@ -1682,6 +1691,8 @@ bool SpecRowTrigger::TermHolds(spec::Term const& term, uint32 now)
             return EnemyPicture::ToCatch(botAI, currentTarget->Get());
         case spec::Atom::TargetToDrain:
             return EnemyPicture::ToDrain(botAI, currentTarget->Get());
+        case spec::Atom::TargetToWeaken:
+            return EnemyPicture::ToWeaken(botAI, currentTarget->Get());
         case spec::Atom::TargetCasts:
             return EnemyPicture::LivesByCasts(botAI, currentTarget->Get());
         case spec::Atom::Solo:

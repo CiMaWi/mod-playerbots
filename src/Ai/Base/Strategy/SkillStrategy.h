@@ -33,9 +33,6 @@ enum class SkillNoticeCategory : uint8
     TargetSwitch,
     // A reaction only (G0h3-b: avoid aoe): no notice counter
     Movement,
-    // A reaction only as well (G2e, G2f: regain los, break los, pillar step; Playerbots.Natural.Reaction.Positioning.
-    // Enable): no notice counter (SkillNoticeCounters::Categories stays), so no match record changes
-    Positioning,
     // A reaction only as well: every healing spell, by its class and not by its name
     Heal
 };
@@ -55,7 +52,6 @@ enum class ReactionAnswer : uint8
     BreakMovement,  // the root or slow on the bot or the friend it frees
     LeaveGround,    // the ground effect that hurts the bot
     Defend,         // the bot's own danger, or the friend's health
-    TakePosition,   // the bot's own danger
     SwitchTarget,   // the better target
     Heal            // the patient's health
 };

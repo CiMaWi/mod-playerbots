@@ -27,7 +27,6 @@
 #include "DispelledValue.h"
 #include "DistanceValue.h"
 #include "DpsTargetValue.h"
-#include "DrinkTacticStrategy.h"
 #include "DuelTargetValue.h"
 #include "EnemyHealerTargetValue.h"
 #include "EnemyPlayerValue.h"
@@ -52,7 +51,6 @@
 #include "ItemForSpellValue.h"
 #include "ItemUsageValue.h"
 #include "ItemWorthRules.h"
-#include "KiteTacticStrategy.h"
 #include "LastMovementValue.h"
 #include "LastSaidValue.h"
 #include "LastSpellCastTimeValue.h"
@@ -63,7 +61,6 @@
 #include "LogLevelValue.h"
 #include "LootStrategyValue.h"
 #include "LootValues.h"
-#include "LosTacticStrategy.h"
 #include "MaintenanceValues.h"
 #include "NearestCorpsesValue.h"
 #include "NearestFriendlyPlayersValue.h"
@@ -101,12 +98,14 @@
 #include "SpellCastUsefulValue.h"
 #include "SpellIdValue.h"
 #include "StatsValues.h"
+#include "StrikeTotemAction.h"
 #include "TankTargetValue.h"
 #include "TargetValue.h"
 #include "ThreatValues.h"
 #include "TradeValues.h"
 #include "Value.h"
 #include "WaitForAttackTimeValue.h"
+#include "Ward.h"
 #include "WsgRouteState.h"
 
 class PlayerbotAI;
@@ -135,6 +134,7 @@ public:
         creators["closest game objects"] = &ValueContext::closest_game_objects;
         creators["nearest npcs"] = &ValueContext::nearest_npcs;
         creators["nearest hostile npcs"] = &ValueContext::nearest_hostile_npcs;
+        creators["totem to strike"] = &ValueContext::totem_to_strike;
         creators["nearest totems"] = &ValueContext::nearest_totems;
         creators["nearest vehicles"] = &ValueContext::nearest_vehicles;
         creators["nearest vehicles far"] = &ValueContext::nearest_vehicles_far;
@@ -295,7 +295,6 @@ public:
 
         creators["bg type"] = &ValueContext::bg_type;
         creators["rpg bg type"] = &ValueContext::rpg_bg_type;
-        creators["arena type"] = &ValueContext::arena_type;
         creators["bg role"] = &ValueContext::bg_role;
         creators["wsg team assignment"] = &ValueContext::wsg_team_assignment;
         creators["wsg support target"] = &ValueContext::wsg_support_target;
@@ -357,6 +356,7 @@ public:
         creators["has area debuff"] = &ValueContext::has_area_debuff;
 
         creators["main tank"] = &ValueContext::main_tank;
+        creators["ward"] = &ValueContext::ward;
         creators["find target"] = &ValueContext::find_target;
         creators["boss target"] = &ValueContext::boss_target;
         creators["nearest triggers"] = &ValueContext::nearest_triggers;
@@ -373,11 +373,6 @@ public:
         creators["fishing spot"] = &ValueContext::fishing_spot;
         creators["wait for attack time"] = &ValueContext::wait_for_attack_time;
         creators["combat start time"] = &ValueContext::combat_start_time;
-        creators["cover plan"] = &ValueContext::cover_plan;
-        creators["los state"] = &ValueContext::los_state;
-        creators["pillar state"] = &ValueContext::pillar_state;
-        creators["kite state"] = &ValueContext::kite_state;
-        creators["drink state"] = &ValueContext::drink_state;
         creators["equip pushed"] = &ValueContext::equip_pushed;
     }
 
@@ -472,6 +467,7 @@ private:
     static UntypedValue* log_level(PlayerbotAI* botAI) { return new LogLevelValue(botAI); }
     static UntypedValue* nearest_npcs(PlayerbotAI* botAI) { return new NearestNpcsValue(botAI); }
     static UntypedValue* nearest_hostile_npcs(PlayerbotAI* botAI) { return new NearestHostileNpcsValue(botAI); }
+    static UntypedValue* totem_to_strike(PlayerbotAI* botAI) { return new TotemToStrikeValue(botAI); }
     static UntypedValue* nearest_totems(PlayerbotAI* botAI) { return new NearestTotemsValue(botAI); }
     static UntypedValue* nearest_vehicles(PlayerbotAI* botAI) { return new NearestVehiclesValue(botAI); }
     static UntypedValue* nearest_vehicles_far(PlayerbotAI* botAI) { return new NearestVehiclesValue(botAI, 200.0f); }
@@ -588,7 +584,6 @@ private:
     {
         return new ManualSetValue<ObjectGuid>(botAI, ObjectGuid::Empty, "wsg follow carrier");
     }
-    static UntypedValue* arena_type(PlayerbotAI* botAI) { return new ArenaTypeValue(botAI); }
     static UntypedValue* bg_type(PlayerbotAI* botAI) { return new BgTypeValue(botAI); }
     static UntypedValue* rpg_bg_type(PlayerbotAI* botAI) { return new RpgBgTypeValue(botAI); }
     static UntypedValue* team_fc(PlayerbotAI* botAI) { return new FlagCarrierValue(botAI, true, true); }
@@ -646,6 +641,7 @@ private:
 
     static UntypedValue* has_area_debuff(PlayerbotAI* botAI) { return new HasAreaDebuffValue(botAI); }
 
+    static UntypedValue* ward(PlayerbotAI* botAI) { return new WardValue(botAI); }
     static UntypedValue* main_tank(PlayerbotAI* botAI) { return new PartyMemberMainTankValue(botAI); }
     static UntypedValue* find_target(PlayerbotAI* botAI) { return new FindTargetValue(botAI); }
     static UntypedValue* boss_target(PlayerbotAI* botAI) { return new BossTargetValue(botAI); }
@@ -670,11 +666,6 @@ private:
     }
     static UntypedValue* wait_for_attack_time(PlayerbotAI* botAI) { return new WaitForAttackTimeValue(botAI); }
     static UntypedValue* combat_start_time(PlayerbotAI* botAI) { return new CombatStartTimeValue(botAI); }
-    static UntypedValue* cover_plan(PlayerbotAI* botAI) { return new CoverPlanValue(botAI); }
-    static UntypedValue* los_state(PlayerbotAI* botAI) { return new LosStateValue(botAI); }
-    static UntypedValue* pillar_state(PlayerbotAI* botAI) { return new PillarStateValue(botAI); }
-    static UntypedValue* kite_state(PlayerbotAI* botAI) { return new KiteStateValue(botAI); }
-    static UntypedValue* drink_state(PlayerbotAI* botAI) { return new DrinkStateValue(botAI); }
     static UntypedValue* equip_pushed(PlayerbotAI* botAI) { return new EquipPushedValue(botAI); }
 };
 

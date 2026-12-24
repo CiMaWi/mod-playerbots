@@ -8,6 +8,7 @@
 
 #include "Awareness.h"
 #include "BotSkill.h"
+#include "CastWatch.h"
 #include "Creature.h"
 #include "EnemyPicture.h"
 #include "FoodActions.h"
@@ -50,7 +51,7 @@ PlayerbotAI* BotBehind(Unit const* unit)
     return player ? GET_PLAYERBOT_AI(player) : nullptr;
 }
 
-// The bots in the group of a player, the player left out
+// The bots in the group of a player, the player left out, wherever they are
 void NotifyGroup(Player const* player, uint32 events)
 {
     Group const* const group = player->GetGroup();
@@ -64,6 +65,24 @@ void NotifyGroup(Player const* player, uint32 events)
         if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(member))
             botAI->Notify(events);
     }
+}
+
+// The same, but only those of its map that stand near enough to answer: a raid's others would look for nothing. withSelf:
+// the player too
+void NotifyGroupNear(Player const* player, WorldObject const* place, uint32 events, bool withSelf)
+{
+    auto const notify = [&](Player* member)
+    {
+        PlayerbotAI* const botAI = member && member->IsInMap(place) ? GET_PLAYERBOT_AI(member) : nullptr;
+        if (botAI && member->IsWithinDist(place, sPlayerbotAIConfig.SpellDistance * 2))
+            botAI->Notify(events);
+    };
+    if (withSelf)
+        notify(const_cast<Player*>(player));
+    Group const* const group = player->GetGroup();
+    for (GroupReference const* ref = group ? group->GetFirstMember() : nullptr; ref; ref = ref->next())
+        if (ref->GetSource() != player)
+            notify(ref->GetSource());
 }
 
 // The bots a creature fights (its threat list; a pet's or a totem's owner too)
@@ -104,6 +123,40 @@ void NotifyDispellers(Player const* player, Aura const* aura)
     }
 }
 
+// A player was held by an enemy's aura, or came free: the caster and its group near him hear of it (whom to leave
+// alone, a control to follow, a step back that gains now)
+void NotifyHeld(Player const* player, Aura const* aura)
+{
+    if (!aura->GetCasterGUID().IsPlayer())
+        return;
+
+    SpellInfo const* const info = aura->GetSpellInfo();
+    if (!info->HasAura(SPELL_AURA_MOD_STUN) && !info->HasAura(SPELL_AURA_MOD_FEAR) &&
+        !info->HasAura(SPELL_AURA_MOD_CONFUSE) && !info->HasAura(SPELL_AURA_MOD_ROOT))
+        return;
+
+    Player const* const caster = ObjectAccessor::GetPlayer(*player, aura->GetCasterGUID());
+    if (caster && caster->IsHostileTo(player))
+        NotifyGroupNear(caster, player, BotEvents::EnemyHeld, true);
+}
+
+// A buff came onto a player: the bots that attack it, which may take it away
+void NotifyBuff(Player const* player, Aura const* aura)
+{
+    uint32 const type = aura->GetSpellInfo()->Dispel;
+    if ((type != DISPEL_MAGIC && type != DISPEL_ENRAGE) || player->getAttackers().empty() ||
+        GameTime::GetGameTime().count() - aura->GetApplyTime() > 1)
+        return;
+
+    AuraApplication const* const application = aura->GetApplicationOfTarget(player->GetGUID());
+    if (!application || !application->IsPositive())
+        return;
+
+    for (Unit const* const attacker : player->getAttackers())
+        if (PlayerbotAI* const botAI = BotOf(attacker))
+            botAI->Notify(BotEvents::EnemyBuff);
+}
+
 class BotEventsUnitScript : public UnitScript
 {
 public:
@@ -135,8 +188,9 @@ public:
             if (crosses)
                 botAI->GetBotSkill().Reactions().NoteFall(getMSTime());
         }
-        if (player->GetGroup() && crosses)
-            NotifyGroup(player, BotEvents::AllyHurt);
+        if (player->GetGroup() &&
+            (crosses || BotEvents::CrossesHealthLine(victim->GetHealth(), damage, victim->GetMaxHealth())))
+            NotifyGroupNear(player, player, BotEvents::AllyHurt, false);
     }
 
     // The hit as it was dealt, an absorbed one too: the time to live's measured loss (CF.267, VR2)
@@ -145,6 +199,10 @@ public:
     {
         if (Player* const player = victim ? victim->ToPlayer() : nullptr)
             Live::NoteDamage(player, damage, absorbed, (schoolMask & SPELL_SCHOOL_MASK_NORMAL) != 0);
+        // OnDamage hears only of what is left of a hit
+        if (!damage && absorbed)
+            if (PlayerbotAI* const botAI = BotOf(victim))
+                botAI->Notify(BotEvents::Damage);
     }
 
     void OnAuraApply(Unit* unit, Aura* aura) override
@@ -153,23 +211,31 @@ public:
             return;
         if (PlayerbotAI* const botAI = BotOf(unit))
             botAI->Notify(aura->GetCasterGUID() == unit->GetGUID() ? BotEvents::AuraOwn : BotEvents::AuraOn);
+        EnemyPicture::OnAuraShown(unit->ToPlayer(), aura, false);
+        NotifyBuff(unit->ToPlayer(), aura);
         if (aura->GetCasterGUID() != unit->GetGUID())
         {
             NotifyDispellers(unit->ToPlayer(), aura);
+            NotifyHeld(unit->ToPlayer(), aura);
             EnemyPicture::OnStun(unit->ToPlayer(), aura);
         }
     }
 
     void OnAuraRemove(Unit* unit, AuraApplication* aurApp, AuraRemoveMode mode) override
     {
-        if (!unit || !aurApp || mode == AURA_REMOVE_BY_DEATH)
+        if (!unit || !aurApp)
             return;
-        if (unit->IsPlayer())
+        Player* const player = unit->ToPlayer();
+        if (player)
+            EnemyPicture::OnAuraShown(player, aurApp->GetBase(), true);
+        if (mode == AURA_REMOVE_BY_DEATH)
+            return;
+        if (player)
             if (PlayerbotAI* const botAI = BotOf(unit))
             {
                 botAI->Notify(BotEvents::AuraOff);
-                RestToFullAction::NoteCut(botAI, unit->ToPlayer(), aurApp, mode);
-                Loadout::OnAuraEnded(unit->ToPlayer(), aurApp->GetBase());  // a context swap waiting for its gear
+                RestToFullAction::NoteCut(botAI, player, aurApp, mode);
+                Loadout::OnAuraEnded(player, aurApp->GetBase());  // a context swap waiting for its gear
             }
 
         // An aura a player had put on another unit: its caster on this map hears of its end
@@ -178,6 +244,8 @@ public:
             return;
         if (PlayerbotAI* const botAI = BotOf(ObjectAccessor::GetUnit(*unit, aura->GetCasterGUID())))
             botAI->Notify(BotEvents::AuraGone);
+        if (unit->IsPlayer())
+            NotifyHeld(unit->ToPlayer(), aura);
     }
 
     // After the death: the dead unit's threat list is gone, so the killer and its group stand for who fought it (the
@@ -218,10 +286,18 @@ public:
     }
 
     // A spell a unit begins of its own will (no triggered one): the bots a creature fights hear of it, and the bot a
-    // hostile spell is aimed at
+    // hostile spell is aimed at; in a match every bot that sees a player's cast bar begin (CastWatch), which no
+    // triggered spell has
     void OnSpellPrepare(Spell* spell, Unit* caster, SpellInfo const* /*spellInfo*/) override
     {
-        if (!spell || !caster || spell->IsTriggered())
+        if (!spell || !caster)
+            return;
+
+        // An instant spell is over by now
+        if (spell->GetCastTime() > 0 && spell->getState() == SPELL_STATE_PREPARING)
+            CastWatch::Began(spell, caster);
+
+        if (spell->IsTriggered())
             return;
 
         // What the answers of the reaction trace led to (SkillStrategy.cpp), on the same clock
@@ -243,19 +319,23 @@ public:
             botAI->Notify(BotEvents::EnemyCast);
     }
 
-    // Item use, awareness and the enemy picture hear every cast, item use every cancel, a quest object's use its opening
-    // spell (planner-5 PY23)
+    // Item use, awareness, the enemy picture and the cast watch hear every cast, item use and the cast watch every
+    // cancel, a quest object's use its opening spell (planner-5 PY23); a channel's bar begins with its cast
     void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* /*spellInfo*/, bool /*skipCheck*/) override
     {
         ItemUse::OnSpellCast(spell, caster);
         NewRpgDoQuestAction::NoteOpened(spell, caster);
         Awareness::OnSpellCast(spell, caster);
+        if (spell && caster && spell->getState() == SPELL_STATE_CASTING && spell->GetSpellInfo()->IsChanneled())
+            CastWatch::Began(spell, caster);
         EnemyPicture::OnSpellCast(spell, caster);
     }
 
     void OnSpellCastCancel(Spell* spell, Unit* caster, SpellInfo const* /*spellInfo*/, bool /*bySelf*/) override
     {
         ItemUse::OnSpellCastCancel(spell, caster);
+        if (spell && caster)
+            CastWatch::Gone(spell, caster);
     }
 };
 }  // namespace

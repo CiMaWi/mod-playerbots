@@ -38,8 +38,7 @@ inline constexpr auto SubtletyRows = spec::Rows(
         .When(spec::PowerAtLeast(80), spec::Trigger("behind target")),
     // The points held on a target that dies before the next point (KC.201), above Slice and Dice: a dying target
     // takes none
-    spec::Spender("eviscerate").When(spec::Trigger("target dies before next point")),
-    spec::Renewal("slice and dice", Subject::Self),
+    spec::Spender("eviscerate").When(spec::Trigger("target dies before next point")), SliceRows,
     // Preparation resets the escapes while one of them cools (its action's gate)
     spec::Cooldown("preparation", spec::CooldownUse::Reset), race::RaceCooldownRows,
     // Rupture at five combo points (the action's life gate keeps it to a durable target), Eviscerate as its link

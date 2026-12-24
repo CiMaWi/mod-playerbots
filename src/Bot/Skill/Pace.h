@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <type_traits>
 
 #include "Define.h"
 #include "NaturalReaction.h"
@@ -37,16 +38,16 @@
 //
 // Times are getMSTime() stamps and wrap, as in Reaction.h; none given is earlier than one given before.
 //
-// The mash gap stands in for QueueCheckDelayMs and QueueDrawMs of NaturalReaction.h. Those stay until VS11b removes
-// their caller, the queue code of PlayerbotAI::UpdateAI.
+// PacePass.h has the pass, EnginePace.h the engines' side of it.
 namespace Pace
 {
 using SkillReaction::Before;
 using SkillReaction::Later;
 using SkillReaction::Load;
 
-// A few tens of milliseconds, as short as the scheduler's shortest timer (BotEvents::TIMER_MIN_MS)
-constexpr uint32 MashGapMs = 50;
+// A few tens of milliseconds: a button hit ten to fifteen times a second falls that late after the cooldown's end. With
+// instant attacks each 1.5 s it costs 2 % of the presses outside matches, where bots pressed at the end itself
+constexpr uint32 MashGapMs = 30;
 // A button pressed this recently is familiar, in this fight or the one before
 constexpr uint32 FamiliarMs = 15000;
 // A wish the bot has not come back to for so long is over, and the next one begins anew: longer than a cast, a channel
@@ -116,8 +117,9 @@ struct State
     uint32 Count = 0;
     uint32 Check = 0;        // the running pass, of whichever engine
     uint32 FreeSinceMs = 0;  // the end of the last global cooldown or own cast, ahead while it runs
+    uint32 Going = 0;        // the button that is going out just now (GoingOut), 0: none
     uint8 Engine = 0;
-    bool Opening = true;  // no press yet in this fight
+    bool Opening = true;  // no press on the global cooldown yet in this fight
 };
 
 // How a press came about
@@ -136,6 +138,19 @@ inline bool IsFamiliar(Button const& button, uint32 nowMs)
 inline bool IsWanted(Button const& button, uint32 nowMs)
 {
     return button.Wanted && nowMs - button.AskedMs <= ForgottenMs;
+}
+
+inline Pressed CameAbout(Button const& button, uint32 nowMs)
+{
+    Pressed pressed;
+    if (IsWanted(button, nowMs))
+    {
+        pressed.New = true;
+        pressed.HoldMs = button.HoldMs;
+        pressed.WaitedMs = nowMs - button.WantedMs;
+    }
+
+    return pressed;
 }
 
 inline uint32 BurdensOf(Load const& load)
@@ -201,7 +216,8 @@ inline Button* SlotFor(State& state, uint32 id, uint32 nowMs)
     return slot;
 }
 
-// A fight ends every wish, and its first press is free. What the bot pressed just before stays familiar (and no
+// A fight ends every wish, and its first press on the global cooldown is free, with all that goes beside it before.
+// What the bot pressed just before stays familiar (and no
 // familiar button has a wish).
 inline void BeginFight(State& state, uint32 nowMs)
 {
@@ -227,6 +243,9 @@ inline void NoteBusy(State& state, uint32 leftMs, uint32 nowMs)
 // players bind them together
 inline uint32 FreeAt(State const& state) { return state.FreeSinceMs + MashGapMs; }
 
+// The bot broke off its own cast for the press that follows at once: one act, without a gap between
+inline void EndGap(State& state, uint32 nowMs) { state.FreeSinceMs = nowMs - MashGapMs; }
+
 inline bool IsFree(State const& state, uint32 nowMs) { return !Before(nowMs, FreeAt(state)); }
 
 // When a press goes that is due at dueMs, by its hold or by its event: the waits run side by side
@@ -240,11 +259,12 @@ inline void BeginCheck(State& state, uint8 engine, uint32 busyMs, uint32 nowMs)
     ++state.Check;
 }
 
-// Whether the button may go now. rank: its row, higher is asked first (the relevance before any multiplier).
-// cooldownOver: its own cooldown only, asked for a new button alone; one that still cools down is not held, it is not
-// possible anyway, and its wish begins when it is ready.
-template <typename CooldownOver>
-bool Ask(State& state, Hesitation const& hesitation, uint32 id, float rank, Load const& load, uint32 nowMs,
+// Whether the button may go now. load: what weighs on the bot, or a call that gives it, made only for a draw. rank: its
+// row, higher is asked first (the relevance before any multiplier). cooldownOver: its own cooldown only, asked for a
+// new button alone; one that still cools down is not held, it is not possible anyway, and its wish begins when it is
+// ready.
+template <typename LoadNow, typename CooldownOver>
+bool Ask(State& state, Hesitation const& hesitation, uint32 id, float rank, LoadNow&& load, uint32 nowMs,
          CooldownOver&& cooldownOver)
 {
     if (state.Opening || hesitation.HeldShare <= 0.0f)
@@ -264,7 +284,13 @@ bool Ask(State& state, Hesitation const& hesitation, uint32 id, float rank, Load
 
         button->Wanted = true;
         button->WantedMs = nowMs;
-        button->HoldMs = DrawHoldMs(hesitation, id, nowMs, 1.0f + StretchPerBurden * BurdensOf(load));
+        uint32 burdens = 0;
+        if constexpr (std::is_invocable_v<LoadNow>)
+            burdens = StretchPerBurden > 0.0f ? BurdensOf(load()) : 0;
+        else
+            burdens = BurdensOf(load);
+
+        button->HoldMs = DrawHoldMs(hesitation, id, nowMs, 1.0f + StretchPerBurden * burdens);
         button->DueMs = nowMs + button->HoldMs;
     }
 
@@ -296,8 +322,9 @@ inline void Release(State& state, uint32 id, uint32 nowMs)
 
 // The button went out from the row of that rank. It ends its own wish and those of the rows above it that this check
 // did not ask for: the pass came past them, so the moment no longer wants them. Time ends one only when the bot has
-// not come back to it for long (ForgottenMs): during its own cast it asks for nothing.
-inline Pressed Press(State& state, uint32 id, float rank, uint32 nowMs)
+// not come back to it for long (ForgottenMs): during its own cast it asks for nothing. global: it is on the global
+// cooldown; one beside it (a trinket, a cooldown put before the opener) leaves the fight's opening free
+inline Pressed Press(State& state, uint32 id, float rank, uint32 nowMs, bool global = true)
 {
     for (uint32 index = 0; index < state.Count; ++index)
     {
@@ -306,26 +333,50 @@ inline Pressed Press(State& state, uint32 id, float rank, uint32 nowMs)
             other.Wanted = false;
     }
 
-    state.Opening = false;
-    Pressed pressed;
+    if (global)
+        state.Opening = false;
+
     Button* button = Find(state, id);
     if (!button)
         button = SlotFor(state, id, nowMs);
 
     if (!button)
-        return pressed;
+        return Pressed();
 
-    if (IsWanted(*button, nowMs))
-    {
-        pressed.New = true;
-        pressed.HoldMs = button->HoldMs;
-        pressed.WaitedMs = nowMs - button->WantedMs;
-    }
-
+    Pressed const pressed = CameAbout(*button, nowMs);
     button->Wanted = false;
     button->Pressed = true;
     button->PressedMs = nowMs;
     return pressed;
+}
+
+// While a button goes out: its spell is cast before Press is told, and the trace writes the press then (Underway)
+class GoingOut
+{
+public:
+    // state: nullptr without the pace
+    GoingOut(State* state, uint32 id) : _state(state)
+    {
+        if (_state)
+            _state->Going = id;
+    }
+    ~GoingOut()
+    {
+        if (_state)
+            _state->Going = 0;
+    }
+    GoingOut(GoingOut const&) = delete;
+    GoingOut& operator=(GoingOut const&) = delete;
+
+private:
+    State* const _state;
+};
+
+// How the press that is going out came about
+inline Pressed Underway(State const& state, uint32 nowMs)
+{
+    uint32 const index = state.Going ? IndexOf(state, state.Going) : state.Count;
+    return index < state.Count ? CameAbout(state.Buttons[index], nowMs) : Pressed();
 }
 
 // From now to the next hold's end, UINT32_MAX without one. One that is over is not named, or the timer would never rest

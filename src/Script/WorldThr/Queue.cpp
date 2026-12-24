@@ -26,7 +26,7 @@ Queue::~Queue()
         delete basket;
 }
 
-void Queue::Push(ActionNode* node, float relevance, bool skipPrerequisites, Event const& event, bool fresh)
+void Queue::Push(ActionNode* node, float relevance, bool skipPrerequisites, Event const& event, bool fresh, uint8 marks)
 {
     if (!node)
     {
@@ -45,6 +45,7 @@ void Queue::Push(ActionNode* node, float relevance, bool skipPrerequisites, Even
         spec::Merge(merged, spec::PushOf(relevance, fresh));
         existing->setRelevance(merged.relevance);
         existing->setKept(merged.kept);
+        existing->setMarks(PacePass::MergeMarks(existing->getMarks(), marks));
         FreeNode(node);
         return;
     }
@@ -61,8 +62,22 @@ void Queue::Push(ActionNode* node, float relevance, bool skipPrerequisites, Even
         basket->Reset(node, relevance, skipPrerequisites, event, fresh);
     }
 
+    basket->setMarks(marks);
     again.Added(skipPrerequisites);
     actions.push_back(basket);
+}
+
+void Queue::PutBack(ActionNode* node, float relevance, float kept, uint32 created, bool skipPrerequisites,
+                    Event const& event, uint8 marks)
+{
+    std::size_t const before = actions.size();
+    Push(node, relevance, skipPrerequisites, event, kept <= 0.0f, marks);
+    // Merged into a row of its name that was queued meanwhile: that one's age counts
+    if (actions.size() == before)
+        return;
+
+    actions.back()->setKept(kept);
+    actions.back()->setCreated(created);
 }
 
 ActionNode* Queue::NewNode(ActionNode const& from)

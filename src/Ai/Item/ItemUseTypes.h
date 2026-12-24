@@ -196,9 +196,9 @@ struct Record
 };
 static_assert(std::is_trivially_copyable_v<Record>, "a record is copied freely between threads");
 
-// Who asks. Words: fight buff upkeep quest script pvp errand chat ability test rest recover tactic. Awareness AT2a:
-// rest is the rest to full's meal, recover the meal of a risen bot's recovery, tactic a drink tactic's drink; upkeep is
-// the rest, the bot's own eating and drinking among it
+// Who asks. Words: fight buff upkeep quest script pvp errand chat ability test rest recover object. Awareness AT2a:
+// rest is the rest to full's meal, recover the meal of a risen bot's recovery; upkeep is the rest, the
+// bot's own eating and drinking among it
 enum class Caller : std::uint8_t
 {
     Fight,
@@ -213,14 +213,13 @@ enum class Caller : std::uint8_t
     Test,
     Rest,
     Recover,
-    Tactic,
     Object,  // WI21c: a click on a group object another member placed (no item)
     Count
 };
 
 constexpr std::array<std::string_view, static_cast<std::size_t>(Caller::Count)> CALLER_WORDS = {
-    "fight", "buff",    "upkeep", "quest", "script",  "pvp",    "errand",
-    "chat",  "ability", "test",   "rest",  "recover", "tactic", "object"};
+    "fight", "buff",    "upkeep", "quest", "script",  "pvp",   "errand",
+    "chat",  "ability", "test",   "rest",  "recover", "object"};
 
 constexpr std::string_view CallerWord(Caller caller)
 {
@@ -299,6 +298,13 @@ enum class Cause : std::uint8_t
     Engine,
     Handler
 };
+
+// Whether a use refused for this cause lets the entry rest, so that the next answer has its turn. Not while a cast of
+// the bot's own runs, nor for a control on the bot: that ends by itself, and the item is asked for again
+constexpr bool RestsAfter(Cause cause)
+{
+    return cause != Cause::None && cause != Cause::Busy && cause != Cause::NoControl;
+}
 
 constexpr std::size_t CAUSE_COUNT = 30;
 constexpr std::array<std::string_view, CAUSE_COUNT> CAUSE_WORDS = {

@@ -236,7 +236,7 @@ float MateLives(PlayerbotAI* botAI)
         if (member && member != bot && member->IsAlive() &&
             bot->IsWithinDistInMap(member, sPlayerbotAIConfig.HealDistance))
             // the sight last: only for one who would change the answer
-            if (Live::Reading const reading = Live::Of(botAI, member);
+            if (Live::HealedReading const reading = Live::Of(botAI, member);
                 reading.known && reading.liveS < least && PartyMemberValue::CastSees(bot, member))
                 least = reading.liveS;
     return least;
@@ -265,6 +265,19 @@ bool FreeEnemyHealer(Player* bot, LiveRules::PlayerFight const& fight)
                 break;
         }
     }
+    return false;
+}
+
+// An enemy player is at the bot or at a mate in reach
+bool UnderFire(Player* bot)
+{
+    if (PlayersOn(bot))
+        return true;
+    if (!bot->GetGroup() || !Live::FightsPlayers(bot))
+        return false;
+    for (Player* const member : ReachRule::MembersInReach(bot))
+        if (member && member != bot && member->IsAlive() && PlayersOn(member))
+            return true;
     return false;
 }
 
@@ -320,6 +333,9 @@ bool BreaksFree(PlayerbotAI* botAI, uint64 frees, uint32 cooldownMs)
     facts.mateAnswer = held.answers.mateAnswer;
     if (held.answers.mateAnswer && !facts.movementOnly)
         facts.mateLiveS = MateLives(botAI);
+    facts.heals = PlayerbotAI::IsHeal(bot);
+    facts.underFire = !facts.heals && !facts.movementOnly &&
+                      (facts.leftS < 0.0f || facts.leftS >= BreakRules::FIRE_SECONDS) && UnderFire(bot);
     facts.fleeing = Awareness::Moments(botAI).fleeing;
     facts.shortTool = cooldownMs <= SHORT_TOOL_MS;
     Unit* const target = context->GetValue<Unit*>("current target")->Get();
@@ -330,7 +346,7 @@ bool BreaksFree(PlayerbotAI* botAI, uint64 frees, uint32 cooldownMs)
         facts.targetPct = target->GetHealthPct();
         if (!facts.movementOnly && facts.targetPct < BreakRules::KILL_PCT)
         {
-            facts.targetLiveS = Live::Of(botAI, target).burstS;
+            facts.targetLiveS = Live::Unhealed(botAI, target).burstS;
             facts.targetHealed = PlayerbotAI::IsHeal(bot) || FreeEnemyHealer(bot, usable->playerFight);
         }
     }

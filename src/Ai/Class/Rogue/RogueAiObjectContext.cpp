@@ -68,9 +68,9 @@ public:
     {
         creators["kick"] = &RogueTriggerFactoryInternal::kick;
         creators["riposte"] = &RogueTriggerFactoryInternal::riposte;
-        creators["opening stun"] = &RogueTriggerFactoryInternal::opening_stun;
+        creators["finishing stun"] = &RogueTriggerFactoryInternal::finishing_stun;
+        creators["points for slice and dice"] = &RogueTriggerFactoryInternal::slice_points;
         creators["second opening"] = &RogueTriggerFactoryInternal::second_opening;
-        creators["gates open soon"] = &RogueTriggerFactoryInternal::gates_open_soon;
         creators["target dies before next point"] = &RogueTriggerFactoryInternal::target_dies_before_next_point;
         creators["rupture for hunger"] = &RogueTriggerFactoryInternal::rupture_for_hunger;
         creators["kick on enemy healer"] = &RogueTriggerFactoryInternal::kick_on_enemy_healer;
@@ -80,9 +80,9 @@ public:
 private:
     static Trigger* kick(PlayerbotAI* botAI) { return new KickInterruptSpellTrigger(botAI); }
     static Trigger* riposte(PlayerbotAI* botAI) { return new RiposteAvailableTrigger(botAI); }
-    static Trigger* opening_stun(PlayerbotAI* botAI) { return new OpeningStunTrigger(botAI); }
+    static Trigger* finishing_stun(PlayerbotAI* botAI) { return new FinishingStunTrigger(botAI); }
+    static Trigger* slice_points(PlayerbotAI* botAI) { return new SlicePointsTrigger(botAI); }
     static Trigger* second_opening(PlayerbotAI* botAI) { return new SecondOpeningTrigger(botAI); }
-    static Trigger* gates_open_soon(PlayerbotAI* botAI) { return new GatesOpenSoonTrigger(botAI); }
     static Trigger* target_dies_before_next_point(PlayerbotAI* botAI)
     {
         return new ComboFinishTrigger(botAI, {"mutilate", "hemorrhage", "sinister strike"});
@@ -101,6 +101,7 @@ public:
         creators["mutilate"] = &RogueAiObjectContextInternal::mutilate;
         creators["sinister strike"] = &RogueAiObjectContextInternal::sinister_strike;
         creators["gouge"] = &RogueAiObjectContextInternal::gouge;
+        creators["gouge on cc"] = &RogueAiObjectContextInternal::gouge_on_cc;
         creators["kidney shot"] = &RogueAiObjectContextInternal::kidney_shot;
         creators["kidney shot on snare target"] = &RogueAiObjectContextInternal::kidney_shot_on_snare_target;
         creators["rupture"] = &RogueAiObjectContextInternal::rupture;
@@ -123,6 +124,7 @@ public:
         creators["garrote"] = &RogueAiObjectContextInternal::garrote;
         creators["cheap shot"] = &RogueAiObjectContextInternal::cheap_shot;
         creators["blind"] = &RogueAiObjectContextInternal::blind;
+        creators["blind on cc"] = &RogueAiObjectContextInternal::blind_on_cc;
         creators["unstealth"] = &RogueAiObjectContextInternal::unstealth;
         creators["envenom"] = &RogueAiObjectContextInternal::envenom;
         creators["tricks of the trade on dps"] = &RogueAiObjectContextInternal::tricks_of_the_trade_on_dps;
@@ -147,6 +149,7 @@ private:
     static Action* mutilate(PlayerbotAI* botAI) { return new CastMutilateAction(botAI); }
     static Action* sinister_strike(PlayerbotAI* botAI) { return new CastSinisterStrikeAction(botAI); }
     static Action* gouge(PlayerbotAI* botAI) { return new CastGougeAction(botAI); }
+    static Action* gouge_on_cc(PlayerbotAI* botAI) { return new CastGougeCcAction(botAI); }
     static Action* kidney_shot(PlayerbotAI* botAI) { return new CastKidneyShotAction(botAI); }
     static Action* kidney_shot_on_snare_target(PlayerbotAI* botAI) { return new CastKidneyShotReliefAction(botAI); }
     static Action* rupture(PlayerbotAI* botAI) { return new CastRuptureAction(botAI); }
@@ -167,6 +170,7 @@ private:
     static Action* garrote(PlayerbotAI* botAI) { return new CastGarroteAction(botAI); }
     static Action* cheap_shot(PlayerbotAI* botAI) { return new CastCheapShotAction(botAI); }
     static Action* blind(PlayerbotAI* botAI) { return new CastBlindAction(botAI); }
+    static Action* blind_on_cc(PlayerbotAI* botAI) { return new CastBlindCcAction(botAI); }
     static Action* unstealth(PlayerbotAI* botAI) { return new UnstealthAction(botAI); }
     static Action* envenom(PlayerbotAI* botAI) { return new CastEnvenomAction(botAI); }
     static Action* tricks_of_the_trade_on_main_tank(PlayerbotAI* botAI)

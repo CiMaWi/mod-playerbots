@@ -16,7 +16,6 @@
 #include "BattlegroundWS.h"
 #include "BotTactics.h"
 #include "CombatRecord.h"
-#include "DefensiveTacticStrategy.h"
 #include "GroupClaimsBot.h"
 #include "ItemUsable.h"
 #include "Live.h"
@@ -159,7 +158,7 @@ void CollectHeals(PlayerbotAI* botAI, HealsUnderWay& heals)
 float TimeToLiveOf(PlayerbotAI* botAI, Unit* unit)
 {
     if (Live::FightsPlayers(unit))
-        return Live::Of(botAI, unit).burstS;
+        return Live::Unhealed(botAI, unit).burstS;
     float measured = 0.0f;
     if (Player* const player = unit->ToPlayer())
         if (PlayerbotAI* const memberAI = GET_PLAYERBOT_AI(player))
@@ -173,36 +172,19 @@ float TimeToLiveOf(PlayerbotAI* botAI, Unit* unit)
                                  HealRules::ExpectedLossPerSecond(strength, unit->GetMaxHealth()));
 }
 
-// The Warsong flag carrier a healer of the bot's team favours (the bump below Medium); empty elsewhere
+// The flag carrier a healer of the bot's team favours (the bump below Medium); empty elsewhere
 ObjectGuid CarrierOf(Player* bot)
 {
     Battleground* const bg = bot->GetBattleground();
-    if (!bg || bg->GetBgTypeID(true) != BATTLEGROUND_WS || bg->GetStatus() != STATUS_IN_PROGRESS ||
-        !PlayerbotAI::IsHeal(bot))
+    if (!bg || bg->GetStatus() != STATUS_IN_PROGRESS || !PlayerbotAI::IsHeal(bot))
         return ObjectGuid::Empty;
-    return static_cast<BattlegroundWS*>(bg)->GetFlagPickerGUID(bg->GetOtherTeamId(bot->GetTeamId()));
-}
 
-// The class's probe heal (CF.268): a member the core calls immune to it is skipped; another class has none
-SpellInfo const* ProbeHealOf(uint8 playerClass)
-{
-    constexpr uint32 SPELL_LESSER_HEAL = 2050;
-    constexpr uint32 SPELL_HOLY_LIGHT = 635;
-    constexpr uint32 SPELL_HEALING_WAVE = 331;
-    constexpr uint32 SPELL_HEALING_TOUCH = 5185;
-    switch (playerClass)
-    {
-        case CLASS_PRIEST:
-            return sSpellMgr->GetSpellInfo(SPELL_LESSER_HEAL);
-        case CLASS_PALADIN:
-            return sSpellMgr->GetSpellInfo(SPELL_HOLY_LIGHT);
-        case CLASS_SHAMAN:
-            return sSpellMgr->GetSpellInfo(SPELL_HEALING_WAVE);
-        case CLASS_DRUID:
-            return sSpellMgr->GetSpellInfo(SPELL_HEALING_TOUCH);
-        default:
-            return nullptr;
-    }
+    if (BattlegroundWS* const warsong = bg->ToBattlegroundWS())
+        return warsong->GetFlagPickerGUID(bg->GetOtherTeamId(bot->GetTeamId()));
+
+    // Its one flag may be with the enemy, who is no member of the group and so never asked about
+    BattlegroundEY* const eye = bg->ToBattlegroundEY();
+    return eye ? eye->GetFlagPickerGUID() : ObjectGuid::Empty;
 }
 
 // casttrace only (CF.322): the first bound of PartyMemberToHeal::Check or the probe a member fails, in their order
@@ -228,6 +210,27 @@ constexpr std::string_view DRAW_CONTACT = "contact";  // unseen while the healer
 constexpr std::string_view DRAW_SEEN = "seen";
 constexpr std::string_view DRAW_OVER = "over";  // the bot's fight ended first, whatever became of him (KC32)
 }  // namespace
+
+SpellInfo const* PartyMemberToHeal::ProbeHeal(uint8 playerClass)
+{
+    constexpr uint32 SPELL_LESSER_HEAL = 2050;
+    constexpr uint32 SPELL_HOLY_LIGHT = 635;
+    constexpr uint32 SPELL_HEALING_WAVE = 331;
+    constexpr uint32 SPELL_HEALING_TOUCH = 5185;
+    switch (playerClass)
+    {
+        case CLASS_PRIEST:
+            return sSpellMgr->GetSpellInfo(SPELL_LESSER_HEAL);
+        case CLASS_PALADIN:
+            return sSpellMgr->GetSpellInfo(SPELL_HOLY_LIGHT);
+        case CLASS_SHAMAN:
+            return sSpellMgr->GetSpellInfo(SPELL_HEALING_WAVE);
+        case CLASS_DRUID:
+            return sSpellMgr->GetSpellInfo(SPELL_HEALING_TOUCH);
+        default:
+            return nullptr;
+    }
+}
 
 Unit* PartyMemberToHeal::Calculate()
 {
@@ -264,7 +267,7 @@ Unit* PartyMemberToHeal::Calculate()
 
     // I-D15 over the members within the bounds: a member is read only when it would come before the best so far,
     // the bounds (sight is the costly test) and the probe's immunity last
-    SpellInfo const* const probe = ProbeHealOf(bot->getClass());
+    SpellInfo const* const probe = ProbeHeal(bot->getClass());
     Unit* best = nullptr;
     // casttrace only (CF.322): a member skipped by the bounds or the probe that would have come first, one row each,
     // at most one pick a second
@@ -502,13 +505,10 @@ Unit* HealerLowMana::Calculate()
     return (Unit*)calc.param;
 }
 
-// In PvP the Protect tactic owns the pick (DefensivePartnerToProtect, G5d, DT.3). Elsewhere upstream's picker
-// answers (#3042): a group member under attack below the health line, never a tank or a flag carrier
+// Against players the pick is Survival's (MateToProtect, by the spell). Elsewhere upstream's picker answers (#3042): a
+// group member under attack below the health line, never a tank or a flag carrier
 Unit* PartyMemberToProtect::Calculate()
 {
-    if (TacticHooks::ProtectOwnsPick(botAI))
-        return DefensivePartnerToProtect(botAI);
-
     if (!qualifier.empty() && bot->GetGroup())
     {
         if (!spellId)

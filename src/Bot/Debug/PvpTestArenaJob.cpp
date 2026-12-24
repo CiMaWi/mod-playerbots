@@ -16,7 +16,10 @@
 #include "AiFactory.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
+#include "BattleGroundTactics.h"
 #include "Battleground.h"
+#include "BattlegroundAV.h"
+#include "BattlegroundIC.h"
 #include "BattlegroundMgr.h"
 #include "BattlegroundQueue.h"
 #include "BattlegroundRV.h"
@@ -450,6 +453,15 @@ bool PvpTestArenaJob::GatherMember(PvpTestSide& side, size_t index)
         return false;
     }
 
+    // The last match's bars (Forbearance, Hypothermia, Weakened Soul) outlast death and the way into the next arena,
+    // which here begins at once: without this a bot plays it without its strongest tools
+    player->RemoveAppliedAuras(
+        [](AuraApplication const* applied)
+        {
+            Aura const* const aura = applied->GetBase();
+            return !applied->IsPositive() && !aura->IsPassive() && aura->GetMaxDuration() > 0;
+        });
+
     return !player->IsInCombat();
 }
 
@@ -734,6 +746,19 @@ void PvpTestArenaJob::SetCounting(bool on)
     }
 }
 
+// In Alterac Valley and Isle of Conquest what is left of the reinforcements
+std::array<uint32, PVP_TEAMS_COUNT> PvpTestArenaJob::ScoreOf(Battleground const* bg)
+{
+    if (BattlegroundAV const* const alterac = bg->ToBattlegroundAV())
+        return {static_cast<uint32>(alterac->GetReinforcements(TEAM_ALLIANCE)),
+                static_cast<uint32>(alterac->GetReinforcements(TEAM_HORDE))};
+
+    if (BattlegroundIC const* const isle = bg->ToBattlegroundIC())
+        return {isle->GetReinforcements(TEAM_ALLIANCE), isle->GetReinforcements(TEAM_HORDE)};
+
+    return {bg->GetTeamScore(TEAM_ALLIANCE), bg->GetTeamScore(TEAM_HORDE)};
+}
+
 // The battleground's score map dies with the battleground, and a bot that leaves takes its score entry along, so this
 // runs on every slow tick while the fight is on and again when the winner is first seen. It only ever fills in: a bot
 // whose entry is already gone keeps the values of the last snapshot. A bot that never had a score entry never entered
@@ -742,7 +767,7 @@ void PvpTestArenaJob::SetCounting(bool on)
 void PvpTestArenaJob::CaptureScores(Battleground const* arena)
 {
     if (IsForcedGround(_bgTypeId))
-        _record.Score = {arena->GetTeamScore(TEAM_ALLIANCE), arena->GetTeamScore(TEAM_HORDE)};
+        _record.Score = ScoreOf(arena);
 
     auto const* scores = arena->GetPlayerScores();
     for (PvpTestSideRecord& sideRecord : _record.Sides)
@@ -817,12 +842,21 @@ void PvpTestArenaJob::UpdateStart(Battleground* bg)
         return;
     }
 
-    if (!BgStart::HaveLanded(state, rosters) && _totalMs - _fightStartMs < StartLandingMs)
-        return;
+    if (!_startSet)
+    {
+        bool const isLate = _totalMs - _fightStartMs >= StartLandingMs;
+        if ((!isLate && !BgStart::HaveLanded(state, rosters)) || !BgStart::CanBeSet(state, bg))
+            return;
 
-    _startSet = true;
-    BgStart::SetMatch(state, rosters, bg);
-    _record.Start = BgStart::Describe(bg);
+        _startSet = true;
+        BgStart::SetMatch(state, rosters, bg);
+    }
+
+    if (BgStart::HasSettled(state, bg))
+    {
+        BgStart::Finish(state, bg);
+        _record.Start = BgStart::Describe(bg);
+    }
 }
 
 void PvpTestArenaJob::UpdateMonitor(bool slowTick)
@@ -843,12 +877,18 @@ void PvpTestArenaJob::UpdateMonitor(bool slowTick)
         _fightStarted = true;
         _fightStartMs = _totalMs;
         SetCounting(true);
+        if (_params.OldStyle)
+        {
+            BGTactics::SetBotStrategies(_instanceId, {*_params.OldStyle, *_params.OldStyle});
+            LOG_INFO("playerbots", "Battleground instance {}: old play's strategy set to {} in place of the draw",
+                     _instanceId, *_params.OldStyle);
+        }
     }
 
     if (status == STATUS_IN_PROGRESS)
         WatchPillars(arena);
 
-    if (status == STATUS_IN_PROGRESS && _params.Start && !_startSet)
+    if (status == STATUS_IN_PROGRESS && _params.Start && _record.Start.empty())
         UpdateStart(arena);
 
     if (status == STATUS_WAIT_LEAVE)

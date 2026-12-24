@@ -19,7 +19,6 @@
 #include "EventLogFormat.h"
 #include "EventWanted.h"
 #include "GameGraveyard.h"
-#include "GhostWait.h"
 #include "HeldTrip.h"
 #include "Log.h"
 #include "Map.h"
@@ -27,7 +26,9 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "PvpFlag.h"
 #include "RpgMemos.h"
+#include "SidePlan.h"
 #include "SpellAuraEffects.h"
 #include "Steering.h"
 #include "TestConstraints.h"
@@ -91,7 +92,7 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
     AwarenessRules::DeadFacts& facts = memo.facts;
     facts = AwarenessRules::DeadFacts{};
     memo.gate = AwarenessRules::WalkGate::None;
-    facts.inBattleground = bot->InBattleground();
+    facts.inBattleground = SidePlans::InMatch(bot);
     facts.released = bot->HasPlayerFlag(PLAYER_FLAGS_GHOST);
     facts.ownedByPlayer = botAI->HasGameClientMaster();
     facts.corpseHere = corpse != nullptr;
@@ -103,7 +104,6 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
     facts.deathsInRow = std::max<std::uint32_t>(1, store.row);
     // The grave's facts stay at their defaults here (known, not at it): they decide only which step of the healer's
     // way or of the bound, which the spirit healer action asks again with them (NextOfDeadAtGrave)
-    memo.holdRecheckMs = 0;
     // The seconds as a ghost: from the corpse when it lies here, else from the death edge or the memo's first ask
     std::int64_t const now = static_cast<std::int64_t>(GetEpochTime().count());
     AwarenessRules::GhostClock clock;
@@ -131,16 +131,6 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
     }
     facts.corpseYards = bot->GetExactDist2d(corpse);
     facts.reclaimHere = corpse->IsWithinDistInMap(bot, CORPSE_RECLAIM_RADIUS, true);
-    // AW33b: world PvP's hold of the ghost is a fact only on a PvP realm (where its fight rules ask it, AW44); on a
-    // normal realm no enemy player's wait holds a ghost, and no hold's recheck sleeps past the bound
-    if (!facts.ownedByPlayer && sWorld->IsPvPRealm())
-    {
-        WorldPvp::GhostPlan const plan = WorldPvp::PlanGhostFor(botAI, corpse);
-        facts.playerHold = plan.step == WorldPvp::GhostStep::Corpse         ? AwarenessRules::PlayerHold::None
-                           : plan.step == WorldPvp::GhostStep::SpiritHealer ? AwarenessRules::PlayerHold::Healer
-                                                                            : AwarenessRules::PlayerHold::Wait;
-        memo.holdRecheckMs = plan.recheckMs;
-    }
     Player* leader = botAI->GetGroupLeader();
     if (leader && leader != bot)
     {
@@ -178,6 +168,12 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
         facts.winnerRises = AwarenessRules::WinnerRises(searched, afterWait, facts.worth);
         facts.best = memo.point;
         facts.atBest = AwarenessRules::AtBest(facts.best, bot->GetPositionX(), bot->GetPositionY());
+        // World PvP WP61: a ghost that players keep from its corpse takes its choice to fight back, whatever killed it:
+        // its flag then ends by the core's timer, and with it the longer reach
+        if (TestConstraints::GiveUpShortened(botAI->testConstraints))
+            facts.playerWaitSeconds /= AwarenessRules::PLAYER_WAIT_SHORT;
+        if (facts.best.onlyPlayers)
+            WorldPvp::Drop(botAI, WorldPvp::FlagReason::Willing);
     }
     return AskAndKeep(memo);
 }
@@ -185,6 +181,16 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
 DeadMemo const& NextOfDeadWalkFailed(PlayerbotAI* botAI)
 {
     DeadMemo& memo = OwnStore(botAI).dead;
+    if (AwarenessRules::WaitsWhereItStands(memo.facts, memo.last))
+    {
+        Player const* const bot = botAI->GetBot();
+        memo.facts =
+            AwarenessRules::StandingAtPoint(memo.facts, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+        memo.point = memo.facts.best;
+        memo.pointMs = std::max<std::uint32_t>(getMSTime(), 1);
+        memo.walk = {};
+        return AskAndKeep(memo);
+    }
     // AW50, Addendum 3: line 8's walk to look from the corpse that cannot go on is the look; any other walk has failed
     memo.facts = AwarenessRules::AfterWalkFailed(memo.facts, memo.last);
     memo.lookedAround = memo.lookedAround || memo.facts.lookedAround;
@@ -385,7 +391,7 @@ AwarenessRules::SelfRiseAct SelfRise(PlayerbotAI* botAI, std::uint32_t* bodySeco
             store.selfRiseStartMs = nowMs;
         std::uint32_t const wall = static_cast<std::uint32_t>(GetEpochTime().count());
         AwarenessRules::SelfRiseFacts& facts = store.selfRiseFacts;
-        facts.inBattleground = bot->InBattleground() || bot->InArena();
+        facts.inBattleground = SidePlans::InMatch(bot) || bot->InArena();
         facts.ownedByPlayer = botAI->HasGameClientMaster();
         facts.bodySeconds =
             store.died ? wall - std::min(wall, store.died) : getMSTimeDiff(store.selfRiseStartMs, nowMs) / 1000;
@@ -420,10 +426,11 @@ bool RecoverFactsOf(PlayerbotAI* botAI, AwarenessRules::RecoverFacts& facts)
 {
     Store const* store = botAI->awareness.get();
     Player* bot = botAI->GetBot();
-    if (!store || !bot || !bot->IsAlive() || bot->InBattleground() || botAI->HasGameClientMaster())
+    if (!store || !bot || !bot->IsAlive() || SidePlans::InMatch(bot) || botAI->HasGameClientMaster())
         return false;
     // AS15: the recovery runs after a flight's end as after a rise; the sickness counts for a bot that rose (AW41)
-    facts.resting = store->recovery.on;
+    // World PvP WP61: a bot that rose near a player it keeps away from walks off first
+    facts.resting = store->recovery.on && !(store->leaving.active && store->leaving.fromRise);
     facts.sick = store->rose && bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
     return true;
 }
@@ -490,7 +497,7 @@ void OnDeath(Player* bot, Unit* killer, std::uint32_t killerEntry)
     // AW9: the row of deaths (INTERFACE.md §3.5) against the last rise and (AW55) the last death's place, and the
     // death's stamp (the return's key), whether or not the DeathScene row is wanted. A battleground's death is not of
     // the row and leaves the place as it was
-    if (!bot->InBattleground())
+    if (!SidePlans::InMatch(bot))
     {
         AwarenessRules::RowDeath death;
         death.rose = store.rose;

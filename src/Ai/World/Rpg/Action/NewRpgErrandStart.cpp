@@ -54,7 +54,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
-#include "PvpGearMgr.h"
+#include "PvpCatalogue.h"
 #include "QuestDef.h"
 #include "QuestGroupBoard.h"
 #include "QuestIndex.h"
@@ -677,7 +677,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
         // The PvP item at the nearest vendor in reach that sells it at its price (the pick named the nearest spawn
         // on the map; another entry may stand nearer the bot now), else the pick's vendor
         uint32 pvpVendor = pvp->vendor;
-        std::vector<uint32> const& sellers = PvpGearMgr::Instance().VendorsOf(pvp->item);
+        std::vector<uint32> const& sellers = PvpCatalogue::Instance().VendorsOf(pvp->item);
         for (std::pair<float, Planner::Service const*> const& vendor : inReach)
             if (std::find(sellers.begin(), sellers.end(), vendor.second->entry) != sellers.end())
             {
@@ -831,7 +831,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
             snapshot.Stops, offers,
             [&failures, now](WorldTravel::ErrandPlace const& place)
             {
-                return !FailedAttempts::IsPlaceRefused(
+                return !FailedAttempts::PickRefusedBy(
                             failures, WorldTravel::SightPoint{place.MapId, place.X, place.Y, place.Z}, now)
                             .empty();
             });

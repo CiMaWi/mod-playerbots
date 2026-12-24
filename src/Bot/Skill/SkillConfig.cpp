@@ -41,15 +41,12 @@ void FinishSkill(SkillConfig& out)
 {
     out.Distribution = TacticText::Lower(out.Distribution);
     out.DistributionUniform = out.Distribution == "uniform";
-    out.ReactActive = out.ReactFactorLow != 1.0f || out.ReactFactorHigh != 1.0f;
     out.NoticeActive = out.NoticeMissPercentLow != 0 || out.NoticeMissPercentHigh != 0;
     if (out.Max < out.Min)
         out.Max = out.Min;
 }
 
-constexpr std::array<SkillRow, 12> SkillRows = {{
-    {"ReactFactorAtSkill1", &SkillConfig::ReactFactorLow, 0.1f, 10.0f, ConfigKind::TuningListed},
-    {"ReactFactorAtSkill99", &SkillConfig::ReactFactorHigh, 0.1f, 10.0f, ConfigKind::TuningListed},
+constexpr std::array<SkillRow, 10> SkillRows = {{
     {"FullAbilityInPvE", &SkillConfig::FullAbilityInPvE, 0, 0, ConfigKind::TuningListed},
     {"NoticeMissPercentAtSkill1", &SkillConfig::NoticeMissPercentLow, 0, MaxNoticeMissPercent,
      ConfigKind::TuningListed},

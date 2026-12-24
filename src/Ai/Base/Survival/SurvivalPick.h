@@ -36,6 +36,10 @@ float Protected(Player const* bot, float physicalShare);
 // The players whose cast or weapon is at the bot now
 uint32 PlayersOn(Player const* bot);
 
+// Against players a mage's last mana is Ice Block's while that is ready and Hypothermia does not bar it: Mana Shield
+// burns the mana to its end (VR18)
+bool KeepsManaForIceBlock(Player* bot);
+
 // The bot knows the spell, it does not cool, and the bot can pay for it
 bool Ready(Player* bot, uint32 spellId);
 

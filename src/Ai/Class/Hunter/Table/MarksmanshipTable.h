@@ -19,14 +19,14 @@ namespace hunter
 inline constexpr auto MarksmanshipRows = spec::Rows(
     // Survive, Dispel
     DefenceRows,
-    // Interrupt: Silencing Shot on the target's cast
-    spec::Interrupt("silencing shot"),
+    // Interrupt: Silencing Shot on the target's cast, then on another enemy's
+    spec::Interrupt("silencing shot"), spec::Interrupt("silencing shot on enemy healer", spec::Who::EnemyHealer),
     // Move
     EscapeRows,
     // Flight (awareness AS12b): the move tools, the racials, the hinders; between them the Heal band's Mend Pet (KC.19)
     race::RaceRows, PetRows, FleeHinderRows,
     // Rotation
-    CallPetRows, race::RaceCooldownRows, KillShotRows, SnareRows, UpkeepRows, UtilityRows,
+    CallPetRows, race::RaceCooldownRows, KillShotRows, AutoShotRow, WeakenRow, SnareRows, UpkeepRows, UtilityRows,
     spec::Cooldown("kill command", spec::CooldownUse::Damage).When(spec::Lacks("kill command")),
     spec::Spender("immolation trap").When(spec::Trigger("enemy within melee")), DrainRows,
     spec::Recover("viper sting", spec::ManaTier::Low),
