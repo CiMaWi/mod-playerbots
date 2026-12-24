@@ -1489,6 +1489,22 @@ void CheckUpgradeAsks()
     Check(!poor, "upgrade ask: none it could not pay");
     std::optional<CraftedAsks::Ask> const short_ = ask({30, 700, {}}, unlisted, false);
     Check(short_ && short_->item == 1, "upgrade ask: only what the purse covers is weighed");
+    // Economy 2 ED2a: a flush bot's price is a multiple of its worth, so the price passes a value the worth does not
+    std::map<std::uint32_t, CraftedAsks::Read> const shares = {{1, {401, 4, 0, 4000}}, {2, {0, 8, 0}}, {3, {0, 4, 0}}};
+    CraftedAsks::Buyer flush{30, 100000, {10.0f, 1.0f}};
+    Check(!ask(flush, shares, false), "upgrade ask: control, live the worth is weighed, so today's asks stand");
+    flush.asksByPrice = true;
+    std::optional<CraftedAsks::Ask> const priced = ask(flush, shares, false);
+    Check(priced && priced->item == 1 && priced->limit == 4000,
+          "upgrade ask: by price, what the bot would pay passes the reference value");
+    auto const drawn = [](CraftedAsks::Ask const& one, std::uint32_t bound, AuctionRules::CopperWeight weight)
+    {
+        return AuctionRules::CeilingOf(
+            AuctionRules::DrawnLine(GearWorth::GearLine(one.item, one.worth, bound, weight), 1.5));
+    };
+    Check(priced && drawn(*priced, priced->bound, flush.weight) == 4000,
+          "upgrade ask: a drawn ask never passes the share of the purse");
+    Check(priced && drawn(*priced, 0, flush.weight) > 4000, "upgrade ask: control, without the bound a draw passes it");
     Check(!ask({30, 100000, {1.0f, 8.0f}}, unlisted, false),
           "upgrade ask: none whose limit, at a short bot's need factor, lies under the reference value");
 }

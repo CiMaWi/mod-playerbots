@@ -104,8 +104,9 @@ inline MarketSim::Market ShortGoodsMarket(ShortKind kind, ShortSources const& so
             bot.renewals.clear();
     market.sellersSeeAsks = seesAsks;
     if (seesAsks)
-        if (auto const crafter = std::dynamic_pointer_cast<SaleCrafter>(market.crafts))
-            crafter->SeeAsks();
+        for (MarketSim::BotSetup const& bot : market.bots)
+            if (auto const crafter = std::dynamic_pointer_cast<SaleCrafter>(bot.crafts))
+                crafter->SeeAsks();
     return market;
 }
 }  // namespace MarketStates

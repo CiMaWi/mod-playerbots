@@ -33,6 +33,7 @@
 #include "AuctionMemory.h"
 #include "AuctionPricing.h"
 #include "AuctionSeller.h"
+#include "GearWorthRules.h"
 #include "GoalModel.h"
 #include "ItemWorthRules.h"
 #include "PlannerSnapshot.h"
@@ -154,6 +155,61 @@ public:
     virtual bool Late(std::uint32_t kind, std::uint32_t item) const = 0;
 };
 
+// Economy 2 ED2a: a worn piece of a wearer of enchantments: its slot, the model hour it was put on (under 0: before the
+// run) and the enchant it carries
+struct WornPiece
+{
+    std::uint8_t slot{0};
+    double since{0.0};
+    std::uint32_t enchant{0};
+    float score{0.0f};
+};
+
+// What a wearer's scroll read needs of the bot at a visit
+struct Wearer
+{
+    std::vector<WornPiece> const& worn;
+    double hours{0.0};           // the model hour
+    std::uint64_t spendable{0};  // copper
+    AuctionRules::CopperWeight weight;
+    std::uint64_t guid{0};
+    std::uint8_t houseId{0};
+    std::int64_t now{0};
+    bool forgetsPresent{false};  // Fault::PresentIgnored
+};
+
+// A visit's scroll line and what decides its price, for the tallies: the time worth and the share written apart from
+// the rule
+struct ScrollWant
+{
+    AuctionRules::BuyLine line;
+    std::uint32_t timeWorth{0};
+    double share{0.0};    // copper: the share of the spendable gold for this gain
+    bool byShare{false};  // the share decides the line's price
+    std::uint32_t worth{0};
+};
+
+struct PutOn
+{
+    std::size_t piece{0};
+    std::uint32_t enchant{0};
+    float score{0.0f};
+};
+
+// The wearers' rules (tests/AuctionMarketEnchant.h): outgrown pieces are replaced by bare ones, a visit's scroll line,
+// and the piece a scroll received goes on (none: it is stock)
+class WearSource
+{
+public:
+    virtual ~WearSource() = default;
+    virtual void Renew(std::vector<WornPiece>& worn, double hours) const = 0;
+    virtual std::optional<ScrollWant> Want(AuctionIndex::Snapshot const& snapshot, Wearer const& wearer) const = 0;
+    virtual std::optional<PutOn> PieceFor(AuctionIndex::Snapshot const& snapshot, std::uint32_t scroll,
+                                          Wearer const& wearer) const = 0;
+};
+
+class CraftSource;
+
 struct BotSetup
 {
     BuyerType type{BuyerType::Plain};
@@ -168,7 +224,7 @@ struct BotSetup
     double laterFromHours{0.0};
     std::uint32_t pathSlot{0};                        // the band's path the bot follows (PathSource)
     std::vector<Renewal> renewals;                    // taken up at each visit
-    std::map<std::uint32_t, std::uint32_t> reagents;  // held for sale crafts (Market::crafts), by item
+    std::map<std::uint32_t, std::uint32_t> reagents;  // held for sale crafts (`crafts`), by item
     double greed{0.0};  // the trait in [-1, 1] the belief draw weighs (AuctionRules::EstimateDraw)
     // The traits in [-1, 1] the imperfect actors read beside greed (AH.32); thoroughness and thrift the money sense
     double patience{0.0};
@@ -176,6 +232,12 @@ struct BotSetup
     double thoroughness{0.0};
     bool buysInputs{false};  // economy EC40a: buys its sale crafts' inputs at its visits (CraftSource::Inputs)
     std::optional<std::uint32_t> useKind{};  // economy EC59a: whose use items it wants (Market::uses); none: no wants
+    std::shared_ptr<CraftSource> crafts{};   // what it crafts for sale and the inputs it buys; empty: nothing
+    // Economy 2 ED2a: a town run takes lot after lot of a path material (AuctionRules::ReopensAfterBuyout) and a sale
+    // order's input lot after lot (AuctionVisit.cpp, SaleInputs::UnitsLeft); without it one lot a line and visit
+    bool townRun{false};
+    std::vector<WornPiece> worn{};  // economy 2 ED2a: the pieces it buys scrolls for (Market::wears); empty: no wearer
+    std::uint32_t group{0};         // the bots whose gold Result::groupGold sums
 };
 
 // A timed change of the market (an input, not a rule). A flood puts lotsPerBot lots of the item into the bags of every
@@ -247,6 +309,7 @@ struct InputPlan
     std::vector<InputLine> lines;
     std::vector<std::pair<std::uint32_t, SaleInputs::Reason>> decisions;  // one per product weighed
     std::vector<std::uint32_t> unoffered;  // the inputs a NoOffer decision read on offer nowhere, one per decision
+    std::uint64_t committed{0};            // copper of the share the lines may take
 };
 
 class CraftSource
@@ -261,6 +324,10 @@ public:
     {
         return {};
     }
+    // Economy 2 ED2a: what one of a held item gives broken down (its expected units by item); empty: it stays whole
+    virtual std::vector<std::pair<std::uint32_t, double>> Breaks(std::uint32_t /*item*/) const { return {}; }
+    // The units of an item listed in one lot; 0 the whole
+    virtual std::uint32_t LotOf(std::uint32_t /*item*/) const { return 0; }
 };
 
 // An auction standing in the house at the start (a race's lots): its seller, the lot and its buyout; listed with no
@@ -287,10 +354,13 @@ struct Market
     double hours{1.0};
     std::uint32_t seed{1};
     std::vector<Shock> shocks;
-    double demandAnchor{1.0};             // the reference value demand reads, a share of the goods' (AH29b's arms)
-    std::shared_ptr<CraftSource> crafts;  // empty: no sale crafts
-    std::shared_ptr<UseSource> uses;      // empty: no use wants (economy EC59a)
-    bool sellersSeeAsks{false};           // economy EC53: the asks no offer answers raise every seller's belief
+    double demandAnchor{1.0};           // the reference value demand reads, a share of the goods' (AH29b's arms)
+    std::shared_ptr<WearSource> wears;  // empty: no scroll is wanted (economy 2 ED2a)
+    // What a unit's disenchant materials bring at auction, the seller's floor (ItemUsageValue::DisenchantSaleWorthEach,
+    // AuctionRules::WithDisenchant); empty: none
+    std::function<std::uint64_t(AuctionIndex::Snapshot const&, std::uint32_t)> disenchantEach;
+    std::shared_ptr<UseSource> uses;  // empty: no use wants (economy EC59a)
+    bool sellersSeeAsks{false};       // economy EC53: the asks no offer answers raise every seller's belief
     // The reference value sellers read by item, a share of the goods' (AH14b's cold starts); an item absent reads 1
     std::map<std::uint32_t, double> sellerReference;
     // AH28's trace: every lot decision of model hour traceHour, line by line; empty: none
@@ -316,7 +386,10 @@ enum class Fault : std::uint8_t
     BuffsFirst,          // buffs and coatings are funded with the other use items, before bags, path and gear (EC59a)
     InputsFirst,         // a crafter buys its sale crafts' inputs before what it wants itself (EC59a)
     AsksTopLimit,        // the asks raise a seller's belief to their highest limit, not their median (EC53)
-    ServedAsksRaise      // asks that offers answer go on raising it (EC53)
+    ServedAsksRaise,     // asks that offers answer go on raising it (EC53)
+    ShareIgnored,        // a scroll's line loses its upper price, the share of the purse (economy 2 ED2a)
+    PresentIgnored,      // a wearer's read forgets the enchant its piece carries (economy 2 ED2a)
+    PartDropped          // the carried part of a disenchant's yield is no unit made (economy 2 ED2a)
 };
 
 enum class Invariant : std::uint8_t
@@ -424,6 +497,11 @@ struct ItemTally
     std::uint64_t vendored{0};         // units a vendor took
     std::uint64_t raised{0};           // listings the asks raised over the seller's own ask (EC53)
     std::uint64_t crafterVendored{0};  // units the crafters that buy inputs took to a vendor (EC47)
+    std::uint64_t disenchanted{0};     // units broken down (economy 2 ED2a)
+    std::uint64_t come{0};             // units that came by
+    // An input's decisions by its product (EC40a), and the decisions that found this item on offer nowhere
+    std::array<std::uint64_t, SaleInputs::REASON_COUNT> inputReasons{};
+    std::uint64_t unoffered{0};
 };
 
 // One kind of the sale chance (class, quality and level band, AuctionIndex::KindOf) in one model hour
@@ -482,6 +560,26 @@ struct TypeTally
     std::uint64_t purchases{0};
     std::uint64_t unitsBought{0};
     std::uint64_t unitsWanted{0};
+};
+
+// Economy 2 ED2a: one scroll a wearer bought: the price, what its time worth alone would have paid (with the visit's
+// draw), the share of its spendable gold at the visit and which of the two set the line's price
+struct ScrollSale
+{
+    std::uint32_t item{0};
+    std::uint64_t price{0};
+    std::uint64_t timePays{0};
+    double share{0.0};
+    std::uint64_t spendable{0};
+    bool byShare{false};
+    std::uint32_t bot{0};
+};
+
+struct GroupGold
+{
+    std::uint32_t bots{0};
+    std::uint64_t start{0};
+    std::uint64_t end{0};
 };
 
 struct Result
@@ -568,6 +666,16 @@ struct Result
     // floor that backs them (none under the rule); and what each band's purses gained over the run
     std::uint64_t raisedOverAsks{0};
     std::array<std::int64_t, WorldTravel::LEVEL_BAND_COUNT> bandGold{};
+    // Economy 2 ED2a: the scrolls wearers bought; those put on, of them over a weaker enchant, over an equal or better
+    // one and those bought over the larger of time and share (both none under the rule); those bought and kept as
+    // stock; the purses by BotSetup::group
+    std::vector<ScrollSale> scrollSales;
+    std::uint64_t scrollsWorn{0};
+    std::uint64_t weakerReplaced{0};
+    std::uint64_t equalReplaced{0};
+    std::uint64_t scrollsOverBound{0};
+    std::uint64_t scrollsStocked{0};
+    std::map<std::uint32_t, GroupGold> groupGold;
 
     bool Clean() const
     {
@@ -676,6 +784,10 @@ public:
             model.thoroughness = bot.thoroughness;
             model.buysInputs = bot.buysInputs;
             model.useKind = bot.useKind;
+            model.crafts = bot.crafts;
+            model.townRun = bot.townRun;
+            model.worn = bot.worn;
+            model.group = bot.group;
             if (bot.buysInputs)
                 _result.crafterMoneyStart += bot.money;
             model.drawId = (static_cast<std::uint64_t>(market.seed) << 32) | Guid(_bots.size());
@@ -752,7 +864,12 @@ public:
             _result.bandGold[bot.band] += static_cast<std::int64_t>(bot.money);
             _result.crafterMoneyEnd += bot.buysInputs ? bot.money : 0;
             _result.gearUnitsLeft += GearUnits(bot.lines);
+            GroupGold& group = _result.groupGold[bot.group];
+            ++group.bots;
+            group.end += bot.money;
         }
+        for (BotSetup const& bot : _market.bots)
+            _result.groupGold[bot.group].start += bot.money;
         for (auto const& [id, auction] : _house)
         {
             _result.overdueAtEnd += auction.facts.endTime <= settled ? 1 : 0;
@@ -806,6 +923,13 @@ private:
         std::vector<std::uint32_t> inputItems;  // items it bought as inputs: received as reagents
         // Economy EC47: of its held reagents, the units it bought and the copper it paid for them, by item
         std::map<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>> paid;
+        // Economy 2 ED2a
+        std::shared_ptr<CraftSource> crafts;
+        bool townRun{false};
+        std::vector<WornPiece> worn;
+        std::uint32_t group{0};
+        std::map<std::uint32_t, double> yieldDue;         // the part of a unit its disenchants gave so far, by yield
+        std::map<std::uint32_t, ScrollSale> scrollTerms;  // of its last purchase or bid, by scroll
 
         // A resale buyer or the scripted player carries what it bought as lots to sell
         bool Resells() const { return type == BuyerType::Resale || type == BuyerType::Scripted; }
@@ -952,6 +1076,7 @@ private:
     {
         ++_result.lotsCome;
         _result.unitsCome += lot.units;
+        _result.items[lot.item].come += lot.units;
         Trace(bot, lot, now, "come");
         Sized(bot, lot, now);
     }
@@ -1196,6 +1321,8 @@ private:
         // every made lot here is a sale craft's; without the switch it alone reads the asks (EC47)
         AuctionRules::AsMade(in, lot.costToMake, true, bot.drawId, lot.item,
                              _market.sellersSeeAsks ? 0 : ::Market::AsksPriceEach(_snapshot.Find(lot.item)));
+        if (_market.disenchantEach)
+            AuctionRules::WithDisenchant(in, _market.disenchantEach(_snapshot, lot.item));
         if (_market.sellersSeeAsks)
             in.askedEach = AsksEachOf(lot.item);
         in.beliefFactor = AuctionRules::SellerDraw(bot.drawId, bot.greed, now, lot.item, in);
@@ -1495,8 +1622,9 @@ private:
     // The sale crafts of a bot that holds reagents, before it lists: the products come to its stock
     void Craft(Bot& bot)
     {
-        if (!_market.crafts || bot.reagents.empty())
+        if (!bot.crafts || bot.reagents.empty())
             return;
+        std::map<std::uint32_t, std::uint32_t> const yields = BreakDown(bot);
         auto const units = [&bot]()
         {
             std::uint64_t sum = 0;
@@ -1506,7 +1634,7 @@ private:
         };
         std::uint64_t const before = units();
         std::map<std::uint32_t, std::uint32_t> const held = bot.reagents;
-        std::vector<Made> made = _market.crafts->Casts(_snapshot, bot.reagents);
+        std::vector<Made> made = bot.crafts->Casts(_snapshot, bot.reagents);
         _result.reagentsUsed += before - units();
         // Economy EC47: a lot made of bought reagents costs its crafter what it paid for them, its materials' value
         // where more (SkillPathLive.cpp MaterialCopperEach, the server's made cost): the copper of the bought units
@@ -1539,19 +1667,81 @@ private:
         for (Made const& lot : made)
             if (lot.units)
             {
-                // in lots of the item's stack where the source names one (a bag stacks one), else as one lot; a
-                // stack goes in lots of the crafter's habit (AuctionVisit.cpp, AH.32 idea 9)
-                std::uint32_t const stack = std::min(lot.lot ? lot.lot : lot.units, lot.units);
-                std::uint32_t const size = std::min(AuctionRules::LotUnits(bot.drawId, lot.item, stack), stack);
-                for (std::uint32_t left = lot.units; left;)
-                {
-                    std::uint32_t const units = std::min(size, left);
-                    bot.stock.push_back({lot.item, units, 0, lot.costToMake});
-                    left -= units;
-                }
+                Carry(bot, lot);
                 _result.unitsCrafted += lot.units;
                 _result.items[lot.item].crafted += lot.units;
             }
+        // The disenchanted units its crafts leave are its to sell, at what their greens cost it
+        for (auto const& [item, units] : yields)
+        {
+            std::uint32_t& held = bot.reagents[item];
+            std::uint32_t const left = std::min(held, units);
+            if (!left)
+                continue;
+            std::pair<std::uint64_t, std::uint64_t>& paid = bot.paid[item];
+            std::uint64_t const bought = std::min<std::uint64_t>(left, paid.first);
+            std::uint64_t const copper = bought ? paid.second * bought / paid.first : 0;
+            paid.first -= bought;
+            paid.second -= copper;
+            held -= left;
+            Carry(bot, {item, left, (copper + left - 1) / left, bot.crafts->LotOf(item)});
+        }
+    }
+
+    // A crafter's product to its stock: in lots of the item's stack where the source names one (a bag stacks one), else
+    // as one lot; a stack goes in lots of the crafter's habit (AuctionVisit.cpp, AH.32 idea 9)
+    void Carry(Bot& bot, Made const& lot)
+    {
+        std::uint32_t const stack = std::min(lot.lot ? lot.lot : lot.units, lot.units);
+        std::uint32_t const size = std::min(AuctionRules::LotUnits(bot.drawId, lot.item, stack), stack);
+        for (std::uint32_t left = lot.units; left;)
+        {
+            std::uint32_t const units = std::min(size, left);
+            bot.stock.push_back({lot.item, units, 0, lot.costToMake});
+            left -= units;
+        }
+    }
+
+    // Economy 2 ED2a: an enchanter disenchants the greens it bought at the same stop, before its crafts (ED4). A yield
+    // comes in whole units; the part left is carried to the next one. The greens' price goes over the units they give,
+    // each unit alike. Returns the units made, by item
+    std::map<std::uint32_t, std::uint32_t> BreakDown(Bot& bot)
+    {
+        std::map<std::uint32_t, std::uint32_t> made;
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> const held(bot.reagents.begin(), bot.reagents.end());
+        for (auto const& [item, units] : held)
+        {
+            std::vector<std::pair<std::uint32_t, double>> const yields = bot.crafts->Breaks(item);
+            if (!units || yields.empty())
+                continue;
+            bot.reagents.erase(item);
+            _result.reagentsUsed += units;
+            _result.items[item].disenchanted += units;
+            double expected = 0.0;
+            for (auto const& [yield, each] : yields)
+                expected += each * units;
+            std::pair<std::uint64_t, std::uint64_t> const paid = bot.paid[item];
+            bot.paid.erase(item);
+            double const copperEach = expected > 0.0 ? static_cast<double>(paid.second) / expected : 0.0;
+            for (auto const& [yield, each] : yields)
+            {
+                double& due = bot.yieldDue[yield];
+                double const before = std::floor(each * units);
+                due += each * units;
+                auto const whole = static_cast<std::uint32_t>(std::floor(due + 1e-9));
+                due -= whole;
+                if (!whole)
+                    continue;
+                made[yield] += whole;
+                bot.reagents[yield] += whole;
+                std::pair<std::uint64_t, std::uint64_t>& cost = bot.paid[yield];
+                cost.first += whole;
+                cost.second += static_cast<std::uint64_t>(std::llround(copperEach * whole));
+                _result.unitsCrafted += _fault == Fault::PartDropped ? static_cast<std::uint64_t>(before) : whole;
+                _result.items[yield].crafted += whole;
+            }
+        }
+        return made;
     }
 
     void Plant(Planted const& planted)
@@ -1669,7 +1859,7 @@ private:
     void BuyInputs(std::uint32_t index, std::int64_t now)
     {
         Bot& bot = _bots[index];
-        if (!_market.crafts)
+        if (!bot.crafts)
             return;
         CrafterOwn own;
         own.reagents = &bot.reagents;
@@ -1680,11 +1870,15 @@ private:
         for (Lot const& lot : bot.stock)
             own.stock[lot.item] += lot.units;
         std::uint64_t const spendable = AuctionRules::Spendable(bot.money, bot.reserve, 0);
-        InputPlan const plan = _market.crafts->Inputs(_snapshot, own, spendable);
+        InputPlan const plan = bot.crafts->Inputs(_snapshot, own, spendable);
         for (auto const& [product, reason] : plan.decisions)
+        {
             ++_result.inputReasons[Slot(reason)];
+            ++_result.items[product].inputReasons[Slot(reason)];
+        }
         for (std::uint32_t const item : plan.unoffered)
         {
+            ++_result.items[item].unoffered;
             ++_result.inputsUnoffered;
             bool published = false;
             bool since = false;
@@ -1704,12 +1898,20 @@ private:
         {
             if (std::find(bot.inputItems.begin(), bot.inputItems.end(), input.line.item) == bot.inputItems.end())
                 bot.inputItems.push_back(input.line.item);
-            if (!Decide(index, input.line, now, openBids, refused))
-                continue;
-            ++_result.inputPurchases;
-            ++HourAt(now).inputPurchases;
-            AuctionIndex::ItemEntry const* entry = _snapshot.Find(input.product);
-            _result.inputsWithoutAsks += !entry || entry->unmet.Empty() ? 1 : 0;
+            for (AuctionRules::BuyLine line = input.line; line.units;)
+            {
+                std::uint32_t const before = UnitsHeld(bot, line.item);
+                if (!Decide(index, line, now, openBids, refused))
+                    break;
+                ++_result.inputPurchases;
+                ++HourAt(now).inputPurchases;
+                AuctionIndex::ItemEntry const* entry = _snapshot.Find(input.product);
+                _result.inputsWithoutAsks += !entry || entry->unmet.Empty() ? 1 : 0;
+                std::uint32_t const got = UnitsHeld(bot, line.item) - before;
+                if (!bot.townRun || !got)  // a bid brings none yet
+                    break;
+                line.units -= std::min(got, line.units);
+            }
         }
         std::uint64_t const spent = before > bot.money ? before - bot.money : 0;
         _result.inputCopper += spent;
@@ -1742,6 +1944,8 @@ private:
         {
             if (bot.type == BuyerType::Resale)
                 lines.push_back(ResaleLine(line));
+            else if (bot.townRun && line.owner == AuctionRules::LineOwner::Path)
+                lines.push_back(PathAtWeight(line, weight));
             else
                 lines.push_back(line.owner == AuctionRules::LineOwner::Use ? AtWeight(line, weight) : line);
         }
@@ -1760,6 +1964,20 @@ private:
                      *bot.useKind, _snapshot, [&bot](std::uint32_t item) { return HeldOf(bot, item); }, weight))
                 (want.late && _fault != Fault::BuffsFirst ? late : lines).push_back(want.line);
         }
+        std::map<std::uint32_t, ScrollSale> const termsBefore = bot.scrollTerms;
+        std::uint32_t scroll = 0;
+        if (_market.wears && !bot.worn.empty())
+        {
+            _market.wears->Renew(bot.worn, static_cast<double>(now) / static_cast<double>(HOUR_SECONDS));
+            if (std::optional<ScrollWant> want = _market.wears->Want(_snapshot, WearerOf(index, now)))
+            {
+                if (_fault == Fault::ShareIgnored)
+                    want->line = GearWorth::GearLine(want->line.item, want->worth, 0, weight);
+                lines.push_back(want->line);
+                scroll = want->line.item;
+                NoteTerms(bot, *want, now);
+            }
+        }
         lines = AuctionRules::BuyList(std::move(lines));
         for (AuctionRules::BuyLine const& line : AuctionRules::BuyList(std::move(late)))
             lines.push_back(line);
@@ -1777,9 +1995,98 @@ private:
             bool const bag = line.owner == AuctionRules::LineOwner::Bag;
             if (bag && bagTaken)
                 continue;
-            if (Decide(index, line, now, openBids, refused) && bag)
-                bagTaken = true;
+            if (!bot.townRun)
+            {
+                bool const taken = Decide(index, line, now, openBids, refused);
+                if (taken && bag)
+                    bagTaken = true;
+                if (!taken && scroll && line.item == scroll)
+                    bot.scrollTerms = termsBefore;  // a bid of an earlier visit is judged by that visit
+                continue;
+            }
+            for (AuctionRules::BuyLine open = line; open.units;)
+            {
+                std::uint32_t const before = HeldOf(bot, open.item);
+                bool const taken = Decide(index, open, now, openBids, refused);
+                std::uint32_t const got = HeldOf(bot, open.item) - before;
+                open.units -= std::min(got, open.units);
+                if (!taken || !got || !AuctionRules::ReopensAfterBuyout(open.owner, open.units > 0))
+                    break;
+            }
         }
+    }
+
+    // The units of an item a crafter holds as inputs
+    static std::uint32_t UnitsHeld(Bot const& bot, std::uint32_t item)
+    {
+        auto const found = bot.reagents.find(item);
+        return found == bot.reagents.end() ? 0u : found->second;
+    }
+
+    // A town run's path line at the bot's weight now, as PlannerUpkeep.cpp BuyListOf builds it at every visit; its
+    // worth is what getting a unit otherwise costs at the neutral exchange
+    static AuctionRules::BuyLine PathAtWeight(AuctionRules::BuyLine const& line, AuctionRules::CopperWeight weight)
+    {
+        auto const each = static_cast<std::uint32_t>(line.ceiling.worthValue);
+        return AuctionRules::PathLine(line.item, line.units, each, each, weight,
+                                      static_cast<std::uint32_t>(line.excessUnitWorth), 0);
+    }
+
+    Wearer WearerOf(std::uint32_t index, std::int64_t now) const
+    {
+        Bot const& bot = _bots[index];
+        return {bot.worn,
+                static_cast<double>(now) / static_cast<double>(HOUR_SECONDS),
+                AuctionRules::Spendable(bot.money, bot.reserve, 0),
+                WeightOf(bot),
+                Guid(index),
+                _market.houseId,
+                now,
+                _fault == Fault::PresentIgnored};
+    }
+
+    // What a scroll bought at this visit is judged by when it arrives: the time worth's own line with the visit's draw,
+    // and the share of the purse
+    void NoteTerms(Bot& bot, ScrollWant const& want, std::int64_t now) const
+    {
+        AuctionRules::CopperWeight const weight = WeightOf(bot);
+        double const factor = Draw(bot, now, want.line.item, AuctionRules::DrawSide::Buyer);
+        ScrollSale& terms = bot.scrollTerms[want.line.item];
+        terms.item = want.line.item;
+        terms.timePays = AuctionRules::CeilingOf(
+            AuctionRules::DrawnLine(GearWorth::GearLine(want.line.item, want.timeWorth, 0, weight), factor));
+        terms.share = want.share;
+        terms.spendable = AuctionRules::Spendable(bot.money, bot.reserve, 0);
+        terms.byShare = want.byShare;
+    }
+
+    // A scroll a wearer bought: put on at once where the server's rule puts a held one on
+    // (EnchantPieces::ScrollUsesOf), else stock; the other units of its lot are stock too
+    void Wear(Bot& bot, std::uint32_t item, std::uint32_t units, std::uint64_t price, std::int64_t now)
+    {
+        std::uint32_t const index = static_cast<std::uint32_t>(&bot - _bots.data());
+        ScrollSale sale = bot.scrollTerms[item];
+        sale.price = price;
+        sale.bot = index;
+        _result.scrollsOverBound +=
+            static_cast<double>(price) > std::max(static_cast<double>(sale.timePays), sale.share);
+        _result.scrollSales.push_back(sale);
+        _market.wears->Renew(bot.worn, static_cast<double>(now) / static_cast<double>(HOUR_SECONDS));
+        if (std::optional<PutOn> const on = _market.wears->PieceFor(_snapshot, item, WearerOf(index, now)))
+        {
+            WornPiece& piece = bot.worn[on->piece];
+            if (piece.enchant)
+                ++(piece.enchant == on->enchant || piece.score >= on->score ? _result.equalReplaced
+                                                                            : _result.weakerReplaced);
+            piece.enchant = on->enchant;
+            piece.score = on->score;
+            ++_result.scrollsWorn;
+            ++_result.unitsUsed;
+            --units;
+        }
+        _result.scrollsStocked += units;
+        if (units)
+            bot.stock.push_back({item, units});
     }
 
     static std::uint32_t HeldOf(Bot const& bot, std::uint32_t item)
@@ -2033,7 +2340,10 @@ private:
         TypeTally& type = _result.types[Slot(buyer.type)];
         ++type.purchases;
         type.unitsBought += AuctionRules::Units(auction.facts.count);
-        Deliver(buyer, auction.facts.item, auction.facts.count);
+        if (_market.wears && buyer.scrollTerms.count(auction.facts.item))
+            Wear(buyer, auction.facts.item, auction.facts.count, price, now);
+        else
+            Deliver(buyer, auction.facts.item, auction.facts.count);
         KindTally& tally = Tally(now, auction.facts.item);
         ++tally.sales;
         tally.gold += price;

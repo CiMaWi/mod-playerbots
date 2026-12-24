@@ -1419,7 +1419,8 @@ void BuildGearLines(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot cons
                 EnchantPieces::AskAt(botAI, index, houseId, visit.only, spendable))
         {
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(ask->item);
-            AuctionRules::BuyLine line = GearWorth::GearLine(ask->item, ask->worth, 0, Planner::CopperWeightOf(botAI));
+            AuctionRules::BuyLine line =
+                GearWorth::GearLine(ask->item, ask->worth, ask->bound, Planner::CopperWeightOf(botAI));
             line.excessUnitWorth = proto ? proto->SellPrice : 0;
             visit.upgradeAsk = ask->item;
             visit.gearLines.push_back(line);

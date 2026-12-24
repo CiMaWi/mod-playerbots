@@ -381,8 +381,8 @@ inline MarketSim::Market CraftedUseMarket(std::vector<UseGood> const& uses, std:
         sell[row.item] = row.sellPrice;
     for (std::uint32_t const item : USE_ITEMS)
         stacks[item] = USE_STACK;
-    market.crafts =
-        std::make_shared<SaleCrafter>(std::move(index), alchemist, sell, market.fees, market.config, stacks);
+    GiveCrafts(market,
+               std::make_shared<SaleCrafter>(std::move(index), alchemist, sell, market.fees, market.config, stacks));
     return market;
 }
 
