@@ -88,14 +88,11 @@ void CheckBands()
                   static_cast<float>(WorldTravel::DEFAULT_SLOT_BANDS[BAND_LEVEL_30].EarnCopperPerMinute) &&
               rates.LostCopperPerHour == 0.0f,
           "a bot without its own numbers uses its band's defaults");
-    // Bands up to 40-59 hold the worlds' measure (EC4, ED1), 60-80 their estimates; the measured 40-59 (1,500) stands
-    // above the 60-69 estimate (500), so the order holds within each kind
-    constexpr uint32_t FIRST_ESTIMATE = 3;
+    // Bands up to 40-59 hold the worlds' measure (EC4, ED1); 60-80, not measured yet, take the last measured value
     for (uint32_t band = 1; band < WorldTravel::LEVEL_BAND_COUNT; ++band)
-        if (band != FIRST_ESTIMATE)
-            Check(WorldTravel::DEFAULT_SLOT_BANDS[band].EarnCopperPerMinute >
-                      WorldTravel::DEFAULT_SLOT_BANDS[band - 1].EarnCopperPerMinute,
-                  "higher bands earn more per minute (band " + std::to_string(band) + ")");
+        Check(WorldTravel::DEFAULT_SLOT_BANDS[band].EarnCopperPerMinute >=
+                  WorldTravel::DEFAULT_SLOT_BANDS[band - 1].EarnCopperPerMinute,
+              "no band earns less per minute than the one before (band " + std::to_string(band) + ")");
 }
 
 // The rate a bot of `level` reads from one closed hour at `copperPerMinute`

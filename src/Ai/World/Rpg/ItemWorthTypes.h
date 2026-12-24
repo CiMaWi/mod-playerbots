@@ -37,13 +37,14 @@ using SlotBandTable = std::array<SlotBand, LEVEL_BAND_COUNT>;
 
 // e of bands 1-19 and 20-39 from the worlds' measure (w7/w8 earned 71-89 and 250-270 copper a minute: the midpoints,
 // economy EC4). Band 40-59 from w7 too (economy 2 ED1): its median is about 2,200, but the value stays below it, so
-// that its floor (750) is what the poorest tenth earns at 40-42. Bands 60-69 and 70-80 are estimates: no bot was there
+// that its floor (750) is what the poorest tenth earns at 40-42. No bot was at
+// 60 to 80 yet: they take the last measured value, since no one earns less after level 60 than before
 constexpr SlotBandTable DEFAULT_SLOT_BANDS = {{
     {15, 10, 80, 20, EARN_FLOOR_PERCENT, EARN_CEILING_PERCENT, EARN_HALF_LIFE_HOURS},
     {20, 10, 260, 30, EARN_FLOOR_PERCENT, EARN_CEILING_PERCENT, EARN_HALF_LIFE_HOURS},
     {25, 8, 1500, 40, EARN_FLOOR_PERCENT, EARN_CEILING_PERCENT, EARN_HALF_LIFE_HOURS},
-    {25, 8, 500, 40, EARN_FLOOR_PERCENT, EARN_CEILING_PERCENT, EARN_HALF_LIFE_HOURS},
-    {30, 6, 1000, 100, EARN_FLOOR_PERCENT, EARN_CEILING_PERCENT, EARN_HALF_LIFE_HOURS},
+    {25, 8, 1500, 40, EARN_FLOOR_PERCENT, EARN_CEILING_PERCENT, EARN_HALF_LIFE_HOURS},
+    {30, 6, 1500, 100, EARN_FLOOR_PERCENT, EARN_CEILING_PERCENT, EARN_HALF_LIFE_HOURS},
 }};
 }  // namespace WorldTravel
 

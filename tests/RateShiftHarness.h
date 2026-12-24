@@ -69,8 +69,8 @@ struct Setting
 
 constexpr std::array<Setting, SETTING_COUNT> SETTINGS = {{
     {"S0", "w7's median rate before ED1 (60-80: no bot there, the band's value)", {88, 264, 500, 500, 1000}},
-    {"S1", "the median after ED1: 40-59 follows its income", {88, 264, 2200, 500, 1000}},
-    {"S2", "the 90th percentile after ED1, w7's income at the rate's share of it", {170, 740, 5600, 500, 1000}},
+    {"S1", "the median after ED1: 40-59 follows its income", {88, 264, 2200, 1500, 1500}},
+    {"S2", "the 90th percentile after ED1, w7's income at the rate's share of it", {170, 740, 5600, 1500, 1500}},
 }};
 // The bounds before ED1, for the print and the control
 constexpr uint32_t OLD_CEILING_PERCENT = 200;
