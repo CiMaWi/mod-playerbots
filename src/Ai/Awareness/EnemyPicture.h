@@ -42,7 +42,7 @@ struct Crowd
     uint32 may = 0;           // the kinds of tool any of them has, spent or not; 0: no enemy player near
     uint32 ready = 0;         // the kinds any of them may have ready
     bool casters = false;     // one of them lives by its casts
-    bool healers = false;     // one of them heals
+    uint8 healers = 0;        // so many of them heal
     uint32 fearableOnMe = 0;  // the styles (StyleBit) of those on the bot in reach that show nothing that stops a fear
 };
 
@@ -139,6 +139,8 @@ Crowd Around(PlayerbotAI* botAI);
 bool ToSnare(PlayerbotAI* botAI, Unit* target);
 bool ToCatch(PlayerbotAI* botAI, Unit* target);
 bool ToDrain(PlayerbotAI* botAI, Unit* target);
+// In a match that mana decides: the enemy healer in reach and sight, unstung, that has the least mana left
+Unit* HealerToDrain(PlayerbotAI* botAI);
 bool LivesByCasts(PlayerbotAI* botAI, Unit* target);
 bool ToWeaken(PlayerbotAI* botAI, Unit* target);
 

@@ -79,6 +79,11 @@ inline constexpr auto SnareRows = spec::Rows(spec::Spender("concussive shot on e
 inline constexpr auto DrainRows = spec::Rows(
     spec::Spender("viper sting on enemy").When(spec::TargetToDrain(), spec::TargetLacks("viper sting", spec::Mine)));
 
+// In arenas against two healers and more, after Kill Shot and Auto Shot: Viper Sting on any of them in reach. Such a match
+// lasts for minutes and mana decides it (arena-teams VA9: +5.8 ± 4.0 points of wins)
+inline constexpr auto LongMatchRow =
+    spec::Rows(spec::Spender("viper sting on enemy healer").When(spec::HealerToDrain()));
+
 // Ammunition, the mark, Rapid Fire and the aspects; Survival's Explosive Shot follows them
 inline constexpr auto UpkeepRows = spec::Rows(
     // the ammunition the shots spend, equipped in the fight on a cast refused for it (CF.57, CF.78)
