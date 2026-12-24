@@ -7,6 +7,8 @@
 #ifndef PLAYERBOTS_ROGUETRIGGERS_H
 #define PLAYERBOTS_ROGUETRIGGERS_H
 
+#include <memory>
+
 #include "GenericTriggers.h"
 
 class PlayerbotAI;
@@ -70,6 +72,18 @@ public:
     UnstealthTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "stealth", 3) {}
 
     bool IsActive() override;
+};
+
+// Fan of Knives' area row cannot be due: "aoe" off, the spell unknown, or too few enemies in its shape
+class KnivesNotDueTrigger : public Trigger
+{
+public:
+    KnivesNotDueTrigger(PlayerbotAI* botAI);
+
+    bool IsActive() override;
+
+private:
+    std::unique_ptr<Trigger> knives;
 };
 
 #endif

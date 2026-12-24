@@ -1862,8 +1862,9 @@ void TestPaladinIdle()
     std::vector<std::string> wrong;
     spec::TableView const ret = paladin::RetributionTable.View();
     size_t const retExorcism = plain(ret, "exorcism");
-    if (retExorcism == ret.count || retExorcism != plain(ret, "divine storm") + 1 || !onLine(ret.rows[retExorcism]))
-        wrong.push_back("ret: Exorcism on the line right below Divine Storm");
+    // KE7a: The Art of War's row stands between them
+    if (retExorcism == ret.count || retExorcism != plain(ret, "divine storm") + 2 || !onLine(ret.rows[retExorcism]))
+        wrong.push_back("ret: Exorcism on the line below Divine Storm and the proc row");
     size_t const retConsecration = plain(ret, "consecration");
     if (retConsecration == ret.count || retConsecration < retExorcism || !onLine(ret.rows[retConsecration]))
         wrong.push_back("ret: the tail Consecration on the line");
@@ -3672,6 +3673,152 @@ void TestShamanOrderAndLust()
     Check(!ShamanLustHolds(mutant), "resto: mutant: Bloodlust without its Lacks term fails the rule");
 }
 
+// KE7a: four rows
+bool Ke7aEnhancementHolds(std::vector<spec::Row> const& rows)
+{
+    size_t chains = 0;
+    size_t bolts = 0;
+    for (spec::Row const& row : rows)
+    {
+        bool const chain = row.action == "chain lightning" && HasNamedTerm(row, spec::Atom::Has, "maelstrom weapon");
+        bool const bolt = row.kind == spec::Kind::Proc && row.action == "lightning bolt";
+        if (!chain && !bolt)
+            continue;
+        uint32_t const stacks = bolt ? row.stacks : row.when[0].number;
+        if ((chain && row.count != 2) || HasNamedTerm(row, spec::Atom::Trigger, "enemy out of melee") != (stacks == 4))
+            return false;
+        ++(chain ? chains : bolts);
+    }
+    return chains == 2 && bolts == 2;
+}
+
+bool Ke7aShadowHolds(std::vector<spec::Row> const& rows)
+{
+    std::string order;
+    for (spec::Row const& row : rows)
+    {
+        if (row.action != "mind blast" && row.action != "mind flay" && row.action != "smite")
+            continue;
+        if (!HasNamedTerm(row, spec::Atom::Trigger, "damage mana"))
+            return false;
+        order += std::string(row.action);
+        if (HasNamedTerm(row, spec::Atom::TargetToSnare, ""))
+            order += "(snare)";
+        if (HasNamedTerm(row, spec::Atom::Lacks, "shadowform"))
+            order += "(no form)";
+        order += ",";
+    }
+    return order == "mind blast,mind flay(snare),smite(no form),mind flay,";
+}
+
+bool Ke7aExorcismHolds(std::vector<spec::Row> const& rows)
+{
+    int proc = -1;
+    int plain = -1;
+    for (size_t i = 0; i < rows.size(); ++i)
+    {
+        if (rows[i].action != "exorcism" || !rows[i].option.empty())
+            continue;
+        if (rows[i].kind == spec::Kind::Proc)
+            proc = static_cast<int>(i);
+        else
+            plain = static_cast<int>(i);
+    }
+    return proc >= 0 && plain > proc && HasNamedTerm(rows[plain], spec::Atom::Trigger, "exorcism by hand");
+}
+
+// The instant Flash of Light asks for the proc's own aura (a trigger on a timed aura): Has of the name also finds
+// the passive talent
+bool Ke7aArtOfWarHealHolds(std::vector<spec::Row> const& rows)
+{
+    size_t asks = 0;
+    for (spec::Row const& row : rows)
+    {
+        if (HasNamedTerm(row, spec::Atom::Has, "the art of war"))
+            return false;
+        if (row.action == "flash of light" && HasNamedTerm(row, spec::Atom::Trigger, "the art of war"))
+            ++asks;
+    }
+    return asks == 1;
+}
+
+// The builder's rows: the 60 energy wait, and the row without it that opens on `open`
+bool Ke7aWaitHolds(std::vector<spec::Row> const& rows, std::string_view action, bool (*open)(spec::Row const&))
+{
+    size_t waits = 0;
+    size_t free = 0;
+    for (spec::Row const& row : rows)
+    {
+        if (row.action != action || row.kind != spec::Kind::Builder)
+            continue;
+        if (HasNamedTerm(row, spec::Atom::PowerAtLeast, ""))
+            ++waits;
+        else if (open(row))
+            ++free;
+        else
+            return false;
+    }
+    return waits == 1 && free == 1;
+}
+
+void TestKe7aRows()
+{
+    std::vector<spec::Row> const enh = RowsOf(shaman::EnhancementTable.View());
+    Check(Ke7aEnhancementHolds(enh),
+          "ke7a: enhancement: Chain Lightning at two, the four-stack rows only out of melee");
+    std::vector<spec::Row> mutant = enh;
+    for (spec::Row& row : mutant)
+        if (row.action == "chain lightning")
+            row.count = 3;
+    Check(!Ke7aEnhancementHolds(mutant), "ke7a: mutant: Chain Lightning at three fails");
+    mutant = enh;
+    for (spec::Row& row : mutant)
+        if (row.action == "lightning bolt")
+            row = WithoutTerm(row, spec::Atom::Trigger);
+    Check(!Ke7aEnhancementHolds(mutant), "ke7a: mutant: the four-stack bolt in melee fails");
+
+    std::vector<spec::Row> const shadow = RowsOf(priest::ShadowTable.View());
+    Check(Ke7aShadowHolds(shadow), "ke7a: shadow: Smite above Mind Flay outside the form, the slow above it");
+    mutant = shadow;
+    for (spec::Row& row : mutant)
+        if (row.action == "smite")
+            row = WithoutTerm(row, spec::Atom::Lacks);
+    Check(!Ke7aShadowHolds(mutant), "ke7a: mutant: Smite in Shadowform fails");
+
+    std::vector<spec::Row> const ret = RowsOf(paladin::RetributionTable.View());
+    Check(Ke7aExorcismHolds(ret), "ke7a: ret: The Art of War's Exorcism above the plain one, which asks by hand");
+    mutant = ret;
+    for (spec::Row& row : mutant)
+        if (row.action == "exorcism")
+            row = WithoutTerm(row, spec::Atom::Trigger);
+    Check(!Ke7aExorcismHolds(mutant), "ke7a: mutant: the plain Exorcism in melee fails");
+
+    for (spec::TableView const& table :
+         {paladin::RetributionTable.View(), paladin::ProtectionTable.View(), paladin::OffhealTable.View()})
+        Check(Ke7aArtOfWarHealHolds(RowsOf(table)),
+              std::string(table.name) + ": ke7a: the instant Flash of Light asks for the proc's own aura");
+
+    auto const knivesFree = [](spec::Row const& row)
+    { return HasNamedTerm(row, spec::Atom::Trigger, "knives not due"); };
+    auto const noMutilate = [](spec::Row const& row)
+    { return row.needCount == 1 && row.needs[0].need == spec::Need::NotKnows && row.needs[0].spell == "mutilate"; };
+    auto const inFront = [](spec::Row const& row)
+    { return HasNamedTerm(row, spec::Atom::Trigger, "not behind target"); };
+    std::vector<spec::Row> const combat = RowsOf(rogue::CombatTable.View());
+    std::vector<spec::Row> const assassin = RowsOf(rogue::AssassinationTable.View());
+    std::vector<spec::Row> const subtlety = RowsOf(rogue::SubtletyTable.View());
+    Check(Ke7aWaitHolds(combat, "sinister strike", knivesFree),
+          "ke7a: combat: Sinister Strike waits only while Fan of Knives can be due");
+    Check(Ke7aWaitHolds(assassin, "sinister strike", noMutilate),
+          "ke7a: assassination: no wait while Mutilate is unknown");
+    Check(Ke7aWaitHolds(subtlety, "hemorrhage", inFront), "ke7a: subtlety: no wait when not behind the target");
+    mutant = subtlety;
+    for (spec::Row& row : mutant)
+        if (row.action == "hemorrhage")
+            row = WithoutTerm(row, spec::Atom::Trigger);
+    Check(!Ke7aWaitHolds(mutant, "hemorrhage", inFront), "ke7a: mutant: the free Hemorrhage without its term fails");
+}
+
 // KC14d-1 (KC.67, KC.68): every shaman table drops Magma Totem for three enemies round the bot, above the rows that
 // drop the option's fire totem
 bool ShamanMagmaHolds(std::vector<spec::Row> const& rows)
@@ -4313,6 +4460,7 @@ int main()
     TestShamanSelfHeal();
     TestShamanHex();
     TestShamanOrderAndLust();
+    TestKe7aRows();
     TestShamanFireTotem();
     TestShamanTotemRecall();
     TestShamanEmergency();

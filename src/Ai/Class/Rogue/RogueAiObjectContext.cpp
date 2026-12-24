@@ -75,6 +75,7 @@ public:
         creators["rupture for hunger"] = &RogueTriggerFactoryInternal::rupture_for_hunger;
         creators["kick on enemy healer"] = &RogueTriggerFactoryInternal::kick_on_enemy_healer;
         creators["unstealth"] = &RogueTriggerFactoryInternal::unstealth;
+        creators["knives not due"] = &RogueTriggerFactoryInternal::knives_not_due;
     }
 
 private:
@@ -90,6 +91,7 @@ private:
     static Trigger* rupture_for_hunger(PlayerbotAI* botAI) { return new RuptureForHungerTrigger(botAI); }
     static Trigger* kick_on_enemy_healer(PlayerbotAI* botAI) { return new KickInterruptEnemyHealerSpellTrigger(botAI); }
     static Trigger* unstealth(PlayerbotAI* botAI) { return new UnstealthTrigger(botAI); }
+    static Trigger* knives_not_due(PlayerbotAI* botAI) { return new KnivesNotDueTrigger(botAI); }
 };
 
 class RogueAiObjectContextInternal : public NamedObjectContext<Action>

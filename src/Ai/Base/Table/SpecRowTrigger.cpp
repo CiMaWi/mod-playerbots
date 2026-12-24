@@ -1123,6 +1123,11 @@ private:
 
 namespace KindRule
 {
+std::unique_ptr<Trigger> Area(PlayerbotAI* botAI, std::string const& spell, spec::Centre centre, uint32 count)
+{
+    return std::make_unique<AreaRowTrigger>(botAI, spell, centre, count);
+}
+
 Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, std::string const& cast)
 {
     Rule rule;

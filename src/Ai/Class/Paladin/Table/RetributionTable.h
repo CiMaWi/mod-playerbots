@@ -32,13 +32,15 @@ inline constexpr auto RetributionRows = spec::Rows(
     spec::Aoe("consecration", spec::Centre::Self, 3), spec::Aoe("holy wrath", spec::Centre::Self, 2),
     race::RaceCooldownRows, spec::Cooldown("avenging wrath", spec::CooldownUse::Damage), UtilityRows, AuraRows,
     // the old defaults, each "healer dps" row right above the default of its old number; Judgement of Light stands
-    // in for Judgement of Wisdom. Exorcism damages any enemy as a cast from 20 (KC.227), not only on The Art of War;
-    // it and the tail's Consecration keep the mana line
+    // in for Judgement of Wisdom. Exorcism is instant on The Art of War; as a cast from 20 (KC.227) it damages any
+    // enemy out of melee reach, or at any reach without the talent. That row and the tail's Consecration keep the mana
+    // line
     HealerDpsHammerOfWrath, spec::Spender("hammer of wrath"), HealerDpsHolyShock, spec::Spender("judgement of wisdom"),
     spec::Spender("judgement of light"), HealerDpsShieldOfRighteousness, spec::Spender("crusader strike"),
-    HealerDpsJudgementOfLight, spec::Spender("divine storm"), spec::Spender("exorcism").When(DamageManaLine),
-    HealerDpsConsecration, spec::Proc("exorcism", "the art of war", spec::Subject::Target), HealerDpsExorcism,
-    spec::Spender("consecration").When(DamageManaLine),
+    HealerDpsJudgementOfLight, spec::Spender("divine storm"),
+    spec::Proc("exorcism", "the art of war", spec::Subject::Target),
+    spec::Spender("exorcism").When(DamageManaLine, spec::Trigger("exorcism by hand")), HealerDpsConsecration,
+    HealerDpsExorcism, spec::Spender("consecration").When(DamageManaLine),
     // Filler
     spec::Filler("melee"));
 

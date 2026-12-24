@@ -38,6 +38,8 @@ struct Rule
 
 // spell: the row's effect, else the spell of its action ("" when the action casts none)
 Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, std::string const& cast = {});
+// an Aoe row's rule on its own, for a row that asks whether another could be due
+std::unique_ptr<Trigger> Area(PlayerbotAI* botAI, std::string const& spell, spec::Centre centre, uint32 count);
 }  // namespace KindRule
 
 // "spec row::<strategy>#<index>": one table row of the bot's combat engine (INTERFACE §6). Live in a tick when the row

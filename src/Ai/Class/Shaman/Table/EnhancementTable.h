@@ -38,11 +38,15 @@ inline constexpr auto EnhancementRows = spec::Rows(
     spec::Cooldown("fire elemental totem melee", spec::CooldownUse::Damage).Option("boost"),
     spec::Aoe("fire nova", spec::Centre::Totem, 3).Option("aoe"),
     spec::Recover("shamanistic rage", spec::ManaTier::Medium),
-    // Maelstrom Weapon's instant casts: at five stacks, then at four
-    spec::Aoe("chain lightning", spec::Centre::Target, 3).When(spec::Has("maelstrom weapon", 5)).Option("aoe"),
-    spec::Aoe("chain lightning", spec::Centre::Target, 3).When(spec::Has("maelstrom weapon", 4)).Option("aoe"),
+    // Maelstrom Weapon's instant casts: at five stacks, then at four only out of melee reach (the swings soon bring
+    // the fifth)
+    spec::Aoe("chain lightning", spec::Centre::Target, 2).When(spec::Has("maelstrom weapon", 5)).Option("aoe"),
+    spec::Aoe("chain lightning", spec::Centre::Target, 2)
+        .When(spec::Has("maelstrom weapon", 4), spec::Trigger("enemy out of melee"))
+        .Option("aoe"),
     spec::Proc("lightning bolt", "maelstrom weapon", spec::Subject::Target, 5),
-    spec::Proc("lightning bolt", "maelstrom weapon", spec::Subject::Target, 4),
+    spec::Proc("lightning bolt", "maelstrom weapon", spec::Subject::Target, 4)
+        .When(spec::Trigger("enemy out of melee")),
     spec::Renewal("flame shock", Subject::TargetMine), spec::Renewal("lightning shield", Subject::Self),
     // the old default actions; Feral Spirit is a short summon used as an attack cooldown, Fire Nova on a foe in melee
     // reach asks for no count but for half the mana (KC.68)

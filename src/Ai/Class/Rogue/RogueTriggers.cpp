@@ -12,6 +12,7 @@
 #include "Playerbots.h"
 #include "RogueOpeningRules.h"
 #include "ServerFacade.h"
+#include "SpecRowTrigger.h"
 #include "SpellAuras.h"
 
 namespace
@@ -73,6 +74,15 @@ bool FinishingStunTrigger::IsActive()
            !target->HasUnitState(UNIT_STATE_CONTROLLED) &&
            target->GetDiminishing(DIMINISHING_CONTROLLED_STUN) < DIMINISHING_LEVEL_3;
 }
+
+KnivesNotDueTrigger::KnivesNotDueTrigger(PlayerbotAI* botAI)
+    : Trigger(botAI, "knives not due"),
+      // the count of KnivesRow
+      knives(KindRule::Area(botAI, "fan of knives", spec::Centre::Self, 3))
+{
+}
+
+bool KnivesNotDueTrigger::IsActive() { return !botAI->HasStrategy("aoe", BOT_STATE_COMBAT) || !knives->IsActive(); }
 
 bool SlicePointsTrigger::IsActive()
 {

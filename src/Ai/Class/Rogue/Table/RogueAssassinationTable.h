@@ -42,7 +42,10 @@ inline constexpr auto AssassinationRows = spec::Rows(
     spec::Spender("envenom").When(spec::Combo(4)), spec::Spender("rupture").When(spec::Combo(4)),
     spec::Spender("eviscerate").When(spec::Combo(4)), FlurryAoeRow, FlurryBoostRow, RushRow, KnivesRow,
     // Mutilate and Backstab when the bot can pay (the cast gate), Sinister Strike at high energy as their link
-    spec::Builder("mutilate"), spec::Builder("backstab"), spec::Builder("sinister strike").When(spec::PowerAtLeast(60)),
+    spec::Builder("mutilate"), spec::Builder("backstab"),
+    // without Mutilate, Sinister Strike is the builder and waits for nothing
+    spec::Builder("sinister strike").Requires(spec::NotKnows("mutilate")),
+    spec::Builder("sinister strike").When(spec::PowerAtLeast(60)),
     // Filler
     FillerRows);
 

@@ -37,14 +37,16 @@ inline constexpr auto ProtSurviveRows = spec::Rows(
 // Heal (KC.228, PAL-13): the bot's own heal at low health: the instant Flash of Light on The Art of War, Holy Light,
 // Flash of Light where Holy Light cannot be paid
 inline constexpr auto SelfHealRows =
-    spec::Rows(spec::Heal("flash of light", HealthTier::Low, spec::HealScope::Self).When(spec::Has("the art of war")),
-               spec::Heal("holy light", HealthTier::Low, spec::HealScope::Self),
-               spec::Heal("flash of light", HealthTier::Low, spec::HealScope::Self));
+    // The proc is asked by trigger (a timed aura): Has("the art of war") also finds the passive talent
+    spec::Rows(
+        spec::Heal("flash of light", HealthTier::Low, spec::HealScope::Self).When(spec::Trigger("the art of war")),
+        spec::Heal("holy light", HealthTier::Low, spec::HealScope::Self),
+        spec::Heal("flash of light", HealthTier::Low, spec::HealScope::Self));
 
 // Protection's self-heal: the same, only solo (a grouped tank has a healer and does not stand in a 2.5 s cast)
 inline constexpr auto SoloSelfHealRows =
     spec::Rows(spec::Heal("flash of light", HealthTier::Low, spec::HealScope::Self)
-                   .When(spec::Has("the art of war"), spec::Solo()),
+                   .When(spec::Trigger("the art of war"), spec::Solo()),
                spec::Heal("holy light", HealthTier::Low, spec::HealScope::Self).When(spec::Solo()),
                spec::Heal("flash of light", HealthTier::Low, spec::HealScope::Self).When(spec::Solo()));
 

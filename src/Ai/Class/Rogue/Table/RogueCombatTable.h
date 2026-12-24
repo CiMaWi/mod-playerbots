@@ -40,7 +40,9 @@ inline constexpr auto CombatRows = spec::Rows(
     spec::Cooldown("killing spree", spec::CooldownUse::Damage),
     // Rupture at five combo points, Eviscerate as its link
     spec::Spender("rupture").When(spec::Combo(5)), spec::Spender("eviscerate").When(spec::Combo(5)), KnivesRow,
+    // Sinister Strike waits for high energy only while Fan of Knives can be due (its energy, 50)
     spec::Builder("sinister strike").When(spec::PowerAtLeast(60)),
+    spec::Builder("sinister strike").When(spec::Trigger("knives not due")),
     // Filler
     FillerRows);
 
