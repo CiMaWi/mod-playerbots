@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -52,8 +53,6 @@ constexpr uint32 BOBBER = 35591;
 // TARGET_DEST_CASTER_FISHING; the spells' range), where the liquid must lie more than 0.75 yd above the ground (else
 // TOO_SHALLOW or NOT_HERE) and in sight. A stand is a point of dry ground whose cast sector is water: SECTOR_WET of
 // the nine points at 11, 15 and 19 yd and -15, 0 and 15 degrees, the middle one among them, in sight
-constexpr float CAST_MIN_YARDS = 10.0f;
-constexpr float STAND_MAX_YARDS = 17.5f;
 constexpr float SECTOR_YARDS[] = {11.0f, 15.0f, 19.0f};
 constexpr float SECTOR_RADIANS = 15.0f * static_cast<float>(M_PI) / 180.0f;
 constexpr float CAST_HALF_ARC_DEGREES = 17.5f;  // the core's spread either side of the facing
@@ -194,14 +193,18 @@ struct StandCounts
     uint32 wet{0};
 };
 
-// Stands for a water point: dry ground 10 to 17.5 yd from it whose cast sector towards it is water, ring by ring from
-// the water outwards (the first ring with any); the nearest to the bot first
-std::vector<WorldPosition> Stands(Player* bot, WorldPosition const& water, StandCounts& counts)
+// Stands for a water point: dry ground whose cast sector towards it is water, ring by ring in the order of `rings`
+// (the first ring with any); the nearest to the bot first
+std::vector<WorldPosition> Stands(Player* bot, WorldPosition const& water, Fish::Rings const& rings,
+                                  StandCounts& counts)
 {
     Map* map = bot->GetMap();
     uint32 const phase = bot->GetPhaseMask();
     std::vector<WorldPosition> points;
-    for (float dist = CAST_MIN_YARDS; dist <= STAND_MAX_YARDS && points.empty(); dist += RING_STEP_YARDS)
+    for (float const dist : rings)
+    {
+        if (!points.empty())
+            break;
         for (int i = 0; i < RING_POINTS; ++i)
         {
             ++counts.points;
@@ -219,6 +222,7 @@ std::vector<WorldPosition> Stands(Player* bot, WorldPosition const& water, Stand
             ++counts.wet;
             points.emplace_back(bot->GetMapId(), x, y, ground);
         }
+    }
     std::sort(points.begin(), points.end(),
               [bot](WorldPosition const& a, WorldPosition const& b)
               {
@@ -284,10 +288,10 @@ GameObject* NearestPool(PlayerbotAI* botAI, WorldPosition const& place)
 float ChanceHere(Player* bot, bool atPool)
 {
     std::shared_ptr<Fish::Index const> const index = Planner::CurrentFishIndex();
-    Fish::Water const* water = index ? index->Find(bot->GetAreaId(), bot->GetZoneId()) : nullptr;
-    if (!water)
+    std::optional<int32> const base = index ? index->BaseSkill(bot->GetAreaId(), bot->GetZoneId()) : std::nullopt;
+    if (!base)
         return 1.0f;
-    return static_cast<float>(Fish::CatchChance(bot->GetSkillValue(SKILL_FISHING), water->baseSkill, atPool));
+    return static_cast<float>(Fish::CatchChance(bot->GetSkillValue(SKILL_FISHING), *base, atPool));
 }
 
 // Where the walk to a stand ends: the mesh's path end from the bot, when the bot is near and the path carries it to
@@ -392,19 +396,20 @@ GameObject* Bite(Player* bot, NewRpgInfo::DoFish const& data)
 }
 
 // A bite clicked: the core rolls the catch at the click and opens its loot to the bot (GameObject::Use): the bobber's,
-// or at a pool the pool's (a catch there is sure); no loot is a fish that got away
+// or the pool's when the bobber lies in it. Junk opens loot but is no catch; no loot is a fish that got away
 void Click(PlayerbotAI* botAI, NewRpgInfo::DoFish& data, GameObject* bobber)
 {
     Player* const bot = botAI->GetBot();
     bobber->Use(bot);
-    if (!bot->GetLootGUID().IsEmpty())
+    bool const lootOpen = !bot->GetLootGUID().IsEmpty();
+    if (Fish::Caught(lootOpen, bobber->GetSpellId()))
     {
         ++data.catches;
         data.missesInARow = 0;
     }
     else
     {
-        TraceMiss(botAI, data, "no_loot", bobber);
+        TraceMiss(botAI, data, lootOpen ? "junk" : "no_loot", bobber);
         ++data.missesInARow;
     }
     CastOver(data);
@@ -618,11 +623,11 @@ bool NewRpgDoFishAction::Probe(NewRpgInfo::DoFish& data)
         passed += stands.size();
         return false;
     };
-    // A live pool near the place first (the sure catch, FishRules.h)
+    // A live pool near the place first (the surer catch, FishRules.h)
     if (GameObject* pool = NearestPool(botAI, data.shore))
     {
         WorldPosition const water(pool->GetMapId(), pool->GetPositionX(), pool->GetPositionY(), pool->GetPositionZ());
-        if (take(Stands(bot, water, counts), water))
+        if (take(Stands(bot, water, Fish::POOL_RINGS, counts), water))
         {
             data.pool = pool->GetGUID();
             way = "pool";
@@ -658,7 +663,7 @@ bool NewRpgDoFishAction::Probe(NewRpgInfo::DoFish& data)
                 float const level = FishableLevel(bot->GetMap(), bot->GetPhaseMask(), x, y, nearest.GetPositionZ());
                 if (level == INVALID_HEIGHT)
                     continue;
-                if (take(Stands(bot, WorldPosition(bot->GetMapId(), x, y, level), counts),
+                if (take(Stands(bot, WorldPosition(bot->GetMapId(), x, y, level), Fish::OPEN_RINGS, counts),
                          WorldPosition(bot->GetMapId(), x, y, level)))
                 {
                     way = "open";

@@ -83,7 +83,19 @@ void HandCases()
     Check(Near(Fish::CatchChance(450, 300, false), 1.0), "skill above base + 95: sure");
     Check(Near(Fish::CatchChance(0, 0, false), 0.0) && Near(Fish::CatchChance(0, 0, true), 0.0),
           "skill 0 catches nothing");
-    Check(Near(Fish::CatchChance(10, 300, true), 1.0), "a pool: sure at any skill above 0");
+    Check(Near(Fish::CatchChance(10, 300, true), 0.604), "a pool: 60 % in it, else open water's 1 %");
+    Check(Near(Fish::CatchChance(395, 300, true), 1.0), "a pool where open water is sure: sure");
+    Check(Fish::BarrenCasts(Fish::CatchChance(10, 300, true)) >= 5, "a pool trip outlives three misses");
+
+    // A catch is a click that opened loot and cleared the bobber's spell id; junk keeps it
+    Check(Fish::Caught(true, 0), "loot open and the spell id cleared: a catch");
+    Check(!Fish::Caught(true, 7620), "junk keeps the bobber's spell id: no catch");
+    Check(!Fish::Caught(false, 0) && !Fish::Caught(false, 7620), "no loot: no catch");
+
+    // A pool is tried from the rings that reach it most often; open water from the water outwards
+    Check(Fish::POOL_RINGS == Fish::Rings{15.0f, 17.5f, 12.5f, 10.0f}, "a pool's rings: 15, 17.5, 12.5, 10 yd");
+    Check(Fish::OPEN_RINGS == Fish::Rings{10.0f, 12.5f, 15.0f, 17.5f}, "open water's rings: nearest first");
+
     // Negative bases: the engine computes with them (-70 + 95 = 25)
     Check(Near(Fish::CatchChance(10, -70, false), 0.16), "base -70, skill 10: (10/25)^2 = 16 %");
     Check(Near(Fish::CatchChance(25, -70, false), 1.0), "base -70, skill 25: sure");
@@ -256,8 +268,11 @@ void HandCases()
     Fish::Index index;
     index.waters = {WaterOf(10, 0), WaterOf(20, 50), WaterOf(30, 100)};
     Check(index.Find(20) && index.Find(20)->baseSkill == 50 && !index.Find(25), "the index finds by area");
-    Check(index.Find(20, 30)->area == 20 && index.Find(25, 30)->area == 30 && !index.Find(25, 35),
-          "a subzone's row before its zone's");
+    Check(index.BaseSkill(20, 30) == 50 && index.BaseSkill(25, 30) == 100 && !index.BaseSkill(25, 35),
+          "a subzone's base skill before its zone's, no row: none");
+    index.waters.insert(index.waters.begin(), WaterOf(5, 0));
+    Check(index.BaseSkill(5, 30) == 100, "a subzone row without a base skill takes its zone's");
+    Check(index.BaseSkill(5, 35) == 0, "neither has one: the row's 0, as the core");
 }
 
 struct Rules
@@ -422,7 +437,6 @@ void RateCases()
           {"Open-water junk chance", "junk", At::Both, 14.0 / 25.0},
           {"Mean smallfish from area 40 default-mode branch, stock", "smallfish", At::Stock, 99.0 / 1250.0},
           {"Configured smallfish from that branch", "smallfish", At::Ours, 99.0 / 625.0},
-          {"Pool normal catch gate", "pool", At::Both, 100.0},
           {"Fishing pure skill 150 chance is truncated before scaling", "perMille", At::Both, 330.0},
           {"Expected clicks per gain at 150", "clicks", At::Both, 100.0 / 33.0}},
          [&](Recipes::ServerRates const& rates)
@@ -436,7 +450,6 @@ void RateCases()
              return std::map<std::string, double>{{"catch", std::round(catchChance * 100.0)},
                                                   {"junk", 1.0 - catchChance},
                                                   {"smallfish", catchChance * fish},
-                                                  {"pool", Fish::CatchChance(50, -20, true) * 100.0},
                                                   {"perMille", perMille},
                                                   {"clicks", SkillPath::PER_MILLE / perMille}};
          }},

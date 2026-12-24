@@ -8,10 +8,12 @@
 #define _PLAYERBOT_FISHRULES_H
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <vector>
 
 #include "GatherRules.h"
@@ -20,21 +22,23 @@
 // The shape (a water's usability by the bot's catch chance, a trip with its ends) is adapted from Solfood's
 // FishRules.h in mod-playerbots at e8c3eb42 (Solfood/mod-playerbots, GPL v2): its policy numbers are its realm's and
 // are not taken. The catch rule is our core's (GameObject.cpp, the fishing bobber's use): the zone's base skill + 95
-// is the skill of a sure catch, below it the chance is (skill / that)^2 in whole percent and at least 1, within 20 yd
-// of a fishing pool it is 100. A cast is worth what the fish are worth to this bot (GatherRules.h YieldsWorth: a cook
-// gives a fish it can cook the price of the food it replaces as `pathCopper`, a bot short of copper weighs the
-// vendor's price heavier; nothing is fished only for sale before the auction house prices it), the chance of a skill
-// point at a minute of play (the engine's colours, SkillPath::FishChancePerMille) and, for a bot with the fishing
-// interest, the pleasure of casting in spare time; against the minutes of the cast at the minute cost of the place.
-// Std only: include it in .cpp files and the planner, never in a central header (the fishing pole is a tool need
-// already, ProfessionRules.h TOOLS; a pole in the bags or in hand is `poleHeld`).
+// is the skill of a sure catch, below it the chance is (skill / that)^2 in whole percent and at least 1; a bobber
+// within a pool's radius (3 or 4 yd) always catches, so a cast at a pool is valued at the chance to land there
+// (POOL_HIT). A cast is worth what the fish are worth to this bot (GatherRules.h YieldsWorth: a cook gives a fish it
+// can cook the price of the food it replaces as `pathCopper`, a bot short of copper weighs the vendor's price heavier;
+// nothing is fished only for sale before the auction house prices it), the chance of a skill point at a minute of play
+// (the engine's colours, SkillPath::FishChancePerMille) and, for a bot with the fishing interest, the pleasure of
+// casting in spare time; against the minutes of the cast at the minute cost of the place. Std only: include it in .cpp
+// files and the planner, never in a central header (the fishing pole is a tool need already, ProfessionRules.h TOOLS; a
+// pole in the bags or in hand is `poleHeld`).
 namespace Fish
 {
 // Tuning values [E]
 constexpr std::uint16_t FISHING = 356;  // SKILL_FISHING
 constexpr int NO_MISS_ABOVE_ZONE = 95;  // the core: a sure catch at the zone's base skill + this
-constexpr float POOL_YARDS = 20.0f;     // a pool makes the catch sure this near the bobber
-constexpr double FAIR_CHANCE = 0.15;    // the least catch chance a bot accepts at open water (Solfood's 15 %)
+// The share of casts at a pool whose bobber lands in it: simulated (24 to 68 % by stand), never measured
+constexpr double POOL_HIT = 0.6;
+constexpr double FAIR_CHANCE = 0.15;  // the least catch chance a bot accepts at open water (Solfood's 15 %)
 // One cast: the wait for a bite, the click, the loot. Measured 9 to 10 s a cast (WPC27b); the upper end, with the loot
 constexpr float CAST_MINUTES = 10.0f / 60.0f;
 constexpr float TRIP_MINUTES = Planner::Goals::GRIND_MINUTES;  // a trip is planned like a grind spot
@@ -80,18 +84,28 @@ struct Fisher
     bool poleHeld{false};
 };
 
-// The core's catch chance (0 to 1) at a skill: the sure catch at a pool, whole percent otherwise; 0 at skill 0
+// A click caught when it opened loot and cleared the bobber's spell id: junk opens loot too and keeps it
+inline bool Caught(bool lootOpen, std::uint32_t bobberSpell) { return lootOpen && !bobberSpell; }
+
+// The rings (yards from the water) a stand is looked for on, in turn: a pool's those that reach it most often first
+using Rings = std::array<float, 4>;
+inline constexpr Rings POOL_RINGS{15.0f, 17.5f, 12.5f, 10.0f};
+inline constexpr Rings OPEN_RINGS{10.0f, 12.5f, 15.0f, 17.5f};
+
+// The catch chance (0 to 1) a cast has at a skill: the core's whole percent at open water; at a pool sure when the
+// bobber lands in it, else open water's; 0 at skill 0
 inline double CatchChance(std::uint32_t skill, std::int32_t baseSkill, bool atPool)
 {
     if (!skill)
         return 0.0;
-    if (atPool)
-        return 1.0;
+    double open = 1.0;
     std::int32_t const noMiss = baseSkill + NO_MISS_ABOVE_ZONE;
-    if (noMiss <= 0 || static_cast<std::int32_t>(skill) >= noMiss)
-        return 1.0;
-    double const ratio = static_cast<double>(skill) / static_cast<double>(noMiss);
-    return std::max(1, static_cast<int>(ratio * ratio * 100.0)) / 100.0;
+    if (noMiss > 0 && static_cast<std::int32_t>(skill) < noMiss)
+    {
+        double const ratio = static_cast<double>(skill) / static_cast<double>(noMiss);
+        open = std::max(1, static_cast<int>(ratio * ratio * 100.0)) / 100.0;
+    }
+    return atPool ? POOL_HIT + (1.0 - POOL_HIT) * open : open;
 }
 
 // The minutes one catch takes at a chance: the named estimate of the water's wait (PLAN 3.20; WR25a corrects it)
@@ -100,7 +114,7 @@ inline double MinutesPerCatch(double chance)
     return chance > 0.0 ? CAST_MINUTES / chance : std::numeric_limits<double>::infinity();
 }
 
-// The water's chance for the bot: at a pool 100 %, else open water's; a water with no pool has no pool chance
+// The water's chance for the bot: at a pool or at open water; a water with no pool has no pool chance
 inline double ChanceAt(Water const& water, Fisher const& bot, bool atPool)
 {
     return CatchChance(bot.skill, water.baseSkill, atPool && water.pools > 0);
@@ -148,7 +162,7 @@ struct Candidate
     Materials::PlaceRisk risk;
 };
 
-// The water worth a trip: the best net above 0, a pool before open water of the same net (the sure catch); ties to
+// The water worth a trip: the best net above 0, a pool before open water of the same net (the surer catch); ties to
 // the lower area id. NO_PICK when none pays. `pool` tells which way the pick is fished
 inline std::size_t Pick(std::vector<Candidate> const& candidates, Fisher const& bot, bool& pool)
 {
@@ -316,12 +330,15 @@ struct Index
         return at != waters.end() && at->area == area ? &*at : nullptr;
     }
 
-    // The core's lookup: the subzone's own row, else its zone's
-    [[nodiscard]] Water const* Find(std::uint32_t subzone, std::uint32_t zone) const
+    // The core's lookup of the base skill: the subzone's, where it has none (0) the zone's; none without a row
+    [[nodiscard]] std::optional<std::int32_t> BaseSkill(std::uint32_t subzone, std::uint32_t zone) const
     {
-        if (Water const* own = Find(subzone))
-            return own;
-        return Find(zone);
+        Water const* own = Find(subzone);
+        if (own && own->baseSkill)
+            return own->baseSkill;
+        if (Water const* whole = Find(zone))
+            return whole->baseSkill;
+        return own ? std::optional<std::int32_t>(own->baseSkill) : std::nullopt;
     }
 };
 }  // namespace Fish
