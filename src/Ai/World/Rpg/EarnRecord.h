@@ -134,7 +134,7 @@ inline bool SaleMail(bool auctionMail, std::string_view subject)
 // (EventLog::CountsAsIncome of its source word), a noted sale's mail money once, else none
 inline uint32_t IncomeOf(SlotMeasure& measure, bool incomeSource, uint32_t copper)
 {
-    return incomeSource || TakeSale(measure, copper) ? copper : 0;
+    return incomeSource ? copper : TakeSale(measure, copper);
 }
 }  // namespace WorldTravel::Earn
 

@@ -346,6 +346,7 @@ bool StartFar(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint3
     auto const arrived = [bot](QuestOrder const& order)
     { return order.mapId == bot->GetMapId() && bot->GetDistance2d(order.x, order.y) <= GoalApply::FAR_ARRIVED_YARDS; };
     bool const fresh = !goals.route.farOrder;
+    uint8 const trips = goals.route.farTrips;  // NextFar clears the count at the arrival
     GoalApply::RouteNext next = GoalApply::NextFar(goals, node, memory, arrived, log, now, BlockMs());
     if (fresh && goals.route.farOrder)
         LogFarMove(bot, GoalApply::FarRouteOf(goals.plan.get(), node), node);
@@ -388,8 +389,8 @@ bool StartFar(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint3
     GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
     WriteRouteRow(bot, goals);
     // Questing-3 QT3c: a move that reached its place (the night checks count the moves that did not)
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "move", "arrived",
-                       static_cast<float>(goals.route.farTrips), {}, node);
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "move", "arrived", static_cast<float>(trips), {},
+                       node);
     botAI->planner.AskPlan(ASK_OTHER);
     return true;
 }

@@ -380,6 +380,9 @@ void WriteSickAnswer(Player* bot, GoalApply::BotGoals const& goals, std::string_
 void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 now, QuestTests const& tests,
                     bool orderReplacedNow)
 {
+    // A plan the bridge paused starts nothing, a sick bot's neither (OnIdle holds the idle bot the same way)
+    if (!goals.slot.Query().Is() && GoalApply::StillPaused(goals, now))
+        return;
     // Questing-4 QU35 (review note 2): the moments since the last plan that decided; a Keep leaves them to the next
     Goals::Delta const moments = GoalApply::MomentsOf(goals);
     NewRpgStatus const status = botAI->rpgInfo.GetStatus();
@@ -1214,10 +1217,10 @@ GoalApply::BridgeAnswer BridgeGoal(PlayerbotAI* botAI, Player* bot, GoalApply::B
     char const* const word = order == BridgeOrder::Errands     ? "errand"
                              : order == BridgeOrder::SetHearth ? "inn"
                                                                : WorldLog::STATUS_REASON_OTHER;
-    GoalApply::StartResult const result =
-        GoalApply::StartActive(goals, goal.kind, executor,
-                               {GoalApply::GoalKey(goal, executor), LogNow(bot), XpNow(bot), false, now, BlockMs()},
-                               [&] { return StartGoal(botAI, bot, goals, goal, executor, tests, word); });
+    GoalApply::StartResult const result = GoalApply::StartActive(
+        goals, goal.kind, executor,
+        {GoalApply::GoalKey(goal, executor), LogNow(bot), XpNow(bot), false, now, BlockMs(), GainNow(bot, goal.kind)},
+        [&] { return StartGoal(botAI, bot, goals, goal, executor, tests, word); });
     NoteStalled(bot, goals);
     if (result != GoalApply::StartResult::Started)
         return GoalApply::BridgeRefused(order);

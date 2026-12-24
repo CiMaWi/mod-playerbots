@@ -387,6 +387,10 @@ GatherInput GatherWorld()
                                              WorldTravel::InnPhasedOut(spawn.areaId, spawn.zoneId, data.phaseMask)))
                 spawn.npcFlags &= ~NpcFlag::INNKEEPER;
         }
+        // Out of the normal phase the bots see no vendor, repairer or trainer
+        if (!(data.phaseMask & PHASEMASK_NORMAL))
+            spawn.npcFlags &= ~(NpcFlag::VENDOR | NpcFlag::REPAIR | NpcFlag::TRAINER | NpcFlag::TRAINER_CLASS |
+                                NpcFlag::TRAINER_PROFESSION);
         if (spawn.npcFlags & NpcFlag::VENDOR)
         {
             auto const [it, added] = bagSlots.try_emplace(spawn.entry, 0);
@@ -409,6 +413,10 @@ GatherInput GatherWorld()
                              CraftRules::IsStationFocus(object->spellFocus.focusId);
         bool const guildBank = object && object->type == GAMEOBJECT_TYPE_GUILD_BANK;
         if (!mailbox && !station && !guildBank)
+            continue;
+        // Nor a cooking fire
+        if (station && object->spellFocus.focusId == CraftRules::Focus::COOKING_FIRE &&
+            !(data.phaseMask & PHASEMASK_NORMAL))
             continue;
         SpawnRecord spawn;
         spawn.mapId = data.mapid;
