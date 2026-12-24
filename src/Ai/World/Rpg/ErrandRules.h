@@ -1728,6 +1728,32 @@ inline bool PostsAfterCraft(TripStop const& stop)
                        [](ErrandOffer const& errand) { return errand.Kind == ErrandKind::Craft; });
 }
 
+// What a town stop still has to do: the mail, the crafts, the post of what they made, the queued crafts tried
+struct StopParts
+{
+    bool Mail = false;
+    bool Craft = false;
+    bool PostDue = false;
+    uint8_t Tried = 0;
+};
+
+// Purchases that wait in the mail belong to the stop, whatever the trip planned there. A sale's inputs are crafted and
+// posted; a green bought to disenchant is crafted (economy-2 ED4)
+inline StopParts AfterPurchases(StopParts parts, bool saleCrafts, bool greenDue)
+{
+    if (saleCrafts)
+    {
+        parts.Mail = parts.Craft = parts.PostDue = true;
+        parts.Tried = 0;
+    }
+    if (greenDue)
+    {
+        parts.Mail = parts.Craft = true;
+        parts.Tried = 0;
+    }
+    return parts;
+}
+
 // The detour rule: an errand joins a stop already on the trip when one can take it; a new stop opens only when the
 // pending errands it takes are worth more than its detour, the best gain first, until no detour pays. A detour is
 // within ERRAND_MAX_WALK_MINUTES; the trip's own length is bounded by nothing else. Deterministic: candidates in the

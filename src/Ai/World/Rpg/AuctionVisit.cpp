@@ -1067,7 +1067,12 @@ VisitTurn AwaitPurchase(PlayerbotAI* botAI, Player* bot)
         AuctionIndex::NoteServedAsk(visit.awaitingEntry, bot->GetGUID().GetCounter());
         // WPC18: the green line's purchase is marked to disenchant (BankMailState.h), a buyout and a bid alike
         if (visit.awaitGreen)
+        {
             MarkBoughtToDisenchant(botAI->bankMail, visit.awaitingEntry);
+            // Only a buyout waits in the mail now; a won bid comes later
+            if (buyout)
+                botAI->bankMail.townRun.greenDue = true;
+        }
         if (buyout && visit.awaitOwner == static_cast<uint8>(AuctionRules::LineOwner::SaleInput))
             NoteSaleInput(botAI, bot, paid);
         // A quest's line, and one the town run still lacks units of, opens again (ReopensAfterBuyout): the units just

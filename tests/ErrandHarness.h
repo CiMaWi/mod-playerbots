@@ -3193,6 +3193,33 @@ inline void TownTried(std::vector<Check>& checks)
 }
 
 // The town run's rules (economy EC15a, PLAN 4 point 5), each with its control
+// Economy-2 ED4: a green bought at the stop's auction visit is taken from the mail and disenchanted there
+inline void TownPurchases(std::vector<Check>& checks)
+{
+    auto const is = [](StopParts const& parts, bool mail, bool craft, bool post, int tried)
+    { return parts.Mail == mail && parts.Craft == craft && parts.PostDue == post && parts.Tried == tried; };
+    auto const text = [](StopParts const& parts)
+    {
+        return "mail " + std::to_string(parts.Mail) + " craft " + std::to_string(parts.Craft) + " post " +
+               std::to_string(parts.PostDue) + " tried " + std::to_string(parts.Tried);
+    };
+    auto const check = [&](char const* name, StopParts const& got, bool mail, bool craft, bool post, int tried)
+    { Add(checks, name, is(got, mail, craft, post, tried), text(got)); };
+
+    check("town: a green bought at a stop with mail and no craft crafts there",
+          AfterPurchases({true, false, false, 0}, false, true), true, true, false, 0);
+    check("town: a green bought at a stop with neither mail nor craft takes both",
+          AfterPurchases({false, false, false, 0}, false, true), true, true, false, 0);
+    check("town: a green bought at the post visit takes the mail and crafts again, and posts no more",
+          AfterPurchases({false, false, false, 3}, false, true), true, true, false, 0);
+    check("town: a green bought before the crafts keeps their post",
+          AfterPurchases({false, true, true, 0}, false, true), true, true, true, 0);
+    check("town: nothing bought leaves the stop as planned", AfterPurchases({false, true, false, 2}, false, false),
+          false, true, false, 2);
+    check("town: sale inputs take the mail, the crafts and the post",
+          AfterPurchases({false, false, false, 2}, true, false), true, true, true, 0);
+}
+
 inline void TownVisit(std::vector<Check>& checks)
 {
     TownCrafter const& tailor = TownCrafters()[0];
@@ -4131,6 +4158,7 @@ inline std::vector<Check> SyntheticChecks(uint64_t seed = DEFAULT_SEED)
     TownVisitBefore(checks);
     TownVisitAfter(checks);
     TownVisit(checks);
+    TownPurchases(checks);
     TownTried(checks);
     TameTrip(checks);
     StableTrip(checks);

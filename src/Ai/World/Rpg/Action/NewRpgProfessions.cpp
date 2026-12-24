@@ -627,7 +627,7 @@ void NoteTownRun(PlayerbotAI* botAI, Player* bot, WorldTravel::ErrandSnapshot co
     run.casts = at ? town.Casts : 0;
     run.lag = line.LagPoints;
     run.post = at && WorldTravel::PostsAfterCraft(*at) && TestConstraints::AuctionStopsOffered(botAI->testConstraints);
-    run.crafted = run.postDue = run.began = run.open = run.cut = false;
+    run.crafted = run.postDue = run.began = run.greenDue = run.open = run.cut = false;
     run.planned = at ? WorldTravel::CraftTriedOf(snapshot) : WorldTravel::CraftTried{};
     run.part = WorldTravel::KeptPart(run.part, line, at != nullptr);
     run.herb = {};
