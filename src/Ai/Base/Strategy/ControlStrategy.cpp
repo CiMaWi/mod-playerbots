@@ -234,10 +234,17 @@ CcRowMask CcRowsFor(CcRowMask rows, ControlChoice::Use use)
     return rows;
 }
 
-// Without the rows the unit is immune to now (a stun into Bladestorm), those that do not work on what it is now (a form's
-// creature type) and those that need its face while it looks away (Gouge): such a cast is refused, and the target would stand in the way of another one
+// Without the rows the unit is immune to now (a stun into Bladestorm), those that do not work on what it is now (a
+// form's creature type) and those that need its face while it looks away (Gouge): such a cast is refused, and the
+// target would stand in the way of another one. Nor an arrow that sets its trap where the unit was: a moving one is
+// gone before it springs
 CcRowMask CcRowsThatTake(CcRowMask rows, Player* bot, CcBotState const& state, Unit* unit)
 {
+    constexpr int8 Arrow = CcOptionIndex("freezing arrow");
+    static_assert(Arrow != CC_NO_ROW, "freezing arrow is in CC_OPTIONS");
+    if (unit->isMoving())
+        rows &= ~CcOptionBit(Arrow);
+
     for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
     {
         if (!(rows & CcOptionBit(index)))

@@ -32,9 +32,10 @@
 
 // G4d: a CC whose aura on the target is another spell's, cast by a script, not an effect of the spell: the cast, its
 // aura (the row's aura, duration and the cc.cast group)
-constexpr std::array<std::pair<uint32, uint32>, 2> CC_SCRIPTED_AURAS = {{
+constexpr std::array<std::pair<uint32, uint32>, 3> CC_SCRIPTED_AURAS = {{
     {49203, 51209},  // hungering cold: a dummy at the death knight, the script casts the freeze (10 s, 10 yd)
     {5246, 20511},   // intimidating shout: spell_warr_intimidating_shout leaves its target only 20511 (8 s, fear)
+    {60192, 60210},  // freezing arrow: a missile that sets the trap object where it lands
 }};
 
 // The DR group a cast counts under (as PvpTestCounters.cpp's GetPvpTestCastGroup). A trap is cast as a summon spell

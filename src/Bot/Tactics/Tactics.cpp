@@ -1260,7 +1260,7 @@ void RunCcSelftest(ChatHandler* handler)
               "the clock's wrap loses the dispel");
     }
 
-    // 27. G4d: the twelve rows that had none (their classes and the core's DR groups), hungering cold's aura (a
+    // 27. G4d: the thirteen rows that had none (their classes and the core's DR groups), hungering cold's aura (a
     // database script casts it), bash and maim only in their forms, the self-centred reach, the 64-bit row masks
     {
         struct NewRow
@@ -1269,7 +1269,7 @@ void RunCcSelftest(ChatHandler* handler)
             uint8 PlayerClass;
             uint8 Group;
         };
-        static constexpr std::array<NewRow, 12> NewRows = {{
+        static constexpr std::array<NewRow, 13> NewRows = {{
             {"hex", CLASS_SHAMAN, DIMINISHING_DISORIENT},
             {"howl of terror", CLASS_WARLOCK, DIMINISHING_FEAR},
             {"death coil", CLASS_WARLOCK, DIMINISHING_HORROR},
@@ -1282,8 +1282,9 @@ void RunCcSelftest(ChatHandler* handler)
             {"hungering cold", CLASS_DEATH_KNIGHT, DIMINISHING_DISORIENT},
             {"bash", CLASS_DRUID, DIMINISHING_CONTROLLED_STUN},
             {"maim", CLASS_DRUID, DIMINISHING_CONTROLLED_STUN},
+            {"freezing arrow", CLASS_HUNTER, DIMINISHING_DISORIENT},
         }};
-        bool present = CC_OPTION_COUNT == 30;
+        bool present = CC_OPTION_COUNT == 31;
         std::string missing;
         std::string groups;
         for (NewRow const& expected : NewRows)
@@ -1301,7 +1302,7 @@ void RunCcSelftest(ChatHandler* handler)
                                               groupName(spells[row].Group), groupName(expected.Group));
         }
 
-        check(present, Acore::StringFormat("not 30 rows, or a G4d row is missing or in another class: {}", missing));
+        check(present, Acore::StringFormat("not 31 rows, or a G4d row is missing or in another class: {}", missing));
         check(groups.empty(), Acore::StringFormat("a G4d row's DR group differs from the plan's: {}", groups));
 
         constexpr int8 Hex = CcOptionIndex("hex");
@@ -1318,6 +1319,12 @@ void RunCcSelftest(ChatHandler* handler)
                   GetCcAuraSpell(sSpellMgr->GetSpellInfo(CC_OPTIONS[Cold].SpellId)) == sSpellMgr->GetSpellInfo(51209),
               Acore::StringFormat("hungering cold's aura is spell {} for {} ms (51209 for 10000 expected)",
                                   spells[Cold].AuraSpellId, spells[Cold].BaseMs));
+
+        constexpr int8 Arrow = CcOptionIndex("freezing arrow");
+        static_assert(Arrow != CC_NO_ROW, "freezing arrow is in CC_OPTIONS");
+        check(spells[Arrow].AuraSpellId == 60210 && spells[Arrow].PvpCapMs == 10000 && spells[Arrow].RangeYards > 30.0f,
+              Acore::StringFormat("freezing arrow's aura is spell {}, {} ms on a player, range {:.0f} yd",
+                                  spells[Arrow].AuraSpellId, spells[Arrow].PvpCapMs, spells[Arrow].RangeYards));
 
         // G4d-a review NOTE 1: the shout's target gets only 20511 (the core's script), so its own landing matches
         constexpr int8 Shout = CcOptionIndex("intimidating shout");
