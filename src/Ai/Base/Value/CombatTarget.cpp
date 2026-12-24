@@ -221,7 +221,7 @@ EngineRules::Spot SpotOf(Unit const* unit)
 }
 }  // namespace
 
-bool CombatTarget::Marked(PlayerbotAI* botAI, Unit* unit)
+bool CombatTarget::Marked(PlayerbotAI* botAI, Unit const* unit)
 {
     EngineRules::DropMarks const& marks = botAI->EngineDropMarks();
     if (marks.Empty())

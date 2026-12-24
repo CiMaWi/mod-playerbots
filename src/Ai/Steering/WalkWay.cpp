@@ -13,10 +13,12 @@
 
 #include "Awareness.h"
 #include "BotTravel.h"
+#include "CombatTarget.h"
 #include "EngineRules.h"
 #include "GameTime.h"
 #include "Map.h"
 #include "MapCollisionData.h"
+#include "ObjectAccessor.h"
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
 #include "Player.h"
@@ -227,8 +229,11 @@ void MarkCircles(PlayerbotAI* botAI, Player* bot, Store const& store, WayStore& 
         {
             AwarenessRules::TargetAnswer const answer = Awareness::JudgeTarget(botAI, circle.id);
             mark.id = circle.id;
-            // The combat engine refuses one it dropped while its mark lasts
-            mark.take = answer.take && (dropped.Empty() || !dropped.Holds(circle.id, nowMs));
+            // The attack door refuses one the engine dropped or the bot left as out of reach while its mark holds; the
+            // unit is looked up for a running mark alone
+            Unit* const unit =
+                dropped.Holds(circle.id, nowMs) ? ObjectAccessor::GetUnit(*bot, ObjectGuid(circle.id)) : nullptr;
+            mark.take = answer.take && !(unit && CombatTarget::Marked(botAI, unit));
             mark.unknown = answer.reason == AwarenessRules::TargetReason::Unknown;
             mark.fightSeconds = 0.0f;
             if (mark.take)

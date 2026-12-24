@@ -86,7 +86,7 @@ constexpr bool DropsHeld(Cause cause, bool enemyPlayer)
 Cause InvalidCause(PlayerbotAI* botAI, Unit* target);
 // Whether the bot's DropMarks refuse the unit now. Every pick asks it: PossibleRefusal, the walk's judgement and the
 // quest executor's choice (an ordered unit is the predicate's to except)
-bool Marked(PlayerbotAI* botAI, Unit* unit);
+bool Marked(PlayerbotAI* botAI, Unit const* unit);
 // The bot leaves a unit it cannot reach (KE2e), until either has moved, the unit reaches it or the time ends. place:
 // the reason of its row (`engine mark`), "leave" or "clock"
 void LeaveUnreached(PlayerbotAI* botAI, Unit* unit, char const* place);
