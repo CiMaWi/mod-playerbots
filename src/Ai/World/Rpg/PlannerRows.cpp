@@ -131,8 +131,8 @@ void LogDanger(Player* bot, std::string_view choice, std::string_view reason, Da
 // The book of failures' clock
 std::uint64_t GameMs() { return GameTime::GetGameTime().count() * 1000ULL; }
 
-// The credits since the last call and the judged dangers that ended, each with its row: before the book is read, and
-// around each write to it (FailureBook::ReadProgress)
+// The credits since the last call, the quests that left the log and the judged dangers that ended, these with a row:
+// before the book is read, and around each write to it (FailureBook::ReadProgress)
 void SettleFailures(Player* bot, GoalApply::BotGoals& goals)
 {
     if (goals.failures.entries.empty() && goals.dangerCleared.empty())
@@ -150,6 +150,14 @@ NodeMemory NodesNow(Player* bot, GoalApply::BotGoals& goals)
 {
     SettleFailures(bot, goals);
     return GoalApply::RememberedNodes(goals, bot->GetLevel(), GameMs(), getMSTime());
+}
+
+FailureBook::RefusedQuests QuestsNow(Player* bot, GoalApply::BotGoals& goals)
+{
+    SettleFailures(bot, goals);
+    return FailureBook::QuestsRefused(
+        goals.failures, bot->GetLevel(),
+        [bot](uint32 quest) { return bot->GetQuestStatus(quest) == QUEST_STATUS_COMPLETE; }, GameMs());
 }
 
 GoalApply::FailedAt FailedNow(Player* bot) { return {LogNow(bot), getMSTime(), BlockMs(), GameMs(), bot->GetLevel()}; }

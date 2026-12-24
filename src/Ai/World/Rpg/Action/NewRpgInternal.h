@@ -196,7 +196,7 @@ bool EndQuestAtStart(PlayerbotAI* botAI, Player* bot);
 // without the trip (DoQuest::tripCarried), the trip's clocks pause
 bool YieldToOrder(PlayerbotAI* botAI, bool onFoot, bool walking, bool& aside);
 // The quests the bot has given up (QuestLog::Record::givenUp, a failed hand-in too) and those held for an ender that is
-// away (QuestAway::Held, PT5), sorted: the picker and planner skip them
+// away or for dead targets (Planner::HeldQuests), sorted: the picker skips them
 std::vector<uint32> GivenUpQuests(Player* bot);
 // Questing-2 QS25b (QS.25): the bot's kill values (PlayerbotAI::planner.killValues) built anew from its open needs
 // (LogNeeds' needs, the wide ones included); the order's count calls it at the start and at every recount; bot's thread

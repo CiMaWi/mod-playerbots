@@ -231,7 +231,7 @@ inline Listing ListingOf(Snapshot const& bot, RouteContext const& context, Goals
     std::vector<std::uint32_t> notDone;
     std::set_union(situation.givenUpQuests.begin(), situation.givenUpQuests.end(), situation.setAsideQuests.begin(),
                    situation.setAsideQuests.end(), std::back_inserter(notDone));
-    // Planner PT5: the quests whose ender was away, held out until its respawn (QuestAway::Held)
+    // Planner PT5: the quests whose ender is away or whose targets are dead (FailureBook::QuestsRefused)
     std::set_union(notDone.begin(), notDone.end(), situation.awayQuests.begin(), situation.awayQuests.end(),
                    std::back_inserter(listing.notWorked));
     for (QuestSlot const& slot : bot.quests)

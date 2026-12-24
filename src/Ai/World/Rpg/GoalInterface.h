@@ -28,7 +28,6 @@
 #include "GoalModel.h"
 #include "InterludeInputs.h"
 #include "QuestAside.h"
-#include "QuestAway.h"
 #include "QuestFailRows.h"
 #include "QuestLogRules.h"
 #include "QuestOrderTypes.h"
@@ -1050,8 +1049,7 @@ struct BotGoals
     std::uint32_t businessHub{NO_HUB};
     std::optional<StallRow> stallRow;  // EndRun's newest stall, until its row is written
     QuestFailRows::Sums questStalls;   // questing WQ38: per quest worked on orders, the time without a credit
-    QuestAside::Book aside;            // questing-4 QU36: the quests set aside for the bot and their rounds
-    QuestAway::Book away;              // planner PT5: the quests whose ender was away, held out for its respawn
+    QuestAside::Rounds questRounds;    // questing-4 QU36: what the bot saw of its quests' fields since a credit
     // The game's answer about takes as last asked (questing WQ41a, Snapshot::takeable), the key of what it depends
     // on (PlannerFill.cpp TakeKey) and when it was asked: the goals job's snapshot asks the game again when the key
     // changed or the answer is TAKE_ANSWER_MS old (WQ41b); key 0 asks at the next snapshot (AskTakesAgain)
@@ -1764,6 +1762,19 @@ inline FailureBook::Added NoteFailure(BotGoals& goals, FailureBook::Failure cons
     return added;
 }
 
+// A quest failed; `endsMs`: the respawn it waits for
+inline FailureBook::Added NoteQuestFailure(BotGoals& goals, std::uint32_t quest, FailureBook::Cause cause,
+                                           std::uint8_t level, std::uint64_t gameMs,
+                                           std::optional<std::uint64_t> endsMs = std::nullopt)
+{
+    FailureBook::Failure failure;
+    failure.subject = {FailureBook::SubjectKind::Quest, quest};
+    failure.cause = cause;
+    failure.level = level;
+    failure.endsMs = endsMs;
+    return NoteFailure(goals, failure, gameMs);
+}
+
 // The quests an order is about, each once
 inline std::vector<std::uint32_t> QuestsOf(QuestOrder const& order)
 {
@@ -2112,9 +2123,8 @@ enum class SpotEnd : std::uint8_t
     Refused,    // its start was refused where it began (a live entry of the failed attempts): no node and no count;
                 // the run ends with its key free (EndRunHere), and the route starts once the refusal lapsed
     Danger,     // awareness gave the order up (its targets, or a way it judged too dangerous): its node, no count
-    SameDanger  // a danger end within IN_PLACE_YD of the last one at this log: the same danger. The place is given
-                // up: the order's quests are set aside (QuestAside::NoteDangerEnd), its node only when no quest was
-                // new, and the run ends with its key free, so the next plan takes the bot's next quest
+    SameDanger  // a danger end within IN_PLACE_YD of the last one at this log: the same danger. Its node as a first
+                // one's (CN.26: the place, not the quest), and the run ends with its key free, so a new plan decides
 };
 
 // Within IN_PLACE_YD of `from`, on its map

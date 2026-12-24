@@ -1159,19 +1159,13 @@ void DangerPredicate()
           "unhurt side, RemembersNode without the judgement)");
 }
 
-// Questing-4 QU36 (QuestAside.h): a quest whose every listed node the bot saw empty in one round, or that the stall
-// net ended ASIDE_STALLS orders of in one round, is set aside until a level or a credit; the book's rules alone (the
-// service feeds it at a report and at the stall net's end, and the route reads Returns)
-// Planner-4 PW2: the two memories of one danger lapse by game time; each mutant is one switch of Run. The spot's
-// stamp lapses, a chain of ends renews it; a danger set-aside returns after the lapse, the other causes never lapse
-// by time
+// Planner-4 PW2: the spot of one danger lapses by game time, a chain of ends renews its stamp; each mutant is one
+// switch of LapseRun
 struct LapseMutant
 {
-    bool spotStamped{true};   // false: the spot never lapses
-    bool asideStamped{true};  // false: the set-aside never lapses
-    bool onlyDanger{true};    // false: stall_net and seen_empty lapse too
-    bool renews{true};        // false: a later danger end keeps the first stamp
-    std::uint64_t shift{0};   // 1: the boundary is off by one
+    bool spotStamped{true};  // false: the spot never lapses
+    bool renews{true};       // false: a later danger end keeps the first stamp
+    std::uint64_t shift{0};  // 1: the boundary is off by one (every end but the first reads the clock 1 ms early)
 };
 
 bool LapseRun(LapseMutant const& mutant)
@@ -1180,7 +1174,7 @@ bool LapseRun(LapseMutant const& mutant)
     constexpr std::uint64_t T0 = 7'000'000;
     constexpr std::uint64_t LOGN = 5;
     BotSpot const rise{0, 100.0f, 100.0f};
-    auto const spotClock = [&](std::uint64_t at) { return mutant.spotStamped ? at - mutant.shift : 0; };
+    auto const spotClock = [&](std::uint64_t at) { return mutant.spotStamped ? at - (at > T0 ? mutant.shift : 0) : 0; };
     auto const end = [&](BotGoals& goals, std::uint64_t at)
     {
         std::uint64_t const stamp = goals.spotEnds.dangerMs;
@@ -1198,19 +1192,7 @@ bool LapseRun(LapseMutant const& mutant)
     end(edge, T0);
     bool const boundary = end(edge, T0 + DANGER_LAPSE_MS) == SpotEnd::Danger;
 
-    Book book;
-    auto const clock = [&](std::uint64_t at) { return mutant.asideStamped ? at - mutant.shift : 0; };
-    NoteDangerEnd(book, 427, 5, 0, T0);
-    QuestAside::Detail::SetAside(book, QuestAside::Detail::RoundOf(book, 365, 0), 5, Cause::StallNet, 3);
-    QuestAside::Detail::SetAside(book, QuestAside::Detail::RoundOf(book, 404, 0), 5, Cause::SeenEmpty, 2);
-    if (!mutant.onlyDanger)
-        for (Aside& entry : book.aside)
-            entry.cause = Cause::Danger;
-    auto const held = [](std::uint32_t) -> std::optional<std::uint32_t> { return 0u; };
-    bool const kept = Returns(book, 5, held, clock(T0 + DANGER_LAPSE_MS - 1)).size() == 3;
-    bool const lapsed = Returns(book, 5, held, clock(T0 + DANGER_LAPSE_MS)) == std::vector<std::uint32_t>{365, 404};
-    bool const never = Returns(book, 5, held, clock(T0 + 1000 * DANGER_LAPSE_MS)).size() == 2;
-    return first && inside && chain && again && boundary && kept && lapsed && never;
+    return first && inside && chain && again && boundary;
 }
 
 void DangerSpanLapse()
@@ -1218,26 +1200,21 @@ void DangerSpanLapse()
     LapseMutant const sound;
     LapseMutant spotNever;
     spotNever.spotStamped = false;
-    LapseMutant asideNever;
-    asideNever.asideStamped = false;
-    LapseMutant allCauses;
-    allCauses.onlyDanger = false;
     LapseMutant noRenew;
     noRenew.renews = false;
     LapseMutant offByOne;
     offByOne.shift = 1;
-    Check(LapseRun(sound) && !LapseRun(spotNever) && !LapseRun(asideNever) && !LapseRun(allCauses) &&
-              !LapseRun(noRenew) && !LapseRun(offByOne),
-          "PW2: a danger end after the lapse is a first one, a chain of ends renews its stamp, a danger set-aside "
-          "returns at the lapse and the other causes never lapse by time (mutants: spot never lapses, set-aside "
-          "never lapses, every cause lapses, stamp not renewed, off by one at the boundary)");
+    Check(LapseRun(sound) && !LapseRun(spotNever) && !LapseRun(noRenew) && !LapseRun(offByOne),
+          "PW2: a danger end after the lapse is a first one, a chain of ends renews its stamp (mutants: spot never "
+          "lapses, stamp not renewed, off by one at the boundary)");
 }
 
+// Questing-4 QU36 (QuestAside.h): the rounds that say when a quest gives nothing and when its targets are dead. What
+// follows is the book's (failure-book-selftest)
 void SetAside()
 {
     using namespace Planner::QuestAside;
     using Quests = std::vector<std::uint32_t>;
-    using Progress = std::optional<std::uint32_t>;
     std::uint32_t reads = 0;
     auto const listed8483 = [&reads]()
     {
@@ -1248,34 +1225,29 @@ void SetAside()
     // PV6: no respawn known, so a look that saw every node empty sets the quest aside at once
     EmptyAnswer answer;
     auto const noRespawn = [](Quests const&) -> std::optional<Respawn> { return std::nullopt; };
-    auto const note = [&](Book& book, std::uint32_t quest, std::uint32_t node, auto const& listedOf, std::uint8_t level,
-                          std::uint32_t progress)
-    { return NoteEmptyNode(book, quest, node, listedOf, noRespawn, 300000, 0, level, progress, answer); };
-    auto const held = [](std::uint32_t at) { return [at](std::uint32_t) -> Progress { return at; }; };
+    auto const note =
+        [&](Rounds& book, std::uint32_t quest, std::uint32_t node, auto const& listedOf, std::uint32_t progress)
+    { return NoteEmptyNode(book, quest, node, listedOf, noRespawn, 300000, 0, progress, answer); };
     {
         // bot 41 at 8483 on lab26-20261210-173109: 1157 seen empty at 0 s, 19018 at 10.3 s, 1157 again at 20.3 s
-        Book book;
-        std::optional<Aside> const first = note(book, 8483, 1157, listed8483, 9, 0);
-        std::optional<Aside> const second = note(book, 8483, 19018, listed8483, 9, 0);
-        std::optional<Aside> const third = note(book, 8483, 1157, listed8483, 9, 0);
-        std::optional<Aside> const stall = NoteStallEnd(book, 8483, 9, 0);
-        Quests const aside = Returns(book, 9, held(0));
+        Rounds book;
+        std::optional<Aside> const first = note(book, 8483, 1157, listed8483, 0);
+        std::optional<Aside> const second = note(book, 8483, 19018, listed8483, 0);
         Check(!first && second && second->quest == 8483 && second->cause == Cause::SeenEmpty && second->count == 2 &&
-                  CauseName(second->cause) == "seen_empty" && second->level == 9 && !third && !stall &&
-                  aside == Quests{8483} && reads == 1,
+                  CauseName(second->cause) == "seen_empty" && reads == 1 && book.empty(),
               "aside: bot 41's looks at 8483 replayed: set aside at its second node, cause seen_empty, the listed "
-              "nodes read once; later looks and stall ends write nothing (mutant: a row per look)");
+              "nodes read once, and the round ends with it");
     }
     {
-        Book book;
+        Rounds book;
         auto const two = []() { return Quests{1, 2}; };
-        bool const one = !note(book, 7, 1, two, 5, 0) && !note(book, 7, 1, two, 5, 0) && !note(book, 7, 3, two, 5, 0);
-        Check(one && Returns(book, 5, held(0)).empty(),
+        bool const one = !note(book, 7, 1, two, 0) && !note(book, 7, 1, two, 0) && !note(book, 7, 3, two, 0);
+        Check(one,
               "aside: one listed node seen empty twice and an unlisted one: not set aside (mutant: one node is "
               "enough)");
-        std::optional<Aside> const credit = note(book, 7, 2, two, 5, 1);
-        std::optional<Aside> const after = note(book, 7, 1, two, 5, 1);
-        Check(!credit && after && after->progress == 1,
+        std::optional<Aside> const credit = note(book, 7, 2, two, 1);
+        std::optional<Aside> const after = note(book, 7, 1, two, 1);
+        Check(!credit && after,
               "aside: a credit between the two looks starts the round anew: not set aside, until both nodes are seen "
               "empty after it (mutant: credits ignored)");
     }
@@ -1286,111 +1258,82 @@ void SetAside()
         {
             return [=](Quests const&) -> std::optional<Respawn> { return Respawn{pending, full, dead}; };
         };
-        Book book;
+        Rounds book;
         EmptyAnswer a;
-        bool const wait = !NoteEmptyNode(book, 6, 5, one, at(40000, 60000, true), 75000, 1000, 5, 0, a) &&
-                          a.waitMs == 43000 && !a.holdMs && Held(book, 1000, held(0)).empty();
+        bool const wait = !NoteEmptyNode(book, 6, 5, one, at(40000, 60000, true), 75000, 1000, 0, a) &&
+                          a.waitMs == 43000 && !a.holdMs && HoldsEnded(book, 1000000).empty();
         Check(wait,
               "aside: every node empty with a respawn within the cap waits for it, no set-aside and no hold "
               "(mutant: the old immediate set-aside)");
-        Book far;
-        bool const hold = !NoteEmptyNode(far, 88, 5, one, at(150000, 180000, true), 75000, 1000, 5, 0, a) &&
-                          !a.waitMs && a.holdMs == 153000 && Held(far, 153999, held(0)) == Quests{88} &&
-                          Held(far, 153999, held(1)).empty() && Held(far, 154000, held(0)).empty();
-        Check(hold,
-              "aside: a respawn beyond the cap holds the quest to it plus 3 s; a credit ends the hold (mutant: "
-              "no hold)");
+        Rounds far;
+        bool const hold = !NoteEmptyNode(far, 88, 5, one, at(150000, 180000, true), 75000, 1000, 0, a) && !a.waitMs &&
+                          a.holdMs == 153000;
+        Check(hold, "aside: a respawn beyond the cap holds the quest to it plus 3 s (mutant: no hold)");
         Check(
             HoldsEnded(far, 153999).empty() && HoldsEnded(far, 154000) == Quests{5} && HoldsEnded(far, 200000).empty(),
             "aside: a hold's end names its nodes once, so a plan is asked and the node is offered again");
-        Book twice;
-        std::optional<Aside> const first =
-            NoteEmptyNode(twice, 6, 5, one, at(40000, 60000, true), 75000, 1000, 5, 0, a);
-        std::optional<Aside> const early =
-            NoteEmptyNode(twice, 6, 5, one, at(40000, 60000, true), 75000, 120999, 5, 0, a);
-        std::optional<Aside> const late =
-            NoteEmptyNode(twice, 6, 5, one, at(40000, 60000, true), 75000, 121000, 5, 0, a);
+        Rounds twice;
+        std::optional<Aside> const first = NoteEmptyNode(twice, 6, 5, one, at(40000, 60000, true), 75000, 1000, 0, a);
+        std::optional<Aside> const early = NoteEmptyNode(twice, 6, 5, one, at(40000, 60000, true), 75000, 120999, 0, a);
+        std::optional<Aside> const late = NoteEmptyNode(twice, 6, 5, one, at(40000, 60000, true), 75000, 121000, 0, a);
         Check(!first && !early && late && late->cause == Cause::SeenEmpty,
               "aside: set aside only when two respawn times have passed since every node was empty (mutant: one "
               "respawn time is enough)");
-        Book credit;
-        NoteEmptyNode(credit, 6, 5, one, at(40000, 60000, true), 75000, 1000, 5, 0, a);
-        Check(!NoteEmptyNode(credit, 6, 5, one, at(40000, 60000, true), 75000, 200000, 5, 1, a) && a.waitMs,
+        Rounds credit;
+        NoteEmptyNode(credit, 6, 5, one, at(40000, 60000, true), 75000, 1000, 0, a);
+        Check(!NoteEmptyNode(credit, 6, 5, one, at(40000, 60000, true), 75000, 200000, 1, a) && a.waitMs,
               "aside: a credit starts the round and its clock anew (mutant: the clock survives a credit)");
         // PV7 (PV6 review): a kill without its drop between two empty looks keeps the progress; the living target
         // seen then starts the empty round anew
-        Book alive;
-        NoteEmptyNode(alive, 6, 5, one, at(40000, 60000, true), 75000, 1000, 5, 0, a);
-        NoteAlive(alive, 6);
-        NoteAlive(alive, 7);
-        bool const fresh = !NoteEmptyNode(alive, 6, 5, one, at(40000, 60000, true), 75000, 121000, 5, 0, a) && a.waitMs;
-        std::optional<Aside> const later =
-            NoteEmptyNode(alive, 6, 5, one, at(40000, 60000, true), 75000, 241000, 5, 0, a);
+        Rounds alive;
+        NoteEmptyNode(alive, 6, 5, one, at(40000, 60000, true), 75000, 1000, 0, a);
+        NoteAlive(alive, 6, 2000);
+        NoteAlive(alive, 7, 2000);
+        bool const fresh = !NoteEmptyNode(alive, 6, 5, one, at(40000, 60000, true), 75000, 121000, 0, a) && a.waitMs;
+        std::optional<Aside> const later = NoteEmptyNode(alive, 6, 5, one, at(40000, 60000, true), 75000, 241000, 0, a);
         Check(fresh && later && later->cause == Cause::SeenEmpty,
               "aside: a living target seen between two empty looks starts the round's clock anew; two respawn times "
               "after the new empty look it is set aside (mutant: only a credit resets, set aside at 121 s)");
+        Rounds seen;
+        NoteEmptyNode(seen, 88, 5, one, at(150000, 180000, true), 75000, 1000, 0, a);
+        bool const holds = HoldsEnded(seen, 2000).empty();
+        NoteAlive(seen, 88, 2000);
+        Check(holds && HoldsEnded(seen, 2000) == Quests{5} && HoldsEnded(seen, 200000).empty(),
+              "aside: a living target ends the hold, its nodes named once (mutant: the hold stays)");
         for (std::uint32_t const quest : {8483u, 9283u})
         {
-            Book never;
-            bool const held1 = !NoteEmptyNode(never, quest, 5, one, at(300000, 300000, false), 300000, 0, 9, 0, a) &&
+            Rounds never;
+            bool const held1 = !NoteEmptyNode(never, quest, 5, one, at(300000, 300000, false), 300000, 0, 0, a) &&
                                !a.waitMs && a.holdMs == 303000;
-            bool const held2 = !NoteEmptyNode(never, quest, 5, one, at(300000, 300000, false), 300000, 303000, 9, 0, a);
+            bool const held2 = !NoteEmptyNode(never, quest, 5, one, at(300000, 300000, false), 300000, 303000, 0, a);
             std::optional<Aside> const out =
-                NoteEmptyNode(never, quest, 5, one, at(300000, 300000, false), 300000, 606000, 9, 0, a);
+                NoteEmptyNode(never, quest, 5, one, at(300000, 300000, false), 300000, 606000, 0, a);
             Check(held1 && held2 && out && out->quest == quest,
                   "aside: a target with a respawn time that never stands (8483, 9283) is held, never waited for, and "
                   "set aside after two respawn times (mutant: a guessed respawn is waited for)");
         }
     }
     {
-        // the returns: a level, a credit, the quest's leaving
-        auto const asideAt = [&](std::uint32_t quest)
-        {
-            Book book;
-            NoteStallEnd(book, quest, 9, 4);
-            NoteStallEnd(book, quest, 9, 4);
-            return book;
-        };
-        Book level = asideAt(7);
-        bool const stays = Returns(level, 9, held(4)) == Quests{7};
-        bool const atLevel = Returns(level, 10, held(4)).empty() && level.aside.empty();
-        bool const lookAfter = !NoteStallEnd(level, 7, 10, 4);  // the round begins anew at the return
-        Book credit = asideAt(7);
-        Book left = asideAt(7);
-        note(left, 8, 1, []() { return Quests{1, 2}; }, 9, 0);
-        Quests const gone = Returns(left, 9, [](std::uint32_t) -> Progress { return std::nullopt; });
-        Check(stays && atLevel && lookAfter && Returns(credit, 9, held(5)).empty() && gone.empty() &&
-                  left.aside.empty() && left.rounds.empty(),
-              "aside: it comes back at a level above its own, at a credit and when it leaves the log, which drops "
-              "its round too; after the return a new round begins (mutant: the old round set it aside again)");
-    }
-    {
-        Book book;
-        bool const once = !NoteStallEnd(book, 7, 5, 0);
-        std::optional<Aside> const twice = NoteStallEnd(book, 7, 5, 0);
-        Book credit;
-        NoteStallEnd(credit, 7, 5, 0);
+        Rounds book;
+        bool const once = !NoteStallEnd(book, 7, 0);
+        std::optional<Aside> const twice = NoteStallEnd(book, 7, 0);
+        bool const anew = !NoteStallEnd(book, 7, 0);
+        Rounds credit;
+        NoteStallEnd(credit, 7, 0);
         Check(once && twice && twice->cause == Cause::StallNet && twice->count == ASIDE_STALLS &&
-                  CauseName(twice->cause) == "stall_net" && !NoteStallEnd(credit, 7, 5, 1) &&
-                  Returns(credit, 5, held(1)).empty(),
+                  CauseName(twice->cause) == "stall_net" && anew && !NoteStallEnd(credit, 7, 1),
               "aside: ASIDE_STALLS stall ends without a credit set the quest aside, cause stall_net; one does not, "
-              "nor two with a credit between (mutant: a stall end counted across credits)");
+              "nor two with a credit between; after it a new round begins (mutants: a stall end counted across "
+              "credits, the old round set it aside again)");
     }
     {
-        Book book;
+        Rounds book;
         bool given = false;
         for (std::uint32_t node : {1u, 2u, 3u, 1u})
-            given = given || note(book, 7, node, none, 5, 0).has_value();
-        Book many;
-        for (std::uint32_t quest = 1; quest <= 40; ++quest)
-        {
-            NoteStallEnd(many, quest, 5, 0);
-            NoteStallEnd(many, quest + 100, 5, 0);
-            NoteStallEnd(many, quest + 100, 5, 0);
-        }
-        Check(!given && Returns(book, 5, held(0)).empty() && many.rounds.size() == 40 && many.aside.size() == 40,
-              "aside: a quest with no listed node (a wide need, places only) is never set aside (mutant: a vacuous "
-              "every); a log of 40 quests keeps every round and set-aside");
+            given = given || note(book, 7, node, none, 0).has_value();
+        Check(!given,
+              "aside: a quest with no listed node (a wide need, places only) is never set aside (mutant: a "
+              "vacuous every)");
     }
 }
 
@@ -6803,11 +6746,10 @@ int main()
 
         // Planner-3 PV3 (PV.1, replacing landing K's count of danger ends, WQ42): a danger end is no end in place.
         // The first at a spot remembers its node; one within IN_PLACE_YD of the last at this log is the same danger,
-        // which sets each quest of its order aside (QuestAside::NoteDangerEnd), remembers its node too (planner-5
-        // PY17b) and ends the route's run with its key free (EndRunHere), so the next plan (without the quests set
-        // aside) takes the next quest. Invariant: N danger ends in a row at one spot give N node blocks, N - 1
-        // quests set aside, never the row abandoned/in_place, and leave the route startable. The calls in the order
-        // of Planner::OnOrderFailed: AnswerSpot (SpotEndOf, the set-aside), the node, then EndAtSpot
+        // which remembers its node too (planner-5 PY17b) and ends the route's run with its key free (EndRunHere), so
+        // the next plan takes the next quest. Invariant: N danger ends in a row at one spot shut N nodes and no quest
+        // (CN.26), never give the row abandoned/in_place, and leave the route startable. The calls in the order of
+        // Planner::OnOrderFailed: AnswerSpot (SpotEndOf), the node, then EndAtSpot
         constexpr std::uint32_t NOW = 2000;
         std::vector<QuestOrder> orders;
         for (std::int32_t cell = 0; cell < 8; ++cell)
@@ -6817,14 +6759,9 @@ int main()
             GoalKey(Typed(GoalKind::Quest, Goals::TargetType::Route, Goals::ROUTE_REASON, 0), Executor::Route);
         BotSpot const rise{0, 100.0f, 100.0f};
         BotSpot const elsewhere{0, 130.0f, 100.0f};
-        // The next plan: the route of the orders whose quests are not set aside (Goals::Situation::setAsideQuests)
         auto const plan = [&orders, hubRoute](BotGoals& goals)
         {
-            std::vector<QuestOrder> left;
-            for (QuestOrder const& order : orders)
-                if (!QuestAside::Detail::IsAside(goals.aside, order.expected.front().quest))
-                    left.push_back(order);
-            TakePlan(goals, RouteOf(left), 1000);
+            TakePlan(goals, RouteOf(orders), 1000);
             BeginRun(goals, hubRoute, LOG);
         };
         auto const onRoute = [&plan]()
@@ -6851,9 +6788,6 @@ int main()
             NoteRouteStart(goals, begun, LOG);
             bool const route = IsRouteOrder(goals, order);
             SpotEnd const end = SpotEndOf(goals, FailOfOutcome(outcome), refused, ended, LOG, clockMs);
-            if (end == SpotEnd::SameDanger)
-                for (QuestOrderNeed const& need : order.expected)
-                    QuestAside::NoteDangerEnd(goals.aside, need.quest, 5, 0, clockMs);
             if (FailRouteOrder(goals, order, outcome, StatusEnd::Word(outcome), FailedWhen(LOG, nodeNowMs),
                                RemembersNode(end, false)))
                 rows.push_back(*std::exchange(goals.stallRow, std::nullopt));
@@ -6872,18 +6806,23 @@ int main()
         std::vector<StallRow> rows;
         for (int end = 0; end < 5; ++end)
             leaves(looped, rise, rise, Outcome::Danger, false, rows);
+        auto const noQuest = [](BotGoals const& goals)
+        {
+            return std::all_of(goals.failures.entries.begin(), goals.failures.entries.end(),
+                               [](FailureBook::Entry const& entry)
+                               { return entry.subject.kind == FailureBook::SubjectKind::Node; });
+        };
         bool const sameDanger = rows.size() == 5 && rows[0].outcome == Outcome::Danger &&
-                                looped.aside.aside.size() == 4 && !inPlaceRow(rows) &&
-                                GoalApply::MayStart(looped, hubRoute, LOG, NOW, BLOCK) &&
-                                looped.aside.aside.back().cause == QuestAside::Cause::Danger;
+                                looped.failures.entries.size() == 5 && noQuest(looped) && !inPlaceRow(rows) &&
+                                GoalApply::MayStart(looped, hubRoute, LOG, NOW, BLOCK);
         BotGoals moved = onRoute();
         std::vector<StallRow> movedRows;
         leaves(moved, rise, rise, Outcome::Danger, false, movedRows);
         leaves(moved, elsewhere, elsewhere, Outcome::Danger, false, movedRows);
-        bool const anew = moved.run.running && movedRows.size() == 2 && moved.aside.aside.empty();
+        bool const anew = moved.run.running && movedRows.size() == 2;
         Check(sameDanger && anew,
-              "PV3: five danger ends at one spot give five node blocks and set the last four orders' quests aside "
-              "(cause danger), with no abandoned/in_place row and the route still startable; a danger end 30 yd "
+              "PV3: five danger ends at one spot shut five nodes and no quest (CN.26), with no abandoned/in_place row "
+              "and the route still startable; a danger end 30 yd "
               "away is a first one again (mutants: SpotEndOf without SameDanger, RemembersNode without SameDanger)");
 
         // Planner-5 PY17b: the second danger end at a spot shuts its node too. A second quest there, held in the log
@@ -6907,52 +6846,34 @@ int main()
                 return next.step == RouteStep::Order ? next.order->node : 0u;
             };
             std::uint32_t const within = word == QuestOrderWord::Field ? orders[2].node : second.node;
-            shutBoth = shutBoth && twice.aside.aside.size() == 1 && nextNode(NOW + BLOCK - 1) == within &&
+            shutBoth = shutBoth && noQuest(twice) && nextNode(NOW + BLOCK - 1) == within &&
                        nextNode(NOW + BLOCK) == second.node;
         }
         Check(shutBoth,
               "PY17b: after two danger ends at a spot no plan of the block time works at the second end's node, a "
               "hand-in there goes on (mutant: RemembersNode without SameDanger)");
 
-        // Planner-4 PW2, bot 694's shape: the same danger ended every order of the log within a minute, so the
-        // whole log was set aside, the plan had no option, and nothing brought a quest back while the bot rested.
-        // Now the memory lapses: after QuestAside::DANGER_LAPSE_MS the route lists its quests again (a quest option),
-        // and the danger met after that is a first one at its spot again (set-aside only by the next end)
+        // Planner-4 PW2, bot 694's shape: danger ended every order of the log within minutes. The bot runs out of
+        // orders after one end each, and once the pauses passed the route has its quests again
         BotGoals lost = onRoute();
         std::vector<StallRow> lostRows;
-        std::uint64_t const first = clockMs;
         for (int end = 0; end < 9; ++end)
         {
             leaves(lost, rise, rise, Outcome::Danger, false, lostRows);
             clockMs += 20000;
         }
-        std::uint64_t const lastAt = lost.aside.aside.back().sinceMs;  // the last set-aside
-        auto const held0 = [](std::uint32_t) -> std::optional<std::uint32_t> { return 0u; };
         auto const noOption = [&lost, &nodeNowMs]()
         {
             NodeMemory const memory = AloneAt(lost, nodeNowMs);
             return NextOrder(lost, [](QuestOrderNeed const&) { return true; }, memory).step != RouteStep::Order;
         };
-        bool const allAside = lost.aside.aside.size() == orders.size() - 1 && noOption();
-        QuestAside::Returns(lost.aside, 5, held0, first + 20000 + QuestAside::DANGER_LAPSE_MS);  // the first lapses
-        bool const partly = lost.aside.aside.size() == orders.size() - 2;
-        bool const beforeLapse =
-            !QuestAside::Returns(lost.aside, 5, held0, lastAt + QuestAside::DANGER_LAPSE_MS - 1).empty();
-        bool const empty = QuestAside::Returns(lost.aside, 5, held0, lastAt + QuestAside::DANGER_LAPSE_MS).empty();
-        nodeNowMs = NOW + BLOCK;  // the node blocks ran out with the lapse's minutes
+        bool const allShut = lostRows.size() == orders.size() && noOption();
+        nodeNowMs = NOW + BLOCK;
         plan(lost);
-        bool const quest = !noOption();
-        clockMs = lastAt + QuestAside::DANGER_LAPSE_MS;
-        std::vector<StallRow> afterRows;
-        leaves(lost, rise, rise, Outcome::Danger, false, afterRows);  // a first danger end again: nothing set aside
-        bool const firstAgain = lost.aside.aside.empty();
-        clockMs += 20000;
-        leaves(lost, rise, rise, Outcome::Danger, false, afterRows);  // the second one sets its order's quest aside
-        bool const secondAside = lost.aside.aside.size() == 1;
-        Check(allAside && beforeLapse && partly && empty && quest && firstAgain && secondAside,
-              "PW2: a log set aside by one danger within minutes leaves no quest option, and after the lapse the "
-              "route has its quests again; a danger end after the lapse is a first one, its second sets aside "
-              "(mutants: no stamp on the set-aside, no stamp on the spot)");
+        Check(allShut && !noOption(),
+              "PW2: a log whose every place one danger shut within minutes leaves no order, and after the pause the "
+              "route has its quests again");
+        nodeNowMs = NOW;
 
         // Planner-3 PV3 (PV.1): a refused start is no end in place. Three route orders in a row whose start a live
         // entry refuses where they began remember no node, count nothing and end the run with the route's key free

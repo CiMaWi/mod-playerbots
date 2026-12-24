@@ -834,7 +834,7 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
         StepStallNet(botAI, bot, state, now);
         // Planner-3 PV6: a hold for a respawn ended: its nodes are no longer known empty, and a plan is asked
         std::vector<uint32> const back =
-            QuestAside::HoldsEnded(state.goals->aside, GameTime::GetGameTime().count() * 1000ULL);
+            QuestAside::HoldsEnded(state.goals->questRounds, GameTime::GetGameTime().count() * 1000ULL);
         if (!back.empty())
         {
             std::erase_if(state.goals->emptied, [&back](auto const& seen)

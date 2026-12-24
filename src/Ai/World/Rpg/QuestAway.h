@@ -8,22 +8,20 @@
 #define PLAYERBOTS_QUESTAWAY_H
 
 #include <algorithm>
-#include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <vector>
+
+#include "FailureBook.h"
+#include "GoalInterface.h"
 
 // Planner PT5 (PLAN 3.3): a bot that finds the ender of its quest away (dead or despawned, a respawn pending) did not
 // fail a hand-in. Its order ends `ender_away`: no failure row, no give-up; the quest's hand-in stays out of the route
 // and of the lone turn-in's pick until the spawn's respawn time has passed, then it is offered again. The third away
 // in a row for a quest counts as today's no_ender. An ender that stands there and refuses the bot is no_ender at once
-// and ends the count. The planner's own memory (BotGoals::away), lost at an AI reset like QuestAside's book: the
-// strikes too. Entries leave with their quest (a hand-in takes it from the log)
+// and ends the count. The hold and the count are one entry of the book of failures (FailureBook.h, EnderAway), which
+// leaves with its quest (a hand-in takes it from the log)
 namespace Planner::QuestAway
 {
-constexpr std::uint32_t AWAY_LIMIT = 3;                // the third away in a row is no_ender
-constexpr std::uint64_t MAX_HOLD_MS = 10 * 60 * 1000;  // a respawn read longer than this holds this long
-
 enum class Verdict : std::uint8_t
 {
     Away,    // no living ender: the order ends ender_away, the quest is held
@@ -36,7 +34,7 @@ enum class NoEnderCause : std::uint8_t
 {
     Refused,    // an ender of the quest stands near the bot and did not take the hand-in (or: a first look found none
                 // away to hold)
-    ThirdAway,  // the third away in a row (AWAY_LIMIT)
+    ThirdAway,  // the third away in a row (FailureBook::GIVE_UP_IN_ROW)
     NotNear,    // no usable ender of the quest on the bot's map within the order's reach
     OutOfReach  // a usable ender lies within the order's reach (the look's yards plus the arrival's) but not within
                 // the look's, so the look never saw it
@@ -68,69 +66,39 @@ constexpr NoEnderCause Classify(bool usableNear, bool usableInReach, bool stands
     return usableInReach ? NoEnderCause::OutOfReach : NoEnderCause::NotNear;
 }
 
-struct Entry
+struct Judged
 {
-    std::uint32_t quest{0};
-    std::uint32_t strikes{0};  // away in a row; survives the hold's end
-    std::uint64_t untilMs{0};  // held out while now is before this
+    Verdict verdict{Verdict::NoEnder};
+    std::uint32_t strikes{0};  // away in a row, this one included
 };
-
-struct Book
-{
-    std::vector<Entry> entries;
-};
-
-namespace Detail
-{
-inline Entry& EntryOf(Book& book, std::uint32_t quest)
-{
-    auto const found = std::find_if(book.entries.begin(), book.entries.end(),
-                                    [quest](Entry const& entry) { return entry.quest == quest; });
-    if (found != book.entries.end())
-        return *found;
-    book.entries.push_back(Entry{quest, 0, 0});
-    return book.entries.back();
-}
-}  // namespace Detail
 
 // The bot found `quest`'s ender at the end of the look. holdMs: how long the spawn's respawn is still pending (none:
 // a living ender stands there, so the hand-in was refused). Away holds the quest for the respawn; the third in a row,
 // and a refusal, end the count and say no_ender
-inline Verdict Judge(Book& book, std::uint32_t quest, std::uint64_t nowMs, std::optional<std::uint64_t> holdMs)
+inline Judged Judge(GoalApply::BotGoals& goals, std::uint32_t quest, std::uint8_t level, std::uint64_t nowMs,
+                    std::optional<std::uint64_t> holdMs)
 {
-    if (!holdMs)
+    namespace FB = FailureBook;
+    FB::Subject const subject{FB::SubjectKind::Quest, quest};
+    Judged judged;
+    if (holdMs)
     {
-        std::erase_if(book.entries, [quest](Entry const& entry) { return entry.quest == quest; });
-        return Verdict::NoEnder;
+        FB::Added const added =
+            GoalApply::NoteQuestFailure(goals, quest, FB::Cause::EnderAway, level, nowMs, nowMs + *holdMs);
+        judged.strikes = added.repeats + 1;
+        if (!added.giveUp)
+        {
+            judged.verdict = Verdict::Away;
+            return judged;
+        }
     }
-    Entry& entry = Detail::EntryOf(book, quest);
-    if (++entry.strikes >= AWAY_LIMIT)
-    {
-        std::erase_if(book.entries, [quest](Entry const& other) { return other.quest == quest; });
-        return Verdict::NoEnder;
-    }
-    entry.untilMs = nowMs + std::min(*holdMs, MAX_HOLD_MS);
-    return Verdict::Away;
-}
-
-// A hand-in done (or any end of the count): the quest's entry goes
-inline void Cleared(Book& book, std::uint32_t quest)
-{
-    std::erase_if(book.entries, [quest](Entry const& entry) { return entry.quest == quest; });
-}
-
-// The quests still held out, sorted. An entry whose quest left the log goes (a hand-in takes it out of the log);
-// strikes outlive the hold, so three in a row count across it
-template <typename InLog>
-std::vector<std::uint32_t> Held(Book& book, std::uint64_t nowMs, InLog const& inLog)
-{
-    std::erase_if(book.entries, [&](Entry const& entry) { return !inLog(entry.quest); });
-    std::vector<std::uint32_t> quests;
-    for (Entry const& entry : book.entries)
-        if (entry.untilMs > nowMs)
-            quests.push_back(entry.quest);
-    std::sort(quests.begin(), quests.end());
-    return quests;
+    else
+        for (FB::Entry const& entry : goals.failures.entries)
+            if (entry.subject == subject && entry.cause == FB::Cause::EnderAway &&
+                FB::PhaseOf(entry, level, nowMs) != FB::Phase::Gone)
+                judged.strikes = entry.repeats + 1;
+    FB::Success(goals.failures, subject, FB::Question::HandIn);
+    return judged;
 }
 }  // namespace Planner::QuestAway
 

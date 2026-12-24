@@ -44,6 +44,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "QuestAway.h"
 #include "QuestFieldExec.h"
 #include "QuestFields.h"
 #include "QuestGroupBoard.h"
@@ -263,18 +264,26 @@ GoalApply::FailedAt FailedAtOrder(PlayerbotAI* botAI, Player* bot, QuestOrder co
     return at;
 }
 
-// The set-aside's row: quest_field set_aside, its cause, the listed nodes or the stall ends, the quest
-void NoteAside(Player* bot, std::optional<QuestAside::Aside> const& aside)
+bool IsSetAside(Player* bot, GoalApply::BotGoals const& goals, uint32 quest)
 {
-    if (!aside || !WorldLog::Active())
+    return FailureBook::LiveOf(goals.failures, {FailureBook::SubjectKind::Quest, quest},
+                               FailureBook::Cause::GivesNothing, bot->GetLevel(), GameMs()) != nullptr;
+}
+
+// A quest set aside goes to the book, with its row: quest_field set_aside, its cause, the listed nodes or the stall
+// ends, the quest
+void NoteAside(Player* bot, GoalApply::BotGoals& goals, std::optional<QuestAside::Aside> const& aside)
+{
+    if (!aside)
         return;
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "set_aside", QuestAside::CauseName(aside->cause),
-                       static_cast<float>(aside->count), {}, aside->quest);
+    GoalApply::NoteQuestFailure(goals, aside->quest, FailureBook::Cause::GivesNothing, bot->GetLevel(), GameMs());
+    if (WorldLog::Active())
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "set_aside",
+                           QuestAside::CauseName(aside->cause), static_cast<float>(aside->count), {}, aside->quest);
 }
 
 // Planner-3 PV3 (PV.1): how the route's running order's end at the bot's spot is answered (GoalApply::SpotEnd), read
-// before its node's memory: a refused start leaves the node alone, and the same danger also sets each quest of the log
-// that the order expects anything of aside (a quest outside it cannot be: the shut node covers it)
+// before its node's memory: a refused start leaves the node alone
 struct SpotAnswer
 {
     GoalApply::SpotEnd end{GoalApply::SpotEnd::Counted};
@@ -285,22 +294,12 @@ SpotAnswer AnswerSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goal
                       GoalApply::OrderFail cause, uint64 log, bool judged)
 {
     bool const refused = cause == GoalApply::OrderFail::Unreached && StartRefusedHere(botAI, bot);
-    std::uint64_t const nowMs = GameTime::GetGameTime().count() * 1000ULL;  // Planner-4 PW2: the lapse's clock
-    GoalApply::SpotEnd const end = GoalApply::SpotEndOf(goals, cause, refused, SpotOf(bot), log, nowMs);
-    if (end == GoalApply::SpotEnd::SameDanger)
-        for (QuestOrderNeed const& need : order.expected)
-        {
-            if (!InLog(bot, need.quest))
-                continue;
-            NoteAside(bot, QuestAside::NoteDangerEnd(goals.aside, need.quest, bot->GetLevel(),
-                                                     NewRpgInternal::QuestProgress(bot, need.quest), nowMs));
-        }
+    GoalApply::SpotEnd const end = GoalApply::SpotEndOf(goals, cause, refused, SpotOf(bot), log, GameMs());
     return {end, GoalApply::RemembersNode(end, judged)};
 }
 
 // Planner-3 PV3: after the node's memory: an end that counts goes to the count of ends in place, a refused start and
-// a same danger end the route's run with its key free, and the same danger asks the plan without the quests it set
-// aside
+// a same danger end the route's run with its key free, and the same danger asks a plan
 void EndAtSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, GoalApply::SpotEnd end, uint64 log,
                uint32 now)
 {
@@ -381,9 +380,14 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, 
         EndAtSpot(botAI, bot, goals, spot.end, at.log, at.nowMs);
     // Questing-4 QU36: a field quest the stall net ended ASIDE_STALLS orders of in one round is set aside
     if (route && end == QuestOrderEnd::Stall)
+    {
         for (uint32 const quest : FieldQuests(order))
-            NoteAside(bot, QuestAside::NoteStallEnd(goals.aside, quest, bot->GetLevel(),
-                                                    NewRpgInternal::QuestProgress(bot, quest)));
+            if (!IsSetAside(bot, goals, quest))
+                NoteAside(
+                    bot, goals,
+                    QuestAside::NoteStallEnd(goals.questRounds, quest, NewRpgInternal::QuestProgress(bot, quest)));
+        SettleFailures(bot, goals);
+    }
 }
 
 void OnServiceEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool visited)
@@ -504,14 +508,30 @@ bool NoteCreditAt(PlayerbotAI* botAI, std::uint32_t node, DangerNode const& take
     return true;
 }
 
-void NoteLiving(PlayerbotAI* botAI, std::vector<QuestFieldExec::Candidate> const& seen)
+void NoteLiving(PlayerbotAI* botAI, QuestOrderRun const& run, std::vector<QuestFieldExec::Candidate> const& seen)
 {
     Planner::BotState& state = botAI->planner;
     Player* const bot = botAI->GetBot();
     if (!state.goals || !bot)
         return;
-    std::shared_ptr<NodeTargets const> targets;
     FailureBook::Book& book = state.goals->failures;
+    if (book.entries.empty() && state.goals->questRounds.empty())
+        return;
+    for (std::size_t need = 0; need < run.open.size(); ++need)
+    {
+        uint32 const quest = run.open[need].quest;
+        if (std::none_of(seen.begin(), seen.end(),
+                         [need](QuestFieldExec::Candidate const& one) { return one.need == need; }))
+            continue;
+        QuestAside::NoteAlive(state.goals->questRounds, quest, GameMs());
+        FailureBook::Subject const subject{FailureBook::SubjectKind::Quest, quest};
+        if (FailureBook::LiveOf(book, subject, FailureBook::Cause::TargetsDead, bot->GetLevel(), GameMs()))
+        {
+            FailureBook::SeenAlive(book, subject, GameMs());
+            ++state.stateVersion;
+        }
+    }
+    std::shared_ptr<NodeTargets const> targets;
     for (std::size_t i = 0; i < book.entries.size(); ++i)
     {
         FailureBook::Entry const& entry = book.entries[i];
@@ -537,6 +557,25 @@ void NoteLiving(PlayerbotAI* botAI, std::vector<QuestFieldExec::Candidate> const
             ++state.stateVersion;  // a plan out from before it would leave the node out
         }
     }
+}
+
+bool NoteEnderLook(PlayerbotAI* botAI, std::uint32_t quest, std::optional<std::uint64_t> holdMs, std::uint32_t& strikes)
+{
+    Player* const bot = botAI->GetBot();
+    if (!botAI->planner.goals || !bot)
+        return false;
+    GoalApply::BotGoals& goals = *botAI->planner.goals;
+    SettleFailures(bot, goals);
+    QuestAway::Judged const judged = QuestAway::Judge(goals, quest, bot->GetLevel(), GameMs(), holdMs);
+    SettleFailures(bot, goals);
+    strikes = judged.strikes;
+    return judged.verdict == QuestAway::Verdict::Away;
+}
+
+std::vector<std::uint32_t> HeldQuests(PlayerbotAI* botAI)
+{
+    Player* const bot = botAI->GetBot();
+    return botAI->planner.goals && bot ? QuestsNow(bot, *botAI->planner.goals).held : std::vector<std::uint32_t>{};
 }
 
 void ForgetFailures(PlayerbotAI* botAI)
@@ -623,16 +662,23 @@ bool NodeSeenEmpty(PlayerbotAI* botAI, QuestOrderRun& run)
     // Questing-4 QU36, planner-3 PV6: a field quest whose every listed node the bot saw empty in one round waits for
     // its target's respawn, is held to a farther one, or after two respawn times is set aside
     if (Player* const bot = botAI->GetBot())
+    {
+        GoalApply::BotGoals& goals = *state.goals;
+        SettleFailures(bot, goals);
         for (uint32 const quest : FieldQuests(order))
         {
+            if (IsSetAside(bot, goals, quest))
+                continue;
             QuestAside::EmptyAnswer answer;
-            NoteAside(bot,
+            NoteAside(bot, goals,
                       QuestAside::NoteEmptyNode(
-                          state.goals->aside, quest, order.node, [bot, quest]() { return ListedNodes(bot, quest); },
+                          goals.questRounds, quest, order.node, [bot, quest]() { return ListedNodes(bot, quest); },
                           [bot, quest](std::vector<uint32> const& listed) { return ListedRespawn(bot, quest, listed); },
-                          QuestFieldExec::QuickMs(run, QuestFieldExec::MinutesMs(Route::STAY_MINUTES)),
-                          GameTime::GetGameTime().count() * 1000ULL, bot->GetLevel(),
+                          QuestFieldExec::QuickMs(run, QuestFieldExec::MinutesMs(Route::STAY_MINUTES)), GameMs(),
                           NewRpgInternal::QuestProgress(bot, quest), answer));
+            if (answer.holdMs)
+                GoalApply::NoteQuestFailure(goals, quest, FailureBook::Cause::TargetsDead, bot->GetLevel(), GameMs(),
+                                            GameMs() + answer.holdMs);
             if (answer.waitMs)
             {
                 uint32 const wait = static_cast<uint32>(answer.waitMs);
@@ -643,6 +689,8 @@ bool NodeSeenEmpty(PlayerbotAI* botAI, QuestOrderRun& run)
                                    answer.waitMs ? "spawn_wait" : "spawn_hold", "field",
                                    static_cast<float>(answer.waitMs + answer.holdMs) / IN_MILLISECONDS, {}, quest);
         }
+        SettleFailures(bot, goals);
+    }
     ++state.stateVersion;  // a job out from before the look would price the node as full
     state.AskPlan(ASK_OTHER);
     state.emptied = true;

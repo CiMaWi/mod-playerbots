@@ -1754,7 +1754,9 @@
             "includes": [
                 "{core}/src/common/Navigation",
                 "src/Ai/World/Rpg",
-                "src/Bot"
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "\\d+ passed, 0 failed"
         },

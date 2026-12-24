@@ -181,6 +181,7 @@ void LogDanger(Player* bot, std::string_view choice, std::string_view reason, Da
 std::uint64_t GameMs();
 void SettleFailures(Player* bot, GoalApply::BotGoals& goals);
 NodeMemory NodesNow(Player* bot, GoalApply::BotGoals& goals);
+FailureBook::RefusedQuests QuestsNow(Player* bot, GoalApply::BotGoals& goals);
 GoalApply::FailedAt FailedNow(Player* bot);
 void TravelsEnd(PlayerbotAI* botAI, QuestOrder const& order, GoalApply::FailedAt& at);
 Place PlaceOf(Player* bot);

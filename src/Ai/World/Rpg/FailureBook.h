@@ -27,7 +27,7 @@ namespace Planner::FailureBook
 {
 constexpr std::size_t MAX_ENTRIES = 32;
 constexpr std::uint32_t FIRST_PAUSE_MS = 10 * 60 * 1000;  // also the longest wait for a respawn
-constexpr std::uint32_t GIVE_UP_IN_ROW = 3;               // QuestAway::AWAY_LIMIT
+constexpr std::uint32_t GIVE_UP_IN_ROW = 3;               // the third away in a row is no_ender (QuestAway::Judge)
 
 // The kinds do not share one number space: a goal key and a giver's guid each use all 64 bits
 enum class SubjectKind : std::uint8_t
@@ -407,8 +407,8 @@ inline void OrderedTo(Book& book, std::uint64_t giver, std::uint64_t nowMs)
 }
 
 // Finds the credits: each quest an entry names whose progress rose since the last read gets one. `progressOf(quest)`:
-// nothing for a quest that is not in the log. Call it before a failure is written and after, so the new entry's quests
-// start from their progress of now
+// nothing for a quest that is not in the log: its own entries go (LeftLog). Call it before a failure is written and
+// after, so the new entry's quests start from their progress of now
 template <typename ProgressOf>
 void ReadProgress(Book& book, ProgressOf const& progressOf, std::uint64_t nowMs)
 {
@@ -416,13 +416,17 @@ void ReadProgress(Book& book, ProgressOf const& progressOf, std::uint64_t nowMs)
     auto const at = [](auto& list, std::uint32_t quest)
     { return std::find_if(list.begin(), list.end(), [quest](auto const& one) { return one.first == quest; }); };
     std::vector<std::uint32_t> risen;
+    std::vector<std::uint32_t> left;
     auto const read = [&](std::uint32_t quest)
     {
         if (at(book.progress, quest) != book.progress.end())
             return;
         std::optional<std::uint32_t> const now = progressOf(quest);
         if (!now)
+        {
+            left.push_back(quest);
             return;
+        }
         book.progress.push_back({quest, *now});
         if (auto const last = at(before, quest); last != before.end() && *now > last->second)
             risen.push_back(quest);
@@ -436,16 +440,53 @@ void ReadProgress(Book& book, ProgressOf const& progressOf, std::uint64_t nowMs)
     }
     for (std::uint32_t const quest : risen)
         Credit(book, quest, nowMs);
+    for (std::uint32_t const quest : left)
+        LeftLog(book, quest);
 }
 
-// The judged danger that holds at the node now, whoever asks; none: null. The pointer holds until the book changes
-inline Entry const* JudgedAt(Book const& book, std::uint32_t node, std::uint8_t level, std::uint64_t nowMs)
+// The entry of the subject and the cause that holds now, whoever asks; none: null. The pointer holds until the book
+// changes
+inline Entry const* LiveOf(Book const& book, Subject const& subject, Cause cause, std::uint8_t level,
+                           std::uint64_t nowMs)
 {
     for (Entry const& entry : book.entries)
-        if (entry.cause == Cause::Danger && entry.subject == Subject{SubjectKind::Node, node} &&
-            PhaseOf(entry, level, nowMs) == Phase::Live)
+        if (entry.cause == cause && entry.subject == subject && PhaseOf(entry, level, nowMs) == Phase::Live)
             return &entry;
     return nullptr;
+}
+
+// The judged danger that holds at the node now
+inline Entry const* JudgedAt(Book const& book, std::uint32_t node, std::uint8_t level, std::uint64_t nowMs)
+{
+    return LiveOf(book, {SubjectKind::Node, node}, Cause::Danger, level, nowMs);
+}
+
+// The quests the book keeps the bot from now, each list sorted
+struct RefusedQuests
+{
+    std::vector<std::uint32_t> aside;  // they give nothing: the route's alone
+    std::vector<std::uint32_t> held;   // the ender is away or the targets are dead: the picker's too
+};
+
+// `ready(quest)`: only the hand-in is left, which a quest without work now leaves open (CN.63)
+template <typename Ready>
+RefusedQuests QuestsRefused(Book const& book, std::uint8_t level, Ready const& ready, std::uint64_t nowMs)
+{
+    RefusedQuests refused;
+    for (Entry const& entry : book.entries)
+    {
+        if (entry.subject.kind != SubjectKind::Quest)
+            continue;
+        std::uint32_t const quest = static_cast<std::uint32_t>(entry.subject.id);
+        if (Refuses(entry, {level, ready(quest) ? Question::HandIn : Question::Work, false, {}}, nowMs))
+            (entry.cause == Cause::GivesNothing ? refused.aside : refused.held).push_back(quest);
+    }
+    for (std::vector<std::uint32_t>* quests : {&refused.aside, &refused.held})
+    {
+        std::sort(quests->begin(), quests->end());
+        quests->erase(std::unique(quests->begin(), quests->end()), quests->end());
+    }
+    return refused;
 }
 
 struct Ended

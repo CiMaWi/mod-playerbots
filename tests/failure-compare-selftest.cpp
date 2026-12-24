@@ -4,9 +4,9 @@
  * or (at your option) any later version.
  */
 
-// Consolidation-4 CN24a2: the old failure lists (GoalInterface.h, QuestAside.h, QuestAway.h: the real code; the lists
-// of nodes, which CN24b1 took out of it, a copy: OldNodes) and the book (FailureBook.h) get the same random events and
-// the same questions after each one.
+// Consolidation-4 CN24a2: the old failure lists (GoalInterface.h: the real code; the lists of nodes and of quests,
+// which CN24b1 and CN24b2 took out of it, copies: OldNodes, OldQuests) and the book (FailureBook.h) get the same random
+// events and the same questions after each one.
 //
 // The invariant (PLAN 3.2). From any state of the book, a bot whose every order ends at once on the spot runs out of
 // offers after at most as many ends as it has offers, orders without a node included. It covers up to MAX_ENTRIES
@@ -278,10 +278,100 @@ struct OldNodes
     }
 };
 
+// The lists of quests as QuestAside.h and QuestAway.h had them until CN24b2. The rounds that fill them are the real
+// code
+struct OldQuests
+{
+    struct Aside
+    {
+        std::uint32_t quest{0};
+        std::uint8_t level{0};
+        std::uint32_t progress{0};
+        bool danger{false};
+        std::uint64_t sinceMs{0};
+    };
+    struct Hold
+    {
+        std::uint32_t quest{0};
+        std::uint32_t progress{0};
+        std::uint64_t untilMs{0};
+    };
+    struct Away
+    {
+        std::uint32_t quest{0};
+        std::uint32_t strikes{0};
+        std::uint64_t untilMs{0};
+    };
+    std::vector<Aside> aside;
+    std::vector<Hold> holds;
+    std::vector<Away> away;
+
+    template <typename List>
+    static void Drop(List& list, std::uint32_t quest)
+    {
+        std::erase_if(list, [quest](auto const& one) { return one.quest == quest; });
+    }
+
+    bool IsAside(std::uint32_t quest) const
+    {
+        return std::any_of(aside.begin(), aside.end(), [quest](Aside const& one) { return one.quest == quest; });
+    }
+
+    void SetAside(std::uint32_t quest, bool danger, Now const& now)
+    {
+        if (IsAside(quest))
+            return;
+        Drop(holds, quest);
+        aside.push_back({quest, now.level, now.progress[quest], danger, now.ms});
+    }
+
+    void HoldFor(std::uint32_t quest, std::uint64_t holdMs, Now const& now)
+    {
+        Drop(holds, quest);
+        holds.push_back({quest, now.progress[quest], now.ms + holdMs});
+    }
+
+    // True: the third in a row
+    bool EnderAway(std::uint32_t quest, std::uint64_t backMs, Now const& now)
+    {
+        auto const found =
+            std::find_if(away.begin(), away.end(), [quest](Away const& one) { return one.quest == quest; });
+        std::uint32_t const strikes = found == away.end() ? 1 : found->strikes + 1;
+        Drop(away, quest);
+        if (strikes >= 3)
+            return true;
+        away.push_back({quest, strikes, now.ms + std::min<std::uint64_t>(backMs, BLOCK)});
+        return false;
+    }
+
+    std::vector<std::uint32_t> Read(Now const& now)
+    {
+        std::erase_if(aside,
+                      [&now](Aside const& one)
+                      {
+                          return one.quest == now.goneQuest || now.progress[one.quest] != one.progress ||
+                                 now.level > one.level || (one.danger && now.ms - one.sinceMs >= BLOCK);
+                      });
+        Drop(holds, now.goneQuest);
+        Drop(away, now.goneQuest);
+        std::vector<std::uint32_t> quests;
+        for (Aside const& one : aside)
+            quests.push_back(one.quest);
+        for (Hold const& one : holds)
+            if (one.untilMs > now.ms && now.progress[one.quest] == one.progress)
+                quests.push_back(one.quest);
+        for (Away const& one : away)
+            if (one.untilMs > now.ms)
+                quests.push_back(one.quest);
+        return quests;
+    }
+};
+
 struct OldSide
 {
     GA::BotGoals goals;
     OldNodes nodes;
+    OldQuests quests;
 
     static GA::Active ErrandGoal(std::uint32_t index)
     {
@@ -317,8 +407,11 @@ struct OldSide
                 break;
             case EventKind::GivesNothing:
                 if (event.viaStalls)
-                    for (std::uint32_t i = 0; i < QA::ASIDE_STALLS; ++i)
-                        QA::NoteStallEnd(goals.aside, event.quest, now.level, now.progress[event.quest]);
+                {
+                    for (std::uint32_t i = 0; i < QA::ASIDE_STALLS && !quests.IsAside(event.quest); ++i)
+                        if (QA::NoteStallEnd(goals.questRounds, event.quest, now.progress[event.quest]))
+                            quests.SetAside(event.quest, false, now);
+                }
                 else
                     Empty(event.quest, std::nullopt, now);
                 break;
@@ -329,10 +422,9 @@ struct OldSide
                 break;
             }
             case EventKind::EnderAway:
-                return Planner::QuestAway::Judge(goals.away, event.quest, now.ms, event.backMs) ==
-                       Planner::QuestAway::Verdict::NoEnder;
+                return quests.EnderAway(event.quest, *event.backMs, now);
             case EventKind::HandedIn:
-                Planner::QuestAway::Cleared(goals.away, event.quest);
+                OldQuests::Drop(quests.away, event.quest);
                 break;
             case EventKind::ErrandFailed:
             case EventKind::ErrandDone:
@@ -353,11 +445,12 @@ struct OldSide
                 nodes.ClearHeld({event.node, event.fight.strength, event.fight.level});
                 break;
             case EventKind::SeenAlive:
-                QA::NoteAlive(goals.aside, event.quest);
+                QA::NoteAlive(goals.questRounds, event.quest, now.ms);
                 break;
             case EventKind::Reset:
                 goals = {};
                 nodes = {};
+                quests = {};
                 break;
             default:
                 break;
@@ -369,14 +462,8 @@ struct OldSide
     void Settle(Now const& now)
     {
         nodes.Lapse(now.level, now.Ms32());
-        auto const progress = [&now](std::uint32_t quest) -> std::optional<std::uint32_t>
-        { return quest == now.goneQuest ? std::nullopt : std::optional(now.progress[quest]); };
-        _heldQuests = QA::Returns(goals.aside, now.level, progress, now.ms);
-        std::vector<std::uint32_t> const dead = QA::Held(goals.aside, now.ms, progress);
-        std::vector<std::uint32_t> const away = Planner::QuestAway::Held(
-            goals.away, now.ms, [&now](std::uint32_t quest) { return quest != now.goneQuest; });
-        _heldQuests.insert(_heldQuests.end(), dead.begin(), dead.end());
-        _heldQuests.insert(_heldQuests.end(), away.begin(), away.end());
+        std::erase_if(goals.questRounds, [&now](QA::Round const& round) { return round.quest == now.goneQuest; });
+        _heldQuests = quests.Read(now);
         _memory = nodes.Read(goals, now.log, now.Ms32());
     }
 
@@ -425,11 +512,16 @@ private:
 
     void Empty(std::uint32_t quest, std::optional<QA::Respawn> const& respawn, Now const& now)
     {
+        if (quests.IsAside(quest))
+            return;
         QA::EmptyAnswer answer;
-        QA::NoteEmptyNode(
-            goals.aside, quest, CAMP_NODE + quest, [quest] { return std::vector<std::uint32_t>{CAMP_NODE + quest}; },
-            [&respawn](std::vector<std::uint32_t> const&) { return respawn; }, 0, now.ms, now.level,
-            now.progress[quest], answer);
+        if (QA::NoteEmptyNode(
+                goals.questRounds, quest, CAMP_NODE + quest, [quest]
+                { return std::vector<std::uint32_t>{CAMP_NODE + quest}; }, [&respawn](std::vector<std::uint32_t> const&)
+                { return respawn; }, 0, now.ms, now.progress[quest], answer))
+            quests.SetAside(quest, false, now);
+        if (answer.holdMs)
+            quests.HoldFor(quest, answer.holdMs, now);
     }
 
     // As OnOrderEnd, AnswerSpot (PlannerOrders.cpp) and awareness's judgement before them
@@ -448,7 +540,7 @@ private:
         event.sameDanger = spot == GA::SpotEnd::SameDanger;
         if (event.sameDanger)
             for (std::uint32_t const quest : event.quests)
-                QA::NoteDangerEnd(goals.aside, quest, now.level, now.progress[quest], now.ms);
+                quests.SetAside(quest, true, now);
         bool const judged = event.fight.strength != 0;
         if (GA::RemembersNode(spot, judged))
             nodes.Remember(goals, event.node, cause, now.log, now.Ms32());

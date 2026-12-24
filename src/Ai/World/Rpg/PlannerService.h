@@ -285,8 +285,15 @@ struct Candidate;
 }
 // The judged danger that holds at the node for the bot, none: no such entry
 std::optional<DangerNode> DangerNow(PlayerbotAI* botAI, std::uint32_t node);
-// CN.24: living targets a look saw end the dry entries of the nodes they stand at. The bot's map thread
-void NoteLiving(PlayerbotAI* botAI, std::vector<QuestFieldExec::Candidate> const& seen);
+// CN.24: living targets a look of `run` saw end the dry entries of the nodes they stand at and the holds of their
+// quests, whose rounds start anew (QuestAside::NoteAlive). The bot's map thread
+void NoteLiving(PlayerbotAI* botAI, QuestOrderRun const& run, std::vector<QuestFieldExec::Candidate> const& seen);
+// Planner PT5: the end of a look at `quest`'s ender (QuestAway::Judge, holdMs its argument). True: away, the quest is
+// held; `strikes`: away in a row
+bool NoteEnderLook(PlayerbotAI* botAI, std::uint32_t quest, std::optional<std::uint64_t> holdMs,
+                   std::uint32_t& strikes);
+// The quests held for an ender that is away or for dead targets, sorted
+std::vector<std::uint32_t> HeldQuests(PlayerbotAI* botAI);
 // A test's `playerbots route forget`: the book of failures and travel's record start empty
 void ForgetFailures(PlayerbotAI* botAI);
 // Questing-4 QU35: progress the bot's log does not show (an order's arrival) starts the stall net's window anew

@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "GoToRules.h"
+#include "GoalInterface.h"
 #include "PursuitRules.h"
 #include "QuestAside.h"
 #include "QuestAway.h"
@@ -1736,15 +1737,27 @@ void Givers()
 // passes (then it is offered again); an ender that stands and refuses is no_ender at once, no strike, never held; the
 // third away in a row is no_ender; a refusal ends the count, a hand-in (the quest leaving the log) clears it
 using AwayJudge =
-    std::function<QuestAway::Verdict(QuestAway::Book&, std::uint32_t, std::uint64_t, std::optional<std::uint64_t>)>;
-using AwayHeld = std::function<std::vector<std::uint32_t>(QuestAway::Book&, std::uint64_t,
+    std::function<QuestAway::Verdict(GoalApply::BotGoals&, std::uint32_t, std::uint64_t, std::optional<std::uint64_t>)>;
+using AwayHeld = std::function<std::vector<std::uint32_t>(GoalApply::BotGoals&, std::uint64_t,
                                                           std::function<bool(std::uint32_t)> const&)>;
+constexpr std::uint8_t AWAY_LEVEL = 10;
+
+// As the planner asks: the quests that left the log first (SettleFailures), then the book
+std::vector<std::uint32_t> HeldAway(GoalApply::BotGoals& goals, std::uint64_t now,
+                                    std::function<bool(std::uint32_t)> const& inLog)
+{
+    FailureBook::ReadProgress(
+        goals.failures,
+        [&inLog](std::uint32_t quest) { return inLog(quest) ? std::optional<std::uint32_t>(0) : std::nullopt; }, now);
+    return FailureBook::QuestsRefused(goals.failures, AWAY_LEVEL, [](std::uint32_t) { return true; }, now).held;
+}
+
 struct AwayRules
 {
-    AwayJudge judge{[](QuestAway::Book& book, std::uint32_t quest, std::uint64_t now, std::optional<std::uint64_t> hold)
-                    { return QuestAway::Judge(book, quest, now, hold); }};
-    AwayHeld held{[](QuestAway::Book& book, std::uint64_t now, std::function<bool(std::uint32_t)> const& inLog)
-                  { return QuestAway::Held(book, now, inLog); }};
+    AwayJudge judge{
+        [](GoalApply::BotGoals& goals, std::uint32_t quest, std::uint64_t now, std::optional<std::uint64_t> hold)
+        { return QuestAway::Judge(goals, quest, AWAY_LEVEL, now, hold).verdict; }};
+    AwayHeld held{HeldAway};
 };
 
 void EnderAway(AwayRules const& rules)
@@ -1754,39 +1767,39 @@ void EnderAway(AwayRules const& rules)
     constexpr std::uint64_t HOLD = 50000;
     auto const inLog = [](std::uint32_t) { return true; };
     {
-        QuestAway::Book book;
-        for (std::uint32_t quest = 1; quest <= 40; ++quest)
+        GoalApply::BotGoals book;
+        for (std::uint32_t quest = 1; quest <= 25; ++quest)
             rules.judge(book, quest, 1000, HOLD);
-        Check(rules.held(book, 1000, inLog).size() == 40, "away: a log of 40 quests holds all 40, none dropped");
+        Check(rules.held(book, 1000, inLog).size() == 25, "away: a full log of 25 quests holds all 25, none dropped");
     }
     {
-        QuestAway::Book book;
+        GoalApply::BotGoals book;
         Check(rules.judge(book, QUEST, 1000, HOLD) == Verdict::Away, "away: no living ender is Away");
         Check(rules.held(book, 1000, inLog) == std::vector<std::uint32_t>{QUEST}, "away: the quest is held");
         Check(rules.held(book, 50999, inLog) == std::vector<std::uint32_t>{QUEST}, "away: held until the respawn");
         Check(rules.held(book, 51000, inLog).empty(), "away: offered again once the respawn time has passed");
     }
     {
-        QuestAway::Book book;
+        GoalApply::BotGoals book;
         Check(rules.judge(book, QUEST, 1000, std::nullopt) == Verdict::NoEnder,
               "refused: an ender that stands is no_ender");
         Check(rules.held(book, 1000, inLog).empty(), "refused: never held");
     }
     {
-        QuestAway::Book book;
+        GoalApply::BotGoals book;
         bool const first = rules.judge(book, QUEST, 0, HOLD) == Verdict::Away;
         bool const second = rules.judge(book, QUEST, 60000, HOLD) == Verdict::Away;
         bool const third = rules.judge(book, QUEST, 120000, HOLD) == Verdict::NoEnder;
         Check(first && second && third, "three times away: the third is no_ender, the first two Away");
         Check(rules.held(book, 120000, inLog).empty(), "three times away: nothing held after the give-up");
-        QuestAway::Book mixed;
+        GoalApply::BotGoals mixed;
         rules.judge(mixed, QUEST, 0, HOLD);
         rules.judge(mixed, QUEST, 60000, HOLD);
         bool const refusal = rules.judge(mixed, QUEST, 120000, std::nullopt) == Verdict::NoEnder;
         bool const fresh = rules.judge(mixed, QUEST, 180000, HOLD) == Verdict::Away &&
                            rules.judge(mixed, QUEST, 240000, HOLD) == Verdict::Away;
         Check(refusal && fresh, "away, away, refused: no_ender, and the count starts again");
-        QuestAway::Book handedIn;
+        GoalApply::BotGoals handedIn;
         rules.judge(handedIn, QUEST, 0, HOLD);
         rules.judge(handedIn, QUEST, 60000, HOLD);
         auto const left = [](std::uint32_t) { return false; };
@@ -1796,13 +1809,13 @@ void EnderAway(AwayRules const& rules)
         Check(again, "a quest that left the log (a hand-in) restarts the count");
     }
     {
-        QuestAway::Book book;
+        GoalApply::BotGoals book;
         rules.judge(book, QUEST, 0, HOLD);
         rules.judge(book, 40, 0, HOLD);
         Check(rules.held(book, 10, inLog) == std::vector<std::uint32_t>{39, 40}, "two quests held, sorted");
         Check(rules.held(book, 10, [](std::uint32_t quest) { return quest == 40; }) == std::vector<std::uint32_t>{40},
               "the held set is what the route reads: only quests in the log");
-        QuestAway::Book capped;
+        GoalApply::BotGoals capped;
         rules.judge(capped, QUEST, 0, 100 * 60 * 1000);
         Check(rules.held(capped, 10 * 60 * 1000 - 1, inLog).size() == 1 &&
                   rules.held(capped, 10 * 60 * 1000, inLog).empty(),
@@ -1824,29 +1837,31 @@ int main()
 {
     EnderAway(AwayRules{});
     AwayRules noHold;
-    noHold.held = [](QuestAway::Book&, std::uint64_t, std::function<bool(std::uint32_t)> const&)
+    noHold.held = [](GoalApply::BotGoals&, std::uint64_t, std::function<bool(std::uint32_t)> const&)
     { return std::vector<std::uint32_t>{}; };
     EnderAwayMutant("holds nothing", noHold);
     AwayRules alwaysNoEnder;
-    alwaysNoEnder.judge = [](QuestAway::Book&, std::uint32_t, std::uint64_t, std::optional<std::uint64_t>)
+    alwaysNoEnder.judge = [](GoalApply::BotGoals&, std::uint32_t, std::uint64_t, std::optional<std::uint64_t>)
     { return QuestAway::Verdict::NoEnder; };
     EnderAwayMutant("always no_ender", alwaysNoEnder);
     AwayRules uncounted;
     uncounted.judge =
-        [](QuestAway::Book& book, std::uint32_t quest, std::uint64_t now, std::optional<std::uint64_t> hold)
+        [](GoalApply::BotGoals& book, std::uint32_t quest, std::uint64_t now, std::optional<std::uint64_t> hold)
     {
-        QuestAway::Verdict const verdict = QuestAway::Judge(book, quest, now, hold);
+        QuestAway::Verdict const verdict = QuestAway::Judge(book, quest, AWAY_LEVEL, now, hold).verdict;
         return verdict == QuestAway::Verdict::NoEnder && hold ? QuestAway::Verdict::Away : verdict;
     };
     EnderAwayMutant("never counts the third", uncounted);
     AwayRules awayRefused;
     awayRefused.judge =
-        [](QuestAway::Book& book, std::uint32_t quest, std::uint64_t now, std::optional<std::uint64_t> hold)
-    { return QuestAway::Judge(book, quest, now, hold ? hold : std::optional<std::uint64_t>(1000)); };
+        [](GoalApply::BotGoals& book, std::uint32_t quest, std::uint64_t now, std::optional<std::uint64_t> hold)
+    {
+        return QuestAway::Judge(book, quest, AWAY_LEVEL, now, hold ? hold : std::optional<std::uint64_t>(1000)).verdict;
+    };
     EnderAwayMutant("judges a refused ender away", awayRefused);
     AwayRules keepsStrikes;
-    keepsStrikes.held = [](QuestAway::Book& book, std::uint64_t now, std::function<bool(std::uint32_t)> const&)
-    { return QuestAway::Held(book, now, [](std::uint32_t) { return true; }); };
+    keepsStrikes.held = [](GoalApply::BotGoals& book, std::uint64_t now, std::function<bool(std::uint32_t)> const&)
+    { return HeldAway(book, now, [](std::uint32_t) { return true; }); };
     EnderAwayMutant("keeps the strikes after a hand-in", keepsStrikes);
     SteeredWalk();
     TargetReach();

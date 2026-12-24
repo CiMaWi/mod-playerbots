@@ -588,6 +588,54 @@ void CheckReads(Counts& counts, std::uint64_t start)
     counts.Check(renewed && held && late.size() == 1 && std::string(late[0].why) == "expired",
                  "reads: a failure during the pause renews it, its end is told as expired");
 }
+
+// What the route and the picker ask of the quests (QuestsRefused), and a quest that leaves the log (CN.61)
+void CheckQuests(Counts& counts, std::uint64_t start)
+{
+    using Quests = std::vector<std::uint32_t>;
+    Book book;
+    auto const add = [&](std::uint32_t quest, Cause cause)
+    {
+        Failure failure;
+        failure.subject = {SubjectKind::Quest, quest};
+        failure.cause = cause;
+        failure.level = LEVEL;
+        Add(book, failure, start);
+    };
+    add(9, Cause::GivesNothing);
+    add(3, Cause::GivesNothing);
+    add(7, Cause::TargetsDead);
+    add(5, Cause::EnderAway);
+    add(7, Cause::EnderAway);
+    Failure node;
+    node.subject = {SubjectKind::Node, 3};
+    node.cause = Cause::NotReached;
+    node.quests = {3};
+    node.level = LEVEL;
+    Add(book, node, start);
+    auto const read = [&](std::uint8_t level, bool ready, std::uint64_t nowMs)
+    { return QuestsRefused(book, level, [ready](std::uint32_t) { return ready; }, nowMs); };
+    RefusedQuests const work = read(LEVEL, false, start);
+    counts.Check(work.aside == Quests{3, 9} && work.held == Quests{5, 7},
+                 "quests: those that give nothing apart from those held, each once and sorted, no node among them");
+    RefusedQuests const ready = read(LEVEL, true, start);
+    counts.Check(ready.aside.empty() && ready.held == Quests{5, 7},
+                 "quests: a finished quest's hand-in is refused only while its ender is away (CN.63)");
+    RefusedQuests const later = read(LEVEL, false, start + 10 * MINUTE);
+    RefusedQuests const grown = read(LEVEL + 1, false, start);
+    counts.Check(later.aside.empty() && later.held.empty() && grown.aside.empty() && grown.held.empty(),
+                 "quests: a pause passed and a level free every quest");
+    Subject const aside{SubjectKind::Quest, 3};
+    counts.Check(LiveOf(book, aside, Cause::GivesNothing, LEVEL, start) &&
+                     !LiveOf(book, aside, Cause::TargetsDead, LEVEL, start) &&
+                     !LiveOf(book, aside, Cause::GivesNothing, LEVEL, start + 10 * MINUTE),
+                 "quests: an entry holds for its cause and its time");
+    ReadProgress(
+        book, [](std::uint32_t quest) { return quest == 3 ? std::nullopt : std::optional<std::uint32_t>(0); }, start);
+    counts.Check(read(LEVEL, false, start).aside == Quests{9} && read(LEVEL, false, start).held == Quests{5, 7} &&
+                     RefusedBy(book, node.subject, {LEVEL, Question::Work, false, {}}, start),
+                 "quests: a quest that left the log is forgotten, a node's entry about it stays");
+}
 }  // namespace
 
 int main()
@@ -603,6 +651,7 @@ int main()
         CheckEviction(counts, start);
         CheckNoLoop(counts, start);
         CheckReads(counts, start);
+        CheckQuests(counts, start);
     }
     std::printf("failure book selftest: %d passed, %d failed\n", counts.passed, counts.failed);
     return counts.failed ? 1 : 0;

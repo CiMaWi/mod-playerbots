@@ -1081,13 +1081,7 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     // (StepToSpot). Targets seen but kept from are a find: a member waiting on the others' fight is not dry
     bool const seen = !candidates.empty();
     if (seen)
-        Planner::NoteLiving(botAI, candidates);
-    // Planner-3 PV7 (PV6 review): a living target of a need's quest starts that quest's empty round anew
-    if (seen && botAI->planner.goals && !botAI->planner.goals->aside.rounds.empty())
-        for (std::size_t need = 0; need < run.open.size(); ++need)
-            if (std::any_of(candidates.begin(), candidates.end(),
-                            [need](Planner::QuestFieldExec::Candidate const& found) { return found.need == need; }))
-                Planner::QuestAside::NoteAlive(botAI->planner.goals->aside, run.open[need].quest);
+        Planner::NoteLiving(botAI, run, candidates);
     spotBusyMs = 0;  // the look holds no target: ReadSpot let its mark lapse
     std::optional<Planner::QuestFieldExec::SpotChoice> const spot =
         NewRpgInternal::AskSpot(bot, *data.order, candidates, data.questId, true);
