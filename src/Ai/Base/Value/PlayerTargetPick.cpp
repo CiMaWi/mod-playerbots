@@ -22,6 +22,7 @@
 #include "Group.h"
 #include "GroupClaimsBot.h"
 #include "GroupIntentsBot.h"
+#include "Judgement.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -418,6 +419,18 @@ bool HumanFights(Sight& sight, bool fights, uint32 nowMs)
     return getMSTimeDiff(sight.humanMs, nowMs) >= TargetPick::HUMAN_DWELL_MS;
 }
 
+// How far the bot misjudges this enemy (Judgement.h), in points of the score
+float Misjudged(PlayerbotAI* botAI, Unit const* unit, uint32 nowMs)
+{
+    BotSkill const& skill = botAI->GetBotSkill();
+    if (skill.Full())
+        return 0.0f;
+    float const spread =
+        Judgement::SpreadOf(skill.GetAttribute(BotAttribute::Wisdom)) * Tune::Value(botAI, Tune::Key::Judge, 1.0f);
+    return Judgement::ErrorOf(botAI->GetBot()->GetGUID().GetRawValue(), unit->GetGUID().GetRawValue(),
+                              Judgement::Kind::Enemy, spread, nowMs);
+}
+
 Facts FactsOf(PlayerbotAI* botAI, State& state, Unit* unit, GroupIntents::Seen const& mates, Sides const& sides,
               std::span<Unit* const> enemies, bool seen, uint32 nowMs)
 {
@@ -455,6 +468,9 @@ Facts FactsOf(PlayerbotAI* botAI, State& state, Unit* unit, GroupIntents::Seen c
     if (Group* const group = bot->GetGroup())
         facts.moon = group->GetTargetIcon(RtiTargetValue::moonIndex) == unit->GetGUID();
     facts.onBot = AttacksBot(bot, unit);
+    // What a person asks for is not weighed by the bot's own opinion
+    if (player && !facts.human)
+        facts.extra += Misjudged(botAI, unit, nowMs);
     return facts;
 }
 

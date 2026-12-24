@@ -2311,6 +2311,18 @@
             "success": "overlook: \\d+ passed, 0 failed"
         },
         {
+            "file": "judgement-selftest.cpp",
+            "includes": [
+                "src/Bot/Skill",
+                "src/Bot/Tactics",
+                "src/Bot/Engine",
+                "src/Ai/Base/Table",
+                "src/Util",
+                "{core}/src/common"
+            ],
+            "success": "judgement: \\d+ passed, 0 failed"
+        },
+        {
             "file": "skill-answer-selftest.cpp",
             "includes": [
                 "src/Bot/Skill",

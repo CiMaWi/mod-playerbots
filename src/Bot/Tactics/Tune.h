@@ -43,6 +43,9 @@
 //    counter: the trace's `press` rows
 //  chase.lag: a melee bot runs after an enemy player where that was so long ago, at skill 50; a half more at the lowest
 //    skill, a half less at the highest (FightPlaceRules::ChaseLagMs). Default 300; 0: where it is
+//  judge: how much larger than Judgement.h says the bot's error in the worth of an enemy player is, 0 none; counter:
+//  the
+//    trace's `target` rows
 //  overlook: how much more often than Overlook.h's lines say the bot overlooks what its spec table offers, 0 not at
 //    all; it has no effect on a kind whose line is OFF; counter: the world log's `overlook` rows
 //  overlook.lasts: how much longer it overlooks what it overlooks; counter: the seconds of those rows
@@ -58,6 +61,7 @@
     X(Cover, "cover", Tune::ON_OFF, 0.0f, 1.0f)                                 \
     X(Pace, "pace", Tune::ON_OFF, 0.0f, 1.0f)                                   \
     X(ChaseLag, "chase.lag", "ms", 0.0f, 1000.0f)                               \
+    X(Judge, "judge", "times", 0.0f, 4.0f)                                      \
     X(Overlook, "overlook", "times", 0.0f, 2.0f)                                \
     X(OverlookLasts, "overlook.lasts", "times", 0.5f, 6.0f)                     \
     X(OverlookProc, "overlook.proc", Tune::ON_OFF, 0.0f, 1.0f)                  \
