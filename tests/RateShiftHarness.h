@@ -357,7 +357,7 @@ inline void NoCeilingFalls(std::vector<Check>& checks, uint64_t seed)
         measure.LostCopperPerHour = dice.Range(0.0f, 5000.0f);
         measure.HasTrip = true;
         measure.TripMinutes = dice.Range(0.5f, 30.0f);
-        float const e1 = dice.Range(1.0f, 3000.0f);
+        float const e1 = dice.Range(1.0f, 4000.0f);  // up to 16,000: past the highest rate a record can read
         float const e2 = e1 * dice.Range(1.0f, 4.0f);
         SlotRates low = CurrentRates(measure, DEFAULT_SLOT_BANDS[band]);
         SlotRates high = low;

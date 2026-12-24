@@ -75,8 +75,8 @@ Worn Read(Player* bot, SpellInfo const* info, uint32 enchantId, StatsWeightCalcu
 class ScrollReader
 {
 public:
-    // `spendable`: a visit's AuctionRules::Spendable; without it the purse above the kept plan's reserve, 0 without a
-    // plan (then the time a scroll saves is all it is worth)
+    // `spendable`: a visit's AuctionRules::Spendable; without it the purse above the kept plan's reserve, before the
+    // first plan above what a visit would keep
     explicit ScrollReader(PlayerbotAI* botAI, std::optional<uint64> spendable = {});
     ~ScrollReader();
 

@@ -200,14 +200,13 @@ EnchantPieces::Worn EnchantPieces::Read(Player* bot, SpellInfo const* info, uint
 
 namespace
 {
-// The purse above the kept plan's reserve, for the perks: they are read for every plan, and MarketKeptNow would compute
-// the needs
+// The purse above the kept plan's reserve, for the perks: they are read for every plan, and MarketKeptNow computes the
+// needs. Only a bot's first plan pays for that: without it the plan would drop a perk whose reagents the bot holds
 uint64 SpendableByPlan(PlayerbotAI* botAI)
 {
     Planner::GoalApply::BotGoals const* goals = botAI->planner.goals.get();
-    return goals && goals->plan
-               ? AuctionRules::Spendable(botAI->GetBot()->GetMoney(), goals->plan->ranked.need.reserve, 0)
-               : 0;
+    uint64 const kept = goals && goals->plan ? goals->plan->ranked.need.reserve : BankMail::MarketKeptNow(botAI);
+    return AuctionRules::Spendable(botAI->GetBot()->GetMoney(), kept, 0);
 }
 }  // namespace
 

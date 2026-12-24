@@ -3844,6 +3844,7 @@ struct GlyphRead
     std::uint64_t low{0};  // lots to the buyers of the low band
     std::uint64_t high{0};
     std::uint64_t slots{0};
+    std::uint64_t most{0};  // lots of one glyph to the buyers of one band, of whom each needs one
 };
 
 GlyphRead ReadGlyphs(UseFixtures const& fixtures, Result const& run)
@@ -3864,6 +3865,8 @@ GlyphRead ReadGlyphs(UseFixtures const& fixtures, Result const& run)
         {
             read.low += tally->second.bandSales[LOW_BUYER_BAND];
             read.high += tally->second.bandSales[HIGH_BUYER_BAND];
+            read.most = std::max<std::uint64_t>(
+                {read.most, tally->second.bandSales[LOW_BUYER_BAND], tally->second.bandSales[HIGH_BUYER_BAND]});
         }
     }
     // A slot is a unit: three at level 39, six in each of two groups at 80
@@ -3874,6 +3877,7 @@ GlyphRead ReadGlyphs(UseFixtures const& fixtures, Result const& run)
 
 void CheckGlyphRun(UseFixtures const& fixtures, Result const& off, Result const& on, std::string const& what)
 {
+    using MarketStates::USE_BUYERS_EACH;
     GlyphRead const before = ReadGlyphs(fixtures, off);
     GlyphRead const after = ReadGlyphs(fixtures, on);
     Check(!before.asked && !before.made && !before.sold, what + ", rule off: nobody asks for, makes or buys a glyph");
@@ -3884,6 +3888,9 @@ void CheckGlyphRun(UseFixtures const& fixtures, Result const& off, Result const&
     Check(after.low + after.high <= after.slots,
           what + ", rule on: no more lots of glyphs bought than there are slots (" +
               std::to_string(after.low + after.high) + " of " + std::to_string(after.slots) + ")");
+    Check(after.most <= USE_BUYERS_EACH, what + ", rule on: no buyer buys a glyph twice (at most " +
+                                             std::to_string(after.most) + " lots of one to " +
+                                             std::to_string(USE_BUYERS_EACH) + " buyers)");
     Check(after.low > 0 && after.high > 0, what + ", rule on: buyers of both level bands buy glyphs (" +
                                                std::to_string(after.low) + " and " + std::to_string(after.high) + ")");
 }
@@ -3944,12 +3951,9 @@ void CheckCraftedUse(std::string const& repo)
     Check(Digest(on) == Digest(run(true, false)), "crafted use: the same seed gives the same run");
     Result const control = run(true, true, true);
     GlyphRead const forgets = ReadGlyphs(fixtures, control);
-    // How many lots the makers bring depends on what else pays them, so the same market with buyers who see their
-    // glyphs is the measure
-    GlyphRead const sees = ReadGlyphs(fixtures, run(true, true));
-    Check(forgets.low + forgets.high > sees.low + sees.high,
-          "crafted use: control, buyers who forget their glyphs buy more lots than those who see them (" +
-              std::to_string(forgets.low + forgets.high) + " against " + std::to_string(sees.low + sees.high) + ")");
+    Check(forgets.most > USE_BUYERS_EACH, "crafted use: control, buyers who forget their glyphs buy one twice (" +
+                                              std::to_string(forgets.most) + " lots of one to " +
+                                              std::to_string(USE_BUYERS_EACH) + " buyers)");
     std::uint64_t const cheap = SoldOf(control, DEAR_FLASK).first;
     Check(cheap > 0,
           "crafted use: control, the same flasks under their use are bought (" + std::to_string(cheap) + ")");
