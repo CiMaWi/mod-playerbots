@@ -44,15 +44,15 @@ void RunStrategyChecks(Check const& check, Say const& say)
         return rows;
     };
 
-    // An empty mask: no strategy outside an arena; in an arena's combat engine the control rows only (base scope)
+    // An empty mask: the control rows only (base scope) in the combat engine of an arena or a battleground, else none
     std::string firstEmptyWrong;
     for (uint32 context = 0; context < TACTIC_CONTEXT_COUNT; ++context)
     {
         TacticContext const built = static_cast<TacticContext>(context);
         for (bool const cleanser : {false, true})
         {
-            bool const arena = built == TacticContext::Arena;
-            uint32 const expected = arena ? rowBits(TACTICS_CC, TacticEngine::Combat, cleanser) : 0;
+            bool const based = built == TacticContext::Arena || built == TacticContext::Battleground;
+            uint32 const expected = based ? rowBits(TACTICS_CC, TacticEngine::Combat, cleanser) : 0;
             if ((rowsOf(0, built, cleanser, TacticEngine::Combat) != expected ||
                  rowsOf(0, built, cleanser, TacticEngine::NonCombat) != 0) &&
                 firstEmptyWrong.empty())
@@ -61,9 +61,9 @@ void RunStrategyChecks(Check const& check, Say const& say)
     }
 
     check(firstEmptyWrong.empty(),
-          "an empty mask adds the control rows in an arena and nothing elsewhere " + firstEmptyWrong);
+          "an empty mask adds the control rows in arenas and battlegrounds and nothing elsewhere " + firstEmptyWrong);
 
-    // One tactic in the mask: exactly its rows (with the base's in an arena), the cleanser row only for a cleanser;
+    // One tactic in the mask: exactly its rows (with the base's where it holds), the cleanser row only for a cleanser;
     // the ids without a strategy add none
     std::string firstOneWrong;
     uint32 withRows = 0;
@@ -74,10 +74,10 @@ void RunStrategyChecks(Check const& check, Say const& say)
         for (uint32 context = 0; context < TACTIC_CONTEXT_COUNT; ++context)
         {
             TacticContext const built = static_cast<TacticContext>(context);
-            bool const arena = built == TacticContext::Arena;
+            bool const based = built == TacticContext::Arena || built == TacticContext::Battleground;
             for (bool const cleanser : {false, true})
             {
-                uint32 const base = arena ? TACTICS_CC : 0;
+                uint32 const base = based ? TACTICS_CC : 0;
                 for (TacticEngine const engine : {TacticEngine::Combat, TacticEngine::NonCombat})
                 {
                     if (rowsOf(bit, built, cleanser, engine) != rowBits(bit | base, engine, cleanser) &&
@@ -93,15 +93,15 @@ void RunStrategyChecks(Check const& check, Say const& say)
     check(withRows == 5,
           std::format("5 ids have strategies (cc, owncc, dispel, interrupt, search), {} found", withRows));
 
-    // The row's undo (CF.342): back to the empty mask, the control rows stay in an arena's engine
+    // The row's undo (CF.342): back to the empty mask, the control rows stay in an arena's and a battleground's engine
     uint32 const arenaAll = rowsOf(TACTIC_ALL_MASK, TacticContext::Arena, true, TacticEngine::Combat);
     uint32 const arenaNone = rowsOf(0, TacticContext::Arena, true, TacticEngine::Combat);
     check((arenaAll & arenaNone) == arenaNone && arenaNone == rowBits(TACTICS_CC, TacticEngine::Combat, true) &&
-              rowsOf(0, TacticContext::Battleground, true, TacticEngine::Combat) == 0,
-          "the undo leaves the control rows in an arena's engine and none in a battleground's");
+              rowsOf(0, TacticContext::Battleground, true, TacticEngine::Combat) == arenaNone,
+          "the undo leaves the control rows in an arena's and a battleground's engine");
 
-    // CF.338 with CF.335: the gate. Cc and OwnCc in an arena: on with an empty mask; in a battleground: on with the bit
-    // only; in PvE: never (their default scope). Every other id: no base scope, in an arena off without its bit.
+    // CF.338 with CF.335: the gate. Cc and OwnCc in an arena and a battleground: on with an empty mask; in PvE: never
+    // without it. Every other id: no base scope, in an arena off without its bit.
     auto const here = [](TacticId id, uint32 mask, TacticContext context)
     { return TacticOnHere(TacticBaseScope(id), mask, id, TacticDefaultScope(id), context); };
     std::string firstGateWrong;
@@ -114,8 +114,8 @@ void RunStrategyChecks(Check const& check, Say const& say)
     {
         uint32 const bit = TacticBit(id);
         expect(here(id, 0, TacticContext::Arena), id, "arena, empty mask: on");
-        expect(!here(id, 0, TacticContext::Battleground), id, "battleground without the bit: off");
-        expect(here(id, bit, TacticContext::Battleground), id, "battleground: on with the bit");
+        expect(here(id, 0, TacticContext::Battleground), id, "battleground, empty mask: on");
+        expect(here(id, bit, TacticContext::OpenWorldPvp), id, "open-world PvP: on with the bit");
         expect(!here(id, 0, TacticContext::Pve) && !here(id, 0, TacticContext::OpenWorldPvp), id,
                "PvE and open-world PvP: never without the mask");
     }
@@ -123,8 +123,8 @@ void RunStrategyChecks(Check const& check, Say const& say)
     expect(!here(TacticId::Cc, TACTIC_ALL_MASK, TacticContext::Pve), TacticId::Cc,
            "PvE: never, its default scope leaves PvE out");
     expect(TacticsWithBaseScope() == TACTICS_CC && TacticsInBaseScope(TacticContext::Arena) == TACTICS_CC &&
-               TacticsInBaseScope(TacticContext::Battleground) == 0,
-           TacticId::Cc, "cc and owncc are the only ids with a base scope, the arena");
+               TacticsInBaseScope(TacticContext::Battleground) == TACTICS_CC,
+           TacticId::Cc, "cc and owncc are the only ids with a base scope, arenas and battlegrounds");
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)
     {
         TacticId const id = static_cast<TacticId>(index);
@@ -136,7 +136,8 @@ void RunStrategyChecks(Check const& check, Say const& say)
                "another id in an arena: off without its bit, by the mask and its scope with it");
     }
 
-    check(firstGateWrong.empty(), "CF.338 gate: cc and owncc every bot's rule in arenas only " + firstGateWrong);
+    check(firstGateWrong.empty(),
+          "CF.338 gate: cc and owncc every bot's rule in arenas and battlegrounds only " + firstGateWrong);
 
     // BotTactics::AnyOn: true exactly while one tactic's gate is open, for every context and every mask of no, one or
     // two tactics, their complements and the full mask
@@ -167,7 +168,7 @@ void RunStrategyChecks(Check const& check, Say const& say)
     }
 
     check(anyWrong.empty() && AnyTacticOnHere(0, TacticContext::Arena) &&
-              !AnyTacticOnHere(0, TacticContext::Battleground) && !AnyTacticOnHere(0, TacticContext::OpenWorldPvp) &&
+              AnyTacticOnHere(0, TacticContext::Battleground) && !AnyTacticOnHere(0, TacticContext::OpenWorldPvp) &&
               !AnyTacticOnHere(0, TacticContext::Pve),
           "the one test of the hooks agrees with every tactic's gate " + anyWrong);
     say(std::format("{} strategy rows, {} ids with strategies; the mask and the base scopes decide them",

@@ -48,15 +48,15 @@ bool CcDispelCountWorth(Aura const* aura)
            CcDispelWorth(kind);
 }
 
-// The DR memory's feed: on an arena's map always (the Cc tactic is the rule there, CF.338), elsewhere once a bot's mask
-// has held the tactic (CF.335)
+// The DR memory's feed: on the map of an arena or a battleground always (the Cc tactic is the rule there, CF.338),
+// elsewhere once a bot's mask has held the tactic (CF.335)
 bool CcFeedOn(Unit const* unit)
 {
     if (tacticsSeen.load(std::memory_order_relaxed) & TacticBit(TacticId::Cc))
         return true;
 
     Map const* const map = unit->FindMap();
-    return map && map->IsBattleArena();
+    return map && map->IsBattlegroundOrArena();
 }
 
 // The bots that see a CC land on or leave the unit (DT.12: the combat log of their own fight): the caster and the

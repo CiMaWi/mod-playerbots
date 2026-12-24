@@ -535,8 +535,8 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
     engine->addStrategy("threat", false);
 
     // The tactics' strategies (CF.335, TacticStrategies.h): those of the bot's mask (the test constraint row
-    // `tactics`) and of the tactics whose base scope holds the engine's build context (CF.338: cc and owncc in an
-    // arena's engine, built again at its entry); their triggers and multipliers test the tactic's gate at run time
+    // `tactics`) and of the tactics whose base scope holds the engine's build context (CF.338: cc and owncc in the
+    // engine of an arena or a battleground, built again at its entry); their triggers and multipliers test the tactic's gate at run time
     AddTacticStrategies(player, facade, engine, TacticEngine::Combat);
 
     // Playerbots.ArenaOnly.Enable: a waiting random bot does not fight outside a battleground (packet handlers and

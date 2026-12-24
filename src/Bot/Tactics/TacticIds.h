@@ -115,14 +115,16 @@ struct TacticDefinition
     char const* Name;
     char const* ConfigName;
     uint8 DefaultScope;
-    // The contexts in which the tactic is every bot's rule, with no key and no mask (CF.338): Cc and OwnCc in arenas
+    // The contexts in which the tactic is every bot's rule, with no key and no mask (CF.338): Cc and OwnCc in
+    // arenas and battlegrounds
     uint8 BaseScope;
 };
 
 // Default scopes per DT.9. Natural acts in PvE only in sight of a real player (the tactic tests that itself).
 constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
-    {"cc", "Cc", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, TACTIC_SCOPE_ARENA},
-    {"owncc", "OwnCc", TACTIC_SCOPE_ALL, TACTIC_SCOPE_ARENA},
+    {"cc", "Cc", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD,
+     TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND},
+    {"owncc", "OwnCc", TACTIC_SCOPE_ALL, TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND},
     {"dispel", "Dispel", TACTIC_SCOPE_ALL, 0},
     {"interrupt", "Interrupt", TACTIC_SCOPE_ALL, 0},
     {"fake", "Fake", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
