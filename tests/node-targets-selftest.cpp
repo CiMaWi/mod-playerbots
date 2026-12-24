@@ -190,7 +190,6 @@ void JoinAndMembers()
     Check(t.ApproxBytes() > sizeof(NodeTargets), "the size estimate counts the vectors");
 }
 
-// A planted world: spawns of a few entries, rows putting each spawn into 0..3 nodes; every lookup against a brute count
 // A spawn that several creatures share (creature_multispawn): each is a member and a supply of the node, with the share
 // of the time it stands there
 void SharedSpawns()
@@ -274,6 +273,7 @@ void SpawnSlots()
     Check(same.size() == 1 && Near(same[5], 1.0), "a creature in both slots always stands");
 }
 
+// A planted world: spawns of a few entries, rows putting each spawn into 0..3 nodes; every lookup against a brute count
 void BruteCount()
 {
     std::mt19937 rng(20261130u);

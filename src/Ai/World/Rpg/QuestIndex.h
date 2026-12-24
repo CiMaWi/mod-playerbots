@@ -694,12 +694,31 @@ inline bool AreaFirst(AreaPoint const& a, AreaPoint const& b)
     return std::tie(b.points, a.mapId, a.x, a.y) < std::tie(a.points, b.mapId, b.x, b.y);
 }
 
+// Whether two areas are the same place for the same bots. Creatures that share their spawns give the same place each
+inline bool SamePlace(AreaPoint const& a, AreaPoint const& b)
+{
+    return std::tie(a.mapId, a.x, a.y, a.z, a.need, a.notTeams, a.ender, a.enderObject, a.trigger, a.floors) ==
+           std::tie(b.mapId, b.x, b.y, b.z, b.need, b.notTeams, b.ender, b.enderObject, b.trigger, b.floors);
+}
+
+// The largest places, each once
 inline void KeepLargest(std::vector<AreaPoint>& areas)
 {
     std::sort(areas.begin(), areas.end(), AreaFirst);
-    if (areas.size() > MAX_OBJECTIVE_AREAS)
-        areas.resize(MAX_OBJECTIVE_AREAS);
-    areas.shrink_to_fit();
+    std::vector<AreaPoint> kept;
+    for (AreaPoint& area : areas)
+    {
+        auto const same =
+            std::find_if(kept.begin(), kept.end(), [&area](AreaPoint const& held) { return SamePlace(held, area); });
+        if (same != kept.end())
+            same->radius = std::max(same->radius, area.radius);
+        else if (kept.size() < MAX_OBJECTIVE_AREAS)
+            kept.push_back(std::move(area));
+        else
+            break;
+    }
+    kept.shrink_to_fit();
+    areas = std::move(kept);
 }
 
 // The acts of a quest among all of them, ascending by quest

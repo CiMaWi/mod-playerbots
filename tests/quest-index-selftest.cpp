@@ -1133,6 +1133,29 @@ void RewardCounts()
     Check(!covers(60, 1), "an item that the quest does not pay is not covered");
 }
 
+// Three creatures that share their spawns give one area three times (q9051): it takes one of the places
+void SameAreas()
+{
+    AreaPoint const shared{1, -7781.0f, -1448.0f, 10.0f, 150.0f, 2};
+    AreaPoint wider = shared;
+    wider.radius = 173.0f;
+    std::vector<AreaPoint> areas{shared, wider, shared};
+    for (std::uint32_t i = 0; i < MAX_OBJECTIVE_AREAS; ++i)
+        areas.push_back({1, 100.0f * static_cast<float>(i), 0.0f, 0.0f, 0.0f, 1});
+    Detail::KeepLargest(areas);
+    Check(areas.size() == MAX_OBJECTIVE_AREAS && areas[0].points == 2 && areas[1].points == 1,
+          "the same area is kept once and leaves the places to the others");
+    Check(areas[0].radius == 173.0f, "of the same area the wider radius stays");
+
+    AreaPoint hordeOnly = shared;
+    hordeOnly.notTeams = 1u << ALLIANCE;
+    AreaPoint otherFloor = shared;
+    otherFloor.floors = {FloorKey(1, 0, 0)};
+    areas = {shared, hordeOnly, otherFloor};
+    Detail::KeepLargest(areas);
+    Check(areas.size() == 3, "one point for other bots or with an own floor is another area");
+}
+
 int main()
 {
     QuestGather const input = Synthetic();
@@ -1147,6 +1170,7 @@ int main()
     Gates();
     SourcePlaces();
     RewardCounts();
+    SameAreas();
     Hubs(idx);
     Guards(idx);
     Determinism(idx, input);
