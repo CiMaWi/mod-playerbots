@@ -284,15 +284,13 @@ struct NewRpgInfo
         GatherPlaces::Visit visit;  // what a greedy bot's memory of places notes of it (economy EC36b)
     };
     // RPG_DO_FISH: a fishing trip (professions WR16b, NewRpgDoFish.h): the place the order or plan named, the stand
-    // probed there and the water it faces, what the pole replaced, the casts so far
+    // probed there and the water it faces, the casts so far (what the pole replaced: FishGearState.h)
     struct DoFish
     {
         WorldPosition shore{};  // the trip's place: a point on a shore or in the water
         WorldPosition stand{};  // where the bot casts from; invalid until probed
         WorldPosition water{};  // the water it faces there
         ObjectGuid pool{};      // the live fishing pool it fishes at; empty at open water
-        ObjectGuid weapon{};    // the main-hand item the pole replaced; empty: none
-        ObjectGuid offhand{};   // the off-hand item the two-handed pole sent to the bags; empty: none
         uint32 planMs{0};       // the trip's time; 0: Fish::TRIP_MINUTES
         uint32 spell{0};        // the fishing rank it casts; 0 before the first tick
         uint32 castMs{0};       // the cast in flight began; 0: none
@@ -307,7 +305,6 @@ struct NewRpgInfo
         uint32 watchGapMs{0};         // the cast's longest gap between two watching ticks (a test bot's trace)
         float chance{1.0f};           // the bot's catch chance at this water (FishRules.h)
         bool channelSeen{false};      // the cast in flight started its channel
-        bool poleOut{false};          // the trip put the pole in hand
         bool standOnMesh{false};      // the stand is where the mesh's path to it ends: the walk goes all the way
         char const* waitAt{nullptr};  // the branch the last tick waited in, for the deadline's trace; a literal
         uint32 tickMs{0};             // the last tick of the trip's action; 0: none

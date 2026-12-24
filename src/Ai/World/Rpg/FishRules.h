@@ -259,6 +259,36 @@ inline bool PastDeadline(Trip const& trip)
     return (trip.cast ? trip.minutes : trip.statusMinutes) > DEADLINE_FACTOR * trip.planMinutes;
 }
 
+// What the pole's return to the bags needs to know: what the trip replaced (FishGearState.h) and what the bot has now
+struct GearFacts
+{
+    bool refused{false};      // the core refuses every swap now: dead, stunned, disarmed or casting
+    bool mainIsPole{false};   // the pole is in the main hand
+    bool weaponHeld{false};   // the bot had a weapon and still carries it
+    bool offhandHeld{false};  // the bot had an off-hand and still carries it
+    bool offhandWorn{false};
+    bool offhandFree{false};  // the slot is empty and no two-handed weapon closes it
+};
+
+enum class GearAct : std::uint8_t
+{
+    Wait,  // the core would refuse: asked again later
+    EquipWeapon,
+    StowPole,
+    EquipOffhand,
+    Done
+};
+
+// The next act that gives the bot its weapons back: the main hand first, since the pole closes the off-hand's slot
+inline GearAct NextGearAct(GearFacts const& gear)
+{
+    if (gear.mainIsPole)
+        return gear.refused ? GearAct::Wait : gear.weaponHeld ? GearAct::EquipWeapon : GearAct::StowPole;
+    if (!gear.offhandHeld || gear.offhandWorn || !gear.offhandFree)
+        return GearAct::Done;
+    return gear.refused ? GearAct::Wait : GearAct::EquipOffhand;
+}
+
 // The planner's minutes for a trip: its time, the casts that fit and the catches expected in them
 struct TripPlan
 {

@@ -16,6 +16,7 @@
 #include "Bag.h"
 #include "CheckMountStateAction.h"
 #include "EventLog.h"
+#include "FishGearState.h"
 #include "FishRules.h"
 #include "GameObject.h"
 #include "GoToRules.h"
@@ -87,6 +88,7 @@ constexpr char const* NO_POLE = "no_pole";
 constexpr char const* POLE_REFUSED = "pole_refused";
 constexpr char const* NO_WATER = "no_water";
 constexpr char const* MAP_CHANGED = "map_changed";
+constexpr char const* LOGOUT = "logout";
 constexpr char const* DEADLINE = "deadline";
 
 bool IsPole(Item const* item)
@@ -126,6 +128,71 @@ void Equip(Player* bot, Item* item, uint8 slot)
     WorldPackets::Item::AutoEquipItemSlot equip(std::move(packet));
     equip.Read();
     bot->GetSession()->HandleAutoEquipItemSlotOpcode(equip);
+}
+
+// An item the bot carries or wears; null once it is gone or in the bank
+Item* Carried(Player* bot, ObjectGuid guid)
+{
+    Item* const item = guid.IsEmpty() ? nullptr : bot->GetItemByGuid(guid);
+    return item && !Player::IsBankPos(item->GetPos()) ? item : nullptr;
+}
+
+// The core's own refusals of a weapon swap (Player::CanEquipItem, SwapItem); in a fight its weapon-change timer adds
+// one
+bool RefusesSwap(Player* bot)
+{
+    return !bot->IsAlive() || bot->HasUnitState(UNIT_STATE_STUNNED) || !bot->CanUseAttackType(BASE_ATTACK) ||
+           !bot->CanUseAttackType(OFF_ATTACK) || bot->IsNonMeleeSpellCast(false);
+}
+
+void StowPole(Player* bot, Item* pole)
+{
+    ItemPosCountVec dest;
+    if (bot->CanStoreItem(NULL_BAG, NULL_SLOT, dest, pole, false) != EQUIP_ERR_OK)
+        return;
+    bot->RemoveItem(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND, true);
+    bot->StoreItem(dest, pole, true);
+}
+
+// The weapons the pole replaced back in hand, act by act (Fish::NextGearAct). They stay pending while the core refuses
+void RestoreGear(PlayerbotAI* botAI)
+{
+    FishGear::Held& held = botAI->fishGear;
+    if (!held.pending)
+        return;
+    Player* const bot = botAI->GetBot();
+    held.triedMs = getMSTime();
+    EventLog::SourceScope const back(RecordRules::GEAR_BACK_SOURCE);
+    Fish::GearAct last = Fish::GearAct::Wait;
+    while (true)
+    {
+        Item* const main = MainHand(bot);
+        Item* const weapon = Carried(bot, held.weapon);
+        Item* const off = Carried(bot, held.offhand);
+        Fish::GearFacts gear;
+        gear.refused = RefusesSwap(bot);
+        gear.mainIsPole = IsPole(main);
+        gear.weaponHeld = weapon != nullptr;
+        gear.offhandHeld = off != nullptr;
+        gear.offhandWorn = off && off->IsEquipped();
+        gear.offhandFree = !bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND) && !bot->IsTwoHandUsed();
+        Fish::GearAct const act = Fish::NextGearAct(gear);
+        if (act == Fish::GearAct::Done)
+        {
+            held = {};
+            return;
+        }
+        // The same act again: the core refused it
+        if (act == Fish::GearAct::Wait || act == last)
+            return;
+        last = act;
+        if (act == Fish::GearAct::EquipWeapon)
+            Equip(bot, weapon, EQUIPMENT_SLOT_MAINHAND);
+        else if (act == Fish::GearAct::StowPole)
+            StowPole(bot, main);
+        else
+            Equip(bot, off, EQUIPMENT_SLOT_OFFHAND);
+    }
 }
 
 // The core's test of a bobber's landing point: the liquid's level where it lies more than FISHABLE_DEPTH above the
@@ -722,15 +789,16 @@ bool NewRpgDoFishAction::PoleInHand(NewRpgInfo::DoFish& data)
     Item* const pole = FindPole(bot);
     if (!pole)
         return false;
-    // What the pole replaces, remembered once (a two-handed pole sends the off-hand to the bags)
-    if (!data.poleOut)
+    // What the pole replaces (a two-handed pole sends the off-hand to the bags), remembered until it is back in hand:
+    // a trip begun before that keeps the first record
+    if (FishGear::Held& held = botAI->fishGear; !held.pending)
     {
-        data.weapon = worn ? worn->GetGUID() : ObjectGuid::Empty;
         Item* const off = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
-        data.offhand = off ? off->GetGUID() : ObjectGuid::Empty;
+        held.weapon = worn ? worn->GetGUID() : ObjectGuid::Empty;
+        held.offhand = off ? off->GetGUID() : ObjectGuid::Empty;
+        held.pending = true;
     }
     Equip(bot, pole, EQUIPMENT_SLOT_MAINHAND);
-    data.poleOut = true;
     return IsPole(MainHand(bot));
 }
 
@@ -803,27 +871,7 @@ void NewRpgDoFishAction::EndTrip(PlayerbotAI* botAI, NewRpgInfo::DoFish const& d
         if (GameObject* go = botAI->GetGameObject(loot);
             go && (go->GetEntry() == BOBBER || go->GetGoType() == GAMEOBJECT_TYPE_FISHINGHOLE))
             bot->GetSession()->DoLootRelease(loot);
-    // The weapon back in hand (it swaps the pole into the bags), then the off-hand; a bot that held no weapon puts
-    // the pole away. In a fight the engine's weapon-change timer may refuse the off-hand: it stays in the bags
-    bool weaponBack = !data.poleOut;
-    if (data.poleOut && IsPole(MainHand(bot)))
-    {
-        EventLog::SourceScope const back(RecordRules::GEAR_BACK_SOURCE);
-        if (Item* weapon = data.weapon.IsEmpty() ? nullptr : bot->GetItemByGuid(data.weapon))
-            Equip(bot, weapon, EQUIPMENT_SLOT_MAINHAND);
-        else if (Item* pole = MainHand(bot))
-        {
-            ItemPosCountVec dest;
-            if (bot->CanStoreItem(NULL_BAG, NULL_SLOT, dest, pole, false) == EQUIP_ERR_OK)
-            {
-                bot->RemoveItem(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND, true);
-                bot->StoreItem(dest, pole, true);
-            }
-        }
-        if (Item* off = data.offhand.IsEmpty() ? nullptr : bot->GetItemByGuid(data.offhand); off && off->IsInBag())
-            Equip(bot, off, EQUIPMENT_SLOT_OFFHAND);
-        weaponBack = !IsPole(MainHand(bot));
-    }
+    RestoreGear(botAI);
     char const* const source = outcome == StatusEnd::Outcome::TimedOut ? DEADLINE : word;
     if (outcome == StatusEnd::Outcome::TimedOut)
         TraceDeadline(botAI, data, word);
@@ -832,7 +880,7 @@ void NewRpgDoFishAction::EndTrip(PlayerbotAI* botAI, NewRpgInfo::DoFish const& d
              "[Professions] {} fishing trip {}: area {}, {} casts, {} catches, {} at a pool, chance {:.2f}, weapon "
              "back {}, {} s",
              bot->GetName(), source, area, data.casts, data.catches, data.pool.IsEmpty() ? "not" : "", data.chance,
-             weaponBack ? 1 : 0, GetMSTimeDiffToNow(botAI->rpgInfo.startT) / IN_MILLISECONDS);
+             botAI->fishGear.pending ? 0 : 1, GetMSTimeDiffToNow(botAI->rpgInfo.startT) / IN_MILLISECONDS);
     // The trip's casts beside its catches (WR19c); the row's own area column says where
     EventLog::Emit(bot, EventLog::EventType::FishTrip, source, data.casts, data.catches);
 }
@@ -842,4 +890,24 @@ void NewRpgDoFishAction::OnCombat(PlayerbotAI* botAI)
     if (std::holds_alternative<NewRpgInfo::DoFish>(botAI->rpgInfo.data))
         RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned,
                        {.word = TRIP_END_WORDS[static_cast<std::size_t>(Fish::TripEnd::Fight)]});
+}
+
+void NewRpgDoFishAction::OnLogout(PlayerbotAI* botAI)
+{
+    if (std::holds_alternative<NewRpgInfo::DoFish>(botAI->rpgInfo.data))
+        RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = LOGOUT});
+    else
+        RestoreGear(botAI);
+}
+
+void NewRpgDoFishAction::RetryGear(PlayerbotAI* botAI)
+{
+    // A new trip keeps the pole in hand; its own end gives the weapons back
+    if (std::holds_alternative<NewRpgInfo::DoFish>(botAI->rpgInfo.data) ||
+        GetMSTimeDiffToNow(botAI->fishGear.triedMs) < GEAR_RETRY_MS)
+        return;
+    RestoreGear(botAI);
+    if (!botAI->fishGear.pending)
+        LOG_INFO("playerbots", "[Professions] {} has its weapons back after its fishing trip",
+                 botAI->GetBot()->GetName());
 }

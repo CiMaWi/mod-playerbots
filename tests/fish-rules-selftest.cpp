@@ -6,10 +6,11 @@
 
 // Standalone check of the fishing rules (src/Ai/World/Rpg/FishRules.h, professions plan WR16a): hand cases for the
 // core's catch chance, a water below a fair chance refused, a cook valuing fish it can cook, the interest raising
-// spare-time fishing, the pole, and a trip ending at each of its ends; then a seeded search over random waters and
-// bots for the invariants: a harder-to-catch water is never easier, no fishing at skill 0, a trip always ends, a pool
-// never lowers the chance, a refused water is never picked, the answers are deterministic. Negative controls (an
-// inverted difficulty, a trip that never ends, fishing at skill 0) must be caught by the same checkers.
+// spare-time fishing, the pole, a trip ending at each of its ends, and the weapons' way back after it; then a seeded
+// search over random waters and bots for the invariants: a harder-to-catch water is never easier, no fishing at skill
+// 0, a trip always ends, a pool never lowers the chance, a refused water is never picked, the answers are
+// deterministic. Negative controls (an inverted difficulty, a trip that never ends, fishing at skill 0) must be caught
+// by the same checkers.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -24,6 +25,8 @@
 
 using Fish::Candidate;
 using Fish::Fisher;
+using Fish::GearAct;
+using Fish::GearFacts;
 using Fish::Trip;
 using Fish::TripEnd;
 using Fish::Water;
@@ -469,9 +472,82 @@ void RateCases()
     Check(Fish::CastWorth(water, bot, false) > stock, "a cast's skill worth grows with the gathering step");
 }
 
+// The bot's hands after a trip, played act by act: what the core accepts happens, a refused swap changes nothing
+struct Hands
+{
+    GearFacts gear;
+    std::vector<GearAct> acts;
+
+    GearAct Play()
+    {
+        for (int step = 0; step < 4; ++step)
+        {
+            GearAct const act = Fish::NextGearAct(gear);
+            if (act == GearAct::Wait || act == GearAct::Done)
+                return act;
+            acts.push_back(act);
+            if (gear.refused)
+                continue;
+            if (act == GearAct::EquipOffhand)
+            {
+                gear.offhandWorn = true;
+                gear.offhandFree = false;
+            }
+            else
+            {
+                gear.mainIsPole = false;
+                gear.offhandFree = !gear.offhandWorn;
+            }
+        }
+        return GearAct::Wait;
+    }
+};
+
+// ED9b: the weapons come back after a trip, whatever ended it
+void GearCases()
+{
+    GearFacts shield;
+    shield.mainIsPole = true;
+    shield.weaponHeld = true;
+    shield.offhandHeld = true;
+
+    Hands bearer{shield, {}};
+    GearAct const end = bearer.Play();
+    Check(end == GearAct::Done && bearer.gear.offhandWorn, "the off-hand comes back from the bags");
+    Check(bearer.acts == std::vector<GearAct>{GearAct::EquipWeapon, GearAct::EquipOffhand},
+          "the weapon first, then the off-hand");
+
+    Hands stunned{shield, {}};
+    stunned.gear.refused = true;
+    Check(stunned.Play() == GearAct::Wait && stunned.acts.empty(), "a stunned bot waits and asks for no swap");
+    stunned.gear.refused = false;
+    Check(stunned.Play() == GearAct::Done && stunned.gear.offhandWorn && !stunned.gear.mainIsPole,
+          "after the stun it is armed");
+
+    GearFacts half = shield;
+    half.mainIsPole = false;
+    half.offhandFree = true;
+    half.refused = true;
+    Check(Fish::NextGearAct(half) == GearAct::Wait, "the off-hand alone waits too");
+
+    GearFacts gone = shield;
+    gone.weaponHeld = false;
+    gone.offhandHeld = false;
+    Hands unarmed{gone, {}};
+    Check(unarmed.Play() == GearAct::Done && unarmed.acts == std::vector<GearAct>{GearAct::StowPole},
+          "no weapon left: the pole goes to the bags, and that is all");
+
+    GearFacts taken = shield;
+    taken.mainIsPole = false;
+    Check(Fish::NextGearAct(taken) == GearAct::Done, "an off-hand slot that is taken or closed is left alone");
+    taken.refused = true;
+    Check(Fish::NextGearAct(taken) == GearAct::Done, "nothing left to do is done, stunned or not");
+}
+
 int main()
 {
     HandCases();
+    GearCases();
     SearchCases();
     RateCases();
     std::cout << "FISH rules selftest: " << (passed + failed) << " checks, " << failed << " failed ("
