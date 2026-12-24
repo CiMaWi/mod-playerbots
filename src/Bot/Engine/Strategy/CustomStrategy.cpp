@@ -7,36 +7,22 @@
 #include "CustomStrategy.h"
 #include "PlayerbotsDatabase.h"
 #include "Playerbots.h"
-#include <regex>
-#include <stdexcept>
-
-std::map<std::string, std::string> CustomStrategy::actionLinesCache;
-
-NextAction toNextAction(std::string const action)
-{
-    std::vector<std::string> tokens = split(action, '!');
-
-    if (tokens[0].empty())
-        throw std::invalid_argument("Invalid action");
-
-    if (tokens.size() == 2)
-        return NextAction(tokens[0], atof(tokens[1].c_str()));
-
-    if (tokens.size() == 1)
-        return NextAction(tokens[0], ACTION_NORMAL);
-
-    LOG_ERROR("playerbots", "Invalid action {}", action.c_str());
-
-    throw std::invalid_argument("Invalid action");
-}
 
 std::vector<NextAction> toNextActionArray(const std::string actions)
 {
-    const std::vector<std::string> tokens = split(actions, ',');
-    std::vector<NextAction> res = {};
+    std::vector<NextAction> res;
+    for (std::string const& token : split(actions, ','))
+    {
+        // The line is a player's text (the "cs" command): a malformed action is left out, never thrown
+        std::vector<std::string> const parts = split(token, '!');
+        if (parts.empty() || parts.size() > 2 || parts[0].empty())
+        {
+            LOG_ERROR("playerbots", "Invalid action {}", token);
+            continue;
+        }
 
-    for (std::string const& token : tokens)
-        res.push_back(toNextAction(token));
+        res.push_back(NextAction(parts[0], parts.size() == 2 ? atof(parts[1].c_str()) : ACTION_NORMAL));
+    }
 
     return res;
 }
@@ -57,29 +43,9 @@ void CustomStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
     if (actionLines.empty())
     {
-        if (actionLinesCache[qualifier].empty())
-        {
-            LoadActionLines((uint32)botAI->GetBot()->GetGUID().GetCounter());
-            if (actionLines.empty())
-                LoadActionLines(0);
-        }
-        else
-        {
-            std::vector<std::string> tokens = split(actionLinesCache[qualifier], '\n');
-            std::regex tpl("\\(nullptr,\\s*'.+',\\s*'(.+)'\\)(,|;)");
-            for (std::vector<std::string>::iterator i = tokens.begin(); i != tokens.end(); ++i)
-            {
-                std::string const line = *i;
-                for (std::sregex_iterator j = std::sregex_iterator(line.begin(), line.end(), tpl);
-                     j != std::sregex_iterator(); ++j)
-                {
-                    std::smatch match = *j;
-                    std::string const actionLine = match[1].str();
-                    if (!actionLine.empty())
-                        actionLines.push_back(actionLine);
-                }
-            }
-        }
+        LoadActionLines((uint32)botAI->GetBot()->GetGUID().GetCounter());
+        if (actionLines.empty())
+            LoadActionLines(0);
     }
 
     for (std::vector<std::string>::iterator i = actionLines.begin(); i != actionLines.end(); ++i)
@@ -110,5 +76,4 @@ void CustomStrategy::LoadActionLines(uint32 owner)
 void CustomStrategy::Reset()
 {
     actionLines.clear();
-    actionLinesCache[qualifier].clear();
 }

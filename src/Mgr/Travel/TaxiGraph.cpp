@@ -39,6 +39,15 @@ std::vector<uint32> TaxiGraph::FindTaxiPath(uint32 fromNode, uint32 toNode)
     return toNodeItr->second;
 }
 
+std::vector<uint32> TaxiGraph::FindTaxiPath(uint32 fromNode, uint32 toNode,
+                                            std::function<bool(uint32)> const& usable) const
+{
+    if (fromNode == toNode)
+        return {};
+
+    return BuildPath(fromNode, toNode, BFS(fromNode, usable));
+}
+
 void TaxiGraph::BuildTaxiGraph()
 {
     taxiGraph.clear();
@@ -83,7 +92,7 @@ void TaxiGraph::ComputeAllPaths()
     }
 }
 
-std::unordered_map<uint32, uint32> TaxiGraph::BFS(uint32 fromNode)
+std::unordered_map<uint32, uint32> TaxiGraph::BFS(uint32 fromNode, std::function<bool(uint32)> const& usable) const
 {
     std::queue<uint32> workQueue;
     std::unordered_set<uint32> visited;
@@ -104,7 +113,7 @@ std::unordered_map<uint32, uint32> TaxiGraph::BFS(uint32 fromNode)
 
         for (uint32 next : graphItr->second)
         {
-            if (visited.count(next))
+            if (visited.count(next) || (usable && !usable(next)))
                 continue;
 
             visited.insert(next);
@@ -116,7 +125,7 @@ std::unordered_map<uint32, uint32> TaxiGraph::BFS(uint32 fromNode)
 }
 
 std::vector<uint32> TaxiGraph::BuildPath(uint32 fromNode, uint32 toNode,
-                                              std::unordered_map<uint32, uint32> const& parentMap)
+                                         std::unordered_map<uint32, uint32> const& parentMap) const
 {
     if (!parentMap.count(toNode))
         return {}; // unreachable

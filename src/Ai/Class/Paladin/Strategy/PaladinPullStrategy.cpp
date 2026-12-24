@@ -28,7 +28,10 @@ std::string PaladinPullStrategy::GetPullActionName() const
 
 std::string PaladinPullStrategy::GetPreActionName() const
 {
-    if (botAI->HasStrategy("prot", BOT_STATE_COMBAT) || botAI->HasStrategy("prot", BOT_STATE_NON_COMBAT))
+    // Only the judgement needs a seal, and any that is up will do
+    if (GetPullActionName() != "judgement of light" ||
+        botAI->HasAnyAuraOf(botAI->GetBot(), "seal of righteousness", "seal of command", "seal of light",
+                            "seal of wisdom", "seal of justice", "seal of vengeance", "seal of corruption", nullptr))
         return "";
 
     return PullStrategy::GetPreActionName();
