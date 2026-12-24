@@ -47,6 +47,7 @@
 #include "RecipeIndex.h"
 #include "SearchBound.h"
 #include "SkillPathLive.h"
+#include "Steering.h"
 #include "TestConstraints.h"
 #include "Timer.h"
 #include "UpkeepRules.h"
@@ -767,11 +768,15 @@ void RefreshLacks(Gather::WayKills& kills, Player* bot, BotGoals const& goals, R
     kills.entries.erase(std::unique(kills.entries.begin(), kills.entries.end()), kills.entries.end());
 }
 
-// Awareness takes the fight with this one creature now (the joiners, the bot's health and care): no wait
-bool FightTaken(PlayerbotAI* botAI, Creature const* creature)
+// Awareness's answer to the fight with this one creature now (the joiners, the bot's health and care): no wait.
+// AV8: `take`, by itself or by a pull (`pulls`), or `ask`, the pull not being looked for yet
+AwarenessRules::PickAct FightPick(PlayerbotAI* botAI, Creature const* creature, bool* pulls = nullptr)
 {
     Awareness::TargetOffer const offer{creature->GetGUID().GetRawValue(), 0};
-    return Awareness::PickTarget(botAI, &offer, 1, false).answer.act == AwarenessRules::PickAct::Take;
+    AwarenessRules::PickAnswer const answer = Awareness::PickTarget(botAI, &offer, 1, false).answer;
+    if (pulls)
+        *pulls = answer.act == AwarenessRules::PickAct::Take && answer.answers[0].pull;
+    return answer.act;
 }
 
 bool OthersFight(Player* bot, Creature const* creature)
@@ -922,7 +927,7 @@ void LookForKill(PlayerbotAI* botAI)
     }
     if (!bot->IsWithinLOSInMap(creatures[pick]))
         return probe("no line of sight");
-    if (!FightTaken(botAI, creatures[pick]))
+    if (FightPick(botAI, creatures[pick]) != AwarenessRules::PickAct::Take)
         return probe("awareness refuses");
 
     // The material of the pick: the one its kill is worth the most for
@@ -980,9 +985,17 @@ Gather::WayStep NextWayStep(PlayerbotAI* botAI, Creature*& creature)
     uint32 const now = getMSTime();
     Gather::WayAnswer answer = Gather::Next(kills.hold, facts, now);
     // The fight is asked once more as it begins: others may have come near since the pick
-    if (answer.step == Gather::WayStep::Attack &&
-        (!AttackersValue::IsPossibleTarget(creature, bot) || !FightTaken(botAI, creature)))
-        answer = {Gather::WayStep::End, Gather::WayEnd::Crowded, false};
+    // While a pull is carried out the creature was taken (AttackWayTarget)
+    kills.pulls = kills.asks = false;
+    if (answer.step == Gather::WayStep::Attack && !Steering::Pulls(botAI))
+    {
+        AwarenessRules::PickAct const act = AttackersValue::IsPossibleTarget(creature, bot)
+                                                ? FightPick(botAI, creature, &kills.pulls)
+                                                : AwarenessRules::PickAct::Crowded;
+        kills.asks = act == AwarenessRules::PickAct::Ask;
+        if (act != AwarenessRules::PickAct::Take && !kills.asks)
+            answer = {Gather::WayStep::End, Gather::WayEnd::Crowded, false};
+    }
     if (botAI->testConstraints && facts.exists && !facts.alive &&
         (answer.killed || answer.end == Gather::WayEnd::Taken))
         LOG_INFO("playerbots", "[Probe] {} way kill dead {}: mine {}, loot right {}", bot->GetName(), kills.hold.entry,
@@ -1021,6 +1034,12 @@ bool AttackWayTarget(PlayerbotAI* botAI)
         return false;
     // The attack can run other actions: keep the state alive over the call
     std::shared_ptr<Gather::WayKills> const kills = botAI->planner.goals->wayKills;
+    // Awareness-supervised AV8: one to draw out of its group is pulled, never attacked plainly; while the pull is still
+    // looked for the bot holds
+    if (Steering::Pulls(botAI) || kills->asks)
+        return true;
+    if (kills->pulls)
+        return Steering::BeginPull(botAI, kills->hold.target);
     kills->hold.attacking = true;
     bool const attacked = botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
     kills->hold.attacking = false;

@@ -250,8 +250,8 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
             std::remove_if(asked.begin(), asked.end(), [&tierOf](Creature* creature) { return tierOf(creature) != 0; }),
             asked.end());
     Creature* target = nullptr;
-    // Awareness-supervised AV7c: the nearest one that can be drawn out of its group, taken when no other can be
-    Creature* pulled = nullptr;
+    // Awareness-supervised AV7c, AV8: the picked one is drawn out of its group, not attacked
+    bool pulls = false;
     if (!asked.empty())
     {
         std::vector<Awareness::TargetOffer> offers;
@@ -259,18 +259,22 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
         for (Creature* creature : asked)
             offers.push_back(Awareness::TargetOffer{creature->GetGUID().GetRawValue(), tierOf(creature)});
         Awareness::TargetPick const pick = Awareness::PickTarget(botAI, offers.data(), offers.size(), false);
+        if (pick.answer.act != AwarenessRules::PickAct::Ask)
+            data.askMs = 0;
+        else if (!data.askMs)
+            data.askMs = std::max<uint32>(getMSTime(), 1);
         if (pick.answer.act == AwarenessRules::PickAct::Take)
+        {
             target = asked[pick.answer.index];
-        else
+            pulls = pick.answer.answers[pick.answer.index].pull;
+        }
+        // The order's counts and rows of what it leaves; while the pick still asks, nothing counts as left (AV8)
+        else if (pick.answer.act != AwarenessRules::PickAct::Ask)
             for (Creature* creature : asked)
-                if (Judge(data, creature) == Planner::TargetJudgement::Pull && !pulled)
-                    pulled = creature;
+                Judge(data, creature);
     }
     if (!target && !(switching && unasked && tierOf(unasked) != 0))
         target = unasked;
-    bool const pulls = !target && pulled;
-    if (pulls)
-        target = pulled;
     if (!target)
         return false;
     float const targetYards = bot->GetDistance(target);

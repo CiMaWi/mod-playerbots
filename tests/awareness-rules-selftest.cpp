@@ -7327,7 +7327,63 @@ void TestAw53Named()
     CheckAw53(best.act == PickAct::Take && best.index == 0 && smaller.act == PickAct::Take && smaller.index == 1 &&
                   !std::strcmp(Word(PickAct::Take), "take") && !std::strcmp(Word(PickAct::Wait), "wait") &&
                   !std::strcmp(Word(PickAct::Crowded), "crowded") && AllWordsDistinct<PickAct>(),
-              "named, the pick: a takeable candidate of the best class, the smallest fight among one class; the words");
+              "named, the pick: a takeable candidate of the best class, the quickest among one class; the words");
+    // AV8: the least time wins in a class, a pull is one the bot can take, and one not answered yet is asked first
+    // while it could be quicker
+    Picture pair = Worthy({Foe(101, 1), Foe(102, -3)}, 2.5);
+    pair.self.speed = 7.0f;
+    pair.units[0].x = pair.self.x + 14.0f;
+    pair.units[1].x = pair.self.x + 140.0f;
+    std::array<PickCandidate, 2> two{};
+    two[0].slot = 0;
+    two[1].slot = 1;
+    PickCosts const costs{10.0f, 0.1f};
+    PickAnswer const nearer = PickTarget(pair, two.data(), 2, false, WaitClock{}, 100, noPoint, costs);
+    CheckAw53(nearer.act == PickAct::Take && nearer.index == 0,
+              "named, the pick: the nearer of a class before the smaller fight far off");
+    // The second is left as `many`: drawn out of its group, not asked about yet, or without a pull
+    pair.units[1].x = pair.self.x + 40.0f;
+    auto const choose = [&](TargetAnswer const& second, float firstYards)
+    {
+        pair.units[0].x = pair.self.x + firstYards;
+        PickAnswer answer = PickTarget(pair, two.data(), 2, false, WaitClock{}, 100, noPoint, costs);
+        answer.answers[1] = second;
+        answer.clock = WaitClock{};
+        ChoosePick(pair, two.data(), 100, noPoint, costs, answer);
+        return answer;
+    };
+    TargetAnswer pulls;
+    pulls.reason = TargetReason::Many;
+    pulls.pull = pulls.planned = true;
+    pulls.points.openX = pair.self.x + 25.0f;
+    pulls.points.standX = pair.self.x + 20.0f;
+    pulls.points.openY = pulls.points.standY = pair.self.y;
+    pulls.points.openZ = pulls.points.standZ = pair.self.z;
+    pulls.points.healthLost = 0.05f;
+    TargetAnswer unasked;
+    unasked.asks = true;
+    PickAnswer const pulled = choose(pulls, 200.0f);
+    PickAnswer const plain = choose(pulls, 14.0f);
+    PickAnswer const ahead = choose(unasked, 200.0f);
+    pair.units[1].x = pair.self.x + 200.0f;
+    PickAnswer const slower = choose(unasked, 7.0f);
+    pair.units[1].x = pair.self.x + 40.0f;
+    PickAnswer const many = choose(TargetAnswer{}, 200.0f);
+    CheckAw53(pulled.act == PickAct::Take && pulled.index == 1 && plain.act == PickAct::Take && plain.index == 0 &&
+                  many.act == PickAct::Take && many.index == 0,
+              "named, the pick: a pull is taken when it is the quicker fight");
+    CheckAw53(ahead.act == PickAct::Ask && ahead.ask == 1 && ahead.index == -1 && slower.act == PickAct::Take &&
+                  slower.index == 0 && slower.ask == -1 && !std::strcmp(Word(PickAct::Ask), "ask"),
+              "named, the pick: one not answered is asked first only while it could be quicker");
+    PickCandidate alone;
+    alone.slot = 0;
+    PickAnswer open =
+        PickTarget(Worthy({Foe(101, 0, 0, Rank::Boss)}, 2.5), &alone, 1, false, WaitClock{}, 100, noPoint);
+    open.answers[0] = unasked;
+    open.clock = WaitClock{};
+    ChoosePick(pair, &alone, 100, noPoint, costs, open);
+    CheckAw53(open.act == PickAct::Ask && open.ask == 0 && !open.clock.set,
+              "named, the pick: with nothing to take but one not answered, no wait and no clock");
     // Nothing takeable: wait at a clear point, then crowded at the bound
     Picture const bosses = Worthy({Foe(101, 0, 0, Rank::Boss)}, 2.5);
     PickCandidate boss;
@@ -8746,8 +8802,11 @@ void TestAw53Pick()
         Shuffle(shuffled, generator);
         PickAnswer const other = PickTarget(c.picture, shuffled.data(), shuffled.size(), careful, before, now, point);
         order += answer.act != other.act ||
-                 (answer.act == PickAct::Take && answer.answers[static_cast<std::size_t>(answer.index)].weight !=
-                                                     other.answers[static_cast<std::size_t>(other.index)].weight);
+                 (answer.act == PickAct::Take &&
+                  PickSeconds(c.picture, c.candidates[static_cast<std::size_t>(answer.index)].slot,
+                              answer.answers[static_cast<std::size_t>(answer.index)], PickCosts{}) !=
+                      PickSeconds(c.picture, shuffled[static_cast<std::size_t>(other.index)].slot,
+                                  other.answers[static_cast<std::size_t>(other.index)], PickCosts{}));
         // Each candidate on its own
         bool any = false;
         int tier = 256;
@@ -8763,9 +8822,11 @@ void TestAw53Pick()
             std::size_t const index = static_cast<std::size_t>(answer.index);
             TargetAnswer const& got = answer.answers[index];
             bool ok = got.take && c.candidates[index].tier == tier;
+            auto const seconds = [&](std::size_t k)
+            { return PickSeconds(c.picture, c.candidates[k].slot, answer.answers[k], PickCosts{}); };
             for (std::size_t k = 0; k < c.candidates.size(); ++k)
                 if (c.candidates[k].tier == tier && answer.answers[k].take)
-                    ok = ok && answer.answers[k].weight >= got.weight;
+                    ok = ok && seconds(k) >= seconds(index);
             best += !ok;
         }
         // The wait and its clock
@@ -8794,8 +8855,8 @@ void TestAw53Pick()
             okClock = okClock && !ClockAfter(before, event).set;
         clock += !okClock;
     }
-    ReportAw53("pick: weight and answer independent of the candidates' order", INVARIANT_CASES, order, seed);
-    ReportAw53("pick: take names a takeable candidate of the best class holding one, none smaller in it",
+    ReportAw53("pick: time and answer independent of the candidates' order", INVARIANT_CASES, order, seed);
+    ReportAw53("pick: take names a takeable candidate of the best class holding one, none quicker in it",
                INVARIANT_CASES, best, seed);
     ReportAw53("pick: take exactly when some candidate is takeable", INVARIANT_CASES, exactly, seed);
     ReportAw53("wait: only when none takeable, a clear point within RISE_YARDS, the clock under the bound",

@@ -27,6 +27,8 @@ public:
     GrindTargetValue(PlayerbotAI* botAI, std::string const name = "grind target") : TargetValue(botAI, name) {}
 
     Unit* Calculate() override;
+    // Awareness-supervised AV8: the latest calculation picked `unit` to be drawn out of its group
+    bool Pulls(Unit const* unit) const { return unit && _pulled == unit->GetGUID(); }
 
 private:
     // Logic cost LG6b: the possible-targets list of one calculation (GrindTargetValue.cpp)
@@ -38,6 +40,8 @@ private:
     Unit* FindTargetForGrinding(uint32 assistCount, bool& picked, Listed& listed);
     void NoteLeft(uint64 guid, AwarenessRules::TargetAnswer const& answer, std::uint32_t worth, bool careful);
     void KeepValues();
+
+    ObjectGuid _pulled;  // AV8, Pulls
 
     // AW14: when each left candidate's `target` row was written (raw guid -> time()), pruned when a row is written
     std::unordered_map<uint64, std::time_t> _leftRows;

@@ -172,10 +172,13 @@ struct TargetPick
 };
 
 // `target`'s pick (AwarenessRules::PickTarget, INTERFACE.md §3.9 part 4) over the first PICK_CANDIDATES offers, judged
-// on one picture with the engine's joiners on it. `waits`: a `wait` at a clear point (FindSafePoint around where the
-// wait began, RISE_YARDS) under the store's clock; a caller that does not wait gets `take` or `crowded`, and its take
-// ends a wait the store holds (AW54d: the quest executor's seek is its take), else the clock stays as it is. A take
-// keeps its target's joiners for the FightEnemy rows. The threads as JudgeTarget; no row
+// on one picture with the engine's joiners on it. AV8: a candidate the bot can draw out of its group is taken as one it
+// can take (`answers[index].pull`: the caller pulls it, it never attacks it plainly), and the pick makes at most one
+// call for a pull; `ask` while a candidate not answered yet could be quicker. `waits`: a `wait` at a clear point
+// (FindSafePoint around where the wait began, RISE_YARDS) under the store's clock; a caller that does not wait gets
+// `take` or `crowded`, and its take ends a wait the store holds (AW54d: the quest executor's seek is its take), else
+// the clock stays as it is. A take keeps its target's joiners for the FightEnemy rows. The threads as JudgeTarget; no
+// row
 TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t count, bool waits);
 
 // The point of the wait the grind's last pick answered, while its clock runs on the bot's map (the grind's walk); a
