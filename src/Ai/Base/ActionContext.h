@@ -259,6 +259,7 @@ public:
 
         // Vehicles
         creators["enter vehicle"] = &ActionContext::enter_vehicle;
+        creators["hunt engine"] = &ActionContext::hunt_engine;
         creators["leave vehicle"] = &ActionContext::leave_vehicle;
         creators["strand task"] = &ActionContext::strand_task;
         creators["war task"] = &ActionContext::war_task;
@@ -501,6 +502,7 @@ private:
 
     // Vehicles
     static Action* enter_vehicle(PlayerbotAI* botAI) { return new EnterVehicleAction(botAI); }
+    static Action* hunt_engine(PlayerbotAI* botAI) { return new HuntEngineAction(botAI); }
     static Action* strand_task(PlayerbotAI* botAI) { return new StrandTaskAction(botAI); }
     static Action* war_task(PlayerbotAI* botAI) { return new WarTaskAction(botAI); }
     static Action* leave_vehicle(PlayerbotAI* botAI) { return new LeaveVehicleAction(botAI); }

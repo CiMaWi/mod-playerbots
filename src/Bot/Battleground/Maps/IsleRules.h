@@ -20,6 +20,7 @@ constexpr PlaceId BOSS = 7;
 constexpr PlaceId GATE = 8;       // before their gate, where our engines stand
 constexpr PlaceId OUR_KEEP = 9;   // before our commander
 constexpr PlaceId OUR_WALL = 10;  // the guns that look at their engines
+constexpr PlaceId THEIR_ENGINE = 11;
 
 struct Node
 {
@@ -44,6 +45,7 @@ struct Field
     Point BeforeTheirGate;
     std::optional<Point> Lead;  // of our engines with a driver the one nearest to their gate
     std::optional<Point> Guns;  // of ours nearest to an enemy engine that stands before our keep
+    std::optional<Point> TheirLead;  // of their engines with a driver the one nearest to our gate
     bool TheirsIsOpen = false;
     uint32_t TheirsOpenForMs = 0;
     bool OursIsOpen = false;
@@ -59,6 +61,7 @@ struct Rules
     int QuietGuards = 2;      // at an engine place of ours
     int CrewHands = 4;        // sent to waiting engines of one place at a time
     int Gunners = 3;
+    int Hunters = 0;  // go for their engine on its way to our gate or before it; 0: nobody
     int WatchHands = 4;         // at our keep, once a gate is broken
     int Healers = 4;            // with those who go for the commander
     float BossShare = 0.4f;     // of the side, before their open gate, then it goes in
@@ -73,6 +76,7 @@ constexpr float WORTH_BOSS = 75.0f;
 constexpr float WORTH_HOLD = 65.0f;
 constexpr float WORTH_FIRST = 60.0f;
 constexpr float WORTH_BACK = 58.0f;
+constexpr float WORTH_HUNT = 57.5f;
 constexpr float WORTH_GUNS = 57.0f;
 constexpr float WORTH_CREW = 56.0f;
 constexpr float WORTH_GUARD = 55.0f;
@@ -156,6 +160,14 @@ private:
         // The time to stop engines is before the gate falls
         if (_field.Guns && !_field.OursIsOpen)
             Add(TaskKind::Guard, OUR_WALL, *_field.Guns, Share(_rules.Gunners), 1, WORTH_GUNS);
+
+        // More than a few with it, and the group would only fall there
+        int const hunters = Share(_rules.Hunters);
+        if (_field.TheirLead && !_field.OursIsOpen && hunters && Foes(*_field.TheirLead) <= hunters)
+        {
+            Task& hunt = Add(TaskKind::HuntEngine, THEIR_ENGINE, *_field.TheirLead, hunters, 1, WORTH_HUNT);
+            hunt.Together = true;
+        }
 
         // Whole gates keep both sides out
         if (!_field.OurBoss || !_field.OursIsOpen)

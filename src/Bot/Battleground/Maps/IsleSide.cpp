@@ -116,6 +116,7 @@ public:
 
         field.Lead = LeadEngine(bg, team);
         field.Guns = GunsWanted(bg, team);
+        field.TheirLead = LeadEngine(bg, other);
         state.Extra = Isle::Tasks(state, field, NumbersOf(_rules[team].Variant));
         return {};
     }
@@ -170,6 +171,8 @@ private:
         }
         else if (variant == 3)
             rules.PlaceOnTheWay = false;
+        else if (variant == 4)
+            rules.Hunters = 6;
 
         return rules;
     }
