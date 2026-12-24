@@ -8,8 +8,14 @@
 #define PLAYERBOTS_TANKTARGETVALUE_H
 
 #include "RtiTargetValue.h"
+#include "TankTargetRules.h"
 
+class Player;
 class PlayerbotAI;
+class Unit;
+
+// Whom the enemy attacks, as the tank counts it; TankTargetRules::Lost on it says whether the enemy is lost
+TankTargetRules::Victim TankVictimOf(Player* bot, Unit* enemy);
 
 class TankTargetValue : public RtiTargetValue
 {

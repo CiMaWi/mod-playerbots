@@ -803,6 +803,14 @@
             "success": "team-activity: \\d+ passed, 0 failed"
         },
         {
+            "file": "tank-target-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Value",
+                "src/Bot/Engine/Table"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "threat-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Value",

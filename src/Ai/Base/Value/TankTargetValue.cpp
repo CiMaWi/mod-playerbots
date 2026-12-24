@@ -5,13 +5,20 @@
  */
 
 #include "TankTargetValue.h"
+
+#include <algorithm>
+#include <vector>
+
 #include "AiObjectContext.h"
 #include "AttackersValue.h"
 #include "Group.h"
 #include "PlayerTargetPick.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "Strategy.h"
+#include "ThreatManager.h"
+#include "ThreatValues.h"
 
 class FindTargetForTankStrategy : public FindNonCcTargetStrategy
 {
@@ -47,14 +54,51 @@ protected:
     float minThreat;
 };
 
+TankTargetRules::Victim TankVictimOf(Player* bot, Unit* enemy)
+{
+    Unit* victim = enemy->CanHaveThreatList() ? enemy->GetThreatMgr().GetCurrentVictim() : enemy->GetVictim();
+    if (!victim)
+        return TankTargetRules::Victim::None;
+    if (victim == bot)
+        return TankTargetRules::Victim::Me;
+
+    Group const* group = bot->GetGroup();
+    if (Player* player = victim->ToPlayer())
+    {
+        if (!group || player->GetGroup() != group)
+            return TankTargetRules::Victim::None;
+        if (PlayerbotAI::IsTank(player))
+            return TankTargetRules::Victim::OtherTank;
+        return PlayerbotAI::IsHeal(player) ? TankTargetRules::Victim::Healer : TankTargetRules::Victim::Member;
+    }
+
+    Player* owner = victim->GetCharmerOrOwnerPlayerOrPlayerItself();
+    if (owner && (owner == bot || (group && owner->GetGroup() == group)))
+        return TankTargetRules::Victim::Pet;
+    return TankTargetRules::Victim::None;
+}
+
+// Gathers what TankTargetRules picks from; Choose answers after the pass over the attackers
 class FindTankTargetSmartStrategy : public FindTargetStrategy
 {
 public:
-    FindTankTargetSmartStrategy(PlayerbotAI* botAI) : FindTargetStrategy(botAI) {}
-
-    void CheckAttacker(Unit* attacker, ThreatManager* /*threatMgr*/) override
+    FindTankTargetSmartStrategy(PlayerbotAI* botAI) : FindTargetStrategy(botAI)
     {
-        if (Group* group = botAI->GetBot()->GetGroup())
+        Player* bot = botAI->GetBot();
+        currentTarget = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
+        // if group has multiple tanks, explicit main tank just focus on the current target
+        stay = currentTarget && PlayerbotAI::IsExplicitMainTank(bot) && PlayerbotAI::GetGroupTankNum(bot) > 1;
+        for (Player* member : ReachRule::MembersInReach(bot))
+        {
+            if (member != bot && member->IsAlive() && !PlayerbotAI::IsTank(member))
+                others.push_back(member);
+        }
+    }
+
+    void CheckAttacker(Unit* attacker, ThreatManager* threatMgr) override
+    {
+        Player* bot = botAI->GetBot();
+        if (Group* group = bot->GetGroup())
         {
             ObjectGuid guid = group->GetTargetIcon(4);
             if (guid && attacker->GetGUID() == guid)
@@ -64,46 +108,43 @@ public:
         if (!attacker->IsAlive())
             return;
 
-        if (!result || IsBetter(attacker, result))
-            result = attacker;
-    }
-    bool IsBetter(Unit* new_unit, Unit* old_unit)
-    {
-        Player* bot = botAI->GetBot();
-        // if group has multiple tanks, explicit main tank just focus on the current target
-        Unit* currentTarget = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
-        if (currentTarget && PlayerbotAI::IsExplicitMainTank(bot) && PlayerbotAI::GetGroupTankNum(bot) > 1)
+        TankTargetRules::Enemy enemy;
+        enemy.victim = TankVictimOf(bot, attacker);
+        enemy.distance = bot->GetDistance(attacker);
+        enemy.melee = bot->IsWithinMeleeRange(attacker);
+        enemy.present = attacker == currentTarget;
+
+        // The lead counts for a held enemy alone: against the tank that holds it
+        if (TankTargetRules::Rank(enemy.victim) != 0)
         {
-            if (old_unit == currentTarget)
-                return false;
-
-            if (new_unit == currentTarget)
-                return true;
+            Unit* holder = enemy.victim == TankTargetRules::Victim::Me ? bot : threatMgr->GetCurrentVictim();
+            float const holderThreat = holder ? threatMgr->GetThreat(holder) : 0.0f;
+            bool const inCombat = attacker->IsInCombat();
+            bool const fleeing = ThreatFleeing(attacker);
+            for (Player* member : others)
+                TankTargetRules::AddMember(enemy, threatMgr->GetThreat(member), holderThreat,
+                                           !attacker->IsWithinMeleeRange(member), inCombat, fleeing);
         }
-        float new_threat = new_unit->GetThreatMgr().GetThreat(bot);
-        float old_threat = old_unit->GetThreatMgr().GetThreat(bot);
-        float new_dis = bot->GetDistance(new_unit);
-        float old_dis = bot->GetDistance(old_unit);
-        // hasAggro? -> withinMelee? -> threat
-        if (GetIntervalLevel(new_unit) != GetIntervalLevel(old_unit))
-            return GetIntervalLevel(new_unit) > GetIntervalLevel(old_unit);
 
-        int32_t interval = GetIntervalLevel(new_unit);
-        if (interval == 2)
-            return new_dis < old_dis;
-
-        return new_threat < old_threat;
+        enemies.push_back(enemy);
+        units.push_back(attacker);
     }
-    int32_t GetIntervalLevel(Unit* unit)
+
+    Unit* Choose() const
     {
-        if (!botAI->HasAggro(unit))
-            return 2;
-
-        if (botAI->GetBot()->IsWithinMeleeRange(unit))
-            return 1;
-
-        return 0;
+        if (units.empty())
+            return nullptr;
+        if (stay && std::find(units.begin(), units.end(), currentTarget) != units.end())
+            return currentTarget;
+        return units[TankTargetRules::Pick(enemies)];
     }
+
+private:
+    Unit* currentTarget = nullptr;
+    bool stay = false;
+    std::vector<Player*> others;  // the members in reach who are no tank
+    std::vector<TankTargetRules::Enemy> enemies;
+    std::vector<Unit*> units;  // beside enemies
 };
 
 Unit* TankTargetValue::Calculate()
@@ -135,7 +176,7 @@ Unit* TankTargetValue::Calculate()
         }
     }
 
-    // FindTargetForTankStrategy strategy(botAI);
     FindTankTargetSmartStrategy strategy(botAI);
-    return FindTarget(&strategy, exclusions);
+    FindTarget(&strategy, exclusions);
+    return strategy.Choose();
 }
