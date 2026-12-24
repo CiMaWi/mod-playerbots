@@ -150,6 +150,22 @@ void ColourBounds()
           "a full bot's line of a held event is rewritten");
     Colour const* five = ColourOf(list, 5);
     Check(five && five->Text == "rewritten" && !ColourOf(list, 6), "a colour line is found by its event id only");
+
+    // The record holds event 5 and every held line but the first two
+    std::vector<RecordRules::Row> rows;
+    for (std::size_t index = 0; index < list.size(); ++index)
+    {
+        if (index == 1 || index == 2)
+            continue;
+        RecordRules::Row row;
+        row.EventId = list[index].EventId;
+        rows.push_back(row);
+    }
+    std::vector<uint32_t> const gone = DropGoneColours(list, rows);
+    Check(gone == std::vector<uint32_t>{1000, 1001} && list.size() == MAX_COLOURS - 2 && ColourOf(list, 5),
+          "the lines of events the record no longer holds are dropped");
+    Check(SetColour(list, {9999, "one more", RULES_VERSION}, RecordRules::MAX_SCORE) == Refusal::None,
+          "a dropped line makes room for one more");
 }
 
 void Forget()

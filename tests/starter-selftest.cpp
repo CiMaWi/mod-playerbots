@@ -12,6 +12,7 @@
 // Build (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot tests/starter-selftest.cpp
 
 #include <cstdio>
+#include <limits>
 #include <map>
 #include <random>
 #include <utility>
@@ -180,6 +181,15 @@ void DecisionChecks()
 
     Facts quest;
     Check(Offered(RowOf(Kind::Quest), quest), "quest: a quest done is offered");
+
+    quest.HandedOut = true;
+    Check(!Offered(RowOf(Kind::Quest), quest), "quest: a quest the server handed out is none");
+
+    constexpr float none = std::numeric_limits<float>::max();
+    Check(TakesSay(true, SAY_RANGE, none), "say: a listener of the bot's side at the range hears it");
+    Check(!TakesSay(true, SAY_RANGE + 1.0f, none), "say: a listener beyond the range does not");
+    Check(!TakesSay(false, 5.0f, none), "say: a listener of the other side does not");
+    Check(TakesSay(true, 5.0f, 20.0f) && !TakesSay(true, 20.0f, 5.0f), "say: the nearest listener takes it");
 
     Facts level;
     level.LevelUp = true;
