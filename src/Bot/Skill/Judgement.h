@@ -24,9 +24,10 @@ enum class Kind : uint8
     Enemy  // which enemy player to fight (TargetRules.h), in points of its score
 };
 
-// Measured before in 5v5 (research skill-levels §5.3): a spread of 30 cost a side about 7 points of win share, 60
-// about 16; in 2v2 nothing measurable
-constexpr float ENEMY_SPREAD = 30.0f;
+// Measured in 5v5 (vs20-judge-5v5): a spread of 30 cost a side of skill 20 about 7 points of win share, made its
+// dealers agree on an enemy in 51 % instead of 78 % of the time and widened 80 against 20 by 5 points. Half of it is
+// plenty to be seen
+constexpr float ENEMY_SPREAD = 15.0f;
 // Up to this Wisdom the whole spread, from there on a straight line to none at 99
 constexpr uint8 WHOLE_UP_TO = 20;
 constexpr uint8 NONE_AT = 99;

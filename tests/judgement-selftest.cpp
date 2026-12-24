@@ -112,12 +112,12 @@ void Opinion()
 void Choices()
 {
     Check(Wrong(99, 1.0f) == 0.0, "the top is never wrong");
-    double const close = Wrong(20, 5.0f);
-    double const wide = Wrong(20, 60.0f);
+    double const close = Wrong(20, 2.5f);
+    double const wide = Wrong(20, 30.0f);
     Check(close > 0.40 && close < 0.50, "a close call goes wrong nearly every other time at 20");
     Check(wide > 0.04 && wide < 0.12, "a clear one seldom");
-    Check(Wrong(80, 60.0f) < 0.001, "and never at 80");
-    Check(Wrong(50, 15.0f) < Wrong(20, 15.0f) && Wrong(80, 15.0f) < Wrong(50, 15.0f), "more skill errs less");
+    Check(Wrong(80, 30.0f) < 0.001, "and never at 80");
+    Check(Wrong(50, 7.5f) < Wrong(20, 7.5f) && Wrong(80, 7.5f) < Wrong(50, 7.5f), "more skill errs less");
 
     // An enemy the bot cannot act on stays behind one it can, whatever it thinks of it
     bool sound = true;
