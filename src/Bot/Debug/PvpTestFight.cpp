@@ -835,6 +835,10 @@ bool PvpTestFightJob::GatherMember(size_t index)
         return false;
     }
 
+    // As in an arena's gathering: a bot that fights a creature leaves that fight
+    if (player->IsInCombat())
+        player->CombatStopWithPets(true);
+
     return !player->IsInCombat();
 }
 
