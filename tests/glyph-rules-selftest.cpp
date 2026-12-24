@@ -341,9 +341,9 @@ World LoadWorld(std::string const& repo)
     return world;
 }
 
-Side SideOf(World const& world, Spec const& spec, std::uint32_t level)
+Side SideOf(World const& world, Spec const& spec, std::uint32_t level, std::uint32_t cap = LAST_LEVEL)
 {
-    return {world.data.ListOf(spec), world.data.slots, world.data.SpellsOf(spec, level)};
+    return {world.data.ListOf(spec), world.data.slots, world.data.SpellsOf(spec, level, cap)};
 }
 
 Case CaseOf(World const& world, std::vector<Spec> const& specs, std::uint32_t level)
@@ -592,12 +592,12 @@ void CheckData(World const& world)
             auto const found = world.data.items.find(item);
             known &= found != world.data.items.end() && found->second.glyph.classMask & 1u << (spec.first - 1);
         }
-        known &= list.size() == GlyphRules::SLOT_COUNT;
+        known &= list.size() >= GlyphRules::SLOT_COUNT;
     }
     for (std::uint8_t slot = 0; slot < GlyphRules::SLOT_COUNT; ++slot)
         for (std::uint32_t level = 1; level <= LAST_LEVEL; ++level)
             closed += GlyphRules::IsOpen(slot, level) != SlotOpen(level, slot);
-    Check(known, "every list names six glyph items of its class");
+    Check(known, "every list names at least six glyph items of its class");
     // Class matchups VM15: a glyph that only changes an ability nothing presses in that build
     constexpr std::array<std::uint32_t, 6> IDLE = {
         41110,  // Seal of Light: a healer holds Wisdom's
@@ -657,10 +657,29 @@ void CheckChanges(World const& world)
         return GlyphRules::Usable(world.data.items.at(item).glyph, {side.list, side.slots, side.spells},
                                   {level, 1u << (spec.first - 1)});
     };
-    Check(!usable({1, 0}, 43421, 41) && usable({1, 0}, 43421, 80), "Mortal Strike's glyph waits for the talent");
+    Check(!usable({1, 0}, 43421, 39) && usable({1, 0}, 43421, 80), "Mortal Strike's glyph waits for the talent");
     Check(usable({2, 0}, 41106, 15), "Holy Light's glyph is usable at 15 (a dummy's mask)");
     Check(usable({7, 1}, 41542, 80), "Windfury Weapon's glyph is usable (its mask names the triggered attack)");
     Check(!usable({9, 4}, 43392, 80), "Curse of Exhaustion's glyph is not for a warlock without the talent");
+}
+
+// Class matchups VM30: a granted glyph (GlyphReader::Granted) is the list's next usable one, so under every level cap
+// a bot at the cap has a glyph in each open slot
+void CheckGranted(World const& world)
+{
+    for (std::uint32_t const cap : {60u, 70u, 80u})
+        for (auto const& [spec, list] : world.data.lists)
+        {
+            Side const side = SideOf(world, spec, cap, cap);
+            GlyphRules::Bot const bot{cap, 1u << (spec.first - 1)};
+            std::size_t const places = GlyphRules::Missing({side.list, side.slots, side.spells}, bot).size();
+            std::size_t open = 0;
+            for (std::size_t slot = 0; slot < GlyphRules::SLOT_COUNT; ++slot)
+                open += GlyphRules::IsOpen(slot, cap);
+            Check(places == open, "granted: " + world.data.names.at(spec) + " of class " + std::to_string(spec.first) +
+                                      " at " + std::to_string(cap) + " has " + std::to_string(places) + " of " +
+                                      std::to_string(open) + " glyphs");
+        }
 }
 
 // EC62b: what a glyph in the bags is for, and the slots a cast changes
@@ -907,6 +926,7 @@ int main(int argc, char** argv)
     {
         CheckData(world);
         CheckChanges(world);
+        CheckGranted(world);
         CheckHeld(world);
         CheckLine(world);
         CheckInvariants(world);

@@ -2174,6 +2174,9 @@
             "includes": [
                 "src/Mgr/Talent"
             ],
+            "flags": [
+                "/O2"
+            ],
             "args": [
                 "{repo}",
                 "{dbc}"
