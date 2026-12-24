@@ -42,7 +42,7 @@ struct Crowd
     uint32 may = 0;           // the kinds of tool any of them has, spent or not; 0: no enemy player near
     uint32 ready = 0;         // the kinds any of them may have ready
     bool casters = false;     // one of them lives by its casts
-    uint8 healers = 0;        // so many of them heal
+    bool healers = false;     // one of them heals
     uint32 fearableOnMe = 0;  // the styles (StyleBit) of those on the bot in reach that show nothing that stops a fear
 };
 

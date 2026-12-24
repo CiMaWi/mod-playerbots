@@ -1040,7 +1040,7 @@ Crowd Around(PlayerbotAI* botAI)
         Rules::Style const style = Rules::StyleOf(EnemyOf(enemy), LookOf(bot, enemy), record);
         crowd.may |= kinds.may;
         crowd.ready |= kinds.ready;
-        crowd.healers += style == Rules::Style::Healer;
+        crowd.healers = crowd.healers || style == Rules::Style::Healer;
         crowd.casters = crowd.casters || style == Rules::Style::Healer || style == Rules::Style::Ranged;
         // an area around the caster adds no combat reach for a player
         if (enemy->GetTarget() == bot->GetGUID() && bot->GetExactDist(enemy) <= ON_ME_YARDS && !StopsFear(enemy))
@@ -1055,7 +1055,8 @@ Crowd Around(PlayerbotAI* botAI)
             // a shown one was judged by its look above
             bool const judged = std::any_of(shown.begin(), shown.end(), [&record](Player const* enemy)
                                             { return enemy->GetGUID().GetRawValue() == record.enemy.guid; });
-            crowd.healers += !judged && Rules::StyleOf(record.enemy, Rules::Look{}, &record) == Rules::Style::Healer;
+            crowd.healers = crowd.healers ||
+                            (!judged && Rules::StyleOf(record.enemy, Rules::Look{}, &record) == Rules::Style::Healer);
         }
     store.aroundKnown = true;
     store.aroundMs = nowMs;
@@ -1075,11 +1076,27 @@ bool ToDrain(PlayerbotAI* botAI, Unit* target)
            !MateBurstsOn(botAI->GetBot(), player);
 }
 
+// The living enemies the bot has known as healers in this match, those out of sight too
+uint8 KnownHealers(PlayerbotAI* botAI)
+{
+    uint32 const nowMs = getMSTime();
+    uint8 healers = 0;
+    for (Rules::Record const& record : StoreOf(botAI).memory.records)
+        if (record.enemy.guid && Rules::Since(record.seenMs, nowMs) <= Rules::FORGET_MS &&
+            Rules::StyleOf(record.enemy, Rules::Look{}, &record) == Rules::Style::Healer)
+        {
+            Player const* const enemy = ObjectAccessor::GetPlayer(*botAI->GetBot(), ObjectGuid(record.enemy.guid));
+            healers += enemy && enemy->IsAlive();
+        }
+    return healers;
+}
+
 Unit* HealerToDrain(PlayerbotAI* botAI)
 {
     constexpr uint32 VIPER_STING = 3034;
     constexpr float STING_YARDS = 35.0f;
-    if (!Rules::ManaDecides(botAI->GetTacticContext() == TacticContext::Arena, Around(botAI).healers))
+    bool const arena = botAI->GetTacticContext() == TacticContext::Arena;
+    if (!arena || !Rules::ManaDecides(KnownHealers(botAI)))
         return nullptr;
     Player* const bot = botAI->GetBot();
     Player* least = nullptr;
@@ -1095,7 +1112,7 @@ bool ToWeaken(PlayerbotAI* botAI, Unit* target)
 {
     Player* const player = PlayerOf(target);
     return player && Shown(botAI->GetBot(), player) &&
-           Rules::ToWeaken(Around(botAI).healers > 0, player->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_HEALING_PCT));
+           Rules::ToWeaken(Around(botAI).healers, player->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_HEALING_PCT));
 }
 
 bool LivesByCasts(PlayerbotAI* botAI, Unit* target)

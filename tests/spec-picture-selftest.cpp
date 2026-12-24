@@ -116,7 +116,7 @@ void TestTargets()
     Check(ToDrain(Style::Healer, 80.0f, 60.0f) && !ToDrain(Style::Healer, KILL_HEALTH - 1.0f, 60.0f) &&
               !ToDrain(Style::Healer, 80.0f, DRAIN_MANA - 1.0f) && !ToDrain(Style::Ranged, 80.0f, 60.0f),
           "a healer with mana that is not near death is drained");
-    Check(ManaDecides(true, 2) && ManaDecides(true, 3) && !ManaDecides(true, 1) && !ManaDecides(false, 5),
+    Check(ManaDecides(2) && ManaDecides(3) && !ManaDecides(1),
           "mana decides an arena match against two healers");
     Check(ToWeaken(true, 0) && ToWeaken(true, -20) && !ToWeaken(true, -50) && !ToWeaken(false, 0),
           "heals are weakened where a healer is, once");

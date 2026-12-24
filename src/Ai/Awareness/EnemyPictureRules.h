@@ -897,7 +897,7 @@ constexpr bool ToDrain(Style style, float healthPct, float manaPct)
 // VA9); against one, a shot at the target is worth as much
 constexpr std::uint8_t LONG_MATCH_HEALERS = 2;
 
-constexpr bool ManaDecides(bool arena, std::uint8_t healers) { return arena && healers >= LONG_MATCH_HEALERS; }
+constexpr bool ManaDecides(std::uint8_t healers) { return healers >= LONG_MATCH_HEALERS; }
 
 constexpr std::int32_t WEAKENED_PCT = -40;  // [E] the strikes and the poison that halve heals; lesser marks leave room
 
