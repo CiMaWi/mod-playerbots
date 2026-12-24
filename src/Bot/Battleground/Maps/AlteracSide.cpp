@@ -187,16 +187,6 @@ private:
             case 6:  // with few reinforcements left a tower of ours gets no more hands than before
                 rules.LastAll = false;
                 break;
-            case 7:  // more stay at a tower of theirs: most were won back before they burnt
-                rules.TowerHands = 10;
-                break;
-            case 8:  // with waitforrest:1: who fell comes back with others and not alone to the same enemies
-                rules.RecallsTogether = true;
-                break;
-            case 9:  // 7, and who rides back passes the fights on the way
-                rules.TowerHands = 10;
-                rules.RecallsRideOn = 2;
-                break;
             default:
                 break;
         }
