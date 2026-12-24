@@ -12,6 +12,7 @@
 #include "GameTime.h"
 #include "GroupClaimsBot.h"
 #include "NewRpgSoughtTarget.h"
+#include "ObjectAccessor.h"
 #include "Playerbots.h"
 #include "PvpValues.h"
 #include "SpellAuraEffects.h"
@@ -19,6 +20,7 @@
 #include "SpellInfo.h"
 #include "Steering.h"
 #include "TestConstraints.h"
+#include "WorldLog.h"
 #include "WorldPvp.h"
 
 using EngineRules::Refusal;
@@ -230,17 +232,20 @@ bool CombatTarget::Marked(PlayerbotAI* botAI, Unit* unit)
                        [bot, unit]
                        {
                            Creature const* creature = unit->ToCreature();
-                           bool const reaches = unit->GetVictim() == bot &&
-                                                !(creature && creature->GetCannotReachTarget() == bot->GetGUID());
+                           Unit const* victim = unit->GetVictim();
+                           bool const reaches =
+                               victim && !(creature && creature->GetCannotReachTarget() == victim->GetGUID());
                            return EngineRules::Now{{SpotOf(unit), SpotOf(bot)}, reaches, bot->IsWithinMeleeRange(unit)};
                        });
 }
 
-void CombatTarget::LeaveUnreached(PlayerbotAI* botAI, Unit* unit)
+void CombatTarget::LeaveUnreached(PlayerbotAI* botAI, Unit* unit, char const* place)
 {
     botAI->rpgState->engineDropMarks.AddUnreached(unit->GetGUID().GetRawValue(),
                                                   static_cast<uint64>(GameTime::GetGameTimeMS().count()),
                                                   {SpotOf(unit), SpotOf(botAI->GetBot())});
+    WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Engine, "mark", place,
+                       botAI->GetBot()->GetDistance(unit), {}, unit->GetEntry());
 }
 
 void CombatTarget::NoteClockEnd(PlayerbotAI* botAI)
@@ -252,17 +257,31 @@ void CombatTarget::NoteClockEnd(PlayerbotAI* botAI)
         end->GameTimeMs != uint32(GameTime::GetGameTimeMS().count()))
         return;
 
-    // The record names the creature's entry alone: the unit is one the bot still holds
+    // The record names the creature's entry alone: its reach mark, which ended the fight, still names the bot
+    auto const ended = [bot, &end](Unit* unit)
+    {
+        return unit && unit->IsCreature() && unit->GetEntry() == end->Entry &&
+               unit->ToCreature()->GetCannotReachTarget() == bot->GetGUID();
+    };
     Unit* const held[] = {bot->GetVictim(), botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get(),
                           bot->GetSelectedUnit()};
     for (Unit* unit : held)
     {
-        if (unit && unit->IsCreature() && unit->GetEntry() == end->Entry)
+        if (ended(unit))
         {
-            LeaveUnreached(botAI, unit);
+            LeaveUnreached(botAI, unit, "clock");
             return;
         }
     }
+    // The flight after the engine's own leave let the target go, and the bot has moved: marked anew from where it is
+    std::uint64_t const left = botAI->EngineDropMarks().FirstOf(
+        [bot, &ended](std::uint64_t guid) { return ended(ObjectAccessor::GetUnit(*bot, ObjectGuid(guid))); });
+    if (left)
+    {
+        LeaveUnreached(botAI, ObjectAccessor::GetUnit(*bot, ObjectGuid(left)), "clock");
+        return;
+    }
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Engine, "mark", "unknown", 0.0f, {}, end->Entry);
 }
 
 void CombatTarget::LeaveAlone(PlayerbotAI* botAI, Unit* unit, std::uint32_t lastMs)

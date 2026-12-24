@@ -461,9 +461,9 @@ void Cases()
         Check(!marks.Holds(1, later, read), "unreached: the bot moved");
         now.at = then;
         Check(marks.Holds(1, later, read), "unreached: left again back at the places");
-        now.reachesBot = true;
-        Check(!marks.Holds(1, later, read), "unreached: it reaches the bot");
-        now.reachesBot = false;
+        now.reachesVictim = true;
+        Check(!marks.Holds(1, later, read), "unreached: it reaches whom it fights, the bot or a mate");
+        now.reachesVictim = false;
         now.inMelee = true;
         Check(!marks.Holds(1, later, read), "unreached: in melee range");
         now.inMelee = false;
@@ -477,9 +477,23 @@ void Cases()
         Check(marks.Size() == 1 && marks.Holds(1, later, read), "unreached: a running drop mark stays one");
         marks.AddUnreached(1, later + 2 * DROP_MARK_MS, then);
         Check(!marks.Holds(1, later + 2 * DROP_MARK_MS, read), "unreached: after an ended drop mark");
+        now.inMelee = false;
+        Check(marks.Holds(1, later + 2 * DROP_MARK_MS, read),
+              "unreached: an ended drop mark does not stand in the way");
 
         marks.Add(3, later, 3 * SEC);
         Check(marks.Holds(3, later, read), "unreached: a plain mark ignores where the two stand");
+        marks.AddUnreached(3, later + SEC, then);
+        Check(marks.Holds(3, later + 2 * SEC, read) && !marks.Holds(3, later + 3 * SEC),
+              "unreached: a running plain mark keeps its own end");
+        Check(marks.FirstOf([](std::uint64_t guid) { return guid == 3; }) == 3 &&
+                  !marks.FirstOf([](std::uint64_t guid) { return guid == 4; }),
+              "a marked unit is found by its guid");
+        Places const moved{{100.0f, 0.0f, 0.0f}, {50.0f, 0.0f, 0.0f}};
+        marks.AddUnreached(5, later, then);
+        marks.AddUnreached(5, later, moved);
+        now.at = moved;
+        Check(marks.Holds(5, later, read), "unreached: marked anew where the bot stands now");
     }
 
     // The drop's chain (I3, I5): a still victim that also attacks the bot is dropped at 30 s and marked; the predicate

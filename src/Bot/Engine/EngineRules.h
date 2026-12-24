@@ -161,20 +161,20 @@ struct Places
     Spot bot;
 };
 
-// The same two now. reachesBot: the bot is its victim and its reach mark does not name the bot; inMelee: in the bot's
-// melee range, where one step may end what the reach mark says
+// The same two now. reachesVictim: it has a victim, the bot or another, and its reach mark does not name it; inMelee:
+// in the bot's melee range, where one step may end what the reach mark says
 struct Now
 {
     Places at;
-    bool reachesBot = false;
+    bool reachesVictim = false;
     bool inMelee = false;
 };
 
-// Whether a unit left as out of reach is still left (KE2e): not one that reaches the bot or stands by it, and only
-// while both stand where they stood. Back at the places it is left again, until its time ends
+// Whether a unit left as out of reach is still left (KE2e): not one that reaches whom it fights or stands by the bot,
+// and only while both stand where they stood. Back at the places it is left again, until its time ends
 constexpr bool LeftUnreached(Places const& then, Now const& now)
 {
-    return !now.reachesBot && !now.inMelee && !Moved(then.unit, now.at.unit) && !Moved(then.bot, now.at.bot);
+    return !now.reachesVictim && !now.inMelee && !Moved(then.unit, now.at.unit) && !Moved(then.bot, now.at.bot);
 }
 
 // The units a bot dropped (step 6), each refused from its drop until DROP_MARK_MS after it (CF.76), and those another
@@ -223,6 +223,16 @@ public:
         return mark && nowMs < mark->endMs && (!mark->unreached || LeftUnreached(mark->places, read()));
     }
 
+    // The first marked unit that test names, 0 without one; the ended marks not yet pruned are asked too
+    template <class Test>
+    std::uint64_t FirstOf(Test const& test) const
+    {
+        for (Mark const& mark : marks)
+            if (test(mark.guid))
+                return mark.guid;
+        return 0;
+    }
+
 private:
     struct Mark
     {
@@ -240,12 +250,14 @@ private:
         return nullptr;
     }
 
-    // added replaces the unit's mark: the later end stays, and a running mark that time alone ends stays one
+    // added replaces the unit's mark and the later end stays. A running mark that time alone ends is left as it is by
+    // an unreached one: longer it would refuse a unit that has come into reach
     void Put(Mark added, std::uint64_t nowMs)
     {
         if (Mark const* old = Find(added.guid))
         {
-            added.unreached = added.unreached && (old->unreached || old->endMs <= nowMs);
+            if (added.unreached && !old->unreached && nowMs < old->endMs)
+                return;
             added.endMs = std::max(added.endMs, old->endMs);
         }
         marks.erase(std::remove_if(marks.begin(), marks.end(), [&added, nowMs](Mark const& mark)

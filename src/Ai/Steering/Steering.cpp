@@ -1750,8 +1750,11 @@ std::size_t MetOf(Store const& store, SteeringRules::AttentionList const& attent
 void Judge(PlayerbotAI* botAI, SteeringRules::Met& met)
 {
     AwarenessRules::TargetAnswer const answer = Awareness::JudgeTarget(botAI, met.unit.id);
+    // The unit is looked up for a running mark alone
     Unit* const unit =
-        botAI->EngineDropMarks().Empty() ? nullptr : ObjectAccessor::GetUnit(*botAI->GetBot(), ObjectGuid(met.unit.id));
+        botAI->EngineDropMarks().Holds(met.unit.id, static_cast<std::uint64_t>(GameTime::GetGameTimeMS().count()))
+            ? ObjectAccessor::GetUnit(*botAI->GetBot(), ObjectGuid(met.unit.id))
+            : nullptr;
     bool const refused = unit && CombatTarget::Marked(botAI, unit);
     met.judged = answer.take && !refused                                  ? SteeringRules::Judged::Take
                  : answer.reason == AwarenessRules::TargetReason::Unknown ? SteeringRules::Judged::Unknown
