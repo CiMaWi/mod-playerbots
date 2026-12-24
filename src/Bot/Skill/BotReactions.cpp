@@ -9,14 +9,14 @@
 #include "BotSkillProfile.h"
 #include "PlayerbotAIConfig.h"
 
-void BotReactions::SetSkill(BotSkillProfile const& profile, uint64 guid)
+void BotReactions::SetSkill(BotSkillProfile const& profile, uint8 speed, uint64 guid)
 {
     ring = SkillReaction::Ring();
     bot.Guid = guid;
     bot.State = profile.reactionState;
     bot.Types = profile.reactionTypes;
     bot.MissPercent = profile.noticeMissPercent;
-    bot.Speed = profile.attributes.Get(BotAttribute::Speed);
+    bot.Speed = speed;
     bot.CurveExponent = sPlayerbotAIConfig.SkillGate.CurveExponent;
 }
 

@@ -45,6 +45,8 @@
 //    tactics stats` counts both sides together
 //  pace: 0 and the bot's presses have no mash gap and no hesitation (Pace.h): the arm without them of a comparison;
 //    counter: the trace's `press` rows
+//  skill.react, skill.miss, skill.pace, skill.overlook: the bot answers as late, misses as much, hesitates or
+//    overlooks as one of this skill, whatever its own: which part of the skill carries the gap (VS16)
 //  overlook: how much more often than Overlook.h's lines say the bot overlooks what its spec table offers, 0 not at
 //    all; it has no effect on a kind whose line is OFF; counter: the world log's `overlook` rows
 //  overlook.lasts: how much longer it overlooks what it overlooks; counter: the seconds of those rows
@@ -64,6 +66,10 @@
     X(BackEarly, "back.early", "yards", 0.0f, 15.0f)                            \
     X(Cover, "cover", Tune::ON_OFF, 0.0f, 1.0f)                                 \
     X(Pace, "pace", Tune::ON_OFF, 0.0f, 1.0f)                                   \
+    X(SkillReact, "skill.react", "skill", 1.0f, 99.0f)                          \
+    X(SkillMiss, "skill.miss", "skill", 1.0f, 99.0f)                            \
+    X(SkillPace, "skill.pace", "skill", 1.0f, 99.0f)                            \
+    X(SkillOverlook, "skill.overlook", "skill", 1.0f, 99.0f)                    \
     X(Overlook, "overlook", "times", 0.0f, 2.0f)                                \
     X(OverlookLasts, "overlook.lasts", "times", 0.5f, 6.0f)                     \
     X(OverlookProc, "overlook.proc", Tune::ON_OFF, 0.0f, 1.0f)                  \

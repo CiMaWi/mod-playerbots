@@ -3037,11 +3037,11 @@ bool BarOf(Player const* foe, FightStandRules::Cast& cast)
 // retired the notice delay beside it)
 std::uint32_t NoticeMs(PlayerbotAI* botAI)
 {
-    BotTactics& tactics = botAI->GetTactics();
-    if (tactics.HasFullSkillAbility())
+    BotSkill const& skill = botAI->GetBotSkill();
+    if (skill.Full())
         return 0;
     ReactionParams const& reaction = sPlayerbotAIConfig.NaturalReaction;
-    return ArenaInterrupt::HoldReactionMs(tactics.GetReactionState(), tactics.GetReactionTypes(), ReactionEase::Common,
+    return ArenaInterrupt::HoldReactionMs(skill.GetReactionState(), skill.GetReactionTypes(), ReactionEase::Common,
                                           reaction.PingMs + reaction.DisplayMs, reaction.MinMs);
 }
 

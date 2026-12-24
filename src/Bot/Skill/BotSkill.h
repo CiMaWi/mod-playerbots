@@ -69,8 +69,10 @@ public:
     bool HasUnseen() const { return !unseen.empty(); }
     void NoticeUnseen();
     bool TakeNoticed() { return std::exchange(noticed, false); }
-    // The bot's role or its test settings (Tune.h) may have changed
+    // The bot's role may have changed
     void ReadOverlooks();
+    // The bot's test settings (Tune.h) have changed
+    void ReadTest();
     // The part of Full that is true in a creature fight with the option on
     bool PveFullAbility() const;
     // The stagger the engine adds to the bot's next AI check (YieldThread's CheckStaggerMs)
@@ -106,6 +108,10 @@ public:
     void SetAttributeTemplate(uint32 templateGuid) { attributeTemplate = templateGuid; }
 
 private:
+    // Everything that follows from the skill, each part from its test's own where it has one. What the bot saw and
+    // pressed is forgotten
+    void Derive();
+
     PlayerbotAI* const botAI;
     Player* const bot;
     BotSkillProfile profile;
@@ -117,6 +123,9 @@ private:
     std::vector<std::pair<Overlook::Kind, Action*>> unseen;  // within one pass; the bot's context keeps its actions
     bool noticed = false;
     uint32 attributeTemplate = 0;
+    uint8 skill = 0;
+    uint8 firstRoll = 0;
+    bool partsSet = false;  // a test gives a part of the skill
 };
 
 #endif

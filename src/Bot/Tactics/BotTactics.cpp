@@ -282,8 +282,9 @@ void BotTactics::SampleFocus(uint32 nowMs)
         !focusSample.Due(bg->GetInstanceID(), nowMs))
         return;
 
-    focusSample.NextMs = nowMs + FocusSampleIntervalMs(botAI->GetPvpSkill(), GetAttribute(BotAttribute::Wisdom),
-                                                       sPlayerbotAIConfig.SkillGate.CurveExponent);
+    focusSample.NextMs =
+        nowMs + FocusSampleIntervalMs(botAI->GetPvpSkill(), botSkill.GetAttribute(BotAttribute::Wisdom),
+                                      sPlayerbotAIConfig.SkillGate.CurveExponent);
     Unit* const current = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
     if (!current || !current->IsAlive())
         return;

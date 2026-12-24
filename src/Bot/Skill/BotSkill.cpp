@@ -12,31 +12,80 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "Tune.h"
 #include "WorldLog.h"
 
 BotSkill::BotSkill(PlayerbotAI* botAI, Player* bot) : botAI(botAI), bot(bot) {}
 
-void BotSkill::SetSkill(uint8 skill, uint8 firstRoll)
+namespace
 {
-    PlayerbotAIConfig const& config = sPlayerbotAIConfig;
+constexpr Tune::Key PART_KEYS[] = {Tune::Key::SkillReact, Tune::Key::SkillMiss, Tune::Key::SkillPace,
+                                   Tune::Key::SkillOverlook};
+
+// Whether a test gives a part of the bot's skill
+bool HasParts(PlayerbotAI const* botAI)
+{
+    return std::ranges::any_of(PART_KEYS, [botAI](Tune::Key key) { return Tune::Value(botAI, key, 0) != 0; });
+}
+}  // namespace
+
+void BotSkill::SetSkill(uint8 newSkill, uint8 newFirstRoll)
+{
     // Called before the bot's first update (login) or on the world thread (GM commands, the harness, lab pins and
     // reapply): MapMgr::Update waits for the map threads before the commands and world scripts run, so no map thread
     // reads these values while they change.
+    skill = newSkill;
+    firstRoll = newFirstRoll;
+    Derive();
+}
+
+void BotSkill::Derive()
+{
+    PlayerbotAIConfig const& config = sPlayerbotAIConfig;
     // The hashes' guid: the bot's own, or a lab copy's template (G0j-b); they never see the percentile
     uint64 const guid = attributeTemplate ? attributeTemplate : (bot ? bot->GetGUID().GetCounter() : 0);
-    profile = ComputeBotSkillProfile(config.Skill, config.SkillAttributes, config.SkillGate, config.Tactics.Settings,
-                                     config.NaturalReaction, skill, firstRoll, guid);
+    auto const profileOf = [&](uint8 of, uint8 rolled)
+    {
+        return ComputeBotSkillProfile(config.Skill, config.SkillAttributes, config.SkillGate, config.Tactics.Settings,
+                                      config.NaturalReaction, of, rolled, guid);
+    };
+    profile = profileOf(skill, firstRoll);
+    // A bot of full ability has no parts. The learned skill and the first roll are one here
+    auto const part = [&](Tune::Key key)
+    {
+        uint8 const of = skill == 0 ? skill : Tune::Value(botAI, key, skill);
+        return of == skill ? profile : profileOf(of, of);
+    };
+    BotSkillProfile const react = part(Tune::Key::SkillReact);
+    BotSkillProfile const miss = part(Tune::Key::SkillMiss);
+    BotSkillProfile const paced = part(Tune::Key::SkillPace);
+    BotSkillProfile const overlooks = part(Tune::Key::SkillOverlook);
+    partsSet = HasParts(botAI);
+    profile.reactionState = react.reactionState;
+    profile.reactionTypes = react.reactionTypes;
+    profile.reactionTypes.LoadMissPercentPerEvent = miss.reactionTypes.LoadMissPercentPerEvent;
+    profile.reactionTypes.LoadTopProtect = miss.reactionTypes.LoadTopProtect;
+    profile.noticeMissPercent = miss.noticeMissPercent;
+
     // Its answers are the bot's own draws: copies of one template must not press in the same tick
     uint64 const own = bot ? bot->GetGUID().GetCounter() : 0;
-    reactions.SetSkill(profile, own);
-    uint8 const speed = skill == 0 ? 0 : profile.attributes.Get(BotAttribute::Speed);
+    reactions.SetSkill(profile, react.attributes.Get(BotAttribute::Speed), own);
+    uint8 const speed = skill == 0 ? 0 : paced.attributes.Get(BotAttribute::Speed);
     hesitation = Pace::ComputeHesitation(own, speed, config.SkillGate.CurveExponent);
     pace = Pace::State();
     Pace::BeginFight(pace, getMSTime());
     // The lines stay: they are the role's and the test's (ReadOverlooks)
     Overlook::SetMind(overlook,
-                      Overlook::ComputeMind(own, skill == 0 ? 0 : profile.attributes.Get(BotAttribute::Wisdom),
+                      Overlook::ComputeMind(own, skill == 0 ? 0 : overlooks.attributes.Get(BotAttribute::Wisdom),
                                             config.SkillGate.CurveExponent));
+}
+
+void BotSkill::ReadTest()
+{
+    if (partsSet || HasParts(botAI))
+        Derive();
+
+    ReadOverlooks();
 }
 
 bool BotSkill::Full() const

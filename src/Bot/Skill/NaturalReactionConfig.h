@@ -16,12 +16,22 @@
 // The numbers of the natural reaction (Playerbots.Natural.Reaction.*, PlayerbotAIConfig::NaturalReaction), kept apart
 // from NaturalReaction.h so that the model can change without rebuilding every PlayerbotAIConfig.h user.
 
-// The structure of a reaction: one known answer, a choice between real options, or an event the bot predicted
+// The structure of a reaction: one known answer, a choice between real options, or an event the bot expected
+// (Anticipated) or expected otherwise (Misled)
 enum class ReactionType : uint8
 {
     Simple = 0,
     Choice,
-    Anticipated
+    Anticipated,
+    Misled
+};
+
+// What the bot expected before the event: nothing, this, or something else
+enum class ReactionExpects : uint8
+{
+    Nothing = 0,
+    This,
+    Other
 };
 
 // How hard the answer is to give: a common button, a rare one (defensive cooldowns, crowd-control breaks), an action
@@ -67,8 +77,10 @@ enum class ReactionThinkDepth : uint8
 //   the Deep check (charged by later tactics, which take it DeepPercent, 0-100, of the time); PatienceWaitMs
 //   (Patience trait 0 and 100, straight line) is how long a bot waits for a better moment (read by later
 //   tactics).
-// Anticipate (Foresight): an interrupt the opponent memory predicts (the enemy cast the same spell the time
-//   before) saves Share (0-0.95) of the draw, never below MinMs; it is no choice.
+// Anticipate (Foresight): before an enemy's cast the bot expects the spell it saw it cast the time before. Right,
+//   that saves Share (0-0.95) of the draw, never below MinMs, and is no choice; wrong, it costs WrongShare of it.
+//   Skill lowers what a wrong expectation costs and hardly raises what a right one gives. WrongShare is nowhere
+//   below Share, so against an enemy that mixes two spells evenly nobody gains by expecting.
 // Reeval (the user's notes of 2026-10-30): Enable stops the bot's own cast (MinOwnRemainingMs or more left) for
 //   a kick of its target's cast of at least ImportantCastMs (a stand-in for judging the spell) that the own
 //   cast would end too late for, once its reaction to the cast bar is over (draw and shortcut think cost, end
@@ -134,9 +146,12 @@ struct ReactionThinkParams  // Wisdom (depth and cost), Patience (waiting)
 
 struct ReactionAnticipateParams  // Foresight
 {
-    // The share of the draw a predicted event saves (never below MinMs)
-    float ShareAt1 = 0.1f;
-    float ShareAt99 = 0.5f;
+    // The share of the draw an expected event saves (never below MinMs)
+    float ShareAt1 = 0.15f;
+    float ShareAt99 = 0.15f;
+    // The share of the draw it takes longer when the bot expected another
+    float WrongShareAt1 = 0.4f;
+    float WrongShareAt99 = 0.15f;
 };
 
 // The busy bot (G0h3-b; the user's DT.11 addendum, 2026-10-30)

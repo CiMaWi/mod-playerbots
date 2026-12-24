@@ -102,7 +102,7 @@ bool StopOwnCastForKickDue(PlayerbotAI* botAI, Player* bot, uint32 ownLeftMs, ui
 
     // One stop per enemy cast
     SkillReaction::Event& event = botAI->GetBotSkill().Reactions().Open(*key, nowMs);
-    uint32 const thinkMs = event.Added ? 0 : botAI->GetTactics().GetReactionTypes().ThinkShortcutMs;
+    uint32 const thinkMs = event.Added ? 0 : botAI->GetBotSkill().GetReactionTypes().ThinkShortcutMs;
     uint32 const dueMs = event.DueMs + thinkMs;
     if (event.Stopped || SkillReaction::Before(nowMs, dueMs) || !busy.MayStop(nowMs))
         return false;

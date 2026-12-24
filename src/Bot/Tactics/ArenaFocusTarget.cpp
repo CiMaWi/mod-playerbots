@@ -74,7 +74,7 @@ void FollowFocusTarget(PlayerbotAI* botAI, Player* bot, uint32 nowMs)
     PlayerbotAIConfig const& config = sPlayerbotAIConfig;
     uint8 const skill = botAI->GetPvpSkill();
     if (!botAI->GetTactics().TacticActive(TacticId::FocusTarget) ||
-        !FocusTargetCapable(skill, botAI->GetTactics().GetAttribute(BotAttribute::Dexterity),
+        !FocusTargetCapable(skill, botAI->GetBotSkill().GetAttribute(BotAttribute::Dexterity),
                             config.NaturalReaction.Ease.FocusDexterity))
     {
         focus.Pick.Set(0, FocusSource::None, nowMs);
@@ -132,7 +132,7 @@ void FollowFocusTarget(PlayerbotAI* botAI, Player* bot, uint32 nowMs)
     if (input.Moon && input.Healer)
     {
         // Teamwork: the group's moon over the healer, one draw per match and moon (skill 0: Teamwork 99)
-        uint8 const teamwork = skill == 0 ? 99 : botAI->GetTactics().GetAttribute(BotAttribute::Teamwork);
+        uint8 const teamwork = skill == 0 ? 99 : botAI->GetBotSkill().GetAttribute(BotAttribute::Teamwork);
         uint64 const hash =
             SplitMix64(bot->GetGUID().GetCounter()) ^ (static_cast<uint64>(matchId) << 32) ^ moon.GetCounter();
         input.TakesMoon = FocusTakesMoon(FocusMoonShare(teamwork, config.TacticFocus.FocusTargetMoonPctAtTeamwork1,

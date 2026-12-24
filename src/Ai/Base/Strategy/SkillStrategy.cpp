@@ -436,7 +436,7 @@ SkillReaction::Additions SkillMultiplier::PriceOf(ActionClass const& actionClass
             uint32 const endMs = slot && slot->ViewEndMs != 0 && slot->SpellId == spellId
                                      ? slot->ViewEndMs
                                      : nowMs + static_cast<uint32>(std::max(0, spell->GetCastTimeRemaining()));
-            price.Predicted = memory.Predicts(guid, spellId, endMs, params.Memory.EndToleranceMs);
+            price.Expects = memory.Expects(guid, spellId, endMs, params.Memory.EndToleranceMs);
         }
     }
 

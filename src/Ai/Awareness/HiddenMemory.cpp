@@ -722,12 +722,12 @@ bool SearchDue(PlayerbotAI const* botAI)
 
 HiddenSearch::Skill SearchSkill(PlayerbotAI* botAI)
 {
-    BotTactics& tactics = botAI->GetTactics();
-    if (tactics.HasFullSkillAbility())
+    BotSkill const& skill = botAI->GetBotSkill();
+    if (skill.Full())
         return HiddenSearch::SkillOf(0, 0);
     ReactionParams const& reaction = sPlayerbotAIConfig.NaturalReaction;
     std::uint32_t const noticeMs =
-        ArenaInterrupt::HoldReactionMs(tactics.GetReactionState(), tactics.GetReactionTypes(), ReactionEase::Common,
+        ArenaInterrupt::HoldReactionMs(skill.GetReactionState(), skill.GetReactionTypes(), ReactionEase::Common,
                                        reaction.PingMs + reaction.DisplayMs, reaction.MinMs);
     return HiddenSearch::SkillOf(botAI->GetPvpSkill(), noticeMs);
 }

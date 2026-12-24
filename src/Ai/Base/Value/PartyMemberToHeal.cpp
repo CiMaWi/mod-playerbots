@@ -126,7 +126,7 @@ void CollectHeals(PlayerbotAI* botAI, HealsUnderWay& heals)
         {
             if (!skillRead)
             {
-                missPercent = botAI->GetTactics().GetSkillNoticeMissPercent();
+                missPercent = botAI->GetBotSkill().GetSkillNoticeMissPercent();
                 exempt = botAI->IsSkillExempt();
                 skillRead = true;
             }

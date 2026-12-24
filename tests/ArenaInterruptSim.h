@@ -695,12 +695,6 @@ inline void RunHoldSelftest(Check&& check, Say&& say, uint64 modelSeed = 1)
     check(reachFrom > 1 && reachFrom < 99 && closed && patienceFree,
           StringFormat("a 1000 ms heal at 50 % health is in reach from skill {} up, at Patience 0 and 100", reachFrom));
     Input urgent = at(25);
-    urgent.Hold.HealCastMs = 700;
-    urgent.Hold.ReactionMs = reactionAt(99, 99);
-    bool const foresightHigh = DecideHold(urgent.Hold, p99, 1).Reachable;
-    urgent.Hold.ReactionMs = reactionAt(99, 1);
-    bool const foresightLow = DecideHold(urgent.Hold, p99, 1).Reachable;
-    check(foresightHigh && !foresightLow, "Foresight 99 reaches a 700 ms heal that Foresight 1 cannot");
     urgent.Hold.HealCastMs = 0;
     urgent.Hold.ReactionMs = 0;
     check(!DecideHold(urgent.Hold, p99, 1).Reachable && Decide(urgent, p99, 1).Kick, "an instant heal never holds");

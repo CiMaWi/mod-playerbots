@@ -382,7 +382,7 @@ void RunMinimum()
             early += SR::Before(event.DueMs, start + SOONEST);
             raised += event.DrawMs == PARAMS.MinMs;
             SR::Additions additions;
-            additions.Predicted = n % 2 == 0;
+            additions.Expects = static_cast<ReactionExpects>(n % 3);
             additions.Thinks = n % 5 == 0;
             SR::Add(ring, event, bot, PARAMS, additions, start + n % 500);
             early += SR::Before(event.DueMs, start + SOONEST);
@@ -599,13 +599,43 @@ void RunPrices()
         additions.Ease = static_cast<ReactionEase>(row.ease);
         additions.Thinks = row.thinks;
         additions.Depth = static_cast<ReactionThinkDepth>(row.depth);
-        additions.Predicted = row.predicted;
+        additions.Expects = row.predicted ? ReactionExpects::This : ReactionExpects::Nothing;
         SR::Event& event = Look(ring, bot, Cast(base), base);
         SR::Add(ring, event, bot, PARAMS, additions, base);
         Check(event.CostMs == row.cost && event.ThinkMs == row.think && static_cast<int>(event.Type) == row.type,
               "price at skill " + std::to_string(row.skill) + " with " + std::to_string(row.options) +
                   " options: " + std::to_string(event.CostMs) + ", not " + std::to_string(row.cost));
     }
+}
+
+// Against an enemy that mixes two spells evenly nobody answers sooner for expecting one, and a wrong expectation costs
+// a weak bot more than a strong one
+void RunExpectation()
+{
+    double loss[2] = {};
+    for (int end = 0; end < 2; ++end)
+    {
+        SR::Bot const bot = MakeBot(end == 0 ? 1 : 99);
+        double sum[3] = {};
+        for (uint32 n = 0; n < 20000; ++n)
+            for (int expects = 0; expects < 3; ++expects)
+            {
+                SR::Ring ring;
+                uint32 const start = base + n * 13;
+                SR::Event& event = Look(ring, bot, Cast(start), start);
+                SR::Additions additions;
+                additions.Expects = static_cast<ReactionExpects>(expects);
+                SR::Add(ring, event, bot, PARAMS, additions, start);
+                sum[expects] += event.DueMs - start;
+            }
+
+        // A thousandth for the rounding to whole ms
+        Check(sum[1] < sum[0] && (sum[1] + sum[2]) / 2.0 >= sum[0] * 0.999,
+              "a mixing enemy is answered sooner for expecting, end " + std::to_string(end));
+        loss[end] = sum[2] / sum[0] - 1.0;
+    }
+
+    Check(loss[0] >= 2.0 * loss[1], "a wrong expectation costs a weak bot less than twice a strong one's loss");
 }
 
 // The additions move the due time by their price and their penalties, once
@@ -623,7 +653,7 @@ void RunAdditions()
             additions.LoadTop = n % 7 < 3;
             additions.Ease = static_cast<ReactionEase>(n % 4);
             additions.Behind = n % 2;
-            additions.Predicted = n % 11 < 4;
+            additions.Expects = static_cast<ReactionExpects>(n % 11 % 3);
             additions.Thinks = n % 3 != 0;
             additions.Depth = n % 3 == 1 ? ReactionThinkDepth::Deep : ReactionThinkDepth::Shortcut;
 
@@ -648,10 +678,11 @@ void RunAdditions()
                 event.Type == ReactionType::Anticipated
                     ? event.DrawMs - AnticipatedMs(event.DrawMs, bot.Types.AnticipateShare, PARAMS.MinMs)
                     : 0;
-            uint32 const low =
-                event.CostMs + (event.Behind ? PARAMS.BehindMinMs : 0) + (event.Switched ? PARAMS.SwitchMinMs : 0);
-            uint32 const high =
-                event.CostMs + (event.Behind ? PARAMS.BehindMaxMs : 0) + (event.Switched ? PARAMS.SwitchMaxMs : 0);
+            uint32 const lost = event.Type == ReactionType::Misled ? MisledMs(event.DrawMs, bot.Types.WrongShare) : 0;
+            uint32 const low = event.CostMs + lost + (event.Behind ? PARAMS.BehindMinMs : 0) +
+                               (event.Switched ? PARAMS.SwitchMinMs : 0);
+            uint32 const high = event.CostMs + lost + (event.Behind ? PARAMS.BehindMaxMs : 0) +
+                                (event.Switched ? PARAMS.SwitchMaxMs : 0);
             uint32 const moved = due - bare + saved;
             wrong += moved < low || moved > high;
         }
@@ -1203,6 +1234,7 @@ int main()
         RunEndedBar();
         RunPrices();
         RunAdditions();
+        RunExpectation();
         RunIdentity();
         RunLooks();
         RunFirstLook();

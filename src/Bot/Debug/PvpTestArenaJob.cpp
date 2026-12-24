@@ -718,7 +718,7 @@ void PvpTestArenaJob::CaptureRoster()
                 if (uint8 const skill = forced.Skill() ? forced.Skill() : botAI->GetPvpSkill())
                     bot.Skill = skill;
 
-                bot.CopyOf = botAI->GetTactics().GetAttributeTemplate();
+                bot.CopyOf = botAI->GetBotSkill().GetAttributeTemplate();
                 botAI->SetPvpTestCounting(true);
             }
 
@@ -1159,7 +1159,7 @@ bool PvpTestArenaJob::ApplyCopies(std::string& error)
             Player* player = ObjectAccessor::FindConnectedPlayer(side->Members[index]);
             PlayerbotAI* botAI = player ? GET_PLAYERBOT_AI(player) : nullptr;
             // Already this template's copy only when the online AI says so too (not a record a logout left behind)
-            if (guid == templateGuid || (botAI && botAI->GetTactics().GetAttributeTemplate() == templateGuid &&
+            if (guid == templateGuid || (botAI && botAI->GetBotSkill().GetAttributeTemplate() == templateGuid &&
                                          copies.TemplateOf(guid) == templateGuid))
                 continue;
 

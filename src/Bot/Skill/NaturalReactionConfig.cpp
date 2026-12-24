@@ -105,9 +105,11 @@ constexpr std::array<ThinkRow, 8> ThinkRows = {{
     {"PatienceWaitMsAt100", &ReactionThinkParams::PatienceWaitMsAt100, 0, MaxMs},
 }};
 
-constexpr std::array<AnticipateRow, 2> AnticipateRows = {{
+constexpr std::array<AnticipateRow, 4> AnticipateRows = {{
     {"ShareAtSkill1", &ReactionAnticipateParams::ShareAt1, 0.0f, 0.95f},
     {"ShareAtSkill99", &ReactionAnticipateParams::ShareAt99, 0.0f, 0.95f},
+    {"WrongShareAtSkill1", &ReactionAnticipateParams::WrongShareAt1, 0.0f, 2.0f},
+    {"WrongShareAtSkill99", &ReactionAnticipateParams::WrongShareAt99, 0.0f, 2.0f},
 }};
 
 constexpr std::array<ReevalRow, 4> ReevalRows = {{

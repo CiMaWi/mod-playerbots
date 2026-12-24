@@ -532,7 +532,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(ReactionLoadFamily, 7, "Reaction load");
         visit(ReactionEaseFamily, 9, "Reaction ease");
         visit(ReactionThinkFamily, 8, "Reaction think");
-        visit(ReactionAnticipateFamily, 2, "Reaction anticipate");
+        visit(ReactionAnticipateFamily, 4, "Reaction anticipate");
         visit(ReactionReevalFamily, 4, "Reaction reeval");
         visit(ReactionMemoryFamily, 2, "Reaction memory");
         visit(NaturalFacingFamily, 22, "Natural facing");

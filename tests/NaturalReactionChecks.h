@@ -249,10 +249,13 @@ void RunReactionChecks(Check&& check, Say&& say, ReactionParams const& params, f
         for (uint32 cast = 0; cast < casts; ++cast)
         {
             uint32 const end = clock + 2000;
-            memoryOk = memoryOk && memory.Predicts(7, 100, end, tolerance) == (cast > 0);
+            memoryOk = memoryOk && memory.Expects(7, 100, end, tolerance) ==
+                                       (cast > 0 ? ReactionExpects::This : ReactionExpects::Nothing);
             memory.NoteCast(7, 100, end, clock, tolerance);
             memory.NoteCast(7, 100, end, clock + 100, tolerance);
-            memoryOk = memoryOk && memory.Predicts(7, 100, end, tolerance) == (cast > 0) &&
+            memoryOk = memoryOk &&
+                       memory.Expects(7, 100, end, tolerance) ==
+                           (cast > 0 ? ReactionExpects::This : ReactionExpects::Nothing) &&
                        (memory.FakeRate(7, params.Memory.MinCasts) == 0.0f) ==
                            (cast + 1 < params.Memory.MinCasts || cancels == 0);
             if (cast % 3 == 0)
@@ -290,7 +293,7 @@ void RunReactionChecks(Check&& check, Say&& say, ReactionParams const& params, f
         memory.NoteCast(9, 300, clock + 2300, clock + 300, tolerance);
         OpponentMemorySlot const* switched = memory.Find(9);
         memoryOk = memoryOk && switched && switched->CastsSeen == 2 && switched->CancelsSeen == 1 &&
-                   !memory.Predicts(9, 300, clock + 2300, tolerance);
+                   memory.Expects(9, 300, clock + 2300, tolerance) == ReactionExpects::Other;
         for (uint32 enemy = 1; enemy < OPPONENT_MEMORY_SLOTS; ++enemy)
             memory.NoteCast(1000 + enemy, 100, clock + 5000, clock + 1000 + enemy, tolerance);
 

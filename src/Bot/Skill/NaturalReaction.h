@@ -50,6 +50,7 @@ struct ReactionTypeState
     uint32 ThinkDeepPercent = 0;
     uint32 PatienceWaitMs = 0;
     float AnticipateShare = 0.0f;
+    float WrongShare = 0.0f;
 };
 
 // The attributes the prices come from (abilities 1-99, the Patience trait 0-100)
@@ -175,6 +176,8 @@ inline ReactionTypeState ComputeReactionTypeState(ReactionParams const& params, 
         (static_cast<float>(params.Think.PatienceWaitMsAt100) - params.Think.PatienceWaitMsAt0) * patience + 0.5f);
     state.AnticipateShare =
         std::clamp(at(params.Anticipate.ShareAt1, params.Anticipate.ShareAt99, inputs.Foresight), 0.0f, 0.95f);
+    state.WrongShare =
+        std::max(at(params.Anticipate.WrongShareAt1, params.Anticipate.WrongShareAt99, inputs.Foresight), 0.0f);
     return state;
 }
 
@@ -258,6 +261,12 @@ inline uint32 AnticipatedMs(uint32 drawMs, float share, uint32 minMs)
 
     uint32 const shortened = static_cast<uint32>(static_cast<float>(drawMs) * (1.0f - share) + 0.5f);
     return std::min(drawMs, std::max(minMs, shortened));
+}
+
+// What a draw takes longer when the bot expected something else
+inline uint32 MisledMs(uint32 drawMs, float share)
+{
+    return static_cast<uint32>(static_cast<float>(drawMs) * share + 0.5f);
 }
 
 // The hash of an enemy cast for the Interrupt tactic's deep check: guid, category and start time
@@ -458,17 +467,20 @@ struct OpponentMemory
         CloseCast(Slots[index], nowMs, toleranceMs, interrupted);
     }
 
-    // The enemy's cast of spellId (its bar ending at endMs) was predicted: it cast the same spell the time before.
+    // What the bot expected before the enemy's cast of spellId (its bar ending at endMs): the spell of the cast before.
     // The cast in view counts as this one, so asking before or after noting it gives the same answer.
-    bool Predicts(uint32 guid, uint32 spellId, uint32 endMs, uint32 toleranceMs) const
+    ReactionExpects Expects(uint32 guid, uint32 spellId, uint32 endMs, uint32 toleranceMs) const
     {
         OpponentMemorySlot const* slot = Find(guid);
         if (!slot || spellId == 0)
-            return false;
+            return ReactionExpects::Nothing;
 
         bool const inView =
             slot->ViewEndMs != 0 && slot->SpellId == spellId && SameEnd(slot->ViewEndMs, endMs, toleranceMs);
-        return (inView ? slot->PrevSpellId : slot->SpellId) == spellId;
+        uint32 const expected = inView ? slot->PrevSpellId : slot->SpellId;
+        return expected == 0         ? ReactionExpects::Nothing
+               : expected == spellId ? ReactionExpects::This
+                                     : ReactionExpects::Other;
     }
 
     // Cancels seen per casts seen, from minCasts casts on (0 before)
