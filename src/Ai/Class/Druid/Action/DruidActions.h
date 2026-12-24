@@ -173,6 +173,7 @@ public:
     CastStarfallAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "starfall") {}
 
     bool isUseful() override;
+    ActionThreatType getThreatType() override { return ActionThreatType::Aoe; }
 };
 
 class CastHurricaneAction : public CastSpellAction
@@ -291,22 +292,29 @@ public:
     CastBarkskinAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "barkskin") {}
 };
 
+// KE5a: one action, its target the receiver rule's pick (a healer low on mana, else the druid)
 class CastInnervateAction : public CastSpellAction
 {
 public:
     CastInnervateAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "innervate") {}
 
-    std::string const GetTargetName() override { return "self target"; }
-};
-
-class CastInnervateOnHealerAction : public CastSpellAction
-{
-public:
-    CastInnervateOnHealerAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "innervate") {}
-
-    std::string const GetTargetName() override { return "healer low mana"; }
+    std::string const GetTargetName() override { return "innervate target"; }
     bool isPossible() override;
     std::vector<NextAction> getPrerequisites() override;
+};
+
+// The druid before a drink: Innervate on itself, out of its form first, since the rest runs no prerequisites
+class DruidManaToolAction : public ManaToolAction
+{
+public:
+    DruidManaToolAction(PlayerbotAI* botAI) : ManaToolAction(botAI, "innervate") {}
+
+    // Innervate: 225 % of base mana (spell_dru_innervate)
+    uint32 Gain() const override { return CalculatePct(bot->GetCreatePowers(POWER_MANA), 225); }
+    bool Holds() const override { return false; }  // the bot drinks while it runs
+    bool HealerFirst() override;
+    bool isPossible() override;
+    bool Execute(Event event) override;
 };
 
 class CastTranquilityAction : public CastAoeHealSpellAction
@@ -348,13 +356,18 @@ public:
 class CastPartyNourishAction : public HealPartyMemberAction
 {
 public:
-    CastPartyNourishAction(PlayerbotAI* botAI) : HealPartyMemberAction(botAI, "nourish", 25.0f, HealingManaEfficiency::LOW) {}
+    CastPartyNourishAction(PlayerbotAI* botAI)
+        : HealPartyMemberAction(botAI, "nourish", 25.0f, HealingManaEfficiency::LOW)
+    {
+    }
 };
 
 class CastDruidRemoveCurseOnPartyAction : public CurePartyMemberAction
 {
 public:
-    CastDruidRemoveCurseOnPartyAction(PlayerbotAI* botAI) : CurePartyMemberAction(botAI, "remove curse", DISPEL_CURSE) {}
+    CastDruidRemoveCurseOnPartyAction(PlayerbotAI* botAI) : CurePartyMemberAction(botAI, "remove curse", DISPEL_CURSE)
+    {
+    }
 
     bool isUseful() override;
     std::vector<NextAction> getPrerequisites() override;
@@ -363,15 +376,15 @@ public:
 class CastInsectSwarmOnAttackerAction : public CastDebuffSpellOnAttackerAction
 {
 public:
-    CastInsectSwarmOnAttackerAction(PlayerbotAI* botAI) : CastDebuffSpellOnAttackerAction(botAI, "insect swarm", true, 0.0f) {}
-    bool isUseful() override { return CastAuraSpellAction::isUseful(); }
+    CastInsectSwarmOnAttackerAction(PlayerbotAI* botAI) : CastDebuffSpellOnAttackerAction(botAI, "insect swarm", true)
+    {
+    }
 };
 
 class CastMoonfireOnAttackerAction : public CastDebuffSpellOnAttackerAction
 {
 public:
-    CastMoonfireOnAttackerAction(PlayerbotAI* botAI) : CastDebuffSpellOnAttackerAction(botAI, "moonfire", true, 0.0f) {}
-    bool isUseful() override { return CastAuraSpellAction::isUseful(); }
+    CastMoonfireOnAttackerAction(PlayerbotAI* botAI) : CastDebuffSpellOnAttackerAction(botAI, "moonfire", true) {}
 };
 
 class CastEnrageAction : public CastBuffSpellAction
@@ -403,7 +416,9 @@ class BlanketHotTargetValue : public CalculatedValue<ObjectGuid>, public Qualifi
 {
 public:
     BlanketHotTargetValue(PlayerbotAI* botAI)
-        : CalculatedValue<ObjectGuid>(botAI, "blanket hot target", BLANKET_TARGET_CACHE_MS) {}
+        : CalculatedValue<ObjectGuid>(botAI, "blanket hot target", BLANKET_TARGET_CACHE_MS)
+    {
+    }
 
 protected:
     ObjectGuid Calculate() override;

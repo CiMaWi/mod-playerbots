@@ -64,10 +64,10 @@ std::string ColourWrite(uint32 guid, Colour const& colour)
         guid, Escaped(colour.Text), static_cast<uint32>(colour.Version));
 }
 
-// The bot's row of the event: its score; nullopt for none
-std::optional<uint8> RowScore(uint32 guid, uint32 eventId)
+// The event's score among the bot's rows; nullopt for none
+std::optional<uint8> ScoreOf(std::vector<RecordRules::Row> const& rows, uint32 eventId)
 {
-    for (RecordRules::Row const& row : BotRecordMgr::Instance().Rows(guid))
+    for (RecordRules::Row const& row : rows)
         if (row.EventId == eventId)
             return row.Score;
     return std::nullopt;
@@ -157,9 +157,18 @@ std::vector<Statement> BotPastMgr::Statements(uint32 guid)
 
 std::vector<Colour> BotPastMgr::Colours(uint32 guid)
 {
-    std::lock_guard<std::mutex> guard(_lock);
-    auto const found = _book.Colours.find(guid);
-    return found == _book.Colours.end() ? std::vector<Colour>() : found->second;
+    std::vector<Colour> colours;
+    {
+        std::lock_guard<std::mutex> guard(_lock);
+        auto const found = _book.Colours.find(guid);
+        if (found != _book.Colours.end())
+            colours = found->second;
+    }
+
+    if (!colours.empty())
+        PastRules::DropGoneColours(colours, BotRecordMgr::Instance().Rows(guid));
+
+    return colours;
 }
 
 uint32 BotPastMgr::MaxSharedId()
@@ -206,13 +215,22 @@ Refusal BotPastMgr::Revise(uint32 guid, uint8 ordinal, uint8 version, std::strin
 Refusal BotPastMgr::SetColour(uint32 guid, Colour colour)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("BotPastMgr::SetColour");
-    std::optional<uint8> const score = RowScore(guid, colour.EventId);
+    std::vector<RecordRules::Row> const rows = BotRecordMgr::Instance().Rows(guid);
+    std::optional<uint8> const score = ScoreOf(rows, colour.EventId);
     std::string const write = ColourWrite(guid, colour);
+    std::vector<uint32> gone;
     Refusal refusal = Refusal::None;
     {
         std::lock_guard<std::mutex> guard(_lock);
-        refusal = PastRules::SetColour(_book.Colours[guid], std::move(colour), score);
+        std::vector<Colour>& colours = _book.Colours[guid];
+        // Only beside a row of this event: an unloaded record would else drop every line
+        if (score)
+            gone = PastRules::DropGoneColours(colours, rows);
+        refusal = PastRules::SetColour(colours, std::move(colour), score);
     }
+    for (uint32 const eventId : gone)
+        PlayerbotsDatabase.Execute(
+            Acore::StringFormat("DELETE FROM playerbots_bot_colour WHERE guid = {} AND event_id = {}", guid, eventId));
     if (refusal == Refusal::None)
         PlayerbotsDatabase.Execute(write);
     return refusal;

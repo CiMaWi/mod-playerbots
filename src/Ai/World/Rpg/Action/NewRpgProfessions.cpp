@@ -64,6 +64,8 @@ namespace NewRpgInternal
 // funded share pays it. Every spell passes MayLearn (WR.11) and the factory's test of what a bot may learn from a
 // trainer; the core's own CanTeachSpell runs before the teach and reads it back. One ProfessionVisit event (what the
 // stop paid, in copper) and one profession decision row per need, its value in copper
+// A spell behind a specialisation the bot lacks says so (`specialisation`): the path plans none (WPC.36), so the night
+// check trainer_refused_specialisation expects no such row
 void LearnAtProfessionTrainer(PlayerbotAI* botAI, Creature* creature)
 {
     using Professions::Choice;
@@ -92,9 +94,9 @@ void LearnAtProfessionTrainer(PlayerbotAI* botAI, Creature* creature)
                                   : need.step == UpkeepNeeds::ProfessionStep::Recipe ? Choice::Recipe
                                                                                      : Choice::Learn;
             uint32 const price = UpkeepNeeds::TrainerPrice(spell->MoneyCost, discount);
-            WorldLogFormat::Alternatives const weighed = {{"price", static_cast<float>(price)},
-                                                          {"funded", static_cast<float>(need.funded)},
-                                                          {"gold", static_cast<float>(bot->GetMoney())}};
+            WorldLogFormat::Alternatives weighed = {{"price", static_cast<float>(price)},
+                                                    {"funded", static_cast<float>(need.funded)},
+                                                    {"gold", static_cast<float>(bot->GetMoney())}};
             Reason skip = Reason::GoldShort;
             if (!UpkeepNeeds::MayLearn(spell->SpellId) ||
                 !PlayerbotFactory::IsTrainerSpellAllowedForBot(bot, trainer, spell))
@@ -119,6 +121,9 @@ void LearnAtProfessionTrainer(PlayerbotAI* botAI, Creature* creature)
                 }
                 skip = Reason::Access;  // taught but the core still offers it: the teach did not take
             }
+            for (uint32 const ability : spell->ReqAbility)
+                if (Recipes::SpecialisationRuleOf(ability) && !bot->HasSpell(ability))
+                    weighed.Add({"specialisation", static_cast<float>(ability)});
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession, Professions::ChoiceWord(Choice::Skip),
                                Professions::ReasonWord(skip), static_cast<float>(price), weighed, spell->SpellId);
         }
@@ -319,7 +324,8 @@ void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const
         return;
 
     // The chosen stretch's line when it is a crafter's that lags its reference (the session's own test), and its next
-    // craft that gives a point; none leaves the recipe 0 (no_recipe)
+    // craft that gives a point; none leaves the recipe 0 (no_recipe). A craft cast once per wait is no run of casts
+    // (WPC42): the stop makes it from the queue
     SkillPath::Stretch const& stretch = path->weighed[path->chosen];
     auto const state =
         std::find_if(path->session.begin(), path->session.end(),
@@ -328,8 +334,14 @@ void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const
         return;
     uint32 const value = bot->GetSkillValue(stretch.skill);
     line.LagPoints = SessionRules::Lag(state->reference, value);
-    auto const next = std::find_if(stretch.steps.begin(), stretch.steps.end(), [value](SkillPath::PathStep const& step)
-                                   { return step.kind == SkillPath::StepKind::Craft && step.to > value; });
+    auto const next = std::find_if(stretch.steps.begin(), stretch.steps.end(),
+                                   [value, &index](SkillPath::PathStep const& step)
+                                   {
+                                       if (step.kind != SkillPath::StepKind::Craft || step.to <= value)
+                                           return false;
+                                       Recipes::Recipe const* made = index->RecipeOf(step.id);
+                                       return !made || !Recipes::Waits(*made);
+                                   });
     Recipes::Recipe const* recipe = next != stretch.steps.end() ? index->RecipeOf(next->id) : nullptr;
     if (!line.LagPoints || !recipe)
         return;

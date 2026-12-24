@@ -77,7 +77,7 @@ inline constexpr auto ManaRows =
                spec::Recover("use mana citrine", ManaTier::High).Requires(spec::Knows("conjure mana gem")),
                spec::Recover("use mana jade", ManaTier::High).Requires(spec::Knows("conjure mana gem")),
                spec::Recover("use mana agate", ManaTier::High).Requires(spec::Knows("conjure mana gem")),
-               spec::Recover("evocation", ManaTier::Low));
+               spec::Recover("evocation", ManaTier::Medium));
 
 // The hold: Polymorph on the hold's target
 inline constexpr auto CcRow = spec::Rows(spec::Control("polymorph"));

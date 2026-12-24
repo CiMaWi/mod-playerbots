@@ -41,6 +41,7 @@
 #include "ObjectMgr.h"
 #include "PlannerBotState.h"
 #include "PlannerIndexViews.h"
+#include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -320,6 +321,7 @@ void MirrorQuests(Player* watcher, Player* bot, bool whole)
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
     Planner::QuestFields::Pricing pricing;
     pricing.level = static_cast<std::uint8_t>(bot->GetLevel());
+    pricing.craftQuest = Planner::CraftQuestOf(bot);
     for (uint16 slot = 0; slot < bot->GetQuestLogSize(); ++slot)
     {
         uint32 const quest = bot->GetQuestSlotQuestId(slot);
@@ -711,6 +713,8 @@ WatchWords::Names NamesOf(WatchWords::Row const& row, Player* bot)
         case Kind::Fight:
             if (row.choice == WatchWords::ATTACKED)
                 names.who = CreatureName(entry);
+            else if (row.choice == "pass")
+                names.who = CreatureName(row.ref);
             else if (row.choice == WatchWords::ATTACKED_PLAYER)
                 names.who = PlayerName(row.ref);
             else if (row.choice == WatchWords::DANGER)

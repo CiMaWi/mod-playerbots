@@ -42,6 +42,7 @@
 #include "GenericTriggers.h"
 #include "GroupClaimsBot.h"
 #include "ItemUsable.h"
+#include "LifeRules.h"
 #include "Live.h"
 #include "Log.h"
 #include "MemberRowRules.h"
@@ -64,6 +65,7 @@
 #include "SpellMgr.h"
 #include "Strategy.h"
 #include "SurvivalPick.h"
+#include "TankTargetValue.h"
 #include "TargetValue.h"
 #include "TestConstraints.h"
 #include "ThreatStrategy.h"
@@ -111,6 +113,10 @@ static_assert(static_cast<uint32>(CastAtMeRowRules::StopAura::ReflectSpells) == 
 static_assert(static_cast<uint32>(CastAtMeRowRules::StopAura::SchoolAbsorb) == SPELL_AURA_SCHOOL_ABSORB);
 static_assert(static_cast<uint32>(CastAtMeRowRules::StopAura::ReflectSpellsSchool) == SPELL_AURA_REFLECT_SPELLS_SCHOOL);
 static_assert(CastAtMeRowRules::MAGIC_SCHOOLS == SPELL_SCHOOL_MASK_MAGIC);
+// TankTargetRules.h is pure too; its effect numbers are the core's
+static_assert(TankTargetRules::EFFECT_APPLY_AURA == SPELL_EFFECT_APPLY_AURA);
+static_assert(TankTargetRules::EFFECT_ATTACK_ME == SPELL_EFFECT_ATTACK_ME);
+static_assert(TankTargetRules::AURA_MOD_TAUNT == SPELL_AURA_MOD_TAUNT);
 
 namespace
 {
@@ -663,7 +669,10 @@ private:
 class TauntTrigger : public LoseAggroTrigger
 {
 public:
-    TauntTrigger(PlayerbotAI* botAI) : LoseAggroTrigger(botAI) {}
+    TauntTrigger(PlayerbotAI* botAI, std::string const& spell) : LoseAggroTrigger(botAI)
+    {
+        spellId = botAI->GetAiObjectContext()->GetValue<uint32>("spell id", spell);
+    }
 
     bool IsActive() override
     {
@@ -672,9 +681,28 @@ public:
         Unit* const target = context->GetValue<Unit*>("current target")->Get();
         if (!target)
             return true;
+        // A spell that only taunts needs somebody to take the enemy off (class combat KE3b)
+        Unit* const victim =
+            target->CanHaveThreatList() ? target->GetThreatMgr().GetCurrentVictim() : target->GetVictim();
+        if (!victim && OnlyTaunts(spellId->Get()))
+            return false;
         GroupClaims::Key const key = GroupClaims::UnitKey(GroupClaims::Kind::Taunt, target->GetGUID().GetRawValue());
         return !GroupClaims::SeenKey(botAI, key);
     }
+
+private:
+    static bool OnlyTaunts(uint32 id)
+    {
+        SpellInfo const* const info = sSpellMgr->GetSpellInfo(id);
+        if (!info)
+            return false;
+        std::array<TankTargetRules::SpellEffect, MAX_SPELL_EFFECTS> effects;
+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+            effects[i] = {info->Effects[i].Effect, static_cast<uint32>(info->Effects[i].ApplyAuraName)};
+        return TankTargetRules::OnlyTaunts(id, effects);
+    }
+
+    Value<uint32>* spellId;
 };
 
 AreaRules::Point PointOf(WorldObject const* object)
@@ -696,17 +724,38 @@ public:
         spellId = context->GetValue<uint32>("spell id", spell);
         attackers = context->GetValue<GuidVector>("attackers");
         currentTarget = context->GetValue<Unit*>("current target");
+        groupDps = context->GetValue<float>("estimated group dps");
     }
 
     bool IsActive() override
     {
         uint32 const id = spellId->Get();
-        if (!id)
+        if (!id || !Due(id))
             return false;
+        // The action reads it instead of asking its present target (CastSpellAction::AreaCounted)
+        if (asksNoTarget)
+            counted->Set(getMSTime());
+        return true;
+    }
+
+private:
+    bool Due(uint32 id)
+    {
         if (id != shapeId)
         {
             shapeId = id;
-            shape = AreaShapeOf(bot, sSpellMgr->GetSpellInfo(id));
+            SpellInfo const* const info = sSpellMgr->GetSpellInfo(id);
+            shape = AreaShapeOf(bot, info);
+            taunt = info && info->HasAura(SPELL_AURA_MOD_TAUNT);
+            asksNoTarget = info && AreaRules::RowAsksNoTarget(centre == spec::Centre::Self, shape.kind,
+                                                              info->HasEffect(SPELL_EFFECT_APPLY_AURA),
+                                                              info->RecoveryTime || info->CategoryRecoveryTime);
+            counted = asksNoTarget ? static_cast<ManualSetValue<uint32>*>(botAI->GetAiObjectContext()->GetValue<uint32>(
+                                         "area counted", static_cast<int32>(id)))
+                                   : nullptr;
+            channelS = info && info->IsChanneled() && info->GetDuration() > 0
+                           ? static_cast<float>(info->GetDuration()) / IN_MILLISECONDS
+                           : 0.0f;
             ground = centre == spec::Centre::Ground
                          ? botAI->GetAiObjectContext()->GetValue<ObjectGuid>("area ground", static_cast<int32>(id))
                          : nullptr;
@@ -724,16 +773,29 @@ public:
         GuidVector const& enemies = attackers->RefGet();
         exclusions = GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::Aoe);
         AreaRules::Tally tally;
+        // A channel's pack (class-combat-3 KE1b): the counted enemies' health, and whether a player is among them
+        float packHealth = 0.0f;
+        bool player = false;
         for (ObjectGuid const guid : enemies)
         {
             Unit* const unit = botAI->GetUnit(guid);
             if (!unit || !unit->IsAlive())
                 continue;
             bool const in = AreaRules::Contains(area, PointOf(unit), unit->GetObjectSize(), unit->GetBoundaryRadius());
-            AreaRules::AddEnemy(tally, in, in && exclusions.count(guid),
-                                in && CombatTarget::BreakableControl(botAI, unit));
+            // A taunt's row counts the lost enemies alone (class combat KE3b)
+            TankTargetRules::Victim const victim =
+                in && taunt ? TankVictimOf(bot, unit) : TankTargetRules::Victim::None;
+            bool const excluded = in && (exclusions.count(guid) || TankTargetRules::Uncounted(taunt, victim));
+            AreaRules::AddEnemy(tally, in, excluded, in && CombatTarget::BreakableControl(botAI, unit));
+            if (channelS > 0.0f && in && !excluded)
+            {
+                packHealth += static_cast<float>(unit->GetHealth());
+                player = player || unit->IsCharmedOwnedByPlayerOrPlayer();
+            }
         }
-        return AreaRules::Live(shape, tally, count, tally.controlled && AttackersValue::FreeEnemy(botAI));
+        if (!AreaRules::Live(shape, tally, count, tally.controlled && AttackersValue::FreeEnemy(botAI)))
+            return false;
+        return channelS <= 0.0f || LifeRules::ChannelWorth(packHealth, groupDps->Get(), channelS, player);
     }
 
 private:
@@ -776,8 +838,14 @@ private:
     Value<GuidVector>* attackers = nullptr;
     Value<Unit*>* currentTarget = nullptr;
     Value<ObjectGuid>* ground = nullptr;
+    Value<float>* groupDps = nullptr;
     uint32 shapeId = 0;
     AreaRules::Shape shape;
+    float channelS = 0.0f;  // the spell's channel time, 0 for no channel
+    bool taunt = false;     // the spell has a taunt aura
+    // The action then asks its present target nothing (RowAsksNoTarget): the row notes when it counted
+    bool asksNoTarget = false;
+    ManualSetValue<uint32>* counted = nullptr;
     GuidSet exclusions;
 };
 
@@ -861,12 +929,9 @@ private:
         float const physicalShare = Survival::PhysicalShare(botAI, bot);
         if (!AnswerRules::Fits(tool, physicalShare))
             return false;
-        if (!DefensiveRules::Due(facts, big,
-                                 [this, physicalShare]()
-                                 {
-                                     return OtherBigRuns() ||
-                                            Survival::Protected(bot, physicalShare) >= AnswerRules::STRONG_SHARE;
-                                 }))
+        if (!DefensiveRules::Due(
+                facts, big, [this, physicalShare]()
+                { return OtherBigRuns() || Survival::Protected(bot, physicalShare) >= AnswerRules::STRONG_SHARE; }))
             return false;
         if (!AnswerRules::ORDER_ON)
             return true;
@@ -1124,6 +1189,11 @@ private:
 
 namespace KindRule
 {
+std::unique_ptr<Trigger> Area(PlayerbotAI* botAI, std::string const& spell, spec::Centre centre, uint32 count)
+{
+    return std::make_unique<AreaRowTrigger>(botAI, spell, centre, count);
+}
+
 Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, std::string const& cast)
 {
     Rule rule;
@@ -1159,7 +1229,7 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, st
                 owned(new TargetAuraDispelTrigger(botAI, spell, dispelType));
             break;
         case spec::Kind::Taunt:
-            owned(new TauntTrigger(botAI));
+            owned(new TauntTrigger(botAI, spell));
             break;
         case spec::Kind::Shed:
             owned(new ThreatShiftTrigger(botAI, spell, false));  // CF.254
@@ -1629,9 +1699,9 @@ bool SpecRowTrigger::DispelYields()
 }
 
 // CF.153: a long heal (2 s or more as the bot casts it, or a channel) is not due while a relieve row of the bot's
-// table is live in this update and the patient can wait (CF.270: the pick's effective tier). The relieve rows are asked
-// last, only when the answer turns on them, through Live (no trace count); their pick is one per update, so asking
-// again is free
+// table is live in this update and the patient can wait (CF.270: the pick's effective tier), or the bot heals itself
+// and a live stun holds its own attacker (OwnStunFirst). The relieve rows are asked last, only when the answer turns on
+// them, through Live (no trace count); their pick is one per update, so asking again is free
 bool SpecRowTrigger::HealYields()
 {
     if (relieveRows.empty() || !healSpellId || !patient)
@@ -1640,13 +1710,36 @@ bool SpecRowTrigger::HealYields()
     if (!info)
         return false;
     bool const longHeal = ControlRules::IsLongHeal(info->CalcCastTime(bot), info->IsChanneled());
+    if (!longHeal)
+        return false;
     patient->Get();
-    if (!ControlRules::HealYields(longHeal, true, HealRules::CanWait(patient->Facts())))
+    bool const canWait = HealRules::CanWait(patient->Facts());
+    bool const selfHeal = row->scope == spec::HealScope::Self;
+    bool const aboveCritical = bot->GetHealthPct() > static_cast<float>(sPlayerbotAIConfig.CriticalHealth);
+    // Without the own stun only a patient who can wait keeps the relieve rows in question
+    if (!canWait && !ControlRules::OwnStunFirst(bot->GetLevel(), selfHeal, true, aboveCritical))
         return false;
     for (SpecRowTrigger* const relieve : relieveRows)
-        if (relieve->Live())
+    {
+        if (!relieve->Live())
+            continue;
+        bool const ownStun =
+            ControlRules::OwnStunFirst(bot->GetLevel(), selfHeal, relieve->StunsAtBot(), aboveCritical);
+        if (ControlRules::HealYields(longHeal, true, canWait, ownStun))
             return true;
+    }
     return false;
+}
+
+// The row is a relieve row whose pick is a stun at an attacker of the bot
+bool SpecRowTrigger::StunsAtBot()
+{
+    RelieveTargetTrigger* const relieve = dynamic_cast<RelieveTargetTrigger*>(rule.owned.get());
+    RelieveTargetValue* const pick = relieve ? dynamic_cast<RelieveTargetValue*>(relieve->GetTargetValue()) : nullptr;
+    if (!pick)
+        return false;
+    pick->Get();
+    return pick->StunsAtBot();
 }
 
 bool SpecRowTrigger::TermHolds(spec::Term const& term, uint32 now)

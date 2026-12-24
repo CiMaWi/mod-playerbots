@@ -73,8 +73,10 @@ public:
         creators["second opening"] = &RogueTriggerFactoryInternal::second_opening;
         creators["target dies before next point"] = &RogueTriggerFactoryInternal::target_dies_before_next_point;
         creators["rupture for hunger"] = &RogueTriggerFactoryInternal::rupture_for_hunger;
+        creators["target lives for rupture"] = &RogueTriggerFactoryInternal::target_lives_for_rupture;
         creators["kick on enemy healer"] = &RogueTriggerFactoryInternal::kick_on_enemy_healer;
         creators["unstealth"] = &RogueTriggerFactoryInternal::unstealth;
+        creators["knives not due"] = &RogueTriggerFactoryInternal::knives_not_due;
     }
 
 private:
@@ -88,8 +90,10 @@ private:
         return new ComboFinishTrigger(botAI, {"mutilate", "hemorrhage", "sinister strike"});
     }
     static Trigger* rupture_for_hunger(PlayerbotAI* botAI) { return new RuptureForHungerTrigger(botAI); }
+    static Trigger* target_lives_for_rupture(PlayerbotAI* botAI) { return new RuptureLifeTrigger(botAI); }
     static Trigger* kick_on_enemy_healer(PlayerbotAI* botAI) { return new KickInterruptEnemyHealerSpellTrigger(botAI); }
     static Trigger* unstealth(PlayerbotAI* botAI) { return new UnstealthTrigger(botAI); }
+    static Trigger* knives_not_due(PlayerbotAI* botAI) { return new KnivesNotDueTrigger(botAI); }
 };
 
 class RogueAiObjectContextInternal : public NamedObjectContext<Action>

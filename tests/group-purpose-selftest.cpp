@@ -200,6 +200,34 @@ void BookRules()
               book.ByAsker(35)->state == State::Ready && book.Holds(),
           "the group keeps its purpose under its new asker, the old one is free");
     Check(book.Reseat(35, 34) && book.ByGroup(43)->asker == 34, "and back");
+
+    // Groups-3 GC13: the person's word lives with the dungeon: it moves with the purpose and ends with it
+    Book words;
+    Purpose company;
+    company.asker = 70;
+    company.group = 80;
+    company.kind = Kind::Company;
+    company.origin = Kind::Questing;
+    company.state = State::Ready;
+    Check(words.Set(company, 1000) == Book::Result::Ok && !words.SetWord(70, 5) && !words.SetWord(99, 5),
+          "a company keeps no word, nor does nobody");
+    Purpose dungeon;
+    dungeon.asker = 71;
+    dungeon.kind = Kind::Dungeon;
+    dungeon.target = 12;
+    dungeon.deadline = 2000;
+    dungeon.word = 7;
+    Check(words.WalkIn(70, dungeon, 1000) && !words.ByAsker(71)->word, "a dungeon begins with nothing said");
+    Check(words.SetWord(71, 5) && words.Reseat(71, 72) && words.ByAsker(72)->word == 5, "the word passes on");
+    Purpose questing = company;
+    questing.asker = 73;
+    questing.group = 81;
+    questing.kind = Kind::Questing;
+    questing.origin = Kind::Meet;
+    dungeon.asker = 73;
+    Check(words.Set(questing, 1000) == Book::Result::Ok && words.Reopen(73, dungeon, 1000) && words.SetWord(73, 4) &&
+              words.Return(73) && !words.ByAsker(73)->word,
+          "a group back to questing has forgotten it");
     Check(book.End(30, DisbandReason(Kind::Questing)) && book.End(34, EndReason::Cancelled) && book.Size() == 1 &&
               book.Holds(),
           "Questing ends like any purpose");
@@ -418,8 +446,8 @@ void FinderRules()
     Check(FinderRoles({R::Damage, R::Damage, R::Damage, R::Damage, R::Healer}) ==
               std::vector<R>({R::Damage, R::Damage, R::Damage, R::Tank, R::Healer}),
           "a fourth damage dealer takes the free tank slot");
-    Check(FinderRoles({R::Healer, R::Healer, R::Healer}) == std::vector<R>({R::Healer, R::Tank, R::Damage}),
-          "a smaller party fills tank, then damage");
+    Check(FinderRoles({R::Healer, R::Healer, R::Healer}) == std::vector<R>({R::Healer, R::Damage, R::Damage}),
+          "a smaller party names no tank it does not have");
     std::vector<R> const all = FinderRoles({R::Tank, R::Tank, R::Tank, R::Tank, R::Tank});
     int tanks = 0;
     int healers = 0;
@@ -430,6 +458,35 @@ void FinderRules()
     }
     Check(tanks == 1 && healers == 1 && all.size() == 5, "five tanks: one tank, one healer, three damage");
     Check(FinderRoles({}).empty(), "no member, no roles");
+
+    // Groups-3 GC12: a person's choice stands, the bots take the seats left
+    uint8_t const tank = FinderBit(R::Tank);
+    uint8_t const healer = FinderBit(R::Healer);
+    uint8_t const damage = FinderBit(R::Damage);
+    std::vector<R> const four = {R::Tank, R::Healer, R::Damage, R::Damage};
+    Check(PartyRoles({tank}, four) == std::vector<R>({R::Damage, R::Healer, R::Damage, R::Damage}),
+          "the person tanks: the tank bot deals damage");
+    Check(PartyRoles({healer}, four) == std::vector<R>({R::Tank, R::Damage, R::Damage, R::Damage}),
+          "the person heals: the healer bot deals damage");
+    Check(PartyRoles({damage}, four) == four, "the person deals damage: the bots keep their roles");
+    Check(PartyRoles({static_cast<uint8_t>(tank | damage)}, four) == four,
+          "tank or damage: the one that leaves every bot its own");
+    std::vector<R> const noTank = {R::Healer, R::Damage, R::Damage, R::Damage};
+    Check(PartyRoles({static_cast<uint8_t>(tank | damage)}, noTank) == noTank, "the same choice fills the open seat");
+    Check(PartyRoles({tank, damage}, {R::Tank, R::Healer, R::Damage}) ==
+              std::vector<R>({R::Damage, R::Healer, R::Damage}),
+          "two persons keep both choices");
+    Check(PartyRoles({static_cast<uint8_t>(tank | healer), healer}, {R::Damage, R::Damage, R::Damage}) ==
+              std::vector<R>({R::Damage, R::Damage, R::Damage}),
+          "a choice of two gives way to another person's only one");
+    Check(PartyRoles({tank}, {R::Tank}) == std::vector<R>({R::Damage}) &&
+              PartyRoles({healer}, {R::Healer, R::Damage}) == std::vector<R>({R::Damage, R::Damage}),
+          "fewer than five: a second tank or healer deals damage, the finder seeks the missing role");
+    Check(PartyRoles({tank, tank}, {R::Tank, R::Healer}) == std::vector<R>({R::Tank, R::Healer}),
+          "two persons for one seat fit no party: the bots name their own");
+    for (std::vector<R> const& own :
+         {four, noTank, std::vector<R>({R::Tank, R::Tank, R::Healer, R::Healer, R::Damage})})
+        Check(PartyRoles({}, own) == FinderRoles(own), "bots alone: as before");
 }
 
 // Dungeons WD6b: a set-out party is all in once every member of its group stands in one instance of its dungeon;
@@ -492,6 +549,12 @@ void AllInRules()
               !restarted.RunStarted(2, now + 5000) && !restarted.AllIn(2) && restarted.WaitingToSetOut().empty() &&
               restarted.ByAsker(2)->deadline == now + 900,
           "a restart keeps a started run started, with its saved deadline");
+    // Groups-3 GC19: the run of a party with a person is not saved over a stop
+    Check(restarted.RunStopped(2, now + 7000) && restarted.ByAsker(2)->step == SET_OUT_STEP &&
+              restarted.ByAsker(2)->deadline == now + 7000 && !restarted.RunStopped(2, now + 9000) &&
+              !restarted.RunStopped(9, now + 9000),
+          "a stopped run is back at the set-out step, once, with a deadline of its own");
+    Check(restarted.AllIn(2) && restarted.RunStarted(2, now + 8000), "and it can be started again");
     std::optional<Purpose> const ended = book.End(2, EndReason::Done);
     Check(ended && EndCode(EndReason::Done, ended->step) == 1, "the run's steps are not an end's");
 
@@ -821,6 +884,23 @@ void Grammars()
     Check(!ParseCheck("roles=1/1", badRoles) && !ParseCheck("roles=1/1/x", badRoles) &&
               !ParseCheck("roles=1/1/3/1", badRoles) && !ParseCheck("roles=", badRoles),
           "malformed roles refused");
+
+    // Members together in one instance (groups-3 GC9c): a person counts, one between maps or elsewhere does not
+    CheckWants together;
+    Check(ParseCheck("members=3 inside=34/2", together) && together.inside && together.inside->map == 34 &&
+              together.inside->members == 2,
+          "inside key parsed");
+    std::vector<MemberPlace> places = {{false, true, 34, 7}, {true, true, 34, 7}, {true, true, 0, 0}};
+    Check(CheckGaps(together, 3, nullptr, party, places).empty(), "two of three together");
+    places[1].instance = 8;
+    Check(CheckGaps(together, 3, nullptr, party, places) == "inside 34 want 2 got 1", "two instances are not one");
+    places[1] = {true, false, 34, 7};
+    Check(CheckGaps(together, 3, nullptr, party, places) == "inside 34 want 2 got 1", "one between maps");
+    Check(CheckGaps(together, 3, nullptr, party) == "inside 34 want 2 got 0", "nobody inside");
+    CheckWants badInside;
+    Check(!ParseCheck("inside=34", badInside) && !ParseCheck("inside=x/2", badInside) &&
+              !ParseCheck("inside=34/", badInside),
+          "malformed inside refused");
     Check(SecondsLeft(purpose, 1990) == 10 && SecondsLeft(purpose, 2010) == 0, "seconds left");
 }
 }  // namespace

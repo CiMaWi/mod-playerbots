@@ -258,7 +258,15 @@ void OnEnter(Player* player, Unit* enemy)
         botAI->fightTally.NoteBigReady();
     botAI->fightTally.NoteRank(CombatRecord::RankOf(enemy));
     if (botAI->combatRecord)
+    {
         botAI->combatRecord->NewFight();
+        // before CombatRecord::OnEnter reads the taken total; only at the open, not at a later enter edge
+        if (opens)
+        {
+            std::lock_guard<std::mutex> guard(botAI->combatRecord->lock);
+            botAI->combatRecord->dealt.ClearStale(now);
+        }
+    }
     // casttrace: the state at the pull, and the sample clock starts; a fight that opens outside the combat engine
     if (TestConstraints::CombatTraced(botAI->testConstraints))
     {
@@ -322,6 +330,9 @@ void Write(Player* player, Summary const& fight, char const* outcome)
     EventLog::Emit(player, EventLog::EventType::FightMore, outcome, more, static_cast<int64>(moreAmount));
     EventLog::Emit(player, EventLog::EventType::FightActs, outcome, ActsId(fight),
                    static_cast<int64>(ActsAmount(fight)));
+    if (HasStops(fight))
+        EventLog::Emit(player, EventLog::EventType::FightStops, outcome, StopsId(fight),
+                       static_cast<int64>(StopsAmount(fight)));
 }
 
 bool IsCast(Action* action) { return dynamic_cast<CastSpellAction*>(action) != nullptr; }

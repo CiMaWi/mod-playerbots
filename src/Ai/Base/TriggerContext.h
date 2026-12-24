@@ -82,7 +82,6 @@ public:
         creators["party member low health"] = &TriggerContext::PartyMemberLowHealth;
         creators["party member medium health"] = &TriggerContext::PartyMemberMediumHealth;
         creators["party member almost full health"] = &TriggerContext::PartyMemberAlmostFullHealth;
-        creators["healer low mana"] = &TriggerContext::HealerLowMana;
 
         // the "item fight" strategy triggers, one per need (item use WI15b)
         for (ItemUse::Need const need : ItemUse::FIGHT_NEEDS)
@@ -99,8 +98,6 @@ public:
         { return new GroupPlaceTrigger(botAI, "ritual of souls", ItemUse::GroupObjectKind::Soulwell); };
         creators["fear sleep sap"] = &TriggerContext::fear_sleep_sap;
         creators["poison disease bleed"] = &TriggerContext::poison_disease_bleed;
-
-        creators["protect party member"] = &TriggerContext::protect_party_member;
 
         creators["light rage available"] = &TriggerContext::LightRageAvailable;
         creators["medium rage available"] = &TriggerContext::MediumRageAvailable;
@@ -448,8 +445,6 @@ private:
     {
         return new PartyMemberCriticalHealthTrigger(botAI);
     }
-    static Trigger* HealerLowMana(PlayerbotAI* botAI) { return new HealerLowManaTrigger(botAI); }
-    static Trigger* protect_party_member(PlayerbotAI* botAI) { return new ProtectPartyMemberTrigger(botAI); }
     static Trigger* no_pet(PlayerbotAI* botAI) { return new NoPetTrigger(botAI); }
     static Trigger* has_pet(PlayerbotAI* botAI) { return new HasPetTrigger(botAI); }
     static Trigger* totem_to_strike(PlayerbotAI* botAI) { return new TotemToStrikeTrigger(botAI); }

@@ -30,6 +30,15 @@ class Unit;
 struct GraveyardStruct;
 struct Position;
 
+namespace WalkChoiceRules
+{
+enum class NoPast : std::uint8_t;
+}
+namespace WayRoundRules
+{
+struct Way;
+}
+
 // The bot's picture of the units around it, filled from one grid visit (AwarenessRules.h holds the types and rules).
 // Every call runs on the bot's own map thread, or on the world thread between map updates (console commands)
 namespace Awareness
@@ -184,6 +193,11 @@ std::uint32_t WorthHundredths(PlayerbotAI* botAI);
 // AT61 (§3.13 rule 2): the bot's own seconds for a fight against one creature (AwarenessRules::FightSecondsOf); their
 // start before the store exists
 float FightSeconds(PlayerbotAI* botAI);
+
+// AV4a (awareness-supervised INTERFACE.md §2, AV.25): the share of its maximum health the bot gets back a second while
+// it sits out of combat: its own regeneration and the best food it carries (AwarenessRules::FightPriceOf's pace). A
+// scan of the usable list: once a question, not once a creature. The bot's map thread
+float MealPace(PlayerbotAI* botAI);
 
 // A creature template's rank as awareness's table reads it: its rank, a dungeon boss's flag as Boss (groups and guilds
 // WS3a: the planner's quest gather rates a quest's kill targets by it). Any thread: the template is read only
@@ -390,12 +404,20 @@ AwarenessRules::FleeMoments Moments(PlayerbotAI const* botAI);
 // attack (AS12b, AS.36 tentative), else none; its pets and guardians with pet controls are held passive, the flight's
 // entries go onto the steering layer (Source::Flight) and the fight is marked fled and judged again (`stay`, scope
 // Fled); a `Retreat take` row. False: no open fight, or one fled. Cause Unfightable (the engine rule's leave, CF9e:
-// attackers the bot cannot fight) is not held back by a flight this fight had, nor by the forecast
+// attackers the bot cannot fight) is not held back by a flight this fight had, nor by the forecast. Cause Passing
+// (AV6b) asks the forecast only whether the bot lives, heads on along the route (Store::passAhead) and writes a
+// `decision fight pass` row, `passing` or `refused`; a refused one is an ordinary fight, its answer untouched
 enum class FlightCause : std::uint8_t
 {
-    Lost,        // the fight judgement's leave
-    Unfightable  // the engine rule's leave unfightable
+    Lost,         // the fight judgement's leave
+    Unfightable,  // the engine rule's leave unfightable
+    Passing       // a fight that opened under a run past
 };
+// AV6b (awareness-supervised INTERFACE.md §4): whether the bot may run past the creature on `way`, the route's next
+// yards: no helper of its side near it or the way, and the forecast leaves the health a take keeps (healthEnd, a share
+// of the maximum, set once it is asked). The other conditions are WalkChoiceRules'
+WalkChoiceRules::NoPast JudgeRunPast(PlayerbotAI* botAI, std::uint64_t creatureGuid, WayRoundRules::Way const& way,
+                                     float& healthEnd);
 bool TakeFlight(PlayerbotAI* botAI, FlightCause cause = FlightCause::Lost);
 // LT1b: the bot's place onto its trail (AwarenessRules::KeepOnTrail) at each AI update of a living bot that does not
 // flee, fly or ride a transport, from the first after its login (it makes the bot's store, AU12b). O(1)
@@ -404,7 +426,8 @@ void KeepTrail(PlayerbotAI* botAI);
 // AI's delays and its engine), a dead one too: the chasers
 // read again and the forecast asked (AwarenessRules::FlightNext: died, reset, turned, ground, bound), else the entries
 // renewed on a change or before they lapse; the flight orders no move of its own. An end clears the source, writes its
-// `Retreat` row and gives the held stances back; `ground` gives the target back. O(the bot's combat references)
+// `Retreat` row and gives the held stances back; `ground` gives the target back. A run past that is due
+// (Store::passCreature) is taken here first, ahead of the walk's step and the engine. O(the bot's combat references)
 void OnFlightTick(PlayerbotAI* botAI);
 
 // AS31: the engine's spell hook (the caster's map thread): a fleeing bot's own cast, an item by its spell, is noted

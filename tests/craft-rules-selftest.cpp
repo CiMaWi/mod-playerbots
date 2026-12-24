@@ -107,6 +107,13 @@ void CheckCauses()
     BagState bars = bags;
     bars.items[COPPER_BAR] = 4;
     Check(Check(Bracers(), bars) == Verdict::Castable, "bracers with bars, tool and an anvil");
+    // WPC42: a wait that runs is the first cause, whatever else the cast lacks; the same recipe is cast once it is over
+    RecipeView cooling = Bracers();
+    cooling.cooling = true;
+    Check(Check(cooling, bars) == Verdict::Cooling && Check(cooling, bags) == Verdict::Cooling &&
+              VerdictWord(Verdict::Cooling) == "cooling" && !CastsAllowed(cooling, bars) &&
+              CastsAllowed(Bracers(), bars),
+          "a cooling recipe: no cast, its own word");
     BagState noTool = bars;
     noTool.items.erase(RUNED_ROD_TOOL);
     Check(Check(Bracers(), noTool) == Verdict::NoTool, "a missing tool item");
@@ -340,6 +347,8 @@ void CheckFailedRecord()
                                VisitEnd::Death, VisitEnd::MapChange, VisitEnd::Logout})
         interrupted = interrupted || LeavesRecord(end, 0);
     Check(!interrupted, "record: an interruption leaves none (its craft is offered again)");
+    Check(!LeavesRecord(VisitEnd::Cooling, 0),
+          "record: a cooling end leaves none (its craft is offered once it is over)");
 
     FailedCraft stew;
     stew.spell = BRACERS_SPELL;

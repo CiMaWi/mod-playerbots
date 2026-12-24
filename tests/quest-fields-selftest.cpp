@@ -582,6 +582,57 @@ void Colours()
           "colours: an orange quest counts 0.3 quests; no bot level, one quest (QU38)");
 }
 
+// Profession coverage WPC45a: the quest the skill path chose is worked and handed in as a yellow one at every level;
+// the same quest without the choice, and another beside it, stay as they were
+void CraftQuest()
+{
+    constexpr std::uint32_t MOB = 320;
+    constexpr std::uint32_t CHOSEN = 80;
+    constexpr std::uint32_t OTHER = 81;
+    for (std::int32_t const level : {10, 17, 25, 30})
+    {
+        std::string const what = "craft quest of level " + std::to_string(level) + " at 20: ";
+        QuestRecord chosen = MakeQuest(CHOSEN, 500, {MakeObjective(ObjectiveKind::Kill, MOB, 10, 0)});
+        chosen.level = level;
+        chosen.enders = {0};
+        QuestRecord other = chosen;
+        other.id = OTHER;
+        QuestIndex index = FixedIndex({chosen, other}, SourceGather{});
+        QuestPlace ender;
+        ender.mapId = MAP_A;
+        index.places.push_back(ender);
+        Pricing plain{};
+        plain.level = 20;
+        Pricing crafts = plain;
+        crafts.craftQuest = CHOSEN;
+        float const share = level == 17 ? Take::SIDE_COLOUR_SHARE : 0.0f;
+        auto const worths = [&](Pricing const& pricing, std::uint32_t state)
+        {
+            std::vector<QuestSlot> const log = {{CHOSEN, state, {}}, {OTHER, state, {}}};
+            std::pair<float, float> found{-1.0f, -1.0f};  // -1: no need
+            for (Need const& need : Needs(index, log, 0, pricing, ALONE))
+                (need.quest == CHOSEN ? found.first : found.second) = need.worth;
+            return found;
+        };
+        float const left = level >= 25 ? -1.0f : share;  // a red quest gives no need
+        for (std::uint32_t const state : {std::uint32_t(0), std::uint32_t(QuestPlan::SLOT_COMPLETE)})
+        {
+            std::string const how = state ? "handed in" : "worked";
+            Check(worths(crafts, state) == std::pair(1.0f, left), what + how + " as a yellow quest, another as before");
+            Check(worths(plain, state) == std::pair(left, left), what + "without the choice " + how + " by its colour");
+        }
+        std::vector<QuestSlot> const ready = {{CHOSEN, QuestPlan::SLOT_COMPLETE, {}},
+                                              {OTHER, QuestPlan::SLOT_COMPLETE, {}}};
+        auto const calling = [&](std::uint32_t craftQuest)
+        {
+            return QuestsNear(index, ready, 0, 20, craftQuest, ALONE, {}, {}, Planner::Place{MAP_A, 0.0f, 0.0f, 0.0f},
+                              50.0f, [](std::uint16_t) { return true; });
+        };
+        Check(calling(0) == (level >= 25 ? 0u : 2u) && calling(CHOSEN) == (level >= 25 ? 1u : 2u),
+              what + "its hand-in calls the bot back");
+    }
+}
+
 // QS5 (d): an opener's worth: a quarter of its yellow follow-up's own, one step deep; a red follow-up and one the
 // bot can never work add nothing
 void ChainWorth()
@@ -731,6 +782,20 @@ void Kinds()
     std::vector<Need> const explored = Needs(index, done, 0, Pricing{}, ALONE);
     Check(explored.size() == 1 && explored[0].kind == NeedKind::Talk,
           "an explored slot has no explore need, its other objectives still have theirs");
+
+    // The same flag of the log closes an event that a use rule completes, whose objective is no exploration
+    QuestRecord event = MakeQuest(75, 300, {MakeObjective(ObjectiveKind::Kill, TALKER, 3, 0)});
+    event.event = QuestEvent::Script;
+    event.eventUse.talk = {TalkHow::Select, 0, 0, TEAM_BOTH, TALKER};
+    QuestIndex const events = FixedIndex({event}, SourceGather{});
+    std::vector<QuestSlot> slots = {{75, 0, {}, {}, false}};
+    std::vector<Need> const before = Needs(events, slots, 0, Pricing{}, ALONE);
+    float const whole = WorkLeft(events.quests[0], slots[0]);
+    slots[0].explored = true;
+    std::vector<Need> const after = Needs(events, slots, 0, Pricing{}, ALONE);
+    Check(before.size() == 2 && Near(whole, 1.0) && after.size() == 1 && after[0].kind == NeedKind::Kill &&
+              Near(WorkLeft(events.quests[0], slots[0]), 0.5),
+          "a finished event has no need and leaves the work, the open kill stays");
 
     // Outdoor-pvp-objectives WOP15: a held objective's quest is the visit's work; only its hand-in is the route's
     for (QuestRecord& quest : index.quests)
@@ -1883,6 +1948,7 @@ int main(int argc, char** argv)
     MomentTen();
     TwoSources();
     Colours();
+    CraftQuest();
     ChainWorth();
     UpgradeWorth();
     Kinds();

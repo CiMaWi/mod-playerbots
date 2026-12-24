@@ -26,6 +26,9 @@ namespace GroupIntents
 // The enemy player that a member in combat fights: the unit it has selected, else the one it strikes. A unit of its own
 // group (a duel, a mate under control) is none, nor one out of the reading bot's reach
 Unit* EnemyPlayerOf(Player* reader, Player* player);
+// The creature that a person in combat fights (KE.5): the one it strikes, else, as a caster strikes none, the selected
+// one that holds it on its threat list. One that is only selected is none
+Unit* CreatureFoughtBy(Player* reader, Player* person);
 
 // The enemy player that a member fights as the bot sees it: a mate bot's goal, a person's frame; empty: none
 ObjectGuid FoughtBy(Player* reader, Player* member);

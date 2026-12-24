@@ -158,27 +158,6 @@ void FindTargetStrategy::GetPlayerCount(Unit* creature, uint32* tankCount, uint3
     dpsCountCache[creature] = *dpsCount;
 }
 
-bool FindTargetStrategy::IsHighPriority(Unit* attacker)
-{
-    if (Group* group = botAI->GetBot()->GetGroup())
-    {
-        ObjectGuid guid = group->GetTargetIcon(7);
-        if (guid && attacker->GetGUID() == guid)
-        {
-            return true;
-        }
-    }
-    GuidVector prioritizedTargets = botAI->GetAiObjectContext()->GetValue<GuidVector>("prioritized targets")->Get();
-    for (ObjectGuid targetGuid : prioritizedTargets)
-    {
-        if (targetGuid && attacker->GetGUID() == targetGuid)
-        {
-            return true;
-        }
-    }
-    return false;
-}
-
 WorldPosition HomeBindValue::Calculate()
 {
     return WorldPosition(bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ, 0.f);

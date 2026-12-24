@@ -21,6 +21,8 @@
 #include <random>
 
 #include "NeedGoalBridge.h"
+#include "SkillPathBridge.h"
+#include "SkillPathTypes.h"
 #include "StrengthRead.h"
 #include "upkeep-fixture.h"
 
@@ -1502,6 +1504,7 @@ void ProfessionNeeds()
     bread.spellCategory = UpkeepItem::CATEGORY_FOOD;
     UpkeepItemFacts plansFacts = Item(SMITH_PLANS, 9, 4, 400, 1, 1);  // ITEM_CLASS_RECIPE, blacksmithing
     plansFacts.tool = true;
+    plansFacts.recipe = true;
     UpkeepItemFacts kitFacts = Item(JEWELER_KIT, 7, 0, 60, 1, 1);  // ITEM_CLASS_TRADE_GOODS
     kitFacts.tool = true;
     UpkeepItemFacts grinderFacts = Item(SIMPLE_GRINDER, 7, 0, 40, 1, 1);
@@ -1531,6 +1534,17 @@ void ProfessionNeeds()
                             {TRAINER_COOK, TRAINER_COOK},
                             {TRAINER_WARRIOR, TRAINER_WARRIOR},
                             {TRAINER_RIDING, TRAINER_RIDING}};
+    // WPC41: the same world where the smith's plans, a tool and the bread ask a standing
+    constexpr std::uint32_t SMITHS_FACTION = 59;
+    constexpr std::uint32_t HONORED = 5;
+    UpkeepGather asking = input;
+    for (UpkeepItemFacts& facts : asking.items)
+        if (facts.item == SMITH_PLANS || facts.item == MINING_PICK || facts.item == ITEM_BREAD)
+        {
+            facts.requiredFaction = SMITHS_FACTION;
+            facts.requiredFactionRank = HONORED;
+        }
+    UpkeepIndex const askingIndex = UpkeepIndex::Build(std::move(asking));
     UpkeepIndex index = UpkeepIndex::Build(std::move(input));
     index.version = 7;
     Check(index.TradeskillTrainer(MINING_JOURNEYMAN) == TRAINER_MINING &&
@@ -1762,8 +1776,39 @@ void ProfessionNeeds()
               plans->due && !plans->trainer && !ProfessionErrandDue(*plans) && plans->useItems.size() == 1 &&
               plans->useItems[0] == SMITH_PLANS,
           "a recipe the path buys from a vendor is a due stock need of its recipe item at that vendor (WR14b)");
+    // WPC7b: a recipe of the path is a need at its trainer; taught by a quest, at its bill's price, it is none
+    auto const recipeNeeded = [&](std::uint32_t quest)
+    {
+        SkillPath::Path path;
+        path.weighed.emplace_back();
+        path.chosen = 0;
+        path.needs = {{SkillPath::StepKind::Learn, SMITH_RECIPE, 300, 0, SMITHING, quest}};
+        NeedList const list = ComputeNeeds(crafter, index, SkillPathBridge::WithPath(below, path));
+        return need(list, ProfessionStep::Recipe, SMITHING) != nullptr;
+    };
+    Check(recipeNeeded(0) && !recipeNeeded(2772), "WPC7b: a quest step of the path gives no need");
+    auto const plansNeeded = [&](UpkeepIndex const& at, std::vector<Recipes::Standing> const& standings)
+    {
+        Snapshot asker = crafter;
+        asker.standings = standings;
+        for (Need const& candidate : ComputeNeeds(asker, at, past).needs)
+            if (candidate.step == ProfessionStep::Recipe && candidate.item == SMITH_PLANS)
+                return candidate.vendor == VENDOR_SMITH && candidate.copper == 400;
+        return false;
+    };
+    Check(plansNeeded(askingIndex, {{SMITHS_FACTION, HONORED}}) && plansNeeded(askingIndex, {{SMITHS_FACTION, 7}}),
+          "WPC41: with the standing its item asks, the path's recipe is a need at its vendor");
+    Check(!plansNeeded(askingIndex, {{SMITHS_FACTION, HONORED - 1}}) && !plansNeeded(askingIndex, {}) &&
+              !plansNeeded(askingIndex, {{SMITHS_FACTION + 1, 7}}) && plansNeeded(index, {}),
+          "WPC41: without it, or with another faction's, it is no need; an item that asks nothing needs no standing");
+    Snapshot exalted = crafter;
+    exalted.standings = {{SMITHS_FACTION, 7}};
+    Check(!BestOffer(askingIndex, exalted, UpkeepStock::Food) && BestOffer(index, exalted, UpkeepStock::Food) &&
+              !NamedOffer(askingIndex, exalted, UpkeepStock::Tool, MINING_PICK) &&
+              NamedOffer(index, exalted, UpkeepStock::Tool, MINING_PICK),
+          "WPC41: any other item's faction offer stays refused, whatever the standing");
     Snapshot holdsPlans = crafter;
-    holdsPlans.stock.push_back({SMITH_PLANS, 1, StockBit(UpkeepStock::Tool)});
+    holdsPlans.materials.push_back({SMITH_PLANS, 1, 0});
     bool plansAgain = false;
     for (Need const& candidate : ComputeNeeds(holdsPlans, index, past).needs)
         plansAgain = plansAgain || (candidate.step == ProfessionStep::Recipe && candidate.item == SMITH_PLANS);

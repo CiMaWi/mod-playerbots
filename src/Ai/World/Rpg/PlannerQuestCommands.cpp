@@ -868,6 +868,9 @@ namespace
 {
 std::mutex waitLock;
 std::unordered_map<uint32, ClassQuests::When> waits;  // guid counter -> the widest When asked (Creation first)
+// The same of bots that logged out while they waited: their next Request's. Not in `waits`, or a bot that stays offline
+// would make every bot's Drain take the lock
+std::unordered_map<uint32, ClassQuests::When> parked;
 std::atomic<uint32> waiting{0};
 
 bool Ready() { return QuestsReady() && UpkeepIndexReady(); }
@@ -882,6 +885,18 @@ void Wait(Player* bot, ClassQuests::When when)
         it->second = when;
     LOG_DEBUG("playerbots", "[ClassQuest] {} waits for the quest index (when {})", bot->GetName(),
               static_cast<uint32>(it->second));
+}
+
+// The wider of `when` and what the bot still waited for at its last logout, which is taken
+ClassQuests::When WithParked(Player* bot, ClassQuests::When when)
+{
+    std::lock_guard<std::mutex> const guard(waitLock);
+    auto const it = parked.find(bot->GetGUID().GetCounter());
+    if (it == parked.end())
+        return when;
+    when = std::min(when, it->second);
+    parked.erase(it);
+    return when;
 }
 
 ClassQuests::BotFacts FactsOf(Player* bot, bool governed, ClassQuests::When when)
@@ -984,6 +999,8 @@ void MarkRewarded(Player* bot, uint32 quest)
     {
         bot->SetQuestSlot(slot, 0);
         bot->TakeQuestSourceItem(quest, false);
+        bot->RemoveTimedQuest(quest);
+        bot->AbandonQuest(quest);  // the quest items it collected
     }
     if (bot->GetQuestStatus(quest) != QUEST_STATUS_NONE)
         bot->RemoveActiveQuest(quest, false);
@@ -1087,7 +1104,10 @@ bool Governed(Player* bot) { return BotKind::KeepsPossessions(bot); }
 
 void Request(Player* bot, ClassQuests::When when)
 {
-    if (!bot || (when == ClassQuests::When::Check && !Governed(bot)))
+    if (!bot)
+        return;
+    when = WithParked(bot, when);
+    if (when == ClassQuests::When::Check && !Governed(bot))
         return;
     if (!Ready())
         Wait(bot, when);
@@ -1129,8 +1149,12 @@ void Forget(Player* bot)
     if (!bot || !waiting.load(std::memory_order_acquire))
         return;
     std::lock_guard<std::mutex> const guard(waitLock);
-    if (waits.erase(bot->GetGUID().GetCounter()))
-        waiting.fetch_sub(1, std::memory_order_release);
+    auto const it = waits.find(bot->GetGUID().GetCounter());
+    if (it == waits.end())
+        return;
+    parked[it->first] = it->second;
+    waits.erase(it);
+    waiting.fetch_sub(1, std::memory_order_release);
 }
 
 std::vector<uint32> KnownSpells(Player* bot)
@@ -1190,6 +1214,7 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
     {
         inputs.snapshot = FillSnapshot(player, 0);
         FillTakeable(player, inputs.snapshot);  // the game's answer, as the goals job's snapshot carries it (WQ41)
+        FillSupplied(player, inputs.snapshot, nullptr);
         FillUpgrades(player, inputs.snapshot);  // the reward upgrades, as it carries them (questing-2 QS5)
     }
     Snapshot const& snapshot = inputs.snapshot;
@@ -1296,6 +1321,8 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
     // holds, QS24a); a take has no count in the log
     QuestFields::Pricing colour{};
     colour.level = snapshot.level;  // as the route's build: a red quest gives no need
+    colour.party = EliteQuest::LoneParty(snapshot.worthHundredths, snapshot.level);  // asked of a lone bot only
+    colour.craftQuest = snapshot.craftQuest;
     std::vector<QuestFields::Need> const needs =
         QuestFields::Needs(*data.quests, snapshot.quests, snapshot.team, colour, snapshot.groupSize, givenUp);
     auto const needText = [](QuestOrderNeed const& need)
@@ -1344,7 +1371,8 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
     // questing-2 QS5 (d), strength SG9: the snapshot's reward upgrades (tenths of a weighted level the item closes) and
     // what each adds to its quest's worth in quests (Take::Worth, doubled while the gear part is behind; without the
     // class bonus)
-    QuestFields::Pricing const without{{}, {}, snapshot.level, snapshot.race, snapshot.cls, {}};
+    QuestFields::Pricing const without{
+        .level = snapshot.level, .race = snapshot.race, .cls = snapshot.cls, .craftQuest = snapshot.craftQuest};
     QuestFields::Pricing with = without;
     with.gearBehind = Strength::LevelOf(Strength::Part::Gear, snapshot.strength) != Strength::PartLevel::Fine;
     with.upgrades = snapshot.upgrades;
@@ -1363,7 +1391,8 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
         QuestRecord const* record = data.quests ? data.quests->Find(id) : nullptr;
         if (!record)
             continue;
-        std::size_t const colour = static_cast<std::size_t>(Take::ColourOf(*record, snapshot.level));
+        std::size_t const colour =
+            static_cast<std::size_t>(Take::ColourOf(*record, snapshot.level, snapshot.craftQuest));
         float const base = QuestFields::QuestWorth(*record, without, *data.quests);
         handler->PSendSysMessage("  {} upgrade {} ({}): {} tenths, chain {} tenths, worth {:.2f} -> {:.2f}",
                                  player->GetName(), id, colour < COLOUR_WORDS.size() ? COLOUR_WORDS[colour] : "?",

@@ -395,6 +395,7 @@ struct PurposeFacts
     uint32_t asker = 0;
     uint8_t step = 0;               // GroupPurposeRules::RUN_STEP marks a run-step purpose
     std::vector<uint32_t> members;  // its group's members: a run-step purpose without a row waits for them
+    bool withPerson = false;        // a person is in its group: nothing is restored (Book::SetPerson)
 };
 
 // One restore act for the coordinator to execute; the row of `asker` is deleted with it
@@ -411,6 +412,7 @@ struct StartupResult
 {
     std::vector<uint32_t> dropRows;  // rows without a live purpose, or not admissible: deleted, no verdict
     std::vector<uint32_t> login;     // askers whose members are logged in (records and no_record purposes)
+    std::vector<uint32_t> waiting;   // askers whose bots are logged in and wait for their person
 };
 
 struct PrepareResult
@@ -445,8 +447,9 @@ public:
         uint32_t instance = 0;
         GroupPurposeRules::EndReason end = GroupPurposeRules::EndReason::None;  // the held end of a run that ended
         bool written = false;                                                   // its row was written in this stop
-        Record record;          // Restoring: the loaded row; for a purpose without one, only asker and members
-        bool noRecord = false;  // Restoring: a run-step purpose without a row, it ends no_record
+        Record record;            // Restoring: the loaded row; for a purpose without one, only asker and members
+        bool noRecord = false;    // Restoring: a run-step purpose without a row, it ends no_record
+        bool withPerson = false;  // no part of a preparation (SetPerson)
     };
 
     // A run start or a driver resume: refused while preparing or saved, or for an asker with a run
@@ -457,6 +460,27 @@ public:
         Run& run = _runs[asker];
         run.map = map;
         run.instance = instance;
+        return true;
+    }
+
+    // Groups-3 GC19: a person is in the run's party, or no longer. Neither the person's presence nor its safety can be
+    // had for a stop, so such a run is not held, waited for or saved; its purpose stays, and the run begins anew at the
+    // person's word (GroupPurposeRules::Book::RunStopped). True: the driver's hold changes, on without a person
+    bool SetPerson(uint32_t asker, bool withPerson)
+    {
+        auto const it = _runs.find(asker);
+        if (it == _runs.end() || it->second.withPerson == withPerson)
+            return false;
+        Run& run = it->second;
+        run.withPerson = withPerson;
+        if (_phase != Phase::Preparing)
+            return false;
+        if (withPerson && (run.state == State::Preparing || run.state == State::Settled))
+            run.state = State::Running;
+        else if (!withPerson && run.state == State::Running)
+            run.state = State::Preparing;
+        else
+            return false;
         return true;
     }
 
@@ -502,7 +526,7 @@ public:
         result.deadline = _deadline;
         for (auto& [asker, run] : _runs)
         {
-            if (run.state != State::Running)
+            if (run.withPerson || run.state != State::Running)
                 continue;
             run.state = State::Preparing;
             result.held.push_back(asker);
@@ -549,9 +573,14 @@ public:
         _started = true;
         _restoreSince = now;
 
-        std::unordered_map<uint32_t, uint8_t> live;
+        std::unordered_set<uint32_t> live;
         for (PurposeFacts const& purpose : purposes)
-            live[purpose.asker] = purpose.step;
+        {
+            if (!purpose.withPerson)
+                live.insert(purpose.asker);
+            else if (purpose.step >= GroupPurposeRules::SET_OUT_STEP)
+                result.waiting.push_back(purpose.asker);
+        }
         std::unordered_set<uint32_t> restored;
         for (Record const& record : records)
         {
@@ -571,7 +600,7 @@ public:
         }
         for (PurposeFacts const& purpose : purposes)
         {
-            if (purpose.step != GroupPurposeRules::RUN_STEP || restored.count(purpose.asker) ||
+            if (purpose.withPerson || purpose.step != GroupPurposeRules::RUN_STEP || restored.count(purpose.asker) ||
                 _runs.count(purpose.asker))
                 continue;
             Run& run = _runs[purpose.asker];
@@ -628,6 +657,8 @@ private:
         bool allSettled = true;
         for (auto& [asker, run] : _runs)
         {
+            if (run.withPerson)
+                continue;
             if (run.state == State::Leaving)
                 allSettled = false;
             if (run.state != State::Preparing && run.state != State::Settled)
@@ -645,7 +676,8 @@ private:
         _savedAt = now;
         for (auto& [asker, run] : _runs)
         {
-            if (run.state != State::Preparing && run.state != State::Settled && run.state != State::Leaving)
+            if (run.withPerson ||
+                (run.state != State::Preparing && run.state != State::Settled && run.state != State::Leaving))
                 continue;
             auto known = facts.find(asker);
             if (known == facts.end())

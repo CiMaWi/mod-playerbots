@@ -8,6 +8,7 @@
 #include "Engine.h"
 #include "Event.h"
 #include "EventLog.h"
+#include "GenericSpellActions.h"
 #include "GroupProvisions.h"
 #include "HealthTriggers.h"
 #include "HiddenMemory.h"
@@ -263,6 +264,21 @@ bool RestToFullAction::Meal(PlayerbotAI* botAI, Player* bot, Event event, ItemUs
     bool const eating = Eating(bot);
     bool const drinking = Drinking(bot);
     bool const rest = caller == ItemUse::Caller::Rest;
+    // KE5a: the class's mana tool before a drink; a class without one has no such action
+    if (auto* const tool = dynamic_cast<ManaToolAction*>(botAI->GetAiObjectContext()->GetAction("mana tool")))
+    {
+        bool const beforeDrink = needMana && !drinking;
+        uint32 const missing = bot->GetMaxPower(POWER_MANA) - bot->GetPower(POWER_MANA);
+        Upkeep::ManaToolStep const step =
+            Upkeep::ManaToolStepOf(tool->Runs(), beforeDrink, Upkeep::FoodCheat(botAI),
+                                   beforeDrink && tool->HealerFirst(), missing, tool->Gain());
+        // before the action is asked: its checks refuse a seated bot
+        if (Upkeep::ManaToolStandsUp(step, bot->IsSitState(), eating || drinking))
+            bot->SetStandState(UNIT_STAND_STATE_STAND);
+        if (step == Upkeep::ManaToolStep::Hold ||
+            (step == Upkeep::ManaToolStep::Use && botAI->DoSpecificAction("mana tool", meal, true)))
+            return true;
+    }
     bool drank = false;
     if (needMana && !drinking)
     {

@@ -95,6 +95,9 @@ struct TargetAnswer
     UnitList joins;            // the units given the bot in step 2, slots of the picture asked
     std::uint8_t others = 0;   // AT2a: the enemies beside the target, the joiners and those already fighting
     std::array<Joiner, JOINERS_NAMED> named{};  // AT2a: the first of `joins`
+    // AV4a (AV.25): the share of its health the bot's side loses in this fight, at most 1: (`weight` / the side's
+    // strength at full health) squared, the worth's own equation (WorthOf). 0 for an unknown target
+    float healthLost = 0.0f;
 };
 
 constexpr char const* Word(TargetAnswer const& answer) { return answer.take ? "take" : "leave"; }
@@ -461,8 +464,9 @@ inline Picture AsTaken(Picture const& picture, std::int16_t self, std::int16_t t
 // passes that target over and the caller picks another; it ends its order or status at this many in one of them
 constexpr std::uint8_t WAY_BLOCKED_PASSES = 3;
 
-// Whether this blocked walk passes its target over (true) or ends the order or status. A walk to a target counts in
-// `passes`, which the caller keeps per order or status; a walk to a place of its own (no target) ends it at once
+// Whether this blocked walk passes its target over (true) or ends the order or status. A walk to a target, or to an
+// order's field spot (AV.27), counts in `passes`, which the caller keeps per order or status; a walk to any other place
+// of its own ends it at once
 constexpr bool PassesBlocked(bool toTarget, std::uint8_t& passes)
 {
     if (!toTarget)
@@ -501,6 +505,11 @@ inline TargetAnswer JudgeTarget(Picture const& picture, std::int16_t self, std::
     answer.others = static_cast<std::uint8_t>(sides.against.size > 0 ? sides.against.size - 1 : 0);
     answer.ours = StrengthKeptAt(taken, self, careful ? CARE_RESERVE : RESERVE) + StrengthOf(taken, sides.beside);
     answer.weight = PriceOf(taken, sides.against);
+    double full = StrengthWholeAt(taken, self);
+    for (std::uint8_t i = 0; i < sides.beside.size; ++i)
+        full += StrengthWholeAt(taken, sides.beside.refs[i]);
+    double const share = full > 0.0 ? answer.weight / full : 1.0;
+    answer.healthLost = static_cast<float>(std::min(1.0, share * share));
     answer.take = Takes(answer.ours, answer.weight) && (!careful || alone);
     if (!answer.take)
         answer.reason = StrengthAt(picture, target) > answer.ours ? TargetReason::Strong : TargetReason::Many;

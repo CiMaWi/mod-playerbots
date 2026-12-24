@@ -47,6 +47,8 @@ inline char const* RowWord(ItemsRow row)
 constexpr std::size_t ITEMS_CARRIED_SHOWN = 5;
 constexpr std::size_t ITEMS_COOLING_SHOWN = 2;
 constexpr std::size_t ITEMS_USED_SHOWN = 3;
+// An older use is not told: the row says "lately"
+constexpr std::uint32_t ITEMS_USED_LATELY_SECONDS = 3600;
 constexpr std::size_t ITEMS_LACKS_SHOWN = 2;
 constexpr std::size_t ITEMS_NAMES_SHOWN = 4;  // names listed in one kind's text
 
@@ -173,10 +175,17 @@ inline void ItemsItems(ItemsInput const& in, std::vector<BotStateItem>& items)
     for (std::size_t at = 0; at < in.cooling.size() && at < ITEMS_COOLING_SHOWN; ++at)
         one(ItemsName(in.cooling[at].name), ItemsRow::Cooling,
             L::ITEMS_MY + ItemsName(in.cooling[at].name) + L::ITEMS_NOT_READY, in.cooling[at].seconds);
-    for (std::size_t at = 0; at < in.used.size() && at < ITEMS_USED_SHOWN; ++at)
+    std::size_t shownUses = 0;
+    for (std::size_t at = 0; at < in.used.size() && shownUses < ITEMS_USED_SHOWN; ++at)
+    {
+        if (in.used[at].secondsAgo > ITEMS_USED_LATELY_SECONDS)
+            continue;
+
         one(ItemsName(in.used[at].name), ItemsRow::Used,
             L::ITEMS_TRIED + ItemsName(in.used[at].name) + L::ITEMS_LATELY + ItemsResultText(in.used[at].result) + ".",
             in.used[at].secondsAgo);
+        ++shownUses;
+    }
     if (!in.governed)
     {
         one(L::ROW_ITEMS_PROVIDED, ItemsRow::Provided, L::ITEMS_PROVIDED);

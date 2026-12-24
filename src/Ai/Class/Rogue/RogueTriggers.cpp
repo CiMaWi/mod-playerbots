@@ -9,10 +9,13 @@
 #include <algorithm>
 
 #include "BotSkill.h"
+#include "ComboFinishRules.h"
+#include "EstimatedLifetimeValue.h"
 #include "GenericTriggers.h"
 #include "Playerbots.h"
 #include "RogueOpeningRules.h"
 #include "ServerFacade.h"
+#include "SpecRowTrigger.h"
 #include "SpellAuras.h"
 
 namespace
@@ -76,11 +79,37 @@ bool FinishingStunTrigger::IsActive()
            target->GetDiminishing(DIMINISHING_CONTROLLED_STUN) < DIMINISHING_LEVEL_3;
 }
 
+KnivesNotDueTrigger::KnivesNotDueTrigger(PlayerbotAI* botAI)
+    : Trigger(botAI, "knives not due"),
+      // the count of KnivesRow
+      knives(KindRule::Area(botAI, "fan of knives", spec::Centre::Self, 3))
+{
+}
+
+bool KnivesNotDueTrigger::IsActive() { return !botAI->HasStrategy("aoe", BOT_STATE_COMBAT) || !knives->IsActive(); }
+
 bool SlicePointsTrigger::IsActive()
 {
     Unit* const target = AI_VALUE(Unit*, "current target");
-    if (!target || !target->IsPlayer())
-        return true;
-    // Stealthed, the energy is the opener's
-    return !bot->HasStealthAura() && AI_VALUE2(uint8, "combo", "current target") < rogue::FINISH_POINTS;
+    // Stealthed before a player, the energy is the opener's
+    if (target && target->IsPlayer() && bot->HasStealthAura())
+        return false;
+    ComboFinishRules::SliceFacts facts;
+    facts.hasTarget = target != nullptr;
+    if (target)
+    {
+        facts.player = target->IsPlayer();
+        facts.comboPoints = AI_VALUE2(uint8, "combo", "current target");
+        facts.finishPoints = rogue::FINISH_POINTS;
+        facts.enemies = AI_VALUE(uint8, "attacker count");
+        facts.level = bot->GetLevel();
+        facts.lifeS = EstimatedLifeSeconds(botAI, target);
+    }
+    return ComboFinishRules::SliceWorth(facts);
+}
+
+bool RuptureLifeTrigger::IsActive()
+{
+    Unit* const target = AI_VALUE(Unit*, "current target");
+    return target && ComboFinishRules::RuptureWorth(target->IsPlayer(), EstimatedLifeSeconds(botAI, target));
 }

@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <array>
 #include <limits>
-#include <optional>
 #include <string_view>
 
 #include "BattlegroundEY.h"
@@ -19,7 +18,6 @@
 #include "GroupClaimsBot.h"
 #include "ItemUsable.h"
 #include "Live.h"
-#include "MemberRowRules.h"
 #include "ObjectAccessor.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
@@ -480,65 +478,12 @@ bool PartyMemberToHeal::InBounds(Unit* unit) const
 
 bool PartyMemberToHeal::Check(Unit* player) { return InBounds(player) && CastSees(bot, player); }
 
-Unit* HealerLowMana::Calculate()
-{
-    Group* group = bot->GetGroup();
-    if (!group)
-        return nullptr;
-
-    MinValueCalculator calc(100);
-
-    for (Player* player : ReachRule::MembersInReach(bot))
-    {
-        if (!player || player == bot)
-            continue;
-        if (player->IsGameMaster() || !player->IsAlive())
-            continue;
-        if (!PlayerbotAI::IsHeal(player))
-            continue;
-
-        float mana = player->GetPowerPct(POWER_MANA);
-        if (mana < calc.minValue)
-            calc.probe(mana, player);
-    }
-
-    return (Unit*)calc.param;
-}
-
-// Against players the pick is Survival's (MateToProtect, by the spell). Elsewhere upstream's picker answers (#3042): a
-// group member under attack below the health line, never a tank or a flag carrier
+// Survival's pick, by the spell: against players and creatures one rule (KE.3)
 Unit* PartyMemberToProtect::Calculate()
 {
-    if (!qualifier.empty() && bot->GetGroup())
-    {
-        if (!spellId)
-            spellId = context->GetValue<uint32>("spell id", qualifier);
-        if (std::optional<Unit*> const mate = Survival::MateToProtect(botAI, spellId->Get()))
-            return *mate;
-    }
-
-    Group* group = bot->GetGroup();
-    if (!group)
+    if (qualifier.empty() || !bot->GetGroup())
         return nullptr;
-
-    MinValueCalculator calc(MemberRowRules::PROTECT_HEALTH_PCT);
-
-    for (Player* player : ReachRule::MembersInReach(bot))
-    {
-        if (!player || player == bot)
-            continue;
-        if (player->IsGameMaster() || !player->IsAlive())
-            continue;
-
-        // KC.24: the save scope's unit (MemberRowRules::Protectable, decided by the selftest spec-member)
-        float health = player->GetHealthPct();
-        MemberRowRules::Member const member{health, !player->getAttackers().empty(), PlayerbotAI::IsTank(player),
-                                            player->HasAura(BG_WS_SPELL_WARSONG_FLAG) ||
-                                                player->HasAura(BG_WS_SPELL_SILVERWING_FLAG) ||
-                                                player->HasAura(BG_EY_NETHERSTORM_FLAG_SPELL)};
-        if (health < calc.minValue && MemberRowRules::Protectable(member) && player->IsInMap(bot) && Check(player))
-            calc.probe(health, player);
-    }
-
-    return static_cast<Unit*>(calc.param);
+    if (!spellId)
+        spellId = context->GetValue<uint32>("spell id", qualifier);
+    return Survival::MateToProtect(botAI, spellId->Get());
 }

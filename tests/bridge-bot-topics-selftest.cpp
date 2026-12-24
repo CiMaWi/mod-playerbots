@@ -325,6 +325,9 @@ int main()
                   items[2].extra == 0 && Is(items[2], BagRow::Kept) && items[3].name == "bank_free" &&
                   items[3].value == 26,
               "bags: a due bank item before a kept bag item, by name, then bank_free");
+        Check(items[1].text.find("later level") == std::string::npos &&
+                  items[2].text.find("later level") != std::string::npos,
+              "bags: an item due now is not said to wait for a later level");
 
         // more kept items than the cap: seven kept, two due (the last two given), four shown, due ones first
         bags.kept.clear();
@@ -337,6 +340,21 @@ int main()
                   items[2].name == "Due Two" && items.back().name == "bank_free" &&
                   items.size() <= Limit(BotStateTopic::Bags),
               "bags: seven kept show four, both due ones first");
+
+        // the places: a quiver's or a soul bag's count neither free nor total
+        BagPlaces places;
+        places.Add(true, 0, 16);    // the backpack, full
+        places.Add(true, 2, 10);    // a plain bag
+        places.Add(false, 20, 24);  // a quiver
+        Check(places.free == 2 && places.slots == 26, "bags: only the backpack and plain bags hold places");
+
+        // the carried rows: stacks of one item are one row, the best quality first
+        std::vector<BotStateItem> const summed = SumByEntry({{1, {"Good Bread", 1, 5, 0, {}, {}}},
+                                                             {2, {"Fine Blade", 3, 1, 0, {}, {}}},
+                                                             {1, {"Good Bread", 1, 7, 0, {}, {}}}});
+        Check(summed.size() == 2 && summed[0].name == "Fine Blade" && summed[0].extra == 1 &&
+                  summed[1].name == "Good Bread" && summed[1].extra == 12,
+              "bags: one row per item with its stacks summed, the best first");
 
         // nothing at all
         BagsInput none;
@@ -643,6 +661,19 @@ int main()
         Check(
             petItems.size() == 1 && petItems[0].text == "I must get a new pet, at no cost; going without means no pet.",
             "needs: a need at no cost names no price");
+        // Gear bought with what fighting players earns: no gold, but not free
+        NeedList pvp;
+        pvp.needs.push_back(need(NeedOrder::PvpGear, 0, 0, true, BREAD_ID));
+        bool paid = true;
+        for (std::uint32_t Need::* currency : {&Need::honor, &Need::arenaPoints, &Need::marks})
+        {
+            NeedList one = pvp;
+            one.needs.back().*currency = 100;
+            std::vector<BotStateItem> const paidItems = make(one);
+            paid = paid && paidItems.size() == 1 && paidItems[0].text.find("no cost") == std::string::npos &&
+                   paidItems[0].text.find("rather than gold") != std::string::npos && !HasDigit(paidItems[0].text);
+        }
+        Check(paid, "needs: gear paid with honor, arena points or marks is not said to be free");
 
         // A bot the rules do not govern: one provided entry, claiming no need; mutant: the list formatted anyway
         std::vector<BotStateItem> const provided = make(worn, false);
@@ -786,12 +817,13 @@ int main()
         }
         Check(texts,
               "words: bags rows 3-7 carry a word and a sentence under 200 bytes with no number, rows 0-2 no text");
-        Check(items.size() == 7 && items[4].text == "Healing Potion is carried for a later level." &&
+        Check(items.size() == 7 && items[4].text == "Healing Potion is carried, ready to be used now." &&
                   items[5].text == "Linen Cloth waits in the bank for a later level.",
               "words: a kept row's sentence names the item and where it is");
         bags.bankFree = 0;
         BagsItems(bags, items);
-        Check(items.size() == 6 && !Is(items.back(), BagRow::BankFree), "words: a full bank is not told as having room");
+        Check(items.size() == 6 && !Is(items.back(), BagRow::BankFree),
+              "words: a full bank is not told as having room");
         bags.bankFree = 20;
         bags.kept.clear();
         bags.kept.push_back({std::string(300, 'x'), 20, true, false});
@@ -843,6 +875,18 @@ int main()
         Check(count(items, ItemsRow::Used) == 2 && items[5].text.find("it worked") != std::string::npos &&
                   items[6].text.find("I could not: not ready") != std::string::npos,
               "items: the last uses say how each went");
+        ItemsInput old = in;
+        old.used = {{"Old Potion", "used", 3601},  {"Healing Potion", "used", 3600},
+                    {"Mana Potion", "used", 9000}, {"Elixir", "used", 5},
+                    {"Flask", "used", 6},          {"Bandage", "used", 7}};
+        std::vector<BotStateItem> oldItems;
+        ItemsItems(old, oldItems);
+        std::string usedNames;
+        for (BotStateItem const& item : oldItems)
+            if (item.code == static_cast<std::uint8_t>(ItemsRow::Used))
+                usedNames += item.name + ";";
+        Check(usedNames == "Healing Potion;Elixir;Flask;",
+              "items: uses older than an hour are left out, before the cut");
         Check(count(items, ItemsRow::Lacks) == ITEMS_LACKS_SHOWN && count(items, ItemsRow::Provided) == 0 &&
                   items.back().name == "food",
               "items: the lacks are listed in slot order and cut at two");
@@ -921,6 +965,20 @@ int main()
         ProfessionsItems(gatherer, rows);
         Check(rows.size() == 1 && rows[0].text.find("working towards a kind of node") != std::string::npos,
               "professions: a gatherer working towards a node kind, no lacks row without a lack");
+
+        // WPC7c: the quest the path learns by, beside a stretch and alone; the control has none
+        ProfessionsInput quests = gatherer;
+        quests.lines[0].quest = "A Test";
+        quests.lines.push_back({"Blacksmithing", "expert", ProfessionGoal::None, false, "A Trial"});
+        quests.lines.push_back({"Cooking", "expert", ProfessionGoal::None, false, ""});
+        ProfessionsItems(quests, rows);
+        Check(rows.size() == 3 &&
+                  rows[0].text.find("a kind of node you cannot gather yet and the quest A Test, for what it teaches") !=
+                      std::string::npos &&
+                  rows[1].text.find("working towards the quest A Trial, for what it teaches") != std::string::npos &&
+                  rows[1].text.find("nothing more") == std::string::npos &&
+                  rows[2].text.find("nothing more") != std::string::npos,
+              "professions: the quest a path learns by is named");
 
         ProfessionsInput none;
         none.governed = true;
@@ -1113,6 +1171,48 @@ int main()
                 same = more[i].key == keys[i].key && more[i].value == keys[i].value;
             Check(same && more.back().key == "invited_to" && std::get<std::string>(more.back().value) == "Vesna",
                   "group: an open invitation: invited_to with the leader's name, last, the four unchanged");
+        }
+        // Groups-3 GC13: a dungeon party with a person: the row and the keys, the bot itself or another going first,
+        // each wait worded; without a dungeon neither
+        {
+            GroupInput run = in;
+            run.purpose = "dungeon";
+            run.aim.clear();
+            run.aimQuest = 0;
+            run.invitedTo = "Vesna";
+            run.goesFirst = "Botb";
+            run.waitsFor = "start_word";
+            Check(GroupKeys(run).size() == 4, "group: no dungeon: neither who goes first nor a wait is told");
+            run.dungeon = "Ragefire Chasm";
+            GroupItems(run, items);
+            BotStateItem const* const told = row(GroupRow::Dungeon);
+            Check(items.size() == GROUP_SHOWN && told && told->name == "Ragefire Chasm" && told->word == "dungeon" &&
+                      told->text ==
+                          "Our dungeon: Ragefire Chasm, Botb goes first, we wait for the player's word to start.",
+                  "group: the dungeon row: its name, who goes first, the wait; the wish keeps its place");
+            std::vector<StateKey> const more = GroupKeys(run);
+            bool shaped = more.size() == 7 && more.back().key == "waits_for" &&
+                          std::get<std::string>(more.back().value) == "start_word" && more[4].key == "dungeon" &&
+                          more[5].key == "goes_first";
+            run.aim = "questing";
+            shaped = shaped && GroupKeys(run).size() == 8;
+            Check(shaped, "group: the keys dungeon, goes_first and waits_for, never more than the wire's eight");
+            run.aim.clear();
+            run.goesFirst = GOES_FIRST_SELF;
+            run.waitsFor.clear();
+            GroupItems(run, items);
+            Check(row(GroupRow::Dungeon) && row(GroupRow::Dungeon)->text == "Our dungeon: Ragefire Chasm, I go first.",
+                  "group: the bot itself goes first and nothing is waited for");
+            run.outside = true;
+            GroupItems(run, items);
+            Check(row(GroupRow::Dungeon) &&
+                      row(GroupRow::Dungeon)->text == "Our dungeon: Ragefire Chasm, not entered yet, I go first.",
+                  "group: the bot still stands outside");
+            std::vector<StateKey> const before = GroupKeys(run);
+            Check(before.size() == 6 && before[4].key == "dungeon" &&
+                      std::get<std::string>(before[4].value) == "Ragefire Chasm, not entered yet",
+                  "group: and its key says so");
+            GroupItems(in, items);
         }
         bool wellFormed = keys.size() <= 8;
         for (StateKey const& k : keys)

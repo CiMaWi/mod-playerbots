@@ -28,6 +28,7 @@
 #include "ClassQuestRules.h"
 #include "GoalInterface.h"
 #include "GoalModelHarness.h"
+#include "QuestExecRules.h"
 #include "QuestFailBook.h"
 
 using namespace Planner::ClassQuests;
@@ -532,6 +533,17 @@ void NamedCases()
     std::vector<Due> due = Case("1 tauren druid 10, step 5930 refused", D(), Bot(DRUID, TAUREN, 10), {6002}, anyRoute);
     Check(DueHas(due, 5487, 6002) && JudgeD(6002, Bot(DRUID, TAUREN, 10)).verdict == Verdict::NotDoable,
           "case 1: a refused step makes the class quest automatic: due at level-up");
+
+    // WPC44a: a class quest refused only for its items stays automatic, whatever the bot holds
+    {
+        Planner::QuestIndex items = Mini({recOf(1665, false)});
+        items.quests[0].objectives = {{Planner::ObjectiveKind::Item, 7937, 1, Planner::POI_FIRST_ITEM, {}}};
+        Planner::QuestExec::MarkRefusals(items.quests);
+        Planner::ClassQuests::JoinInto(items);
+        due = DueQuests(items.classRows, Bot(WARRIOR, HUMAN, 10), When::LevelUp, noTrainer, anyRoute);
+        Check(Planner::QuestExec::AsksItemsOnly(items.quests[0]) && DueHas(due, 71, 1665),
+              "WPC44a: an items-only class quest is automatic");
+    }
 
     // 2 and 3: an Alliance warrior whose only Defensive Stance quest is 1665 with a refused step (1640 here, as the
     // executor refused it before questing-4 QU25), then with 1678; 2b: 1640 done, as since QU25, 1665 is doable
@@ -1293,29 +1305,38 @@ void Wiring()
         G::Model const model{};
         Planner::RouteGaps gaps;
         std::optional<G::ClassTrip> best;
+        constexpr Planner::RouteCaller ASKER = Planner::RouteCaller::ClassQuest;
         Planner::RouteContext capped = farContext;
         capped.travel = [](Planner::Place const&, Planner::Place const&) { return Planner::TRAVEL_CAPPED; };
         Planner::RouteContext none = farContext;
         none.travel = [](Planner::Place const&, Planner::Place const&) { return Planner::TRAVEL_NO_ROUTE; };
+        Planner::RouteContext unsure = farContext;
+        unsure.travel = [](Planner::Place const&, Planner::Place const&) { return Planner::TRAVEL_UNSURE; };
         Planner::QuestIndex otherMap = far;
         for (Planner::QuestPlace& place : otherMap.places)
             place.mapId += 1;
         Planner::RouteContext noGraph;
         noGraph.quests = &otherMap;
-        Route const walk = G::ClassQuestRoute(bot, farContext, model, CLASS_QUEST, gaps, best);
+        Route const walk = G::ClassQuestRoute(bot, farContext, model, CLASS_QUEST, ASKER, gaps, best);
         bool const trip = best.has_value();
-        Route const cut = G::ClassQuestRoute(bot, capped, model, CLASS_QUEST, gaps, best);
-        Route const no = G::ClassQuestRoute(bot, none, model, CLASS_QUEST, gaps, best);
-        Route const graph = G::ClassQuestRoute(bot, noGraph, model, CLASS_QUEST, gaps, best);
-        Route const giverless = G::ClassQuestRoute(bot, farContext, model, 42, gaps, best);
+        Route const cut = G::ClassQuestRoute(bot, capped, model, CLASS_QUEST, ASKER, gaps, best);
+        Route const no = G::ClassQuestRoute(bot, none, model, CLASS_QUEST, ASKER, gaps, best);
+        Route const graph = G::ClassQuestRoute(bot, noGraph, model, CLASS_QUEST, ASKER, gaps, best);
+        Route const giverless = G::ClassQuestRoute(bot, farContext, model, 42, ASKER, gaps, best);
+        Route const stuck = G::ClassQuestRoute(bot, unsure, model, CLASS_QUEST, ASKER, gaps, best);
         std::size_t const at = static_cast<std::size_t>(Planner::RouteCaller::ClassQuest);
         Check(walk == Route::Yes && trip && cut == Route::Unknown && no == Route::No && graph == Route::Unknown &&
-                  giverless == Route::Unknown && gaps.capped[at] == 1 && gaps.noRoute[at] == 1,
+                  giverless == Route::Unknown && stuck == Route::Unknown && gaps.capped[at] == 1 &&
+                  gaps.noRoute[at] == 2,
               "wiring: the route test answers yes, unknown for a search cut short (-2), another map without a graph or "
-              "a quest without a giver (PZ1a: missing data grants nothing), no for -1");
+              "a quest without a giver (PZ1a: missing data grants nothing) or a way unsure (-3, PX8d), no for -1");
         G::GoalPlan const cappedPlan = G::PlanGoals(Planner::TakeFixture::Answered(bot, capped), capped, GovernedAt());
         Check(cappedPlan.classBonus.empty() && !HasClassOption(cappedPlan.ranked),
               "wiring: a search cut short gives no bonus and no trip (unknown: nothing is failed either)");
+        G::GoalPlan const unsurePlan = G::PlanGoals(Planner::TakeFixture::Answered(bot, unsure), unsure, GovernedAt());
+        G::GoalPlan const nonePlan = G::PlanGoals(Planner::TakeFixture::Answered(bot, none), none, GovernedAt());
+        Check(unsurePlan.classFailed.empty() && !nonePlan.classFailed.empty(),
+              "wiring: a way unsure fails no class quest, so nothing is granted; a way really missing does (PX8d)");
     }
     // The feed (WT35d, SituationOf): the bot's failure record at GIVE_UP_LIMIT
     std::uint32_t constexpr RECORD_BOT = 21;

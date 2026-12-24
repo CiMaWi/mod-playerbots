@@ -432,6 +432,22 @@ void Suite(DecideFn decide, CarriedFn carried, Counts& c)
                 "3: an end is this place's: another place forgets it");
     }
 
+    // AV5b: a reader of one word takes the holder's end only where it has that word, once
+    {
+        Bot bot;
+        FinishedTrip(bot, Outcome::Abandoned, "no_route");
+        bool const left = !bot.hold.TakeEnd(HOLDER, "way_blocked") && bot.hold.TakeEnd(HOLDER).has_value();
+        FinishedTrip(bot, Outcome::Abandoned, "way_blocked");
+        bool const taken = bot.hold.TakeEnd(HOLDER, "way_blocked").has_value() && !bot.hold.TakeEnd(HOLDER);
+        c.Check(left && taken, "AV5b: another word is left unread, way_blocked is taken once");
+        FinishedTrip(bot, Outcome::Abandoned, "way_blocked");
+        bot.hold.End(Outcome::Abandoned, "no_route");
+        c.Check(!bot.hold.TakeEnd(HOLDER, "way_blocked"), "AV5b: a status that ended leaves no end to the next one");
+        FinishedTrip(bot, Outcome::Abandoned, "no_route", StatusEnd::STATUS_COUNT);
+        bot.hold.End(Outcome::Abandoned, "no_route");
+        c.Check(bot.hold.TakeEnd(StatusEnd::STATUS_COUNT).has_value(), "AV5b: the follow code's end outlives a status");
+    }
+
     // An arrival holds only while the bot is where the trip left it (PA78). Arrived and unread, the bot now far off:
     // every tick walks, none answers There or gives the place up
     for (float const yards : {40.0f, 100.0f})

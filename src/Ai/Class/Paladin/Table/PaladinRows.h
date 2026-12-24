@@ -74,7 +74,7 @@ inline constexpr auto InterruptRows = spec::Rows(
     spec::Interrupt("hammer of justice"), spec::Interrupt("hammer of justice on enemy healer", spec::Who::EnemyHealer));
 
 // Heal, at its head: Hand of Protection and Lay on Hands on a party member (INTERFACE 15.16), then Hand of Sacrifice at
-// low health on the heal pick (KC.235), a tank too: the protect pick names no tank and only a member under 30 %
+// low health on the heal pick (KC.235), a tank too: no immunity goes on a tank (ProtectRules.h)
 inline constexpr auto ProtectRows =
     spec::Rows(spec::Heal("hand of protection on party", HealthTier::Critical, spec::HealScope::Protect),
                spec::Heal("lay on hands on party", HealthTier::Critical),

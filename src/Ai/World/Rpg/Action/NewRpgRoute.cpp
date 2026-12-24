@@ -527,6 +527,7 @@ bool TakeShortcut(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
         {
             TravelRoute::Request request;
             request.refused = FailedAttempts::LiveEntries(botAI->GetTravel().Failures(), getMSTime());
+            request.blocked = botAI->GetTravel().BlockedSpots();
             refusals = TravelRoute::RefusalsOf(request);
         }
         return refusals->AvoidsWalk(from, to);
@@ -839,8 +840,10 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
     // trip ends `danger`). A trip held for an order fails its leg; the order is not ended by the event. Only a leg
     // that walks takes it: while the replan's route is pending (no leg) the walk's hold keeps the bot at its spot and
     // the stamp goes stale (lab10: a second stamp 0.5 s after a replan failed "leg 1/0" and spent a replan)
-    if (data->CurrentLeg() && Steering::TakeBlocked(botAI))
+    std::vector<BlockedWay::Spot> shut;
+    if (data->CurrentLeg() && Steering::TakeBlocked(botAI, nullptr, &shut))
     {
+        botAI->GetTravel().NoteBlocked(shut);
         Awareness::RaiseWalkDanger(botAI);
         return LegFailed(*data, TravelLegs::FailReason::WayBlocked);
     }
@@ -1271,8 +1274,8 @@ bool NewRpgTravelAction::LegFailed(HeldTrip& data, TravelLegs::FailReason reason
     }
     if (aborts)
     {
-        EndTrip(data, TravelLegs::FailOutcome(reason), TravelLegs::FailWord(reason), TravelLegs::AbortSource(reason),
-                true);
+        TravelLegs::FailReason const end = TravelLegs::EndsAs(trip, reason);
+        EndTrip(data, TravelLegs::FailOutcome(end), TravelLegs::FailWord(end), TravelLegs::AbortSource(end), true);
         return true;
     }
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "replan", TravelLegs::FailWord(reason),

@@ -169,6 +169,8 @@ struct Pricing
     // held or opened elite or group quest it holds against gives needs at any group size (EliteQuest::Allows), and the
     // takes get it as Take::Facts::party. size 0: none
     EliteQuest::Party party{};
+    // WPC45a: the quest its skill path chose, yellow at every level (Snapshot::craftQuest)
+    std::uint32_t craftQuest{0};
 };
 
 inline float UnlockBonusOf(Pricing const& pricing, std::uint32_t quest)
@@ -189,7 +191,8 @@ inline float TasteOf(QuestRecord const& quest, Pricing const& pricing, QuestInde
 inline Take::WorthParts QuestParts(QuestRecord const& quest, Pricing const& pricing, QuestIndex const& index)
 {
     Take::WorthParts parts = Take::PartsOf(
-        &index, quest, pricing.level, pricing.race, pricing.cls, Take::UpgradeOf(pricing.upgrades, quest.id),
+        &index, quest, pricing.level, pricing.craftQuest, pricing.race, pricing.cls,
+        Take::UpgradeOf(pricing.upgrades, quest.id),
         [&pricing](std::uint32_t id) { return UnlockBonusOf(pricing, id); }, pricing.rough.itemCeiling,
         Take::UpgradeOf(pricing.chainUpgrades, quest.id), pricing.gearBehind);
     float const taste = TasteOf(quest, pricing, index);
@@ -256,7 +259,8 @@ inline std::uint32_t ObjectiveCredits(QuestRecord const& quest)
 }
 
 // Kills and objects from the slot's counters, items at their count less those the bot holds (QS.25); an explored slot
-// has no explore left; other explores and uses at their count
+// has no explore and no event left (one flag of the log for both, QuestRecord::eventUse); other explores, events and
+// uses at their count
 inline std::uint32_t LeftOf(QuestObjective const& objective, QuestSlot const& slot)
 {
     if ((objective.kind == ObjectiveKind::Kill || objective.kind == ObjectiveKind::Object) && objective.poiIndex >= 0 &&
@@ -265,7 +269,7 @@ inline std::uint32_t LeftOf(QuestObjective const& objective, QuestSlot const& sl
         std::uint32_t const done = slot.counters[static_cast<std::size_t>(objective.poiIndex)];
         return done >= objective.count ? 0 : objective.count - done;
     }
-    if (objective.kind == ObjectiveKind::Explore && slot.explored)
+    if (slot.explored && (objective.kind == ObjectiveKind::Explore || objective.poiIndex == POI_NONE))
         return 0;
     std::uint32_t const wanted = std::max<std::uint32_t>(objective.count, 1);
     std::int32_t const item = objective.poiIndex - POI_FIRST_ITEM;
@@ -596,7 +600,7 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
     for (QuestSlot const& slot : log)
     {
         QuestRecord const* quest = slot.quest ? index.Find(slot.quest) : nullptr;
-        if (!quest || Take::Holds(givenUp, quest->id) || Take::IsRed(*quest, pricing.level))
+        if (!quest || Take::Holds(givenUp, quest->id) || Take::IsRed(*quest, pricing.level, pricing.craftQuest))
             continue;
         float const worth = QuestWorth(*quest, pricing, index);
         if (slot.state & QuestPlan::SLOT_COMPLETE)
@@ -648,11 +652,12 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
 // Needs-and-errands-4 NQ1 (plan 3.2): the quests of the log that call the bot back to a place: a usable hand-in, or a
 // usable open objective area, on the place's map within `reach` yards (2D). A quest counts once. The route's filters
 // hold (Needs): a given-up, red or refused quest, one whose hand-in only a group reaches, and a group quest of a lone
-// bot call it nowhere. `hasSkill(id)` says whether the bot has the skill an area needs (AreaUsable)
+// bot whose strength (`party`) does not hold against it call it nowhere. `hasSkill(id)` says whether the bot has the
+// skill an area needs (AreaUsable)
 template <typename HasSkill>
 std::uint32_t QuestsNear(QuestIndex const& index, std::span<QuestSlot const> log, std::uint8_t team, std::uint8_t level,
-                         std::uint32_t groupSize, std::span<std::uint32_t const> givenUp, Place const& place,
-                         float reach, HasSkill hasSkill)
+                         std::uint32_t craftQuest, std::uint32_t groupSize, EliteQuest::Party const& party,
+                         std::span<std::uint32_t const> givenUp, Place const& place, float reach, HasSkill hasSkill)
 {
     auto const within = [&place, reach](std::uint32_t map, float x, float y)
     { return map == place.map && (x - place.x) * (x - place.x) + (y - place.y) * (y - place.y) <= reach * reach; };
@@ -660,7 +665,7 @@ std::uint32_t QuestsNear(QuestIndex const& index, std::span<QuestSlot const> log
     for (QuestSlot const& slot : log)
     {
         QuestRecord const* quest = slot.quest ? index.Find(slot.quest) : nullptr;
-        if (!quest || Take::Holds(givenUp, quest->id) || Take::IsRed(*quest, level))
+        if (!quest || Take::Holds(givenUp, quest->id) || Take::IsRed(*quest, level, craftQuest))
             continue;
         bool calls = false;
         if (slot.state & QuestPlan::SLOT_COMPLETE)
@@ -675,7 +680,8 @@ std::uint32_t QuestsNear(QuestIndex const& index, std::span<QuestSlot const> log
                     }
         }
         else if (!RefusedFor(*quest, team) && !Listed(*quest) &&
-                 !((quest->flags & (Take::GROUP_FLAGS | Take::INSTANCE_FLAGS)) && groupSize <= 1))
+                 !((quest->flags & (Take::GROUP_FLAGS | Take::INSTANCE_FLAGS)) && groupSize <= 1 &&
+                   !EliteQuest::Allows(*quest, party)))
             for (std::uint32_t at = 0; at < QuestExec::ObjectiveCount(*quest) && !calls; ++at)
             {
                 QuestObjective const& objective = QuestExec::ObjectiveAt(*quest, at);

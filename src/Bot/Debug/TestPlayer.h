@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -81,16 +82,40 @@ public:
     // Groups-2 GR16: `wish [as=<test player>] <bot> hold|go`, the person's word on a company member's wish as the
     // bridge's wish_hold and wish_go rows give it (CompanyWishes::Board::Answer), for cases with the bridge off
     static bool HandleWishCommand(ChatHandler* handler, char const* args);
+    // Groups-3 GC13: `testplayer lead [as=<test player>] <bot> me|you`: who goes first in the dungeon party's run, as
+    // the bridge's lead_way (PlayerbotBridge::PersonLead). In such a party `wish` is the word on the run
+    static bool HandleLeadCommand(ChatHandler* handler, char const* args);
     // Groups-2 GR18: the bridge's join_group for a person into a bot's group of bots, for cases with the bridge off:
     // the group's join rule (PlayerbotBridge::PersonJoinWord) refuses with its word, else the group's leader invites
     // the test player and it accepts
     static bool HandleJoinCommand(ChatHandler* handler, char const* args);
+    // Groups-3 GC9: `enter [as=<test player>] <dungeon>` (a catalogue row's id): the person stands in the dungeon's
+    // entrance and its client reports the area trigger (CMSG_AREATRIGGER); the core's own checks decide, no teleport by
+    // command. The arrival is acknowledged on a later update; `status` shows the map and the instance
+    static bool HandleEnterCommand(ChatHandler* handler, char const* args);
+    // Groups-3 GC18: `exit [as=<test player>]`: the way back out, alike: the person stands in an area trigger of its
+    // dungeon that leads into the open world and its client reports it
+    static bool HandleExitCommand(ChatHandler* handler, char const* args);
+    // Groups-3 GC12: `finder [as=<test player>] <dungeon> <tank|healer|damage> [accept=<seconds>]`: the client's join
+    // of the dungeon finder for one dungeon (its id in the client's list) with its role (CMSG_LFG_JOIN); with accept=
+    // it clicks "enter" that long after a proposal came (CMSG_LFG_PROPOSAL_RESULT), without it never. The result names
+    // the finder's state after the join; a refused join fails
+    static bool HandleFinderCommand(ChatHandler* handler, char const* args);
+    // Groups-3 GC17, a death as the client answers it. A test player that died in a dungeon stays dead until one of
+    // these; anywhere else it rises by itself. `release [as=<test player>]` releases its spirit (CMSG_REPOP_REQUEST);
+    // `runback [as=<test player>] <dungeon>` walks the ghost to the dungeon's entrance and reports the area trigger
+    // there (CMSG_AREATRIGGER), which lets it in and raises it; `rise [as=<test player>] yes|no` answers a raise a
+    // member offers (CMSG_RESURRECT_RESPONSE)
+    static bool HandleReleaseCommand(ChatHandler* handler, char const* args);
+    static bool HandleRunBackCommand(ChatHandler* handler, char const* args);
+    static bool HandleRiseCommand(ChatHandler* handler, char const* args);
     // .playerbots testplayer take [as=<test player>] <bot>: take_seat's stand-in (groups-2 GR19b, lab tests have no
     // bridge): the test player's yes to the seat the bot's request offered it (AssemblyMgr::TakeSeat); the answer
     // (seated, full, over, no_offer) is the verb's result
     static bool HandleTakeCommand(ChatHandler* handler, char const* args);
     // Groups-2 GR20, stand-ins of two bridge rows for cases with the bridge off: `aim [as=<test player>] <bot>
-    // questing|<quest id>` is group_aim (PlayerbotBridge::PersonAimWord, then GroupPurposeMgr::SetAim), `follow
+    // questing|<quest id>|dungeon <finder id or name>` is group_aim (PlayerbotBridge::PersonAimWord, then
+    // PlayerbotBridge::PersonAim; a dungeon since groups-3 GC10, by the bridge's own name lookup), `follow
     // [as=<test player>] <bot>` is follow (PlayerbotBridge::PersonFollow); each answers applied, failed or refused
     // <word>
     static bool HandleAimCommand(ChatHandler* handler, char const* args);
@@ -104,6 +129,9 @@ public:
     // bot has opened the window `trade [as=<test player>] offer <copper>` sets that money and accepts
     static bool HandleShareCommand(ChatHandler* handler, char const* args);
     static bool HandleTradeCommand(ChatHandler* handler, char const* args);
+    // Groups-3 GC19: `loot [as=<test player>] free|round|group|need`: the group's leader sets the loot method, as the
+    // client's menu does (CMSG_LOOT_METHOD, the threshold kept)
+    static bool HandleLootCommand(ChatHandler* handler, char const* args);
     // Queues an arena grouped with one, two or four characters, comma-separated: 2v2, 3v3, 5v5 (rated: in a team of
     // that size with them, founded if missing); "leave" leaves the queue. The test player accepts every battleground
     // invite
@@ -122,8 +150,8 @@ public:
     // answers to ready checks opened here
     static bool HandleReadyAnswerCommand(ChatHandler* handler, char const* args);
     // Any thread: a packet sent to a player: a ready check answer (kept when that player opened a check here; a bot's
-    // answer to a test player also writes a `Heard` row, src ready, GC7), or a chat line, a `Heard` row when it is a
-    // bot's line to a test player
+    // answer to a test player also writes a `Heard` row, src ready, GC7), a chat line, a `Heard` row when it is a bot's
+    // line to a test player, or the finder's proposal to a test player (GC12)
     void OnPacketSent(ObjectGuid receiver, WorldPacket const& packet);
     // Any thread: a quest progress notice (kill, item or complete) sent to a player that is no bot
     void CountQuestPacket(uint16 opcode);
@@ -146,9 +174,16 @@ private:
         bool Leave(ChatHandler* handler);
         bool Decline(ChatHandler* handler);
         bool Wish(ChatHandler* handler, std::string const& botName, std::string const& word);
+        bool Lead(ChatHandler* handler, std::string const& botName, std::string const& who);
         bool Join(ChatHandler* handler, std::string const& botName);
+        bool Enter(ChatHandler* handler, uint32 dungeon);
+        bool Exit(ChatHandler* handler);
+        bool Finder(ChatHandler* handler, uint32 dungeon, uint8 role, std::optional<uint32> acceptSeconds);
+        bool Release(ChatHandler* handler);
+        bool RunBack(ChatHandler* handler, uint32 dungeon);
+        bool Rise(ChatHandler* handler, bool yes);
         bool Take(ChatHandler* handler, std::string const& botName);
-        bool Aim(ChatHandler* handler, std::string const& botName, uint32 questId);
+        bool Aim(ChatHandler* handler, std::string const& botName, uint32 questId, std::string const& dungeon);
         bool Follow(ChatHandler* handler, std::string const& botName);
         bool Walk(ChatHandler* handler, std::string const& where);
         bool TakeQuest(ChatHandler* handler, uint32 questId);
@@ -156,6 +191,7 @@ private:
         bool Share(ChatHandler* handler, uint32 questId);
         bool Trade(ChatHandler* handler, std::string const& botName);
         bool TradeOffer(ChatHandler* handler, uint32 copper);
+        bool Loot(ChatHandler* handler, std::string const& word);
         bool ArenaQueue(ChatHandler* handler, std::string const& partnerNames, bool rated);
         bool ArenaInvite(ChatHandler* handler, std::string const& botName, uint32 size);
         // Its arena team of that size, founded when it has none; null after a reply why not
@@ -182,10 +218,12 @@ private:
 
         Player* OnlinePlayer() const;
         void AcceptInvites(Player* player, uint32 diff);
+        void AcceptProposal(uint32 diff);
         void StartLoad();
         void OnLoaded(LoginQueryHolder const& holder);
         void StartRoute(Player* player);
         void UpdateRoute(Player* player, uint32 diff);
+        void UpdateRunBack(Player* player, uint32 diff);
         bool HandleTeleport(Player* player);
 
         State _state = State::Idle;
@@ -202,6 +240,13 @@ private:
         uint32 _waypoint = 0;
         uint32 _attempts = 0;
         uint32 _portTimer = 0;
+        // Groups-3 GC12: how long after a finder's proposal it accepts (none: never), the open one and its age
+        std::optional<uint32> _acceptMs;
+        uint32 _proposal = 0;
+        uint32 _proposalAge = 0;
+        // Groups-3 GC17: the entrance trigger its ghost runs to (0: none), and the time to its next step
+        uint32 _runBack = 0;
+        uint32 _runBackTimer = 0;
     };
 
     TestPlayerMgr() = default;
@@ -214,6 +259,7 @@ private:
     Character* Find(std::string const& name) const;
     void ClearReadyChecks();
     void OnChatSent(ObjectGuid receiver, WorldPacket const& packet);
+    void OnProposal(ObjectGuid receiver, WorldPacket const& packet);
     void OnReadyAnswer(ObjectGuid receiver, ObjectGuid member, uint8 state);
 
     static std::vector<TestPlayerWaypoint> const* FindRoute(std::string const& name);
@@ -233,6 +279,8 @@ private:
     // The test players online, asked from whichever thread sends one of them a chat line (the Heard row)
     std::mutex _hearLock;
     std::set<ObjectGuid> _hearers;
+    // The finder's open proposal to a test player (under _hearLock)
+    std::map<ObjectGuid, uint32> _proposals;
     // Quest progress notices to players that are no bots since the test player's last reset, shown by its status
     std::atomic<uint32> _questKills{0};
     std::atomic<uint32> _questItems{0};

@@ -89,16 +89,25 @@ constexpr uint8_t WISH_SALIENCE = 50;
 // Offered starters a listener keeps for the chat module to read (LC28b); the oldest goes first
 constexpr std::size_t QUEUE_CAP = 8;
 // The longest detail word an entry carries (groups-2 GR21: a reply word, a wish's kind)
-constexpr std::size_t DETAIL_MAX = 32;
+constexpr std::size_t DETAIL_MAX = 64;
 // The book forgets entries older than every cooldown once it holds this many
 constexpr std::size_t BOOK_PRUNE_AT = 4096;
+
+// How far a say starter carries (yards)
+constexpr float SAY_RANGE = 30.0f;
+
+// True when this listener hears a say and is nearer than the nearest one found so far
+inline bool TakesSay(bool sameSide, float distance, float nearest)
+{
+    return sameSide && distance <= SAY_RANGE && distance < nearest;
+}
 
 // The checkable facts of one event; the manager fills those of its kind
 struct Facts
 {
     RecordRules::Facts Record;  // kill: rank, level difference; loot: quality, item level gain; level: the new level
     bool Worn = false;          // loot: the looter wears the item
-    bool HandedOut = false;     // loot, level: the server handed it out, the bot did not earn it
+    bool HandedOut = false;     // loot, quest, level: the server handed it out, not earned
     bool LevelUp = false;       // level: the new level is above the old one
     bool First = false;         // visit: the first entry of the place
     bool Begun = false;         // need: the shortfall begins (not ends)
@@ -125,7 +134,10 @@ inline uint8_t KillSalience(Facts const& facts)
     return RecordRules::Score(RecordRules::Kind::Kill, facts.Record);
 }
 
-inline uint8_t QuestSalience(Facts const& facts) { return RecordRules::Score(RecordRules::Kind::Quest, facts.Record); }
+inline uint8_t QuestSalience(Facts const& facts)
+{
+    return facts.HandedOut ? 0 : RecordRules::Score(RecordRules::Kind::Quest, facts.Record);
+}
 
 inline uint8_t LevelSalience(Facts const& facts)
 {

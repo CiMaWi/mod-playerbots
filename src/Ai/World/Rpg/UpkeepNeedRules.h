@@ -25,6 +25,7 @@
 #include "ItemWorthRules.h"
 #include "PlannerPool.h"
 #include "ProfessionRules.h"
+#include "RecipeTerms.h"
 #include "TraitRules.h"
 #include "UpkeepIndex.h"
 #include "UpkeepRules.h"
@@ -389,12 +390,18 @@ inline float RidingHorizonHours(std::uint8_t level)
     return hours;
 }
 
-// The vendor offers a bot may buy for a stock kind: gold only, its level, class, race, skill; no reputation rows;
+// The vendor offers a bot may buy for a stock kind: gold only, its level, class, race, skill; no reputation rows but a
+// recipe item's whose standing the bot has (WPC41, the skill path's own rule: RecipeTerms.h);
 // ammo of the ranged weapon's type (arrows for bows and crossbows, bullets for guns) and at least as good as the
 // equipped ammo (the item usage sells worse ammo: ItemUsageValue::QueryItemUsageForAmmo)
 inline bool OfferFits(VendorOffer const& offer, Snapshot const& snapshot, UpkeepStock kind)
 {
-    if (!offer.GoldOnly() || offer.requiredLevel > snapshot.level || offer.requiredFaction)
+    if (!offer.GoldOnly() || offer.requiredLevel > snapshot.level)
+        return false;
+    if (offer.requiredFaction &&
+        (kind != UpkeepStock::Tool || !offer.recipe ||
+         !Recipes::HoldsStanding(offer.requiredFaction, offer.requiredFactionRank, [&snapshot](std::uint32_t faction)
+                                 { return Recipes::RankIn(snapshot.standings, faction); })))
         return false;
     if (kind == UpkeepStock::Ammo &&
         (!snapshot.ammoSubClass || offer.subClass != snapshot.ammoSubClass || offer.damage < snapshot.ammoDamage))
@@ -1324,9 +1331,9 @@ void AddProfessions(NeedList& list, UpkeepIndex const& index, Snapshot const& sn
         {
             // A recipe a vendor sells (WR14b): a stock need of its recipe item that the shop buys as it buys a tool;
             // the maintenance's recipe use learns it once it is in the bags (held: no need)
-            bool const held =
-                std::any_of(snapshot.stock.begin(), snapshot.stock.end(), [&purchase](Planner::StockItem const& entry)
-                            { return entry.item == purchase.item && entry.count; });
+            bool const held = std::any_of(snapshot.materials.begin(), snapshot.materials.end(),
+                                          [&purchase](Planner::MaterialHeld const& entry)
+                                          { return entry.item == purchase.item && entry.bags + entry.bank > 0; });
             VendorOffer const* offer = held ? nullptr : NamedOffer(index, snapshot, UpkeepStock::Tool, purchase.item);
             if (!offer || !offer->buyPrice)
                 continue;

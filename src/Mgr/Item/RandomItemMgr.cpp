@@ -9,6 +9,7 @@
 #include "DBCStores.h"
 #include "ItemTemplate.h"
 #include "Playerbots.h"
+#include "StrengthRules.h"
 
 std::unordered_set<uint32> RandomItemMgr::itemCache;
 
@@ -1104,22 +1105,15 @@ bool RandomItemMgr::CanEquipArmorKind(ItemTemplate const* proto, uint8 clazz, ui
     if (proto->InventoryType == INVTYPE_TABARD)
         return true;
 
-    if ((clazz == CLASS_WARRIOR || clazz == CLASS_PALADIN || clazz == CLASS_SHAMAN) &&
-        proto->SubClass == ITEM_SUBCLASS_ARMOR_SHIELD)
+    static_assert(
+        Strength::ARMOR_CLOTH == ITEM_SUBCLASS_ARMOR_CLOTH && Strength::ARMOR_LEATHER == ITEM_SUBCLASS_ARMOR_LEATHER &&
+        Strength::ARMOR_MAIL == ITEM_SUBCLASS_ARMOR_MAIL && Strength::ARMOR_PLATE == ITEM_SUBCLASS_ARMOR_PLATE &&
+        Strength::ARMOR_SHIELD == ITEM_SUBCLASS_ARMOR_SHIELD);
+
+    if (proto->SubClass == ITEM_SUBCLASS_ARMOR_SHIELD && Strength::ShieldClass(clazz))
         return true;
 
-    uint32 const requiredSubClass = [&]() -> uint32
-    {
-        if (clazz == CLASS_DEATH_KNIGHT)
-            return ITEM_SUBCLASS_ARMOR_PLATE;  // plate from their start at 55
-        if (clazz == CLASS_WARRIOR || clazz == CLASS_PALADIN)
-            return level >= 40 ? ITEM_SUBCLASS_ARMOR_PLATE : ITEM_SUBCLASS_ARMOR_MAIL;
-        if (clazz == CLASS_HUNTER || clazz == CLASS_SHAMAN)
-            return level >= 40 ? ITEM_SUBCLASS_ARMOR_MAIL : ITEM_SUBCLASS_ARMOR_LEATHER;
-        if (clazz == CLASS_DRUID || clazz == CLASS_ROGUE)
-            return ITEM_SUBCLASS_ARMOR_LEATHER;
-        return ITEM_SUBCLASS_ARMOR_CLOTH; // mage/warlock/priest
-    }();
+    uint32 const requiredSubClass = Strength::ArmorSubclassOf(clazz, level);
 
     // a relic fits only the class it is made for; its effect is a spell, which the stat table cannot read
     switch (proto->SubClass)

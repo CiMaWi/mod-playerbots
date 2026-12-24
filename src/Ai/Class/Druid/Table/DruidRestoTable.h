@@ -51,8 +51,8 @@ inline constexpr auto RestoRows = spec::Rows(
     spec::Heal("rejuvenation on party", HealthTier::AlmostFull),
     // Rotation: Lifebloom kept at three stacks on the tank (its action refreshes it with under 2 s left: it rolls; in a
     // 2v2 arena on a hurt friend only, ThriftRules.h)
-    CcRows, GraspRow, RebirthRow, spec::Recover("innervate", spec::ManaTier::Low), HurricaneRows,
-    race::RaceCooldownRows, spec::Renewal("lifebloom on main tank", Subject::Tank).Stacks(3),
+    CcRows, GraspRow, RebirthRow, InnervateRow, HurricaneRows, race::RaceCooldownRows,
+    spec::Renewal("lifebloom on main tank", Subject::Tank).Stacks(3),
     // option "blanketing": Wild Growth, then Rejuvenation, on a group member without it
     spec::Renewal("wild growth blanket", Subject::Party).When(spec::Grouped()).Option("blanketing"),
     spec::Renewal("rejuvenation blanket", Subject::Party).When(spec::Grouped()).Option("blanketing"),

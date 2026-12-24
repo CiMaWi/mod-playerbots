@@ -214,6 +214,63 @@ Outcome Apply(State& state, Ids const& offers, QuestIndex const& index)
     return outcome;
 }
 
+// Planner-7 PX8a (PX.10, PX.15): a repeatable quest whose reward starts a class quest, played through its states with
+// the plan's rule and the accept asked at each: both take it once and never again (mutant: taken twice)
+void Starter()
+{
+    constexpr std::uint32_t STARTER = 1;
+    constexpr std::uint32_t STARTED = 2;
+    constexpr std::uint32_t OTHER = 3;  // repeatable, starts nothing
+    QuestRecord starter = Plain(STARTER, -1);
+    starter.flags = QuestFlag::REPEATABLE;
+    starter.starts = STARTED;
+    starter.startItem = 100;
+    QuestRecord other = Plain(OTHER, -1);
+    other.flags = QuestFlag::REPEATABLE;
+    Check(starter.Counts() && !other.Counts(), "starter: worth a quest without experience");
+
+    State bot;
+    bool held = false;    // the item, in the bags or the bank
+    bool allowed = true;  // the game's rules for the class quest (class, race, level)
+    auto const takes = [&](std::string const& when)
+    {
+        bool const started = allowed && !Has(bot.inLog, STARTED) && !Has(bot.rewarded, STARTED);
+        bool const answer = !Has(bot.inLog, STARTER) && Take::StarterWanted(started, held);
+        Ids const takeable = answer ? Ids({STARTER, OTHER}) : Ids({OTHER});
+        Take::Facts facts;
+        facts.level = bot.level;
+        facts.inLog = bot.inLog;
+        facts.rewarded = bot.rewarded;
+        facts.givenUp = bot.record.givenUp;
+        facts.takeable = takeable;
+        bool const plan = !Take::May(starter, facts);
+        bool const accept = QuestLog::Accepts(QuestLog::OfferOf(starter, answer, false), FactsOf(bot));
+        Check(plan == accept, "starter: the plan and the accept agree " + when);
+        Check(Take::May(other, facts) == Take::Reason::Repeatable &&
+                  !QuestLog::Accepts(QuestLog::OfferOf(other, true, false), FactsOf(bot)),
+              "starter: another repeatable quest stays refused " + when);
+        return plan || accept;
+    };
+    allowed = false;
+    Check(!takes("for another class"), "starter: not taken while the class quest is closed to the bot");
+    allowed = true;
+    bot.record.givenUp = {STARTED};
+    Check(!takes("after a give-up"), "starter: not taken once its class quest is given up");
+    bot.record.givenUp.clear();
+    Check(takes("at first"), "starter: taken while its class quest is wanted");
+    Insert(bot.inLog, STARTER);
+    Check(!takes("in the log"), "starter: not taken while in the log");
+    Erase(bot.inLog, STARTER);  // handed in: a repeatable quest leaves no rewarded entry
+    held = true;
+    Check(!takes("with the item"), "starter: not taken twice, the item is held");
+    held = false;
+    Insert(bot.inLog, STARTED);
+    Check(!takes("with the class quest"), "starter: not taken twice, the class quest is in the log");
+    Erase(bot.inLog, STARTED);
+    Insert(bot.rewarded, STARTED);
+    Check(!takes("after the class quest"), "starter: not taken twice, the class quest is rewarded");
+}
+
 // One case per rule word, the order of the rules and their edges
 void Table()
 {
@@ -310,6 +367,21 @@ void Table()
         Check(is(onVisit(REPEATABLE, true), "repeats"), "accept: a visit lets no other repeatable quest through");
     }
     Check(!may(LISTED) && is(refusal(LISTED), "listed"), "accept: a quest listed as impossible is refused (QU.11)");
+    {
+        // Profession coverage WPC44b (WPC.40): the word `items` opens a listed quest to the bot that holds its items
+        Ids const held{LISTED};
+        QuestRecord items = listed;
+        items.impossible = "items";
+        auto const word = [&](QuestRecord const& quest, Ids const& supplied)
+        { return QuestLog::Word(QuestLog::Refuses(QuestLog::OfferOf(quest, true, false, supplied), FactsOf(bot))); };
+        Check(is(word(items, held), "none"), "accept: a quest listed for items is taken with them held");
+        Check(is(word(items, {}), "listed"), "accept: and refused without them");
+        Check(is(word(listed, held), "listed") && is(word(listed, {}), "listed"),
+              "accept: a row of another word is refused either way");
+        QuestLog::Offer blind = QuestLog::OfferOf(items, true, false, held);
+        blind.listed = Planner::Listed(items);  // the mutant: the word ignored
+        Check(!QuestLog::Accepts(blind, FactsOf(bot)), "accept: the mutant that ignores the word is caught");
+    }
     Check(QuestLog::Abandon(HeldOf(listed, false), GrayLevel(20)) == Drop::Keep,
           "abandon: a held listed quest stays until it is grey");
     // A failed quest's drop notes one give-up of its own word; no other drop does (questing-4 QU28)
@@ -963,7 +1035,7 @@ void GreenBesideYellowCases()
         slot.quest = record.id;
         slot.counters[0] = done;
         QuestLog::Held held = HeldOf(record, false);
-        held.greenWork = QuestLog::GreenWork(record, LEVEL, QuestFields::WorkLeft(record, slot));
+        held.greenWork = QuestLog::GreenWork(record, LEVEL, 0, QuestFields::WorkLeft(record, slot));
         held.yellowTakes = takes;
         return QuestLog::Abandon(held, GrayLevel(LEVEL));
     };
@@ -971,7 +1043,7 @@ void GreenBesideYellowCases()
     auto const refusalOf = [&](QuestRecord const& record, std::uint32_t takes)
     {
         QuestLog::Offer offer = QuestLog::OfferOf(record, true, false);
-        offer.greenWork = QuestLog::GreenWork(record, LEVEL, QuestFields::WorkLeft(record, {}));
+        offer.greenWork = QuestLog::GreenWork(record, LEVEL, 0, QuestFields::WorkLeft(record, {}));
         std::vector<std::uint32_t> const none;
         QuestLog::Facts const facts{.grayLevel = GrayLevel(LEVEL), .givenUp = none, .yellowTakes = takes};
         return std::string(QuestLog::Word(QuestLog::Refuses(offer, facts)));
@@ -1066,26 +1138,105 @@ void BridgeAnswerCases()
          {.id = 7, .level = 20, .gameAllows = true, .greenWork = 1.0f},
          Bridge::QuestOutranked,
          "You have other quests that come first."},
+        {"a specialisation not chosen",
+         {.id = 9, .level = 20, .gameAllows = true, .specialises = true},
+         Bridge::QuestCraftChoice,
+         "That quest binds you to one branch of your craft for life, and you have not chosen it."},
         {"the game's no", {.id = 8, .level = 20}, Bridge::CannotNow, "This cannot be done right now."}};
     int skipped = 0;
     for (Case const& one : cases)
     {
         auto const rule = [&]() { return QuestLog::Refuses(one.offer, bot); };
-        Check(PlayerbotBridge::AcceptAnswer(true, true, rule) == one.code &&
+        Check(PlayerbotBridge::AcceptAnswer(true, true, false, rule) == one.code &&
                   PlayerbotBridge::QuestRefusalOf(rule()).Sentence == one.sentence,
               std::string("bridge accept: ") + one.name);
-        Check(PlayerbotBridge::AcceptAnswer(true, false, rule) == Bridge::None &&
-                  PlayerbotBridge::AcceptAnswer(false, true, rule) == Bridge::CannotNow,
+        // Another bot is refused by nothing but a specialisation it did not choose
+        bool const unchosen = QuestLog::SpecialisesUnchosen(one.offer.id, one.offer.specialises, bot.craftQuest);
+        Check(PlayerbotBridge::AcceptAnswer(true, false, unchosen, rule) ==
+                      (one.offer.specialises ? Bridge::QuestCraftChoice : Bridge::None) &&
+                  PlayerbotBridge::AcceptAnswer(false, true, unchosen, rule) == Bridge::CannotNow &&
+                  PlayerbotBridge::AcceptAnswer(false, false, true, rule) == Bridge::CannotNow,
               std::string("bridge accept: a bot the rule does not cover, and the game's no first: ") + one.name);
         // The mutant: the rule is not asked
-        if (PlayerbotBridge::AcceptAnswer(true, true, []() { return QuestLog::Refusal::None; }) != one.code)
+        if (PlayerbotBridge::AcceptAnswer(true, true, false, []() { return QuestLog::Refusal::None; }) != one.code)
             ++skipped;
     }
-    Check(skipped == 7, "bridge accept: the mutant that skips the rule fails every reason's case");
+    Check(skipped == 8, "bridge accept: the mutant that skips the rule fails every reason's case");
     PlayerbotBridge::QuestRefusalRow const& abroad = PlayerbotBridge::QuestRefusalOf(QuestLog::Refusal::Abroad);
     Check(abroad.Code == Bridge::QuestAbroad &&
               std::string(abroad.Sentence) == "The quests of this land are for its own young folk, not for you.",
           "bridge accept: another race's start zone");
+}
+
+// Profession coverage WPC45a: the quest the skill path chose is taken and kept whatever its colour; one that teaches a
+// specialisation is taken as that quest only. The control is the same bot without the choice, and a second quest
+void CraftQuestCases()
+{
+    constexpr std::uint8_t LEVEL = 60;  // grey to 51, green 52 to 57
+    constexpr std::uint32_t CHOSEN = 1;
+    constexpr std::uint32_t OTHER = 2;
+    constexpr std::uint32_t MANY = QuestLog::YELLOW_TAKES_IN_REACH;
+    auto const quest = [](std::uint32_t id, std::int32_t level, bool specialises)
+    {
+        QuestRecord record = Plain(id, level);
+        record.flags = specialises ? QuestFlag::SPECIALISATION : 0;
+        QuestObjective objective;
+        objective.kind = ObjectiveKind::Item;
+        objective.target = 100;
+        objective.count = 4;
+        objective.poiIndex = POI_FIRST_ITEM;
+        record.objectives.push_back(objective);
+        return record;
+    };
+    auto const refusal = [](QuestRecord const& record, std::uint32_t craftQuest, std::vector<std::uint32_t> supplied)
+    {
+        QuestLog::Offer offer = QuestLog::OfferOf(record, true, false, supplied);
+        offer.greenWork = QuestLog::GreenWork(record, LEVEL, craftQuest, QuestFields::WorkLeft(record, {}));
+        QuestLog::Facts const facts{
+            .grayLevel = GrayLevel(LEVEL), .givenUp = {}, .yellowTakes = MANY, .craftQuest = craftQuest};
+        return std::string(QuestLog::Word(QuestLog::Refuses(offer, facts)));
+    };
+    auto const drop = [](QuestRecord const& record, std::uint32_t craftQuest)
+    {
+        QuestLog::Held held = HeldOf(record, false);
+        held.greenWork = QuestLog::GreenWork(record, LEVEL, craftQuest, 1.0f);
+        held.yellowTakes = MANY;
+        held.craftQuest = craftQuest;
+        return std::string(QuestLog::Word(QuestLog::Abandon(held, GrayLevel(LEVEL))));
+    };
+    for (std::int32_t level : {1, 40, 51, 52, 57, 58, 60, 66})
+    {
+        std::string const what = "craft quest of level " + std::to_string(level) + ": ";
+        std::string const refused = level <= 51 ? "grey" : level <= 57 ? "green_beside_yellow" : "none";
+        std::string const dropped = refused == "none" ? "keep" : refused;
+        Check(refusal(quest(CHOSEN, level, false), CHOSEN, {}) == "none" &&
+                  drop(quest(CHOSEN, level, false), CHOSEN) == "keep",
+              what + "taken and kept");
+        Check(refusal(quest(CHOSEN, level, false), 0, {}) == refused &&
+                  refusal(quest(OTHER, level, false), CHOSEN, {}) == refused &&
+                  drop(quest(CHOSEN, level, false), 0) == dropped &&
+                  drop(quest(OTHER, level, false), CHOSEN) == dropped,
+              what + "not without the choice, nor another quest beside it");
+        for (bool const listed : {false, true})
+        {
+            QuestRecord chosen = quest(CHOSEN, level, true);
+            QuestRecord other = quest(OTHER, level, true);
+            if (listed)
+                chosen.impossible = other.impossible = ITEMS_CAUSE;
+            Check(refusal(chosen, CHOSEN, {CHOSEN, OTHER}) == "none" &&
+                      refusal(chosen, 0, {CHOSEN, OTHER}) == "craft_choice" &&
+                      refusal(other, CHOSEN, {CHOSEN, OTHER}) == "craft_choice",
+                  what + "a specialisation is taken by choice alone, its items held" + (listed ? ", listed" : ""));
+        }
+    }
+    // Every bot is asked, also one the log's rule does not cover: only the chosen one passes, any other quest does
+    Check(QuestLog::SpecialisesUnchosen(CHOSEN, true, 0) && QuestLog::SpecialisesUnchosen(OTHER, true, CHOSEN) &&
+              !QuestLog::SpecialisesUnchosen(CHOSEN, true, CHOSEN) && !QuestLog::SpecialisesUnchosen(CHOSEN, false, 0),
+          "craft quest: a specialisation is no free bot's quest");
+    QuestLog::Facts const nobody{.grayLevel = GrayLevel(LEVEL), .givenUp = {}};
+    Check(QuestLog::Refuses({.id = 0, .level = 10, .gameAllows = true}, nobody) == QuestLog::Refusal::Grey &&
+              QuestLog::Abandon({.id = 0, .level = 10}, GrayLevel(LEVEL)) == Drop::Grey,
+          "craft quest: no choice is no quest's id");
 }
 
 int main(int argc, char** argv)
@@ -1094,12 +1245,14 @@ int main(int argc, char** argv)
     if (argc > 1)
         seed = static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10));
     Table();
+    Starter();
     FailBookView();
     GeneratedCases(seed);
     Wq34::Run(seed);
     GreenBesideYellowCases();
     FullAndGreyLogCases();
     BridgeAnswerCases();
+    CraftQuestCases();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

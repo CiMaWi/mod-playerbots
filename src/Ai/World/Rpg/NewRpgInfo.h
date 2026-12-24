@@ -320,6 +320,8 @@ struct NewRpgInfo
     {
         WorldPosition dest{};
         std::string place;  // a GM order's place (`playerbots route go`): its first route is logged
+        // Planner-7 PX2c: the node of the group's far stop the trip goes to; 0: another trip
+        uint32 groupStop{0};
     };
     // RPG_ERRANDS: a trip through stops near the bot (WorldTravel::PlanTrip, ErrandRules.h); at each stop the bot does
     // every errand assigned there: sell, buy (a bag by worth, the shopping list) and repair at its vendor, turn in
@@ -387,14 +389,13 @@ struct NewRpgInfo
         // The auction errand (auction house WA3b): an auctioneer visit lists the bag stock, before the deposit
         bool auction{false};
     };
-    // RPG_DO_JOIN: an assembly offer the bot took (groups and guilds WS12c, NewRpgDoJoin.h): the asker and the step
-    // its take answered, and the game time the wait ends unless the join or the purpose ends it first
+    // RPG_DO_JOIN: the bot's party meets (groups and guilds WS12d, NewRpgDoJoin.h): its asker, and the game time the
+    // way and the wait end unless the purpose ends them first
     struct DoJoin
     {
-        uint32 asker{0};     // the asker's guid counter
-        uint32 serial{0};    // the step's
-        uint32 deadline{0};  // game time (s): the step's end and a grace; once joined, the purpose's deadline
-        bool joined{false};  // the bot was seen in the asker's group
+        uint32 asker{0};                    // the asker's guid counter
+        uint32 deadline{0};                 // game time (s): the purpose's deadline and a grace
+        bool joined{false};                 // the bot has its seat; false only for an asker whose purpose has not begun
         std::optional<WorldPosition> city;  // the asker's step city (WS12e): the capital it walks to
         // WS3b, an asker's own elite request: the game time until which its want, queued to the world thread, may
         // still be on its way (its purpose not yet assembling); 0: none pending. Set when the want is queued, on the
@@ -404,6 +405,7 @@ struct NewRpgInfo
         // and the want it queues on arrival with the place it then stands at as the meeting place; empty: no walk
         std::optional<WorldPosition> walk;
         std::shared_ptr<AssemblyRules::WantOrder const> want;
+        uint32 finderAt{0};  // the game time from which the finder's teleport is asked again (groups-3 GC12)
         // Guilds WGU3b: the bot goes to its guild's meeting and waits there; no asker and no offer stand behind it.
         // Its place and times are read from the guild book's view
         struct GuildMeet

@@ -4,19 +4,28 @@
  * or (at your option) any later version.
  */
 
-// Standalone check of a walk near a player the bot keeps away from (src/Ai/Steering/ThreatWalkRules.h, world PvP
-// WP67a): the count of the time held up, who is in the way, the answer's rows, a rest; then whole walks along a road,
-// driven as Steering.cpp drives them (the watch, the choice, the layer's steps, the holds) and as a trip orders them
-// (waypoints, orders of 90 yd), past players that stand, walk, work beside the road or keep away themselves. Each walk
-// says whether it arrived, how near it came and how often it turned round. Build (module root):
-//   clang++ -std=c++20 -Wall -Wextra -I src/Ai/Steering tests/threat-walk-selftest.cpp
-// With a walk's name as argument it prints that walk alone, step by step; with `table` a line for every walk
+// Standalone check of the rules near a player the bot keeps away from (src/Ai/Steering/ThreatWalkRules.h, world PvP
+// WP67a): the count of the time held up, the places in its reach, where a wait stands, a rest, and the layer beside
+// one; then whole walks along a road, driven as Steering.cpp drives them (the watch, the walk's choice, the patience,
+// the layer's steps) and as a trip orders them (waypoints, orders of 90 yd), past players that stand, walk, work beside
+// the road or keep away themselves. Each walk says whether it arrived, how near it came and how often it turned round.
+// Build (module root):
+//   clang++ -std=c++20 -O2 -Wall -Wextra -I src/Ai/Steering -I src/Ai/Awareness tests/threat-walk-selftest.cpp
+// With a walk's name as argument it prints that walk alone, step by step; with `table` a line for every walk; with
+// `seeds 1601 3200` the random walks of these seeds alone
+
+#define WAY_ROUND_RULES_MUTANTS
+#define WALK_CHOICE_RULES_MUTANTS
+
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
+#include <map>
+#include <memory>
 #include <random>
 #include <string>
 #include <utility>
@@ -24,8 +33,14 @@
 
 #include "SteeringRanks.h"
 #include "ThreatWalkRules.h"
+#include "WalkChoiceRules.h"
+#include "WayCircleRules.h"
+#include "WayRouteRules.h"
 
 using namespace SteeringRules;
+using WalkChoiceRules::Answer;
+using WayRoundRules::Circle;
+using WayRoundRules::Spot;
 
 namespace
 {
@@ -33,10 +48,15 @@ constexpr float FLAGGED_YARDS = 40.0f;    // WorldPvp::THREAT_REACH_FLAGGED_YARD
 constexpr float UNFLAGGED_YARDS = 25.0f;  // WorldPvp::THREAT_REACH_UNFLAGGED_YARDS
 constexpr float LOOK_YARDS = 70.0f;       // WorldPvp::THREAT_LOOK_YARDS
 constexpr float KEEP_LOOK_YARDS = 90.0f;  // WorldPvp::THREAT_KEEP_LOOK_YARDS
+constexpr float ATTACK_YARDS = 30.0f;     // the walk attacks a creature from here
 constexpr std::uint32_t TICK_MS = 100;
+constexpr std::uint32_t FIGHT_MS = 10000;
+constexpr std::uint64_t BEASTS = 1000;  // the creatures' ids begin here
 
 int passed = 0;
 int failed = 0;
+bool quiet = false;
+float passYards = THREAT_PASS_YARDS;  // a wrong rule's own
 
 void Check(bool ok, std::string const& what)
 {
@@ -45,7 +65,8 @@ void Check(bool ok, std::string const& what)
     else
     {
         ++failed;
-        std::printf("FAIL %s\n", what.c_str());
+        if (!quiet)
+            std::printf("FAIL %s\n", what.c_str());
     }
 }
 
@@ -59,6 +80,21 @@ Unit Player(std::uint64_t id, Point at, float reach)
     unit.aggroReach = reach;
     unit.bandYards = 30.0f;
     return unit;
+}
+
+Unit Creature(std::uint64_t id, Point at, float reach)
+{
+    Unit unit = Player(id, at, reach);
+    unit.player = false;
+    return unit;
+}
+
+Way WayAlong(std::vector<Point> const& points)
+{
+    Way way;
+    for (Point const& point : points)
+        way.points[way.count++] = point;
+    return way;
 }
 
 // --- The ground: walls ---
@@ -100,7 +136,18 @@ bool Open(std::vector<Wall> const& walls, Point a, Point b)
     return length < 0.1f || GroundOf(walls, a, std::atan2(d.y, d.x), length).reached >= length - 0.6f;
 }
 
-// --- One walker: a trip and the steering layer's walk, as the glue runs them ---
+// --- One walker: a trip and the steering layer's walk, as the glue runs them (Steering.cpp StepWalk, WalkWay.cpp) ---
+
+// WayStore's part
+struct WayKeep
+{
+    WalkChoiceRules::WalkState state;
+    WayRouteRules::Route route;
+    std::vector<WayEdge> edges;
+    std::shared_ptr<WayRoundRules::Floor> floor;
+    std::uint32_t calledMs = 0;
+    Answer told = Answer::Nothing;
+};
 
 struct Walker
 {
@@ -115,56 +162,82 @@ struct Walker
     std::uint32_t walkMs = 0;   // ... after walking this long
 
     Point at;
-    std::vector<Point> spline;   // the points on; empty: it stands
-    std::uint32_t splineMs = 0;  // since when it runs
-    Point order;                 // the trip's order
-    bool layerMoves = false;     // the layer's own order moves it
+    std::vector<Point> spline;  // the points on; empty: it stands
+    Point order;                // the trip's order
+    bool layerMoves = false;    // the layer's own order moves it
     float layerAngle = 0.0f;
     float moveAngle = 0.0f;
     bool moving = false;
 
     // Steering::Store's part
     std::vector<Unit> units;
+    std::map<std::uint64_t, std::uint32_t> seenMs;  // when the look gave each player last
     ThreatStop stop;
     bool walk = false;  // the walk source holds
     WalkHold hold = WalkHold::None;
     bool threatLed = false;
+    WayKeep way;
+    std::vector<Entry> entries;
     Way kept;
-    WalkPast past;
-    RoundGain gain;
-    Point spot;                // where the wait began
-    std::uint32_t goneMs = 0;  // the last step of a way round
-    std::uint32_t beginMs = 0;
+    Point holdAt;               // where the wait began
+    std::uint32_t roundMs = 0;  // the last step of a way round
     std::uint32_t lookMs = 0;
     std::uint32_t nextWatchMs = 0;
     std::uint32_t nextStepMs = 0;
     std::uint32_t nextTripMs = 0;
+    std::uint32_t fightsMs = 0;  // until then it fights
     Memory memory;
-    State state = State::Inactive;
 
     // What the walk showed
     std::uint32_t arrivedMs = 0;
     float nearest = std::numeric_limits<float>::max();    // to one it keeps away from, until it goes past
     std::uint32_t passedMs = 0;                           // when it began to go past them; 0: never
     float pastYards = std::numeric_limits<float>::max();  // how near it came while it did
+    Point passedAt;
+    std::uint32_t onMs = 0;  // when it was 5 yd on from there
     int rounds = 0;
     int waits = 0;
-    int fails = 0;
+    int straights = 0;
+    int fights = 0;
+    int broken = 0;  // steps that broke K1, K2 or K4
+    int ends = 0;    // legs given up
     float walked = 0.0f;
     std::vector<Point> trace;  // every 5 yd
     std::vector<std::uint32_t> turnsAt;
 };
 
+// A creature the bot takes
+struct Beast
+{
+    Point at;
+    float reach = 10.0f;
+    bool dead = false;
+};
+
+// Rock between two places along the road, but for a passage in its middle: no floor on it nor a yard before it, as the
+// mesh has it; its faces are walls
+struct Rock
+{
+    float from = 0.0f;
+    float to = 0.0f;
+    float half = 0.0f;
+};
+
 struct Scene
 {
     std::vector<Wall> walls;
+    std::vector<Rock> rocks;
     std::vector<Walker> all;
+    std::vector<Beast> beasts;
     std::uint32_t nowMs = 100000;
 };
 
 bool verbose = false;
 bool table = false;
 char const* only = nullptr;
+
+Spot SpotOf(Point at) { return {at.x, at.y, 0.0f}; }
+Point PointOf(Spot const& at) { return {at.x, at.y}; }
 
 Bot BotOf(Walker const& me)
 {
@@ -176,17 +249,33 @@ Bot BotOf(Walker const& me)
     return bot;
 }
 
-// The near picture (Describe, FillNear): the players it keeps away from
+// The near picture (Describe, FillNear): the creatures, and the players it keeps away from
 void FillNear(Scene const& scene, Walker& me)
 {
     std::vector<Unit> const before = std::exchange(me.units, {});
     if (!me.keepsAway)
         return;
+    for (std::size_t i = 0; i < scene.beasts.size(); ++i)
+        if (Beast const& beast = scene.beasts[i]; !beast.dead && Length(Sub(beast.at, me.at)) <= LOOK_YARDS)
+            me.units.push_back(Creature(BEASTS + i, beast.at, beast.reach));
     bool near = false;
     for (Walker const& other : scene.all)
     {
-        bool const known =
-            std::any_of(before.begin(), before.end(), [&](Unit const& unit) { return unit.id == other.id; });
+        auto const last =
+            std::find_if(before.begin(), before.end(), [&](Unit const& unit) { return unit.id == other.id; });
+        bool const known = last != before.end();
+        if (known && other.id != me.id && Length(Sub(other.at, me.at)) > KEEP_LOOK_YARDS)
+        {
+            // The way round it led out of the look: it stays where it was last
+            if (me.walk && !me.stop.passes &&
+                StaysKnown({last->x, last->y}, me.at, LOOK_YARDS, scene.nowMs - me.seenMs[other.id]))
+            {
+                me.units.push_back(*last);
+                me.units.back().moving = false;
+                me.units.back().aggroReach = me.flag ? FLAGGED_YARDS : UNFLAGGED_YARDS;
+            }
+            continue;
+        }
         if (other.id == me.id || !other.flag || Length(Sub(other.at, me.at)) > (known ? KEEP_LOOK_YARDS : LOOK_YARDS))
             continue;
         Unit unit = Player(other.id, other.at, me.flag ? FLAGGED_YARDS : UNFLAGGED_YARDS);
@@ -194,74 +283,112 @@ void FillNear(Scene const& scene, Walker& me)
         unit.moveAngle = other.moveAngle;
         unit.allowedSpeed = other.speed;
         me.units.push_back(unit);
+        me.seenMs[other.id] = scene.nowMs;
         near = true;
     }
     if (GoesPast(me.stop, me.flag, near, scene.nowMs))
         for (Unit& unit : me.units)
-            unit.aggroReach = THREAT_PASS_YARDS;
+            if (unit.player)
+                unit.aggroReach = passYards;
 }
 
-std::vector<Met> MetOf(Walker const& me)
-{
-    std::vector<Met> met;
-    AttentionList const list = Attend(Watcher{me.at.x, me.at.y, Point{}, 0.0f}, me.units.data(), me.units.size());
-    for (std::size_t i = 0; i < list.count; ++i)
-    {
-        Met m;
-        m.unit = me.units[list.unit[i]];
-        met.push_back(m);
-    }
-    return met;
-}
-
-void Say(Scene const& scene, Walker const& me, char const* what)
+void Say(Scene const& scene, Walker const& me, char const* what, char const* why = "")
 {
     if (verbose)
-        std::printf("  %6.1f s %s %s at %.0f %.0f\n", static_cast<float>(scene.nowMs - 100000) / 1000.0f, me.name, what,
-                    me.at.x, me.at.y);
+        std::printf("  %6.1f s %s %s %s at %.0f %.0f\n", static_cast<float>(scene.nowMs - 100000) / 1000.0f, me.name,
+                    what, why, me.at.x, me.at.y);
 }
 
-Way LongWay(Walker const& me, std::uint32_t nowMs)
+bool InRock(Scene const& scene, Spot const& at)
 {
-    Way way = WayOf(me.at, me.spline.data(), me.spline.size(), SplineFresh(nowMs - me.splineMs), THREAT_WAY_YARDS);
-    if (!me.spline.empty())
-        OrderEndOf(way, me.spline.back(), me.order, WalkEnd{me.order, me.road[me.next], true});
-    way = LegWay(way, THREAT_WAY_YARDS);
-    return WayOn(way, me.road.data() + me.next + 1, std::min(THREAT_ONWARD_MAX, me.road.size() - me.next - 1));
+    return std::any_of(
+        scene.rocks.begin(), scene.rocks.end(), [&at](Rock const& rock)
+        { return at.x > rock.from - 1.0f && at.x < rock.to + 1.0f && std::fabs(at.y) > rock.half - 1.0f; });
 }
 
-WalkOut ChooseWalk(Scene& scene, Walker& me, Way const& way, std::vector<Met> const& met)
+// What WalkChoiceRules::Step asks for (WayAsks)
+struct Asks
 {
-    WalkIn in;
-    in.bot = BotOf(me);
-    in.way = way;
-    in.units = me.units.data();
-    in.unitCount = me.units.size();
-    in.met = met.data();
-    in.metCount = met.size();
-    in.defaultRank = Steering::RankValue(Steering::Rank::DefaultKeepOut);
-    in.walkRank = Steering::RankValue(Steering::Rank::Walk);
-    in.walkSource = Steering::SourceValue(Steering::Source::Walk);
-    in.nowMs = scene.nowMs;
-    auto const ground = [&](GroundAnswer const* after, float angle, float yards)
-    { return GroundOf(scene.walls, after ? Point{after->endX, after->endY} : me.at, angle, yards); };
-    WalkOut out = Choose(in, ground);
-    AnswerThreats(in, way, me.stop, out, ground);
-    Settle(in, out);
-    if (out.answer != WalkAnswer::Nothing && HoldsUp(me.stop, me.flag, scene.nowMs))
+    Scene const& scene;
+    Walker& me;
+
+    WayRoundRules::Answer Way(WayRoundRules::Input const& in, WayRoundRules::Walk& walk)
     {
-        me.passedMs = scene.nowMs;
-        Say(scene, me, "goes past");
+        static std::unique_ptr<WayRoundRules::Scratch> const scratch = std::make_unique<WayRoundRules::Scratch>();
+        std::shared_ptr<WayRoundRules::Floor>& floor = me.way.floor;
+        if (!floor || WayRoundRules::Yards(floor->middle, in.bot) > WayRoundRules::FLOOR_MOVE_YARDS)
+        {
+            if (!floor)
+                floor = std::make_shared<WayRoundRules::Floor>();
+            std::vector<WayRoundRules::FloorPoint> points;
+            constexpr int HALF = WayRoundRules::FLOOR_HALF;
+            for (int a = -HALF; a <= HALF; ++a)
+                for (int b = -HALF; b <= HALF; ++b)
+                {
+                    Spot const at{
+                        static_cast<float>(WayRoundRules::Floor::Index(in.bot.x) + a) * WayRoundRules::FLOOR_STEP_YARDS,
+                        static_cast<float>(WayRoundRules::Floor::Index(in.bot.y) + b) * WayRoundRules::FLOOR_STEP_YARDS,
+                        0.0f};
+                    if (WayRoundRules::Yards(at, in.bot) <= WayRoundRules::FLOOR_RADIUS_YARDS && !InRock(scene, at))
+                        points.push_back({at, 1});
+                }
+            floor->Build(in.bot, points.data(), points.size());
+        }
+        return WayRoundRules::Ask(in, *floor, walk, *scratch,
+                                  [this](Spot const& a, Spot const& b) { return Ground(a, b); });
     }
-    return out;
+
+    float Ground(Spot const& a, Spot const& b) const
+    {
+        return GroundOf(scene.walls, PointOf(a), std::atan2(b.y - a.y, b.x - a.x), WayRoundRules::Yards(a, b)).reached;
+    }
+
+    WalkChoiceRules::NoPast RunPast(std::uint64_t, WayRoundRules::Way const&) const
+    {
+        return WalkChoiceRules::NoPast::Off;
+    }
+};
+
+// ReadCircles and MarkCircles: the players first, then the creatures, shut in a player's reach
+void ReadCircles(Walker const& me, std::vector<Circle>& circles, WalkChoiceRules::WalkIn& in)
+{
+    circles.clear();
+    for (Unit const& unit : me.units)
+        if (!(me.stop.passes && me.stop.straight) && WayCircleRules::HasCircle(unit))
+        {
+            in.players |= 1u << circles.size();
+            circles.push_back(WayCircleRules::CircleOf(unit, 0.0f));
+            Point const velocity = Velocity(unit);
+            WalkChoiceRules::MovesOn(circles.back(), velocity.x, velocity.y, in.way);
+        }
+    for (Unit const& unit : me.units)
+        if (!unit.player)
+        {
+            circles.push_back(WayCircleRules::CircleOf(unit, 0.0f));
+            if (InThreatReach({unit.x, unit.y}, me.units.data(), me.units.size(), 0.0f))
+                continue;
+            circles.back().entry = WayRoundRules::Entry::Fight;
+            circles.back().fightSeconds = static_cast<float>(FIGHT_MS) / 1000.0f;
+        }
+    in.passes = me.stop.passes;
+    in.way.circles = circles.data();
+    in.way.circleCount = circles.size();
+}
+
+Way LongWay(Walker const& me, WayRouteRules::Route const& route)
+{
+    Way line;
+    for (std::size_t i = 0; i < std::min(route.count, line.points.size()); ++i)
+        line.points[line.count++] = PointOf(route.points[i]);
+    std::size_t const after = route.final ? me.road.size() - me.next - 1 : 0;
+    return WayOn(line, me.road.data() + me.next + 1, std::min(THREAT_ONWARD_MAX, after));
 }
 
 void Withdraw(Scene& scene, Walker& me, char const* why)
 {
-    Say(scene, me, why);
+    Say(scene, me, "is given back:", why);
     me.walk = false;
     me.hold = WalkHold::None;
-    me.past = WalkPast{};
     me.layerMoves = false;
     me.spline.clear();
     me.moving = false;
@@ -269,128 +396,181 @@ void Withdraw(Scene& scene, Walker& me, char const* why)
     me.nextTripMs = scene.nowMs;  // the layer wakes the AI
 }
 
-void Hold(Scene& scene, Walker& me)
+// SetWalk's entries
+void SetWalk(Walker& me, WalkChoiceRules::WalkOut const& out, std::vector<Circle> const& circles)
 {
-    if (!me.walk || me.hold != WalkHold::Wait)
+    std::array<Entry, LIST_MAX> entries{};
+    std::size_t count = 0;
+    if (me.hold == WalkHold::None)
     {
-        ++me.waits;
-        Say(scene, me, "waits");
-        me.beginMs = me.lookMs = scene.nowMs;
-        me.spot = me.at;
+        for (WayEdge& edge : me.way.edges)
+        {
+            auto const circle = std::ranges::find(circles, edge.id, &Circle::id);
+            edge.passed = me.way.floor && circle != circles.end() &&
+                          WayRoundRules::PassedAtHeight(*circle, *me.way.floor, SpotOf(me.at), out.aim);
+        }
+        count = WayEntries(PointOf(out.aim), me.way.edges.data(), me.way.edges.size(),
+                           Steering::RankValue(Steering::Rank::Walk), entries.data(), entries.size());
     }
-    me.walk = true;
-    me.hold = WalkHold::Wait;
-    me.past = WalkPast{};
+    else
+    {
+        Point const at = me.threatLed ? WaitSpot(me.holdAt, me.at, me.units.data(), me.units.size(), 0.0f) : me.at;
+        count = WalkEntries(at, nullptr, 0, Steering::RankValue(Steering::Rank::Walk), entries.data(), entries.size());
+    }
+    me.entries.assign(entries.begin(), entries.begin() + static_cast<std::ptrdiff_t>(count));
+    for (Entry& entry : me.entries)
+        entry.source = Steering::SourceValue(Steering::Source::Walk);
 }
 
-void ActWalk(Scene& scene, Walker& me, WalkOut const& out, Way const& way)
+// StepWalk, in its order: the circles, the step, the patience, straight on, the act
+void StepWalk(Scene& scene, Walker& me, WayRouteRules::Route const& route, bool look)
 {
-    if (out.answer == WalkAnswer::Nothing)
+    std::uint32_t const now = scene.nowMs;
+    bool const held = me.walk;
+    WayKeep& way = me.way;
+    if (!held)
+        way.told = Answer::Nothing;
+    WalkChoiceRules::WalkIn in;
+    in.nowMs = now;
+    in.way.bot = SpotOf(me.at);
+    in.way.speed = me.speed;
+    in.way.goal = route.goal;
+    in.way.route = route.points.data();
+    in.way.routeCount = route.count;
+    in.way.final = route.final;
+    std::vector<Circle> circles;
+    ReadCircles(me, circles, in);
+    if (WayRoundRules::Yards(route.goal, in.way.bot) <= WayRouteRules::ARRIVED_YARDS &&
+        !WayRoundRules::Meets(in.way, WayRoundRules::CELL_MARGIN_YARDS, WayRouteRules::ARRIVED_YARDS))
     {
-        if (me.walk)
-            Withdraw(scene, me, "way clear");
+        way = WayKeep{};
+        if (held)
+            Withdraw(scene, me, "arrived");
         return;
     }
-    me.kept = way;
-    if (!me.walk)
-    {
-        me.spline.clear();
-        me.nextStepMs = scene.nowMs;
-        me.memory = Memory{};
-    }
-    if (out.answer == WalkAnswer::Wait)
-    {
-        Hold(scene, me);
-        return;
-    }
-    me.past = WalkPast{};
-    for (std::size_t i = 0; i < out.count; ++i)
-        if (out.each[i].id == out.lead && out.each[i].past.found)
-        {
-            PastWay const& priced = out.each[i].past;
-            me.past = WalkPast{true, priced.seconds, 0, me.at, priced.side, priced.to, 0, out.lead, false};
-        }
-    ++me.rounds;
-    Say(scene, me, me.past.on ? "goes round by the pieces" : "goes round by steps");
-    me.walk = true;
-    me.hold = WalkHold::None;
-    me.beginMs = scene.nowMs;
-    me.gain = RoundGain{};
-}
+    if (way.state.begun && now - way.calledMs > 1000 && WalkChoiceRules::SameWalk(way.state, route.goal, 0))
+        in.busy = WalkChoiceRules::Busy::Eats;
+    way.calledMs = now;
+    Asks asks{scene, me};
+    WalkChoiceRules::WalkOut const out = WalkChoiceRules::Step(way.state, in, asks);
 
-void KeepWalk(Scene& scene, Walker& me)
-{
-    Way const rest = Rest(me.kept, me.at);
-    std::vector<Met> const met = MetOf(me);
-    if (me.hold == WalkHold::Wait)
+    bool const waitsForThreat = me.threatLed && me.hold == WalkHold::Wait;
+    me.threatLed = out.why == WalkChoiceRules::Why::Threat;
+    if (me.threatLed && HoldsUp(me.stop, me.flag, now))
     {
-        if (scene.nowMs - me.lookMs >= WALK_LOOK_MS)
-        {
-            me.lookMs = scene.nowMs;
-            if (met.empty())
-                Withdraw(scene, me, "way clear");
-            else
-                ActWalk(scene, me, ChooseWalk(scene, me, rest, met), rest);
-        }
-        else if (HoldsUp(me.stop, me.flag, scene.nowMs))
-        {
-            me.passedMs = scene.nowMs;
-            Say(scene, me, "goes past");
-        }
-        return;
-    }
-    me.goneMs = scene.nowMs;
-    WalkKeep const keep = KeepRound(BotOf(me), rest, me.units.data(), me.units.size(), met.data(), met.size(), false,
-                                    scene.nowMs - me.beginMs, me.past, me.gain, scene.nowMs);
-    if (HoldsUp(me.stop, me.flag, scene.nowMs))
-    {
-        me.passedMs = scene.nowMs;
+        me.passedMs = now;
+        me.passedAt = me.at;
         Say(scene, me, "goes past");
     }
-    NoteRound(me.stop, keep, scene.nowMs);
-    if (keep == WalkKeep::Renew)
-        return;
-    if (keep == WalkKeep::Clear || (keep == WalkKeep::Dry && rest.cut))
+    if (out.straight)
     {
-        Withdraw(scene, me, WordOf(keep));
+        me.stop.straight = true;
+        ++me.straights;
+        Say(scene, me, "goes straight on");
+    }
+    if (out.asked)
+    {
+        way.edges.clear();
+        for (std::size_t c = 0; c < circles.size(); ++c)
+            way.edges.push_back({circles[c].id, way.state.found.leastEdge[c]});
+    }
+    if (!way.state.on)
+        way.floor.reset();
+
+    // K1: no way enters the circle of a player in sight that the bot is outside of. K2: none ends or runs past while
+    // one shuts the route
+    if (out.asked && out.answer == Answer::Round)
+        for (std::size_t c = 0; c < circles.size(); ++c)
+            if ((in.players >> c & 1u) && WayRoundRules::InSight(in.way, circles[c]) &&
+                WayRoundRules::EdgeAt(circles[c], in.way.bot, 0.0f) >= 0.0f && way.state.found.leastEdge[c] < 0.0f)
+                ++me.broken;
+    if (!in.passes && (way.state.found.shuts & in.players) &&
+        (out.answer == Answer::GiveUp || out.answer == Answer::RunPast))
+        ++me.broken;
+
+    bool const waits = out.answer == Answer::Wait || out.answer == Answer::GiveUp;
+    if (!waits && out.answer != Answer::Round && out.answer != Answer::Fight)
+    {
+        if (held)
+            Withdraw(scene, me, WalkChoiceRules::WordOf(out.why));
         return;
     }
-    if (me.stop.failed && me.stop.failedMs == scene.nowMs)
-        ++me.fails;
-    Say(scene, me, WordOf(keep));
-    ActWalk(scene, me, ChooseWalk(scene, me, rest, met), rest);
+    if (out.straight && waits)
+        return;
+    if (out.answer == Answer::GiveUp)
+    {
+        // The trip's leg fails (`way_blocked`): it walks by a path of its own again
+        way = WayKeep{};
+        Withdraw(scene, me, "taken");
+        ++me.ends;
+        return;
+    }
+    if (out.answer != way.told)
+    {
+        me.rounds += out.answer == Answer::Round;
+        me.waits += out.answer == Answer::Wait;
+        Say(scene, me, WalkChoiceRules::WordOf(out.answer), WalkChoiceRules::WordOf(out.why));
+    }
+    way.told = out.answer;
+    if (!held)
+    {
+        way.route = route;
+        me.kept = Way{};
+        me.spline.clear();
+        me.nextStepMs = now;
+        me.memory = Memory{};
+    }
+    if (me.threatLed && out.answer == Answer::Round)
+    {
+        if (!me.kept.count)
+            me.kept = LongWay(me, route);
+        me.roundMs = now;
+    }
+    if (!waitsForThreat)
+        me.holdAt = me.at;
+    me.hold = out.answer == Answer::Wait ? WalkHold::Wait : WalkHold::None;
+    me.walk = true;
+    if (look && out.answer == Answer::Fight)
+    {
+        Beast& beast = scene.beasts.at(out.creature - BEASTS);
+        if (Length(Sub(beast.at, me.at)) <= ATTACK_YARDS)
+        {
+            // K4: none in the reach of a player before the bot goes past
+            ++me.fights;
+            for (Walker const& other : scene.all)
+                if (!me.stop.passes && other.id != me.id && other.flag &&
+                    Length(Sub(beast.at, other.at)) < (me.flag ? FLAGGED_YARDS : UNFLAGGED_YARDS))
+                    ++me.broken;
+            beast.dead = true;
+            Withdraw(scene, me, "fight");
+            me.fightsMs = me.nextTripMs = now + FIGHT_MS;
+            return;
+        }
+    }
+    SetWalk(me, out, circles);
 }
 
 void LayerStep(Scene& scene, Walker& me)
 {
     me.nextStepMs = scene.nowMs + 200;
     FillNear(scene, me);
-    KeepWalk(scene, me);
+    bool const look = scene.nowMs - me.lookMs >= WalkChoiceRules::WATCH_MS;
+    if (look)
+        me.lookMs = scene.nowMs;
+    StepWalk(scene, me, WayRouteRules::Rest(me.way.route, SpotOf(me.at)), look);
     if (!me.walk)
         return;
-    std::vector<Met> const met = MetOf(me);
-    Way const rest = Rest(me.kept, me.at);
-    Point aim = WaitSpot(me.spot, me.at, me.units.data(), me.units.size(), 0.0f);
-    if (me.hold == WalkHold::None)
-        aim = RoundAim(me.past, BotOf(me),
-                       WalkPoint(rest, me.units.data(), me.units.size(), met.data(), met.size(), 0.0f));
-    std::array<Entry, LIST_MAX> entries{};
-    std::size_t const count = WalkEntries(aim, met.data(), met.size(), Steering::RankValue(Steering::Rank::Walk),
-                                          entries.data(), entries.size());
-    for (std::size_t e = 0; e < count; ++e)
-        entries[e].source = Steering::SourceValue(Steering::Source::Walk);
     Input in;
     in.bot = BotOf(me);
     in.units = me.units.data();
     in.unitCount = me.units.size();
-    in.entries = entries.data();
-    in.entryCount = count;
+    in.entries = me.entries.data();
+    in.entryCount = me.entries.size();
     in.defaultRank = Steering::RankValue(Steering::Rank::DefaultKeepOut);
     in.memory = me.memory;
     in.nowMs = scene.nowMs;
     Output const out = Decide(in, [&](float angle, float yards) { return GroundOf(scene.walls, me.at, angle, yards); });
     me.memory = out.memory;
-    me.state = out.report.state;
     me.layerMoves = out.decision.move == Move::Go;
     me.layerAngle = out.decision.angle;
 }
@@ -398,14 +578,14 @@ void LayerStep(Scene& scene, Walker& me)
 void Watch(Scene& scene, Walker& me)
 {
     me.nextWatchMs = scene.nowMs + WATCH_MS;
-    if (me.spline.empty())
+    if (me.spline.empty() || !me.keepsAway)
         return;
     FillNear(scene, me);
-    std::vector<Met> const met = MetOf(me);
-    if (met.empty())
-        return;
-    Way const way = LongWay(me, scene.nowMs);
-    ActWalk(scene, me, ChooseWalk(scene, me, way, met), way);
+    std::vector<Spot> path;
+    for (Point const& point : me.spline)
+        path.push_back(SpotOf(point));
+    Spot const end = SpotOf(me.road[me.next]);
+    StepWalk(scene, me, WayRouteRules::RouteOf(SpotOf(me.at), path.data(), path.size(), true, &end), true);
 }
 
 // The trip's follower: waypoints reached or covered by a threat's reach pass; the order goes along the road, 90 yd at
@@ -417,14 +597,8 @@ void Trip(Scene& scene, Walker& me)
     while (me.next + 1 < me.road.size())
     {
         Point const waypoint = me.road[me.next];
-        bool covered = me.goneMs && scene.nowMs - me.goneMs < THREAT_FREE_MS && LeftBehind(me.kept, me.at, waypoint);
-        for (Unit const& unit : me.units)
-        {
-            Point centre;
-            float radius = 0.0f;
-            covered = covered || (IsThreat(unit) && KeepOutOf(unit, 0.0f, centre, radius) &&
-                                  Length(Sub(waypoint, centre)) < radius);
-        }
+        bool covered = me.roundMs && scene.nowMs - me.roundMs < THREAT_FREE_MS && LeftBehind(me.kept, me.at, waypoint);
+        covered = covered || InThreatReach(waypoint, me.units.data(), me.units.size(), 0.0f);
         if (!covered && Length(Sub(me.at, waypoint)) > 5.0f && Length(Sub(me.at, me.road[me.next + 1])) > 5.0f)
             break;
         ++me.next;
@@ -437,6 +611,12 @@ void Trip(Scene& scene, Walker& me)
         me.walk = me.layerMoves = me.moving = false;
         Say(scene, me, "arrived");
         return;
+    }
+    if (me.walk && moved)
+    {
+        // The trip walks to another place than the held one (WalkGoesTo)
+        me.way = WayKeep{};
+        Withdraw(scene, me, "other end");
     }
     if (me.walk)
         return;
@@ -458,13 +638,19 @@ void Trip(Scene& scene, Walker& me)
     me.spline.clear();
     if (!Open(scene.walls, me.at, order))
     {
-        // Back to the road's nearest place first
+        // By the passage's near mouth, as the mesh's path does; round any other wall back to the road's nearest place
+        // first
+        for (Rock const& rock : scene.rocks)
+            for (float mouth : {rock.from - 3.0f, rock.to + 3.0f})
+                if (me.spline.empty() && Open(scene.walls, me.at, {mouth, 0.0f}) &&
+                    Open(scene.walls, {mouth, 0.0f}, order))
+                    me.spline.push_back({mouth, 0.0f});
         Point const d = Sub(to, from);
         float const t = std::clamp(Dot(Sub(me.at, from), d) / Dot(d, d), 0.0f, 1.0f);
-        me.spline.push_back(Add(from, Scale(d, t)));
+        if (me.spline.empty())
+            me.spline.push_back(Add(from, Scale(d, t)));
     }
     me.spline.push_back(order);
-    me.splineMs = scene.nowMs;
 }
 
 void MoveOn(Scene& scene, Walker& me)
@@ -546,6 +732,7 @@ struct Want
     bool passes = false;   // it is held up and goes past them at last
     bool quiet = false;    // it walks on as if nobody was there
     float past = 0.0f;     // never nearer to them while it goes past
+    int fights = 0;        // the creatures it takes on its way
 };
 
 // Runs until every walker that keeps away and has a goal has arrived, or for `seconds`
@@ -566,6 +753,8 @@ void Run(Scene& scene, std::uint32_t seconds)
             if (me.arrivedMs || me.road.size() < 2)
                 continue;
             open = open || me.keepsAway;
+            if (scene.nowMs < me.fightsMs)
+                continue;
             if (me.walk && scene.nowMs >= me.nextStepMs)
                 LayerStep(scene, me);
             else if (!me.walk && scene.nowMs >= me.nextWatchMs)
@@ -579,6 +768,9 @@ void Run(Scene& scene, std::uint32_t seconds)
         if (!open)
             break;
         scene.nowMs += TICK_MS;
+        for (Walker& me : scene.all)
+            if (me.passedMs && !me.onMs && Length(Sub(me.at, me.passedAt)) >= 5.0f)
+                me.onMs = scene.nowMs;
         for (Walker& me : scene.all)
             for (Walker const& other : scene.all)
                 if (me.keepsAway && other.id != me.id && other.flag && !me.arrivedMs)
@@ -610,15 +802,18 @@ void Play(Scene& scene, std::string const& name, std::vector<Want> const& wants)
         if (table || verbose)
             std::printf(
                 "%-32s %-4s arrived %5.1f s, nearest %5.1f yd, passed %d at %5.1f yd, turns a minute %d, rounds %d, "
-                "waits %d, "
-                "failed %d, walked %.0f yd\n",
+                "waits %d, straight %d, fights %d, walked %.0f yd\n",
                 name.c_str(), me.name, seconds, std::min(me.nearest, 999.0f), me.passedMs ? 1 : 0,
-                std::min(me.pastYards, 999.0f), turns, me.rounds, me.waits, me.fails, me.walked);
+                std::min(me.pastYards, 999.0f), turns, me.rounds, me.waits, me.straights, me.fights, me.walked);
         Check(me.arrivedMs && seconds <= want.seconds, who + ": arrives in time: " + std::to_string(seconds) + " s");
         Check(turns <= 3, who + ": turns round at most 3 times a minute: " + std::to_string(turns));
         Check(me.nearest >= want.yards, who + ": keeps away: " + std::to_string(me.nearest) + " yd");
         Check(me.pastYards >= want.past, who + ": goes past on their far side: " + std::to_string(me.pastYards));
         Check((me.passedMs != 0) == want.passes, who + ": goes past them only where it is held up");
+        Check(!me.passedMs || (me.onMs && me.onMs - me.passedMs <= 22000), who + ": goes on within 22 s of its wait");
+        Check(!me.broken, who + ": no step into a reach, no end and no fight there: " + std::to_string(me.broken));
+        Check(!me.ends, who + ": gives no leg up: " + std::to_string(me.ends));
+        Check(me.fights == want.fights, who + ": fights: " + std::to_string(me.fights));
         Check(!want.quiet || (!me.rounds && !me.waits), who + ": walks on");
     }
 }
@@ -662,10 +857,15 @@ Walker Goer(float speed, std::vector<Point> road)
     return enemy;
 }
 
-void Canyon(Scene& scene, float halfWidth, float from, float to)
+void Canyon(Scene& scene, float half, float from, float to)
 {
-    scene.walls.push_back({{from, halfWidth}, {to, halfWidth}});
-    scene.walls.push_back({{from, -halfWidth}, {to, -halfWidth}});
+    scene.rocks.push_back({from, to, half});
+    for (float side : {1.0f, -1.0f})
+    {
+        scene.walls.push_back({{from, side * half}, {to, side * half}});
+        scene.walls.push_back({{from, side * half}, {from, side * 400.0f}});
+        scene.walls.push_back({{to, side * half}, {to, side * 400.0f}});
+    }
 }
 
 // The road is 400 yd long, on foot and mounted, with the bot's flag down (reach 25) and up (40)
@@ -719,12 +919,15 @@ void Walks(bool flag, float speed)
         Play(scene, "wall on one side" + kind, {{round, keep}});
     }
     {
-        // An opening of 50 yd: room beside the short reach, none beside the wide one
+        // An opening of 50 yd: room beside the short reach, none beside the wide one. There it may first try the way
+        // round the walls' end, about 517 yd, and is held up all the same
+        Want tries = heldUp;
+        tries.seconds += (517.0f - 400.0f) / speed;
         Scene scene;
         scene.walls.push_back({{170.0f, 25.0f}, {170.0f, 120.0f}});
         scene.walls.push_back({{170.0f, -25.0f}, {170.0f, -120.0f}});
         scene.all = {Bot1(flag, speed, road(100.0f)), Stander({200.0f, 5.0f})};
-        Play(scene, "gate" + kind, {flag ? heldUp : Want{round, keep}});
+        Play(scene, "gate" + kind, {flag ? tries : Want{round, keep}});
     }
     for (float other : {2.5f, 7.0f, 14.0f})
     {
@@ -733,10 +936,11 @@ void Walks(bool flag, float speed)
         bool const outrun = other > speed;
         Scene scene;
         scene.all = {Bot1(flag, speed, road(100.0f)), Goer(other, Road(400.0f, 0.0f, 100.0f))};
-        Play(scene, "head-on" + pace, {{round * 1.1f, outrun ? 20.0f : keep}});
+        Play(scene, "head-on" + pace, {{round * 1.1f, outrun ? 18.0f : keep}});
         Scene ahead;
         ahead.all = {Bot1(flag, speed, road(100.0f)), Goer(other, Road(60.0f, 600.0f, 100.0f))};
-        Play(ahead, "ahead" + pace, {{round, keep, false, other >= speed}});
+        // It may stand behind a slower one until that has covered its waypoint: the 60 yd of its sight at most (AV.51)
+        Play(ahead, "ahead" + pace, {{round + (other < speed ? 60.0f / speed : 0.0f), keep, false, other >= speed}});
         Scene cross;
         cross.all = {Bot1(flag, speed, road(100.0f)), Goer(other, Road(-200.0f, 200.0f, 100.0f))};
         for (Point& p : cross.all[1].road)
@@ -762,7 +966,7 @@ void Walks(bool flag, float speed)
         Play(scene, "works" + kind, {{round, keep}});
     }
     // Two that keep away from each other. In a narrow place one whose flag is down is nobody's threat and walks through
-    // or goes past; two whose flags are up on foot wait, each at its end, and go past each other at last
+    // or goes past; two whose flags are up wait, each at its end, and go past each other at last
     for (bool narrow : {false, true})
     {
         Scene scene;
@@ -771,17 +975,19 @@ void Walks(bool flag, float speed)
         Walker two = Bot1(true, speed, Road(400.0f, 0.0f, 100.0f));
         two.name = "two";
         scene.all = {Bot1(flag, speed, road(100.0f)), two};
-        float const seconds = narrow ? straight * 1.5f : round;
-        bool const waits = narrow && flag && speed <= 7.0f;
+        // The canyon's mouth is free once the other is its reach past it; then the way in from beside the mouth
+        float const inside = 280.0f + UNFLAGGED_YARDS;
+        float const seconds = narrow ? inside / speed + inside / speed * 1.15f + 1.0f : round * 1.1f;
+        bool const waits = narrow && flag;
         Play(scene, (narrow ? "pair in a canyon" : "pair") + kind,
              {waits ? heldUp : Want{seconds, keep}, waits ? heldUp : Want{seconds, flag ? keep : 0.0f, false, !flag}});
     }
     {
-        // Three side by side: round all of them, or past them after the wait
+        // Three side by side: round all of them
         Scene scene;
         scene.all = {Bot1(flag, speed, road(100.0f)), Stander({180.0f, 5.0f}), Stander({215.0f, -10.0f}),
                      Stander({240.0f, 12.0f})};
-        Play(scene, "three" + kind, {flag ? Want{round * 1.05f, keep} : heldUp});
+        Play(scene, "three" + kind, {Want{round * 1.05f, keep}});
     }
     {
         // A crowd round the walk's end, as in a town of the other side
@@ -791,6 +997,30 @@ void Walks(bool flag, float speed)
             scene.all.push_back(Stander({300.0f + 35.0f * std::cos(0.8f * static_cast<float>(i)),
                                          35.0f * std::sin(0.8f * static_cast<float>(i))}));
         Play(scene, "crowd" + kind, {heldUp});
+    }
+    {
+        // A creature the bot takes: one in the reach is gone round with it, or fought once the bot goes past; one
+        // elsewhere is fought at once
+        float const fight = static_cast<float>(FIGHT_MS) / 1000.0f + 2.0f;
+        Scene guarded;
+        guarded.all = {Bot1(flag, speed, road(100.0f)), Stander({200.0f, 0.0f})};
+        guarded.beasts = {{{185.0f, 0.0f}}};
+        Play(guarded, "creature in the reach" + kind, {{round, keep}});
+        Scene late;
+        Canyon(late, 10.0f, 120.0f, 280.0f);
+        late.all = {Bot1(flag, speed, road(100.0f)), Stander({200.0f, 0.0f})};
+        late.beasts = {{{185.0f, 0.0f}}};
+        Want past = heldUp;
+        past.seconds += fight;
+        past.fights = 1;
+        Play(late, "creature in a canyon" + kind, {past});
+        Scene free;
+        Canyon(free, 9.0f, 60.0f, 160.0f);
+        free.all = {Bot1(flag, speed, road(100.0f)), Stander({300.0f, 70.0f})};
+        free.beasts = {{{110.0f, 0.0f}}};
+        Want at = {straight + fight, keep};
+        at.fights = 1;
+        Play(free, "creature before the reach" + kind, {at});
     }
     {
         // The walk's end lies in the reach
@@ -809,16 +1039,15 @@ void Walks(bool flag, float speed)
 // Winding roads of about 400 yd with walls beside them and one to six players at random within 40 yd of them: every
 // walk ends, and before players that stand no bot walks to and fro (one of a hundred may turn round a fourth time a
 // minute)
-void RandomWalks()
+void RandomWalks(int first, int last)
 {
-    if (only)
-        return;
-    constexpr int WALKS = 400;
+    int const walks = last - first + 1;
     for (bool stand : {true, false})
     {
         int lost = 0;
         int turning = 0;
-        for (int seed = 1; seed <= WALKS; ++seed)
+        int broken = 0;
+        for (int seed = first; seed <= last; ++seed)
         {
             std::mt19937 rng(static_cast<std::uint32_t>(seed));
             // The generator's own numbers, for the library's distributions differ
@@ -860,31 +1089,19 @@ void RandomWalks()
             }
             Run(scene, 900);
             lost += scene.all[0].arrivedMs ? 0 : 1;
+            broken += scene.all[0].broken ? 1 : 0;
             turning += TurnsAMinute(scene.all[0]) > 3 ? 1 : 0;
         }
         if (table)
             std::printf("random walks, %s: %d of %d lost, %d turn round more than 3 times a minute\n",
-                        stand ? "players stand" : "players work", lost, WALKS, turning);
+                        stand ? "players stand" : "players work", lost, walks, turning);
+        Check(!broken, "random: no step into a reach and no end before one: " + std::to_string(broken));
         Check(!lost, "random: every walk ends: " + std::to_string(lost));
-        Check(!stand || turning * 100 <= WALKS, "random: none to and fro: " + std::to_string(turning));
+        Check(!stand || turning * 100 <= walks, "random: none to and fro: " + std::to_string(turning));
     }
 }
 
 // --- The rules one by one ---
-
-Way WayAlong(std::vector<Point> const& points, bool fresh = true)
-{
-    return WayOf(points[0], points.data() + 1, points.size() - 1, fresh, THREAT_WAY_YARDS);
-}
-
-Bot BotAt(Point at, float speed = 7.0f)
-{
-    Bot bot;
-    bot.x = at.x;
-    bot.y = at.y;
-    bot.speed = speed;
-    return bot;
-}
 
 void Clock()
 {
@@ -945,12 +1162,10 @@ void Clock()
     }
     // A way past them that failed: straight on until none is near
     ThreatStop past;
-    past.on = past.passes = true;
-    NoteRound(past, WalkKeep::Closed, 1000);
-    Check(!past.straight, "clock: a way past planned anew has not failed");
-    NoteRound(past, WalkKeep::Spent, 2000);
-    Check(past.straight && !GoesPast(past, false, false, 2000 + THREAT_FREE_MS) && !past.straight,
-          "clock: one that failed is not tried again before the next threat");
+    past.on = past.passes = past.straight = true;
+    past.nearMs = 2000;
+    Check(GoesPast(past, false, false, 2000 + THREAT_FREE_MS - 1) && past.straight, "clock: straight on for a while");
+    Check(!GoesPast(past, false, false, 2000 + THREAT_FREE_MS) && !past.straight, "clock: ... until the next threat");
     // The clock crosses waits and ways round, and starts anew once nobody held the bot up for a while
     ThreatStop stop;
     HoldsUp(stop, false, 0);
@@ -958,186 +1173,10 @@ void Clock()
     Check(stop.sinceMs == 0, "clock: a short pause goes on");
     HoldsUp(stop, false, 3 * THREAT_FREE_MS);
     Check(stop.sinceMs == 3 * THREAT_FREE_MS, "clock: a long one starts it anew");
-    // A failed way round: no other for a while
-    stop = ThreatStop{};
-    NoteRound(stop, WalkKeep::Spent, 1000);
-    Check(
-        !MayRound(stop, 1000) && !MayRound(stop, 1000 + THREAT_RETRY_MS - 1) && MayRound(stop, 1000 + THREAT_RETRY_MS),
-        "clock: a way round that failed is not tried at once again");
-    stop = ThreatStop{};
-    for (std::uint8_t i = 0; i < THREAT_REPLANS_MAX; ++i)
-        NoteRound(stop, WalkKeep::Closed, 1000);
-    Check(MayRound(stop, 1000), "clock: a way planned anew a few times has not failed");
-    NoteRound(stop, WalkKeep::Closed, 1000);
-    Check(!MayRound(stop, 1000), "clock: ... once more, and it has");
-    stop = ThreatStop{};
-    NoteRound(stop, WalkKeep::Closed, 1000);
-    NoteRound(stop, WalkKeep::Clear, 2000);
-    Check(MayRound(stop, 2000) && !stop.replans, "clock: one that is over has not failed");
-}
-
-void Places()
-{
-    Way const way = WayAlong({{0.0f, 0.0f}, {150.0f, 0.0f}});
-    auto const place = [&](Unit const& unit, Point bot = {0.0f, 0.0f})
-    { return PlaceOf(BotAt(bot), unit, bot.x > 0.0f ? WayAlong({bot, {150.0f, 0.0f}}) : way); };
-    Unit const stands = Player(9, {100.0f, 10.0f}, 25.0f);
-    Check(place(stands).onWay && !place(stands).soon && !place(stands).inside, "place: one that stands far on the way");
-    Check(!place(Player(9, {100.0f, 29.0f}, 25.0f)).onWay, "place: one beside it, a yard farther than its reach");
-    Check(place(Player(9, {35.0f, 0.0f}, 25.0f)).soon, "place: soon");
-    ThreatPlace const inside = place(Player(9, {110.0f, 0.0f}, 25.0f), {100.0f, 0.0f});
-    Check(inside.inside && inside.onWay, "place: in the reach, and the way leads nearer");
-    Check(!place(Player(9, {90.0f, 0.0f}, 25.0f), {100.0f, 0.0f}).onWay, "place: in the reach, and the way leads out");
-    Check(place(Player(9, {150.0f, 5.0f}, 25.0f)).end, "place: the walk's end lies in the reach");
-    Check(!PlaceOf(BotAt({0.0f, 0.0f}), Player(9, {150.0f, 5.0f}, 25.0f), WayAlong({{0.0f, 0.0f}, {500.0f, 0.0f}})).end,
-          "place: a way that goes on has its end elsewhere");
-    // One that walks: where it is within 2 s, not where it stands now
-    Unit walks = Player(9, {60.0f, 0.0f}, 25.0f);
-    walks.moving = true;
-    walks.allowedSpeed = 7.0f;
-    Check(!place(walks).onWay, "place: one that walks ahead on the road is not in the way");
-    walks.moveAngle = 3.14159f;
-    walks.x = 50.0f;
-    Check(place(walks).onWay && place(walks).soon, "place: one that comes on is");
-    Unit creature = Player(9, {60.0f, 0.0f}, 25.0f);
-    creature.player = false;
-    Check(!place(creature).onWay, "place: a creature is the other rule's");
-    Unit high = Player(9, {60.0f, 0.0f}, 25.0f);
-    high.heightToBot = 40.0f;
-    Check(!place(high).onWay, "place: nobody from another height");
-    Unit busy = Player(9, {60.0f, 0.0f}, 25.0f);
-    busy.state = UnitState::FightsOther;
-    Check(place(busy).onWay, "place: one that fights a creature is in the way as before");
-    Unit hidden = Player(9, {60.0f, 0.0f}, 25.0f);
-    hidden.inSight = false;
-    hidden.unseenSeconds = 5.0f;
-    Check(place(hidden).onWay, "place: one behind a tree is remembered");
-    hidden.unseenSeconds = THREAT_LAPSE_SECONDS;
-    Check(!place(hidden).onWay, "place: ... for a while");
-}
-
-struct Answered
-{
-    WalkOut out;
-    bool led = false;
-};
-
-// Choose and AnswerThreats as the glue asks them, over units that all have attention
-Answered Ask(std::vector<Unit> const& units, Way const& way, bool walls = false, ThreatStop const& stop = {},
-             std::vector<Wall> const& rocks = {})
-{
-    std::vector<Met> met;
-    for (Unit const& unit : units)
-    {
-        Met m;
-        m.unit = unit;
-        m.judged = Judged::Take;
-        met.push_back(m);
-    }
-    WalkIn in;
-    in.bot = BotAt(way.points[0]);
-    in.way = NearPart(way);
-    in.units = units.data();
-    in.unitCount = units.size();
-    in.met = met.data();
-    in.metCount = met.size();
-    in.fightSeconds = 0.0f;  // no way past a creature is worth it
-    in.defaultRank = Steering::RankValue(Steering::Rank::DefaultKeepOut);
-    in.walkRank = Steering::RankValue(Steering::Rank::Walk);
-    in.walkSource = Steering::SourceValue(Steering::Source::Walk);
-    in.nowMs = 100000;
-    std::vector<Wall> const sides{{{-50.0f, 10.0f}, {400.0f, 10.0f}}, {{-50.0f, -10.0f}, {400.0f, -10.0f}}};
-    auto const ground = [&](GroundAnswer const* after, float angle, float yards)
-    { return GroundOf(walls ? sides : rocks, after ? Point{after->endX, after->endY} : way.points[0], angle, yards); };
-    Answered answered;
-    answered.out = Choose(in, ground);
-    AnswerThreats(in, way, stop, answered.out, ground);
-    Settle(in, answered.out);
-    answered.led = ThreatLeads(answered.out);
-    return answered;
-}
-
-Unit Creature(std::uint64_t id, Point at, float reach)
-{
-    Unit unit = Player(id, at, reach);
-    unit.player = false;
-    return unit;
-}
-
-void Answers()
-{
-    Way const way = WayAlong({{0.0f, 0.0f}, {150.0f, 0.0f}, {300.0f, 0.0f}});
-    Answered far = Ask({Player(1, {65.0f, 0.0f}, 25.0f)}, way);
-    Check(far.out.answer == WalkAnswer::Round && far.out.lead == 1 && far.led && far.out.each[0].past.found,
-          "answer: round one that stands, as soon as it is in the way");
-    Check(std::fabs(far.out.each[0].past.side.y) >= 28.0f, "answer: ... outside its reach");
-    Check(Ask({Player(1, {65.0f, 0.0f}, 25.0f)}, way, true).out.answer == WalkAnswer::Nothing,
-          "answer: with no way round the walk goes on until it is near");
-    // Rocks half way to it, 25 yd out on both sides: the nearest way round is closed, a wider one is not
-    Answered const wide = Ask({Player(1, {65.0f, 0.0f}, 25.0f)}, way, false, {}, {{{32.0f, -25.0f}, {32.0f, 25.0f}}});
-    Check(wide.out.answer == WalkAnswer::Round && std::fabs(wide.out.each[0].past.side.y) >= 45.0f,
-          "answer: ... by a wider way where the nearest is closed");
-    Answered const near = Ask({Player(1, {38.0f, 0.0f}, 25.0f)}, way, true);
-    Check(near.out.answer == WalkAnswer::Round && near.led && near.out.probed && !near.out.each[0].past.found,
-          "answer: ... then round by the layer's own steps while they gain ground");
-    Answered const goal = Ask({Player(1, {38.0f, 0.0f}, 25.0f)}, WayAlong({{0.0f, 0.0f}, {45.0f, 0.0f}}));
-    Check(goal.out.answer == WalkAnswer::Wait && goal.led, "answer: a wait where the walk's own end lies in the reach");
-    ThreatStop failed;
-    NoteRound(failed, WalkKeep::Spent, 99000);
-    Check(Ask({Player(1, {38.0f, 0.0f}, 25.0f)}, way, false, failed).out.answer == WalkAnswer::Wait,
-          "answer: after a way round that failed it waits");
-    Check(Ask({Player(1, {65.0f, 40.0f}, 25.0f)}, way).out.answer == WalkAnswer::Nothing,
-          "answer: nothing for one beside");
-    // It goes past them: by the side away from the player, as far off as the ground allows; else straight on, no wait
-    ThreatStop passes;
-    passes.on = passes.passes = true;
-    Unit const aside = Player(1, {50.0f, 4.0f}, THREAT_PASS_YARDS);
-    Answered const wideGap = Ask({aside}, way, false, passes);
-    Check(wideGap.out.answer == WalkAnswer::Round && wideGap.out.each[0].past.side.y <= -14.0f,
-          "answer: past one on the far side");
-    Answered const gap = Ask({aside}, way, true, passes);
-    Check(gap.out.answer == WalkAnswer::Round && gap.out.each[0].past.side.y <= -4.0f &&
-              gap.out.each[0].past.side.y >= -10.0f,
-          "answer: ... within the walls of a gap");
-    std::vector<Wall> const slit{{{-50.0f, 2.0f}, {45.0f, 2.0f}}, {{-50.0f, -2.0f}, {400.0f, -2.0f}}};
-    for (float x : {50.0f, 12.0f})
-        Check(
-            Ask({Player(1, {x, 1.0f}, THREAT_PASS_YARDS)}, way, false, passes, slit).out.answer == WalkAnswer::Nothing,
-            "answer: ... straight on where there is no room");
-    passes.straight = true;
-    Check(Ask({aside}, way, false, passes).out.answer == WalkAnswer::Nothing,
-          "answer: ... and after a way past them that failed");
-    // Two: one way round for both
-    Answered const two = Ask({Player(1, {60.0f, 8.0f}, 25.0f), Player(2, {68.0f, -8.0f}, 25.0f)}, way);
-    int rounds = 0;
-    for (std::size_t i = 0; i < two.out.count; ++i)
-        rounds += two.out.each[i].answer == WalkAnswer::Round ? 1 : 0;
-    Check(rounds == 1 && two.led, "answer: one way round two players");
-    // A creature beside: its own answer stays, unless it stands in the player's reach
-    Unit const creature = Creature(3, {30.0f, 0.0f}, 10.0f);
-    WalkAnswer const alone = Ask({creature}, way).out.each[0].answer;
-    Check(alone == WalkAnswer::Attack, "answer: a creature the bot takes is attacked");
-    Answered const beside = Ask({creature, Player(1, {60.0f, 60.0f}, 25.0f)}, way);
-    Check(beside.out.each[0].answer == alone && !beside.led, "answer: ... also with a player beside the way");
-    Answered const guarded = Ask({creature, Player(1, {50.0f, 0.0f}, 25.0f)}, way);
-    Check(guarded.out.each[0].answer != WalkAnswer::Attack && guarded.led, "answer: ... not in a player's reach");
-    // A player is never the other rule's
-    Unit const none = Player(1, {30.0f, 0.0f}, 0.0f);
-    Check(Ask({none}, way).out.answer == WalkAnswer::Nothing, "answer: a player with no reach is nobody to the walk");
 }
 
 void Ways()
 {
-    std::vector<Point> const onward{{100.0f, 0.0f}, {100.0f, 100.0f}, {300.0f, 100.0f}};
-    Way const on = WayOn(WayAlong({{0.0f, 0.0f}, {60.0f, 0.0f}}), onward.data(), onward.size());
-    Check(on.cut && on.count == 4 && std::fabs(WayLength(on) - THREAT_WAY_YARDS) < 0.1f,
-          "way on: past the walk's end, as far as a player is looked for");
-    Check(on.points[2].x == 100.0f && std::fabs(on.points[3].y - 50.0f) < 0.1f, "way on: along the waypoints");
-    Way const cut = WayAlong({{0.0f, 0.0f}, {400.0f, 0.0f}});
-    Check(WayOn(cut, onward.data(), onward.size()).count == cut.count, "way on: a way cut short has nothing after it");
-    Check(WayLength(NearPart(cut)) <= WAY_YARDS + 0.1f && NearPart(cut).cut, "way on: the creatures' part of it");
-    Way const close = WayAlong({{0.0f, 0.0f}, {50.0f, 0.0f}});
-    Check(NearPart(close).count == close.count && !NearPart(close).cut, "way on: a short one is the same");
     // The waypoints a way round leaves behind
     Way const kept = WayAlong({{0.0f, 0.0f}, {60.0f, 0.0f}, {140.0f, 0.0f}});
     Check(LeftBehind(kept, {80.0f, 40.0f}, {60.0f, 0.0f}), "left behind: a waypoint the bot has gone round");
@@ -1147,6 +1186,29 @@ void Ways()
               !Covers(Player(1, {60.0f, 0.0f}, 25.0f), {90.0f, 0.0f}, 0.0f) &&
               !Covers(Creature(1, {60.0f, 0.0f}, 25.0f), {60.0f, 0.0f}, 0.0f),
           "covers: a place in a player's reach");
+    std::array<Unit, 2> const near{Creature(1, {60.0f, 0.0f}, 25.0f), Player(2, {100.0f, 0.0f}, 25.0f)};
+    Check(InThreatReach({80.0f, 0.0f}, near.data(), near.size(), 0.0f) &&
+              !InThreatReach({60.0f, 0.0f}, near.data(), near.size(), 0.0f) &&
+              InThreatReach({60.0f, 0.0f}, near.data(), near.size(), 16.0f),
+          "covers: in the reach of one of those near, its pet's room included");
+    // The way kept goes on past the walk's own end, as far as THREAT_WAY_YARDS
+    std::array<Point, 3> const onward{Point{60.0f, 0.0f}, Point{60.0f, 50.0f}, Point{60.0f, 300.0f}};
+    Way const on = WayOn(WayAlong({{0.0f, 0.0f}, {60.0f, 0.0f}}), onward.data(), onward.size());
+    Check(on.count == 5 && on.points[3].y == 50.0f && std::fabs(on.points[4].y - 90.0f) < 0.01f,
+          "way on: along the trip's next waypoints, as far as it is kept");
+    Check(LeftBehind(on, {90.0f, 70.0f}, {60.0f, 50.0f}), "way on: ... and one of them can be left behind");
+    Check(WayOn(WayAlong({{0.0f, 0.0f}, {60.0f, 0.0f}}), nullptr, 0).count == 2, "way on: any other walk's own way");
+    Check(!WayOn(Way{}, onward.data(), onward.size()).count, "way on: none without a way");
+}
+
+// A player the way round led out of the look, and one gone nearer
+void Known()
+{
+    Point const last{100.0f, 0.0f};
+    Check(StaysKnown(last, {30.0f, 0.0f}, LOOK_YARDS, 0), "known: at the look's edge");
+    Check(!StaysKnown(last, {31.0f, 0.0f}, LOOK_YARDS, 0), "known: not one that is gone within the look");
+    Check(StaysKnown(last, {0.0f, 0.0f}, LOOK_YARDS, THREAT_FREE_MS - 1), "known: for 10 s");
+    Check(!StaysKnown(last, {0.0f, 0.0f}, LOOK_YARDS, THREAT_FREE_MS), "known: ... and no longer");
 }
 
 void Waits()
@@ -1195,14 +1257,16 @@ void Layer()
     auto const step = [&](Unit const& unit)
     {
         Input in;
-        in.bot = BotAt({0.0f, 0.0f});
+        in.bot.speed = 7.0f;
         in.units = &unit;
         in.unitCount = 1;
         in.entries = &entry;
         in.entryCount = 1;
         in.defaultRank = Steering::RankValue(Steering::Rank::DefaultKeepOut);
         in.nowMs = 1000;
-        return Decide(in, [](float angle, float yards) { return GroundOf({}, {0.0f, 0.0f}, angle, yards); });
+        return Decide(
+            in, [](float angle, float yards)
+            { return GroundAnswer{Ground::Floor, yards, yards * std::cos(angle), yards * std::sin(angle), 0.0f}; });
     };
     Output const out = step(enemy);
     Check(out.decision.move == Move::Go && std::cos(out.decision.angle) < 0.0f, "layer: out of a player's reach first");
@@ -1216,24 +1280,72 @@ void Layer()
     high.heightToBot = 40.0f;
     Check(step(high).decision.move != Move::Go, "layer: nor one 40 yd above");
 }
+// The wrong rules, each caught by one named walk
+struct MutantRow
+{
+    char const* rule;
+    char const* walk;
+    bool flag;
+    WayRoundRules::Mutant way = WayRoundRules::Mutant::None;
+    float pass = THREAT_PASS_YARDS;
+};
+
+constexpr std::array<MutantRow, 2> MUTANTS{{
+    {"the sight's rim ends a way anywhere", "canyon noflag foot", false, WayRoundRules::Mutant::RimAnywhere},
+    {"goes past a player with a circle of 2 yd", "canyon noflag foot", false, WayRoundRules::Mutant::None, 2.0f},
+}};
+
+void Mutants()
+{
+    int const passedBefore = passed;
+    int const failedBefore = failed;
+    int caught = 0;
+    quiet = true;
+    for (MutantRow const& row : MUTANTS)
+    {
+        failed = 0;
+        only = row.walk;
+        WayRoundRules::mutant = row.way;
+        passYards = row.pass;
+        Walks(row.flag, 7.0f);
+        WayRoundRules::mutant = WayRoundRules::Mutant::None;
+        passYards = THREAT_PASS_YARDS;
+        std::printf("mutant \"%s\": %s by \"%s\" (%d)\n", row.rule, failed ? "caught" : "NOT caught", row.walk, failed);
+        caught += failed ? 1 : 0;
+    }
+    quiet = false;
+    only = nullptr;
+    passed = passedBefore + caught;
+    failed = failedBefore + static_cast<int>(MUTANTS.size()) - caught;
+}
 }  // namespace
 
 int main(int argc, char** argv)
 {
     std::string const name = argc > 1 ? argv[1] : "";
+    if (name == "seeds" && argc > 3)
+    {
+        table = true;
+        RandomWalks(std::atoi(argv[2]), std::atoi(argv[3]));
+        std::printf("threat-walk: %d passed, %d failed\n", passed, failed);
+        return failed ? 1 : 0;
+    }
     table = name == "table";
     verbose = argc > 1 && !table;
     only = verbose ? argv[1] : nullptr;
     Clock();
-    Places();
-    Answers();
     Ways();
+    Known();
     Waits();
     Layer();
     for (bool flag : {false, true})
         for (float speed : {7.0f, 14.0f})
             Walks(flag, speed);
-    RandomWalks();
+    if (!only)
+    {
+        RandomWalks(1, 400);
+        Mutants();
+    }
     std::printf("threat-walk: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

@@ -7,7 +7,6 @@
 #ifndef PLAYERBOTS_SURVIVALPICK_H
 #define PLAYERBOTS_SURVIVALPICK_H
 
-#include <optional>
 #include <string>
 #include <string_view>
 
@@ -77,20 +76,21 @@ bool BreaksFree(PlayerbotAI* botAI, uint64 frees, uint32 cooldownMs);
 // spell
 struct Answers
 {
-    bool selfTool = false;      // an instant one that works inside the hold
-    bool selfAnswer = false;    // one that works once the bot is free, or the bot heals
-    bool mateAnswer = false;    // a heal, a protection, a control or an interrupt for a mate
-    bool mateTool = false;      // a protection
-    uint32 selfSpell = 0;       // the first of selfTool
+    bool selfTool = false;    // an instant one that works inside the hold
+    bool selfAnswer = false;  // one that works once the bot is free, or the bot heals
+    bool mateAnswer = false;  // a heal, a protection, a control or an interrupt for a mate
+    bool mateTool = false;    // a protection
+    uint32 selfSpell = 0;     // the first of selfTool
 };
 Answers ReadyAnswers(PlayerbotAI* botAI, uint32 hold, uint32 holdSpellId);
 
-// VR6: the mate the bot protects with this tool; nullptr: none. No value: nobody near fights a player, and the pick of
-// fights with creatures answers
-std::optional<Unit*> MateToProtect(PlayerbotAI* botAI, uint32 spellId);
+// VR6, KE.3: the mate the bot protects with this tool, against players and creatures; nullptr: none
+Unit* MateToProtect(PlayerbotAI* botAI, uint32 spellId);
 
-// The bot pressed a tool for the mate: his other mates see it, and a decision row says it. Nothing outside fights with
-// players
+// Whether another saver is on the mate already, or another bot has just claimed him for one
+bool SavedByAnother(PlayerbotAI* botAI, Unit const* mate);
+
+// The bot pressed a tool for the mate: his other mates see it, and a decision row says it
 void NoteProtects(PlayerbotAI* botAI, Unit* mate, std::string_view reason, std::string const& spell);
 
 // The first Defensive or self-heal row of the bot's table that is due, ready and fits the use. It answers while the

@@ -299,6 +299,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "bridge-dungeon-names-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "bridge-dungeon-names: \\d+ checks, 0 failed"
+        },
+        {
             "file": "bridge-item-rule-selftest.cpp",
             "includes": [
                 "src/Bot"
@@ -367,6 +374,13 @@
                 "/O2"
             ],
             "success": "leap-landing selftest: (\\d+)/\\1 checks passed"
+        },
+        {
+            "file": "raise-order-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Value"
+            ],
+            "success": "\\d+ passed, 0 failed"
         },
         {
             "file": "engine-rules-selftest.cpp",
@@ -815,6 +829,33 @@
             "success": "team-activity: \\d+ passed, 0 failed"
         },
         {
+            "file": "tank-target-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Value",
+                "src/Bot/Engine/Table"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "creature-target-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table",
+                "src/Ai/Base/Value",
+                "src/Bot/Engine/Table"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "creature-target-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "creature-heal-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Value"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "threat-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Value",
@@ -828,6 +869,13 @@
                 "src/Ai/Base/Actions"
             ],
             "success": "equip-push: \\d+ passed, 0 failed, 0 mutants survived"
+        },
+        {
+            "file": "blocked-way-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "blocked-way: \\d+ passed, 0 failed, 0 mutants survived"
         },
         {
             "file": "chest-rules-selftest.cpp",
@@ -1000,6 +1048,16 @@
             "success": "group-purpose: \\d+ passed, 0 failed"
         },
         {
+            "file": "dungeon-company-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "dungeon-company-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "person-invites-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
@@ -1103,7 +1161,8 @@
             "file": "defensive-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Table",
-                "src/Bot/Engine/Table"
+                "src/Bot/Engine/Table",
+                "src/Ai/Class/Rogue/Table"
             ],
             "success": "defensive-rules: \\d+ passed, 0 failed"
         },
@@ -1276,6 +1335,16 @@
                 "{repo}/tests/fixtures/item-use-dump.txt",
                 "{repo}/tests/fixtures/recipe-index-dump.txt",
                 "{repo}/tests/fixtures/auction-reference-inputs.txt"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "innervate-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Class/Druid"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -1479,6 +1548,9 @@
                 "{repo}/tests/fixtures/recipe-index-dump.txt",
                 "{repo}/tests/fixtures/auction-reference-inputs.txt"
             ],
+            "flags": [
+                "/O2"
+            ],
             "success": "\\d+ passed, 0 failed"
         },
         {
@@ -1521,7 +1593,8 @@
             ],
             "needs": [
                 "{repo}/tests/fixtures/recipe-index-dump.txt",
-                "{repo}/tests/fixtures/item-use-dump.txt"
+                "{repo}/tests/fixtures/item-use-dump.txt",
+                "{repo}/tests/fixtures/profession-quests.tsv"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -1574,7 +1647,11 @@
                 "{repo}"
             ],
             "needs": [
-                "{repo}/tests/fixtures/recipe-index-dump.txt"
+                "{repo}/tests/fixtures/recipe-index-dump.txt",
+                "{repo}/tests/fixtures/profession-quests.tsv"
+            ],
+            "flags": [
+                "/O2"
             ],
             "success": "SKILL path selftest: \\d+ checks, 0 failed \\(PASS\\)"
         },
@@ -2035,6 +2112,9 @@
                 "{dbc}",
                 "{graph}"
             ],
+            "flags": [
+                "/O2"
+            ],
             "success": "(\\d+)/\\1 passed"
         },
         {
@@ -2077,7 +2157,8 @@
         {
             "file": "threat-walk-selftest.cpp",
             "includes": [
-                "src/Ai/Steering"
+                "src/Ai/Steering",
+                "src/Ai/Awareness"
             ],
             "flags": [
                 "/O2"
@@ -2419,6 +2500,9 @@
             "needs": [
                 "{graph}"
             ],
+            "flags": [
+                "/O2"
+            ],
             "success": "(\\d+)/\\1 passed"
         },
         {
@@ -2426,6 +2510,13 @@
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
+                "src/Mgr/Travel"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "travel-point-file-selftest.cpp",
+            "includes": [
                 "src/Mgr/Travel"
             ],
             "success": "\\d+ passed, 0 failed"
@@ -2772,6 +2863,42 @@
                 "src/Bot/Debug"
             ],
             "success": "stage-file: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "walk-choice-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering",
+                "src/Ai/Awareness"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "walk-choice: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "way-circle-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering",
+                "src/Ai/Awareness"
+            ],
+            "success": "way-circle: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "way-route-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "success": "way-route: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "way-round-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "way-round: \\d+ passed, 0 failed"
         },
         {
             "file": "spec-picture-selftest.cpp",

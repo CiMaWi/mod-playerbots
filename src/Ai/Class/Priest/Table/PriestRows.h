@@ -61,7 +61,7 @@ inline constexpr auto RotationRows =
 // at low
 inline constexpr auto ManaRows = spec::Rows(spec::Recover("shadowfiend", spec::ManaTier::Medium),
                                             spec::Recover("inner focus", spec::ManaTier::Medium),
-                                            spec::Recover("hymn of hope", spec::ManaTier::Low));
+                                            spec::Recover("hymn of hope", spec::ManaTier::Medium));
 
 // Rotation, right after ManaRows: Inner Fire back on the bot in a fight at the mana line (KC.64): it lasts 30 minutes
 // but runs out of charges when hit, and the out-of-fight buff comes only once the fight is over

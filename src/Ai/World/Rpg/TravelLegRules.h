@@ -3353,6 +3353,13 @@ inline TravelRoute::Request NextRequest(TravelRoute::Snapshot const& snapshot, P
     return request;
 }
 
+// The reason a trip ends with: awareness AV5a (INTERFACE.md §6), after a blocked way a search that offers no other one
+// (nor the hearthstone, an edge of it) ends the trip as blocked (`danger`)
+constexpr FailReason EndsAs(Trip const& trip, FailReason reason)
+{
+    return reason == FailReason::NoRoute && trip.wayBlocked ? FailReason::WayBlocked : reason;
+}
+
 // After a failed leg, whose failure the record holds already (FailureOf, BotTravel::NoteFailure; the replan's request
 // leaves it out: NextRequest): a new route while replans are left; an unsupported leg or a search without a route
 // ends the trip at once (a new search would give the same answer), and so do a second stuck walk at the same
@@ -3368,6 +3375,7 @@ inline Recovery AfterFailure(Trip& trip, FailReason reason, bool spotClosed = fa
 {
     bool const spotRetry = reason == FailReason::Takeoff && spotClosed && trip.spotFails < MAX_SPOT_FAILS;
     std::uint32_t const combatSinceMs = trip.record.combatSinceMs;
+    trip.wayBlocked = trip.wayBlocked || reason == FailReason::WayBlocked;
     trip.record = LegRecord{};  // the failed leg's record ends (a running combat stretch goes on)
     trip.record.combatSinceMs = combatSinceMs;
     if (spotRetry)

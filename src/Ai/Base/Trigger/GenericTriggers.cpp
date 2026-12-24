@@ -195,8 +195,6 @@ bool BuffOnPartyTrigger::IsActive()
     return BuffTrigger::IsActive();
 }
 
-bool ProtectPartyMemberTrigger::IsActive() { return AI_VALUE(Unit*, "party member to protect"); }
-
 Value<Unit*>* DebuffOnAttackerTrigger::GetTargetValue()
 {
     return context->GetValue<Unit*>("attacker without aura", spell);

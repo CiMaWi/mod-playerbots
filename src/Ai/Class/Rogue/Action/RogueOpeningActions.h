@@ -17,7 +17,7 @@ class Unit;
 class CastGarroteAction : public CastDebuffSpellAction
 {
 public:
-    CastGarroteAction(PlayerbotAI* botAI) : CastDebuffSpellAction(botAI, "garrote", true, 8.0f) {}
+    CastGarroteAction(PlayerbotAI* botAI) : CastDebuffSpellAction(botAI, "garrote", true) {}
 };
 
 class CastCheapShotAction : public CastMeleeSpellAction

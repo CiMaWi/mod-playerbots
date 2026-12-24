@@ -340,6 +340,7 @@ struct SlotMeasure
     // the take notes a sale's copper and the hook counts the next mail money of that amount as income
     static constexpr std::size_t SALE_NOTES = 4;
     std::array<uint32_t, SALE_NOTES> SaleCopper{};
+    std::array<uint32_t, SALE_NOTES> SaleDeposit{};  // of it the returned deposit, no income (EC.7)
     uint8_t SaleNext = 0;
 };
 
@@ -482,24 +483,25 @@ inline bool AddIncome(SlotMeasure& measure, SlotBand const& band, uint32_t nowMs
 
 // A queued take of an auction sale's mail money: the next mail money of that amount is income (TakeSale); the oldest
 // note gives way when more sales wait than SALE_NOTES
-inline void NoteSale(SlotMeasure& measure, uint32_t copper)
+inline void NoteSale(SlotMeasure& measure, uint32_t copper, uint32_t deposit = 0)
 {
     if (!copper)
         return;
     measure.SaleCopper[measure.SaleNext] = copper;
+    measure.SaleDeposit[measure.SaleNext] = std::min(deposit, copper);
     measure.SaleNext = static_cast<uint8_t>((measure.SaleNext + 1) % SlotMeasure::SALE_NOTES);
 }
 
-// Money that arrived outside the income sources: a noted sale of that amount, taken once
-inline bool TakeSale(SlotMeasure& measure, uint32_t copper)
+// Money that arrived outside the income sources: the income of a noted sale of that amount, taken once; else 0
+inline uint32_t TakeSale(SlotMeasure& measure, uint32_t copper)
 {
-    for (uint32_t& noted : measure.SaleCopper)
-        if (copper && noted == copper)
+    for (std::size_t i = 0; i < SlotMeasure::SALE_NOTES; ++i)
+        if (copper && measure.SaleCopper[i] == copper)
         {
-            noted = 0;
-            return true;
+            measure.SaleCopper[i] = 0;
+            return copper - measure.SaleDeposit[i];
         }
-    return false;
+    return 0;
 }
 
 // The lowest e any reader gets: a floor or band value configured 0 must not make a minute worth nothing (the goal

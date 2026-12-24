@@ -6,7 +6,10 @@
 
 #include "PartyMemberToResurrect.h"
 #include "Battleground.h"
+#include "GroupPurposeMgr.h"
 #include "Playerbots.h"
+#include "RaiseOrderRules.h"
+#include "ReachRule.h"
 
 class IsTargetOfResurrectSpell : public SpellEntryPredicate
 {
@@ -25,6 +28,12 @@ public:
     }
 };
 
+namespace
+{
+// Only a druid's Rebirth raises another in a fight; it is learned at level 20
+bool RaisesInFight(Player const* player) { return player->getClass() == CLASS_DRUID && player->GetLevel() >= 20; }
+}  // namespace
+
 class FindDeadPlayer : public FindPlayerPredicate
 {
 public:
@@ -34,7 +43,7 @@ public:
     {
         Player* player = unit->ToPlayer();
         return player && !player->isResurrectRequested() && player->getDeathState() == DeathState::Corpse &&
-               !value->IsTargetOfSpellCast(player, predicate);
+               !GroupPurposeMgr::Instance().HadItsRaise(player) && !value->IsTargetOfSpellCast(player, predicate);
     }
 
 private:
@@ -49,5 +58,29 @@ Unit* PartyMemberToResurrect::Calculate()
         return nullptr;
 
     FindDeadPlayer finder(this);
-    return FindPartyMember(finder);
+    Group* const group = bot->GetGroup();
+    if (!group)
+        return FindPartyMember(finder);
+
+    // KE5c: the raise's own order (RaiseOrderRules), within one rank the bot's subgroup first
+    Player* const master = GetMaster();
+    bool const inFight = bot->IsInCombat();
+    Player* pick = nullptr;
+    int best = 0;
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* const player = ref->GetSource();
+        if (!player || !ReachRule::InReach(bot, player) || !finder.Check(player) || !Check(player))
+            continue;
+
+        int const rank = 2 * RaiseOrderRules::Rank(player == master, RaisesInFight(player), PlayerbotAI::IsTank(player),
+                                                   PlayerbotAI::IsHeal(player), inFight) +
+                         (ref->getSubGroup() != bot->GetSubGroup() ? 1 : 0);
+        if (!pick || rank < best)
+        {
+            pick = player;
+            best = rank;
+        }
+    }
+    return pick;
 }

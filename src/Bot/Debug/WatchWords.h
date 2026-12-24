@@ -122,6 +122,7 @@ constexpr Word GOAL_WORDS[] = {{"sick", "sick"},
                                {"route", "on the quest route"},
                                {"route_far", "better quests farther away"},
                                {"class_quest", "a class quest"},
+                               {"craft_quest", "a quest for its profession"},
                                {"gold_short", "short of money"},
                                {"strength_gear", "better gear to buy"},
                                {"earn", "to earn what it lacks"},
@@ -243,11 +244,11 @@ constexpr Word LEG_WORDS[] = {{"timeout", "took too long"},
                               {"way_blocked", "the way is blocked"}};
 
 // `none` has no words: a route no tie decided names its first stop alone
-constexpr Word TIE_WORDS_SAID[] = {{"at_hand", "it is right here"},    {"under_way", "already on the way"},
-                                   {"begun", "already begun"},         {"need_train", "a trainer is there"},
-                                   {"need_sell", "a vendor is there"}, {"need_repair", "a repairer is there"},
-                                   {"need_shop", "a shop is there"},   {"yellow", "more quests to hand in"},
-                                   {"walk", "it is nearest"},          {"draw", "it felt like it"}};
+constexpr Word TIE_WORDS_SAID[] = {
+    {"at_hand", "it is right here"},      {"under_way", "already on the way"},   {"begun", "already begun"},
+    {"need_train", "a trainer is there"}, {"need_sell", "a vendor is there"},    {"need_repair", "a repairer is there"},
+    {"need_shop", "a shop is there"},     {"yellow", "more quests to hand in"},  {"walk", "it is nearest"},
+    {"draw", "it felt like it"},          {"own_area", "still work around here"}};
 
 constexpr Word LEAVE_WORDS[] = {{"rule", "better off alone"},
                                 {"activity", "something else to do"},
@@ -426,6 +427,8 @@ constexpr Line TABLE[] = {
     {Kind::Fight, DANGER, "", "Too dangerous in {place|this place}{:why}", Why::Danger},
     // The flight's end (awareness AS29)
     {Kind::Fight, "reset", "", "Got away"},
+    // A creature noticed a bot that runs past (awareness-supervised AV6b); a refused run past is told as its attack
+    {Kind::Fight, "pass", "passing", "Running on: {who|a creature} noticed me"},
     {Kind::Fight, "ground", "", "Turning to fight"},
     {Kind::Fight, "bound", "", "Turning to fight"},
     {Kind::Fight, "turned", "", "Turning to fight: the odds are better"},
@@ -467,26 +470,26 @@ constexpr Line TABLE[] = {
     {Kind::Target, "crowded", "", "Too crowded here: giving this place up"},
     {Kind::Target, "end", "", "Done waiting here[ after {#value} s]"},
     // The walk's answers about a creature with attention
+    {Kind::Walk, "wait", "cut_short", "Looking for a way past {who|a creature}, {#value} yd away"},
+    {Kind::Walk, "wait", "unit_shut", "Waiting for a safe way to the one I follow[: {who} is near, {#value} yd away]"},
     {Kind::Walk, "wait", "",
      "Waiting for {who|a creature}, {#value} yd away[, {#waited} s so far][, out of sight for {#nosight} s]"},
-    {Kind::Walk, "round", "cheaper",
-     "Going round {who|a creature}, {#value} yd away: quicker than fighting it[ ({#past} s against {#fight} s)]"},
     {Kind::Walk, "round", "", "Going round {who|a creature}, {#value} yd away"},
-    {Kind::Walk, "attack", "takes",
-     "{who|A creature} is in my way, {#value} yd away: attacking it[, going round takes {#past} s against "
-     "{#fight} s]"},
-    {Kind::Walk, "attack", "", "{who|A creature} is in my way, {#value} yd away: attacking it"},
+    {Kind::Walk, "fight", "one_by_one",
+     "{who|A creature} and another are in my way, {#value} yd away: fighting it first[, it takes about {#price} s]"},
+    {Kind::Walk, "fight", "",
+     "{who|A creature} is in my way, {#value} yd away: fighting it[, it takes about {#price} s]"},
+    {Kind::Walk, "run_past", "", "Running past {who|a creature}, {#value} yd away"},
+    {Kind::Walk, "give_up", "stays_put",
+     "Giving this way up: {who|a creature} is in it, {#value} yd away, and no way leads round"},
+    {Kind::Walk, "give_up", "waited_here", "Giving this way up: waited long enough for {who|a creature}"},
+    {Kind::Walk, "give_up", "waited_all", "Giving this way up: waited long enough for {who|a creature}"},
+    {Kind::Walk, "give_up", "", "Giving this way up: I get no farther[ with {who} about]"},
     {Kind::Walk, "engaged", "", "Attacking {who|a creature}: it is on my way"},
     {Kind::Walk, "chosen", "no_sight",
      "{who|A creature} is on my way, {#value} yd away: I attack it as soon as I see it"},
     {Kind::Walk, "chosen", "far", "{who|A creature} is on my way, {#value} yd away: I attack it once it is in reach"},
-    {Kind::Walk, "danger", "stays_put",
-     "Giving this way up: {who|a creature} is in it, {#value} yd away, and stays put"},
-    {Kind::Walk, "danger", "waited_out", "Giving this way up: waited long enough for {who|a creature}"},
-    {Kind::Walk, "danger", "", "Giving this way up: {who|a creature} is in it"},
-    {Kind::Walk, "again", "", "Looking for a new way[ past {who}]"},
     {Kind::Walk, REFUSED, "", "Cannot attack {who|a creature} from here{:why}", Why::Refused},
-    {Kind::Walk, "back", "spent", "Going round took too long[ (priced at {#price} s)]: back on my way to fight"},
     {Kind::Walk, "back", "", "Back on my way"},
     // The fight led away from a creature that is not in it
     {Kind::Shift, "lead", "clear",

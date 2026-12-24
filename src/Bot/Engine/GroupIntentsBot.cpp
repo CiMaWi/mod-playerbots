@@ -17,6 +17,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
+#include "ThreatManager.h"
 #include "Timer.h"
 
 namespace
@@ -65,6 +66,19 @@ ObjectGuid GroupIntents::FoughtBy(Player* reader, Player* member)
         memberAI && memberAI->groupClaims ? memberAI->groupClaims->IntentOf(GroupClaims::Intent::Target, getMSTime())
                                           : nullptr;
     return goal ? ObjectGuid(goal->unit) : ObjectGuid::Empty;
+}
+
+Unit* GroupIntents::CreatureFoughtBy(Player* reader, Player* person)
+{
+    if (!person->IsInCombat())
+        return nullptr;
+    if (Unit* const victim = person->GetVictim())
+        return victim->IsCreature() && victim->IsAlive() ? victim : nullptr;
+    Unit* const selected = person->GetSelectedUnit();
+    return selected && selected->IsCreature() && ReachRule::InReach(reader, selected) && selected->IsAlive() &&
+                   selected->GetThreatMgr().IsThreatenedBy(person, true)
+               ? selected
+               : nullptr;
 }
 
 void GroupIntents::WriteTarget(PlayerbotAI* botAI, Unit* enemy)

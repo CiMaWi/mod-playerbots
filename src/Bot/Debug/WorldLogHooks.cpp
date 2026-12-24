@@ -8,6 +8,7 @@
 #include "Awareness.h"
 #include "BotRecordMgr.h"
 #include "BotWatch.h"
+#include "CombatTarget.h"
 #include "CombatTrace.h"
 #include "Creature.h"
 #include "DBCStores.h"
@@ -34,6 +35,7 @@
 #include "QuestStatEvents.h"
 #include "Scene.h"
 #include "ScriptMgr.h"
+#include "SkillPathLive.h"
 #include "SpecRules.h"
 #include "Spell.h"
 #include "SpellInfo.h"
@@ -371,6 +373,8 @@ public:
         if (EventLog::Wanted(EventLog::EventType::QuestAccept) && player && quest)
             EventLog::Emit(player, EventLog::EventType::QuestAccept, EventLog::SOURCE_OTHER, quest->GetQuestId(),
                            player->GetQuestLevel(quest));
+        if (player && quest)
+            Planner::NoteQuestStep(player, quest->GetQuestId(), false);
     }
 
     void OnPlayerQuestAbandon(Player* player, uint32 questId) override
@@ -524,6 +528,10 @@ public:
         if (EventLog::Wanted())
             BotRecordMgr::Instance().OnCombatLeave(player, false);
 
+        // A rule, not a log: the bot remembers a creature the clock ended the fight with as out of reach (KE2e)
+        if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(player))
+            CombatTarget::NoteClockEnd(botAI);
+
         // The core's clock ended the fight: why, the creature and how long the fight had lasted. Only in the update
         // the record was made in: Unit::ClearInCombat calls this hook again without an edge (a taxi, a teleport, a
         // death, a logout), and the record stays until the flag rises
@@ -666,8 +674,10 @@ public:
 
     void OnPlayerCompleteQuest(Player* player, Quest const* quest) override
     {
-        if (quest)
-            EventLog::Emit(player, EventLog::EventType::QuestDone, "quest", quest->GetQuestId(), ONE_EVENT);
+        if (!quest)
+            return;
+        EventLog::Emit(player, EventLog::EventType::QuestDone, "quest", quest->GetQuestId(), ONE_EVENT);
+        Planner::NoteQuestStep(player, quest->GetQuestId(), true);
     }
 
     // The kill hooks (Unit::Kill, after it set the death state) name the victim's killer for its life and write the

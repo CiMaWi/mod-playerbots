@@ -69,6 +69,7 @@
 #include "QuestPackets.h"
 #include "QuestPlaceGate.h"
 #include "QuestPlaceRules.h"
+#include "QuestRoute.h"
 #include "QuestingConfig.h"
 #include "Random.h"
 #include "RpgMemos.h"
@@ -142,15 +143,18 @@ char const* TickPursuit(PlayerbotAI* botAI, Player* bot, NewRpgInfo::DoQuest& da
 }
 
 // questing WQ19a: the open needs of the bot's log (QuestFields::Needs over its slots, at neutral prices; the slots
-// carry the items held, so an item need counts what is left). WQ38: as the bot's group sees them (a lone bot works no
-// elite, group or instance quest). WQ34: a given-up quest gives none
+// carry the items held, so an item need counts what is left). WQ38: as the bot's group sees them (a lone bot works the
+// elite quests its strength holds, PX13). WQ34: a given-up quest gives none
 std::vector<Planner::QuestFields::Need> SlotNeeds(Player* bot, Planner::QuestIndex const& index,
                                                   std::vector<Planner::QuestSlot> const& slots,
                                                   std::vector<uint32> const& givenUp)
 {
     Planner::QuestFields::Pricing pricing{};
     pricing.level = bot->GetLevel();  // a quest that is red for the bot gives no need (questing-2 QS.6)
+    pricing.craftQuest = Planner::CraftQuestOf(bot);
     Group const* group = bot->GetGroup();
+    if (!group)
+        pricing.party = Planner::LoneParty(bot);
     return Planner::QuestFields::Needs(index, slots, static_cast<uint8>(bot->GetTeamId()), pricing,
                                        group ? group->GetMembersCount() : 1, givenUp);
 }
@@ -435,10 +439,11 @@ void NewRpgHelpers::KeepLogKillValues(PlayerbotAI* botAI, Player* bot, std::uint
         items.insert(items.end(), slot.items.begin(), slot.items.end());
     std::shared_ptr<Planner::QuestLog::Record const> const record = NewRpgHelpers::OrderRecord(botAI, bot);
     Group const* group = bot->GetGroup();
-    // LogNeeds also reads the group's size and the given-up quests
+    // LogNeeds also reads the group's size, a lone bot's strength (its worth) and the given-up quests
     constexpr std::uint64_t MIX_PRIME = 1099511628211ULL;  // FNV-1a's, as LogSignature's
     std::uint64_t now = Planner::GoalApply::LogSignature(slots, bot->GetLevel(), items);
     now = (now ^ (group ? group->GetMembersCount() : 1)) * MIX_PRIME;
+    now = (now ^ (group ? 0 : Awareness::WorthHundredths(botAI))) * MIX_PRIME;
     for (uint32 const quest : record->givenUp)
         now = (now ^ quest) * MIX_PRIME;
     if (now == log && botAI->planner.killValues)
@@ -744,7 +749,9 @@ bool NewRpgBaseAction::HandInQuest(Quest const* quest, ObjectGuid guid)
 {
     if (!MakeRoomForHandIn(quest))
         return false;
-    TurnInQuest(quest, guid);
+    // The first reward of a talk may take the ender away: the game then refuses the next one
+    if (!TurnInQuest(quest, guid) || bot->GetQuestStatus(quest->GetQuestId()) == QUEST_STATUS_COMPLETE)
+        return false;
     Planner::NoteBusiness(botAI);
     if (botAI->GetMaster())
         botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
@@ -752,7 +759,7 @@ bool NewRpgBaseAction::HandInQuest(Quest const* quest, ObjectGuid guid)
     BroadcastHelper::BroadcastQuestTurnedIn(botAI, bot, quest);
     botAI->RecordQuestRewarded(quest->GetQuestId());
     LOG_DEBUG("playerbots", "[New RPG] {} turned in quest {}", bot->GetName(), quest->GetQuestId());
-    return bot->GetQuestRewardStatus(quest->GetQuestId());
+    return true;
 }
 
 uint32 NewRpgBaseAction::HandInAt(PlayerbotAI* botAI, ObjectGuid guid)
@@ -1258,6 +1265,26 @@ bool NewRpgInternal::StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, f
     return StartOrder(botAI, bot, std::move(order), needs, "field");
 }
 
+bool NewRpgInternal::StartStepOrder(PlayerbotAI* botAI, Player* bot, WorldPosition const& place,
+                                    std::vector<Planner::QuestOrderNeed> expected, char const* word)
+{
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    if (!index)
+        return false;
+    std::vector<Planner::QuestFields::Need> const needs = LogNeeds(bot, *index);
+    // The plan may be older than the log: only what is still open is worked
+    std::vector<Planner::QuestOrderOpen> const open = Planner::QuestFieldExec::Open(needs);
+    std::erase_if(expected, [&open](Planner::QuestOrderNeed const& need)
+                  { return !Planner::QuestFieldExec::NeedOpen(open, need, [](uint32) { return false; }); });
+    if (expected.empty())
+        return false;
+    Planner::QuestOrder order =
+        Planner::QuestFieldExec::FieldOrder({}, {}, place.GetMapId(), 0, place.GetPositionX(), place.GetPositionY(),
+                                            place.GetPositionZ(), Planner::Route::STAY_MINUTES);
+    order.expected = std::move(expected);
+    return StartOrder(botAI, bot, std::move(order), needs, "step", {word, StatusEnd::Outcome::Interrupted, false});
+}
+
 bool NewRpgInternal::StartWayOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float allowance)
 {
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
@@ -1408,10 +1435,10 @@ std::optional<Planner::QuestOrderEnd> QuestGiveUp::OrderEnded(PlayerbotAI* botAI
         NewRpgHelpers::LogAccept take(bot);
         auto const atGiver = [bot, &spots](uint32 questId)
         { return Planner::QuestFieldExec::AtGiver(spots, questId, bot->GetPositionX(), bot->GetPositionY()); };
-        auto const mayTake = [&take](uint32 questId)
+        auto const mayTake = [&take, bot](uint32 questId)
         {
             Quest const* const quest = sObjectMgr->GetQuestTemplate(questId);
-            return quest && take.Allows(quest);
+            return quest && take.Allows(quest) && bot->CanAddQuest(quest, false);
         };
         for (uint32 const questId : Planner::QuestFieldExec::RefusedTakes(run, *own, atGiver, mayTake))
         {

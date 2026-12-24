@@ -12,6 +12,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -60,6 +61,10 @@ namespace QuestFailRows
 {
 struct Sums;  // QuestFailRows.h
 }
+namespace EliteQuest
+{
+struct Party;  // EliteQuestRules.h
+}
 
 class PlannerIndexes;
 class PlannerPool;
@@ -75,8 +80,23 @@ void StopPlanner();
 Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion);
 // Map thread only: the game's answer about takes into snapshot.takeable (questing WQ41a): the core's CanTakeQuest for
 // each quest of the index for the bot's side whose minimum level it has and that is not grey for it
-// (Acore::XP::GetGrayLevel); PerfMonitor row `planner take set`. The goals job's snapshot carries it
+// (Take::IsGrey with snapshot.craftQuest, which is set before); PerfMonitor row `planner take set`. The goals job's
+// snapshot carries it
 void FillTakeable(Player* bot, Snapshot& snapshot);
+struct QuestIndex;
+// Map thread only: the quest the bot's skill path does next, ready to be done (SkillPath::ReadyQuest over the last
+// plan's path), if the bot has the skill the quest asks (Player::SatisfyQuestSkill: the path may have chosen it for a
+// later climb); 0: none. One answer for the plan (Snapshot::craftQuest), the accept and the log's drop (WPC45a). O(1)
+std::uint32_t CraftQuestOf(Player* bot);
+// Map thread only: of `takeable` (ascending), the quests that ask only for items and whose items the bags hold in full,
+// less the units `path` uses (null: no path), and whose price and standing the bot has (Take::Supplied). One answer for
+// the plan (FillSupplied) and the accept (LogAccept, WPC44b)
+std::vector<std::uint32_t> SuppliedOf(Player* bot, QuestIndex const& quests, std::span<std::uint32_t const> takeable,
+                                      SkillPath::Path const* path);
+// Map thread only: of snapshot.takeable, the quests that ask only for items and whose items the bags hold in full, less
+// the units `path` uses (null: no path), into snapshot.supplied (WPC44a, Take::Supplied); after FillTakeable. Read anew
+// for each snapshot, so a craft or a purchase counts at the next plan. PerfMonitor row `planner supplied`
+void FillSupplied(Player* bot, Snapshot& snapshot, SkillPath::Path const* path);
 // Map thread only (the bot's): the reward items of the log's and the takeable quests that are upgrades, with their
 // copper (questing-2 QS5 (d)), into snapshot.upgrades, and those further down their chains into snapshot.chainUpgrades
 // (questing-4 QU12); after FillTakeable. PerfMonitor row `planner upgrades`. The
@@ -320,6 +340,9 @@ void NodeTargetsGraphFailed();
 // Map thread: the bot's quest log as the planner reads it, one entry per slot (its quest, state, counters and items
 // held); the executor's order counts the log's needs from it (questing WQ19a)
 void FillSlots(Player* bot, std::vector<QuestSlot>& quests);
+// Map thread: a lone bot's fight strength unhurt (EliteQuest::LoneParty), for the needs of its own log; the caller
+// includes EliteQuestRules.h
+EliteQuest::Party LoneParty(Player* bot);
 // Whether the slot of the quest in the bot's log still needs progress: a kill, object or item count, the event
 // (POI_NONE), or a fetch (POI_FIRST_FETCH: the bot holds no such item and a use waits for it, QuestFetchRules.h)
 bool LogSlotOpen(Player const* bot, Quest const* quest, QuestStatusData const& progress, std::int32_t slot);

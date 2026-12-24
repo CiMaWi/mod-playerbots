@@ -8,6 +8,7 @@
 
 #include <variant>
 
+#include "BotTravel.h"
 #include "GoalInterface.h"
 #include "NewRpgInfo.h"
 #include "PlannerBotState.h"
@@ -20,6 +21,11 @@ float NewRpgGrindMultiplier::GetValue(Action* action)
 {
     if (!action || action->getName() != "attack anything")
         return 1.0f;
+
+    // An open loot window is waited for, as every status action does (NewRpgStatusTrigger): the fight would cut it. One
+    // that never closes expires after LootInteraction::PhaseMs, and the status update ends it (planner PX3)
+    if (botAI->GetTravel().HasLootInteraction())
+        return 0.0f;
 
     NewRpgStatus const status = botAI->rpgInfo.GetStatus();
     Planner::GoalApply::BotGoals const* goals = botAI->planner.goals.get();

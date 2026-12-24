@@ -172,6 +172,7 @@ public:
         creators["blast wave"] = &MageAiObjectContextInternal::blast_wave;
         creators["invisibility"] = &MageAiObjectContextInternal::invisibility;
         creators["evocation"] = &MageAiObjectContextInternal::evocation;
+        creators["mana tool"] = &MageAiObjectContextInternal::mana_tool;
         creators["arcane blast"] = &MageAiObjectContextInternal::arcane_blast;
         creators["arcane barrage"] = &MageAiObjectContextInternal::arcane_barrage;
         creators["arcane missiles"] = &MageAiObjectContextInternal::arcane_missiles;
@@ -239,6 +240,7 @@ private:
     static Action* dragons_breath(PlayerbotAI* botAI) { return new CastDragonsBreathAction(botAI); }
     static Action* blast_wave(PlayerbotAI* botAI) { return new CastBlastWaveAction(botAI); }
     static Action* invisibility(PlayerbotAI* botAI) { return new CastInvisibilityAction(botAI); }
+    static Action* mana_tool(PlayerbotAI* botAI) { return new MageManaToolAction(botAI); }
     static Action* evocation(PlayerbotAI* botAI) { return new CastEvocationAction(botAI); }
     static Action* counterspell_on_enemy_healer(PlayerbotAI* botAI) { return new CastCounterspellOnEnemyHealerAction(botAI); }
     static Action* mirror_image(PlayerbotAI* botAI) { return new CastMirrorImageAction(botAI); }

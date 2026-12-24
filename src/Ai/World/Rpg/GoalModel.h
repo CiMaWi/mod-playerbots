@@ -125,7 +125,8 @@ enum class Tier : std::uint8_t
     Need,        // a need its own rule offers, in a fixed order: rest, errand, bag, hearth
     ClassQuest,  // the near route that takes a class quest, a lone trip to a class quest's giver (QT.36)
     Strength,    // the remedy Strength::Choose names at a checkpoint (strength SG.5, QU.25): Option::strength
-    Session,     // a profession session a checkpoint chose, ahead of the next quest order (WPC.22): Option::session
+    Session,     // a profession session a checkpoint chose, ahead of the next quest order (WPC.22): Option::session;
+                 // after it the trip to the skill path's quest (WPC.44): Goal::craftQuest
     Quest,       // the quest goal: the near and the far route, a move to another zone, travel elsewhere, a dungeon
     Interest,    // no quest work: the kind the bot's own interest names first (an objective, gather, fish), then
                  // gather, fish, money, grind, an objective
@@ -190,6 +191,9 @@ inline KindPlace KindPlaceOf(Option const& option)
         return {Tier::Due, 0};
     if (option.fallback)
         return {Tier::Fallback, 0};
+    // WPC45b: before the class quests' rule, which every other trip to a giver or a step falls under
+    if (option.craftQuest)
+        return {Tier::Session, 1};
     if (option.kind == GoalKind::Quest &&
         (option.targetType == TargetType::Camp || option.targetType == TargetType::Step || option.bonus > 0.0f))
         return {Tier::ClassQuest, 0};
@@ -438,7 +442,8 @@ inline CompanyRules::Want WantOf(Option const& option)
         case GoalKind::EliteQuest:
             return Want::Purpose;
         case GoalKind::Quest:
-            if (option.reason == ClassQuests::REASON_WORD)
+            // GC23 (GC.16): a class quest on another map is the same own need (the suffix is read off)
+            if (ReasonOnMap(option.reason) == ClassQuests::REASON_WORD)
                 return Want::ClassQuest;
             return CompanyRules::CompanySet(CompanyOptionOf(option)) ? Want::None : Want::Other;
         case GoalKind::None:
@@ -516,6 +521,7 @@ public:
         AddBagOffers();
         AddHearth();
         AddClassQuests();
+        AddCraftQuest();
         AddOffers();
         AddEliteQuests();
         AddOwnJoin();
@@ -841,21 +847,7 @@ private:
         if (_situation.classBonus.empty())
             return;
         RoutePlan const* route = _routed ? _situation.route : nullptr;
-        auto const& crumbs = _situation.classCrumbs;
-        // the route takes the quest, works or hands in the held one, or hands in the breadcrumb that opens it
-        auto const takes = [this, route, &crumbs](std::uint32_t quest)
-        {
-            bool const held = SlotOf(_bot, quest) != nullptr;
-            auto const meets = [quest, held, &crumbs](QuestOrderNeed const& need)
-            {
-                if (need.quest == quest)
-                    return held == (need.objective != ORDER_TAKE);
-                return need.objective == ORDER_HAND_IN &&
-                       std::find(crumbs.begin(), crumbs.end(), std::make_pair(quest, need.quest)) != crumbs.end();
-            };
-            return route && std::any_of(route->orders.begin(), route->orders.end(), [&meets](QuestOrder const& order)
-                                        { return std::any_of(order.expected.begin(), order.expected.end(), meets); });
-        };
+        auto const takes = [this](std::uint32_t quest) { return RouteServes(quest); };
         Option* carrier = nullptr;  // the near route's option
         for (Option& option : _options)
             if (route && option.kind == GoalKind::Quest && option.targetType == TargetType::Route && option.target == 0)
@@ -895,11 +887,59 @@ private:
         }
     }
 
+    // The kept near route takes the quest, works or hands in the held one, or hands in the breadcrumb that opens it
+    bool RouteServes(std::uint32_t quest) const
+    {
+        RoutePlan const* route = _routed ? _situation.route : nullptr;
+        auto const& crumbs = _situation.classCrumbs;
+        bool const held = SlotOf(_bot, quest) != nullptr;
+        auto const meets = [quest, held, &crumbs](QuestOrderNeed const& need)
+        {
+            if (need.quest == quest)
+                return held == (need.objective != ORDER_TAKE);
+            return need.objective == ORDER_HAND_IN &&
+                   std::find(crumbs.begin(), crumbs.end(), std::make_pair(quest, need.quest)) != crumbs.end();
+        };
+        return route && std::any_of(route->orders.begin(), route->orders.end(), [&meets](QuestOrder const& order)
+                                    { return std::any_of(order.expected.begin(), order.expected.end(), meets); });
+    }
+
+    // Profession coverage WPC45b (WPC.38, WPC.44): the skill path's quest, ready to be done: one lone trip to its next
+    // place, ranked after a profession session and before the next quest order. None where the near route serves the
+    // quest or a class quest's trip goes to the same camp, nor where the way takes longer than the quest is worth
+    void AddCraftQuest()
+    {
+        if (!_situation.craftTrip || RouteServes(_situation.craftTrip->quest))
+            return;
+        ClassTrip const& trip = *_situation.craftTrip;
+        Option option;
+        option.kind = GoalKind::Quest;
+        option.target = trip.held ? trip.quest : trip.camp;
+        option.targetType = trip.held ? TargetType::Step : TargetType::Camp;
+        option.place = trip.place;
+        option.minutes = std::max(trip.travelMinutes, MIN_OPTION_MINUTES);
+        option.xp = 1.0f;  // one quest: its place in the order ranks it, no other option shares it
+        option.reason = CRAFT_QUEST_REASON;
+        option.craftQuest = true;
+        MarkOtherMap(option);
+        if (std::any_of(_options.begin(), _options.end(),
+                        [&option](Option const& other) { return SameTarget(other, option); }))
+            return;
+        if (trip.travelMinutes > _bot.craftMinutes)
+        {
+            Drop(option, "too_far");
+            _ranked.craftTooFar = trip.quest;
+            _ranked.craftFarMinutes = trip.travelMinutes;
+            return;
+        }
+        Add(std::move(option), {});
+    }
+
     // A place on another map says so in the option's reason (planning WN1b; delivery_other_map is the delivery's)
     void MarkOtherMap(Option& option) const
     {
         if (option.place.map != _bot.position.map)
-            option.reason += "_other_map";
+            option.reason += OTHER_MAP_SUFFIX;
     }
 
     // The quest route as one option (questing WQ18a, WQ.43 point 4): its worth and its minutes; no risk of its own
@@ -1458,7 +1498,8 @@ private:
         }
         // A lagging line's town run (economy EC42): its worth in value units; a trip of its own names no vendor, the
         // errand entry plans the run's stops (CraftTownOf there too)
-        if (townRun)
+        bool const craftHeld = _situation.questingOnly && (ownDue || atHand);
+        if (townRun && !craftHeld)
         {
             option.expected += run.worthCopper * _model.need.exchange;
             if (option.reason.empty())
@@ -1470,7 +1511,7 @@ private:
         }
         // The craft queue (professions WR14b): its net worth; a trip of its own names no vendor, the errand entry plans
         // the station stop (the craft errand's own detour rule)
-        else if (craft)
+        else if (craft && !craftHeld)
         {
             option.expected += queue.worth;
             if (option.reason.empty())
@@ -1739,9 +1780,10 @@ private:
     }
 
     // Assembly's offers (groups and guilds WS12c, plan section 3.6): a Join option per offer the bot may take, at the
-    // meeting place, its minutes the way there and the wait, its worth the kind's provider's, so it competes with the
-    // bot's other goals by worth per minute. A test's joins makes each a forced option at the band's rate (a value
-    // without a provider). Every offer gets its answer (Ranked::offerAnswers)
+    // meeting place, its minutes the way there and the wait, its worth the kind's provider's. The tier Offer ranks it
+    // after the forced and the due options and before every other goal; the worth per minute orders only the offers
+    // among themselves. SettleOffers takes them out of the ranking. A test's joins makes each a forced option at the
+    // band's rate (a value without a provider). Every offer gets its answer (Ranked::offerAnswers)
     void AddOffers()
     {
         for (JoinOffer const& offer : _situation.offers)
@@ -1756,7 +1798,7 @@ private:
             option.target = offer.asker;
             option.place = offer.place;
             option.minutes = offer.walkMinutes + std::max(offer.waitMinutes, 0.0f) + std::max(offer.workMinutes, 0.0f);
-            option.reason = "offer";
+            option.reason = OFFER_REASON;
             if (char const* const refusal = OfferRefusal(offer, _bot, _situation))
                 answer.reason = refusal;
             else if (!std::isfinite(offer.walkMinutes) || offer.walkMinutes < 0.0f || !std::isfinite(option.minutes))
@@ -1765,7 +1807,7 @@ private:
             {
                 float const rate = BandRate();
                 option.forced = true;
-                option.reason = "joins";
+                option.reason = FORCED_OFFER_REASON;
                 option.expected = rate * std::max(option.minutes, MIN_OPTION_MINUTES);
                 option.value = option.expected;
                 option.valuePerMinute = rate;
@@ -1843,7 +1885,7 @@ private:
         option.target = _bot.purposeAsker;
         option.place = place;
         option.minutes = MIN_OPTION_MINUTES;
-        option.reason = gathering ? "gathering" : "city";
+        option.reason = gathering ? GATHERING_REASON : "city";
         option.forced = true;
         option.expected = rate * option.minutes;
         option.value = option.expected;
@@ -1963,14 +2005,17 @@ private:
             _ranked.variationChance = VariationChance(static_cast<std::uint32_t>(_bot.bot),
                                                       trip->kind == GoalKind::Fish && FishingInterest());
         }
+        std::size_t kept = 0;  // offers take no room: SettleOffers removes them
         for (Option& option : _options)
         {
-            if (_ranked.options.size() >= RANK_KEEP)
+            if (kept >= RANK_KEEP)
                 break;
             bool const seen = std::any_of(_ranked.options.begin(), _ranked.options.end(),
                                           [&option](Option const& kept) { return SameTarget(kept, option); });
-            if (!seen)
-                _ranked.options.push_back(std::move(option));
+            if (seen)
+                continue;
+            kept += IsOfferJoin(option) ? 0 : 1;
+            _ranked.options.push_back(std::move(option));
         }
         // While sick the only rest is the sickness rest (AddSickRest): any other best option passed the sick gate
         _ranked.sickGoal = Sick() && !_ranked.options.empty() && _ranked.options.front().kind != GoalKind::SickWait;
@@ -2007,11 +2052,23 @@ struct GoalPlan
     Ranked ranked;
     std::vector<std::pair<std::uint32_t, float>> classBonus;  // the class quests with the unlock bonus (WU20a)
     std::vector<ClassQuests::Due> classFailed;  // failed doable class quests: the map thread completes them (WU21a)
+    std::uint32_t craftNoWay{0};                // WPC45b: Situation::craftNoWay, for the path's next bills
     RoutePlan route;                            // the quest route (questing WQ18a)
-    // The gather circuit offered (professions WR13b): its stops in walk order, herb stops among them and laps
-    std::vector<std::uint32_t> gatherStops;
-    std::uint32_t gatherHerbStops{0};
-    std::uint32_t gatherLaps{1};
+    // The circuits of the gather goals the plan may start (professions WR13b): each ranked gather option's and the
+    // variation's, whose target is the first stop
+    struct GatherCircuit
+    {
+        std::vector<std::uint32_t> stops;  // in walk order
+        std::uint32_t herbStops{0};
+        std::uint32_t laps{1};
+    };
+    std::vector<GatherCircuit> gatherCircuits;
+    GatherCircuit const* CircuitOf(std::uint32_t target) const
+    {
+        auto const it = std::find_if(gatherCircuits.begin(), gatherCircuits.end(),
+                                     [target](GatherCircuit const& one) { return one.stops.front() == target; });
+        return it != gatherCircuits.end() ? &*it : nullptr;
+    }
     // Strength SG8: the earning's circuit (Situation::earn), its stops in walk order (walked until the earning ends)
     std::vector<std::uint32_t> earnStops;
     std::uint32_t gatherRefusedItem{0};  // Situation::gatherRefusedItem: the map thread's skip row (WR20c)
@@ -2096,19 +2153,22 @@ inline std::vector<ClassTrip> ClassPlaces(Snapshot const& bot, QuestIndex const&
 // the searches are the whole job's (PlannerRouteCost.h)
 constexpr std::uint32_t CLASS_STEP_WAYS = 3;
 
-// The way to a class quest's next place (upkeep WU39, planner-6 PZ1a): Yes with the trip to the nearest one the travel
-// cost reaches (straight walking on the bot's map without one), No when every search found no way (TRAVEL_NO_ROUTE).
-// Unknown when no such place is known (an item starts the quest, an open objective without an area), when a search was
-// cut short (TRAVEL_CAPPED) or, with no travel cost (the graph not ready), the place is on another map: no verdict, so
+// The way to the next place of a class quest (upkeep WU39, planner-6 PZ1a) or the path's quest (WPC45b): Yes with the
+// trip to the nearest one the travel cost reaches (straight walking on the bot's map without one), No when every search
+// found no way (TRAVEL_NO_ROUTE). Unknown when no such place is known (an item starts the quest, an open objective
+// without an area), when a search was cut short (TRAVEL_CAPPED), when it says nothing about the way (TRAVEL_UNSURE:
+// stuck marks, an instance) or, with no travel cost (the graph not ready), the place is on another map: no verdict, so
 // the quest is not failed, and granted, for missing data
 inline ClassQuests::Route ClassQuestRoute(Snapshot const& bot, RouteContext const& context, Model const& model,
-                                          std::uint32_t quest, RouteGaps& gaps, std::optional<ClassTrip>& best)
+                                          std::uint32_t quest, RouteCaller caller, RouteGaps& gaps,
+                                          std::optional<ClassTrip>& best)
 {
     best.reset();
     QuestRecord const* record = context.quests ? context.quests->Find(quest) : nullptr;
     if (!record)
         return ClassQuests::Route::Unknown;
-    float const count = record->Counts() ? Take::ColourShare(Take::ColourOf(*record, bot.level)) : 0.0f;  // QU38
+    float const count =
+        record->Counts() ? Take::ColourShare(Take::ColourOf(*record, bot.level, bot.craftQuest)) : 0.0f;  // QU38
     bool unknown = false;
     std::vector<ClassTrip> const places = ClassPlaces(bot, *context.quests, *record, unknown);
     std::uint32_t ways = 0;
@@ -2123,8 +2183,8 @@ inline ClassQuests::Route ClassQuestRoute(Snapshot const& bot, RouteContext cons
             float const seconds = context.travel(bot.position, place);
             if (!std::isfinite(seconds) || seconds < 0.0f)
             {
-                gaps.Note(RouteCaller::ClassQuest, seconds);
-                unknown = unknown || !std::isfinite(seconds) || seconds == TRAVEL_CAPPED;
+                gaps.Note(caller, seconds);
+                unknown = unknown || !std::isfinite(seconds) || seconds != TRAVEL_NO_ROUTE;
                 continue;
             }
             minutes = seconds / SECONDS_PER_MINUTE;
@@ -2158,9 +2218,9 @@ inline bool RouteWorks(Snapshot const& bot, QuestIndex const& quests, Situation 
         return false;
     QuestFields::Pricing pricing;
     pricing.level = bot.level;
+    pricing.craftQuest = bot.craftQuest;
     // WS3a: the bot's own fight strength, as its route's listing reads it (GoalRoute::ListingOf)
-    std::array<EliteQuest::Fighter, 1> const self{EliteQuest::Fighter{bot.worthHundredths, bot.healthPct, bot.level}};
-    pricing.party = EliteQuest::FightStrength(self);
+    pricing.party = EliteQuest::LoneParty(bot.worthHundredths, bot.level);
     return !QuestFields::Needs(quests, {&slot, 1}, bot.team, pricing, bot.groupSize, situation.givenUpQuests).empty();
 }
 
@@ -2203,7 +2263,8 @@ inline void FillClassQuests(Snapshot const& bot, RouteContext& context, Model co
             if (id == quest)
                 return known;
         std::optional<ClassTrip> best;
-        ClassQuests::Route const answer = ClassQuestRoute(bot, context, model, quest, situation.routeGaps, best);
+        ClassQuests::Route const answer =
+            ClassQuestRoute(bot, context, model, quest, RouteCaller::ClassQuest, situation.routeGaps, best);
         if (best && (!best->held || RouteWorks(bot, quests, situation, *SlotOf(bot, quest))))
             trips.push_back(*best);
         asked.emplace_back(quest, answer);
@@ -2233,6 +2294,40 @@ inline void FillClassQuests(Snapshot const& bot, RouteContext& context, Model co
     context.unlockBonus = situation.classBonus;
 }
 
+// Profession coverage WPC45b: the trip to the next place of the skill path's quest (Snapshot::craftQuest), for a quest
+// the bot may take now (Take::May) or one in its log that the route may give a stop; and the quest itself where every
+// place is known and no way leads to one
+inline void FillCraftQuest(Snapshot const& bot, RouteContext const& context, Model const& model, Situation& situation)
+{
+    situation.craftTrip.reset();
+    situation.craftNoWay = 0;
+    QuestRecord const* record = bot.craftQuest && context.quests ? context.quests->Find(bot.craftQuest) : nullptr;
+    if (!record)
+        return;
+    if (QuestSlot const* slot = SlotOf(bot, bot.craftQuest))
+    {
+        if (!RouteWorks(bot, *context.quests, situation, *slot))
+            return;
+    }
+    else
+    {
+        Take::Facts const facts{.race = bot.race,
+                                .level = bot.level,
+                                .party = EliteQuest::LoneParty(bot.worthHundredths, bot.level),
+                                .rewarded = bot.rewardedQuests,
+                                .inLog = {},
+                                .givenUp = situation.givenUpQuests,
+                                .takeable = bot.takeable,
+                                .supplied = bot.supplied,
+                                .craftQuest = bot.craftQuest};
+        if (Take::May(*record, facts))
+            return;
+    }
+    if (ClassQuestRoute(bot, context, model, bot.craftQuest, RouteCaller::CraftQuest, situation.routeGaps,
+                        situation.craftTrip) == ClassQuests::Route::No)
+        situation.craftNoWay = bot.craftQuest;
+}
+
 // NQ1 (plan 3.2): the home rating of a place: the quests of the bot's log that call it back there (QuestFields::
 // QuestsNear within INN_BIND_FAR_YARDS, the index's own tests of what the bot can use), at least HOME_RATING_MIN in
 // one of its own side's capitals. Pure over the immutable index and the snapshot
@@ -2240,8 +2335,10 @@ inline std::uint32_t HomeRating(QuestIndex const& index, Snapshot const& bot, st
                                 Place const& place, bool capital, std::uint32_t* quests = nullptr)
 {
     auto const hasSkill = [&bot](std::uint16_t id) { return HasSkill(bot, id); };
-    std::uint32_t const calling = QuestFields::QuestsNear(index, bot.quests, bot.team, bot.level, bot.groupSize,
-                                                          givenUp, place, WorldTravel::INN_BIND_FAR_YARDS, hasSkill);
+    std::uint32_t const calling =
+        QuestFields::QuestsNear(index, bot.quests, bot.team, bot.level, bot.craftQuest, bot.groupSize,
+                                EliteQuest::LoneParty(bot.worthHundredths, bot.level), givenUp, place,
+                                WorldTravel::INN_BIND_FAR_YARDS, hasSkill);
     if (quests)
         *quests = calling;
     return capital ? std::max(calling, HOME_RATING_MIN) : calling;
@@ -2353,34 +2450,40 @@ inline void FillDungeons(Snapshot const& bot, RouteContext const& context, float
     FillStrengthDungeon(bot, situation);
 }
 
-// The decline's word of an offer whose Join the plan ranked but did not start (groups and guilds WS12c): busy when
-// the Join led the plan (target when the running order's target is in hand (WS19b) or a trip keeps it aboard or with
-// the errand's target in hand (WS20a, GoalApply::YieldAtPlan), busy when the bot's status kept it or its start was
-// refused), else outranked (a goal worth more led)
-inline char const* UntakenWord(Ranked const& ranked, std::uint32_t asker, bool targetInHand = false)
+// Planner-7 PX2b (PX.2): an answer is no start. The offer's Join that leads the ranking is the plan's take, every other
+// one is declined outranked, and all of them leave the ranking: its first option is what the bot does meanwhile. Only
+// the seat, its party's own Join to the meeting place (AddOwnJoin), ends what runs
+inline void SettleOffers(Ranked& ranked)
 {
-    Option const* const best = ranked.options.empty() ? nullptr : &ranked.options.front();
-    if (!best || best->kind != GoalKind::Join || best->target != asker)
-        return "outranked";
-    return targetInHand ? "target" : "busy";
+    if (!ranked.options.empty() && IsOfferJoin(ranked.options.front()))
+        ranked.take = ranked.options.front();
+    for (OfferAnswer& answer : ranked.offerAnswers)
+        if (answer.reason.empty() && !(ranked.take && ranked.take->target == answer.asker))
+            answer.reason = "outranked";
+    std::erase_if(ranked.options, IsOfferJoin);
 }
 
-// Groups-guilds WS20a (WS.78): the plan's first option is the Join of an offer it took (its answer has no reason),
-// which may end a trip or an errand's walk; a purpose's own Join to its meeting place is none
-inline bool OfferJoinLeads(Ranked const& ranked)
+// Why the bot declines a settled offer; empty: it takes it. A bot that could not come is busy: an earlier take is open
+// (its step still runs), it is asking for a party of its own, or a goal from outside holds it
+inline std::string_view DeclineWord(OfferAnswer const& answer, bool busy)
 {
-    if (ranked.options.empty() || ranked.options.front().kind != GoalKind::Join)
-        return false;
-    std::uint32_t const asker = ranked.options.front().target;
-    return std::any_of(ranked.offerAnswers.begin(), ranked.offerAnswers.end(),
-                       [asker](OfferAnswer const& answer) { return answer.asker == asker && answer.reason.empty(); });
+    if (!answer.reason.empty())
+        return answer.reason;
+    return busy ? "busy" : "";
 }
 
-// The option a trip and an errand's walk end for (GoalApply::YieldAtPlan): an offer's Join, or the guild's meeting
-// (guilds WGU3b), which does not end itself (meets: its status runs)
+// Planner-7 PX2b: the bot has its seat and the party gathers: the way to the meeting place leads the plan
+inline bool GatheringLeads(Ranked const& ranked)
+{
+    return !ranked.options.empty() && ranked.options.front().kind == GoalKind::Join &&
+           ranked.options.front().reason == GATHERING_REASON;
+}
+
+// The option a trip and an errand's walk end for (GoalApply::YieldAtPlan): the way to its party's meeting place, or the
+// guild's meeting (guilds WGU3b), which does not end itself (meets: its status runs)
 inline bool AwaitedLeads(Ranked const& ranked, bool meets)
 {
-    return OfferJoinLeads(ranked) ||
+    return GatheringLeads(ranked) ||
            (!meets && !ranked.options.empty() && ranked.options.front().kind == GoalKind::GuildMeet);
 }
 
@@ -2431,7 +2534,7 @@ inline void CopyEliteOffers(Snapshot const& bot, RoutePlan const& route, Situati
 }
 
 // The planner job: every goal with the bot's own weights. The ways are asked near before far, so the job's search
-// cap (PlannerRouteCost.h) cuts the farthest first: the class quests' next places, then the route
+// cap (PlannerRouteCost.h) cuts the farthest first: the class quests' next places, the path's quest's, then the route
 inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation situation,
                           RouteBuild const& buildRoute = {})
 {
@@ -2440,6 +2543,8 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
     // First, so the job's search cap never takes the asker's only way (WS12e)
     FillCityWay(bot, context, model.runSpeed, situation);
     FillClassQuests(bot, context, model, situation);
+    FillCraftQuest(bot, context, model, situation);
+    plan.craftNoWay = situation.craftNoWay;
     plan.classBonus = situation.classBonus;
     plan.classFailed = situation.classFailed;
     context.weights = RouteWeightsFor(model);
@@ -2458,34 +2563,18 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
     FillObjectiveWays(bot, context, model.runSpeed, situation);
     plan.routeGaps = situation.routeGaps;
     plan.ranked = Rank(bot, situation);
-    // The circuit of the gather goal the plan may start (the executor runs it only when its first stop is the goal's
-    // target): the session's gather option, else the best ranked one, else the variation's; the first node with stops
-    // when none matches. Economy EC6b: a checkpoint offers a lap and catch-up trips side by side, so the first node
-    // need not be the chosen one
-    std::uint32_t gatherTarget = 0;
-    for (Option const& option : plan.ranked.options)
-        if (option.kind == GoalKind::Gather && (!gatherTarget || option.session))
-        {
-            gatherTarget = option.target;
-            if (option.session)
-                break;
-        }
-    if (!gatherTarget && plan.ranked.variation && plan.ranked.variation->kind == GoalKind::Gather)
-        gatherTarget = plan.ranked.variation->target;
-    GatherNode const* gatherNode = nullptr;
-    for (GatherNode const& node : situation.nodes)
-        if (!node.stops.empty() && (!gatherNode || node.stops.front() == gatherTarget))
-        {
-            gatherNode = &node;
-            if (node.stops.front() == gatherTarget)
-                break;
-        }
-    if (gatherNode)
+    SettleOffers(plan.ranked);
+    // The circuit of every gather goal the plan may start: the ranked ones and the variation
+    auto const offered = [&plan](std::uint32_t target)
     {
-        plan.gatherStops = gatherNode->stops;
-        plan.gatherHerbStops = gatherNode->herbStops;
-        plan.gatherLaps = std::max<std::uint32_t>(gatherNode->laps, 1);
-    }
+        auto const is = [target](Option const& option)
+        { return option.kind == GoalKind::Gather && option.target == target; };
+        return std::any_of(plan.ranked.options.begin(), plan.ranked.options.end(), is) ||
+               (plan.ranked.variation && is(*plan.ranked.variation));
+    };
+    for (GatherNode const& node : situation.nodes)
+        if (!node.stops.empty() && offered(node.stops.front()) && !plan.CircuitOf(node.stops.front()))
+            plan.gatherCircuits.push_back({node.stops, node.herbStops, std::max<std::uint32_t>(node.laps, 1)});
     if (situation.earn)
         plan.earnStops = situation.earn->stops;
     plan.gatherRefusedItem = situation.gatherRefusedItem;
@@ -2535,6 +2624,7 @@ struct CurrentGoal
     bool ended{false};
     bool travelling{false};  // on the way to it
     TargetType targetType{TargetType::Default};
+    bool craftQuest{false};  // Goal::craftQuest (WPC45b)
 };
 
 inline bool IsCurrent(Option const& option, CurrentGoal const& current)
@@ -2579,7 +2669,7 @@ struct ReplanInput
     // switch, but no stop either)
     bool orderReplacedNow{false};
     // Groups and guilds WS19b (WS.72): the executor holds a target of the running order (a creature it fights, loot,
-    // an object it uses): an awaited goal (IsAwaited) waits for the order's end
+    // an object it uses): an awaited goal (IsAwaited) waits for it (PlannerService's JoinWaits)
     bool targetInHand{false};
     // Questing-4 QU37c: the variation's draw: the bot's guid counter, its quest orders done and whether a variation
     // was taken since the last one (GoalApply::BotGoals)
@@ -2657,6 +2747,7 @@ inline Replan ReplanDecision(ReplanInput const& in)
     now.kind = current.kind;
     now.target = current.target;
     now.targetType = current.targetType;
+    now.craftQuest = current.craftQuest;
     now.valuePerMinute = std::isfinite(current.valuePerMinute) ? std::max(current.valuePerMinute, 0.0f) : 0.0f;
     std::size_t const none = options.size();
     std::size_t best = none;
@@ -2776,8 +2867,9 @@ inline Replan ReplanDecision(ReplanInput const& in)
     {
         Option const& next = options[best];
         bool const rides = next.kind == GoalKind::Errand && (in.orderRuns || in.orderReplacedNow) && !stops;
-        // Groups and guilds WS19b (WS.72): an awaited goal (an offer's Join, the guild's meeting) leading the rank
-        // replaces the running order as a route change does (GoalApply::NoteReplan), unless its target is in hand
+        // Groups and guilds WS19b (WS.72), planner-7 PX2b: an awaited goal (the way to its own party's meeting place,
+        // the guild's meeting) leading the rank replaces the running order as a route change does
+        // (GoalApply::NoteReplan), unless its target is in hand
         bool const awaited = IsAwaited(next.kind) && !in.targetInHand;
         if ((!orderRuns || awaited) && !rides)
             return IsInterlude(next.kind) ? pickUp(next) : switchTo(next);

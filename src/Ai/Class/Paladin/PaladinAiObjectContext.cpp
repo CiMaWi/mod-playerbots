@@ -131,6 +131,8 @@ public:
         creators["hand of freedom on party"] = &PaladinTriggerFactoryInternal::hand_of_freedom_on_party;
 
         creators["blessing needed"] = &PaladinTriggerFactoryInternal::blessing_needed;
+        creators["the art of war"] = &PaladinTriggerFactoryInternal::the_art_of_war;
+        creators["exorcism by hand"] = &PaladinTriggerFactoryInternal::exorcism_by_hand;
     }
 
 private:
@@ -168,6 +170,9 @@ private:
     }
     static Trigger* the_art_of_war(PlayerbotAI* botAI) { return new HasAuraTrigger(botAI, "the art of war"); }
     static Trigger* hand_of_freedom_on_party(PlayerbotAI* botAI) { return new HandOfFreedomOnPartyTrigger(botAI); }
+
+    static Trigger* the_art_of_war(PlayerbotAI* botAI) { return new HasAuraTrigger(botAI, "the art of war"); }
+    static Trigger* exorcism_by_hand(PlayerbotAI* botAI) { return new ExorcismByHandTrigger(botAI); }
 
     static Trigger* blessing_needed(PlayerbotAI* botAI)
     {

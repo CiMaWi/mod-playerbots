@@ -47,6 +47,7 @@
 #include <utility>
 #include <vector>
 
+#include "GoalInterface.h"
 #include "GoalRoute.h"
 #include "GroupRoute.h"
 #include "NodeTargets.h"
@@ -966,6 +967,31 @@ void ServiceStops()
     std::vector<Bot> const oneBare = {bots[0]};
     Check(SameRoute(build(one).route, build(oneBare).route),
           "service stop: a group of one is the bot's own route, its errands its own planner's");
+    // Planner-7 PX1: the waiting member's way is refused: the vendor is reported, and the next plan leaves it out
+    using GoalApply::FailOfEnd;
+    using GoalApply::FailOfOutcome;
+    using GoalApply::WaitingShareFailed;
+    bool reports = listed;
+    if (listed)
+    {
+        QuestOrder const& waiting = plan.members[2].route.orders.front();
+        reports = WaitingShareFailed(waiting, FailOfOutcome(StatusEnd::Outcome::Danger)) == VENDOR &&
+                  WaitingShareFailed(waiting, FailOfEnd(QuestOrderEnd::Time, false)) == VENDOR &&
+                  !WaitingShareFailed(waiting, FailOfOutcome(StatusEnd::Outcome::Interrupted)) &&
+                  !WaitingShareFailed(waiting, FailOfEnd(QuestOrderEnd::Time, true)) &&
+                  !WaitingShareFailed(plan.members[0].route.orders.front(), FailOfOutcome(StatusEnd::Outcome::Danger));
+    }
+    Check(reports,
+          "service stop (PX1): a waiting share that fails reports its vendor, a take-over, a stay that passed and a "
+          "member with errands none (mutants: the node reported, a take-over counted)");
+    std::vector<Bot> without = placed;
+    for (Bot& bot : without)
+        std::erase_if(bot.situation.servicePlaces,
+                      [](WorldTravel::WantedService const& place) { return place.Entry == VENDOR; });
+    GroupRoute::Plan const next = build(without);
+    Check(std::none_of(next.route.orders.begin(), next.route.orders.end(),
+                       [](QuestOrder const& order) { return order.serviceEntry == VENDOR; }),
+          "service stop (PX1): the next plan has no stop at the place reported: " + OrdersText(next.route));
 }
 
 // The far stop: the members at node 1 hold a quest whose wolves are far east (node 2, beyond each step's bound), its
@@ -1701,6 +1727,57 @@ void ShareGreen()
         Check(plan.members[1].yellowTakes == yellow,
               "share green: the member's plan carries its own count (" + count + ")");
     }
+}
+
+// Profession coverage WPC45a: the quest the skill path chose (Snapshot::craftQuest) counts as yellow in the whole plan:
+// the route takes it grey or green beside three yellow ones, and another member's share of it is taken. The control is
+// the same bot without the choice
+void CraftQuestTaken()
+{
+    for (std::int32_t const level : {10, 15})  // grey and green for a bot of level 20
+        for (bool const crafts : {false, true})
+        {
+            World world;
+            for (std::uint32_t id = 1; id <= 4; ++id)
+            {
+                world.Node(id, 300.0f * static_cast<float>(id - 1));
+                if (id > 1)
+                    world.Link(id - 1, id);
+            }
+            world.Spawn(2, FIRST_CREATURE, 8);
+            world.Npc(4, FIRST_NPC);
+            world.Quest(FIRST_QUEST, 2, {{FIRST_CREATURE, 4}}, FIRST_NPC, FIRST_NPC, QuestFlag::SHAREABLE);
+            for (std::uint32_t extra = 1; extra <= QuestLog::YELLOW_TAKES_IN_REACH; ++extra)
+                world.Quest(FIRST_QUEST + extra, 2, {{FIRST_CREATURE, 4}}, FIRST_NPC, FIRST_NPC);
+            Check(world.Plant(), "craft quest: the graph plants");
+            for (QuestRecord& record : world.index.quests)
+                record.level = record.id == FIRST_QUEST ? level : 20;
+            std::string const what =
+                std::string(level == 10 ? "grey" : "green") + (crafts ? ", chosen" : ", not chosen");
+            Bot bot = MakeBot(world, 12, 20, 1, {});
+            bot.snapshot.craftQuest = crafts ? FIRST_QUEST : 0;
+            TakeFixture::Answer(bot.snapshot, world.index);
+
+            std::vector<Bot> const alone = {bot};
+            GroupRoute::Plan const own = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, alone));
+            GoalRoute::Listing listing = GoalRoute::ListingOf(bot.snapshot, bot.context, bot.situation, {});
+            NodeRoute::Meter meter;
+            GoalRoute::ListNeeds(listing, world.index, bot.snapshot, bot.situation, 1, bot.snapshot.position.map, 0.0f,
+                                 0.0f, 0, meter);
+            bool const listed = std::any_of(listing.needs.begin(), listing.needs.end(),
+                                            [](QuestFields::Need const& need) { return need.quest == FIRST_QUEST; });
+            std::uint32_t const yellow = QuestLog::YELLOW_TAKES_IN_REACH + (crafts ? 1 : 0);
+            Check(listed == crafts && listing.yellowTakes == yellow && own.members[0].yellowTakes == yellow,
+                  "craft quest (" + what + "): the route's take, and one of its yellow ones");
+            Check(listing.pricing.craftQuest == bot.snapshot.craftQuest &&
+                      NodeRoute::Yellow(FIRST_QUEST, world.index, 20, listing.pricing.craftQuest) == crafts,
+                  "craft quest (" + what + "): its hand-in counts as yellow in a tie");
+
+            std::vector<Bot> const both = {MakeBot(world, 11, 20, 1, {Slot(FIRST_QUEST)}), bot};
+            GroupRoute::Plan const plan = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, both));
+            Check(plan.members[1].shares.size() == (crafts ? 1u : 0u),
+                  "craft quest (" + what + "): the holder's share is taken by the one that chose it");
+        }
 }
 
 // --- Generated worlds
@@ -3226,13 +3303,13 @@ void EliteQuests()
     GroupRoute::Plan const heldTwo = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, holders));
     Check(Listed(heldTwo, ELITE_UP) && !OfferedSlots(heldTwo, ELITE_UP),
           "elite: a pair one of whom holds the elite quest lists it (" + EliteText(heldTwo) + ")");
-    // A hurt lone bot does not hold even the normal target: the quest is offered, not listed
+    // PX13: a lone bot is read unhurt, as its executor reads its log: its health changes neither list nor offer
     std::vector<Bot> hurt = {MakeBot(world, 47, LEVEL, 1, {})};
     hurt.front().snapshot.healthPct = 30;
     GroupRoute::Plan const weak = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, hurt));
-    Check(!Listed(weak, NORMAL) && OfferedSlots(weak, NORMAL) > 0,
-          "elite: a lone bot at 30 % health lists none of the normal target's quest and gets the offer (" +
-              EliteText(weak) + ")");
+    Check(
+        Listed(weak, NORMAL) && !OfferedSlots(weak, NORMAL),
+        "elite (PX13): a lone bot at 30 % health lists the normal target's quest, as unhurt (" + EliteText(weak) + ")");
 }
 
 // Groups and guilds WS20b (WS.80) invariants 1 and 5: an elite offer only for a quest whose target a node of the bot's
@@ -3511,6 +3588,7 @@ int main(int argc, char** argv)
     SlowestWalk();
     ShareTakes();
     ShareGreen();
+    CraftQuestTaken();
     EliteQuests();
     EliteReach();
     DangerMemory();

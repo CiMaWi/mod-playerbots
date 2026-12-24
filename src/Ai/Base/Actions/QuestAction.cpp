@@ -231,7 +231,7 @@ bool QuestAction::CanAcceptQuest(Player* bot, Quest const* quest)
     }
 
     // Core eligibility: level/race/class/reputation/chain/conditions/...
-    if (!bot->CanTakeQuest(quest, false))
+    if (!bot->CanTakeQuest(quest, false) || NewRpgHelpers::SpecialisesUnchosen(bot, quest))
         return false;
 
     // Never accept grey quests (well below the bot's level), same band as QuestValues.cpp.

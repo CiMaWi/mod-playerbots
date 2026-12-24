@@ -124,12 +124,15 @@ bool CastHowlOfTerrorAction::isUseful()
     if (botAI->GetTacticContext() != TacticContext::Pve)
         return EnemyPicture::FearReaches(botAI, spellId);
 
-    Unit* target = GetTarget();
     SpellInfo const* info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
-    if (!target || !info || !info->Effects[EFFECT_0].HasRadius())
+    if (!info || !info->Effects[EFFECT_0].HasRadius())
         return false;
 
-    return bot->IsWithinDistInMap(target, info->Effects[EFFECT_0].CalcRadius(bot));
+    // The fear is round the bot: some enemy on it stands inside, wherever the present target is (class combat KE3c)
+    float const yards = info->Effects[EFFECT_0].CalcRadius(bot);
+    Unit::AttackerSet const& attackers = bot->getAttackers();
+    return std::any_of(attackers.begin(), attackers.end(),
+                       [this, yards](Unit const* attacker) { return bot->IsWithinDistInMap(attacker, yards); });
 }
 
 // Checks if the enemies are close enough to use Hellfire
@@ -447,6 +450,7 @@ bool UseSoulstoneHealerAction::Execute(Event /*event*/)
 
 const std::vector<uint32> CastCreateFirestoneAction::firestoneSpellIds = {
     60220,  // Create Firestone (Rank 7)
+    60219,  // Rank 6
     27250,  // Rank 5
     17953,  // Rank 4
     17952,  // Rank 3

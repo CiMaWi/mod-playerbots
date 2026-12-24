@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -45,6 +46,7 @@
 #include "Timer.h"
 #include "TravelLegRules.h"
 #include "Upkeep.h"
+#include "WayRoundRules.h"
 #include "World.h"
 #include "WorldLog.h"
 
@@ -635,6 +637,14 @@ void OnFightOpen(PlayerbotAI* botAI)
     store.finishWait = AwarenessRules::FinishWait{};
     store.fightRefs = CombatRefs(bot);
     store.fled = store.fleeing;
+    // AV6b: a fight the bot did not begin under a run past, whoever noticed it: the flight's next tick heads on
+    store.passCreature = 0;
+    std::vector<WayRoundRules::Spot> ahead;
+    if (!store.fleeing && !victim)
+        store.passCreature = Steering::RunsPast(botAI, ahead);
+    if (store.passCreature)
+        store.passAhead = AwarenessRules::TrailAhead(
+            bot->GetMapId(), std::span<WayRoundRules::Spot const>(ahead.data(), ahead.size()), nowMs);
     if (!store.fleeing)
     {
         store.fightTakePct = -1.0f;
@@ -642,8 +652,8 @@ void OnFightOpen(PlayerbotAI* botAI)
         store.fightMemberCount = 0;
     }
     // TT25: a fight the bot did not choose has no decision row; the watch gets the fact the scene's word carries,
-    // ahead of the judgement's row, so "it attacked me" is said before a "Leaving the fight"
-    if (!chosen)
+    // ahead of the judgement's row, so "it attacked me" is said before a "Leaving the fight". A run past says its own
+    if (!chosen && !store.passCreature)
         BotWatch::NoteAttacked(bot, first);
     JudgeOpenFight(bot, store, AwarenessRules::FightWhy::Open);
     if (!EventLog::Wanted(EventLog::EventType::FightScene))

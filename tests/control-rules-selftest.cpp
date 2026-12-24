@@ -66,9 +66,8 @@ bool AllHold(HoldInput const& in)
     bool reasons = in.marked || (in.healthPct > in.healthBar && !in.heldByTank && !in.inPack);
     bool danger = in.marked || in.danger >= 0.4f;
     bool notTarget = !in.isTarget || in.marked;
-    return notTarget && danger && reasons && in.lands && !in.occupied && in.castOk && in.inRange &&
-           !in.controlled && in.dr != DrStep::Quarter && in.dr != DrStep::Immune && !in.claimed &&
-           !(in.toolBreaks && in.dot);
+    return notTarget && danger && reasons && in.lands && !in.occupied && in.castOk && in.inRange && !in.controlled &&
+           in.dr != DrStep::Quarter && in.dr != DrStep::Immune && !in.claimed && !(in.toolBreaks && in.dot);
 }
 
 // Every cell of the grid: the twelve bits, the danger, the health and the DR step
@@ -259,6 +258,33 @@ void Parts()
     Check(ControlBlocks(true, -1, 1500), "an aura without an end blocks");
 }
 
+// The rows of the bot's own control, for the rule and its mutants
+template <class Rule>
+bool RenewRows(Rule blocks)
+{
+    return blocks(20000, 20000, 1500, false) && blocks(5501, 20000, 1500, false) && !blocks(5500, 20000, 1500, false) &&
+           !blocks(1000, 20000, 1500, false) && blocks(500, 20000, 1500, true) && blocks(500, 20000, 0, false) &&
+           blocks(-1, -1, 1500, false) && !blocks(5500, 11000, 1500, false) && blocks(5500, 10999, 1500, false) &&
+           blocks(1000, 6000, 1500, false);
+}
+
+void Renewal()
+{
+    Check(RenewRows(OwnControlBlocks), "the own control is due at the cast time and the slack before its end");
+    Check(!RenewRows([](std::int32_t left, std::int32_t, std::uint32_t cast, bool)
+                     { return ControlBlocks(true, left, cast); }),
+          "mutant refused: the own control without the slack");
+    Check(!RenewRows([](std::int32_t left, std::int32_t duration, std::uint32_t cast, bool)
+                     { return OwnControlBlocks(left, duration, cast, false); }),
+          "mutant refused: a player's control renewed early");
+    Check(!RenewRows([](std::int32_t left, std::int32_t duration, std::uint32_t cast, bool player)
+                     { return OwnControlBlocks(left, duration, cast ? cast : 1, player); }),
+          "mutant refused: the slack for an instant tool");
+    Check(!RenewRows([](std::int32_t left, std::int32_t, std::uint32_t cast, bool player)
+                     { return OwnControlBlocks(left, 60000, cast, player); }),
+          "mutant refused: a short hold cast again as soon as it lands");
+}
+
 void Picks()
 {
     std::vector<Due> due;
@@ -272,6 +298,21 @@ void Picks()
     Check(Pick(due, true) == 0, "the first one lacking");
     due[1].marked = true;
     Check(Pick(due, true) == 1 && Pick(due, false) == 1, "the mark first, grouped or alone");
+
+    due = {{false, false, 5.0f}, {false, true, 9.0f}, {false, false, 1.0f, true}};
+    Check(Pick(due, true) == 2 && Pick(due, false) == 2, "the own unit before the others, grouped or alone");
+    Check(Pick(due, true, true) == 2, "the own control running out: its unit is picked");
+    std::vector<Due> const others = {{false, false, 5.0f}, {false, false, 9.0f}};
+    Check(Pick(others, true, true) == NO_PICK && Pick(others, false, true) == NO_PICK,
+          "the own control running out and its unit refused: no other enemy");
+    Check(Pick(others, true) == 1 && Pick(others, false) == 0, "the own control ended: the others are picked again");
+    std::vector<Due> const marked = {{false, false, 5.0f}, {true, false, 9.0f}};
+    Check(Pick(marked, true, true) == 1, "the mark is an order, whatever the own control does");
+    std::vector<Due> without = due;
+    without[2].own = false;
+    Check(Pick(without, true) != 2 && Pick(without, false) != 2, "mutant refused: Pick without the own unit");
+    due[0].marked = true;
+    Check(Pick(due, true) == 0 && Pick(due, false) == 0, "the mark before the own unit");
 }
 
 ReliefInput Ready()
@@ -286,11 +327,12 @@ ReliefInput Ready()
 Word ReliefOracle(ReliefInput const& in)
 {
     bool const snare = in.kind == ReliefKind::Snare;
-    std::array<std::pair<Word, bool>, 8> tests = {{
-        {Word::Target, in.kind == ReliefKind::None || !in.victimOk},
+    std::array<std::pair<Word, bool>, 9> tests = {{
+        {Word::Target, in.kind == ReliefKind::None || (!in.victimOk && !in.runs)},
+        {Word::Health, in.spared},
         {Word::Immune, !in.lands},
         {Word::Cast, !in.castOk || !in.inRange},
-        {Word::Still, snare && !in.onItsWay},
+        {Word::Still, snare && !in.onItsWay && !in.runs},
         {Word::Controlled, in.controlled || (snare && in.anySnare)},
         {Word::Dr, in.dr == DrStep::Quarter || in.dr == DrStep::Immune},
         {Word::Claimed, in.claimed},
@@ -321,7 +363,7 @@ void Relief()
     std::uint64_t cells = 0;
     bool oracleOk = true;
     for (int kind = 0; kind < 3; ++kind)
-        for (int bits = 0; bits < 512; ++bits)
+        for (int bits = 0; bits < 2048; ++bits)
             for (DrStep step : {DrStep::Full, DrStep::Half, DrStep::Quarter, DrStep::Immune})
             {
                 ReliefInput in;
@@ -335,11 +377,13 @@ void Relief()
                 in.claimed = bits & 64;
                 in.kept = bits & 128;
                 in.inRange = bits & 256;
+                in.spared = bits & 512;
+                in.runs = bits & 1024;
                 in.dr = step;
                 ++cells;
                 oracleOk = oracleOk && ReliefDue(in) == ReliefOracle(in);
             }
-    Check(cells == 3u * 512 * 4, "the relieve grid has every cell");
+    Check(cells == 3u * 2048 * 4, "the relieve grid has every cell");
     Check(oracleOk, "the relieve word is the oracle's in every cell");
     ReliefInput in = Ready();
     Check(ReliefDue(in) == Word::None, "a stun at a free attacker standing in reach is due");
@@ -368,6 +412,16 @@ void Relief()
     in.kind = ReliefKind::None;
     Check(ReliefDue(in) == Word::Target, "no relieve tool, no candidate");
     Check(std::string(WordName(Word::Still)) == "still", "the word still");
+    // KE2b: a creature that runs has no victim and is on its way
+    in = Ready();
+    in.victimOk = false;
+    in.runs = true;
+    Check(ReliefDue(in) == Word::None, "a stun at a runner without a victim is due");
+    in.kind = ReliefKind::Snare;
+    in.onItsWay = false;
+    Check(ReliefDue(in) == Word::None, "a slow at a runner without a victim is due");
+    in.controlled = true;
+    Check(ReliefDue(in) == Word::Controlled, "a feared runner stays controlled");
     // CF.318: a tool kept for a caster's cast
     in = Ready();
     in.kept = true;
@@ -378,6 +432,21 @@ void Relief()
     Check(!KeptForCasts(true, false), "an Interrupt row's tool with no caster in reach relieves");
     Check(!KeptForCasts(false, true) && !KeptForCasts(false, false), "a tool of no Interrupt row is never kept");
     Check(std::string(WordName(Word::Caster)) == "caster", "the word caster");
+    // KC.213: who keeps a stun from a healthy victim
+    in = Ready();
+    in.spared = true;
+    Check(ReliefDue(in) == Word::Health, "a spared tool on a healthy victim: health");
+    Check(SparesHealthy("kidney shot", false, 20) && SparesHealthy("kidney shot", true, 80),
+          "kidney shot spares every healthy victim");
+    Check(SparesHealthy("hammer of justice", true, 24) && SparesHealthy("hammer of justice", true, 80),
+          "the hammer spares a healthy bot from level 24");
+    Check(!SparesHealthy("hammer of justice", true, 23), "below level 24 the hammer is spent as before");
+    Check(!SparesHealthy("hammer of justice", false, 60), "a member's attacker is hammered at any health");
+    Check(!SparesHealthy("war stomp", true, 60), "another tool spares nobody");
+    auto const everyVictim = [](std::string_view tool, std::uint32_t level)
+    { return tool == "hammer of justice" && level >= HAMMER_HEALTH_LEVEL; };
+    Check(everyVictim("hammer of justice", 60) != SparesHealthy("hammer of justice", false, 60),
+          "mutant refused: the hammer spared on every victim");
     Check(EndsPick(Word::Cast, true), "a cooldown ends the pick");
     Check(!EndsPick(Word::Cast, false), "another cast word keeps its row and the pick goes on");
     Check(!EndsPick(Word::Immune, true) && !EndsPick(Word::None, true), "only the cast word ends the pick");
@@ -414,6 +483,16 @@ void Relief()
     Check(!HealYields(true, true, canWait(50, 5.0f)), "a Medium patient under 6 s to live cannot wait");
     Check(!HealYields(false, true, canWait(50, 60.0f)), "a short heal never yields");
     Check(!HealYields(true, false, canWait(50, 60.0f)), "no live relieve row, no yield");
+    // the bot's own stun before its long heal
+    Check(OwnStunFirst(24, true, true, true), "a self-heal waits for the stun at the bot's attacker");
+    Check(!OwnStunFirst(23, true, true, true), "below level 24 the self-heal goes first");
+    Check(!OwnStunFirst(60, false, true, true), "a heal on another waits for no own stun");
+    Check(!OwnStunFirst(60, true, false, true), "no stun at the bot, no wait");
+    Check(!OwnStunFirst(60, true, true, false), "at critical health the heal goes first");
+    Check(HealYields(true, true, false, true), "a long self-heal yields though the bot cannot wait");
+    Check(!HealYields(false, true, false, true), "a short heal never yields to the own stun");
+    Check(HealYields(true, true, false, true) != HealYields(true, true, false),
+          "mutant refused: the yield without the own stun");
     // the time used (CF.187): the classes that heal out of combat (warrior 1, paladin 2, hunter 3, rogue 4, priest 5,
     // death knight 6, shaman 7, mage 8, warlock 9, druid 11)
     bool classesRight = true;
@@ -525,6 +604,7 @@ int main()
     Grid();
     Order();
     Parts();
+    Renewal();
     Picks();
     Relief();
     Shared();
