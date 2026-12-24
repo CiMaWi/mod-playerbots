@@ -1172,6 +1172,39 @@ int main()
             Check(same && more.back().key == "invited_to" && std::get<std::string>(more.back().value) == "Vesna",
                   "group: an open invitation: invited_to with the leader's name, last, the four unchanged");
         }
+        // Groups-3 GC13: a dungeon party with a person: the row and the keys, the bot itself or another going first,
+        // each wait worded; without a dungeon neither
+        {
+            GroupInput run = in;
+            run.purpose = "dungeon";
+            run.aim.clear();
+            run.aimQuest = 0;
+            run.invitedTo = "Vesna";
+            run.goesFirst = "Botb";
+            run.waitsFor = "start_word";
+            Check(GroupKeys(run).size() == 4, "group: no dungeon: neither who goes first nor a wait is told");
+            run.dungeon = "Ragefire Chasm";
+            GroupItems(run, items);
+            BotStateItem const* const told = row(GroupRow::Dungeon);
+            Check(items.size() == GROUP_SHOWN && told && told->name == "Ragefire Chasm" && told->word == "dungeon" &&
+                      told->text ==
+                          "Our dungeon: Ragefire Chasm, Botb goes first, we wait for the player's word to start.",
+                  "group: the dungeon row: its name, who goes first, the wait; the wish keeps its place");
+            std::vector<StateKey> const more = GroupKeys(run);
+            bool shaped = more.size() == 7 && more.back().key == "waits_for" &&
+                          std::get<std::string>(more.back().value) == "start_word" && more[4].key == "dungeon" &&
+                          more[5].key == "goes_first";
+            run.aim = "questing";
+            shaped = shaped && GroupKeys(run).size() == 8;
+            Check(shaped, "group: the keys dungeon, goes_first and waits_for, never more than the wire's eight");
+            run.aim.clear();
+            run.goesFirst = GOES_FIRST_SELF;
+            run.waitsFor.clear();
+            GroupItems(run, items);
+            Check(row(GroupRow::Dungeon) && row(GroupRow::Dungeon)->text == "Our dungeon: Ragefire Chasm, I go first.",
+                  "group: the bot itself goes first and nothing is waited for");
+            GroupItems(in, items);
+        }
         bool wellFormed = keys.size() <= 8;
         for (StateKey const& k : keys)
             wellFormed = wellFormed && !k.key.empty() && k.key.size() <= 24 && k.key[0] >= 'a' && k.key[0] <= 'z' &&

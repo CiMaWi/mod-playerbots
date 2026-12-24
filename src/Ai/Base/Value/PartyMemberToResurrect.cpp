@@ -6,6 +6,7 @@
 
 #include "PartyMemberToResurrect.h"
 #include "Battleground.h"
+#include "GroupPurposeMgr.h"
 #include "Playerbots.h"
 
 class IsTargetOfResurrectSpell : public SpellEntryPredicate
@@ -34,7 +35,7 @@ public:
     {
         Player* player = unit->ToPlayer();
         return player && !player->isResurrectRequested() && player->getDeathState() == DeathState::Corpse &&
-               !value->IsTargetOfSpellCast(player, predicate);
+               !GroupPurposeMgr::Instance().HadItsRaise(player) && !value->IsTargetOfSpellCast(player, predicate);
     }
 
 private:

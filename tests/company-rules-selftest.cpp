@@ -94,9 +94,9 @@ void KindRules()
               GroupPurposeRules::AfterReady(Kind::Company) == Kind::Company,
           "a company is no questing party (the board does not plan it)");
     Check(!GroupPurposeRules::ReopensAs(Kind::Company, Kind::EliteQuest) &&
-              !GroupPurposeRules::ReopensAs(Kind::Company, Kind::Dungeon) &&
+              GroupPurposeRules::ReopensAs(Kind::Company, Kind::Dungeon) &&
               !GroupPurposeRules::ReopensAs(Kind::Questing, Kind::Company),
-          "no purpose reopens as or from a company");
+          "no purpose reopens as a company, and a company only as a dungeon (groups-3 GC8)");
     Check(GroupPurposeRules::DisbandReason(Kind::Company) == EndReason::Cancelled, "a disbanded company is cancelled");
 
     for (Aim const aim : {Aim{}, Aim{Kind::Questing, 0}, Aim{Kind::EliteQuest, ELITE_QUEST}})
@@ -775,6 +775,44 @@ void AfterRules()
               !WaitsForRaise(Who::SelfBot, false, company, 0, 0, bound),
           "raise: an alt or a self bot keeps upstream's master test, without a bound");
 
+    // Groups-3 GC17: the order of a release, the bot leading its group or a mate of the leader
+    struct ReleaseRow
+    {
+        char const* name;
+        Who bot;
+        bool masterIsPerson;
+        Roster roster;
+        uint32_t since;  // both the death and the last fight
+        uint64_t guid;
+        uint64_t leader;
+        bool releases;  // with the one it waits beside in its dungeon
+    };
+    Member const leading{12, Who::RandomBot, true};
+    Member const guest{1, Who::Person, false};
+    Member const altLeads{13, Who::AccountBot, true};
+    Roster const led = {leading, random, guest};
+    std::array<ReleaseRow, 8> const releases = {{
+        {"a random bot that leads its person's group waits", Who::RandomBot, false, led, 0, 12, 12, false},
+        {"and releases at the bound", Who::RandomBot, false, led, bound, 12, 12, true},
+        {"its mate waits as well", Who::RandomBot, false, led, 0, 11, 12, false},
+        {"a leading bot among bots releases at once", Who::RandomBot, false, bots, 0, 12, 12, true},
+        {"a mate among bots releases at once", Who::RandomBot, false, bots, 0, 11, 12, true},
+        {"a person's own bot that leads waits", Who::AccountBot, true, {altLeads, guest}, bound, 13, 13, false},
+        {"an alt without a person's master releases", Who::AccountBot, false, {altLeads, guest}, 0, 13, 13, true},
+        {"a self bot that leads waits as before", Who::SelfBot, true, {{13, Who::SelfBot, true}}, bound, 13, 13, false},
+    }};
+    for (ReleaseRow const& row : releases)
+    {
+        bool const waits = WaitsForRaise(row.bot, row.masterIsPerson, row.roster, row.since, row.since, bound);
+        Check(ReleasesNow(row.leader != 0, waits, true, false) == row.releases, std::string("release: ") + row.name);
+    }
+    Check(ReleasesNow(false, true, true, false), "release: without a leader at once");
+    Check(ReleasesNow(true, true, false, true) && !ReleasesNow(true, true, false, false) &&
+              !ReleasesNow(true, true, true, true),
+          "release: in the world once the one it waits beside is out of sight, in a dungeon not");
+    Check(WaitsBeside(11, 12, 1) == 12 && WaitsBeside(13, 13, 1) == 1 && WaitsBeside(12, 12, 0) == 0,
+          "release: a leading bot waits beside its master, never beside itself");
+
     Check(AsksAfterEnd(true, true, Kind::Dungeon, EndReason::Done) &&
               AsksAfterEnd(true, true, Kind::EliteQuest, EndReason::Deadline),
           "after end: a purpose back to questing asks the company rule");
@@ -932,10 +970,11 @@ using StepFn = Stepped (*)(Wish const&, Tick const&, Clocks const&);
 WishRun SearchWishes(StepFn step, uint64_t seed, uint32_t sequences)
 {
     constexpr size_t KINDS = static_cast<size_t>(WishKind::Count);
-    WishNow const pool[] = {{WishKind::Errand, 0, 1},     {WishKind::ClassQuest, 0, 1}, {WishKind::Hearth, 0, 2},
-                            {WishKind::StayNo, 0, 0},     {WishKind::Offer, 0, 0},      {WishKind::Share, 31, 0},
-                            {WishKind::Share, 32, 0},     {WishKind::NextPlace, 7, 0},  {WishKind::FarMove, 12, 0},
-                            {WishKind::ServiceStop, 0, 0}};
+    WishNow const pool[] = {{WishKind::Errand, 0, 1},      {WishKind::ClassQuest, 0, 1}, {WishKind::Hearth, 0, 2},
+                            {WishKind::StayNo, 0, 0},      {WishKind::Offer, 0, 0},      {WishKind::Share, 31, 0},
+                            {WishKind::Share, 32, 0},      {WishKind::NextPlace, 7, 0},  {WishKind::FarMove, 12, 0},
+                            {WishKind::ServiceStop, 0, 0}, {WishKind::StartRun, 1, 0},   {WishKind::StartRun, 2, 0},
+                            {WishKind::LeaveDungeon, 1, 0}};
     constexpr uint32_t POOL = sizeof(pool) / sizeof(pool[0]);
     WishRun run;
     Rng rng{seed};
@@ -955,6 +994,7 @@ WishRun SearchWishes(StepFn step, uint64_t seed, uint32_t sequences)
             uint32_t heldAt = 0;
             bool blockingHeld = false;
             uint32_t blockingHeldMs = 0;
+            uint32_t target = 0;
         };
         std::array<Memory, KINDS> memory{};
         Wish wish;
@@ -990,6 +1030,9 @@ WishRun SearchWishes(StepFn step, uint64_t seed, uint32_t sequences)
             bool const reasonHeld = current.kind == before.kind && current.target == before.target;
             bool const entered = !sameBefore || before.state != after.state;
             bool const blocking = cls == WishClass::OwnNeed && after.urgency >= URGENCY_BLOCKING;
+            // Groups-3 GC13: a question to the person knows no clock: once per occasion, open until a word or its
+            // reason
+            bool const asks = after.kind == WishKind::StartRun || after.kind == WishKind::LeaveDungeon;
             auto const fail = [&run, sequence, i](std::string const& what)
             { run.broken = what + " (sequence " + std::to_string(sequence) + ", step " + std::to_string(i) + ")"; };
             // Before the step: a blocking own need's time in held
@@ -1001,8 +1044,9 @@ WishRun SearchWishes(StepFn step, uint64_t seed, uint32_t sequences)
             bool const ended = (before.state == WishState::Going && !(sameBefore && after.state == WishState::Going)) ||
                                (after.state == WishState::Done && sameBefore && before.state != WishState::Done);
             if (ended && beforeKind < KINDS)
-                memory[beforeKind] =
-                    Memory{memory[beforeKind].said, memory[beforeKind].saidAt, memory[beforeKind].heard};
+                memory[beforeKind] = Memory{
+                    memory[beforeKind].said,  memory[beforeKind].saidAt, memory[beforeKind].heard, false, 0, false, 0,
+                    memory[beforeKind].target};
             // A say: only into said, and within a hold of the kind's last say or hold only at a higher urgency
             if (out.say)
             {
@@ -1010,7 +1054,7 @@ WishRun SearchWishes(StepFn step, uint64_t seed, uint32_t sequences)
                 if (after.state != WishState::Said)
                     fail("a say outside said");
                 uint32_t const quietFrom = mind.holding ? std::max(mind.saidAt, mind.heldAt) : mind.saidAt;
-                bool const early = mind.said && now - quietFrom < hold;
+                bool const early = mind.said && (asks ? mind.target == after.target : now - quietFrom < hold);
                 if (early && after.urgency <= mind.heard)
                     fail("a held or said wish said again early");
                 if (early)
@@ -1019,6 +1063,7 @@ WishRun SearchWishes(StepFn step, uint64_t seed, uint32_t sequences)
                 mind.saidAt = now;
                 mind.heard = after.urgency;
                 mind.holding = false;
+                mind.target = after.target;
             }
             else if (after.state == WishState::Said && entered)
                 ++run.quiet;
@@ -1054,9 +1099,12 @@ WishRun SearchWishes(StepFn step, uint64_t seed, uint32_t sequences)
             // Every state's exit within its bound
             if (after.state == WishState::Said && cls != WishClass::GroupChoice && now - after.since >= grace)
                 fail("a said wish past its grace (no exit)");
-            if (after.state == WishState::Said && cls == WishClass::GroupChoice && now - after.since >= hold)
+            if (asks && sameBefore && reasonHeld && word == Word::None && after.state != before.state &&
+                after.state != WishState::Going && (before.state == WishState::Said || before.state == WishState::Held))
+                fail("a question to the person ended by the clock");
+            if (!asks && after.state == WishState::Said && cls == WishClass::GroupChoice && now - after.since >= hold)
                 fail("an unanswered group's choice past its hold (no exit)");
-            if (after.state == WishState::Held && !(mind.holding && now - mind.heldAt < hold))
+            if (!asks && after.state == WishState::Held && !(mind.holding && now - mind.heldAt < hold))
                 fail("a held wish past its hold (no exit)");
             if (before.state == WishState::Going && (acted || word == Word::Dismiss || !reasonHeld) && sameBefore &&
                 after.state == WishState::Going)
@@ -1508,6 +1556,27 @@ void PersonJoinRules()
     Check(Joins(AskedOf({keen, Mate{idleMate, 0}})) == Reply::Stranger,
           "person joins: a member with no stop near the person has no pass (its time there earns nothing, GR16d)");
 
+    // Groups-3 GC21 (GC.15): an unpriced mate is busy, a priced mate that refuses speaks first; full, seated and level
+    // come before it; a group that makes no plan is asked by those three alone
+    Mate const unpriced{MateOf(0.0f), 0, Weighed::NotYet};
+    Mate const loses{MateOf(0.5f), 0};
+    Check(Joins(AskedOf({keen, unpriced})) == Reply::Busy && Joins(AskedOf({unpriced, unpriced})) == Reply::Busy,
+          "person joins: an unpriced mate gives `busy`");
+    Check(Joins(AskedOf({unpriced, loses})) == Reply::Stranger && Joins(AskedOf({loses, unpriced})) == Reply::Stranger,
+          "person joins: a priced mate that refuses speaks before an unpriced one");
+    Mate const far{MateOf(0.0f, PERSON_LEVEL + 5), 0, Weighed::NotYet};
+    Asked unpricedFull = AskedOf({unpriced});
+    unpricedFull.roster.push_back(Member{99, Who::Person, false});
+    Asked unpricedSeated = AskedOf({far});
+    unpricedSeated.standing = Standing::Seated;
+    Check(Joins(unpricedFull) == Reply::Full && Joins(unpricedSeated) == Reply::Busy &&
+              Joins(AskedOf({keen, far})) == Reply::Level,
+          "person joins: full, seated and level come before the price");
+    Mate const meet{MateOf(0.0f), 0, Weighed::NoPlan};
+    Check(Joins(AskedOf({meet, meet})) == Reply::Take &&
+              Joins(AskedOf({meet, Mate{MateOf(0.0f, PERSON_LEVEL + 5), 0, Weighed::NoPlan}})) == Reply::Level,
+          "person joins: a group that makes no plan answers by full, busy and level alone");
+
     // Exhaustive for strangers: the group takes exactly when every member passes the join rule's stay test at the size
     // with the person in (QuestGroupRules::Stays)
     std::array<float, 5> const shares = {0.0f, 0.5f, 0.8f, 0.9f, 1.0f};
@@ -1600,6 +1669,22 @@ void AimRules()
     Check(AimAsked(ask) == AimReply::Set, "aim: an elite quest is set");
     Check(AimFor(0).kind == Kind::Questing && AimFor(0).target == 0, "aim: quest 0 is questing");
     Check(AimFor(52).kind == Kind::EliteQuest && AimFor(52).target == 52, "aim: a quest is an elite quest's aim");
+    // Groups-3 GC10: a dungeon: the company's own checks first, then its room, then its bots' answer
+    AimAsk named;
+    named.dungeon = 4;
+    named.reply = AimReply::Set;
+    Check(AimAsked(named) == AimReply::NotCompany, "aim: a dungeon asks for a company, too");
+    named.company = true;
+    Check(AimAsked(named) == AimReply::NotOwner, "aim: a dungeon asks for the company's owner, too");
+    named.owner = true;
+    Check(AimAsked(named) == AimReply::Set, "aim: a dungeon a bot goes to is set");
+    for (AimReply const reply : {AimReply::Level, AimReply::NoWay, AimReply::NotThere})
+    {
+        named.reply = reply;
+        Check(AimAsked(named) == reply, "aim: with no willing bot the answer is its reason");
+    }
+    named.room = false;
+    Check(AimAsked(named) == AimReply::NoRoom, "aim: a raid or a sixth member has no room in a dungeon");
 
     Check(StaysFor(true, 0, false) && !StaysFor(false, 0, false), "stay: without an aim the review decides");
     Check(StaysFor(false, 52, true), "stay: the aim's quest still open keeps the member");
@@ -1656,6 +1741,14 @@ void PersonButtonRules()
         Check(LeavesKeyToPerson(row.selfBot, row.otherPersonMaster, row.personInGroup) == row.leaves,
               std::string("key: ") + row.name);
 }
+
+// Groups-3 GC19: what a bot would only sell is left to a person that can use it
+void RollRules()
+{
+    Check(LeavesRoll(false, false, true), "roll: only the person can use it, the bot passes");
+    Check(!LeavesRoll(true, false, true) && !LeavesRoll(false, true, true) && !LeavesRoll(false, false, false),
+          "roll: a need, an item of the bot's own use and one nobody uses stay the bot's vote");
+}
 }  // namespace
 
 int main()
@@ -1682,6 +1775,7 @@ int main()
     JoinTable();
     AimRules();
     PersonButtonRules();
+    RollRules();
     std::cout << "company-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

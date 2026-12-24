@@ -41,6 +41,7 @@
 #include "BotTacticsInternal.h"
 #include "BotTravel.h"
 #include "BotTravelInternal.h"
+#include "BridgeAbilities.h"
 #include "BridgeQuiet.h"
 #include "BudgetValues.h"
 #include "CastBreakRules.h"
@@ -1253,6 +1254,9 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
         TestProbe::Internal(this);
 
     NoteBotPet(bot, petSeen);
+
+    if (planner.stayOrder.asker)
+        PlayerbotBridge::EndStayIfOver(this);
 
     if (strategySnapshotRequested.load(std::memory_order_relaxed))
         TakeStrategySnapshot();

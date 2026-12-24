@@ -197,11 +197,7 @@ constexpr bool Apart(std::optional<std::uint32_t> own, std::optional<std::uint32
 // Whether a goal is the class quest's trip, also with the suffix of a place on another map (GoalModel's MarkOtherMap)
 inline bool IsClassQuest(Goals::Goal const& goal)
 {
-    constexpr std::string_view OTHER_MAP = "_other_map";
-    std::string_view reason = goal.reason;
-    if (reason.ends_with(OTHER_MAP))
-        reason.remove_suffix(OTHER_MAP.size());
-    return goal.kind == Goals::GoalKind::Quest && reason == ClassQuests::REASON_WORD;
+    return goal.kind == Goals::GoalKind::Quest && Goals::ReasonOnMap(goal.reason) == ClassQuests::REASON_WORD;
 }
 
 // Whether a goal is the bot's own far route (its reasons begin route_far; once arrived the goal is the near route's)
@@ -312,6 +308,34 @@ inline int Leaver(std::span<Member const> members, std::uint32_t reviewed, Tunin
     }
     return leaver;
 }
+
+// Groups-3 GC21: a group's one plan job at a time, and a plan asked for by someone else than a member (a price for a
+// person's ask, GC.15). `Due`: a member's planner tick is to fetch the share early, so that its write launches the job
+struct PlanTurn
+{
+    std::uint64_t inFlight = 0;  // the job out (its id), 0: none
+    bool wanted = false;
+
+    void Want() { wanted = true; }
+    void Launch(std::uint64_t job)
+    {
+        inFlight = job;
+        wanted = false;
+    }
+    // `dropped`: the answer was for an older roster and is not published. The write that brought the new roster could
+    // launch nothing while this job was out, so the next plan is wanted (GC22). An empty answer for the present roster
+    // wants nothing: such a build can fail for a lasting reason, and PlanBound ends that group. A job of an entry that
+    // is gone (its group's purpose ended and began again) is not this one's: it changes nothing
+    void Answer(std::uint64_t job, bool dropped = false)
+    {
+        if (inFlight != job)
+            return;
+        inFlight = 0;
+        wanted = wanted || dropped;
+    }
+    // `complete`: every member has written or is away
+    bool Due(bool complete) const { return wanted && !inFlight && complete; }
+};
 
 // WS17d (WS.51): the newcomer's fit with the group of `members`, in points (SeatFit.h)
 inline int FitOf(Member const& newcomer, std::span<Member const> members, Tuning const& tuning)
@@ -502,10 +526,6 @@ struct AwayMarks
 // A member off its plan's map is away like one on an errand: its quest goal (the trip to the group's stop) counts as
 // an interlude, so it leaves at AwaySeconds (Review); an activity leaves at once, as on the plan's map
 constexpr Use AwayUse(Use use, bool offMap) { return offMap && use == Use::Quest ? Use::Interlude : use; }
-
-// MayForm's side (WS.84): a bot under way on its own far trip (its far route's goal, GoalApply::IsFarRoute, whose order
-// runs) neither asks nor is asked. A member's trip to its group's stop is its group's share, not its own far trip
-constexpr bool FreeOfFarTrip(bool ownFarGoal, bool orderRuns) { return !(ownFarGoal && orderRuns); }
 
 // Groups-2 GR3b (decision GR.5, WS.84: no plan, no group): a questing purpose has a board plan or ends `no_plan`. The
 // board's world-thread sweep reads each questing group at ready with a member online; `planned`: its board entry holds
@@ -787,6 +807,7 @@ inline std::uint32_t KillStamp(std::uint32_t stampMs, std::uint32_t nowMs)
 struct RestWait
 {
     std::uint32_t sinceMs{0};  // getMSTime when the wait began (never 0); 0: none
+    std::uint32_t seenMs{0};   // the last look that held
     bool over{false};          // the wait ran out and the same rest still goes on
 };
 
@@ -803,6 +824,9 @@ struct RestAnswer
     bool begun{false};  // the wait's clock started at this look (its row)
 };
 
+// Three looks (QuestFieldExec::SCAN_MS) without a hold: a fight lay between, the next rest is another one
+constexpr std::uint32_t REST_WAIT_GAP_MS = 6000;
+
 // Each look of a member that would begin a pull (out of combat), `mateRests`: a present mate in reach rests
 inline RestAnswer RestStepOf(RestWait& wait, bool mateRests, std::uint32_t nowMs, Tuning const& tuning)
 {
@@ -813,14 +837,16 @@ inline RestAnswer RestStepOf(RestWait& wait, bool mateRests, std::uint32_t nowMs
     }
     if (wait.over)
         return {};
-    if (!wait.sinceMs)
+    bool const anew = !wait.sinceMs || nowMs - wait.seenMs >= REST_WAIT_GAP_MS;
+    wait.seenMs = nowMs;
+    if (anew)
     {
         wait.sinceMs = nowMs ? nowMs : 1;
         return {RestStep::Hold, true};
     }
     if (PartyWaitOver(wait.sinceMs, nowMs, tuning))
     {
-        wait = {0, true};
+        wait = {0, 0, true};
         return {RestStep::Over, false};
     }
     return {RestStep::Hold, false};

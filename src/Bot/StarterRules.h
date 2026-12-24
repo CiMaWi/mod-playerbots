@@ -89,7 +89,7 @@ constexpr uint8_t WISH_SALIENCE = 50;
 // Offered starters a listener keeps for the chat module to read (LC28b); the oldest goes first
 constexpr std::size_t QUEUE_CAP = 8;
 // The longest detail word an entry carries (groups-2 GR21: a reply word, a wish's kind)
-constexpr std::size_t DETAIL_MAX = 32;
+constexpr std::size_t DETAIL_MAX = 64;
 // The book forgets entries older than every cooldown once it holds this many
 constexpr std::size_t BOOK_PRUNE_AT = 4096;
 
