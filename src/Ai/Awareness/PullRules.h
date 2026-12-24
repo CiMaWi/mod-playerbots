@@ -41,6 +41,9 @@ constexpr float OUTSIDE_YARDS = 2.0f;        // ... and the way reaches it from 
 constexpr float MELEE_YARDS = 4.0f;          // no nearer than this to the target
 constexpr float LEASH_YARDS = 30.0f;         // the core's CreatureLeashRadius
 constexpr float LEASH_MARGIN_YARDS = 5.0f;
+// A shooter stands outside its target's circle where the leash leaves a step of the floor for that; else it may be
+// noticed on its way there, which draws the target as well
+constexpr float SHOT_OUTSIDE_YARDS = LEASH_YARDS - LEASH_MARGIN_YARDS - WayRoundRules::FLOOR_STEP_YARDS;
 constexpr float NOTICE_WAIT_SECONDS = 3.0f;  // at the notice point, then nearer
 constexpr float KEEPS_SLACK_YARDS = 0.1f;    // rounding, when a kept plan is read again
 constexpr float PULL_SECONDS = 30.0f;        // from the first step to the fight at the stand point
@@ -464,7 +467,8 @@ private:
         if (_in.shotYards > 0.0f)
         {
             float const unnoticed = Wrong(Mutant::ShootsNoticed) ? 0.0f : _outside;
-            _nearest = std::max({MELEE_YARDS, _in.shotLeastYards, std::min(unnoticed, _in.shotYards)});
+            _nearest =
+                std::max({MELEE_YARDS, _in.shotLeastYards, std::min({unnoticed, _in.shotYards, SHOT_OUTSIDE_YARDS})});
             _farthest = std::max(_nearest, _in.shotYards);
         }
         else

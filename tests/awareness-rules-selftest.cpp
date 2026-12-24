@@ -7293,6 +7293,16 @@ void TestAw53Named()
     CheckAw53(JudgeTarget(flanked, THE_BOT, 0, UnitList{}).mates == 0 &&
                   JudgeTarget(flanked, THE_BOT, 0, UnitList{}, false, 0, pull).mates == 1,
               "named, a pull: the mates are those beside the stand point");
+    Seen own = Friend(202, Kind::Group, 40.0f, 0.0f);
+    own.type = UnitType::Pet;
+    own.ownerGuid = 77;
+    Picture petted = Worthy({drawn, behind, beside, own}, 2.5);
+    petted.self.guid = 77;
+    Picture strangers = petted;
+    strangers.units[3].ownerGuid = 78;
+    CheckAw53(JudgeTarget(petted, THE_BOT, 0, UnitList{}, false, 0, pull).mates == 0 &&
+                  JudgeTarget(strangers, THE_BOT, 0, UnitList{}, false, 0, pull).mates == 1,
+              "named, a pull: the bot's own pet is no mate, another's is");
     TargetAnswer word;
     word.pull = true;
     bool words = std::string(Word(word)) == "pull";

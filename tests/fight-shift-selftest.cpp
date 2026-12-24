@@ -1282,6 +1282,10 @@ void Leads()
     World far = w;
     far.now += 3000;
     Check(6, next(far) == FS::End::Arrived, "an enemy that does not come up is not waited for");
+    World shooter = w;
+    shooter.role = FP::Role::Ranged;
+    shooter.now += STEP_MS;
+    Check(6, next(shooter) == FS::End::Arrived, "a bot that attacks from range fights from the point at once");
     w.sims[0].unit.x = w.x + 3.0f;
     w.now += STEP_MS;
     Check(6, next(w) == FS::End::Arrived, "its enemy is there");
@@ -1880,7 +1884,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 26> MUTANTS{{
+constexpr std::array<MutantRow, 27> MUTANTS{{
     {FS::Mutant::SightNotAsked, "does not ask whether the bot sees the ground", 5},
     {FS::Mutant::ViewNotAsked, "does not ask whether the picture vouches for the ground", 5},
     {FS::Mutant::BackPreferred, "prefers the way back", 5},
@@ -1905,6 +1909,7 @@ constexpr std::array<MutantRow, 26> MUTANTS{{
     {FS::Mutant::ResumesPassed, "resumes a point the bot has passed", 6},
     {FS::Mutant::ResumesUntested, "resumes a point without its tests", 5},
     {FS::Mutant::HoldsUnseen, "holds the region without sight of the target", 5},
+    {FS::Mutant::ShooterAwaits, "waits at a pull's point though it attacks from range", 6},
     {FS::Mutant::PullNotAwaited, "does not wait at a pull's point", 6},
     {FS::Mutant::PullJoinIgnored, "goes back with a pull's enemy though a second one fights the bot", 6},
 }};

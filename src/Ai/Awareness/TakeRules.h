@@ -112,7 +112,7 @@ struct TargetAnswer
     // AV4a (AV.25): the share of its health the bot's side loses in this fight, at most 1: (`weight` / the side's
     // strength at full health) squared, the worth's own equation (WorthOf). 0 for an unknown target
     float healthLost = 0.0f;
-    std::uint8_t mates = 0;  // the units beside the asking one that would fight with it
+    std::uint8_t mates = 0;  // the units beside the asking one that would fight with it, its own pet not counted
     // AV7b (AV.53), set by Awareness::JudgeTarget for a caller that asks for a pull: the target is left as `many`, but
     // can be drawn out of its group. `take` stays false. Without `planned` it is too far off to look for the points
     bool pull = false;
@@ -120,9 +120,6 @@ struct TargetAnswer
     PullPoints points;
     bool asks = false;  // Unknown only because the pull is not looked for yet: ask again
 };
-
-// Whether the bot can carry the pull out. One from afar is AV7d's: until then such a target is left
-constexpr bool Pulls(TargetAnswer const& answer) { return answer.pull && !answer.points.shoots; }
 
 constexpr char const* Word(TargetAnswer const& answer) { return answer.take ? "take" : answer.pull ? "pull" : "leave"; }
 
@@ -545,7 +542,12 @@ inline TargetAnswer JudgeTarget(Picture const& picture, std::int16_t self, std::
     Sides const sides = SidesAround(taken, self);
     bool const alone = sides.against.size == 1 && sides.against.refs[0] == target;
     answer.others = static_cast<std::uint8_t>(sides.against.size > 0 ? sides.against.size - 1 : 0);
-    answer.mates = sides.beside.size;
+    std::uint64_t const selfGuid = self == THE_BOT ? picture.self.guid : picture.units[self].guid;
+    for (std::uint8_t i = 0; i < sides.beside.size; ++i)
+    {
+        std::int16_t const ref = sides.beside.refs[i];
+        answer.mates += ref == THE_BOT || !selfGuid || picture.units[ref].ownerGuid != selfGuid;
+    }
     answer.ours = StrengthKeptAt(taken, self, careful ? CARE_RESERVE : RESERVE) + StrengthOf(taken, sides.beside);
     answer.weight = PriceOf(taken, sides.against);
     double full = StrengthWholeAt(taken, self);

@@ -1813,9 +1813,9 @@ PullSaid Judge(PlayerbotAI* botAI, SteeringRules::Met& met)
     met.judged = answer.take && !refused                                  ? SteeringRules::Judged::Take
                  : answer.reason == AwarenessRules::TargetReason::Unknown ? SteeringRules::Judged::Unknown
                                                                           : SteeringRules::Judged::Leave;
-    return answer.asks                                                                   ? PullSaid::Asks
-           : !answer.take && !refused && answer.planned && AwarenessRules::Pulls(answer) ? PullSaid::Yes
-                                                                                         : PullSaid::No;
+    return answer.asks                                                 ? PullSaid::Asks
+           : !answer.take && !refused && answer.planned && answer.pull ? PullSaid::Yes
+                                                                       : PullSaid::No;
 }
 
 // The walk's row (AS18b): kind walk, the choice or `back`, its reason, ref the creature's entry. AT2a: a creature's row
@@ -2552,7 +2552,7 @@ bool KeepPull(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     Unit const* const victim = bot->GetVictim();
     if (result.strikes && (!victim || victim->GetGUID().GetRawValue() != creature))
     {
-        // Nobody noticed the bot: it attacks, and the creature that comes is led back all the same
+        // From afar, or nobody noticed the bot: it attacks, and the creature that comes is led back all the same
         store.walkAttack = creature;
         Awareness::NoteNamed(botAI, creature);
         botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
@@ -2564,17 +2564,20 @@ bool KeepPull(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
 // The combat engine has the fight of the creature the bot drew: the way back is the shift's lead from here on
 void HandPullOver(Player* bot, Store& store, std::uint32_t now)
 {
-    WayRoundRules::Spot stand;
+    PullRules::Plan plan;
     std::uint64_t creature = 0;
     // The attack moves the bot from here on, not the pull
     SteeringRules::Clear(store.list, SourceValue(Source::Walk));
-    PullActRules::End const end = HandOverAct(bot, store, stand, creature);
+    PullActRules::End const end = HandOverAct(bot, store, plan, creature);
     if (end == PullActRules::End::None)
         return;
-    if (end == PullActRules::End::Fight)
+    // A bot that shot from its stand point has no way back
+    WayRoundRules::Spot const here{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+    if (end == PullActRules::End::Fight &&
+        !(plan.shoots && WayRoundRules::Yards(here, plan.stand) <= PullActRules::THERE_YARDS))
     {
-        FightShiftRules::GivePull(store.shift->state, creature, {bot->GetPositionX(), bot->GetPositionY()},
-                                  {stand.x, stand.y}, bot->GetSpeed(MOVE_RUN), now);
+        FightShiftRules::GivePull(store.shift->state, creature, {here.x, here.y}, {plan.stand.x, plan.stand.y},
+                                  bot->GetSpeed(MOVE_RUN), now);
         ++store.shiftLeads;
         ShiftRow(bot, store, store.shift->state.lead, FightShiftRules::End::None, now);
     }

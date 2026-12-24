@@ -92,9 +92,9 @@ PullRules::Input InputOf(PlayerbotAI* botAI, Player* bot, Picture const& picture
     in.careful = Awareness::CareStretch(botAI);
     if (AwarenessRules::OpensFromRange(picture.self.role))
     {
-        bool const shoots = bot->getClass() == CLASS_HUNTER;
-        in.shotYards = botAI->GetRange(shoots ? "shoot" : "spell");
-        in.shotLeastYards = shoots ? SHOT_LEAST_YARDS : 0.0f;
+        // A hunter's too: the fight's reach of every role from range. GetRange("shoot") is no weapon's range (5 yd)
+        in.shotYards = botAI->GetRange("spell");
+        in.shotLeastYards = bot->getClass() == CLASS_HUNTER ? SHOT_LEAST_YARDS : 0.0f;
     }
     return in;
 }
@@ -313,7 +313,8 @@ bool Tell(Player* bot, Picture const& picture, Seen const& seen, PullStore const
 void AnswerPull(PlayerbotAI* botAI, std::uint64_t target, AwarenessRules::TargetAnswer& answer, bool mayCall)
 {
     Player* const bot = botAI->GetBot();
-    // With mates beside it the bot does not pull: they would go to the creature. A formation comes from any distance
+    // With mates beside it the bot does not pull: they would go to the creature. Its own pet follows it until the
+    // fight. A formation comes from any distance
     if (answer.mates || answer.joins.formation || !MayPull(botAI, bot))
         return;
     // Once more after a call, with its answer
@@ -381,7 +382,7 @@ bool BeginAct(PlayerbotAI* botAI, Player* bot, Store& store, std::uint64_t targe
     Creature const* const creature = ObjectAccessor::GetCreature(*bot, ObjectGuid(target));
     AwarenessRules::TargetAnswer answer;
     if (slot < 0 || !creature || !Tell(bot, picture, picture.units[slot], &pull, answer) || !answer.planned ||
-        !AwarenessRules::Pulls(answer))
+        !answer.pull)
         return false;
     PullBudgetRules::Drop(pull.budget);
     std::uint32_t const now = Now();
@@ -394,12 +395,13 @@ bool BeginAct(PlayerbotAI* botAI, Player* bot, Store& store, std::uint64_t targe
     {
         // Its way is asked first
         plan.why = NoPull::None;
+        plan.shoots = answer.points.shoots;
         plan.open = {answer.points.openX, answer.points.openY, answer.points.openZ};
         plan.stand = {answer.points.standX, answer.points.standY, answer.points.standZ};
     }
     PullActRules::Begin(pull.act, target, plan,
                         {creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ()}, now);
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "pull", "melee",
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "pull", plan.shoots ? "shot" : "melee",
                        WayRoundRules::Yards(here, plan.open),
                        {{"guid", static_cast<float>(ObjectGuid(target).GetCounter())},
                         {"open_x", plan.open.x},
@@ -425,6 +427,7 @@ PullActRules::Result StepAct(PlayerbotAI* botAI, Player* bot, Store& store)
                !Awareness::Fleeing(botAI) && !SteeringRules::Holds(store.list, SourceValue(Source::PvpFlight));
     f.noticed = fighters.target;
     f.others = fighters.others;
+    f.attacks = bot->GetVictim() && bot->GetVictim()->GetGUID().GetRawValue() == act.id;
     f.gone = !creature || !creature->IsAlive() || creature->IsInEvadeMode() ||
              (!f.noticed && creature->GetVictim() && bot->GetVictim() != creature);
     if (creature && !f.gone)
@@ -450,7 +453,7 @@ PullActRules::Result StepAct(PlayerbotAI* botAI, Player* bot, Store& store)
     return result;
 }
 
-PullActRules::End HandOverAct(Player* bot, Store& store, WayRoundRules::Spot& stand, std::uint64_t& creature)
+PullActRules::End HandOverAct(Player* bot, Store& store, PullRules::Plan& plan, std::uint64_t& creature)
 {
     PullActRules::State const act = store.pull->act;
     Fighters const fighters = FightersOf(bot, act.id);
@@ -461,7 +464,7 @@ PullActRules::End HandOverAct(Player* bot, Store& store, WayRoundRules::Spot& st
     Creature const* const enemy = ObjectAccessor::GetCreature(*bot, ObjectGuid(act.id));
     bool const comes = fighters.target || (enemy && !enemy->IsAlive());
     PullActRules::End const end = comes && !fighters.others ? PullActRules::End::Fight : PullActRules::End::Joined;
-    stand = act.plan.stand;
+    plan = act.plan;
     creature = act.id;
     EndAct(bot, store, act, end);
     return end;

@@ -539,7 +539,7 @@ Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, C
     }
     if (answer.asks)
         return Planner::TargetJudgement::Asked;
-    if (AwarenessRules::Pulls(answer))
+    if (answer.pull)
         return Planner::TargetJudgement::Pull;
     if (answer.reason == AwarenessRules::TargetReason::Unknown)
         return Planner::TargetJudgement::Unknown;

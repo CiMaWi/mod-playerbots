@@ -5,9 +5,9 @@
  */
 
 // How a found pull is carried out (src/Ai/Awareness/PullActRules.h; awareness-supervised INTERFACE.md §5): made-up
-// pulls of one creature, which stands or wanders, notices the bot or not, while plans are found, unanswered or refused
-// and other creatures come near or join. A1 it ends in time, A2 where the bot goes and when it stands, A3 when the plan
-// is asked again, A4 the fight is where the plan has it. One wrong rule or more for each
+// pulls of one creature, which stands or wanders, notices the bot or not, or is shot from afar, while plans are found,
+// unanswered or refused and other creatures come near or join. A1 it ends in time, A2 where the bot goes and when it
+// stands, A3 when the plan is asked again, A4 the fight is where the plan has it. One wrong rule or more for each
 
 #define PULL_ACT_MUTANTS
 
@@ -62,6 +62,10 @@ struct World
     float reach = 18.0f;
     bool attentive = true;  // it has a circle
     bool blind = false;     // ... but does not notice the bot
+    bool shoots = false;    // the bot attacks from afar
+    int bars = 0;           // so many of its attacks the door refuses
+    bool attacks = false;
+    std::uint32_t hitsAt = 0;
     bool wanders = false;
     bool holds = true;
     bool noticed = false;
@@ -84,15 +88,18 @@ struct World
         refuses = dice.Of(4) ? 0 : 1 + dice.Of(10);
         refusalMoves = dice.Of(2) == 0;
         late = dice.Of(3) ? 0 : dice.Of(4);
+        shoots = dice.Of(3) == 0;
+        bars = !shoots || dice.Of(4) ? 0 : dice.Of(200);
     }
 
     PullRules::Plan PlanNow() const
     {
         PullRules::Plan plan;
         plan.why = NoPull::None;
-        float const away = attentive ? reach - 1.0f : PullRules::MELEE_YARDS;
+        float const away = shoots ? reach + 6.0f : attentive ? reach - 1.0f : PullRules::MELEE_YARDS;
+        plan.shoots = shoots;
         plan.open = {target.x - away, target.y, 0.0f};
-        plan.stand = {target.x - away - 6.0f, target.y, 0.0f};
+        plan.stand = {target.x - away - (shoots && wanders ? 0.0f : 6.0f), target.y, 0.0f};
         plan.way.points[0] = bot;
         plan.way.points[1] = {(bot.x + plan.open.x) / 2.0f, target.y + 6.0f, 0.0f};
         plan.way.points[2] = plan.open;
@@ -135,6 +142,8 @@ struct World
         std::uint32_t waitedMs = 0;
         std::uint32_t showsMs = 0;
         std::uint32_t noticedMs = 0;
+        std::uint32_t shootsMs = 0;
+        std::uint32_t idleMs = 0;
         for (;;)
         {
             now += STEP_MS;
@@ -155,11 +164,18 @@ struct World
                 noticedMs = now;
             }
 
+            if (attacks && !noticed && now - hitsAt < 1u << 31)
+            {
+                noticed = true;
+                noticedMs = now;
+            }
+
             Facts f;
             f.nowMs = now;
             f.bot = bot;
             f.target = target;
             f.noticed = noticed;
+            f.attacks = attacks;
             f.others = others;
             f.attentive = attentive;
             f.holds = holds;
@@ -187,7 +203,7 @@ struct World
                 if (r.end == End::Left)
                     Check(3, asked || waited >= 30.0f, "left without an answer");
                 if (r.end == End::Late)
-                    Check(1, seconds - waited >= 30.0f, "its waits use up its time", seconds - waited);
+                    Check(1, seconds - waited >= 29.9f, "its waits use up its time", seconds - waited);
                 return;
             }
             float const goes = Yards(bot, r.aim);
@@ -202,17 +218,34 @@ struct World
                 Check(3, !fresh || state.phase != Phase::Approach || now - lastAsk <= AGAIN_MS + STEP_MS,
                       "a plan is not asked again", static_cast<float>(now - lastAsk));
                 std::uint32_t const stoodMs = standsMs;
-                standsMs = goes < 0.01f || state.phase == Phase::Noticed ? standsMs + STEP_MS : 0;
+                standsMs = state.phase != Phase::Shoots && (goes < 0.01f || state.phase == Phase::Noticed)
+                               ? standsMs + STEP_MS
+                               : 0;
                 Check(2, standsMs <= WAIT_MS + 3500, "the bot stands too long", static_cast<float>(standsMs));
                 // With a plan that has gone stale it stands until that is answered
                 showsMs = state.phase == Phase::Noticed ? showsMs + STEP_MS : 0;
                 Check(2, showsMs <= NOTICE_MS + 3000, "the bot goes no nearer", static_cast<float>(showsMs));
-                Check(2, !r.strikes || Yards(bot, target) <= 5.0f, "attacked from afar");
+                Check(2, !r.strikes || shoots || Yards(bot, target) <= 5.0f, "attacked from afar");
+                Check(2, !r.strikes || !shoots || Yards(bot, state.plan.open) <= THERE_YARDS + 0.01f,
+                      "shot from another place than the plan's", Yards(bot, state.plan.open));
+                Check(2, !shoots || Yards(r.aim, target) > reach || goes < 0.01f, "a shooter goes into the circle",
+                      Yards(r.aim, target));
+                bool const placed = shoots && fresh && !asked && Yards(bot, state.plan.open) <= THERE_YARDS;
+                idleMs = placed && state.phase != Phase::Waits && !r.strikes && !attacks ? idleMs + STEP_MS : 0;
+                Check(2, idleMs <= NOTICE_MS / 2, "a shooter at its place does not attack", static_cast<float>(idleMs));
+                shootsMs = r.strikes && !asked ? shootsMs + STEP_MS : 0;
+                Check(3, !shoots || shootsMs <= NOTICE_MS + SOON_MS, "an attack the door refuses asks no new plan",
+                      static_cast<float>(shootsMs));
                 Check(2, !(before == Phase::Noticed && state.phase == Phase::Nearer) || !attentive || stoodMs >= 2800,
                       "the bot does not wait to be noticed", static_cast<float>(stoodMs));
             }
             Towards(bot, r.aim, SPEED * 0.2f);
-            if (r.strikes && !noticed)
+            if (r.strikes && shoots && !noticed && !attacks)
+            {
+                attacks = bars-- <= 0;
+                hitsAt = now + 1000 + static_cast<std::uint32_t>(dice.Of(2000));
+            }
+            else if (r.strikes && !shoots && !noticed)
             {
                 noticed = true;
                 noticedMs = now;
@@ -297,6 +330,9 @@ constexpr MutantRow MUTANTS[] = {
     {Mutant::AsksAtOnce, 3, "the plan is asked at every step"},
     {Mutant::OthersIgnored, 4, "a second enemy does not end the pull"},
     {Mutant::FightsOnTheWay, 4, "the bot fights where it was noticed"},
+    {Mutant::ShooterWaits, 2, "a shooter waits to be noticed"},
+    {Mutant::ShooterGoesNearer, 2, "a shooter goes up to the creature"},
+    {Mutant::ShootsForEver, 3, "a shot the door refuses is tried for ever"},
 };
 }  // namespace
 

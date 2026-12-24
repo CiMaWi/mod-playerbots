@@ -116,7 +116,8 @@ enum class Mutant : std::uint8_t
     HoldsUnseen,
     GapCutShort,
     PullNotAwaited,
-    PullJoinIgnored
+    PullJoinIgnored,
+    ShooterAwaits
 };
 
 #ifdef FIGHT_SHIFT_RULES_MUTANTS
@@ -862,9 +863,10 @@ End EndOf(Facts const& f, Asks const& asks, Lead& lead)
         if (!lead.there)
             lead.thereMs = f.nowMs;
         lead.there = true;
-        // Its fight begins at the point: a bot that goes to meet the creature goes back towards the others
-        if (!pull || Wrong(Mutant::PullNotAwaited) || Apart(bot, At(f.units[cause])) <= PULL_NEAR_YARDS ||
-            f.nowMs - lead.thereMs >= PULL_COMES_MS)
+        // Its fight begins at the point: a bot that goes to meet the creature goes back towards the others. One that
+        // attacks from range does so from there
+        if (!pull || (f.ranged && !Wrong(Mutant::ShooterAwaits)) || Wrong(Mutant::PullNotAwaited) ||
+            Apart(bot, At(f.units[cause])) <= PULL_NEAR_YARDS || f.nowMs - lead.thereMs >= PULL_COMES_MS)
             return End::Arrived;
     }
     Point const way = SteeringRules::Sub(lead.at, lead.from);

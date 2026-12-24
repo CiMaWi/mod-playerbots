@@ -242,7 +242,7 @@ void MarkCircles(PlayerbotAI* botAI, Player* bot, Store const& store, WayStore& 
             AwarenessRules::TargetAnswer const answer =
                 Awareness::JudgeTarget(botAI, circle.id, Awareness::PullAsk::Kept);
             mark.id = circle.id;
-            mark.pull = !answer.take && answer.planned && AwarenessRules::Pulls(answer);
+            mark.pull = !answer.take && answer.planned && answer.pull;
             // The combat engine refuses one it dropped while its mark lasts
             mark.take = (answer.take || mark.pull) && (dropped.Empty() || !dropped.Holds(circle.id, nowMs));
             mark.asks = answer.asks;

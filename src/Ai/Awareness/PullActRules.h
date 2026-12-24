@@ -13,8 +13,9 @@
 #include "PullRules.h"
 
 // How a found pull is carried out (awareness-supervised INTERFACE.md §5, *Carrying it out*): the bot walks to the place
-// where the creature notices it, waits there, goes nearer, and leads it back to where it is fought. Game-free, no
-// allocation, for the selftest (tests/pull-act-selftest.cpp). The time is one clock in ms, which may wrap
+// where the creature notices it, waits there, goes nearer, and leads it back to where it is fought. One that attacks
+// from afar shoots from its place instead (AV7d). Game-free, no allocation, for the selftest
+// (tests/pull-act-selftest.cpp). The time is one clock in ms, which may wrap
 namespace PullActRules
 {
 using WayRoundRules::Spot;
@@ -47,7 +48,10 @@ enum class Mutant : std::uint8_t
     WaitsForEver,
     EachWaitItsOwn,
     WaitsUseUpTheTime,
-    FightsOnTheWay
+    FightsOnTheWay,
+    ShooterWaits,
+    ShooterGoesNearer,
+    ShootsForEver
 };
 
 #ifdef PULL_ACT_MUTANTS
@@ -64,6 +68,7 @@ enum class Phase : std::uint8_t
     Waits,     // for a gap
     Noticed,   // at the notice point, to be noticed
     Nearer,    // not noticed there: up to the creature
+    Shoots,    // at the place it attacks from
     Back       // noticed: to the stand point
 };
 
@@ -114,6 +119,7 @@ struct Facts
     bool gone = false;      // the creature is dead, runs home, or fights somebody else
     bool noticed = false;   // it fights the bot
     bool others = false;    // another one does
+    bool attacks = false;   // the bot has begun its attack on it
     bool attentive = true;  // it has a circle; one without notices nobody and is attacked at once
     bool holds = true;      // both places keep their distances from the present circles (PullRules::Keeps)
 };
@@ -192,7 +198,7 @@ Result Step(State& state, Facts const& f, Ask&& ask)
         state.there = state.there || Yards(f.bot, state.plan.stand) <= THERE_YARDS;
         if (!state.there)
             state.thereMs = f.nowMs;
-        else if (Yards(f.bot, f.target) <= STRIKES_YARDS || f.nowMs - state.thereMs >= COMES_MS)
+        else if (state.plan.shoots || Yards(f.bot, f.target) <= STRIKES_YARDS || f.nowMs - state.thereMs >= COMES_MS)
             return ends(End::Fight);
         // A way back that does not end is the fight's
         return SpentMs(state, f.nowMs) >= 2 * PULL_MS && !Wrong(Mutant::NoEnd) ? ends(End::Fight) : r;
@@ -202,9 +208,16 @@ Result Step(State& state, Facts const& f, Ask&& ask)
     if (SpentMs(state, f.nowMs) >= PULL_MS && !Wrong(Mutant::NoEnd))
         return ends(End::Late);
 
+    // Its attack is under way: the first shot flies
+    if (f.attacks && state.phase == Phase::Shoots)
+        return r;
+    // The attack door refuses it from there (out of range or sight)
+    bool const misses =
+        state.phase == Phase::Shoots && f.nowMs - state.thereMs >= NOTICE_MS && !Wrong(Mutant::ShootsForEver);
     // The plan is for another place, or another creature has come too near to it: the bot stands until it is asked
     // again
-    bool const stale = (Yards(f.target, state.targetAt) > MOVED_YARDS || !f.holds) && !Wrong(Mutant::WalksOnOldPlan);
+    bool const stale =
+        misses || ((Yards(f.target, state.targetAt) > MOVED_YARDS || !f.holds) && !Wrong(Mutant::WalksOnOldPlan));
     bool const waits = state.phase == Phase::Waits;
     bool const again = state.phase == Phase::Approach || waits || state.open || stale;
     std::uint32_t const after = state.open || waits || stale ? SOON_MS : AGAIN_MS;
@@ -249,8 +262,14 @@ Result Step(State& state, Facts const& f, Ask&& ask)
             r.aim = way.points[state.next];
             return r;
         }
-        state.phase = Phase::Noticed;
+        state.phase = state.plan.shoots && !Wrong(Mutant::ShooterWaits) ? Phase::Shoots : Phase::Noticed;
         state.thereMs = f.nowMs;
+    }
+    if (state.phase == Phase::Shoots && !Wrong(Mutant::ShooterGoesNearer))
+    {
+        r.aim = state.plan.open;
+        r.strikes = true;
+        return r;
     }
     if (state.phase == Phase::Noticed)
     {

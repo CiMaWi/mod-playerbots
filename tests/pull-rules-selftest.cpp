@@ -390,7 +390,7 @@ void CheckPlan(Camp const& camp, Plan const& plan, float shot)
     {
         Check(6, plan.shoots && open <= shot + 0.01f && open >= 7.99f, "no shot from there", open);
         if (!target.neutral && target.reach + 2.0f < shot)
-            Check(6, open > target.reach, "it is noticed before it shoots", open, target.reach);
+            Check(6, open > std::min(target.reach, 20.9f), "it is noticed before it shoots", open, target.reach);
     }
     else
         Check(6, !plan.shoots && (target.neutral || open < target.reach), "it is not noticed there", open,
@@ -758,6 +758,9 @@ void DrawnCamps()
     // From afar: outside its circle, and nearer than the shot where a neighbour's call would be reached
     plan = Drawn("shot", {{At(0.0f, 0.0f)}, {}, bot}, 30.0f);
     Check(6, plan.Found() && Yards(plan.open, plan.stand) < 0.01f, "no shot at one alone", why(plan));
+    // Its circle and the bot's pet leave no place outside within the leash
+    plan = Drawn("wide circle", {{At(0.0f, 0.0f, 24.0f)}, {}, bot}, 28.5f);
+    Check(6, plan.Found() && Yards(plan.open, {}) >= 20.9f, "no shot at one with a wide circle", why(plan));
     // Its circle is wider than the shot
     plan = Drawn("short shot", {{At(0.0f, 0.0f, 22.0f)}, {}, bot}, 15.0f);
     Check(6, plan.Found() && Yards(plan.open, {}) <= 15.0f, "no shot from inside its circle", why(plan));
