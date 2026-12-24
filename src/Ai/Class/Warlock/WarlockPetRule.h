@@ -65,6 +65,7 @@ struct Facts
     uint32_t level = 1;
     Tab tab = Tab::Affliction;
     bool grouped = false;
+    bool amongPlayers = false;            // a battleground or an arena
     std::array<bool, PET_COUNT> knows{};  // by Pet: the summon spell is known
     Pet handSet = Pet::None;              // a hand-set pet strategy (`nc +voidwalker`)
 };
@@ -76,11 +77,14 @@ constexpr bool Has(Facts const& facts, Pet pet)
 
 // The pet the bot wants (KC.34): a hand-set pet wins; solo the Voidwalker from 10, for Demonology the Felguard once it
 // has it; in a group (the Voidwalker's Torment would pull from the tank) Affliction the Felhunter, Destruction the
-// Imp, Demonology the Felguard, else the Felhunter; the Imp below every other choice
+// Imp, Demonology the Felguard, else the Felhunter; the Imp below every other choice. In a battleground or an arena
+// Destruction brings the Felhunter too, grouped or not (class matchups VM10): it silences a cast and takes magic off
 constexpr Pet PetFor(Facts const& facts)
 {
     if (facts.handSet != Pet::None)
         return facts.handSet;
+    if (facts.amongPlayers && facts.tab == Tab::Destruction && Has(facts, Pet::Felhunter))
+        return Pet::Felhunter;
     if (!facts.grouped)
     {
         if (facts.tab == Tab::Demonology && Has(facts, Pet::Felguard))

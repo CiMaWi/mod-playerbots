@@ -66,8 +66,9 @@ inline std::string_view MoneySourceWord(bool lootOpen, std::string_view scopeWor
 // Economy EC.7: every copper a bot receives is income (loot, the junk sold at loot, a vendor sale, a quest reward in
 // any action) except money that only comes back or is given: mail and auction money return a bid, a cancelled
 // auction or another character's mail (an auction sale's mail money counts by its note, ItemWorthRules.h TakeSale),
-// a trade is another character's money and a manager's scope (mgr_...) grants it
-inline constexpr std::string_view NOT_EARNED_WORDS[] = {"mail", "auction", "trade"};
+// a trade is another character's money, the guild bank's is the guild's (WGU2c) and a manager's scope (mgr_...) grants
+// it
+inline constexpr std::string_view NOT_EARNED_WORDS[] = {"mail", "auction", "trade", "guild_bank"};
 constexpr std::string_view GRANT_SCOPE_PREFIX = "mgr_";
 
 inline bool CountsAsIncome(std::string_view sourceWord)

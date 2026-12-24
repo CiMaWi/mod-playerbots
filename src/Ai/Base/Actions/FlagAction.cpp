@@ -71,12 +71,13 @@ bool FlagAction::Execute(Event event)
         return true;
     }
 
-    uint32 playerFlags;
+    uint32 playerFlags = 0;
     if (ss[0] == "cloak")
         playerFlags = PLAYER_FLAGS_HIDE_CLOAK;
-
-    if (ss[0] == "helm")
+    else if (ss[0] == "helm")
         playerFlags = PLAYER_FLAGS_HIDE_HELM;
+    else
+        return TellUsage();
 
     if (clearFlag)
         bot->SetFlag(PLAYER_FLAGS, playerFlags);

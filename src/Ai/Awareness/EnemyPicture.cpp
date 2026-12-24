@@ -28,6 +28,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
@@ -62,11 +63,13 @@ constexpr uint32 MEDALLION = 42292;
 constexpr uint32 LAY_ON_HANDS = 633;
 constexpr uint32 LAST_STAND = 12975;
 constexpr uint32 FORGET_EVERY_MS = 1000;
+constexpr uint32 LOOK_EVERY_MS = 1000;
+constexpr uint32 SAME_USE_MS = 2000;  // a cast and the start of its buff
 constexpr char const* CLOCK_KEY = "EnemyPicture";
 
 // What a player of some skill notices and expects (class matchups VM19) [E]
-constexpr Choice NOTICES_OWN{"notices own enemy's cooldown", TACTIC_SCOPE_ALL, 0, 70, 100};
-constexpr Choice NOTICES_OTHERS{"notices another enemy's cooldown", TACTIC_SCOPE_ALL, 0, 30, 95};
+constexpr Choice NOTICES_OWN{"notices own enemy's cooldown", TACTIC_SCOPE_ALL, 0, 70, 97};
+constexpr Choice NOTICES_OTHERS{"notices another enemy's cooldown", TACTIC_SCOPE_ALL, 0, 30, 83};
 constexpr Choice NOTICES_LOADED{"notices a cooldown under load", TACTIC_SCOPE_ALL, 0, 70, 98};  // asked per burden
 constexpr uint32 MAX_BURDENS = 3;
 constexpr Choice EXPECTS_MEDALLION{"expects the medallion", TACTIC_SCOPE_ALL, 20, 100, 100};
@@ -78,15 +81,13 @@ struct Clock : public DataMap::Base
 {
     uint32 damageMs = 0;
     uint32 healMs = 0;
-    uint8 lockedSchools = 0;
-    uint32 lockMs = 0;
-    uint32 lockForMs = 0;
-    Rules::Locks locks;  // the same by school, for the locked one itself (OwnLockMs)
+    Rules::Locks locks;
 };
 
 Rules::Enemy EnemyOf(Player const* enemy)
 {
-    return Rules::Enemy{enemy->GetGUID().GetRawValue(), enemy->getClass(), enemy->getRace(), enemy->GetLevel()};
+    return Rules::Enemy{enemy->GetGUID().GetRawValue(), enemy->getClass(), enemy->getRace(), enemy->GetLevel(),
+                        enemy->InArena()};
 }
 
 Place PlaceOf(Player const* bot)
@@ -125,14 +126,26 @@ void Forget(PlayerbotAI* botAI, Store& store, uint32 nowMs)
 {
     store.forgotMs = nowMs;
     if (!botAI->GetBotSkill().Full())
-        Rules::Forget(store.memory, MindOf(botAI), nowMs);
+    {
+        Player* const bot = botAI->GetBot();
+        Rules::Watcher const watcher{PlayerbotAI::IsCaster(bot) || PlayerbotAI::IsHeal(bot),
+                                     bot->GetTarget().GetRawValue()};
+        Rules::Forget(store.memory, MindOf(botAI), nowMs, watcher);
+    }
 }
+
+void NoteShownTools(PlayerbotAI* botAI, uint32 nowMs);
 
 Rules::Record const* RecordOf(PlayerbotAI* botAI, Player const* enemy, uint32 nowMs)
 {
     Store& store = StoreOf(botAI);
     if (getMSTimeDiff(store.forgotMs, nowMs) >= FORGET_EVERY_MS)
         Forget(botAI, store, nowMs);
+    if (getMSTimeDiff(store.shownMs, nowMs) >= LOOK_EVERY_MS)
+    {
+        store.shownMs = nowMs;
+        NoteShownTools(botAI, nowMs);
+    }
     return Rules::Find(store.memory, enemy->GetGUID().GetRawValue(), nowMs);
 }
 
@@ -197,8 +210,18 @@ uint32 BurdensOf(Player const* bot)
     return std::min(Pace::BurdensOf(load), MAX_BURDENS);
 }
 
+// How the bot has one use in mind: how wrong its clock, and for how long
+Rules::Kept KeptOf(PlayerbotAI* botAI, Player const* enemy, uint8 tool, uint32 when)
+{
+    uint64 const self = botAI->GetBot()->GetGUID().GetRawValue();
+    uint64 const use = SplitMix64(self ^ SplitMix64(OccasionOf(enemy, tool, when)));
+    Rules::Draws const draws{static_cast<uint32>(use >> 32), static_cast<uint32>(SplitMix64(self) >> 32),
+                             static_cast<uint32>(use)};
+    return Rules::KeptOf(MindOf(botAI), Rules::TOOLS[tool], draws, BurdensOf(botAI->GetBot()) != 0);
+}
+
 // Whether the bot notices that an enemy spent a tool: always what hits itself, mostly that of one it fights, less of
-// the others, and less of all under load. One draw per use, so what it missed stays missed
+// the others, and less of all under load. One draw per use, so what it missed stays missed unless a buff tells of it
 bool Notices(PlayerbotAI* botAI, Player const* enemy, uint8 tool, bool hitsBot, uint32 nowMs)
 {
     Player* const bot = botAI->GetBot();
@@ -230,9 +253,46 @@ void NoteTool(PlayerbotAI* botAI, Rules::Record& record, Player const* enemy, ui
     }
     if (!notices)
         return;
-    uint32 const draw = static_cast<uint32>(
-        SplitMix64(botAI->GetBot()->GetGUID().GetRawValue() ^ SplitMix64(OccasionOf(enemy, tool, nowMs))) >> 32);
-    Rules::NoteTool(record, tool, nowMs, Rules::OffPct(MindOf(botAI), draw));
+    Rules::NoteTool(record, tool, nowMs, KeptOf(botAI, enemy, tool, nowMs));
+}
+
+uint8 ToolOf(SpellInfo const* info) { return Rules::ToolOf(sSpellMgr->GetFirstSpellInChain(info->Id)); }
+
+// A buff the bot's target shows, of a tool whose use the bot did not see: it came late, or did not notice. The use was
+// when the buff began
+void NoteShownTools(PlayerbotAI* botAI, uint32 nowMs)
+{
+    Player* const bot = botAI->GetBot();
+    Player* const enemy = PlayerOf(botAI->GetUnit(bot->GetTarget()));
+    if (!enemy || !enemy->IsHostileTo(bot) || !Shown(bot, enemy) || !InPvpFight(enemy, nullptr))
+        return;
+    Rules::Record const* const known = Rules::Find(StoreOf(botAI).memory, enemy->GetGUID().GetRawValue(), nowMs);
+    for (auto const& [spellId, application] : enemy->GetAppliedAuras())
+    {
+        Aura const* const aura = application->GetBase();
+        if (aura->GetDuration() <= 0 || aura->GetCasterGUID() != enemy->GetGUID() || !application->IsPositive())
+            continue;
+        uint8 const tool = ToolOf(aura->GetSpellInfo());
+        if (tool == Rules::NO_TOOL || !Rules::TOOLS[tool].longestS)
+            continue;
+        uint32 const forMs = static_cast<uint32>(std::max(aura->GetMaxDuration() - aura->GetDuration(), 0));
+        Rules::Use const* const use = Rules::UseOf(known, tool);
+        if (use && Rules::Since(use->atMs, nowMs) <= forMs + SAME_USE_MS)
+            continue;
+        // one draw per buff: the time it began is the same at every look
+        uint32 const began = static_cast<uint32>(aura->GetApplyTime());
+        if (Notices(botAI, enemy, tool, false, began))
+            Rules::NoteTool(Note(botAI, enemy, nowMs), tool, nowMs - forMs, KeptOf(botAI, enemy, tool, began));
+    }
+}
+
+// The tool that a shown aura forbids first, for whether the bot notices it
+uint8 ShutToolOf(uint32 aura)
+{
+    for (std::size_t i = 0; i < Rules::TOOLS.size(); ++i)
+        if (Rules::Shuts(aura, Rules::TOOLS[i].spell))
+            return static_cast<uint8>(i);
+    return Rules::NO_TOOL;
 }
 
 // Calls note(botAI, record) for each of them
@@ -268,8 +328,6 @@ PerformanceData* PerfRow()
 
 bool Hides(uint8 tool) { return tool != Rules::NO_TOOL && (Rules::TOOLS[tool].kinds & Rules::Stealth); }
 
-uint8 ToolOf(SpellInfo const* info) { return Rules::ToolOf(sSpellMgr->GetFirstSpellInChain(info->Id)); }
-
 // An interrupt that went off: the schools it locked on a player, noted by that player's enemies. The combat log names
 // the interrupted spell to everybody near, so the lock is no secret
 void NoteLock(Unit* caster, Unit* target, SpellInfo const* info, uint32 nowMs)
@@ -279,7 +337,7 @@ void NoteLock(Unit* caster, Unit* target, SpellInfo const* info, uint32 nowMs)
         return;
 
     Clock& clock = *locked->CustomData.GetDefault<Clock>(CLOCK_KEY);
-    uint8 const known = getMSTimeDiff(clock.lockMs, nowMs) < clock.lockForMs ? clock.lockedSchools : 0;
+    uint8 const known = clock.locks.Running(nowMs);
     uint8 schools = 0;
     for (uint32 i = SPELL_SCHOOL_HOLY; i < MAX_SPELL_SCHOOL; ++i)
         if (!(known & (1 << i)) && locked->GetSpellHistory()->IsSchoolLocked(static_cast<SpellSchoolMask>(1 << i)))
@@ -288,9 +346,6 @@ void NoteLock(Unit* caster, Unit* target, SpellInfo const* info, uint32 nowMs)
         return;
 
     uint32 const forMs = static_cast<uint32>(info->GetDuration());
-    clock.lockedSchools = schools;
-    clock.lockMs = nowMs;
-    clock.lockForMs = forMs;
     clock.locks.Note(schools, forMs, nowMs);
     PerfMonitorScope scope(PerfRow());
     // The one it stopped knows who did not let its cast through (NoteLetThrough)
@@ -431,7 +486,7 @@ bool MateBurstsOn(Player* bot, Player const* enemy)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const mate = ref->GetSource();
-        if (mate && mate != bot && mate->IsInWorld() && mate->IsInMap(bot) && mate->GetTarget() == enemy->GetGUID() &&
+        if (mate && mate != bot && ReachRule::InReach(bot, mate) && mate->GetTarget() == enemy->GetGUID() &&
             ShowsBurst(mate))
             return true;
     }
@@ -476,8 +531,8 @@ bool EndsStun(uint32 toolSpell)
     }
 }
 
-// Whether the enemy may have a tool ready, by all the bot saw of it, with what its skill let it forget: for what it
-// learns of the enemy's habits, not for a choice in the fight. `wanted` picks among the rows
+// Whether the enemy may have a tool ready, by all the bot saw of it, also the uses that it has forgotten since: they
+// tell what the enemy could do, for its habits, and not for a choice in the fight. `wanted` picks among the rows
 template <class RowFn>
 bool MayHaveReady(PlayerbotAI* botAI, Player const* enemy, uint32 nowMs, RowFn const& wanted)
 {
@@ -489,8 +544,11 @@ bool MayHaveReady(PlayerbotAI* botAI, Player const* enemy, uint32 nowMs, RowFn c
             continue;
         if (row.has == Rules::Has::Chosen && (!record || !record->known.test(i)))
             continue;
+        if (record && Rules::HeldBack(*record, static_cast<uint8>(i), true, nowMs).earliestMs)
+            continue;
         Rules::Use const* const use = Rules::UseOf(record, static_cast<uint8>(i));
-        if (!use || use->state == Rules::UseState::Reset || Rules::Since(use->atMs, nowMs) >= row.shortestS * Rules::MS)
+        if (!use || use->state == Rules::UseState::Reset || use->state == Rules::UseState::MayBeReset ||
+            Rules::Since(use->atMs, nowMs) >= row.shortestS * Rules::MS)
             return true;
     }
     return false;
@@ -548,7 +606,7 @@ void WatchChase(PlayerbotAI* botAI, Player* enemy, uint32 nowMs)
     if (enemy->GetTarget() != bot->GetGUID() || bot->GetExactDist(enemy) <= STRIKE_YARDS || Helpless(enemy) ||
         enemy->HasRootAura() || StyleOf(botAI, enemy) != Rules::Style::Melee)
         return;
-    Habits::Note(HabitsOf(botAI, enemy, nowMs), Habit::Chases, enemy->isMoving() && enemy->HasInArc(CHASE_ARC, bot));
+    Habits::NoteChase(HabitsOf(botAI, enemy, nowMs), enemy->isMoving() && enemy->HasInArc(CHASE_ARC, bot), nowMs);
 }
 
 void WatchChasers(PlayerbotAI* botAI, uint32 nowMs)
@@ -666,6 +724,25 @@ void OnSpellCast(Spell const* spell, Unit* caster)
              });
 }
 
+void OnAuraShown(Player* wearer, Aura const* aura, bool ends)
+{
+    uint32 const spellId = aura->GetId();
+    bool const shuts = Rules::ShutterOf(spellId) < Rules::SHUTTERS.size();
+    if ((!shuts && !(ends && Rules::StartsAtEnd(spellId))) || !wearer->IsInWorld() || !InPvpFight(wearer, nullptr))
+        return;
+    uint32 const nowMs = getMSTime();
+    uint32 const forMs = ends ? 0 : static_cast<uint32>(std::max(aura->GetDuration(), 0));
+    PerfMonitorScope scope(PerfRow());
+    ForSeers(wearer, wearer, nowMs, spellId,
+             [&](PlayerbotAI* botAI, Rules::Record& record)
+             {
+                 if (!shuts)
+                     Rules::NoteEnd(record, Rules::ToolOf(spellId), nowMs);
+                 else if (ends || Notices(botAI, wearer, ShutToolOf(spellId), false, nowMs))
+                     Rules::NoteShut(record, spellId, forMs, nowMs);
+             });
+}
+
 void OnStun(Player* victim, Aura const* aura)
 {
     // One that ends by damage tells nothing: nobody spends an answer on it, and its end is not seen here
@@ -734,7 +811,9 @@ Habits::Moments MomentsOf(PlayerbotAI* botAI, Unit* enemy, Habit habit)
 
 Habits::Tendency TendencyOf(PlayerbotAI* botAI, Unit* enemy, Habit habit)
 {
-    return Habits::TendencyOf(MomentsOf(botAI, enemy, habit), Habits::USUAL_PCT[static_cast<std::size_t>(habit)]);
+    Player const* const player = PlayerOf(enemy);
+    return player ? Habits::TendencyOf(MomentsOf(botAI, enemy, habit), Habits::UsualPct(player->getClass(), habit))
+                  : Habits::Tendency::AsAnybody;
 }
 
 Rules::Kinds KindsOf(PlayerbotAI* botAI, Unit* enemy)
@@ -982,6 +1061,16 @@ Crowd Around(PlayerbotAI* botAI)
     store.aroundMs = nowMs;
     store.around = crowd;
     return crowd;
+}
+
+bool HealerMet(PlayerbotAI* botAI)
+{
+    if (Around(botAI).healers)
+        return true;
+    Rules::Memory const& memory = StoreOf(botAI).memory;
+    return std::any_of(
+        memory.records.begin(), memory.records.end(), [](Rules::Record const& record)
+        { return record.enemy.guid && Rules::StyleOf(record.enemy, Rules::Look{}, &record) == Rules::Style::Healer; });
 }
 
 bool ToSnare(PlayerbotAI* botAI, Unit* target) { return Rules::ToSnare(MoverOf(botAI, target)); }

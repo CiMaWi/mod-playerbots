@@ -10,7 +10,9 @@
 #include <array>
 #include <cstdlib>
 #include <list>
+#include <optional>
 #include <utility>
+#include <vector>
 
 #include "CellImpl.h"
 #include "CombatTarget.h"
@@ -85,8 +87,9 @@ bool AnyDamage(SpellInfo const* spellInfo)
     return false;
 }
 
-// Which effects a spell's view keeps: all, those that damage an enemy, or for a triggered spell (CF.172 (2)) those that
-// damage or pick enemies (the search for Starfall's stars is a dummy effect)
+// Which effects a spell's view keeps: all, those that damage an enemy, or those that damage or pick enemies: what
+// wakes an idle creature (KD.7), and a triggered spell's (CF.172 (2): the search for Starfall's stars is a dummy
+// effect)
 enum class Keep : uint8
 {
     All,
@@ -101,7 +104,7 @@ bool Kept(SpellInfo const* spellInfo, uint8 i, Keep keep)
     if (Damages(spellInfo, i))
         return true;
     SpellEffectInfo const& effect = spellInfo->Effects[i];
-    return keep == Keep::DamageOrEnemies &&
+    return keep == Keep::DamageOrEnemies && effect.Effect != SPELL_EFFECT_DISTRACT &&
            (effect.TargetA.GetCheckType() == TARGET_CHECK_ENEMY || effect.TargetB.GetCheckType() == TARGET_CHECK_ENEMY);
 }
 
@@ -247,15 +250,15 @@ SpellInfo const* TotemSpellOf(SpellInfo const* spellInfo)
 constexpr uint8 TRIGGER_LEVELS = 2;
 
 // The spell whose area a cast makes (CF.172 (2), CF.301) and its view: the spell itself when its effects make an area
-// (damageOnly: those that damage), else the first spell its effects trigger whose view makes one, followed at most
-// TRIGGER_LEVELS levels (damageOnly: the effects that damage or pick enemies). A totem's spell is the first such level
-// (Magma Totem: its passive, then its pulse; damageOnly: the effects that damage alone, for a totem that only taunts or
-// slows breaks no control). nullptr for no area
-SpellInfo const* AreaSpellOf(Unit* caster, SpellInfo const* spellInfo, bool damageOnly, AreaRules::SpellView& view)
+// (those `asked` keeps), else the first spell its effects trigger whose view makes one, followed at most TRIGGER_LEVELS
+// levels (Damage: the effects that damage or pick enemies). A totem's spell is the first such level (Magma Totem: its
+// passive, then its pulse; Damage: the effects that damage alone, for a totem that only taunts or slows breaks no
+// control). nullptr for no area
+SpellInfo const* AreaSpellOf(Unit* caster, SpellInfo const* spellInfo, Keep asked, AreaRules::SpellView& view)
 {
     if (!spellInfo)
         return nullptr;
-    AreaRules::SpellView const own = ViewOf(caster, spellInfo, damageOnly ? Keep::Damage : Keep::All);
+    AreaRules::SpellView const own = ViewOf(caster, spellInfo, asked);
     if (AreaRules::ShapeOf(own).kind != AreaRules::ShapeKind::Default)
     {
         view = own;
@@ -269,7 +272,7 @@ SpellInfo const* AreaSpellOf(Unit* caster, SpellInfo const* spellInfo, bool dama
     SpellInfo const* const totemSpell = count ? nullptr : TotemSpellOf(spellInfo);
     if (totemSpell)
         level[count++] = totemSpell;
-    Keep const keep = !damageOnly ? Keep::All : totemSpell ? Keep::Damage : Keep::DamageOrEnemies;
+    Keep const keep = asked == Keep::Damage && !totemSpell ? Keep::DamageOrEnemies : asked;
     for (uint8 depth = 0; depth < TRIGGER_LEVELS; ++depth)
     {
         std::array<SpellInfo const*, MAX_SPELL_EFFECTS * MAX_SPELL_EFFECTS> next{};
@@ -301,11 +304,11 @@ struct AreaSource
 
 // The shape of the spell's area (AreaSpellOf) and the centre of the first effect that makes one; false for the
 // default shape (no area)
-bool ShapeAndCentre(Unit* caster, SpellInfo const* spellInfo, bool damageOnly, AreaRules::Shape& shape,
-                    spec::Centre& centre, AreaSource& source)
+bool ShapeAndCentre(Unit* caster, SpellInfo const* spellInfo, Keep asked, AreaRules::Shape& shape, spec::Centre& centre,
+                    AreaSource& source)
 {
     AreaRules::SpellView view;
-    SpellInfo const* const areaSpell = AreaSpellOf(caster, spellInfo, damageOnly, view);
+    SpellInfo const* const areaSpell = AreaSpellOf(caster, spellInfo, asked, view);
     shape = AreaRules::ShapeOf(view);
     if (!areaSpell || shape.kind == AreaRules::ShapeKind::Default)
         return false;
@@ -324,8 +327,50 @@ bool ShapeAndCentre(Unit* caster, SpellInfo const* spellInfo, bool damageOnly, A
     return true;
 }
 
+// A spell whose blow at others the core's script makes, so that no effect shows its area: the spell that strikes (0:
+// the next enemy to each blow, taken as the default circle) and where. Read for the idle creatures alone (KD.7)
+struct ScriptArea
+{
+    uint32 firstRank;
+    uint32 blast;
+    spec::Centre centre;
+};
+constexpr std::array<ScriptArea, 6> SCRIPT_AREAS{{
+    {1535, 8349, spec::Centre::Totem},     // Fire Nova: round the fire totem
+    {12328, 0, spec::Centre::Self},        // Sweeping Strikes
+    {13877, 0, spec::Centre::Self},        // Blade Flurry
+    {27243, 27285, spec::Centre::Target},  // Seed of Corruption
+    {44457, 44461, spec::Centre::Target},  // Living Bomb
+    {48045, 49821, spec::Centre::Target},  // Mind Sear: its aura sits on the target
+}};
+
+bool PlaceScriptArea(Player* bot, SpellInfo const* spellInfo, Unit* target, AreaRules::Area& area, AreaSource& source)
+{
+    uint32 const firstRank = spellInfo->GetFirstRankSpell()->Id;
+    auto const found = std::find_if(SCRIPT_AREAS.begin(), SCRIPT_AREAS.end(),
+                                    [firstRank](ScriptArea const& script) { return script.firstRank == firstRank; });
+    if (found == SCRIPT_AREAS.end())
+        return false;
+    WorldObject const* centre = bot;
+    if (found->centre == spec::Centre::Target)
+        centre = target;
+    else if (found->centre == spec::Centre::Totem)
+        centre = ObjectAccessor::GetCreature(*bot, bot->m_SummonSlot[SUMMON_SLOT_TOTEM_FIRE]);
+    SpellInfo const* const blast = found->blast ? sSpellMgr->GetSpellInfo(found->blast) : nullptr;
+    if (!centre || (found->blast && !blast))
+        return false;
+    area.shape = AreaRules::Shape{};
+    area.shape.kind = AreaRules::ShapeKind::Circle;
+    if (blast)
+        area.shape.radius = AreaShapeOf(bot, blast).radius;
+    area.centre = AreaPointOf(centre);
+    area.facing = 0.0f;
+    source.spell = blast ? blast : spellInfo;
+    return true;
+}
+
 // CastAreaOf, with the spell and effect whose area it is
-bool PlaceArea(Player* bot, SpellInfo const* spellInfo, Unit* target, AreaRules::Point const* point, bool damageOnly,
+bool PlaceArea(Player* bot, SpellInfo const* spellInfo, Unit* target, AreaRules::Point const* point, Keep asked,
                AreaRules::Area& area, AreaSource& source)
 {
     if (!spellInfo)
@@ -333,7 +378,7 @@ bool PlaceArea(Player* bot, SpellInfo const* spellInfo, Unit* target, AreaRules:
     AreaRules::Point const self = AreaPointOf(bot);
     if (GroupClaims::Trap const trap = GroupClaims::TrapSpellOf(spellInfo); trap.spell)
     {
-        if (damageOnly && !AnyDamage(trap.spell))
+        if (asked == Keep::Damage && !AnyDamage(trap.spell))
             return false;
         AreaRules::Shape const own = AreaShapeOf(bot, trap.spell);
         area.shape = AreaRules::Shape{};
@@ -347,8 +392,8 @@ bool PlaceArea(Player* bot, SpellInfo const* spellInfo, Unit* target, AreaRules:
 
     AreaRules::Shape shape;
     spec::Centre centre = spec::Centre::Self;
-    if (!ShapeAndCentre(bot, spellInfo, damageOnly, shape, centre, source))
-        return false;
+    if (!ShapeAndCentre(bot, spellInfo, asked, shape, centre, source))
+        return asked == Keep::DamageOrEnemies && PlaceScriptArea(bot, spellInfo, target, area, source);
     AreaRules::Point const aim = target ? AreaPointOf(target) : point ? *point : self;
     AreaRules::Centres at;
     at.self = &self;
@@ -359,12 +404,79 @@ bool PlaceArea(Player* bot, SpellInfo const* spellInfo, Unit* target, AreaRules:
                                                  : bot->GetOrientation();
     return AreaRules::Place(shape, centre, at, facing, area);
 }
+
+// A creature the cast would wake (AreaRules::Idle): no player, no pet
+bool IdleCreature(PlayerbotAI* botAI, Unit* unit, Unit* target, Unit* at)
+{
+    if (!unit->GetGUID().IsCreatureOrVehicle())
+        return false;
+    AreaRules::Creature creature;
+    creature.alive = unit->IsAlive();
+    creature.critter = unit->IsCritter();
+    creature.inCombat = unit->IsInCombat();
+    creature.ownTarget = unit == target || unit == at;
+    return AreaRules::Idle(creature) && unit != botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
+}
+
+// The units a bouncing chain hits after its first target (AreaRules::WalkChain), of those the search found
+class ChainReach
+{
+public:
+    ChainReach(Player* bot, AreaRules::Shape const& shape, Unit* first, std::list<WorldObject*> const& objects)
+    {
+        for (WorldObject* const object : objects)
+        {
+            Unit* const unit = object->ToUnit();
+            // A jump over a unit the bot does not see would tell of it
+            if (!unit || unit == first || !HiddenMemory::Perceives(bot, unit))
+                continue;
+            units.push_back(unit);
+            links.push_back({AreaPointOf(unit), unit->GetObjectSize()});
+        }
+        AreaRules::WalkChain(shape, {AreaPointOf(first), first->GetObjectSize()}, links,
+                             [&](AreaRules::Link const* from, AreaRules::Link const* to)
+                             {
+                                 Unit* const source = from ? units[from - links.data()] : first;
+                                 return source->IsWithinLOSInMap(units[to - links.data()], VMAP::ModelIgnoreFlags::M2);
+                             });
+    }
+
+    bool Hits(Unit const* unit) const
+    {
+        auto const it = std::find(units.begin(), units.end(), unit);
+        return it != units.end() && links[it - units.begin()].hit;
+    }
+
+private:
+    std::vector<Unit*> units;
+    std::vector<AreaRules::Link> links;
+};
+
+// The damaging part of a cast's area, for the held units of a search with a wider one
+struct DamageArea
+{
+    DamageArea(Player* bot, SpellInfo const* spellInfo, Unit* at, AreaRules::Point const* point)
+    {
+        AreaSource source;
+        placed = PlaceArea(bot, spellInfo, at, point, Keep::Damage, area, source);
+    }
+
+    // a bouncing chain's later jumps were read before
+    bool MayHit(Unit const* unit) const
+    {
+        return placed && (area.shape.bounces || AreaRules::Contains(area, AreaPointOf(unit), unit->GetObjectSize(),
+                                                                    unit->GetBoundaryRadius()));
+    }
+
+    AreaRules::Area area;
+    bool placed = false;
+};
 }  // namespace
 
 AreaRules::Shape AreaShapeOf(Unit* caster, SpellInfo const* spellInfo)
 {
     AreaRules::SpellView view;
-    AreaSpellOf(caster, spellInfo, false, view);
+    AreaSpellOf(caster, spellInfo, Keep::All, view);
     return AreaRules::ShapeOf(view);
 }
 
@@ -377,7 +489,7 @@ bool CastAreaOf(Player* bot, SpellInfo const* spellInfo, Unit* target, AreaRules
                 AreaRules::Area& area)
 {
     AreaSource source;
-    return PlaceArea(bot, spellInfo, target, point, damageOnly, area, source);
+    return PlaceArea(bot, spellInfo, target, point, damageOnly ? Keep::Damage : Keep::All, area, source);
 }
 
 Unit* GroundPlaceOf(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit* target)
@@ -392,7 +504,7 @@ Unit* GroundPlaceOf(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit* target
 }
 
 std::uint8_t HeldInCastArea(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit* target, AreaRules::Point const* point,
-                            std::uint8_t cap, HeldInArea& found)
+                            std::uint8_t cap, bool askIdle, HeldInArea& found)
 {
     found = HeldInArea{};
     Player* const bot = botAI ? botAI->GetBot() : nullptr;
@@ -402,12 +514,12 @@ std::uint8_t HeldInCastArea(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit
     if (target && !point && (spellInfo->Targets & TARGET_FLAG_DEST_LOCATION))
         at = GroundPlaceOf(botAI, spellInfo, target);
     AreaSource source;
-    if (!PlaceArea(bot, spellInfo, at, point, true, found.area, source))
+    if (!PlaceArea(bot, spellInfo, at, point, askIdle ? Keep::DamageOrEnemies : Keep::Damage, found.area, source))
         return 0;
     found.placed = true;
 
     // The core's search (Spell::SelectImplicitAreaTargets, SearchChainTargets): a circle at its centre, a chain's
-    // first jump round its first target; a cone as a circle round the bot, its angle read toward the target by
+    // jumps from its first target; a cone as a circle round the bot, its angle read toward the target by
     // Contains (WorldObjectSpellConeTargetCheck reads the bot's facing now; the press turns to the target first)
     AreaRules::Shape const& shape = found.area.shape;
     bool const cone = shape.kind == AreaRules::ShapeKind::Cone;
@@ -420,31 +532,61 @@ std::uint8_t HeldInCastArea(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit
             reference = AreaTargetOf(effect).GetReferenceType();
         conditions = effect.ImplicitTargetConditions;
     }
+    float const radius = AreaRules::SearchRadius(shape);
     Position const centre(found.area.centre.x, found.area.centre.y, found.area.centre.z);
     std::list<WorldObject*> objects;
     Acore::WorldObjectSpellAreaTargetSearchReason const reason =
         shape.kind == AreaRules::ShapeKind::Chain ? Acore::WorldObjectSpellAreaTargetSearchReason::Chain
                                                   : Acore::WorldObjectSpellAreaTargetSearchReason::Area;
-    Acore::WorldObjectSpellAreaTargetCheck check(shape.radius, &centre, bot, bot, source.spell, TARGET_CHECK_ENEMY,
+    Acore::WorldObjectSpellAreaTargetCheck check(radius, &centre, bot, bot, source.spell, TARGET_CHECK_ENEMY,
                                                  conditions, reason, reference);
     Acore::WorldObjectListSearcher<Acore::WorldObjectSpellAreaTargetCheck> searcher(
         bot, objects, check, GRID_MAP_TYPE_MASK_CREATURE | GRID_MAP_TYPE_MASK_PLAYER);
-    Cell::VisitObjects(centre.GetPositionX(), centre.GetPositionY(), bot->GetMap(), searcher, shape.radius);
+    Cell::VisitObjects(centre.GetPositionX(), centre.GetPositionY(), bot->GetMap(), searcher, radius);
 
     std::size_t const most = std::min<std::size_t>(cap, found.units.size());
+    std::optional<ChainReach> reach;
+    std::optional<DamageArea> damage;
     for (WorldObject* const object : objects)
     {
-        if (found.count >= most)
+        bool const heldAsked = found.count < most;
+        bool const idleAsked = askIdle && !found.idle;
+        if (!heldAsked && !idleAsked)
             break;
         Unit* const unit = object->ToUnit();
         // A refusal for a unit the bot does not see would tell of it
-        if (!unit || !HiddenMemory::Perceives(bot, unit))
+        if (!unit || !HiddenMemory::Perceives(bot, unit) || !unit->IsAlive())
             continue;
-        if (!unit->IsAlive() || !CombatTarget::BreakableControl(botAI, unit))
+        bool const held = heldAsked && CombatTarget::BreakableControl(botAI, unit);
+        bool const idle = idleAsked && IdleCreature(botAI, unit, target, at);
+        if (!held && !idle)
             continue;
-        if (cone &&
-            !AreaRules::Contains(found.area, AreaPointOf(unit), unit->GetObjectSize(), unit->GetBoundaryRadius()))
+        AreaRules::Point const place = AreaPointOf(unit);
+        if (cone && !AreaRules::Contains(found.area, place, unit->GetObjectSize(), unit->GetBoundaryRadius()))
             continue;
+        // past a chain's first jump: only what its later jumps reach
+        if (radius > shape.radius &&
+            !AreaRules::Contains(found.area, place, unit->GetObjectSize(), unit->GetBoundaryRadius()))
+        {
+            if (!at)
+                continue;
+            if (!reach)
+                reach.emplace(bot, shape, at, objects);
+            if (!reach->Hits(unit))
+                continue;
+        }
+        if (idle)
+            found.idle = true;
+        if (!held)
+            continue;
+        if (askIdle)
+        {
+            // the wider area may also hold what the damage does not reach
+            if (!damage)
+                damage.emplace(bot, spellInfo, at, point);
+            if (!damage->MayHit(unit))
+                continue;
+        }
         found.units[found.count++] = unit;
     }
     return found.count;
@@ -460,15 +602,6 @@ bool AreaIsCone(SpellInfo const* spellInfo)
             return true;
     }
     return false;
-}
-
-GuidVector AreaBystandersValue::Calculate()
-{
-    GuidVector creatures;
-    for (ObjectGuid const guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("possible targets")->Get())
-        if (guid.IsCreatureOrVehicle())
-            creatures.push_back(guid);
-    return creatures;
 }
 
 ObjectGuid AreaGroundValue::Calculate()

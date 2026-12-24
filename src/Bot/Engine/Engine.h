@@ -7,16 +7,19 @@
 #ifndef PLAYERBOTS_ENGINE_H
 #define PLAYERBOTS_ENGINE_H
 
+#include <array>
+#include <atomic>
+#include <map>
+#include <unordered_map>
+#include <vector>
+
+#include "EnginePace.h"
 #include "Multiplier.h"
 #include "PlayerbotAIAware.h"
 #include "Queue.h"
 #include "Strategy.h"
 #include "Trigger.h"
 #include "TriggerPass.h"
-#include <array>
-#include <map>
-#include <unordered_map>
-#include <vector>
 
 class Action;
 class ActionNode;
@@ -75,7 +78,9 @@ public:
     bool removeStrategy(std::string const name, bool init = true);
     bool HasStrategy(std::string const name);
     Strategy* GetStrategy(std::string const name);
-    void removeAllStrategies();
+    // init false: the caller adds the new strategies and calls Init, so other threads never see the engine without a
+    // role (HasStrategyType)
+    void removeAllStrategies(bool init = true);
     void toggleStrategy(std::string const name);
     std::string const ListStrategies();
     std::vector<std::string> GetStrategies();
@@ -91,7 +96,7 @@ public:
     void AddActionExecutionListener(ActionExecutionListener* listener) { actionExecutionListeners.Add(listener); }
 
     void removeActionExecutionListener(ActionExecutionListener* listener) { actionExecutionListeners.Remove(listener); }
-    bool HasStrategyType(StrategyType type) { return strategyTypeMask & type; }
+    bool HasStrategyType(StrategyType type) { return strategyTypeMask.load(std::memory_order_relaxed) & type; }
     bool HasTargetExclusions() const { return hasTargetExclusions; }
     std::vector<Multiplier*> const& GetMultipliers() const { return multipliers; }
     // Counts Init calls: a change means the strategies' InitTriggers ran again
@@ -118,16 +123,21 @@ private:
 protected:
     void LogAction(char const* format, ...);
     bool MultiplyAndPush(std::vector<NextAction> const& actions, float forceRelevance, bool skipPrerequisites,
-                         Event const& event, char const* pushType);
+                         Event const& event, char const* pushType, uint8 marks = PacePass::MARK_NONE);
     void Reset();
     void ProcessTriggers(bool minimal) { ProcessTriggers(triggers, triggerLists, minimal); }
     // One list of trigger nodes with the walks kept for it (the reaction engine also asks its cast reactions, CF.81)
     void ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::Lists& lists, bool minimal);
-    void PushAgain(ActionNode* actionNode, float relevance, Event event);
+    void PushAgain(ActionNode* actionNode, float relevance, Event event, uint8 marks);
     virtual Action* InitializeAction(ActionNode* actionNode);
     virtual bool ListenAndExecute(Action* action, Event event);
 
+    // Queues the first row that stepped back in this pass again, to be asked next; false without one. above: the
+    // relevance it has to outrank
+    bool QueueHeld(EnginePass& pass, float above = 0.0f);
+
     Queue queue;
+    EnginePace pace;
     std::vector<TriggerNode*> triggers;
     std::vector<Multiplier*> multipliers;
     AiObjectContext* aiObjectContext;
@@ -136,7 +146,9 @@ protected:
     float lastRelevance;
     std::string lastAction;
     std::string lastTried;
-    uint32 strategyTypeMask;
+    // The types of the strategies as of the last Init, set once there: group members on other threads read it
+    // (PlayerbotAI::IsTank), also while this bot builds its engine again
+    std::atomic<uint32> strategyTypeMask{0};
     bool hasTargetExclusions = false;
     uint32 buildCount = 0;
     // FP2 (CF13c, CF13g): per row of the fight source (Steering::FightRow), the permission that last switched it on;

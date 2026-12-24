@@ -25,11 +25,13 @@
 #include "ObjectiveQuests.h"
 #include "PlannerBotState.h"
 #include "PlannerIndexViews.h"
+#include "PlannerQuestTrade.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "PossibleRpgTargetsValue.h"
+#include "PvpCover.h"
 #include "QuestDef.h"
 #include "QuestExecRules.h"
 #include "QuestFailRecord.h"
@@ -170,14 +172,16 @@ Planner::QuestLog::Offer OfferOf(Player* bot, Quest const* quest, Planner::Quest
     float const greenWork =
         record ? Planner::QuestLog::GreenWork(*record, bot->GetLevel(), Planner::QuestFields::WorkLeft(*record, {}))
                : 0.0f;
-    return {.id = quest->GetQuestId(),
-            .level = quest->GetQuestLevel(),
-            .repeats = quest->IsDaily() || quest->IsWeekly() || quest->IsRepeatable(),
-            .holidayEnded = HolidayEnded(quest),
-            // questing-4 QU5: and the index's race mask, which keeps a class quest version for its home's races
-            .gameAllows = bot->CanTakeQuest(quest, false) && (!record || record->AllowsRaces(bot->getRaceMask())),
-            .listed = record && Planner::Listed(*record),
-            .greenWork = greenWork};
+    return {
+        .id = quest->GetQuestId(),
+        .level = quest->GetQuestLevel(),
+        .repeats = (quest->IsDaily() || quest->IsWeekly() || quest->IsRepeatable()) && !(record && record->partnerOf),
+        .holidayEnded = HolidayEnded(quest),
+        // questing-4 QU5: and the index's race mask, which keeps a class quest version for its home's races
+        .gameAllows = bot->CanTakeQuest(quest, false) && (!record || (record->AllowsRaces(bot->getRaceMask()) &&
+                                                                      Planner::ItemsInReach(bot, *record, *quest))),
+        .listed = record && Planner::Listed(*record),
+        .greenWork = greenWork};
 }
 }  // namespace
 
@@ -413,6 +417,8 @@ ObjectGuid FindQuestGiver(PlayerbotAI* botAI, float distanceLimit)
     // The nearest giver of both caches that offers, on an order and off it
     std::optional<std::pair<ObjectGuid, float>> nearest;
     WorldObject* object = nullptr;  // the giver yardsTo measured, for offers
+    // World PvP WP67b: closed to a bot that can be attacked there (ClosedByThreat)
+    WorldPvp::Cover const cover = bot->IsPvP() ? WorldPvp::LookForCover(botAI) : WorldPvp::Cover();
     auto yardsTo = [&](ObjectGuid const& guid) -> std::optional<float>
     {
         if (Planner::QuestExec::GiverSkipped(skipped, guid, now))
@@ -423,6 +429,9 @@ ObjectGuid FindQuestGiver(PlayerbotAI* botAI, float distanceLimit)
             return std::nullopt;
 
         if (distanceLimit && bot->GetDistance(object) > distanceLimit)
+            return std::nullopt;
+
+        if (cover.count && WorldPvp::ClosedByThreat(botAI, cover, object))
             return std::nullopt;
 
         return bot->GetExactDist(object);

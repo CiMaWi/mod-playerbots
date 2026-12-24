@@ -5,20 +5,92 @@
  */
 
 #include "PetitionSignAction.h"
+
 #include "ArenaTeam.h"
+#include "CharacterCache.h"
 #include "Event.h"
+#include "GuildBook.h"
+#include "PetitionMgr.h"
+#include "PetitionPackets.h"
 #include "PlayerbotOperations.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
 
 namespace
 {
-// Signing or declining changes the petition its owner and other signers share: the world thread handles it (MC34b)
-void SendOnWorldThread(Player* bot, WorldPacket packet)
+// The petition is shared by its owner and the other signers: the world thread reads it and gives the answer (MC34b)
+class PetitionAnswerOperation : public PlayerbotOperation
 {
-    PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(
-        std::make_unique<BotPacketOperation>(bot->GetGUID(), std::move(packet)));
-}
+public:
+    PetitionAnswerOperation(ObjectGuid botGuid, ObjectGuid petition) : _botGuid(botGuid), _petition(petition) {}
+
+    bool Execute() override
+    {
+        Player* bot = ObjectAccessor::FindPlayer(_botGuid);
+        PlayerbotAI* botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
+        Petition const* petition = sPetitionMgr->GetPetition(_petition);
+        if (!botAI || !petition || petition->ownerGuid == _botGuid)
+            return false;
+
+        // A bot's guild charter is the guild book's
+        bool const isArena = petition->petitionType != GUILD_CHARTER_TYPE;
+        if (!isArena &&
+            sPlayerbotAIConfig.IsInRandomAccountList(sCharacterCache->GetCharacterAccountIdByGuid(petition->ownerGuid)))
+        {
+            GuildBook::Instance().AnswerOffer(bot, _petition);
+            return true;
+        }
+
+        Player* owner = ObjectAccessor::FindPlayer(petition->ownerGuid);
+        if (!owner)
+            return false;
+
+        bool const accept = MayJoin(bot, botAI, petition->petitionType) &&
+                            botAI->GetSecurity()->CheckLevelFor(PLAYERBOT_SECURITY_INVITE, false, owner, true);
+        WorldPacket packet = accept ? PetitionPackets::Sign(_petition) : PetitionPackets::Decline(_petition);
+        if (accept)
+        {
+            bot->GetSession()->HandlePetitionSignOpcode(packet);
+            bot->Say("Thanks for the invite!", LANG_UNIVERSAL);
+        }
+        else
+            bot->GetSession()->HandlePetitionDeclineOpcode(packet);
+
+        LOG_INFO("playerbots", "Bot {} <{}> {} {} invite", bot->GetGUID().ToString(), bot->GetName(),
+                 accept ? "accepts" : "declines", isArena ? "Arena" : "Guild");
+        return true;
+    }
+
+    ObjectGuid GetBotGuid() const override { return _botGuid; }
+
+    uint32 GetPriority() const override { return 50; }
+
+    std::string GetName() const override { return "PetitionAnswer"; }
+
+    bool IsValid() const override { return ObjectAccessor::FindPlayer(_botGuid) != nullptr; }
+
+private:
+    static bool MayJoin(Player* bot, PlayerbotAI* botAI, uint8 type)
+    {
+        char const* refusal = nullptr;
+        if (type != GUILD_CHARTER_TYPE)
+        {
+            if (bot->GetArenaTeamId(ArenaTeam::GetSlotByType(type)))
+                refusal = "Sorry, I am already in such team";
+        }
+        else if (bot->GetGuildId())
+            refusal = "Sorry, I am in a guild already";
+        else if (bot->GetGuildIdInvited())
+            refusal = "Sorry, I am invited to a guild already";
+        if (refusal)
+            botAI->TellError(refusal);
+
+        return !refusal;
+    }
+
+    ObjectGuid _botGuid;
+    ObjectGuid _petition;
+};
 }  // namespace
 
 bool PetitionSignAction::Execute(Event event)
@@ -26,87 +98,8 @@ bool PetitionSignAction::Execute(Event event)
     WorldPacket p(event.getPacket());
     p.rpos(0);
     ObjectGuid petitionGuid;
-    ObjectGuid inviter;
-    uint8 unk = 0;
-    bool isArena = false;
-    p >> petitionGuid >> inviter;
+    p >> petitionGuid;
 
-    QueryResult result =
-        CharacterDatabase.Query("SELECT `type` FROM `petition` WHERE `petitionguid` = {}", petitionGuid.GetCounter());
-    if (!result)
-    {
-        return false;
-    }
-
-    Field* fields = result->Fetch();
-    uint32 type = fields[0].Get<uint32>();
-
-    bool accept = true;
-
-    if (type != 9)
-    {
-        isArena = true;
-        uint8 slot = ArenaTeam::GetSlotByType(ArenaType(type));
-        if (bot->GetArenaTeamId(slot))
-        {
-            // player is already in an arena team
-            botAI->TellError("Sorry, I am already in such team");
-            accept = false;
-        }
-    }
-    else
-    {
-        if (bot->GetGuildId())
-        {
-            botAI->TellError("Sorry, I am in a guild already");
-            accept = false;
-        }
-
-        if (bot->GetGuildIdInvited())
-        {
-            botAI->TellError("Sorry, I am invited to a guild already");
-            accept = false;
-        }
-
-        // check for same acc id
-        /*if (QueryResult* result = CharacterDatabase.Query("SELECT playerguid FROM petition_sign WHERE player_account =
-        {} AND petitionguid = {}'", bot->GetSession()->GetAccountId(), petitionGuid.GetCounter()))
-        {
-            botAI->TellError("Sorry, I already signed this pettition");
-            accept = false;
-        }
-        */
-    }
-
-    Player* _inviter = ObjectAccessor::FindPlayer(inviter);
-    if (!_inviter)
-        return false;
-
-    if (_inviter == bot)
-        return false;
-
-    if (!accept || !botAI->GetSecurity()->CheckLevelFor(PLAYERBOT_SECURITY_INVITE, false, _inviter, true))
-    {
-        // The petition handlers are not map-thread safe; the session queue runs
-        // them on the world thread.
-        WorldPacket data(MSG_PETITION_DECLINE);
-        data << petitionGuid;
-        SendOnWorldThread(bot, std::move(data));
-        LOG_INFO("playerbots", "Bot {} <{}> declines {} invite", bot->GetGUID().ToString().c_str(),
-                 bot->GetName().c_str(), isArena ? "Arena" : "Guild");
-        return false;
-    }
-
-    if (accept)
-    {
-        WorldPacket data(CMSG_PETITION_SIGN, 20);
-        data << petitionGuid << unk;
-        SendOnWorldThread(bot, std::move(data));
-        bot->Say("Thanks for the invite!", LANG_UNIVERSAL);
-        LOG_INFO("playerbots", "Bot {} <{}> accepts {} invite", bot->GetGUID().ToString().c_str(),
-                 bot->GetName().c_str(), isArena ? "Arena" : "Guild");
-        return true;
-    }
-
-    return false;
+    return PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(
+        std::make_unique<PetitionAnswerOperation>(bot->GetGUID(), petitionGuid));
 }

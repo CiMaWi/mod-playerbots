@@ -32,7 +32,7 @@ void MaskExemptClasses(CcConfig& out)
     out.AvoidDotGuardExemptClasses &= ClassMaskAll;
 }
 
-constexpr std::array<Row, 15> CcRows = {{
+constexpr std::array<Row, 14> CcRows = {{
     {"DrAwareFromSkill", &CcConfig::CcDrAwareFromSkill, 0, MaxSkill},
     {"ChainsFromSkill", &CcConfig::CcChainsFromSkill, 0, MaxSkill},
     {"MinExpectedMs", &CcConfig::CcMinExpectedMs, 0, MaxMs},
@@ -43,7 +43,6 @@ constexpr std::array<Row, 15> CcRows = {{
     {"WrongTargetPctAtSkill1", &CcConfig::CcWrongTargetPctAtSkill1, 0, MaxPct},
     {"WrongTargetPctAtSkill99", &CcConfig::CcWrongTargetPctAtSkill99, 0, MaxPct},
     {"PatientHoldMs", &CcConfig::CcPatientHoldMs, 0, MaxMs},
-    {"BehindStopPct", &CcConfig::CcBehindStopPct, 0, MaxPct},
     {"ChainEnable", &CcConfig::CcChainEnable, 0, MaxSwitch},
     {"OpponentMemoryEnable", &CcConfig::CcOpponentMemoryEnable, 0, MaxSwitch},
     {"OpponentMinEvents", &CcConfig::CcOpponentMinEvents, 0, MaxEvents},

@@ -107,6 +107,12 @@ public:
     void SetFacingTo(Player* bot, float orientation);
 
     /**
+     * @brief Turn a player at once towards an object. For mod-dungeon-clear; a bot of this module turns by
+     * PlayerbotAI::Face.
+     */
+    void SetFacingTo(Player* bot, WorldObject* object);
+
+    /**
      * @brief Get the current chase target of a unit.
      *
      * @param target Unit that is chasing.

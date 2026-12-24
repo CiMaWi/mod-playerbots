@@ -10,6 +10,7 @@
 #include "AiObject.h"
 #include "Event.h"
 #include "NameIds.h"
+#include "ReactionAnswer.h"
 #include "Value.h"
 
 class PlayerbotAI;
@@ -123,6 +124,13 @@ public:
     PerformanceData* perfRow = nullptr;
     PerformanceData const* perfRowParent = nullptr;
 
+    // The name the context made the action under, as the table rows and the nodes say it; getName() can be another one
+    // ("hamstring" calls itself "hamstring on snare target"). Empty for an action no context made
+    std::string registeredName;
+
+    // Skill-reaction VS14: what the action answers, kept by SkillAnswers::Of
+    KeptAnswer keptAnswer;
+
 protected:
     void SetDuration(uint32 inDuration) { duration = inDuration; }
     bool verbose;
@@ -218,6 +226,10 @@ public:
     bool isExpired(uint32_t msecs);
     // When the basket was made (getMSTime), the start of its expiry
     uint32_t getCreated() const { return created; }
+    void setCreated(uint32_t ms) { created = ms; }
+    // PacePass::Mark; none after the constructor and Reset
+    uint8 getMarks() const { return marks; }
+    void setMarks(uint8 value) { marks = value; }
     // Logic cost LG12a, for LG12b's basket pool: sets every field as the constructor does, `created` included
     void Reset(ActionNode* action, float relevance, bool skipPrerequisites, Event const& event, bool fresh = false);
 
@@ -228,6 +240,7 @@ private:
     bool skipPrerequisites;
     Event event;
     uint32_t created;
+    uint8 marks = 0;
 };
 
 #endif

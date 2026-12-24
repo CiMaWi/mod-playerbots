@@ -26,6 +26,7 @@ inline constexpr auto SurviveHeadRows =
     spec::Rows(spec::Defensive("icebound fortitude", HealthTier::Low).When(spec::Lacks("vampiric blood")),
                spec::Defensive("icebound fortitude", HealthTier::Critical),
                spec::Defensive("raise dead", HealthTier::Critical)
+                   .AtOnce()
                    .When(spec::PowerAtLeast(40))
                    .Requires(spec::Knows("death pact")),
                spec::Defensive("death pact", HealthTier::Critical));

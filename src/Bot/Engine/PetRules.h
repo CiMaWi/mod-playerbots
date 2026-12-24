@@ -27,13 +27,36 @@ struct OrderFacts
     bool channelling = false;         // the pet channels a spell: an order would cut it
     bool targetHeld = false;          // the target under a breakable control (CombatTarget::BreakableControl)
     bool dungeonOutOfCombat = false;  // grouped in a dungeon, the target out of combat
+    bool weakUntouched = false;       // a creature the pet soon kills (Weak) that no player has damaged
 };
+
+// The core pays experience and loot only for a creature a player damaged, and a pet kills one of so few of its swings
+// before the bot's first hit: the bot hits it first, and the core sends the pet with that hit
+constexpr float WEAK_SWINGS = 3.0f;
+
+inline bool Weak(float health, float swing) { return health <= WEAK_SWINGS * swing; }
 
 inline bool Orders(OrderFacts const& facts)
 {
     bool const followingBack = facts.returning && facts.commandFollow;
     return facts.botAttacksTarget && !facts.petOnTarget && !facts.passive && !facts.stay && !followingBack &&
-           !facts.channelling && !facts.targetHeld && !facts.dungeonOutOfCombat;
+           !facts.channelling && !facts.targetHeld && !facts.dungeonOutOfCombat && !facts.weakUntouched;
+}
+
+// One attack order per target: the core takes the target from a pet that finds no path to it, and an order repeated
+// for that would take the bot's turns. The core itself sends an idle pet at the bot's next cast or swing. Raw GUIDs, 0
+// for none; the value "pet attack order"
+struct SentOrder
+{
+    std::uint64_t target = 0;
+    std::uint64_t pet = 0;
+};
+
+// The sent order as it still counts: another target or pet, or a control on the target, makes a new order due. A pet
+// called back (follow, a control's call-off) and a new fight clear it where they happen
+inline SentOrder StillSent(SentOrder const& sent, std::uint64_t target, std::uint64_t pet, bool targetHeld)
+{
+    return sent.target == target && sent.pet == pet && !targetHeld ? sent : SentOrder{};
 }
 
 // One effect of a pet spell as the area test reads it (PetsAction fills it from SpellInfo)

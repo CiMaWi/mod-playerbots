@@ -16,6 +16,7 @@
 
 #include "Awareness.h"
 #include "AwarenessRules.h"
+#include "AwarenessStore.h"
 #include "BotWatch.h"
 #include "Chat.h"
 #include "GitRevision.h"
@@ -31,6 +32,7 @@
 #include "SceneFormat.h"
 #include "Steering.h"
 #include "SteeringRules.h"
+#include "SteeringStore.h"
 #include "StringFormat.h"
 #include "Timer.h"
 #include "WorldLog.h"
@@ -115,8 +117,8 @@ Slot* SlotOf(uint32 key)
 std::string_view WordOf(char const* word) { return word ? std::string_view(word) : std::string_view(); }
 
 // While the walk holds the bot (a wait, a danger) its move is stopped: the way the walk kept from where it stood and
-// that way's end, which it walks on when the hold ends (Steering.h, `keptHeights`); the layer's own short orders are
-// not the bot's way. A way cut at its last point has no end of its own. False: no hold, the running move is the way
+// that way's end, which it walks on when the hold ends (SteeringStore.h, `keptHeights`); the layer's own short orders
+// are not the bot's way. A way cut at its last point has no end of its own. False: no hold, the running move is the way
 bool FillKept(PlayerbotAI* botAI, SceneFormat::Frame& frame)
 {
     Steering::Store const* const steer = botAI->steering.get();
@@ -439,7 +441,7 @@ void Scene::SamplePlayer(Player* player, bool now)
 
     PerfMonitorOperation* pmo =
         PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "scene player", nullptr) : nullptr;
-    // The same picture as a bot's, the AI's inputs neutral (Awareness.cpp FillSelf); it reads the player and the
+    // The same picture as a bot's, the AI's inputs neutral (Picture.cpp FillSelf); it reads the player and the
     // world and changes neither
     Awareness::Snapshot(nullptr, player, recording.store);
     SceneFormat::Frame& frame = *recording.pile.Next();

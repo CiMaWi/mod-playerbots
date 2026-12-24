@@ -507,14 +507,6 @@ bool BotTactics::DecideInterrupt(Unit* enemy)
         slot->SpellId = bar.Info->Id;
         slot->StartMs = startMs;
         slot->CastMs = bar.CastMs;
-        // 13e-decide (Interrupt.SeeCancelLag): the bar's end reaches the bot with its reaction delay
-        if (config.TacticInterrupt.SeeCancelLag)
-        {
-            ReactionParams const& reaction = config.NaturalReaction;
-            slot->SeeLagMs = ArenaInterrupt::HoldReactionMs(botSkill.GetReactionState(), botSkill.GetReactionTypes(),
-                                                            ReactionEase::Common, reaction.PingMs + reaction.DisplayMs,
-                                                            reaction.MinMs);
-        }
         uint64 const hash = ReactionEventHash(bot->GetGUID().GetCounter(),
                                               static_cast<uint8>(SkillNoticeCategory::Interrupt), startMs) ^
                             enemyGuid;

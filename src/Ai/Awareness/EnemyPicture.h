@@ -51,6 +51,7 @@ struct Store
     Place place;
     EnemyPictureRules::Memory memory;
     uint32 forgotMs = 0;  // when what the bot's skill cannot keep was last dropped from it
+    uint32 shownMs = 0;   // when the bot last looked at what its target shows
     // The answers the tables ask every tick, kept for a moment: of the last enemy asked about, and of all of them
     ObjectGuid kindsOf;
     uint32 kindsMs = 0;
@@ -66,6 +67,8 @@ struct Store
 // After them (AllSpellScript::OnSpellCast): every other cast of a player or its pet, and the lock of an interrupt
 void OnSpellGo(Player* caster, Spell const* spell);
 void OnSpellCast(Spell const* spell, Unit* caster);
+// An aura came on a player or left it: one that forbids it some of its tools, or a buff whose end starts a clock
+void OnAuraShown(Player* wearer, Aura const* aura, bool ends);
 // A stun landed on a player
 void OnStun(Player* victim, Aura const* aura);
 // A player died: what its enemies saw it leave unused
@@ -131,6 +134,8 @@ bool Sheds(PlayerbotAI* botAI, Unit* enemy);
 // Of the enemies shown within 40 yd, and for what they may have ready those out of sight whose cast was seen a moment
 // ago. Kept for a moment
 Crowd Around(PlayerbotAI* botAI);
+// Whether an enemy player is known to heal, by what the bot saw of it in this match, also long ago
+bool HealerMet(PlayerbotAI* botAI);
 
 // The current target in the tables' words (EnemyPictureRules): false for a creature, none, or one that is not shown
 bool ToSnare(PlayerbotAI* botAI, Unit* target);

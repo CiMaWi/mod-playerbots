@@ -33,6 +33,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "PvpCover.h"
 #include "QuestDef.h"
 #include "QuestExecRules.h"
 #include "QuestFieldExec.h"
@@ -137,10 +138,10 @@ bool NewRpgAttackQuestTargetAction::Execute(Event /*event*/)
         }
     }
 
-    // The attack goes on in the same call: a melee bot some 25 yards from a target that stands still would mount again
-    // before the next one (CheckMountStateAction's mount distance)
+    // Off the mount and on with the attack in the same call: a melee bot some 25 yards from a target that stands still
+    // would mount again before the next one (CheckMountStateAction's mount distance). The executor writes the row
     if (bot->IsMounted())
-        bot->Dismount();
+        bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
 
     bool result = Attack(target);
     // Awareness AS18c: a refused attack names the door's first test that refused it
@@ -160,9 +161,11 @@ bool NewRpgDoQuestAction::ValidTarget(NewRpgInfo::DoQuest& data, Creature* creat
     if (!SoughtTarget::Open(bot, creature) || Planner::QuestExec::Remembered(data.passed, creature->GetGUID()))
         return false;
     // WT35g: what a use brought forth is killed when it is hostile; a neutral one the use made (a cured beast) is left
-    if ((data.work == static_cast<uint8>(Planner::QuestExec::Work::Use) ||
-         data.work == static_cast<uint8>(Planner::QuestExec::Work::Cast)) &&
-        !bot->IsHostileTo(creature))
+    // The same for what a script's act brings out or turns on the bot (QuestActRules.h)
+    using Planner::QuestExec::Work;
+    Work const work = static_cast<Work>(data.work);
+    if ((work == Work::Use || work == Work::Cast || work == Work::Talk || work == Work::Object) &&
+        !SoughtTarget::Turned(bot, creature))
         return false;
     if (SkipListed(data, creature))
         return false;
@@ -215,7 +218,8 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
     {
         return ValidTarget(data, creature, nodes.get()) &&
                (!atSpot || std::hypot(creature->GetPositionX() - spotX, creature->GetPositionY() - spotY) <=
-                               AwarenessRules::STRENGTH.helpYards);
+                               AwarenessRules::STRENGTH.helpYards) &&
+               !LeavesCovered(creature);
     };
     std::vector<Creature*> asked;
     Creature* unasked = nullptr;
@@ -363,6 +367,8 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
         if (data.order && TakeAssist(data))
             return true;
         ObjectGuid const held = data.targetGuid;
+        cover = WorldPvp::LookForCover(botAI);
+        leavesCovered = true;
         if (SeekTarget(data, yards * 0.5f, data.order ? creature->GetEntry() : 0, true) && data.targetGuid != held)
             return true;
     }
@@ -396,7 +402,11 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
         return true;
     }
     ResetWalk(data);
+    bool const mounted = bot->IsMounted();
     bool const attacked = botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
+    if (mounted && !bot->IsMounted())
+        // Not Trace: this check's step has just run, no further executor step follows from the dismount
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "dismount", "attack", yards, {}, data.questId);
     if (attacked)
         StandWorked(data);
     if (attacked && data.attackCalls < ATTACK_ROWS)

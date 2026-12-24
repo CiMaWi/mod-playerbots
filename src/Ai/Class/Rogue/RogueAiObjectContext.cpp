@@ -101,6 +101,7 @@ public:
         creators["mutilate"] = &RogueAiObjectContextInternal::mutilate;
         creators["sinister strike"] = &RogueAiObjectContextInternal::sinister_strike;
         creators["gouge"] = &RogueAiObjectContextInternal::gouge;
+        creators["gouge on cc"] = &RogueAiObjectContextInternal::gouge_on_cc;
         creators["kidney shot"] = &RogueAiObjectContextInternal::kidney_shot;
         creators["kidney shot on snare target"] = &RogueAiObjectContextInternal::kidney_shot_on_snare_target;
         creators["rupture"] = &RogueAiObjectContextInternal::rupture;
@@ -123,6 +124,7 @@ public:
         creators["garrote"] = &RogueAiObjectContextInternal::garrote;
         creators["cheap shot"] = &RogueAiObjectContextInternal::cheap_shot;
         creators["blind"] = &RogueAiObjectContextInternal::blind;
+        creators["blind on cc"] = &RogueAiObjectContextInternal::blind_on_cc;
         creators["unstealth"] = &RogueAiObjectContextInternal::unstealth;
         creators["envenom"] = &RogueAiObjectContextInternal::envenom;
         creators["tricks of the trade on dps"] = &RogueAiObjectContextInternal::tricks_of_the_trade_on_dps;
@@ -147,6 +149,7 @@ private:
     static Action* mutilate(PlayerbotAI* botAI) { return new CastMutilateAction(botAI); }
     static Action* sinister_strike(PlayerbotAI* botAI) { return new CastSinisterStrikeAction(botAI); }
     static Action* gouge(PlayerbotAI* botAI) { return new CastGougeAction(botAI); }
+    static Action* gouge_on_cc(PlayerbotAI* botAI) { return new CastGougeCcAction(botAI); }
     static Action* kidney_shot(PlayerbotAI* botAI) { return new CastKidneyShotAction(botAI); }
     static Action* kidney_shot_on_snare_target(PlayerbotAI* botAI) { return new CastKidneyShotReliefAction(botAI); }
     static Action* rupture(PlayerbotAI* botAI) { return new CastRuptureAction(botAI); }
@@ -167,6 +170,7 @@ private:
     static Action* garrote(PlayerbotAI* botAI) { return new CastGarroteAction(botAI); }
     static Action* cheap_shot(PlayerbotAI* botAI) { return new CastCheapShotAction(botAI); }
     static Action* blind(PlayerbotAI* botAI) { return new CastBlindAction(botAI); }
+    static Action* blind_on_cc(PlayerbotAI* botAI) { return new CastBlindCcAction(botAI); }
     static Action* unstealth(PlayerbotAI* botAI) { return new UnstealthAction(botAI); }
     static Action* envenom(PlayerbotAI* botAI) { return new CastEnvenomAction(botAI); }
     static Action* tricks_of_the_trade_on_main_tank(PlayerbotAI* botAI)

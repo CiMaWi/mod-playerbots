@@ -126,44 +126,123 @@ void CheckTables()
     Check(weight(DIVINE_SHIELD) > weight(LAY_ON_HANDS) && weight(LAY_ON_HANDS) > weight(MEDALLION) &&
               weight(MEDALLION) > weight(KICK) && weight(45438) == weight(DIVINE_SHIELD),
           "the big ones weigh most");
+    Check(weight(DEEP_FREEZE) == 50 && weight(13809) == 20 && weight(55694) == 80 && weight(46968) == 50,
+          "a short hard control weighs more than a snare");
+
+    // One clock to keep: the medallion of the one it fights before another's shield, a kick for a caster
+    constexpr std::uint32_t now = 5000;
+    auto const kept = [](std::uint32_t first, std::uint32_t second, Watcher const& watcher)
+    {
+        Memory memory;
+        NoteTool(Touch(memory, Enemy{1, Mage, Orc, 80}, now), ToolOf(first), now);
+        NoteTool(Touch(memory, Enemy{2, Rogue, Orc, 80}, now), ToolOf(second), now);
+        Forget(memory, Mind{1}, now + 1, watcher);
+        return Watched(*UseOf(Find(memory, 1, now), ToolOf(first)), now + 1) ? first : second;
+    };
+    Check(kept(45438, MEDALLION, Watcher{false, 2}) == MEDALLION && kept(45438, MEDALLION, Watcher{false, 1}) == 45438,
+          "the target's medallion before all, another's not");
+    Check(kept(12472, KICK, Watcher{true, 1}) == KICK && kept(12472, KICK, Watcher{false, 1}) == 12472,
+          "a caster watches the kick, a fighter the burst");
+    Check(kept(42292, 59752, Watcher{false, 1}) == 42292 && kept(59752, 42292, Watcher{false, 2}) == 42292,
+          "of equals the target's stays");
+}
+
+// Share in percent of 20,000 even draws for which `holds` is true
+template <class HoldsFn>
+int ShareOf(HoldsFn const& holds)
+{
+    std::mt19937 random(11);
+    int count = 0;
+    for (int i = 0; i < 20000; ++i)
+        count += holds(Draws{static_cast<std::uint32_t>(random()), static_cast<std::uint32_t>(random()),
+                             static_cast<std::uint32_t>(random())});
+    return (count + 100) / 200;
+}
+
+void CheckError()
+{
+    ToolRow const& shield = TOOLS[ToolOf(DIVINE_SHIELD)];
+    ToolRow const& kick = TOOLS[ToolOf(KICK)];
+    Mind const weak = MindOf(1);
+    Mind const best = MindOf(99);
+    Mind const middle{3, 0, 20};  // the error of a use alone
+
+    auto const within = [&](Mind const& mind, int pct)
+    { return ShareOf([&](Draws const& draws) { return std::abs(OffPct(mind, shield, draws, false)) <= pct; }); };
+    Check(std::abs(within(middle, 20) - 69) <= 3 && std::abs(within(middle, 40) - 96) <= 2 && within(middle, 50) == 100,
+          "the error of a use is a bell, cut at its end");
+    Check(within(best, 12) >= 65 && within(weak, 32) >= 60 && within(weak, 12) <= 35,
+          "the weak err more than the best");
+
+    // the bot's own error: with it alone, all uses are wrong the same way
+    Mind const biased{3, 0, 0, 25};
+    Check(OffPct(biased, shield, Draws{1, 0xFFFFFFFFu, 3}, false) ==
+                  OffPct(biased, shield, Draws{9, 0xFFFFFFFFu, 4}, false) &&
+              OffPct(biased, shield, Draws{1, 0xFFFFFFFFu, 3}, false) > 50 &&
+              OffPct(biased, shield, Draws{1, 0, 3}, false) < -50,
+          "a bot's lasting error is the same for every use");
+
+    // late, by seconds and not by a share, and more under load; a short clock by no more than a quarter
+    Mind const late{3, 0, 0, 0, 3, 10};
+    Draws const even{0x7F7F8080u, 0x7F7F8080u, 1};
+    Check(OffPct(late, shield, even, false) == -1 && OffPct(late, shield, even, true) == -3 &&
+              OffPct(late, kick, even, true) == -20 && OffPct(late, TOOLS[ToolOf(LAY_ON_HANDS)], even, true) == -1,
+          "a loaded bot notes it late");
+    Check(OffPct(MindOf(0), shield, Draws{0, 0, 0}, true) == 0 && KeepOf(MindOf(0), 0) == 0,
+          "full ability is never wrong");
+    bool bounded = true;
+    for (std::uint32_t end : {0u, 0xFFFFFFFFu})
+        for (ToolRow const& row : TOOLS)
+        {
+            int const off = OffPct(weak, row, Draws{end, end, end}, true);
+            bounded = bounded && off >= -LATE_MOST_PCT && off <= EARLY_MOST_PCT;
+        }
+    Check(bounded, "no clock is negative or more than twice as long");
+
+    // half of the uses are gone after the half-life, a quarter left after two
+    auto const kept = [](Mind const& mind, std::uint32_t seconds)
+    { return ShareOf([&](Draws const& draws) { return KeepOf(mind, draws.keep) * KEEP_UNIT_MS > seconds * MS; }); };
+    Check(std::abs(kept(weak, 300) - 50) <= 2 && std::abs(kept(weak, 600) - 25) <= 2 &&
+              std::abs(kept(weak, 30) - 93) <= 2,
+          "half of the uses last a half-life");
+    Check(kept(best, 300) >= 91 && KeepOf(best, 0) * KEEP_UNIT_MS == KEEP_USE_MS && KeepOf(weak, 0xFFFFFFFFu) == 1,
+          "the best seldom forget");
 }
 
 void CheckMind()
 {
     Mind last = MindOf(1);
-    Check(last.clocks == 1 && last.rememberMs < REMEMBER_WORST_MS + MS && last.errorPct >= 29,
+    Check(last.clocks == 1 && last.halfLifeS == 300 && last.errorPct == 20 && last.lastingPct == 25 && !last.vague,
           "the weakest watches one");
     bool rises = true;
     for (std::uint8_t ability = 2; ability <= 99; ++ability)
     {
         Mind const mind = MindOf(ability);
-        rises =
-            rises && mind.clocks >= last.clocks && mind.rememberMs >= last.rememberMs && mind.errorPct <= last.errorPct;
+        rises = rises && mind.clocks >= last.clocks && mind.halfLifeS >= last.halfLifeS &&
+                mind.errorPct <= last.errorPct && mind.lastingPct <= last.lastingPct && mind.lateS <= last.lateS &&
+                mind.lateLoadedS <= last.lateLoadedS && mind.vague >= last.vague;
         last = mind;
     }
     Check(rises, "a higher ability keeps no less");
-    Check(last.clocks == CLOCKS_BEST && last.rememberMs <= REMEMBER_BEST_MS && last.errorPct == ERROR_BEST_PCT,
-          "the best watches many, not all");
-    Check(MindOf(0).errorPct == 0 && MindOf(0).rememberMs == KEEP_USE_MS && OffPct(MindOf(0), 12345) == 0,
-          "full ability is never wrong");
-
-    bool within = true;
-    int early = 0;
-    int late = 0;
-    Mind const weak = MindOf(1);
-    for (std::uint32_t draw = 0; draw < 1000; ++draw)
+    Check(last.clocks == 6 && last.halfLifeS == 2700 && last.errorPct == 12 && !last.lastingPct && !last.lateS &&
+              last.lateLoadedS == 2 && last.vague && MindOf(50).clocks == 3 && MindOf(25).halfLifeS == 450,
+          "the best watches a handful, not all");
+    auto const errs = [](std::uint8_t ability, int error, int lasting, int late, int loaded)
     {
-        int const off = OffPct(weak, draw);
-        within = within && std::abs(off) <= weak.errorPct;
-        early += off > 0;
-        late += off < 0;
-    }
-    Check(within && std::abs(early - late) < 50, "the error is even on both sides");
+        Mind const mind = MindOf(ability);
+        return mind.errorPct == error && mind.lastingPct == lasting && mind.lateS == late && mind.lateLoadedS == loaded;
+    };
+    Check(errs(1, 20, 25, 3, 10) && errs(25, 19, 18, 3, 9) && errs(50, 18, 10, 2, 7) && errs(75, 15, 0, 0, 4) &&
+              errs(99, 12, 0, 0, 2) && MindOf(75).clocks == 4 && MindOf(75).vague && !MindOf(74).vague,
+          "the numbers of the table");
+    Check(!MindOf(0).errorPct && !MindOf(0).halfLifeS && MindOf(0).clocks >= USES_MAX * RECORDS_MAX,
+          "full ability forgets nothing");
 
     // without the time limit, the number alone
+    auto const forget = [](Memory& memory, Mind const& mind, std::uint32_t nowMs) { Forget(memory, mind, nowMs); };
     for (std::size_t clocks : {1, 3, 7, 14})
-        Check(KeepsTheWeighty(Mind{clocks, KEEP_USE_MS, 0}, Forget), "keeps the weightiest " + std::to_string(clocks));
-    Check(!KeepsTheWeighty(Mind{3, KEEP_USE_MS, 0}, ForgetOldest), "the wrong rule is caught");
+        Check(KeepsTheWeighty(Mind{clocks}, forget), "keeps the weightiest " + std::to_string(clocks));
+    Check(!KeepsTheWeighty(Mind{3}, ForgetOldest), "the wrong rule is caught");
 }
 
 void CheckTime()
@@ -174,14 +253,52 @@ void CheckTime()
     NoteTool(Touch(memory, paladin, start), ToolOf(DIVINE_SHIELD), start);
     Memory full = memory;
     Mind const weak = MindOf(1);
-    Forget(memory, weak, start + weak.rememberMs - 1);
-    Check(WeightsWatched(memory, start + weak.rememberMs - 1).size() == 1, "remembered until its time");
-    Forget(memory, weak, start + weak.rememberMs);
-    Check(WeightsWatched(memory, start + weak.rememberMs).empty() &&
-              memory.records.front().known.test(ToolOf(DIVINE_SHIELD)),
+    NoteTool(Touch(memory, paladin, start), ToolOf(DIVINE_SHIELD), start, Kept{0, 9});
+    std::uint32_t const until = start + 9 * KEEP_UNIT_MS;
+    Forget(memory, weak, until - 1);
+    Check(WeightsWatched(memory, until - 1).size() == 1, "remembered until its time");
+    Forget(memory, weak, until);
+    Check(WeightsWatched(memory, until).empty() && memory.records.front().known.test(ToolOf(DIVINE_SHIELD)),
           "then forgotten, but known");
     Forget(full, MindOf(0), start + 250 * MS);
     Check(WeightsWatched(full, start + 250 * MS).size() == 1, "full ability forgets nothing");
+
+    // No room for a clock: the practised know that there was a use, the others take the tool for ready
+    auto const chance = [&](Mind const& mind, std::uint32_t atMs)
+    {
+        Memory two;
+        NoteTool(Touch(two, paladin, start), ToolOf(DIVINE_SHIELD), start);
+        NoteTool(Touch(two, paladin, start), ToolOf(LAY_ON_HANDS), start);
+        Forget(two, mind, start + 1);
+        Record const* const record = Find(two, 1, start + 1);
+        return Foresee(paladin, Look{}, record, Ask{BigHeal}, NONE_UNDER, Expects{}, atMs).chance;
+    };
+    Mind practised{1};
+    practised.vague = true;
+    Check(chance(Mind{1}, start + 2) == Chance::Ready, "without room it is ready again");
+    Check(chance(practised, start + 2) == Chance::MayBe && chance(practised, start + 1200 * MS) == Chance::Ready,
+          "the practised eye says maybe until the clock is over");
+
+    // A vague use ends like any other: with its time, with a reset, and from the end of what it gave
+    auto const vague = [&](std::uint8_t playerClass, std::uint32_t spell)
+    {
+        Record record;
+        record.enemy = Enemy{1, playerClass, Human, 80};
+        NoteTool(record, ToolOf(spell), start, Kept{0, 3});
+        record.uses.front().state = UseState::Vague;
+        return record;
+    };
+    Memory aged;
+    Touch(aged, paladin, start) = vague(Paladin, DIVINE_SHIELD);
+    Forget(aged, practised, start + 3 * KEEP_UNIT_MS);
+    Check(UseOf(Find(aged, 1, start), ToolOf(DIVINE_SHIELD))->state == UseState::Forgotten,
+          "a vague use is forgotten too");
+    Record mage = vague(Mage, 45438);
+    NoteTool(mage, ToolOf(11958), start + 5);
+    Check(UseOf(&mage, ToolOf(45438))->state == UseState::Reset, "a reset clears a vague use");
+    Record swift = vague(Druid, 17116);
+    NoteEnd(swift, ToolOf(17116), start + 5000);
+    Check(UseOf(&swift, ToolOf(17116))->atMs == start + 5000, "a vague clock too starts when the effect ends");
 }
 
 void CheckForesight()
@@ -215,7 +332,7 @@ void CheckForesight()
     // early and late by the error, and the picture's other answers agree with it
     for (int off : {-30, 30})
     {
-        NoteTool(record, shield, now, static_cast<std::int8_t>(off));
+        NoteTool(record, shield, now, Kept{static_cast<std::int8_t>(off)});
         std::uint32_t const back = now + row.longestS * MS / 100 * static_cast<std::uint32_t>(100 - off);
         Check(chance(&record, Immunity, back - 1, paladin, all).chance != Chance::Ready &&
                   chance(&record, Immunity, back, paladin, all).chance == Chance::Ready,
@@ -321,6 +438,32 @@ void CheckStates()
     Check(Foresee(rogue, Look{}, &record, Ask{Defence}, NONE_UNDER, Expects{}, now + 1).chance == Chance::Ready,
           "and ready");
 
+    // Kick, which Preparation clears with a glyph alone; what a shown aura forbids; what an arena refuses
+    auto const foresees = [&](Enemy const& enemy, Record const* of, Ask const& ask, std::uint32_t nowMs)
+    { return Foresee(enemy, Look{}, of, ask, NONE_UNDER, Expects{}, nowMs); };
+    NoteTool(record, ToolOf(1766), now);
+    NoteTool(record, ToolOf(14185), now);
+    Check(foresees(rogue, &record, Ask{Interrupt}, now + 1).chance == Chance::MayBe, "Kick may be back");
+    Enemy paladin{8, Paladin, Human, 80};
+    Record& holy = Touch(memory, paladin, now);
+    NoteShut(holy, FORBEARANCE, 120 * MS, now);
+    Foresight const shut = foresees(paladin, &holy, Ask{Immunity}, now + 20 * MS);
+    Check(shut.chance == Chance::Spent && shut.earliestMs == 100 * MS && shut.latestMs == 100 * MS,
+          "Forbearance rules the shield out for its time");
+    NoteTool(holy, ToolOf(642), now, Kept{30});
+    Check(foresees(paladin, &holy, Ask{BigHeal | Immunity, 0, Whom::Itself}, now + 1).chance == Chance::Spent,
+          "and Lay on Hands on itself");
+    Check(foresees(paladin, &holy, Ask{BigHeal | Immunity}, now + 1).chance == Chance::Ready, "but not on a mate");
+    paladin.arena = true;
+    Check(foresees(paladin, &holy, Ask{BigHeal}, now + 1).chance == Chance::None, "nor in an arena at all");
+    // expected, never seen, but the Will of the Forsaken holds it back
+    Enemy const undead{9, Warlock, Undead, 80};
+    Record& willed = Touch(memory, undead, now);
+    NoteTool(willed, ToolOf(7744), now);
+    Check(foresees(undead, &willed, Ask{BreakControl}, now + 1).chance == Chance::Spent &&
+              foresees(undead, &willed, Ask{BreakControl}, now + 45 * MS).chance == Chance::Expected,
+          "the expected medallion after the Will");
+
     NoteTool(record, ToolOf(5277), now);
     Forget(memory, Mind{0, KEEP_USE_MS, 0}, now + 1);
     Use const* const use = UseOf(&record, ToolOf(5277));
@@ -333,6 +476,7 @@ void CheckStates()
 int main()
 {
     CheckTables();
+    CheckError();
     CheckMind();
     CheckTime();
     CheckForesight();

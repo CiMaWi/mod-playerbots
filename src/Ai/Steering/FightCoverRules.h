@@ -28,8 +28,9 @@
 //
 // A floor (Build) is a lattice of points with its joins; WalkFrom measures the walk to each. A sweep (Begin, Next,
 // Answer; Advance does all three) finds which of them the enemy sees with few rays: sectors as the enemy sees them,
-// halved from the far end. It believes that an obstacle hides all behind it, so Exit and Best ask a ray of the very
-// cell they answer. Distances and radii are centre distances in yards, a walk's length counts the height.
+// halved from the far end, those of a higher enemy in slices. It believes that an obstacle hides all behind it, so Exit
+// and Best ask a ray of the very cell they answer. Distances and radii are centre distances in yards, a walk's length
+// counts the height.
 //
 // Choices the design leaves open:
 // - A diagonal join needs a side cell joined to both its ends. The mesh stands 0.53 yd off each side of a wall, so a
@@ -61,6 +62,10 @@ constexpr float JOIN_SLOPE = 1.2f;  // two cells join up to this many yards of h
 constexpr float SEARCH_WALK_YARDS = 14.0f;
 constexpr float STAND_WALK_YARDS = 8.0f;
 constexpr float SECTOR_YARDS = 1.5f;  // at the bot
+// An enemy so much higher than the bot sees the ground behind a shadow again: its sectors are cut into slices so deep
+constexpr float ABOVE_YARDS = 3.0f;
+constexpr float SLICE_YARDS = 5.0f;
+constexpr std::size_t SLICES_MAX = 64;
 constexpr std::size_t EDGE_RAYS = 12;
 constexpr float DEPTH_YARDS = 2.0f;
 constexpr float CORNER_RADIUS = 0.25f;
@@ -68,13 +73,16 @@ constexpr std::array<float, 2> AIM_PAST{1.0f, 0.5f};  // yards past a corner, th
 constexpr float LEFT_YARDS = 2.0f;
 constexpr float EXIT_FAR_YARDS = 14.0f;
 constexpr std::uint32_t SWEEP_MS = 1600;
+constexpr std::uint32_t SOLVE_MS =
+    400;  // its stands are solved within so long of a sweep's end: a step with all rays free
 constexpr float SWEEP_MOVED_YARDS = 2.0f;
 constexpr std::uint32_t CHECK_MS = 500;
 constexpr std::size_t RAYS_STEP = 12;
 constexpr std::size_t TRIES_MAX = 4;
 constexpr std::size_t GROUND_MAX = 12;
 constexpr std::size_t WAY_CORNERS = 4;
-// With a longer walk a sweep takes more than SWEEP_MS (28 yd: 2.0 s on average), so a new one waits for its stands
+// With a longer walk a sweep takes more than SWEEP_MS (28 yd: 2.0 s on average), as with a higher enemy (2.3 s), so a
+// new one waits for its stands (Outlasts)
 constexpr float SOLVE_FIRST_YARDS = 20.0f;
 constexpr float WAY_SIGHT_YARDS = 3.0f;  // a stand's way is asked for its anchor's sight this far apart
 constexpr std::size_t WAY_RAYS = 3;      // kept for the way of a stand that waits
@@ -108,6 +116,7 @@ enum class Mutant : std::uint8_t
     ThroughShut,       // 1: ways cross shut ground
     TrustsSweep,       // 13: an answered place was not asked itself
     SweepsNearFirst,   // 14: a sector is judged by its nearest cell
+    SweepsWhole,       // 14: a sector is not cut, though the enemy stands higher
     RaysUnbounded,     // 16: a step asks every sector
     ShutByChaser,      // 19: an enemy as fast as the bot shuts the ground round it
     ForgetsPace,       // 19: a slower one counts its reach only
@@ -643,7 +652,10 @@ inline void WalkFrom(Floor const& floor, Cell bot, std::span<Circle const> shut,
 
 // ---- The sweep ----
 
-inline void Begin(Sweep& sweep, Floor const& floor, Walks const& walks, std::uint64_t enemy, Point at, float z)
+// `slices`: whether the sectors of a higher enemy are cut; it takes some three times the rays, too long for a cast's
+// sweep
+inline void Begin(Sweep& sweep, Floor const& floor, Walks const& walks, std::uint64_t enemy, Point at, float z,
+                  bool slices = true)
 {
     std::size_t const n = floor.cells.size();
     sweep.enemy = enemy;
@@ -659,6 +671,10 @@ inline void Begin(Sweep& sweep, Floor const& floor, Walks const& walks, std::uin
 
     float const apart = std::max(CELL_YARDS, Apart(at, Flat(walks.bot)));
     std::size_t const count = static_cast<std::size_t>(SteeringRules::TWO_PI * apart / SECTOR_YARDS);
+    bool sliced = slices && z - walks.bot.z >= ABOVE_YARDS;
+#ifndef FIGHT_COVER_RIGHT
+    sliced = sliced && !Wrong(Mutant::SweepsWhole);
+#endif
     std::vector<std::pair<std::uint32_t, float>> keys(n);
     for (std::size_t c = 0; c < n; ++c)
     {
@@ -667,7 +683,9 @@ inline void Begin(Sweep& sweep, Floor const& floor, Walks const& walks, std::uin
         Point const to = SteeringRules::Sub(Flat(floor.cells[c]), at);
         float const turn = (std::atan2(to.y, to.x) + FightPlaceRules::PI) / SteeringRules::TWO_PI;
         std::size_t const sector = std::min(count - 1, static_cast<std::size_t>(turn * static_cast<float>(count)));
-        keys[c] = {static_cast<std::uint32_t>(sector), SteeringRules::Length(to)};
+        float const yards = SteeringRules::Length(to);
+        std::size_t const slice = sliced ? static_cast<std::size_t>(yards / SLICE_YARDS) : 0;
+        keys[c] = {static_cast<std::uint32_t>(sector * SLICES_MAX + std::min(slice, SLICES_MAX - 1)), yards};
         sweep.order.push_back(static_cast<std::uint16_t>(c));
     }
     std::sort(sweep.order.begin(), sweep.order.end(),
@@ -681,6 +699,12 @@ inline void Begin(Sweep& sweep, Floor const& floor, Walks const& walks, std::uin
         sweep.sectorOf[sweep.order[i]] = static_cast<std::uint16_t>(sweep.sectors.size() - 1);
     }
     sweep.halved = sweep.done = sweep.sectors.empty();
+}
+
+// A sweep that leaves no time to solve its stands before the next is due: made anew then it would never give them
+inline bool Outlasts(Sweep const& sweep, std::uint32_t beganMs)
+{
+    return sweep.done && sweep.doneMs - beganMs + SOLVE_MS >= SWEEP_MS;
 }
 
 // The place in its order a sector asks next: its farthest cell first, then the middle of what is open
@@ -1260,7 +1284,7 @@ inline float KeepOffCost(Point at, std::span<Threat const> threats)
         if (melee)
             cost += KEEP_OFF_MELEE_WEIGHT * std::max(0.0f, KEEP_OFF_MELEE_YARDS - yards);
         else if (yards < KEEP_OFF_YARDS)
-            cost += KEEP_OFF_WEIGHT * (KEEP_OFF_YARDS - std::max(yards, KEEP_OFF_NEAR_YARDS)) +
+            cost += KEEP_OFF_WEIGHT * std::max(0.0f, KEEP_OFF_YARDS - std::max(yards, KEEP_OFF_NEAR_YARDS)) +
                     (yards < KEEP_OFF_NEAR_YARDS ? KEEP_OFF_NEAR_COST : 0.0f);
     }
     return cost;

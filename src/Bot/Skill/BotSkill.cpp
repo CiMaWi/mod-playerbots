@@ -6,9 +6,13 @@
 
 #include "BotSkill.h"
 
+#include <algorithm>
+
+#include "Action.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "WorldLog.h"
 
 BotSkill::BotSkill(PlayerbotAI* botAI, Player* bot) : botAI(botAI), bot(bot) {}
 
@@ -23,7 +27,16 @@ void BotSkill::SetSkill(uint8 skill, uint8 firstRoll)
     profile = ComputeBotSkillProfile(config.Skill, config.SkillAttributes, config.SkillGate, config.Tactics.Settings,
                                      config.NaturalReaction, skill, firstRoll, guid);
     // Its answers are the bot's own draws: copies of one template must not press in the same tick
-    reactions.SetSkill(profile, bot ? bot->GetGUID().GetCounter() : 0);
+    uint64 const own = bot ? bot->GetGUID().GetCounter() : 0;
+    reactions.SetSkill(profile, own);
+    uint8 const speed = skill == 0 ? 0 : profile.attributes.Get(BotAttribute::Speed);
+    hesitation = Pace::ComputeHesitation(own, speed, config.SkillGate.CurveExponent);
+    pace = Pace::State();
+    Pace::BeginFight(pace, getMSTime());
+    // The lines stay: they are the role's and the test's (ReadOverlooks)
+    Overlook::SetMind(overlook,
+                      Overlook::ComputeMind(own, skill == 0 ? 0 : profile.attributes.Get(BotAttribute::Wisdom),
+                                            config.SkillGate.CurveExponent));
 }
 
 bool BotSkill::Full() const
@@ -55,21 +68,75 @@ bool BotSkill::Uses(Choice const& choice, uint64 occasion) const
     return ChoiceAnswer(choice, asker, context, Full(), occasion);
 }
 
+void BotSkill::BeginFight(uint32 nowMs)
+{
+    Pace::BeginFight(pace, nowMs);
+    Overlook::BeginFight(overlook, nowMs);
+    ReadOverlooks();
+}
+
+SkillReaction::Load BotSkill::ReadLoad() const
+{
+    uint32 players = 0;
+    uint32 creatures = 0;
+    for (Unit const* const attacker : bot->getAttackers())
+    {
+        if (attacker->IsPlayer())
+            ++players;
+        else if (!attacker->IsControlledByPlayer())
+            ++creatures;  // an enemy player's pet comes with him
+    }
+
+    SkillReaction::Load load;
+    load.Enemies = static_cast<uint8>(
+        std::min(Overlook::EnemiesThatWeigh(players, creatures, PlayerbotAI::IsTank(bot, true)), 255u));
+    load.HealthPct = static_cast<uint8>(std::min(bot->GetHealthPct(), 100.0f));
+    load.LostControl = bot->HasUnitState(UNIT_STATE_LOST_CONTROL);
+    load.OpenEvents = static_cast<uint8>(SkillReaction::OpenEvents(reactions.GetRing(), getMSTime()));
+    return load;
+}
+
+void BotSkill::ReadOverlooks()
+{
+    Overlook::Read(overlook, botAI, PlayerbotAI::IsHeal(bot, true), PlayerbotAI::IsTank(bot, true));
+}
+
+bool BotSkill::Overlooks(Overlook::Kind kind, Overlook::Occasion& occasion, bool up, std::string_view what, uint32 ref)
+{
+    if (CanOverlook(kind))
+    {
+        uint32 const nowMs = getMSTime();
+        if (occasion.Begins(up, overlook.Fight, nowMs) && !Full())
+        {
+            uint32 burdens = 0;
+            auto const read = [&] { return burdens = Pace::BurdensOf(ReadLoad()); };
+            if (uint32 const lastsMs = Overlook::ComesUp(overlook, kind, read, nowMs))
+                WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Overlook,
+                                   Overlook::KIND_WORDS[static_cast<std::size_t>(kind)], what, lastsMs / 1000.0f,
+                                   {{"wisdom", static_cast<float>(GetAttribute(BotAttribute::Wisdom))},
+                                    {"load", static_cast<float>(burdens)}},
+                                   ref);
+        }
+    }
+
+    return Overlooks(kind);
+}
+
+void BotSkill::NoticeUnseen()
+{
+    for (auto const& [kind, action] : unseen)
+    {
+        // What a test forces is never noticed
+        if (!CanOverlook(kind) || !action->isPossible() || !action->isUseful())
+            continue;
+
+        Overlook::Notice(overlook, kind, getMSTime());
+        noticed = true;
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Overlook, "noticed", action->getName(), 0.0f);
+        return;
+    }
+}
+
 bool BotSkill::PveFullAbility() const { return sPlayerbotAIConfig.Skill.FullAbilityInPvE && !botAI->IsPvpFight(); }
 
-float BotSkill::GetEffectiveSkillReactFactor(bool stretchOff) const
-{
-    // In the natural cadence's contexts the reaction carries the skill, unless Natural.Cadence.SkillStretch keeps the
-    // stretch (G6d-a)
-    if (profile.reactFactor == 1.0f || !sPlayerbotAIConfig.Skill.ReactActive ||
-        !SkillStretchApplies(stretchOff, sPlayerbotAIConfig.NaturalCadence.SkillStretch))
-        return 1.0f;
-    if (PveFullAbility())
-        return 1.0f;
-    return profile.reactFactor;
-}
-
-uint32 BotSkill::GetCheckStaggerMs() const
-{
-    return CheckStaggerMs(bot->GetGUID().GetCounter(), botAI->checkStaggerMs);
-}
+uint32 BotSkill::GetCheckStaggerMs() const { return CheckStaggerMs(bot->GetGUID().GetCounter()); }

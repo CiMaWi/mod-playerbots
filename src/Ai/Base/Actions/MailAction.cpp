@@ -11,7 +11,7 @@
 #include "ChatHelper.h"
 #include "Event.h"
 #include "Mail.h"
-#include "MailVisit.h"
+#include "MailPackets.h"
 #include "Playerbots.h"
 #include "Timer.h"
 
@@ -100,27 +100,20 @@ public:
             botAI->TellMaster(out.str());
 
             BankMail::QueueTakeMoney(bot, mailbox, mail->messageID);
-            RemoveMail(bot, mail->messageID, mailbox);
         }
-        else if (!mail->items.empty())
+
+        // No delete after the takes: they run later on the world thread and can be refused (no room, a unique item),
+        // and a deleted mail takes what is left in it along
+        for (MailItemInfo const& info : mail->items)
         {
-            std::vector<uint32> guids;
-            for (MailItemInfoVec::iterator i = mail->items.begin(); i != mail->items.end(); ++i)
-                if (sObjectMgr->GetItemTemplate(i->item_template))
-                    guids.push_back(i->item_guid);
+            Item* const item = bot->GetMItem(info.item_guid);
+            if (!item)
+                continue;
 
-            for (std::vector<uint32>::iterator i = guids.begin(); i != guids.end(); ++i)
-            {
-                Item* item = bot->GetMItem(*i);
-
-                std::ostringstream out;
-                out << mail->subject << ", " << ChatHelper::FormatItem(item->GetTemplate()) << "|cff00ff00 processed";
-
-                BankMail::QueueTakeItem(bot, mailbox, mail->messageID, *i);
-                botAI->TellMaster(out.str());
-            }
-
-            RemoveMail(bot, mail->messageID, mailbox);
+            std::ostringstream out;
+            out << mail->subject << ", " << ChatHelper::FormatItem(item->GetTemplate()) << "|cff00ff00 processed";
+            BankMail::QueueTakeItem(bot, mailbox, mail->messageID, info.item_guid);
+            botAI->TellMaster(out.str());
         }
 
         return true;
@@ -213,14 +206,9 @@ std::map<uint32, Mail*> filterList(std::vector<Mail*> src, std::string const fil
         if (ss.size() > 1 && !ss[1].empty())
             to = atoi(ss[1].c_str()) - 1;
 
-        if (from < 0)
-            from = 0;
-
-        if (from > static_cast<int32>(src.size()) - 1)
-            from = static_cast<int32>(src.size()) - 1;
-
-        if (to < 0)
-            to = 0;
+        // A word or a number outside the list names no mail
+        if (from < 0 || to < 0)
+            return result;
 
         if (to > static_cast<int32>(src.size()) - 1)
             to = static_cast<int32>(src.size()) - 1;
@@ -236,11 +224,8 @@ std::map<uint32, Mail*> filterList(std::vector<Mail*> src, std::string const fil
     {
         int32 idx = atoi(i->c_str()) - 1;
 
-        if (idx < 0)
-            idx = 0;
-
-        if (idx > static_cast<int32>(src.size()) - 1)
-            idx = static_cast<int32>(src.size()) - 1;
+        if (idx < 0 || idx >= static_cast<int32>(src.size()))
+            continue;
 
         result[static_cast<uint32>(idx)] = src[idx];
     }

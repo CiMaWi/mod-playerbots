@@ -19,6 +19,7 @@
 #include "SpellInfo.h"
 #include "SurvivalWatch.h"
 #include "TeamRead.h"
+#include "Timer.h"
 #include "TrinketStrategy.h"
 
 static_assert(PVPTEST_NOTICE_CATEGORY_COUNT == SkillNoticeCounters::Categories,
@@ -167,8 +168,9 @@ void PlayerbotAI::CountPvpTestReceivedCc(uint32 drGroup)
 
 namespace
 {
-// The cost of the counting (M9 review): the actions that went through BeginExecutedCount and the time of the name
-// lookup, which is timed in one call out of CountSampleEvery per thread (so the other calls pay no atomic and no clock)
+// The cost of the counting (M9 review): the actions that went through BeginExecutedCount and the time of the lookup of
+// what each answers, which is timed in one call out of CountSampleEvery per thread (so the other calls pay no atomic
+// and no clock)
 constexpr uint32 CountSampleEvery = 8;
 std::atomic<uint64> countingCalls{0};
 std::atomic<uint64> countingSamples{0};
@@ -187,7 +189,7 @@ uint8 PlayerbotAI::BeginExecutedCount(Action* action, ObjectGuid& previousTarget
     if (++tick % CountSampleEvery == 0)
     {
         auto const start = std::chrono::steady_clock::now();
-        category = SkillNoticeCategoryOf(action->getName());
+        category = SkillAnswers::Of(this, action).Category;
         auto const elapsed = std::chrono::steady_clock::now() - start;
         countingCalls.fetch_add(CountSampleEvery, std::memory_order_relaxed);
         countingSamples.fetch_add(1, std::memory_order_relaxed);
@@ -196,10 +198,11 @@ uint8 PlayerbotAI::BeginExecutedCount(Action* action, ObjectGuid& previousTarget
             std::memory_order_relaxed);
     }
     else
-        category = SkillNoticeCategoryOf(action->getName());
+        category = SkillAnswers::Of(this, action).Category;
 
-    // A movement (avoid aoe) is a reaction only, with no executed count
-    if (category == SkillNoticeCategory::None || category == SkillNoticeCategory::Movement)
+    // A movement (avoid aoe) and a heal are a reaction only, with no executed count
+    if (category == SkillNoticeCategory::None || category == SkillNoticeCategory::Movement ||
+        category == SkillNoticeCategory::Heal)
         return 0;
 
     if (category == SkillNoticeCategory::TargetSwitch)
@@ -235,4 +238,5 @@ void PvpTestTick(PlayerbotAI* botAI)
 {
     SurvivalWatch::Tick(botAI);
     TeamRead::Tick(botAI);
+    botAI->GetTactics().SampleCounts(getMSTime());
 }

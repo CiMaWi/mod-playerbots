@@ -11,6 +11,7 @@
 #include "ArenaFocusConfig.h"
 #include "ArenaInterrupt.h"
 #include "ArenaInterruptSpells.h"
+#include "CastWatch.h"
 #include "FocusTargetState.h"
 #include "GroupClaimsBot.h"
 #include "PlayerbotAIConfig.h"
@@ -25,15 +26,20 @@ Unit* InterruptPickValue::Calculate()
 }
 
 // CF.125 (4): the tool's one pick when it is another unit than the bot's target; the Interrupt tactic's decision still
-// gates it where the tactic is on (CF.97)
+// gates it where the tactic is on (CF.97). Without one the unit whose cast is gone and whose press still goes out
 Unit* EnemyHealerTargetValue::Calculate()
 {
     // CF.129: a bot that knows the Interrupt tactic here takes the tactic's own choice (G5b), as before CF.125
     if (TacticHooks::OwnsInterruptTarget(botAI))
         return BestInterruptTarget(qualifier);
 
-    Unit* const pick = botAI->GetAiObjectContext()->GetValue<Unit*>("interrupt pick", qualifier)->Get();
-    if (!pick || pick == botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get())
+    AiObjectContext* const context = botAI->GetAiObjectContext();
+    Unit* const target = context->GetValue<Unit*>("current target")->Get();
+    if (Unit* const late = CastWatch::LatePress(botAI, qualifier); late && late != target)
+        return late;
+
+    Unit* const pick = context->GetValue<Unit*>("interrupt pick", qualifier)->Get();
+    if (!pick || pick == target)
         return nullptr;
 
     if (!TacticHooks::AllowsInterrupt(botAI, pick))
@@ -50,7 +56,7 @@ Unit* EnemyHealerTargetValue::BestInterruptTarget(std::string const& spell)
     uint32 const toolId = botAI->GetAiObjectContext()->GetValue<uint32>("spell id", spell)->Get();
     uint32 const nowMs = getMSTime();
     InterruptConfig const& config = sPlayerbotAIConfig.TacticInterrupt;
-    if (static_cast<int32>(nowMs - bestUntilMs) >= 0)
+    if (!bestUntilMs || static_cast<int32>(nowMs - bestUntilMs) >= 0)
     {
         // At most TACTIC_FIGHT_ENEMIES_MAX units, every HealerCacheMs; the target's casts are the plain trigger's
         bestUntilMs = nowMs + std::max<uint32>(1, config.HealerCacheMs);

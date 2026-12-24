@@ -45,6 +45,7 @@ struct Field
     std::optional<Point> Lead;  // of our engines with a driver the one nearest to their gate
     std::optional<Point> Guns;  // of ours nearest to an enemy engine that stands before our keep
     bool TheirsIsOpen = false;
+    uint32_t TheirsOpenForMs = 0;
     bool OursIsOpen = false;
 };
 
@@ -61,7 +62,7 @@ struct Rules
     int WatchHands = 4;         // at our keep, once a gate is broken
     int Healers = 4;            // with those who go for the commander
     float BossShare = 0.4f;     // of the side, before their open gate, then it goes in
-    bool PlaceOnTheWay = true;  // while the side gathers there and no place near the way is ours, some take one first
+    bool PlaceOnTheWay = true;  // when that hangs and no place near the way is ours, some take one first
 };
 
 namespace Detail
@@ -187,8 +188,8 @@ private:
             return;
         }
 
-        int const small = Share(_rules.SupplyHands) + Share(_rules.AirHands) + Share(_rules.SecondHands);
-        int const most = std::max(_hands - small, 1);
+        int const helpers = Share(_rules.SupplyHands) + Share(_rules.AirHands) + Share(_rules.SecondHands);
+        int const most = std::max(_hands - helpers, 1);
         if (isOurs)
         {
             int const hands = std::max(Share(_rules.HoldHands), Foes(node.At) + 1);
@@ -339,7 +340,9 @@ private:
         int const inside = countNear(_field.TheirKeep.At, NEAR_GATE);
         int const gathered = countNear(_field.BeforeTheirGate, NEAR_GATE) + inside;
         bool const goesIn = gathered >= needed || 2 * inside >= needed;
-        if (!goesIn && _rules.PlaceOnTheWay)
+        // A side that sets off together is there sooner, and a detour would only cost it the start
+        constexpr uint32_t hangsAfterMs = 150 * 1000;
+        if (!goesIn && _rules.PlaceOnTheWay && _field.TheirsOpenForMs >= hangsAfterMs)
             TakePlaceOnTheWay();
 
         // The banner inside gives the graveyard there: then the dead come back beside their commander

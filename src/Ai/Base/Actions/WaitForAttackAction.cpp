@@ -150,7 +150,7 @@ bool SetWaitForAttackTimeAction::Execute(Event event)
         return false;
     }
 
-    if (!std::all_of(newTimeStr.begin(), newTimeStr.end(), ::isdigit))
+    if (newTimeStr.size() > 2 || !std::all_of(newTimeStr.begin(), newTimeStr.end(), ::isdigit))
     {
         std::string const text = PlayerbotTextMgr::instance().GetBotTextOrDefault(
             "wait_for_attack_invalid_time",

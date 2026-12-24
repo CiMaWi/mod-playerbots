@@ -48,7 +48,7 @@ struct Goal
     std::uint16_t homeRating{0};
     // NQ25: a training goal's trainer, the creature the journey was priced to (its spawn is `place`): the errand's
     // first stop
-    std::uint32_t trainerEntry{0};
+    std::uint32_t trainerEntry{0};  // the class trainer's creature, the rune trip's runeforge
     // NQ33: the copper the trip needs (a bag's offer price, the cheapest repair); 0 = none, gold never lifts its hold
     std::uint32_t price{0};
     // Groups and guilds WS3a, WS3b: an EliteQuest goal's request (EliteOffer): the members it lacks, the band's middle
@@ -132,6 +132,7 @@ constexpr char const* DUNGEON_QUESTS_REASON = "quests";
 constexpr char const* DUNGEON_GEAR_REASON = "gear";
 // LT1a: a grind or a kill circuit a bot in its first zone is not offered (FarTaste::InFirstZone)
 constexpr char const* FIRST_ZONE_REASON = "first_zone";
+constexpr char const* LEFT_AREA_REASON = "left_area";  // the bot gave its ground up because of a player (WP68)
 
 // <kind>:<target>, the target with its type where the kind does not say it (money:spot_7, move_zone:camp_21)
 inline std::string ChoiceWord(Goal const& option)
@@ -168,6 +169,15 @@ struct OfferAnswer
     OfferReasons reasons;  // the provider's; none where it was not asked (a refusal, no_way, a test's joins)
 };
 
+// A plan's answer to the guild's meeting (guilds WGU3b)
+struct MeetingAnswer
+{
+    std::uint32_t guild{0};
+    std::uint32_t start{0};
+    std::string word;                  // GuildRules::AttendanceWord, or what Add dropped the option for
+    std::optional<float> walkMinutes;  // the situation's
+};
+
 // Strength (SG6): a checkpoint's choice and the parts it read. The plan taken forgets the parts that read fine in the
 // bot's own memory too (GoalApply::TakePlan), the strength goal's end remembers the choice with these parts
 struct StrengthPlan
@@ -190,7 +200,8 @@ struct Ranked
     // A sick bot's plan whose best option passed the sick gate (NR3): the sickness rest yields to it
     // (GoalApply::OnFreshPlan)
     bool sickGoal{false};
-    std::vector<OfferAnswer> offerAnswers;  // one per offer of the situation, in its order
+    std::vector<OfferAnswer> offerAnswers;       // one per offer of the situation, in its order
+    std::optional<MeetingAnswer> meetingAnswer;  // none: nothing to decide now
     // Questing-4 QU37c: the best option of the bot's profession (Option::profession), kept beside the first RANK_KEEP,
     // and the bot's chance to take it as variation at a checkpoint (VariationChance); none: no draw
     std::optional<Option> variation;

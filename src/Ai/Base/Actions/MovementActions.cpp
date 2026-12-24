@@ -18,6 +18,7 @@
 #include "BattlegroundDS.h"
 #include "BotTactics.h"
 #include "BotTravel.h"
+#include "CheckMountStateAction.h"
 #include "Corpse.h"
 #include "Event.h"
 #include "EventLog.h"
@@ -38,6 +39,7 @@
 #include "NaturalTurn.h"
 #include "NewRpgInternal.h"
 #include "NewRpgStatusEnd.h"
+#include "NoWayRules.h"
 #include "ObjectDefines.h"
 #include "ObjectGuid.h"
 #include "PathGenerator.h"
@@ -48,6 +50,7 @@
 #include "Playerbots.h"
 #include "Position.h"
 #include "PositionValue.h"
+#include "PvpCover.h"
 #include "PvpTestCounters.h"
 #include "PvpValues.h"
 #include "Random.h"
@@ -57,7 +60,9 @@
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "Steering.h"
+#include "SteeringStore.h"
 #include "Timer.h"
+#include "TravelLegRules.h"
 #include "Tune.h"
 #include "Unit.h"
 #include "Vehicle.h"
@@ -80,6 +85,9 @@ void AskBoundedPath(PathGenerator& path, BotTravel& travel, ObjectGuid target, A
     if (told)
         toldTarget = target;
 }
+
+// The answers an approach walks
+constexpr int FIGHT_WAY = PATHFIND_NORMAL | PATHFIND_INCOMPLETE | PATHFIND_SHORTCUT;
 
 // SearchForBestPath's second and third searches (its probes above and below the point), by caller
 void CountSearchProbe(Acore::CornerPath::Caller caller)
@@ -763,6 +771,14 @@ bool MovementAction::MoveCounted(uint32 mapId, float x, float y, float z, MeshMo
     return moved;
 }
 
+bool MovementAction::FlyTo(uint32 mapId, float x, float y, float z)
+{
+    airLine = true;
+    bool const moved = MoveTo(mapId, x, y, z, false, false, false, true, MovementPriority::MOVEMENT_NORMAL, true);
+    airLine = false;
+    return moved;
+}
+
 bool MovementAction::MoveTo(WorldObject* target, float distance, MovementPriority priority)
 {
     if (!IsMovingAllowed(target))
@@ -904,8 +920,7 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
     PathGenerator path(bot);
     AskBoundedPath(path, botAI->GetTravel(), target->GetGUID(), Acore::CornerPath::Caller::FightApproach, tx, ty, tz);
     PathType type = path.GetPathType();
-    int typeOk = PATHFIND_NORMAL | PATHFIND_INCOMPLETE | PATHFIND_SHORTCUT;
-    if (!(type & typeOk))
+    if (!(type & FIGHT_WAY))
     {
         refusal = Refusal::Mesh;
         refusalDetail = type;
@@ -985,6 +1000,15 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
     }
 
     return moved;
+}
+
+bool MovementAction::FindsFightWay(Unit* target)
+{
+    PathGenerator path(bot);
+    AskBoundedPath(path, botAI->GetTravel(), target->GetGUID(), Acore::CornerPath::Caller::FightApproach,
+                   target->GetPositionX(), target->GetPositionY(), target->GetPositionZ());
+    PathType const type = path.GetPathType();
+    return NoWay::HasWay((type & FIGHT_WAY) != 0, (type & PATHFIND_FARFROMPOLY_START) != 0);
 }
 
 float MovementAction::GetFollowAngle()
@@ -1098,6 +1122,10 @@ void MovementAction::UpdateMovementState()
         const bool isSwimming = bot->HasUnitMovementFlag(MOVEMENTFLAG_SWIMMING);
         const bool isWaterWalking = bot->HasUnitMovementFlag(MOVEMENTFLAG_WATERWALKING);
         const bool hasGravityDisabled = bot->HasUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY);
+        // A follower flies when its leader does; a fly aura without a mount (an encounter's) lifts the bot where it is
+        const bool ownFlyer = !master && bot->HasIncreaseMountedFlightSpeedAura();
+        const TravelLegs::FlyFlag ownFlag =
+            TravelLegs::FlyFlagOf(isFlying, airLine, !bot->movespline->Finalized(), bot->GetPositionZ(), gZ);
         bool movementFlagsUpdated = false;
 
         // handle water (fragile logic do not alter without testing every detail, animation and transition)
@@ -1132,7 +1160,7 @@ void MovementAction::UpdateMovementState()
         }
 
         // handle flying
-        if (wantsFly && !isFlying && isMasterFlying)
+        if (wantsFly && !isFlying && (ownFlyer ? ownFlag == TravelLegs::FlyFlag::Set : isMasterFlying))
         {
             bot->AddUnitMovementFlag(MOVEMENTFLAG_CAN_FLY);
             bot->AddUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY);
@@ -1149,6 +1177,13 @@ void MovementAction::UpdateMovementState()
         else if (!isMasterFlying && isFlying && onGroundZ)
         {
             bot->RemoveUnitMovementFlag(MOVEMENTFLAG_CAN_FLY);
+            bot->RemoveUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY);
+            bot->RemoveUnitMovementFlag(MOVEMENTFLAG_FLYING);
+            movementFlagsUpdated = true;
+        }
+        else if (ownFlyer && ownFlag == TravelLegs::FlyFlag::Clear)
+        {
+            // CAN_FLY stays: the mount can lift off again
             bot->RemoveUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY);
             bot->RemoveUnitMovementFlag(MOVEMENTFLAG_FLYING);
             movementFlagsUpdated = true;
@@ -1502,7 +1537,6 @@ bool MovementAction::MoveFromGroup(float distance)
 {
     if (Group* group = bot->GetGroup())
     {
-        uint32 mapId = bot->GetMapId();
         float closestDist = FLT_MAX;
         float x = 0.0f;
         float y = 0.0f;
@@ -1511,7 +1545,7 @@ bool MovementAction::MoveFromGroup(float distance)
         for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
         {
             Player* player = gref->GetSource();
-            if (!player || player == bot || !player->IsAlive() || player->GetMapId() != mapId)
+            if (!player || player == bot || !ReachRule::InReach(bot, player) || !player->IsAlive())
                 continue;
             float dist = bot->GetDistance2d(player);
             if (closestDist > dist)
@@ -1758,6 +1792,8 @@ void MovementAction::DoMovePoint(Unit* unit, float x, float y, float z, bool gen
     }
     else if (generatePath && unit == bot)
         OrderGroundPoint(*mm, *bot, x, y, z, FORCED_MOVEMENT_NONE, way);
+    else if (airLine && unit == bot)
+        CheckMountStateAction::OrderAirLine(bot, x, y, z);
     else
     {
         mm->MovePoint(
@@ -1769,6 +1805,12 @@ void MovementAction::DoMovePoint(Unit* unit, float x, float y, float z, bool gen
             /*generatePath*/ generatePath,  // true => terrain path (2d mmap); false => straight spline (3d vmap)
             /*forceDestination*/ false);
     }
+}
+
+bool MovementAction::FightLayerOrders() const
+{
+    return botAI->steering && botAI->steering->fightArmed && !bot->GetVehicle() && !bot->GetTransport() &&
+           !bot->IsInFlight() && !bot->IsInWater();
 }
 
 bool MovementAction::GrantFightRow(Steering::FightRow row, std::uint64_t anchorId)
@@ -2409,6 +2451,10 @@ bool MoveToLootAction::Execute(Event /*event*/)
     if (MoveToLootRules::Beyond(distance, sPlayerbotAIConfig.LootDistance, availableLoot->Reach(loot.guid)))
         return drop("beyond_reach");
 
+    // World PvP WP67b: a player the bot keeps away from came to it meanwhile
+    if (WorldPvp::LetsGoCovered(botAI, target))
+        return drop("covered");
+
     // A target the bot is not getting closer to (blocked path, pulled elsewhere)
     if (MoveToLootRules::GiveUp(lootWatch, loot.guid.GetRawValue(), distance, getMSTime(),
                                 sPlayerbotAIConfig.ContactDistance, loot.chest))
@@ -2490,7 +2536,12 @@ bool SetFacingTargetAction::isUseful()
 
     // The door turns nobody towards an enemy player the bot cannot see (VP24): the action would take every check for
     // nothing and keep the lower rows out
-    if (IsHiddenEnemyPlayer(bot, AI_VALUE(Unit*, "current target")))
+    Unit* const target = AI_VALUE(Unit*, "current target");
+    if (IsHiddenEnemyPlayer(bot, target))
+        return false;
+
+    // A turn under way to the target goes on by itself (NaturalTurnRunsTo)
+    if (NaturalTurnRunsTo(botAI, target))
         return false;
 
     return !bot->isMoving() || !NaturalFacingHere(botAI, getMSTime());

@@ -17,6 +17,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PvpTestCounters.h"
+#include "ReachRule.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "Steering.h"
@@ -101,7 +102,7 @@ void CcRefreshDispelPick(PlayerbotAI* botAI, CcBotState& state, uint32 nowMs)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (member && member != bot && member->IsAlive() && member->IsInMap(bot))
+        if (member && member != bot && ReachRule::InReach(bot, member) && member->IsAlive())
             offer(member, false);
     }
 }
@@ -115,7 +116,8 @@ Unit* CcDispelPick(PlayerbotAI* botAI)
 
     CcBotState& state = botAI->GetTactics().GetCcState();
     uint32 const nowMs = getMSTime();
-    if (!FocusBefore(nowMs, state.DispelUntilMs))
+    // 0: none picked yet; to FocusBefore it lies ahead once the server has run for 24.9 days
+    if (!state.DispelUntilMs || !FocusBefore(nowMs, state.DispelUntilMs))
         CcRefreshDispelPick(botAI, state, nowMs);
 
     if (state.DispelTarget.IsEmpty())

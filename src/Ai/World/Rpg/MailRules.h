@@ -24,6 +24,8 @@
 //   VisitPlan PlanMailVisit(std::vector<MailIn> const& mails, BagSpace const& space, MailOptions const& options);
 //   uint32_t MailErrandWorth(uint32_t waiting, uint32_t defaultWorth, uint32_t seen, uint32_t expected,
 //                            float orderlinessWeight);
+//   SendWord JudgeSend(bool receiverKnown, std::vector<SendItemIn> const& items, uint32_t money, uint32_t purse);
+//   SendWord JudgeSent(uint32_t attached, uint32_t gone, uint32_t purseBefore, uint32_t purseNow, uint64_t due);
 // MailRulesInput.h turns the live mail list into these inputs (BuildMailIn, BuildBagSpace, BuildMailOptions). The
 // plan is recomputed from the live list after each answer of the server, so a changed list never leaves a stale plan;
 // a take the server refuses goes into MailOptions so the next plan leaves that item or money in the mail.
@@ -57,6 +59,10 @@ struct MailIn
     bool hasText = false;
     uint32_t money = 0;
     std::vector<MailItemIn> items;
+    // Guilds WGU4c: a mail of materials the bot is to make something of is left alone or goes back (GuildOrderLegs.h)
+    bool orderPending = false;
+    bool orderOver = false;
+    uint32_t order = 0;  // Step::order of its return
 };
 
 // How many more of an entry fit on the partial stacks in the bot's bags
@@ -97,6 +103,8 @@ inline char const* ChoiceWord(MailChoice choice)
             return "take";
         case MailChoice::Leave:
             return "leave";
+        case MailChoice::Return:
+            return "return";
         default:
             return "skip";
     }
@@ -120,9 +128,91 @@ inline char const* ReasonWord(MailReason reason)
             return "later";
         case MailReason::Unique:
             return "unique";
+        case MailReason::OrderPending:
+            return "order_pending";
+        case MailReason::OrderOver:
+            return "order_over";
         default:
             return "deleted";
     }
+}
+
+inline char const* SendWordOf(SendWord word)
+{
+    switch (word)
+    {
+        case SendWord::Sent:
+            return "sent";
+        case SendWord::UnknownReceiver:
+            return "unknown_receiver";
+        case SendWord::TooMany:
+            return "too_many";
+        case SendWord::Gone:
+            return "gone";
+        case SendWord::Bound:
+            return "bound";
+        case SendWord::Marked:
+            return "marked";
+        case SendWord::NoGold:
+            return "no_gold";
+        case SendWord::Core:
+            return "core";
+        case SendWord::Unanswered:
+            return "unanswered";
+        case SendWord::Cut:
+            return "cut";
+        default:
+            return "none";
+    }
+}
+
+// The core's price for a mail (WorldSession::HandleSendMail): per item, and once for a mail with none
+constexpr uint32_t POSTAGE_COPPER = 30;
+
+inline uint32_t Postage(size_t items) { return POSTAGE_COPPER * static_cast<uint32_t>(std::max<size_t>(items, 1)); }
+
+// What leaves the purse; 64 bits, since the core refuses a sum beyond 32
+inline uint64_t SendCost(size_t items, uint32_t money) { return static_cast<uint64_t>(money) + Postage(items); }
+
+struct SendItemIn
+{
+    uint32_t entry = 0;
+    uint32_t count = 1;
+    uint32_t free = 0;  // units of the entry in the bags that may go into this mail
+    bool held = true;   // it is in the bags
+    bool bound = false;
+};
+
+// Guilds WGU4a: why the order is not worth asking the core; None: it is. A stack that holds a marked unit goes only
+// when enough unmarked units of its entry are in the bags for all the stacks sent.
+inline SendWord JudgeSend(bool receiverKnown, std::vector<SendItemIn> const& items, uint32_t money, uint32_t purse)
+{
+    if (!receiverKnown)
+        return SendWord::UnknownReceiver;
+    if (items.size() > SEND_ITEMS_MAX)
+        return SendWord::TooMany;
+    if (std::any_of(items.begin(), items.end(), [](SendItemIn const& item) { return !item.held; }))
+        return SendWord::Gone;
+    if (std::any_of(items.begin(), items.end(), [](SendItemIn const& item) { return item.bound; }))
+        return SendWord::Bound;
+    for (SendItemIn const& item : items)
+    {
+        uint64_t units = 0;
+        for (SendItemIn const& other : items)
+            if (other.entry == item.entry)
+                units += other.count;
+        if (units > item.free)
+            return SendWord::Marked;
+    }
+    return SendCost(items.size(), money) > purse ? SendWord::NoGold : SendWord::None;
+}
+
+// The core's answer read from the bot. The items decide when there are some (the core moves all or none), so money
+// that came in meanwhile cannot make a sent parcel look refused; a mail with money only is judged by the purse.
+inline SendWord JudgeSent(uint32_t attached, uint32_t gone, uint32_t purseBefore, uint32_t purseNow, uint64_t due)
+{
+    bool const sent = attached ? gone == attached : purseBefore >= purseNow && purseBefore - purseNow >= due;
+    return sent ? SendWord::Sent : SendWord::Core;
 }
 
 namespace MailRulesDetail
@@ -193,6 +283,14 @@ inline VisitPlan PlanMailVisit(std::vector<MailIn> const& mails, BagSpace const&
             verdict.reason = MailReason::NotDelivered;
         else if (mail.cod)
             verdict.reason = MailReason::Cod;
+        else if (mail.orderPending)
+            verdict.reason = MailReason::OrderPending;
+        else if (mail.orderOver)
+        {
+            verdict.choice = MailChoice::Return;
+            verdict.reason = MailReason::OrderOver;
+            plan.steps.push_back({StepKind::Return, mail.id, 0, mail.order});
+        }
         else if (HoldsOnlyHeldCopies(mail) && Contains(options.uniqueMails, mail.id))
             verdict.reason = MailReason::Unique;
         else if (plan.mailsOpened < options.mailsPerVisit)

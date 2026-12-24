@@ -73,7 +73,16 @@ inline char const* FlagPhaseWord(FlagPhase phase)
     return phase == FlagPhase::Held ? "held" : phase == FlagPhase::Lowering ? "lowering" : "idle";
 }
 
-struct FlagState
+// How long the bot has been clear of enemies (ClearLongEnough)
+struct ClearWatch
+{
+    bool checked = false;  // checkedMs is set
+    bool clear = false;    // clear since clearMs
+    uint32_t checkedMs = 0;
+    uint32_t clearMs = 0;
+};
+
+struct FlagState : ClearWatch
 {
     uint8_t reasons = 0;
     // The reasons at the last update that had one: what the lowering's rows name; 0 for a wish nobody asked for
@@ -81,14 +90,10 @@ struct FlagState
     FlagPhase phase = FlagPhase::Idle;
     bool skipsWait = false;  // the last reason to go was a test's
     bool looked = false;     // lookedMs and lookedZone are set
-    bool checked = false;    // checkedMs is set
-    bool clear = false;      // clear since clearMs
     bool sent = false;       // sentMs is set
     uint32_t lookedMs = 0;
     uint32_t lookedZone = 0;
     uint32_t loweringMs = 0;
-    uint32_t checkedMs = 0;
-    uint32_t clearMs = 0;
     uint32_t sentMs = 0;
 };
 
@@ -194,7 +199,7 @@ inline void BeginLowering(FlagState& state, FlagTurn& turn, uint32_t nowMs)
 // Whether the bot has been clear long enough. enemyNear() (out of PvP combat and no enemy player near is clear) is the
 // costly part: asked once every FLAG_CHECK_MS
 template <typename EnemyNear>
-bool ClearLongEnough(FlagState& state, uint32_t nowMs, EnemyNear&& enemyNear)
+bool ClearLongEnough(ClearWatch& state, uint32_t nowMs, EnemyNear&& enemyNear)
 {
     if (state.checked && nowMs - state.checkedMs < FLAG_CHECK_MS)
         return false;

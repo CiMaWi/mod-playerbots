@@ -113,7 +113,6 @@ struct ArenaTeamConfig;
 struct AuctionConfig;
 struct BankMailConfig;
 struct BotAttributeParams;
-struct CadenceParams;
 struct CcConfig;
 struct FakeConfig;
 struct FleeConfig;
@@ -163,7 +162,7 @@ public:
     bool DisabledWithoutRealPlayer;
     bool EnableICCBuffs;
     bool AllowAccountBots, AllowGuildBots, AllowTrustedAccountBots;
-    bool RandomBotGuildNearby, RandomBotInvitePlayer, InviteChat;
+    bool RandomBotInvitePlayer, InviteChat;
     uint32 GlobalCoolDown, ReactDelay, MaxWaitForMove, DisableMoveSplinePath, MaxMovementSearchTime, ExpireActionTime,
         DispelAuraDuration, PassiveDelay, RepeatDelay, ErrorDelay, RpgDelay, SitDelay, ReturnDelay, LootDelay;
     bool DynamicReactDelay;
@@ -357,8 +356,6 @@ public:
     uint32 RandomBotAccountCount;
     bool RandomBotRandomPassword;
     bool DeleteRandomBotAccounts;
-    uint32 RandomBotGuildCount, RandomBotGuildSizeMax;
-    bool DeleteRandomBotGuilds;
     std::vector<uint32> PvpProhibitedZoneIds;
     std::vector<uint32> PvpProhibitedAreaIds;
     bool FastReactInBG;
@@ -449,9 +446,6 @@ public:
     BotAttributeParams& SkillAttributes;
     // Playerbots.Natural.Reaction.*: human reaction times in the skill multiplier (NaturalReaction.h)
     ReactionParams& NaturalReaction;
-    // Playerbots.Natural.Cadence.*: a faster AI check and a smaller stagger for bots in its Contexts, in combat in a
-    // started match (NaturalReaction.h)
-    CadenceParams& NaturalCadence;
     // ArenaOnly: see ArenaOnlyConfig.h
     ArenaOnlyConfig& ArenaOnly;
     // Playerbots.Tactics.<Name>.*: each tactic's skill gate values

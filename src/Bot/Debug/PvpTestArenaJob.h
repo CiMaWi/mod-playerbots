@@ -131,6 +131,10 @@ private:
     void CaptureRoster();
     static std::array<uint32, PVP_TEAMS_COUNT> ScoreOf(Battleground const* bg);
     void CaptureScores(Battleground const* arena);
+    // At the gates: what the bots fight in (the PvP set goes on after the roster is captured)
+    void CaptureGear();
+    // The name of a bot that never entered the match, empty when all did
+    std::string NeverEntered() const;
     void SetCounting(bool on);
     bool GatherTemplates(std::vector<std::string>& waiting);
     bool ApplyCopies(std::string& error);

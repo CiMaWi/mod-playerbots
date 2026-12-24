@@ -28,6 +28,7 @@
 #include "Playerbots.h"
 #include "PvpTestCounters.h"
 #include "PvpTestUtil.h"
+#include "ReachRule.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellAuraDefines.h"
@@ -60,14 +61,14 @@ bool CcFeedOn(Unit const* unit)
 }
 
 // The bots that see a CC land on or leave the unit (DT.12: the combat log of their own fight): the caster and the
-// bots of its group on the unit's map (the same map thread: their state is safe to write, C3) with the Cc tactic
-// enabled here
+// bots of its group within the caster's reach on the unit's map (this thread's: their state is safe to write, C3)
+// with the Cc tactic enabled here
 template <typename Fn>
 void CcForEachTeamBot(Unit* unit, Player* caster, Fn const& fn)
 {
     auto const visit = [&](Player* member)
     {
-        if (!member || !member->IsInMap(unit))
+        if (!ReachRule::InReach(caster, member))
             return;
 
         PlayerbotAI* const memberAI = GET_PLAYERBOT_AI(member);
@@ -178,7 +179,7 @@ void CcCountHeld(Unit const* unit, Player* caster, Aura const* aura)
 DiminishingGroup CcObservedGroup(Unit* unit, Aura const* aura, Player*& casterPlayer)
 {
     casterPlayer = nullptr;
-    DiminishingGroup const group = GetDiminishingReturnsGroupForSpell(aura->GetSpellInfo(), false);
+    DiminishingGroup const group = CcAuraGroup(aura);
     if (!IsPvpTestCcGroup(static_cast<uint32>(group)) || !unit->GetCharmerOrOwnerPlayerOrPlayerItself())
         return DIMINISHING_NONE;
 
@@ -328,7 +329,7 @@ void CcNoteOpponentAnswer(Unit* unit, Player* caster, Aura const* aura, AuraRemo
 // CC_DISPEL_CONFIRM_MS: that bot logs it (tactics show's dispels). CF.340: a loss of control or a root that left a
 // party member other than the dispeller within that window of a counting bot's dispel at it, whoever decided the
 // dispel, counts there (cc.partnerDispel, tactics.partnerDispelMs). The unit's own bot first (a root on itself), then
-// its group's bots on its map (the same map thread)
+// its group's bots on its map within its reach
 void CcNoteDispelRemoval(Unit* unit, Aura const* aura)
 {
     Player* const player = unit->ToPlayer();
@@ -387,7 +388,7 @@ void CcNoteDispelRemoval(Unit* unit, Aura const* aura)
     for (GroupReference* ref = group->GetFirstMember(); ref && !(logged && counted); ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (member && member != player && member->IsInMap(player))
+        if (member && member != player && ReachRule::InReach(player, member))
             visit(member);
     }
 }
@@ -544,7 +545,7 @@ public:
             if (other == aura)
                 continue;
 
-            DiminishingGroup const otherGroup = GetDiminishingReturnsGroupForSpell(other->GetSpellInfo(), false);
+            DiminishingGroup const otherGroup = CcAuraGroup(other);
             uint32 const leftMs = static_cast<uint32>(std::max<int32>(other->GetDuration(), 0));
             if (otherGroup == group)
                 otherLeftMs = std::max(otherLeftMs, leftMs);

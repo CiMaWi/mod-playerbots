@@ -146,7 +146,7 @@ constexpr std::array TOOLS = {
     ToolRow{Rogue, AnyRace, 51690, 60, Has::Chosen, Burst, 75, 120},                     // Killing Spree
     ToolRow{Rogue, AnyRace, 51713, 60, Has::Chosen, Burst, 60, 60},                      // Shadow Dance
 
-    ToolRow{Priest, AnyRace, 8122, 14, Has::Trained, Fear, 23, 30},                 // Psychic Scream
+    ToolRow{Priest, AnyRace, 8122, 14, Has::Trained, Fear, 23, 38},  // Psychic Scream, longer with a glyph
     ToolRow{Priest, AnyRace, 15487, 30, Has::Chosen, Silence | Interrupt, 45, 45},  // Silence
     ToolRow{Priest, AnyRace, 33206, 50, Has::Chosen, Defence, 144, 180},            // Pain Suppression
     ToolRow{Priest, AnyRace, 47585, 60, Has::Chosen, Defence | Escape, 75, 120},    // Dispersion
@@ -264,17 +264,20 @@ constexpr std::uint8_t ToolOf(std::uint32_t firstRank)
 constexpr std::uint32_t MS = 1000;
 constexpr std::uint32_t FORGET_MS = 600 * MS;     // an enemy not seen for longer is a new one
 constexpr std::uint32_t KEEP_USE_MS = 1200 * MS;  // the longest clock of the table
+constexpr std::uint32_t KEEP_UNIT_MS = 10 * MS;
 constexpr std::size_t USES_MAX = 16;
 constexpr std::size_t RECORDS_MAX = 16;
 constexpr std::size_t SCHOOLS = 7;              // the core's schools, physical first
 constexpr std::uint8_t SCHOOL_COUNT_MAX = 200;  // at this count all of them halve, so that the newer casts weigh more
 
-// What became of a use since: only a running one still says when the tool is back
+// What became of a use since
 enum class UseState : std::uint8_t
 {
-    Running,
-    Reset,     // the enemy cleared the tool's clock: it is back
-    Forgotten  // more than the bot can keep in mind (EnemyForesightRules.h)
+    Running,     // its clock says when the tool is back
+    Reset,       // the enemy cleared the tool's clock: it is back
+    MayBeReset,  // it cleared it if it has a glyph for that: back now, or by its clock
+    Vague,       // a practised eye had no room for its clock: back now, or by its clock (EnemyForesightRules.h)
+    Forgotten    // more than the bot can keep in mind (EnemyForesightRules.h)
 };
 
 struct Use
@@ -283,7 +286,15 @@ struct Use
     UseState state = UseState::Running;
     std::int8_t offPct = 0;  // how wrong the bot has its clock, in percent (EnemyForesightRules.h); above 0: it is
                              // expected back too early
+    std::uint8_t keep = 0;   // for how long the bot keeps it in mind, in KEEP_UNIT_MS; 0: as long as any
     std::uint32_t atMs = 0;
+};
+
+// How a bot has one use in mind
+struct Kept
+{
+    std::int8_t offPct = 0;
+    std::uint8_t keep = 0;
 };
 
 // What everybody sees of an enemy at a glance
@@ -293,6 +304,99 @@ struct Enemy
     std::uint8_t playerClass = 0;
     std::uint8_t race = 0;
     std::uint8_t level = 0;
+    bool arena = false;  // met in an arena, where the core refuses the longest cooldowns
+};
+
+// An aura everybody sees that forbids its owner some of its tools
+constexpr std::uint32_t FORBEARANCE = 25771;
+constexpr std::uint32_t WRATH_MARK = 61987;  // left by Avenging Wrath and by the paladin's immunities alike
+constexpr std::uint32_t HYPOTHERMIA = 41425;
+constexpr std::array SHUTTERS = {FORBEARANCE, WRATH_MARK, HYPOTHERMIA};
+
+constexpr std::size_t ShutterOf(std::uint32_t aura)
+{
+    std::size_t i = 0;
+    while (i < SHUTTERS.size() && SHUTTERS[i] != aura)
+        ++i;
+    return i;
+}
+
+// As the core has it: spell_pal_immunities, spell_pal_lay_on_hands, and Spell::CheckCast by the excluded aura
+constexpr bool Shuts(std::uint32_t aura, std::uint32_t spell)
+{
+    switch (spell)
+    {
+        case 642:  // Divine Shield
+        case 498:  // Divine Protection
+        case 1022:  // Hand of Protection
+        case 633:  // Lay on Hands
+            return aura == FORBEARANCE || aura == WRATH_MARK;
+        case 31884:  // Avenging Wrath
+            return aura == WRATH_MARK;
+        case 45438:  // Ice Block
+            return aura == HYPOTHERMIA;
+        default:
+            return false;
+    }
+}
+
+struct Shut
+{
+    std::uint32_t atMs = 0;
+    std::uint32_t forMs = 0;  // 0: not shown
+};
+
+// Wraps with the core's clock
+constexpr std::uint32_t Since(std::uint32_t atMs, std::uint32_t nowMs) { return nowMs - atMs; }
+
+// The locks that run on a player, each school by its own clock: a lock of a second school ends none before it
+struct Locks
+{
+    std::array<std::uint32_t, SCHOOLS> atMs{};
+    std::array<std::uint32_t, SCHOOLS> forMs{};
+
+    std::uint32_t Left(std::size_t school, std::uint32_t nowMs) const
+    {
+        std::uint32_t const since = Since(atMs[school], nowMs);
+        return since < forMs[school] ? forMs[school] - since : 0;
+    }
+
+    // A school that is locked already keeps its clock: an interrupt stops no cast of it
+    void Note(std::uint8_t schools, std::uint32_t lastMs, std::uint32_t nowMs)
+    {
+        for (std::size_t i = 0; i < SCHOOLS; ++i)
+            if ((schools & (1u << i)) && !Left(i, nowMs))
+            {
+                atMs[i] = nowMs;
+                forMs[i] = lastMs;
+            }
+    }
+
+    // The schools locked now, a bit each
+    std::uint8_t Running(std::uint32_t nowMs) const
+    {
+        std::uint8_t schools = 0;
+        for (std::size_t i = 0; i < SCHOOLS; ++i)
+            if (Left(i, nowMs))
+                schools |= 1u << i;
+        return schools;
+    }
+
+    // How long all of the schools yet stay locked; 0: one of them is free
+    std::uint32_t LeftOfAll(std::uint8_t schools, std::uint32_t nowMs) const
+    {
+        std::uint32_t least = 0;
+        for (std::size_t i = 0; i < SCHOOLS; ++i)
+        {
+            if (!(schools & (1u << i)))
+                continue;
+            std::uint32_t const left = Left(i, nowMs);
+            if (!left)
+                return 0;
+            least = least ? std::min(least, left) : left;
+        }
+        return least;
+    }
 };
 
 struct Record
@@ -301,24 +405,20 @@ struct Record
     std::uint32_t seenMs = 0;
     std::array<Use, USES_MAX> uses{};  // one per tool, the last use of it; the oldest gives way
     std::bitset<TOOLS.size()> known;   // every tool seen used, kept when its use gave way
+    std::array<Shut, SHUTTERS.size()> shuts{};
     std::array<std::uint8_t, SCHOOLS> damageCasts{};
     std::array<std::uint8_t, SCHOOLS> healCasts{};
     std::uint8_t tree = 0;  // the talents it plays by, 1 to 3, by what was seen (EnemyForesightRules.h); 0: not known
     bool healedFriend = false;  // kept once seen
     std::uint32_t healMs = 0;   // the last heal seen, and whom it was for; no receiver: none seen
     std::uint64_t healReceiver = 0;
-    std::uint8_t lockedSchools = 0;  // by the last lock seen on it
-    std::uint32_t lockMs = 0;
-    std::uint32_t lockForMs = 0;
+    Locks locks;  // as seen on it
 };
 
 struct Memory
 {
     std::array<Record, RECORDS_MAX> records{};
 };
-
-// Wraps with the core's clock
-constexpr std::uint32_t Since(std::uint32_t atMs, std::uint32_t nowMs) { return nowMs - atMs; }
 
 inline Record const* Find(Memory const& memory, std::uint64_t guid, std::uint32_t nowMs)
 {
@@ -362,8 +462,8 @@ constexpr bool Clears(ToolRow const& reset, ToolRow const& tool)
         case 2983:   // Sprint
         case 1856:   // Vanish
         case 36554:  // Shadowstep
-        case 1766:   // Kick, with the glyph
-        case 51722:  // Dismantle, with the glyph
+        case 1766:   // Kick
+        case 51722:  // Dismantle
         case 122:    // Frost Nova
         case 120:    // Cone of Cold
         case 45438:  // Ice Block
@@ -377,7 +477,10 @@ constexpr bool Clears(ToolRow const& reset, ToolRow const& tool)
     }
 }
 
-inline void NoteTool(Record& record, std::uint8_t tool, std::uint32_t nowMs, std::int8_t offPct = 0)
+// Preparation clears these two only with a glyph, which nobody sees
+constexpr bool ClearsByGlyph(ToolRow const& tool) { return tool.spell == 1766 || tool.spell == 51722; }
+
+inline void NoteTool(Record& record, std::uint8_t tool, std::uint32_t nowMs, Kept const& kept = {})
 {
     if (tool >= TOOLS.size())
         return;
@@ -392,12 +495,50 @@ inline void NoteTool(Record& record, std::uint8_t tool, std::uint32_t nowMs, std
         if (place->tool != NO_TOOL && (use.tool == NO_TOOL || Since(use.atMs, nowMs) > Since(place->atMs, nowMs)))
             place = &use;
     }
-    *place = Use{tool, UseState::Running, offPct, nowMs};
+    *place = Use{tool, UseState::Running, kept.offPct, kept.keep, nowMs};
     record.known.set(tool);
     if (TOOLS[tool].kinds & Reset)
         for (Use& use : record.uses)
-            if (use.tool != NO_TOOL && Clears(TOOLS[tool], TOOLS[use.tool]))
+        {
+            if (use.tool == NO_TOOL || !Clears(TOOLS[tool], TOOLS[use.tool]))
+                continue;
+            if (!ClearsByGlyph(TOOLS[use.tool]))
                 use.state = UseState::Reset;
+            else if (use.state == UseState::Running)
+                use.state = UseState::MayBeReset;
+        }
+}
+
+// The clock of these starts when what they gave is used up or ends (SPELL_ATTR0_COOLDOWN_ON_EVENT)
+constexpr bool StartsAtEnd(std::uint32_t firstRank)
+{
+    switch (firstRank)
+    {
+        case 1784:   // Stealth
+        case 5215:   // Prowl
+        case 11129:  // Combustion
+        case 16166:  // Elemental Mastery
+        case 16188:  // Nature's Swiftness, the shaman's
+        case 17116:  // Nature's Swiftness, the druid's
+        case 20216:  // Divine Favor
+            return true;
+        default:
+            return false;
+    }
+}
+
+// What the tool gave ended: a use the bot has in mind runs from now
+inline void NoteEnd(Record& record, std::uint8_t tool, std::uint32_t nowMs)
+{
+    for (Use& use : record.uses)
+        if (use.tool == tool && (use.state == UseState::Running || use.state == UseState::Vague))
+            use.atMs = nowMs;
+}
+
+inline void NoteShut(Record& record, std::uint32_t aura, std::uint32_t forMs, std::uint32_t nowMs)
+{
+    if (std::size_t const i = ShutterOf(aura); i < SHUTTERS.size())
+        record.shuts[i] = Shut{nowMs, forMs};
 }
 
 inline void NoteSchools(std::array<std::uint8_t, SCHOOLS>& counts, std::uint32_t schoolMask)
@@ -423,55 +564,10 @@ inline void NoteHeal(Record& record, std::uint32_t schoolMask, std::uint64_t rec
 
 inline void NoteLock(Record& record, std::uint8_t schoolMask, std::uint32_t forMs, std::uint32_t nowMs)
 {
-    record.lockedSchools = schoolMask;
-    record.lockForMs = forMs;
-    record.lockMs = nowMs;
+    record.locks.Note(schoolMask, forMs, nowMs);
 }
 
-inline std::uint8_t LockedSchools(Record const& record, std::uint32_t nowMs)
-{
-    return Since(record.lockMs, nowMs) < record.lockForMs ? record.lockedSchools : 0;
-}
-
-// The locks that run on a player itself, each school by its own clock: a lock of a second school ends none before it
-struct Locks
-{
-    std::array<std::uint32_t, SCHOOLS> atMs{};
-    std::array<std::uint32_t, SCHOOLS> forMs{};
-
-    std::uint32_t Left(std::size_t school, std::uint32_t nowMs) const
-    {
-        std::uint32_t const since = Since(atMs[school], nowMs);
-        return since < forMs[school] ? forMs[school] - since : 0;
-    }
-
-    // A school that is locked already keeps its clock: an interrupt stops no cast of it
-    void Note(std::uint8_t schools, std::uint32_t lastMs, std::uint32_t nowMs)
-    {
-        for (std::size_t i = 0; i < SCHOOLS; ++i)
-            if ((schools & (1u << i)) && !Left(i, nowMs))
-            {
-                atMs[i] = nowMs;
-                forMs[i] = lastMs;
-            }
-    }
-
-    // How long all of the schools yet stay locked; 0: one of them is free
-    std::uint32_t LeftOfAll(std::uint8_t schools, std::uint32_t nowMs) const
-    {
-        std::uint32_t least = 0;
-        for (std::size_t i = 0; i < SCHOOLS; ++i)
-        {
-            if (!(schools & (1u << i)))
-                continue;
-            std::uint32_t const left = Left(i, nowMs);
-            if (!left)
-                return 0;
-            least = least ? std::min(least, left) : left;
-        }
-        return least;
-    }
-};
+inline std::uint8_t LockedSchools(Record const& record, std::uint32_t nowMs) { return record.locks.Running(nowMs); }
 
 inline Use const* UseOf(Record const* record, std::uint8_t tool)
 {
@@ -501,7 +597,7 @@ constexpr bool OfRace(PlayerRace asked, std::uint8_t race)
 constexpr bool Fits(ToolRow const& row, Enemy const& enemy)
 {
     return (row.playerClass == AnyClass || row.playerClass == enemy.playerClass) && OfRace(row.race, enemy.race) &&
-           row.level <= enemy.level;
+           row.level <= enemy.level && !(enemy.arena && row.spell == 633);  // Lay on Hands, 20 minutes
 }
 
 // A clock of the table as the bot has it in mind for this use
@@ -510,10 +606,94 @@ constexpr std::uint32_t ClockMs(std::uint16_t clockS, Use const& use)
     return clockS * MS / 100 * static_cast<std::uint32_t>(100 - use.offPct);
 }
 
-// Whether it is on its cooldown for sure: seen within its shortest clock
+// Whether its own use keeps it on its cooldown for sure: seen within its shortest clock
 constexpr bool OnCooldown(ToolRow const& row, Use const* use, std::uint32_t nowMs)
 {
     return use && use->state == UseState::Running && Since(use->atMs, nowMs) < ClockMs(row.shortestS, *use);
+}
+
+// The clock that a tool's use starts for the others of its group
+struct SharedClock
+{
+    std::uint32_t spell = 0;
+    std::uint8_t group = 0;
+    std::uint16_t shortestS = 0;
+    std::uint16_t longestS = 0;
+};
+
+// By the categories of Spell.dbc; the first group by spell_linked_spell
+constexpr std::array SHARED = {
+    SharedClock{42292, 1, 45, 45},                                   // the medallion
+    SharedClock{7744, 1, 45, 45},                                    // Will of the Forsaken
+    SharedClock{1499, 2, 24, 30},    SharedClock{60192, 2, 24, 30},  // Freezing Trap and Arrow
+    SharedClock{13809, 2, 24, 30},                                   // Frost Trap
+    SharedClock{1719, 3, 12, 12},    SharedClock{871, 3, 12, 12},    // Recklessness, Shield Wall
+    SharedClock{20230, 3, 12, 12},                                   // Retaliation
+    SharedClock{6552, 4, 10, 10},    SharedClock{72, 4, 12, 12},     // Pummel, Shield Bash
+    SharedClock{16979, 5, 15, 15},   SharedClock{49376, 5, 15, 15},  // Feral Charge, bear and cat
+    SharedClock{16166, 6, 150, 180},                                 // Elemental Mastery
+    SharedClock{16188, 6, 96, 120},                                  // Nature's Swiftness, the shaman's
+};
+
+constexpr SharedClock const* SharedOf(std::uint32_t spell)
+{
+    for (SharedClock const& shared : SHARED)
+        if (shared.spell == spell)
+            return &shared;
+    return nullptr;
+}
+
+// How long a tool yet is not to be had, by its shortest and by its longest clock; both 0: it is ready
+struct Left
+{
+    std::uint32_t earliestMs = 0;
+    std::uint32_t latestMs = 0;
+
+    constexpr void Add(Use const& use, std::uint16_t shortestS, std::uint16_t longestS, std::uint32_t nowMs)
+    {
+        if (use.state == UseState::Reset || use.state == UseState::Forgotten)
+            return;
+        std::uint32_t const since = Since(use.atMs, nowMs);
+        std::uint32_t const shortest = use.state == UseState::Running ? ClockMs(shortestS, use) : 0;
+        std::uint32_t const longest = ClockMs(longestS, use);
+        earliestMs = std::max(earliestMs, shortest > since ? shortest - since : 0);
+        latestMs = std::max(latestMs, longest > since ? longest - since : 0);
+    }
+};
+
+// By what else keeps it back than its own use: a shown aura that forbids it, and a use that started its clock too.
+// `onMate`: it may also go to a mate, whom the owner's own auras do not concern
+inline Left HeldBack(Record const& record, std::uint8_t tool, bool onMate, std::uint32_t nowMs)
+{
+    std::uint32_t const spell = TOOLS[tool].spell;
+    Left left;
+    if (!onMate || (spell != 1022 && spell != 633))
+        for (std::size_t i = 0; i < SHUTTERS.size(); ++i)
+        {
+            std::uint32_t const since = Since(record.shuts[i].atMs, nowMs);
+            if (since < record.shuts[i].forMs && Shuts(SHUTTERS[i], spell))
+            {
+                left.earliestMs = std::max(left.earliestMs, record.shuts[i].forMs - since);
+                left.latestMs = std::max(left.latestMs, left.earliestMs);
+            }
+        }
+    if (SharedClock const* const own = SharedOf(spell))
+        for (Use const& use : record.uses)
+            if (use.tool != NO_TOOL && use.tool != tool)
+                if (SharedClock const* const other = SharedOf(TOOLS[use.tool].spell);
+                    other && other->group == own->group)
+                    left.Add(use, other->shortestS, other->longestS, nowMs);
+    return left;
+}
+
+inline Left LeftOf(Record const* record, std::uint8_t tool, bool onMate, std::uint32_t nowMs)
+{
+    if (!record)
+        return {};
+    Left left = HeldBack(*record, tool, onMate, nowMs);
+    if (Use const* const use = UseOf(record, tool))
+        left.Add(*use, TOOLS[tool].shortestS, TOOLS[tool].longestS, nowMs);
+    return left;
 }
 
 // What the enemy has, may have ready, and has spent, a mask of kinds each. No record: nothing was seen yet
@@ -533,11 +713,10 @@ inline Kinds KindsOf(Enemy const& enemy, Record const* record, std::uint32_t now
         ToolRow const& row = TOOLS[i];
         if (!Fits(row, enemy))
             continue;
-        Use const* const use = UseOf(record, static_cast<std::uint8_t>(i));
         if (row.has == Has::Chosen && !(record && record->known.test(i)))
             continue;
         kinds.may |= row.kinds;
-        if (OnCooldown(row, use, nowMs))
+        if (LeftOf(record, static_cast<std::uint8_t>(i), true, nowMs).earliestMs)
             used |= row.kinds;
         else
             kinds.ready |= row.kinds;
@@ -562,14 +741,9 @@ inline Back BackOf(Record const& record, std::uint32_t kind, std::uint32_t nowMs
     {
         if (use.tool == NO_TOOL || use.state == UseState::Forgotten || !(TOOLS[use.tool].kinds & kind))
             continue;
-        bool const reset = use.state == UseState::Reset;
-        std::uint32_t const since = Since(use.atMs, nowMs);
-        auto const left = [since, reset, &use](std::uint16_t clockS)
-        { return !reset && ClockMs(clockS, use) > since ? ClockMs(clockS, use) - since : 0; };
-        std::uint32_t const earliest = left(TOOLS[use.tool].shortestS);
-        std::uint32_t const latest = left(TOOLS[use.tool].longestS);
-        back.earliestMs = back.known ? std::min(back.earliestMs, earliest) : earliest;
-        back.latestMs = back.known ? std::min(back.latestMs, latest) : latest;
+        Left const left = LeftOf(&record, use.tool, true, nowMs);
+        back.earliestMs = back.known ? std::min(back.earliestMs, left.earliestMs) : left.earliestMs;
+        back.latestMs = back.known ? std::min(back.latestMs, left.latestMs) : left.latestMs;
         back.known = true;
     }
     return back;

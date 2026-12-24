@@ -41,7 +41,6 @@
 #include "GrindTargetValue.h"
 #include "GroupLeaderValue.h"
 #include "GroupValues.h"
-#include "GuildValues.h"
 #include "HasAvailableLootValue.h"
 #include "HasTotemValue.h"
 #include "InvalidTargetValue.h"
@@ -79,6 +78,7 @@
 #include "PartyMemberValue.h"
 #include "PartyMemberWithoutAuraValue.h"
 #include "PartyMemberWithoutItemValue.h"
+#include "PetRules.h"
 #include "PetTargetValue.h"
 #include "PositionValue.h"
 #include "PlaceHoldValue.h"
@@ -242,6 +242,7 @@ public:
         creators["threat"] = &ValueContext::threat;
         creators["able tank"] = &ValueContext::able_tank;
         creators["pet autocast inputs"] = &ValueContext::pet_autocast_inputs;
+        creators["pet attack order"] = &ValueContext::pet_attack_order;
 
         creators["balance"] = &ValueContext::balance;
         creators["attackers"] = &ValueContext::attackers;
@@ -271,7 +272,6 @@ public:
         creators["aoe count"] = &ValueContext::aoe_count;
         creators["aoe position"] = &ValueContext::aoe_position;
         creators["area ground"] = &ValueContext::area_ground;
-        creators["area bystanders"] = &ValueContext::area_bystanders;
         creators["outfit list"] = &ValueContext::outfit_list_value;
 
         creators["random bot update"] = &ValueContext::random_bot_update_value;
@@ -295,7 +295,6 @@ public:
 
         creators["bg type"] = &ValueContext::bg_type;
         creators["rpg bg type"] = &ValueContext::rpg_bg_type;
-        creators["arena type"] = &ValueContext::arena_type;
         creators["bg role"] = &ValueContext::bg_role;
         creators["wsg team assignment"] = &ValueContext::wsg_team_assignment;
         creators["wsg support target"] = &ValueContext::wsg_support_target;
@@ -342,8 +341,6 @@ public:
         creators["group and"] = &ValueContext::group_and;
         creators["group or"] = &ValueContext::group_or;
         creators["group ready"] = &ValueContext::group_ready;
-
-        creators["petition signs"] = &ValueContext::petition_signs;
 
         creators["experience"] = &ValueContext::experience;
 
@@ -539,6 +536,11 @@ private:
     {
         return new ManualSetValue<uint64>(botAI, 0, "pet autocast inputs");
     }
+    // The attack order last sent to the pet (PetRules::StillSent); a Reset makes a new one due
+    static UntypedValue* pet_attack_order(PlayerbotAI* botAI)
+    {
+        return new ManualSetValue<PetRules::SentOrder>(botAI, {}, "pet attack order");
+    }
     static UntypedValue* combat(PlayerbotAI* botAI) { return new IsInCombatValue(botAI); }
     static UntypedValue* lfg_proposal(PlayerbotAI* botAI) { return new LfgProposalValue(botAI); }
     static UntypedValue* bag_space(PlayerbotAI* botAI) { return new BagSpaceValue(botAI); }
@@ -558,7 +560,6 @@ private:
     static UntypedValue* aoe_count(PlayerbotAI* botAI) { return new AoeCountValue(botAI); }
     static UntypedValue* aoe_position(PlayerbotAI* botAI) { return new AoePositionValue(botAI); }
     static UntypedValue* area_ground(PlayerbotAI* botAI) { return new AreaGroundValue(botAI); }
-    static UntypedValue* area_bystanders(PlayerbotAI* botAI) { return new AreaBystandersValue(botAI); }
     static UntypedValue* outfit_list_value(PlayerbotAI* botAI) { return new OutfitListValue(botAI); }
     static UntypedValue* random_bot_update_value(PlayerbotAI* botAI) { return new RandomBotUpdateValue(botAI); }
     static UntypedValue* nearest_non_bot_players(PlayerbotAI* botAI) { return new NearestNonBotPlayersValue(botAI); }
@@ -583,7 +584,6 @@ private:
     {
         return new ManualSetValue<ObjectGuid>(botAI, ObjectGuid::Empty, "wsg follow carrier");
     }
-    static UntypedValue* arena_type(PlayerbotAI* botAI) { return new ArenaTypeValue(botAI); }
     static UntypedValue* bg_type(PlayerbotAI* botAI) { return new BgTypeValue(botAI); }
     static UntypedValue* rpg_bg_type(PlayerbotAI* botAI) { return new RpgBgTypeValue(botAI); }
     static UntypedValue* team_fc(PlayerbotAI* botAI) { return new FlagCarrierValue(botAI, true, true); }
@@ -627,8 +627,6 @@ private:
     static UntypedValue* group_and(PlayerbotAI* botAI) { return new GroupBoolANDValue(botAI); }
     static UntypedValue* group_or(PlayerbotAI* botAI) { return new GroupBoolORValue(botAI); }
     static UntypedValue* group_ready(PlayerbotAI* botAI) { return new GroupReadyValue(botAI); }
-
-    static UntypedValue* petition_signs(PlayerbotAI* botAI) { return new PetitionSignsValue(botAI); }
 
     static UntypedValue* experience(PlayerbotAI* botAI) { return new ExperienceValue(botAI); }
 

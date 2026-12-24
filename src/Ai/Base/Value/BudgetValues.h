@@ -21,9 +21,8 @@ enum class NeedMoneyFor : uint32
     travel = 4,
     consumables = 5,
     gear = 6,
-    guild = 7,
-    tradeskill = 8,
-    anything = 9
+    tradeskill = 7,
+    anything = 8
 };
 
 class MaxGearRepairCostValue : public Uint32CalculatedValue
@@ -66,8 +65,8 @@ public:
     uint32 Calculate() override;
 
 private:
-    std::vector<NeedMoneyFor> saveMoneyFor = {NeedMoneyFor::guild, NeedMoneyFor::repair, NeedMoneyFor::ammo,
-                                              NeedMoneyFor::spells, NeedMoneyFor::travel};
+    std::vector<NeedMoneyFor> saveMoneyFor = {NeedMoneyFor::repair, NeedMoneyFor::ammo, NeedMoneyFor::spells,
+                                              NeedMoneyFor::travel};
 };
 
 class FreeMoneyForValue : public Uint32CalculatedValue, public Qualified

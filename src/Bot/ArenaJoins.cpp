@@ -10,9 +10,12 @@
 
 #include "ArenaQueueJoin.h"
 #include "ArenaTeam.h"
+#include "Group.h"
 #include "Log.h"
+#include "Map.h"
 #include "Player.h"
 #include "StringFormat.h"
+#include "TeamActivity.h"
 #include "ThreadCheck.h"
 #include "WorldLog.h"
 
@@ -76,6 +79,24 @@ Refusal RefusalOf(ArenaJoinResult const& result)
     return RefusalOf(result.Error);
 }
 }  // namespace
+
+bool ArenaJoins::MayAsk(Player* player, bool asGroup)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("ArenaJoins::MayAsk");
+    if (TeamActivity::Instance().IsQueueBlocked(player))
+        return false;
+
+    auto const inOpenWorld = [](Player const* who) { return who && who->FindMap() && !who->FindMap()->Instanceable(); };
+    if (!inOpenWorld(player))
+        return false;
+
+    if (Group* const group = asGroup ? player->GetGroup() : nullptr)
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            if (!inOpenWorld(ref->GetSource()))
+                return false;
+
+    return true;
+}
 
 std::string ArenaJoins::Join(Player* player, uint8 arenaType, bool rated, bool asGroup)
 {

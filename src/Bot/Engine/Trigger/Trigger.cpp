@@ -7,9 +7,7 @@
 #include "Trigger.h"
 
 #include "AiObjectContext.h"
-#include "BotTactics.h"
 #include "Event.h"
-#include "NaturalReaction.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "ReactionKeys.h"
@@ -48,14 +46,10 @@ uint32 Trigger::CheckIntervalMs()
         return 0;
 
     // The answer to an aura the bot saw is due, or a friend has a new one: asked now
-    bool const reaction = IsReactionTrigger();
-    if (reaction && ReactionKeys::LookAtAuras(botAI, getMSTime()))
-        return 0;
+    if (IsReactionTrigger())
+        return ReactionKeys::LookAtAuras(botAI, getMSTime()) ? 0 : ReactionKeys::AuraIntervalMs(botAI, checkInterval);
 
-    // A reaction trigger checks at the natural cadence's faster interval while it runs (the bool first: O(1)); the
-    // cadence's CheckMs is at least 20, so this is never 0
-    return ReactionCheckIntervalMs(uint32(checkInterval), botAI->GetTactics().IsNaturalCadenceActive() && reaction,
-                                   sPlayerbotAIConfig.NaturalCadence.CheckMs);
+    return uint32(checkInterval);
 }
 
 bool Trigger::needCheck(uint32 now)

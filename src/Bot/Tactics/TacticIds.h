@@ -28,20 +28,21 @@ enum class TacticId : uint8
     Fake,
     Natural,
     FocusTarget,
-    // TEMPORARY (positioning VP14a): healers stand near cover against players (Steering.cpp, NearBudget) only with this
-    // bit, so tacticsA=+stand makes the two sides of a match differ. It goes, with its definition and its
-    // name in tools/pvp-matrix.js, when VT5b's Tune::Value brings the key near_heal (INTERFACE.md §1.13)
+    // TEMPORARY (positioning VP14a): healers stand near cover against players (Steering.cpp, NearBudget): in arenas
+    // every healer (base scope; the tune key cover:0 is the side without), elsewhere with this bit. It goes, with its
+    // definition and its name in tools/pvp-matrix.js, when VT5b's Tune::Value brings the key near_heal (INTERFACE.md
+    // §1.13)
     Stand,
     // TEMPORARY (positioning VP15): the same for ranged damage dealers; goes with the key near_ranged
     StandRanged,
     // TEMPORARY (positioning VP16): a ranged bot near cover and a melee bot behind its target regard the own healer's
     // sight; goes with the key healer_cost
     HealReach,
-    // TEMPORARY (positioning VP17): healers and ranged damage dealers step out of the sight of a cast at them; goes
-    // with the keys hide_heal and hide_ranged
+    // TEMPORARY (positioning VP17): healers and ranged damage dealers step out of the sight of a cast at them, in
+    // arenas all of them (base scope); goes with the keys hide_heal and hide_ranged
     Hide,
     // TEMPORARY (positioning VP14a): with Stand or StandRanged a place near cover may lie up to 14 or 20 yd of walk
-    // away instead of 8; the larger wins. They go when a value is chosen
+    // away instead of 8; the larger wins, so in arenas Far28 (base scope). They go when a value is chosen
     Far14,
     Far20,
     // TEMPORARY (positioning VP19): a melee bot does not run after an enemy player that circles out of its healer's
@@ -115,7 +116,8 @@ struct TacticDefinition
     char const* Name;
     char const* ConfigName;
     uint8 DefaultScope;
-    // The contexts in which the tactic is every bot's rule, with no key and no mask (CF.338): Cc and OwnCc in arenas
+    // The contexts in which the tactic is every bot's rule, with no key and no mask (CF.338), all in arenas: Cc, OwnCc,
+    // and the healers' cover (positioning, 2026-12-23: Stand, KeepOff, Far28, Hide)
     uint8 BaseScope;
 };
 
@@ -128,18 +130,18 @@ constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
     {"fake", "Fake", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"natural", "Natural", TACTIC_SCOPE_ALL, 0},
     {"focustarget", "FocusTarget", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
-    {"stand", "Stand", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"stand", "Stand", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, TACTIC_SCOPE_ARENA},
     {"standranged", "StandRanged", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"healreach", "HealReach", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
-    {"hide", "Hide", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"hide", "Hide", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, TACTIC_SCOPE_ARENA},
     {"far14", "Far14", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"far20", "Far20", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"nochase", "NoChase", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
-    {"far28", "Far28", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"far28", "Far28", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, TACTIC_SCOPE_ARENA},
     {"wide", "Wide", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"circle", "Circle", TACTIC_SCOPE_ARENA, 0},
     {"circleall", "CircleAll", TACTIC_SCOPE_ARENA, 0},
-    {"keepoff", "KeepOff", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"keepoff", "KeepOff", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, TACTIC_SCOPE_ARENA},
     {"keepoffranged", "KeepOffRanged", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"stepout", "StepOut", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     // PvE too: once the enemy has hidden, an open-world bot is in no PvP fight any more

@@ -95,7 +95,7 @@ void PlayerbotAIBase::YieldThread(Player* bot, uint32 delay)
     if (nextAICheckDelay < delay && !thinkDelay)
     {
         // Adding a deterministic per-bot slight offset (0–200 ms) to stagger updates and prevent cpu spikes.
-        uint32 offset = bot ? CheckStaggerMs(bot->GetGUID().GetCounter(), checkStaggerMs) : 0;
+        uint32 offset = bot ? CheckStaggerMs(bot->GetGUID().GetCounter()) : 0;
         nextAICheckDelay = delay + offset;
         lastCheckDelay = nextAICheckDelay;
     }

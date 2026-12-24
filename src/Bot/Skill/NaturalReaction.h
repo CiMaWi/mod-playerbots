@@ -26,8 +26,8 @@
 // Reaction types: a choice costs a Hick's-law price per doubling of the real options (Wisdom), a predicted event (the
 // opponent memory's) a shorter draw (Foresight), other open events a load penalty and a miss share (Focus, which keeps
 // them off the most important one), a hard button its ease price (Dexterity) and a decision its thinking time (Wisdom:
-// shortcut or deep check). SetPvpSkill caches the prices per bot in a ReactionTypeState. Also here: the queue-like
-// follow-up after the bot's own cast or GCD, the busy bot's interrupt rules and the per-match OpponentMemory.
+// shortcut or deep check). SetPvpSkill caches the prices per bot in a ReactionTypeState. Also here: the busy
+// bot's interrupt rules and the per-match OpponentMemory.
 
 // Per bot, cached by SetPvpSkill: ln(median) and sigma of the reaction time at the bot's skill
 struct ReactionState
@@ -50,8 +50,6 @@ struct ReactionTypeState
     uint32 ThinkDeepPercent = 0;
     uint32 PatienceWaitMs = 0;
     float AnticipateShare = 0.0f;
-    uint32 QueueMinMs = 0;
-    uint32 QueueMaxMs = 0;
 };
 
 // The attributes the prices come from (abilities 1-99, the Patience trait 0-100)
@@ -91,7 +89,6 @@ constexpr uint64 Miss = 0xBB67AE8584CAA73BULL;
 constexpr uint64 Behind = 0x3C6EF372FE94F82CULL;
 constexpr uint64 Switch = 0xA54FF53A5F1D36F2ULL;
 constexpr uint64 Think = 0x510E527FADE682D1ULL;
-constexpr uint64 Queue = 0x9B05688C2B3E6C1FULL;
 }  // namespace ReactionSalt
 
 // The inverse of the standard normal CDF (Acklam's rational approximation, relative error below 1.2e-9)
@@ -178,9 +175,6 @@ inline ReactionTypeState ComputeReactionTypeState(ReactionParams const& params, 
         (static_cast<float>(params.Think.PatienceWaitMsAt100) - params.Think.PatienceWaitMsAt0) * patience + 0.5f);
     state.AnticipateShare =
         std::clamp(at(params.Anticipate.ShareAt1, params.Anticipate.ShareAt99, inputs.Foresight), 0.0f, 0.95f);
-    state.QueueMinMs = atRounded(params.Queue.MinMsAt1, params.Queue.MinMsAt99, inputs.Speed);
-    state.QueueMaxMs =
-        std::max(state.QueueMinMs, atRounded(params.Queue.MaxMsAt1, params.Queue.MaxMsAt99, inputs.Speed));
     return state;
 }
 
@@ -272,60 +266,10 @@ inline uint64 ReactionEventHash(uint64 guid, uint8 category, uint32 startMs)
     return SplitMix64((guid << 32) ^ (static_cast<uint64>(category) << 56) ^ startMs ^ ReactionSalt::Event);
 }
 
-// The busy stop's target: the reaction plus the modelled round trip, the display and the server ticks
-inline uint32 EndToEndTargetMs(ReactionParams const& params, uint32 readyMs, uint32 tickMs)
-{
-    return readyMs + params.PingMs + params.DisplayMs + tickMs;
-}
-
-// The check interval of a reaction trigger or value (cure, dispel): at most the natural cadence's while its faster
-// check runs, so the first look and the later queries of the answer follow the cadence; else its own (1: every check)
-inline uint32 ReactionCheckIntervalMs(uint32 intervalMs, bool cadenceActive, uint32 cadenceCheckMs)
-{
-    return cadenceActive && cadenceCheckMs < intervalMs ? cadenceCheckMs : intervalMs;
-}
-
-// G6d-a: the skill's stretch (Skill.React*) applies unless the bot is in the cadence's contexts (stretchOff);
-// Playerbots.Natural.Cadence.SkillStretch keeps it there too
-inline bool SkillStretchApplies(bool stretchOff, bool cadenceSkillStretch)
-{
-    return !stretchOff || cadenceSkillStretch;
-}
-
-// A bot's next AI check: the cadence's faster interval in its combat (never slower than before), then the skill's
-// stretch (factor 1: unchanged; at least 1 ms)
-inline uint32 StretchedReactDelayMs(uint32 delayMs, bool cadenceCombat, uint32 cadenceCheckMs, float factor)
-{
-    if (cadenceCombat)
-        delayMs = std::min(delayMs, cadenceCheckMs);
-
-    if (factor == 1.0f)
-        return delayMs;
-
-    return std::max<uint32>(1u, static_cast<uint32>(delayMs * factor));
-}
-
 // The stagger of a bot's next AI check from its guid (upstream's guid % 201 at UPSTREAM_CHECK_STAGGER_MS)
-inline uint32 CheckStaggerMs(uint64 guid, uint32 staggerMs)
+inline uint32 CheckStaggerMs(uint64 guid)
 {
-    return static_cast<uint32>(guid % (static_cast<uint64>(staggerMs) + 1));
-}
-
-// The queue-like follow-up (G0h3-b): the bot's own cast or GCD ends remainingMs from now; its next check comes drawMs
-// after that end when this is before its regular check (checkMs), else at the regular check. Never later, so no check
-// within the GCD is lost (the kicks, breaks and defensives off the GCD keep theirs).
-inline uint32 QueueCheckDelayMs(uint32 remainingMs, uint32 checkMs, uint32 drawMs)
-{
-    if (remainingMs >= checkMs)
-        return checkMs;
-
-    return std::min(checkMs, remainingMs + drawMs);
-}
-
-// The follow-up's draw (Speed): a human mashing the button
-inline uint32 QueueDrawMs(ReactionTypeState const& state, uint64 hash)
-{
-    return UniformFromHash(SplitMix64(hash ^ ReactionSalt::Queue), state.QueueMinMs, state.QueueMaxMs);
+    return static_cast<uint32>(guid % (static_cast<uint64>(UPSTREAM_CHECK_STAGGER_MS) + 1));
 }
 
 // User note 1 (G0h3-b): the bot stops its own cast for a kick of an important enemy cast when finishing its own would
@@ -355,57 +299,29 @@ inline int32 BusyFreeDueMs(int32 dueInMs, uint32 ownMs) { return std::max(dueInM
 // After a stop for a kick the engine did not cast (it chose another action or target), no stop for this long
 constexpr uint32 REACTION_STOP_BACKOFF_MS = 30000;
 
-// Per bot (G0h3-b, its own update only): the bot's own cast and GCD as it last saw them, the enemy cast it watches
-// while casting (its due time from the cast's start), a stop for a kick and a skipped kick, and the busy path's counts
+// Per bot (G0h3-b, its own update only): the bot's own cast and GCD as it last saw them, a stop for a kick and a
+// skipped kick, and the busy path's counts
 struct ReactionBusyState
 {
     uint32 CastStartMs = 0;
     uint32 CastEndMs = 0;
     uint32 GcdEndMs = 0;
-    uint32 WatchGuid = 0;
-    uint32 WatchSpellId = 0;
-    uint32 WatchEndMs = 0;
-    uint32 WatchDueMs = 0;
-    bool WatchSpent = false;   // the watched cast had its stop
     uint32 NoStopUntilMs = 0;  // 0: none
     uint32 KickStopMs = 0;
     uint32 KickTargetGuid = 0;
     uint32 KickSpellId = 0;
-    uint32 QueuedChecks = 0;
     uint32 StoppedCasts = 0;
     uint32 UnfollowedStops = 0;
     uint32 SkippedBusy = 0;
 
-    // The enemy cast watched: the same while its bar keeps the spell and its end moves within toleranceMs (pushback)
-    bool Watches(uint32 guid, uint32 spellId, uint32 endMs, uint32 toleranceMs) const
-    {
-        uint32 const moved = endMs > WatchEndMs ? endMs - WatchEndMs : WatchEndMs - endMs;
-        return WatchGuid == guid && WatchSpellId == spellId && moved <= toleranceMs;
-    }
-
-    void Watch(uint32 guid, uint32 spellId, uint32 endMs, uint32 dueMs)
-    {
-        WatchGuid = guid;
-        WatchSpellId = spellId;
-        WatchEndMs = endMs;
-        WatchDueMs = dueMs;
-        WatchSpent = false;
-    }
-
-    // One stop per enemy cast, from its due time, none within the backoff after a stop the kick did not follow (a
-    // re-armed watch would stop every later own cast during the same enemy cast)
-    bool StopDue(uint32 nowMs) const
-    {
-        return WatchGuid != 0 && !WatchSpent && static_cast<int32>(nowMs - WatchDueMs) >= 0 &&
-               (NoStopUntilMs == 0 || static_cast<int32>(nowMs - NoStopUntilMs) >= 0);
-    }
+    // None within the backoff after a stop the kick did not follow
+    bool MayStop(uint32 nowMs) const { return NoStopUntilMs == 0 || static_cast<int32>(nowMs - NoStopUntilMs) >= 0; }
 
     void NoteStop(uint32 nowMs, uint32 targetGuid, uint32 kickSpellId)
     {
         KickStopMs = nowMs;
         KickTargetGuid = targetGuid;
         KickSpellId = kickSpellId;
-        WatchSpent = true;
         NoStopUntilMs = 0;
         ++StoppedCasts;
     }
@@ -429,6 +345,8 @@ struct OpponentMemorySlot
     uint32 SpellId = 0;      // the last cast seen
     uint32 PrevSpellId = 0;  // the cast seen before it
     uint32 ViewEndMs = 0;    // the end of the cast bar in view (0: none)
+    uint32 CastId = 0;       // that cast's identity (GroupClaims::CastIdentity), 0 unknown
+    uint32 BrokenMs = 0;     // that bar went before its end then (0: not); the bot's next check reads why, as it sees
     uint32 LastSeenMs = 0;
     uint16 CastsSeen = 0;
     uint16 CancelsSeen = 0;
@@ -496,24 +414,37 @@ struct OpponentMemory
             ++slot.CancelsSeen;
 
         slot.ViewEndMs = 0;
+        slot.BrokenMs = 0;
     }
 
     // A cast in view (its spell and its bar's end): the same cast again changes nothing, a new one first closes the
     // one in view
-    void NoteCast(uint32 guid, uint32 spellId, uint32 endMs, uint32 nowMs, uint32 toleranceMs)
+    void NoteCast(uint32 guid, uint32 spellId, uint32 endMs, uint32 nowMs, uint32 toleranceMs, uint32 castId = 0)
     {
         OpponentMemorySlot& slot = Touch(guid, nowMs);
-        if (slot.ViewEndMs != 0 && slot.SpellId == spellId && SameEnd(slot.ViewEndMs, endMs, toleranceMs))
+        if (slot.ViewEndMs != 0 && slot.BrokenMs == 0 && slot.SpellId == spellId &&
+            SameEnd(slot.ViewEndMs, endMs, toleranceMs))
             return;
 
+        // Who casts again at once was not interrupted
         if (slot.ViewEndMs != 0)
-            CloseCast(slot, nowMs, toleranceMs, false);
+            CloseCast(slot, slot.BrokenMs ? slot.BrokenMs : nowMs, toleranceMs, false);
+
+        slot.CastId = castId;
 
         slot.PrevSpellId = slot.SpellId;
         slot.SpellId = spellId;
         slot.ViewEndMs = std::max(endMs, 1u);
         if (slot.CastsSeen < UINT16_MAX)
             ++slot.CastsSeen;
+    }
+
+    // The bar in view, of this cast, went before its end
+    void NoteBroken(uint32 guid, uint32 castId, uint32 nowMs)
+    {
+        uint32 const index = IndexOf(guid);
+        if (index != OPPONENT_MEMORY_SLOTS && Slots[index].ViewEndMs != 0 && Slots[index].CastId == castId)
+            Slots[index].BrokenMs = std::max(nowMs, 1u);
     }
 
     // The enemy shows no cast any more

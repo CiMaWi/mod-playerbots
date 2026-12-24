@@ -601,11 +601,12 @@ bool ConvergeWhenAble(Player* bot, uint8_t group)
 
     bool const holds = !LoadoutStore::StoredSlots(bot, LoadoutStoreRules::PVP_SET).empty();
     SwapStep const step = LoadoutRules::SwapStepOf(in, LoadoutRules::GearMatches(in.want, WearsPvpSet(bot), holds));
+    // Here and now, and once: a set that differs from the worn one by no item is never "worn", so asking whether the
+    // gear matches afterwards would swap every second
     if (step == SwapStep::Swap)
-        QueueConverge(bot);
+        Converge(bot);
 
-    // A queued swap may yet meet a fight, so it is asked about again
-    return step != SwapStep::Defer && step != SwapStep::Wait && step != SwapStep::Swap;
+    return step != SwapStep::Defer && step != SwapStep::Wait;
 }
 
 void OnMapChanged(Player* bot)

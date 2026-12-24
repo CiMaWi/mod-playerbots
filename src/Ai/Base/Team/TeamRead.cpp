@@ -114,13 +114,8 @@ struct Buffs
     bool ShownBy(Player const* player) const
     {
         std::vector<Buff> const& buffs = of[player->getClass()];
-        return std::any_of(buffs.begin(), buffs.end(),
-                           [player](Buff const& buff)
-                           {
-                               // Bloodlust and Heroism show on the whole team and count for the one who cast them
-                               bool const own = buff.own || buff.spell == 2825 || buff.spell == 32182;
-                               return player->HasAura(buff.spell, own ? player->GetGUID() : ObjectGuid::Empty);
-                           });
+        return std::any_of(buffs.begin(), buffs.end(), [player](Buff const& buff)
+                           { return player->HasAura(buff.spell, buff.own ? player->GetGUID() : ObjectGuid::Empty); });
     }
 };
 
@@ -131,26 +126,6 @@ bool Defended(Player const* player)
                              [](EnemyPictureRules::ToolRow const& row, uint32 spellId)
                              { return (row.kinds & EnemyPictureRules::Immunity) || Shields(spellId); });
     return buffs.ShownBy(player);
-}
-
-// A burst of its own, or one a mate put on it
-bool Bursts(Player const* player)
-{
-    static Buffs const buffs(EnemyPictureRules::Burst,
-                             [](EnemyPictureRules::ToolRow const&, uint32 /*spellId*/) { return true; });
-    return buffs.ShownBy(player);
-}
-
-bool ShowsProc(Player const* player)
-{
-    return std::any_of(WindowRules::PROCS.begin(), WindowRules::PROCS.end(),
-                       [player](WindowRules::ProcRow const& row)
-                       {
-                           if (row.playerClass != player->getClass())
-                               return false;
-                           Aura const* const aura = player->GetAura(row.spell);
-                           return aura && aura->GetStackAmount() >= row.stacks;
-                       });
 }
 
 // How long an aura may still hold a player at most: the time left is not shown, the spell's length and the moment it
@@ -189,8 +164,6 @@ struct Reader
     std::size_t ownCount = 0;
     std::array<Player*, Rules::MEMBERS_MAX> enemy{};  // null: not shown now
     std::size_t enemyCount = 0;
-    std::size_t unseen = 0;                           // enemies that live and were never shown
-    bool healersLast = false;                         // only healers are left of the enemies: one of them is the victim
     std::array<bool, Rules::MEMBERS_MAX> ownHeals{};  // read once: a role costs a walk over talents or habits
     std::array<bool, Rules::MEMBERS_MAX> enemyHeals{};
     Rules::Form form = Rules::Form::Race;
@@ -237,30 +210,21 @@ struct Reader
             if (store.mateCount < store.mates.size())
                 store.mates[store.mateCount++] = Store::Mate{own[i]->GetGUID(), ownHeals[i]};
         }
-        healersLast = !unseen;
         for (std::size_t i = 0; i < enemyCount; ++i)
         {
             Store::Foe& foe = store.foes[i];
             if (enemy[i] && (!foe.known || nowMs - foe.knownMs >= KNOWN_MS))
                 Know(foe, enemy[i]);
             enemyHeals[i] = enemy[i] && foe.heals;
-            healersLast = healersLast && (!foe.alive || enemyHeals[i]);
         }
     }
 
-    // What moves slowly and costs a walk over habits or the list of tools
+    // What moves slowly and costs a walk over habits
     void Know(Store::Foe& foe, Player* player) const
     {
         foe.known = true;
         foe.knownMs = nowMs;
         foe.heals = Heals(player, false);
-        using enum EnemyPictureRules::Tool;
-        using EnemyPictureRules::Chance;
-        auto const chance = [this, player](uint32 kinds)
-        { return EnemyPicture::Foresee(botAI, player, {kinds, 0, EnemyPictureRules::Whom::Itself}).chance; };
-        foe.noBreaker = chance(BreakControl) == Chance::Spent;
-        foe.spent = foe.noBreaker || chance(Defence | Immunity) == Chance::Spent;
-        foe.answers = chance(Defence | Immunity | Escape) >= Chance::MayBe;
     }
 
     Rules::Member Read(Store const& store, std::size_t index, bool mate) const
@@ -275,7 +239,7 @@ struct Reader
         if (!member.alive)
             return member;
 
-        Live::Reading const live = Live::Of(botAI, player);
+        Live::HealedReading const live = Live::Of(botAI, player);
         member.known = live.known;
         member.liveS = live.liveS;
         member.health = player->GetHealthPct() / 100.0f;
@@ -296,10 +260,8 @@ struct Reader
             member.defended = Defended(player);
         if (signs)
             ReadSigns(player, mate, member);
-        else
-            ReadChance(player, mate ? nullptr : &store.foes[index], member);
-        // Only a unit in danger and the window's victim are worth the look for their healer
-        if (danger || (!mate && member.unit == store.window.victim))
+        // Only a unit in danger is worth the look for its healer
+        if (danger)
         {
             bool any = false;
             bool reached = false;
@@ -317,25 +279,6 @@ struct Reader
         return member;
     }
 
-    // What a window asks for: who bursts, who of the enemies has spent its answers and who is fought by the bot's side
-    void ReadChance(Player* player, Store::Foe const* foe, Rules::Member& member) const
-    {
-        if (!foe)
-        {
-            member.bursting = Bursts(player);
-            member.proc = ShowsProc(player);
-            return;
-        }
-        // Behind its buff a victim is none, in danger or not
-        member.defended = member.defended || ((!member.healer || healersLast) && Defended(player));
-        member.spent = foe->spent;
-        member.noBreaker = foe->noBreaker;
-        member.answers = foe->answers;
-        for (std::size_t i = 0; i < ownCount; ++i)
-            if (own[i]->IsAlive() && own[i]->GetTarget() == player->GetGUID())
-                ++member.reachedBy;
-    }
-
     // What only the counted signs ask for
     void ReadSigns(Player* player, bool mate, Rules::Member& member) const
     {
@@ -351,29 +294,13 @@ struct Reader
     }
 };
 
-// Until the first own big cooldown is ready; the list is made once, what a bot knows does not change in a match
-uint32 NextOwnMs(Player* bot, Store& store)
-{
-    if (!store.bigListed)
-    {
-        store.bigListed = true;
-        for (EnemyPictureRules::ToolRow const& row : EnemyPictureRules::TOOLS)
-            if (row.kinds & EnemyPictureRules::Burst)
-                for (uint32 rank = row.spell; rank && store.bigCount < Store::BIG_MAX;
-                     rank = sSpellMgr->GetNextSpellInChain(rank))
-                    if (bot->HasActiveSpell(rank))
-                        store.big[store.bigCount++] = rank;
-    }
-    uint32 soonest = Window::NEVER;
-    for (std::size_t i = 0; i < store.bigCount; ++i)
-        soonest = std::min(soonest, bot->GetSpellHistory()->GetRemainingCooldown(store.big[i]));
-    return soonest;
-}
-
 // The enemies the bot is shown join the list and stay on it
 void NoteFoes(PlayerbotAI* botAI, Battleground* match, Store& store, Reader& reader)
 {
     Player* const bot = reader.bot;
+    // Who left the match is no longer among its players and counts as dead
+    for (std::size_t i = 0; i < store.foeCount; ++i)
+        store.foes[i].alive = false;
     for (auto const& [guid, player] : match->GetPlayers())
     {
         if (!player || !player->IsInWorld() || !player->IsInMap(bot) || player->GetBgTeamId() == bot->GetBgTeamId())
@@ -385,10 +312,7 @@ void NoteFoes(PlayerbotAI* botAI, Battleground* match, Store& store, Reader& rea
         if (foe == end)
         {
             if (!shown || store.foeCount == store.foes.size())
-            {
-                reader.unseen += player->IsAlive() ? 1 : 0;
                 continue;
-            }
             *foe = Store::Foe{player->GetGUID(), player->getClass(), true};
             ++store.foeCount;
         }
@@ -413,22 +337,19 @@ void Read(PlayerbotAI* botAI, Battleground* match, Store& store, uint32 nowMs)
     reader.ReadRoles(store);
 
     Rules::Facts facts;
-    facts.enemy.unseen = reader.unseen;
     bool blows = false;
     for (std::size_t i = 0; i < reader.ownCount; ++i)
     {
         facts.own.Add(reader.Read(store, i, true));
-        blows = blows || (reader.own[i]->IsAlive() && Live::Of(botAI, reader.own[i]).loss.measured);
+        blows = blows || (reader.own[i]->IsAlive() && Live::Unhealed(botAI, reader.own[i]).loss.measured);
     }
     for (std::size_t i = 0; i < reader.enemyCount; ++i)
     {
-        Rules::Member member;
-        if (reader.enemy[i])
-            member = reader.Read(store, i, false);
-        member.unit = store.foes[i].guid.GetRawValue();
-        member.alive = store.foes[i].alive;
+        Store::Foe const& foe = store.foes[i];
+        Rules::Member const member = reader.enemy[i] ? reader.Read(store, i, false)
+                                                     : Rules::Unseen(foe.guid.GetRawValue(), foe.alive, foe.heals);
         facts.enemy.Add(member);
-        blows = blows || (reader.enemy[i] && member.alive && Live::Of(botAI, reader.enemy[i]).loss.measured);
+        blows = blows || (reader.enemy[i] && member.alive && Live::Unhealed(botAI, reader.enemy[i]).loss.measured);
     }
     if (blows && !store.contact)
     {
@@ -441,17 +362,6 @@ void Read(PlayerbotAI* botAI, Battleground* match, Store& store, uint32 nowMs)
     Rules::State const last = store.state;
     store.race = Rules::RaceOf(facts);
     store.state = Rules::PhaseOf(last, facts, nowMs);
-    WindowRules::Window const lastWindow = store.window;
-    store.nextOwnMs = NextOwnMs(reader.bot, store);
-    store.window = WindowRules::WindowOf(lastWindow, facts.own, facts.enemy, !store.nextOwnMs, nowMs);
-    store.shutOutS = 0.0f;
-    for (Rules::Member const& member : facts.enemy)
-        if (store.window.shutOut && member.unit == store.window.shutOut)
-            store.shutOutS = member.heldS;
-    if (store.window.open != lastWindow.open || store.window.victim != lastWindow.victim)
-        MatchTrace::OnTeamWindow(reader.bot, store.window.open,
-                                 ObjectGuid(store.window.open ? store.window.victim : lastWindow.victim),
-                                 store.window.points, store.window.why);
     store.readMs = nowMs;
     store.read = true;
     if (!last.any || store.state.phase != last.phase)
@@ -516,13 +426,6 @@ void CountAgreement(PlayerbotAI* botAI, Store const& store)
         botAI->CountTactic(TacticCounter::TrPairs);
         if (memberAI->teamRead->state.phase == store.state.phase)
             botAI->CountTactic(TacticCounter::TrSame);
-        // Whether a mate reads the same chance, and on the same victim
-        WindowRules::Window const& other = memberAI->teamRead->window;
-        if (!store.window.open && !other.open)
-            continue;
-        botAI->CountTactic(TacticCounter::TrWindowPairs);
-        if (store.window.victim == other.victim)
-            botAI->CountTactic(TacticCounter::TrWindowSame);
     }
 }
 }  // namespace
@@ -531,22 +434,6 @@ Rules::Phase PhaseOf(PlayerbotAI* botAI)
 {
     Store const* const store = Current(botAI);
     return store ? store->state.phase : Rules::Phase::Even;
-}
-
-Window WindowOf(PlayerbotAI* botAI)
-{
-    Window window;
-    Store const* const store = Current(botAI);
-    if (!store)
-        return window;
-    window.open = store->window.open;
-    window.victim = ObjectGuid(store->window.victim);
-    window.shutOut = ObjectGuid(store->window.shutOut);
-    window.lockVictim = store->window.lockVictim;
-    window.why = store->window.why;
-    window.openMs = window.open ? getMSTime() - store->window.sinceMs : 0;
-    window.nextOwnMs = store->nextOwnMs;
-    return window;
 }
 
 void Tick(PlayerbotAI* botAI)
@@ -559,7 +446,7 @@ void Tick(PlayerbotAI* botAI)
     if (known && store->readMs == store->counted.readMs)
         return;
     Store::Counted const before = store->counted;
-    store->counted = Store::Counted{true, store->readMs, store->state, store->window, store->shutOutS};
+    store->counted = Store::Counted{true, store->readMs, store->state};
 
     Rules::State const& last = before.state;
     Rules::State const& now = store->state;
@@ -590,20 +477,6 @@ void Tick(PlayerbotAI* botAI)
         botAI->CountTactic(TacticCounter::TrPushPrice);
         store->failedMs = 0;
     }
-    WindowRules::Window const& was = before.window;
-    if (known && was.open)
-    {
-        botAI->CountTactic(TacticCounter::TrWindowMs, passedMs);
-        if (before.shutOutS > 0.0f)
-            botAI->CountTactic(TacticCounter::TrWindowHeldMs, passedMs);
-        if (bot->GetTarget().GetRawValue() == was.victim)
-            botAI->CountTactic(TacticCounter::TrWindowOnMs, passedMs);
-        for (std::size_t i = 0; i < store->foeCount; ++i)
-            if (store->foes[i].guid.GetRawValue() == was.victim && !store->foes[i].alive)
-                botAI->CountTactic(TacticCounter::TrWindowKills);
-    }
-    if (store->window.open && !(known && was.open))
-        botAI->CountTactic(TacticCounter::TrWindows);
     CountAgreement(botAI, *store);
 }
 }  // namespace TeamRead

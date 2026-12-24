@@ -23,8 +23,8 @@
 constexpr uint32 CC_READY_REFRESH_MS = 250;     // the ready mask and the trigger's answer live this long
 constexpr uint32 CC_TABLE_REFRESH_MS = 60000;   // the table is also rebuilt this often (a respec at the same level)
 constexpr uint32 CC_TARGET_KEEP_MS = 3000;      // a CC target outside a moon is kept this long, so it does not flip
-constexpr uint32 CC_WORTH_MS = 1500;            // VC8: a chosen target is worth a CC that lasts this long
 constexpr uint32 CC_FAILED_BACKOFF_MS = 1500;   // a row whose cast failed waits this long
+constexpr uint32 CC_REFUSED_WAIT_MS = 700;      // a row that cannot be cast now waits this long
 constexpr uint32 CC_EXCLUDE_REFRESH_MS = 250;   // the OwnCc exclusion list lives this long (G4b-b)
 constexpr uint8 CC_KILL_WINDOW_PCT = 50;        // the bot's target at or below it opens the kill window (CcHolds)
 constexpr uint32 CC_CHAIN_WINDOW_MS = 3000;     // a team CC landing at most this long after the last one ended chains

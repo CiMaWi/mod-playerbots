@@ -31,7 +31,7 @@ inline constexpr auto SurviveRows =
 inline constexpr auto ReliefRow = spec::Rows(spec::Control("kidney shot on snare target", spec::ControlUse::Relieve));
 
 // Hold (KC.203): Blind, the longer hold, first; Gouge while Blind cools. The hold rule is the base's
-inline constexpr auto HoldRows = spec::Rows(spec::Control("blind"), spec::Control("gouge"));
+inline constexpr auto HoldRows = spec::Rows(spec::Control("blind on cc"), spec::Control("gouge on cc"));
 
 // Interrupt: Kick, Kidney Shot (a stun stops any cast of a unit it lands on: CF.125), Kick on an enemy healer
 inline constexpr auto InterruptRows = spec::Rows(spec::Interrupt("kick"), spec::Interrupt("kidney shot"),

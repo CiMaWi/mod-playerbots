@@ -1717,6 +1717,16 @@ void RefusalCases()
     };
     auto const has = [](auto const& stops, std::uint32_t id)
     { return std::find(stops.begin(), stops.end(), id) != stops.end(); };
+    {
+        // World PvP WP68: the ground the bot gave up takes its stops along, and no more
+        std::vector<Node> offered = nodes;
+        Gather::DropLeft(offered, MAP, {{MAP, -90.0f, 0.0f, 0.0f}});
+        Check(offered.size() == 1 && offered[0].id == 21,
+              "left: the stop within 150 yd is dropped, not the one beyond");
+        Gather::DropLeft(offered, MAP, {{MAP + 1, 70.0f, 0.0f, 0.0f}});
+        Gather::DropLeft(offered, MAP, {});
+        Check(offered.size() == 1, "left: another map's ground, or none, drops nothing");
+    }
     for (char const* word : {"gather_no_walk", "no_walk"})
     {
         auto const stops = planned(noted(word, MAP, 38.0f), 2000);
@@ -3739,62 +3749,6 @@ WayRunBreaks WayRunSearch(Rule rule, std::array<int, Gather::WAY_ENDS>& ends)
     return breaks;
 }
 
-// The pet of a pick: held from the pick to the bot's own hit and given back at every end. The seeded walk changes the
-// hold, the fight, the pet (away and back, passive or not) and the stance; the pet has its own state back once no pick
-// holds it and it is there, and is passive while held. The control (a hold that keeps no state) must be caught
-int WayPetSearch(bool keeps)
-{
-    constexpr std::uint8_t DEFENSIVE = 1;
-    int breaks = 0;
-    std::mt19937 rng(WAY_SEED);
-    auto const chance = [&rng](int percent) { return static_cast<int>(rng() % 100) < percent; };
-    for (int run = 0; run < 3000; ++run)
-    {
-        std::uint8_t own = static_cast<std::uint8_t>(rng() % 3);  // the state the bot or its player gave the pet
-        std::uint8_t react = own;
-        std::uint8_t saved = Gather::NO_PET_REACT;
-        bool pet = chance(80);
-        bool held = false;
-        for (int tick = 0; tick < 30; ++tick)
-        {
-            held = tick < 28 && (chance(30) ? !held : held);
-            pet = tick >= 28 || (chance(15) ? !pet : pet);
-            if (pet && chance(5))
-                react = own = DEFENSIVE;  // the stance action at a summon
-            std::uint8_t const order = Gather::PetOrder(held, pet, react, saved);
-            if (!keeps)
-                saved = Gather::NO_PET_REACT;
-            breaks += !pet && order != Gather::NO_PET_REACT;
-            if (order != Gather::NO_PET_REACT)
-                react = order;
-            breaks += pet && react != (held ? Gather::PET_PASSIVE : own);
-        }
-    }
-    return breaks;
-}
-
-void WayPetCases()
-{
-    Gather::WayHold fight;
-    Check(!Gather::HoldsPet(fight, false, 500), "way pet: no pick, no hold");
-    fight.target = 7;
-    fight.sinceMs = 500;
-    Check(Gather::HoldsPet(fight, false, 500) && Gather::HoldsPet(fight, false, 500 + Gather::WAY_KILL_MS - 1),
-          "way pet: held from the pick, on the walk too");
-    Check(!Gather::HoldsPet(fight, false, 500 + Gather::WAY_KILL_MS), "way pet: the hold ends with the pick's time");
-    Check(!Gather::HoldsPet(fight, true, 600), "way pet: free in a fight with something else");
-    fight.fightMs = 1000;
-    Check(Gather::HoldsPet(fight, false, 1500) && !Gather::HoldsPet(fight, false, 1000 + Gather::WAY_PET_WAIT_MS),
-          "way pet: in the fight the hold ends without a hit");
-    Gather::WayHold killed = fight;
-    killed.killedMs = 1400;
-    Check(!Gather::HoldsPet(killed, false, 1500), "way pet: free at the kill");
-    fight.hit = true;
-    Check(!Gather::HoldsPet(fight, false, 1500), "way pet: the bot's own hit ends the hold");
-    Check(WayPetSearch(true) == 0, "way pet: passive while held, its own state back at every end");
-    Check(WayPetSearch(false) > 0, "way pet control: a hold that keeps no state is caught");
-}
-
 void WayRunCases()
 {
     std::vector<SkillPath::Material> materials(3);
@@ -3815,8 +3769,6 @@ void WayRunCases()
     Gather::WayFacts open;
     open.mayFight = open.exists = open.alive = open.inSight = true;
     Check(Gather::Next(none, open, 5).step == Gather::WayStep::None, "way pick: no pick, no step");
-
-    WayPetCases();
 
     Gather::WayPassed passed;
     passed.Note(7, 1000);

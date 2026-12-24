@@ -622,7 +622,9 @@ void RunCcSelftest(ChatHandler* handler)
     constexpr uint8 Disorient = DIMINISHING_DISORIENT;
     constexpr uint8 Fear = DIMINISHING_FEAR;
     constexpr uint8 Stun = DIMINISHING_CONTROLLED_STUN;
-    CcConfig const config{};
+    // The rules are checked with a floor of 3 s, under the second repeat of a group; the default's own check is below
+    CcConfig config;
+    config.CcMinExpectedMs = 3000;
     // The attribute defaults: every ability the skill (0 at skill 0), every trait 50
     auto const plain = [](uint8 skill)
     {
@@ -632,8 +634,7 @@ void RunCcSelftest(ChatHandler* handler)
 
         return values;
     };
-    auto const params = [&](uint8 skill)
-    { return ComputeCcParams(skill, plain(skill), SKILL_GATE_FULL, Linear, config); };
+    auto const params = [&](uint8 skill) { return ComputeCcParams(skill, plain(skill), Linear, config); };
     auto const groupName = [](uint8 group)
     { return group < PVPTEST_DR_GROUP_COUNT ? PVPTEST_DR_GROUP_NAMES[group] : "?"; };
     auto const makeSpell = [](uint8 group, uint8 drType, uint32 baseMs, uint32 capMs, uint32 castMs, float rangeYards)
@@ -740,6 +741,9 @@ void RunCcSelftest(ChatHandler* handler)
     input.Levels[Disorient] = 2;
     check(PickCc(input, synthetic, aware) == CC_NO_ROW && PickCc(input, synthetic, unaware) == Polymorph,
           "a DR-aware bot casts a third CC of a group (a quarter of its duration)");
+    CcParams const byDefault = ComputeCcParams(80, plain(80), Linear, CcConfig{});
+    check(byDefault.MinExpectedMs == 1500 && PickCc(input, synthetic, byDefault) == Polymorph,
+          "a DR-aware bot leaves out a CC that lasts longer than the default floor");
     CcPickInput undead;
     undead.ReadyMask = CcOptionBit(Shackle);
     undead.DistanceYards = 10.0f;
@@ -1096,22 +1100,18 @@ void RunCcSelftest(ChatHandler* handler)
 
     // 10. The parameters over skill and attributes
     {
-        CcParams const full = ComputeCcParams(0, BotAttributeValues{}, SKILL_GATE_FULL, Linear, config);
+        CcParams const full = ComputeCcParams(0, BotAttributeValues{}, Linear, config);
         check(full.DrAware && full.Chains && full.DrMissPct == 0 && full.ChainLeadMs == 300 &&
-                  full.WrongTargetPct == 0 && !full.StopsWhenBehind && full.HoldMs == 0,
+                  full.WrongTargetPct == 0 && full.HoldMs == 0,
               "skill 0 is not full ability");
         CcParams const thirty = params(30);
         CcParams const fifty = params(50);
         check(!thirty.DrAware && !thirty.Chains && fifty.DrAware && !fifty.Chains && fifty.DrMissPct == 20 &&
                   params(70).Chains,
               "DR awareness from 40 or chains from 65 do not hold");
-        CcParams const lazy = ComputeCcParams(50, plain(50), 30, Linear, config);
-        check(lazy.StopsWhenBehind && CcStopsBehind(lazy, 40, 70) && !CcStopsBehind(lazy, 40, 69) &&
-                  !CcStopsBehind(fifty, 40, 90),
-              "a low-effort bot does not stop controlling when behind, or a full-effort bot does");
         BotAttributeValues patient = plain(50);
         patient.Value[static_cast<uint32>(BotAttribute::Patience)] = 100;
-        CcParams const holder = ComputeCcParams(50, patient, SKILL_GATE_FULL, Linear, config);
+        CcParams const holder = ComputeCcParams(50, patient, Linear, config);
         check(holder.HoldMs == config.CcPatientHoldMs && fifty.HoldMs == 0 && CcHolds(holder, 2999, false) &&
                   !CcHolds(holder, 3000, false) && !CcHolds(holder, 0, true),
               "a patient bot does not hold its CC for the kill window, or a neutral one does");
@@ -1225,8 +1225,8 @@ void RunCcSelftest(ChatHandler* handler)
         breaksAlways.AvoidOwnBreakNeverFromSkill = 100;
         check(params(64).OwnBreakPct > 0 && params(20).OwnBreakPct > params(64).OwnBreakPct &&
                   params(65).OwnBreakPct == 0 && params(80).OwnBreakPct == 0 &&
-                  ComputeCcParams(0, BotAttributeValues{}, SKILL_GATE_FULL, Linear, config).OwnBreakPct == 0 &&
-                  ComputeCcParams(99, plain(99), SKILL_GATE_FULL, Linear, breaksAlways).OwnBreakPct == 5,
+                  ComputeCcParams(0, BotAttributeValues{}, Linear, config).OwnBreakPct == 0 &&
+                  ComputeCcParams(99, plain(99), Linear, breaksAlways).OwnBreakPct == 5,
               Acore::StringFormat("own-break shares at skill 20/64/65/80: {}/{}/{}/{}", params(20).OwnBreakPct,
                                   params(64).OwnBreakPct, params(65).OwnBreakPct, params(80).OwnBreakPct));
     }
@@ -1299,8 +1299,8 @@ void RunCcSelftest(ChatHandler* handler)
         ownConfig.AvoidOwnBreakNeverFromSkill = 65;
         ownConfig.AvoidOwnBreakPctAtSkill1 = 60;
         ownConfig.AvoidOwnBreakPctAtSkill99 = 5;
-        CcParams const high = ComputeCcParams(80, plain(80), SKILL_GATE_FULL, Linear, ownConfig);
-        CcParams const low = ComputeCcParams(20, plain(20), SKILL_GATE_FULL, Linear, ownConfig);
+        CcParams const high = ComputeCcParams(80, plain(80), Linear, ownConfig);
+        CcParams const low = ComputeCcParams(20, plain(20), Linear, ownConfig);
         bool highBreaks = false;
         uint32 lowWindows = 0;
         for (uint32 window = 0; window < 200; ++window)
@@ -1822,12 +1822,14 @@ void RunCcSelftest(ChatHandler* handler)
         bool const spells = CcOldActionName("polymorph", true) && CcOldActionName("cyclone", true) &&
                             CcOldActionName("hibernate", true) && CcOldActionName("entangling roots", true) &&
                             CcOldActionName("fear", true) && CcOldActionName("banish", true) &&
-                            CcOldActionName("repentance", true);
+                            CcOldActionName("repentance", true) && CcOldActionName("blind", true) &&
+                            CcOldActionName("gouge", true);
         check(spells, "a crowd control spell action of the old cc strategies is not muted");
         check(CcOldActionName("scare beast", false) && CcOldActionName("freezing trap", false),
               "the hunter's scare beast or freezing trap action is not muted");
         check(!CcOldActionName("entangling roots", false) && !CcOldActionName("hibernate", false) &&
-                  !CcOldActionName("fear", false) && !CcOldActionName("polymorph", false),
+                  !CcOldActionName("fear", false) && !CcOldActionName("polymorph", false) &&
+                  !CcOldActionName("blind", false) && !CcOldActionName("gouge", false),
               "a spell-named action that is no crowd control class is muted");
         check(!CcOldActionName("cyclone on cc", true) && !CcOldActionName("fear on cc", true) &&
                   !CcOldActionName("scare beast on cc", true) && !CcOldActionName("scare beast on cc", false) &&
@@ -2029,34 +2031,26 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
         "  skill gate: {}; real master {}, Playerbots.Skill.ExemptRealMasterBots {}, curve {:.2f}",
         botAI->GetPvpSkill() == 0 ? "full ability (skill 0)" : (exempt ? "full ability (exempt)" : "skill applies"),
         realMaster ? "yes" : "no", config.Skill.ExemptRealMasterBots ? 1 : 0, config.SkillGate.CurveExponent);
-    handler->PSendSysMessage("  effective: known {}, effort {}, react factor {:.3f}, notice miss {} %",
+    handler->PSendSysMessage("  effective: known {}, effort {}, notice miss {} %",
                              full ? "all" : FormatTacticMask(gate.KnownMask), full ? SKILL_GATE_FULL : gate.Effort,
-                             exempt ? 1.0f : botAI->GetTactics().GetEffectiveSkillReactFactor(),
                              exempt ? 0u : botAI->GetTactics().GetSkillNoticeMissPercent());
     ReactionState const& reaction = botAI->GetTactics().GetReactionState();
     handler->PSendSysMessage("  natural reaction: median {:.0f} ms, sigma {:.3f}", std::exp(reaction.Mu),
                              reaction.Sigma);
     ReactionParams const& timing = config.NaturalReaction;
     handler->PSendSysMessage(
-        "  natural timing: cadence contexts {}, check {} ms, stagger {} ms; here: scope {}, combat {}, faster "
-        "check {}, stretch {}; on top of every reaction ping {} ms, display {} ms, for the busy stop ticks {}",
-        FormatTacticScope(config.NaturalCadence.Contexts), config.NaturalCadence.CheckMs,
-        config.NaturalCadence.StaggerMs, botAI->GetTactics().IsInNaturalTimingScope() ? "yes" : "no",
-        botAI->GetTactics().IsInNaturalTimingCombat() ? "yes" : "no",
-        botAI->GetTactics().IsNaturalCadenceActive() ? "yes" : "no",
-        SkillStretchApplies(botAI->GetTactics().IsSkillStretchOff(), config.NaturalCadence.SkillStretch) ? "on" : "off",
-        timing.PingMs, timing.DisplayMs,
-        timing.ServerTickMs < 0 ? std::string("half the map update")
-                                : Acore::StringFormat("{} ms", timing.ServerTickMs));
+        "  natural timing here: match {}, combat {}; on top of every reaction ping {} ms, display {} ms",
+        botAI->GetTactics().IsInNaturalTimingScope() ? "yes" : "no",
+        botAI->GetTactics().IsInNaturalTimingCombat() ? "yes" : "no", timing.PingMs, timing.DisplayMs);
     ReactionTypeState const& prices = botAI->GetTactics().GetReactionTypes();
     auto const onOff = [](bool on) { return on ? "on" : "off"; };
     handler->PSendSysMessage(
         "  reaction types: choice {:.0f} ms per doubling, load {} ms / {} % per event (top {:.2f}), ease {}/{}/{}/{} "
-        "ms, think {}/{} ms (deep {} %, wait {} ms), anticipate {:.2f}, queue {}-{} ms, reeval {}",
+        "ms, think {}/{} ms (deep {} %, wait {} ms), anticipate {:.2f}, reeval {}",
         prices.HickMsPerDoubling, prices.LoadMsPerEvent, prices.LoadMissPercentPerEvent, prices.LoadTopProtect,
         prices.EaseMs[0], prices.EaseMs[1], prices.EaseMs[2], prices.EaseMs[3], prices.ThinkShortcutMs,
-        prices.ThinkDeepMs, prices.ThinkDeepPercent, prices.PatienceWaitMs, prices.AnticipateShare, prices.QueueMinMs,
-        prices.QueueMaxMs, onOff(timing.Reeval.Enable));
+        prices.ThinkDeepMs, prices.ThinkDeepPercent, prices.PatienceWaitMs, prices.AnticipateShare,
+        onOff(timing.Reeval.Enable));
     handler->PSendSysMessage("  cached: effort {}, style aggression {} / caution {} / patience {}", gate.Effort,
                              botAI->GetTactics().GetSkillStyle(SkillStyleTrait::Aggression),
                              botAI->GetTactics().GetSkillStyle(SkillStyleTrait::Caution),

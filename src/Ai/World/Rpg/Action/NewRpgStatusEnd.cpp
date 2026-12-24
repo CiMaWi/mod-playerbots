@@ -276,9 +276,10 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
     // A gather status given up for danger (a refused way, a way blocked at its third stop, the leaving after a rise):
     // its zone, the planned circuit's, plans no circuit for the planner's block time (professions WPC27c,
     // Gather::DangerStall), so the next plan does not build it again from another of its stops. A trip to a greedy
-    // bot's place stalls that place's zone (economy EC36b): the span has the zone the trip began in
+    // bot's place stalls that place's zone (economy EC36b): the span has the zone the trip began in. Not for a place
+    // given up because of a player: the record keeps the bot from its ground alone
     if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&info.data);
-        gather && outcome == StatusEnd::Outcome::Danger)
+        gather && outcome == StatusEnd::Outcome::Danger && !note.here)
     {
         uint32 const planned = gather->visit.key.zone ? gather->visit.key.zone : gather->span.zone;
         info.gatherStall.Note(planned ? planned : botAI->GetBot()->GetZoneId(), getMSTime());

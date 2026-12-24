@@ -443,7 +443,7 @@ struct Row
     Who who = Who::Target;
     Purpose purpose = Purpose::Close;
     Centre centre = Centre::Target;
-    uint64_t frees = 0;  // a Free row's mechanics (MechanicMask)
+    uint64_t frees = 0;  // the mechanics a Free row ends on the bot, a Dispel row on a friend (MechanicMask)
     uint32_t count = 0;
     std::array<Term, MAX_WHEN> when{};
     uint8_t whenCount = 0;
@@ -451,6 +451,7 @@ struct Row
     uint8_t needCount = 0;
     std::string_view instead;  // a registered trigger that replaces the kind's rule
     std::string_view option;   // a strategy that must be on the combat engine
+    bool atOnce = false;       // never waits for a reaction, whatever its kind (AnswerRowRules.h)
     bool overflow = false;     // more terms or requirements than the row holds
 
     template <typename... Terms>
@@ -490,7 +491,16 @@ struct Row
         return row;
     }
 
-    // A Free row's mechanics: the holds its tool ends (CF.191)
+    // An exception to its kind: the press prepares another or is the rotation's own, so it does not wait for the bot's
+    // reaction (skill-reaction VS14)
+    constexpr Row AtOnce() const
+    {
+        Row row = *this;
+        row.atOnce = true;
+        return row;
+    }
+
+    // The holds a Free row's tool ends (CF.191), or a Dispel row's that frees a friend instead of taking an aura
     constexpr Row Frees(uint64_t mask) const
     {
         Row row = *this;
@@ -1212,6 +1222,15 @@ inline bool ParseRowQualifier(std::string_view qualifier, std::string_view& stra
     strategy = qualifier.substr(0, hash);
     index = value;
     return true;
+}
+
+// The source of a row's event ("<strategy>#<index> <action>", SpecRowTrigger::getName) back into the row's strategy and
+// index; false for any other source
+inline bool ParseRowSource(std::string_view source, std::string_view& strategy, size_t& index)
+{
+    size_t const hash = source.rfind('#');
+    return hash != std::string_view::npos &&
+           ParseRowQualifier(source.substr(0, source.find(' ', hash)), strategy, index);
 }
 
 // The kinds the reaction engine asks while the bot casts or channels (CF.81): the generator also emits their rows from

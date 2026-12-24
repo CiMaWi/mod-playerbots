@@ -24,7 +24,10 @@ bool HandleDoCommand(ChatHandler* handler, uint32 id, Acore::ChatCommands::Tail 
 void AddPlayerbotsAccountCommandscript();
 void AddPlayerbotsAwCommandscript();
 void AddPlayerbotsBridgeCommandscript();
+void AddPlayerbotsFightCommandscript();
+void AddPlayerbotsGuildCommandscript();
 void AddPlayerbotsLabCommandscript();
 void AddPlayerbotsRouteCommandscript();
+void AddPlayerbotsVisitCommandscript();
 
 #endif

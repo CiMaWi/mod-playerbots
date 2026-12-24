@@ -22,6 +22,7 @@
 #define SPEC_TABLE_MUTANTS
 #define RELIEVE_ROW_MUTANTS
 #define ROGUE_SAP_MUTANTS
+#define RESOLVE_RULES_MUTANTS
 
 #include <algorithm>
 #include <array>
@@ -40,6 +41,7 @@
 #include "DeathKnightBloodTable.h"
 #include "DeathKnightFrostTable.h"
 #include "DeathKnightUnholyTable.h"
+#include "DefensiveRules.h"
 #include "DiscTable.h"
 #include "DruidBalanceTable.h"
 #include "DruidBearTable.h"
@@ -47,6 +49,7 @@
 #include "DruidRestoTable.h"
 #include "ElementalTable.h"
 #include "EnhancementTable.h"
+#include "ExclusiveRowRules.h"
 #include "FuryTable.h"
 #include "HolyDpsTable.h"
 #include "HolyHealTable.h"
@@ -61,6 +64,7 @@
 #include "PriestManaLine.h"
 #include "ProtectionTable.h"
 #include "RelieveRowRules.h"
+#include "ResolveRules.h"
 #include "RestoTable.h"
 #include "RetributionTable.h"
 #include "RogueAssassinationTable.h"
@@ -1067,6 +1071,77 @@ void TestKc5a1()
 }
 
 // CF9f, I-C2 (INTERFACE §3.1): a Builder is held only while every resource its spell builds is full
+// KD12: a row resolves again when the known spells change. The engine-bound Resolve is stood in for by what it takes
+// from a spell id, through the pure rules: a big defence, a family, a big cooldown (KC29's successor)
+struct ResolvedRow
+{
+    ResolveRules::Stamp seen;
+    bool bigDefence = false;
+    bool family = false;
+    bool cooldown = false;
+    bool kept = false;  // a relieve row's tool, kept for a cast
+    int resolves = 0;
+
+    void Ask(std::uint32_t build, std::uint32_t version, bool known)
+    {
+        auto const standing = [version]() { return version; };
+        if (!ResolveRules::Due(seen, build, standing))
+            return;
+
+        ++resolves;
+        seen = {build, version, true};
+        bigDefence = known;
+        ExclusiveRowRules::SpellFacts const own{100, 9, ExclusiveRowRules::Scope::PerCaster};
+        ExclusiveRowRules::SpellFacts const other = known ? own : ExclusiveRowRules::SpellFacts{};
+        family = ExclusiveRowRules::SameFamily(spec::Renewal("curse of agony", spec::Subject::Target), own,
+                                               spec::Renewal("curse of the elements", spec::Subject::Target), other);
+        cooldown = ResolveRules::KeepsCooldown(known ? 1719u : 0u, [](std::uint32_t) { return true; });
+        spec::Row const interrupt = spec::Interrupt("shield bash");
+        std::uint32_t const id = known ? 72u : 0u;
+        kept = RelieveRowRules::KeptForCasts(&interrupt, 1, id, [id](spec::Row const&) { return id; });
+    }
+};
+
+void TestResolveAgain()
+{
+    // Two big defences: one waits while the other runs, a row that is not big does not
+    DefensiveRules::Facts hurt;
+    hurt.healthPct = 20.0f;
+    hurt.linePct = 45.0f;
+    hurt.danger = 0.5f;
+    auto const running = []() { return true; };
+
+    ResolvedRow row;
+    row.Ask(1, 1, false);
+    row.Ask(1, 1, false);
+    Check(row.resolves == 1, "the same build and standing resolve once");
+    Check(DefensiveRules::Due(hurt, row.bigDefence, running) && !row.family && !row.cooldown && !row.kept,
+          "an unknown spell reads not big, no family, no cooldown rule, nothing kept");
+    row.Ask(1, 2, true);
+    Check(row.resolves == 2 && !DefensiveRules::Due(hurt, row.bigDefence, running) && row.family && row.cooldown &&
+              row.kept,
+          "a spell learned in between turns the big defence, family, big cooldown and relieve row right");
+    row.Ask(2, 2, true);
+    Check(row.resolves == 3, "a new engine build resolves again");
+
+    std::uint32_t asked = 0;
+    ResolveRules::Due(row.seen, 3,
+                      [&asked]()
+                      {
+                          ++asked;
+                          return 2u;
+                      });
+    Check(!asked, "after a new build the old table is not asked");
+    Check(!ResolveRules::KeepsCooldown(871u, [](std::uint32_t) { return false; }), "a short spell keeps no rule");
+
+    ResolveRules::mutant = ResolveRules::Mutant::BuildOnly;
+    ResolvedRow stale;
+    stale.Ask(1, 1, false);
+    stale.Ask(1, 2, true);
+    Check(!stale.family && !stale.cooldown, "mutant BuildOnly (the standing not asked) is caught");
+    ResolveRules::mutant = ResolveRules::Mutant::None;
+}
+
 void TestBuilderRule()
 {
     spec::BuilderGains const comboOnly{1, 0};
@@ -2427,7 +2502,8 @@ void TestRogueSubtlety()
         return premeditation >= 0 && ambush > premeditation && dance > ambush && hemorrhage > dance &&
                hasTerm(view.rows[premeditation], spec::Atom::Has, "shadow dance", 0) &&
                hasTerm(view.rows[ambush], spec::Atom::Has, "shadow dance", 0) &&
-               hasTerm(view.rows[dance], spec::Atom::PowerAtLeast, {}, 80);
+               hasTerm(view.rows[dance], spec::Atom::PowerAtLeast, {}, 80) &&
+               hasTerm(view.rows[dance], spec::Atom::Trigger, "behind target", 0);
     };
     auto const stepBeforeSprint = [&](spec::TableView const& view)
     {
@@ -2436,7 +2512,8 @@ void TestRogueSubtlety()
         return step >= 0 && sprint > step && view.rows[step].purpose == spec::Purpose::Close;
     };
     Check(std::string_view(table.name) == "subtlety" && table.role == spec::Role::Melee, "subtlety: name and role");
-    Check(danceRowsHold(table), "subtlety: Premeditation and Ambush under the dance's aura, then the dance at 80");
+    Check(danceRowsHold(table),
+          "subtlety: Premeditation and Ambush under the dance's aura, then the dance at 80 from behind");
     Check(stepBeforeSprint(table), "subtlety: Shadowstep is the Close tool above Sprint");
     int const sinister = index(table, "sinister strike", spec::Kind::Builder);
     Check(sinister > index(table, "hemorrhage", spec::Kind::Builder) && table.rows[sinister].needCount == 1 &&
@@ -2453,6 +2530,13 @@ void TestRogueSubtlety()
                    spec::Builder("hemorrhage"));
     Check(!danceRowsHold(spec::TableView{"mutant", spec::Role::Melee, 0, noHas.rows.data(), noHas.rows.size()}),
           "mutant: dance rows without the aura term are caught");
+    static constexpr auto noBehind =
+        spec::Rows(spec::Builder("premeditation").When(spec::Has("shadow dance")),
+                   spec::Builder("ambush").When(spec::Has("shadow dance")),
+                   spec::Cooldown("shadow dance", spec::CooldownUse::Damage).When(spec::PowerAtLeast(80)),
+                   spec::Builder("hemorrhage"));
+    Check(!danceRowsHold(spec::TableView{"mutant", spec::Role::Melee, 0, noBehind.rows.data(), noBehind.rows.size()}),
+          "mutant: a dance without the position term is caught");
     static constexpr auto sprintFirst =
         spec::Rows(rogue::SprintRow, spec::MoveTool("shadowstep", spec::Purpose::Close));
     Check(!stepBeforeSprint(
@@ -2556,7 +2640,7 @@ void TestSurvivalTools()
         {{"stoneclaw totem", self}});
     all({shaman::EnhancementTable.View()}, {{"shamanistic rage", self}});
     all({warlock::AfflictionTable.View(), warlock::DemonologyTable.View(), warlock::DestructionTable.View()},
-        {{"death coil", self}, {"howl of terror", self}});
+        {{"death coil", self}, {"sacrifice", self}, {"howl of terror", self}});
     all({warrior::ArmsTable.View(), warrior::FuryTable.View()}, {{"retaliation", self}});
     all({warrior::ProtectionTable.View()}, {{"shield wall", self}, {"last stand", self}});
     for (Tool const& tool : tools)
@@ -2766,6 +2850,32 @@ std::string_view FirstBlastPhaseSpell(spec::TableView const& table, BlastState c
             return row.action;
     }
     return {};
+}
+
+// Class matchups VM10: against a player the short spells stand before the long filler, and no other row of the kind
+// asks for a player, so that a creature gets the old order
+void TestShortSpellsAtPlayers()
+{
+    auto const place = [](spec::TableView const& table, std::string_view action, bool player)
+    {
+        for (size_t i = 0; i < table.count; ++i)
+        {
+            spec::Row const& row = table.rows[i];
+            bool const attack = row.kind == spec::Kind::Spender || row.kind == spec::Kind::Proc;
+            if (attack && row.action == action && HasTerm(row, spec::Atom::TargetIsPlayer) == player)
+                return static_cast<int>(i);
+        }
+        return -1;
+    };
+    spec::TableView const arcane = mage::ArcaneTable.View();
+    int const barrage = place(arcane, "arcane barrage", true);
+    int const missiles = place(arcane, "arcane missiles", true);
+    int const blast = place(arcane, "arcane blast", false);
+    Check(barrage >= 0 && barrage < missiles && missiles < blast && blast < place(arcane, "arcane barrage", false),
+          "arcane: Barrage and Missiles before Blast at a player, Blast before Barrage at a creature");
+    spec::TableView const fire = mage::FireTable.View();
+    int const scorch = place(fire, "scorch", true);
+    Check(scorch >= 0 && scorch < place(fire, "fireball", false), "fire: Scorch before Fireball at a player");
 }
 
 void TestArcaneBlastPhase()
@@ -3210,6 +3320,33 @@ bool PriestPurgeHolds(std::vector<spec::Row> const& rows)
            cure < at;
 }
 
+// Every row that cures poison with Abolish Poison has one with Cure Poison for the druid that does not know it yet
+bool DruidPoisonHolds(std::vector<spec::Row> const& rows)
+{
+    size_t abolish = 0;
+    size_t cure = 0;
+    for (spec::Row const& row : rows)
+    {
+        abolish += row.action == "abolish poison on party";
+        cure += row.action == "cure poison on party" && spec::CheckRow(row) == spec::Fault::None &&
+                row.needCount == 1 && row.needs[0].need == spec::Need::NotKnows &&
+                row.needs[0].spell == "abolish poison";
+    }
+    return abolish && cure == abolish;
+}
+
+void TestDruidPoison()
+{
+    for (spec::TableView const& table : {druid::BalanceTable.View(), druid::RestoTable.View(), druid::CatTable.View(),
+                                         druid::BearTable.View()})
+    {
+        std::vector<spec::Row> rows = RowsOf(table);
+        Check(DruidPoisonHolds(rows), std::string(table.name) + ": Cure Poison until Abolish Poison is known");
+        std::erase_if(rows, [](spec::Row const& row) { return row.action == "cure poison on party"; });
+        Check(!DruidPoisonHolds(rows), std::string(table.name) + ": mutant: no Cure Poison row fails it");
+    }
+}
+
 void TestPriestOwnRules()
 {
     for (spec::TableView const& table : {priest::DiscTable.View(), priest::HolyHealTable.View(),
@@ -3617,6 +3754,40 @@ bool ShamanRecallHolds(Recall recall)
     shaman::TotemStand const kept{true, true, 80.0f};
     return !recall({none, none, none, none}) && recall({none, far, none, none}) && recall({far, far, far, far}) &&
            !recall({far, near, none, none}) && !recall({near, none, none, none}) && !recall({far, kept, none, none});
+}
+
+// The code review's small table gaps (class matchups VM21): a shaman without Mana Spring Totem sets Healing Stream
+// under the same option; the paladin's instant self-heal asks for the proc by its trigger, since the talent has its
+// name
+void TestReviewTableGaps()
+{
+    for (spec::TableView const& view :
+         {shaman::ElementalTable.View(), shaman::EnhancementTable.View(), shaman::RestoTable.View()})
+    {
+        bool stands = false;
+        bool below = false;
+        for (std::size_t i = 0; i < view.count; ++i)
+        {
+            spec::Row const& row = view.rows[i];
+            if (row.option != "mana spring" || row.instead != "no water totem")
+                continue;
+            below = below || (stands && row.action == "healing stream totem" && row.needCount == 1);
+            stands = stands || row.action == "mana spring totem";
+        }
+        Check(below, std::string(view.name) + ": Healing Stream stands in for the unknown Mana Spring Totem");
+    }
+    for (spec::TableView const& view : {paladin::ProtectionTable.View(), paladin::RetributionTable.View()})
+    {
+        bool proc = false;
+        bool talent = false;
+        for (std::size_t i = 0; i < view.count; ++i)
+        {
+            proc = proc || (view.rows[i].action == "flash of light" &&
+                            HasNamedTerm(view.rows[i], spec::Atom::Trigger, "the art of war"));
+            talent = talent || HasNamedTerm(view.rows[i], spec::Atom::Has, "the art of war");
+        }
+        Check(proc && !talent, std::string(view.name) + ": the instant self-heal waits for the proc");
+    }
 }
 
 void TestShamanTotemRecall()
@@ -4130,6 +4301,7 @@ int main()
     TestAgainCount();
     TestHoldRow();
     TestKc5a1();
+    TestResolveAgain();
     TestOpener();
     TestNonSpellRow();
     TestRoleNodes();
@@ -4162,12 +4334,14 @@ int main()
     TestRogueUtility();
     TestSurvivalTools();
     TestHeldAndUnattacked();
+    TestShortSpellsAtPlayers();
     TestArcaneBlastPhase();
     TestMageEscapeAttackers();
     TestMageSurvivalRows();
     TestPriestManaLine();
     TestPriestSurvival();
     TestHolyDpsNoPlague();
+    TestDruidPoison();
     TestPriestOwnRules();
     TestPriestDisciplineDepth();
     TestShamanSelfHeal();
@@ -4175,6 +4349,7 @@ int main()
     TestShamanOrderAndLust();
     TestShamanFireTotem();
     TestShamanTotemRecall();
+    TestReviewTableGaps();
     TestShamanEmergency();
     TestHunterPet();
     TestHunterFeign();

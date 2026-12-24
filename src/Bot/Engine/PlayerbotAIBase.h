@@ -56,8 +56,6 @@ protected:
     bool orderWait = false;
     bool thinkDelay = false;
     bool chainOn = false;
-    // YieldThread's stagger from the guid (Playerbots.Natural.Cadence.StaggerMs narrows it for bots in its scope)
-    uint32 checkStaggerMs = UPSTREAM_CHECK_STAGGER_MS;
     uint32 lastCheckDelay = 0;
     class PerfMonitorOperation* totalPmo = nullptr;
 

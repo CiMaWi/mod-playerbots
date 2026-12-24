@@ -89,6 +89,9 @@ void TestEdges()
     // writes no second entering row and charges no second start cost); the disengaged edge ends it
     SetPick(bot, 42, 2 * HOUR);
     Check(IsPick(bot, 42, 2 * HOUR + SECOND), "pick: open");
+    // WP67a: from the pick on the bot is in its own fight, and nobody beside its foe is a threat to its walk
+    Check(!bot.engaged && InOwnFight(bot, 2 * HOUR + SECOND) && !InOwnFight(bot, 3 * HOUR),
+          "own fight: from the pick on, while it is open");
     Observe(bot, true, 2 * HOUR + SECOND, v);
     Check(IsPick(bot, 42, 2 * HOUR + SECOND) && IsPick(bot, 42, 2 * HOUR + 2 * SECOND),
           "pick: held through the engaged edge (no second entering row, no second cost)");
@@ -306,6 +309,32 @@ void TestTerms()
     bot.balance = 0.0f;
     Check(JoinTerms(FactsFor(bot, Colour::Yellow, false, false), v) == (TERM_GRAVEYARD | TERM_BALANCE),
           "terms: graveyard and balance");
+    // The grudge (WP62): the row for a killer still known, for no other target, and for the scan's lowest threshold
+    BotEnthusiasm grudging = At(50.0, 0);
+    NewTraits(grudging, 0.0f, 0.0f, 0.0f, 0.0f, 0, v);
+    float const unremembering = grudging.lowestJoin;
+    NoteKiller(grudging, 7, 1000, v);
+    Check(Near(grudging.lowestJoin, unremembering - 20.0f), "grudge: the lowest threshold follows the kill at once");
+    JoinFacts const stranger = FactsFor(grudging, Colour::Yellow, false, false, 8, 1001);
+    JoinFacts const killer = FactsFor(grudging, Colour::Yellow, false, false, 7, 1001);
+    Check(JoinTerms(stranger, v) == 0 && Near(JoinThreshold(stranger, v), 60.0f), "grudge: not for a stranger");
+    Check(JoinTerms(killer, v) == TERM_GRUDGE && Near(JoinThreshold(killer, v), 40.0f), "grudge: 20 lower");
+    Check(!FactsFor(grudging, Colour::Yellow, false, false, 7, 1000 + PvpKeep::KILLER_SECONDS).killedBot,
+          "grudge: ends with the memory");
+    // The decision itself: at 50, its own flag up, it passes a stranger and begins a fight with its killer
+    NewView(grudging, false, 0, v);
+    auto const begins = [&](JoinFacts const& facts)
+    {
+        Entering entering;
+        entering.facts = facts;
+        Judge(entering, grudging, 0, true, v);
+        return entering.enters && entering.pays;
+    };
+    Check(!begins(stranger) && begins(killer), "grudge: it begins a fight with its killer where it passes a stranger");
+    NewTraits(grudging, -1.0f, 0.0f, 0.0f, 0.0f, 0, v);
+    JoinFacts const peaceful = FactsFor(grudging, Colour::Yellow, false, false, 7, 1001);
+    Check(JoinTerms(peaceful, v) == 0 && Near(JoinThreshold(peaceful, v), 100.0f),
+          "grudge: a bot that never starts does not start on its killer");
     BotEnthusiasm holder = At(50.0, 0);
     holder.atObjective = true;
     NewTraits(holder, 0.0f, 0.0f, 0.0f, 0.0f, 0, v);
@@ -361,6 +390,10 @@ BotEnthusiasm Engaged(double value, float caution, uint32_t nowMs, EnthusiasmVal
 void TestChase()
 {
     EnthusiasmValues const v = Defaults();
+    Check(IsFoe(true, false, false) && IsFoe(false, true, false) && IsFoe(true, true, false),
+          "foe: an enemy, and anybody where all fight all");
+    Check(!IsFoe(false, false, false) && !IsFoe(true, false, true) && !IsFoe(false, true, true),
+          "foe: not one of its own side after a duel, nor an opponent in one of either side");
     Check(EngagedBy(true, false, true) && EngagedBy(true, true, false) && !EngagedBy(true, false, false) &&
               !EngagedBy(false, true, true),
           "engaged: PvP combat or a held enemy player, open world only");
@@ -371,7 +404,9 @@ void TestChase()
     double const later = ValueAt(bot, 10 * SECOND, v);
     Check(later < 15.0 && Leaves(bot, later, true, true), "chase: drained below the flee threshold, it leaves");
     SetPick(bot, 42, 9 * SECOND);  // a scan while engaged opened a new pick
+    Check(InOwnFight(bot, 10 * SECOND), "own fight: while the bot is engaged");
     MarkLeft(bot, false, 10 * SECOND);
+    Check(!InOwnFight(bot, 10 * SECOND), "own fight: not after it left it");
     Check(!IsPick(bot, 42, 10 * SECOND) && bot.pickGuid == 0, "chase: leaving ends the pick");
     Check(bot.left && !bot.attacked && bot.leftMs == 10 * SECOND && !FleesNow(bot),
           "chase: not attacked, it resumes (no flight)");
@@ -389,8 +424,8 @@ void TestChase()
 void TestLeavesNow()
 {
     BotEnthusiasm bot;
-    auto const away = [] { return true; };
-    auto const chased = [] { return false; };
+    bool const chased = HasChance({0.3f, 0.9f, 1, 0, false, false});
+    bool const away = HasChance({0.3f, 0.9f, 1, 0, false, true});
     Check(!LeavesNow(bot, false, away, SECOND), "leaves now: not a bot that does not want to");
     Check(LeavesNow(bot, true, away, 2 * SECOND), "leaves now: at once when it gets away");
     bot = BotEnthusiasm();
@@ -443,6 +478,18 @@ void TestLeave()
     Check(!Leaves(bot, 10.0, false, true), "leave: not dead");
     Check(!Leaves(bot, 10.0, true, false), "leave: not a bot that does not start by the rules");
     Check(!Leaves(bot, 15.0, true, true), "leave: at the threshold it stays (MustLeave is strict)");
+    // Losing: the leave's threshold rises, the entering one stays, and the bot has had enough of it
+    BotEnthusiasm loser = Engaged(80.0, 0.0f, 0, v);
+    Check(!Leaves(loser, 80.0, true, true, LeaveThreshold(loser, 0.5f, v)) &&
+              Leaves(loser, 80.0, true, true, LeaveThreshold(loser, 1.0f, v)) && Near(loser.fleeNow, 15.0f),
+          "leave: a fight as good as lost is left at an enthusiasm that would go on in an open one");
+    SettleLeave(loser, 80.0, 0);
+    MarkLeft(loser, true, 0);
+    Check(Near(ValueAt(loser, 0, v), 15.0) && !Enters(ValueAt(loser, 0, v), -10.0f, loser.fleeNow, v),
+          "leave: after it the bot enters no fight");
+    BotEnthusiasm drained = Engaged(10.0, 0.0f, 0, v);
+    SettleLeave(drained, 10.0, 0);
+    Check(Near(ValueAt(drained, 0, v), 10.0), "leave: a drained bot keeps what it has");
     // The real master's guard, every way: only a bot with no real master, engaged and below its flee threshold leaves
     for (int flags = 0; flags < 8; ++flags)
     {
@@ -466,6 +513,13 @@ void TestLeave()
     Check(bot.left && FleesNow(bot) && !Leaves(bot, 0.0, true, true), "leave: attacked it flees; once per episode");
     Check(LeftAloneBy(bot, false) && !LeftAloneBy(bot, true) && !LeftAloneBy(idle, false),
           "leave: left alone exactly who does not attack a bot that left");
+    BotEnthusiasm wayless;
+    NoWay::Leave(wayless.noWay, 7, 0);
+    Check(LeftForNoWay(wayless, 7, SECOND) && !LeftForNoWay(wayless, 8, SECOND) &&
+              !LeftForNoWay(wayless, 7, NoWay::ALONE_MS),
+          "no way: that player alone, for a while");
+    wayless.realMaster = true;
+    Check(!LeftForNoWay(wayless, 7, SECOND), "no way: a real master's bot takes its master's targets still");
     Check(!Observe(bot, true, 2 * SECOND, v) && bot.left, "leave: no edge, the leave holds");
     Check(Observe(bot, false, 3 * SECOND, v) && !bot.left && !bot.attacked && !FleesNow(bot),
           "leave: the disengaged edge clears it");
@@ -521,10 +575,24 @@ void TestPetReact()
     MarkLeft(lone, false, SECOND);
     Observe(lone, false, 2 * SECOND, v);
     Check(RestoredPetReact(lone) == NO_PET_REACT, "pet: no pet at the leave, nothing given back");
+    // A stance nobody ordered (a new pet's default) waits for the fight's end
+    BotEnthusiasm held = Engaged(10.0, 0.0f, 0, v);
+    Check(!PetStaysBack(held, DEFENSIVE) && held.petReact == NO_PET_REACT, "pet: before a leave a stance is set");
+    MarkLeft(held, true, SECOND);
+    SavePetReact(held, AGGRESSIVE);
+    Check(PetStaysBack(held, DEFENSIVE) && held.petReact == AGGRESSIVE,
+          "pet: a stance during the leave waits, the saved one stays");
+    Observe(held, false, 2 * SECOND, v);
+    Check(RestoredPetReact(held) == AGGRESSIVE && !PetStaysBack(held, DEFENSIVE), "pet: and nothing waits after it");
+    MarkLeft(lone, false, 3 * SECOND);
+    Check(PetStaysBack(lone, DEFENSIVE), "pet: one summoned during the leave is held back too");
+    lone.left = false;
+    Check(RestoredPetReact(lone) == DEFENSIVE, "pet: and gets the default stance when the fight is over");
     // The leave dismisses guardians only: the pet (a guardian too) goes passive, a totem or companion stays
-    Check(DismissedAtLeave(true, false), "pet: the leave dismisses a guardian");
-    Check(!DismissedAtLeave(true, true), "pet: the leave keeps the pet");
-    Check(!DismissedAtLeave(false, false), "pet: the leave keeps a totem or a companion");
+    Check(DismissedAtLeave(true, false, false), "pet: the leave dismisses a guardian");
+    Check(!DismissedAtLeave(true, true, false), "pet: the leave keeps the pet");
+    Check(DismissedAtLeave(false, false, true), "pet: the leave dismisses a fire totem");
+    Check(!DismissedAtLeave(false, false, false), "pet: the leave keeps another totem or a companion");
 }
 
 void TestGroup()
@@ -903,22 +971,17 @@ void TestPlaces()
 }
 }  // namespace
 
-// The values built once per config load: both kinds from one config, a second load from a changed one gives its own and
+// The values built once per config load: a second load from a changed one gives its own and
 // leaves the first as it was (the published copy is never edited)
 void TestConfigValues()
 {
     WorldPvpConfig config;
     ConfigValues const first(config);
     config.Enthusiasm.RecoveryPerHour = 40.0f;
-    config.GhostRecheckSeconds = 9;
-    config.GhostEnemyYards = 60;
     ConfigValues const second(config);
-    Check(Near(first.enthusiasm.recoveryPerHour, 15.0) && first.ghost.recheckMs == 15 * SECOND &&
-              first.ghost.enemyYards == 40.0f,
-          "config values: the first load keeps the defaults");
-    Check(Near(second.enthusiasm.recoveryPerHour, 40.0) && second.ghost.recheckMs == 9 * SECOND &&
-              second.ghost.enemyYards == 60.0f,
-          "config values: a reload with another config gives the new rate and ghost values");
+    Check(Near(first.enthusiasm.recoveryPerHour, 15.0), "config values: the first load keeps the defaults");
+    Check(Near(second.enthusiasm.recoveryPerHour, 40.0),
+          "config values: a reload with another config gives the new rate");
 }
 
 int main()

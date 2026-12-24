@@ -856,6 +856,17 @@ void CheckPredicates()
     Check(Go(teleportThenWalk, At(landing, 12000), NodeAt).act == Act::Walk && teleportThenWalk.legIdx == 1,
           "teleport: the walk after it starts at its landing");
 
+    // KD4a: a spell that opens a gate. No gate and ready: cast; under way: wait; the gate stands while the spell
+    // cools: use it, not the cooldown's wait; the gate gone and the spell cooling: wait
+    using TravelLegs::NextTeleportStep;
+    using TravelLegs::TeleportStep;
+    Check(NextTeleportStep(false, false, true) == TeleportStep::Cast, "gate: none, the spell ready: cast");
+    Check(NextTeleportStep(true, false, false) == TeleportStep::Wait, "gate: the cast is waited for");
+    Check(NextTeleportStep(true, true, true) == TeleportStep::Wait, "gate: no click during a cast");
+    Check(NextTeleportStep(false, true, false) == TeleportStep::UseGate, "gate: used while the spell cools");
+    Check(NextTeleportStep(false, true, true) == TeleportStep::UseGate, "gate: used before a second cast");
+    Check(NextTeleportStep(false, false, false) == TeleportStep::Wait, "gate: none, the spell cooling: wait");
+
     // The refusal word: the first unmet need names it; all met, the core's check refused
     TravelLegs::TeleportState need;
     Check(std::string(TravelLegs::TeleportRefusalWord(need)) == "cast_failed",
@@ -1877,6 +1888,24 @@ void CheckInTheAir()
     Check(!TravelLegs::InTheAir(10.0f, 12.0f), "in the air: not under a floor (a sample above the bot)");
     Check(TravelLegs::InTheAir(500.0f, -200000.0f), "in the air: no floor found (INVALID_HEIGHT), the flag decides");
     Check(TravelLegs::InTheAir(500.0f, -100000.0f), "in the air: no vmap floor (VMAP_INVALID_HEIGHT_VALUE)");
+}
+
+// A bot on its own flying mount rides on the ground without the flying flag and carries it from the takeoff on
+void CheckFlyFlag()
+{
+    using TravelLegs::FlyFlag;
+    using TravelLegs::FlyFlagOf;
+    Check(FlyFlagOf(false, false, false, 90.2f, 90.0f) == FlyFlag::Keep, "fly flag: none for a walk's first step");
+    Check(FlyFlagOf(false, false, true, 90.2f, 90.0f) == FlyFlag::Keep, "fly flag: none while it rides on");
+    Check(FlyFlagOf(false, true, false, 90.2f, 90.0f) == FlyFlag::Set, "fly flag: the order into the air sets it");
+    Check(FlyFlagOf(true, true, true, 90.2f, 90.0f) == FlyFlag::Keep, "fly flag: the order repeated changes nothing");
+    Check(FlyFlagOf(true, false, true, 90.5f, 90.0f) == FlyFlag::Keep,
+          "fly flag: another move in the takeoff's first yard leaves it");
+    Check(FlyFlagOf(true, false, false, 126.0f, 90.0f) == FlyFlag::Keep, "fly flag: stays in the air");
+    Check(FlyFlagOf(false, false, false, 126.0f, 90.0f) == FlyFlag::Set, "fly flag: an aura that came in the air");
+    Check(FlyFlagOf(false, false, false, 126.0f, -200000.0f) == FlyFlag::Set, "fly flag: no floor found is the air");
+    Check(FlyFlagOf(true, false, false, 90.2f, 90.0f) == FlyFlag::Clear, "fly flag: the first move after the landing");
+    Check(FlyFlagOf(true, false, false, 93.0f, 90.0f) == FlyFlag::Keep, "fly flag: not 3 yd over the floor");
 }
 
 // WUL11: a fighting flyer in the air flies down to the floor (Mongi hovered 277 s 12 yd up and died); on the ground the
@@ -5239,6 +5268,7 @@ int main()
     CheckLanding();
     CheckPlaces();
     CheckInTheAir();
+    CheckFlyFlag();
     CheckFightStep();
     CheckCombatLanding();
     CheckBodyZ();
