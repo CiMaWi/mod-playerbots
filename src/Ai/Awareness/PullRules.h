@@ -319,8 +319,8 @@ private:
             Spot stand;
             Spot open;
             if ((_tried.sectors >> turn & 1u) || !OnFloor(angle, MELEE_YARDS, stand) ||
-                !OnFloor(angle, _nearest, open) || (_tried.opens >> SectorOf(open) & 1u) || !Stands(stand) ||
-                !OpensAt(open, stand))
+                !OnFloor(angle, _nearest, open) || (_tried.opens >> SectorOf(open) & 1u) || !NearHome(stand) ||
+                !NearHome(open) || !Stands(stand) || !OpensAt(open, stand))
                 continue;
             if (Answered(turn,
                          [&]

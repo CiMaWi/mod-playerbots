@@ -873,6 +873,14 @@ void DrawnCamps()
         camp = {{caster, At(-19.0f, 0.0f, 14.0f)}, {}, bot};
         plan = Drawn("a caster beside another", camp, shot, 0.0f, true);
         Check(8, !plan.Found(), "one that shoots is fought beside another");
+        // Away from its home: not fought where it stands, beyond the leash; nearer, only on the side of its home
+        for (float const away : {40.0f, 23.0f})
+        {
+            Mob strayed = caster;
+            strayed.home.x = -away;
+            plan = Drawn("a caster away from its home", {{strayed}, {}, bot}, shot, 0.0f, true);
+            Check(3, plan.Found() == (away < 25.0f), "a caster beyond its leash", why(plan), away);
+        }
     }
     // A bot that attacks from afar needs no corner
     plan = Drawn("a caster shot at", {{caster}, {}, bot}, 28.5f);
