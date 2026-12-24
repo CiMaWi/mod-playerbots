@@ -33,7 +33,7 @@ bool AvoidUnstableSphereAction::Execute(Event /*event*/)
 
     if (closestSphere && bot->GetExactDist2d(closestSphere) < radius + extraDistance)
     {
-        return MoveAway(closestSphere, fmin(3.0f, bot->GetExactDist2d(closestSphere) - radius + extraDistance));
+        return MoveAway(closestSphere, fmin(3.0f, radius + extraDistance - bot->GetExactDist2d(closestSphere)));
     }
 
     return false;
