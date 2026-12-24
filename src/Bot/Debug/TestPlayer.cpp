@@ -416,7 +416,7 @@ bool TestPlayerMgr::HandleWalkCommand(ChatHandler* handler, char const* args)
 
     std::size_t const first = rest.find_first_not_of(" \t");
     if (first == std::string::npos)
-        return Fail(handler, "Usage: .playerbots testplayer walk [as=<test player>] <x> <y> <z>|<place>");
+        return Fail(handler, "Usage: .playerbots testplayer walk [as=<test player>] <x> <y> <z>|<place>|<character>");
 
     return character->Walk(handler, rest.substr(first, rest.find_last_not_of(" \t") - first + 1));
 }
@@ -543,7 +543,8 @@ bool TestPlayerMgr::HandleAttackCommand(ChatHandler* handler, char const* args)
 
     std::size_t const first = rest.find_first_not_of(" \t");
     if (first == std::string::npos)
-        return Fail(handler, "Usage: .playerbots testplayer attack [as=<test player>] <character>|creature <entry>");
+        return Fail(handler, "Usage: .playerbots testplayer attack [as=<test player>] <character> [chase]|"
+                             "creature <entry>");
 
     return character->Attack(handler, rest.substr(first, rest.find_last_not_of(" \t") - first + 1));
 }
@@ -997,6 +998,8 @@ bool TestPlayerMgr::Character::Walk(ChatHandler* handler, std::string const& whe
         y = place->second.y;
         z = place->second.z;
     }
+    else if (Player const* const other = ObjectAccessor::FindPlayerByName(where); other && other->IsInMap(player))
+        other->GetPosition(x, y, z);
     else if (!(in >> x >> y >> z))
     {
         // A place: a .tele location of the map the test player stands on
@@ -1055,13 +1058,19 @@ bool TestPlayerMgr::Character::Attack(ChatHandler* handler, std::string const& t
         return Fail(handler, "No test player is online");
 
     Unit* unit = nullptr;
+    std::string name;
+    bool chase = false;
     if (target.compare(0, 9, "creature ") == 0)
     {
         uint32 const entry = static_cast<uint32>(std::strtoul(target.c_str() + 9, nullptr, 10));
         unit = entry ? player->FindNearestCreature(entry, 100.0f) : nullptr;
     }
     else
-        unit = ObjectAccessor::FindPlayerByName(target);
+    {
+        name = target.substr(0, target.find(' '));
+        chase = target.size() > name.size() && target.substr(name.size()) == " chase";
+        unit = ObjectAccessor::FindPlayerByName(name);
+    }
 
     if (!unit || unit == player)
         return Fail(handler, Acore::StringFormat("No unit '{}' to attack", target));
@@ -1076,6 +1085,12 @@ bool TestPlayerMgr::Character::Attack(ChatHandler* handler, std::string const& t
     if (player->GetVictim() != unit)
         return Fail(handler, Acore::StringFormat("Test player {} could not attack {}", _name, unit->GetName()));
 
+    // As a person at the keys keeps at its enemy
+    if (chase)
+    {
+        player->GetMotionMaster()->Clear(true);
+        player->GetMotionMaster()->MoveChase(unit);
+    }
     handler->PSendSysMessage("Test player {} attacks {}", _name, unit->GetName());
     return true;
 }

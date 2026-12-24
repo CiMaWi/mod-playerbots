@@ -2709,6 +2709,13 @@
             "success": "team-read: \\d+ passed, 0 failed"
         },
         {
+            "file": "team-words-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Team"
+            ],
+            "success": "team-words: \\d+ passed, 0 failed"
+        },
+        {
             "file": "live-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Survival"

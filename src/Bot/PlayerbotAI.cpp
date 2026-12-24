@@ -151,6 +151,7 @@
 #include "SteeringStore.h"
 #include "TacticHooks.h"
 #include "TeamRead.h"
+#include "TeamWords.h"
 #include "TestCaster.h"
 #include "TestConstraintStates.h"
 #include "TestConstraints.h"
@@ -787,6 +788,10 @@ void PlayerbotAI::Observe(uint32 elapsed, UpdateFrame& frame)
     // A counted match: how the bot lives and dies (VR8) and how it reads its team's fight (VA3)
     if (pvpTestCounting)
         PvpTestTick(this);
+
+    // Arena team play VA10: what the team is after, told to a person in it
+    if (bot->InBattleground() && bot->InArena())
+        TeamWords::Update(this, getMSTime());
 
     // casttrace: the combat record's sample rows once a second of an open fight, also through a cast (one relaxed
     // load while nothing is traced)
@@ -3989,6 +3994,14 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
             : CombatRecord::Press{};
 
     DispelFacts::Seen const dispels = DispelFacts::See(this, spellInfo, target);
+    // The form a bot ran in ends with a cast it does not allow, as a player's does, if the cast goes without it
+    if (CheckMountStateAction::InRunForm(bot) && spellInfo->CheckShapeshift(bot->GetShapeshiftForm()) != SPELL_CAST_OK)
+    {
+        Spell probe(bot, spellInfo, TRIGGERED_IGNORE_SHAPESHIFT);
+        probe.m_targets = targets;
+        if (probe.CheckCast(true) == SPELL_CAST_OK)
+            RemoveShapeshift();
+    }
     SpellCastResult result = spell->prepare(&targets);
 
     if (result != SPELL_CAST_OK)
