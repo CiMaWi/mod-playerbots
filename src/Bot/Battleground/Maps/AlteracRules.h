@@ -269,8 +269,15 @@ private:
 
                 task.Least = static_cast<uint8_t>((share + 1) / 2);
             }
-            else if (share <= task.Wanted || !InTime(task.At, share, task.EndsAtMs))
-                continue;
+            else
+            {
+                // The last of them may come too late: then as many as are there in time
+                while (share > task.Wanted && !InTime(task.At, share, task.EndsAtMs))
+                    --share;
+
+                if (share <= task.Wanted)
+                    continue;
+            }
 
             task.Wanted = static_cast<uint8_t>(share);
         }

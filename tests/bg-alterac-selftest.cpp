@@ -165,6 +165,12 @@ void TestTowers()
     std::vector<Task> last = Tasks(state, field);
     Task const* all = Find(last, TaskKind::Relieve, OUR_TOWER);
     Check(all && all->Wanted == 20 && all->Least == 5, "then half goes at once, whoever was seen there");
+    SideState apart = state;
+    for (size_t i = 0; i < 28; ++i)
+        apart.Members[i].At = {5000, 0};
+    last = Tasks(apart, field);
+    all = Find(last, TaskKind::Relieve, OUR_TOWER);
+    Check(all && all->Wanted == 12, "and when half cannot be there in time, as many as can");
     Alterac::Rules few;
     few.LastAll = false;
     last = Tasks(state, field, few);
