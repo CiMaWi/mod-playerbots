@@ -171,14 +171,6 @@ private:
             case 1:  // whoever has nothing better goes for their captain first
                 rules.CaptainHands = 40;
                 break;
-            case 2:  // whoever rides back goes in one strong group
-                rules.RecallHands = 20;
-                rules.RecallMost = 0.6f;
-                rules.RecallsAsOne = true;
-                break;
-            case 3:
-                rules.TowersFirst = true;
-                break;
             case 5:  // the former numbers, with company:0
                 rules.MiddleHands = 5;
                 rules.CaptainHands = 13;
