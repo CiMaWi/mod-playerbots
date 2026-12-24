@@ -136,6 +136,8 @@ std::vector<ScrollUse> ScrollUsesOf(PlayerbotAI* botAI, std::vector<Item*> const
 // its role (the Blood tree tanks), the runes it knows and what the weapon takes; 0 for any other bot, slot or weapon.
 // Such a weapon takes no other permanent enchant (Read leaves it out)
 uint32 RuneOf(Player* bot, uint8 slot);
+// The same for a weapon that is not worn (a stored set's), as if it were in that slot
+uint32 RuneOf(Player* bot, Item const* weapon, uint8 slot);
 struct DueRune
 {
     uint8 slot = 0;  // the weapon's equipment slot
