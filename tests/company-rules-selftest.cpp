@@ -775,6 +775,44 @@ void AfterRules()
               !WaitsForRaise(Who::SelfBot, false, company, 0, 0, bound),
           "raise: an alt or a self bot keeps upstream's master test, without a bound");
 
+    // Groups-3 GC17: the order of a release, the bot leading its group or a mate of the leader
+    struct ReleaseRow
+    {
+        char const* name;
+        Who bot;
+        bool masterIsPerson;
+        Roster roster;
+        uint32_t since;  // both the death and the last fight
+        uint64_t guid;
+        uint64_t leader;
+        bool releases;  // with the one it waits beside in its dungeon
+    };
+    Member const leading{12, Who::RandomBot, true};
+    Member const guest{1, Who::Person, false};
+    Member const altLeads{13, Who::AccountBot, true};
+    Roster const led = {leading, random, guest};
+    std::array<ReleaseRow, 8> const releases = {{
+        {"a random bot that leads its person's group waits", Who::RandomBot, false, led, 0, 12, 12, false},
+        {"and releases at the bound", Who::RandomBot, false, led, bound, 12, 12, true},
+        {"its mate waits as well", Who::RandomBot, false, led, 0, 11, 12, false},
+        {"a leading bot among bots releases at once", Who::RandomBot, false, bots, 0, 12, 12, true},
+        {"a mate among bots releases at once", Who::RandomBot, false, bots, 0, 11, 12, true},
+        {"a person's own bot that leads waits", Who::AccountBot, true, {altLeads, guest}, bound, 13, 13, false},
+        {"an alt without a person's master releases", Who::AccountBot, false, {altLeads, guest}, 0, 13, 13, true},
+        {"a self bot that leads waits as before", Who::SelfBot, true, {{13, Who::SelfBot, true}}, bound, 13, 13, false},
+    }};
+    for (ReleaseRow const& row : releases)
+    {
+        bool const waits = WaitsForRaise(row.bot, row.masterIsPerson, row.roster, row.since, row.since, bound);
+        Check(ReleasesNow(row.leader != 0, waits, true, false) == row.releases, std::string("release: ") + row.name);
+    }
+    Check(ReleasesNow(false, true, true, false), "release: without a leader at once");
+    Check(ReleasesNow(true, true, false, true) && !ReleasesNow(true, true, false, false) &&
+              !ReleasesNow(true, true, true, true),
+          "release: in the world once the one it waits beside is out of sight, in a dungeon not");
+    Check(WaitsBeside(11, 12, 1) == 12 && WaitsBeside(13, 13, 1) == 1 && WaitsBeside(12, 12, 0) == 0,
+          "release: a leading bot waits beside its master, never beside itself");
+
     Check(AsksAfterEnd(true, true, Kind::Dungeon, EndReason::Done) &&
               AsksAfterEnd(true, true, Kind::EliteQuest, EndReason::Deadline),
           "after end: a purpose back to questing asks the company rule");

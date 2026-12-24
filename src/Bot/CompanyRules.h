@@ -381,6 +381,19 @@ inline bool WaitsForRaise(Who bot, bool masterIsPerson, Roster const& roster, ui
     return sinceDeathSeconds < raiseSeconds || sinceFightSeconds < raiseSeconds;
 }
 
+// Groups-3 GC17: beside whom a dead bot waits for its raise: the group's leader, and a bot that leads itself its
+// master, so that one whose person went on without it still releases. 0: a random bot that leads, which only the bound
+// ends
+inline uint64_t WaitsBeside(uint64_t bot, uint64_t leader, uint64_t master) { return leader == bot ? master : leader; }
+
+// Whether a dead bot in a group releases now. The wait for the raise is asked first, also for a bot that leads the
+// group: the others release once their leader has, and a living healer would stand alone. waits: WaitsForRaise.
+// beside, outOfSight: the one it waits beside is in the bot's own dungeon or raid, or out of sight
+inline bool ReleasesNow(bool hasLeader, bool waits, bool beside, bool outOfSight)
+{
+    return !hasLeader || !waits || (!beside && outOfSight);
+}
+
 // GC5 (GR.23): whether a bot stands with a person, so nothing takes it away unsaid: a bot whose master is a person, as
 // before (an account alt), and a member of a company (random bots, which have no master) or of a dungeon party with a
 // person (GC8). `purpose` is the cached kind of the bot's group purpose, withPerson the view's

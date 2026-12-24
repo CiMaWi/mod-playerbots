@@ -270,25 +270,33 @@ bool AutoReleaseSpiritAction::ShouldAutoRelease()
         return true;
 
     Player* groupLeader = botAI->GetGroupLeader();
-    if (!groupLeader || (groupLeader == bot && !IsSelfBot(bot)))
-        return true;
-
     // Groups-2 U1: a random bot has no master, so in a person's group (a company) it waits as a person's bot does;
     // GC6: only for the company's raise bound, in a dungeon too
     std::uint32_t const sinceFight = SecondsSinceGroupFight();
-    if (!CompanyRules::WaitsForRaise(GroupPurposeMgr::WhoIs(bot), botAI->HasGameClientMaster(),
-                                     GroupPurposeMgr::RosterOf(bot->GetGroup()), Awareness::SecondsSinceDeath(botAI),
-                                     sinceFight, CompanyConfigStorage().raiseSeconds))
+    bool const waits = CompanyRules::WaitsForRaise(
+        GroupPurposeMgr::WhoIs(bot), botAI->HasGameClientMaster(), GroupPurposeMgr::RosterOf(bot->GetGroup()),
+        Awareness::SecondsSinceDeath(botAI), sinceFight, CompanyConfigStorage().raiseSeconds);
+    if (CompanyRules::ReleasesNow(groupLeader, waits, true, false))
         return true;
 
-    if (groupLeader->GetMapId() == bot->GetMapId() && bot->GetMap() &&
-        (bot->GetMap()->IsRaid() || bot->GetMap()->IsDungeon()))
-    {
+    Player* const master = botAI->HasGameClientMaster() ? botAI->GetMaster() : nullptr;
+    uint64 const besideWhom =
+        CompanyRules::WaitsBeside(bot->GetGUID().GetRawValue(), groupLeader->GetGUID().GetRawValue(),
+                                  master ? master->GetGUID().GetRawValue() : 0);
+    // A random bot that leads: only the raise bound ends its wait
+    if (!besideWhom)
         return false;
-    }
 
-    return ServerFacade::instance().IsDistanceGreaterThan(
-        AI_VALUE2(float, "distance", "group leader"), sPlayerbotAIConfig.SightDistance);
+    bool const byLeader = besideWhom == groupLeader->GetGUID().GetRawValue();
+    Player* const person = byLeader ? groupLeader : master;
+    bool const sameMap = person->GetMapId() == bot->GetMapId();
+    bool const beside = sameMap && bot->GetMap() && (bot->GetMap()->IsRaid() || bot->GetMap()->IsDungeon());
+    // Of a master on another map only the map id is read
+    bool const outOfSight = byLeader
+                                ? ServerFacade::instance().IsDistanceGreaterThan(
+                                      AI_VALUE2(float, "distance", "group leader"), sPlayerbotAIConfig.SightDistance)
+                                : !sameMap || bot->GetExactDist(person) > sPlayerbotAIConfig.SightDistance;
+    return CompanyRules::ReleasesNow(true, waits, beside, outOfSight);
 }
 
 bool AutoReleaseSpiritAction::ShouldDelayBattlegroundRelease() const
