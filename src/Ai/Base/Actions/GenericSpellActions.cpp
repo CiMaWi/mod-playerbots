@@ -136,7 +136,7 @@ CastMeleeSpellAction::CastMeleeSpellAction(
 bool CastMeleeSpellAction::isUseful()
 {
     Unit* target = GetTarget();
-    if (!target || (!AreaCounted() && !bot->IsWithinMeleeRange(target)))
+    if (!target || (!bot->IsWithinMeleeRange(target) && !AreaCounted()))
         return false;
 
     return CastSpellAction::isUseful();
@@ -152,7 +152,7 @@ CastMeleeDebuffSpellAction::CastMeleeDebuffSpellAction(
 bool CastMeleeDebuffSpellAction::isUseful()
 {
     Unit* target = GetTarget();
-    if (!target || (!AreaCounted() && !bot->IsWithinMeleeRange(target)))
+    if (!target || (!bot->IsWithinMeleeRange(target) && !AreaCounted()))
         return false;
 
     return CastDebuffSpellAction::isUseful();
