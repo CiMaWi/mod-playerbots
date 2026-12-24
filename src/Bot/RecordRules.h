@@ -204,6 +204,31 @@ inline bool HandedOut(std::string_view source)
            source.find("auto gear") != std::string_view::npos;
 }
 
+// Whose event the record takes: a bot's own, and a person's kill when it has a group, whose bots share it
+inline bool Records(Kind kind, bool bot, bool grouped) { return bot || (kind == Kind::Kill && grouped); }
+
+// Kinds that count only as the bot's own play: a row handed out by the server is no deed
+inline bool PlayOnly(Kind kind)
+{
+    return kind == Kind::Quest || kind == Kind::Equip || kind == Kind::Level || kind == Kind::Skill ||
+           kind == Kind::Spell;
+}
+
+// LC18e: no visit in flight; the landing's zone is taken at the first update after the flight
+struct LandingNote
+{
+    bool Due = false;
+
+    // A zone entry: true when the visit is recorded now
+    bool Enter(bool inFlight)
+    {
+        Due = inFlight;
+        return !inFlight;
+    }
+    // An update: true when the landing's zone is to be recorded
+    bool Landed(bool inFlight) const { return Due && !inFlight; }
+};
+
 // The value of key in a facts text ("key=value;key=value;"), or none
 inline std::optional<uint32_t> FactValue(std::string_view facts, std::string_view key)
 {
