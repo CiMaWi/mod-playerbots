@@ -2023,6 +2023,16 @@ PlayerbotAI* PlayerbotsMgr::GetPlayerbotAI(Player* player)
     return nullptr;
 }
 
+void PlayerbotsMgr::ReleaseMaster(Player const* player)
+{
+    for (auto const& [guid, ai] : _playerbotsAIMap)
+    {
+        PlayerbotAI* const botAI = guid != player->GetGUID() && ai->IsBotAI() ? dynamic_cast<PlayerbotAI*>(ai) : nullptr;
+        if (botAI && botAI->GetMaster() == player)
+            botAI->SetMaster(nullptr);
+    }
+}
+
 PlayerbotMgr* PlayerbotsMgr::GetPlayerbotMgr(Player* player)
 {
     if (!(sPlayerbotAIConfig.Enabled) || !player)
