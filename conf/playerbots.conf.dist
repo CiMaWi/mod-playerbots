@@ -2403,8 +2403,8 @@ Playerbots.Skill.Attributes.Corr.Focus-Discipline = 0.3
 Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 
 # Bot tactics (CF.335). A tactic acts for a bot where its base scope makes it every bot's rule (Cc and OwnCc in
-# arenas), or when the bot's tactic mask holds it and the bot's context is in the tactic's scope. The mask is set
-# per bot by the test constraint row tactics (.playerbots route constraint <bot> tactics=<name>+<name> on|off; the
+# arenas and battlegrounds), or when the bot's tactic mask holds it and the bot's context is in the tactic's scope.
+# The mask is set per bot by the test constraint row tactics (.playerbots route constraint <bot> tactics=<name>+<name> on|off; the
 # PvP harness's tacticsA= / tacticsB= post it per side for a match); no key switches a tactic on. The keys
 # Playerbots.Tactics.Enable, Playerbots.Tactics.<Name>.Enable and Playerbots.Tactics.<Name>.Scope are retired.
 # GM commands: .playerbots tactics show <bot> | stats [reset] | selftest [<suite>]
