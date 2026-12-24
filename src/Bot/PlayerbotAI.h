@@ -1030,7 +1030,7 @@ protected:
     PlayerbotSecurity security;
     std::map<std::string, time_t> whispers;
     std::pair<ChatMsg, time_t> currentChat;
-    static std::set<std::string> unsecuredCommands;
+    static std::set<std::string> const unsecuredCommands;
     // Written by RefreshLfgState (world thread, maps parked) and by MarkLfgJoinQueued (the bot's own update)
     lfg::LfgState lfgBotState = lfg::LFG_STATE_NONE;
     lfg::LfgState lfgGroupState = lfg::LFG_STATE_NONE;
