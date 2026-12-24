@@ -292,22 +292,29 @@ public:
     CastBarkskinAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "barkskin") {}
 };
 
+// KE5a: one action, its target the receiver rule's pick (a healer low on mana, else the druid)
 class CastInnervateAction : public CastSpellAction
 {
 public:
     CastInnervateAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "innervate") {}
 
-    std::string const GetTargetName() override { return "self target"; }
-};
-
-class CastInnervateOnHealerAction : public CastSpellAction
-{
-public:
-    CastInnervateOnHealerAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "innervate") {}
-
-    std::string const GetTargetName() override { return "healer low mana"; }
+    std::string const GetTargetName() override { return "innervate target"; }
     bool isPossible() override;
     std::vector<NextAction> getPrerequisites() override;
+};
+
+// The druid before a drink: Innervate on itself, out of its form first, since the rest runs no prerequisites
+class DruidManaToolAction : public ManaToolAction
+{
+public:
+    DruidManaToolAction(PlayerbotAI* botAI) : ManaToolAction(botAI, "innervate") {}
+
+    // Innervate: 225 % of base mana (spell_dru_innervate)
+    uint32 Gain() const override { return CalculatePct(bot->GetCreatePowers(POWER_MANA), 225); }
+    bool Holds() const override { return false; }  // the bot drinks while it runs
+    bool HealerFirst() override;
+    bool isPossible() override;
+    bool Execute(Event event) override;
 };
 
 class CastTranquilityAction : public CastAoeHealSpellAction

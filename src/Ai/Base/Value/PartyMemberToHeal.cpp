@@ -480,31 +480,6 @@ bool PartyMemberToHeal::InBounds(Unit* unit) const
 
 bool PartyMemberToHeal::Check(Unit* player) { return InBounds(player) && CastSees(bot, player); }
 
-Unit* HealerLowMana::Calculate()
-{
-    Group* group = bot->GetGroup();
-    if (!group)
-        return nullptr;
-
-    MinValueCalculator calc(100);
-
-    for (Player* player : ReachRule::MembersInReach(bot))
-    {
-        if (!player || player == bot)
-            continue;
-        if (player->IsGameMaster() || !player->IsAlive())
-            continue;
-        if (!PlayerbotAI::IsHeal(player))
-            continue;
-
-        float mana = player->GetPowerPct(POWER_MANA);
-        if (mana < calc.minValue)
-            calc.probe(mana, player);
-    }
-
-    return (Unit*)calc.param;
-}
-
 // Against players the pick is Survival's (MateToProtect, by the spell). Elsewhere upstream's picker answers (#3042): a
 // group member under attack below the health line, never a tank or a flag carrier
 Unit* PartyMemberToProtect::Calculate()

@@ -5,6 +5,7 @@
  */
 
 #include "DruidActions.h"
+#include "DruidTriggers.h"
 #include "AoeValues.h"
 #include "DruidShapeshiftActions.h"
 #include "Event.h"
@@ -225,22 +226,39 @@ bool CastRebirthAction::isUseful()
            AI_VALUE2(float, "distance", GetTargetName()) <= sPlayerbotAIConfig.SpellDistance;
 }
 
-bool CastInnervateOnHealerAction::isPossible()
+namespace
 {
-    Unit* target = GetTarget();
-    if (!target || !target->IsInWorld())
+// Its own check: CanCastSpell refuses a cat or bear the spell its prerequisite or Execute leaves the form for
+bool InnervateReady(PlayerbotAI* botAI, Unit* target)
+{
+    if (!target || !target->IsInWorld() || botAI->HasAura("innervate", target))
         return false;
 
-    if (botAI->HasAura("innervate", target))
-        return false;
-
-    uint32 spellId = AI_VALUE2(uint32, "spell id", "innervate");
-    return spellId && !bot->GetSpellHistory()->HasCooldown(spellId);
+    uint32 const spellId = botAI->GetAiObjectContext()->GetValue<uint32>("spell id", "innervate")->Get();
+    return spellId && !botAI->GetBot()->GetSpellHistory()->HasCooldown(spellId);
 }
+}  // namespace
 
-std::vector<NextAction> CastInnervateOnHealerAction::getPrerequisites()
+bool CastInnervateAction::isPossible() { return InnervateReady(botAI, GetTarget()); }
+
+std::vector<NextAction> CastInnervateAction::getPrerequisites()
 {
     return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()), CastSpellAction::getPrerequisites());
+}
+
+bool DruidManaToolAction::isPossible() { return InnervateReady(botAI, bot); }
+
+bool DruidManaToolAction::HealerFirst()
+{
+    std::vector<Player*> healers;
+    return InnervateRules::HealerLower(InnervateHealers(botAI, healers), bot->GetPowerPct(POWER_MANA));
+}
+
+bool DruidManaToolAction::Execute(Event event)
+{
+    if (!druid::LeaveFormFor(botAI, spell, bot).empty())
+        bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
+    return CastSpellAction::Execute(event);
 }
 
 std::vector<NextAction> CastRejuvenationOnPartyAction::getPrerequisites()

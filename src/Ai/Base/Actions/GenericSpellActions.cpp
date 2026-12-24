@@ -91,6 +91,8 @@ bool CastSpellAction::AutoRepeatsAt(Player* bot, Unit* target)
     return target && autoRepeat && autoRepeat->m_targets.GetUnitTargetGUID() == target->GetGUID();
 }
 
+bool ManaToolAction::Runs() { return Holds() && botAI->HasAura(spell, bot); }
+
 bool CastSpellAction::isPossible()
 {
     if (botAI->IsInVehicle() && !botAI->IsInVehicle(false, false, true))

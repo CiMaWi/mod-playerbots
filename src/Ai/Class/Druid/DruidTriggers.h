@@ -11,6 +11,8 @@
 
 #include "CureTriggers.h"
 #include "GenericTriggers.h"
+#include "InnervateRules.h"
+#include "PartyMemberValue.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -163,6 +165,28 @@ public:
         return value;
     }
     bool IsActive() override;
+};
+
+// The healers of the group other than the bot, as InnervateRules reads them; `players` gets them in the same order
+std::vector<InnervateRules::Healer> InnervateHealers(PlayerbotAI* botAI, std::vector<Player*>& players);
+
+// KE5a: who the druid's Innervate goes to (InnervateRules::Receiver), nobody without the spell
+class InnervateTargetValue : public PartyMemberValue
+{
+public:
+    InnervateTargetValue(PlayerbotAI* botAI) : PartyMemberValue(botAI, "innervate target") {}
+
+protected:
+    Unit* Calculate() override;
+};
+
+class InnervateDueTrigger : public Trigger
+{
+public:
+    InnervateDueTrigger(PlayerbotAI* botAI) : Trigger(botAI, "innervate due") {}
+
+    std::string const GetTargetName() override { return "innervate target"; }
+    bool IsActive() override { return GetTarget() != nullptr; }
 };
 
 // KC.225, Balance's Eclipse cycle by the last Eclipse seen: a Wrath crit procs Eclipse (Lunar), a Starfire crit Eclipse

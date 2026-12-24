@@ -2089,8 +2089,28 @@ void TestBearRage()
           "the bear's Enrage only below 20 rage; Mangle, Maul, Enrage without Instead");
 }
 
+// KE5a (KE.13): one row for the three druid tables, no tier and no option: the receiver rule says when
+bool OneInnervateRow(spec::TableView const& table)
+{
+    size_t rows = 0;
+    size_t right = 0;
+    for (size_t i = 0; i < table.count; ++i)
+    {
+        spec::Row const& row = table.rows[i];
+        if (std::string_view(row.action).substr(0, 9) != "innervate")
+            continue;
+        ++rows;
+        right += row.kind == spec::Kind::Cooldown && row.use == spec::CooldownUse::Recover && row.option.empty() &&
+                         row.whenCount == 1 && row.when[0].atom == spec::Atom::Trigger &&
+                         row.when[0].name == "innervate due"
+                     ? 1
+                     : 0;
+    }
+    return rows == 1 && right == 1;
+}
+
 // KC.225: Balance's Eclipse cycle. The two Proc rows read their Eclipse and carry the turn terms that record it;
-// between Eclipses Wrath on its turn, then Starfire, then Wrath as the fallback; Innervate at Low mana
+// between Eclipses Wrath on its turn, then Starfire, then Wrath as the fallback; the one Innervate row
 void TestBalanceEclipse()
 {
     spec::TableView const table = druid::BalanceTable.View();
@@ -2101,7 +2121,6 @@ void TestBalanceEclipse()
     size_t wrathTurn = table.count;
     size_t starfire = table.count;
     size_t wrath = table.count;
-    size_t innervateLow = 0;
     for (size_t i = 0; i < table.count; ++i)
     {
         spec::Row const& row = table.rows[i];
@@ -2116,18 +2135,16 @@ void TestBalanceEclipse()
             starfire = std::min(starfire, i);
         else if (row.kind == spec::Kind::Spender && action == "wrath" && row.whenCount == 0 && i > starfire)
             wrath = std::min(wrath, i);
-        else if (action == "innervate" && row.mana == spec::ManaTier::Low)
-            ++innervateLow;
     }
     Check(solarProc == 1 && lunarProc == 1, "Balance's Eclipse Proc rows carry the turn terms that record the Eclipse");
     Check(wrathTurn < starfire && starfire < wrath && wrath < table.count,
           "Balance between Eclipses: Wrath on its turn, then Starfire, then Wrath as the fallback");
-    Check(innervateLow == 1, "Balance's Innervate at Low mana");
+    Check(OneInnervateRow(table), "Balance's one Innervate row, due by the receiver rule");
 }
 
 // KC.220, KC.221: Restoration. One tree form row while grouped (the only Instead); Wild Growth one group row; Swiftmend
 // at Critical and Low only; medium Rejuvenation, Nourish, Regrowth; almost full Rejuvenation (and the instant Healing
-// Touch); Innervate at Low mana; Lifebloom a Renewal row on the tank at three stacks; the blankets Renewal rows on the
+// Touch); the one Innervate row; Lifebloom a Renewal row on the tank at three stacks; the blankets Renewal rows on the
 // party while grouped
 void TestRestoLadder()
 {
@@ -2147,7 +2164,6 @@ void TestRestoLadder()
     size_t wildOther = 0;
     size_t swiftWrong = 0;
     size_t swift = 0;
-    size_t innervateLow = 0;
     size_t lifebloom = 0;
     size_t blankets = 0;
     std::vector<std::string> medium;
@@ -2175,8 +2191,6 @@ void TestRestoLadder()
         if (row.kind == spec::Kind::Heal && row.scope == HealScope::One && row.health == spec::HealthTier::AlmostFull &&
             row.whenCount == 0)
             almostFull.push_back(action);
-        if (action == "innervate" && row.kind == spec::Kind::Recover && row.mana == spec::ManaTier::Low)
-            ++innervateLow;
         if (action == "lifebloom on main tank" && row.kind == spec::Kind::Renewal &&
             row.subject == spec::Subject::Tank && row.stacks == 3 && row.whenCount == 0)
             ++lifebloom;
@@ -2192,8 +2206,8 @@ void TestRestoLadder()
     Check(medium == std::vector<std::string>{"rejuvenation on party", "nourish on party", "regrowth on party"} &&
               almostFull == std::vector<std::string>{"rejuvenation on party"},
           "Restoration: medium Rejuvenation, Nourish, Regrowth; almost full Rejuvenation");
-    Check(innervateLow == 1 && lifebloom == 1 && blankets == 2,
-          "Restoration: Innervate at Low mana, Lifebloom rolling on the tank, the blankets as party Renewal rows");
+    Check(OneInnervateRow(table) && lifebloom == 1 && blankets == 2,
+          "Restoration: one Innervate row, Lifebloom rolling on the tank, the blankets as party Renewal rows");
 }
 
 // CF.191, CF.192: every class table's freeing tools are Free rows with their masks and without Instead; the racials,
@@ -2972,7 +2986,7 @@ bool MageRowDue(spec::Row const& row, MageSurviveState const& state)
     if (row.kind == spec::Kind::Defensive)
         holds = row.health == spec::HealthTier::Low && state.lowHealth;
     else if (row.kind == spec::Kind::Recover)
-        holds = row.mana == spec::ManaTier::Low && state.lowMana;
+        holds = row.mana == spec::ManaTier::Medium && state.lowMana;
     else if (row.kind == spec::Kind::Aoe)
         holds = row.centre == spec::Centre::Self && state.around >= row.count;
     for (uint8_t t = 0; t < row.whenCount; ++t)
@@ -3308,7 +3322,8 @@ bool PriestInnerFireHolds(std::vector<spec::Row> const& rows)
         spec::CheckRow(*fire) != spec::Fault::None || !HasNamedTerm(*fire, spec::Atom::Trigger, "damage mana"))
         return false;
     size_t hymn = 0;
-    return PriestRowAt(rows, "hymn of hope", hymn) && hymn < at;
+    spec::Row const* mana = PriestRowAt(rows, "hymn of hope", hymn);
+    return mana && mana->mana == spec::ManaTier::Medium && hymn < at;
 }
 
 bool PriestPurgeHolds(std::vector<spec::Row> const& rows)

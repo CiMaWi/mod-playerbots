@@ -49,6 +49,22 @@ protected:
     float range;
 };
 
+// KE5a: the class's mana tool, registered as "mana tool"; the rest asks it before a drink
+class ManaToolAction : public CastSpellAction
+{
+public:
+    ManaToolAction(PlayerbotAI* botAI, std::string const spell) : CastSpellAction(botAI, spell) {}
+    std::string const GetTargetName() override { return "self target"; }
+
+    // The mana one use gives this bot back
+    virtual uint32 Gain() const = 0;
+    // The bot stands still while the tool's aura runs
+    virtual bool Holds() const { return true; }
+    // A healer of the group is lower and can be given the tool
+    virtual bool HealerFirst() { return false; }
+    bool Runs();
+};
+
 // A knockback scatters what the tank is holding, so a bot in a dungeon or raid leaves it out of its rotation, unless
 // noKnockbackGlyph has taken the knockback off the spell. Encounter code that needs one casts the spell itself.
 class CastKnockbackSpellAction : public CastSpellAction

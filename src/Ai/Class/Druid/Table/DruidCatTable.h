@@ -50,9 +50,8 @@ inline constexpr auto CatRows = spec::Rows(
     spec::Heal("rejuvenation on party", HealthTier::Medium).Option("offheal"),
     // Rotation, at its head, solo: the hold
     SoloCcRows,
-    // Innervate on a healer low on mana, Rebirth, Berserk (option "boost"), Tiger's Fury low on energy
-    spec::Cooldown("innervate on healer", spec::CooldownUse::Recover).When(spec::Trigger("healer low mana")),
-    RebirthRow, race::RaceCooldownRows, BerserkRow,
+    // Innervate (a healer low on mana, else the druid), Rebirth, Berserk (option "boost"), Tiger's Fury low on energy
+    InnervateRow, RebirthRow, race::RaceCooldownRows, BerserkRow,
     spec::Cooldown("tiger's fury", spec::CooldownUse::Recover).When(spec::PowerBelow(30)),
     // Ferocious Bite with the points held on a target that dies before the next point (KC.216, the base's rule with the
     // cat's builders), above Savage Roar: a dying target takes the bite, no Roar and no Rip
@@ -62,8 +61,6 @@ inline constexpr auto CatRows = spec::Rows(
     // Swipe on three enemies (option "aoe"), Shred on Clearcasting from behind (the core refuses it from the front)
     spec::Aoe("swipe (cat)", spec::Centre::Self, 3).Option("aoe"),
     spec::Proc("shred", "clearcasting", spec::Subject::Target).When(spec::Trigger("behind target")),
-    // Innervate low on mana (option "offheal")
-    spec::Recover("innervate", spec::ManaTier::Low).Option("offheal"),
     // the finishers at five combo points: Rip, Maim; Ferocious Bite when it is time
     spec::Spender("rip").When(spec::Combo(5)), spec::Spender("maim").When(spec::Combo(5)),
     spec::Spender("ferocious bite").When(spec::Trigger("ferocious bite time")),

@@ -108,13 +108,4 @@ private:
     Value<uint32>* spellId = nullptr;
 };
 
-class HealerLowMana : public PartyMemberValue
-{
-public:
-    HealerLowMana(PlayerbotAI* botAI) : PartyMemberValue(botAI, "healer low mana") {}
-
-protected:
-    Unit* Calculate() override;
-};
-
 #endif

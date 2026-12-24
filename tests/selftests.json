@@ -1276,6 +1276,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "innervate-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Class/Druid"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "item-buff-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Survival",

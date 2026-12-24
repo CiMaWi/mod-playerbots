@@ -32,8 +32,7 @@ inline constexpr auto BalanceRows = spec::Rows(
     spec::Pet("set pet stance", spec::PetUse::Order).Option("boost"),
     spec::Pet("toggle pet spell", spec::PetUse::Order).Option("boost"),
     // Rotation
-    CcRows, GraspRow, spec::Renewal("faerie fire", Subject::Target), RebirthRow,
-    spec::Recover("innervate", spec::ManaTier::Low), race::RaceCooldownRows,
+    CcRows, GraspRow, spec::Renewal("faerie fire", Subject::Target), RebirthRow, InnervateRow, race::RaceCooldownRows,
     spec::Cooldown("force of nature", spec::CooldownUse::Damage).Option("boost"),
     spec::Cooldown("starfall", spec::CooldownUse::Damage).When(spec::Trigger("starfall")).Option("aoe"), HurricaneRows,
     // Eclipse (KC.225): Wrath in the Solar, Starfire in the Lunar; their turn terms record the Eclipse seen

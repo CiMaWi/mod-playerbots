@@ -70,15 +70,6 @@ bool DeadTrigger::IsActive() { return AI_VALUE2(bool, "dead", GetTargetName()); 
 
 bool AoeHealTrigger::IsActive() { return AI_VALUE2(uint8, "aoe heal", type) >= count; }
 
-bool HealerLowManaTrigger::IsActive()
-{
-    Unit* target = GetTarget();
-    if (!target)
-        return false;
-
-    return target->GetPowerPct(POWER_MANA) < sPlayerbotAIConfig.LowMana;
-}
-
 bool AoeInGroupTrigger::IsActive()
 {
     int32 member = botAI->GetNearGroupMemberCount();

@@ -8,6 +8,7 @@
 #include "DynamicObject.h"
 #include "Player.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "TargetValue.h"
 
 bool MarkOfTheWildTrigger::IsActive()
@@ -71,4 +72,37 @@ bool EclipseTurnTrigger::IsActive()
             return true;
 
     return false;
+}
+
+std::vector<InnervateRules::Healer> InnervateHealers(PlayerbotAI* botAI, std::vector<Player*>& players)
+{
+    Player* const bot = botAI->GetBot();
+    std::vector<InnervateRules::Healer> healers;
+    if (!bot->GetGroup())
+        return healers;
+
+    for (Player* player : ReachRule::MembersInReach(bot))
+    {
+        if (!player || player == bot || player->IsGameMaster() || !PlayerbotAI::IsHeal(player))
+            continue;
+
+        players.push_back(player);
+        healers.push_back(
+            {player->GetPowerPct(POWER_MANA), player->IsAlive(), true, botAI->HasAura("innervate", player)});
+    }
+    return healers;
+}
+
+Unit* InnervateTargetValue::Calculate()
+{
+    if (!AI_VALUE2(uint32, "spell id", "innervate"))
+        return nullptr;
+
+    std::vector<Player*> players;
+    std::vector<InnervateRules::Healer> const healers = InnervateHealers(botAI, players);
+    int const pick = InnervateRules::Receiver(healers, bot->GetPowerPct(POWER_MANA), botAI->HasAura("innervate", bot),
+                                              static_cast<float>(sPlayerbotAIConfig.MediumMana));
+    if (pick == InnervateRules::NOBODY)
+        return nullptr;
+    return pick == InnervateRules::SELF ? static_cast<Unit*>(bot) : players[pick];
 }
