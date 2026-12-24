@@ -18,10 +18,10 @@
 #include "EliteQuestRules.h"
 #include "WorldTravelRules.h"
 
-// Consolidation-4 CN24 (CN.24 to CN.27, CN.40): the one list of what failed for a bot and is not tried for a while.
-// An entry names its subject, the cause and the quests it was about. One table (CAUSES) says who an entry keeps away,
-// whether its pause doubles and what ends it early. Times are game time in ms, 64 bits. The book lives until logout.
-// tests/failure-book-selftest.cpp checks every cell
+// Consolidation-4 CN24 (CN.24 to CN.27, CN.40, CN.58 to CN.63): the one list of what failed for a bot and is not tried
+// for a while. An entry names its subject, the cause and the quests it was about. One table (CAUSES) says who an entry
+// keeps away, whether its pause doubles and what ends it early. Times are game time in ms, 64 bits. The book lives
+// until logout. tests/failure-book-selftest.cpp checks every cell
 namespace Planner::FailureBook
 {
 constexpr std::size_t MAX_ENTRIES = 32;
@@ -57,8 +57,9 @@ constexpr Subject OrderSubject(std::uint32_t serviceEntry, std::uint64_t groupSt
 
 enum class Cause : std::uint8_t
 {
-    Dry,     // nothing left at the node
-    Danger,  // with a fight's strength when awareness judged one
+    Dry,             // nothing left at the node
+    Danger,          // with the fight awareness judged; Add writes one without a fight as DangerUnjudged
+    DangerUnjudged,  // its own entry: a bot that holds an older judged fight and is driven off again must stay away
     NotReached,
     TargetsDead,
     EnderAway,
@@ -76,7 +77,7 @@ enum class Answer : std::uint8_t
 {
     Open,
     Shut,
-    ByFight  // a judged fight refuses a side too weak for it; a danger nobody judged refuses nobody (CN.40)
+    ByFight  // refuses a side too weak for the judged fight; a lone bot too (CN.60)
 };
 
 // How long an entry holds
@@ -93,6 +94,7 @@ constexpr std::uint8_t CREDIT = 1;  // of a quest the entry is about
 constexpr std::uint8_t LIVING = 2;  // a living target seen there
 constexpr std::uint8_t GOLD = 4;    // the purse reaches the price the errand lacked
 constexpr std::uint8_t ORDER = 8;   // an order to that giver
+constexpr std::uint8_t PROGRESS = CREDIT | LIVING;
 
 struct Row
 {
@@ -100,12 +102,14 @@ struct Row
     std::uint32_t subjects;  // bits: Bit(SubjectKind)
     Pause pause;
     std::uint8_t endedBy;
-    // Who is refused. A question that a subject never gets ("-" in the plan's table) is Shut, the safe side. Dead
-    // targets leave the hand-in open: a credit does not end their entry, so it may outlast the quest's work
+    // Who is refused. A question that a subject never gets ("-" in the plan's table) is Shut, the safe side. A quest
+    // without work now may still be handed in (CN.63)
     Answer lone;
     Answer party;
     Answer handIn;
 };
+
+using Kind = SubjectKind;
 
 constexpr std::uint32_t Bit(SubjectKind kind) { return 1u << static_cast<std::uint32_t>(kind); }
 constexpr std::uint32_t ORDER_SUBJECTS = Bit(SubjectKind::Service) | Bit(SubjectKind::Stop);
@@ -113,18 +117,19 @@ constexpr std::uint32_t ORDER_SUBJECTS = Bit(SubjectKind::Service) | Bit(Subject
 // clang-format off
 inline constexpr std::array<Row, static_cast<std::size_t>(Cause::Count)> CAUSES = {{
     // word, subjects, pause, ended early by, lone bot, party, hand-in
-    {"dry",            Bit(SubjectKind::Node),   Pause::Respawn, LIVING,  Answer::Shut, Answer::Shut,    Answer::Open},
-    {"danger",         Bit(SubjectKind::Node),   Pause::Doubles, CREDIT,  Answer::Shut, Answer::ByFight, Answer::Open},
-    {"not_reached",    Bit(SubjectKind::Node),   Pause::Doubles, CREDIT,  Answer::Shut, Answer::Shut,    Answer::Shut},
-    {"targets_dead",   Bit(SubjectKind::Quest),  Pause::Respawn, LIVING,  Answer::Shut, Answer::Shut,    Answer::Open},
-    {"ender_away",     Bit(SubjectKind::Quest),  Pause::InRow,   NOTHING, Answer::Shut, Answer::Shut,    Answer::Shut},
-    {"gives_nothing",  Bit(SubjectKind::Quest),  Pause::Doubles, CREDIT,  Answer::Shut, Answer::Shut,    Answer::Open},
-    {"goal_stalled",   Bit(SubjectKind::Goal),   Pause::Doubles, NOTHING, Answer::Shut, Answer::Shut,    Answer::Shut},
-    {"errand_failed",  Bit(SubjectKind::Errand), Pause::Doubles, GOLD,    Answer::Shut, Answer::Shut,    Answer::Shut},
-    {"gather_danger",  Bit(SubjectKind::Zone),   Pause::Doubles, NOTHING, Answer::Shut, Answer::Shut,    Answer::Shut},
-    {"giver_skipped",  Bit(SubjectKind::Giver),  Pause::Doubles, ORDER,   Answer::Shut, Answer::Shut,    Answer::Shut},
-    {"giver_gone",     Bit(SubjectKind::Giver),  Pause::InRow,   NOTHING, Answer::Shut, Answer::Shut,    Answer::Shut},
-    {"order_in_place", ORDER_SUBJECTS,           Pause::Doubles, NOTHING, Answer::Shut, Answer::Shut,    Answer::Shut},
+    {"dry",             Bit(Kind::Node),   Pause::Respawn, LIVING,   Answer::Shut,    Answer::Shut,    Answer::Open},
+    {"danger",          Bit(Kind::Node),   Pause::Doubles, CREDIT,   Answer::ByFight, Answer::ByFight, Answer::Open},
+    {"danger_unjudged", Bit(Kind::Node),   Pause::Doubles, CREDIT,   Answer::Shut,    Answer::Open,    Answer::Open},
+    {"not_reached",     Bit(Kind::Node),   Pause::Doubles, CREDIT,   Answer::Shut,    Answer::Shut,    Answer::Shut},
+    {"targets_dead",    Bit(Kind::Quest),  Pause::Respawn, PROGRESS, Answer::Shut,    Answer::Shut,    Answer::Open},
+    {"ender_away",      Bit(Kind::Quest),  Pause::InRow,   NOTHING,  Answer::Shut,    Answer::Shut,    Answer::Shut},
+    {"gives_nothing",   Bit(Kind::Quest),  Pause::Doubles, CREDIT,   Answer::Shut,    Answer::Shut,    Answer::Open},
+    {"goal_stalled",    Bit(Kind::Goal),   Pause::Doubles, NOTHING,  Answer::Shut,    Answer::Shut,    Answer::Shut},
+    {"errand_failed",   Bit(Kind::Errand), Pause::Doubles, GOLD,     Answer::Shut,    Answer::Shut,    Answer::Shut},
+    {"gather_danger",   Bit(Kind::Zone),   Pause::Doubles, NOTHING,  Answer::Shut,    Answer::Shut,    Answer::Shut},
+    {"giver_skipped",   Bit(Kind::Giver),  Pause::Doubles, ORDER,    Answer::Shut,    Answer::Shut,    Answer::Shut},
+    {"giver_gone",      Bit(Kind::Giver),  Pause::InRow,   NOTHING,  Answer::Shut,    Answer::Shut,    Answer::Shut},
+    {"order_in_place",  ORDER_SUBJECTS,    Pause::Doubles, NOTHING,  Answer::Shut,    Answer::Shut,    Answer::Shut},
 }};
 // clang-format on
 
@@ -132,7 +137,7 @@ constexpr Row const& RowOf(Cause cause) { return CAUSES[static_cast<std::size_t>
 
 constexpr bool Ends(std::uint8_t event, Cause cause) { return (RowOf(cause).endedBy & event) != 0; }
 
-// A fight in thousandths judged at `level` as the party's level (DangerNode); strength 0: nobody judged it
+// A fight in thousandths judged at `level` as the party's level (DangerNode); strength 0: none
 struct Fight
 {
     std::uint32_t strength{0};
@@ -192,7 +197,7 @@ inline Phase PhaseOf(Entry const& entry, std::uint8_t level, std::uint64_t nowMs
 
 struct Added
 {
-    bool written{false};
+    bool written{false};  // false: nothing to write
     std::uint64_t untilMs{0};
     std::uint32_t repeats{0};
     bool giveUp{false};            // the third in a row of a cause that counts them
@@ -241,11 +246,14 @@ inline bool AsStrong(Fight won, Fight held)
 }
 }  // namespace Detail
 
-// Writes a failure. A live entry told again keeps its time and its count; a danger takes the newest judged fight, for
-// a party may have tried the place meanwhile. Nothing is written for a subject the cause does not know
-inline Added Add(Book& book, Failure const& failure, std::uint64_t nowMs)
+// Writes a failure; the newest replaces the entry of the same subject and cause. While that entry still holds (a party
+// was driven off again), its pause starts anew and does not double (CN.58); only a count in a row goes on. Nothing is
+// written for a subject the cause does not know
+inline Added Add(Book& book, Failure failure, std::uint64_t nowMs)
 {
     Added added;
+    if (failure.cause == Cause::Danger && !failure.fight.strength)
+        failure.cause = Cause::DangerUnjudged;
     Row const& row = RowOf(failure.cause);
     if (!failure.subject.id || !(row.subjects & Bit(failure.subject.kind)) ||
         (failure.cause == Cause::Danger && failure.heldUnhurt))
@@ -255,16 +263,9 @@ inline Added Add(Book& book, Failure const& failure, std::uint64_t nowMs)
     if (found != book.entries.end())
     {
         Phase const phase = PhaseOf(*found, failure.level, nowMs);
-        if (phase == Phase::Live)
-        {
-            if (failure.fight.strength)
-                found->fight = failure.fight;
-            added.untilMs = found->untilMs;
-            added.repeats = found->repeats;
-            return added;
-        }
-        if (phase == Phase::Repeat)
-            added.repeats = found->repeats + 1;
+        bool const counts = phase == Phase::Repeat || row.pause == Pause::InRow;
+        if (phase != Phase::Gone)
+            added.repeats = found->repeats + (counts ? 1 : 0);
         book.entries.erase(found);
     }
     if (book.entries.size() >= MAX_ENTRIES)
@@ -301,7 +302,8 @@ struct Asker
     std::uint8_t level{0};
     Question question{Question::Work};
     bool inParty{false};
-    EliteQuest::Party side;  // the party's strength (EliteQuest::FightStrength); size 0 holds against no judged fight
+    // The party's strength, a lone bot's own unhurt one (EliteQuest::FightStrength); size 0 holds no judged fight
+    EliteQuest::Party side;
 };
 
 inline bool Refuses(Entry const& entry, Asker const& asker, std::uint64_t nowMs)
@@ -311,7 +313,7 @@ inline bool Refuses(Entry const& entry, Asker const& asker, std::uint64_t nowMs)
     Row const& row = RowOf(entry.cause);
     Answer const answer = asker.question == Question::HandIn ? row.handIn : asker.inParty ? row.party : row.lone;
     if (answer == Answer::ByFight)
-        return entry.fight.strength && !EliteQuest::HoldsStrength(asker.side, entry.fight.strength, entry.fight.level);
+        return !EliteQuest::HoldsStrength(asker.side, entry.fight.strength, entry.fight.level);
     return answer == Answer::Shut;
 }
 
@@ -351,6 +353,13 @@ inline void Success(Book& book, Subject const& subject, Question question = Ques
                           return RowOf(entry.cause).handIn == Answer::Shut;
                       return !entry.fight.strength || Detail::AsStrong(won, entry.fight);
                   });
+}
+
+// The quest left the log: what failed for it is forgotten (CN.61); a node's entry about it stays
+inline void LeftLog(Book& book, std::uint32_t quest)
+{
+    std::erase_if(book.entries,
+                  [quest](Entry const& entry) { return entry.subject == Subject{SubjectKind::Quest, quest}; });
 }
 
 // A living target seen at the node, or one of the quest

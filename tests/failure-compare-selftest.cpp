@@ -10,7 +10,8 @@
 // The invariant (PLAN 3.2). From any state of the book, a bot whose every order ends at once on the spot runs out of
 // offers after at most as many ends as it has offers, orders without a node included. It covers up to MAX_ENTRIES
 // offers whose failure the book writes and which that entry refuses. Outside it, by the cause table: a hand-in or an
-// accept that ends in danger or gives nothing, a danger the unhurt bot holds, a party at a danger nobody judged.
+// accept that ends in danger or gives nothing, a danger the unhurt bot holds (nothing is written, so an entry's judged
+// fight is always one its bot does not hold), a party at a danger nobody judged.
 //
 // The differences. A third side, the Reference, states every rule in its old and its new form, one switch per rule.
 // With all switches old it must answer as the old lists, with all new as the book. So a difference that no switch
@@ -32,13 +33,14 @@
 //   D11 errands      a second errand overwrites the first             both held
 //   D12 size         8 and 8, oldest pushed out                       32, shared
 //
-// Differences that no class of the plan names, each with its switch, so that they are counted and hide nothing else:
-//   told again       a failure told again while it holds renews it    keeps its time and its count
-//   two causes       one cause per node or quest, the newest          each has its own entry
-//   lone strength    a lone bot that holds the judged fight may go    refused (CN.26)
-//   left the log     a quest that left the log is forgotten           its entries stay
-//   dead, credit     a credit of the quest ends a hold for a respawn  only the respawn or a living target
-//   quest hand-in    a quest set aside or held is shut whole          its hand-in stays open
+// Two differences the user decided, each with its switch:
+//   CN.59 two causes  one cause per node or quest, the newest; an     each has its own entry
+//                     unjudged danger is not written beside a judged
+//   CN.63 hand-in     a quest set aside or held is shut whole         its hand-in stays open
+//
+// As the old lists by the user's answers, so without a switch: a failure told again while it holds starts a new pause
+// (CN.58), a lone bot that holds the judged fight may go (CN.60), a quest that left the log is forgotten (CN.61), a
+// credit of the quest ends a hold for dead targets (CN.62).
 //
 // Not compared: the route's key (EndInPlace falls later, the invariant above takes its place), a start refused where
 // the bot stands (neither side writes), a held plan's older snapshot (HeldPlanMemory), travel's own end, skipped
@@ -398,6 +400,13 @@ enum class Mutant : std::uint8_t
     NewestOut,
     NeighbourRefused,
     NoKeyWithoutNode,
+    FirstPauseKept,
+    OneCause,
+    UnjudgedUnwritten,
+    DangerBindsStrongLone,
+    LeftLogKept,
+    DeadIgnoreCredit,
+    QuestHandInShut,
     Count
 };
 
@@ -417,7 +426,14 @@ constexpr std::array<char const*, static_cast<std::size_t>(Mutant::Count)> MUTAN
     "an expired entry still refuses",
     "the newest is pushed out",
     "the neighbour node is refused",
-    "an order without a node writes nothing"};
+    "an order without a node writes nothing",
+    "a new failure keeps the first pause",
+    "the newest cause wins",
+    "unjudged beside judged is not written",
+    "danger binds a strong lone bot",
+    "a quest that left is kept",
+    "dead targets ignore a credit",
+    "a set-aside shuts the hand-in"};
 
 struct NewSide
 {
@@ -444,8 +460,12 @@ struct NewSide
                         Add(FailureOf({SubjectKind::Quest, quest}, Cause::GivesNothing, now), now);
                 break;
             }
-            case EventKind::GoalFailed:
             case EventKind::GoalRefused:
+                if (FB::RefusedBy(book, {SubjectKind::Goal, KeyOf(event.index)},
+                                  {LevelOf(now), FB::Question::Work, false, {}}, now.ms))
+                    break;  // it was not started
+                [[fallthrough]];
+            case EventKind::GoalFailed:
                 Add(FailureOf({SubjectKind::Goal, KeyOf(event.index)}, Cause::GoalStalled, now), now);
                 break;
             case EventKind::GoalProgress:
@@ -483,12 +503,19 @@ struct NewSide
                 Success({SubjectKind::Errand, event.index + 1});
                 break;
             case EventKind::Credit:
+            {
+                std::vector<FB::Entry> const before = book.entries;
                 for (std::uint32_t quest = 1; quest <= QUESTS; ++quest)
                     if (quest == event.quest || mutant == Mutant::ForeignCredit)
                         FB::Credit(book, quest, now.ms);
+                if (mutant == Mutant::DeadIgnoreCredit)
+                    for (FB::Entry const& entry : before)
+                        if (entry.cause == Cause::TargetsDead && entry.subject.id == event.quest)
+                            book.entries.push_back(entry);
                 if (event.node)
                     Success({SubjectKind::Node, event.node}, FB::Question::Work, event.fight);
                 break;
+            }
             case EventKind::SeenAlive:
                 FB::SeenAlive(book, {SubjectKind::Node, event.node}, now.ms);
                 FB::SeenAlive(book, {SubjectKind::Quest, event.quest}, now.ms);
@@ -499,6 +526,10 @@ struct NewSide
                 break;
             case EventKind::Gold:
                 FB::Gold(book, now.gold, now.ms);
+                break;
+            case EventKind::QuestLeft:
+                if (mutant != Mutant::LeftLogKept)
+                    FB::LeftLog(book, event.quest);
                 break;
             case EventKind::Reset:
                 if (mutant == Mutant::ResetClears)
@@ -518,7 +549,8 @@ struct NewSide
     {
         FB::Asker asker;
         asker.level = LevelOf(now);
-        asker.question = question.side == Side::HandIn ? FB::Question::HandIn : FB::Question::Work;
+        bool const asWork = mutant == Mutant::QuestHandInShut && question.subject.kind == SubjectKind::Quest;
+        asker.question = question.side == Side::HandIn && !asWork ? FB::Question::HandIn : FB::Question::Work;
         asker.inParty = question.side == Side::Party;
         asker.side = asker.inParty ? strengths.party : strengths.lone;
         std::uint64_t const ms = mutant == Mutant::ExpiredRefuses ? now.ms - 1 : now.ms;
@@ -529,7 +561,8 @@ struct NewSide
         if (mutant == Mutant::NeighbourRefused)
             return FB::RefusedBy(book, {SubjectKind::Node, question.subject.id + 1}, asker, ms) != nullptr;
         bool const shutsMore = (mutant == Mutant::DangerShutsHandIn && question.side == Side::HandIn) ||
-                               (mutant == Mutant::DangerBindsStrongParty && question.side == Side::Party);
+                               (mutant == Mutant::DangerBindsStrongParty && question.side == Side::Party) ||
+                               (mutant == Mutant::DangerBindsStrongLone && question.side == Side::Lone);
         return shutsMore && std::any_of(book.entries.begin(), book.entries.end(),
                                         [&](FB::Entry const& entry)
                                         {
@@ -537,6 +570,49 @@ struct NewSide
                                                    entry.fight.strength &&
                                                    FB::PhaseOf(entry, asker.level, ms) == FB::Phase::Live;
                                         });
+    }
+
+    FB::Added Add(FB::Failure const& failure, Now const& now)
+    {
+        bool const unjudged = failure.cause == Cause::Danger && !failure.fight.strength;
+        Cause const cause = unjudged ? Cause::DangerUnjudged : failure.cause;
+        auto const holds = [&](Cause held)
+        {
+            return std::any_of(book.entries.begin(), book.entries.end(),
+                               [&](FB::Entry const& entry)
+                               {
+                                   return entry.subject == failure.subject && entry.cause == held &&
+                                          FB::PhaseOf(entry, failure.level, now.ms) == FB::Phase::Live;
+                               });
+        };
+        if ((mutant == Mutant::NoKeyWithoutNode && cause == Cause::OrderInPlace) ||
+            (mutant == Mutant::FirstPauseKept && holds(cause)) ||
+            (mutant == Mutant::UnjudgedUnwritten && unjudged && holds(Cause::Danger)))
+            return {};
+        bool const doubles = FB::RowOf(cause).pause == FB::Pause::Doubles;
+        if (mutant == Mutant::NoDoubling && doubles)
+            std::erase_if(book.entries,
+                          [&](FB::Entry const& entry)
+                          {
+                              return entry.subject == failure.subject && entry.cause == cause &&
+                                     FB::PhaseOf(entry, failure.level, now.ms) == FB::Phase::Repeat;
+                          });
+        FB::Added const added = FB::Add(book, failure, now.ms);
+        if (!added.written)
+            return added;
+        if (mutant == Mutant::OneCause)
+            std::erase_if(book.entries, [&](FB::Entry const& entry)
+                          { return entry.subject == failure.subject && entry.cause != cause; });
+        FB::Entry& entry = book.entries.back();
+        bool const empty = cause == Cause::Dry || cause == Cause::TargetsDead;
+        if ((mutant == Mutant::EmptyDoubles && empty) || (mutant == Mutant::NoTop && doubles))
+            entry.untilMs = now.ms + (static_cast<std::uint64_t>(FB::FIRST_PAUSE_MS) << std::min(added.repeats, 20u));
+        if (mutant == Mutant::NewestOut && added.evicted)
+        {
+            book.entries.erase(book.entries.end() - 2);
+            book.entries.insert(book.entries.begin(), *added.evicted);
+        }
+        return added;
     }
 
 private:
@@ -549,31 +625,6 @@ private:
         failure.cause = cause;
         failure.level = LevelOf(now);
         return failure;
-    }
-
-    FB::Added Add(FB::Failure const& failure, Now const& now)
-    {
-        bool const doubles = FB::RowOf(failure.cause).pause == FB::Pause::Doubles;
-        if (mutant == Mutant::NoDoubling && doubles)
-            std::erase_if(book.entries,
-                          [&](FB::Entry const& entry)
-                          {
-                              return entry.subject == failure.subject && entry.cause == failure.cause &&
-                                     FB::PhaseOf(entry, failure.level, now.ms) == FB::Phase::Repeat;
-                          });
-        FB::Added const added = FB::Add(book, failure, now.ms);
-        if (!added.written)
-            return added;
-        FB::Entry& entry = book.entries.back();
-        bool const empty = failure.cause == Cause::Dry || failure.cause == Cause::TargetsDead;
-        if ((mutant == Mutant::EmptyDoubles && empty) || (mutant == Mutant::NoTop && doubles))
-            entry.untilMs = now.ms + (static_cast<std::uint64_t>(FB::FIRST_PAUSE_MS) << std::min(added.repeats, 20u));
-        if (mutant == Mutant::NewestOut && added.evicted)
-        {
-            book.entries.erase(book.entries.end() - 2);
-            book.entries.insert(book.entries.begin(), *added.evicted);
-        }
-        return added;
     }
 
     void Success(Subject const& subject, FB::Question question = FB::Question::Work, Fight won = {})
@@ -599,35 +650,17 @@ enum class Rule : std::uint8_t
     Reset,
     ManyErrands,
     Size,
-    ToldAgain,
     TwoCauses,
-    LoneStrength,
-    LeftLog,
-    DeadCredit,
     QuestHandIn,
     Count
 };
 
 constexpr std::size_t RULES = static_cast<std::size_t>(Rule::Count);
-constexpr std::size_t CLASSES = static_cast<std::size_t>(Rule::ToldAgain);
-constexpr std::array<char const*, RULES> RULE_NAMES = {"D1 log",
-                                                       "D2 empty camp",
-                                                       "D3 level",
-                                                       "D4 doubling",
-                                                       "D5 errand",
-                                                       "D6 no endless hold",
-                                                       "D7 success",
-                                                       "D8 quest stays",
-                                                       "D9 field only",
-                                                       "D10 reset",
-                                                       "D11 many errands",
-                                                       "D12 size",
-                                                       "unnamed: told again",
-                                                       "unnamed: two causes",
-                                                       "unnamed: lone strength",
-                                                       "unnamed: left the log",
-                                                       "unnamed: dead, credit",
-                                                       "unnamed: quest hand-in"};
+constexpr std::size_t CLASSES = static_cast<std::size_t>(Rule::TwoCauses);
+constexpr std::array<char const*, RULES> RULE_NAMES = {
+    "D1 log",           "D2 empty camp",      "D3 level",      "D4 doubling", "D5 errand",        "D6 no endless hold",
+    "D7 success",       "D8 quest stays",     "D9 field only", "D10 reset",   "D11 many errands", "D12 size",
+    "CN.59 two causes", "CN.63 quest hand-in"};
 
 struct Reference
 {
@@ -726,8 +759,7 @@ struct Reference
                             one.untilMs = std::min(one.untilMs, now.ms);
                 break;
             case EventKind::QuestLeft:
-                if (!New(Rule::LeftLog))
-                    Drop([&](Record const& one) { return one.subject == Subject{SubjectKind::Quest, event.quest}; });
+                Drop([&](Record const& one) { return one.subject == Subject{SubjectKind::Quest, event.quest}; });
                 break;
             case EventKind::Reset:
                 if (!New(Rule::Reset))
@@ -879,22 +911,13 @@ private:
     // Writes the failure; its repeats
     std::uint32_t Write(Record one, Now const& now)
     {
-        auto const prior = std::find_if(_records.begin(), _records.end(),
-                                        [&](Record const& other)
-                                        {
-                                            return other.subject == one.subject && other.cause == one.cause &&
-                                                   (New(Rule::ToldAgain) || other.store == one.store);
-                                        });
+        auto const prior = std::find_if(
+            _records.begin(), _records.end(), [&](Record const& other)
+            { return other.subject == one.subject && other.cause == one.cause && other.store == one.store; });
         if (prior != _records.end())
         {
-            bool const live = Live(*prior, now);
-            if (live && New(Rule::ToldAgain))
-            {
-                if (one.fight.strength)
-                    prior->fight = one.fight;
-                return 0;
-            }
-            bool const counts = !live || one.store == Store::Errand || one.store == Store::Away;
+            bool const counts = !Live(*prior, now) || one.store == Store::Away ||
+                                (one.store == Store::Errand && !New(Rule::ErrandPause));
             one.repeats = prior->repeats + (counts ? 1 : 0);
             _records.erase(prior);
         }
@@ -940,8 +963,14 @@ private:
     {
         if (!New(Rule::TwoCauses))
         {
-            if (std::any_of(_records.begin(), _records.end(), [&](Record const& one)
-                            { return one.store == Store::Aside && one.subject.id == quest && Live(one, now); }))
+            // An aside without an end has no pause to renew
+            bool const renews = New(Rule::NoEndlessHold) && cause == Cause::GivesNothing;
+            if (std::any_of(_records.begin(), _records.end(),
+                            [&](Record const& one)
+                            {
+                                return one.store == Store::Aside && one.subject.id == quest && Live(one, now) &&
+                                       !(renews && one.cause == cause);
+                            }))
                 return;
             Drop([&](Record const& one) { return one.store == Store::Hold && one.subject.id == quest; });
         }
@@ -968,7 +997,7 @@ private:
         bool const judgedBefore =
             std::any_of(_records.begin(), _records.end(), [&](Record const& other)
                         { return other.store == Store::Judged && other.subject == node && Live(other, now); });
-        if (event.cause == Cause::Danger && judgedBefore && !New(Rule::ToldAgain))
+        if (event.cause == Cause::Danger && judgedBefore && !New(Rule::TwoCauses))
             return;
         WriteBlock(one, now);
     }
@@ -976,12 +1005,8 @@ private:
     void Credit(Event const& event, Now const& now)
     {
         Subject const quest{SubjectKind::Quest, event.quest};
-        Drop(
-            [&](Record const& one)
-            {
-                return one.subject == quest &&
-                       (one.store == Store::Aside || (one.store == Store::Hold && !New(Rule::DeadCredit)));
-            });
+        Drop([&](Record const& one)
+             { return one.subject == quest && (one.store == Store::Aside || one.store == Store::Hold); });
         if (New(Rule::Log))
             for (Record& one : _records)
                 if ((one.cause == Cause::Danger || one.cause == Cause::NotReached) &&
@@ -1014,8 +1039,6 @@ private:
             return !New(Rule::FieldOnly) || side == Side::Lone;
         if (side == Side::HandIn)
             return false;
-        if (side == Side::Lone && New(Rule::LoneStrength))
-            return true;
         return !EliteQuest::HoldsStrength(side == Side::Lone ? strengths.lone : strengths.party, one.fight.strength,
                                           one.fight.level);
     }
@@ -1052,7 +1075,7 @@ struct Totals
     std::uint64_t bookWrong{0};  // the reference with all rules new is not the book
     std::uint64_t loops{0};
     std::array<std::uint64_t, RULES> byRule{};
-    std::uint64_t unnamedOnly{0};  // differences that only rules outside D1 to D12 explain
+    std::uint64_t unnamedOnly{0};  // differences that only CN.59 or CN.63 explains
 };
 
 class Run
@@ -1333,7 +1356,8 @@ private:
         bool const party = _random.OneIn(2);
         bool const clockRuns = _random.OneIn(2);
         Strengths strengths;
-        strengths.lone = strengths.party = {1000, 0, _now.level, 1};
+        // Holds every fight the events judged, and none that the offers judge
+        strengths.lone = strengths.party = {4000, 0, _now.level, 1};
         std::vector<FB::Failure> offers;
         std::uint32_t const count = 1 + _random.Below(LOOP_OFFERS);
         for (std::uint32_t id = 1; id <= count; ++id)
@@ -1381,19 +1405,18 @@ private:
             offers.push_back(offer);
         }
         FB::Asker const asker{_now.level, FB::Question::Work, party, strengths.party};
-        FB::Book book = _new.book;
-        std::uint64_t nowMs = _now.ms;
+        NewSide side = _new;
+        Now now = _now;
         std::uint32_t ends = 0;
         while (ends <= count)
         {
             auto const offered = std::find_if(offers.begin(), offers.end(), [&](FB::Failure const& offer)
-                                              { return !FB::RefusedBy(book, offer.subject, asker, nowMs); });
+                                              { return !FB::RefusedBy(side.book, offer.subject, asker, now.ms); });
             if (offered == offers.end())
                 return;
-            if (_new.mutant != Mutant::NoKeyWithoutNode || offered->cause != Cause::OrderInPlace)
-                FB::Add(book, *offered, nowMs);
+            side.Add(*offered, now);
             ++ends;
-            nowMs += clockRuns ? SECOND : 0;
+            now.ms += clockRuns ? SECOND : 0;
         }
         ++_totals.loops;
     }
@@ -1421,7 +1444,7 @@ int main()
     constexpr std::uint64_t EXERCISED = 100;  // a rule met less often is not tested
     Counts counts;
     Totals const totals = PlayAll(SEEDS, Mutant::None);
-    std::printf("%llu questions, %llu differences, %llu of them outside D1 to D12\n",
+    std::printf("%llu questions, %llu differences, %llu of them by CN.59 or CN.63 alone\n",
                 static_cast<unsigned long long>(totals.questions), static_cast<unsigned long long>(totals.differences),
                 static_cast<unsigned long long>(totals.unnamedOnly));
     counts.Check(totals.oldWrong == 0, "the rules in their old form are the old lists: " +
@@ -1437,7 +1460,8 @@ int main()
     for (std::size_t mutant = 1; mutant < static_cast<std::size_t>(Mutant::Count); ++mutant)
     {
         Totals const mutated = PlayAll(MUTANT_SEEDS, static_cast<Mutant>(mutant));
-        bool const loops = static_cast<Mutant>(mutant) == Mutant::NoKeyWithoutNode;
+        bool const loops = static_cast<Mutant>(mutant) == Mutant::NoKeyWithoutNode ||
+                           static_cast<Mutant>(mutant) == Mutant::UnjudgedUnwritten;
         std::uint64_t const caught = loops ? mutated.loops : mutated.bookWrong;
         counts.Check(caught > 0, std::string("mutant caught: ") + MUTANT_NAMES[mutant]);
         std::printf("  mutant %-34s %llu\n", MUTANT_NAMES[mutant], static_cast<unsigned long long>(caught));
