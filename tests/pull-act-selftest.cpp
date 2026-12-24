@@ -81,7 +81,7 @@ struct World
         attentive = dice.Of(6) != 0;
         blind = dice.Of(6) == 0;
         wanders = dice.Of(3) == 0;
-        refuses = dice.Of(4) ? 0 : 1 + dice.Of(9);
+        refuses = dice.Of(4) ? 0 : 1 + dice.Of(10);
         refusalMoves = dice.Of(2) == 0;
         late = dice.Of(3) ? 0 : dice.Of(4);
     }
@@ -132,6 +132,8 @@ struct World
         lastAsk = now;
         std::uint32_t const began = now;
         std::uint32_t standsMs = 0;
+        std::uint32_t waitedMs = 0;
+        std::uint32_t showsMs = 0;
         std::uint32_t noticedMs = 0;
         for (;;)
         {
@@ -167,10 +169,13 @@ struct World
             std::uint32_t const askedBefore = lastAsk;
             Result const r = Step(state, f, [this](PullRules::Plan& plan) { return Ask(plan); });
             bool const asked = lastAsk != askedBefore;
+            waitedMs += before == Phase::Waits ? STEP_MS : 0;
 
             float const seconds = static_cast<float>(now - began) / 1000.0f;
-            Check(1, seconds <= (noticed ? 62.0f : 30.5f), "a pull without an end", seconds);
-            if (seconds > 90.0f)
+            float const waited = static_cast<float>(waitedMs) / 1000.0f;
+            Check(1, seconds - waited <= (noticed ? 62.0f : 30.5f), "a pull without an end", seconds - waited);
+            Check(1, waited <= 30.5f, "its waits together have no end", waited);
+            if (seconds > 120.0f)
                 return;
             Check(4, !others || r.end == End::Joined, "the pull goes on with a second enemy");
             if (r.end != End::None)
@@ -180,7 +185,9 @@ struct World
                 if (r.end == End::Fight)
                     Check(4, Yards(bot, stand) <= THERE_YARDS, "fought elsewhere", Yards(bot, stand));
                 if (r.end == End::Left)
-                    Check(3, asked, "left without an answer");
+                    Check(3, asked || waited >= 30.0f, "left without an answer");
+                if (r.end == End::Late)
+                    Check(1, seconds - waited >= 30.0f, "its waits use up its time", seconds - waited);
                 return;
             }
             float const goes = Yards(bot, r.aim);
@@ -197,6 +204,9 @@ struct World
                 std::uint32_t const stoodMs = standsMs;
                 standsMs = goes < 0.01f || state.phase == Phase::Noticed ? standsMs + STEP_MS : 0;
                 Check(2, standsMs <= WAIT_MS + 3500, "the bot stands too long", static_cast<float>(standsMs));
+                // With a plan that has gone stale it stands until that is answered
+                showsMs = state.phase == Phase::Noticed ? showsMs + STEP_MS : 0;
+                Check(2, showsMs <= NOTICE_MS + 3000, "the bot goes no nearer", static_cast<float>(showsMs));
                 Check(2, !r.strikes || Yards(bot, target) <= 5.0f, "attacked from afar");
                 Check(2, !(before == Phase::Noticed && state.phase == Phase::Nearer) || !attentive || stoodMs >= 2800,
                       "the bot does not wait to be noticed", static_cast<float>(stoodMs));
@@ -234,6 +244,25 @@ void Named()
     Check(1, with([](Facts& f) { f.gone = true; }) == End::Gone, "a dead creature is pulled");
     Check(1, with([](Facts& f) { f.nowMs = 32000; }) == End::Late, "a pull that takes too long goes on");
     Check(1, with([](Facts&) {}) == End::None, "a pull ends at its first step");
+    // 20 s of waiting lie behind it
+    auto const waited = [&](std::uint32_t now, bool waits)
+    {
+        State state;
+        Begin(state, 7, plan, {}, 1000);
+        state.waitedMs = 20000;
+        if (waits)
+        {
+            state.phase = Phase::Waits;
+            state.waitsMs = now - 11000;
+        }
+        Facts f;
+        f.nowMs = now;
+        f.bot = {-40.0f, 0.0f, 0.0f};
+        return Step(state, f, none).end;
+    };
+    Check(1, waited(40000, false) == End::None, "its waits use up its time");
+    Check(1, waited(52000, false) == End::Late, "a pull that waited has no end");
+    Check(1, waited(40000, true) == End::Left, "its waits together have no end");
     Check(1, Failed(End::Late) && Failed(End::Left) && Failed(End::Gone) && !Failed(End::Fight) && !Failed(End::Joined),
           "what counts as a failed pull");
 }
@@ -261,7 +290,9 @@ constexpr MutantRow MUTANTS[] = {
     {Mutant::WalksOnOldPlan, 2, "the bot walks on though its plan no longer holds"},
     {Mutant::StaysNoticed, 2, "a noticed bot stays where it is"},
     {Mutant::NeverNearer, 2, "a bot that nobody notices goes no nearer"},
-    {Mutant::WaitsForEver, 2, "the wait for one that moves has no end"},
+    {Mutant::WaitsForEver, 1, "the wait for a gap has no end"},
+    {Mutant::EachWaitItsOwn, 1, "each wait has its own 30 s"},
+    {Mutant::WaitsUseUpTheTime, 1, "the waits use up the pull's time"},
     {Mutant::NeverAskedAgain, 3, "the plan is not asked again"},
     {Mutant::AsksAtOnce, 3, "the plan is asked at every step"},
     {Mutant::OthersIgnored, 4, "a second enemy does not end the pull"},

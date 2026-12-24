@@ -97,6 +97,7 @@ enum class Mutant : std::uint8_t
     CompanyIgnored,
     CompanyNoMargin,
     WaitsForStanding,
+    OnlyNeighbourMoves,
     GroundNotAsked,
     SightNotAsked,
     AnyStrength,
@@ -391,6 +392,8 @@ private:
         if (Wrong(Mutant::CompanyIgnored))
             return false;
         float const radius = _in.callRadius + (Wrong(Mutant::CompanyNoMargin) ? 0.0f : CALL_MARGIN_YARDS);
+        // The two part when either of them moves about (AV.56)
+        bool const leaves = MovesAbout(Target()) && !Wrong(Mutant::OnlyNeighbourMoves);
         bool stands = false;
         bool any = false;
         for (std::size_t i = 0; i < _picture.count && !stands; ++i)
@@ -398,7 +401,7 @@ private:
             Seen const& unit = _picture.units[i];
             if (CallYards(unit, _at, _at) > radius || !Answers(i))
                 continue;
-            stands = !MovesAbout(unit);
+            stands = !leaves && !MovesAbout(unit);
             if (!any || stands)
                 _plan.creature = unit.guid;
             any = true;

@@ -24,9 +24,9 @@ using WayRoundRules::Yards;
 constexpr std::uint32_t AGAIN_MS = 2000;  // the plan is asked again on the way
 constexpr std::uint32_t SOON_MS = 500;    // ... when it has no answer yet or no longer holds
 constexpr std::uint32_t NOTICE_MS = static_cast<std::uint32_t>(PullRules::NOTICE_WAIT_SECONDS * 1000.0f);
-constexpr std::uint32_t WAIT_MS = 10000;  // for a creature that moves and is in the way
+constexpr std::uint32_t WAIT_MS = 30000;  // for a gap, all waits of one pull together (AV.56)
 constexpr std::uint32_t COMES_MS = 3000;  // at the stand point, for the creature to come up
-constexpr std::uint32_t PULL_MS = static_cast<std::uint32_t>(PullRules::PULL_SECONDS * 1000.0f);
+constexpr std::uint32_t PULL_MS = static_cast<std::uint32_t>(PullRules::PULL_SECONDS * 1000.0f);  // without the waits
 constexpr float MOVED_YARDS = 3.0f;                           // the plan is for the place where the creature stood
 constexpr float PASSED_YARDS = 0.5f;                          // a point of the way is passed
 constexpr float THERE_YARDS = 1.0f;                           // the notice point and the stand point are reached
@@ -45,6 +45,8 @@ enum class Mutant : std::uint8_t
     OthersIgnored,
     NeverNearer,
     WaitsForEver,
+    EachWaitItsOwn,
+    WaitsUseUpTheTime,
     FightsOnTheWay
 };
 
@@ -59,7 +61,7 @@ enum class Phase : std::uint8_t
 {
     None,
     Approach,  // on its way to the notice point
-    Waits,     // for a creature that moves and is in the way
+    Waits,     // for a gap
     Noticed,   // at the notice point, to be noticed
     Nearer,    // not noticed there: up to the creature
     Back       // noticed: to the stand point
@@ -94,9 +96,10 @@ struct State
     std::size_t next = 1;  // the way's point the bot goes to
     std::uint32_t beganMs = 0;
     std::uint32_t askedMs = 0;
-    bool open = false;  // the plan asked again is not answered yet
-    std::uint32_t waitsMs = 0;
-    std::uint32_t thereMs = 0;  // since when the bot stands at the notice point or at the stand point
+    bool open = false;           // the plan asked again is not answered yet
+    std::uint32_t waitsMs = 0;   // since when it waits, in Waits
+    std::uint32_t waitedMs = 0;  // the waits before
+    std::uint32_t thereMs = 0;   // since when the bot stands at the notice point or at the stand point
     bool there = false;
 
     bool Runs() const { return phase != Phase::None; }
@@ -122,6 +125,19 @@ struct Result
     bool strikes = false;
 };
 
+// All waits of the pull so far
+inline std::uint32_t WaitedMs(State const& state, std::uint32_t now)
+{
+    std::uint32_t const before = Wrong(Mutant::EachWaitItsOwn) ? 0 : state.waitedMs;
+    return before + (state.phase == Phase::Waits ? now - state.waitsMs : 0);
+}
+
+// What the pull has used of PULL_MS
+inline std::uint32_t SpentMs(State const& state, std::uint32_t now)
+{
+    return now - state.beganMs - (Wrong(Mutant::WaitsUseUpTheTime) ? 0 : WaitedMs(state, now));
+}
+
 inline void Begin(State& state, std::uint64_t id, PullRules::Plan const& plan, Spot const& targetAt, std::uint32_t now)
 {
     state = State{};
@@ -138,8 +154,8 @@ inline void Begin(State& state, std::uint64_t id, PullRules::Plan const& plan, S
     }
 }
 
-// One step. ask(plan): one call of PullRules::Find into `plan`, its time spent being that since beganMs; false: no
-// call may be made now
+// One step. ask(plan): one call of PullRules::Find into `plan`, its time spent being SpentMs; false: no call may be
+// made now
 template <class Ask>
 Result Step(State& state, Facts const& f, Ask&& ask)
 {
@@ -152,6 +168,11 @@ Result Step(State& state, Facts const& f, Ask&& ask)
         state = State{};
         return r;
     };
+    auto const goesOn = [&](Phase phase)
+    {
+        state.waitedMs = WaitedMs(state, f.nowMs);
+        state.phase = phase;
+    };
     if (!f.canAct)
         return ends(End::Stopped);
     if (f.others && !Wrong(Mutant::OthersIgnored))
@@ -162,7 +183,7 @@ Result Step(State& state, Facts const& f, Ask&& ask)
     {
         if (state.phase != Phase::Back)
         {
-            state.phase = Phase::Back;
+            goesOn(Phase::Back);
             state.there = false;
         }
         if (Wrong(Mutant::FightsOnTheWay))
@@ -174,11 +195,11 @@ Result Step(State& state, Facts const& f, Ask&& ask)
         else if (Yards(f.bot, f.target) <= STRIKES_YARDS || f.nowMs - state.thereMs >= COMES_MS)
             return ends(End::Fight);
         // A way back that does not end is the fight's
-        return f.nowMs - state.beganMs >= 2 * PULL_MS && !Wrong(Mutant::NoEnd) ? ends(End::Fight) : r;
+        return SpentMs(state, f.nowMs) >= 2 * PULL_MS && !Wrong(Mutant::NoEnd) ? ends(End::Fight) : r;
     }
     if (state.phase == Phase::Back)
         return ends(End::Gone);
-    if (f.nowMs - state.beganMs >= PULL_MS && !Wrong(Mutant::NoEnd))
+    if (SpentMs(state, f.nowMs) >= PULL_MS && !Wrong(Mutant::NoEnd))
         return ends(End::Late);
 
     // The plan is for another place, or another creature has come too near to it: the bot stands until it is asked
@@ -197,7 +218,7 @@ Result Step(State& state, Facts const& f, Ask&& ask)
         state.open = plan.why == PullRules::NoPull::NotYet;
         if (found)
         {
-            state.phase = Phase::Approach;
+            goesOn(Phase::Approach);
             state.plan = plan;
             state.targetAt = f.target;
             state.next = 1;
@@ -207,10 +228,13 @@ Result Step(State& state, Facts const& f, Ask&& ask)
             if (!waits)
                 state.waitsMs = f.nowMs;
             state.phase = Phase::Waits;
-            if (!plan.wait || (f.nowMs - state.waitsMs >= WAIT_MS && !Wrong(Mutant::WaitsForEver)))
+            if (!plan.wait)
                 return ends(End::Left);
         }
     }
+    // Also while no call is answered
+    if (state.phase == Phase::Waits && WaitedMs(state, f.nowMs) >= WAIT_MS && !Wrong(Mutant::WaitsForEver))
+        return ends(End::Left);
     if ((stale && !found) || state.phase == Phase::Waits)
         return r;
 

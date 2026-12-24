@@ -159,8 +159,8 @@ void AnsweredRow(Player* bot, PullStore const& pull, std::uint64_t target, NoPul
                        ObjectGuid(target).GetEntry());
 }
 
-// One call about this creature: PullRules::Find once. spentSeconds: since the first step of the pull that is carried
-// out
+// One call about this creature: PullRules::Find once. spentSeconds: of the pull that is carried out, without its
+// waits
 PullRules::Plan Call(PlayerbotAI* botAI, Player* bot, Store& store, std::uint64_t target, float spentSeconds = 0.0f)
 {
     static PerformanceData* const row = sPerfMonitor.acquire(PERF_MON_VALUE, "awareness pull");
@@ -442,7 +442,7 @@ PullActRules::Result StepAct(PlayerbotAI* botAI, Player* bot, Store& store)
         {
             if (!PullBudgetRules::MayCall(store.pull->budget, before.id, now) || !StoreForPull(botAI, bot))
                 return false;
-            plan = Call(botAI, bot, store, before.id, static_cast<float>(now - before.beganMs) / 1000.0f);
+            plan = Call(botAI, bot, store, before.id, static_cast<float>(PullActRules::SpentMs(before, now)) / 1000.0f);
             return true;
         });
     if (result.end != PullActRules::End::None)

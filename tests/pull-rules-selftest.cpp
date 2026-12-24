@@ -689,6 +689,11 @@ void DrawnCamps()
         plan = Drawn("a wanderer and one that stands", camp);
         Check(6, plan.why == NoPull::Company && !plan.wait && plan.creature == 103, "it waits for one that stands",
               why(plan));
+        // The target itself walks off (AV.56)
+        camp.mobs[0].wander = 5.0f;
+        camp.mobs[1].wander = 0.0f;
+        plan = Drawn("it wanders beside two that stand", camp);
+        Check(6, plan.why == NoPull::Company && plan.wait, "a target that wanders is not waited for", why(plan), yards);
         camp = {{At(0.0f, 0.0f), At(-yards, 0.0f)}, {}, bot};
         camp.mobs[1].faction = 1;
         camp.mobs[1].reach = 3.0f;
@@ -795,6 +800,7 @@ constexpr MutantRow MUTANTS[] = {
     {Mutant::CompanyIgnored, 5, "a neighbour is no company"},
     {Mutant::CompanyNoMargin, 5, "the call without its margin"},
     {Mutant::WaitsForStanding, 6, "waits for one that stands"},
+    {Mutant::OnlyNeighbourMoves, 6, "does not wait when only the target moves"},
     {Mutant::GroundNotAsked, 6, "the floor is not asked"},
     {Mutant::SightNotAsked, 6, "the sight is not asked"},
     {Mutant::AnyStrength, 6, "the strength is not judged"},
