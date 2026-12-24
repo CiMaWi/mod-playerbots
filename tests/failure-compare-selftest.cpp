@@ -19,7 +19,7 @@
 //
 //   class            old                                              new
 //   D1 log           any log change frees nodes and goals             only a credit of a quest the entry is about
-//   D2 empty camp    10 min; a credit ends a hold for a respawn       the respawn (at most 10 min) or a living target
+//   D2 empty camp    10 min                                           the respawn (at most 10 min) or a living target
 //   D3 level         frees danger, set-asides and the missed errand   frees every entry
 //   D4 doubling      10 min each time                                 10, 20, 40, 80 min
 //   D5 errand pause  5 min for the whole kind, then 5, 10, 20, 40     10 min and doubled, this errand only
@@ -37,10 +37,13 @@
 //   two causes       one cause per node or quest, the newest          each has its own entry
 //   lone strength    a lone bot that holds the judged fight may go    refused (CN.26)
 //   left the log     a quest that left the log is forgotten           its entries stay
+//   dead, credit     a credit of the quest ends a hold for a respawn  only the respawn or a living target
+//   quest hand-in    a quest set aside or held is shut whole          its hand-in stays open
 //
 // Not compared: the route's key (EndInPlace falls later, the invariant above takes its place), a start refused where
 // the bot stands (neither side writes), a held plan's older snapshot (HeldPlanMemory), travel's own end, skipped
-// givers and the gathering zone.
+// givers and the gathering zone. Nor the old turn of dead targets into a quest that gives nothing, once twice their
+// respawn passed: the caller tells the book which of the two it is.
 
 #include <algorithm>
 #include <array>
@@ -600,6 +603,8 @@ enum class Rule : std::uint8_t
     TwoCauses,
     LoneStrength,
     LeftLog,
+    DeadCredit,
+    QuestHandIn,
     Count
 };
 
@@ -620,7 +625,9 @@ constexpr std::array<char const*, RULES> RULE_NAMES = {"D1 log",
                                                        "unnamed: told again",
                                                        "unnamed: two causes",
                                                        "unnamed: lone strength",
-                                                       "unnamed: left the log"};
+                                                       "unnamed: left the log",
+                                                       "unnamed: dead, credit",
+                                                       "unnamed: quest hand-in"};
 
 struct Reference
 {
@@ -973,7 +980,7 @@ private:
             [&](Record const& one)
             {
                 return one.subject == quest &&
-                       (one.store == Store::Aside || (one.store == Store::Hold && !New(Rule::EmptyCamp)));
+                       (one.store == Store::Aside || (one.store == Store::Hold && !New(Rule::DeadCredit)));
             });
         if (New(Rule::Log))
             for (Record& one : _records)
@@ -996,6 +1003,9 @@ private:
 
     bool Shuts(Record const& one, Side side, Strengths const& strengths) const
     {
+        bool const work = one.cause == Cause::GivesNothing || one.cause == Cause::TargetsDead;
+        if (work && side == Side::HandIn && New(Rule::QuestHandIn))
+            return false;
         if (one.subject.kind != SubjectKind::Node || one.cause == Cause::NotReached)
             return true;
         if (one.cause == Cause::Dry)
@@ -1242,7 +1252,7 @@ private:
             for (Side const side : {Side::Lone, Side::Party, Side::HandIn})
                 questions.push_back({{SubjectKind::Node, node}, side});
         for (std::uint32_t quest = 1; quest <= QUESTS; ++quest)
-            for (Side const side : {Side::Lone, Side::Party})
+            for (Side const side : {Side::Lone, Side::Party, Side::HandIn})
                 if (quest != _now.goneQuest)
                     questions.push_back({{SubjectKind::Quest, quest}, side});
         for (std::uint32_t goal = 1; goal <= GOALS; ++goal)

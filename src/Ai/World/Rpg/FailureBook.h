@@ -100,7 +100,8 @@ struct Row
     std::uint32_t subjects;  // bits: Bit(SubjectKind)
     Pause pause;
     std::uint8_t endedBy;
-    // Who is refused. A question that a subject never gets ("-" in the plan's table) is Shut, the safe side
+    // Who is refused. A question that a subject never gets ("-" in the plan's table) is Shut, the safe side. Dead
+    // targets leave the hand-in open: a credit does not end their entry, so it may outlast the quest's work
     Answer lone;
     Answer party;
     Answer handIn;
@@ -115,7 +116,7 @@ inline constexpr std::array<Row, static_cast<std::size_t>(Cause::Count)> CAUSES 
     {"dry",            Bit(SubjectKind::Node),   Pause::Respawn, LIVING,  Answer::Shut, Answer::Shut,    Answer::Open},
     {"danger",         Bit(SubjectKind::Node),   Pause::Doubles, CREDIT,  Answer::Shut, Answer::ByFight, Answer::Open},
     {"not_reached",    Bit(SubjectKind::Node),   Pause::Doubles, CREDIT,  Answer::Shut, Answer::Shut,    Answer::Shut},
-    {"targets_dead",   Bit(SubjectKind::Quest),  Pause::Respawn, LIVING,  Answer::Shut, Answer::Shut,    Answer::Shut},
+    {"targets_dead",   Bit(SubjectKind::Quest),  Pause::Respawn, LIVING,  Answer::Shut, Answer::Shut,    Answer::Open},
     {"ender_away",     Bit(SubjectKind::Quest),  Pause::InRow,   NOTHING, Answer::Shut, Answer::Shut,    Answer::Shut},
     {"gives_nothing",  Bit(SubjectKind::Quest),  Pause::Doubles, CREDIT,  Answer::Shut, Answer::Shut,    Answer::Open},
     {"goal_stalled",   Bit(SubjectKind::Goal),   Pause::Doubles, NOTHING, Answer::Shut, Answer::Shut,    Answer::Shut},

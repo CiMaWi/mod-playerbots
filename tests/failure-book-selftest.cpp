@@ -74,7 +74,7 @@ constexpr Expected EXPECTED[] = {
     {"danger judged",   Cause::Danger,       SubjectKind::Node,    Y, Y, N, Y, N, N, N, Y, Y, N, N},
     {"danger unjudged", Cause::Danger,       SubjectKind::Node,    N, Y, N, Y, N, N, N, Y, N, N, N},
     {"not reached",     Cause::NotReached,   SubjectKind::Node,    N, Y, Y, Y, N, N, N, Y, Y, Y, Y},
-    {"targets dead",    Cause::TargetsDead,  SubjectKind::Quest,   N, N, Y, N, Y, N, N, Y, Y, Y, Y},
+    {"targets dead",    Cause::TargetsDead,  SubjectKind::Quest,   N, N, Y, N, Y, N, N, Y, Y, Y, N},
     {"ender away",      Cause::EnderAway,    SubjectKind::Quest,   N, N, Y, N, N, N, N, Y, Y, Y, Y},
     {"gives nothing",   Cause::GivesNothing, SubjectKind::Quest,   N, Y, N, Y, N, N, N, Y, Y, Y, N},
     {"goal stalled",    Cause::GoalStalled,  SubjectKind::Goal,    N, Y, N, N, N, N, N, Y, Y, Y, Y},
