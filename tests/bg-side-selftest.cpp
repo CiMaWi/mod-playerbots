@@ -674,6 +674,30 @@ void TestIdlePersons()
             }
             Check(CountAt(board, LM, true) >= 4, "and cost the tower's group none of its bots: " + first);
         }
+
+    // Who carries the flag has a task, also as a person on the way: as many go along as with a bot
+    for (int const middle : {9, 11, 13})
+    {
+        std::string texts[2];
+        for (bool const person : {false, true})
+        {
+            Board board;
+            board.State.Places.pop_back();
+            board.State.Flags = {{Side::Nobody, FlagState::Carried, {EYE_FLAG.X, EYE_FLAG.Y + 60.0f}, Side::Us, 1}};
+            board.Rules.AssaultSeconds = 0.0f;
+            board.Rules.PlacesForFlag = 4;
+            board.Rules.QuietGuards = 1;
+            board.Rules.GoesOn = true;
+            board.Rules.RestForFlag = true;
+            board.Own({ST, BS, FA}).Put(1, board.State.Flags[0].At);
+            board.Put(1, AT[ST]).Put(middle, AT[BS]).Put(1, AT[FA]);
+            board.State.Members[0].Human = board.State.Members[0].Passing = person;
+            std::vector<Task> tasks;
+            Pass(board, tasks);
+            texts[person] = Text(tasks);
+        }
+        Check(texts[0] == texts[1], "a person who carries: " + texts[1] + ", a bot: " + texts[0]);
+    }
 }
 
 void TestSequence()

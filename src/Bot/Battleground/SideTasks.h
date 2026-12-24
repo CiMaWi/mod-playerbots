@@ -68,7 +68,7 @@ struct MapRules
     uint8_t RideOn = 0;            // Task::RideOn of the tasks at a place
     bool Presses = false;          // Task::Presses of the tasks at a place
     uint8_t PlacesForFlag = 0;     // held before a flag is worth the trip
-    bool RestForFlag = false;      // who has nothing else to do goes for a flag that belongs to nobody, also before that
+    bool RestForFlag = false;      // who has nothing else to do goes for a flag of nobody, also before that
     uint8_t MostForFlag = 0;       // of those: the others stay near the places. 0: all go
     // So many keep the stand of a flag that belongs to nobody, also while it is away: who stands there when it comes
     // back takes it. 0: they go once it is there
@@ -135,8 +135,7 @@ public:
     {
         // Who carries is busy with that, led or not
         for (Member const& member : state.Members)
-            _hands += !member.Led || std::any_of(state.Flags.begin(), state.Flags.end(), [&](Flag const& flag)
-                                                 { return flag.CarriedBy == Side::Us && flag.Carrier == member.Id; });
+            _hands += !member.Led || IsCarrier(member);
         _small = _hands < rules.SmallSide;
         for (Place const& place : state.Places)
             _held += place.Owner == Side::Us && place.Assault != Side::Them;
@@ -188,6 +187,12 @@ private:
     {
         return static_cast<int>(std::count_if(_state.Members.begin(), _state.Members.end(),
                                               [&](Member const& member) { return member.Holds == relief; }));
+    }
+
+    bool IsCarrier(Member const& member) const
+    {
+        return std::any_of(_state.Flags.begin(), _state.Flags.end(), [&](Flag const& flag)
+                           { return flag.CarriedBy == Side::Us && flag.Carrier == member.Id; });
     }
 
     // Bound to a held place: its guards do not count as help for another
@@ -549,11 +554,11 @@ private:
     {
         std::vector<int> open;
         for (Task const& task : _tasks)
-            open.push_back(task.Wanted);
+            open.push_back(task.Key.Kind == TaskKind::Carry ? 0 : task.Wanted);  // the carrier's alone
 
         int idle = 0;
         for (Member const& member : _state.Members)
-            if (member.Human && !member.Led && !(member.Alive && FillsOne(member, open)))
+            if (member.Human && !member.Led && !IsCarrier(member) && !(member.Alive && FillsOne(member, open)))
                 ++idle;
         return idle;
     }
