@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <iterator>
+#include <limits>
 
 #include "BotWatch.h"
 #include "BridgePerception.h"
@@ -21,6 +22,7 @@
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "Timer.h"
 
 namespace
 {
@@ -32,8 +34,7 @@ static_assert(std::size(BridgeTexts::Starters::DETAIL_LEADS) == StarterRules::KI
 uint64 NowMs()
 {
     return static_cast<uint64>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
-            .count());
+        std::chrono::duration_cast<std::chrono::milliseconds>(Acore::Time::SteadyNow().time_since_epoch()).count());
 }
 
 uint8 RankOf(std::string_view word)
@@ -67,6 +68,9 @@ StarterRules::Facts FactsOf(Kind kind, std::string_view source, uint32 id, int64
             facts.Record.Level = id;
             facts.LevelUp = static_cast<int64>(id) > amount;
             break;
+        case Kind::Quest:
+            facts.HandedOut = RecordRules::HandedOut(EventLog::SourceWordOf(EventLog::CurrentSource()));
+            break;
         case Kind::Visit:
             facts.First = true;
             break;
@@ -83,7 +87,7 @@ StarterRules::Facts FactsOf(Kind kind, std::string_view source, uint32 id, int64
 
 void StarterMgr::OnLogin(Player* player)
 {
-    if (!player || !IsRealPlayer(player))
+    if (!player || !IsPersonPlayer(player))
         return;
 
     std::lock_guard<std::mutex> guard(_lock);
@@ -111,7 +115,7 @@ void StarterMgr::OnEvent(Player* bot, EventLog::EventType type, std::string_view
         return;
 
     StarterRules::Row const* row = StarterRules::RowFor(type);
-    if (!row || IsRealPlayer(bot) || !bot->IsInWorld())
+    if (!row || IsPersonPlayer(bot) || !bot->IsInWorld())
         return;
 
     Offer(bot, *row, FactsOf(row->StarterKind, source, id, amount));
@@ -119,7 +123,7 @@ void StarterMgr::OnEvent(Player* bot, EventLog::EventType type, std::string_view
 
 void StarterMgr::OnWish(Player* bot, StarterRules::Kind kind, std::string_view what)
 {
-    if (!Online() || !bot || IsRealPlayer(bot) || !bot->IsInWorld())
+    if (!Online() || !bot || IsPersonPlayer(bot) || !bot->IsInWorld())
         return;
 
     std::size_t const index = static_cast<std::size_t>(kind);
@@ -131,7 +135,7 @@ void StarterMgr::OnWish(Player* bot, StarterRules::Kind kind, std::string_view w
 
 void StarterMgr::OnAnswer(Player* bot, Player* person, std::string_view reply)
 {
-    if (!Online() || !bot || !person || IsRealPlayer(bot) || !bot->IsInWorld())
+    if (!Online() || !bot || !person || IsPersonPlayer(bot) || !bot->IsInWorld())
         return;
 
     Offer(bot, StarterRules::TABLE[static_cast<std::size_t>(Kind::Answer)], {}, person, StarterRules::Scope::Whisper,
@@ -140,7 +144,7 @@ void StarterMgr::OnAnswer(Player* bot, Player* person, std::string_view reply)
 
 void StarterMgr::OnAsk(Player* bot, Player* person, bool yell)
 {
-    if (!Online() || !bot || !person || IsRealPlayer(bot) || !bot->IsInWorld())
+    if (!Online() || !bot || !person || IsPersonPlayer(bot) || !bot->IsInWorld())
         return;
 
     Offer(bot, StarterRules::TABLE[static_cast<std::size_t>(Kind::Ask)], {}, person,
@@ -157,7 +161,8 @@ void StarterMgr::Offer(Player* bot, StarterRules::Row const& rowRef, StarterRule
         listeners = _listeners;
     }
 
-    // A real player in the bot's group hears it in the party wherever it is; else the first one that perceives it
+    // A real player in the bot's group hears it in the party wherever it is; else the nearest one of its side that
+    // perceives it within a say
     StarterRules::Seen seen;
     ObjectGuid heard;
     Group* const group = bot->GetGroup();
@@ -168,6 +173,7 @@ void StarterMgr::Offer(Player* bot, StarterRules::Row const& rowRef, StarterRule
         seen.ScopeKey = bot->GetGUID().GetCounter();
         heard = to->GetGUID();
     }
+    float nearest = std::numeric_limits<float>::max();
     for (ObjectGuid const& guid : to ? std::vector<ObjectGuid>{} : listeners)
     {
         Player* const player = ObjectAccessor::FindConnectedPlayer(guid);
@@ -184,8 +190,13 @@ void StarterMgr::Offer(Player* bot, StarterRules::Row const& rowRef, StarterRule
             break;
         }
 
-        if (!seen.Perceived && PlayerbotBridge::Perceives(player, bot))
+        if (!PlayerbotBridge::Perceives(player, bot))
+            continue;
+
+        float const distance = player->GetExactDist(bot);
+        if (StarterRules::TakesSay(player->GetTeamId() == bot->GetTeamId(), distance, nearest))
         {
+            nearest = distance;
             seen.Perceived = true;
             seen.Where = StarterRules::Scope::Say;
             seen.ScopeKey = bot->GetGUID().GetCounter();

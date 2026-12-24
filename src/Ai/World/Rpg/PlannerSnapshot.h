@@ -14,7 +14,10 @@
 #include <utility>
 #include <vector>
 
+#include "ClassReagentTypes.h"
+#include "PlaceMemoryState.h"
 #include "ProfessionRules.h"
+#include "RecipeTermTypes.h"
 #include "RouteRules.h"
 #include "StrengthTypes.h"
 #include "TraitRules.h"
@@ -27,8 +30,9 @@ namespace Planner
 // A client's quest log. Only the route's room rules count with it, for a snapshot without noLogLimit (WQ40)
 constexpr std::size_t QUEST_LOG_SLOTS = 25;
 constexpr std::size_t QUEST_COUNTERS = 4;
-constexpr std::size_t QUEST_ITEMS = 6;  // the core's item objectives per quest
-constexpr std::size_t TAXI_WORDS = 14;  // PlayerTaxi's mask
+constexpr std::size_t QUEST_ITEMS = 6;    // the core's item objectives per quest
+constexpr std::size_t QUEST_FETCHES = 4;  // and the ItemDrop items a use waits for (QuestFetchRules.h)
+constexpr std::size_t TAXI_WORDS = 14;    // PlayerTaxi's mask
 
 struct Place
 {
@@ -43,7 +47,9 @@ struct QuestSlot
     std::uint32_t quest{0};
     std::uint32_t state{0};  // the quest log slot's state flags
     std::array<std::uint16_t, QUEST_COUNTERS> counters{};
-    std::array<std::uint16_t, QUEST_ITEMS> items{};  // held for the quest's item objectives (the quest status's counts)
+    // held for the quest's item objectives (the quest status's counts), then for its fetches (1: nothing to fetch)
+    std::array<std::uint16_t, QUEST_ITEMS + QUEST_FETCHES> items{};
+    bool explored{false};  // the quest status's explore credit is done
 };
 
 struct Skill
@@ -69,8 +75,8 @@ struct ProfessionRung
     std::uint32_t reqLevel{0};
 };
 
-// A profession material the bot holds (professions WR11, FillUpkeep): a trade good, reagent, gem or recipe item, its
-// units in the bags and in the bank
+// A profession material the bot holds (professions WR11, FillUpkeep): a trade good, reagent, gem, recipe item or a
+// hand-in of a quest that teaches (WPC7e), its units in the bags and in the bank; a worn piece is none
 struct MaterialHeld
 {
     std::uint32_t item{0};
@@ -134,6 +140,13 @@ struct Snapshot
     // The game's answer (questing WQ41a, decision WQ.47): the quests of the index the core's CanTakeQuest lets the
     // bot take now, sorted; filled by FillTakeable on the bot's map thread, empty in a snapshot built without it
     std::vector<std::uint32_t> takeable;
+    // WPC44a: of takeable, the quests that ask only for items and whose items the bags hold (Take::Supplied), sorted;
+    // filled by FillSupplied on the bot's map thread
+    std::vector<std::uint32_t> supplied;
+    // WPC45a: the quest the last plan's skill path does next, ready to be done (CraftQuestOf); 0: none. It counts as
+    // yellow at every level (Take::ColourOf), and a quest that teaches a specialisation is taken as this one only
+    std::uint32_t craftQuest{0};
+    float craftMinutes{0.0f};  // WPC45b: the minutes it may still cost (SkillPath::PathQuest::minutes)
     // questing-2 QS5 (d): the quests of the log and of takeable whose best reward item closes lag on its slot, with
     // the lag in tenths of a weighted level (strength SG9, Strength::ClosedLag), sorted by quest; filled by
     // FillUpgrades on the bot's map thread (the planner's threads score no item), empty in a snapshot built without it
@@ -161,6 +174,7 @@ struct Snapshot
     std::uint8_t purposeState{0};
     bool purposeAsked{false};
     std::uint32_t purposeAsker{0};
+    std::uint32_t purposeTarget{0};  // its kind's target (an objective's zone)
     Place purposePlace;
     // The own side's capital spots while the bot asks and its step is city (WS12e); empty otherwise
     std::vector<Place> cities;
@@ -193,6 +207,8 @@ struct Snapshot
     // The reagent items of the class spells the bot knows and pays reagents for, sorted
     // (ItemUsageValue::ClassSpellReagents)
     std::vector<std::uint32_t> knownReagents;
+    // Those of them the bot buys, each with the units of its dearest cast, sorted by item (ClassReagents.h)
+    std::vector<ClassReagents::Purchase> boughtReagents;
     // The riding skill the bot's best known mount of each kind needs; a riding rank is complete with a mount of its
     // skill or better (WU14). The travel shares are no snapshot fields: the needs read them from the slot measure
     std::uint16_t groundMountSkill{0};
@@ -220,13 +236,20 @@ struct Snapshot
     // pole), item ids once each, sorted
     std::vector<std::uint32_t> knownRecipes;
     std::vector<std::uint32_t> toolsHeld;
+    // WPC42: those of them cast once per wait (Recipes::Waits) whose wait runs, sorted
+    std::vector<std::uint32_t> coolingRecipes;
     // The skill path's held materials (WR11): bags and bank, by item; the upkeep stock keeps only its own kinds
     std::vector<MaterialHeld> materials;
+    // The items a held stack takes another of, the bags of their own kind included: what a lap may still take without
+    // a free general slot (economy EC56)
+    std::vector<std::uint32_t> partStacks;
 
     // The professions the needs read (WR4a, FillUpkeep): the bot's person, the rank ladder of each of its professions
     // (the rungs a trainer teaches, by skill then cap); the tools' vendors are the upkeep index's Tool offers (WR5b)
     std::optional<ProfessionRules::BotProfessions> person;
     std::vector<ProfessionRung> ladders;
+    // WPC41: the bot's rank with each faction a recipe item names (RecipeIndex::StandingFactions), sorted by faction
+    std::vector<Recipes::Standing> standings;
 
     // What a gatherer knows of its zone's spawn points (WR13d, GatherLive.cpp FillGatherSight; a herbalist or miner
     // only): those within its sight (the map's visibility range) that hold a node, and those within it that hold none
@@ -237,8 +260,13 @@ struct Snapshot
     // The places the record of failed attempts refuses as the bot plans (Gather::RefusedPlaces): no stop of a gather
     // circuit is within them (Gather::DropRefused, professions WPC9)
     std::vector<WorldTravel::SightPoint> gatherRefused;
+    // The middles of the grounds the bot gave up because of a player (world PvP WP68, FailedAttempts::Kind::Area): no
+    // option, order or circuit stop lies in one. Empty for a bot in a person's company: that person picks the places
+    std::vector<WorldTravel::SightPoint> leftAreas;
     // A gather status here ended for danger within the planner's block time: no circuit (Gather::DangerStall, WPC27c)
     bool gatherStalled{false};
+    // A greedy bot's memory of the places that paid (economy EC36b, GatherLive.cpp OfferPlaces)
+    GatherPlaces::View places;
 
     // The route search's own view of the bot as a trip asks it (planning WN1a, PlannerRouteCost.h): filled on the map
     // thread with the rest, transports on and the test constraints applied; its points and taxi mask are its own copy
@@ -256,14 +284,18 @@ struct Snapshot
     std::size_t ApproxBytes() const
     {
         return sizeof(Snapshot) + skills.capacity() * sizeof(Skill) + quests.capacity() * sizeof(QuestSlot) +
-               (rewardedQuests.capacity() + takeable.capacity()) * sizeof(std::uint32_t) +
+               (rewardedQuests.capacity() + takeable.capacity() + supplied.capacity()) * sizeof(std::uint32_t) +
                stock.capacity() * sizeof(StockItem) +
                (upgrades.capacity() + chainUpgrades.capacity()) * sizeof(upgrades[0]) +
                ownedWeaponSkills.capacity() * sizeof(OwnedWeapon) +
                (knownReagents.capacity() + knownRecipes.capacity() + toolsHeld.capacity() + gatherUp.capacity() +
                 gatherDown.capacity()) *
                    sizeof(std::uint32_t) +
-               gatherRefused.capacity() * sizeof(WorldTravel::SightPoint) +
+               boughtReagents.capacity() * sizeof(ClassReagents::Purchase) +
+               (gatherRefused.capacity() + leftAreas.capacity()) * sizeof(WorldTravel::SightPoint) +
+               places.memory.places.capacity() * sizeof(GatherPlaces::Place) +
+               places.memory.waiting.capacity() * sizeof(GatherPlaces::Waiting) +
+               coolingRecipes.capacity() * sizeof(std::uint32_t) + standings.capacity() * sizeof(Recipes::Standing) +
                ladders.capacity() * sizeof(ProfessionRung) + materials.capacity() * sizeof(MaterialHeld) +
                (knownClassSpells.capacity() + knownRidingSpells.capacity() + canLearnClassSpells.capacity() +
                 canLearnRidingSpells.capacity() + offListMetClassSpells.capacity()) *

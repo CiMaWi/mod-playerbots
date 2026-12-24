@@ -76,6 +76,7 @@ constexpr bool Holds(spec::Kind kind, spec::Subject subject, spec::CooldownUse u
                 case spec::Subject::Party:
                 case spec::Subject::Totem:
                 case spec::Subject::Pet:
+                case spec::Subject::Tank:
                     return false;
             }
             return false;
@@ -202,8 +203,7 @@ struct Facts
     bool ranged = false;  // the bot is outside the enemy's melee reach (CF.230)
     float enemyHealthPct = 100.0f;
     std::uint32_t nowMs = 0;
-    std::uint32_t noticeMs = 0;  // CF.232: the skill's notice delay, 0 under full ability
-    bool opening = false;        // CF.262: a Pull was seen and the Redirect row's spell has not been cast since
+    bool opening = false;  // CF.262: a Pull was seen and the Redirect row's spell has not been cast since
 };
 
 // The verdict: held now, and whether a start and an end are due (rows). An end and a start can come in one call (a
@@ -245,10 +245,13 @@ inline Verdict End(State& state, std::uint32_t nowMs, Reason reason)
     return verdict;
 }
 
-// A condition that must have stood for the notice before it starts an episode (CF.232). CF.241: one that stands at a
+// A condition that must have been noticed before it starts an episode (CF.232). noticed(wanted, sinceMs): whether the
+// bot has reacted to it by now; asked only while it stands and is not answered. CF.241: one that stands at a
 // look where it did not stand before is credited from the previous look (sinceMs), the latest moment the bot can have
 // seen it absent; at the first sight sinceMs is the look itself
-inline bool Noticed(State& state, Verdict& verdict, Mode wanted, bool want, Facts const& facts, std::uint32_t sinceMs)
+template <class Ask>
+bool Noticed(State& state, Verdict& verdict, Mode wanted, bool want, Facts const& facts, std::uint32_t sinceMs,
+             Ask const& noticed)
 {
     if (!want)
     {
@@ -262,7 +265,7 @@ inline bool Noticed(State& state, Verdict& verdict, Mode wanted, bool want, Fact
         state.pendingSinceMs = sinceMs;
     }
     verdict.creditMs = facts.nowMs - state.pendingSinceMs;
-    return verdict.creditMs >= facts.noticeMs;
+    return noticed(wanted, state.pendingSinceMs);
 }
 
 inline void OpenEpisode(State& state, Verdict& verdict, Facts const& facts, Mode mode, Reason line)
@@ -279,7 +282,8 @@ inline void OpenEpisode(State& state, Verdict& verdict, Facts const& facts, Mode
 // (an open episode ends); a tank without threat: wait within WAIT_MAX_MS of the first sight, once noticed; else the
 // share: a hold ends below the release line or at the stall, at once; it starts at the hold line once noticed and not
 // stalled. CF.241: every call, whatever its path, is a look; the notice counts from the previous one
-inline Verdict Hold(Facts const& facts, State& state)
+template <class Ask>
+Verdict Hold(Facts const& facts, State& state, Ask const& noticed)
 {
     Verdict verdict;
     std::uint32_t const now = facts.nowMs;
@@ -324,7 +328,7 @@ inline Verdict Hold(Facts const& facts, State& state)
             if (!want)
                 CloseEpisode(state, verdict, now, stalled ? Reason::Stall : Reason::Release);
         }
-        else if (Noticed(state, verdict, Mode::Wait, want, facts, previousLookMs))
+        else if (Noticed(state, verdict, Mode::Wait, want, facts, previousLookMs, noticed))
             OpenEpisode(state, verdict, facts, Mode::Wait, Reason::NoThreat);
         verdict.held = state.mode != Mode::None;
         return verdict;
@@ -345,7 +349,7 @@ inline Verdict Hold(Facts const& facts, State& state)
         else if (percent < releaseLine)
             CloseEpisode(state, verdict, now, Reason::Release);
     }
-    else if (Noticed(state, verdict, Mode::Hold, !stalled && percent >= holdLine, facts, previousLookMs))
+    else if (Noticed(state, verdict, Mode::Hold, !stalled && percent >= holdLine, facts, previousLookMs, noticed))
         OpenEpisode(state, verdict, facts, Mode::Hold, facts.ranged ? Reason::Ranged : Reason::Melee);
 
     verdict.held = state.mode != Mode::None;

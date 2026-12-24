@@ -276,6 +276,24 @@ bool Lists(std::string const& others, std::string const& token)
     return (" " + others + " ").find(" " + token + " ") != std::string::npos;
 }
 
+void Takers()
+{
+    Check(Records(Kind::Kill, true, false) && Records(Kind::Quest, true, false), "a bot's own event is recorded");
+    Check(Records(Kind::Kill, false, true), "a person's kill in a group is taken for the group's bots");
+    Check(!Records(Kind::Kill, false, false), "a person's kill alone is none");
+    Check(!Records(Kind::Quest, false, true) && !Records(Kind::Death, false, true),
+          "no other event of a person is taken");
+    Check(PlayOnly(Kind::Quest) && PlayOnly(Kind::Equip) && PlayOnly(Kind::Level) && PlayOnly(Kind::Skill) &&
+              PlayOnly(Kind::Spell) && !PlayOnly(Kind::Kill) && !PlayOnly(Kind::Death),
+          "a quest, an item, a level, a skill or a spell counts only when the bot earned it");
+    Check(HandedOut("mgr_factory"), "what the factory gives is handed out");
+
+    bool due = false;
+    Check(EntersZone(false, due) && !due, "a zone entered on the ground is a visit at once");
+    Check(!EntersZone(true, due) && due, "no visit in flight, the landing's zone is due");
+    Check(EntersZone(false, due) && !due, "the landing's visit clears the flag");
+}
+
 void Fights()
 {
     uint32_t const now = 8000000;
@@ -338,7 +356,7 @@ void Visits()
     elwynn.Map = 0;
     elwynn.Zone = 12;
     elwynn.Area = 87;
-    elwynn.Continent = true;
+    elwynn.Continent = 0;
     std::vector<Visited> first = book.Enter(elwynn, now, lastId);
     Check(first.size() == 2 && first[0].Added && first[1].Added && book.Size() == 2 && lastId == 42,
           "a first entry on a continent adds the zone and the continent, each with a new event id");
@@ -401,10 +419,63 @@ void Visits()
         "loading keeps one row per place and only visit rows");
     uint32_t loadedId = 500;
     VisitAt zoneOnly = elwynn;
-    zoneOnly.Continent = false;
+    zoneOnly.Continent.reset();
     std::vector<Visited> back = loaded.Enter(zoneOnly, now + 1000, loadedId);
     Check(back.size() == 1 && !back[0].Added && back[0].Visit.EventId == 41 && loadedId == 500,
           "an entry finds a loaded row: its time moves, no new id");
+
+    // LC41: a start zone on Outland's map counts to another continent; Outland's own zone stays on its map
+    VisitBook starts;
+    uint32_t startId = 0;
+    VisitAt azuremyst;
+    azuremyst.Map = 530;
+    azuremyst.Zone = 3524;
+    azuremyst.Continent = 1;
+    std::vector<Visited> const start = starts.Enter(azuremyst, now, startId);
+    Check(start.size() == 2 && start[0].Visit.Map == 530 && start[1].Visit.Map == 1 &&
+              start[1].Visit.Facts == "visit=continent;",
+          "a start zone gives a zone row on its map and a continent row where it counts to");
+    VisitAt hellfire = azuremyst;
+    hellfire.Zone = 3483;
+    hellfire.Continent = 530;
+    std::vector<Visited> const outland = starts.Enter(hellfire, now + 1, startId);
+    Check(outland.size() == 2 && outland[1].Added && outland[1].Visit.Map == 530 && starts.Size() == 4,
+          "Outland's own zone beside it gives a continent row on 530");
+
+    Row old = start[1].Visit;
+    old.Map = 530;
+    Row kept = start[1].Visit;
+    kept.EventId = 90;
+    for (bool const beside : {false, true})
+    {
+        VisitBook reread;
+        Row moved = old;
+        CountTo(moved, 1);
+        bool const first = reread.Load(moved);
+        bool const second = beside && reread.Load(kept);
+        Check(first && !second && reread.Size() == 1 && reread.Rows()[0].Map == 1,
+              "a continent row stored on the start zone's map loads as one row where it counts to");
+        uint32_t id = 900;
+        std::vector<Visited> const later = reread.Enter(azuremyst, now + 50, id);
+        // the newer of the two is the one kept, whichever is read first
+        for (bool const newerFirst : {false, true})
+        {
+            VisitBook two;
+            Row newer = kept;
+            newer.Time = moved.Time + 10;
+            two.Load(newerFirst ? newer : moved);
+            two.Load(newerFirst ? moved : newer);
+            Check(two.Size() == 1 && two.Rows()[0].EventId == newer.EventId && two.Rows()[0].Time == newer.Time,
+                  "of two stored rows for one continent the newer is kept");
+        }
+        Check(later.size() == 2 && !later[1].Added && later[1].Visit.Time == now + 50 && reread.Size() == 2,
+              "an entry after the load moves its time and adds no continent row");
+    }
+    Row zoneRow = start[0].Visit;
+    CountTo(zoneRow, 1);
+    Row unplaced = old;
+    CountTo(unplaced, std::nullopt);
+    Check(zoneRow.Map == 530 && unplaced.Map == 530, "a zone row and a row of an unplaced zone keep their map");
 
     // Prune and merge: visit rows stand outside the bounds, never merged, even over MAX_PERMANENT of them
     std::vector<Row> rows;
@@ -451,8 +522,8 @@ void Helpers()
     Check(FactValue("rows=12;rank=1;", "rows") == 12u && FactValue("a=1;rank=3;", "rank") == 3u, "a fact's value");
     Check(!FactValue("rows=12;", "rank") && !FactValue("rows=x;", "rows") && !FactValue("", "rows"),
           "a missing or broken fact has no value");
-    Check(HandedOut("mgr_level") && HandedOut("auto gear") && HandedOut("maintenance") && !HandedOut("loot") &&
-              !HandedOut("other") && !HandedOut("equip upgrades"),
+    Check(HandedOut("mgr_level") && HandedOut("auto gear") && HandedOut("maintenance") && HandedOut("gear_back") &&
+              !HandedOut("loot") && !HandedOut("other") && !HandedOut("equip upgrades"),
           "items, levels and spells handed out by the server are not the bot's play");
 }
 }  // namespace
@@ -466,6 +537,7 @@ int main()
     Bounds();
     Merge();
     Sharing();
+    Takers();
     Fights();
     Visits();
     Helpers();

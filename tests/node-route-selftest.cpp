@@ -3027,6 +3027,14 @@ void PricedByWork()
           "kills, 8), at four spawns 6.5 minutes, the node with more spawns is worth more a minute (mutant: the old "
           "expression): " +
               OfferText(one) + " / " + OfferText(four));
+    // Two members share the kills: the last wave takes the half seconds too, 300 + 3 * 15 = 345 s
+    std::vector<Need> shared = {KillNeed(87, PACK, 7, 10.0f)};
+    shared[0].members = 3;
+    shared[0].seconds /= 2.0f;
+    NodeRoute::Offer const pair = NodeRoute::OfferAlone(*lone.targets, shared, 2, 60.0f);
+    Check(Near(CreditsOf(pair, 0), 7.0) && Near(pair.pricedMinutes, 5.75),
+          "priced waves: a kill two members share takes half the seconds in the last wave too: 5.75 minutes, not " +
+              std::to_string(pair.pricedMinutes));
 }
 
 // Planner PN34 (PN.50): a look that sees its node empty stamps the order's need nodes in sight at the same moment, so
@@ -3220,6 +3228,39 @@ void CrowdedField()
     Check(Near(offer(4, EMPTIED_FIELD, 2, STAY, 4, 240.0f).pricedMinutes, 2.0),
           "crowd: a respawn time after it was emptied, the bot's share of the four (two) stands: two kills at half "
           "the rate, two minutes' work");
+
+    // A need an earlier stop finished gives a later stop no room: two bots at the two spawns still needed are one per
+    // spawn, however many spawns of the finished kind stand beside them
+    {
+        constexpr std::uint32_t DONE_FIELD = 647;
+        constexpr std::uint32_t OPEN_FIELD = 648;
+        Fixed f;
+        f.p.Node(1, 0.0f, 0.0f);
+        f.p.Node(2, 200.0f, 0.0f);
+        f.p.Link(1, 2);
+        f.p.Spawns(2, DONE_FIELD, 12, 300);
+        f.p.Spawns(2, OPEN_FIELD, 2, 300);
+        PlantFixed(f, "crowd: a finished need");
+        f.needs = {KillNeed(98, DONE_FIELD, 5, 10.0f), KillNeed(99, OPEN_FIELD, 2, 10.0f)};
+        f.ask = RouteAsk(f.p.PlaceOf(1));
+        std::vector<NodeCrowd> const crowd = {{2, 2}};
+        f.ask.crowd = crowd;
+        NodeRoute::Offers offers(*f.world.targets, f.world.graph, NodeRoute::Detail::OfferAskOf(f.ask));
+        Listed(f.world, f.needs, f.p.PlaceOf(1), offers);
+        f.needs[0].left = 0;
+        offers.Changed(0);
+        std::vector<NodeRoute::Candidate> const later =
+            offers.Priced(f.needs, CostsAt(f.world.graph, f.p.PlaceOf(1), BOUND_SECONDS));
+        NodeRoute::Candidate const* const field = Find(later, 2);
+        NodeRoute::Offer const alone =
+            NodeRoute::OfferAlone(*f.world.targets, f.needs, 2, STAY, false, std::nullopt, 2);
+        Check(field && field->offer->spawns == 2 && alone.spawns == 2 &&
+                  field->offer->pricedMinutes == alone.pricedMinutes,
+              "crowd: a finished need's spawns do not count at a later stop: " +
+                  (field ? std::to_string(field->offer->spawns) + " spawns, " +
+                               std::to_string(field->offer->pricedMinutes) + " minutes"
+                         : std::string("no offer")));
+    }
 
     // Two equal untouched fields 300 yd either side of the bot: the empty one is the first stop. A listed offer is
     // the one OfferAlone gives with the same crowd
@@ -5262,6 +5303,27 @@ void GoalRouteTakes()
           "goals: the build's six parts and four counts reported once each; the meter counts its searches, offers and "
           "the take asked");
 
+    // Profession coverage WPC45b: at its giver the route's first order takes the path's quest, grey as it is, and no
+    // trip goes there; without it the grey quest is none of the route's
+    Snapshot smith = GoalBot(60, 0, p.PlaceOf(2), {});
+    QuestIndex grey = index;
+    for (QuestRecord& record : grey.quests)
+        record.level = 10;
+    RouteContext greyContext;
+    greyContext.quests = &grey;
+    Goals::GoalPlan const passes =
+        Goals::PlanGoals(TakeFixture::Answered(smith, greyContext), greyContext, situation, build);
+    smith.craftQuest = 91;
+    smith.craftMinutes = 30.0f;
+    Goals::GoalPlan const takes =
+        Goals::PlanGoals(TakeFixture::Answered(smith, greyContext), greyContext, situation, build);
+    Check(TakesOf(passes.route, 91) == 0 && !takes.route.orders.empty() && takes.route.orders[0].node == 2 &&
+              Expects(takes.route.orders[0], 91, TAKE) &&
+              std::none_of(takes.ranked.options.begin(), takes.ranked.options.end(),
+                           [](Goals::Option const& option) { return option.craftQuest; }),
+          "goals: at the giver the first order takes the skill path's grey quest: " +
+              GoalText(takes.route, takes.ranked));
+
     Goals::Situation gaveUp = situation;
     gaveUp.givenUpQuests = {91};
     Snapshot rewarded = bot;
@@ -6249,6 +6311,68 @@ void GoalFarMoves()
               " " + std::to_string(homeHeld));
 }
 
+// PY27 (PY.13): the choice of a continent. The bot at node 1 on map A has a quest with its giver and kills at node 2
+// and one across the water. A bot the near quest still pays stays, its near route before any far option; a bot that
+// outgrew it (the quest grey) picks the far route
+void GoalContinentPick()
+{
+    constexpr std::uint32_t NEAR_GIVER = 850;
+    constexpr std::uint32_t NEAR_QUEST = 97;
+    constexpr std::uint32_t FAR_ZONE = 50;
+    constexpr std::uint32_t HOME_ZONE = 70;
+    for (bool const outgrown : {false, true})
+    {
+        Fixed f;
+        FarPlanting(f);
+        std::uint32_t const at11 = f.p.Spawn(11, FieldKind::Object, FAR_MARK_B);
+        std::uint32_t const at2 = f.p.Spawn(2, FieldKind::Object, FAR_MARK_D);
+        f.p.Spawn(2, FieldKind::Creature, NEAR_GIVER);
+        PlantFixed(f, "continent pick world");
+        QuestGather gather;
+        gather.quests = {MakeQuest(NEAR_QUEST, 500, {MakeObjective(ObjectiveKind::Kill, NEAR_KILL, 4, 0)}),
+                         MakeQuest(95, 500, {MakeObjective(ObjectiveKind::Kill, ACROSS, 4, 0)})};
+        gather.quests[0].level = outgrown ? 1 : 0;  // 1 is grey to a level 10 bot, 0 is the bot's own level
+        gather.places = {PlaceAt(FAR_GIVER, MAP_B, 300.0f, 0.0f), PlaceAt(NEAR_GIVER, MAP_A, 1000.0f, 0.0f)};
+        gather.relations = {{95, FAR_GIVER, false, false}, {NEAR_QUEST, NEAR_GIVER, false, false}};
+        f.index = QuestIndex::Build(gather);
+        for (QuestPlace& place : f.index.places)
+            place.zoneId = place.mapId == MAP_B ? FAR_ZONE : HOME_ZONE;
+        QuestIndex zoneIndex;
+        QuestPlace markB;
+        markB.spawn = at11;
+        markB.isObject = true;
+        markB.zoneId = FAR_ZONE;
+        QuestPlace markD = markB;
+        markD.spawn = at2;
+        markD.zoneId = HOME_ZONE;
+        zoneIndex.places = {markB, markD};
+        NodeZones const zones = NodeZones::Build(f.world.graph, *f.world.targets, zoneIndex);
+        RouteContext context;
+        context.quests = &f.index;
+        Snapshot bot = TakeFixture::Answered(GoalBot(10, 0, f.p.PlaceOf(1), {}), context);
+        bot.route.allowTransport = true;
+        Goals::Situation situation;
+        GoalRoute::Depth depth;
+        depth.farPlaces = 2;
+        depth.zones = &zones;
+        Goals::RoutePlan const plan =
+            GoalRoute::Build(f.world.graph, *f.world.targets, NodeSearch(f.world.graph, bot.route, {}), bot, context,
+                             situation, {}, nullptr, depth);
+        situation.route = &plan;
+        Goals::Ranked const ranked = Goals::Rank(bot, situation);
+        Goals::Option const* pick = ranked.options.empty() ? nullptr : &ranked.options.front();
+        bool const route = pick && pick->kind == Goals::GoalKind::Quest && pick->targetType == Goals::TargetType::Route;
+        std::string const text = (pick ? Goals::ChoiceWord(*pick) + " " + pick->reason : std::string("none")) + " | " +
+                                 GoalText(plan, ranked);
+        if (outgrown)
+            Check(route && pick->target == 11 && pick->reason == std::string(Goals::ROUTE_FAR_REASON) + "_other_map",
+                  "continent pick: a bot that outgrew its continent picks the far route: " + text);
+        else
+            Check(route && pick->reason.rfind(Goals::ROUTE_FAR_REASON, 0) != 0,
+                  "continent pick: a bot its near quest still pays stays, the near route first: " + text);
+    }
+}
+
 // QS24b review, finding 2: the ender at place is read at the speed the search walks. A ready quest worth little has its
 // ender 200 yd from the bot, a rich node 300 yd the other way. On a mount (14 yd/s) the search walks to the ender in
 // 14 s, which the snapshot's own 7 yd/s would read as 100 yd and at place; at the search's speed it is 200 yd, so the
@@ -6525,6 +6649,7 @@ int main(int argc, char** argv)
     GoalFarTakes();
     FarLaneNearLook();
     GoalFarMoves();
+    GoalContinentPick();
     AtHandMounted();
     GoalRoutes(seed);
     NodeZonesOf();

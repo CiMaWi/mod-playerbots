@@ -22,20 +22,23 @@ inline constexpr auto RetributionRows = spec::Rows(
     SurviveRows, CureRows, FreedomRows, InterruptRows,
     // Flight (awareness AS12b): the move tools and the racials
     FleeMoveRows, race::RaceRows,
-    // Heal
-    ProtectRows,
+    // Heal: the party's protection, then the bot's own heal
+    ProtectRows, SelfHealRows,
     // Flight (awareness AS12b): the hinders
     FleeHinderRows,
-    // Rotation
-    SnareRows, ThreatRows, WisdomSwapRows, spec::Aoe("divine storm", spec::Centre::Self, 3),
-    spec::Aoe("consecration", spec::Centre::Self, 3), race::RaceCooldownRows,
-    spec::Cooldown("avenging wrath", spec::CooldownUse::Damage), UtilityRows, SealRows, AuraRows,
+    // Rotation: the heals under the shield first
+    BubbleHealRows, SnareRows, ThreatRows, SealRows, spec::Aoe("divine storm", spec::Centre::Self, 3),
+    // Holy Wrath's action asks for an undead or a demon in its reach (KC.236)
+    spec::Aoe("consecration", spec::Centre::Self, 3), spec::Aoe("holy wrath", spec::Centre::Self, 2),
+    race::RaceCooldownRows, spec::Cooldown("avenging wrath", spec::CooldownUse::Damage), UtilityRows, AuraRows,
     // the old defaults, each "healer dps" row right above the default of its old number; Judgement of Light stands
-    // in for Judgement of Wisdom
+    // in for Judgement of Wisdom. Exorcism damages any enemy as a cast from 20 (KC.227), not only on The Art of War;
+    // it and the tail's Consecration keep the mana line
     HealerDpsHammerOfWrath, spec::Spender("hammer of wrath"), HealerDpsHolyShock, spec::Spender("judgement of wisdom"),
     spec::Spender("judgement of light"), HealerDpsShieldOfRighteousness, spec::Spender("crusader strike"),
-    HealerDpsJudgementOfLight, spec::Spender("divine storm"), HealerDpsConsecration,
-    spec::Proc("exorcism", "the art of war", spec::Subject::Target), HealerDpsExorcism, spec::Spender("consecration"),
+    HealerDpsJudgementOfLight, spec::Spender("divine storm"), spec::Spender("exorcism").When(DamageManaLine),
+    HealerDpsConsecration, spec::Proc("exorcism", "the art of war", spec::Subject::Target), HealerDpsExorcism,
+    spec::Spender("consecration").When(DamageManaLine),
     // Filler
     spec::Filler("melee"));
 

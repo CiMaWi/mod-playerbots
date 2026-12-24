@@ -179,8 +179,9 @@ void Cases()
     Check(Judge(Refusal::None, true, true, true, false) == Refusal::BeyondSight, "judge: beyond sight");
     Check(Judge(Refusal::None, true, true, true, true) == Refusal::None, "judge: fightable");
     Check(IsPassing(Refusal::Cc) && IsPassing(Refusal::Immune) && IsPassing(Refusal::Untargetable) &&
-              IsPassing(Refusal::Unseen) && IsPassing(Refusal::Unreachable),
+              IsPassing(Refusal::Unseen),
           "passing codes");
+    Check(IsLasting(Refusal::Unreachable), "unreachable is lasting (KD.1)");
     Check(std::string(Word(Refusal::Unreachable)) == "unreachable", "unreachable's word");
 
     // Step 6's unit (CF.101): the victim, else in combat the engine's target if a creature
@@ -362,7 +363,7 @@ void Cases()
 
     // I2/I4 (R1 answer): a fight in progress holds both leaves past their bound; the leave comes at the first ask
     // after the victim dies or stalls 30 s. T runs on through the fight
-    for (Refusal refusal : {Refusal::Cc, Refusal::LineOfSight})
+    for (Refusal refusal : {Refusal::Cc, Refusal::LineOfSight, Refusal::Unreachable})
     {
         std::uint64_t const bound = IsPassing(refusal) ? PASSING_MS : UNFIGHTABLE_MS;
         for (bool dies : {true, false})
@@ -422,6 +423,21 @@ void Cases()
         Check(marks.Size() == 2 && !marks.Holds(2, 20 * SEC + DROP_MARK_MS) &&
                   marks.Holds(1, 20 * SEC + DROP_MARK_MS) && marks.Holds(3, 20 * SEC + DROP_MARK_MS),
               "mark: a drop prunes the expired marks");
+    }
+
+    // A mark for a while (CombatTarget::LeaveAlone): it ends by its own length, and never shortens a longer one
+    {
+        DropMarks marks;
+        marks.Add(1, 10 * SEC, 3 * SEC);
+        Check(marks.Holds(1, 13 * SEC - 1) && !marks.Holds(1, 13 * SEC), "mark: held for its own length");
+        marks.Add(1, 12 * SEC, 3 * SEC);
+        Check(marks.Size() == 1 && marks.Holds(1, 15 * SEC - 1), "mark: renewed");
+        marks.Add(1, 12 * SEC);
+        marks.Add(1, 20 * SEC, 3 * SEC);
+        Check(marks.Holds(1, 12 * SEC + DROP_MARK_MS - 1), "mark: a short one keeps the later end");
+        marks.Add(2, 20 * SEC, 3 * SEC);
+        marks.End(1);
+        Check(!marks.Holds(1, 20 * SEC) && marks.Holds(2, 20 * SEC), "mark: ended for its unit alone");
     }
 
     // The drop's chain (I3, I5): a still victim that also attacks the bot is dropped at 30 s and marked; the predicate
@@ -550,27 +566,58 @@ void Cases()
               "CF.286: a stuck heal is still interrupted at 1 s (step 1 before the heal)");
     }
 
-    // I10 (CF.101): an attacker whose reach mark names the bot: never entered, the wait row once, left at 60 s and
-    // not before, in or out of the engine (judged lasting, it would be left at 5 s)
+    // I10 (CF.101, KD.1): an attacker whose reach mark names the bot: never entered, left at 5 s and not before, in or
+    // out of the engine, also as the measured victim that lost health a moment before its mark
     for (int engine = 0; engine < 2; ++engine)
     {
         Memory memory;
         Facts facts = Attacked({A(Refusal::Unreachable, 5.0f)});
         facts.engineInCombat = engine != 0;
-        Decision const first = Next(facts, memory, 0);
-        Check(first.step == Step::NoneFightable && !first.leave && first.row && first.refusal == Refusal::Unreachable &&
-                  first.act == Act::Nothing,
-              "I10: an unreachable attacker is waited out, engine " + std::to_string(engine));
+        facts.victim = facts.victimCreature = facts.victimMarked = engine != 0;
         bool acted = false;
-        for (std::uint64_t now = SEC; now < PASSING_MS; now += SEC)
+        for (std::uint64_t now = 0; now < UNFIGHTABLE_MS; now += SEC)
         {
+            facts.victimStillMs = static_cast<std::uint32_t>(now);
             Decision const d = Next(facts, memory, now);
-            acted = acted || d.act != Act::Nothing || d.leave || d.row;
+            acted = acted || d.step != Step::NoneFightable || d.act != Act::Nothing || d.leave || d.row;
         }
-        Check(!acted, "I10: neither entered nor left before 60 s, engine " + std::to_string(engine));
-        Decision const leave = Next(facts, memory, PASSING_MS);
-        Check(leave.leave && leave.act == Act::Leave && leave.refusal == Refusal::Unreachable,
-              "I10: left at 60 s, engine " + std::to_string(engine));
+        Check(!acted, "I10: neither entered nor left before 5 s, engine " + std::to_string(engine));
+        facts.victimStillMs = UNFIGHTABLE_MS;
+        Decision const leave = Next(facts, memory, UNFIGHTABLE_MS);
+        Check(leave.leave && leave.row && leave.act == Act::Leave && leave.refusal == Refusal::Unreachable,
+              "I10: left at 5 s, engine " + std::to_string(engine));
+    }
+
+    // KD.1: the core's clock ends an unreachable attacker's reference 5 s after the last act, and it attacks again at
+    // once: a gap without attackers shorter than UNFIGHTABLE_GAP_MS keeps T, one that long or a fightable one ends it
+    {
+        Facts const attacked = Attacked({A(Refusal::Unreachable, 5.0f)});
+        Memory kept;
+        Next(attacked, kept, 0);
+        Next(attacked, kept, SEC);
+        Next(Facts{}, kept, SEC + 100);
+        Seen const leave = FirstAct(attacked, kept, 2 * SEC, 20 * SEC, Act::Leave);
+        Check(leave.any && leave.atMs == UNFIGHTABLE_MS && leave.decision.row, "gap: a short one keeps T");
+        Memory memory;
+        Next(attacked, memory, 0);
+        Next(Facts{}, memory, SEC);
+        Check(!Next(attacked, memory, UNFIGHTABLE_GAP_MS).leave && memory.unfightableSinceMs == UNFIGHTABLE_GAP_MS,
+              "gap: a long one restarts T");
+        Memory freed;
+        Next(attacked, freed, 0);
+        Facts fight = Attacked({A(Refusal::None, 5.0f)});
+        fight.engineInCombat = true;
+        Next(fight, freed, 100);
+        Next(attacked, freed, 200);
+        Check(freed.unfightableSinceMs == 200, "gap: a fightable attacker restarts T");
+        // The ask that interrupts a stuck cast returns before step 5: with asks 1 s apart it is no gap
+        Memory stuck;
+        Facts cast = attacked;
+        cast.cast.state = CastState::Preparing;
+        for (std::uint64_t now = 0; now <= STUCK_CAST_MS; now += SEC)
+            Next(cast, stuck, now);
+        Next(attacked, stuck, STUCK_CAST_MS + SEC);
+        Check(stuck.unfightableSinceMs == 0, "gap: a stuck cast's interrupt keeps T");
     }
 
     // noretreat: the leave's row only
@@ -607,8 +654,7 @@ void Cases()
     {
         Memory memory;
         Facts facts = Attacked({A(Refusal::Cc, 5.0f)});
-        Next(facts, memory, 0);
-        Next(facts, memory, 20 * SEC);
+        Check(!FirstAct(facts, memory, 0, 20 * SEC, Act::Leave).any, "a passing refusal is waited out");
         facts.attackers[0].refusal = Refusal::Tapped;
         Decision const d = Next(facts, memory, 21 * SEC);
         Check(d.act == Act::Leave && d.refusal == Refusal::Tapped, "a lasting refusal past T + 5 s: leave at once");
@@ -653,9 +699,8 @@ constexpr std::uint64_t LONG_CHANNEL_MS = 8000;
 constexpr std::uint64_t HOLD_CHANNEL_LEFT_MS = 30000;
 constexpr std::uint64_t RUN_MS = 140000;  // past every bound and chain of bounds after the last change
 constexpr int MAX_ATTACKERS = 3;
-constexpr std::array<Refusal, 5> PASSING_CODES = {Refusal::Unreachable, Refusal::Cc, Refusal::Immune,
-                                                  Refusal::Untargetable, Refusal::Unseen};
-constexpr std::array<Refusal, 3> LASTING_CODES = {Refusal::LineOfSight, Refusal::Tapped, Refusal::InvalidAttack};
+constexpr std::array<Refusal, 4> PASSING_CODES = {Refusal::Cc, Refusal::Immune, Refusal::Untargetable, Refusal::Unseen};
+constexpr std::array<Refusal, 3> LASTING_CODES = {Refusal::Unreachable, Refusal::LineOfSight, Refusal::InvalidAttack};
 constexpr std::array<float, MAX_ATTACKERS> DISTANCES = {6.0f, 3.0f, 9.0f};
 
 struct World
@@ -748,6 +793,13 @@ void Settle(World& w, std::uint64_t now)
         w.flag = true;
 }
 
+// The victim carries the reach mark: it is an attacker refused as unreachable
+bool MarkedVictim(World const& w)
+{
+    return w.victim != VictimKind::None && w.victimAttacker >= 0 && w.kinds[w.victimAttacker] == Kind::Lasting &&
+           LASTING_CODES[w.victimAttacker % LASTING_CODES.size()] == Refusal::Unreachable;
+}
+
 void Fill(World const& w, std::uint64_t now, Facts& facts)
 {
     facts.attackers.clear();
@@ -805,6 +857,7 @@ void Fill(World const& w, std::uint64_t now, Facts& facts)
     }
     facts.victim = w.victim != VictimKind::None;
     facts.victimCreature = facts.victim;
+    facts.victimMarked = MarkedVictim(w);
     facts.victimStillMs = facts.victim ? static_cast<std::uint32_t>(now - w.victimFallMs) : 0;
 }
 
@@ -841,6 +894,7 @@ struct Watch
 {
     bool inT = false;
     std::uint64_t tMs = 0;
+    std::uint64_t tSeenMs = 0;
     bool waitRow = false;
     bool leaveRow = false;
     bool took = false;
@@ -882,6 +936,8 @@ void Monitor(World const& w, Facts const& facts, Decision const& d, std::uint64_
     {
         Expect(watch, d.step == Step::StuckCast && d.act == Act::Interrupt, "I7: a stuck cast outlasted 1 s");
         watch.stuckSeen = false;
+        if (unfightable && now - watch.tSeenMs < UNFIGHTABLE_GAP_MS)
+            watch.tSeenMs = now;
         return;
     }
     Expect(watch, d.step != Step::StuckCast, "I7: a cast interrupted as stuck before its second");
@@ -936,7 +992,7 @@ void Monitor(World const& w, Facts const& facts, Decision const& d, std::uint64_
         watch.inT = false;
         return;
     }
-    if (!unfightable)
+    if (fightable || now - watch.tSeenMs >= UNFIGHTABLE_GAP_MS)
         watch.inT = false;
 
     // I2, I9 and the R1 answer: a wait while every refusal is passing, else a leave, from T + 5 s with a lasting
@@ -951,8 +1007,10 @@ void Monitor(World const& w, Facts const& facts, Decision const& d, std::uint64_
             watch.leaveRow = false;
             watch.took = false;
         }
+        watch.tSeenMs = now;
         std::uint64_t const sinceT = now - watch.tMs;
-        bool const fight = w.engine && w.victim != VictimKind::None && now - w.victimFallMs < VICTIM_MS;
+        bool const fight =
+            w.engine && w.victim != VictimKind::None && !MarkedVictim(w) && now - w.victimFallMs < VICTIM_MS;
         bool const due = (sinceT >= PASSING_MS || (lasting && sinceT >= UNFIGHTABLE_MS)) && !fight;
         Expect(watch, d.step == Step::NoneFightable, "I2: attackers, none fightable, not step 5");
         if (due)
@@ -1280,6 +1338,7 @@ std::string Alternate(std::vector<std::uint64_t> const& windows, bool startsMark
         }
         facts.victim = measuring;
         facts.victimCreature = measuring;
+        facts.victimMarked = measuring && marked;
         facts.victimStillMs = measuring ? static_cast<std::uint32_t>(now - stillSinceMs) : 0;
 
         Decision const d = Next(facts, memory, now);

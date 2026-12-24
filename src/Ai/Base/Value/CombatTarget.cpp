@@ -7,6 +7,7 @@
 #include "CombatTarget.h"
 
 #include "AttackersValue.h"
+#include "BotRpgState.h"
 #include "ControlRules.h"
 #include "GameTime.h"
 #include "GroupClaimsBot.h"
@@ -16,6 +17,7 @@
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
+#include "Steering.h"
 #include "TestConstraints.h"
 #include "WorldPvp.h"
 
@@ -154,7 +156,7 @@ Refusal CombatTarget::ValidRefusal(Unit* attacker, Player* bot)
     EngineRules::Refusal const possible = PossibleRefusal(attacker, bot);
     if (possible != Refusal::None)
         return possible;
-    return bot->IsWithinLOSInMap(attacker) ? Refusal::None : Refusal::LineOfSight;
+    return Steering::SeesToAct(bot, attacker) ? Refusal::None : Refusal::LineOfSight;
 }
 
 Refusal CombatTarget::Refusal(Player* bot, Unit* target)
@@ -212,6 +214,19 @@ CombatTarget::Cause CombatTarget::InvalidCause(PlayerbotAI* botAI, Unit* target)
     return {Clause::Predicate, refusal};
 }
 
+void CombatTarget::LeaveAlone(PlayerbotAI* botAI, Unit* unit, std::uint32_t lastMs)
+{
+    if (botAI && unit)
+        botAI->rpgState->engineDropMarks.Add(unit->GetGUID().GetRawValue(),
+                                             static_cast<uint64>(GameTime::GetGameTimeMS().count()), lastMs);
+}
+
+void CombatTarget::EndLeaveAlone(PlayerbotAI* botAI, Unit* unit)
+{
+    if (botAI && unit)
+        botAI->rpgState->engineDropMarks.End(unit->GetGUID().GetRawValue());
+}
+
 bool CombatTarget::Ordered(PlayerbotAI* botAI, Unit* unit)
 {
     ObjectGuid const ordered = botAI->GetAiObjectContext()->GetValue<ObjectGuid>("ordered target")->Get();
@@ -235,6 +250,15 @@ void AddControl(CombatTarget::ControlOn& on, Aura const* aura)
     else if (on.leftMs >= 0 && (left < 0 || left > on.leftMs))
         on.leftMs = left;
 }
+
+// Hex on the unit (KC.74), null for none; a unit without a transform aura costs one empty list
+Aura const* CappedHoldOn(Unit const* unit)
+{
+    for (AuraEffect const* effect : unit->GetAuraEffectsByType(SPELL_AURA_TRANSFORM))
+        if (GroupClaims::CappedHold(effect->GetSpellInfo()))
+            return effect->GetBase();
+    return nullptr;
+}
 }  // namespace
 
 CombatTarget::ControlOn CombatTarget::ReadControl(Unit* unit)
@@ -243,6 +267,7 @@ CombatTarget::ControlOn CombatTarget::ReadControl(Unit* unit)
     for (AuraType const type : {SPELL_AURA_MOD_STUN, SPELL_AURA_MOD_FEAR, SPELL_AURA_MOD_CONFUSE, SPELL_AURA_MOD_CHARM})
         for (AuraEffect const* effect : unit->GetAuraEffectsByType(type))
             AddControl(on, effect->GetBase());
+    AddControl(on, CappedHoldOn(unit));
     for (auto const& [spellId, application] : unit->GetAppliedAuras())
     {
         Aura const* aura = application->GetBase();
@@ -253,10 +278,15 @@ CombatTarget::ControlOn CombatTarget::ReadControl(Unit* unit)
     return on;
 }
 
+bool CombatTarget::BreakableAura(Unit const* unit)
+{
+    return unit->HasBreakableByDamageCrowdControlAura() || CappedHoldOn(unit);
+}
+
 bool CombatTarget::BreakableControl(PlayerbotAI* botAI, Unit* unit)
 {
     // The aura first; the other bots' claims only for a unit without one and a grouped bot (CF.141 (1), I-CC2, I-CC3)
-    bool const auraBreakable = unit->HasBreakableByDamageCrowdControlAura();
+    bool const auraBreakable = BreakableAura(unit);
     Player* const bot = botAI ? botAI->GetBot() : nullptr;
     bool const grouped = bot && bot->GetGroup();
     if (!ControlRules::ReadsClaims(auraBreakable, grouped))
@@ -278,4 +308,15 @@ bool CombatTarget::RefusedForControl(PlayerbotAI* botAI, Unit* unit)
     bool const usesTime = ControlRules::NeedsTimeUse(breakable, banished, freeEnemy, ordered) &&
                           botAI->GetAiObjectContext()->GetValue<bool>("uses time")->Get();
     return EngineRules::RefusedForControl(breakable, banished, freeEnemy || usesTime, ordered);
+}
+
+bool CombatTarget::EvadesSpell(Player const* bot, Unit const* unit, SpellInfo const* spellInfo)
+{
+    Creature const* const creature = unit->ToCreature();
+    if (!creature || !creature->IsEvadingAttacks())
+        return false;
+    if ((spellInfo->IsPositive() || spellInfo->HasEffect(SPELL_EFFECT_DISPEL)) && !bot->IsHostileTo(unit))
+        return false;
+    return !spellInfo->HasAura(SPELL_AURA_CONTROL_VEHICLE) && !spellInfo->HasAttribute(SPELL_ATTR0_CU_IGNORE_EVADE) &&
+           !spellInfo->HasAttribute(SPELL_ATTR1_AURA_STAYS_AFTER_COMBAT);
 }

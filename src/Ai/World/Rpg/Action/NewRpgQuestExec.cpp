@@ -18,6 +18,7 @@
 #include "AttackersValue.h"
 #include "Awareness.h"
 #include "AwarenessRules.h"
+#include "AwarenessStore.h"
 #include "BotStepRows.h"
 #include "BotTravel.h"
 #include "BroadcastHelper.h"
@@ -26,13 +27,13 @@
 #include "Creature.h"
 #include "G3D/Vector2.h"
 #include "GameObject.h"
-#include "GameTime.h"
 #include "GoToRules.h"
 #include "GoalInterface.h"
 #include "GossipDef.h"
 #include "GridTerrainData.h"
 #include "Group.h"
 #include "ItemUsageValue.h"
+#include "ItemUse.h"
 #include "Log.h"
 #include "LootObjectStack.h"
 #include "Map.h"
@@ -51,6 +52,7 @@
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
 #include "PlannerBotState.h"
+#include "PlannerIndexViews.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -58,16 +60,15 @@
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 #include "PursuitRules.h"
-#include "QuestAway.h"
+#include "PvpCover.h"
 #include "QuestDef.h"
 #include "QuestExecRules.h"
-#include "QuestFailRecord.h"
 #include "QuestFieldExec.h"
 #include "QuestGiveUp.h"
 #include "QuestGroupBoard.h"
-#include "QuestLogRules.h"
 #include "QuestPackets.h"
 #include "QuestPlaceRules.h"
+#include "QuestUseExecRules.h"
 #include "Random.h"
 #include "RpgMemos.h"
 #include "RpgNavMeshSnap.h"
@@ -93,6 +94,7 @@ namespace
 // NewRpgQuestAttack.cpp)
 constexpr float QUEST_ARRIVE_YARDS = 10.0f;                   // at the place
 constexpr uint32 QUEST_PLACE_LOOK_MS = 60 * IN_MILLISECONDS;  // at a place this long without a target: it is tried
+constexpr uint32 QUEST_TALK_LOOK_MS = 90 * IN_MILLISECONDS;   // a talker's: its scene may credit a minute later (WQC1)
 constexpr uint32 QUEST_PLACE_STAY_MS = 5 * MINUTE * IN_MILLISECONDS;  // at a place this long: the next area
 // The pursuit and walk clocks are QuestExecRules.h's. Trace rows written once per hold or walk (DoQuest::traced)
 // The time a bot takes to choose its next target (questing WQ55)
@@ -131,20 +133,6 @@ WorldLogFormat::Alternatives StretchAlternatives(PlayerbotAI* botAI, bool flight
     return {{"flight", flight ? 1.0f : 0.0f}, {"take_yd", yards}, {"since_s", seconds}};
 }
 
-// Whether the objective in this quest-log slot (0..3 creature or object, QUEST_OBJECTIVES_COUNT + i item i) still
-// needs progress; POI_NONE: whether the quest's exploration or event has not happened yet
-bool SlotOpen(Quest const* quest, QuestStatusData const& progress, int32 slot)
-{
-    if (slot == Planner::POI_NONE)
-        return quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_EXPLORATION_OR_EVENT) && !progress.Explored;
-    if (slot >= 0 && slot < QUEST_OBJECTIVES_COUNT)
-        return quest->RequiredNpcOrGo[slot] != 0 &&
-               progress.CreatureOrGOCount[slot] < quest->RequiredNpcOrGoCount[slot];
-    int32 const item = slot - QUEST_OBJECTIVES_COUNT;
-    return item >= 0 && item < QUEST_ITEM_OBJECTIVES_COUNT && quest->RequiredItemId[item] != 0 &&
-           progress.ItemCount[item] < quest->RequiredItemCount[item];
-}
-
 // The step function over the bot's log and the index's places (QuestExecRules.h); false while the index is still
 // building. For a step that works an objective, `place` is where
 bool NextQuestStep(PlayerbotAI* botAI, Player* bot, NewRpgInfo::DoQuest const& data, Planner::QuestExec::Step& step,
@@ -167,8 +155,9 @@ bool NextQuestStep(PlayerbotAI* botAI, Player* bot, NewRpgInfo::DoQuest const& d
     Planner::QuestExec::LogState const log{
         progress && (status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE),
         status == QUEST_STATUS_COMPLETE};
-    auto const open = [quest, progress](int32 slot) { return progress && SlotOpen(quest, *progress, slot); };
     Player* const player = bot;
+    auto const open = [player, quest, progress](int32 slot)
+    { return progress && Planner::LogSlotOpen(player, quest, *progress, slot); };
     auto const hasSkill = [player](uint16 skill) { return player->HasSkill(skill); };
     Planner::QuestPlaces::Skip skip;
     if (data.left != WorldPosition())
@@ -203,11 +192,28 @@ UseChain ChainOf(NewRpgInfo::DoQuest const& data)
     if (!record || objective >= Planner::QuestExec::ObjectiveCount(*record))
         return chain;
     Planner::QuestObjective const& work = Planner::QuestExec::ObjectiveAt(*record, objective);
-    if (Planner::QuestExec::KillsAfterUse(work))
+    if (Planner::QuestExec::KillsAfterUse(work) || Planner::QuestExec::FightsAfterAct(work))
         chain.foes = Planner::QuestExec::KillEntries(work);
     if (Planner::QuestExec::TalksAfterUse(work))
         chain.talker = work.talk.creature;
     return chain;
+}
+
+// The act that brings the source of the step's objective out (QuestBringRules.h); None without the index
+Planner::BringHow BringOf(NewRpgInfo::DoQuest const& data)
+{
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    Planner::QuestRecord const* record = index ? index->Find(data.questId) : nullptr;
+    uint32 const objective = Planner::QuestExec::ObjectiveOf(data.place);
+    return record && objective < Planner::QuestExec::ObjectiveCount(*record)
+               ? Planner::QuestExec::ObjectiveAt(*record, objective).bring.how
+               : Planner::BringHow::None;
+}
+
+// Whether the bot waits here for the source that its last act brings out
+bool StaysForBrought(NewRpgInfo::DoQuest const& data)
+{
+    return data.broughtAt && GetMSTimeDiffToNow(data.broughtAt) < Planner::QuestBrings::StayMs(BringOf(data));
 }
 
 // WT35h: a stalled walk to the turn-in's ender tries it only while another usable ender is left (QuestExecRules.h
@@ -230,7 +236,7 @@ bool PickOpen(Player* bot, NewRpgInfo::DoQuest const& data)
     auto const it = bot->getQuestStatusMap().find(data.questId);
     return data.quest && it != bot->getQuestStatusMap().end() &&
            bot->GetQuestStatus(data.questId) == QUEST_STATUS_INCOMPLETE &&
-           SlotOpen(data.quest, it->second, data.objectiveIdx);
+           Planner::LogSlotOpen(bot, data.quest, it->second, data.objectiveIdx);
 }
 }  // namespace
 
@@ -244,7 +250,8 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
         // The step stands while its objective is open: the log is the state (a tried place was left when tried)
         Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
         auto const it = bot->getQuestStatusMap().find(questId);
-        if (!quest || it == bot->getQuestStatusMap().end() || !SlotOpen(quest, it->second, data.objectiveIdx))
+        if (!quest || it == bot->getQuestStatusMap().end() ||
+            !Planner::LogSlotOpen(bot, quest, it->second, data.objectiveIdx))
         {
             // WQ6d trace: a talk hold whose option was picked ends here when the log closed the objective
             if (data.selected)
@@ -273,7 +280,9 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
         if (step.act != Act::Work)
             return false;  // the turn-in or done: Execute follows the log's status
         data.lastReachPOI = 0;
-        data.pos = place.pos;
+        // An item's target may hang in the air: it is used from the floor by it (UseReach)
+        bool const used = step.work == Work::Use || step.work == Work::Cast;
+        data.pos = used ? OnJoinedFloor(place.pos) : place.pos;
         data.objectiveIdx = place.objectiveIdx;
         data.roam = place.roam;
         data.left = WorldPosition();
@@ -293,8 +302,10 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
     // WT35b: a quest item at a use rule's target, or a class spell cast on it
     bool const uses = data.work == static_cast<uint8>(Work::Use) || data.work == static_cast<uint8>(Work::Cast);
     // Questing-4 QU25: an event's giver beaten down for it
-    bool const beat = data.work == static_cast<uint8>(Work::Beat);
-    bool const seeks = objects || talk || uses || beat || data.work == static_cast<uint8>(Work::Kill) ||
+    // WQC1: or of a scene, which the guard follows once the quest is taken again there (NewRpgQuestGuard.cpp)
+    bool const beat = Planner::QuestExec::RetakesAtGiver(static_cast<Work>(data.work));
+    bool const brings = data.work == static_cast<uint8>(Work::Bring);
+    bool const seeks = objects || talk || uses || beat || brings || data.work == static_cast<uint8>(Work::Kill) ||
                        data.work == static_cast<uint8>(Work::Loot);
     if (seeks)
     {
@@ -305,11 +316,26 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
             data.lastScan = getMSTime();
             if (SeekHeld(data))
                 return true;
+            // A target a player covers is waited for: the look round of the place is held while one is in sight
+            if (coveredSeen && AtWork(data))
+                data.lastEngage = getMSTime();
         }
     }
 
+    // An act done on the way to the place: what it brings out comes here, not at the place
+    if (!data.lastReachPOI && brings && (StaysForBrought(data) || LootsBrought(data)))
+        return false;
+
     if (!data.lastReachPOI)
     {
+        // An item is put together where the bot holds its parts, not where they come from
+        if (brings && MakesHere(data))
+        {
+            if (ItemUse::Pending(bot))
+                return false;
+            if (BringHere(data, data.pos))
+                return true;
+        }
         float const yards = bot->GetDistance(data.pos);
         if (yards > QUEST_ARRIVE_YARDS)
             return WalkOn(data, data.pos, yards, false, data.place, QUEST_ARRIVE_YARDS);
@@ -330,9 +356,14 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
         return true;
     }
 
+    // The act that brings a source out is done here, at no target
+    if (brings && BringHere(data, data.pos))
+        return true;
+
     // A place without a target for a look round: tried, so the step function takes the objective's next place
-    if (seeks && GetMSTimeDiffToNow(data.lastReachPOI) >= QUEST_PLACE_LOOK_MS &&
-        (!data.lastEngage || GetMSTimeDiffToNow(data.lastEngage) >= QUEST_PLACE_LOOK_MS))
+    uint32 const look = talk ? QUEST_TALK_LOOK_MS : QUEST_PLACE_LOOK_MS;
+    if (seeks && GetMSTimeDiffToNow(data.lastReachPOI) >= look &&
+        (!data.lastEngage || GetMSTimeDiffToNow(data.lastEngage) >= look))
     {
         LOG_DEBUG("playerbots", "[New RPG] {} quest {}: no target at place {}, next place", bot->GetName(), questId,
                   data.place);
@@ -353,22 +384,31 @@ NewRpgDoQuestAction::HeldWork NewRpgDoQuestAction::HeldWorkOf(NewRpgInfo::DoQues
     if (data.assist)
         return HeldWork::Target;  // WS18e: a mate's foe is fought whatever the order's work
     using Planner::QuestExec::Work;
+    if (data.work == static_cast<uint8>(Work::Bring))
+    {
+        // What came is a source as any other; the act at a creature it is not killed for has its own engagement
+        if (data.targetGuid.IsGameObject())
+            return HeldWork::Object;
+        return data.bringing && BringOf(data) != Planner::BringHow::Kill ? HeldWork::Bring : HeldWork::Target;
+    }
     bool const objects = data.work == static_cast<uint8>(Work::Object) || data.work == static_cast<uint8>(Work::Chest);
     bool const talk = data.work == static_cast<uint8>(Work::Talk);
     bool const uses = data.work == static_cast<uint8>(Work::Use) || data.work == static_cast<uint8>(Work::Cast);
     // WT35g: use, then kill what the use brought forth, then talk to what the kill brought forth: a held creature
     // of the chain is its step's (the current entry: a transformed target keeps its guid)
-    UseChain const chain = uses ? ChainOf(data) : UseChain{};
+    UseChain const chain = uses || talk || objects ? ChainOf(data) : UseChain{};
     if ((chain.talker || !chain.foes.empty()) && data.targetGuid.IsCreatureOrVehicle())
     {
         Unit const* held = botAI->GetUnit(data.targetGuid);
         uint32 const entry = held ? held->GetEntry() : data.targetGuid.GetEntry();
         if (chain.talker && entry == chain.talker)
             return HeldWork::Talk;
-        if (std::find(chain.foes.begin(), chain.foes.end(), entry) != chain.foes.end())
+        // A creature whose talk turns it on the bot is a foe only from then on (QuestActRules.h)
+        if (std::find(chain.foes.begin(), chain.foes.end(), entry) != chain.foes.end() &&
+            (uses || (held && SoughtTarget::Turned(bot, held))))
             return HeldWork::Target;
     }
-    if (data.work == static_cast<uint8>(Work::Beat))
+    if (Planner::QuestExec::RetakesAtGiver(static_cast<Work>(data.work)))
         return HeldWork::Beat;  // questing-4 QU25
     return objects ? HeldWork::Object : (talk ? HeldWork::Talk : (uses ? HeldWork::Use : HeldWork::Target));
 }
@@ -377,11 +417,21 @@ bool NewRpgDoQuestAction::EngageHeld(NewRpgInfo::DoQuest& data)
 {
     if (data.assist)
         return EngageTarget(data);
+    if (LetGoCovered(data))
+        return true;
     // Planner-3 PV5 (QuestFieldExec::KeepsApproach): a trip first taken for another target is dropped before this
     // target's approach
     ApproachView const approach = ApproachState();
     if (!Planner::QuestFieldExec::KeepsApproach(approach.byTrip, approach.object == data.targetGuid))
         DropApproach();
+    if (Unit* const held = botAI->GetUnit(data.targetGuid))
+    {
+        if (PutOn(data, bot->GetDistance(held)))
+            return true;
+    }
+    else if (GameObject* const object = botAI->GetGameObject(data.targetGuid))
+        if (PutOn(data, bot->GetDistance(object)))
+            return true;
     switch (HeldWorkOf(data))
     {
         case HeldWork::Talk:
@@ -392,6 +442,8 @@ bool NewRpgDoQuestAction::EngageHeld(NewRpgInfo::DoQuest& data)
             return EngageUse(data);
         case HeldWork::Beat:
             return EngageBeat(data);
+        case HeldWork::Bring:
+            return EngageBring(data);
         case HeldWork::Target:
             break;
     }
@@ -424,17 +476,25 @@ bool NewRpgDoQuestAction::EngageOnWay(PlayerbotAI* botAI)
     return executor && executor->EngageTarget(*data);
 }
 
-bool NewRpgDoQuestAction::SeekHeld(NewRpgInfo::DoQuest& data, uint32 only)
+bool NewRpgDoQuestAction::SeekWork(NewRpgInfo::DoQuest& data, uint32 only)
 {
     using Planner::QuestExec::Work;
     bool const objects = data.work == static_cast<uint8>(Work::Object) || data.work == static_cast<uint8>(Work::Chest);
     bool const talk = data.work == static_cast<uint8>(Work::Talk);
     bool const uses = data.work == static_cast<uint8>(Work::Use) || data.work == static_cast<uint8>(Work::Cast);
-    if (objects)
-        return SeekObject(data, QUEST_SCAN_YARDS, only);
-    if (talk)
-        return SeekTalk(data, QUEST_SCAN_YARDS);
-    if (data.work == static_cast<uint8>(Work::Beat))
+    data.bringing = false;  // the look of a bring's act sets it (SeekBring)
+    if (data.work == static_cast<uint8>(Work::Bring))
+        return SeekBring(data, QUEST_SCAN_YARDS, only);
+    if (objects || talk)
+    {
+        // What a script's act turned on the bot or brought out goes before the act (QuestActRules.h)
+        std::vector<uint32> const foes = ChainOf(data).foes;
+        bool const named = std::find(foes.begin(), foes.end(), only) != foes.end();
+        if (!foes.empty() && SeekTarget(data, QUEST_SCAN_YARDS, named ? only : 0))
+            return true;
+        return objects ? SeekObject(data, QUEST_SCAN_YARDS, named ? 0 : only) : SeekTalk(data, QUEST_SCAN_YARDS);
+    }
+    if (Planner::QuestExec::RetakesAtGiver(static_cast<Work>(data.work)))
         return SeekBeat(data, QUEST_SCAN_YARDS);  // questing-4 QU25
     if (uses)
     {
@@ -599,9 +659,17 @@ std::vector<Planner::QuestFieldExec::TriggerSpot> TriggerSpots(Player* bot, Plan
             open.objective >= Planner::QuestExec::ObjectiveCount(*record))
             continue;
         Planner::QuestObjective const& objective = Planner::QuestExec::ObjectiveAt(*record, open.objective);
+        bool const scripted = objective.act.how == Planner::ActHow::Trigger;
         if (Planner::QuestExec::WorkOf(objective, team) != Planner::QuestExec::Work::Explore ||
-            !SlotOpen(quest, status->second, Planner::POI_NONE))
+            !Planner::LogSlotOpen(bot, quest, status->second, scripted ? objective.poiIndex : Planner::POI_NONE))
             continue;
+        if (scripted)
+        {
+            for (Planner::AreaPoint const& area : objective.areas)
+                if (AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(area.trigger))
+                    spots.push_back({static_cast<uint32>(need), area.trigger, trigger->map, trigger->x, trigger->y});
+            continue;
+        }
         if (AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(objective.target))
             spots.push_back({static_cast<uint32>(need), objective.target, trigger->map, trigger->x, trigger->y});
     }
@@ -823,6 +891,9 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         NewRpgHelpers::StandFromOrderWait(botAI, "trigger");
         return true;
     }
+    // An act that brings a source out at the order's place, at no target
+    if (WorkBring(data))
+        return true;
     if (look)
         NoteEmptyLook(botAI, bot, data, yards);
     // None in sight: to the aim (travel's walk), arrived or not (QS25a); only there the bot sits out the wait (QS7a;
@@ -887,16 +958,21 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     float const range = std::min(QUEST_SCAN_YARDS, sPlayerbotAIConfig.SightDistance);
     uint32 const mapId = bot->GetMapId();
     std::vector<Candidate> candidates;
+    // World PvP WP67b: the candidates a player covers whom the bot keeps away from
+    std::vector<Candidate> coveredOnes;
+    cover = WorldPvp::LookForCover(botAI);
     // Questing-2 QS25b: each candidate carries its kind's worth to the bot (the values of its last count)
     std::shared_ptr<Planner::QuestFields::KillValues const> const values = botAI->planner.killValues;
-    auto const add =
-        [&run, &candidates, &values, mapId](uint32 entry, bool object, uint64 guid, uint32 spawn, float x, float y)
+    auto const add = [&](uint32 entry, bool object, uint64 guid, uint32 spawn, WorldObject const* at)
     {
         Planner::FieldKind const kind = object ? Planner::FieldKind::Object : Planner::FieldKind::Creature;
         float const value = values ? values->Of(kind, entry) : 0.0f;
+        std::vector<Candidate>& list = WorldPvp::Covers(cover, bot, at) ? coveredOnes : candidates;
+        float const x = at->GetPositionX();
+        float const y = at->GetPositionY();
         for (Planner::QuestOrderSeek const& seek : run.seeks)
             if (seek.entry == entry && seek.object == object)
-                candidates.push_back(
+                list.push_back(
                     {seek.need, kind, guid, mapId, x, y, Planner::TargetJudgement::Unasked, spawn, entry, value});
     };
     if (!creatureEntries.empty())
@@ -915,8 +991,7 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
                 }
                 if (Planner::QuestExec::Remembered(data.passed, creature->GetGUID()) || SkipListed(data, creature))
                     continue;
-                add(creature->GetEntry(), false, creature->GetGUID().GetRawValue(), creature->GetSpawnId(),
-                    creature->GetPositionX(), creature->GetPositionY());
+                add(creature->GetEntry(), false, creature->GetGUID().GetRawValue(), creature->GetSpawnId(), creature);
             }
         // Groups and guilds WS16d-2, WS18d: the sight trigger's cause tap (WS.41): the pass-over of a target another
         // tapped, its tapper a candidate. Map chunks MC29: the tapper on the bot's map, cut beyond the reach in a task
@@ -931,7 +1006,37 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
         for (GameObject* go : objects)
             if (go->isSpawned() && !Planner::QuestExec::Remembered(data.passed, go->GetGUID()) &&
                 !Planner::QuestExec::Remembered(data.sightLeft, go->GetGUID()) && !SkipListed(data, go))
-                add(go->GetEntry(), true, 0, go->GetSpawnId(), go->GetPositionX(), go->GetPositionY());
+                add(go->GetEntry(), true, 0, go->GetSpawnId(), go);
+    }
+    if (!coveredOnes.empty())
+    {
+        // Those the order takes alone: another place's target says nothing about its work
+        std::shared_ptr<Planner::NodeTargets const> const places = Planner::Nodes();
+        auto const onOrder = [&](Candidate const& each)
+        {
+            return Planner::QuestFieldExec::OnOrder(run.order, Planner::QuestFieldExec::ViewOf(places.get()),
+                                                    OrderAsk(bot, data), each.kind, each.spawn, each.mapId, each.x,
+                                                    each.y);
+        };
+        bool const open = std::any_of(candidates.begin(), candidates.end(), onOrder);
+        std::erase_if(coveredOnes, [&](Candidate const& each) { return !onOrder(each); });
+        // An open one may still be refused below: the pick's success says it is one, its end that there was none
+        WorldPvp::CoverAct const act = open ? WorldPvp::CoverAct::Open
+                                            : WorldPvp::PickUnderCover(botAI, WorldPvp::CoverWork::Quest, false,
+                                                                       !coveredOnes.empty(), AtWork(data));
+        if (act == WorldPvp::CoverAct::All)
+        {
+            candidates.insert(candidates.end(), coveredOnes.begin(), coveredOnes.end());
+            coveredOnes.clear();
+        }
+        else if (act == WorldPvp::CoverAct::Wait && AtWork(data))
+        {
+            // A find the bot is kept from: the place is neither empty nor dry, and a group's spot stays
+            data.order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
+            spotWord = 0;
+            spotBusyMs = 0;
+            return false;
+        }
     }
     // Groups-guilds WS17f (WS.49): at the group's held stop, arrived or on its way, the look keeps to the group's spot
     // (QuestFieldExec::SpotAnswer): Take, only the candidates within helpYards of it (the seek of the picked kind asks
@@ -986,36 +1091,57 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     // The picked candidate's need becomes the executor's quest and objective, and that objective's own seek holds the
     // target of the picked kind (QS25b; its checks are the one-quest executor's); a kind of a need that seek refuses
     // is left for this look
-    while (std::optional<std::size_t> const at =
-               Planner::QuestFieldExec::PickJudged(candidates, run.open, run.order, view, ask, judge))
+    auto const take = [&](std::vector<Candidate>& list)
     {
-        uint32 const need = candidates[*at].need;
-        uint32 const entry = candidates[*at].entry;
-        float const atX = candidates[*at].x;
-        float const atY = candidates[*at].y;
-        if (PickNeed(data, need) && SeekHeld(data, entry))
+        while (std::optional<std::size_t> const at =
+                   Planner::QuestFieldExec::PickJudged(list, run.open, run.order, view, ask, judge))
         {
-            // WS17f: the take at the spot marks the member busy there; a Move takes the spot along (spotX, spotY: the
-            // spot the held target's switch keeps to, SeekTarget)
-            if (spot && spot->word == SpotWord::Move)
+            uint32 const need = list[*at].need;
+            uint32 const entry = list[*at].entry;
+            float const atX = list[*at].x;
+            float const atY = list[*at].y;
+            if (PickNeed(data, need) && SeekHeld(data, entry))
             {
-                // round 10: the spot keeps the held target's height (SeekHeld's targetPos), else the mover's ground
-                bool const atTarget = !data.targetGuid.IsEmpty() && data.targetPos.GetExactDist2d(atX, atY) < 1.0f;
-                float const ground = bot->GetMapHeight(atX, atY, bot->GetPositionZ());
-                float const atZ =
-                    atTarget ? data.targetPos.GetPositionZ() : (ground > INVALID_HEIGHT ? ground : bot->GetPositionZ());
-                NewRpgInternal::MoveSpot(bot, run, atX, atY, atZ, data.questId);
-                spotX = atX;
-                spotY = atY;
+                // WS17f: the take at the spot marks the member busy there; a Move takes the spot along (spotX, spotY:
+                // the spot the held target's switch keeps to, SeekTarget)
+                if (spot && spot->word == SpotWord::Move)
+                {
+                    // round 10: the spot keeps the held target's height (SeekHeld's targetPos), else the mover's ground
+                    bool const atTarget = !data.targetGuid.IsEmpty() && data.targetPos.GetExactDist2d(atX, atY) < 1.0f;
+                    float const ground = bot->GetMapHeight(atX, atY, bot->GetPositionZ());
+                    float const atZ = atTarget ? data.targetPos.GetPositionZ()
+                                               : (ground > INVALID_HEIGHT ? ground : bot->GetPositionZ());
+                    NewRpgInternal::MoveSpot(bot, run, atX, atY, atZ, data.questId);
+                    spotX = atX;
+                    spotY = atY;
+                }
+                else if (spot)
+                    QuestGroupBoard::Instance().NoteSpotBusy(bot->GetGUID().GetRawValue(), run.order.node);
+                spotBusyMs = spot ? std::max<uint32>(getMSTime(), 1) : 0;
+                spotWord = 0;
+                // The seek may have ended the status, and data with it
+                if (!coveredOnes.empty())
+                    WorldPvp::PickUnderCover(botAI, WorldPvp::CoverWork::Quest, true, true, false);
+                return true;
             }
-            else if (spot)
-                QuestGroupBoard::Instance().NoteSpotBusy(bot->GetGUID().GetRawValue(), run.order.node);
-            spotBusyMs = spot ? std::max<uint32>(getMSTime(), 1) : 0;
-            spotWord = 0;
-            return true;
+            std::erase_if(list, [need, entry](Candidate const& candidate)
+                          { return candidate.need == need && candidate.entry == entry; });
         }
-        std::erase_if(candidates, [need, entry](Candidate const& candidate)
-                      { return candidate.need == need && candidate.entry == entry; });
+        return false;
+    };
+    if (take(candidates))
+        return true;
+    // World PvP WP67b: every open one was refused, so the covered ones are all there is: waited for, then taken
+    if (!coveredOnes.empty() && AtWork(data))
+    {
+        std::vector<Candidate> rest = std::exchange(coveredOnes, {});
+        if (WorldPvp::PickUnderCover(botAI, WorldPvp::CoverWork::Quest, false, true, true) == WorldPvp::CoverAct::All)
+        {
+            if (take(rest))
+                return true;
+        }
+        else
+            data.order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
     }
     spotWord = 0;
     if (spot)
@@ -1053,13 +1179,14 @@ bool NewRpgDoQuestAction::WalkOn(NewRpgInfo::DoQuest& data, WorldPosition const 
     char const* const kind = toTarget ? "target" : (ender ? "ender" : "place");
     WorldLogFormat::Alternatives const where{
         {"x", dest.GetPositionX()}, {"y", dest.GetPositionY()}, {toTarget ? "entry" : "place", static_cast<float>(id)}};
-    if (dest != data.walkDest || toTarget != data.walkToTarget)
-    {
+    bool const anew = Planner::QuestExec::WalkRestarts(data.walkDest != WorldPosition(), toTarget, data.walkToTarget,
+                                                       dest == data.walkDest);
+    if (anew)
         ResetWalk(data);
-        data.walkDest = dest;
-        data.walkToTarget = toTarget;
+    data.walkDest = dest;
+    data.walkToTarget = toTarget;
+    if (anew)
         Trace(bot, "walk", kind, yards, questId, where);
-    }
     bool const first = !data.lastWalk;
     uint32 const sinceLast = first ? 0 : GetMSTimeDiffToNow(data.lastWalk);
     data.lastWalk = getMSTime();
@@ -1135,34 +1262,6 @@ bool NewRpgDoQuestAction::WalkOn(NewRpgInfo::DoQuest& data, WorldPosition const 
     return away.value_or(true);
 }
 
-// Planner-3 PV4: a walk to a target that gains nothing, once per walk: which branch of Approach answers for it, and
-// whether that branch is this target's (`same`) and the status's own trip (`held`; `end_yd` bot to its end, `tgt_yd`
-// its end to the target, -1 none)
-void NewRpgDoQuestAction::TraceGoing(NewRpgInfo::DoQuest& data, bool there, float yards, uint32 entry)
-{
-    ApproachView const walk = ApproachState();
-    BotTravel& travel = botAI->GetTravel();
-    HeldTrip const* const trip = travel.Trip();
-    bool const held = trip && travel.TripHolder() == static_cast<uint32>(botAI->rpgInfo.GetStatus());
-    WorldObject const* const object = botAI->GetWorldObject(data.targetGuid);
-    char const* branch = "local";
-    if (there)
-        branch = "there";
-    else if (bot->IsInFlight() || bot->GetTransport() || bot->HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT))
-        branch = "ride";
-    else if (!walk.awaited.IsEmpty())
-        branch = "await";
-    else if (walk.byTrip)
-        branch = "trip";
-    bool const same = (walk.awaited.IsEmpty() ? walk.object : walk.awaited) == data.targetGuid;
-    Trace(bot, "going", branch, yards, data.questId,
-          {{"same", same ? 1.0f : 0.0f},
-           {"held", held ? 1.0f : 0.0f},
-           {"end_yd", held ? bot->GetExactDist(trip->dest) : -1.0f},
-           {"tgt_yd", held && object ? trip->dest.GetExactDist2d(object) : -1.0f},
-           {"entry", static_cast<float>(entry)}});
-}
-
 void NewRpgDoQuestAction::ResetWalk(NewRpgInfo::DoQuest& data)
 {
     data.walkDest = WorldPosition();
@@ -1178,7 +1277,7 @@ void NewRpgDoQuestAction::ClearTarget(NewRpgInfo::DoQuest& data)
     {
         if (Unit* unit = botAI->GetUnit(data.targetGuid))
             if (!unit->IsAlive())
-                AI_VALUE(LootObjectStack*, "available loot")->Add(data.targetGuid);
+                AI_VALUE(LootObjectStack*, "available loot")->AddKill(data.targetGuid);
         // A target let go: the next look is due at once. The seek's interval would make the check's next pass (the
         // work chain) walk to the place as if a look had found nothing
         data.lastScan = 0;
@@ -1197,6 +1296,11 @@ void NewRpgDoQuestAction::ClearTarget(NewRpgInfo::DoQuest& data)
     data.useTries = 0;
     data.useAskedAt = 0;
     data.usePending = false;
+    data.useStep = 0;
+    data.useInFight = false;
+    data.useOthers = false;
+    data.useHoldMs = 0;
+    data.openSpell = 0;
     data.sightPoints = 0;  // QS29: per hold; the left set stays for the status
     data.repointAt = 0;
     ResetWalk(data);
@@ -1213,6 +1317,9 @@ void NewRpgDoQuestAction::PassOver(NewRpgInfo::DoQuest& data, char const* reason
     Trace(bot, "pass_over", reason, data.engagedMs / 1000.0f, data.questId,
           {{"entry", static_cast<float>(data.targetGuid.GetEntry())}});
     bool const assist = data.assist;  // WS18e: a walk to a mate's foe counts against no need of the order
+    bool const others = std::string_view(reason) == "walk" && data.useOthers;
+    if (others)
+        Planner::QuestExec::Leave(data.sightLeft, data.sightLeftNext, data.targetGuid);
     Planner::QuestExec::Remember(data.passed, data.passedNext, data.targetGuid);
     // Awareness AS13 (AS.38): an order's pass-over of the moment after a flight is looked at again (DoOrder, Relook)
     if (data.order)
@@ -1228,7 +1335,8 @@ void NewRpgDoQuestAction::PassOver(NewRpgInfo::DoQuest& data, char const* reason
     ClearTarget(data);
     // questing WQ33: the walk's pass-over is a refused stand point or a stalled walk; a lone quest's third ends its
     // status, and data with it (the callers return at once)
-    if (std::string_view(reason) == "walk" && !assist)
+    // One of several targets of a use (an orb in the air) is left for the status instead: the seek takes the next
+    if (std::string_view(reason) == "walk" && !assist && !others)
         StandRefusal(data);
 }
 
@@ -1246,32 +1354,46 @@ std::size_t WorkedNeed(NewRpgInfo::DoQuest const& data)
 }
 }  // namespace
 
+bool NewRpgDoQuestAction::CloseWorked(NewRpgInfo::DoQuest& data, char const* word, bool const givesUp)
+{
+    LOG_DEBUG("playerbots", "[New RPG] {} quest {}: {}", bot->GetName(), data.questId, word);
+    if (!data.order)
+    {
+        // The status door writes the failure row
+        RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = word});
+        return true;
+    }
+    std::vector<Planner::QuestOrderOpen>& open = data.order->open;
+    if (std::size_t const need = WorkedNeed(data); need < open.size())
+    {
+        bool const first = Planner::QuestFieldExec::CloseNeed(open, need);
+        Trace(bot, "need_closed", word, static_cast<float>(open[need].refusals), data.questId,
+              {{"objective", static_cast<float>(open[need].objective)}, {"left", static_cast<float>(open[need].left)}});
+        // The quest's failure row is written here, once: an order's own end writes none for it
+        // (Pursuit::WritesFailure). Groups-guilds WS13b: a help need's quest is in no log, so none is given up
+        if (givesUp && first && !open[need].help)
+            QuestGiveUp::Noted(botAI, data, word);
+    }
+    data.lastingPasses = 0;
+    ClearTarget(data);
+    return false;
+}
+
 void NewRpgDoQuestAction::StandRefusal(NewRpgInfo::DoQuest& data)
 {
     namespace Field = Planner::QuestFieldExec;
-    uint32 const questId = data.questId;
-    if (!data.order)
+    if (data.order)
     {
-        // A lone quest has one need: its third refusal gives the quest up (the status door writes the failure row)
-        if (!Field::StandRefused(data.standRefusals))
-            return;
-        Trace(bot, "need_closed", Field::NO_STAND, static_cast<float>(data.standRefusals), questId);
-        RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = Field::NO_STAND});
+        std::vector<Planner::QuestOrderOpen>& open = data.order->open;
+        if (std::size_t const need = WorkedNeed(data); need < open.size() && Field::StandRefused(open[need].refusals))
+            CloseWorked(data, Field::NO_STAND);
         return;
     }
-    // On an order the need closes and the order goes on with its other needs (QuestFieldExec::Takes leaves the closed
-    // one); its quest's failure row is written once (an order's end writes none for it)
-    std::vector<Planner::QuestOrderOpen>& open = data.order->open;
-    std::size_t const need = WorkedNeed(data);
-    if (need >= open.size() || Field::StandClosed(open[need].refusals))
+    // A lone quest has one need: its third refusal gives the quest up
+    if (!Field::StandRefused(data.standRefusals))
         return;
-    bool const report = Field::RefuseNeed(open, need);
-    if (!Field::StandClosed(open[need].refusals))
-        return;
-    Trace(bot, "need_closed", Field::NO_STAND, static_cast<float>(open[need].refusals), questId,
-          {{"objective", static_cast<float>(open[need].objective)}, {"left", static_cast<float>(open[need].left)}});
-    if (report && !open[need].help)  // groups-guilds WS13b: a help need's quest is in no log, so none is given up
-        QuestGiveUp::Noted(botAI, data, Field::NO_STAND);
+    Trace(bot, "need_closed", Field::NO_STAND, static_cast<float>(data.standRefusals), data.questId);
+    CloseWorked(data, Field::NO_STAND);
 }
 
 bool NewRpgDoQuestAction::WorkTrigger(NewRpgInfo::DoQuest& data, bool const look)
@@ -1308,18 +1430,6 @@ bool NewRpgDoQuestAction::WorkTrigger(NewRpgInfo::DoQuest& data, bool const look
     return EngageTrigger(data, WorldPosition(trigger->map, trigger->x, trigger->y, trigger->z));
 }
 
-void NewRpgDoQuestAction::CloseTrigger(NewRpgInfo::DoQuest& data)
-{
-    std::vector<Planner::QuestOrderOpen>& open = data.order->open;
-    std::size_t const need = WorkedNeed(data);
-    Planner::QuestFieldExec::CloseNeed(open, need);
-    if (need < open.size())
-        Trace(bot, "need_closed", "trigger", static_cast<float>(open[need].refusals), data.questId,
-              {{"objective", static_cast<float>(open[need].objective)}});
-    data.actedAt = 0;
-    ResetWalk(data);
-}
-
 void NewRpgDoQuestAction::StandWorked(NewRpgInfo::DoQuest& data)
 {
     if (!data.order)
@@ -1330,14 +1440,6 @@ void NewRpgDoQuestAction::StandWorked(NewRpgInfo::DoQuest& data)
     std::size_t const need = WorkedNeed(data);
     if (need < data.order->open.size())
         Planner::QuestFieldExec::StandWorked(data.order->open[need].refusals);
-}
-
-void NewRpgDoQuestAction::LeavePlace(NewRpgInfo::DoQuest& data)
-{
-    ClearTarget(data);
-    data.lastReachPOI = 0;
-    data.pos = WorldPosition();
-    data.objectiveIdx = 0;
 }
 
 bool NewRpgInternal::EndQuestAtStart(PlayerbotAI* botAI, Player* bot)
@@ -1354,27 +1456,4 @@ bool NewRpgInternal::EndQuestAtStart(PlayerbotAI* botAI, Player* bot)
         return false;
     RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = word});
     return true;
-}
-
-std::vector<uint32> NewRpgInternal::GivenUpQuests(Player* bot)
-{
-    std::vector<uint32> quests = Planner::QuestLog::Read(QuestFailRecord::RowsOf(bot->GetGUID().GetCounter())).givenUp;
-    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
-    if (!botAI || !botAI->planner.goals)
-        return quests;
-    // Planner PT5 and planner-3 PV6: the quests held for an ender that is away or a target that is dead, until its
-    // respawn time
-    uint64 const nowMs = GameTime::GetGameTime().count() * 1000ULL;
-    std::vector<uint32> const away =
-        Planner::QuestAway::Held(botAI->planner.goals->away, nowMs,
-                                 [bot](uint32 quest) { return bot->FindQuestSlot(quest) < MAX_QUEST_LOG_SIZE; });
-    std::vector<uint32> const spawn = Planner::QuestAside::Held(
-        botAI->planner.goals->aside, nowMs, [bot](uint32 quest) { return QuestProgress(bot, quest); });
-    std::vector<uint32> held;
-    std::set_union(away.begin(), away.end(), spawn.begin(), spawn.end(), std::back_inserter(held));
-    if (held.empty())
-        return quests;
-    std::vector<uint32> merged;
-    std::set_union(quests.begin(), quests.end(), held.begin(), held.end(), std::back_inserter(merged));
-    return merged;
 }

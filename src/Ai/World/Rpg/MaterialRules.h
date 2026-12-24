@@ -62,7 +62,6 @@ constexpr std::uint32_t MAX_QUANTITY = 1000;  // units of one material along an 
 constexpr float CAST_FLOOR_MS = 1500.0f;      // [E] a cast takes at least the global cooldown
 constexpr float PROCESS_CAST_MS = 3000.0f;    // [E] one disenchant, prospect or mill cast
 constexpr double COST_EPSILON = 1e-9;         // equal costs: the lower kind and source id win
-constexpr double AUCTION_FAULT_COPPER = 1e6;  // the AuctionInverse negative control's numerator
 
 // The skinning skill a creature of a level asks for (the core's SpellEffects.cpp); the skill path and the gather rules
 // read it too
@@ -98,22 +97,6 @@ constexpr std::uint8_t SideBit(std::uint32_t team)
 {
     return team < 2 ? static_cast<std::uint8_t>(1u << team) : BOTH_SIDES;
 }
-
-// Test faults: the negative controls of the material-rules search break one rule each; None outside the selftest
-enum class Fault : std::uint8_t
-{
-    None,
-    DangerCheaper,     // the fight estimate falls with the creature's level and elite share
-    IgnoreSkinSkill,   // offers a skin without the skinning skill it asks
-    IgnoreSide,        // offers a creature friendly to the bot's side
-    FirstDrop,         // offers only the first drop row that is a source, not every one
-    AuctionFirst,      // takes an auction price whenever there is one, cheaper sources or not (WA7a)
-    AuctionUnpriced,   // offers an item the market has no price for at a copper
-    AuctionUnweighed,  // weighs an auction price at a copper's neutral worth, not the bot's need factor
-    AuctionInverse,    // weighs an auction price by its inverse: a dearer price costs less
-    GreenAtSale,       // prices a bought green at its group's vendor sale, not the listed price (WPC18)
-    GreenAnySkill      // offers a bought green of a group above the bot's disenchant skill (WPC18)
-};
 
 inline char const* KindWord(Kind kind)
 {
@@ -162,7 +145,7 @@ struct PlaceRisk
     float enemyShare{0.0f};
 };
 
-// The planner's own measures for this bot (GoalModel.h Need and BAND_XP_PER_MINUTE), in value units
+// The planner's own measures for this bot (MoneyNeedRules.h Need and BAND_XP_PER_MINUTE), in value units
 struct Rates
 {
     float exchange{0.0f};     // a copper's neutral worth (Need.exchange): shows a value as copper
@@ -173,12 +156,22 @@ struct Rates
     float runSpeed{Planner::QuestPlan::DEFAULT_RUN_SPEED};  // yards per second
 };
 
+// How the bot comes by a recipe it does not know (WPC50): it comes with the skill, or it is learned first (step)
+struct Teaching
+{
+    bool offered{false};
+    bool step{false};
+    std::uint32_t skill{0};  // from this skill on
+};
+
 struct Bot
 {
     std::unordered_map<std::uint16_t, std::uint32_t> skills;  // skill line -> value
     // The recipe spells the bot knows (planner PN9): the core casts a known recipe below its first rank, so its rank
     // gates only the unknown ones (learning it). Null: none; the owner outlives the bot's pricing
     std::set<std::uint32_t> const* known{nullptr};
+    // WPC7b: only what the bot knows makes an item: the bill of a quest counts what it has yet to learn on its own
+    bool knownOnly{false};
     Rates rates;
     PlaceRisk anyZone;  // the risk of a zone not in zones
     std::unordered_map<std::uint32_t, PlaceRisk> zones;
@@ -191,10 +184,12 @@ struct Bot
     // Per disenchant group (Recipes::Process::source, an item's DisenchantID), the lowest typical unit price of a green
     // of the group the market lists (Market::View::GreenCopperOf, WPC18); empty, or 0 for a group: no green to buy
     std::function<std::uint32_t(std::uint32_t)> greenCopper;
-    Fault fault{Fault::None};
     // Minutes per take as bots get them per zone and way (professions WPC13b): a node's gathering and a kill take the
     // estimate over their static minutes, the prior; empty: the static rule
     GatherRate::View gatherRates;
+    // WPC50: how the bot comes by a recipe it does not know, at whatever skill; empty: every recipe of its rank makes
+    // (nothing is known of the bot's trainers and shops)
+    std::function<Teaching(Recipes::Recipe const&)> teaches;
 
     [[nodiscard]] bool Reaches(std::uint32_t zone) const
     {
@@ -226,8 +221,16 @@ struct Cost
     double minutes{0.0};     // minutes one unit takes to get (gathering and casts, its inputs' included)
     double copperPaid{0.0};  // copper paid per unit (its inputs' included)
     std::uint32_t via{0};    // the item bought, the zone gathered in, the recipe spell or the processed item
+    // The index's recipes still to learn for it, its inputs' first, each once (WPC50); their fees are not in the value
+    std::vector<Recipes::Recipe const*> learns{};
 
     [[nodiscard]] bool Blocked() const { return kind == Kind::Blocked; }
+    void Learns(std::vector<Recipes::Recipe const*> const& more)
+    {
+        for (Recipes::Recipe const* recipe : more)
+            if (std::find(learns.begin(), learns.end(), recipe) == learns.end())
+                learns.push_back(recipe);
+    }
     // The value as neutral copper
     [[nodiscard]] double CopperWorth(Rates const& rates) const
     {
@@ -321,7 +324,7 @@ struct Kill
 inline Kill KillOf(Recipes::DropRow const& row, Bot const& bot)
 {
     Kill kill;
-    if ((row.friendlyTo & bot.side) && bot.fault != Fault::IgnoreSide)
+    if (row.friendlyTo & bot.side)
     {
         kill.cause = Cause::NoSource;
         return kill;
@@ -331,13 +334,8 @@ inline Kill KillOf(Recipes::DropRow const& row, Bot const& bot)
         kill.cause = Cause::TooDangerous;
         return kill;
     }
-    double level = (row.minLevel + std::max(row.minLevel, row.maxLevel)) / 2.0;
-    float elite = row.eliteShare;
-    if (bot.fault == Fault::DangerCheaper)
-    {
-        level = 2.0 * std::max<std::uint32_t>(bot.level, 1) - level;
-        elite = 1.0f - std::clamp(elite, 0.0f, 1.0f);
-    }
+    double const level = (row.minLevel + std::max(row.minLevel, row.maxLevel)) / 2.0;
+    float const elite = row.eliteShare;
     double const walk = row.spacing / (std::max(bot.rates.runSpeed, 1.0f) * Planner::Goals::SECONDS_PER_MINUTE);
     double const handle =
         (row.kind == Recipes::DropKind::Skin ? SKIN_SECONDS : LOOT_SECONDS) / Planner::Goals::SECONDS_PER_MINUTE;
@@ -352,7 +350,7 @@ inline Cost DropCost(Recipes::DropRow const& row, Bot const& bot)
 {
     if (!row.spawns || !(row.perKill > 0.0))
         return BlockedBy(Cause::NoSource);
-    if (row.kind == Recipes::DropKind::Skin && bot.fault != Fault::IgnoreSkinSkill)
+    if (row.kind == Recipes::DropKind::Skin)
     {
         std::uint32_t const skill = bot.Skill(row.skill);
         if (!skill || skill < SkinRequirement(row.maxLevel))
@@ -477,8 +475,6 @@ private:
         Choice choice;
         choice.Offer(Bought(item));
         Cost const auction = Auctioned(item);
-        if (_bot.fault == Fault::AuctionFirst && !auction.Blocked())
-            return auction;
         choice.Offer(auction);
         for (std::size_t const at : _index.NodesOf(item))
             if (_bot.Reaches(_index.Nodes()[at].zone))
@@ -488,13 +484,12 @@ private:
             Recipes::DropRow const& row = _index.Drops()[at];
             if (!_bot.Reaches(row.zone))
                 continue;
-            Cost const cost = DropCost(row, _bot);
-            choice.Offer(cost);
-            if (_bot.fault == Fault::FirstDrop && !cost.Blocked())
-                break;
+            choice.Offer(DropCost(row, _bot));
         }
+        // WPC42: a craft with a wait makes one lot per wait, never a unit's price for any number of them
         for (std::size_t const at : _index.MadeBy(item))
-            choice.Offer(depth ? Made(solver, _index.Recipes()[at], depth - 1) : BlockedBy(Cause::Bound));
+            if (!Recipes::Waits(_index.Recipes()[at]))
+                choice.Offer(depth ? Made(solver, _index.Recipes()[at], depth - 1) : BlockedBy(Cause::Bound));
         for (std::size_t const at : _index.YieldedBy(item))
             choice.Offer(depth ? Processed(solver, _index.Processes()[at], item, depth - 1) : BlockedBy(Cause::Bound));
         return choice.Result();
@@ -520,17 +515,14 @@ private:
     // kind), so the auction is taken only when it is strictly cheaper
     [[nodiscard]] Cost Auctioned(std::uint32_t item) const
     {
-        std::uint32_t price = _bot.auctionCopper ? _bot.auctionCopper(item) : 0;
-        if (!price && _bot.fault == Fault::AuctionUnpriced)
-            price = 1;
+        std::uint32_t const price = _bot.auctionCopper ? _bot.auctionCopper(item) : 0;
         if (!price)
             return BlockedBy(Cause::NoSource);
         Cost cost;
         cost.kind = Kind::Auction;
         cost.cause = Cause::None;
         cost.copperPaid = price;
-        double const weighed = _bot.fault == Fault::AuctionInverse ? AUCTION_FAULT_COPPER / price : cost.copperPaid;
-        cost.value = weighed * (_bot.fault == Fault::AuctionUnweighed ? _bot.rates.exchange : _bot.rates.factor);
+        cost.value = cost.copperPaid * _bot.rates.factor;
         cost.via = item;
         return cost;
     }
@@ -540,8 +532,16 @@ private:
     // Its inputs plus its cast, over the items one cast makes; the walk to a station counts as zero here
     [[nodiscard]] Cost Made(Solver& solver, Recipes::Recipe const& recipe, std::uint32_t depth) const
     {
-        if (_bot.Skill(recipe.skill) < recipe.minRank && !_bot.Knows(recipe.spell))
-            return BlockedBy(Cause::NoSource);
+        bool learned = false;
+        if (!_bot.Knows(recipe.spell))
+        {
+            Teaching const teaching = _bot.knownOnly ? Teaching{}
+                                      : _bot.teaches ? _bot.teaches(recipe)
+                                                     : Teaching{true, false, recipe.minRank};
+            if (!teaching.offered || _bot.Skill(recipe.skill) < teaching.skill)
+                return BlockedBy(Cause::NoSource);
+            learned = teaching.step;
+        }
         Cost cost;
         for (Recipes::ItemCount const& reagent : recipe.reagents)
         {
@@ -551,11 +551,15 @@ private:
             cost.value += input.value * reagent.count;
             cost.minutes += input.minutes * reagent.count;
             cost.copperPaid += input.copperPaid * reagent.count;
+            cost.Learns(input.learns);
         }
+        if (learned)
+            cost.Learns({&recipe});
         double const cast = CastMinutes(static_cast<float>(recipe.castMs));
         cost.value += cast * _bot.rates.minuteValue;
         cost.minutes += cast;
-        double const made = std::max<std::uint32_t>(recipe.productCount, 1);
+        double const made =
+            Recipes::UnitsPerCast(_index, recipe, [this](std::uint32_t spell) { return _bot.Knows(spell); });
         cost.value /= made;
         cost.minutes /= made;
         cost.copperPaid /= made;
@@ -595,6 +599,7 @@ private:
         cost.minutes = (input.minutes * consumed + cast) / expected;
         cost.copperPaid = input.copperPaid * consumed / expected;
         cost.via = process.source;
+        cost.learns = input.learns;
         return cost;
     }
 
@@ -637,11 +642,9 @@ private:
     [[nodiscard]] Cost BoughtGreen(Recipes::Process const& process, std::uint32_t item) const
     {
         std::uint32_t const skill = _bot.Skill(process.skill);
-        if ((!skill || skill < process.rank) && _bot.fault != Fault::GreenAnySkill)
+        if (!skill || skill < process.rank)
             return BlockedBy(Cause::NoSource);
-        std::uint32_t price = _bot.greenCopper ? _bot.greenCopper(process.source) : 0;
-        if (price && _bot.fault == Fault::GreenAtSale)
-            price = process.saleCopper;
+        std::uint32_t const price = _bot.greenCopper ? _bot.greenCopper(process.source) : 0;
         double expected = 0.0;
         for (Recipes::Yield const& yield : process.yields)
             if (yield.item == item)

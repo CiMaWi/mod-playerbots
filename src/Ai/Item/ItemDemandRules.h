@@ -54,6 +54,9 @@
 // savesCopper of a typical case, the control cohort's gate ignored) capped by what replacing it costs; a kept entry
 // is worth at least 1 copper.
 //
+// What the bot can buy or ask for at a market, crafted goods included, is a wider question with its own answer:
+// MarketWants (ItemMarketRules.h, economy EC59a). It changes nothing here.
+//
 // Every number below is a tuning value [E], one declaration each (CS.16), no conf option.
 namespace ItemUse
 {
@@ -165,8 +168,11 @@ struct DemandBuy
     std::uint32_t entry{0};
 };
 
-// A usable entry the bot makes (professions WR15, supply): a product of a cooking or first aid recipe it knows. The
-// skill path's claims make it up to its slot's wanted stock (SkillPathBridge::ConsumablesOf); nothing buys it
+// A usable entry the bot makes (professions WR15, supply; economy EC59a, every profession): a product of a recipe it
+// knows. The skill path's claims make it up to its slot's wanted stock (SkillPathBridge::ConsumablesOf); nothing buys
+// it. One with a price (makeCopper: a trade's products, not a cook's or first aider's) is made only while it saves the
+// bot more than that (MarketWorth): a flask dearer than its use is sold, not drunk; of a flask and the elixirs only
+// the better way is made
 struct DemandMake
 {
     DemandSlot slot{DemandSlot::Heal};
@@ -212,9 +218,10 @@ struct DemandInput
     std::array<float, DEMAND_SLOT_COUNT> slotUsePerHour{};              // a measured slot rate; 0: none
     std::span<UsableEntry const> list;
     std::span<Record const> records;
-    std::span<std::uint8_t const> canUse;   // Player::CanUseItem == EQUIP_ERR_OK
-    std::span<std::uint8_t const> offered;  // 1: a vendor sells it to the bot (WI9b); count 0: offered, not held
-    std::span<std::uint8_t const> made;     // 1: the bot makes it (WR15, DemandMake); count 0: made, not held
+    std::span<std::uint8_t const> canUse;       // Player::CanUseItem == EQUIP_ERR_OK
+    std::span<std::uint8_t const> offered;      // 1: a vendor sells it to the bot (WI9b); count 0: offered, not held
+    std::span<std::uint8_t const> made;         // 1: the bot makes it (WR15, DemandMake); count 0: made, not held
+    std::span<std::uint32_t const> makeCopper;  // EC59a: a made entry's reference value; 0 or shorter: not weighed
     std::span<std::uint32_t const> buyCopper;
     std::span<BuffWeights const> coatStats;
     std::span<PoisonKind const> poisonKinds;
@@ -392,6 +399,9 @@ inline bool DemandSlotOf(UsableEntry const& entry, Record const& record, bool us
     return false;
 }
 
+// What a rogue keeps of each of its poisons against players: one stack
+inline constexpr std::uint32_t DUEL_POISON_STOCK = 20;
+
 namespace DemandDetail
 {
 struct Item  // one (entry, record) of the list, in the canonical order
@@ -408,6 +418,8 @@ struct Item  // one (entry, record) of the list, in the canonical order
     float strength{0.0f};
     bool offered{false};  // a vendor sells it (a count of 0: offered only, never kept or sold)
     bool made{false};     // the bot makes it (a count of 0: made only, never kept or sold)
+    std::uint32_t makeCopper{0};
+    std::array<float, 2> coatScore{};  // the coat picker's score on the main and the off hand; 0: not for that hand
 };
 
 inline bool NeedsMet(DemandInput const& input, Needs const& needs)
@@ -512,6 +524,84 @@ inline std::uint32_t WorthEach(DemandInput const& input, BuffBot const& bot, Ite
     double const each = std::isfinite(saves) && saves > 0.0f ? std::floor(static_cast<double>(saves)) : 0.0;
     return static_cast<std::uint32_t>(std::min(each, static_cast<double>(Cap(*item.record, item.buy))));
 }
+
+// The worn weapons demand coats, their present coating left out
+struct Hands
+{
+    TargetView main;
+    TargetView off;
+    bool coats{false};
+};
+
+inline Hands HandsOf(DemandInput const& input)
+{
+    Hands hands{input.mainHand, input.offHand, CoatsWeapons(input.cls)};
+    hands.main.itemHasCoating = hands.off.itemHasCoating = false;
+    return hands;
+}
+
+// Whether the bot can use the item, and how strong it is for it; a coating only the off hand takes moves to that slot
+inline void Judge(DemandInput const& input, BuffBot const& bot, Hands const& hands, Item& item)
+{
+    bool const base = item.canUse && NeedsMet(input, item.record->needs);
+    item.strength = static_cast<float>(item.entry.rank);
+    if (IsBuffDemandSlot(item.slot))
+    {
+        UsableEntry const entry = Pickable(item.entry);
+        item.strength = BuffScore(*item.record, BuffWeightsOf(bot));
+        item.usable =
+            base &&
+            !PickBuffs(bot, std::span<UsableEntry const>(&entry, 1), std::span<Record const>(item.record, 1)).empty();
+    }
+    else if (IsCoatDemandSlot(item.slot))
+    {
+        auto const scoreOn = [&](TargetView const& weapon, bool offHand)
+        {
+            if (!base || !hands.coats || !weapon.found)
+                return 0.0f;
+            CoatPick const pick = CoatOf(bot, item, weapon, offHand);
+            return pick.index == 0 ? pick.score : 0.0f;
+        };
+        item.coatScore = {scoreOn(hands.main, false), scoreOn(hands.off, true)};
+        item.usable = item.coatScore[0] > 0.0f || item.coatScore[1] > 0.0f;
+        if (item.usable && !(item.coatScore[0] > 0.0f))
+            item.slot = DemandSlot::CoatOff;
+    }
+    else
+        item.usable = base && (item.slot != DemandSlot::Mana || input.usesMana);
+}
+
+// How strong an item is against the others of its slot (EC59a): the buff's score for the role, a coating's on the hand
+// it suits best, a fight item's amount (its rank)
+inline float Pull(Item const& item)
+{
+    return IsCoatDemandSlot(item.slot) ? std::max(item.coatScore[0], item.coatScore[1]) : item.strength;
+}
+
+// The case nine of ten buffs are used in (EC.26): a group ahead
+inline BuffBot MarketBotOf(DemandInput const& input)
+{
+    BuffBot bot = BuffBotOf(input);
+    bot.ahead = Ahead::Group;
+    return bot;
+}
+
+// What one unit saves the bot, for a market or its own craft (EC59a): the strongest usable item of the slot saves what
+// the spend rule says, a weaker one its share of that, since the spend rule reads no strength (a cheap elixir of ten
+// levels ago would else be worth as much as today's). No replacement price caps it
+inline std::uint32_t MarketWorth(float saves, float pull, float bestPull)
+{
+    if (!std::isfinite(saves) || !(saves > 0.0f))
+        return 0;
+    double const share = bestPull > 0.0f ? std::clamp(static_cast<double>(pull) / bestPull, 0.0, 1.0) : 1.0;
+    return static_cast<std::uint32_t>(std::min(std::floor(static_cast<double>(saves) * share), 4294967295.0));
+}
+
+// A flask and the elixirs exclude each other: true when the flask brings at least what the two elixirs do
+inline bool FlaskWay(double flask, double battle, double guardian)
+{
+    return flask > 0.0 && flask >= std::max(battle, 0.0) + std::max(guardian, 0.0);
+}
 }  // namespace DemandDetail
 
 inline DemandAnswer Demand(DemandInput const& input)
@@ -536,6 +626,7 @@ inline DemandAnswer Demand(DemandInput const& input)
     order.reserve(count);
     auto const offered = [&](std::size_t i) { return i < input.offered.size() && input.offered[i] != 0; };
     auto const made = [&](std::size_t i) { return i < input.made.size() && input.made[i] != 0; };
+    auto const makeCopper = [&](std::size_t i) { return i < input.makeCopper.size() ? input.makeCopper[i] : 0u; };
     for (std::size_t i = 0; i < count; ++i)
         if (input.list[i].count > 0 || offered(i) || made(i))
             order.push_back(i);
@@ -550,6 +641,9 @@ inline DemandAnswer Demand(DemandInput const& input)
     items.reserve(std::min(order.size(), DEMAND_MAX_ENTRIES));
     std::size_t heldItems = 0;  // the cap counts held and offered entries apart: an offer never pushes a held one out
     std::size_t offeredItems = 0;
+    std::size_t madeItems = 0;  // nor does what the bot makes push an offer out
+    std::uint32_t slowingLeft = DUEL_POISON_STOCK;
+    std::uint32_t woundingLeft = DUEL_POISON_STOCK;
     for (std::size_t const i : order)
     {
         UsableEntry const& entry = input.list[i];
@@ -558,9 +652,10 @@ inline DemandAnswer Demand(DemandInput const& input)
         {
             items.back().offered = items.back().offered || offered(i);
             items.back().made = items.back().made || made(i);
+            items.back().makeCopper = std::max(items.back().makeCopper, makeCopper(i));
             continue;
         }
-        std::size_t& capped = entry.count > 0 ? heldItems : offeredItems;
+        std::size_t& capped = entry.count > 0 ? heldItems : offered(i) ? offeredItems : madeItems;
         if (capped >= DEMAND_MAX_ENTRIES)
             continue;
 
@@ -574,6 +669,34 @@ inline DemandAnswer Demand(DemandInput const& input)
         item.poison = i < input.poisonKinds.size() ? input.poisonKinds[i] : PoisonKind::None;
         item.offered = offered(i);
         item.made = made(i);
+        item.makeCopper = makeCopper(i);
+        // A rogue coats with its poisons, upkeep's stock: it makes itself no stone
+        if (input.cls == UpkeepNeeds::CLASS_ROGUE && item.record->exclude == Exclude::Coating &&
+            !item.record->needs.classMask)
+            item.made = false;
+        // A rogue's slowing and wounding poisons are for fights with players only (BuffBot::slows): no hand's stock, a
+        // stack of each is kept
+        if (item.poison == PoisonKind::Slowing || item.poison == PoisonKind::Wounding)
+        {
+            std::uint32_t& left = item.poison == PoisonKind::Slowing ? slowingLeft : woundingLeft;
+            if (entry.count == 0 || left == 0)
+                continue;
+            bool const fits = (input.offHand.found && Detail::ItemFits(*item.record, input.offHand)) ||
+                              (item.poison == PoisonKind::Wounding && input.mainHand.found &&
+                               Detail::ItemFits(*item.record, input.mainHand));
+            bool const usable =
+                item.canUse && CoatsWeapons(input.cls) && fits && DemandDetail::NeedsMet(input, item.record->needs);
+            DemandKeep keep;
+            keep.entry = entry.item.entry;
+            keep.slot = DemandSlot::CoatOff;
+            keep.held = entry.count;
+            keep.keepUnits = usable ? std::min(entry.count, left) : 0;
+            keep.verdict = usable ? DemandVerdict::Keep : DemandVerdict::Unusable;
+            keep.worthCopperEach = usable ? std::max<std::uint32_t>(entry.replaceCopper, 1) : 0;
+            left -= keep.keepUnits;
+            answer.keeps.push_back(keep);
+            continue;
+        }
         if (!DemandSlotOf(item.entry, *item.record, input.usesMana, item.slot))
             continue;
         ++capped;
@@ -582,33 +705,17 @@ inline DemandAnswer Demand(DemandInput const& input)
 
     // Usable per slot; the pickers name each buff slot's and each hand's candidate
     BuffBot const bot = DemandDetail::BuffBotOf(input);
-    std::span<float const> const weights = BuffWeightsOf(bot);
-    bool const coats = CoatsWeapons(input.cls);
-    TargetView main = input.mainHand;
-    TargetView off = input.offHand;
-    main.itemHasCoating = off.itemHasCoating = false;
-    std::array<bool, 2> fits{};
+    DemandDetail::Hands const hands = DemandDetail::HandsOf(input);
     for (Item& item : items)
     {
-        bool const base = item.canUse && DemandDetail::NeedsMet(input, item.record->needs);
-        item.strength = static_cast<float>(item.entry.rank);
-        if (IsBuffDemandSlot(item.slot))
+        // A buff none of is held is no vendor buy, and a buff food none of is held no craft: a market's business
+        // (MarketWants) and the cooks' (EC.14)
+        if (!item.entry.count && IsBuffDemandSlot(item.slot))
         {
-            item.strength = BuffScore(*item.record, weights);
-            item.usable = base && !PickBuffs(bot, std::span<UsableEntry const>(&item.entry, 1),
-                                             std::span<Record const>(item.record, 1))
-                                       .empty();
+            item.offered = false;
+            item.made = item.made && item.slot != DemandSlot::WellFed;
         }
-        else if (IsCoatDemandSlot(item.slot))
-        {
-            fits[0] = base && coats && main.found && DemandDetail::CoatOf(bot, item, main, false).index == 0;
-            fits[1] = base && coats && off.found && DemandDetail::CoatOf(bot, item, off, true).index == 0;
-            item.usable = fits[0] || fits[1];
-            if (!fits[0] && fits[1])
-                item.slot = DemandSlot::CoatOff;
-        }
-        else
-            item.usable = base && (item.slot != DemandSlot::Mana || input.usesMana);
+        DemandDetail::Judge(input, bot, hands, item);
     }
 
     for (DemandSlot const slot : {DemandSlot::Flask, DemandSlot::BattleElixir, DemandSlot::GuardianElixir,
@@ -631,15 +738,16 @@ inline DemandAnswer Demand(DemandInput const& input)
             items[index[picks.front().usable]].candidate = true;
     }
 
-    if (coats)
+    if (hands.coats)
     {
         std::vector<UsableEntry> list;
         std::vector<Record> records;
         std::vector<BuffWeights> stats;
         std::vector<PoisonKind> kinds;
         std::vector<std::size_t> index;
+        // What the bot could only make moves no held coating to the other hand
         for (std::size_t i = 0; i < items.size(); ++i)
-            if (items[i].usable && IsCoatDemandSlot(items[i].slot))
+            if (items[i].usable && IsCoatDemandSlot(items[i].slot) && (items[i].entry.count || items[i].offered))
             {
                 list.push_back(DemandDetail::Pickable(items[i].entry));
                 records.push_back(*items[i].record);
@@ -650,7 +758,7 @@ inline DemandAnswer Demand(DemandInput const& input)
         std::array<int, 2> picked = {-1, -1};
         for (std::size_t hand = 0; hand < 2 && !list.empty(); ++hand)
         {
-            TargetView const& weapon = hand == 0 ? main : off;
+            TargetView const& weapon = hand == 0 ? hands.main : hands.off;
             if (!weapon.found)
                 continue;
             CoatPick const pick = PickCoating(bot, list, records, stats, weapon, hand == 1, kinds);
@@ -680,8 +788,13 @@ inline DemandAnswer Demand(DemandInput const& input)
         std::uint32_t worth{0};
         bool offered{false};
         bool made{false};
+        std::uint32_t makeCopper{0};
+        std::uint32_t makeWorth{0};  // of a priced make (MarketWorth)
+        float saves{0.0f};
+        float pull{0.0f};
     };
     std::vector<Pending> pending;
+    BuffBot const marketBot = DemandDetail::MarketBotOf(input);
     for (Item const& item : items)
     {
         std::uint32_t const worth = item.usable ? DemandDetail::WorthEach(input, bot, item) : 0;
@@ -700,17 +813,60 @@ inline DemandAnswer Demand(DemandInput const& input)
             next.worth = worth;
             next.offered = item.offered;
             next.made = item.made;
+            next.makeCopper = item.makeCopper;
+            next.saves = item.usable && item.makeCopper ? DemandDetail::Saves(input, marketBot, item) : 0.0f;
+            next.pull = item.usable ? DemandDetail::Pull(item) : 0.0f;
             pending.push_back(next);
             continue;
         }
         found->keep.held = std::max(found->keep.held, item.entry.count);
         found->offered = found->offered || item.offered;
         found->made = found->made || item.made;
+        found->makeCopper = std::max(found->makeCopper, item.makeCopper);
         found->usable = found->usable || item.usable;
         found->candidate = found->candidate || item.candidate;
         if (item.usable)
+        {
             found->strength = std::max(found->strength, item.strength);
+            found->pull = std::max(found->pull, DemandDetail::Pull(item));
+            if (item.makeCopper)
+                found->saves = std::max(found->saves, DemandDetail::Saves(input, marketBot, item));
+        }
         found->worth = std::max(found->worth, worth);
+    }
+
+    // EC59a: a priced make is one only while it saves more than its price, a flask or elixirs only the better way
+    std::array<float, DEMAND_SLOT_COUNT> bestPull{};
+    for (Pending const& p : pending)
+        if (p.usable)
+        {
+            float& best = bestPull[static_cast<std::size_t>(p.keep.slot)];
+            best = std::max(best, p.pull);
+        }
+    std::array<double, DEMAND_SLOT_COUNT> gain{};
+    for (Pending& p : pending)
+        if (p.usable && p.made && p.makeCopper)
+        {
+            std::size_t const slot = static_cast<std::size_t>(p.keep.slot);
+            std::uint32_t const saves = DemandDetail::MarketWorth(p.saves, p.pull, bestPull[slot]);
+            p.made = saves > p.makeCopper;
+            if (!p.made)
+                continue;
+            p.makeWorth = saves;
+            gain[slot] = std::max(gain[slot], static_cast<double>(saves) - p.makeCopper);
+        }
+    double const flaskGain = gain[static_cast<std::size_t>(DemandSlot::Flask)];
+    double const battleGain = gain[static_cast<std::size_t>(DemandSlot::BattleElixir)];
+    double const guardianGain = gain[static_cast<std::size_t>(DemandSlot::GuardianElixir)];
+    if (flaskGain > 0.0 && (battleGain > 0.0 || guardianGain > 0.0))
+    {
+        bool const flask = DemandDetail::FlaskWay(flaskGain, battleGain, guardianGain);
+        for (Pending& p : pending)
+        {
+            bool const elixir = p.keep.slot == DemandSlot::BattleElixir || p.keep.slot == DemandSlot::GuardianElixir;
+            if (flask ? elixir : p.keep.slot == DemandSlot::Flask)
+                p.made = false;
+        }
     }
 
     // The hands' share of a rogue's poison stock: settled once both hands' holdings are known
@@ -817,7 +973,11 @@ inline DemandAnswer Demand(DemandInput const& input)
         // What the bot makes (WR15): every usable made entry, the strongest first, whatever the line holds
         for (std::size_t const i : members)
             if (pending[i].made)
-                answer.makes.push_back({slot, pending[i].keep.entry, std::max<std::uint32_t>(pending[i].worth, 1)});
+            {
+                Pending const& p = pending[i];
+                answer.makes.push_back(
+                    {slot, p.keep.entry, std::max<std::uint32_t>(p.makeCopper ? p.makeWorth : p.worth, 1)});
+            }
 
         // The buy (WI9b): up to the wanted stock, the usable offered entries strongest first; none for the control
         // cohort (WI.10)
@@ -834,7 +994,7 @@ inline DemandAnswer Demand(DemandInput const& input)
             line.buyUnits = line.wantedStock - line.held;
     }
 
-    answer.keeps.reserve(pending.size());
+    answer.keeps.reserve(answer.keeps.size() + pending.size());
     for (Pending const& p : pending)
     {
         if (p.keep.held == 0)

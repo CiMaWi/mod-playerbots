@@ -81,23 +81,20 @@ public:
     std::string const Filter(std::string& message) override
     {
         Player* bot = botAI->GetBot();
-        std::string msgLower = ToLower(message);
-        if (msgLower[0] != '@')
+        if (message.empty() || message[0] != '@')
             return message;
 
-        if (msgLower.find("-") != std::string::npos)
-        {
-            uint32 fromLevel = atoi(message.substr(message.find("@") + 1, message.find("-")).c_str());
-            uint32 toLevel = atoi(message.substr(message.find("-") + 1, message.find(" ")).c_str());
-
-            if (bot->GetLevel() >= fromLevel && bot->GetLevel() <= toLevel)
-                return ChatFilter::Filter(message);
-
+        // Only the word after "@", and only a number or a range of two: "@group2-4" and a later "-stay" are no levels
+        std::string const word = message.substr(1, message.find(' ') == std::string::npos ? std::string::npos
+                                                                                          : message.find(' ') - 1);
+        if (word.empty() || !std::isdigit(static_cast<unsigned char>(word[0])) ||
+            word.find_first_not_of("0123456789-") != std::string::npos)
             return message;
-        }
 
-        uint32 level = atoi(message.substr(message.find("@") + 1, message.find(" ")).c_str());
-        if (bot->GetLevel() == level)
+        size_t const dash = word.find('-');
+        uint32 const fromLevel = atoi(word.c_str());
+        uint32 const toLevel = dash == std::string::npos ? fromLevel : atoi(word.c_str() + dash + 1);
+        if (bot->GetLevel() >= fromLevel && bot->GetLevel() <= toLevel)
             return ChatFilter::Filter(message);
 
         return message;
@@ -286,6 +283,9 @@ public:
                     uint32 from = atoi(token.substr(0, dashPos).c_str());
                     uint32 to = atoi(token.substr(dashPos + 1).c_str());
                     if (from > to) std::swap(from, to);
+                    // The sender's numbers: a raid has eight subgroups, and an unbounded range would never end
+                    from = std::max<uint32>(from, 1);
+                    to = std::min<uint32>(to, MAX_RAID_SUBGROUPS);
                     for (uint32 i = from; i <= to; ++i)
                         targets.insert(i);
                 }
@@ -321,8 +321,8 @@ public:
         specTabNames[{CLASS_PRIEST, 1}] = "hpr";
         specTabNames[{CLASS_PRIEST, 2}] = "spr";
         specTabNames[{CLASS_MAGE, 0}] = "arc";
-        specTabNames[{CLASS_MAGE, 1}] = "frost";
-        specTabNames[{CLASS_MAGE, 2}] = "fire";
+        specTabNames[{CLASS_MAGE, 1}] = "fire";
+        specTabNames[{CLASS_MAGE, 2}] = "frost";
         specTabNames[{CLASS_WARRIOR, 0}] = "arms";
         specTabNames[{CLASS_WARRIOR, 1}] = "fury";
         specTabNames[{CLASS_WARRIOR, 2}] = "pwar";

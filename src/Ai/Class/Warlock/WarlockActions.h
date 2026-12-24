@@ -164,6 +164,16 @@ class CastSummonSuccubusAction : public CastBuffSpellAction
 public:
     CastSummonSuccubusAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "summon succubus") {}
 };
+// The rule's summon (KC.34): the hand-set pet or the pet by band, spec and group, the Imp when the bot has no pet and
+// the wanted one cannot be summoned (WarlockPetSummonSpell)
+class CastSummonPetAction : public Action
+{
+public:
+    CastSummonPetAction(PlayerbotAI* botAI) : Action(botAI, "summon pet") {}
+    bool isUseful() override;
+    bool Execute(Event event) override;
+};
+
 class CastFelDominationAction : public CastBuffSpellAction
 {
 public:
@@ -200,6 +210,19 @@ public:
     std::string const GetTargetName() override { return "current target"; }
 };
 
+// The felhunter's Devour Magic on a party member's magic effect (KC.41): the pet presses it from where it stands
+CURE_PARTY_ACTION(CastDevourMagicOnPartyAction, "devour magic", DISPEL_MAGIC);
+
+// Health Funnel: the bot's health for the pet's, while the bot's health allows (KC.41, KC.33's bound)
+class CastHealthFunnelAction : public CastSpellAction
+{
+public:
+    CastHealthFunnelAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "health funnel") {}
+
+    std::string const GetTargetName() override { return "pet target"; }
+    bool isUseful() override;
+};
+
 // Utility Spells
 
 class CastShadowWardAction : public CastBuffSpellAction
@@ -221,6 +244,16 @@ public:
     CastLifeTapAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "life tap") {}
 
     std::string const GetTargetName() override { return "self target"; }
+    bool isUseful() override;
+};
+
+class CastDarkPactAction : public CastSpellAction
+{
+public:
+    CastDarkPactAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "dark pact") {}
+
+    // The spell's target is the pet (a demon only): a test cast at the bot fails TARGET_IS_PLAYER (KC11f)
+    std::string const GetTargetName() override { return "pet target"; }
     bool isUseful() override;
 };
 
@@ -253,8 +286,7 @@ public:
     CastCorruptionAction(PlayerbotAI* botAI) : CastDebuffSpellAction(botAI, "corruption", true) {}
     bool isUseful() override
     {
-        // Bypass TTL check and prevent casting if Seed of Corruption is present
-        return CastAuraSpellAction::isUseful() && !botAI->HasAura("seed of corruption", GetTarget(), false, true);
+        return CastDebuffSpellAction::isUseful() && !botAI->HasAura("seed of corruption", GetTarget(), false, true);
     }
 };
 
@@ -264,8 +296,7 @@ public:
     CastCorruptionOnAttackerAction(PlayerbotAI* botAI) : CastDebuffSpellOnAttackerAction(botAI, "corruption", true) {}
     bool isUseful() override
     {
-        // Bypass TTL check and prevent casting if Seed of Corruption is present
-        return CastAuraSpellAction::isUseful() && !botAI->HasAura("seed of corruption", GetTarget(), false, true);
+        return CastDebuffSpellAction::isUseful() && !botAI->HasAura("seed of corruption", GetTarget(), false, true);
     }
 };
 
@@ -273,33 +304,18 @@ class CastImmolateAction : public CastDebuffSpellAction
 {
 public:
     CastImmolateAction(PlayerbotAI* botAI) : CastDebuffSpellAction(botAI, "immolate", true) {}
-    bool isUseful() override
-    {
-        // Bypass TTL check
-        return CastAuraSpellAction::isUseful();
-    }
 };
 
 class CastImmolateOnAttackerAction : public CastDebuffSpellOnAttackerAction
 {
 public:
     CastImmolateOnAttackerAction(PlayerbotAI* botAI) : CastDebuffSpellOnAttackerAction(botAI, "immolate", true) {}
-    bool isUseful() override
-    {
-        // Bypass TTL check
-        return CastAuraSpellAction::isUseful();
-    }
 };
 
 class CastUnstableAfflictionAction : public CastDebuffSpellAction
 {
 public:
     CastUnstableAfflictionAction(PlayerbotAI* botAI) : CastDebuffSpellAction(botAI, "unstable affliction", true) {}
-    bool isUseful() override
-    {
-        // Bypass TTL check
-        return CastAuraSpellAction::isUseful();
-    }
 };
 
 class CastUnstableAfflictionOnAttackerAction : public CastDebuffSpellOnAttackerAction
@@ -309,22 +325,12 @@ public:
         : CastDebuffSpellOnAttackerAction(botAI, "unstable affliction", true)
     {
     }
-    bool isUseful() override
-    {
-        // Bypass TTL check
-        return CastAuraSpellAction::isUseful();
-    }
 };
 
 class CastCurseOfAgonyAction : public CastDebuffSpellAction
 {
 public:
     CastCurseOfAgonyAction(PlayerbotAI* botAI) : CastDebuffSpellAction(botAI, "curse of agony", true) {}
-    bool isUseful() override
-    {
-        // Bypass TTL check
-        return CastAuraSpellAction::isUseful();
-    }
 };
 
 class CastCurseOfAgonyOnAttackerAction : public CastDebuffSpellOnAttackerAction
@@ -334,66 +340,36 @@ public:
         : CastDebuffSpellOnAttackerAction(botAI, "curse of agony", true)
     {
     }
-    bool isUseful() override
-    {
-        // Bypass TTL check
-        return CastAuraSpellAction::isUseful();
-    }
 };
 
 class CastCurseOfTheElementsAction : public CastDebuffSpellAction
 {
 public:
     CastCurseOfTheElementsAction(PlayerbotAI* botAI) : CastDebuffSpellAction(botAI, "curse of the elements", true) {}
-    bool isUseful() override
-    {
-        // Bypass TTL check
-        return CastAuraSpellAction::isUseful();
-    }
 };
 
 class CastCurseOfDoomAction : public CastDebuffSpellAction
 {
 public:
-    CastCurseOfDoomAction(PlayerbotAI* botAI) : CastDebuffSpellAction(botAI, "curse of doom", true, 0) {}
-    bool isUseful() override
-    {
-        // Bypass TTL check
-        return CastAuraSpellAction::isUseful();
-    }
+    CastCurseOfDoomAction(PlayerbotAI* botAI) : CastDebuffSpellAction(botAI, "curse of doom", true) {}
 };
 
 class CastCurseOfExhaustionAction : public CastDebuffSpellAction
 {
 public:
     CastCurseOfExhaustionAction(PlayerbotAI* botAI) : CastDebuffSpellAction(botAI, "curse of exhaustion") {}
-    bool isUseful() override
-    {
-        // Bypass TTL check
-        return CastAuraSpellAction::isUseful();
-    }
 };
 
 class CastCurseOfTonguesAction : public CastDebuffSpellAction
 {
 public:
     CastCurseOfTonguesAction(PlayerbotAI* botAI) : CastDebuffSpellAction(botAI, "curse of tongues") {}
-    bool isUseful() override
-    {
-        // Bypass TTL check
-        return CastAuraSpellAction::isUseful();
-    }
 };
 
 class CastCurseOfWeaknessAction : public CastDebuffSpellAction
 {
 public:
     CastCurseOfWeaknessAction(PlayerbotAI* botAI) : CastDebuffSpellAction(botAI, "curse of weakness") {}
-    bool isUseful() override
-    {
-        // Bypass TTL check
-        return CastAuraSpellAction::isUseful();
-    }
 };
 
 // Damage Spells
@@ -446,6 +422,8 @@ class CastSoulFireAction : public CastSpellAction
 {
 public:
     CastSoulFireAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "soul fire") {}
+
+    bool isUseful() override;
 };
 
 class CastShadowburnAction : public CastSpellAction
@@ -495,12 +473,12 @@ public:
     ActionThreatType getThreatType() override { return ActionThreatType::Aoe; }
 };
 
+// Rain of Fire: no refusal of its own; it follows Seed of Corruption by the area rows' order (KC.39)
 class CastRainOfFireAction : public CastSpellAction
 {
 public:
     CastRainOfFireAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "rain of fire") {}
     ActionThreatType getThreatType() override { return ActionThreatType::Aoe; }
-    bool isUseful() override;
 };
 
 class CastHellfireAction : public CastSpellAction
@@ -529,6 +507,15 @@ class CastWarlockDeathCoilAction : public CastSpellAction
 {
 public:
     CastWarlockDeathCoilAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "death coil") {}
+};
+
+// Howl of Terror (a fear on the enemies round the caster, KC.32): useful only while the current target stands within
+// the spell's radius
+class CastHowlOfTerrorAction : public CastSpellAction
+{
+public:
+    CastHowlOfTerrorAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "howl of terror") {}
+    bool isUseful() override;
 };
 
 class CastImmolationAuraAction : public CastSpellAction

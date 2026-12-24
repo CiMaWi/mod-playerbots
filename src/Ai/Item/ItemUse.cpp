@@ -22,6 +22,8 @@
 #include "EventLog.h"
 #include "FoodActions.h"
 #include "GameObject.h"
+#include "GlyphReader.h"
+#include "GlyphRules.h"
 #include "Item.h"
 #include "ItemPackets.h"
 #include "ItemUsableRules.h"
@@ -31,13 +33,14 @@
 #include "ItemUsePacket.h"
 #include "ItemUseRules.h"
 #include "Log.h"
+#include "NaturalTurn.h"
 #include "ObjectAccessor.h"
+#include "ObjectMgr.h"
 #include "Opcodes.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
-#include "ServerFacade.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -142,42 +145,6 @@ Powers PowerOf(Record const& record)
     return MAX_POWERS;
 }
 
-// The own cooldown (OwnCooldown) left of the spell, 0 when none is kept or it ended
-std::uint32_t OwnCooldownLeft(Player* bot, std::uint32_t spellId)
-{
-    PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(bot);
-    if (!botAI || !botAI->botItems)
-        return 0;
-    std::uint32_t const now = getMSTime();
-    for (OwnCooldown const& own : botAI->botItems->ownCooldowns)
-        if (own.spellId == spellId && static_cast<std::int32_t>(own.endMs - now) > 0)
-            return own.endMs - now;
-    return 0;
-}
-
-// After a use: the spell's own cooldown when the engine may shorten it (a category with a shorter cooldown)
-void NoteOwnCooldown(PlayerbotAI* botAI, Record const& record)
-{
-    if (!botAI || !record.category || record.cooldownMs <= record.categoryCooldownMs)
-        return;
-    if (!botAI->botItems)
-        botAI->botItems = std::make_unique<BotItems>();
-    std::uint32_t const now = getMSTime();
-    std::array<OwnCooldown, OWN_COOLDOWNS>& owns = botAI->botItems->ownCooldowns;
-    OwnCooldown* slot = &owns[0];
-    for (OwnCooldown& own : owns)
-    {
-        if (own.spellId == record.spellId)
-        {
-            slot = &own;
-            break;
-        }
-        if (static_cast<std::int32_t>(own.endMs - now) < static_cast<std::int32_t>(slot->endMs - now))
-            slot = &own;
-    }
-    *slot = {record.spellId, now + record.cooldownMs};
-}
-
 BotView ViewOfBot(Player* bot, Record const& record, SpellInfo const* spellInfo, Item* item, bool pending)
 {
     Needs const& needs = record.needs;
@@ -239,7 +206,9 @@ TargetView ViewOfUnit(Player* bot, Record const& record, Unit* unit, TargetKind 
     view.isBot = unit == bot;
     view.alive = unit->IsAlive();
     view.friendly = view.isBot || bot->IsFriendlyTo(unit);
-    view.hostile = !view.isBot && bot->IsValidAttackTarget(unit);
+    // Without its spell the core takes no dead enemy as a target; the spell says whether it may lie dead (q3124)
+    SpellInfo const* const onDead = view.alive ? nullptr : sSpellMgr->GetSpellInfo(record.spellId);
+    view.hostile = !view.isBot && bot->IsValidAttackTarget(unit, onDead);
     view.healthFull = unit->IsFullHealth();
     view.healthPct = unit->GetHealthPct();
     Powers const power = PowerOf(record);
@@ -293,16 +262,45 @@ TargetView ViewOfItem(Item* target)
     return view;
 }
 
+// Economy EC62b: the GlyphProperties id a use puts into a slot, 0 when the spell applies none
+std::uint32_t GlyphOf(SpellInfo const* spellInfo)
+{
+    for (SpellEffectInfo const& effect : spellInfo->Effects)
+        if (effect.Effect == SPELL_EFFECT_APPLY_GLYPH)
+            return static_cast<std::uint32_t>(effect.MiscValue);
+    return 0;
+}
+
+// A glyph's slot, which the engine reads only after it took the item (GlyphRules::Takes)
+Cause GlyphCheck(Player* bot, std::uint32_t glyph, std::uint8_t slot)
+{
+    GlyphPropertiesEntry const* properties = sGlyphPropertiesStore.LookupEntry(glyph);
+    GlyphSlotEntry const* type =
+        slot < MAX_GLYPH_SLOT_INDEX ? sGlyphSlotStore.LookupEntry(bot->GetGlyphSlot(slot)) : nullptr;
+    if (!properties || !type)
+        return Cause::BadTarget;
+    return GlyphRules::Takes(slot, type->TypeFlags != 0, properties->TypeFlags != 0, bot->GetLevel())
+               ? Cause::None
+               : Cause::BadTarget;
+}
+
 // The engine's own CheckCast with the cast item and the target, as PlayerbotAI::CanCastSpell sets it up, without its
 // leniency (range and sight refuse here). The spell's scripts are loaded first, as prepare does, so their own checks
 // refuse here too (a rod's tame check refuses a hunter with a pet); a spell without one costs a lookup. A script
 // check may send its caster a failure packet, as it does on every refused cast.
-std::uint32_t EngineCheck(Player* bot, Found const& found, Target const& target)
+std::uint32_t EngineCheck(Player* bot, Found const& found, Request const& request)
 {
+    Target const& target = request.target;
     Unit* oldSelection = bot->GetSelectedUnit();
     Spell* spell = new Spell(bot, found.spellInfo, TRIGGERED_IGNORE_POWER_AND_REAGENT_COST);
     spell->m_CastItem = found.item;
-    if (found.unit)
+    spell->m_glyphIndex = request.glyphSlot;
+    // An item without a named target is looked at with its user as the target. A spell for a kind of creature that no
+    // player is finds its target itself (a vessel filled at a dragonkin): the user is none
+    bool const finds = found.unit == bot &&
+                       (found.record->shape == Shape::None || found.record->shape == Shape::Self) &&
+                       !found.spellInfo->CheckTargetCreatureType(bot);
+    if (found.unit && !finds)
         spell->m_targets.SetUnitTarget(found.unit);
     if (found.trade)
         spell->m_targets.SetTradeItemTarget(bot);
@@ -406,7 +404,11 @@ Cause Evaluate(Player* bot, Request const& request, Found& found, std::uint32_t*
     if (cause != Cause::None)
         return cause;
 
-    std::uint32_t const result = EngineCheck(bot, found, request.target);
+    if (std::uint32_t const glyph = GlyphOf(found.spellInfo))
+        if (Cause const slotCause = GlyphCheck(bot, glyph, request.glyphSlot); slotCause != Cause::None)
+            return slotCause;
+
+    std::uint32_t const result = EngineCheck(bot, found, request);
     Cause const mapped = CauseOfEngine(result);
     if (mapped == Cause::Engine && engine)
         *engine = result;
@@ -422,9 +424,11 @@ static_assert(PACKET_TARGET_NONE == TARGET_FLAG_NONE && PACKET_TARGET_UNIT == TA
 // The one builder of CMSG_USE_ITEM (its bytes: ItemUsePacket.h, which the parity selftest checks against the old
 // builders): a spot is the destination with no transport, then x, y, z; a unit only for a record that names one
 WorldPacket BuildPacket(Item const* item, std::uint32_t spellId, Record const& record, Found const& found,
-                        Target const& target)
+                        Request const& request)
 {
+    Target const& target = request.target;
     PacketFields fields;
+    fields.glyphSlot = request.glyphSlot;
     fields.bag = item->GetBagSlot();
     fields.slot = item->GetSlot();
     fields.spellId = spellId;
@@ -558,6 +562,15 @@ void Finish(PlayerbotAI* botAI, Player* bot, BotItems& items, UseResult const& e
     pendingUses.fetch_sub(1, std::memory_order_relaxed);
     botAI->EndWork(BotWork::ItemTimed);
     WriteRow(bot, items.pending.caller, word, items.pending.itemEntry, items.pending.spellId, items.kind);
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(items.pending.itemEntry);
+    if (proto && proto->Class == ITEM_CLASS_GLYPH)
+    {
+        // economy EC62b: the glyph is in: what the bot lacks is read again; cut short: the buff tick picks it again
+        if (end.outcome == Outcome::Used)
+            GlyphReader::RefreshSoon(bot);
+        else
+            items.buffs.signature = 0;
+    }
 }
 
 // The pending use the spell belongs to (the same spell from the same item), null while none is
@@ -681,14 +694,14 @@ UseResult Use(Player* bot, Request const& request)
     Record const& record = *found.record;
     if (((record.castMs || record.channeled) && bot->isMoving()) && !Steering::Refuses(bot))
         bot->StopMoving();
-    if (found.unit && found.unit != bot)
-        ServerFacade::instance().SetFacingTo(bot, found.unit);
+    PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(bot);
+    if (botAI && found.unit && found.unit != bot)
+        botAI->Face(TurnGoal::At(found.unit), TurnSnapSite::UseItem);
 
     ObjectGuid const itemGuid = found.item->GetGUID();
     Signs const before = SignsOf(bot, found, itemGuid);
-    WorldPacket packet = BuildPacket(found.item, spellId, record, found, request.target);
+    WorldPacket packet = BuildPacket(found.item, spellId, record, found, request);
     // WI26: the handler's own failure answer, kept for the refused:handler line below
-    PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(bot);
     if (botAI && !botAI->botItems)
         botAI->botItems = std::make_unique<BotItems>();
     BotItems* answer = botAI ? botAI->botItems.get() : nullptr;
@@ -764,7 +777,6 @@ UseResult Use(Player* bot, Request const& request)
     }
 
     result.outcome = Outcome::Used;
-    NoteOwnCooldown(botAI, record);
     WriteRow(bot, request.caller, "used", request.item.entry, spellId, kind);
     return result;
 }
@@ -902,6 +914,16 @@ bool Pending(Player* bot)
 {
     BotItems const* items = bot ? ItemsOf(PlayerbotsMgr::instance().GetPlayerbotAI(bot)) : nullptr;
     return items && items->active;
+}
+
+bool LastInterrupted(Player* bot, std::uint32_t entry)
+{
+    BotItems const* items = bot ? ItemsOf(PlayerbotsMgr::instance().GetPlayerbotAI(bot)) : nullptr;
+    for (std::size_t back = 1; items && back <= items->lastCount; ++back)
+        if (LastUse const& use = items->lastUses[(items->lastHead + LAST_USES - back) % LAST_USES];
+            !entry || use.entry == entry)
+            return use.result.starts_with("interrupted");
+    return false;
 }
 
 void Update(PlayerbotAI* botAI, Player* bot, std::uint32_t nowMs)
@@ -1075,8 +1097,7 @@ std::uint32_t CooldownLeftMs(Player* bot, std::uint32_t spellId, std::uint32_t i
 {
     // The item's entry finds a cooldown its category shares with other items (SpellHistory keeps those of items apart)
     SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
-    std::uint32_t const left = info ? bot->GetSpellHistory()->GetRemainingCooldown(info, itemEntry) : 0;
-    return std::max(left, OwnCooldownLeft(bot, spellId));
+    return info ? bot->GetSpellHistory()->GetRemainingCooldown(info, itemEntry) : 0;
 }
 
 bool ReadyNow(Player* bot, Record const& record, Item* item)

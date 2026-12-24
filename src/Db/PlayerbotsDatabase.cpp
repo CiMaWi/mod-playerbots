@@ -59,18 +59,6 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
     PrepareStatement(PLAYERBOTS_SEL_TELE_CACHE, "SELECT map_id, x, y, z, level FROM playerbots_tele_cache", CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_INS_TELE_CACHE, "INSERT INTO playerbots_tele_cache (level, map_id, x, y, z) VALUES (?, ?, ?, ?, ?)", CONNECTION_SYNCH);
 
-    PrepareStatement(PLAYERBOTS_SEL_TRAVELNODE, "SELECT id, name, map_id, x, y, z, linked FROM playerbots_travelnode", CONNECTION_SYNCH);
-    PrepareStatement(PLAYERBOTS_INS_TRAVELNODE, "INSERT INTO `playerbots_travelnode` (`id`, `name`, `map_id`, `x`, `y`, `z`, `linked`) VALUES (?, ?, ?, ?, ?, ?, ?)", CONNECTION_BOTH);
-    PrepareStatement(PLAYERBOTS_DEL_TRAVELNODE, "DELETE FROM playerbots_travelnode", CONNECTION_BOTH);
-
-    PrepareStatement(PLAYERBOTS_SEL_TRAVELNODE_LINK, "SELECT node_id, to_node_id,type,object,distance,swim_distance, extra_cost,calculated FROM playerbots_travelnode_link", CONNECTION_SYNCH);
-    PrepareStatement(PLAYERBOTS_INS_TRAVELNODE_LINK, "INSERT INTO `playerbots_travelnode_link` (`node_id`, `to_node_id`,`type`,`object`,`distance`,`swim_distance`, `extra_cost`,`calculated`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_BOTH);
-    PrepareStatement(PLAYERBOTS_DEL_TRAVELNODE_LINK, "DELETE FROM playerbots_travelnode_link", CONNECTION_BOTH);
-
-    PrepareStatement(PLAYERBOTS_SEL_TRAVELNODE_PATH, "SELECT node_id, to_node_id, nr, map_id, x, y, z FROM playerbots_travelnode_path order by node_id, to_node_id, nr", CONNECTION_SYNCH);
-    PrepareStatement(PLAYERBOTS_INS_TRAVELNODE_PATH, "INSERT INTO `playerbots_travelnode_path` (`node_id`, `to_node_id`, `nr`, `map_id`, `x`, `y`, `z`) VALUES (?, ?, ?, ?, ?, ?, ?)", CONNECTION_BOTH);
-    PrepareStatement(PLAYERBOTS_DEL_TRAVELNODE_PATH, "DELETE FROM playerbots_travelnode_path", CONNECTION_BOTH);
-
     PrepareStatement(
         PLAYERBOTS_SEL_DUNGEON_SUGGESTION,
         "SELECT"
@@ -178,6 +166,8 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
                      "SELECT player_guid, bot_guid, first_met, last_met, score, flags, group_seconds, guild_seconds, "
                      "nearby_seconds, direct_events, event_points FROM playerbots_acquaintance",
                      CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_DEL_ACQUAINTANCE_BY_PLAYER, "DELETE FROM playerbots_acquaintance WHERE player_guid = ?",
+                     CONNECTION_ASYNC);
     PrepareStatement(
         PLAYERBOTS_INS_ACQUAINTANCE,
         "INSERT INTO playerbots_acquaintance (player_guid, bot_guid, first_met, last_met, score, flags, "
@@ -222,6 +212,45 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
                      CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_DEL_FRIENDSHIP, "DELETE FROM playerbots_friendship WHERE bot_a = ? AND bot_b = ?",
                      CONNECTION_ASYNC);
+    PrepareStatement(PLAYERBOTS_SEL_GUILD_BOOK_ALL,
+                     "SELECT guild_id, aim, founder, founded, target, alone_for, event_kind, next_event, event_end, "
+                     "event_area, event_map, event_x, event_y, event_z FROM playerbots_guild_book",
+                     CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_REP_GUILD_BOOK,
+                     "REPLACE INTO playerbots_guild_book (guild_id, aim, founder, founded, target, alone_for, "
+                     "event_kind, next_event, event_end, event_area, event_map, event_x, event_y, event_z) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     CONNECTION_ASYNC);
+    PrepareStatement(PLAYERBOTS_DEL_GUILD_BOOK, "DELETE FROM playerbots_guild_book WHERE guild_id = ?",
+                     CONNECTION_ASYNC);
+    PrepareStatement(PLAYERBOTS_SEL_GUILD_CHARTER_ALL,
+                     "SELECT owner, petition, name, stage, since FROM playerbots_guild_charter", CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_REP_GUILD_CHARTER,
+                     "REPLACE INTO playerbots_guild_charter (owner, petition, name, stage, since) "
+                     "VALUES (?, ?, ?, ?, ?)",
+                     CONNECTION_ASYNC);
+    PrepareStatement(PLAYERBOTS_DEL_GUILD_CHARTER, "DELETE FROM playerbots_guild_charter WHERE owner = ?",
+                     CONNECTION_ASYNC);
+    PrepareStatement(PLAYERBOTS_SEL_GUILD_MEMBER_ALL,
+                     "SELECT guid, guild_id, joined, joined_played, judged_played, absent FROM playerbots_guild_member",
+                     CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_REP_GUILD_MEMBER,
+                     "REPLACE INTO playerbots_guild_member (guid, guild_id, joined, joined_played, judged_played, "
+                     "absent) VALUES (?, ?, ?, ?, ?, ?)",
+                     CONNECTION_ASYNC);
+    PrepareStatement(PLAYERBOTS_DEL_GUILD_MEMBER,
+                     "DELETE FROM playerbots_guild_member WHERE guid = ? AND guild_id = ?", CONNECTION_ASYNC);
+    PrepareStatement(PLAYERBOTS_DEL_GUILD_MEMBERS, "DELETE FROM playerbots_guild_member WHERE guild_id = ?",
+                     CONNECTION_ASYNC);
+    PrepareStatement(PLAYERBOTS_SEL_GUILD_ORDER_ALL,
+                     "SELECT id, guild_id, kind, asker, crafter, item, units, spell, materials, state, seconds "
+                     "FROM playerbots_guild_order",
+                     CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_REP_GUILD_ORDER,
+                     "REPLACE INTO playerbots_guild_order (id, guild_id, kind, asker, crafter, item, units, spell, "
+                     "materials, state, seconds) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     CONNECTION_ASYNC);
+    PrepareStatement(PLAYERBOTS_DEL_GUILD_ORDER, "DELETE FROM playerbots_guild_order WHERE id = ?", CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_SEL_LADDER_ROSTER_ALL, "SELECT guid, team_id, state FROM playerbots_ladder_roster",
                      CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_REP_LADDER_ROSTER,

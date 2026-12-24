@@ -376,31 +376,6 @@ inline uint32 BelievedHealCastMs(InterruptHoldParams const& hold, bool seenKnown
     return classPriorMs > 0 ? classPriorMs : hold.AssumedCastMs;
 }
 
-// 13e-decide (Interrupt.SeeCancelLag): the kicker saw the bar live last at lastSeenMs; it still sees it at nowMs while
-// its reaction to the end (seeLagMs) has not passed and the bar as seen has not run out (a bar that ran out finished,
-// nobody kicks it). With the kick decided and its commit point reached, the press lands on the ended bar: a fake's
-// cancel shortly before the commit point baits it. A bar ended by an interrupt (interrupted: this bot pressed one at
-// the cast, or the enemy shows its mark: school locked, silenced, stunned, feared or polymorphed) is not seen: the bot
-// saw the interrupt land, so no second interrupt goes on the dead bar.
-// 13e-polish: a press committed while the bar was still in view (activeAtMs: the first check that let the kick go) is
-// under way: it goes out once the bot's reaction to it passes, also after the lag, until the bar as seen would have run
-// out or SEE_COMMITTED_PRESS_MS passed (the 13e verification run: the lag window, p50 113 ms, closed long before the
-// kick's reaction, p50 745 ms, so no committed press ever went out on an ended bar).
-constexpr uint32 SEE_COMMITTED_PRESS_MS = 1500;
-
-inline bool SeesEndedBar(uint32 nowMs, uint32 lastSeenMs, uint32 startMs, uint32 castMs, uint32 commitMs,
-                         uint32 seeLagMs, bool kick, bool interrupted, uint32 activeAtMs = 0)
-{
-    if (!kick || interrupted || seeLagMs == 0 || lastSeenMs == 0)
-        return false;
-
-    uint32 const elapsedMs = nowMs - startMs;
-    if (elapsedMs < commitMs || elapsedMs >= castMs)
-        return false;
-
-    return nowMs - lastSeenMs <= seeLagMs || (activeAtMs != 0 && nowMs - activeAtMs <= SEE_COMMITTED_PRESS_MS);
-}
-
 // The bot's expected reaction to a heal it waits for: the reaction model's median plus extraMs (ping and display),
 // the button and the deep check, anticipated (Foresight)
 inline uint32 HoldReactionMs(ReactionState const& state, ReactionTypeState const& types, ReactionEase ease,
@@ -547,8 +522,6 @@ struct InterruptCastSlot
     uint32 SeenMs = 0;      // the last check that asked
     uint32 ActiveAtMs = 0;  // the first check that let the kick go (0: not yet)
     uint32 CastMs = 0;      // the bar's length at the decision
-    uint32 SeeLagMs = 0;    // 13e-decide (Interrupt.SeeCancelLag): the bar stays in view this long after it ends
-    uint32 PressedMs = 0;   // 13e-decide fix: the bot cast an interrupt at the enemy since (0: none; SeeCancelLag only)
     uint8 Casting = 1;      // enemies casting at the decision (the choice's options)
     bool Deep = false;
     ArenaInterrupt::Kind CastKind = ArenaInterrupt::Kind::Other;
@@ -673,7 +646,7 @@ struct InterruptKickFacts
     bool ItemFits = false;     // its item requirement met by the gear worn now (Shield Bash: a shield)
     bool NeedsShield = false;  // a shield kick (Shield Bash), else a warrior's is Pummel
     InterruptWarriorSpec Warrior = InterruptWarriorSpec::None;
-    bool ArmsSwap = false;  // Arms swaps to Berserker Stance for Pummel (Interrupt.ArmsPummel, the stance known)
+    bool ArmsSwap = false;  // Arms swaps to Berserker Stance for Pummel (both known)
 };
 
 // The warriors' strategies: Protection casts Shield Bash, Fury Pummel, Arms Pummel only through the stance swap

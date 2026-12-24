@@ -49,7 +49,7 @@ UseSpell Spell(std::uint32_t id, std::uint8_t targets, std::vector<UseEntry> nam
 
 UseQuest Quest(std::uint32_t id, std::vector<std::pair<UseGoalKind, std::uint32_t>> goals, std::uint32_t classMask = 0)
 {
-    return {id, classMask, std::move(goals)};
+    return {id, classMask, std::move(goals), 0, false};
 }
 
 std::vector<QuestUseRule> RulesOf(QuestUseTable const& table, std::uint32_t questId)
@@ -113,7 +113,43 @@ void CensusCases()
     gather.items.push_back({90004, 90201, 90200, {}});
     quests.push_back(Quest(90004, {{UseGoalKind::Kill, 124}}));
 
+    // Questing-coverage WQC1: one item for several objectives. The Flash Bomb-like 90301 is named for two creatures
+    // that react to it and for a third the quest does not count (q9066); 90311 for two objects; the second item of
+    // 90032 has the first item's further objective as its own
+    gather.spells.push_back(Spell(90301, UseTarget::UNIT, {{701, false, false}, {799, false, false}}, 1467, {186464}));
+    gather.items.push_back({90030, 90300, 90301, {}});
+    gather.hits.push_back({702, 90301});
+    quests.push_back(Quest(90030, {{UseGoalKind::Kill, 700}, {UseGoalKind::Kill, 701}, {UseGoalKind::Kill, 702}}));
+    gather.spells.push_back(Spell(90311, UseTarget::OBJECT, {{711, true, false}, {712, true, false}}));
+    gather.items.push_back({90031, 90310, 90311, {}});
+    quests.push_back(Quest(90031, {{UseGoalKind::Object, 711}, {UseGoalKind::Object, 712}}));
+    gather.spells.push_back(Spell(90321, UseTarget::UNIT, {{721, false, false}, {722, false, false}}));
+    gather.spells.push_back(Spell(90322, UseTarget::UNIT, {{722, false, false}}));
+    gather.items.push_back({90032, 90320, 90321, {}});
+    gather.items.push_back({90032, 90323, 90322, {}});
+    quests.push_back(Quest(90032, {{UseGoalKind::Kill, 721}, {UseGoalKind::Kill, 722}}));
+
     QuestUseTable const table = QuestUseTable::Build(gather, quests);
+    auto const targets = [&table](std::uint32_t quest)
+    {
+        std::string found;
+        for (QuestUseRule const& rule : RulesOf(table, quest))
+        {
+            found += std::to_string(rule.objective) + ":" + std::to_string(rule.itemId);
+            for (std::uint32_t const entry : rule.entries)
+                found += "/" + std::to_string(entry);
+            found += " ";
+        }
+        return found;
+    };
+    Check(targets(90030) == "1:90300/701 2:90300/702 ",
+          "one item on two creatures: a rule per objective, none for the creature it is not named for, got " +
+              targets(90030));
+    Check(RulesOf(table, 90030).front().rangeYards == 6.0f, "a target's spell with a focus is cast well inside it");
+    Check(targets(90031) == "0:90310/711 1:90310/712 ", "one item on two objects, got " + targets(90031));
+    Check(targets(90032) == "0:90320/721 1:90323/722 ",
+          "an objective another item has as its own keeps that item, got " + targets(90032));
+    Check(table.Violations().empty(), "the rules of one item on several targets break no invariant");
     auto const one = [&table](std::uint32_t quest, char const* name) -> QuestUseRule
     {
         std::vector<QuestUseRule> const found = RulesOf(table, quest);
@@ -134,6 +170,7 @@ void CensusCases()
               rule.focusId == 43 && rule.objective == 0 && rule.rangeYards == 10.0f,
           "Runes of Summoning at the summoning circle (focus 43), for the summoned voidwalker");
     rule = one(9375, "ravager cage key");
+    Check(rule.rangeYards == 30.0f, "a spell without a focus keeps its range");
     Check(rule.kind == UseKind::Object && rule.entries == std::vector<std::uint32_t>{181849} && rule.itemId == 23925,
           "Ravager Cage Key at the cage it unlocks");
     rule = one(9685, "redemption");
@@ -160,9 +197,9 @@ void CensusCases()
     Check(RulesOf(table, 90003).empty(), "a quest without a source item gets no rule");
     Check(RulesOf(table, 90004).empty() && table.stats.unnamed == 1, "a spell that names nothing: no rule, counted");
     Check(table.stats.violations == 0, "the census table holds the invariant");
-    Check(table.stats.quests == 9 && table.stats.byKind[0] == 1 && table.stats.byKind[1] == 3 &&
-              table.stats.byKind[2] == 2 && table.stats.byKind[3] == 3,
-          "the counts by kind: 1 unit, 3 dead, 2 object, 3 focus");
+    Check(table.stats.quests == 12 && table.stats.byKind[0] == 3 && table.stats.byKind[1] == 3 &&
+              table.stats.byKind[2] == 3 && table.stats.byKind[3] == 3,
+          "the counts by kind: 3 unit, 3 dead, 3 object, 3 focus");
 
     // The checker catches broken rules
     QuestUseTable broken = table;
@@ -195,6 +232,12 @@ void Search(std::uint32_t seed, int rounds)
             UseSpell spell = Spell(s, static_cast<std::uint8_t>(pick(16)));
             spell.classFamily = pick(2) == 0;
             spell.requiresDead = pick(4) == 0;
+            if (pick(6) == 0)
+                spell.completes = 1 + pick(6);
+            if (pick(6) == 0)
+                spell.credits.push_back(1 + pick(8));
+            if (pick(4) == 0)
+                spell.triggers.push_back(1 + pick(spells + 2));
             for (std::uint32_t n = pick(3); n; --n)
                 spell.named.push_back({1 + pick(8), pick(3) == 0, pick(3) == 0});
             if (pick(4) == 0)
@@ -209,10 +252,17 @@ void Search(std::uint32_t seed, int rounds)
             gather.hits.push_back({1 + pick(8), 1 + pick(spells + 2)});
         for (std::uint32_t n = pick(3); n; --n)
             gather.creators.push_back({200 + pick(4), 1 + pick(8)});
+        for (std::uint32_t n = pick(4); n; --n)
+            gather.hitCredits.push_back({1 + pick(spells + 2), 400 + pick(4), pick(3) == 0, pick(3) == 0, 1 + pick(8)});
+        if (pick(4) == 0)
+            gather.handUses.push_back(
+                {1 + pick(7), pick(9), pick(2) * 60, 900, static_cast<UseKind>(pick(4)), {500 + pick(3)}, 5.0f, 0, 0});
         std::uint32_t const count = 1 + pick(6);
         for (std::uint32_t q = 1; q <= count; ++q)
         {
             UseQuest quest = Quest(q, {}, pick(2) ? 1u << pick(10) : 0u);
+            if (pick(2))
+                std::tie(quest.giver, quest.giverIsObject) = std::make_pair(600 + pick(3), pick(3) == 0);
             for (std::uint32_t n = pick(4); n; --n)
                 quest.goals.push_back({static_cast<UseGoalKind>(pick(4)), 1 + pick(8)});
             for (std::uint32_t n = pick(3); n; --n)
@@ -236,7 +286,9 @@ void Search(std::uint32_t seed, int rounds)
         }
         for (UseQuest const& quest : list)
         {
-            bool named = false;
+            bool named = !gather.hitCredits.empty() || !gather.handUses.empty() ||
+                         std::any_of(gather.spells.begin(), gather.spells.end(), [&quest](UseSpell const& spell)
+                                     { return quest.giver && (spell.completes || !spell.credits.empty()); });
             for (UseItem const& item : gather.items)
                 if (item.questId == quest.id)
                     for (UseSpell const& spell : gather.spells)
@@ -362,9 +414,156 @@ void BringsForth()
     }
 }
 
+// Questing-coverage: the uses that credit by themselves, one case per source, from the shapes of real quests
+void Credits()
+{
+    QuestUseGather in;
+    std::vector<UseQuest> quests;
+    auto const giver = [&quests](std::uint32_t entry) { quests.back().giver = entry; };
+    // q10427: the hit creatures' scripts credit an unseen counter
+    in.spells.push_back(Spell(35771, UseTarget::UNIT));
+    in.items.push_back({10427, 29817, 35771, {}});
+    in.hitCredits.push_back({35771, 20777, false, false, 20982});
+    in.hitCredits.push_back({35771, 20610, false, false, 20982});
+    in.hitCredits.push_back({35772, 20611, false, false, 20982});  // another spell's hit
+    quests.push_back(Quest(10427, {{UseGoalKind::Kill, 20982}}));
+    // q12184: the same where the item's spell wants its target dead
+    UseSpell onDead = Spell(48046, UseTarget::UNIT);
+    onDead.requiresDead = true;
+    in.spells.push_back(onDead);
+    in.items.push_back({12184, 37045, 48046, {}});
+    in.hitCredits.push_back({48046, 26408, false, false, 26885});
+    quests.push_back(Quest(12184, {{UseGoalKind::Kill, 26885}}));
+    // The hit is that of a spell the item's spell casts; the target is an object
+    UseSpell carrier = Spell(35707, UseTarget::SELF);
+    carrier.triggers = {35708};
+    in.spells.push_back(carrier);
+    in.items.push_back({10422, 29742, 35707, {}});
+    in.hitCredits.push_back({35708, 184588, true, false, 20787});
+    quests.push_back(Quest(10422, {{UseGoalKind::Kill, 20787}}));
+    // q9538: the spell completes the quest and names nothing: beside the giver; without a giver no rule
+    UseSpell primer = Spell(30419, UseTarget::SELF);
+    primer.completes = 9538;
+    in.spells.push_back(primer);
+    in.items.push_back({9538, 23818, 30419, {}});
+    in.items.push_back({9539, 23818, 30419, {}});
+    quests.push_back(Quest(9538, {}));
+    giver(17232);
+    quests.push_back(Quest(9539, {}));
+    giver(17232);
+    // q9666: the banner on the slain lord completes the quest; his kill goal stays a kill
+    // (the spell takes no unit: it asks for his corpse within 5 yd)
+    UseSpell banner = Spell(30988, UseTarget::SELF, {{17701, false, true}});
+    banner.completes = 9666;
+    banner.nearYards = 5.0f;
+    in.spells.push_back(banner);
+    in.items.push_back({9666, 24084, 30988, {}});
+    quests.push_back(Quest(9666, {{UseGoalKind::Kill, 17701}}));
+    // q9931: the banner on any slain ogre; its event script credits a marker nobody kills
+    UseSpell ogres = Spell(32314, UseTarget::SELF, {{17138, false, true}, {18064, false, true}});
+    ogres.credits = {18393};
+    ogres.nearYards = 5.0f;
+    in.spells.push_back(ogres);
+    in.items.push_back({9931, 25555, 32314, {}});
+    quests.push_back(Quest(9931, {{UseGoalKind::Kill, 18393}}));
+    // q11145: the cage's key names the prisoner it sets free; it is used on the cage
+    in.spells.push_back(Spell(42323, UseTarget::OBJECT | UseTarget::UNIT, {{23720, false, false}}));
+    in.items.push_back({11145, 33061, 42323, {186287}});
+    quests.push_back(Quest(11145, {{UseGoalKind::Kill, 23720}}));
+    // A creature nearby is the last resort: the spell's focus keeps the rule
+    UseSpell brazier = Spell(39999, UseTarget::SELF, {{17702, false, false}}, 1451, {185296});
+    brazier.nearYards = 5.0f;
+    in.spells.push_back(brazier);
+    in.items.push_back({9999, 24085, 39999, {}});
+    quests.push_back(Quest(9999, {{UseGoalKind::Kill, 17703}}));
+    // A focus whose spell credits a kill goal, with an item goal before it
+    UseSpell totem = Spell(39161, UseTarget::SELF, {}, 1450, {185295});
+    totem.credits = {22434};
+    in.spells.push_back(totem);
+    in.items.push_back({10723, 31754, 39161, {}});
+    quests.push_back(Quest(10723, {{UseGoalKind::Item, 31752}, {UseGoalKind::Kill, 22434}}));
+    // Hand rows: two spells in order at one creature; a row beside a gathered rule for another goal; an event
+    in.handUses.push_back({5621, 12429, 0, 2052, UseKind::UnitAlive, {12429}, 30.0f, 3000, 0});
+    in.handUses.push_back({5621, 12429, 0, 1243, UseKind::UnitAlive, {12429}, 30.0f, 3000, 1});
+    quests.push_back(Quest(5621, {{UseGoalKind::Kill, 12429}}, 16));
+    in.spells.push_back(Spell(700, UseTarget::UNIT, {{71, false, false}, {72, false, false}}));
+    in.items.push_back({7000, 70, 700, {}});
+    in.handUses.push_back({7000, 71, 70, 701, UseKind::UnitAlive, {79}, 5.0f, 0, 0});
+    in.handUses.push_back({7000, 0, 70, 702, UseKind::Focus, {78}, 5.0f, 0, 0});
+    quests.push_back(Quest(7000, {{UseGoalKind::Kill, 71}, {UseGoalKind::Kill, 72}}));
+    in.handUses.push_back({7001, 71, 70, 701, UseKind::UnitAlive, {79}, 5.0f, 0, 0});    // no such quest
+    in.handUses.push_back({5621, 1, 0, 2052, UseKind::UnitAlive, {12429}, 5.0f, 0, 0});  // no such goal
+
+    QuestUseTable const table = QuestUseTable::Build(in, quests);
+    for (std::string const& violation : table.Violations())
+        Check(false, violation);
+    auto const only = [&table](std::uint32_t quest)
+    {
+        std::vector<QuestUseRule> const rules = RulesOf(table, quest);
+        Check(rules.size() == 1,
+              "quest " + std::to_string(quest) + " has one rule, got " + std::to_string(rules.size()));
+        return rules.empty() ? QuestUseRule{} : rules.front();
+    };
+    QuestUseRule rule = only(10427);
+    Check(rule.credits && rule.objective == 0 && rule.kind == UseKind::UnitAlive &&
+              rule.entries == std::vector<std::uint32_t>{20610, 20777},
+          "q10427: used on the creatures whose script credits the counter for this spell");
+    Check(BringsFor(rule, 20982, false) == UseBrings::Credit, "q10427: nothing to kill after the use");
+    rule = only(12184);
+    Check(rule.kind == UseKind::UnitDead && rule.mustBeDead && rule.entries == std::vector<std::uint32_t>{26408},
+          "q12184: used on the slain creature");
+    rule = only(10422);
+    Check(rule.kind == UseKind::Object && rule.entries == std::vector<std::uint32_t>{184588} && rule.spellId == 35707,
+          "a hit of the spell the item's spell casts counts, at an object");
+    rule = only(9538);
+    Check(rule.credits && rule.objective == USE_COMPLETES_QUEST && rule.entries == std::vector<std::uint32_t>{17232} &&
+              rule.rangeYards == USE_ANYWHERE_YARDS,
+          "q9538: the primer is read beside the giver");
+    Check(RulesOf(table, 9539).empty(), "a spell that completes another quest gives this one no rule");
+    rule = only(9666);
+    Check(rule.objective == USE_COMPLETES_QUEST && rule.kind == UseKind::UnitDead && rule.mustBeDead &&
+              rule.entries == std::vector<std::uint32_t>{17701} && rule.rangeYards == 5.0f,
+          "q9666: the banner is the event's use, beside the dead lord");
+    rule = only(9931);
+    Check(rule.objective == 0 && rule.credits && rule.kind == UseKind::UnitDead &&
+              rule.entries == std::vector<std::uint32_t>{17138, 18064},
+          "q9931: the use on a slain ogre gives the marker's goal");
+    rule = only(11145);
+    Check(rule.objective == 0 && rule.kind == UseKind::Object && rule.entries == std::vector<std::uint32_t>{186287},
+          "q11145: the key is used on the cage, for the prisoner's goal");
+    rule = only(9999);
+    Check(rule.kind == UseKind::Focus,
+          "a spell with a focus is used at its focus, not at a creature it asks for nearby");
+    rule = only(10723);
+    Check(rule.objective == 1 && rule.kind == UseKind::Focus && rule.credits,
+          "a focus use goes to the goal its spell credits, not to the first item goal");
+    std::vector<QuestUseRule> const garments = RulesOf(table, 5621);
+    Check(garments.size() == 2 && garments[0].spellId == 2052 && garments[0].step == 0 && garments[1].spellId == 1243 &&
+              garments[1].step == 1 && garments[0].waitMs == 3000,
+          "q5621: the heal, then the blessing");
+    std::vector<QuestUseRule> const mixed = RulesOf(table, 7000);
+    Check(mixed.size() == 3 && mixed[0].objective == 0 && mixed[0].spellId == 701 && mixed[1].objective == 1 &&
+              mixed[1].spellId == 700 && mixed[2].objective == USE_COMPLETES_QUEST && mixed[2].spellId == 702,
+          "a hand row takes its own goal and the event, the gathered names keep the other goal");
+    Check(table.stats.handLost == 2, "a row without its quest or goal is counted");
+
+    for (std::size_t i = 0; i < table.rules.size(); ++i)
+    {
+        if (!table.rules[i].credits)
+            continue;
+        QuestUseTable mutant = table;
+        mutant.rules[i].spellId += 100000;
+        Check(!mutant.Violations().empty(), "mutant caught: a credit by another spell, rule " + std::to_string(i));
+        mutant = table;
+        mutant.rules[i].objective = 7;
+        Check(!mutant.Violations().empty(), "mutant caught: a credit of another goal, rule " + std::to_string(i));
+    }
+}
+
 int main()
 {
     CensusCases();
+    Credits();
     BringsForth();
     Search(20261114u, 20000);
     std::printf("%d passed, %d failed\n", passed, failed);

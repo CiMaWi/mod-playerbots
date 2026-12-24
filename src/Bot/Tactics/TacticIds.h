@@ -17,27 +17,62 @@
 // and format functions and the GM commands are in Tactics.h.
 
 // Bot tactics (Playerbots.Tactics.*): one id per tactic, shared by the config keys, the PvP harness arguments
-// (tacticsA=+hold,-cc), the GM commands and the activation counters. Adding a tactic: one entry before Count and one
-// definition in the same place of TACTIC_DEFINITIONS.
+// (tacticsA=+dispel,-fake), the GM commands and the activation counters. Adding a tactic: one entry before Count and
+// one definition in the same place of TACTIC_DEFINITIONS.
 enum class TacticId : uint8
 {
-    Hold,
-    Plan,
     Cc,
     OwnCc,
-    Trinket,
     Dispel,
     Interrupt,
-    Defensive,
-    Protect,
     Fake,
-    Los,
-    Pillar,
-    Kite,
-    Drink,
     Natural,
-    Jump,
     FocusTarget,
+    // TEMPORARY (positioning VP14a): healers stand near cover against players (Steering.cpp, NearBudget): in arenas
+    // every healer (base scope; the tune key cover:0 is the side without), elsewhere with this bit. It goes, with its
+    // definition and its name in tools/pvp-matrix.js, when VT5b's Tune::Value brings the key near_heal (INTERFACE.md
+    // §1.13)
+    Stand,
+    // TEMPORARY (positioning VP15): the same for ranged damage dealers; goes with the key near_ranged
+    StandRanged,
+    // TEMPORARY (positioning VP16): a ranged bot near cover and a melee bot behind its target regard the own healer's
+    // sight; goes with the key healer_cost
+    HealReach,
+    // TEMPORARY (positioning VP17): healers and ranged damage dealers step out of the sight of a cast at them, in
+    // arenas all of them (base scope); goes with the keys hide_heal and hide_ranged
+    Hide,
+    // TEMPORARY (positioning VP14a): with Stand or StandRanged a place near cover may lie up to 14 or 20 yd of walk
+    // away instead of 8; the larger wins, so in arenas Far28 (base scope). They go when a value is chosen
+    Far14,
+    Far20,
+    // TEMPORARY (positioning VP19): a melee bot does not run after an enemy player that circles out of its healer's
+    // sight; goes when a value is chosen
+    NoChase,
+    // TEMPORARY (positioning VP14a, round 2): Far14's and Far20's third value, up to 28 yd; and with Stand or
+    // StandRanged a place is worth more if it also sees the ground beside whom the bot watches. They go when a value is
+    // chosen
+    Far28,
+    Wide,
+    // TEMPORARY (positioning VP21): healers and ranged damage dealers go round a pillar before an enemy melee player
+    // that is as fast as they are and has not reached them (Circle), or also under its strikes (CircleAll). They go
+    // when a comparison has judged them
+    Circle,
+    CircleAll,
+    // TEMPORARY (positioning VP14a, VP15): a healer (KeepOff), a ranged damage dealer (KeepOffRanged) stands out of the
+    // range of the enemies' spells, near cover or not, a ranged one not of its target's. They go when a comparison has
+    // judged them
+    KeepOff,
+    KeepOffRanged,
+    // TEMPORARY (positioning VP18b): a healer steps out of its place to a point in reach and in sight of whom it would
+    // control, casts and goes back. It goes when a comparison has judged it
+    StepOut,
+    // TEMPORARY (positioning VP22a): a bot that lost an enemy to its hiding casts a few areas where it may be
+    // (HiddenSearchRules.h). It goes when a comparison has judged it
+    Search,
+    // TEMPORARY (positioning VP15): KeepOffRanged, but only while the bot can do no damage anyway: its school is
+    // locked, it is silenced, no enemy can be hit, or it is low with a cast on its way to it. It goes when a comparison
+    // has judged it
+    KeepOffIdle,
     Count
 };
 
@@ -81,29 +116,37 @@ struct TacticDefinition
     char const* Name;
     char const* ConfigName;
     uint8 DefaultScope;
-    // The contexts in which the tactic is every bot's rule, with no key and no mask (CF.338): Cc and OwnCc in arenas
+    // The contexts in which the tactic is every bot's rule, with no key and no mask (CF.338), all in arenas: Cc, OwnCc,
+    // and the healers' cover (positioning, 2026-12-23: Stand, KeepOff, Far28, Hide)
     uint8 BaseScope;
 };
 
 // Default scopes per DT.9. Natural acts in PvE only in sight of a real player (the tactic tests that itself).
 constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
-    {"hold", "Hold", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
-    {"plan", "Plan", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND, 0},
     {"cc", "Cc", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, TACTIC_SCOPE_ARENA},
     {"owncc", "OwnCc", TACTIC_SCOPE_ALL, TACTIC_SCOPE_ARENA},
-    {"trinket", "Trinket", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"dispel", "Dispel", TACTIC_SCOPE_ALL, 0},
     {"interrupt", "Interrupt", TACTIC_SCOPE_ALL, 0},
-    {"defensive", "Defensive", TACTIC_SCOPE_ALL, 0},
-    {"protect", "Protect", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"fake", "Fake", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
-    {"los", "Los", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
-    {"pillar", "Pillar", TACTIC_SCOPE_ARENA, 0},
-    {"kite", "Kite", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
-    {"drink", "Drink", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND, 0},
     {"natural", "Natural", TACTIC_SCOPE_ALL, 0},
-    {"jump", "Jump", TACTIC_SCOPE_ARENA, 0},
     {"focustarget", "FocusTarget", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"stand", "Stand", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, TACTIC_SCOPE_ARENA},
+    {"standranged", "StandRanged", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"healreach", "HealReach", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"hide", "Hide", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, TACTIC_SCOPE_ARENA},
+    {"far14", "Far14", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"far20", "Far20", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"nochase", "NoChase", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"far28", "Far28", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, TACTIC_SCOPE_ARENA},
+    {"wide", "Wide", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"circle", "Circle", TACTIC_SCOPE_ARENA, 0},
+    {"circleall", "CircleAll", TACTIC_SCOPE_ARENA, 0},
+    {"keepoff", "KeepOff", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, TACTIC_SCOPE_ARENA},
+    {"keepoffranged", "KeepOffRanged", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"stepout", "StepOut", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    // PvE too: once the enemy has hidden, an open-world bot is in no PvP fight any more
+    {"search", "Search", TACTIC_SCOPE_ALL, 0},
+    {"keepoffidle", "KeepOffIdle", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
 }};
 
 // Playerbots.Tactics.<ConfigName>.*: one config table family per tactic (TacticsConfig.cpp, prefix from
@@ -223,6 +266,34 @@ static_assert(TacticBaseScopesKnownAtBuild(), "a tactic's base scope lies within
 constexpr bool TacticOnHere(uint8 baseScope, uint32 mask, TacticId id, uint8 scope, TacticContext context)
 {
     return ScopeAllows(baseScope, context) || IsTacticAllowed(mask, id, scope, context);
+}
+
+// One entry per context: the tactics that the mask can turn on there, and those that are on with an empty mask
+constexpr std::array<uint32, TACTIC_CONTEXT_COUNT> BuildTacticsByContext(uint8 TacticDefinition::*scope)
+{
+    std::array<uint32, TACTIC_CONTEXT_COUNT> table{};
+    for (uint32 context = 0; context < TACTIC_CONTEXT_COUNT; ++context)
+    {
+        for (uint32 index = 0; index < TACTIC_COUNT; ++index)
+        {
+            if (ScopeAllows(TACTIC_DEFINITIONS[index].*scope, static_cast<TacticContext>(context)))
+                table[context] |= TacticBit(static_cast<TacticId>(index));
+        }
+    }
+
+    return table;
+}
+
+constexpr std::array<uint32, TACTIC_CONTEXT_COUNT> TACTICS_BY_MASK =
+    BuildTacticsByContext(&TacticDefinition::DefaultScope);
+constexpr std::array<uint32, TACTIC_CONTEXT_COUNT> TACTICS_BY_BASE =
+    BuildTacticsByContext(&TacticDefinition::BaseScope);
+
+// TacticOnHere holds for at least one tactic (BotTactics::AnyOn)
+constexpr bool AnyTacticOnHere(uint32 mask, TacticContext context)
+{
+    uint32 const index = static_cast<uint32>(context);
+    return ((mask & TACTICS_BY_MASK[index]) | TACTICS_BY_BASE[index]) != 0;
 }
 
 #endif

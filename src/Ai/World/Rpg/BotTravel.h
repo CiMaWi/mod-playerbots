@@ -84,6 +84,9 @@ public:
     // PA76 (G414): the bound of a rider that cannot get off (TravelLegs::StrandedStep), across trips
     TravelLegs::Stranded& StrandedRider() { return strandedRider; }
     uint32 TripHolder() const { return hold.Holder(); }
+    // The held trip is a ghost's (RpgStatus::BeginGhostTrip): the dead engine steps it, and the dead's own walk and
+    // reclaim yield to it. O(1)
+    bool HoldsGhostTrip() const { return Trip() && TripHolder() == StatusEnd::GHOST_HOLDER; }
     // UpdateAI's travel hook ahead of the AI's delays: passenger check, aboard placement, pending dismount, loot
     // interaction and trip progress, mount trace
     void PreGate(uint32 maintenanceMs, HeldTrip* travel, std::optional<TravelTraceIdentity> const& traceTravel);
@@ -97,9 +100,9 @@ public:
     LootObjectStack* ActiveLootInteraction() const { return activeLootInteraction; }
     void LogPreGateMisses(uint32 work) const;
 
-    // One move the bot ordered (WT71; MeshMoveRules.h): kind, PathType bits, last step. counted: already counted
-    // elsewhere (a walk link's hop). PreGate flushes once per MeshMove::MISS_INTERVAL_MS
-    void NoteMeshMove(MeshMove::Kind kind, uint32 pathType, float lastStep, bool counted = false);
+    // One move the bot ordered (WT71; MeshMoveRules.h): kind, PathType bits. PreGate flushes once per
+    // MeshMove::MISS_INTERVAL_MS
+    void NoteMeshMove(MeshMove::Kind kind, uint32 pathType);
     // The MeshMiss rows of the moves counted so far, written now (PreGate's flush; `route flush`)
     void FlushMeshMoves(uint32 nowMs);
     // The check interval travel sets out of combat (GetReactDelay): a transport leg's scan, the loot's pace

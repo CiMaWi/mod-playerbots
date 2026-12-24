@@ -15,7 +15,15 @@
 #include "Playerbots.h"
 #include "PvpValues.h"
 #include "ServerFacade.h"
+#include "SidePlan.h"
+#include "SideTypes.h"
 #include "Timer.h"
+
+namespace
+{
+// Stealth this long before an arena's gates open: the last casts of the preparation are done
+constexpr int32 STEALTH_BEFORE_GATES_MS = 12000;
+}  // namespace
 
 bool WsgSupportThreat::IsActive()
 {
@@ -60,6 +68,8 @@ bool BgWaitingTrigger::IsActive()
 
     return false;
 }
+
+bool WarActiveTrigger::IsActive() { return !bot->InBattleground() && SidePlans::InMatch(bot); }
 
 bool BgActiveTrigger::IsActive()
 {
@@ -131,13 +141,47 @@ bool PlayerIsInBattlegroundWithoutFlag::IsActive()
     return bot->InBattleground();
 }
 
-bool PlayerHasFlag::IsActive()
+bool PlayerHasFlag::IsActive() { return IsUnderWay(botAI); }
+
+bool PlayerHasFlag::Carries(Player* bot)
 {
-    return IsCapturingFlag(bot);
+    Battleground* const battleground = bot->GetBattleground();
+    if (!battleground || battleground->GetBgTypeID(true) != BATTLEGROUND_WS)
+        return false;
+    return bot->GetGUID() == battleground->GetFlagPickerGUID(Battleground::GetOtherTeamId(bot->GetBgTeamId()));
+}
+
+bool PlayerHasFlag::Stays(PlayerbotAI* botAI) { return Stay(botAI) != CarrierStay::GoesOn; }
+
+CarrierStay PlayerHasFlag::Stay(PlayerbotAI* botAI)
+{
+    return Carries(botAI->GetBot()) ? botAI->GetAiObjectContext()->GetValue<CarrierStay>("carrier turns")->Get()
+                                    : CarrierStay::GoesOn;
+}
+
+bool PlayerHasFlag::IsUnderWay(PlayerbotAI* botAI)
+{
+    Player* const bot = botAI->GetBot();
+    if (Stays(botAI))
+        return false;
+    if (IsCapturingFlag(bot))
+        return true;
+    if (!Carries(bot))
+        return false;
+    // In its own room, on the way to another hiding place
+    constexpr float thereYards = 12.0f;
+    std::optional<BgSide::Task> const task =
+        botAI->GetAiObjectContext()->GetValue<std::optional<BgSide::Task>>("side task")->Get();
+    return task && task->Key.Kind == BgSide::TaskKind::Carry &&
+           bot->GetExactDist2d(task->At.X, task->At.Y) > thereYards;
 }
 
 bool PlayerHasFlag::IsCapturingFlag(Player* bot)
 {
+    // One that turned on its pursuer fights as any other; one that waits for its people picks no fight
+    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot); botAI && Stay(botAI) == CarrierStay::Turns)
+        return false;
+
     if (bot->InBattleground())
     {
         Battleground* battleground = bot->GetBattleground();
@@ -266,8 +310,9 @@ bool EnemyFlagCarrierNear::IsActive()
     if (bg && bg->GetBgTypeID(true) == BATTLEGROUND_WS)
         return CanRespondToWsgCarrier(botAI, carrier);
 
-    if (!carrier || !ServerFacade::instance().IsDistanceLessOrEqualThan(
-                        ServerFacade::instance().GetDistance2d(bot, carrier), 100.f))
+    if (!carrier || !bot->CanSeeOrDetect(carrier) ||
+        !ServerFacade::instance().IsDistanceLessOrEqualThan(ServerFacade::instance().GetDistance2d(bot, carrier),
+                                                            100.f))
         return false;
 
     // Check if there is another enemy player target closer than the FC
@@ -319,6 +364,16 @@ bool WsgFlagStateChanged::IsActive()
         _escortIndex != assignment.EscortIndex || _baseDefender != assignment.BaseDefender ||
         _defender != assignment.Defender || _attacker != assignment.Attacker || _returner != assignment.Returner ||
         _committedAttack != assignment.CommittedAttack || _assignmentValid != assignment.Valid;
+
+    // The old assignment says neither where a carrier goes nor who is in reserve
+    std::optional<BgSide::Task> const task = context->GetValue<std::optional<BgSide::Task>>("side task")->Get();
+    BgSide::TaskKind const kind = task ? task->Key.Kind : BgSide::TaskKind::Reserve;
+    BgSide::Point goal;
+    if (task && task->WaitsAt)
+        goal = *task->WaitsAt;
+    else if (task && (kind == BgSide::TaskKind::Carry || kind == BgSide::TaskKind::Reserve))
+        goal = task->At;
+    changed |= _taskKind != static_cast<uint8>(kind) || BgSide::Straight(goal, {_taskX, _taskY}) > BgSide::AT_PLACE;
 
     // The same X/Y marker is sent to players requesting BG positions. Sample only for
     // assigned returners, and avoid interrupting their route for every small movement.
@@ -387,6 +442,12 @@ bool WsgFlagStateChanged::IsActive()
     _returner = assignment.Returner;
     _committedAttack = assignment.CommittedAttack;
     _assignmentValid = assignment.Valid;
+    if (changed)
+    {
+        _taskKind = static_cast<uint8>(kind);
+        _taskX = goal.X;
+        _taskY = goal.Y;
+    }
     return changed || markerChanged;
 }
 
@@ -414,3 +475,17 @@ bool VehicleNearTrigger::IsActive()
 }
 
 bool InVehicleTrigger::IsActive() { return botAI->IsInVehicle(); }
+
+bool OpeningStunTrigger::IsActive()
+{
+    Unit* const target = AI_VALUE(Unit*, "current target");
+    return target && target->IsPlayer() && target->GetDiminishing(DIMINISHING_OPENING_STUN) < DIMINISHING_LEVEL_3;
+}
+
+bool GatesOpenSoonTrigger::IsActive()
+{
+    if (!bot->InArena() || bot->HasStealthAura())
+        return false;
+    Battleground const* const arena = bot->GetBattleground();
+    return arena && arena->GetStatus() == STATUS_WAIT_JOIN && arena->GetStartDelayTime() < STEALTH_BEFORE_GATES_MS;
+}

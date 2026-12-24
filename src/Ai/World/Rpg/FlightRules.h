@@ -522,9 +522,15 @@ inline bool LayWaypoints(HeightMap const& map, FlightRequest const& request, Fli
         {
             if (offset != 0.0f)
                 return false;
-            // A grid step past a closed corner at an end: the ground of the two cells
-            ground = std::max<std::int32_t>(map.Ground(map.CellX(s.flat[i].x), map.CellY(s.flat[i].y)),
-                                            map.Ground(map.CellX(s.flat[i + 1].x), map.CellY(s.flat[i + 1].y)));
+            // Only a closed cell's corner is touched here (CutCorners walked the whole line): the highest open cell
+            // under the stretch, the ones between its ends too
+            ground = CLOSED;
+            WalkCells(map, s.flat[i], s.flat[i + 1],
+                      [&map, &ground](std::int32_t cx, std::int32_t cy)
+                      {
+                          ground = std::max<std::int32_t>(ground, map.Ground(cx, cy));  // CLOSED is the lowest
+                          return true;
+                      });
         }
         s.high.push_back(ground);
     }

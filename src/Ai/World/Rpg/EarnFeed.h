@@ -29,7 +29,7 @@ void OnMoney(Player* player, int32 amount);
 // here once it is an hour old, so a bot without money changes still gets its record
 void OnRateRead(Player* bot);
 
-// A queued take of a mail's money (MailVisit.cpp QueueTakeMoney): an auction sale's copper is noted, so the hook
+// A queued take of a mail's money (MailPackets.cpp QueueTakeMoney): an auction sale's copper is noted, so the hook
 // counts it when the take pays; the bot's AI update
 void NoteTake(Player* bot, Mail const* mail);
 

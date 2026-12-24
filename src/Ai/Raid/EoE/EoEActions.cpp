@@ -253,7 +253,7 @@ bool EoEFlyDrakeAction::Execute(Event /*event*/)
         float range = 55.0f;    // Drake range is 60yd
         if (distance > range)
         {
-            mm->MoveForwards(boss, range - distance);
+            mm->MoveForwards(boss, range - 5.0f);
             vehicleBase->SendMovementFlagUpdate();
             return true;
         }

@@ -5,10 +5,12 @@
  */
 
 #include "WhoAction.h"
+
 #include "AiFactory.h"
 #include "Event.h"
 #include "ItemVisitors.h"
 #include "Playerbots.h"
+#include "RandomPlayerbotMgr.h"
 
 #ifndef WIN32
 inline int strcmpi(char const* s1, char const* s2)

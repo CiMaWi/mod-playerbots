@@ -16,8 +16,11 @@
 #include "BotTactics.h"
 #include "ControlRules.h"
 #include "DispelRules.h"
+#include "FightListValue.h"
 #include "GameTime.h"
 #include "Group.h"
+#include "MatchTrace.h"
+#include "MatchTraceRules.h"
 #include "ObjectMgr.h"
 #include "Pet.h"
 #include "PetCast.h"
@@ -108,16 +111,14 @@ bool Claims(SpellInfo const* info)
     return false;
 }
 
-bool HealCast(SpellInfo const* info)
+// A heal by the spell's own effects, at once or over time
+bool HealsItself(SpellInfo const* info)
 {
-    for (uint8 i = EFFECT_0; i <= EFFECT_2; ++i)
-    {
-        SpellEffectInfo const& effect = info->Effects[i];
-        if (effect.Effect == SPELL_EFFECT_HEAL || effect.Effect == SPELL_EFFECT_HEAL_PCT ||
-            effect.Effect == SPELL_EFFECT_HEAL_MAX_HEALTH ||
-            (effect.Effect == SPELL_EFFECT_APPLY_AURA && effect.ApplyAuraName == SPELL_AURA_PERIODIC_HEAL))
+    for (SpellEffectInfo const& effect : info->GetEffects())
+        if (effect.Effect == SPELL_EFFECT_HEAL || effect.Effect == SPELL_EFFECT_HEAL_MECHANICAL ||
+            effect.Effect == SPELL_EFFECT_HEAL_PCT || effect.Effect == SPELL_EFFECT_HEAL_MAX_HEALTH ||
+            effect.IsAura(SPELL_AURA_PERIODIC_HEAL))
             return true;
-    }
     return false;
 }
 
@@ -160,7 +161,7 @@ std::size_t Others(PlayerbotAI* botAI, std::array<Store const*, MAXRAIDSIZE>& ou
 // The hold's control auras (CF.140 (1)): the claim's control kinds without the silence, which holds nothing
 bool HoldAura(std::uint32_t aura) { return IsControlAura(aura) && aura != AURA_MOD_SILENCE; }
 
-// The aura kinds the core's break-by-damage test reads (Unit::HasBreakableByDamageCrowdControlAura)
+// The aura kinds the break tests read (Unit::HasBreakableByDamageCrowdControlAura's five, and Hex's pacify-silence)
 ControlRules::AuraKind BreakKind(uint32 aura)
 {
     switch (aura)
@@ -175,10 +176,27 @@ ControlRules::AuraKind BreakKind(uint32 aura)
             return ControlRules::AuraKind::Root;
         case SPELL_AURA_TRANSFORM:
             return ControlRules::AuraKind::Transform;
+        case SPELL_AURA_MOD_PACIFY_SILENCE:
+            return ControlRules::AuraKind::PacifySilence;
         default:
             return ControlRules::AuraKind::Other;
     }
 }
+
+std::array<ControlRules::EffectKind, 3> BreakEffects(SpellInfo const* spell)
+{
+    std::array<ControlRules::EffectKind, 3> effects{};
+    for (uint8 i = EFFECT_0; i <= EFFECT_2; ++i)
+    {
+        SpellEffectInfo const& effect = spell->Effects[i];
+        effects[i] = ControlRules::EffectKind{effect.IsAura(), BreakKind(effect.ApplyAuraName)};
+    }
+    return effects;
+}
+
+// The core gives the control auras of such a spell a damage cap (AuraEffect::CalculateAmount: proc flags and no
+// triggered spell) and removes them once damage has used it up (HandleBreakableCCAuraProc)
+bool HasDamageCap(SpellInfo const* spell) { return spell->ProcFlags && !spell->HasAura(SPELL_AURA_PROC_TRIGGER_SPELL); }
 
 // CF.141 (4): the units with a seen live Control claim of the group's other bots and their break bit, for one reader
 // and one world update (one map, one thread: a map thread updates its bots one after another, so one list a thread)
@@ -285,6 +303,19 @@ Trap TrapSpellOf(SpellInfo const* spell)
     return {};
 }
 
+bool IsHeal(SpellInfo const* spell)
+{
+    if (!spell)
+        return false;
+    if (HealsItself(spell))
+        return true;
+    for (SpellEffectInfo const& effect : spell->GetEffects())
+        if (effect.IsAura(SPELL_AURA_PERIODIC_TRIGGER_SPELL))
+            if (SpellInfo const* const tick = sSpellMgr->GetSpellInfo(effect.TriggerSpell); tick && HealsItself(tick))
+                return true;
+    return false;
+}
+
 bool BreaksByDamage(SpellInfo const* spell)
 {
     if (!spell)
@@ -292,13 +323,13 @@ bool BreaksByDamage(SpellInfo const* spell)
     if (SpellInfo const* const trapSpell = TrapSpellOf(spell).spell)
         spell = trapSpell;
 
-    std::array<ControlRules::EffectKind, 3> effects{};
-    for (uint8 i = EFFECT_0; i <= EFFECT_2; ++i)
-    {
-        SpellEffectInfo const& effect = spell->Effects[i];
-        effects[i] = ControlRules::EffectKind{effect.IsAura(), BreakKind(effect.ApplyAuraName)};
-    }
-    return ControlRules::ControlBreaks(effects, (spell->AuraInterruptFlags & AURA_INTERRUPT_FLAG_TAKE_DAMAGE) != 0);
+    return ControlRules::ControlBreaks(
+        BreakEffects(spell), (spell->AuraInterruptFlags & AURA_INTERRUPT_FLAG_TAKE_DAMAGE) != 0, HasDamageCap(spell));
+}
+
+bool CappedHold(SpellInfo const* spell)
+{
+    return spell && ControlRules::CappedHold(BreakEffects(spell), HasDamageCap(spell));
 }
 
 ReliefEffects ReliefOf(SpellInfo const* tool)
@@ -390,7 +421,11 @@ void Write(PlayerbotAI* owner, Press const& press, uint32 spellId, uint32 castMs
 
     if (!owner->groupClaims)
         owner->groupClaims = std::make_unique<Store>();
-    owner->groupClaims->Write(key, spellId, getMSTime(), castMs);
+    uint32 const nowMs = getMSTime();
+    // A traced arena keeps a new claim, not the renewal of a live one
+    if (MatchTrace::Runs(owner->GetBot()) && !owner->groupClaims->Find(key, nowMs))
+        MatchTrace::OnClaim(owner->GetBot(), MatchTraceRules::ClaimIndex(key.kind), ObjectGuid(key.unit), spellId);
+    owner->groupClaims->Write(key, spellId, nowMs, castMs);
 }
 
 bool SeenKey(PlayerbotAI* botAI, Key const& key)
@@ -454,7 +489,7 @@ Unit* PickCast(PlayerbotAI* botAI, uint32 toolId)
 
     AiObjectContext* const context = botAI->GetAiObjectContext();
     Unit* const target = context->GetValue<Unit*>("current target")->Get();
-    GuidVector const& attackers = context->GetValue<GuidVector>("attackers")->RefGet();
+    GuidVector const attackers = FightListValue::Fighters(botAI);
     float const range = std::max(tool->GetMaxRange(false, source), NOMINAL_MELEE_RANGE);
 
     // the group's claims are read at the first cast the tool stops, not on every check (CF.125, what it costs)
@@ -499,7 +534,7 @@ Unit* PickCast(PlayerbotAI* botAI, uint32 toolId)
         c.castMs = run.castMs;
         c.channel = run.cast.channel;
         c.area = info->IsAffectingArea();
-        c.heal = HealCast(info);
+        c.heal = IsHeal(info);
         c.healTargetPct = static_cast<uint32>(std::clamp(castTarget->GetHealthPct() + 0.5f, 0.0f, 100.0f));
         c.control = castTarget != unit && ControlCast(info) && Ours(bot, castTarget);
         c.botTarget = unit == target;

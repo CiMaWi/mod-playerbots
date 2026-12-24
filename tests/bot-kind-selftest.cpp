@@ -8,7 +8,7 @@
 // instance's role and whether the bot is a random bot (a persistent bot keeps its possessions: no master leads a random
 // bot since groups-2 GR12b); and
 // FollowsTargets for every kind of instance we run; ArenaRole over the three ladder roles and every key setting, and
-// for the instances we run (config.md section 4: the values each had before CS25e).
+// for the instances we run (config.md section 4: the values each had before CS25e); IsPerson for every kind of session.
 #include <iostream>
 #include <string>
 
@@ -118,6 +118,31 @@ void CheckArenaRole()
         Check(v.Buy == instance.buy, name + ": Buy");
     }
 }
+// Every kind of session against the one answer to "is this a person" (IsPersonPlayer, which the chat bridge asks too)
+void CheckPerson()
+{
+    struct Session
+    {
+        char const* name;
+        bool headless;
+        bool testPlayer;
+        bool botAI;
+        bool person;
+    };
+    // An AI that is its own player's (a selfbot) is no bot's AI, so botAI is false there
+    Session const sessions[] = {
+        {"a client's player", false, false, false, true},
+        {"a selfbot, a client's player with its own AI", false, false, false, true},
+        {"the headless test player", true, true, false, true},
+        {"a bot in the world", true, false, true, false},
+        {"a bot that is logging in, without its AI yet", true, false, false, false},
+        {"a bot's AI on a session with a client", false, false, true, false},
+        {"a bot's AI on the test player", true, true, true, false},
+    };
+    for (Session const& session : sessions)
+        Check(BotKindRules::IsPerson(session.headless, session.testPlayer, session.botAI) == session.person,
+              std::string(session.name) + (session.person ? " is a person" : " is no person"));
+}
 }  // namespace
 
 int main()
@@ -153,6 +178,7 @@ int main()
     Check(!BotKindRules::NoClientPlays(true, false, false), "a player's character keeps 25 slots");
 
     CheckArenaRole();
+    CheckPerson();
 
     std::cout << "bot-kind selftest: " << passed << " passed, " << failed << " failed\n";
     return failed == 0 ? 0 : 1;

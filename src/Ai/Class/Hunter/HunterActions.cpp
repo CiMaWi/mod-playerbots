@@ -12,8 +12,16 @@
 #include "NaturalTurn.h"
 #include "Pet.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "StatsValues.h"
+#include "Timer.h"
 #include "Upkeep.h"
+
+// Only a living pet comes when called
+bool CastCallPetAction::isUseful() { return PetLifeOf(bot) == PetLife::Alive && CastBuffSpellAction::isUseful(); }
+
+bool CastMastersCallAction::isUseful() { return PetLifeOf(bot) == PetLife::Alive && CastBuffSpellAction::isUseful(); }
 
 bool CastViperStingAction::isUseful()
 {
@@ -29,23 +37,11 @@ bool CastAspectOfTheHawkAction::isUseful()
 
 bool CastArcaneShotAction::isUseful()
 {
-    Unit* target = GetTarget();
-    if (!target || !botAI->HasSpell("explosive shot"))
-        return false;
-
-    // Armor Penetration rating check - will not cast Arcane Shot above 435 ArP
-    int32 armorPenRating =
-        bot->GetUInt32Value(PLAYER_FIELD_COMBAT_RATING_1) + bot->GetUInt32Value(CR_ARMOR_PENETRATION);
-    if (armorPenRating > 435)
-        return false;
-
-    return true;
-}
-
-bool CastImmolationTrapAction::isUseful()
-{
-    Unit* target = GetTarget();
-    return target && !botAI->HasSpell("explosive trap");
+    // Armor does not reduce Arcane Shot, so past this armor penetration rating the physical shots do more
+    constexpr uint32 MAX_ARMOR_PENETRATION_RATING = 435;
+    uint32 const rating = bot->GetUInt32Value(static_cast<uint16>(PLAYER_FIELD_COMBAT_RATING_1) +
+                                              static_cast<uint16>(CR_ARMOR_PENETRATION));
+    return rating <= MAX_ARMOR_PENETRATION_RATING && CastSpellAction::isUseful();
 }
 
 Value<Unit*>* CastFreezingTrap::GetTargetValue()
@@ -106,7 +102,7 @@ bool FeedPetAction::isUseful()
         pet->HasAura(SPELL_FEED_PET_EFFECT) || !bot->HasSpell(SPELL_FEED_PET))
         return false;
 
-    time_t const now = time(nullptr);
+    time_t const now = GetEpochTime().count();
     if (now < nextFoodSearch)
         return false;
 
@@ -162,7 +158,10 @@ bool CastDisengageAction::Execute(Event event)
     // naturally it turns to the target first and leaps once the flick is over (the check counts as acted), else the
     // instant write as before
     if (!NaturalTurnForCast(botAI, target, 0.0f))
+    {
+        botAI->LookAgainIn(sPlayerbotAIConfig.NaturalFacing.CastRetryMs);
         return true;
+    }
 
     return CastSpellAction::Execute(event);
 }

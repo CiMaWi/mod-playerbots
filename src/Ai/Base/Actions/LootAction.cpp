@@ -13,8 +13,10 @@
 #include "BroadcastHelper.h"
 #include "ChatHelper.h"
 #include "CheckMountStateAction.h"
+#include "CompanyRules.h"
 #include "Event.h"
 #include "EventLog.h"
+#include "FoodActions.h"
 #include "GatherPassBy.h"
 #include "GatherRules.h"
 #include "Group.h"
@@ -26,6 +28,7 @@
 #include "ItemWorthRules.h"
 #include "LootObjectStack.h"
 #include "LootStrategyValue.h"
+#include "MarketRules.h"
 #include "MountRules.h"
 #include "NewRpgDoGather.h"
 #include "NewRpgTriggers.h"
@@ -33,8 +36,12 @@
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotSpellRepository.h"
 #include "Playerbots.h"
+#include "RandomPlayerbotMgr.h"
+#include "ReachRule.h"
+#include "RoomCandidates.h"
 #include "SellAction.h"
 #include "ServerFacade.h"
+#include "SkillPathLive.h"
 #include "Steering.h"
 #include "TestConstraints.h"
 #include "TravelLegRules.h"
@@ -42,10 +49,24 @@
 #include "WorldLog.h"
 #include "WorldTravelConfig.h"
 
+uint32 LootRoom::WorthOf(PlayerbotAI* botAI, Market::View const& market, ItemTemplate const* proto, uint32 count,
+                         bool soulbound)
+{
+    Player* bot = botAI->GetBot();
+    AiObjectContext* context = botAI->GetAiObjectContext();
+    ItemUsage const usage = AI_VALUE2(ItemUsage, "item usage", proto->ItemId);
+    // The best buyer besides the vendor: the disenchanting, or a listing (dungeons WF12a)
+    uint32 const disenchant =
+        usage == ITEM_USAGE_DISENCHANT ? ItemUsageValue::DisenchantOutletOf(botAI, proto).worthEach : 0;
+    uint32 const listing = soulbound ? 0 : Planner::MarketProceeds(market, proto->ItemId);
+    return ItemUsageValue::ItemWorth(proto, usage, count,
+                                     static_cast<float>(sRandomPlayerbotMgr.GetSellMultiplier(bot)),
+                                     BankMail::CarriedWorthEach(botAI, proto->ItemId),
+                                     ItemUse::DemandWorthEach(botAI, proto->ItemId), std::max(disenchant, listing));
+}
+
 namespace
 {
-// ItemLimitCategory.dbc's "Mana Gem": the mage's six conjured mana gems (and the unused 36799), nothing else
-constexpr uint32 MANA_GEM_LIMIT_CATEGORY = 4;
 // From the autostore requests to the bot's next check (questing WQ55)
 constexpr uint32 LOOT_TAKE_MS = 300;
 
@@ -69,53 +90,8 @@ int32 FindVictim(PlayerbotAI* botAI, AiObjectContext* context, std::vector<Item*
         return WorldTravel::NO_VICTIM;
 
     Player* bot = botAI->GetBot();
-    // Gear kept for a later level counts at its later worth, from what the bags hold now
-    BankMail::RefreshCarriedKeeps(botAI);
-    CollectItemsVisitor visitor;
-    // The bags' items in InventoryAction::IterateItemsInBags' order
-    for (uint32 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; ++i)
-        if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, i))
-            visitor.Visit(item);
-    for (uint32 i = KEYRING_SLOT_START; i < KEYRING_SLOT_END; ++i)
-        if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, i))
-            visitor.Visit(item);
-    for (uint32 i = INVENTORY_SLOT_BAG_START; i < INVENTORY_SLOT_BAG_END; ++i)
-        if (Bag* bag = bot->GetBagByPos(i))
-            for (uint32 j = 0; j < bag->GetBagSize(); ++j)
-                if (Item* item = bag->GetItemByPos(j))
-                    visitor.Visit(item);
-
-    float const sellMultiplier = static_cast<float>(sRandomPlayerbotMgr.GetSellMultiplier(bot));
-    std::vector<WorldTravel::SpaceCandidate> candidates;
-    candidates.reserve(visitor.items.size());
-    // The kept stock (planner PN49): a stack the kept units not yet met reach into stays whole
-    ItemUse::KeptStacks keptStock(botAI);
-    for (Item* item : visitor.items)
-    {
-        WorldTravel::SpaceCandidate candidate;
-        // A conjured food, water, healthstone or mana gem the bot can use is kept: worth nothing at a vendor, it
-        // would be the first victim, and its caster conjures it again as soon as a slot is free (NR6); an unusable
-        // one may go. Mana gems carry no conjured flag; their limit category (ItemLimitCategory.dbc 4) holds them all
-        ItemTemplate const* proto = item->GetTemplate();
-        bool const conjured = proto->IsConjuredConsumable() || proto->ItemLimitCategory == MANA_GEM_LIMIT_CATEGORY;
-        bool const inKeptStock = keptStock.Take(item);
-        candidate.Protected = inKeptStock || !WorldTravel::InGeneralSlot(bot, item) ||
-                              (conjured && bot->CanUseItem(proto) == EQUIP_ERR_OK);
-        if (!candidate.Protected)
-        {
-            ItemUsage const usage = AI_VALUE2(ItemUsage, "item usage", item->GetEntry());
-            candidate.Worth = ItemUsageValue::ItemWorth(
-                item->GetTemplate(), usage, item->GetCount(), sellMultiplier,
-                BankMail::CarriedWorthEach(botAI, item->GetEntry()), ItemUse::DemandWorthEach(botAI, item->GetEntry()),
-                usage == ITEM_USAGE_DISENCHANT
-                    ? ItemUsageValue::DisenchantOutletOf(botAI, item->GetTemplate()).worthEach
-                    : 0);
-        }
-
-        candidates.push_back(candidate);
-    }
-
-    int32 const victim = WorldTravel::LowestWorthVictim(candidates);
+    WorldTravel::RoomCandidates carried = WorldTravel::CarriedCandidates(botAI);
+    int32 const victim = WorldTravel::LowestWorthVictim(carried.stacks);
     if (victim == WorldTravel::NO_VICTIM)
         return victim;
 
@@ -133,17 +109,36 @@ int32 FindVictim(PlayerbotAI* botAI, AiObjectContext* context, std::vector<Item*
                                        WorldTravel::FreeGeneralSlots(bot), SellAction(botAI).ReadSale().slots,
                                        walkMinutes, config.ErrandNextStopMinutes));
     }
-    input.VictimWorth = candidates[victim].Worth;
+    input.VictimWorth = carried.stacks[victim].Worth;
     input.MarginPercent = sPlayerbotAIConfig.WorldTravel.DestroyMarginPercent;
-    items = std::move(visitor.items);
+    items = std::move(carried.items);
     return victim;
+}
+
+// Destroys the item given up for room: a destroyed_for_space row and the lost worth
+void DestroyVictim(PlayerbotAI* botAI, AiObjectContext* context, Item* item, uint32 worth)
+{
+    Player* bot = botAI->GetBot();
+    WorldTravel::SlotMeasure& measure = context->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet();
+
+    uint32 const itemId = item->GetEntry();
+    std::ostringstream out;
+    out << botAI->GetChatHelper()->FormatItem(item->GetTemplate()) << " destroyed";
+    botAI->TellMaster(out);
+    // Destroyed units are no use: the use measure does not count them (NE8a)
+    uint16 const nonUse = Planner::NonUseKindsOf(botAI, item->GetTemplate());
+    uint32 const units = item->GetCount();
+    bot->DestroyItem(item->GetBagSlot(), item->GetSlot(), true);
+    Planner::NoteNonUse(botAI, nonUse, units);
+
+    EventLog::Emit(bot, EventLog::EventType::Inventory, "destroyed_for_space", itemId, worth);
+    WorldTravel::AddLostWorth(measure, getMSTime(), worth);
 }
 
 // Full bags of a persistent bot: destroys the lowest-worth item in a general slot when loot worth lootWorth beats it
 // (WorldTravel::ShouldDestroyFor) and records an Inventory event; true when a slot was freed
 bool DestroyForLoot(PlayerbotAI* botAI, AiObjectContext* context, uint32 lootWorth)
 {
-    Player* bot = botAI->GetBot();
     std::vector<Item*> items;
     WorldTravel::DestroyForSpaceInput input;
     int32 const victim = FindVictim(botAI, context, items, input);
@@ -152,20 +147,7 @@ bool DestroyForLoot(PlayerbotAI* botAI, AiObjectContext* context, uint32 lootWor
     input.LootWorth = lootWorth;
     if (!WorldTravel::ShouldDestroyFor(input))
         return false;
-    WorldTravel::SlotMeasure& measure = context->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet();
-
-    uint32 const itemId = items[victim]->GetEntry();
-    std::ostringstream out;
-    out << botAI->GetChatHelper()->FormatItem(items[victim]->GetTemplate()) << " destroyed";
-    botAI->TellMaster(out);
-    // Destroyed units are no use: the use measure does not count them (NE8a)
-    uint16 const nonUse = Planner::NonUseKindsOf(botAI, items[victim]->GetTemplate());
-    uint32 const units = items[victim]->GetCount();
-    bot->DestroyItem(items[victim]->GetBagSlot(), items[victim]->GetSlot(), true);
-    Planner::NoteNonUse(botAI, nonUse, units);
-
-    EventLog::Emit(bot, EventLog::EventType::Inventory, "destroyed_for_space", itemId, input.VictimWorth);
-    WorldTravel::AddLostWorth(measure, getMSTime(), input.VictimWorth);
+    DestroyVictim(botAI, context, items[victim], input.VictimWorth);
     return true;
 }
 
@@ -195,13 +177,8 @@ bool MakeRoomForLoot(Player* bot, AiObjectContext* context, ItemTemplate const* 
     if (result != EQUIP_ERR_OK && result != EQUIP_ERR_INVENTORY_FULL)
         return false;
 
-    ItemUsage const usage = AI_VALUE2(ItemUsage, "item usage", proto->ItemId);
-    uint32 const worth = ItemUsageValue::ItemWorth(
-        proto, usage, count, static_cast<float>(sRandomPlayerbotMgr.GetSellMultiplier(bot)),
-        BankMail::CarriedWorthEach(GET_PLAYERBOT_AI(bot), proto->ItemId),
-        ItemUse::DemandWorthEach(GET_PLAYERBOT_AI(bot), proto->ItemId),
-        usage == ITEM_USAGE_DISENCHANT ? ItemUsageValue::DisenchantOutletOf(GET_PLAYERBOT_AI(bot), proto).worthEach
-                                       : 0);
+    bool const soulbound = proto->Bonding == BIND_WHEN_PICKED_UP || proto->Bonding == BIND_QUEST_ITEM;
+    uint32 const worth = LootRoom::WorthOf(GET_PLAYERBOT_AI(bot), Planner::MarketView(), proto, count, soulbound);
     if (DestroyForLoot(GET_PLAYERBOT_AI(bot), context, worth))
     {
         dest.clear();
@@ -224,6 +201,27 @@ bool MakeRoomForLoot(Player* bot, AiObjectContext* context, ItemTemplate const* 
     return false;
 }
 }  // namespace
+
+bool LootRoom::MakeRoomFor(PlayerbotAI* botAI, uint32 itemId, uint32 count, uint32* destroyed)
+{
+    Player* bot = botAI->GetBot();
+    ItemPosCountVec dest;
+    InventoryResult const result = bot->CanStoreNewItem(INVENTORY_SLOT_BAG_0, NULL_SLOT, dest, itemId, count);
+    if (result != EQUIP_ERR_INVENTORY_FULL)
+        return result == EQUIP_ERR_OK;
+
+    AiObjectContext* context = botAI->GetAiObjectContext();
+    std::vector<Item*> items;
+    WorldTravel::DestroyForSpaceInput input;
+    int32 const victim = FindVictim(botAI, context, items, input);
+    if (victim == WorldTravel::NO_VICTIM)
+        return false;
+    if (destroyed)
+        *destroyed = items[victim]->GetEntry();
+    DestroyVictim(botAI, context, items[victim], input.VictimWorth);
+    dest.clear();
+    return bot->CanStoreNewItem(INVENTORY_SLOT_BAG_0, NULL_SLOT, dest, itemId, count) == EQUIP_ERR_OK;
+}
 
 void LootRoom::PushOutOf(PlayerbotAI* botAI, Gather::PushOut& out)
 {
@@ -276,13 +274,31 @@ bool CanTakeKey(Player* player, uint32 itemId)
     return proto && (!proto->MaxCount || !player->HasItemCount(itemId, proto->MaxCount, true));
 }
 
+// A member a person plays (a client's player or a self bot), so a free-for-all group's loot is theirs
+bool HasPersonMember(Group* group)
+{
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        if (IsPersonPlayer(ref->GetSource()))
+            return true;
+    }
+
+    return false;
+}
+// GC7: whether this bot leaves dungeon keys to a person (CompanyRules::LeavesKeyToPerson)
+bool LeavesKeys(PlayerbotAI* botAI, Group* group)
+{
+    return CompanyRules::LeavesKeyToPerson(botAI->GetMaster() == botAI->GetBot(), HasOtherGameClientMaster(botAI),
+                                           HasPersonMember(group));
+}
+
 // A dungeon key that a player with a game client in the bot's group can still take.
 bool IsKeyForHuman(uint32 itemId, PlayerbotAI* botAI)
 {
     Player* bot = botAI->GetBot();
     Group* group = bot->GetGroup();
-    if (!group || !bot->GetMap()->IsNonRaidDungeon() || !HasOtherGameClientMaster(botAI) ||
-        !GetLockKeyItems().contains(itemId))
+    if (!group || !bot->GetMap()->IsNonRaidDungeon() || !GetLockKeyItems().contains(itemId) ||
+        !LeavesKeys(botAI, group))
         return false;
 
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
@@ -299,7 +315,7 @@ bool IsKeyForHuman(uint32 itemId, PlayerbotAI* botAI)
 bool LootAction::Execute(Event /*event*/)
 {
     if (AI_VALUE(LootObjectStack*, "available loot")->HasInteraction() || bot->GetLootGUID() ||
-        bot->IsNonMeleeSpellCast(false))
+        bot->IsNonMeleeSpellCast(false, false, true))
         return false;
 
     LootObject lootObject = AI_VALUE(LootObject, "nearest loot");
@@ -309,21 +325,6 @@ bool LootAction::Execute(Event /*event*/)
     context->GetValue<LootObject>("loot target")->Set(lootObject);
     return true;
 }
-
-namespace
-{
-// A member a person plays (a client's player or a self bot), so a free-for-all group's loot is theirs
-bool HasPersonMember(Group* group)
-{
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-    {
-        if (IsPersonPlayer(ref->GetSource()))
-            return true;
-    }
-
-    return false;
-}
-}  // namespace
 
 bool LootAction::isUseful()
 {
@@ -377,6 +378,13 @@ enum ProfessionSpells
 
 bool OpenLootAction::Execute(Event /*event*/) { return TryOpen(false) != LootInteraction::Attempt::Failed; }
 
+// The loot of an emptied corpse is a cast (its skin), which a seated bot does not start (economy EC57)
+static bool LootsByCast(PlayerbotAI* botAI, ObjectGuid target)
+{
+    Creature const* const corpse = botAI->GetCreature(target);
+    return corpse && !corpse->HasFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_LOOTABLE);
+}
+
 struct OpenLootAction::InteractionAdapter
 {
     OpenLootAction& Action;
@@ -419,6 +427,23 @@ struct OpenLootAction::InteractionAdapter
             return true;
         }
 
+        // PlayerbotAI::CastSpell stands a seated bot and fails that call, which would count as a failed attempt
+        if (Bot.IsSitState() && LootsByCast(Action.botAI, Target.guid))
+        {
+            Bot.SetStandState(UNIT_STAND_STATE_STAND);
+            Action.botAI->SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
+            Stack.Trace("prepare", "stand_up");
+            return true;
+        }
+
+        // A moment between two loots (PY6): the held transaction consumes the ticks, no window opens yet
+        if (uint32 const left = Stack.StandLeft(getMSTime()))
+        {
+            Action.botAI->SetNextCheckDelay(left);
+            Stack.Trace("prepare", "stand");
+            return true;
+        }
+
         return false;
     }
 
@@ -445,12 +470,18 @@ LootInteraction::Attempt OpenLootAction::TryOpen(bool encounter)
     if (encounter && bot->IsAlive() && botAI->CanMove() && availableLoot->ConsumeExpiry())
         return LootInteraction::Attempt::Prepared;
 
-    if (availableLoot->IsLootPending() || bot->GetLootGUID() || bot->IsNonMeleeSpellCast(false) ||
+    if (availableLoot->IsLootPending() || bot->GetLootGUID() || bot->IsNonMeleeSpellCast(false, false, true) ||
         (!encounter && bot->IsInCombat()) || !bot->IsAlive() || !botAI->CanMove() || bot->GetTransport() ||
         bot->GetVehicle() || LootInTheAir(bot))
         return LootInteraction::Attempt::Failed;
 
-    InteractionAdapter adapter{*this, *bot, *availableLoot, AI_VALUE(LootObject, "loot target"), encounter};
+    // A meal-seated bot starts no cast that can wait (PT8): the skin waits for the meal's end and is no failed attempt,
+    // which would put the hide off (economy EC57)
+    LootObject const target = AI_VALUE(LootObject, "loot target");
+    if (RestToFullAction::CastKeepsMeal(bot) && LootsByCast(botAI, target.guid))
+        return LootInteraction::Attempt::Failed;
+
+    InteractionAdapter adapter{*this, *bot, *availableLoot, target, encounter};
     return LootInteraction::Execute(adapter);
 }
 
@@ -485,7 +516,13 @@ bool OpenLootAction::RequestLoot(LootObject& lootObject)
             default:
                 if (!botAI->HasSkill(SKILL_SKINNING) || !GatherPassBy::Skins(botAI, lootObject.guid) ||
                     !botAI->CastSpell(SKINNING, creature))
+                {
+                    // EC57: why the loot of an emptied corpse was dropped as dry (the core's cast result, -1: no cast)
+                    LOG_DEBUG("playerbots", "{} skins no {}: cast result {}, stand state {}, corpse emptied {}",
+                              bot->GetName(), creature->GetEntry(), botAI->LastPrepareResult(), bot->getStandState(),
+                              creature->loot.isLooted());
                     return false;
+                }
                 NewRpgDoGatherAction::NoteHarvestCast(botAI, lootObject.guid);  // a creature stop's skin (WR20c)
                 GatherPassBy::NoteTake(botAI, lootObject.guid, true);           // a hide that paid (WR13c)
                 return true;
@@ -657,6 +694,8 @@ bool StoreLootAction::Execute(Event event)
     bool const traced = honestSpace && freeAtResponse < items;
     uint32 const generation = availableLoot->InteractionGeneration();
     bool keyLeft = false;  // a dungeon key stays for a human (IsKeyForHuman)
+    uint32 offered = 0;    // the slots the bot could take
+    uint32 refused = 0;    // of those, the ones it never will: unwanted, or a unique item it already has
     for (uint8 i = 0; i < items; ++i)
     {
         uint32 itemid;
@@ -675,6 +714,7 @@ bool StoreLootAction::Execute(Event event)
         if (lootslot_type != LOOT_SLOT_TYPE_ALLOW_LOOT && lootslot_type != LOOT_SLOT_TYPE_OWNER)
             continue;
 
+        ++offered;
         if (ownItem && loot_type != LOOT_SKINNING && !IsLootAllowed(itemid, botAI))
             LOG_DEBUG("playerbots",
                       "[Loot] {} takes item {} x{} from its own item (loot type {}): the loot strategy "
@@ -683,6 +723,7 @@ bool StoreLootAction::Execute(Event event)
         else if (loot_type != LOOT_SKINNING && !emptyFirst && !IsLootAllowed(itemid, botAI))
         {
             keyLeft = keyLeft || IsKeyForHuman(itemid, botAI);
+            ++refused;
             continue;
         }
 
@@ -721,6 +762,8 @@ bool StoreLootAction::Execute(Event event)
                 }
                 if (leftWorth && *leftWorth != WorldTravel::WORTH_PRICELESS)
                     leftCopper += *leftWorth;
+                if (!leftWorth)
+                    ++refused;  // the store failed for another reason than room
                 continue;
             }
         }
@@ -798,12 +841,14 @@ bool StoreLootAction::Execute(Event event)
     if (leftItem && !alreadyLeft)
         EventLog::Emit(bot, EventLog::EventType::Inventory, "loot_left", leftItem, leftCopper);
 
-    availableLoot->CompleteResponse(guid, gold, autostored, leftItem != 0, keyLeft);
+    bool const nothing = guid.IsGameObject() && offered && refused == offered;
+    availableLoot->CompleteResponse(guid, gold, autostored, leftItem != 0, keyLeft, nothing);
     // The trace's end row: the disposition by CompleteResponse's own predicate (LootInteraction.h), value the stores
     // queued; free_end the free slots after the destroys, before the queued stores run
     if (traced)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "loot_response",
                            leftItem                                              ? "leave"
+                           : nothing && !gold                                    ? "empty"
                            : autostored == 0 && (guid.IsGameObject() || keyLeft) ? "defer"
                                                                                  : "remove",
                            static_cast<float>(autostored),
@@ -890,12 +935,9 @@ void StoreLootAction::HandOffKeyClaim(Creature* creature)
 
     Player* holder = ObjectAccessor::FindPlayer(creature->loot.roundRobinPlayer);
     PlayerbotAI* botAI = holder ? GET_PLAYERBOT_AI(holder) : nullptr;
-    if (!botAI || !HasOtherGameClientMaster(botAI))
-        return;
-
     // Under master loot a white key stays behind the round-robin claim too.
-    Group* group = holder->GetGroup();
-    if (!group || group->GetLootMethod() == FREE_FOR_ALL)
+    Group* group = botAI ? holder->GetGroup() : nullptr;
+    if (!group || !LeavesKeys(botAI, group) || group->GetLootMethod() == FREE_FOR_ALL)
         return;
 
     bool const roundRobin = group->GetLootMethod() == ROUND_ROBIN;
@@ -916,14 +958,14 @@ void StoreLootAction::HandOffKeyClaim(Creature* creature)
 
     Player* newLooter = nullptr;
     Player* master = botAI->GetMaster();
-    if (master->GetGroup() == group && master->IsAtLootRewardDistance(creature) && CanTakeKey(master, keyId))
+    if (master && master->GetGroup() == group && master->IsAtLootRewardDistance(creature) && CanTakeKey(master, keyId))
         newLooter = master;
 
     for (GroupReference* ref = group->GetFirstMember(); ref && !newLooter; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (member && (IsRealPlayer(member) || IsSelfBot(member)) && member->IsAtLootRewardDistance(creature) &&
-            CanTakeKey(member, keyId))
+        if (member && (IsRealPlayer(member) || IsSelfBot(member)) && ReachRule::InReach(holder, member) &&
+            member->IsAtLootRewardDistance(creature) && CanTakeKey(member, keyId))
             newLooter = member;
     }
 

@@ -10,6 +10,7 @@
 #include "GenericSpellActions.h"
 #include "SharedDefines.h"
 #include "Value.h"
+#include "Ward.h"
 
 class PlayerbotAI;
 class Unit;
@@ -30,18 +31,27 @@ class CastRejuvenationAction : public CastHealingSpellAction
 {
 public:
     CastRejuvenationAction(PlayerbotAI* botAI) : CastHealingSpellAction(botAI, "rejuvenation") {}
+
+    bool isUseful() override;
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastRegrowthAction : public CastHealingSpellAction
 {
 public:
     CastRegrowthAction(PlayerbotAI* botAI) : CastHealingSpellAction(botAI, "regrowth") {}
+
+    bool isUseful() override;
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastHealingTouchAction : public CastHealingSpellAction
 {
 public:
     CastHealingTouchAction(PlayerbotAI* botAI) : CastHealingSpellAction(botAI, "healing touch") {}
+
+    bool isUseful() override;
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastRejuvenationOnPartyAction : public HealPartyMemberAction
@@ -142,10 +152,10 @@ public:
     bool Execute(Event event) override;
 };
 
-class CastLifebloomOnMainTankAction : public BuffOnMainTankAction
+class CastLifebloomOnMainTankAction : public BuffOnWardAction
 {
 public:
-    CastLifebloomOnMainTankAction(PlayerbotAI* botAI) : BuffOnMainTankAction(botAI, "lifebloom", true) {}
+    CastLifebloomOnMainTankAction(PlayerbotAI* botAI) : BuffOnWardAction(botAI, "lifebloom", true) {}
 
     bool isUseful() override;
 };
@@ -154,7 +164,6 @@ class CastWrathAction : public CastSpellAction
 {
 public:
     CastWrathAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "wrath") {}
-    bool isUseful() override;
     std::vector<NextAction> getPrerequisites() override;
 };
 
@@ -200,7 +209,6 @@ class CastStarfireAction : public CastSpellAction
 {
 public:
     CastStarfireAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "starfire") {}
-    bool isUseful() override;
     std::vector<NextAction> getPrerequisites() override;
 };
 
@@ -254,6 +262,7 @@ class CastCurePoisonOnPartyAction : public CurePartyMemberAction
 public:
     CastCurePoisonOnPartyAction(PlayerbotAI* botAI) : CurePartyMemberAction(botAI, "cure poison", DISPEL_POISON) {}
 
+    bool isUseful() override;
     std::vector<NextAction> getPrerequisites() override;
 };
 
@@ -271,6 +280,7 @@ public:
     {
     }
 
+    bool isUseful() override;
     std::vector<NextAction> getPrerequisites() override;
     std::vector<NextAction> getAlternatives() override;
 };
@@ -330,6 +340,9 @@ public:
         : HealPartyMemberAction(botAI, "swiftmend", 15.0f, HealingManaEfficiency::MEDIUM)
     {
     }
+
+    // KC.221: a hurt member carrying the bot's Rejuvenation or Regrowth, which Swiftmend consumes
+    Unit* GetTarget() override;
 };
 
 class CastPartyNourishAction : public HealPartyMemberAction
@@ -343,6 +356,7 @@ class CastDruidRemoveCurseOnPartyAction : public CurePartyMemberAction
 public:
     CastDruidRemoveCurseOnPartyAction(PlayerbotAI* botAI) : CurePartyMemberAction(botAI, "remove curse", DISPEL_CURSE) {}
 
+    bool isUseful() override;
     std::vector<NextAction> getPrerequisites() override;
 };
 
@@ -426,16 +440,11 @@ public:
     }
 };
 
-class EclipseSolarProcTimeValue : public ManualSetValue<time_t>
+// KC.225: the last Eclipse aura seen on the bot (its spell id, 0 before the first), written by EclipseTurnTrigger
+class LastEclipseValue : public ManualSetValue<uint32>
 {
 public:
-    EclipseSolarProcTimeValue(PlayerbotAI* botAI) : ManualSetValue<time_t>(botAI, 0) {}
-};
-
-class EclipseLunarProcTimeValue : public ManualSetValue<time_t>
-{
-public:
-    EclipseLunarProcTimeValue(PlayerbotAI* botAI) : ManualSetValue<time_t>(botAI, 0) {}
+    LastEclipseValue(PlayerbotAI* botAI) : ManualSetValue<uint32>(botAI, 0, "last eclipse") {}
 };
 
 #endif

@@ -10,6 +10,7 @@
 #include <array>
 #include <cstdlib>
 #include <map>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <string>
@@ -21,6 +22,7 @@
 #include "BotStores.h"
 #include "CharacterCache.h"
 #include "Chat.h"
+#include "GlyphReader.h"
 #include "LabCopies.h"
 #include "LoadoutRules.h"
 #include "LoadoutStore.h"
@@ -34,7 +36,7 @@
 #include "PlayerbotFactory.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
-#include "WorldPacket.h"
+#include "Upkeep.h"
 
 namespace Loadout
 {
@@ -63,29 +65,6 @@ struct Groups
     Group group[GROUPS];
 };
 
-// Each group's glyphs as the client gets them: the talent info packet holds every group's six glyph slots
-void ReadGlyphs(Player* bot, Groups& groups)
-{
-    WorldPacket data(SMSG_TALENTS_INFO, 128);
-    bot->BuildPlayerTalentsInfoData(&data);
-    data.read<uint32>();  // free points
-    uint8 const count = data.read<uint8>();
-    data.read<uint8>();  // active group
-    for (uint8 g = 0; g < count && g < GROUPS; ++g)
-    {
-        uint8 const talents = data.read<uint8>();
-        for (uint8 i = 0; i < talents; ++i)
-        {
-            data.read<uint32>();
-            data.read<uint8>();
-        }
-        uint8 const slots = data.read<uint8>();
-        for (uint8 i = 0; i < slots; ++i)
-            if (data.read<uint16>())
-                ++groups.group[g].glyphs;
-    }
-}
-
 Groups Read(Player* bot)
 {
     Groups groups;
@@ -105,7 +84,10 @@ Groups Read(Player* bot)
             if (group.points[tab] && (group.tree < 0 || group.points[tab] > group.points[group.tree]))
                 group.tree = int32(tab);
     }
-    ReadGlyphs(bot, groups);
+    std::vector<GlyphRules::Slots> const glyphs = GlyphReader::SlotsOf(bot);
+    for (size_t g = 0; g < GROUPS && g < glyphs.size(); ++g)
+        groups.group[g].glyphs = uint32(
+            std::count_if(glyphs[g].begin(), glyphs[g].end(), [](GlyphRules::Slot const& slot) { return slot.glyph; }));
     return groups;
 }
 
@@ -138,7 +120,36 @@ void Show(ChatHandler* handler, Player* bot)
                              GroupText(cls, groups.group[0]), GroupText(cls, groups.group[1]), groups.pvpSpecNo);
 }
 
-void Check(ChatHandler* handler, Player* bot, uint32 wantLevel)
+// glyphs <bot>: what the groups lack is worked out now (GlyphReader::Refresh), then each group's slots and the places
+void Glyphs(ChatHandler* handler, Player* bot)
+{
+    GlyphReader::Refresh(bot);
+    std::vector<GlyphRules::Slots> const slots = GlyphReader::SlotsOf(bot);
+    std::shared_ptr<GlyphReader::Missing const> const missing = GlyphReader::MissingOf(bot->GetGUID().GetCounter());
+    std::ostringstream out;
+    out << "LOADOUT glyphs " << bot->GetName() << ": level=" << uint32(bot->GetLevel())
+        << " active=" << uint32(bot->GetActiveSpec());
+    for (size_t g = 0; g < GROUPS && g < slots.size(); ++g)
+    {
+        out << " g" << g + 1 << "=";
+        for (size_t slot = 0; slot < slots[g].size(); ++slot)
+            out << (slot ? "," : "") << slots[g][slot].glyph;
+        out << " lacks=";
+        bool any = false;
+        if (missing)
+            for (GlyphRules::Place const& place : (*missing)[g])
+            {
+                out << (any ? "," : "") << uint32(place.slot) << ":" << place.glyph.item;
+                any = true;
+            }
+        out << (any ? "" : "none");
+    }
+    handler->SendSysMessage(out.str());
+}
+
+// check <bot> [<level>] [noglyphs]: noglyphs: no group holds a glyph (a bot that keeps its possessions and has bought
+// none, after its setup or a swap)
+void Check(ChatHandler* handler, Player* bot, uint32 wantLevel, bool noGlyphs)
 {
     uint32 const cls = bot->getClass();
     uint32 const level = bot->GetLevel();
@@ -178,11 +189,23 @@ void Check(ChatHandler* handler, Player* bot, uint32 wantLevel)
                 faults.push_back(why);
         }
     }
-    // WLO3: both groups without glyphs at the level is the glyph pick's gap (no glyph of the class and spec at it)
-    if (level >= GLYPH_LEVEL && groups.count == GROUPS && !groups.group[1].glyphs && groups.group[0].glyphs)
-        faults.push_back("group 2 has no glyphs");
-    else if (level >= GLYPH_LEVEL && groups.count == GROUPS && !groups.group[1].glyphs)
-        gaps.push_back("no group has glyphs");
+    if (noGlyphs)
+    {
+        for (uint8 g = 0; g < GROUPS; ++g)
+            if (groups.group[g].glyphs)
+                faults.push_back("group " + std::to_string(g + 1) + " has " + std::to_string(groups.group[g].glyphs) +
+                                 " glyphs");
+    }
+    // WLO3: a bot that is granted glyphs has them in both groups; none in either at the level is the glyph pick's gap
+    // (no glyph of the class and spec at it). A bot that keeps its possessions has the ones it bought
+    else if (level >= GLYPH_LEVEL && groups.count == GROUPS && !groups.group[1].glyphs &&
+             Upkeep::Granted(bot, UpkeepKind::Glyph))
+    {
+        if (groups.group[0].glyphs)
+            faults.push_back("group 2 has no glyphs");
+        else
+            gaps.push_back("no group has glyphs");
+    }
     std::ostringstream out;
     out << "LOADOUT check " << bot->GetName() << ": " << (!faults.empty() ? "error" : (gaps.empty() ? "ok" : "gap"))
         << ", level " << level << " count " << uint32(groups.count) << " points " << groups.budget << " g1 "
@@ -870,7 +893,8 @@ bool DeleteOffline(ChatHandler* handler, std::string const& name)
 void Usage(ChatHandler* handler)
 {
     handler->SendErrorMessage(
-        "Usage: playerbots loadout show <bot> | check <bot> [<level>] | rank <bot> | reset <bot> [<g1> <g2>] | stamp "
+        "Usage: playerbots loadout show <bot> | check <bot> [<level>] [noglyphs] | glyphs <bot> | rank <bot> | "
+        "reset <bot> [<g1> <g2>] | stamp "
         "<bot> <1|2> cap <n> | pvpspec <bot> <n>|other | swap <bot> pvp|pve | display <bot> on|off | context <bot> "
         "[prep] | login <bot> | "
         "items <bot> [<slot>] | plan <bot> | trip <bot> home [pve]|entered [some]|back|again|granted | store|restore "
@@ -916,7 +940,9 @@ bool HandleCommand(ChatHandler* handler, char const* args)
     if (verb == "show")
         Show(handler, bot);
     else if (verb == "check")
-        Check(handler, bot, wantLevel);
+        Check(handler, bot, wantLevel, std::find(rest.begin(), rest.end(), "noglyphs") != rest.end());
+    else if (verb == "glyphs")
+        Glyphs(handler, bot);
     else if (verb == "rank")
         Rank(handler, bot);
     else if (verb == "reset")

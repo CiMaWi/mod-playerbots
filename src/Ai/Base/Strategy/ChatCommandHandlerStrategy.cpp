@@ -35,11 +35,18 @@ void ChatCommandHandlerStrategy::InitTriggers(std::vector<TriggerNode*>& trigger
     triggers.push_back(new TriggerNode("add all loot",
         { NextAction("add all loot", relevance),
         NextAction("loot", relevance) }));
+    triggers.push_back(new TriggerNode("loot all",
+        { NextAction("add all loot", relevance),
+        NextAction("loot", relevance) }));
     triggers.push_back(new TriggerNode("u", { NextAction("use", relevance) }));
+    triggers.push_back(new TriggerNode("use", { NextAction("use", relevance) }));
     triggers.push_back(new TriggerNode("c", { NextAction("item count", relevance) }));
+    triggers.push_back(new TriggerNode("inventory", { NextAction("item count", relevance) }));
     triggers.push_back(new TriggerNode("items", { NextAction("item count", relevance) }));
     triggers.push_back(new TriggerNode("inv", { NextAction("item count", relevance) }));
     triggers.push_back(new TriggerNode("e", { NextAction("equip", relevance) }));
+    triggers.push_back(new TriggerNode("equip", { NextAction("equip", relevance) }));
+    triggers.push_back(new TriggerNode("gbank", { NextAction("gb", relevance) }));
     triggers.push_back(new TriggerNode("ue", { NextAction("unequip", relevance) }));
     triggers.push_back(new TriggerNode("t", { NextAction("trade", relevance) }));
     triggers.push_back(new TriggerNode("nt", { NextAction("trade", relevance) }));

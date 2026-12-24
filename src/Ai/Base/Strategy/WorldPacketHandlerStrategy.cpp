@@ -45,6 +45,8 @@ void WorldPacketHandlerStrategy::InitTriggers(std::vector<TriggerNode*>& trigger
                                                                                 NextAction("equip upgrades packet action", relevance) }));
     triggers.push_back(new TriggerNode("item push result", { NextAction("quest item push result", relevance) }));
     triggers.push_back(new TriggerNode("loot roll won", { NextAction("equip upgrades packet action", relevance) }));
+    // GC7: a ready check is answered when it is opened, not only when it ends
+    triggers.push_back(new TriggerNode("ready check", { NextAction("ready check", relevance) }));
     triggers.push_back(new TriggerNode("ready check finished", { NextAction("ready check finished", relevance) }));
     // triggers.push_back(new TriggerNode("often", { NextAction("security check", relevance) }));
     triggers.push_back(new TriggerNode("guild invite", { NextAction("guild accept", relevance) }));

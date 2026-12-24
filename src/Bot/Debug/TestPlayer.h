@@ -61,6 +61,10 @@ public:
     static bool HandleWhisperCommand(ChatHandler* handler, char const* args);
     // Sends party chat through the chat opcode handler so the normal group chat hooks run
     static bool HandlePartyCommand(ChatHandler* handler, char const* args);
+    // Guild chat, and a line on a channel the test player is on ("<channel name>: <text>"), the same way
+    static bool HandleGuildChatCommand(ChatHandler* handler, char const* args);
+    static bool HandleBattlegroundChatCommand(ChatHandler* handler, char const* args);
+    static bool HandleChannelCommand(ChatHandler* handler, char const* args);
     // Groups a character with the test player as the leader (as an accepted invite), or "none" leaves the group
     static bool HandleGroupCommand(ChatHandler* handler, char const* args);
     // Invites a character as a client would (CMSG_GROUP_INVITE through the test player's session): the character's
@@ -94,17 +98,29 @@ public:
     static bool HandleQuestCommand(ChatHandler* handler, char const* args);
     static bool HandleAcceptCommand(ChatHandler* handler, char const* args);
     static bool HandleAttackCommand(ChatHandler* handler, char const* args);
-    // Queues a 2v2 arena (rated: in a 2v2 team with the character, founded if missing) grouped with a character;
-    // "leave" leaves the queue. The test player accepts every battleground invite
+    // Groups-3 GC7, the game's own buttons as a client presses them: `share [as=<test player>] <quest id>` is
+    // CMSG_PUSHQUESTTOPARTY; `trade [as=<test player>] <bot>` asks a bot to trade (CMSG_INITIATE_TRADE), and once the
+    // bot has opened the window `trade [as=<test player>] offer <copper>` sets that money and accepts
+    static bool HandleShareCommand(ChatHandler* handler, char const* args);
+    static bool HandleTradeCommand(ChatHandler* handler, char const* args);
+    // Queues an arena grouped with one, two or four characters, comma-separated: 2v2, 3v3, 5v5 (rated: in a team of
+    // that size with them, founded if missing); "leave" leaves the queue. The test player accepts every battleground
+    // invite
     static bool HandleArenaQueueCommand(ChatHandler* handler, char const* args);
+    static bool HandleBattlegroundQueueCommand(ChatHandler* handler, char const* args);
+    // .playerbots testplayer charter [as=<test player>] <bot> guild|arena [check] (guilds WGU1c): the person's charter
+    // offered to a bot through the test player's session. The charter is put into the core's store without the vendor
+    // (a guild or a 2v2 one; the bot's answer is what is tested); "check" answers a FIXTURE check row: signed or not
+    static bool HandleCharterCommand(ChatHandler* handler, char const* args);
     // Opens a ready check as the leader of the test player's group, or of the named character's group (an empty
     // MSG_RAID_READY_CHECK through the leader's opcode handler)
     static bool HandleReadyCheckCommand(ChatHandler* handler, char const* args);
     // "READYANSWER <character>: <n> x ready|not ready" (n answers, the last one's state) or "none": the character's
     // answers to ready checks opened here
     static bool HandleReadyAnswerCommand(ChatHandler* handler, char const* args);
-    // Any thread: a packet sent to a player: a ready check answer, kept when that player opened a check here, or a
-    // chat line, a `Heard` row when it is a bot's line to a test player
+    // Any thread: a packet sent to a player: a ready check answer (kept when that player opened a check here; a bot's
+    // answer to a test player also writes a `Heard` row, src ready, GC7), or a chat line, a `Heard` row when it is a
+    // bot's line to a test player
     void OnPacketSent(ObjectGuid receiver, WorldPacket const& packet);
     // Any thread: a quest progress notice (kill, item or complete) sent to a player that is no bot
     void CountQuestPacket(uint16 opcode);
@@ -119,6 +135,9 @@ private:
         void Status(ChatHandler* handler);
         bool Whisper(ChatHandler* handler, std::string const& target, std::string const& text);
         bool Party(ChatHandler* handler, std::string const& text);
+        bool GuildChat(ChatHandler* handler, std::string const& text);
+        bool BattlegroundChat(ChatHandler* handler, std::string const& text);
+        bool ChannelChat(ChatHandler* handler, std::string const& channel, std::string const& text);
         bool GroupWith(ChatHandler* handler, std::string const& target);
         bool Invite(ChatHandler* handler, std::string const& target);
         bool Leave(ChatHandler* handler);
@@ -131,7 +150,12 @@ private:
         bool Walk(ChatHandler* handler, std::string const& where);
         bool TakeQuest(ChatHandler* handler, uint32 questId);
         bool Attack(ChatHandler* handler, std::string const& target);
-        bool ArenaQueue(ChatHandler* handler, std::string const& partnerName, bool rated);
+        bool Share(ChatHandler* handler, uint32 questId);
+        bool Trade(ChatHandler* handler, std::string const& botName);
+        bool TradeOffer(ChatHandler* handler, uint32 copper);
+        bool ArenaQueue(ChatHandler* handler, std::string const& partnerNames, bool rated);
+        bool BattlegroundQueue(ChatHandler* handler, uint32 type);
+        bool Charter(ChatHandler* handler, std::string const& botName, uint8 type, bool check);
         bool OpenReadyCheck(ChatHandler* handler, std::string const& target);
         void Update(uint32 diff);
         void Reset();
@@ -184,6 +208,7 @@ private:
     Character* Find(std::string const& name) const;
     void ClearReadyChecks();
     void OnChatSent(ObjectGuid receiver, WorldPacket const& packet);
+    void OnReadyAnswer(ObjectGuid receiver, ObjectGuid member, uint8 state);
 
     static std::vector<TestPlayerWaypoint> const* FindRoute(std::string const& name);
     static std::string RouteNames();

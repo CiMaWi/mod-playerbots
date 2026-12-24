@@ -21,6 +21,7 @@ namespace EngineRules
 // Tuning values (CF.68)
 constexpr std::uint32_t ASK_MS = 1000;              // the regular ask while the core's flag or the engine is on
 constexpr std::uint32_t UNFIGHTABLE_MS = 5000;      // a lasting refusal among the attackers: leave after this
+constexpr std::uint32_t UNFIGHTABLE_GAP_MS = 2000;  // attackers gone for less than this do not restart T
 constexpr std::uint32_t PASSING_MS = 60000;         // only passing refusals: leave after this all the same
 constexpr std::uint32_t VICTIM_MS = 30000;          // a victim whose health has not fallen this long is dropped
 constexpr std::uint64_t DROP_MARK_MS = 300000;      // a dropped unit is refused this long from its drop (CF.76)
@@ -39,8 +40,8 @@ enum class Refusal : std::uint8_t
     Immune,        // immune to all damage
     Untargetable,  // not selectable or not attackable by flag
     Unseen,        // not visible to the bot
-    Unreachable,   // its reach mark names its victim, the bot or a unit it owns (CF.101): the core ends it by its clock
     // lasting
+    Unreachable,  // its reach mark names its victim, the bot or a unit it owns (CF.101): no attack at it lands (KD.1)
     Unavailable,  // gone, dead or a ghost (IsUnavailableCombatTarget)
     NoAi,
     OtherMap,
@@ -62,7 +63,7 @@ enum class Refusal : std::uint8_t
 constexpr bool IsPassing(Refusal refusal)
 {
     return refusal == Refusal::Cc || refusal == Refusal::Immune || refusal == Refusal::Untargetable ||
-           refusal == Refusal::Unseen || refusal == Refusal::Unreachable;
+           refusal == Refusal::Unseen;
 }
 
 constexpr bool IsLasting(Refusal refusal) { return refusal != Refusal::None && !IsPassing(refusal); }
@@ -136,7 +137,8 @@ constexpr Refusal Judge(Refusal predicate, bool reachesVictim, bool validAttack,
     return Refusal::None;
 }
 
-// The units a bot dropped (step 6), each refused from its drop until DROP_MARK_MS after it (CF.76): only time ends a
+// The units a bot dropped (step 6), each refused from its drop until DROP_MARK_MS after it (CF.76), and those another
+// module has it leave alone for a while (CombatTarget::LeaveAlone): time ends a
 // mark, not the fight's end, a death or a reset. Raw GUIDs with their end, no pointers, on the game-time clock Next
 // uses. A drop prunes the expired marks; the predicate asks Empty first, as it runs per candidate unit
 class DropMarks
@@ -145,13 +147,25 @@ public:
     bool Empty() const { return marks.empty(); }
     std::size_t Size() const { return marks.size(); }
 
-    // guid dropped at nowMs: its mark from now (a unit dropped again starts anew); the expired ones go
-    void Add(std::uint64_t guid, std::uint64_t nowMs)
+    // guid dropped at nowMs: its mark from now for lastMs (a unit dropped again starts anew, one with a later end keeps
+    // it); the expired ones go
+    void Add(std::uint64_t guid, std::uint64_t nowMs, std::uint64_t lastMs = DROP_MARK_MS)
     {
+        std::uint64_t endMs = nowMs + lastMs;
+        for (Mark const& mark : marks)
+            if (mark.guid == guid)
+                endMs = std::max(endMs, mark.endMs);
         marks.erase(std::remove_if(marks.begin(), marks.end(), [guid, nowMs](Mark const& mark)
                                    { return mark.guid == guid || mark.endMs <= nowMs; }),
                     marks.end());
-        marks.push_back({guid, nowMs + DROP_MARK_MS});
+        marks.push_back({guid, endMs});
+    }
+
+    // The unit's mark ends now
+    void End(std::uint64_t guid)
+    {
+        marks.erase(std::remove_if(marks.begin(), marks.end(), [guid](Mark const& mark) { return mark.guid == guid; }),
+                    marks.end());
     }
 
     bool Holds(std::uint64_t guid, std::uint64_t nowMs) const
@@ -172,8 +186,9 @@ private:
 };
 
 // A unit under a control (CF.88): breakable, the core's damage test (Unit::HasBreakableByDamageCrowdControlAura: the
-// take-damage interrupt flag on a confuse, fear, stun, root or transform aura; one under a damage cap fails it);
-// banished, UNIT_STATE_ISOLATED. A unit free of both is free: the attackers scan folds one bit over its units
+// take-damage interrupt flag on a confuse, fear, stun, root or transform aura; one under a damage cap fails it;
+// Hex is read apart, CombatTarget::BreakableAura); banished, UNIT_STATE_ISOLATED. A unit free of both is free: the
+// attackers scan folds one bit over its units
 constexpr bool FreeOfControl(bool breakable, bool banished) { return !breakable && !banished; }
 
 // The control clause of the predicate (CF.88, I-C8): banish always, as it cannot be damaged; a control damage breaks
@@ -275,6 +290,7 @@ struct Facts
     Cast cast;
     bool victim = false;              // the bot has a measured unit (Measured: its victim or the engine's target)
     bool victimCreature = false;      // a creature
+    bool victimMarked = false;        // a creature that evades every attack now (its reach mark or its evade state)
     std::uint32_t victimStillMs = 0;  // since the measured unit's pick or its health's last fall
 };
 
@@ -283,10 +299,11 @@ struct Memory
 {
     bool unfightable = false;  // attackers, none fightable, since unfightableSinceMs (T)
     std::uint64_t unfightableSinceMs = 0;
-    bool waitWritten = false;      // the wait row of this T
-    bool leaveWritten = false;     // the leave row of this T
-    std::uint64_t nextTakeMs = 0;  // a leave is taken again no sooner than this
-    bool stuck = false;            // the cast has been preparing with no time left since stuckSinceMs
+    std::uint64_t unfightableSeenMs = 0;  // the last ask with such attackers
+    bool waitWritten = false;             // the wait row of this T
+    bool leaveWritten = false;            // the leave row of this T
+    std::uint64_t nextTakeMs = 0;         // a leave is taken again no sooner than this
+    bool stuck = false;                   // the cast has been preparing with no time left since stuckSinceMs
     std::uint64_t stuckSinceMs = 0;
     Held lastHold = Held::None;  // the hold of the last held row
     bool heldFlag = false;       // the core's flag at the last held ask
@@ -370,10 +387,11 @@ inline bool AnyFightable(Facts const& facts)
     return Nearest(facts, [](Refusal refusal) { return refusal == Refusal::None; }) != NO_UNIT;
 }
 
-// A fight in progress (I4): the engine in combat and its victim's health fell within VICTIM_MS of its pick or last fall
+// A fight in progress (I4): the engine in combat and its victim's health fell within VICTIM_MS of its pick or last
+// fall. A victim that evades every attack is none (KD.1): its health cannot fall
 inline bool FightInProgress(Facts const& facts)
 {
-    return facts.engineInCombat && facts.victim && facts.victimStillMs < VICTIM_MS;
+    return facts.engineInCombat && facts.victim && !facts.victimMarked && facts.victimStillMs < VICTIM_MS;
 }
 
 // Step 5's leave condition, in one place: a lasting refusal among the attackers from T + UNFIGHTABLE_MS, whatever
@@ -402,6 +420,9 @@ inline Decision Next(Facts const& facts, Memory& memory, std::uint64_t nowMs)
     if (memory.stuck && nowMs - memory.stuckSinceMs >= STUCK_CAST_MS)
     {
         memory.stuck = false;
+        // This ask returns before step 5: it is no gap in T
+        if (!facts.attackers.empty() && nowMs - memory.unfightableSeenMs < UNFIGHTABLE_GAP_MS)
+            memory.unfightableSeenMs = nowMs;
         decision.step = Step::StuckCast;
         decision.act = Act::Interrupt;
         decision.row = true;
@@ -448,7 +469,7 @@ inline Decision Next(Facts const& facts, Memory& memory, std::uint64_t nowMs)
 
     // Step 4: a fightable attacker and the engine not in combat: the nearest fightable one
     bool const unfightable = !facts.attackers.empty() && !fightable;
-    if (!unfightable)
+    if (fightable)
         memory.unfightable = false;
     if (fightable && !facts.engineInCombat)
     {
@@ -459,10 +480,12 @@ inline Decision Next(Facts const& facts, Memory& memory, std::uint64_t nowMs)
         return decision;
     }
 
-    // Step 5: attackers, none fightable since T: wait while every refusal is passing, else leave
+    // Step 5: attackers, none fightable since T: wait while every refusal is passing, else leave. T outlasts a short
+    // gap: the core's clock ends an unreachable creature's reference 5 s after the last act, and it attacks again
+    // (KD.1)
     if (unfightable)
     {
-        if (!memory.unfightable)
+        if (!memory.unfightable || nowMs - memory.unfightableSeenMs >= UNFIGHTABLE_GAP_MS)
         {
             memory.unfightable = true;
             memory.unfightableSinceMs = nowMs;
@@ -470,6 +493,7 @@ inline Decision Next(Facts const& facts, Memory& memory, std::uint64_t nowMs)
             memory.leaveWritten = false;
             memory.nextTakeMs = 0;
         }
+        memory.unfightableSeenMs = nowMs;
         std::uint64_t const sinceT = nowMs - memory.unfightableSinceMs;
         decision.step = Step::NoneFightable;
         decision.valueMs = sinceT;

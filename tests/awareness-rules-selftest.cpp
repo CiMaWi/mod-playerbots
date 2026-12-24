@@ -41,6 +41,7 @@
 #include "DangerRules.h"
 #include "DeathEdgeRules.h"
 #include "DeathRowRules.h"
+#include "FightLinkRules.h"
 #include "FlightGateRules.h"
 #include "GearLevelRules.h"
 #include "RouteRules.h"
@@ -101,7 +102,7 @@ bool AllWordsDistinct()
 }
 
 template <typename Enum, typename Field>
-bool AllStored(Field Seen::* field)
+bool AllStored(Field Seen::*field)
 {
     for (int i = 0; i < static_cast<int>(Enum::Count); ++i)
     {
@@ -428,6 +429,76 @@ void Shuffle(std::vector<Item>& items, Generator& generator)
 {
     for (std::size_t i = items.size(); i > 1; --i)
         std::swap(items[i - 1], items[generator.Next() % i]);
+}
+
+// VW1: whom a unit fights. The old rule was the victim alone
+void TestFightLink()
+{
+    using FightLinkRules::FightsWhom;
+    using FightLinkRules::LinkFacts;
+    constexpr std::uint64_t FOE = 31;
+    constexpr std::uint64_t OTHER = 32;
+    // A player in combat; every case changes what it is about
+    auto const player = [](std::uint64_t victim, std::uint64_t castsAt, std::uint64_t selected, bool reference)
+    { return LinkFacts{true, true, victim, castsAt, selected, true, reference}; };
+
+    Check(FightsWhom(player(0, 0, FOE, true)) == FOE,
+          "link: a caster between two casts, in PvP combat with its target");
+    LinkFacts first = player(0, FOE, 0, false);
+    first.inCombat = false;
+    Check(FightsWhom(first) == FOE, "link: a caster in its first cast, not in combat yet and nobody selected");
+    Check(FightsWhom(player(OTHER, FOE, 0, false)) == FOE, "link: the cast goes before a stale victim");
+    Check(FightsWhom(player(OTHER, 0, FOE, true)) == FOE, "link: the selection goes before a stale victim");
+    Check(FightsWhom(player(0, FOE, OTHER, true)) == FOE, "link: the cast goes before the selection");
+    Check(FightsWhom(player(0, 0, FOE, false)) == 0, "link: a bystander who only selects");
+    // An enemy who swings or casts at a creature with the bot selected: the cast at a creature is no castsAt
+    Check(FightsWhom(player(OTHER, 0, FOE, false)) == OTHER, "link: busy with a creature, the bot selected");
+    LinkFacts calm = player(0, 0, FOE, true);
+    calm.inCombat = false;
+    Check(FightsWhom(calm) == 0, "link: out of combat a selection is none");
+    LinkFacts healer = player(OTHER, 0, FOE, true);
+    healer.selectedIsFoe = false;
+    Check(FightsWhom(healer) == OTHER, "link: a friend selected leaves the victim");
+    healer.victim = 0;
+    Check(FightsWhom(healer) == 0, "link: a healer who only heals is not linked");
+
+    // A pet and a creature go by their victim on every input
+    bool same = true;
+    for (std::uint32_t bits = 0; bits < 64; ++bits)
+    {
+        LinkFacts const facts{false,
+                              (bits & 1) != 0,
+                              (bits & 2) ? OTHER : 0,
+                              (bits & 4) ? FOE : 0,
+                              (bits & 8) ? FOE : 0,
+                              (bits & 16) != 0,
+                              (bits & 32) != 0};
+        same = same && FightsWhom(facts) == facts.victim;
+    }
+    Check(same, "link: a creature and a pet as before");
+
+    // World PvP's question keeps its meaning: the victim or the selection, whichever
+    using FightLinkRules::Threatens;
+    Check(Threatens(true, OTHER, BOT, 0), "threatens: swings at the bot while selecting another");
+    Check(Threatens(false, BOT, BOT, 0) && Threatens(false, 77, BOT, 77), "threatens: the bot or its pet selected");
+    bool meaning = true;
+    for (bool const strikes : {false, true})
+        for (std::uint64_t const selected : {std::uint64_t{0}, std::uint64_t{BOT}, std::uint64_t{77}, OTHER})
+            for (std::uint64_t const pet : {std::uint64_t{0}, std::uint64_t{77}})
+                meaning = meaning && Threatens(strikes, selected, BOT, pet) ==
+                                         (strikes || selected == BOT || (pet == 77 && selected == 77));
+    Check(meaning, "threatens: the old rule on every input");
+    Check(!Threatens(false, OTHER, BOT, 77) && !Threatens(false, 0, BOT, 0),
+          "threatens: no pet is not selected by none");
+
+    // Two casters without a victim close one fight for whoever of the two is asked, and a third beside them joins it
+    std::uint64_t const mage = FightsWhom(player(0, 0, BOT, true));
+    std::uint64_t const own = FightsWhom(player(0, 0, 21, true));
+    Picture picture = Build({Unit(21, Side::Enemy, mage), Unit(11, Side::Ally, FightsWhom(player(0, 21, 0, false))),
+                             Unit(22, Side::Enemy, FightsWhom(player(0, 0, BOT, false)))},
+                            own);
+    Check(SidesAre(picture, BOT, {11}, {21}) && SidesAre(picture, 21, {}, {11, BOT}) && InNoList(picture, 22),
+          "link: a fight of casters has both its sides");
 }
 
 // Case 2, the lists: only a fighting unit's link is a fight, and a dead unit is in no list
@@ -1767,11 +1838,13 @@ void TestPointFixed()
     SetRouteAhead(paused, nodeX, nodeY, 4, 0.0f);
     Check(paused.aheadCount == 0, "route: no yards, no route");
 
-    // Not counted: an ally, a player, a pet, the side neither, a dead creature
+    // Not counted: an ally, a player the bot does not keep away from (it has no reach), a pet, the side neither, a dead
+    // creature
     Seen ally = idle;
     ally.side = Side::Ally;
     Seen player = idle;
     player.type = UnitType::Player;
+    player.reachYards = 0.0f;
     Seen pet = idle;
     pet.type = UnitType::Pet;
     Seen neither = idle;
@@ -1996,6 +2069,7 @@ void TestPointGenerated()
                 break;
             case 2:
                 unit.type = UnitType::Player;
+                unit.reachYards = 0.0f;
                 break;
             case 3:
                 unit.type = UnitType::Pet;
@@ -2685,9 +2759,21 @@ void TestDeadFixed()
     facts.deathsInRow = ROW_HEALER_AT + 4;
     facts.ownedByPlayer = true;
     Check(Is(facts, DeadAct::Rise, DeadReason::Clear), "dead 3: a player's bot is not sent by the row");
+    // GC6 (GR.24): a living leader at the body sends no ghost to the healer by the row or the deadly ground
     facts = QuietGhost();
-    facts.playerHold = PlayerHold::Healer;
-    Check(Is(facts, DeadAct::WalkGrave, DeadReason::CorpseCamped), "dead 3: world PvP sends it to the healer");
+    facts.deathsInRow = ROW_HEALER_AT;
+    facts.leaderAtCorpse = true;
+    facts.atLeader = true;
+    Check(Is(facts, DeadAct::Rise, DeadReason::Leader),
+          "dead 3: the third death with the leader at the body: run back");
+    facts.deathsInRow = ROW_DEADLY_AT;
+    facts.corpseGround = Ground::Deadly;
+    Check(Is(facts, DeadAct::Rise, DeadReason::Leader), "dead 3: deadly ground with the leader at the body: run back");
+    facts.leaderAtCorpse = false;
+    Check(Is(facts, DeadAct::WalkGrave, DeadReason::DeadlyGround), "dead 3: deadly ground without it: the healer");
+    facts.deathsInRow = ROW_HEALER_AT;
+    Check(Is(facts, DeadAct::WalkGrave, DeadReason::CorpseRunsExhausted),
+          "dead 3: the third death without the leader: the healer");
     facts = QuietGhost();
     facts.corpseWalkFailed = true;
     Check(Is(facts, DeadAct::WalkGrave, DeadReason::NoPath), "dead 3: the walk could not start");
@@ -2708,11 +2794,6 @@ void TestDeadFixed()
     facts.graveKnown = false;
     Check(Is(facts, DeadAct::WaitGrave, DeadReason::NoGrave), "dead 3: no grave known: wait for the bound");
 
-    // Line 4
-    facts = QuietGhost();
-    facts.playerHold = PlayerHold::Wait;
-    Check(Is(facts, DeadAct::Wait, DeadReason::Player), "dead 4: an enemy player at the corpse: wait");
-
     // Line 5: the leader
     facts = QuietGhost();
     facts.leaderAtCorpse = true;
@@ -2732,6 +2813,16 @@ void TestDeadFixed()
     facts.reclaimHere = true;
     facts.leaderDown = true;
     Check(Is(facts, DeadAct::Wait, DeadReason::LeaderDown), "dead 5: the real leader lies dead near: wait");
+    facts.leaderDown = false;
+    facts.best.playerReaches = true;
+    facts.own = OneTakeable();
+    Check(!Is(facts, DeadAct::Rise, DeadReason::Leader) && NextOfDead(facts).reason != DeadReason::Leader,
+          "dead 5 (WP61): no rise beside the leader where a player it keeps away from reaches");
+    facts.corpseYards = GHOST_LOOK_YARDS + 1.0f;
+    facts.best = SafePoint{};
+    facts.reclaimHere = false;
+    facts.atBest = false;
+    Check(Is(facts, DeadAct::WalkPoint, DeadReason::Leader), "dead 5 (WP61): too far to see one, it walks there");
 
     // Line 6
     facts = QuietGhost();
@@ -2869,11 +2960,8 @@ void TestDeadFixed()
           "dead 8: unseen after the wait: walk to the corpse");
     facts = QuietGhost();
     facts.deathsInRow = ROW_HEALER_AT;
-    facts.playerHold = PlayerHold::Healer;
     facts.corpseWalkFailed = true;
-    Check(Is(facts, DeadAct::WalkGrave, DeadReason::CorpseRunsExhausted), "dead 3: the row's word before the hold's");
-    facts.deathsInRow = 1;
-    Check(Is(facts, DeadAct::WalkGrave, DeadReason::CorpseCamped), "dead 3: the hold's word before the walk's");
+    Check(Is(facts, DeadAct::WalkGrave, DeadReason::CorpseRunsExhausted), "dead 3: the row's word before the walk's");
     facts = QuietGhost();
     facts.ownedByPlayer = true;
     facts.corpseWalkFailed = true;
@@ -2913,15 +3001,12 @@ void TestDeadFixed()
     Check(Is(facts, DeadAct::Rise, DeadReason::Clear), "dead 3 danger: the third death rises at a clear corpse");
     facts.healerChosen = true;
     Check(Is(facts, DeadAct::Rise, DeadReason::Clear), "dead 3 danger: the healer once chosen holds no longer");
-    facts.playerHold = PlayerHold::Healer;
-    Check(Is(facts, DeadAct::Wait, DeadReason::Player), "dead 3 danger: world PvP's hold for the healer waits");
-    facts.playerHold = PlayerHold::None;
     facts.corpseWalkFailed = true;
     Check(Is(facts, DeadAct::Wait, DeadReason::NoPath), "dead 3 danger: a walk that cannot start waits where it is");
     facts.graveWithoutHealer = true;
     Check(Is(facts, DeadAct::WaitGrave, DeadReason::NoHealer), "dead 3 both closures: AW30b's wait at the grave");
     // AW50: no way left. The same walk that cannot start beyond GHOST_LOOK_YARDS takes the bound's steps (no_way), and
-    // keeps them for the death; a player's bot and an enemy player's hold for the healer wait as built. Addendum 3: out
+    // keeps them for the death; a player's bot waits as built. Addendum 3: out
     // of the reclaim's reach, so also within GHOST_LOOK_YARDS; within the reach the wait as built
     facts.graveWithoutHealer = false;
     facts.corpseYards = GHOST_LOOK_YARDS + 1.0f;
@@ -2939,9 +3024,6 @@ void TestDeadFixed()
     facts.ownedByPlayer = true;
     Check(Is(facts, DeadAct::Wait, DeadReason::NoPath), "dead 2 no way: a player's bot waits as built");
     facts.ownedByPlayer = false;
-    facts.playerHold = PlayerHold::Healer;
-    Check(Is(facts, DeadAct::Wait, DeadReason::Player), "dead 2 no way: world PvP's hold for the healer waits");
-    facts.playerHold = PlayerHold::None;
     facts.corpseYards = 50.0f;
     Check(Is(facts, DeadAct::TeleportGrave, DeadReason::NoWay),
           "dead 2 no way: within GHOST_LOOK_YARDS out of the reclaim's reach (Addendum 3)");
@@ -3043,7 +3125,7 @@ void TestDeadFixed()
     Check(Is(facts, DeadAct::WalkGrave, DeadReason::GraveDanger), "dead 8 closed (AS.64): no point found: the healer");
     facts.best.found = true;
     // The healer chosen there is kept: beyond GHOST_LOOK_YARDS (where line 6 walks to the corpse) and before the
-    // danger wait's clock (a new look's clock), with an enemy player's hold, with a rise in reach
+    // danger wait's clock (a new look's clock), with a rise in reach
     facts.dangerHealer = true;
     facts.healerChosen = true;
     facts.atBest = false;
@@ -3112,12 +3194,8 @@ void TestDeadFixed()
           "dead 8 closed: beside one creature within the line it still rises (AW55: one line for both ways)");
     facts = QuietGhost();
     facts.graveWithoutHealer = true;
-    facts.playerHold = PlayerHold::Healer;
     facts.deathsInRow = ROW_HEALER_AT;
-    Check(Is(facts, DeadAct::Wait, DeadReason::Player), "dead 3 closed: a hold that asks for the healer waits");
     facts.corpseWalkFailed = true;
-    Check(Is(facts, DeadAct::Wait, DeadReason::Player), "dead 3 closed: the hold before the failed walk");
-    facts.playerHold = PlayerHold::None;
     facts.atGravePoint = true;
     Check(Is(facts, DeadAct::WaitGrave, DeadReason::NoHealer), "dead 3 closed: a walk that cannot start waits");
     facts.atGravePoint = false;
@@ -3132,10 +3210,9 @@ void TestDeadFixed()
     facts.atGravePoint = false;
     Check(Is(facts, DeadAct::WalkGrave, DeadReason::CorpseAway), "dead 3: no corpse here: the healer's way as before");
     facts.healerChosen = true;
-    facts.playerHold = PlayerHold::Healer;
     facts.corpseWalkFailed = true;
     Check(Is(facts, DeadAct::WalkGrave, DeadReason::CorpseAway),
-          "dead 3: no corpse here: the healer once chosen, a hold and a failed walk close nothing");
+          "dead 3: no corpse here: the healer once chosen and a failed walk close nothing");
     facts.atGravePoint = true;
     Check(Is(facts, DeadAct::WaitGrave, DeadReason::NoHealer),
           "dead 3: no corpse here: the healer once chosen still waits at the grave");
@@ -3248,12 +3325,14 @@ DeadFacts RandomDeadFacts(Generator& generator)
     facts.reclaimHere = generator.Next() % 2;
     facts.deathsInRow = 1 + generator.Next() % 5;
     facts.ownedByPlayer = generator.Next() % 4 == 0;
-    facts.playerHold = generator.Next() % 4 == 0 ? static_cast<PlayerHold>(1 + generator.Next() % 2) : PlayerHold::None;
+    bool const camped = generator.Next() % 4 == 0;  // WP61
     facts.leaderAtCorpse = generator.Next() % 4 == 0;
     facts.atLeader = generator.Next() % 2;
     facts.leaderDown = generator.Next() % 6 == 0;
     facts.own = RandomAnswer(generator);
     facts.best = RandomBest(generator);
+    facts.best.onlyPlayers = camped;
+    facts.best.playerReaches = camped || generator.Next() % 8 == 0;
     facts.atBest = generator.Next() % 2;
     // AS.64: the clock reaches past the danger wait's end
     facts.unclearSeconds = generator.Next() % 2 ? 0 : generator.Next() % (2 * GRAVE_DANGER_WAIT_SECONDS);
@@ -3307,8 +3386,6 @@ DeadStep NextOfDeadBefore38a(DeadFacts const& facts)
     bool const walkFailed = facts.corpseWalkFailed || (facts.atBest && !facts.reclaimHere);
     if (facts.graveWithoutHealer && facts.corpseHere)
     {
-        if (facts.playerHold == PlayerHold::Healer)
-            return {DeadAct::Wait, DeadReason::Player};
         if (walkFailed)
             return {DeadAct::WaitGrave, DeadReason::NoHealer};
     }
@@ -3317,17 +3394,13 @@ DeadStep NextOfDeadBefore38a(DeadFacts const& facts)
         DeadReason healer = DeadReason::None;
         if (!facts.corpseHere)
             healer = DeadReason::CorpseAway;
-        else if (facts.deathsInRow >= ROW_HEALER_AT && !facts.ownedByPlayer)
+        else if (facts.deathsInRow >= ROW_HEALER_AT && !facts.ownedByPlayer && !facts.leaderAtCorpse)  // GC6
             healer = DeadReason::CorpseRunsExhausted;
-        else if (facts.playerHold == PlayerHold::Healer)
-            healer = DeadReason::CorpseCamped;
         else if (walkFailed)
             healer = DeadReason::NoPath;
         if (facts.healerChosen || healer != DeadReason::None)
             return HealerWayStep(facts, healer);
     }
-    if (facts.playerHold == PlayerHold::Wait)
-        return {DeadAct::Wait, DeadReason::Player};
     if (facts.leaderAtCorpse)
         return facts.atLeader && facts.reclaimHere ? RiseUnlessLeaderDown(facts, DeadReason::Leader)
                                                    : DeadStep{DeadAct::WalkPoint, DeadReason::Leader};
@@ -3380,7 +3453,7 @@ void PastLineOne(DeadFacts& facts)
 }
 
 // Half the cases on the corpse's way near the corpse, where the rule can say Rise: a ghost before the bound with its
-// corpse here, in the reclaim's reach, no healer chosen, no walk failed, no hold, a short row; a ghost whose grave had
+// corpse here, in the reclaim's reach, no healer chosen, no walk failed, a short row; a ghost whose grave had
 // no healer (AW30b) with any row and the healer chosen or not
 void TowardRise(DeadFacts& facts, Generator& generator)
 {
@@ -3392,7 +3465,6 @@ void TowardRise(DeadFacts& facts, Generator& generator)
     facts.corpseYards = generator.Range(0.0f, GHOST_LOOK_YARDS);
     facts.reclaimHere = true;
     facts.deathsInRow = 1 + generator.Next() % (ROW_HEALER_AT - 1);
-    facts.playerHold = PlayerHold::None;
     facts.healerChosen = false;
     facts.corpseWalkFailed = false;
     if (facts.graveWithoutHealer)
@@ -3628,11 +3700,14 @@ void TestDeadGenerated()
         }
         else if (step.reason == DeadReason::Leader)
             reason = facts.atLeader;
+        // GC6 (GR.24): with a living leader at the body the rows send no ghost to the healer. Where a player the bot
+        // keeps away from reaches the point (WP61), it rises there by another reason than the leader
+        bool const atLeader = facts.leaderAtCorpse && (step.reason == DeadReason::Leader || facts.best.playerReaches);
         bool const deadlyRow =
             facts.deathsInRow >= ROW_DEADLY_AT && facts.corpseGround == Ground::Deadly && !facts.ownedByPlayer;
-        bool const allowed = reason && facts.reclaimHere && !facts.leaderDown && facts.playerHold == PlayerHold::None &&
-                             (facts.deathsInRow < ROW_HEALER_AT || facts.ownedByPlayer || closed) &&
-                             (!deadlyRow || closed);
+        bool const allowed = reason && facts.reclaimHere && !facts.leaderDown &&
+                             (facts.deathsInRow < ROW_HEALER_AT || facts.ownedByPlayer || closed || atLeader) &&
+                             (!deadlyRow || closed || atLeader);
         counterexamples += !allowed;
         closedRises += closed && facts.deathsInRow >= ROW_HEALER_AT && !facts.ownedByPlayer;
     }
@@ -3670,7 +3745,7 @@ void TestDeadGenerated()
 
     // P10 A closed healer's way (AW30b; AW38a: either closure, a grave without a healer or a grave in deadly ground):
     // with the corpse here, before the bound, no step of the healer's way but the wait at the grave of a walk that
-    // could not start where the grave had no healer (no enemy player's hold); the row, the healer once chosen and the
+    // could not start where the grave had no healer; the row, the healer once chosen and the
     // corpse's ground change nothing; on the danger closure alone a walk that could not start waits where it is
     // (no_path). The closed way's wait (no_healer where the grave had no healer, grave_danger on the danger closure
     // alone) exactly where line 8 of the open way would choose the healer and the bot does not hold the best point
@@ -3704,12 +3779,10 @@ void TestDeadGenerated()
         }
         // AW50 (P10 restated, Addendum 3): the wait at the grave only within the reclaim's reach, but a player's bot's
         bool const graveWait = step == DeadStep{DeadAct::WaitGrave, DeadReason::NoHealer} && WalkFailed(facts) &&
-                               facts.playerHold != PlayerHold::Healer && facts.graveWithoutHealer &&
-                               (facts.reclaimHere || facts.ownedByPlayer);
+                               facts.graveWithoutHealer && (facts.reclaimHere || facts.ownedByPlayer);
         counterexamples += (HealerWay(step.act) || Revives(step.act)) && !graveWait &&
                            !(pastDangerWait && DangerHealerStep(facts, step));
-        counterexamples += closure == 1 && WalkFailed(facts) && facts.playerHold != PlayerHold::Healer &&
-                           !(step == DeadStep{DeadAct::Wait, DeadReason::NoPath});
+        counterexamples += closure == 1 && WalkFailed(facts) && !(step == DeadStep{DeadAct::Wait, DeadReason::NoPath});
         DeadFacts other = facts;
         other.healerChosen = !facts.healerChosen;
         other.deathsInRow = 1 + generator.Next() % (ROW_HEALER_AT + 3);
@@ -3720,7 +3793,7 @@ void TestDeadGenerated()
         bool const closedWait = step == DeadStep{DeadAct::Wait, waitWord};
         counterexamples += step == DeadStep{DeadAct::Wait, otherWord};
         closedWaits += closedWait;
-        if (facts.playerHold == PlayerHold::Healer || WalkFailed(facts) || pastDangerWait)
+        if (WalkFailed(facts) || pastDangerWait)
         {
             counterexamples += closedWait;
             continue;
@@ -3960,6 +4033,7 @@ void TestDeadGenerated()
             PastLineOne(facts);
         facts.corpseGround = Ground::Quiet;
         facts.graveGround = Ground::Quiet;
+        facts.best.onlyPlayers = facts.best.playerReaches = false;  // WP61 came after
         DeadFacts quiet = facts;
         quiet.graveWithoutHealer = false;
         counterexamples += !(NextOfDead(quiet) == NextOfDeadBefore38a(quiet));
@@ -4017,7 +4091,6 @@ void TestDeadGenerated()
         facts.graveGround = Ground::Deadly;
         facts.graveWithoutHealer = false;
         facts.ownedByPlayer = false;
-        facts.playerHold = PlayerHold::None;
         facts.leaderAtCorpse = false;
         facts.leaderDown = false;  // its wait is a named case's (dead 8 closed)
         facts.corpseWalkFailed = false;
@@ -4025,6 +4098,8 @@ void TestDeadGenerated()
         facts.winnerRises = false;
         facts.dangerHealer = false;
         facts.lookedAround = true;
+        // WP61: the players' wait is TestGhostBesidePlayers'
+        facts.best.onlyPlayers = facts.best.playerReaches = false;
         if (facts.atBest)
             facts.reclaimHere = true;
         facts.unclearSeconds = GRAVE_DANGER_WAIT_SECONDS + (generator.Next() % 4 == 0 ? 0 : generator.Next() % 600);
@@ -4119,7 +4194,6 @@ void TestDeadGenerated()
             facts.reclaimHere = generator.Next() % 4 != 0;
             facts.deathsInRow = 1;
             facts.ownedByPlayer = owned;
-            facts.playerHold = PlayerHold::None;
             facts.leaderAtCorpse = false;
             facts.healerChosen = false;
             facts.corpseWalkFailed = false;
@@ -4218,7 +4292,6 @@ void TestDeadGenerated()
         facts.corpseHere = true;
         facts.corpseYards = generator.Range(0.0f, GHOST_LOOK_YARDS);
         facts.deathsInRow = 1;
-        facts.playerHold = PlayerHold::None;
         facts.leaderAtCorpse = false;
         facts.healerChosen = false;
         facts.boundTaken = false;
@@ -4254,7 +4327,7 @@ void TestDeadGenerated()
     ReportDead("P20 at-the-point-no-walk", INVARIANT_CASES, counterexamples, SEED);
 
     // P18 No way, no wait: before the bound, with no way left (a closure, a corpse walk that cannot start beyond
-    // GHOST_LOOK_YARDS, not a player's bot, no enemy player's hold for the healer; judged here from the facts) or the
+    // GHOST_LOOK_YARDS, not a player's bot; judged here from the facts) or the
     // bound taken, the step is BoundStep's with no_way, or WaitGrave (seen) for a teleport a player would see; without
     // either no step names no_way. P2's runs ended such deaths within 2 unseen steps (above)
     counterexamples = 0;
@@ -4277,8 +4350,7 @@ void TestDeadGenerated()
             facts.boundTaken = generator.Next() % 2;
         // AW50 (Addendum 3): out of the reclaim's reach, no longer beyond GHOST_LOOK_YARDS
         bool const noWay = facts.corpseHere && (facts.graveWithoutHealer || facts.graveGround == Ground::Deadly) &&
-                           WalkFailed(facts) && !facts.reclaimHere && !facts.ownedByPlayer &&
-                           facts.playerHold != PlayerHold::Healer;
+                           WalkFailed(facts) && !facts.reclaimHere && !facts.ownedByPlayer;
         DeadStep const step = NextOfDead(facts);
         if (noWay || facts.boundTaken)
         {
@@ -4871,6 +4943,41 @@ void TestDeadLive()
               "dead named (Addendum 3): a failed walk to look from the corpse is the look; line 8 goes on");
         Check(walkFailed.corpseWalkFailed && !walkFailed.lookedAround,
               "dead named (Addendum 3): any other failed walk has failed");
+    }
+    // World PvP WP61: the walk to the point beside players only ends short of it, within the reclaim's reach
+    {
+        DeadFacts facts = QuietGhost();
+        facts.corpseYards = 26.0f;
+        facts.reclaimHere = true;
+        facts.lookedAround = true;
+        facts.atBest = false;
+        facts.own = OneTakeable();
+        facts.own.players = 1;
+        facts.best.clear = false;
+        facts.best.x = 31.0f;
+        facts.best.answer = facts.own;
+        facts.best.playerReaches = facts.best.onlyPlayers = true;
+        DeadStep const walk = NextOfDead(facts);
+        DeadFacts const stands = StandingAtPoint(facts, 26.0f, 1.0f, 2.0f);
+        Check(walk == DeadStep{DeadAct::WalkPoint, DeadReason::NoClearPoint} && WaitsWhereItStands(facts, walk) &&
+                  Is(stands, DeadAct::Wait, DeadReason::Player) && AtBest(stands.best, 26.0f, 1.0f),
+              "dead named (WP61): a ghost that players keep waits where its walk ended");
+        DeadFacts far = facts;
+        far.reclaimHere = false;
+        DeadFacts creatures = facts;
+        creatures.best.onlyPlayers = false;
+        Check(!WaitsWhereItStands(far, walk) && !WaitsWhereItStands(creatures, walk) &&
+                  !WaitsWhereItStands(facts, DeadStep{DeadAct::WalkPoint, DeadReason::Clear}),
+              "dead named (WP61): out of the reclaim's reach, beside creatures or on the way to rise the walk has "
+              "failed");
+        DeadFacts gone = stands;
+        gone.own = PointAnswer{};
+        gone.own.clear = gone.own.inView = true;
+        gone.own.clearance = COMFORT_YARDS;
+        gone.best.answer = gone.own;
+        gone.best.clear = true;
+        gone.best.onlyPlayers = gone.best.playerReaches = false;
+        Check(Is(gone, DeadAct::Rise, DeadReason::Clear), "dead named (WP61): and rises there once they are gone");
     }
 }
 
@@ -5698,7 +5805,7 @@ UnitList ListOf(Picture const& picture, std::vector<std::uint64_t> const& guids)
     return list;
 }
 
-// The engine's call as the game side asks it (Awareness::JoinersOf), its place part at the engine's default radius
+// The engine's call as the game side asks it (Awareness::JoinersIn), its place part at the engine's default radius
 constexpr float ASSIST_YARDS = 10.0f;
 
 UnitList CallOf(Picture const& picture, std::int16_t target)
@@ -7939,6 +8046,9 @@ Seen RandomNeighbour(Generator& generator, std::uint64_t guid, Seen const& targe
     unit.known = unit.estimateRadius > 0.0f ? Known::Remembered : Known::Seen;
     unit.wanderYards = generator.Next() % 3 == 0 ? generator.Range(3.0f, 25.0f) : 0.0f;
     unit.type = generator.Next() % 12 == 0 ? UnitType::Player : UnitType::Creature;
+    // One the bot does not keep away from; the others join nothing either (pvp-threat-selftest)
+    if (unit.type == UnitType::Player)
+        unit.reachYards = 0.0f;
     std::uint32_t const roll = generator.Next() % 6;
     if (roll == 1)
     {
@@ -10614,7 +10724,7 @@ RefWay Reference(TravelGraph const& graph, std::uint32_t from, std::uint32_t to,
 }
 
 TravelRoute::Result SearchWay(TravelGraph const& graph, std::uint32_t from, std::uint32_t to, std::uint8_t side,
-                              std::uint8_t level)
+                              std::uint8_t level, bool ghost = false)
 {
     TravelGraphNode const& a = graph.GetNode(from);
     TravelGraphNode const& b = graph.GetNode(to);
@@ -10622,6 +10732,8 @@ TravelRoute::Result SearchWay(TravelGraph const& graph, std::uint32_t from, std:
     request.snapshot.position = {a.mapId, a.x, a.y, a.z};
     request.snapshot.team = side;
     request.snapshot.level = level;
+    if (ghost)
+        request.snapshot.AsGhost();
     request.goal = {b.mapId, b.x, b.y, b.z};
     return TravelRoute::Search(graph, request, TravelRoute::StuckEdges{}, {});
 }
@@ -10685,6 +10797,9 @@ void TestWayTerm()
               "L4: no store, a store without links (aw term off), another graph's count, index or side: term 0");
         bool const searchPrices = plain.ok && priced.ok && priced.totalSeconds > plain.totalSeconds + 1000.0f;
         Check(searchPrices, "seam: the search prices the term (RouteRules.h LinkSeconds)");
+        TravelRoute::Result const dead = done ? SearchWay(graph, 0, 1, 0, 20, true) : TravelRoute::Result{};
+        Check(dead.ok && plain.ok && Near(dead.totalSeconds, plain.totalSeconds),
+              "seam: a ghost's search prices no danger (pathing-instances PI9)");
 
         // L6: under Unpriced every term this thread asks is 0, another thread asking meanwhile gets the term, a nested
         // scope restores the outer one, and the term is back when the scope ends
@@ -11377,6 +11492,79 @@ void TestLeave()
 // and steps one second at a time with every other fact drawn anew; the caller's counts follow the answers as the
 // action keeps them (a Hearth is a begun cast, a Wait a second of waiting, a Walk that ends without letting go a
 // failed walk)
+// World PvP WP68: a leaving because of a player lets go when it is clear of the player and at its bound, whatever the
+// ground; the facts it brings change nothing for a rise's
+void TestLeavePlayerStep()
+{
+    auto const check = [](bool ok, std::string const& what) { Check(ok, what.c_str()); };
+    LeaveStepFacts away;
+    away.cause = LeaveCause::Player;
+    away.placeKnown = true;
+    away.riseYards = 400.0f;
+    away.sinceRiseSeconds = LEAVE_PLAYER_BOUND_SECONDS - 1;
+    for (Ground const ground : {Ground::Quiet, Ground::Passable, Ground::Deadly})
+        for (bool const shortened : {false, true})
+        {
+            std::string const at =
+                std::string(shortened ? " shortened" : "") + " on ground " + std::to_string(static_cast<int>(ground));
+            LeaveStepFacts facts = away;
+            facts.ground = ground;
+            facts.shortened = shortened;
+            facts.hearthReady = true;
+            facts.sinceRiseSeconds = LEAVE_PLAYER_BOUND_SECONDS / (shortened ? LEAVE_PLAYER_SHORT : 1) - 1;
+            check(LeaveStep(facts).act == LeaveAct::Walk, "player: it walks on until it is clear, no stone" + at);
+            facts.recovering = true;
+            check(LeaveStep(facts).act == LeaveAct::Yield, "player: a recovery comes first" + at);
+            facts.cannotHold = true;
+            check(LeaveStep(facts).act == LeaveAct::Walk, "player: ... while it can hold its place" + at);
+            facts.placeKnown = false;
+            facts.waitSeconds = LEAVE_WAIT_SECONDS;
+            check(LeaveStep(facts).act == LeaveAct::Wait, "player: nowhere to walk to: the wait, to the bound" + at);
+            facts.clear = true;
+            LeaveAnswer const clear = LeaveStep(facts);
+            check(clear.act == LeaveAct::Done && clear.end == LeaveEnd::Clear, "player: clear lets go" + at);
+            facts.clear = false;
+            facts.otherMap = true;
+            LeaveAnswer const elsewhere = LeaveStep(facts);
+            check(elsewhere.act == LeaveAct::Done && elsewhere.end == LeaveEnd::Away,
+                  "player: another map lets go" + at);
+            facts.otherMap = false;
+            ++facts.sinceRiseSeconds;
+            LeaveAnswer const bound = LeaveStep(facts);
+            check(bound.act == LeaveAct::Done && bound.end == LeaveEnd::Bound, "player: the bound" + at);
+            facts.taken = true;
+            LeaveAnswer const taken = LeaveStep(facts);
+            check(taken.act == LeaveAct::Done && taken.end == LeaveEnd::Taken, "player: taken ends it first" + at);
+        }
+
+    Generator g;
+    g.state = SEED ^ 0x68;
+    int changed = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        LeaveStepFacts f;
+        f.cause = g.Next() % 2 ? LeaveCause::Ground : LeaveCause::Row;
+        f.ground = static_cast<Ground>(g.Next() % 3);
+        f.riseYards = static_cast<float>(g.Next() % 300);
+        f.sinceRiseSeconds = g.Next() % (LEAVE_BOUND_SECONDS + 50);
+        f.hearthReady = g.Next() % 2 != 0;
+        f.hearthCasts = g.Next() % 4;
+        f.recovering = g.Next() % 2 != 0;
+        f.placeKnown = g.Next() % 2 != 0;
+        f.walkFailed = g.Next() % 2 != 0;
+        f.waitSeconds = g.Next() % (LEAVE_WAIT_SECONDS + 50);
+        LeaveAnswer const before = LeaveStep(f);
+        f.clear = true;
+        f.shortened = true;
+        LeaveAnswer const after = LeaveStep(f);
+        changed += before.act != after.act || before.end != after.end || after.end == LeaveEnd::Clear;
+    }
+    Check(!changed, "player: a rise's leaving reads none of it");
+    Check(
+        std::string(LeaveWord(LeaveCause::Player)) == "player" && std::string(LeaveEndWord(LeaveEnd::Clear)) == "clear",
+        "player: the rows' words");
+}
+
 void TestLeaveStep()
 {
     struct Named
@@ -17423,7 +17611,7 @@ void TestAt6bGenerated()
 }
 
 // AU62a (§3.10): the picture's possible targets. The reference is written apart from the rule: a picture that left an
-// enemy or a neutral out, or holds a player of either of those sides, asks the grid; otherwise every unit of side
+// enemy or a neutral out asks the grid; otherwise every unit of side
 // Enemy or Neither that is neither the bot nor a critter, in the picture's order. inSight and the unit's age are not
 // the rule's (the value checks sight; the stored picture's age is its caller's), so they are drawn and must not matter
 struct Au62aExpect
@@ -17439,12 +17627,9 @@ Au62aExpect Au62aReference(Picture const& picture)
     auto const end = begin + picture.count;
     bool const capped = picture.leftOut[static_cast<std::size_t>(Side::Enemy)] != 0 ||
                         picture.leftOut[static_cast<std::size_t>(Side::Neither)] != 0;
-    bool const player = std::any_of(
-        begin, end, [](Seen const& unit)
-        { return unit.type == UnitType::Player && (unit.side == Side::Enemy || unit.side == Side::Neither); });
-    if (capped || player)
+    if (capped)
     {
-        expect.reason = capped ? GridReason::Cap : GridReason::Player;
+        expect.reason = GridReason::Cap;
         return expect;
     }
     for (auto it = begin; it != end; ++it)
@@ -17454,8 +17639,8 @@ Au62aExpect Au62aReference(Picture const& picture)
     return expect;
 }
 
-// The rule with one fault each, for the mutants: 0 none, 1 no cap, 2 an ally's leftOut caps, 3 no player reason,
-// 4 an ally player asks too, 5 allies kept, 6 the bot kept, 7 critters kept, 8 the order reversed
+// The rule with one fault each, for the mutants: 0 none, 1 no cap, 2 an ally's leftOut caps, 3 players of
+// the other sides left out, 4 an ally player kept, 5 allies kept, 6 the bot kept, 7 critters kept, 8 the order reversed
 CandidateList Au62aMutant(Picture const& picture, int mutant)
 {
     CandidateList list;
@@ -17468,17 +17653,14 @@ CandidateList Au62aMutant(Picture const& picture, int mutant)
         list.askGrid = GridReason::Cap;
         return list;
     }
-    for (std::size_t i = 0; i < picture.count && mutant != 3; ++i)
-        if (picture.units[i].type == UnitType::Player && (mutant == 4 || picture.units[i].side != Side::Ally))
-        {
-            list.askGrid = GridReason::Player;
-            return list;
-        }
     for (std::size_t i = 0; i < picture.count; ++i)
     {
         Seen const& unit = picture.units[i];
-        if ((unit.side == Side::Ally && mutant != 5) || (unit.guid == picture.self.guid && mutant != 6) ||
-            (unit.creatureType == CRITTER_TYPE && mutant != 7))
+        bool const player = unit.type == UnitType::Player;
+        if (mutant == 3 && player)
+            continue;
+        if ((unit.side == Side::Ally && mutant != 5 && !(mutant == 4 && player)) ||
+            (unit.guid == picture.self.guid && mutant != 6) || (unit.creatureType == CRITTER_TYPE && mutant != 7))
             continue;
         list.slots[list.count++] = static_cast<std::uint8_t>(i);
     }
@@ -17566,7 +17748,7 @@ void TestAu62aCandidates()
     full.leftOut[static_cast<std::size_t>(Side::Neither)] = 0;
     full.leftOut[static_cast<std::size_t>(Side::Enemy)] = 1;
     Check(Candidates(full).askGrid == GridReason::Cap, "AU62a: an enemy left out asks the grid (cap)");
-    // Players: an ally player changes nothing, a player of side Enemy or Neither asks the grid; a pet is listed
+    // Players: an ally player changes nothing, a player of side Enemy or Neither is listed (VW3), as a pet is
     Picture players;
     players.self.guid = 1;
     players.count = 3;
@@ -17577,10 +17759,10 @@ void TestAu62aCandidates()
     Check(pets.askGrid == GridReason::None && pets.count == 1 && pets.slots[0] == 1,
           "AU62a: an ally player asks no grid; an enemy pet is listed, a neutral critter is not");
     players.units[0].side = Side::Neither;
-    Check(Candidates(players).askGrid == GridReason::Player && Candidates(players).count == 0,
-          "AU62a: a neutral player asks the grid (player, AU.13), with no list");
+    Check(Candidates(players).askGrid == GridReason::None && Candidates(players).count == 2,
+          "AU62a: a neutral player is listed");
     players.units[0].side = Side::Enemy;
-    Check(Candidates(players).askGrid == GridReason::Player, "AU62a: an enemy player asks the grid (player)");
+    Check(Candidates(players).count == 2 && Candidates(players).slots[0] == 0, "AU62a: an enemy player is listed");
     // Generated: the rule equals the reference; the shapes the plan names are all met
     Generator generator;
     generator.state = SEED ^ 0x62A;
@@ -17591,6 +17773,7 @@ void TestAu62aCandidates()
     int thirtyOnes = 0;
     int fulls = 0;
     int listed = 0;
+    int playersListed = 0;
     for (int i = 0; i < 4000; ++i)
     {
         Picture const picture = Au62aDraw(generator);
@@ -17603,20 +17786,23 @@ void TestAu62aCandidates()
         thirtyOnes += picture.count == 31 ? 1 : 0;
         fulls += picture.count == PICTURE_SIZE ? 1 : 0;
         listed += list.count;
+        for (std::size_t j = 0; j < list.count; ++j)
+            playersListed += picture.units[list.slots[j]].type == UnitType::Player ? 1 : 0;
     }
     std::printf(
         "AU62a candidates: 4000 generated pictures (%d empty, %d of 31, %d full), %d answered with %d units, "
-        "%d cap, %d player; %d differ from the reference, %d out of order\n",
-        empties, thirtyOnes, fulls, reasons[0], listed, reasons[1], reasons[2], wrong, unordered);
+        "%d cap, %d players listed; %d differ from the reference, %d out of order\n",
+        empties, thirtyOnes, fulls, reasons[0], listed, reasons[1], playersListed, wrong, unordered);
     Check(!wrong && !unordered, "AU62a: generated, the list equals the reference filter, in the picture's order");
-    Check(empties > 100 && thirtyOnes > 100 && fulls > 500 && reasons[0] > 1000 && reasons[1] > 200 && reasons[2] > 200,
+    Check(empties > 100 && thirtyOnes > 100 && fulls > 500 && reasons[0] > 1000 && reasons[1] > 200 &&
+              playersListed > 200,
           "AU62a: generated, empty, 31 and full pictures, answers, caps and players all reached");
 }
 
 void TestAu62aMutants()
 {
     char const* const names[] = {
-        "none",        "no cap",       "an ally's leftOut caps", "no player reason", "an ally player asks",
+        "none",        "no cap",       "an ally's leftOut caps", "no players",    "an ally player kept",
         "allies kept", "the bot kept", "critters kept",          "order reversed"};
     std::array<int, 9> broken{};
     Generator generator;
@@ -17636,14 +17822,220 @@ void TestAu62aMutants()
         Check(broken[mutant] > 0, names[mutant]);
 }
 
+// --- World PvP WP61: the ghost beside enemy players it keeps away from ---
+
+namespace
+{
+// A flagged player the bot keeps away from (WorldPvp::MarkThreats gives it the reach)
+Seen Threat(std::uint64_t guid, float x, float y, float reach)
+{
+    Seen unit = Hostile(guid, x, y);
+    unit.type = UnitType::Player;
+    unit.reachYards = reach;
+    unit.pvpFlagged = true;
+    return unit;
+}
+
+struct GhostRun
+{
+    DeadStep last;  // the rise or the healer's step that ended it; else the last step
+    std::uint32_t atSeconds = 0;
+    float x = 0.0f;  // where the ghost stood then
+    float y = 0.0f;
+    std::uint32_t turns = 0;  // how often a wait became a walk
+};
+
+// A ghost at its corpse (0 0) looks once a second as Awareness::NextOfDead does, over what `scene(second)` shows it,
+// and walks 7 yd a second to the point the rule names
+template <typename Scene>
+GhostRun RunGhost(Scene&& scene, DeadFacts base = {}, std::uint32_t seconds = 590)
+{
+    std::array<Spot, CANDIDATES_MAX> spots{};
+    std::size_t const n = RingSpots(0.0f, 0.0f, RISE_YARDS - ARRIVE_YARDS, spots.data(), spots.size());
+    auto const walkable = [](std::size_t, bool) { return WalkAnswer{Walk::Yes, false, 0.0f}; };
+    GhostRun run;
+    SafePoint kept;
+    std::uint32_t keptMs = 0;
+    std::uint32_t clockMs = 0;
+    bool looked = false;
+    for (std::uint32_t second = 0; second < seconds; ++second)
+    {
+        std::uint32_t const nowMs = 1000 + second * 1000;
+        Picture picture = Pictured(scene(second));
+        picture.self.x = run.x;
+        picture.self.y = run.y;
+        DeadFacts facts = base;
+        facts.ghostSeconds = second;
+        facts.corpseYards = PlanarDistance(run.x, run.y, 0.0f, 0.0f);
+        facts.reclaimHere = facts.corpseYards <= 39.0f;
+        facts.own = JudgePoint(picture, run.x, run.y);
+        SafePoint const searched = FindSafePoint(picture, run.x, run.y, spots.data(), n, walkable);
+        bool const afterWait = clockMs && (nowMs - clockMs) / 1000 >= UNCLEAR_WAIT_SECONDS;
+        looked = LooksAround(looked, searched, facts.corpseYards);
+        facts.lookedAround = looked;
+        if (kept.found)
+            kept.answer = JudgePoint(picture, kept.x, kept.y);
+        kept = KeepPoint(kept, keptMs, searched, nowMs, afterWait, facts.worth);
+        clockMs = UnclearStart(clockMs, kept, nowMs);
+        facts.unclearSeconds = clockMs ? (nowMs - clockMs) / 1000 : 0;
+        facts.winnerRises = WinnerRises(searched, afterWait, facts.worth);
+        facts.best = kept;
+        facts.atBest = AtBest(kept, run.x, run.y);
+        DeadStep const step = NextOfDead(facts);
+        run.turns += step.act == DeadAct::WalkPoint && run.last.act == DeadAct::Wait;
+        run.last = step;
+        run.atSeconds = second;
+        if (step.act == DeadAct::Rise || HealerWay(step.act) || Revives(step.act))
+            break;
+        bool const toPoint = step.act == DeadAct::WalkPoint;
+        if (!toPoint && step.act != DeadAct::WalkCorpse)
+            continue;
+        float const toX = toPoint ? kept.x : 0.0f;
+        float const toY = toPoint ? kept.y : 0.0f;
+        float const yards = PlanarDistance(run.x, run.y, toX, toY);
+        float const share = yards > 7.0f ? 7.0f / yards : 1.0f;
+        run.x += (toX - run.x) * share;
+        run.y += (toY - run.y) * share;
+    }
+    return run;
+}
+
+void TestGhostBesidePlayers()
+{
+    constexpr float FLAGGED = 40.0f;
+    constexpr float UNFLAGGED = 25.0f;
+    using Units = std::vector<Seen>;
+    auto const camper = [](std::uint32_t) { return Units{Threat(401, 5.0f, 0.0f, FLAGGED)}; };
+
+    // A camper at the corpse: the ghost waits its own flag out, then rises at the far side
+    GhostRun run =
+        RunGhost([](std::uint32_t s) { return Units{Threat(401, 5.0f, 0.0f, s < 305 ? FLAGGED : UNFLAGGED)}; });
+    Check(run.last == DeadStep{DeadAct::Rise, DeadReason::Clear} && run.atSeconds >= 305 && run.atSeconds < 325 &&
+              PlanarDistance(run.x, run.y, 5.0f, 0.0f) > UNFLAGGED + POINT_MARGIN_YARDS && run.turns <= 1,
+          "ghost: beside a camper it waits its flag out and rises out of the shorter reach");
+    // The flag cannot go (enemy ground): the healer after the longer wait, by the camper's name
+    run = RunGhost(camper);
+    Check(run.last == DeadStep{DeadAct::WalkGrave, DeadReason::CorpseCamped} && run.atSeconds == PLAYER_WAIT_SECONDS,
+          "ghost: a camper it cannot get away from: the healer after the player's wait");
+    DeadFacts shortWait;
+    shortWait.playerWaitSeconds = PLAYER_WAIT_SECONDS / PLAYER_WAIT_SHORT;
+    run = RunGhost(camper, shortWait);
+    Check(run.last == DeadStep{DeadAct::WalkGrave, DeadReason::CorpseCamped} && run.atSeconds == UNCLEAR_WAIT_SECONDS,
+          "ghost: a test's shorter wait ends no sooner than a creature's");
+    // A threat 30 yd off, the own flag down: no wait
+    run = RunGhost([](std::uint32_t) { return Units{Threat(401, 30.0f, 0.0f, UNFLAGGED)}; });
+    Check(run.last == DeadStep{DeadAct::Rise, DeadReason::Clear} && run.atSeconds < 10 &&
+              PlanarDistance(run.x, run.y, 30.0f, 0.0f) > UNFLAGGED + POINT_MARGIN_YARDS,
+          "ghost: a threat at the edge: it rises out of its reach at once");
+    // A player without a reach (unflagged, or one the bot would fight)
+    run = RunGhost([](std::uint32_t) { return Units{Threat(401, 5.0f, 0.0f, 0.0f)}; });
+    Check(run.last == DeadStep{DeadAct::Rise, DeadReason::Clear} && run.atSeconds == 0,
+          "ghost: a player it does not keep away from holds nothing");
+    // Several threats: together they cover every side, though each alone would leave one
+    run = RunGhost(
+        [](std::uint32_t s)
+        {
+            Units units{Threat(401, 20.0f, 0.0f, UNFLAGGED)};
+            if (s < 60)
+                for (float const y : {-18.0f, 18.0f})
+                    units.push_back(Threat(y < 0.0f ? 402 : 403, -14.0f, y, UNFLAGGED));
+            return units;
+        });
+    Check(run.last == DeadStep{DeadAct::Rise, DeadReason::Clear} && run.atSeconds >= 60 && run.atSeconds < 80 &&
+              PlanarDistance(run.x, run.y, 20.0f, 0.0f) > UNFLAGGED + POINT_MARGIN_YARDS,
+          "ghost: threats on every side hold it until one side is free");
+    // The camper goes
+    run = RunGhost([](std::uint32_t s) { return s < 100 ? Units{Threat(401, 5.0f, 0.0f, FLAGGED)} : Units{}; });
+    Check(run.last == DeadStep{DeadAct::Rise, DeadReason::Clear} && run.atSeconds >= 100 && run.atSeconds < 105,
+          "ghost: the camper gone, it rises");
+    // One that walks to and fro over the corpse does not chase the ghost about, and the wait ends
+    run = RunGhost([](std::uint32_t s)
+                   { return Units{Threat(401, 30.0f * std::sin(static_cast<float>(s) / 5.0f), 0.0f, FLAGGED)}; });
+    Check((run.last.act == DeadAct::Rise || run.last == DeadStep{DeadAct::WalkGrave, DeadReason::CorpseCamped}) &&
+              run.atSeconds <= PLAYER_WAIT_SECONDS && run.turns <= run.atSeconds / POINT_HOLD_SECONDS + 1,
+          "ghost: a camper on the move does not chase it to and fro");
+    // Players on three sides, a weak creature on the fourth: it rises beside the creature
+    run = RunGhost(
+        [](std::uint32_t)
+        {
+            Seen weak = Hostile(501, -30.0f, 0.0f);
+            weak.reachYards = 14.0f;
+            weak.levelDiff = -5;
+            return Units{Threat(401, 12.0f, 0.0f, UNFLAGGED), Threat(402, -10.0f, 25.0f, UNFLAGGED),
+                         Threat(403, -10.0f, -25.0f, UNFLAGGED), weak};
+        });
+    Check(run.last == DeadStep{DeadAct::Rise, DeadReason::ReachedOne} && run.atSeconds >= UNCLEAR_WAIT_SECONDS &&
+              run.atSeconds < 60 && run.x < 0.0f,
+          "ghost: beside one weak creature rather than in a player's reach");
+    // A creature alone is as before: 30 s, then the healer, by the old name; also with a player beside it whose going
+    // would free no point
+    for (bool const player : {false, true})
+    {
+        run = RunGhost(
+            [player](std::uint32_t)
+            {
+                Seen elite = Hostile(501, 0.0f, 0.0f);
+                elite.reachYards = 45.0f;
+                elite.rank = Rank::Elite;
+                Units units{elite};
+                if (player)
+                    units.push_back(Threat(401, 5.0f, 0.0f, UNFLAGGED));
+                return units;
+            });
+        Check(
+            run.last == DeadStep{DeadAct::WalkGrave, DeadReason::NoClearPoint} && run.atSeconds == UNCLEAR_WAIT_SECONDS,
+            "ghost: a creature's wait and its end stay as they were");
+    }
+    // The closed ways: no healer at the grave, or its ground deadly
+    DeadFacts closed;
+    closed.graveWithoutHealer = true;
+    run = RunGhost(camper, closed);
+    Check(run.last == DeadStep{DeadAct::Wait, DeadReason::NoHealer}, "ghost: without a healer it waits for the bound");
+    closed = DeadFacts{};
+    closed.graveGround = Ground::Deadly;
+    run = RunGhost(camper, closed);
+    Check(run.last == DeadStep{DeadAct::WalkGrave, DeadReason::GraveDanger} && run.atSeconds == PLAYER_WAIT_SECONDS,
+          "ghost: a deadly grave: the player's wait, then the healer, never the body beside the player");
+
+    PointAnswer beside = OneTakeable();
+    Check(SurvivesAtRise(beside, WORTH_START) && TakeableAtRise(beside, WORTH_START), "ghost: one creature holds");
+    beside.players = 1;
+    Check(!SurvivesAtRise(beside, WORTH_TOP) && !TakeableAtRise(beside, WORTH_TOP) && !RisesAt(beside, true, WORTH_TOP),
+          "ghost: with a player among those that reach it, nothing holds");
+
+    // P25 Over any facts no rise in a player's reach: not beside the leader, not at the point
+    Generator generator(SEED);
+    int counterexamples = 0;
+    int rises = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        DeadFacts facts = RandomDeadFacts(generator);
+        TowardRise(facts, generator);
+        if (!facts.best.answer.clear)
+            facts.best.answer.players = facts.best.playerReaches ? 1 : 0;
+        DeadStep const step = NextOfDead(facts);
+        if (step.act != DeadAct::Rise)
+            continue;
+        ++rises;
+        bool const atOwn = facts.own.clear && facts.own.clearance >= COMFORT_YARDS;
+        counterexamples +=
+            step.reason == DeadReason::Leader ? facts.best.playerReaches : !atOwn && facts.best.answer.players > 0;
+    }
+    Check(rises > INVARIANT_CASES / 100, "P25: the generated facts give rises to judge");
+    ReportDead("P25 no-rise-beside-a-player", INVARIANT_CASES, counterexamples, SEED);
+}
+}  // namespace
+
 int main(int argc, char** argv)
 {
+    TestGhostBesidePlayers();
     TestValues();
     TestWadeAndEnd();
     TestDisc();
     TestAge();
     TestLeavesOut();
     TestReasons();
+    TestFightLink();
     TestBusyInLists();
     TestTwoFights();
     TestPlayers();
@@ -17709,6 +18101,7 @@ int main(int argc, char** argv)
     TestWayTrigger();
     TestLeave();
     TestLeaveStep();
+    TestLeavePlayerStep();
     TestLeaveWalk();
     TestCorpseNear();
     TestAw55RiseLine();

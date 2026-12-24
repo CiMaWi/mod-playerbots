@@ -6,11 +6,15 @@
 
 #include "AttackerCountValues.h"
 
+#include "FightListValue.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
 #include "SharedDefines.h"
 
-uint8 MyAttackerCountValue::Calculate() { return bot->getAttackers().size(); }
+uint8 MyAttackerCountValue::Calculate()
+{
+    return bot->getAttackers().size() + FightListValue::OnBotWithoutSwing(botAI);
+}
 
 bool HasAggroValue::Calculate()
 {

@@ -5,6 +5,10 @@
  */
 
 #include "SuggestWhatToDoAction.h"
+
+#include <functional>
+#include <mutex>
+
 #include "AiFactory.h"
 #include "BroadcastHelper.h"
 #include "Channel.h"
@@ -12,8 +16,9 @@
 #include "Event.h"
 #include "ItemVisitors.h"
 #include "Playerbots.h"
+#include "RandomPlayerbotMgr.h"
 #include "ServerFacade.h"
-#include <functional>
+#include "Timer.h"
 
 enum eTalkType
 {
@@ -47,7 +52,7 @@ bool SuggestWhatToDoAction::isUseful()
 
     std::string qualifier = "suggest what to do";
     time_t lastSaid = AI_VALUE2(time_t, "last said", qualifier);
-    return (time(0) - lastSaid) > 30;
+    return (GetEpochTime().count() - lastSaid) > 30;
 }
 
 bool SuggestWhatToDoAction::Execute(Event /*event*/)
@@ -57,7 +62,7 @@ bool SuggestWhatToDoAction::Execute(Event /*event*/)
     fnct_ptr();
 
     std::string const qualifier = "suggest what to do";
-    botAI->GetAiObjectContext()->GetValue<time_t>("last said", qualifier)->Set(time(nullptr) + urand(1, 60));
+    botAI->GetAiObjectContext()->GetValue<time_t>("last said", qualifier)->Set(GetEpochTime().count() + urand(1, 60));
 
     return true;
 }
@@ -137,43 +142,46 @@ void SuggestWhatToDoAction::grindMaterials()
 
 void SuggestWhatToDoAction::grindReputation()
 {
-    if (factions.empty())
-    {
-        factions["Argent Dawn"] = 60;
-        factions["Bloodsail Buccaneers"] = 40;
-        factions["Brood of Nozdormu"] = 60;
-        factions["Cenarion Circle"] = 55;
-        factions["Darkmoon Faire"] = 20;
-        factions["Hydraxian Waterlords"] = 60;
-        factions["Ravenholdt"] = 20;
-        factions["Thorium Brotherhood"] = 40;
-        factions["Timbermaw Hold"] = 50;
-        factions["Wintersaber Trainers"] = 50;
-        factions["Booty Bay"] = 30;
-        factions["Everlook"] = 40;
-        factions["Gadgetzan"] = 50;
-        factions["Ratchet"] = 20;
+    // Filled once and then only read: bots on several map threads run this at the same time
+    static std::once_flag factionsOnce;
+    std::call_once(factionsOnce,
+                   []()
+                   {
+                       factions["Argent Dawn"] = 60;
+                       factions["Bloodsail Buccaneers"] = 40;
+                       factions["Brood of Nozdormu"] = 60;
+                       factions["Cenarion Circle"] = 55;
+                       factions["Darkmoon Faire"] = 20;
+                       factions["Hydraxian Waterlords"] = 60;
+                       factions["Ravenholdt"] = 20;
+                       factions["Thorium Brotherhood"] = 40;
+                       factions["Timbermaw Hold"] = 50;
+                       factions["Wintersaber Trainers"] = 50;
+                       factions["Booty Bay"] = 30;
+                       factions["Everlook"] = 40;
+                       factions["Gadgetzan"] = 50;
+                       factions["Ratchet"] = 20;
 
-        factions["Ashtongue Deathsworn"] = 70;
-        factions["Cenarion Expedition"] = 62;
-        factions["The Consortium"] = 65;
-        factions["Honor Hold"] = 66;
-        factions["Keepers of Time"] = 68;
-        factions["Netherwing"] = 65;
-        factions["Ogri'la"] = 65;
-        factions["The Scale of the Sands"] = 65;
-        factions["Sporeggar"] = 65;
-        factions["Tranquillien"] = 10;
-        factions["The Violet Eye"] = 70;
+                       factions["Ashtongue Deathsworn"] = 70;
+                       factions["Cenarion Expedition"] = 62;
+                       factions["The Consortium"] = 65;
+                       factions["Honor Hold"] = 66;
+                       factions["Keepers of Time"] = 68;
+                       factions["Netherwing"] = 65;
+                       factions["Ogri'la"] = 65;
+                       factions["The Scale of the Sands"] = 65;
+                       factions["Sporeggar"] = 65;
+                       factions["Tranquillien"] = 10;
+                       factions["The Violet Eye"] = 70;
 
-        factions["Argent Crusade"] = 75;
-        factions["Ashen Verdict"] = 75;
-        factions["The Kalu'ak"] = 72;
-        factions["Kirin Tor"] = 75;
-        factions["Knights of the Ebon Blade"] = 77;
-        factions["The Sons of Hodir"] = 78;
-        factions["The Wyrmrest Accord"] = 77;
-    }
+                       factions["Argent Crusade"] = 75;
+                       factions["Ashen Verdict"] = 75;
+                       factions["The Kalu'ak"] = 72;
+                       factions["Kirin Tor"] = 75;
+                       factions["Knights of the Ebon Blade"] = 77;
+                       factions["The Sons of Hodir"] = 78;
+                       factions["The Wyrmrest Accord"] = 77;
+                   });
 
     std::vector<std::string> levels;
     levels.push_back("honored");
@@ -252,51 +260,54 @@ bool SuggestDungeonAction::Execute(Event /*event*/)
     if (!sPlayerbotAIConfig.RandomBotSuggestDungeons || bot->GetGroup())
         return false;
 
-    if (instances.empty())
-    {
-        instances["Ragefire Chasm"] = 15;
-        instances["Deadmines"] = 18;
-        instances["Wailing Caverns"] = 18;
-        instances["Shadowfang Keep"] = 25;
-        instances["Blackfathom Deeps"] = 20;
-        instances["Stockade"] = 20;
-        instances["Gnomeregan"] = 35;
-        instances["Razorfen Kraul"] = 35;
-        instances["Maraudon"] = 50;
-        instances["Scarlet Monestery"] = 40;
-        instances["Uldaman"] = 45;
-        instances["Dire Maul"] = 58;
-        instances["Scholomance"] = 59;
-        instances["Razorfen Downs"] = 40;
-        instances["Strathholme"] = 59;
-        instances["Zul'Farrak"] = 45;
-        instances["Blackrock Depths"] = 55;
-        instances["Temple of Atal'Hakkar"] = 55;
-        instances["Lower Blackrock Spire"] = 57;
+    // Filled once and then only read: bots on several map threads run this at the same time
+    static std::once_flag instancesOnce;
+    std::call_once(instancesOnce,
+                   []()
+                   {
+                       instances["Ragefire Chasm"] = 15;
+                       instances["Deadmines"] = 18;
+                       instances["Wailing Caverns"] = 18;
+                       instances["Shadowfang Keep"] = 25;
+                       instances["Blackfathom Deeps"] = 20;
+                       instances["Stockade"] = 20;
+                       instances["Gnomeregan"] = 35;
+                       instances["Razorfen Kraul"] = 35;
+                       instances["Maraudon"] = 50;
+                       instances["Scarlet Monestery"] = 40;
+                       instances["Uldaman"] = 45;
+                       instances["Dire Maul"] = 58;
+                       instances["Scholomance"] = 59;
+                       instances["Razorfen Downs"] = 40;
+                       instances["Strathholme"] = 59;
+                       instances["Zul'Farrak"] = 45;
+                       instances["Blackrock Depths"] = 55;
+                       instances["Temple of Atal'Hakkar"] = 55;
+                       instances["Lower Blackrock Spire"] = 57;
 
-        instances["Hellfire Citidel"] = 65;
-        instances["Coilfang Reservoir"] = 65;
-        instances["Auchindoun"] = 65;
-        instances["Cavens of Time"] = 68;
-        instances["Tempest Keep"] = 69;
-        instances["Magister's Terrace"] = 70;
+                       instances["Hellfire Citidel"] = 65;
+                       instances["Coilfang Reservoir"] = 65;
+                       instances["Auchindoun"] = 65;
+                       instances["Cavens of Time"] = 68;
+                       instances["Tempest Keep"] = 69;
+                       instances["Magister's Terrace"] = 70;
 
-        instances["Utgarde Keep"] = 75;
-        instances["The Nexus"] = 75;
-        instances["Ahn'kahet: The Old Kingdom"] = 75;
-        instances["Azjol-Nerub"] = 75;
-        instances["Drak'Tharon Keep"] = 75;
-        instances["Violet Hold"] = 80;
-        instances["Gundrak"] = 77;
-        instances["Halls of Stone"] = 77;
-        instances["Halls of Lightning"] = 77;
-        instances["Oculus"] = 77;
-        instances["Utgarde Pinnacle"] = 77;
-        instances["Trial of the Champion"] = 80;
-        instances["Forge of Souls"] = 80;
-        instances["Pit of Saron"] = 80;
-        instances["Halls of Reflection"] = 80;
-    }
+                       instances["Utgarde Keep"] = 75;
+                       instances["The Nexus"] = 75;
+                       instances["Ahn'kahet: The Old Kingdom"] = 75;
+                       instances["Azjol-Nerub"] = 75;
+                       instances["Drak'Tharon Keep"] = 75;
+                       instances["Violet Hold"] = 80;
+                       instances["Gundrak"] = 77;
+                       instances["Halls of Stone"] = 77;
+                       instances["Halls of Lightning"] = 77;
+                       instances["Oculus"] = 77;
+                       instances["Utgarde Pinnacle"] = 77;
+                       instances["Trial of the Champion"] = 80;
+                       instances["Forge of Souls"] = 80;
+                       instances["Pit of Saron"] = 80;
+                       instances["Halls of Reflection"] = 80;
+                   });
 
     std::vector<std::string> allowedInstances;
     for (auto it : instances)

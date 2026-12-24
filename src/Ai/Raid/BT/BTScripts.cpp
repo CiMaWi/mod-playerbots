@@ -6,6 +6,7 @@
 
 #include "AllSpellScript.h"
 #include "BTHelpers.h"
+#include "ObjectAccessor.h"
 #include "Pet.h"
 #include "Playerbots.h"
 #include "Spell.h"
@@ -26,7 +27,7 @@ public:
         if (!caster || spellInfo->Id != Id(BtSpells::SPELL_VOLCANIC_ERUPTION))
             return;
 
-        Unit* target = spell->m_targets.GetUnitTarget();
+        Unit* target = ObjectAccessor::GetUnit(*caster, spell->m_targets.GetUnitTargetGUID());
         if (!target)
             return;
 

@@ -134,6 +134,7 @@ struct Request
     bool pointMode = false;
     bool pairsMode = false;
     bool bots = false;
+    bool all = false;  // the ids are the dataset's own files: one without a mesh is a fault
     std::string pairsFile;
     G3D::Vector3 start;
     G3D::Vector3 end;
@@ -581,7 +582,7 @@ void ProbeRandomRun(Request const& request, dtQueryFilterExt const& filter, std:
     for (std::uint32_t displayId : request.displayIds)
     {
         bool hasMesh = false;
-        if (!ProbeRandomPairs(displayId, request, filter, lines, rows, hasMesh))
+        if (!ProbeRandomPairs(displayId, request, filter, lines, rows, hasMesh) || (request.all && !hasMesh))
             failed.push_back(Acore::StringFormat("{:05}", displayId));
         if (hasMesh)
             ++meshes;
@@ -771,6 +772,7 @@ bool RouteCheckVessel::HandleVesselCommand(ChatHandler* handler, char const* arg
     }
     Request request;
     request.bots = command.bots;
+    request.all = command.all;
     request.count = command.count;
     request.seed = command.seed;
     request.start = G3D::Vector3(command.offsets[0], command.offsets[1], command.offsets[2]);

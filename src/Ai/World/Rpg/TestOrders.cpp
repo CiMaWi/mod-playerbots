@@ -67,6 +67,12 @@ bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
 {
     bool const trip = TestConstraints::HasTrip(order);
     bool const constrained = order.on || order.off;
+    // Before the constraints: the row's strategies and settings meet the skill the match plays with
+    if (order.skill)
+    {
+        botAI->SetPvpSkill(order.skill->first, order.skill->second);
+        LOG_INFO("playerbots", "[Route] {} skill: {}", bot->GetName(), order.skill->first);
+    }
     if (constrained)
         TravelOrders::ApplyConstraints(botAI, bot, order, trip);
     // A memory after the constraints: a release in the same order forgets every memory (GoalApply::Release)
@@ -80,7 +86,7 @@ bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
         LOG_INFO("playerbots", "[Route] {} order '{}' refused: the bot does not run the new rpg strategy",
                  bot->GetName(), order.place);
         TakeArrivalFlag(bot->GetGUID());  // a refused order ends no trip: its posted flag is not left for the next one
-        return constrained || remembered;
+        return constrained || remembered || order.skill;
     }
     if (order.aboard)
         PlaceAboard(botAI, bot, order.aboard, order.aboardAt ? &*order.aboardAt : nullptr);
@@ -88,7 +94,7 @@ bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
         botAI->GetTravel().FlushMeshMoves(getMSTime());
     if (order.sight)
         SightFloor::Probe(bot, order.sight, order.sightObject);
-    bool const applied = constrained || remembered || order.aboard || order.flush || order.sight;
+    bool const applied = constrained || remembered || order.skill || order.aboard || order.flush || order.sight;
     if (!trip)
         return applied;
     bool const endsAtArrival = TakeArrivalFlag(bot->GetGUID());
@@ -105,7 +111,9 @@ bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
     }
 
     char const* refusal = nullptr;
-    if (!bot->IsAlive())
+    if (order.ghost && !bot->HasPlayerFlag(PLAYER_FLAGS_GHOST))
+        refusal = "no ghost";
+    else if (!order.ghost && !bot->IsAlive())
         refusal = "dead";
     else if (bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS))
         refusal = "sick";  // a sick bot rests (upkeep §3.5)
@@ -133,6 +141,14 @@ bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
         return TravelOrders::StartStatus(botAI, bot, order) || applied;
     LOG_INFO("playerbots", "[Route] {} travel to {} ({}, {:.0f}, {:.0f}, {:.0f}) ordered", bot->GetName(), order.place,
              order.dest.GetMapId(), order.dest.GetPositionX(), order.dest.GetPositionY(), order.dest.GetPositionZ());
+    if (order.ghost)
+    {
+        // Its end stays unread (TakeGhostTripEnd): the order has no caller, and the next ghost trip replaces it
+        bool const begun = RpgStatus::BeginGhostTrip(botAI, order.dest);
+        LOG_INFO("playerbots", "[Route] {} ghost trip to {} {}", bot->GetName(), order.place,
+                 begun ? "begun" : "refused: one is held, or a failed attempt forbids it");
+        return begun || applied;
+    }
     botAI->GetTravel().CancelLootInteraction("order");
     RpgStatus::Start(botAI, RpgStatus::TripTo(order.dest, order.place), "order", StatusEnd::Outcome::Ordered);
     if (endsAtArrival)

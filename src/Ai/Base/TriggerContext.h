@@ -9,22 +9,20 @@
 
 #include "AwarenessRetreat.h"
 #include "BotStateTriggers.h"
-#include "CcTacticStrategy.h"
+#include "ControlStrategy.h"
 #include "CureTriggers.h"
-#include "DefensiveTacticStrategy.h"
-#include "DrinkTacticStrategy.h"
+#include "DispelStrategy.h"
 #include "FishingTriggers.h"
-#include "FocusStrategy.h"
 #include "GenericTriggers.h"
 #include "GroupProvisions.h"
-#include "GuildTriggers.h"
 #include "HealthTriggers.h"
+#include "HoldOffAction.h"
 #include "ItemFightTriggers.h"
-#include "KiteTacticStrategy.h"
+#include "KeepAtHandAction.h"
 #include "LfgTriggers.h"
 #include "LootTriggers.h"
-#include "LosTacticStrategy.h"
 #include "NamedObjectContext.h"
+#include "NewRpgQuestGuard.h"
 #include "NewRpgStrategy.h"
 #include "NewRpgTriggers.h"
 #include "PullTriggers.h"
@@ -32,7 +30,9 @@
 #include "RangeTriggers.h"
 #include "RpgTriggers.h"
 #include "RtiTriggers.h"
+#include "SearchTacticStrategy.h"
 #include "SpecRowTrigger.h"
+#include "StrikeTotemAction.h"
 #include "StuckTriggers.h"
 #include "TravelTriggers.h"
 #include "UseBuffsStrategy.h"
@@ -116,22 +116,13 @@ public:
         creators["no target"] = &TriggerContext::NoTarget;
         creators["target in sight"] = &TriggerContext::TargetInSight;
         creators["not dps target active"] = &TriggerContext::not_dps_target_active;
-        creators["plan due"] = &TriggerContext::plan_due;
-        creators["focus mark"] = &TriggerContext::focus_mark;
         creators["cc ready"] = &TriggerContext::cc_ready;
         creators["own cc target"] = &TriggerContext::own_cc_target;
-        creators["cc matters"] = &TriggerContext::cc_matters;
         creators["dispel cc on party"] = &TriggerContext::dispel_cc_on_party;
-        creators["burst"] = &TriggerContext::burst;
-        creators["burst potion"] = &TriggerContext::burst_potion;
-        creators["target out of los"] = &TriggerContext::target_out_of_los;
-        creators["partner out of los"] = &TriggerContext::partner_out_of_los;
-        creators["cast at me"] = &TriggerContext::cast_at_me;
-        creators["pillar step"] = &TriggerContext::pillar_step;
-        creators["melee on me"] = &TriggerContext::melee_on_me;
-        creators["prep drink"] = &TriggerContext::prep_drink;
-        creators["safe to drink"] = &TriggerContext::safe_to_drink;
+        creators["search hidden"] = &TriggerContext::search_hidden;
         creators["world pvp retreat"] = &TriggerContext::world_pvp_retreat;
+        creators["enemy keeps away"] = [](PlayerbotAI* botAI) { return new EnemyKeepsAwayTrigger(botAI); };
+        creators["attacker at hand"] = [](PlayerbotAI* botAI) { return new AttackerAtHandTrigger(botAI); };
         creators["fight lost"] = &TriggerContext::fight_lost;
         creators["fleeing"] = [](PlayerbotAI* botAI) { return new FleeingTrigger(botAI); };
         creators["fleeing in reach"] = [](PlayerbotAI* botAI) { return new FleeingInReachTrigger(botAI); };
@@ -166,7 +157,6 @@ public:
         creators["combo points 5 available"] = &TriggerContext::ComboPoints5Available;
         creators["combo points 4 available"] = &TriggerContext::ComboPoints4Available;
         creators["combo points 3 available"] = &TriggerContext::ComboPoints3Available;
-        creators["target with combo points almost dead"] = &TriggerContext::target_with_combo_points_almost_dead;
         creators["combo points not full"] = &TriggerContext::ComboPointsNotFull;
 
         creators["being attacked"] = &TriggerContext::BeingAttacked;
@@ -180,6 +170,7 @@ public:
         creators["combat party member dead"] = &TriggerContext::CombatPartyMemberDead;
         creators["no pet"] = &TriggerContext::no_pet;
         creators["has pet"] = &TriggerContext::has_pet;
+        creators["totem to strike"] = &TriggerContext::totem_to_strike;
         creators["pet should attack"] = &TriggerContext::pet_attack;
         creators["pet autocast"] = &TriggerContext::pet_autocast;
 
@@ -221,8 +212,6 @@ public:
         creators["has rpg target"] = &TriggerContext::has_rpg_target;
         creators["far from rpg target"] = &TriggerContext::far_from_rpg_target;
         creators["near rpg target"] = &TriggerContext::near_rpg_target;
-        creators["no travel target"] = &TriggerContext::no_travel_target;
-        creators["far from travel target"] = &TriggerContext::far_from_travel_target;
         creators["no rti target"] = &TriggerContext::no_rti;
 
         creators["give food"] = &TriggerContext::give_food;
@@ -231,6 +220,9 @@ public:
 
         creators["bg waiting"] = &TriggerContext::bg_waiting;
         creators["bg active"] = &TriggerContext::bg_active;
+        creators["war active"] = &TriggerContext::war_active;
+        creators["opening stun"] = &TriggerContext::opening_stun;
+        creators["gates open soon"] = &TriggerContext::gates_open_soon;
         creators["bg invite active"] = &TriggerContext::bg_invite_active;
         creators["inside bg"] = &TriggerContext::inside_bg;
         creators["player has no flag"] = &TriggerContext::player_has_no_flag;
@@ -263,10 +255,6 @@ public:
         creators["combat stuck"] = &TriggerContext::combat_stuck;
         creators["combat long stuck"] = &TriggerContext::combat_long_stuck;
 
-        creators["petition signed"] = &TriggerContext::petition_signed;
-        creators["buy tabard"] = &TriggerContext::buy_tabard;
-        creators["leave large guild"] = &TriggerContext::leave_large_guild;
-
         creators["rpg"] = &TriggerContext::rpg;
         creators["rpg taxi"] = &TriggerContext::rpg_taxi;
         creators["rpg discover"] = &TriggerContext::rpg_discover;
@@ -279,7 +267,6 @@ public:
         creators["rpg heal"] = &TriggerContext::rpg_heal;
         creators["rpg home bind"] = &TriggerContext::rpg_home_bind;
         creators["rpg queue bg"] = &TriggerContext::rpg_queue_bg;
-        creators["rpg buy petition"] = &TriggerContext::rpg_buy_petition;
         creators["rpg use"] = &TriggerContext::rpg_use;
         creators["rpg spell"] = &TriggerContext::rpg_spell;
         creators["rpg trade useful"] = &TriggerContext::rpg_trade_useful;
@@ -295,7 +282,10 @@ public:
         creators["do fish status"] = &TriggerContext::do_fish_status;
         creators["do join status"] = &TriggerContext::do_join_status;
         creators["errands status"] = &TriggerContext::errands_status;
+        creators["quest scene"] = &TriggerContext::quest_scene;
         creators["trip held"] = &TriggerContext::trip_held;
+        creators["ghost trip held"] = &TriggerContext::ghost_trip_held;
+        creators["kill on the way"] = &TriggerContext::kill_on_the_way;
         creators["follow aboard"] = &TriggerContext::follow_aboard;
         creators["inventory pressure"] = &TriggerContext::inventory_pressure;
         creators["visit active"] = &TriggerContext::visit_active;
@@ -323,8 +313,6 @@ private:
     static Trigger* buff_ahead(PlayerbotAI* botAI) { return new BuffAheadTrigger(botAI); }
     static Trigger* far_from_rpg_target(PlayerbotAI* botAI) { return new FarFromRpgTargetTrigger(botAI); }
     static Trigger* near_rpg_target(PlayerbotAI* botAI) { return new NearRpgTargetTrigger(botAI); }
-    static Trigger* far_from_travel_target(PlayerbotAI* botAI) { return new FarFromTravelTargetTrigger(botAI); }
-    static Trigger* no_travel_target(PlayerbotAI* botAI) { return new NoTravelTargetTrigger(botAI); }
     static Trigger* no_rpg_target(PlayerbotAI* botAI) { return new NoRpgTargetTrigger(botAI); }
     static Trigger* has_rpg_target(PlayerbotAI* botAI) { return new HasRpgTargetTrigger(botAI); }
     static Trigger* collision(PlayerbotAI* botAI) { return new CollisionTrigger(botAI); }
@@ -405,21 +393,10 @@ private:
     static Trigger* NoTarget(PlayerbotAI* botAI) { return new NoTargetTrigger(botAI); }
     static Trigger* TargetInSight(PlayerbotAI* botAI) { return new TargetInSightTrigger(botAI); }
     static Trigger* not_dps_target_active(PlayerbotAI* botAI) { return new NotDpsTargetActiveTrigger(botAI); }
-    static Trigger* plan_due(PlayerbotAI* botAI) { return new PlanDueTrigger(botAI); }
-    static Trigger* focus_mark(PlayerbotAI* botAI) { return new FocusMarkTrigger(botAI); }
     static Trigger* cc_ready(PlayerbotAI* botAI) { return new CcReadyTrigger(botAI); }
     static Trigger* own_cc_target(PlayerbotAI* botAI) { return new OwnCcTargetTrigger(botAI); }
-    static Trigger* cc_matters(PlayerbotAI* botAI) { return new CcMattersTrigger(botAI); }
     static Trigger* dispel_cc_on_party(PlayerbotAI* botAI) { return new DispelCcOnPartyTrigger(botAI); }
-    static Trigger* burst(PlayerbotAI* botAI) { return new BurstTrigger(botAI, false); }
-    static Trigger* burst_potion(PlayerbotAI* botAI) { return new BurstTrigger(botAI, true); }
-    static Trigger* target_out_of_los(PlayerbotAI* botAI) { return new TargetOutOfLosTrigger(botAI); }
-    static Trigger* partner_out_of_los(PlayerbotAI* botAI) { return new PartnerOutOfLosTrigger(botAI); }
-    static Trigger* cast_at_me(PlayerbotAI* botAI) { return new CastAtMeTrigger(botAI); }
-    static Trigger* pillar_step(PlayerbotAI* botAI) { return new PillarStepTrigger(botAI); }
-    static Trigger* melee_on_me(PlayerbotAI* botAI) { return new MeleeOnMeTrigger(botAI); }
-    static Trigger* prep_drink(PlayerbotAI* botAI) { return new PrepDrinkTrigger(botAI); }
-    static Trigger* safe_to_drink(PlayerbotAI* botAI) { return new SafeToDrinkTrigger(botAI); }
+    static Trigger* search_hidden(PlayerbotAI* botAI) { return new SearchHiddenTrigger(botAI); }
     static Trigger* world_pvp_retreat(PlayerbotAI* botAI) { return new WorldPvpRetreatTrigger(botAI); }
     static Trigger* fight_lost(PlayerbotAI* botAI) { return new FightLostTrigger(botAI); }
     static Trigger* not_dps_aoe_target_active(PlayerbotAI* botAI) { return new NotDpsAoeTargetActiveTrigger(botAI); }
@@ -450,10 +427,6 @@ private:
     static Trigger* ComboPoints5Available(PlayerbotAI* botAI) { return new ComboPointsAvailableTrigger(botAI, 5); }
     static Trigger* ComboPoints4Available(PlayerbotAI* botAI) { return new ComboPointsAvailableTrigger(botAI, 4); }
     static Trigger* ComboPoints3Available(PlayerbotAI* botAI) { return new ComboPointsAvailableTrigger(botAI, 3); }
-    static Trigger* target_with_combo_points_almost_dead(PlayerbotAI* botAI)
-    {
-        return new TargetWithComboPointsLowerHealTrigger(botAI, 3, 3.0f);
-    }
     static Trigger* ComboPointsNotFull(PlayerbotAI* botAI) { return new ComboPointsNotFullTrigger(botAI); }
     static Trigger* BeingAttacked(PlayerbotAI* botAI) { return new BeingAttackedTrigger(botAI); }
     static Trigger* Dead(PlayerbotAI* botAI) { return new DeadTrigger(botAI); }
@@ -479,6 +452,7 @@ private:
     static Trigger* protect_party_member(PlayerbotAI* botAI) { return new ProtectPartyMemberTrigger(botAI); }
     static Trigger* no_pet(PlayerbotAI* botAI) { return new NoPetTrigger(botAI); }
     static Trigger* has_pet(PlayerbotAI* botAI) { return new HasPetTrigger(botAI); }
+    static Trigger* totem_to_strike(PlayerbotAI* botAI) { return new TotemToStrikeTrigger(botAI); }
     static Trigger* pet_attack(PlayerbotAI* botAI) { return new PetAttackTrigger(botAI); }
     static Trigger* pet_autocast(PlayerbotAI* botAI) { return new PetAutocastTrigger(botAI); }
     static Trigger* has_attackers(PlayerbotAI* botAI) { return new HasAttackersTrigger(botAI); }
@@ -487,6 +461,9 @@ private:
     static Trigger* new_player_nearby(PlayerbotAI* botAI) { return new NewPlayerNearbyTrigger(botAI); }
     static Trigger* bg_waiting(PlayerbotAI* botAI) { return new BgWaitingTrigger(botAI); }
     static Trigger* bg_active(PlayerbotAI* botAI) { return new BgActiveTrigger(botAI); }
+    static Trigger* war_active(PlayerbotAI* botAI) { return new WarActiveTrigger(botAI); }
+    static Trigger* opening_stun(PlayerbotAI* botAI) { return new OpeningStunTrigger(botAI); }
+    static Trigger* gates_open_soon(PlayerbotAI* botAI) { return new GatesOpenSoonTrigger(botAI); }
     static Trigger* bg_invite_active(PlayerbotAI* botAI) { return new BgInviteActiveTrigger(botAI); }
     static Trigger* inside_bg(PlayerbotAI* botAI) { return new InsideBGTrigger(botAI); }
     static Trigger* player_has_no_flag(PlayerbotAI* botAI) { return new PlayerHasNoFlag(botAI); }
@@ -511,9 +488,6 @@ private:
     static Trigger* combat_stuck(PlayerbotAI* botAI) { return new CombatStuckTrigger(botAI); }
     static Trigger* combat_long_stuck(PlayerbotAI* botAI) { return new CombatLongStuckTrigger(botAI); }
     static Trigger* player_wants_in_bg(PlayerbotAI* botAI) { return new PlayerWantsInBattlegroundTrigger(botAI); }
-    static Trigger* petition_signed(PlayerbotAI* botAI) { return new PetitionTurnInTrigger(botAI); }
-    static Trigger* buy_tabard(PlayerbotAI* botAI) { return new BuyTabardTrigger(botAI); }
-    static Trigger* leave_large_guild(PlayerbotAI* botAI) { return new LeaveLargeGuildTrigger(botAI); }
     static Trigger* rpg(PlayerbotAI* botAI) { return new RpgTrigger(botAI); }
     static Trigger* rpg_taxi(PlayerbotAI* botAI) { return new RpgTaxiTrigger(botAI); }
     static Trigger* rpg_discover(PlayerbotAI* botAI) { return new RpgDiscoverTrigger(botAI); }
@@ -526,7 +500,6 @@ private:
     static Trigger* rpg_heal(PlayerbotAI* botAI) { return new RpgHealTrigger(botAI); }
     static Trigger* rpg_home_bind(PlayerbotAI* botAI) { return new RpgHomeBindTrigger(botAI); }
     static Trigger* rpg_queue_bg(PlayerbotAI* botAI) { return new RpgQueueBGTrigger(botAI); }
-    static Trigger* rpg_buy_petition(PlayerbotAI* botAI) { return new RpgBuyPetitionTrigger(botAI); }
     static Trigger* rpg_use(PlayerbotAI* botAI) { return new RpgUseTrigger(botAI); }
     static Trigger* rpg_spell(PlayerbotAI* botAI) { return new RpgUseTrigger(botAI); }
     static Trigger* rpg_trade_useful(PlayerbotAI* botAI) { return new RpgTradeUsefulTrigger(botAI); }
@@ -542,7 +515,10 @@ private:
     static Trigger* do_fish_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_DO_FISH); }
     static Trigger* do_join_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_DO_JOIN); }
     static Trigger* errands_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_ERRANDS); }
+    static Trigger* quest_scene(PlayerbotAI* botAI) { return new QuestSceneTrigger(botAI); }
     static Trigger* trip_held(PlayerbotAI* botAI) { return new TripHeldTrigger(botAI); }
+    static Trigger* ghost_trip_held(PlayerbotAI* botAI) { return new GhostTripHeldTrigger(botAI); }
+    static Trigger* kill_on_the_way(PlayerbotAI* botAI) { return new KillOnTheWayTrigger(botAI); }
     static Trigger* follow_aboard(PlayerbotAI* botAI) { return new FollowAboardTrigger(botAI); }
     static Trigger* inventory_pressure(PlayerbotAI* botAI) { return new InventoryPressureTrigger(botAI); }
     static Trigger* visit_active(PlayerbotAI* botAI) { return new VisitActiveTrigger(botAI); }

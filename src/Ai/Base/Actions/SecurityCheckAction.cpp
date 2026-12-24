@@ -5,8 +5,10 @@
  */
 
 #include "SecurityCheckAction.h"
+
 #include "Event.h"
 #include "Playerbots.h"
+#include "RandomPlayerbotMgr.h"
 #include "ReachRule.h"
 
 bool SecurityCheckAction::isUseful()

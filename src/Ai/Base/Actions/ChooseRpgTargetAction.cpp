@@ -9,12 +9,12 @@
 #include "ChatHelper.h"
 #include "Event.h"
 #include "Formations.h"
-#include "GuildCreateActions.h"
 #include "Playerbots.h"
 #include "PossibleRpgTargetsValue.h"
 #include "ReachRule.h"
 #include "RpgSubActions.h"
 #include "ServerFacade.h"
+#include "Timer.h"
 #include <random>
 
 bool ChooseRpgTargetAction::HasSameTarget(ObjectGuid guid, uint32 max, GuidVector const& nearGuids)
@@ -245,7 +245,7 @@ bool ChooseRpgTargetAction::Execute(Event /*event*/)
         relevances.push_back(target.second);
     }
 
-    std::mt19937 gen(time(0));
+    std::mt19937 gen(GetEpochTime().count());
     TravelMgr::instance().weighted_shuffle(guidps.begin(), guidps.end(), relevances.begin(), relevances.end(), gen);
 
     GuidPosition guidP(guidps.front());
@@ -279,11 +279,6 @@ bool ChooseRpgTargetAction::isUseful()
 
     if (guidP && guidP.distance(bot) < sPlayerbotAIConfig.ReactDistance * 2)
         return false;
-
-    // TravelTarget* travelTarget = AI_VALUE(TravelTarget*, "travel target"); //not used, line marked for removal.
-
-    //if (travelTarget->isTraveling() && AI_VALUE2(bool, "can free move to", *travelTarget->getPosition()))
-        //return false;
 
     if (AI_VALUE(GuidVector, "possible rpg targets").empty())
         return false;
@@ -342,9 +337,7 @@ bool ChooseRpgTargetAction::isFollowValid(Player* bot, WorldPosition pos)
 
     if (!IsRealPlayer(botAI->GetMaster()) && distance < 50.0f)
     {
-        Player* player = groupLeader;
-        if ((groupLeader && !groupLeader->isMoving()) ||
-            PAI_VALUE(WorldPosition, "last long move").distance(pos) < sPlayerbotAIConfig.ReactDistance)
+        if (!groupLeader->isMoving())
             return true;
     }
 

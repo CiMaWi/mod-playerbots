@@ -78,11 +78,14 @@ protected:
     // under way) or Failed (a typed end, read here: its Stuck row is written and the status has ended with the cause
     // word's outcome). O(1) but one path query when the place or the bot's move changed. The route follower's legs
     // have their own judged walk (NewRpgTravelAction::MoveFarTo), which no status can call
-    ::GoTo::Answer GoTo(WorldPosition const& place, float reach);
+    ::GoTo::Answer GoTo(WorldPosition const& place, float reach, bool endsStatus = true);
     // GoTo for an executor, one line per site: nothing when the bot is there, else what Execute returns this tick
     // (false: the held trip's follower did nothing this tick, so the lower actions run as under travel's own status).
     // answer, when given: GoTo's own, for a caller that ends its work on a failed walk
-    std::optional<bool> Away(WorldPosition const& place, float reach, ::GoTo::Answer* answer = nullptr);
+    std::optional<bool> Away(WorldPosition const& place, float reach, ::GoTo::Answer* answer = nullptr,
+                             bool endsStatus = true);
+    // The word of the last way that Failed (a literal), for a caller whose status goes on; null: none, or no word
+    char const* LostWayWord() const { return goTo ? goTo->lost : nullptr; }
     // go_grind's and go_camp's reach: inside the 10 yd at which the status update takes them as arrived
     static constexpr float PLACE_REACH_YARDS = 8.0f;
     // The mover gives dest up: the Stuck row (ClassifyGiveUp) and, off the mesh, the recovery; quiet (OffMesh, no row
@@ -98,6 +101,9 @@ protected:
     // nearest floor that joins the graph, else onto the nearest; which one it took. snapOnly (a start's first refusal,
     // pathing-2 PB.10): the move onto joined floor or nothing
     WorldTravel::OffMeshRecovery RecoverOffMesh(bool snapOnly = false);
+    // A place that hangs over the ground or stands on floor the graph does not join (a marker at a tower's top): the
+    // nearest joined floor by it, else the place itself. A search round the place: once per place, not per tick
+    WorldPosition OnJoinedFloor(WorldPosition const& place);
     // Casts the hearthstone (UseHearthStone leaves the mount and form first). On a refusal `refusal` holds the
     // reason word (WorldTravel::HearthRefusalWord) and `castResult` the core's SpellCastResult for cast_failed
     bool CastHearth(char const*& refusal, float& castResult);
@@ -119,6 +125,8 @@ protected:
     bool MoveRandomNear(float moveStep = 50.0f, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL,
                         WorldObject* center = nullptr);
     static constexpr int ROAM_SAMPLES = 8;
+    // One roam sample: valid coords, no water, a carried path (GoTo::RoamCarried), then the order
+    bool OrderRoamSample(float x, float y, float z, MovementPriority priority);
     bool ForceToWait(uint32 duration, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
 
     /* QUEST RELATED CHECK */
@@ -130,6 +138,13 @@ protected:
 
     /* QUEST RELATED ACTION */
     bool SearchQuestGiverAndAcceptOrReward();
+    // Questing-coverage (`ender_by_script`, `giver_by_script`): no giver in reach offers anything, but one of the
+    // bot's quests ends at, or is given by, a person that an item in its bags or an object near it calls. True: the bot
+    // walks to the object, or stands and waits for the person, whom the giver search finds then (NewRpgQuestCall.cpp)
+    bool CallQuestPerson();
+    // Whether the bot called somebody within the last minute (questId: for this quest; 0: for any): a rider lands and a
+    // fight ends before the bot can reach the person
+    bool AwaitsCalled(uint32 questId = 0) const;
     // QT38 review: whether the giver search's approach waits on a trip, its own (a stand only reached far round) or the
     // status's (pathing PA188), neither of which a held trip can walk off; and the skip of that giver as a failed
     // approach's: its walk dropped, the giver value read again
@@ -149,6 +164,8 @@ protected:
     // Questing-4 QU25 (QU.10): the held quest dropped and taken again at the giver in one call (the start of a beaten
     // giver's event); true when it is back in the log
     bool RestartQuest(Quest const* quest, ObjectGuid giver);
+    // Why the game would refuse that take, a word for the trace; null when it would not
+    char const* RestartRefusal(Quest const* quest, ObjectGuid giver);
     bool TurnInQuest(Quest const* quest, ObjectGuid guid);
     // A complete quest handed in at the giver beside the bot: room first (MakeRoomForHandIn), the reward by
     // BestRewardIndex, the rows; true when rewarded
@@ -236,6 +253,7 @@ private:
         bool ordered{false};  // a local order is under way
         bool local{false};    // a local piece was ordered and its end is not seen yet (walkflush)
         bool spent{false};    // Away's answer for the last tick
+        char const* lost{nullptr};  // the word of the last Failed (a literal), kept over its reset
         ObjectGuid object;    // an approach's object, the place its region was searched at and the search's end
         WorldPosition anchor;
         WorldPosition point;
@@ -277,8 +295,6 @@ private:
     // The local piece's typed end at a place in the record of failed attempts
     void NoteLocalFailure(char const* word, WorldPosition const& place);
     ::GoTo::Answer FailGoTo(GoToWalk& walk, bool endsStatus, char const* word, StatusEnd::Outcome fallback);
-    // One roam sample: valid coords, no water, a carried path (GoTo::RoamCarried), then the order
-    bool OrderRoamSample(float x, float y, float z, MovementPriority priority);
 
 protected:
     /* FOR QUEST GIVER */

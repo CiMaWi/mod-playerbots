@@ -190,7 +190,7 @@ NewRpgBaseAction::TaxiStart NewRpgBaseAction::StartTaxi(uint32 masterEntry, Worl
     if (!bot->ActivateTaxiPathTo(nodes, flightMaster, 0))
     {
         if (sLog->ShouldLog("playerbots", LOG_LEVEL_DEBUG))
-            LOG_DEBUG("playerbots", "[New RPG] {} active taxi path {} (from {} to {}) failed: {}", bot->GetName(),
+            LOG_DEBUG("playerbots", "[Route] {} taxi of master {} (from {} to {}) refused: {}", bot->GetName(),
                       flightMaster->GetEntry(), nodes.empty() ? 0 : nodes.front(), nodes.empty() ? 0 : nodes.back(),
                       TaxiRefusal(bot, flightMaster, nodes));
         return TaxiStart::Refused;
@@ -259,12 +259,28 @@ bool NewRpgTravelAction::TalkFlightMaster(HeldTrip& data)
             master = &info;
         }
     }
-    if (!master)
+    // Ebon Hold's master (KD4a) is kept out of the startup cache: 280 yd above the plaguelands it would be the nearest
+    // one for every bot below. The leg starts beside it, so the bot sees it or fails as without a master
+    constexpr uint32 GRIMWING = 29480;
+    constexpr uint32 EBON_HOLD_TAXI_NODE = 315;
+    Creature* grimwing = !master && leg.taxiNodes.front() == EBON_HOLD_TAXI_NODE
+                             ? bot->FindNearestCreature(GRIMWING, TravelLegs::FLIGHT_MASTER_YARDS * 2.0f)
+                             : nullptr;
+    // Why the start failed; the core's refusal has its own line (StartTaxi)
+    auto const noTaxi = [&](char const* why)
+    {
+        LOG_DEBUG("playerbots", "[Route] {} taxi from {} to {}: {}", bot->GetName(), leg.taxiNodes.front(),
+                  leg.taxiNodes.back(), why);
         return LegFailed(data, TravelLegs::FailReason::Taxi);
+    };
+    if (!master && !grimwing)
+        return noTaxi("no flight master seen");
 
+    uint32 const masterEntry = master ? master->templateEntry : GRIMWING;
+    WorldPosition const masterPos = master ? master->pos : WorldPosition(grimwing);
     auto const approach = [this](WorldPosition const& to)
     { return MoveFarTo(to) ? TaxiStart::Moving : TaxiStart::Stalled; };
-    switch (StartTaxi(master->templateEntry, master->pos, leg.taxiNodes, approach))
+    switch (StartTaxi(masterEntry, masterPos, leg.taxiNodes, approach))
     {
         case TaxiStart::Moving:
             return true;
@@ -288,8 +304,9 @@ bool NewRpgTravelAction::TalkFlightMaster(HeldTrip& data)
                              bot->GetMoney() < cost ? TravelLegs::FailReason::Fare : TravelLegs::FailReason::Taxi);
         }
         case TaxiStart::NoMaster:
+            return noTaxi("flight master gone or dead");
         case TaxiStart::Undiscovered:
-            break;
+            return noTaxi("a node is not discovered");
     }
-    return LegFailed(data, TravelLegs::FailReason::Taxi);
+    return noTaxi("no answer");
 }

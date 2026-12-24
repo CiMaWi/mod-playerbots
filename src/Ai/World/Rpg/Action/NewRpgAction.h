@@ -7,7 +7,9 @@
 #ifndef PLAYERBOTS_NEWRPGACTION_H
 #define PLAYERBOTS_NEWRPGACTION_H
 
+#include <cstddef>
 #include <ctime>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -23,6 +25,7 @@
 #include "ObjectDefines.h"
 #include "ObjectGuid.h"
 #include "PlayerbotAI.h"
+#include "PvpCoverRules.h"
 #include "QuestDef.h"
 #include "TravelMgr.h"
 
@@ -88,7 +91,6 @@ protected:
     const int32 statusWanderRandomDuration = 5 * MINUTE * IN_MILLISECONDS;
     const int32 statusRestDuration = 30 * IN_MILLISECONDS;
     const int32 statusDoQuestDuration = 30 * MINUTE * IN_MILLISECONDS;
-    const int32 statusOutDoorPvPDuration = HOUR * IN_MILLISECONDS;
     const int32 statusDoGatherDuration = 15 * MINUTE * IN_MILLISECONDS;
 };
 
@@ -141,7 +143,8 @@ protected:
         Talk,
         Object,
         Use,
-        Beat
+        Beat,
+        Bring
     };
     // The engagement the held target's work takes (EngageHeld's dispatch)
     HeldWork HeldWorkOf(NewRpgInfo::DoQuest& data);
@@ -169,6 +172,10 @@ protected:
     // questing WQ33: a refused stand point or walk at a held target counts against its need, an act at one clears the
     // count (QuestFieldExec::StandRefused): the third closes the need (an order's) or ends the status (a lone quest's)
     void StandRefusal(NewRpgInfo::DoQuest& data);
+    // The need in work cannot be done (its use, its stand points, its trigger): on an order the need closes with the
+    // word and the order goes on (QuestFieldExec::CloseNeed), its quest given up unless givesUp is false; a lone quest
+    // has no other need, so its status ends. True when the status ended, and data with it
+    bool CloseWorked(NewRpgInfo::DoQuest& data, char const* word, bool givesUp = true);
     void StandWorked(NewRpgInfo::DoQuest& data);
     void LeavePlace(NewRpgInfo::DoQuest& data);
     // A walk toward a held target (id its entry) or a place (id its key); when its watch gives it up the target is
@@ -194,10 +201,35 @@ protected:
     // WT35b: the seek of a use rule's target and the item's use there (NewRpgQuestUse.cpp)
     bool SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
     bool EngageUse(NewRpgInfo::DoQuest& data);
+    // The sources an act brings out (QuestExec::Work::Bring, NewRpgQuestBring.cpp): the look for one that came, else
+    // for the act's target; the engagement of a target that is not killed; the act at a place (a trigger, an item),
+    // and the same for the open needs of an arrived order
+    bool SeekBring(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
+    bool EngageBring(NewRpgInfo::DoQuest& data);
+    // Whether the item worked on can be made at once: that needs no place, only its parts in the bags
+    bool MakesHere(NewRpgInfo::DoQuest const& data);
+    bool BringHere(NewRpgInfo::DoQuest& data, WorldPosition const& place);
+    // Puts on what the quest's start item gives (a disguise) near the work; true while that takes the tick
+    bool PutOn(NewRpgInfo::DoQuest& data, float yards);
+    bool WorkBring(NewRpgInfo::DoQuest& data);
+    // Whether what an act brought out is still to be looted: no act before it, which could take the quest again
+    bool LootsBrought(NewRpgInfo::DoQuest const& data);
+    // The fight a use needs first: the target down or weak (useInFight: UseInFight then uses the item in the fight),
+    // or the creature that stands in the way of the use
+    bool FightBeforeUse(NewRpgInfo::DoQuest& data, Creature* foe, bool useInFight);
     bool StallTriesPlace(NewRpgInfo::DoQuest const& data) const;  // WQL2b note 2: a stalled walk to a place
     // The held target's engagement and the seek of the objective being worked, by its work (WT35a-g)
     bool EngageHeld(NewRpgInfo::DoQuest& data);
     bool SeekHeld(NewRpgInfo::DoQuest& data, uint32 only = 0);
+    bool SeekWork(NewRpgInfo::DoQuest& data, uint32 only);
+    // World PvP WP67b: a seek asks this last of a target it would take: true leaves it out, for a player the bot keeps
+    // away from covers it (`service`: a talk, open to a bot whose flag is down). SeekHeld looks for the players once
+    // per seek and seeks again with the covered ones when the bot goes past those players
+    bool LeavesCovered(WorldObject const* target, bool service = false);
+    // The bot does the status's work here, so nothing but covered targets counts against its patience
+    static bool AtWork(NewRpgInfo::DoQuest const& data);
+    // The held target is let go on the way to it: such a player came to it (WorldPvp::LetsGoCovered)
+    bool LetGoCovered(NewRpgInfo::DoQuest& data);
     // questing WQ19a: the executor on an order (QuestFieldExec.h): its tick, its look (one per kind over every open
     // need's entries) and the need it picks, which becomes the executor's quest and objective
     bool DoOrder(NewRpgInfo::DoQuest& data);
@@ -219,10 +251,9 @@ protected:
     void AskSpotAgain(NewRpgInfo::DoQuest& data, std::vector<Planner::QuestFieldExec::Candidate>& candidates);
     bool PickNeed(NewRpgInfo::DoQuest& data, uint32 need);
     // Questing-3 QT32 (QT.20): an arrived order's walk into the trigger of an open explore need (QuestFieldExec::
-    // PickTrigger; look: the look is due, so a need is picked anew), and the close of the worked one whose trigger
-    // gave nothing (CloseNeed)
+    // PickTrigger; look: the look is due, so a need is picked anew); one whose trigger gave nothing closes
+    // (CloseWorked)
     bool WorkTrigger(NewRpgInfo::DoQuest& data, bool look);
-    void CloseTrigger(NewRpgInfo::DoQuest& data);
     // questing WQ20: whether the order takes a target where it stands (QuestFieldExec::OnOrder: one of its place, or on
     // the way within the allowance); ValidTarget and the seeks ask it, so a nearer target off the way is not held.
     // nodes: Planner::Nodes(), taken once per check or look (questing-2 QS25a)
@@ -231,9 +262,19 @@ protected:
 public:
     // The bot's AI held through the channel of its pending quest use (PlayerbotAI::UpdateAI, as HoldTameChannel)
     static bool HoldUseChannel(PlayerbotAI* botAI);
+    // The use of a quest item that takes a weak target only, in the fight that brought the target down (as
+    // HoldTameChannel's recast). True while the bot uses it and waits for the credit instead of fighting. O(1)
+    static bool UseInFight(PlayerbotAI* botAI);
+    // Planner-5 PY23: the engine's spell hook (AllSpellScript, the caster's map thread): the opening spell the bot cast
+    // at its held quest object went off, so the hold after the use starts
+    static void NoteOpened(Spell const* spell, Unit* caster);
 
 private:
     std::unordered_map<uint64, std::time_t> leftRows;
+    // World PvP WP67b, for one seek: the players near, whether it leaves out what they cover, and whether it did
+    WorldPvp::Cover cover;
+    bool leavesCovered = false;
+    bool coveredSeen = false;
     // Groups and guilds WS16d-2, WS18d: the last look of the sight trigger at a camp moment (getMSTime, 0: none)
     uint32 campLookMs = 0;
     // Groups and guilds WS19f (WS.74): the last sight look of a field order's scan (getMSTime, 0: none), its own stamp
@@ -268,6 +309,18 @@ public:
     // live dungeon run, or one walking out of it, dungeons WD23-ii). Every caller of the door is covered: the quest
     // and gather executors and the walk's attack. Set once at startup; null: nothing refuses
     static inline bool (*refusesOwnFight)(PlayerbotAI* botAI) = nullptr;
+};
+
+// The kill on the way the bot holds (economy EC9b; GatherPassBy::NextWayStep): the walk into reach and sight, the
+// attack, the wait for its loot. Below the loot actions and their looks, above the grind pick and the status actions
+class KillOnTheWayAction : public MovementAction
+{
+public:
+    KillOnTheWayAction(PlayerbotAI* botAI) : MovementAction(botAI, "kill on the way") {}
+    bool Execute(Event event) override;
+
+private:
+    ObjectGuid _halted;  // the creature the bot left its way for
 };
 
 // Plans a trip (WorldTravel::PlanTrip): the errands the providers offer go to friendly vendors and quest enders near
@@ -305,6 +358,12 @@ public:
     NewRpgTravelAction(PlayerbotAI* botAI) : NewRpgBaseAction(botAI, "new rpg travel") {}
     bool Execute(Event event) override;
     static bool ConsumeScheduledWork(PlayerbotAI* botAI);
+    // World PvP WP67a, for the steering layer's walk past a player (the bot's map thread). WayOn: the held trip's way
+    // on past its order, whose own end is (endX, endY): the stored points left of its link, the waypoint in hand and
+    // those after it on this map, as many as `points` takes; 0 when the order is not its walk leg's. AtTransport: its
+    // transport leg is past the approach, so it waits at the dock, rides or steps off
+    static std::size_t WayOn(PlayerbotAI* botAI, float endX, float endY, std::span<TravelRoute::Point> points);
+    static bool AtTransport(PlayerbotAI* botAI);
 
 private:
     // The far walk of the follower's legs (NewRpgTravelWalk.cpp); a status walks by GoTo and cannot call it (WT64b).
@@ -327,6 +386,7 @@ private:
     bool UseHearth(HeldTrip& data);
     // The class teleport leg's cast (TravelLegs::TeleportRefusalWord: a refusal fails the leg)
     bool CastTeleport(HeldTrip& data);
+    void ClickObject(GameObject* object);  // as a player's client does: off the mount, standing, facing it
     // cause: a stuck leg's classified give-up cause, the record's word for it (BotTravel::NoteFailure)
     bool LegFailed(HeldTrip& data, TravelLegs::FailReason reason, char const* cause = nullptr);
     // After a fly leg failed in the air: the flight down or the fall (TravelLegs::StartDescent, StepDescent)

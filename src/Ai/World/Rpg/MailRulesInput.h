@@ -26,6 +26,8 @@ std::vector<MailIn> BuildMailIn(PlayerbotAI* botAI);
 BagSpace BuildBagSpace(Player* bot);
 // The configured mails per visit and the mails remembered as left for unique copies; no refusals
 MailOptions BuildMailOptions(std::vector<uint32_t> const& uniqueMails);
+// The items of a send order as they are now, in its order (guilds WGU4a)
+std::vector<SendItemIn> BuildSendIn(PlayerbotAI* botAI, MailSendOrder const& order);
 }  // namespace BankMail
 
 #endif

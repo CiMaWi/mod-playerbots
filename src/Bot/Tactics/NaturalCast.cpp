@@ -26,6 +26,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PvpTestCounters.h"
+#include "ReachRule.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "TacticIds.h"
@@ -124,7 +125,7 @@ void DecideFakeCast(PlayerbotAI* botAI, Player* bot, uint32 spellId, uint32 nowM
     if (input.KickersLive != 0 && ArenaInterrupt::Classify(InterruptSpellFactsOf(info)) == ArenaInterrupt::Kind::Heal)
     {
         auto const pct = [](Unit const* unit) { return static_cast<uint32>(unit->GetHealthPct() + 0.5f); };
-        Unit const* const healed = spell->m_targets.GetUnitTarget();
+        Unit const* const healed = ObjectAccessor::GetUnit(*bot, spell->m_targets.GetUnitTargetGUID());
         input.Heal = true;
         input.HealTargetHpPct = pct(healed ? healed : bot);
         uint32 healers = 0;
@@ -134,7 +135,7 @@ void DecideFakeCast(PlayerbotAI* botAI, Player* bot, uint32 spellId, uint32 nowM
             for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* const member = ref->GetSource();
-                if (!member || !member->IsInMap(bot) || !member->IsAlive())
+                if (!ReachRule::InReach(bot, member) || !member->IsInMap(bot) || !member->IsAlive())
                     continue;
 
                 healers += PlayerbotAI::IsHeal(member) ? 1 : 0;
@@ -249,7 +250,7 @@ void NoteFakeKickCast(Player* caster, Spell* spell)
     if (!info || InterruptUseOf(info) != InterruptUse::Kick || !InterruptKickAimed(info))
         return;
 
-    Unit* const target = spell->m_targets.GetUnitTarget();
+    Unit* const target = ObjectAccessor::GetUnit(*caster, spell->m_targets.GetUnitTargetGUID());
     if (!target || !target->IsPlayer() || !target->IsInWorld() || !target->IsInMap(caster))
         return;
 

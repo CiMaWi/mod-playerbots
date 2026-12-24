@@ -5,6 +5,7 @@
  */
 
 #include "TrainerAction.h"
+
 #include "AiFactory.h"
 #include "BisListMgr.h"
 #include "BudgetValues.h"
@@ -15,6 +16,7 @@
 #include "PlayerbotFactory.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
+#include "RandomPlayerbotMgr.h"
 #include "ReputationMgr.h"
 #include "Trainer.h"
 #include "Upkeep.h"
@@ -590,9 +592,10 @@ bool RemoveGlyphAction::Execute(Event /*event*/)
 {
     for (uint32 slotIndex = 0; slotIndex < MAX_GLYPH_SLOT_INDEX; ++slotIndex)
     {
-        bot->SetGlyph(slotIndex, 0, true);
+        WorldPacket packet(CMSG_REMOVE_GLYPH, 4);
+        packet << slotIndex;
+        bot->GetSession()->HandleRemoveGlyph(packet);
     }
-    bot->SendTalentsInfoData(false);
     return true;
 }
 

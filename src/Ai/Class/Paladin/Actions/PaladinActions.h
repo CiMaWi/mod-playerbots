@@ -9,6 +9,7 @@
 
 #include "AiObject.h"
 #include "GenericSpellActions.h"
+#include "Ward.h"
 
 // seals
 BUFF_ACTION(CastSealOfRighteousnessAction, "seal of righteousness");
@@ -42,7 +43,14 @@ MELEE_ACTION(CastConsecrationAction, "consecration");
 
 // repentance
 SNARE_ACTION(CastRepentanceSnareAction, "repentance");
-DEBUFF_ACTION(CastRepentanceAction, "repentance");
+
+// The hold row's Repentance (KC.229): at the hold's target, `cc target`, as Turn Evil's
+class CastRepentanceAction : public CastCrowdControlSpellAction
+{
+public:
+    CastRepentanceAction(PlayerbotAI* botAI) : CastCrowdControlSpellAction(botAI, "repentance") {}
+};
+
 ENEMY_HEALER_ACTION(CastRepentanceOnHealerAction, "repentance");
 
 // hamme of wrath
@@ -113,6 +121,8 @@ class CastLayOnHandsAction : public CastHealingSpellAction
 {
 public:
     CastLayOnHandsAction(PlayerbotAI* botAI) : CastHealingSpellAction(botAI, "lay on hands") {}
+
+    bool isUseful() override;
 };
 
 class CastLayOnHandsOnPartyAction : public HealPartyMemberAction
@@ -125,6 +135,8 @@ class CastDivineProtectionAction : public CastBuffSpellAction
 {
 public:
     CastDivineProtectionAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "divine protection") {}
+
+    bool isUseful() override;
 };
 
 class CastDivineProtectionOnPartyAction : public HealPartyMemberAction
@@ -143,18 +155,22 @@ class CastDivineShieldAction : public CastBuffSpellAction
 {
 public:
     CastDivineShieldAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "divine shield") {}
+
+    bool isUseful() override;
 };
 
 class CastHolyWrathAction : public CastMeleeSpellAction
 {
 public:
     CastHolyWrathAction(PlayerbotAI* botAI) : CastMeleeSpellAction(botAI, "holy wrath") {}
+
+    bool isUseful() override;
 };
 
-class CastHammerOfJusticeAction : public CastMeleeSpellAction
+class CastHammerOfJusticeAction : public CastSpellAction
 {
 public:
-    CastHammerOfJusticeAction(PlayerbotAI* botAI) : CastMeleeSpellAction(botAI, "hammer of justice") {}
+    CastHammerOfJusticeAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "hammer of justice") {}
 };
 
 class CastHammerOfTheRighteousAction : public CastMeleeSpellAction
@@ -318,13 +334,13 @@ public:
     CastHandOfFreedomAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "hand of freedom") {}
 };
 
+// Hand of Freedom on a party member; the bot's own root or slow is the Free row's above
 class CastHandOfFreedomOnPartyAction : public CastBuffSpellAction, public PartyMemberActionNameSupport
 {
 public:
     CastHandOfFreedomOnPartyAction(PlayerbotAI* botAI)
         : CastBuffSpellAction(botAI, "hand of freedom"), PartyMemberActionNameSupport("hand of freedom") {}
 
-    Unit* GetTarget() override;
     Value<Unit*>* GetTargetValue() override;
     std::string const GetTargetName() override { return "party member snared target"; }
     std::string const& getName() override { return PartyMemberActionNameSupport::getName(); }
@@ -340,6 +356,17 @@ public:
     std::string const& getName() override { return PartyMemberActionNameSupport::getName(); }
 };
 
+// Hand of Sacrifice on the heal pick (KC.235), the tank among its patients: 30 % of the member's damage goes to the
+// paladin, so not while the paladin is itself at low health. The spell cannot take its caster, and a new hand would
+// replace the paladin's own one on the member
+class CastHandOfSacrificeOnPartyAction : public HealPartyMemberAction
+{
+public:
+    CastHandOfSacrificeOnPartyAction(PlayerbotAI* botAI) : HealPartyMemberAction(botAI, "hand of sacrifice") {}
+
+    bool isUseful() override;
+};
+
 class CastDivinePleaAction : public CastBuffSpellAction
 {
 public:
@@ -352,22 +379,23 @@ public:
     ShieldOfRighteousnessAction(PlayerbotAI* botAI) : CastMeleeSpellAction(botAI, "shield of righteousness") {}
 };
 
-class CastBeaconOfLightOnMainTankAction : public BuffOnMainTankAction
+class CastBeaconOfLightOnMainTankAction : public BuffOnWardAction
 {
 public:
-    CastBeaconOfLightOnMainTankAction(PlayerbotAI* botAI) : BuffOnMainTankAction(botAI, "beacon of light", true) {}
+    CastBeaconOfLightOnMainTankAction(PlayerbotAI* botAI) : BuffOnWardAction(botAI, "beacon of light", true) {}
 };
 
-class CastSacredShieldOnMainTankAction : public BuffOnMainTankAction
+class CastSacredShieldOnMainTankAction : public BuffOnWardAction
 {
 public:
-    CastSacredShieldOnMainTankAction(PlayerbotAI* botAI) : BuffOnMainTankAction(botAI, "sacred shield", false) {}
+    CastSacredShieldOnMainTankAction(PlayerbotAI* botAI) : BuffOnWardAction(botAI, "sacred shield", false) {}
 };
 
 class CastAvengingWrathAction : public CastBuffSpellAction
 {
 public:
     CastAvengingWrathAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "avenging wrath") {}
+    bool isUseful() override;
 };
 
 class CastDivineIlluminationAction : public CastBuffSpellAction

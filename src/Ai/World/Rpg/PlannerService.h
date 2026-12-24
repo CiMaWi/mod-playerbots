@@ -11,17 +11,20 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
+#include "Define.h"
 #include "PlannerPoolTypes.h"
 #include "QuestOrderTypes.h"
 #include "QuestStatEvents.h"
 #include "SkillPathTypes.h"
 #include "StatusEndRules.h"
+#include "WorldTravelRules.h"
 
 enum NewRpgStatus : int;
 
@@ -30,6 +33,8 @@ class Player;
 struct CreatureTemplate;
 struct ItemTemplate;
 class PlayerbotAI;
+class Quest;
+struct QuestStatusData;
 class SpellInfo;
 
 namespace UpkeepNeeds
@@ -57,14 +62,10 @@ namespace QuestFailRows
 struct Sums;  // QuestFailRows.h
 }
 
-class NodeTargets;
 class PlannerIndexes;
 class PlannerPool;
-class QuestIndex;
 class QuestStatsView;
 class UpkeepIndex;
-struct CrowdingSnapshot;
-struct WhoSnapshot;
 
 PlannerPool& Pool();
 // World thread: starts the pool with WorldTravel.PlannerThreads workers and its PerfMonitor rows
@@ -75,8 +76,23 @@ void StopPlanner();
 Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion);
 // Map thread only: the game's answer about takes into snapshot.takeable (questing WQ41a): the core's CanTakeQuest for
 // each quest of the index for the bot's side whose minimum level it has and that is not grey for it
-// (Acore::XP::GetGrayLevel); PerfMonitor row `planner take set`. The goals job's snapshot carries it
+// (Take::IsGrey with snapshot.craftQuest, which is set before); PerfMonitor row `planner take set`. The goals job's
+// snapshot carries it
 void FillTakeable(Player* bot, Snapshot& snapshot);
+struct QuestIndex;
+// Map thread only: the quest the bot's skill path does next, ready to be done (SkillPath::ReadyQuest over the last
+// plan's path), if the bot has the skill the quest asks (Player::SatisfyQuestSkill: the path may have chosen it for a
+// later climb); 0: none. One answer for the plan (Snapshot::craftQuest), the accept and the log's drop (WPC45a). O(1)
+std::uint32_t CraftQuestOf(Player* bot);
+// Map thread only: of `takeable` (ascending), the quests that ask only for items and whose items the bags hold in full,
+// less the units `path` uses (null: no path), and whose price and standing the bot has (Take::Supplied). One answer for
+// the plan (FillSupplied) and the accept (LogAccept, WPC44b)
+std::vector<std::uint32_t> SuppliedOf(Player* bot, QuestIndex const& quests, std::span<std::uint32_t const> takeable,
+                                      SkillPath::Path const* path);
+// Map thread only: of snapshot.takeable, the quests that ask only for items and whose items the bags hold in full, less
+// the units `path` uses (null: no path), into snapshot.supplied (WPC44a, Take::Supplied); after FillTakeable. Read anew
+// for each snapshot, so a craft or a purchase counts at the next plan. PerfMonitor row `planner supplied`
+void FillSupplied(Player* bot, Snapshot& snapshot, SkillPath::Path const* path);
 // Map thread only (the bot's): the reward items of the log's and the takeable quests that are upgrades, with their
 // copper (questing-2 QS5 (d)), into snapshot.upgrades, and those further down their chains into snapshot.chainUpgrades
 // (questing-4 QU12); after FillTakeable. PerfMonitor row `planner upgrades`. The
@@ -108,10 +124,30 @@ RepairPrice PriceRepair(Player* bot);
 // A planner bot (GoalApply::Owns): it keeps its possessions and no test holds its planner. Only the planner starts
 // what such a bot does; a bot that keeps none or whose planner a test holds keeps upstream's paths. O(1)
 bool Owns(PlayerbotAI* botAI);
+// World PvP WP68: whether the plan the bot holds has anything outside the ground around a place that it would give up
+// (FailedAttempts::AREA_YARDS): an option or an order still to come. False without a plan. O(options and orders)
+bool HasElsewhere(PlayerbotAI* botAI, WorldTravel::SightPoint const& place);
+// The options and coming orders of the plan the bot holds, and how many of them lie within grounds it gave up (a
+// test's look, `playerbots fight place`)
+struct PlanPlaces
+{
+    std::size_t places = 0;
+    std::size_t within = 0;
+};
+PlanPlaces PlacesWithin(PlayerbotAI* botAI, std::vector<WorldTravel::SightPoint> const& areas);
 // The errand trigger's edge for a planner bot (full bags, gear due for repair): a snapshot is due, and the fresh plan
 // is weighed against the running goal as a changed situation (Goals::ReplanDecision); a job out from before the change
 // is not used (the state version moves on). O(1)
 void SituationChanged(PlayerbotAI* botAI);
+namespace Goals
+{
+struct Favours;
+}
+// Guilds WGU4e: what the bot owes its guild with a mailbox or a vault near that serves it. The bot's map thread, at a
+// plan's fill and at the trigger's look (WorldTravel::LookDue)
+Goals::Favours FavoursNear(PlayerbotAI* botAI);
+// Whether an errand for that favour alone ended with the favour still owed (GoalApply::NoteInterludeEnd's miss)
+bool FavourStays(PlayerbotAI* botAI, std::string_view reason);
 // Strength SG7, a test's `playerbots strength <bot> checkpoint`: a checkpoint's strength choice is due, as after a
 // route order done (GoalApply::BotGoals::strengthDue), and the next plan is asked
 void StrengthCheckpoint(PlayerbotAI* botAI);
@@ -268,7 +304,7 @@ struct IdleStep
 };
 IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(std::uint32_t)> const& workable);
 // The idle pick's candidates (3.19 (5)): a planner bot's fallback the narrow list, the weighted pick the full one
-std::vector<NewRpgStatus> IdleStatuses(IdleStep const& step);
+std::vector<NewRpgStatus> IdleStatuses(IdleStep const& step, PlayerbotAI const* botAI);
 // Any thread: the bot (raw guid) pursues an external goal (bridge or group) or its plan is paused: the manager leaves
 // it alone
 bool HasExternalGoal(std::uint64_t bot);
@@ -279,125 +315,46 @@ struct PlanView;
 // Any thread: a copy of the bot's (raw guid) published goal and plan (the bridge's plan topics); false when the planner
 // never saw the bot
 bool PublishedPlan(std::uint64_t bot, GoalApply::PlanView& view);
-// `playerbots planner goal <bot>`: the bot's group, goal, last ranking and fallback as its map thread published them
-bool HandleGoalCommand(ChatHandler* handler, char const* args);
-// The lines of `playerbots planner status`
-std::vector<std::string> PlannerStatus();
-
-bool HandleStatusCommand(ChatHandler* handler, char const* args);
-bool HandleSelftestCommand(ChatHandler* handler, char const* args);
 
 // The planner's indexes and crowding (WT12b, PlannerIndexes.cpp)
 // World thread, once after the pool started: gathers the spawns and zones, builds the indexes on a worker
 void StartPlannerIndexes();
-// Any thread: the published indexes (null before the first build); a reader keeps its copy alive
-std::shared_ptr<PlannerIndexes const> Indexes();
-// False until the build finished: planners keep today's pick meanwhile
-bool IndexesReady();
-// True once the build failed: it is not tried again, so nothing may wait for it
-bool IndexesFailed();
-// Any thread: the last crowding snapshot (null before the first refresh)
-std::shared_ptr<CrowdingSnapshot const> Crowding();
-// Any thread (groups and guilds WS11b): the online random bots per zone of the last crowding pass (null before the
-// first refresh, as Crowding()); a reader keeps its copy alive
-std::shared_ptr<WhoSnapshot const> Who();
 // World thread, every world tick: a timer add; every Crowding.RefreshSeconds one pass over the online players
 void UpdateCrowding(std::uint32_t diff);
-// The index and crowding lines of `playerbots planner status|indexes`
-std::vector<std::string> IndexStatus();
-bool HandleIndexesCommand(ChatHandler* handler, char const* args);
-bool HandleHubCommand(ChatHandler* handler, char const* args);
-bool HandleServiceCommand(ChatHandler* handler, char const* args);
-// `playerbots professions stations [<spell focus id>]`: read-only, lines start "STATION", the last "STATIONS:"
-bool HandleStationCommand(ChatHandler* handler, std::vector<std::string> const& words);
-bool HandleCrowdCommand(ChatHandler* handler, char const* args);
-// `playerbots who <zone id>`: the who snapshot's bots of the zone (read only)
-bool HandleWhoCommand(ChatHandler* handler, char const* args);
-// LC18g: `playerbots bridge sides`, every town's and service NPC's side (PLACESIDE and SERVICE lines)
-bool HandleSidesCommand(ChatHandler* handler, char const* args);
-// NQ21: whether the bot may use a vendor, trainer, banker, auctioneer or inn of the faction in the (parent) zone: the
-// core's interact test (Player::GetNPCIfCanInteractWith), a reaction above Unfriendly, and FarTaste::HomeService
-bool Usable(Player const* bot, std::uint32_t factionTemplate, std::uint32_t zoneId);
-// World thread: how the faction template stands to the two teams (hostile: unfriendly or worse); false without one
-bool ReactionsOf(std::uint32_t factionTemplate, bool& hostileToAlliance, bool& hostileToHorde);
-// World thread (questing-3 QT45b): the sides a quest giver or ender of the faction template does not serve
-// (QuestPlace::hostileTo; PlannerIndexes.h HostileSidesOf for a faction with reputation)
-std::uint8_t GiverHostility(std::uint32_t factionTemplate);
-// World thread: the spawns that exist only while their game event runs (as TravelMgr::PrepareDestinationCache)
-std::unordered_set<std::uint32_t> EventCreatureSpawns();
-std::unordered_set<std::uint32_t> EventObjectSpawns();
-// World thread: the point's zone and area on its loaded map; false when the map is not loaded or the area unknown
-bool ResolveArea(std::uint32_t mapId, float x, float y, float z, std::uint32_t& zoneId, std::uint32_t& areaId);
 
 // The quest index (WT13a, PlannerQuests.cpp; records, camps and the hub rule in QuestIndex.h)
 // World thread, once after StartPlannerIndexes: gathers the quests and their spawns, builds the index on a worker
 void StartQuestIndex();
-// Any thread: the published quest index (null before the build); a reader keeps its copy alive
-std::shared_ptr<QuestIndex const> Quests();
-// False until the build finished
-bool QuestsReady();
-// The quest index line of `playerbots planner status|indexes`
-std::string QuestIndexStatus();
 // World thread, at startup before the quest index's gather (questing-2 QS23): reads playerbots_quest_node_build and
 // playerbots_quest_node_target once and holds the rows for the build from the gathered spawns. Never refuses the
 // start
 void LoadNodeTargets();
 // The travel graph's loader thread, once the graph is ready: the node targets publish when their build is done too
 void NodeTargetsGraphReady();
-// Any thread: the published node targets (QS23; null until both the build and the graph are done, or when refused)
-std::shared_ptr<NodeTargets const> Nodes();
-// Any thread: whether the node targets may still publish (not loaded, loaded, or built and waiting for a graph whose
-// load has not failed). Goals jobs wait while they are, as for the indexes (questing-2 QS24c); no dataset, refused,
-// failed or ready is final, and the jobs then run with or without them
-bool NodeTargetsPending();
 // The travel graph's loader thread, when the load fails: the node targets wait for the graph no longer
 void NodeTargetsGraphFailed();
-// The node lines of `playerbots fields status`: the build row, the state, members, spawns without a node, ms, MB
-std::vector<std::string> NodeTargetsStatusLines();
 // Map thread: the bot's quest log as the planner reads it, one entry per slot (its quest, state, counters and items
 // held); the executor's order counts the log's needs from it (questing WQ19a)
 void FillSlots(Player* bot, std::vector<QuestSlot>& quests);
-// `playerbots fields status`: the node targets' lines (NodeTargetsStatusLines)
-bool HandleFieldsStatusCommand(ChatHandler* handler, char const* args);
-// `playerbots fields at <bot> | <map> <x> <y> <z>`: the graph nodes within 150 yd with their quest targets by kind;
-// for a bot also the nodes of its selected creature with their walked yards (QS23)
-bool HandleFieldsAtCommand(ChatHandler* handler, char const* args);
-// `playerbots fields dump <map> <zone>`: the rows of the zone's nodes as a TSV in the log folder (WQ13)
-bool HandleFieldsDumpCommand(ChatHandler* handler, char const* args);
-// `playerbots planner benchfixture`: the quest index's and node targets' inputs gathered again and written to
-// <LogsDir>/quest-bench-fixture.bin for the route's cost bench (questing-2 QS21)
-bool HandleBenchFixtureCommand(ChatHandler* handler, char const* args);
-// `playerbots fields census`: per side the offered quests' needs no node holds on their maps, by kind and
-// cause; writes <LogsDir>/fieldcensus.txt (questing WQ14)
-bool HandleFieldsCensusCommand(ChatHandler* handler, char const* args);
-// `playerbots planner quest <id> | stats | flush`: the quest's entry and statistics, the book's state, a flush now
-bool HandleQuestCommand(ChatHandler* handler, char const* args);
-// `playerbots planner questuse <quest>`: which item or spell the quest uses on which target (upkeep plan WU20b)
-bool HandleQuestUseCommand(ChatHandler* handler, char const* args);
-// `playerbots planner capability`: what the quest feed offers by the capability table, by work, side and level (WT36a)
-bool HandleCapabilityCommand(ChatHandler* handler, char const* args);
-// `playerbots planner classquests [<quest>]`: the class-quest table on the quest index, chains with levels, givers and
-// refusals; writes <LogsDir>/classquests.txt without an argument (upkeep WU38)
-bool HandleClassQuestsCommand(ChatHandler* handler, char const* args);
-// `playerbots planner sources <item>`: the creatures, skins and objects the item comes from (WT32a)
-bool HandleSourcesCommand(ChatHandler* handler, char const* args);
-// `playerbots planner places poionly [all]`: the objectives only a POI polygon places, for the baked floor (WT32b)
-bool HandlePlacesCommand(ChatHandler* handler, char const* args);
+// Whether the slot of the quest in the bot's log still needs progress: a kill, object or item count, the event
+// (POI_NONE), or a fetch (POI_FIRST_FETCH: the bot holds no such item and a use waits for it, QuestFetchRules.h)
+bool LogSlotOpen(Player const* bot, Quest const* quest, QuestStatusData const& progress, std::int32_t slot);
+// The slot's fetches: 1 where there is nothing to fetch (QuestSlot::items)
+void FillFetches(Player const* bot, QuestStatusData const& progress, QuestSlot& slot);
+// A mark of the open needs' quests' fetches: another one says that an item came or went, 0 without a fetch
+std::uint32_t FetchMark(Player* bot, std::vector<QuestOrderOpen> const& open);
 
 // The upkeep index (upkeep plan WU2, PlannerUpkeep.cpp; records and rules in UpkeepIndex.h)
 // World thread, once after StartQuestIndex: gathers the trainers, the vendor stock and the class reagents, builds the
 // index on a worker
 void StartUpkeepIndex();
-// Any thread: the published upkeep index (null before the build); a reader keeps its copy alive
-std::shared_ptr<UpkeepIndex const> CurrentUpkeepIndex();
-// False until the build finished
-bool UpkeepIndexReady();
-// The upkeep index lines of `playerbots planner status|indexes`
-std::vector<std::string> UpkeepIndexStatus();
 // Map thread, from FillSnapshot: the upkeep fields (stock, pet diet, known and learnable trainer spells); no DB, one
 // pass over the bags and one HasSpell per trainer spell of the class and riding lists (the class-and-race fit and the
 // off-list abilities are precomputed in the index)
 void FillUpkeep(Player* bot, Snapshot& snapshot);
+// The bot's thread or the world thread: the spells of its profession skill lines it knows, sorted, without the rank
+// spells; one pass over its spell map
+std::vector<std::uint32_t> KnownRecipes(Player* bot);
 // The bot's thread: a weapon of a skill line the bot lacks and would learn at a weapon master (upkeep §3.7, WU15a): its
 // class may wield it, and the index's weapon skill fits its class, race and level. Item usage keeps such a weapon
 // instead of selling it; one binary search in the index
@@ -411,16 +368,23 @@ struct StockDecision
     bool buy{false};        // below the target: keep all, buy more
     bool kept{false};       // every one the bot carries is kept
     std::uint32_t keep{0};  // how many of it the bot keeps; the rest is surplus
+    std::uint32_t lack{0};  // units missing to the target (buy)
 };
 StockDecision StockFor(Player* bot, PlayerbotAI* botAI, ItemTemplate const* proto);
 // The bot's thread: the rates its needs list reads (UpkeepNeedRules.h NeedRates): its earning rate and travel shares,
 // the training reserve and its measured consumable use (the slot measure, WU6); the caller includes UpkeepNeedRules.h
 UpkeepNeeds::NeedRates BotNeedRates(PlayerbotAI* botAI, Snapshot const& snapshot);
-// The bot's thread: its buy list (auction house WA4b, AuctionBuyList.h): item use's lines a vendor sells (demand's
-// buyEntry and units, its worth to the bot, the vendor's price) and, for a bag slot empty or holding a smaller bag, the
-// generic bags the auction index knows, each by the slots it adds (ItemWorthRules.h BagWorth), all at the bot's
-// CopperWeightOf (AH.5). Empty for a bot that keeps no possessions (WA.12). The caller includes AuctionBuyList.h
-std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI);
+// The bot's thread: its buy list (auction house WA4b, AuctionBuyList.h): item use's lines, of what a vendor sells or a
+// player can make (economy EC59b, ItemUse::MarketWantsOf: its worth to the bot, at most a vendor's price) and, for a
+// bag slot empty or holding a smaller bag, the generic bags the auction index knows, each by the slots it adds
+// (ItemWorthRules.h BagWorth), all at the bot's CopperWeightOf (AH.5). Empty for a bot that keeps no possessions
+// (WA.12). houseCopper: an item's cheapest unit in the house, given at the auctioneer alone (WA.4); without it the
+// index's typical price stands in, 0 where none is known. The caller includes AuctionBuyList.h
+std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<uint32(uint32)> const& houseCopper = {});
+// The bot's thread: what a bag is worth to the bot now (ItemWorthRules.h BagWorth over its smallest worn bag, at its
+// measured rates), copper; 0 for one no larger or one waiting in its mail (read before: BankMail::ReadMailUnits). Valid
+// while its bags stay as they are
+std::function<uint32(ItemTemplate const*)> BagWorthOf(PlayerbotAI* botAI);
 // The bot's thread: the copper weight its purchases are paid at (auction house AH9): its newest plan's need at the
 // money it holds now (Goals::NeedAt); {} without a plan (the reserve's share). The caller includes AuctionBuyList.h
 AuctionRules::CopperWeight CopperWeightOf(PlayerbotAI* botAI);
@@ -441,12 +405,6 @@ UpkeepNeeds::NeedList ComputeErrandNeeds(PlayerbotAI* botAI, Snapshot const& sna
 // includes UpkeepNeedRules.h.
 bool BotNeedsNow(Player* bot, PlayerbotAI* botAI, Snapshot& snapshot, UpkeepNeeds::NeedRates& rates,
                  UpkeepNeeds::NeedList& list);
-// `playerbots planner needs <bot>`: an online bot's needs, reserve and shortfall (UpkeepNeedRules.h), from a snapshot
-// taken on the world thread while no map updates
-bool HandleNeedsCommand(ChatHandler* handler, char const* args);
-// The pet fixture of the functional tests (WU21b, a test cheat): playerbots planner pet <bot> [has|none|unpet|give
-// <entry>]
-bool HandlePetCommand(ChatHandler* handler, char const* args);
 // Any thread: the beast's own spells break a tame's channel (UpkeepNeedRules.h BreaksTameChannel over the effects of
 // its creature_template_spell spells and its SmartAI's casts); such a beast is no tame target (WU.4): the index
 // gathers no spawn of it and the search for a beast at the stop passes it over. Reads the core's loaded stores only
@@ -465,6 +423,10 @@ struct Meter;
 // The live Situation a goals job gets (health, mana, vendor, repairer, bag offers, the inns when the bind is far); map
 // thread, or the world thread while no map updates (`playerbots planner goals <bot>`)
 Goals::Situation LiveSituation(PlayerbotAI* botAI, Player* bot);
+// Guilds WGU3b: the row `decision guild attend <word>` of the bot's answer to its guild's meeting (its start in game
+// time), written when the word changed since the last row of that meeting. Map thread
+void NoteAttendance(PlayerbotAI* botAI, Player* bot, std::string_view word, std::uint32_t guild, std::uint32_t start,
+                    std::optional<float> walkMinutes);
 // Questing-3 QT24: a goals job's inputs (GoalsJobInputs.h), the one builder of the job's (SubmitGoals) and of the
 // print's (`playerbots planner goals <bot>`): the timed snapshot with the current goal, the situation with what is
 // closed, the need rates and the skill path's inputs. Map thread, or the world thread while no map updates. It
@@ -480,9 +442,6 @@ std::vector<Goals::InnSeen> InnsNear(Player* bot, PlannerIndexes const& indexes,
                                      std::uint32_t onlyHub = std::numeric_limits<std::uint32_t>::max());
 
 // The goal model (WT14, GoalModel.h): the ranked goals with reasons
-// World thread: the synthetic checks plus the real-data scenarios (Goldshire, the Crossroads, Grom'gol; synthetic
-// spots)
-bool RunGoalsHarness(ChatHandler* handler);
 // The calling thread: a goals job (PlanGoals) over the published data. Answers a GoalsAnswer, also for a failed
 // ranking; none when the quest index was not ready. The rates (BotNeedRates, map thread) let the job compute the needs
 // list for the need factor (upkeep WU16) The skill path's inputs (professions WR11, SkillPathLive.h PathInputsOf) are
@@ -490,9 +449,6 @@ bool RunGoalsHarness(ChatHandler* handler);
 // first step's choices; it must outlive the compute
 Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates const& rates,
                      SkillPath::PathInputs pathInputs, NodeRoute::Meter* meter = nullptr);
-// `playerbots planner goals selftest | <player name>`: the harness, or the ranked goals of an online player (read
-// only; writes a `goal` decision row when the world log is on)
-bool HandleGoalsCommand(ChatHandler* handler, char const* args);
 
 // The population's quest statistics (WT13a, PlannerQuestStats.cpp; rules and book in QuestStats.h). StartQuestIndex
 // loads the stored totals; events before that are not counted

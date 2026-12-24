@@ -8,8 +8,8 @@
 #define PLAYERBOTS_LASTMOVEMENTVALUE_H
 
 #include "ObjectGuid.h"
-#include "TravelNode.h"
 #include "Value.h"
+#include "WorldPosition.h"
 
 class PlayerbotAI;
 class Unit;
@@ -37,7 +37,6 @@ public:
         lastFollow = other.lastFollow;
         lastAreaTrigger = other.lastAreaTrigger;
         lastMoveShort = other.lastMoveShort;
-        lastPath = other.lastPath;
         nextTeleport = other.nextTeleport;
         priority = other.priority;
         return *this;
@@ -49,13 +48,11 @@ public:
     void Set(uint32 mapId, float x, float y, float z, float ori, float delayTime, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
 
     void setShort(WorldPosition point);
-    void setPath(TravelPath path);
 
     std::vector<uint32> taxiNodes;
     ObjectGuid taxiMaster;
     Unit* lastFollow;
     uint32 lastAreaTrigger;
-    time_t lastFlee;
     uint32 lastMoveToMapId;
     float lastMoveToX;
     float lastMoveToY;
@@ -65,9 +62,7 @@ public:
     WorldPosition lastMoveShort;
     uint32 msTime;
     MovementPriority priority;
-    TravelPath lastPath;
     time_t nextTeleport;
-    std::future<TravelPath> future;
 };
 
 class LastMovementValue : public ManualSetValue<LastMovement&>

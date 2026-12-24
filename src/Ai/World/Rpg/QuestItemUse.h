@@ -12,6 +12,7 @@
 #include "Player.h"
 #include "QuestDef.h"
 #include "QuestItemRules.h"
+#include "QuestLogWalk.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 
@@ -66,17 +67,17 @@ inline bool QuestWantsItem(Quest const& quest, ItemTemplate const& proto)
 inline LogItemWant LogWantOfItem(Player* bot, ItemTemplate const& proto)
 {
     LogItemWant want;
-    for (uint16 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
-    {
-        uint32 const questId = bot->GetQuestSlotQuestId(slot);
-        Quest const* const quest = questId ? sObjectMgr->GetQuestTemplate(questId) : nullptr;
-        if (!quest || !QuestWantsItem(*quest, proto))
-            continue;
+    ForEachLogQuest(bot,
+                    [&](uint16 /*slot*/, uint32 questId)
+                    {
+                        Quest const* const quest = sObjectMgr->GetQuestTemplate(questId);
+                        if (!quest || !QuestWantsItem(*quest, proto))
+                            return;
 
-        QuestStatus const status = bot->GetQuestStatus(questId);
-        want.open = want.open || status == QUEST_STATUS_INCOMPLETE;
-        want.ready = want.ready || status == QUEST_STATUS_COMPLETE;
-    }
+                        QuestStatus const status = bot->GetQuestStatus(questId);
+                        want.open = want.open || status == QUEST_STATUS_INCOMPLETE;
+                        want.ready = want.ready || status == QUEST_STATUS_COMPLETE;
+                    });
 
     return want;
 }

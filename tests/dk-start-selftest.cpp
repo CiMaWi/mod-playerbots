@@ -72,6 +72,14 @@ int main()
 
         std::vector<uint32_t> const chain = ChainQuests(row.race, row.alliance);
         Check(chain.size() == 46, name + ": 46 quests");
+        std::vector<uint32_t> after;
+        for (uint32_t const quest : QuestsAfterLightOfDawn(row.alliance))
+            after.push_back(quest);
+        Check(after.back() == chain.back(), name + ": The Light of Dawn's rest ends with the faction's quest");
+        Check(std::find(after.begin(), after.end(), LightOfDawnQuest) == after.end() &&
+                  std::all_of(after.begin(), after.end(), [&chain](uint32_t quest)
+                              { return std::find(chain.begin(), chain.end(), quest) != chain.end(); }),
+              name + ": the rest is of the chain, after The Light of Dawn");
         Check(std::set<uint32_t>(chain.begin(), chain.end()).size() == chain.size(), name + ": no quest twice");
         Check(!chain.empty() && chain.back() == FactionQuest(row.alliance), name + ": the faction's quest last");
         Check(std::count(chain.begin(), chain.end(), start->quest) == 1, name + ": its race quest once");

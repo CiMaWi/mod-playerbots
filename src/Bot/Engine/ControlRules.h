@@ -60,7 +60,8 @@ struct HoldInput
     float danger = 0.0f;    // the fight's, the higher of the bot's and the group's
     bool lands = true;      // the tool's control effects are not immune on the unit (a trap: true)
     bool occupied = false;  // a trap tool: another enemy stands within the trap's reach of the bot (see Occupied)
-    bool castOk = true;     // the cast test (range, cooldown, power, creature type)
+    bool castOk = true;     // the cast test (cooldown, power, creature type)
+    bool inRange = true;    // the unit stands within the tool's range; out of it the word is Cast. A trap: true
     float healthPct = 100.0f;
     float healthBar = 0.0f;    // the unit's health must be above it; the wiring sets it (MediumHealth)
     bool heldByTank = false;   // see HeldByTank
@@ -85,7 +86,7 @@ inline Word HoldDue(HoldInput const& in)
         return Word::Immune;
     if (in.occupied)
         return Word::Occupied;
-    if (!in.castOk)
+    if (!in.castOk || !in.inRange)
         return Word::Cast;
     if (!in.marked)
     {
@@ -202,7 +203,7 @@ inline std::size_t Pick(std::span<Due const> due, bool grouped)
     return best;
 }
 
-// The aura kinds the core's break-by-damage test knows (Unit::HasBreakableByDamageAuraType)
+// The aura kinds the break tests know: the core's five (Unit::HasBreakableByDamageAuraType) and Hex's pacify-silence
 enum class AuraKind : std::uint8_t
 {
     Other,
@@ -210,7 +211,8 @@ enum class AuraKind : std::uint8_t
     Fear,
     Stun,
     Root,
-    Transform
+    Transform,
+    PacifySilence
 };
 
 // One effect of a spell as the break test reads it
@@ -220,15 +222,32 @@ struct EffectKind
     AuraKind kind = AuraKind::Other;
 };
 
-// Damage breaks what the spell puts on a unit: an effect applies one of the five kinds and the spell's aura
-// interrupt flags hold take-damage (CF.141 (2)). A claimed stun or a capped fear that damage does not break is no
-// control to spare
-inline bool ControlBreaks(std::array<EffectKind, 3> const& effects, bool interruptsOnDamage)
+// Hex (KC.74): the spell transforms its unit and pacifies and silences it, and the core ends it by a damage cap (one
+// spell's hit) instead of the take-damage flag. It is a hold as polymorph is. A capped fear, root or stun is none
+// (CF.141 (2)), nor is a capped disguise (a transform alone: its unit fights on)
+inline bool CappedHold(std::array<EffectKind, 3> const& effects, bool damageCap)
 {
+    bool transforms = false;
+    bool pacifies = false;
+    for (EffectKind const& e : effects)
+    {
+        transforms = transforms || (e.applies && e.kind == AuraKind::Transform);
+        pacifies = pacifies || (e.applies && e.kind == AuraKind::PacifySilence);
+    }
+    return damageCap && transforms && pacifies;
+}
+
+// Damage breaks what the spell puts on a unit: an effect applies one of the core's five kinds and the spell's aura
+// interrupt flags hold take-damage (CF.141 (2)), or the spell is a capped hold (KC.74). A claimed stun or a capped
+// fear that damage does not break is no control to spare
+inline bool ControlBreaks(std::array<EffectKind, 3> const& effects, bool interruptsOnDamage, bool damageCap)
+{
+    if (CappedHold(effects, damageCap))
+        return true;
     if (!interruptsOnDamage)
         return false;
     for (EffectKind const& e : effects)
-        if (e.applies && e.kind != AuraKind::Other)
+        if (e.applies && e.kind != AuraKind::Other && e.kind != AuraKind::PacifySilence)
             return true;
     return false;
 }
@@ -237,8 +256,8 @@ inline bool ControlBreaks(std::array<EffectKind, 3> const& effects, bool interru
 // common case)
 inline bool ReadsClaims(bool auraBreakable, bool grouped) { return !auraBreakable && grouped; }
 
-// The shared control test (CF.141 (1), I-CC2, I-CC3): the core's aura test, or a seen live Control claim of another
-// bot whose spell damage breaks. No claim: the core's answer
+// The shared control test (CF.141 (1), I-CC2, I-CC3): the aura test, or a seen live Control claim of another
+// bot whose spell damage breaks. No claim: the aura's answer
 inline bool ControlledBy(bool auraBreakable, bool grouped, bool claimBreaks)
 {
     return auraBreakable || (grouped && claimBreaks);
@@ -278,7 +297,8 @@ struct ReliefInput
     ReliefKind kind = ReliefKind::None;
     bool victimOk = false;    // see ReliefVictim
     bool lands = true;        // the tool's effects are not immune on the unit
-    bool castOk = true;       // the cast test
+    bool castOk = true;       // the cast test, which passes a unit out of the tool's range (the engine may walk to it)
+    bool inRange = true;      // the unit stands within the tool's range (KC32); out of it the word is Cast
     bool onItsWay = false;    // see OnItsWay
     bool controlled = false;  // the hold's test (ControlBlocks)
     bool anySnare = false;    // a root or a slow already on the unit, whoever cast it
@@ -296,7 +316,7 @@ inline Word ReliefDue(ReliefInput const& in)
         return Word::Target;
     if (!in.lands)
         return Word::Immune;
-    if (!in.castOk)
+    if (!in.castOk || !in.inRange)
         return Word::Cast;
     if (in.kind == ReliefKind::Snare && !in.onItsWay)
         return Word::Still;

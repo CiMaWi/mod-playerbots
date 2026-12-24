@@ -24,9 +24,10 @@
 
 // The readers of a bot's record (living-conversation LC7): one fixed in-world sentence per kind, built from the row's
 // names and places and never holding a number or an id, and the bridge topics history (the permanent rows in time
-// order, then the world the bot knows: dungeons, bosses and zones), lately (the recent deeds, newest first) and known
-// (the bots met in shared events: their people, calling and what was shared). Pure: the game's names come through
-// Lookup, so tests/bot-record-readers-selftest.cpp proves every sentence and reader offline. Limits are tuning values.
+// order, then the world the bot knows: dungeons, bosses and zones), lately (the recent deeds, newest first, a young
+// permanent one among them) and known (the bots met in shared events: their people, calling and what was shared).
+// Pure: the game's names come through Lookup, so tests/bot-record-readers-selftest.cpp proves every sentence and
+// reader offline. Limits are tuning values.
 namespace RecordWords
 {
 constexpr std::size_t MAX_NAME = 64;       // A name inside a sentence, cut on a character boundary
@@ -192,13 +193,33 @@ inline std::string PeopleWords(Person const& person)
     return (StartsWithVowel(words) ? BridgeTexts::Deeds::ARTICLE_AN : BridgeTexts::Deeds::ARTICLE_A) + words;
 }
 
-// The first bot of the row's others that is not the bot itself
-inline std::optional<Person> Companion(RecordRules::Row const& row, uint32_t self, Lookup const& lookup)
+// A playable race's side: 1 Alliance, 2 Horde, 0 for any other number
+inline uint8_t SideOf(uint8_t race)
 {
+    constexpr uint32_t ALLIANCE_RACES = 0x44D;
+    constexpr uint32_t HORDE_RACES = 0x2B2;
+    uint32_t const bit = race >= 1 && race <= 32 ? 1u << (race - 1) : 0;
+    return bit & ALLIANCE_RACES ? 1 : bit & HORDE_RACES ? 2 : 0;
+}
+
+// Whether two characters are of the two sides: a Fight row lists the enemies and the bots of the bot's own side alike
+inline bool Opposed(std::optional<Person> const& first, std::optional<Person> const& second)
+{
+    uint8_t const side = first ? SideOf(first->Race) : 0;
+    uint8_t const other = second ? SideOf(second->Race) : 0;
+    return side && other && side != other;
+}
+
+// The first bot of the row's others that is not the bot itself; opposed: only one of the other side, or only one that
+// is not (none: any)
+inline std::optional<Person> Companion(RecordRules::Row const& row, uint32_t self, Lookup const& lookup,
+                                       std::optional<bool> opposed = std::nullopt)
+{
+    std::optional<Person> const own = opposed ? lookup.Character(self) : std::nullopt;
     for (Token const& token : Tokens(row.Others))
         if (token.Type == 'b' && token.Id != self)
             if (std::optional<Person> person = lookup.Character(token.Id))
-                if (!person->Name.empty() && !HasDigit(person->Name))
+                if (!person->Name.empty() && !HasDigit(person->Name) && (!opposed || Opposed(own, person) == *opposed))
                     return person;
 
     return std::nullopt;
@@ -314,11 +335,14 @@ inline std::string Sentence(RecordRules::Row const& row, uint32_t self, Lookup c
             break;
         case Kind::Fight:
         {
-            std::optional<Person> const companion = Companion(row, self, lookup);
+            std::optional<Person> const companion = Companion(row, self, lookup, false);
             std::string foe;
             for (Token const& token : Tokens(row.Others))
                 if (token.Type == 'n' && foe.empty())
                     foe = lookup.CreatureName(token.Id);
+            if (foe.empty())
+                if (std::optional<Person> const enemy = Companion(row, self, lookup, true))
+                    foe = enemy->Name;
             if (companion)
                 text = BridgeTexts::Deeds::FOUGHT_BESIDE + Cut(companion->Name, MAX_NAME) +
                        BridgeTexts::Deeds::PLACE_IN + place + ".";
@@ -462,13 +486,15 @@ inline std::vector<Entry> History(std::vector<RecordRules::Row> const& rows, uin
     return entries;
 }
 
-// The recent deeds that have not faded, newest first, at most max: name the kind word, value seconds ago
+// The recent deeds, newest first, at most max: name the kind word, value seconds ago. A fading row is recent until it
+// expires, a permanent one for as long as its score would give a fading one (LC.80); a Visit row is no deed.
 inline std::vector<Entry> Lately(std::vector<RecordRules::Row> const& rows, uint32_t self, uint32_t now,
                                  Lookup const& lookup, std::size_t max = LATELY_LIMIT)
 {
     std::vector<RecordRules::Row const*> recent;
     for (RecordRules::Row const& row : rows)
-        if (row.Expires && !RecordRules::Expired(row, now))
+        if (row.EventKind != RecordRules::Kind::Visit &&
+            (row.Expires ? !RecordRules::Expired(row, now) : Age(row.Time, now) < RecordRules::RecentFor(row.Score)))
             recent.push_back(&row);
     std::sort(recent.begin(), recent.end(), [](RecordRules::Row const* a, RecordRules::Row const* b)
               { return a->Time != b->Time ? a->Time > b->Time : a->EventId > b->EventId; });
@@ -518,9 +544,10 @@ inline char const* SharedPhrase(RecordRules::Kind kind)
 }
 
 // The bots of the living rows' others but the bot itself, one entry each, most shared events first (then the latest):
-// name the bot's name, text who it is and what was shared, value days since the last, extra the events shared
+// name the bot's name, text who it is and what was shared, value days since the last, extra the events shared; `most`
+// bounds the list, not a question about one name
 inline std::vector<Entry> KnownBots(std::vector<RecordRules::Row> const& rows, uint32_t self, uint32_t now,
-                                    Lookup const& lookup)
+                                    Lookup const& lookup, std::size_t most = KNOWN_LIMIT)
 {
     struct Met
     {
@@ -530,6 +557,7 @@ inline std::vector<Entry> KnownBots(std::vector<RecordRules::Row> const& rows, u
         std::vector<RecordRules::Kind> Kinds;
     };
     std::vector<Met> met;
+    std::optional<Person> const own = lookup.Character(self);
     for (RecordRules::Row const& row : rows)
     {
         if (RecordRules::Expired(row, now))
@@ -543,8 +571,13 @@ inline std::vector<Entry> KnownBots(std::vector<RecordRules::Row> const& rows, u
                 found = met.insert(met.end(), Met{token.Id, 0, 0, {}});
             ++found->Count;
             found->Latest = std::max(found->Latest, row.Time);
-            if (std::find(found->Kinds.begin(), found->Kinds.end(), row.EventKind) == found->Kinds.end())
-                found->Kinds.push_back(row.EventKind);
+            // An enemy of a fight is told as met, never as one who fought beside the bot
+            RecordRules::Kind const kind =
+                row.EventKind == RecordRules::Kind::Fight && Opposed(own, lookup.Character(token.Id))
+                    ? RecordRules::Kind::Visit
+                    : row.EventKind;
+            if (std::find(found->Kinds.begin(), found->Kinds.end(), kind) == found->Kinds.end())
+                found->Kinds.push_back(kind);
         }
     }
     std::sort(met.begin(), met.end(),
@@ -558,7 +591,7 @@ inline std::vector<Entry> KnownBots(std::vector<RecordRules::Row> const& rows, u
     std::vector<Entry> entries;
     for (Met& m : met)
     {
-        if (entries.size() >= KNOWN_LIMIT)
+        if (entries.size() >= most)
             break;
         std::optional<Person> const person = lookup.Character(m.Guid);
         if (!person || person->Name.empty() || HasDigit(person->Name))

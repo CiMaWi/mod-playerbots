@@ -30,6 +30,9 @@
 #include "FarTaste.h"
 #include "GoalInterface.h"
 #include "GroupPurposeMgr.h"
+#include "GuildBankVisit.h"
+#include "GuildOrderWish.h"
+#include "GuildOrderWork.h"
 #include "InterludeInputs.h"
 #include "InventorySlots.h"
 #include "ItemUsageValue.h"
@@ -44,16 +47,18 @@
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
 #include "PlannerBotState.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
-#include "PvpGearMgr.h"
+#include "PvpCatalogue.h"
 #include "QuestDef.h"
 #include "QuestGroupBoard.h"
 #include "QuestIndex.h"
+#include "QuestPlaceGate.h"
 #include "RouteService.h"
 #include "RpgMemos.h"
 #include "SkillPathLive.h"
@@ -80,21 +85,21 @@ using namespace NewRpgInternal;
 
 namespace
 {
-// The stable masters on the bot's map that trade with it (WU21c), the nearest STABLE_STOPS within reach
-std::vector<Planner::Service const*> StableMasterSpawns(Player* bot, Planner::PlannerIndexes const& indexes,
-                                                        float reachYards)
+// The spawns of a kind on the bot's map that trade with it, the nearest KIND_STOPS within reach: the stable masters
+// (WU21c), the guild masters (guilds WGU1c)
+std::vector<Planner::Service const*> KindSpawns(Player* bot, Planner::PlannerIndexes const& indexes,
+                                                Planner::ServiceKind kind, float reachYards)
 {
-    constexpr std::size_t STABLE_STOPS = 3;
+    constexpr std::size_t KIND_STOPS = 3;
     std::vector<Planner::Service const*> result;
-    for (Planner::Nearby const& found :
-         indexes.NearestAll(Planner::ServiceKind::StableMaster, bot->GetMapId(), bot->GetPositionX(),
-                            bot->GetPositionY(), bot->GetPositionZ(), reachYards))
+    for (Planner::Nearby const& found : indexes.NearestAll(kind, bot->GetMapId(), bot->GetPositionX(),
+                                                           bot->GetPositionY(), bot->GetPositionZ(), reachYards))
     {
         Planner::Service const& spawn = indexes.services[found.index];
         if (!Planner::Usable(bot, spawn.factionTemplate, spawn.zoneId))
             continue;
         result.push_back(&spawn);
-        if (result.size() == STABLE_STOPS)
+        if (result.size() == KIND_STOPS)
             break;
     }
     return result;
@@ -109,6 +114,7 @@ struct WantedRead
 {
     uint32 worth{0};
     uint64 spendable{0};  // what the market may spend: the unspent record's purse (UnspentRules.h)
+    std::vector<AuctionRules::BuyLine> lines;
 };
 
 WantedRead WantedWorthOf(PlayerbotAI* botAI, Player* bot)
@@ -124,10 +130,12 @@ WantedRead WantedWorthOf(PlayerbotAI* botAI, Player* bot)
     if (!spendable)
         return {};
     uint64 worth = 0;
-    for (AuctionRules::BuyLine const& line : Planner::BuyListOf(botAI))
+    std::vector<AuctionRules::BuyLine> lines = Planner::BuyListOf(botAI);
+    for (AuctionRules::BuyLine const& line : lines)
         if (AuctionIndex::ItemEntry const* entry = market->Find(line.item))
             worth += AuctionRules::WantedWorth(line, entry->typical.unitPrice, spendable);
-    return {static_cast<uint32>(std::min<uint64>(worth, std::numeric_limits<uint32>::max())), spendable};
+    return {static_cast<uint32>(std::min<uint64>(worth, std::numeric_limits<uint32>::max())), spendable,
+            std::move(lines)};
 }
 
 // The bank and mail part of the trip planner's view (WB8): only a bot the bank rule governs (keeps its possessions).
@@ -148,9 +156,11 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
     snapshot.MailWaiting = known.mail.waiting;
     snapshot.MailDefaultWorth = sPlayerbotAIConfig.BankMail.MailDefaultWorthCopper;
     snapshot.MailExpectedCopper = known.mail.expectedCopper;
+    snapshot.OrderMail = Guilds::HasOrderMail(botAI);
     // The bag stock's gain over a vendor, as SellableSlots' refresh just decided it at this level (WA3b)
     bool const gainKnown = known.bank.carried.level == bot->GetLevel();
     WantedRead const wanted = WantedWorthOf(botAI, bot);
+    Guilds::LookForOrder(botAI, wanted.lines, wanted.spendable);
     // PW12: a visit that left worth unspent (mail for want of room, lots held back, wanted lines no lot satisfied)
     // leaves that worth out of the offers until the record changes
     BankMail::UnspentNow const now{bot->GetLevel(),    WorldTravel::FreeGeneralSlots(bot),
@@ -183,7 +193,8 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
         snapshot.AuctionStockWorth = snapshot.AuctionWantedWorth = snapshot.AuctionGearWorth = snapshot.BankStockWorth =
             0;
 
-    bool const mail = snapshot.MailWaiting || snapshot.MailSeenCopper || snapshot.MailExpectedCopper;
+    bool const mail =
+        snapshot.MailWaiting || snapshot.MailSeenCopper || snapshot.MailExpectedCopper || snapshot.OrderMail;
     bool const bank = snapshot.BankDueCount || snapshot.BankDepositSlots || snapshot.BankStockWorth;
     // The auction plan's worths (WA3b stock; WA4b wanted lines; NR12b banked stock): an auctioneer joins the stops only
     // for them (and the strength buy trip's claim, SG7)
@@ -197,36 +208,38 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
     bool const town = run && TestConstraints::AuctionStopsOffered(botAI->testConstraints);
     bool const townBank = run && std::any_of(line.Reagents.begin(), line.Reagents.end(),
                                              [](WorldTravel::CraftReagent const& unit) { return unit.Bank > 0; });
+    snapshot.GuildBankOpen = BankMail::GuildBankOffers(botAI);
+    snapshot.GuildBankTrip = snapshot.GuildBankOpen && BankMail::GuildBankOffers(botAI, true);
     std::shared_ptr<Planner::PlannerIndexes const> const indexes =
         Planner::IndexesReady() ? Planner::Indexes() : nullptr;
-    if (!indexes || (!mail && !bank && !auction && !town && !townBank))
+    if (!indexes || (!mail && !bank && !auction && !town && !townBank && !snapshot.GuildBankOpen))
         return;
 
     std::vector<WorldTravel::ServiceStop> extras;
-    // NQ21: the cap counts only what the bot may use; a mailbox has no faction, only a zone
+    // NQ21: the cap counts only what the bot may use; a mailbox or a guild vault has no faction, only a zone
     auto const mailboxUsable = [&](Planner::Service const& spot)
     { return Planner::FarTaste::HomeService(spot.zoneId, bot->getRace(), bot->GetLevel()); };
     auto const npcUsable = [&](Planner::Service const& spot)
     { return Planner::Usable(bot, spot.factionTemplate, spot.zoneId); };
     auto const nearestOf = [&](Planner::ServiceKind kind)
     {
-        return kind == Planner::ServiceKind::Mailbox
+        return kind == Planner::ServiceKind::Mailbox || kind == Planner::ServiceKind::GuildBank
                    ? indexes->NearestWhere(kind, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
                                            bot->GetPositionZ(), BANK_MAIL_STOPS, mailboxUsable, reachYards)
                    : indexes->NearestWhere(kind, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
                                            bot->GetPositionZ(), BANK_MAIL_STOPS, npcUsable, reachYards);
     };
-    auto const push = [&](Planner::ServiceKind kind, Planner::Service const& spot, uint32 service)
-    {
-        extras.push_back(
-            {kind == Planner::ServiceKind::Mailbox ? 0 : spot.entry, {spot.mapId, spot.x, spot.y, spot.z}, service});
-    };
+    auto const push = [&](Planner::Service const& spot, uint32 service)
+    { extras.push_back({spot.IsObject() ? 0 : spot.entry, {spot.mapId, spot.x, spot.y, spot.z}, service}); };
     if (mail)
         for (Planner::Nearby const& found : nearestOf(Planner::ServiceKind::Mailbox))
-            push(Planner::ServiceKind::Mailbox, indexes->services[found.index], WorldTravel::SERVICE_MAILBOX);
+            push(indexes->services[found.index], WorldTravel::SERVICE_MAILBOX);
+    if (snapshot.GuildBankOpen)
+        for (Planner::Nearby const& found : nearestOf(Planner::ServiceKind::GuildBank))
+            push(indexes->services[found.index], WorldTravel::SERVICE_GUILD_BANK);
     if (bank || townBank)
         for (Planner::Nearby const& found : nearestOf(Planner::ServiceKind::Banker))
-            push(Planner::ServiceKind::Banker, indexes->services[found.index], WorldTravel::SERVICE_BANKER);
+            push(indexes->services[found.index], WorldTravel::SERVICE_BANKER);
     if (auction || town)
     {
         // EC15b: a town run's auctioneer brings the mailbox nearest it within STOP_JOIN_YARDS, whatever mailboxes
@@ -244,11 +257,11 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
                                           mailboxUsable, WorldTravel::STOP_JOIN_YARDS);
                 if (box.empty())
                     continue;
-                push(Planner::ServiceKind::Mailbox, indexes->services[box.front().index], WorldTravel::SERVICE_MAILBOX);
+                push(indexes->services[box.front().index], WorldTravel::SERVICE_MAILBOX);
                 joined.push_back(found);
             }
         for (Planner::Nearby const& found : joined.empty() ? auctioneers : joined)
-            push(Planner::ServiceKind::Auctioneer, indexes->services[found.index], WorldTravel::SERVICE_AUCTIONEER);
+            push(indexes->services[found.index], WorldTravel::SERVICE_AUCTIONEER);
     }
     WorldTravel::MergeServiceStops(snapshot.Stops, extras);
 }
@@ -278,7 +291,8 @@ void AddCompletedQuests(Player* bot, std::vector<WorldTravel::CompletedQuest>& c
         for (uint32 const placeIdx : record->enders)
         {
             if (placeIdx >= index->places.size() || index->places[placeIdx].mapId != mapId ||
-                !Planner::EnderUsable(index->places[placeIdx], team))
+                !Planner::EnderUsable(index->places[placeIdx], team) ||
+                !Planner::PlaceGate::OpenFor(bot, index->places[placeIdx]))
                 continue;
 
             Planner::QuestPlace const& place = index->places[placeIdx];
@@ -413,9 +427,23 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     // A held errand row refuses the trigger's trip, also one fired before the hold was taken (WU15a); an order passes
     // it. An order skips the trigger's worth rules, not its refusals of what cannot be done (ErrandMayStart,
     // ErrandBlocked)
-    if (order.order
-            ? (ErrandBlocked(botAI) || GroupPurposeMgr::Instance().HoldsErrands(bot) || bot->GetMap()->Instanceable())
-            : !TestConstraints::ErrandAllowed(botAI->testConstraints))
+    if (order.order)
+    {
+        // Planner-5 PY18a: a sick bot here has been handed over by recover (ErrandBlocked refuses any other), and its
+        // party does not hold it: the goal model chose the errand. A refusal writes its word
+        char const* refused = ErrandBlocked(botAI);
+        if (!refused && !bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS) &&
+            GroupPurposeMgr::Instance().HoldsErrands(bot))
+            refused = "group";
+        if (!refused && bot->GetMap()->Instanceable())
+            refused = "instance";
+        if (refused)
+        {
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "skip", refused, 0.0f);
+            return false;
+        }
+    }
+    else if (!TestConstraints::ErrandAllowed(botAI->testConstraints))
         return false;
 
     // Strength SG7: the buy trip is on from its errand's start until its strength goal ends (set once the trip
@@ -580,12 +608,15 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     // A map without a vendor that trades with the bot still has its trainers (WU12 NOTE 4): a due class training, a
     // riding rank or a weapon skill to learn plans its trainer trip
     bool const trainerWanted = index && ((trainingDue && training->trainer) || (riding && riding->trainer) ||
-                                         (weapon && weapon->trainer) || (professionDue && profession->trainer));
+                                         (weapon && weapon->trainer) || (professionDue && profession->trainer)) ||
+                               order.forge;
     // A trip for the mail or the bank needs no vendor either (WB8b)
     bool const bankMailWanted =
-        !botAI->HasGameClientMaster() &&
-        BankMail::ErrandWaits(botAI->bankMail, bot->GetLevel(), [bot] { return WorldTravel::FreeGeneralSlots(bot); });
-    if (!WorldTravel::ErrandCheckPlans(nearest != nullptr, trainerWanted || bankMailWanted || pet))
+        !botAI->HasGameClientMaster() && (BankMail::ErrandWaits(botAI->bankMail, bot->GetLevel(),
+                                                                [bot] { return WorldTravel::FreeGeneralSlots(bot); }) ||
+                                          Guilds::HasOrderMail(botAI));
+    uint8 const masterTask = visit ? PayableMasterTask(bot, UpkeepNeeds::MarketKept(needs)) : 0;
+    if (!WorldTravel::ErrandCheckPlans(nearest != nullptr, trainerWanted || bankMailWanted || pet || masterTask))
     {
         LOG_DEBUG("playerbots", "[New RPG] {} errands: no vendor on map {} ({} vendors, {} not usable)", bot->GetName(),
                   mapId, vendors.size(), refused);
@@ -646,7 +677,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
         // The PvP item at the nearest vendor in reach that sells it at its price (the pick named the nearest spawn
         // on the map; another entry may stand nearer the bot now), else the pick's vendor
         uint32 pvpVendor = pvp->vendor;
-        std::vector<uint32> const& sellers = PvpGearMgr::Instance().VendorsOf(pvp->item);
+        std::vector<uint32> const& sellers = PvpCatalogue::Instance().VendorsOf(pvp->item);
         for (std::pair<float, Planner::Service const*> const& vendor : inReach)
             if (std::find(sellers.begin(), sellers.end(), vendor.second->entry) != sellers.end())
             {
@@ -737,8 +768,12 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
         AddProfessionTeachers(bot, *indexes, *index, profession->item, reachYards, snapshot.Stops);
     // The stable masters for a swap of the hunter's pet (WU21c)
     if (pet && pet->swap)
-        AddTrainerStops(StableMasterSpawns(bot, *indexes, reachYards), WorldTravel::SERVICE_STABLE_MASTER,
-                        snapshot.Stops);
+        AddTrainerStops(KindSpawns(bot, *indexes, Planner::ServiceKind::StableMaster, reachYards),
+                        WorldTravel::SERVICE_STABLE_MASTER, snapshot.Stops);
+    snapshot.MasterTask = masterTask;
+    if (masterTask)
+        AddTrainerStops(KindSpawns(bot, *indexes, Planner::ServiceKind::GuildMaster, reachYards),
+                        WorldTravel::SERVICE_GUILD_MASTER, snapshot.Stops);
     AddCompletedQuests(bot, snapshot.Completed);
     // Economy EC15b: the lagging line's town run, before the bank and mail part, which adds its town's stops
     AddCraftLine(botAI, bot, *indexes, reachYards, snapshot);
@@ -796,7 +831,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
             snapshot.Stops, offers,
             [&failures, now](WorldTravel::ErrandPlace const& place)
             {
-                return !FailedAttempts::IsPlaceRefused(
+                return !FailedAttempts::PickRefusedBy(
                             failures, WorldTravel::SightPoint{place.MapId, place.X, place.Y, place.Z}, now)
                             .empty();
             });
@@ -805,7 +840,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     std::optional<NewRpgInfo::ErrandStop> const spot = OrderedSpot(botAI, *indexes, order);
     if (spot)
     {
-        request.OrderedEntry = order.trainer ? order.trainer : order.vendor;
+        request.OrderedEntry = order.trainer ? order.trainer : order.forge ? order.forge : order.vendor;
         request.OrderedPlace = {spot->pos.GetMapId(), spot->pos.GetPositionX(), spot->pos.GetPositionY(),
                                 spot->pos.GetPositionZ()};
     }
@@ -850,6 +885,9 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                 case WorldTravel::ErrandKind::BankDeposit:
                     stop.bankAfter = true;
                     continue;
+                case WorldTravel::ErrandKind::GuildBank:
+                    stop.guildBank = true;
+                    continue;
                 case WorldTravel::ErrandKind::Mail:
                     stop.mail = true;
                     continue;
@@ -875,6 +913,9 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                     stop.stableBeastAt = WorldPosition(snapshot.Stable.Place.MapId, snapshot.Stable.Place.X,
                                                        snapshot.Stable.Place.Y, snapshot.Stable.Place.Z);
                     break;
+                case WorldTravel::ErrandKind::Charter:
+                    stop.guildMasterEntry = tripStop.Id;
+                    break;
                 default:
                     break;
             }
@@ -899,6 +940,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                 if (errand.Kind == WorldTravel::ErrandKind::Mail ||
                     errand.Kind == WorldTravel::ErrandKind::BankWithdraw ||
                     errand.Kind == WorldTravel::ErrandKind::BankDeposit ||
+                    errand.Kind == WorldTravel::ErrandKind::GuildBank ||
                     errand.Kind == WorldTravel::ErrandKind::Auction)
                     bankMail.push_back({errand, joined ? "joined" : "detour", stopCost});
         }
@@ -908,8 +950,14 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     }
 
     // An order is not refused by worth (planning 3.19 (7)): the vendor it names is on the trip
-    bool const ordered = OrderedStop(order, spot, plan.BeforeOrdered, stops);
-    anyVendor = (ordered && !order.trainer) || anyVendor;
+    bool ordered = OrderedStop(order, spot, plan.BeforeOrdered, stops);
+    // A weapon without its rune: the order's forge, else one beside a stop (the ordered trainer's among them)
+    if (!order.forge || spot)
+        ordered = (PlaceForgeStop(botAI, *indexes, index.get(), training, order.forge ? spot : std::nullopt,
+                                  plan.BeforeOrdered, stops) &&
+                   order.forge) ||
+                  ordered;
+    anyVendor = (ordered && !order.trainer && !order.forge) || anyVendor;
     anyTrainer = (ordered && order.trainer) || anyTrainer;
     // The world log's decision row: the sellable stacks and free slots, the trip's stops and errands it weighed
     WorldLogFormat::Alternatives weighed;
@@ -918,9 +966,9 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                    {"free_slots", static_cast<float>(snapshot.FreeSlots)},
                    {"stops", static_cast<float>(stops.size())},
                    {"errands", static_cast<float>(errandCount)}};
-    // NQ25: the planner named a class trainer and none could be placed (its spawn refused): no trip without it, the
-    // planner's own fallback follows
-    if (order.trainer && !ordered)
+    // NQ25: the planner named a class trainer or a runeforge and none could be placed (its spawn refused): no trip
+    // without it, the planner's own fallback follows
+    if ((order.trainer || order.forge) && !ordered)
     {
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "skip", "no_stop", 0.0f, weighed);
         return false;
@@ -944,7 +992,8 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     // The trip's row names the vendor, else the trainer, else its first errand (turn_in, mail, bank_withdraw)
     char const* tripWord = anyVendor ? "vendor" : "trainer";
     if (!anyVendor && !anyTrainer)
-        tripWord = plan.Stops.front().Errands.empty()
+        tripWord = order.forge || plan.Stops.empty() ? "rune"
+                   : plan.Stops.front().Errands.empty()
                        ? "turn_in"
                        : WorldTravel::ErrandKindName(plan.Stops.front().Errands.front().Kind);
     RpgStatus::Start(botAI, RpgStatus::ErrandTrip(std::move(stops), bot->GetMoney()), order.word);
@@ -986,6 +1035,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                                : dueOnTrip(WorldTravel::ErrandKind::Ride)       ? "ride_due"
                                : dueOnTrip(WorldTravel::ErrandKind::Stable)     ? "pet_swap"
                                : dueOnTrip(WorldTravel::ErrandKind::Tame)       ? "pet_due"
+                               : dueOnTrip(WorldTravel::ErrandKind::Charter)    ? "charter_due"
                                : order.reason                                   ? order.reason
                                                                                 : "worth_it";
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, tripWord, reason, tripMinutes * MINUTE, weighed);
@@ -1071,15 +1121,13 @@ bool NewRpgInternal::StartSickHearth(PlayerbotAI* botAI, char const* word, bool 
     Player* bot = botAI->GetBot();
     // Planner-4 PW1 (PW.1, PW.8): the stone home at the no-option bound needs no sickness (a sick bot still waits for
     // recover's hand-over), and no group holds it back: the goal model already drops it for a live purpose of a kind
-    // whose members do not play free, so the group gate here would only keep a member of a group without a live
-    // purpose, which nothing waits on, at a place where its plan ranks nothing
+    // whose members do not play free, and a group without a live purpose waits on nothing
     bool const sick = bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
     bool const handedOver = sick ? WorldTravel::SickErrandOpen(botAI) : bound;
     if (!handedOver || !TestConstraints::HearthAllowed(botAI->testConstraints) ||
         !bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1, false) ||
         bot->GetSpellHistory()->HasCooldown(HEARTHSTONE_SPELL) || bot->IsInCombat() || bot->IsFlying() ||
-        bot->IsInFlight() || bot->IsNonMeleeSpellCast(false) ||
-        (!bound && GroupPurposeMgr::Instance().HoldsErrands(bot)) || bot->GetMap()->Instanceable())
+        bot->IsInFlight() || bot->IsNonMeleeSpellCast(false) || bot->GetMap()->Instanceable())
         return false;
     Unit::AuraEffectList const& mounts = bot->GetAuraEffectsByType(SPELL_AURA_MOUNTED);
     uint32 const mountSpell = mounts.empty() ? 0 : mounts.front()->GetId();
@@ -1092,7 +1140,8 @@ bool NewRpgInternal::StartSickHearth(PlayerbotAI* botAI, char const* word, bool 
               casting ? casting->GetSpellInfo()->Id : 0);
     if (!cast)
     {
-        // NQ5: the use itself failed (a moving bot is only stopped by it): the next plan casts
+        // NQ5: the use itself failed (a moving bot is only stopped by it): a plan asked after 30 s tries
+        // again (planner-5 PY25, GoalApply::NoteStoneStart)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "not_yet", "stone",
                            static_cast<float>(Planner::Goals::GoalKind::Errand));
         return false;

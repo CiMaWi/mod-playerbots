@@ -27,6 +27,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
+#include "ReachRule.h"
 #include "SharedDefines.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -126,6 +127,13 @@ std::string DeleteStatement(uint32 guid, Row const& row)
 }
 }  // namespace
 
+std::optional<uint32> ContinentOfZone(uint32 mapId, uint32 zone)
+{
+    uint32 const counted = GetVirtualMapForMapAndZone(mapId, zone);
+    MapEntry const* map = sMapStore.LookupEntry(counted);
+    return map && map->IsContinent() ? std::optional<uint32>(counted) : std::nullopt;
+}
+
 bool BotRecord::Active() { return BotRecordMgr::Instance().Active(); }
 
 void BotRecordMgr::Load()
@@ -164,7 +172,10 @@ void BotRecordMgr::Load()
             row.Expires = fields[10].Get<uint32>();
             uint32 const guid = fields[0].Get<uint32>();
             if (row.EventKind == Kind::Visit)
+            {
+                RecordRules::CountTo(row, ContinentOfZone(row.Map, row.Zone));
                 visits += _visits[guid].Load(std::move(row)) ? 1 : 0;
+            }
             else
             {
                 _rows[guid].push_back(std::move(row));
@@ -226,7 +237,8 @@ void BotRecordMgr::OnEvent(Player* player, EventLog::EventType type, std::string
             return;
     }
 
-    if (!IsBot(player))
+    bool const bot = IsBot(player);
+    if (!RecordRules::Records(kind, bot, player->GetGroup() != nullptr))
         return;
 
     PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_TOTAL, "Record event");
@@ -293,10 +305,9 @@ void BotRecordMgr::OnEvent(Player* player, EventLog::EventType type, std::string
             break;
     }
 
-    bool const playOnly = kind == Kind::Equip || kind == Kind::Level || kind == Kind::Skill || kind == Kind::Spell;
     event.EventKind = kind;
     event.Score = RecordRules::Score(kind, facts);
-    if (!RecordRules::Kept(event.Score) || (playOnly && handedOut))
+    if (!RecordRules::Kept(event.Score) || (RecordRules::PlayOnly(kind) && handedOut))
     {
         if (pmo)
             pmo->finish();
@@ -305,14 +316,16 @@ void BotRecordMgr::OnEvent(Player* player, EventLog::EventType type, std::string
 
     // A kill above the low mark is shared by the killer's group: its bots alive on the map within reward distance. The
     // shared row's others name everyone at it, the killer too, so each participant's row names the others
-    std::vector<Player*> participants = {player};
+    std::vector<Player*> participants;
+    if (bot)
+        participants.push_back(player);
     std::size_t const alone = event.Others.size();
     if (Group* const party = group ? player->GetGroup() : nullptr)
         for (GroupReference* ref = party->GetFirstMember(); ref; ref = ref->next())
         {
             Player* const member = ref->GetSource();
-            if (!member || member == player || !member->IsInWorld() || member->GetMap() != player->GetMap() ||
-                !member->IsAlive() || !member->IsAtGroupRewardDistance(player))
+            if (!member || member == player || !ReachRule::InReach(player, member) || !member->IsAlive() ||
+                !member->IsAtGroupRewardDistance(player))
                 continue;
 
             AppendToken(event.Others, PersonToken(member));
@@ -322,7 +335,10 @@ void BotRecordMgr::OnEvent(Player* player, EventLog::EventType type, std::string
     if (event.Others.size() > alone)
         AppendToken(event.Others, PersonToken(player));
 
-    Record(participants, event);
+    // A person's kill with no bot at it leaves nothing
+    if (!participants.empty())
+        Record(participants, event);
+
     if (pmo)
         pmo->finish();
 }
@@ -390,7 +406,12 @@ void BotRecordMgr::OnFightEnd(Player* player, uint64 fightId, uint32 seconds, st
 
 void BotRecordMgr::OnZoneEnter(Player* player, uint32 zone, uint32 area)
 {
-    if (!player || !Active() || !IsBot(player))
+    if (!player || !Active())
+        return;
+
+    PlayerbotAI* const botAI = PlayerbotsMgr::instance().GetPlayerbotAI(player);
+    // A zone flown over is no visit; the update after the landing comes here again
+    if (!botAI || !botAI->IsBotAI() || !RecordRules::EntersZone(player->IsInFlight(), botAI->landingDue))
         return;
 
     Map* const map = player->GetMap();
@@ -403,7 +424,7 @@ void BotRecordMgr::OnZoneEnter(Player* player, uint32 zone, uint32 area)
     at.Zone = zone;
     at.Area = area;
     at.Instance = map->IsDungeon();
-    at.Continent = map->GetEntry() && map->GetEntry()->IsContinent();
+    at.Continent = ContinentOfZone(at.Map, zone);
     uint32 const guid = player->GetGUID().GetCounter();
     std::vector<RecordRules::Visited> written;
     {

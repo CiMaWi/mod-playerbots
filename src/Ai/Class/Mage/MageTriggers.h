@@ -51,23 +51,19 @@ public:
     bool IsActive() override;
 };
 
+// Against players: Mana Shield is up, Ice Block is ready and the mana goes to its end
+class ManaForIceBlockTrigger : public Trigger
+{
+public:
+    ManaForIceBlockTrigger(PlayerbotAI* botAI) : Trigger(botAI, "mana for ice block") {}
+    bool IsActive() override;
+};
+
 class NoManaGemTrigger : public Trigger
 {
 public:
     NoManaGemTrigger(PlayerbotAI* botAI) : Trigger(botAI, "no mana gem") {}
     bool IsActive() override;
-};
-
-class FireWardTrigger : public DeflectSpellTrigger
-{
-public:
-    FireWardTrigger(PlayerbotAI* botAI) : DeflectSpellTrigger(botAI, "fire ward") {}
-};
-
-class FrostWardTrigger : public DeflectSpellTrigger
-{
-public:
-    FrostWardTrigger(PlayerbotAI* botAI) : DeflectSpellTrigger(botAI, "frost ward") {}
 };
 
 // Proc and Boost Triggers
@@ -109,13 +105,6 @@ public:
 
 // Damage and Debuff Triggers
 
-class ImprovedScorchTrigger : public DebuffTrigger
-{
-public:
-    ImprovedScorchTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "improved scorch", 1, true, 0.5f) {}
-    bool IsActive() override;
-};
-
 class FlamestrikeNearbyTrigger : public Trigger
 {
 public:
@@ -148,6 +137,15 @@ class NoFirestarterStrategyTrigger : public Trigger
 {
 public:
     NoFirestarterStrategyTrigger(PlayerbotAI* botAI) : Trigger(botAI, "no firestarter strategy") {}
+
+    bool IsActive() override;
+};
+
+// The bot's active talents hold a rank of Improved Scorch, so its Scorch leaves the crit debuff
+class ImprovedScorchTalentTrigger : public Trigger
+{
+public:
+    ImprovedScorchTalentTrigger(PlayerbotAI* botAI) : Trigger(botAI, "improved scorch talent") {}
 
     bool IsActive() override;
 };

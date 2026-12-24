@@ -14,8 +14,15 @@ class PlayerbotAI;
 namespace druid
 {
 // The step out of the bot's form that a spell needs (combat-foundation INTERFACE 15.37): none where the form allows
-// the spell (the game's own test), `cancel tree form` in tree form, `caster form` in any other form
-std::vector<NextAction> LeaveFormFor(PlayerbotAI* botAI, std::string const& spell);
+// the spell (the game's own test), `cancel tree form` in tree form, `caster form` in any other form. None either while
+// the cast at `target` (null: the bot itself) would be refused out of the form too (the bot walks or turns first, the
+// target is out of range): it stays in its form until the cast can start, so no exit loses the form's power for
+// nothing (class combat 2, KD7)
+std::vector<NextAction> LeaveFormFor(PlayerbotAI* botAI, std::string const& spell, Unit* target = nullptr);
+
+// Whether the bot's mana pays for the spell and the form it steps out of for it, so the form's row can take the form
+// back after the cast (KC.219); true where the form allows the spell
+bool CoversFormReturn(PlayerbotAI* botAI, std::string const& spell);
 }  // namespace druid
 
 class CastBearFormAction : public CastBuffSpellAction
@@ -75,21 +82,67 @@ public:
     bool isUseful() override;
 };
 
-class CastCasterFormAction : public CastBuffSpellAction
+// No spell of its own: leaves whatever form the bot is in (the combat-names check lists a spell action with no spell)
+class CastCasterFormAction : public Action
 {
 public:
-    CastCasterFormAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "caster form") {}
+    CastCasterFormAction(PlayerbotAI* botAI) : Action(botAI, "caster form") {}
 
     bool Execute(Event event) override;
     bool isUseful() override;
     bool isPossible() override { return true; }
 };
 
-class CastCancelDruidAction : public CastBuffSpellAction
+// The bot's form cancelled and cast again (KC.222): every shapeshift frees the bot of its roots and snares that are not
+// crowd control (the core's RemoveAurasByShapeShift). Useful in that form while the mana pays for it; the table's Free
+// row asks when a hold is long and costs the fight
+class CastReshiftAction : public CastBuffSpellAction
+{
+public:
+    CastReshiftAction(PlayerbotAI* botAI, std::string const& form, uint32 formAura)
+        : CastBuffSpellAction(botAI, form), actionName("reshift " + form), formAura(formAura)
+    {
+    }
+
+    std::string const& getName() override { return actionName; }
+    bool Execute(Event event) override;
+    bool isUseful() override;
+
+private:
+    std::string const actionName;
+    uint32 const formAura;
+};
+
+class CastReshiftCatFormAction : public CastReshiftAction
+{
+public:
+    CastReshiftCatFormAction(PlayerbotAI* botAI) : CastReshiftAction(botAI, "cat form", 768) {}
+};
+
+class CastReshiftBearFormAction : public CastReshiftAction
+{
+public:
+    CastReshiftBearFormAction(PlayerbotAI* botAI) : CastReshiftAction(botAI, "bear form", 5487) {}
+};
+
+class CastReshiftDireBearFormAction : public CastReshiftAction
+{
+public:
+    CastReshiftDireBearFormAction(PlayerbotAI* botAI) : CastReshiftAction(botAI, "dire bear form", 9634) {}
+};
+
+class CastReshiftMoonkinFormAction : public CastReshiftAction
+{
+public:
+    CastReshiftMoonkinFormAction(PlayerbotAI* botAI) : CastReshiftAction(botAI, "moonkin form", 24858) {}
+};
+
+// Cancels one form's aura; no spell of its own
+class CastCancelDruidAction : public Action
 {
 public:
     CastCancelDruidAction(PlayerbotAI* botAI, std::string const& actionName, std::string const& auraName, uint32 auraId)
-        : CastBuffSpellAction(botAI, actionName), auraName(auraName), auraId(auraId)
+        : Action(botAI, actionName), auraName(auraName), auraId(auraId)
     {
     }
 

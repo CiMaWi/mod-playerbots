@@ -38,6 +38,16 @@ bool BeginTrip(PlayerbotAI* botAI, WorldPosition const& dest);
 // (NewRpgInternal::FollowFarStep), steps it and ends it; a status's trip replaces it (BeginTrip)
 inline constexpr uint32 FOLLOW_HOLDER = StatusEnd::STATUS_COUNT;
 bool BeginFollowTrip(PlayerbotAI* botAI, WorldPosition const& dest);
+// A ghost's trip (pathing-instances PI8): walks, lifts and area triggers only (TravelRoute::Snapshot::AsGhost). For a
+// released bot's own caller: it begins the trip, the dead engine steps it (DeadStrategy, "ghost trip held"), and the
+// caller reads the end once (TakeGhostTripEnd): arrived, a typed failure, or Interrupted with `revived` or `status`. No
+// trip and no end left: a reset dropped it. A trip the bot held as it died ends (`abort:ghost`). False: no ghost, a
+// ghost trip is held already, or a live entry refuses a start here
+inline constexpr uint32 GHOST_HOLDER = StatusEnd::GHOST_HOLDER;
+static_assert(GHOST_HOLDER != FOLLOW_HOLDER, "two holders past the last status");
+bool BeginGhostTrip(PlayerbotAI* botAI, WorldPosition const& dest);
+// The bot lives again: its ghost's trip, if one is held, ends (`abort:revived`)
+void GhostRevived(PlayerbotAI* botAI);
 // The held trip ended by itself (the follower's arrival or failure). Travel's status ends with it (End); any other
 // holder's status goes on: the trip's end rows are written and its end waits for the holder (TakeTripEnd)
 void TripEnded(PlayerbotAI* botAI, StatusEnd::Outcome outcome, StatusEnd::Note note = {});
@@ -49,6 +59,8 @@ std::optional<StatusEnd::TripEnd> TakeTripEnd(PlayerbotAI* botAI);
 bool TakeTripBlocked(PlayerbotAI* botAI);
 // The unread end of the follow code's trip, once (pathing PA170b: a trip whose route was not found begins the wait)
 std::optional<StatusEnd::TripEnd> TakeFollowTripEnd(PlayerbotAI* botAI);
+// The unread end of the ghost's trip, once
+std::optional<StatusEnd::TripEnd> TakeGhostTripEnd(PlayerbotAI* botAI);
 
 // The data of the two statuses with a rule of their own; the core begins a travel status's held trip to dest
 // (BotTravel::Trip) with its start and world log id

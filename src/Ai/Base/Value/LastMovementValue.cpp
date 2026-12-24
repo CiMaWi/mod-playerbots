@@ -15,7 +15,6 @@ LastMovement::LastMovement(LastMovement& other)
       taxiMaster(other.taxiMaster),
       lastFollow(other.lastFollow),
       lastAreaTrigger(other.lastAreaTrigger),
-      lastFlee(other.lastFlee),
       lastMoveToX(other.lastMoveToX),
       lastMoveToY(other.lastMoveToY),
       lastMoveToZ(other.lastMoveToZ),
@@ -23,14 +22,12 @@ LastMovement::LastMovement(LastMovement& other)
 {
     lastMoveShort = other.lastMoveShort;
     nextTeleport = other.nextTeleport;
-    lastPath = other.lastPath;
     priority = other.priority;
 }
 
 void LastMovement::clear()
 {
     lastMoveShort = WorldPosition();
-    lastPath.clear();
     lastMoveToMapId = 0;
     lastMoveToX = 0;
     lastMoveToY = 0;
@@ -38,7 +35,6 @@ void LastMovement::clear()
     lastMoveToOri = 0;
     lastFollow = nullptr;
     lastAreaTrigger = 0;
-    lastFlee = 0;
     nextTeleport = 0;
     msTime = 0;
     lastdelayTime = 0;
@@ -49,7 +45,6 @@ void LastMovement::Set(Unit* follow)
 {
     Set(0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
     setShort(WorldPosition());
-    setPath(TravelPath());
     lastFollow = follow;
     // A clear (no one to follow) orders no move; the Set above counted one
     if (!follow)
@@ -76,5 +71,3 @@ void LastMovement::setShort(WorldPosition point)
     lastMoveShort = point;
     lastFollow = nullptr;
 }
-
-void LastMovement::setPath(TravelPath path) { lastPath = path; }

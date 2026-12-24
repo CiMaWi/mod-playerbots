@@ -73,6 +73,8 @@ std::vector<PopulationPolicy::RotationSwap> RotationTick(std::vector<uint32> con
 // and a login the schedule should know of
 bool InRoster(uint32 guid);
 bool LoginBefore(uint32 a, uint32 b);
+// The trim (RemoveRandomBots) while the population rotates: who logs out first
+bool LogoutBefore(uint32 a, uint32 b);
 void NoteLogin(uint32 guid);
 
 // World thread: what PopulationPolicy::MayLogOut decides on for an online `bot` (not null); the one place the
@@ -90,8 +92,7 @@ void FlushEnumeration();
 // confirmed) or deleted by Population changes the roster in place.
 std::vector<PopulationRoster::Entry> const& Roster(std::vector<uint32> const& accounts);
 
-// Any thread (relaxed atomic): the factory made characters (its startup fill, ".playerbots reload"); the roster loads
-// again at its next use
+// Any thread (relaxed atomic): the factory made characters (its startup fill); the roster loads again at its next use
 void ReloadRoster();
 
 // World thread: a deleted bot leaves the roster, and its schedule state (its owed online time) goes too

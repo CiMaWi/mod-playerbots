@@ -10,9 +10,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "ObjectGuid.h"
+#include "TestConstraintTypes.h"
 
 class Object;
 class Player;
@@ -51,14 +53,17 @@ void StandFromOrderWait(PlayerbotAI* botAI, char const* why);
 
 // Questing WQ34 (WQ.46): a bot the quest log's one accept and one drop cover (QuestLogRules.h): on an order, or a
 // planner bot (Planner::Owns). Any other bot (it keeps no possessions, or a test holds its planner) keeps upstream's
-// accept and drop (WQ.39). O(1)
+// accept and drop (WQ.39), except on a visit for an objective's quests (ObjectiveQuests::OfVisit). O(1)
 bool KeepsLogRule(PlayerbotAI* botAI);
 // A holiday's quest (the game's seasonal relation of a game event) whose event is not running. The active events
 // change mostly on the world thread (World::Update), but SmartScript actions and Sun's Reach's states start and stop
 // some from map threads, so this read can meet such a change, as every map-thread caller of IsActiveEvent can (the
-// game's own quest checks among them); a holiday ends or starts days apart, so a stale answer costs one early or late
-// drop at most. O(log events)
+// game's own quest checks among them); a holiday starts and ends at a server start, so a stale answer costs one early
+// or late drop at most. O(log events)
 bool HolidayEnded(Quest const* quest);
+// A holiday's quest whose holiday the event calendar runs now: it does so until the next server start (a command
+// aside), so what the quest index says of it holds for the session. O(log events)
+bool HolidayRuns(Quest const* quest);
 // The quest of the bot's log as the one drop reads it (QuestLogRules' Abandon). Map thread
 Planner::QuestLog::Held LogHeld(Player* bot, Quest const* quest);
 // The log's slots one pass over the log reads for its green quests (logic-cost LG7): filled at the first quest that
@@ -83,13 +88,18 @@ void KeepLogKillValues(PlayerbotAI* botAI, Player* bot, std::uint64_t& log);
 
 // Questing WQ34 (WQ.46): whether a bot KeepsLogRule covers takes a quest, QuestLogRules' Accepts with the game's
 // answer for that quest (CanTakeQuest, WQ41), its holiday and whether the quest index lists it as impossible (not
-// listed while the index builds). The facts (the grey level, the failure record, the index) are read at the first
-// quest that asks and kept for the one search or menu; an accept changes none of them. The bot takes nothing in
-// another race's start zone, and in its first zone only in its own but a class quest (FarTaste::TakesIn). Map thread
+// listed while the index builds). The facts (the grey level, the failure record, the path's quest, the index) are read
+// at the first quest that asks and kept for the one search or menu; an accept changes none of them. The bot takes
+// nothing in another race's start zone, and in its first zone only in its own but a class quest (FarTaste::TakesIn).
+// Map thread
 class LogAccept
 {
 public:
-    explicit LogAccept(Player* bot) : _bot(bot) {}
+    // `objectiveQuests`: as Take::Facts'; empty: those of the outdoor PvP visit the bot is on (WOP15)
+    explicit LogAccept(Player* bot, std::span<std::uint32_t const> objectiveQuests = {})
+        : _bot(bot), _objectiveQuests(objectiveQuests)
+    {
+    }
     LogAccept(LogAccept const&) = delete;
     LogAccept& operator=(LogAccept const&) = delete;
 
@@ -102,16 +112,23 @@ private:
     bool _built{false};
     std::int32_t _grayLevel{0};
     std::uint32_t _yellowTakes{0};
+    std::uint32_t _craftQuest{0};  // Planner::CraftQuestOf
     std::vector<std::uint32_t> _givenUp;
+    std::span<std::uint32_t const> _objectiveQuests;
     std::shared_ptr<Planner::QuestIndex const> _index;  // null while it builds
 };
 
 // The one accept for a single quest outside a giver's menu (a start item, a shared quest, a party's escort, the
-// accept-all action): LogAccept's for a bot KeepsLogRule covers, else nothing more than the caller's own checks
+// accept-all action): LogAccept's for a bot KeepsLogRule covers, else SpecialisesUnchosen beside the caller's own
+// checks
 bool LogAccepts(PlayerbotAI* botAI, Player* bot, Quest const* quest);
 
+// Whether the quest teaches a specialisation the bot's skill path did not choose (WPC.43): no accept of a bot's own
+// takes it, whatever drives the bot. False while the quest index builds
+bool SpecialisesUnchosen(Player* bot, Quest const* quest);
+
 // Whether a bot KeepsLogRule does not cover takes a quest a giver offers: upstream's filter (the game's checks, worth
-// and capable doing)
+// and capable doing) and SpecialisesUnchosen
 bool FreeBotTakes(Player* bot, Quest const* quest);
 
 // Player::CanInteractWithQuestGiver without the distance check.
@@ -120,14 +137,15 @@ bool CanInteractWithQuestGiver(Player* bot, Object* questGiver);
 // covers asks LogAccept (take: the search's, else one of its own), which holds the game's take check (WQ41): a giver
 // offering only takes the one accept refuses is none to seek, and a planned take left open there is no give-up
 // (QuestFail cannot_take is a giver that does not offer it, WQ18c)
-bool HasQuestToAcceptOrReward(Player* bot, WorldObject* object, uint64 constraints = 0, LogAccept* take = nullptr);
+bool HasQuestToAcceptOrReward(Player* bot, WorldObject* object, TestConstraints::Set constraints = 0,
+                              LogAccept* take = nullptr);
 // questing WQ43: whether the reward's items (the choice and the fixed ones) fail only for room: the bags are full for
 // one and the game takes every other (a unique or limited item is no matter of room)
 bool RoomRefusesReward(Player* bot, Quest const* quest, uint32 choice);
 // questing WQ43: whether a ready quest's reward can be had: the game takes it now, or a bot of the living world (on an
 // order or planner-owned, KeepsLogRule) may make the room for it (HandInRoomRules.h; constraints: nodestroy). No bag
 // scan: the room is made at the hand-in itself (NewRpgBaseAction::MakeRoomForHandIn)
-bool HandInRewardable(Player* bot, Quest const* quest, uint32 choice, uint64 constraints);
+bool HandInRewardable(Player* bot, Quest const* quest, uint32 choice, TestConstraints::Set constraints);
 bool IsQuestWorthDoing(Player* bot, Quest const* quest);
 bool IsQuestCapableDoing(Player* bot, Quest const* quest);
 

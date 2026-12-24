@@ -8,8 +8,8 @@
 #include <vector>
 
 #include "BankVisit.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
-#include "PlannerService.h"
 #include "Player.h"
 
 // The banker's spot for a bank visit (BankVisit.h): the planner's service index entries of the bot's map, the

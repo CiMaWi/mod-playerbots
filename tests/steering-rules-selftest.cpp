@@ -29,6 +29,7 @@
 
 #include "SteeringRanks.h"
 #include "SteeringRules.h"
+#include "SteeringSourceRules.h"
 
 namespace
 {
@@ -63,7 +64,7 @@ constexpr std::uint32_t RENEW_LAPSE_MS = 1500;
 constexpr std::uint8_t SOURCE_WALK = 0;
 constexpr std::uint8_t SOURCE_CAST = 1;
 constexpr float CLEARANCE_YARDS = 0.5f;
-constexpr int INVARIANTS = 61;
+constexpr int INVARIANTS = 65;
 constexpr float EPS = 1e-3f;
 // A fleeing bot (AS27a)
 constexpr std::uint32_t FLEE_SEED = 20261213;
@@ -76,8 +77,8 @@ constexpr float CLIP_YARDS = 1.0f;        // invariant 16: a pass at most this d
 constexpr float ENTERED_YARDS = 0.01f;    // invariants 14 and 16: deeper than this is entered
 // Invariant 19: the decisions of the hand-made cases and the search at bf74acc9, before AS27a (none of them flees);
 // renewed at AT60, whose rule 1 drops the disc of a creature that fights someone else or runs home (0x87badffee98cb64f
-// before it)
-constexpr std::uint64_t NON_FLEEING_FINGERPRINT = 0x9740c7259145deacull;
+// before it), and at the reach that waits for no enemy that does not come (invariant 60; 0x9740c7259145deac before it)
+constexpr std::uint64_t NON_FLEEING_FINGERPRINT = 0xa0bdc814c67bdbdcull;
 // The watch (AS16)
 constexpr std::uint32_t WATCH_SEED = 20261214;
 constexpr int WATCH_WORLDS = 4000;
@@ -96,7 +97,7 @@ constexpr int CARRIED_WORLDS = 400;
 constexpr std::uint32_t COMMIT_PLAY_MS = 800;
 constexpr int COMMIT_MUTANT_WORLDS = 60;
 constexpr int COMMIT_WOBBLES = 3;    // invariant 4: how many alternations a commitment's reasons excuse in one world
-constexpr float COMMIT_EPS = 0.05f;  // invariant 61: a case nearer a circle than this is not judged
+constexpr float COMMIT_EPS = 0.05f;  // invariant 65: a case nearer a circle than this is not judged
 constexpr int WAY_WORLDS = 120;      // the search's worlds with a way under the walk
 std::uint8_t RankOf(Rank rank) { return Steering::RankValue(rank); }
 
@@ -181,6 +182,10 @@ constexpr std::array<char const*, INVARIANTS + 1> OWN_CASE{"",
                                                            "order-end",
                                                            "",
                                                            "walk-goal",
+                                                           "close-way",
+                                                           "stand-ranks",
+                                                           "comes-now",
+                                                           "ground-again",
                                                            "way-far",
                                                            "way-gap",
                                                            "way-corner",
@@ -260,7 +265,11 @@ void Fold(std::uint64_t value)
 // (AT1b): 38 a unit whose sight matters (SightMatters) and that it does not ask of the engine (SightDecides) gains or
 // loses no attention and no nearness by its sight, and one it asks has either in sight; an unknown sight counts the
 // unit, a sight lost lapses SIGHT_LAPSE_SECONDS after the last one seen, one never seen at once, and no older answer
-// replaces a newer
+// replaces a newer. A close within (VP14a):
+// 58 the bot comes to rest inside its range wherever the ground leads straight there, and its own way leaves no rank
+// above it worse off
+// The stand's rows (positioning VP14a): 59 beside each row they can meet, the upper one's decision wins
+// 60 a reach waits only for an enemy that comes to the bot now
 // AV6a: for 14, 16 and 18 a heading whose ground ends within the second is no way out
 void Check(int invariant, bool pass, char const* what)
 {
@@ -481,7 +490,7 @@ struct Run
     bool previousForcedOff = false;     // the last step's last direction would break a rank that can be kept
     bool previousInside = false;        // the last step: every option broke some rank
     bool insideWobbled = false;         // this stay inside has had its one exempt wobble (AS.23)
-    std::uint32_t headedAt = 0;         // invariant 61: the start, or the last turn of more than 30 degrees
+    std::uint32_t headedAt = 0;         // invariant 65: the start, or the last turn of more than 30 degrees
     bool endedBefore = false;           // ... whether the world ended the last step's commitment
     int reasoned = 0;                   // invariant 4: the alternations a commitment's reasons excused so far
     int turnFrom = -1;                  // invariant 18: the held direction of the last turn of more than 90 degrees
@@ -1112,7 +1121,7 @@ void MoveBodies(World& world)
 // or a wall, harmful ground or a circle that ended the commitment
 std::array<long, 2> committedWobbles{};
 
-// Invariant 61's truth: what the heading meets within COMMIT_LOOK_SECONDS, by samples. 1 something, 0 nothing, -1 too
+// Invariant 65's truth: what the heading meets within COMMIT_LOOK_SECONDS, by samples. 1 something, 0 nothing, -1 too
 // near a boundary to say
 int MeetsAhead(World const& world, Prepared const& p, std::size_t heading)
 {
@@ -1159,7 +1168,7 @@ int MeetsAhead(World const& world, Prepared const& p, std::size_t heading)
     return met;
 }
 
-// 61 (AV.13): the heading is given up for a turn of more than 30 degrees only after its time or for what it meets, and
+// 65 (AV.13): the heading is given up for a turn of more than 30 degrees only after its time or for what it meets, and
 // kept against the ranks only inside its time, for nothing met, and never by a fleeing bot. True: the world ended it
 bool CheckCommit(World const& world, Input const& in, Output const& out, Run& run)
 {
@@ -1172,10 +1181,10 @@ bool CheckCommit(World const& world, Input const& in, Output const& out, Run& ru
         int const met = MeetsAhead(world, out.prepared, last);
         ended = met != 0;
         if (out.committed)
-            Check(61, young && met != 1 && d.move == Move::Go && d.candidate == last && !out.prepared.flees,
+            Check(65, young && met != 1 && d.move == Move::Go && d.candidate == last && !out.prepared.flees,
                   "a heading was kept past its time, into something it meets, or by a fleeing bot");
         else if (d.move == Move::Go && StepsApart(d.candidate, last) > 2 && !out.prepared.flees)
-            Check(61, !young || met != 0, "a heading was given up inside its time and met nothing");
+            Check(65, !young || met != 0, "a heading was given up inside its time and met nothing");
     }
     if (d.move == Move::Go && (last == NO_DIRECTION || StepsApart(d.candidate, last) > 2))
         run.headedAt = in.nowMs;
@@ -1255,7 +1264,7 @@ Output PlayStep(World& world, Run& run, bool isStatic)
     }
     // 2, 3
     CheckRanks(world, out, in.memory.lastDirection);
-    // 61
+    // 65
     bool const commitEnded = in.commitMs && CheckCommit(world, in, out, run);
     // 13 to 18
     if (p.flees)
@@ -1901,6 +1910,41 @@ void CaseChaser()
     Play(world, script, 20, NoStep);
 }
 
+// Invariant 60: a bot that wants to be near an enemy that targets it walks there while the enemy stands (a caster, or
+// another fighter that waits for the bot) or runs from it, and stands only for one that comes now
+void CaseComesNow()
+{
+    currentCase = "comes-now";
+    auto const first = [](bool moving, float angle, bool place = false)
+    {
+        World world = OpenWorld({0.0f, 0.0f});
+        Body enemy = Enemy(1, {7.0f, 0.0f});
+        enemy.unit.closesTo = 2.5f;
+        enemy.unit.targetsBot = true;
+        enemy.unit.state = UnitState::FightsBot;
+        enemy.unit.moving = moving;
+        enemy.unit.moveAngle = angle;
+        world.bodies.push_back(enemy);
+        Script script;
+        Entry entry = UnitEntry(1, Kind::Within, 3.0f, Rank::FightReach);
+        if (place)
+        {
+            entry.anchor = Anchor::Offset;
+            entry.x = -1.0f;
+        }
+        script.walk.push_back(entry);
+        Output out;
+        Play(world, script, 1, [&](int, Output const& step, Run const&) { out = step; });
+        return out.decision.move;
+    };
+    Check(60, first(false, 0.0f) == Move::Go, "the bot waits for an enemy that targets it and stands");
+    Check(60, first(true, 0.0f) == Move::Go, "the bot waits for an enemy that targets it and runs from it");
+    Check(60, first(true, 0.25f * TWO_PI) == Move::Go, "the bot waits for an enemy that targets it and walks past it");
+    Check(60, first(false, 0.0f, true) == Move::Go, "the bot waits for the enemy at whose side its place is");
+    Check(60, first(true, 0.5f * TWO_PI, true) == Move::Stand, "the bot walks to its place at an enemy that comes");
+    Check(60, first(true, 0.5f * TWO_PI) == Move::Stand, "the bot walks into an enemy that comes to it");
+}
+
 // Invariant 5: a jump in place changes the place only
 void CaseBlink()
 {
@@ -1979,6 +2023,180 @@ void CaseBreaksIn()
 }
 
 // Invariant 3: standing keeps everything, so the bot stands even though it went somewhere last
+// VP14a: a close within of a point. Drawn starts, a wall close behind the point; then a cast's hold and a keep-out of
+// a higher rank
+void CaseCloseWay()
+{
+    currentCase = "close-way";
+    Generator gen(SEED);
+    for (int i = 0; i < 400; ++i)
+    {
+        int const kind = i % 4;  // 0, 1 open or a wall behind, 2 the bot's cast holds it, 3 a keep-out beside the way
+        World world = OpenWorld({0.0f, 0.0f});
+        float const turn = gen.Range(0.0f, TWO_PI);
+        float const yards = gen.Range(0.6f, 14.0f);
+        Point const to{std::cos(turn), std::sin(turn)};
+        Point const point = Scale(to, yards);
+        Point const side{-to.y, to.x};
+        if (kind == 1)
+            world.walls.push_back({Add(Add(point, Scale(to, CLEARANCE_YARDS + 0.1f)), Scale(side, 6.0f)),
+                                   Add(Add(point, Scale(to, CLEARANCE_YARDS + 0.1f)), Scale(side, -6.0f))});
+        std::vector<Entry> entries{PointEntry(point, Kind::Within, 0.5f, Rank::TestPlace)};
+        entries[0].close = true;
+        Point const centre = Add(point, Scale(side, 4.0f));
+        if (kind == 2)
+            entries.push_back(PointEntry({0.0f, 0.0f}, Kind::Within, 0.0f, Rank::FightHold));
+        if (kind == 3)
+            entries.push_back(PointEntry(centre, Kind::FartherThan, 4.2f, Rank::TestKeepOut));
+        Input in;
+        in.bot = world.bot;
+        in.entries = entries.data();
+        in.entryCount = entries.size();
+        in.defaultRank = RankOf(Rank::DefaultKeepOut);
+        for (int step = 0; step < 40; ++step)
+        {
+            in.nowMs = 1000 + STEP_MS * static_cast<std::uint32_t>(step);
+            Output const out = Decide(
+                in, [&](float angle, float length) { return GroundOf(world, {in.bot.x, in.bot.y}, angle, length); });
+            in.memory = out.memory;
+            if (out.decision.move != Move::Go)
+                continue;
+            float const go = std::min(out.decision.yards, in.bot.speed * STEP_SECONDS);
+            in.bot.x += std::cos(out.decision.angle) * go;
+            in.bot.y += std::sin(out.decision.angle) * go;
+            Check(58, kind != 3 || Length(Sub(Point{in.bot.x, in.bot.y}, centre)) > 4.2f - RANK_TOLERANCE_YARDS,
+                  "close-way: into a keep-out of a higher rank");
+        }
+        float const apart = Length(Sub(Point{in.bot.x, in.bot.y}, point));
+        if (kind < 2)
+            Check(58, apart <= 0.5f + EPS, "close-way: the bot rests short of the point");
+        if (kind == 2)
+            Check(58, in.bot.x == 0.0f && in.bot.y == 0.0f, "close-way: the bot leaves its cast");
+    }
+}
+
+// A walk that goes nowhere from an edge two polygons share is asked again (GroundAgain). The floor here: open to the
+// west, and its answer comes from the wrong polygon, whose edge the place lies on, while `wrong` says so
+void CaseGroundAgain()
+{
+    currentCase = "ground-again";
+    constexpr float FLOOR_Z = 2.0f;
+    int asked = 0;
+    auto const open = [&asked](auto const& wrong)
+    {
+        return [&asked, wrong](float x, float y, float z, float angle, float yards)
+        {
+            ++asked;
+            GroundAnswer answer;
+            answer.status = Ground::Floor;
+            answer.reached = wrong(x, z) ? 0.0f : yards;
+            answer.endX = x + std::cos(angle) * answer.reached;
+            answer.endY = y + std::sin(angle) * answer.reached;
+            answer.endZ = FLOOR_Z;
+            return answer;
+        };
+    };
+    float const west = TWO_PI / 2.0f;
+    auto const tilted = open([](float, float z) { return std::fabs(z - FLOOR_Z) > 0.05f; });
+    GroundAnswer answer = GroundAgain(0.0f, 0.0f, FLOOR_Z + 0.2f, west, 3.0f, tilted);
+    Check(61, Passes(answer, 3.0f) && asked == 3, "ground-again: at the floor's height the walk is found");
+    auto const near = open([](float x, float) { return x > -0.07f; });
+    answer = GroundAgain(0.0f, 0.0f, FLOOR_Z, west, 3.0f, near);
+    Check(61, Passes(answer, 3.0f) && std::fabs(answer.endX + 3.0f) < EPS,
+          "ground-again: from a little ahead it ends where the whole walk does");
+    asked = 0;
+    answer = GroundAgain(0.0f, 0.0f, FLOOR_Z, west, 3.0f, open([](float, float) { return true; }));
+    Check(61, answer.status == Ground::Floor && answer.reached == 0.0f && asked == 4,
+          "ground-again: before a real edge it goes nowhere");
+    asked = 0;
+    answer = GroundAgain(0.0f, 0.0f, FLOOR_Z, west, 3.0f, open([](float, float) { return false; }));
+    Check(61, Passes(answer, 3.0f) && asked == 1, "ground-again: a walk that goes on is asked once");
+    asked = 0;
+    answer = GroundAgain(0.0f, 0.0f, FLOOR_Z, west, 3.0f,
+                         [&asked](float, float, float, float, float)
+                         {
+                             ++asked;
+                             GroundAnswer none;
+                             none.status = Ground::NoFloor;
+                             return none;
+                         });
+    Check(61, answer.status == Ground::NoFloor && asked == 1, "ground-again: a bot on no floor is asked once");
+    // A real edge at x = 0 with more floor `gap` beyond it, `drop` lower: from a little ahead the walk begins there
+    auto const beyond = [](float gap, float drop)
+    {
+        return [gap, drop](float x, float y, float, float angle, float yards)
+        {
+            bool const far = x < -gap + EPS;
+            float const step = std::cos(angle) * yards;
+            GroundAnswer walk;
+            walk.status = Ground::Floor;
+            walk.endX = far ? std::min(x + step, -gap) : std::max(x + step, 0.0f);
+            walk.endY = y;
+            walk.endZ = far ? FLOOR_Z - drop : FLOOR_Z;
+            walk.reached = std::fabs(walk.endX - x);
+            return walk;
+        };
+    };
+    answer = GroundAgain(0.0f, 0.0f, FLOOR_Z, west, 3.0f, beyond(0.08f, 0.0f));
+    Check(61, answer.reached == 0.0f, "ground-again: a walk from beyond a gap does not count");
+    answer = GroundAgain(0.0f, 0.0f, FLOOR_Z, west, 3.0f, beyond(0.03f, 2.0f));
+    Check(61, answer.reached == 0.0f, "ground-again: a walk from the foot of a ledge does not count");
+}
+
+// Positioning §1.7: the stand's two rows beside each row they can meet; both want the bot, in opposite directions, and
+// the upper one gets it
+void CaseStandRanks()
+{
+    currentCase = "stand-ranks";
+    auto const rankOf = [](Rank rank)
+    {
+        if (mutant == Mutant::HideUnderReach && (rank == Rank::StandHide || rank == Rank::FightReach))
+            rank = rank == Rank::StandHide ? Rank::FightReach : Rank::StandHide;
+        return RankOf(rank);
+    };
+    auto const wins = [&rankOf](Rank upper, Rank lower)
+    {
+        for (float const side : {1.0f, -1.0f})
+            for (bool const first : {true, false})
+            {
+                std::array<Entry, 2> entries{PointEntry({10.0f * side, 0.0f}, Kind::Within, 0.5f, upper),
+                                             PointEntry({-10.0f * side, 0.0f}, Kind::Within, 0.5f, lower)};
+                entries[0].rank = rankOf(upper);
+                entries[1].rank = rankOf(lower);
+                for (std::size_t i = 0; i < entries.size(); ++i)
+                {
+                    Rank const rank = i ? lower : upper;
+                    entries[i].close = rank == Rank::StandHide || rank == Rank::StandNear;
+                }
+                if (!first)
+                    std::swap(entries[0], entries[1]);
+                World world = OpenWorld({0.0f, 0.0f});
+                Input in;
+                in.bot = world.bot;
+                in.entries = entries.data();
+                in.entryCount = entries.size();
+                in.defaultRank = RankOf(Rank::DefaultKeepOut);
+                in.nowMs = 1000;
+                Output const out =
+                    Decide(in, [&](float angle, float yards) { return GroundOf(world, {}, angle, yards); });
+                Check(59, out.decision.move == Move::Go && std::cos(out.decision.angle) * side > 0.9f,
+                      "a row of the stand goes before one above it, or behind one under it");
+            }
+    };
+    for (Rank const above : {Rank::TestKeepOut, Rank::TestHoldStill, Rank::FightDanger, Rank::FightHold,
+                             Rank::DefaultKeepOut, Rank::FightShift})
+        wins(above, Rank::StandHide);
+    for (Rank const under : {Rank::FightReach, Rank::FightKeepLow, Rank::FightPlace, Rank::FightBack, Rank::Walk})
+        wins(Rank::StandHide, under);
+    for (Rank const above :
+         {Rank::TestKeepOut, Rank::TestHoldStill, Rank::FightDanger, Rank::FightHold, Rank::DefaultKeepOut,
+          Rank::Recover, Rank::FightShift, Rank::FightReach, Rank::FightKeepLow, Rank::FightPlace, Rank::FightBack})
+        wins(above, Rank::StandNear);
+    for (Rank const under : {Rank::TestBand, Rank::TestPlace, Rank::Walk})
+        wins(Rank::StandNear, under);
+    Check(59, RankOf(Rank::StandHide) > RankOf(Steering::WAKE_RANK), "a broken row of the stand wakes the AI");
+}
+
 void CaseStandWhenHeld()
 {
     currentCase = "stand-when-held";
@@ -2189,12 +2407,38 @@ void CaseFleeStates()
         script.stunTo = 3;
         bool none = true;
         Play(world, script, 3,
-             [&](int, Output const& out, Run const&)
-             {
+             [&](int, Output const& out, Run const&) {
                  none = none && out.decision.move == Move::None && out.report.state == State::CannotMove &&
                         out.groundTests == 0;
              });
         Check(13, none, "flee-states: a stunned fleeing bot gets no order and tests no ground");
+    }
+}
+
+// World PvP WP63: a flight from a unit runs from where the near picture has it, not from where its source saw it last;
+// from a unit out of the picture, from there
+void CaseFleeUnit()
+{
+    currentCase = "flee-unit";
+    for (bool const seen : {true, false})
+    {
+        World world = OpenWorld({0.0f, 0.0f});
+        world.isStatic = true;
+        if (seen)
+            world.bodies.push_back(Enemy(1, {5.0f, 0.0f}));
+        Script script;
+        script.walk.push_back(UnitEntry(1, Kind::AwayFrom, 0.0f, Rank::FlightHome));
+        script.walk.back().x = -5.0f;
+        bool right = true;
+        Play(world, script, 5,
+             [&](int, Output const& out, Run const&)
+             {
+                 right = right && out.report.flees && out.decision.move == Move::Go &&
+                         (std::cos(out.decision.angle) < 0.0f) == seen;
+             });
+        Check(18, right,
+              seen ? "flee-unit: the bot runs from where the unit is now"
+                   : "flee-unit: a unit out of the picture is where its source saw it");
     }
 }
 
@@ -2557,12 +2801,13 @@ void CaseWatchQuiet()
     {
         constexpr std::uint8_t fight = static_cast<std::uint8_t>(Steering::Source::Fight);
         constexpr std::uint8_t shift = static_cast<std::uint8_t>(Steering::Source::Shift);
+        constexpr std::uint8_t stand = static_cast<std::uint8_t>(Steering::Source::Stand);
         constexpr std::uint8_t walk = static_cast<std::uint8_t>(Steering::Source::Walk);
         constexpr std::uint8_t flight = static_cast<std::uint8_t>(Steering::Source::Flight);
         Check(20, Steering::OnlyFightSources(List{}), "an empty list held another source's entries");
         Entry entry;
-        // The fight's rows alone, the shift's alone, both; each of them alone and beside a flight or a walk
-        for (int held = 1; held < 4; ++held)
+        // The fight's rows, the shift's and the stand's, each alone and together; alone and beside a flight or a walk
+        for (int held = 1; held < 8; ++held)
             for (std::uint8_t const other : {fight, flight, walk})
             {
                 List list;
@@ -2570,6 +2815,8 @@ void CaseWatchQuiet()
                     Replace(list, fight, &entry, 1, 0, 1000);
                 if (held & 2)
                     Replace(list, shift, &entry, 1, 0, 1000);
+                if (held & 4)
+                    Replace(list, stand, &entry, 1, 0, 1000);
                 bool const alone = other == fight;
                 if (!alone)
                     Replace(list, other, &entry, 1, 0, 1000);
@@ -2578,6 +2825,35 @@ void CaseWatchQuiet()
                 Check(20, RefusesRaw(Active(list), false, only) == !alone,
                       "a raw order refused by the fight's own entries, or let through beside another source's");
             }
+        // Positioning §1.8's table: each kind in each stance, alone and beside another source
+        using Steering::Raw;
+        for (int stance = 0; stance < 3; ++stance)
+            for (std::uint8_t const other : {fight, flight, walk})
+                for (Raw const raw : {Raw::Move, Raw::Turn, Raw::Own, Raw::Order})
+                {
+                    List list;
+                    Replace(list, other, &entry, 1, 0, 1000);
+                    Entry place;
+                    place.rank = RankOf(stance == 2 ? Rank::StandHide : Rank::StandNear);
+                    if (stance)
+                        Replace(list, stand, &place, 1, 0, 1000);
+                    bool const refused = other != fight || (stance == 2 && raw != Raw::Order);
+                    Check(20, Steering::RefusesRaw(list, false, raw) == refused,
+                          "a raw order's kind and the stance refuse it, or let it through, against the table");
+                }
+        // Behind cover with its place shut: no entry says so, and the walk back into sight is refused all the same
+        for (bool const fightRow : {false, true})
+            for (Raw const raw : {Raw::Move, Raw::Turn, Raw::Own, Raw::Order})
+            {
+                List list;
+                if (fightRow)
+                    Replace(list, fight, &entry, 1, 0, 1000);
+                Check(20, Steering::RefusesRaw(list, false, raw, true) == (raw != Raw::Order),
+                      "a bot behind cover without an entry lets a walk through, or keeps an order");
+            }
+        for (Raw const raw : {Raw::Move, Raw::Own, Raw::Order})
+            Check(20, Steering::IsWalk(raw), "a walk that does not count as one");
+        Check(20, !Steering::IsWalk(Raw::Turn), "a turn counts as a walk");
     }
     for (int bits = 0; bits < 256; ++bits)
     {
@@ -2757,7 +3033,9 @@ void SearchWatch(int worlds, bool record)
     std::array<Unit, UNITS_MAX> units{};
     for (std::size_t u = 0; u < UNITS_MAX; ++u)
     {
-        units[u] = WatchUnit(100 + u, {g.Range(-50.0f, 50.0f), g.Range(-50.0f, 50.0f)}, g.Range(3.0f, 45.0f));
+        // two draws in one call are made last argument first, as MSVC evaluates them: the same worlds everywhere
+        float const reach = g.Range(3.0f, 45.0f);
+        units[u] = WatchUnit(100 + u, {g.Range(-50.0f, 50.0f), g.Range(-50.0f, 50.0f)}, reach);
         units[u].moving = u % 2 == 0;
         units[u].moveAngle = g.Range(0.0f, TWO_PI);
     }
@@ -3171,8 +3449,8 @@ WayRun WalkWay(World& world, std::vector<Point> const& way, std::vector<WayEdge>
     return out;
 }
 
-// Invariant 58: with a way under it a keep-out is judged only as far as the move goes; invariant 59: the margin of a
-// gap the way goes through; invariant 60: the bot turns the corner of a way
+// Invariant 62: with a way under it a keep-out is judged only as far as the move goes; invariant 63: the margin of a
+// gap the way goes through; invariant 64: the bot turns the corner of a way
 void CaseWay()
 {
     currentCase = "way-far";
@@ -3186,15 +3464,15 @@ void CaseWay()
         world.bodies.push_back(Enemy(1, {22.0f, 0.0f}, 7.0f));
         World hidden = world;
         WayRun const run = WalkWay(world, {{35.0f, 0.0f}}, {}, 40);
-        Check(58, !run.arrived && run.farthest >= 8.0f && run.farthest <= 12.0f + EPS,
+        Check(62, !run.arrived && run.farthest >= 8.0f && run.farthest <= 12.0f + EPS,
               "way-far: the bot walks up to a circle across its way, not into it");
         hidden.bodies[0].unit.inSight = false;
         hidden.bodies[0].unit.unseenSeconds = 10.0f;
         World stranger = hidden;
         WayRun const known = WalkWay(hidden, {{35.0f, 0.0f}}, {{1, 2.0f}}, 40);
-        Check(58, !known.arrived && known.farthest >= 8.0f && known.farthest <= 12.0f + EPS,
+        Check(62, !known.arrived && known.farthest >= 8.0f && known.farthest <= 12.0f + EPS,
               "way-far: nor into one it knows and does not see now");
-        Check(58, WalkWay(stranger, {{35.0f, 0.0f}}, {}, 40).arrived,
+        Check(62, WalkWay(stranger, {{35.0f, 0.0f}}, {}, 40).arrived,
               "way-far: one out of sight that the walk does not name keeps nothing out (AT.5)");
     }
     currentCase = "way-gap";
@@ -3215,12 +3493,12 @@ void CaseWay()
             world.bodies.push_back(Enemy(2, at(20.0f, -10.0f - edge), 10.0f));
             return WalkWay(world, {at(40.0f, 0.0f)}, {{1, edge}, {2, edge}}, 60);
         };
-        Check(59, gap(2.0f, 0.0f).arrived && gap(2.0f, TWO_PI / 48.0f).arrived,
+        Check(63, gap(2.0f, 0.0f).arrived && gap(2.0f, TWO_PI / 48.0f).arrived,
               "way-gap: the bot goes through a gap its way goes through");
         WayRun const narrow = gap(0.4f, 0.0f);
-        Check(59, !narrow.arrived && narrow.margins == std::vector<float>(2, WAY_MARGIN_YARDS),
+        Check(63, !narrow.arrived && narrow.margins == std::vector<float>(2, WAY_MARGIN_YARDS),
               "way-gap: no margin under 1 yd");
-        Check(59, gap(5.0f, 0.0f).margins == std::vector<float>(2, AGGRO_MARGIN_YARDS),
+        Check(63, gap(5.0f, 0.0f).margins == std::vector<float>(2, AGGRO_MARGIN_YARDS),
               "way-gap: a way that passes farther off leaves the layer's margin");
     }
     currentCase = "way-corner";
@@ -3233,12 +3511,12 @@ void CaseWay()
         world.walls.push_back({{-2.0f, 1.5f}, {6.5f, 1.5f}});
         world.walls.push_back({{6.5f, 1.5f}, {6.5f, 14.0f}});
         WayRun const run = WalkWay(world, {{8.0f, 0.0f}, {8.0f, 12.0f}}, {}, 60);
-        Check(60, run.arrived && run.steps <= 25, "way-corner: the bot turns the corner without a stand");
+        Check(64, run.arrived && run.steps <= 25, "way-corner: the bot turns the corner without a stand");
         // A hair farther from the point than it is passed at
         World hair = OpenWorld({0.0f, 0.0f});
         hair.isStatic = true;
         WayRun const on = WalkWay(hair, {{WAY_PASSED_YARDS + 0.0009f, 0.0f}, {0.5f, 12.0f}}, {}, 40);
-        Check(60, on.arrived, "way-corner: the bot stands a hair before a point of its way");
+        Check(64, on.arrived, "way-corner: the bot stands a hair before a point of its way");
     }
 }
 
@@ -3255,10 +3533,14 @@ void HandMade()
     CasePocket();
     CaseStates();
     CaseChaser();
+    CaseComesNow();
     CaseHoldChaser();
     CaseBlink();
     CaseAllowedSpeed();
     CaseBreaksIn();
+    CaseCloseWay();
+    CaseGroundAgain();
+    CaseStandRanks();
     CaseStandWhenHeld();
     CaseBetweenDirections();
     CaseCounts();
@@ -3266,6 +3548,7 @@ void HandMade()
     CaseRankOrder();
     CaseWobbleRow();
     CaseFleeStates();
+    CaseFleeUnit();
     CaseFleeReport();
     CaseFleeBeside();
     CaseFleeCorridors(false);
@@ -4208,7 +4491,7 @@ void SearchThreat(int worlds, bool record)
             count.reached, failedWorlds);
 }
 
-// Invariant 61 by hand: a bot that ran east for 0.4 s (or `headed` ms) and has its place in the north; the ways its
+// Invariant 65 by hand: a bot that ran east for 0.4 s (or `headed` ms) and has its place in the north; the ways its
 // heading ends, the way back and forth is counted, and the time by the bot's number
 void CaseCommitment()
 {
@@ -4242,30 +4525,30 @@ void CaseCommitment()
     Point const north{0.0f, 40.0f};
     World open = OpenWorld({0.0f, 0.0f});
     open.bot.speed = 7.0f;
-    Check(61, keeps(decide(open, {}, 400, north)), "a heading of 0.4 s was not kept");
-    Check(61, turns(decide(open, {}, COMMIT_PLAY_MS, north)), "a heading was kept past its time");
+    Check(65, keeps(decide(open, {}, 400, north)), "a heading of 0.4 s was not kept");
+    Check(65, turns(decide(open, {}, COMMIT_PLAY_MS, north)), "a heading was kept past its time");
     Output const slight = decide(open, {}, 400, {40.0f, 20.0f});
-    Check(61, !slight.committed && slight.decision.candidate >= 1 && slight.decision.candidate <= 2,
+    Check(65, !slight.committed && slight.decision.candidate >= 1 && slight.decision.candidate <= 2,
           "a turn within 30 degrees was not free");
-    Check(61, decide(open, {}, 400, {1.0f, 0.0f}).decision.move == Move::Stand, "a bot that wants to stand was held");
+    Check(65, decide(open, {}, 400, {1.0f, 0.0f}).decision.move == Move::Stand, "a bot that wants to stand was held");
     World walled = open;
     walled.walls.push_back({{4.4f, -20.0f}, {4.4f, 20.0f}});  // the order's 3.5 yd pass, the 4.2 yd ahead do not
-    Check(61, turns(decide(walled, {}, 400, north)), "a heading was kept towards a wall");
+    Check(65, turns(decide(walled, {}, 400, north)), "a heading was kept towards a wall");
     Entry const fire = PointEntry({8.0f, 0.0f}, Kind::FartherThan, 4.0f, Rank::FightDanger);
-    Check(61, turns(decide(open, {fire}, 400, north)), "a heading was kept into harmful ground");
+    Check(65, turns(decide(open, {fire}, 400, north)), "a heading was kept into harmful ground");
     Entry const near = PointEntry({8.0f, 0.0f}, Kind::FartherThan, 4.0f, Rank::TestKeepOut);
-    Check(61, keeps(decide(open, {near}, 400, north)), "another range ended a heading");
+    Check(65, keeps(decide(open, {near}, 400, north)), "another range ended a heading");
     World fresh = open;
     fresh.bodies.push_back(Enemy(1, {12.0f, 0.0f}, 9.0f));
-    Check(61, turns(decide(fresh, {}, 400, north)), "a heading was kept into a fresh creature's circle");
+    Check(65, turns(decide(fresh, {}, 400, north)), "a heading was kept into a fresh creature's circle");
     fresh.bodies[0].unit.aggroReach = 7.0f;
-    Check(61, keeps(decide(fresh, {}, 400, north)), "a circle's margin ended a heading");
+    Check(65, keeps(decide(fresh, {}, 400, north)), "a circle's margin ended a heading");
     fresh.bodies[0].unit.aggroReach = 9.0f;
     fresh.bodies[0].unit.targetsBot = true;
     fresh.bodies[0].unit.state = UnitState::FightsBot;
-    Check(61, keeps(decide(fresh, {}, 400, north)), "a creature of the fight ended a heading");
+    Check(65, keeps(decide(fresh, {}, 400, north)), "a creature of the fight ended a heading");
     Entry const home = PointEntry({5.0f, 0.0f}, Kind::AwayFrom, 0.0f, Rank::FlightHome);
-    Check(61, turns(decide(open, {home}, 400, north)), "a fleeing bot was held");
+    Check(65, turns(decide(open, {home}, 400, north)), "a fleeing bot was held");
 
     std::uint32_t least = COMMIT_MS * 10;
     std::uint32_t most = 0;
@@ -4274,7 +4557,7 @@ void CaseCommitment()
         least = std::min(least, CommitMs(number));
         most = std::max(most, CommitMs(number));
     }
-    Check(61, least >= 560 && least < 580 && most <= 1120 && most > 1100, "a bot's time is not 0.7 to 1.4 times 0.8 s");
+    Check(65, least >= 560 && least < 580 && most <= 1120 && most > 1100, "a bot's time is not 0.7 to 1.4 times 0.8 s");
 
     auto quick = [](std::vector<std::pair<std::uint8_t, std::uint32_t>> const& moves)
     {
@@ -4284,7 +4567,7 @@ void CaseCommitment()
         return turnsOf.count;
     };
     std::uint8_t const stand = static_cast<std::uint8_t>(STANDING);
-    Check(61,
+    Check(65,
           quick({{0, 200}, {6, 400}, {0, 600}}) == 1 && quick({{0, 200}, {6, 400}, {6, 1000}, {1, 1200}}) == 1 &&
               quick({{0, 200}, {6, 400}, {6, 1000}, {0, 1400}}) == 0 && quick({{0, 200}, {2, 400}, {0, 600}}) == 0 &&
               quick({{0, 200}, {stand, 400}, {0, 600}}) == 0 && quick({{0, 200}, {6, 400}, {0, 600}, {0, 800}}) == 1 &&
@@ -4328,7 +4611,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 59> MUTANTS{{
+constexpr std::array<MutantRow, 68> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -4336,6 +4619,7 @@ constexpr std::array<MutantRow, 59> MUTANTS{{
     {Mutant::TiesByOrder, "breaks ties by candidate order alone", 4},
     {Mutant::VelocityFromPlaces, "takes a velocity from two places", 5},
     {Mutant::ChaserStraight, "carries a chaser straight on", 6},
+    {Mutant::WaitsForAnyChaser, "waits for an enemy that targets the bot and does not come", 60},
     {Mutant::NoLapse, "keeps a list without the lapse", 7},
     {Mutant::NoClock, "reports without the clock", 8},
     {Mutant::LastWorld, "reports from the previous step's world", 9},
@@ -4345,6 +4629,7 @@ constexpr std::array<MutantRow, 59> MUTANTS{{
     {Mutant::StandingWinsTie, "lets standing win a fleeing bot's tie", 13},
     {Mutant::KeepOutAheadWithMargin, "measures a fleeing bot's keep-outs 3 s ahead with the margin", 14},
     {Mutant::AwayAboveKeepOuts, "ranks the way away above the keep-outs", 14},
+    {Mutant::FleesFromOldPlace, "flees from where a unit was", 18},
     {Mutant::TrailBehind, "lets the trail draw a fleeing bot towards a point behind it", 18},
     {Mutant::WatchRefuses, "refuses raw orders while watching", 20},
     {Mutant::WatchEndsAtStop, "ends the watch at a stop of the walk", 20},
@@ -4374,20 +4659,27 @@ constexpr std::array<MutantRow, 59> MUTANTS{{
     {Mutant::WalkGoalOpens, "opens the fight on the walk's named goal", 57},
     {Mutant::WalkGoalNoLapse, "keeps the walk's named goal past its bound", 57},
     {Mutant::FightRefuses, "refuses raw orders while only the fight holds entries", 20},
-    {Mutant::WayKeepOutsWhole, "judges a keep-out over the whole look-ahead with a way under the move", 58},
-    {Mutant::WayMarginDefault, "keeps its own margin where the way passes nearer", 59},
-    {Mutant::WayMarginAny, "takes any margin a way leaves", 59},
-    {Mutant::WayMarginExact, "leaves no room for a step beside the way", 59},
-    {Mutant::WayForgetsHidden, "walks into one it saw on this walk and does not see now", 58},
-    {Mutant::WayMoveWhole, "steps past the way's point", 60},
-    {Mutant::WayAimPassed, "asks for no more than the distance a point is passed at", 60},
-    {Mutant::CommitNoEnd, "keeps a heading for ever", 61},
-    {Mutant::CommitIntoWall, "keeps a heading towards a wall", 61},
-    {Mutant::CommitIntoDanger, "keeps a heading into harmful ground", 61},
-    {Mutant::CommitIntoFresh, "keeps a heading into a fresh creature's circle", 61},
-    {Mutant::CommitOverStanding, "keeps a heading over standing", 61},
-    {Mutant::CommitInFlight, "keeps a fleeing bot's heading", 61},
+    {Mutant::WayKeepOutsWhole, "judges a keep-out over the whole look-ahead with a way under the move", 62},
+    {Mutant::WayMarginDefault, "keeps its own margin where the way passes nearer", 63},
+    {Mutant::WayMarginAny, "takes any margin a way leaves", 63},
+    {Mutant::WayMarginExact, "leaves no room for a step beside the way", 63},
+    {Mutant::WayForgetsHidden, "walks into one it saw on this walk and does not see now", 62},
+    {Mutant::WayMoveWhole, "steps past the way's point", 64},
+    {Mutant::WayAimPassed, "asks for no more than the distance a point is passed at", 64},
+    {Mutant::CommitNoEnd, "keeps a heading for ever", 65},
+    {Mutant::CommitIntoWall, "keeps a heading towards a wall", 65},
+    {Mutant::CommitIntoDanger, "keeps a heading into harmful ground", 65},
+    {Mutant::CommitIntoFresh, "keeps a heading into a fresh creature's circle", 65},
+    {Mutant::CommitOverStanding, "keeps a heading over standing", 65},
+    {Mutant::CommitInFlight, "keeps a fleeing bot's heading", 65},
     {Mutant::FleeIntoWall, "takes a heading into a wall for a fleeing bot's way out", 16},
+    {Mutant::OrderRefused, "keeps an order from a bot behind cover", 20},
+    {Mutant::OrderIsNoWalk, "takes only a plain move for a walk", 20},
+    {Mutant::HideUnderReach, "lets the reach pull a bot out of its hide", 59},
+    {Mutant::NoCloseWay, "rests short of a close point", 58},
+    {Mutant::CloseWayFirst, "walks to a close point whatever a higher rank wants", 58},
+    {Mutant::GroundAskedOnce, "takes a walk begun on a polygon's edge for a blocked one", 61},
+    {Mutant::GroundNotWalkedBack, "walks on from beyond a real edge", 61},
 }};
 
 void Mutants()
@@ -4401,7 +4693,7 @@ void Mutants()
         HandMade();
         CaseWay();
         CaseCommitment();
-        if (row.invariant == 61)
+        if (row.invariant == 65)
             SearchCommit(COMMIT_MUTANT_WORLDS);
         Search(MUTANT_WORLDS, false);
         SearchFlee(FLEE_MUTANT_WORLDS, false);

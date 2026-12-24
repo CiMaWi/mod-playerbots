@@ -13,9 +13,6 @@
 #include "TargetValue.h"
 #include "ReachRule.h"
 
-constexpr uint32 SPELL_ECLIPSE_SOLAR = 48517;
-constexpr uint32 SPELL_ECLIPSE_LUNAR = 48518;
-
 namespace
 {
     bool PrepareThornsTarget(PlayerbotAI* botAI, Unit* target)
@@ -69,116 +66,103 @@ bool CastThornsOnMainTankAction::Execute(Event event)
     return PrepareThornsTarget(botAI, GetTarget()) && BuffOnMainTankAction::Execute(event);
 }
 
-bool CastWrathAction::isUseful()
-{
-    time_t now = time(nullptr);
-    time_t solarTime = context->GetValue<time_t>("eclipse solar proc time")->Get();
-    time_t lunarTime = context->GetValue<time_t>("eclipse lunar proc time")->Get();
-
-    // --- Update Solar Eclipse tracking ---
-    // Wrath has the table's Solar Eclipse proc row, so the proc is reliably seen here.
-    if (bot->HasAura(SPELL_ECLIPSE_SOLAR) && !solarTime)
-        context->GetValue<time_t>("eclipse solar proc time")->Set(now);
-    // Lunar procced — Solar fishing window is over, new cycle begins
-    if (bot->HasAura(SPELL_ECLIPSE_LUNAR) && solarTime)
-        context->GetValue<time_t>("eclipse solar proc time")->Set(0);
-    // 30 s cooldown window expired
-    if (solarTime && (now - solarTime) >= 30)
-        context->GetValue<time_t>("eclipse solar proc time")->Set(0);
-
-    // --- Update Lunar Eclipse tracking (belt-and-suspenders in case Starfire isn't evaluated) ---
-    if (bot->HasAura(SPELL_ECLIPSE_LUNAR) && !lunarTime)
-        context->GetValue<time_t>("eclipse lunar proc time")->Set(now);
-    // Solar procced — Lunar fishing window is over
-    if (bot->HasAura(SPELL_ECLIPSE_SOLAR) && lunarTime)
-        context->GetValue<time_t>("eclipse lunar proc time")->Set(0);
-    if (lunarTime && (now - lunarTime) >= 30)
-        context->GetValue<time_t>("eclipse lunar proc time")->Set(0);
-
-    // Block Wrath while in Lunar Eclipse / post-Lunar fishing window
-    if (context->GetValue<time_t>("eclipse lunar proc time")->Get())
-        return false;
-
-    return CastSpellAction::isUseful();
-}
-
-bool CastStarfireAction::isUseful()
-{
-    time_t now = time(nullptr);
-    time_t solarTime = context->GetValue<time_t>("eclipse solar proc time")->Get();
-    time_t lunarTime = context->GetValue<time_t>("eclipse lunar proc time")->Get();
-
-    // --- Update Lunar Eclipse tracking ---
-    // Starfire has the table's Lunar Eclipse proc row, so the proc is reliably seen here.
-    if (bot->HasAura(SPELL_ECLIPSE_LUNAR) && !lunarTime)
-        context->GetValue<time_t>("eclipse lunar proc time")->Set(now);
-    // Solar procced — Lunar fishing window is over, new cycle begins
-    if (bot->HasAura(SPELL_ECLIPSE_SOLAR) && lunarTime)
-        context->GetValue<time_t>("eclipse lunar proc time")->Set(0);
-    // 30 s cooldown window expired
-    if (lunarTime && (now - lunarTime) >= 30)
-        context->GetValue<time_t>("eclipse lunar proc time")->Set(0);
-
-    // --- Update Solar Eclipse tracking (belt-and-suspenders in case Wrath isn't evaluated) ---
-    if (bot->HasAura(SPELL_ECLIPSE_SOLAR) && !solarTime)
-        context->GetValue<time_t>("eclipse solar proc time")->Set(now);
-    // Lunar procced — Solar fishing window is over
-    if (bot->HasAura(SPELL_ECLIPSE_LUNAR) && solarTime)
-        context->GetValue<time_t>("eclipse solar proc time")->Set(0);
-    if (solarTime && (now - solarTime) >= 30)
-        context->GetValue<time_t>("eclipse solar proc time")->Set(0);
-
-    // Block Starfire while in Solar Eclipse / post-Solar fishing window
-    if (context->GetValue<time_t>("eclipse solar proc time")->Get())
-        return false;
-
-    return CastSpellAction::isUseful();
-}
-
 // Tree of Life refuses Moonfire, Wrath and Starfire: the healer dps rows step out of it (INTERFACE 15.4)
 std::vector<NextAction> CastWrathAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastSpellAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()), CastSpellAction::getPrerequisites());
 }
 
 std::vector<NextAction> CastStarfireAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastSpellAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()), CastSpellAction::getPrerequisites());
 }
 
 std::vector<NextAction> CastMoonfireAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastDebuffSpellAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()), CastDebuffSpellAction::getPrerequisites());
 }
 
 std::vector<NextAction> CastEntanglingRootsCcAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastCrowdControlSpellAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()),
+                             CastCrowdControlSpellAction::getPrerequisites());
 }
 
 std::vector<NextAction> CastHibernateCcAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastCrowdControlSpellAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()),
+                             CastCrowdControlSpellAction::getPrerequisites());
 }
 
 std::vector<NextAction> CastCycloneCcAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastCrowdControlSpellAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()),
+                             CastCrowdControlSpellAction::getPrerequisites());
+}
+
+// The self heals and the cures step out of the bot's form as the party heals do, once the mana covers the spell and
+// the form's return (KC.219)
+bool CastRejuvenationAction::isUseful()
+{
+    return CastHealingSpellAction::isUseful() && druid::CoversFormReturn(botAI, spell);
+}
+
+std::vector<NextAction> CastRejuvenationAction::getPrerequisites()
+{
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()),
+                             CastHealingSpellAction::getPrerequisites());
+}
+
+bool CastRegrowthAction::isUseful()
+{
+    return CastHealingSpellAction::isUseful() && druid::CoversFormReturn(botAI, spell);
+}
+
+std::vector<NextAction> CastRegrowthAction::getPrerequisites()
+{
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()),
+                             CastHealingSpellAction::getPrerequisites());
+}
+
+bool CastHealingTouchAction::isUseful()
+{
+    return CastHealingSpellAction::isUseful() && druid::CoversFormReturn(botAI, spell);
+}
+
+std::vector<NextAction> CastHealingTouchAction::getPrerequisites()
+{
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()),
+                             CastHealingSpellAction::getPrerequisites());
+}
+
+bool CastCurePoisonOnPartyAction::isUseful()
+{
+    return CurePartyMemberAction::isUseful() && druid::CoversFormReturn(botAI, spell);
+}
+
+bool CastAbolishPoisonOnPartyAction::isUseful()
+{
+    return CurePartyMemberAction::isUseful() && druid::CoversFormReturn(botAI, spell);
+}
+
+bool CastDruidRemoveCurseOnPartyAction::isUseful()
+{
+    return CurePartyMemberAction::isUseful() && druid::CoversFormReturn(botAI, spell);
 }
 
 std::vector<NextAction> CastCurePoisonOnPartyAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CurePartyMemberAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()), CurePartyMemberAction::getPrerequisites());
 }
 
 std::vector<NextAction> CastAbolishPoisonOnPartyAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CurePartyMemberAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()), CurePartyMemberAction::getPrerequisites());
 }
 
 std::vector<NextAction> CastDruidRemoveCurseOnPartyAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CurePartyMemberAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()), CurePartyMemberAction::getPrerequisites());
 }
 
 bool CastTyphoonAction::isUseful()
@@ -241,7 +225,8 @@ std::vector<NextAction> CastReviveAction::getPrerequisites()
 
 std::vector<NextAction> CastRebirthAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), ResurrectPartyMemberAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()),
+                             ResurrectPartyMemberAction::getPrerequisites());
 }
 
 bool CastRebirthAction::isUseful()
@@ -265,22 +250,22 @@ bool CastInnervateOnHealerAction::isPossible()
 
 std::vector<NextAction> CastInnervateOnHealerAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastSpellAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()), CastSpellAction::getPrerequisites());
 }
 
 std::vector<NextAction> CastRejuvenationOnPartyAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), HealPartyMemberAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()), HealPartyMemberAction::getPrerequisites());
 }
 
 std::vector<NextAction> CastRegrowthOnPartyAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), HealPartyMemberAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()), HealPartyMemberAction::getPrerequisites());
 }
 
 std::vector<NextAction> CastHealingTouchOnPartyAction::getPrerequisites()
 {
-    return NextAction::merge(druid::LeaveFormFor(botAI, spell), HealPartyMemberAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell, GetTarget()), HealPartyMemberAction::getPrerequisites());
 }
 
 Unit* CastRejuvenationOnNotFullAction::GetTarget()
@@ -310,6 +295,30 @@ Unit* CastRejuvenationOnNotFullAction::GetTarget()
 bool CastRejuvenationOnNotFullAction::isUseful()
 {
     return GetTarget();
+}
+
+// KC.221: the patient where it carries the bot's Rejuvenation or Regrowth, else the member in reach at Low health or
+// below that carries one and has the least health; none makes the cast impossible
+Unit* CastPartySwiftmendAction::GetTarget()
+{
+    auto const carriesOwnHot = [this](Unit* unit)
+    { return botAI->GetAura("rejuvenation", unit, true) || botAI->GetAura("regrowth", unit, true); };
+
+    Unit* const patient = HealPartyMemberAction::GetTarget();
+    if (patient && patient->IsAlive() && carriesOwnHot(patient))
+        return patient;
+
+    Player* best = nullptr;
+    for (Player* member : ReachRule::MembersInReach(bot))
+    {
+        if (!member || member == patient || !member->IsAlive() ||
+            member->GetHealthPct() > sPlayerbotAIConfig.LowHealth ||
+            bot->GetDistance(member) > sPlayerbotAIConfig.SpellDistance || !carriesOwnHot(member))
+            continue;
+        if (!best || member->GetHealthPct() < best->GetHealthPct())
+            best = member;
+    }
+    return best;
 }
 
 // --- Blanket HoT actions ---

@@ -14,7 +14,8 @@
 // must fail. WR20a adds the trainer rows' abilities (WR.27: a recipe behind an ability the learner lacks is not
 // taught, with a rule that ignores them as the negative control) and the drop rows: built from hand-made sources and
 // creatures (the floor, quest-only, both-sides and instance sources left out, a control without the floor), dump v6
-// round trip, and a v5 dump still read.
+// round trip, and a v5 dump still read. Profession coverage WPC7a adds the quests that teach, on the world's rows
+// (tests/fixtures/profession-quests.tsv), the specialisations and the extra items.
 #include <algorithm>
 #include <cstdint>
 #include <fstream>
@@ -24,6 +25,7 @@
 #include <iterator>
 #include <map>
 #include <optional>
+#include <regex>
 #include <set>
 #include <span>
 #include <sstream>
@@ -37,6 +39,7 @@
 #include "RecipeIndex.h"
 #include "StartingHistoryRules.h"
 #include "economy-cases.h"
+#include "profession-quest-rows.h"
 
 using namespace Recipes;
 
@@ -100,13 +103,20 @@ Recipes::Gather HandGather()
     g.abilities.push_back(Ability(ALCHEMY, 1000, 90, 110, 130, ACQUIRE_ON_SKILL_VALUE));
     g.spells.push_back(Spell(1000, "Elixir of Testing", Effect::Make, 9001));
     g.spells.back().reagents = {{2447, 2}, {3371, 1}};
+    g.spells.back().cooldownSeconds = 30;  // WPC40: a wait of its own and one of its category
+    g.spells.back().cooldownCategory = 310;
+    g.spells.back().categorySeconds = 72000;
     g.trainers.push_back({100, 1001, 1000, 500, ALCHEMY, 90, 10});
     g.trainers.push_back({101, 1001, 1000, 400, ALCHEMY, 90, 10});  // a second, cheaper trainer
     // 3000: learned from an item that two vendors sell
     g.abilities.push_back(Ability(ALCHEMY, 3000, 150, 170, 190, 0));
     g.spells.push_back(Spell(3000, "Potion of Recipes", Effect::Make, 9001));
     g.spells.back().reagents = {{2447, 3}};
-    g.recipeItems.push_back({6000, 3000, 2, 2000});
+    g.recipeItems.push_back({6000, 3000, 2, 2000, 2, 0, 0});  // gold alone
+    // WPC40: a source of each other kind: a limited stock, tokens, and a standing the item asks
+    g.recipeItems.push_back({6002, 3000, 1, 2000, 1, 1, 0});
+    g.recipeItems.push_back({6003, 3000, 1, 0, 0, 0, 1});
+    g.recipeItems.push_back({6004, 3000, 3, 2000, 2, 0, 1, 932, 5, 9788});
     // 4000: learned from an item found in the world (no vendor)
     g.abilities.push_back(Ability(ALCHEMY, 4000, 200, 215, 230, 0));
     g.spells.push_back(Spell(4000, "Flask of Finding", Effect::Make, 9002));
@@ -143,6 +153,10 @@ Recipes::Gather HandGather()
     g.spells.push_back(Spell(7300, "Ranked Elixir", Effect::Make, 9007));
     g.spells.back().reagents = {{2447, 1}};
     g.trainers.push_back({107, 7300, 7300, 50, ALCHEMY, 100, 10, {3101, 0, 0}});
+    // EC63: 5100 stands for a research spell (no product); 5000 is found from 250, 5999 is no recipe of the index; the
+    // pool of a recipe with a product (a transmute's chance) is its chanceFinds, one of a spell off the lines is not
+    // read
+    g.discoveries = {{5100, 5000, 250}, {5100, 5999, 300}, {1000, 5000, 0, 30.0f}, {61756, 5000, 0}};
     // The alchemy rank ladder, two rungs through a wrapper
     std::uint32_t const rungs[][3] = {{2259, 75, 1}, {3101, 150, 2}, {3464, 225, 3}, {11611, 300, 4}, {28596, 375, 5}};
     for (auto const& rung : rungs)
@@ -199,7 +213,7 @@ void CheckLearned(RecipeIndex const& index)
               elixir->trainerLevel == 10,
           "the cheapest of two trainers, counted");
     Recipe const* potion = Find(index, 3000);
-    Check(potion && HowLearned(*potion) == "item-vendor" && potion->items.size() == 1 &&
+    Check(potion && HowLearned(*potion) == "item-vendor" && potion->items.size() == 4 &&
               potion->items[0].item == 6000 && potion->items[0].vendors == 2 && potion->items[0].buyCopper == 2000,
           "a recipe item that vendors sell");
     Recipe const* flask = Find(index, 4000);
@@ -210,6 +224,164 @@ void CheckLearned(RecipeIndex const& index)
     Check(skill && HowLearned(*skill) == "skill", "a recipe learned with the skill");
     Recipe const* rod = Find(index, 2000);
     Check(rod && HowLearned(*rod) == "trainer", "a trainer wins over the rank rule");
+}
+
+void CheckDiscoveries(RecipeIndex const& index)
+{
+    Recipe const* research = Find(index, 5100);
+    std::size_t pools = 0;
+    for (Recipe const& recipe : index.Recipes())
+        pools += !recipe.discovers.empty();
+    Check(research && research->discovers.size() == 2 && research->discovers[0].spell == 5000 &&
+              research->discovers[0].skill == 250 && research->discovers[1].spell == 5999 && pools == 1,
+          "discoveries (EC63): a research spell's pool with each recipe's skill, a locked recipe kept; no other pool");
+}
+
+// WPC40: the source's terms, the waits and a craft's chance pool, built and read back from a dump
+void CheckTerms(RecipeIndex const& built, std::string const& how)
+{
+    Recipe const* potion = Find(built, 3000);
+    bool const sources = potion && potion->items.size() == 4;
+    Check(sources, how + ": the four sources");
+    if (!sources)
+        return;
+    auto const is = [potion](std::size_t at, std::uint32_t gold, std::uint32_t limited, std::uint32_t tokens,
+                             std::uint32_t faction, std::uint32_t rank)
+    {
+        Recipes::RecipeSource const& s = potion->items[at];
+        return s.goldVendors == gold && s.goldLimited == limited && s.tokenVendors == tokens &&
+               s.standingFaction == faction && s.standingRank == rank;
+    };
+    Check(is(0, 2, 0, 0, 0, 0) && is(1, 1, 1, 0, 0, 0) && is(2, 0, 0, 1, 0, 0) && is(3, 2, 0, 1, 932, 5) &&
+              potion->items[3].vendors == 3 && potion->items[3].ability == 9788 && !potion->items[0].ability,
+          how + ": gold alone, limited, tokens, standing and ability, the vendor count all of them");
+    Check(built.StandingFactions() == std::vector<std::uint32_t>{932},
+          how + ": the factions its items name, once each (WPC41)");
+    Recipe const* elixir = Find(built, 1000);
+    Check(elixir && elixir->cooldownSeconds == 30 && elixir->cooldownCategory == 310 &&
+              elixir->categorySeconds == 72000 && potion->cooldownSeconds == 0,
+          how + ": the waits");
+    Check(elixir && elixir->discovers.empty() && elixir->chanceFinds.size() == 1 &&
+              elixir->chanceFinds[0].spell == 5000 && elixir->chanceFinds[0].chance == 30.0f &&
+              !elixir->discoversBySkill,
+          how + ": a craft's own pool is its chance finds, not what a research reads");
+}
+
+// WPC49: a vendor's side and an item's own skill, read back and from an older dump; a group's disenchant skill
+void CheckSidesAndRanks(RecipeIndex const& built)
+{
+    RecipeIndex world = built;
+    std::string const text = world.Dump("test", "core");
+    std::uint8_t const alliance = 1;
+    std::uint8_t const horde = 2;
+    auto const none = [](std::uint32_t) { return Recipes::NO_STANDING; };
+    // the first source of the potion three times over: one side's vendor, the other's, a neutral one
+    std::string const at = "6000:2:2000:2:0:0:0:0:0:";
+    Check(text.find(at + "3:0") != std::string::npos, "v11 writes both sides and rank 0 by default");
+    for (std::uint8_t const sides : {alliance, horde, std::uint8_t(3)})
+    {
+        std::string edited = text;
+        edited.replace(edited.find(at + "3:0"), at.size() + 3, at + std::to_string(sides) + ":175");
+        RecipeIndex back;
+        std::string error;
+        bool const parsed = RecipeIndex::Parse(edited, back, error);
+        Check(parsed && back.Dump("test", "core") == edited, "a source's side and rank round trip: " + error);
+        Recipe const* potion = parsed ? Find(back, 3000) : nullptr;
+        if (!potion || potion->items.empty())
+            continue;
+        Recipes::RecipeSource const& source = potion->items[0];
+        Check(source.rank == 175 && Recipes::CanBuyRecipe(source, alliance, none) == ((sides & alliance) != 0) &&
+                  Recipes::CanBuyRecipe(source, horde, none) == ((sides & horde) != 0) &&
+                  back.ShopsToSide(6000, alliance) == ((sides & alliance) != 0) && back.ShopsToSide(2447, horde),
+              "a vendor serves its side alone, a neutral one both; another item is nobody's recipe");
+    }
+    std::string const older =
+        std::regex_replace(std::regex_replace(text, std::regex("(\\d+(:\\d+){8}):\\d+:\\d+"), "$1"),
+                           std::regex("(\nR\t[^\n]*)\t\\d+(?=\n)"), "$1");
+    std::string ten = older;
+    ten.replace(ten.find(" v11 "), 5, " v10 ");
+    RecipeIndex fromTen;
+    std::string error;
+    bool const parsed = RecipeIndex::Parse(ten, fromTen, error);
+    Recipe const* potion = parsed ? Find(fromTen, 3000) : nullptr;
+    Check(potion && potion->items[0].goldSides == 3 && !potion->items[0].rank && potion->trainerSides == 3 &&
+              fromTen.Dump("test", "core") == text,
+          "a v10 dump reads as both sides and rank 0: " + error);
+
+    // the groups' votes as the live items give them (disenchant ids 6, 33, 48, 32)
+    auto const group = [](std::vector<std::pair<std::int32_t, std::size_t>> const& counts)
+    {
+        std::vector<std::int32_t> asked;
+        for (auto const& [skill, count] : counts)
+            asked.insert(asked.end(), count, skill);
+        return asked;
+    };
+    auto const of = [](std::vector<std::int32_t> const& asked) { return Recipes::DisenchantSkill(asked).value_or(0); };
+    std::vector<std::int32_t> const six = group({{0, 2}, {100, 348}});
+    std::vector<std::int32_t> const thirtyTwo = group({{25, 1}, {225, 199}});
+    Check(of(six) == 100 && of(group({{0, 3}, {275, 202}})) == 275 &&
+              of(group({{0, 7}, {200, 364}, {225, 525}})) == 200 && of(thirtyTwo) == 225,
+          "a group's disenchant skill is the lowest one 5 % of its voting items ask");
+    Check(*std::min_element(six.begin(), six.end()) == 0 && *std::min_element(thirtyTwo.begin(), thirtyTwo.end()) == 25,
+          "control: the lowest item would give 0 and 25");
+    Check(!Recipes::DisenchantSkill(group({{0, 2}, {-1, 1}})), "a group without a vote has no skill");
+}
+
+// WPC40: the live seventeen chance rows of skill_discovery_template (spell, reqSpell, chance) on their crafts: five
+// with a casting spell of their own, twelve found by any discovery craft of the skill line without a pool
+void CheckChancePools()
+{
+    std::uint32_t const own[][2] = {{41458, 28575}, {41500, 28571}, {41501, 28572}, {41502, 28573}, {41503, 28576}};
+    std::uint32_t const BY_SKILL = 17559;  // a discovery transmute without a pool
+    Recipes::Gather g;
+    auto const craft = [&g](std::uint32_t spell, std::uint16_t skill, bool discovery)
+    {
+        g.abilities.push_back(Ability(skill, spell, 300, 310, 320, 0));
+        g.spells.push_back(Spell(spell, "craft " + std::to_string(spell), Effect::Make, 9001));
+        g.spells.back().discovery = discovery;
+    };
+    for (auto const& row : own)
+    {
+        craft(row[1], ALCHEMY, true);
+        g.discoveries.push_back({row[1], row[0], 0, 30.0f});
+    }
+    for (std::uint32_t spell = 28580; spell <= 28591; ++spell)
+    {
+        craft(spell, ALCHEMY, false);
+        g.discoveries.push_back({0, spell, 0, 0.1f, ALCHEMY});
+    }
+    craft(BY_SKILL, ALCHEMY, true);
+    craft(2000, BLACKSMITHING, true);  // another line: none of the alchemy pool
+    craft(1000, ALCHEMY, false);       // no discovery mechanic
+
+    RecipeIndex const built = RecipeIndex::Build(std::move(g));
+    RecipeIndex back;
+    std::string error;
+    Check(RecipeIndex::Parse(built.Dump("test", "core"), back, error) &&
+              back.Dump("test", "core") == built.Dump("test", "core"),
+          "chance pools: the round trip is equal " + error);
+    for (RecipeIndex const* index : {&built, static_cast<RecipeIndex const*>(&back)})
+    {
+        bool fiveLand = true;
+        for (auto const& row : own)
+        {
+            Recipe const* recipe = Find(*index, row[1]);
+            fiveLand = fiveLand && recipe && !recipe->discoversBySkill && recipe->discovers.empty() &&
+                       recipe->chanceFinds.size() == 1 && recipe->chanceFinds[0].spell == row[0] &&
+                       recipe->chanceFinds[0].chance == 30.0f;
+        }
+        Check(fiveLand, "chance pools: the five own-spell rows land on their crafts");
+        Recipe const* bySkill = Find(*index, BY_SKILL);
+        bool twelveLand = bySkill && bySkill->discoversBySkill && bySkill->chanceFinds.size() == 12;
+        for (std::size_t i = 0; twelveLand && i < 12; ++i)
+            twelveLand = bySkill->chanceFinds[i].spell == 28580 + i && bySkill->chanceFinds[i].chance == 0.1f;
+        Check(twelveLand, "chance pools: the twelve skill rows land on a discovery craft without a pool");
+        Recipe const* smith = Find(*index, 2000);
+        Recipe const* plain = Find(*index, 1000);
+        Check(smith && smith->discoversBySkill && smith->chanceFinds.empty() && plain && !plain->discoversBySkill &&
+                  plain->chanceFinds.empty(),
+              "chance pools: none for another skill line or a craft that does not discover");
+    }
 }
 
 void CheckLadder(RecipeIndex const& index)
@@ -253,8 +425,8 @@ void CheckLocked(RecipeIndex const& open)
     locks.spells = {28596, 1000, 1001, 3000};
     Recipes::Gather gather = HandGather();
     LockedLeftOut const left = LeaveOutLocked(gather, locks);
-    Check(left.abilities == 2 && left.spells == 3 && left.trainers == 3 && left.recipeItems == 1,
-          "locks: 2 abilities, 3 spells, 3 trainer rows and 1 recipe item left out");
+    Check(left.abilities == 2 && left.spells == 3 && left.trainers == 3 && left.recipeItems == 4,
+          "locks: 2 abilities, 3 spells, 3 trainer rows and 4 recipe items left out");
     RecipeIndex const index = RecipeIndex::Build(std::move(gather));
     Check(!Find(index, 1000) && !Find(index, 3000) && Find(index, 4000) && Find(index, 2000),
           "locks: the locked recipes are gone, the others stay");
@@ -532,6 +704,13 @@ void CheckRates(RecipeIndex const& hand)
     RecipeIndex back;
     std::string error;
     Check(RecipeIndex::Parse(text, back, error) && back.Rates() == ours, "the rates come back from the dump: " + error);
+    ServerRates lucky = ours;
+    lucky.discovery = 3.0f;
+    ServerRates parsedLucky;
+    std::string const words = RatesText(lucky);
+    Check(ParseRates(words, parsedLucky) && parsedLucky == lucky && !(lucky == ours) &&
+              ParseRates(words.substr(0, words.find(" discovery=")), parsedLucky) && parsedLucky.discovery == 1.0f,
+          "WPC2: the discovery rate comes back; a dump without it reads as one");
     std::string bad = text;
     bad.replace(bad.find("gain.crafting=2"), 15, "gain.crafting=x");
     Check(!RecipeIndex::Parse(bad, back, error), "a malformed rates line is refused");
@@ -617,13 +796,36 @@ void CheckScrolls()
 void CheckDump(RecipeIndex const& index)
 {
     std::string const text = index.Dump("test", "core");
-    Check(text.rfind("# recipe-index-dump v8 module test core core records ", 0) == 0, "dump header");
+    Check(text.rfind("# recipe-index-dump v11 module test core core records ", 0) == 0, "dump header");
     RecipeIndex back;
     std::string error;
     Check(RecipeIndex::Parse(text, back, error), "the dump parses: " + error);
     Check(back.Dump("test", "core") == text, "the dump reads back unchanged");
     Check(back.Records() == index.Records() && back.MadeBy(9001).size() == 2 && back.Ladder(ALCHEMY).size() == 5,
           "the read-back index answers the same");
+    CheckTerms(index, "built");
+    CheckTerms(back, "read back");
+
+    // WPC46: a book is a record like any other
+    RecipeIndex const booked =
+        RecipeIndex::FromRecords({}, {}, {}, {}, {}, {}, {}, {{8000, 8001, ALCHEMY, 425, {{1000, 0, 100.0f}}}});
+    std::string const bookText = booked.Dump("test", "core");
+    bool const bookRead = RecipeIndex::Parse(bookText, back, error);
+    Check(bookRead && back.Records() == 1 && back.Dump("test", "core") == bookText, "a book round trips: " + error);
+    RecipeIndex::Parse(text, back, error);
+
+    // A v8 dump (no waits, no pools, three numbers per source) still reads: its vendors count as gold alone
+    std::string v8 =
+        std::regex_replace(text, std::regex("(\\d+:\\d+:\\d+):\\d+:\\d+:\\d+:\\d+:\\d+:\\d+:\\d+:\\d+"), "$1");
+    v8 = std::regex_replace(v8, std::regex("(\nR\t[^\n]*?)(\t[^\t\n]*){7}(?=\n)"), "$1");
+    v8.replace(v8.find(" v11 "), 5, " v8 ");
+    RecipeIndex fromEight;
+    Check(RecipeIndex::Parse(v8, fromEight, error), "a v8 dump still parses: " + error);
+    Recipe const* sold = Find(fromEight, 3000);
+    Check(sold && sold->items.size() == 4 && sold->items[3].goldVendors == 3 && !sold->items[3].tokenVendors &&
+              !sold->items[3].standingFaction && Find(fromEight, 1000)->categorySeconds == 0 &&
+              fromEight.Recipes().size() == index.Recipes().size(),
+          "a v8 dump's sources count as gold alone");
     Check(back.Processes().size() == 1 && back.Processes()[0].yields.size() == 1 &&
               back.Processes()[0].consumed == PROSPECT_MILL_COUNT,
           "a processing row with its yields survives the dump");
@@ -645,7 +847,7 @@ void CheckDump(RecipeIndex const& index)
         if (line.rfind("#D", 0) == 0 || line.rfind("D\t", 0) == 0)
             continue;
         if (line.rfind("R\t", 0) == 0)
-            for (int column = 0; column < 4; ++column)  // v8's scroll, vellum class and level, v6's abilities
+            for (int column = 0; column < 11; ++column)  // v11's one, v9's six, v8's scroll and vellum, v6's abilities
                 line.erase(line.rfind('\t'));
         if (!line.empty() && line[0] != '#')
             ++records;
@@ -829,6 +1031,212 @@ bool ReadFile(std::string const& path, std::string& text)
     buffer << in.rdbuf();
     text = buffer.str();
     return true;
+}
+
+// ---- WPC7a: quests, specialisations, extra items ----
+
+// The sixteen specialisations as the core's stores give them: abilities a trainer row asks for (blacksmiths,
+// leatherworkers, engineers) or an extra item needs (alchemists, tailors)
+Recipes::Gather QuestGatherOf(std::vector<QuestSource> quests)
+{
+    Recipes::Gather g;
+    std::uint32_t recipe = 100000;
+    auto const add = [&g, &recipe](std::uint16_t skill, std::uint32_t spell, std::string name, bool extra)
+    {
+        g.abilities.push_back(Ability(skill, spell, 1, 1, 1, 0));
+        g.spells.push_back(Spell(spell, std::move(name), Effect::Other));
+        ++recipe;
+        g.abilities.push_back(Ability(skill, recipe, 1, 1, 1, 0));
+        g.spells.push_back(Spell(recipe, "Work", Effect::Make, recipe));
+        if (extra)
+            g.extras.push_back({recipe, spell, 14.5f, 4});
+        else
+            g.trainers.push_back({1, recipe, recipe, 1, skill, 1, 1, {spell, 0, 0}});
+    };
+    add(164, 9788, "Armorsmith", false);
+    add(164, 9787, "Weaponsmith", false);
+    add(164, 17040, "Master Hammersmith", false);
+    add(164, 17041, "Master Axesmith", false);
+    add(164, 17039, "Master Swordsmith", false);
+    add(165, 10656, "Dragonscale Leatherworking", false);
+    add(165, 10658, "Elemental Leatherworking", false);
+    add(165, 10660, "Tribal Leatherworking", false);
+    add(202, 20222, "Goblin Engineer", false);
+    add(202, 20219, "Gnomish Engineer", false);
+    add(171, 28672, "Transmutation Master", true);
+    add(171, 28677, "Elixir Master", true);
+    add(171, 28675, "Potion Master", true);
+    add(197, 26797, "Spellfire Tailoring", true);
+    add(197, 26798, "Mooncloth Tailoring", true);
+    add(197, 26801, "Shadoweave Tailoring", true);
+    g.quests = std::move(quests);
+    return g;
+}
+
+// The open quests that teach a spell to a side
+std::vector<std::uint32_t> Teaching(RecipeIndex const& index, std::uint32_t spell, std::uint8_t side)
+{
+    std::vector<std::uint32_t> quests;
+    for (std::size_t const at : index.QuestsTeaching(spell))
+        if (index.Quests()[at].sides & side)
+            quests.push_back(index.Quests()[at].quest);
+    return quests;
+}
+
+void CheckQuests(std::string const& root)
+{
+    using Ids = std::vector<std::uint32_t>;
+    std::string text;
+    Check(ReadFile(root + "/tests/fixtures/profession-quests.tsv", text), "the profession quests' fixture is readable");
+    std::vector<QuestSource> const rows = ProfessionQuestRows::Rows(text);
+    Check(rows.size() > 30, "the fixture has the thirty quests");
+    RecipeIndex const index = RecipeIndex::Build(QuestGatherOf(rows));
+    std::cout << index.QuestSummary() << '\n';
+
+    // WPC7d: the core names an earlier quest twice where both ends of the link say it (3639 in the live dump)
+    std::vector<QuestSource> doubled = rows;
+    for (QuestSource& row : doubled)
+        row.before.insert(row.before.end(), row.before.begin(), row.before.end());
+    RecipeIndex const deduped = RecipeIndex::Build(QuestGatherOf(doubled));
+    for (QuestSource const& row : rows)
+        Check(deduped.QuestOf(row.quest) && deduped.QuestOf(row.quest)->before == index.QuestOf(row.quest)->before,
+              "quest " + std::to_string(row.quest) + " names each earlier quest once");
+
+    // Thirteen specialisations: eleven with their quest on each side, two by a dungeon quest alone
+    struct Way
+    {
+        std::uint32_t spell;
+        Ids alliance;
+        Ids horde;
+    };
+    std::vector<Way> const ways = {
+        {9788, {5283}, {5301}},    {9787, {5284}, {5302}},    {10656, {5141}, {5145}},   {10658, {5144}, {5146}},
+        {10660, {5143}, {5148}},   {20222, {3639}, {3639}},   {20219, {3641}, {3643}},   {26797, {10832}, {10832}},
+        {26798, {10831}, {10831}}, {26801, {10833}, {10833}}, {28672, {10899}, {10899}},
+    };
+    for (Way const& way : ways)
+        Check(Teaching(index, way.spell, SIDE_ALLIANCE) == way.alliance &&
+                  Teaching(index, way.spell, SIDE_HORDE) == way.horde,
+              "specialisation " + std::to_string(way.spell) + " has its quest on each side");
+    for (auto const& [spell, quest] : {std::pair{28675u, 10897u}, std::pair{28677u, 10902u}})
+        Check(index.QuestsTeaching(spell).empty() && index.QuestOf(quest) &&
+                  index.QuestOf(quest)->out == QuestOut::Dungeon,
+              "specialisation " + std::to_string(spell) + " is left out: its quest is a dungeon's");
+    std::string const summary = index.QuestSummary();
+    for (char const* named :
+         {"Potion Master 28675 (dungeon)", "Elixir Master 28677 (dungeon)", "Master Hammersmith 17040 (no quest)",
+          "Master Axesmith 17041 (no quest)", "Master Swordsmith 17039 (no quest)"})
+        Check(summary.find(named) != std::string::npos, std::string("the summary names ") + named);
+    Check(summary.find("; 16 specialisations, 6 recipes with extra items") != std::string::npos,
+          "the summary counts the specialisations and the extra items");
+
+    // The exclusions are the game's, both ways, and only the weapon masters have a parent
+    std::map<std::uint32_t, std::set<std::uint32_t>> const excluded = {
+        {9788, {9787}},          {9787, {9788}},          {17040, {17041, 17039}}, {17041, {17040, 17039}},
+        {17039, {17040, 17041}}, {10656, {10658, 10660}}, {10658, {10656, 10660}}, {10660, {10656, 10658}},
+        {20222, {20219}},        {20219, {20222}},        {28672, {28677, 28675}}, {28677, {28672, 28675}},
+        {28675, {28672, 28677}}, {26797, {26798, 26801}}, {26798, {26797, 26801}}, {26801, {26797, 26798}}};
+    Check(index.Specialisations().size() == 16, "sixteen specialisations from the trainer rows and the extra items");
+    for (auto const& [spell, others] : excluded)
+    {
+        Specialisation const* const found = index.SpecialisationOf(spell);
+        bool const master = spell == 17039 || spell == 17040 || spell == 17041;
+        Check(found && std::set<std::uint32_t>(found->excludes.begin(), found->excludes.end()) == others &&
+                  found->parent == (master ? 9787u : 0u),
+              "specialisation " + std::to_string(spell) + " excludes its set and has its parent");
+    }
+
+    // A quest's sides are its whole chain's: 3643 allows every race, its deliveries are the Horde's. The control
+    // without the earlier quests gives it to both sides
+    QuestSource const* const gnomish = index.QuestOf(3643);
+    Check(gnomish && !gnomish->races && gnomish->sides == SIDE_HORDE && index.QuestOf(3641)->sides == SIDE_ALLIANCE,
+          "3641 is the Alliance's and 3643 the Horde's");
+    std::vector<QuestSource> loose = rows;
+    for (QuestSource& row : loose)
+        row.before.clear();
+    FinishQuests(loose);
+    Check(std::find_if(loose.begin(), loose.end(), [](QuestSource const& row) { return row.quest == 3643; })->sides ==
+              BOTH_SIDES,
+          "control: without its earlier quests 3643 is open to both sides");
+    // The armour smith's: a side's own two quests open 2760 to both, and it opens the six
+    for (std::uint32_t const quest : {2760u, 2761u, 2762u, 2763u, 2771u, 2772u, 2773u})
+        Check(index.QuestOf(quest) && index.QuestOf(quest)->sides == BOTH_SIDES,
+              "quest " + std::to_string(quest) + " is open to both sides");
+    Check(Teaching(index, 9972, SIDE_HORDE) == Ids{2773} && Teaching(index, 9945, SIDE_ALLIANCE) == Ids{2761} &&
+              index.QuestOf(2761)->teaches[0].item == 7983,
+          "a quest teaches by its reward spell or by a recipe item");
+    QuestSource const* const armour = index.QuestOf(5283);
+    Check(armour && armour->minLevel == 40 && armour->skill == 164 && armour->points == 200 &&
+              armour->asks.size() == 3 && armour->asks[0].item == 7937 && armour->asks[0].count == 4 &&
+              !armour->asks[0].given && index.QuestOf(3633)->asks[0].given,
+          "a quest's skill, level and hand-ins; a delivery's item is given");
+    Check(index.ExtraOf(100011) && index.ExtraOf(100011)->specialisation == 28672 && index.ExtraOf(100011)->most == 4 &&
+              !index.ExtraOf(9972),
+          "extra items by recipe");
+
+    // The dump keeps all of it, and one without these rows still reads
+    std::string const dump = index.Dump("m", "c");
+    RecipeIndex back;
+    std::string error;
+    Check(RecipeIndex::Parse(dump, back, error) && back.Dump("m", "c") == dump &&
+              Teaching(back, 20219, SIDE_HORDE) == Ids{3643} && back.SpecialisationOf(17040)->parent == 9787 &&
+              back.ExtraOf(100011)->chance == 14.5f,
+          "quests, specialisations and extra items survive the dump: " + error);
+
+    // The dungeon marks of the quest index, set later: the quest goes, and what only it opened has no way. Set again,
+    // nothing changes
+    RecipeIndex marked = index;
+    marked.LeaveOutDungeonQuests([](std::uint32_t quest) { return quest == 2760 || quest == 5141; });
+    Check(marked.QuestOf(5141)->out == QuestOut::DungeonObjective && Teaching(marked, 10656, SIDE_ALLIANCE).empty() &&
+              Teaching(marked, 10656, SIDE_HORDE) == Ids{5145},
+          "a quest worked in a dungeon teaches no more");
+    Check(marked.QuestOf(2773)->out == QuestOut::NoWay && marked.QuestsTeaching(9972).empty() &&
+              Teaching(marked, 9957, SIDE_HORDE) == Ids{2756},
+          "the quests behind it have no way, the ones before it stay");
+    std::string const once = marked.Dump("m", "c");
+    marked.LeaveOutDungeonQuests([](std::uint32_t) { return false; });
+    Check(marked.Dump("m", "c") == once, "the dungeon marks hold when the rows are worked again");
+
+    // The rules on hand rows: a circle, a missing earlier quest, a group that must be done whole, a daily before
+    auto const row = [](std::uint32_t quest, std::uint32_t races, std::int32_t group, std::vector<std::int32_t> before)
+    {
+        QuestSource made;
+        made.quest = quest;
+        made.races = races;
+        made.group = group;
+        made.before = std::move(before);
+        made.teaches = {{quest * 10, 0, false}};
+        return made;
+    };
+    std::vector<QuestSource> hand = {row(1, 0, 0, {2}),  row(2, 0, 0, {1}),    row(3, 0, 0, {99}),
+                                     row(4, 0, -4, {}),  row(5, 1101, -4, {}), row(6, 0, 0, {4}),
+                                     row(7, 0, 0, {-4}), row(8, 0, 0, {}),     row(9, 0, 0, {8})};
+    hand[7].out = QuestOut::Daily;
+    FinishQuests(hand);
+    Check(hand[0].out == QuestOut::NoWay && hand[1].out == QuestOut::NoWay && hand[2].out == QuestOut::NoWay,
+          "a circle and a missing earlier quest are no way");
+    Check(hand[5].sides == SIDE_ALLIANCE && hand[6].sides == BOTH_SIDES,
+          "a group that must be done whole narrows the side; one quest in the log does not");
+    Check(!hand[7].Open() && hand[8].Open() && hand[8].sides == BOTH_SIDES, "a daily quest may come before");
+    Check(QuestOutOf({0, true, false, false, false, true}) == QuestOut::Daily &&
+              QuestOutOf({0, false, true, false, false, true}) == QuestOut::Repeatable &&
+              QuestOutOf({0, false, false, true, false, true}) == QuestOut::Seasonal &&
+              QuestOutOf({62, false, false, false, false, true}) == QuestOut::Raid &&
+              QuestOutOf({0, false, false, false, true, true}) == QuestOut::Dungeon &&
+              QuestOutOf({0, false, false, false, false, false}) == QuestOut::NoStarter &&
+              QuestOutOf({1, false, false, false, false, true}) == QuestOut::None,
+          "each reason has its rule");
+
+    // A tier's locked specialisation: its quest teaches nothing, its extra items go
+    Recipes::Gather locked = QuestGatherOf(rows);
+    ContentLocks::LockSet locks;
+    locks.spells = {28672, 9788};
+    LockedLeftOut const left = LeaveOutLocked(locked, locks);
+    RecipeIndex const closed = RecipeIndex::Build(std::move(locked));
+    Check(left.quests == 3 && left.extras == 1 && closed.QuestsTeaching(28672).empty() &&
+              closed.QuestsTeaching(9788).empty() && !closed.SpecialisationOf(28672) && !closed.ExtraOf(100011) &&
+              Teaching(closed, 9787, SIDE_HORDE) == Ids{5302},
+          "locks: a locked specialisation's quests and extra items are left out");
 }
 
 // "A ladder to 300 taught in the old world": the rungs of cap 75, 150, 225 and 300 exist and a trainer teaches each
@@ -1300,11 +1708,16 @@ void CheckDumpedFixture(std::string const& root)
     Check(ReadFile(root + "/tests/fixtures/recipe-index-dump.txt", text), "the dumped fixture is readable");
     Check(RecipeIndex::Parse(text, index, error), "the dumped fixture parses: " + error);
     std::string const again = index.Dump("x", "y");
-    if (text.rfind("# recipe-index-dump v8", 0) == 0)
-    {
-        // past the header line
+    if (text.rfind("# recipe-index-dump v11", 0) == 0)  // past the header line
         Check(again.substr(again.find('\n')) == text.substr(text.find('\n')),
               "the dumped fixture reads back unchanged");
+    else
+    {
+        RecipeIndex reread;
+        Check(RecipeIndex::Parse(again, reread, error) && reread.Records() == index.Records(),
+              "an older fixture reads back as v11 with the same records");
+    }
+    {
         // WPC35: every enchant that names a scroll gets its scroll's row, on the lowest vellum tier its level allows
         std::size_t enchants = 0;
         std::size_t scrolls = 0;
@@ -1337,12 +1750,6 @@ void CheckDumpedFixture(std::string const& root)
         std::cout << "dumped fixture: " << index.Drops().size() << " drop rows, " << specialised
                   << " recipes behind a trainer ability\n";
     }
-    else
-    {
-        RecipeIndex reread;
-        Check(RecipeIndex::Parse(again, reread, error) && reread.Records() == index.Records(),
-              "an older fixture reads back as v8 with the same records");
-    }
     std::cout << "dumped fixture: " << text.substr(0, text.find('\n')) << '\n';
     for (ProfessionRules::ProfessionInfo const& profession : ProfessionRules::PROFESSIONS)
         std::cout << index.Summary(static_cast<std::uint16_t>(profession.Which), std::string(profession.Name)) << '\n';
@@ -1373,18 +1780,24 @@ int main(int argc, char** argv)
     CheckThresholds(index);
     CheckLearned(index);
     CheckLadder(index);
+    CheckDiscoveries(index);
+    CheckChancePools();
     CheckMadeBy(index);
     CheckLoot();
     CheckEconomyLoot();
     CheckRates(index);
     CheckDump(index);
+    CheckSidesAndRanks(index);
     CheckAbilities(index);
     CheckDrops(index);
     CheckLocked(index);
     CheckClosedPlaces();
     CheckScrolls();
     if (argc > 1)
+    {
+        CheckQuests(argv[1]);
         CheckDumpedFixture(argv[1]);
+    }
     else
         Check(false, "the repo root is the first argument (tests/selftests.json passes it)");
     std::cout << passed << " passed, " << failed << " failed\n";

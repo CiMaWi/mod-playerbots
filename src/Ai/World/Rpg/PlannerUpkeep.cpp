@@ -11,6 +11,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -32,11 +33,17 @@
 #include "BotProfessionMgr.h"
 #include "BotTraitMgr.h"
 #include "Chat.h"
+#include "ClassReagentReader.h"
 #include "ContentLocks.h"
 #include "DBCStores.h"
+#include "GlyphRules.h"
 #include "GoalInterface.h"
+#include "GuildOrderAsk.h"
+#include "GuildOrderBoard.h"
+#include "GuildOrderWish.h"
 #include "InventorySlots.h"
 #include "ItemDemand.h"
+#include "ItemMarketRules.h"
 #include "ItemUsageValue.h"
 #include "ItemUseIndex.h"
 #include "ItemWorthRules.h"
@@ -49,11 +56,15 @@
 #include "NewRpgInfo.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "ObjectiveTokens.h"
 #include "PerfMonitor.h"
 #include "Pet.h"
 #include "PlannerBotState.h"
+#include "PlannerCommands.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerPool.h"
+#include "PlannerQuestTrade.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -62,8 +73,12 @@
 #include "PlayerbotMgr.h"
 #include "PlayerbotSpellRepository.h"
 #include "ProfessionConfig.h"
+#include "RecipeTerms.h"
+#include "ReputationMgr.h"
+#include "SkillDiscovery.h"
 #include "SkillPathLive.h"
 #include "SmartScriptMgr.h"
+#include "SpellHistory.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StringFormat.h"
@@ -203,10 +218,11 @@ UpkeepItemFacts FactsOf(ItemTemplate const* proto)
                            ? AmmoDamageOf(proto->Damage[0].DamageMin, proto->Damage[0].DamageMax)
                            : 0;
     // A vendor's profession recipe item is bought as a tool is (WR14b: the skill path's recipes a vendor sells)
+    facts.recipe = proto->Class == ITEM_CLASS_RECIPE && proto->SubClass != ITEM_SUBCLASS_BOOK;
     facts.tool =
         std::any_of(std::begin(ProfessionRules::TOOLS), std::end(ProfessionRules::TOOLS),
                     [proto](ProfessionRules::ToolRow const& row) { return row.Vendor && row.Item == proto->ItemId; }) ||
-        (proto->Class == ITEM_CLASS_RECIPE && proto->SubClass != ITEM_SUBCLASS_BOOK);
+        facts.recipe;
     return facts;
 }
 
@@ -249,6 +265,8 @@ void GatherReagents(std::vector<ReagentUse>& reagents)
                     reagents.push_back({static_cast<uint32>(reagent), cls});
         }
     }
+    // Raise Dead names no reagent of its own, and its cost spell may have no skill line ability
+    reagents.push_back({ClassReagents::CORPSE_DUST, CLASS_DEATH_KNIGHT});
 }
 
 // The races that may learn the spell as this class: Player::IsSpellFitByClassAndRace (Player.cpp) for a player whose
@@ -321,9 +339,10 @@ UpkeepGather GatherUpkeep()
     std::sort(creatures.begin(), creatures.end(),
               [](auto const& a, auto const& b) { return a.first < b.first; });  // the trainer keys are deterministic
 
-    // The vendor entries with a spawn the bots can visit: on a random-bot map, outside a game event (as GatherWorld).
-    // The needs price their stock at the best offer of any listed vendor, and the funded share is capped at that
-    // price, so an event-only vendor (Brewfest's Barleybrew Dark at 50c a unit) left every inn's 5-lot unpaid
+    // The vendor entries with a spawn the bots can visit: on a random-bot map, outside a game event (the arena
+    // seasons' too). The needs price their stock at the best offer of any listed vendor, and the funded share is
+    // capped at that price, so an event-only vendor (Brewfest's Barleybrew Dark at 50c a unit) left every inn's
+    // 5-lot unpaid
     std::unordered_set<uint32> const botMaps(sPlayerbotAIConfig.RandomBotMaps.begin(),
                                              sPlayerbotAIConfig.RandomBotMaps.end());
     std::unordered_set<ObjectGuid::LowType> const creatureEvents = EventCreatureSpawns();
@@ -535,8 +554,9 @@ void AddTool(Snapshot& snapshot, Item const* item)
 // The spells of the bot's profession skill lines (professions WR1): one pass over its spell map with the skill line
 // lookup of each spell, at the snapshot's cadence on the bot's map thread, never per tick. The rank spells that teach
 // a profession (Apprentice Tailoring) are no recipes
-void FillRecipes(Player* bot, Snapshot& snapshot)
+std::vector<uint32> RecipesOf(Player* bot)
 {
+    std::vector<uint32> recipes;
     for (auto const& [spellId, spell] : bot->GetSpellMap())
     {
         if (!spell || spell->State == PLAYERSPELL_REMOVED)
@@ -549,14 +569,36 @@ void FillRecipes(Player* bot, Snapshot& snapshot)
             continue;
         SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
         if (info && !info->IsProfession())
-            snapshot.knownRecipes.push_back(spellId);
+            recipes.push_back(spellId);
     }
-    std::sort(snapshot.knownRecipes.begin(), snapshot.knownRecipes.end());
+    std::sort(recipes.begin(), recipes.end());
+    return recipes;
+}
+
+// WPC42: of its recipes, the ones whose wait runs. Only a spell with a craft's wait is asked for it (its shared
+// category counts)
+std::vector<uint32> CoolingOf(Player* bot, std::vector<uint32> const& recipes)
+{
+    std::vector<uint32> cooling;
+    for (uint32 const spellId : recipes)
+        if (SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+            info &&
+            std::max(info->RecoveryTime, info->CategoryRecoveryTime) / IN_MILLISECONDS >= Recipes::LONG_WAIT_SECONDS &&
+            bot->GetSpellHistory()->HasCooldown(info))
+            cooling.push_back(spellId);
+    return cooling;
+}
+
+// WPC41: the bot's rank with a faction, on its map thread or the world thread
+int32 RankWith(Player const* bot, uint32 faction)
+{
+    FactionEntry const* entry = sFactionStore.LookupEntry(faction);
+    return entry ? static_cast<int32>(bot->GetReputationMgr().GetRank(entry)) : Recipes::NO_STANDING;
 }
 
 // The professions' needs read these (WR4a): the person and the rank ladder of each of its professions from the recipe
-// index (the rungs a trainer teaches); a tool's price and vendors are the upkeep index's Tool offers (WR5b). Memory
-// reads at the snapshot's cadence
+// index (the rungs a trainer teaches), and its rank with the factions the index's recipe items name (WPC41); a tool's
+// price and vendors are the upkeep index's Tool offers (WR5b). Memory reads at the snapshot's cadence
 void FillProfessions(Player* bot, Snapshot& snapshot)
 {
     snapshot.person = BotProfessionMgr::instance().Find(bot->GetGUID().GetCounter());
@@ -566,12 +608,16 @@ void FillProfessions(Player* bot, Snapshot& snapshot)
     // reqRank (its reqSkill is the skill line)
     if (RecipeIndexReady())
         if (std::shared_ptr<Recipes::RecipeIndex const> const recipes = CurrentRecipeIndex())
+        {
             for (ProfessionRules::ProfessionInfo const& info : ProfessionRules::PROFESSIONS)
                 if (ProfessionRules::Has(*snapshot.person, info.Which))
                     for (Recipes::Rung const& rung : recipes->Ladder(static_cast<uint16>(info.Which)))
                         if (rung.trainers > 0)
                             snapshot.ladders.push_back(
                                 {rung.skill, rung.spell, rung.cap, rung.copper, rung.reqRank, rung.reqLevel});
+            for (uint32 const faction : recipes->StandingFactions())
+                snapshot.standings.push_back({faction, RankWith(bot, faction)});
+        }
 }
 
 void AddStock(Snapshot& snapshot, UpkeepIndex const* index, Item const* item, uint8 cls)
@@ -620,13 +666,12 @@ void VisitBankItems(Player* bot, Visit visit)
                     visit(item);
 }
 
-// A profession material it holds (WR11): a trade good, reagent, gem or recipe item, by item, bags and bank apart. The
-// item class stands in for the recipe index's reagent list, so the snapshot needs no lookup
-void AddMaterial(Snapshot& snapshot, Item const* item, bool bank)
+// A profession material it holds (WR11), by item, bags and bank apart: a trade good, reagent, gem or recipe item, and
+// of any class what a recipe uses or makes or a quest that teaches asks for (Recipes::HeldAsMaterial)
+void AddMaterial(Snapshot& snapshot, Item const* item, bool bank, Recipes::RecipeIndex const* recipes)
 {
     ItemTemplate const* proto = item ? item->GetTemplate() : nullptr;
-    if (!proto || (proto->Class != ITEM_CLASS_TRADE_GOODS && proto->Class != ITEM_CLASS_REAGENT &&
-                   proto->Class != ITEM_CLASS_RECIPE && proto->Class != ITEM_CLASS_GEM))
+    if (!proto || !Recipes::HeldAsMaterial(proto->Class, proto->ItemId, recipes))
         return;
     auto found = std::find_if(snapshot.materials.begin(), snapshot.materials.end(),
                               [proto](MaterialHeld const& held) { return held.item == proto->ItemId; });
@@ -807,6 +852,13 @@ void FillMounts(Player* bot, Snapshot& snapshot)
     }
 }
 
+void FillReagents(Player* bot, Snapshot& snapshot)
+{
+    ClassReagents::Lists lists = ClassReagentReader::Read(bot);
+    snapshot.knownReagents = std::move(lists.kept);
+    snapshot.boughtReagents = std::move(lists.bought);
+}
+
 }  // namespace
 
 StockDecision StockFor(Player* bot, PlayerbotAI* botAI, ItemTemplate const* proto)
@@ -832,6 +884,8 @@ StockDecision StockFor(Player* bot, PlayerbotAI* botAI, ItemTemplate const* prot
     snapshot.level = static_cast<uint8>(bot->GetLevel());
     snapshot.traits = BotTraitMgr::instance().Find(bot->GetGUID().GetCounter());
     FillStockFacts(bot, snapshot);
+    if (kinds & StockBit(UpkeepStock::Reagent))
+        FillReagents(bot, snapshot);
     VisitBagItems(bot, [&](Item const* item) { AddStock(snapshot, index.get(), item, cls); });
     StockItem entry = StockEntryOf(facts, kinds, 0);
     for (StockItem const& owned : snapshot.stock)
@@ -845,6 +899,7 @@ StockDecision StockFor(Player* bot, PlayerbotAI* botAI, ItemTemplate const* prot
     decision.buy = keep.verdict == UpkeepNeeds::StockVerdict::Buy;
     decision.kept = keep.verdict >= UpkeepNeeds::StockVerdict::Keep;
     decision.keep = keep.keep;
+    decision.lack = keep.lack;
     return decision;
 }
 
@@ -915,21 +970,33 @@ void FillUpkeep(Player* bot, Snapshot& snapshot)
         AddWeapon(snapshot, bot, item);
         AddTool(snapshot, item);
     }
+    std::shared_ptr<Recipes::RecipeIndex const> const recipes = RecipeIndexReady() ? CurrentRecipeIndex() : nullptr;
     VisitBagItems(bot,
                   [&](Item const* item)
                   {
                       AddStock(snapshot, index.get(), item, cls);
                       AddWeapon(snapshot, bot, item);
                       AddTool(snapshot, item);
-                      AddMaterial(snapshot, item, false);
+                      AddMaterial(snapshot, item, false, recipes.get());
                   });
-    VisitBankItems(bot, [&](Item const* item) { AddMaterial(snapshot, item, true); });
+    VisitBankItems(bot, [&](Item const* item) { AddMaterial(snapshot, item, true, recipes.get()); });
+    // What it holds for a guild order's craft is no material of its own (guilds WGU4c)
+    std::shared_ptr<GuildOrderRules::BotOrders const> const orders = Guilds::OrdersOf(bot->GetGUID().GetCounter());
+    for (MaterialHeld& held : snapshot.materials)
+        if (uint32 const ordered = GuildOrderRules::HeldForCrafts(*orders, held.item))
+        {
+            uint32 const own = GuildOrderRules::OwnOf(held.bags + held.bank, ordered);
+            held.bank = std::min(held.bank, own);
+            held.bags = own - held.bank;
+        }
+    std::erase_if(snapshot.materials, [](MaterialHeld const& held) { return !held.bags && !held.bank; });
     std::sort(snapshot.materials.begin(), snapshot.materials.end(),
               [](MaterialHeld const& a, MaterialHeld const& b) { return a.item < b.item; });
     std::sort(snapshot.ownedWeaponSkills.begin(), snapshot.ownedWeaponSkills.end(),
               [](OwnedWeapon const& a, OwnedWeapon const& b) { return a.skill < b.skill; });
     std::sort(snapshot.toolsHeld.begin(), snapshot.toolsHeld.end());
-    FillRecipes(bot, snapshot);
+    snapshot.knownRecipes = RecipesOf(bot);
+    snapshot.coolingRecipes = CoolingOf(bot, snapshot.knownRecipes);
     FillProfessions(bot, snapshot);
 
     if (index)
@@ -938,7 +1005,7 @@ void FillUpkeep(Player* bot, Snapshot& snapshot)
         TrainerList const* classList = index->ClassList(cls);
         TrainerList const* riding = index->RidingList(bot->getRace(true));
         FillKnown(bot, classList, snapshot.knownClassSpells, snapshot.canLearnClassSpells);
-        snapshot.knownReagents = ItemUsageValue::ClassSpellReagents(bot);
+        FillReagents(bot, snapshot);
         FillKnown(bot, riding, snapshot.knownRidingSpells, snapshot.canLearnRidingSpells);
         FillMounts(bot, snapshot);
         if (classList)
@@ -990,8 +1057,9 @@ void FillUseWants(UpkeepNeeds::NeedRates& rates, PlayerbotAI* botAI)
 
 namespace
 {
-// The bag lines' candidates (WA4b): the generic bags any class and race may carry that a player can trade, read once
-// from the item templates (immutable after the load), so a buy list looks up a few dozen entries, never the index
+// The bag lines' candidates (WA4b): the generic bags any class and race may carry that a player can trade, of every
+// quality (economy EC55b: a bot asks for the best bag a tailor can make), read once from the item templates (immutable
+// after the load), so a buy list looks up a few dozen entries, never the index
 std::vector<ItemTemplate const*> const& BagCandidates()
 {
     static std::vector<ItemTemplate const*> const bags = []
@@ -1000,8 +1068,7 @@ std::vector<ItemTemplate const*> const& BagCandidates()
         for (auto const& [entry, proto] : *sObjectMgr->GetItemTemplateStore())
             if (proto.Class == ITEM_CLASS_CONTAINER && proto.SubClass == ITEM_SUBCLASS_CONTAINER &&
                 proto.ContainerSlots > 0 && proto.BuyPrice > 0 && proto.AllowableClass == -1 &&
-                proto.AllowableRace == -1 && proto.Bonding != BIND_WHEN_PICKED_UP &&
-                proto.Quality <= ITEM_QUALITY_UNCOMMON)
+                proto.AllowableRace == -1 && proto.Bonding != BIND_WHEN_PICKED_UP)
                 found.push_back(&proto);
         return found;
     }();
@@ -1019,7 +1086,24 @@ AuctionRules::CopperWeight CopperWeightOf(PlayerbotAI* botAI)
     return {need.exchange, need.factor};
 }
 
-std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI)
+std::function<uint32(ItemTemplate const*)> BagWorthOf(PlayerbotAI* botAI)
+{
+    Player* bot = botAI->GetBot();
+    WorldTravel::SlotBand const& band =
+        sPlayerbotAIConfig.WorldTravel.SlotBands[WorldTravel::LevelBand(bot->GetLevel())];
+    WorldTravel::SlotRates const rates = WorldTravel::CurrentRates(
+        botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet(), band);
+    uint32 const freeSlots = WorldTravel::FreeGeneralSlots(bot);
+    uint32 const smallest = ItemUsageValue::SmallestBagSize(bot);
+    return [botAI, rates, freeSlots, smallest, horizon = band.BagHorizonHours](ItemTemplate const* proto) -> uint32
+    {
+        if (proto->ContainerSlots <= smallest || BankMail::UnitsOf(botAI->bankMail.mail.units, proto->ItemId))
+            return 0;
+        return WorldTravel::BagWorth(rates, freeSlots, proto->ContainerSlots, smallest, horizon);
+    };
+}
+
+std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<uint32(uint32)> const& houseCopper)
 {
     std::vector<AuctionRules::BuyLine> lines;
     Player* bot = botAI ? botAI->GetBot() : nullptr;
@@ -1044,48 +1128,55 @@ std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI)
         return input && input->vendorStocked ? copper : 0u;
     };
 
-    // Item use's lines (WA.6: no gear): demand's strongest offered entry up to the wanted stock; food, drink and
-    // coatings stay upkeep's vendor stock (FillUseWants). An entry bound on pickup (a battleground supply officer's
-    // bandage) never stands in a house: no line. A copy: a worth asked of demand may answer anew
-    if (ItemUse::DemandAnswers(botAI) && !Upkeep::Granted(bot, UpkeepKind::Consumable))
+    // Item use's lines (WA.6: no gear; economy EC59b, EC.26): per slot under its stock the use item, a vendor's or a
+    // player's make, that saves the bot most over its price; food, drink, buff food and poisons stay upkeep's
+    // (FillUseWants, FillStockWants). The buffs and coatings are the Buff owner's, last in the list and paid after the
+    // gear. The price is the house's at the auctioneer, the index's typical one anywhere else
+    std::shared_ptr<AuctionIndex::Snapshot const> const index = AuctionIndex::Current();
+    if (!Upkeep::Granted(bot, UpkeepKind::Consumable))
     {
-        auto const demand = ItemUse::DemandOf(botAI).lines;
-        for (ItemUse::DemandLine const& line : demand)
+        auto const typical = [&index](uint32 item)
         {
-            if (!line.buyUnits || !line.buyEntry || ItemUse::UpkeepStockSlot(line.slot))
-                continue;
-            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(line.buyEntry);
-            if (!proto || proto->Bonding == BIND_WHEN_PICKED_UP || proto->Bonding == BIND_QUEST_ITEM)
-                continue;
+            AuctionIndex::ItemEntry const* entry = index ? index->Find(item) : nullptr;
+            return entry ? entry->typical.unitPrice : 0u;
+        };
+        std::function<uint32(uint32)> const house = houseCopper ? houseCopper : typical;
+        std::vector<GlyphRules::Want> glyphs;
+        for (ItemUse::MarketWant const& want :
+             ItemUse::MarketWantsOf(botAI, AuctionRules::WorthShare(weight), house, stockedCopper, glyphs))
+        {
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(want.entry);
             uint32 const vendorEach = proto->BuyPrice / std::max<uint32>(proto->BuyCount, 1);
-            uint32 const units = BankMail::UnitsLacking(line.buyUnits, BankMail::UnitsOf(mail.units, line.buyEntry));
-            lines.push_back(AuctionRules::UseLine(line.buyEntry, units, ItemUse::DemandWorthEach(botAI, line.buyEntry),
-                                                  stockedCopper(line.buyEntry, vendorEach), proto->SellPrice, weight));
+            AuctionRules::BuyLine line =
+                AuctionRules::UseLine(want.entry, want.units, want.worthCopperEach,
+                                      stockedCopper(want.entry, vendorEach), proto->SellPrice, weight);
+            if (ItemUse::PaidLate(want.slot))
+                line.owner = AuctionRules::LineOwner::Buff;
+            line.useSlot = static_cast<uint8>(want.slot);
+            lines.push_back(line);
         }
+        // The glyphs a talent group lacks (economy EC62c, EC.27), one unit each, paid before the buffs
+        for (GlyphRules::Want const& want : glyphs)
+            if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(want.item))
+                lines.push_back(GlyphRules::LineOf(want, proto->SellPrice, weight));
     }
 
     // The bags the index knows that add slots: each by its worth, its ceiling at most a stocking vendor's price
-    std::shared_ptr<AuctionIndex::Snapshot const> const index = AuctionIndex::Current();
     if (index)
     {
-        WorldTravelConfig const& config = sPlayerbotAIConfig.WorldTravel;
-        WorldTravel::SlotBand const& band = config.SlotBands[WorldTravel::LevelBand(bot->GetLevel())];
-        WorldTravel::SlotRates const rates = WorldTravel::CurrentRates(
-            botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet(), band);
-        uint32 const freeSlots = WorldTravel::FreeGeneralSlots(bot);
-        uint32 const smallest = ItemUsageValue::SmallestBagSize(bot);
+        std::function<uint32(ItemTemplate const*)> const worthOf = BagWorthOf(botAI);
         for (ItemTemplate const* proto : BagCandidates())
-        {
-            if (proto->ContainerSlots <= smallest || !index->Find(proto->ItemId) ||
-                BankMail::UnitsOf(mail.units, proto->ItemId))
-                continue;
-            uint32 const worth =
-                WorldTravel::BagWorth(rates, freeSlots, proto->ContainerSlots, smallest, band.BagHorizonHours);
-            if (worth)
+            if (uint32 const worth = index->Find(proto->ItemId) ? worthOf(proto) : 0)
                 lines.push_back(
                     AuctionRules::BagLine(proto->ItemId, worth, stockedCopper(proto->ItemId, proto->BuyPrice), weight));
-        }
     }
+
+    // The items of its quests that only other players have (questing-coverage), at what the quest is worth to the bot
+    for (QuestTrade::Want const& want : QuestTradeWants(botAI))
+        if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(want.item))
+            lines.push_back(AuctionRules::LineOf(AuctionRules::LineOwner::Quest, want.item, want.units,
+                                                 static_cast<double>(want.worthEach), -1.0,
+                                                 AuctionRules::WorthShare(weight), proto->SellPrice));
 
     // The skill path's materials (auction house WA7b and AH8, profession coverage WPC15, PLAN 3.7): the kept path's
     // wants whatever their planned source, each at most what getting it otherwise costs this bot, its time included,
@@ -1094,30 +1185,55 @@ std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI)
     // profession reserve (UpkeepNeeds::Fund), and paid at the visit from the gold above what the bot keeps. The path
     // was computed earlier: the units held now (bags and bank, as the path's snapshot counts them, and the mail) come
     // off its want
+    auto const heldInAll = [bot, &mail](uint32 item)
+    { return bot->GetItemCount(item, true) + BankMail::UnitsOf(mail.units, item); };
+    auto const vendor = [&stockedCopper](uint32 item)
+    {
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
+        return proto ? stockedCopper(item, proto->BuyPrice / std::max<uint32>(proto->BuyCount, 1)) : 0u;
+    };
     GoalApply::BotGoals const* goals = botAI->planner.goals.get();
     if (SkillPath::Path const* path = KeptPath(botAI); path && goals && goals->plan)
     {
-        auto const held = [bot, &mail](uint32 item)
-        { return bot->GetItemCount(item, true) + BankMail::UnitsOf(mail.units, item); };
+        // but for what it holds for the crafts of guild orders (guilds WGU4c)
+        auto const held = [bot, &heldInAll](uint32 item)
+        { return GuildOrderRules::OwnOf(heldInAll(item), Guilds::HeldForCrafts(bot->GetGUID().GetCounter(), item)); };
         auto const payout = [](uint32 item)
         {
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
             return proto ? proto->SellPrice : 0u;
         };
-        auto const vendor = [&stockedCopper](uint32 item)
-        {
-            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
-            return proto ? stockedCopper(item, proto->BuyPrice / std::max<uint32>(proto->BuyCount, 1)) : 0u;
-        };
         for (AuctionRules::BuyLine const& line : AuctionRules::PathLines(
                  path->materials, static_cast<uint8>(Materials::Kind::Auction), weight, held, payout, vendor))
             lines.push_back(line);
         // Economy EC20: a recipe the path learns from an item only the house lists, at the fee the path counted
-        auto const known = [bot](uint32 spell) { return bot->HasSpell(spell); };
-        for (AuctionRules::BuyLine const& line :
-             AuctionRules::RecipeLines(path->needs, SkillPath::StepKind::Learn, weight, known, held, payout, vendor))
+        // WPC46: a book's spell is "known" once its pool holds nothing the bot can learn
+        std::shared_ptr<Recipes::RecipeIndex const> const recipes = CurrentRecipeIndex();
+        auto const known = [bot, &recipes](uint32 spell)
+        {
+            if (recipes)
+                for (Recipes::Book const& book : recipes->Books())
+                    if (book.spell == spell)
+                        return HasDiscoveredAllSpells(spell, bot);
+            return bot->HasSpell(spell);
+        };
+        // WPC41: the standing the item asks, whoever sells it. Its vendor's answer is the materials': stocked for gold
+        // alone, so one that takes tokens stops no line
+        auto const usable = [bot](uint32 item)
+        {
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
+            return proto && Recipes::HoldsStanding(proto->RequiredReputationFaction, proto->RequiredReputationRank,
+                                                   [bot](uint32 faction) { return RankWith(bot, faction); });
+        };
+        // WPC49: a recipe item only the other side's vendors sell is the house's to sell
+        uint8 const side = Materials::SideBit(bot->GetTeamId());
+        auto const recipeVendor = [&recipes, &vendor, side](uint32 item)
+        { return recipes && !recipes->ShopsToSide(item, side) ? 0u : vendor(item); };
+        for (AuctionRules::BuyLine const& line : AuctionRules::RecipeLines(
+                 path->needs, SkillPath::StepKind::Learn, weight, known, held, usable, payout, recipeVendor))
             lines.push_back(line);
     }
+    Guilds::AddOrderLines(botAI, lines, heldInAll, vendor);
     return AuctionRules::BuyList(std::move(lines));
 }
 
@@ -1149,6 +1265,10 @@ void FillPvpWants(UpkeepNeeds::NeedRates& rates, PlayerbotAI* botAI)
         rates.pvpWants.push_back({choice.entry, choice.cost.gold, choice.cost.honor, choice.cost.arenaPoints, marks,
                                   choice.vendor, choice.slot, choice.gain});
     }
+    // Outdoor PvP WOP26b: a piece its tokens pay, a trip of the same kind (ObjectiveTokens::BuyAt buys it)
+    if (std::optional<Objectives::TokenWant> const want = ObjectiveTokens::ToBuy(botAI))
+        rates.pvpWants.push_back({want->item, want->copper, want->price.honor, 0, want->price.parts[0].count,
+                                  want->vendor, 0, want->worthMinutes});
 }
 
 void FillStockWants(UpkeepNeeds::NeedRates& rates, PlayerbotAI* botAI, bool fresh)
@@ -1283,7 +1403,8 @@ bool HandleNeedsCommand(ChatHandler* handler, char const* args)
     for (std::size_t kind = 0; kind < UPKEEP_STOCK_COUNT; ++kind)
     {
         UpkeepStock const stock = static_cast<UpkeepStock>(kind);
-        if (stock == UpkeepStock::Mount || stock == UpkeepStock::Use || stock == UpkeepStock::Tool)
+        if (stock == UpkeepStock::Mount || stock == UpkeepStock::Use || stock == UpkeepStock::Tool ||
+            stock == UpkeepStock::Reagent)
             continue;
         bool const measured = rates.usePerHour[kind] > 0.0f;
         use += Acore::StringFormat(
@@ -1293,6 +1414,14 @@ bool HandleNeedsCommand(ChatHandler* handler, char const* args)
     }
     handler->PSendSysMessage("PLANNER   use per hour: {}; ranged ammo subclass {}, equipped ammo damage {:.1f}", use,
                              snapshot.ammoSubClass, snapshot.ammoDamage / 1000.0f);
+    for (ClassReagents::Purchase const& purchase : snapshot.boughtReagents)
+    {
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(purchase.item);
+        handler->PSendSysMessage("PLANNER   reagent {} {}: held {}, target {} ({} a cast{})", purchase.item,
+                                 proto ? proto->Name1 : "?", UpkeepNeeds::ReagentHeld(snapshot, purchase.item),
+                                 UpkeepNeeds::ReagentTarget(snapshot, purchase), purchase.units,
+                                 purchase.spare ? ", spare" : "");
+    }
     for (std::string const& line : UpkeepNeeds::DescribeAll(list))
         handler->PSendSysMessage("PLANNER   {}", line);
     // Demand's buys (item use WI9b): last in the order, from the gold above the reserve only, never due
@@ -1447,4 +1576,6 @@ bool HandlePetCommand(ChatHandler* handler, char const* args)
         probe.knowsTameBeast ? 1 : 0, probe.tamesExotic ? 1 : 0);
     return !failed;
 }
+
+std::vector<uint32> KnownRecipes(Player* bot) { return RecipesOf(bot); }
 }  // namespace Planner

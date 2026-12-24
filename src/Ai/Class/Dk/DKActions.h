@@ -24,10 +24,23 @@ public:
     CastFrostPresenceAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "frost presence") {}
 };
 
-class CastUnholyPresenceAction : public CastBuffSpellAction
+// The presence the bot's table fights in, taken between fights (KC20d-2): in a fight it costs the first global cooldown
+// and a rune
+class CastPresenceAtRestAction : public CastBuffSpellAction
 {
 public:
-    CastUnholyPresenceAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "unholy presence") {}
+    CastPresenceAtRestAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "blood presence") {}
+
+    // The table's presence as its Form rows have it: Frost for the Blood tank once it knows it, else Blood; nullptr
+    // without a table
+    static char const* PresenceOf(PlayerbotAI* botAI);
+
+    std::string const& getName() override
+    {
+        static std::string const value("presence at rest");
+        return value;
+    }
+    bool isUseful() override;
 };
 
 class CastDeathchillAction : public CastBuffSpellAction
@@ -70,15 +83,6 @@ public:
     CastIcyTouchAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "icy touch") {}
 };
 
-class CastIcyTouchOnAttackerAction : public CastDebuffSpellOnAttackerAction
-{
-public:
-    CastIcyTouchOnAttackerAction(PlayerbotAI* botAI)
-        : CastDebuffSpellOnAttackerAction(botAI, "icy touch", true, .0f)
-    {
-    }
-};
-
 // debuff ps
 
 class CastPlagueStrikeAction : public CastSpellAction
@@ -87,32 +91,9 @@ public:
     CastPlagueStrikeAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "plague strike") {}
 };
 
-class CastPlagueStrikeOnAttackerAction : public CastDebuffSpellOnMeleeAttackerAction
-{
-public:
-    CastPlagueStrikeOnAttackerAction(PlayerbotAI* botAI)
-        : CastDebuffSpellOnMeleeAttackerAction(botAI, "plague strike", true, .0f)
-    {
-    }
-};
-
 // debuff
 BEGIN_DEBUFF_ACTION(CastMarkOfBloodAction, "mark of blood")
 END_SPELL_ACTION()
-
-class CastMarkOfBloodOnAttackerAction : public CastDebuffSpellOnAttackerAction
-{
-public:
-    CastMarkOfBloodOnAttackerAction(PlayerbotAI* botAI) : CastDebuffSpellOnAttackerAction(botAI, "mark of blood", true)
-    {
-    }
-};
-
-class CastUnholyBlightAction : public CastBuffSpellAction
-{
-public:
-    CastUnholyBlightAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "unholy blight") {}
-};
 
 class CastSummonGargoyleAction : public CastSpellAction
 {
@@ -126,9 +107,6 @@ public:
     CastGhoulFrenzyAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "ghoul frenzy", false, 5000) {}
     std::string const GetTargetName() override { return "pet target"; }
 };
-
-BEGIN_MELEE_SPELL_ACTION(CastCorpseExplosionAction, "corpse explosion")
-END_SPELL_ACTION()
 
 class CastAntiMagicShellAction : public CastBuffSpellAction
 {
@@ -148,10 +126,24 @@ public:
     CastAntiMagicZoneAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "anti-magic zone") {}
 };
 
-class CastChainsOfIceAction : public CastSpellAction
+// Chains of Ice as a relieve tool, at `relieve target`'s pick; in a flight that is the flight's aim (KC20b-2)
+class CastChainsOfIceAction : public CastRelieveSpellAction
 {
 public:
-    CastChainsOfIceAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "chains of ice") {}
+    CastChainsOfIceAction(PlayerbotAI* botAI) : CastRelieveSpellAction(botAI, "chains of ice") {}
+};
+
+// Chains of Ice on the bot's own target when it gets away
+class CastChainsOfIceOnTargetAction : public CastSpellAction
+{
+public:
+    CastChainsOfIceOnTargetAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "chains of ice") {}
+
+    std::string const& getName() override
+    {
+        static std::string const value("chains of ice on target");
+        return value;
+    }
 };
 
 class CastHungeringColdAction : public CastMeleeSpellAction
@@ -231,12 +223,7 @@ class CastDeathPactAction : public CastBuffSpellAction
 {
 public:
     CastDeathPactAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "death pact") {}
-};
-
-class CastDeathRuneMasteryAction : public CastBuffSpellAction
-{
-public:
-    CastDeathRuneMasteryAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "death rune mastery") {}
+    bool isUseful() override;
 };
 
 class CastDancingRuneWeaponAction : public CastSpellAction
@@ -261,13 +248,7 @@ class CastRaiseDeadAction : public CastBuffSpellAction
 {
 public:
     CastRaiseDeadAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "raise dead") {}
-    virtual bool Execute(Event event) override;
-};
-
-class CastKillingMachineAction : public CastBuffSpellAction
-{
-public:
-    CastKillingMachineAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "killing machine") {}
+    bool isUseful() override;
 };
 
 class CastIceboundFortitudeAction : public CastBuffSpellAction
@@ -320,23 +301,32 @@ public:
     bool isUseful() override;
 };
 
-class CastRuneTapAction : public CastMeleeSpellAction
+// Rune Tap and Blood Tap are casts on the bot itself: no target in melee is asked for (KC20b-1)
+class CastRuneTapAction : public CastBuffSpellAction
 {
 public:
-    CastRuneTapAction(PlayerbotAI* botAI) : CastMeleeSpellAction(botAI, "rune tap") {}
+    CastRuneTapAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "rune tap") {}
 };
 
-class CastBloodTapAction : public CastMeleeSpellAction
+class CastBloodTapAction : public CastBuffSpellAction
 {
 public:
-    CastBloodTapAction(PlayerbotAI* botAI) : CastMeleeSpellAction(botAI, "blood tap") {}
+    CastBloodTapAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "blood tap") {}
 };
 
+// KC.255: 30 % of the target's health in 30 s for physical damage, so for a healthy melee damage dealer that is
+// fighting, and for the bot itself only when it is alone
 class CastHysteriaAction : public CastSpellAction
 {
 public:
     CastHysteriaAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "hysteria") {}
     Unit* GetTarget() override;
+    bool Execute(Event event) override;
+
+private:
+    // The unit of the last cast: right after it the trace asks for the target, which has the aura by then
+    ObjectGuid castOn;
+    uint32 castMs = 0;
 };
 
 #endif

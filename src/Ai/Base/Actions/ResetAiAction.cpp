@@ -5,11 +5,13 @@
  */
 
 #include "ResetAiAction.h"
+
 #include "Event.h"
 #include "Group.h"
 #include "ObjectGuid.h"
 #include "PlayerbotRepository.h"
 #include "Playerbots.h"
+#include "RandomPlayerbotMgr.h"
 #include "WorldPacket.h"
 
 bool ResetAiAction::Execute(Event event)
@@ -42,7 +44,13 @@ bool ResetAiAction::Execute(Event event)
             packet >> guid;
             packet >> counter;
             packet >> membersCount;
-            if (membersCount != 0)
+            // A random heal spec alone plays a damage table (AiFactory): its first list in a group rebuilds it, once.
+            // What a player set on a bot of the player's stays. Of several lists in one update the oldest comes
+            // here, so a list with members can reach a bot that has left the group since
+            bool const soloHealer = sRandomPlayerbotMgr.IsRandomBot(bot) && !bot->InBattleground() &&
+                                    !botAI->HasGameClientMaster() && PlayerbotAI::IsHeal(bot, true) &&
+                                    !PlayerbotAI::IsHeal(bot);
+            if (membersCount != 0 && bot->GetGroup() && !soloHealer)
             {
                 return false;
             }

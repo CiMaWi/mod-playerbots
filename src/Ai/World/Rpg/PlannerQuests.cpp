@@ -36,26 +36,32 @@
 #include "GoalRoute.h"
 #include "Log.h"
 #include "NeedGoalBridge.h"
+#include "NewRpgHelpers.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
+#include "PlannerCommands.h"
 #include "PlannerFishing.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerPool.h"
 #include "PlannerQuestInternal.h"
 #include "PlannerRecipes.h"
 #include "PlannerRouteCost.h"
 #include "PlannerService.h"
+#include "PlannerSmartWalk.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
+#include "ProfessionQuests.h"
 #include "QueryResult.h"
 #include "QuestBenchFixture.h"
 #include "QuestDef.h"
 #include "QuestExecRules.h"
 #include "QuestIndex.h"
 #include "QuestLevelRules.h"
+#include "QuestPlaceGate.h"
 #include "QuestPlanTypes.h"
 #include "QuestPoiZStore.h"
 #include "QuestStats.h"
@@ -70,6 +76,7 @@
 #include "StrengthRead.h"
 #include "StringFormat.h"
 #include "ThreadCheck.h"
+#include "WaypointMgr.h"
 #include "World.h"
 
 namespace Planner
@@ -119,10 +126,13 @@ uint16 FlagsOf(Quest const* quest)
         flags |= QuestFlag::WEEKLY;
     if (quest->IsRepeatable())
         flags |= QuestFlag::REPEATABLE;
-    if (quest->IsSeasonal())
+    if (quest->IsSeasonal() && !NewRpgHelpers::HolidayRuns(quest))
         flags |= QuestFlag::SEASONAL;
     if (quest->HasFlag(QUEST_FLAGS_SHARABLE))
         flags |= QuestFlag::SHAREABLE;
+    for (uint32 const spell : TaughtByReward(*quest))
+        if (Recipes::SpecialisationRuleOf(spell))
+            flags |= QuestFlag::SPECIALISATION;
     return flags;
 }
 
@@ -143,6 +153,8 @@ QuestRecord RecordOf(Quest const* quest)
     int32 const level = record.level > 0 ? record.level : static_cast<int32>(record.minLevel);
     uint8 const at = static_cast<uint8>(std::clamp<int32>(level, 1, std::numeric_limits<uint8>::max()));
     record.xpBase = quest->XPValue(at);
+    record.holidayRuns = NewRpgHelpers::HolidayRuns(quest);
+    record.holidayPays = record.holidayRuns && (quest->GetRewItemsCount() || quest->GetRewChoiceItemsCount());
     record.copperReward = quest->GetRewOrReqMoney(at);
     record.prev = quest->GetPrevQuestId();
     record.prevAny.assign(quest->prevQuests.begin(), quest->prevQuests.end());
@@ -182,434 +194,47 @@ QuestRecord RecordOf(Quest const* quest)
                                      i,
                                      {}});
     }
-    // WT36a: an item the taking gives: the start item (at least one, Player::GiveQuestSourceItem), or a reward of a
-    // quest that must be rewarded first
-    auto const given = [quest](uint32 item, uint32 count)
-    {
-        if (item == quest->GetSrcItemId() && std::max<uint32>(quest->GetSrcItemCount(), 1) >= count)
-            return true;
-        for (int32 const prev : quest->prevQuests)
-            if (Quest const* before = prev > 0 ? sObjectMgr->GetQuestTemplate(static_cast<uint32>(prev)) : nullptr)
-                if (std::find(std::begin(before->RewardItemId), std::end(before->RewardItemId), item) !=
-                        std::end(before->RewardItemId) ||
-                    std::find(std::begin(before->RewardChoiceItemId), std::end(before->RewardChoiceItemId), item) !=
-                        std::end(before->RewardChoiceItemId))
-                    return true;
-        return false;
-    };
+    // A repeatable quest open only beside another one, which asks for what it pays (QuestRecord::partnerOf). What the
+    // taking of that other one gave is given for it too
+    Quest const* const served = quest->IsRepeatable() && quest->GetPrevQuestId() < 0
+                                    ? sObjectMgr->GetQuestTemplate(static_cast<uint32>(-quest->GetPrevQuestId()))
+                                    : nullptr;
+    for (uint32 const item : quest->RewardItemId)
+        if (served && item && !record.partnerOf &&
+            std::find(std::begin(served->RequiredItemId), std::end(served->RequiredItemId), item) !=
+                std::end(served->RequiredItemId))
+        {
+            record.partnerOf = served->GetQuestId();
+            record.partnerItem = item;
+        }
     for (int32 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
         if (quest->RequiredItemId[i])
         {
             record.objectives.push_back(
                 {ObjectiveKind::Item, quest->RequiredItemId[i], quest->RequiredItemCount[i], POI_FIRST_ITEM + i, {}});
-            record.objectives.back().given = given(quest->RequiredItemId[i], quest->RequiredItemCount[i]);
+            // WT36a, and what the taking of the served quest gave
+            record.objectives.back().given =
+                GivenWithQuest(*quest, quest->RequiredItemId[i], quest->RequiredItemCount[i]) ||
+                (served && served->GetSrcItemId() == quest->RequiredItemId[i]);
         }
     return record;
 }
 
-// What a spell can take: its explicit target mask and its effects' implicit targets
-uint8 UseTargetsOf(SpellInfo const& info)
+// A talker that walks a long way (q9978's on the road) is met along it: places at even distances of its path
+void AlongPath(QuestGather& input, ObjectGuid::LowType guid, CreatureData const& data)
 {
-    uint8 targets = 0;
-    uint32 const mask = info.GetExplicitTargetMask();
-    if (mask & TARGET_FLAG_UNIT_MASK)
-        targets |= UseTarget::UNIT;
-    if (mask & TARGET_FLAG_GAMEOBJECT_MASK)
-        targets |= UseTarget::OBJECT;
-    if ((mask & TARGET_FLAG_CORPSE_MASK) || (info.AttributesEx2 & SPELL_ATTR2_ALLOW_DEAD_TARGET))
-        targets |= UseTarget::DEAD;
-    for (SpellEffectInfo const& effect : info.GetEffects())
-    {
-        if (!effect.IsEffect())
-            continue;
-        for (SpellImplicitTargetInfo const& target : {effect.TargetA, effect.TargetB})
-            switch (target.GetObjectType())
-            {
-                case TARGET_OBJECT_TYPE_UNIT:
-                case TARGET_OBJECT_TYPE_UNIT_AND_DEST:
-                    targets |= target.GetTarget() == TARGET_UNIT_CASTER ? UseTarget::SELF : UseTarget::UNIT;
-                    break;
-                case TARGET_OBJECT_TYPE_GOBJ:
-                case TARGET_OBJECT_TYPE_GOBJ_ITEM:
-                    targets |= UseTarget::OBJECT;
-                    break;
-                case TARGET_OBJECT_TYPE_CORPSE:
-                case TARGET_OBJECT_TYPE_CORPSE_ENEMY:
-                case TARGET_OBJECT_TYPE_CORPSE_ALLY:
-                    targets |= UseTarget::DEAD;
-                    break;
-                case TARGET_OBJECT_TYPE_SRC:
-                case TARGET_OBJECT_TYPE_DEST:
-                    targets |= UseTarget::SELF;
-                    break;
-                default:
-                    break;
-            }
-    }
-    return targets;
-}
-
-// A creature spawned lying dead (stand state or dynamic flag), as the corpses Symbol of Life and the vessels revive
-bool LooksDead(uint32 entry)
-{
-    constexpr uint32 STAND_STATE_MASK = 0xFF;
-    if (CreatureAddon const* addon = sObjectMgr->GetCreatureTemplateAddon(entry))
-        if ((addon->bytes1 & STAND_STATE_MASK) == UNIT_STAND_STATE_DEAD)
-            return true;
-    CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry);
-    return creature && (creature->dynamicflags & UNIT_DYNFLAG_DEAD);
-}
-
-void AddNamed(UseSpell& spell, Condition const* condition)
-{
-    if (!condition || condition->NegativeCondition)
+    constexpr float APART_YARDS = 150.0f;
+    WaypointPath const* const path = PathOf(guid, data);
+    if (!path)
         return;
-    if (condition->ConditionType == CONDITION_OBJECT_ENTRY_GUID && condition->ConditionValue2 &&
-        (condition->ConditionValue1 == TYPEID_UNIT || condition->ConditionValue1 == TYPEID_GAMEOBJECT))
-    {
-        bool const object = condition->ConditionValue1 == TYPEID_GAMEOBJECT;
-        uint32 const entry = condition->ConditionValue2;
-        spell.named.push_back({entry, object, !object && LooksDead(entry)});
-    }
-    else if (condition->ConditionType == CONDITION_NEAR_CREATURE && condition->ConditionValue1)
-        spell.named.push_back({condition->ConditionValue1, false,
-                               condition->ConditionValue3 != 0 || LooksDead(condition->ConditionValue1)});
-}
-
-// World thread only (GatherQuests): every quest's source items with an on-use spell; each spell's targets, the
-// creatures and objects its conditions name (source types 17 and 13), its focus objects; the objects a key item
-// unlocks; the spell-hit reactions (event 8) of kill targets and the gameobjects whose scripts, directly or through
-// an action list, summon or credit one
-void GatherUses(QuestGather& input)
-{
-    QuestUseGather& uses = input.uses;
-    std::unordered_map<uint32, std::vector<uint32>> focusObjects;
-    std::unordered_map<uint32, float> focusYards;
-    std::unordered_map<uint32, std::vector<uint32>> unlockedBy;  // key item -> gameobject templates
-    std::vector<uint32> scriptedObjects;
-    for (auto const& [entry, info] : *sObjectMgr->GetGameObjectTemplates())
-    {
-        if (info.type == GAMEOBJECT_TYPE_SPELL_FOCUS && info.spellFocus.focusId)
+    std::vector<std::pair<float, float>> taken{{data.posX, data.posY}};
+    for (WaypointNode const& node : path->Nodes)
+        if (std::all_of(taken.begin(), taken.end(), [&node](std::pair<float, float> const& at)
+                        { return std::hypot(node.X - at.first, node.Y - at.second) >= APART_YARDS; }))
         {
-            focusObjects[info.spellFocus.focusId].push_back(entry);
-            float const yards = static_cast<float>(info.spellFocus.dist);
-            auto const [it, added] = focusYards.emplace(info.spellFocus.focusId, yards);
-            if (!added)
-                it->second = std::min(it->second, yards);
+            taken.emplace_back(node.X, node.Y);
+            input.targets.push_back({data.id, false, data.mapid, node.X, node.Y, node.Z});
         }
-        if (uint32 const lockId = info.GetLockId())
-            if (LockEntry const* lock = sLockStore.LookupEntry(lockId))
-                for (uint32 i = 0; i < MAX_LOCK_CASE; ++i)
-                    if (lock->Type[i] == LOCK_KEY_ITEM && lock->Index[i])
-                        unlockedBy[lock->Index[i]].push_back(entry);
-        if (info.AIName == "SmartGameObjectAI")
-            scriptedObjects.push_back(entry);
-    }
-
-    std::unordered_set<uint32> gathered;
-    auto const addSpell = [&uses, &gathered, &focusObjects, &focusYards](uint32 spellId) -> bool
-    {
-        if (gathered.count(spellId))
-            return true;
-        SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
-        if (!info)
-            return false;
-        gathered.insert(spellId);
-        UseSpell spell;
-        spell.spellId = spellId;
-        spell.targets = UseTargetsOf(*info);
-        spell.requiresDead = info->IsRequiringDeadTarget();
-        spell.classFamily = info->SpellFamilyName != SPELLFAMILY_GENERIC;
-        spell.focusId = info->RequiresSpellFocus;
-        spell.rangeYards = info->GetMaxRange(info->IsPositive());
-        if (spell.focusId)
-            if (auto const it = focusObjects.find(spell.focusId); it != focusObjects.end())
-            {
-                spell.focusObjects = it->second;
-                std::sort(spell.focusObjects.begin(), spell.focusObjects.end());
-                spell.focusYards = focusYards[spell.focusId];
-            }
-        for (Condition const* condition :
-             sConditionMgr->GetConditionsForNotGroupedEntry(CONDITION_SOURCE_TYPE_SPELL, spellId))
-            AddNamed(spell, condition);
-        for (SpellEffectInfo const& effect : info->GetEffects())
-            if (effect.ImplicitTargetConditions)
-                for (Condition const* condition : *effect.ImplicitTargetConditions)
-                    AddNamed(spell, condition);
-        std::sort(spell.named.begin(), spell.named.end(), [](UseEntry const& a, UseEntry const& b)
-                  { return std::tie(a.entry, a.isObject, a.dead) < std::tie(b.entry, b.isObject, b.dead); });
-        spell.named.erase(std::unique(spell.named.begin(), spell.named.end(), [](UseEntry const& a, UseEntry const& b)
-                                      { return a.entry == b.entry && a.isObject == b.isObject; }),
-                          spell.named.end());
-        // WT35g: what the spell brings forth (#2632's derivation: summon, kill credit and create-item effects)
-        for (SpellEffectInfo const& effect : info->GetEffects())
-        {
-            if (effect.Effect == SPELL_EFFECT_SUMMON && effect.MiscValue > 0)
-                spell.summons.push_back(static_cast<uint32>(effect.MiscValue));
-            else if (effect.Effect == SPELL_EFFECT_SEND_EVENT && effect.MiscValue > 0)
-            {
-                // An event script's summon (q6001's Cenarion Moondust: event 5991 summons Lunaclaw)
-                auto const script = sEventScripts.find(static_cast<uint32>(effect.MiscValue));
-                if (script != sEventScripts.end())
-                    for (auto const& [delay, step] : script->second)
-                        if (step.command == SCRIPT_COMMAND_TEMP_SUMMON_CREATURE &&
-                            step.TempSummonCreature.CreatureEntry)
-                            spell.summons.push_back(step.TempSummonCreature.CreatureEntry);
-            }
-            else if ((effect.Effect == SPELL_EFFECT_KILL_CREDIT || effect.Effect == SPELL_EFFECT_KILL_CREDIT2) &&
-                     effect.MiscValue > 0)
-                spell.credits.push_back(static_cast<uint32>(effect.MiscValue));
-            else if (effect.Effect == SPELL_EFFECT_CREATE_ITEM && effect.ItemType)
-                spell.creates = effect.ItemType;
-        }
-        for (std::vector<uint32>* list : {&spell.summons, &spell.credits})
-        {
-            std::sort(list->begin(), list->end());
-            list->erase(std::unique(list->begin(), list->end()), list->end());
-        }
-        for (std::size_t r = 0; spell.creates && r < info->Reagent.size(); ++r)
-            if (info->Reagent[r] > 0 && info->ReagentCount[r] > 0)
-                spell.reagents.emplace_back(static_cast<uint32>(info->Reagent[r]), info->ReagentCount[r]);
-        uses.spells.push_back(std::move(spell));
-        return true;
-    };
-
-    std::unordered_set<uint32> kills;
-    for (QuestRecord const& record : input.quests)
-        for (QuestObjective const& objective : record.objectives)
-            if (objective.kind == ObjectiveKind::Kill)
-                kills.insert(objective.target);
-    for (auto const& [id, quest] : sObjectMgr->GetQuestTemplates())
-    {
-        if (!quest)
-            continue;
-        std::array<uint32, 1 + QUEST_SOURCE_ITEM_IDS_COUNT> sources{quest->GetSrcItemId()};
-        std::copy(std::begin(quest->ItemDrop), std::end(quest->ItemDrop), sources.begin() + 1);
-        std::sort(sources.begin(), sources.end());
-        for (std::size_t i = 0; i < sources.size(); ++i)
-        {
-            ItemTemplate const* item =
-                sources[i] && (!i || sources[i] != sources[i - 1]) ? sObjectMgr->GetItemTemplate(sources[i]) : nullptr;
-            if (!item)
-                continue;
-            for (auto const& use : item->Spells)
-                if (use.SpellId > 0 && use.SpellTrigger == ITEM_SPELLTRIGGER_ON_USE &&
-                    addSpell(static_cast<uint32>(use.SpellId)))
-                {
-                    UseItem entry{id, item->ItemId, static_cast<uint32>(use.SpellId), {}};
-                    if (auto const it = unlockedBy.find(item->ItemId); it != unlockedBy.end())
-                        entry.lockObjects = it->second;
-                    std::sort(entry.lockObjects.begin(), entry.lockObjects.end());
-                    uses.items.push_back(std::move(entry));
-                }
-        }
-    }
-    for (uint32 const creature : kills)
-        for (SmartScriptHolder const& holder : sSmartScriptMgr->GetScript(creature, SMART_SCRIPT_TYPE_CREATURE))
-            if (holder.event.type == SMART_EVENT_SPELLHIT && holder.event.spellHit.spell &&
-                addSpell(holder.event.spellHit.spell))
-                uses.hits.push_back({creature, holder.event.spellHit.spell});
-    auto const credit = [&uses, &kills](uint32 object, SmartScriptHolder const& holder)
-    {
-        uint32 creature = 0;
-        if (holder.action.type == SMART_ACTION_SUMMON_CREATURE)
-            creature = holder.action.summonCreature.creature;
-        else if (holder.action.type == SMART_ACTION_CALL_KILLEDMONSTER)
-            creature = holder.action.killedMonster.creature;
-        if (creature && kills.count(creature))
-            uses.creators.push_back({object, creature});
-    };
-    for (uint32 const object : scriptedObjects)
-        for (SmartScriptHolder const& holder : sSmartScriptMgr->GetScript(object, SMART_SCRIPT_TYPE_GAMEOBJECT))
-        {
-            credit(object, holder);
-            if (holder.action.type == SMART_ACTION_CALL_TIMED_ACTIONLIST)
-                for (SmartScriptHolder const& step : sSmartScriptMgr->GetScript(
-                         static_cast<int32>(holder.action.timedActionList.id), SMART_SCRIPT_TYPE_TIMED_ACTIONLIST))
-                    credit(object, step);
-        }
-
-    // WT35g: a spell hit that turns a creature into a kill target (event 8 -> action 36), and the creatures whose
-    // kill credits a kill target: their template's KillCredit, their death script's credit or cast of a credit spell
-    auto const spellCredits = [](uint32 spellId)
-    {
-        std::vector<uint32> credited;
-        if (SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId))
-            for (SpellEffectInfo const& effect : info->GetEffects())
-                if ((effect.Effect == SPELL_EFFECT_KILL_CREDIT || effect.Effect == SPELL_EFFECT_KILL_CREDIT2) &&
-                    effect.MiscValue > 0)
-                    credited.push_back(static_cast<uint32>(effect.MiscValue));
-        return credited;
-    };
-    for (auto const& [entry, info] : *sObjectMgr->GetCreatureTemplates())
-    {
-        for (uint32 const credited : info.KillCredit)
-            if (credited && kills.count(credited))
-                uses.killCredits.push_back({entry, credited});
-        if (info.AIName != "SmartAI")
-            continue;
-        for (SmartScriptHolder const& holder : sSmartScriptMgr->GetScript(entry, SMART_SCRIPT_TYPE_CREATURE))
-        {
-            if (holder.event.type == SMART_EVENT_SPELLHIT && holder.event.spellHit.spell &&
-                holder.action.type == SMART_ACTION_UPDATE_TEMPLATE &&
-                kills.count(holder.action.updateTemplate.creature))
-                uses.transforms.push_back({entry, holder.event.spellHit.spell, holder.action.updateTemplate.creature});
-            if (holder.event.type != SMART_EVENT_DEATH)
-                continue;
-            std::vector<uint32> credited;
-            if (holder.action.type == SMART_ACTION_CALL_KILLEDMONSTER)
-                credited.push_back(holder.action.killedMonster.creature);
-            else if (holder.action.type == SMART_ACTION_CAST)
-                credited = spellCredits(holder.action.cast.spell);
-            for (uint32 const creature : credited)
-                if (kills.count(creature))
-                    uses.killCredits.push_back({entry, creature});
-        }
-    }
-}
-
-// Whether a SmartAI row leads to an action `leads` names: the row itself, the rows it links or their timed action lists
-template <typename Leads>
-bool LeadsTo(SmartAIEventList const& script, SmartScriptHolder const& start, Leads leads)
-{
-    constexpr uint32 LINK_DEPTH = 4;  // links followed from the start row
-    SmartScriptHolder const* row = &start;
-    for (uint32 depth = 0; row && depth < LINK_DEPTH; ++depth)
-    {
-        if (leads(*row))
-            return true;
-        if (row->action.type == SMART_ACTION_CALL_TIMED_ACTIONLIST)
-            for (SmartScriptHolder const& step : sSmartScriptMgr->GetScript(
-                     static_cast<int32>(row->action.timedActionList.id), SMART_SCRIPT_TYPE_TIMED_ACTIONLIST))
-                if (leads(step))
-                    return true;
-        uint32 const link = row->link;
-        row = nullptr;
-        for (SmartScriptHolder const& next : script)
-            if (link && next.event_id == link)
-                row = &next;
-    }
-    return false;
-}
-
-// World thread, in GatherQuests (WT35a): whether the creature's SmartAI starts a path or a follow when a player
-// accepts the quest, in the accept row itself, the rows it links or its timed action list
-bool StartsEscort(uint32 creature, uint32 questId)
-{
-    SmartAIEventList const script =
-        sSmartScriptMgr->GetScript(static_cast<int32>(creature), SMART_SCRIPT_TYPE_CREATURE);
-    auto const leads = [](SmartScriptHolder const& row)
-    {
-        return row.action.type == SMART_ACTION_ESCORT_START || row.action.type == SMART_ACTION_FOLLOW ||
-               row.action.type == SMART_ACTION_START_CLOSEST_WAYPOINT;
-    };
-    for (SmartScriptHolder const& accept : script)
-        if (accept.event.type == SMART_EVENT_ACCEPTED_QUEST &&
-            (!accept.event.quest.quest || accept.event.quest.quest == questId) && LeadsTo(script, accept, leads))
-            return true;
-    return false;
-}
-
-// World thread, in GatherQuests (questing-4 QU25, QU.10): whether the creature's SmartAI turns on the player who
-// accepts the quest (accept rows leading to a faction change and to an attack) and credits the quest's event when
-// beaten down (a health row leading to the event's credit): the event is the giver's beating (TalkHow::Beat)
-bool BeatenForEvent(uint32 creature, uint32 questId)
-{
-    SmartAIEventList const script =
-        sSmartScriptMgr->GetScript(static_cast<int32>(creature), SMART_SCRIPT_TYPE_CREATURE);
-    auto const onAccept = [&script, questId](auto leads)
-    {
-        for (SmartScriptHolder const& accept : script)
-            if (accept.event.type == SMART_EVENT_ACCEPTED_QUEST &&
-                (!accept.event.quest.quest || accept.event.quest.quest == questId) && LeadsTo(script, accept, leads))
-                return true;
-        return false;
-    };
-    if (!onAccept([](SmartScriptHolder const& row) { return row.action.type == SMART_ACTION_SET_FACTION; }) ||
-        !onAccept([](SmartScriptHolder const& row) { return row.action.type == SMART_ACTION_ATTACK_START; }))
-        return false;
-    auto const credits = [questId](SmartScriptHolder const& row)
-    { return row.action.type == SMART_ACTION_CALL_AREAEXPLOREDOREVENTHAPPENS && row.action.quest.quest == questId; };
-    for (SmartScriptHolder const& row : script)
-        if (row.event.type == SMART_EVENT_HEALTH_PCT && LeadsTo(script, row, credits))
-            return true;
-    return false;
-}
-
-// World thread, in GatherQuests (WT35f): how a creature gives a talk credit. A row of its SmartAI's gossip hello or
-// of an option's select that credits the creature's own kill (the row, its links, a timed action list) tells it; a
-// hello row wins, since the hello comes first. A gossip creature without such a row is Unknown
-TalkCredit TalkOf(uint32 creature)
-{
-    constexpr uint32 GOSSIP_HELLO_REPORT_USE_ONLY = 2;  // a hello row's filter that runs on an object's use only
-    TalkCredit talk;
-    CreatureTemplate const* info = sObjectMgr->GetCreatureTemplate(creature);
-    if (!info || !info->npcflag)
-        return talk;
-    if (info->AIName == "SmartAI")
-    {
-        SmartAIEventList const script =
-            sSmartScriptMgr->GetScript(static_cast<int32>(creature), SMART_SCRIPT_TYPE_CREATURE);
-        auto const credits = [creature](SmartScriptHolder const& row)
-        { return row.action.type == SMART_ACTION_CALL_KILLEDMONSTER && row.action.killedMonster.creature == creature; };
-        for (SmartScriptHolder const& row : script)
-        {
-            bool const hello = row.event.type == SMART_EVENT_GOSSIP_HELLO &&
-                               row.event.gossipHello.filter != GOSSIP_HELLO_REPORT_USE_ONLY;
-            // A row bound to an event phase is a scene's step another script starts (q10935): no plain talk credit
-            if ((!hello && row.event.type != SMART_EVENT_GOSSIP_SELECT) || row.event.event_phase_mask ||
-                !LeadsTo(script, row, credits))
-                continue;
-            if (hello)
-                return {TalkHow::Hello, 0, 0, 0};
-            if (talk.how == TalkHow::None)
-                talk = {TalkHow::Select, row.event.gossip.sender, row.event.gossip.action, 0};
-        }
-    }
-    if (talk.how == TalkHow::None && (info->npcflag & UNIT_NPC_FLAG_GOSSIP))
-        talk.how = TalkHow::Unknown;
-    return talk;
-}
-
-// World thread, in GatherQuests (WT35g): per quest, a creature whose gossip gives the quest's event: a SmartAI row
-// of its hello or of an option's select that leads to the quest's event credit (q6001's Lunaclaw Spirit, menu 3862
-// option 0). The first such row of the lowest entry wins
-std::unordered_map<uint32, TalkCredit> EventTalks()
-{
-    constexpr uint32 GOSSIP_HELLO_REPORT_USE_ONLY = 2;
-    std::unordered_map<uint32, TalkCredit> found;
-    std::vector<uint32> entries;
-    for (auto const& [entry, info] : *sObjectMgr->GetCreatureTemplates())
-        if (info.npcflag && info.AIName == "SmartAI")
-            entries.push_back(entry);
-    std::sort(entries.begin(), entries.end());
-    for (uint32 const creature : entries)
-    {
-        SmartAIEventList const script =
-            sSmartScriptMgr->GetScript(static_cast<int32>(creature), SMART_SCRIPT_TYPE_CREATURE);
-        for (SmartScriptHolder const& row : script)
-        {
-            bool const hello = row.event.type == SMART_EVENT_GOSSIP_HELLO &&
-                               row.event.gossipHello.filter != GOSSIP_HELLO_REPORT_USE_ONLY;
-            if ((!hello && row.event.type != SMART_EVENT_GOSSIP_SELECT) || row.event.event_phase_mask)
-                continue;
-            uint32 quest = 0;
-            auto const credits = [&quest](SmartScriptHolder const& step)
-            {
-                if (step.action.type != SMART_ACTION_CALL_AREAEXPLOREDOREVENTHAPPENS || !step.action.quest.quest)
-                    return false;
-                quest = step.action.quest.quest;
-                return true;
-            };
-            if (!LeadsTo(script, row, credits))
-                continue;
-            TalkCredit talk = hello ? TalkCredit{TalkHow::Hello, 0, 0, 0}
-                                    : TalkCredit{TalkHow::Select, row.event.gossip.sender, row.event.gossip.action, 0};
-            talk.creature = creature;
-            found.try_emplace(quest, talk);
-        }
-    }
-    return found;
 }
 
 // World thread, in GatherQuests (WT32a): the loot rows of creatures, skinning and objects and the reference loot, one
@@ -660,6 +285,45 @@ void GatherSources(SourceGather& sources)
             sources.owners.push_back({SourceKind::Object, lootId, entry});
 }
 
+// World thread, in GatherQuests: the start items that put on an aura which a talk (15), an object's or area trigger's
+// script (22) or a menu (14) asks for
+void GatherWears(std::vector<QuestRecord>& quests)
+{
+    std::unordered_set<uint32> asked;
+    QueryResult result = WorldDatabase.Query(
+        "SELECT DISTINCT ConditionValue1 FROM conditions WHERE ConditionTypeOrReference = {} AND NegativeCondition = 0 "
+        "AND SourceTypeOrReferenceId IN ({}, {}, {})",
+        static_cast<uint32>(CONDITION_AURA), static_cast<uint32>(CONDITION_SOURCE_TYPE_GOSSIP_MENU),
+        static_cast<uint32>(CONDITION_SOURCE_TYPE_GOSSIP_MENU_OPTION),
+        static_cast<uint32>(CONDITION_SOURCE_TYPE_SMART_EVENT));
+    if (!result)
+        return;
+    do
+        asked.insert(result->Fetch()[0].Get<uint32>());
+    while (result->NextRow());
+    for (QuestRecord& record : quests)
+    {
+        Quest const* const quest = sObjectMgr->GetQuestTemplate(record.id);
+        ItemTemplate const* const item =
+            quest && quest->GetSrcItemId() ? sObjectMgr->GetItemTemplate(quest->GetSrcItemId()) : nullptr;
+        if (!item)
+            continue;
+        for (auto const& use : item->Spells)
+        {
+            uint32 const spellId = use.SpellId > 0 && use.SpellTrigger == ITEM_SPELLTRIGGER_ON_USE ? use.SpellId : 0;
+            SpellInfo const* const spell = asked.count(spellId) ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+            if (!spell)
+                continue;
+            for (SpellEffectInfo const& effect : spell->Effects)
+                if (effect.IsAura() && effect.TargetA.GetTarget() == TARGET_UNIT_CASTER)
+                {
+                    record.wearItem = item->ItemId;
+                    record.wearAura = spellId;
+                }
+        }
+    }
+}
+
 // World thread only: copies the quest templates, relations, POIs, area triggers and the spawns of givers, enders and
 // kill or object targets (GM commands change these stores at runtime), so the worker reads only this copy. WT33b: each
 // POI point carries its baked floor from `floors`. WQ13: `fields` gets every continent spawn for the node targets
@@ -693,14 +357,24 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
             }
         input.quests.push_back(std::move(record));
     }
+    GatherWears(input.quests);
 
     std::unordered_set<uint64> related;  // EntryKey of givers and enders
-    auto const relate = [&input, &related](QuestRelations const* relations, bool isObject, bool ender)
+    auto const givesQuests = [](uint32 entry)
+    {
+        CreatureTemplate const* const creature = sObjectMgr->GetCreatureTemplate(entry);
+        return creature && (creature->npcflag & UNIT_NPC_FLAG_QUESTGIVER) != 0;
+    };
+    auto const relate = [&input, &related, &givesQuests](QuestRelations const* relations, bool isObject, bool ender)
     {
         if (!relations)
             return;
         for (auto const& [entry, questId] : *relations)
         {
+            // Events WHE3d: a running holiday hands its quests to commoners of every city; one whose template is no
+            // quest giver offers nothing, and a bot sent there finds no quest
+            if (!isObject && !givesQuests(entry))
+                continue;
             input.relations.push_back({questId, entry, isObject, ender});
             related.insert(Detail::EntryKey(entry, isObject));
         }
@@ -709,11 +383,22 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
     relate(sObjectMgr->GetCreatureQuestInvolvedRelationMap(), false, true);
     relate(sObjectMgr->GetGOQuestRelationMap(), true, false);
     relate(sObjectMgr->GetGOQuestInvolvedRelationMap(), true, true);
+    GatherCalls(input);
+    for (QuestRelation const& relation : input.relations)
+        related.insert(Detail::EntryKey(relation.entry, relation.isObject));
 
     // WT35a: an event quest a giver escorts or leads (QuestEvent::Escort); questing-4 QU25: one whose giver is beaten
     // down for it, the lowest such giver (TalkHow::Beat)
     std::unordered_set<uint32> escorts;
     std::unordered_map<uint32, uint32> beaten;  // quest -> giver
+    std::unordered_set<uint32> accepted;        // WQC1: given by the accept alone (GivenByAccept)
+    std::unordered_map<uint32, uint32> scenes;  // WQC1: quest -> the giver whose scene gives its event
+    auto const lowest = [](std::unordered_map<uint32, uint32>& givers, uint32 questId, uint32 entry)
+    {
+        if (auto const [found, added] = givers.try_emplace(questId, entry); !added)
+            found->second = std::min(found->second, entry);
+    };
+    TalkCredits const talkCredits = GatherTalkCredits();
     if (QuestRelations const* starters = sObjectMgr->GetCreatureQuestRelationMap())
         for (auto const& [entry, questId] : *starters)
         {
@@ -723,12 +408,18 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
             if (StartsEscort(entry, questId))
                 escorts.insert(questId);
             else if (BeatenForEvent(entry, questId))
-                if (auto const [found, added] = beaten.try_emplace(questId, entry); !added)
-                    found->second = std::min(found->second, entry);
+                lowest(beaten, questId, entry);
+            auto const spawns = talkCredits.spawned.find(entry);
+            if (StartsScene(entry, questId, spawns == talkCredits.spawned.end() ? nullptr : &spawns->second))
+                lowest(scenes, questId, entry);
+            if (!escorts.count(questId) && !beaten.count(questId) && GivenByAccept(entry, questId))
+                accepted.insert(questId);
         }
     for (QuestRecord& record : input.quests)
         if (record.event == QuestEvent::Script && escorts.count(record.id))
             record.event = QuestEvent::Escort;
+        else if (record.event == QuestEvent::Script && accepted.count(record.id))
+            record.event = QuestEvent::None;
 
     GatherSources(input.sources);
     std::unordered_set<uint64> sourceEntries;  // EntryKey of loot owners
@@ -756,8 +447,15 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
         }
         return cached->second;
     };
-    // WT35f: a kill objective's creature that gives its credit through its gossip, for the sides it is friendly to
+    // WT35f: a kill objective's creature that gives its credit through its gossip, for the sides it is friendly to;
+    // WQC1: another creature that gives it, for the sides it is not hostile to (a neutral town's has a talk too)
+    auto const talkerSides = [](uint32 entry)
+    {
+        CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry);
+        return static_cast<uint8>(creature ? 3 & ~GiverHostility(creature->faction) : 0);
+    };
     std::unordered_map<uint32, TalkCredit> talks;
+    std::unordered_set<uint32> talkers;
     for (QuestRecord& record : input.quests)
         for (QuestObjective& objective : record.objectives)
             if (objective.kind == ObjectiveKind::Kill)
@@ -765,19 +463,57 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
                 auto const [cached, added] = talks.try_emplace(objective.target);
                 if (added)
                 {
-                    cached->second = TalkOf(objective.target);
-                    cached->second.friendlyTo = factsOf(objective.target).second;
+                    TalkCredit& talk = cached->second;
+                    talk = TalkOf(talkCredits, objective.target);
+                    talk.friendlyTo = talk.creature ? talkerSides(talk.creature) : factsOf(objective.target).second;
+                    if (talk.creature)
+                        targets.insert(Detail::EntryKey(talk.creature, false));
+                    if (talk.how != TalkHow::None)
+                        talkers.insert(talk.creature ? talk.creature : objective.target);
                 }
                 objective.talk = cached->second;
             }
-    // WT35g: an event quest's talker (EventTalks), the chain's last link after its use
-    std::unordered_map<uint32, TalkCredit> const eventTalks = EventTalks();
+    // Questing-coverage: an item a creature hands out in its talk; the index drops the talk where the item has another
+    // source (placeTalk)
     for (QuestRecord& record : input.quests)
-        if (record.event == QuestEvent::Script)
-            if (auto const it = eventTalks.find(record.id); it != eventTalks.end())
+        for (QuestObjective& objective : record.objectives)
+            if (objective.kind == ObjectiveKind::Item)
+            {
+                objective.talk = ItemTalkOf(talkCredits, record.id, objective.target);
+                if (!objective.talk.creature)
+                    continue;
+                objective.talk.friendlyTo = talkerSides(objective.talk.creature);
+                targets.insert(Detail::EntryKey(objective.talk.creature, false));
+            }
+    // WQC1: a creature to kill that no spawn holds and the giver brings out at the accept: the giver's scene
+    std::unordered_map<uint32, QuestRecord*> summoned;
+    for (QuestRecord& record : input.quests)
+        for (QuestObjective& objective : record.objectives)
+            if (objective.kind == ObjectiveKind::Kill && objective.talk.how == TalkHow::None &&
+                !talkCredits.spawned.count(objective.target))
+                summoned.emplace(record.id, &record);
+    if (QuestRelations const* starters = sObjectMgr->GetCreatureQuestRelationMap())
+        for (auto const& [entry, questId] : *starters)
+            if (auto const found = summoned.find(questId); found != summoned.end())
+                for (QuestObjective& objective : found->second->objectives)
+                    if (objective.kind == ObjectiveKind::Kill && objective.talk.how == TalkHow::None &&
+                        !talkCredits.spawned.count(objective.target) &&
+                        SummonsAtAccept(entry, questId, objective.target))
+                        objective.talk = {TalkHow::Guard, 0, 0, factsOf(entry).second, entry};
+    // WT35g: an event quest's talker, the chain's last link after its use; WQC1: or the event's own work
+    for (QuestRecord& record : input.quests)
+        if (auto const scene = scenes.find(record.id); record.event == QuestEvent::Escort && scene != scenes.end())
+        {
+            record.event = QuestEvent::Script;
+            record.eventUse.talk = {TalkHow::Guard, 0, 0, factsOf(scene->second).second, scene->second};
+        }
+        else if (record.event == QuestEvent::Script)
+            if (auto const it = talkCredits.events.find(record.id); it != talkCredits.events.end())
             {
                 record.eventUse.talk = it->second;
-                record.eventUse.talk.friendlyTo = factsOf(it->second.creature).second;
+                record.eventUse.talk.friendlyTo = talkerSides(it->second.creature);
+                targets.insert(Detail::EntryKey(it->second.creature, false));
+                talkers.insert(it->second.creature);
             }
             // Questing-4 QU25: the beaten giver, sought as the event's creature (QuestExec::KillEntries)
             else if (auto const giver = beaten.find(record.id); giver != beaten.end())
@@ -785,6 +521,8 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
                 record.eventUse.talk = {TalkHow::Beat, 0, 0, factsOf(giver->second).second, giver->second};
                 record.eventUse.seek = {giver->second};
             }
+            else if (scene != scenes.end())
+                record.eventUse.talk = {TalkHow::Guard, 0, 0, factsOf(scene->second).second, scene->second};
 
     // WT35h: the sides a giver or ender creature is hostile to, once per template (GiverHostility). Questing-3 QT45b:
     // a faction with reputation too, by the sides' base standings, so the other side's city givers are hostile to a
@@ -811,6 +549,13 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
                 ++input.unresolved;
             place.hostileTo = isObject ? 0 : hostileTo(entry);
             place.otherPhase = !(phaseMask & PHASEMASK_NORMAL);
+            if (place.otherPhase || place.hostileTo)
+            {
+                CreatureTemplate const* const creature = isObject ? nullptr : sObjectMgr->GetCreatureTemplate(entry);
+                FactionTemplateEntry const* const faction =
+                    creature ? sFactionTemplateStore.LookupEntry(creature->faction) : nullptr;
+                PlaceGate::Mark(place, phaseMask, faction ? faction->faction : 0);
+            }
             input.places.push_back(place);
         }
         if (targets.count(key))
@@ -832,23 +577,76 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
         for (uint32 const object : spell.focusObjects)
             targets.insert(Detail::EntryKey(object, true));
     }
+    std::unordered_set<uint32> itemQuests;
     for (UseItem const& item : input.uses.items)
+    {
+        itemQuests.insert(item.questId);
         for (uint32 const object : item.lockObjects)
             targets.insert(Detail::EntryKey(object, true));
+    }
+    // An item that needs no place is used at the quest's giver (QuestUseTable::AnywhereRule)
+    for (QuestRelation const& relation : input.relations)
+        if (!relation.ender && itemQuests.count(relation.questId))
+            targets.insert(Detail::EntryKey(relation.entry, relation.isObject));
     for (SpellHit const& hit : input.uses.hits)
         targets.insert(Detail::EntryKey(hit.creature, false));
     for (CreatorObject const& creator : input.uses.creators)
         targets.insert(Detail::EntryKey(creator.object, true));
-    // Game event spawns exist only while their event runs, as for the services
-    std::unordered_set<uint32> const creatureEvents = EventCreatureSpawns();
+    // The spawns of what brings a hidden source out
+    GatherBrings(input, [&factsOf](uint32 entry) { return factsOf(entry).second; });
+    input.handBrings = HandBrings::Rows();
+    for (HandBring const& row : input.handBrings)
+    {
+        if (row.anchor)
+            targets.insert(Detail::EntryKey(row.anchor, false));
+        for (uint32 const foe : row.foes)
+            targets.insert(Detail::EntryKey(foe, false));
+    }
+    for (BringFact const& fact : input.brings)
+        if (BringsAtTarget(fact.how))
+            targets.insert(Detail::EntryKey(fact.via, fact.how == BringHow::Object));
+    // The kill objectives whose creature no player can attack: a marker, or one that a script opens
+    constexpr uint32 CLOSED_FLAGS = UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_NOT_SELECTABLE;
+    for (QuestRecord const& record : input.quests)
+        for (QuestObjective const& objective : record.objectives)
+            if (CreatureTemplate const* goal =
+                    objective.kind == ObjectiveKind::Kill ? sObjectMgr->GetCreatureTemplate(objective.target) : nullptr)
+                if ((goal->unit_flags & CLOSED_FLAGS) || (goal->flags_extra & CREATURE_FLAG_EXTRA_TRIGGER) ||
+                    factsOf(objective.target).second == 3)
+                    input.closed.insert(objective.target);
+    // The acts a script credits, and the spawns they are done at
+    GatherActs(input);
+    for (QuestActFact const& fact : input.acts)
+    {
+        if (fact.row.creature)
+            targets.insert(Detail::EntryKey(fact.row.creature, false));
+        for (uint32 const entry : fact.row.act.entries)
+            targets.insert(Detail::EntryKey(entry, fact.row.act.how == ActHow::Click));
+    }
+    // The creatures whose kills credit another one, which the index seeks where that one is not to be killed
+    for (KillCreditSource const& source : input.uses.killCredits)
+        targets.insert(Detail::EntryKey(source.creature, false));
+    // The vendors of the quests' items
+    GatherQuestItems(input, hostileTo);
+    for (SellFact const& sell : input.sells)
+        targets.insert(Detail::EntryKey(sell.vendor, false));
+    for (HitCredit const& hit : input.uses.hitCredits)
+        targets.insert(Detail::EntryKey(hit.entry, hit.isObject));
+    for (HandUse const& use : input.uses.handUses)
+        for (uint32 const entry : use.entries)
+            targets.insert(Detail::EntryKey(entry, use.kind == UseKind::Object || use.kind == UseKind::Focus));
+    // Game event spawns exist only while their event runs; the holidays that run now do so until the next start
+    std::unordered_set<uint32> const creatureEvents = AbsentEventCreatureSpawns();
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
         if (!creatureEvents.count(guid))
         {
             spawn(false, guid, data.id, data.mapid, data.posX, data.posY, data.posZ, data.phaseMask);
+            if (talkers.count(data.id))
+                AlongPath(input, guid, data);
             if (std::optional<FieldSpawn> const field = FieldCreature(guid, data))
                 fields.push_back(*field);
         }
-    std::unordered_set<uint32> const objectEvents = EventObjectSpawns();
+    std::unordered_set<uint32> const objectEvents = AbsentEventObjectSpawns();
     for (auto const& [guid, data] : sObjectMgr->GetAllGOData())
         if (!objectEvents.count(guid))
         {
@@ -916,6 +714,32 @@ void LogPlaceCensus(QuestIndexStats const& s)
              s.itemBeforePoi, s.itemBeforeNone);
 }
 }  // namespace
+
+std::vector<std::uint32_t> TaughtByReward(Quest const& quest)
+{
+    // The reward casts the one, else the other (Player::RewardQuest)
+    int32 const spell = quest.GetRewSpellCast() > 0 ? quest.GetRewSpellCast() : quest.GetRewSpell();
+    std::vector<std::uint32_t> taught;
+    if (SpellInfo const* info = spell > 0 ? sSpellMgr->GetSpellInfo(static_cast<uint32>(spell)) : nullptr)
+        for (SpellEffectInfo const& effect : info->GetEffects())
+            if (effect.Effect == SPELL_EFFECT_LEARN_SPELL && effect.TriggerSpell)
+                taught.push_back(effect.TriggerSpell);
+    return taught;
+}
+
+bool GivenWithQuest(Quest const& quest, std::uint32_t item, std::uint32_t count)
+{
+    if (item == quest.GetSrcItemId() && std::max<uint32>(quest.GetSrcItemCount(), 1) >= count)
+        return true;
+    for (int32 const prev : quest.prevQuests)
+        if (Quest const* before = prev > 0 ? sObjectMgr->GetQuestTemplate(static_cast<uint32>(prev)) : nullptr)
+            if (std::find(std::begin(before->RewardItemId), std::end(before->RewardItemId), item) !=
+                    std::end(before->RewardItemId) ||
+                std::find(std::begin(before->RewardChoiceItemId), std::end(before->RewardChoiceItemId), item) !=
+                    std::end(before->RewardChoiceItemId))
+                return true;
+    return false;
+}
 
 // Questing WQ38: the list of quests known to be impossible (playerbots_quest_impossible: quest, cause word, note), read
 // at startup on the world thread as the floors are; each listed quest's record carries its cause word into the index
@@ -1194,11 +1018,17 @@ Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates c
                 filled.trainerTaught = ClassTrainerTaught(*upkeep, snapshot.cls);
             // The way's price from the bot's route snapshot, this job's own (planning WN1a)
             RouteContext context = data.Context(JobTravel(route, snapshot.route));
+            if (filled.rune.due)
+                NeedBridge::PlaceRuneStop(filled, snapshot.position,
+                                          JobTravel(route, snapshot.route, NeedBridge::TRAINER_SEARCHES));
             if (upkeep)
             {
                 UpkeepNeeds::NeedList needs;
                 path = NeedsWithPath(snapshot, *upkeep, rates, pathInputs, pathData, needs);
                 NeedBridge::Fill(filled, NeedBridge::InputsOf(needs));
+                // PY14: the stops of the wanted kind are only candidates; the vendor must sell the item
+                NeedBridge::DropUncoveredShops(filled,
+                                               UpkeepNeeds::VendorCover(*upkeep, snapshot, needs, filled.stockWanted));
                 // NQ7: a pressing training's trainer by the journey, on a search allowance of its own
                 TravelCost const trainerTravel =
                     filled.training.due ? JobTravel(route, snapshot.route, NeedBridge::TRAINER_SEARCHES) : TravelCost{};
@@ -1229,8 +1059,9 @@ Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates c
                 gatherRates = std::make_shared<Materials::Rates const>(SkillPathBridge::RatesOf(
                     snapshot, SkillPathBridge::ReserveBeforeProfession(needs), rates.earnCopperPerMinute));
                 // Economy EC6b: a checkpoint's catch-up trips price their travel on a search allowance of their own
+                uint32 const tripSearches = TripSearches(snapshot, filled.sessionAsked);
                 TravelCost const tripTravel =
-                    filled.sessionAsked ? JobTravel(route, snapshot.route, CatchUp::TRIP_SEARCHES) : TravelCost{};
+                    tripSearches ? JobTravel(route, snapshot.route, tripSearches) : TravelCost{};
                 FillGatherCircuit(snapshot, path.get(), *gatherRates, pathData, competing,
                                   SkillPathBridge::ShortOfGold(snapshot, needs, rates.earnCopperPerMinute), tripTravel,
                                   filled);

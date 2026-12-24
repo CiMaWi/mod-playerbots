@@ -35,8 +35,10 @@ enum class Kind : uint8_t
                      // questing group's purpose reopened; goes on as Questing at Ready
     Company = 4,     // a person's group with a random bot (groups-2 GR11, CompanyRules): owned by the person, set and
                      // ended by membership; origin (and target) hold its aim, the purpose it replaced
+    Objective = 5,   // a party for an outdoor PvP objective that one bot alone cannot take (outdoor-pvp-objectives
+                     // WOP22), its target the area's zone; goes on past Ready, the asker's visit ends it
 };
-constexpr std::array<std::string_view, 5> KIND_WORDS = {"meet", "questing", "dungeon", "elite", "company"};
+constexpr std::array<std::string_view, 6> KIND_WORDS = {"meet", "questing", "dungeon", "elite", "company", "objective"};
 
 // Stored as the number (playerbots_group_purpose.state)
 enum class State : uint8_t
@@ -101,11 +103,6 @@ inline std::string_view WordOf(std::array<std::string_view, N> const& words, uin
 {
     return value < N ? words[value] : std::string_view("?");
 }
-
-// Dungeons WE4: the party cap counts a Dungeon purpose from Ready on (handed over: gathered, on its way, inside); an
-// ask (Assembling, Gathering) costs assembly a few offers within its own deadline and is never counted. The count is
-// checked at the ask only: a party that fills past the limit stays
-inline bool CountsForCap(Kind kind, State state) { return kind == Kind::Dungeon && state == State::Ready; }
 
 inline std::string_view KindWord(Kind kind) { return WordOf(KIND_WORDS, static_cast<uint8_t>(kind)); }
 inline std::string_view StateWord(State state) { return WordOf(STATE_WORDS, static_cast<uint8_t>(state)); }
@@ -273,6 +270,27 @@ inline bool HoldsNoTrip(Kind kind, State state, uint8_t step, uint32_t dungeonMa
     return kind == Kind::Dungeon && state == State::Ready && step >= SET_OUT_STEP && dungeonMap && botMap == dungeonMap;
 }
 
+// Dungeons-3 WF13 (WF.6): one status inside a run. A member HoldsNoTrip speaks for has the status join for its
+// purpose and no trip of a status, whichever way it came in and whatever it did before
+enum class InsideMove : uint8_t
+{
+    Outside,  // not inside its run: the rule says nothing
+    Keep,     // joins its run already and no status holds a trip
+    EndTrip,  // joins its run already, but a status's trip is still held: the trip ends
+    Join      // any other status: a status's trip ends, then join starts
+};
+
+// inside: HoldsNoTrip's answer. joinsRun: the status is join, in the party of this purpose. statusTrip: a trip is held
+// and a status holds it (the follow code's trip is not the member's own and does not count)
+inline InsideMove InsideMoveOf(bool inside, bool joinsRun, bool statusTrip)
+{
+    if (!inside)
+        return InsideMove::Outside;
+    if (!joinsRun)
+        return InsideMove::Join;
+    return statusTrip ? InsideMove::EndTrip : InsideMove::Keep;
+}
+
 // Dungeons-2 WE5: a set-out party (SET_OUT_STEP) whose members are not all inside boundSeconds after its set-out
 // fails (EndReason::NeverIn), whatever kept a member out; the set-out time is the manager's memory, so a restart starts
 // the clock again. Other steps never pass it
@@ -407,9 +425,23 @@ inline uint32_t SecondsLeft(Purpose const& purpose, uint32_t now)
     return purpose.deadline > now ? purpose.deadline - now : 0;
 }
 
-// Dungeons WD5c: the driver's run end (mod-dungeon-clear) reaches only a dungeon purpose; done when all is cleared,
-// failed when the run ended without that
-inline bool TakesRunEnd(Kind kind) { return kind == Kind::Dungeon; }
+// Outdoor-pvp-objectives WOP22b: the party's visit goes on: each member's planner gives it the visit to the purpose's
+// area (again after a death, a relog or a restart)
+inline bool RunsObjective(Kind kind, State state) { return kind == Kind::Objective && state == State::Ready; }
+
+// How long a purpose may go on after its hand-over at Ready; 0: for ever (a kind without a deadline)
+constexpr uint32_t OBJECTIVE_RUN_SECONDS = 5400;
+inline uint32_t RunSeconds(Kind kind, uint32_t dungeonSeconds)
+{
+    return kind == Kind::Dungeon ? dungeonSeconds : kind == Kind::Objective ? OBJECTIVE_RUN_SECONDS : 0;
+}
+
+// The members a party still needs to go on: more than half of what it set out with
+constexpr uint32_t LeastMembers(uint32_t party) { return party / 2 + 1; }
+
+// Dungeons WD5c: the driver's run end (mod-dungeon-clear) reaches a dungeon purpose, the visit's end (WOP22b) an
+// objective's; done when all is cleared or the point taken, failed when the run ended without that
+inline bool TakesRunEnd(Kind kind) { return kind == Kind::Dungeon || kind == Kind::Objective; }
 inline EndReason RunEndReason(bool done) { return done ? EndReason::Done : EndReason::Failed; }
 
 // The run end is held while a bot member still stands in a dungeon: the release takes the members out of the group,

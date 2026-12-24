@@ -18,6 +18,7 @@
 #include "FollowRules.h"
 #include "HeldTrip.h"
 #include "NewRpgInfo.h"
+#include "ObjectGuid.h"
 #include "PathGenerator.h"
 #include "StandRules.h"
 #include "TravelCrossingTypes.h"
@@ -26,11 +27,17 @@
 #include "TravelTransportGeometry.h"
 #include "TravelWalkRules.h"
 
+class Item;
 class Map;
 class Player;
 class PlayerbotAI;
 class Transport;
 struct Position;
+
+namespace ItemUse
+{
+struct Request;  // ItemUseTypes.h
+}
 
 namespace Planner::QuestFields
 {
@@ -47,6 +54,10 @@ using TravelLifecycle::Outcome;
 using TravelLifecycle::PassengerMotion;
 using TravelLifecycle::Point;
 namespace TransportGeometry = TravelTransportGeometry;
+
+// The client's select of a gossip option (NewRpgQuestTalk.cpp): the talker (a creature or an object), the open menu and
+// the option's list id; no code (a coded option leads nowhere)
+void SelectOption(Player* bot, ObjectGuid const& talker, uint32 menu, uint32 option);
 
 // Transport legs, called by the test orders (`route aboard`; at: the named offset on the deck, null: by the first row)
 void PlaceAboard(PlayerbotAI* botAI, Player* bot, uint32 entry, TravelCrossing::Spot const* at = nullptr);
@@ -124,6 +135,9 @@ void WakeFollowers(Player* bot, TravelLegs::Trip& trip);
 // master: what is known of it (GroupPlaces::PlaceOf, map chunks MC35); unknown ends a follow trip held
 bool FollowFarStep(PlayerbotAI* botAI, Player* bot, FollowFar::Seen const& master, float formationYards,
                    std::optional<Position>& walkTo);
+
+// A quest item used at the bot, or on the ground before it where the item's spell wants a spot (NewRpgQuestBring.cpp)
+ItemUse::Request RequestAtSelf(Player* bot, Item* item);
 
 // The quest executor, called by the test orders (`route quest`): DoQuest for a quest in the bot's log, else false
 bool StartOrderedQuest(PlayerbotAI* botAI, Player* bot, uint32 questId);

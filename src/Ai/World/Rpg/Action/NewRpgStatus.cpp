@@ -4,11 +4,13 @@
  * or (at your option) any later version.
  */
 
+#include <algorithm>
 #include <optional>
 #include <variant>
 #include <vector>
 
 #include "Awareness.h"
+#include "AwarenessStore.h"
 #include "BotTravel.h"
 #include "Creature.h"
 #include "DBCStores.h"
@@ -26,12 +28,12 @@
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
+#include "NewRpgOutdoorPvP.h"
 #include "NewRpgStatusEnd.h"
 #include "NewRpgTriggers.h"
 #include "ObjectAccessor.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
-#include "OutdoorPvPMgr.h"
 #include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -40,6 +42,7 @@
 #include "Playerbots.h"
 #include "Position.h"
 #include "PursuitRules.h"
+#include "PvpCover.h"
 #include "QuestDef.h"
 #include "QuestFailRecord.h"
 #include "Random.h"
@@ -139,6 +142,11 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
             ProbeIdle(botAI, "scheduled", "-", nullptr);
         return true;
     }
+    // Dungeons-3 WF13 (WF.6): a member inside its run has the status join (PlayerbotAI::UpdateAI gave it), and the
+    // purpose alone ends it (NewRpgDoJoinAction::Execute): no rest for the sickness, no way blocked, no deadline here.
+    // The run's driver leads the member
+    if (NewRpgDoJoinAction::HoldInside(botAI) != GroupPurposeRules::InsideMove::Outside)
+        return false;
     NewRpgStatus status = info.GetStatus();
     // Resurrection sickness (upkeep §3.5): a sick bot rests until the sickness ends. Any other status ends, an errand
     // and a trip as given up (errand_sick, abort:sick); a flight in the air lands first. The status pick, the errand
@@ -218,7 +226,7 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
             // questing group's member plays as a bot alone (WS13a)
             std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
             step.purpose = purpose && !GroupPurposeRules::MembersPlayFree(purpose->kind);
-            bool const picked = RandomChangeStatus(Planner::IdleStatuses(step), step.reason, step.note);
+            bool const picked = RandomChangeStatus(Planner::IdleStatuses(step, botAI), step.reason, step.note);
             if (probeIdle)
                 ProbeIdle(botAI, picked ? "picked" : "pick_none", answer, step.reason);
             return picked;
@@ -301,11 +309,9 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
         }
         case RPG_OUTDOOR_PVP:
         {
-            if (info.HasStatusPersisted(statusOutDoorPvPDuration))
-            {
-                RpgStatus::End(botAI, StatusEnd::Outcome::TimedOut);
+            // OUTDOOR_PVP -> IDLE: a visit whose walk or time is over (outdoor-pvp-objectives WOP13b)
+            if (NewRpgOutdoorPvpAction::EndOverdue(botAI))
                 return true;
-            }
             break;
         }
         case RPG_DO_GATHER:
@@ -783,11 +789,6 @@ bool NewRpgBaseAction::RandomChangeStatus(std::vector<NewRpgStatus> candidateSta
                 bot->SetStandState(UNIT_STAND_STATE_SIT);
                 return true;
             }
-            case RPG_OUTDOOR_PVP:
-            {
-                RpgStatus::Start(botAI, NewRpgInfo::OutdoorPvP{}, "pick");
-                return true;
-            }
             default:
             {
                 RpgStatus::Start(botAI, NewRpgInfo::Rest{}, "pick");
@@ -817,6 +818,20 @@ GuidVector NewRpgBaseAction::OfferedNpcTargets()
 {
     GuidVector targets = AI_VALUE(GuidVector, "possible new rpg targets");
     KeepPresentOffered(bot, botAI->GetTravel().Failures(), targets);
+    // World PvP WP67b: a call on somebody is no errand; those beside a player the bot keeps away from are left out
+    WorldPvp::Cover const cover = targets.empty() ? WorldPvp::Cover() : WorldPvp::LookForCover(botAI);
+    if (!cover.count)
+        return targets;
+    auto const covered = std::stable_partition(targets.begin(), targets.end(),
+                                               [&](ObjectGuid const& guid)
+                                               {
+                                                   WorldObject const* const object =
+                                                       ObjectAccessor::GetWorldObject(*bot, guid);
+                                                   return !object || !WorldPvp::Covers(cover, bot, object);
+                                               });
+    if (WorldPvp::PickUnderCover(botAI, WorldPvp::CoverWork::Place, covered != targets.begin(),
+                                 covered != targets.end(), false) != WorldPvp::CoverAct::All)
+        targets.erase(covered, targets.end());
     return targets;
 }
 
@@ -868,8 +883,8 @@ bool NewRpgBaseAction::CheckRpgStatusAvailable(NewRpgStatus status)
             if (!botAI->HasSkill(SKILL_HERBALISM) && !botAI->HasSkill(SKILL_MINING))
                 return false;
 
-            // A lap needs room for its expected yield: none starts above the lap's bag limit (economy EC5)
-            if (Gather::BagsTooFull(AI_VALUE(uint8, "bag space")))
+            // A lap of the nearest nodes names no yield a held stack could take: it needs a free slot (economy EC56)
+            if (Gather::NoSlotFree(AI_VALUE(uint8, "bag space")))
                 return false;
 
             return sGatherNodeMgr.HasUsableNodes(bot);
@@ -880,17 +895,6 @@ bool NewRpgBaseAction::CheckRpgStatusAvailable(NewRpgStatus status)
             WorldPosition flightMasterPos;
             std::vector<uint32> path;
             return SelectRandomFlightTaxiNode(flightMasterEntry, flightMasterPos, path);
-        }
-        case RPG_OUTDOOR_PVP:
-        {
-            if (!bot->IsPvP())
-                return false;
-            uint32 zoneId = bot->GetZoneId();
-            if (zoneId == AREA_NAGRAND)
-                return false;
-
-            OutdoorPvP* outdoorPvP = sOutdoorPvPMgr->GetOutdoorPvPToZoneId(zoneId);
-            return outdoorPvP != nullptr;
         }
         default:
             return false;

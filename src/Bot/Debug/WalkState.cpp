@@ -24,7 +24,9 @@
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
 #include "RpgNavMeshSnap.h"
+#include "Spell.h"
 #include "SpellAuraDefines.h"
+#include "SpellInfo.h"
 #include "Timer.h"
 #include "Unit.h"
 
@@ -66,15 +68,15 @@ void AppendPathText(std::ostringstream& out, char const* name, Player* bot, floa
 
 // PA17d: the walkstate query (`playerbots inspect <bot> walkstate [x,y,z[,map]]`; test reads on the world thread,
 // in memory but for the two path searches): what can hold a walk order, one line in this order: team, map, pos, area,
-// zone; ustate and mflags (hex); root <unit state>/<root aura>/<root flag>, stun <state>/<aura>, conf, flee,
-// canfree, speed (run); gen (the top movement generator's type); spline id, init, fin, dur, passed (ms), segs, idx,
-// final; auras <count> [<spell ids, at most 16>]; veh, trans, mount, fly, swim, taxi, fall, tele; ground_dz (z above
-// the engine's ground, 999 none), poly_dz (the nearest walkable polygon within 8 yd across and 60 up or down minus z:
-// 999 none, -999 tile not loaded); last (the last movement's point), last_age_ms, last_delay_ms; natural <path>/<walk>
-// (the config's switches); trip <world log id, 0 none> leg <index>/<count> walk_mode (TravelWalk::Mode) walk_to,
-// order_at, moved_yd (from order_at, -1 no order), still, wr (the walk's refusal reason); the plain path (pathing
-// PA115b: the wide one went with the pools)
-// to x,y,z (else to walk_to, on the bot's map only); action (the engine's last action, may hold spaces)
+// zone; ustate and mflags (hex); root <unit state>/<root aura>/<root flag>, stun <state>/<aura>, conf, flee, combat
+// <in it>/<players>/<creatures>/<the first of them>, canfree, speed (run); gen (the top movement generator's type);
+// spline id, init, fin, dur, passed (ms), segs, idx, final; auras <count> [<spell ids, at most 16>]; veh, trans, mount,
+// fly, swim, taxi, fall, tele; ground_dz (z above the engine's ground, 999 none), poly_dz (the nearest walkable polygon
+// within 8 yd across and 60 up or down minus z: 999 none, -999 tile not loaded); last (the last movement's point),
+// last_age_ms, last_delay_ms; natural <path>/<walk> (the config's switches); trip <world log id, 0 none> leg
+// <index>/<count> walk_mode (TravelWalk::Mode) walk_to, order_at, moved_yd (from order_at, -1 no order), still, wr (the
+// walk's refusal reason); the plain path (pathing PA115b: the wide one went with the pools) to x,y,z (else to walk_to,
+// on the bot's map only); action (the engine's last action, may hold spaces)
 std::string WalkStateText(Player* bot, BotTravel const& travel, LastMovement const& last, std::string const& action,
                           std::string const& args)
 {
@@ -89,11 +91,20 @@ std::string WalkStateText(Player* bot, BotTravel const& travel, LastMovement con
         << PointText(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()) << " area " << bot->GetAreaId()
         << " zone " << bot->GetZoneId();
     out << " ustate 0x" << std::hex << bot->GetUnitState() << " mflags 0x" << bot->GetUnitMovementFlags() << std::dec;
+    for (uint8 at = 0; at < CURRENT_MAX_SPELL; ++at)
+        if (Spell* const spell = bot->GetCurrentSpell(static_cast<CurrentSpellTypes>(at)))
+            out << " cast " << static_cast<uint32>(at) << ":" << spell->GetSpellInfo()->Id << "/"
+                << static_cast<uint32>(spell->getState()) << "/" << spell->GetCastTimeRemaining();
     out << " root " << bot->HasUnitState(UNIT_STATE_ROOT) << "/" << bot->HasRootAura() << "/"
         << bot->HasUnitMovementFlag(MOVEMENTFLAG_ROOT) << " stun " << bot->HasUnitState(UNIT_STATE_STUNNED) << "/"
         << bot->HasAuraType(SPELL_AURA_MOD_STUN) << " conf " << bot->HasUnitState(UNIT_STATE_CONFUSED) << " flee "
         << bot->HasUnitState(UNIT_STATE_FLEEING) << " canfree " << bot->CanFreeMove() << " speed "
         << bot->GetSpeed(MOVE_RUN);
+    // Whom the core holds it in combat with: how many players and creatures, and the first of them
+    CombatManager const& fights = bot->GetCombatManager();
+    Unit const* const foe = fights.GetAnyTarget();
+    out << " combat " << bot->IsInCombat() << "/" << fights.GetPvPCombatRefs().size() << "/"
+        << fights.GetPvECombatRefs().size() << "/" << (foe ? foe->GetGUID().ToString() : "none");
     out << " gen " << static_cast<uint32>(bot->GetMotionMaster()->GetCurrentMovementGeneratorType());
 
     // Duration() and MaxPathIdx() index the spline's arrays, which a unit that never moved has empty: read them only

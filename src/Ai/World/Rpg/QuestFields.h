@@ -169,6 +169,8 @@ struct Pricing
     // held or opened elite or group quest it holds against gives needs at any group size (EliteQuest::Allows), and the
     // takes get it as Take::Facts::party. size 0: none
     EliteQuest::Party party{};
+    // WPC45a: the quest its skill path chose, yellow at every level (Snapshot::craftQuest)
+    std::uint32_t craftQuest{0};
 };
 
 inline float UnlockBonusOf(Pricing const& pricing, std::uint32_t quest)
@@ -189,7 +191,8 @@ inline float TasteOf(QuestRecord const& quest, Pricing const& pricing, QuestInde
 inline Take::WorthParts QuestParts(QuestRecord const& quest, Pricing const& pricing, QuestIndex const& index)
 {
     Take::WorthParts parts = Take::PartsOf(
-        &index, quest, pricing.level, pricing.race, pricing.cls, Take::UpgradeOf(pricing.upgrades, quest.id),
+        &index, quest, pricing.level, pricing.craftQuest, pricing.race, pricing.cls,
+        Take::UpgradeOf(pricing.upgrades, quest.id),
         [&pricing](std::uint32_t id) { return UnlockBonusOf(pricing, id); }, pricing.rough.itemCeiling,
         Take::UpgradeOf(pricing.chainUpgrades, quest.id), pricing.gearBehind);
     float const taste = TasteOf(quest, pricing, index);
@@ -236,11 +239,13 @@ inline float QuestWorth(QuestRecord const& quest, Pricing const& pricing, QuestI
 
 namespace Detail
 {
-// An objective a need comes from: not the turn-in POI among the objectives, not an item the quest gives when taken
+// An objective a need comes from: not the turn-in POI among the objectives, not an item the quest gives when taken,
+// not one bought from other players or paid by a partner quest
 inline bool Worked(QuestRecord const& quest, std::uint32_t at)
 {
     QuestObjective const& objective = QuestExec::ObjectiveAt(quest, at);
-    return !(at < quest.objectives.size() && objective.kind == ObjectiveKind::Turnin) && !objective.given;
+    return !(at < quest.objectives.size() && objective.kind == ObjectiveKind::Turnin) && !objective.given &&
+           !objective.ComesElsewhere();
 }
 
 // The quest's credits before the hand-in: each worked objective's count (at least 1)
@@ -253,8 +258,8 @@ inline std::uint32_t ObjectiveCredits(QuestRecord const& quest)
     return credits;
 }
 
-// Kills and objects from the slot's counters, items at their count less those the bot holds (QS.25); explores and uses
-// at their count
+// Kills and objects from the slot's counters, items at their count less those the bot holds (QS.25); an explored slot
+// has no explore left; other explores and uses at their count
 inline std::uint32_t LeftOf(QuestObjective const& objective, QuestSlot const& slot)
 {
     if ((objective.kind == ObjectiveKind::Kill || objective.kind == ObjectiveKind::Object) && objective.poiIndex >= 0 &&
@@ -263,12 +268,21 @@ inline std::uint32_t LeftOf(QuestObjective const& objective, QuestSlot const& sl
         std::uint32_t const done = slot.counters[static_cast<std::size_t>(objective.poiIndex)];
         return done >= objective.count ? 0 : objective.count - done;
     }
+    if (objective.kind == ObjectiveKind::Explore && slot.explored)
+        return 0;
     std::uint32_t const wanted = std::max<std::uint32_t>(objective.count, 1);
     std::int32_t const item = objective.poiIndex - POI_FIRST_ITEM;
-    if (objective.kind != ObjectiveKind::Item || item < 0 || item >= static_cast<std::int32_t>(QUEST_ITEMS))
+    if (objective.kind != ObjectiveKind::Item || item < 0 || item >= static_cast<std::int32_t>(slot.items.size()))
         return wanted;
     std::uint32_t const held = slot.items[static_cast<std::size_t>(item)];
     return held >= wanted ? 0 : wanted - held;
+}
+
+// Whether a use waits for its item, which the world must give first (QuestObjective::needs)
+inline bool Waits(QuestRecord const& quest, QuestObjective const& objective, QuestSlot const& slot)
+{
+    return std::any_of(quest.objectives.begin(), quest.objectives.end(), [&objective, &slot](QuestObjective const& item)
+                       { return NeedsSlot(objective, item.poiIndex) && LeftOf(item, slot) > 0; });
 }
 
 inline float SecondsOf(QuestObjective const& objective)
@@ -290,13 +304,15 @@ inline NeedKind KindOf(QuestExec::Work work)
         case QuestExec::Work::Object:
             return NeedKind::Object;
         case QuestExec::Work::Use:
+        case QuestExec::Work::Bring:  // the act that brings the source out
             return NeedKind::Use;
         case QuestExec::Work::Cast:
             return NeedKind::Cast;
         case QuestExec::Work::Explore:
             return NeedKind::Explore;
         case QuestExec::Work::Talk:
-        case QuestExec::Work::Beat:  // questing-4 QU25: the giver beaten down, its sources KillEntries' (eventUse.seek)
+        case QuestExec::Work::Beat:    // questing-4 QU25: the giver beaten down
+        case QuestExec::Work::Escort:  // WQC1: its scene guarded
             return NeedKind::Talk;
         default:
             return NeedKind::Other;
@@ -364,10 +380,32 @@ inline std::vector<NeedSource> SourcesOf(QuestIndex const& index, QuestRecord co
 {
     QuestObjective const& objective = QuestExec::ObjectiveAt(quest, at);
     std::vector<NeedSource> sources;
+    // What the act is done at, and the sources it brings out, which a look takes when they are in sight
+    if (QuestBring const& bring = objective.bring; bring.how != BringHow::None)
+    {
+        if (BringsAtTarget(bring.how))
+            for (std::uint32_t const entry : bring.entries)
+                AddSource(sources, bring.how == BringHow::Object ? FieldKind::Object : FieldKind::Creature, entry,
+                          1.0f);
+        for (std::uint32_t const entry : objective.seek)
+            AddSource(sources, FieldKind::Creature, entry, 1.0f);
+        for (std::uint32_t const entry : objective.seekObjects)
+            AddSource(sources, FieldKind::Object, entry, 1.0f);
+        return sources;
+    }
     switch (kind)
     {
-        case NeedKind::Kill:
         case NeedKind::Talk:
+            // WQC1: a credit another creature's talk gives; an event's beaten giver (questing-4 QU25)
+            if (objective.talk.creature)
+            {
+                AddSource(sources, FieldKind::Creature, objective.talk.creature, 1.0f);
+                for (std::uint32_t const entry : objective.act.foes)
+                    AddSource(sources, FieldKind::Creature, entry, 1.0f);
+                break;
+            }
+            [[fallthrough]];
+        case NeedKind::Kill:
             for (std::uint32_t const entry : QuestExec::KillEntries(objective))
                 AddSource(sources, FieldKind::Creature, entry, 1.0f);
             break;
@@ -376,7 +414,15 @@ inline std::vector<NeedSource> SourcesOf(QuestIndex const& index, QuestRecord co
             sources = ItemSources(index, objective.target, kind == NeedKind::Chest);
             break;
         case NeedKind::Object:
-            AddSource(sources, FieldKind::Object, objective.target, 1.0f);
+            if (objective.act.how == ActHow::Click)
+            {
+                for (std::uint32_t const entry : objective.act.entries)
+                    AddSource(sources, FieldKind::Object, entry, 1.0f);
+                for (std::uint32_t const entry : objective.act.foes)
+                    AddSource(sources, FieldKind::Creature, entry, 1.0f);
+            }
+            else
+                AddSource(sources, FieldKind::Object, objective.target, 1.0f);
             break;
         case NeedKind::Use:
         case NeedKind::Cast:
@@ -553,7 +599,7 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
     for (QuestSlot const& slot : log)
     {
         QuestRecord const* quest = slot.quest ? index.Find(slot.quest) : nullptr;
-        if (!quest || Take::Holds(givenUp, quest->id) || Take::IsRed(*quest, pricing.level))
+        if (!quest || Take::Holds(givenUp, quest->id) || Take::IsRed(*quest, pricing.level, pricing.craftQuest))
             continue;
         float const worth = QuestWorth(*quest, pricing, index);
         if (slot.state & QuestPlan::SLOT_COMPLETE)
@@ -584,7 +630,7 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
                 continue;
             QuestObjective const& objective = QuestExec::ObjectiveAt(*quest, at);
             std::uint32_t const left = Detail::LeftOf(objective, slot);
-            if (!left)
+            if (!left || Detail::Waits(*quest, objective, slot))
                 continue;
             NeedKind const kind = Detail::KindOf(QuestExec::WorkOf(objective, team));
             std::vector<NeedSource> sources = Detail::SourcesOf(index, *quest, at, kind);
@@ -608,8 +654,8 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
 // bot call it nowhere. `hasSkill(id)` says whether the bot has the skill an area needs (AreaUsable)
 template <typename HasSkill>
 std::uint32_t QuestsNear(QuestIndex const& index, std::span<QuestSlot const> log, std::uint8_t team, std::uint8_t level,
-                         std::uint32_t groupSize, std::span<std::uint32_t const> givenUp, Place const& place,
-                         float reach, HasSkill hasSkill)
+                         std::uint32_t craftQuest, std::uint32_t groupSize, std::span<std::uint32_t const> givenUp,
+                         Place const& place, float reach, HasSkill hasSkill)
 {
     auto const within = [&place, reach](std::uint32_t map, float x, float y)
     { return map == place.map && (x - place.x) * (x - place.x) + (y - place.y) * (y - place.y) <= reach * reach; };
@@ -617,7 +663,7 @@ std::uint32_t QuestsNear(QuestIndex const& index, std::span<QuestSlot const> log
     for (QuestSlot const& slot : log)
     {
         QuestRecord const* quest = slot.quest ? index.Find(slot.quest) : nullptr;
-        if (!quest || Take::Holds(givenUp, quest->id) || Take::IsRed(*quest, level))
+        if (!quest || Take::Holds(givenUp, quest->id) || Take::IsRed(*quest, level, craftQuest))
             continue;
         bool calls = false;
         if (slot.state & QuestPlan::SLOT_COMPLETE)
@@ -675,7 +721,7 @@ inline std::optional<Need> TakeNeed(QuestIndex const& index, QuestRecord const& 
         if ((mapId && place.mapId != *mapId) || !EnderUsable(place, team))
             continue;
         bool const abroad = race && (quest.abroadRaces & (1u << (race - 1)));
-        if (!FarTaste::TakesIn(place.zoneId, race, level, quest.classMask != 0, abroad))
+        if (!FarTaste::TakesIn(place.zoneId, race, level, quest.classMask != 0, abroad, quest.holidayRuns))
             outside.push_back(place.entry);
         else
             Detail::AddSource(need.sources, place.isObject ? FieldKind::Object : FieldKind::Creature, place.entry,

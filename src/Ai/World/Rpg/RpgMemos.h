@@ -13,9 +13,24 @@
 
 #include "Define.h"
 #include "ObjectGuid.h"
+#include "QuestGuardRules.h"
 #include "Timer.h"
 #include "TravelMgr.h"
 #include "WorldTravelTypes.h"
+
+// The scene of a quest's giver the bot guards (NewRpgQuestGuard.h); no quest: none runs
+struct QuestSceneMemo
+{
+    uint32 quest{0};
+    ObjectGuid giver;
+    std::vector<uint32> foes;  // the creatures to kill the giver brings out
+    WorldPosition end;         // where the quest ends, for a giver that follows the bot; none: at the giver
+    uint32 item{0};            // the item the quest was given with
+    Planner::QuestGuard::Run run;
+    float x{0.0f};  // where the giver stood at the last look
+    float y{0.0f};
+    uint32 rousedAt{0};
+};
 
 // The RPG actions' memos of the bot (PlayerbotAI::rpgMemos): the ghost's searches, the quest giver
 // talked to. A reset starts them fresh (StatusEnd::ResetOf); failed attempts are travel's record (BotTravel::Failures)
@@ -37,7 +52,15 @@ struct RpgMemos
     uint32 questGiverLastTry{0};
     // Givers skipped -> when: until their time ran out (QuestExec::GiverSkipped) or the next IDLE
     std::unordered_map<ObjectGuid, uint32> skippedQuestGivers;
+    // The last look for a giver or an ender to call (NewRpgQuestCall.cpp), and the last call: when, whom
+    uint32 callLookAt{0};
+    uint32 calledAt{0};
+    uint32 calledQuest{0};
+    bool callRefused{false};    // the last call was refused for good: no one is on the way
+    ObjectGuid calledAtObject;  // the object clicked, until the bot picked an option of its talk
     // END QUEST GIVER
+
+    QuestSceneMemo scene;
 };
 
 #endif

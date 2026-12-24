@@ -63,6 +63,8 @@ public:
 
     static ObjectGuid GetRandomBot();
     static void Init();
+    // Only because mod-ale (upstream) binds it: the factory puts no bot into a guild (the guild book does)
+    void InitGuild() {}
     void Refresh();
     void Randomize(bool incremental);
     static std::list<uint32> classQuestIds;
@@ -107,8 +109,9 @@ public:
     // spell, no level rule). setup (creation, first login, the fixture): the group is cleared and learns its premade's
     // cap link and glyphs in one activate/learn/activate-back cycle that ends with group 1 active; else (level-up) the
     // link is learned on into the inactive group (LearnCapLinkInto). Nothing for another bot, nothing while group 2 is
-    // the active one. False when not done
-    bool InitSecondTalentGroup(bool setup);
+    // the active one. The glyphs are InitGlyphs' (none for a bot that keeps its possessions, but for the fixture's).
+    // False when not done
+    bool InitSecondTalentGroup(bool setup, bool fixture = false);
     // The 0-based premade a random bot's talent group learns (LoadoutRules::GroupSpecNo); the pairing is stored when
     // missing (store) or only computed
     static uint32 GroupSpecNo(Player* bot, uint8 group, bool store);
@@ -135,7 +138,10 @@ public:
     void InitReagents();
     void InitConsumables();
     void InitPotions();
-    void InitGlyphs(bool increment = false);
+    // Free glyphs for the active group, into every slot (increment: the empty ones only). A bot that keeps its
+    // possessions gets the open slots and none (UpkeepKind::Glyph): it buys its glyphs. fixture: a test's bot gets them
+    // whatever it is
+    void InitGlyphs(bool increment = false, bool fixture = false);
     void InitFood();
     // One mount of each type the bot's level and riding skill allow that it has none of; returns the mounts learned
     uint32 InitMounts(char const* source = "factory_mount");
@@ -149,7 +155,6 @@ public:
     void InitKeyring();
     void InitReputation();
     void InitAttunementQuests();
-    void InitGuild();
 
 private:
     enum class ProfessionSpecializationSpell : uint32

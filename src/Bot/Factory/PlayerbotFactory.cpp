@@ -5,8 +5,12 @@
  */
 
 #include "PlayerbotFactory.h"
-#include "SpellHistory.h"
-#include "PlayerbotsDatabase.h"
+
+#include <array>
+#include <mutex>
+#include <unordered_set>
+#include <utility>
+
 #include "AccountMgr.h"
 #include "AiFactory.h"
 #include "AiObjectContext.h"
@@ -15,10 +19,12 @@
 #include "BotKind.h"
 #include "BotProfessionMgr.h"
 #include "ClassQuestCompletion.h"
-#include "EventLog.h"
-#include "EventLogFormat.h"
 #include "DBCStores.h"
 #include "DBCStructure.h"
+#include "DruidAiObjectContext.h"
+#include "EnchantPieces.h"
+#include "EventLog.h"
+#include "EventLogFormat.h"
 #include "GemReader.h"
 #include "GemRules.h"
 #include "GuildMgr.h"
@@ -39,19 +45,21 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
-#include "PlayerbotGuildMgr.h"
 #include "PlayerbotRepository.h"
 #include "PlayerbotSpellRepository.h"
 #include "Playerbots.h"
+#include "PlayerbotsDatabase.h"
 #include "Population.h"
 #include "QuestDef.h"
 #include "RandomItemMgr.h"
 #include "RandomPlayerbotFactory.h"
+#include "RandomPlayerbotMgr.h"
 #include "ReputationMgr.h"
 #include "SharedDefines.h"
-#include "StatsWeightCalculator.h"
+#include "SpellHistory.h"
 #include "SpellMgr.h"
 #include "StartingHistoryRules.h"
+#include "StatsWeightCalculator.h"
 #include "TalentEraRules.h"
 #include "ThreadCheck.h"
 #include "Trainer.h"
@@ -59,13 +67,6 @@
 #include "Upkeep.h"
 #include "World.h"
 #include "WorldLog.h"
-#include <array>
-#include <mutex>
-#include <unordered_set>
-#include <utility>
-
-#include <array>
-#include <utility>
 
 // The consumable kits a new bot gets and the cleanup list that takes them away again: the factory is the one place
 // that names stone, oil and poison ids (item-use WI19; every use reads the item use index)
@@ -88,7 +89,15 @@ enum RoguePoisonId
     DEADLY_POISON_VI = 22053,
     DEADLY_POISON_VII = 22054,
     DEADLY_POISON_VIII = 43232,
-    DEADLY_POISON_IX = 43233
+    DEADLY_POISON_IX = 43233,
+    CRIPPLING_POISON = 3775,
+    WOUND_POISON = 10918,
+    WOUND_POISON_II = 10920,
+    WOUND_POISON_III = 10921,
+    WOUND_POISON_IV = 10922,
+    WOUND_POISON_V = 22055,
+    WOUND_POISON_VI = 43234,
+    WOUND_POISON_VII = 43235
 };
 
 enum SharpeningStoneId
@@ -694,6 +703,8 @@ void PlayerbotFactory::Randomize(bool incremental)
         LOG_WARN("playerbots", "Randomize: not run for {}, an established persistent bot", bot->GetName());
         return;
     }
+    // What the factory gives is no deed of the bot: the record and the starters read the source
+    EventLog::SourceScope const handout("mgr_factory");
     Prepare();
     LOG_DEBUG("playerbots", "Resetting player...");
     PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Reset");
@@ -900,17 +911,6 @@ void PlayerbotFactory::Randomize(bool incremental)
     LOG_DEBUG("playerbots", "Initializing glyphs...");
     InitGlyphs();
     // bot->SaveToDB(false, false);
-
-    pmo = sPerfMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Guilds");
-    // bot->SaveToDB(false, false);
-    if (sPlayerbotAIConfig.RandomBotGuildCount > 0)
-    {
-        LOG_DEBUG("playerbots", "Initializing guilds...");
-        InitGuild();
-    }
-    // bot->SaveToDB(false, false);
-    if (pmo)
-        pmo->finish();
 
     // The level the arena team asks for is the eligibility's (the cap, GP17)
     pmo = sPerfMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Arenas");
@@ -1209,6 +1209,18 @@ void PlayerbotFactory::InitConsumables()
                 items.push_back({itemId, 20});
                 break;
             }
+            // against players (UseBuffsStrategy.cpp, BuffBot::slows)
+            for (uint32 itemId : {WOUND_POISON_VII, WOUND_POISON_VI, WOUND_POISON_V, WOUND_POISON_IV, WOUND_POISON_III,
+                                  WOUND_POISON_II, WOUND_POISON})
+                if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId))
+                    if (proto->RequiredLevel <= level)
+                    {
+                        items.push_back({itemId, 20});
+                        break;
+                    }
+            if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(CRIPPLING_POISON))
+                if (proto->RequiredLevel <= level)
+                    items.push_back({CRIPPLING_POISON, 20});
             break;
         }
         default:
@@ -1934,7 +1946,7 @@ void PlayerbotFactory::LearnCapLinkInto(Player* bot, uint8 group, uint32 specNo)
     }
 }
 
-bool PlayerbotFactory::InitSecondTalentGroup(bool setup)
+bool PlayerbotFactory::InitSecondTalentGroup(bool setup, bool fixture)
 {
     if (!sRandomPlayerbotMgr.IsRandomBot(bot))
         return false;
@@ -1954,11 +1966,12 @@ bool PlayerbotFactory::InitSecondTalentGroup(bool setup)
         return true;
     }
     // The core sets a glyph in the active group only and InitGlyphs reads the group's talents, so the setup is one
-    // cycle (the count is 2 here, never 1): group 2 cleared, its link (no fill-in beyond it), its glyphs, group 1 back
+    // cycle (the count is 2 here, never 1): group 2 cleared, its link (no fill-in beyond it), its glyphs when they are
+    // granted (economy EC62b: a persistent bot buys them), group 1 back
     bot->ActivateSpec(1);
     bot->resetTalents(true);
     LearnCapLink(bot, specNo);
-    InitGlyphs(false);
+    InitGlyphs(false, fixture);
     bot->ActivateSpec(0);
     LearnTalentSpellRanks();
     bot->SendTalentsInfoData(false);
@@ -1973,7 +1986,7 @@ uint32 PlayerbotFactory::SpecNoOfTree(Player* bot)
     /// @todo: fix cat druid hardcode
     if (cls == CLASS_DRUID && slot == DRUID_TAB_FERAL && bot->GetLevel() >= 20)
     {
-        bool isCat = !bot->HasAura(SPELL_DRUID_THICK_HIDE);
+        bool isCat = druid::PlaysCat(bot);
         if (!isCat && bot->GetLevel() == 20)
         {
             uint32 bearP = sPlayerbotAIConfig.RandomClassSpecProb[cls][1];
@@ -3152,11 +3165,11 @@ void PlayerbotFactory::InitBags(bool destroyOld)
         if (!CanEquipUnseenItem(slot, dest, newItemId))
             continue;
 
-        if (old_bag && destroyOld)
-            bot->DestroyItem(INVENTORY_SLOT_BAG_0, slot, true);
+        if (old_bag && !destroyOld)
+            continue;
 
         if (old_bag)
-            continue;
+            bot->DestroyItem(INVENTORY_SLOT_BAG_0, slot, true);
 
         bot->EquipNewItem(dest, newItemId, true);
         // if (newItem)
@@ -4529,8 +4542,8 @@ uint32 PlayerbotFactory::InitMounts(char const* source)
             fast = {35713, 35712, 35714};
             break;
         case RACE_BLOODELF:
-            slow = {33660, 35020, 35022, 35018};
-            fast = {35025, 35025, 35027};
+            slow = {34795, 35020, 35022, 35018};
+            fast = {33660, 35025, 35027};
             break;
         default:
             if (bot->GetTeamId() == TEAM_HORDE)
@@ -4910,18 +4923,54 @@ void PlayerbotFactory::CleanupConsumables() // remove old consumables as part of
             itemsToDelete.push_back(item);
     }
 
-    std::set<uint32> idsToDelete = {
-        BRILLIANT_MANA_OIL, SUPERIOR_MANA_OIL, LESSER_MANA_OIL, MINOR_MANA_OIL,
-        BRILLIANT_WIZARD_OIL, SUPERIOR_WIZARD_OIL, WIZARD_OIL, LESSER_WIZARD_OIL, MINOR_WIZARD_OIL,
-        ADAMANTITE_SHARPENING_STONE, FEL_SHARPENING_STONE, DENSE_SHARPENING_STONE, SOLID_SHARPENING_STONE,
-        HEAVY_SHARPENING_STONE, COARSE_SHARPENING_STONE, ROUGH_SHARPENING_STONE,
-        ADAMANTITE_WEIGHTSTONE, FEL_WEIGHTSTONE, DENSE_WEIGHTSTONE, SOLID_WEIGHTSTONE,
-        HEAVY_WEIGHTSTONE, COARSE_WEIGHTSTONE, ROUGH_WEIGHTSTONE,
-        INSTANT_POISON_IX, INSTANT_POISON_VIII, INSTANT_POISON_VII, INSTANT_POISON_VI, INSTANT_POISON_V,
-        INSTANT_POISON_IV, INSTANT_POISON_III, INSTANT_POISON_II, INSTANT_POISON,
-        DEADLY_POISON_IX, DEADLY_POISON_VIII, DEADLY_POISON_VII, DEADLY_POISON_VI, DEADLY_POISON_V,
-        DEADLY_POISON_IV, DEADLY_POISON_III, DEADLY_POISON_II, DEADLY_POISON
-    };
+    std::set<uint32> idsToDelete = {BRILLIANT_MANA_OIL,
+                                    SUPERIOR_MANA_OIL,
+                                    LESSER_MANA_OIL,
+                                    MINOR_MANA_OIL,
+                                    BRILLIANT_WIZARD_OIL,
+                                    SUPERIOR_WIZARD_OIL,
+                                    WIZARD_OIL,
+                                    LESSER_WIZARD_OIL,
+                                    MINOR_WIZARD_OIL,
+                                    ADAMANTITE_SHARPENING_STONE,
+                                    FEL_SHARPENING_STONE,
+                                    DENSE_SHARPENING_STONE,
+                                    SOLID_SHARPENING_STONE,
+                                    HEAVY_SHARPENING_STONE,
+                                    COARSE_SHARPENING_STONE,
+                                    ROUGH_SHARPENING_STONE,
+                                    ADAMANTITE_WEIGHTSTONE,
+                                    FEL_WEIGHTSTONE,
+                                    DENSE_WEIGHTSTONE,
+                                    SOLID_WEIGHTSTONE,
+                                    HEAVY_WEIGHTSTONE,
+                                    COARSE_WEIGHTSTONE,
+                                    ROUGH_WEIGHTSTONE,
+                                    INSTANT_POISON_IX,
+                                    INSTANT_POISON_VIII,
+                                    INSTANT_POISON_VII,
+                                    INSTANT_POISON_VI,
+                                    INSTANT_POISON_V,
+                                    INSTANT_POISON_IV,
+                                    INSTANT_POISON_III,
+                                    INSTANT_POISON_II,
+                                    INSTANT_POISON,
+                                    DEADLY_POISON_IX,
+                                    DEADLY_POISON_VIII,
+                                    DEADLY_POISON_VII,
+                                    DEADLY_POISON_VI,
+                                    DEADLY_POISON_V,
+                                    DEADLY_POISON_IV,
+                                    DEADLY_POISON_III,
+                                    DEADLY_POISON_II,
+                                    DEADLY_POISON,
+                                    WOUND_POISON_VII,
+                                    WOUND_POISON_VI,
+                                    WOUND_POISON_V,
+                                    WOUND_POISON_IV,
+                                    WOUND_POISON_III,
+                                    WOUND_POISON_II,
+                                    WOUND_POISON};
 
     for (Item* item : items)
     {
@@ -4936,9 +4985,12 @@ void PlayerbotFactory::CleanupConsumables() // remove old consumables as part of
         bot->DestroyItem(item->GetBagSlot(), item->GetSlot(), true);
 }
 
-void PlayerbotFactory::InitGlyphs(bool increment)
+void PlayerbotFactory::InitGlyphs(bool increment, bool fixture)
 {
     bot->InitGlyphsForLevel();
+    if (!fixture && !Upkeep::Granted(bot, UpkeepKind::Glyph))
+        return;
+
     if (!increment && botAI &&
         botAI->GetAiObjectContext()->GetValue<bool>("custom_glyphs")->Get())
         return;   // // Added for custom Glyphs - custom glyphs flag test
@@ -5138,7 +5190,7 @@ void PlayerbotFactory::InitGlyphs(bool increment)
     if (bot->getClass() == CLASS_DRUID)
     {
         // Cat PvE (spec index 3): If the bot is Feral spec, level 20 or higher, and does NOT have the Thick Hide talent
-        if (tab == DRUID_TAB_FERAL && bot->GetLevel() >= 20 && !bot->HasAura(SPELL_DRUID_THICK_HIDE))
+        if (tab == DRUID_TAB_FERAL && druid::PlaysCat(bot))
             tab = 3;
         // Balance PvP (spec index 4): If the bot has the Owlkin Frenzy talent
         else if (bot->HasAura(SPELL_OWLKIN_FRENZY))
@@ -5283,7 +5335,13 @@ void PlayerbotFactory::InitGlyphs(bool increment)
     bot->SendTalentsInfoData(false);
 }
 
-void PlayerbotFactory::CancelAuras() { bot->RemoveAllAuras(); }
+void PlayerbotFactory::CancelAuras()
+{
+    // Passive auras stay: a passive ability's aura is applied when it is learned, and an incremental pass keeps the
+    // spells, so the bot would know the ability without its aura until the next login
+    bot->RemoveOwnedAuras([](Aura const* aura) { return !aura->IsPassive(); });
+    bot->RemoveAppliedAuras([](AuraApplication const* app) { return !app->GetBase()->IsPassive(); });
+}
 
 void PlayerbotFactory::InitInventory()
 {
@@ -5403,42 +5461,6 @@ void PlayerbotFactory::InitInventoryEquip()
         if (StoreItem(itemId, 1) && count++ >= maxCount)
             break;
     }
-}
-
-void PlayerbotFactory::InitGuild()
-{
-    PLAYERBOT_CHECK_WORLD_THREAD("PlayerbotFactory::InitGuild");  // joins or makes a shared guild
-    if (bot->GetGuildId())
-    {
-        if (!bot->HasItemCount(5976, 1) && bot->GetLevel() > 9)
-            StoreItem(5976, 1);
-        return;
-    }
-
-    if (sPlayerbotAIConfig.DeleteRandomBotGuilds)
-        return;
-
-    std::string guildName = PlayerbotGuildMgr::instance().AssignToGuild(bot);
-    if (guildName.empty())
-        return;
-
-    Guild* guild = sGuildMgr->GetGuildByName(guildName);
-    if (!guild)
-    {
-        if (!PlayerbotGuildMgr::instance().CreateGuild(bot, guildName))
-            LOG_ERROR("playerbots","Failed to create guild {} for bot {}", guildName, bot->GetName());
-        return;
-    }
-    else
-    {
-        if (guild->AddMember(bot->GetGUID(),urand(GR_OFFICER, GR_INITIATE)))
-            PlayerbotGuildMgr::instance().OnGuildUpdate(guild);
-        else
-            LOG_ERROR("playerbots","Bot {} failed to join guild {}.", bot->GetName(), guildName);
-    }
-    // add guild tabard
-    if (bot->GetGuildId() && bot->GetLevel() > 9 && urand(0, 4) && !bot->HasItemCount(5976, 1))
-        StoreItem(5976, 1);
 }
 
 void PlayerbotFactory::InitImmersive()
@@ -5723,12 +5745,16 @@ void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
         if (!item || !item->GetOwner())
             continue;
 
-        if (item->GetTemplate() && item->GetTemplate()->Quality < ITEM_QUALITY_UNCOMMON)
+        // Class combat 2 KD4b: a death knight's weapon gets its rune, whatever its quality, and no other enchant
+        uint32 const rune = EnchantPieces::RuneOf(bot, slot);
+        if (!rune && item->GetTemplate() && item->GetTemplate()->Quality < ITEM_QUALITY_UNCOMMON)
             continue;
-        int32 bestEnchantId = -1;
+        int32 bestEnchantId = rune ? static_cast<int32>(EnchantPieces::PermanentEnchantOf(rune)) : -1;
         float bestScore = 0;
         for (uint32 const& enchantSpell : enchantSpellIdCache)
         {
+            if (rune)
+                break;
             SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(enchantSpell);
             if (!spellInfo)
                 continue;

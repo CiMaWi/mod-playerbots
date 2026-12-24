@@ -66,7 +66,6 @@ constexpr uint32 PATH_HOP_CAST_GAP_MS = 3000;         // no hop this soon after 
 constexpr uint32 PATH_EDGE_DIRECTIONS = 8;
 constexpr float PATH_WALK_MIN_YARDS = 1.5f;      // a shorter leg is not worth a walk
 constexpr uint32 PATH_MAP_DALARAN_SEWERS = 617;  // no hops while its waterfall is on
-constexpr uint32 PATH_MAP_RING_OF_VALOR = 618;   // no hops in its first Tactics.Pillar.RvIdleMs (the elevators)
 
 constexpr uint64 PATH_SEED_SALT = 0x3C6EF372FE94F82BULL;
 constexpr uint64 PATH_ANCHOR_SALT = 0xA54FF53A5F1D36F1ULL;
@@ -647,7 +646,7 @@ struct PathBotState
     uint32 LastShapeMs = 0;
 };
 
-// tactics selftest path (also the offline harness): the numbers by skill, the offset draws, wandering paths (bounded,
+// tests/tactics-selftest, suite path: the numbers by skill, the offset draws, wandering paths (bounded,
 // ends kept, refused points dropped, short paths straight, straightness by skill), curves, edges, hops, strafes,
 // timing and walking
 template <typename Check>

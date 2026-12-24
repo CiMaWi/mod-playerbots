@@ -281,6 +281,25 @@ struct UnderWay
     bool operator==(UnderWay const& other) const = default;
 };
 
+// The last use of an objective whose use brings something forth (WT35g, QuestExec::AwaitsBroughtForth): the wait for
+// what comes runs from it and from each later engagement for the same objective, never from another need's work
+struct ChainUse
+{
+    std::uint32_t quest{0};
+    std::uint32_t objective{0};
+    std::uint32_t at{0};  // getMSTime, 0: no use yet
+
+    constexpr bool Of(std::uint32_t ofQuest, std::uint32_t ofObjective) const
+    {
+        return at && quest == ofQuest && objective == ofObjective;
+    }
+    constexpr void Engaged(std::uint32_t ofQuest, std::uint32_t ofObjective, std::uint32_t now)
+    {
+        if (Of(ofQuest, ofObjective))
+            at = now;
+    }
+};
+
 // WQ19a: one open need of the bot's log as the executor counted it (QuestFields::Need): the quest, the objective
 // (QuestExec::ObjectiveAt's index, or the hand-in or take mark) and the credits left
 struct QuestOrderOpen
@@ -288,7 +307,7 @@ struct QuestOrderOpen
     std::uint32_t quest{0};
     std::uint32_t objective{ORDER_HAND_IN};
     std::uint32_t left{0};
-    std::uint8_t refusals{0};  // WQ33: refused stand points or walks at its targets (QuestFieldExec::RefuseNeed)
+    std::uint8_t refusals{0};  // WQ33: refused stand points or walks at its targets (QuestFieldExec::StandRefused)
     // Groups-guilds WS13b: another member's need the bot helps with (QuestFieldExec::OpenHelps): not in its log, so
     // its one credit left is never counted down
     bool help{false};
@@ -337,6 +356,7 @@ struct QuestOrderRun
     bool replaced{false};               // a newer order asks for the bot: the next tick ends this one
     std::uint8_t plans{0};              // QT13: ORDER_KEPT_FIRST, ORDER_KEPT_WORKING as plans kept it (MarkOrderKept)
     std::vector<QuestOrderOpen> open;   // the log's open needs at the last count
+    std::uint32_t fetchMark{0};         // those needs' fetches then (FetchMark)
     std::vector<QuestOrderSeek> seeks;  // what the looks seek, for those needs
     std::vector<QuestOrderMark> marks;  // per quest of the log: the credits are the rises of its progress
     std::uint32_t placeCredits{0};      // credits after the arrival

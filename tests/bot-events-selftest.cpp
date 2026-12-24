@@ -37,10 +37,11 @@ int main()
     // No event, no wake
     Check(!WakeFor(0, 200).any, "no event wakes nothing");
 
-    // A surprise waits one reaction time; with a foreseen event among them the bot looks at once
+    // The look at a surprise waits a human's shortest reaction; with a foreseen event among them the bot looks at once
     Wake const hit = WakeFor(Damage, 200);
     Check(hit.any && !hit.urgent && hit.inMs == 200, "damage: one reaction time, no urgency");
-    Check(WakeFor(Damage | AuraOn | EnemyCast | AllyHurt, 250).inMs == 250, "surprises together: one reaction time");
+    Check(WakeFor(Damage | AuraOn | EnemyCast | AllyHurt | AllyAura, 250).inMs == 250,
+          "surprises together: one reaction time");
     Check(WakeFor(Damage | CastEnd, 200).inMs == 0, "a surprise with the cast's end: at once");
     for (std::uint32_t const foreseen : {AuraOwn, AuraOff, AuraGone, Kill, Hit, CastEnd, MoveEnd, VictimGone, Packet})
         Check(WakeFor(foreseen, 300).inMs == 0 && !WakeFor(foreseen, 300).urgent,
@@ -120,12 +121,50 @@ int main()
     for (std::uint32_t health = 1000; health > 10; health -= 10)
         edges += CrossesHealthBand(health, 10, 1000) ? 1 : 0;
     Check(edges == 10, "a slow drain from full to 1 % crosses ten edges: full health and nine bands");
+    // The lines between them, where the rules' own lie
+    for (std::uint32_t const line : {95u, 85u, 65u, 45u, 25u, 5u})
+        Check(CrossesHealthLine(line * 1000, 1, 100000) && !CrossesHealthLine(line * 1000 + 4999, 4999, 100000),
+              "under a line of the heals: heard; down to it: not");
+    Check(!CrossesHealthLine(949, 90, 1000) && !CrossesHealthLine(1000, 10, 1000), "between two lines: nothing");
+    Check(!CrossesHealthLine(100, 100, 1000) && !CrossesHealthLine(0, 10, 1000) && !CrossesHealthLine(500, 0, 1000) &&
+              !CrossesHealthLine(500, 10, 0),
+          "lines: a killing blow (the band's), no hit, no unit");
 
     // Energy: 10 a second; the wait is the missing energy's time plus a margin
     Check(PowerWaitMs(45, 45, 10.0f) == 0 && PowerWaitMs(60, 45, 10.0f) == 0, "the energy is there: no wait");
     Check(PowerWaitMs(35, 45, 10.0f) == 1000 + TIMER_MIN_MS, "10 energy short: 1 s and the margin");
     Check(PowerWaitMs(35, 45, 20.0f) == 500 + TIMER_MIN_MS, "at twice the rate: half");
     Check(PowerWaitMs(35, 45, 0.0f) == 0, "no regeneration: no timer");
+
+    // Where the victim is: into the melee reach, out of the front there, and each step of range either way, once
+    {
+        VictimPlace const far{false, true, 31.0f};
+        Check(PlaceChanged(far, {false, true, 29.9f}) && PlaceChanged({false, true, 29.0f}, {false, true, 31.0f}),
+              "a step of range, nearer or farther");
+        Check(!PlaceChanged(far, {false, true, 30.1f}) && !PlaceChanged({false, true, 30.2f}, {false, true, 29.8f}),
+              "within a step, or a wobble at its edge: nothing");
+        Check(!PlaceChanged({false, true, 60.0f}, {false, true, 46.0f}), "beyond every spell: nothing");
+        Check(PlaceChanged({false, true, 60.0f}, {false, true, 44.0f}), "into the longest range");
+        Check(PlaceChanged({false, true, 4.0f}, {true, true, 3.9f}) &&
+                  !PlaceChanged({true, true, 4.0f}, {false, true, 4.1f}),
+              "into the melee reach, not out of it");
+        Check(PlaceChanged({true, true, 1.0f}, {true, false, 1.0f}) &&
+                  !PlaceChanged({true, false, 1.0f}, {true, false, 1.0f}) &&
+                  !PlaceChanged({true, false, 1.0f}, {true, true, 1.0f}),
+              "out of the front in melee, once");
+        int seen = 0;
+        VictimPlace was{false, true, 44.0f};
+        for (float yards = 44.0f; yards > 0.0f; yards -= 0.07f)
+        {
+            VictimPlace is{yards < 4.0f, true, yards};
+            if (PlaceChanged(was, is))
+                ++seen;
+            else
+                is.yards = was.yards;
+            was = is;
+        }
+        Check(seen == 9, "a run from 44 yards to the victim: eight steps and the melee reach");
+    }
 
     // The chain: a fresh action that took no time goes on, up to the last pass
     Check(ChainGoesOn(1, true, false), "a fresh step that took no time: on");
@@ -189,7 +228,7 @@ int main()
         {
             // Every bit is counted once: the kinds of all bits together are every kind, in order
             std::vector<std::uint32_t> const all = EmptyEventKinds(BotEvents::KindEnd - 1);
-            bool every = all.size() == 18;
+            bool every = all.size() == 22;
             for (std::uint32_t i = 0; i < all.size(); ++i)
                 every = every && all[i] == (1u << i);
             Check(every, "empty event: all bits, each once");

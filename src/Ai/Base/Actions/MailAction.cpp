@@ -5,11 +5,15 @@
  */
 
 #include "MailAction.h"
+
+#include <mutex>
+
 #include "ChatHelper.h"
 #include "Event.h"
 #include "Mail.h"
-#include "MailVisit.h"
+#include "MailPackets.h"
 #include "Playerbots.h"
+#include "Timer.h"
 
 std::map<std::string, MailProcessor*> MailAction::processors;
 
@@ -26,7 +30,7 @@ public:
     bool Process(uint32 index, Mail* mail, PlayerbotAI* botAI) override
     {
         Player* bot = botAI->GetBot();
-        time_t cur_time = time(nullptr);
+        time_t cur_time = GetEpochTime().count();
         uint32 days = (cur_time - mail->deliver_time) / 3600 / 24;
 
         std::ostringstream out;
@@ -96,27 +100,20 @@ public:
             botAI->TellMaster(out.str());
 
             BankMail::QueueTakeMoney(bot, mailbox, mail->messageID);
-            RemoveMail(bot, mail->messageID, mailbox);
         }
-        else if (!mail->items.empty())
+
+        // No delete after the takes: they run later on the world thread and can be refused (no room, a unique item),
+        // and a deleted mail takes what is left in it along
+        for (MailItemInfo const& info : mail->items)
         {
-            std::vector<uint32> guids;
-            for (MailItemInfoVec::iterator i = mail->items.begin(); i != mail->items.end(); ++i)
-                if (sObjectMgr->GetItemTemplate(i->item_template))
-                    guids.push_back(i->item_guid);
+            Item* const item = bot->GetMItem(info.item_guid);
+            if (!item)
+                continue;
 
-            for (std::vector<uint32>::iterator i = guids.begin(); i != guids.end(); ++i)
-            {
-                Item* item = bot->GetMItem(*i);
-
-                std::ostringstream out;
-                out << mail->subject << ", " << ChatHelper::FormatItem(item->GetTemplate()) << "|cff00ff00 processed";
-
-                BankMail::QueueTakeItem(bot, mailbox, mail->messageID, *i);
-                botAI->TellMaster(out.str());
-            }
-
-            RemoveMail(bot, mail->messageID, mailbox);
+            std::ostringstream out;
+            out << mail->subject << ", " << ChatHelper::FormatItem(item->GetTemplate()) << "|cff00ff00 processed";
+            BankMail::QueueTakeItem(bot, mailbox, mail->messageID, info.item_guid);
+            botAI->TellMaster(out.str());
         }
 
         return true;
@@ -209,14 +206,9 @@ std::map<uint32, Mail*> filterList(std::vector<Mail*> src, std::string const fil
         if (ss.size() > 1 && !ss[1].empty())
             to = atoi(ss[1].c_str()) - 1;
 
-        if (from < 0)
-            from = 0;
-
-        if (from > static_cast<int32>(src.size()) - 1)
-            from = static_cast<int32>(src.size()) - 1;
-
-        if (to < 0)
-            to = 0;
+        // A word or a number outside the list names no mail
+        if (from < 0 || to < 0)
+            return result;
 
         if (to > static_cast<int32>(src.size()) - 1)
             to = static_cast<int32>(src.size()) - 1;
@@ -232,11 +224,8 @@ std::map<uint32, Mail*> filterList(std::vector<Mail*> src, std::string const fil
     {
         int32 idx = atoi(i->c_str()) - 1;
 
-        if (idx < 0)
-            idx = 0;
-
-        if (idx > static_cast<int32>(src.size()) - 1)
-            idx = static_cast<int32>(src.size()) - 1;
+        if (idx < 0 || idx >= static_cast<int32>(src.size()))
+            continue;
 
         result[static_cast<uint32>(idx)] = src[idx];
     }
@@ -256,13 +245,16 @@ bool MailAction::Execute(Event event)
         return false;
     }
 
-    if (processors.empty())
-    {
-        processors["?"] = &TellMailProcessor::instance;
-        processors["take"] = &TakeMailProcessor::instance;
-        processors["delete"] = &DeleteMailProcessor::instance;
-        processors["read"] = &ReadMailProcessor::instance;
-    }
+    // Filled once and then only read: bots on several map threads can run this at the same time
+    static std::once_flag processorsOnce;
+    std::call_once(processorsOnce,
+                   []()
+                   {
+                       processors["?"] = &TellMailProcessor::instance;
+                       processors["take"] = &TakeMailProcessor::instance;
+                       processors["delete"] = &DeleteMailProcessor::instance;
+                       processors["read"] = &ReadMailProcessor::instance;
+                   });
 
     std::string const text = event.getParam();
     if (text.empty())
@@ -276,8 +268,8 @@ bool MailAction::Execute(Event event)
     std::string const action = ss[0];
     std::string const filter = ss.size() > 1 ? ss[1] : "";
 
-    MailProcessor* processor = processors[action];
-    if (!processor)
+    auto const found = processors.find(action);
+    if (found == processors.end())
     {
         std::ostringstream out;
         out << action << ": I don't know how to do that";
@@ -285,11 +277,12 @@ bool MailAction::Execute(Event event)
         return false;
     }
 
+    MailProcessor* const processor = found->second;
     if (!processor->Before(botAI))
         return false;
 
     std::vector<Mail*> mailList;
-    time_t cur_time = time(nullptr);
+    time_t cur_time = GetEpochTime().count();
     for (PlayerMails::const_iterator itr = bot->GetMails().begin(); itr != bot->GetMails().end(); ++itr)
     {
         if ((*itr)->state == MAIL_STATE_DELETED || cur_time < (*itr)->deliver_time)

@@ -125,6 +125,7 @@ struct UpkeepItemFacts
     std::uint32_t requiredFactionRank{0};
     std::uint32_t ammoDamage{0};  // projectiles: AmmoDamageOf, as ItemUsageValue compares ammo
     bool tool{false};             // a profession tool (ProfessionRules::TOOLS, set by the gather): UpkeepStock::Tool
+    bool recipe{false};           // of the tools, a profession's recipe item (class recipe, WR14b)
     bool restores{true};          // a food or drink restores health or mana (ItemUse::Restores, NE8a): a wine does not
 };
 
@@ -371,6 +372,7 @@ struct VendorOffer
     std::uint8_t diet{0};           // pet food: its diet bit
     std::uint8_t subClass{0};       // the item's subclass (ammo: arrow 2, bullet 3)
     std::uint32_t damage{0};        // ammo: UpkeepItemFacts::ammoDamage
+    bool recipe{false};             // a recipe item (UpkeepItemFacts::recipe): its standing is asked, not refused
     bool limited{false};            // the vendor restocks it (maxcount); stock is not tracked here
 
     // Payable in gold alone; the needs rules price only these (UpkeepNeedRules.h)
@@ -840,6 +842,7 @@ private:
                 offer.diet = DietBit(item.foodType);
                 offer.subClass = static_cast<std::uint8_t>(item.subClass);
                 offer.damage = item.ammoDamage;
+                offer.recipe = item.recipe;
                 offer.limited = sold.maxCount != 0;
                 offer.extendedCost = sold.extendedCost;
                 offers[kind].push_back(offer);

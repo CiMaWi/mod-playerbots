@@ -24,6 +24,7 @@
 #include "PlayerbotTextMgr.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
+#include "QuestLogWalk.h"
 #include "RandomPlayerbotMgr.h"
 #include "StarterMgr.h"
 #include "ThreadCheck.h"
@@ -39,6 +40,22 @@ bool PersonInviteOpen(Player* bot, Player* inviter)
     bool const sameGuild = bot->GetGuildId() && bot->GetGuildId() == inviter->GetGuildId();
     return CompanyRules::PersonInviteOpen(sPlayerbotAIConfig.GroupInvitationPermission, bot->InBattlegroundQueue(),
                                           sameGuild);
+}
+
+// The group rules of WorldSession::HandleGroupInviteOpcode, which answers an invitee in a group before it asks them
+bool CanInviteNow(Player* inviter)
+{
+    Group* group = inviter->GetGroup();
+    if (group && group->isBFGroup())
+        return false;
+    if (group && group->isBGGroup())
+        group = inviter->GetOriginalGroup();
+    if (!group)
+        group = inviter->GetGroupInvite();
+    if (!group)
+        return true;
+    bool const mayInvite = group->IsLeader(inviter->GetGUID()) || group->IsAssistant(inviter->GetGUID());
+    return mayInvite && !group->IsFull();
 }
 }  // namespace
 
@@ -81,14 +98,17 @@ void AcceptInvitationAction::NotePersonInvite(Player* inviter, bool grouped)
     else
     {
         note.botSeats = CompanyRules::BotSeats(GroupPurposeMgr::RosterOf(group));
+        // map-chunks-2 MD13: a member out of the bot's reach by its class only
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
             if (Player* member = ref->GetSource())
-                note.party.push_back(DungeonAsk::SeatOf(member));
+                note.party.push_back(DungeonAsk::SeatSeenBy(member, bot));
     }
-    for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
-        if (uint32 const quest = inviter->GetQuestSlotQuestId(slot))
-            if (inviter->GetQuestStatus(quest) == QUEST_STATUS_INCOMPLETE)
-                note.quests.push_back(quest);
+    ForEachLogQuest(inviter,
+                    [&](uint16 /*slot*/, uint32 quest)
+                    {
+                        if (inviter->GetQuestStatus(quest) == QUEST_STATUS_INCOMPLETE)
+                            note.quests.push_back(quest);
+                    });
     PersonInvites::Instance().Put(bot->GetGUID().GetCounter(), std::move(note));
     botAI->planner.AskPlan(Planner::ASK_OTHER);
 }
@@ -100,7 +120,7 @@ bool AcceptInvitationAction::NoteGroupedInvite(std::string const& inviterName)
     Group* group = bot->GetGroup();
     if (!inviter || !group || group->IsMember(inviter->GetGUID()) || !sRandomPlayerbotMgr.IsRandomBot(bot) ||
         !IsPersonPlayer(inviter) || botAI->IsOpposing(inviter) || bot->InBattleground() || group->isRaidGroup() ||
-        !PersonInviteOpen(bot, inviter))
+        !PersonInviteOpen(bot, inviter) || !CanInviteNow(inviter))
         return false;
     // A group of bots only: a person's company or another person's group holds the bot
     if (CompanyRules::Holds(GroupPurposeMgr::RosterOf(group), CompanyRules::Who::Person))
@@ -122,7 +142,7 @@ bool AcceptInvitationAction::AnswerPerson(PlayerbotAI* botAI, ObjectGuid inviter
     if (take && grouped)
     {
         // WS.77: the take owns the leave; the row while it is still a member, then the person's invite again
-        if (Group* group = bot->GetGroup(); group && !group->IsMember(inviterGuid))
+        if (Group* group = bot->GetGroup(); group && !group->IsMember(inviterGuid) && CanInviteNow(inviter))
         {
             EventLog::Emit(bot, EventLog::EventType::GroupLeave, "offer", group->GetGUID().GetCounter());
             group->RemoveMember(bot->GetGUID());
@@ -195,6 +215,10 @@ bool AcceptInvitationAction::Accept()
 
     if (!bot->GetGroup() || !bot->GetGroup()->IsMember(inviter->GetGUID()))
         return false;
+
+    // The conversation's yes is the invitation's answer: no held note is left to be declined `busy` at its bound
+    if (answered)
+        PersonInvites::Instance().Take(bot->GetGUID().GetCounter());
 
     // A bot's invite to a group with a live purpose (groups and guilds WS1a): no master from a bot, no follow, no
     // summon; the member keeps its own engines and planner and travels by itself

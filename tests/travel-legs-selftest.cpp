@@ -268,6 +268,36 @@ void CheckFreeWalk()
           "freewalk: none on the portal leg after it");
 }
 
+// World PvP WP67a: the waypoints a walk leaves out for a player it keeps away from count as reached, from the one in
+// hand on, and never the leg's last one
+void CheckGoneRound()
+{
+    auto const onWalk = [](std::uint32_t next)
+    {
+        Trip trip = StartedTrip({MakeLeg(LegType::Walk, NODES[0], NODES[2], {0, 1, 2}, 30.0f)});
+        trip.waypoints.clear();
+        for (float x : {0.0f, 100.0f, 200.0f, 300.0f, 400.0f})
+            trip.waypoints.push_back({{0, x, 0.0f, 0.0f}, TravelLegs::NO_NODE});
+        trip.next = next;
+        return trip;
+    };
+    auto const upTo = [](float yards) { return [yards](Point const& at) { return at.x <= yards; }; };
+    Trip trip = onWalk(1);
+    Check(TravelLegs::PassGoneRound(trip, 0, upTo(0.0f)) == 0 && trip.next == 1, "gone round: none, and none passed");
+    Check(TravelLegs::PassGoneRound(trip, 0, upTo(250.0f)) == 2 && trip.next == 3, "gone round: those named, in a row");
+    trip = onWalk(1);
+    TravelLegs::PassGoneRound(trip, 0, [](Point const& at) { return at.x == 300.0f; });
+    Check(trip.next == 1, "gone round: the one in hand is not, so it is walked to first");
+    Check(TravelLegs::PassGoneRound(trip, 0, upTo(1000.0f)) == 3 && trip.next == 4,
+          "gone round: the leg's last waypoint stays");
+    trip = onWalk(1);
+    Check(!TravelLegs::PassGoneRound(trip, 1, upTo(1000.0f)), "gone round: nothing on another map");
+    Trip portal = StartedTrip({MakeLeg(LegType::Portal, NODES[2], NODES[3], {2, 3}, 3.0f)});
+    Check(!TravelLegs::PassGoneRound(portal, 0, upTo(1e6f)), "gone round: walk legs only");
+    Trip done;
+    Check(!TravelLegs::PassGoneRound(done, 0, upTo(1e6f)), "gone round: no leg, nothing");
+}
+
 void CheckTimeouts()
 {
     // Walk: estimate x 3 + 60 s; completion by position wins over the timeout
@@ -826,6 +856,17 @@ void CheckPredicates()
     Check(Go(teleportThenWalk, At(landing, 12000), NodeAt).act == Act::Walk && teleportThenWalk.legIdx == 1,
           "teleport: the walk after it starts at its landing");
 
+    // KD4a: a spell that opens a gate. No gate and ready: cast; under way: wait; the gate stands while the spell
+    // cools: use it, not the cooldown's wait; the gate gone and the spell cooling: wait
+    using TravelLegs::NextTeleportStep;
+    using TravelLegs::TeleportStep;
+    Check(NextTeleportStep(false, false, true) == TeleportStep::Cast, "gate: none, the spell ready: cast");
+    Check(NextTeleportStep(true, false, false) == TeleportStep::Wait, "gate: the cast is waited for");
+    Check(NextTeleportStep(true, true, true) == TeleportStep::Wait, "gate: no click during a cast");
+    Check(NextTeleportStep(false, true, false) == TeleportStep::UseGate, "gate: used while the spell cools");
+    Check(NextTeleportStep(false, true, true) == TeleportStep::UseGate, "gate: used before a second cast");
+    Check(NextTeleportStep(false, false, false) == TeleportStep::Wait, "gate: none, the spell cooling: wait");
+
     // The refusal word: the first unmet need names it; all met, the core's check refused
     TravelLegs::TeleportState need;
     Check(std::string(TravelLegs::TeleportRefusalWord(need)) == "cast_failed",
@@ -1233,6 +1274,48 @@ void CheckFlyLegMountOwner()
               tryOnce(settle, MountRules::Facts{}, true, 2000) == FlyTry::Cast && settle.mountTries == 1 &&
               *settle.mountWhy == 0,
           "fly owner: a moving or sitting bot settles first (uncounted), then a free bot casts (a real try)");
+}
+
+// A mount cast that fails is noticed (consolidation 3 CN8e): the next mount is asked, and after a try without a cast
+// the next one waits
+void CheckMountTries()
+{
+    using namespace MountRules;
+    std::vector<std::size_t> asked;
+    auto const refuse = [&asked](std::initializer_list<std::size_t> refused)
+    {
+        asked.clear();
+        return [&asked, bad = std::vector<std::size_t>(refused)](std::size_t at)
+        {
+            asked.push_back(at);
+            return std::find(bad.begin(), bad.end(), at) == bad.end();
+        };
+    };
+    Check(CastInTurn(3, 1, refuse({1})) == 2 && asked == std::vector<std::size_t>{1, 2},
+          "mount: a refused preferred mount asks the next one");
+    Check(CastInTurn(3, 2, refuse({2})) == 0 && asked == std::vector<std::size_t>{2, 0},
+          "mount: the turn goes on at the first after the last");
+    Check(CastInTurn(3, 1, refuse({0, 1, 2})) == 3 && asked.size() == 3, "mount: each is asked once, then none");
+    Check(CastInTurn(0, 0, refuse({})) == 0 && asked.empty(), "mount: no mount, no try");
+
+    Check(RetryDue(0, 5), "mount: the first try is due");
+    Check(!RetryDue(1000, 1000 + RETRY_MS - 1) && RetryDue(1000, 1000 + RETRY_MS),
+          "mount: a second try within 30 s of a failure is refused");
+    Check(RetryDue(0xFFFFFF00u, RETRY_MS), "mount: the wait holds over the clock's wrap");
+    Check(MountRules::Failed(TryFacts{}), "mount: a standing bot whose casts all fail waits");
+    TryFacts sits;
+    sits.stands = false;
+    TryFacts cools;
+    cools.cooling = true;
+    TryFacts rides;
+    rides.rides = true;
+    Check(!MountRules::Failed(sits) && !MountRules::Failed(cools) && !MountRules::Failed(rides),
+          "mount: a try from a seat, in the global cooldown or on the move is asked again at once");
+    Check(HoldLeftMs(1000, 1500.0f, 1400) == 1100 && HoldLeftMs(1000, 1500.0f, 2500) == 0 &&
+              HoldLeftMs(1000, 0.0f, 1000) == 0 && HoldLeftMs(0xFFFFFF00u, 1000.0f, 0x100) == 488,
+          "mount: what is left of a stronger move's hold, over the clock's wrap too");
+    Check(HoldMs(0) == 0 && HoldMs(1500) == 2000 && HoldMs(60000) == HOLD_MAX_MS,
+          "mount: the bot's moves wait for the cast and a margin, never long, not for an instant form");
 }
 
 // An indoor landing (WU11b, Golyn at Garadar's inn): checked once near the end, the landing moves to the outdoor
@@ -1818,6 +1901,24 @@ void CheckInTheAir()
     Check(!TravelLegs::InTheAir(10.0f, 12.0f), "in the air: not under a floor (a sample above the bot)");
     Check(TravelLegs::InTheAir(500.0f, -200000.0f), "in the air: no floor found (INVALID_HEIGHT), the flag decides");
     Check(TravelLegs::InTheAir(500.0f, -100000.0f), "in the air: no vmap floor (VMAP_INVALID_HEIGHT_VALUE)");
+}
+
+// A bot on its own flying mount rides on the ground without the flying flag and carries it from the takeoff on
+void CheckFlyFlag()
+{
+    using TravelLegs::FlyFlag;
+    using TravelLegs::FlyFlagOf;
+    Check(FlyFlagOf(false, false, false, 90.2f, 90.0f) == FlyFlag::Keep, "fly flag: none for a walk's first step");
+    Check(FlyFlagOf(false, false, true, 90.2f, 90.0f) == FlyFlag::Keep, "fly flag: none while it rides on");
+    Check(FlyFlagOf(false, true, false, 90.2f, 90.0f) == FlyFlag::Set, "fly flag: the order into the air sets it");
+    Check(FlyFlagOf(true, true, true, 90.2f, 90.0f) == FlyFlag::Keep, "fly flag: the order repeated changes nothing");
+    Check(FlyFlagOf(true, false, true, 90.5f, 90.0f) == FlyFlag::Keep,
+          "fly flag: another move in the takeoff's first yard leaves it");
+    Check(FlyFlagOf(true, false, false, 126.0f, 90.0f) == FlyFlag::Keep, "fly flag: stays in the air");
+    Check(FlyFlagOf(false, false, false, 126.0f, 90.0f) == FlyFlag::Set, "fly flag: an aura that came in the air");
+    Check(FlyFlagOf(false, false, false, 126.0f, -200000.0f) == FlyFlag::Set, "fly flag: no floor found is the air");
+    Check(FlyFlagOf(true, false, false, 90.2f, 90.0f) == FlyFlag::Clear, "fly flag: the first move after the landing");
+    Check(FlyFlagOf(true, false, false, 93.0f, 90.0f) == FlyFlag::Keep, "fly flag: not 3 yd over the floor");
 }
 
 // WUL11: a fighting flyer in the air flies down to the floor (Mongi hovered 277 s 12 yd up and died); on the ground the
@@ -5154,6 +5255,7 @@ int main()
 {
     CheckFullRoute();
     CheckFreeWalk();
+    CheckGoneRound();
     CheckTimeouts();
     CheckProbedLimit();
     CheckStuckAndReplans();
@@ -5176,9 +5278,11 @@ int main()
     CheckStartRows();
     CheckFlyLeg();
     CheckFlyLegMountOwner();
+    CheckMountTries();
     CheckLanding();
     CheckPlaces();
     CheckInTheAir();
+    CheckFlyFlag();
     CheckFightStep();
     CheckCombatLanding();
     CheckBodyZ();

@@ -7,11 +7,11 @@
 #include "Trigger.h"
 
 #include "AiObjectContext.h"
-#include "BotTactics.h"
 #include "Event.h"
-#include "NaturalReaction.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "ReactionKeys.h"
+#include "Timer.h"
 
 Trigger::Trigger(PlayerbotAI* botAI, std::string const name, int32 checkInterval)
     : AiNamedObject(botAI, name),
@@ -45,11 +45,11 @@ uint32 Trigger::CheckIntervalMs()
     if (checkInterval < 2)
         return 0;
 
-    // A reaction trigger checks at the natural cadence's faster interval while it runs (the bool first: O(1)); the
-    // cadence's CheckMs is at least 20, so this is never 0
-    return ReactionCheckIntervalMs(uint32(checkInterval),
-                                   botAI->GetTactics().IsNaturalCadenceActive() && IsReactionTrigger(),
-                                   sPlayerbotAIConfig.NaturalCadence.CheckMs);
+    // The answer to an aura the bot saw is due, or a friend has a new one: asked now
+    if (IsReactionTrigger())
+        return ReactionKeys::LookAtAuras(botAI, getMSTime()) ? 0 : ReactionKeys::AuraIntervalMs(botAI, checkInterval);
+
+    return uint32(checkInterval);
 }
 
 bool Trigger::needCheck(uint32 now)

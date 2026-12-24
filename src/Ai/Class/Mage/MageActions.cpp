@@ -9,11 +9,25 @@
 #include "NaturalTurn.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
 #include "SpellMgr.h"
+#include "SurvivalPick.h"
+#include "Timer.h"
 #include "UseItemAction.h"
 #include <cmath>
+
+bool CastManaShieldAction::isUseful()
+{
+    return !Survival::KeepsManaForIceBlock(bot) && CastBuffSpellAction::isUseful();
+}
+
+bool DropManaShieldAction::Execute(Event /*event*/)
+{
+    botAI->RemoveAura("mana shield");
+    return true;
+}
 
 std::vector<NextAction> CastMoltenArmorAction::getAlternatives()
 {
@@ -90,6 +104,21 @@ bool CastConeOfColdAction::isUseful()
     return facingTarget && targetClose;
 }
 
+// KC.49: the radius is the first effect's, read from the rank the bot knows (the area row counts the pack)
+bool CastArcaneExplosionAction::isUseful()
+{
+    if (!CastSpellAction::isUseful())
+        return false;
+
+    Unit* target = GetTarget();
+    uint32 const spellId = AI_VALUE2(uint32, "spell id", getSpell());
+    SpellInfo const* info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    if (!target || !info || !info->Effects[EFFECT_0].HasRadius())
+        return false;
+
+    return bot->IsWithinDistInMap(target, info->Effects[EFFECT_0].CalcRadius(bot));
+}
+
 bool CastDragonsBreathAction::isUseful()
 {
     Unit* target = AI_VALUE(Unit*, "current target");
@@ -126,7 +155,7 @@ Unit* CastFocusMagicOnPartyAction::GetTarget()
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (!member || member == bot || !member->IsAlive() || member->GetMap() != bot->GetMap() ||
+        if (!member || member == bot || !member->IsAlive() || !ReachRule::InReach(bot, member) ||
             bot->GetDistance(member) > sPlayerbotAIConfig.SpellDistance || member->HasAura(54646))  // Focus Magic
         {
             continue;
@@ -164,7 +193,10 @@ bool CastBlinkBackAction::Execute(Event event)
     // G2a: where the bot turns naturally it turns its back on the target first and blinks once the flick is over (the
     // check counts as acted), else the instant write as before
     if (!NaturalTurnForCast(botAI, target, static_cast<float>(M_PI)))
+    {
+        botAI->LookAgainIn(sPlayerbotAIConfig.NaturalFacing.CastRetryMs);
         return true;
+    }
 
     return CastSpellAction::Execute(event);
 }
@@ -198,7 +230,7 @@ bool CastConjureConsumableAction::Execute(Event /*event*/)
     if (!spellId || !botAI->CastSpell(spellId, bot))
         return false;
 
-    context->GetValue<time_t>("last spell cast time", spell)->Set(time(nullptr));
+    context->GetValue<time_t>("last spell cast time", spell)->Set(GetEpochTime().count());
     return true;
 }
 

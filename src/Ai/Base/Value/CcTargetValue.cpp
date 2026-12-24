@@ -16,6 +16,7 @@
 #include "CombatTarget.h"
 #include "CombatTrace.h"
 #include "ControlRules.h"
+#include "FightListValue.h"
 #include "GameTime.h"
 #include "Group.h"
 #include "GroupClaimsBot.h"
@@ -27,6 +28,7 @@
 #include "ServerFacade.h"
 #include "SharedDefines.h"
 #include "SnareTargetValue.h"
+#include "Spell.h"
 #include "SpellAuraDefines.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -74,6 +76,29 @@ bool CastTest(PlayerbotAI* botAI, uint32 spellId, Unit* unit, CombatTally::CastR
     refusal = botAI->castRefusal;
     botAI->castRefusal = saved;
     return castOk;
+}
+
+// KC32: the unit stands within the tool's range as the core's cast tests it (Spell::CheckRange, strict); a tool
+// cast at the bot itself (a cone or a circle round it) reaches as far as its widest effect, as the core's area
+// search measures it. The minimum range is the cast test's
+bool InToolRange(Player* bot, SpellInfo const* tool, Unit* unit)
+{
+    float const range = tool->GetMaxRange(false, bot);
+    if (range <= 0.0f)
+    {
+        float radius = 0.0f;
+        for (SpellEffectInfo const& effect : tool->Effects)
+            if (effect.IsEffect() && effect.HasRadius())
+                radius = std::max(radius, effect.CalcRadius(bot));
+        if (radius <= 0.0f)
+            return true;
+        radius += bot->GetLeewayBonusRadius() + (unit->IsControlledByPlayer() ? 0.0f : unit->GetCombatReach());
+        return bot->GetExactDist(unit) <= radius;
+    }
+    if (tool->RangeEntry->Flags != SPELL_RANGE_MELEE)
+        return bot->IsWithinCombatRange(unit, range);
+    float const bonus = bot->GetLeewayBonusRange(unit) > 0.0f ? MIN_MELEE_REACH : 2.0f * MIN_MELEE_REACH;
+    return bot->IsWithinMeleeRange(unit, std::max(range - bonus, 0.0f));
 }
 }  // namespace
 
@@ -230,6 +255,20 @@ private:
         if (!in.castOk)
             return ControlRules::HoldDue(in);
 
+        // The cast test passes a unit that looks away; the core refuses Gouge at it
+        bool const needsFace = tool->HasAttribute(SPELL_ATTR0_CU_REQ_TARGET_FACING_CASTER);
+        in.castOk = !needsFace || unit->HasInArc(static_cast<float>(M_PI), bot);
+        if (!in.castOk)
+            return ControlRules::HoldDue(in);
+
+        // Nobody walks to the unit for a hold
+        in.inRange = trapReach > 0.0f || InToolRange(bot, tool, unit);
+        if (!in.inRange)
+        {
+            refusal = CombatTally::CastRefusal::Range;
+            return ControlRules::HoldDue(in);
+        }
+
         if (!in.marked)
         {
             in.healthPct = unit->GetHealthPct();
@@ -257,7 +296,7 @@ private:
         if (!trapRead)
         {
             trapRead = true;
-            for (ObjectGuid const guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers")->RefGet())
+            for (ObjectGuid const guid : FightListValue::Fighters(botAI))
             {
                 Unit* const other = botAI->GetUnit(guid);
                 if (!other || !other->IsAlive())
@@ -357,14 +396,15 @@ Unit* CcTargetValue::Calculate()
     FindTargetForCcStrategy strategy(botAI, qualifier);
     if (!strategy.Begin())
         return nullptr;
-    FindTarget(&strategy);
+    FindTargetAmong(FightListValue::Fighters(botAI), &strategy);
     return strategy.Finish();
 }
 
 // Relieve (CF14d, CF.151, CF.152): every attacker whose victim is a candidate is judged by ControlRules::ReliefDue in
-// its order, the inputs read only as far as the order reaches; a candidate passed over leaves its word in
-// combat_relieve (traced bots), the units due go to ControlRules::ReliefPick. A cast refused for its cooldown ends the
-// pick with no row (CF.149). A tool kept for casts (CF.318) relieves nobody while an attacker in its reach can cast
+// its order, the inputs read only as far as the order reaches (the tool's range beside the cast test, which passes a
+// unit out of it, KC32); a candidate passed over leaves its word in combat_relieve (traced bots), the units due go to
+// ControlRules::ReliefPick. A cast refused for its cooldown ends the pick with no row (CF.149). A tool kept for casts
+// (CF.318) relieves nobody while an attacker in its reach can cast
 class FindTargetForRelieveStrategy : public FindTargetStrategy
 {
 public:
@@ -434,10 +474,13 @@ public:
     }
 
 private:
-    // The attacker's victim when it is the bot or a player of its group on its map (CF.151 (1)), else none
+    // The attacker's victim when it is the bot or a player of its group on its map (CF.151 (1)), else none. A player in
+    // the open world fights whom its hostile acts show: a caster need not swing at anyone
     Player* VictimOf(Unit* unit) const
     {
-        Unit* const victim = unit->GetVictim();
+        Unit* const victim = unit->IsPlayer() && !bot->GetMap()->Instanceable()
+                                 ? botAI->GetUnit(ObjectGuid(Awareness::FightsWhom(bot, unit)))
+                                 : unit->GetVictim();
         Player* const player = victim ? victim->ToPlayer() : nullptr;
         if (!player)
             return nullptr;
@@ -464,6 +507,13 @@ private:
         in.castOk = CastTest(botAI, spellId, unit, refusal);
         if (!in.castOk)
             return ControlRules::ReliefDue(in);
+
+        in.inRange = InToolRange(bot, tool, unit);
+        if (!in.inRange)
+        {
+            refusal = CombatTally::CastRefusal::Range;
+            return ControlRules::ReliefDue(in);
+        }
 
         bool const snare = kind == ControlRules::ReliefKind::Snare;
         if (snare)
@@ -496,7 +546,7 @@ private:
         if (casterRead)
             return caster;
         casterRead = true;
-        for (ObjectGuid const guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers")->RefGet())
+        for (ObjectGuid const guid : FightListValue::Fighters(botAI))
         {
             Unit* const unit = botAI->GetUnit(guid);
             if (unit && unit->IsAlive() && bot->IsWithinCombatRange(unit, reach) && unit->GetPower(POWER_MANA) > 0)
@@ -537,7 +587,7 @@ Unit* RelieveTargetValue::Calculate()
     FindTargetForRelieveStrategy strategy(botAI, qualifier, keepForCasts);
     if (!strategy.Begin())
         return nullptr;
-    FindTarget(&strategy);
+    FindTargetAmong(FightListValue::Fighters(botAI), &strategy);
     return strategy.Finish();
 }
 

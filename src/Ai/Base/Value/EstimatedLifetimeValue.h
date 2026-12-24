@@ -15,7 +15,14 @@
 class PlayerbotAI;
 class Unit;
 
-// [target health] / [expected group single target dps] = [expected lifetime]
+// The seconds `target` still lives by "estimated group dps" (LifeRules.h); every reader of a life asks here. That
+// number is made for creatures: against a player (or what a player owns), who moves, holds, heals and is held, the bots
+// do about a quarter of it (level 80, 2026-12-23: 350 to 900 a second where it says 2,400), and with the whole of it no
+// lasting effect was ever worth its cast. `othersOnly` leaves the bot's own share out (the cast veto: it deals none
+// while it casts)
+float EstimatedLifeSeconds(PlayerbotAI* botAI, Unit* target, bool othersOnly = false);
+
+// EstimatedLifeSeconds of the qualifier's target
 class EstimatedLifetimeValue : public FloatCalculatedValue, public Qualified
 {
 public:
@@ -37,7 +44,6 @@ public:
     float OwnDps() const { return ownDps; }
 
 protected:
-    float GetBasicDps(uint32 level);
     float GetBasicGs(uint32 level);
 
     float ownDps = 0.0f;

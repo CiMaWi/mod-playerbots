@@ -14,11 +14,11 @@
 #include "BankMailTypes.h"
 
 // How a mailbox, bank or craft visit ends (bank-mail plan; the craft visit: professions WR7): pure rules, std only,
-// so the lifecycle harness (VisitLifecycleSelftest.h) checks the functions the live code calls (BankMailState.cpp,
-// MailVisit.cpp, BankVisit.cpp, CraftVisit.cpp, PlayerbotAI.cpp). Invariant: whatever happens, a started visit ends
-// within its limit plus one AI update with exactly one row and one counter, so started = done + timeout + no spot
-// + unreached + the craft's own ends + interrupted; a bot runs one visit at a time. The limit is one deadline from the
-// start; the auction visit renews it at every step the core answered (RenewedLimitMs).
+// so the lifecycle harness (tests/VisitLifecycleSelftest.h) checks the functions the live code calls
+// (BankMailState.cpp, MailVisit.cpp, BankVisit.cpp, CraftVisit.cpp, PlayerbotAI.cpp). Invariant: whatever happens,
+// a started visit ends within its limit plus one AI update with exactly one row and one counter, so started = done +
+// timeout + no spot + unreached + the craft's own ends + interrupted; a bot runs one visit at a time. The limit is one
+// deadline from the start; the auction visit renews it at every step the core answered (RenewedLimitMs).
 namespace BankMail
 {
 // The GM visit commands take the nearest mailbox or banker only within this reach (WB.12: getting farther is the
@@ -35,10 +35,11 @@ inline char const* VisitEndWord(VisitKind kind, VisitEnd end)
         case VisitEnd::Timeout:
             return "timeout";
         case VisitEnd::NoSpot:
-            return kind == VisitKind::Mail      ? "no_mailbox"
-                   : kind == VisitKind::Bank    ? "no_banker"
-                   : kind == VisitKind::Auction ? "no_auctioneer"
-                                                : "no_spot";
+            return kind == VisitKind::Mail        ? "no_mailbox"
+                   : kind == VisitKind::Bank      ? "no_banker"
+                   : kind == VisitKind::Auction   ? "no_auctioneer"
+                   : kind == VisitKind::GuildBank ? "no_guild_bank"
+                                                  : "no_spot";
         case VisitEnd::Unreached:
             return "unreached";
         case VisitEnd::NoMaterials:
@@ -47,6 +48,10 @@ inline char const* VisitEndWord(VisitKind kind, VisitEnd end)
             return "no_station";
         case VisitEnd::BagsFull:
             return "bags_full";
+        case VisitEnd::Cooling:
+            return "cooling";
+        case VisitEnd::NoTab:
+            return "no_tab";
         case VisitEnd::Combat:
             return "combat";
         case VisitEnd::Teleport:
@@ -123,7 +128,7 @@ inline bool EquipsAfter(VisitEnd end)
 {
     return end == VisitEnd::Done || end == VisitEnd::Timeout || end == VisitEnd::NoSpot || end == VisitEnd::Unreached ||
            end == VisitEnd::NoMaterials || end == VisitEnd::NoStation || end == VisitEnd::BagsFull ||
-           end == VisitEnd::MapChange;
+           end == VisitEnd::Cooling || end == VisitEnd::NoTab || end == VisitEnd::MapChange;
 }
 
 // One visit at a time per bot, across the mailbox, bank and craft visits: why a visit of the kind may not start while
@@ -134,10 +139,11 @@ inline char const* VisitStartRefusal(VisitKind kind, std::optional<VisitKind> ru
         return nullptr;
     if (*running == kind)
         return "a visit runs already";
-    return *running == VisitKind::Mail      ? "a mailbox visit runs"
-           : *running == VisitKind::Bank    ? "a bank visit runs"
-           : *running == VisitKind::Auction ? "an auction visit runs"
-                                            : "a craft visit runs";
+    return *running == VisitKind::Mail        ? "a mailbox visit runs"
+           : *running == VisitKind::Bank      ? "a bank visit runs"
+           : *running == VisitKind::Auction   ? "an auction visit runs"
+           : *running == VisitKind::GuildBank ? "a guild bank visit runs"
+                                              : "a craft visit runs";
 }
 
 inline bool WithinVisitReach(float distance) { return distance <= VISIT_COMMAND_REACH_YARDS; }

@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -25,6 +26,8 @@
 #include "EnchantPieces.h"
 #include "GameTime.h"
 #include "GatherLive.h"
+#include "GearWorthInput.h"
+#include "GlyphReader.h"
 #include "GoalInterface.h"
 #include "ItemDemand.h"
 #include "ItemUsageValue.h"
@@ -33,6 +36,7 @@
 #include "PerfMonitor.h"
 #include "PlannerBotState.h"
 #include "PlannerFishing.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
@@ -40,8 +44,10 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
-#include "RandomPlayerbotMgr.h"
+#include "QuestFailRecord.h"
+#include "QuestIndex.h"
 #include "SkillPathBridge.h"
+#include "SkillPathUpgrades.h"
 #include "StringFormat.h"
 #include "TestConstraints.h"
 #include "ThreadCheck.h"
@@ -240,15 +246,15 @@ Market::View MarketView()
                 ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
                 return proto ? proto->GetMaxStackSize() : 1u;
             },
-            // never listed (AuctionRules::NeverListed, MayBeStock's negation: white gear, a poor or bound-on-pickup good, one
-            // no vendor pays for that the table does not value), so a first lot is never counted for what no bot posts
-            // (WPC35b, EC26)
+            // never listed (AuctionRules::NeverListed, MayBeStock's negation: white gear, a poor or bound-on-pickup
+            // good, one no vendor pays for that the table does not value), so a first lot is never counted for what no
+            // bot posts (WPC35b, EC26)
             [reference = AuctionReference::Current()](std::uint32_t item)
             {
                 ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
-                return proto && AuctionRules::NeverListed(proto->Class, proto->Quality, proto->InventoryType,
-                                                          proto->SellPrice, proto->Bonding,
-                                                          reference && reference->Values(item));
+                return proto &&
+                       AuctionRules::NeverListed(proto->Class, proto->Quality, proto->InventoryType, proto->SellPrice,
+                                                 proto->Bonding, reference && reference->Values(item));
             }};
 }
 
@@ -263,6 +269,9 @@ std::uint32_t MarketProceeds(Market::View const& market, std::uint32_t item)
 PathData PathDataNow()
 {
     PathData data;
+    // asked first: the recipe index read after it is then the one with the drop rows and without the dungeon quests
+    if (DropRowsReady())
+        data.quests = Quests();
     if (RecipeIndexReady())
         data.recipes = CurrentRecipeIndex();
     if (IndexesReady())
@@ -271,20 +280,33 @@ PathData PathDataNow()
     return data;
 }
 
+// WPC29 (the references' world, SkillPathBridge::FillReferences): a product's level, the level it is worn or used
+// from, else its item level; the item store is read only after the server's start, as the path's prices read it
+static std::uint32_t ProductLevel(std::uint32_t item)
+{
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
+    return proto ? (proto->RequiredLevel ? proto->RequiredLevel : proto->ItemLevel) : 0;
+}
+
+// The weigher's tables of the published recipe index (logic cost LG21), built by the first job that sees an index and
+// kept for it: a republished index (the drop rows) has another pointer and gets its own. They are immutable, so every
+// worker reads the same object; a job in flight keeps the one it took. ProductLevel reads the item store, as above
+static std::shared_ptr<SkillPath::Tables const> TablesFor(std::shared_ptr<Recipes::RecipeIndex const> const& index)
+{
+    static std::mutex lock;
+    static std::shared_ptr<Recipes::RecipeIndex const> builtFor;
+    static std::shared_ptr<SkillPath::Tables const> built;
+    std::lock_guard<std::mutex> const guard(lock);
+    if (builtFor != index || !built)
+    {
+        built = SkillPathBridge::BuildTables(*index, ProductLevel);
+        builtFor = index;
+    }
+    return built;
+}
+
 namespace
 {
-// Professions WR12: the products of the bot's professions it would wear as upgrades are uses for the path. The most
-// demanding ones the bot's level allows are asked (the upgrade check builds an item), within the skill the path's
-// nearness reaches
-constexpr std::size_t UPGRADE_CANDIDATES = 24;
-constexpr std::uint32_t UPGRADE_SKILL_REACH = 75;
-
-struct UpgradeCandidate
-{
-    std::uint32_t level{0};
-    std::uint32_t item{0};
-};
-
 // Item use WI22e (WI.16, PLAN 3.18.5): each worn piece's best perk the bot knows, by the scroll chain's worth (the
 // gain over the present enchant times the hours the piece is worn, ScrollReader::TargetOf; an added socket's by the
 // best gem's gain), as a use of its own craft; none where the piece holds an enchant as good, so a perk cast drops
@@ -313,6 +335,9 @@ void PerkUsesOf(PlayerbotAI* botAI, std::vector<std::uint32_t> const& perks, std
         uses.push_back(want);
 }
 
+// Professions WR12: the products of the bot's professions it would wear as upgrades are uses for the path, each worth
+// what the same piece is worth to it at the auction (economy EC55a: GearWorth::Worth). Which ones are asked:
+// SkillPathUpgrades.h; one behind an open specialisation as if the bot had it
 std::vector<SkillPath::UseWant> UpgradeUsesOf(PlayerbotAI* botAI)
 {
     std::vector<SkillPath::UseWant> uses;
@@ -324,50 +349,37 @@ std::vector<SkillPath::UseWant> UpgradeUsesOf(PlayerbotAI* botAI)
 
     Player* bot = botAI->GetBot();
     std::uint32_t const level = bot->GetLevel();
-    std::vector<UpgradeCandidate> candidates;
     std::vector<std::uint32_t> perks;
+    // item use WI22e (WI.16): an enchant the bot knows, cast on its own gear (a scroll's key makes an item)
     for (Recipes::Recipe const& recipe : index->Recipes())
-    {
-        // item use WI22e (WI.16): an enchant the bot knows, cast on its own gear (a scroll's key makes an item)
-        if (recipe.effect == Recipes::Effect::Enchant)
-        {
-            if (!Recipes::IsScrollKey(recipe.spell) && !recipe.product && bot->HasSpell(recipe.spell))
-                perks.push_back(recipe.spell);
-            continue;
-        }
-        if (recipe.effect != Recipes::Effect::Make || !recipe.product)
-            continue;
-        std::uint32_t const skill = bot->GetSkillValue(recipe.skill);
-        if (!skill || recipe.minRank > skill + UPGRADE_SKILL_REACH)
-            continue;
-        Recipes::ItemFact const* fact = index->Item(recipe.product);
-        if (!fact || (fact->itemClass != ITEM_CLASS_ARMOR && fact->itemClass != ITEM_CLASS_WEAPON) ||
-            fact->requiredLevel > level)
-            continue;
-        candidates.push_back({fact->requiredLevel, recipe.product});
-    }
-    std::sort(candidates.begin(), candidates.end(), [](UpgradeCandidate const& a, UpgradeCandidate const& b)
-              { return a.level != b.level ? a.level > b.level : a.item < b.item; });
-    candidates.erase(std::unique(candidates.begin(), candidates.end(),
-                                 [](UpgradeCandidate const& a, UpgradeCandidate const& b) { return a.item == b.item; }),
-                     candidates.end());
-    if (candidates.size() > UPGRADE_CANDIDATES)
-        candidates.resize(UPGRADE_CANDIDATES);
+        if (recipe.effect == Recipes::Effect::Enchant && !Recipes::IsScrollKey(recipe.spell) && !recipe.product &&
+            bot->HasSpell(recipe.spell))
+            perks.push_back(recipe.spell);
+    SkillPath::UpgradeBot const crafter{
+        level, [bot](std::uint16_t skill) { return static_cast<std::uint32_t>(bot->GetPureSkillValue(skill)); },
+        [bot](std::uint32_t spell) { return bot->HasSpell(spell); }, [&index, level](std::uint16_t skill)
+        { return SkillPathBridge::CraftReferenceOf(*TablesFor(index), skill, level); },
+        Materials::SideBit(bot->GetTeamId())};
 
-    float const sellMultiplier = static_cast<float>(sRandomPlayerbotMgr.GetSellMultiplier(bot));
-    for (UpgradeCandidate const& candidate : candidates)
+    std::optional<GearWorth::InputReader> reader;  // set up at the first upgrade
+    for (SkillPath::UpgradeCandidate const& candidate : SkillPath::UpgradeCandidates(*index, crafter))
     {
         ItemTemplate const* proto = sObjectMgr->GetItemTemplate(candidate.item);
         if (!proto)
             continue;
         ItemUpgradeValue check(botAI);  // the upgrade check as it is, for an item the bot does not hold
         check.Qualify(std::to_string(candidate.item));
+        check.asKnown = candidate.specialisation;
         ItemUsage const usage = check.Calculate();
         if (usage != ITEM_USAGE_EQUIP && usage != ITEM_USAGE_REPLACE)
             continue;
-        uses.push_back({candidate.item, 0,
-                        static_cast<float>(ItemUsageValue::ItemWorth(proto, ITEM_USAGE_USE, 1, sellMultiplier)),
-                        proto->RequiredLevel});
+        if (!reader)
+            reader.emplace(botAI);
+        std::optional<GearWorth::LiveInput> const input = reader->Read(proto, 0);
+        std::uint32_t const worth = input ? GearWorth::Worth(input->worth) : 0;
+        if (worth)
+            uses.push_back({candidate.item, 0, static_cast<float>(worth), proto->RequiredLevel, input->slots,
+                            candidate.specialisation});
     }
     PerkUsesOf(botAI, perks, uses);
     return uses;
@@ -384,7 +396,7 @@ SkillPath::OwnSales OwnSalesOf(Player const* bot)
     for (AuctionMemory::Listing const& listing : memory.listings)
         own.standing.push_back(listing.entry);
     for (AuctionMemory::ItemMemory const& item : memory.items)
-        if (uint32 const steps = AuctionRules::StepsOf(item, now, own.drawId, sPlayerbotAIConfig.Auction.Imperfect).all)
+        if (uint32 const steps = AuctionRules::StepsOf(item, now, own.drawId).all)
             own.unsold[item.entry] = steps;
     return own;
 }
@@ -398,8 +410,17 @@ SkillPath::PathInputs PathInputsOf(PlayerbotAI* botAI)
     inputs.anyStretch = TestConstraints::TakesAnyPath(botAI->testConstraints);
     if (ItemUse::DemandAnswers(botAI))
         inputs.consumables = SkillPathBridge::ConsumablesOf(ItemUse::DemandOf(botAI));
+    // Economy EC62c: a glyph the bot lacks is one unit of own use, so a scribe makes its own before any for sale
+    for (GlyphRules::Want const& want : GlyphReader::WantsOf(botAI))
+        inputs.consumables.push_back({want.item, 1, 0, static_cast<float>(want.worthCopper)});
     inputs.uses = UpgradeUsesOf(botAI);
     inputs.own = OwnSalesOf(botAI->GetBot());
+    inputs.givenUpQuests =
+        QuestFailRecord::GivenUpQuests(botAI->GetBot()->GetGUID().GetCounter(), ClassQuests::GIVE_UP_LIMIT);
+    if (SkillPath::Path const* const kept = KeptPath(botAI))
+        inputs.keptQuest = kept->quest.id;
+    if (GoalApply::BotGoals const* const goals = botAI->planner.goals.get())
+        inputs.noWayQuests = GoalApply::CraftNoWay(goals->craftTrips, getMSTime());
     return inputs;
 }
 
@@ -407,6 +428,26 @@ SkillPath::Path const* KeptPath(PlayerbotAI* botAI)
 {
     GoalApply::BotGoals const* goals = botAI ? botAI->planner.goals.get() : nullptr;
     return goals ? goals->path.get() : nullptr;
+}
+
+std::uint32_t SaleCraftUnits(SkillPath::Path const* path, std::uint32_t item, std::uint32_t except)
+{
+    if (!path)
+        return 0;
+    std::shared_ptr<Recipes::RecipeIndex const> index;
+    uint32 units = 0;
+    for (SkillPath::Craft const& craft : path->queue)
+    {
+        if (!craft.forSale || craft.source || craft.spell == except)
+            continue;
+        if (!index && !(index = CurrentRecipeIndex()))
+            return 0;
+        if (Recipes::Recipe const* const recipe = index->RecipeOf(craft.spell))
+            for (Recipes::ItemCount const& reagent : recipe->reagents)
+                if (reagent.item == item)
+                    units += reagent.count * craft.casts;
+    }
+    return units;
 }
 
 std::uint32_t MaterialCopperEach(SkillPath::Path const* path, std::uint32_t item)
@@ -419,25 +460,16 @@ std::uint32_t MaterialCopperEach(SkillPath::Path const* path, std::uint32_t item
     return proto ? proto->SellPrice : 0;
 }
 
-void RememberMade(PlayerbotAI* botAI, Player* bot, std::uint32_t spell)
+void RememberMade(PlayerbotAI* botAI, Player* bot, std::uint32_t spell, std::uint64_t saleCopperEach)
 {
     std::shared_ptr<Recipes::RecipeIndex const> const index = CurrentRecipeIndex();
     Recipes::Recipe const* recipe = index ? index->RecipeOf(spell) : nullptr;
     if (!recipe || !recipe->product)
         return;
-    SkillPath::Path const* path = KeptPath(botAI);
-    SkillPath::Craft const* craft = nullptr;
-    if (path)
-        for (SkillPath::Craft const& queued : path->queue)
-            if (queued.spell == spell && !queued.source)
-            {
-                craft = &queued;
-                break;
-            }
-    bool const forSale = craft && craft->forSale && craft->copperEach;
-    uint64 copperEach = forSale ? craft->copperEach : 0;
-    if (!forSale)
+    uint64 copperEach = saleCopperEach;
+    if (!saleCopperEach)
     {
+        SkillPath::Path const* path = KeptPath(botAI);
         uint64 perCast = 0;
         for (Recipes::ItemCount const& reagent : recipe->reagents)
             perCast += uint64(reagent.count) * MaterialCopperEach(path, reagent.item);
@@ -445,32 +477,57 @@ void RememberMade(PlayerbotAI* botAI, Player* bot, std::uint32_t spell)
         copperEach = (perCast + products - 1) / products;
     }
     if (copperEach)
-        AuctionMemory::Made(bot->GetGUID().GetCounter(), recipe->product, copperEach, forSale);
+        AuctionMemory::Made(bot->GetGUID().GetCounter(), recipe->product, copperEach, saleCopperEach > 0);
 }
 
-// WPC29 (the references' world, SkillPathBridge::FillReferences): a product's level, the level it is worn or used
-// from, else its item level; the item store is read only after the server's start, as the path's prices read it
-static std::uint32_t ProductLevel(std::uint32_t item)
+std::uint64_t PathSaleCopperEach(PlayerbotAI* botAI, std::uint32_t spell)
 {
-    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
-    return proto ? (proto->RequiredLevel ? proto->RequiredLevel : proto->ItemLevel) : 0;
+    if (SkillPath::Path const* path = KeptPath(botAI))
+        for (SkillPath::Craft const& queued : path->queue)
+            if (queued.spell == spell && !queued.source)
+                return queued.forSale ? queued.copperEach : 0;
+    return 0;
 }
 
-// The weigher's tables of the published recipe index (logic cost LG21), built by the first job that sees an index and
-// kept for it: a republished index (the drop rows) has another pointer and gets its own. They are immutable, so every
-// worker reads the same object; a job in flight keeps the one it took. ProductLevel reads the item store, as above
-static std::shared_ptr<SkillPath::Tables const> TablesFor(std::shared_ptr<Recipes::RecipeIndex const> const& index)
+namespace
 {
-    static std::mutex lock;
-    static std::shared_ptr<Recipes::RecipeIndex const> builtFor;
-    static std::shared_ptr<SkillPath::Tables const> built;
-    std::lock_guard<std::mutex> const guard(lock);
-    if (builtFor != index || !built)
+// A weigher of one bot's sales alone: no recipes, nodes or bot state, which SaleProceeds does not read
+struct SaleWeigher
+{
+    SaleWeigher(std::shared_ptr<Recipes::RecipeIndex const> recipes, SkillPath::OwnSales own)
+        : index(std::move(recipes)),
+          world{*index,
+                {},
+                SellCopper,
+                {},
+                {},
+                {},
+                MarketView(),
+                {},
+                std::move(own),
+                {},
+                {},
+                SkillPath::ClimbWay::Shared,
+                std::make_shared<SkillPath::Tables const>()},
+          weigher(bot, world)
     {
-        built = SkillPathBridge::BuildTables(*index, ProductLevel);
-        builtFor = index;
     }
-    return built;
+
+    std::shared_ptr<Recipes::RecipeIndex const> index;
+    SkillPath::PathBot bot;
+    SkillPath::PathWorld world;
+    SkillPath::Weigher weigher;
+};
+}  // namespace
+
+std::function<double(Recipes::Recipe const&, double)> SaleProceedsNow(Player* bot)
+{
+    std::shared_ptr<Recipes::RecipeIndex const> index = CurrentRecipeIndex();
+    if (!index)
+        return [](Recipes::Recipe const&, double) { return 0.0; };
+    auto const sales = std::make_shared<SaleWeigher const>(std::move(index), OwnSalesOf(bot));
+    return [sales](Recipes::Recipe const& recipe, double inputs)
+    { return sales->weigher.SaleProceeds(recipe, inputs); };
 }
 
 // The fishing skill a zone's waters ask (skill_fishing_base_level), none where the zone has no pool spot
@@ -517,12 +574,15 @@ std::shared_ptr<SkillPath::Path const> NeedsWithPath(Snapshot const& snapshot, U
             *data.recipes, killer, [&market](std::uint32_t item) { return market.SaleOf(item, SellCopper(item)); });
     }
     uint64 const skinnablesMicros = MicrosSince(started);
+    std::function<QuestBill::Work(std::uint32_t)> questWork;
+    if (data.quests)
+        questWork = [quests = data.quests, team = snapshot.team, at = snapshot.position](std::uint32_t quest)
+        { return SkillPathBridge::QuestWorkOf(*quests, quest, team, at); };
     SkillPath::PathWorld const world{*data.recipes,
                                      [](std::uint32_t spell) { return UpkeepNeeds::MayLearn(spell); },
                                      SellCopper,
                                      std::move(skinnables),
                                      {},
-                                     SkillPath::Fault::None,
                                      ToolSources(),
                                      std::move(market),
                                      data.gatherRates,
@@ -530,7 +590,9 @@ std::shared_ptr<SkillPath::Path const> NeedsWithPath(Snapshot const& snapshot, U
                                      ProductLevel,
                                      FishSkillOf(CurrentFishIndex()),
                                      SkillPath::ClimbWay::Shared,
-                                     TablesFor(data.recipes)};
+                                     TablesFor(data.recipes),
+                                     SkillPath::SecondWay::Subset,
+                                     std::move(questWork)};
     SkillPathBridge::Computed computed =
         SkillPathBridge::Compute(snapshot, upkeep, rates, inputs, world, BracketsOf(data.indexes.get(), snapshot.team),
                                  CategoriesOf(snapshot.toolsHeld));
@@ -547,8 +609,10 @@ std::shared_ptr<SkillPath::Path const> NeedsWithPath(Snapshot const& snapshot, U
 void AddKeptPath(PlayerbotAI* botAI, UpkeepNeeds::NeedRates& rates)
 {
     GoalApply::BotGoals const* goals = botAI ? botAI->planner.goals.get() : nullptr;
-    if (goals && goals->path)
-        rates = SkillPathBridge::WithPath(rates, *goals->path);
+    std::shared_ptr<Recipes::RecipeIndex const> const recipes = CurrentRecipeIndex();
+    if (goals && goals->path && recipes)
+        rates =
+            SkillPathBridge::WithPath(rates, *goals->path, *recipes, Materials::SideBit(botAI->GetBot()->GetTeamId()));
 }
 
 void TakeSecondChoice(PlayerbotAI* botAI, Player* bot, SkillPath::Path const* before, SkillPath::Path const& path)
@@ -581,16 +645,139 @@ void TakeSecondChoice(PlayerbotAI* botAI, Player* bot, SkillPath::Path const* be
                        second.take ? second.take : second.craft);
 }
 
+void NoteWantedRecipes(Player* bot, SkillPath::Path const* before, SkillPath::Path const& path)
+{
+    if (!WorldLog::Active())
+        return;
+    auto const row = [bot](SkillPath::Purchase const& purchase, Professions::Reason reason)
+    {
+        WorldLog::Decision(
+            bot, WorldLogFormat::DecisionKind::Profession, Professions::ChoiceWord(Professions::Choice::Recipe),
+            Professions::ReasonWord(reason), static_cast<float>(purchase.copper),
+            {{"spell", static_cast<float>(purchase.spell)}, {"cause", static_cast<float>(purchase.cause)}},
+            purchase.item);
+    };
+    for (SkillPath::Purchase const& purchase : SkillPathBridge::RecipesNotIn(path, before))
+        row(purchase, Professions::Reason::Wanted);
+    if (before)
+        for (SkillPath::Purchase const& purchase : SkillPathBridge::RecipesNotIn(*before, &path))
+            row(purchase, Professions::Reason::Settled);
+}
+
+void NoteMissedRecipes(Player* bot, SkillPath::Path const& path, std::uint32_t& written)
+{
+    std::uint32_t const day = static_cast<std::uint32_t>(GameTime::GetGameTime().count() / DAY);
+    if (!WorldLog::Active() || written == day || (path.wantedStandings.empty() && path.wantedTokens.empty()))
+        return;
+    written = day;
+    auto const rows = [bot](std::vector<SkillPath::MissedRecipe> const& missed, Professions::Reason reason)
+    {
+        for (SkillPath::MissedRecipe const& one : missed)
+            WorldLog::Decision(
+                bot, WorldLogFormat::DecisionKind::Profession, Professions::ChoiceWord(Professions::Choice::Recipe),
+                Professions::ReasonWord(reason), static_cast<float>(one.worth),
+                {{"faction", static_cast<float>(one.faction)}, {"rank", static_cast<float>(one.rank)}}, one.item);
+    };
+    rows(path.wantedStandings, Professions::Reason::NeedsStanding);
+    rows(path.wantedTokens, Professions::Reason::NeedsTokens);
+}
+
 namespace
 {
-// Item use WI22 review: each perk use the path weighed, its outcome, worth and reagents' cost (value units)
+// What the quest teaches, a specialisation before a recipe; 0 without the index
+std::uint32_t LessonOf(std::uint32_t quest)
+{
+    std::shared_ptr<Recipes::RecipeIndex const> const index = CurrentRecipeIndex();
+    Recipes::QuestSource const* const source = index ? index->QuestOf(quest) : nullptr;
+    if (!source || source->teaches.empty())
+        return 0;
+    for (Recipes::QuestTeach const& lesson : source->teaches)
+        if (Recipes::SpecialisationRuleOf(lesson.spell))
+            return lesson.spell;
+    return source->teaches.front().spell;
+}
+
+void QuestRow(Player* bot, std::uint32_t quest, Professions::Reason reason, SkillPath::PathQuest const& on)
+{
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession,
+                       Professions::ChoiceWord(Professions::Choice::Quest), Professions::ReasonWord(reason),
+                       static_cast<float>(on.worth),
+                       {{"cost", static_cast<float>(on.copper)},
+                        {"minutes", static_cast<float>(on.minutes)},
+                        {"teaches", static_cast<float>(LessonOf(on.id))},
+                        {"for", static_cast<float>(on.id)},
+                        {"ready", on.ready ? 1.0f : 0.0f}},
+                       quest);
+}
+}  // namespace
+
+void NoteChosenQuest(Player* bot, SkillPath::Path const* before, SkillPath::Path const& path)
+{
+    std::uint32_t const last = before ? before->quest.id : 0;
+    if (last == path.quest.id || !WorldLog::Active())
+        return;
+    if (last && !bot->GetQuestRewardStatus(last))
+        QuestRow(bot, last, Professions::Reason::Settled, before->quest);
+    if (path.quest.id)
+        QuestRow(bot, path.quest.id, Professions::Reason::Chosen, path.quest);
+}
+
+void NoteQuestStep(Player* bot, std::uint32_t quest, bool done)
+{
+    if (!WorldLog::Active())
+        return;
+    SkillPath::Path const* const path = KeptPath(GET_PLAYERBOT_AI(bot));
+    if (path && path->quest.id &&
+        std::find(path->quest.quests.begin(), path->quest.quests.end(), quest) != path->quest.quests.end())
+        QuestRow(bot, quest, done ? Professions::Reason::Done : Professions::Reason::Taken, path->quest);
+}
+
+namespace
+{
+// Item use WI22 review: each perk use the path weighed, its outcome, worth and reagents' cost (value units); a piece
+// of gear made to wear (economy EC55a) with its item
 std::string PerkText(SkillPath::Path const& path)
 {
     std::string perks;
     for (SkillPath::PerkNote const& perk : path.perks)
-        perks += Acore::StringFormat("{}{} {} (worth {:.0f}, reagents {:.0f})", perks.empty() ? "" : ", ", perk.spell,
-                                     perk.word, perk.worth, perk.cost);
+        perks += Acore::StringFormat("{}{}{} {} (worth {:.0f}, reagents {:.0f})", perks.empty() ? "" : ", ", perk.spell,
+                                     perk.item ? Acore::StringFormat(" item {}", perk.item) : std::string(), perk.word,
+                                     perk.worth, perk.cost);
     return perks.empty() ? "none" : perks;
+}
+
+// WPC7e: the quest the path works on, its bill's first open step and the hand-ins it lacks
+std::string QuestText(SkillPath::PathQuest const& quest)
+{
+    if (!quest.id)
+        return "none";
+    char const* const step = quest.first == QuestBill::First::Learn ? "learn"
+                             : quest.first == QuestBill::First::Get ? "get"
+                                                                    : "quest";
+    std::string lacks;
+    for (SkillPath::Units const& lack : quest.lacking)
+        lacks += Acore::StringFormat("{}{} x{}", lacks.empty() ? "" : ", ", lack.item, lack.units);
+    return Acore::StringFormat("{} (worth {:.0f}, cost {:.0f}, {:.0f} minutes, {} quests), first: {} {}{}; lacks: {}",
+                               quest.id, quest.worth, quest.copper, quest.minutes, quest.quests.size(), step,
+                               quest.firstId, quest.ready ? ", ready" : "", lacks.empty() ? "nothing" : lacks);
+}
+
+// WPC7c: the specialisations the bot can still take, each with its quests' bills and what it brings by part, and the
+// pieces it would wear of what each lets it make
+std::string SpecialisationText(SkillPath::Path const& path, std::vector<SkillPath::UseWant> const& uses)
+{
+    std::string text;
+    for (SkillPath::SpecialisationNote const& note : path.specialisations)
+        text += Acore::StringFormat("{}{} quest {} {}{} (bill {:.0f}; soon {:.0f}, held {:.0f}, income {:.0f})",
+                                    text.empty() ? "" : ", ", note.spell, note.quest, note.word,
+                                    note.at ? Acore::StringFormat(" at {}", note.at) : std::string(), note.value,
+                                    note.brings.useSoon, note.brings.recipesHeld, note.brings.income);
+    std::string pieces;
+    for (SkillPath::UseWant const& want : uses)
+        if (want.specialisation)
+            pieces += Acore::StringFormat("{}{} by {} worth {:.0f}", pieces.empty() ? "" : ", ", want.item,
+                                          want.specialisation, want.worthCopperEach);
+    return Acore::StringFormat("{}; pieces: {}", text.empty() ? "none open" : text, pieces.empty() ? "none" : pieces);
 }
 }  // namespace
 
@@ -626,8 +813,9 @@ bool HandlePathCommand(ChatHandler* handler, std::string name, std::string const
         return false;
     }
     UpkeepNeeds::NeedList needs;
+    SkillPath::PathInputs const inputs = PathInputsOf(botAI);
     std::shared_ptr<SkillPath::Path const> path =
-        NeedsWithPath(snapshot, *upkeep, BotNeedRates(botAI, snapshot), PathInputsOf(botAI), data, needs);
+        NeedsWithPath(snapshot, *upkeep, BotNeedRates(botAI, snapshot), inputs, data, needs);
     if (!path)
     {
         handler->SendErrorMessage("Skill path: none computed for {}", bot->GetName());
@@ -688,17 +876,21 @@ bool HandlePathCommand(ChatHandler* handler, std::string name, std::string const
         for (std::size_t at = 0; at < taken.steps.size() && at < PATH_STEPS_SHOWN; ++at)
         {
             SkillPath::PathStep const& step = taken.steps[at];
-            handler->PSendSysMessage("  next: {} {} at {}->{}, {:.1f} casts, {:.0f} c, {:.1f} min{}",
+            handler->PSendSysMessage("  next: {} {} at {}->{}, {:.1f} casts, {:.0f} c, {:.1f} min{}{}",
                                      StepWord(step.kind), step.id, step.from, step.to, step.casts, step.copper,
-                                     step.minutes, step.zone ? Acore::StringFormat(", zone {}", step.zone) : "");
+                                     step.minutes, step.zone ? Acore::StringFormat(", zone {}", step.zone) : "",
+                                     step.quest ? Acore::StringFormat(", by quest {}", step.quest) : "");
         }
         if (taken.steps.size() > PATH_STEPS_SHOWN)
             handler->PSendSysMessage("  ... {} steps in all", taken.steps.size());
     }
+    handler->PSendSysMessage("  quest: {}", QuestText(path->quest));
+    handler->PSendSysMessage("  specialisations: {}", SpecialisationText(*path, inputs.uses));
     std::string buys;
     for (SkillPath::Purchase const& purchase : path->needs)
-        buys += Acore::StringFormat("{}{} {} ({})", buys.empty() ? "" : ", ", StepWord(purchase.kind), purchase.spell,
-                                    UpkeepNeeds::Money(purchase.copper));
+        buys += Acore::StringFormat("{}{} {} ({}{})", buys.empty() ? "" : ", ", StepWord(purchase.kind), purchase.spell,
+                                    UpkeepNeeds::Money(purchase.copper),
+                                    purchase.quest ? Acore::StringFormat(", quest {}", purchase.quest) : "");
     std::string wants;
     for (SkillPath::Want const& want : path->wants)
         wants += Acore::StringFormat("{}{} x{}", wants.empty() ? "" : ", ", want.item, want.count);
@@ -714,8 +906,10 @@ bool HandlePathCommand(ChatHandler* handler, std::string name, std::string const
                              wants.empty() ? "none" : wants, queue.empty() ? "none" : queue);
     // economy EC19: why each known recipe made nothing for sale
     std::string skipped;
-    for (auto const& [spell, word] : path->saleSkips)
-        skipped += Acore::StringFormat("{}{} {}", skipped.empty() ? "" : ", ", spell, word);
+    for (SkillPath::SaleSkip const& skip : path->saleSkips)
+        skipped += Acore::StringFormat(
+            "{}{} {}{}", skipped.empty() ? "" : ", ", skip.spell, skip.word,
+            skip.cost > 0.0 ? Acore::StringFormat(" (worth {:.0f}, cost {:.0f})", skip.worth, skip.cost) : "");
     handler->PSendSysMessage("  sale skips: {}", skipped.empty() ? "none" : skipped);
     handler->PSendSysMessage("  perks: {}", PerkText(*path));
     // every material the path uses with its cheapest source (WR20a): kind and the item, zone or recipe it comes by

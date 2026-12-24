@@ -7,11 +7,8 @@
 #include "PlayerbotAIConfig.h"
 #include "AcquaintanceConfig.h"
 #include "ArenaCcConfig.h"
-#include "ArenaCoverConfig.h"
-#include "ArenaDefensiveConfig.h"
 #include "ArenaFocusConfig.h"
 #include "ArenaInterruptConfig.h"
-#include "ArenaKiteConfig.h"
 #include "ArenaOnlyConfig.h"
 #include "ArenaRecruitConfig.h"
 #include "ArenaTeamConfig.h"
@@ -19,6 +16,7 @@
 #include "AuctionConfig.h"
 #include "BankMailConfig.h"
 #include "BisListMgr.h"
+#include "BotArenaTeams.h"
 #include "BotAttributes.h"
 #include "BotKind.h"
 #include "BotKindRules.h"
@@ -41,7 +39,6 @@
 #include "NewRpgInfo.h"
 #include "PlayerbotDungeonRepository.h"
 #include "PlayerbotFactory.h"
-#include "PlayerbotGuildMgr.h"
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
 #include "PvpGearConfig.h"
@@ -57,6 +54,7 @@
 #include "Talentspec.h"
 #include "TestPlayerConfig.h"
 #include "ThreadCheck.h"
+#include "Timer.h"
 #include "TravelMgr.h"
 #include "UpkeepConfig.h"
 #include "WorldPvp.h"
@@ -139,13 +137,11 @@ PlayerbotAIConfig::PlayerbotAIConfig()
       SkillGate(TacticGateParamsStorage()),
       SkillAttributes(BotAttributeParamsStorage()),
       NaturalReaction(ReactionParamsStorage()),
-      NaturalCadence(CadenceParamsStorage()),
       ArenaOnly(ArenaOnlyConfigStorage()),
       Tactics(TacticsConfigStorage()),
       TacticFocus(FocusConfigStorage()),
       TacticCc(CcConfigStorage()),
       TacticInterrupt(InterruptConfigStorage()),
-      TacticDefensive(DefensiveConfigStorage()),
       TacticFake(FakeConfigStorage()),
       NaturalFacing(TurnConfigStorage()),
       NaturalTrack(TrackConfigStorage()),
@@ -159,11 +155,6 @@ PlayerbotAIConfig::PlayerbotAIConfig()
       Auction(AuctionConfigStorage()),
       Questing(QuestingConfigStorage()),
       ItemUse(ItemUseConfigStorage()),
-      TacticLos(LosConfigStorage()),
-      TacticPillar(PillarConfigStorage()),
-      TacticKite(KiteConfigStorage()),
-      TacticDrink(DrinkConfigStorage()),
-      TacticJump(JumpConfigStorage()),
       ArenaTeamOptions(ArenaTeamConfigStorage()),
       ArenaRecruitOptions(ArenaRecruitConfigStorage())
 {
@@ -278,7 +269,6 @@ bool PlayerbotAIConfig::Initialize()
     AllowGuildBots = sConfigMgr->GetOption<bool>("Playerbots.AllowGuildBots", true);
     AllowTrustedAccountBots = sConfigMgr->GetOption<bool>("Playerbots.AllowTrustedAccountBots", true);
     DisabledWithoutRealPlayer = sConfigMgr->GetOption<bool>("Playerbots.DisabledWithoutRealPlayer", false);
-    RandomBotGuildNearby = sConfigMgr->GetOption<bool>("Playerbots.RandomBotGuildNearby", false);
     RandomBotInvitePlayer = sConfigMgr->GetOption<bool>("Playerbots.RandomBotInvitePlayer", false);
     InviteChat = sConfigMgr->GetOption<bool>("Playerbots.InviteChat", false);
 
@@ -498,12 +488,14 @@ bool PlayerbotAIConfig::Initialize()
     RandomBotAutoJoinABBrackets = sConfigMgr->GetOption<std::string>("Playerbots.RandomBotAutoJoinABBrackets", "6");
     RandomBotAutoJoinAVBrackets = sConfigMgr->GetOption<std::string>("Playerbots.RandomBotAutoJoinAVBrackets", "3");
     RandomBotAutoJoinEYBrackets = sConfigMgr->GetOption<std::string>("Playerbots.RandomBotAutoJoinEYBrackets", "2");
+    RandomBotAutoJoinSABrackets = sConfigMgr->GetOption<std::string>("Playerbots.RandomBotAutoJoinSABrackets", "1");
     RandomBotAutoJoinICBrackets = sConfigMgr->GetOption<std::string>("Playerbots.RandomBotAutoJoinICBrackets", "1");
 
     RandomBotAutoJoinBGWSCount = sConfigMgr->GetOption<int32>("Playerbots.RandomBotAutoJoinBGWSCount", 1);
     RandomBotAutoJoinBGABCount = sConfigMgr->GetOption<int32>("Playerbots.RandomBotAutoJoinBGABCount", 1);
     RandomBotAutoJoinBGAVCount = sConfigMgr->GetOption<int32>("Playerbots.RandomBotAutoJoinBGAVCount", 0);
     RandomBotAutoJoinBGEYCount = sConfigMgr->GetOption<int32>("Playerbots.RandomBotAutoJoinBGEYCount", 1);
+    RandomBotAutoJoinBGSACount = sConfigMgr->GetOption<int32>("Playerbots.RandomBotAutoJoinBGSACount", 0);
     RandomBotAutoJoinBGICCount = sConfigMgr->GetOption<int32>("Playerbots.RandomBotAutoJoinBGICCount", 0);
 
     RandomBotAutoJoinBGRatedArena2v2Count =
@@ -686,9 +678,6 @@ bool PlayerbotAIConfig::Initialize()
     RandomBotAccountPrefix = sConfigMgr->GetOption<std::string>("Playerbots.RandomBotAccountPrefix", "rndbot");
     RandomBotAccountCount = sConfigMgr->GetOption<int32>("Playerbots.RandomBotAccountCount", 0);
     DeleteRandomBotAccounts = sConfigMgr->GetOption<bool>("Playerbots.DeleteRandomBotAccounts", false);
-    RandomBotGuildCount = sConfigMgr->GetOption<int32>("Playerbots.RandomBotGuildCount", 20);
-    RandomBotGuildSizeMax = sConfigMgr->GetOption<int32>("Playerbots.RandomBotGuildSizeMax", 15);
-    DeleteRandomBotGuilds = sConfigMgr->GetOption<bool>("Playerbots.DeleteRandomBotGuilds", false);
 
     BotSendMailEnabled = sConfigMgr->GetOption<bool>("Playerbots.BotSendMailEnabled", true);
 
@@ -804,7 +793,7 @@ bool PlayerbotAIConfig::Initialize()
             "server.loading",
             "Playerbots.BotActiveAlone / Playerbots.botActiveAloneSmartScale: ignored: every bot is always active");
     {
-        // The attribute model (BotAttributes.h); factorised here, so also at .playerbots rndbot reload. Loading and
+        // The attribute model (BotAttributes.h); factorised here, once at startup. Loading and
         // Spread are config table rows (SkillConfig.cpp); the correlations stay code.
         std::string const prefix = "Playerbots.Skill.Attributes.";
         BotAttributeParams& attributes = SkillAttributes;
@@ -923,7 +912,6 @@ bool PlayerbotAIConfig::Initialize()
     RpgStatusProbWeight[RPG_DO_QUEST] = sConfigMgr->GetOption<int32>("Playerbots.RpgStatusProbWeight.DoQuest", 60);
     RpgStatusProbWeight[RPG_TRAVEL_FLIGHT] = sConfigMgr->GetOption<int32>("Playerbots.RpgStatusProbWeight.TravelFlight", 15);
     RpgStatusProbWeight[RPG_REST] = sConfigMgr->GetOption<int32>("Playerbots.RpgStatusProbWeight.Rest", 5);
-    RpgStatusProbWeight[RPG_OUTDOOR_PVP] = sConfigMgr->GetOption<int32>("Playerbots.RpgStatusProbWeight.OutdoorPvp", 10);
     RpgStatusProbWeight[RPG_DO_GATHER] = sConfigMgr->GetOption<int32>("Playerbots.RpgStatusProbWeight.DoGather", 15);
 
     SyncLevelWithPlayers = sConfigMgr->GetOption<bool>("Playerbots.SyncLevelWithPlayers", false);
@@ -954,8 +942,8 @@ bool PlayerbotAIConfig::Initialize()
         sRandomPlayerbotMgr.Init();
     }
 
-    PlayerbotGuildMgr::instance().Init();
-    LadderMgr::Instance().LoadRoster();  // Ladder role: drops the teams not hosted here before the registry is built
+    BotArenaTeams::Instance().Load();    // Every team is still in memory
+    LadderMgr::Instance().LoadRoster();  // Ladder role: drops the teams not hosted here
     sRandomPlayerbotMgr.InitArenaTeams();
     sRandomItemMgr.Init();
     sRandomItemMgr.InitAfterAhBot();
@@ -1148,6 +1136,8 @@ void PlayerbotAIConfig::ApplyLadderRole()
         RandomBotArenaTeam3v3Count = 0;
         RandomBotArenaTeam5v5Count = 0;
         DeleteRandomBotArenaTeams = false;
+        // An arena server is an arena-only server
+        ArenaOnly.Enable = true;
     }
     else if (Ladder.Role == LADDER_ROLE_MAIN)
     {
@@ -1212,7 +1202,7 @@ bool PlayerbotAIConfig::IsRestrictedHealerDPSMap(uint32 mapId) const
 
 std::string const PlayerbotAIConfig::GetTimestampStr()
 {
-    time_t t = time(nullptr);
+    time_t t = GetEpochTime().count();
     tm* aTm = localtime(&t);
     //       YYYY   year
     //       MM     month (2 digits 01-12)

@@ -210,11 +210,12 @@ inline bool IsOwnFarRoute(Goals::Goal const& goal)
     return goal.kind == Goals::GoalKind::Quest && std::string_view(goal.reason).starts_with(Goals::ROUTE_FAR_REASON);
 }
 
-// The map a bot's trip of its own ends on, for Apart: the class quest's giver, its far route's first stop, the stone's
-// bind. None for any other goal: the group's share is the way to its stop, an errand's place may be unset
+// The map a bot's trip of its own ends on, for Apart: the class quest's next place, the skill path's quest's (WPC45b),
+// its far route's first stop, the stone's bind. None for any other goal: the group's share is the way to its stop, an
+// errand's place may be unset
 inline std::optional<std::uint32_t> OwnTripMap(Goals::Goal const& goal)
 {
-    if (IsClassQuest(goal) || IsOwnFarRoute(goal) ||
+    if (IsClassQuest(goal) || goal.craftQuest || IsOwnFarRoute(goal) ||
         (goal.kind == Goals::GoalKind::Errand && Goals::HearthErrandReason(goal.reason)))
         return goal.place.map;
     return std::nullopt;
@@ -716,6 +717,23 @@ inline bool WithParty(float toMemberYards, float toSpotYards, bool spotBusy, flo
     return toMemberYards <= helpYards || (spotBusy && toSpotYards <= helpYards);
 }
 
+// Map chunks 2 MD4a: how a member counts for another's party step. In reach it is read (WithParty). Beyond it, on the
+// map, only the board speaks for it: missing, so the party waits, unless the board has it away. Away, or on another
+// map, it is left out of the step. `away`: its own state in reach, the board's mark beyond it
+enum class PartyMate : std::uint8_t
+{
+    Read,
+    Missing,
+    Out
+};
+
+constexpr PartyMate PartyMateOf(bool onMap, bool inReach, bool away)
+{
+    if (!onMap || away)
+        return PartyMate::Out;
+    return inReach ? PartyMate::Read : PartyMate::Missing;
+}
+
 // Groups-guilds WS18e (WS.56, WS.64; plan 3.12 point 4): a member beside a mate's fight joins it. A creature in a fight
 // with a present mate counts when that mate stands within helpYards of the member, as awareness counts the helpers of
 // a fight; of those the member takes the one nearest to itself (the first of equals)
@@ -742,6 +760,24 @@ inline std::optional<std::size_t> AssistPick(std::span<AssistFoe const> foes, fl
 inline bool PartyWaitOver(std::uint32_t sinceMs, std::uint32_t nowMs, Tuning const& tuning)
 {
     return sinceMs && nowMs - sinceMs >= std::min<std::uint32_t>(tuning.WaitSeconds, 86400) * 1000u;
+}
+
+// planner-5 PY15c (PY.12): the core lets only the recipient's current group loot, so no member leaves by the board's
+// verdict within this time of a kill of its group
+constexpr std::uint32_t KILL_LEAVE_WAIT_MS = 10000;
+
+// Whether a member's leave waits: `stampMs` is its group's last kill that began a wait (getMSTime's; 0: none)
+inline bool LeaveWaits(std::uint32_t stampMs, std::uint32_t nowMs)
+{
+    return stampMs && nowMs - stampMs < KILL_LEAVE_WAIT_MS;
+}
+
+// The stamp after a kill at `nowMs` (never 0): a kill inside the wait does not renew it, so the wait always ends
+inline std::uint32_t KillStamp(std::uint32_t stampMs, std::uint32_t nowMs)
+{
+    if (LeaveWaits(stampMs, nowMs))
+        return stampMs;
+    return nowMs ? nowMs : 1;
 }
 
 // Groups and guilds WS18h (plan 3.12 point 5): the rest hold. At the group's stop a member begins no pull while a

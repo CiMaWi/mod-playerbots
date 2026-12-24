@@ -11,8 +11,10 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "GlyphRules.h"
 #include "ItemUseRules.h"
 #include "ItemUseTypes.h"
 
@@ -83,6 +85,9 @@ constexpr std::uint8_t AHEAD_AUTO = 0xFF;
 // WI22b: the slot of a buff use that names the bot itself (a piece's slot is 0, the head, up)
 constexpr std::uint8_t BUFF_SELF = 0xFF;
 
+// Economy EC62b: a buff use that is no glyph's
+constexpr std::uint8_t NO_GLYPH = 0xFF;
+
 // WI8a: one buff the strategy picked and has not used yet
 struct BuffUse
 {
@@ -91,6 +96,9 @@ struct BuffUse
     std::uint8_t slot{BUFF_SELF};  // BUFF_SELF: the bot itself; else the equipment slot of the piece (head = 0)
     // WI22d: a socket request's gem items per socket; itemGuid is then the piece, entry the first gem
     std::array<std::uint64_t, 3> gems{};
+    bool coat{false};  // a coating for the weapon in the slot
+
+    std::uint8_t glyphSlot{NO_GLYPH};  // economy EC62b: a glyph's slot
 
     bool Socket() const { return gems[0] || gems[1] || gems[2]; }
 };
@@ -105,7 +113,10 @@ struct BuffState
     std::uint32_t queuedMs{0};   // when the queue was filled
     std::uint32_t mealMs{0};     // when the last buff meal began (BUFF_MEAL_MS long), 0 none
     std::uint32_t seenSerial{0};
+    bool seenMatch{false};  // it stood in a battleground or an arena, where BuffBot::slows holds
     std::uint8_t seenAhead{0};
+    // economy EC62b: the held glyphs left in the bags and why, as their rows last said it
+    std::vector<std::pair<std::uint32_t, GlyphRules::HeldFor>> glyphSkips;
     bool started{false};
 };
 
@@ -119,17 +130,6 @@ struct LastUse
     std::uint32_t spellId{0};
     std::uint32_t atMs{0};  // getMSTime() when the row was written
     std::string result;     // the row's result word ("used", "refused:<cause>", ...)
-};
-
-// WIL3: an item spell's own cooldown, kept as a client keeps it. The engine writes a category's cooldown over the
-// cooldown of every other item spell of the category, also a longer one (Player::AddSpellAndCategoryCooldowns), so two
-// on-use trinkets of category 1141 would take turns at its 20 s. Kept for a use spell whose own cooldown is longer
-// than its category's; a full list replaces the entry that ends first
-constexpr std::size_t OWN_COOLDOWNS = 4;
-struct OwnCooldown
-{
-    std::uint32_t spellId{0};
-    std::uint32_t endMs{0};  // getMSTime() when it ends
 };
 
 // A timed use between its start and its row (at most one per bot; PlayerbotAI::botItems); WI8a: the buff strategy's
@@ -157,7 +157,6 @@ struct BotItems
     std::array<LastUse, LAST_USES> lastUses;  // a ring: lastHead is the next slot to write; not persisted
     std::uint8_t lastHead{0};
     std::uint8_t lastCount{0};
-    std::array<OwnCooldown, OWN_COOLDOWNS> ownCooldowns;  // not persisted: a relog keeps the engine's alone
     // WI26: the item handler's first failure answer (SMSG_CAST_FAILED or SMSG_INVENTORY_CHANGE_FAILURE) while Use
     // calls it; armed only inside that call (PlayerbotAI::HandleBotOutgoingPacket), read on a refused:handler row
     bool handlerArmed{false};
@@ -184,6 +183,8 @@ struct UsableItem
 std::vector<UsableItem> ListUsable(Player* bot);
 
 bool Pending(Player* bot);
+// The bot's last use (of the item, 0: any), by its row, was interrupted
+bool LastInterrupted(Player* bot, std::uint32_t entry = 0);
 // The bot's map thread, from its AI update while BotWork::ItemTimed is set: ends a pending use with its row when
 // the engine cast it, cancelled it, ended it or the bound passed
 void Update(PlayerbotAI* botAI, Player* bot, std::uint32_t nowMs);

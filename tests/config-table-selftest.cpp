@@ -22,11 +22,8 @@
 
 #include "AcquaintanceConfig.h"
 #include "ArenaCcConfig.h"
-#include "ArenaCoverConfig.h"
-#include "ArenaDefensiveConfig.h"
 #include "ArenaFocusConfig.h"
 #include "ArenaInterruptConfig.h"
-#include "ArenaKiteConfig.h"
 #include "ArenaOnlyConfig.h"
 #include "ArenaRecruitConfig.h"
 #include "ArenaTeamConfig.h"
@@ -515,37 +512,30 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
     // no family has it.
     auto const forEachFamily = [](auto&& visit)
     {
-        visit(HoldFamily, 13, "Hold");
-        visit(FocusFamily, 22, "Focus");
+        visit(RetiredHoldFamily, 18, "Hold, retired");
+        visit(RetiredPlanFamily, 5, "Plan, retired");
+        visit(RetiredFocusFamily, 22, "Focus, retired");
         visit(FocusTargetFamily, 3, "FocusTarget");
         visit(CcFamily, 15, "Cc");
-        visit(AvoidFamily, 17, "Avoid");
-        visit(InterruptFamily, 38, "Interrupt");
-        visit(DefensiveFamily, 30, "Defensive");
+        visit(AvoidFamily, 10, "Avoid");
+        visit(InterruptFamily, 36, "Interrupt");
         visit(FakeFamily, 20, "Fake");
-        visit(LosFamily, 14, "Los");
-        visit(PillarFamily, 7, "Pillar");
-        visit(KiteFamily, 15, "Kite");
-        visit(DrinkFamily, 12, "Drink");
-        visit(JumpFamily, 10, "Jump");
         for (uint32 index = 0; index < TACTIC_COUNT; ++index)
             visit(TacticSettingsFamily(index), 5, TACTIC_DEFINITIONS[index].ConfigName);
-        visit(SkillFamily, 14, "Skill");
+        visit(SkillFamily, 10, "Skill");
         visit(SkillGateFamily, 6, "Skill gate");
         visit(SkillGrowthFamily, 5, "Skill growth");
         visit(SkillAttributeLoadingFamily, 12, "Skill attribute loadings");
         visit(SkillAttributeSpreadFamily, 12, "Skill attribute spreads");
-        visit(ReactionFamily, 16, "Reaction");
+        visit(ReactionFamily, 13, "Reaction");
         visit(ReactionChoiceFamily, 3, "Reaction choice");
         visit(ReactionLoadFamily, 7, "Reaction load");
         visit(ReactionEaseFamily, 9, "Reaction ease");
         visit(ReactionThinkFamily, 8, "Reaction think");
         visit(ReactionAnticipateFamily, 2, "Reaction anticipate");
-        visit(ReactionQueueFamily, 4, "Reaction queue");
         visit(ReactionReevalFamily, 4, "Reaction reeval");
         visit(ReactionMemoryFamily, 2, "Reaction memory");
-        visit(CadenceFamily, 4, "Cadence");
-        visit(NaturalFacingFamily, 24, "Natural facing");
+        visit(NaturalFacingFamily, 22, "Natural facing");
         visit(NaturalTrackFamily, 24, "Natural track");
         visit(NaturalPathFamily, 25, "Natural path");
         visit(NaturalTraceFamily, 8, "Natural trace");
@@ -555,14 +545,14 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(PopulationRetireFamily, 4, "Population retire");
         visit(PopulationStreamFamily, 4, "Population stream");
         visit(PopulationFollowFamily, 1, "Population follow");
-        visit(WorldPvpFamily, 5, "World PvP");
-        visit(WorldPvpEnthusiasmFamily, 34, "World PvP enthusiasm");
+        visit(WorldPvpFamily, 4, "World PvP");
+        visit(WorldPvpEnthusiasmFamily, 39, "World PvP enthusiasm");
         visit(WorldTravelFamily, 19, "World travel");
-        visit(PvpGearFamily, 7, "PvP gear");
+        visit(PvpGearFamily, 5, "PvP gear");
         visit(ArenaRecruitFamily, 8, "Arena recruit");
-        visit(ArenaTeamFamily, 28, "Arena team");
-        visit(LadderFamily, 5, "Ladder");
-        visit(MatchmakerFamily, 10, "Ladder matchmaker");
+        visit(ArenaTeamFamily, 27, "Arena team");
+        visit(LadderFamily, 8, "Ladder");
+        visit(MatchmakerFamily, 9, "Ladder matchmaker");
         visit(AcquaintanceFamily, 15, "Acquaintance");
         visit(MatchLogFamily, 3, "Match log");
         visit(PvpTestFamily, 3, "PvP test");
@@ -612,6 +602,9 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
     for (char const* key : {"Playerbots.RandomBotArenaGroupOnWorldThread", "Playerbots.RandomBotArenaTeamRatingMode",
                             "Playerbots.RandomBotArenaTeamMinRating", "Playerbots.RandomBotArenaTeamMaxRating",
                             "Playerbots.Ladder.Enable", "Playerbots.Natural.Cadence.NearRealPlayerYards",
+                            "Playerbots.Natural.Cadence.CheckMs", "Playerbots.Natural.Cadence.StaggerMs",
+                            "Playerbots.Natural.Cadence.Contexts", "Playerbots.Natural.Cadence.SkillStretch",
+                            "Playerbots.Skill.ReactFactorAtSkill1", "Playerbots.Skill.ReactFactorAtSkill99",
                             "Playerbots.Ladder.Matchmaker.Enable"})
         Check(dist.count(key) == 0, std::string("retired: ") + key + " has no dist line");
 
@@ -633,7 +626,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
     Check(RowProblems(TypesFamily, twice).size() == 7, "fixture: a key read twice is a duplicate");
 }
 
-// Two families fill one struct (Hold and Focus fill FocusConfig); a Finish rule masks a value after the walk
+// Two families fill one struct (Cc and Avoid fill CcConfig); a Finish rule masks a value after the walk
 struct SharedConfig
 {
     uint32_t HoldMs = 100;
@@ -785,9 +778,9 @@ void TestTacticFamilies()
     std::vector<std::string> warnings;
     auto const warn = [&warnings](std::string const& text) { warnings.push_back(text); };
     FakeReader reader;
-    reader.values = {{"Playerbots.Tactics.Hold.Enable", "1"},
-                     {"Playerbots.Tactics.Hold.Scope", " pve, Arena "},
-                     {"Playerbots.Tactics.Plan.Scope", "Moon"},
+    reader.values = {{"Playerbots.Tactics.Fake.Enable", "1"},
+                     {"Playerbots.Tactics.Fake.Scope", " pve, Arena "},
+                     {"Playerbots.Tactics.Dispel.Scope", "Moon"},
                      {"Playerbots.Tactics.Cc.KnownFromSkill", "150"},
                      {"Playerbots.Tactics.Cc.UseChanceAtSkill1", "40"}};
     uint32 warned = 0;
@@ -802,10 +795,24 @@ void TestTacticFamilies()
     Check(missing("Playerbots.Tactics.OwnCc.Enable") == 0 && missing("Playerbots.Tactics.OwnCc.Scope") == 0 &&
               missing("Playerbots.Tactics.OwnCc.KnownFromSkill") == 0,
           "tactics: no key of a tactic's family is listed, a missing one never warns");
-    ConfigFamily<TacticSettings> const& drink = TacticSettingsFamily(static_cast<uint32>(TacticId::Drink));
-    Check(std::string(drink.Prefix) == "Playerbots.Tactics.Drink." && drink.Rows[0].Kind == ConfigKind::Retired &&
-              drink.Rows[1].Kind == ConfigKind::Retired && drink.Rows[2].Kind == ConfigKind::Tuning,
+    ConfigFamily<TacticSettings> const& fake = TacticSettingsFamily(static_cast<uint32>(TacticId::Fake));
+    Check(std::string(fake.Prefix) == "Playerbots.Tactics.Fake." && fake.Rows[0].Kind == ConfigKind::Retired &&
+              fake.Rows[1].Kind == ConfigKind::Retired && fake.Rows[2].Kind == ConfigKind::Tuning,
           "tactics: Enable and Scope are retired rows, the gate values tuning values");
+
+    // The keys of the removed tactics Hold and Plan: known, so an old config that sets one gets no warning; not read
+    std::vector<std::string> const old = {"Playerbots.Tactics.Hold.KnownFromSkill", "Playerbots.Tactics.Hold.LosLostMs",
+                                          "Playerbots.Tactics.Plan.KnownFromSkill",
+                                          "Playerbots.Tactics.Focus.MoonMode"};
+    FocusConfig focus;
+    reader.values = {{old[0], "150"}, {old[1], "999999"}, {old[2], "150"}, {old[3], "7"}};
+    Check(UnknownConfigKeys(RetiredHoldFamily, old).empty() && UnknownConfigKeys(RetiredPlanFamily, old).empty() &&
+              UnknownConfigKeys(RetiredFocusFamily, old).empty() &&
+              LoadConfigFamily(RetiredHoldFamily, focus, reader, warn) +
+                      LoadConfigFamily(RetiredPlanFamily, focus, reader, warn) +
+                      LoadConfigFamily(RetiredFocusFamily, focus, reader, warn) ==
+                  0,
+          "tactics: the keys of the removed tactics Hold and Plan are known and ignored");
 
     uint8 scope = 0;
     std::string error;
@@ -827,8 +834,8 @@ void TestSkillFamilies()
     FakeReader empty;
     LoadConfigFamily(SkillFamily, skill, empty, warn);
     LoadConfigFamily(SkillGateFamily, gate, empty, warn);
-    Check(!skill.ReactActive && !skill.NoticeActive && !skill.DistributionUniform && skill.Distribution == "normal" &&
-              skill.Mean == 50.0f && skill.Max == 99.0f && gate.KnowledgeSpread == 15 && gate.EffortAtSkill1 == 100,
+    Check(!skill.NoticeActive && !skill.DistributionUniform && skill.Distribution == "normal" && skill.Mean == 50.0f &&
+              skill.Max == 99.0f && gate.KnowledgeSpread == 15 && gate.EffortAtSkill1 == 100,
           "skill: the defaults, nothing derived on");
     Check(std::count(empty.missingWarnings.begin(), empty.missingWarnings.end(), "Playerbots.Skill.Mean") == 0 &&
               std::count(empty.missingWarnings.begin(), empty.missingWarnings.end(), "Playerbots.Skill.Min") == 1 &&
@@ -841,21 +848,20 @@ void TestSkillFamilies()
                      {"Playerbots.Skill.Min", "30"},
                      {"Playerbots.Skill.Max", "20"},
                      {"Playerbots.Skill.Mean", "120"},
-                     {"Playerbots.Skill.ReactFactorAtSkill1", "2.5"},
-                     {"Playerbots.Skill.NoticeDelayMsAtSkill99", "5"},
+                     {"Playerbots.Skill.NoticeMissPercentAtSkill99", "5"},
                      {"Playerbots.Skill.KnowledgeSpread", "80"},
                      {"Playerbots.Skill.CurveExponent", "0.01"}};
     uint32 const warned =
         LoadConfigFamily(SkillFamily, skill, reader, warn) + LoadConfigFamily(SkillGateFamily, gate, reader, warn);
     Check(warned == 3, "skill: Mean, KnowledgeSpread and CurveExponent outside their bounds warn");
     Check(skill.Distribution == "uniform" && skill.DistributionUniform && skill.Min == 30.0f && skill.Max == 30.0f &&
-              skill.Mean == 99.0f && skill.ReactActive && skill.NoticeActive,
-          "skill: lower-case uniform, Max raised to Min, Mean clamped, both switches derived");
+              skill.Mean == 99.0f && skill.NoticeActive,
+          "skill: lower-case uniform, Max raised to Min, Mean clamped, the notice switch derived");
     Check(gate.KnowledgeSpread == 50 && gate.CurveExponent == 0.1f, "gate: clamped as the old read");
 
     reader.values = {{"Playerbots.Skill.Distribution", "zipf"}};
     Check(LoadConfigFamily(SkillFamily, skill, reader, warn) == 1 && skill.Distribution == "normal" &&
-              !skill.DistributionUniform && !skill.ReactActive && skill.Max == 99.0f,
+              !skill.DistributionUniform && skill.Max == 99.0f,
           "skill: an unknown distribution keeps normal with a warning");
 }
 
@@ -864,18 +870,14 @@ void TestReactionFamilies()
 {
     ReactionParams reaction;
     ReactionEaseParams ease;
-    ReactionQueueParams queue;
     std::vector<std::string> warnings;
     auto const warn = [&warnings](std::string const& text) { warnings.push_back(text); };
 
     FakeReader empty;
     LoadConfigFamily(ReactionFamily, reaction, empty, warn);
     LoadConfigFamily(ReactionEaseFamily, ease, empty, warn);
-    Check(reaction.MedianMsAtSkill1 == 690.0f && reaction.ServerTickMs == -1 && reaction.BehindMaxMs == 400 &&
-              reaction.ContextsText == "Arena,Battleground" &&
-              reaction.Contexts ==
-                  (TacticContextBit(TacticContext::Arena) | TacticContextBit(TacticContext::Battleground)),
-          "reaction: the defaults, the contexts mask from the text");
+    Check(reaction.MedianMsAtSkill1 == 1000.0f && reaction.DisplayMs == 30 && reaction.BehindMaxMs == 400,
+          "reaction: the defaults");
     Check(ease.MsAt1[3] == 450 && ease.MsAt99[1] == 80 && ease.FocusDexterity == 40, "reaction: the ease defaults");
     Check(std::count(empty.missingWarnings.begin(), empty.missingWarnings.end(), "Playerbots.Natural.Reaction.MinMs") ==
                   1 &&
@@ -886,21 +888,12 @@ void TestReactionFamilies()
     FakeReader reader;
     reader.values = {{"Playerbots.Natural.Reaction.BehindPenaltyMinMs", "500"},
                      {"Playerbots.Natural.Reaction.BehindPenaltyMaxMs", "300"},
-                     {"Playerbots.Natural.Reaction.ServerTickMs", "-5"},
-                     {"Playerbots.Natural.Reaction.MinMs", "20000"},
-                     {"Playerbots.Natural.Reaction.Contexts", "World, Pve"}};
+                     {"Playerbots.Natural.Reaction.ConeDegrees", "5"},
+                     {"Playerbots.Natural.Reaction.MinMs", "20000"}};
     uint32 const warned = LoadConfigFamily(ReactionFamily, reaction, reader, warn);
-    Check(
-        warned == 2 && reaction.BehindMinMs == 500 && reaction.BehindMaxMs == 500 && reaction.ServerTickMs == -1 &&
-            reaction.MinMs == 10000 &&
-            reaction.Contexts == (TacticContextBit(TacticContext::OpenWorldPvp) | TacticContextBit(TacticContext::Pve)),
-        "reaction: Max raised to Min, two values clamped with a warning, the contexts parsed");
-    reader.values = {{"Playerbots.Natural.Reaction.Contexts", "Arena,Moon"}};
-    Check(LoadConfigFamily(ReactionFamily, reaction, reader, warn) == 1 &&
-              reaction.ContextsText == "Arena,Battleground" &&
-              reaction.Contexts ==
-                  (TacticContextBit(TacticContext::Arena) | TacticContextBit(TacticContext::Battleground)),
-          "reaction: a bad contexts text keeps the default text and mask with a warning");
+    Check(warned == 2 && reaction.BehindMinMs == 500 && reaction.BehindMaxMs == 500 && reaction.ConeDegrees == 10.0f &&
+              reaction.MinMs == 10000,
+          "reaction: Max raised to Min, two values clamped with a warning");
 
     reader.values = {{"Playerbots.Natural.Reaction.Ease.CommonMsAtSkill1", "500"},
                      {"Playerbots.Natural.Reaction.Ease.RareMsAtSkill99", "5"},
@@ -909,31 +902,6 @@ void TestReactionFamilies()
     Check(ease.MsAt1[0] == 500 && ease.MsAt1[1] == 501 && ease.MsAt1[2] == 502 && ease.MsAt1[3] == 503 &&
               ease.MsAt99[0] == 0 && ease.MsAt99[1] == 5 && ease.MsAt99[2] == 120 && ease.FocusDexterity == 99,
           "reaction: each ease price raised to 1 ms above the one before, the dexterity clamped");
-    reader.values = {{"Playerbots.Natural.Reaction.Queue.MinMsAtSkill1", "400"},
-                     {"Playerbots.Natural.Reaction.Queue.MinMsAtSkill99", "5"}};
-    LoadConfigFamily(ReactionQueueFamily, queue, reader, warn);
-    Check(queue.MinMsAt1 == 400 && queue.MaxMsAt1 == 400 && queue.MinMsAt99 == 5 && queue.MaxMsAt99 == 80,
-          "reaction: the queue's Max raised to Min at one end only");
-
-    CadenceParams cadence;
-    FakeReader cadenceEmpty;
-    LoadConfigFamily(CadenceFamily, cadence, cadenceEmpty, warn);
-    Check(cadence.CheckMs == 100 && cadence.StaggerMs == 20 && !cadence.SkillStretch &&
-              cadence.Contexts ==
-                  (TacticContextBit(TacticContext::Arena) | TacticContextBit(TacticContext::Battleground)) &&
-              cadenceEmpty.missingWarnings.size() == 4,
-          "cadence: the defaults, all four keys listed (a missing one warns)");
-    FakeReader cadenceReader;
-    cadenceReader.values = {{"Playerbots.Natural.Cadence.CheckMs", "5"},
-                            {"Playerbots.Natural.Cadence.StaggerMs", "500"},
-                            {"Playerbots.Natural.Cadence.Contexts", "Arena,Moon"},
-                            {"Playerbots.Natural.Cadence.SkillStretch", "1"}};
-    Check(LoadConfigFamily(CadenceFamily, cadence, cadenceReader, warn) == 3 && cadence.CheckMs == 20 &&
-              cadence.StaggerMs == UPSTREAM_CHECK_STAGGER_MS && cadence.SkillStretch &&
-              cadence.ContextsText == "Arena,Battleground" &&
-              cadence.Contexts ==
-                  (TacticContextBit(TacticContext::Arena) | TacticContextBit(TacticContext::Battleground)),
-          "cadence: two values clamped, a bad contexts text keeps the default");
 }
 
 // CS22g: the natural facing, track, path and trace
@@ -948,21 +916,20 @@ void TestNaturalMoveFamilies()
     TurnConfig turn;
     FakeReader turnEmpty;
     LoadConfigFamily(NaturalFacingFamily, turn, turnEmpty, warn);
-    Check(turn.Enable == false && turn.Mode == 1 && turn.CorrectionDelayMaxMs == 250 && turn.InSightYards == 60 &&
-              turn.Contexts == worldPvp && turnEmpty.missingWarnings.size() == 2,
-          "facing: the defaults, only Enable and Mode listed (a missing one warns)");
+    Check(turn.Enable == false && turn.CorrectionDelayMaxMs == 250 && turn.InSightYards == 60 &&
+              turn.Contexts == worldPvp && turnEmpty.missingWarnings.size() == 1,
+          "facing: the defaults, only Enable listed (a missing one warns)");
     FakeReader turnReader;
     turnReader.values = {{"Playerbots.Natural.Facing.Enable", "1"},
-                         {"Playerbots.Natural.Facing.Mode", "0"},
                          {"Playerbots.Natural.Facing.InSightYards", "900"},
                          {"Playerbots.Natural.Facing.CorrectionDelayMinMs", "400"},
                          {"Playerbots.Natural.Facing.KeyboardDegPerS", "70000"},
                          {"Playerbots.Natural.Facing.Contexts", "Arena,Moon"}};
-    Check(LoadConfigFamily(NaturalFacingFamily, turn, turnReader, warn) == 4 && turn.Enable && turn.Mode == 1 &&
+    Check(LoadConfigFamily(NaturalFacingFamily, turn, turnReader, warn) == 3 && turn.Enable &&
               turn.InSightYards == 500 && turn.KeyboardDegPerS == 60000 && turn.CorrectionDelayMinMs == 400 &&
               turn.CorrectionDelayMaxMs == 400 && turn.ContextsText == "Arena,Battleground,World" &&
               turn.Contexts == worldPvp,
-          "facing: Mode 0 raised to 1, two values clamped, Max raised to Min, a bad contexts text keeps the default");
+          "facing: two values clamped, Max raised to Min, a bad contexts text keeps the default");
 
     TrackConfig track;
     FakeReader trackEmpty;
@@ -1045,19 +1012,20 @@ void TestWorldFamilies()
     LoadConfigFamily(LadderFamily, ladder, ladderEmpty, warn);
     LoadConfigFamily(MatchmakerFamily, matchmaker, ladderEmpty, warn);
     Check(ladder.Role == 0 && ladder.ServerId.empty() && ladder.DepartTimeoutSeconds == 600 &&
-              ladder.ContactMinutes == 15 && ladder.PoolTeams == 0 && !matchmaker.Enable &&
-              matchmaker.DelayMinSeconds == 3 && matchmaker.DelayMaxSeconds == 8 && matchmaker.MmrWidth == 150 &&
-              matchmaker.Skirmish && matchmaker.PoolOnly && ladderEmpty.missingWarnings.size() == 8,
-          "ladder: the defaults; the role, the server id and the five listed tuning keys warn when missing");
+              ladder.ContactMinutes == 15 && ladder.Teams2v2 == 60 && ladder.Teams3v3 == 40 && ladder.Teams5v5 == 20 &&
+              ladder.KeptTeams == 3 && ladder.TeamBots() == 340 && !matchmaker.Enable &&
+              matchmaker.DelayMinSeconds == 3 && matchmaker.DelayMaxSeconds == 8 && matchmaker.MmrWidth == 150 && matchmaker.Skirmish &&
+              ladderEmpty.missingWarnings.size() == 11,
+          "ladder: the defaults; the role, the server id and the eight listed tuning keys warn when missing");
     FakeReader ladderReader;
     ladderReader.values = {{"Playerbots.Ladder.Role", "7"},
-                           {"Playerbots.Ladder.PoolTeams", "9999"},
+                           {"Playerbots.Ladder.Teams3v3", "9999"},
                            {"Playerbots.Ladder.Matchmaker.DelayMinSeconds", "20"},
                            {"Playerbots.Ladder.Matchmaker.DelayMaxSeconds", "5"},
                            {"Playerbots.Ladder.Matchmaker.MaxPicks", "0"}};
     Check(
-        LoadConfigFamily(LadderFamily, ladder, ladderReader, warn) == 2 && ladder.Role == 2 && ladder.PoolTeams == 5000,
-        "ladder: Role 0 to 2 and PoolTeams 0 to 5000 clamp with a warning");
+        LoadConfigFamily(LadderFamily, ladder, ladderReader, warn) == 2 && ladder.Role == 2 && ladder.Teams3v3 == 5000,
+        "ladder: Role 0 to 2 and Teams3v3 0 to 5000 clamp with a warning");
     Check(LoadConfigFamily(MatchmakerFamily, matchmaker, ladderReader, warn) == 1 && matchmaker.MaxPicks == 1 &&
               matchmaker.DelayMinSeconds == 20 && matchmaker.DelayMaxSeconds == 20,
           "ladder matchmaker: a delay maximum below the minimum rises to it (the Finish rule), MaxPicks clamps");
@@ -1095,24 +1063,25 @@ void TestWorldFamilies()
     FakeReader pvpEmpty;
     LoadConfigFamily(WorldPvpFamily, pvp, pvpEmpty, warn);
     LoadConfigFamily(WorldPvpEnthusiasmFamily, pvp.Enthusiasm, pvpEmpty, warn);
-    Check(pvp.ScanYards == 40 && pvp.GhostSpiritHealerSeconds == 300 && pvp.Enthusiasm.Max == 100.0f &&
-              pvp.Enthusiasm.StartCost == 15.0f && pvp.Enthusiasm.StartCostShare == 100 &&
-              pvp.Enthusiasm.BalanceBehind == 0.25f && pvpEmpty.missingWarnings.size() == 4,
-          "world pvp: the defaults; the two hub-set ghost keys, StartCostShare (scenario overlays set it) and "
-          "RecoveryPerHour (the reload test edits it) are listed");
+    Check(pvp.Enable && pvp.ScanYards == 40 && pvp.Enthusiasm.Max == 100.0f && pvp.Enthusiasm.StartCost == 5.0f &&
+              pvp.Enthusiasm.BalanceBehind == 0.25f && pvp.FlagMargin == 0.0f && pvpEmpty.missingWarnings.size() == 3,
+          "world pvp: the defaults; Enable, Flag.Margin and RecoveryPerHour (the reload test edits it) are listed");
     FakeReader pvpReader;
     pvpReader.values = {{"Playerbots.WorldPvp.ScanYards", "5000"},
-                        {"Playerbots.WorldPvp.GhostRecheckSeconds", "0"},
                         {"Playerbots.WorldPvp.Enthusiasm.Max", "5000"},
                         {"Playerbots.WorldPvp.Enthusiasm.JoinBase", "80"},
                         {"Playerbots.WorldPvp.Enthusiasm.BalanceLead", "0.2"},
-                        {"Playerbots.WorldPvp.Enthusiasm.StartCostShare", "250"}};
+                        {"Playerbots.WorldPvp.Flag.Margin", "12.5"}};
     uint32_t const pvpWarnings = LoadConfigFamily(WorldPvpFamily, pvp, pvpReader, warn) +
                                  LoadConfigFamily(WorldPvpEnthusiasmFamily, pvp.Enthusiasm, pvpReader, warn);
-    Check(pvpWarnings == 5 && pvp.ScanYards == 200 && pvp.GhostRecheckSeconds == 1 && pvp.Enthusiasm.Max == 100.0f &&
-              pvp.Enthusiasm.JoinBase == 80.0f && pvp.Enthusiasm.BalanceLead == 0.75f &&
-              pvp.Enthusiasm.StartCostShare == 100,
+    Check(pvpWarnings == 3 && pvp.ScanYards == 200 && pvp.Enthusiasm.Max == 100.0f &&
+              pvp.Enthusiasm.JoinBase == 80.0f && pvp.Enthusiasm.BalanceLead == 0.75f && pvp.FlagMargin == 12.5f,
           "world pvp: whole numbers clamp; a float out of range keeps its default (as pvpRange did); each warns");
+    WorldPvpConfig badMargin;
+    FakeReader marginReader;
+    marginReader.values = {{"Playerbots.WorldPvp.Flag.Margin", "-1"}};
+    Check(LoadConfigFamily(WorldPvpFamily, badMargin, marginReader, warn) == 1 && badMargin.FlagMargin == 0.0f,
+          "world pvp: a margin below 0 keeps the default");
 
     WorldLogOptions log;
     FakeReader logEmpty;

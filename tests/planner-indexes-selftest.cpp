@@ -82,6 +82,7 @@ GatherInput Synthetic()
     add(MAP_A, 140.0f, 120.0f, NpcFlag::AUCTIONEER, ZONE_TOWN, AREA_TOWN);
     add(MAP_A, 95.0f, 120.0f, NpcFlag::STABLEMASTER, ZONE_TOWN, AREA_TOWN);
     add(MAP_A, 3000.0f, 100.0f, NpcFlag::STABLEMASTER, ZONE_FIELDS, AREA_LONE, FACTION_HOSTILE);
+    add(MAP_A, 105.0f, 125.0f, NpcFlag::GUILDMASTER, ZONE_TOWN, AREA_TOWN);
     for (int i = 0; i < 8; ++i)
         add(MAP_A, 60.0f + 15.0f * static_cast<float>(i), 60.0f + 10.0f * static_cast<float>(i), NpcFlag::QUESTGIVER,
             ZONE_TOWN, AREA_TOWN);
@@ -136,7 +137,16 @@ void Services(PlannerIndexes const& idx)
     Check(count(ServiceKind::QuestGiver) == 22, "quest givers: 8 + 6 + 8");
     Check(count(ServiceKind::StableMaster) == 2, "stable masters: town 1, far 1 (WU29)");
     Check(ParseServiceKind("stablemaster") == ServiceKind::StableMaster, "the kind parses by name");
-    Check(s.unresolved == 3 && s.spawns == 38, "spawn and unresolved counts carried");
+    Check(count(ServiceKind::GuildMaster) == 1 && ParseServiceKind("guildmaster") == ServiceKind::GuildMaster,
+          "the town's guild master");
+    std::vector<ServiceKind> const vault = Detail::KindsOf(0, 0, false, 0, true);
+    Check(vault.size() == 1 && vault[0] == ServiceKind::GuildBank && ParseServiceKind("guildbank") == vault[0],
+          "a guild vault is one service, and parses by name");
+    Check(NpcFlag::IsService(NpcFlag::GUILDMASTER) && !NpcFlag::IsService(NpcFlag::PETITIONER) &&
+              !NpcFlag::IsService(NpcFlag::TABARDDESIGNER) && NpcFlag::IsService(NpcFlag::BANKER) &&
+              Detail::KindsOf(NpcFlag::PETITIONER | NpcFlag::VENDOR, 0, false).size() == 1,
+          "a petitioner that is no tabard designer sells no guild charter");
+    Check(s.unresolved == 3 && s.spawns == 39, "spawn and unresolved counts carried");
 
     std::vector<Nearby> const bag = idx.Nearest(ServiceKind::BagVendor, MAP_A, 0.0f, 0.0f, 10.0f, 3);
     Check(bag.size() == 1 && idx.services[bag[0].index].bagSlots == BAG_SLOTS, "a bag vendor reports its slots");
@@ -211,8 +221,9 @@ void Hubs(PlannerIndexes const& idx, GatherInput const& input)
                   hub.Count(ServiceKind::FlightMaster) == 1 && hub.Count(ServiceKind::Mailbox) == 1 &&
                   hub.Count(ServiceKind::QuestGiver) == 8,
               "the town's counts per kind");
-        Check(idx.ServicesInHub(town->index).size() == 17 && hub.Count(ServiceKind::StableMaster) == 0,
-              "the town has 17 services: its stable master is no hub input (WU29)");
+        Check(idx.ServicesInHub(town->index).size() == 17 && hub.Count(ServiceKind::StableMaster) == 0 &&
+                  hub.Count(ServiceKind::GuildMaster) == 0,
+              "the town has 17 services: its stable master and guild master are no hub input (WU29)");
     }
     std::optional<Nearby> const hamlet = idx.NearestHub(MAP_A, 1650.0f, 100.0f, 10.0f, 200.0f);
     Check(hamlet && idx.hubs[hamlet->index].Count(ServiceKind::QuestGiver) == 6 &&
@@ -226,13 +237,15 @@ void Hubs(PlannerIndexes const& idx, GatherInput const& input)
           "hubs by zone");
     Check(idx.NearestHubs(MAP_A, 0.0f, 0.0f, 0.0f, 10).size() == 2, "all hubs of a map, k above the count");
 
-    // WU29: without its stable masters the input builds the same hubs (count, centroid, radius, counts per kind)
+    // WU29: without its stable masters and guild master the input builds the same hubs (count, centroid, radius, counts
+    // per kind)
     GatherInput noStables = input;
-    noStables.spawns.erase(std::remove_if(noStables.spawns.begin(), noStables.spawns.end(),
-                                          [](SpawnRecord const& s) { return s.npcFlags == NpcFlag::STABLEMASTER; }),
-                           noStables.spawns.end());
+    noStables.spawns.erase(
+        std::remove_if(noStables.spawns.begin(), noStables.spawns.end(), [](SpawnRecord const& s)
+                       { return s.npcFlags == NpcFlag::STABLEMASTER || s.npcFlags == NpcFlag::GUILDMASTER; }),
+        noStables.spawns.end());
     PlannerIndexes const bare = PlannerIndexes::Build(noStables);
-    bool sameHubs = bare.hubs.size() == idx.hubs.size() && bare.services.size() + 2 == idx.services.size();
+    bool sameHubs = bare.hubs.size() == idx.hubs.size() && bare.services.size() + 3 == idx.services.size();
     for (std::size_t i = 0; sameHubs && i < bare.hubs.size(); ++i)
         sameHubs = bare.hubs[i].x == idx.hubs[i].x && bare.hubs[i].y == idx.hubs[i].y &&
                    bare.hubs[i].radius == idx.hubs[i].radius && bare.hubs[i].counts == idx.hubs[i].counts &&
@@ -627,6 +640,38 @@ void AreaLocks(GatherInput const& input)
     Check(outside && idx.FindZone(SILITHUS), "tier 2: no service behind the gate; the zone stays");
     Check(SameIndexes(idx, PlannerIndexes::Build(open)), "tier 2: the rest equals the build without the land behind");
 }
+// Planner-5 PY19: a neutral service that wanders far is no errand stop
+void FarWalkers()
+{
+    constexpr std::uint32_t TRADER = NpcFlag::VENDOR | NpcFlag::REPAIR;
+    auto walker = [](std::uint32_t entry, std::uint32_t flags, bool hostileToAlliance, float far)
+    {
+        SpawnRecord spawn = Spawn(MAP_A, 100.0f, 100.0f, entry, flags, ZONE_TOWN, AREA_TOWN);
+        spawn.answered = true;
+        spawn.hostileToAlliance = hostileToAlliance;
+        spawn.bagSlots = BAG_SLOTS;
+        spawn.pathFarYards = far;
+        return spawn;
+    };
+    GatherInput in;
+    in.spawns = {walker(1, TRADER, false, 380.0f), walker(2, TRADER, false, 86.0f), walker(3, TRADER, true, 699.0f),
+                 walker(4, TRADER | NpcFlag::QUESTGIVER, false, 380.0f)};
+    std::size_t const count = LeaveOutFarWalkers(in);
+    auto find = [&in](std::uint32_t entry) -> SpawnRecord const*
+    {
+        for (SpawnRecord const& spawn : in.spawns)
+            if (spawn.entry == entry)
+                return &spawn;
+        return nullptr;
+    };
+    Check(count == 2, "far walkers: the log counts 2");
+    Check(!find(1), "far walkers: neutral at 380 yd is out");
+    Check(find(2) && find(2)->npcFlags == TRADER, "far walkers: neutral at 86 yd stays");
+    Check(find(3) && find(3)->npcFlags == TRADER, "far walkers: one side's own at 699 yd stays");
+    SpawnRecord const* const giver = find(4);
+    Check(giver && giver->npcFlags == NpcFlag::QUESTGIVER && !giver->bagSlots,
+          "far walkers: a neutral quest giver stays as quest giver only");
+}
 }  // namespace
 
 int main()
@@ -645,6 +690,7 @@ int main()
     Locks(input);
     AreaLocks(input);
     GiverSides();
+    FarWalkers();
     std::vector<Nearby> const near = idx.Nearest(ServiceKind::Vendor, MAP_A, 100.0f, 100.0f, 10.0f, 3, NEAR_YARDS);
     std::printf("PLANNER indexes selftest: %zu services, %zu hubs, about %llu bytes; nearest vendor %.1f yd\n",
                 idx.services.size(), idx.hubs.size(), static_cast<unsigned long long>(idx.stats.estimatedBytes),

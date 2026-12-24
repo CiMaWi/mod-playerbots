@@ -13,6 +13,12 @@
 #include "MovementActions.h"
 #include "WsgRouteState.h"
 
+namespace BgSide
+{
+struct Point;
+struct Task;
+}
+
 class ChatHandler;
 class Battleground;
 class PlayerbotAI;
@@ -102,10 +108,11 @@ class BGTactics : public MovementAction
 {
 public:
     static bool HandleConsoleCommand(ChatHandler* handler, char const* args);
-    uint8 static GetBotStrategyForTeam(Battleground* bg, TeamId teamId);
+    // The strategy the bot's own side drew; the enemy's is not for it to know
+    static uint8 OwnStrategy(Player const* bot);
     static void SetBotStrategies(uint32 instanceId, BGStrategyData const& data);
     static void ClearBotStrategies(uint32 instanceId);
-    static uint8 GetWsgDefenderCount(Battleground* bg, TeamId teamId);
+    static uint8 GetWsgDefenderCount(Player const* bot);
     static bool ShouldYieldWsgTactics(PlayerbotAI* botAI);
 
     BGTactics(PlayerbotAI* botAI, std::string const name = "bg tactics")
@@ -147,6 +154,9 @@ protected:
     bool protectFC();
     bool ClearObsoleteWsgFollow();
     void SuspendWsgRouteProgress();
+    bool HangsInWsgJump();   // in the air below a graveyard's ledge
+    bool FinishWsgJump();
+    bool IsNearWsgMuster();  // of the point its side gathers at, when it is to wait there
     void ClearWsgRoute();
 
 private:
@@ -159,6 +169,19 @@ private:
 
     static std::string const HandleConsoleCommandPrivate(WorldSession* session, char const* args);
     bool moveToStart(bool force = false);
+    // Where the side's task leads in Warsong Gulch; nothing where the task's goal moves or has many spots
+    std::optional<Position> WsgTaskGoal(BgSide::Task const& task);
+    // Where the side's task leads in Arathi Basin
+    std::optional<Position> ArathiTaskGoal();
+    // Sets the objective from the side's task in Alterac Valley; false without one
+    bool TakeIsleTask(BattlegroundIC* isle, WorldObject*& objective);
+    bool TakeAlteracTask(BattlegroundAV* av, WorldObject*& objective);
+    // Where it leads in Eye of the Storm; the carrier has its own way
+    std::optional<Position> EyeTaskGoal();
+    // Whether a better carrier stands beside it
+    bool LeavesFlagToFitter(GameObject const* flag);
+    // Whether the bot leaves their flag at its stand for now, because the room is not ours yet
+    bool FightsForFlagFirst(GameObject const* flag);
     bool selectObjective(bool reset = false);
 
 protected:
@@ -180,16 +203,26 @@ private:
     bool resetObjective();
     WsgJumpResult WsJumpDown();
     bool eyJumpDown();
+    bool FinishEyeJump();
+    bool PressesFlag();
+    void WaitForCompany(BgSide::Point const& at);
+    void GoForCreature(Creature const* goal);
     bool atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<uint32> const& vFlagIds);
+    bool StopCapture();
+    bool ReturnToPlace();
+    bool SeesEnemyNear(Position const& point, float range);
     bool flagTaken();
     bool teamFlagTaken();
     bool useBuff();
     uint32 getPlayersInArea(TeamId teamId, Position point, float range, bool combat = true);
+    bool DefendsOwnKeep();
     bool IsLockedInsideKeep();
 
 protected:
     WsgRouteState& _wsgState;
     BattleBotPath*& _wsgPath;
+    uint32 _pressedMs = 0;
+    bool _waited = false;  // for others, before it set out
     BattleBotPath*& _wsgApproachPath;
     BattleBotPath*& _wsgMidfieldPath;
     Position& _wsgMidfieldGoal;
@@ -291,6 +324,7 @@ class ArenaTactics : public MovementAction
 public:
     ArenaTactics(PlayerbotAI* botAI, std::string const name = "arena tactics") : MovementAction(botAI, name) {}
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     bool Execute(Event event) override;
 
 private:

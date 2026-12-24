@@ -33,7 +33,7 @@
 
 class ChatHandler;
 
-// playerbots_travelnode_link.type (TravelNodePathType in TravelNode.h)
+// playerbots_travelnode_link.type
 enum class TravelLinkType : std::uint8_t
 {
     Walk = 1,          // one map; distance in yards
@@ -387,7 +387,6 @@ public:
     void Start();     // once; later calls do nothing
     void Shutdown();  // stops a running load and joins the loader
     static bool HandleStatusCommand(ChatHandler* handler, char const* args);
-    static bool HandleSelftestCommand(ChatHandler* handler, char const* args);
 
     bool IsReady() const { return _state.load(std::memory_order_acquire) == State::Ready; }
 
@@ -560,9 +559,9 @@ public:
         return link.type != TravelLinkType::Transport && (_nodes[link.from].waitStop || _nodes[link.to].waitStop);
     }
 
-    // The checks shared by tests/travel-graph-selftest.cpp and `playerbots route selftest` on any graph: counts that
-    // agree with each other, CSR consistency, the grid against a brute-force scan and three routes. Returns the number
-    // of checks; failures get one line each, notes the route summaries
+    // The checks of tests/travel-graph-selftest.cpp on any graph: counts that agree with each other,
+    // CSR consistency, the grid against a brute-force scan and three routes.
+    // Returns the number of checks; failures get one line each, notes the route summaries
     std::uint32_t Selftest(std::vector<std::string>& failures, std::vector<std::string>& notes) const;
 
     // Sets the load figures and marks the graph ready; nothing writes it afterwards

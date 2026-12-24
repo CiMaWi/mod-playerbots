@@ -6,8 +6,10 @@
 
 #include "NewRpgDoJoin.h"
 
+#include <algorithm>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "AssemblyConfig.h"
@@ -21,17 +23,21 @@
 #include "Group.h"
 #include "GroupProvisions.h"
 #include "GroupPurposeMgr.h"
+#include "GuildBook.h"
 #include "ItemBotFacts.h"
 #include "Map.h"
 #include "NewRpgInfo.h"
 #include "NewRpgStatusEnd.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "ObjectiveMemory.h"
+#include "ObjectiveTable.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "TestConstraints.h"
+#include "Timer.h"
 #include "TravelMgr.h"
 
 namespace
@@ -57,6 +63,9 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
     auto* const data = std::get_if<NewRpgInfo::DoJoin>(&botAI->rpgInfo.data);
     if (!data)
         return false;
+
+    if (data->meet)
+        return Meet(*data->meet);
 
     // The asker's purpose, read by the asker: a groupless asker's too, and a member's whose group the purpose's end
     // is still releasing (EndPurpose publishes before Release's leave packets), so a done purpose is not a leave
@@ -128,7 +137,6 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
                     case GroupPurposeRules::WayIn::Finder:
                         return Stand(purpose->map, purpose->x, purpose->y, purpose->z);
                     case GroupPurposeRules::WayIn::None:
-                        EndTripInside(botAI);
                         break;
                 }
                 return true;
@@ -172,6 +180,48 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
     return true;  // the step has not ended yet
 }
 
+bool NewRpgDoJoinAction::Meet(NewRpgInfo::DoJoin::GuildMeet& meet)
+{
+    auto const end = [this](StatusEnd::Outcome outcome, char const* word)
+    {
+        RpgStatus::End(botAI, outcome, {.word = word});
+        return true;
+    };
+    uint32 const now = Now();
+    std::optional<Guilds::GuildMeeting> const meeting =
+        bot->GetGuildId() == meet.guild ? Guilds::StandingMeeting(meet.guild, now) : std::nullopt;
+    // One that starts later is the next one
+    if (!meeting || meeting->time.start > meet.start)
+        return end(StatusEnd::Outcome::Interrupted, "meeting_over");
+    if (now >= meeting->time.start + GuildRules::MEETING_WAIT)
+        return meet.arrived ? end(StatusEnd::Outcome::Finished, "wait_over")
+                            : end(StatusEnd::Outcome::Abandoned, "too_late");
+    if (bot->GetGroup())
+        return end(StatusEnd::Outcome::Interrupted, "grouped");
+    if (bot->GetMap()->Instanceable())
+        return end(StatusEnd::Outcome::Interrupted, "instance");
+
+    if (bot->GetMapId() == meeting->map &&
+        AssemblyRules::AtMeeting(bot->GetPositionX() - meeting->x, bot->GetPositionY() - meeting->y,
+                                 bot->GetPositionZ() - meeting->z))
+    {
+        if (!meet.arrived)
+        {
+            Planner::NoteAttendance(botAI, bot, GuildRules::ATTEND_ARRIVED, meet.guild, meet.start, 0.0f);
+            GuildBook::Instance().PushArrival(meet.guild, bot->GetGUID().GetCounter());
+        }
+        meet.arrived = true;
+        return true;
+    }
+
+    // A failed walk ended the status already (GoTo's typed end); one it left running ends here
+    if (GoTo(WorldPosition(meeting->map, meeting->x, meeting->y, meeting->z), MEET_REACH_YARDS) ==
+            ::GoTo::Answer::Failed &&
+        std::holds_alternative<NewRpgInfo::DoJoin>(botAI->rpgInfo.data))
+        return end(StatusEnd::Outcome::Abandoned, "cannot_come");
+    return true;
+}
+
 bool NewRpgDoJoinAction::WalkToAsk(NewRpgInfo::DoJoin& data)
 {
     // The way there, a trip like any other: refused or given up (death included), the goal ends like a failed stop,
@@ -195,6 +245,9 @@ bool NewRpgDoJoinAction::WalkToAsk(NewRpgInfo::DoJoin& data)
     order.y = bot->GetPositionY();
     order.z = bot->GetPositionZ();
     AssemblyMgr::Instance().PushWant(bot->GetGUID().GetCounter(), order);
+    if (order.kind == AssemblyRules::Kind::Objective)
+        if (Objectives::AreaRow const* const row = Objectives::RowOfZone(order.target))
+            botAI->objectiveMemory.Of(row->area).askedMs = std::max<uint32>(getMSTime(), 1);
     data.walk.reset();
     data.want.reset();
     data.asking = Now() + ASK_GRACE_SECONDS;
@@ -334,33 +387,51 @@ bool NewRpgDoJoinAction::GoIn(uint32 map, float x, float y, float z)
     return true;
 }
 
-bool NewRpgDoJoinAction::EndTripInside(PlayerbotAI* botAI)
+void NewRpgDoJoinAction::CheckInside(PlayerbotAI* botAI)
 {
-    auto const* const data = std::get_if<NewRpgInfo::DoJoin>(&botAI->rpgInfo.data);
-    BotTravel& travel = botAI->GetTravel();
-    if (!data || !travel.Trip() || travel.TripHolder() != static_cast<uint32>(botAI->rpgInfo.GetStatus()))
-        return false;
-    // Outside an instance a join trip costs nothing more here
-    Map const* const map = botAI->GetBot()->GetMap();
+    Player const* const bot = botAI->GetBot();
+    if (bot->IsAlive() && !bot->IsInCombat())
+        HoldInside(botAI);
+}
+
+GroupPurposeRules::InsideMove NewRpgDoJoinAction::HoldInside(PlayerbotAI* botAI)
+{
+    using GroupPurposeRules::InsideMove;
+    Player* const bot = botAI->GetBot();
+    // Outside an instance the rule costs one read
+    Map const* const map = bot->GetMap();
     if (!map || !map->IsDungeon())
-        return false;
-    std::shared_ptr<GroupPurposeMgr::View const> const view = GroupPurposeMgr::Instance().CurrentView();
-    auto const found = view->byAsker.find(data->asker);
-    if (found == view->byAsker.end() || found->second.kind != GroupPurposeRules::Kind::Dungeon || !found->second.target)
-        return false;
-    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
-    DungeonCatalog::Entry const* const entry = catalogue ? catalogue->Find(found->second.target) : nullptr;
-    if (!entry || !GroupPurposeRules::HoldsNoTrip(found->second.kind, found->second.state, found->second.step,
-                                                  entry->mapId, botAI->GetBot()->GetMapId()))
-        return false;
-    // A walked entry's trip went to the run's own map: it arrived. Another trip (to the meeting place) was overtaken by
-    // the finder's teleport
-    if (travel.Trip()->dest.GetMapId() == entry->mapId)
+        return InsideMove::Outside;
+    std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
+    if (!purpose)
+        return InsideMove::Outside;
+
+    uint32 const dungeonMap = GroupPurposeMgr::DungeonMapOf(*purpose);
+    auto const* const data = std::get_if<NewRpgInfo::DoJoin>(&botAI->rpgInfo.data);
+    BotTravel const& travel = botAI->GetTravel();
+    bool const statusTrip = travel.Trip() && travel.TripHolder() != RpgStatus::FOLLOW_HOLDER;
+    InsideMove const move = GroupPurposeRules::InsideMoveOf(
+        GroupPurposeRules::HoldsNoTrip(purpose->kind, purpose->state, purpose->step, dungeonMap, bot->GetMapId()),
+        data && data->joined && data->asker == purpose->asker, statusTrip);
+    if (move == InsideMove::Outside || move == InsideMove::Keep)
+        return move;
+
+    // A walked entry's trip went to the run's own map: it arrived. Another trip (to the meeting place, a quest, an
+    // errand) was overtaken by the finder's teleport
+    if (statusTrip && travel.Trip()->dest.GetMapId() == dungeonMap)
         RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Arrived);
-    else
+    else if (statusTrip)
         RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Interrupted,
                              {.word = "abort", .source = "abort:status", .text = "a member inside its run"});
-    return true;
+    if (move == InsideMove::Join)
+    {
+        NewRpgInfo::DoJoin join;
+        join.asker = purpose->asker;
+        join.deadline = purpose->deadline + JOIN_GRACE_SECONDS;
+        join.joined = true;
+        RpgStatus::Start(botAI, std::move(join), "inside");
+    }
+    return move;
 }
 
 bool NewRpgDoJoinAction::PastDeadline(PlayerbotAI* botAI)

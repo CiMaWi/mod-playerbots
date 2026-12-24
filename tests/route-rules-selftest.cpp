@@ -6,8 +6,8 @@
 
 // Standalone check of the route search (src/Ai/World/Rpg/RouteRules.h) on the shipped travel graph and the 3.3.5
 // TaxiPath/TaxiNodes DBC files: the fixed snapshots a) - f) and the fare budget h) of TravelRoute::Selftest and the
-// worker test g) of TravelRoute::ServiceSelftest (RouteService.h) and the named places p) of TravelPlaces::Selftest
-// (TravelPlaces.h), the checks `playerbots route selftest` also runs on the loaded graph; i) a trip's replans after
+// worker test g) of TravelRoute::ServiceSelftest (RouteSelftest.h) and the named places p) of TravelPlaces::Selftest
+// (TravelPlaces.h); i) a trip's replans after
 // stuck walks (TravelLegRules.h) on that graph; n) replans after walks off the graph the navmesh refused (WT56) at
 // Thunder Bluff's foot and near a road node, and a source check that the planner holds no slope or climb rule; and
 // w) a crossing through wait points on a hand-made graph; x) the two ends of every ride on one map (WT70g); y) no walk
@@ -874,6 +874,49 @@ std::uint32_t FreeRideSelftest(std::vector<std::string>& failures)
     TravelRoute::Result const walked = TravelRoute::Search(graph, plain, TravelRoute::StuckEdges{}, {});
     check(error.empty() && walked.ok && rides(walked) == 0 && walked.totalSeconds < RIDE_SECONDS,
           "case 18: without freeride the walk (40 s) beats the ride (60 s): " + error);
+    // A test's straight: the walk the mesh found is the route at any distance; without the mesh's word it changes
+    // nothing
+    TravelRoute::Request straight = riding;
+    straight.straight = true;
+    check(rides(TravelRoute::Search(graph, straight, TravelRoute::StuckEdges{}, {})) == 1,
+          "case 18: straight without a walk of the mesh leaves the route as it is");
+    straight.direct = {true, WALK_YARDS + 20.0f};
+    TravelRoute::Result const direct = TravelRoute::Search(graph, straight, TravelRoute::StuckEdges{}, {});
+    check(WALK_YARDS > TravelRoute::DIRECT_YARDS && direct.ok && direct.legs.size() == 1 && rides(direct) == 0,
+          "case 18: with straight the bot walks the mesh's way past the lift");
+    // ... also a bot that would rather fly
+    constexpr std::uint32_t OUTLAND = 530;
+    constexpr float FLOWN_YARDS = 2000.0f;
+    TravelGraph open;
+    TravelGraphBuilder two;
+    two.AddNode(LOW, "from", OUTLAND, 0.0f, 0.0f, 0.0f);
+    two.AddNode(HIGH, "to", OUTLAND, FLOWN_YARDS, 0.0f, 0.0f);
+    TravelGraphBuilder::LinkRow road;
+    road.fromId = LOW;
+    road.toId = HIGH;
+    road.type = 1;
+    road.distance = FLOWN_YARDS;
+    two.AddLink(road);
+    two.EndLinks(error);
+    two.AddPoint(LOW, HIGH, 0, OUTLAND, 0.0f, 0.0f, 0.0f);
+    two.Finish(open, error);
+    open.Publish(0, 0);
+    TravelRoute::Request flyer = plain;
+    flyer.snapshot.position = {OUTLAND, -20.0f, 0.0f, 0.0f};
+    flyer.goal = {OUTLAND, FLOWN_YARDS + 20.0f, 0.0f, 0.0f};
+    flyer.snapshot.flyOutland = true;
+    flyer.snapshot.flySpeed = 19.0f;
+    flyer.direct = {true, FLOWN_YARDS + 60.0f};
+    auto const flies = [](TravelRoute::Result const& route)
+    {
+        return std::any_of(route.legs.begin(), route.legs.end(),
+                           [](TravelRoute::Leg const& leg) { return leg.type == TravelRoute::LegType::Fly; });
+    };
+    bool const flown = flies(TravelRoute::Search(open, flyer, TravelRoute::StuckEdges{}, {}));
+    flyer.straight = true;
+    TravelRoute::Result const onFoot = TravelRoute::Search(open, flyer, TravelRoute::StuckEdges{}, {});
+    check(flown && onFoot.ok && onFoot.legs.size() == 1 && !flies(onFoot),
+          "case 18: with straight a bot that would fly walks the mesh's way");
     TravelRoute::Result const ridden = TravelRoute::Search(graph, riding, TravelRoute::StuckEdges{}, {});
     auto const lift = std::find_if(ridden.legs.begin(), ridden.legs.end(), [](TravelRoute::Leg const& leg)
                                    { return leg.type == TravelRoute::LegType::Transport; });
@@ -892,6 +935,122 @@ std::uint32_t FreeRideSelftest(std::vector<std::string>& failures)
     TravelRoute::Result const reference = TravelRoute::Search(graph, riding, TravelRoute::StuckEdges{}, dijkstra);
     check(reference.ok && rides(reference) == 1 && std::fabs(reference.totalSeconds - ridden.totalSeconds) < 0.01f,
           "case 18: A* and Dijkstra plan the same free ride");
+    return checks;
+}
+
+// Pathing-instances PI8: a ghost's route (Snapshot::AsGhost). Per way beside a walk of 1000 s, one graph with the
+// quicker way: a living bot takes each; its ghost takes the lift and the area trigger and walks where the way is a
+// ship, a taxi, its own flight, a portal object, the hearthstone or a class teleport
+std::uint32_t GhostRouteSelftest(std::vector<std::string>& failures)
+{
+    using TravelRoute::LegType;
+    enum : std::uint32_t
+    {
+        NEAR_END,
+        FAR_END
+    };
+    constexpr float WALK_YARDS = 7000.0f;
+    constexpr std::uint32_t MAP = TravelRoute::FLY_MAP_OUTLAND;
+    constexpr std::uint32_t OBJECT = 7;
+    struct Way
+    {
+        char const* name;
+        std::uint32_t link;  // playerbots_travelnode_link.type, 0: no link but a spell
+        LegType leg;
+        bool ghostTakes;
+        float extraCost;
+        std::uint32_t periodMs;
+    };
+    Way const ways[] = {{"lift", 3, LegType::Transport, true, 60.0f, 0},
+                        {"area trigger", 2, LegType::Portal, true, 5.0f, 0},
+                        {"ship", 3, LegType::Transport, false, 0.0f, 60000},
+                        {"taxi", 4, LegType::Flight, false, 0.0f, 0},
+                        {"own flight", 7, LegType::Fly, false, 0.0f, 0},
+                        {"portal object", 6, LegType::StaticPortal, false, 5.0f, 0},
+                        {"hearthstone", 0, LegType::Hearth, false, 0.0f, 0},
+                        {"class teleport", 0, LegType::Teleport, false, 0.0f, 0}};
+    std::uint32_t checks = 0;
+    for (Way const& way : ways)
+    {
+        TravelGraph graph;
+        TravelGraphBuilder builder;
+        builder.AddNode(NEAR_END, "near", MAP, 0.0f, 0.0f, 0.0f);
+        builder.AddNode(FAR_END, "far", MAP, WALK_YARDS, 0.0f, 0.0f);
+        for (std::uint32_t stop = 0; way.link == 3 && stop < 2; ++stop)
+            for (std::uint32_t direction = 0; direction < 2; ++direction)
+            {
+                TravelGraphBuilder::CrossingRow row;
+                row.entry = OBJECT;
+                row.stop = stop;
+                row.mapId = MAP;
+                row.x = stop ? WALK_YARDS : 0.0f;
+                row.direction = direction;
+                builder.AddCrossing(row);
+            }
+        builder.AddTaxiNode(1, true, true);
+        builder.AddTaxiNode(2, true, true);
+        builder.AddTaxiPath(OBJECT, 1, 2, 1);
+        TravelGraphBuilder::LinkRow walk;
+        walk.fromId = NEAR_END;
+        walk.toId = FAR_END;
+        walk.type = 1;
+        walk.distance = WALK_YARDS;
+        builder.AddLink(walk);
+        if (way.link)
+        {
+            TravelGraphBuilder::LinkRow quick = walk;
+            quick.type = way.link;
+            quick.object = way.link == 7 ? 0 : OBJECT;
+            quick.extraCost = way.extraCost;
+            quick.periodMs = way.periodMs;
+            builder.AddLink(quick);
+        }
+        std::string error;
+        builder.EndLinks(error);
+        builder.AddPoint(NEAR_END, FAR_END, 0, MAP, 0.0f, 0.0f, 0.0f);
+        builder.Finish(graph, error);
+        graph.Publish(0, 0);
+
+        TravelRoute::Request living;
+        TravelRoute::Snapshot& bot = living.snapshot;
+        bot.position = {MAP, -1.0f, 0.0f, 0.0f};
+        bot.level = 80;
+        bot.money = 100000;
+        bot.allowTransport = true;
+        bot.knownTaxi.fill(0xFFFFFFFFu);
+        living.goal = {MAP, WALK_YARDS + 1.0f, 0.0f, 0.0f};
+        if (way.leg == LegType::Hearth)
+        {
+            bot.hasHearthstone = true;
+            bot.hearth = living.goal;
+        }
+        if (way.leg == LegType::Teleport)
+            bot.teleports.push_back({18960, living.goal, 10.0f, 0});
+        if (way.leg == LegType::Fly)
+        {
+            bot.flyOutland = true;
+            bot.flySpeed = 20.0f;
+        }
+        TravelRoute::Request dead = living;
+        dead.snapshot.AsGhost();
+        auto const takes = [&](TravelRoute::Request const& request)
+        {
+            TravelRoute::Result const route = TravelRoute::Search(graph, request, TravelRoute::StuckEdges{}, {});
+            return route.ok ? static_cast<int>(std::count_if(route.legs.begin(), route.legs.end(),
+                                                             [&](TravelRoute::Leg const& leg)
+                                                             { return leg.type == way.leg; }))
+                            : -1;
+        };
+        int const alive = takes(living);
+        int const ghost = takes(dead);
+        checks += 2;
+        if (!error.empty() || alive != 1)
+            failures.push_back(std::string("PI8: a living bot takes the ") + way.name + ": " + std::to_string(alive) +
+                               " legs " + error);
+        if (ghost != (way.ghostTakes ? 1 : 0))
+            failures.push_back(std::string("PI8: a ghost ") + (way.ghostTakes ? "takes the " : "never takes the ") +
+                               way.name + ": " + std::to_string(ghost) + " legs");
+    }
     return checks;
 }
 
@@ -1931,7 +2090,7 @@ std::uint32_t PortalGateSelftest(std::vector<std::string>& failures)
         Q,
         B
     };
-    constexpr std::uint32_t PORTAL = 195142;
+    static constexpr std::uint32_t PORTAL = 195142;
     auto const route = [&](std::uint8_t teams, std::uint8_t level, std::uint8_t botTeam, std::uint8_t botLevel)
     {
         TravelGraph graph;
@@ -1979,6 +2138,62 @@ std::uint32_t PortalGateSelftest(std::vector<std::string>& failures)
     check(!route(TravelGraph::TAXI_HORDE, 58, 0, 80), "G148: a bot of the other side is routed through the portal");
     check(route(TRAVEL_BOTH_TEAMS, 0, 0, 1), "a portal without a gate is refused");
     check(!route(0, 80, 1, 80), "a raid or keyed portal (no side) is given to a bot");
+
+    // The way through a dungeon with two entrances: A > X (in the dungeon) > B is shorter than the road A - B
+    auto const through = [&](std::uint32_t middleMap, TravelRoute::Point const& from, TravelRoute::Point const& to)
+    {
+        enum : std::uint32_t
+        {
+            NEAR,
+            MIDDLE,
+            FAR
+        };
+        TravelGraph graph;
+        TravelGraphBuilder builder;
+        builder.AddNode(NEAR, "near", 0, 0.0f, 0.0f, 0.0f);
+        builder.AddNode(MIDDLE, "middle", middleMap, 0.0f, 0.0f, 0.0f);
+        builder.AddNode(FAR, "far", 0, 3000.0f, 0.0f, 0.0f);
+        auto const link = [&builder](std::uint32_t a, std::uint32_t b, TravelLinkType type, std::uint32_t object)
+        {
+            for (auto const& [start, end] : {std::pair{a, b}, std::pair{b, a}})
+            {
+                TravelGraphBuilder::LinkRow row;
+                row.fromId = start;
+                row.toId = end;
+                row.type = static_cast<std::uint32_t>(type);
+                row.object = object;
+                row.distance = type == TravelLinkType::Walk ? 3000.0f : 0.1f;
+                row.extraCost = type == TravelLinkType::Walk ? 0.0f : 3.0f;
+                builder.AddLink(row);
+            }
+        };
+        link(NEAR, MIDDLE, TravelLinkType::StaticPortal, PORTAL);
+        link(MIDDLE, FAR, TravelLinkType::StaticPortal, PORTAL + 1);
+        link(NEAR, FAR, TravelLinkType::Walk, 0);
+        std::string error;
+        builder.EndLinks(error);
+        builder.AddPoint(NEAR, FAR, 0, 0, 1500.0f, 0.0f, 0.0f);
+        builder.Finish(graph, error);
+        graph.Publish(0, 0);
+        TravelRoute::Request request;
+        request.snapshot.runSpeed = 7.0f;
+        request.snapshot.level = 60;
+        request.snapshot.position = from;
+        request.goal = to;
+        TravelRoute::Result const result = TravelRoute::Search(graph, request, TravelRoute::StuckEdges{}, {});
+        std::size_t const portals =
+            static_cast<std::size_t>(std::count_if(result.legs.begin(), result.legs.end(), [](auto const& leg)
+                                                   { return leg.type == TravelRoute::LegType::StaticPortal; }));
+        return result.ok ? static_cast<int>(portals) : -1;
+    };
+    constexpr std::uint32_t DUNGEON = 329;
+    TravelRoute::Point const near{0, 1.0f, 0.0f, 0.0f};
+    TravelRoute::Point const far{0, 3001.0f, 0.0f, 0.0f};
+    TravelRoute::Point const inside{DUNGEON, 1.0f, 0.0f, 0.0f};
+    check(through(DUNGEON, near, far) == 0, "a route leads through a dungeon with two entrances");
+    check(through(530, near, far) == 2, "the way over another map of the open world is refused");
+    check(through(DUNGEON, near, inside) == 1, "a dungeon is not reached any more");
+    check(through(DUNGEON, inside, far) == 1, "a bot in a dungeon finds no way out");
     return checks;
 }
 
@@ -3153,6 +3368,7 @@ int main(int argc, char** argv)
     checks += timed("waitpoint", WaitPointSelftest(failures));
     checks += timed("air", AirSelftest(failures));
     checks += timed("freeride", FreeRideSelftest(failures));
+    checks += timed("ghost", GhostRouteSelftest(failures));
     checks += timed("rideends", RideEndsSelftest(graph, failures, notes));
     checks += timed("waitlink", WaitLinkWalkSelftest(graph, failures));
     checks += timed("nodeend", NodeEndSelftest(failures));

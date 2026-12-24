@@ -20,13 +20,39 @@ using spec::DispelType;
 using spec::HealthTier;
 using spec::Subject;
 
-// Survive: the heals while bubbled, Lay on Hands, then Divine Shield and its fall-back Divine Protection while no
-// bubble is up (INTERFACE 15.22, 15.25)
-inline constexpr auto SurviveRows = spec::Rows(
-    spec::Defensive("flash of light", HealthTier::Critical).Instead("divine shield low health"),
-    spec::Defensive("holy light", HealthTier::Critical).Instead("divine shield low health"),
-    spec::Defensive("lay on hands", HealthTier::Critical), spec::Defensive("divine shield", HealthTier::Critical),
-    spec::Defensive("divine protection", HealthTier::Critical).When(spec::Lacks("divine shield")));
+// Survive (KC.228): Divine Shield first, Divine Protection in its place before it is learned, then Lay on Hands. The
+// three exclude each other for 2 min (Forbearance), so the long-cooldown heal stays the reserve; the heals under the
+// shield are BubbleHealRows
+inline constexpr auto SurviveRows =
+    spec::Rows(spec::Defensive("divine shield", HealthTier::Critical),
+               spec::Defensive("divine protection", HealthTier::Critical).Requires(spec::NotKnows("divine shield")),
+               spec::Defensive("lay on hands", HealthTier::Critical));
+
+// Protection's survive (KC.228): Divine Protection at low health, Lay on Hands at critical, the shield only solo (a
+// grouped tank's shield drops its enemies' aggro). Divine Protection's Forbearance holds the other two back for 2 min
+inline constexpr auto ProtSurviveRows = spec::Rows(
+    spec::Defensive("divine protection", HealthTier::Low), spec::Defensive("lay on hands", HealthTier::Critical),
+    spec::Defensive("divine shield", HealthTier::Critical).When(spec::Solo()));
+
+// Heal (KC.228, PAL-13): the bot's own heal at low health: the instant Flash of Light on The Art of War, Holy Light,
+// Flash of Light where Holy Light cannot be paid
+inline constexpr auto SelfHealRows =
+    spec::Rows(spec::Heal("flash of light", HealthTier::Low, spec::HealScope::Self).When(spec::Has("the art of war")),
+               spec::Heal("holy light", HealthTier::Low, spec::HealScope::Self),
+               spec::Heal("flash of light", HealthTier::Low, spec::HealScope::Self));
+
+// Protection's self-heal: the same, only solo (a grouped tank has a healer and does not stand in a 2.5 s cast)
+inline constexpr auto SoloSelfHealRows =
+    spec::Rows(spec::Heal("flash of light", HealthTier::Low, spec::HealScope::Self)
+                   .When(spec::Has("the art of war"), spec::Solo()),
+               spec::Heal("holy light", HealthTier::Low, spec::HealScope::Self).When(spec::Solo()),
+               spec::Heal("flash of light", HealthTier::Low, spec::HealScope::Self).When(spec::Solo()));
+
+// Rotation, at its head (KC.228): the heals under Divine Shield. The bot's danger is nil while it is immune, so the
+// defensive rule cannot carry them; the old trigger's terms do
+inline constexpr auto BubbleHealRows =
+    spec::Rows(spec::Spender("holy light").When(spec::Has("divine shield"), spec::HealthBelow(80)),
+               spec::Spender("flash of light").When(spec::Has("divine shield"), spec::HealthBelow(80)));
 
 // Option "cure": Cleanse, Purify below it where Cleanse is not known yet; the party pick holds the bot itself (CF.278)
 inline constexpr auto CureRows =
@@ -36,8 +62,8 @@ inline constexpr auto CureRows =
                spec::Dispel("purify poison on party", DispelOn::Party, DispelType::Poison).Option("cure"),
                spec::Dispel("cleanse magic on party", DispelOn::Party, DispelType::Magic).Option("cure"));
 
-// Dispel, after the cures: Hand of Freedom on the bot or a party member whose movement is impaired; the trigger picks
-// the target (combat-foundation CF.59 Q4)
+// Dispel, after the cures: Hand of Freedom on a party member whose movement is impaired; the trigger picks the target,
+// since the dispel pick reads Magic only and many roots are not magic (KC.235). The bot's own root is FleeMoveRows'
 inline constexpr auto FreedomRows = spec::Rows(
     spec::Dispel("hand of freedom on party", DispelOn::Party, DispelType::Magic).Instead("hand of freedom on party"));
 
@@ -45,71 +71,67 @@ inline constexpr auto FreedomRows = spec::Rows(
 inline constexpr auto InterruptRows = spec::Rows(
     spec::Interrupt("hammer of justice"), spec::Interrupt("hammer of justice on enemy healer", spec::Who::EnemyHealer));
 
-// Heal, at its head: Hand of Protection and Lay on Hands on a party member (INTERFACE 15.16)
+// Heal, at its head: Hand of Protection and Lay on Hands on a party member (INTERFACE 15.16), then Hand of Sacrifice at
+// low health on the heal pick (KC.235), a tank too: the protect pick names no tank and only a member under 30 %
 inline constexpr auto ProtectRows =
-    spec::Rows(spec::Heal("hand of protection on party", HealthTier::Critical).Instead("protect party member"),
-               spec::Heal("lay on hands on party", HealthTier::Critical));
+    spec::Rows(spec::Heal("hand of protection on party", HealthTier::Critical, spec::HealScope::Protect),
+               spec::Heal("lay on hands on party", HealthTier::Critical),
+               spec::Heal("hand of sacrifice on party", HealthTier::Low));
 
 // Rotation, at its head: Hammer of Justice on a fleeing or chasing enemy
 inline constexpr auto SnareRows =
-    spec::Rows(spec::Control("hammer of justice on snare target").Instead("hammer of justice on snare target"));
+    spec::Rows(spec::Control("hammer of justice on snare target", spec::ControlUse::Relieve));
 
 // Option "bthreat": Righteous Fury
 inline constexpr auto ThreatRows = spec::Rows(spec::Renewal("righteous fury", Subject::Self).Option("bthreat"));
 
-// The hold: Turn Evil on the hold's target; then Divine Plea while mana is not high. Holy places its own
-// mana row between the two, the others take them together
-inline constexpr auto CcRows = spec::Rows(spec::Control("turn undead"));
+// The hold (KC.229): Repentance, then Turn Evil, on the hold's target (`cc target`); Repentance first, it holds
+// without a flight, and a paladin without the talent plays Turn Evil. Then Divine Plea while mana is not high. Holy
+// places its own mana row between the two, the others take them together
+inline constexpr auto HoldRows = spec::Rows(spec::Control("repentance"), spec::Control("turn undead"));
 inline constexpr auto PleaRows = spec::Rows(spec::Recover("divine plea", spec::ManaTier::High));
-inline constexpr auto UtilityRows = spec::Rows(CcRows, PleaRows);
+inline constexpr auto UtilityRows = spec::Rows(HoldRows, PleaRows);
 
-// The seal while none is up, in the generic order: Corruption, Vengeance, Command, Righteousness (INTERFACE 15.7)
-inline constexpr auto SealRows = spec::Rows(spec::Renewal("seal of corruption", Subject::Self).Instead("seal"),
-                                            spec::Renewal("seal of vengeance", Subject::Self).Instead("seal"),
-                                            spec::Renewal("seal of command", Subject::Self).Instead("seal"),
-                                            spec::Renewal("seal of righteousness", Subject::Self).Instead("seal"));
+// The seal, one family (KC.21): Seal of Wisdom under the low-mana line, held under 70 % mana once up, then the damage
+// seals in the generic order: Corruption, Vengeance, Command, Righteousness (INTERFACE 15.7, 15.27). The first that
+// stands and whose terms hold is the one due; casting it replaces the seal that was up
+inline constexpr auto SealRows =
+    spec::Rows(spec::Renewal("seal of wisdom", Subject::Self).When(spec::PowerBelow(30)),
+               spec::Renewal("seal of wisdom", Subject::Self).When(spec::PowerBelow(70), spec::Has("seal of wisdom")),
+               spec::Renewal("seal of corruption", Subject::Self), spec::Renewal("seal of vengeance", Subject::Self),
+               spec::Renewal("seal of command", Subject::Self), spec::Renewal("seal of righteousness", Subject::Self));
 
-// Low mana: Seal of Wisdom; where it cannot be cast, the seal chain while no seal of any kind is up (below 70 % mana
-// the "seal" trigger reads exactly that; INTERFACE 15.27, CF.59 Q1)
-inline constexpr auto WisdomSwapRows =
-    spec::Rows(spec::Renewal("seal of wisdom", Subject::Self).Instead("low mana"),
-               spec::Renewal("seal of corruption", Subject::Self).Instead("low mana").When(spec::Trigger("seal")),
-               spec::Renewal("seal of vengeance", Subject::Self).Instead("low mana").When(spec::Trigger("seal")),
-               spec::Renewal("seal of command", Subject::Self).Instead("low mana").When(spec::Trigger("seal")),
-               spec::Renewal("seal of righteousness", Subject::Self).Instead("low mana").When(spec::Trigger("seal")));
+// Protection's seal family: Wisdom as above, then its own order: Corruption, Vengeance, Righteousness
+inline constexpr auto ProtSealRows =
+    spec::Rows(spec::Renewal("seal of wisdom", Subject::Self).When(spec::PowerBelow(30)),
+               spec::Renewal("seal of wisdom", Subject::Self).When(spec::PowerBelow(70), spec::Has("seal of wisdom")),
+               spec::Renewal("seal of corruption", Subject::Self), spec::Renewal("seal of vengeance", Subject::Self),
+               spec::Renewal("seal of righteousness", Subject::Self));
 
-// Protection's seal while none is up, in its own order: Corruption, Vengeance, Righteousness
-inline constexpr auto ProtSealRows = spec::Rows(spec::Renewal("seal of corruption", Subject::Self).Instead("seal"),
-                                                spec::Renewal("seal of vengeance", Subject::Self).Instead("seal"),
-                                                spec::Renewal("seal of righteousness", Subject::Self).Instead("seal"));
-
-// Protection's low mana: Seal of Wisdom, then its own seal chain while no seal of any kind is up (as WisdomSwapRows)
-inline constexpr auto ProtWisdomSwapRows =
-    spec::Rows(spec::Renewal("seal of wisdom", Subject::Self).Instead("low mana"),
-               spec::Renewal("seal of corruption", Subject::Self).Instead("low mana").When(spec::Trigger("seal")),
-               spec::Renewal("seal of vengeance", Subject::Self).Instead("low mana").When(spec::Trigger("seal")),
-               spec::Renewal("seal of righteousness", Subject::Self).Instead("low mana").When(spec::Trigger("seal")));
-
-// Holy's seal while none is up: Seal of Wisdom; the generic chain stands in only while Wisdom is missing (the "seal"
-// trigger also holds with Wisdom up above 70 % mana, where the old engine pushed nothing; INTERFACE 15.25)
-inline constexpr auto HolySealRows = spec::Rows(
-    spec::Renewal("seal of wisdom", Subject::Self).Instead("seal"),
-    spec::Renewal("seal of corruption", Subject::Self).Instead("seal").When(spec::Lacks("seal of wisdom")),
-    spec::Renewal("seal of vengeance", Subject::Self).Instead("seal").When(spec::Lacks("seal of wisdom")),
-    spec::Renewal("seal of command", Subject::Self).Instead("seal").When(spec::Lacks("seal of wisdom")),
-    spec::Renewal("seal of righteousness", Subject::Self).Instead("seal").When(spec::Lacks("seal of wisdom")));
+// Holy's seal family: Seal of Wisdom; the damage seals only while it is not learned (INTERFACE 15.25)
+inline constexpr auto HolySealRows =
+    spec::Rows(spec::Renewal("seal of wisdom", Subject::Self), spec::Renewal("seal of corruption", Subject::Self),
+               spec::Renewal("seal of vengeance", Subject::Self), spec::Renewal("seal of command", Subject::Self),
+               spec::Renewal("seal of righteousness", Subject::Self));
 
 // The auras, one switch group of options (one on at a time, INTERFACE 15.7, 15.25): Devotion stands in for
-// Retribution Aura while that is not learned; Crusader Aura only while mounted
-inline constexpr auto AuraRows =
-    spec::Rows(spec::Renewal("retribution aura", Subject::Self).Option("baoe"),
-               spec::Renewal("devotion aura", Subject::Self).When(spec::Lacks("retribution aura")).Option("baoe"),
-               spec::Renewal("devotion aura", Subject::Self).Option("barmor"),
-               spec::Renewal("concentration aura", Subject::Self).Option("bcast"),
-               spec::Renewal("crusader aura", Subject::Self).Instead("crusader aura").Option("bspeed"),
-               spec::Renewal("fire resistance aura", Subject::Self).Option("rfire"),
-               spec::Renewal("frost resistance aura", Subject::Self).Option("rfrost"),
-               spec::Renewal("shadow resistance aura", Subject::Self).Option("rshadow"));
+// Retribution Aura and for Concentration Aura while that is not learned (KC.231). Crusader Aura is the non-combat
+// rule's
+inline constexpr auto AuraRows = spec::Rows(
+    spec::Renewal("retribution aura", Subject::Self).Option("baoe"),
+    spec::Renewal("devotion aura", Subject::Self).Option("baoe"),  // also under another's Retribution Aura
+    spec::Renewal("devotion aura", Subject::Self).Option("barmor"),
+    spec::Renewal("concentration aura", Subject::Self).Option("bcast"),
+    spec::Renewal("devotion aura", Subject::Self).Requires(spec::NotKnows("concentration aura")).Option("bcast"),
+    spec::Renewal("fire resistance aura", Subject::Self).Option("rfire"),
+    spec::Renewal("frost resistance aura", Subject::Self).Option("rfrost"),
+    spec::Renewal("shadow resistance aura", Subject::Self).Option("rshadow"));
+
+// The mana line of the optional damage spells (KC.227): Exorcism and the single-target Consecration play while mana is
+// at least 40 %; below it the pool stays for the Judgement, the seal and the bot's own heal. Retribution's Consecration
+// emptied the pool (the heal refused for mana); Protection's, behind the 65 % line, did not play while its mana hung
+// at 50-60 % in a long fight
+inline constexpr spec::Term DamageManaLine = spec::PowerAtLeast(40);
 
 // Option "healer dps", which the factory gives a paladin whose talents heal: damage while nobody needs a heal, six
 // rows the tables place one by one (INTERFACE 15.27, CF.59 Q3)
@@ -122,9 +144,9 @@ inline constexpr spec::Row HealerDpsShieldOfRighteousness =
 inline constexpr spec::Row HealerDpsJudgementOfLight =
     spec::Spender("judgement of light").When(spec::Trigger("healer should attack")).Option("healer dps");
 inline constexpr spec::Row HealerDpsConsecration =
-    spec::Spender("consecration").When(spec::Trigger("healer should attack")).Option("healer dps");
+    spec::Spender("consecration").When(spec::Trigger("healer should attack"), DamageManaLine).Option("healer dps");
 inline constexpr spec::Row HealerDpsExorcism =
-    spec::Spender("exorcism").When(spec::Trigger("healer should attack")).Option("healer dps");
+    spec::Spender("exorcism").When(spec::Trigger("healer should attack"), DamageManaLine).Option("healer dps");
 
 // Flight (awareness AS12b, AS.28): Hand of Freedom frees the bot itself from a root or slow (CF.192); Hammer of Justice
 // on a chaser

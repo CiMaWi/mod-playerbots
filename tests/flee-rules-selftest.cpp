@@ -6,9 +6,10 @@
 
 // Selftest of the flight from attacking enemy players (src/Ai/Base/Actions/FleeRules.h, world-pvp WP21): when a flight
 // begins, its three outcomes (escaped, cornered, bound), the time without a gain (only turns in which the bot can
-// move, a pause of the AI counts once), the trigger's rule (a flight under way runs to its outcome, a bot that
-// stood flees again only in a new PvP combat; pure) and the fight episode's one reset edge (WP38b: it ends the stand
-// and leaves a flight under way alone; a death is a full reset). The movement itself is a live test (wp-flee).
+// move, a pause of the AI counts once; without a way out however far the attackers are), the trigger's rule (a flight
+// under way runs to its outcome, a bot that stood flees again only in a new PvP combat; pure) and the fight episode's
+// one reset edge (WP38b: it ends the stand and leaves a flight under way alone; a death is a full reset). What the
+// flight states to the steering layer is flee-entries-selftest's, the movement itself a live test (wp-flee).
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/Base/Actions tests/flee-rules-selftest.cpp
 
@@ -53,7 +54,8 @@ Outcome Run(Flight& flight, std::uint32_t& nowMs, std::uint32_t forMs, YardsAt y
     while (nowMs - start < forMs)
     {
         nowMs += TICK;
-        Outcome const outcome = Judge(flight, 1, yardsAt(nowMs - start), canMoveAt(nowMs - start), nowMs, LIMITS);
+        Outcome const outcome =
+            Judge(flight, 1, yardsAt(nowMs - start), canMoveAt(nowMs - start), false, nowMs, LIMITS);
         if (outcome != Outcome::None)
             return outcome;
     }
@@ -80,18 +82,20 @@ void TestBegin()
 void TestEscaped()
 {
     Flight flight = Begun(8.0f, 1000);
-    Check(Judge(flight, 0, 0.0f, true, 1200, LIMITS) == Outcome::Escaped, "escaped: out of PvP combat");
+    Check(Judge(flight, 0, 0.0f, true, false, 1200, LIMITS) == Outcome::Escaped, "escaped: out of PvP combat");
     flight = Begun(8.0f, 1000);
-    Check(Judge(flight, 2, 39.9f, true, 1200, LIMITS) == Outcome::None &&
-              Judge(flight, 2, 40.0f, true, 1400, LIMITS) == Outcome::Escaped,
-          "escaped: the nearest attacker the escape distance away");
-    // An attacker that stands still: 7 yd a second gained, escaped in under 5 s
+    Check(Judge(flight, 2, 59.9f, true, false, 1200, LIMITS) == Outcome::None &&
+              Judge(flight, 2, 60.0f, true, false, 1400, LIMITS) == Outcome::Escaped,
+          "escaped: the nearest attacker well past the escape distance");
+    flight = Begun(8.0f, 1000);
+    Check(Judge(flight, 1, 40.0f, true, false, 31000, LIMITS) == Outcome::Escaped, "escaped: past it at the bound");
+    // An attacker that stands still: 7 yd a second gained, escaped in under 8 s
     flight = Begun(8.0f, 1000);
     std::uint32_t now = 1000;
     Check(Run(
               flight, now, 30000, [](std::uint32_t ms) { return 8.0f + 7.0f * ms / 1000.0f; }, Always) ==
                   Outcome::Escaped &&
-              now - 1000 < 5000,
+              now - 1000 < 8000,
           "escaped: a bot that gains on its attacker");
     End(flight, Outcome::Escaped);
     Check(!flight.active && !flight.stood && Begins(flight, 1, 8.0f, LIMITS), "escaped: it may flee again");
@@ -111,19 +115,106 @@ void TestCornered()
 
     // Under a yard farther than ever is no gain; a yard is, and the time starts again
     flight = Begun(8.0f, 1000);
-    Check(Judge(flight, 1, 8.9f, true, 2000, LIMITS) == Outcome::None && flight.noGainMs == 1000 &&
+    Check(Judge(flight, 1, 8.9f, true, false, 2000, LIMITS) == Outcome::None && flight.noGainMs == 1000 &&
               flight.bestYards == 8.0f,
           "gain: under a yard farther than the best is none");
-    Check(
-        Judge(flight, 1, 9.0f, true, 3000, LIMITS) == Outcome::None && flight.noGainMs == 0 && flight.bestYards == 9.0f,
-        "gain: a yard farther than the best starts the time again");
-    Check(Judge(flight, 1, 5.0f, true, 4000, LIMITS) == Outcome::None && flight.bestYards == 9.0f,
+    Check(Judge(flight, 1, 9.0f, true, false, 3000, LIMITS) == Outcome::None && flight.noGainMs == 0 &&
+              flight.bestYards == 9.0f,
+          "gain: a yard farther than the best starts the time again");
+    Check(Judge(flight, 1, 5.0f, true, false, 4000, LIMITS) == Outcome::None && flight.bestYards == 9.0f,
           "gain: the best distance stays when the attacker closes in");
+
+    // Who follows as fast, but not close behind, corners nobody: the flight goes on to its bound. Once he is on the
+    // bot the time runs
+    flight = Begun(8.0f, 1000);
+    now = 1000;
+    Check(Run(
+              flight, now, 60000, [](std::uint32_t) { return CORNERED_YARDS + 1.0f; }, Always) == Outcome::Bound,
+          "far behind: no corner, the bound ends it");
+    flight = Begun(8.0f, 1000);
+    Judge(flight, 1, 20.0f, true, false, 2000, LIMITS);
+    Check(Judge(flight, 1, 5.0f, true, false, 3000, LIMITS) == Outcome::None && flight.noGainMs == 1000,
+          "far behind: back on the bot the time runs from there");
 
     // A pause of the AI (a stun in which no turn runs) counts as one turn, not as its length
     flight = Begun(8.0f, 1000);
-    Check(Judge(flight, 1, 8.0f, true, 9000, LIMITS) == Outcome::None && flight.noGainMs == TURN_MS,
+    Check(Judge(flight, 1, 8.0f, true, false, 9000, LIMITS) == Outcome::None && flight.noGainMs == TURN_MS,
           "pause: 8 s without a turn count as one turn");
+}
+
+void TestNoWay()
+{
+    // The layer found no way on (WP63): the time runs though the attacker, who shoots, is far off
+    Flight flight = Begun(30.0f, 1000);
+    std::uint32_t now = 1000;
+    Outcome outcome = Outcome::None;
+    while (outcome == Outcome::None && now < 60000)
+        outcome = Judge(flight, 1, 30.0f, true, true, now += TICK, LIMITS);
+    Check(outcome == Outcome::Cornered && now - 1000 == 6000,
+          "no way: cornered after the cornered time, at any distance");
+
+    // A yard more between them is no way out; a way found starts the time again
+    flight = Begun(8.0f, 1000);
+    Check(Judge(flight, 1, 12.0f, true, true, 2000, LIMITS) == Outcome::None && flight.noGainMs == 1000,
+          "no way: an attacker who falls back opens none");
+    Check(Judge(flight, 1, 12.0f, true, false, 3000, LIMITS) == Outcome::None && flight.noGainMs == 0,
+          "no way: with a way again a far attacker corners nobody");
+    // Rooted, no way is asked for; the other outcomes stand
+    flight = Begun(8.0f, 1000);
+    Check(Judge(flight, 1, 8.0f, false, true, 2000, LIMITS) == Outcome::None && flight.noGainMs == 0,
+          "no way: a root's time does not count");
+    Check(Judge(flight, 0, 0.0f, true, true, 2200, LIMITS) == Outcome::Escaped, "no way: out of the fight is escaped");
+    flight = Begun(30.0f, 1000);
+    Check(Judge(flight, 1, 30.0f, true, true, 31000, LIMITS) == Outcome::Bound, "no way: the bound still holds");
+}
+
+// The turns of a flight whose attackers shoot from 20 yd off; `at` gives the bot's x by the ms since its begin
+template <typename Place, typename Moves>
+Outcome RunFrom(Flight& flight, std::uint32_t& now, std::uint32_t forMs, Place&& at, Moves&& moves)
+{
+    std::uint32_t const begin = now;
+    while (now - begin < forMs)
+    {
+        now += TICK;
+        bool const canMove = moves(now - begin);
+        bool const stays = StaysPut(flight, at(now - begin), 0.0f, canMove, now, LIMITS);
+        Outcome const outcome = Judge(flight, 1, 20.0f, canMove, false, now, LIMITS);
+        if (outcome != Outcome::None || stays)
+            return outcome != Outcome::None ? outcome : Outcome::Cornered;
+    }
+    return Outcome::None;
+}
+
+void TestStaysPut()
+{
+    // Into a bay after 28 yd, then to and fro on 4 yd of it: the time runs from the last place it left
+    Flight flight = Begun(20.0f, 1000);
+    std::uint32_t now = 1000;
+    auto const bay = [](std::uint32_t ms) {
+        return ms < 4000 ? 7.0f * ms / 1000.0f : ms % 2000 < 1000 ? 28.0f : 24.0f;
+    };
+    Check(RunFrom(flight, now, 60000, bay, Always) == Outcome::Cornered && now - 1000 >= 9000 && now - 1000 <= 10500,
+          "stays put: on the spot in a bay it is cornered, though nobody comes near");
+    // Slowed to a third it still leaves the circle
+    flight = Begun(20.0f, 1000);
+    now = 1000;
+    Check(RunFrom(
+              flight, now, 60000, [](std::uint32_t ms) { return 2.1f * ms / 1000.0f; }, Always) == Outcome::Bound,
+          "stays put: a slowed bot runs on");
+    // A root's time does not count, nor does a pause of the AI beyond one turn
+    flight = Begun(20.0f, 1000);
+    now = 1000;
+    Check(RunFrom(
+              flight, now, 5000, [](std::uint32_t) { return 0.0f; }, Always) == Outcome::None &&
+              RunFrom(
+                  flight, now, 3000, [](std::uint32_t) { return 0.0f; }, [](std::uint32_t) { return false; }) ==
+                  Outcome::None &&
+              RunFrom(
+                  flight, now, 5000, [](std::uint32_t) { return 0.0f; }, Always) == Outcome::None,
+          "stays put: a root starts the time again");
+    flight = Begun(20.0f, 1000);
+    Check(!StaysPut(flight, 0.0f, 0.0f, true, 9000, LIMITS) && flight.stayMs == TURN_MS,
+          "stays put: 8 s without a turn count as one turn");
 }
 
 void TestRooted()
@@ -180,7 +271,8 @@ void TestBound()
         while (outcome == Outcome::None && at - 5000 <= 30000 + 3000)
         {
             at += 100 + next() % 3000;
-            outcome = Judge(any, 1 + next() % 3, static_cast<float>(next() % 39), next() % 4 != 0, at, LIMITS);
+            outcome = Judge(any, 1 + next() % 3, static_cast<float>(next() % 39), next() % 4 != 0, next() % 5 == 0, at,
+                            LIMITS);
         }
         bounded = bounded && outcome != Outcome::None;
     }
@@ -234,7 +326,7 @@ void TestEpisode()
         EpisodeEnd(flight);
     Check(flight.active && !flight.stood && flight.startMs == 0 && Due(flight, false, false),
           "episode: the edge ends only the stand, a flight under way stays");
-    Check(Judge(flight, 0, 0.0f, true, TICK, LIMITS) == Outcome::Escaped, "episode: that flight ends escaped");
+    Check(Judge(flight, 0, 0.0f, true, false, TICK, LIMITS) == Outcome::Escaped, "episode: that flight ends escaped");
     End(flight, Outcome::Escaped);
     Check(!flight.stood && !flight.active && Due(flight, true, true), "episode: an escape needs no reset");
 
@@ -245,19 +337,40 @@ void TestEpisode()
     Check(!flight.stood && !flight.active && !Due(flight, false, true) && Due(flight, true, true),
           "episode: a death resets the stand and the flight");
 }
-// AW43: a step off the navmesh (a deck the mesh does not cover) does not leave the ground the bot stands on
-void TestStepGround()
+
+// Who a bot that wants to leave gets away from (open-world fights VW.28)
+void TestGetsAway()
 {
-    float const drop = 5.0f;
-    Check(StepKeepsGround(false, true, 149.4f, 105.8f, drop), "step: on the mesh the path decides, not the ground");
-    Check(!StepKeepsGround(true, true, 149.4f, 105.8f, drop), "step: off the mesh over a drop is a wall");
-    Check(!StepKeepsGround(true, true, 149.4f, -100000.0f, drop), "step: off the mesh with no ground below is a wall");
-    Check(StepKeepsGround(true, true, 149.4f, 149.4f, drop), "step: off the mesh on flat ground is taken");
-    Check(StepKeepsGround(true, true, 149.4f, 145.0f, drop), "step: off the mesh down a small drop is taken");
-    Check(StepKeepsGround(true, true, 149.4f, 152.0f, drop), "step: off the mesh uphill is taken");
-    Check(StepKeepsGround(true, false, 10.0f, -40.0f, drop), "step: swimming over deep water is taken");
-    Check(StepKeepsGround(true, false, 149.4f, 105.8f, drop), "step: flying over a drop is taken");
+    constexpr Leaver FREE{};
+    constexpr Leaver SLOWED{false, true};
+    constexpr Leaver HELD{true, false};
+    auto const at = [](float yards) { return Pursuer{yards, true}; };
+    auto const shooter = [](float yards) { return Pursuer{yards, false}; };
+    Check(!GetsAway(at(3.0f), FREE) && !GetsAway(at(CORNERED_YARDS), FREE), "away: not from one at its heels");
+    Check(GetsAway(at(CORNERED_YARDS + 1.0f), FREE), "away: from one who fell behind");
+    Pursuer rooted = at(3.0f);
+    rooted.rooted = true;
+    Check(GetsAway(rooted, SLOWED), "away: from one who is rooted");
+    Pursuer slowed = at(8.0f);
+    slowed.slowed = true;
+    Check(GetsAway(slowed, FREE), "away: from one who is slowed and out of reach");
+    Check(!GetsAway(slowed, SLOWED), "away: not when the bot is slowed as well");
+    slowed.yards = 3.0f;
+    Check(!GetsAway(slowed, FREE), "away: not while the slowed one still strikes");
+    Pursuer helpless = shooter(20.0f);
+    helpless.helpless = true;
+    Check(GetsAway(helpless, HELD), "away: from one who cannot act");
+    Check(!GetsAway(shooter(25.0f), FREE) && GetsAway(shooter(SHOT_YARDS + 1.0f), FREE),
+          "away: from one who shoots only beyond his shot");
+    Pursuer held = shooter(20.0f);
+    held.rooted = held.slowed = true;
+    Check(!GetsAway(held, FREE), "away: a root does not stop his shots");
+    Check(!GetsAway(rooted, HELD) && !GetsAway(at(CORNERED_YARDS + 1.0f), HELD) &&
+              !GetsAway(shooter(SHOT_YARDS + 1.0f), HELD),
+          "away: not while the bot itself cannot move, unless he cannot act");
 }
+
+// AW43: a step off the navmesh (a deck the mesh does not cover) does not leave the ground the bot stands on
 }  // namespace
 
 int main()
@@ -265,11 +378,13 @@ int main()
     TestBegin();
     TestEscaped();
     TestCornered();
+    TestNoWay();
+    TestStaysPut();
     TestRooted();
     TestBound();
     TestDue();
     TestEpisode();
-    TestStepGround();
+    TestGetsAway();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

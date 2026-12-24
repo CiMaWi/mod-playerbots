@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "NamedObjectContext.h"
+#include "ResolveRules.h"
 #include "SpecTable.h"
 #include "Trigger.h"
 
@@ -57,7 +58,8 @@ public:
     bool IsDebuffTrigger() override { return rule.owned && rule.owned->IsDebuffTrigger(); }
 
 private:
-    // Resolves the row when the combat engine was rebuilt; false when the row does not stand in the bot's table
+    // Resolves the row when the combat engine was built anew or the table's standing changed; false when the row does
+    // not stand in the bot's table
     bool Resolved();
     void Resolve();
     bool RuleHolds(uint32 now);
@@ -67,14 +69,18 @@ private:
     // CF.278: a Party Dispel row yields while a sibling Party Dispel row of the table is live and its pick ranks
     // strictly before this row's
     bool DispelYields();
+    // KC.21 (a): the row is its family's choice (no earlier member eligible) and no other source passes its turn on
+    bool FamilyTurn(uint32 now);
+    // KC.21 (a): the row as a member another row asks: standing, terms, not blocked, not passed on; one answer per
+    // stamp
+    bool FamilyEligible(uint32 now);
 
     std::string strategyName;
     size_t index = 0;
     bool parsed = false;
     std::string displayName = "spec row";
 
-    uint32 resolvedBuild = 0;
-    bool resolvedOnce = false;
+    ResolveRules::Stamp seen;
     SpecTableStrategy* strategy = nullptr;
     spec::Row const* row = nullptr;
 
@@ -93,6 +99,14 @@ private:
     NeedCureTrigger* claimRead = nullptr;
     spec::SharedAnswer* sharedAnswer = nullptr;
     bool ownedAnswer = false;
+    // A Renewal row's exclusive family (KC.21, ExclusiveRowRules.h): its earlier members in table order, its size (0:
+    // none), the rule's renewal trigger that holds the (b) facts, and the member answer of one time stamp
+    std::vector<SpecRowTrigger*> familyBefore;
+    size_t familySize = 0;
+    Trigger* renewalRule = nullptr;
+    uint32 eligibleAt = 0;
+    bool eligibleKnown = false;
+    bool eligible = false;
 
     std::array<std::string, spec::MAX_WHEN> termNames;
     std::array<Trigger*, spec::MAX_WHEN> termTriggers{};
@@ -100,6 +114,10 @@ private:
     Value<Unit*>* currentTarget = nullptr;
     Value<uint8>* combo = nullptr;
     Value<uint8>* attackers = nullptr;
+    // The cast-at-me atom (KC.25): the row spell's id value and the schools its last read rank stops
+    Value<uint32>* castAtMeSpell = nullptr;
+    uint32 castAtMeId = 0;
+    uint32 castAtMeSchools = 0;
 };
 
 // "spec role::<strategy>#<k>": the table's k-th role node (spec::RoleNodes) that an option adds, e.g. the healer's

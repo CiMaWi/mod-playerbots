@@ -11,6 +11,7 @@
 // Build (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot tests/bot-record-readers-selftest.cpp
 
 #include <cstdio>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -209,6 +210,13 @@ void Sentences()
           "a death without a killer names the place");
     Check(Sentence(rows[9], SELF, names) == "You fought beside Aldric in Northshire Valley.",
           "a fight names a companion bot");
+    // Brug is an orc, the bot a human: a Fight row lists the enemies first, then the fight's other bots of both sides
+    Check(Sentence(RowOf(Kind::Fight, NOW, 40, "fight=1;", "b12"), SELF, names) ==
+              "You fought Brug in Northshire Valley.",
+          "a fight with a bot of the other side names it as the foe");
+    Check(Sentence(RowOf(Kind::Fight, NOW, 40, "fight=1;", "b12 b11"), SELF, names) ==
+              "You fought beside Aldric in Northshire Valley.",
+          "a companion is of the bot's own side, also after an enemy");
     Check(Sentence(RowOf(Kind::Fight, NOW, 40, "fight=1;", "b7 n448"), SELF, names) ==
               "You fought Hogger in Northshire Valley.",
           "a fight names its creature, never the bot itself as companion");
@@ -328,12 +336,31 @@ void Readers()
     // Lately: recent rows not past expiry, newest first, value seconds ago
     std::vector<Row> recent = {RowOf(Kind::Quest, NOW - 300, 35, "quest=783;"),
                                RowOf(Kind::Kill, NOW - 30, 25, "entry=448;rank=0;above=4;", "n448"),
-                               RowOf(Kind::Level, NOW - 60, 70, "level=20;"),
+                               RowOf(Kind::Level, NOW - 70 * 1800, 70, "level=20;"),
                                RowOf(Kind::Death, NOW - 400000, 20, "by=creature;", "n448")};
     std::vector<Entry> const lately = Lately(recent, SELF, NOW, names);
     Check(lately.size() == 2 && lately[0].Name == "kill" && lately[1].Name == "quest",
-          "lately: the recent deeds not past expiry, newest first (permanent rows are history's)");
+          "lately: the recent deeds, newest first, without the faded and the old permanent ones");
     Check(lately[0].Value == 30 && lately[1].Value == 300, "lately: value is seconds ago");
+    // LC.80: a permanent row is also recent while younger than its score x 1800 seconds
+    for (uint8_t score : {uint8_t(60), uint8_t(70), uint8_t(100)})
+    {
+        uint32_t const span = score * 1800u;
+        std::vector<Row> const young = {RowOf(Kind::Level, NOW - span + 1, score, "level=20;")};
+        std::vector<Row> const old = {RowOf(Kind::Level, NOW - span, score, "level=20;")};
+        Check(!young[0].Expires && Lately(young, SELF, NOW, names).size() == 1 &&
+                  Deeds(young, SELF, NOW, names).size() == 1,
+              "lately and deeds: a permanent row one second short of its span");
+        Check(Lately(old, SELF, NOW, names).empty() && Deeds(old, SELF, NOW, names).empty(),
+              "lately and deeds: a permanent row as old as its span is history's alone");
+        Check(History(young, SELF, NOW, names).size() == History(old, SELF, NOW, names).size(),
+              "history: a permanent row is there, young or old");
+    }
+    std::vector<Row> const mixed = {recent[1], RowOf(Kind::Kill, NOW - 10, 70, "entry=639;rank=3;", "n639", 40),
+                                    RowOf(Kind::Visit, NOW - 5, 60, "visit=zone;", "", 40, 903)};
+    std::vector<Entry> const both = Lately(mixed, SELF, NOW, names);
+    Check(both.size() == 2 && both[0].Value == 10 && both[1].Value == 30,
+          "lately: a fresh permanent deed stands among the fading ones by time, a visit never");
     std::vector<Row> crowd;
     for (uint32_t index = 0; index < 30; ++index)
         crowd.push_back(RowOf(Kind::Quest, NOW - 1000 + index * 10, 35, "quest=1;", "", 12, index + 1));
@@ -360,6 +387,9 @@ void Readers()
     Check(known[1].Name == "Nameless" && known[1].Text == "Nameless slew enemies with you.",
           "known: then the latest; a bot without people words is named plainly");
     Check(known[3].Name == "Ceyla" && known[3].Value == 2, "known: value is days since the last shared event");
+    std::vector<Entry> const foe = KnownBots({RowOf(Kind::Fight, NOW, 40, "fight=1;", "b12")}, SELF, NOW, names);
+    Check(foe.size() == 1 && foe[0].Text == "Brug, an orc warrior, crossed paths with you.",
+          "known: an enemy of a fight never fought beside the bot");
     bool notSelf = true;
     for (Entry const& entry : known)
         notSelf = notSelf && entry.Name != "Self" && !HasDigit(entry.Text);
@@ -377,6 +407,10 @@ void Readers()
     std::vector<Entry> const crowded = KnownBots(crowdMany, SELF, NOW, everyone);
     Check(crowded.size() == KNOWN_LIMIT && crowded[0].Text == "Wbot, a dwarf rogue, fought beside you.",
           "known: held at its limit, the latest first");
+    std::vector<Row> thirteen(crowdMany.begin(), crowdMany.begin() + 13);
+    std::size_t const all = std::numeric_limits<std::size_t>::max();
+    Check(KnownBots(thirteen, SELF, NOW, everyone, all).size() == 13,
+          "known: with no limit (a question by name) all thirteen met bots are there");
 }
 }  // namespace
 

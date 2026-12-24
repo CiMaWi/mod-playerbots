@@ -8,21 +8,15 @@
 #include "GenericSpellActions.h"
 #include "GenericTriggers.h"
 #include "HunterActions.h"
+#include "Live.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "SharedDefines.h"
+#include "SurvivalPick.h"
 #include "TargetValue.h"
 #include "Upkeep.h"
-
-bool BlackArrowTrigger::IsActive()
-{
-    if (botAI->HasStrategy("trap weave", BOT_STATE_COMBAT))
-        return false;
-
-    return DebuffTrigger::IsActive();
-}
 
 bool HunterAspectOfTheDragonhawkTrigger::IsActive()
 {
@@ -43,19 +37,26 @@ bool HunterAspectOfTheDragonhawkTrigger::IsActive()
     return true;
 }
 
+bool MastersCallOnPartyTrigger::IsActive()
+{
+    // the member search is a scan of the group with line of sight: not every tick of a PvE fight
+    if (!bot->InBattleground() && !Live::FightsPlayers(bot))
+        return false;
+    Unit* const target = GetTarget();
+    Player* const mate = target ? target->ToPlayer() : nullptr;
+    if (!mate || !Live::FightsPlayers(mate) || !bot->IsWithinDistInMap(mate, YARDS) ||
+        !botAI->CanCastSpell("master's call", mate))
+        return false;
+    Unit const* const victim = mate->GetVictim();
+    return Survival::PlayersOn(mate) || (victim && !mate->IsWithinMeleeRange(victim));
+}
+
 bool IntimidationTrigger::IsActive() { return BuffTrigger::IsActive() && !AI_VALUE(bool, "able tank"); }
 
 bool HuntersPetDeadTrigger::IsActive()
 {
-    return AI_VALUE(bool, "pet dead") && !AI_VALUE2(bool, "mounted", "self target");
-}
-
-bool HuntersPetLowHealthTrigger::IsActive()
-{
-    Unit* pet = AI_VALUE(Unit*, "pet target");
-    return pet && AI_VALUE2(uint8, "health", "pet target") < 40 &&
-           !AI_VALUE2(bool, "dead", "pet target") &&
-           !AI_VALUE2(bool, "mounted", "self target");
+    // Revive Pet casts for ten seconds: under attack it is broken and would begin again until the hunter dies
+    return bot->getAttackers().empty() && AI_VALUE(bool, "pet dead") && !AI_VALUE2(bool, "mounted", "self target");
 }
 
 bool HuntersPetMediumHealthTrigger::IsActive()
@@ -68,18 +69,6 @@ bool HuntersPetMediumHealthTrigger::IsActive()
 bool HunterPetNotHappy::IsActive()
 {
     return !AI_VALUE(bool, "pet happy") && !AI_VALUE2(bool, "mounted", "self target");
-}
-
-bool HunterAspectOfTheViperTrigger::IsActive()
-{
-    if (botAI->HasStrategy("rnature", BotState::BOT_STATE_COMBAT) ||
-        botAI->HasStrategy("rnature", BotState::BOT_STATE_NON_COMBAT) ||
-        botAI->HasStrategy("bspeed", BotState::BOT_STATE_COMBAT) ||
-        botAI->HasStrategy("bspeed", BotState::BOT_STATE_NON_COMBAT))
-        return false;
-
-    return BuffTrigger::IsActive() &&
-           AI_VALUE2(uint8, "mana", "self target") < (sPlayerbotAIConfig.LowMana / 2);
 }
 
 bool HunterAspectOfThePackTrigger::IsActive()
@@ -126,17 +115,4 @@ bool NoTrackTrigger::IsActive()
     }
 
     return true;
-}
-
-bool SerpentStingOnAttackerTrigger::IsActive()
-{
-    if (!DebuffOnAttackerTrigger::IsActive())
-        return false;
-
-    Unit* target = GetTarget();
-    if (!target)
-        return false;
-
-    return !botAI->HasAura("scorpid sting", target, false, true) &&
-           !botAI->HasAura("viper sting", target, false, true);
 }

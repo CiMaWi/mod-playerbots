@@ -27,7 +27,7 @@ inline constexpr auto DiscRows = spec::Rows(
     // Flight (awareness AS12b): the move tools and the racials
     race::RaceRows,
     // Heal: a party member the old list protected first (15.16), then the group heals and the tiers
-    spec::Heal("pain suppression on party", HealthTier::Critical).Instead("protect party member"),
+    spec::Heal("pain suppression on party", HealthTier::Critical, spec::HealScope::Protect),
     spec::Heal("divine hymn", HealthTier::Low, spec::HealScope::GroupHard),
     spec::Heal("prayer of mending on party", HealthTier::Low, spec::HealScope::GroupHard),
     spec::Heal("power word: shield on not full", HealthTier::Low, spec::HealScope::GroupHard),
@@ -45,6 +45,7 @@ inline constexpr auto DiscRows = spec::Rows(
     spec::Heal("heal on party", HealthTier::Low), spec::Heal("lesser heal on party", HealthTier::Low),
     spec::Heal("power word: shield on party", HealthTier::Medium),
     spec::Heal("prayer of mending on party", HealthTier::Medium), spec::Heal("penance on party", HealthTier::Medium),
+    spec::Heal("binding heal on party", HealthTier::Medium).When(spec::HealthBelow(70)),
     spec::Heal("flash heal on party", HealthTier::Medium), spec::Heal("greater heal on party", HealthTier::Medium),
     spec::Heal("heal on party", HealthTier::Medium), spec::Heal("lesser heal on party", HealthTier::Medium),
     spec::Heal("power word: shield on party", HealthTier::AlmostFull),
@@ -53,9 +54,10 @@ inline constexpr auto DiscRows = spec::Rows(
     // Flight (awareness AS12b): the hinders
     FleeHinderRows,
     // Rotation
-    race::RaceCooldownRows, RotationRows, ManaRows,
+    ShieldRows, DuelRows, spec::Renewal("power word: shield on main tank", spec::Subject::Tank), race::RaceCooldownRows,
+    RotationRows, ManaRows, InnerFireRows,
     // option "healer dps"
-    HealerDpsRows,
+    HealerManaBurnRow, HealerDpsRows,
     // Filler: the wand, then the staff or mace
     spec::Filler("shoot").Requires(spec::Wields(spec::Gear::Wand)), spec::Filler("melee"));
 

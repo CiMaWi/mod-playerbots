@@ -5,44 +5,37 @@
  */
 
 #include "ShamanActions.h"
+
+#include <list>
+
 #include "Action.h"
+#include "AreaRules.h"
 #include "AttackersValue.h"
 #include "CellImpl.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "ShamanTriggers.h"
 #include "TotemsShamanStrategy.h"
-#include <list>
 
-bool CastTotemAction::isUseful()
+// Only the bot's own standing totem makes the drop useless. An aura of the totem's name says nothing about it: a
+// glyph's buff (Totem of Wrath, 63283) outlasts the totem, and a race passive carries a resistance totem's name
+bool CastTotemAction::isUseful() { return CastSpellAction::isUseful() && !AI_VALUE2(bool, "has totem", name); }
+
+// The burst comes from the fire totem: it needs a live one with an enemy of the fight beside it (KC.67)
+bool CastFireNovaAction::isUseful()
 {
-    return CastBuffSpellAction::isUseful()
-        && !AI_VALUE2(bool, "has totem", name)
-        && !botAI->HasAura(buff, bot);
-}
-
-bool CastMagmaTotemAction::isUseful() {
-    Unit* target = AI_VALUE(Unit*, "current target");
-    if (!target || !bot->IsWithinMeleeRange(target))
+    Creature* const fireTotem = bot->GetMap()->GetCreature(bot->m_SummonSlot[SUMMON_SLOT_TOTEM_FIRE]);
+    if (!fireTotem || !fireTotem->IsAlive() || !CastSpellAction::isUseful())
         return false;
 
-    return CastTotemAction::isUseful() && !AI_VALUE2(bool, "has totem", name);
-}
+    for (ObjectGuid const guid : AI_VALUE(GuidVector, "attackers"))
+        if (Unit* const enemy = botAI->GetUnit(guid);
+            enemy && enemy->IsAlive() && enemy->GetDistance(fireTotem) <= AreaRules::DEFAULT_RADIUS)
+            return true;
 
-bool CastFireNovaAction::isUseful() {
-    Unit* target = AI_VALUE(Unit*, "current target");
-    if (!target)
-        return false;
-
-    Creature* fireTotem = bot->GetMap()->GetCreature(bot->m_SummonSlot[1]);
-    if (!fireTotem)
-        return false;
-
-    if (target->GetDistance(fireTotem) > 8.0f)
-        return false;
-
-    return CastMeleeSpellAction::isUseful();
+    return false;
 }
 
 bool CastCleansingTotemAction::isUseful()
@@ -50,11 +43,8 @@ bool CastCleansingTotemAction::isUseful()
     return CastTotemAction::isUseful() && !AI_VALUE2(bool, "has totem", "mana tide totem");
 }
 
-// Will only cast Stoneclaw Totem if low on health and not in a group
-bool CastStoneclawTotemAction::isUseful()
-{
-    return !bot->GetGroup();
-}
+// Alone it draws the enemies off the bot; with its glyph it shields the bot, which helps against players in a group too
+bool CastStoneclawTotemAction::isUseful() { return !bot->GetGroup() || StoneclawShieldTrigger::Shields(bot); }
 
 bool CastThunderstormAction::isUseful()
 {

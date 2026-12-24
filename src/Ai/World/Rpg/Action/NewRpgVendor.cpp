@@ -32,12 +32,13 @@
 #include "ObjectAccessor.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
+#include "PlannerIndexViews.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
-#include "PvpGearMgr.h"
+#include "PvpCatalogue.h"
 #include "RandomPlayerbotMgr.h"
 #include "Upkeep.h"
 #include "UpkeepIndex.h"
@@ -341,12 +342,12 @@ void ShopAtVendor(PlayerbotAI* botAI, Creature* vendor, bool repaired, uint32 mo
 }
 
 // Loadouts WLO6b (PLAN 3.5): the PvP vendor's part of the visit. Each due PvP gear need (the pick's item, its vendor
-// known, the funded gold) that this vendor or one beside it sells at the pick's price (PvpGearMgr::VendorsOf) is queued
-// as one world-thread purchase into the PvP set; the operation rechecks every cost and writes the rows. Nothing here
-// buys or moves an item (the store is the world thread's)
+// known, the funded gold) that this vendor or one beside it sells at the pick's price (PvpCatalogue::VendorsOf) is
+// queued as one world-thread purchase into the PvP set; the operation rechecks every cost and writes the rows. Nothing
+// here buys or moves an item (the store is the world thread's)
 void PvpAtVendor(PlayerbotAI* botAI, Creature* vendor)
 {
-    PvpGearMgr const& mgr = PvpGearMgr::Instance();
+    PvpCatalogue const& mgr = PvpCatalogue::Instance();
     std::shared_ptr<Planner::UpkeepIndex const> const index =
         Planner::UpkeepIndexReady() ? Planner::CurrentUpkeepIndex() : nullptr;
     if (!index || !mgr.IsPvpVendor(vendor->GetEntry()))

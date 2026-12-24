@@ -94,22 +94,19 @@ public:
         creators["remove curse"] = &MageTriggerFactoryInternal::remove_curse;
         creators["remove curse on party"] = &MageTriggerFactoryInternal::remove_curse_on_party;
         creators["tactic interrupt counterspell"] = &MageTriggerFactoryInternal::tactic_interrupt_counterspell;
-        creators["fire ward"] = &MageTriggerFactoryInternal::fire_ward;
-        creators["frost ward"] = &MageTriggerFactoryInternal::frost_ward;
         creators["no focus magic"] = &MageTriggerFactoryInternal::no_focus_magic;
-        creators["improved scorch"] = &MageTriggerFactoryInternal::improved_scorch;
         creators["flamestrike nearby"] = &MageTriggerFactoryInternal::flamestrike_nearby;
         creators["icy veins on cd"] = &MageTriggerFactoryInternal::icy_veins_on_cd;
         creators["deep freeze on cd"] = &MageTriggerFactoryInternal::deep_freeze_on_cd;
+        creators["mana for ice block"] = &MageTriggerFactoryInternal::mana_for_ice_block;
         creators["no mana gem"] = &MageTriggerFactoryInternal::NoManaGem;
         creators["blast wave off cd"] = &MageTriggerFactoryInternal::blast_wave_off_cd;
         creators["blast wave off cd and medium aoe"] = &MageTriggerFactoryInternal::blast_wave_off_cd_and_medium_aoe;
         creators["no firestarter strategy"] = &MageTriggerFactoryInternal::no_firestarter_strategy;
+        creators["improved scorch talent"] = &MageTriggerFactoryInternal::improved_scorch_talent;
     }
 
 private:
-    static Trigger* frost_ward(PlayerbotAI* botAI) { return new FrostWardTrigger(botAI); }
-    static Trigger* fire_ward(PlayerbotAI* botAI) { return new FireWardTrigger(botAI); }
     static Trigger* arcane_intellect(PlayerbotAI* botAI) { return new ArcaneIntellectTrigger(botAI); }
     static Trigger* arcane_intellect_on_party(PlayerbotAI* botAI) { return new ArcaneIntellectOnPartyTrigger(botAI); }
     static Trigger* mage_armor(PlayerbotAI* botAI) { return new MageArmorTrigger(botAI); }
@@ -122,14 +119,15 @@ private:
         return new TacticInterruptTrigger(botAI, new CounterspellInterruptSpellTrigger(botAI));
     }
     static Trigger* no_focus_magic(PlayerbotAI* botAI) { return new NoFocusMagicTrigger(botAI); }
-    static Trigger* improved_scorch(PlayerbotAI* botAI) { return new ImprovedScorchTrigger(botAI); }
     static Trigger* flamestrike_nearby(PlayerbotAI* botAI) { return new FlamestrikeNearbyTrigger(botAI); }
     static Trigger* icy_veins_on_cd(PlayerbotAI* botAI) { return new IcyVeinsCooldownTrigger(botAI); }
     static Trigger* deep_freeze_on_cd(PlayerbotAI* botAI) { return new DeepFreezeCooldownTrigger(botAI); }
+    static Trigger* mana_for_ice_block(PlayerbotAI* botAI) { return new ManaForIceBlockTrigger(botAI); }
     static Trigger* NoManaGem(PlayerbotAI* botAI) { return new NoManaGemTrigger(botAI); }
     static Trigger* blast_wave_off_cd(PlayerbotAI* botAI) { return new BlastWaveOffCdTrigger(botAI); }
     static Trigger* blast_wave_off_cd_and_medium_aoe(PlayerbotAI* botAI) { return new BlastWaveOffCdTriggerAndMediumAoeTrigger(botAI); }
     static Trigger* no_firestarter_strategy(PlayerbotAI* botAI) { return new NoFirestarterStrategyTrigger(botAI); }
+    static Trigger* improved_scorch_talent(PlayerbotAI* botAI) { return new ImprovedScorchTalentTrigger(botAI); }
 };
 
 class MageAiObjectContextInternal : public NamedObjectContext<Action>
@@ -139,17 +137,20 @@ public:
     {
         creators["arcane power"] = &MageAiObjectContextInternal::arcane_power;
         creators["presence of mind"] = &MageAiObjectContextInternal::presence_of_mind;
+        creators["slow"] = &MageAiObjectContextInternal::slow;
         creators["frostbolt"] = &MageAiObjectContextInternal::frostbolt;
         creators["frostfire bolt"] = &MageAiObjectContextInternal::frostfire_bolt;
         creators["ice lance"] = &MageAiObjectContextInternal::ice_lance;
         creators["deep freeze"] = &MageAiObjectContextInternal::deep_freeze;
         creators["blizzard"] = &MageAiObjectContextInternal::blizzard;
+        creators["arcane explosion"] = &MageAiObjectContextInternal::arcane_explosion;
         creators["cone of cold"] = &MageAiObjectContextInternal::cone_of_cold;
         creators["frost nova"] = &MageAiObjectContextInternal::frost_nova;
         creators["arcane intellect"] = &MageAiObjectContextInternal::arcane_intellect;
         creators["arcane intellect on party"] = &MageAiObjectContextInternal::arcane_intellect_on_party;
         creators["conjure water"] = &MageAiObjectContextInternal::conjure_water;
         creators["conjure food"] = &MageAiObjectContextInternal::conjure_food;
+        creators["conjure refreshment"] = &MageAiObjectContextInternal::conjure_refreshment;
         creators["conjure mana gem"] = &MageAiObjectContextInternal::conjure_mana_gem;
         creators["molten armor"] = &MageAiObjectContextInternal::molten_armor;
         creators["mage armor"] = &MageAiObjectContextInternal::mage_armor;
@@ -168,6 +169,7 @@ public:
         creators["ice barrier"] = &MageAiObjectContextInternal::ice_barrier;
         creators["summon water elemental"] = &MageAiObjectContextInternal::summon_water_elemental;
         creators["combustion"] = &MageAiObjectContextInternal::combustion;
+        creators["drop mana shield"] = &MageAiObjectContextInternal::drop_mana_shield;
         creators["ice block"] = &MageAiObjectContextInternal::ice_block;
         creators["polymorph"] = &MageAiObjectContextInternal::polymorph;
         creators["spellsteal"] = &MageAiObjectContextInternal::spellsteal;
@@ -203,17 +205,20 @@ private:
     static Action* arcane_missiles(PlayerbotAI* botAI) { return new CastArcaneMissilesAction(botAI); }
     static Action* arcane_barrage(PlayerbotAI* botAI) { return new CastArcaneBarrageAction(botAI); }
     static Action* arcane_blast(PlayerbotAI* botAI) { return new CastArcaneBlastAction(botAI); }
+    static Action* slow(PlayerbotAI* botAI) { return new CastSpellAction(botAI, "slow"); }
     static Action* frostbolt(PlayerbotAI* botAI) { return new CastFrostboltAction(botAI); }
     static Action* frostfire_bolt(PlayerbotAI* botAI) { return new CastFrostfireBoltAction(botAI); }
     static Action* ice_lance(PlayerbotAI* botAI) { return new CastIceLanceAction(botAI); }
     static Action* deep_freeze(PlayerbotAI* botAI) { return new CastDeepFreezeAction(botAI); }
     static Action* blizzard(PlayerbotAI* botAI) { return new CastBlizzardAction(botAI); }
+    static Action* arcane_explosion(PlayerbotAI* botAI) { return new CastArcaneExplosionAction(botAI); }
     static Action* cone_of_cold(PlayerbotAI* botAI) { return new CastConeOfColdAction(botAI); }
     static Action* frost_nova(PlayerbotAI* botAI) { return new CastFrostNovaAction(botAI); }
     static Action* arcane_intellect(PlayerbotAI* botAI) { return new CastArcaneIntellectAction(botAI); }
     static Action* arcane_intellect_on_party(PlayerbotAI* botAI) { return new CastArcaneIntellectOnPartyAction(botAI); }
     static Action* conjure_water(PlayerbotAI* botAI) { return new CastConjureWaterAction(botAI); }
     static Action* conjure_food(PlayerbotAI* botAI) { return new CastConjureFoodAction(botAI); }
+    static Action* conjure_refreshment(PlayerbotAI* botAI) { return new CastConjureRefreshmentAction(botAI); }
     static Action* conjure_mana_gem(PlayerbotAI* botAI) { return new CastConjureManaGemAction(botAI); }
     static Action* molten_armor(PlayerbotAI* botAI) { return new CastMoltenArmorAction(botAI); }
     static Action* mage_armor(PlayerbotAI* botAI) { return new CastMageArmorAction(botAI); }
@@ -232,6 +237,7 @@ private:
     static Action* ice_barrier(PlayerbotAI* botAI) { return new CastIceBarrierAction(botAI); }
     static Action* summon_water_elemental(PlayerbotAI* botAI) { return new CastSummonWaterElementalAction(botAI); }
     static Action* combustion(PlayerbotAI* botAI) { return new CastCombustionAction(botAI); }
+    static Action* drop_mana_shield(PlayerbotAI* botAI) { return new DropManaShieldAction(botAI); }
     static Action* ice_block(PlayerbotAI* botAI) { return new CastIceBlockAction(botAI); }
     static Action* polymorph(PlayerbotAI* botAI) { return new CastPolymorphAction(botAI); }
     static Action* spellsteal(PlayerbotAI* botAI) { return new CastSpellstealAction(botAI); }

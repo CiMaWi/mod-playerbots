@@ -69,7 +69,8 @@ public:
     bool KeepsByCount(ItemTemplate const* proto, SkillPath::Path const* path);
 
 protected:
-    ItemUsage QueryItemUsageForEquip(ItemTemplate const* proto, int32 randomPropertyId = 0);
+    // asKnown: a spell the bot is taken to know (CanUseKnowing)
+    ItemUsage QueryItemUsageForEquip(ItemTemplate const* proto, int32 randomPropertyId = 0, uint32 asKnown = 0);
     ItemUsage QueryItemUsageForAmmo(ItemTemplate const* proto);
     ItemUsage QueryItemUsageForQuiver(ItemTemplate const* proto);
     ParsedItemUsage GetItemIdFromQualifier();
@@ -93,6 +94,11 @@ public:
     bool IsItemNeededForUsefullSpell(ItemTemplate const* proto, bool checkAllReagents = false);
     /** True if this poison is the highest item level of its family (use-spell SpellFamilyFlags). */
     bool IsBestPoison(ItemTemplate const* proto);
+
+    // The core's CanUseItem for a bot taken to know a spell the item asks for (a specialisation its crafter would have,
+    // profession coverage WPC7c): every other demand stands. asKnown 0: the core's answer
+    static InventoryResult CanUseKnowing(Player const* bot, ItemTemplate const* proto, uint32 asKnown);
+    static InventoryResult CanUseKnowing(Player const* bot, Item* item, uint32 asKnown);
 
     static Bag* GetEquippedQuiver(Player* bot);
     static std::vector<uint32> SpellsUsingItem(uint32 itemId, Player* bot);
@@ -133,6 +139,8 @@ public:
     }
 
     ItemUsage Calculate() override;
+
+    uint32 asKnown = 0;  // the piece is judged as if the bot knew this spell (CanUseKnowing)
 };
 
 #endif

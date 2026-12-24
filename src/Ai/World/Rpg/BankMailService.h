@@ -44,8 +44,8 @@ inline bool ErrandWaits(BotBankMail const& state, uint8 level, FreeSlots const& 
 }
 
 // A far teleport or a PlayerbotAI::Reset(true) renews NewRpgInfo (RpgStatus::Reset keeps only the route
-// requests). The bot's knowledge (waiting mail, seen worth, bank slots, kept items) survives it; a running visit
-// was ended with its row just before (EndVisits), so nothing of it is left to keep.
+// requests). The bot's knowledge (waiting mail, seen worth, bank slots, kept items, greens bought to disenchant)
+// survives it; a running visit was ended with its row just before (EndVisits), so nothing of it is left to keep.
 inline BotBankMail AfterReset(BotBankMail const& before)
 {
     BotBankMail after;
@@ -53,6 +53,11 @@ inline BotBankMail AfterReset(BotBankMail const& before)
     after.bank = before.bank;
     after.failedCrafts = before.failedCrafts;
     after.unspent = before.unspent;
+    after.triedRun = before.triedRun;
+    after.disenchantBought = before.disenchantBought;
+    after.guildBank = before.guildBank;
+    after.lastSend = before.lastSend;
+    after.unansweredOrder = before.unansweredOrder;
     return after;
 }
 

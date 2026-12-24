@@ -62,7 +62,8 @@ static_assert(DISPEL_MAGIC == 1 && DISPEL_CURSE == 2 && DISPEL_DISEASE == 3 && D
 
 // combat_known's classifier reads the core's numbers through CombatKinds::Data
 namespace KindData = CombatKinds::Data;
-static_assert(KindData::EFFECT_HEAL == SPELL_EFFECT_HEAL && KindData::EFFECT_LEAP == SPELL_EFFECT_LEAP &&
+static_assert(KindData::EFFECT_HEALTH_LEECH == SPELL_EFFECT_HEALTH_LEECH &&
+              KindData::EFFECT_HEAL == SPELL_EFFECT_HEAL && KindData::EFFECT_LEAP == SPELL_EFFECT_LEAP &&
               KindData::EFFECT_ENERGIZE == SPELL_EFFECT_ENERGIZE && KindData::EFFECT_DISPEL == SPELL_EFFECT_DISPEL &&
               KindData::EFFECT_JUMP == SPELL_EFFECT_JUMP && KindData::EFFECT_JUMP_DEST == SPELL_EFFECT_JUMP_DEST &&
               KindData::EFFECT_THREAT == SPELL_EFFECT_THREAT &&
@@ -327,7 +328,7 @@ void AreaOnControlled(Unit* attacker, Unit* target, SpellInfo const* info)
 {
     if (!attacker || !target || !info || !attacker->IsPlayer() || !info->IsAffectingArea())
         return;
-    if (!target->HasBreakableByDamageCrowdControlAura() || !attacker->IsHostileTo(target))
+    if (!CombatTarget::BreakableAura(target) || !attacker->IsHostileTo(target))
         return;
     if (CombatTally::Fight* const fight = OpenFightOf(attacker))
         fight->NoteAreaOnControlled();
@@ -553,7 +554,7 @@ void BrokenRow(Found const& by, Unit* attacker, Unit* victim, Hit const& hit)
     if (spell && spell->HasAttribute(SPELL_ATTR4_DAMAGE_DOESNT_BREAK_AURAS))
         return;
     AuraEffect const* const control = BreakableControl(victim);
-    if (!control)
+    if (!control || CombatRecordRules::OwnSpellHit(control->GetId(), hit.spell))
         return;
     Found const caster = Find(control->GetCaster());
     int64 const start = StartOf(*by.state, attacker, victim, spell, hit.periodic);
@@ -1005,6 +1006,7 @@ CombatKinds::SpellFacts FactsOf(Player* bot, SpellInfo const* info)
         out.mechanic = effect.Mechanic;
         out.misc = effect.MiscValue;
         out.value = effect.CalcValue(bot);
+        out.amount = effect.BasePoints + effect.DieSides;
         out.aim = AimOf(effect);
         out.area = effect.IsTargetingArea();
         out.chain = effect.ChainTarget;
@@ -1020,6 +1022,12 @@ State& StateOf(PlayerbotAI* botAI)
     if (!botAI->combatRecord)
         botAI->combatRecord = std::make_shared<State>();
     return *botAI->combatRecord;
+}
+
+void NoteCastWait(PlayerbotAI* botAI, char const* why)
+{
+    if (botAI->combatRecord)
+        botAI->combatRecord->castWait = why;
 }
 
 void Track(Player* bot)
@@ -1199,7 +1207,7 @@ Press PressBefore(PlayerbotAI* botAI, SpellInfo const* info, Unit* target, float
         at = {point[0], point[1], point[2]};
     // CF.300 (4): the cast gate's own search, up to four held units for the `area_unit` rows
     HeldInArea found;
-    HeldInCastArea(botAI, info, target, point ? &at : nullptr, static_cast<std::uint8_t>(press.areaUnits.size()),
+    HeldInCastArea(botAI, info, target, point ? &at : nullptr, static_cast<std::uint8_t>(press.areaUnits.size()), false,
                    found);
     if (found.placed)
     {

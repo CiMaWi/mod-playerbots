@@ -17,30 +17,30 @@
 #include "AttackersValue.h"
 #include "AvailableLootValue.h"
 #include "BudgetValues.h"
-#include "CcTacticStrategy.h"
 #include "CcTargetValue.h"
 #include "ChatValue.h"
 #include "CollisionValue.h"
 #include "CraftValue.h"
 #include "CurrentCcTargetValue.h"
 #include "CurrentTargetValue.h"
+#include "DispelStrategy.h"
+#include "DispelledValue.h"
 #include "DistanceValue.h"
 #include "DpsTargetValue.h"
-#include "DrinkTacticStrategy.h"
-#include "EquipPushRecord.h"
 #include "DuelTargetValue.h"
 #include "EnemyHealerTargetValue.h"
 #include "EnemyPlayerValue.h"
 #include "EngageTargetValue.h"
+#include "EquipPushRecord.h"
 #include "EstimatedLifetimeValue.h"
 #include "FightEnemiesValue.h"
+#include "FightListValue.h"
 #include "FishValues.h"
 #include "FleeAttackersAction.h"
 #include "Formations.h"
 #include "GrindTargetValue.h"
 #include "GroupLeaderValue.h"
 #include "GroupValues.h"
-#include "GuildValues.h"
 #include "HasAvailableLootValue.h"
 #include "HasTotemValue.h"
 #include "InvalidTargetValue.h"
@@ -51,7 +51,6 @@
 #include "ItemForSpellValue.h"
 #include "ItemUsageValue.h"
 #include "ItemWorthRules.h"
-#include "KiteTacticStrategy.h"
 #include "LastMovementValue.h"
 #include "LastSaidValue.h"
 #include "LastSpellCastTimeValue.h"
@@ -62,7 +61,6 @@
 #include "LogLevelValue.h"
 #include "LootStrategyValue.h"
 #include "LootValues.h"
-#include "LosTacticStrategy.h"
 #include "MaintenanceValues.h"
 #include "NearestCorpsesValue.h"
 #include "NearestFriendlyPlayersValue.h"
@@ -80,8 +78,10 @@
 #include "PartyMemberValue.h"
 #include "PartyMemberWithoutAuraValue.h"
 #include "PartyMemberWithoutItemValue.h"
+#include "PetRules.h"
 #include "PetTargetValue.h"
 #include "PositionValue.h"
+#include "PlaceHoldValue.h"
 #include "PossibleRpgTargetsValue.h"
 #include "PossibleTargetsValue.h"
 #include "PvpValues.h"
@@ -98,12 +98,14 @@
 #include "SpellCastUsefulValue.h"
 #include "SpellIdValue.h"
 #include "StatsValues.h"
+#include "StrikeTotemAction.h"
 #include "TankTargetValue.h"
 #include "TargetValue.h"
 #include "ThreatValues.h"
 #include "TradeValues.h"
 #include "Value.h"
 #include "WaitForAttackTimeValue.h"
+#include "Ward.h"
 #include "WsgRouteState.h"
 
 class PlayerbotAI;
@@ -132,6 +134,7 @@ public:
         creators["closest game objects"] = &ValueContext::closest_game_objects;
         creators["nearest npcs"] = &ValueContext::nearest_npcs;
         creators["nearest hostile npcs"] = &ValueContext::nearest_hostile_npcs;
+        creators["totem to strike"] = &ValueContext::totem_to_strike;
         creators["nearest totems"] = &ValueContext::nearest_totems;
         creators["nearest vehicles"] = &ValueContext::nearest_vehicles;
         creators["nearest vehicles far"] = &ValueContext::nearest_vehicles_far;
@@ -224,6 +227,7 @@ public:
         creators["missing buff reagent notice"] = &ValueContext::missing_buff_reagent_notice;
         creators["spell cast useful"] = &ValueContext::spell_cast_useful;
         creators["last spell cast"] = &ValueContext::last_spell_cast;
+        creators["dispelled of late"] = &ValueContext::dispelled_of_late;
         creators["last spell cast time"] = &ValueContext::last_spell_cast_time;
         creators["chat"] = &ValueContext::chat;
         creators["has totem"] = &ValueContext::has_totem;
@@ -238,10 +242,12 @@ public:
         creators["threat"] = &ValueContext::threat;
         creators["able tank"] = &ValueContext::able_tank;
         creators["pet autocast inputs"] = &ValueContext::pet_autocast_inputs;
+        creators["pet attack order"] = &ValueContext::pet_attack_order;
 
         creators["balance"] = &ValueContext::balance;
         creators["attackers"] = &ValueContext::attackers;
         creators["fight enemies"] = &ValueContext::fight_enemies;
+        creators["fight list"] = &ValueContext::fight_list;
         creators["invalid target"] = &ValueContext::invalid_target;
         creators["combat"] = &ValueContext::combat;
         creators["lfg proposal"] = &ValueContext::lfg_proposal;
@@ -266,7 +272,6 @@ public:
         creators["aoe count"] = &ValueContext::aoe_count;
         creators["aoe position"] = &ValueContext::aoe_position;
         creators["area ground"] = &ValueContext::area_ground;
-        creators["area bystanders"] = &ValueContext::area_bystanders;
         creators["outfit list"] = &ValueContext::outfit_list_value;
 
         creators["random bot update"] = &ValueContext::random_bot_update_value;
@@ -276,7 +281,6 @@ public:
         creators["rpg target"] = &ValueContext::rpg_target;
         creators["ignore rpg target"] = &ValueContext::ignore_rpg_target;
         creators["next rpg action"] = &ValueContext::next_rpg_action;
-        creators["travel target"] = &ValueContext::travel_target;
         creators["talk target"] = &ValueContext::talk_target;
         creators["pull target"] = &ValueContext::pull_target;
         creators["pull strategy target"] = &ValueContext::pull_strategy_target;
@@ -291,18 +295,19 @@ public:
 
         creators["bg type"] = &ValueContext::bg_type;
         creators["rpg bg type"] = &ValueContext::rpg_bg_type;
-        creators["arena type"] = &ValueContext::arena_type;
         creators["bg role"] = &ValueContext::bg_role;
         creators["wsg team assignment"] = &ValueContext::wsg_team_assignment;
         creators["wsg support target"] = &ValueContext::wsg_support_target;
         creators["wsg follow carrier"] = &ValueContext::wsg_follow_carrier;
         creators["wsg route"] = &ValueContext::wsg_route;
+        creators["place hold"] = &ValueContext::place_hold;
+        creators["carrier turns"] = &ValueContext::carrier_turns;
+        creators["side task"] = &ValueContext::side_task;
         creators["bg master"] = &ValueContext::bg_master;
         creators["enemy flag carrier"] = &ValueContext::enemy_fc;
         creators["team flag carrier"] = &ValueContext::team_fc;
 
         creators["home bind"] = &ValueContext::home_bind;
-        creators["last long move"] = &ValueContext::last_long_move;
 
         creators["free quest log slots"] = &ValueContext::free_quest_log_slots;
         creators["dialog status"] = &ValueContext::dialog_status;
@@ -337,8 +342,6 @@ public:
         creators["group or"] = &ValueContext::group_or;
         creators["group ready"] = &ValueContext::group_ready;
 
-        creators["petition signs"] = &ValueContext::petition_signs;
-
         creators["experience"] = &ValueContext::experience;
 
         creators["entry loot usage"] = &ValueContext::entry_loot_usage;
@@ -353,6 +356,7 @@ public:
         creators["has area debuff"] = &ValueContext::has_area_debuff;
 
         creators["main tank"] = &ValueContext::main_tank;
+        creators["ward"] = &ValueContext::ward;
         creators["find target"] = &ValueContext::find_target;
         creators["boss target"] = &ValueContext::boss_target;
         creators["nearest triggers"] = &ValueContext::nearest_triggers;
@@ -369,11 +373,6 @@ public:
         creators["fishing spot"] = &ValueContext::fishing_spot;
         creators["wait for attack time"] = &ValueContext::wait_for_attack_time;
         creators["combat start time"] = &ValueContext::combat_start_time;
-        creators["cover plan"] = &ValueContext::cover_plan;
-        creators["los state"] = &ValueContext::los_state;
-        creators["pillar state"] = &ValueContext::pillar_state;
-        creators["kite state"] = &ValueContext::kite_state;
-        creators["drink state"] = &ValueContext::drink_state;
         creators["equip pushed"] = &ValueContext::equip_pushed;
     }
 
@@ -405,6 +404,7 @@ private:
     static UntypedValue* balance(PlayerbotAI* botAI) { return new BalancePercentValue(botAI); }
     static UntypedValue* attackers(PlayerbotAI* botAI) { return new AttackersValue(botAI); }
     static UntypedValue* fight_enemies(PlayerbotAI* botAI) { return new FightEnemiesValue(botAI); }
+    static UntypedValue* fight_list(PlayerbotAI* botAI) { return new FightListValue(botAI); }
 
     static UntypedValue* position(PlayerbotAI* botAI) { return new PositionValue(botAI); }
     static UntypedValue* pos(PlayerbotAI* botAI) { return new SinglePositionValue(botAI); }
@@ -415,6 +415,7 @@ private:
     static UntypedValue* aoe_heal(PlayerbotAI* botAI) { return new AoeHealValue(botAI); }
 
     static UntypedValue* chat(PlayerbotAI* botAI) { return new ChatValue(botAI); }
+    static UntypedValue* dispelled_of_late(PlayerbotAI* botAI) { return new DispelledValue(botAI); }
     static UntypedValue* last_spell_cast(PlayerbotAI* botAI) { return new LastSpellCastValue(botAI); }
     static UntypedValue* last_spell_cast_time(PlayerbotAI* botAI) { return new LastSpellCastTimeValue(botAI); }
     static UntypedValue* spell_cast_useful(PlayerbotAI* botAI) { return new SpellCastUsefulValue(botAI); }
@@ -466,6 +467,7 @@ private:
     static UntypedValue* log_level(PlayerbotAI* botAI) { return new LogLevelValue(botAI); }
     static UntypedValue* nearest_npcs(PlayerbotAI* botAI) { return new NearestNpcsValue(botAI); }
     static UntypedValue* nearest_hostile_npcs(PlayerbotAI* botAI) { return new NearestHostileNpcsValue(botAI); }
+    static UntypedValue* totem_to_strike(PlayerbotAI* botAI) { return new TotemToStrikeValue(botAI); }
     static UntypedValue* nearest_totems(PlayerbotAI* botAI) { return new NearestTotemsValue(botAI); }
     static UntypedValue* nearest_vehicles(PlayerbotAI* botAI) { return new NearestVehiclesValue(botAI); }
     static UntypedValue* nearest_vehicles_far(PlayerbotAI* botAI) { return new NearestVehiclesValue(botAI, 200.0f); }
@@ -532,7 +534,12 @@ private:
     // CF.307 (3): PetRules::Inputs as last applied to the pet's autocasts, 0 before the first
     static UntypedValue* pet_autocast_inputs(PlayerbotAI* botAI)
     {
-        return new ManualSetValue<uint8>(botAI, 0, "pet autocast inputs");
+        return new ManualSetValue<uint64>(botAI, 0, "pet autocast inputs");
+    }
+    // The attack order last sent to the pet (PetRules::StillSent); a Reset makes a new one due
+    static UntypedValue* pet_attack_order(PlayerbotAI* botAI)
+    {
+        return new ManualSetValue<PetRules::SentOrder>(botAI, {}, "pet attack order");
     }
     static UntypedValue* combat(PlayerbotAI* botAI) { return new IsInCombatValue(botAI); }
     static UntypedValue* lfg_proposal(PlayerbotAI* botAI) { return new LfgProposalValue(botAI); }
@@ -553,7 +560,6 @@ private:
     static UntypedValue* aoe_count(PlayerbotAI* botAI) { return new AoeCountValue(botAI); }
     static UntypedValue* aoe_position(PlayerbotAI* botAI) { return new AoePositionValue(botAI); }
     static UntypedValue* area_ground(PlayerbotAI* botAI) { return new AreaGroundValue(botAI); }
-    static UntypedValue* area_bystanders(PlayerbotAI* botAI) { return new AreaBystandersValue(botAI); }
     static UntypedValue* outfit_list_value(PlayerbotAI* botAI) { return new OutfitListValue(botAI); }
     static UntypedValue* random_bot_update_value(PlayerbotAI* botAI) { return new RandomBotUpdateValue(botAI); }
     static UntypedValue* nearest_non_bot_players(PlayerbotAI* botAI) { return new NearestNonBotPlayersValue(botAI); }
@@ -562,7 +568,6 @@ private:
     static UntypedValue* ignore_rpg_target(PlayerbotAI* botAI) { return new IgnoreRpgTargetValue(botAI); }
     static UntypedValue* talk_target(PlayerbotAI* botAI) { return new TalkTargetValue(botAI); }
     static UntypedValue* next_rpg_action(PlayerbotAI* botAI) { return new NextRpgActionValue(botAI); }
-    static UntypedValue* travel_target(PlayerbotAI* botAI) { return new TravelTargetValue(botAI); }
     static UntypedValue* pull_target(PlayerbotAI* botAI) { return new PullTargetValue(botAI); }
     static UntypedValue* pull_strategy_target(PlayerbotAI* botAI) { return new PullStrategyTargetValue(botAI); }
     static UntypedValue* focus_heal_targets(PlayerbotAI* botAI) { return new FocusHealTargetValue(botAI); }
@@ -570,19 +575,20 @@ private:
     static UntypedValue* bg_master(PlayerbotAI* botAI) { return new BgMasterValue(botAI); }
     static UntypedValue* bg_role(PlayerbotAI* botAI) { return new BgRoleValue(botAI); }
     static UntypedValue* wsg_route(PlayerbotAI* botAI) { return new WsgRouteStateValue(botAI); }
+    static UntypedValue* place_hold(PlayerbotAI* botAI) { return new PlaceHoldValue(botAI); }
+    static UntypedValue* carrier_turns(PlayerbotAI* botAI);  // CarrierTurnValue.cpp
+    static UntypedValue* side_task(PlayerbotAI* botAI);  // SideTaskValue.cpp
     static UntypedValue* wsg_team_assignment(PlayerbotAI* botAI) { return new WsgTeamAssignmentValue(botAI); }
     static UntypedValue* wsg_support_target(PlayerbotAI* botAI) { return new WsgSupportTargetValue(botAI); }
     static UntypedValue* wsg_follow_carrier(PlayerbotAI* botAI)
     {
         return new ManualSetValue<ObjectGuid>(botAI, ObjectGuid::Empty, "wsg follow carrier");
     }
-    static UntypedValue* arena_type(PlayerbotAI* botAI) { return new ArenaTypeValue(botAI); }
     static UntypedValue* bg_type(PlayerbotAI* botAI) { return new BgTypeValue(botAI); }
     static UntypedValue* rpg_bg_type(PlayerbotAI* botAI) { return new RpgBgTypeValue(botAI); }
     static UntypedValue* team_fc(PlayerbotAI* botAI) { return new FlagCarrierValue(botAI, true, true); }
     static UntypedValue* enemy_fc(PlayerbotAI* botAI) { return new FlagCarrierValue(botAI, false, true); }
 
-    static UntypedValue* last_long_move(PlayerbotAI* botAI) { return new LastLongMoveValue(botAI); }
     static UntypedValue* home_bind(PlayerbotAI* botAI) { return new HomeBindValue(botAI); }
 
     static UntypedValue* free_quest_log_slots(PlayerbotAI* botAI) { return new FreeQuestLogSlotValue(botAI); }
@@ -622,8 +628,6 @@ private:
     static UntypedValue* group_or(PlayerbotAI* botAI) { return new GroupBoolORValue(botAI); }
     static UntypedValue* group_ready(PlayerbotAI* botAI) { return new GroupReadyValue(botAI); }
 
-    static UntypedValue* petition_signs(PlayerbotAI* botAI) { return new PetitionSignsValue(botAI); }
-
     static UntypedValue* experience(PlayerbotAI* botAI) { return new ExperienceValue(botAI); }
 
     static UntypedValue* entry_loot_usage(PlayerbotAI* botAI) { return new EntryLootUsageValue(botAI); }
@@ -637,6 +641,7 @@ private:
 
     static UntypedValue* has_area_debuff(PlayerbotAI* botAI) { return new HasAreaDebuffValue(botAI); }
 
+    static UntypedValue* ward(PlayerbotAI* botAI) { return new WardValue(botAI); }
     static UntypedValue* main_tank(PlayerbotAI* botAI) { return new PartyMemberMainTankValue(botAI); }
     static UntypedValue* find_target(PlayerbotAI* botAI) { return new FindTargetValue(botAI); }
     static UntypedValue* boss_target(PlayerbotAI* botAI) { return new BossTargetValue(botAI); }
@@ -661,11 +666,6 @@ private:
     }
     static UntypedValue* wait_for_attack_time(PlayerbotAI* botAI) { return new WaitForAttackTimeValue(botAI); }
     static UntypedValue* combat_start_time(PlayerbotAI* botAI) { return new CombatStartTimeValue(botAI); }
-    static UntypedValue* cover_plan(PlayerbotAI* botAI) { return new CoverPlanValue(botAI); }
-    static UntypedValue* los_state(PlayerbotAI* botAI) { return new LosStateValue(botAI); }
-    static UntypedValue* pillar_state(PlayerbotAI* botAI) { return new PillarStateValue(botAI); }
-    static UntypedValue* kite_state(PlayerbotAI* botAI) { return new KiteStateValue(botAI); }
-    static UntypedValue* drink_state(PlayerbotAI* botAI) { return new DrinkStateValue(botAI); }
     static UntypedValue* equip_pushed(PlayerbotAI* botAI) { return new EquipPushedValue(botAI); }
 };
 

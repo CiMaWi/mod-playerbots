@@ -13,11 +13,18 @@
 #include <map>
 #include <vector>
 
+namespace BgSide
+{
+struct Task;
+}
+
 class Player;
 class PlayerbotAI;
 class Unit;
 
 bool IsUnavailableCombatTarget(Player const* player, Unit const* target);
+// ReachRule::Hidden by the engine's sight; false for a unit out of the world or on another map
+bool IsHiddenEnemyPlayer(Player const* player, Unit const* unit);
 bool IsValidWsgCarrier(Player const* player, Unit const* carrier, bool friendly);
 bool CanRespondToWsgCarrier(PlayerbotAI* botAI, Unit* carrier);
 bool IsWsgEscortTargetAllowed(PlayerbotAI* botAI, Unit const* target);
@@ -28,12 +35,6 @@ class BgTypeValue : public ManualSetValue<uint32>
 {
 public:
     BgTypeValue(PlayerbotAI* botAI) : ManualSetValue<uint32>(botAI, 0, "bg type") {}
-};
-
-class ArenaTypeValue : public ManualSetValue<uint32>
-{
-public:
-    ArenaTypeValue(PlayerbotAI* botAI) : ManualSetValue<uint32>(botAI, 0, "arena type") {}
 };
 
 struct WsgTeamAssignment
@@ -62,6 +63,8 @@ public:
     WsgTeamAssignment Calculate() override;
 
 private:
+    WsgTeamAssignment FromTask(BgSide::Task const& task) const;
+
     std::vector<ObjectGuid> _escortGuids;
 };
 

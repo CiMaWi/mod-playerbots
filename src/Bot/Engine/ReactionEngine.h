@@ -9,6 +9,7 @@
 #ifndef _PLAYERBOT_REACTIONENGINE_H
 #define _PLAYERBOT_REACTIONENGINE_H
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <utility>
@@ -77,6 +78,8 @@ public:
 
     void Init() override;
     void ResetReactions();
+    // The next search no later than this from now
+    void ReactBy(uint32 ms) { aiReactionUpdateDelay = std::min(aiReactionUpdateDelay, ms); }
     bool Update(uint32 elapsed, bool minimal, bool canControlSelf, bool& reactionFound);
     bool IsReacting() const { return ongoingReaction.IsValid(); }
     bool HasIncomingReaction() const { return incomingReaction.IsValid(); }
@@ -129,6 +132,7 @@ private:
 
 protected:
     Reaction incomingReaction;
+    PacePass::Row incomingRow;  // for the pace, once it has started
     Reaction ongoingReaction;
 
 private:

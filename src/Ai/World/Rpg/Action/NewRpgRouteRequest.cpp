@@ -114,9 +114,9 @@ WorldLogFormat::Alternatives StartStop(PlayerbotAI* botAI, WorldPosition const& 
         if (entry)
             fields.Add({"entry", static_cast<float>(entry)});
     }
-    if (Map* const map = sMapMgr->FindMap(at.GetMapId(), 0))
-        if (uint32 const area =
-                map->GetAreaId(PHASEMASK_NORMAL, at.GetPositionX(), at.GetPositionY(), at.GetPositionZ()))
+    // By map id: the stop can lie on another map, whose own threads may be running
+    if (sMapMgr->FindMap(at.GetMapId(), 0))
+        if (uint32 const area = sMapMgr->GetAreaId(PHASEMASK_NORMAL, at.GetMapId(), at))
             fields.Add({"area", static_cast<float>(area)});
     return fields;
 }
@@ -193,7 +193,7 @@ static void DirectWalkOf(Player* bot, TravelRoute::Request& request)
     TravelRoute::Point const& to = request.goal;
     float const straight = TravelRoute::Distance(from, to);
     if (from.mapId != bot->GetMapId() || to.mapId != from.mapId || bot->GetTransport() ||
-        straight > TravelRoute::DIRECT_YARDS)
+        (straight > TravelRoute::DIRECT_YARDS && !request.straight))
         return;
 
     PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Travel::DirectWalk")
@@ -233,11 +233,14 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
         snapshot.knownTaxi.fill(0);
     if (!TestConstraints::OwnFlyingAllowed(botAI->testConstraints))  // nofly: a taxi is the bot's only flying
         snapshot.flyOutland = snapshot.flyNorthrend = false;
+    if (botAI->GetTravel().HoldsGhostTrip())
+        snapshot.AsGhost();
     // With the plain copy of what the record of failed attempts refuses now (TravelLegs::NextRequest, CONTRACT C3)
     TravelRoute::Request request = TravelLegs::NextRequest(
         snapshot, {data.dest.GetMapId(), data.dest.GetPositionX(), data.dest.GetPositionY(), data.dest.GetPositionZ()},
         FailedAttempts::LiveEntries(botAI->GetTravel().Failures(), getMSTime()));
-    request.freeRides = TestConstraints::RidesFree(botAI->testConstraints);  // a test's case that must ride
+    request.freeRides = TestConstraints::RidesFree(botAI->testConstraints);     // a test's case that must ride
+    request.straight = TestConstraints::WalksStraight(botAI->testConstraints);  // and one that must pass a place
     request.blocked = botAI->GetTravel().BlockedSpots();
     EndsByWalk(bot, request);
     DirectWalkOf(bot, request);

@@ -21,7 +21,7 @@
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
-#include "Steering.h"
+#include "SteeringStore.h"
 #include "Timer.h"
 #include "WayCircleRules.h"
 
@@ -133,7 +133,9 @@ void ReadCircles(PlayerbotAI* botAI, Player* bot, Store const& store, std::span<
     for (std::uint8_t i = 0; i < picture.count; ++i)
     {
         AwarenessRules::Seen const& seen = picture.units[i];
-        if (!WayCircleRules::HasCircle(seen) || std::find(wanted.begin(), wanted.end(), seen.guid) != wanted.end())
+        // A player is no creature's circle (INTERFACE.md §9)
+        if (ObjectGuid(seen.guid).IsPlayer() || !WayCircleRules::HasCircle(seen) ||
+            std::find(wanted.begin(), wanted.end(), seen.guid) != wanted.end())
             continue;
         SteeringRules::Unit const* const end = store.units.data() + store.unitCount;
         SteeringRules::Unit const* const close = std::find_if(

@@ -7,6 +7,7 @@
 #ifndef PLAYERBOT_NEWRPGDOJOIN_H
 #define PLAYERBOT_NEWRPGDOJOIN_H
 
+#include "GroupPurposeRules.h"
 #include "NewRpgBaseAction.h"
 
 // The goal Join (groups and guilds WS12c and WS12d, plan section 3.6). A taken assembly offer: the take went to the
@@ -28,7 +29,8 @@
 // before its want reached the world thread (DoJoin::asking): it waits until its purpose assembles, else ends not_asked.
 // WS20b2 (WS.80): the asker walks to the offer's place, its target's node, first (DoJoin::walk) and queues its want on
 // arrival, the place it then stands at the meeting place, so earshot hears the bots that work there; a walk refused
-// or given up ends the goal by the walk's typed end (or no_walk), with no request
+// or given up ends the goal by the walk's typed end (or no_walk), with no request. Guilds WGU3b: a member's way to its
+// guild's meeting and its wait there (DoJoin::meet) are the same status without a party
 class NewRpgDoJoinAction : public NewRpgBaseAction
 {
 public:
@@ -37,9 +39,14 @@ public:
 
     // The status core's deadline of the wait (NewRpgStatus.cpp)
     static bool PastDeadline(PlayerbotAI* botAI);
-    // Dungeons-2 WE3 (GroupPurposeRules::HoldsNoTrip): a member standing on its run's map holds no join trip; the trip
-    // it kept through the finder's teleport ends here (the status stays). True when it ended one. One view read, O(1)
-    static bool EndTripInside(PlayerbotAI* botAI);
+    // Dungeons-3 WF13 (GroupPurposeRules::InsideMoveOf): a member standing on its run's map has the status join and no
+    // status's trip. Ends the trip and starts join where they are missing and answers what it did. One view read,
+    // O(1)
+    static GroupPurposeRules::InsideMove HoldInside(PlayerbotAI* botAI);
+    // HoldInside at each AI check (PlayerbotAI::Step) of a living member out of combat, so an entry on foot, the
+    // finder's teleport, a rise, a login and a restart inside all pass it (a far teleport without a trip resets the
+    // status). Not only in the status update: the run's driver acts ahead of that action nearly each tick
+    static void CheckInside(PlayerbotAI* botAI);
     // The time the world thread has after the step's end to seat the takers and join them
     static constexpr uint32 JOIN_GRACE_SECONDS = 30;
     // An asker's want (WS3b) reaches the world thread's next pass; past this its purpose never began (the want was
@@ -63,6 +70,10 @@ private:
     // WS20b2: the asker's walk to the offer's place; on arrival its want goes to the world thread
     // (AssemblyMgr::PushWant) and the wait for its purpose begins (DoJoin::asking)
     bool WalkToAsk(NewRpgInfo::DoJoin& data);
+    // The guild's meeting: the way there, then the wait until GuildRules::MEETING_WAIT after its start (wait_over). It
+    // ends early when the meeting or the membership does (meeting_over), in a group (grouped), carried into an instance
+    // (instance) and without a way (cannot_come)
+    bool Meet(NewRpgInfo::DoJoin::GuildMeet& meet);
     // In the party: the way to the meeting place and the wait there, by the purpose's state
     bool Gather(NewRpgInfo::DoJoin const& data, uint32 map, float x, float y, float z);
     // A dungeon party waiting to set out: the walk into the vendor's reach, the takes of the dungeon's quests (the

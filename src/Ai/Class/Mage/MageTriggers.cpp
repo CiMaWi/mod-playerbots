@@ -13,6 +13,7 @@
 #include "ServerFacade.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
+#include "SurvivalPick.h"
 #include "TargetValue.h"
 #include "Value.h"
 #include "ReachRule.h"
@@ -33,6 +34,20 @@ bool BlastWaveOffCdTrigger::IsActive()
 bool NoFirestarterStrategyTrigger::IsActive()
 {
     return !botAI->HasStrategy("firestarter", BOT_STATE_COMBAT) || !CanFirestarterUseBlastWave(botAI);
+}
+
+bool ImprovedScorchTalentTrigger::IsActive()
+{
+    constexpr uint32 SPELL_IMPROVED_SCORCH_R1 = 11095;
+    constexpr uint32 SPELL_IMPROVED_SCORCH_R2 = 12872;
+    constexpr uint32 SPELL_IMPROVED_SCORCH_R3 = 12873;
+    return bot->HasAura(SPELL_IMPROVED_SCORCH_R3) || bot->HasAura(SPELL_IMPROVED_SCORCH_R2) ||
+           bot->HasAura(SPELL_IMPROVED_SCORCH_R1);
+}
+
+bool ManaForIceBlockTrigger::IsActive()
+{
+    return Survival::KeepsManaForIceBlock(bot) && botAI->HasAura("mana shield", bot);
 }
 
 bool NoManaGemTrigger::IsActive()
@@ -124,26 +139,4 @@ bool FlamestrikeNearbyTrigger::IsActive()
             return true;
     }
     return false;
-}
-
-bool ImprovedScorchTrigger::IsActive()
-{
-    Unit* target = GetTarget();
-    if (!target || !target->IsAlive() || !target->IsInWorld())
-        return false;
-
-    static const uint32 ImprovedScorchExclusiveDebuffs[] = {// Shadow Mastery
-                                                            17794, 17797, 17798, 17799, 17800,
-                                                            // Winter's Chill
-                                                            12579,
-                                                            // Improved Scorch
-                                                            22959};
-
-    for (uint32 spellId : ImprovedScorchExclusiveDebuffs)
-    {
-        if (target->HasAura(spellId))
-            return false;
-    }
-
-    return DebuffTrigger::IsActive();
 }

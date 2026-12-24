@@ -96,6 +96,7 @@ void WarsongStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     triggers.push_back(new TriggerNode("often", {NextAction("bg use buff", ACTION_BG)}));
     triggers.push_back(new TriggerNode("low health", {NextAction("bg use buff", ACTION_MOVE)}));
     triggers.push_back(new TriggerNode("low mana", {NextAction("bg use buff", ACTION_MOVE)}));
+    triggers.push_back(new TriggerNode("bg active", {NextAction("carrier tool", ACTION_EMERGENCY + 0.6f)}));
     triggers.push_back(new TriggerNode("player has flag", {NextAction("bg wsg route", ACTION_EMERGENCY + 0.4f),
                                                            NextAction("bg wsg approach", ACTION_EMERGENCY + 0.3f),
                                                            NextAction("bg wsg corridor", ACTION_EMERGENCY + 0.2f),
@@ -105,6 +106,7 @@ void WarsongStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 void AlteracStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
     triggers.push_back(new TriggerNode("timer bg", { NextAction("bg reset objective force", ACTION_EMERGENCY)}));
+    triggers.push_back(new TriggerNode("bg active", {NextAction("bg check flag", ACTION_EMERGENCY + 1.0f)}));
 }
 
 void ArathiStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
@@ -143,6 +145,17 @@ void IsleStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     // this is bugged: it doesn't work, and stops glaive throw working (which is needed to take down gate)
     // triggers.push_back(new TriggerNode("in vehicle", { NextAction("blade salvo", ACTION_MOVE + 9.0f)}));
     triggers.push_back(new TriggerNode("in vehicle", { NextAction("glaive throw", ACTION_MOVE + 9.0f)}));
+}
+
+void StrandStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+{
+    // Its defenders have work to do before the round runs
+    triggers.push_back(new TriggerNode("in Battleground", {NextAction("strand task", ACTION_MOVE + 8.0f)}));
+}
+
+void WarStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+{
+    triggers.push_back(new TriggerNode("timer", {NextAction("war task", ACTION_MOVE + 8.0f)}));
 }
 
 void ArenaStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)

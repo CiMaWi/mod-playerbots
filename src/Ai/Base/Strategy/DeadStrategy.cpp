@@ -15,8 +15,12 @@ void DeadStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         new TriggerNode("often", { NextAction("auto release", relevance) }));
     triggers.push_back(
         new TriggerNode("bg active", { NextAction("auto release", relevance) }));
+    triggers.push_back(new TriggerNode("war active", {NextAction("auto release", relevance)}));
     triggers.push_back(
         new TriggerNode("dead", { NextAction("find corpse", relevance) }));
+    // A ghost's trip: below "find corpse", which yields to it (an override of it may still end the trip first), and
+    // above the reclaim
+    triggers.push_back(new TriggerNode("ghost trip held", {NextAction("new rpg travel", relevance - 0.5f)}));
     triggers.push_back(new TriggerNode(
         "corpse near", { NextAction("revive from corpse", relevance - 1.0f) }));
     triggers.push_back(new TriggerNode("resurrect request",

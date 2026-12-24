@@ -20,9 +20,11 @@
 #include "Item.h"
 #include "Log.h"
 #include "Map.h"
+#include "NewRpgOutdoorPvP.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
+#include "PlaceFeed.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -32,6 +34,7 @@
 #include "QuestStatEvents.h"
 #include "Scene.h"
 #include "ScriptMgr.h"
+#include "SkillPathLive.h"
 #include "SpecRules.h"
 #include "Spell.h"
 #include "SpellInfo.h"
@@ -369,6 +372,8 @@ public:
         if (EventLog::Wanted(EventLog::EventType::QuestAccept) && player && quest)
             EventLog::Emit(player, EventLog::EventType::QuestAccept, EventLog::SOURCE_OTHER, quest->GetQuestId(),
                            player->GetQuestLevel(quest));
+        if (player && quest)
+            Planner::NoteQuestStep(player, quest->GetQuestId(), false);
     }
 
     void OnPlayerQuestAbandon(Player* player, uint32 questId) override
@@ -566,6 +571,7 @@ public:
         DeathEdge::Killer unnamed;
         LifeKiller* named = player->CustomData.Get<LifeKiller>(LIFE_KILLER_KEY);
         WriteDeath(player, named ? named->killer : unnamed);
+        NewRpgOutdoorPvpAction::OnDeath(player);
     }
 
     // Level-up and economy hooks; each does nothing while its type has no reader (EventLog::Wanted). They run on the
@@ -584,9 +590,9 @@ public:
 
     // Inside StoreNewItem, before the scripts' item hooks: the item is alive here (the core's callers use it after
     // this hook), so its entry is read now for the hooks below, which must not read the item
-    void OnPlayerStoreNewItem(Player* /*player*/, Item* item, uint32 /*count*/) override
+    void OnPlayerStoreNewItem(Player* player, Item* item, uint32 /*count*/) override
     {
-        if (EventLog::Wanted(EventLog::EventType::ItemIn) && item)
+        if (item && (EventLog::Wanted(EventLog::EventType::ItemIn) || PlaceFeed::Tallies(player)))
             EventLog::NoteStoredItem(item, item->GetEntry());
     }
 
@@ -595,6 +601,7 @@ public:
         uint32 const entry = EventLog::TakeStoredEntry(item);
         if (!entry)
             return;
+        PlaceFeed::NoteLoot(player, entry, count);  // economy EC36b
         EventLog::Emit(player, EventLog::EventType::ItemIn, "loot", entry, count);
         if (WorldLog::Active())
             WriteHarvestYield(player, lootguid, entry, count);
@@ -662,8 +669,10 @@ public:
 
     void OnPlayerCompleteQuest(Player* player, Quest const* quest) override
     {
-        if (quest)
-            EventLog::Emit(player, EventLog::EventType::QuestDone, "quest", quest->GetQuestId(), ONE_EVENT);
+        if (!quest)
+            return;
+        EventLog::Emit(player, EventLog::EventType::QuestDone, "quest", quest->GetQuestId(), ONE_EVENT);
+        Planner::NoteQuestStep(player, quest->GetQuestId(), true);
     }
 
     // The kill hooks (Unit::Kill, after it set the death state) name the victim's killer for its life and write the

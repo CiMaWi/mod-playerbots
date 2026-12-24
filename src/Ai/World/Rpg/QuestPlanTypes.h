@@ -76,11 +76,13 @@ inline bool Deadly(DeadlyAt const* deadly, Place const& place, std::uint8_t leve
 // Who asked a way the cost left out (planning WN1b): the plan counts its candidates without a route per asker
 enum class RouteCaller : std::uint8_t
 {
-    ClassQuest,  // a class quest's giver (Goals::FillClassQuests)
+    ClassQuest,  // a class quest's next place (Goals::FillClassQuests)
+    CraftQuest,  // the skill path's quest's next place (Goals::FillCraftQuest)
     Count
 };
 
-constexpr std::array<char const*, static_cast<std::size_t>(RouteCaller::Count)> ROUTE_CALLER_WORDS = {"class_quest"};
+constexpr std::array<char const*, static_cast<std::size_t>(RouteCaller::Count)> ROUTE_CALLER_WORDS = {"class_quest",
+                                                                                                      "craft_quest"};
 
 // The candidates a plan left out for want of a route (no_route) or past the job's searches (capped), per asker.
 // Written as route_gap rows (RouteGapRows)

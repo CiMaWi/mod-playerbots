@@ -92,7 +92,7 @@ struct Names
 enum class Why : std::uint8_t
 {
     None,
-    Goal,    // the goal model's reasons (GoalModel.h)
+    Goal,    // the goal model's reasons (GoalTypes.h)
     Errand,  // an errand trip's start reasons, else the goal's
     Abort,
     Death,
@@ -107,17 +107,22 @@ enum class Why : std::uint8_t
 
 using Word = std::pair<std::string_view, std::string_view>;
 
-// Every goal reason of GoalModel.h but the filters' (the selftest reads the file)
+// Every goal reason of the goal model but the filters' (the selftest reads its files)
 constexpr Word GOAL_WORDS[] = {{"sick", "sick"},
-                               {"cap", "too many dungeon parties already"},
                                {"sick_hearth", "sick, and the inn is safe"},
                                {"bound_hearth", "nothing to do here, home by the stone"},
                                {"training", "new training is due"},
                                {"riding", "time to learn to ride"},
                                {"pet", "the pet needs seeing to"},
+                               {"rune", "a weapon needs its rune"},
+                               {"charter", "business of a guild"},
+                               {"order_mail", "a guildmate waits for it"},
+                               {"guild_bank", "something to do there for the guild"},
+                               {"guild_meeting", "its guild is meeting"},
                                {"route", "on the quest route"},
                                {"route_far", "better quests farther away"},
                                {"class_quest", "a class quest"},
+                               {"craft_quest", "a quest for its profession"},
                                {"gold_short", "short of money"},
                                {"strength_gear", "better gear to buy"},
                                {"earn", "to earn what it lacks"},
@@ -147,7 +152,11 @@ constexpr Word GOAL_WORDS[] = {{"sick", "sick"},
                                {"bind_far", "the inn is far from here"},
                                {"home", "quests call me back here"},
                                {"capital", "the capital is a good home"},
-                               {"elite_quest", "an elite quest it can take on"}};
+                               {"elite_quest", "an elite quest it can take on"},
+                               {"quest", "a quest of the area"},
+                               {"reward", "for honor and rewards"},
+                               {"defend", "to defend what is ours"},
+                               {"pleasure", "in the mood for a fight"}};
 
 constexpr Word ERRAND_WORDS[] = {{"repair_due", "gear is damaged"},
                                  {"stock_due", "supplies are low"},
@@ -157,6 +166,7 @@ constexpr Word ERRAND_WORDS[] = {{"repair_due", "gear is damaged"},
                                  {"ride_due", "time to learn to ride"},
                                  {"pet_swap", "swapping pets"},
                                  {"pet_due", "needs a pet"},
+                                 {"charter_due", "business of a guild"},
                                  {"worth_it", "worth the trip"}};
 
 constexpr Word ABORT_WORDS[] = {
@@ -184,7 +194,8 @@ constexpr Word PROFESSION_WORDS[] = {{"use_soon", "needs it soon"},
                                      {"circuit", "a gathering round"},
                                      {"interest", "likes it"},
                                      {"sale", "to sell"},
-                                     {"taught", "learned at the trainer"}};
+                                     {"taught", "learned at the trainer"},
+                                     {"killed", "for a material it lacks"}};
 
 constexpr Word DANGER_WORDS[] = {{"no_target", "nothing here I could take"},
                                  {"wait_out", "the place did not clear"},
@@ -354,6 +365,7 @@ constexpr Line TABLE[] = {
     {Kind::Goal, "errand", "", "Going on errands: {why}", Why::Goal},
     {Kind::Goal, "hearth", "", "Going home: {why}", Why::Goal},
     {Kind::Goal, "gather", "", "Going to gather: {why}", Why::Goal},
+    {Kind::Goal, "guild_meet", "", "Going to the meeting of its guild"},
     {Kind::RpgStatus, "rest", "none_available", "Resting: nothing to do"},
     {Kind::RpgStatus, "rest", "fallback_stalled", "Resting: nothing to do"},
     {Kind::RpgStatus, "rest", "weights", "Resting"},
@@ -393,6 +405,8 @@ constexpr Line TABLE[] = {
     {Kind::Errand, "tame", "", "Going on an errand: {why}", Why::Errand},
     {Kind::Errand, "stable", "", "Going on an errand: {why}", Why::Errand},
     {Kind::Errand, "craft", "", "Going on an errand: {why}", Why::Errand},
+    {Kind::Errand, "charter", "", "Going to the guild master: {why}", Why::Errand},
+    {Kind::Errand, "guild_bank", "", "Going to the guild bank: {why}", Why::Errand},
     {Kind::Fight, "leave", "open", "Leaving the fight: too many enemies"},
     {Kind::Fight, "leave", "joined", "Leaving the fight: another enemy joined"},
     {Kind::Fight, "leave", "hurt", "Leaving the fight: hurt"},
@@ -433,11 +447,14 @@ constexpr Line TABLE[] = {
     {Kind::Death, "wait", "", "Waiting to revive{:why}", Why::Death},
     {Kind::Leave, "leave", "ground", "Leaving: too dangerous here"},
     {Kind::Leave, "leave", "row", "Leaving: died too often here"},
+    {Kind::Leave, "leave", "player", "Leaving: an enemy player is near"},
+    {Kind::Leave, "stay", "nowhere", "Staying: nothing to do elsewhere"},
     {Kind::Leave, "hearth", "", "Going home: too dangerous here"},
     {Kind::Leave, "walk", "", "Walking away: too dangerous here"},
     {Kind::Leave, "done", "quiet", "Out of danger"},
     {Kind::Leave, "done", "away", "Out of danger"},
     {Kind::Leave, "done", "bound", "Out of danger"},
+    {Kind::Leave, "done", "clear", "Out of danger"},
     {Kind::Profession, "gather", "", "Gathering {who}: {why}", Why::Profession},
     {Kind::Profession, "gather", "", "Gathering: {why}", Why::Profession},
     {Kind::Profession, "fish", "", "Fishing: {why}", Why::Profession},

@@ -44,6 +44,7 @@ struct Note
     char const* word{nullptr};    // the Status row's reason; null: the outcome's default word
     char const* source{nullptr};  // the status's own event source: a trip's "abort:<reason>"
     char const* text{nullptr};    // the server log's phrase for it ("stuck aboard")
+    bool here{false};             // a danger of the place alone (world PvP WP68): its zone stays open to the bot
 };
 
 // The Status row's default word of an outcome.
@@ -90,15 +91,12 @@ constexpr std::uint16_t NO_OUTCOME = 0;
 constexpr std::uint16_t EVERY_OUTCOME = static_cast<std::uint16_t>((1u << OUTCOME_COUNT) - 1);
 static_assert(OUTCOME_COUNT <= 16, "an outcome mask holds every outcome");
 
-// The clean-up runs at every end of a status that has one (only errands and travel do), except for today's gaps,
-// kept so that CS14 changes behaviour only where its plan names it. Errands: not on Interrupted (gap E1) or Ordered
-// (gap E2); a stuck errand walk cleans up (CS14d's change 1). Travel: at every end, so no held trip goes without its
-// end row (pathing PA101; gap T1 closed).
-constexpr std::uint16_t ERRANDS_CLEAN_UP =
-    EVERY_OUTCOME & ~(OutcomeBit(Outcome::Interrupted) | OutcomeBit(Outcome::Ordered));
-constexpr std::uint16_t TRAVEL_CLEAN_UP = EVERY_OUTCOME;
+// Whether something outside the status took the bot from it (another start, a reset, an order), so an end without
+// result is no failure of its work
+constexpr bool Cut(Outcome outcome) { return outcome == Outcome::Interrupted || outcome == Outcome::Ordered; }
 
-// One row per status. durationIsNormalEnd: TimedOut is the status's normal end, not a failure to do its work.
+// One row per status. A status that has a clean-up runs it at every end, so none goes without its end row.
+// durationIsNormalEnd: TimedOut is the status's normal end, not a failure to do its work.
 struct StatusRow
 {
     std::uint16_t cleansUp;
@@ -106,20 +104,20 @@ struct StatusRow
 };
 
 inline constexpr StatusRow STATUS_ROWS[] = {
-    {NO_OUTCOME, false},        // idle
-    {NO_OUTCOME, false},        // go grind
-    {NO_OUTCOME, false},        // go camp
-    {NO_OUTCOME, true},         // wander random
-    {NO_OUTCOME, true},         // wander npc
-    {NO_OUTCOME, false},        // do quest
-    {NO_OUTCOME, false},        // travel flight
-    {NO_OUTCOME, true},         // rest
-    {NO_OUTCOME, true},         // outdoor PvP
-    {NO_OUTCOME, false},        // do gather
-    {TRAVEL_CLEAN_UP, false},   // travel
-    {ERRANDS_CLEAN_UP, false},  // errands
-    {EVERY_OUTCOME, false},     // do fish: the weapon back and the FishTrip row at every end
-    {NO_OUTCOME, false},        // do join
+    {NO_OUTCOME, false},     // idle
+    {NO_OUTCOME, false},     // go grind
+    {NO_OUTCOME, false},     // go camp
+    {NO_OUTCOME, true},      // wander random
+    {NO_OUTCOME, true},      // wander npc
+    {NO_OUTCOME, false},     // do quest
+    {NO_OUTCOME, false},     // travel flight
+    {NO_OUTCOME, true},      // rest
+    {EVERY_OUTCOME, true},   // outdoor PvP: the area's memory at every end
+    {NO_OUTCOME, false},     // do gather
+    {EVERY_OUTCOME, false},  // travel
+    {EVERY_OUTCOME, false},  // errands
+    {EVERY_OUTCOME, false},  // do fish: the weapon back and the FishTrip row at every end
+    {NO_OUTCOME, false},     // do join
 };
 static_assert(sizeof(STATUS_ROWS) / sizeof(STATUS_ROWS[0]) == STATUS_COUNT, "every status has a row");
 
@@ -133,6 +131,13 @@ constexpr bool CleansUp(std::uint32_t status, Outcome outcome)
 constexpr bool DurationIsNormalEnd(std::uint32_t status)
 {
     return status < STATUS_COUNT && STATUS_ROWS[status].durationIsNormalEnd;
+}
+
+// Whether a bot that takes `status` sets out on work or a trip: every status but idle and a rest (the bot's own, a sick
+// one's, the leaving of awareness)
+constexpr bool SetsOut(std::uint32_t status)
+{
+    return status < STATUS_COUNT && status != STATUS_IDLE && status != STATUS_REST;
 }
 
 // The reset rule: a reset ends the status as Interrupted, except that a held trip keeps its holder's status across a
@@ -164,6 +169,12 @@ constexpr ResetList ResetOf(bool farTeleport, bool holdsTrip)
 {
     return {KeepsStatus(farTeleport, holdsTrip) ? ResetEffect::Kept : ResetEffect::Fresh, ResetEffect::Fresh,
             ResetEffect::Fresh, ResetEffect::Kept, ResetEffect::Kept};
+}
+
+// Whether a reset that ends `status` runs the status's own clean-up, as every other end that interrupts it does
+constexpr bool ResetCleansUp(std::uint32_t status, ResetList const& list)
+{
+    return list.status == ResetEffect::Fresh && CleansUp(status, Outcome::Interrupted);
 }
 
 // The errand status's deadline clock (WT64c): its age without the time its trips ran, the ended ones' (endedMs) and
@@ -208,6 +219,13 @@ constexpr bool FollowerTakesGivers(std::uint32_t holder, bool onFoot, bool walki
 {
     return onFoot && walking && HolderTakesGivers(holder);
 }
+
+// A ghost's trip (pathing-instances PI8): the second holder past the last status, after FOLLOW_HOLDER (STATUS_COUNT).
+// The follower steps a living bot's trip while it lives, and a ghost's while it is dead: the revive ends it
+// (RpgStatus::GhostRevived)
+constexpr std::uint32_t GHOST_HOLDER = STATUS_COUNT + 1;
+
+constexpr bool FollowerSteps(std::uint32_t holder, bool alive) { return alive != (holder == GHOST_HOLDER); }
 
 // What the follower does after that search (QT38 review). A search that holds the bot turns the trip aside, and its
 // clocks pause, but an approach that waits on a trip (its own for a stand reached only far round, GoTo::ApproachBound,

@@ -68,6 +68,27 @@ void StatementBounds()
           "before lists the texts in ordinal order");
 }
 
+void SharedAtHead()
+{
+    std::vector<Statement> list;
+    auto const add = [&list](uint8_t ordinal, uint32_t sharedId)
+    {
+        Statement statement = Of(ordinal, "line " + std::to_string(ordinal));
+        statement.SharedId = sharedId;
+        Set(list, std::move(statement));
+    };
+    Check(SharedCount(list, 7) == 0, "no statement: none shared");
+    add(1, 7);
+    add(2, 7);
+    add(3, 0);
+    add(4, 7);
+    Check(SharedCount(list, 7) == 2, "only the circle's statements at the head are counted");
+    Check(SharedCount(list, 8) == 0 && SharedCount(list, 0) == 0, "another circle's, or none: none shared");
+    add(3, 7);
+    add(5, 7);
+    Check(SharedCount(list, 7) == 3, "at most three shared statements");
+}
+
 void ReviseOne()
 {
     std::vector<Statement> list;
@@ -129,6 +150,22 @@ void ColourBounds()
           "a full bot's line of a held event is rewritten");
     Colour const* five = ColourOf(list, 5);
     Check(five && five->Text == "rewritten" && !ColourOf(list, 6), "a colour line is found by its event id only");
+
+    // The record holds event 5 and every held line but the first two
+    std::vector<RecordRules::Row> rows;
+    for (std::size_t index = 0; index < list.size(); ++index)
+    {
+        if (index == 1 || index == 2)
+            continue;
+        RecordRules::Row row;
+        row.EventId = list[index].EventId;
+        rows.push_back(row);
+    }
+    std::vector<uint32_t> const gone = DropGoneColours(list, rows);
+    Check(gone == std::vector<uint32_t>{1000, 1001} && list.size() == MAX_COLOURS - 2 && ColourOf(list, 5),
+          "the lines of events the record no longer holds are dropped");
+    Check(SetColour(list, {9999, "one more", RULES_VERSION}, RecordRules::MAX_SCORE) == Refusal::None,
+          "a dropped line makes room for one more");
 }
 
 void Forget()
@@ -170,6 +207,7 @@ void Words()
 int main()
 {
     StatementBounds();
+    SharedAtHead();
     ReviseOne();
     ColourBounds();
     Forget();

@@ -206,6 +206,7 @@ constexpr std::uint16_t AURA_REFLECT_SPELLS = 28;
 constexpr std::uint16_t AURA_INCREASE_SPEED = 31;
 constexpr std::uint16_t AURA_INCREASE_MOUNTED_SPEED = 32;
 constexpr std::uint16_t AURA_DECREASE_SPEED = 33;
+constexpr std::uint16_t AURA_INCREASE_HEALTH = 34;
 constexpr std::uint16_t AURA_EFFECT_IMMUNITY = 37;
 constexpr std::uint16_t AURA_STATE_IMMUNITY = 38;
 constexpr std::uint16_t AURA_SCHOOL_IMMUNITY = 39;
@@ -244,6 +245,8 @@ constexpr std::uint16_t AURA_INCREASE_MOUNTED_FLIGHT_SPEED = 207;
 constexpr std::uint16_t AURA_PERIODIC_DUMMY = 226;
 constexpr std::uint16_t AURA_CONTROL_VEHICLE = 236;
 constexpr std::uint16_t AURA_MOD_SCALE_2 = 239;
+constexpr std::uint16_t AURA_230 = 230;  // more maximum health, by the core's handler
+constexpr std::uint16_t AURA_INCREASE_HEALTH_2 = 250;
 constexpr std::uint16_t AURA_PHASE = 261;
 
 // Targets (SharedDefines.h Targets): an effect aimed at the caster alone
@@ -321,6 +324,7 @@ struct Found
     Sub move{Sub::None};
     std::int32_t moveAmount{0};
     std::int32_t buff{-1};
+    std::int32_t vigor{-1};  // more maximum health for a while: as much health at once, or the same share of it
     std::int32_t regen{0};
     std::int32_t drinkRegen{0};  // a periodic dummy's amount: a drink's mana per tick (its MOD_POWER_REGEN reads 0)
     bool toy{false};
@@ -411,6 +415,8 @@ inline void ReadAura(EffectFact const& effect, std::uint32_t duration, std::int3
         found.toy = true;
     else if (aura == AURA_PERIODIC_DUMMY)
         found.drinkRegen = std::max(found.drinkRegen, magnitude);
+    else if (aura == AURA_INCREASE_HEALTH || aura == AURA_230 || aura == AURA_INCREASE_HEALTH_2)
+        found.vigor = std::max(found.vigor, magnitude);
     else if (!NeutralAura(aura))
         found.buff = std::max(found.buff, magnitude);
 }
@@ -794,11 +800,11 @@ inline Classified Classify(Record const& record)
     bool const exclusive = record.exclude == Exclude::BattleElixir || record.exclude == Exclude::GuardianElixir ||
                            record.exclude == Exclude::Flask || record.exclude == Exclude::Scroll;
     if (exclusive)
-        return Is(Kind::LongBuff, std::max({found.buff, found.protect, found.moveAmount, 0}));
+        return Is(Kind::LongBuff, std::max({found.buff, found.vigor, found.protect, found.moveAmount, 0}));
     // A helpful record's harm: aimed by the use spell itself, or the only thing a proc or a tick does, it is no help
     // the classifier may claim (K3); behind a buff (a proc of a boost) the buff is what the bot uses it for
-    bool const helps = found.heal > 0 || found.power > 0 || found.protect >= 0 || found.buff >= 0 || found.dispel ||
-                       found.move != Sub::None || found.summon;
+    bool const helps = found.heal > 0 || found.power > 0 || found.protect >= 0 || found.buff >= 0 || found.vigor >= 0 ||
+                       found.dispel || found.move != Sub::None || found.summon;
     if (found.harmDirect || (found.harmTriggered && !helps))
         return Not("helps_and_harms");
     if (found.heal > 0)
@@ -815,6 +821,9 @@ inline Classified Classify(Record const& record)
         return Is(Kind::Summon, 0, found.summonObject ? Sub::Object : KindDetail::SummonSub(found.summonEntry));
     if (found.buff >= 0)
         return Is(record.durationMs <= BOOST_MAX_MS && !found.blessing ? Kind::Boost : Kind::LongBuff, found.buff);
+    // for a short while it is a heal, pressed in need (a PvP trinket's health); a long one is a buff
+    if (found.vigor >= 0)
+        return Is(record.durationMs <= BOOST_MAX_MS ? Kind::Heal : Kind::LongBuff, found.vigor);
     if (found.toy)
         return Is(Kind::Toy, 0);
     if (found.create)

@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -17,10 +18,25 @@
 #include "ItemOfferRules.h"
 #include "ItemSituation.h"
 #include "ItemUsableRules.h"
+#include "LiveRules.h"
 
 class Player;
 class PlayerbotAI;
 class Unit;
+
+namespace Live
+{
+struct Kept;
+}
+
+namespace Survival
+{
+struct Pick;
+struct HeldBy;
+struct Regroup;
+struct Drinking;
+struct Shelter;
+}  // namespace Survival
 
 // The bot's usable list and its situation (item use plan WI15a, INTERFACE 2.3): what the bot wears and carries that
 // has a use effect, rebuilt when its bags, its gear or an enchantment change (PlayerScript hooks: a dirty mark, never
@@ -28,7 +44,6 @@ class Unit;
 namespace ItemUse
 {
 // CF.205: the big spells whose big_cooldown rows a fight marks (no table has more)
-constexpr std::size_t BIG_NOTED = 4;
 
 // The per-bot cache (PlayerbotAI::botUsable, lazily); not saved
 struct BotUsable
@@ -75,9 +90,17 @@ struct BotUsable
     bool groundRead{false};
     bool groundDeadly{false};
     std::uint32_t bigFight{0};
-    std::array<std::uint32_t, BIG_NOTED> bigSpells{};
-    std::array<std::uint8_t, BIG_NOTED> bigNoted{};  // as spendNoted: use bit 0x80 | reason + 1
-    HealRules::DamageWindow damage;  // CF.267: the damage taken over the last seconds (BotEvents' OnDamage)
+    CooldownRules::BigNotes bigNotes;  // as spendNoted: use bit 0x80 | reason + 1
+    HealRules::DamageWindow damage;  // CF.267: the damage taken over the last seconds (BotEvents' OnDamageTaken)
+    // PvP survival (VR1, VR2): the same with absorbs and schools, and the fight with players as the bot met it
+    LiveRules::LossWindow loss;
+    LiveRules::PlayerFight playerFight;
+    std::shared_ptr<Live::Kept> liveKept;        // Live::Of's last readings
+    std::shared_ptr<Survival::Pick> flightPick;  // Survival::PickFor's last answer
+    std::shared_ptr<Survival::HeldBy> heldBy;    // what holds the bot, as Survival::BreaksFree judged it
+    std::shared_ptr<Survival::Regroup> regroup;    // the bot closes up with its healer
+    std::shared_ptr<Survival::Drinking> drinking;  // it drinks while the fight goes on
+    std::shared_ptr<Survival::Shelter> shelter;    // it heals up out of sight
 };
 
 // The list, rebuilt first when it is dirty; empty for a player without an AI
@@ -91,19 +114,23 @@ bool FightHoldsRepair(PlayerbotAI* botAI);
 // WI21e: the gear wants a repair (upkeep's rule: a broken piece, or the most worn below REPAIR_WANTED_PERCENT). O(19),
 // the player's map thread
 bool GearWantsRepair(Player* bot);
-// CF.267: damage the bot's player takes (BotEvents' OnDamage, the victim's map thread) into its window; makes the cache
-void NoteDamageTaken(PlayerbotAI* botAI, std::uint32_t amount);
+// CF.267: damage the bot's player takes (BotEvents' OnDamageTaken, the victim's map thread) into its windows; makes the
+// cache. absorbed: what shields took of the hit, read in fights with players only (VR2)
+void NoteDamageTaken(PlayerbotAI* botAI, std::uint32_t amount, std::uint32_t absorbed, bool physical);
 // The damage the bot took a second over the window; 0 without the cache, which this never makes
 float DamageTakenPerSecond(PlayerbotAI const* botAI);
 // A unit's rank as the danger reads it: a player Player, a boss Boss, else its template's
 Rank RankOfUnit(Unit* unit);
 // The next UsableOf rebuilds and the next FightOffer is made again (after a use that changes a count or a cooldown)
 void MarkUsableDirty(PlayerbotAI* botAI);
-// The burst rule, its one definition (CF.203; the boost triggers, the big Damage rows and the sampler call it): against
-// a player the Defensive tactic's hold decides (holds: the hold is on); against any other unit a spell that is no big
-// cooldown (CombatRecord::BigCooldown) is used freely, while a big one and spell id 0 (an item's or a racial's burst)
-// ask the big cooldown rule (CooldownRules.h). A big spell's verdict is a big_cooldown decision row
+// The burst rule, its one definition (CF.203; the boost triggers, the big Damage rows and the sampler call it): a spell
+// that is no big cooldown (CombatRecord::BigCooldown) is used freely, while a big one and spell id 0 (an item's or a
+// racial's burst) ask CooldownRules.h: the big cooldown rule, against a player whether it is guarded or out of reach
+// (holds: it is), for the team's haste in a fight with players the team. A big spell's verdict is a big_cooldown
+// decision row
 bool BurstsNow(PlayerbotAI* botAI, Unit* target, std::uint32_t spellId, bool* holds = nullptr);
+// PvP targets VG10: the burst rule's last answer on this big damage cooldown was its use on an enemy player
+bool BurstOnPlayer(PlayerbotAI* botAI, std::uint32_t spellId);
 // CF.208: a fight opens (CombatTally::OnEnter, beside awareness's open): the bot's fight serial advances, so the
 // ground, the hard-fight memory, the error's seed and the item_spend and big_cooldown marks are the fight's own. Never
 // makes the cache (a bot without one has nothing keyed to an earlier fight)
@@ -116,6 +143,8 @@ Offer const& FightOffer(PlayerbotAI* botAI);
 UsableEntry const* OfferedEntry(PlayerbotAI* botAI, Offer const& offer);
 // The fight's request for the offer's entry: a worn piece by its slot, a carried one by its entry; the offer's target
 Request FightRequest(Player* bot, Offer const& offer, UsableEntry const& entry);
+// The offer is made anew at the next question; its entry does not rest
+void DropOffer(PlayerbotAI* botAI);
 // Check refused the offered entry: the offer skips it for a while (a refusal that holds, as out of sight, must not
 // keep the entries of the later needs from their turn) and is made again now
 void BlockOffered(PlayerbotAI* botAI, UsableEntry const& entry, Cause cause);
