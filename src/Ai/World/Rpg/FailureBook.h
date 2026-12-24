@@ -444,6 +444,10 @@ void ReadProgress(Book& book, ProgressOf const& progressOf, std::uint64_t nowMs)
         LeftLog(book, quest);
 }
 
+// Nothing to read: no entry, and no progress left from one that is gone. Such a rest would count what the quest gained
+// since then as a credit of its next failure
+inline bool Empty(Book const& book) { return book.entries.empty() && book.progress.empty(); }
+
 // The entry of the subject and the cause that holds now, whoever asks; none: null. The pointer holds until the book
 // changes
 inline Entry const* LiveOf(Book const& book, Subject const& subject, Cause cause, std::uint8_t level,

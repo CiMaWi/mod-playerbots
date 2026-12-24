@@ -635,6 +635,34 @@ void CheckQuests(Counts& counts, std::uint64_t start)
     counts.Check(read(LEVEL, false, start).aside == Quests{9} && read(LEVEL, false, start).held == Quests{5, 7} &&
                      RefusedBy(book, node.subject, {LEVEL, Question::Work, false, {}}, start),
                  "quests: a quest that left the log is forgotten, a node's entry about it stays");
+
+    // As the planner reads (SettleFailures): around each write, and not at all while the book is empty
+    Book again;
+    std::uint32_t progress = 3;
+    auto const settle = [&]
+    {
+        if (!Empty(again))
+            ReadProgress(again, [&progress](std::uint32_t) { return std::optional<std::uint32_t>(progress); }, start);
+    };
+    Failure failure;
+    failure.subject = aside;
+    failure.cause = Cause::GivesNothing;
+    failure.level = LEVEL;
+    auto const fail = [&]
+    {
+        settle();
+        Add(again, failure, start);
+        settle();
+    };
+    fail();
+    progress = 4;
+    settle();
+    bool const freed = again.entries.empty();
+    progress = 6;
+    fail();
+    counts.Check(freed && LiveOf(again, aside, Cause::GivesNothing, LEVEL, start),
+                 "quests: progress made while the book was empty does not end the next failure (mutant: Empty by the "
+                 "entries alone)");
 }
 }  // namespace
 

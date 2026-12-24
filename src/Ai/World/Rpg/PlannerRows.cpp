@@ -135,7 +135,7 @@ std::uint64_t GameMs() { return GameTime::GetGameTime().count() * 1000ULL; }
 // before the book is read, and around each write to it (FailureBook::ReadProgress)
 void SettleFailures(Player* bot, GoalApply::BotGoals& goals)
 {
-    if (goals.failures.entries.empty() && goals.dangerCleared.empty())
+    if (FailureBook::Empty(goals.failures) && goals.dangerCleared.empty())
         return;
     std::uint64_t const now = GameMs();
     FailureBook::ReadProgress(
