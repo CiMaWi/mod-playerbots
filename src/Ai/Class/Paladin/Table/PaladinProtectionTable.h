@@ -26,8 +26,9 @@ inline constexpr auto ProtectionRows = spec::Rows(
     // Flight (awareness AS12b): the move tools and the racials
     FleeMoveRows, race::RaceRows,
     // Heal: the bot's own heal while solo; Divine Sacrifice for the group, cancelled right after it is up
-    ProtectRows, SoloSelfHealRows, spec::Heal("divine sacrifice", HealthTier::Low, spec::HealScope::GroupHard),
+    ProtectRows, SoloSelfHealRows, spec::Heal("divine sacrifice", HealthTier::Low, spec::HealScope::GroupHard).AtOnce(),
     spec::Heal("cancel divine sacrifice", HealthTier::Low, spec::HealScope::GroupHard)
+        .AtOnce()
         .When(spec::Has("divine sacrifice")),
     // Flight (awareness AS12b): the hinders
     FleeHinderRows,

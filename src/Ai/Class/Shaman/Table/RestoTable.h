@@ -38,7 +38,8 @@ inline constexpr auto RestoRows = spec::Rows(
     // Heal
     // the emergency (KC.72): both cooldowns, then the Healing Wave Nature's Swiftness makes instant, at any patient
     // below almost full (the druid's form: a patient who recovers does not leave it to a lower heal)
-    spec::Heal("nature's swiftness", HealthTier::Critical), spec::Heal("tidal force", HealthTier::Critical),
+    spec::Heal("nature's swiftness", HealthTier::Critical).AtOnce(),
+    spec::Heal("tidal force", HealthTier::Critical).AtOnce(),
     spec::Heal("healing wave on party", HealthTier::AlmostFull).When(spec::Has("nature's swiftness")),
     spec::Heal("riptide on party", HealthTier::Medium, HealScope::Group),
     spec::Heal("chain heal on party", HealthTier::Medium, HealScope::Group),
