@@ -283,7 +283,7 @@ void BotProfileMgr::QueueMatchEnd(Battleground* bg)
     {
         PlayerbotAI* botAI = player ? GET_PLAYERBOT_AI(player) : nullptr;
         // A lab copy draws from its template (G0j-b) and has no practice of its own
-        if (!botAI || botAI->GetTactics().GetAttributeTemplate())
+        if (!botAI || botAI->GetBotSkill().GetAttributeTemplate())
             continue;
 
         TeamId const team = player->GetBgTeamId();
@@ -364,7 +364,7 @@ void BotProfileMgr::UpdateGrowth()
         }
 
         // Offline: the login reads the grown profile. A skill set otherwise since the match stays
-        if (botAI && !botAI->GetTactics().GetAttributeTemplate() && botAI->GetPvpSkill() == it->Previous)
+        if (botAI && !botAI->GetBotSkill().GetAttributeTemplate() && botAI->GetPvpSkill() == it->Previous)
         {
             botAI->SetPvpSkill(it->Skill, it->FirstRoll);
             ++_growthApplied;
@@ -596,12 +596,12 @@ bool BotProfileMgr::HandleSkillCommand(ChatHandler* handler, char const* args)
                                             counters.blocked[i], counters.allowed[i]);
 
         handler->PSendSysMessage("Notice: miss {}%; blocked/allowed: {}",
-                                 botAI->GetTactics().GetSkillNoticeMissPercent(), verdicts);
+                                 botAI->GetBotSkill().GetSkillNoticeMissPercent(), verdicts);
     }
 
     // The attributes drawn from the skill (Playerbots.Skill.Attributes.*; at the defaults every ability is the skill)
     if (botAI)
-        handler->PSendSysMessage("Attributes: {}", FormatBotAttributes(botAI->GetTactics().GetAttributes()));
+        handler->PSendSysMessage("Attributes: {}", FormatBotAttributes(botAI->GetBotSkill().GetAttributes()));
 
     return true;
 }

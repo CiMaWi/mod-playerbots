@@ -1455,7 +1455,7 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
 
     PlayerbotAIConfig const& config = sPlayerbotAIConfig;
     uint32 const mask = botAI->GetTacticMask();
-    TacticGateState const& gate = botAI->GetTactics().GetTacticGate();
+    TacticGateState const& gate = botAI->GetBotSkill().GetTacticGate();
     handler->PSendSysMessage("TACTICS {}: context {}, skill {}", name, TacticContextName(botAI->GetTacticContext()),
                              botAI->GetPvpSkill());
     handler->PSendSysMessage("  mask: {} (the test constraint row tactics)", FormatTacticMask(mask));
@@ -1495,34 +1495,32 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
         realMaster ? "yes" : "no", config.Skill.ExemptRealMasterBots ? 1 : 0, config.SkillGate.CurveExponent);
     handler->PSendSysMessage("  effective: known {}, effort {}, notice miss {} %",
                              full ? "all" : FormatTacticMask(gate.KnownMask), full ? SKILL_GATE_FULL : gate.Effort,
-                             exempt ? 0u : botAI->GetTactics().GetSkillNoticeMissPercent());
-    ReactionState const& reaction = botAI->GetTactics().GetReactionState();
+                             exempt ? 0u : botAI->GetBotSkill().GetSkillNoticeMissPercent());
+    ReactionState const& reaction = botAI->GetBotSkill().GetReactionState();
     handler->PSendSysMessage("  natural reaction: median {:.0f} ms, sigma {:.3f}", std::exp(reaction.Mu),
                              reaction.Sigma);
-    ReactionParams const& timing = config.NaturalReaction;
+    ReactionParams const& timing = REACTION_PARAMS;
     handler->PSendSysMessage(
         "  natural timing here: match {}, combat {}; on top of every reaction ping {} ms, display {} ms",
         botAI->GetTactics().IsInNaturalTimingScope() ? "yes" : "no",
         botAI->GetTactics().IsInNaturalTimingCombat() ? "yes" : "no", timing.PingMs, timing.DisplayMs);
-    ReactionTypeState const& prices = botAI->GetTactics().GetReactionTypes();
-    auto const onOff = [](bool on) { return on ? "on" : "off"; };
+    ReactionTypeState const& prices = botAI->GetBotSkill().GetReactionTypes();
     handler->PSendSysMessage(
         "  reaction types: choice {:.0f} ms per doubling, load {} ms / {} % per event (top {:.2f}), ease {}/{}/{}/{} "
-        "ms, think {}/{} ms (deep {} %, wait {} ms), anticipate {:.2f}, reeval {}",
+        "ms, think {}/{} ms (deep {} %, wait {} ms), anticipate {:.2f} (wrong {:.2f})",
         prices.HickMsPerDoubling, prices.LoadMsPerEvent, prices.LoadMissPercentPerEvent, prices.LoadTopProtect,
         prices.EaseMs[0], prices.EaseMs[1], prices.EaseMs[2], prices.EaseMs[3], prices.ThinkShortcutMs,
-        prices.ThinkDeepMs, prices.ThinkDeepPercent, prices.PatienceWaitMs, prices.AnticipateShare,
-        onOff(timing.Reeval.Enable));
+        prices.ThinkDeepMs, prices.ThinkDeepPercent, prices.PatienceWaitMs, prices.AnticipateShare, prices.WrongShare);
     handler->PSendSysMessage("  cached: effort {}, style aggression {} / caution {} / patience {}", gate.Effort,
-                             botAI->GetTactics().GetSkillStyle(SkillStyleTrait::Aggression),
-                             botAI->GetTactics().GetSkillStyle(SkillStyleTrait::Caution),
-                             botAI->GetTactics().GetSkillStyle(SkillStyleTrait::Patience));
-    uint32 const attributeTemplate = botAI->GetTactics().GetAttributeTemplate();
+                             botAI->GetBotSkill().GetSkillStyle(SkillStyleTrait::Aggression),
+                             botAI->GetBotSkill().GetSkillStyle(SkillStyleTrait::Caution),
+                             botAI->GetBotSkill().GetSkillStyle(SkillStyleTrait::Patience));
+    uint32 const attributeTemplate = botAI->GetBotSkill().GetAttributeTemplate();
     handler->PSendSysMessage(
         "  attributes ({}{}): {}",
         AttributesAtDefaults(config.SkillAttributes) ? "defaults: every ability is the skill" : "drawn",
         attributeTemplate ? Acore::StringFormat(", from template guid {}", attributeTemplate) : std::string(),
-        FormatBotAttributes(botAI->GetTactics().GetAttributes()));
+        FormatBotAttributes(botAI->GetBotSkill().GetAttributes()));
 
     uint32 const nowMs = getMSTime();
     auto const nameOf = [](ObjectGuid guid) { return guid.IsEmpty() ? std::string("none") : GuidName(guid); };
@@ -1620,7 +1618,7 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
         cc.CcTarget.IsEmpty() ? nullptr
                               : cc.Opponents.Find(botAI->GetBot()->GetInstanceId(), cc.CcTarget.GetRawValue());
     handler->PSendSysMessage("  opponent memory {}: cc target dispels {} (mean {} ms), trinkets {}",
-                             onOff(ccConfig.CcOpponentMemoryEnable), seen ? seen->Dispels : 0,
+                             ccConfig.CcOpponentMemoryEnable ? "on" : "off", seen ? seen->Dispels : 0,
                              seen && seen->Dispels ? seen->DispelSumMs / seen->Dispels : 0, seen ? seen->Trinkets : 0);
     // G5a: the PvP trinket
     bool wornTrinket = false;

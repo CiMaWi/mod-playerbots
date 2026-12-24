@@ -69,7 +69,7 @@ public:
     bool HasUnseen() const { return !unseen.empty(); }
     void NoticeUnseen();
     bool TakeNoticed() { return std::exchange(noticed, false); }
-    // The bot's role or its test settings (Tune.h) may have changed
+    // The bot's role may have changed
     void ReadOverlooks();
     // The part of Full that is true in a creature fight with the option on
     bool PveFullAbility() const;
@@ -84,7 +84,7 @@ public:
     // only
     Pace::State& GetPace() { return pace; }
     Pace::Hesitation const& GetHesitation() const { return hesitation; }
-    // Natural reaction (Playerbots.Natural.Reaction.*, NaturalReaction.h): ln(median) and spread of the bot's reaction
+    // Natural reaction (NaturalReaction.h): ln(median) and spread of the bot's reaction
     // time
     ReactionState const& GetReactionState() const { return profile.reactionState; }
     // G0h3's reaction types: the choice, load, ease, think, anticipation and queue prices from the bot's attributes
@@ -117,6 +117,8 @@ private:
     std::vector<std::pair<Overlook::Kind, Action*>> unseen;  // within one pass; the bot's context keeps its actions
     bool noticed = false;
     uint32 attributeTemplate = 0;
+    uint8 skill = 0;
+    uint8 firstRoll = 0;
 };
 
 #endif

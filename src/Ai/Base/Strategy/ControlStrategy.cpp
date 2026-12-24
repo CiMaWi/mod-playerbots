@@ -78,8 +78,8 @@ constexpr std::array<std::string_view, 2> OldCcOtherActions = {"scare beast", "f
 // Known at the bot's skill (the gate's KnownFrom; full ability knows every tactic), whatever this window's use roll
 bool CcKnownAtSkill(PlayerbotAI* botAI)
 {
-    return (botAI->GetTactics().GetTacticGate().KnownMask & TacticBit(TacticId::Cc)) != 0 ||
-           botAI->GetTactics().HasFullSkillAbility();
+    return (botAI->GetBotSkill().GetTacticGate().KnownMask & TacticBit(TacticId::Cc)) != 0 ||
+           botAI->GetBotSkill().Full();
 }
 
 // OwnCc's skill model (G4b-b): below the tactic's known skill the bot does not look for its team's CC (it breaks it);
@@ -87,8 +87,8 @@ bool CcKnownAtSkill(PlayerbotAI* botAI)
 // OwnBreakNeverFromSkill)
 bool CcBreaksOwnNow(PlayerbotAI* botAI, CcBotState const& state, uint32 nowMs)
 {
-    bool const known = (botAI->GetTactics().GetTacticGate().KnownMask & TacticBit(TacticId::OwnCc)) != 0 ||
-                       botAI->GetTactics().HasFullSkillAbility();
+    bool const known = (botAI->GetBotSkill().GetTacticGate().KnownMask & TacticBit(TacticId::OwnCc)) != 0 ||
+                       botAI->GetBotSkill().Full();
     return !known || CcBreaksOwn(state.Params, botAI->GetBot()->GetGUID().GetCounter(), nowMs);
 }
 

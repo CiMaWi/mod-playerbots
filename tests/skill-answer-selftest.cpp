@@ -537,9 +537,9 @@ void TestRules()
           "Arcane Torrent for its power and a form that lowers threat do not wait, a threat drop does");
 
     bool names = true;
-    for (char const* const action : {"dps assist", "tank assist", "attack enemy player", "attack enemy flag carrier",
-                                     "cc retarget", "avoid aoe", "team cc", "attack", "attack my target",
-                                     "strike totem", "search hidden", "healthstone", "flee"})
+    for (char const* const action :
+         {"dps assist", "tank assist", "attack enemy player", "attack enemy flag carrier", "cc retarget", "avoid aoe",
+          "team cc", "attack", "attack my target", "strike totem", "search hidden", "healthstone", "flee"})
         names = names && OfName(action) == OldAnswer(action);
     Check(names, "what is no spell answers as before");
 }

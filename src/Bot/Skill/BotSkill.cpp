@@ -12,6 +12,8 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "ReactionParams.h"
+#include "Tune.h"
 #include "WorldLog.h"
 
 BotSkill::BotSkill(PlayerbotAI* botAI, Player* bot) : botAI(botAI), bot(bot) {}
@@ -25,7 +27,7 @@ void BotSkill::SetSkill(uint8 skill, uint8 firstRoll)
     // The hashes' guid: the bot's own, or a lab copy's template (G0j-b); they never see the percentile
     uint64 const guid = attributeTemplate ? attributeTemplate : (bot ? bot->GetGUID().GetCounter() : 0);
     profile = ComputeBotSkillProfile(config.Skill, config.SkillAttributes, config.SkillGate, config.Tactics.Settings,
-                                     config.NaturalReaction, skill, firstRoll, guid);
+                                     REACTION_PARAMS, skill, firstRoll, guid);
     // Its answers are the bot's own draws: copies of one template must not press in the same tick
     uint64 const own = bot ? bot->GetGUID().GetCounter() : 0;
     reactions.SetSkill(profile, own);

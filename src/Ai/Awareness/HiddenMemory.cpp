@@ -34,6 +34,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
+#include "ReactionParams.h"
 #include "Spell.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
@@ -721,12 +722,12 @@ bool SearchDue(PlayerbotAI const* botAI)
 
 HiddenSearch::Skill SearchSkill(PlayerbotAI* botAI)
 {
-    BotTactics& tactics = botAI->GetTactics();
-    if (tactics.HasFullSkillAbility())
+    BotSkill const& skill = botAI->GetBotSkill();
+    if (skill.Full())
         return HiddenSearch::SkillOf(0, 0);
-    ReactionParams const& reaction = sPlayerbotAIConfig.NaturalReaction;
+    ReactionParams const& reaction = REACTION_PARAMS;
     std::uint32_t const noticeMs =
-        ExpectedReactionMs(tactics.GetReactionState(), tactics.GetReactionTypes(), ReactionEase::Common,
+        ExpectedReactionMs(skill.GetReactionState(), skill.GetReactionTypes(), ReactionEase::Common,
                            reaction.PingMs + reaction.DisplayMs, reaction.MinMs);
     return HiddenSearch::SkillOf(botAI->GetPvpSkill(), noticeMs);
 }

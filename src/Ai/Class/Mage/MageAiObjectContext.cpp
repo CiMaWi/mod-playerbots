@@ -5,6 +5,7 @@
  */
 
 #include "MageAiObjectContext.h"
+
 #include "GenericMageNonCombatStrategy.h"
 #include "MageActions.h"
 #include "MageArcaneTable.h"

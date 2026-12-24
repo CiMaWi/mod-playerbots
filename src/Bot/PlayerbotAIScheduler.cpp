@@ -29,6 +29,7 @@
 #include "PlayerbotAI.h"
 #include "QuestGroupBoard.h"
 #include "ReactionEngine.h"
+#include "ReactionParams.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -184,7 +185,7 @@ uint32 PlayerbotAI::EventReactMs()
     if (HasGameClientMaster())
         return 0;
 
-    ReactionParams const& params = sPlayerbotAIConfig.NaturalReaction;
+    ReactionParams const& params = REACTION_PARAMS;
     return params.MinMs + SkillReaction::TransitMs(params);
 }
 

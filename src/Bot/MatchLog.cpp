@@ -219,7 +219,7 @@ PvpTestBotRecord MakeBot(Player* player, bool count)
         if (botAI->GetPvpSkill())
             bot.Skill = botAI->GetPvpSkill();
 
-        bot.CopyOf = botAI->GetTactics().GetAttributeTemplate();
+        bot.CopyOf = botAI->GetBotSkill().GetAttributeTemplate();
         if (count)
             botAI->SetPvpTestCounting(true);
     }

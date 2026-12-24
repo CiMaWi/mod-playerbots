@@ -5,6 +5,7 @@
  */
 
 #include "HunterAiObjectContext.h"
+
 #include "BeastMasteryTable.h"
 #include "GenericHunterNonCombatStrategy.h"
 #include "HunterActions.h"

@@ -1871,50 +1871,6 @@ Playerbots.Natural.Trace.MaxRowsPerUnit = 200000
 # .reload config switches new traces only. An unknown value is logged and jsonl is used. Default: jsonl
 Playerbots.Natural.Trace.Format = "jsonl"
 
-# Natural reaction times and attention. In every fight a bot with a skill answers what it sees (an enemy cast to
-# interrupt, a debuff to dispel, a crowd control to break, its own or a friend's danger, a better target) only after a
-# human reaction time. Each thing seen is one event with one due time: log-normal with the median and log-space sigma
-# lerped from skill 1 to skill 99 (along Playerbots.Skill.CurveExponent), at least MinMs, drawn once from a hash of the
-# bot and the event. It counts from what a player in the bot's seat sees: the start of the cast bar, of the aura or of
-# the ground effect, else from the bot's first look, as it does for a start more than 3 s old. The answer goes at the
-# bot's first AI check at or after the due time.
-# An event whose hostile target stands outside the bot's view cone (ConeDegrees wide) adds BehindPenaltyMin..MaxMs, and
-# an event of another category than the one the bot last answered (within FocusTimeoutMs) adds SwitchCostMin..MaxMs
-# (one focus at a time). With its Playerbots.Skill.NoticeMissPercent* chance a bot overlooks an event at first and
-# answers it a second, longer reaction later. Bots with a game-client master follow
-# Playerbots.Skill.ExemptRealMasterBots.
-# The medians follow the plan's estimate (about 220 ms at skill 99, about 850 ms at skill 20); sigma 0.25 is the
-# spread of a simple visual reaction (about 6 % of the draws at skill 99 are raised to the minimum), 0.45 that of a
-# choice under load. On a running server the options change after .reload config; changed medians and
-# sigmas reach a logged-in bot at its next skill load. .playerbots tactics show <bot> lists the bot's
-# values (GM only), tests/tactics-selftest (suite reaction) checks the maths. Medians 50-10000 ms, sigmas 0-2, penalties
-# and times 0-10000 ms, cone 10-360 degrees.
-Playerbots.Natural.Reaction.MedianMsAtSkill1 = 1000
-Playerbots.Natural.Reaction.MedianMsAtSkill99 = 220
-Playerbots.Natural.Reaction.SigmaAtSkill1 = 0.45
-Playerbots.Natural.Reaction.SigmaAtSkill99 = 0.25
-Playerbots.Natural.Reaction.MinMs = 150
-Playerbots.Natural.Reaction.BehindPenaltyMinMs = 150
-Playerbots.Natural.Reaction.BehindPenaltyMaxMs = 400
-Playerbots.Natural.Reaction.SwitchCostMinMs = 100
-Playerbots.Natural.Reaction.SwitchCostMaxMs = 300
-Playerbots.Natural.Reaction.ConeDegrees = 200
-Playerbots.Natural.Reaction.FocusTimeoutMs = 2000
-
-# On top of every reaction: PingMs is the modelled round trip (half to see the event, half for the answer to reach the
-# server), DisplayMs the client's frame and display. The playerbots.reaction trace lines show each event's key, start,
-# due time and pass. Range: 0-10000 ms. Default: PingMs 60, DisplayMs 30
-Playerbots.Natural.Reaction.PingMs = 60
-Playerbots.Natural.Reaction.DisplayMs = 30
-
-# Reaction types (G0h3): their prices (Choice, Load, Ease, Think, Anticipate, Reeval, Memory) are tuning
-# values without a line here; they are documented at ReactionParams (src/Bot/Skill/NaturalReactionConfig.h) and
-# `playerbots config Playerbots.Natural.Reaction` prints each with its default and bounds. Listed: FocusDexterity
-# (1-99: below it a focus target costs a new target's price; no action is priced at one now) and Reeval.Enable (an
-# opt-in stand-in for a judged stop, see Reeval at ReactionParams). Default: FocusDexterity 40, Reeval.Enable 0
-Playerbots.Natural.Reaction.Ease.FocusDexterity = 40
-Playerbots.Natural.Reaction.Reeval.Enable = 0
-
 # Natural facing and turning (G2a): in Contexts (a tactic scope; PvP fights only unless OutsidePvpInSight) a bot that
 # turns to its target at the four combat facing points (attack start, the facing action, a cast's start and a cast in
 # progress) no longer snaps to it at once: a turn is a minimum-jerk flick (angle(t) = from + d * (10u^3 - 15u^4 +
@@ -2279,7 +2235,7 @@ Playerbots.PvpGear.Buy.BatchPerTick = 5
 Playerbots.Skill.FullAbilityInPvE = 0
 
 # Skill knob 2, noticing. NoticeMissPercent: the chance that a bot overlooks an event at first (see
-# Playerbots.Natural.Reaction.*); it falls linearly from AtSkill1 (skill 1) to AtSkill99 (skill 99). NoticeWindowMs:
+# ReactionParams.h); it falls linearly from AtSkill1 (skill 1) to AtSkill99 (skill 99). NoticeWindowMs:
 # how long a tactic's decision to be used or not lasts (the skill gate).
 # Bots with a game-client master are not affected while Playerbots.Skill.ExemptRealMasterBots is 1. Miss chance 0-95,
 # window 100-60000 ms.
@@ -2353,7 +2309,7 @@ Playerbots.Skill.StyleSpread = 0
 # drawn at each skill load (login, .playerbots skill set; no per-tick cost), correlated with the other own parts by the
 # Corr entries. An ability goes back onto the 1-99 scale through the same distribution; a trait is
 # 50 + 50 x clamp(z / 3, -1, 1), its Spread inside z once (Spread 1: three standard deviations reach 0 or 100).
-#   Abilities (1-99) and what reads them: Speed the natural reaction's draw (Playerbots.Natural.Reaction); Focus the
+#   Abilities (1-99) and what reads them: Speed the natural reaction's draw (ReactionParams.h); Focus the
 #     notice miss chance (NoticeMissPercentAtSkill*); Knowledge the tactics' KnownFromSkill test (KnowledgeSpread's
 #     jitter stays on top); Discipline the tactics' use chance; Grit the effort (EffortAtSkill*; EffortSpread applies
 #     only while Grit's Loading is 1); Wisdom, Foresight and Dexterity are read by later tactics.

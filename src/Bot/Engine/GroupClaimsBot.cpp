@@ -226,7 +226,7 @@ void GatherControl(PlayerbotAI* botAI, ControlSeenList& list)
         return;
 
     std::uint64_t const reader = botAI->GetBot()->GetGUID().GetCounter();
-    uint32 const missPercent = botAI->GetTactics().GetSkillNoticeMissPercent();
+    uint32 const missPercent = botAI->GetBotSkill().GetSkillNoticeMissPercent();
     bool const exempt = botAI->IsSkillExempt();
     uint32 const nowMs = getMSTime();
     for (std::size_t s = 0; s < stores; ++s)
@@ -450,7 +450,7 @@ bool SeenKey(PlayerbotAI* botAI, Key const& key)
     if (!count)
         return false;
     return Seen(std::span<Store const* const>(others.data(), count), key, botAI->GetBot()->GetGUID().GetCounter(),
-                botAI->GetTactics().GetSkillNoticeMissPercent(), botAI->IsSkillExempt(), getMSTime());
+                botAI->GetBotSkill().GetSkillNoticeMissPercent(), botAI->IsSkillExempt(), getMSTime());
 }
 
 uint32 SeenOnUnit(PlayerbotAI* botAI, Kind kind, Unit const* unit)
@@ -462,7 +462,7 @@ uint32 SeenOnUnit(PlayerbotAI* botAI, Kind kind, Unit const* unit)
     if (!count)
         return 0;
     return SeenOn(std::span<Store const* const>(others.data(), count), kind, unit->GetGUID().GetRawValue(),
-                  botAI->GetBot()->GetGUID().GetCounter(), botAI->GetTactics().GetSkillNoticeMissPercent(),
+                  botAI->GetBot()->GetGUID().GetCounter(), botAI->GetBotSkill().GetSkillNoticeMissPercent(),
                   botAI->IsSkillExempt(), getMSTime());
 }
 
@@ -486,7 +486,7 @@ bool SeenDispel(PlayerbotAI* botAI, Unit const* unit, uint32 dispelType)
         return DispelRules::RemovesType(effects, dispelType);
     };
     return SeenWhere(std::span<Store const* const>(others.data(), count), Kind::Dispel, unit->GetGUID().GetRawValue(),
-                     botAI->GetBot()->GetGUID().GetCounter(), botAI->GetTactics().GetSkillNoticeMissPercent(),
+                     botAI->GetBot()->GetGUID().GetCounter(), botAI->GetBotSkill().GetSkillNoticeMissPercent(),
                      botAI->IsSkillExempt(), getMSTime(), removes);
 }
 
@@ -530,7 +530,7 @@ Unit* PickCast(PlayerbotAI* botAI, uint32 toolId)
         {
             seenRead = true;
             seen = std::span<Store const* const>(others.data(), Others(botAI, others));
-            missPercent = botAI->GetTactics().GetSkillNoticeMissPercent();
+            missPercent = botAI->GetBotSkill().GetSkillNoticeMissPercent();
             exempt = botAI->IsSkillExempt();
             nowMs = getMSTime();
         }

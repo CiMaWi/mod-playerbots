@@ -126,7 +126,6 @@ struct ProfessionConfig;
 struct PvpGearConfig;
 struct PvpTestConfig;
 struct QuestingConfig;
-struct ReactionParams;
 struct SkillConfig;
 struct SkillGrowthParams;
 struct TacticGateParams;
@@ -443,8 +442,6 @@ public:
     // Playerbots.Skill.Attributes.*: loadings, spreads and the correlation matrix (factorised at load) of the attribute
     // model (BotAttributes.h); the defaults make every ability the skill and every trait neutral
     BotAttributeParams& SkillAttributes;
-    // Playerbots.Natural.Reaction.*: human reaction times in the skill multiplier (NaturalReaction.h)
-    ReactionParams& NaturalReaction;
     // ArenaOnly: see ArenaOnlyConfig.h
     ArenaOnlyConfig& ArenaOnly;
     // Playerbots.Tactics.<Name>.*: each tactic's skill gate values

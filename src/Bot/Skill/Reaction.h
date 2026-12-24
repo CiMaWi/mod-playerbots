@@ -85,7 +85,7 @@ struct Additions
     bool LoadTop = false;  // the event outranks every other open one
     ReactionEase Ease = ReactionEase::Common;
     bool Behind = false;     // outside the bot's view
-    bool Predicted = false;  // the bot expected it
+    ReactionExpects Expects = ReactionExpects::Nothing;
     bool Thinks = false;     // the answer takes a decision
     ReactionThinkDepth Depth = ReactionThinkDepth::Shortcut;
 };
@@ -123,7 +123,6 @@ struct Event
     bool AfterBar = false;  // that answer was tried on a bar already gone: it cut nothing
     bool Picked = false;    // the bot chose it as the cast to stop
     bool Skipped = false;   // no answer will do
-    bool Stopped = false;   // the bot stopped its own cast for the answer
     bool Closed = false;    // something newer took its place
     bool BarGone = false;
     bool RanOut = false;  // with BarGone: at its foreseeable end
@@ -399,12 +398,16 @@ inline void Add(Ring& ring, Event& event, Bot const& bot, ReactionParams const& 
     if (event.Added || event.Answered)
         return;
 
-    bool const predicted = additions.Predicted && bot.Types.AnticipateShare > 0.0f;
+    bool const predicted = additions.Expects == ReactionExpects::This && bot.Types.AnticipateShare > 0.0f;
+    bool const misled = additions.Expects == ReactionExpects::Other && bot.Types.WrongShare > 0.0f;
     bool const choice = !predicted && additions.Options >= 2;
     uint32 const load = std::min(OpenEvents(ring, nowMs, &event), params.Load.MaxEvents);
     event.Added = true;
     event.Category = additions.Category;
-    event.Type = predicted ? ReactionType::Anticipated : (choice ? ReactionType::Choice : ReactionType::Simple);
+    event.Type = predicted ? ReactionType::Anticipated
+                 : misled  ? ReactionType::Misled
+                 : choice  ? ReactionType::Choice
+                           : ReactionType::Simple;
     event.Options = static_cast<uint8>(std::min<uint32>(additions.Options, 255));
     event.Load = static_cast<uint8>(load);
     event.Ease = additions.Ease;
@@ -418,7 +421,8 @@ inline void Add(Ring& ring, Event& event, Bot const& bot, ReactionParams const& 
     uint64 const hash = KeyHash(bot, event.What);
     uint32 const saved =
         predicted ? event.DrawMs - AnticipatedMs(event.DrawMs, bot.Types.AnticipateShare, params.MinMs) : 0;
-    uint32 const added = event.CostMs + (event.Behind ? BehindPenaltyMs(params, hash) : 0) +
+    uint32 const added = event.CostMs + (misled ? MisledMs(event.DrawMs, bot.Types.WrongShare) : 0) +
+                         (event.Behind ? BehindPenaltyMs(params, hash) : 0) +
                          (event.Switched ? SwitchCostMs(params, hash) : 0);
     event.DueMs = Later(event.DueMs + added - saved, event.FloorMs);
 }
@@ -514,16 +518,6 @@ inline void Pick(Event& event, uint32 barEndMs)
 
 // No answer can come in time (or need come): none for this event any more
 inline void Skip(Event& event) { event.Skipped = true; }
-
-// The reaction has been had elsewhere (the bot stopped its own cast for this answer): due now, nothing added
-inline void MakeDue(Event& event, uint32 nowMs)
-{
-    event.Skipped = false;
-    event.Missed = false;
-    event.Added = true;
-    if (Before(nowMs, event.DueMs))
-        event.DueMs = nowMs;
-}
 
 // From now to the earliest due time ahead, UINT32_MAX without one: a timer of the bot. One that is over is not named,
 // or the timer would never rest. What has no visible start is over once the bot has not looked for QuietGapMs, so where

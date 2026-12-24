@@ -19,6 +19,7 @@
 #include "PerfMonitor.h"
 #include "Playerbots.h"
 #include "ReactionKeys.h"
+#include "ReactionParams.h"
 #include "SkillConfig.h"
 #include "SpecTableStrategy.h"
 #include "Spell.h"
@@ -28,9 +29,6 @@
 
 namespace
 {
-// The busy path's stop for a kick (G0h3-b) belongs to a kick query within this long
-constexpr uint32 KickStopWindowMs = 500;
-
 static_assert(static_cast<size_t>(SkillNoticeCategory::TargetSwitch) == SkillNoticeCounters::Categories,
               "SkillNoticeCounters needs one slot per notice category");
 
@@ -377,7 +375,7 @@ SkillReaction::Event* SkillMultiplier::OpenEvent(ActionClass const& actionClass,
 SkillReaction::Additions SkillMultiplier::PriceOf(ActionClass const& actionClass, SkillReaction::Event const& event,
                                                   Unit* target, uint32 nowMs)
 {
-    ReactionParams const& params = sPlayerbotAIConfig.NaturalReaction;
+    ReactionParams const& params = REACTION_PARAMS;
     SkillNoticeCategory const category = actionClass.Category;
     SkillReaction::Additions price;
     // A healer watches its friends' health all the time: healing turns its focus from nothing, nor other things from it
@@ -425,7 +423,7 @@ SkillReaction::Additions SkillMultiplier::PriceOf(ActionClass const& actionClass
             uint32 const endMs = slot && slot->ViewEndMs != 0 && slot->SpellId == spellId
                                      ? slot->ViewEndMs
                                      : nowMs + static_cast<uint32>(std::max(0, spell->GetCastTimeRemaining()));
-            price.Predicted = memory.Predicts(guid, spellId, endMs, params.Memory.EndToleranceMs);
+            price.Expects = memory.Expects(guid, spellId, endMs, params.Memory.EndToleranceMs);
         }
     }
 
@@ -516,9 +514,7 @@ bool SkillMultiplier::HasReacted(ActionClass const& actionClass, Action* action,
     bool tooLate = false;
     if (interrupt && !event->Answered)
     {
-        if (MeetKickStop(*event, target, now))
-            busyAnswer = ReactionBusyAnswer::StoppedOwnCast;
-        else if (starting && MeetOwnCast(*event, target, ownMs, now))
+        if (starting && MeetOwnCast(*event, target, ownMs, now))
             busyAnswer = ReactionBusyAnswer::Skipped;
         else if (ButtonTooLate(actionClass, *event, target, now))
         {
@@ -586,33 +582,14 @@ bool SkillMultiplier::SpendsReserve(ActionClass const& actionClass)
     return interrupt && cast && InterruptReserve::Holds(true, CastCostOf(bot, interrupt), CastCostOf(bot, cast));
 }
 
-bool SkillMultiplier::MeetKickStop(SkillReaction::Event& event, Unit* target, uint32 nowMs)
-{
-    // User note 1: the busy path stopped the own cast for this kick; that was the reaction, so the pass is due now
-    ReactionBusyState& busy = botAI->GetTactics().GetReactionBusy();
-    if (busy.KickStopMs == 0)
-        return false;
-
-    bool const recent = nowMs - busy.KickStopMs <= KickStopWindowMs;
-    bool const forThis = recent && target && target->GetGUID().GetCounter() == busy.KickTargetGuid;
-    if (forThis || !recent)
-        busy.KickStopMs = 0;
-
-    if (forThis)
-        SkillReaction::MakeDue(event, nowMs);
-
-    return forThis;
-}
-
 // User note 2: no kick that a busy bot reaches only at the cast's end or after it, when being busy is what makes it
 // late; one late from its reaction alone is tried. The own cast is over for every button, so the event is
 bool SkillMultiplier::MeetOwnCast(SkillReaction::Event& event, Unit* target, uint32 ownMs, uint32 nowMs)
 {
     uint32 const enemyLeft = BarLeftMs(target);
     int32 const dueInMs = static_cast<int32>(event.DueMs - nowMs);
-    if (enemyLeft == 0 ||
-        !InterruptOutOfReach(sPlayerbotAIConfig.NaturalReaction.Reeval, static_cast<uint32>(std::max(0, dueInMs)),
-                             BusyFreeDueMs(dueInMs, ownMs), enemyLeft))
+    if (enemyLeft == 0 || !InterruptOutOfReach(REACTION_PARAMS.Reeval, static_cast<uint32>(std::max(0, dueInMs)),
+                                               BusyFreeDueMs(dueInMs, ownMs), enemyLeft))
         return false;
 
     SkillReaction::Skip(event);
@@ -644,8 +621,8 @@ bool SkillMultiplier::ButtonTooLate(ActionClass const& actionClass, SkillReactio
 
     int32 const dueInMs = static_cast<int32>(event.DueMs - nowMs);
     return waitMs != 0 &&
-           InterruptOutOfReach(sPlayerbotAIConfig.NaturalReaction.Reeval,
-                               std::max(static_cast<uint32>(std::max(0, dueInMs)), waitMs), dueInMs, enemyLeft);
+           InterruptOutOfReach(REACTION_PARAMS.Reeval, std::max(static_cast<uint32>(std::max(0, dueInMs)), waitMs),
+                               dueInMs, enemyLeft);
 }
 
 void SkillStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)

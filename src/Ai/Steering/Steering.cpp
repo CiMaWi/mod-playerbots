@@ -78,6 +78,7 @@
 #include "PvpThreat.h"
 #include "PvpValues.h"
 #include "ReachRule.h"
+#include "ReactionParams.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
@@ -3047,11 +3048,11 @@ bool BarOf(Player const* foe, FightStandRules::Cast& cast)
 // retired the notice delay beside it)
 std::uint32_t NoticeMs(PlayerbotAI* botAI)
 {
-    BotTactics& tactics = botAI->GetTactics();
-    if (tactics.HasFullSkillAbility())
+    BotSkill const& skill = botAI->GetBotSkill();
+    if (skill.Full())
         return 0;
-    ReactionParams const& reaction = sPlayerbotAIConfig.NaturalReaction;
-    return ExpectedReactionMs(tactics.GetReactionState(), tactics.GetReactionTypes(), ReactionEase::Common,
+    ReactionParams const& reaction = REACTION_PARAMS;
+    return ExpectedReactionMs(skill.GetReactionState(), skill.GetReactionTypes(), ReactionEase::Common,
                               reaction.PingMs + reaction.DisplayMs, reaction.MinMs);
 }
 

@@ -5,6 +5,7 @@
  */
 
 #include "PriestAiObjectContext.h"
+
 #include "DiscTable.h"
 #include "HolyDpsTable.h"
 #include "HolyHealTable.h"
