@@ -136,7 +136,7 @@ public:
         if (!bot || !tool)
             return false;
 
-        tacticActs = CcTacticActs(botAI);
+        creaturesOnly = (CcOldActionName(spell, true) || CcOldActionName(spell, false)) && CcTacticActs(botAI);
         grouped = bot->GetGroup() != nullptr;
         mark = context->GetValue<Unit*>("rti cc target")->Get();
         target = context->GetValue<Unit*>("current target")->Get();
@@ -151,8 +151,7 @@ public:
 
     void CheckAttacker(Unit* unit, ThreatManager* /*threatMgr*/) override
     {
-        // Where the Cc tactic acts, it alone controls players and their pets
-        if (ended || (tacticActs && unit->GetCharmerOrOwnerPlayerOrPlayerItself()))
+        if (ended || (creaturesOnly && unit->GetCharmerOrOwnerPlayerOrPlayerItself()))
             return;
         ++judged;
         Word const word = Judge(unit);
@@ -367,7 +366,7 @@ private:
     Player* bot = nullptr;
     uint32 spellId = 0;
     SpellInfo const* tool = nullptr;
-    bool tacticActs = false;
+    bool creaturesOnly = false;  // the Cc tactic acts and this tool is its own at players and their pets
     bool grouped = false;
     bool ended = false;
     Unit* mark = nullptr;
