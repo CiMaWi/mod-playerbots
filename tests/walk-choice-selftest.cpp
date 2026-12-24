@@ -8,7 +8,7 @@
 // over made-up walks with the real way round, among creatures that stand, wander, or close every gap, and over ways
 // told by hand; one wrong rule or more for each. C8: the layer (SteeringRules::Decide) walks the way that was found,
 // past a creature at another height and with a pet out (§3, 2b; AV.35). C9: running past (§4, P1 to P3; AV.42 to
-// AV.44, AV.46): when it begins and ends, and the flight's rows walked by the layer.
+// AV.44, AV.46): when it begins and ends, and the flight's rows walked by the layer. K1 to K6: players on the way (§9).
 
 #define WALK_CHOICE_RULES_MUTANTS
 #define WAY_ROUND_RULES_MUTANTS
@@ -66,14 +66,20 @@ using WayRoundRules::Yards;
 constexpr std::uint32_t SEED = 20261223;
 constexpr int WORLDS = 60;  // of each kind
 constexpr int INVARIANTS = 9;
+constexpr int K1 = INVARIANTS + 1;  // the players', counted after the walk's own
+constexpr int K2 = K1 + 1;
+constexpr int K3 = K1 + 2;
+constexpr int K4 = K1 + 3;
+constexpr int K5 = K1 + 4;
+constexpr int K6 = K1 + 5;
 constexpr float SPEED = 7.0f;
 constexpr std::uint32_t TICK_MS = 100;
 constexpr float THERE_YARDS = 1.5f;
 
 struct Tally
 {
-    std::array<long, INVARIANTS + 1> passed{};
-    std::array<long, INVARIANTS + 1> failed{};
+    std::array<long, K6 + 1> passed{};
+    std::array<long, K6 + 1> failed{};
 };
 
 Tally tally;
@@ -81,11 +87,15 @@ bool quiet = false;
 char const* place = "";
 int world = 0;
 
+char LetterOf(int invariant) { return invariant < K1 ? 'C' : 'K'; }
+int NumberOf(int invariant) { return invariant < K1 ? invariant : invariant - INVARIANTS; }
+
 void Check(int invariant, bool ok, char const* what, float a = 0.0f, float b = 0.0f)
 {
     ++(ok ? tally.passed : tally.failed)[invariant];
     if (!ok && !quiet && tally.failed[invariant] <= 5)
-        std::printf("FAILED C%d %s %d: %s (%.2f, %.2f)\n", invariant, place, world, what, a, b);
+        std::printf("FAILED %c%d %s %d: %s (%.2f, %.2f)\n", LetterOf(invariant), NumberOf(invariant), place, world,
+                    what, a, b);
 }
 
 struct Dice
@@ -1138,6 +1148,9 @@ struct Creature
     Spot to;
     bool evades = false;  // the fight never begins
     bool dead = false;
+    bool player = false;  // one the bot keeps away from
+    Spot velocity;        // its yards a second
+    float pet = 0.0f;     // the part of its circle that is the bot's pet's
 };
 
 struct Kind
@@ -1189,6 +1202,8 @@ struct Trip
     std::uint32_t moves = 0;
     std::uint32_t hidden = 0;       // bit i: walls hide circle i now
     std::set<std::uint64_t> known;  // seen on this walk
+    bool passes = false;            // the bot goes past the players ...
+    bool straight = false;          // ... and straight on
 
     float Reach(Spot const& a, Spot const& b) const
     {
@@ -1247,10 +1262,13 @@ struct Trip
 
         circles.clear();
         moves = hidden = 0;
+        std::uint32_t players = 0;
         for (Creature const& creature : creatures)
         {
-            if (creature.dead)
+            if (creature.dead || (creature.player && straight))
                 continue;
+            if (creature.player)
+                players |= 1u << circles.size();
             if (creature.habit != Habit::Stands)
                 moves |= 1u << circles.size();
             circles.push_back(creature.circle);
@@ -1277,6 +1295,20 @@ struct Trip
         in.way.routeCount = route.size();
         in.way.circles = circles.data();
         in.way.circleCount = circles.size();
+        in.players = players;
+        in.passes = passes;
+        std::size_t c = 0;
+        for (Creature const& creature : creatures)
+        {
+            if (creature.dead || (creature.player && straight))
+                continue;
+            Circle& circle = circles[c++];
+            if (!creature.player)
+                continue;
+            MovesOn(circle, creature.velocity.x, creature.velocity.y, in.way);
+            if (passes)
+                circle.radius = 2.0f + creature.pet;
+        }
         return in;
     }
 
@@ -1719,6 +1751,7 @@ Walked Walk(Dice& dice, Kind const& kind, int worlds)
             if (busyMs || in.busy != Busy::No)
                 continue;
             CheckHeld(trip, in, stateBefore, out);
+            Check(K5, out.why != Why::Threat && !out.straight, "a player's answer without a player");
             if (out.asked && kind.runs)
             {
                 constexpr float SPARE = 0.3f;
@@ -2556,6 +2589,623 @@ void All(int worlds)
     Walks(dice, worlds);
 }
 
+// ---- Players on the way (INTERFACE.md §9)
+
+// By hand: circle 0 is a player 40 yd ahead, its reach 28.5 yd and in the way; 1 and 2 are creatures
+struct Met : Hand
+{
+    std::array<Circle, 3> circles{};
+
+    explicit Met(std::vector<Circle> const& creatures = {}, float length = 200.0f) : Hand(Entry::Shut, false)
+    {
+        told.result = Result::None;
+        told.shuts = 1;
+        told.shutWhenStruck = false;
+        told.dodgeYards = 100.0f;
+        route[1].x = length;
+        in.way.goal = route[1];
+        circles[0] = ReachAt(40.0f, 0.0f, 28.5f);
+        std::copy(creatures.begin(), creatures.end(), circles.begin() + 1);
+        in.way.circles = circles.data();
+        in.way.circleCount = 1 + creatures.size();
+        in.players = 1;
+        for (std::size_t c = 0; c < circles.size(); ++c)
+            circles[c].id = 7 + c;
+    }
+
+    void Goes()  // the player
+    {
+        in.way.circles = circles.data() + 1;
+        --in.way.circleCount;
+        in.players = 0;
+        in.moves >>= 1;
+        told.shuts >>= 1;
+    }
+
+    void Passes()
+    {
+        in.passes = true;
+        circles[0].radius = 2.0f;
+    }
+
+    // Steps for so long while the player holds the walk: no clock runs, nothing is struck, no other answer comes
+    void Holds(std::uint32_t lastMs, Answer answer, char const* what)
+    {
+        bool same = true;
+        WalkState const before = state;
+        for (std::uint32_t ms = 0; ms < lastMs; ms += TICK_MS)
+        {
+            Step();
+            same = same && out.answer == answer && out.why == Why::Threat && out.creature == 7 && !out.straight &&
+                   out.triedMs == before.triedMs && out.waitPlaceMs == before.waitPlaceMs &&
+                   out.waitAllMs == before.waitAllMs && out.pastMs == before.pastMs && out.struck == before.struck;
+        }
+        Check(K2, same, what, static_cast<float>(out.answer), static_cast<float>(out.why));
+    }
+
+    // Until the next question tells that a player holds the walk, or that none does
+    void Until(bool holds)
+    {
+        for (std::uint32_t ms = 0; ms <= WayRoundRules::ASK_MS && (out.why == Why::Threat) != holds; ms += TICK_MS)
+            Step();
+    }
+
+    // The time until the walk is to go straight on
+    std::uint32_t UntilStraight()
+    {
+        std::uint32_t passed = 0;
+        do
+        {
+            Step();
+            passed += TICK_MS;
+        } while (!out.straight && passed < 60000);
+        return passed;
+    }
+};
+
+void PlayersByHand()
+{
+    place = "players by hand";
+    world = 1;
+    for (std::uint32_t const patienceMs : {60000u, 180000u, 5000u})
+    {
+        // A player and a creature that moves shut the route together
+        Met met({ReachAt(70.0f, 0.0f, 15.0f)});
+        met.told.shuts = 3;
+        met.told.past = NoPast::None;
+        met.in.moves = 2;
+        met.Step();
+        met.Holds(patienceMs, Answer::Wait, "a wait before a player and a creature is not the player's");
+        met.Goes();
+        met.Until(false);
+        Check(K2, met.out.answer == Answer::Wait && met.out.why == Why::Moves && met.out.creature == 8,
+              "no wait for the creature once the player is gone", static_cast<float>(met.out.why));
+        std::uint32_t const stood = met.While(Answer::Wait);
+        Check(K2, stood == WAIT_PLACE_MS, "the creature's 10 s do not begin once the player is gone",
+              static_cast<float>(stood));
+
+        Met passes({ReachAt(70.0f, 0.0f, 15.0f)});
+        passes.told.shuts = 3;
+        passes.in.moves = 2;
+        passes.Step();
+        passes.Holds(patienceMs, Answer::Wait, "a wait before two");
+        passes.Passes();
+        Check(K3, passes.UntilStraight() == TICK_MS, "no way past, and not straight on at once");
+        passes.Goes();
+        passes.told.result = Result::Round;
+        passes.told.shuts = 0;
+        passes.Step();
+        Check(K3, passes.out.answer == Answer::Round, "the walk does not go straight on in the next step",
+              static_cast<float>(passes.out.answer));
+    }
+    ++world;
+    {
+        // A way round that the bot does not get along
+        Met met;
+        met.told.result = Result::Round;
+        met.Step();
+        met.Holds(60000, Answer::Round, "a way round a player is struck");
+        met.Passes();
+        std::uint32_t const passed = met.UntilStraight();
+        Check(K3, passed >= PROGRESS_MS && passed <= PROGRESS_MS + WayRoundRules::ASK_MS + TICK_MS,
+              "not 20 to 22 s on a way past that leads nowhere", static_cast<float>(passed));
+        met.Goes();
+        met.Step();
+        Check(K3, met.out.answer == Answer::Nothing, "straight on is not the route",
+              static_cast<float>(met.out.answer));
+    }
+    ++world;
+    {
+        // What was struck and tried before the player came
+        Met met({ReachAt(70.0f, 0.0f, 15.0f)});
+        met.told.result = Result::Round;
+        met.told.shuts = 2;
+        met.Step();
+        met.While(Answer::Round);
+        Check(K2, met.out.struck == Bit(Answer::Round), "no strike to begin with");
+        met.told.shuts = 3;
+        met.Until(true);
+        met.Holds(30000, Answer::Round, "an old strike ends the way round a player");
+
+        Met tried({ReachAt(70.0f, 0.0f, 15.0f)});
+        tried.told.result = Result::Round;
+        tried.told.shuts = 2;
+        for (std::uint32_t ms = 0; ms < 15000; ms += TICK_MS)
+            tried.Step();
+        tried.told.shuts = 3;
+        tried.Until(true);
+        tried.Holds(10000, Answer::Round, "a way round a player is struck");
+        tried.Goes();
+        tried.Until(false);
+        std::uint32_t const passed = tried.While(Answer::Round);
+        Check(K2, passed >= PROGRESS_MS && passed <= PROGRESS_MS + WayRoundRules::ASK_MS,
+              "the way's 20 s do not begin once the player is gone", static_cast<float>(passed));
+    }
+    ++world;
+    {
+        // A follower whose unit stands in the player's circle, at the last open place before it and farther off with a
+        // creature in the way
+        Met met({}, 100.0f);
+        met.in.unit = 5;
+        met.told.shuts = 0;
+        met.circles[0].at.x = 105.0f;
+        met.route[0].x = 70.0f;
+        met.Step();
+        Check(K1,
+              met.out.answer == Answer::Wait &&
+                  WayRoundRules::EdgeAt(met.circles[0], met.route[0], 0.0f) >= WAIT_KEEP_YARDS,
+              "a follower does not wait outside the reach", static_cast<float>(met.out.answer));
+        met.Holds(60000, Answer::Wait, "a follower waits for its unit, not for the player");
+        Check(K2, !met.told.searches, "a search to a unit in a reach", static_cast<float>(met.told.searches));
+        met.Passes();
+        met.circles[0].at.x = 100.0f;
+        met.told.result = Result::Round;
+        met.Step();
+        Check(K3, met.out.answer == Answer::Round && !met.out.straight, "a follower goes no nearer when it passes",
+              static_cast<float>(met.out.answer));
+        met.route[0].x = 92.0f;
+        Check(K3, met.UntilStraight() <= WayRoundRules::ASK_MS + TICK_MS,
+              "a follower stands before a player it passes");
+
+        Met far({ReachAt(40.0f, 0.0f, 15.0f)}, 100.0f);
+        far.in.unit = 5;
+        far.in.moves = 2;
+        far.told.shuts = 2;
+        far.circles[0].at.x = 105.0f;
+        far.Step();
+        far.Holds(60000, Answer::Wait, "a creature before a unit in a player's reach");
+    }
+    ++world;
+    {
+        // A creature to fight in the reach and one outside it; the way leads through it when it may be fought
+        auto const fights = [](Spot const& at)
+        {
+            Met met({ReachAt(at.x, at.y, 15.0f, Entry::Fight)});
+            met.circles[0].at = {60.0f, 35.0f, 0.0f};
+            met.told.through = met.told.shutWhenStruck = true;
+            met.told.result = Result::Round;
+            met.told.shuts = 0;
+            return met;
+        };
+        auto const own = [](Met& met)
+        {
+            met.in.way.route = met.route.data();
+            met.in.way.circles = met.circles.data();
+            met.Step();
+        };
+        Met inside = fights({60.0f, 10.0f, 0.0f});
+        own(inside);
+        Check(K4, !inside.told.fightsSeen && inside.out.answer == Answer::Wait, "a fight in a player's reach",
+              static_cast<float>(inside.out.answer));
+        inside.Passes();
+        inside.Step();
+        Check(K4, inside.told.fightsSeen == 1 && inside.out.answer == Answer::Fight && inside.out.creature == 8,
+              "no fight there once the bot passes", static_cast<float>(inside.out.answer));
+        Met outside = fights({30.0f, 0.0f, 0.0f});
+        own(outside);
+        Check(K4, outside.out.answer == Answer::Fight && outside.out.why == Why::Enters && outside.out.creature == 8,
+              "no fight outside every reach", static_cast<float>(outside.out.answer));
+        Met both = fights({30.0f, 0.0f, 0.0f});
+        both.told.shuts = 1;
+        own(both);
+        Check(K4, both.out.answer == Answer::Fight && both.out.why == Why::Threat && both.out.creature == 8,
+              "a fight while a player shuts the route is not told so", static_cast<float>(both.out.why));
+    }
+    ++world;
+    {
+        // Running past: a creature in the reach, a player beside the route, a player alone beside it, all clear
+        struct Row
+        {
+            Spot player;
+            Spot creature;
+            NoPast past;
+            char const* what;
+        };
+        for (Row const& row : {Row{{60.0f, 35.0f}, {60.0f, 10.0f}, NoPast::Second, "a run past in a player's reach"},
+                               Row{{80.0f, 30.0f}, {35.0f, 0.0f}, NoPast::Second, "a run past beside a player"},
+                               Row{{60.0f, 30.0f}, {20.0f, 20.0f}, NoPast::Second, "a run past a player"},
+                               Row{{60.0f, 45.0f}, {60.0f, 10.0f}, NoPast::None, "no run past outside every reach"}})
+        {
+            Met met({ReachAt(row.creature.x, row.creature.y, 15.0f)});
+            met.circles[0].at = row.player;
+            met.told.shuts = 2;
+            met.told.past = NoPast::None;
+            met.Step();
+            Check(K4, met.out.noPast == row.past && (met.out.answer == Answer::RunPast) == (row.past == NoPast::None),
+                  row.what, static_cast<float>(met.out.noPast), static_cast<float>(met.out.answer));
+        }
+        Met alone;
+        alone.circles[0].at = {60.0f, 30.0f, 0.0f};
+        alone.told.shuts = 0;
+        alone.told.past = NoPast::None;
+        alone.Step();
+        Check(K4, alone.out.noPast == NoPast::Second, "a run past a player alone",
+              static_cast<float>(alone.out.noPast));
+    }
+    ++world;
+    {
+        // Without players the pass changes nothing, and no answer is theirs
+        Hand hand(Entry::Shut, false);
+        Hand passes(Entry::Shut, false);
+        passes.in.passes = true;
+        bool same = true;
+        bool theirs = false;
+        for (Hand* one : {&hand, &passes})
+        {
+            one->told.result = Result::None;
+            one->told.shuts = one->in.moves = 1;
+        }
+        for (std::uint32_t ms = 0; ms < 60000; ms += TICK_MS)
+        {
+            if (ms == 5000 || ms == 40000)
+                hand.told.result = passes.told.result = ms == 5000 ? Result::Round : Result::None;
+            same = Same(hand.Step(), passes.Step()) && same;
+            theirs = theirs || hand.out.why == Why::Threat || passes.out.straight;
+        }
+        Check(K5, same, "the pass changes an answer without a player");
+        Check(K5, !theirs, "a player's answer without a player");
+    }
+}
+
+// The real search: a player that walks ahead, away, on to the bot; and out of a reach by the shortest way
+void PlayersMove()
+{
+    struct Row
+    {
+        float at;
+        float speed;  // along the route, away from the bot
+        bool shuts;
+        char const* what;
+    };
+    place = "players that walk";
+    for (float const reach : {28.5f, 43.5f})
+        for (Row const& row : {Row{reach + 5.0f, 7.0f, false, "one that walks ahead at the bot's speed shuts"},
+                               Row{reach + 25.0f, 9.0f, false, "one that walks away shuts"},
+                               Row{reach + 25.0f, -7.0f, true, "one that comes on shuts nothing"},
+                               Row{reach + 15.0f, 0.0f, true, "one that stands on the route shuts nothing"}})
+        {
+            ++world;
+            Trip trip;
+            trip.path = {Spot{}, {300.0f, 0.0f, 0.0f}};
+            trip.creatures.resize(2);
+            Creature& player = trip.creatures[0];
+            player.player = true;
+            player.circle = ReachAt(row.at, 0.0f, reach);
+            player.circle.id = 7;
+            player.velocity = {row.speed, 0.0f, 0.0f};
+            // Beside the route: the walk asks because of it
+            trip.creatures[1].circle = ReachAt(30.0f, 17.0f, 15.0f);
+            trip.creatures[1].circle.id = 8;
+            bool shuts = false;
+            for (std::uint32_t ms = 0; ms < (row.shuts ? 100u : 30000u); ms += TICK_MS)
+            {
+                trip.Ground();
+                WalkIn const in = trip.In(ms + 1);
+                WalkOut const out = Step(trip.state, in, trip);
+                shuts = shuts || (out.asked && (trip.said.shuts & in.players)) || out.why == Why::Threat;
+                trip.bot.x += SPEED * TICK_MS / 1000.0f;
+                player.circle.at.x += row.speed * TICK_MS / 1000.0f;
+            }
+            Check(K6, shuts == row.shuts, row.what, trip.bot.x);
+        }
+    place = "out of a reach";
+    for (float const reach : {28.5f, 43.5f})
+        for (float const share : {0.3f, 0.6f, 0.9f})
+            for (float turn = 0.2f; turn < 6.2f; turn += 0.7f)
+            {
+                ++world;
+                Trip trip;
+                trip.path = {Spot{}, {200.0f, 0.0f, 0.0f}};
+                Creature& player = trip.creatures.emplace_back();
+                player.player = true;
+                player.circle = ReachAt(std::cos(turn) * reach * share, std::sin(turn) * reach * share, reach);
+                player.circle.id = 7;
+                trip.Ground();
+                WalkIn const in = trip.In(1);
+                WalkOut const out = Step(trip.state, in, trip);
+                float inside = 0.0f;
+                EachYard(trip.state.found.way, NO_WAY,
+                         [&](Spot const& spot, float yards)
+                         {
+                             inside = yards;
+                             return WayRoundRules::EdgeAt(player.circle, spot, 0.0f) < 0.0f;
+                         });
+                float const shortest = reach * (1.0f - share);
+                Check(K1, out.answer == Answer::Round && inside <= shortest * 1.25f + WayRoundRules::FLOOR_STEP_YARDS,
+                      "not the shortest way out of a reach", inside, shortest);
+            }
+}
+
+struct PlayerKind
+{
+    Kind kind;
+    float speed = 0.0f;
+    bool crosses = false;  // across the route, not along it
+    std::uint32_t patienceMs = 60000;
+    int players = 1;
+};
+
+// Whole walks with the caller's part: its patience, its small circles, and none once it is to go straight on
+void PlayerWalks(Dice& dice, PlayerKind const& kind, int worlds)
+{
+    constexpr std::uint32_t LAST_MS = 1200000;
+    constexpr std::uint32_t FREE_MS = 10000;
+    constexpr float NEAR_YARDS = 100.0f;
+    constexpr float SLACK = 0.3f;
+    place = kind.kind.name;
+    long arrived = 0;
+    long gaveUp = 0;
+    long passes = 0;
+    long straights = 0;
+    long fights = 0;
+    long pasts = 0;
+    double seconds = 0.0;
+    double held = 0.0;
+    std::uint32_t longest = 0;
+    for (world = 0; world < worlds; ++world)
+    {
+        Trip trip = Make(dice, kind.kind);
+        trip.runs = true;
+        float const length = trip.path.back().x;
+        for (int i = 0; i < kind.players; ++i)
+        {
+            Creature player;
+            player.player = true;
+            player.pet = dice.Of(2) ? 3.5f : 0.0f;
+            player.circle =
+                ReachAt(dice.In(50.0f, length), dice.In(-15.0f, 15.0f), (dice.Of(2) ? 25.0f : 40.0f) + player.pet);
+            player.circle.id = 100 + static_cast<std::uint64_t>(i);
+            player.homeAt = player.circle.at;
+            player.velocity = kind.crosses ? Spot{0.0f, kind.speed, 0.0f} : Spot{-kind.speed, 0.0f, 0.0f};
+            trip.creatures.insert(trip.creatures.begin(), player);
+        }
+        bool on = false;  // the caller's stop
+        std::uint32_t sinceMs = 0;
+        std::uint32_t lastMs = 0;
+        std::uint32_t nearMs = 0;
+        std::uint32_t busyMs = 0;
+        std::uint32_t passMs = 0;  // since the last 10 yd on a way past, or the pass
+        float passCost = NO_WAY;
+        bool led = false;  // at the last question
+        bool ended = false;
+        WalkOut out;
+        for (std::uint32_t nowMs = 1; !ended && nowMs < LAST_MS; nowMs += TICK_MS)
+        {
+            seconds += TICK_MS / 1000.0;
+            trip.Ground();
+            WalkIn in = trip.In(nowMs);
+            if (busyMs)
+            {
+                in.busy = Busy::Fights;
+                in.attacker = out.creature;
+                if (!(busyMs -= TICK_MS))
+                    trip.Of(out.creature)->dead = true;
+            }
+            WalkState const before = trip.state;
+            std::uint64_t const target = out.creature;
+            trip.searches = 0;
+            trip.said.shuts = 0;
+            out = Step(trip.state, in, trip);
+            if (in.busy != Busy::No)
+            {
+                out.creature = target;
+                continue;
+            }
+            bool const wasLed = led;
+            bool const searched = trip.searches > 0;
+            if (searched)
+                led = trip.said.shuts & in.players;
+            else if (!trip.state.on)
+                led = false;
+            bool const holds = led && !trip.passes;
+            held += holds ? TICK_MS / 1000.0 : 0.0;
+            if (holds && wasLed && before.held)
+                Check(K2,
+                      trip.state.triedMs <= before.triedMs && trip.state.waitPlaceMs == before.waitPlaceMs &&
+                          trip.state.waitAllMs == before.waitAllMs && trip.state.pastMs == before.pastMs,
+                      "a clock runs while a player shuts the route");
+            if (holds && searched)
+            {
+                Check(K2,
+                      out.answer == Answer::Round || out.answer == Answer::Fight ||
+                          (out.answer == Answer::Wait && !Found(trip.said)),
+                      "another answer while a player shuts the route", static_cast<float>(out.answer));
+                Check(K2, out.why == Why::Threat || (out.why == Why::CutShort && trip.said.result == Result::Bounds),
+                      "another reason while a player shuts the route", static_cast<float>(out.why));
+                Check(K2, !(trip.state.struck & ~before.struck), "a strike while a player shuts the route");
+            }
+            Check(K3, !out.straight || trip.passes, "straight on before the patience is over");
+            if (searched && (out.answer == Answer::Round || out.answer == Answer::Fight))
+            {
+                bool stands = false;
+                for (std::size_t c = 0; c < trip.circles.size(); ++c)
+                    stands = stands || (in.players >> c & 1u && WayRoundRules::EdgeAt(trip.circles[c], trip.bot, 0.0f) <
+                                                                    WayRoundRules::CELL_MARGIN_YARDS);
+                float least = NO_WAY;
+                EachYard(trip.state.found.way, 60.0f,
+                         [&](Spot const& spot, float yards)
+                         {
+                             for (std::size_t c = 0; c < trip.circles.size(); ++c)
+                                 if (yards <= 60.0f && in.players >> c & 1u &&
+                                     WayRoundRules::InSight(in.way, trip.circles[c]))
+                                     least =
+                                         std::min(least, WayRoundRules::EdgeAt(trip.circles[c], spot, yards / SPEED));
+                             return true;
+                         });
+                Check(K1, stands || least >= -SLACK, "a way in a player's circle", least);
+            }
+            if (searched && !trip.passes && (out.answer == Answer::Fight || out.answer == Answer::RunPast))
+            {
+                Spot const at = trip.Of(out.creature)->circle.at;
+                bool reached = false;
+                for (std::size_t c = 0; c < trip.circles.size(); ++c)
+                    reached =
+                        reached || (in.players >> c & 1u && Yards(trip.circles[c].at, at) < trip.circles[c].radius);
+                Check(K4, !reached, "a creature in a player's reach is met", static_cast<float>(out.answer));
+                Check(K4, out.creature < 100, "a player is fought or run past");
+            }
+
+            // K3: the pass
+            if (trip.passes && !trip.straight && led && !out.straight)
+            {
+                if (searched && Found(trip.said) && trip.said.cost <= passCost - PROGRESS_YARDS)
+                {
+                    passCost = trip.said.cost;
+                    passMs = 0;
+                }
+                passMs += TICK_MS;
+                longest = std::max(longest, passMs);
+                Check(K3, passMs <= PROGRESS_MS + WayRoundRules::ASK_MS + 2 * TICK_MS,
+                      "a walk does not go on once the patience is over", static_cast<float>(passMs));
+            }
+            else
+            {
+                passMs = 0;
+                passCost = NO_WAY;
+            }
+            if (passCost == NO_WAY && searched && Found(trip.said))
+                passCost = trip.said.cost;
+
+            // The caller
+            if (out.straight)
+            {
+                ++straights;
+                trip.straight = true;
+            }
+            if (out.why == Why::Threat && !trip.passes)
+            {
+                if (!on || nowMs - lastMs >= FREE_MS)
+                    sinceMs = nowMs;
+                on = true;
+                lastMs = nowMs;
+                if (nowMs - sinceMs >= kind.patienceMs)
+                {
+                    trip.passes = true;
+                    nearMs = nowMs;
+                    ++passes;
+                }
+            }
+            for (Creature& creature : trip.creatures)
+            {
+                if (!creature.player)
+                    continue;
+                if (Yards(creature.circle.at, trip.bot) < NEAR_YARDS)
+                    nearMs = nowMs;
+                Spot& at = creature.circle.at;
+                Spot& velocity = creature.velocity;
+                at.x += velocity.x * TICK_MS / 1000.0f;
+                at.y += velocity.y * TICK_MS / 1000.0f;
+                if (Yards(at, creature.homeAt) > 50.0f &&
+                    (at.x - creature.homeAt.x) * velocity.x + (at.y - creature.homeAt.y) * velocity.y > 0.0f)
+                    velocity = {-velocity.x, -velocity.y, 0.0f};
+            }
+            if (trip.passes && nowMs - nearMs >= FREE_MS)
+                trip.passes = trip.straight = on = false;
+
+            if (out.answer == Answer::GiveUp && !out.straight)
+            {
+                ++gaveUp;
+                ended = true;
+            }
+            else if (Yards(trip.bot, trip.path.back()) <= THERE_YARDS)
+            {
+                ++arrived;
+                ended = true;
+            }
+            Spot aim = out.aim;
+            if (out.answer == Answer::Nothing || out.answer == Answer::GiveUp)
+                aim = *std::find_if(trip.route.begin(), trip.route.end() - 1,
+                                    [&](Spot const& at) { return Yards(at, trip.bot) > 0.5f; });
+            float const left = Yards(trip.bot, aim);
+            if (out.answer == Answer::Wait || left <= 0.0f)
+                continue;
+            Spot const next = Between(trip.bot, aim, std::min(1.0f, SPEED * TICK_MS / 1000.0f / left));
+            bool refused = false;
+            for (Circle const& circle : trip.circles)
+            {
+                if (WayRoundRules::EdgeAt(circle, trip.bot, 0.0f) < 0.0f || Yards(next, circle.at) >= circle.radius)
+                    continue;
+                bool const goes = circle.id == out.creature;
+                if (goes && out.answer == Answer::Fight)
+                {
+                    busyMs = static_cast<std::uint32_t>(circle.fightSeconds) * 1000;
+                    ++fights;
+                }
+                bool const past = goes && out.answer == Answer::RunPast;
+                pasts += past;
+                refused = refused || (!past && trip.known.count(circle.id));
+            }
+            if (!refused)
+                trip.bot = next;
+        }
+        Check(K3, ended, "a walk among players without an end");
+    }
+    if (!quiet)
+        std::printf(
+            "%s: %ld of %d arrived, %ld gave up; %ld fights, %ld run past, %ld passes, %ld straight on, %.0f s "
+            "a walk, %.0f s held, %.1f s without gain in a pass at most\n",
+            kind.kind.name, arrived, worlds, gaveUp, fights, pasts, passes, straights, seconds / worlds, held / worlds,
+            static_cast<float>(longest) / 1000.0f);
+}
+
+void Players(int worlds)
+{
+    Dice dice{std::mt19937(SEED + 1)};
+    PlayersByHand();
+    PlayersMove();
+    std::array<PlayerKind, 7> kinds{};
+    for (PlayerKind& kind : kinds)
+    {
+        kind.kind.nearest = 120.0f;
+        kind.kind.farthest = 200.0f;
+        kind.kind.circles = 6;
+        kind.kind.fights = 2;
+    }
+    kinds[0].kind.name = "a player stands";
+    kinds[1].kind.name = "a player stands, walls";
+    kinds[1].kind.walls = 14;
+    kinds[2].kind.name = "a player walks to and fro";
+    kinds[2].speed = SPEED;
+    kinds[3].kind.name = "two players cross";
+    kinds[3].speed = 5.0f;
+    kinds[3].crosses = true;
+    kinds[3].players = 2;
+    kinds[4].kind.name = "two players, crowded, walls, flag up";
+    kinds[4].kind.circles = 20;
+    kinds[4].kind.walls = 14;
+    kinds[4].players = 2;
+    kinds[4].patienceMs = 180000;
+    kinds[5].kind.name = "at a contested place";
+    kinds[5].players = 2;
+    kinds[5].patienceMs = 5000;
+    kinds[6].kind.name = "running past, a player";
+    kinds[6].kind.runs = true;
+    kinds[6].kind.farthest = 300.0f;
+    kinds[6].speed = 2.5f;
+    for (PlayerKind const& kind : kinds)
+        PlayerWalks(dice, kind, worlds);
+}
+
 struct MutantRow
 {
     Mutant mutant;
@@ -2606,6 +3256,32 @@ constexpr std::array<MutantRow, 40> MUTANTS{{
     {Mutant::HeldThoughStruck, "runs on inside after the notice", 9},
 }};
 
+// The players' wrong rules: caught by Players
+struct PlayerRow
+{
+    Mutant mutant;
+    char const* rule;
+    int invariant;
+    WayRoundRules::Mutant way = WayRoundRules::Mutant::None;
+};
+
+constexpr std::array<PlayerRow, 14> PLAYER_MUTANTS{{
+    {Mutant::PlayerUnseen, "walks through a player's circle behind a wall", K1},
+    {Mutant::PlayerClocksRun, "runs its clocks while a player shuts the route", K2},
+    {Mutant::PlayerNoReason, "answers a player as a creature", K2},
+    {Mutant::PlayerRoundStruck, "goes round no player after an old strike", K2},
+    {Mutant::PlayerTimeCounts, "counts the time before the player came", K2},
+    {Mutant::PlayerAtUnitLeftOut, "waits for a unit in a player's circle", K2},
+    {Mutant::PassHeld, "runs no clock on the way past", K3},
+    {Mutant::PassNeverStraight, "never goes straight on", K3},
+    {Mutant::FightsInReach, "fights in a player's reach", K4},
+    {Mutant::PastInReach, "runs past a creature in a player's reach", K4},
+    {Mutant::PastThePlayer, "runs past a player", K4},
+    {Mutant::AnyCircleIsAPlayer, "takes a creature for a player", K5},
+    {Mutant::PlayerStandsAtTheRim, "has a player stand at the rim of the sight", K6},
+    {Mutant::None, "has a player stand where it is", K6, WayRoundRules::Mutant::CirclesStandStill},
+}};
+
 // The wrong rules of the layer under a way and in a run past: caught by LayerWalks
 struct LayerRow
 {
@@ -2641,16 +3317,18 @@ int main()
 {
     All(WORLDS);
     LayerWalks();
+    Players(WORLDS);
     long failed = 0;
     long passed = 0;
-    for (int i = 1; i <= INVARIANTS; ++i)
+    for (int i = 1; i <= K6; ++i)
     {
-        std::printf("C%d: %ld checks passed, %ld failed\n", i, tally.passed[i], tally.failed[i]);
+        std::printf("%c%d: %ld checks passed, %ld failed\n", LetterOf(i), NumberOf(i), tally.passed[i],
+                    tally.failed[i]);
         failed += tally.failed[i];
         passed += tally.passed[i];
         if (!tally.passed[i])
         {
-            std::printf("FAILED C%d: no check of its own\n", i);
+            std::printf("FAILED %c%d: no check of its own\n", LetterOf(i), NumberOf(i));
             ++failed;
         }
     }
@@ -2664,6 +3342,19 @@ int main()
         bool const caught = tally.failed[row.invariant] > 0;
         std::printf("mutant \"%s\": %s by C%d (%ld)\n", row.rule, caught ? "caught" : "NOT caught", row.invariant,
                     tally.failed[row.invariant]);
+        ++(caught ? passed : failed);
+    }
+    for (PlayerRow const& row : PLAYER_MUTANTS)
+    {
+        tally = {};
+        mutant = row.mutant;
+        WayRoundRules::mutant = row.way;
+        Players(WORLDS / 6);
+        mutant = Mutant::None;
+        WayRoundRules::mutant = WayRoundRules::Mutant::None;
+        bool const caught = tally.failed[row.invariant] > 0;
+        std::printf("mutant \"%s\": %s by K%d (%ld)\n", row.rule, caught ? "caught" : "NOT caught",
+                    NumberOf(row.invariant), tally.failed[row.invariant]);
         ++(caught ? passed : failed);
     }
     for (LayerRow const& row : LAYER_MUTANTS)
