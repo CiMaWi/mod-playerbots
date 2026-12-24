@@ -259,13 +259,17 @@ inline bool PastDeadline(Trip const& trip)
     return (trip.cast ? trip.minutes : trip.statusMinutes) > DEADLINE_FACTOR * trip.planMinutes;
 }
 
+// Whether a hand's item goes into the record of what the pole replaces: always when the hand holds one (a weapon put on
+// since the record began is the bot's choice), an empty hand only in a new record
+inline bool Remembers(bool pending, bool worn) { return worn || !pending; }
+
 // What the pole's return to the bags needs to know: what the trip replaced (FishGearState.h) and what the bot has now
 struct GearFacts
 {
     bool refused{false};      // the core refuses every swap now: dead, stunned, disarmed or casting
     bool mainIsPole{false};   // the pole is in the main hand
-    bool weaponHeld{false};   // the bot had a weapon and still carries it
-    bool offhandHeld{false};  // the bot had an off-hand and still carries it
+    bool weaponHeld{false};   // the bot had a weapon, still carries it and may wear it
+    bool offhandHeld{false};  // the bot had an off-hand, still carries it and may wear it
     bool offhandWorn{false};
     bool offhandFree{false};  // the slot is empty and no two-handed weapon closes it
 };

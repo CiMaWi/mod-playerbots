@@ -145,6 +145,26 @@ bool RefusesSwap(Player* bot)
            !bot->CanUseAttackType(OFF_ATTACK) || bot->IsNonMeleeSpellCast(false);
 }
 
+// The item, when the bot may wear it in the slot. A refusal that passes (RefusesSwap, the weapon-change timer) counts
+// as may; any other (dual wielding unlearnt, a main hand that closes the off-hand) would be asked again without end
+Item* Wearable(Player* bot, Item* item, uint8 slot)
+{
+    if (!item)
+        return nullptr;
+    uint16 dest = 0;
+    switch (bot->CanEquipItem(slot, dest, item, true))
+    {
+        case EQUIP_ERR_OK:
+        case EQUIP_ERR_CANT_DO_RIGHT_NOW:
+        case EQUIP_ERR_YOU_ARE_STUNNED:
+        case EQUIP_ERR_YOU_ARE_DEAD:
+        case EQUIP_ERR_NOT_WHILE_DISARMED:
+            return item;
+        default:
+            return nullptr;
+    }
+}
+
 void StowPole(Player* bot, Item* pole)
 {
     ItemPosCountVec dest;
@@ -167,8 +187,8 @@ void RestoreGear(PlayerbotAI* botAI)
     while (true)
     {
         Item* const main = MainHand(bot);
-        Item* const weapon = Carried(bot, held.weapon);
-        Item* const off = Carried(bot, held.offhand);
+        Item* const weapon = Wearable(bot, Carried(bot, held.weapon), EQUIPMENT_SLOT_MAINHAND);
+        Item* const off = Wearable(bot, Carried(bot, held.offhand), EQUIPMENT_SLOT_OFFHAND);
         Fish::GearFacts gear;
         gear.refused = RefusesSwap(bot);
         gear.mainIsPole = IsPole(main);
@@ -789,15 +809,14 @@ bool NewRpgDoFishAction::PoleInHand(NewRpgInfo::DoFish& data)
     Item* const pole = FindPole(bot);
     if (!pole)
         return false;
-    // What the pole replaces (a two-handed pole sends the off-hand to the bags), remembered until it is back in hand:
-    // a trip begun before that keeps the first record
-    if (FishGear::Held& held = botAI->fishGear; !held.pending)
-    {
-        Item* const off = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
+    // What the pole replaces (a two-handed pole sends the off-hand to the bags), remembered until it is back in hand
+    Item* const off = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
+    FishGear::Held& held = botAI->fishGear;
+    if (Fish::Remembers(held.pending, worn != nullptr))
         held.weapon = worn ? worn->GetGUID() : ObjectGuid::Empty;
+    if (Fish::Remembers(held.pending, off != nullptr))
         held.offhand = off ? off->GetGUID() : ObjectGuid::Empty;
-        held.pending = true;
-    }
+    held.pending = true;
     Equip(bot, pole, EQUIPMENT_SLOT_MAINHAND);
     return IsPole(MainHand(bot));
 }

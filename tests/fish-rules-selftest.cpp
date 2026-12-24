@@ -537,6 +537,10 @@ void GearCases()
     Check(unarmed.Play() == GearAct::Done && unarmed.acts == std::vector<GearAct>{GearAct::StowPole},
           "no weapon left: the pole goes to the bags, and that is all");
 
+    Check(Fish::Remembers(false, true) && Fish::Remembers(false, false), "a new record takes both hands as they are");
+    Check(Fish::Remembers(true, true), "a better weapon put on before the pole goes back in hand is the one kept");
+    Check(!Fish::Remembers(true, false), "an empty hand does not forget the weapon still due");
+
     GearFacts taken = shield;
     taken.mainIsPole = false;
     Check(Fish::NextGearAct(taken) == GearAct::Done, "an off-hand slot that is taken or closed is left alone");
