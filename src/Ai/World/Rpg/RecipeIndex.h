@@ -190,6 +190,24 @@ struct DiscoveryRow
     std::uint32_t skill{0};  // research 0: the skill line of the found recipe
 };
 
+struct Discovery
+{
+    std::uint32_t spell{0};
+    std::uint32_t skill{0};  // the caster's skill it is found from
+    float chance{0.0f};      // percent
+};
+
+// WPC46: a recipe item whose use spell has a pool (a book): opening it teaches one recipe of the pool at random. It
+// teaches no spell of its own, so it is no RecipeItemRow
+struct Book
+{
+    std::uint32_t item{0};
+    std::uint32_t spell{0};         // the item's use spell
+    std::uint32_t skill{0};         // the item's RequiredSkill
+    std::uint32_t rank{0};          // and RequiredSkillRank
+    std::vector<Discovery> pool{};  // filled by Build from the discovery rows
+};
+
 struct ProcessRow
 {
     ProcessKind kind{ProcessKind::Disenchant};
@@ -503,6 +521,7 @@ struct Gather
     std::vector<TrainerRow> trainers;
     std::vector<RecipeItemRow> recipeItems;
     std::vector<DiscoveryRow> discoveries;
+    std::vector<Book> books;  // WPC46, without their pools
     std::vector<ProcessRow> processes;
     std::vector<ItemFact> items;
     std::vector<VendorRow> vendors;
@@ -547,6 +566,7 @@ inline LockedLeftOut LeaveOutLocked(Gather& gather, ContentLocks::LockSet const&
                          { return !locks.SpellOpen(row.listed) || !locks.SpellOpen(row.taught); });
     left.recipeItems =
         drop(gather.recipeItems, [&locks](RecipeItemRow const& row) { return !locks.SpellOpen(row.taught); });
+    left.recipeItems += drop(gather.books, [&locks](Book const& row) { return !locks.SpellOpen(row.spell); });
     left.extras = drop(gather.extras, [&locks](ExtraItem const& row)
                        { return !locks.SpellOpen(row.recipe) || !locks.SpellOpen(row.specialisation); });
     // A quest that teaches nothing any more stays as a row: it may come before one that does
@@ -700,13 +720,6 @@ struct RecipeSource
     std::uint32_t ability{0};                // WPC43, dumped from v10
     std::uint8_t goldSides{BOTH_SIDE_BITS};  // WPC49, dumped from v11, as rank
     std::uint32_t rank{0};
-};
-
-struct Discovery
-{
-    std::uint32_t spell{0};
-    std::uint32_t skill{0};  // the caster's skill it is found from
-    float chance{0.0f};      // percent
 };
 
 struct Recipe
@@ -1050,6 +1063,13 @@ public:
             index._rungs.push_back(std::move(rung));
         }
 
+        for (Book& book : gather.books)
+            if (auto const pool = pools.find(book.spell); pool != pools.end())
+            {
+                book.pool = pool->second;
+                index._books.push_back(std::move(book));
+            }
+
         for (ProcessRow const& row : gather.processes)
             index._processes.push_back({row.kind, row.source, row.skill, row.rank, row.minLevel, row.maxLevel,
                                         row.qualityMask, row.consumed, row.yields, row.saleCopper});
@@ -1073,7 +1093,8 @@ public:
     // Raw records back from a dump (RecipeIndex::Parse)
     static RecipeIndex FromRecords(std::vector<Recipe> recipes, std::vector<Rung> rungs, std::vector<Process> processes,
                                    std::vector<ItemFact> items, std::vector<VendorRow> vendors = {},
-                                   std::vector<NodeRow> nodes = {}, std::vector<DropRow> drops = {})
+                                   std::vector<NodeRow> nodes = {}, std::vector<DropRow> drops = {},
+                                   std::vector<Book> books = {})
     {
         RecipeIndex index;
         index._recipes = std::move(recipes);
@@ -1083,6 +1104,7 @@ public:
         index._vendors = std::move(vendors);
         index._nodes = std::move(nodes);
         index._drops = std::move(drops);
+        index._books = std::move(books);
         index.Finish();
         return index;
     }
@@ -1147,6 +1169,15 @@ public:
     [[nodiscard]] Recipe const* ScrollOf(std::uint32_t spell) const { return RecipeOf(ScrollKey(spell)); }
     [[nodiscard]] std::vector<Rung> const& Rungs() const { return _rungs; }
     [[nodiscard]] std::vector<Process> const& Processes() const { return _processes; }
+    // WPC46: the books (a handful), and the one that is the item or null
+    [[nodiscard]] std::vector<Book> const& Books() const { return _books; }
+    [[nodiscard]] Book const* BookOf(std::uint32_t item) const
+    {
+        for (Book const& book : _books)
+            if (book.item == item)
+                return &book;
+        return nullptr;
+    }
     [[nodiscard]] std::vector<ItemFact> const& Items() const { return _items; }
     [[nodiscard]] std::vector<VendorRow> const& Vendors() const { return _vendors; }
     [[nodiscard]] std::vector<NodeRow> const& Nodes() const { return _nodes; }
@@ -1156,7 +1187,8 @@ public:
     {
         // the derived scroll rows are no records: Finish makes them
         return _recipes.size() - _derived + _rungs.size() + _processes.size() + _items.size() + _vendors.size() +
-               _nodes.size() + _drops.size() + _quests.size() + _specialisations.size() + _extras.size();
+               _nodes.size() + _drops.size() + _quests.size() + _specialisations.size() + _extras.size() +
+               _books.size();
     }
 
     // ---- WPC7a: quests, specialisations, extra items ----
@@ -1336,6 +1368,7 @@ public:
                "productCount\tcastMs\tfocus\treagents\ttools\ttoolCategories\ttrainers\ttrainerCopper\ttrainerRank\t"
                "trainerLevel\titems\ttrainerAbilities\tscroll\tvellumClass\tvellumLevel\t"  // v8: these three
                "cooldownSeconds\tcooldownCategory\tcategorySeconds\tdiscovers\tchanceFinds\tdiscoversBySkill\n";  // v9
+        out << "#B\titem\tspell\tskill\trank\tpool\n";  // WPC46
         out << "#L\tskill\tspell\tname\tcap\tstep\ttrainers\tcopper\treqSkill\treqRank\treqLevel\n";
         out << "#P\tkind\tsource\tskill\trank\tminLevel\tmaxLevel\tqualityMask\tconsumed\tyields\tsaleCopper\n";
         out << "#I\tid\tknown\tname\titemClass\tsubClass\tinventoryType\tquality\titemLevel\trequiredLevel\t"
@@ -1389,6 +1422,18 @@ public:
             out << '\t';
             WriteList(out, r.chanceFinds, found);
             out << '\t' << (r.discoversBySkill ? 1 : 0) << '\t' << static_cast<int>(r.trainerSides) << '\n';
+        }
+        for (Book const& book : _books)
+        {
+            out << "B\t" << book.item << '\t' << book.spell << '\t' << book.skill << '\t' << book.rank << '\t';
+            WriteList(out, book.pool,
+                      [](Discovery const& d)
+                      {
+                          std::ostringstream one;
+                          one << d.spell << ':' << d.skill << ':' << d.chance;
+                          return one.str();
+                      });
+            out << '\n';
         }
         for (Rung const& l : _rungs)
             out << "L\t" << l.skill << '\t' << l.spell << '\t' << Clean(l.name) << '\t' << l.cap << '\t' << l.step
@@ -1470,6 +1515,7 @@ public:
         std::vector<Recipe> recipes;
         std::vector<Rung> rungs;
         std::vector<Process> processes;
+        std::vector<Book> books;
         std::vector<ItemFact> items;
         std::vector<VendorRow> vendors;
         std::vector<NodeRow> nodes;
@@ -1600,6 +1646,17 @@ public:
                         r.discoversBySkill = U(f[32]) != 0;
                     }
                     recipes.push_back(std::move(r));
+                }
+                else if (f[0] == "B" && f.size() == 6)
+                {
+                    Book book{U(f[1]), U(f[2]), U(f[3]), U(f[4])};
+                    for (std::string const& part : Split(f[5], ','))
+                        if (!part.empty())
+                        {
+                            std::vector<std::string> const c = Split(part, ':');
+                            book.pool.push_back({U(c.at(0)), U(c.at(1)), std::stof(c.at(2))});
+                        }
+                    books.push_back(std::move(book));
                 }
                 else if (f[0] == "L" && f.size() == 11)
                 {
@@ -1738,7 +1795,7 @@ public:
             return false;
         }
         index = FromRecords(std::move(recipes), std::move(rungs), std::move(processes), std::move(items),
-                            std::move(vendors), std::move(nodes), std::move(drops));
+                            std::move(vendors), std::move(nodes), std::move(drops), std::move(books));
         index._rates = rates;
         index._quests = std::move(quests);
         index._specialisations = std::move(specialisations);
@@ -1859,6 +1916,8 @@ private:
         for (Recipe const& recipe : _recipes)
             for (RecipeSource const& source : recipe.items)
                 _shopSides[source.item] |= source.goldVendors ? source.goldSides : 0;
+        for (Book const& book : _books)  // the house's alone (WPC46)
+            _shopSides[book.item] |= 0;
     }
 
     void FinishStandings()
@@ -1937,6 +1996,7 @@ private:
     std::vector<std::uint32_t> _standingFactions;
     std::vector<Rung> _rungs;
     std::vector<Process> _processes;
+    std::vector<Book> _books;
     std::vector<ItemFact> _items;
     std::unordered_map<std::uint32_t, std::size_t> _itemAt;
     std::unordered_map<std::uint32_t, std::uint8_t> _shopSides;  // per recipe item: the sides a gold vendor serves

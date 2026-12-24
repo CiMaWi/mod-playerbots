@@ -75,6 +75,7 @@
 #include "ProfessionConfig.h"
 #include "RecipeTerms.h"
 #include "ReputationMgr.h"
+#include "SkillDiscovery.h"
 #include "SkillPathLive.h"
 #include "SmartScriptMgr.h"
 #include "SpellHistory.h"
@@ -1206,7 +1207,16 @@ std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<u
                  path->materials, static_cast<uint8>(Materials::Kind::Auction), weight, held, payout, vendor))
             lines.push_back(line);
         // Economy EC20: a recipe the path learns from an item only the house lists, at the fee the path counted
-        auto const known = [bot](uint32 spell) { return bot->HasSpell(spell); };
+        // WPC46: a book's spell is "known" once its pool holds nothing the bot can learn
+        std::shared_ptr<Recipes::RecipeIndex const> const recipes = CurrentRecipeIndex();
+        auto const known = [bot, &recipes](uint32 spell)
+        {
+            if (recipes)
+                for (Recipes::Book const& book : recipes->Books())
+                    if (book.spell == spell)
+                        return HasDiscoveredAllSpells(spell, bot);
+            return bot->HasSpell(spell);
+        };
         // WPC41: the standing the item asks, whoever sells it. Its vendor's answer is the materials': stocked for gold
         // alone, so one that takes tokens stops no line
         auto const usable = [bot](uint32 item)
@@ -1216,7 +1226,6 @@ std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<u
                                                    [bot](uint32 faction) { return RankWith(bot, faction); });
         };
         // WPC49: a recipe item only the other side's vendors sell is the house's to sell
-        std::shared_ptr<Recipes::RecipeIndex const> const recipes = CurrentRecipeIndex();
         uint8 const side = Materials::SideBit(bot->GetTeamId());
         auto const recipeVendor = [&recipes, &vendor, side](uint32 item)
         { return recipes && !recipes->ShopsToSide(item, side) ? 0u : vendor(item); };

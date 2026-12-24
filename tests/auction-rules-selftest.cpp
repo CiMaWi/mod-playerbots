@@ -5978,6 +5978,17 @@ void CheckRecipeMarket()
     Check(BuyList(RecipeLines(needs, Kind::Rank, atReserve, nobody, nobody, anyone, payoutOf, nobody)).empty(),
           "EC20: a rank (no item) never gets a recipe line");
 
+    // WPC46: a book's line, bought at the price the path counted; none once its pool holds nothing to learn (known) or
+    // one is held
+    std::vector<Need> const book = {{Kind::Learn, 64323, 200, 45912}};
+    auto const booked = [&](auto const& knownBy, auto const& heldBy)
+    { return BuyList(RecipeLines(book, Kind::Learn, atReserve, knownBy, heldBy, anyone, payoutOf, nobody)).size(); };
+    auto const exhausted = [](std::uint32_t spell) { return spell == 64323u; };
+    auto const holding = [](std::uint32_t item) { return item == 45912u ? 1u : 0u; };
+    Check(booked(nobody, nobody) == 1, "WPC46: a book's line while its pool has something to learn");
+    Check(!booked(exhausted, nobody), "WPC46: none with the pool exhausted");
+    Check(!booked(nobody, holding), "WPC46: none while one is held");
+
     // WPC41: the item's terms. 9500 is sold for tokens alone, 9501 asks a standing the bot lacks and no vendor stocks
     // it, 9502 asks one it has
     std::vector<Need> const terms = {

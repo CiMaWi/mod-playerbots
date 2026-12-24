@@ -505,6 +505,10 @@ Recipes::Gather GatherRecipes()
     std::map<uint32, std::vector<int32>> disenchantAsks;    // and the skill each asks (WPC49)
     std::vector<Recipes::ProcessRow> sources;
     std::unordered_set<uint32> questStarters;  // WPC7a: quests an item, a creature or an object begins
+    std::unordered_set<uint32> poolSpells;     // WPC46: the spells with a pool of their own
+    for (Recipes::DiscoveryRow const& row : gather.discoveries)
+        if (row.research)
+            poolSpells.insert(row.research);
     for (ItemTemplate const* proto : *sObjectMgr->GetItemTemplateStoreFast())
     {
         if (!proto)
@@ -534,6 +538,15 @@ Recipes::Gather GatherRecipes()
             }
             if (use.SpellTrigger != ITEM_SPELLTRIGGER_ON_USE)
                 continue;
+            // WPC46: a book: a recipe item whose use finds a recipe of a pool
+            if (proto->Class == ITEM_CLASS_RECIPE && proto->RequiredSkill &&
+                poolSpells.count(static_cast<uint32>(use.SpellId)))
+            {
+                gather.books.push_back(
+                    {proto->ItemId, static_cast<uint32>(use.SpellId), proto->RequiredSkill, proto->RequiredSkillRank});
+                items.insert(proto->ItemId);
+                continue;
+            }
             SpellInfo const* info = sSpellMgr->GetSpellInfo(static_cast<uint32>(use.SpellId));
             if (!info)
                 continue;

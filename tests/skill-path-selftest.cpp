@@ -114,10 +114,11 @@ struct World
     std::map<std::uint32_t, QuestBill::Work> work{};         // what the quest index says of them
     std::vector<Recipes::Specialisation> specialisations{};  // WPC43
     std::vector<Recipes::ExtraItem> extras{};
+    std::vector<Recipes::Book> books{};  // WPC46
 
     [[nodiscard]] RecipeIndex Index() const
     {
-        RecipeIndex index = RecipeIndex::FromRecords(recipes, rungs, processes, items, vendors, nodes);
+        RecipeIndex index = RecipeIndex::FromRecords(recipes, rungs, processes, items, vendors, nodes, {}, books);
         index.SetRates(rates);
         if (!quests.empty())
             index.SetQuests(quests);
@@ -3307,6 +3308,75 @@ void CheckFinds(std::string const& root)
     Check(!casts(pathIn(alchemist, house), ALCHEMY_RESEARCH) &&
               word(pathIn(alchemist, house), ALCHEMY_RESEARCH) == "nothing_to_find",
           "finds (m): and none with the full pool");
+}
+
+// WPC46: a book (item 45912, pool of glyphs, rank 425) the house lists. Bought when a find is worth more than its
+// price, not above it, not with an empty pool, not below its rank, not while one is held; a book whose glyphs are all
+// known is not listed as a buy
+void CheckBooks()
+{
+    constexpr std::uint16_t SCRIBE = static_cast<std::uint16_t>(Skill::Inscription);
+    constexpr std::uint32_t BOOK = 45912;
+    constexpr std::uint32_t BOOK_SPELL = 64323;
+    constexpr std::uint32_t R_FIRST = 58342;
+    constexpr std::uint32_t R_SECOND = 58343;
+    constexpr std::uint32_t FIRST = 43395;
+    constexpr std::uint32_t SECOND = 43396;
+    constexpr std::uint32_t PARCHMENT = 39354;
+    constexpr std::uint32_t CHEAP = 100;
+    constexpr std::uint32_t DEAR = 10000000;
+    constexpr std::uint32_t GLYPH = 5000;
+    World world;
+    for (auto const& [spell, glyph] : {std::pair{R_FIRST, FIRST}, std::pair{R_SECOND, SECOND}})
+    {
+        world.recipes.push_back(MakeRecipe(SCRIBE, spell, glyph, {{PARCHMENT, 1}}, 80, 90, 3000));
+        world.recipes.back().acquire = 0;
+    }
+    for (std::uint32_t const id : {PARCHMENT, FIRST, SECOND, BOOK})
+        world.items.push_back(Fact(id));
+    world.vendors = {{PARCHMENT, 15, 1, 1, 0}};
+    world.books = {{BOOK, BOOK_SPELL, SCRIBE, 425, {{R_FIRST, 0, 100.0f}, {R_SECOND, 0, 100.0f}}}};
+    RecipeIndex const index = world.Index();
+    PathBot bot = HandBot();
+    bot.money = 100000000;
+    bot.skills = {{SCRIBE, 425, 450}};
+    auto const buys = [&](PathBot const& of, std::uint32_t price)
+    {
+        auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+        for (auto const& [item, unit] :
+             std::map<std::uint32_t, std::uint32_t>{{BOOK, price}, {FIRST, GLYPH}, {SECOND, GLYPH}})
+        {
+            AuctionIndex::ItemEntry& entry = snapshot->items[item];
+            entry.typical.unitPrice = unit;
+            entry.typical.sample = 10;
+            entry.typical.weight = 10.0;
+            entry.record = {10.0, 24.0};
+        }
+        PathWorld paths = WorldOf(index, world);
+        paths.market = Market::View{snapshot, {}, {}, {}};
+        paths.own.drawId = 1;
+        Weigher const weigher(of, paths);
+        Path path;
+        weigher.TakeClaims(path, weigher.Claim(path));
+        return std::count_if(
+            path.needs.begin(), path.needs.end(), [](Purchase const& need)
+            { return need.item == BOOK && need.spell == BOOK_SPELL && need.cause == NeedCause::Worth; });
+    };
+    Check(buys(bot, CHEAP) == 1, "books (a): the book whose pool is worth more than its price is bought");
+    Check(!buys(bot, DEAR), "books (b): and not above its worth");
+    PathBot full = bot;
+    full.knownRecipes = {R_FIRST, R_SECOND};
+    Check(!buys(full, CHEAP), "books (c): nor with an empty pool");
+    PathBot low = bot;
+    low.skills = {{SCRIBE, 424, 450}};
+    Check(!buys(low, CHEAP), "books (d): nor below its rank");
+    PathBot holds = bot;
+    holds.recipeItems = {BOOK};
+    Check(!buys(holds, CHEAP), "books (e): a held one is not bought again");
+    PathBot poor = bot;
+    poor.money = CHEAP - 1;
+    Check(!buys(poor, CHEAP), "books (f): nor beyond its gold");
+    Check(!index.ShopsToSide(BOOK, 1), "books (g): no vendor's need holds gold for it");
 }
 
 // AH11g (AH.17, AH.32): a product nobody lists (no typical price) is a craft for sale when its first lot would pay,
@@ -7973,6 +8043,7 @@ int main(int argc, char** argv)
     CheckSaleAsks();
     CheckResearch();
     CheckFinds(root);
+    CheckBooks();
     CheckKeptReagent();
     CheckOtherLines();
     CheckSharedOthers();

@@ -1604,6 +1604,7 @@ public:
         for (Craft const& craft : SaleCrafts(path, spare, &path.saleSkips))
             path.queue.push_back(craft);
         QueueResearch(path, spare);
+        QueueBooks(path);
     }
 
     // The chosen stretch's wants: what its casts and made tools use beyond what the uses leave, expanded through the
@@ -2574,6 +2575,35 @@ public:
                         {StepKind::Learn, recipe.spell, learning.fee, 0, skill, learning.quest, NeedCause::Worth});
             }
         }
+    }
+
+    // WPC46: a book teaches one recipe of its pool at random. It is bought at the house's typical price when what a
+    // find is worth (PoolWorth) beats that, at most one a path, the one with the most to gain. A held one is opened
+    // (UseRandomRecipe), not bought again
+    void QueueBooks(Path& path) const
+    {
+        Purchase best;
+        double gain = 0.0;
+        for (Recipes::Book const& book : _world.index.Books())
+        {
+            std::uint16_t const skill = static_cast<std::uint16_t>(book.skill);
+            std::uint32_t const at = SkillValue(skill);
+            if (!at || at < book.rank || _recipeItems.count(book.item) || !CanFind(book.pool, at))
+                continue;
+            std::uint32_t const price = _world.market.Typical(book.item).unitPrice;
+            if (!price || price > _bot.money)
+                continue;
+            Materials::Bot const bot = MaterialBot(skill, at);
+            Materials::Pricer const pricer(_world.index, bot);
+            double const margin = PoolWorth(book.pool, skill, at, pricer) - price;
+            if (margin > gain)
+            {
+                gain = margin;
+                best = {StepKind::Learn, book.spell, price, book.item, skill, 0, NeedCause::Worth};
+            }
+        }
+        if (best.item)
+            path.needs.push_back(best);
     }
 
     // Why a research spell is not cast (the path print's word), or null with the reagents' cost
