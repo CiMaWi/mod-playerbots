@@ -59,10 +59,6 @@ struct PvpTestCcCounters
     X(FocusDiff, "focusDiff") \
     /* G4b: CC casts (a CC DR group) that went on the planned CC target (arena: moon; else the kept one) */ \
     X(CcOnTarget, "ccOnTarget") \
-    /* G4c: |landing - end of the team's previous loss-of-control CC| of a CC the bot picked as a chain */ \
-    X(ChainGapMs, "chainGapMs") \
-    /* G4c: those landings (the mean gap is chainGapMs / chains; G4c-d: picked chains only) */ \
-    X(Chains, "chains") \
     /* G4c: ms the bot's loss-of-control CC stayed on enemy players (the CC uptime) */ \
     X(CcHeldMs, "ccHeldMs") \
     /* G4c-b: own breaks by an area, cone or chain spell */ \
@@ -75,16 +71,6 @@ struct PvpTestCcCounters
     X(OppTrinkets, "oppTrinkets") \
     /* G4c-b: enemy dispels of the team's CC the bot's opponent memory learned */ \
     X(OppDispels, "oppDispels") \
-    /* G4c-d: the overlap of those chains (landing before the end), summed: the signed gap sum is chainGapMs - 2 * \
-       chainEarlyMs */ \
-    X(ChainEarlyMs, "chainEarlyMs") \
-    /* G4c-d: chains whose bot was still casting at the chain's moment */ \
-    X(ChainBusy, "chainBusy") \
-    /* G4c-d: the bot's other loss-of-control landings that follow the team's CC (a re-CC of a freed target, a \
-       rotation, racial or pet stun) */ \
-    X(ReCcs, "reCcs") \
-    /* G4c-d: their |gap|, summed */ \
-    X(ReCcGapMs, "reCcGapMs") \
     /* G5a: the CC's age (ms since it landed) at every break (CF.340: whoever decided it), summed (the mean is \
        breakMs / (cc.trinket + cc.racialBreak)) */ \
     X(BreakMs, "breakMs") \

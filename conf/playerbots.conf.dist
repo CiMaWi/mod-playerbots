@@ -2398,7 +2398,7 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # Per tactic, the skill gate (KnownFromSkill, UseChanceAtSkill1/99) is config table rows, documented at
 # TacticSettings (src/Bot/Tactics/TacticIds.h); ".playerbots config Playerbots.Tactics.<Name>." prints them with
 # their defaults and bounds. The names and their scopes:
-#   Cc          Arena,Battleground,World   crowd control use and chains
+#   Cc          Arena,Battleground,World   crowd control use
 #   OwnCc       All                        own crowd control kept
 #   Dispel      All                        partner's crowd control dispelled first
 #   Fake        Arena,Battleground,World   fake casts
@@ -2421,13 +2421,7 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # (src/Bot/Tactics/ArenaCcConfig.h); ".playerbots config Playerbots.Tactics." prints them with their defaults and bounds
 # (a value out of bounds is capped with a warning). Listed below are the keys a hub test sets.
 #
-# Chains (G4c): with ChainEnable = 1 a bot from ChainsFromSkill also casts on a target its team holds in a loss of
-# control: a CC of another DR group than the one on it (the memory says which still lands), started so that it lands
-# ChainLeadMs before the team's CC ends (the visible aura), never over a teammate's CC on his cast bar; a bot whose
-# memory says the rest lands immune waits. 0 keeps G4b's rule (no CC on a controlled target). With
-# OpponentMemoryEnable = 1 (G4c-b) a chaining bot also remembers per enemy how soon it dispels or trinkets the team's
-# CC this match and, after OpponentMinEvents of them, lands the next CC DispelMarginMs before the expected dispel.
-# Playerbots.Tactics.Cc.ChainEnable = 0
+# With OpponentMemoryEnable = 1 (G4c-b) a bot remembers per enemy the dispels and trinkets it saw this match.
 # Playerbots.Tactics.Cc.OpponentMemoryEnable = 0
 #
 # Dispel (G5a; the tactic in the bot's mask): a cleanser (priest, paladin, shaman) that knows the Dispel tactic frees a

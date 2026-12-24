@@ -29,8 +29,6 @@
 // or space. A rule that is switched is X(Id, "name", Tune::ON_OFF, 0.0f, 1.0f): it takes 0 or 1 only, and the code
 // reads it with a bool default
 //  flee: 0 and the bot never takes the base `flee` action (FleeAction); counter fleeRuns
-//  cc.lead: how long before the team's crowd control ends a chaining bot lands the next one (the default is the
-//    skill's Playerbots.Tactics.Cc.ChainLeadMsAtSkill*); counters chainGapMs, chainEarlyMs, chains
 //  def.hp: against players every Defensive row is due from this health, whatever its tier; for the bench's careful
 //    opponents; counters svBig, svSmall
 //  target.healer: what a healing enemy is worth in the choice of a target (0: no more than another, below: less);
@@ -47,7 +45,6 @@
 //    skill, a half less at the highest (FightPlaceRules::ChaseLagMs). Default 300; 0: where it is
 #define TUNE_KEYS(X)                                            \
     X(Flee, "flee", Tune::ON_OFF, 0.0f, 1.0f)                   \
-    X(CcLead, "cc.lead", "ms", 0.0f, 1500.0f)                   \
     X(DefHp, "def.hp", "%", 10.0f, 90.0f)                       \
     X(TargetHealer, "target.healer", "points", -100.0f, 100.0f) \
     X(TargetKeep, "target.keep", "points", 0.0f, 300.0f)        \

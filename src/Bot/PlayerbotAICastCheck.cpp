@@ -506,15 +506,12 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
     if (!itemTarget)
     {
         // Exception for Deep Freeze (44572) - allow cast for damage on immune targets (e.g., bosses)
-        // G4c-d: and the team cc chain onto the team's own cyclone, timed to land after its end (CcLandsInImmunity),
-        // unless an immunity besides the cyclone's blocks it (the state is read only here, never made)
         // KC29: a friend is asked again with the caster named, since a shield like Divine Shield stops no friend's heal
         if (target->IsImmunedToSpell(spellInfo) &&
             (!bot->IsFriendlyTo(target) || target->IsImmunedToSpell(spellInfo, bot)))
         {
-            bool const chainThroughCyclone = TacticHooks::CastsThroughImmunity(*tactics, target, spellInfo, spellid);
             // Deep Freeze; Shattering Throw (64382), which removes the immunity
-            if (spellid != 44572 && spellid != 64382 && !chainThroughCyclone)
+            if (spellid != 44572 && spellid != 64382)
             {
                 if (!sPlayerbotAIConfig.LogInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
                     LOG_DEBUG("playerbots", "target is immuned to spell - target name: {}, spellid: {}, bot name: {}",

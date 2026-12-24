@@ -286,34 +286,6 @@ inline CcSpellArea CcResolveSpellArea(SpellInfo const* info, bool followTrigger 
     return area;
 }
 
-// The team's loss-of-control CC on the unit as a player sees it (G4c chains: the visible auras, by spell): the one
-// that ends last, its remaining ms, how long it is up (G4c-b: the opponent memory's dispel timing) and DR group; false
-// when none of the team's (an enemy's or a neutral stun, or no CC). A walk over the unit's auras: cc ready calls it
-// once per refresh, only on a controlled CC target.
-inline bool CcTeamControlAura(Unit const* unit, Player const* bot, uint32& remainingMs, uint32& elapsedMs, uint8& group)
-{
-    bool found = false;
-    remainingMs = 0;
-    elapsedMs = 0;
-    group = 0;
-    for (auto const& [spellId, application] : unit->GetAppliedAuras())
-    {
-        Aura const* const aura = application->GetBase();
-        uint8 const auraGroup = static_cast<uint8>(CcAuraGroup(aura));
-        int32 const leftMs = aura->GetDuration();
-        if (!CcGroupLosesControl(auraGroup) || leftMs <= 0 || (found && static_cast<uint32>(leftMs) <= remainingMs) ||
-            !CcTeamCaster(aura->GetCaster(), bot))
-            continue;
-
-        found = true;
-        remainingMs = static_cast<uint32>(leftMs);
-        elapsedMs = static_cast<uint32>(std::max<int32>(aura->GetMaxDuration() - leftMs, 0));
-        group = auraGroup;
-    }
-
-    return found;
-}
-
 // A teammate's cast bar shows a CC (a CC DR group) aimed at the target: pending, so nobody casts over it (DT.1).
 // The bot itself is not asked.
 inline bool CcTeamCastingCcAt(Player const* bot, ObjectGuid target)
@@ -387,8 +359,7 @@ inline CcRowMask BuildCcBotTable(uint8 playerClass, Knows const& knows, std::arr
 }
 
 // The unit is controlled as a player sees it (stunned, incapacitated, asleep, cyclone, banished, feared,
-// polymorphed): no CC of the team goes on top of it unless the team's own CC and the bot chains (G4c), and the moon
-// counts as held (G1b-c)
+// polymorphed): no CC of the team goes on top of it, and the moon counts as held (G1b-c)
 inline bool CcUnitControlled(Unit const* unit) { return unit->HasUnitState(UNIT_STATE_CONTROLLED); }
 
 #endif

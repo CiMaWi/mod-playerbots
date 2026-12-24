@@ -20,28 +20,19 @@ struct CcConfig
 {
     // The bot's own crowd control (the Cc tactic). Cc: from DrAwareFromSkill (Knowledge) a bot remembers the CC it saw
     // land on each enemy, like a DR addon (never the server's own counters): it casts nothing its memory says lands
-    // immune or for less than MinExpectedMs, and not the DR group
-    // already on the target. Below it the bot casts into DR. DrMissPct is the share of CC seen landing on a started
-    // count that the memory misses (Knowledge). From ChainsFromSkill (Knowledge) a bot chains: it starts its CC so that
-    // it lands ChainLeadMs before the one on the target ends (Foresight); below it, it waits until the target is free.
-    // WrongTargetPct: the CC goes on whoever is near instead of the CC target (Wisdom; one answer per bot and 10 s). A
-    // patient bot (the Patience trait above 50) holds its CC up to PatientHoldMs x its patience for the kill window.
+    // immune or for less than MinExpectedMs. Below it the bot casts into DR. DrMissPct is the share of CC seen landing
+    // on a started count that the memory misses (Knowledge). WrongTargetPct: the CC goes on whoever is near instead of
+    // the CC target (Wisdom; one answer per bot and 10 s). A patient bot (the Patience trait above 50) holds its CC up
+    // to PatientHoldMs x its patience for the kill window.
     uint32 CcDrAwareFromSkill = 40;   // Knowledge: from it the bot remembers the CC it saw land (addon-level, DT.12)
-    uint32 CcChainsFromSkill = 65;    // Knowledge: from it the bot times its CC to the end of the one on the target
     uint32 CcMinExpectedMs = 1500;    // a DR-aware bot casts no CC that would last less
     uint32 CcDrMissPctAtSkill1 = 40;  // a CC seen landing that the memory misses (Knowledge)
     uint32 CcDrMissPctAtSkill99 = 0;
-    uint32 CcChainLeadMsAtSkill1 = 0;  // how long before the current CC's end the next one lands (Foresight)
-    uint32 CcChainLeadMsAtSkill99 = 300;
     uint32 CcWrongTargetPctAtSkill1 = 50;  // the CC goes on whoever is near instead of the CC target (Wisdom)
     uint32 CcWrongTargetPctAtSkill99 = 0;
     uint32 CcPatientHoldMs = 3000;  // a patient bot (Patience 100) holds its CC this long for the kill window
-    // G4c: 1 = a chaining bot casts on the team's CC, timed to its end (0: no CC on a controlled target, as G4b)
-    uint32 CcChainEnable = 0;
-    // G4c-b: 1 = chains time by the enemy healer's dispel speed seen this match (the opponent memory)
+    // G4c-b: 1 = the bot remembers the dispels and trinkets of each enemy it saw this match (the opponent memory)
     uint32 CcOpponentMemoryEnable = 0;
-    uint32 CcOpponentMinEvents = 2;  // dispels (or trinkets) of an enemy seen before the memory is used
-    uint32 CcDispelMarginMs = 300;   // the next CC lands this long before the remembered dispel
     // The bot's own CC kept (OwnCc). Avoid: OwnBreakPct is the share of the bot's
     // damage that breaks its team's breakable CC (Focus); from OwnBreakNeverFromSkill (Focus) a bot never breaks it
     // (100: every bot below full ability can).

@@ -32,21 +32,15 @@ void MaskExemptClasses(CcConfig& out)
     out.AvoidDotGuardExemptClasses &= ClassMaskAll;
 }
 
-constexpr std::array<Row, 14> CcRows = {{
+constexpr std::array<Row, 8> CcRows = {{
     {"DrAwareFromSkill", &CcConfig::CcDrAwareFromSkill, 0, MaxSkill},
-    {"ChainsFromSkill", &CcConfig::CcChainsFromSkill, 0, MaxSkill},
     {"MinExpectedMs", &CcConfig::CcMinExpectedMs, 0, MaxMs},
     {"DrMissPctAtSkill1", &CcConfig::CcDrMissPctAtSkill1, 0, MaxPct},
     {"DrMissPctAtSkill99", &CcConfig::CcDrMissPctAtSkill99, 0, MaxPct},
-    {"ChainLeadMsAtSkill1", &CcConfig::CcChainLeadMsAtSkill1, 0, MaxMs},
-    {"ChainLeadMsAtSkill99", &CcConfig::CcChainLeadMsAtSkill99, 0, MaxMs},
     {"WrongTargetPctAtSkill1", &CcConfig::CcWrongTargetPctAtSkill1, 0, MaxPct},
     {"WrongTargetPctAtSkill99", &CcConfig::CcWrongTargetPctAtSkill99, 0, MaxPct},
     {"PatientHoldMs", &CcConfig::CcPatientHoldMs, 0, MaxMs},
-    {"ChainEnable", &CcConfig::CcChainEnable, 0, MaxSwitch},
     {"OpponentMemoryEnable", &CcConfig::CcOpponentMemoryEnable, 0, MaxSwitch},
-    {"OpponentMinEvents", &CcConfig::CcOpponentMinEvents, 0, MaxEvents},
-    {"DispelMarginMs", &CcConfig::CcDispelMarginMs, 0, MaxMs},
 }};
 
 constexpr std::array<Row, 10> AvoidRows = {{

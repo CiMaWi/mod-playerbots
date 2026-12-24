@@ -20,12 +20,11 @@
 
 // Crowd-control policy (PLAN 3.15, G4a): which CC a bot has (CC_OPTIONS, one row per CC that has an action), how long
 // the next one lasts (ExpectedMs), what the bot remembers of the CC it saw land on each enemy (DrMemory, addon-level:
-// DT.12 forbids the core's hidden counters), which CC it casts (PickCc) and when the next one of a chain starts
-// (ChainDue). Pure functions of plain values a human in the seat sees (auras with durations, cast bars, the combat
-// log): no bots, no config singleton, no allocation. Their rolls hash the caller's seed (a guid) per window
-// (RollWindow), so the same input gives the same answer. The core's data of each row (DR group, duration of the rank
-// the bot knows, PvP cap, cast time, range) come from ArenaCcSpells.h. G4b's ControlStrategy (tactic cc, cc ready,
-// team cc) calls it; .playerbots tactics selftest cc too.
+// DT.12 forbids the core's hidden counters) and which CC it casts (PickCc). Pure functions of plain values a human in
+// the seat sees (auras with durations, cast bars, the combat log): no bots, no config singleton, no allocation. Their
+// rolls hash the caller's seed (a guid) per window (RollWindow), so the same input gives the same answer. The core's
+// data of each row (DR group, duration of the rank the bot knows, PvP cap, cast time, range) come from ArenaCcSpells.h.
+// G4b's ControlStrategy (tactic cc, cc ready, team cc) calls it; .playerbots tactics selftest cc too.
 
 constexpr uint8 CC_DR_GROUP_COUNT = 21;   // the core's DiminishingGroup values, 0-20 (PvpTestCounters.h's names)
 constexpr uint8 CC_DR_LEVEL_IMMUNE = 3;   // DIMINISHING_LEVEL_IMMUNE: after three CC of a group the target is immune
@@ -230,7 +229,6 @@ namespace CcSalt
 constexpr uint64 DrMiss = 0x428A2F98D728AE22ULL;
 constexpr uint64 WrongTarget = 0x7137449123EF65CDULL;
 constexpr uint64 OwnBreak = 0xB5C0FBCFEC4D3B2FULL;
-constexpr uint64 ChainAfter = 0x3956C25BF348B538ULL;
 }  // namespace CcSalt
 
 // The shared roll: one answer per seed, salt and window of windowMs (each seed's windows start at its own phase), the
@@ -460,16 +458,13 @@ inline bool CcGuardExempt(uint32 classMask, uint8 classId)
     return classId >= 1 && classId <= 32 && (classMask & (1u << (classId - 1))) != 0;
 }
 
-// One bot's CC numbers, cached once per skill load (G4b). Knowledge gives DR awareness, chains and the memory's misses;
-// Foresight the chain lead; Wisdom the target judgement; Focus the own breaks (none from
-// Avoid.OwnBreakNeverFromSkill); Patience the hold. Skill 0 is full ability: every threshold passed, the skill-99
-// values.
+// One bot's CC numbers, cached once per skill load (G4b). Knowledge gives DR awareness and the memory's misses; Wisdom
+// the target judgement; Focus the own breaks (none from Avoid.OwnBreakNeverFromSkill); Patience the hold. Skill 0 is
+// full ability: every threshold passed, the skill-99 values.
 struct CcParams
 {
     bool DrAware = false;
-    bool Chains = false;
     uint8 DrMissPct = 0;
-    uint32 ChainLeadMs = 0;
     uint32 MinExpectedMs = 0;
     uint8 WrongTargetPct = 0;
     uint32 HoldMs = 0;
@@ -496,9 +491,7 @@ inline CcParams ComputeCcParams(uint8 skill, BotAttributeValues const& attribute
 
     CcParams params;
     params.DrAware = knowledge >= config.CcDrAwareFromSkill;
-    params.Chains = params.DrAware && knowledge >= config.CcChainsFromSkill;
     params.DrMissPct = percent(lerp(config.CcDrMissPctAtSkill1, config.CcDrMissPctAtSkill99, BotAttribute::Knowledge));
-    params.ChainLeadMs = lerp(config.CcChainLeadMsAtSkill1, config.CcChainLeadMsAtSkill99, BotAttribute::Foresight);
     params.MinExpectedMs = config.CcMinExpectedMs;
     params.WrongTargetPct =
         percent(lerp(config.CcWrongTargetPctAtSkill1, config.CcWrongTargetPctAtSkill99, BotAttribute::Wisdom));
@@ -511,7 +504,7 @@ inline CcParams ComputeCcParams(uint8 skill, BotAttributeValues const& attribute
 }
 
 // What a bot sees when it chooses its CC: the rows it can cast now (G4b: known, off cooldown, combo points), the
-// target, the CC aura on it now (visible, by spell id) and its own memory of the target (DrMemory::Levels)
+// target and its own memory of the target (DrMemory::Levels)
 struct CcPickInput
 {
     CcRowMask ReadyMask = 0;     // CcOptionBit per row
@@ -520,9 +513,8 @@ struct CcPickInput
     float DistanceYards = 0.0f;  // as the spell's range check measures it
     bool Stealthed = false;
     bool TargetInCombat = true;
-    uint8 ActiveGroup = 0;     // DR group of the CC aura on the target now (the one that ends last), 0 = none
     bool Rooted = false;       // the target is rooted now (visible): no root on top of it
-    bool ControlOnly = false;  // the arena moon or a chain: only a CC that takes control away (not a root)
+    bool ControlOnly = false;  // the arena moon: only a CC that takes control away (not a root)
     bool TeamDotOn = false;    // G4c-b DotGuard: the team's periodic damage hits the target (no CC damage breaks)
     std::array<uint8, CC_DR_GROUP_COUNT> Levels{};
     // G4d-c: the self-centred rows (CC_SELF_AOE_ROWS) instant now (Improved Howl of Terror), and the enemies (players
@@ -555,8 +547,8 @@ inline uint32 CcComboDurationMs(int32 minMs, int32 maxMs, uint8 points)
 // The CC to cast, CC_NO_ROW for none: the usable row that lasts longest, a loss of control before a root whatever their
 // lengths (a root on a player lasts 10 s, cyclone 6 s; G4b-a review B1); no root on a rooted target, none on the moon,
 // none that damage breaks on a target the team's periodic damage hits (TeamDotOn: the DoT would break it). A DR-aware
-// bot also skips what its memory says lands immune or shorter than MinExpectedMs and the group of the CC already on
-// the target (a chain alternates groups); a bot without DR awareness casts into DR, believing every CC lands in full.
+// bot also skips what its memory says lands immune or shorter than MinExpectedMs; a bot without DR awareness casts into
+// DR, believing every CC lands in full.
 // G4d-c: within one DR group a usable self-centred row that is instant now or reaches a second enemy goes before the
 // group's other rows (howl of terror before fear: the same DR, no cast or more enemies; fear lasts longer and won
 // every pick before, so no warlock ever howled)
@@ -585,15 +577,7 @@ inline int8 PickCc(CcPickInput const& input, CcSpellTable const& spells, CcParam
             (input.TeamDotOn && (option.BreaksOnDamage || spell.DamageInterrupts)))
             continue;
 
-        uint8 level = 0;
-        if (params.DrAware)
-        {
-            if (input.ActiveGroup && spell.Group == input.ActiveGroup)
-                continue;
-
-            level = input.Levels[spell.Group];
-        }
-
+        uint8 const level = params.DrAware ? input.Levels[spell.Group] : 0;
         uint32 const expectedMs = ExpectedMs(spell, level, input.DrAsPlayer);
         if (params.DrAware && (!expectedMs || expectedMs < params.MinExpectedMs))
             continue;
@@ -629,92 +613,7 @@ inline int8 PickCc(CcPickInput const& input, CcSpellTable const& spells, CcParam
     return best;
 }
 
-// What the bot sees of the CC on its CC target (DT.1: the visible aura and the partner's visible cast bar, nothing
-// shared in private)
-struct CcChainView
-{
-    bool AuraOnTarget = false;        // a CC aura of the team on it
-    uint32 RemainingMs = 0;           // the aura's remaining duration
-    bool PartnerCastPending = false;  // the partner's cast bar on the target shows a CC
-    // G4c-d: the team's cyclone keeps the target immune until its end: the chain lands AfterMs after the end instead
-    // of the lead before it (a CC landing inside it is lost)
-    bool ImmuneUntilEnd = false;
-    uint32 AfterMs = 0;
-    uint32 ReactMs = 0;  // G4c-d: the bot's own delay from the chain's moment to its cast: it starts that much sooner
-};
-
-// The remaining time of the team's CC at which a chaining bot starts: its CC (castMs) lands leadMs before the end, or
-// AfterMs after it on an aura that keeps the target immune; ReactMs sooner (G4c-d)
-inline uint32 CcChainStartAtMs(CcChainView const& view, uint32 castMs, uint32 leadMs)
-{
-    uint32 const before = castMs + view.ReactMs + (view.ImmuneUntilEnd ? 0 : leadMs);
-    uint32 const after = view.ImmuneUntilEnd ? view.AfterMs : 0;
-    return before > after ? before - after : 0;
-}
-
-// Whether the bot starts its CC now: never over the partner's pending cast; at once when no CC is on the target; a
-// chaining bot starts at CcChainStartAtMs before the aura's end, so its CC lands leadMs before the current one ends
-inline bool ChainDue(CcChainView const& view, uint32 castMs, uint32 leadMs, bool chains)
-{
-    if (view.PartnerCastPending)
-        return false;
-
-    if (!view.AuraOnTarget)
-        return true;
-
-    return chains && view.RemainingMs <= CcChainStartAtMs(view, castMs, leadMs);
-}
-
-// How long a chaining bot that is not due yet waits (ChainDue false with the aura on and no pending cast), 0 when
-// it is due or waits on something else: cc ready wakes then instead of a whole refresh later (G4c)
-inline uint32 CcChainWaitMs(CcChainView const& view, uint32 castMs, uint32 leadMs)
-{
-    uint32 const startAtMs = CcChainStartAtMs(view, castMs, leadMs);
-    if (view.PartnerCastPending || !view.AuraOnTarget || view.RemainingMs <= startAtMs)
-        return 0;
-
-    return view.RemainingMs - startAtMs;
-}
-
-// G4c-d: a cast started now that lands before immuneEndMs (the team's cyclone's end plus AfterMs; 0 = none) is lost:
-// the bot holds it (a short cast or an instant whose reaction passed early)
-inline bool CcLandsInImmunity(uint32 nowMs, uint32 castMs, uint32 immuneEndMs)
-{
-    return immuneEndMs && static_cast<int32>(nowMs + castMs - immuneEndMs) < 0;
-}
-
-// G4c-d busy guard: a cast, channel or global cooldown of busyMs started now ends after the chain's moment dueAtMs
-// (a moment passed counts as now)
-inline bool CcChainBlocksCast(uint32 nowMs, uint32 dueAtMs, uint32 busyMs)
-{
-    int32 const leftMs = static_cast<int32>(dueAtMs - nowMs);
-    return busyMs > static_cast<uint32>(std::max<int32>(leftMs, 0));
-}
-
-// G4c-d: the bot's own delay from a chain's moment to its cast (its reaction and cadence), learned from its chains:
-// the first sample wholly, then a quarter of each
-inline uint32 CcLearnChainReactMs(uint32 currentMs, uint32 sampleMs, bool learned)
-{
-    return learned ? (currentMs * 3 + sampleMs + 2) / 4 : sampleMs;
-}
-
-// G4c-b: the chain's end as a chaining bot expects it. The aura's remaining time; with the opponent memory sooner when
-// the team's CC on this enemy was seen dispelled dispelMeanMs after landing on average (0 = not known): the next CC
-// then lands marginMs before that moment. elapsedMs = how long the aura is up. 0 = due now. Once the remembered
-// dispel moment has passed by marginMs without a dispel (G4c-c, G4c-b review NOTE 1; G4c-d: mean + margin, so the
-// due window from mean - margin is wide enough for the bot's reaction), the aura's end counts again, so an absent
-// dispel does not make the chain land on top of a CC with seconds left.
-inline uint32 CcChainRemainingMs(uint32 remainingMs, uint32 elapsedMs, uint32 dispelMeanMs, uint32 marginMs)
-{
-    if (!dispelMeanMs || elapsedMs > dispelMeanMs + marginMs)
-        return remainingMs;
-
-    uint32 const dispelAtMs = dispelMeanMs > marginMs ? dispelMeanMs - marginMs : 0;
-    uint32 const dispelLeftMs = dispelAtMs > elapsedMs ? dispelAtMs - elapsedMs : 0;
-    return std::min(remainingMs, dispelLeftMs);
-}
-
-// The DR groups whose CC takes control away (the chains' groups, CcKindLosesControl's kinds): every CC group but
+// The DR groups whose CC takes control away (CcKindLosesControl's kinds): every CC group but
 // roots, disarm, silence, banish (the target is immune) and the rest (DiminishingGroup values)
 constexpr bool CcGroupLosesControl(uint8 group)
 {
@@ -736,96 +635,6 @@ constexpr bool CcGroupLosesControl(uint8 group)
             return false;
     }
 }
-
-// When the team's loss-of-control CC on each enemy ends, as one bot saw it land and leave (G4c: the chain gap
-// counter tactics.chainGapMs). The latest end of the team's CC on the enemy; a fixed array, the oldest enemy makes
-// room.
-class CcChainClock
-{
-public:
-    // A team CC landing now follows the previous one (signedGapMs = now - its end: negative on top of it, positive
-    // after it) when that one is still up or ended at most windowMs ago
-    bool Gap(uint64 enemy, uint32 nowMs, uint32 windowMs, int32& signedGapMs, uint8& previousGroup) const
-    {
-        for (Slot const& slot : Slots)
-        {
-            if (slot.Guid != enemy || !enemy)
-                continue;
-
-            signedGapMs = static_cast<int32>(nowMs - slot.EndMs);
-            previousGroup = slot.Group;
-            return signedGapMs <= static_cast<int32>(windowMs);
-        }
-
-        return false;
-    }
-
-    // A team CC of the group seen landing for durationMs: the enemy stays controlled until the later end
-    void Land(uint64 enemy, uint8 group, uint32 nowMs, uint32 durationMs)
-    {
-        if (!enemy)
-            return;
-
-        Slot& slot = Find(enemy, nowMs);
-        uint32 const endMs = nowMs + durationMs;
-        if (static_cast<int32>(slot.EndMs - nowMs) <= 0 || static_cast<int32>(endMs - slot.EndMs) > 0)
-        {
-            slot.EndMs = endMs;
-            slot.Group = group;
-        }
-    }
-
-    // A team CC seen ending early (damage, dispel, trinket): the control ends now, or with the team's other CC still
-    // up for otherLeftMs
-    void Ended(uint64 enemy, uint32 nowMs, uint32 otherLeftMs)
-    {
-        uint32 const endMs = nowMs + otherLeftMs;
-        for (Slot& slot : Slots)
-        {
-            if (slot.Guid == enemy && enemy && static_cast<int32>(slot.EndMs - endMs) > 0)
-                slot.EndMs = endMs;
-        }
-    }
-
-    void Clear() { Slots = {}; }
-
-private:
-    struct Slot
-    {
-        uint64 Guid = 0;  // 0 = free
-        uint32 SeenMs = 0;
-        uint32 EndMs = 0;
-        uint8 Group = 0;  // the DR group of the CC that ends last
-    };
-
-    Slot& Find(uint64 enemy, uint32 nowMs)
-    {
-        Slot* target = &Slots[0];
-        for (Slot& slot : Slots)
-        {
-            if (slot.Guid == enemy)
-            {
-                target = &slot;
-                break;
-            }
-
-            if (!slot.Guid || (target->Guid &&
-                               static_cast<uint32>(nowMs - slot.SeenMs) > static_cast<uint32>(nowMs - target->SeenMs)))
-                target = &slot;
-        }
-
-        if (target->Guid != enemy)
-        {
-            *target = Slot{};
-            target->Guid = enemy;
-        }
-
-        target->SeenMs = nowMs;
-        return *target;
-    }
-
-    std::array<Slot, CC_MEMORY_ENEMIES> Slots{};
-};
 
 constexpr uint16 CC_OPPONENT_MAX_EVENTS = 1000;  // events counted per enemy and match (the mean's sum stays in range)
 constexpr uint32 CC_OPPONENT_MAX_MS = 60000;     // a dispel delay is counted up to this
@@ -879,16 +688,6 @@ public:
     {
         Slot const* const slot = Find(matchKey, enemy);
         return slot && slot->Trinkets ? slot->LastTrinketMs + CC_OPPONENT_TRINKET_COOLDOWN_MS : 0;
-    }
-
-    // The mean delay of the enemy's dispels of the team's CC this match, 0 below minEvents of them (at least one)
-    uint32 DispelMeanMs(uint32 matchKey, uint64 enemy, uint32 minEvents) const
-    {
-        Slot const* const slot = Find(matchKey, enemy);
-        if (!slot || !slot->Dispels || slot->Dispels < minEvents)
-            return 0;
-
-        return slot->DispelSumMs / slot->Dispels;
     }
 
     Slot const* Find(uint32 matchKey, uint64 enemy) const

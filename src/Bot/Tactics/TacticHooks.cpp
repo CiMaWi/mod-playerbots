@@ -21,16 +21,6 @@
 #include "SpellMgr.h"
 #include "Timer.h"
 
-bool TacticHooks::ChainsThroughCyclone(BotTactics const& tactics, Unit const* target, SpellInfo const* spellInfo,
-                                       uint32 spellId)
-{
-    // G4c-d: the team cc chain onto the team's own cyclone, timed to land after its end (CcLandsInImmunity), unless an
-    // immunity besides the cyclone's blocks it (the state is read only here, never made)
-    CcBotState const& cc = *tactics.ccState;
-    return cc.ChainImmuneEndMs && cc.PickRow != CC_NO_ROW && cc.PickTarget == target->GetGUID() &&
-           cc.KnownSpell[cc.PickRow] == spellId && !CcImmuneBesidesCyclone(target, spellInfo);
-}
-
 uint32 TacticHooks::ControlMoment(BotTactics const& tactics, uint32 nowMs)
 {
     CcBotState const& cc = *tactics.ccState;
@@ -40,14 +30,6 @@ uint32 TacticHooks::ControlMoment(BotTactics const& tactics, uint32 nowMs)
         if (static_cast<int32>(momentMs - nowMs) > 0)
             next = std::min(next, momentMs - nowMs);
     };
-    if (cc.ChainGuardUntilMs)
-        at(cc.ChainDueAtMs);
-    // The pick goes out when its cast lands after the end
-    if (cc.ChainImmuneEndMs && cc.PickRow != CC_NO_ROW)
-    {
-        SpellInfo const* const info = sSpellMgr->GetSpellInfo(cc.KnownSpell[cc.PickRow]);
-        at(cc.ChainImmuneEndMs - (info ? static_cast<uint32>(info->CalcCastTime(tactics.bot)) : 0));
-    }
     if (cc.ReadySinceMs && cc.Params.HoldMs)
         at(cc.ReadySinceMs + cc.Params.HoldMs);
     if (cc.FailedMask)

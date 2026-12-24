@@ -104,65 +104,6 @@ void CcForEachObserver(Unit* unit, Player* caster, Fn const& fn)
                      });
 }
 
-// G4c: a loss-of-control CC of the team landing on the enemy. The caster's gap to the team's previous one on it (that
-// one still up or ended within CC_CHAIN_WINDOW_MS) is counted while the harness counts and traced for the spread
-// (Logger.playerbots=6): as a chain only for the landing of the caster's own team cc cast that it picked as a chain
-// (G4c-d F2), else as a re-CC (a freed target CC'd again, a rotation, racial or pet stun); then every team bot's
-// clock takes the new end.
-void CcNoteChainLanding(Unit* unit, Player* caster, Aura const* aura, uint8 group, uint32 nowMs, uint32 durationMs)
-{
-    uint64 const enemy = unit->GetGUID().GetRawValue();
-    PlayerbotAI* const casterAI = GET_PLAYERBOT_AI(caster);
-    if (casterAI && casterAI->TacticEnabledHere(TacticId::Cc))
-    {
-        CcBotState& state = casterAI->GetTactics().GetCcState();
-        bool const own = state.CastAuraSpell && state.CastAuraSpell == aura->GetId() &&
-                         getMSTimeDiff(state.CastAtMs, nowMs) <= CC_CHAIN_LANDING_MS;
-        bool const planned = own && state.CastWasChain;
-        bool const busy = planned && state.CastWasBusy;
-        if (own)
-            state.CastAuraSpell = 0;
-
-        int32 signedGapMs = 0;
-        uint8 previousGroup = 0;
-        if (state.Chain.Gap(enemy, nowMs, CC_CHAIN_WINDOW_MS, signedGapMs, previousGroup))
-        {
-            uint32 const gapMs = static_cast<uint32>(signedGapMs < 0 ? -signedGapMs : signedGapMs);
-            if (planned)
-            {
-                ++state.ChainsLanded;
-                state.LastChainGapMs = signedGapMs;
-                casterAI->CountTactic(TacticCounter::ChainGapMs, gapMs);
-                casterAI->CountTactic(TacticCounter::Chains);
-                if (signedGapMs < 0)
-                    casterAI->CountTactic(TacticCounter::ChainEarlyMs, gapMs);
-
-                if (busy)
-                    casterAI->CountTactic(TacticCounter::ChainBusy);
-            }
-            else
-            {
-                ++state.ReCcsLanded;
-                casterAI->CountTactic(TacticCounter::ReCcGapMs, gapMs);
-                casterAI->CountTactic(TacticCounter::ReCcs);
-            }
-
-            LOG_TRACE(
-                "playerbots",
-                "CC {}: {} (skill {}, lead {} ms) {} ({}) on {} after {}, gap {} ms, lasts {} ms, at {} ms, react "
-                "{} ms, busy {}",
-                planned ? "chain" : "re-cc", caster->GetName(), casterAI->GetPvpSkill(),
-                Tune::Value(casterAI, Tune::Key::CcLead, state.Params.ChainLeadMs), aura->GetSpellInfo()->SpellName[0],
-                PVPTEST_DR_GROUP_NAMES[group % PVPTEST_DR_GROUP_COUNT], unit->GetName(),
-                PVPTEST_DR_GROUP_NAMES[previousGroup % PVPTEST_DR_GROUP_COUNT], signedGapMs, durationMs, nowMs,
-                state.ChainReactMs, busy ? "yes" : "no");
-        }
-    }
-
-    CcForEachTeamBot(unit, caster,
-                     [&](Player* /*member*/, CcBotState& state) { state.Chain.Land(enemy, group, nowMs, durationMs); });
-}
-
 // tactics.ccHeldMs (G4c, the CC uptime): how long the caster's loss of control held on an enemy player, whatever
 // ended it (the aura's DR'd and capped duration less what was left)
 void CcCountHeld(Unit const* unit, Player* caster, Aura const* aura)
@@ -509,13 +450,10 @@ public:
                                                    static_cast<uint32>(durationMs), state.Params.DrMissPct,
                                                    member->GetGUID().GetCounter());
                           });
-        if (CcGroupLosesControl(static_cast<uint8>(group)))
-            CcNoteChainLanding(unit, caster, aura, static_cast<uint8>(group), nowMs, static_cast<uint32>(durationMs));
     }
 
     // Removed before its end (damage, dispel, trinket, death): the reset counts from now, or from the end of another
-    // aura of the group still on the unit; the team's control ends now, or with its other loss-of-control CC there;
-    // a dispel or a trinket goes into the opponent memory (G4c-b)
+    // aura of the group still on the unit; a dispel or a trinket goes into the opponent memory (G4c-b)
     void OnAuraRemove(Unit* unit, AuraApplication* aurApp, AuraRemoveMode mode) override
     {
         Aura const* const aura = aurApp->GetBase();
@@ -542,31 +480,20 @@ public:
             return;
 
         uint32 otherLeftMs = 0;
-        uint32 teamControlLeftMs = 0;
         for (auto const& [spellId, application] : unit->GetAppliedAuras())
         {
             Aura const* const other = application->GetBase();
             if (other == aura)
                 continue;
 
-            DiminishingGroup const otherGroup = CcAuraGroup(other);
-            uint32 const leftMs = static_cast<uint32>(std::max<int32>(other->GetDuration(), 0));
-            if (otherGroup == group)
-                otherLeftMs = std::max(otherLeftMs, leftMs);
-
-            if (control && leftMs > teamControlLeftMs && CcGroupLosesControl(static_cast<uint8>(otherGroup)) &&
-                CcTeamCaster(other->GetCaster(), caster))
-                teamControlLeftMs = leftMs;
+            if (CcAuraGroup(other) == group)
+                otherLeftMs = std::max(otherLeftMs, static_cast<uint32>(std::max<int32>(other->GetDuration(), 0)));
         }
 
         uint64 const enemy = unit->GetGUID().GetRawValue();
         uint32 const nowMs = getMSTime();
         CcForEachObserver(unit, caster, [&](Player* /*member*/, CcBotState& state)
                           { state.Memory.Ended(enemy, static_cast<uint8>(group), nowMs, otherLeftMs); });
-        if (control)
-            CcForEachTeamBot(unit, caster, [&](Player* /*member*/, CcBotState& state)
-                             { state.Chain.Ended(enemy, nowMs, teamControlLeftMs); });
-
         if (control && !byDamage && sPlayerbotAIConfig.TacticCc.CcOpponentMemoryEnable && unit->IsPlayer())
             CcNoteOpponentAnswer(unit, caster, aura, mode, nowMs);
     }

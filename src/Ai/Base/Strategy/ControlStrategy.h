@@ -79,9 +79,8 @@ public:
 bool CcOldActionName(std::string_view name, bool crowdControlAction);
 
 // The Cc tactic is active (gate), the bot is not casting, a row is ready, the CC target is alive, not immune and not
-// controlled (a chaining bot, G4c: or held by its team's CC, the chain due), the patient hold and the low-effort stop
-// let it, PickCc has a row and the target is in sight. The answer is cached for CC_READY_REFRESH_MS (CcBotState;
-// shorter when a chain is due sooner), so a tick costs one flag test and a time compare.
+// controlled, the patient hold and the low-effort stop let it, PickCc has a row and the target is in sight. The answer
+// is cached for CC_READY_REFRESH_MS (CcBotState), so a tick costs one flag test and a time compare.
 class CcReadyTrigger : public Trigger
 {
 public:
@@ -100,8 +99,8 @@ struct CcWished
 
 // Read-only: nothing the trigger keeps changes. A target up to `farther` yards beyond the reach counts where no moon
 // names one. `underway`: the bot walks for it already, so neither the patient hold nor a refused cast's wait ends the
-// wish. Rows that need stealth, combo points or a form are left out, and so is a chain. Not cached: the caller asks at
-// most every CC_READY_REFRESH_MS
+// wish. Rows that need stealth, combo points or a form are left out. Not cached: the caller asks at most
+// every CC_READY_REFRESH_MS
 CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway);
 
 // Casts the picked row's highest known rank on the trigger's target (a CrowdControl action of the skill strategy's

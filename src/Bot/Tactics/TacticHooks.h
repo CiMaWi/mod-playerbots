@@ -24,14 +24,6 @@ inline bool BotTactics::AnyOn() const { return AnyTacticOnHere(botAI->GetTacticM
 // What runs with no tactic on (the harness counts, the opponent memory, the traces) is no hook.
 struct TacticHooks
 {
-    // May cast. Tactic cc (every arena's base), owner pvp/control (VC): the team's control goes onto a
-    // target that is still immune, timed to land after the immunity. Test: the state.
-    static bool CastsThroughImmunity(BotTactics const& tactics, Unit const* target, SpellInfo const* spellInfo,
-                                     uint32 spellId)
-    {
-        return tactics.ccState && ChainsThroughCyclone(tactics, target, spellInfo, spellId);
-    }
-
     // Before a cast. Tactic natural (the turn), owner pvp/positioning (VP): the cast waits for the bot's turn. Only
     // after Face held the cast, so there is no test.
     static void NoteTurnWait(BotTactics& tactics, Unit const* target);
@@ -54,8 +46,7 @@ struct TacticHooks
     }
 
     // The scheduler. Tactic cc (every arena's base), owner pvp/control (VC): how long until the next moment the tactic
-    // has set itself (a chain's, the end of the immunity its pick waits for, of its patience, of a failed row's
-    // rest), UINT32_MAX for none. Test: the state.
+    // has set itself (the end of its patience, of a failed row's rest), UINT32_MAX for none. Test: the state.
     static uint32 NextControlMs(BotTactics const& tactics, uint32 nowMs)
     {
         return tactics.ccState ? ControlMoment(tactics, nowMs) : std::numeric_limits<uint32>::max();
@@ -72,8 +63,6 @@ struct TacticHooks
 private:
     static uint32 ControlMoment(BotTactics const& tactics, uint32 nowMs);
     static void ForgetControlAnswers(BotTactics& tactics);
-    static bool ChainsThroughCyclone(BotTactics const& tactics, Unit const* target, SpellInfo const* spellInfo,
-                                     uint32 spellId);
     static void CountTurnWait(PlayerbotAI* botAI, Unit const* target, SpellInfo const* spellInfo);
     static void DecideFakeOn(PlayerbotAI* botAI, Player* bot, uint32 spellId);
 };
