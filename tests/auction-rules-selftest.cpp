@@ -5939,6 +5939,35 @@ void CheckBuyer()
     BuyerShown(kept == 200 && redrawn > 190,
                "demand: the bag and an item without a reference value keep the ceiling, a visit's draw repeats; " +
                    std::to_string(redrawn) + " of 200 bots draw anew at the next visit and for another item");
+    // A path's and a guild order's line carry no draw: neither the ceiling nor the reference value moves with it. The
+    // ceiling of 1200 is far over the first reference value and near the second
+    for (LineOwner const owner : {LineOwner::Path, LineOwner::Order, LineOwner::Use})
+    {
+        BuyLine const own = LineOf(owner, 2589, 1, 1200.0, -1.0, 1.0f, 0);
+        std::uint32_t moved = 0;
+        std::uint32_t under = 0;
+        std::uint32_t unanswered = 0;
+        for (std::uint64_t const reference : {REFERENCE, std::uint64_t{1100}})
+            for (double const factor : {0.8, 1.2})
+            {
+                BuyLine const drawn = DrawnLine(own, factor);
+                unanswered += !AnswersPrice(drawn, reference, factor);
+                for (std::uint64_t bot = 1; bot <= 200; ++bot)
+                {
+                    std::uint64_t const limit = DemandLimit(drawn, reference, factor, bot, VISIT);
+                    moved += limit != DemandLimit(own, reference, 1.0, bot, VISIT);
+                    under += limit < reference;
+                }
+            }
+        std::string const numbers = std::to_string(moved) + " of 800 limits move with the draw, " +
+                                    std::to_string(under) + " fall under the reference value, " +
+                                    std::to_string(unanswered) + " of 4 lines answer no price";
+        if (owner == LineOwner::Use)
+            BuyerShown(moved > 700 && under > 0, "demand control: a use line carries its draw: " + numbers);
+        else
+            BuyerShown(!moved && !under && !unanswered,
+                       "demand: a line of owner " + std::string(OwnerWord(owner)) + " carries no draw: " + numbers);
+    }
     AuctionIndex::OfferLine unbought = StandingLot(62, 1, 0);
     unbought.startBid = 100;
     unbought.endTime = 3600;
