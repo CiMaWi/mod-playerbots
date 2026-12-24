@@ -12,6 +12,7 @@
 #include "Log.h"
 #include "NamedObjectContext.h"
 #include "NaxxSpellIds.h"
+#include "ObjectAccessor.h"
 #include "ObjectGuid.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -26,6 +27,13 @@
 class Aura;
 
 const uint32 NAXX_MAP_ID = 533;
+
+// The helpers keep their boss from tick to tick, and an action's helper from fight to fight. The boss is deleted with its
+// map, so the pointer is compared with what the guid finds before it is read.
+inline bool IsRememberedUnitAlive(Player* bot, Unit* unit, ObjectGuid guid)
+{
+    return ObjectAccessor::GetUnit(*bot, guid) == unit && unit->IsAlive();
+}
 
 template <class BossAiType>
 class GenericBossHelper : public AiObject
@@ -167,6 +175,7 @@ private:
                                  uint32 now);
 
     Unit* _unit = nullptr;
+    ObjectGuid _guid;
     bool _fastPhase = false;
     uint32 _phaseElapsedMs = 0;
 };
@@ -183,11 +192,14 @@ public:
         if (!bot->IsInCombat())
             Reset();
 
-        if (_unit && (!_unit->IsInWorld() || !_unit->IsAlive()))
+        if (_unit && !IsRememberedUnitAlive(bot, _unit, _guid))
             Reset();
 
         if (!_unit)
+        {
             _unit = AI_VALUE2(Unit*, "find target", "kel'thuzad");
+            _guid = _unit ? _unit->GetGUID() : ObjectGuid::Empty;
+        }
 
         return _unit != nullptr;
     }
@@ -212,6 +224,7 @@ private:
     void Reset() { _unit = nullptr; }
 
     Unit* _unit = nullptr;
+    ObjectGuid _guid;
 };
 
 class RazuviousBossHelper : public AiObject
@@ -223,11 +236,14 @@ public:
         if (!bot->IsInCombat())
             Reset();
 
-        if (_unit && (!_unit->IsInWorld() || !_unit->IsAlive()))
+        if (_unit && !IsRememberedUnitAlive(bot, _unit, _guid))
             Reset();
 
         if (!_unit)
+        {
             _unit = AI_VALUE2(Unit*, "find target", "instructor razuvious");
+            _guid = _unit ? _unit->GetGUID() : ObjectGuid::Empty;
+        }
 
         return _unit != nullptr;
     }
@@ -236,6 +252,7 @@ private:
     void Reset() { _unit = nullptr; }
 
     Unit* _unit = nullptr;
+    ObjectGuid _guid;
 };
 
 class SapphironBossHelper : public AiObject
@@ -250,7 +267,7 @@ public:
         if (!bot->IsInCombat())
             Reset();
 
-        if (_unit && (!_unit->IsInWorld() || !_unit->IsAlive()))
+        if (_unit && !IsRememberedUnitAlive(bot, _unit, _guid))
             Reset();
 
         if (!_unit)
@@ -258,6 +275,8 @@ public:
             _unit = AI_VALUE2(Unit*, "find target", "sapphiron");
             if (!_unit)
                 return false;
+
+            _guid = _unit->GetGUID();
         }
         bool now_flying = _unit->IsFlying();
         if (_was_flying && !now_flying)
@@ -355,6 +374,7 @@ private:
 
     const uint32 POSITION_TIME_AFTER_LANDED = 5000;
     Unit* _unit = nullptr;
+    ObjectGuid _guid;
     bool _was_flying = false;
     uint32 _last_land_ms = 0;
 };
@@ -377,7 +397,7 @@ public:
         if (!bot->IsInCombat())
             Reset();
 
-        if (_unit && (!_unit->IsInWorld() || !_unit->IsAlive()))
+        if (_unit && !IsRememberedUnitAlive(bot, _unit, _guid))
             Reset();
 
         if (!_unit)
@@ -385,6 +405,8 @@ public:
             _unit = AI_VALUE2(Unit*, "find target", "gluth");
             if (!_unit)
                 return false;
+
+            _guid = _unit->GetGUID();
         }
         if (_unit->IsInCombat())
         {
@@ -430,6 +452,7 @@ private:
     }
 
     Unit* _unit = nullptr;
+    ObjectGuid _guid;
     uint32 _combat_start_ms = 0;
 };
 
@@ -444,11 +467,14 @@ public:
         if (!bot->IsInCombat())
             Reset();
 
-        if (_unit && (!_unit->IsInWorld() || !_unit->IsAlive()))
+        if (_unit && !IsRememberedUnitAlive(bot, _unit, _guid))
             Reset();
 
         if (!_unit)
+        {
             _unit = AI_VALUE2(Unit*, "find target", "loatheb");
+            _guid = _unit ? _unit->GetGUID() : ObjectGuid::Empty;
+        }
 
         return _unit != nullptr;
     }
@@ -457,6 +483,7 @@ private:
     void Reset() { _unit = nullptr; }
 
     Unit* _unit = nullptr;
+    ObjectGuid _guid;
 };
 
 class FourHorsemenBossHelper : public AiObject
@@ -474,7 +501,7 @@ public:
         else if (_combat_start_ms == 0)
             _combat_start_ms = getMSTime();
 
-        if (_sir && (!_sir->IsInWorld() || !_sir->IsAlive()))
+        if (_sir && !IsRememberedUnitAlive(bot, _sir, _guid))
             Reset();
 
         if (!_sir)
@@ -482,6 +509,8 @@ public:
             _sir = AI_VALUE2(Unit*, "find target", "sir zeliek");
             if (!_sir)
                 return false;
+
+            _guid = _sir->GetGUID();
         }
         _lady = AI_VALUE2(Unit*, "find target", "lady blaumeux");
         return true;
@@ -547,6 +576,7 @@ public:
 
 protected:
     Unit* _sir = nullptr;
+    ObjectGuid _guid;
     Unit* _lady = nullptr;
     uint32 _combat_start_ms = 0;
     int posToGo = 0;
@@ -565,7 +595,7 @@ public:
         if (!bot->IsInCombat())
             Reset();
 
-        if (_unit && (!_unit->IsInWorld() || !_unit->IsAlive()))
+        if (_unit && !IsRememberedUnitAlive(bot, _unit, _guid))
             Reset();
 
         if (!_unit)
@@ -573,6 +603,8 @@ public:
             _unit = AI_VALUE2(Unit*, "find target", "thaddius");
             if (!_unit)
                 return false;
+
+            _guid = _unit->GetGUID();
         }
         feugen = AI_VALUE2(Unit*, "find target", "feugen");
         stalagg = AI_VALUE2(Unit*, "find target", "stalagg");
@@ -627,6 +659,7 @@ protected:
     }
 
     Unit* _unit = nullptr;
+    ObjectGuid _guid;
     Unit* feugen = nullptr;
     Unit* stalagg = nullptr;
 };
