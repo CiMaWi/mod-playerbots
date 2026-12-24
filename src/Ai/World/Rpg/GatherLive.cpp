@@ -879,16 +879,7 @@ void OfferPlaces(Snapshot const& snapshot, SkillPath::Path const* path, PathData
         }
 
     GatherPlaces::Verdict verdict = GatherPlaces::Offer(view.memory, in, today);
-    situation.nodes.clear();
-    for (Goals::GatherNode& node : verdict.nodes)
-    {
-        if (node.zone == snapshot.zone)
-            node.zone = 0;  // a lap where the bot stands
-        // two laps from one stop are one goal: the plan starts the first
-        if (std::none_of(situation.nodes.begin(), situation.nodes.end(),
-                         [&node](Goals::GatherNode const& other) { return other.id == node.id; }))
-            situation.nodes.push_back(std::move(node));
-    }
+    situation.nodes = Goals::SessionLaps(std::move(verdict.nodes), situation.sessionGoal, snapshot.zone);
 }
 
 // Economy EC11 (NR.4): a sick bot's lap where it stands is safe (Goals::SickSafeLap) when it kills nothing and each

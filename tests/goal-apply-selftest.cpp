@@ -4458,8 +4458,64 @@ void CraftTripMemory()
     Check(first && !again && !nothing && !later && other, "craft trips: a too far quest is told once");
 }
 
+// Economy 2 ED8b: a gathering under way keeps its laps after a trip arrives in its zone
+void SessionKeepsLaps()
+{
+    using namespace GoalApply;
+    std::uint16_t const mining = 186;
+    std::uint16_t const herbs = 182;
+    std::uint32_t const own = 1519;
+    auto const lap = [](std::uint32_t id, std::uint16_t skill, std::uint32_t zone)
+    {
+        Goals::GatherNode node;
+        node.id = id;
+        node.skill = skill;
+        node.zone = zone;
+        return node;
+    };
+    // the plan's option of a lap, as AddNodes makes it
+    auto const optionOf = [](Goals::GatherNode const& node)
+    {
+        Goals::Option made;
+        made.kind = Goals::GoalKind::Gather;
+        made.target = node.id;
+        made.gatherLine = node.skill;
+        made.gatherZone = node.zone;
+        return made;
+    };
+    auto const zones = [](std::vector<Goals::GatherNode> const& laps)
+    {
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> out;
+        for (Goals::GatherNode const& node : laps)
+            out.emplace_back(node.id, node.zone);
+        return out;
+    };
+    using Laps = std::vector<std::pair<std::uint32_t, std::uint32_t>>;
+    Goals::SessionGoal const trip{Goals::GoalKind::Gather, 100, mining, own};
+    std::vector<Goals::GatherNode> const verdict{lap(200, mining, 0),   lap(200, mining, own), lap(300, herbs, own),
+                                                 lap(400, mining, 40),  lap(500, mining, 0),   lap(600, mining, own),
+                                                 lap(600, herbs, own)};
+    std::vector<Goals::GatherNode> const kept = Goals::SessionLaps(verdict, trip, own);
+    Check(zones(kept) == Laps{{200, own}, {300, 0}, {400, 40}, {500, 0}, {600, own}} && kept[4].skill == mining,
+          "session laps: the trip's zone and line keep their zone and win over a lap from the same stop");
+
+    BotGoals goals;
+    goals.sessionRun = SessionRun{trip};
+    SessionStart const goes = StartSession(goals, optionOf(kept.front()), 1000);
+    Check(goes.end == SessionEnd::Running && goals.sessionRun && goals.sessionRun->goal.target == 200,
+          "session laps: the session goes on with the next lap of its zone, not ended as replaced");
+
+    Check(zones(Goals::SessionLaps(verdict, std::nullopt, own)) ==
+              Laps{{200, 0}, {300, 0}, {400, 40}, {500, 0}, {600, 0}},
+          "session laps: without a session every lap of the own zone stands where the bot does, one per stop");
+    Goals::SessionGoal const local{Goals::GoalKind::Gather, 100, mining, 0};
+    Check(zones(Goals::SessionLaps(verdict, local, own)) == Laps{{200, 0}, {300, 0}, {400, 40}, {500, 0}, {600, 0}},
+          "session laps: a session where the bot stood has no zone of its own");
+}
+
 int main()
 {
+    SessionKeepsLaps();
     CraftTripMemory();
     QuestingMember();
     NoOptionHome();
