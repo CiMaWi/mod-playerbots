@@ -20,16 +20,6 @@ constexpr uint32 MaxMs = 120000;
 constexpr uint32 MaxPct = 100;
 constexpr uint32 MaxSkill = 100;  // 100: no bot below full ability
 constexpr uint32 MaxSwitch = 1;
-constexpr uint32 MaxMarginYards = 20;
-constexpr uint32 MaxClassMask = UINT32_MAX;       // read whole, then Finish drops the bits of no class
-constexpr uint32 ClassMaskAll = (1u << 11) - 1u;  // the 11 classes, bit class - 1
-
-// G6d-a: a class mask keeps the classes' bits only, as the old read did
-void MaskExemptClasses(CcConfig& out)
-{
-    out.AvoidAoeGuardExemptClasses &= ClassMaskAll;
-    out.AvoidDotGuardExemptClasses &= ClassMaskAll;
-}
 
 constexpr std::array<Row, 8> CcRows = {{
     {"DrAwareFromSkill", &CcConfig::CcDrAwareFromSkill, 0, MaxSkill},
@@ -42,22 +32,15 @@ constexpr std::array<Row, 8> CcRows = {{
     {"OpponentMemoryEnable", &CcConfig::CcOpponentMemoryEnable, 0, MaxSwitch},
 }};
 
-constexpr std::array<Row, 10> AvoidRows = {{
+constexpr std::array<Row, 3> AvoidRows = {{
     {"OwnBreakPctAtSkill1", &CcConfig::AvoidOwnBreakPctAtSkill1, 0, MaxPct},
     {"OwnBreakPctAtSkill99", &CcConfig::AvoidOwnBreakPctAtSkill99, 0, MaxPct},
     {"OwnBreakNeverFromSkill", &CcConfig::AvoidOwnBreakNeverFromSkill, 0, MaxSkill},
-    {"AoeGuardEnable", &CcConfig::AvoidAoeGuardEnable, 0, MaxSwitch},
-    {"AoeGuardMarginYards", &CcConfig::AvoidAoeGuardMarginYards, 0, MaxMarginYards},
-    {"DotGuardEnable", &CcConfig::AvoidDotGuardEnable, 0, MaxSwitch},
-    {"AoeGuardExemptClasses", &CcConfig::AvoidAoeGuardExemptClasses, 0, MaxClassMask},
-    {"DotGuardExemptClasses", &CcConfig::AvoidDotGuardExemptClasses, 0, MaxClassMask},
-    {"PetCallOffEnable", &CcConfig::AvoidPetCallOffEnable, 0, MaxSwitch},
-    {"ExcludeFightEnemies", &CcConfig::AvoidExcludeFightEnemies, 0, MaxSwitch},
 }};
 }  // namespace
 
 ConfigFamily<CcConfig> const CcFamily{"Playerbots.Tactics.Cc.", CcRows};
-ConfigFamily<CcConfig> const AvoidFamily{"Playerbots.Tactics.Avoid.", AvoidRows, &MaskExemptClasses};
+ConfigFamily<CcConfig> const AvoidFamily{"Playerbots.Tactics.Avoid.", AvoidRows};
 
 CcConfig& CcConfigStorage()
 {

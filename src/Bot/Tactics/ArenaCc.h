@@ -451,14 +451,6 @@ private:
     std::array<Enemy, CC_MEMORY_ENEMIES> Enemies{};
 };
 
-// G6d-a: a bot of a class in the mask (1 << (class - 1), Avoid.*GuardExemptClasses) skips that own-break guard. A DoT
-// class (affliction warlock, shadow priest) has its periodic damage on every enemy, so the DoT guard would take its
-// fear away whenever it keeps its team's CC, which a skilled bot does more often than a weak one
-inline bool CcGuardExempt(uint32 classMask, uint8 classId)
-{
-    return classId >= 1 && classId <= 32 && (classMask & (1u << (classId - 1))) != 0;
-}
-
 // One bot's CC numbers, cached once per skill load (G4b). Knowledge gives DR awareness and the memory's misses; Wisdom
 // the target judgement; Focus the own breaks (none from Avoid.OwnBreakNeverFromSkill); Patience the hold. Skill 0 is
 // full ability: every threshold passed, the skill-99 values.
@@ -516,7 +508,7 @@ struct CcPickInput
     bool TargetInCombat = true;
     bool Rooted = false;       // the target is rooted now (visible): no root on top of it
     bool ControlOnly = false;  // the arena moon: only a CC that takes control away (not a root)
-    bool TeamDotOn = false;    // G4c-b DotGuard: the team's periodic damage hits the target (no CC damage breaks)
+    bool TeamDotOn = false;    // only a CC that damage does not break (ControlChoice::Use::Solid)
     std::array<uint8, CC_DR_GROUP_COUNT> Levels{};
     // G4d-c: the self-centred rows (CC_SELF_AOE_ROWS) instant now (Improved Howl of Terror), and the enemies (players
     // and their pets, the target too) within CC_SELF_AOE_COUNT_YARDS of the bot; filled only when such a row is ready
@@ -749,7 +741,7 @@ private:
     uint32 MatchKey = 0;
 };
 
-// G4c-b AoE guard: where a damage spell's area is centred (ArenaCcSpells.h CcResolveSpellArea reads it from the spell
+// Where a damage spell's area is centred (ArenaCcSpells.h CcResolveSpellArea reads it from the spell
 // store) and how far it reaches
 enum class CcAreaCentre : uint8
 {
@@ -765,26 +757,6 @@ struct CcSpellArea
     CcAreaCentre Centre = CcAreaCentre::None;
     float RadiusYards = 0.0f;
 };
-
-// Whether a held enemy is in the area: its distance from the caster and from the spell's target, and whether it is in
-// front of the caster (a cone); marginYards for its movement and size
-inline bool CcAreaCovers(CcSpellArea const& area, float marginYards, float fromCasterYards, float fromTargetYards,
-                         bool inFront)
-{
-    float const reach = area.RadiusYards + marginYards;
-    switch (area.Centre)
-    {
-        case CcAreaCentre::Caster:
-            return fromCasterYards <= reach;
-        case CcAreaCentre::Cone:
-            return inFront && fromCasterYards <= reach;
-        case CcAreaCentre::Target:
-        case CcAreaCentre::Chain:
-            return fromTargetYards <= reach;
-        default:
-            return false;
-    }
-}
 
 // The rolls of the shares, one answer per bot and CC_BREAK_WINDOW_MS: the CC goes on whoever is near instead of the CC
 // target; the bot's damage breaks its team's CC

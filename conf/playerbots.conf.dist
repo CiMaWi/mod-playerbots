@@ -2423,22 +2423,6 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # With OpponentMemoryEnable = 1 (G4c-b) a bot remembers per enemy the dispels and trinkets it saw this match.
 # Playerbots.Tactics.Cc.OpponentMemoryEnable = 0
 #
-# OwnCc's own-break guards (G4c-b; 1 = on, 0 = G4b's behaviour): AoeGuardEnable mutes an area, cone or chain spell
-# whose reach (its radius + AoeGuardMarginYards) covers an enemy the bot keeps out; DotGuardEnable casts no CC that
-# damage breaks on a target the team's periodic damage hits; PetCallOffEnable calls the bot's pet off a kept-out
-# enemy; ExcludeFightEnemies also keeps out the team's CC'd enemies of "fight enemies" (not only the bot's attackers,
-# its target and the skull). AoeGuardExemptClasses and DotGuardExemptClasses (G6d-a) are class masks (the sum of
-# 1 << (class - 1): warrior 1, paladin 2, hunter 4, rogue 8, priest 16, death knight 32, shaman 64, mage 128,
-# warlock 256, druid 1024) whose bots skip that guard, e.g. 272 (priest and warlock): their periodic damage is on every
-# enemy, so the DoT guard takes their fear away whenever they keep their team's CC; 0 = every bot keeps the guard.
-# Playerbots.Tactics.Avoid.AoeGuardEnable = 0
-# Playerbots.Tactics.Avoid.AoeGuardExemptClasses = 0
-# Playerbots.Tactics.Avoid.DotGuardEnable = 0
-# Playerbots.Tactics.Avoid.DotGuardExemptClasses = 0
-# Playerbots.Tactics.Avoid.PetCallOffEnable = 0
-# Playerbots.Tactics.Avoid.ExcludeFightEnemies = 0
-# (Ranges: the switches 0-1; larger values are capped. A class mask keeps bits 0-10, other bits are dropped.)
-#
 # Fake casts (G5e; the tactic in the bot's mask, scope Arena,Battleground,World); the numbers are config table
 # rows, documented at FakeConfig.
 

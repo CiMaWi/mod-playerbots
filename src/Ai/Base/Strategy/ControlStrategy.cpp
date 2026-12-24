@@ -440,130 +440,6 @@ uint8 CcEnemiesNear(PlayerbotAI* botAI, Player* bot, float yards)
     return count;
 }
 
-// A cone's arc for the AoE guard: wider than the spells' (the guard errs on the side of not casting)
-constexpr float CcGuardConeArc = static_cast<float>(M_PI);
-constexpr uint32 CC_AREA_RETRY_MS = 10000;  // a cast action whose spell the bot does not know: asked again after this
-
-// The spell id of a cast action (0: no cast action, or a spell the bot does not know yet)
-uint32 CcActionSpellId(PlayerbotAI* botAI, Action* action, bool& castAction)
-{
-    CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(action);
-    castAction = cast != nullptr;
-    return cast ? botAI->GetAiObjectContext()->GetValue<uint32>("spell id", cast->getSpell())->Get() : 0;
-}
-
-// G4c-b AoE guard (Avoid.AoeGuardEnable): mutes a spell action whose damage area (CcResolveSpellArea: around the bot,
-// at the action's target, a cone or a chain; its radius + Avoid.AoeGuardMarginYards) covers an enemy the bot keeps out
-// (the OwnCc list: the skill model and the own-break window apply). The area is resolved once per action, and only
-// while the list holds an enemy (G4c-d); an action without one ends at that lookup. In "pvp cc", so the engine asks it
-// before "skill" (no reaction for a muted action); added with its switch only (G4c-d).
-class OwnCcAoeGuardMultiplier : public Multiplier
-{
-public:
-    OwnCcAoeGuardMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, "own cc aoe guard") {}
-
-    float GetValue(Action* action) override
-    {
-        CcConfig const& config = sPlayerbotAIConfig.TacticCc;
-        if (!config.AvoidAoeGuardEnable || action == nullptr)
-            return 1.0f;
-
-        std::vector<ObjectGuid> const& held = CcOwnExclusions(botAI);
-        if (held.empty())
-            return 1.0f;
-
-        CcSpellArea const* const area = AreaOf(action);
-        if (!area || area->Centre == CcAreaCentre::None)
-            return 1.0f;
-
-        Player* const bot = botAI->GetBot();
-        Unit* const target = action->GetTarget();
-        Unit const* const centre = target && target->IsInMap(bot) ? target : bot;
-        float const marginYards = static_cast<float>(config.AvoidAoeGuardMarginYards);
-        for (ObjectGuid const& guid : held)
-        {
-            Unit* const unit = botAI->GetUnit(guid);
-            if (!unit || !unit->IsInMap(bot))
-                continue;
-
-            if (CcAreaCovers(*area, marginYards, bot->GetDistance(unit), centre->GetDistance(unit),
-                             bot->HasInArc(CcGuardConeArc, unit)))
-                return 0.0f;
-        }
-
-        return 1.0f;
-    }
-
-private:
-    // The action's spell (a cast action) and its area in the spell store; nullptr while the bot does not know the
-    // spell (asked again CC_AREA_RETRY_MS later, a rank learned later; G4c-b review NOTE 2: no lookup per evaluation)
-    CcSpellArea const* AreaOf(Action* action)
-    {
-        auto const it = areas.find(action);
-        if (it != areas.end())
-            return &it->second;
-
-        uint32 const nowMs = getMSTime();
-        auto const unknown = unknownSinceMs.find(action);
-        if (unknown != unknownSinceMs.end() && getMSTimeDiff(unknown->second, nowMs) < CC_AREA_RETRY_MS)
-            return nullptr;
-
-        bool castAction = false;
-        uint32 const spellId = CcActionSpellId(botAI, action, castAction);
-        if (!castAction)
-            return &areas.emplace(action, CcSpellArea{}).first->second;
-
-        if (!spellId)
-        {
-            unknownSinceMs[action] = nowMs;
-            return nullptr;
-        }
-
-        unknownSinceMs.erase(action);
-        return &areas.emplace(action, CcResolveSpellArea(sSpellMgr->GetSpellInfo(spellId))).first->second;
-    }
-
-    // Per bot: the actions of a bot's context live as long as the bot, so the pointer is a stable key
-    std::unordered_map<Action*, CcSpellArea> areas;
-    std::unordered_map<Action*, uint32> unknownSinceMs;  // the lookup that found no spell id
-};
-
-// G4c-b pet call-off (Avoid.PetCallOffEnable): the bot's pets and guardians stop attacking, and stop a cast at, an
-// enemy the bot keeps out (at the list's refresh, on the bot's own update)
-void CcCallOffPets(PlayerbotAI* botAI, CcBotState& state)
-{
-    auto const held = [&](ObjectGuid const& guid)
-    {
-        return !guid.IsEmpty() && std::find(state.Excluded.begin(), state.Excluded.end(), guid) != state.Excluded.end();
-    };
-    Player* const bot = botAI->GetBot();
-    for (Unit* const controlled : bot->m_Controlled)
-    {
-        if (!controlled || !controlled->IsInMap(bot))
-            continue;
-
-        bool calledOff = false;
-        Unit* const victim = controlled->GetVictim();
-        if (victim && held(victim->GetGUID()))
-        {
-            controlled->AttackStop();
-            calledOff = true;
-        }
-
-        Spell const* const spell = controlled->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-        if (spell && held(spell->m_targets.GetUnitTargetGUID()))
-        {
-            controlled->InterruptSpell(CURRENT_GENERIC_SPELL);
-            calledOff = true;
-        }
-
-        if (calledOff)
-        {
-            ++state.PetCallOffs;
-            botAI->GetAiObjectContext()->GetValue<PetRules::SentOrder>("pet attack order")->Reset();
-        }
-    }
-}
 }  // namespace
 
 bool CcTacticActs(PlayerbotAI* botAI) { return botAI->TacticEnabledHere(TacticId::Cc) && CcKnownAtSkill(botAI); }
@@ -601,12 +477,6 @@ bool TacticCcMultiplier::IsOldCcAction(Action* action)
 void PvpCcStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
 {
     multipliers.push_back(new TacticCcMultiplier(botAI));
-    // G4c-d: the guard only with its switch (G4c-c review C2: the AoE guard cost as much as tactic cc); a switch
-    // turned on later reaches a bot when its engine is built again; G6d-a: a class of Avoid.AoeGuardExemptClasses has
-    // no AoE guard
-    CcConfig const& config = sPlayerbotAIConfig.TacticCc;
-    if (config.AvoidAoeGuardEnable && !CcGuardExempt(config.AvoidAoeGuardExemptClasses, botAI->GetBot()->getClass()))
-        multipliers.push_back(new OwnCcAoeGuardMultiplier(botAI));
 }
 
 void TacticCcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
@@ -643,10 +513,7 @@ std::vector<ObjectGuid> const& CcOwnExclusions(PlayerbotAI* botAI)
     if (breaksOwn)
         return state.Excluded;
 
-    // What the bot fights: its attackers, its target and the skull (what the target picks read); G4c-b: with
-    // Avoid.ExcludeFightEnemies every enemy of "fight enemies" (G4b-b review NOTE 7: a battleground's CC'd enemy that
-    // is none of these), with Avoid.PetCallOffEnable its pets' victims
-    CcConfig const& config = sPlayerbotAIConfig.TacticCc;
+    // What the bot fights: its attackers, its target and the skull (what the target picks read)
     AiObjectContext* const context = botAI->GetAiObjectContext();
     Unit* const current = context->GetValue<Unit*>("current target")->Get();
     Group* const group = bot->GetGroup();
@@ -670,23 +537,6 @@ std::vector<ObjectGuid> const& CcOwnExclusions(PlayerbotAI* botAI)
 
     consider(current ? current->GetGUID() : ObjectGuid::Empty);
     consider(group ? group->GetTargetIcon(FOCUS_ICON_SKULL) : ObjectGuid::Empty);
-    if (config.AvoidExcludeFightEnemies)
-    {
-        for (ObjectGuid const& guid : context->GetValue<GuidVector>("fight enemies")->Get())
-            consider(guid);
-    }
-
-    if (config.AvoidPetCallOffEnable)
-    {
-        for (Unit* const controlled : bot->m_Controlled)
-        {
-            Unit* const victim = controlled ? controlled->GetVictim() : nullptr;
-            consider(victim ? victim->GetGUID() : ObjectGuid::Empty);
-        }
-
-        CcCallOffPets(botAI, state);
-    }
-
     return state.Excluded;
 }
 
@@ -770,7 +620,6 @@ bool CcReadyTrigger::IsActive()
     if (ready && CcCastStopped(botAI, bot))
         ready = CcInstantRows(bot, state, ready);
     state.ReadyMask = ready;
-    CcConfig const& config = sPlayerbotAIConfig.TacticCc;
     CcParams const& params = state.Params;
     CcTargetPick pick;
     if (ready && !CcMoonTarget(botAI, bot, pick))
@@ -818,12 +667,7 @@ bool CcReadyTrigger::IsActive()
 
     CcPickInput input = CcInputFor(bot, state, params, target, ready, nowMs);
     input.ControlOnly = onMoon && target == ccTarget;
-    // G4c-b DotGuard: no CC that damage breaks on a target the team's periodic damage hits (a bot that keeps its
-    // team's CC); G6d-a: not for a class of Avoid.DotGuardExemptClasses
-    input.TeamDotOn =
-        pick.use == ControlChoice::Use::Solid ||
-        (config.AvoidDotGuardEnable && !CcGuardExempt(config.AvoidDotGuardExemptClasses, bot->getClass()) &&
-         botAI->TacticEnabledHere(TacticId::OwnCc) && !CcBreaksOwnNow(botAI, state, nowMs) && CcTeamDotOn(target, bot));
+    input.TeamDotOn = pick.use == ControlChoice::Use::Solid;
 
     // G4d-c: a ready self-centred row (howl of terror) goes before its group's other rows when it is instant now or
     // reaches a second enemy (PickCc); asked only while one is ready
@@ -914,7 +758,6 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
     if (!ready)
         return {};
 
-    CcConfig const& config = sPlayerbotAIConfig.TacticCc;
     Unit* const current = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
     bool const killWindow =
         current && current != target && current->IsAlive() && current->GetHealthPct() <= CC_KILL_WINDOW_PCT;
@@ -924,10 +767,7 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
 
     CcPickInput input = CcInputFor(bot, state, params, target, ready, nowMs);
     input.ControlOnly = pick.onMoon;
-    input.TeamDotOn =
-        pick.use == ControlChoice::Use::Solid ||
-        (config.AvoidDotGuardEnable && !CcGuardExempt(config.AvoidDotGuardExemptClasses, bot->getClass()) &&
-         botAI->TacticEnabledHere(TacticId::OwnCc) && !CcBreaksOwnNow(botAI, state, nowMs) && CcTeamDotOn(target, bot));
+    input.TeamDotOn = pick.use == ControlChoice::Use::Solid;
 
     // A row that reaches the target already is the one the trigger would pick
     int8 row = PickCc(input, state.Spells, params);

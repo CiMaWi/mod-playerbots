@@ -1029,7 +1029,7 @@ void RunCcSelftest(ChatHandler* handler)
               Acore::StringFormat("loss-of-control groups and row kinds differ: {}", mismatches));
     }
 
-    // 23. G4c-b DotGuard: with the team's periodic damage on the target no CC that damage breaks (polymorph), a stun
+    // 23. Only what damage does not break asked for (Use::Solid): no CC that damage breaks (polymorph), a stun
     // still goes; G4c-a review NOTE 1: ControlOnly takes no root
     {
         constexpr int8 Hammer = CcOptionIndex("hammer of justice");
@@ -1086,8 +1086,8 @@ void RunCcSelftest(ChatHandler* handler)
                                   trinketSeen, otherMatch, next));
     }
 
-    // 26. G4c-b AoE guard: the areas read from the spell store (around the caster, at the target, a cone, a chain;
-    // none for a single target or a DoT) and the cover test with the margin
+    // 26. The areas read from the spell store (around the caster, at the target, a cone, a chain; none for a single
+    // target or a DoT)
     {
         struct AreaCase
         {
@@ -1120,17 +1120,8 @@ void RunCcSelftest(ChatHandler* handler)
                     Acore::StringFormat("{}{} {:.1f} yd", radii.empty() ? "" : ", ", area.SpellId, found.RadiusYards);
         }
 
-        check(wrong.empty(), "aoe guard areas: " + wrong);
-        CcSpellArea const nova{CcAreaCentre::Caster, 10.0f};
-        CcSpellArea const cone{CcAreaCentre::Cone, 10.0f};
-        CcSpellArea const blizzard{CcAreaCentre::Target, 8.0f};
-        bool const covers =
-            CcAreaCovers(nova, 2.0f, 11.5f, 30.0f, false) && !CcAreaCovers(nova, 2.0f, 12.5f, 0.0f, true) &&
-            CcAreaCovers(cone, 2.0f, 5.0f, 30.0f, true) && !CcAreaCovers(cone, 2.0f, 5.0f, 30.0f, false) &&
-            CcAreaCovers(blizzard, 2.0f, 40.0f, 9.5f, false) && !CcAreaCovers(blizzard, 2.0f, 1.0f, 10.5f, true) &&
-            !CcAreaCovers(CcSpellArea{}, 2.0f, 0.0f, 0.0f, true);
-        check(covers, "aoe guard cover test");
-        handler->PSendSysMessage("TACTICS selftest cc: aoe guard radii [{}]", radii);
+        check(wrong.empty(), "spell areas: " + wrong);
+        handler->PSendSysMessage("TACTICS selftest cc: spell area radii [{}]", radii);
     }
 
     // 9. G5a: the aura -> kind table and the opponent memory's trinket uses
@@ -1622,18 +1613,14 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
             static_cast<uint32>(cc.Memory.Level(cc.PickTarget.GetRawValue(), pickGroup, nowMs)),
             static_cast<uint32>(pickUnit->GetDiminishing(static_cast<DiminishingGroup>(pickGroup))));
     }
-    // G4c-b: the own-break guards and the opponent memory of the CC target (this match)
+    // G4c-b: the opponent memory of the CC target (this match)
     CcConfig const& ccConfig = sPlayerbotAIConfig.TacticCc;
     CcOpponentMemory::Slot const* const seen =
         cc.CcTarget.IsEmpty() ? nullptr
                               : cc.Opponents.Find(botAI->GetBot()->GetInstanceId(), cc.CcTarget.GetRawValue());
-    handler->PSendSysMessage(
-        "  cc guards: aoe {} (exempt classes {}), dot {} (exempt classes {}), pet call-off {} ({} called off), fight "
-        "enemies {}; opponent memory {}: cc target dispels {} (mean {} ms), trinkets {}",
-        onOff(ccConfig.AvoidAoeGuardEnable), ccConfig.AvoidAoeGuardExemptClasses, onOff(ccConfig.AvoidDotGuardEnable),
-        ccConfig.AvoidDotGuardExemptClasses, onOff(ccConfig.AvoidPetCallOffEnable), cc.PetCallOffs,
-        onOff(ccConfig.AvoidExcludeFightEnemies), onOff(ccConfig.CcOpponentMemoryEnable), seen ? seen->Dispels : 0,
-        seen && seen->Dispels ? seen->DispelSumMs / seen->Dispels : 0, seen ? seen->Trinkets : 0);
+    handler->PSendSysMessage("  opponent memory {}: cc target dispels {} (mean {} ms), trinkets {}",
+                             onOff(ccConfig.CcOpponentMemoryEnable), seen ? seen->Dispels : 0,
+                             seen && seen->Dispels ? seen->DispelSumMs / seen->Dispels : 0, seen ? seen->Trinkets : 0);
     // G5a: the PvP trinket
     bool wornTrinket = false;
     for (uint8 const slot : {EQUIPMENT_SLOT_TRINKET1, EQUIPMENT_SLOT_TRINKET2})

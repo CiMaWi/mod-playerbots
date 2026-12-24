@@ -39,15 +39,6 @@ struct CcConfig
     uint32 AvoidOwnBreakPctAtSkill1 = 60;  // the bot's damage breaks its team's CC (Focus)
     uint32 AvoidOwnBreakPctAtSkill99 = 5;
     uint32 AvoidOwnBreakNeverFromSkill = 65;  // Focus: from it a bot never breaks its team's CC (G4b)
-    // G4c-b own-break guards of OwnCc (1 = on; 0 = G4b-b's behaviour)
-    uint32 AvoidAoeGuardEnable = 0;       // no area, cone or chain spell whose reach covers a held enemy
-    uint32 AvoidAoeGuardMarginYards = 2;  // added to the spell's radius (the enemy's movement and size)
-    uint32 AvoidDotGuardEnable = 0;       // no damage-breakable CC on a target the team's periodic damage hits
-    // G6d-a: the classes (a class mask, 1 << (class - 1)) whose bots skip a guard (0: every bot keeps it)
-    uint32 AvoidAoeGuardExemptClasses = 0;
-    uint32 AvoidDotGuardExemptClasses = 0;
-    uint32 AvoidPetCallOffEnable = 0;     // the bot's pet stops attacking a held enemy
-    uint32 AvoidExcludeFightEnemies = 0;  // the held enemies of "fight enemies" are kept out too (review NOTE 7)
 };
 
 extern ConfigFamily<CcConfig> const CcFamily;

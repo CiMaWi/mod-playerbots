@@ -517,7 +517,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(RetiredInterruptFamily, 41, "Interrupt, retired");
         visit(RetiredFocusTargetFamily, 8, "FocusTarget, retired");
         visit(CcFamily, 8, "Cc");
-        visit(AvoidFamily, 10, "Avoid");
+        visit(AvoidFamily, 3, "Avoid");
         visit(FakeFamily, 20, "Fake");
         for (uint32 index = 0; index < TACTIC_COUNT; ++index)
             visit(TacticSettingsFamily(index), 5, TACTIC_DEFINITIONS[index].ConfigName);
@@ -587,12 +587,6 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
             Check(found.empty() && family.Rows.size() == rows,
                   std::string(name) + ": rows, defaults and conf.dist agree");
         });
-    CcConfig masked;
-    masked.AvoidAoeGuardExemptClasses = 0xFFFFFFFFu;
-    masked.AvoidDotGuardExemptClasses = 272;
-    AvoidFamily.Finish(masked);
-    Check(masked.AvoidAoeGuardExemptClasses == 0x7FFu && masked.AvoidDotGuardExemptClasses == 272,
-          "Avoid: the class masks keep bits 0-10 (the 11 classes), as the old read did");
     Check(dist.count("Playerbots.Population.Persistent") == 0,
           "retired: Playerbots.Population.Persistent has no dist line");
     for (char const* key :

@@ -149,7 +149,7 @@ inline Aura const* CcTeamBreakableAura(Unit const* unit, Player const* bot)
     return CcTeamBreakableAuras(unit, bot, auras, 1) ? auras[0] : nullptr;
 }
 
-// G4c-b DotGuard: the team's periodic damage (a DoT, a ground effect's ticks) is on the unit, as a player sees its
+// The team's periodic damage (a DoT, a ground effect's ticks) is on the unit, as a player sees its
 // debuffs; once per cc ready refresh, only on the target
 inline bool CcTeamDotOn(Unit const* unit, Player const* bot)
 {

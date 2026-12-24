@@ -68,7 +68,6 @@ struct CcBotState
     // G4c-b: what the bot saw of each enemy's dispels and trinkets of the team's CC this match (the aura hooks of the
     // team's bots on the map, Cc.OpponentMemoryEnable); the pets and guardians called off a kept-out enemy
     CcOpponentMemory Opponents;
-    uint32 PetCallOffs = 0;
     // CF.340, while the harness counts: the bot's last dispel at a party member, whoever decided it (cc.partnerDispel),
     // and the age of its worst CC at its last break cast (breakMs)
     ObjectGuid CountedDispelTarget;
