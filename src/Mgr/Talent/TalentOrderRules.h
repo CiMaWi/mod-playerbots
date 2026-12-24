@@ -16,8 +16,9 @@
 // The order in which a bot below the cap learns its premade link (class matchups VM29): buttons first. The link read
 // row by row fills every passive on the way, so Mortal Strike came at 49 instead of 40. Here each talent that teaches
 // a button is learned as soon as its row can open, the main tree's from the top row down, with only the filler the row
-// asks for; the rest of the link follows in its own order. The end is the same link. Pure: PlayerbotAIConfig reads the
-// talents, tests/talent-link-selftest.cpp proves the order over every premade link
+// asks for; the rest of the link follows in its own order. A talent that decides how the bot plays comes with them. The
+// end is the same link. Pure: PlayerbotAIConfig reads the talents, tests/talent-link-selftest.cpp proves the order over
+// every premade link
 namespace TalentOrderRules
 {
 struct Talent
@@ -42,6 +43,12 @@ struct Step
 };
 
 constexpr std::uint32_t POINTS_PER_ROW = 5;
+
+// Thick Hide, passive: at its last rank a feral druid plays the bear, without it the cat (druid::PlaysCat). Late, a
+// young bear would fight as a cat until then
+constexpr std::uint32_t TALENT_THICK_HIDE = 794;
+
+constexpr bool DecidesTheRole(Talent const& talent) { return talent.id == TALENT_THICK_HIDE; }
 
 constexpr bool RowOpen(std::uint32_t pointsInTab, std::uint32_t row) { return pointsInTab >= POINTS_PER_ROW * row; }
 
@@ -106,7 +113,8 @@ inline std::vector<Step> ButtonsFirst(std::vector<Talent> const& link)
         return {};
     std::uint32_t const main = link.front().tab;
     std::vector<Talent> buttons;
-    std::copy_if(link.begin(), link.end(), std::back_inserter(buttons), [](Talent const& one) { return one.button; });
+    std::copy_if(link.begin(), link.end(), std::back_inserter(buttons),
+                 [](Talent const& one) { return one.button || DecidesTheRole(one); });
     std::stable_sort(buttons.begin(), buttons.end(),
                      [main](Talent const& one, Talent const& other)
                      {
@@ -116,7 +124,7 @@ inline std::vector<Step> ButtonsFirst(std::vector<Talent> const& link)
                      });
     Detail::Buyer buyer(link);
     for (Talent const& talent : buttons)
-        buyer.Reach(talent, 1);
+        buyer.Reach(talent, DecidesTheRole(talent) ? talent.rank : 1);
     for (Talent const& talent : link)
         buyer.Reach(talent, talent.rank);
     return buyer.steps;

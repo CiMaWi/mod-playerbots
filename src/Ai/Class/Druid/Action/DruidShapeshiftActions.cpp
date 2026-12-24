@@ -10,6 +10,7 @@
 #include "NaturalTurn.h"
 #include "PartyMemberToHeal.h"
 #include "Playerbots.h"
+#include "PvpTriggers.h"
 #include "ReshiftRules.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
@@ -174,7 +175,7 @@ bool CastReshiftAction::isUseful()
         Unit* const target = AI_VALUE(Unit*, "current target");
         facts.targetInReach =
             target && bot->IsWithinCombatRange(target, sPlayerbotAIConfig.MeleeDistance + CONTACT_DISTANCE);
-        facts.fleeing = Awareness::Moments(botAI).fleeing;
+        facts.fleeing = Awareness::Moments(botAI).fleeing || PlayerHasFlag::Carries(bot);
     }
     facts.shifted = shiftedMs != 0;
     facts.sinceMs = facts.shifted ? getMSTimeDiff(shiftedMs, getMSTime()) : 0;

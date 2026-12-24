@@ -443,6 +443,7 @@ void OrderCases(std::map<std::uint32_t, Tabs> const& classes, std::map<std::stri
 {
     int checked = 0;
     int earlier = 0;
+    int bears = 0;
     auto const levels = [](Tabs const& tabs, SpecLinks const& links, std::uint32_t cap, std::vector<Step> const& steps,
                            std::string const& what)
     {
@@ -492,6 +493,15 @@ void OrderCases(std::map<std::uint32_t, Tabs> const& classes, std::map<std::stri
                                       << (names.count(key) ? names.at(key) : "") << "\t" << talent.id << "\t"
                                       << now.at(talent.id) << "\t" << then.at(talent.id) << "\n";
                     }
+            if (RanksOf(tabs, links.at(cap)).count(TalentOrderRules::TALENT_THICK_HIDE))
+            {
+                ++bears;
+                Bot bear;
+                bear.level = 20;  // Cat Form's level: from here on the talent tells the bear from the cat
+                bear.free = PointsAt(bear.level);
+                LearnSteps(tabs, bear, steps);
+                Expect(Held(bear)[TalentOrderRules::TALENT_THICK_HIDE] == 3, what + " is a bear at 20");
+            }
             for (std::uint32_t level = 10; level < cap; ++level)
             {
                 Bot bot;
@@ -505,6 +515,7 @@ void OrderCases(std::map<std::uint32_t, Tabs> const& classes, std::map<std::stri
         }
     }
     Expect(checked >= 150, "order: links at 60, 70 and 80: " + std::to_string(checked));
+    Expect(bears >= 3, "order: links of bears: " + std::to_string(bears));
     Expect(earlier >= 150, "order: buttons that come earlier: " + std::to_string(earlier));
     std::cout << "order: " << checked << " links, " << earlier << " buttons earlier\n";
 }

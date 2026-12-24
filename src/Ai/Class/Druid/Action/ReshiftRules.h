@@ -20,7 +20,7 @@ struct Facts
 {
     bool melee = false;          // a cat or a bear
     bool targetInReach = false;  // its target is within melee reach
-    bool fleeing = false;        // it runs for its life: the way counts, not the target
+    bool fleeing = false;        // it runs for its life or with the flag: the way counts
     bool shifted = false;        // it has taken its form again before
     uint32_t sinceMs = 0;        // how long ago
 };

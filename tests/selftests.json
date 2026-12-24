@@ -2205,7 +2205,8 @@
             ],
             "needs": [
                 "{dbc}/Talent.dbc",
-                "{dbc}/TalentTab.dbc"
+                "{dbc}/TalentTab.dbc",
+                "{dbc}/Spell.dbc"
             ],
             "success": "talent-link: \\d+ passed, 0 failed"
         },
