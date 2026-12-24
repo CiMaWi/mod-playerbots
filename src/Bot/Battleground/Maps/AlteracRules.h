@@ -85,7 +85,7 @@ struct Gathering
 
 namespace Detail
 {
-constexpr float WORTH_LAST_TOWER = 80.0f;  // or our captain: near the end either costs most of what is left
+constexpr float WORTH_LAST_TOWER = 80.0f;  // or our captain: near the end
 constexpr float WORTH_BOSS = 75.0f;
 constexpr float WORTH_OUR_CAPTAIN = 73.0f;  // his death costs more than a tower
 constexpr float WORTH_TOWER_BACK = 72.0f;
@@ -235,25 +235,20 @@ private:
         _tasks.erase(first + 1, _tasks.end());
     }
 
-    // Two towers attacked at once cost as much as one does later: what they would leave counts, not what is left now
-    bool HangsOnIt() const
+    // What is under attack counts as lost: with two towers attacked the match hangs on them earlier than with one.
+    // "More" is what else falls. Our captain's call comes and goes, so it must not decide about the towers
+    bool HangsOnIt(uint32_t more = 0) const
     {
         auto const isAttacked = [](Node const& node)
         { return node.Tower && !node.Burnt && node.Assault == Side::Them; };
-        uint32_t const cost = COST_TOWER * static_cast<uint32_t>(std::ranges::count_if(_field.Ours, isAttacked)) +
-                              (_field.OurCaptain && _field.CaptainCalls ? COST_CAPTAIN : 0);
-        return _field.Left <= _rules.FewLeft + cost;
+        uint32_t const cost = COST_TOWER * static_cast<uint32_t>(std::ranges::count_if(_field.Ours, isAttacked));
+        return _field.Left <= _rules.FewLeft + cost + more;
     }
-
-    bool IsNearEnd() const { return _rules.LastAll && HangsOnIt(); }
 
     // Near the end half the side saves what would cost most of what is left; the other half goes on. Only what somebody
     // is sent to counts: a place that cannot be saved must not take its part of the half
     void ShareLast()
     {
-        if (!IsNearEnd())
-            return;
-
         auto const isLast = [](Task const& task)
         { return task.Key.Kind == TaskKind::Relieve && task.Worth == WORTH_LAST_TOWER; };
         int const inDanger = static_cast<int>(std::ranges::count_if(_tasks, isLast));
@@ -319,8 +314,7 @@ private:
 
     void SaveCaptain()
     {
-        // Near the end his death costs most of what is left, or all of it
-        bool const isLast = IsNearEnd();
+        bool const isLast = _rules.LastAll && HangsOnIt(COST_CAPTAIN);
         if ((!_rules.CaptainGuards && !isLast) || !_field.OurCaptain || !_field.CaptainCalls)
             return;
 

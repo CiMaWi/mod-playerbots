@@ -191,6 +191,20 @@ void TestTowers()
     Check(all && all->Wanted == 20 && !Find(last, TaskKind::Relieve, OUR_GRAVEYARD),
           "one that burns before anybody is there takes nobody from the other");
     field.Ours[1] = other;
+    field.Left = 200;
+    for (bool const calls : {false, true})
+    {
+        field.OurCaptain = Point{950, 0};
+        field.CaptainCalls = calls;
+        last = Tasks(state, field);
+        all = Find(last, TaskKind::Relieve, OUR_TOWER);
+        Check(all && all->Wanted == 5, "our captain's call does not change what a tower gets");
+        Check(static_cast<bool>(Find(last, TaskKind::Relieve, Alterac::OUR_CAPTAIN)) == calls, "but he gets help");
+    }
+    field.OurCaptain.reset();
+    field.CaptainCalls = false;
+    field.Left = 100;
+    field.Ours[1] = other;
     field.OurCaptain.reset();
     field.CaptainCalls = false;
     field.Theirs[0].Burnt = field.Theirs[1].Burnt = false;
