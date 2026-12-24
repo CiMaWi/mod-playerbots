@@ -48,6 +48,8 @@ inline char const* VisitEndWord(VisitKind kind, VisitEnd end)
             return "no_station";
         case VisitEnd::BagsFull:
             return "bags_full";
+        case VisitEnd::Cooling:
+            return "cooling";
         case VisitEnd::NoTab:
             return "no_tab";
         case VisitEnd::Combat:
@@ -126,7 +128,7 @@ inline bool EquipsAfter(VisitEnd end)
 {
     return end == VisitEnd::Done || end == VisitEnd::Timeout || end == VisitEnd::NoSpot || end == VisitEnd::Unreached ||
            end == VisitEnd::NoMaterials || end == VisitEnd::NoStation || end == VisitEnd::BagsFull ||
-           end == VisitEnd::NoTab || end == VisitEnd::MapChange;
+           end == VisitEnd::Cooling || end == VisitEnd::NoTab || end == VisitEnd::MapChange;
 }
 
 // One visit at a time per bot, across the mailbox, bank and craft visits: why a visit of the kind may not start while

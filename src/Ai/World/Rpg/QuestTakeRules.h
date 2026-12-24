@@ -14,8 +14,10 @@
 #include <optional>
 #include <span>
 #include <utility>
+#include <vector>
 
 #include "EliteQuestRules.h"
+#include "QuestExecRules.h"
 #include "QuestIndex.h"
 #include "StrengthRules.h"
 
@@ -24,7 +26,7 @@
 // a bot takes what it comes across, and this rule decides what it walks for (questing-2 QS.6). WQ41 (decision WQ.47):
 // the game decides what it allows (level, race, class, previous quests, exclusive groups, breadcrumbs, skills,
 // standings, holidays): its answer is a fact, the core's CanTakeQuest asked on the bot's map thread
-// (Snapshot::takeable, PlannerFill.cpp FillTakeable; a live accept asks it for its one quest). The rules here are
+// (Snapshot::takeable, PlannerFillQuests.cpp FillTakeable; a live accept asks it for its one quest). The rules here are
 // the plan's own choices. Pure: the quest's record and plain facts of the bot; no game object, no config, no state.
 // tests/quest-take-selftest.cpp checks it
 namespace Planner
@@ -42,10 +44,12 @@ enum class Reason : std::uint8_t
 {
     Done,  // rewarded
     InLog,
-    GivenUp,     // on the caller's given-up list (QuestFailBook GivenUp)
-    Impossible,  // WQ38: on the list of quests known to be impossible (QuestRecord::impossible)
+    GivenUp,      // on the caller's given-up list (QuestFailBook GivenUp)
+    CraftChoice,  // WPC45a (WPC.43): it teaches a specialisation, a choice for life, and the skill path did not choose
+                  // it
+    Impossible,   // WQ38: on the list of quests known to be impossible (QuestRecord::impossible)
     Repeatable,
-    Unsupported,  // the executor refuses a work of it for the bot's side (QuestRecord::refused)
+    Unsupported,  // the executor refuses a work of it for the bot's side (QuestRecord::refused), Facts::supplied apart
     Red,          // red for the bot (ColourOf): the plan neither walks to take it nor works it
     Grey,
     Kind,        // dungeon, raid or PvP
@@ -55,8 +59,8 @@ enum class Reason : std::uint8_t
     Count
 };
 constexpr std::array<char const*, static_cast<std::size_t>(Reason::Count)> WORDS = {
-    "done", "in_log", "given_up", "impossible",  "repeatable", "unsupported",
-    "red",  "grey",   "kind",     "elite_group", "game",       "breadcrumb"};
+    "done", "in_log", "given_up", "craft_choice", "impossible", "repeatable", "unsupported",
+    "red",  "grey",   "kind",     "elite_group",  "game",       "breadcrumb"};
 
 inline char const* Word(Reason reason) { return WORDS[static_cast<std::size_t>(reason)]; }
 
@@ -75,10 +79,14 @@ struct Facts
     // The game's answer (Snapshot::takeable, WQ41): the quests the core's CanTakeQuest lets the bot take now. Empty
     // in a snapshot built without it: the bot may then take nothing
     std::span<std::uint32_t const> takeable;
+    // WPC44a: of them, the quests that ask only for items and whose items the bot holds (Snapshot::supplied): the
+    // executor's refusal does not keep the bot from them, nor a listing as `items` (WPC44b, ListedFor)
+    std::span<std::uint32_t const> supplied{};
     // Outdoor-pvp-objectives WOP15: the objectives' quests, for a bot that visits one for them. Their work is the
     // visit's, so neither their kind, their repeating nor the executor's refusal keeps the bot from them; whether a
     // repeating one can be had again today is the game's answer alone. Empty for every other caller
     std::span<std::uint32_t const> objectiveQuests{};
+    std::uint32_t craftQuest{0};  // WPC45a: the quest its skill path chose, ready to be done (Snapshot::craftQuest)
 };
 
 inline bool Holds(std::span<std::uint32_t const> sorted, std::uint32_t id)
@@ -104,17 +112,25 @@ constexpr std::int32_t GrayLevel(std::uint8_t level)
     return own - 9;
 }
 
-// Grey by the game's colour line, the one line of the log's accept and drop (WQ34, WQ.46 item 3): at or below the
-// bot's grey level. A quest without a level is of the bot's own and never grey
-inline bool IsGrey(QuestRecord const& quest, std::uint8_t level)
+// WPC45a (WPC.38, WPC.44): the quest the bot's skill path chose counts as yellow at every level: the bot does it for
+// what it teaches, and its bags hold all it asks for (Snapshot::craftQuest). 0: none chosen
+constexpr bool IsCraftQuest(std::uint32_t quest, std::uint32_t craftQuest)
 {
-    return quest.level > 0 && quest.level <= GrayLevel(level);
+    return craftQuest != 0 && quest == craftQuest;
+}
+
+// Grey by the game's colour line, the one line of the log's accept and drop (WQ34, WQ.46 item 3): at or below the
+// bot's grey level. A quest without a level is of the bot's own and never grey, nor is the path's quest
+inline bool IsGrey(QuestRecord const& quest, std::uint8_t level, std::uint32_t craftQuest)
+{
+    return !IsCraftQuest(quest.id, craftQuest) && quest.level > 0 && quest.level <= GrayLevel(level);
 }
 
 // questing-2 QS.6: the game's colour of a quest for a bot of this level, as the client's quest log shows it: what the
 // game says of its difficulty and of its use. Red is 5 levels or more above the bot, orange 3 or 4, yellow within 2,
 // green below that down to the grey line (IsGrey). A quest without a level is of the bot's own: yellow. No bot
-// level (0): no colour is asked, yellow
+// level (0): no colour is asked, yellow. The path's quest is yellow (IsCraftQuest): every caller names it, 0 where the
+// bot can have none, so that none forgets it
 enum class Colour : std::uint8_t
 {
     Grey,
@@ -127,9 +143,9 @@ constexpr std::int32_t RED_LEVELS_ABOVE = 5;
 constexpr std::int32_t ORANGE_LEVELS_ABOVE = 3;
 constexpr std::int32_t YELLOW_LEVELS_BELOW = 2;
 
-inline Colour ColourOf(QuestRecord const& quest, std::uint8_t level)
+inline Colour ColourOf(QuestRecord const& quest, std::uint8_t level, std::uint32_t craftQuest)
 {
-    if (quest.level <= 0 || !level)
+    if (quest.level <= 0 || !level || IsCraftQuest(quest.id, craftQuest))
         return Colour::Yellow;
     std::int32_t const above = quest.level - static_cast<std::int32_t>(level);
     if (above >= RED_LEVELS_ABOVE)
@@ -138,7 +154,7 @@ inline Colour ColourOf(QuestRecord const& quest, std::uint8_t level)
         return Colour::Orange;
     if (above >= -YELLOW_LEVELS_BELOW)
         return Colour::Yellow;
-    return IsGrey(quest, level) ? Colour::Grey : Colour::Green;
+    return IsGrey(quest, level, craftQuest) ? Colour::Grey : Colour::Green;
 }
 
 // The share of a quest's worth the plan counts, by its colour (the user, QS.6): yellow is what a bot works; green
@@ -160,7 +176,10 @@ constexpr float ColourShare(Colour colour)
     }
 }
 
-inline bool IsRed(QuestRecord const& quest, std::uint8_t level) { return ColourOf(quest, level) == Colour::Red; }
+inline bool IsRed(QuestRecord const& quest, std::uint8_t level, std::uint32_t craftQuest)
+{
+    return ColourOf(quest, level, craftQuest) == Colour::Red;
+}
 
 // The XP of a quest of standard size at each level, 1 to 80: the client's table (QuestXP.dbc, the column the other
 // sizes are fixed shares of: 0.1 to 2). PlannerQuests.cpp checks the copy against the server's table at load
@@ -239,8 +258,8 @@ constexpr std::uint32_t CHAIN_DEPTH = 4;
 // ends at a quest the bot may not work (Follows), a missing one or one already walked; a quest without XP counts
 // nothing, as its own item counts nothing
 template <typename LagOf>
-std::uint32_t ChainUpgrade(QuestIndex const& index, QuestRecord const& opener, std::uint8_t level, std::uint8_t race,
-                           std::uint8_t cls, LagOf const& lagOf)
+std::uint32_t ChainUpgrade(QuestIndex const& index, QuestRecord const& opener, std::uint8_t level,
+                           std::uint32_t craftQuest, std::uint8_t race, std::uint8_t cls, LagOf const& lagOf)
 {
     std::array<std::uint32_t, CHAIN_DEPTH + 1> walked{opener.id};
     QuestRecord const* quest = &opener;
@@ -252,7 +271,7 @@ std::uint32_t ChainUpgrade(QuestIndex const& index, QuestRecord const& opener, s
             std::find(walked.begin(), walked.begin() + link, quest->id) != walked.begin() + link)
             break;
         walked[link] = quest->id;
-        float const share = quest->Counts() ? ColourShare(ColourOf(*quest, level)) : 0.0f;
+        float const share = quest->Counts() ? ColourShare(ColourOf(*quest, level, craftQuest)) : 0.0f;
         if (share > 0.0f)
             best = std::max(best, share * static_cast<float>(lagOf(*quest)));
     }
@@ -284,8 +303,8 @@ struct WorthParts
 
 // questing-3 QT33: itemCeiling is the bench's test input (QuestFields::RoughFigures)
 template <typename BonusOf>
-WorthParts PartsOf(QuestIndex const* index, QuestRecord const& quest, std::uint8_t level, std::uint8_t race,
-                   std::uint8_t cls, std::uint32_t upgradeTenths, BonusOf const& bonusOf,
+WorthParts PartsOf(QuestIndex const* index, QuestRecord const& quest, std::uint8_t level, std::uint32_t craftQuest,
+                   std::uint8_t race, std::uint8_t cls, std::uint32_t upgradeTenths, BonusOf const& bonusOf,
                    float itemCeiling = ITEM_CEILING_QUESTS, std::uint32_t chainTenths = 0, bool gearBehind = false)
 {
     auto const countOf = [&](QuestRecord const& record)
@@ -293,10 +312,10 @@ WorthParts PartsOf(QuestIndex const* index, QuestRecord const& quest, std::uint8
     float const questsPerTenth = (gearBehind ? BEHIND_FACTOR : 1.0f) / LAG_UNITS;
     WorthParts parts;
     parts.count = countOf(quest);
-    parts.colourShare = ColourShare(ColourOf(quest, level));
+    parts.colourShare = ColourShare(ColourOf(quest, level, craftQuest));
     QuestRecord const* next = index ? FollowUpOf(*index, quest) : nullptr;
     if (next && Follows(*next, race, cls))
-        parts.followUp = CHAIN_SHARE * ColourShare(ColourOf(*next, level)) * countOf(*next);
+        parts.followUp = CHAIN_SHARE * ColourShare(ColourOf(*next, level, craftQuest)) * countOf(*next);
     if (chainTenths)
         parts.followUp += CHAIN_SHARE * std::min(static_cast<float>(chainTenths) * questsPerTenth, itemCeiling);
     if (upgradeTenths && quest.Counts())
@@ -305,10 +324,13 @@ WorthParts PartsOf(QuestIndex const* index, QuestRecord const& quest, std::uint8
 }
 
 template <typename BonusOf>
-float Worth(QuestIndex const* index, QuestRecord const& quest, std::uint8_t level, std::uint8_t race, std::uint8_t cls,
-            std::uint32_t upgradeTenths, BonusOf const& bonusOf, bool gearBehind = false)
+float Worth(QuestIndex const* index, QuestRecord const& quest, std::uint8_t level, std::uint32_t craftQuest,
+            std::uint8_t race, std::uint8_t cls, std::uint32_t upgradeTenths, BonusOf const& bonusOf,
+            bool gearBehind = false)
 {
-    return PartsOf(index, quest, level, race, cls, upgradeTenths, bonusOf, ITEM_CEILING_QUESTS, 0, gearBehind).Sum();
+    return PartsOf(index, quest, level, craftQuest, race, cls, upgradeTenths, bonusOf, ITEM_CEILING_QUESTS, 0,
+                   gearBehind)
+        .Sum();
 }
 
 // The plan's own rules, without the game's answer: a plan asks these alone of a quest its own turn-ins unlock, which
@@ -322,15 +344,17 @@ inline std::optional<Reason> Own(QuestRecord const& quest, Facts const& bot)
         return Reason::InLog;
     if (Holds(bot.givenUp, quest.id))
         return Reason::GivenUp;
-    if (Listed(quest))
+    if (quest.Has(QuestFlag::SPECIALISATION) && !IsCraftQuest(quest.id, bot.craftQuest))
+        return Reason::CraftChoice;
+    if (ListedFor(quest, bot.supplied))
         return Reason::Impossible;
     if (!objective && (quest.flags & REPEAT_FLAGS) && !(quest.partnerOf && Holds(bot.inLog, quest.partnerOf)))
         return Reason::Repeatable;
-    if (!objective && RefusedFor(quest, SideOfRace(bot.race)))
+    if (!objective && RefusedFor(quest, SideOfRace(bot.race)) && !Holds(bot.supplied, quest.id))
         return Reason::Unsupported;
-    if (IsRed(quest, bot.level))
+    if (IsRed(quest, bot.level, bot.craftQuest))
         return Reason::Red;
-    if (IsGrey(quest, bot.level))
+    if (IsGrey(quest, bot.level, bot.craftQuest))
         return Reason::Grey;
     if (!objective && (quest.flags & INSTANCE_FLAGS))
         return Reason::Kind;
@@ -350,6 +374,50 @@ inline std::optional<Reason> May(QuestRecord const& quest, Facts const& bot)
     if (quest.breadcrumbFor && Holds(bot.takeable, quest.breadcrumbFor))
         return Reason::Breadcrumb;
     return std::nullopt;
+}
+
+// WPC44a: whether the bot must bring this objective's items: a required item of the quest that its taking does not give
+inline bool IsBrought(QuestObjective const& objective)
+{
+    return objective.kind == ObjectiveKind::Item && !objective.given && objective.poiIndex >= POI_FIRST_ITEM &&
+           objective.poiIndex < POI_FIRST_ITEM + POI_ITEM_SLOTS;
+}
+
+// WPC44a: the items the takeable items-only quests ask for, ascending: what the caller counts in the bags
+inline std::vector<std::uint32_t> BroughtItems(QuestIndex const& index, std::span<std::uint32_t const> takeable)
+{
+    std::vector<std::uint32_t> items;
+    for (std::uint32_t const id : takeable)
+        if (QuestRecord const* quest = index.Find(id); quest && QuestExec::AsksItemsOnly(*quest))
+            for (QuestObjective const& objective : quest->objectives)
+                if (IsBrought(objective))
+                    items.push_back(objective.target);
+    std::sort(items.begin(), items.end());
+    items.erase(std::unique(items.begin(), items.end()), items.end());
+    return items;
+}
+
+// WPC44a (WPC.37, WPC.40): the takeable items-only quests whose items the bot holds in full, ascending as `takeable`.
+// `loose(item)`: its units in the bags, none worn and none in the bank (the hand-in would take a worn piece);
+// `used(quest, item)`: the units its skill path uses for something else than the quest (SkillPath::UsedBeside). Each
+// quest is judged alone: a stack that is enough for one of two serves both until the first hand-in takes it
+template <typename LooseUnits, typename UsedUnits>
+std::vector<std::uint32_t> Supplied(QuestIndex const& index, std::span<std::uint32_t const> takeable,
+                                    LooseUnits const& loose, UsedUnits const& used)
+{
+    std::vector<std::uint32_t> supplied;
+    for (std::uint32_t const id : takeable)
+        if (QuestRecord const* quest = index.Find(id);
+            quest && QuestExec::AsksItemsOnly(*quest) &&
+            std::all_of(quest->objectives.begin(), quest->objectives.end(),
+                        [&](QuestObjective const& objective)
+                        {
+                            return !IsBrought(objective) ||
+                                   loose(objective.target) >=
+                                       used(id, objective.target) + std::max<std::uint32_t>(objective.count, 1);
+                        }))
+            supplied.push_back(id);
+    return supplied;
 }
 }  // namespace Take
 }  // namespace Planner

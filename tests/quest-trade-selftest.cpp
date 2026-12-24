@@ -206,6 +206,8 @@ void Taking()
     Check(Takes(lacks, 500, 500, WAITING_MAX - 1) && !Takes(lacks, 500, 500, WAITING_MAX), "only a few wait at once");
     Check(PaysVendors(0, 0) && PaysVendors(50, 100) && !PaysVendors(51, 100),
           "a vendor's items cost half the purse at most");
+    Check(Spares(0, 0, 4) && Spares(14, 10, 4), "a quest takes what the skill path does not use");
+    Check(!Spares(13, 10, 4) && !Spares(0, 1, 1), "but no unit the path uses for something else");
 }
 }  // namespace
 

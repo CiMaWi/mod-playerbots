@@ -409,12 +409,12 @@ bool CompanyWishStep(PlayerbotAI* botAI, Player* bot, Group* group, bool& asks)
 }  // namespace
 
 // Groups and guilds WS13c (WS.36): a questing member's verdict (QuestGroupBoard::Leaving). Its chosen goal by questing
-// 4's kinds: an activity (the class quest, grind, a zone move or a trip elsewhere, an interest, an offer of another
-// purpose) leaves at once; an interlude keeps it up to AwaySeconds; the quest goal stays while the one rule holds at
-// its breaks; groups-2 GR26b: its own trip to another continent than the group's stop leaves `apart` (the class quest
-// here, the stone home before its cast: StartSickHearth). Writes `decision:qgroup` (stay or leave, the cause; value the
-// shared rate over its own, alternatives both rates and the margin; ref the group) and, on a leave, the GroupLeave row
-// with the cause as it leaves. True: it leaves
+// 4's kinds: an activity (the class quest, the skill path's quest, grind, a zone move or a trip elsewhere, an interest,
+// an offer of another purpose) leaves at once; an interlude keeps it up to AwaySeconds; the quest goal stays while the
+// one rule holds at its breaks; groups-2 GR26b: its own trip to another continent than the group's stop leaves `apart`
+// (the class quest here, the stone home before its cast: StartSickHearth). Writes `decision:qgroup` (stay or leave, the
+// cause; value the shared rate over its own, alternatives both rates and the margin; ref the group) and, on a leave,
+// the GroupLeave row with the cause as it leaves. True: it leaves
 bool QuestGroupLeave(PlayerbotAI* botAI, Player* bot, Group* group, GoalApply::BotGoals const* goals, bool& asks)
 {
     // Groups-2 GR14 (GR.7): a company's member stays by no verdict of the board; GR16: its leave is its wish's (GR16d:
@@ -429,7 +429,7 @@ bool QuestGroupLeave(PlayerbotAI* botAI, Player* bot, Group* group, GoalApply::B
     if (goals)
     {
         GoalApply::Active const& goal = goals->slot.Query();
-        bool const classQuest = QuestGroupRules::IsClassQuest(goal);
+        bool const classQuest = QuestGroupRules::IsClassQuest(goal) || goal.craftQuest;
         // WS3b: a Join to its own purpose's asker is the way to its own group's meeting place (an elite request)
         std::optional<GroupPurposeMgr::ViewEntry> const purpose =
             goal.kind == Goals::GoalKind::Join ? GroupPurposeMgr::Instance().PurposeOf(bot) : std::nullopt;

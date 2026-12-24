@@ -922,6 +922,20 @@ int main()
         Check(rows.size() == 1 && rows[0].text.find("working towards a kind of node") != std::string::npos,
               "professions: a gatherer working towards a node kind, no lacks row without a lack");
 
+        // WPC7c: the quest the path learns by, beside a stretch and alone; the control has none
+        ProfessionsInput quests = gatherer;
+        quests.lines[0].quest = "A Test";
+        quests.lines.push_back({"Blacksmithing", "expert", ProfessionGoal::None, false, "A Trial"});
+        quests.lines.push_back({"Cooking", "expert", ProfessionGoal::None, false, ""});
+        ProfessionsItems(quests, rows);
+        Check(rows.size() == 3 &&
+                  rows[0].text.find("a kind of node you cannot gather yet and the quest A Test, for what it teaches") !=
+                      std::string::npos &&
+                  rows[1].text.find("working towards the quest A Trial, for what it teaches") != std::string::npos &&
+                  rows[1].text.find("nothing more") == std::string::npos &&
+                  rows[2].text.find("nothing more") != std::string::npos,
+              "professions: the quest a path learns by is named");
+
         ProfessionsInput none;
         none.governed = true;
         ProfessionsItems(none, rows);

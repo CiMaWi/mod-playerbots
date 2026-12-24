@@ -234,6 +234,45 @@ inline std::vector<GlyphMade> Glyphs(Recipes::RecipeIndex const& index, AuctionR
                  glyphs.end());
     return glyphs;
 }
+
+constexpr std::uint32_t CLASS_GEM = 3;  // ITEM_CLASS_GEM
+
+// A scroll or gem a player can make and trade: what goes on a worn piece (profession coverage WPC48)
+struct Upgrade
+{
+    std::uint32_t item{0};
+    std::uint32_t spell{0};  // the recipe's key (a scroll's: its derived row, Recipes::ScrollKey)
+    std::uint16_t skill{0};
+    std::uint32_t copper{0};  // the reference value
+};
+
+// Every scroll and gem a recipe makes, each once (by its lowest recipe spell), by item; by Pieces' rules for what is
+// left out. An uncut gem a recipe makes is among them: the caller's read gives it no worth. None without the table
+inline std::vector<Upgrade> Upgrades(Recipes::RecipeIndex const& index, AuctionRules::Table const* reference)
+{
+    std::vector<Upgrade> upgrades;
+    if (!reference)
+        return upgrades;
+    for (Recipes::Recipe const& recipe : index.Recipes())
+    {
+        if (!recipe.product || recipe.effect != Recipes::Effect::Make)
+            continue;
+        AuctionRules::ItemInput const* item = reference->Input(recipe.product);
+        AuctionRules::ItemReference const* value = reference->Find(recipe.product);
+        if (!item || !value || !value->copper || item->vendorStocked ||
+            (!Recipes::IsScrollKey(recipe.spell) && item->classId != CLASS_GEM))
+            continue;
+        upgrades.push_back({recipe.product, recipe.spell, recipe.skill,
+                            static_cast<std::uint32_t>(
+                                std::min<std::uint64_t>(value->copper, std::numeric_limits<std::uint32_t>::max()))});
+    }
+    std::sort(upgrades.begin(), upgrades.end(),
+              [](Upgrade const& a, Upgrade const& b) { return std::tie(a.item, a.spell) < std::tie(b.item, b.spell); });
+    upgrades.erase(std::unique(upgrades.begin(), upgrades.end(),
+                               [](Upgrade const& a, Upgrade const& b) { return a.item == b.item; }),
+                   upgrades.end());
+    return upgrades;
+}
 }  // namespace CraftedUses
 
 #endif

@@ -1649,6 +1649,10 @@ void ApartTable()
               !IsClassQuest(goal(GoalKind::Quest, "route_far_other_map", 1)) &&
               !IsClassQuest(goal(GoalKind::Errand, "class_quest", 1)),
           "apart: the class quest is one also with the other map's suffix (w7's bots 201 and 580)");
+    Goal craft = goal(GoalKind::Quest, Planner::Goals::CRAFT_QUEST_REASON, 1);
+    bool const unflagged = OwnTripMap(craft).has_value();
+    craft.craftQuest = true;
+    Check(OwnTripMap(craft) == 1u && !unflagged, "apart: the skill path's quest is a trip of its own (WPC45b)");
     Check(
         OwnTripMap(classFar) == 530u && OwnTripMap(stone) == 1u && OwnTripMap(sick) == 1u &&
             OwnTripMap(goal(GoalKind::Quest, "route_far_other_map", 0)) == 0u &&

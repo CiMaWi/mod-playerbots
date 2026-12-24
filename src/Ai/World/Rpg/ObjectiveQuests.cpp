@@ -72,8 +72,9 @@ Errand Of(PlayerbotAI* botAI, Objectives::AreaRow const& row, std::optional<Obje
         bool const held = status == QUEST_STATUS_INCOMPLETE;
         if (!held && status != QUEST_STATUS_NONE && status != QUEST_STATUS_REWARDED)
             continue;
-        // A quest too high to be handed in, or grey, is no reason to go (Take::Own's colours)
-        Planner::Take::Colour const colour = Planner::Take::ColourOf(*facts, bot->GetLevel());
+        // A quest too high to be handed in, or grey, is no reason to go (Take::Own's colours). None teaches a craft, so
+        // none is a skill path's quest (0, WPC45a)
+        Planner::Take::Colour const colour = Planner::Take::ColourOf(*facts, bot->GetLevel(), 0);
         if (colour == Planner::Take::Colour::Red || colour == Planner::Take::Colour::Grey ||
             !Objectives::WantedLeft(row, state, side, held ? Lacks(bot, quest, row) : Objectives::ALL_WANTED, 0))
             continue;
@@ -110,8 +111,8 @@ Errand Of(PlayerbotAI* botAI, Objectives::AreaRow const& row, std::optional<Obje
                 continue;
         }
         errand.quests.push_back(entry.id);
-        errand.worth += Planner::Take::Worth(index.get(), *facts, bot->GetLevel(), bot->getRace(), bot->getClass(), 0,
-                                             [](std::uint32_t) { return 0.0f; });
+        errand.worth += Planner::Take::Worth(index.get(), *facts, bot->GetLevel(), 0, bot->getRace(), bot->getClass(),
+                                             0, [](std::uint32_t) { return 0.0f; });
     }
     return errand;
 }

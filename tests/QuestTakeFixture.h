@@ -18,7 +18,7 @@
 
 // A stand-in for the game's answer about takes (Snapshot::takeable, questing WQ41b) in fixtures: the harnesses and the
 // goals test commands, whose bots are no players the core could ask. The plan never reads it: the planner reads the
-// core's CanTakeQuest (PlannerFill.cpp FillTakeable). It models what those fixtures need of the core's rules
+// core's CanTakeQuest (PlannerFillQuests.cpp FillTakeable). It models what those fixtures need of the core's rules
 // (Player::CanTakeQuest): the quest's status, the minimum and maximum level, the race and class masks, the previous
 // quests, the exclusive groups and the breadcrumbs; and the two refusals FillTakeable makes before it asks the core:
 // grey and world-state (event) quests. Left out, as the record has no field for them: standing (reputation above 0)
@@ -48,11 +48,11 @@ inline std::vector<std::int32_t> TakenGroups(QuestIndex const& index, std::span<
 // Whether the modelled game lets a bot of this race, class and level with these sorted lists take the quest
 inline bool Allows(QuestRecord const& quest, std::uint8_t race, std::uint8_t cls, std::uint8_t level,
                    std::span<std::uint32_t const> rewarded, std::span<std::uint32_t const> inLog,
-                   std::span<std::int32_t const> groups)
+                   std::span<std::int32_t const> groups, std::uint32_t craftQuest = 0)
 {
     auto const allows = [](std::uint32_t mask, std::uint8_t id)
     { return !mask || (id >= 1 && id <= 32 && (mask & (1u << (id - 1)))); };
-    if (quest.worldState || Take::IsGrey(quest, level) || Has(rewarded, quest.id) || Has(inLog, quest.id) ||
+    if (quest.worldState || Take::IsGrey(quest, level, craftQuest) || Has(rewarded, quest.id) || Has(inLog, quest.id) ||
         level < quest.minLevel || (quest.maxLevel && level > quest.maxLevel) || !allows(quest.raceMask, race) ||
         !allows(quest.classMask, cls))
         return false;
@@ -73,12 +73,12 @@ inline bool Allows(QuestRecord const& quest, std::uint8_t race, std::uint8_t cls
 // The modelled answer for a bot: every quest of the index it allows, ascending (the index is in id order)
 inline std::vector<std::uint32_t> Answer(QuestIndex const& index, std::uint8_t race, std::uint8_t cls,
                                          std::uint8_t level, std::span<std::uint32_t const> rewarded,
-                                         std::span<std::uint32_t const> inLog)
+                                         std::span<std::uint32_t const> inLog, std::uint32_t craftQuest = 0)
 {
     std::vector<std::int32_t> const groups = TakenGroups(index, rewarded, inLog);
     std::vector<std::uint32_t> ids;
     for (QuestRecord const& quest : index.quests)
-        if (Allows(quest, race, cls, level, rewarded, inLog, groups))
+        if (Allows(quest, race, cls, level, rewarded, inLog, groups, craftQuest))
             ids.push_back(quest.id);
     std::sort(ids.begin(), ids.end());
     return ids;
@@ -94,7 +94,7 @@ inline void Answer(Snapshot& bot, QuestIndex const& index)
     std::sort(inLog.begin(), inLog.end());
     std::vector<std::uint32_t> rewarded = bot.rewardedQuests;
     std::sort(rewarded.begin(), rewarded.end());
-    bot.takeable = Answer(index, bot.race, bot.cls, bot.level, rewarded, inLog);
+    bot.takeable = Answer(index, bot.race, bot.cls, bot.level, rewarded, inLog, bot.craftQuest);
 }
 
 // The bot with the answer for the context's quest index (a route context; none: as it was)

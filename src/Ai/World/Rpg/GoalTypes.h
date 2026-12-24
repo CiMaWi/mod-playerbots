@@ -422,8 +422,9 @@ struct Inn
     std::uint32_t rating{0};
 };
 
-// A lone trip to the next place of a class quest with the unlock bonus (upkeep WU20a; planner-6 PZ1a): the giver of a
-// step not taken yet, the nearest field with an open objective of a held step, or the hand-in of a complete one
+// A lone trip to the next place of a class quest with the unlock bonus (upkeep WU20a; planner-6 PZ1a), or of the skill
+// path's quest (WPC45b): the giver of a step not taken yet, the nearest field with an open objective of a held step, or
+// the hand-in of a complete one
 struct ClassTrip
 {
     std::uint32_t quest{0};

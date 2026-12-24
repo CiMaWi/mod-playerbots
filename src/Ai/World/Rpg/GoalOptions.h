@@ -57,6 +57,9 @@ struct Goal
     std::uint8_t slots{0};
     std::uint8_t bandLevel{0};
     float workMinutes{0.0f};
+    // Profession coverage WPC45b (WPC.44): the trip to the next place of the skill path's quest (AddCraftQuest): it
+    // ranks after a profession session, before the next quest order
+    bool craftQuest{false};
 };
 
 // A goal with the numbers that rank it
@@ -126,6 +129,8 @@ inline bool NeedAtHand(Option const& option, float runSpeed)
 constexpr char const* ROUTE_REASON = "route";  // the option of the quest route (its target type is its own)
 // Questing-3 QT3a (QT.31): the option of the best far route, its target the far node (the near route's is 0)
 constexpr char const* ROUTE_FAR_REASON = "route_far";
+// Profession coverage WPC45b: the trip to the next place of the skill path's quest (Goal::craftQuest)
+constexpr char const* CRAFT_QUEST_REASON = "craft_quest";
 // Dungeons WD5e: the asker's Dungeon option, its reason of its own its dungeon quests (the gear reason is strength's)
 constexpr char const* DUNGEON_QUESTS_REASON = "quests";
 // Dungeons-2 WE9 (WE.6): strength's gear remedy, gear far behind; equals DungeonAsk::REASON_GEAR
@@ -211,6 +216,10 @@ struct Ranked
     std::optional<Option> wish;
     std::optional<StrengthPlan> strength;  // asked at a checkpoint with the parts read (GoalBuilder::ChooseStrength)
     std::optional<SessionPlan> session;    // WPC29: asked at a checkpoint, chosen or why none (ChooseSession)
+    // WPC45b: the path's quest whose trip takes longer than the quest is worth (Snapshot::craftMinutes), and its
+    // minutes; 0: none
+    std::uint32_t craftTooFar{0};
+    float craftFarMinutes{0.0f};
 };
 
 struct RiskInput

@@ -316,6 +316,7 @@ enum class VisitEnd : uint8_t
     NoMaterials,  // the materials were not in the bags
     NoStation,    // no station the craft needs where the index put it
     BagsFull,     // no bag space for what the craft makes
+    Cooling,      // the recipe's wait runs (WPC42)
     NoTab,        // the guild bank visit's own: the guild has no bank tab the bot may look into
     Combat,       // the deadline passed in combat (the stepping engine runs out of combat only)
     Teleport,     // a teleport, far or near (PlayerbotAI::HandleTeleportAck)

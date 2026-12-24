@@ -179,7 +179,8 @@ bool MaybeAuctionStock(ItemTemplate const* proto, AuctionRules::Table const& ref
 {
     bool const craftLearns =
         proto->Class != AuctionRules::ITEM_CLASS_RECIPE ||
-        Planner::CraftLearns(AuctionRules::TaughtSpell(proto->Spells[1].SpellId, proto->Spells[1].SpellTrigger));
+        Planner::CraftLearns(proto->ItemId,
+                             AuctionRules::TaughtSpell(proto->Spells[1].SpellId, proto->Spells[1].SpellTrigger));
     return AuctionRules::RecipeMayBeStock(proto->Class, craftLearns) &&
            AuctionRules::MayBeStock(proto->Class, proto->Quality, proto->InventoryType, proto->SellPrice,
                                     proto->Bonding, reference.Values(proto->ItemId));
@@ -488,7 +489,7 @@ private:
             keep.recipeSkill = static_cast<uint16_t>(proto->RequiredSkill);
             keep.recipeRank = static_cast<uint16_t>(std::min<uint32>(proto->RequiredSkillRank, UINT16_MAX));
             // A recipe's taught spell is its second spell (the first is the learning cast, 483)
-            keep.recipeKnown = _botAI->GetBot()->HasSpell(proto->Spells[1].SpellId);
+            keep.recipeKnown = Planner::RecipeItemKnown(_botAI->GetBot(), proto->ItemId, proto->Spells[1].SpellId);
         }
     }
 

@@ -819,6 +819,9 @@ void ReadProfessions(Player* bot, PlayerbotAI* ai, std::vector<BotStateItem>& it
                         break;
                 }
             }
+            if (path && path->quest.id && path->quest.skill == craft.Skill)
+                if (Quest const* const quest = sObjectMgr->GetQuestTemplate(path->quest.id))
+                    line.quest = quest->GetTitle();
             in.lines.push_back(std::move(line));
         }
         if (chosen)

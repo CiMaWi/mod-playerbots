@@ -16,9 +16,11 @@
 #include "AiObjectContext.h"
 #include "AuctionIndex.h"
 #include "BankMailService.h"
+#include "GoalInterface.h"
 #include "ItemTemplate.h"
 #include "ItemWorthRules.h"
 #include "ObjectMgr.h"
+#include "PlannerBotState.h"
 #include "PlannerIndexViews.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -28,6 +30,7 @@
 #include "QuestIndex.h"
 #include "QuestTakeRules.h"
 #include "QuestTradeRules.h"
+#include "SkillPathTypes.h"
 #include "WorldTravelConfig.h"
 
 namespace Planner
@@ -107,6 +110,21 @@ bool PartnersInReach(Player* bot, QuestRecord const& record)
                         });
 }
 
+// Profession coverage WPC44a: a quest of traded items takes no unit the bot's skill path uses for something else
+bool SparesPath(Player* bot, PlayerbotAI* botAI, QuestRecord const& record)
+{
+    GoalApply::BotGoals const* const goals = botAI->planner.goals.get();
+    SkillPath::Path const* const path = goals ? goals->path.get() : nullptr;
+    return !path || std::all_of(record.objectives.begin(), record.objectives.end(),
+                                [bot, path, &record](QuestObjective const& objective)
+                                {
+                                    return !objective.trade ||
+                                           QuestTrade::Spares(bot->GetItemCount(objective.target),
+                                                              SkillPath::UsedBeside(*path, record.id, objective.target),
+                                                              objective.count);
+                                });
+}
+
 uint64 BudgetOf(Player* bot, PlayerbotAI* botAI, Quest const& quest)
 {
     WorldTravel::SlotRates const rates = WorldTravel::CurrentRates(
@@ -159,7 +177,7 @@ bool ItemsInReach(Player* bot, QuestRecord const& record, Quest const& quest)
         return true;
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
     std::shared_ptr<QuestIndex const> const index = Quests();
-    if (!botAI || !index)
+    if (!botAI || !index || !SparesPath(bot, botAI, record))
         return false;
     std::vector<QuestTrade::Lack> const lacks = LacksOf(bot, botAI, record);
     if (lacks.empty())

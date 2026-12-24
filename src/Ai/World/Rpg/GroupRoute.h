@@ -810,7 +810,8 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
         auto const green = [&members, &listings, i](QuestRecord const& quest)
         {
             return QuestLog::GreenBesideYellow(
-                QuestLog::GreenWork(quest, members[i].bot->level, QuestFields::WorkLeft(quest, {})),
+                QuestLog::GreenWork(quest, members[i].bot->level, members[i].bot->craftQuest,
+                                    QuestFields::WorkLeft(quest, {})),
                 listings[i].yellowTakes);
         };
         for (std::size_t k = 0; k < count; ++k)

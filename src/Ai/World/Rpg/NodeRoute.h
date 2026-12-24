@@ -406,10 +406,10 @@ inline TieWord TieWordOf(TieKey const& taken, TieKey const& other)
     return taken.yellowHandIns != other.yellowHandIns ? TieWord::Yellow : TieWord::Walk;
 }
 
-inline bool Yellow(std::uint32_t quest, QuestIndex const& index, std::uint8_t level)
+inline bool Yellow(std::uint32_t quest, QuestIndex const& index, std::uint8_t level, std::uint32_t craftQuest)
 {
     QuestRecord const* record = index.Find(quest);
-    return record && Take::ColourOf(*record, level) == Take::Colour::Yellow;
+    return record && Take::ColourOf(*record, level, craftQuest) == Take::Colour::Yellow;
 }
 
 // Questing-3 QT36b: the choice is the ask's stop under way, the same node and word (the node first: the offer is read
@@ -513,13 +513,15 @@ inline TieKey TieKeyOf(Choice const& choice, std::span<Need const> needs, QuestI
         Need const& need = needs[one.need];
         key.atHand = key.atHand || (inReach && need.kind != NeedKind::Take);
         key.begun = key.begun || (need.workPerCredit > 0.0f && need.workLeft < QuestFields::WHOLE_WORK);
-        key.yellowHandIns += need.kind == NeedKind::HandIn && Yellow(need.quest, index, ask.level) ? 1 : 0;
+        key.yellowHandIns +=
+            need.kind == NeedKind::HandIn && Yellow(need.quest, index, ask.level, ask.pricing.craftQuest) ? 1 : 0;
     }
     return key;
 }
 
 // The yellow quests a route hands in at the stops it reaches before the minutes (WorthAt's stops)
-inline std::uint32_t YellowHandIns(Plan const& plan, float minutes, QuestIndex const& index, std::uint8_t level)
+inline std::uint32_t YellowHandIns(Plan const& plan, float minutes, QuestIndex const& index, std::uint8_t level,
+                                   std::uint32_t craftQuest)
 {
     std::uint32_t count = 0;
     float at = 0.0f;
@@ -529,7 +531,7 @@ inline std::uint32_t YellowHandIns(Plan const& plan, float minutes, QuestIndex c
         if (!(at < minutes))
             break;
         for (QuestOrderNeed const& need : stop.order.expected)
-            count += need.objective == ORDER_HAND_IN && Yellow(need.quest, index, level) ? 1 : 0;
+            count += need.objective == ORDER_HAND_IN && Yellow(need.quest, index, level, craftQuest) ? 1 : 0;
         at += stop.order.pricedMinutes;
     }
     return count;
@@ -1587,7 +1589,8 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
                         if (earned < floor)
                             continue;
                         TieKey key = TieKeyOf(choices[i], base.log.needs, index, ask);
-                        key.yellowHandIns = YellowHandIns(walks[i].plan, common, index, ask.level);
+                        key.yellowHandIns =
+                            YellowHandIns(walks[i].plan, common, index, ask.level, ask.pricing.craftQuest);
                         if (any && !TieBefore(key, chosen) && (TieBefore(chosen, key) || !(earned > chosenEarned)))
                             continue;
                         taken = &walks[i];
@@ -1600,7 +1603,8 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
                     if (taken != &walks[most])
                     {
                         TieKey displaced = TieKeyOf(choices[most], base.log.needs, index, ask);
-                        displaced.yellowHandIns = YellowHandIns(walks[most].plan, common, index, ask.level);
+                        displaced.yellowHandIns =
+                            YellowHandIns(walks[most].plan, common, index, ask.level, ask.pricing.craftQuest);
                         tie = TieWordOf(chosen, displaced);
                     }
                 }
