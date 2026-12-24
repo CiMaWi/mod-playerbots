@@ -42,6 +42,7 @@ struct ServerRates
     float referencedAmount{1.0f};  // Rate.Drop.Item.ReferencedAmount: a reference's runs per max count
     float groupAmount{1.0f};       // Rate.Drop.Item.GroupAmount: a top-level group's draws
     float money{1.0f};             // Rate.Drop.Money
+    float discovery{1.0f};         // Rate.Skill.Discovery: a chance find's chance
 
     // The drop rate of an item's quality (an heirloom or an unknown quality is not scaled, as LootStoreItem::Roll)
     [[nodiscard]] float QualityRate(std::uint8_t itemQuality) const
@@ -64,7 +65,7 @@ struct ServerRates
                yellow == other.yellow && green == other.green && grey == other.grey &&
                miningSteps == other.miningSteps && skinningSteps == other.skinningSteps && quality == other.quality &&
                referenced == other.referenced && referencedAmount == other.referencedAmount &&
-               groupAmount == other.groupAmount && money == other.money;
+               groupAmount == other.groupAmount && money == other.money && discovery == other.discovery;
     }
 };
 
@@ -79,11 +80,12 @@ inline std::string RatesText(ServerRates const& rates)
     for (std::size_t i = 0; i < ITEM_QUALITIES; ++i)
         out << (i ? "/" : "") << rates.quality[i];
     out << " drop.referenced=" << rates.referenced << " drop.referencedAmount=" << rates.referencedAmount
-        << " drop.groupAmount=" << rates.groupAmount << " drop.money=" << rates.money;
+        << " drop.groupAmount=" << rates.groupAmount << " drop.money=" << rates.money
+        << " discovery=" << rates.discovery;
     return out.str();
 }
 
-// RatesText back; false when a word is missing or malformed
+// RatesText back; false when a word is missing or malformed (`discovery` may be missing: a dump before WPC2)
 inline bool ParseRates(std::string const& text, ServerRates& rates)
 {
     auto const value = [&text](std::string const& key, std::string& out)
@@ -148,6 +150,8 @@ inline bool ParseRates(std::string const& text, ServerRates& rates)
         if (!value("drop.money", word))
             return false;
         read.money = std::stof(word);
+        if (value("discovery", word))
+            read.discovery = std::stof(word);
     }
     catch (...)
     {

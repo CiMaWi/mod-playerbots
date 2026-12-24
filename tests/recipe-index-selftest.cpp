@@ -704,6 +704,13 @@ void CheckRates(RecipeIndex const& hand)
     RecipeIndex back;
     std::string error;
     Check(RecipeIndex::Parse(text, back, error) && back.Rates() == ours, "the rates come back from the dump: " + error);
+    ServerRates lucky = ours;
+    lucky.discovery = 3.0f;
+    ServerRates parsedLucky;
+    std::string const words = RatesText(lucky);
+    Check(ParseRates(words, parsedLucky) && parsedLucky == lucky && !(lucky == ours) &&
+              ParseRates(words.substr(0, words.find(" discovery=")), parsedLucky) && parsedLucky.discovery == 1.0f,
+          "WPC2: the discovery rate comes back; a dump without it reads as one");
     std::string bad = text;
     bad.replace(bad.find("gain.crafting=2"), 15, "gain.crafting=x");
     Check(!RecipeIndex::Parse(bad, back, error), "a malformed rates line is refused");

@@ -194,6 +194,7 @@ Recipes::ServerRates ReadServerRates()
     rates.referencedAmount = sWorld->getRate(RATE_DROP_ITEM_REFERENCED_AMOUNT);
     rates.groupAmount = sWorld->getRate(RATE_DROP_ITEM_GROUP_AMOUNT);
     rates.money = sWorld->getRate(RATE_DROP_MONEY);
+    rates.discovery = sWorld->getRate(RATE_SKILL_DISCOVERY);
     return rates;
 }
 

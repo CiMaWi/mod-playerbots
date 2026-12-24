@@ -2374,7 +2374,8 @@ public:
     // uses want, nor a spell the queue casts already (a craft row tells a sale cast by its spell). None without a
     // market. A product nobody lists is priced by its first lot (AH11g, SaleProceeds), made once: casts for one lot,
     // none while one stands or is held, while its unsold steps pass the relist limit, or where its floor lies above its
-    // first ask
+    // first ask. A craft that can find a recipe earns that chance's worth too (WPC2, FindWorth): it may be made for
+    // less than its materials then, and is listed for what it fetches
     [[nodiscard]] std::vector<Craft> SaleCrafts(
         Path const& path, std::map<std::uint32_t, std::uint32_t>& spare,
         std::vector<std::pair<std::uint32_t, char const*>>* skips = nullptr) const
@@ -2431,6 +2432,7 @@ public:
         {
             std::optional<Materials::Bot> bot;
             std::optional<Materials::Pricer> pricer;
+            std::optional<double> skillFinds;  // the skill's own pool, one worth for every craft that rolls on it
             for (std::size_t const position : positions)
             {
                 Recipes::Recipe const& recipe = recipes[position];
@@ -2473,19 +2475,27 @@ public:
                     bot.emplace(MaterialBot(skill, SkillValue(skill)));
                     pricer.emplace(_world.index, *bot);
                 }
-                double inputs = 0.0;
-                for (Recipes::ItemCount const& reagent : recipe.reagents)
-                    inputs += InputCopper(*pricer, reagent.item) * reagent.count;
+                double const inputs = InputsOf(recipe, *pricer);
                 if (firstLot)
                     proceeds = SaleProceeds(recipe, inputs);
-                double const net = proceeds - inputs;
+                double finds = 0.0;
+                if (!recipe.discoversBySkill)
+                    finds = FindWorth(recipe, SkillValue(skill), *pricer);
+                else
+                {
+                    if (!skillFinds)
+                        skillFinds = FindWorth(recipe, SkillValue(skill), *pricer);
+                    finds = *skillFinds;
+                }
+                double const net = proceeds - inputs + finds;
                 if (!(proceeds > 0.0) || !(net > 0.0))
                 {
                     skip(proceeds > 0.0 ? "net" : "no_proceeds");
                     continue;
                 }
                 double const asked = AskedProceeds(recipe);
-                sales.push_back({net, &recipe, MaterialsEach(inputs, recipe.productCount), firstLot,
+                double const floor = firstLot ? inputs : std::min(inputs, proceeds);
+                sales.push_back({net, &recipe, MaterialsEach(floor, recipe.productCount), firstLot,
                                  asked > 0.0 && !(proceeds > asked)});
             }
         }
@@ -2530,11 +2540,11 @@ public:
         return crafts;
     }
 
-    // Economy EC63 (EC.27): a research spell finds one recipe of its pool the bot lacks and its skill allows, each as
-    // likely. One cast is queued, from the units nothing else claims, when what the open asks for the products of those
-    // recipes would leave over the materials (AskedCasts, as the crafts for sale count an ask), divided by their
-    // number, beats the reagents. A spell the bot lacks adds its fee once and is a recipe to buy instead. The found
-    // recipe is a known one at the next plan, whose crafts for sale serve the ask
+    // Economy EC63 (EC.27), WPC2: a research spell finds one recipe of its pool the bot lacks and its skill allows,
+    // each as likely. One cast is queued, from the units nothing else claims, when what a find is worth (PoolWorth)
+    // beats the reagents. A spell the bot lacks adds its fee once and is a recipe to buy instead, for the asks alone: a
+    // find nobody asks for makes no bot travel or buy (WPC.45). The found recipe is a known one at the next plan, whose
+    // crafts for sale serve the ask
     void QueueResearch(Path& path, std::map<std::uint32_t, std::uint32_t> const& spare) const
     {
         for (auto const& [skill, positions] : *_recipesOf)
@@ -2566,26 +2576,13 @@ public:
         }
     }
 
-    // Why a research spell is not cast for the asks (the path print's word), or null with the reagents' cost
+    // Why a research spell is not cast (the path print's word), or null with the reagents' cost
     [[nodiscard]] char const* ResearchBlocked(Path const& path, Recipes::Recipe const& research, std::uint32_t at,
                                               Learning const& learning,
                                               std::map<std::uint32_t, std::uint32_t> const& spare, double& cost) const
     {
-        std::uint32_t unknown = 0;
-        std::vector<Recipes::Recipe const*> asked;
-        for (Recipes::Discovery const& discovery : research.discovers)
-        {
-            if (!Finds(discovery, at))
-                continue;
-            ++unknown;
-            Recipes::Recipe const* found = _world.index.RecipeOf(discovery.spell);
-            if (found && found->product && AskedProceeds(*found) > 0.0)
-                asked.push_back(found);
-        }
-        if (!unknown)
+        if (!CanFind(research.discovers, at))
             return "nothing_to_find";
-        if (asked.empty())
-            return "not_asked";
         if (std::any_of(path.queue.begin(), path.queue.end(),
                         [&research](Craft const& craft) { return craft.spell == research.spell; }))
             return "queued";
@@ -2597,21 +2594,85 @@ public:
                 return "no_spare";
         Materials::Bot const bot = MaterialBot(research.skill, at);
         Materials::Pricer const pricer(_world.index, bot);
-        auto const inputsOf = [&](Recipes::Recipe const& recipe)
-        {
-            double inputs = 0.0;
-            for (Recipes::ItemCount const& reagent : recipe.reagents)
-                inputs += InputCopper(pricer, reagent.item) * reagent.count;
-            return inputs;
-        };
-        cost = inputsOf(research);
-        double worth = 0.0;
-        for (Recipes::Recipe const* found : asked)
-            worth += std::max(AskedProceeds(*found) - inputsOf(*found), 0.0) * AskedCasts(*found);
+        double const worth =
+            PoolWorth(research.discovers, research.skill, at, pricer, learning.known ? Finder::Any : Finder::Asked);
+        if (!(worth > 0.0))
+            return "no_worth";
+        cost = InputsOf(research, pricer);
         double const fee = learning.known ? 0.0 : learning.fee;
         if (fee > static_cast<double>(_bot.money))
             return "gold_short";
-        return worth / unknown > cost + fee ? nullptr : "net";
+        return worth > cost + fee ? nullptr : "net";
+    }
+
+    // Which worth of a find counts: what the open asks pay for its product, or also what it brings the bot itself
+    enum class Finder : std::uint8_t
+    {
+        Asked,
+        Any
+    };
+
+    // WPC2 (WPC.31, WPC.45): what one find of a pool is worth, copper at the neutral exchange: the mean, over the
+    // recipes the bot can still find, of the larger of what the open asks would leave over the materials (AskedCasts,
+    // as the crafts for sale count an ask) and what the recipe brings (AddRecipe, by its nearness as BringsOf counts
+    // it). A recipe the index leaves out can be found and is worth nothing
+    [[nodiscard]] double PoolWorth(std::vector<Recipes::Discovery> const& pool, std::uint16_t skill, std::uint32_t at,
+                                   Materials::Pricer const& pricer, Finder finder = Finder::Any) const
+    {
+        std::uint32_t finds = 0;
+        double worth = 0.0;
+        for (Recipes::Discovery const& discovery : pool)
+        {
+            if (!Finds(discovery, at))
+                continue;
+            ++finds;
+            Recipes::Recipe const* const found = _world.index.RecipeOf(discovery.spell);
+            if (!found)
+                continue;
+            double asks = 0.0;
+            if (double const asked = found->product ? AskedProceeds(*found) : 0.0; asked > 0.0)
+                asks = std::max(asked - InputsOf(*found, pricer), 0.0) * AskedCasts(*found);
+            double own = 0.0;
+            if (finder == Finder::Any && _rates.exchange > 0.0f)
+            {
+                Brings brings;
+                AddRecipe(brings, *found, at, Nearness(discovery.skill, ReferenceOf(skill)));
+                own = brings.Total() / static_cast<double>(_rates.exchange);
+            }
+            worth += std::max(asks, own);
+        }
+        return finds ? worth / finds : 0.0;
+    }
+
+    // WPC2: what the recipe one cast may find besides its product is worth, copper: the chance that it finds one times
+    // the pool's worth. The core rolls the pool's recipes in turn and teaches the first that hits
+    // (GetSkillDiscoverySpell), each at its chance times Rate.Skill.Discovery
+    [[nodiscard]] double FindWorth(Recipes::Recipe const& recipe, std::uint32_t at,
+                                   Materials::Pricer const& pricer) const
+    {
+        constexpr double PERCENT = 100.0;
+        double const rate = _world.index.Rates().discovery;
+        double none = 1.0;
+        for (Recipes::Discovery const& discovery : recipe.chanceFinds)
+            if (Finds(discovery, at))
+                none *= 1.0 - std::clamp(discovery.chance * rate / PERCENT, 0.0, 1.0);
+        return none < 1.0 ? (1.0 - none) * PoolWorth(recipe.chanceFinds, recipe.skill, at, pricer) : 0.0;
+    }
+
+    // A cast's materials, copper at the neutral exchange
+    [[nodiscard]] double InputsOf(Recipes::Recipe const& recipe, Materials::Pricer const& pricer) const
+    {
+        double inputs = 0.0;
+        for (Recipes::ItemCount const& reagent : recipe.reagents)
+            inputs += InputCopper(pricer, reagent.item) * reagent.count;
+        return inputs;
+    }
+
+    // A cast can still find a recipe of the pool
+    [[nodiscard]] bool CanFind(std::vector<Recipes::Discovery> const& pool, std::uint32_t at) const
+    {
+        return std::any_of(pool.begin(), pool.end(),
+                           [this, at](Recipes::Discovery const& discovery) { return Finds(discovery, at); });
     }
 
     // The core's own test of a recipe a research cast can find (SkillDiscovery.cpp CanDiscover)
@@ -3156,9 +3217,7 @@ private:
         if (wait && (chance < PER_MILLE || _cooling.count(wait) || acquired.waits.count(wait)))
             return false;
         // the core refuses a research cast that finds nothing (EC63)
-        if (!recipe.discovers.empty() &&
-            std::none_of(recipe.discovers.begin(), recipe.discovers.end(),
-                         [this, at](Recipes::Discovery const& discovery) { return Finds(discovery, at); }))
+        if (!recipe.discovers.empty() && !CanFind(recipe.discovers, at))
             return false;
         for (std::uint32_t const tool : recipe.tools)
             if (!GetTool(tool, 0, recipe.skill, at, acquired, cost, TOOL_DEPTH, option.tools))
