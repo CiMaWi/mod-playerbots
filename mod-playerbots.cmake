@@ -12,7 +12,7 @@ target_link_libraries(modules
 # The planner's sources get a precompiled header of their own (src/PlannerPCH.h). CMake has one per target, so they are
 # an object library beside `modules`, compiled with its options and handed on to whatever links it.
 if (USE_SCRIPTPCH AND TARGET modules)
-  file(GLOB_RECURSE PLANNER_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_LIST_DIR}/src/Ai/World/Rpg/*.cpp)
+  file(GLOB_RECURSE PLANNER_SOURCES ${CMAKE_CURRENT_LIST_DIR}/src/Ai/World/Rpg/*.cpp)
   # Sources elsewhere that reach the planner's headers and took more than 5 s to compile without
   foreach(PLANNER_SOURCE
       Ai/Awareness/FightJudgement.cpp
