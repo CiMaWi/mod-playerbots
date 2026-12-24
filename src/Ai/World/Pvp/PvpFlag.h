@@ -39,7 +39,8 @@ bool EnemyPlayerNear(PlayerbotAI* botAI, Player* bot);
 // PlayerbotAI::UpdateAI, every bot tick: a few compares for a bot with nothing to do. The bot's choice first
 // (WorldPvp.h, NoteChoice)
 void UpdateFlag(PlayerbotAI* botAI, Player* bot, uint32_t nowMs);
-// RandomPlayerbotMgr's login and refresh: the flag from the realm type, for the bots this owner does not keep
+// RandomPlayerbotMgr's login and refresh: the flag from the realm type, for the bots this owner does not keep.
+// With the switch off a persistent bot loses the wish it saved while it was on (RealmTakesWish)
 void SetRealmFlag(Player* bot);
 // `playerbots fight flag <bot> [test|willing on|off] | clear | expire` (world thread, between map updates): `willing`
 // is the bot's own choice as a test sets it; the rules take it back as any other (DropsWilling). clear: a test begins

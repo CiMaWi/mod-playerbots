@@ -1094,7 +1094,8 @@ void NoteEpisode(PlayerbotAI* botAI, Player* bot, uint32 nowMs)
 
 void NoteObjective(PlayerbotAI* botAI, bool atObjective)
 {
-    if (!Enabled() || (!atObjective && !botAI->enthusiasm))
+    // The end of a visit counts with the switch off too: it may have gone off meanwhile
+    if (atObjective ? !Enabled() : !botAI->enthusiasm)
         return;
     EnthusiasmValues const& values = EnthusiasmConfigValues();
     SetObjective(Of(botAI, getMSTime(), values), atObjective, values);
