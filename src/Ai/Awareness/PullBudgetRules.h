@@ -26,10 +26,11 @@ using WayRoundRules::Yards;
 // Tuning values
 constexpr std::uint32_t CALL_MS = 500;  // between two calls
 constexpr std::uint32_t REFUSED_MS = 10000;
-constexpr std::uint32_t REFUSED_MOVING_MS = 2000;  // the reason is a creature that moves
-constexpr std::uint32_t STAND_MS = 2500;           // a bot stands no longer for one plan
-constexpr std::uint32_t FLOOR_MS = 10000;          // the floor is freed this long after the last call
-constexpr float MOVED_YARDS = 3.0f;                // the target is where it was asked about
+constexpr std::uint32_t REFUSED_MOVING_MS = 2000;   // the reason is a creature that moves
+constexpr std::uint32_t REFUSED_FAILED_MS = 60000;  // a pull of it ended without a fight
+constexpr std::uint32_t STAND_MS = 2500;            // a bot stands no longer for one plan
+constexpr std::uint32_t FLOOR_MS = 10000;           // the floor is freed this long after the last call
+constexpr float MOVED_YARDS = 3.0f;                 // the target is where it was asked about
 
 constexpr std::size_t KEPT_MAX = WayRoundRules::CIRCLES_MAX;
 
@@ -48,7 +49,9 @@ enum class Mutant : std::uint8_t
     StandsOn,
     FarthestFirst,
     TriedGoesAlong,
-    UnaskedIsRefused
+    UnaskedIsRefused,
+    FailedRefusedShort,
+    FailedForgotten
 };
 
 #ifdef PULL_BUDGET_MUTANTS
@@ -69,6 +72,7 @@ struct Kept
     bool shoots = false;
     Spot open;
     Spot stand;
+    float healthLost = 0.0f;  // AwarenessRules::TargetAnswer's, of the fight at `stand`
 };
 
 enum class Said : std::uint8_t
@@ -121,7 +125,10 @@ Said Read(Budget const& budget, std::uint64_t id, Spot const& at, std::uint32_t 
                        (holds(*one) || Wrong(Mutant::PlanNotRead))
                    ? Said::Found
                    : Said::Unasked;
-    std::uint32_t const keeps = one->moves && !Wrong(Mutant::MovingRefusedLong) ? REFUSED_MOVING_MS : REFUSED_MS;
+    std::uint32_t const keeps = one->why == PullRules::NoPull::Failed && !Wrong(Mutant::FailedRefusedShort)
+                                    ? REFUSED_FAILED_MS
+                                : one->moves && !Wrong(Mutant::MovingRefusedLong) ? REFUSED_MOVING_MS
+                                                                                  : REFUSED_MS;
     return now - one->atMs < keeps || Wrong(Mutant::RefusedForEver) ? Said::Refused : Said::Unasked;
 }
 
@@ -188,16 +195,31 @@ inline void Keep(Budget& budget, Kept const& answer)
 }
 
 // The call's answer. A plan that is not answered yet stays open
-inline void Answered(Budget& budget, PullRules::Plan const& plan, std::uint32_t now)
+inline void Answered(Budget& budget, PullRules::Plan const& plan, std::uint32_t now, float healthLost = 0.0f)
 {
     if (plan.why == PullRules::NoPull::NotYet)
         return;
-    Keep(budget, {budget.openId, now, budget.openAt, plan.why, plan.wait, plan.shoots, plan.open, plan.stand});
+    Keep(budget,
+         {budget.openId, now, budget.openAt, plan.why, plan.wait, plan.shoots, plan.open, plan.stand, healthLost});
     budget.openId = 0;
 }
 
 // The plan is given up: the bot fights, or the creature is gone
 inline void Drop(Budget& budget) { budget.openId = 0; }
+
+// A pull of it was begun and ended without a fight: whoever asks is refused for a while, so nobody tries it again and
+// again
+inline void Fail(Budget& budget, std::uint64_t id, Spot const& at, std::uint32_t now)
+{
+    if (budget.openId == id)
+        budget.openId = 0;
+    Kept failed;
+    failed.id = id;
+    failed.atMs = now;
+    failed.at = at;
+    failed.why = PullRules::NoPull::Failed;
+    Keep(budget, failed);
+}
 
 // Whether the bot stands until its plan is answered. 5 yd before a circle one that walks on is noticed between two
 // calls
@@ -218,10 +240,20 @@ inline bool Expire(Budget& budget, std::uint32_t now)
     return true;
 }
 
-// No plan is open and no call was made for a while: the floor, and with it all that is kept, may go
+// No plan is open and no call was made for a while: the floor may go
 inline bool Idle(Budget const& budget, std::uint32_t now)
 {
     return !budget.openId && (!budget.called || now - budget.calledMs >= FLOOR_MS);
+}
+
+// ... and all that is kept with it, but for a pull that failed lately
+inline bool Forgets(Budget const& budget, std::uint32_t now)
+{
+    auto const end = budget.kept.begin() + static_cast<std::ptrdiff_t>(budget.keptCount);
+    return Idle(budget, now) &&
+           (Wrong(Mutant::FailedForgotten) ||
+            std::none_of(budget.kept.begin(), end, [now](Kept const& one)
+                         { return one.why == PullRules::NoPull::Failed && now - one.atMs < REFUSED_FAILED_MS; }));
 }
 }  // namespace PullBudgetRules
 

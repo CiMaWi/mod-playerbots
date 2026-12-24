@@ -96,6 +96,7 @@ struct PullPoints
     float standX = 0.0f;
     float standY = 0.0f;
     float standZ = 0.0f;
+    float healthLost = 0.0f;  // TargetAnswer's, of the fight there
 };
 
 // The fight as it would stand; strengths in thousandths
@@ -119,6 +120,9 @@ struct TargetAnswer
     PullPoints points;
     bool asks = false;  // Unknown only because the pull is not looked for yet: ask again
 };
+
+// Whether the bot can carry the pull out. One from afar is AV7d's: until then such a target is left
+constexpr bool Pulls(TargetAnswer const& answer) { return answer.pull && !answer.points.shoots; }
 
 constexpr char const* Word(TargetAnswer const& answer) { return answer.take ? "take" : answer.pull ? "pull" : "leave"; }
 

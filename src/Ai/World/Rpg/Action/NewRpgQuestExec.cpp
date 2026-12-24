@@ -1288,6 +1288,7 @@ void NewRpgDoQuestAction::ClearTarget(NewRpgInfo::DoQuest& data)
     data.targetPos = WorldPosition();
     data.tripCarried = ObjectGuid::Empty;
     data.assist = false;
+    data.targetPull = false;
     data.traced = static_cast<uint8>(data.traced & ~TRACED_ATTACK);  // per hold (the next may be TakeAssist's)
     data.engagedMs = 0;
     data.ticking = false;

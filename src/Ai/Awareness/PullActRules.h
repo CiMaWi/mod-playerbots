@@ -1,0 +1,248 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_PULLACTRULES_H
+#define _PLAYERBOT_PULLACTRULES_H
+
+#include <cstddef>
+#include <cstdint>
+
+#include "PullRules.h"
+
+// How a found pull is carried out (awareness-supervised INTERFACE.md §5, *Carrying it out*): the bot walks to the place
+// where the creature notices it, waits there, goes nearer, and leads it back to where it is fought. Game-free, no
+// allocation, for the selftest (tests/pull-act-selftest.cpp). The time is one clock in ms, which may wrap
+namespace PullActRules
+{
+using WayRoundRules::Spot;
+using WayRoundRules::Yards;
+
+// Tuning values
+constexpr std::uint32_t AGAIN_MS = 2000;  // the plan is asked again on the way
+constexpr std::uint32_t SOON_MS = 500;    // ... when it has no answer yet or no longer holds
+constexpr std::uint32_t NOTICE_MS = static_cast<std::uint32_t>(PullRules::NOTICE_WAIT_SECONDS * 1000.0f);
+constexpr std::uint32_t WAIT_MS = 10000;  // for a creature that moves and is in the way
+constexpr std::uint32_t COMES_MS = 3000;  // at the stand point, for the creature to come up
+constexpr std::uint32_t PULL_MS = static_cast<std::uint32_t>(PullRules::PULL_SECONDS * 1000.0f);
+constexpr float MOVED_YARDS = 3.0f;                           // the plan is for the place where the creature stood
+constexpr float PASSED_YARDS = 0.5f;                          // a point of the way is passed
+constexpr float THERE_YARDS = 1.0f;                           // the notice point and the stand point are reached
+constexpr float STRIKES_YARDS = 5.0f;                         // the creature has come up to the bot
+constexpr float OPENS_YARDS = PullRules::MELEE_YARDS + 1.0f;  // the bot attacks from here
+
+// The selftest's wrong rules; outside its build Wrong is false at compile time
+enum class Mutant : std::uint8_t
+{
+    None,
+    NoEnd,
+    WalksOnOldPlan,
+    NeverAskedAgain,
+    AsksAtOnce,
+    StaysNoticed,
+    OthersIgnored,
+    NeverNearer,
+    WaitsForEver,
+    FightsOnTheWay
+};
+
+#ifdef PULL_ACT_MUTANTS
+inline Mutant mutant = Mutant::None;
+inline bool Wrong(Mutant which) { return mutant == which; }
+#else
+constexpr bool Wrong(Mutant) { return false; }
+#endif
+
+enum class Phase : std::uint8_t
+{
+    None,
+    Approach,  // on its way to the notice point
+    Waits,     // for a creature that moves and is in the way
+    Noticed,   // at the notice point, to be noticed
+    Nearer,    // not noticed there: up to the creature
+    Back       // noticed: to the stand point
+};
+
+enum class End : std::uint8_t
+{
+    None,
+    Fight,   // the creature is where it is fought
+    Joined,  // another one fights the bot: the fight judgement has the word
+    Left,    // the plan was asked again and there is none any more
+    Late,    // PULL_MS are over
+    Gone,    // the creature died, runs home or fights somebody else
+    Stopped  // the bot may not act: it flees, is dead or carried
+};
+
+constexpr char const* Word(End end)
+{
+    constexpr char const* WORDS[] = {"none", "fight", "joined", "left", "late", "gone", "stopped"};
+    return WORDS[static_cast<std::size_t>(end)];
+}
+
+// A pull that ended so was no fight: the creature is refused for a while. A bot that was stopped has tried nothing
+constexpr bool Failed(End end) { return end == End::Left || end == End::Late || end == End::Gone; }
+
+struct State
+{
+    Phase phase = Phase::None;
+    std::uint64_t id = 0;
+    PullRules::Plan plan;
+    Spot targetAt;         // where the creature stood when the plan was asked
+    std::size_t next = 1;  // the way's point the bot goes to
+    std::uint32_t beganMs = 0;
+    std::uint32_t askedMs = 0;
+    bool open = false;  // the plan asked again is not answered yet
+    std::uint32_t waitsMs = 0;
+    std::uint32_t thereMs = 0;  // since when the bot stands at the notice point or at the stand point
+    bool there = false;
+
+    bool Runs() const { return phase != Phase::None; }
+};
+
+struct Facts
+{
+    std::uint32_t nowMs = 0;
+    Spot bot;
+    Spot target;
+    bool canAct = true;
+    bool gone = false;      // the creature is dead, runs home, or fights somebody else
+    bool noticed = false;   // it fights the bot
+    bool others = false;    // another one does
+    bool attentive = true;  // it has a circle; one without notices nobody and is attacked at once
+    bool holds = true;      // both places keep their distances from the present circles (PullRules::Keeps)
+};
+
+struct Result
+{
+    End end = End::None;
+    Spot aim;  // where the bot goes; its own place: it stands
+    bool strikes = false;
+};
+
+inline void Begin(State& state, std::uint64_t id, PullRules::Plan const& plan, Spot const& targetAt, std::uint32_t now)
+{
+    state = State{};
+    state.phase = Phase::Approach;
+    state.id = id;
+    state.plan = plan;
+    state.targetAt = targetAt;
+    state.beganMs = state.askedMs = state.waitsMs = now;
+    if (plan.way.count < 2)
+    {
+        // Its way is asked first, at the next step that may
+        state.phase = Phase::Waits;
+        state.askedMs = now - SOON_MS;
+    }
+}
+
+// One step. ask(plan): one call of PullRules::Find into `plan`, its time spent being that since beganMs; false: no
+// call may be made now
+template <class Ask>
+Result Step(State& state, Facts const& f, Ask&& ask)
+{
+    Result r;
+    r.aim = f.bot;
+    auto const ends = [&](End end)
+    {
+        r.end = end;
+        r.aim = f.bot;
+        state = State{};
+        return r;
+    };
+    if (!f.canAct)
+        return ends(End::Stopped);
+    if (f.others && !Wrong(Mutant::OthersIgnored))
+        return ends(End::Joined);
+    if (f.gone)
+        return ends(End::Gone);
+    if (f.noticed)
+    {
+        if (state.phase != Phase::Back)
+        {
+            state.phase = Phase::Back;
+            state.there = false;
+        }
+        if (Wrong(Mutant::FightsOnTheWay))
+            return ends(End::Fight);
+        r.aim = Wrong(Mutant::StaysNoticed) ? f.bot : state.plan.stand;
+        state.there = state.there || Yards(f.bot, state.plan.stand) <= THERE_YARDS;
+        if (!state.there)
+            state.thereMs = f.nowMs;
+        else if (Yards(f.bot, f.target) <= STRIKES_YARDS || f.nowMs - state.thereMs >= COMES_MS)
+            return ends(End::Fight);
+        // A way back that does not end is the fight's
+        return f.nowMs - state.beganMs >= 2 * PULL_MS && !Wrong(Mutant::NoEnd) ? ends(End::Fight) : r;
+    }
+    if (state.phase == Phase::Back)
+        return ends(End::Gone);
+    if (f.nowMs - state.beganMs >= PULL_MS && !Wrong(Mutant::NoEnd))
+        return ends(End::Late);
+
+    // The plan is for another place, or another creature has come too near to it: the bot stands until it is asked
+    // again
+    bool const stale = (Yards(f.target, state.targetAt) > MOVED_YARDS || !f.holds) && !Wrong(Mutant::WalksOnOldPlan);
+    bool const waits = state.phase == Phase::Waits;
+    bool const again = state.phase == Phase::Approach || waits || state.open || stale;
+    std::uint32_t const after = state.open || waits || stale ? SOON_MS : AGAIN_MS;
+    bool const due = f.nowMs - state.askedMs >= after || Wrong(Mutant::AsksAtOnce);
+    bool found = false;
+    PullRules::Plan plan;
+    if (again && due && !Wrong(Mutant::NeverAskedAgain) && ask(plan))
+    {
+        found = plan.Found();
+        state.askedMs = f.nowMs;
+        state.open = plan.why == PullRules::NoPull::NotYet;
+        if (found)
+        {
+            state.phase = Phase::Approach;
+            state.plan = plan;
+            state.targetAt = f.target;
+            state.next = 1;
+        }
+        else if (!state.open)
+        {
+            if (!waits)
+                state.waitsMs = f.nowMs;
+            state.phase = Phase::Waits;
+            if (!plan.wait || (f.nowMs - state.waitsMs >= WAIT_MS && !Wrong(Mutant::WaitsForEver)))
+                return ends(End::Left);
+        }
+    }
+    if ((stale && !found) || state.phase == Phase::Waits)
+        return r;
+
+    if (state.phase == Phase::Approach)
+    {
+        auto const& way = state.plan.way;
+        while (state.next + 1 < way.count && Yards(f.bot, way.points[state.next]) <= PASSED_YARDS)
+            ++state.next;
+        if (state.next < way.count &&
+            Yards(f.bot, way.points[state.next]) > (state.next + 1 < way.count ? PASSED_YARDS : THERE_YARDS))
+        {
+            r.aim = way.points[state.next];
+            return r;
+        }
+        state.phase = Phase::Noticed;
+        state.thereMs = f.nowMs;
+    }
+    if (state.phase == Phase::Noticed)
+    {
+        if ((f.attentive && f.nowMs - state.thereMs < NOTICE_MS) || Wrong(Mutant::NeverNearer))
+        {
+            r.aim = state.plan.open;
+            return r;
+        }
+        state.phase = Phase::Nearer;
+    }
+    float const yards = Yards(f.bot, f.target);
+    r.strikes = yards <= OPENS_YARDS;
+    if (yards > PullRules::MELEE_YARDS)
+        r.aim = WayRoundRules::Between(f.target, f.bot, PullRules::MELEE_YARDS / yards);
+    return r;
+}
+}  // namespace PullActRules
+
+#endif

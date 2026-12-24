@@ -34,6 +34,7 @@ struct WayMark
     bool take = false;
     bool unknown = false;  // it could not be judged
     bool asks = false;     // left as `many`, and whether it can be pulled is not asked yet (AV.53)
+    bool pull = false;     // `take`, but only by a pull (AV7c)
     float fightSeconds = 0.0f;
 };
 

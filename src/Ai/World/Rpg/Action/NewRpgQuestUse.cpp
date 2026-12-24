@@ -642,7 +642,9 @@ bool NewRpgDoQuestAction::FightBeforeUse(NewRpgInfo::DoQuest& data, Creature* fo
     Planner::TargetJudgement const judged = Judge(data, foe);
     if (judged == Planner::TargetJudgement::Asked)
         return true;
-    if (judged == Planner::TargetJudgement::Left)
+    if (judged == Planner::TargetJudgement::Pull && Steering::BeginPull(botAI, foe->GetGUID().GetRawValue()))
+        return true;
+    if (judged == Planner::TargetJudgement::Left || judged == Planner::TargetJudgement::Pull)
     {
         PassOver(data, "left");
         return true;

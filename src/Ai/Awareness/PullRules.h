@@ -70,14 +70,15 @@ enum class NoPull : std::uint8_t
     Late,     // it takes too long
     Strong,   // too strong alone, here or without the helpers at the stand point
     NotYet,   // this call's questions are used up: ask again with the same Tried
+    Failed,   // never Find's: a pull of it was begun and ended without a fight (PullActRules.h)
     Count
 };
 
 constexpr char const* Word(NoPull why)
 {
     constexpr std::array<char const*, static_cast<std::size_t>(NoPull::Count)> WORDS{
-        "none",   "unknown", "busy", "company", "leash", "stand",  "call",   "notice",
-        "ground", "sight",   "way",  "joins",   "late",  "strong", "not_yet"};
+        "none",   "unknown", "busy", "company", "leash", "stand",  "call",    "notice",
+        "ground", "sight",   "way",  "joins",   "late",  "strong", "not_yet", "failed"};
     return why < NoPull::Count ? WORDS[static_cast<std::size_t>(why)] : "?";
 }
 

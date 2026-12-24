@@ -242,8 +242,9 @@ void MarkCircles(PlayerbotAI* botAI, Player* bot, Store const& store, WayStore& 
             AwarenessRules::TargetAnswer const answer =
                 Awareness::JudgeTarget(botAI, circle.id, Awareness::PullAsk::Kept);
             mark.id = circle.id;
+            mark.pull = !answer.take && answer.planned && AwarenessRules::Pulls(answer);
             // The combat engine refuses one it dropped while its mark lasts
-            mark.take = answer.take && (dropped.Empty() || !dropped.Holds(circle.id, nowMs));
+            mark.take = (answer.take || mark.pull) && (dropped.Empty() || !dropped.Holds(circle.id, nowMs));
             mark.asks = answer.asks;
             mark.unknown = answer.reason == AwarenessRules::TargetReason::Unknown && !answer.asks;
             mark.fightSeconds = 0.0f;
@@ -251,7 +252,15 @@ void MarkCircles(PlayerbotAI* botAI, Player* bot, Store const& store, WayStore& 
             {
                 if (pace <= 0.0f)
                     pace = Awareness::MealPace(botAI);
-                mark.fightSeconds = AwarenessRules::FightPriceOf(fightSeconds, answer.healthLost, pace);
+                mark.fightSeconds = AwarenessRules::FightPriceOf(
+                    fightSeconds, mark.pull ? answer.points.healthLost : answer.healthLost, pace);
+                // From where it is noticed to where it fights, and back to its way
+                if (mark.pull)
+                    mark.fightSeconds +=
+                        2.0f *
+                        WayRoundRules::Yards({answer.points.openX, answer.points.openY, answer.points.openZ},
+                                             {answer.points.standX, answer.points.standY, answer.points.standZ}) /
+                        in.speed;
             }
         }
         bool const barred =
@@ -261,7 +270,7 @@ void MarkCircles(PlayerbotAI* botAI, Player* bot, Store const& store, WayStore& 
         circle.fightSeconds = mark.fightSeconds;
         if (mark.unknown)
             way.moves |= 1u << c;
-        // A pull stays shut until the bot acts on it. Only a creature that is in the way is asked about
+        // Only a creature that is in the way is asked about
         if (mark.asks && !barred && WayRoundRules::Meets(in, WayRoundRules::MEET_YARDS, in.numbers.sightYards, 1u << c))
         {
             way.moves |= 1u << c;

@@ -259,6 +259,16 @@ void Named()
           "another than the oldest answer goes");
     Drop(budget);
     Check(1, MayCall(Budget{}, 1, 0), "the first call has to wait");
+
+    // A pull that ended without a fight
+    Budget tried;
+    std::uint32_t const at = 0xFFFFFFF0u;
+    Call(tried, 5, {}, at);
+    Fail(tried, 5, {}, at);
+    Check(2, Read(tried, 5, {}, at + 59900, holds) == Said::Refused, "a failed pull is tried again too soon");
+    Check(2, Read(tried, 5, {}, at + 60000, holds) == Said::Unasked, "a failed pull is refused for ever");
+    Check(2, Idle(tried, at + 10000) && !Forgets(tried, at + 59900) && Forgets(tried, at + 60000),
+          "a failed pull is forgotten with the floor");
 }
 
 void All(int worlds, std::uint32_t seed)
@@ -294,6 +304,8 @@ constexpr MutantRow MUTANTS[] = {
     {Mutant::PlanNotRead, 2, "the plan's distances are not read again"},
     {Mutant::UnaskedIsRefused, 2, "nobody asked is a refusal"},
     {Mutant::TriedGoesAlong, 2, "the directions tried go along with the target"},
+    {Mutant::FailedRefusedShort, 2, "a failed pull is refused no longer than any"},
+    {Mutant::FailedForgotten, 2, "a failed pull is forgotten with the floor"},
     {Mutant::WalksOn, 3, "the bot walks on while its plan is open"},
     {Mutant::StandsOn, 3, "a plan without an answer has no end"},
 };

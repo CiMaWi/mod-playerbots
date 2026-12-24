@@ -1264,6 +1264,30 @@ void Leads()
     w = led();
     w.sims[1].more.dead = true;
     Check(6, next(w) == FS::End::CauseGone && w.shift.count == 0, "the cause gone");
+    // A pull's: to the point it was given, whatever stands there, until its enemy has come up
+    auto const given = [&led]()
+    {
+        World made = led();
+        made.state = FS::State{};
+        made.sims[0].unit.x = made.x + 15.0f;
+        FS::GivePull(made.state, made.sims[0].unit.id, {made.x, made.y}, {made.x - 6.0f, made.y}, 7.0f, made.now);
+        return made;
+    };
+    w = given();
+    Check(6, next(w) == FS::End::None && w.state.lead.runs && w.shift.count > 0 && w.state.shifts == 1,
+          "the bot goes back with the pull's enemy");
+    w.x -= 6.0f;
+    w.now += STEP_MS;
+    Check(6, next(w) == FS::End::None, "the bot waits at the point for its enemy");
+    World far = w;
+    far.now += 3000;
+    Check(6, next(far) == FS::End::Arrived, "an enemy that does not come up is not waited for");
+    w.sims[0].unit.x = w.x + 3.0f;
+    w.now += STEP_MS;
+    Check(6, next(w) == FS::End::Arrived, "its enemy is there");
+    w = given();
+    Join(w.sims[1]);
+    Check(6, next(w) == FS::End::CauseJoined, "a second enemy ends the way back");
     w = led();
     Join(w.sims[1]);
     Check(6, next(w) == FS::End::CauseJoined, "the cause joined");
@@ -1856,7 +1880,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 24> MUTANTS{{
+constexpr std::array<MutantRow, 26> MUTANTS{{
     {FS::Mutant::SightNotAsked, "does not ask whether the bot sees the ground", 5},
     {FS::Mutant::ViewNotAsked, "does not ask whether the picture vouches for the ground", 5},
     {FS::Mutant::BackPreferred, "prefers the way back", 5},
@@ -1881,6 +1905,8 @@ constexpr std::array<MutantRow, 24> MUTANTS{{
     {FS::Mutant::ResumesPassed, "resumes a point the bot has passed", 6},
     {FS::Mutant::ResumesUntested, "resumes a point without its tests", 5},
     {FS::Mutant::HoldsUnseen, "holds the region without sight of the target", 5},
+    {FS::Mutant::PullNotAwaited, "does not wait at a pull's point", 6},
+    {FS::Mutant::PullJoinIgnored, "goes back with a pull's enemy though a second one fights the bot", 6},
 }};
 
 // The wrong rules between casts, on the casters

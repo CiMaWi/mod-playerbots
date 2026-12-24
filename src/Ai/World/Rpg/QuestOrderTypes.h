@@ -113,7 +113,8 @@ enum class TargetJudgement : std::uint8_t
     Take = 1,
     Left = 2,     // strong or many: the bot starts no such fight; on an order it counts (QuestOrderRun::refused)
     Unknown = 3,  // the bot's picture does not hold it: skipped for now, never counted as left
-    Asked = 4     // too many as they stand, and awareness still looks for a pull (AV.53): as Unknown, ask again
+    Asked = 4,    // too many as they stand, and awareness still looks for a pull (AV.53): as Unknown, ask again
+    Pull = 5      // too many as they stand, but it can be drawn out of its group: taken when no other can be
 };
 
 constexpr char const* QuestOrderWordName(QuestOrderWord word)

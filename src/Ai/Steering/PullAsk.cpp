@@ -123,14 +123,13 @@ AwarenessRules::UnitList PullJoiners(Player* bot, Picture const& picture, std::i
 }
 
 // The fight judged at the plan's places
-bool TakenThere(Player* bot, PullRules::Input const& in, PullRules::Plan const& plan)
+AwarenessRules::TargetAnswer JudgedThere(Player* bot, PullRules::Input const& in, PullRules::Plan const& plan)
 {
     std::array<AwarenessRules::Approach, WayRoundRules::WAY_MAX + 1> pieces;
     std::size_t const count = PullRules::PiecesOf(plan, in.way.speed, pieces);
     return AwarenessRules::JudgeTarget(*in.picture, AwarenessRules::THE_BOT, in.target,
                                        PullJoiners(bot, *in.picture, in.target, plan), in.careful, 0,
-                                       {pieces.data(), count})
-        .take;
+                                       {pieces.data(), count});
 }
 
 // The circles of the walk's question at the bot's place, the creatures the walk does not know as unseen
@@ -160,8 +159,9 @@ void AnsweredRow(Player* bot, PullStore const& pull, std::uint64_t target, NoPul
                        ObjectGuid(target).GetEntry());
 }
 
-// One call about this creature: PullRules::Find once
-void Call(PlayerbotAI* botAI, Player* bot, Store& store, std::uint64_t target)
+// One call about this creature: PullRules::Find once. spentSeconds: since the first step of the pull that is carried
+// out
+PullRules::Plan Call(PlayerbotAI* botAI, Player* bot, Store& store, std::uint64_t target, float spentSeconds = 0.0f)
 {
     static PerformanceData* const row = sPerfMonitor.acquire(PERF_MON_VALUE, "awareness pull");
     PerfMonitorScope const scope(PerfMonitor::IsEnabled() ? row : nullptr);
@@ -179,7 +179,9 @@ void Call(PlayerbotAI* botAI, Player* bot, Store& store, std::uint64_t target)
     {
         if (pull.budget.openId == target)
             PullBudgetRules::Drop(pull.budget);
-        return;
+        PullRules::Plan later;
+        later.why = NoPull::NotYet;
+        return later;
     }
     Seen const& seen = picture.units[slot];
     if (pull.budget.openId != target)
@@ -194,24 +196,91 @@ void Call(PlayerbotAI* botAI, Player* bot, Store& store, std::uint64_t target)
     in.way.circleCount = way.circleCount;
     in.way.players = way.players;
     in.floor = pull.floor.get();
+    in.spentSeconds = spentSeconds;
     PullAsks const asks{bot, picture, creature, pull.floor.get(), Awareness::Hidden(bot)};
     PullRules::Plan plan = PullRules::Find(in, tried, asks);
-    if (plan.Found() && !TakenThere(bot, in, plan))
+    float healthLost = 0.0f;
+    if (plan.Found())
     {
-        plan.why = NoPull::Joins;
-        plan.wait = false;
+        AwarenessRules::TargetAnswer const there = JudgedThere(bot, in, plan);
+        healthLost = there.healthLost;
+        if (!there.take)
+        {
+            plan.why = NoPull::Joins;
+            plan.wait = false;
+        }
     }
     if (plan.why == NoPull::NotYet)
     {
         // The bot stands from now on, not from the next look
         store.nextWatchMs = getMSTime();
         botAI->AddWork(BotWork::Steer);
-        return;
+        return plan;
     }
-    if (pull.budget.openCalls > 1)
+    if (pull.budget.openCalls > 1 && !pull.act.Runs())
         AnsweredRow(bot, pull, target, plan.why, now);
-    PullBudgetRules::Answered(pull.budget, plan, now);
+    PullBudgetRules::Answered(pull.budget, plan, now, healthLost);
+    if (plan.Found())
+    {
+        pull.plan = plan;
+        pull.planId = target;
+        pull.planMs = now;
+    }
     botAI->AddWork(BotWork::Steer);  // until the floor is freed
+    return plan;
+}
+
+// Whether a plan's places keep their distances from the picture's circles as they are now
+bool HoldsNow(Player* bot, Picture const& picture, Spot const& open, Spot const& stand, std::uint64_t target)
+{
+    std::array<WayRoundRules::Circle, AwarenessRules::PICTURE_SIZE> circles;
+    std::size_t count = 0;
+    float const petYards = PetYards(bot);
+    float const age = static_cast<float>(getMSTimeDiff(picture.builtMs, getMSTime())) / 1000.0f;
+    for (std::size_t i = 0; i < picture.count; ++i)
+        if (WayCircleRules::HasCircle(picture.units[i]))
+            circles[count++] = WayCircleRules::CircleOf(picture.units[i], nullptr, age, petYards);
+    return PullRules::Keeps(open, stand, target, circles.data(), count);
+}
+
+// Who fights the bot now, asked of the engine: the pull goes back in the step it is noticed in
+struct Fighters
+{
+    bool target = false;
+    bool others = false;
+};
+Fighters FightersOf(Player* bot, std::uint64_t target)
+{
+    Fighters fighters;
+    for (Unit const* unit : bot->getAttackers())
+        if (unit && unit->IsAlive())
+            (unit->GetGUID().GetRawValue() == target ? fighters.target : fighters.others) = true;
+    // One that goes for the bot's pet comes along with the bot
+    if (Creature const* const creature = ObjectAccessor::GetCreature(*bot, ObjectGuid(target)))
+        if (Unit const* const victim = creature->GetVictim(); victim && victim->GetOwnerGUID() == bot->GetGUID())
+            fighters.target = true;
+    return fighters;
+}
+
+// The pull that is carried out is over
+void EndAct(Player* bot, Store& store, PullActRules::State const& act, PullActRules::End end)
+{
+    PullStore& pull = *store.pull;
+    std::uint32_t const now = Now();
+    Creature const* const creature = ObjectAccessor::GetCreature(*bot, ObjectGuid(act.id));
+    WorldLogFormat::Alternatives alternatives;
+    alternatives.Add({"guid", static_cast<float>(ObjectGuid(act.id).GetCounter())});
+    if (creature)
+        alternatives.Add({"drawn", creature->GetExactDist2d(act.targetAt.x, act.targetAt.y)});
+    alternatives.Add({"to_stand", bot->GetExactDist2d(act.plan.stand.x, act.plan.stand.y)});
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "pull_end", PullActRules::Word(end),
+                       static_cast<float>(now - act.beganMs) / 1000.0f, alternatives, ObjectGuid(act.id).GetEntry());
+    if (PullActRules::Failed(end))
+        PullBudgetRules::Fail(pull.budget, act.id, act.targetAt, now);
+    else if (pull.budget.openId == act.id)
+        PullBudgetRules::Drop(pull.budget);
+    pull.planId = 0;
+    pull.act = PullActRules::State{};
 }
 
 // What is known of the creature's pull; false: nothing
@@ -221,16 +290,7 @@ bool Tell(Player* bot, Picture const& picture, Seen const& seen, PullStore const
     if (!pull)
         return false;
     auto const holds = [&](PullBudgetRules::Kept const& kept)
-    {
-        std::array<WayRoundRules::Circle, AwarenessRules::PICTURE_SIZE> circles;
-        std::size_t count = 0;
-        float const petYards = PetYards(bot);
-        float const age = static_cast<float>(getMSTimeDiff(picture.builtMs, getMSTime())) / 1000.0f;
-        for (std::size_t i = 0; i < picture.count; ++i)
-            if (WayCircleRules::HasCircle(picture.units[i]))
-                circles[count++] = WayCircleRules::CircleOf(picture.units[i], nullptr, age, petYards);
-        return PullRules::Keeps(kept.open, kept.stand, kept.id, circles.data(), count);
-    };
+    { return HoldsNow(bot, picture, kept.open, kept.stand, kept.id); };
     PullBudgetRules::Kept const* kept = nullptr;
     Said const said = PullBudgetRules::Read(pull->budget, seen.guid, {seen.x, seen.y, seen.z}, Now(), holds, &kept);
     if (said == Said::Unasked)
@@ -243,8 +303,8 @@ bool Tell(Player* bot, Picture const& picture, Seen const& seen, PullStore const
     else if (said == Said::Found)
     {
         answer.pull = answer.planned = true;
-        answer.points = {kept->shoots,  kept->open.x,  kept->open.y, kept->open.z,
-                         kept->stand.x, kept->stand.y, kept->stand.z};
+        answer.points = {kept->shoots,  kept->open.x,  kept->open.y,  kept->open.z,
+                         kept->stand.x, kept->stand.y, kept->stand.z, kept->healthLost};
     }
     return true;
 }
@@ -275,6 +335,7 @@ void AnswerPull(PlayerbotAI* botAI, std::uint64_t target, AwarenessRules::Target
         if (WayRoundRules::Yards(in.way.bot, {seen.x, seen.y, seen.z}) > in.way.numbers.sightYards)
         {
             answer.pull = true;
+            answer.points.shoots = in.shotYards > 0.0f;
             return;
         }
         Store* const store = mayCall && !called ? StoreForPull(botAI, bot) : nullptr;
@@ -308,10 +369,111 @@ std::uint64_t StandsForPull(PlayerbotAI const* botAI)
     return pull && PullBudgetRules::Stands(pull->budget, Now()) ? pull->budget.openId : 0;
 }
 
+bool PullRuns(Store const& store) { return store.pull && store.pull->act.Runs(); }
+
+bool BeginAct(PlayerbotAI* botAI, Player* bot, Store& store, std::uint64_t target)
+{
+    if (!store.pull || store.fightArmed || !MayPull(botAI, bot))
+        return false;
+    PullStore& pull = *store.pull;
+    Picture const& picture = Awareness::Look(botAI);
+    std::int16_t const slot = AwarenessRules::SlotOf(picture, target);
+    Creature const* const creature = ObjectAccessor::GetCreature(*bot, ObjectGuid(target));
+    AwarenessRules::TargetAnswer answer;
+    if (slot < 0 || !creature || !Tell(bot, picture, picture.units[slot], &pull, answer) || !answer.planned ||
+        !AwarenessRules::Pulls(answer))
+        return false;
+    PullBudgetRules::Drop(pull.budget);
+    std::uint32_t const now = Now();
+    Spot const here{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+    PullRules::Plan plan;
+    if (pull.planId == target && now - pull.planMs <= PullActRules::AGAIN_MS &&
+        WayRoundRules::Yards(pull.plan.way.points[0], here) <= PullActRules::MOVED_YARDS)
+        plan = pull.plan;
+    else
+    {
+        // Its way is asked first
+        plan.why = NoPull::None;
+        plan.open = {answer.points.openX, answer.points.openY, answer.points.openZ};
+        plan.stand = {answer.points.standX, answer.points.standY, answer.points.standZ};
+    }
+    PullActRules::Begin(pull.act, target, plan,
+                        {creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ()}, now);
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "pull", "melee",
+                       WayRoundRules::Yards(here, plan.open),
+                       {{"guid", static_cast<float>(ObjectGuid(target).GetCounter())},
+                        {"open_x", plan.open.x},
+                        {"open_y", plan.open.y},
+                        {"stand_x", plan.stand.x},
+                        {"stand_y", plan.stand.y}},
+                       ObjectGuid(target).GetEntry());
+    return true;
+}
+
+PullActRules::Result StepAct(PlayerbotAI* botAI, Player* bot, Store& store)
+{
+    PullActRules::State& act = store.pull->act;
+    PullActRules::State const before = act;
+    std::uint32_t const now = Now();
+    Creature const* const creature = ObjectAccessor::GetCreature(*bot, ObjectGuid(act.id));
+    Fighters const fighters = FightersOf(bot, act.id);
+    PullActRules::Facts f;
+    f.nowMs = now;
+    f.bot = {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+    f.target = act.targetAt;
+    f.canAct = bot->IsAlive() && !bot->IsInFlight() && !bot->GetTransport() && !bot->GetVehicle() &&
+               !Awareness::Fleeing(botAI) && !SteeringRules::Holds(store.list, SourceValue(Source::PvpFlight));
+    f.noticed = fighters.target;
+    f.others = fighters.others;
+    f.gone = !creature || !creature->IsAlive() || creature->IsInEvadeMode() ||
+             (!f.noticed && creature->GetVictim() && bot->GetVictim() != creature);
+    if (creature && !f.gone)
+        f.target = {creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ()};
+    if (!f.noticed)
+    {
+        Picture const& picture = Awareness::Look(botAI);
+        if (std::int16_t const slot = AwarenessRules::SlotOf(picture, act.id); slot >= 0)
+            f.attentive = WayCircleRules::HasCircle(picture.units[slot]);
+        f.holds = HoldsNow(bot, picture, act.plan.open, act.plan.stand, act.id);
+    }
+    PullActRules::Result const result = PullActRules::Step(
+        act, f,
+        [&](PullRules::Plan& plan)
+        {
+            if (!PullBudgetRules::MayCall(store.pull->budget, before.id, now) || !StoreForPull(botAI, bot))
+                return false;
+            plan = Call(botAI, bot, store, before.id, static_cast<float>(now - before.beganMs) / 1000.0f);
+            return true;
+        });
+    if (result.end != PullActRules::End::None)
+        EndAct(bot, store, before, result.end);
+    return result;
+}
+
+PullActRules::End HandOverAct(Player* bot, Store& store, WayRoundRules::Spot& stand, std::uint64_t& creature)
+{
+    PullActRules::State const act = store.pull->act;
+    Fighters const fighters = FightersOf(bot, act.id);
+    // One the bot has just attacked comes for it
+    bool const comes = fighters.target || (bot->GetVictim() && bot->GetVictim()->GetGUID().GetRawValue() == act.id);
+    PullActRules::End const end = comes && !fighters.others ? PullActRules::End::Fight : PullActRules::End::Joined;
+    stand = act.plan.stand;
+    creature = act.id;
+    EndAct(bot, store, act, end);
+    return end;
+}
+
 bool StepPull(PlayerbotAI* botAI, Player* bot, Store& store)
 {
     if (!store.pull)
         return false;
+    if (PullRuns(store))
+    {
+        // Its own steps ask. Another took the walk source from it
+        if (!store.fightArmed && !SteeringRules::Holds(store.list, SourceValue(Source::Walk)))
+            EndAct(bot, store, store.pull->act, PullActRules::End::Stopped);
+        return true;
+    }
     PullBudgetRules::Budget& budget = store.pull->budget;
     std::uint32_t const now = Now();
     if (std::uint64_t const target = budget.openId)
@@ -325,6 +487,9 @@ bool StepPull(PlayerbotAI* botAI, Player* bot, Store& store)
                 Call(botAI, bot, store, target);
     }
     if (!PullBudgetRules::Idle(budget, now))
+        return true;
+    store.pull->floor.reset();
+    if (!PullBudgetRules::Forgets(budget, now))
         return true;
     store.pull.reset();
     return false;

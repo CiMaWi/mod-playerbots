@@ -87,6 +87,12 @@ bool Walks(PlayerbotAI const* botAI);
 // AV6b (awareness-supervised INTERFACE.md §4): the creature the walk source runs past now, 0: none; `ahead` gets the
 // rest of the bot's route, its place first. O(the route)
 std::uint64_t RunsPast(PlayerbotAI* botAI, std::vector<WayRoundRules::Spot>& ahead);
+// AV7c (awareness-supervised INTERFACE.md §5): begins the pull of a creature whose plan holds now, under the walk
+// source: to where it notices the bot, and back to where it is fought. True also while the pull of it runs. The bot's
+// map thread
+bool BeginPull(PlayerbotAI* botAI, std::uint64_t target);
+// Whether a pull runs: whoever would walk or attack leaves the bot to it. O(1)
+bool Pulls(PlayerbotAI const* botAI);
 // The creature the walk attacks (AS18c, §19.7): named only while the walk's attack call runs, which the quest
 // executor's attack action reads before its status's held target; 0 otherwise
 std::uint64_t AttackOnWay(PlayerbotAI const* botAI);
