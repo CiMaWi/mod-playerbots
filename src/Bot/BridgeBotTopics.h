@@ -304,7 +304,6 @@ inline void QuestPlanItems(PlanInput const& in, std::vector<BotStateItem>& items
                 add(need.quest, QuestRow::TurnIn, 0);
 }
 
-// One item the bank rule keeps for a later level, its name resolved by the gather
 // The places a bot counts: the backpack and the plain bags. A quiver or a soul bag takes only its own kind.
 struct BagPlaces
 {
@@ -350,6 +349,7 @@ inline std::vector<BotStateItem> SumByEntry(std::vector<CarriedStack> const& sta
     return rows;
 }
 
+// One item the bank rule keeps for a later level, its name resolved by the gather
 struct KeptLine
 {
     std::string name;
