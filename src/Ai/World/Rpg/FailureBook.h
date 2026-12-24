@@ -1,0 +1,386 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_FAILUREBOOK_H
+#define PLAYERBOTS_FAILUREBOOK_H
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <iterator>
+#include <optional>
+#include <vector>
+
+#include "EliteQuestRules.h"
+#include "WorldTravelRules.h"
+
+// Consolidation-4 CN24 (CN.24 to CN.27, CN.40): the one list of what failed for a bot and is not tried for a while.
+// An entry names its subject, the cause and the quests it was about. One table (CAUSES) says who an entry keeps away,
+// whether its pause doubles and what ends it early. Times are game time in ms, 64 bits. The book lives until logout.
+// tests/failure-book-selftest.cpp checks every cell
+namespace Planner::FailureBook
+{
+constexpr std::size_t MAX_ENTRIES = 32;
+constexpr std::uint32_t FIRST_PAUSE_MS = 10 * 60 * 1000;  // also the longest wait for a respawn
+constexpr std::uint32_t GIVE_UP_IN_ROW = 3;               // QuestAway::AWAY_LIMIT
+
+// The kinds do not share one number space: a goal key and a giver's guid each use all 64 bits
+enum class SubjectKind : std::uint8_t
+{
+    Node,
+    Quest,
+    Goal,     // its goal key
+    Errand,   // its kind, target and reason
+    Zone,     // a gathering zone
+    Giver,    // its guid
+    Service,  // an order without a node: the creature entry of its service
+    Stop      // an order without a node and without a service's creature: the group's stop
+};
+
+struct Subject
+{
+    SubjectKind kind{SubjectKind::Node};
+    std::uint64_t id{0};
+
+    bool operator==(Subject const& other) const = default;
+};
+
+// An order without a node is known by its service's creature, else by the group's stop
+constexpr Subject OrderSubject(std::uint32_t serviceEntry, std::uint64_t groupStop)
+{
+    return serviceEntry ? Subject{SubjectKind::Service, serviceEntry} : Subject{SubjectKind::Stop, groupStop};
+}
+
+enum class Cause : std::uint8_t
+{
+    Dry,     // nothing left at the node
+    Danger,  // with a fight's strength when awareness judged one
+    NotReached,
+    TargetsDead,
+    EnderAway,
+    GivesNothing,  // every node of the quest seen empty, or the stall net
+    GoalStalled,   // no progress, or its start refused
+    ErrandFailed,
+    GatherDanger,
+    GiverSkipped,
+    GiverGone,     // dead or away
+    OrderInPlace,  // an order without a node ended on the spot
+    Count
+};
+
+enum class Answer : std::uint8_t
+{
+    Open,
+    Shut,
+    ByFight  // a judged fight refuses a side too weak for it; a danger nobody judged refuses nobody (CN.40)
+};
+
+// How long an entry holds
+enum class Pause : std::uint8_t
+{
+    Doubles,  // 10, 20, 40, 80 min
+    Respawn,  // until the respawn, at most FIRST_PAUSE_MS; an unknown one holds that long
+    InRow     // as Respawn; the count in a row outlives the hold and says when to give up
+};
+
+// What ends an entry early, as bits
+constexpr std::uint8_t NOTHING = 0;
+constexpr std::uint8_t CREDIT = 1;  // of a quest the entry is about
+constexpr std::uint8_t LIVING = 2;  // a living target seen there
+constexpr std::uint8_t GOLD = 4;    // the purse reaches the price the errand lacked
+constexpr std::uint8_t ORDER = 8;   // an order to that giver
+
+struct Row
+{
+    char const* word;
+    std::uint32_t subjects;  // bits: Bit(SubjectKind)
+    Pause pause;
+    std::uint8_t endedBy;
+    // Who is refused. A question that a subject never gets ("-" in the plan's table) is Shut, the safe side
+    Answer lone;
+    Answer party;
+    Answer handIn;
+};
+
+constexpr std::uint32_t Bit(SubjectKind kind) { return 1u << static_cast<std::uint32_t>(kind); }
+constexpr std::uint32_t ORDER_SUBJECTS = Bit(SubjectKind::Service) | Bit(SubjectKind::Stop);
+
+// clang-format off
+inline constexpr std::array<Row, static_cast<std::size_t>(Cause::Count)> CAUSES = {{
+    // word, subjects, pause, ended early by, lone bot, party, hand-in
+    {"dry",            Bit(SubjectKind::Node),   Pause::Respawn, LIVING,  Answer::Shut, Answer::Shut,    Answer::Open},
+    {"danger",         Bit(SubjectKind::Node),   Pause::Doubles, CREDIT,  Answer::Shut, Answer::ByFight, Answer::Open},
+    {"not_reached",    Bit(SubjectKind::Node),   Pause::Doubles, CREDIT,  Answer::Shut, Answer::Shut,    Answer::Shut},
+    {"targets_dead",   Bit(SubjectKind::Quest),  Pause::Respawn, LIVING,  Answer::Shut, Answer::Shut,    Answer::Shut},
+    {"ender_away",     Bit(SubjectKind::Quest),  Pause::InRow,   NOTHING, Answer::Shut, Answer::Shut,    Answer::Shut},
+    {"gives_nothing",  Bit(SubjectKind::Quest),  Pause::Doubles, CREDIT,  Answer::Shut, Answer::Shut,    Answer::Open},
+    {"goal_stalled",   Bit(SubjectKind::Goal),   Pause::Doubles, NOTHING, Answer::Shut, Answer::Shut,    Answer::Shut},
+    {"errand_failed",  Bit(SubjectKind::Errand), Pause::Doubles, GOLD,    Answer::Shut, Answer::Shut,    Answer::Shut},
+    {"gather_danger",  Bit(SubjectKind::Zone),   Pause::Doubles, NOTHING, Answer::Shut, Answer::Shut,    Answer::Shut},
+    {"giver_skipped",  Bit(SubjectKind::Giver),  Pause::Doubles, ORDER,   Answer::Shut, Answer::Shut,    Answer::Shut},
+    {"giver_gone",     Bit(SubjectKind::Giver),  Pause::InRow,   NOTHING, Answer::Shut, Answer::Shut,    Answer::Shut},
+    {"order_in_place", ORDER_SUBJECTS,           Pause::Doubles, NOTHING, Answer::Shut, Answer::Shut,    Answer::Shut},
+}};
+// clang-format on
+
+constexpr Row const& RowOf(Cause cause) { return CAUSES[static_cast<std::size_t>(cause)]; }
+
+constexpr bool Ends(std::uint8_t event, Cause cause) { return (RowOf(cause).endedBy & event) != 0; }
+
+// A fight in thousandths judged at `level` as the party's level (DangerNode); strength 0: nobody judged it
+struct Fight
+{
+    std::uint32_t strength{0};
+    std::uint8_t level{0};
+};
+
+struct Failure
+{
+    Subject subject;
+    Cause cause{Cause::Dry};
+    std::vector<std::uint32_t> quests;  // what the failed work was about
+    std::uint8_t level{0};              // the bot's
+    Fight fight;                        // Danger
+    bool heldUnhurt{false};             // Danger: the unhurt bot holds the judged fight; nothing is written (WS.83)
+    // The end somebody else knows: the respawn, or for NotReached the end of travel's own entry for the place
+    std::optional<std::uint64_t> endsMs;
+    std::uint64_t price{0};  // ErrandFailed: the price the purse did not reach; 0: gold was not the reason
+};
+
+struct Entry
+{
+    Subject subject;
+    Cause cause{Cause::Dry};
+    std::vector<std::uint32_t> quests;
+    std::uint8_t level{0};
+    Fight fight;
+    std::uint64_t price{0};
+    std::uint64_t sinceMs{0};
+    std::uint64_t untilMs{0};   // refuses while now is before this
+    std::uint64_t pauseMs{0};   // as written: an early end does not shorten the memory of the repeats
+    std::uint32_t repeats{0};   // failures in a row before this one
+    bool travelDecides{false};  // the end is travel's: a credit does not end it, travel would still refuse the walk
+};
+
+struct Book
+{
+    std::vector<Entry> entries;  // oldest first
+};
+
+enum class Phase : std::uint8_t
+{
+    Live,
+    Repeat,  // over, but the next failure of it is a repeat
+    Gone
+};
+
+inline Phase PhaseOf(Entry const& entry, std::uint8_t level, std::uint64_t nowMs)
+{
+    if (level > entry.level)
+        return Phase::Gone;
+    if (nowMs < entry.untilMs)
+        return Phase::Live;
+    if (RowOf(entry.cause).pause == Pause::InRow || nowMs < entry.sinceMs + 2 * entry.pauseMs)
+        return Phase::Repeat;
+    return Phase::Gone;
+}
+
+struct Added
+{
+    bool written{false};
+    std::uint64_t untilMs{0};
+    std::uint32_t repeats{0};
+    bool giveUp{false};            // the third in a row of a cause that counts them
+    std::optional<Entry> evicted;  // a live entry pushed out
+};
+
+namespace Detail
+{
+inline std::uint64_t EndOf(Failure const& failure, std::uint32_t repeats, std::uint64_t nowMs)
+{
+    bool const known = failure.endsMs && *failure.endsMs > nowMs;  // a past end says nothing of this failure
+    if (RowOf(failure.cause).pause != Pause::Doubles)
+        return known ? std::min(*failure.endsMs, nowMs + FIRST_PAUSE_MS) : nowMs + FIRST_PAUSE_MS;
+    if (known && failure.cause == Cause::NotReached)
+        return *failure.endsMs;
+    return nowMs + WorldTravel::StuckAvoidMs(FIRST_PAUSE_MS, repeats);
+}
+
+// One entry less: a gone one, else one that is over, else the oldest
+inline std::optional<Entry> Evict(Book& book, std::uint8_t level, std::uint64_t nowMs)
+{
+    for (Phase const phase : {Phase::Gone, Phase::Repeat})
+    {
+        auto const found = std::find_if(book.entries.begin(), book.entries.end(),
+                                        [&](Entry const& entry) { return PhaseOf(entry, level, nowMs) == phase; });
+        if (found == book.entries.end())
+            continue;
+        book.entries.erase(found);
+        return std::nullopt;
+    }
+    Entry const oldest = book.entries.front();
+    book.entries.erase(book.entries.begin());
+    return oldest;
+}
+
+inline bool Names(Entry const& entry, std::uint32_t quest)
+{
+    return std::find(entry.quests.begin(), entry.quests.end(), quest) != entry.quests.end();
+}
+
+inline void End(Entry& entry, std::uint64_t nowMs) { entry.untilMs = std::min(entry.untilMs, nowMs); }
+
+inline bool AsStrong(Fight won, Fight held)
+{
+    return won.strength && EliteQuest::StrengthAt(won.strength, won.level, held.level) >= held.strength;
+}
+}  // namespace Detail
+
+// Writes a failure. A live entry told again keeps its time and its count; a danger takes the newest judged fight, for
+// a party may have tried the place meanwhile. Nothing is written for a subject the cause does not know
+inline Added Add(Book& book, Failure const& failure, std::uint64_t nowMs)
+{
+    Added added;
+    Row const& row = RowOf(failure.cause);
+    if (!failure.subject.id || !(row.subjects & Bit(failure.subject.kind)) ||
+        (failure.cause == Cause::Danger && failure.heldUnhurt))
+        return added;
+    auto const found = std::find_if(book.entries.begin(), book.entries.end(), [&failure](Entry const& entry)
+                                    { return entry.subject == failure.subject && entry.cause == failure.cause; });
+    if (found != book.entries.end())
+    {
+        Phase const phase = PhaseOf(*found, failure.level, nowMs);
+        if (phase == Phase::Live)
+        {
+            if (failure.fight.strength)
+                found->fight = failure.fight;
+            added.untilMs = found->untilMs;
+            added.repeats = found->repeats;
+            return added;
+        }
+        if (phase == Phase::Repeat)
+            added.repeats = found->repeats + 1;
+        book.entries.erase(found);
+    }
+    if (book.entries.size() >= MAX_ENTRIES)
+        added.evicted = Detail::Evict(book, failure.level, nowMs);
+
+    Entry entry;
+    entry.subject = failure.subject;
+    entry.cause = failure.cause;
+    entry.quests = failure.quests;
+    entry.level = failure.level;
+    entry.fight = failure.fight;
+    entry.price = failure.price;
+    entry.sinceMs = nowMs;
+    entry.untilMs = Detail::EndOf(failure, added.repeats, nowMs);
+    entry.pauseMs = entry.untilMs - nowMs;
+    entry.repeats = added.repeats;
+    entry.travelDecides = failure.cause == Cause::NotReached && failure.endsMs && *failure.endsMs > nowMs;
+    book.entries.push_back(entry);
+
+    added.written = true;
+    added.untilMs = entry.untilMs;
+    added.giveUp = row.pause == Pause::InRow && added.repeats + 1 >= GIVE_UP_IN_ROW;
+    return added;
+}
+
+enum class Question : std::uint8_t
+{
+    Work,   // field work at a node or for a quest; the start of a goal, an errand, an order without a node
+    HandIn  // a hand-in or an accept
+};
+
+struct Asker
+{
+    std::uint8_t level{0};
+    Question question{Question::Work};
+    bool inParty{false};
+    EliteQuest::Party side;  // the party's strength (EliteQuest::FightStrength); size 0 holds against no judged fight
+};
+
+inline bool Refuses(Entry const& entry, Asker const& asker, std::uint64_t nowMs)
+{
+    if (PhaseOf(entry, asker.level, nowMs) != Phase::Live)
+        return false;
+    Row const& row = RowOf(entry.cause);
+    Answer const answer = asker.question == Question::HandIn ? row.handIn : asker.inParty ? row.party : row.lone;
+    if (answer == Answer::ByFight)
+        return entry.fight.strength && !EliteQuest::HoldsStrength(asker.side, entry.fight.strength, entry.fight.level);
+    return answer == Answer::Shut;
+}
+
+// The entry that keeps the asker from the subject, of several the last to end; none: it may go. The pointer holds
+// until the book changes
+inline Entry const* RefusedBy(Book const& book, Subject const& subject, Asker const& asker, std::uint64_t nowMs)
+{
+    Entry const* refusing = nullptr;
+    for (Entry const& entry : book.entries)
+        if (entry.subject == subject && Refuses(entry, asker, nowMs) &&
+            (!refusing || entry.untilMs > refusing->untilMs))
+            refusing = &entry;
+    return refusing;
+}
+
+// A credit of `quest`, wherever it came: it ends what was about that quest. For a node the repeats stay in memory (the
+// node itself gave nothing); for the quest it is a success
+inline void Credit(Book& book, std::uint32_t quest, std::uint64_t nowMs)
+{
+    std::erase_if(book.entries, [quest](Entry const& entry)
+                  { return Ends(CREDIT, entry.cause) && entry.subject == Subject{SubjectKind::Quest, quest}; });
+    for (Entry& entry : book.entries)
+        if (Ends(CREDIT, entry.cause) && !entry.travelDecides && Detail::Names(entry, quest))
+            Detail::End(entry, nowMs);
+}
+
+// A success at the subject, progress of a goal included: its entries go, repeats too. A hand-in proves nothing about
+// the field work there, and a judged danger goes only by a fight as strong (`won`)
+inline void Success(Book& book, Subject const& subject, Question question = Question::Work, Fight won = {})
+{
+    std::erase_if(book.entries,
+                  [&](Entry const& entry)
+                  {
+                      if (entry.subject != subject)
+                          return false;
+                      if (question == Question::HandIn)
+                          return RowOf(entry.cause).handIn == Answer::Shut;
+                      return !entry.fight.strength || Detail::AsStrong(won, entry.fight);
+                  });
+}
+
+// A living target seen at the node, or one of the quest
+inline void SeenAlive(Book& book, Subject const& subject, std::uint64_t nowMs)
+{
+    for (Entry& entry : book.entries)
+        if (entry.subject == subject && Ends(LIVING, entry.cause))
+            Detail::End(entry, nowMs);
+}
+
+// The purse holds `gold`
+inline void Gold(Book& book, std::uint64_t gold, std::uint64_t nowMs)
+{
+    for (Entry& entry : book.entries)
+        if (Ends(GOLD, entry.cause) && entry.price && gold >= entry.price)
+            Detail::End(entry, nowMs);
+}
+
+// An order sends the bot to the giver
+inline void OrderedTo(Book& book, std::uint64_t giver, std::uint64_t nowMs)
+{
+    for (Entry& entry : book.entries)
+        if (entry.subject == Subject{SubjectKind::Giver, giver} && Ends(ORDER, entry.cause))
+            Detail::End(entry, nowMs);
+}
+
+// The bot is at `level`: a higher level than an entry's ends it (CN.24), repeats too
+inline void Level(Book& book, std::uint8_t level)
+{
+    std::erase_if(book.entries, [level](Entry const& entry) { return level > entry.level; });
+}
+}  // namespace Planner::FailureBook
+
+#endif

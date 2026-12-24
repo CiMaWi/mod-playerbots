@@ -1,0 +1,494 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// Offline proof of the book of failures (consolidation-4 CN24a1): a case per cell of the cause table, written out
+// here a second time; the repeats, the early ends, the eviction, game times around 2^32 ms, and that a bot whose
+// every order fails on the spot runs out of offers.
+
+#include <cstdio>
+#include <initializer_list>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "FailureBook.h"
+
+namespace
+{
+using namespace Planner::FailureBook;
+namespace EliteQuest = Planner::EliteQuest;
+
+constexpr std::uint64_t MINUTE = 60 * 1000;
+constexpr std::uint8_t LEVEL = 30;
+constexpr std::uint32_t QUEST = 77;
+constexpr std::uint32_t OTHER_QUEST = 78;
+constexpr std::uint64_t PRICE = 5000;
+constexpr Fight FIGHT{3000, LEVEL};
+constexpr EliteQuest::Party WEAK{2000, 0, LEVEL, 2};
+constexpr EliteQuest::Party STRONG{3000, 0, LEVEL, 2};
+constexpr std::uint64_t GIVER = 0xF130000100000005ULL;
+constexpr std::uint64_t WRAP = 1ULL << 32;
+
+struct Counts
+{
+    int passed = 0;
+    int failed = 0;
+
+    void Check(bool pass, std::string const& name)
+    {
+        if (!pass)
+            std::printf("FAIL %s\n", name.c_str());
+        (pass ? passed : failed)++;
+    }
+};
+
+// The plan's table, one line per row. An early end is written as the only event that ends the entry before its time
+struct Expected
+{
+    char const* name;
+    Cause cause;
+    SubjectKind kind;
+    bool judged;
+    bool doubles;
+    bool byEnd;  // the respawn's or travel's end is the entry's
+    bool credit;
+    bool living;
+    bool gold;
+    bool order;
+    bool lone;  // refused, as the next three
+    bool weakParty;
+    bool strongParty;
+    bool handIn;
+};
+
+constexpr bool Y = true;
+constexpr bool N = false;
+
+constexpr Expected EXPECTED[] = {
+    // clang-format off
+    // judged, doubles, byEnd, credit, living, gold, order, lone, weak party, strong party, hand-in
+    {"dry",             Cause::Dry,          SubjectKind::Node,    N, N, Y, N, Y, N, N, Y, Y, Y, N},
+    {"danger judged",   Cause::Danger,       SubjectKind::Node,    Y, Y, N, Y, N, N, N, Y, Y, N, N},
+    {"danger unjudged", Cause::Danger,       SubjectKind::Node,    N, Y, N, Y, N, N, N, Y, N, N, N},
+    {"not reached",     Cause::NotReached,   SubjectKind::Node,    N, Y, Y, Y, N, N, N, Y, Y, Y, Y},
+    {"targets dead",    Cause::TargetsDead,  SubjectKind::Quest,   N, N, Y, N, Y, N, N, Y, Y, Y, Y},
+    {"ender away",      Cause::EnderAway,    SubjectKind::Quest,   N, N, Y, N, N, N, N, Y, Y, Y, Y},
+    {"gives nothing",   Cause::GivesNothing, SubjectKind::Quest,   N, Y, N, Y, N, N, N, Y, Y, Y, N},
+    {"goal stalled",    Cause::GoalStalled,  SubjectKind::Goal,    N, Y, N, N, N, N, N, Y, Y, Y, Y},
+    {"errand failed",   Cause::ErrandFailed, SubjectKind::Errand,  N, Y, N, N, N, Y, N, Y, Y, Y, Y},
+    {"gather danger",   Cause::GatherDanger, SubjectKind::Zone,    N, Y, N, N, N, N, N, Y, Y, Y, Y},
+    {"giver skipped",   Cause::GiverSkipped, SubjectKind::Giver,   N, Y, N, N, N, N, Y, Y, Y, Y, Y},
+    {"giver gone",      Cause::GiverGone,    SubjectKind::Giver,   N, N, Y, N, N, N, N, Y, Y, Y, Y},
+    {"service order",   Cause::OrderInPlace, SubjectKind::Service, N, Y, N, N, N, N, N, Y, Y, Y, Y},
+    {"group stop",      Cause::OrderInPlace, SubjectKind::Stop,    N, Y, N, N, N, N, N, Y, Y, Y, Y},
+    // clang-format on
+};
+
+constexpr SubjectKind KINDS[] = {SubjectKind::Node, SubjectKind::Quest, SubjectKind::Goal,    SubjectKind::Errand,
+                                 SubjectKind::Zone, SubjectKind::Giver, SubjectKind::Service, SubjectKind::Stop};
+
+Failure FailureOf(Expected const& row, std::uint64_t id = QUEST)
+{
+    Failure failure;
+    failure.subject = {row.kind, id};
+    failure.cause = row.cause;
+    failure.quests = {QUEST};
+    failure.level = LEVEL;
+    if (row.judged)
+        failure.fight = FIGHT;
+    failure.price = PRICE;
+    return failure;
+}
+
+Asker Lone(std::uint8_t level = LEVEL) { return {level, Question::Work, false, {}}; }
+Asker HandIn() { return {LEVEL, Question::HandIn, false, {}}; }
+Asker InParty(EliteQuest::Party const& side) { return {LEVEL, Question::Work, true, side}; }
+
+bool Refused(Book const& book, Subject const& subject, Asker const& asker, std::uint64_t nowMs)
+{
+    return RefusedBy(book, subject, asker, nowMs) != nullptr;
+}
+
+// The minutes the subject stays shut for the lone bot from `nowMs`; the book is asked just before and at the end
+bool ShutFor(Book const& book, Subject const& subject, std::uint64_t nowMs, std::uint64_t ms)
+{
+    return Refused(book, subject, Lone(), nowMs) && Refused(book, subject, Lone(), nowMs + ms - 1) &&
+           !Refused(book, subject, Lone(), nowMs + ms);
+}
+
+// Whether `event` ends the entry of the row at once
+template <typename Event>
+bool EndedBy(Expected const& row, std::uint64_t nowMs, Event const& event)
+{
+    Book book;
+    Failure const failure = FailureOf(row);
+    Add(book, failure, nowMs);
+    event(book, failure.subject, nowMs + 1);
+    return !Refused(book, failure.subject, Lone(), nowMs + 1);
+}
+
+void CheckRow(Counts& counts, Expected const& row, std::uint64_t start)
+{
+    std::string const name = std::string(row.name) + (start < WRAP ? ": " : " past 2^32: ");
+    Failure const failure = FailureOf(row);
+    Subject const subject = failure.subject;
+    Book book;
+    Added const first = Add(book, failure, start);
+    counts.Check(first.written && first.repeats == 0 && !first.giveUp && !first.evicted, name + "written");
+    counts.Check(ShutFor(book, subject, start, 10 * MINUTE), name + "10 minutes at first");
+
+    counts.Check(Refused(book, subject, Lone(), start) == row.lone, name + "lone");
+    counts.Check(Refused(book, subject, InParty(WEAK), start) == row.weakParty, name + "weak party");
+    counts.Check(Refused(book, subject, InParty(STRONG), start) == row.strongParty, name + "strong party");
+    counts.Check(Refused(book, subject, HandIn(), start) == row.handIn, name + "hand-in");
+
+    for (SubjectKind const kind : KINDS)
+    {
+        if (kind != row.kind)
+            counts.Check(!Refused(book, {kind, subject.id}, Lone(), start), name + "another kind, same number");
+        bool const order = row.cause == Cause::OrderInPlace && kind == SubjectKind::Stop;
+        bool const service = row.cause == Cause::OrderInPlace && kind == SubjectKind::Service;
+        Book other;
+        Failure wrong = failure;
+        wrong.subject.kind = kind;
+        counts.Check(Add(other, wrong, start).written == (kind == row.kind || order || service),
+                     name + "the cause's own kinds only");
+    }
+    counts.Check(!Refused(book, {row.kind, subject.id + 1}, Lone(), start), name + "the neighbour stays open");
+    Failure nothing = failure;
+    nothing.subject.id = 0;
+    counts.Check(!Add(book, nothing, start).written, name + "no subject, no entry");
+
+    // Told twice while live: the same failure
+    Added const again = Add(book, failure, start + MINUTE);
+    counts.Check(!again.written && again.untilMs == first.untilMs && book.entries.size() == 1 &&
+                     ShutFor(book, subject, start, 10 * MINUTE),
+                 name + "told twice stays as it was");
+
+    // The pause of each repeat, written at the last one's end
+    std::uint64_t nowMs = first.untilMs;
+    std::uint32_t repeats = 0;
+    for (std::uint64_t const minutes : {20, 40, 80, 80})
+    {
+        ++repeats;
+        Added const next = Add(book, failure, nowMs);
+        counts.Check(next.written && next.repeats == repeats &&
+                         ShutFor(book, subject, nowMs, (row.doubles ? minutes : 10) * MINUTE),
+                     name + "repeat " + std::to_string(repeats));
+        bool const inRow = row.cause == Cause::EnderAway || row.cause == Cause::GiverGone;
+        counts.Check(next.giveUp == (inRow && repeats >= 2), name + "gives up at the third in a row");
+        nowMs = next.untilMs;
+    }
+
+    // A failure within twice the last pause is a repeat, a later one is not; a count in a row has no such window
+    for (std::uint64_t const age : {20 * MINUTE - 1, 20 * MINUTE})
+    {
+        Book window;
+        Add(window, failure, start);
+        bool const inRow = row.cause == Cause::EnderAway || row.cause == Cause::GiverGone;
+        counts.Check(Add(window, failure, start + age).repeats == (inRow || age < 20 * MINUTE ? 1u : 0u),
+                     name + "the window of a repeat");
+    }
+
+    // The end somebody else knows: sooner, later than 10 minutes, already past
+    for (std::uint64_t const minutes : {3, 50})
+    {
+        Failure known = failure;
+        known.endsMs = start + minutes * MINUTE;
+        Book ends;
+        Add(ends, known, start);
+        std::uint64_t const own = row.cause == Cause::NotReached ? minutes : std::min<std::uint64_t>(minutes, 10);
+        counts.Check(ShutFor(ends, subject, start, (row.byEnd ? own : 10) * MINUTE), name + "a known end");
+    }
+    Failure past = failure;
+    past.endsMs = start;
+    Book pastEnd;
+    Add(pastEnd, past, start);
+    counts.Check(ShutFor(pastEnd, subject, start, 10 * MINUTE), name + "a past end is none");
+
+    // Early ends
+    counts.Check(
+        EndedBy(row, start, [](Book& b, Subject const&, std::uint64_t now) { Credit(b, QUEST, now); }) == row.credit,
+        name + "a credit of its quest");
+    Failure foreign = failure;
+    foreign.subject.id = 5;
+    Book foreignCredit;
+    Add(foreignCredit, foreign, start);
+    Credit(foreignCredit, OTHER_QUEST, start + 1);
+    counts.Check(Refused(foreignCredit, foreign.subject, Lone(), start + 1), name + "a credit of another quest");
+    counts.Check(
+        EndedBy(row, start, [](Book& b, Subject const& s, std::uint64_t now) { SeenAlive(b, s, now); }) == row.living,
+        name + "a living target");
+    counts.Check(!EndedBy(row, start,
+                          [](Book& b, Subject const& s, std::uint64_t now) { SeenAlive(b, {s.kind, s.id + 1}, now); }),
+                 name + "a living target elsewhere");
+    counts.Check(
+        EndedBy(row, start, [](Book& b, Subject const&, std::uint64_t now) { Gold(b, PRICE, now); }) == row.gold,
+        name + "gold for the price");
+    counts.Check(!EndedBy(row, start, [](Book& b, Subject const&, std::uint64_t now) { Gold(b, PRICE - 1, now); }),
+                 name + "a copper short");
+    counts.Check(
+        EndedBy(row, start, [](Book& b, Subject const& s, std::uint64_t now) { OrderedTo(b, s.id, now); }) == row.order,
+        name + "an order to the giver");
+    counts.Check(
+        !EndedBy(row, start, [](Book& b, Subject const& s, std::uint64_t now) { OrderedTo(b, s.id + 1, now); }),
+        name + "an order to another giver");
+    counts.Check(EndedBy(row, start, [](Book& b, Subject const&, std::uint64_t) { Level(b, LEVEL + 1); }),
+                 name + "a level");
+    counts.Check(!EndedBy(row, start, [](Book& b, Subject const&, std::uint64_t) { Level(b, LEVEL); }),
+                 name + "the same level");
+    counts.Check(
+        EndedBy(row, start, [](Book& b, Subject const& s, std::uint64_t) { Success(b, s, Question::Work, FIGHT); }),
+        name + "a success there");
+    counts.Check(!EndedBy(row, start, [](Book& b, Subject const& s, std::uint64_t)
+                          { Success(b, {s.kind, s.id + 1}, Question::Work, FIGHT); }),
+                 name + "a success elsewhere");
+    counts.Check(EndedBy(row, start, [](Book& b, Subject const& s, std::uint64_t)
+                         { Success(b, s, Question::HandIn, FIGHT); }) == row.handIn,
+                 name + "a hand-in frees only what shut hand-ins");
+
+    // A higher level is not refused before the book hears of it, and its failure is a first one
+    Book level;
+    Add(level, failure, start);
+    counts.Check(!Refused(level, subject, Lone(LEVEL + 1), start + 1), name + "a higher level asks");
+    Failure higher = failure;
+    higher.level = LEVEL + 1;
+    Added const fresh = Add(level, higher, start + 1);
+    counts.Check(fresh.written && fresh.repeats == 0 && level.entries.size() == 1, name + "a level forgets repeats");
+
+    // A success forgets the repeats
+    Book success;
+    Add(success, failure, start);
+    Success(success, subject, Question::Work, FIGHT);
+    counts.Check(Add(success, failure, start + 1).repeats == 0, name + "a success forgets repeats");
+}
+
+void CheckSpecials(Counts& counts, std::uint64_t start)
+{
+    Expected const& danger = EXPECTED[1];
+    Expected const& unjudged = EXPECTED[2];
+    Expected const& unreached = EXPECTED[3];
+    Subject const node{SubjectKind::Node, QUEST};
+    std::string const name = start < WRAP ? "" : "past 2^32: ";
+
+    Book book;
+    Failure held = FailureOf(danger);
+    held.heldUnhurt = true;
+    counts.Check(!Add(book, held, start).written && book.entries.empty(),
+                 name + "a fight the unhurt bot holds writes nothing");
+
+    // The place is shut, not its quest (CN.26)
+    Add(book, FailureOf(danger, 9), start);
+    counts.Check(!Refused(book, {SubjectKind::Quest, QUEST}, Lone(), start), name + "danger leaves the quest open");
+
+    // A fight won there: weaker, as strong, stronger by level only, none
+    struct Won
+    {
+        Fight fight;
+        bool frees;
+        char const* name;
+    };
+    for (Won const& won :
+         {Won{{FIGHT.strength - 1, LEVEL}, false, "a weaker fight won"}, Won{FIGHT, true, "a fight as strong won"},
+          Won{{FIGHT.strength, LEVEL - 5}, false, "the same number at a lower level"},
+          Won{{0, LEVEL}, false, "no fight won"}})
+    {
+        Book fights;
+        Add(fights, FailureOf(danger), start);
+        Success(fights, node, Question::Work, won.fight);
+        counts.Check(Refused(fights, node, Lone(), start) == !won.frees, name + won.name);
+    }
+
+    // The newest judged fight, the time and the count unchanged
+    Book judged;
+    Added const first = Add(judged, FailureOf(unjudged), start);
+    counts.Check(!Refused(judged, node, InParty(WEAK), start) && !Refused(judged, node, InParty({}), start),
+                 name + "danger nobody judged binds no party");
+    Added const second = Add(judged, FailureOf(danger), start + MINUTE);
+    counts.Check(!second.written && second.untilMs == first.untilMs && judged.entries.size() == 1,
+                 name + "judged later: one entry, the same end");
+    counts.Check(
+        Refused(judged, node, InParty(WEAK), start + MINUTE) && !Refused(judged, node, InParty(STRONG), start + MINUTE),
+        name + "judged later: by strength");
+    Failure stronger = FailureOf(danger);
+    stronger.fight.strength = 4 * FIGHT.strength;
+    Add(judged, stronger, start + MINUTE);
+    counts.Check(Refused(judged, node, InParty(STRONG), start + MINUTE), name + "a party learns a stronger fight");
+    Add(judged, FailureOf(unjudged), start + MINUTE);
+    counts.Check(Refused(judged, node, InParty(STRONG), start + MINUTE), name + "an unjudged end keeps the fight");
+    counts.Check(Refused(judged, node, InParty({}), start + MINUTE), name + "a party of unknown strength");
+
+    // A credit ends the hold, not the memory: the next failure is a repeat
+    Book credit;
+    Add(credit, FailureOf(danger), start);
+    Credit(credit, QUEST, start + MINUTE);
+    counts.Check(Add(credit, FailureOf(danger), start + 2 * MINUTE).repeats == 1, name + "a credit keeps the repeats");
+    Credit(credit, QUEST, start + 100 * MINUTE);
+    counts.Check(credit.entries.front().untilMs == start + 22 * MINUTE, name + "a credit does not lengthen an entry");
+    Book quest;
+    Add(quest, FailureOf(EXPECTED[6]), start);
+    Credit(quest, QUEST, start + MINUTE);
+    counts.Check(quest.entries.empty(), name + "a quest that gave a credit is forgotten");
+
+    // Travel's end: a credit does not end it, a level does
+    Failure travel = FailureOf(unreached);
+    travel.endsMs = start + 30 * MINUTE;
+    Book trips;
+    Add(trips, travel, start);
+    Credit(trips, QUEST, start + 1);
+    counts.Check(ShutFor(trips, node, start + 1, 30 * MINUTE - 1), name + "travel's entry decides over a credit");
+    counts.Check(!Refused(trips, node, Lone(LEVEL + 1), start + 1), name + "a level ends travel's too");
+
+    // An errand that did not lack gold
+    Failure errand = FailureOf(EXPECTED[8]);
+    errand.price = 0;
+    Book errands;
+    Add(errands, errand, start);
+    Gold(errands, ~0ULL, start + 1);
+    counts.Check(Refused(errands, errand.subject, Lone(), start + 1), name + "gold was not the reason");
+
+    // Two causes at one node: each has its own answer, the later end is told
+    Book both;
+    Add(both, FailureOf(unreached), start);
+    Add(both, FailureOf(EXPECTED[0]), start + MINUTE);
+    counts.Check(both.entries.size() == 2 && RefusedBy(both, node, Lone(), start + MINUTE)->cause == Cause::Dry &&
+                     RefusedBy(both, node, HandIn(), start + MINUTE)->cause == Cause::NotReached,
+                 name + "two causes at one node");
+
+    // The count in a row outlives the hold; the ender that took the hand-in ends it
+    Book away;
+    Failure const ender = FailureOf(EXPECTED[5]);
+    Add(away, ender, start);
+    Add(away, ender, start + 100 * MINUTE);
+    counts.Check(Add(away, ender, start + 300 * MINUTE).giveUp, name + "the third away across long gaps");
+    Success(away, ender.subject, Question::HandIn);
+    counts.Check(away.entries.empty(), name + "a hand-in ends the count");
+
+    counts.Check(OrderSubject(12, 34) == Subject{SubjectKind::Service, 12} &&
+                     OrderSubject(0, 34) == Subject{SubjectKind::Stop, 34},
+                 name + "an order without a node: the service, else the stop");
+    Book wide;
+    Add(wide, FailureOf(EXPECTED[10], GIVER), start);
+    counts.Check(Refused(wide, {SubjectKind::Giver, GIVER}, Lone(), start) &&
+                     !Refused(wide, {SubjectKind::Giver, static_cast<std::uint32_t>(GIVER)}, Lone(), start),
+                 name + "a giver's whole guid");
+}
+
+void CheckEviction(Counts& counts, std::uint64_t start)
+{
+    auto const full = [start]
+    {
+        Book book;
+        for (std::uint64_t id = 1; id <= MAX_ENTRIES; ++id)
+            Add(book, FailureOf(EXPECTED[1], id), start + id);
+        return book;
+    };
+    std::uint64_t const nowMs = start + 100;
+    auto const has = [nowMs](Book const& book, std::uint64_t id)
+    { return Refused(book, {SubjectKind::Node, id}, Lone(), nowMs); };
+
+    Book live = full();
+    counts.Check(live.entries.size() == 32 && has(live, 1), "32 entries fit");
+    Added const added = Add(live, FailureOf(EXPECTED[1], 100), nowMs);
+    counts.Check(added.evicted && added.evicted->subject.id == 1 && live.entries.size() == 32 && !has(live, 1) &&
+                     has(live, 2) && has(live, 32) && has(live, 100),
+                 "of live entries the oldest goes");
+
+    Book over = full();
+    over.entries[7].untilMs = nowMs;
+    counts.Check(!Add(over, FailureOf(EXPECTED[1], 100), nowMs).evicted && has(over, 1) && !has(over, 8),
+                 "an entry that is over goes before a live one");
+
+    Book gone = full();
+    gone.entries[7].untilMs = nowMs;
+    gone.entries[9].untilMs = nowMs;
+    gone.entries[9].pauseMs = 1;
+    Add(gone, FailureOf(EXPECTED[1], 100), nowMs);
+    counts.Check(Add(gone, FailureOf(EXPECTED[1], 8), nowMs).repeats == 1, "a gone entry goes before a repeat's");
+
+    Book again = full();
+    again.entries[31].untilMs = nowMs;
+    Add(again, FailureOf(EXPECTED[1], 32), nowMs);
+    counts.Check(again.entries.size() == 32 && has(again, 1), "a repeat pushes nothing out");
+}
+
+struct Random
+{
+    std::uint32_t state;
+
+    std::uint32_t Below(std::uint32_t bound)
+    {
+        state = state * 1664525 + 1013904223;
+        return (state >> 8) % bound;
+    }
+};
+
+// From any state of the book: offers of field work and of orders without a node, each order fails on the spot. Every
+// offer is taken at most once while the clock stands. This holds for up to MAX_ENTRIES offers
+void CheckNoLoop(Counts& counts, std::uint64_t start)
+{
+    int bad = 0;
+    for (std::uint32_t seed = 1; seed <= 500; ++seed)
+    {
+        Random random{seed};
+        Book book;
+        std::uint64_t nowMs = start;
+        for (std::uint32_t i = random.Below(80); i; --i)
+        {
+            Failure failure = FailureOf(EXPECTED[random.Below(std::size(EXPECTED))], 1 + random.Below(40));
+            Add(book, failure, nowMs);
+            nowMs += random.Below(5 * MINUTE);
+            if (!random.Below(4))
+                Credit(book, QUEST, nowMs);
+        }
+        bool const party = random.Below(2) != 0;
+        std::vector<Failure> offers;
+        for (std::uint64_t id = 1; id <= MAX_ENTRIES; ++id)
+        {
+            // A party's danger nobody judged is the board's (CN.40), so the party meets the causes that bind it
+            std::uint32_t const pick = random.Below(4);
+            Expected const& row = pick == 0   ? EXPECTED[12]
+                                  : pick == 1 ? EXPECTED[13]
+                                  : pick == 2 ? EXPECTED[0]
+                                              : EXPECTED[party ? 3 : 2];
+            offers.push_back(FailureOf(row, id));
+        }
+        Asker const asker = party ? InParty(WEAK) : Lone();
+        std::uint32_t ends = 0;
+        for (bool offered = true; offered && ends <= MAX_ENTRIES;)
+        {
+            offered = false;
+            for (Failure const& offer : offers)
+                if (!Refused(book, offer.subject, asker, nowMs))
+                {
+                    Add(book, offer, nowMs);
+                    ++ends;
+                    offered = true;
+                    break;
+                }
+        }
+        bad += ends > MAX_ENTRIES;
+    }
+    counts.Check(bad == 0, "no loop: 500 random books, every order fails on the spot");
+}
+}  // namespace
+
+int main()
+{
+    Counts counts;
+    counts.Check(std::size(CAUSES) == 12, "twelve causes");
+    // The second start lets every pause and window run across 2^32 ms, the third lies past it
+    for (std::uint64_t const start : {std::uint64_t{1000}, WRAP - 5 * MINUTE, WRAP + MINUTE})
+    {
+        for (Expected const& row : EXPECTED)
+            CheckRow(counts, row, start);
+        CheckSpecials(counts, start);
+        CheckEviction(counts, start);
+        CheckNoLoop(counts, start);
+    }
+    std::printf("failure book selftest: %d passed, %d failed\n", counts.passed, counts.failed);
+    return counts.failed ? 1 : 0;
+}
