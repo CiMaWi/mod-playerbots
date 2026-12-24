@@ -110,8 +110,8 @@ void RunStrategyChecks(Check const& check, Say const& say)
         expect(here(id, bit, TacticContext::Battleground), id, "battleground: on with the bit");
         expect(here(id, bit, TacticContext::OpenWorldPvp), id, "open-world PvP: on with the bit");
         expect(!here(id, 0, TacticContext::Pve), id, "PvE: never without the mask");
-        expect(here(id, 0, TacticContext::OpenWorldPvp) == (id == TacticId::Cc), id,
-               "open-world PvP, empty mask: the control choice only");
+        expect(here(id, 0, TacticContext::OpenWorldPvp) == ((bit & TACTICS_CC) != 0), id,
+               "open-world PvP, empty mask: control only");
     }
 
     expect(!here(TacticId::Cc, TACTIC_ALL_MASK, TacticContext::Pve), TacticId::Cc,
@@ -119,7 +119,7 @@ void RunStrategyChecks(Check const& check, Say const& say)
     constexpr uint32 BASE = TACTICS_CC | TACTICS_COVER;
     expect(TacticsWithBaseScope() == BASE && TacticsInBaseScope(TacticContext::Arena) == BASE &&
                TacticsInBaseScope(TacticContext::Battleground) == TACTICS_CC &&
-               TacticsInBaseScope(TacticContext::OpenWorldPvp) == TacticBit(TacticId::Cc),
+               TacticsInBaseScope(TacticContext::OpenWorldPvp) == TACTICS_CC,
            TacticId::Cc, "control (against players) and the healers' cover (arenas) alone have a base scope");
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)
     {

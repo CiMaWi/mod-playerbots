@@ -14,7 +14,7 @@
 // The strategies the tactics put into a bot's combat engine (CF.335): one list for AiFactory, which builds the engines,
 // and for the test constraint row `tactics`, which adds and removes them on a running bot (TestConstraintStates.cpp). A
 // row is wanted when the bot's mask holds one of its tactics or the engine's build context lies in a base scope of one
-// (CF.338: cc against players, owncc in matches); its triggers and multipliers test the tactic's gate at run time.
+// (CF.338: cc and owncc against players); its triggers and multipliers test the tactic's gate at run time.
 // Fake, Natural, Stand, StandRanged, HealReach, Hide, Far14, Far20, NoChase, Far28, Wide, Circle,
 // CircleAll, KeepOff, KeepOffRanged, KeepOffIdle and StepOut have no strategy of their own: their hooks and followers
 // test the gate.

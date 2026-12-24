@@ -113,9 +113,8 @@ struct TacticDefinition
     char const* Name;
     char const* ConfigName;
     uint8 DefaultScope;
-    // The contexts in which the tactic is every bot's rule, with no key and no mask (CF.338): Cc against players
-    // everywhere, OwnCc in arenas and battlegrounds, the healers' cover (positioning, 2026-12-23: Stand, KeepOff,
-    // Far28, Hide) in arenas
+    // The contexts in which the tactic is every bot's rule, with no key and no mask (CF.338): Cc and OwnCc
+    // against players everywhere, the healers' cover (positioning, 2026-12-23: Stand, KeepOff, Far28, Hide) in arenas
     uint8 BaseScope;
 };
 
@@ -123,7 +122,7 @@ struct TacticDefinition
 constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
     {"cc", "Cc", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD,
      TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD},
-    {"owncc", "OwnCc", TACTIC_SCOPE_ALL, TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND},
+    {"owncc", "OwnCc", TACTIC_SCOPE_ALL, TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD},
     {"fake", "Fake", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"natural", "Natural", TACTIC_SCOPE_ALL, 0},
     {"stand", "Stand", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, TACTIC_SCOPE_ARENA},
