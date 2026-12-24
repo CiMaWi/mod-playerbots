@@ -1,0 +1,1437 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// Consolidation-4 CN24a2: the old failure lists (GoalInterface.h, QuestAside.h, QuestAway.h: the real code) and the
+// book (FailureBook.h) get the same random events and the same questions after each one.
+//
+// The invariant (PLAN 3.2). From any state of the book, a bot whose every order ends at once on the spot runs out of
+// offers after at most as many ends as it has offers, orders without a node included. It covers up to MAX_ENTRIES
+// offers whose failure the book writes and which that entry refuses. Outside it, by the cause table: a hand-in or an
+// accept that ends in danger or gives nothing, a danger the unhurt bot holds, a party at a danger nobody judged.
+//
+// The differences. A third side, the Reference, states every rule in its old and its new form, one switch per rule.
+// With all switches old it must answer as the old lists, with all new as the book. So a difference that no switch
+// names fails one of the two equalities. The switches turn on in the order of the enum; a difference belongs to each
+// rule whose switch changes the answer.
+//
+//   class            old                                              new
+//   D1 log           any log change frees nodes and goals             only a credit of a quest the entry is about
+//   D2 empty camp    10 min; a credit ends a hold for a respawn       the respawn (at most 10 min) or a living target
+//   D3 level         frees danger, set-asides and the missed errand   frees every entry
+//   D4 doubling      10 min each time                                 10, 20, 40, 80 min
+//   D5 errand pause  5 min for the whole kind, then 5, 10, 20, 40     10 min and doubled, this errand only
+//   D6 endless hold  second miss until gold or level; a quest that    time ends all, gold ends an errand early
+//                    gives nothing until level or credit
+//   D7 success       repeats never forgotten                          forgotten; also after twice the last pause
+//   D8 quest stays   the same danger twice sets the quests aside      the node only
+//   D9 field only    unjudged danger shuts the whole node             the lone bot's field work (CN.40: no party)
+//   D10 reset        empty after a map change                         kept
+//   D11 errands      a second errand overwrites the first             both held
+//   D12 size         8 and 8, oldest pushed out                       32, shared
+//
+// Differences that no class of the plan names, each with its switch, so that they are counted and hide nothing else:
+//   told again       a failure told again while it holds renews it    keeps its time and its count
+//   two causes       one cause per node or quest, the newest          each has its own entry
+//   lone strength    a lone bot that holds the judged fight may go    refused (CN.26)
+//   left the log     a quest that left the log is forgotten           its entries stay
+//
+// Not compared: the route's key (EndInPlace falls later, the invariant above takes its place), a start refused where
+// the bot stands (neither side writes), a held plan's older snapshot (HeldPlanMemory), travel's own end, skipped
+// givers and the gathering zone.
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <iterator>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "FailureBook.h"
+#include "GoalInterface.h"
+#include "NodeOffers.h"
+
+namespace
+{
+namespace FB = Planner::FailureBook;
+namespace GA = Planner::GoalApply;
+namespace QA = Planner::QuestAside;
+namespace Goals = Planner::Goals;
+namespace EliteQuest = Planner::EliteQuest;
+
+using FB::Cause;
+using FB::Fight;
+using FB::Subject;
+using FB::SubjectKind;
+
+constexpr std::uint64_t SECOND = 1000;
+constexpr std::uint64_t MINUTE = 60 * SECOND;
+constexpr std::uint32_t BLOCK = 10 * MINUTE;
+constexpr std::uint64_t NEVER = ~0ULL;
+constexpr std::uint64_t LONGEST_PAUSE = 80 * MINUTE;
+constexpr std::uint8_t FIRST_LEVEL = 30;
+constexpr std::uint32_t FIELD_QUESTS = 3;  // quests 1 to 3 have field work
+constexpr std::uint32_t QUESTS = 5;        // 4 and 5 are done: only their ender is asked
+constexpr std::uint32_t GOALS = 4;
+constexpr std::uint32_t CAMP_NODE = 1000;  // plus the quest: the one listed node of its rounds
+constexpr int LOOP_OFFERS = static_cast<int>(FB::MAX_ENTRIES);
+
+struct Counts
+{
+    int passed = 0;
+    int failed = 0;
+
+    void Check(bool pass, std::string const& name)
+    {
+        if (!pass)
+            std::printf("FAIL %s\n", name.c_str());
+        (pass ? passed : failed)++;
+    }
+};
+
+struct Random
+{
+    std::uint32_t state;
+
+    std::uint32_t Below(std::uint32_t bound)
+    {
+        state = state * 1664525 + 1013904223;
+        return (state >> 8) % bound;
+    }
+
+    bool OneIn(std::uint32_t bound) { return Below(bound) == 0; }
+};
+
+struct ErrandSpec
+{
+    Goals::GoalKind kind;
+    std::uint32_t target;
+    char const* reason;
+    std::uint64_t price;
+};
+
+// Two of one kind, a bag trip, and one that costs nothing
+constexpr std::array<ErrandSpec, 4> ERRANDS{{{Goals::GoalKind::Errand, 71, "repair", 500},
+                                             {Goals::GoalKind::Errand, 72, "stock", 900},
+                                             {Goals::GoalKind::BuyBag, 73, "bag", 700},
+                                             {Goals::GoalKind::Errand, 71, "stock", 0}}};
+
+// What both sides are told: the bot as it stands
+struct Now
+{
+    std::uint64_t ms{0};
+    std::uint8_t level{FIRST_LEVEL};
+    std::uint64_t log{1};
+    std::uint64_t gold{0};
+    std::array<std::uint32_t, QUESTS + 1> progress{};
+    std::uint32_t goneQuest{0};  // out of the log while the sides are asked
+
+    std::uint32_t Ms32() const { return static_cast<std::uint32_t>(ms); }
+};
+
+enum class EventKind : std::uint8_t
+{
+    Order,  // an order at a node ended by `cause`
+    GoalFailed,
+    GoalRefused,
+    GoalProgress,
+    GivesNothing,  // every listed node seen empty and no respawn known, or the stall net twice
+    TargetsDead,
+    EnderAway,
+    HandedIn,
+    ErrandFailed,
+    ErrandRefused,
+    ErrandDone,
+    Credit,
+    Loot,  // the log changes, no quest does
+    SeenAlive,
+    Level,
+    Gold,
+    QuestLeft,
+    Reset,
+    Clock
+};
+
+struct Event
+{
+    EventKind kind{EventKind::Clock};
+    std::uint32_t node{0};
+    std::uint32_t quest{0};
+    std::uint32_t index{0};  // the goal or the errand
+    Cause cause{Cause::Dry};
+    std::vector<std::uint32_t> quests;
+    Fight fight;             // judged at the order; a credit's: the fight won
+    bool heldUnhurt{false};  // judged, and the unhurt bot holds it
+    bool refusedHere{false};
+    bool viaStalls{false};
+    bool logChanges{false};
+    bool tripDeaths{false};
+    bool secondSpot{false};
+    std::optional<std::uint64_t> backMs;  // until the respawn
+    bool sameDanger{false};               // the old side's word for a danger end (SpotEndOf), its input to D8
+};
+
+enum class Side : std::uint8_t
+{
+    Lone,
+    Party,
+    HandIn
+};
+
+struct Question
+{
+    Subject subject;  // an errand's id: its index plus 1
+    Side side{Side::Lone};
+};
+
+struct Strengths
+{
+    EliteQuest::Party lone;
+    EliteQuest::Party party;
+};
+
+std::uint64_t KeyOf(std::uint32_t goal) { return (static_cast<std::uint64_t>(GA::Executor::Grind) << 56) | goal; }
+
+// ---- The old lists ----
+
+struct OldSide
+{
+    GA::BotGoals goals;
+
+    static GA::Active ErrandGoal(std::uint32_t index)
+    {
+        GA::Active goal;
+        goal.kind = ERRANDS[index].kind;
+        goal.target = ERRANDS[index].target;
+        goal.reason = ERRANDS[index].reason;
+        goal.price = ERRANDS[index].price;
+        goal.source = GA::Source::Planner;
+        return goal;
+    }
+
+    // The verdict of a third ender away. `event.sameDanger` is written for the other sides
+    bool Tell(Event& event, Now const& now)
+    {
+        std::uint32_t const ms = now.Ms32();
+        switch (event.kind)
+        {
+            case EventKind::Order:
+                EndOrder(event, now);
+                break;
+            case EventKind::GoalFailed:
+            case EventKind::GoalProgress:
+            {
+                std::uint64_t const xp = event.kind == EventKind::GoalProgress && !event.logChanges ? 1 : 0;
+                std::uint64_t const startLog = event.logChanges ? now.log + 1000 : now.log;
+                StartRun(event.index, startLog, ms, false, true);
+                GA::EndRun(goals, now.log, xp, ms, BLOCK);
+                break;
+            }
+            case EventKind::GoalRefused:
+                StartRun(event.index, now.log, ms, true, false);
+                break;
+            case EventKind::GivesNothing:
+                if (event.viaStalls)
+                    for (std::uint32_t i = 0; i < QA::ASIDE_STALLS; ++i)
+                        QA::NoteStallEnd(goals.aside, event.quest, now.level, now.progress[event.quest]);
+                else
+                    Empty(event.quest, std::nullopt, now);
+                break;
+            case EventKind::TargetsDead:
+            {
+                constexpr std::uint64_t LONG_RESPAWN = 1000ULL * 24 * 60 * MINUTE;  // twice of it never passes here
+                Empty(event.quest, QA::Respawn{*event.backMs - QA::RESPAWN_MARGIN_MS, LONG_RESPAWN, true}, now);
+                break;
+            }
+            case EventKind::EnderAway:
+                return Planner::QuestAway::Judge(goals.away, event.quest, now.ms, event.backMs) ==
+                       Planner::QuestAway::Verdict::NoEnder;
+            case EventKind::HandedIn:
+                Planner::QuestAway::Cleared(goals.away, event.quest);
+                break;
+            case EventKind::ErrandFailed:
+            case EventKind::ErrandDone:
+            {
+                bool const done = event.kind == EventKind::ErrandDone;
+                GA::Active const goal = ErrandGoal(event.index);
+                goals.slot.Set(goal);
+                goals.bagBought = done;
+                GA::NoteInterludeEnd(goals, goal.kind,
+                                     done ? StatusEnd::Outcome::Finished : StatusEnd::Outcome::TimedOut, ms, false,
+                                     now.level, event.tripDeaths ? "trip_deaths" : nullptr);
+                break;
+            }
+            case EventKind::ErrandRefused:
+                GA::NoteRefused(goals, ErrandGoal(event.index), now.level, ms);
+                break;
+            case EventKind::Credit:
+                GA::ClearHeld(goals, {event.node, event.fight.strength, event.fight.level});
+                break;
+            case EventKind::SeenAlive:
+                QA::NoteAlive(goals.aside, event.quest);
+                break;
+            case EventKind::Reset:
+                goals = {};
+                break;
+            default:
+                break;
+        }
+        return false;
+    }
+
+    // What the planner does before it reads its memory (PlannerFill.cpp)
+    void Settle(Now const& now)
+    {
+        GA::LapseDanger(goals, now.level, now.Ms32(), BLOCK);
+        auto const progress = [&now](std::uint32_t quest) -> std::optional<std::uint32_t>
+        { return quest == now.goneQuest ? std::nullopt : std::optional(now.progress[quest]); };
+        _heldQuests = QA::Returns(goals.aside, now.level, progress, now.ms);
+        std::vector<std::uint32_t> const dead = QA::Held(goals.aside, now.ms, progress);
+        std::vector<std::uint32_t> const away = Planner::QuestAway::Held(
+            goals.away, now.ms, [&now](std::uint32_t quest) { return quest != now.goneQuest; });
+        _heldQuests.insert(_heldQuests.end(), dead.begin(), dead.end());
+        _heldQuests.insert(_heldQuests.end(), away.begin(), away.end());
+        _memory = GA::RememberedNodes(goals, now.log, now.Ms32(), BLOCK);
+    }
+
+    bool Refuses(Question const& question, Now const& now, Strengths const& strengths) const
+    {
+        std::uint32_t const id = static_cast<std::uint32_t>(question.subject.id);
+        switch (question.subject.kind)
+        {
+            case SubjectKind::Node:
+            {
+                Planner::QuestOrder order;
+                order.node = id;
+                order.word =
+                    question.side == Side::HandIn ? Planner::QuestOrderWord::HandIn : Planner::QuestOrderWord::Field;
+                EliteQuest::Party const& side = question.side == Side::Party ? strengths.party : strengths.lone;
+                return GA::Remembered(_memory, order) ||
+                       (question.side != Side::HandIn && Planner::NodeRoute::Unheld(_memory.danger, side, id));
+            }
+            case SubjectKind::Quest:
+                return std::find(_heldQuests.begin(), _heldQuests.end(), id) != _heldQuests.end();
+            case SubjectKind::Goal:
+                return !GA::MayStart(goals, question.subject.id, now.log, now.Ms32(), BLOCK);
+            default:
+            {
+                GA::Active const goal = ErrandGoal(id - 1);
+                return GA::RetryWaits(goals, goal.kind, now.Ms32()) ||
+                       GA::MissedWaits(goals, goal, now.level, now.Ms32(), now.gold);
+            }
+        }
+    }
+
+private:
+    Planner::NodeMemory _memory;
+    std::vector<std::uint32_t> _heldQuests;
+
+    void StartRun(std::uint32_t goal, std::uint64_t log, std::uint32_t ms, bool stallRule, bool starts)
+    {
+        GA::StartFacts facts;
+        facts.key = KeyOf(goal);
+        facts.log = log;
+        facts.stallRule = stallRule;
+        facts.nowMs = ms;
+        facts.blockMs = BLOCK;
+        GA::StartActive(goals, Goals::GoalKind::Grind, GA::Executor::Grind, facts, [starts] { return starts; });
+    }
+
+    void Empty(std::uint32_t quest, std::optional<QA::Respawn> const& respawn, Now const& now)
+    {
+        QA::EmptyAnswer answer;
+        QA::NoteEmptyNode(
+            goals.aside, quest, CAMP_NODE + quest, [quest] { return std::vector<std::uint32_t>{CAMP_NODE + quest}; },
+            [&respawn](std::vector<std::uint32_t> const&) { return respawn; }, 0, now.ms, now.level,
+            now.progress[quest], answer);
+    }
+
+    // As OnOrderEnd, AnswerSpot (PlannerOrders.cpp) and awareness's judgement before them
+    void EndOrder(Event& event, Now const& now)
+    {
+        Planner::QuestOrderEnd const end = event.cause == Cause::Dry      ? Planner::QuestOrderEnd::Dry
+                                           : event.cause == Cause::Danger ? Planner::QuestOrderEnd::Danger
+                                                                          : Planner::QuestOrderEnd::Time;
+        bool const reached = event.cause != Cause::NotReached;
+        GA::BotSpot const at{1, event.secondSpot ? 100.0f : 0.0f, 0.0f};
+        Planner::QuestOrder order;
+        order.node = event.node;
+        GA::NoteRouteStart(goals, at, now.log);
+        goals.route.running = order;
+        if (event.fight.strength && !event.heldUnhurt)
+            GA::NoteDanger(goals, {event.node, event.fight.strength, event.fight.level}, now.Ms32());
+        GA::SpotEnd const spot =
+            GA::SpotEndOf(goals, GA::FailOfEnd(end, reached), event.refusedHere, at, now.log, now.ms);
+        event.sameDanger = spot == GA::SpotEnd::SameDanger;
+        if (event.sameDanger)
+            for (std::uint32_t const quest : event.quests)
+                QA::NoteDangerEnd(goals.aside, quest, now.level, now.progress[quest], now.ms);
+        bool const judged = event.fight.strength != 0;
+        GA::EndRouteOrder(goals, order, end, now.log, now.Ms32(), BLOCK, reached, GA::RemembersNode(spot, judged));
+    }
+};
+
+// ---- The book, with the mutants the plan lists ----
+
+enum class Mutant : std::uint8_t
+{
+    None,
+    LogFrees,
+    ForeignCredit,
+    LevelIgnored,
+    NoDoubling,
+    EmptyDoubles,
+    NoTop,
+    SuccessKept,
+    DangerShutsHandIn,
+    DangerBindsStrongParty,
+    DangerSetsAside,
+    ResetClears,
+    ExpiredRefuses,
+    NewestOut,
+    NeighbourRefused,
+    NoKeyWithoutNode,
+    Count
+};
+
+constexpr std::array<char const*, static_cast<std::size_t>(Mutant::Count)> MUTANT_NAMES = {
+    "none",
+    "a log change frees",
+    "a credit of another quest frees",
+    "the level is ignored",
+    "no doubling",
+    "dry and dead targets double",
+    "no 80-minute top",
+    "a success is not forgotten",
+    "danger shuts a hand-in",
+    "danger binds a strong party",
+    "danger sets the quest aside",
+    "a reset clears",
+    "an expired entry still refuses",
+    "the newest is pushed out",
+    "the neighbour node is refused",
+    "an order without a node writes nothing"};
+
+struct NewSide
+{
+    FB::Book book;
+    Mutant mutant{Mutant::None};
+
+    bool Tell(Event const& event, Now const& now)
+    {
+        switch (event.kind)
+        {
+            case EventKind::Order:
+            {
+                if (event.refusedHere)
+                    break;
+                FB::Failure failure = FailureOf({SubjectKind::Node, event.node}, event.cause, now);
+                failure.quests = event.quests;
+                failure.fight = event.fight;
+                failure.heldUnhurt = event.heldUnhurt;
+                if (event.cause == Cause::Dry && event.backMs)
+                    failure.endsMs = now.ms + *event.backMs;
+                Add(failure, now);
+                if (mutant == Mutant::DangerSetsAside && event.cause == Cause::Danger)
+                    for (std::uint32_t const quest : event.quests)
+                        Add(FailureOf({SubjectKind::Quest, quest}, Cause::GivesNothing, now), now);
+                break;
+            }
+            case EventKind::GoalFailed:
+            case EventKind::GoalRefused:
+                Add(FailureOf({SubjectKind::Goal, KeyOf(event.index)}, Cause::GoalStalled, now), now);
+                break;
+            case EventKind::GoalProgress:
+                Success({SubjectKind::Goal, KeyOf(event.index)});
+                break;
+            case EventKind::GivesNothing:
+                Add(FailureOf({SubjectKind::Quest, event.quest}, Cause::GivesNothing, now), now);
+                break;
+            case EventKind::TargetsDead:
+            case EventKind::EnderAway:
+            {
+                bool const ender = event.kind == EventKind::EnderAway;
+                Subject const quest{SubjectKind::Quest, event.quest};
+                FB::Failure failure = FailureOf(quest, ender ? Cause::EnderAway : Cause::TargetsDead, now);
+                failure.endsMs = now.ms + *event.backMs;
+                bool const giveUp = Add(failure, now).giveUp;
+                if (giveUp)  // from here on the list of quests given up holds it
+                    FB::Success(book, quest, FB::Question::HandIn);
+                return giveUp;
+            }
+            case EventKind::HandedIn:
+                Success({SubjectKind::Quest, event.quest}, FB::Question::HandIn);
+                Success({SubjectKind::Node, event.node}, FB::Question::HandIn);
+                break;
+            case EventKind::ErrandFailed:
+            case EventKind::ErrandRefused:
+            {
+                FB::Failure failure = FailureOf({SubjectKind::Errand, event.index + 1}, Cause::ErrandFailed, now);
+                std::uint64_t const price = ERRANDS[event.index].price;
+                failure.price = now.gold < price ? price : 0;
+                Add(failure, now);
+                break;
+            }
+            case EventKind::ErrandDone:
+                Success({SubjectKind::Errand, event.index + 1});
+                break;
+            case EventKind::Credit:
+                for (std::uint32_t quest = 1; quest <= QUESTS; ++quest)
+                    if (quest == event.quest || mutant == Mutant::ForeignCredit)
+                        FB::Credit(book, quest, now.ms);
+                if (event.node)
+                    Success({SubjectKind::Node, event.node}, FB::Question::Work, event.fight);
+                break;
+            case EventKind::SeenAlive:
+                FB::SeenAlive(book, {SubjectKind::Node, event.node}, now.ms);
+                FB::SeenAlive(book, {SubjectKind::Quest, event.quest}, now.ms);
+                break;
+            case EventKind::Level:
+                if (event.viaStalls)  // else the book hears of it by the next question alone
+                    FB::Level(book, LevelOf(now));
+                break;
+            case EventKind::Gold:
+                FB::Gold(book, now.gold, now.ms);
+                break;
+            case EventKind::Reset:
+                if (mutant == Mutant::ResetClears)
+                    book = {};
+                break;
+            default:
+                break;
+        }
+        if (mutant == Mutant::LogFrees && event.logChanges)
+            std::erase_if(
+                book.entries, [](FB::Entry const& entry)
+                { return entry.subject.kind == SubjectKind::Node || entry.subject.kind == SubjectKind::Goal; });
+        return false;
+    }
+
+    bool Refuses(Question const& question, Now const& now, Strengths const& strengths) const
+    {
+        FB::Asker asker;
+        asker.level = LevelOf(now);
+        asker.question = question.side == Side::HandIn ? FB::Question::HandIn : FB::Question::Work;
+        asker.inParty = question.side == Side::Party;
+        asker.side = asker.inParty ? strengths.party : strengths.lone;
+        std::uint64_t const ms = mutant == Mutant::ExpiredRefuses ? now.ms - 1 : now.ms;
+        if (FB::RefusedBy(book, question.subject, asker, ms))
+            return true;
+        if (question.subject.kind != SubjectKind::Node)
+            return false;
+        if (mutant == Mutant::NeighbourRefused)
+            return FB::RefusedBy(book, {SubjectKind::Node, question.subject.id + 1}, asker, ms) != nullptr;
+        bool const shutsMore = (mutant == Mutant::DangerShutsHandIn && question.side == Side::HandIn) ||
+                               (mutant == Mutant::DangerBindsStrongParty && question.side == Side::Party);
+        return shutsMore && std::any_of(book.entries.begin(), book.entries.end(),
+                                        [&](FB::Entry const& entry)
+                                        {
+                                            return entry.subject == question.subject && entry.cause == Cause::Danger &&
+                                                   entry.fight.strength &&
+                                                   FB::PhaseOf(entry, asker.level, ms) == FB::Phase::Live;
+                                        });
+    }
+
+private:
+    std::uint8_t LevelOf(Now const& now) const { return mutant == Mutant::LevelIgnored ? 1 : now.level; }
+
+    FB::Failure FailureOf(Subject const& subject, Cause cause, Now const& now) const
+    {
+        FB::Failure failure;
+        failure.subject = subject;
+        failure.cause = cause;
+        failure.level = LevelOf(now);
+        return failure;
+    }
+
+    FB::Added Add(FB::Failure const& failure, Now const& now)
+    {
+        bool const doubles = FB::RowOf(failure.cause).pause == FB::Pause::Doubles;
+        if (mutant == Mutant::NoDoubling && doubles)
+            std::erase_if(book.entries,
+                          [&](FB::Entry const& entry)
+                          {
+                              return entry.subject == failure.subject && entry.cause == failure.cause &&
+                                     FB::PhaseOf(entry, failure.level, now.ms) == FB::Phase::Repeat;
+                          });
+        FB::Added const added = FB::Add(book, failure, now.ms);
+        if (!added.written)
+            return added;
+        FB::Entry& entry = book.entries.back();
+        bool const empty = failure.cause == Cause::Dry || failure.cause == Cause::TargetsDead;
+        if ((mutant == Mutant::EmptyDoubles && empty) || (mutant == Mutant::NoTop && doubles))
+            entry.untilMs = now.ms + (static_cast<std::uint64_t>(FB::FIRST_PAUSE_MS) << std::min(added.repeats, 20u));
+        if (mutant == Mutant::NewestOut && added.evicted)
+        {
+            book.entries.erase(book.entries.end() - 2);
+            book.entries.insert(book.entries.begin(), *added.evicted);
+        }
+        return added;
+    }
+
+    void Success(Subject const& subject, FB::Question question = FB::Question::Work, Fight won = {})
+    {
+        if (mutant != Mutant::SuccessKept)
+            FB::Success(book, subject, question, won);
+    }
+};
+
+// ---- The reference: each rule in its old and its new form ----
+
+enum class Rule : std::uint8_t
+{
+    Log,
+    EmptyCamp,
+    Level,
+    Doubling,
+    ErrandPause,
+    NoEndlessHold,
+    Success,
+    QuestStays,
+    FieldOnly,
+    Reset,
+    ManyErrands,
+    Size,
+    ToldAgain,
+    TwoCauses,
+    LoneStrength,
+    LeftLog,
+    Count
+};
+
+constexpr std::size_t RULES = static_cast<std::size_t>(Rule::Count);
+constexpr std::size_t CLASSES = static_cast<std::size_t>(Rule::ToldAgain);
+constexpr std::array<char const*, RULES> RULE_NAMES = {"D1 log",
+                                                       "D2 empty camp",
+                                                       "D3 level",
+                                                       "D4 doubling",
+                                                       "D5 errand",
+                                                       "D6 no endless hold",
+                                                       "D7 success",
+                                                       "D8 quest stays",
+                                                       "D9 field only",
+                                                       "D10 reset",
+                                                       "D11 many errands",
+                                                       "D12 size",
+                                                       "unnamed: told again",
+                                                       "unnamed: two causes",
+                                                       "unnamed: lone strength",
+                                                       "unnamed: left the log"};
+
+struct Reference
+{
+    explicit Reference(std::size_t newRules) : _newRules(newRules) {}
+
+    bool Tell(Event const& event, Now const& now)
+    {
+        Settle(now);
+        switch (event.kind)
+        {
+            case EventKind::Order:
+                EndOrder(event, now);
+                break;
+            case EventKind::GoalRefused:
+                if (Holds({SubjectKind::Goal, KeyOf(event.index)}, now))
+                    break;  // it was not started
+                [[fallthrough]];
+            case EventKind::GoalFailed:
+                WriteBlock(Make(Store::Block, {SubjectKind::Goal, KeyOf(event.index)}, Cause::GoalStalled, now), now);
+                break;
+            case EventKind::GoalProgress:
+                if (New(Rule::Success))
+                    Drop([&](Record const& one) { return one.subject.id == KeyOf(event.index); });
+                if (!New(Rule::Log) && event.logChanges)
+                {
+                    bool const newer = _blocksLog == now.log;
+                    Drop([&](Record const& one)
+                         { return one.store == Store::Block && (!newer || one.subject.kind == SubjectKind::Goal); });
+                }
+                break;
+            case EventKind::GivesNothing:
+                WriteAside(event.quest, Cause::GivesNothing, now);
+                break;
+            case EventKind::TargetsDead:
+                if (New(Rule::TwoCauses) || !IsAside(event.quest))
+                {
+                    Record hold = Make(Store::Hold, {SubjectKind::Quest, event.quest}, Cause::TargetsDead, now);
+                    hold.backMs = event.backMs;
+                    Write(hold, now);
+                }
+                break;
+            case EventKind::EnderAway:
+            {
+                Subject const quest{SubjectKind::Quest, event.quest};
+                Record away = Make(Store::Away, quest, Cause::EnderAway, now);
+                away.backMs = event.backMs;
+                bool const third = Write(away, now) >= 2;
+                if (third)
+                    Drop([&](Record const& one) { return one.subject == quest; });
+                return third;
+            }
+            case EventKind::HandedIn:
+                Drop([&](Record const& one) { return one.subject == Subject{SubjectKind::Quest, event.quest}; });
+                if (New(Rule::Success))
+                    Drop(
+                        [&](Record const& one)
+                        {
+                            return one.subject == Subject{SubjectKind::Node, event.node} &&
+                                   one.cause == Cause::NotReached;
+                        });
+                break;
+            case EventKind::ErrandFailed:
+                // A trip ended by its deaths stamps no kind, but a bag trip's does
+                if (!event.tripDeaths || ERRANDS[event.index].kind != Goals::GoalKind::Errand)
+                    _kindFailedMs[static_cast<std::size_t>(ERRANDS[event.index].kind)] = now.ms;
+                [[fallthrough]];
+            case EventKind::ErrandRefused:
+            {
+                Record errand = Make(Store::Errand, {SubjectKind::Errand, event.index + 1}, Cause::ErrandFailed, now);
+                errand.price = ERRANDS[event.index].price;
+                errand.lacked = now.gold < errand.price;
+                if (!New(Rule::ManyErrands))
+                    Drop([&](Record const& one)
+                         { return one.store == Store::Errand && one.subject != errand.subject; });
+                Write(errand, now);
+                break;
+            }
+            case EventKind::ErrandDone:
+                _kindFailedMs[static_cast<std::size_t>(ERRANDS[event.index].kind)].reset();
+                Drop([&](Record const& one) { return one.subject == Subject{SubjectKind::Errand, event.index + 1}; });
+                break;
+            case EventKind::Credit:
+                Credit(event, now);
+                break;
+            case EventKind::SeenAlive:
+                if (New(Rule::EmptyCamp))
+                    for (Record& one : _records)
+                        if ((one.cause == Cause::Dry && one.subject.id == event.node) ||
+                            (one.cause == Cause::TargetsDead && one.subject.id == event.quest))
+                            one.untilMs = std::min(one.untilMs, now.ms);
+                break;
+            case EventKind::Gold:
+                if (New(Rule::NoEndlessHold))
+                    for (Record& one : _records)
+                        if (one.store == Store::Errand && one.lacked && now.gold >= one.price)
+                            one.untilMs = std::min(one.untilMs, now.ms);
+                break;
+            case EventKind::QuestLeft:
+                if (!New(Rule::LeftLog))
+                    Drop([&](Record const& one) { return one.subject == Subject{SubjectKind::Quest, event.quest}; });
+                break;
+            case EventKind::Reset:
+                if (!New(Rule::Reset))
+                {
+                    _records.clear();
+                    _kindFailedMs = {};
+                }
+                break;
+            default:
+                break;
+        }
+        return false;
+    }
+
+    bool Refuses(Question const& question, Now const& now, Strengths const& strengths) const
+    {
+        if (question.subject.kind == SubjectKind::Errand && !New(Rule::ErrandPause))
+        {
+            std::optional<std::uint64_t> const& failed =
+                _kindFailedMs[static_cast<std::size_t>(ERRANDS[question.subject.id - 1].kind)];
+            if (failed && now.ms < *failed + 5 * MINUTE)
+                return true;
+        }
+        return std::any_of(
+            _records.begin(), _records.end(), [&](Record const& one)
+            { return one.subject == question.subject && Live(one, now) && Shuts(one, question.side, strengths); });
+    }
+
+private:
+    enum class Store : std::uint8_t
+    {
+        Block,   // Stalled
+        Judged,  // DangerSeen
+        Aside,
+        Hold,
+        Away,
+        Errand
+    };
+
+    struct Record
+    {
+        Store store{Store::Block};
+        Subject subject;
+        Cause cause{Cause::Dry};
+        std::vector<std::uint32_t> quests;
+        std::uint8_t level{0};
+        Fight fight;
+        std::uint64_t price{0};
+        bool lacked{false};
+        std::optional<std::uint64_t> backMs;
+        std::uint64_t sinceMs{0};
+        std::uint64_t untilMs{0};
+        std::uint64_t pauseMs{0};
+        std::uint32_t repeats{0};
+    };
+
+    std::size_t _newRules;
+    std::vector<Record> _records;  // oldest first
+    std::uint64_t _blocksLog{0};
+    std::array<std::optional<std::uint64_t>, static_cast<std::size_t>(Goals::GoalKind::Count)> _kindFailedMs;
+
+    bool New(Rule rule) const { return static_cast<std::size_t>(rule) < _newRules; }
+
+    template <typename Gone>
+    void Drop(Gone const& gone)
+    {
+        std::erase_if(_records, gone);
+    }
+
+    static Record Make(Store store, Subject const& subject, Cause cause, Now const& now)
+    {
+        Record one;
+        one.store = store;
+        one.subject = subject;
+        one.cause = cause;
+        one.level = now.level;
+        return one;
+    }
+
+    bool Outgrown(Record const& one, Now const& now) const
+    {
+        bool const byLevel =
+            New(Rule::Level) || one.store == Store::Judged || one.store == Store::Aside || one.store == Store::Errand;
+        return byLevel && now.level > one.level;
+    }
+
+    bool Live(Record const& one, Now const& now) const
+    {
+        if (Outgrown(one, now) || (one.store == Store::Block && !New(Rule::Log) && _blocksLog != now.log))
+            return false;
+        bool const untilGold = one.store == Store::Errand && !New(Rule::NoEndlessHold) && one.repeats &&
+                               (!one.price || now.gold < one.price);
+        return untilGold || now.ms < one.untilMs;
+    }
+
+    bool Holds(Subject const& subject, Now const& now) const
+    {
+        return std::any_of(_records.begin(), _records.end(),
+                           [&](Record const& one) { return one.subject == subject && Live(one, now); });
+    }
+
+    // Set aside, for whatever cause: the old list has one entry per quest
+    bool IsAside(std::uint32_t quest) const
+    {
+        return std::any_of(_records.begin(), _records.end(),
+                           [quest](Record const& one) { return one.store == Store::Aside && one.subject.id == quest; });
+    }
+
+    void Settle(Now const& now)
+    {
+        Drop(
+            [&](Record const& one)
+            {
+                if (Outgrown(one, now))
+                    return true;
+                if (Live(one, now))
+                    return false;
+                if (one.store == Store::Aside && one.cause == Cause::Danger)
+                    return true;
+                return New(Rule::Success) && one.store != Store::Away && now.ms >= one.sinceMs + 2 * one.pauseMs;
+            });
+    }
+
+    std::uint64_t PauseOf(Record const& one) const
+    {
+        std::uint64_t const respawn = std::min<std::uint64_t>(one.backMs.value_or(BLOCK), BLOCK);
+        std::uint64_t const doubled = static_cast<std::uint64_t>(BLOCK) << std::min(one.repeats, 3u);
+        switch (one.store)
+        {
+            case Store::Hold:
+            case Store::Away:
+                return respawn;
+            case Store::Errand:
+                return New(Rule::ErrandPause) ? doubled : doubled / 2;
+            case Store::Aside:
+                if (one.cause == Cause::Danger)
+                    return BLOCK;
+                if (!New(Rule::NoEndlessHold))
+                    return NEVER;
+                break;
+            default:
+                if (one.cause == Cause::Dry)
+                    return New(Rule::EmptyCamp) ? respawn : BLOCK;
+                break;
+        }
+        return New(Rule::Doubling) ? doubled : BLOCK;
+    }
+
+    // Writes the failure; its repeats
+    std::uint32_t Write(Record one, Now const& now)
+    {
+        auto const prior = std::find_if(_records.begin(), _records.end(),
+                                        [&](Record const& other)
+                                        {
+                                            return other.subject == one.subject && other.cause == one.cause &&
+                                                   (New(Rule::ToldAgain) || other.store == one.store);
+                                        });
+        if (prior != _records.end())
+        {
+            bool const live = Live(*prior, now);
+            if (live && New(Rule::ToldAgain))
+            {
+                if (one.fight.strength)
+                    prior->fight = one.fight;
+                return 0;
+            }
+            bool const counts = !live || one.store == Store::Errand || one.store == Store::Away;
+            one.repeats = prior->repeats + (counts ? 1 : 0);
+            _records.erase(prior);
+        }
+        MakeRoom(one.store, now);
+        one.sinceMs = now.ms;
+        one.pauseMs = PauseOf(one);
+        one.untilMs = one.pauseMs == NEVER ? NEVER : now.ms + one.pauseMs;
+        _records.push_back(one);
+        return one.repeats;
+    }
+
+    void MakeRoom(Store store, Now const& now)
+    {
+        if (New(Rule::Size))
+        {
+            if (_records.size() < 32)
+                return;
+            auto const over =
+                std::find_if(_records.begin(), _records.end(), [&](Record const& one) { return !Live(one, now); });
+            _records.erase(over == _records.end() ? _records.begin() : over);
+            return;
+        }
+        if (store != Store::Block && store != Store::Judged)
+            return;
+        auto const sameList = [&](Record const& one) { return one.store == store && Live(one, now); };
+        if (std::count_if(_records.begin(), _records.end(), sameList) >= 8)
+            _records.erase(std::find_if(_records.begin(), _records.end(), sameList));
+    }
+
+    // The old list belongs to one log and holds one entry per key
+    void WriteBlock(Record const& one, Now const& now)
+    {
+        if (!New(Rule::Log) && _blocksLog != now.log)
+            Drop([](Record const& other) { return other.store == Store::Block; });
+        _blocksLog = now.log;
+        if (!New(Rule::TwoCauses))
+            Drop([&](Record const& other)
+                 { return other.store == Store::Block && other.subject == one.subject && other.cause != one.cause; });
+        Write(one, now);
+    }
+
+    void WriteAside(std::uint32_t quest, Cause cause, Now const& now)
+    {
+        if (!New(Rule::TwoCauses))
+        {
+            if (std::any_of(_records.begin(), _records.end(), [&](Record const& one)
+                            { return one.store == Store::Aside && one.subject.id == quest && Live(one, now); }))
+                return;
+            Drop([&](Record const& one) { return one.store == Store::Hold && one.subject.id == quest; });
+        }
+        Write(Make(Store::Aside, {SubjectKind::Quest, quest}, cause, now), now);
+    }
+
+    void EndOrder(Event const& event, Now const& now)
+    {
+        if (event.sameDanger && !New(Rule::QuestStays))
+            for (std::uint32_t const quest : event.quests)
+                WriteAside(quest, Cause::Danger, now);
+        if (event.refusedHere || event.heldUnhurt)
+            return;
+        Subject const node{SubjectKind::Node, event.node};
+        Record one = Make(event.fight.strength ? Store::Judged : Store::Block, node, event.cause, now);
+        one.quests = event.quests;
+        one.fight = event.fight;
+        one.backMs = event.cause == Cause::Dry ? event.backMs : std::nullopt;
+        if (one.store == Store::Judged)
+        {
+            Write(one, now);
+            return;
+        }
+        bool const judgedBefore =
+            std::any_of(_records.begin(), _records.end(), [&](Record const& other)
+                        { return other.store == Store::Judged && other.subject == node && Live(other, now); });
+        if (event.cause == Cause::Danger && judgedBefore && !New(Rule::ToldAgain))
+            return;
+        WriteBlock(one, now);
+    }
+
+    void Credit(Event const& event, Now const& now)
+    {
+        Subject const quest{SubjectKind::Quest, event.quest};
+        Drop(
+            [&](Record const& one)
+            {
+                return one.subject == quest &&
+                       (one.store == Store::Aside || (one.store == Store::Hold && !New(Rule::EmptyCamp)));
+            });
+        if (New(Rule::Log))
+            for (Record& one : _records)
+                if ((one.cause == Cause::Danger || one.cause == Cause::NotReached) &&
+                    std::find(one.quests.begin(), one.quests.end(), event.quest) != one.quests.end())
+                    one.untilMs = std::min(one.untilMs, now.ms);
+        if (!event.node)
+            return;
+        Drop(
+            [&](Record const& one)
+            {
+                if (one.subject != Subject{SubjectKind::Node, event.node})
+                    return false;
+                if (!one.fight.strength)
+                    return New(Rule::Success);
+                return event.fight.strength && EliteQuest::StrengthAt(event.fight.strength, event.fight.level,
+                                                                      one.fight.level) >= one.fight.strength;
+            });
+    }
+
+    bool Shuts(Record const& one, Side side, Strengths const& strengths) const
+    {
+        if (one.subject.kind != SubjectKind::Node || one.cause == Cause::NotReached)
+            return true;
+        if (one.cause == Cause::Dry)
+            return side != Side::HandIn;
+        if (!one.fight.strength)
+            return !New(Rule::FieldOnly) || side == Side::Lone;
+        if (side == Side::HandIn)
+            return false;
+        if (side == Side::Lone && New(Rule::LoneStrength))
+            return true;
+        return !EliteQuest::HoldsStrength(side == Side::Lone ? strengths.lone : strengths.party, one.fight.strength,
+                                          one.fight.level);
+    }
+};
+
+// ---- The run ----
+
+std::string Describe(Event const& event, Now const& now)
+{
+    static constexpr std::array<char const*, 19> NAMES = {
+        "order",     "goal failed",   "goal refused",   "goal progress", "gives nothing", "targets dead", "ender away",
+        "handed in", "errand failed", "errand refused", "errand done",   "credit",        "loot",         "seen alive",
+        "level",     "gold",          "quest left",     "reset",         "clock"};
+    std::string text = std::to_string(now.ms / SECOND) + "s " + NAMES[static_cast<std::size_t>(event.kind)];
+    text += " node " + std::to_string(event.node) + " quest " + std::to_string(event.quest) + " index " +
+            std::to_string(event.index) + " " + FB::RowOf(event.cause).word;
+    text += " fight " + std::to_string(event.fight.strength) + (event.heldUnhurt ? " held" : "") +
+            (event.sameDanger ? " same" : "") + (event.logChanges ? " log" : "");
+    return text + " level " + std::to_string(now.level) + " gold " + std::to_string(now.gold);
+}
+
+std::string Describe(Question const& question, bool old, bool book)
+{
+    return "kind " + std::to_string(static_cast<int>(question.subject.kind)) + " id " +
+           std::to_string(question.subject.id & 0xFFFFFF) + " side " + std::to_string(static_cast<int>(question.side)) +
+           (old ? " old shut" : " old open") + (book ? " book shut" : " book open");
+}
+
+struct Totals
+{
+    std::uint64_t questions{0};
+    std::uint64_t differences{0};
+    std::uint64_t oldWrong{0};   // the reference with all rules old is not the old lists
+    std::uint64_t bookWrong{0};  // the reference with all rules new is not the book
+    std::uint64_t loops{0};
+    std::array<std::uint64_t, RULES> byRule{};
+    std::uint64_t unnamedOnly{0};  // differences that only rules outside D1 to D12 explain
+};
+
+class Run
+{
+public:
+    Run(std::uint32_t seed, std::uint64_t start, Mutant mutant, Totals& totals)
+        : _random{seed}, _totals(totals), _seed(seed), _nodes(seed % 4 == 0 ? 60 : 6)
+    {
+        _now.ms = start;
+        _new.mutant = mutant;
+        for (std::size_t rules = 0; rules <= RULES; ++rules)
+            _references.emplace_back(rules);
+    }
+
+    void Play(std::uint32_t events)
+    {
+        for (std::uint32_t i = 0; i < events; ++i)
+        {
+            Event event = Next();
+            Step(event);
+            if (event.kind == EventKind::QuestLeft)
+                _now.goneQuest = 0;  // taken again
+        }
+        CheckLoop();
+    }
+
+private:
+    Random _random;
+    Totals& _totals;
+    std::uint32_t _seed;
+    std::uint32_t _nodes;
+    Now _now;
+    std::uint64_t _lastLog{1};
+    std::uint64_t _newestLog{1};
+    OldSide _old;
+    NewSide _new;
+    std::vector<Reference> _references;
+    std::optional<Event> _lastFailure;
+    std::uint32_t _repeatsLeft{0};
+
+    // Many nodes in little time: the lists run full
+    bool Wide() const { return _nodes > 6; }
+
+    Fight RandomFight() { return {500u * (1 + _random.Below(8)), _now.level}; }
+
+    std::uint64_t ClockStep()
+    {
+        if (Wide() && !_random.OneIn(30))
+            return _random.Below(10) * SECOND;
+        // To the very end of what is held, now and then
+        if (!_new.book.entries.empty() && _random.OneIn(3))
+        {
+            std::uint64_t const until =
+                _new.book.entries[_random.Below(static_cast<std::uint32_t>(_new.book.entries.size()))].untilMs;
+            if (until > _now.ms)
+                return until - _now.ms;
+        }
+        std::uint32_t const pick = _random.Below(10);
+        if (pick < 6)
+            return _random.Below(4 * 60) * SECOND;
+        return pick < 9 ? _random.Below(25 * 60) * SECOND : _random.Below(200 * 60) * SECOND;
+    }
+
+    bool IsFailure(EventKind kind) const
+    {
+        return kind == EventKind::Order || kind == EventKind::GoalFailed || kind == EventKind::GivesNothing ||
+               kind == EventKind::TargetsDead || kind == EventKind::EnderAway || kind == EventKind::ErrandFailed;
+    }
+
+    Event Next()
+    {
+        // The same failure again and again, each at the end of the one before: the pauses up to their top
+        if (_lastFailure && _repeatsLeft)
+        {
+            --_repeatsLeft;
+            if (_repeatsLeft % 2)
+            {
+                if (!_new.book.entries.empty())
+                    _now.ms = std::clamp(_new.book.entries.back().untilMs, _now.ms, _now.ms + LONGEST_PAUSE);
+                return {};
+            }
+            Event again = *_lastFailure;
+            again.sameDanger = false;
+            if (again.fight.strength)
+                again.fight.level = _now.level;
+            return again;
+        }
+        Event event;
+        std::uint32_t const pick = _random.Below(100);
+        event.node = 1 + _random.Below(_nodes);
+        event.quest = 1 + _random.Below(FIELD_QUESTS);
+        if (pick < 30)
+        {
+            event.kind = EventKind::Order;
+            event.cause = std::array{Cause::Dry, Cause::Danger, Cause::Danger, Cause::NotReached}[_random.Below(4)];
+            event.quests = {event.quest};
+            if (_random.OneIn(3))
+                event.quests.push_back(event.quest % FIELD_QUESTS + 1);
+            event.secondSpot = _random.OneIn(3);
+            event.refusedHere = event.cause == Cause::NotReached && _random.OneIn(5);
+            if (event.cause == Cause::Danger && !_random.OneIn(3))
+            {
+                event.fight = RandomFight();
+                event.heldUnhurt = _random.OneIn(4);
+            }
+            if (_random.OneIn(2))
+                event.backMs = (3 + _random.Below(20 * 60)) * SECOND;
+        }
+        else if (pick < 38)
+        {
+            event.kind = std::array{EventKind::GoalFailed, EventKind::GoalFailed, EventKind::GoalRefused,
+                                    EventKind::GoalProgress}[_random.Below(4)];
+            event.index = 1 + _random.Below(GOALS);
+            event.logChanges = event.kind == EventKind::GoalProgress && _random.OneIn(2);
+        }
+        else if (pick < 46)
+        {
+            event.kind = _random.OneIn(2) ? EventKind::GivesNothing : EventKind::TargetsDead;
+            event.viaStalls = _random.OneIn(2);
+            event.backMs = (3 + _random.Below(20 * 60)) * SECOND;
+        }
+        else if (pick < 52)
+        {
+            event.kind = _random.OneIn(6) ? EventKind::HandedIn : EventKind::EnderAway;
+            event.quest = FIELD_QUESTS + 1 + _random.Below(QUESTS - FIELD_QUESTS);
+            event.logChanges = event.kind == EventKind::HandedIn;
+            event.backMs = (3 + _random.Below(20 * 60)) * SECOND;
+        }
+        else if (pick < 64)
+        {
+            event.kind = std::array{EventKind::ErrandFailed, EventKind::ErrandFailed, EventKind::ErrandRefused,
+                                    EventKind::ErrandDone}[_random.Below(4)];
+            event.index = _random.Below(static_cast<std::uint32_t>(ERRANDS.size()));
+            event.tripDeaths = event.kind == EventKind::ErrandFailed && _random.OneIn(4);
+        }
+        else if (pick < 70)
+        {
+            event.kind = EventKind::Credit;
+            event.logChanges = true;
+            if (_random.OneIn(4))
+                event.node = 0;
+            if (_random.OneIn(2))
+                event.fight = RandomFight();
+        }
+        else if (pick < 74)
+        {
+            event.kind = EventKind::Loot;
+            event.logChanges = true;
+        }
+        else if (pick < 77)
+            event.kind = EventKind::SeenAlive;
+        else if (pick < 80)
+        {
+            event.kind = EventKind::Gold;
+            _now.gold = _random.Below(12) * 100;
+        }
+        else if (pick < 81 && (!Wide() || _random.OneIn(5)))
+        {
+            event.kind = EventKind::Level;
+            ++_now.level;
+            event.logChanges = _random.OneIn(2);
+            event.viaStalls = _random.OneIn(2);
+        }
+        else if (pick < 82)
+        {
+            event.kind = EventKind::QuestLeft;
+            event.logChanges = true;
+            _now.goneQuest = event.quest;
+        }
+        else if (pick < 83)
+            event.kind = EventKind::Reset;
+        else
+            _now.ms += ClockStep();
+
+        if (event.logChanges)
+        {
+            // A lost item brings the signature before it back
+            std::uint64_t const before = _now.log;
+            _now.log = event.kind == EventKind::Loot && _random.OneIn(3) ? _lastLog : ++_newestLog;
+            _lastLog = before;
+        }
+        if (event.kind == EventKind::Credit)
+            ++_now.progress[event.quest];
+        if (IsFailure(event.kind) && !event.refusedHere)
+        {
+            _lastFailure = event;
+            if (!Wide() && _random.OneIn(25))
+                _repeatsLeft = 12;
+        }
+        return event;
+    }
+
+    std::vector<Question> Questions() const
+    {
+        std::vector<Question> questions;
+        for (std::uint32_t node = 1; node <= _nodes; ++node)
+            for (Side const side : {Side::Lone, Side::Party, Side::HandIn})
+                questions.push_back({{SubjectKind::Node, node}, side});
+        for (std::uint32_t quest = 1; quest <= QUESTS; ++quest)
+            for (Side const side : {Side::Lone, Side::Party})
+                if (quest != _now.goneQuest)
+                    questions.push_back({{SubjectKind::Quest, quest}, side});
+        for (std::uint32_t goal = 1; goal <= GOALS; ++goal)
+            questions.push_back({{SubjectKind::Goal, KeyOf(goal)}, Side::Lone});
+        for (std::uint32_t errand = 1; errand <= ERRANDS.size(); ++errand)
+            questions.push_back({{SubjectKind::Errand, errand}, Side::Lone});
+        return questions;
+    }
+
+    void Wrong(std::uint64_t& count, char const* what, Event const& event, std::string const& subject)
+    {
+        constexpr std::uint64_t SHOWN = 3;
+        if (count++ < SHOWN && _new.mutant == Mutant::None)
+            std::printf("  seed %u: %s: %s after [%s]\n", _seed, what, subject.c_str(), Describe(event, _now).c_str());
+    }
+
+    void Step(Event& event)
+    {
+        // A goal the old list holds is not started, so nothing was refused
+        if (event.kind == EventKind::GoalRefused &&
+            !GA::MayStart(_old.goals, KeyOf(event.index), _now.log, _now.Ms32(), BLOCK))
+            event.kind = EventKind::Clock;
+        bool const oldThird = _old.Tell(event, _now);
+        bool const newThird = _new.Tell(event, _now);
+        for (std::size_t i = 0; i < _references.size(); ++i)
+        {
+            if (_new.mutant != Mutant::None && i != 0 && i != RULES)
+                continue;  // a mutant is judged by the book's form alone
+            bool const third = _references[i].Tell(event, _now);
+            if (i == 0 && third != oldThird)
+                Wrong(_totals.oldWrong, "third away, old", event, "ender");
+            if (i == RULES && third != newThird)
+                Wrong(_totals.bookWrong, "third away, book", event, "ender");
+        }
+        _old.Settle(_now);
+
+        Strengths strengths;
+        strengths.lone = {500u * (1 + _random.Below(8)), 0, _now.level, 1};
+        strengths.party = {strengths.lone.whole + 500u * _random.Below(6), 0, _now.level, 2};
+        if (_random.OneIn(10))
+            strengths.party = {};  // unknown: it holds against no judged fight
+        for (Question const& question : Questions())
+        {
+            ++_totals.questions;
+            bool const old = _old.Refuses(question, _now, strengths);
+            bool const book = _new.Refuses(question, _now, strengths);
+            if (_references.front().Refuses(question, _now, strengths) != old)
+                Wrong(_totals.oldWrong, "no rule names what the old lists do", event, Describe(question, old, book));
+            if (_references.back().Refuses(question, _now, strengths) != book)
+                Wrong(_totals.bookWrong, "no rule names what the book does", event, Describe(question, old, book));
+            if (old != book && _new.mutant == Mutant::None)
+                Name(question, strengths);
+        }
+    }
+
+    // The rules whose switch changes the answer
+    void Name(Question const& question, Strengths const& strengths)
+    {
+        ++_totals.differences;
+        bool named = false;
+        bool before = _references[0].Refuses(question, _now, strengths);
+        for (std::size_t rule = 0; rule < RULES; ++rule)
+        {
+            bool const after = _references[rule + 1].Refuses(question, _now, strengths);
+            if (after != before)
+            {
+                ++_totals.byRule[rule];
+                named = named || rule < CLASSES;
+            }
+            before = after;
+        }
+        _totals.unnamedOnly += !named;
+    }
+
+    // The invariant, from the state the events left: every offered order ends at once on the spot
+    void CheckLoop()
+    {
+        bool const party = _random.OneIn(2);
+        bool const clockRuns = _random.OneIn(2);
+        Strengths strengths;
+        strengths.lone = strengths.party = {1000, 0, _now.level, 1};
+        std::vector<FB::Failure> offers;
+        std::uint32_t const count = 1 + _random.Below(LOOP_OFFERS);
+        for (std::uint32_t id = 1; id <= count; ++id)
+        {
+            FB::Failure offer;
+            offer.level = _now.level;
+            offer.quests = {1 + id % FIELD_QUESTS};
+            switch (_random.Below(8))
+            {
+                case 0:
+                    offer.subject = FB::OrderSubject(id, 0);  // a service's creature
+                    offer.cause = Cause::OrderInPlace;
+                    break;
+                case 1:
+                    offer.subject = FB::OrderSubject(0, id);  // the group's stop
+                    offer.cause = Cause::OrderInPlace;
+                    break;
+                case 2:
+                    offer.subject = {SubjectKind::Goal, KeyOf(id)};
+                    offer.cause = Cause::GoalStalled;
+                    break;
+                case 3:
+                    offer.subject = {SubjectKind::Errand, id};
+                    offer.cause = Cause::ErrandFailed;
+                    break;
+                case 4:
+                    offer.subject = {SubjectKind::Node, id};
+                    offer.cause = Cause::Dry;
+                    break;
+                case 5:
+                    offer.subject = {SubjectKind::Quest, id};
+                    offer.cause = Cause::GivesNothing;
+                    break;
+                case 6:
+                    offer.subject = {SubjectKind::Node, id};
+                    offer.cause = Cause::NotReached;
+                    break;
+                default:
+                    offer.subject = {SubjectKind::Node, id};
+                    offer.cause = Cause::Danger;
+                    if (party || _random.OneIn(2))
+                        offer.fight = {5000, _now.level};
+                    break;
+            }
+            offers.push_back(offer);
+        }
+        FB::Asker const asker{_now.level, FB::Question::Work, party, strengths.party};
+        FB::Book book = _new.book;
+        std::uint64_t nowMs = _now.ms;
+        std::uint32_t ends = 0;
+        while (ends <= count)
+        {
+            auto const offered = std::find_if(offers.begin(), offers.end(), [&](FB::Failure const& offer)
+                                              { return !FB::RefusedBy(book, offer.subject, asker, nowMs); });
+            if (offered == offers.end())
+                return;
+            if (_new.mutant != Mutant::NoKeyWithoutNode || offered->cause != Cause::OrderInPlace)
+                FB::Add(book, *offered, nowMs);
+            ++ends;
+            nowMs += clockRuns ? SECOND : 0;
+        }
+        ++_totals.loops;
+    }
+};
+
+// Odd, and every step is whole seconds: the old lists never see their "no time" 0. The second start lets the runs cross
+// 2^32 ms, where the old clocks wrap
+constexpr std::array<std::uint64_t, 2> STARTS{(1ULL << 30) + 1, (1ULL << 32) - 200 * MINUTE + 1};
+
+Totals PlayAll(std::uint32_t seeds, Mutant mutant)
+{
+    constexpr std::uint32_t EVENTS = 250;
+    Totals totals;
+    for (std::uint64_t const start : STARTS)
+        for (std::uint32_t seed = 1; seed <= seeds; ++seed)
+            Run(seed, start, mutant, totals).Play(EVENTS);
+    return totals;
+}
+}  // namespace
+
+int main()
+{
+    constexpr std::uint32_t SEEDS = 160;
+    constexpr std::uint32_t MUTANT_SEEDS = 40;
+    constexpr std::uint64_t EXERCISED = 100;  // a rule met less often is not tested
+    Counts counts;
+    Totals const totals = PlayAll(SEEDS, Mutant::None);
+    std::printf("%llu questions, %llu differences, %llu of them outside D1 to D12\n",
+                static_cast<unsigned long long>(totals.questions), static_cast<unsigned long long>(totals.differences),
+                static_cast<unsigned long long>(totals.unnamedOnly));
+    counts.Check(totals.oldWrong == 0, "the rules in their old form are the old lists: " +
+                                           std::to_string(totals.oldWrong) + " answers no rule names");
+    counts.Check(totals.bookWrong == 0, "the rules in their new form are the book: " +
+                                            std::to_string(totals.bookWrong) + " answers no rule names");
+    counts.Check(totals.loops == 0, "no loop: " + std::to_string(totals.loops) + " states with an endless order");
+    for (std::size_t rule = 0; rule < RULES; ++rule)
+    {
+        std::printf("  %-26s %llu\n", RULE_NAMES[rule], static_cast<unsigned long long>(totals.byRule[rule]));
+        counts.Check(totals.byRule[rule] >= EXERCISED, std::string(RULE_NAMES[rule]) + " is exercised");
+    }
+    for (std::size_t mutant = 1; mutant < static_cast<std::size_t>(Mutant::Count); ++mutant)
+    {
+        Totals const mutated = PlayAll(MUTANT_SEEDS, static_cast<Mutant>(mutant));
+        bool const loops = static_cast<Mutant>(mutant) == Mutant::NoKeyWithoutNode;
+        std::uint64_t const caught = loops ? mutated.loops : mutated.bookWrong;
+        counts.Check(caught > 0, std::string("mutant caught: ") + MUTANT_NAMES[mutant]);
+        std::printf("  mutant %-34s %llu\n", MUTANT_NAMES[mutant], static_cast<unsigned long long>(caught));
+    }
+    std::printf("failure compare selftest: %d passed, %d failed\n", counts.passed, counts.failed);
+    return counts.failed ? 1 : 0;
+}

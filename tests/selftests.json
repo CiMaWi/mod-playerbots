@@ -701,6 +701,16 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "failure-compare-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "failed-attempts-selftest.cpp",
             "includes": [
                 "{core}/src/common/Navigation",
