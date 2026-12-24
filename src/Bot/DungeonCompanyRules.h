@@ -36,6 +36,7 @@ constexpr uint32_t SAY_SECONDS = 20;            // a wait for the person is said
 constexpr uint32_t READY_SECONDS = 20;          // a person who stands beside the tank this long is ready
 constexpr uint32_t ASK_LEAVE_SECONDS = 5 * 60;  // the person out this long: the party asks whether to leave
 constexpr uint32_t ASK_LEAVE_WIPES = 2;         // wipes at one place after which a bot says it would go
+constexpr uint32_t RECOVER_SECONDS = 10 * 60;   // a bot missing this long after a wipe: the party asks whether to leave
 constexpr float AHEAD_YARDS = 20.0f;            // the person this far from the entry walks ahead
 constexpr float NEAR_YARDS = 25.0f;             // the person within this of a bot is in reach (the driver's spread)
 constexpr float BESIDE_YARDS = 10.0f;           // the person standing within this of the tank is beside it
@@ -595,7 +596,8 @@ struct EndFacts
     bool userInside = false;
     uint32_t awaySeconds = 0;   // since the person logged out, or else since it left the dungeon
     bool leaveWord = false;     // the person said to leave
-    uint32_t wipesHere = 0;     // wipes at one place
+    uint32_t wipesHere = 0;     // wipes at one place, while the last one waits for the person
+    bool missing = false;       // bots did not come back from the wipe in time
     bool botInside = false;     // a bot member still stands in the dungeon
     uint32_t leavingSince = 0;  // when the way out began (a party of bots: its run's end), 0: not yet
     uint32_t now = 0;
@@ -639,7 +641,7 @@ inline Ending AtEnd(EndFacts const& facts)
         return {};
     if (done)
         return {Finish::Follow, EndReason::None};
-    if ((out && facts.awaySeconds >= facts.askLeaveSeconds) || facts.wipesHere >= ASK_LEAVE_WIPES)
+    if ((out && facts.awaySeconds >= facts.askLeaveSeconds) || facts.wipesHere >= ASK_LEAVE_WIPES || facts.missing)
         return {Finish::AskLeave, EndReason::None};
 
     return {};
@@ -810,6 +812,8 @@ struct Facts
     Wait waits = Wait::None;
     bool helps = false;  // the person fights out of reach: the party walks to it until the fight ends
     uint32_t user = 0;   // the person the waits and the help are about
+    uint32_t wipes = 0;  // how often the whole party lay dead (GC17): the driver compares two reads
+    bool again = true;   // no wipe waits for the person: the driver's hold after one may go on
 
     bool operator==(Facts const&) const = default;
 };
@@ -939,12 +943,15 @@ struct Look
     bool userEats = false;  // sits
     bool botsIn = false;    // every bot that goes is inside and alive
     bool botInside = false;
+    bool livesInside = true;  // a member, the person included, stands alive in the dungeon
+    uint32_t place = 0;       // where a wipe happens: the bosses down
     CompanyRules::WishKind open = CompanyRules::WishKind::None;  // the speaker's open wish
     uint32_t leaveSeconds = 0;
     uint32_t entrySeconds = 0;
     uint32_t askLeaveSeconds = ASK_LEAVE_SECONDS;
     uint32_t saySeconds = SAY_SECONDS;
     uint32_t readySeconds = READY_SECONDS;
+    uint32_t recoverSeconds = RECOVER_SECONDS;
 };
 
 // What the owner keeps between two looks. Not stored: after a restart the clocks begin anew, only the word stays
@@ -964,7 +971,38 @@ struct Watch
     bool doneSaid = false;
     uint32_t besideSince = 0;  // since the person stands beside the tank, 0: it does not
     bool helping = false;      // the party walks to the person's fight
+    bool lived = false;        // somebody stood alive inside at the last look
+    uint32_t wipes = 0;        // how often nobody did after that, with a member dead
+    uint32_t went = 0;         // of these, those after which the person let the party go on
+    uint32_t wipePlace = 0;    // the last one's place, and how many happened there
+    uint32_t wipesHere = 0;
+    bool atEntry = false;  // since the last one the person stood alive near the way in: from there it can walk ahead
 };
+
+// Whether the run goes: started, and no wipe since then waits for the person's word or own step. The purpose's step
+// stays RUN_STEP after a wipe, since the driver keeps its run and only holds it
+inline bool Goes(Watch const& watch, bool ready, uint8_t step)
+{
+    return ready && step >= GroupPurposeRules::RUN_STEP && watch.went == watch.wipes;
+}
+
+// One look for a wipe. Of a party that has nobody alive inside one member must be dead: one that walked out whole did
+// not wipe. A last member that leaves its dead behind counts as well. True: the party wiped at this look
+inline bool Wiped(Watch& watch, Party const& party, bool allIn, bool livesInside, uint32_t place)
+{
+    bool const dead =
+        std::any_of(party.begin(), party.end(), [](Member const& member) { return member.online && !member.alive; });
+    bool const wiped = allIn && watch.lived && !livesInside && dead;
+    watch.lived = livesInside;
+    if (!wiped)
+        return false;
+
+    watch.wipesHere = watch.wipesHere && watch.wipePlace == place ? watch.wipesHere + 1 : 1;
+    watch.wipePlace = place;
+    ++watch.wipes;
+    watch.atEntry = false;
+    return true;
+}
 
 // The person's party has no deadline while the person, once inside, is online: the wait for it has no end of its own,
 // and a logout or a way out ends the purpose by AtEnd
@@ -1010,6 +1048,12 @@ inline Seen See(Watch& watch, Party const& party, Look const& look)
     watch.wasIn = watch.wasIn || in;
     watch.online = online;
 
+    bool const setOut = look.ready && look.step >= GroupPurposeRules::SET_OUT_STEP;
+    bool const allIn = look.ready && look.step >= GroupPurposeRules::ALL_IN_STEP;
+    // Everyone died: whatever was said before, the next start needs the person again
+    if (Wiped(watch, party, allIn, look.livesInside, look.place))
+        seen.word = After(seen.word, Heard::Wipe);
+
     CompanyRules::WishKind open = look.open;
     watch.first = WayLeader(party, seen.word.lead, watch.first);
     Member const* const speaker = find(watch.speaker);
@@ -1022,10 +1066,26 @@ inline Seen See(Watch& watch, Party const& party, Look const& look)
         open = CompanyRules::WishKind::None;
     }
 
-    bool const setOut = look.ready && look.step >= GroupPurposeRules::SET_OUT_STEP;
-    bool const allIn = look.ready && look.step >= GroupPurposeRules::ALL_IN_STEP;
-    bool const started = look.ready && look.step >= GroupPurposeRules::RUN_STEP;
     uint32_t const awaySeconds = watch.awaySince ? look.now - watch.awaySince : 0;
+    if (look.botsIn || !watch.wasIn)
+        watch.missingSince = 0;
+    else if (!watch.missingSince)
+        watch.missingSince = look.now;
+
+    // A new start after a wipe: the bots are back, or missing for so long that the person may go on without them
+    bool const pending = watch.went != watch.wipes;
+    bool const missing = pending && watch.missingSince && look.now - watch.missingSince >= look.recoverSeconds;
+    bool const back = look.botsIn || missing;
+    bool const stands = in && alive;
+    watch.atEntry = watch.atEntry || (stands && look.userYards <= AHEAD_YARDS);
+    // A body lies where it fell, and a person raised there has not walked ahead
+    bool const ahead = !pending || watch.atEntry;
+    StartFacts const start{true,   allIn && (!pending || back),   seen.word.run,
+                           stands, ahead ? look.userYards : 0.0f, look.userFights};
+    if (pending && seen.word.leave != Leave::Go && MayStart(start) != Start::No)
+        watch.went = watch.wipes;
+    bool const waits = watch.went != watch.wipes;
+    bool const started = Goes(watch, look.ready, look.step);
 
     EndFacts end;
     end.withPerson = true;
@@ -1037,16 +1097,14 @@ inline Seen See(Watch& watch, Party const& party, Look const& look)
     end.userInside = in || !watch.wasIn;
     end.awaySeconds = awaySeconds;
     end.leaveWord = seen.word.leave == Leave::Go;
+    end.wipesHere = waits && back ? watch.wipesHere : 0;
+    end.missing = waits && missing;
     end.botInside = look.botInside;
     end.now = look.now;
     end.leaveSeconds = look.leaveSeconds;
     end.askLeaveSeconds = look.askLeaveSeconds;
     Ending const ending = AtEnd(end);
 
-    if (look.botsIn || !watch.wasIn)
-        watch.missingSince = 0;
-    else if (!watch.missingSince)
-        watch.missingSince = look.now;
     Scene scene;
     scene.withPerson = setOut;
     scene.started = started;
@@ -1088,9 +1146,11 @@ inline Seen See(Watch& watch, Party const& party, Look const& look)
     watch.waitSaid = watch.waitSaid || seen.line == WAIT_FOR_YOU;
     watch.doneSaid = watch.doneSaid || seen.line == RUN_DONE;
 
-    seen.asks = RunWish({allIn, started, in, seen.word, ending.what, 0, watch.exits, open, watch.first == user});
-    seen.facts =
-        FactsOf(watch.first, {true, allIn, seen.word.run, in, look.userYards, look.userFights}, waiting, ending);
+    seen.asks = RunWish(
+        {start.allIn, started, in, seen.word, ending.what, watch.wipes, watch.exits, open, watch.first == user});
+    seen.facts = FactsOf(watch.first, start, waiting, ending);
+    seen.facts.wipes = watch.wipes;
+    seen.facts.again = !waits;
     // The help lasts until the fight ends, also once the first bot is in reach again
     if (!in || !alive || !look.userFights)
         watch.helping = false;

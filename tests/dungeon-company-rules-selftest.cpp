@@ -1090,7 +1090,7 @@ struct Owned
     // GroupPurposeMgr::HearPerson
     Refused Say(Heard heard)
     {
-        Moment const moment{true, look.userInside, look.step >= GroupPurposeRules::RUN_STEP, HasTankBot(party), Open()};
+        Moment const moment{true, look.userInside, Goes(watch, look.ready, look.step), HasTankBot(party), Open()};
         Hearing const hearing = Hear(look.word, heard, moment);
         if (hearing.why != Refused::None)
             return hearing.why;
@@ -1224,6 +1224,217 @@ void Owner()
         run.Pass(5);
         Check(std::count(run.says.begin(), run.says.end(), std::pair<uint32_t, std::string>{3, "run_done"}) == 1,
               "owner: the run's end is said once");
+    }
+}
+
+// GC17: a wipe with the person, from the last death to the next try
+struct Fallen : Owned
+{
+    Fallen()
+    {
+        look.recoverSeconds = 300;
+        AllIn();
+        Say(Heard::Go);
+        look.step = GroupPurposeRules::RUN_STEP;
+        Pass(2);
+        says.clear();
+    }
+
+    void All(bool alive)
+    {
+        for (Member& member : party)
+            member.alive = alive;
+    }
+
+    // Everyone lies dead; the person's body too
+    void Wipe(uint32_t place = 0)
+    {
+        look.place = place;
+        All(false);
+        look.livesInside = look.botsIn = false;
+        look.userYards = 200.0f;
+        Pass(3);
+    }
+
+    void BotsBack()
+    {
+        party[1].alive = party[2].alive = true;
+        look.livesInside = look.botsIn = true;
+        Pass(2);
+    }
+
+    void UserOut()
+    {
+        look.userInside = false;
+        look.userYards = 0.0f;
+        Pass(2);
+    }
+
+    void UserBack()
+    {
+        party[0].alive = true;
+        look.userInside = look.livesInside = true;
+        look.userYards = 0.0f;
+        Pass(2);
+    }
+
+    int Said(std::string const& what) const
+    {
+        return static_cast<int>(std::count_if(says.begin(), says.end(), [&what](auto const& one)
+                                              { return one.second == what; }));
+    }
+};
+
+void AfterWipe()
+{
+    {
+        Fallen run;
+        run.Wipe();
+        Check(run.facts.wipes == 1 && !run.facts.again && !run.facts.mayStart && run.look.word.run == Run::Unsaid &&
+                  run.says.empty(),
+              "wipe: the word before it is spent, and while all lie dead nothing is asked");
+        run.UserOut();
+        run.BotsBack();
+        Check(run.facts.wipes == 1 && !run.facts.again && run.Said("start_run") == 1,
+              "wipe: the bots are back and ask to try again");
+        Check(run.Say(Heard::Go) == Refused::NoWish && !run.facts.again, "wipe: a ghost outside starts nothing");
+        run.UserBack();
+        run.Pass(600);
+        Check(!run.facts.again && run.Said("start_run") == 1 && run.facts.waits == Wait::StartWord,
+              "wipe: the person is back, they wait however long, asked once");
+        Check(run.Say(Heard::Go) == Refused::None && run.facts.again && !run.facts.ends, "wipe: go, the next try");
+        run.Pass(3);
+        Check(run.Open() == WishKind::None && run.facts.waits == Wait::None && run.Say(Heard::Go) == Refused::NoWish,
+              "wipe: the run goes, nothing is open");
+    }
+    {
+        // wipe-gone
+        Fallen run;
+        run.Wipe();
+        run.UserOut();
+        run.BotsBack();
+        run.Pass(4 * 3600);
+        Check(!run.facts.again && !run.facts.ends && run.facts.waits == Wait::Dead && run.Open() == WishKind::StartRun,
+              "wipe: a person that stays a ghost ends nothing and starts nothing");
+    }
+    {
+        // The person first, and at once with its word
+        Fallen run;
+        run.Wipe();
+        run.UserBack();
+        Check(run.Say(Heard::Go) == Refused::None && !run.facts.again, "wipe: the word before the bots are back waits");
+        run.Pass(50);
+        run.BotsBack();
+        Check(run.facts.again && run.facts.wipes == 1 && run.Said("start_run") == 0, "wipe: then none asks");
+    }
+    {
+        // Its own step instead of the word, but only from the way in
+        Fallen run;
+        run.Wipe();
+        run.BotsBack();
+        Check(!run.facts.again, "wipe: the person's body far inside is no step ahead");
+        run.party[0].alive = true;
+        run.Pass(5);
+        Check(!run.facts.again, "wipe: nor is a person that rose where it fell");
+        run.look.userYards = 5.0f;
+        run.Pass(2);
+        Check(!run.facts.again, "wipe: beside the way in it waits like the others");
+        run.look.userYards = AHEAD_YARDS + 5.0f;
+        run.Pass();
+        Check(run.facts.again && run.look.word.run == Run::Unsaid, "wipe: from there it walks ahead");
+        run.look.userYards = 5.0f;
+        run.Pass(5);
+        Check(run.facts.again, "wipe: and need not stay ahead until the driver looks");
+    }
+    {
+        // The second at one place
+        Fallen run;
+        for (int wipe = 1; wipe <= 2; ++wipe)
+        {
+            run.says.clear();
+            run.Wipe(3);
+            run.UserBack();
+            Check(run.Said("leave_dungeon") == 0, "wipe: nothing is asked before the bots are back");
+            run.BotsBack();
+            Check(run.Said("leave_dungeon") == wipe - 1 && run.Said("start_run") == 2 - wipe && !run.facts.ends,
+                  "wipe: the first asks to try again, the second whether to leave");
+            if (wipe == 1)
+                run.Say(Heard::Go);
+            run.Pass(3);
+        }
+        Check(run.Say(Heard::Hold) == Refused::None && run.look.word.leave == Leave::Stay && !run.facts.again,
+              "wipe: the person stays");
+        run.Pass(3);
+        Check(run.Said("start_run") == 1 && run.Say(Heard::Go) == Refused::None && run.facts.again,
+              "wipe: then it is asked for the next try");
+        run.Pass(3);
+        run.says.clear();
+        run.Wipe(4);
+        run.UserBack();
+        run.BotsBack();
+        Check(run.Said("start_run") == 1 && run.Said("leave_dungeon") == 0, "wipe: a boss down since is a new place");
+        run.Say(Heard::Go);
+        run.Pass(3);
+        run.Wipe(4);
+        run.UserBack();
+        run.BotsBack();
+        Check(run.Open() == WishKind::LeaveDungeon && run.Say(Heard::Go) == Refused::None && run.facts.ends &&
+                  !run.facts.again,
+              "wipe: and a yes to leaving takes them out");
+        run.look.userYards = AHEAD_YARDS + 5.0f;
+        run.Pass(2);
+        Check(run.facts.ends && !run.facts.again, "wipe: a step ahead does not turn them round");
+    }
+    {
+        // A bot never comes back
+        Fallen run;
+        run.Wipe();
+        run.UserBack();
+        run.party[1].alive = true;
+        run.Pass(280);
+        Check(run.Open() == WishKind::None && !run.facts.again, "wipe: the missing bot is waited for");
+        run.Pass(30);
+        Check(run.Open() == WishKind::LeaveDungeon && !run.facts.ends, "wipe: past the bound they would go");
+        run.Say(Heard::Hold);
+        run.Pass(2);
+        Check(run.Open() == WishKind::StartRun && run.Say(Heard::Go) == Refused::None && run.facts.again,
+              "wipe: the person goes on without it");
+    }
+    {
+        // Behind the person
+        Fallen run;
+        run.Say(Heard::IllLead);
+        run.Wipe();
+        run.UserBack();
+        run.BotsBack();
+        Check(run.facts.first == 1 && run.Said("start_run") == 0 && !run.facts.again, "wipe: behind it none asks");
+        run.look.userYards = AHEAD_YARDS + 5.0f;
+        run.Pass(2);
+        run.look.userYards = 5.0f;
+        run.Say(Heard::YouLead);
+        run.Pass(2);
+        Check(run.facts.again && run.facts.first == 3 && run.Said("start_run") == 0,
+              "wipe: it went on itself, so the tank bot may lead without another word");
+    }
+    {
+        // No wipe: somebody lived, or all walked out
+        Fallen run;
+        run.party[1].alive = run.party[2].alive = false;
+        run.look.botsIn = false;
+        run.Pass(30);
+        run.party[0].alive = false;
+        run.party[1].alive = run.look.livesInside = true;
+        run.Pass(30);
+        run.All(true);
+        run.look.botsIn = true;
+        run.Pass(3);
+        Check(run.facts.wipes == 0 && run.facts.again && run.look.word.run == Run::Go,
+              "wipe: a party of which one always lived did not wipe");
+        run.look.livesInside = run.look.botsIn = run.look.userInside = false;
+        run.Pass(5);
+        run.party[2].alive = false;
+        run.Pass(5);
+        Check(run.facts.wipes == 0, "wipe: nor did one that walked out, whoever dies outside");
     }
 }
 
@@ -1523,6 +1734,7 @@ int main()
     Lines();
     ReadyChecks();
     Owner();
+    AfterWipe();
     HelpAndEnd();
     Pace();
 
