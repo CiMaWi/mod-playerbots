@@ -187,6 +187,9 @@ private:
             case 6:  // with few reinforcements left a tower of ours gets no more hands than before
                 rules.LastAll = false;
                 break;
+            case 7:  // more stay at a tower of theirs: most were won back before they burnt
+                rules.TowerHands = 10;
+                break;
             default:
                 break;
         }
