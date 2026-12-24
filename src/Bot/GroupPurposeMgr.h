@@ -148,6 +148,10 @@ public:
     // (step GroupPurposeRules::ALL_IN_STEP, which the once-a-second pass sets); RUN_STEP, saved and published, once.
     // False when the asker's party is not all in
     bool NoteRunStarted(uint32 asker);
+    // World thread (groups-3 GC14, mod-dungeon-clear): the driver of the dungeon party of `group` cannot go on by
+    // itself (a refused start, a door it cannot open): the party's speaker says so to its person. The caller calls it
+    // once per occasion; nothing without a person
+    void SayNeedsYou(uint32 group);
     // World thread (dungeons WD9c): a restored run that cannot go on ends its purpose `reason` (failed, or a leaving
     // row's stored end) as a run end does: held until no bot member stands in a dungeon, at the latest
     // Playerbots.Assembly.DungeonLeaveSeconds. False without a purpose or with an end already held

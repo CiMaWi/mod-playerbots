@@ -985,9 +985,9 @@ void Lines()
     for (WishKind const kind : {WishKind::StartRun, WishKind::LeaveDungeon})
         sentences +=
             S::SentenceOf(CompanyRules::WishKindWord(kind)) && S::SentenceOf(CompanyRules::WishKindWord(kind))->Asks;
-    for (std::string_view const line : {WAIT_FOR_YOU, RUN_DONE})
+    for (std::string_view const line : {WAIT_FOR_YOU, RUN_DONE, NEEDS_YOU})
         sentences += S::SentenceOf(line) && !S::SentenceOf(line)->Asks;
-    Check(sentences == 4 && std::size(S::DETAIL_SENTENCES) == 4 && !S::SentenceOf("next_place"),
+    Check(sentences == 5 && std::size(S::DETAIL_SENTENCES) == 5 && !S::SentenceOf("next_place"),
           "each question and each line of a dungeon party has its sentence");
 
     StartFacts start{true, true, Run::Go, true, 0.0f, false};

@@ -762,6 +762,7 @@ inline Hearing Hear(Word const& word, Heard heard, Moment const& moment)
 // Lines of the speaker that ask nothing (the starter suggest's details, BridgeTexts::Starters::DETAIL_SENTENCES)
 constexpr std::string_view WAIT_FOR_YOU = "wait_for_you";
 constexpr std::string_view RUN_DONE = "run_done";
+constexpr std::string_view NEEDS_YOU = "needs_you";  // the driver cannot go on by itself (GroupPurposeMgr::SayNeedsYou)
 
 // The line due now, empty for none: the run's end once, else a wait for the person once (WaitsFor's `say`). The start
 // is asked by its wish; "wait" was the person's own word; a person logged out hears nothing; bots on their way in are

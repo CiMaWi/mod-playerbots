@@ -1091,8 +1091,8 @@ inline constexpr char const* DETAIL_LEADS[] = {
 
 // Groups-3 GC13: the details that are told by a sentence of their own, in place of the kind's sentence and lead: what
 // a dungeon party asks its person (the wish kinds start_run and leave_dungeon) and what it only says (wait_for_you,
-// run_done: Asks false, no wish stands behind them). The hub's notes find each by its beginning (prompt-texts.mjs
-// CAUSE_KINDS).
+// run_done, needs_you: Asks false, no wish stands behind them). The hub's notes find each by its beginning
+// (prompt-texts.mjs CAUSE_KINDS).
 struct DetailSentence
 {
     char const* Detail;
@@ -1103,7 +1103,8 @@ inline constexpr DetailSentence DETAIL_SENTENCES[] = {
     {"start_run", "Your party is in the dungeon and ready, and only the player's word to start is missing.", true},
     {"leave_dungeon", "You just thought that your party had better leave this dungeon.", true},
     {"wait_for_you", "Your party in the dungeon is waiting for the player.", false},
-    {"run_done", "Your party has just finished this dungeon.", false}};
+    {"run_done", "Your party has just finished this dungeon.", false},
+    {"needs_you", "Your party in the dungeon cannot go on without the player's help.", false}};
 
 // The row of a detail that has its own sentence, nullptr for any other
 constexpr DetailSentence const* SentenceOf(std::string_view detail)

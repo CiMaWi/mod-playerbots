@@ -2362,6 +2362,17 @@ bool GroupPurposeMgr::SeeParty(uint32 groupId)
     return changed;
 }
 
+void GroupPurposeMgr::SayNeedsYou(uint32 group)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::SayNeedsYou");
+    auto const party = _personParties.find(group);
+    Player* speaker = party != _personParties.end()
+                          ? ObjectAccessor::FindConnectedPlayer(PlayerGuid(party->second.watch.speaker))
+                          : nullptr;
+    if (IsBot(speaker))
+        StarterMgr::Instance().OnWish(speaker, StarterRules::Kind::Suggest, DungeonCompanyRules::NEEDS_YOU);
+}
+
 void GroupPurposeMgr::DropParty(uint32 groupId)
 {
     auto const party = _personParties.find(groupId);
