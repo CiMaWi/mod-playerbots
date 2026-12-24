@@ -21,13 +21,17 @@ namespace Judgement
 {
 enum class Kind : uint8
 {
-    Enemy  // which enemy player to fight (TargetRules.h), in points of its score
+    Enemy,  // which enemy player to fight (TargetRules.h), in points of its score
+    Reach   // how near an enemy player is for a big cooldown (CooldownRules.h), in seconds of running
 };
 
 // Measured in 5v5 (vs20-judge-5v5): a spread of 30 cost a side of skill 20 about 7 points of win share, made its
 // dealers agree on an enemy in 51 % instead of 78 % of the time and widened 80 against 20 by 5 points. Half of it is
 // plenty to be seen
 constexpr float ENEMY_SPREAD = 15.0f;
+// [E] A big cooldown nearly always waits some seconds for the enemy to be near. Who misjudges the way by this much
+// starts it while it still runs there, or a little late
+constexpr float REACH_SPREAD = 2.0f;
 // Up to this Wisdom the whole spread, from there on a straight line to none at 99
 constexpr uint8 WHOLE_UP_TO = 20;
 constexpr uint8 NONE_AT = 99;
@@ -37,13 +41,14 @@ constexpr double WIDEST = 2.5;  // in sigmas
 constexpr uint64 SALT = 0x510E527FADE682D1ULL;
 
 // Wisdom 0 is full ability: no error
-constexpr float SpreadOf(uint8 wisdom)
+constexpr float SpreadOf(Kind kind, uint8 wisdom)
 {
+    float const whole = kind == Kind::Reach ? REACH_SPREAD : ENEMY_SPREAD;
     if (wisdom == 0 || wisdom >= NONE_AT)
         return 0.0f;
     if (wisdom <= WHOLE_UP_TO)
-        return ENEMY_SPREAD;
-    return ENEMY_SPREAD * static_cast<float>(NONE_AT - wisdom) / static_cast<float>(NONE_AT - WHOLE_UP_TO);
+        return whole;
+    return whole * static_cast<float>(NONE_AT - wisdom) / static_cast<float>(NONE_AT - WHOLE_UP_TO);
 }
 
 // What the bot adds to the object's worth. Every bot changes its mind at its own moments

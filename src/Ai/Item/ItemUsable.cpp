@@ -684,7 +684,16 @@ void NoteBigCooldown(Player* bot, BotUsable& usable, std::uint32_t spellId, Cool
 void NoteBigAgainstPlayers(Player* bot, BotUsable& usable, std::uint32_t spellId, CooldownRules::Result const& result,
                            float value, float passes, float reachS)
 {
-    if (!NewVerdict(usable, spellId, result, true) || !WorldLog::Active())
+    if (!NewVerdict(usable, spellId, result, true))
+        return;
+    if (result.use)
+    {
+        PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+        botAI->CountTactic(TacticCounter::BigUsed);
+        if (reachS > TargetRules::NEAR_S)
+            botAI->CountTactic(TacticCounter::BigFar);
+    }
+    if (!WorldLog::Active())
         return;
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::BigCooldown, result.use ? "use" : "hold",
                        CooldownRules::ReasonName(result.reason), value,

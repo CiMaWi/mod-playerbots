@@ -42,7 +42,7 @@ double Wrong(uint8 wisdom, float gap)
     for (uint32 bot = 1; bot <= DRAWS; ++bot)
     {
         std::array<TargetRules::Facts, 2> enemies;
-        float const spread = Judgement::SpreadOf(wisdom);
+        float const spread = Judgement::SpreadOf(Judgement::Kind::Enemy, wisdom);
         for (uint32 i = 0; i < 2; ++i)
         {
             enemies[i].unit = i + 1;
@@ -55,13 +55,15 @@ double Wrong(uint8 wisdom, float gap)
 
 void Size()
 {
-    Check(Judgement::SpreadOf(0) == 0.0f, "full ability has no error");
-    Check(Judgement::SpreadOf(99) == 0.0f, "the top has no error");
-    Check(Judgement::SpreadOf(1) == Judgement::ENEMY_SPREAD && Judgement::SpreadOf(20) == Judgement::ENEMY_SPREAD,
+    Check(Judgement::SpreadOf(Judgement::Kind::Enemy, 0) == 0.0f, "full ability has no error");
+    Check(Judgement::SpreadOf(Judgement::Kind::Enemy, 99) == 0.0f, "the top has no error");
+    Check(Judgement::SpreadOf(Judgement::Kind::Enemy, 1) == Judgement::ENEMY_SPREAD &&
+              Judgement::SpreadOf(Judgement::Kind::Enemy, 20) == Judgement::ENEMY_SPREAD,
           "the bottom has the whole error");
     bool falls = true;
     for (uint8 wisdom = 21; wisdom <= 99; ++wisdom)
-        falls = falls && Judgement::SpreadOf(wisdom) < Judgement::SpreadOf(wisdom - 1);
+        falls = falls && Judgement::SpreadOf(Judgement::Kind::Enemy, wisdom) <
+                             Judgement::SpreadOf(Judgement::Kind::Enemy, wisdom - 1);
     Check(falls, "above that every step up errs less");
 
     double sum = 0.0;
@@ -107,6 +109,14 @@ void Opinion()
     Check(std::abs(enemies / DRAWS) < 0.03, "of each enemy");
     double const share = static_cast<double>(together) / DRAWS;
     Check(share > 0.07 && share < 0.10, "only one in twelve changes its mind in the same second");
+
+    // What it thinks of the way to an enemy says nothing about what it thinks of the enemy
+    double kinds = 0.0;
+    for (uint32 bot = 1; bot <= DRAWS; ++bot)
+        kinds += static_cast<double>(Error(bot, 7, 1.0f, 500000)) *
+                 Judgement::ErrorOf(bot, 7, Judgement::Kind::Reach, 1.0f, 500000);
+    Check(std::abs(kinds / DRAWS) < 0.03, "each kind has a draw of its own");
+    Check(Judgement::SpreadOf(Judgement::Kind::Reach, 20) == Judgement::REACH_SPREAD, "and a size of its own");
 }
 
 void Choices()

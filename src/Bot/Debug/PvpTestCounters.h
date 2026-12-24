@@ -191,7 +191,11 @@ struct PvpTestCcCounters
     X(TrPushPrice, "trPushPrice") \
     /* VA3: readings compared with a mate's while both were free, and those that agreed */ \
     X(TrPairs, "trPairs") \
-    X(TrSame, "trSame")
+    X(TrSame, "trSame") \
+    /* VS20: verdicts to use a big cooldown on an enemy player, and those with the enemy farther than \
+       TargetRules::NEAR_S */ \
+    X(BigUsed, "bigUsed") \
+    X(BigFar, "bigFar")
 
 enum class TacticCounter : uint8
 {
