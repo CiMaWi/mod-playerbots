@@ -8,7 +8,7 @@
 // over made-up walks with the real way round, among creatures that stand, wander, or close every gap, and over ways
 // told by hand; one wrong rule or more for each. C8: the layer (SteeringRules::Decide) walks the way that was found,
 // past a creature at another height and with a pet out (§3, 2b; AV.35). C9: running past (§4, P1 to P3; AV.42 to
-// AV.44): when it begins and ends, and the flight's rows walked by the layer.
+// AV.44, AV.46): when it begins and ends, and the flight's rows walked by the layer.
 
 #define WALK_CHOICE_RULES_MUTANTS
 #define WAY_ROUND_RULES_MUTANTS
@@ -544,9 +544,25 @@ void RunsPast()
         helped.told.past = NoPast::Helper;
         Check(9, helped.Asked() == NoPast::Helper && helped.out.answer == Answer::GiveUp,
               "the caller's no is not told");
-        Pass beside;
-        beside.circles[0].at.y = 15.5f;
-        Check(9, beside.Asked() == NoPast::Clear, "a run past a circle the route does not enter");
+        // AV.46: the creature need not stand on the route; with "round" struck it is the nearest one beside it
+        auto const besides = [](std::vector<Circle> const& others, float y)
+        {
+            Pass pass(others);
+            pass.told.result = Result::Round;
+            pass.Step();
+            pass.circles[0].at.y = y;
+            pass.While(Answer::Round);
+            return pass;
+        };
+        Pass const beside = besides({}, 17.0f);
+        Check(9, beside.out.answer == Answer::RunPast && beside.out.creature == 7 && beside.out.struck,
+              "no run past a circle 2 yd beside the route", static_cast<float>(beside.out.noPast));
+        Pass const two = besides({ReachAt(70.0f, -17.0f, 15.0f)}, 17.0f);
+        Check(9, two.out.answer == Answer::GiveUp && two.out.noPast == NoPast::Second,
+              "a run past between two circles 2 yd beside the route", static_cast<float>(two.out.noPast));
+        Pass const nearer = besides({ReachAt(70.0f, -20.0f, 15.0f)}, 23.0f);
+        Check(9, nearer.out.answer == Answer::RunPast && nearer.out.creature == 8,
+              "the creature is not the one the route comes nearest to", static_cast<float>(nearer.out.creature));
         WayRoundRules::Way bend;
         bend.points[bend.count++] = {0.0f, 0.0f, 0.0f};
         bend.points[bend.count++] = {30.0f, 0.0f, 0.0f};
@@ -1189,11 +1205,10 @@ struct Trip
 
     NoPast RunPast(std::uint64_t, WayRoundRules::Way const&) const { return runs ? NoPast::None : NoPast::Off; }
 
-    // §4's conditions, read here at each quarter yard: the one creature to run past, 0 for none. spare: the yards by
-    // which the two readings may differ
-    std::uint64_t MayPass(float spare) const
+    // §4's conditions, read here at each quarter yard: whether the bot may run past `creature`; 0: past whichever the
+    // route comes nearest to. spare: the yards by which the two readings may differ
+    bool MayPass(float spare, std::uint64_t creature = 0) const
     {
-        std::uint64_t one = 0;
         std::array<float, WayRoundRules::CIRCLES_MAX> least;
         least.fill(NO_WAY);
         std::array<float, WayRoundRules::CIRCLES_MAX> last = least;
@@ -1210,15 +1225,24 @@ struct Trip
                 }
             yards += length;
         }
+        float nearest = NO_WAY;
+        for (std::size_t c = 0; c < circles.size(); ++c)
+            if (known.count(circles[c].id))
+                nearest = std::min(nearest, least[c]);
+        int beside = 0;
+        bool found = false;
         for (std::size_t c = 0; c < circles.size(); ++c)
         {
-            if (!known.count(circles[c].id) || least[c] >= 3.0f - spare)
+            if (!known.count(circles[c].id))
                 continue;
-            if (one || least[c] >= spare || last[c] < 3.0f - spare)
-                return 0;
-            one = circles[c].id;
+            beside += least[c] < 3.0f - spare ? 1 : 0;
+            if (least[c] > nearest + std::abs(spare) || (creature && circles[c].id != creature))
+                continue;
+            found = true;
+            if (last[c] < 3.0f - spare)
+                return false;
         }
-        return one;
+        return found && beside < 2;
     }
 
     Creature* Of(std::uint64_t id)
@@ -1566,11 +1590,10 @@ Walked Walk(Dice& dice, Kind const& kind, int worlds)
             if (out.asked && kind.runs)
             {
                 constexpr float SPARE = 0.3f;
-                std::uint64_t const may = trip.MayPass(SPARE);
-                Check(9, out.answer != Answer::RunPast || out.creature == may, "a run past against the conditions",
-                      static_cast<float>(out.creature), static_cast<float>(may));
+                Check(9, out.answer != Answer::RunPast || trip.MayPass(SPARE, out.creature),
+                      "a run past against the conditions", static_cast<float>(out.creature));
                 Check(9, out.answer != Answer::GiveUp || !trip.MayPass(-SPARE) || out.noPast == NoPast::Struck,
-                      "given up though a run past holds", static_cast<float>(may), static_cast<float>(out.noPast));
+                      "given up though a run past holds", static_cast<float>(out.noPast));
             }
             // The waits count anew 25 yd farther along the way
             if (witness.standAllMs && std::min(leastBefore, trip.state.leastCost) <= anewCost - WAIT_ANEW_YARDS &&
@@ -2404,7 +2427,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 34> MUTANTS{{
+constexpr std::array<MutantRow, 35> MUTANTS{{
     {Mutant::SearchesTwice, "searches twice in one look", 1},
     {Mutant::NothingStruck, "strikes no answer", 2},
     {Mutant::StruckLeastRises, "forgets the least cost with a strike", 2},
@@ -2439,6 +2462,7 @@ constexpr std::array<MutantRow, 34> MUTANTS{{
     {Mutant::PastNotStruck, "runs past again where it was noticed", 9},
     {Mutant::PastNoClock, "runs past for ever where it stands", 9},
     {Mutant::PastLiftedByProgress, "lifts a run past's strike with the ways'", 9},
+    {Mutant::PastMustEnter, "runs past only a creature whose circle the route enters", 9},
 }};
 
 // The wrong rules of the layer under a way and in a run past: caught by LayerWalks

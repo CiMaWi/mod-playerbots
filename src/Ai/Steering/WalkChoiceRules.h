@@ -75,7 +75,8 @@ enum class Mutant : std::uint8_t
     PastShortRoute,
     PastNotStruck,
     PastNoClock,
-    PastLiftedByProgress
+    PastLiftedByProgress,
+    PastMustEnter
 };
 inline Mutant mutant = Mutant::None;
 inline bool Is(Mutant one) { return mutant == one; }
@@ -115,7 +116,7 @@ enum class NoPast : std::uint8_t
     None,     // the conditions hold
     Unasked,  // an answer above holds
     Struck,   // tried here already
-    Clear,    // the route enters no circle
+    Clear,    // no known circle at all
     Second,   // another circle on the route or beside it
     Short,    // too little of the route is known
     Ends,     // it ends in the creature's circle or beside it
@@ -1007,23 +1008,27 @@ private:
                      }
                      return true;
                  });
-        std::size_t enters = _in.circleCount;
+        // The known circle the way comes nearest to, entered or not: with *round* struck a route that enters none is as
+        // open (AV.46)
+        std::size_t nearest = _in.circleCount;
         std::size_t beside = 0;
         for (std::size_t c = 0; c < _in.circleCount; ++c)
         {
-            if (_in.circles[c].entry == WayRoundRules::Entry::Unseen || least[c] >= PAST_BESIDE_YARDS)
+            if (_in.circles[c].entry == WayRoundRules::Entry::Unseen || least[c] >= WayRoundRules::NO_WAY)
                 continue;
-            ++beside;
-            if (least[c] < 0.0f && enters == _in.circleCount)
-                enters = c;
+            beside += least[c] < PAST_BESIDE_YARDS ? 1 : 0;
+            if (nearest == _in.circleCount || least[c] < least[nearest])
+                nearest = c;
         }
-        if (enters == _in.circleCount)
+        if (nearest == _in.circleCount)
             return NoPast::Clear;
 #ifdef WALK_CHOICE_RULES_MUTANTS
+        if (Is(Mutant::PastMustEnter) && least[nearest] >= 0.0f)
+            return NoPast::Clear;
         if (Is(Mutant::PastBesideAnother))
             beside = 1;
         if (Is(Mutant::PastEndsInside))
-            atEnd[enters] = WayRoundRules::NO_WAY;
+            atEnd[nearest] = WayRoundRules::NO_WAY;
 #endif
         if (beside > 1)
             return NoPast::Second;
@@ -1034,11 +1039,11 @@ private:
 #endif
         if (tooShort)
             return NoPast::Short;
-        if (atEnd[enters] < PAST_BESIDE_YARDS)
+        if (atEnd[nearest] < PAST_BESIDE_YARDS)
             return NoPast::Ends;
         if (!GroundTo(way.points[NextOn(way, _in.bot)]))
             return NoPast::Ground;
-        past = _in.circles[enters].id;
+        past = _in.circles[nearest].id;
         return _asks.RunPast(past, next);
     }
 
