@@ -102,7 +102,7 @@ bool AllWordsDistinct()
 }
 
 template <typename Enum, typename Field>
-bool AllStored(Field Seen::*field)
+bool AllStored(Field Seen::* field)
 {
     for (int i = 0; i < static_cast<int>(Enum::Count); ++i)
     {
@@ -7253,6 +7253,52 @@ void TestAw53Named()
                   calledCareful.reason == TargetReason::Many && JudgeTarget(called, THE_BOT, 0, UnitList{}, true).take,
               "named, careful: a second enemy on the bot or named by the call leaves the fight, many; the target alone "
               "is taken");
+
+    // awareness-supervised AV7b: a creature 14 yd before two of its kind is `many` at its own place, and one alone
+    // where the bot draws it to. Noticed at 14 yd, fought at 16, 10 yd outside the others' circles
+    Seen drawn = Foe(101);
+    drawn.x = 30.0f;
+    drawn.reachYards = 15.0f;
+    Seen behind = Foe(102);
+    behind.x = 44.0f;
+    behind.reachYards = 20.0f;
+    Seen beside = behind;
+    beside.guid = 103;
+    beside.y = 1.0f;
+    Picture const camp = Worthy({drawn, behind, beside}, 2.5);
+    std::array<Approach, 2> const drawnBack{
+        {{0.0f, 0.0f, 0.0f, 16.0f, 0.0f, 0.0f, 2.3f}, {16.0f, 0.0f, 0.0f, 14.0f, 0.0f, 0.0f, 6.0f}}};
+    PullWay const pull{drawnBack.data(), drawnBack.size()};
+    TargetAnswer const plainCamp = JudgeTarget(camp, THE_BOT, 0, UnitList{});
+    TargetAnswer const drawnOut = JudgeTarget(camp, THE_BOT, 0, UnitList{}, false, 0, pull);
+    TargetAnswer const calledThere = JudgeTarget(camp, THE_BOT, 0, ListOf(camp, {102, 103}), false, 0, pull);
+    CheckAw53(!plainCamp.take && plainCamp.reason == TargetReason::Many && plainCamp.joins.size == 2 && drawnOut.take &&
+                  drawnOut.weight == 1000 && !drawnOut.joins.size && !calledThere.take &&
+                  calledThere.reason == TargetReason::Many && calledThere.joins.size == 2,
+              "named, a pull: judged where the bot draws it to the creature is alone, where they stand it is many; who "
+              "answers its call counts there too");
+    // Each piece counts, and the sight of a creature the bot does not see only at the last one's end
+    std::array<Approach, 3> around{{{0.0f, 0.0f, 0.0f, 30.0f, 0.0f, 0.0f, 4.3f}, drawnBack[1], drawnBack[1]}};
+    Seen unseen = behind;
+    unseen.inSight = false;
+    Picture const hiddenCamp = Worthy({drawn, unseen}, 2.5);
+    std::array<Approach, 1> const intoIt{{{0.0f, 0.0f, 0.0f, 30.0f, 0.0f, 0.0f, 4.3f}}};
+    CheckAw53(JudgeTarget(camp, THE_BOT, 0, UnitList{}, false, 0, {around.data(), around.size()}).joins.size == 2 &&
+                  !JudgeTarget(hiddenCamp, THE_BOT, 0, UnitList{}, false, 0, {around.data(), 2}).joins.size &&
+                  JudgeTarget(hiddenCamp, THE_BOT, 0, UnitList{}, false, 0, {intoIt.data(), 1}).joins.size == 1,
+              "named, a pull: whoever notices the bot on any piece of its way joins; one it does not see only from the "
+              "way's end");
+    // Whoever stands beside the bot there helps it; the plain judgement counts who stands beside it here
+    Picture const flanked = Worthy({drawn, behind, beside, Friend(201, Kind::Group, 40.0f, 0.0f)}, 2.5);
+    CheckAw53(JudgeTarget(flanked, THE_BOT, 0, UnitList{}).mates == 0 &&
+                  JudgeTarget(flanked, THE_BOT, 0, UnitList{}, false, 0, pull).mates == 1,
+              "named, a pull: the mates are those beside the stand point");
+    TargetAnswer word;
+    word.pull = true;
+    bool words = std::string(Word(word)) == "pull";
+    word.take = true;
+    words = words && std::string(Word(word)) == "take" && std::string(Word(TargetAnswer{})) == "leave";
+    CheckAw53(words, "named, a pull has a word of its own");
 
     // The pick: the best class first, the smallest fight in it
     Picture const field = Worthy({Foe(101, 1), Foe(102, -3), Foe(103, 0, 0, Rank::Boss)}, 2.5);

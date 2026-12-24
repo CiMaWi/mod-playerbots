@@ -99,7 +99,16 @@ AwarenessRules::SidesAnswer JudgeSides(PlayerbotAI* botAI, std::uint64_t unitGui
 // pet). `joins` are slots of that picture, valid until the next Look. A unit not in the picture, or a bot that is not
 // in the world, is left as unknown. The threads as JudgeSides; no row, no side effect; safe per candidate in one tick.
 // AW55: in the careful stretch after a death (CareStretch) the judgement is careful
-AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targetGuid);
+// awareness-supervised AV7b (AV.53): whether a target left as `many` can be pulled out of its group. Kept: what is
+// known of it (Steering::AnswerPull; no plan is looked for). Now: a call for a plan is made when the bot's budget has
+// one, about 1 ms. Until it is answered the reason is unknown and `asks` is set. Then it is on the bot's map thread
+enum class PullAsk : std::uint8_t
+{
+    None,
+    Kept,
+    Now
+};
+AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targetGuid, PullAsk pull = PullAsk::None);
 
 // AW55 (INTERFACE.md §3.9 part 5): the bot is in the careful stretch now (AwarenessRules::InCareStretch of the store's
 // newest start, at the bot's place: a rise with the last death's place, or AS13's survived flight with its end and its

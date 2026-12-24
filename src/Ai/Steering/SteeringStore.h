@@ -30,6 +30,8 @@ constexpr std::uint32_t STEP_MS = static_cast<std::uint32_t>(SteeringRules::STEP
 struct ShiftStore;
 // The walk's question and its floor (AV4a, WalkWay.h), behind a pointer for the same reason
 struct WayStore;
+// The plan of a pull (AV7b, PullAsk.h)
+struct PullStore;
 // The stand source's (positioning VP14a)
 struct StandStore;
 struct HiddenStore;
@@ -262,6 +264,12 @@ struct Store
     std::uint32_t shiftSteps = 0;
     // AV4a: freed at the walk's end; a death, a teleport and a change of map end it too
     std::unique_ptr<WayStore> way;
+    // AV7b: a pull's plan with its budget; when the near picture was made, and when the walk last asked its way
+    // (GameTime)
+    std::unique_ptr<PullStore> pull;
+    std::uint32_t nearMs = 0;
+    bool wayAsked = false;
+    std::uint32_t wayAskedMs = 0;
     // The walk's answer now (WalkChoiceRules::WordOf; null: none) and its creature; the time its source held the bot
     char const* walkWord = nullptr;
     std::uint64_t walkCreature = 0;

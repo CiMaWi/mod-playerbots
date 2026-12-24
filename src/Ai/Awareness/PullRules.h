@@ -42,6 +42,7 @@ constexpr float MELEE_YARDS = 4.0f;          // no nearer than this to the targe
 constexpr float LEASH_YARDS = 30.0f;         // the core's CreatureLeashRadius
 constexpr float LEASH_MARGIN_YARDS = 5.0f;
 constexpr float NOTICE_WAIT_SECONDS = 3.0f;  // at the notice point, then nearer
+constexpr float KEEPS_SLACK_YARDS = 0.1f;    // rounding, when a kept plan is read again
 constexpr float PULL_SECONDS = 30.0f;        // from the first step to the fight at the stand point
 
 constexpr std::size_t SECTORS = 32;     // directions from the target; one stand point is asked about in each
@@ -86,6 +87,7 @@ enum class Mutant : std::uint8_t
     None,
     OthersOpen,
     NoticeAnywhere,
+    NoticedAnyHeight,
     StandAnywhere,
     CallsAtItsPlaceOnly,
     JoinsNotAsked,
@@ -153,11 +155,76 @@ struct Tried
     bool wait = false;
 };
 
+// How far the spot lies outside the circle, wherever its creature goes; NO_WAY off its height band
+inline float EdgeOn(Circle const& circle, Spot const& spot)
+{
+    float least = WayRoundRules::NO_WAY;
+    Spot from = circle.at;
+    for (std::size_t i = 0; i <= circle.aheadCount; ++i)
+    {
+        Spot const& to = i < circle.aheadCount ? circle.ahead[i] : from;
+        float const apart = std::max(spot.z - std::max(from.z, to.z), std::min(from.z, to.z) - spot.z);
+        if (apart <= circle.bandYards + WayRoundRules::BAND_MARGIN_YARDS)
+            least = std::min(
+                least, AwarenessRules::SegmentDistance(from.x, from.y, to.x, to.y, spot.x, spot.y) - circle.radius);
+        from = to;
+    }
+    return least;
+}
+
+// Whether both places of a found plan still keep their distances from every circle but the target's
+inline bool Keeps(Spot const& open, Spot const& stand, std::uint64_t target, Circle const* circles, std::size_t count)
+{
+    return std::none_of(circles, circles + count,
+                        [&](Circle const& circle)
+                        {
+                            return circle.id != target &&
+                                   (EdgeOn(circle, open) + KEEPS_SLACK_YARDS < NOTICE_CLEAR_YARDS ||
+                                    EdgeOn(circle, stand) + KEEPS_SLACK_YARDS < STAND_CLEAR_YARDS);
+                        });
+}
+
+// The pieces the bot goes on a found plan, as the plan asked them: its way, then back to the stand point.
+// AwarenessRules::JudgeTarget takes them; returns their number
+inline std::size_t PiecesOf(Plan const& plan, float speed, std::array<Approach, WayRoundRules::WAY_MAX + 1>& pieces)
+{
+    std::size_t count = 0;
+    float seconds = 0.0f;
+    auto const add = [&](Spot const& a, Spot const& b) { pieces[count++] = {a.x, a.y, a.z, b.x, b.y, b.z, seconds}; };
+    for (std::size_t i = 0; i + 1 < plan.way.count; ++i)
+    {
+        seconds += Yards(plan.way.points[i], plan.way.points[i + 1]) / speed;
+        add(plan.way.points[i], plan.way.points[i + 1]);
+    }
+    seconds = plan.seconds;
+    add(plan.open, plan.stand);
+    return count;
+}
+
 template <class Asks>
 class Finder
 {
 public:
     Finder(Input const& in, Tried& tried, Asks& asks) : _in(in), _picture(*in.picture), _tried(tried), _asks(asks) {}
+
+    // The tests that need no floor and no question of the map; None: a plan may be looked for
+    Plan const& Ahead()
+    {
+        if (_in.target < 0 || _in.target >= _picture.count || _in.way.speed <= 0.0f)
+            return _plan;
+        Seen const& target = Target();
+        if (target.type != AwarenessRules::UnitType::Creature || target.busy == AwarenessRules::Busy::Dead)
+            return _plan;
+        if (target.busy == AwarenessRules::Busy::Fighting || target.busy == AwarenessRules::Busy::Evading ||
+            _picture.self.fightsGuid)
+            return Refused(NoPull::Busy);
+        _at = {target.x, target.y, target.z};
+        if (!TakenAlone({_picture.self.x, _picture.self.y, _picture.self.z}))
+            return Refused(NoPull::Strong);
+        if (!HasCompany())
+            _plan.why = NoPull::None;
+        return _plan;
+    }
 
     Plan Find()
     {
@@ -181,22 +248,12 @@ private:
 
     Plan const& Search()
     {
-        if (_in.target < 0 || _in.target >= _picture.count || !_in.floor || _in.way.speed <= 0.0f)
-            return _plan;
-        Seen const& target = Target();
-        if (target.type != AwarenessRules::UnitType::Creature || target.busy == AwarenessRules::Busy::Dead)
-            return _plan;
-        if (target.busy == AwarenessRules::Busy::Fighting || target.busy == AwarenessRules::Busy::Evading ||
-            _picture.self.fightsGuid)
-            return Refused(NoPull::Busy);
-        _at = {target.x, target.y, target.z};
-        if (!TakenAlone({_picture.self.x, _picture.self.y, _picture.self.z}))
-            return Refused(NoPull::Strong);
-        Callers();
-        if (HasCompany())
+        if (!_in.floor || !Ahead().Found())
             return _plan;
         Circles();
         Reaches();
+        if (OffTheFloor())
+            return Refused(NoPull::Notice);
         _plan.why = NoPull::Leash;
         Collect();
 
@@ -295,17 +352,20 @@ private:
                AwarenessRules::JudgeTarget(alone, AwarenessRules::THE_BOT, _in.target, {}, _in.careful).take;
     }
 
-    // Who may answer the target's call, wherever it calls from
-    void Callers()
+    // Whether the unit may answer the target's call, wherever it calls from; the caller is asked once
+    bool Answers(std::size_t i)
     {
-        for (std::size_t i = 0; i < _picture.count; ++i)
+        std::uint32_t const bit = AwarenessRules::UnitBit(i);
+        if (!(_answerAsked & bit))
         {
+            _answerAsked |= bit;
             Seen const& unit = _picture.units[i];
             bool const free = unit.busy == AwarenessRules::Busy::Idle || unit.busy == AwarenessRules::Busy::OnPath;
             if (static_cast<std::int16_t>(i) != _in.target && free && unit.type == AwarenessRules::UnitType::Creature &&
                 unit.side == AwarenessRules::Side::Enemy && _asks.Answers(static_cast<std::int16_t>(i)))
-                _answers |= AwarenessRules::UnitBit(i);
+                _answers |= bit;
         }
+        return _answers & bit;
     }
 
     // How far the unit is from the target's call while that goes from a to b
@@ -335,7 +395,7 @@ private:
         for (std::size_t i = 0; i < _picture.count && !stands; ++i)
         {
             Seen const& unit = _picture.units[i];
-            if (!(_answers & AwarenessRules::UnitBit(i)) || CallYards(unit, _at, _at) > radius)
+            if (CallYards(unit, _at, _at) > radius || !Answers(i))
                 continue;
             stands = !MovesAbout(unit);
             if (!any || stands)
@@ -380,6 +440,20 @@ private:
         _outside = own.radius + OUTSIDE_YARDS;
     }
 
+    // The floor at the target's place lies above or below its height band: it notices no bot there, and none reaches it
+    bool OffTheFloor() const
+    {
+        if (_in.shotYards > 0.0f || Wrong(Mutant::NoticedAnyHeight))
+            return false;
+        using WayRoundRules::Floor;
+        std::uint16_t cell = _in.floor->FirstAt(Floor::Index(_at.x), Floor::Index(_at.y));
+        bool const any = cell != WayRoundRules::NO_CELL;
+        float const band = Target().bandYards + WayRoundRules::BAND_MARGIN_YARDS;
+        while (cell != WayRoundRules::NO_CELL && std::fabs(_in.floor->cells[cell].at.z - _at.z) > band)
+            cell = _in.floor->next[cell];
+        return any && cell == WayRoundRules::NO_CELL;
+    }
+
     // How near to the target the bot opens and stands
     void Reaches()
     {
@@ -398,25 +472,11 @@ private:
     {
         float least = WayRoundRules::NO_WAY;
         for (std::size_t c = 0; c < _circleCount; ++c)
-        {
-            if (c == _own)
-                continue;
-            Circle const& circle = _circles[c];
-            Spot from = circle.at;
-            for (std::size_t i = 0; i <= circle.aheadCount; ++i)
+            if (float const edge = c == _own ? least : EdgeOn(_circles[c], spot) + WAY_WIDER_YARDS; edge < least)
             {
-                Spot const& to = i < circle.aheadCount ? circle.ahead[i] : from;
-                float const apart = std::max(spot.z - std::max(from.z, to.z), std::min(from.z, to.z) - spot.z);
-                float const edge = AwarenessRules::SegmentDistance(from.x, from.y, to.x, to.y, spot.x, spot.y) -
-                                   (circle.radius - WAY_WIDER_YARDS);
-                if (apart <= circle.bandYards + WayRoundRules::BAND_MARGIN_YARDS && edge < least)
-                {
-                    least = edge;
-                    whose = circle.id;
-                }
-                from = to;
+                least = edge;
+                whose = _circles[c].id;
             }
-        }
         return least;
     }
 
@@ -465,8 +525,7 @@ private:
         if (ClearAt(stand, whose) < STAND_CLEAR_YARDS && !Wrong(Mutant::StandAnywhere))
             return Falls(NoPull::Stand, whose);
         for (std::size_t i = 0; i < _picture.count && !Wrong(Mutant::CallsAtItsPlaceOnly); ++i)
-            if ((_answers & AwarenessRules::UnitBit(i)) &&
-                CallYards(_picture.units[i], _at, stand) <= _in.callRadius + CALL_MARGIN_YARDS)
+            if (CallYards(_picture.units[i], _at, stand) <= _in.callRadius + CALL_MARGIN_YARDS && Answers(i))
                 return Falls(NoPull::Call, _picture.units[i].guid);
         // A shooter's own place is only known when the sight was asked
         return _in.shotYards > 0.0f || OpensAt(Towards(stand, _nearest, yards), stand);
@@ -613,6 +672,7 @@ private:
     unsigned _questions = 0;
     bool _cut = false;  // a question more was needed
     Spot _at;
+    std::uint32_t _answerAsked = 0;
     std::uint32_t _answers = 0;
     std::array<Circle, WayRoundRules::CIRCLES_MAX> _circles{};
     std::size_t _circleCount = 0;
@@ -635,6 +695,16 @@ Plan Find(Input const& in, Tried& tried, Asks&& asks)
     if (!in.picture)
         return {};
     return Finder<std::remove_reference_t<Asks>>(in, tried, asks).Find();
+}
+
+// Find's tests that ask no floor, no sight and no way: Found when it is worth a call
+template <class Asks>
+Plan Ahead(Input const& in, Asks&& asks)
+{
+    if (!in.picture)
+        return {};
+    Tried tried;
+    return Finder<std::remove_reference_t<Asks>>(in, tried, asks).Ahead();
 }
 }  // namespace PullRules
 

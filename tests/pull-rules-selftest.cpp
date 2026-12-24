@@ -177,6 +177,7 @@ struct Question
             unit.levelDiff = static_cast<std::int16_t>(mob.level);
             unit.x = mob.at.x;
             unit.y = mob.at.y;
+            unit.z = mob.at.z;
             unit.homeX = mob.home.x;
             unit.homeY = mob.home.y;
             unit.reachYards = mob.neutral ? 0.0f : mob.reach;
@@ -245,6 +246,42 @@ struct Question
         Check(7, plan.why != NoPull::NotYet && calls <= 4 && directions.size() <= 3, "it asks on and on",
               static_cast<float>(calls), static_cast<float>(directions.size()));
         Check(7, !tried.sectors && !tried.ways, "an answer leaves what was tried");
+        AheadOfIt(camp);
+        if (plan.Found())
+            AsJudged();
+    }
+
+    // The tests before any call refuse nothing that has a plan
+    void AheadOfIt(Camp const& camp) const
+    {
+        Asks asks{camp};
+        Plan const ahead = PullRules::Ahead(in, asks);
+        Check(7, !asks.ways && !asks.questions, "the tests before a call ask the map");
+        Check(7, ahead.Found() ? plan.why != NoPull::Company : plan.why == ahead.why,
+              "the tests before a call say otherwise", static_cast<float>(ahead.why), static_cast<float>(plan.why));
+    }
+
+    // The judgement at the plan's places takes the target alone, and the plan's distances hold when read again
+    void AsJudged() const
+    {
+        std::array<Approach, WayRoundRules::WAY_MAX + 1> pieces;
+        std::size_t const count = PiecesOf(plan, SPEED, pieces);
+        AwarenessRules::TargetAnswer const there = AwarenessRules::JudgeTarget(
+            picture, AwarenessRules::THE_BOT, in.target, {}, in.careful, 0, {pieces.data(), count});
+        Check(6, there.take && !there.joins.size, "the judgement at the stand point does not take it",
+              static_cast<float>(there.joins.size), static_cast<float>(there.weight));
+        std::uint64_t const target = picture.units[static_cast<std::size_t>(in.target)].guid;
+        Check(6, Keeps(plan.open, plan.stand, target, circles.data(), circles.size()), "a new plan does not keep");
+        std::vector<Circle> moved = circles;
+        Circle come;
+        come.id = 999;
+        come.at = plan.stand;
+        come.at.x += 19.0f;
+        come.radius = 10.0f;
+        moved.push_back(come);
+        Check(6, !Keeps(plan.open, plan.stand, target, moved.data(), moved.size()), "a plan beside a new circle keeps");
+        moved.back().id = target;
+        Check(6, Keeps(plan.open, plan.stand, target, moved.data(), moved.size()), "the target's own circle counts");
     }
 };
 
@@ -615,6 +652,13 @@ void DrawnCamps()
     plan = Drawn("asked again after 26 s", {{At(0.0f, 0.0f)}, {}, bot}, 0.0f, 26.0f);
     Check(4, plan.why == NoPull::Late, "it goes on past its time", why(plan));
 
+    // All the floor lies 25 yd below it
+    Mob above = At(0.0f, 0.0f);
+    above.at.z = above.home.z = 25.0f;
+    place = "above the floor";
+    Question const below({{above}, {}, bot});
+    Check(6, below.plan.why == NoPull::Notice, "noticed from far below", why(below.plan));
+
     Mob neutral = At(0.0f, 0.0f);
     neutral.neutral = true;
     plan = Drawn("neutral", {{neutral}, {}, bot});
@@ -744,6 +788,7 @@ constexpr MutantRow MUTANTS[] = {
     {Mutant::NoticeAnywhere, 1, "noticed beside another's circle"},
     {Mutant::StandAnywhere, 1, "stands beside another's circle"},
     {Mutant::CallsAtItsPlaceOnly, 2, "the call is asked at the target's place only"},
+    {Mutant::NoticedAnyHeight, 6, "noticed from any height"},
     {Mutant::JoinsNotAsked, 2, "who joins on the way is not asked"},
     {Mutant::NoLeash, 3, "no leash"},
     {Mutant::NoTime, 4, "no bound of time"},

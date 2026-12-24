@@ -33,6 +33,7 @@ struct WayMark
     std::uint64_t id = 0;
     bool take = false;
     bool unknown = false;  // it could not be judged
+    bool asks = false;     // left as `many`, and whether it can be pulled is not asked yet (AV.53)
     float fightSeconds = 0.0f;
 };
 
@@ -50,7 +51,8 @@ struct WayStore
     std::array<WayMark, WayRoundRules::CIRCLES_MAX> marks{};
     std::size_t markCount = 0;
     std::uint32_t markedMs = 0;
-    std::unique_ptr<WayRoundRules::Floor> floor;  // about 70 KB
+    std::uint64_t pullNext = 0;  // the creature whose pull is asked about next: the nearest on the route that `asks`
+    std::shared_ptr<WayRoundRules::Floor> floor;  // about 70 KB; a pull's plan uses it too (PullStore)
     // The route as the bot walked it when the walk source took it over, and the wanted creature its end goes along with
     WayRouteRules::Route route;
     std::uint64_t endUnit = 0;
@@ -74,13 +76,20 @@ struct WayStore
 void ReadCircles(PlayerbotAI* botAI, Player* bot, Store const& store, std::span<std::uint64_t const> wanted,
                  WayStore& way, WayRoundRules::Input const& in, std::uint32_t now);
 // The judgement on each creature's circle: a fight with its price, else shut, as one in a player's reach always is. A
-// creature is judged again after WalkChoiceRules::WATCH_MS; `moves` also gets those that could not be judged. After
-// every ReadCircles whose circles go to StepWay
-void MarkCircles(PlayerbotAI* botAI, Player* bot, Store const& store, WayStore& way, std::uint32_t now);
+// creature is judged again after WalkChoiceRules::WATCH_MS; `moves` also gets those that could not be judged, and those
+// on the route whose pull is still to be asked about. After every ReadCircles whose circles go to StepWay
+void MarkCircles(PlayerbotAI* botAI, Player* bot, Store const& store, WayStore& way, WayRoundRules::Input const& in,
+                 std::uint32_t now);
 // Whether the walk source would start: while it is off, ask this before MarkCircles
 bool WayMeets(WayRoundRules::Input const& in);
 // WalkChoiceRules::Step with this walk's floor and the engine's ground. in.way's circles are way.circles
 WalkChoiceRules::WalkOut StepWay(PlayerbotAI* botAI, Player* bot, WayStore& way, WalkChoiceRules::WalkIn const& in);
+// The floor around `at`: made, or read anew once `at` is too far from its middle
+void FloorAt(Player* bot, WayRoundRules::Spot const& at, std::shared_ptr<WayRoundRules::Floor>& floor);
+// How many yards of the straight piece have floor
+float WayGround(Player* bot, WayRoundRules::Spot const& a, WayRoundRules::Spot const& b);
+// The search's arrays of this map thread, several hundred KB
+WayRoundRules::Scratch& SearchScratch();
 // The walk source is given back
 void FreeWay(WayStore& way);
 

@@ -388,7 +388,11 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
     // Questing-2 QS16a: the fight is asked once more as it begins (others may have come near since the hold): one
     // awareness leaves is passed over as a stalled one; an unknown answer keeps the hold's. A mate's foe is asked
     // without the order's counts and danger entry (WS18e, JudgeAssist)
-    if ((data.assist ? JudgeAssist(creature) : Judge(data, creature)) == Planner::TargetJudgement::Left)
+    // Awareness-supervised AV7b: one it still looks for a pull for is held without an attack
+    Planner::TargetJudgement const judged = data.assist ? JudgeAssist(creature) : Judge(data, creature);
+    if (judged == Planner::TargetJudgement::Asked)
+        return true;
+    if (judged == Planner::TargetJudgement::Left)
     {
         PassOver(data, "left");
         return true;

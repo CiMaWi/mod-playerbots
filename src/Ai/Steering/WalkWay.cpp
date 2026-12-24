@@ -21,6 +21,7 @@
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PullBudgetRules.h"
 #include "SteeringStore.h"
 #include "ThreatWalkRules.h"
 #include "Timer.h"
@@ -85,33 +86,20 @@ struct WayAsks
     WayStore& way;
     Clock::duration spent{};
 
+    float Ground(Spot const& a, Spot const& b) const { return WayGround(bot, a, b); }
+
     WayRoundRules::Answer Way(WayRoundRules::Input const& in, WayRoundRules::Walk& walk)
     {
-        // Several hundred KB of search arrays: one for each map thread, made at its first question
-        thread_local std::unique_ptr<WayRoundRules::Scratch> const scratch = std::make_unique<WayRoundRules::Scratch>();
-
         Clock::time_point const began = Clock::now();
-        if (!way.floor || WayRoundRules::Yards(way.floor->middle, in.bot) > WayRoundRules::FLOOR_MOVE_YARDS)
-        {
-            if (!way.floor)
-                way.floor = std::make_unique<WayRoundRules::Floor>();
-            ReadFloor(bot, in.bot, *way.floor);
-        }
+        FloorAt(bot, in.bot, way.floor);
         auto const ground = [this](Spot const& a, Spot const& b) { return Ground(a, b); };
         WayRoundRules::Answer answer;
         {
             PerfMonitorScope const scope(Row(ROW_QUESTION));
-            answer = WayRoundRules::Ask(in, *way.floor, walk, *scratch, ground);
+            answer = WayRoundRules::Ask(in, *way.floor, walk, SearchScratch(), ground);
         }
         spent += Clock::now() - began;
         return answer;
-    }
-
-    float Ground(Spot const& a, Spot const& b) const
-    {
-        return GroundOnWay(bot, G3D::Vector3(a.x, a.y, a.z), std::atan2(b.y - a.y, b.x - a.x),
-                           WayRoundRules::Yards(a, b), b.z)
-            .reached;
     }
 
     WalkChoiceRules::NoPast RunPast(std::uint64_t creature, WayRoundRules::Way const& next) const
@@ -120,6 +108,28 @@ struct WayAsks
     }
 };
 }  // namespace
+
+void FloorAt(Player* bot, Spot const& at, std::shared_ptr<WayRoundRules::Floor>& floor)
+{
+    if (floor && WayRoundRules::Yards(floor->middle, at) <= WayRoundRules::FLOOR_MOVE_YARDS)
+        return;
+    if (!floor)
+        floor = std::make_shared<WayRoundRules::Floor>();
+    ReadFloor(bot, at, *floor);
+}
+
+float WayGround(Player* bot, Spot const& a, Spot const& b)
+{
+    return GroundOnWay(bot, G3D::Vector3(a.x, a.y, a.z), std::atan2(b.y - a.y, b.x - a.x), WayRoundRules::Yards(a, b),
+                       b.z)
+        .reached;
+}
+
+WayRoundRules::Scratch& SearchScratch()
+{
+    thread_local std::unique_ptr<WayRoundRules::Scratch> const scratch = std::make_unique<WayRoundRules::Scratch>();
+    return *scratch;
+}
 
 void ReadCircles(PlayerbotAI* botAI, Player* bot, Store const& store, std::span<std::uint64_t const> wanted,
                  WayStore& way, WayRoundRules::Input const& in, std::uint32_t now)
@@ -190,8 +200,10 @@ void ReadCircles(PlayerbotAI* botAI, Player* bot, Store const& store, std::span<
     }
 }
 
-void MarkCircles(PlayerbotAI* botAI, Player* bot, Store const& store, WayStore& way, std::uint32_t now)
+void MarkCircles(PlayerbotAI* botAI, Player* bot, Store const& store, WayStore& way, WayRoundRules::Input const& in,
+                 std::uint32_t now)
 {
+    way.pullNext = 0;
     if (!way.circleCount)
     {
         way.markCount = 0;
@@ -208,6 +220,8 @@ void MarkCircles(PlayerbotAI* botAI, Player* bot, Store const& store, WayStore& 
     float const fightSeconds = Awareness::FightSeconds(botAI);
     float const petYards = way.players ? PetYards(bot) : 0.0f;
     float pace = 0.0f;
+    std::array<PullBudgetRules::Wish, WayRoundRules::CIRCLES_MAX> wishes;
+    std::size_t wishCount = 0;
     way.markCount = way.circleCount;
     for (std::size_t c = 0; c < way.circleCount; ++c)
     {
@@ -225,11 +239,13 @@ void MarkCircles(PlayerbotAI* botAI, Player* bot, Store const& store, WayStore& 
             mark = *old;
         else
         {
-            AwarenessRules::TargetAnswer const answer = Awareness::JudgeTarget(botAI, circle.id);
+            AwarenessRules::TargetAnswer const answer =
+                Awareness::JudgeTarget(botAI, circle.id, Awareness::PullAsk::Kept);
             mark.id = circle.id;
             // The combat engine refuses one it dropped while its mark lasts
             mark.take = answer.take && (dropped.Empty() || !dropped.Holds(circle.id, nowMs));
-            mark.unknown = answer.reason == AwarenessRules::TargetReason::Unknown;
+            mark.asks = answer.asks;
+            mark.unknown = answer.reason == AwarenessRules::TargetReason::Unknown && !answer.asks;
             mark.fightSeconds = 0.0f;
             if (mark.take)
             {
@@ -239,13 +255,20 @@ void MarkCircles(PlayerbotAI* botAI, Player* bot, Store const& store, WayStore& 
             }
         }
         bool const barred =
-            mark.take && way.players &&
+            (mark.take || mark.asks) && way.players &&
             SteeringRules::InThreatReach({circle.at.x, circle.at.y}, store.units.data(), store.unitCount, petYards);
         circle.entry = mark.take && !barred ? WayRoundRules::Entry::Fight : WayRoundRules::Entry::Shut;
         circle.fightSeconds = mark.fightSeconds;
         if (mark.unknown)
             way.moves |= 1u << c;
+        // A pull stays shut until the bot acts on it. Only a creature that is in the way is asked about
+        if (mark.asks && !barred && WayRoundRules::Meets(in, WayRoundRules::MEET_YARDS, in.numbers.sightYards, 1u << c))
+        {
+            way.moves |= 1u << c;
+            wishes[wishCount++] = {circle.id, WayRoundRules::Yards(circle.at, in.bot)};
+        }
     }
+    way.pullNext = PullBudgetRules::Next(std::span(wishes).first(wishCount));
 }
 
 bool WayMeets(WayRoundRules::Input const& in)

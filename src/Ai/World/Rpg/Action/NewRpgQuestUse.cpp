@@ -639,7 +639,10 @@ bool NewRpgDoQuestAction::FightBeforeUse(NewRpgInfo::DoQuest& data, Creature* fo
             PassOver(data, "invalid");
         return true;
     }
-    if (Judge(data, foe) == Planner::TargetJudgement::Left)
+    Planner::TargetJudgement const judged = Judge(data, foe);
+    if (judged == Planner::TargetJudgement::Asked)
+        return true;
+    if (judged == Planner::TargetJudgement::Left)
     {
         PassOver(data, "left");
         return true;
