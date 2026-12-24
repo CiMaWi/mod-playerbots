@@ -140,6 +140,13 @@ void TestTowers()
     std::vector<Task> const grouped = Tasks(Army(40, {900, 0}), field, asGroup);
     Task const* const group = Find(grouped, TaskKind::Relieve, OUR_TOWER);
     Check(back && !back->Together && group && group->Together, "each on his own, or as a group");
+    Alterac::Rules riders;
+    riders.RecallsRideOn = 2;
+    std::vector<Task> const riding = Tasks(Army(40, {900, 0}), field, riders);
+    Task const* const rides = Find(riding, TaskKind::Relieve, OUR_TOWER);
+    bool const othersFight = std::ranges::all_of(
+        riding, [](Task const& task) { return task.Key.Kind == TaskKind::Relieve || !task.RideOn; });
+    Check(!back->RideOn && rides && rides->RideOn == 2 && othersFight, "who rides back may pass the fights on the way");
     field.Ours[0].TurnsAtMs = 60000;
     Check(!Find(Tasks(Army(40, {900, 0}), field), TaskKind::Relieve, OUR_TOWER), "not when it burns first");
     field.Ours[0].TurnsAtMs = 200000;

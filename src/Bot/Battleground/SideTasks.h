@@ -153,7 +153,8 @@ public:
         Fill();
         for (Task& task : _tasks)
         {
-            task.RideOn = task.Key.Place != NO_PLACE ? _rules.RideOn : 0;
+            // A map's own task may ask for more
+            task.RideOn = task.Key.Place != NO_PLACE ? std::max(task.RideOn, _rules.RideOn) : 0;
             task.Presses = task.Key.Place != NO_PLACE && _rules.Presses;
         }
         return std::move(_tasks);

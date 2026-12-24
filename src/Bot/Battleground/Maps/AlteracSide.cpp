@@ -193,6 +193,10 @@ private:
             case 8:  // with waitforrest:1: who fell comes back with others and not alone to the same enemies
                 rules.RecallsTogether = true;
                 break;
+            case 9:  // 7, and who rides back passes the fights on the way
+                rules.TowerHands = 10;
+                rules.RecallsRideOn = 2;
+                break;
             default:
                 break;
         }
