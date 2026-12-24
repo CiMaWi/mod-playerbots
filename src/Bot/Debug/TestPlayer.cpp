@@ -1473,26 +1473,9 @@ bool TestPlayerMgr::Character::ArenaQueue(ChatHandler* handler, std::string cons
     if (rated)
     {
         uint8 const slot = ArenaTeam::GetSlotByType(size);
-        ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(player->GetArenaTeamId(slot));
+        ArenaTeam* const team = OwnArenaTeam(handler, player, size);
         if (!team)
-        {
-            std::string const name =
-                size == ARENA_TEAM_2v2 ? "Test " + _name : Acore::StringFormat("Test{} {}", size, _name);
-            if (sArenaTeamMgr->GetArenaTeamByName(name))
-                return Fail(handler, Acore::StringFormat("An arena team named {} exists", name));
-
-            team = new ArenaTeam();
-            // The colours .arena create uses
-            if (!team->Create(player->GetGUID(), size, name, 4293102085, 101, 4293253939, 4, 4284049911))
-            {
-                delete team;
-                return Fail(handler, "The arena team could not be created");
-            }
-
-            sArenaTeamMgr->AddArenaTeam(team);
-            handler->PSendSysMessage("Test player {} founded the {}v{} team #{} <{}>", _name, size, size, team->GetId(),
-                                     name);
-        }
+            return false;
 
         for (Player* partner : partners)
             if (!team->IsMember(partner->GetGUID()) &&
@@ -1514,6 +1497,86 @@ bool TestPlayerMgr::Character::ArenaQueue(ChatHandler* handler, std::string cons
                              partnerNames);
     LOG_INFO("playerbots", "TestPlayer: {} queued {} {}v{} with {}", _name, rated ? "rated" : "skirmish", size, size,
              partnerNames);
+    return true;
+}
+
+ArenaTeam* TestPlayerMgr::Character::OwnArenaTeam(ChatHandler* handler, Player* player, uint32 size)
+{
+    if (ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(player->GetArenaTeamId(ArenaTeam::GetSlotByType(size))))
+        return team;
+
+    std::string const name = size == ARENA_TEAM_2v2 ? "Test " + _name : Acore::StringFormat("Test{} {}", size, _name);
+    if (sArenaTeamMgr->GetArenaTeamByName(name))
+    {
+        Fail(handler, Acore::StringFormat("An arena team named {} exists", name));
+        return nullptr;
+    }
+
+    ArenaTeam* team = new ArenaTeam();
+    // The colours .arena create uses
+    if (!team->Create(player->GetGUID(), size, name, 4293102085, 101, 4293253939, 4, 4284049911))
+    {
+        delete team;
+        Fail(handler, "The arena team could not be created");
+        return nullptr;
+    }
+
+    sArenaTeamMgr->AddArenaTeam(team);
+    handler->PSendSysMessage("Test player {} founded the {}v{} team #{} <{}>", _name, size, size, team->GetId(), name);
+    return team;
+}
+
+bool TestPlayerMgr::HandleArenaInviteCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    std::string botName;
+    uint32 size = ARENA_TEAM_2v2;
+    in >> botName;
+    if (!in.eof())
+        in >> size;
+
+    if (botName.empty() || (size != ARENA_TEAM_2v2 && size != ARENA_TEAM_3v3 && size != ARENA_TEAM_5v5))
+        return Fail(handler, "Usage: .playerbots testplayer arenainvite [as=<test player>] <bot> [2|3|5]");
+
+    return character->ArenaInvite(handler, botName, size);
+}
+
+bool TestPlayerMgr::Character::ArenaInvite(ChatHandler* handler, std::string const& botName, uint32 size)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    Player* bot = ObjectAccessor::FindPlayerByName(botName);
+    if (!bot || bot == player)
+        return Fail(handler, Acore::StringFormat("{} is not online", botName));
+
+    ArenaTeam* const team = OwnArenaTeam(handler, player, size);
+    if (!team)
+        return false;
+
+    if (bot->GetArenaTeamIdInvited())
+        return Fail(handler, Acore::StringFormat("{} still has an invitation to answer", botName));
+
+    WorldPacket packet(CMSG_ARENA_TEAM_INVITE);
+    packet << uint32(team->GetId()) << botName;
+    _session->HandleArenaTeamInviteOpcode(packet);
+    if (bot->GetArenaTeamIdInvited() != team->GetId())
+        return Fail(handler,
+                    Acore::StringFormat("The core refused the invitation of {} to <{}>", botName, team->GetName()));
+
+    handler->PSendSysMessage("Test player {} invited {} to the {}v{} team #{}", _name, botName, size, size,
+                             team->GetId());
+    LOG_INFO("playerbots", "TestPlayer: {} invited {} to the {}v{} team #{}", _name, botName, size, size,
+             team->GetId());
     return true;
 }
 
