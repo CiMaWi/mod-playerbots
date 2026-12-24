@@ -489,7 +489,10 @@ public:
     // asks.Ground(from, to): how far the straight line goes, as the ground of Way tells it
     // asks.RunPast(creature, way): the caller's conditions for a run past it on `way`, the route's next PAST_YARDS;
     // NoPast::None when they hold
-    Stepper(WalkState& state, WalkIn const& in, Asks& asks) : _s(state), _given(in), _in(in.way), _asks(asks) {}
+    Stepper(WalkState& state, WalkIn const& in, Asks& asks) : _s(state), _given(in), _in(in.way), _asks(asks)
+    {
+        _in.players = in.players;
+    }
 
     WalkOut Step()
     {

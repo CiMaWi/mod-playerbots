@@ -3168,6 +3168,79 @@ void PlayerWalks(Dice& dice, PlayerKind const& kind, int worlds)
             static_cast<float>(longest) / 1000.0f);
 }
 
+// A player in a gap between two walls, at its side or in its middle: the bot waits before the gap, and once its
+// patience is over it gets past the player or is to go straight on, both within the 20 s of progress and one question
+void PassGaps(Dice& dice, int worlds)
+{
+    constexpr std::uint32_t PATIENCE_MS = 5000;
+    constexpr std::uint32_t LAST_MS = 120000;
+    constexpr float PAST_YARDS = 5.0f;
+    place = "a player in a gap";
+    for (float const gap : {8.0f, 15.0f, 30.0f})
+        for (bool const middle : {true, false})
+            for (float const pet : {0.0f, 3.5f})
+            {
+                int through = 0;
+                int straights = 0;
+                std::uint32_t longest = 0;
+                for (world = 0; world < worlds; ++world)
+                {
+                    Trip trip;
+                    float const half = gap * 0.5f;
+                    float const off = dice.In(-2.0f, 2.0f);  // against the lattice
+                    float const at = dice.In(90.0f, 110.0f);
+                    trip.path = {Spot{0.0f, off, 0.0f}, Spot{200.0f, off, 0.0f}};
+                    trip.bot = trip.path.front();
+                    trip.walls = {{{at - 40.0f, off + half, 0.0f}, {at + 40.0f, off + half, 0.0f}},
+                                  {{at - 40.0f, off - half, 0.0f}, {at + 40.0f, off - half, 0.0f}},
+                                  {{at - 40.0f, off + half, 0.0f}, {at - 40.0f, off + 150.0f, 0.0f}},
+                                  {{at - 40.0f, off - half, 0.0f}, {at - 40.0f, off - 150.0f, 0.0f}}};
+                    Creature& player = trip.creatures.emplace_back();
+                    player.player = true;
+                    player.pet = pet;
+                    player.circle = ReachAt(at, off + (middle ? 0.0f : half - 1.0f), 25.0f + pet);
+                    player.circle.id = 7;
+                    std::uint32_t heldMs = 0;
+                    std::uint32_t passMs = 0;
+                    bool past = false;
+                    bool asked = false;
+                    for (std::uint32_t nowMs = 1; nowMs < LAST_MS; nowMs += TICK_MS)
+                    {
+                        trip.Ground();
+                        WalkOut const out = Step(trip.state, trip.In(nowMs), trip);
+                        heldMs += out.why == Why::Threat ? TICK_MS : 0;
+                        past = past || trip.bot.x > at + PAST_YARDS;
+                        asked = asked || out.straight;
+                        if (trip.passes && !past && !asked)
+                            passMs += TICK_MS;
+                        trip.straight = trip.straight || out.straight;
+                        trip.passes = trip.passes || heldMs >= PATIENCE_MS;
+                        if (Yards(trip.bot, trip.path.back()) <= THERE_YARDS)
+                            break;
+                        Spot aim = out.aim;
+                        if (out.answer == Answer::Nothing || out.answer == Answer::GiveUp)
+                            aim = *std::find_if(trip.route.begin(), trip.route.end() - 1,
+                                                [&](Spot const& one) { return Yards(one, trip.bot) > 0.5f; });
+                        if (float const left = Yards(trip.bot, aim); out.answer != Answer::Wait && left > 0.0f)
+                            trip.bot = Between(trip.bot, aim, std::min(1.0f, SPEED * TICK_MS / 1000.0f / left));
+                    }
+                    Check(K3, trip.passes, "a gap holds no walk up", gap, pet);
+                    Check(K3, (past || asked) && passMs <= PROGRESS_MS + WayRoundRules::ASK_MS + 2 * TICK_MS,
+                          "not past a player in a gap", static_cast<float>(passMs), gap);
+                    Check(K3, Yards(trip.bot, trip.path.back()) <= THERE_YARDS, "a walk through a gap does not arrive",
+                          trip.bot.x, gap);
+                    through += !asked;
+                    straights += asked;
+                    longest = std::max(longest, passMs);
+                }
+                if (!quiet)
+                    std::printf(
+                        "a gap of %.0f yd, the player %s, circle %.1f yd: %d past, %d straight on, %.1f s at most\n",
+                        gap, middle ? "in its middle" : "at its side", 2.0f + pet, through, straights,
+                        static_cast<float>(longest) / 1000.0f);
+            }
+}
+
 void Players(int worlds)
 {
     Dice dice{std::mt19937(SEED + 1)};
@@ -3204,6 +3277,7 @@ void Players(int worlds)
     kinds[6].speed = 2.5f;
     for (PlayerKind const& kind : kinds)
         PlayerWalks(dice, kind, worlds);
+    PassGaps(dice, worlds / 3);
 }
 
 struct MutantRow

@@ -4,9 +4,10 @@
  * or (at your option) any later version.
  */
 
-// The way round (src/Ai/Steering/WayRoundRules.h; awareness-supervised INTERFACE.md §1): the invariants W1 to W9 over
+// The way round (src/Ai/Steering/WayRoundRules.h; awareness-supervised INTERFACE.md §1): the invariants W1 to W10 over
 // made-up worlds of circles, walls, holes in the floor and creatures on paths, one wrong rule for each, and the time
-// of one question. With a seed as its argument it checks the worlds of that seed alone, without the wrong rules.
+// of one question; W11: a player's wide circle (§9). With a seed as its argument it checks the worlds of that seed
+// alone, without the wrong rules.
 
 #define WAY_ROUND_RULES_MUTANTS
 
@@ -51,7 +52,7 @@ using namespace WayRoundRules;
 
 std::uint32_t seed = 20261223;  // the first argument replaces it
 constexpr int WORLDS = 400;
-constexpr int INVARIANTS = 10;
+constexpr int INVARIANTS = 11;
 constexpr float SPEED = 7.0f;
 constexpr float SURE_YARDS = 45.0f;  // a circle this near at the start stays in sight on a short walk
 constexpr float ASK_YARDS = SPEED * static_cast<float>(ASK_MS) / 1000.0f;
@@ -131,6 +132,8 @@ struct Walker
 {
     World const& w;
     Spot bot;
+    float speed = SPEED;
+    std::uint32_t players = 0;  // bit i: circle i is a player's
     std::vector<Spot> route;
     std::unique_ptr<Floor> floor = std::make_unique<Floor>();
     std::unique_ptr<Scratch> scratch = std::make_unique<Scratch>();
@@ -170,13 +173,14 @@ struct Walker
     {
         Input in;
         in.bot = bot;
-        in.speed = SPEED;
+        in.speed = speed;
         in.goal = w.goal;
         in.route = route.data();
         in.routeCount = route.size();
         in.final = w.final;
         in.circles = w.circles.data();
         in.circleCount = w.circles.size();
+        in.players = players;
         return in;
     }
 
@@ -384,7 +388,8 @@ void CheckOutside(Walker const& walker, Answer const& answer, bool inside)
             {
                 if (w.circles[c].entry != Entry::Shut || !walker.known.contains(w.circles[c].id))
                     continue;
-                float const edge = Yards(CreatureAt(w.circles[c], (walked + s) / SPEED), spot) - w.circles[c].radius;
+                float const edge =
+                    Yards(CreatureAt(w.circles[c], (walked + s) / walker.speed), spot) - w.circles[c].radius;
                 if (edge >= 0.0f)
                     left[c] = true;
                 else if (left[c])
@@ -420,7 +425,7 @@ void CheckOneFight(Walker const& walker, Answer const& answer)
             std::uint32_t in = 0;
             for (std::size_t c = 0; c < w.circles.size(); ++c)
                 if (w.circles[c].entry == Entry::Fight && walker.known.contains(w.circles[c].id) &&
-                    Yards(CreatureAt(w.circles[c], (walked + s) / SPEED), spot) < w.circles[c].radius - SLACK)
+                    Yards(CreatureAt(w.circles[c], (walked + s) / walker.speed), spot) < w.circles[c].radius - SLACK)
                     in |= 1u << c;
             std::uint32_t const next = in & ~before;
             bool const pair = answer.pair && std::has_single_bit(before) && std::has_single_bit(next) &&
@@ -1527,6 +1532,384 @@ void All(int worlds)
     NearEnds(dice, worlds / 2);
 }
 
+// ---- Wide circles: a player the bot keeps away from (INTERFACE.md §9; the rule for these numbers stood before them)
+
+enum class Terrain : std::uint8_t
+{
+    Open,
+    Wall,  // across the shorter way round, from the circle outward
+    Bay    // the same with a second wall back toward the bot at its outer end
+};
+
+enum class Motion : std::uint8_t
+{
+    Stands,
+    Ahead,  // the way the bot goes
+    On,     // toward the bot
+    Crosses
+};
+
+struct Wide
+{
+    char const* name = "";
+    Terrain terrain = Terrain::Open;
+    Motion motion = Motion::Stands;
+};
+
+struct WideWorld
+{
+    World w;
+    Circle player;
+    Spot velocity;
+};
+
+constexpr float SEEN_YARDS = 70.0f;         // a player is first seen this near ...
+constexpr float FORGOTTEN_SECONDS = 20.0f;  // ... and forgotten after so long out of it
+constexpr int WIDE_WORLDS = 50;             // of each kind
+constexpr float WAY_SHARE = 1.25f;          // the longest way, of the shortest one round
+constexpr std::array<float, 2> WIDE_RADII{28.5f, 43.5f};
+constexpr std::array<float, 4> WIDE_ASIDE{0.0f, 10.0f, 20.0f, 30.0f};
+constexpr std::array<float, 2> WIDE_SPEEDS{7.0f, 14.0f};
+
+WideWorld MakeWide(Dice& dice, Wide const& wide, float radius, float aside, float speed)
+{
+    constexpr float END_YARDS = 5.0f;  // the walk's end lies this far outside the circle
+    WideWorld made;
+    Spot const bot{dice.In(-200.0f, 200.0f), dice.In(-200.0f, 200.0f), 0.0f};
+    float const angle = dice.In(0.0f, 6.283f);
+    float const length = dice.In(150.0f, 200.0f);
+    float const side = dice.Of(2) ? 1.0f : -1.0f;  // the circle's middle lies on this side, the shorter way opposite
+    auto const at = [&](float ahead, float off)
+    {
+        return Spot{bot.x + std::cos(angle) * ahead - std::sin(angle) * off * side,
+                    bot.y + std::sin(angle) * ahead + std::cos(angle) * off * side, 0.0f};
+    };
+    auto const along = [&](float ahead, float off)
+    {
+        return Spot{std::cos(angle) * ahead - std::sin(angle) * off * side,
+                    std::sin(angle) * ahead + std::cos(angle) * off * side, 0.0f};
+    };
+    World& w = made.w;
+    w.goal = at(length, 0.0f);
+    w.route = {bot, w.goal};
+    made.player.id = 1;
+    made.player.radius = radius;
+    float const middle = dice.In(SEEN_YARDS + 5.0f, length - radius - END_YARDS);
+    float const goes = std::array<float, 3>{2.5f, 7.0f, 14.0f}[dice.Of(3)];
+    switch (wide.motion)
+    {
+        case Motion::Stands:
+            made.player.at = at(middle, aside);
+            break;
+        case Motion::Ahead:
+            made.player.at = at(middle, aside);
+            made.velocity = along(goes, 0.0f);
+            break;
+        case Motion::On:
+            made.player.at = at(middle + goes * middle / speed, aside);
+            made.velocity = along(-goes, 0.0f);
+            break;
+        case Motion::Crosses:
+            made.player.at = at(middle, aside - goes * middle / speed);
+            made.velocity = along(0.0f, goes);
+            break;
+    }
+    if (wide.terrain == Terrain::Open)
+        return made;
+    float const outer = aside - radius - dice.In(10.0f, 40.0f);
+    w.walls.push_back({at(middle, -3.0f), at(middle, outer)});
+    if (wide.terrain == Terrain::Bay)
+        w.walls.push_back({at(middle, outer), at(middle - dice.In(15.0f, 45.0f), outer)});
+    return made;
+}
+
+// The shortest way from a to b outside a circle that stands: two tangents and the arc between them
+float ShortestRound(Spot const& a, Spot const& b, Circle const& circle)
+{
+    float const straight = Yards(a, b);
+    if (Yards(Between(a, b, ShareNearest(a, b, circle.at)), circle.at) >= circle.radius)
+        return straight;
+    float const from = Yards(a, circle.at);
+    float const to = Yards(b, circle.at);
+    float const between =
+        std::acos(std::clamp((from * from + to * to - straight * straight) / (2.0f * from * to), -1.0f, 1.0f));
+    float const arc =
+        between - std::acos(std::min(1.0f, circle.radius / from)) - std::acos(std::min(1.0f, circle.radius / to));
+    return std::sqrt(from * from - circle.radius * circle.radius) + std::sqrt(to * to - circle.radius * circle.radius) +
+           circle.radius * std::max(0.0f, arc);
+}
+
+// The length of the way a grid finds from the bot's place outside every circle, each where it is when the bot gets
+// there: to the walk's end or, with `sight` and an end beyond it, out of sight. NO_WAY without one
+float GridWay(World const& w, Spot const& bot, float speed, float cell, float reach, bool sight)
+{
+    struct Node
+    {
+        float yards;
+        int at;
+        bool operator<(Node const& other) const { return yards > other.yards; }
+    };
+    constexpr std::array<std::array<int, 2>, 16> SIDES{{{1, 0},
+                                                        {-1, 0},
+                                                        {0, 1},
+                                                        {0, -1},
+                                                        {1, 1},
+                                                        {-1, -1},
+                                                        {1, -1},
+                                                        {-1, 1},
+                                                        {2, 1},
+                                                        {-2, -1},
+                                                        {2, -1},
+                                                        {-2, 1},
+                                                        {1, 2},
+                                                        {-1, -2},
+                                                        {1, -2},
+                                                        {-1, 2}}};
+    int const half = static_cast<int>(reach / cell) + 1;
+    int const wide = 2 * half + 1;
+    float const straight = Yards(bot, w.goal);
+    bool const far = sight && straight > reach;
+    Spot const ahead{(w.goal.x - bot.x) / straight, (w.goal.y - bot.y) / straight, 0.0f};
+    auto const spotOf = [&](int at)
+    {
+        float const x = static_cast<float>(at / wide - half) * cell;
+        float const y = static_cast<float>(at % wide - half) * cell;
+        return Spot{bot.x + ahead.x * x - ahead.y * y, bot.y + ahead.y * x + ahead.x * y, 0.0f};
+    };
+    auto const shut = [&](Spot const& spot, float yards)
+    {
+        return std::any_of(w.circles.begin(), w.circles.end(), [&](Circle const& c)
+                           { return Yards(CreatureAt(c, yards / speed), spot) < c.radius + CELL_MARGIN_YARDS; });
+    };
+    std::vector<float> least(static_cast<std::size_t>(wide) * wide, NO_WAY);
+    std::priority_queue<Node> queue;
+    queue.push({0.0f, half * wide + half});
+    least[half * wide + half] = 0.0f;
+    while (!queue.empty())
+    {
+        Node const node = queue.top();
+        queue.pop();
+        if (node.yards > least[node.at])
+            continue;
+        Spot const at = spotOf(node.at);
+        float const left = Yards(at, w.goal);
+        if (far ? Yards(at, bot) > reach - 1.5f * cell : left <= cell && w.Reach(at, w.goal) >= left)
+            return node.yards + (far ? 0.0f : left);
+        for (auto const& side : SIDES)
+        {
+            int const a = node.at / wide + side[0];
+            int const b = node.at % wide + side[1];
+            if (a < 0 || b < 0 || a >= wide || b >= wide)
+                continue;
+            int const next = a * wide + b;
+            Spot const to = spotOf(next);
+            float const yards = node.yards + Yards(at, to);
+            if (yards >= least[next] || Yards(to, bot) > reach || shut(to, yards) ||
+                shut(Between(at, to, 0.5f), (node.yards + yards) * 0.5f) || w.Reach(at, to) < Yards(at, to))
+                continue;
+            least[next] = yards;
+            queue.push({yards, next});
+        }
+    }
+    return NO_WAY;
+}
+
+Spot PlaceOn(Way const& way, float yards)
+{
+    for (std::size_t i = 0; i + 1 < way.count; ++i)
+    {
+        float const length = Yards(way.points[i], way.points[i + 1]);
+        if (yards < length)
+            return Between(way.points[i], way.points[i + 1], yards / length);
+        yards -= length;
+    }
+    return way.points[way.count - 1];
+}
+
+struct WideTally
+{
+    int walks = 0;
+    int arrived = 0;
+    int none = 0;    // walks with an answer that there is no way
+    int missed = 0;  // walks with one where the grid finds a way
+    int cut = 0;     // walks with a search cut short
+    int row = 0;     // the most answers without a way in a row where the grid finds one
+    int back = 0;    // walks that come back to a place
+    int longer = 0;  // walks over WAY_SHARE
+    double share = 0.0;
+    float most = 0.0f;
+
+    void Add(WideTally const& other)
+    {
+        walks += other.walks;
+        arrived += other.arrived;
+        none += other.none;
+        missed += other.missed;
+        cut += other.cut;
+        row = std::max(row, other.row);
+        back += other.back;
+        longer += other.longer;
+        share += other.share;
+        most = std::max(most, other.most);
+    }
+};
+
+void WideWalk(Dice& dice, Wide const& wide, float radius, float aside, float speed, WideTally& sum)
+{
+    constexpr float LONGEST = 6.0f;  // times the straight line
+    constexpr float ASK_SECONDS = static_cast<float>(ASK_MS) / 1000.0f;
+    WideWorld made = MakeWide(dice, wide, radius, aside, speed);
+    World& w = made.w;
+    Circle& player = made.player;
+    Walker walker(w);
+    walker.speed = speed;
+    float const straight = Yards(walker.bot, w.goal);
+    // Of a player that moves, from where it is first seen on, by the grid. None: no way keeps clear of it, and none
+    // counts
+    float shortest = wide.motion == Motion::Stands ? ShortestRound(walker.bot, w.goal, player) : NO_WAY;
+    float before = 0.0f;  // the yards until then
+    float unseen = FORGOTTEN_SECONDS;
+    float walked = 0.0f;
+    bool none = false;
+    bool missed = false;
+    bool cut = false;
+    int row = 0;
+    bool back = false;
+    std::vector<Spot> trail{walker.bot};
+    int const steps = static_cast<int>(LONGEST * straight / (speed * ASK_SECONDS));
+    // Until the player comes into sight in the next seconds; the walk asks at once then
+    auto const until = [&](Way const& way)
+    {
+        constexpr float LOOK_SECONDS = 0.25f;
+        float seconds = LOOK_SECONDS;
+        for (; unseen >= FORGOTTEN_SECONDS && seconds < ASK_SECONDS; seconds += LOOK_SECONDS)
+        {
+            Spot const player2{player.at.x + made.velocity.x * seconds, player.at.y + made.velocity.y * seconds, 0.0f};
+            if (Yards(PlaceOn(way, speed * seconds), player2) <= SEEN_YARDS)
+                return seconds;
+        }
+        return ASK_SECONDS;
+    };
+    for (int step = 0; step < steps && Yards(walker.bot, w.goal) > 1.0f; ++step)
+    {
+        w.circles.clear();
+        if (unseen < FORGOTTEN_SECONDS)
+        {
+            // As WalkChoiceRules::MovesOn gives it: at its velocity for as long as the bot needs for the rest
+            player.aheadCount = made.velocity.x != 0.0f || made.velocity.y != 0.0f ? 1 : 0;
+            float const seconds = std::max(60.0f, Yards(walker.bot, w.goal)) / speed;
+            player.ahead[0] = {player.at.x + made.velocity.x * seconds, player.at.y + made.velocity.y * seconds, 0.0f};
+            player.aheadSeconds[0] = seconds;
+            w.circles.push_back(player);
+            if (shortest == NO_WAY && walker.known.empty())
+            {
+                shortest = GridWay(w, walker.bot, speed, 2.0f, 1.3f * straight, false);
+                before = walked;
+            }
+        }
+        walker.players = static_cast<std::uint32_t>(w.circles.size());
+        Answer const answer = walker.Ask();
+        CheckAnswer(walker, answer, false);
+        float const seconds = Found(answer) ? until(answer.way) : ASK_SECONDS;
+        if (Found(answer))
+            walked += walker.Go(answer.way, speed * seconds);
+        none = none || answer.result == Result::None;
+        cut = cut || answer.result == Result::Bounds;
+        bool const leads = !Found(answer) && GridWay(w, walker.bot, speed, 1.0f, 60.0f, true) < NO_WAY;
+        missed = missed || (leads && answer.result == Result::None);
+        row = leads ? row + 1 : 0;
+        sum.row = std::max(sum.row, row);
+        player.at.x += made.velocity.x * seconds;
+        player.at.y += made.velocity.y * seconds;
+        unseen = Yards(player.at, walker.bot) <= SEEN_YARDS ? 0.0f : unseen + seconds;
+        for (std::size_t i = 0; i + 3 < trail.size() && Found(answer); ++i)
+            back = back || Yards(trail[i], walker.bot) < 7.0f;
+        trail.push_back(walker.bot);
+    }
+    float const share = shortest < NO_WAY ? (walked - before) / shortest : 1.0f;
+    ++sum.walks;
+    sum.arrived += Yards(walker.bot, w.goal) <= 1.0f;
+    sum.none += none;
+    sum.missed += missed;
+    sum.cut += cut;
+    sum.back += back;
+    sum.longer += share > WAY_SHARE;
+    sum.share += share;
+    sum.most = std::max(sum.most, share);
+}
+
+// W11. `moves`: only the players that move
+void WideCircles(int worlds, bool moves)
+{
+    constexpr int ROW_MOST = 3;  // searches cut short one after the other: each goes on where the last one ended
+    Dice dice{std::mt19937(seed + 2)};
+    Tally const own = tally;
+    WideTally moving;
+    for (Wide const& wide :
+         {Wide{"open ground"}, Wide{"a wall", Terrain::Wall}, Wide{"a bay", Terrain::Bay},
+          Wide{"it walks ahead", Terrain::Open, Motion::Ahead}, Wide{"it comes on", Terrain::Open, Motion::On},
+          Wide{"it crosses", Terrain::Open, Motion::Crosses}})
+    {
+        if (moves && wide.motion == Motion::Stands)
+            continue;
+        WideTally all;
+        for (float const speed : WIDE_SPEEDS)
+            for (float const radius : WIDE_RADII)
+            {
+                WideTally sum;
+                for (float const aside : WIDE_ASIDE)
+                    for (world = 0; world < worlds; ++world)
+                        WideWalk(dice, wide, radius, aside, speed, sum);
+                all.Add(sum);
+                if (!quiet)
+                    std::printf(
+                        "wide, %s, %.0f yd a second, circle %.1f yd: %d of %d arrived, %d none, %d of them where the "
+                        "grid finds a way, %d cut short, %d in a row, %d came back, %d over %.2f; the way %.2f of the "
+                        "shortest, at most %.2f\n",
+                        wide.name, speed, radius, sum.arrived, sum.walks, sum.none, sum.missed, sum.cut, sum.row,
+                        sum.back, sum.longer, WAY_SHARE, sum.share / sum.walks, sum.most);
+            }
+        if (wide.motion != Motion::Stands)
+        {
+            moving.Add(all);
+            continue;
+        }
+        Check(11, !all.missed && all.row <= ROW_MOST, "a walk stands beside a wide circle where the grid finds a way",
+              static_cast<float>(all.missed), static_cast<float>(all.row));
+        // Beside walls a walk may go to and fro in a pocket; the caller's patience ends that
+        Check(11,
+              wide.terrain == Terrain::Open ? all.arrived == all.walks : !TooMany(all.walks - all.arrived, all.walks),
+              "walks round a wide circle do not arrive", static_cast<float>(all.arrived));
+        if (wide.terrain != Terrain::Open)
+            continue;
+        Check(11, !all.none && !all.cut, "no way round a wide circle on open ground", static_cast<float>(all.none));
+        Check(11, all.back * 100 <= all.walks, "walks round a wide circle come back", static_cast<float>(all.back));
+        Check(11, !all.longer, "a way round a wide circle is over its share", all.most);
+    }
+    // One that moves: nobody gets out of the way of a faster one, and one that ends at the walk's end shuts it
+    Check(11, moving.arrived == moving.walks, "walks round a player that moves do not arrive",
+          static_cast<float>(moving.arrived));
+    Check(11, !TooMany(moving.missed, moving.walks), "no way round a player that moves where the grid finds one",
+          static_cast<float>(moving.missed));
+    Check(11, !TooMany(moving.back, moving.walks), "walks round a player that moves come back",
+          static_cast<float>(moving.back));
+    Check(11, !TooMany(moving.longer, moving.walks), "ways round a player that moves are over their share",
+          static_cast<float>(moving.longer));
+
+    // What W1 to W10 say of these ways counts here
+    Tally const now = tally;
+    tally = own;
+    tally.passed[11] = now.passed[11];
+    tally.failed[11] = now.failed[11];
+    for (int i = 1; i < INVARIANTS; ++i)
+    {
+        tally.passed[11] += now.passed[i] - own.passed[i];
+        tally.failed[11] += now.failed[i] - own.failed[i];
+    }
+}
+
+void PlayersThatMove() { WideCircles(WIDE_WORLDS, true); }
+
 struct MutantRow
 {
     Mutant mutant;
@@ -1535,7 +1918,7 @@ struct MutantRow
     void (*drawn)() = nullptr;  // the world made by hand that catches it by itself; else the made-up ones do
 };
 
-constexpr std::array<MutantRow, 30> MUTANTS{{
+constexpr std::array<MutantRow, 31> MUTANTS{{
     {Mutant::CirclesStandStill, "takes a creature on a path where it stands now", 1},
     {Mutant::NoGround, "asks no ground", 2},
     {Mutant::ClearRouteSearched, "searches a way where the route is clear", 3},
@@ -1567,6 +1950,7 @@ constexpr std::array<MutantRow, 30> MUTANTS{{
     {Mutant::PairFromInside, "takes a first fight inside the second's circle", 9, OneByOne},
     {Mutant::PairAtOnce, "enters both circles at one yard", 9, OneByOne},
     {Mutant::PairInEverySearch, "fights two though another way leads on", 9, OneByOne},
+    {Mutant::GuessThroughThePlayer, "guesses the rest straight through a player's circle", 11, PlayersThatMove},
 }};
 }  // namespace
 
@@ -1575,6 +1959,7 @@ int main(int argc, char** argv)
     if (argc > 1)
         seed = static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10));
     All(WORLDS);
+    WideCircles(WIDE_WORLDS, false);
     for (int i = 1; i <= INVARIANTS; ++i)
         std::printf("W%d: %ld checks passed, %ld failed\n", i, tally.passed[i], tally.failed[i]);
     Tally const real = tally;

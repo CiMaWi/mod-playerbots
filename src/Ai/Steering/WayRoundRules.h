@@ -100,7 +100,8 @@ enum class Mutant : std::uint8_t
     PairNeverTried,
     PairFromInside,
     PairAtOnce,
-    PairInEverySearch
+    PairInEverySearch,
+    GuessThroughThePlayer
 };
 inline Mutant mutant = Mutant::None;
 inline bool keptShort = false;  // a kept answer that fell short was used: the caller's ground was not asked
@@ -208,6 +209,7 @@ struct Input
     bool final = true;
     Circle const* circles = nullptr;
     std::size_t circleCount = 0;
+    std::uint32_t players = 0;  // bit i: circle i is a player's, wider than the sight shows (INTERFACE.md §9)
     Numbers numbers;
 };
 
@@ -437,6 +439,38 @@ inline bool PassedAtHeight(Circle const& circle, Floor const& floor, Spot const&
         passes = passes || (edge == NO_WAY && Yards(circle.at, spot) < circle.radius + MEET_YARDS);
     }
     return passes;
+}
+
+// The ground not seen from a spot that is reached after `yards` to the walk's end: the straight line, and where that
+// crosses a player's circle, the way round it. Its far side lies beyond the sight, so that no search sees it
+inline float GuessYards(Input const& in, Spot const& from, float yards)
+{
+    float const straight = Yards(from, in.goal);
+    float longest = straight;
+    std::uint32_t players = in.players;
+#ifdef WAY_ROUND_RULES_MUTANTS
+    if (Is(Mutant::GuessThroughThePlayer))
+        players = 0;
+#endif
+    for (; players; players &= players - 1)
+    {
+        Circle const& circle = in.circles[std::countr_zero(players)];
+        // Where the player is once the bot is beside it
+        Spot at = PlaceAt(circle, yards / in.speed);
+        at = PlaceAt(circle, (yards + straight * ShareNearest(from, in.goal, at)) / in.speed);
+        float const radius = circle.radius + CELL_MARGIN_YARDS;
+        if (Yards(Between(from, in.goal, ShareNearest(from, in.goal, at)), at) >= radius)
+            continue;
+        // Two tangents and the arc between them; an end in the circle lies on its rim here
+        float const here = std::max(radius, Yards(from, at));
+        float const there = std::max(radius, Yards(in.goal, at));
+        float const angle = std::acos(
+            std::clamp((here * here + there * there - straight * straight) / (2.0f * here * there), -1.0f, 1.0f));
+        float const arc = std::max(0.0f, angle - std::acos(radius / here) - std::acos(radius / there));
+        longest = std::max(longest, std::sqrt(here * here - radius * radius) +
+                                        std::sqrt(there * there - radius * radius) + radius * arc);
+    }
+    return longest;
 }
 
 constexpr std::uint16_t START = CELLS_MAX;         // the bot's own place in the search
@@ -1327,7 +1361,7 @@ private:
                         Relax(v, static_cast<std::uint16_t>(ON_ROUTE + _s.linkPool[link].sample), start);
                 }
             if (rim && Yards(at, _in.bot) > _in.numbers.sightYards - FLOOR_STEP_YARDS && !_s.shut[v])
-                if (float const total = cost + _in.numbers.rim * Yards(at, _in.goal); total < leastRim)
+                if (float const total = cost + _in.numbers.rim * GuessYards(_in, at, _s.yards[v]); total < leastRim)
                 {
                     leastRim = total;
                     lastRim = v;
@@ -1355,7 +1389,8 @@ private:
         chain.points[0] = {start, START};
         chain.joins = chain.count;
         chain.ok = end == SAMPLES_MAX || AddRoute(chain, end);
-        chain.beyond = end == SAMPLES_MAX ? _in.numbers.rim * Yards(PlaceOf(last, start), _in.goal) : _beyondRoute;
+        chain.beyond =
+            end == SAMPLES_MAX ? _in.numbers.rim * GuessYards(_in, PlaceOf(last, start), _s.yards[last]) : _beyondRoute;
     }
 
     // The route's samples from i on; a sample between two others on one line stays, so that a line may end there
@@ -1495,7 +1530,10 @@ private:
         }
         if (Yards(end, _in.bot) > _in.numbers.sightYards - 2.0f * FLOOR_STEP_YARDS)
         {
-            chain.beyond = _in.numbers.rim * Yards(end, _in.goal);
+            float yards = 0.0f;
+            for (std::size_t i = 0; i + 1 < chain.count; ++i)
+                yards += Yards(chain.points[i].at, chain.points[i + 1].at);
+            chain.beyond = _in.numbers.rim * GuessYards(_in, end, yards);
             chain.ok = true;
             return;
         }
