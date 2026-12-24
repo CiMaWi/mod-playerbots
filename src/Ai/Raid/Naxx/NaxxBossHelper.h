@@ -495,11 +495,15 @@ public:
     FourHorsemenBossHelper(PlayerbotAI* botAI) : AiObject(botAI) {}
     bool UpdateBossAI()
     {
-        if (!bot->IsInCombat())
+        // An action's helper is not asked between fights: a long pause means that this is another fight
+        uint32 const now = getMSTime();
+        if (!bot->IsInCombat() || now - _last_update_ms > NEW_FIGHT_AFTER_MS)
             Reset();
 
-        else if (_combat_start_ms == 0)
-            _combat_start_ms = getMSTime();
+        _last_update_ms = now;
+
+        if (bot->IsInCombat() && _combat_start_ms == 0)
+            _combat_start_ms = now;
 
         if (_sir && !IsRememberedUnitAlive(bot, _sir, _guid))
             Reset();
@@ -575,10 +579,13 @@ public:
     }
 
 protected:
+    static constexpr uint32 NEW_FIGHT_AFTER_MS = 20000;
+
     Unit* _sir = nullptr;
     ObjectGuid _guid;
     Unit* _lady = nullptr;
     uint32 _combat_start_ms = 0;
+    uint32 _last_update_ms = 0;
     int posToGo = 0;
 };
 class ThaddiusBossHelper : public AiObject
