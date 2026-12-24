@@ -280,17 +280,6 @@ void TestPlaces()
     }
     {
         Board board;
-        board.Rules.Groups = 1;
-        board.Own({ST, BS}).Put(2, AT[ST]).Put(13, AT[BS]).Foe(4, AT[LM]);
-        CheckState(board, "Guard ST 2, Guard BS 2, Take LM 11", "the nearest place, whoever is known there");
-        board.Rules.FoeYards = 40.0f;
-        CheckState(board, "Guard ST 2, Guard BS 2, Take FA 11", "a little further where nobody is known");
-        for (size_t i = 2; i < 15; ++i)
-            board.State.Members[i].Holds = TaskKey{TaskKind::Take, LM};
-        CheckState(board, "Guard ST 2, Guard BS 2, Take LM 11", "but who is under way does not turn for four");
-    }
-    {
-        Board board;
         board.Own({ST, BS}).Put(2, AT[ST]).Put(13, AT[BS]);
         CheckState(board, "Guard ST 2, Guard BS 2, Take LM 6, Take FA 5", "two at each quiet place, the rest on");
     }
@@ -550,13 +539,7 @@ void TestFlags()
         board.Rules.RestForFlag = true;
         board.Own({ST, BS, FA, LM}).Put(15, AT[BS]);
         board.State.Flags[0] = {Side::Nobody, FlagState::Carried, EYE_FLAG, Side::Them};
-        CheckState(board, "Guard ST 1, Guard BS 1, Guard FA 1, Guard LM 1, Recover flag 11", "without a limit all go");
-        board.Rules.MostForFlag = 5;
-        CheckState(board, "Guard ST 1, Guard BS 1, Guard FA 1, Guard LM 1, Recover flag 9, Reserve 2",
-                   "with one the others stay near the towers");
-        board.Rules.MostForFlag = 3;
-        CheckState(board, "Guard ST 1, Guard BS 1, Guard FA 1, Guard LM 1, Recover flag 7, Reserve 4",
-                   "a limit below a group's size still sends that many");
+        CheckState(board, "Guard ST 1, Guard BS 1, Guard FA 1, Guard LM 1, Recover flag 11", "all four are held: the others go after it");
     }
     {
         // Eleven bots and four persons who stand idle at the base

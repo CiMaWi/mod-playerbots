@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_VEHICLEACTIONS_H
 #define PLAYERBOTS_VEHICLEACTIONS_H
 
+#include "AttackAction.h"
 #include "Event.h"
 #include "MovementActions.h"
 
@@ -35,6 +36,16 @@ public:
     LeaveVehicleAction(PlayerbotAI* botAI, std::string const& name = "leave vehicle") : MovementAction(botAI, name) {}
 
     bool Execute(Event event) override;
+};
+
+// Isle of Conquest: whom the side's plan sends for an enemy engine attacks it once there
+class HuntEngineAction : public AttackAction
+{
+public:
+    HuntEngineAction(PlayerbotAI* botAI) : AttackAction(botAI, "hunt engine") {}
+
+    bool Execute(Event event) override;
+    bool isUseful() override;
 };
 
 #endif

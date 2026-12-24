@@ -35,17 +35,7 @@ GuidSet GatherStrategyTargetExclusions(PlayerbotAI* botAI, TargetValueExclusionT
         }
     }
 
-    if (!botAI->HasTargetExclusions())
-        return exclusions;
-
-    for (auto const& strategyName : botAI->GetStrategies(BOT_STATE_COMBAT))
-    {
-        Strategy* strategy = botAI->GetStrategy(strategyName, BOT_STATE_COMBAT);
-        if (!strategy)
-            continue;
-
-        strategy->AppendTargetExclusions(exclusions, type);
-    }
+    botAI->AppendTargetExclusions(exclusions, type);
 
     return exclusions;
 }
@@ -63,10 +53,13 @@ bool HasEnoughAoeTargets(PlayerbotAI* botAI, Position const& center, float range
             ++count;
     }
 
-    if (count < minCount || !botAI->HasTargetExclusions())
-        return count >= minCount;
+    if (count < minCount)
+        return false;
 
     GuidSet const exclusions = GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::Aoe);
+    if (exclusions.empty())
+        return true;
+
     for (ObjectGuid const guid : attackers)
     {
         if (exclusions.find(guid) != exclusions.end() && isInRange(botAI->GetUnit(guid)))

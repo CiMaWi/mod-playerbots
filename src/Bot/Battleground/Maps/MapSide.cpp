@@ -58,7 +58,6 @@ constexpr std::array HEADS_RULES = {HeadsRule{"quietguards", &MapRules::QuietGua
                                     HeadsRule{"groups", &MapRules::Groups},
                                     HeadsRule{"placesforflag", &MapRules::PlacesForFlag},
                                     HeadsRule{"middlehands", &MapRules::MiddleHands},
-                                    HeadsRule{"mostforflag", &MapRules::MostForFlag},
                                     HeadsRule{"company", &MapRules::Company},
                                     HeadsRule{"variant", &MapRules::Variant},
                                     HeadsRule{"reliefs", &MapRules::Reliefs},
@@ -79,8 +78,7 @@ constexpr std::array CHOICE_RULES = {ChoiceRule{"restescorts", &MapRules::RestEs
                                      ChoiceRule{"presses", &MapRules::Presses},
                                      ChoiceRule{"goeson", &MapRules::GoesOn}};
 constexpr std::array NUMBER_RULES = {NumberRule{"killseconds", &MapRules::KillSeconds},
-                                     NumberRule{"goalstick", &MapRules::GoalStick},
-                                     NumberRule{"foeyards", &MapRules::FoeYards}};
+                                     NumberRule{"goalstick", &MapRules::GoalStick}};
 
 bool SetRule(MapRules& rules, std::string_view name, uint32 value)
 {

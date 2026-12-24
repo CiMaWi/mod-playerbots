@@ -69,7 +69,6 @@ struct MapRules
     bool Presses = false;          // Task::Presses of the tasks at a place
     uint8_t PlacesForFlag = 0;     // held before a flag is worth the trip
     bool RestForFlag = false;      // who has nothing else to do goes for a flag of nobody, also before that
-    uint8_t MostForFlag = 0;       // of those: the others stay near the places. 0: all go
     // So many keep the stand of a flag that belongs to nobody, also while it is away: who stands there when it comes
     // back takes it. 0: they go once it is there
     uint8_t MiddleHands = 0;
@@ -80,7 +79,6 @@ struct MapRules
     float AssaultSeconds = 60.0f;  // until a place turns; 0 where heads are counted instead
     float HeadSeconds = 60.0f;     // there: until a place turns with one enemy more than ours
     float GoalStick = 200.0f;      // yards another goal must be nearer by to replace the one under way
-    float FoeYards = 0.0f;         // of way a group goes further for each enemy known there less than at another place
     bool BothOut = false;          // both flags have left their stands: a fallen one is part of the same hunt
     Point Middle;                  // where a reserve waits on a map without places
 };
@@ -535,12 +533,11 @@ private:
                 return;
             // A person who has no task cannot be sent: counted for the flag it would cost a place its bots
             int const bots = std::max(left - IdlePersons(), 0);
-            int const goers = _rules.MostForFlag ? std::min<int>(bots, _rules.MostForFlag) : bots;
             // Too few would only fall one by one
-            if (_rules.RestForFlag && (bots >= _rules.GroupLeast || _small) && SendForFlag(goers))
+            if (_rules.RestForFlag && (bots >= _rules.GroupLeast || _small) && SendForFlag(bots))
             {
-                if (left > goers)
-                    AddReserve(Centre(), left - goers);
+                if (left > bots)
+                    AddReserve(Centre(), left - bots);
                 return;
             }
 
@@ -681,11 +678,8 @@ private:
                 underWay |= member.Holds == key;
             }
             float const mean = counted ? way / static_cast<float>(counted) : 0.0f;
-            int const enemies = _state.Enemies(place.At).Number;
-            goals.push_back({&place,
-                             (mean + _rules.FoeYards * static_cast<float>(enemies)) / place.Worth -
-                                 (underWay ? _rules.GoalStick : 0.0f),
-                             enemies});
+            goals.push_back(
+                {&place, mean / place.Worth - (underWay ? _rules.GoalStick : 0.0f), _state.Enemies(place.At).Number});
         }
         std::sort(goals.begin(), goals.end(), [](Goal const& a, Goal const& b) { return a.Cost < b.Cost; });
 

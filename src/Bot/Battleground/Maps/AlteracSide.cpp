@@ -49,6 +49,8 @@ class AlteracSide : public BattlegroundSide
 public:
     AlteracSide() : BattlegroundSide(AlteracRules()) {}
 
+    bool HasOldPlay() const override { return false; }
+
     bool Watch(Battleground const& bg, uint32 nowMs) override
     {
         BattlegroundAV const& match = *bg.ToBattlegroundAV();
@@ -171,13 +173,8 @@ private:
             case 1:  // whoever has nothing better goes for their captain first
                 rules.CaptainHands = 40;
                 break;
-            case 2:  // whoever rides back goes in one strong group
-                rules.RecallHands = 20;
-                rules.RecallMost = 0.6f;
-                rules.RecallsAsOne = true;
-                break;
-            case 3:
-                rules.TowersFirst = true;
+            case 2:  // their boss while two of their towers still strengthen him
+                rules.TowersForBoss = 2;
                 break;
             case 5:  // the former numbers, with company:0
                 rules.MiddleHands = 5;
