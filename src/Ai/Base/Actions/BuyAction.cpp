@@ -313,7 +313,7 @@ bool BuyAction::Execute(Event event)
                     if (path && SkillPath::MaterialOf(*path, proto->ItemId))
                         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession,
                                            Professions::ChoiceWord(Professions::Choice::Reagent),
-                                           Professions::ReasonWord(Professions::Reason::Access),
+                                           Professions::ReasonWord(Professions::Reason::UseSoon),
                                            static_cast<float>(money > bot->GetMoney() ? money - bot->GetMoney() : 0),
                                            {{"units", static_cast<float>(std::max<uint32>(proto->BuyCount, 1))}},
                                            proto->ItemId);

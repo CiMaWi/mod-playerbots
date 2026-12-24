@@ -78,6 +78,12 @@ bool StationFor(Player* bot, CraftOrder& order, float reach, std::optional<Stati
 
 namespace
 {
+// Economy 2 ED11a: at the skill cap no cast gives a point: the trip's rank was not learned
+bool LacksRank(Player* bot, Recipes::Recipe const& recipe)
+{
+    return bot->GetPureSkillValue(recipe.skill) >= bot->GetPureMaxSkillValue(recipe.skill);
+}
+
 // Economy EC15b: the town run's craft (TownRun) as its casts and the bags allow now, with the queue's tests (the
 // recipe known, no record refusing it, an enchant's worn piece). The path's queue holds only the crafts the bags
 // allowed at its compute, so a craft from the run's purchases is not in it. Null: none, and why (economy EC61)
@@ -88,9 +94,8 @@ std::optional<CraftOrder> TownRunCraft(PlayerbotAI* botAI, Player* bot, TownRun 
     why = "no_recipe";
     if (!recipe || !bot->HasSpell(Recipes::CastSpell(run.recipe)))
         return std::nullopt;
-    // Economy 2 ED11a: the trip's rank was not learned, so no cast gives a point: the materials stay for a later run
-    why = "no_rank";
-    if (bot->GetPureSkillValue(recipe->skill) >= bot->GetPureMaxSkillValue(recipe->skill))
+    why = "no_rank";  // the materials stay for a later run
+    if (LacksRank(bot, *recipe))
         return std::nullopt;
     uint32 casts = std::max<uint32>(run.casts, 1);
     for (Recipes::ItemCount const& reagent : recipe->reagents)
@@ -109,9 +114,11 @@ std::optional<CraftOrder> TownRunCraft(PlayerbotAI* botAI, Player* bot, TownRun 
 // hold. Null: nothing to mill
 std::optional<CraftOrder> TownRunMill(PlayerbotAI* botAI, Player* bot, TownRun const& run)
 {
+    std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
+    Recipes::Recipe const* recipe = index ? index->RecipeOf(run.recipe) : nullptr;
     uint32 const milling = Recipes::ProcessSpell(Recipes::ProcessKind::Mill);
     uint32 stacks = 0;
-    if (!run.herb.Takes || run.milled || !bot->HasSpell(milling) ||
+    if (!run.herb.Takes || run.milled || !recipe || LacksRank(bot, *recipe) || !bot->HasSpell(milling) ||
         !ProcessableItem(bot, milling, run.herb.Item, stacks) ||
         RecordRefuses(botAI, bot, milling, run.herb.Item, nullptr))
         return std::nullopt;
@@ -276,10 +283,10 @@ bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
         }
         else if (order)
             runRefusal = "busy";
-        // Economy EC61: the run made nothing. A running visit, the own fire's cooldown and a rank not learned are no
-        // answers: they pass without a change of the line, which a record would then hold back for good
+        // Economy EC61: the run made nothing. A running visit and the own fire's cooldown are no answers: they pass
+        // without a change of the line, which a record would then hold back for good
         std::string_view const answer = runRefusal;
-        if (answer != "busy" && answer != "fire_cooling" && answer != "no_rank")
+        if (answer != "busy" && answer != "fire_cooling")
             WorldTravel::NoteRunEnd(botAI->bankMail.triedRun, run.planned, false, false, run.cut);
     }
     // Economy EC40b: then the products the trip bought inputs for, each once

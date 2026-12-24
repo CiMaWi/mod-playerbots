@@ -689,14 +689,15 @@ struct CraftSources
 inline CraftTried CraftTriedOf(ErrandSnapshot const& snapshot)
 {
     CraftLine const& line = snapshot.Craft.Line;
-    return {line.Recipe, line.Skill, line.Known, line.Carried, false, snapshot.FreeSlots, line.Reagents};
+    return {line.Recipe, line.Skill, line.Known, line.Carried, false, snapshot.FreeSlots, line.Reagents, line.RankBy};
 }
 
 inline bool SameCraftLine(CraftTried const& tried, ErrandSnapshot const& now)
 {
     CraftLine const& line = now.Craft.Line;
     return tried.Recipe && tried.Recipe == line.Recipe && tried.Skill == line.Skill && tried.Known == line.Known &&
-           tried.Carried == line.Carried && (!tried.BagsFull || now.FreeSlots <= tried.FreeSlots) &&
+           tried.Carried == line.Carried && tried.RankBy == line.RankBy &&
+           (!tried.BagsFull || now.FreeSlots <= tried.FreeSlots) &&
            std::equal(tried.Reagents.begin(), tried.Reagents.end(), line.Reagents.begin(), line.Reagents.end(),
                       [](CraftReagent const& a, CraftReagent const& b)
                       {

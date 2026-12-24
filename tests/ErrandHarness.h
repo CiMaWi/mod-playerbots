@@ -3120,14 +3120,17 @@ inline void TownTried(std::vector<Check>& checks)
     seller.Craft.Line.Reagents[0].VendorCopper = seller.Craft.Line.Reagents[0].VendorCopper ? 0 : 1;
     ErrandSnapshot station = tried;
     station.Craft.Line.Carried = !station.Craft.Line.Carried;
+    ErrandSnapshot rank = tried;  // the trainer of the next rank is on the trip, or it is learned (economy ED11a)
+    rank.Craft.Line.RankBy = 3101;
     bool const all = lifts("skill", skill) && lifts("unit", unit) && lifts("bank", bank) && lifts("lot", lot) &&
-                     lifts("offer", offer) && lifts("vendor", seller) && lifts("station", station);
+                     lifts("offer", offer) && lifts("vendor", seller) && lifts("station", station) &&
+                     lifts("rank", rank);
     ErrandSnapshot clock = tried;
     ++clock.Craft.Line.LagPoints;
     clock.Craft.Line.SpendCopper += 100;
     clock.FreeSlots += 1;
     Add(checks,
-        "town (EC61): a skill point, a new unit, a delivered lot, a changed offer and a station each lift it "
+        "town (EC61): a skill point, a new unit, a delivered lot, a changed offer, a station and a rank each lift it "
         "(control: a grown lag, more gold and, without bags_full, more room do not)",
         all && CraftTownOf(clock).Cause == CraftCause::Tried, "kept:" + kept);
 

@@ -99,6 +99,7 @@ struct CraftTried
     bool BagsFull = false;  // the run ended bags_full: more free slots lift it
     uint32_t FreeSlots = 0;
     std::vector<CraftReagent> Reagents{};
+    uint32_t RankBy = 0;  // the rank the run counted on (CraftLine::RankBy)
 };
 }  // namespace WorldTravel
 
