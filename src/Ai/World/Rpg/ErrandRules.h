@@ -838,16 +838,32 @@ inline uint32_t CraftCastsWithin(CraftLine const& line, uint32_t most, CraftSour
 }
 
 // Economy ED5d: a pigment nobody offers is wanted as the herbs that give it. While no source gives a cast of the path's
-// next craft: the first of `milled` (the same craft with one reagent as a herb of it, CraftReagent::Pigment) that finds
-// its reagents, by its position; none: milled.size()
+// next craft: of `milled` (the same craft with one reagent as a herb of it, CraftReagent::Pigment) the one that finds
+// its reagents for the most casts of the run within its gold, at equal casts the cheapest, by its position; none finds
+// them for one: milled.size()
 inline std::size_t MilledCraftOf(CraftLine const& next, std::vector<CraftLine> const& milled)
 {
     CraftSources const every{true, true, true, true};
     if (CraftCastsWithin(next, 1, every, UINT64_MAX))
         return milled.size();
-    auto const found = std::find_if(milled.begin(), milled.end(), [&every](CraftLine const& line)
-                                    { return CraftCastsWithin(line, 1, every, UINT64_MAX) > 0; });
-    return static_cast<std::size_t>(found - milled.begin());
+    std::size_t best = milled.size();
+    uint32_t most = 0;
+    uint64_t least = 0;
+    for (std::size_t at = 0; at < milled.size(); ++at)
+    {
+        if (!CraftCastsWithin(milled[at], 1, every, UINT64_MAX))
+            continue;
+        uint32_t const casts = CraftCastsWithin(milled[at], RunCasts(milled[at]), every, milled[at].SpendCopper);
+        uint64_t copper = 0;
+        CraftTown unused;
+        CraftCastsFit(milled[at], casts, every, copper, unused);
+        if (best < milled.size() && (casts < most || (casts == most && copper >= least)))
+            continue;
+        best = at;
+        most = casts;
+        least = copper;
+    }
+    return best;
 }
 
 // Economy ED5a: the craft a town run makes. The path's next craft while the bags, the bank, the mail, a vendor and the

@@ -627,8 +627,9 @@ uint32 RunPerCast(TownRun const& run, uint32 entry)
 uint32 TownRunUnits(TownRun const& run, uint32 entry)
 {
     uint32 const part = run.part.Item == entry ? run.part.Units : 0;
+    // A cut visit may have been the milling: its herbs stay for the next trip's plan
     return std::max(part, WorldTravel::RunKeeps(std::max<uint32>(run.casts, 1), entry, RunPerCast(run, entry), run.herb,
-                                                run.milled));
+                                                run.milled && !run.cut));
 }
 
 uint32 RunBuyUnits(TownRun const& run, uint32 entry)

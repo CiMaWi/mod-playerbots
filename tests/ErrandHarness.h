@@ -3494,6 +3494,19 @@ inline void TownVisit(std::vector<Check>& checks)
             runs(inkOf(inkVial, {vialHerbs})).Cause == CraftCause::NothingBuyable &&
             !inkOf(inkHeld, {herbs(0, 40)}).Reagents[0].Takes && !inkOf(inkListed, {herbs(0, 40)}).Reagents[0].Takes,
         std::string("no herb: ") + CraftCauseWord(runs(inkOf(ink, {herbs(0, 0)})).Cause));
+    CraftLine dearHerbs = herbs(0, 60);
+    dearHerbs.Reagents[0].HouseCopper = 50;
+    dearHerbs.SpendCopper = 300;
+    CraftLine cheapHerbs = herbs(0, 20);
+    cheapHerbs.SpendCopper = 300;
+    CraftTown const mostCasts = runs(inkOf(ink, {herbs(5, 0), herbs(0, 60)}));
+    CraftTown const goldBound = runs(inkOf(ink, {dearHerbs, cheapHerbs}));
+    CraftTown const heldFirst = runs(inkOf(ink, {herbs(0, 60), herbs(30, 0)}));
+    Add(checks,
+        "town (ED5d): of two herbs the one with the most casts the gold allows is milled, at equal casts the cheaper: "
+        "60 listed before 5 held, 20 cheap before 60 dear, 30 held before 60 listed",
+        mostCasts.Casts == 18 && goldBound.Casts == 12 && heldFirst.Casts == 18 && !heldFirst.BuyCopper,
+        inkText(mostCasts) + "; " + inkText(goldBound) + "; " + inkText(heldFirst));
     // The visit and the claim. The house has no pigment, so a line for it would cut the run's casts to none
     CraftReagent const milled = herbs(0, 40).Reagents[0];
     Add(checks,
