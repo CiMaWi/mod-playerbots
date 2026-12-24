@@ -16,6 +16,7 @@
 #include "CombatTarget.h"
 #include "CombatTrace.h"
 #include "ControlRules.h"
+#include "ControlStrategy.h"
 #include "FightListValue.h"
 #include "GameTime.h"
 #include "Group.h"
@@ -135,6 +136,7 @@ public:
         if (!bot || !tool)
             return false;
 
+        tacticActs = CcTacticActs(botAI);
         grouped = bot->GetGroup() != nullptr;
         mark = context->GetValue<Unit*>("rti cc target")->Get();
         target = context->GetValue<Unit*>("current target")->Get();
@@ -149,7 +151,8 @@ public:
 
     void CheckAttacker(Unit* unit, ThreatManager* /*threatMgr*/) override
     {
-        if (ended)
+        // Where the Cc tactic acts, it alone controls players and their pets
+        if (ended || (tacticActs && unit->GetCharmerOrOwnerPlayerOrPlayerItself()))
             return;
         ++judged;
         Word const word = Judge(unit);
@@ -364,6 +367,7 @@ private:
     Player* bot = nullptr;
     uint32 spellId = 0;
     SpellInfo const* tool = nullptr;
+    bool tacticActs = false;
     bool grouped = false;
     bool ended = false;
     Unit* mark = nullptr;

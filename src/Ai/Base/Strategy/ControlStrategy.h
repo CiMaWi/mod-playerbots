@@ -22,13 +22,17 @@
 class PlayerbotAI;
 class Unit;
 
-// The Cc tactic in play (G4b, PLAN 3.15; the policy in ArenaCc.h, per-bot state in CcState.h). Added to every arena
-// engine (its base scope, CF.338) and to the combat engines of a bot whose mask (the test constraint row `tactics`,
-// CF.335) holds the Cc or OwnCc tactic (AiFactory, TacticStrategies.h); each part tests its tactic at run time, so
-// where the tactic is off nothing changes and the hold rows act as before.
+// The Cc tactic in play (G4b, PLAN 3.15; the policy in ArenaCc.h, per-bot state in CcState.h). Added to the engine of
+// every arena and battleground (its base scope, CF.338) and to the combat engines of a bot whose mask (the test
+// constraint row `tactics`, CF.335) holds the Cc or OwnCc tactic (AiFactory, TacticStrategies.h); each part tests its
+// tactic at run time, so where the tactic is off nothing changes and the hold rows act as before.
 
-// Mutes the hold rows' old actions (polymorph and the "* on cc" ones) where the Cc tactic acts: enabled here
-// (mask and scope) and known at the bot's skill. Two systems on one bot double-cast and fight over DR (DT.3). Named
+// The Cc tactic acts for the bot: enabled here (mask and scope) and known at its skill. The hold rows then leave
+// players and their pets to it ("cc target") and hold only creatures
+bool CcTacticActs(PlayerbotAI* botAI);
+
+// Mutes the hold rows' old actions (polymorph and the "* on cc" ones) at players and their pets where the Cc tactic
+// acts. Two systems on one bot double-cast and fight over DR (DT.3). Named
 // "pvp cc" so that the engine (strategies by name) asks it before the "skill" multiplier: a muted action does not
 // start a notice or reaction event.
 class TacticCcMultiplier : public Multiplier
@@ -55,7 +59,7 @@ public:
 };
 
 // "cc ready" -> "team cc": the bot's CC (PickCc over its known, ready rows) on the team's CC target: the moon in an
-// arena; elsewhere, or in an arena without a moon, the enemy player that ControlChoice.h picks
+// arena; elsewhere the player marked for control first; else the enemy player that ControlChoice.h picks
 class TacticCcStrategy : public Strategy
 {
 public:
