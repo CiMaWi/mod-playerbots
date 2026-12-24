@@ -263,6 +263,7 @@ constexpr bool EndsStay(Intent operation)
         case Intent::WishGo:
         case Intent::TakeSeat:
         case Intent::GroupAim:
+        case Intent::SideOrder:
         case Intent::LeadWay:
             return true;
     }
