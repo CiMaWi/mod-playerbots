@@ -318,6 +318,14 @@ enum class SecondWay : std::uint8_t
     Narrow   // the subset weighed over a bot that holds only those skills (the mutant the equality must fail)
 };
 
+// Which recipes the bot could learn at its skill are bought for their own worth (WPC50)
+enum class WorthWay : std::uint8_t
+{
+    Net,    // those worth more than their materials and fees that the money left pays for
+    Gross,  // the fees left out (a mutant)
+    Never   // none, the rule before WPC50 (a mutant)
+};
+
 struct PathWorld
 {
     Recipes::RecipeIndex const& index;
@@ -342,6 +350,7 @@ struct PathWorld
     // is learned by a quest
     std::function<QuestBill::Work(std::uint32_t)> questWork{};
     PartsWay parts{PartsWay::Learned};  // the selftest's mutant arms (WPC50); Learned everywhere else
+    WorthWay worth{WorthWay::Net};      // alike; Net everywhere else
 };
 
 // A recipe item's skill: the skill its recipe is learned at, the item's own rank (WPC49) and at least the recipe's
@@ -922,7 +931,8 @@ public:
         part += std::max(std::max(use, income) - less, 0.0) * weight;
     }
 
-    // steps: the stretch's. A recipe a quest teaches counts only where one of them learns it, at its bill (WPC43)
+    // steps: the stretch's. A recipe a quest teaches counts only where one of them learns it, at its bill (WPC43), then
+    // also one whose skill the bot has already reached (WPC50)
     [[nodiscard]] Brings BringsOf(std::uint16_t skill, std::uint32_t from, std::uint32_t to,
                                   std::vector<PathStep> const& steps) const
     {
@@ -937,11 +947,12 @@ public:
             {
                 Recipes::Recipe const& recipe = _world.index.Recipes()[position];
                 Learning const learning = LearnOf(recipe);
-                if (!learning.ok || learning.known || learning.skill <= from || learning.skill > to ||
-                    (learning.quest && !taught.count(Recipes::CastSpell(recipe.spell))))
+                bool const lesson = learning.quest && taught.count(Recipes::CastSpell(recipe.spell));
+                if (!learning.ok || learning.known || learning.skill > to ||
+                    (!lesson && (learning.quest || learning.skill <= from)))
                     continue;
                 if (counted.insert(recipe.product ? recipe.product : recipe.spell).second)
-                    AddRecipe(brings, recipe, learning.skill);
+                    AddRecipe(brings, recipe, std::max(learning.skill, from));
             }
         // a node kind or a creature level counts once, at the most one fetches in the zones the bot plays in, however
         // many of them it is found in (the WR10/WR11 review)
@@ -1094,12 +1105,14 @@ public:
                       learning.value,
                       learning.minutes,
                       {}};
-        AddRecipe(lesson.brings, *recipe, learning.skill, Nearness(learning.skill, reference));
+        AddRecipe(lesson.brings, *recipe, std::max(learning.skill, SkillValue(recipe->skill)),
+                  Nearness(learning.skill, reference));
         return lesson;
     }
 
     // The milestones above a skill, lowest first: skill -> (kind, id). A recipe a quest teaches is one of its own
-    // beside another at its skill, so neither hides the other (WPC43)
+    // beside another at its skill, so neither hides the other (WPC43); one whose skill is reached stands at the skill
+    // held, unless the bot makes its product already (WPC50: a quest is no need, so nothing else would ever offer it)
     [[nodiscard]] std::vector<std::tuple<std::uint32_t, Milestone, std::uint32_t>> Milestones(std::uint16_t skill,
                                                                                               std::uint32_t from) const
     {
@@ -1107,7 +1120,7 @@ public:
         auto const offer =
             [&at, from](std::uint32_t skillAt, Milestone kind, std::uint32_t id, std::uint32_t taught = 0)
         {
-            if (skillAt <= from)
+            if (skillAt < from || (skillAt == from && !taught))
                 return;
             auto const [found, added] = at.try_emplace({skillAt, taught}, kind, id);
             if (!added)
@@ -1118,14 +1131,15 @@ public:
             {
                 Recipes::Recipe const& recipe = _world.index.Recipes()[position];
                 Learning const learning = LearnOf(recipe);
-                if (!learning.ok || learning.known || learning.skill <= from)
+                if (!learning.ok || learning.known ||
+                    (learning.skill <= from && (!learning.quest || (recipe.product && KnownMaker(recipe.product)))))
                     continue;
                 std::uint32_t const taught = learning.quest ? recipe.spell : 0;
+                std::uint32_t const to = std::max(learning.skill, from);
                 if (HeldRecipe(recipe))
-                    offer(learning.skill, Milestone::HeldRecipe, recipe.spell, taught);
-                else if ((Climbs(skill) && !taught) || UseWorth(recipe) > 0.0 ||
-                         IncomeWorth(recipe, learning.skill) > 0.0)
-                    offer(learning.skill, Milestone::Recipe, recipe.spell, taught);
+                    offer(to, Milestone::HeldRecipe, recipe.spell, taught);
+                else if ((Climbs(skill) && !taught) || UseWorth(recipe) > 0.0 || IncomeWorth(recipe, to) > 0.0)
+                    offer(to, Milestone::Recipe, recipe.spell, taught);
             }
         if (auto const found = _nodesOf.find(skill); found != _nodesOf.end())
             for (NodeKind const& kind : found->second)
@@ -1139,7 +1153,9 @@ public:
         std::size_t skills = 0;
         for (auto const& [key, what] : at)
         {
-            if ((milestones.empty() || std::get<0>(milestones.back()) != key.first) && ++skills > MAX_STRETCHES)
+            // those at the skill held take no climb and no other's place
+            if (key.first > from && (milestones.empty() || std::get<0>(milestones.back()) != key.first) &&
+                ++skills > MAX_STRETCHES)
                 break;
             milestones.emplace_back(key.first, what.first, what.second);
         }
@@ -1212,13 +1228,39 @@ public:
                 }
                 if (stretch.reason == Reason::Open && lesson && !(stretch.netWorth > 0.0))
                     stretch.reason = Reason::NotWorthIt;
-                if (stretch.reason == Reason::Open && stretch.copper > static_cast<double>(_bot.money))
+                if (stretch.reason == Reason::Open && Spends(stretch) > static_cast<double>(_bot.money))
                     stretch.reason = Reason::GoldShort;
                 if (stretch.reason == Reason::Open && !(stretch.netWorth > 0.0))
                     stretch.reason = Reason::NotWorthIt;
                 path.weighed.push_back(std::move(stretch));
             }
         }
+    }
+
+    // The full prices of what a stretch buys: recipes, ranks and the tools a vendor sells; first: only what it buys
+    // before its first cast
+    [[nodiscard]] static double Purchases(Stretch const& stretch, bool first = false)
+    {
+        double copper = 0.0;
+        for (PathStep const& step : stretch.steps)
+            if (IsPurchase(step))
+                copper += step.copper;
+            else if (first)
+                break;
+        return copper;
+    }
+
+    [[nodiscard]] static bool IsPurchase(PathStep const& step)
+    {
+        return step.kind == StepKind::Learn || step.kind == StepKind::Rank ||
+               (step.kind == StepKind::Tool && !(step.casts > 0.0));
+    }
+
+    // The copper a stretch takes from the bot: its cost counts a recipe's price by the points it serves, but what it
+    // buys before its first cast is paid in full while nothing is sold yet (WPC50)
+    [[nodiscard]] static double Spends(Stretch const& stretch)
+    {
+        return std::max(stretch.copper, Purchases(stretch, true));
     }
 
     // The stretches weighed: the one taken, its needs and what follows from it
@@ -1243,6 +1285,7 @@ public:
             NeedQuestRecipe(path);
             Claims const claims = Claim(path);
             TakeClaims(path, claims);
+            NeedWorthwhile(path);
             return path;
         }
         Stretch& taken = path.weighed[path.chosen];
@@ -1251,9 +1294,12 @@ public:
         // the needs: recipes and ranks, and the tools a vendor sells (a made tool is a cast, its inputs are wants); a
         // recipe priced at a recipe item names that item (WR14b: the shop buys a vendor's; EC20: the auction visit one
         // only the house lists)
+        std::set<std::uint32_t> cast;
         for (PathStep const& step : taken.steps)
-            if (step.kind == StepKind::Learn || step.kind == StepKind::Rank ||
-                (step.kind == StepKind::Tool && !(step.casts > 0.0)))
+            if (step.kind == StepKind::Craft)
+                cast.insert(Recipes::CastSpell(step.id));
+        for (PathStep const& step : taken.steps)
+            if (IsPurchase(step))
             {
                 // a part's recipe may be another profession's (WPC50: the smith's smelt)
                 std::uint16_t skill = taken.skill;
@@ -1262,11 +1308,15 @@ public:
                         skill = recipe->skill;
                 path.needs.push_back({step.kind, step.id, static_cast<std::uint32_t>(step.copper),
                                       step.kind == StepKind::Learn ? BoughtRecipeItem(skill, step) : 0u, skill,
-                                      step.quest});
+                                      step.quest,
+                                      step.kind != StepKind::Learn || cast.count(step.id) ? NeedCause::Climb
+                                      : step.quest                                        ? NeedCause::Worth
+                                                                                          : NeedCause::Part});
             }
         NeedQuestRecipe(path);
         Claims const claims = Claim(path);
         TakeClaims(path, claims);
+        NeedWorthwhile(path);
         return path;
     }
 
@@ -1334,15 +1384,15 @@ public:
     void NeedQuestRecipe(Path& path) const
     {
         if (path.quest.id && path.quest.first == QuestBill::First::Learn)
-            NeedRecipe(path, path.quest.firstId);
+            NeedRecipe(path, path.quest.firstId, NeedCause::Part);
     }
 
-    // A recipe to buy now at its own price, once, where the bot has the skill for it
-    void NeedRecipe(Path& path, std::uint32_t spell) const
+    // A recipe to buy now at its own price, once, where the bot has the skill and the gold for it
+    void NeedRecipe(Path& path, std::uint32_t spell, NeedCause cause) const
     {
         Recipes::Recipe const* const recipe = _world.index.RecipeOf(spell);
         Learning const learning = recipe ? LearnDirect(*recipe) : Learning{};
-        if (!learning.step || SkillValue(recipe->skill) < learning.skill ||
+        if (!learning.step || SkillValue(recipe->skill) < learning.skill || learning.fee > _bot.money ||
             std::any_of(path.needs.begin(), path.needs.end(), [recipe](Purchase const& need)
                         { return need.kind == StepKind::Learn && !need.quest && need.spell == recipe->spell; }))
             return;
@@ -1350,8 +1400,150 @@ public:
         step.kind = StepKind::Learn;
         step.id = recipe->spell;
         step.copper = learning.fee;
-        path.needs.push_back(
-            {StepKind::Learn, recipe->spell, learning.fee, BoughtRecipeItem(recipe->skill, step), recipe->skill, 0});
+        path.needs.push_back({StepKind::Learn, recipe->spell, learning.fee, BoughtRecipeItem(recipe->skill, step),
+                              recipe->skill, 0, cause});
+    }
+
+    // WPC50: a recipe the bot can learn now, for what its own products bring
+    struct Worthwhile
+    {
+        Recipes::Recipe const* recipe{nullptr};
+        double net{0.0};     // value units, over materials and fees
+        double copper{0.0};  // its fee and those of the parts' recipes
+        bool income{false};  // it is worth it by what its products fetch, not by a use
+        std::uint32_t slots{0};
+        std::uint32_t group{0};
+    };
+
+    // WPC50: the recipes the bot has the skill for and buys for their own worth, the best net worth first, from the
+    // money the other needs and the chosen stretch leave: one per product, per slot of gear and per group of
+    // consumables (they share a stock), none whose product the bot makes already, and one a profession for income: a
+    // young market's guesses do not empty the purse. The path no longer climbs for them, so nothing else would buy them
+    void NeedWorthwhile(Path& path) const
+    {
+        if (_world.worth == WorthWay::Never)
+            return;
+        double left = static_cast<double>(_bot.money);
+        for (Purchase const& need : path.needs)
+            left -= need.copper;
+        if (path.chosen != NONE)
+            left -= std::max(path.weighed[path.chosen].copper - Purchases(path.weighed[path.chosen]), 0.0);
+        std::set<std::uint32_t> spells;
+        std::set<std::uint32_t> products;
+        std::set<std::uint32_t> groups;
+        std::set<std::uint16_t> sellers;
+        std::uint32_t filled = 0;
+        auto const take = [&](Recipes::Recipe const& recipe)
+        {
+            spells.insert(Recipes::CastSpell(recipe.spell));
+            if (recipe.product)
+                products.insert(recipe.product);
+            filled |= SlotsOf(recipe);
+            if (std::uint32_t const group = GroupOf(recipe))
+                groups.insert(group);
+        };
+        for (Purchase const& need : path.needs)
+            if (Recipes::Recipe const* const recipe =
+                    need.kind == StepKind::Learn ? _world.index.RecipeOf(need.spell) : nullptr)
+                take(*recipe);
+        for (UseWant const& want : _uses)
+            if (want.item && _held.count(want.item))
+                filled |= want.slots;
+        std::vector<Worthwhile> const made = MadeAlready();
+        std::vector<Worthwhile> open;
+        for (SkillLevel const& level : _skills)
+        {
+            auto const found = level.value ? _recipesOf->find(level.skill) : _recipesOf->end();
+            if (found == _recipesOf->end())
+                continue;
+            for (std::size_t const position : found->second)
+            {
+                Recipes::Recipe const& recipe = _world.index.Recipes()[position];
+                Learning const direct = DirectOf(recipe);
+                if (!direct.step || direct.skill > level.value || LearnOf(recipe).quest ||
+                    (recipe.product && KnownMaker(recipe.product)))
+                    continue;
+                if (Worthwhile const one = WorthOf(recipe, direct, level.value, made, spells); one.net > 0.0)
+                    open.push_back(one);
+            }
+        }
+        std::sort(open.begin(), open.end(), [](Worthwhile const& a, Worthwhile const& b)
+                  { return a.net != b.net ? a.net > b.net : a.recipe->spell < b.recipe->spell; });
+        for (Worthwhile const& one : open)
+        {
+            if (one.copper > left || spells.count(Recipes::CastSpell(one.recipe->spell)) ||
+                (one.recipe->product && products.count(one.recipe->product)) || (one.slots & filled) ||
+                groups.count(one.group) || (one.income && !sellers.insert(one.recipe->skill).second))
+                continue;
+            take(*one.recipe);
+            left -= one.copper;
+            NeedRecipe(path, Recipes::CastSpell(one.recipe->spell), NeedCause::Worth);
+        }
+    }
+
+    // What a recipe learned now brings over its materials, its fee and its parts' recipes not yet in `bought`; over
+    // what the best known recipe for its slots or its group brings already. A piece to wear has its parts by recipes
+    // the bot can learn too, which its claim then learns (Claims::useLearns); anything else only by those it has
+    [[nodiscard]] Worthwhile WorthOf(Recipes::Recipe const& recipe, Learning const& direct, std::uint32_t at,
+                                     std::vector<Worthwhile> const& made, std::set<std::uint32_t> const& bought) const
+    {
+        Worthwhile best;
+        double const use = UseWorth(recipe);
+        if (!(use > 0.0) && !(recipe.product && (Sell(recipe.product) > 0.0 || !_world.market.Empty())))
+            return best;
+        if (!ToolsInReach(recipe))
+            return best;
+        Worthwhile one{&recipe, 0.0, 0.0, false, SlotsOf(recipe), GroupOf(recipe)};
+        double already = 0.0;
+        for (Worthwhile const& other : made)
+            if ((one.slots & other.slots) || (one.group && one.group == other.group))
+                already = std::max(already, other.net);
+        auto const weigh = [&](Makers makers)
+        {
+            std::optional<CastCost> const cost = CastCostOf(recipe, at, makers);
+            if (!cost)
+                return;
+            one.copper = direct.fee;
+            for (Recipes::Recipe const* const part : cost->learns)
+                if (!bought.count(Recipes::CastSpell(part->spell)))
+                    one.copper += DirectOf(*part).fee;
+            double const fees = _world.worth == WorthWay::Gross ? 0.0 : one.copper * _rates.factor;
+            one.income = false;
+            one.net = use > 0.0 ? use - cost->value * UseCasts(recipe) - already - fees : 0.0;
+            if (!(one.net > 0.0) && makers == Makers::Known)
+            {
+                one.income = true;
+                one.net = IncomeOf(recipe, *cost) - fees;
+            }
+            if (one.net > best.net)
+                best = one;
+        };
+        weigh(Makers::Known);
+        if (UsedOnce(recipe))
+            weigh(Makers::Learnable);
+        return best;
+    }
+
+    // What the bot's known recipes for its slots of gear and its groups of consumables bring over their materials
+    [[nodiscard]] std::vector<Worthwhile> MadeAlready() const
+    {
+        std::vector<Worthwhile> made;
+        auto const add = [&](std::uint32_t item)
+        {
+            Recipes::Recipe const* const recipe = item ? KnownMaker(item) : nullptr;
+            std::optional<CastCost> const cost =
+                recipe ? CastCostOf(*recipe, SkillValue(recipe->skill), Makers::Known) : std::nullopt;
+            if (cost)
+                made.push_back({recipe, UseWorth(*recipe) - cost->value * UseCasts(*recipe), 0.0, false,
+                                SlotsOf(*recipe), GroupOf(*recipe)});
+        };
+        for (UseWant const& want : _uses)
+            if (want.slots)
+                add(want.item);
+        for (ConsumableWant const& want : _consumables)
+            if (want.group)
+                add(want.item);
+        return made;
     }
 
     // The bags hold all a quest asks for, none of it in the bank
@@ -1379,7 +1571,7 @@ public:
     void TakeClaims(Path& path, Claims const& claims) const
     {
         for (std::uint32_t const spell : claims.useLearns)
-            NeedRecipe(path, spell);
+            NeedRecipe(path, spell, NeedCause::Part);
         path.queue = claims.queue;
         std::vector<Material> materials;
         std::map<std::uint32_t, std::uint32_t> forQuest = claims.questHeld;
@@ -2361,7 +2553,8 @@ public:
                     path.queue.push_back({recipe.spell, 1, false, 0, true, MaterialsEach(cost, 1)});
                 else if (std::none_of(path.needs.begin(), path.needs.end(),
                                       [&recipe](Purchase const& need) { return need.spell == recipe.spell; }))
-                    path.needs.push_back({StepKind::Learn, recipe.spell, learning.fee, 0, skill, learning.quest});
+                    path.needs.push_back(
+                        {StepKind::Learn, recipe.spell, learning.fee, 0, skill, learning.quest, NeedCause::Worth});
             }
         }
     }
@@ -2409,6 +2602,8 @@ public:
         for (Recipes::Recipe const* found : asked)
             worth += std::max(AskedProceeds(*found) - inputsOf(*found), 0.0) * AskedCasts(*found);
         double const fee = learning.known ? 0.0 : learning.fee;
+        if (fee > static_cast<double>(_bot.money))
+            return "gold_short";
         return worth / unknown > cost + fee ? nullptr : "net";
     }
 
@@ -2711,6 +2906,49 @@ private:
         return worth;
     }
 
+    // The bot uses what a cast makes once: a piece of gear, an enchant on its own (WPC7c: not one a specialist's)
+    [[nodiscard]] static bool Uses(UseWant const& want, Recipes::Recipe const& recipe)
+    {
+        return !want.specialisation &&
+               ((want.item && want.item == recipe.product) || (want.spell && want.spell == recipe.spell));
+    }
+
+    [[nodiscard]] bool UsedOnce(Recipes::Recipe const& recipe) const
+    {
+        return std::any_of(_uses.begin(), _uses.end(), [&recipe](UseWant const& want) { return Uses(want, recipe); });
+    }
+
+    // The casts that make what UseWorth counts
+    [[nodiscard]] double UseCasts(Recipes::Recipe const& recipe) const
+    {
+        double units = 0.0;
+        for (ConsumableWant const& want : _consumables)
+            if (recipe.product && want.item == recipe.product && want.wantedStock > want.held)
+                units += want.wantedStock - want.held;
+        return std::ceil(units / std::max(UnitsPerCast(recipe), 1.0)) +
+               static_cast<double>(std::count_if(_uses.begin(), _uses.end(),
+                                                 [&recipe](UseWant const& want) { return Uses(want, recipe); }));
+    }
+
+    // The group of the consumable the recipe makes (ConsumableWant::group); 0: none
+    [[nodiscard]] std::uint32_t GroupOf(Recipes::Recipe const& recipe) const
+    {
+        for (ConsumableWant const& want : _consumables)
+            if (recipe.product && want.item == recipe.product && want.group)
+                return want.group;
+        return 0;
+    }
+
+    // Every tool the recipe asks for is held or has a source
+    [[nodiscard]] bool ToolsInReach(Recipes::Recipe const& recipe) const
+    {
+        Acquired const none;
+        return std::all_of(recipe.tools.begin(), recipe.tools.end(),
+                           [&](std::uint32_t tool) { return Holds(tool, 0, none) || SourceOf(tool, 0); }) &&
+               std::all_of(recipe.toolCategories.begin(), recipe.toolCategories.end(),
+                           [&](std::uint32_t category) { return Holds(0, category, none) || SourceOf(0, category); });
+    }
+
     // The slots of a piece the recipe makes for the bot itself (UseWant::slots); 0: none
     [[nodiscard]] std::uint32_t SlotsOf(Recipes::Recipe const& recipe) const
     {
@@ -2728,39 +2966,54 @@ private:
     {
         if (!recipe.product)
             return 0.0;
-        double sold = Sell(recipe.product) * UnitsPerCast(recipe, also);
-        bool const firstLot = !_world.market.Empty() && !_world.market.Typical(recipe.product).unitPrice;
-        if (!(sold > 0.0) && !firstLot)
+        if (!(Sell(recipe.product) > 0.0) && !FirstLot(recipe))
             return 0.0;
         std::optional<CastCost> const cost = CastCostOf(recipe, at);
-        if (!cost)
-            return 0.0;
-        if (firstLot)
-            sold = std::max(sold, SaleProceeds(recipe, cost->inputs, also));
-        return std::max(0.0, sold * _rates.factor - cost->value) * (WaitOf(recipe) ? 1.0 : INCOME_CASTS);
+        return cost ? IncomeOf(recipe, *cost, also) : 0.0;
+    }
+
+    [[nodiscard]] bool FirstLot(Recipes::Recipe const& recipe) const
+    {
+        return !_world.market.Empty() && !_world.market.Typical(recipe.product).unitPrice;
     }
 
     struct CastCost
     {
-        double value{0.0};   // value units: its materials and the cast
-        double inputs{0.0};  // its materials, copper at the neutral exchange (InputCopper)
+        double value{0.0};                             // value units: its materials and the cast
+        double inputs{0.0};                            // its materials, copper at the neutral exchange (InputCopper)
+        std::vector<Recipes::Recipe const*> learns{};  // the recipes to learn for them, their fees left out (WPC50)
     };
 
-    // One cast of a recipe with the skill at `at`, its parts by every recipe the bot can learn by then, their fees left
-    // out; none when a material has no source
-    [[nodiscard]] std::optional<CastCost> CastCostOf(Recipes::Recipe const& recipe, std::uint32_t at) const
+    // IncomeWorth at a cast's cost
+    [[nodiscard]] double IncomeOf(Recipes::Recipe const& recipe, CastCost const& cost, std::uint32_t also = 0) const
+    {
+        if (!recipe.product)
+            return 0.0;
+        double sold = Sell(recipe.product) * UnitsPerCast(recipe, also);
+        if (FirstLot(recipe))
+            sold = std::max(sold, SaleProceeds(recipe, cost.inputs, also));
+        return std::max(0.0, sold * _rates.factor - cost.value) * (WaitOf(recipe) ? 1.0 : INCOME_CASTS);
+    }
+
+    // One cast of a recipe with the skill at `at`, its parts by default by every recipe the bot can learn by then,
+    // their fees left out; none when a material has no source
+    [[nodiscard]] std::optional<CastCost> CastCostOf(Recipes::Recipe const& recipe, std::uint32_t at,
+                                                     Makers makers = Makers::Learnable) const
     {
         std::optional<Materials::Bot> scratch;
-        Materials::Pricer const pricer(_world.index, MaterialBotAt(recipe.skill, at, Makers::Learnable, scratch));
+        Materials::Pricer const pricer(_world.index, MaterialBotAt(recipe.skill, at, makers, scratch));
         CastCost cost{Materials::CastMinutes(static_cast<float>(recipe.castMs)) * _rates.minuteValue, 0.0};
+        Materials::Cost parts;
         for (Recipes::ItemCount const& reagent : recipe.reagents)
         {
             Materials::Cost const unit = pricer.UnitCost(reagent.item);
             if (unit.Blocked())
                 return std::nullopt;
             cost.value += unit.value * reagent.count;
-            cost.inputs += InputCopper(pricer, reagent.item) * reagent.count;
+            cost.inputs += InputCopper(unit, reagent.item) * reagent.count;
+            parts.Learns(unit.learns);
         }
+        cost.learns = std::move(parts.learns);
         return cost;
     }
 

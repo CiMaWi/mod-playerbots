@@ -651,10 +651,11 @@ void NoteWantedRecipes(Player* bot, SkillPath::Path const* before, SkillPath::Pa
         return;
     auto const row = [bot](SkillPath::Purchase const& purchase, Professions::Reason reason)
     {
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession,
-                           Professions::ChoiceWord(Professions::Choice::Recipe), Professions::ReasonWord(reason),
-                           static_cast<float>(purchase.copper), {{"spell", static_cast<float>(purchase.spell)}},
-                           purchase.item);
+        WorldLog::Decision(
+            bot, WorldLogFormat::DecisionKind::Profession, Professions::ChoiceWord(Professions::Choice::Recipe),
+            Professions::ReasonWord(reason), static_cast<float>(purchase.copper),
+            {{"spell", static_cast<float>(purchase.spell)}, {"cause", static_cast<float>(purchase.cause)}},
+            purchase.item);
     };
     for (SkillPath::Purchase const& purchase : SkillPathBridge::RecipesNotIn(path, before))
         row(purchase, Professions::Reason::Wanted);

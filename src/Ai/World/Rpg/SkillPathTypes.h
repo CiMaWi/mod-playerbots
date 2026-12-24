@@ -132,6 +132,14 @@ struct Stretch
     [[nodiscard]] bool Climbs() const { return to > from; }
 };
 
+// Why the path buys a recipe (WPC50; the number the row `recipe` `wanted` writes)
+enum class NeedCause : std::uint8_t
+{
+    Climb = 1,  // the chosen stretch casts it, or it is a rank or a tool
+    Part = 2,   // it makes a part: of what the climb casts, of a piece to wear, of the quest's hand-ins, or a tool
+    Worth = 3   // its products are worth it by themselves: the bot's own use or income
+};
+
 // A recipe or rank to buy: the chosen stretch's, or a research spell the asks pay for (EC63)
 struct Purchase
 {
@@ -141,6 +149,7 @@ struct Purchase
     std::uint32_t item{0};   // a recipe the path buys from a vendor (WR14b): its recipe item; 0: a trainer's, or none
     std::uint16_t skill{0};  // its profession
     std::uint32_t quest{0};  // WPC7b: the quest that teaches it, the copper its bill's; no trainer's or shop's need
+    NeedCause cause{NeedCause::Climb};
 };
 
 // A material the chosen stretch wants beyond what the bot holds for it
