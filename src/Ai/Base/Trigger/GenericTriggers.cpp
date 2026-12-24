@@ -34,7 +34,6 @@
 #include "PvpPlace.h"
 #include "QuestGroupBoard.h"
 #include "SharedDefines.h"
-#include "TacticHooks.h"
 #include "TargetValue.h"
 #include "TemporarySummon.h"
 #include "TestConstraints.h"

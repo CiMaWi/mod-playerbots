@@ -49,7 +49,6 @@ InterruptHit ReadInterruptHit(Player* bot, SpellInfo const* spellInfo, Unit* tar
         return hit;
 
     hit.CastKind = ArenaInterrupt::Classify(InterruptSpellFactsOf(bar.Info));
-    hit.SpellId = bar.Info->Id;
     hit.CastMs = bar.CastMs;
     hit.ElapsedMs = bar.ElapsedMs;
     return hit;

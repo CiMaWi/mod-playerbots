@@ -25,7 +25,7 @@ enum class ReactionType : uint8
 };
 
 // How hard the answer is to give: a common button, a rare one (defensive cooldowns, crowd-control breaks), an action
-// on the focus target (G4e) or on a new target (a unit other than the bot's target)
+// on a focus target (priced, but no action is at it now) or on a new target (a unit other than the bot's target)
 enum class ReactionEase : uint8
 {
     Common = 0,
@@ -59,7 +59,7 @@ enum class ReactionThinkDepth : uint8
 //   (0-100) more miss share; an event that outranks every pending one (interrupt, defensive, cc break, dispel,
 //   crowd control, target switch) keeps TopProtect (0-1) of both off.
 // Ease (Dexterity): the price of the answer's button: Common (interrupts, dispels, crowd control) < Rare
-//   (defensive cooldowns, cc breaks, strangulate, mass dispel) < Focus (an action on the focus target, G4e;
+//   (defensive cooldowns, cc breaks, strangulate, mass dispel) < Focus (no action is priced at it now;
 //   below FocusDexterity, 1-99, a new target's price) < NewTarget (a target switch, or an action on an enemy
 //   other than the bot's target). Each price is raised to 1 ms above the one before at both ends if needed, so
 //   the order holds at every Dexterity.
@@ -74,7 +74,7 @@ enum class ReactionThinkDepth : uint8
 //   cast would end too late for, once its reaction to the cast bar is over (draw and shortcut think cost, end
 //   to end from the bar's start) and its interrupt is ready; the kick follows in the same check. Once per enemy
 //   cast; after a stop the kick did not follow (its trigger or a higher action picked something else) none for
-//   30 s. An opt-in stand-in until G5b's judgement: it never weighs the own cast (a heal on a dying partner is
+//   30 s. An opt-in stand-in for a judged stop: it never weighs the own cast (a heal on a dying partner is
 //   stopped too). A kick that a bot busy with its own cast, the kick's cooldown or the GCD would land only
 //   within BusyMarginMs of the cast's end or after it is dropped, when being busy is what makes it late (one
 //   late from its reaction alone is tried). The trace's busy field: 1 stopped its own cast for the kick, 2
@@ -142,8 +142,8 @@ struct ReactionAnticipateParams  // Foresight
 // The busy bot (G0h3-b; the user's DT.11 addendum, 2026-10-30)
 struct ReactionReevalParams
 {
-    // Stop the bot's own cast for a kick of an important enemy cast (at least ImportantCastMs: a stand-in for G5b's
-    // judgement) when the own cast has MinOwnRemainingMs left and would end too late for the kick; once per enemy cast
+    // Stop the bot's own cast for a kick of an important enemy cast (at least ImportantCastMs: a stand-in for
+    // judging it) when the own cast has MinOwnRemainingMs left and would end too late for the kick; once per enemy cast
     bool Enable = false;
     uint32 ImportantCastMs = 1500;
     uint32 MinOwnRemainingMs = 300;

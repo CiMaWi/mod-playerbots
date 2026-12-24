@@ -22,7 +22,6 @@
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
-#include "TacticHooks.h"
 #include "Timer.h"
 
 namespace

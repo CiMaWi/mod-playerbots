@@ -31,7 +31,6 @@ struct InterruptHit
     InterruptUse Use = InterruptUse::None;
     bool Bar = false;
     ArenaInterrupt::Kind CastKind = ArenaInterrupt::Kind::Other;
-    uint32 SpellId = 0;
     uint32 CastMs = 0;
     uint32 ElapsedMs = 0;
 };

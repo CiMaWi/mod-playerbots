@@ -117,7 +117,6 @@ struct CcConfig;
 struct FakeConfig;
 struct FleeConfig;
 struct FocusConfig;
-struct InterruptConfig;
 struct ItemUseConfig;
 struct LadderConfig;
 struct LoneKeys;

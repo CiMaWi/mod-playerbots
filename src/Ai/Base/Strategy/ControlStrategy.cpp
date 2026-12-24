@@ -14,7 +14,6 @@
 #include <string_view>
 #include <vector>
 
-#include "AiFactory.h"
 #include "ArenaCc.h"
 #include "ArenaCcSpells.h"
 #include "BotTactics.h"
