@@ -1080,6 +1080,8 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     // the same, spotWord for this look's picks); Move, any, and the spot goes to the take; Walk and Stay take none
     // (StepToSpot). Targets seen but kept from are a find: a member waiting on the others' fight is not dry
     bool const seen = !candidates.empty();
+    if (seen)
+        Planner::NoteLiving(botAI, candidates);
     // Planner-3 PV7 (PV6 review): a living target of a need's quest starts that quest's empty round anew
     if (seen && botAI->planner.goals && !botAI->planner.goals->aside.rounds.empty())
         for (std::size_t need = 0; need < run.open.size(); ++need)

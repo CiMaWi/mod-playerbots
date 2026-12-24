@@ -532,6 +532,62 @@ void CheckNoLoop(Counts& counts, std::uint64_t start)
     }
     counts.Check(bad == 0, "no loop: 500 random books, every order fails on the spot");
 }
+
+// What the planner's wrapper asks (CN24b1): the credits found by reading each named quest's progress, the judged
+// danger at a node, the judged dangers that ended (each told once), whether a failure renewed one that still held
+void CheckReads(Counts& counts, std::uint64_t start)
+{
+    Failure danger;
+    danger.cause = Cause::Danger;
+    danger.subject = {SubjectKind::Node, 5};
+    danger.level = LEVEL;
+    danger.quests = {QUEST};
+    danger.fight = FIGHT;
+    danger.writtenMs = 7;
+    Failure other = danger;
+    other.subject.id = 6;
+    other.quests = {OTHER_QUEST};
+
+    Book book;
+    std::optional<std::uint32_t> progress = 3;
+    auto const read = [&](std::uint64_t nowMs)
+    {
+        ReadProgress(
+            book, [&](std::uint32_t quest) { return quest == QUEST ? progress : std::optional<std::uint32_t>(1); },
+            nowMs);
+    };
+    bool const first = !Add(book, danger, start).renewed;
+    Add(book, other, start);
+    read(start);
+    read(start + 1);
+    Entry const* const judged = JudgedAt(book, 5, LEVEL, start + 1);
+    counts.Check(first && judged && judged->writtenMs == 7 && !JudgedAt(book, 5, LEVEL + 1, start + 1) &&
+                     !JudgedAt(book, 9, LEVEL, start + 1) && TakeEnded(book, LEVEL, start + 1).empty(),
+                 "reads: a judged danger holds while no progress is made");
+    progress = std::nullopt;  // out of the log and back with less: no credit
+    read(start + 2);
+    progress = 2;
+    read(start + 3);
+    counts.Check(JudgedAt(book, 5, LEVEL, start + 3) != nullptr, "reads: a quest that left the log gives no credit");
+    progress = 3;
+    read(start + 4);
+    std::vector<Ended> const ended = TakeEnded(book, LEVEL, start + 4);
+    counts.Check(ended.size() == 1 && ended[0].entry.subject.id == 5 && std::string(ended[0].why) == "credit" &&
+                     !JudgedAt(book, 5, LEVEL, start + 4) && JudgedAt(book, 6, LEVEL, start + 4) &&
+                     TakeEnded(book, LEVEL, start + 4).empty(),
+                 "reads: a credit ends the danger of its own quest only, told once");
+    std::vector<Ended> const risen = TakeEnded(book, LEVEL + 1, start + 5);
+    counts.Check(risen.size() == 1 && risen[0].entry.subject.id == 6 && std::string(risen[0].why) == "level",
+                 "reads: a level-up ends a judged danger");
+    Book timed;
+    Add(timed, danger, start);
+    bool const renewed = Add(timed, danger, start + 5 * MINUTE).renewed;
+    std::uint64_t const until = timed.entries.front().untilMs;
+    bool const held = TakeEnded(timed, LEVEL, until - 1).empty();
+    std::vector<Ended> const late = TakeEnded(timed, LEVEL, until);
+    counts.Check(renewed && held && late.size() == 1 && std::string(late[0].why) == "expired",
+                 "reads: a failure during the pause renews it, its end is told as expired");
+}
 }  // namespace
 
 int main()
@@ -546,6 +602,7 @@ int main()
         CheckSpecials(counts, start);
         CheckEviction(counts, start);
         CheckNoLoop(counts, start);
+        CheckReads(counts, start);
     }
     std::printf("failure book selftest: %d passed, %d failed\n", counts.passed, counts.failed);
     return counts.failed ? 1 : 0;

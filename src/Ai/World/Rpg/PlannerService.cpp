@@ -478,8 +478,8 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     at.leaves = !bot->GetMap()->Instanceable();
     if ((goals.route.running && !goals.route.farOrder) || WorldLog::Active())
     {
-        LapseDanger(bot, goals, now);
-        at.memory = GoalApply::RememberedNodes(goals, LogNow(bot), now, BlockMs());
+        at.memory = NodesNow(bot, goals);
+        at.alone = !bot->GetGroup();
         at.open = NewRpgInternal::OrderNeedOpen(botAI, bot);
         at.inLog = [bot](uint32 quest) { return InLog(bot, quest); };
     }

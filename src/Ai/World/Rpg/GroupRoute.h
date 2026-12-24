@@ -208,6 +208,7 @@ inline std::vector<NodeCrowd> CrowdOf(std::unordered_map<std::uint32_t, std::uin
 
 // WS.35: a node any member's memory leaves out is left out; a node seen empty by several, as the latest saw it; WS16b
 // (WS.40): a node's danger entries of several members, the strongest (SortMemory)
+// CN.40: danger nobody judged (`lone`) does not bind a party, so it is not joined
 inline void JoinMemory(NodeMemory& joined, NodeMemory const& memory)
 {
     joined.dry.insert(joined.dry.end(), memory.dry.begin(), memory.dry.end());

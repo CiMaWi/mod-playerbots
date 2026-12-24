@@ -339,7 +339,8 @@ void NoteOrderCredits(PlayerbotAI* botAI, Player* bot, NewRpgInfo::DoQuest& data
         (run.arrivedAt ? run.placeCredits : run.wayCredits) += rise;
         run.lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
         // Groups-guilds WS16d-1 (WS.40): a credit at the place after a fight begun alone: a fight held there
-        if (run.arrivedAt && run.taken.strength && !bot->GetGroup() && Planner::NoteDangerHeld(botAI, run.taken))
+        if (run.arrivedAt &&
+            Planner::NoteCreditAt(botAI, run.order.node, bot->GetGroup() ? Planner::DangerNode{} : run.taken))
             run.left = {};  // WS16d-3: a fight left there after it writes the entry anew
     }
     // A quest taken on the order (questing WQ31, WQ18b): the place gave something, so the dry clock restarts; its

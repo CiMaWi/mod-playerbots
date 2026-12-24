@@ -178,7 +178,11 @@ void AnswerPersonInvite(Player* bot, PersonInvites::Note const& note, Goals::Ran
                         GoalApply::BotGoals const* goals);
 uint32 BlockMs();
 void LogDanger(Player* bot, std::string_view choice, std::string_view reason, DangerNode const& entry);
-void LapseDanger(Player* bot, GoalApply::BotGoals& goals, uint32 now);
+std::uint64_t GameMs();
+void SettleFailures(Player* bot, GoalApply::BotGoals& goals);
+NodeMemory NodesNow(Player* bot, GoalApply::BotGoals& goals);
+GoalApply::FailedAt FailedNow(Player* bot);
+void TravelsEnd(PlayerbotAI* botAI, QuestOrder const& order, GoalApply::FailedAt& at);
 Place PlaceOf(Player* bot);
 uint32 BagSlots(Player* bot);
 bool InScopeNow(PlayerbotAI* botAI);

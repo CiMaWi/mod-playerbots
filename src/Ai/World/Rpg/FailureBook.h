@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <iterator>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "EliteQuestRules.h"
@@ -157,7 +158,8 @@ struct Failure
     bool heldUnhurt{false};             // Danger: the unhurt bot holds the judged fight; nothing is written (WS.83)
     // The end somebody else knows: the respawn, or for NotReached the end of travel's own entry for the place
     std::optional<std::uint64_t> endsMs;
-    std::uint64_t price{0};  // ErrandFailed: the price the purse did not reach; 0: gold was not the reason
+    std::uint64_t price{0};      // ErrandFailed: the price the purse did not reach; 0: gold was not the reason
+    std::uint32_t writtenMs{0};  // getMSTime() now, to compare with a held plan's snapshot
 };
 
 struct Entry
@@ -173,11 +175,15 @@ struct Entry
     std::uint64_t pauseMs{0};   // as written: an early end does not shorten the memory of the repeats
     std::uint32_t repeats{0};   // failures in a row before this one
     bool travelDecides{false};  // the end is travel's: a credit does not end it, travel would still refuse the walk
+    std::uint32_t writtenMs{0};
+    bool told{false};  // Danger: its end was given out (TakeEnded)
 };
 
 struct Book
 {
     std::vector<Entry> entries;  // oldest first
+    // The progress last read of each quest an entry names (ReadProgress)
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> progress;
 };
 
 enum class Phase : std::uint8_t
@@ -201,6 +207,7 @@ inline Phase PhaseOf(Entry const& entry, std::uint8_t level, std::uint64_t nowMs
 struct Added
 {
     bool written{false};  // false: nothing to write
+    bool renewed{false};  // an entry of the same count still held
     std::uint64_t untilMs{0};
     std::uint32_t repeats{0};
     bool giveUp{false};            // the third in a row of a cause that counts them
@@ -275,6 +282,7 @@ inline Added Add(Book& book, Failure failure, std::uint64_t nowMs)
         holds = holds || phase == Phase::Live;
         added.repeats = std::max(added.repeats, entry.repeats);
     }
+    added.renewed = holds;
     if (known && (!holds || row.pause == Pause::InRow))
         ++added.repeats;
     std::erase_if(book.entries, [&failure](Entry const& entry)
@@ -289,6 +297,7 @@ inline Added Add(Book& book, Failure failure, std::uint64_t nowMs)
     entry.level = failure.level;
     entry.fight = failure.fight;
     entry.price = failure.price;
+    entry.writtenMs = failure.writtenMs;
     entry.sinceMs = nowMs;
     entry.untilMs = Detail::EndOf(failure, added.repeats, nowMs);
     entry.pauseMs = entry.untilMs - nowMs;
@@ -395,6 +404,69 @@ inline void OrderedTo(Book& book, std::uint64_t giver, std::uint64_t nowMs)
     for (Entry& entry : book.entries)
         if (entry.subject == Subject{SubjectKind::Giver, giver} && Ends(ORDER, entry.cause))
             Detail::End(entry, nowMs);
+}
+
+// Finds the credits: each quest an entry names whose progress rose since the last read gets one. `progressOf(quest)`:
+// nothing for a quest that is not in the log. Call it before a failure is written and after, so the new entry's quests
+// start from their progress of now
+template <typename ProgressOf>
+void ReadProgress(Book& book, ProgressOf const& progressOf, std::uint64_t nowMs)
+{
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> const before = std::exchange(book.progress, {});
+    auto const at = [](auto& list, std::uint32_t quest)
+    { return std::find_if(list.begin(), list.end(), [quest](auto const& one) { return one.first == quest; }); };
+    std::vector<std::uint32_t> risen;
+    auto const read = [&](std::uint32_t quest)
+    {
+        if (at(book.progress, quest) != book.progress.end())
+            return;
+        std::optional<std::uint32_t> const now = progressOf(quest);
+        if (!now)
+            return;
+        book.progress.push_back({quest, *now});
+        if (auto const last = at(before, quest); last != before.end() && *now > last->second)
+            risen.push_back(quest);
+    };
+    for (Entry const& entry : book.entries)
+    {
+        for (std::uint32_t const quest : entry.quests)
+            read(quest);
+        if (entry.subject.kind == SubjectKind::Quest)
+            read(static_cast<std::uint32_t>(entry.subject.id));
+    }
+    for (std::uint32_t const quest : risen)
+        Credit(book, quest, nowMs);
+}
+
+// The judged danger that holds at the node now, whoever asks; none: null. The pointer holds until the book changes
+inline Entry const* JudgedAt(Book const& book, std::uint32_t node, std::uint8_t level, std::uint64_t nowMs)
+{
+    for (Entry const& entry : book.entries)
+        if (entry.cause == Cause::Danger && entry.subject == Subject{SubjectKind::Node, node} &&
+            PhaseOf(entry, level, nowMs) == Phase::Live)
+            return &entry;
+    return nullptr;
+}
+
+struct Ended
+{
+    Entry entry;
+    char const* why;  // level, credit, expired
+};
+
+// The judged dangers that ended since the last call, each once
+inline std::vector<Ended> TakeEnded(Book& book, std::uint8_t level, std::uint64_t nowMs)
+{
+    std::vector<Ended> ended;
+    for (Entry& entry : book.entries)
+    {
+        if (entry.cause != Cause::Danger || entry.told || PhaseOf(entry, level, nowMs) == Phase::Live)
+            continue;
+        entry.told = true;
+        bool const early = entry.untilMs < entry.sinceMs + entry.pauseMs;
+        ended.push_back({entry, level > entry.level ? "level" : early ? "credit" : "expired"});
+    }
+    return ended;
 }
 
 // The bot is at `level`: a higher level than an entry's ends it (CN.24), repeats too

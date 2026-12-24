@@ -4,8 +4,9 @@
  * or (at your option) any later version.
  */
 
-// Consolidation-4 CN24a2: the old failure lists (GoalInterface.h, QuestAside.h, QuestAway.h: the real code) and the
-// book (FailureBook.h) get the same random events and the same questions after each one.
+// Consolidation-4 CN24a2: the old failure lists (GoalInterface.h, QuestAside.h, QuestAway.h: the real code; the lists
+// of nodes, which CN24b1 took out of it, a copy: OldNodes) and the book (FailureBook.h) get the same random events and
+// the same questions after each one.
 //
 // The invariant (PLAN 3.2). From any state of the book, a bot whose every order ends at once on the spot runs out of
 // offers after at most as many ends as it has offers, orders without a node included. It covers up to MAX_ENTRIES
@@ -204,9 +205,83 @@ std::uint64_t KeyOf(std::uint32_t goal) { return (static_cast<std::uint64_t>(GA:
 
 // ---- The old lists ----
 
+// The lists of nodes as GoalInterface.h had them until CN24b1: a failed order's node was a block among the goals' (one
+// list, one log), its cause here in bits 32 to 39 of the key; a judged danger had its own list of 8
+struct OldNodes
+{
+    static constexpr std::uint64_t NODE_BLOCK = GA::ORDER_KEY | 1ULL << 62;
+    static constexpr std::size_t MAX_DANGER = 8;
+
+    struct DangerSeen
+    {
+        Planner::DangerNode entry;
+        std::uint32_t sinceMs{0};
+    };
+    std::vector<DangerSeen> danger;
+
+    static bool IsNode(std::uint64_t key, std::uint32_t node)
+    {
+        return (key & NODE_BLOCK) == NODE_BLOCK && static_cast<std::uint32_t>(key) == node;
+    }
+
+    void NoteDanger(Planner::DangerNode const& entry, std::uint32_t nowMs)
+    {
+        std::erase_if(danger, [&entry](DangerSeen const& seen) { return seen.entry.node == entry.node; });
+        if (danger.size() >= MAX_DANGER)
+            danger.erase(danger.begin());
+        danger.push_back({entry, nowMs});
+    }
+
+    void ClearHeld(Planner::DangerNode const& taken)
+    {
+        std::erase_if(danger,
+                      [&taken](DangerSeen const& seen)
+                      {
+                          return seen.entry.node == taken.node && taken.strength &&
+                                 EliteQuest::StrengthAt(taken.strength, taken.level, seen.entry.level) >=
+                                     seen.entry.strength;
+                      });
+    }
+
+    void Lapse(std::uint8_t level, std::uint32_t nowMs)
+    {
+        std::erase_if(
+            danger, [&](DangerSeen const& seen) { return seen.entry.level < level || nowMs - seen.sinceMs >= BLOCK; });
+    }
+
+    void Remember(GA::BotGoals& goals, std::uint32_t node, GA::OrderFail cause, std::uint64_t log, std::uint32_t nowMs)
+    {
+        if (cause == GA::OrderFail::Danger && std::any_of(danger.begin(), danger.end(), [node](DangerSeen const& seen)
+                                                          { return seen.entry.node == node; }))
+            return;
+        if (goals.stalled && goals.stalled->log == log)
+            std::erase_if(goals.stalled->blocks, [node](GA::Block const& block) { return IsNode(block.key, node); });
+        GA::BlockKey(goals, NODE_BLOCK | static_cast<std::uint64_t>(cause) << 32 | node, log, nowMs, BLOCK);
+    }
+
+    Planner::NodeMemory Read(GA::BotGoals const& goals, std::uint64_t log, std::uint32_t nowMs) const
+    {
+        Planner::NodeMemory memory;
+        for (DangerSeen const& seen : danger)
+            memory.danger.push_back(seen.entry);
+        if (goals.stalled && goals.stalled->log == log)
+            for (GA::Block const& block : goals.stalled->blocks)
+                if ((block.key & NODE_BLOCK) == NODE_BLOCK && GA::BlockHolds(block, nowMs, BLOCK))
+                    ((block.key >> 32 & 0xFF) == static_cast<std::uint64_t>(GA::OrderFail::Dry) ? memory.dry
+                                                                                                : memory.shut)
+                        .push_back(static_cast<std::uint32_t>(block.key));
+        std::sort(memory.dry.begin(), memory.dry.end());
+        std::sort(memory.shut.begin(), memory.shut.end());
+        std::sort(memory.danger.begin(), memory.danger.end(),
+                  [](Planner::DangerNode const& a, Planner::DangerNode const& b) { return a.node < b.node; });
+        return memory;
+    }
+};
+
 struct OldSide
 {
     GA::BotGoals goals;
+    OldNodes nodes;
 
     static GA::Active ErrandGoal(std::uint32_t index)
     {
@@ -275,13 +350,14 @@ struct OldSide
                 GA::NoteRefused(goals, ErrandGoal(event.index), now.level, ms);
                 break;
             case EventKind::Credit:
-                GA::ClearHeld(goals, {event.node, event.fight.strength, event.fight.level});
+                nodes.ClearHeld({event.node, event.fight.strength, event.fight.level});
                 break;
             case EventKind::SeenAlive:
                 QA::NoteAlive(goals.aside, event.quest);
                 break;
             case EventKind::Reset:
                 goals = {};
+                nodes = {};
                 break;
             default:
                 break;
@@ -292,7 +368,7 @@ struct OldSide
     // What the planner does before it reads its memory (PlannerFill.cpp)
     void Settle(Now const& now)
     {
-        GA::LapseDanger(goals, now.level, now.Ms32(), BLOCK);
+        nodes.Lapse(now.level, now.Ms32());
         auto const progress = [&now](std::uint32_t quest) -> std::optional<std::uint32_t>
         { return quest == now.goneQuest ? std::nullopt : std::optional(now.progress[quest]); };
         _heldQuests = QA::Returns(goals.aside, now.level, progress, now.ms);
@@ -301,7 +377,7 @@ struct OldSide
             goals.away, now.ms, [&now](std::uint32_t quest) { return quest != now.goneQuest; });
         _heldQuests.insert(_heldQuests.end(), dead.begin(), dead.end());
         _heldQuests.insert(_heldQuests.end(), away.begin(), away.end());
-        _memory = GA::RememberedNodes(goals, now.log, now.Ms32(), BLOCK);
+        _memory = nodes.Read(goals, now.log, now.Ms32());
     }
 
     bool Refuses(Question const& question, Now const& now, Strengths const& strengths) const
@@ -364,20 +440,18 @@ private:
                                                                           : Planner::QuestOrderEnd::Time;
         bool const reached = event.cause != Cause::NotReached;
         GA::BotSpot const at{1, event.secondSpot ? 100.0f : 0.0f, 0.0f};
-        Planner::QuestOrder order;
-        order.node = event.node;
+        GA::OrderFail const cause = GA::FailOfEnd(end, reached);
         GA::NoteRouteStart(goals, at, now.log);
-        goals.route.running = order;
         if (event.fight.strength && !event.heldUnhurt)
-            GA::NoteDanger(goals, {event.node, event.fight.strength, event.fight.level}, now.Ms32());
-        GA::SpotEnd const spot =
-            GA::SpotEndOf(goals, GA::FailOfEnd(end, reached), event.refusedHere, at, now.log, now.ms);
+            nodes.NoteDanger({event.node, event.fight.strength, event.fight.level}, now.Ms32());
+        GA::SpotEnd const spot = GA::SpotEndOf(goals, cause, event.refusedHere, at, now.log, now.ms);
         event.sameDanger = spot == GA::SpotEnd::SameDanger;
         if (event.sameDanger)
             for (std::uint32_t const quest : event.quests)
                 QA::NoteDangerEnd(goals.aside, quest, now.level, now.progress[quest], now.ms);
         bool const judged = event.fight.strength != 0;
-        GA::EndRouteOrder(goals, order, end, now.log, now.Ms32(), BLOCK, reached, GA::RemembersNode(spot, judged));
+        if (GA::RemembersNode(spot, judged))
+            nodes.Remember(goals, event.node, cause, now.log, now.Ms32());
     }
 };
 

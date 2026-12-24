@@ -1131,9 +1131,8 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
     // planner-4 PW1: the job offers the stone home
     inputs.situation.bound = GoalApply::AtBound(goals, NoOptionBoundOf(botAI->testConstraints));
     // The nodes the bot's failed orders keep it from (questing-3 QT25): its route leaves them out by their cause; and
-    // its danger entries (groups-guilds WS16d-1), those a level-up or the block time cleared gone first
-    LapseDanger(bot, goals, now);
-    inputs.situation.remembered = GoalApply::RememberedNodes(goals, LogNow(bot), now, BlockMs());
+    // its danger entries (groups-guilds WS16d-1)
+    inputs.situation.remembered = NodesNow(bot, goals);
     // World PvP WP68: the quest route's nodes there give nothing (GoalBuilder::InLeftArea for every other option)
     WorldPvp::ShutAreaNodes(inputs.snapshot.leftAreas, inputs.situation.remembered.shut);
     // Questing-4 QU36: the quests set aside, less those a level, a credit or the log's change brought back

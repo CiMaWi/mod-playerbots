@@ -3073,7 +3073,7 @@ void SeenEmptyNeighbours()
 
     auto const first = [&f](GoalApply::BotGoals const& goals)
     {
-        NodeMemory const memory = GoalApply::RememberedNodes(goals, {}, HELD_MS, 600000);
+        NodeMemory const memory = GoalApply::RememberedNodes(goals, 0, HELD_MS, HELD_MS);
         NodeRoute::Ask ask = f.ask;
         ask.emptiedNodes = memory.emptied;
         NodeRoute::Plan const plan = RouteOf(f.world, f.index, f.needs, ask);

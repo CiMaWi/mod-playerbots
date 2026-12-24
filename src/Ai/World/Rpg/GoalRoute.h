@@ -388,6 +388,7 @@ inline void ListNeeds(Listing& listing, QuestIndex const& index, Snapshot const&
 // What the route's ask points into, its caller's for the build
 struct AskParts
 {
+    std::vector<std::uint32_t> dry;
     std::vector<NodeCrowd> crowd;
     NodeRoute::FarPick farPick;
     NodeRoute::Draw draw;
@@ -409,7 +410,8 @@ inline NodeRoute::Ask AskOf(Snapshot const& bot, RouteContext const& context, Go
     ask.runSpeed = NodeSearchSpeed(bot.route);
     ask.groupSize = bot.groupSize;
     ask.givenUp = listing.notWorked;
-    ask.dryNodes = listing.remembered.dry;
+    parts.dry = bot.groupSize ? listing.remembered.dry : DryAlone(listing.remembered);
+    ask.dryNodes = parts.dry;
     ask.shutNodes = listing.remembered.shut;
     ask.emptiedNodes = listing.remembered.emptied;
     // Groups-guilds WS16b (WS.40): the danger entries against the bot alone, a party of one (ListingOf)

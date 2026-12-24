@@ -248,12 +248,12 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
 // The status core, right before OnStatusEnd, when the executor ended an order by its own end (questing WQ18b,
 // QuestFieldExec::OwnEnd): the route's running order ends (GoalApply::EndRouteOrder), so its next start gives the
 // next order. `reached`: the bot had arrived at the order's place. An end that says the order failed (dry, danger;
-// time before the arrival: GoalApply::FailOfEnd) remembers the order's node with that cause for the block time, with
+// time before the arrival: GoalApply::FailOfEnd) puts the order's node into the book of failures with that cause, with
 // one GoalStalled row. The third end in a row within 10 yd of where the first began and without progress (WQ42,
 // GoalApply::EndInPlace) fails the route's goal and blocks its key, with a second row (abandoned/in_place). Nothing
-// for a bot the planner does not own or for an order that is not its route's. O(1). Groups-guilds WS16d-1 (WS.40): a
-// danger end at a node with a danger entry (NoteDangerJudged) does not shut the node (GoalApply::RememberOrder); WS20e
-// (WS.83): nor one after a judgement at the order's place (`judged`, QuestOrderRun::judged: GoalApply::RemembersNode)
+// for a bot the planner does not own or for an order that is not its route's. O(1). Groups-guilds WS20e (WS.83): a
+// danger end after a judgement at the order's place writes nothing here (`judged`, QuestOrderRun::judged:
+// GoalApply::RemembersNode); the judgement wrote its own entry (NoteDangerJudged)
 void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, bool reached, bool judged);
 // The same door, when an order's status ended by anything else (part 3). A failure of its walk or work
 // (GoalApply::FailsOrder: stuck, abandoned, timed out, danger; `note`: the end's word, a literal) ends the route's
@@ -274,10 +274,21 @@ void OnServiceEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool visited);
 // WS20e2: `own` is the strength of the side the entry was judged against (the bot unhurt, EliteQuest::Party::Ours,
 // thousandths), the row's alternative `own`
 void NoteDangerJudged(PlayerbotAI* botAI, QuestOrder const& order, DangerNode const& left, std::uint32_t own);
-// Groups-guilds WS16d-1 (WS.40): a credit at the place of an order whose strongest fight begun alone was `taken`
-// (QuestOrderRun::taken; the bot in no group): the node's danger entry is cleared when that fight was at least as
-// strong (GoalApply::ClearHeld; `quest_field danger_clear held`). The bot's map thread, O(1). True: cleared
-bool NoteDangerHeld(PlayerbotAI* botAI, DangerNode const& taken);
+// A credit at an order's node, the strongest fight begun alone there `taken` (QuestOrderRun::taken; in a group none):
+// what failed at the node is forgotten, a judged danger only by a fight as strong (GoalApply::NoteNodeSuccess, WS.40;
+// `quest_field danger_clear held`) or as the credit of a quest it is about (`credit`). The bot's map thread. True: a
+// judged danger held there and no longer does
+bool NoteCreditAt(PlayerbotAI* botAI, std::uint32_t node, DangerNode const& taken);
+namespace QuestFieldExec
+{
+struct Candidate;
+}
+// The judged danger that holds at the node for the bot, none: no such entry
+std::optional<DangerNode> DangerNow(PlayerbotAI* botAI, std::uint32_t node);
+// CN.24: living targets a look saw end the dry entries of the nodes they stand at. The bot's map thread
+void NoteLiving(PlayerbotAI* botAI, std::vector<QuestFieldExec::Candidate> const& seen);
+// A test's `playerbots route forget`: the book of failures and travel's record start empty
+void ForgetFailures(PlayerbotAI* botAI);
 // Questing-4 QU35: progress the bot's log does not show (an order's arrival) starts the stall net's window anew
 void NoteProgress(PlayerbotAI* botAI);
 // A test's memory (`playerbots route remember`, questing-3 QT25b): the bot remembers the travel-graph node as a
