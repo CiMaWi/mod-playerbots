@@ -43,7 +43,11 @@ void Evidence()
             Note(player, HabitAt(i), rare);
         Check(TendencyOf(&player, HabitAt(i), 0) == Tendency::AsAnybody, name + ": four moments say nothing");
         Note(player, HabitAt(i), rare);
-        Check(TendencyOf(&player, HabitAt(i), 0) == (rare ? Tendency::Often : Tendency::Seldom), name + ": five do");
+        // what half of them do needs two more: five alike are no rarity then
+        for (std::uint32_t n = 0; USUAL_PCT[i] == 50 && n < 2; ++n)
+            Note(player, HabitAt(i), rare);
+        Check(TendencyOf(&player, HabitAt(i), 0) == (rare ? Tendency::Often : Tendency::Seldom),
+              name + ": five or seven do");
 
         // It gives the habit up, and is believed within the moments of two halvings
         Tendency const told = rare ? Tendency::Often : Tendency::Seldom;
@@ -77,6 +81,12 @@ void Usual()
         Check(wrong * 100 < asked * 5, "usual: habit " + std::to_string(i) + " is misread in " +
                                            std::to_string(wrong * 100.0 / asked) + " % of the asks");
     }
+    // VM17 live: five of five where every second one does it was told of ordinary players
+    Player even;
+    for (std::uint32_t n = 0; n < 5; ++n)
+        Note(even, Habit::HoldsDefence, true);
+    Check(TendencyOf(&even, Habit::HoldsDefence, 4) == Tendency::AsAnybody,
+          "usual: five of five at even odds say nothing");
 }
 
 // A player that plays as its class does is rarely called otherwise, whatever the class
@@ -94,7 +104,7 @@ void UsualByClass()
                     Note(player, HabitAt(i), random() % 100 < UsualPct(classId, HabitAt(i)));
                 wrong += TendencyOf(&player, HabitAt(i), classId) != Tendency::AsAnybody;
             }
-            Check(wrong * 100 < 4000 * 9, "class " + std::to_string(classId) + ", habit " + std::to_string(i) +
+            Check(wrong * 100 < 4000 * 5, "class " + std::to_string(classId) + ", habit " + std::to_string(i) +
                                               ": misread in " + std::to_string(wrong / 40.0) + " %");
         }
 }
