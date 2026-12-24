@@ -7032,8 +7032,8 @@ void CheckQuestHandIns()
             falls = falls && kept == SECOND_QUEST;
     }
     std::cout << "kept quest (WPC7e): " << near << " worths just above the kept one's, " << clear << " clearly\n";
-    Check(near && stays, "hand-ins (i): the kept quest stays while the other is worth less than a quarter more");
-    Check(clear && falls, "hand-ins (i): it falls to one worth a quarter more");
+    Check(near && stays, "hand-ins (ED11b): the kept quest stays while the other is worth less than a quarter more");
+    Check(clear && falls, "hand-ins (ED11b): it falls to one worth a quarter more");
 }
 
 // WPC43, by hand: a smith at 50 of 75 with two quests that teach the smiths' specialisations. The armour smith's asks
@@ -7277,6 +7277,38 @@ void CheckSpecialisations()
               std::count_if(purchases.begin(), purchases.end(), [](UpkeepNeeds::PathPurchase const& purchase)
                             { return purchase.spell == R_BRACERS && purchase.copper == 250; }) == 1,
           "specialisations (g): the recipe the bill starts with is bought from its trainer");
+    // ED11b: what the bags hold for the bracers is claimed before their recipe is learned
+    auto const wantsBars = [](Path const& path)
+    { return std::any_of(path.wants.begin(), path.wants.end(), [](Want const& want) { return want.item == BAR; }); };
+    PathBot holder = learner;
+    holder.held = {{BAR, 9}};
+    Path const before = pathOf(holder);
+    Check(before.quest.id == FIRST_QUEST && HandInUnits(before, BAR) == 8 && !wantsBars(before) &&
+              MaterialOf(before, BAR) && MaterialOf(before, BAR)->used >= 8,
+          "hand-ins (ED11b): the held bars of a recipe still to learn are kept, none is wanted");
+    PathBot few = holder;
+    few.held = {{BAR, 3}};
+    Check(HandInUnits(pathOf(few), BAR) == 3 && !wantsBars(pathOf(few)),
+          "hand-ins (ED11b): so are the few it has, the rest is not wanted yet");
+    PathBot after = holder;
+    after.quests.rewarded = {FIRST_QUEST};
+    Path const freed = pathOf(after);
+    Check(!freed.quest.id && !HandInUnits(freed, BAR) && freed.quest.claimed.empty(),
+          "hand-ins (ED11b): and freed when the quest leaves the plan");
+    {
+        // the bars nobody sells, made of thread by a recipe to learn too
+        World const sold = world;
+        std::erase_if(world.vendors, [](VendorRow const& row) { return row.item == BAR; });
+        Recipe bars = MakeRecipe(SMITH, R_HELM, BAR, {{THREAD, 3}}, 55, 62, 2000);
+        Trainer(bars, 45, 250);
+        world.recipes.push_back(bars);
+        PathBot threads = learner;
+        threads.held = {{BAR, 2}, {THREAD, 30}};
+        Path const deep = pathOf(threads);
+        Check(deep.quest.id == FIRST_QUEST && HandInUnits(deep, BAR) == 2 && HandInUnits(deep, THREAD) == 18,
+              "hand-ins (ED11b): the two bars held, and the thread for the six that are made");
+        world = sold;
+    }
     world.recipes.push_back(MakeRecipe(SMITH, R_HELM, HELM, {{THREAD, 1}}, 55, 62, 2000));
     learner.knownRecipes = {R_HELM};
     learner.skills = {{SMITH, 44, 75}};

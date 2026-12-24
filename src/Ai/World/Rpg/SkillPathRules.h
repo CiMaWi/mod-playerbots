@@ -2123,8 +2123,8 @@ public:
         };
         // WPC7e: the chosen quest's hand-ins, the first claim: every held unit its bill asks for, then what is lacking
         // made from the bags, and the rest wanted: the materials the bags lack where a recipe the bot knows is the
-        // cheapest way, else the hand-in itself. One whose recipe the bot still has to learn is not wanted yet, nor one
-        // without a source
+        // cheapest way, else the hand-in itself. One whose recipe the bot still has to learn is not wanted yet, but the
+        // held materials for it are claimed (economy ED11b). One without a source is not wanted either
         auto const handIns = [&]()
         {
             if (!path.quest.id)
@@ -2132,6 +2132,27 @@ public:
             QuestBill::Bill const& bill = BillOf(path.quest.id, path.quest.skill);
             for (Recipes::ItemCount const& ask : bill.asks)
                 takeItem(ask.item, std::min(have(ask.item), ask.count));
+            // The held materials of a recipe's casts, and of those the bill learns for what these lack
+            std::function<void(Recipes::Recipe const&, std::uint32_t, std::uint32_t)> keep;
+            keep = [&](Recipes::Recipe const& recipe, std::uint32_t units, std::uint32_t depth)
+            {
+                std::uint32_t const each = std::max<std::uint32_t>(recipe.productCount, 1);
+                for (Recipes::ItemCount const& reagent : recipe.reagents)
+                {
+                    std::uint32_t const asked = (units + each - 1) / each * reagent.count;
+                    std::uint32_t const held = std::min(have(reagent.item), asked);
+                    takeItem(reagent.item, held);
+                    if (asked == held || !depth)
+                        continue;
+                    for (std::uint32_t const spell : bill.recipes)
+                        if (Recipes::Recipe const* const part = _world.index.RecipeOf(spell);
+                            part && part->product == reagent.item)
+                        {
+                            keep(*part, asked - held, depth - 1);
+                            break;
+                        }
+                }
+            };
             std::uint64_t units = 0;
             std::uint64_t makes = 0;
             for (QuestBill::Lack const& lack : bill.lacks)
@@ -2140,8 +2161,14 @@ public:
                 std::uint32_t const missing = lack.units - cast;
                 units += lack.units;
                 makes += cast;
-                if (!missing || lack.recipe)
+                if (!missing)
                     continue;
+                if (lack.recipe)
+                {
+                    if (Recipes::Recipe const* const recipe = _world.index.RecipeOf(lack.recipe))
+                        keep(*recipe, missing, QuestBill::MADE_DEPTH);
+                    continue;
+                }
                 Materials::Cost const unit = _billPricer->UnitCost(lack.item);
                 if (unit.Blocked())
                     continue;  // only the quest's executor gets it: nothing would end the want
