@@ -413,6 +413,12 @@ std::optional<StatusEnd::TripEnd> RpgStatus::TakeTripEnd(PlayerbotAI* botAI)
     return RpgStatusCore::Hold(botAI->GetTravel()).TakeEnd(static_cast<uint32>(botAI->rpgInfo.GetStatus()));
 }
 
+bool RpgStatus::TakeTripBlocked(PlayerbotAI* botAI)
+{
+    uint32 const status = static_cast<uint32>(botAI->rpgInfo.GetStatus());
+    return RpgStatusCore::Hold(botAI->GetTravel()).TakeEnd(status, "way_blocked").has_value();
+}
+
 std::optional<StatusEnd::TripEnd> RpgStatus::TakeFollowTripEnd(PlayerbotAI* botAI)
 {
     return RpgStatusCore::Hold(botAI->GetTravel()).TakeEnd(FOLLOW_HOLDER);

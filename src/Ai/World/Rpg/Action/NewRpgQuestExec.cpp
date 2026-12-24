@@ -660,11 +660,15 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     // target never reaches the engage while the danger lasts; ASL1). AwarenessRules::DangerEndsOrder is the rule
     if (!bot->IsInCombat())
     {
-        // Awareness AS18c (AS.33, AS.55): the walk found no way round a creature (Steering::TakeBlocked): with no trip
-        // under it the order ends `danger`, awareness's `way_blocked` (a trip takes it as a stretch it gave up)
-        bool const blocked = !botAI->GetTravel().Trip() && Steering::TakeBlocked(botAI);
-        // AS.65: a walk to a held target passes that target over and the next look picks another; the order ends only
-        // at the third in one order (AwarenessRules::PassesBlocked) or on a walk to its place
+        // Awareness AS18c (AS.33, AS.55, AV.41): the walk found no way round a creature: with no trip under it
+        // (Steering::TakeBlocked), or as the end of the order's trip, which replanned by itself first
+        // (RpgStatus::TakeTripBlocked); the order ends `danger`, awareness's `way_blocked`
+        std::vector<BlockedWay::Spot> shut;
+        bool const blocked = !botAI->GetTravel().Trip() &&
+                             (Steering::TakeBlocked(botAI, nullptr, &shut) || RpgStatus::TakeTripBlocked(botAI));
+        // AS.65, AV.27: a walk to a held target or to a field spot passes it over and another is picked; the order ends
+        // only at the third in one order (AwarenessRules::PassesBlocked), with no spot left, or on a walk to another
+        // place of its own
         if (blocked)
         {
             if (blockedOrderAt != run.startedAt)
@@ -672,11 +676,28 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
                 blockedOrderAt = run.startedAt;
                 blockedPasses = 0;
             }
-            bool const toTarget = data.walkToTarget && !data.targetGuid.IsEmpty();
-            if (AwarenessRules::PassesBlocked(toTarget, blockedPasses))
+            botAI->GetTravel().NoteBlocked(shut);
+            // a held target's every walk is to it, the one its attack ordered too
+            bool const toTarget = !data.targetGuid.IsEmpty();
+            WorldPosition const aim =
+                run.waitSpot ? WorldPosition(run.order.mapId, run.waitX, run.waitY, run.waitZ) : data.pos;
+            float const pointYards =
+                Planner::QuestFieldExec::OrderYards(run.order.mapId == bot->GetMapId(), bot->GetDistance(data.pos));
+            // the node's point too: the trip to it may still have run when the spot was drawn
+            bool const toSpot = !toTarget && (data.walkDest == aim || data.walkDest == data.pos) &&
+                                Planner::QuestFieldExec::PassesSpot(run, NewRpgInternal::GROUP_SPOT_PLACE, pointYards);
+            if (AwarenessRules::PassesBlocked(toTarget || toSpot, blockedPasses))
             {
-                PassOver(data, "way_blocked");
-                return true;
+                if (toTarget)
+                {
+                    PassOver(data, "way_blocked");
+                    return true;
+                }
+                if (NewRpgInternal::PassWaitPlace(bot, data))
+                {
+                    ResetWalk(data);
+                    return true;
+                }
             }
         }
         if (blocked)

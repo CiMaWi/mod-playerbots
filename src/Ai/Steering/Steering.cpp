@@ -1883,11 +1883,12 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
         ++store.walkBlocked;
         // A follower's give-up is no caller's: a stamp would end an order or a status it does not walk for (AV.32)
         store.blockedMs = in.unit ? 0 : std::max<std::uint32_t>(now, 1);
+        store.blockedEnd = in.way.goal;
         way.gaveUpMs = now;
-        // The creatures that shut the route, for TakeBlocked
+        // The creatures that shut the route, for TakeBlocked. A note is not handed on: its ten minutes are not renewed
         store.walkShutCount = 0;
         for (std::size_t c = 0; c < way.circleCount && store.walkShutCount < store.walkShut.size(); ++c)
-            if (way.state.found.shuts >> c & 1u)
+            if ((way.state.found.shuts & ~way.noted) >> c & 1u)
             {
                 WayRoundRules::Circle const& circle = way.circles[c];
                 store.walkShut[store.walkShutCount++] = {circle.id,   bot->GetMapId(), circle.at.x,     circle.at.y,
@@ -3510,10 +3511,14 @@ void NoteRefusedAttack(PlayerbotAI* botAI, Unit const* target, char const* why)
     WalkRow(bot, *store, "refused", why, bot->GetExactDist2d(target), guid);
 }
 
-bool TakeBlocked(PlayerbotAI* botAI, std::vector<ObjectGuid>* by, std::vector<BlockedWay::Spot>* shut)
+bool TakeBlocked(PlayerbotAI* botAI, std::vector<ObjectGuid>* by, std::vector<BlockedWay::Spot>* shut,
+                 Position const* end)
 {
     Store* store = botAI ? botAI->steering.get() : nullptr;
     if (!store || !store->blockedMs)
+        return false;
+    if (end && !WayRouteRules::SameEnd(store->blockedEnd,
+                                       {end->GetPositionX(), end->GetPositionY(), end->GetPositionZ()}, nullptr))
         return false;
     std::uint32_t const now = getMSTime();
     bool const fresh = getMSTimeDiff(store->blockedMs, now) <= SteeringRules::BLOCKED_HOLD_MS;

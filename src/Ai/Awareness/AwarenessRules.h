@@ -2199,8 +2199,9 @@ inline Picture AsTaken(Picture const& picture, std::int16_t self, std::int16_t t
 // passes that target over and the caller picks another; it ends its order or status at this many in one of them
 constexpr std::uint8_t WAY_BLOCKED_PASSES = 3;
 
-// Whether this blocked walk passes its target over (true) or ends the order or status. A walk to a target counts in
-// `passes`, which the caller keeps per order or status; a walk to a place of its own (no target) ends it at once
+// Whether this blocked walk passes its target over (true) or ends the order or status. A walk to a target, or to an
+// order's field spot (AV.27), counts in `passes`, which the caller keeps per order or status; a walk to any other place
+// of its own ends it at once
 constexpr bool PassesBlocked(bool toTarget, std::uint8_t& passes)
 {
     if (!toTarget)

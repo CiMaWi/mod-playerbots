@@ -174,6 +174,8 @@ bool NoteEnderAway(PlayerbotAI* botAI, uint32 questId);
 // draw the next place to wait at (planner PN44), at the arrival and after each sit
 void SitOut(Player* bot, Planner::QuestOrderRun& run, uint32 questId, float yards);
 void DrawWaitPlace(Player* bot, NewRpgInfo::DoQuest& data, bool move);
+// Awareness AV5b: the walk to the order's field spot found no way round: passed over, another drawn; false: none left
+bool PassWaitPlace(Player* bot, NewRpgInfo::DoQuest& data);
 // Right after a DoQuest start (an order, a pick): ends it at once when the step function refuses the quest or finds
 // no place (QuestExec::EndWord), before any walk or fight; true when it ended
 bool EndQuestAtStart(PlayerbotAI* botAI, Player* bot);

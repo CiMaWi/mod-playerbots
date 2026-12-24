@@ -276,6 +276,9 @@ public:
 private:
     // Progress watchdog: stop chasing a loot target we are not actually getting closer to.
     MoveToLootRules::Watch lootWatch;
+    // AV5b (AV.39): the target of this action's last ordered walk and the order's point, whose give-up is its own
+    ObjectGuid walkLoot;
+    Position walkPoint;
 };
 
 class MoveOutOfEnemyContactAction : public MovementAction

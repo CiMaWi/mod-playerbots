@@ -20,6 +20,7 @@
 #include "ObjectGuid.h"
 #include "SteeringRanks.h"
 #include "SteeringRules.h"
+#include "WayRoundRules.h"
 
 class ChatHandler;
 class Multiplier;
@@ -147,6 +148,7 @@ struct Store
     SteeringRules::WalkHold hold = SteeringRules::WalkHold::None;
     std::uint32_t holdLookMs = 0;
     std::uint32_t blockedMs = 0;
+    WayRoundRules::Spot blockedEnd;  // where the walk that gave up went (TakeBlocked's `end`)
     SteeringRules::WalkChosen chosen;
     std::uint64_t walkAttack = 0;
     SteeringRules::RefusedRows walkRefused;  // AT2a: the refused attacks' rows written
@@ -291,9 +293,10 @@ std::uint64_t AttackOnWay(PlayerbotAI const* botAI);
 // Whether the walk found no way round (AS18c, danger `way_blocked`) within SteeringRules::BLOCKED_HOLD_MS: true once,
 // to the walk that asks first, and the hold that kept the bot ends. A trip fails its leg, the quest executor ends its
 // order `danger`, the gather walk its status with the danger outcome. PI1: `by`, where given, gets the creatures the
-// walk found no way round; AV5a: `shut` gets them with where they stood
+// walk found no way round; AV5a: `shut` gets them with where they stood. AV5b (AV.39): with `end`, only the give-up of
+// a walk that ends there is taken, else it is left for the walk it is
 bool TakeBlocked(PlayerbotAI* botAI, std::vector<ObjectGuid>* by = nullptr,
-                 std::vector<BlockedWay::Spot>* shut = nullptr);
+                 std::vector<BlockedWay::Spot>* shut = nullptr, Position const* end = nullptr);
 // Awareness AT2a: the walk's attack found its creature refused (`decision walk refused <word>`, once per creature, word
 // and minute); `why` is a literal. AT62: a creature out of sight (`los`, `sight`) stays chosen instead (`walk chosen
 // no_sight`)

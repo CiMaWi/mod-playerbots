@@ -12,6 +12,7 @@
 #include <optional>
 #include <string_view>
 
+#include "BotTravel.h"
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
 #include "PlannerService.h"
@@ -74,7 +75,8 @@ void NewRpgInternal::DrawWaitPlace(Player* bot, NewRpgInfo::DoQuest& data, bool 
     Planner::QuestOrderRun& run = *data.order;
     std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
     std::optional<Planner::QuestFieldExec::WaitPlace> const place = Planner::QuestFieldExec::DrawPlace(
-        Planner::QuestFieldExec::ViewOf(nodes.get()), run, frand(0.0f, 1.0f), frand(0.0f, 1.0f), frand(0.0f, 1.0f));
+        Planner::QuestFieldExec::ViewOf(nodes.get()), run, frand(0.0f, 1.0f), frand(0.0f, 1.0f), frand(0.0f, 1.0f),
+        GET_PLAYERBOT_AI(bot)->GetTravel().BlockedSpots());
     if (!place)
     {
         Planner::QuestFieldExec::TakePlace(run, 0, 0.0f, 0.0f, 0.0f);
@@ -91,6 +93,19 @@ void NewRpgInternal::DrawWaitPlace(Player* bot, NewRpgInfo::DoQuest& data, bool 
         z = place->spawn.z;
     }
     Planner::QuestFieldExec::TakePlace(run, place->spot, x, y, z);
+    run.waitSpawn = {place->spawn.x, place->spawn.y, place->spawn.z};
     Trace(bot, "wait_place", move ? "move" : "arrival", bot->GetExactDist2d(x, y), data.questId,
           {{"x", x}, {"y", y}, {"spawn_yd", std::hypot(x - place->spawn.x, y - place->spawn.y)}});
+}
+
+bool NewRpgInternal::PassWaitPlace(Player* bot, NewRpgInfo::DoQuest& data)
+{
+    Planner::QuestOrderRun& run = *data.order;
+    Trace(bot, "pass_over", "way_blocked",
+          run.waitSpot ? bot->GetExactDist2d(run.waitX, run.waitY) : bot->GetDistance(data.pos), data.questId);
+    // a walk to the node's point passes over no spot, though one may be drawn by now
+    if (run.waitSpot && !(data.walkDest == data.pos))
+        run.passedSpots.push_back(run.waitSpawn);
+    DrawWaitPlace(bot, data, true);
+    return run.waitSpot != 0;
 }

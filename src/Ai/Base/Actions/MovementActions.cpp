@@ -2346,6 +2346,21 @@ bool DisperseSetAction::Execute(Event event)
 bool MoveToLootAction::Execute(Event /*event*/)
 {
     LootObjectStack* availableLoot = AI_VALUE(LootObjectStack*, "available loot");
+    // AV5b (AV.39): the walk to a loot target found no way round: that target is deferred (a chest left for the stay).
+    // Asked before the quest order (relevance 7 against 3), and only for the walk this action ordered
+    if (walkLoot && Steering::TakeBlocked(botAI, nullptr, nullptr, &walkPoint))
+    {
+        lootWatch = MoveToLootRules::Watch{};
+        availableLoot->DeferLoot(walkLoot, "walk");
+        if (WorldLog::Active())
+            EventLog::Emit(bot, EventLog::EventType::TravelLootDefer, "way_blocked", 0,
+                           static_cast<int64>(walkLoot.GetRawValue()));
+        if (AI_VALUE(LootObject, "loot target").guid == walkLoot)
+            context->GetValue<LootObject>("loot target")->Set(LootObject());
+        walkLoot.Clear();
+        return false;
+    }
+
     if (availableLoot->HasInteraction() || bot->GetLootGUID())
     {
         lootWatch = MoveToLootRules::Watch{};
@@ -2401,7 +2416,12 @@ bool MoveToLootAction::Execute(Event /*event*/)
     auto const ended = [&](bool moved)
     {
         if (moved)
+        {
+            LastMovement const& order = AI_VALUE(LastMovement&, "last movement");
+            walkLoot = loot.guid;
+            walkPoint.Relocate(order.lastMoveToX, order.lastMoveToY, order.lastMoveToZ);
             return MoveToLootRules::Order::Moved;
+        }
         return refusal == Refusal::NoHeight ? MoveToLootRules::Order::NoWay : MoveToLootRules::Order::Held;
     };
     float const reach = availableLoot->Reach(loot.guid);
