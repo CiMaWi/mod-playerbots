@@ -1005,7 +1005,7 @@ inline bool Wiped(Watch& watch, Party const& party, bool allIn, bool livesInside
 }
 
 // The person's party has no deadline while the person, once inside, is online: the wait for it has no end of its own,
-// and a logout or a way out ends the purpose by AtEnd
+// and AtEnd ends its way out. A logout leaves the deadline: one that passed meanwhile ends the purpose at once (GC19)
 inline bool DeadlineWaits(Watch const& watch) { return watch.wasIn && watch.online; }
 
 struct Seen
