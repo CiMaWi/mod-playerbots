@@ -19,7 +19,6 @@
 #include "DeadStrategy.h"
 #include "DebugStrategy.h"
 #include "DistanceStrategy.h"
-#include "DispelStrategy.h"
 #include "DpsAssistStrategy.h"
 #include "DuelStrategy.h"
 #include "EmoteStrategy.h"
@@ -42,12 +41,12 @@
 #include "PullStrategy.h"
 #include "QuestStrategies.h"
 #include "RTSCStrategy.h"
-#include "SearchTacticStrategy.h"
 #include "RacialsStrategy.h"
 #include "RangedCombatStrategy.h"
 #include "ReactionStrategy.h"
 #include "ReturnStrategy.h"
 #include "RpgStrategy.h"
+#include "SearchTacticStrategy.h"
 #include "SkillStrategy.h"
 #include "StayStrategy.h"
 #include "TankAssistStrategy.h"
@@ -89,7 +88,6 @@ public:
         creators["world pvp"] = &StrategyContext::world_pvp;
         creators["distance"] = &StrategyContext::distance;
         creators["retreat"] = &StrategyContext::retreat;
-        creators["tactic dispel"] = &StrategyContext::tactic_dispel;
         creators["threat"] = &StrategyContext::threat;
         creators["focus"] = &StrategyContext::focus;
         creators["tell target"] = &StrategyContext::tell_target;
@@ -154,7 +152,6 @@ private:
     static Strategy* world_pvp(PlayerbotAI* botAI) { return new WorldPvpStrategy(botAI); }
     static Strategy* distance(PlayerbotAI* botAI) { return new DistanceStrategy(botAI); }
     static Strategy* retreat(PlayerbotAI* botAI) { return new AwarenessRetreatStrategy(botAI); }
-    static Strategy* tactic_dispel(PlayerbotAI* botAI) { return new TacticDispelStrategy(botAI); }
     static Strategy* react(PlayerbotAI* botAI) { return new ReactionStrategy(botAI); }
     static Strategy* duel(PlayerbotAI* botAI) { return new DuelStrategy(botAI); }
     static Strategy* start_duel(PlayerbotAI* botAI) { return new StartDuelStrategy(botAI); }

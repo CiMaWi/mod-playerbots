@@ -23,7 +23,6 @@
 #include "CraftValue.h"
 #include "CurrentCcTargetValue.h"
 #include "CurrentTargetValue.h"
-#include "DispelStrategy.h"
 #include "DispelledValue.h"
 #include "DistanceValue.h"
 #include "DpsTargetValue.h"
@@ -80,8 +79,8 @@
 #include "PartyMemberWithoutItemValue.h"
 #include "PetRules.h"
 #include "PetTargetValue.h"
-#include "PositionValue.h"
 #include "PlaceHoldValue.h"
+#include "PositionValue.h"
 #include "PossibleRpgTargetsValue.h"
 #include "PossibleTargetsValue.h"
 #include "PvpValues.h"
@@ -181,7 +180,6 @@ public:
         creators["rti cc target"] = &ValueContext::rti_cc_target;
         creators["duel target"] = &ValueContext::duel_target;
         creators["party member to dispel"] = &ValueContext::party_member_to_dispel;
-        creators["party member cc to dispel"] = &ValueContext::party_member_cc_to_dispel;
         creators["party member to protect"] = &ValueContext::party_member_to_protect;
         creators["party member snared target"] = &ValueContext::party_member_snared_target;
         creators["health"] = &ValueContext::health;
@@ -505,7 +503,6 @@ private:
     static UntypedValue* healer_low_mana(PlayerbotAI* botAI) { return new HealerLowMana(botAI); }
     static UntypedValue* party_member_to_resurrect(PlayerbotAI* botAI) { return new PartyMemberToResurrect(botAI); }
     static UntypedValue* party_member_to_dispel(PlayerbotAI* botAI) { return new PartyMemberToDispel(botAI); }
-    static UntypedValue* party_member_cc_to_dispel(PlayerbotAI* botAI) { return new PartyMemberCcToDispelValue(botAI); }
     static UntypedValue* party_member_to_protect(PlayerbotAI* botAI) { return new PartyMemberToProtect(botAI); }
     static UntypedValue* party_member_snared_target(PlayerbotAI* botAI) { return new PartyMemberSnaredTargetValue(botAI); }
     static UntypedValue* current_target(PlayerbotAI* botAI) { return new CurrentTargetValue(botAI); }

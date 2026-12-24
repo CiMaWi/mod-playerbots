@@ -816,8 +816,8 @@ constexpr uint32 CC_AURA_CYCLONE = 1u << 7;  // the cyclone itself (it has no me
 
 constexpr uint64 CcMechanicBit(uint32 mechanic) { return 1ULL << mechanic; }
 
-// What a CC aura on a unit is (G5a: the bot's own CC it breaks, a partner's it dispels), from its mechanics (the
-// spell's and its effects', SpellInfo::GetAllEffectsMechanicMask) and aura types; false: no CC
+// What a CC aura on a unit is (G5a: the bot's own that it breaks, a partner's that is dispelled), from its mechanics
+// (the spell's and its effects', SpellInfo::GetAllEffectsMechanicMask) and aura types; false: no CC
 inline bool CcKindOfAura(uint64 mechanics, uint32 auraBits, CcKind& kind)
 {
     auto const has = [mechanics](uint32 mechanic) { return (mechanics & CcMechanicBit(mechanic)) != 0; };
@@ -849,84 +849,6 @@ inline bool CcKindOfAura(uint64 mechanics, uint32 auraBits, CcKind& kind)
         return false;
 
     return true;
-}
-
-// G5a dispel cc on party: a CC worth a cleanser's global cooldown is a loss of control or a root (snares and
-// silences stay with the class's plain cleanses)
-constexpr bool CcDispelWorth(CcKind kind) { return CcKindLosesControl(kind) || kind == CcKind::Root; }
-
-// One party member's worst CC the bot's class removes (Has false: none)
-struct CcDispelCandidate
-{
-    bool Has = false;
-    CcKind Kind = CcKind::Root;
-};
-
-// The members are offered self first, then the partners in group order: a later one replaces the best so far only
-// with a loss of control against a root
-inline bool CcDispelBetter(CcDispelCandidate const& candidate, CcDispelCandidate const& best)
-{
-    if (!candidate.Has || !CcDispelWorth(candidate.Kind))
-        return false;
-
-    if (!best.Has)
-        return true;
-
-    return CcKindLosesControl(candidate.Kind) && !CcKindLosesControl(best.Kind);
-}
-
-// The cleanser spells a bot knows (G5a)
-struct CcCleanserSpells
-{
-    bool DispelMagic = false;
-    bool Cleanse = false;
-    bool Purify = false;
-    bool CleanseSpirit = false;
-    bool CureToxins = false;
-};
-
-// The spell a cleanser frees a CC of the dispel type with (nullptr: none of its spells removes it): priest dispel
-// magic (magic); paladin cleanse (magic, poison, disease) or purify (poison, disease); shaman cleanse spirit (curse,
-// poison, disease: hex is a curse in this core) or cure toxins (poison, disease). Wyvern sting is a poison.
-inline char const* CcDispelSpellFor(uint8 classId, uint32 dispelType, CcCleanserSpells const& known)
-{
-    bool const magic = dispelType == DISPEL_MAGIC;
-    bool const toxin = dispelType == DISPEL_POISON || dispelType == DISPEL_DISEASE;
-    switch (classId)
-    {
-        case CLASS_PRIEST:
-            return magic && known.DispelMagic ? "dispel magic" : nullptr;
-        case CLASS_PALADIN:
-            if (known.Cleanse && (magic || toxin))
-                return "cleanse";
-
-            return toxin && known.Purify ? "purify" : nullptr;
-        case CLASS_SHAMAN:
-            if (known.CleanseSpirit && (dispelType == DISPEL_CURSE || toxin))
-                return "cleanse spirit";
-
-            return toxin && known.CureToxins ? "cure toxins" : nullptr;
-        default:
-            return nullptr;
-    }
-}
-
-// G5a review: a cast of dispel cc on party, waiting for its CC to go (the dispel removes a random debuff of its type,
-// so the CC may stay): the member (raw guid), the CC aura's spell, the cast's time and spell
-struct CcPendingDispel
-{
-    uint64 Target = 0;
-    uint32 AuraSpell = 0;
-    uint32 CastMs = 0;
-    char const* Spell = nullptr;
-};
-
-// The CC aura left the member by a dispel (AURA_REMOVE_BY_ENEMY_SPELL) within windowMs of the cast it was for
-inline bool CcDispelFreed(CcPendingDispel const& pending, uint64 target, uint32 auraSpell, bool byDispel, uint32 nowMs,
-                          uint32 windowMs)
-{
-    return byDispel && pending.AuraSpell && pending.Target == target && pending.AuraSpell == auraSpell &&
-           nowMs - pending.CastMs <= windowMs;
 }
 
 #endif

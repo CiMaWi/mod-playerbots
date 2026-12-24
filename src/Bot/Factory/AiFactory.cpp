@@ -291,11 +291,10 @@ void AddBoost(PlayerbotAI* facade, Engine* engine)
 void AddTacticStrategies(Player* player, PlayerbotAI* const facade, Engine* engine, TacticEngine kind)
 {
     TacticContext const built = ClassifyTacticContext(player->InArena(), player->InBattleground(), false);
-    bool const cleanser = TacticCleanser(player->getClass());
     uint32 const mask = facade->GetTacticMask();
     for (TacticStrategyRow const& row : TACTIC_STRATEGY_ROWS)
     {
-        if (row.Engine == kind && TacticRowWanted(row, mask, built, cleanser))
+        if (row.Engine == kind && TacticRowWanted(row, mask, built))
             engine->addStrategy(row.Strategy, false);
     }
 }

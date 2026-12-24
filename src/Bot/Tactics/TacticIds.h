@@ -23,7 +23,6 @@ enum class TacticId : uint8
 {
     Cc,
     OwnCc,
-    Dispel,
     Fake,
     Natural,
     // TEMPORARY (positioning VP14a): healers stand near cover against players (Steering.cpp, NearBudget): in arenas
@@ -124,7 +123,6 @@ constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
     {"cc", "Cc", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD,
      TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND},
     {"owncc", "OwnCc", TACTIC_SCOPE_ALL, TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND},
-    {"dispel", "Dispel", TACTIC_SCOPE_ALL, 0},
     {"fake", "Fake", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"natural", "Natural", TACTIC_SCOPE_ALL, 0},
     {"stand", "Stand", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, TACTIC_SCOPE_ARENA},

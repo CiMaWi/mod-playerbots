@@ -27,9 +27,7 @@ constexpr uint32 CC_FAILED_BACKOFF_MS = 1500;   // a row whose cast failed waits
 constexpr uint32 CC_REFUSED_WAIT_MS = 700;      // a row that cannot be cast now waits this long
 constexpr uint32 CC_EXCLUDE_REFRESH_MS = 250;   // the OwnCc exclusion list lives this long (G4b-b)
 constexpr uint8 CC_KILL_WINDOW_PCT = 50;        // the bot's target at or below it opens the kill window (CcHolds)
-constexpr uint32 CC_DISPEL_REFRESH_MS = 250;      // G5a: dispel cc on party's pick lives this long
-constexpr uint32 CC_DISPEL_MIN_LEFT_MS = 700;     // G5a: a CC with less left is not dispelled (DispelAuraDuration)
-constexpr uint32 CC_DISPEL_CONFIRM_MS = 1000;     // G5a review: a dispel's CC going this long after the cast counts
+constexpr uint32 CC_DISPEL_CONFIRM_MS = 1000;   // a CC that goes this long after a dispel's cast is its work
 
 struct CcBotState
 {
@@ -71,19 +69,10 @@ struct CcBotState
     // team's bots on the map, Cc.OpponentMemoryEnable); the pets and guardians called off a kept-out enemy
     CcOpponentMemory Opponents;
     uint32 PetCallOffs = 0;
-    // G5a Dispel: dispel cc on party's pick until DispelUntilMs: the party member (self first), the CC aura's spell,
-    // the spell that removes it; the bot's dispels of a partner's CC and the last one's CC age (tactics show)
-    ObjectGuid DispelTarget;
-    uint32 DispelAuraSpell = 0;
-    char const* DispelSpell = nullptr;
-    uint32 DispelUntilMs = 0;
-    uint32 Dispels = 0;
-    uint32 LastDispelAgeMs = 0;
-    // The last cast, until its CC goes by a dispel (CcNoteDispelRemoval logs it there) or a later cast
-    CcPendingDispel PendingDispel;
-    // CF.340, while the harness counts: the bot's last dispel at a party member, whoever decided it (AuraSpell 0: any
-    // loss of control or root; cc.partnerDispel), and the age of its worst CC at its last break cast (breakMs)
-    CcPendingDispel CountedDispel;
+    // CF.340, while the harness counts: the bot's last dispel at a party member, whoever decided it (cc.partnerDispel),
+    // and the age of its worst CC at its last break cast (breakMs)
+    ObjectGuid CountedDispelTarget;
+    uint32 CountedDispelMs = 0;
     uint32 CountedBreakAgeMs = 0;
 };
 

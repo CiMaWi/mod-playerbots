@@ -2400,7 +2400,6 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # their defaults and bounds. The names and their scopes:
 #   Cc          Arena,Battleground,World   crowd control use
 #   OwnCc       All                        own crowd control kept
-#   Dispel      All                        partner's crowd control dispelled first
 #   Fake        Arena,Battleground,World   fake casts
 #   Natural     All                        natural reaction, facing, tracking, paths (PvE: in sight of a real player)
 
@@ -2423,10 +2422,6 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 #
 # With OpponentMemoryEnable = 1 (G4c-b) a bot remembers per enemy the dispels and trinkets it saw this match.
 # Playerbots.Tactics.Cc.OpponentMemoryEnable = 0
-#
-# Dispel (G5a; the tactic in the bot's mask): a cleanser (priest, paladin, shaman) that knows the Dispel tactic frees a
-# party member (itself first) from a loss of control or a root its class removes ("dispel cc on party") before its
-# other cleanses.
 #
 # OwnCc's own-break guards (G4c-b; 1 = on, 0 = G4b's behaviour): AoeGuardEnable mutes an area, cone or chain spell
 # whose reach (its radius + AoeGuardMarginYards) covers an enemy the bot keeps out; DotGuardEnable casts no CC that

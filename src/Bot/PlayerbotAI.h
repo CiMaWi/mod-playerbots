@@ -773,7 +773,7 @@ public:
         if (pvpTestCounting)
             AddPvpTestOwnBreak();
     }
-    // G5a: the bot dispelled a partner's CC that had been on it ageMs (dispel cc on party)
+    // G5a: the bot dispelled a partner's CC that had been on it ageMs
     void CountPvpTestPartnerDispel(uint32 ageMs)
     {
         if (pvpTestCounting)

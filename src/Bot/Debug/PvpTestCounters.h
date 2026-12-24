@@ -126,8 +126,6 @@ struct PvpTestCcCounters
     X(MeleeNearMs, "meleeNearMs") \
     /* G3a: FleeAction executions of a bot in a counted match */ \
     X(FleeRuns, "fleeRuns") \
-    /* CF.340: casts of the Dispel tactic's dispel cc on party */ \
-    X(DispelCcCasts, "dispelCcCasts") \
     /* VG4: ms on a target the bot cannot act on (out of sight or, held in place, out of reach; not hurt below) */ \
     X(TargetIdleMs, "targetIdleMs") \
     /* VG4: ms on a target that lets half of the bot's damage or less through */ \

@@ -40,13 +40,13 @@
 
 namespace
 {
-// CF.340: a loss of control or a root, as dispel cc on party reads one (CcDispelWorth)
+// CF.340: a loss of control or a root: what freeing a party member counts for (snares and silences do not)
 bool CcDispelCountWorth(Aura const* aura)
 {
     SpellInfo const* const info = aura->GetSpellInfo();
     CcKind kind = CcKind::Root;
     return !info->IsPositive() && CcKindOfAura(info->GetAllEffectsMechanicMask(), CcAuraBits(info), kind) &&
-           CcDispelWorth(kind);
+           (CcKindLosesControl(kind) || kind == CcKind::Root);
 }
 
 // The DR memory's feed: on the map of an arena or a battleground always (the Cc tactic is the rule there, CF.338),
@@ -270,71 +270,35 @@ void CcNoteOpponentAnswer(Unit* unit, Player* caster, Aura const* aura, AuraRemo
               nowMs);
 }
 
-// G5a review: a CC that a group bot's dispel cc on party was cast for left the unit by a dispel within
-// CC_DISPEL_CONFIRM_MS: that bot logs it (tactics show's dispels). CF.340: a loss of control or a root that left a
-// party member other than the dispeller within that window of a counting bot's dispel at it, whoever decided the
-// dispel, counts there (cc.partnerDispel, tactics.partnerDispelMs). The unit's own bot first (a root on itself), then
-// its group's bots on its map within its reach
-void CcNoteDispelRemoval(Unit* unit, Aura const* aura)
+// CF.340: a loss of control or a root that left a party member within CC_DISPEL_CONFIRM_MS of a counting bot's dispel
+// at it, whoever decided the dispel, counts there (cc.partnerDispel, tactics.partnerDispelMs)
+void CcCountDispelRemoval(Unit* unit, Aura const* aura)
 {
     Player* const player = unit->ToPlayer();
-    bool const tactic = (tacticsSeen.load(std::memory_order_relaxed) & TacticBit(TacticId::Dispel)) != 0;
-    if (!player || (!tactic && !PvpTestHooksOn()))
+    Group* const group = player ? player->GetGroup() : nullptr;
+    if (!group || !CcDispelCountWorth(aura))
         return;
 
     uint32 const nowMs = getMSTime();
-    uint64 const target = unit->GetGUID().GetRawValue();
-    uint32 const ageMs =
-        static_cast<uint32>(std::max<int32>(aura->GetMaxDuration() - std::max<int32>(aura->GetDuration(), 0), 0));
-    bool logged = !tactic;
-    bool counted = !PvpTestHooksOn() || !CcDispelCountWorth(aura);
-    auto const visit = [&](Player* member)
-    {
-        PlayerbotAI* const memberAI = GET_PLAYERBOT_AI(member);
-        if (!memberAI)
-            return;
-
-        bool const counts = !counted && member != player && memberAI->IsPvpTestCounting();
-        if (logged && !counts)
-            return;
-
-        CcBotState& state = memberAI->GetTactics().GetCcState();
-        if (counts && state.CountedDispel.Target == target &&
-            nowMs - state.CountedDispel.CastMs <= CC_DISPEL_CONFIRM_MS)
-        {
-            memberAI->CountPvpTestPartnerDispel(ageMs);
-            state.CountedDispel = CcPendingDispel();
-            counted = true;
-        }
-
-        if (logged || !CcDispelFreed(state.PendingDispel, target, aura->GetId(), true, nowMs, CC_DISPEL_CONFIRM_MS))
-            return;
-
-        if (member != player)
-        {
-            ++state.Dispels;
-            state.LastDispelAgeMs = ageMs;
-        }
-
-        LOG_TRACE("playerbots", "Dispel CC: {} freed {} {} ({}) after {} ms with {} cast {} ms before, at {} ms",
-                  member->GetName(), member == player ? std::string("itself") : player->GetName(),
-                  aura->GetSpellInfo()->SpellName[0], aura->GetId(), ageMs,
-                  state.PendingDispel.Spell ? state.PendingDispel.Spell : "?", nowMs - state.PendingDispel.CastMs,
-                  nowMs);
-        state.PendingDispel = CcPendingDispel();
-        logged = true;
-    };
-
-    visit(player);
-    Group* const group = player->GetGroup();
-    if (!group)
-        return;
-
-    for (GroupReference* ref = group->GetFirstMember(); ref && !(logged && counted); ref = ref->next())
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (member && member != player && ReachRule::InReach(player, member))
-            visit(member);
+        if (!member || member == player || !ReachRule::InReach(player, member))
+            continue;
+
+        PlayerbotAI* const memberAI = GET_PLAYERBOT_AI(member);
+        if (!memberAI || !memberAI->IsPvpTestCounting())
+            continue;
+
+        CcBotState& state = memberAI->GetTactics().GetCcState();
+        if (state.CountedDispelTarget != player->GetGUID() ||
+            getMSTimeDiff(state.CountedDispelMs, nowMs) > CC_DISPEL_CONFIRM_MS)
+            continue;
+
+        memberAI->CountPvpTestPartnerDispel(
+            static_cast<uint32>(std::max<int32>(aura->GetMaxDuration() - std::max<int32>(aura->GetDuration(), 0), 0)));
+        state.CountedDispelTarget.Clear();
+        return;
     }
 }
 
@@ -459,9 +423,9 @@ public:
         Aura const* const aura = aurApp->GetBase();
         // Without the damage hooks no own break is pending
         bool const byDamage = PvpTestHooksOn() && CcConsumeOwnBreak(unit, aura, mode);
-        // G5a review: a CC that dispel cc on party was cast for goes by a dispel (counted there, not at the cast)
-        if (mode == AURA_REMOVE_BY_ENEMY_SPELL)
-            CcNoteDispelRemoval(unit, aura);
+        // Counted here, not at the cast: a dispel takes one of the unit's auras by chance
+        if (mode == AURA_REMOVE_BY_ENEMY_SPELL && PvpTestHooksOn())
+            CcCountDispelRemoval(unit, aura);
 
         // An expiry feeds only the harness's ccHeldMs (G4c-a review NOTE 3: without the harness G4b's cost)
         if (!CcFeedOn(unit) || (mode == AURA_REMOVE_BY_EXPIRE && !PvpTestHooksOn()))
@@ -569,10 +533,8 @@ void CcNoteCountedCast(PlayerbotAI* botAI, Unit* target, SpellInfo const* spellI
     CcBotState& state = botAI->GetTactics().GetCcState();
     if (dispel)
     {
-        state.CountedDispel.Target = target->GetGUID().GetRawValue();
-        state.CountedDispel.AuraSpell = 0;
-        state.CountedDispel.CastMs = getMSTime();
-        state.CountedDispel.Spell = spellInfo->SpellName[0];
+        state.CountedDispelTarget = target->GetGUID();
+        state.CountedDispelMs = getMSTime();
         return;
     }
 

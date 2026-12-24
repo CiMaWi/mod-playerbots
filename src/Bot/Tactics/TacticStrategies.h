@@ -29,7 +29,6 @@ struct TacticStrategyRow
     uint32 Tactics;  // the tactics that want the strategy
     char const* Strategy;
     TacticEngine Engine;
-    bool Cleanser;  // only for a class that dispels its partner's crowd control
 };
 
 constexpr uint32 TACTICS_CC = TacticBit(TacticId::Cc) | TacticBit(TacticId::OwnCc);
@@ -37,22 +36,17 @@ constexpr uint32 TACTICS_CC = TacticBit(TacticId::Cc) | TacticBit(TacticId::OwnC
 constexpr uint32 TACTICS_COVER =
     TacticBit(TacticId::Stand) | TacticBit(TacticId::KeepOff) | TacticBit(TacticId::Far28) | TacticBit(TacticId::Hide);
 
-constexpr std::array<TacticStrategyRow, 5> TACTIC_STRATEGY_ROWS = {{
-    {TACTICS_CC, "tactic cc", TacticEngine::Combat, false},
-    {TACTICS_CC, "pvp cc", TacticEngine::Combat, false},
-    {TacticBit(TacticId::Dispel), "tactic dispel", TacticEngine::Combat, true},
-    {TacticBit(TacticId::Search), "tactic search", TacticEngine::Combat, false},
-    {TacticBit(TacticId::Search), "tactic search", TacticEngine::NonCombat, false},
+constexpr std::array<TacticStrategyRow, 4> TACTIC_STRATEGY_ROWS = {{
+    {TACTICS_CC, "tactic cc", TacticEngine::Combat},
+    {TACTICS_CC, "pvp cc", TacticEngine::Combat},
+    {TacticBit(TacticId::Search), "tactic search", TacticEngine::Combat},
+    {TacticBit(TacticId::Search), "tactic search", TacticEngine::NonCombat},
 }};
 
-// The classes whose cleanses free a partner of crowd control: paladin 2, priest 5, shaman 7 (SharedDefines.h's
-// Classes; the number here keeps the header free of the core, so tests/tactics-selftest compiles it alone)
-constexpr bool TacticCleanser(uint8 classId) { return classId == 2 || classId == 5 || classId == 7; }
-
 // Is the row's strategy in an engine built in this context for a bot with this mask
-constexpr bool TacticRowWanted(TacticStrategyRow const& row, uint32 mask, TacticContext built, bool cleanser)
+constexpr bool TacticRowWanted(TacticStrategyRow const& row, uint32 mask, TacticContext built)
 {
-    return ((mask | TacticsInBaseScope(built)) & row.Tactics) != 0 && (!row.Cleanser || cleanser);
+    return ((mask | TacticsInBaseScope(built)) & row.Tactics) != 0;
 }
 
 #endif

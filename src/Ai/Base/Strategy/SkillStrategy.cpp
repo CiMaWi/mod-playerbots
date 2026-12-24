@@ -173,8 +173,6 @@ std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
         {"lichborne", C::CrowdControlBreak},
         {"hand of freedom", C::CrowdControlBreak},
         {"master's call", C::CrowdControlBreak},
-        // Freeing a party member from crowd control (G5a's Dispel tactic)
-        {"dispel cc on party", C::Dispel},
         // Target switches ("attack my target" is a command from the master and is not delayed)
         {"dps assist", C::TargetSwitch},
         {"tank assist", C::TargetSwitch},

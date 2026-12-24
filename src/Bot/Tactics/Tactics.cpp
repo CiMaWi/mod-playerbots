@@ -191,23 +191,23 @@ void RunScopeSelftest(ChatHandler* handler)
     check(!ParseTacticScope("Arena,", scope, error), "parse 'Arena,' accepted");
 
     // Mask edits
-    uint32 const dispel = TacticBit(TacticId::Dispel);
+    uint32 const fake = TacticBit(TacticId::Fake);
     uint32 const cc = TacticBit(TacticId::Cc);
     uint32 mask = 0;
-    check(ApplyTacticMaskEdit(dispel | cc, "", mask, error) && mask == 0, "empty edit");
-    check(ApplyTacticMaskEdit(0, "+dispel", mask, error) && mask == dispel, "+dispel");
-    check(ApplyTacticMaskEdit(dispel | cc, "-dispel", mask, error) && mask == cc, "-dispel");
-    check(ApplyTacticMaskEdit(0, "+dispel,+CC", mask, error) && mask == (dispel | cc), "+dispel,+CC");
-    check(ApplyTacticMaskEdit(0, "+dispel,-dispel", mask, error) && mask == 0, "+dispel,-dispel");
+    check(ApplyTacticMaskEdit(fake | cc, "", mask, error) && mask == 0, "empty edit");
+    check(ApplyTacticMaskEdit(0, "+fake", mask, error) && mask == fake, "+fake");
+    check(ApplyTacticMaskEdit(fake | cc, "-fake", mask, error) && mask == cc, "-fake");
+    check(ApplyTacticMaskEdit(0, "+fake,+CC", mask, error) && mask == (fake | cc), "+fake,+CC");
+    check(ApplyTacticMaskEdit(0, "+fake,-fake", mask, error) && mask == 0, "+fake,-fake");
     check(ApplyTacticMaskEdit(0, "+all,-cc", mask, error) && mask == (TACTIC_ALL_MASK & ~cc), "+all,-cc");
     check(ApplyTacticMaskEdit(TACTIC_ALL_MASK, "-all", mask, error) && mask == 0, "-all");
-    check(!ApplyTacticMaskEdit(0, "dispel", mask, error), "edit without sign accepted");
+    check(!ApplyTacticMaskEdit(0, "fake", mask, error), "edit without sign accepted");
     check(!ApplyTacticMaskEdit(0, "+moon", mask, error), "unknown tactic accepted");
-    check(!ApplyTacticMaskEdit(0, "+dispel,,-cc", mask, error), "empty entry accepted");
+    check(!ApplyTacticMaskEdit(0, "+fake,,-cc", mask, error), "empty entry accepted");
     check(FormatTacticMask(0) == "none", "format of the empty mask");
-    check(ParseTacticSet("dispel+CC", mask, error) && mask == (dispel | cc), "set dispel+CC");
-    check(!ParseTacticSet("", mask, error) && !ParseTacticSet("dispel+", mask, error) &&
-              !ParseTacticSet("-cc", mask, error) && !ParseTacticSet("dispel+moon", mask, error),
+    check(ParseTacticSet("fake+CC", mask, error) && mask == (fake | cc), "set fake+CC");
+    check(!ParseTacticSet("", mask, error) && !ParseTacticSet("fake+", mask, error) &&
+              !ParseTacticSet("-cc", mask, error) && !ParseTacticSet("fake+moon", mask, error),
           "a set is names joined by '+': none empty, no sign, no unknown name");
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)
     {
@@ -1133,7 +1133,7 @@ void RunCcSelftest(ChatHandler* handler)
         handler->PSendSysMessage("TACTICS selftest cc: aoe guard radii [{}]", radii);
     }
 
-    // 9. G5a: the aura -> kind table, the dispel pick, the cleansers' spells and the opponent memory's trinket uses
+    // 9. G5a: the aura -> kind table and the opponent memory's trinket uses
     {
         auto const m = [](uint32 mechanic) { return CcMechanicBit(mechanic); };
         struct KindCase
@@ -1169,60 +1169,6 @@ void RunCcSelftest(ChatHandler* handler)
                                       static_cast<uint32>(kind)));
         }
 
-        auto const pick = [](std::vector<CcDispelCandidate> const& members)
-        {
-            int32 chosen = -1;
-            CcDispelCandidate best;
-            for (size_t index = 0; index < members.size(); ++index)
-            {
-                if (CcDispelBetter(members[index], best))
-                {
-                    best = members[index];
-                    chosen = static_cast<int32>(index);
-                }
-            }
-
-            return chosen;
-        };
-        CcDispelCandidate const none;
-        CcDispelCandidate const rooted{true, CcKind::Root};
-        CcDispelCandidate const polied{true, CcKind::Incapacitate};
-        CcDispelCandidate const feared{true, CcKind::Fear};
-        CcDispelCandidate const snared{true, CcKind::Snare};
-        CcDispelCandidate const stunned{true, CcKind::Stun};
-        check(pick({rooted, none}) == 0, "the bot's own root is not dispelled");
-        check(pick({rooted, polied}) == 1, "the bot's root before a partner's polymorph");
-        check(pick({none, polied, feared}) == 1, "not the first partner's loss of control");
-        check(pick({none, snared}) == -1, "a snare is dispelled");
-        check(pick({none, none}) == -1, "nothing to dispel gives a pick");
-        check(pick({none, rooted, stunned}) == 2, "a root before a stun");
-
-        CcCleanserSpells priest;
-        priest.DispelMagic = true;
-        CcCleanserSpells paladin;
-        paladin.Cleanse = true;
-        CcCleanserSpells purifier;
-        purifier.Purify = true;
-        CcCleanserSpells shaman;
-        shaman.CleanseSpirit = true;
-        auto const is = [](char const* spell, std::string_view name)
-        { return spell && std::string_view(spell) == name; };
-        check(is(CcDispelSpellFor(CLASS_PRIEST, DISPEL_MAGIC, priest), "dispel magic") &&
-                  !CcDispelSpellFor(CLASS_PRIEST, DISPEL_CURSE, priest),
-              "priest: polymorph no or hex yes");
-        check(is(CcDispelSpellFor(CLASS_SHAMAN, DISPEL_CURSE, shaman), "cleanse spirit") &&
-                  !CcDispelSpellFor(CLASS_SHAMAN, DISPEL_MAGIC, shaman),
-              "shaman: hex no or polymorph yes");
-        check(is(CcDispelSpellFor(CLASS_PALADIN, DISPEL_MAGIC, paladin), "cleanse") &&
-                  is(CcDispelSpellFor(CLASS_PALADIN, DISPEL_POISON, paladin), "cleanse") &&
-                  is(CcDispelSpellFor(CLASS_PALADIN, DISPEL_POISON, purifier), "purify") &&
-                  !CcDispelSpellFor(CLASS_PALADIN, DISPEL_MAGIC, purifier),
-              "paladin: cleanse or purify table");
-        check(!CcDispelSpellFor(CLASS_PRIEST, DISPEL_POISON, priest) &&
-                  !CcDispelSpellFor(CLASS_MAGE, DISPEL_MAGIC, priest) &&
-                  !CcDispelSpellFor(CLASS_SHAMAN, DISPEL_NONE, shaman),
-              "a priest frees wyvern sting, or a mage or an undispellable CC is freed");
-
         constexpr uint32 TrinketMatch = 77;
         CcOpponentMemory memory;
         bool const first = memory.Trinketed(TrinketMatch, Enemy, 1000);
@@ -1236,28 +1182,6 @@ void RunCcSelftest(ChatHandler* handler)
               "trinket ready estimate");
         memory.Trinketed(TrinketMatch + 1, Enemy + 1, 130000);
         check(!memory.Find(TrinketMatch, Enemy), "a new match keeps the last match's trinkets");
-    }
-
-    // 10. A dispel counted when its CC goes (7 checks; G5a review)
-    {
-        CcPendingDispel pending;
-        pending.Target = Enemy;
-        pending.AuraSpell = 118;
-        pending.CastMs = 1000;
-        pending.Spell = "dispel magic";
-        check(CcDispelFreed(pending, Enemy, 118, true, 1500, CC_DISPEL_CONFIRM_MS), "the dispelled CC is not counted");
-        check(!CcDispelFreed(pending, Enemy, 118, false, 1500, CC_DISPEL_CONFIRM_MS), "an expiry counts as a dispel");
-        check(!CcDispelFreed(pending, Enemy, 12826, true, 1500, CC_DISPEL_CONFIRM_MS),
-              "another debuff dispelled counts the CC");
-        check(!CcDispelFreed(pending, Enemy + 1, 118, true, 1500, CC_DISPEL_CONFIRM_MS), "another member's CC counts");
-        check(CcDispelFreed(pending, Enemy, 118, true, 1000 + CC_DISPEL_CONFIRM_MS, CC_DISPEL_CONFIRM_MS) &&
-                  !CcDispelFreed(pending, Enemy, 118, true, 1001 + CC_DISPEL_CONFIRM_MS, CC_DISPEL_CONFIRM_MS),
-              "the confirm window's end");
-        check(!CcDispelFreed(CcPendingDispel(), 0, 0, true, 0, CC_DISPEL_CONFIRM_MS), "no cast counts a dispel");
-        CcPendingDispel wrapped = pending;
-        wrapped.CastMs = 0xFFFFFF00u;
-        check(CcDispelFreed(wrapped, Enemy, 118, true, 0x100u, CC_DISPEL_CONFIRM_MS),
-              "the clock's wrap loses the dispel");
     }
 
     // 27. G4d: the thirteen rows that had none (their classes and the core's DR groups), hungering cold's aura (a
@@ -1710,7 +1634,7 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
         ccConfig.AvoidDotGuardExemptClasses, onOff(ccConfig.AvoidPetCallOffEnable), cc.PetCallOffs,
         onOff(ccConfig.AvoidExcludeFightEnemies), onOff(ccConfig.CcOpponentMemoryEnable), seen ? seen->Dispels : 0,
         seen && seen->Dispels ? seen->DispelSumMs / seen->Dispels : 0, seen ? seen->Trinkets : 0);
-    // G5a: the PvP trinket and the Dispel tactic
+    // G5a: the PvP trinket
     bool wornTrinket = false;
     for (uint8 const slot : {EQUIPMENT_SLOT_TRINKET1, EQUIPMENT_SLOT_TRINKET2})
     {
@@ -1721,11 +1645,8 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
     uint32 const trinketReady = cc.CcTarget.IsEmpty() ? 0
                                                       : cc.Opponents.TrinketReadyMs(botAI->GetBot()->GetInstanceId(),
                                                                                     cc.CcTarget.GetRawValue());
-    handler->PSendSysMessage(
-        "  avoid: pvp trinket {}; dispel tactic {}, pick {} ({}), partners freed {} (last {} ms after the CC); cc "
-        "target's trinket ready at {} ms (now {} ms)",
-        wornTrinket ? "worn" : "none", onOff(botAI->TacticEnabledHere(TacticId::Dispel)), nameOf(cc.DispelTarget),
-        cc.DispelSpell ? cc.DispelSpell : "none", cc.Dispels, cc.LastDispelAgeMs, trinketReady, nowMs);
+    handler->PSendSysMessage("  avoid: pvp trinket {}; cc target's trinket ready at {} ms (now {} ms)",
+                             wornTrinket ? "worn" : "none", trinketReady, nowMs);
 
     // OwnCc (G4b-b): what the bot keeps out of its targets now, its swing
     std::string keptOut;
