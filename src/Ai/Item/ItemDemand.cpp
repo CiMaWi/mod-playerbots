@@ -21,6 +21,7 @@
 #include "CraftedUses.h"
 #include "GlyphReader.h"
 #include "GroupPurposeMgr.h"
+#include "GuildOrderBoard.h"
 #include "Item.h"
 #include "ItemBotFacts.h"
 #include "ItemMarketRules.h"
@@ -560,7 +561,9 @@ std::uint32_t KeptUnitsOf(PlayerbotAI* botAI, std::uint32_t entry)
             }
     }
 
-    return WorldTravel::KeptUnits(facts, stockKeep, bot->GetItemCount(entry, false));
+    std::uint32_t const carried = bot->GetItemCount(entry, false);
+    return std::min(carried, WorldTravel::KeptUnits(facts, stockKeep, carried) +
+                                 Guilds::HeldForOrders(bot->GetGUID().GetCounter(), entry));
 }
 
 bool KeptStacks::Take(Item const* item)

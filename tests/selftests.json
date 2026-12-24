@@ -1027,6 +1027,54 @@
             "success": "friend-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "guild-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot"
+            ],
+            "success": "guild-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "guild-bank-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot"
+            ],
+            "success": "guild-bank-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "guild-order-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot"
+            ],
+            "success": "guild-order-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "guild-order-ask-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot"
+            ],
+            "success": "guild-order-ask: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "guild-order-legs-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot"
+            ],
+            "success": "guild-order-legs: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "guild-order-ledger-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot"
+            ],
+            "success": "guild-order-ledger: \\d+ passed, 0 failed"
+        },
+        {
             "file": "goal-apply-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
@@ -1466,6 +1514,17 @@
             "success": "replayed \\d+ moments"
         },
         {
+            "file": "quest-act-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness",
+                "src/Ai/Item"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "quest-bring-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
@@ -1615,6 +1674,16 @@
         },
         {
             "file": "quest-fetch-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "quest-trade-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",

@@ -28,6 +28,7 @@
 #include "PlayerbotAI.h"
 #include "QuestAway.h"
 #include "QuestIndex.h"
+#include "QuestPlaceGate.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 
@@ -84,7 +85,8 @@ EnderLook EnderAwayLook(Player* bot, uint32 questId)
         if (at >= index->places.size())
             continue;
         Planner::QuestPlace const& place = index->places[at];
-        if (place.mapId != bot->GetMapId() || !Planner::EnderUsable(place, team))
+        if (place.mapId != bot->GetMapId() || !Planner::EnderUsable(place, team) ||
+            !Planner::PlaceGate::OpenFor(bot, place))
             continue;
         float const yards = std::hypot(place.x - bot->GetPositionX(), place.y - bot->GetPositionY());
         look.usableInReach = look.usableInReach || yards <= ENDER_AWAY_REACH_YARDS;

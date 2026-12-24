@@ -141,12 +141,26 @@ enum class DecisionKind : uint8_t
     Objective,        // outdoor PvP objectives (WOP13b): a visit's steps, choice go (value the yards), arrive (the
                       // bar, 0 horde to 100 alliance), taken (the count in this visit), each with the point's word as
                       // reason, and end (reason the end's word, value the count taken); the area; ref the point's entry
-    Encounter,        // PvE development (WPE21), no bot: a dungeon or raid encounter opened by a person's first clear
-                      // (reason cleared, value the players inside; map, difficulty) or by a command, or closed by
-                      // one; ref the DungeonEncounter id
+    Guild,            // guilds: a bot's or a guild's choice in guild life. WGU1c, ref 0: found (a place granted to a
+                      // founder, value its wish) and lapse (its charter given up, reason the cause, value the
+                      // signatures). WGU1d: invite (the inviter's, reason where the invited was found, value its worth
+                      // to the guild, ref its guid); join (the invited's answer, value the guild's worth to it) and
+                      // census (hourly per bot, reason open or reserved, value its level): ref the guild id. WGU1e:
+                      // change (reason stay, friends, raiding or what stopped it, value the other guild's worth to the
+                      // bot): ref that guild. attend (a member's answer to a meeting, reason the answer) and party (one
+                      // dungeon party split off a meeting, or why none was): ref the guild id
+    GuildBank,   // guilds (WGU2b): a move at the guild's bank, choice put, back, take or refused, reason why or what
+                 // stopped it, value the units seen to move (refused: asked for); tab; ref the item's entry. Of gold
+                 // (WGU2c, ref 0): gift and buy_tab, or refused with no_gift, no_tab: value copper; bank, tabs after it
+    GuildOrder,  // guilds (WGU4b): an order to a guildmate, the asker's rows: ask (reason craft or gather), sent and
+                 // returning (reason the event), one end (reason GuildOrderRules::END_WORDS); value the seconds in the
+                 // state before; guild, crafter, item, units, spell; ref the order id
+    Encounter,   // PvE development (WPE21), no bot: a dungeon or raid encounter opened by a person's first clear
+                 // (reason cleared, value the players inside; map, difficulty) or by a command, or closed by
+                 // one; ref the DungeonEncounter id
 };
 
-constexpr size_t DECISION_KIND_COUNT = 67;
+constexpr size_t DECISION_KIND_COUNT = 70;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -162,9 +176,10 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "take",            "earn",            "combat_hold",     "combat_relieve",  "big_cooldown",
     "threat_hold",     "threat_shift",    "heal_draw",       "item_group",      "company",
     "shift",           "fight_answer",    "survive",         "side_task",       "side_place",
-    "objective",       "encounter"};
+    "objective",       "guild",           "guild_bank",      "guild_order",     "encounter"};
 // clang-format on
-static_assert(static_cast<size_t>(DecisionKind::Encounter) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
+static_assert(static_cast<size_t>(DecisionKind::Encounter) + 1 == DECISION_KIND_COUNT,
+              "a word for every decision kind");
 
 // The alternatives a row holds (the last two came with awareness AT2a, their columns after `ref`); Offer keeps the
 // best OFFERED_ALTERNATIVES

@@ -23,6 +23,7 @@
 #include "Group.h"
 #include "GroupProvisions.h"
 #include "GroupPurposeMgr.h"
+#include "GuildBook.h"
 #include "ItemBotFacts.h"
 #include "Map.h"
 #include "NewRpgInfo.h"
@@ -62,6 +63,9 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
     auto* const data = std::get_if<NewRpgInfo::DoJoin>(&botAI->rpgInfo.data);
     if (!data)
         return false;
+
+    if (data->meet)
+        return Meet(*data->meet);
 
     // The asker's purpose, read by the asker: a groupless asker's too, and a member's whose group the purpose's end
     // is still releasing (EndPurpose publishes before Release's leave packets), so a done purpose is not a leave
@@ -176,6 +180,48 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
         return true;
     }
     return true;  // the step has not ended yet
+}
+
+bool NewRpgDoJoinAction::Meet(NewRpgInfo::DoJoin::GuildMeet& meet)
+{
+    auto const end = [this](StatusEnd::Outcome outcome, char const* word)
+    {
+        RpgStatus::End(botAI, outcome, {.word = word});
+        return true;
+    };
+    uint32 const now = Now();
+    std::optional<Guilds::GuildMeeting> const meeting =
+        bot->GetGuildId() == meet.guild ? Guilds::StandingMeeting(meet.guild, now) : std::nullopt;
+    // One that starts later is the next one
+    if (!meeting || meeting->time.start > meet.start)
+        return end(StatusEnd::Outcome::Interrupted, "meeting_over");
+    if (now >= meeting->time.start + GuildRules::MEETING_WAIT)
+        return meet.arrived ? end(StatusEnd::Outcome::Finished, "wait_over")
+                            : end(StatusEnd::Outcome::Abandoned, "too_late");
+    if (bot->GetGroup())
+        return end(StatusEnd::Outcome::Interrupted, "grouped");
+    if (bot->GetMap()->Instanceable())
+        return end(StatusEnd::Outcome::Interrupted, "instance");
+
+    if (bot->GetMapId() == meeting->map &&
+        AssemblyRules::AtMeeting(bot->GetPositionX() - meeting->x, bot->GetPositionY() - meeting->y,
+                                 bot->GetPositionZ() - meeting->z))
+    {
+        if (!meet.arrived)
+        {
+            Planner::NoteAttendance(botAI, bot, GuildRules::ATTEND_ARRIVED, meet.guild, meet.start, 0.0f);
+            GuildBook::Instance().PushArrival(meet.guild, bot->GetGUID().GetCounter());
+        }
+        meet.arrived = true;
+        return true;
+    }
+
+    // A failed walk ended the status already (GoTo's typed end); one it left running ends here
+    if (GoTo(WorldPosition(meeting->map, meeting->x, meeting->y, meeting->z), MEET_REACH_YARDS) ==
+            ::GoTo::Answer::Failed &&
+        std::holds_alternative<NewRpgInfo::DoJoin>(botAI->rpgInfo.data))
+        return end(StatusEnd::Outcome::Abandoned, "cannot_come");
+    return true;
 }
 
 bool NewRpgDoJoinAction::WalkToAsk(NewRpgInfo::DoJoin& data)

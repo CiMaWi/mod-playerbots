@@ -43,6 +43,7 @@ struct WantOrder
     // An elite request's figures for its candidates (Request::worth, workMinutes); the console gives none
     float worth = 0.0f;
     float workMinutes = 0.0f;
+    std::vector<uint32_t> only;  // Request::only
 };
 
 // The steps an elite request uses (WS3b): friends, guild and earshot. The worth provider pays a stranger only within

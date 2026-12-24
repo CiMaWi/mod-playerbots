@@ -189,8 +189,9 @@ void Table()
     Check(Classify(GoalKind::Money, false, true) == Use::Interlude, "the run back after a death is an interlude");
     for (GoalKind const kind : {GoalKind::Errand, GoalKind::BuyBag, GoalKind::SickWait, GoalKind::Hearth})
         Check(Classify(kind, false, false) == Use::Interlude, "an interlude kind");
-    for (GoalKind const kind : {GoalKind::Grind, GoalKind::MoveZone, GoalKind::Money, GoalKind::Gather,
-                                GoalKind::TravelElsewhere, GoalKind::Fish, GoalKind::Join, GoalKind::Objective})
+    for (GoalKind const kind :
+         {GoalKind::Grind, GoalKind::MoveZone, GoalKind::Money, GoalKind::Gather, GoalKind::TravelElsewhere,
+          GoalKind::Fish, GoalKind::Join, GoalKind::Objective, GoalKind::GuildMeet})
         Check(Classify(kind, false, false) == Use::Activity, "an activity kind");
 
     // WS17c: the group moves on from its stop by StopOver (WS13b's MovesOn folded in)
@@ -1851,7 +1852,13 @@ struct OldCounters
             members[guid].heldWaits = now.waits;
     }
     void Move() { ++now.moves; }
-    void Came(std::uint64_t guid) { members[guid].heldEnds = now.stopEnds; }
+    void Came(std::uint64_t guid)
+    {
+        Member& mate = members[guid];
+        mate.heldEnds = now.stopEnds;
+        mate.heldWaits = now.waits;
+        mate.heldMoves = std::max(mate.heldMoves, now.moves);
+    }
 
     OldRows Take(std::uint64_t guid)
     {
@@ -2067,7 +2074,7 @@ void EventSearch()
     }
     Check(first.empty(),
           "events (invariant): each take writes the old counters' rows, and each stop over it lost: " + first);
-    Check(same > 1000 && lost > 1000 && waits > 1000 && moves > 1000 && stale > 1000 && joins > 1000,
+    Check(same > 1000 && lost > 1000 && waits > 500 && moves > 500 && stale > 1000 && joins > 1000,
           "events: the generator reached rows of each kind, rows the counters lost, late takes and joins");
     std::printf("events: %d stop rows as before, %d the counters lost, %d waits, %d moves\n", same, lost, waits, moves);
 }

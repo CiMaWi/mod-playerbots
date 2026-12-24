@@ -5,8 +5,10 @@
  */
 
 #include "SendMailAction.h"
+
 #include "ChatHelper.h"
 #include "Event.h"
+#include "GuildBankStore.h"
 #include "ItemVisitors.h"
 #include "Mail.h"
 #include "PlayerbotTextMgr.h"
@@ -149,7 +151,8 @@ bool SendMailAction::Execute(Event event)
             if (randomBot)
             {
                 uint32 price = item->GetCount() * proto->SellPrice;
-                if (!price)
+                // Nor what came from the guild bank (guilds WGU2b)
+                if (!price || GuildBankStore::FreeInBags(bot, *i) < item->GetCount())
                 {
                     std::ostringstream out;
                     out << PlayerbotTextMgr::instance().GetBotTextOrDefault(

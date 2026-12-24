@@ -33,6 +33,7 @@
 #include "EncounterBookConfig.h"
 #include "FleeConfig.h"
 #include "FriendsConfig.h"
+#include "GuildsConfig.h"
 #include "ItemUseConfig.h"
 #include "LadderConfig.h"
 #include "Log.h"
@@ -410,6 +411,7 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(CompanyFamily, CompanyConfigStorage()),
         MakeEntry(DungeonRunFamily, DungeonRunConfigStorage()),
         MakeEntry(EncounterBookFamily, EncounterBookConfigStorage()),
+        MakeEntry(GuildsFamily, GuildsConfigStorage()),
         MakeEntry(MatchLogFamily, sPlayerbotAIConfig.MatchLog),
         MakeEntry(PvpTestFamily, sPlayerbotAIConfig.PvpTest),
         MakeEntry(TestPlayerFamily, sPlayerbotAIConfig.TestPlayer),

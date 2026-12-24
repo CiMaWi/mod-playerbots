@@ -45,6 +45,7 @@
 #include "PlannerPool.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
+#include "PlannerSmartWalk.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -73,7 +74,9 @@ static_assert(NpcFlag::QUESTGIVER == UNIT_NPC_FLAG_QUESTGIVER && NpcFlag::TRAINE
                   NpcFlag::FLIGHTMASTER == UNIT_NPC_FLAG_FLIGHTMASTER &&
                   NpcFlag::INNKEEPER == UNIT_NPC_FLAG_INNKEEPER && NpcFlag::BANKER == UNIT_NPC_FLAG_BANKER &&
                   NpcFlag::AUCTIONEER == UNIT_NPC_FLAG_AUCTIONEER &&
-                  NpcFlag::STABLEMASTER == UNIT_NPC_FLAG_STABLEMASTER,
+                  NpcFlag::STABLEMASTER == UNIT_NPC_FLAG_STABLEMASTER &&
+                  NpcFlag::PETITIONER == UNIT_NPC_FLAG_PETITIONER &&
+                  NpcFlag::TABARDDESIGNER == UNIT_NPC_FLAG_TABARDDESIGNER,
               "the planner's npcflag bits are the core's");
 
 namespace
@@ -281,16 +284,10 @@ uint8 FrontLevel(std::vector<uint8>& levels)
 uint32 zoneDrawLogTimer = 0;
 constexpr uint32 ZONE_DRAW_LOG_MS = 5 * MINUTE * IN_MILLISECONDS;
 
-// PY19: how far the spawn's waypoint path leads from its spawn, 2D. The addon is the core's
-// (Creature::GetCreatureAddon: the spawn's own, else its template's)
+// PY19: how far the spawn's waypoint path leads from its spawn, 2D
 float PathFarYards(ObjectGuid::LowType guid, CreatureData const& data)
 {
-    if (data.movementType != WAYPOINT_MOTION_TYPE)
-        return 0.0f;
-    CreatureAddon const* addon = sObjectMgr->GetCreatureAddon(guid);
-    if (!addon)
-        addon = sObjectMgr->GetCreatureTemplateAddon(data.id);
-    WaypointPath const* path = addon ? sWaypointMgr->GetPath(addon->path_id) : nullptr;
+    WaypointPath const* const path = PathOf(guid, data);
     if (!path)
         return 0.0f;
     float farthest = 0.0f;
@@ -332,7 +329,7 @@ GatherInput GatherWorld()
             if (ResolveArea(data.mapid, data.posX, data.posY, data.posZ, zoneId, areaId))
                 ++input.zoneMobs[zoneId];
         }
-        if (!(creature->npcflag & NpcFlag::SERVICES))
+        if (!NpcFlag::IsService(creature->npcflag))
             continue;
         SpawnRecord spawn;
         spawn.mapId = data.mapid;
@@ -388,7 +385,8 @@ GatherInput GatherWorld()
         // A station: a spell focus object a recipe asks for (a forge, an anvil, a cooking fire ...)
         bool const station = object && object->type == GAMEOBJECT_TYPE_SPELL_FOCUS &&
                              CraftRules::IsStationFocus(object->spellFocus.focusId);
-        if (!mailbox && !station)
+        bool const guildBank = object && object->type == GAMEOBJECT_TYPE_GUILD_BANK;
+        if (!mailbox && !station && !guildBank)
             continue;
         SpawnRecord spawn;
         spawn.mapId = data.mapid;
@@ -398,6 +396,7 @@ GatherInput GatherWorld()
         spawn.entry = data.id;
         spawn.spawnId = guid;
         spawn.mailbox = mailbox;
+        spawn.guildBank = guildBank;
         if (station)
         {
             spawn.focus = object->spellFocus.focusId;
@@ -437,10 +436,10 @@ std::string AreaName(ChatHandler* handler, uint32 id)
 
 std::string SpawnName(Service const& service)
 {
-    if (service.mailbox || service.focus)
+    if (service.IsObject())
     {
         GameObjectTemplate const* object = sObjectMgr->GetGameObjectTemplate(service.entry);
-        return object ? object->name : service.focus ? "station" : "mailbox";
+        return object ? object->name : service.focus ? "station" : service.guildBank ? "guild vault" : "mailbox";
     }
     CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(service.entry);
     return creature ? creature->Name : "unknown";
@@ -654,13 +653,16 @@ void StartPlannerIndexes()
                 LOG_INFO("playerbots",
                          "Planner indexes built in {} ms on a worker: {} zones, {} hubs, {} services (vendors {}, bag "
                          "vendors {}, repairers {}, trainers {}, innkeepers {}, flight masters {}, bankers {}, "
-                         "mailboxes {}, auctioneers {}, quest givers {}, stable masters {}, stations {}), about {:.1f} "
-                         "MB (estimate)",
+                         "mailboxes {}, auctioneers {}, quest givers {}, stable masters {}, stations {}, guild masters "
+                         "{}, guild "
+                         "vaults {}), "
+                         "about {:.1f} MB (estimate)",
                          s.buildMs, indexes->zones.size(), indexes->hubs.size(), indexes->services.size(),
                          kind(ServiceKind::Vendor), kind(ServiceKind::BagVendor), kind(ServiceKind::Repairer),
                          kind(ServiceKind::Trainer), kind(ServiceKind::Innkeeper), kind(ServiceKind::FlightMaster),
                          kind(ServiceKind::Banker), kind(ServiceKind::Mailbox), kind(ServiceKind::Auctioneer),
                          kind(ServiceKind::QuestGiver), kind(ServiceKind::StableMaster), kind(ServiceKind::Station),
+                         kind(ServiceKind::GuildMaster), kind(ServiceKind::GuildBank),
                          static_cast<double>(s.estimatedBytes) / BYTES_PER_MB);
                 HubRadii const radii = indexes->RadiusStats();
                 LOG_INFO("playerbots",
@@ -1062,7 +1064,7 @@ bool HandleSidesCommand(ChatHandler* handler, char const* /*args*/)
     std::map<uint32, Entry> entries;
     for (Service const& service : indexes->services)
     {
-        if (service.mailbox || service.focus)
+        if (service.IsObject())
             continue;
         std::vector<ServiceKind> const kinds = Detail::KindsOf(service.npcFlags, service.bagSlots, service.mailbox);
         auto const [it, added] = entries.try_emplace(service.entry);
@@ -1195,4 +1197,13 @@ bool HandleStationCommand(ChatHandler* handler, std::vector<std::string> const& 
     return true;
 }
 
+WaypointPath const* PathOf(ObjectGuid::LowType guid, CreatureData const& data)
+{
+    if (data.movementType != WAYPOINT_MOTION_TYPE)
+        return nullptr;
+    CreatureAddon const* addon = sObjectMgr->GetCreatureAddon(guid);
+    if (!addon)
+        addon = sObjectMgr->GetCreatureTemplateAddon(data.id);
+    return addon ? sWaypointMgr->GetPath(addon->path_id) : nullptr;
+}
 }  // namespace Planner

@@ -49,6 +49,9 @@
 #include "GreenBuyRules.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "GuildBankStore.h"
+#include "GuildOrderAsk.h"
+#include "GuildOrderBoard.h"
 #include "Item.h"
 #include "ItemUsageValue.h"
 #include "Log.h"
@@ -598,7 +601,8 @@ uint32 TownRunUnits(BankMail::TownRun const& run, uint32 entry)
 // the whole stack of an entry the path does not use (auction house WA7b). Read now, so a stack a craft used since the
 // keeps' refresh never gives up the path's units. The town run's units (TownRunUnits) are claimed the same way, the
 // larger of the two claims; the units the queued sale crafts take come on top (SaleCraftUnits), and those the visit's
-// sale orders would take beside the inputs they buy (EC40b, SaleInputs::HeldUnits)
+// sale orders would take beside the inputs they buy (EC40b, SaleInputs::HeldUnits). What came from the guild bank is
+// claimed beside them (guilds WGU2b, StockUnits); what is held for a guild order comes on top of all of them (WGU4c)
 uint32 ListUnits(PlayerbotAI* botAI, Item const* item, std::vector<uint32> const& tried)
 {
     SkillPath::Path const* const path = Planner::KeptPath(botAI);
@@ -607,6 +611,9 @@ uint32 ListUnits(PlayerbotAI* botAI, Item const* item, std::vector<uint32> const
         std::max<uint32>(material ? material->used : 0, TownRunUnits(botAI->bankMail.townRun, item->GetEntry())) +
         Planner::SaleCraftUnits(path, item->GetEntry()) +
         SaleInputs::HeldUnits(botAI->bankMail.saleRun, item->GetEntry());
+    uint32 const guid = botAI->GetBot()->GetGUID().GetCounter();
+    uint32 const marked = std::max(GuildBankStore::Marked(guid, item->GetEntry()),
+                                   GuildOrderRules::OrderKeep(Guilds::HeldForOrders(guid, item->GetEntry()), used));
     std::vector<BankItemIn> bags;
     std::vector<BankItemIn> bank;
     FirstBagItem(botAI->GetBot(),
@@ -623,9 +630,11 @@ uint32 ListUnits(PlayerbotAI* botAI, Item const* item, std::vector<uint32> const
                      stack.item.entry = other->GetEntry();
                      stack.item.count = other->GetCount();
                      stack.item.materialUsed = used;
+                     stack.item.marked = marked;
                      return false;
                  });
     ClaimPathUnits(bags, bank, tried);
+    ClaimMarkedUnits(bags, bank, tried);
     for (BankItemIn const& stack : bags)
         if (stack.item.itemGuid == item->GetGUID().GetCounter())
             return StockUnits(stack.item);
@@ -987,6 +996,10 @@ VisitTurn AwaitPurchase(PlayerbotAI* botAI, Player* bot)
             MarkBoughtToDisenchant(botAI->bankMail, visit.awaitingEntry);
         if (buyout && visit.awaitOwner == static_cast<uint8>(AuctionRules::LineOwner::SaleInput))
             NoteSaleInput(botAI, bot, paid);
+        // A quest item's lots are often single pieces: its line opens again for what the quest still lacks (the units
+        // just bought wait in the mail, which the buy list counts), until the house has none within the limit
+        if (buyout && visit.awaitOwner == static_cast<uint8>(AuctionRules::LineOwner::Quest))
+            std::erase(visit.decided, visit.awaitKey);
         if (buyout)
             ++visit.bought;
         else
@@ -1120,14 +1133,14 @@ BuyerAtVisit BuyerAt(PlayerbotAI* botAI, uint8 houseId)
 }
 
 // One line of the buy step, decided once per visit unless the core refuses its purchase (then again, without the
-// refused auctions): the units of the lots the bot leads are on their way, the line's worth carries the bot's estimate
-// and its price limit is drawn for the visit; the bot bids as its kind of bidder (AH.32, AH.34,
-// AuctionRules::ChooseAtVisit, as the market simulation's buyer); a buyout or bid goes out as the core's bid packet and
-// the step awaits its answer (true); a skip writes its rows (false). One bag, one gear and one resale purchase per
-// visit, and the upgrade line's one (WPC36b, WI22d: a gear line of a scroll or gem, not capped by the gear purchase);
-// the purse is read at every line, so the gold spent counts
+// refused auctions) or a quest's item still lacks units (AwaitPurchase): the units of the lots the bot leads are on
+// their way, the line's worth carries the bot's estimate and its price limit is drawn for the visit; the bot bids as
+// its kind of bidder (AH.32, AH.34, AuctionRules::ChooseAtVisit, as the market simulation's buyer); a buyout or bid
+// goes out as the core's bid packet and the step awaits its answer (true); a skip writes its rows (false). One bag, one
+// gear and one resale purchase per visit, and the upgrade line's one (WPC36b, WI22d: a gear line of a scroll or gem,
+// not capped by the gear purchase); the purse is read at every line, so the gold spent counts
 bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uint8 houseId,
-                AuctionIndex::Snapshot const& index, BuyerAtVisit const& at, AuctionRules::BuyLine const& line)
+                AuctionIndex::Snapshot const& index, BuyerAtVisit const& at, AuctionRules::BuyLine line)
 {
     AuctionVisitData& visit = botAI->bankMail.auctionData;
     uint64 const key = AuctionRules::DecidedKey(line);
@@ -1583,7 +1596,7 @@ void BuildSaleOrders(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot con
             uint32 const claimed =
                 std::max<uint32>(material ? material->used : 0, TownRunUnits(botAI->bankMail.townRun, reagent.item)) +
                 Planner::SaleCraftUnits(path, reagent.item, recipe.spell);
-            uint32 const held = bot->GetItemCount(reagent.item, false);
+            uint32 const held = Guilds::OwnInBags(bot, reagent.item);
             reagents.push_back({reagent.item, reagent.count, held > claimed ? held - claimed : 0,
                                 CheapestUnitHere(index.Find(reagent.item), houseId, memory, now),
                                 Planner::MaterialCopperEach(path, reagent.item)});

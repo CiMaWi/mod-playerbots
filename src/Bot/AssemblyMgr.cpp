@@ -353,6 +353,7 @@ std::string AssemblyMgr::Want(Player* asker, WantOrder const& order, int64* refu
     request.target = order.target;  // before Begin: the memory of failed requests is by kind and target
     request.worth = order.worth;
     request.workMinutes = order.workMinutes;
+    request.only = order.only;
     uint32 const search = sPlayerbotAIConfig.Assembly.DeadlineSeconds;
     bool const raid = InWaves(order.kind);
     request.deadline = now + (order.seconds ? order.seconds : raid ? RaidSeconds(search, tuning) : search);

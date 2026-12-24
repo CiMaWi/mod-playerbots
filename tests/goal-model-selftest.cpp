@@ -26,6 +26,7 @@
 
 #include "AssemblyRules.h"
 #include "GoalDungeonHarness.h"
+#include "GoalMeetHarness.h"
 #include "GoalModelHarness.h"
 #include "GoalObjectiveHarness.h"
 #include "GoalOfferHarness.h"
@@ -62,6 +63,7 @@ void PrintTable()
     due.level = Planner::Goals::NeedLevel::Pressing;
     rows.emplace_back("due: an option for a pressing or blocking need (repair, bags, a stop of its own)", due);
     rows.emplace_back("join: an assembly offer", Made(GoalKind::Join, 0, TargetType::Default));
+    rows.emplace_back("guild_meet: its guild's meeting", Made(GoalKind::GuildMeet, 0, TargetType::Default));
     rows.emplace_back("errand: sell, craft", Made(GoalKind::Errand, 0, TargetType::Default));
     rows.emplace_back("buy_bag", Made(GoalKind::BuyBag, 0, TargetType::Default));
     rows.emplace_back("hearth: bind at a near inn", Made(GoalKind::Hearth, 0, TargetType::Default));
@@ -309,6 +311,8 @@ int main(int argc, char** argv)
     for (Planner::GoalHarness::Check& check : Planner::ReachHarness::ReachChecks())
         checks.push_back(std::move(check));
     for (Planner::GoalHarness::Check& check : Planner::GoalHarness::OfferChecks())
+        checks.push_back(std::move(check));
+    for (Planner::GoalHarness::Check& check : Planner::GoalHarness::MeetChecks())
         checks.push_back(std::move(check));
     for (Planner::GoalHarness::Check& check : Planner::GoalHarness::StrengthChecks())
         checks.push_back(std::move(check));
