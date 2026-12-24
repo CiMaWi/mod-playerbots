@@ -127,13 +127,19 @@ void Ways()
               !Covers(Player(1, {60.0f, 0.0f}, 25.0f), {90.0f, 0.0f}, 0.0f) &&
               !Covers(Creature(1, {60.0f, 0.0f}, 25.0f), {60.0f, 0.0f}, 0.0f),
           "covers: a place in a player's reach");
-    std::array<Met, 2> met{};
-    met[0].unit = Creature(1, {60.0f, 0.0f}, 25.0f);
-    met[1].unit = Player(2, {100.0f, 0.0f}, 25.0f);
-    Check(InThreatReach({80.0f, 0.0f}, met.data(), met.size(), 0.0f) &&
-              !InThreatReach({60.0f, 0.0f}, met.data(), met.size(), 0.0f) &&
-              InThreatReach({60.0f, 0.0f}, met.data(), met.size(), 16.0f),
-          "covers: in the reach of one of those met, its pet's room included");
+    std::array<Unit, 2> const near{Creature(1, {60.0f, 0.0f}, 25.0f), Player(2, {100.0f, 0.0f}, 25.0f)};
+    Check(InThreatReach({80.0f, 0.0f}, near.data(), near.size(), 0.0f) &&
+              !InThreatReach({60.0f, 0.0f}, near.data(), near.size(), 0.0f) &&
+              InThreatReach({60.0f, 0.0f}, near.data(), near.size(), 16.0f),
+          "covers: in the reach of one of those near, its pet's room included");
+    // The way kept goes on past the walk's own end, as far as THREAT_WAY_YARDS
+    std::array<Point, 3> const onward{Point{60.0f, 0.0f}, Point{60.0f, 50.0f}, Point{60.0f, 300.0f}};
+    Way const on = WayOn(WayAlong({{0.0f, 0.0f}, {60.0f, 0.0f}}), onward.data(), onward.size());
+    Check(on.count == 5 && on.points[3].y == 50.0f && std::fabs(on.points[4].y - 90.0f) < 0.01f,
+          "way on: along the trip's next waypoints, as far as it is kept");
+    Check(LeftBehind(on, {90.0f, 70.0f}, {60.0f, 50.0f}), "way on: ... and one of them can be left behind");
+    Check(WayOn(WayAlong({{0.0f, 0.0f}, {60.0f, 0.0f}}), nullptr, 0).count == 2, "way on: any other walk's own way");
+    Check(!WayOn(Way{}, onward.data(), onward.size()).count, "way on: none without a way");
 }
 
 void Waits()

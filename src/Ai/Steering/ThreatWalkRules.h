@@ -24,6 +24,8 @@ namespace SteeringRules
 {
 // Tuning values [E]
 constexpr float THREAT_NEARER_YARDS = 5.0f;          // a bot inside the reach may come this much nearer
+constexpr float THREAT_WAY_YARDS = 150.0f;           // the way kept for a trip's waypoints on it (WayOn)
+constexpr std::size_t THREAT_ONWARD_MAX = 12;        // ... and as many of them after the walk's own end
 constexpr std::uint32_t THREAT_PATIENCE_MS = 60000;  // held up this long, a bot with its flag down goes past ...
 // ... and this long one with its flag up: the net under WP68, which gives the place up long before. While a player
 // holds a walk its trip's clocks stand (TravelProgress::Owner::Steer), so nothing else ends the wait
@@ -48,7 +50,7 @@ struct ThreatStop
     bool passes = false;       // it waited long enough: it goes past
     bool flagged = false;      // ... and its flag was up already then
     std::uint32_t nearMs = 0;  // while it does: when one was last near
-    bool straight = false;     // ... and a way past them on their far side failed: straight on
+    bool straight = false;     // ... and no way past them led on: straight on, without a circle for them
 };
 
 // A threat holds the bot up now. True once: from now on the bot goes past them. `shortened`: a test's patience.
@@ -98,12 +100,38 @@ inline bool Covers(Unit const& threat, Point at, float petYards)
     return IsThreat(threat) && KeepOutOf(threat, petYards, centre, radius) && Length(Sub(at, centre)) < radius;
 }
 
-inline bool InThreatReach(Point at, Met const* met, std::size_t metCount, float petYards)
+// The one bar before a fight: no creature in the reach of a player the bot keeps away from is chosen
+inline bool InThreatReach(Point at, Unit const* units, std::size_t unitCount, float petYards)
 {
-    for (std::size_t i = 0; i < metCount; ++i)
-        if (Covers(met[i].unit, at, petYards))
+    for (std::size_t i = 0; i < unitCount; ++i)
+        if (Covers(units[i], at, petYards))
             return true;
     return false;
+}
+
+// The way on past the walk's own end, for a trip whose next waypoints the way round a player leaves behind
+// (LeftBehind): `onward` is those waypoints, `longest` the yards kept
+inline Way WayOn(Way const& way, Point const* onward, std::size_t count, float longest = THREAT_WAY_YARDS)
+{
+    Way out;
+    if (!way.count)
+        return out;
+    out.points[out.count++] = way.points[0];
+    float left = longest;
+    for (std::size_t i = 1; i < way.count + count && out.count < WAY_POINTS; ++i)
+    {
+        Point const from = out.points[out.count - 1];
+        Point const to = Sub(i < way.count ? way.points[i] : onward[i - way.count], from);
+        float const piece = Length(to);
+        if (piece >= left)
+        {
+            out.points[out.count++] = Add(from, Scale(to, piece > 0.0f ? left / piece : 0.0f));
+            break;
+        }
+        left -= piece;
+        out.points[out.count++] = Add(from, to);
+    }
+    return out;
 }
 
 // How far along the way its nearest place to a point lies

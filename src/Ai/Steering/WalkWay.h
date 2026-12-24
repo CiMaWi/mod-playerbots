@@ -45,7 +45,8 @@ struct WayStore
     std::size_t circleCount = 0;
     std::uint32_t hidden = 0;  // WalkIn::hidden and WalkIn::moves over `circles`
     std::uint32_t moves = 0;
-    std::uint32_t noted = 0;  // bit i: circle i is a note of BlockedWay, not a creature of the picture
+    std::uint32_t noted = 0;    // bit i: circle i is a note of BlockedWay, not a creature of the picture
+    std::uint32_t players = 0;  // WalkIn::players: circle i is a player's the bot keeps away from (§9)
     std::array<WayMark, WayRoundRules::CIRCLES_MAX> marks{};
     std::size_t markCount = 0;
     std::uint32_t markedMs = 0;
@@ -66,14 +67,16 @@ struct WayStore
     std::uint64_t toldCreature = 0;
 };
 
-// The circles of the awareness picture now, all shut, but for the `wanted` ids and the busy creatures. The places are
-// those of store.units where it holds the creature: call it after the near fill
+// The circles now, all shut: first the players of store.units the bot keeps away from, wanted or not, unless it goes
+// straight past them (ThreatStop::straight); then the awareness picture's creatures, but for the `wanted` ids and the
+// busy ones. The places are those of store.units where it holds the creature: call it after the near fill. `in`: the
+// bot, its speed and its route, for where a player will be meanwhile
 void ReadCircles(PlayerbotAI* botAI, Player* bot, Store const& store, std::span<std::uint64_t const> wanted,
-                 WayStore& way, std::uint32_t now);
-// The judgement on each circle: a fight with its price, else shut. A creature is judged again after
-// WalkChoiceRules::WATCH_MS; `moves` also gets those that could not be judged. After every ReadCircles whose circles go
-// to StepWay
-void MarkCircles(PlayerbotAI* botAI, WayStore& way, std::uint32_t now);
+                 WayStore& way, WayRoundRules::Input const& in, std::uint32_t now);
+// The judgement on each creature's circle: a fight with its price, else shut, as one in a player's reach always is. A
+// creature is judged again after WalkChoiceRules::WATCH_MS; `moves` also gets those that could not be judged. After
+// every ReadCircles whose circles go to StepWay
+void MarkCircles(PlayerbotAI* botAI, Player* bot, Store const& store, WayStore& way, std::uint32_t now);
 // Whether the walk source would start: while it is off, ask this before MarkCircles
 bool WayMeets(WayRoundRules::Input const& in);
 // WalkChoiceRules::Step with this walk's floor and the engine's ground. in.way's circles are way.circles

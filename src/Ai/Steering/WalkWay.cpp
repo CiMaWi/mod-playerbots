@@ -22,6 +22,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "SteeringStore.h"
+#include "ThreatWalkRules.h"
 #include "Timer.h"
 #include "WayCircleRules.h"
 
@@ -121,7 +122,7 @@ struct WayAsks
 }  // namespace
 
 void ReadCircles(PlayerbotAI* botAI, Player* bot, Store const& store, std::span<std::uint64_t const> wanted,
-                 WayStore& way, std::uint32_t now)
+                 WayStore& way, WayRoundRules::Input const& in, std::uint32_t now)
 {
     AwarenessRules::Picture const& picture = Awareness::Look(botAI);
     float const age = static_cast<float>(getMSTimeDiff(picture.builtMs, now)) / 1000.0f;
@@ -130,10 +131,24 @@ void ReadCircles(PlayerbotAI* botAI, Player* bot, Store const& store, std::span<
     way.hidden = 0;
     way.moves = 0;
     way.noted = 0;
-    for (std::uint8_t i = 0; i < picture.count; ++i)
+    way.players = 0;
+    // The players come first, so the bound never drops one; the near picture holds a few of them at most
+    // (WorldPvp::NearThreats)
+    bool const straight = store.threatStop.passes && store.threatStop.straight;
+    for (std::size_t i = 0; !straight && i < store.unitCount && way.circleCount < way.circles.size(); ++i)
+    {
+        SteeringRules::Unit const& unit = store.units[i];
+        if (!WayCircleRules::HasCircle(unit))
+            continue;
+        SteeringRules::Point const velocity = SteeringRules::Velocity(unit);
+        way.players |= 1u << way.circleCount;
+        WayRoundRules::Circle& circle = way.circles[way.circleCount++] = WayCircleRules::CircleOf(unit, petYards);
+        WalkChoiceRules::MovesOn(circle, velocity.x, velocity.y, in);
+    }
+    for (std::uint8_t i = 0; i < picture.count && way.circleCount < way.circles.size(); ++i)
     {
         AwarenessRules::Seen const& seen = picture.units[i];
-        // A player is no creature's circle (INTERFACE.md §9)
+        // The picture counts players too: theirs are made above
         if (ObjectGuid(seen.guid).IsPlayer() || !WayCircleRules::HasCircle(seen) ||
             std::find(wanted.begin(), wanted.end(), seen.guid) != wanted.end())
             continue;
@@ -175,7 +190,7 @@ void ReadCircles(PlayerbotAI* botAI, Player* bot, Store const& store, std::span<
     }
 }
 
-void MarkCircles(PlayerbotAI* botAI, WayStore& way, std::uint32_t now)
+void MarkCircles(PlayerbotAI* botAI, Player* bot, Store const& store, WayStore& way, std::uint32_t now)
 {
     if (!way.circleCount)
     {
@@ -191,13 +206,14 @@ void MarkCircles(PlayerbotAI* botAI, WayStore& way, std::uint32_t now)
     EngineRules::DropMarks const& dropped = botAI->EngineDropMarks();
     std::uint64_t const nowMs = static_cast<std::uint64_t>(GameTime::GetGameTimeMS().count());
     float const fightSeconds = Awareness::FightSeconds(botAI);
+    float const petYards = way.players ? PetYards(bot) : 0.0f;
     float pace = 0.0f;
     way.markCount = way.circleCount;
     for (std::size_t c = 0; c < way.circleCount; ++c)
     {
         WayRoundRules::Circle& circle = way.circles[c];
         WayMark& mark = way.marks[c];
-        if (way.noted >> c & 1u)
+        if ((way.noted | way.players) >> c & 1u)
         {
             mark = WayMark{};
             continue;
@@ -222,7 +238,10 @@ void MarkCircles(PlayerbotAI* botAI, WayStore& way, std::uint32_t now)
                 mark.fightSeconds = AwarenessRules::FightPriceOf(fightSeconds, answer.healthLost, pace);
             }
         }
-        circle.entry = mark.take ? WayRoundRules::Entry::Fight : WayRoundRules::Entry::Shut;
+        bool const barred =
+            mark.take && way.players &&
+            SteeringRules::InThreatReach({circle.at.x, circle.at.y}, store.units.data(), store.unitCount, petYards);
+        circle.entry = mark.take && !barred ? WayRoundRules::Entry::Fight : WayRoundRules::Entry::Shut;
         circle.fightSeconds = mark.fightSeconds;
         if (mark.unknown)
             way.moves |= 1u << c;

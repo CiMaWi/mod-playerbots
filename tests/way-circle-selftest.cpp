@@ -122,6 +122,40 @@ void TestCircles()
 }
 
 // The search sees what the layer sees: from the bot's place or its way, and nobody asked is no sight
+// A player of the near picture the bot keeps away from (INTERFACE.md §9)
+void TestPlayers()
+{
+    SteeringRules::Unit player;
+    player.id = 7;
+    player.player = true;
+    player.x = 10.0f;
+    player.y = 20.0f;
+    player.z = 5.0f;
+    player.aggroReach = 25.0f;
+    player.bandYards = 30.0f;
+    Check(HasCircle(player), "a player the bot keeps away from has a circle");
+    Circle const circle = CircleOf(player, 3.5f);
+    Check(circle.id == 7 && circle.at.x == 10.0f && circle.at.y == 20.0f && circle.at.z == 5.0f &&
+              circle.radius == 28.5f && circle.bandYards == 30.0f && !circle.aheadCount &&
+              circle.entry == WayRoundRules::Entry::Shut,
+          "its circle is shut, where it stands, its reach and the pet's distance wide");
+    SteeringRules::Unit behindTree = player;
+    behindTree.inSight = false;
+    behindTree.unseenSeconds = 10.0f;
+    Check(HasCircle(behindTree), "out of sight for a while it keeps its circle");
+    behindTree.unseenSeconds = 60.0f;
+    Check(!HasCircle(behindTree), "... not for ever");
+    SteeringRules::Unit other = player;
+    other.aggroReach = 0.0f;
+    Check(!HasCircle(other), "any other player has none");
+    SteeringRules::Unit above = player;
+    above.heightToBot = 31.0f;
+    Check(!HasCircle(above), "nor one out of the height band");
+    SteeringRules::Unit creature = player;
+    creature.player = false;
+    Check(!HasCircle(creature), "a creature's circle is the picture's");
+}
+
 void TestSight()
 {
     using SteeringRules::SightMemo;
@@ -197,6 +231,7 @@ void TestFloor()
 void All()
 {
     TestCircles();
+    TestPlayers();
     TestSight();
     TestLattice();
     TestBehind();
@@ -211,9 +246,10 @@ int main()
     int const bad = failed;
     int missed = 0;
     quiet = true;
-    for (Mutant const one : {Mutant::BusyHasCircle, Mutant::PictureIsNew, Mutant::StaysBehind, Mutant::LatticeOfTheBot,
-                             Mutant::CutsTheLast, Mutant::OnePiece, Mutant::LandsBelow, Mutant::StandsNowhere,
-                             Mutant::PetForgotten, Mutant::WaySightLeftOut, Mutant::NotAskedIsSeen})
+    for (Mutant const one :
+         {Mutant::BusyHasCircle, Mutant::PictureIsNew, Mutant::StaysBehind, Mutant::LatticeOfTheBot,
+          Mutant::CutsTheLast, Mutant::OnePiece, Mutant::LandsBelow, Mutant::StandsNowhere, Mutant::PetForgotten,
+          Mutant::WaySightLeftOut, Mutant::NotAskedIsSeen, Mutant::AnyPlayerHasCircle, Mutant::PlayerForgottenAtOnce})
     {
         mutant = one;
         failed = 0;
@@ -224,6 +260,6 @@ int main()
             ++missed;
         }
     }
-    std::printf("way-circle: %d passed, %d failed\n", good + 11 - missed, bad + missed);
+    std::printf("way-circle: %d passed, %d failed\n", good + 13 - missed, bad + missed);
     return bad + missed ? 1 : 0;
 }

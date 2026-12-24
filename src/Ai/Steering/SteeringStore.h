@@ -141,10 +141,15 @@ struct Store
     std::uint32_t walkWaits = 0;
     std::uint32_t walkBlocked = 0;
     // WP67a (ThreatWalkRules.h): the players the bot keeps away from. How long they have held it up; when the near
-    // picture last held one (0: none in it); whether the walk's answer is about them (WalkChoiceRules::Why::Threat)
+    // picture last held one (0: none in it); whether the walk's answer is about them (WalkChoiceRules::Why::Threat);
+    // where the wait for one began; the way it walked when a way round one began, on to its trip's next waypoints, and
+    // when it last went round one (GoneRound)
     SteeringRules::ThreatStop threatStop;
     std::uint32_t threatMs = 0;
     bool threatLed = false;
+    SteeringRules::Point holdAt;
+    SteeringRules::Way kept;
+    std::uint32_t roundMs = 0;
     // The recovery's stay (AS15, AS.56, §19.5): where the bot rested when a creature came near (the entry's point
     // while it holds), and how often the entry was set
     float recoverX = 0.0f;

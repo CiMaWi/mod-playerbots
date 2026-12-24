@@ -50,7 +50,9 @@ enum class Mutant : std::uint8_t
     StandsNowhere,
     PetForgotten,
     WaySightLeftOut,
-    NotAskedIsSeen
+    NotAskedIsSeen,
+    AnyPlayerHasCircle,
+    PlayerForgottenAtOnce
 };
 inline Mutant mutant = Mutant::None;
 inline bool Is(Mutant one) { return mutant == one; }
@@ -120,6 +122,34 @@ inline Circle CircleOf(Seen const& seen, Spot const* placeNow, float ageSeconds,
         }
     circle.aheadCount = left;
     circle.at = now;
+    return circle;
+}
+
+// A player the bot keeps away from has one while its height and the bot's sight of it count for the layer's keep-out
+// (INTERFACE.md §9). The unit is the near picture's
+inline bool HasCircle(SteeringRules::Unit const& unit)
+{
+#ifdef WAY_CIRCLE_RULES_MUTANTS
+    if (Is(Mutant::AnyPlayerHasCircle))
+        return unit.player;
+    if (Is(Mutant::PlayerForgottenAtOnce) && !unit.inSight)
+        return false;
+#endif
+    return SteeringRules::IsThreat(unit) && SteeringRules::InBandAndSight(unit);
+}
+
+// That player's circle where it is now, shut; its places ahead are WalkChoiceRules::MovesOn's
+inline Circle CircleOf(SteeringRules::Unit const& unit, float petYards)
+{
+#ifdef WAY_CIRCLE_RULES_MUTANTS
+    if (Is(Mutant::PetForgotten))
+        petYards = 0.0f;
+#endif
+    Circle circle;
+    circle.id = unit.id;
+    circle.at = {unit.x, unit.y, unit.z};
+    circle.radius = unit.aggroReach + petYards;
+    circle.bandYards = unit.bandYards;
     return circle;
 }
 
