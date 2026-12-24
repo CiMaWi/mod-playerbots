@@ -143,23 +143,25 @@ constexpr float KindTerm(Facts const& facts, Weights const& weights)
     return healer - weights.tough * std::clamp(facts.tough, 0.0f, TOUGH_TOP);
 }
 
-// A human's wish goes before the bot's own taste: the wished enemy counts as soft as the softest of them, and as a
-// healer without an immunity when one of them heals
+// A human's wish goes before the bot's own taste: the wished enemy counts as soft as the softest of them, and as the
+// kind of the best of them: a healer without an immunity, then one who does not heal
 constexpr void WishBeforeTaste(std::span<Facts> enemies)
 {
     float softest = TOUGH_TOP;
     bool healer = false;
+    bool other = false;
     for (Facts const& facts : enemies)
     {
         softest = std::min(softest, facts.tough);
-        healer = healer || facts.healer;
+        healer = healer || (facts.healer && !facts.immune);
+        other = other || !facts.healer;
     }
     for (Facts& facts : enemies)
         if (facts.human)
         {
             facts.tough = softest;
-            facts.healer = healer;
-            facts.immune = false;
+            facts.healer = healer || (facts.healer && !other);
+            facts.immune = facts.healer && !healer;
         }
 }
 
