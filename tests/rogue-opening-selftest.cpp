@@ -63,10 +63,9 @@ void TestHold()
 
 void TestSecondOpening()
 {
-    Check(rogue::OpensAgain(60.0f, 40, true), "60 % under attack: opens again");
-    Check(!rogue::OpensAgain(61.0f, 40, true), "above: not yet");
-    Check(!rogue::OpensAgain(30.0f, 40, false), "no player attacks: no");
-    Check(!rogue::OpensAgain(30.0f, 39, true), "without the energy for an opener: not yet");
+    Check(rogue::OpensAgain(60.0f, true), "60 % under attack: opens again");
+    Check(!rogue::OpensAgain(61.0f, true), "above: not yet");
+    Check(!rogue::OpensAgain(30.0f, false), "no player attacks: no");
 }
 
 }  // namespace

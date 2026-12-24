@@ -61,7 +61,7 @@ bool UnstealthTrigger::IsActive()
 
 bool SecondOpeningTrigger::IsActive()
 {
-    if (!rogue::OpensAgain(bot->GetHealthPct(), bot->GetPower(POWER_ENERGY), true))
+    if (!rogue::OpensAgain(bot->GetHealthPct(), true))
         return false;
     return std::ranges::any_of(bot->getAttackers(), [](Unit const* attacker) { return attacker->IsPlayer(); });
 }
