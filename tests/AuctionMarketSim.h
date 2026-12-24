@@ -151,7 +151,7 @@ public:
     virtual ~UseSource() = default;
     virtual std::vector<UseWant> Wants(std::uint32_t kind, AuctionIndex::Snapshot const& snapshot,
                                        std::function<std::uint32_t(std::uint32_t)> const& held,
-                                       AuctionRules::CopperWeight weight) const = 0;
+                                       AuctionRules::CopperWeight weight, float earn) const = 0;  // earn: EarnOf
     virtual std::vector<UseRate> const& Rates(std::uint32_t kind) const = 0;
     virtual bool Late(std::uint32_t kind, std::uint32_t item) const = 0;
 };
@@ -177,6 +177,8 @@ struct Wearer
     std::uint8_t houseId{0};
     std::int64_t now{0};
     bool forgetsPresent{false};  // Fault::PresentIgnored
+    std::uint32_t level{0};
+    float earn{0.0f};  // copper a minute (EarnOf)
 };
 
 // A visit's scroll line and what decides its price, for the tallies: the time worth and the share written apart from
@@ -203,10 +205,43 @@ class WearSource
 {
 public:
     virtual ~WearSource() = default;
-    virtual void Renew(std::vector<WornPiece>& worn, double hours) const = 0;
+    virtual void Renew(std::vector<WornPiece>& worn, double hours, std::uint32_t level) const = 0;
     virtual std::optional<ScrollWant> Want(AuctionIndex::Snapshot const& snapshot, Wearer const& wearer) const = 0;
     virtual std::optional<PutOn> PieceFor(AuctionIndex::Snapshot const& snapshot, std::uint32_t scroll,
                                           Wearer const& wearer) const = 0;
+};
+
+// Economy 2 ED2b: a slot of gear: the item that fits it, the item level of what is worn and the model hour it was put
+// on (under 0: before the run)
+struct GearSlot
+{
+    std::uint32_t item{0};
+    std::uint32_t itemLevel{0};
+    double since{0.0};
+};
+
+struct PieceBuyer
+{
+    std::vector<GearSlot> const& gear;
+    double hours{0.0};  // the model hour
+    std::uint32_t level{0};
+    float earn{0.0f};            // copper a minute (EarnOf)
+    std::uint64_t spendable{0};  // copper
+    AuctionRules::CopperWeight weight;
+    std::uint32_t freeSlots{0};
+    std::uint32_t smallestBag{0};
+};
+
+// The buyers of gear and bags (tests/AuctionMarketJoint.h): a visit's lines for listed gear and its asks for a bag or a
+// piece nobody lists, and the slot a piece received goes on
+class PieceSource
+{
+public:
+    virtual ~PieceSource() = default;
+    virtual std::vector<AuctionRules::BuyLine> Lines(AuctionIndex::Snapshot const& snapshot,
+                                                     PieceBuyer const& buyer) const = 0;
+    virtual std::optional<std::size_t> SlotFor(std::uint32_t item, PieceBuyer const& buyer) const = 0;
+    virtual std::uint32_t LevelOf(std::uint32_t item) const = 0;  // its item level
 };
 
 class CraftSource;
@@ -240,6 +275,13 @@ struct BotSetup
     std::vector<WornPiece> worn{};  // economy 2 ED2a: the pieces it buys scrolls for (Market::wears); empty: no wearer
     std::uint32_t group{0};         // the bots whose gold Result::groupGold sums
     double lootShare{1.0};          // of its band's lots an hour, those this bot comes by
+    // Economy 2 ED2b
+    double salesStandFor{1.0};  // what a sale adds to the income record, for sales of goods that are not modelled
+    std::shared_ptr<Band const> living{};  // its own visits, lots and gold; empty: its band's
+    std::uint32_t level{0};                // a wearer's
+    bool wearsPieces{false};               // it buys gear and bags by Market::pieces; a bag lasts the band's horizon
+    std::vector<GearSlot> gear{};
+    double bagSince{0.0};  // the model hour its smallest bag was put on
 };
 
 // A timed change of the market (an input, not a rule). A flood puts lotsPerBot lots of the item into the bags of every
@@ -370,6 +412,15 @@ struct Planted
     std::uint32_t hours{12};
 };
 
+// What the asks no offer answers do to every seller's belief (economy EC53, DECISIONS ED.2)
+enum class AskRule : std::uint8_t
+{
+    Off,        // the server
+    On,         // as built (AskInput::askedEach): the belief never lies under their median limit
+    Stepped,    // an unsold listing lowers that limit too, by the belief's own step
+    EmptyShelf  // they count only while no lot of the item stands
+};
+
 struct Market
 {
     std::vector<Goods> goods;
@@ -390,7 +441,11 @@ struct Market
     // AuctionRules::WithDisenchant); empty: none
     std::function<std::uint64_t(AuctionIndex::Snapshot const&, std::uint32_t)> disenchantEach;
     std::shared_ptr<UseSource> uses;  // empty: no use wants (economy EC59a)
-    bool sellersSeeAsks{false};       // economy EC53: the asks no offer answers raise every seller's belief
+    AskRule asks{AskRule::Off};
+    bool lastListing{true};  // EC52: a lot made for sale has one listing at its cost past the relist limit
+    bool measuresRates{
+        false};  // a bot's minute is worth what it earned (CurrentRates over its own income), not the band's
+    std::shared_ptr<PieceSource> pieces;  // empty: no bot wants gear or asks for a bag
     // The reference value sellers read by item, a share of the goods' (AH14b's cold starts); an item absent reads 1
     std::map<std::uint32_t, double> sellerReference;
     // AH28's trace: every lot decision of model hour traceHour, line by line; empty: none
@@ -532,6 +587,12 @@ struct ItemTally
     // An input's decisions by its product (EC40a), and the decisions that found this item on offer nowhere
     std::array<std::uint64_t, SaleInputs::REASON_COUNT> inputReasons{};
     std::uint64_t unoffered{0};
+    // Economy 2 ED2b: the wants that began with an ask left unbought, those still open at the end, and the hours all of
+    // them waited for a purchase (an open one until the end)
+    std::map<std::uint64_t, std::int64_t> askedSince;  // by buyer
+    std::uint64_t waits{0};
+    std::uint64_t unserved{0};
+    double waited{0.0};
 };
 
 // One kind of the sale chance (class, quality and level band, AuctionIndex::KindOf) in one model hour
@@ -608,6 +669,9 @@ struct GroupGold
     std::uint32_t bots{0};
     std::uint64_t start{0};
     std::uint64_t end{0};
+    std::uint64_t earned{0};     // copper that counts as income: from outside, vendors and sales
+    std::uint64_t sales{0};      // of it, sales after the cut
+    std::uint64_t stockCost{0};  // at the end, what its unsold made goods and bought inputs cost
 };
 
 struct Result
@@ -703,8 +767,9 @@ struct Result
     std::uint64_t equalReplaced{0};
     std::uint64_t scrollsOverBound{0};
     std::map<std::uint32_t, GroupGold> groupGold;
-    std::map<std::uint32_t, std::uint64_t> skillCasts;  // the path's casts by product, 0: an enchant on own gear
-    std::vector<std::uint32_t> skills;                  // the path crafters' skills at the end
+    std::vector<std::map<std::uint32_t, double>> dayRates;  // by day, a group's median rate (Market::measuresRates)
+    std::map<std::uint32_t, std::uint64_t> skillCasts;      // the path's casts by product, 0: an enchant on own gear
+    std::vector<std::uint32_t> skills;                      // the path crafters' skills at the end
 
     bool Clean() const
     {
@@ -784,12 +849,6 @@ public:
     {
         for (Goods const& goods : market.goods)
             _goods[goods.item] = goods;
-        for (std::size_t band = 0; band < market.bands.size(); ++band)
-        {
-            double sum = 0.0;
-            for (Arrival const& arrival : market.bands[band].mix)
-                _mixSums[band].push_back(sum += std::max(arrival.weight, 0.0));
-        }
         for (BotSetup const& bot : market.bots)
         {
             Bot model;
@@ -817,6 +876,17 @@ public:
             model.worn = bot.worn;
             model.group = bot.group;
             model.lootShare = bot.lootShare;
+            model.living = bot.living.get();
+            if (!model.living)
+                model.living = &market.bands[model.band];
+            double sum = 0.0;
+            for (Arrival const& arrival : model.living->mix)
+                model.mixSums.push_back(sum += std::max(arrival.weight, 0.0));
+            model.level = bot.level;
+            model.wearsPieces = bot.wearsPieces;
+            model.salesStandFor = bot.salesStandFor;
+            model.gear = bot.gear;
+            model.bagSince = bot.bagSince;
             if (bot.buysInputs)
                 _result.crafterMoneyStart += bot.money;
             model.drawId = (static_cast<std::uint64_t>(market.seed) << 32) | Guid(_bots.size());
@@ -899,6 +969,10 @@ public:
             GroupGold& group = _result.groupGold[bot.group];
             ++group.bots;
             group.end += bot.money;
+            for (Lot const& lot : bot.stock)
+                group.stockCost += lot.costToMake * lot.units;
+            for (auto const& [item, paid] : bot.paid)
+                group.stockCost += paid.second;
             if (std::uint32_t const skill = bot.crafts ? bot.crafts->Skill() : 0)
                 _result.skills.push_back(skill);
         }
@@ -907,6 +981,8 @@ public:
         for (auto const& [id, auction] : _house)
         {
             _result.overdueAtEnd += auction.facts.endTime <= settled ? 1 : 0;
+            _result.groupGold[_bots[auction.seller].group].stockCost +=
+                auction.costToMake * AuctionRules::Units(auction.facts.count);
             ++_result.houseLots[ClassOf(auction.facts.item)];
             std::uint32_t const kind = LevelKindOf(auction.facts.item).code;
             double const vendor = static_cast<double>(GoodsOf(auction.facts.item).sellPrice) *
@@ -916,6 +992,13 @@ public:
             else
                 ++_result.endUnpriced[kind];
         }
+        for (auto& [item, tally] : _result.items)
+            for (auto const& [buyer, asking] : tally.asked)
+                if (asking)
+                {
+                    ++tally.unserved;
+                    tally.waited += HoursOf(end - tally.askedSince.at(buyer));
+                }
         for (HourTally const& hour : _result.hours)
             for (auto const& [kind, tally] : hour.levelKinds)
                 _result.endRecords[kind] = _snapshot.KindRecord({kind});
@@ -965,6 +1048,15 @@ private:
         double lootShare{1.0};
         std::map<std::uint32_t, double> yieldDue;         // the part of a unit its disenchants gave so far, by yield
         std::map<std::uint32_t, ScrollSale> scrollTerms;  // of its last purchase or bid, by scroll
+        // Economy 2 ED2b
+        Band const* living{nullptr};
+        std::vector<double> mixSums;  // of its lots' weights
+        std::uint32_t level{0};
+        double salesStandFor{1.0};
+        bool wearsPieces{false};
+        std::vector<GearSlot> gear;
+        double bagSince{0.0};
+        WorldTravel::SlotMeasure measure;
 
         // A resale buyer or the scripted player carries what it bought as lots to sell
         bool Resells() const { return type == BuyerType::Resale || type == BuyerType::Scripted; }
@@ -1060,14 +1152,37 @@ private:
             _result.first[Slot(invariant)] = what;
     }
 
+    static double HoursOf(std::int64_t seconds)
+    {
+        return static_cast<double>(seconds) / static_cast<double>(HOUR_SECONDS);
+    }
+
+    // Copper the server's income record counts (WorldTravel::AddIncome): from outside, a vendor's payout, a sale's
+    // gold. In whole seconds, as every caller's clock: a part of one would run the record's clock backwards
+    void Earn(Bot& bot, std::uint64_t copper, double at)
+    {
+        _result.groupGold[bot.group].earned += copper;
+        if (_market.measuresRates)
+            WorldTravel::AddIncome(bot.measure, _market.bands[bot.band].slots, static_cast<std::uint32_t>(at) * 1000u,
+                                   Copper32(copper));
+    }
+
+    // What a minute of the bot is worth, copper; without Market::measuresRates its band's value
+    float EarnOf(Bot const& bot) const
+    {
+        return _market.measuresRates
+                   ? WorldTravel::CurrentRates(bot.measure, _market.bands[bot.band].slots).EarnCopperPerMinute
+                   : Planner::Goals::BandEarnCopperPerMinute(WorldTravel::LEVEL_BAND_TOP[bot.band]);
+    }
+
     double Uniform() { return (static_cast<double>(_rng()) + 0.5) / 4294967296.0; }
 
     // The next visit or lot of a bot: a Poisson process at its band's rate (model input, not a rule)
     void Schedule(std::uint32_t index, bool visit, double from)
     {
-        Band const& band = _market.bands[_bots[index].band];
+        Band const& band = *_bots[index].living;
         double const rate = visit ? band.visitsPerHour : band.lotsPerHour * _bots[index].lootShare;
-        if (!(rate > 0.0) || (!visit && _mixSums[_bots[index].band].empty()))
+        if (!(rate > 0.0) || (!visit && _bots[index].mixSums.empty()))
             return;
         double const at = from - std::log(Uniform()) / rate * static_cast<double>(HOUR_SECONDS);
         if (at < _end)
@@ -1077,13 +1192,14 @@ private:
     // The band's income and spending up to the moment; spending takes at most the purse and counts what it took
     void Flow(Bot& bot, double at)
     {
-        Band const& band = _market.bands[bot.band];
+        Band const& band = *bot.living;
         double const hours = at / static_cast<double>(HOUR_SECONDS);
         auto const income = static_cast<std::uint64_t>(std::floor(std::max(band.incomePerHour, 0.0) * hours));
         if (income > bot.incomeDue)
         {
             bot.money += income - bot.incomeDue;
             _result.injected += income - bot.incomeDue;
+            Earn(bot, income - bot.incomeDue, at);
             bot.incomeDue = income;
         }
         auto const spending = static_cast<std::uint64_t>(std::floor(std::max(band.spendPerHour, 0.0) * hours));
@@ -1100,11 +1216,11 @@ private:
     void Arrive(std::uint32_t index, std::int64_t now)
     {
         Bot& bot = _bots[index];
-        std::vector<double> const& sums = _mixSums[bot.band];
+        std::vector<double> const& sums = bot.mixSums;
         double const pick = Uniform() * sums.back();
         std::size_t const at = std::min<std::size_t>(
             static_cast<std::size_t>(std::upper_bound(sums.begin(), sums.end(), pick) - sums.begin()), sums.size() - 1);
-        Arrival const& arrival = _market.bands[bot.band].mix[at];
+        Arrival const& arrival = bot.living->mix[at];
         Receive(bot, {arrival.item, std::max<std::uint32_t>(arrival.units, 1)}, now);
     }
 
@@ -1360,14 +1476,17 @@ private:
         in.listedSteps = memory.listedSteps;
         in.fees = _market.fees;
         in.houseId = _market.houseId;
-        // without the switch a lot made for sale alone reads the asks (EC47)
-        AuctionRules::AsMade(
-            in, lot.costToMake, !lot.forSkill, bot.drawId, lot.item,
-            _market.sellersSeeAsks || lot.forSkill ? 0 : ::Market::AsksPriceEach(_snapshot.Find(lot.item)));
+        // a lot made for sale reads the asks (EC47); as built EC53's rule takes that reading's place
+        AuctionIndex::ItemEntry const* known = _snapshot.Find(lot.item);
+        AuctionRules::AsMade(in, lot.costToMake, !lot.forSkill, bot.drawId, lot.item,
+                             _market.asks == AskRule::On || lot.forSkill ? 0 : ::Market::AsksPriceEach(known));
+        if (!_market.lastListing)
+            in.paidEach = 0;  // nothing else reads it (AuctionRules::LastListing)
         if (_market.disenchantEach)
             AuctionRules::WithDisenchant(in, _market.disenchantEach(_snapshot, lot.item));
-        if (_market.sellersSeeAsks)
-            in.askedEach = AsksEachOf(lot.item);
+        if (_market.asks != AskRule::Off)
+            in.askedEach =
+                AskedEachBy(_market.asks, AsksEachOf(lot.item), known && known->offers.auctions, in, _market.config);
         in.beliefFactor = AuctionRules::SellerDraw(bot.drawId, bot.greed, now, lot.item, in);
         return in;
     }
@@ -1387,7 +1506,7 @@ private:
     void CountRaised(Bot const& bot, Lot const& lot, AuctionRules::AskResult const& ask, std::int64_t now)
     {
         std::uint32_t const median = ::Market::OpenAsksEach(_snapshot.Find(lot.item));
-        if (!_market.sellersSeeAsks || !median || ask.ask <= AskAt(bot, lot, now, true).ask)
+        if (_market.asks == AskRule::Off || !median || ask.ask <= AskAt(bot, lot, now, true).ask)
             return;
         ++_result.items[lot.item].raised;
         std::uint64_t const most = static_cast<std::uint64_t>(median) * AuctionRules::Units(lot.units);
@@ -1407,7 +1526,7 @@ private:
     }
 
     // What the seller's chances (AH27) read of the bot: the plain facts the server fills too (AuctionSeller.cpp)
-    static AuctionRules::SellerFacts FactsOf(Bot const& bot)
+    AuctionRules::SellerFacts FactsOf(Bot const& bot) const
     {
         return {bot.drawId, bot.greed, bot.patience, bot.thrift, bot.thoroughness, WeightOf(bot)};
     }
@@ -1418,6 +1537,19 @@ private:
     }
 
 public:
+    // A unit's share of the asks in a seller's belief under a position of ED.2; `shelf`: a lot of the item stands
+    static std::uint64_t AskedEachBy(AskRule rule, std::uint64_t each, bool shelf, AuctionRules::AskInput const& in,
+                                     AuctionConfig const& config)
+    {
+        if (rule == AskRule::Off || (rule == AskRule::EmptyShelf && shelf))
+            return 0;
+        double left = static_cast<double>(each);
+        if (rule == AskRule::Stepped)
+            for (std::uint32_t n = std::min(in.expiredSteps, AuctionRules::OUTCOME_STEPS_MAX); n; --n)
+                left *= 1.0 - AuctionRules::UnsoldStep(in, config);  // as OwnBelief
+        return static_cast<std::uint64_t>(left);
+    }
+
     // The selftest's view of a bot's seller (AH11c): its plain facts, the evidence it reads and the Seller built of
     // them
     AuctionRules::SellerFacts SellerFactsAt(std::size_t bot) const { return FactsOf(_bots.at(bot)); }
@@ -1502,6 +1634,7 @@ private:
         std::uint32_t const payout =
             AuctionRules::VendorPayout(GoodsOf(lot.item).sellPrice, std::max<std::uint32_t>(lot.units, 1), 0, 0, 1.0f);
         bot.money += payout;
+        Earn(bot, payout, static_cast<double>(now));
         _result.vendorIncome += payout;
         _result.unitsVendored += lot.units;
         _result.items[lot.item].vendored += lot.units;
@@ -1886,14 +2019,14 @@ private:
 
     // PlannerUpkeep.cpp CopperWeightOf: the need factor at the purse now against the bot's reserve (the market's kept
     // copper stands in for upkeep's reserve), neutral traits, the band's top level
-    static AuctionRules::CopperWeight WeightOf(Bot const& bot)
+    AuctionRules::CopperWeight WeightOf(Bot const& bot) const
     {
         Planner::Snapshot snapshot;
         snapshot.level = static_cast<std::uint8_t>(WorldTravel::LEVEL_BAND_TOP[bot.band]);
         snapshot.money =
             static_cast<std::uint32_t>(std::min<std::uint64_t>(bot.money, std::numeric_limits<std::uint32_t>::max()));
-        Planner::Goals::Need const need = Planner::Goals::NeedFor(
-            snapshot, Planner::Goals::Weights{}, bot.reserve, Planner::Goals::BandEarnCopperPerMinute(snapshot.level));
+        Planner::Goals::Need const need =
+            Planner::Goals::NeedFor(snapshot, Planner::Goals::Weights{}, bot.reserve, EarnOf(bot));
         return {need.exchange, need.factor};
     }
 
@@ -1912,7 +2045,7 @@ private:
     void AddBagLines(Bot const& bot, AuctionRules::CopperWeight weight, std::vector<AuctionRules::BuyLine>& lines) const
     {
         WorldTravel::SlotBand const& band = _market.bands[bot.band].slots;
-        WorldTravel::SlotRates const rates = WorldTravel::CurrentRates(WorldTravel::SlotMeasure{}, band);
+        WorldTravel::SlotRates const rates = WorldTravel::CurrentRates(bot.measure, band);
         for (BagRung const& rung : _market.ladder)
         {
             if (rung.slots <= bot.smallestBag || !_snapshot.Find(rung.item))
@@ -2023,7 +2156,11 @@ private:
             else
                 lines.push_back(line.owner == AuctionRules::LineOwner::Use ? AtWeight(line, weight) : line);
         }
+        WearBag(bot, now);
         AddBagLines(bot, weight, lines);
+        if (_market.pieces && bot.wearsPieces)
+            for (AuctionRules::BuyLine const& line : _market.pieces->Lines(_snapshot, PieceBuyerOf(bot, now)))
+                lines.push_back(line);
         if (_market.paths)
         {
             auto const held = [&bot](std::uint32_t item) { return HeldOf(bot, item); };
@@ -2042,14 +2179,15 @@ private:
         {
             UseUp(bot, now);
             for (UseWant const& want : _market.uses->Wants(
-                     *bot.useKind, _snapshot, [&bot](std::uint32_t item) { return HeldOf(bot, item); }, weight))
+                     *bot.useKind, _snapshot, [&bot](std::uint32_t item) { return HeldOf(bot, item); }, weight,
+                     EarnOf(bot)))
                 (want.late && _fault != Fault::BuffsFirst ? late : lines).push_back(want.line);
         }
         std::map<std::uint32_t, ScrollSale> const termsBefore = bot.scrollTerms;
         std::uint32_t scroll = 0;
         if (_market.wears && !bot.worn.empty())
         {
-            _market.wears->Renew(bot.worn, static_cast<double>(now) / static_cast<double>(HOUR_SECONDS));
+            _market.wears->Renew(bot.worn, HoursOf(now), bot.level);
             if (std::optional<ScrollWant> want = _market.wears->Want(_snapshot, WearerOf(index, now)))
             {
                 if (_fault == Fault::ShareIgnored)
@@ -2123,7 +2261,45 @@ private:
                 Guid(index),
                 _market.houseId,
                 now,
-                _fault == Fault::PresentIgnored};
+                _fault == Fault::PresentIgnored,
+                bot.level,
+                EarnOf(bot)};
+    }
+
+    PieceBuyer PieceBuyerOf(Bot const& bot, std::int64_t now) const
+    {
+        return {bot.gear,
+                HoursOf(now),
+                bot.level,
+                EarnOf(bot),
+                AuctionRules::Spendable(bot.money, bot.reserve, 0),
+                WeightOf(bot),
+                bot.freeSlots,
+                bot.smallestBag};
+    }
+
+    // Economy 2 ED2b: a bag of a bot that wears pieces lasts the hours its worth counts (SlotBand::BagHorizonHours)
+    void WearBag(Bot& bot, std::int64_t now) const
+    {
+        if (!_market.pieces || !bot.wearsPieces || !bot.smallestBag || _market.ladder.empty() ||
+            bot.smallestBag > _market.ladder.back().slots ||
+            HoursOf(now) - bot.bagSince < static_cast<double>(_market.bands[bot.band].slots.BagHorizonHours))
+            return;
+        bot.freeSlots -= std::min(bot.freeSlots, bot.smallestBag);
+        bot.smallestBag = 0;
+    }
+
+    // A piece of gear bought goes on at once and what it replaces is gone; false: it goes on nobody
+    bool PutOnPiece(Bot& bot, std::uint32_t item, std::uint32_t units, std::int64_t now)
+    {
+        if (!_market.pieces || !bot.wearsPieces)
+            return false;
+        std::optional<std::size_t> const slot = _market.pieces->SlotFor(item, PieceBuyerOf(bot, now));
+        if (!slot)
+            return false;
+        bot.gear[*slot] = {item, _market.pieces->LevelOf(item), HoursOf(now)};
+        _result.unitsUsed += units;
+        return true;
     }
 
     // What a scroll bought at this visit is judged by when it arrives: the time worth's own line with the visit's draw,
@@ -2150,7 +2326,7 @@ private:
         _result.scrollsOverBound +=
             static_cast<double>(price) > std::max(static_cast<double>(sale.timePays), sale.share);
         _result.scrollSales.push_back(sale);
-        _market.wears->Renew(bot.worn, static_cast<double>(now) / static_cast<double>(HOUR_SECONDS));
+        _market.wears->Renew(bot.worn, HoursOf(now), bot.level);
         if (std::optional<PutOn> const on = _market.wears->PieceFor(_snapshot, item, WearerOf(index, now)))
         {
             WornPiece& piece = bot.worn[on->piece];
@@ -2287,7 +2463,14 @@ private:
                                line.units, now, _fault == Fault::AskWithoutBuyer ? 0 : Guid(index)});
                     std::int64_t const end = std::max<std::int64_t>(std::llround(_market.hours * HOUR_SECONDS), 1);
                     ++_result.items[line.item].asks[std::min<std::int64_t>(now * 4 / end, 3)];
-                    _result.items[line.item].asked[Guid(index)] = true;
+                    ItemTally& item = _result.items[line.item];
+                    bool& asking = item.asked[Guid(index)];
+                    if (!asking)
+                    {
+                        ++item.waits;
+                        item.askedSince[Guid(index)] = now;
+                    }
+                    asking = true;
                 }
                 return false;
             }
@@ -2299,7 +2482,11 @@ private:
             if (placed)
                 if (auto const asked = _result.items.find(line.item); asked != _result.items.end())
                     if (auto const buyer = asked->second.asked.find(Guid(index)); buyer != asked->second.asked.end())
+                    {
+                        if (buyer->second)
+                            asked->second.waited += HoursOf(now - asked->second.askedSince.at(Guid(index)));
                         buyer->second = false;
+                    }
             if (placed)
             {
                 if (int const place = FundingPlace(bot, line))
@@ -2400,6 +2587,9 @@ private:
         std::uint32_t const cut = AuctionRules::Cut(_market.fees, price);
         Bot& seller = _bots[auction.seller];
         seller.money += static_cast<std::uint64_t>(price) + auction.deposit - (_fault == Fault::CutNotPaid ? 0 : cut);
+        auto const counted = static_cast<std::uint64_t>(static_cast<double>(price - cut) * seller.salesStandFor);
+        Earn(seller, counted, static_cast<double>(now));
+        _result.groupGold[seller.group].sales += counted;
         _feesKept += cut;
         _book.Sale(auction.facts, now);
         _book.Remove(id);
@@ -2420,8 +2610,13 @@ private:
         type.unitsBought += AuctionRules::Units(auction.facts.count);
         if (_market.wears && buyer.scrollTerms.count(auction.facts.item))
             Wear(buyer, auction.facts.item, auction.facts.count, price, now);
-        else
+        else if (!PutOnPiece(buyer, auction.facts.item, auction.facts.count, now))
+        {
+            std::uint32_t const bag = buyer.smallestBag;
             Deliver(buyer, auction.facts.item, auction.facts.count);
+            if (buyer.smallestBag != bag)
+                buyer.bagSince = HoursOf(now);
+        }
         KindTally& tally = Tally(now, auction.facts.item);
         ++tally.sales;
         tally.gold += price;
@@ -2569,6 +2764,18 @@ private:
                 for (Lot const& lot : bot.stock)
                     tally.own[lot.item] += lot.units;
         }
+        if (_market.measuresRates && hour % 24 == 23)
+        {
+            std::map<std::uint32_t, std::vector<double>> rates;
+            for (Bot const& bot : _bots)
+                rates[bot.group].push_back(EarnOf(bot));
+            _result.dayRates.emplace_back();
+            for (auto& [group, values] : rates)
+            {
+                std::sort(values.begin(), values.end());
+                _result.dayRates.back()[group] = values[(values.size() - 1) / 2];
+            }
+        }
         std::map<std::uint32_t, std::vector<std::uint32_t>> unitAsks;
         std::map<std::uint32_t, std::uint64_t> atFloor;
         for (auto const& [id, auction] : _house)
@@ -2658,7 +2865,6 @@ private:
     std::unordered_map<std::uint32_t, Goods> _goods;
     Goods _unknown;
     AuctionIndex::CurrentOffers const _noOffers;
-    std::array<std::vector<double>, WorldTravel::LEVEL_BAND_COUNT> _mixSums;
     std::vector<Bot> _bots;
     std::unordered_map<std::uint32_t, Auction> _house;
     AuctionIndex::Book _book;

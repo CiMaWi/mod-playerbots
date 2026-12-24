@@ -115,6 +115,7 @@ struct ChainRules
     double shareFactor{1.0};   // times ScrollWorth::SPEND_SHARE
     bool vellumLooted{false};  // sellers bring vellum too, as much as with inputsLooted
     bool inputsLooted{false};  // sellers bring dust, essence and vellum too, so the scrolls' inputs stand on offer
+    bool seesAsks{false};      // the asks for dust raise a green's worth (economy EC53, View::sellersSeeAsks)
 };
 constexpr ChainRules CHAIN_OFF{};
 constexpr ChainRules CHAIN_ON{true, true, 1.0};
@@ -482,7 +483,7 @@ private:
     AuctionRules::CopperWeight _weight;
 };
 
-// The level 25 wearers. A visit's scroll line mirrors EnchantPieces.cpp ScrollLineAt (a listed scroll by
+// The wearers. A visit's scroll line mirrors EnchantPieces.cpp ScrollLineAt (a listed scroll by
 // ScrollWorth::Choose) and AskAt (else the ask of CraftedAsks::UpgradeAsk). A piece starts WEARER_AHEAD item levels
 // above the bot and falls behind by one each level's hours; at none left (GearWorth::HoursWorn) a bare one replaces it
 class ScrollWearers : public MarketSim::WearSource
@@ -493,16 +494,16 @@ public:
     {
     }
 
-    static double Life()
+    static double Life(std::uint32_t level = WEARER_LEVEL)
     {
-        return static_cast<double>(WEARER_AHEAD + GearWorth::OUTGROWN_LEVELS) * GearWorth::HoursPerLevel(WEARER_LEVEL);
+        return static_cast<double>(WEARER_AHEAD + GearWorth::OUTGROWN_LEVELS) * GearWorth::HoursPerLevel(level);
     }
 
-    void Renew(std::vector<MarketSim::WornPiece>& worn, double hours) const override
+    void Renew(std::vector<MarketSim::WornPiece>& worn, double hours, std::uint32_t level) const override
     {
         for (MarketSim::WornPiece& piece : worn)
-            while (hours - piece.since >= Life())
-                piece = {piece.slot, piece.since + Life(), 0, 0.0f};
+            while (hours - piece.since >= Life(level))
+                piece = {piece.slot, piece.since + Life(level), 0, 0.0f};
     }
 
     std::optional<MarketSim::ScrollWant> Want(AuctionIndex::Snapshot const& snapshot,
@@ -530,7 +531,7 @@ public:
         if (!offers.empty())
             item = offers[ScrollWorth::Choose(offers, wearer.spendable)].item;
         else if (std::optional<CraftedAsks::Ask> const ask = CraftedAsks::UpgradeAsk(
-                     _scrolls, {WEARER_LEVEL, wearer.spendable, wearer.weight, _rules.asksByPrice}, false,
+                     _scrolls, {wearer.level, wearer.spendable, wearer.weight, _rules.asksByPrice}, false,
                      [&](CraftedUses::Upgrade const& one)
                      {
                          ScrollKind const& scroll = KindOf(one.item);
@@ -588,12 +589,12 @@ private:
     ScrollWorth::Bot BotOf(MarketSim::Wearer const& wearer, std::uint64_t spendable) const
     {
         ScrollWorth::Bot bot;
-        bot.summedScore = WEARER_PIECES * WEARER_STATS_PER_LEVEL * static_cast<float>(WEARER_LEVEL);
+        bot.summedScore = WEARER_PIECES * WEARER_STATS_PER_LEVEL * static_cast<float>(wearer.level);
         for (MarketSim::WornPiece const& piece : wearer.worn)
             bot.summedScore += piece.score;
-        bot.level = WEARER_LEVEL;
-        bot.earnCopperPerMinute = static_cast<float>(WorldTravel::DEFAULT_SLOT_BANDS[BUYER_BAND].EarnCopperPerMinute);
-        bot.hoursPerLevel = GearWorth::HoursPerLevel(WEARER_LEVEL);
+        bot.level = wearer.level;
+        bot.earnCopperPerMinute = wearer.earn;
+        bot.hoursPerLevel = GearWorth::HoursPerLevel(wearer.level);
         bot.spendable =
             _rules.share ? static_cast<std::uint64_t>(std::llround(static_cast<double>(spendable) * _rules.shareFactor))
                          : 0;
@@ -607,9 +608,9 @@ private:
         for (MarketSim::WornPiece const& worn : wearer.worn)
         {
             ScrollWorth::Piece piece;
-            piece.itemLevel = WEARER_LEVEL + WEARER_AHEAD -
+            piece.itemLevel = wearer.level + WEARER_AHEAD -
                               static_cast<std::uint32_t>(std::max(wearer.hours - worn.since, 0.0) /
-                                                         GearWorth::HoursPerLevel(WEARER_LEVEL));
+                                                         GearWorth::HoursPerLevel(wearer.level));
             piece.piece.slot = worn.slot;
             piece.piece.fits = worn.slot == scroll.slot;
             piece.piece.level = piece.itemLevel;
@@ -710,6 +711,7 @@ inline MarketSim::Market EnchantMarket(ChainParts const& parts, ChainRules const
         MarketSim::BotSetup bot =
             BotOf(MarketSim::BuyerType::Plain, BUYER_BAND, WEARER_RESERVE + night, WEARER_RESERVE);
         bot.lootShare = 0.0;
+        bot.level = WEARER_LEVEL;
         double const age = ScrollWearers::Life() * static_cast<double>(at) / static_cast<double>(WEARER_PURSES.size());
         bot.worn = {{CHEST, -age}, {WRISTS, age - ScrollWearers::Life()}};
         bot.group = at < POOR_WEARERS ? CHAIN_POOR : CHAIN_RICH;
@@ -730,7 +732,7 @@ inline MarketSim::Market EnchantMarket(ChainParts const& parts, ChainRules const
         market.bots.push_back(maker);
 
     market.wears = std::make_shared<ScrollWearers>(parts.scrolls, rules);
-    market.disenchantEach = [index = parts.index, fees = market.fees, config = market.config,
+    market.disenchantEach = [index = parts.index, fees = market.fees, config = market.config, sees = rules.seesAsks,
                              cached = std::make_shared<std::pair<std::uint64_t, std::uint64_t>>()](
                                 AuctionIndex::Snapshot const& snapshot, std::uint32_t item) -> std::uint64_t
     {
@@ -738,7 +740,8 @@ inline MarketSim::Market EnchantMarket(ChainParts const& parts, ChainRules const
             return 0;
         if (cached->first != snapshot.sequence || !snapshot.sequence)
         {
-            ::Market::View const view{std::make_shared<AuctionIndex::Snapshot const>(snapshot), fees, config, {}};
+            ::Market::View view{std::make_shared<AuctionIndex::Snapshot const>(snapshot), fees, config, {}};
+            view.sellersSeeAsks = sees;
             *cached = {snapshot.sequence, DisenchantEach(*index->DisenchantOf(GREEN_GROUP), view)};
         }
         return cached->second;
@@ -774,6 +777,7 @@ inline MarketSim::Market ScrollShelfMarket(ChainParts const& parts, std::uint32_
         bool const poor = at >= 10;
         MarketSim::BotSetup bot = BotOf(MarketSim::BuyerType::Plain, BUYER_BAND,
                                         WEARER_RESERVE + (poor ? SHELF_BRACER / 2 : WEARER_SPENDABLE), WEARER_RESERVE);
+        bot.level = WEARER_LEVEL;
         bot.greed = -1.0;  // a generous buyer's draw lifts its worth, so a line without its bound shows
         bot.worn = {{CHEST, 0.0}, {WRISTS, 0.0}};
         if (poor)
