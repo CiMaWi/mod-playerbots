@@ -57,11 +57,20 @@ struct UnspentBank
     std::uint32_t deposit{0};    // slots the bank offer's deposit leg had then (carried stacks that fit the bank)
 };
 
-// Economy 2 ED12: a vendor's stock purchase the core refused with no free slot left: the stock kinds (a bit per
-// Planner::UpkeepStock) no shop is offered for until a slot frees
+// Economy 2 ED12: a stock purchase the core refused with no free slot left: its kind (a bit per Planner::UpkeepStock)
+// and one lot of it
+struct RefusedStock
+{
+    std::uint16_t kind{0};
+    std::uint32_t item{0};
+    std::uint32_t units{0};
+};
+
+// The last refusal of each stock kind. No shop is offered for the kind until a slot frees or the lot fits a part stack
+// or a quiver
 struct UnspentShop
 {
-    std::uint16_t kinds{0};
+    std::vector<RefusedStock> refused;
 };
 
 struct UnspentRecord
@@ -132,18 +141,25 @@ inline bool BankStands(UnspentBank const& record, std::uint32_t freeSlots, std::
 }
 
 // A refusal with a slot free has another cause (a reputation or vendor condition): it leaves no record
-inline void ShopRefused(UnspentShop& record, std::uint16_t kind, std::uint32_t freeSlots)
-{
-    if (!freeSlots)
-        record.kinds |= kind;
-}
-
-// The stock kinds no shop is offered for now (Planner::Snapshot::refusedStock); a free slot ends the record
-inline std::uint16_t RefusedKinds(UnspentShop& record, std::uint32_t freeSlots)
+inline void ShopRefused(UnspentShop& record, RefusedStock const& stock, std::uint32_t freeSlots)
 {
     if (freeSlots)
-        record.kinds = 0;
-    return record.kinds;
+        return;
+    std::erase_if(record.refused, [&stock](RefusedStock const& before) { return before.kind == stock.kind; });
+    record.refused.push_back(stock);
+}
+
+// The stock kinds no shop is offered for now (Planner::Snapshot::refusedStock). A free slot ends the record, and a lot
+// that fits without one (`fits(item, units)`) ends its kind's
+template <class Fits>
+std::uint16_t RefusedKinds(UnspentShop& record, std::uint32_t freeSlots, Fits const& fits)
+{
+    std::erase_if(record.refused,
+                  [freeSlots, &fits](RefusedStock const& stock) { return freeSlots || fits(stock.item, stock.units); });
+    std::uint16_t kinds = 0;
+    for (RefusedStock const& stock : record.refused)
+        kinds |= stock.kind;
+    return kinds;
 }
 
 // An auction visit that ran to its end replaces the record: held lots stay in the bags, and the wanted lines were

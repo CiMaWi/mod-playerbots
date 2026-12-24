@@ -418,19 +418,32 @@ inline void CheckUnspentShop(Checker& checker)
 {
     constexpr std::uint16_t WATER = 1 << 1;
     constexpr std::uint16_t AMMO = 1 << 2;
+    constexpr std::uint32_t DRINK = 159;
+    constexpr std::uint32_t ARROW = 2512;
+    auto const none = [](std::uint32_t, std::uint32_t) { return false; };
     UnspentRecord record;
-    ShopRefused(record.shop, WATER, 0);
-    checker.Check(RefusedKinds(record.shop, 0) == WATER,
+    ShopRefused(record.shop, {WATER, DRINK, 5}, 0);
+    checker.Check(RefusedKinds(record.shop, 0, none) == WATER,
                   "a refused water purchase with full bags: water is refused, the other kinds are not");
-    ShopRefused(record.shop, AMMO, 0);
-    checker.Check(RefusedKinds(record.shop, 0) == (WATER | AMMO) && RefusedKinds(record.shop, 0) == (WATER | AMMO),
-                  "a second refused kind is remembered beside the first, at every check while nothing changes");
-    checker.Check(RefusedKinds(record.shop, 1) == 0, "a slot frees: both are offered");
-    checker.Check(RefusedKinds(record.shop, 0) == 0, "an ended record does not hold again when the slots fall back");
+    ShopRefused(record.shop, {AMMO, ARROW, 200}, 0);
+    checker.Check(
+        RefusedKinds(record.shop, 0, none) == (WATER | AMMO) && RefusedKinds(record.shop, 0, none) == (WATER | AMMO),
+        "a second refused kind is remembered beside the first, at every check while nothing changes");
+    UnspentRecord shot = record;
+    auto const arrowsFit = [](std::uint32_t item, std::uint32_t units) { return item == ARROW && units == 200; };
+    checker.Check(RefusedKinds(shot.shop, 0, arrowsFit) == WATER && RefusedKinds(shot.shop, 0, none) == WATER,
+                  "a lot of arrows fits the quiver again with the bags still full: ammo is offered, water is not");
+    ShopRefused(shot.shop, {AMMO, ARROW, 200}, 0);
+    ShopRefused(shot.shop, {AMMO, ARROW + 3, 200}, 0);
+    checker.Check(RefusedKinds(shot.shop, 0, arrowsFit) == (WATER | AMMO),
+                  "the last refusal of a kind counts, so two vendors do not lift each other's");
+    checker.Check(RefusedKinds(record.shop, 1, none) == 0, "a slot frees: both are offered");
+    checker.Check(RefusedKinds(record.shop, 0, none) == 0,
+                  "an ended record does not hold again when the slots fall back");
 
     UnspentRecord other;
-    ShopRefused(other.shop, WATER, 3);
-    checker.Check(RefusedKinds(other.shop, 0) == 0, "a refusal with a slot free is no bag problem: no record");
+    ShopRefused(other.shop, {WATER, DRINK, 5}, 3);
+    checker.Check(RefusedKinds(other.shop, 0, none) == 0, "a refusal with a slot free is no bag problem: no record");
 }
 
 inline void CheckUnspentAuction(Checker& checker)

@@ -88,6 +88,10 @@ std::optional<CraftOrder> TownRunCraft(PlayerbotAI* botAI, Player* bot, TownRun 
     why = "no_recipe";
     if (!recipe || !bot->HasSpell(Recipes::CastSpell(run.recipe)))
         return std::nullopt;
+    // Economy 2 ED11a: the trip's rank was not learned, so no cast gives a point: the materials stay for a later run
+    why = "no_rank";
+    if (bot->GetPureSkillValue(recipe->skill) >= bot->GetPureMaxSkillValue(recipe->skill))
+        return std::nullopt;
     uint32 casts = std::max<uint32>(run.casts, 1);
     for (Recipes::ItemCount const& reagent : recipe->reagents)
         if (reagent.count)
@@ -272,10 +276,10 @@ bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
         }
         else if (order)
             runRefusal = "busy";
-        // Economy EC61: the run made nothing. A running visit and the own fire's cooldown are no answers: both pass
-        // without a change of the line, which a record would then hold back for good
+        // Economy EC61: the run made nothing. A running visit, the own fire's cooldown and a rank not learned are no
+        // answers: they pass without a change of the line, which a record would then hold back for good
         std::string_view const answer = runRefusal;
-        if (answer != "busy" && answer != "fire_cooling")
+        if (answer != "busy" && answer != "fire_cooling" && answer != "no_rank")
             WorldTravel::NoteRunEnd(botAI->bankMail.triedRun, run.planned, false, false, run.cut);
     }
     // Economy EC40b: then the products the trip bought inputs for, each once
