@@ -40,6 +40,9 @@ uint32 SeenOnUnit(PlayerbotAI* botAI, Kind kind, Unit const* unit);
 // spell, since a claim is keyed by its first dispel effect's type and a Cleanse removes three
 bool SeenDispel(PlayerbotAI* botAI, Unit const* unit, uint32 dispelType);
 
+// Whether the tool, cast by source, stops the unit's running cast (I-FP9)
+bool StopsCast(SpellInfo const* tool, Unit* unit, Unit const* source);
+
 // The cast a tool takes among the attackers in its range (CF.125 (4)); nullptr for none
 Unit* PickCast(PlayerbotAI* botAI, uint32 toolId);
 
@@ -48,7 +51,7 @@ Unit* PickCast(PlayerbotAI* botAI, uint32 toolId);
 bool StopsUnclaimed(PlayerbotAI* botAI, uint32 toolId, Unit* unit);
 
 // A tool's effects at a unit; one lands where it reaches the unit itself and the unit is not immune to it or to the
-// spell (the press's reading, shared with the crowd-control hold)
+// spell (the press's reading, shared with the crowd-control hold). The fourth is the core's extra interrupt
 Effects ToolEffects(SpellInfo const* tool, Unit* unit, Unit const* caster);
 
 // The hold's `immune` test (CF.140 (1)): one of the tool's control effects aimed at the unit (an aura of the stun,

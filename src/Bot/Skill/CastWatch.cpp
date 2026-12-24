@@ -227,6 +227,7 @@ GroupClaims::Press ReadPress(PlayerbotAI* botAI, Unit const* source, SpellInfo c
     {
         late->AfterBar = true;
         press.cast = CastOf(*late, target);
+        press.late = true;
     }
 
     return press;

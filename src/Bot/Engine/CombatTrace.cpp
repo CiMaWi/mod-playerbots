@@ -321,6 +321,9 @@ void Write(Player* player, Summary const& fight, char const* outcome)
     EventLog::Emit(player, EventLog::EventType::FightMore, outcome, more, static_cast<int64>(moreAmount));
     EventLog::Emit(player, EventLog::EventType::FightActs, outcome, ActsId(fight),
                    static_cast<int64>(ActsAmount(fight)));
+    if (HasStops(fight))
+        EventLog::Emit(player, EventLog::EventType::FightStops, outcome, StopsId(fight),
+                       static_cast<int64>(StopsAmount(fight)));
 }
 
 bool IsCast(Action* action) { return dynamic_cast<CastSpellAction*>(action) != nullptr; }

@@ -14,6 +14,7 @@
 
 #include "AiObjectContext.h"
 #include "BotTactics.h"
+#include "CombatTally.h"
 #include "ControlRules.h"
 #include "DispelRules.h"
 #include "FightListValue.h"
@@ -38,6 +39,7 @@ namespace GroupClaims
 {
 static_assert(EFFECT_APPLY_AURA == SPELL_EFFECT_APPLY_AURA && EFFECT_DISPEL == SPELL_EFFECT_DISPEL &&
               EFFECT_INTERRUPT_CAST == SPELL_EFFECT_INTERRUPT_CAST && EFFECT_ATTACK_ME == SPELL_EFFECT_ATTACK_ME);
+static_assert(EXTRA_EFFECT == MAX_SPELL_EFFECTS);
 static_assert(AURA_MOD_CONFUSE == SPELL_AURA_MOD_CONFUSE && AURA_MOD_CHARM == SPELL_AURA_MOD_CHARM &&
               AURA_MOD_FEAR == SPELL_AURA_MOD_FEAR && AURA_MOD_TAUNT == SPELL_AURA_MOD_TAUNT &&
               AURA_MOD_STUN == SPELL_AURA_MOD_STUN && AURA_MOD_ROOT == SPELL_AURA_MOD_ROOT &&
@@ -121,6 +123,14 @@ bool HealsItself(SpellInfo const* info)
             return true;
     return false;
 }
+
+bool Summons(SpellInfo const* info)
+{
+    return info->HasEffect(SPELL_EFFECT_SUMMON) || info->HasEffect(SPELL_EFFECT_SUMMON_PET);
+}
+
+// A creature no player owns or charms: a fight against it is no fight against a player
+bool OwnCreature(Unit const* unit) { return unit->IsCreature() && !unit->IsCharmedOwnedByPlayerOrPlayer(); }
 
 bool ControlCast(SpellInfo const* info)
 {
@@ -261,6 +271,11 @@ Effects ToolEffects(SpellInfo const* tool, Unit* unit, Unit const* caster)
         effects[i] =
             Effect{static_cast<std::uint32_t>(effect.Effect), static_cast<std::uint32_t>(effect.ApplyAuraName),
                    effect.MiscValue, !spellImmune && Aims(effect) && !unit->IsImmunedToSpellEffect(tool, i, caster)};
+    }
+    if (tool->HasAttribute(SPELL_ATTR7_CAN_CAUSE_INTERRUPT) && OwnCreature(unit))
+    {
+        SpellInfo const* const extra = sSpellMgr->GetSpellInfo(SPELL_INTERRUPT_NONPLAYER);
+        effects[EXTRA_EFFECT] = ExtraInterrupt(true, true, !extra || unit->IsImmunedToSpell(extra, caster));
     }
     return effects;
 }
@@ -426,6 +441,16 @@ void Write(PlayerbotAI* owner, Press const& press, uint32 spellId, uint32 castMs
     if (MatchTrace::Runs(owner->GetBot()) && !owner->groupClaims->Find(key, nowMs))
         MatchTrace::OnClaim(owner->GetBot(), MatchTraceRules::ClaimIndex(key.kind), ObjectGuid(key.unit), spellId);
     owner->groupClaims->Write(key, spellId, nowMs, castMs);
+
+    // FightStops: a creature's cast the press stops, by its kind
+    if (key.kind == Kind::Interrupt && !press.late && ObjectGuid(press.unit).IsCreatureOrVehicle())
+    {
+        SpellInfo const* const cast = sSpellMgr->GetSpellInfo(press.cast.spell);
+        SpellInfo const* const tool = sSpellMgr->GetSpellInfo(spellId);
+        if (cast && tool)
+            owner->fightTally.NoteStop(KindOf(IsHeal(cast), Summons(cast), ControlCast(cast), cast->IsAffectingArea()),
+                                       CombatTally::LongTool(tool->RecoveryTime, tool->CategoryRecoveryTime));
+    }
 }
 
 bool SeenKey(PlayerbotAI* botAI, Key const& key)
@@ -475,6 +500,12 @@ bool SeenDispel(PlayerbotAI* botAI, Unit const* unit, uint32 dispelType)
                      botAI->IsSkillExempt(), getMSTime(), removes);
 }
 
+bool StopsCast(SpellInfo const* tool, Unit* unit, Unit const* source)
+{
+    Running const run = ReadRunning(unit);
+    return run.spell && Stops(ToolEffects(tool, unit, source), run.cast);
+}
+
 Unit* PickCast(PlayerbotAI* botAI, uint32 toolId)
 {
     Player* const bot = botAI->GetBot();
@@ -508,9 +539,9 @@ Unit* PickCast(PlayerbotAI* botAI, uint32 toolId)
     {
         if (count >= PICK_MAX || !unit->IsInWorld() || !unit->IsAlive() || !source->IsWithinCombatRange(unit, range))
             return;
-        Running const run = ReadRunning(unit);
-        if (!run.spell || !Stops(ToolEffects(tool, unit, source), run.cast))
+        if (!StopsCast(tool, unit, source))
             return;
+        Running const run = ReadRunning(unit);
         if (!seenRead)
         {
             seenRead = true;
@@ -537,6 +568,8 @@ Unit* PickCast(PlayerbotAI* botAI, uint32 toolId)
         c.heal = IsHeal(info);
         c.healTargetPct = static_cast<uint32>(std::clamp(castTarget->GetHealthPct() + 0.5f, 0.0f, 100.0f));
         c.control = castTarget != unit && ControlCast(info) && Ours(bot, castTarget);
+        c.summon = Summons(info);
+        c.creature = OwnCreature(unit);
         c.botTarget = unit == target;
         units[count++] = unit;
     };

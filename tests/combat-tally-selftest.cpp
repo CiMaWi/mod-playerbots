@@ -538,6 +538,32 @@ void TestActs()
     Check(BigByRecovery(120000, 0) && BigByRecovery(0, 180000) && !BigByRecovery(119999, 60000),
           "a big cooldown is two minutes or longer, the spell's own recovery or its category's");
 
+    // FightStops (class-combat-3 KE4a)
+    Fight stopping;
+    stopping.NoteStop(CastKind::Heal, true);
+    stopping.Open(0, 1, pull, false);
+    stopping.NoteStop(CastKind::Heal, false);
+    stopping.NoteStop(CastKind::Summon, true);
+    stopping.NoteStop(CastKind::Control, false);
+    stopping.NoteStop(CastKind::Area, false);
+    stopping.NoteStop(CastKind::Area, false);
+    for (int i = 0; i < 3; ++i)
+        stopping.NoteStop(CastKind::Bolt, i > 0);
+    std::optional<Summary> const stopped = stopping.Split(SPLIT_MS, pull);
+    std::optional<Summary> const none = stopping.Close(SPLIT_MS + 1000);
+    Check(stopped && HasStops(*stopped) &&
+              StopsId(*stopped) == (1u | 1u << 5 | 1u << 10 | 2u << 15 | 3u << 20 | 2u << 25 | 1u << 30) &&
+              StopsAmount(*stopped) == 3,
+          "FightStops: the kinds, the bolts by a long tool, version 1; amount: all stops by a long tool");
+    Check(none && !HasStops(*none), "a part without a stop writes no FightStops");
+    Summary many;
+    many.stops = {40, 0, 32, 0, 99};
+    many.stopsLong = 99;
+    many.stopsLongBolt = 99;
+    Check(StopsId(many) == (31u | 31u << 10 | 31u << 20 | 31u << 25 | 1u << 30) && StopsAmount(many) == 31,
+          "FightStops saturates each field without spilling into the next");
+    Check(LongTool(20000, 0) && LongTool(0, 60000) && !LongTool(19999, 10000), "a long tool: 20 s or longer");
+
     using CombatRecordRules::CanStop;
     constexpr std::uint32_t CAST = CombatRecordRules::CAST_FLAG_INTERRUPT;
     constexpr std::uint32_t CHANNEL = CombatRecordRules::CHANNEL_FLAG_INTERRUPT;
