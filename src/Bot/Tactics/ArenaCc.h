@@ -90,49 +90,47 @@ struct CcOption
     uint8 PlayerClass;   // CLASS_*
     uint32 SpellId;      // first rank; the bot casts the highest rank it knows
     CcKind Kind;
-    uint8 ReachYards;      // 0: the spell's range from the core; else a placed or self-centred spell's reach
-    bool BreaksOnDamage;   // damage ends it early (the own-break share applies)
-    bool UsableOnPlayers;  // false: only creature types players lack (undead, beasts, demons, elementals, dragonkin)
-    bool NeedsStealth;     // sap, cheap shot
+    uint8 ReachYards;             // 0: the spell's range from the core; else a placed or self-centred spell's reach
+    bool BreaksOnDamage;          // damage ends it early (the own-break share applies)
+    bool NeedsStealth;            // sap, cheap shot
     bool NeedsTargetOutOfCombat;  // sap
-    uint32 CreatureTypeMask;      // the creature types it works on (CcCreatureTypeBit), 0 = any; a player is none
+    uint32 CreatureTypeMask;      // the creature types it works on (CcCreatureTypeBit), 0 = any; a player's: its form's
 };
 
 // The CC rows (G4d, DT.4: every class has one now).
 // The talent CC (shadowfury, psychic horror, scatter shot, wyvern sting, concussion blow, hungering cold) is a row of
 // a bot only when it knows the spell (BuildCcBotTable); bash and maim only in their form (CcReadyRows).
 constexpr std::array<CcOption, 30> CC_OPTIONS = {{
-    {"polymorph", CLASS_MAGE, 118, CcKind::Incapacitate, 0, true, true, false, false, 0},
-    {"cyclone on cc", CLASS_DRUID, 33786, CcKind::Cyclone, 0, false, true, false, false, 0},
-    {"hibernate on cc", CLASS_DRUID, 2637, CcKind::Sleep, 0, true, false, false, false, CC_BEAST_DRAGONKIN},
-    {"entangling roots on cc", CLASS_DRUID, 339, CcKind::Root, 0, true, true, false, false, 0},
-    {"fear on cc", CLASS_WARLOCK, 5782, CcKind::Fear, 0, true, true, false, false, 0},
-    {"banish on cc", CLASS_WARLOCK, 710, CcKind::Banish, 0, false, false, false, false, CC_DEMON_ELEMENTAL},
-    {"freezing trap", CLASS_HUNTER, 1499, CcKind::Incapacitate, CC_TRAP_REACH_YARDS, true, true, false, false, 0},
-    {"scare beast on cc", CLASS_HUNTER, 1513, CcKind::Fear, 0, true, false, false, false, CC_BEAST},
-    {"sap", CLASS_ROGUE, 6770, CcKind::Incapacitate, 0, true, true, true, true, 0},
-    {"blind", CLASS_ROGUE, 2094, CcKind::Disorient, 0, true, true, false, false, 0},
-    {"gouge", CLASS_ROGUE, 1776, CcKind::Incapacitate, 0, true, true, false, false, 0},
-    {"kidney shot", CLASS_ROGUE, 408, CcKind::Stun, 0, false, true, false, false, 0},
-    {"cheap shot", CLASS_ROGUE, 1833, CcKind::Stun, 0, false, true, true, false, 0},
-    {"repentance", CLASS_PALADIN, 20066, CcKind::Incapacitate, 0, true, true, false, false, 0},
-    {"hammer of justice", CLASS_PALADIN, 853, CcKind::Stun, 0, false, true, false, false, 0},
-    {"turn undead", CLASS_PALADIN, 10326, CcKind::Fear, 0, true, false, false, false, CC_UNDEAD_DEMON},
-    {"psychic scream", CLASS_PRIEST, 8122, CcKind::Fear, CC_SCREAM_REACH_YARDS, true, true, false, false, 0},
-    {"shackle undead", CLASS_PRIEST, 9484, CcKind::Incapacitate, 0, false, false, false, false, CC_UNDEAD},
-    {"hex", CLASS_SHAMAN, 51514, CcKind::Incapacitate, 0, true, true, false, false, 0},
-    {"howl of terror", CLASS_WARLOCK, 5484, CcKind::Fear, CC_HOWL_REACH_YARDS, true, true, false, false, 0},
-    {"death coil", CLASS_WARLOCK, 6789, CcKind::Horror, 0, false, true, false, false, 0},
-    {"shadowfury", CLASS_WARLOCK, 30283, CcKind::Stun, 0, false, true, false, false, 0},
-    {"psychic horror", CLASS_PRIEST, 64044, CcKind::Horror, 0, false, true, false, false, 0},
-    {"scatter shot", CLASS_HUNTER, 19503, CcKind::Disorient, 0, true, true, false, false, 0},
-    {"wyvern sting", CLASS_HUNTER, 19386, CcKind::Sleep, 0, true, true, false, false, 0},
-    {"intimidating shout", CLASS_WARRIOR, 5246, CcKind::Fear, 0, true, true, false, false, 0},
-    {"concussion blow", CLASS_WARRIOR, 12809, CcKind::Stun, 0, false, true, false, false, 0},
-    {"hungering cold", CLASS_DEATH_KNIGHT, 49203, CcKind::Incapacitate, CC_COLD_REACH_YARDS, true, true, false, false,
-     0},
-    {"bash", CLASS_DRUID, 5211, CcKind::Stun, 0, false, true, false, false, 0},
-    {"maim", CLASS_DRUID, 22570, CcKind::Stun, 0, false, true, false, false, 0},
+    {"polymorph", CLASS_MAGE, 118, CcKind::Incapacitate, 0, true, false, false, 0},
+    {"cyclone on cc", CLASS_DRUID, 33786, CcKind::Cyclone, 0, false, false, false, 0},
+    {"hibernate on cc", CLASS_DRUID, 2637, CcKind::Sleep, 0, true, false, false, CC_BEAST_DRAGONKIN},
+    {"entangling roots on cc", CLASS_DRUID, 339, CcKind::Root, 0, true, false, false, 0},
+    {"fear on cc", CLASS_WARLOCK, 5782, CcKind::Fear, 0, true, false, false, 0},
+    {"banish on cc", CLASS_WARLOCK, 710, CcKind::Banish, 0, false, false, false, CC_DEMON_ELEMENTAL},
+    {"freezing trap", CLASS_HUNTER, 1499, CcKind::Incapacitate, CC_TRAP_REACH_YARDS, true, false, false, 0},
+    {"scare beast on cc", CLASS_HUNTER, 1513, CcKind::Fear, 0, true, false, false, CC_BEAST},
+    {"sap", CLASS_ROGUE, 6770, CcKind::Incapacitate, 0, true, true, true, 0},
+    {"blind", CLASS_ROGUE, 2094, CcKind::Disorient, 0, true, false, false, 0},
+    {"gouge", CLASS_ROGUE, 1776, CcKind::Incapacitate, 0, true, false, false, 0},
+    {"kidney shot", CLASS_ROGUE, 408, CcKind::Stun, 0, false, false, false, 0},
+    {"cheap shot", CLASS_ROGUE, 1833, CcKind::Stun, 0, false, true, false, 0},
+    {"repentance", CLASS_PALADIN, 20066, CcKind::Incapacitate, 0, true, false, false, 0},
+    {"hammer of justice", CLASS_PALADIN, 853, CcKind::Stun, 0, false, false, false, 0},
+    {"turn undead", CLASS_PALADIN, 10326, CcKind::Fear, 0, true, false, false, CC_UNDEAD_DEMON},
+    {"psychic scream", CLASS_PRIEST, 8122, CcKind::Fear, CC_SCREAM_REACH_YARDS, true, false, false, 0},
+    {"shackle undead", CLASS_PRIEST, 9484, CcKind::Incapacitate, 0, false, false, false, CC_UNDEAD},
+    {"hex", CLASS_SHAMAN, 51514, CcKind::Incapacitate, 0, true, false, false, 0},
+    {"howl of terror", CLASS_WARLOCK, 5484, CcKind::Fear, CC_HOWL_REACH_YARDS, true, false, false, 0},
+    {"death coil", CLASS_WARLOCK, 6789, CcKind::Horror, 0, false, false, false, 0},
+    {"shadowfury", CLASS_WARLOCK, 30283, CcKind::Stun, 0, false, false, false, 0},
+    {"psychic horror", CLASS_PRIEST, 64044, CcKind::Horror, 0, false, false, false, 0},
+    {"scatter shot", CLASS_HUNTER, 19503, CcKind::Disorient, 0, true, false, false, 0},
+    {"wyvern sting", CLASS_HUNTER, 19386, CcKind::Sleep, 0, true, false, false, 0},
+    {"intimidating shout", CLASS_WARRIOR, 5246, CcKind::Fear, 0, true, false, false, 0},
+    {"concussion blow", CLASS_WARRIOR, 12809, CcKind::Stun, 0, false, false, false, 0},
+    {"hungering cold", CLASS_DEATH_KNIGHT, 49203, CcKind::Incapacitate, CC_COLD_REACH_YARDS, true, false, false, 0},
+    {"bash", CLASS_DRUID, 5211, CcKind::Stun, 0, false, false, false, 0},
+    {"maim", CLASS_DRUID, 22570, CcKind::Stun, 0, false, false, false, 0},
 }};
 
 // The rows as bits (the known, ready and failed masks): room for 64 rows (G4d widened it; G5c/G4e add rows freely)
@@ -175,12 +173,12 @@ constexpr CcRowMask CcClassMask(uint8 playerClass)
     return mask;
 }
 
-// A class with a CC it can use on players
+// A class with a CC it can use on players in any form
 constexpr bool CcClassHasOption(uint8 playerClass)
 {
     for (CcOption const& option : CC_OPTIONS)
     {
-        if (option.PlayerClass == playerClass && option.UsableOnPlayers)
+        if (option.PlayerClass == playerClass && !option.CreatureTypeMask)
             return true;
     }
 
@@ -517,9 +515,8 @@ inline CcParams ComputeCcParams(uint8 skill, BotAttributeValues const& attribute
 struct CcPickInput
 {
     CcRowMask ReadyMask = 0;     // CcOptionBit per row
-    bool TargetIsPlayer = true;  // a player: only the rows UsableOnPlayers
     bool DrAsPlayer = true;      // the target or its owner is a player (a pet): the PvP cap and player-only DR apply
-    uint8 CreatureType = 0;      // CREATURE_TYPE_* of a creature target (a row's CreatureTypeMask)
+    uint8 CreatureType = 0;      // CREATURE_TYPE_* of the target now, a player's form too (a row's CreatureTypeMask)
     float DistanceYards = 0.0f;  // as the spell's range check measures it
     bool Stealthed = false;
     bool TargetInCombat = true;
@@ -534,12 +531,10 @@ struct CcPickInput
     uint8 AoeEnemies = 0;
 };
 
-// A player takes the rows usable on players; a creature (a pet too) the rows whose creature types include its own
-inline bool CcOptionUsableOn(CcOption const& option, bool targetIsPlayer, uint8 creatureType)
+// The rows whose creature types include the target's own now. A player's is that of its form (a druid as an animal and
+// a shaman as a wolf are beasts), so Hibernate and Scare Beast work on it for as long as it keeps the form
+inline bool CcOptionUsableOn(CcOption const& option, uint8 creatureType)
 {
-    if (targetIsPlayer)
-        return option.UsableOnPlayers;
-
     return !option.CreatureTypeMask || (option.CreatureTypeMask & CcCreatureTypeBit(creatureType)) != 0;
 }
 
@@ -580,8 +575,7 @@ inline int8 PickCc(CcPickInput const& input, CcSpellTable const& spells, CcParam
 
         CcOption const& option = CC_OPTIONS[index];
         CcSpellData const& spell = spells[index];
-        if (!spell.Valid || spell.Group >= CC_DR_GROUP_COUNT ||
-            !CcOptionUsableOn(option, input.TargetIsPlayer, input.CreatureType) ||
+        if (!spell.Valid || spell.Group >= CC_DR_GROUP_COUNT || !CcOptionUsableOn(option, input.CreatureType) ||
             (option.NeedsStealth && !input.Stealthed) || (option.NeedsTargetOutOfCombat && input.TargetInCombat) ||
             !CcOptionReaches(option, spell, input.DistanceYards))
             continue;

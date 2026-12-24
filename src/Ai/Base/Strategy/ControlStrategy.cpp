@@ -260,8 +260,8 @@ CcRowMask CcRowsFor(CcRowMask rows, ControlChoice::Use use)
     return rows;
 }
 
-// Without the rows the unit is immune to now (a stun into Bladestorm) and those that need its face while it looks away
-// (Gouge): such a cast is refused, and the target would stand in the way of another one
+// Without the rows the unit is immune to now (a stun into Bladestorm), those that do not work on what it is now (a form's
+// creature type) and those that need its face while it looks away (Gouge): such a cast is refused, and the target would stand in the way of another one
 CcRowMask CcRowsThatTake(CcRowMask rows, Player* bot, CcBotState const& state, Unit* unit)
 {
     for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
@@ -271,7 +271,7 @@ CcRowMask CcRowsThatTake(CcRowMask rows, Player* bot, CcBotState const& state, U
 
         SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
         SpellInfo const* const aura = sSpellMgr->GetSpellInfo(state.Spells[index].AuraSpellId);
-        if (!info || unit->IsImmunedToSpell(info) || (aura && unit->IsImmunedToSpell(aura)) ||
+        if (!info || !info->CheckTargetCreatureType(unit) || unit->IsImmunedToSpell(info) || (aura && unit->IsImmunedToSpell(aura)) ||
             (info->HasAttribute(SPELL_ATTR0_CU_REQ_TARGET_FACING_CASTER) &&
              !unit->HasInArc(static_cast<float>(M_PI), bot)))
             rows &= ~CcOptionBit(index);
@@ -285,7 +285,6 @@ CcPickInput CcInputFor(Player* bot, CcBotState const& state, CcParams const& par
 {
     CcPickInput input;
     input.ReadyMask = ready;
-    input.TargetIsPlayer = target->IsPlayer();
     input.DrAsPlayer = target->GetCharmerOrOwnerPlayerOrPlayerItself() != nullptr;
     input.CreatureType = static_cast<uint8>(target->GetCreatureType());
     input.DistanceYards = bot->GetDistance(target);

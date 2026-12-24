@@ -582,7 +582,6 @@ void RunCcSelftest(ChatHandler* handler)
     undead.ReadyMask = CcOptionBit(Shackle);
     undead.DistanceYards = 10.0f;
     bool playerOnly = PickCc(undead, synthetic, aware) == CC_NO_ROW;
-    undead.TargetIsPlayer = false;
     undead.CreatureType = CREATURE_TYPE_BEAST;
     playerOnly = playerOnly && PickCc(undead, synthetic, aware) == CC_NO_ROW;
     undead.CreatureType = CREATURE_TYPE_UNDEAD;
@@ -1002,8 +1001,8 @@ void RunCcSelftest(ChatHandler* handler)
               "a paladin's table is not its rows at their last ranks, or has another class's row");
     }
 
-    // 13. G4a NOTE 2: TargetIsPlayer (the rows usable on players) apart from DrAsPlayer (the PvP cap and the
-    // player-only DR on a player's pet), and the creature-only rows by creature type
+    // 13. The rows of some creature types by the target's own, a player's form too; DrAsPlayer (the PvP cap and the
+    // player-only DR) on a player's pet
     {
         constexpr int8 Hibernate = CcOptionIndex("hibernate on cc");
         constexpr int8 Banish = CcOptionIndex("banish on cc");
@@ -1018,17 +1017,22 @@ void RunCcSelftest(ChatHandler* handler)
             return PickCc(input, pets, aware) == row;
         };
         CcPickInput beastPet;
-        beastPet.TargetIsPlayer = false;
         beastPet.CreatureType = CREATURE_TYPE_BEAST;
         beastPet.DistanceYards = 10.0f;
         CcPickInput demonPet = beastPet;
         demonPet.CreatureType = CREATURE_TYPE_DEMON;
         CcPickInput player;
+        player.CreatureType = CREATURE_TYPE_HUMANOID;
         player.DistanceYards = 10.0f;
+        CcPickInput animalForm = player;
+        animalForm.CreatureType = CREATURE_TYPE_BEAST;
         check(picks(beastPet, Hibernate) && !picks(beastPet, Banish) && picks(beastPet, Polymorph) &&
                   picks(demonPet, Banish) && !picks(demonPet, Hibernate) && !picks(player, Hibernate) &&
                   !picks(player, Banish) && picks(player, Polymorph),
-              "hibernate is not for beasts, banish not for demons, or either is cast on a player");
+              "hibernate is not for beasts, banish not for demons, or either is cast on a player without a form");
+        check(picks(animalForm, Hibernate) && !picks(animalForm, Banish) &&
+                  ExpectedMs(pets[Hibernate], 0, animalForm.DrAsPlayer) == 10000,
+              "a player in an animal form is not hibernated, or not under the cap of players");
         CcPickInput wildBeast = beastPet;
         wildBeast.DrAsPlayer = false;
         check(ExpectedMs(pets[Hibernate], 1, beastPet.DrAsPlayer) == 5000 &&
