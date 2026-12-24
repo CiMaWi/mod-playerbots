@@ -107,8 +107,9 @@ inline char const* PortalUseWords(TravelPortalUse use)
 struct TravelPortalGate
 {
     TravelPortalUse use{TravelPortalUse::Usable};
-    std::uint8_t teams{TRAVEL_BOTH_TEAMS};  // 0: no bot the search knows (a raid group or a key is needed)
+    std::uint8_t teams{TRAVEL_BOTH_TEAMS};  // 0: no bot the search knows (a key is needed)
     std::uint8_t level{0};                  // the lowest level the core lets use it
+    bool raid{false};                       // the core lets only a member of a raid group use it (WPE34)
 };
 
 // The gate of one portal link: whether the link can work at all, and for whom. exitYards: on one map the leg ends
@@ -132,7 +133,8 @@ inline TravelPortalGate PortalGate(TravelPortalFacts const& facts, std::uint32_t
     else if (facts.targetMap != toMap ||
              (fromMap == toMap && std::hypot(facts.targetX - toX, facts.targetY - toY) > exitYards))
         gate.use = TravelPortalUse::WrongArrival;
-    if (facts.raid || facts.keyed)
+    gate.raid = facts.raid;
+    if (facts.keyed)
         gate.teams = 0;
     return gate;
 }
@@ -196,9 +198,11 @@ struct TravelGraphLink
     std::uint32_t to{0};
     TravelLinkType type{TravelLinkType::Walk};
     // A portal link's gate (PortalGate, filled when the graph loads): the sides and the lowest level the core lets
-    // use it; the route search refuses it to other bots (LinkSeconds). Both sides and 0 for every other link
+    // use it, and whether it wants a raid group; the route search refuses it to other bots (LinkSeconds). Both sides, 0
+    // and no for every other link
     std::uint8_t useTeams{TRAVEL_BOTH_TEAMS};
     std::uint8_t useLevel{0};
+    bool useRaid{false};
     std::uint32_t object{0};
     float distance{0.0f};  // yards for walk links; 0.1 for the others
     float swim{0.0f};      // the swum part of distance
@@ -736,6 +740,7 @@ public:
         float rideSeconds{0.0f};
         std::uint8_t useTeams{TRAVEL_BOTH_TEAMS};  // a portal link's gate (TravelGraphLink)
         std::uint8_t useLevel{0};
+        bool useRaid{false};
     };
 
     // kind: the kind column's word; empty = no column (`old`), a word that names no kind counts in unknownNodeKinds
@@ -877,6 +882,7 @@ public:
             link.type = static_cast<TravelLinkType>(row.type);
             link.useTeams = row.useTeams;
             link.useLevel = row.useLevel;
+            link.useRaid = row.useRaid;
             link.object = row.object;
             link.distance = row.distance;
             link.swim = row.swim;

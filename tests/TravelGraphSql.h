@@ -307,7 +307,8 @@ inline bool Load(std::filesystem::path const& root, std::filesystem::path const&
                              }
                              row.useTeams = gate.teams;
                              row.useLevel = gate.level;
-                             info.portalsGated += gate.teams != TRAVEL_BOTH_TEAMS || gate.level ? 1 : 0;
+                             row.useRaid = gate.raid;
+                             info.portalsGated += gate.teams != TRAVEL_BOTH_TEAMS || gate.level || gate.raid ? 1 : 0;
                          }
                          builder.AddLink(row);
                      });

@@ -45,6 +45,13 @@ struct Catalogue
                 return &raid;
         return nullptr;
     }
+
+    // Either's row (WPE34: the way into the instance a purpose names); the finder's ids are one number space
+    Entry const* FindAny(std::uint32_t id) const
+    {
+        Entry const* const party = Find(id);
+        return party ? party : FindRaid(id);
+    }
 };
 
 // World thread, once at startup after the planner's indexes started: one query, then publish
@@ -60,7 +67,7 @@ std::shared_ptr<Catalogue const> Current();
 // (the raid group the core also asks for is the group's, not the member's); CheckRaider judges them
 RaidFacts RaidFactsOf(Player* member, Entry const& raid);
 
-// The bot's own thread (dungeons WD8a, WD.22): the bot is a member of a set-out dungeon party on its way in
+// The bot's own thread (dungeons WD8a, WD.22): the bot is a member of a set-out dungeon party or raid on its way in
 // (GroupPurposeMgr::GoesIn) and its entrance's outside point is not deadly for the gathered party at the bot's level;
 // awareness then walks it in by the least deadly way instead of refusing the way
 bool PartyWalksIn(Player const* bot);

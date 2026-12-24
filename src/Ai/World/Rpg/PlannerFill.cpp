@@ -1077,7 +1077,8 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
         // WS18g: its class trainers on its map within the errand walk and its riding trainers in reach, as services
         if (questing && !sick)
         {
-            auto const serve = [&situation](WorldTravel::ErrandKind kind, Goals::StopSeen const& seen) {
+            auto const serve = [&situation](WorldTravel::ErrandKind kind, Goals::StopSeen const& seen)
+            {
                 situation.servicePlaces.push_back(
                     {kind, {seen.place.map, seen.place.x, seen.place.y, seen.place.z}, seen.entry});
             };
@@ -1531,7 +1532,7 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
         std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = goesIn ? DungeonCatalog::Current() : nullptr;
         DungeonCatalog::Team const team =
             bot->GetTeamId() == TEAM_HORDE ? DungeonCatalog::Team::Horde : DungeonCatalog::Team::Alliance;
-        if (DungeonCatalog::Entry const* entry = catalogue ? catalogue->Find(purpose->target) : nullptr;
+        if (DungeonCatalog::Entry const* entry = catalogue ? catalogue->FindAny(purpose->target) : nullptr;
             entry && entry->ReachOf(team) != DungeonCatalog::Reach::Finder)
             snapshot.purposePlace = Place{entry->outsideMapId, entry->x, entry->y, entry->z};
         if (snapshot.purposeAsked && purpose->state == GroupPurposeRules::State::Assembling &&

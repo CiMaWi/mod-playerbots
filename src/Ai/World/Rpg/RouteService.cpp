@@ -13,6 +13,7 @@
 #include "CheckMountStateAction.h"
 #include "DBCStructure.h"
 #include "FlightMap.h"
+#include "Group.h"
 #include "Log.h"
 #include "NewRpgOutdoorPvP.h"
 #include "PerfMonitor.h"
@@ -66,6 +67,7 @@ Snapshot FillSnapshot(Player const* bot, std::uint32_t requestId)
     snapshot.position = {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
     snapshot.team = bot->GetTeamId() == TEAM_HORDE ? 1 : 0;
     snapshot.level = bot->GetLevel();
+    snapshot.raidGroup = bot->GetGroup() && bot->GetGroup()->isRaidGroup();
     snapshot.money = bot->GetMoney();
     // A flight, a teleport and a mount each cost an objective's load (outdoor-pvp-objectives WOP17): its carrier walks
     if (NewRpgOutdoorPvpAction::Carries(bot))

@@ -116,21 +116,23 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
             // Dungeons WD6a: a set-out party with a catalogue dungeon goes in (GroupPurposeRules::GoesIn); inside, the
             // member stands where the portal put it while the purpose lives, for the driver to take the party on. A
             // finder row's member (WD6c) stands at the meeting place: the world thread queues the party, the finder's
-            // teleport takes it in
+            // teleport takes it in. A raid's member stands there until its leader is inside (WPE34)
             std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue =
-                purpose->kind == GroupPurposeRules::Kind::Dungeon && purpose->target ? DungeonCatalog::Current()
-                                                                                     : nullptr;
-            if (DungeonCatalog::Entry const* entry = catalogue ? catalogue->Find(purpose->target) : nullptr)
+                GroupPurposeRules::EntersInstance(purpose->kind) && purpose->target ? DungeonCatalog::Current()
+                                                                                    : nullptr;
+            if (DungeonCatalog::Entry const* entry = catalogue ? catalogue->FindAny(purpose->target) : nullptr)
             {
                 DungeonCatalog::Team const team =
                     bot->GetTeamId() == TEAM_HORDE ? DungeonCatalog::Team::Horde : DungeonCatalog::Team::Alliance;
-                switch (GroupPurposeRules::WayInOf(purpose->kind, purpose->state, purpose->step, entry->mapId,
-                                                   bot->GetMapId(),
-                                                   entry->ReachOf(team) == DungeonCatalog::Reach::Finder))
+                switch (
+                    GroupPurposeRules::WayInOf(purpose->kind, purpose->state, purpose->step, entry->mapId,
+                                               bot->GetMapId(), entry->ReachOf(team) == DungeonCatalog::Reach::Finder,
+                                               !group || group->GetLeaderGUID() == bot->GetGUID(), purpose->leaderIn))
                 {
                     case GroupPurposeRules::WayIn::Walk:
                         return GoIn(entry->mapId, entry->insideX, entry->insideY, entry->insideZ);
                     case GroupPurposeRules::WayIn::Finder:
+                    case GroupPurposeRules::WayIn::Behind:
                         return Stand(purpose->map, purpose->x, purpose->y, purpose->z);
                     case GroupPurposeRules::WayIn::None:
                         break;

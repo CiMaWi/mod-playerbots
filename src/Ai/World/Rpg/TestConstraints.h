@@ -212,6 +212,9 @@ constexpr Set NOFAR = Bit(67);
 // server start (bits 68 and 69)
 constexpr Set KNOWSALL = Bit(68);
 constexpr Set KNOWSNONE = Bit(69);
+// pve-development WPE34: inside an instance the bot has the simulated flask and food effects (the strategy
+// `worldbuff`); without it none has them, a bot uses what it owns (bit 70)
+constexpr Set SIMBUFFS = Bit(70);
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
 enum class Kind : std::uint8_t
@@ -372,6 +375,9 @@ constexpr Row ROWS[] = {
     {"knowsnone", Kind::Other, KNOWSNONE,
      "map entry (PlayerbotAI::TakeEncounterKnowledge): the bot knows no encounter from its next entry on; nothing to "
      "apply"},
+    {"simbuffs", Kind::Other, SIMBUFFS,
+     "instance entry (mod-dungeon-clear ApplyEntryDefaults): simulated flask and food effects from its next entry on; "
+     "nothing to apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -622,6 +628,8 @@ inline std::optional<bool> KnowsEncounters(Set set)
         return true;
     return std::nullopt;
 }
+// simbuffs, read by mod-dungeon-clear where a bot enters an instance (nothing to apply or undo)
+inline bool BuffsSimulated(Set set) { return (set & SIMBUFFS) != 0; }
 // quickorder, read where an order starts (NewRpgQuest.cpp StartOrder sets QuestOrderRun::quick; nothing to apply or
 // undo): a test's field order ends by its stay, paid wait or look time in a quarter of their length
 inline bool OrdersQuickened(Set set) { return (set & QUICKORDER) != 0; }

@@ -12,6 +12,7 @@
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "CompanyRules.h"
@@ -46,6 +47,8 @@ public:
         float z = 0.0f;
         uint8 step = 0;     // assembly's current step (WS12e: city sends the asker to a capital)
         uint32 target = 0;  // the kind's target (a dungeon's catalogue id, dungeons WD6a), 0 for none
+        // A set-out raid's leader stood inside (WPE34, GroupPurposeRules::WayInOf): the others go in behind it
+        bool leaderIn = false;
     };
     struct View
     {
@@ -206,6 +209,8 @@ private:
     void NoteEntries(uint32 now);
     static std::vector<Player*> BotMembers(GroupPurposeRules::Purpose const& purpose);
     static std::vector<GroupPurposeRules::MemberPlace> MemberPlaces(uint32 group);
+    // World thread, between map updates (WPE34): the group's leader stands on the map
+    static bool LeaderInside(uint32 group, uint32 map);
     static bool AnyBotInDungeon(uint32 group);
     // WS3b: an elite request's purpose that holds a living group quests on instead of ending (Book::Return), and a
     // questing group's dungeon at its end (dungeons WD26) once no bot member stands in a dungeon; the request ends with
@@ -245,6 +250,9 @@ private:
     // Dungeons-2 WE5: when each set-out party was first seen set out (game seconds, by asker), the entry bound's
     // start; a restart starts it again; dropped at all in and by EndPurpose
     std::unordered_map<uint32, uint32> _setOutAt;
+    // PvE development WPE34: the askers of set-out raids whose leader stood inside (ViewEntry::leaderIn); dropped by
+    // EndPurpose, a restart looks again
+    std::unordered_set<uint32> _leaderIn;
     bool _inDrain = false;
     uint32 _passElapsed = 0;
     bool _checkGroups = true;

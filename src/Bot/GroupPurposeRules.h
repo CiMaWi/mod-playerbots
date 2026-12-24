@@ -217,6 +217,9 @@ inline State InitialState(uint32_t group, Kind kind = Kind::Meet)
     return group ? State::Gathering : State::Assembling;
 }
 
+// The kinds whose party goes into the instance its target names, by the steps below (a raid: PvE development WPE34)
+inline bool EntersInstance(Kind kind) { return kind == Kind::Dungeon || kind == Kind::Raid; }
+
 // Dungeons WD5f: a Ready dungeon purpose holds its party at the meeting place until it sets out (DungeonWish::SetsOut).
 // The step tells them apart, stored and published like an assembly's step, which the hand-over clears. A handed-over
 // dungeon's steps, in order: 0 waits at the meeting place, SET_OUT_STEP goes in (WD6a), ALL_IN_STEP stands inside one
@@ -227,7 +230,7 @@ constexpr uint8_t RUN_STEP = 3;
 
 inline bool WaitsToSetOut(Kind kind, State state, uint8_t step)
 {
-    return kind == Kind::Dungeon && state == State::Ready && step < SET_OUT_STEP;
+    return EntersInstance(kind) && state == State::Ready && step < SET_OUT_STEP;
 }
 
 // The members still meet: the party gathers, or its dungeon waits to set out. The one rule of DO_JOIN, the planner's
@@ -243,24 +246,32 @@ inline bool StillMeeting(Kind kind, State state, uint8_t step)
 // out after the run stays out. dungeonMap 0: the purpose names no catalogue dungeon
 inline bool GoesIn(Kind kind, State state, uint8_t step, uint32_t dungeonMap, uint32_t botMap)
 {
-    return kind == Kind::Dungeon && state == State::Ready && step == SET_OUT_STEP && dungeonMap && botMap != dungeonMap;
+    return EntersInstance(kind) && state == State::Ready && step == SET_OUT_STEP && dungeonMap && botMap != dungeonMap;
 }
 
 // Dungeons WD6c (WD.15): how a member on its way in (GoesIn) gets there: its own trip to the entrance, or the dungeon
 // finder's teleport where the catalogue row says finder for its faction; that member takes no trip and stands at the
-// meeting place while the world thread queues its party
+// meeting place while the world thread queues its party.
+// PvE development WPE34: a raid's leader goes in first and the others wait at the meeting place until it stands
+// inside. The core sends a member to the copy its leader is bound to, and makes a new one where the leader has none, so
+// forty at one door without the leader's copy would make several
 enum class WayIn : uint8_t
 {
     None,
     Walk,
-    Finder
+    Finder,
+    Behind
 };
 
-inline WayIn WayInOf(Kind kind, State state, uint8_t step, uint32_t dungeonMap, uint32_t botMap, bool finder)
+// leads: the bot leads its group, or has none. leaderIn: the group's leader stood inside (ViewEntry::leaderIn)
+inline WayIn WayInOf(Kind kind, State state, uint8_t step, uint32_t dungeonMap, uint32_t botMap, bool finder,
+                     bool leads, bool leaderIn)
 {
     if (!GoesIn(kind, state, step, dungeonMap, botMap))
         return WayIn::None;
-    return finder ? WayIn::Finder : WayIn::Walk;
+    if (finder)
+        return WayIn::Finder;
+    return kind == Kind::Raid && !leads && !leaderIn ? WayIn::Behind : WayIn::Walk;
 }
 
 // Dungeons-2 WE3: a member that stands on its run's map holds no trip of its own. From its entry (the set-out step
@@ -270,7 +281,7 @@ inline WayIn WayInOf(Kind kind, State state, uint8_t step, uint32_t dungeonMap, 
 // purpose names no catalogue dungeon
 inline bool HoldsNoTrip(Kind kind, State state, uint8_t step, uint32_t dungeonMap, uint32_t botMap)
 {
-    return kind == Kind::Dungeon && state == State::Ready && step >= SET_OUT_STEP && dungeonMap && botMap == dungeonMap;
+    return EntersInstance(kind) && state == State::Ready && step >= SET_OUT_STEP && dungeonMap && botMap == dungeonMap;
 }
 
 // Dungeons-3 WF13 (WF.6): one status inside a run. A member HoldsNoTrip speaks for has the status join for its
@@ -700,12 +711,12 @@ public:
         return waiting;
     }
 
-    // Dungeons WD6a: the askers whose dungeon party set out, in asker order
+    // Dungeons WD6a: the askers whose dungeon party or raid set out, in asker order
     std::vector<uint32_t> SetOutDungeons() const
     {
         std::vector<uint32_t> out;
         for (auto const& [asker, purpose] : _byAsker)
-            if (purpose.kind == Kind::Dungeon && purpose.state == State::Ready && purpose.step == SET_OUT_STEP)
+            if (EntersInstance(purpose.kind) && purpose.state == State::Ready && purpose.step == SET_OUT_STEP)
                 out.push_back(asker);
 
         std::sort(out.begin(), out.end());
@@ -810,11 +821,11 @@ public:
     }
 
 private:
-    // A Ready dungeon purpose's step from one value to the next; false when it has another
+    // A Ready dungeon's or raid's step from one value to the next; false when it has another
     bool Advance(uint32_t asker, uint8_t from, uint8_t to)
     {
         auto const it = _byAsker.find(asker);
-        if (it == _byAsker.end() || it->second.kind != Kind::Dungeon || it->second.state != State::Ready ||
+        if (it == _byAsker.end() || !EntersInstance(it->second.kind) || it->second.state != State::Ready ||
             it->second.step != from)
             return false;
 

@@ -408,7 +408,7 @@ bool PartyWalksIn(Player const* bot)
     if (!purpose || !GroupPurposeMgr::GoesIn(*purpose, bot))
         return false;
     std::shared_ptr<Catalogue const> const catalogue = Current();
-    Entry const* entry = catalogue ? catalogue->Find(purpose->target) : nullptr;
+    Entry const* entry = catalogue ? catalogue->FindAny(purpose->target) : nullptr;
     if (!entry)
         return false;
     Group const* group = bot->GetGroup();

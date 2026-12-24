@@ -188,6 +188,7 @@ struct Snapshot
     Point position;
     std::uint8_t team{0};  // TeamId: 0 Alliance, 1 Horde
     std::uint8_t level{1};
+    bool raidGroup{false};   // in a raid group: the core lets it through a raid's entrance
     std::uint32_t money{0};  // copper
     // PlayerTaxi's mask: taxi node n is bit (n - 1) % 32 of word (n - 1) / 32
     std::array<std::uint32_t, TAXI_MASK_SIZE> knownTaxi{};
@@ -612,9 +613,10 @@ inline float LinkSeconds(TravelGraph const& graph, TravelGraphLink const& link, 
         {
             if (bot.ghost && link.type == TravelLinkType::StaticPortal)
                 return -1.0f;
-            // The link's gate (PA38c, G148): the core refuses a bot of another side or below the level
+            // The link's gate (PA38c, G148): the core refuses a bot of another side or below the level, and a raid's
+            // entrance to a bot in no raid group (PvE development WPE34)
             std::uint8_t const team = bot.team == 0 ? TravelGraph::TAXI_ALLIANCE : TravelGraph::TAXI_HORDE;
-            if (!(link.useTeams & team) || bot.level < link.useLevel)
+            if (!(link.useTeams & team) || bot.level < link.useLevel || (link.useRaid && !bot.raidGroup))
                 return -1.0f;
             return link.extraCost;
         }

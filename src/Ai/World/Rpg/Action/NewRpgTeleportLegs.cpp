@@ -5,6 +5,7 @@
  */
 
 #include <algorithm>
+#include <cmath>
 #include <string_view>
 
 #include "CheckMountStateAction.h"
@@ -31,20 +32,43 @@
 namespace
 {
 constexpr uint32 HEARTHSTONE_SPELL = 8690;
+
+// The trigger of this entrance the bot stands in, 0 for none: the leg's own, else another one with the same arrival. An
+// entrance may have two (PvE development WPE34: Molten Core's window hangs a yard above the floor, out of a walking
+// bot's reach; the one below it, for who falls in, holds the ground before the window)
+uint32 TriggerStoodIn(Player const* bot, uint32 triggerId, AreaTriggerTeleport const* teleport)
+{
+    constexpr float SAME_ARRIVAL_YARDS = 1.0f;
+    constexpr float NEAR_YARDS = 5.0f;  // from the leg's own trigger: farther off, only that one is looked at
+    AreaTrigger const* own = sObjectMgr->GetAreaTrigger(triggerId);
+    if (bot->IsInAreaTriggerRadius(own))
+        return triggerId;
+    if (bot->GetExactDist(own->x, own->y, own->z) > NEAR_YARDS)
+        return 0;
+    for (auto const& [id, other] : sObjectMgr->GetAllAreaTriggerTeleports())
+        if (id != triggerId && other.target_mapId == teleport->target_mapId &&
+            std::hypot(other.target_X - teleport->target_X, other.target_Y - teleport->target_Y,
+                       other.target_Z - teleport->target_Z) <= SAME_ARRIVAL_YARDS &&
+            bot->IsInAreaTriggerRadius(sObjectMgr->GetAreaTrigger(id)))
+            return id;
+    return 0;
+}
 }  // namespace
 
 bool NewRpgTravelAction::UsePortal(HeldTrip& data)
 {
     uint32 const triggerId = data.trip.legs[data.trip.legIdx].object;
     AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(triggerId);
-    if (!trigger || !sObjectMgr->GetAreaTriggerTeleport(triggerId) || trigger->map != bot->GetMapId())
+    AreaTriggerTeleport const* teleport = sObjectMgr->GetAreaTriggerTeleport(triggerId);
+    if (!trigger || !teleport || trigger->map != bot->GetMapId())
         return LegFailed(data, TravelLegs::FailReason::Portal);
-    if (!bot->IsInAreaTriggerRadius(trigger))
+    uint32 const stoodIn = TriggerStoodIn(bot, triggerId, teleport);
+    if (!stoodIn)
         return MoveFarTo(WorldPosition(trigger->map, trigger->x, trigger->y, trigger->z));
 
     // What a player's client sends on entering the trigger: the core's own handler checks it and teleports
     WorldPacket packet(CMSG_AREATRIGGER);
-    packet << triggerId;
+    packet << stoodIn;
     packet.rpos(0);
     bot->GetSession()->HandleAreaTriggerOpcode(packet);
     TravelLegs::UsePortalNote(data.trip, data.walkOrderAt);

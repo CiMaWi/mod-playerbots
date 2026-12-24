@@ -449,7 +449,8 @@ void TravelGraph::Load()
                     }
                     row.useTeams = gate.teams;
                     row.useLevel = gate.level;
-                    portalsGated += gate.teams != TRAVEL_BOTH_TEAMS || gate.level ? 1 : 0;
+                    row.useRaid = gate.raid;
+                    portalsGated += gate.teams != TRAVEL_BOTH_TEAMS || gate.level || gate.raid ? 1 : 0;
                 }
             }
             builder.AddLink(row);

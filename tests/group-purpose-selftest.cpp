@@ -335,12 +335,12 @@ void GoInRules()
     Check(!stays.row && stays.next == EntrySeen::Outside, "a member outside is noted outside");
 
     // Dungeons WD6c: a finder row's member on its way in takes no trip; one inside, or not set out, has no way in
-    Check(WayInOf(Kind::Dungeon, State::Ready, SET_OUT_STEP, dungeon, outside, false) == WayIn::Walk &&
-              WayInOf(Kind::Dungeon, State::Ready, SET_OUT_STEP, dungeon, outside, true) == WayIn::Finder,
+    Check(WayInOf(Kind::Dungeon, State::Ready, SET_OUT_STEP, dungeon, outside, false, false, false) == WayIn::Walk &&
+              WayInOf(Kind::Dungeon, State::Ready, SET_OUT_STEP, dungeon, outside, true, false, false) == WayIn::Finder,
           "a set-out member outside walks in, or waits for the finder where its row says finder");
-    Check(WayInOf(Kind::Dungeon, State::Ready, SET_OUT_STEP, dungeon, dungeon, true) == WayIn::None &&
-              WayInOf(Kind::Dungeon, State::Ready, 0, dungeon, outside, true) == WayIn::None &&
-              WayInOf(Kind::Dungeon, State::Ready, ALL_IN_STEP, dungeon, outside, true) == WayIn::None,
+    Check(WayInOf(Kind::Dungeon, State::Ready, SET_OUT_STEP, dungeon, dungeon, true, false, false) == WayIn::None &&
+              WayInOf(Kind::Dungeon, State::Ready, 0, dungeon, outside, true, false, false) == WayIn::None &&
+              WayInOf(Kind::Dungeon, State::Ready, ALL_IN_STEP, dungeon, outside, true, false, false) == WayIn::None,
           "inside, still waiting or all in: no way in by either");
 
     // Dungeons-2 WE3: a member on the run's map holds no trip from its entry on; anywhere else the rule says nothing
@@ -579,9 +579,17 @@ void RaidRules()
               DisbandReason(kind) == EndReason::Cancelled,
           "a raid assembles with a deadline, goes on as itself and holds its members");
     Check(RunSeconds(kind, 7200) == RAID_RUN_SECONDS && RAID_RUN_SECONDS == 3 * 3600, "a raid's running time");
-    Check(!GoesIn(kind, State::Ready, SET_OUT_STEP, 409, 0) && !WaitsToSetOut(kind, State::Ready, 0) &&
-              !TakesRunEnd(kind),
-          "the dungeon party's way in is not a raid's");
+    // WPE34: it goes in as a dungeon's party does, its leader first
+    Check(GoesIn(kind, State::Ready, SET_OUT_STEP, 409, 0) && !GoesIn(kind, State::Ready, SET_OUT_STEP, 409, 409) &&
+              WaitsToSetOut(kind, State::Ready, 0) && StillMeeting(kind, State::Ready, 0) &&
+              HoldsNoTrip(kind, State::Ready, SET_OUT_STEP, 409, 409) && !TakesRunEnd(kind),
+          "a raid waits, sets out and goes in; its run's end is not here yet");
+    auto const way = [](uint32_t botMap, bool leads, bool leaderIn)
+    { return WayInOf(kind, State::Ready, SET_OUT_STEP, 409, botMap, false, leads, leaderIn); };
+    Check(way(0, true, false) == WayIn::Walk && way(0, false, false) == WayIn::Behind &&
+              way(0, false, true) == WayIn::Walk && way(0, true, true) == WayIn::Walk &&
+              way(409, false, false) == WayIn::None,
+          "a raid's leader walks in first, the others once it is inside");
 
     Book book;
     uint32_t const now = 1000;
@@ -592,6 +600,10 @@ void RaidRules()
     Check(book.Set(lone, now) == Book::Result::Ok && book.AttachGroup(1, 9) && book.Move(1, State::Gathering) &&
               book.Move(1, State::Ready) && book.HandOver(1, now + RunSeconds(kind, 0), now),
           "a raid's purpose reaches Ready and is handed over with its deadline");
+    Check(book.WaitingToSetOut() == std::vector<uint32_t>{1} && book.SetOut(1) &&
+              book.SetOutDungeons() == std::vector<uint32_t>{1} && book.AllIn(1) && book.SetOutDungeons().empty() &&
+              book.ByAsker(1)->step == ALL_IN_STEP && book.Holds(),
+          "a raid sets out once and is all in once");
 }
 
 void EliteRules()

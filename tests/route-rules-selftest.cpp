@@ -2015,8 +2015,9 @@ std::uint32_t PortalGateSelftest(std::vector<std::string>& failures)
     TravelPortalFacts raid = trigger;
     raid.raid = true;
     raid.minLevel = 80;
-    check(use(raid).use == TravelPortalUse::Usable && use(raid).teams == 0 && use(raid).level == 80,
-          "a raid entrance is not kept for no bot at its level");
+    check(use(raid).use == TravelPortalUse::Usable && use(raid).teams == TRAVEL_BOTH_TEAMS && use(raid).raid &&
+              use(raid).level == 80 && !use(trigger).raid,
+          "a raid entrance is not kept for raid groups at its level");
     TravelPortalFacts keyed = trigger;
     keyed.keyed = true;
     check(use(keyed).teams == 0, "a keyed entrance is some bot's");
@@ -2039,7 +2040,8 @@ std::uint32_t PortalGateSelftest(std::vector<std::string>& failures)
         B
     };
     static constexpr std::uint32_t PORTAL = 195142;
-    auto const route = [&](std::uint8_t teams, std::uint8_t level, std::uint8_t botTeam, std::uint8_t botLevel)
+    auto const route = [&](std::uint8_t teams, std::uint8_t level, std::uint8_t botTeam, std::uint8_t botLevel,
+                           bool raidPortal = false, bool raidGroup = false)
     {
         TravelGraph graph;
         TravelGraphBuilder builder;
@@ -2065,6 +2067,7 @@ std::uint32_t PortalGateSelftest(std::vector<std::string>& failures)
         portal.extraCost = 3.0f;
         portal.useTeams = teams;
         portal.useLevel = level;
+        portal.useRaid = raidPortal;
         builder.AddLink(portal);
         std::string error;
         builder.EndLinks(error);
@@ -2075,6 +2078,7 @@ std::uint32_t PortalGateSelftest(std::vector<std::string>& failures)
         request.snapshot.runSpeed = 7.0f;
         request.snapshot.team = botTeam;
         request.snapshot.level = botLevel;
+        request.snapshot.raidGroup = raidGroup;
         request.snapshot.position = {1, 1.0f, 0.0f, 0.0f};
         request.goal = {0, 101.0f, 0.0f, 0.0f};
         TravelRoute::Result const result = TravelRoute::Search(graph, request, TravelRoute::StuckEdges{}, {});
@@ -2085,7 +2089,10 @@ std::uint32_t PortalGateSelftest(std::vector<std::string>& failures)
     check(!route(TravelGraph::TAXI_HORDE, 58, 1, 57), "A: a bot below the portal's level is routed through it");
     check(!route(TravelGraph::TAXI_HORDE, 58, 0, 80), "G148: a bot of the other side is routed through the portal");
     check(route(TRAVEL_BOTH_TEAMS, 0, 0, 1), "a portal without a gate is refused");
-    check(!route(0, 80, 1, 80), "a raid or keyed portal (no side) is given to a bot");
+    check(!route(0, 80, 1, 80), "a keyed portal (no side) is given to a bot");
+    check(!route(TRAVEL_BOTH_TEAMS, 50, 0, 60, true, false), "a raid's entrance is given to a bot in no raid group");
+    check(route(TRAVEL_BOTH_TEAMS, 50, 0, 60, true, true), "WPE34: a raid group's member finds no way into its raid");
+    check(!route(TRAVEL_BOTH_TEAMS, 50, 0, 49, true, true), "a raider below the entrance's level is routed through");
 
     // The way through a dungeon with two entrances: A > X (in the dungeon) > B is shorter than the road A - B
     auto const through = [&](std::uint32_t middleMap, TravelRoute::Point const& from, TravelRoute::Point const& to)

@@ -486,6 +486,12 @@ bool RowWorks(Row const& row)
     if (name == "knowsnone")
         return untouched && KnowsEncounters(KNOWSNONE) == false && KnowsEncounters(KNOWSALL | KNOWSNONE) == false &&
                !(KNOWSNONE & HOLD) && !EndsStatus(0, KNOWSNONE);
+    // Only simbuffs gives the bot the simulated flask and food effects (pve-development WPE34): nothing on the bot
+    // changes, the hold never sets it, it ends no status
+    if (name == "simbuffs")
+        return untouched && BuffsSimulated(SIMBUFFS) && BuffsSimulated(HOLD | SIMBUFFS) && !BuffsSimulated(0) &&
+               !BuffsSimulated(STATES & ~SIMBUFFS) && !BuffsSimulated(HOLD) && !(SIMBUFFS & HOLD) &&
+               !EndsStatus(0, SIMBUFFS);
     // A bot forms questing groups while free forming is on, an isolated one only under qgroups (groups and guilds
     // WS13c, WS.31, WS.45; consolidation-3 CN19b): nothing on the bot changes, the hold never sets it, ends no status
     if (name == "qgroups")
@@ -690,10 +696,9 @@ void TestTable()
         later.skill = 60;
         Order swapped = first;
         Merge(swapped, std::move(later));
-        Check(
-            first.tactics == 5 && first.tune == 1 && (first.on & TACTICS) && swapped.tactics == 9 && swapped.tune == 2 &&
-                swapped.skill == 60,
-            "tactics: a pending order keeps its set through another row's order, a later set wins (CF.335)");
+        Check(first.tactics == 5 && first.tune == 1 && (first.on & TACTICS) && swapped.tactics == 9 &&
+                  swapped.tune == 2 && swapped.skill == 60,
+              "tactics: a pending order keeps its set through another row's order, a later set wins (CF.335)");
     }
     Check(Format(0) == "none" && Format(NOFIGHT | HEARTH) == "hearth,nofight", "format: none and table order");
     Check(Names() ==
@@ -704,7 +709,7 @@ void TestTable()
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
               "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, pullwait, notaunt, "
               "asks, earnhour, tactics, shortbound, nozonedraw, isolated, questonly, nofar, "
-              "knowsall, knowsnone",
+              "knowsall, knowsnone, simbuffs",
           "names: every row for refusals");
     // The offer rule (test-tools-4 TV.8): a free bot reads the offers with no crew, an isolated bot its crew's
     Check(ReadsOffer(0, 0, 0) && ReadsOffer(HOLD, 0, 0), "offers: a free bot reads an offer with no crew");
