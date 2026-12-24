@@ -181,16 +181,6 @@ bool CastStarfallAction::isUseful()
     if (!CastSpellAction::isUseful())
         return false;
 
-    // Avoid breaking CC
-    WorldLocation aoePos = *context->GetValue<WorldLocation>("aoe position");
-    Unit* ccTarget = context->GetValue<Unit*>("current cc target")->Get();
-    if (ccTarget && ccTarget->IsAlive())
-    {
-        float dist2d = ServerFacade::instance().GetDistance2d(ccTarget, aoePos.GetPositionX(), aoePos.GetPositionY());
-        if (ServerFacade::instance().IsDistanceLessOrEqualThan(dist2d, sPlayerbotAIConfig.AoeRadius))
-            return false;
-    }
-
     // Suppress if any unengaged hostile unit is within 40 yards — Starfall's 36-yard radius would pull them.
     Unit* currentTarget = AI_VALUE(Unit*, "current target");
     GuidVector const& nearbyNpcs = AI_VALUE(GuidVector, "possible targets");

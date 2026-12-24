@@ -174,13 +174,28 @@ inline bool ControlBlocks(bool present, std::int32_t timeLeftMs, std::uint32_t c
     return timeLeftMs > static_cast<std::int32_t>(castTimeMs);
 }
 
-// The pick among the units that are due: the mark; else the first one lacking a tank or a damage dealer among its
+// A bot renews its own control this long before the cast would have to start: the engine runs only between casts, so
+// this covers the filler cast under way and the bot's reaction
+constexpr std::int32_t RENEW_SLACK_MS = 4000;
+
+// The bot's own control on a unit is not yet due: on a creature while the time left is more than the cast time and
+// the slack. A player or a player's pet, an instant tool and an aura without an end are never renewed early
+inline bool OwnControlBlocks(std::int32_t timeLeftMs, std::uint32_t castTimeMs, bool playerControlled)
+{
+    if (playerControlled || castTimeMs == 0 || timeLeftMs < 0)
+        return true;
+    return timeLeftMs > static_cast<std::int32_t>(castTimeMs) + RENEW_SLACK_MS;
+}
+
+// The pick among the units that are due: the mark; else the unit the bot's own control is on (the tool holds one unit
+// a caster, so another pick frees it); else the first one lacking a tank or a damage dealer among its
 // attackers; else the one farthest from the group's tanks (the first found on a tie); alone the first found
 struct Due
 {
     bool marked = false;
     bool lacksRole = false;
     float tankDistance = 0.0f;
+    bool own = false;
 };
 
 constexpr std::size_t NO_PICK = static_cast<std::size_t>(-1);
@@ -191,6 +206,9 @@ inline std::size_t Pick(std::span<Due const> due, bool grouped)
         return NO_PICK;
     for (std::size_t i = 0; i < due.size(); ++i)
         if (due[i].marked)
+            return i;
+    for (std::size_t i = 0; i < due.size(); ++i)
+        if (due[i].own)
             return i;
     if (!grouped)
         return 0;

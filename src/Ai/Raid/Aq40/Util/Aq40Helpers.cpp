@@ -647,7 +647,10 @@ void StopAttacking(Player* player)
     player->AttackStop();
     if (Pet* pet = player->GetPet())
     {
-        pet->AttackStop();
+        if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player))
+            botAI->StopPetAttack();
+        else
+            pet->AttackStop();
         pet->GetMotionMaster()->MoveFollow(player, PET_FOLLOW_DIST, PET_FOLLOW_ANGLE);
     }
 }

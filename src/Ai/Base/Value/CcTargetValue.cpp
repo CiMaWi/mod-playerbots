@@ -30,6 +30,7 @@
 #include "SnareTargetValue.h"
 #include "Spell.h"
 #include "SpellAuraDefines.h"
+#include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "TestConstraints.h"
@@ -280,7 +281,13 @@ private:
         }
 
         CombatTarget::ControlOn const on = CombatTarget::ReadControl(unit);
-        in.controlled = ControlRules::ControlBlocks(on.present, on.leftMs, castMs);
+        Aura const* const held = botAI->GetAura(spell, unit, true);
+        own = held != nullptr;
+        // The own aura follows the renewal rule; only a longer control of another is read as a control to land after
+        bool const another = !held || on.leftMs < 0 || on.leftMs > held->GetDuration();
+        in.controlled =
+            (held && ControlRules::OwnControlBlocks(held->GetDuration(), castMs, unit->IsControlledByPlayer())) ||
+            (another && ControlRules::ControlBlocks(on.present, on.leftMs, castMs));
         in.dr = ReadDr(unit, drGroup);
         in.claimed = grouped && GroupClaims::SeenControl(botAI, unit).claimed;
         in.toolBreaks = toolBreaks;
@@ -340,6 +347,7 @@ private:
     {
         ControlRules::Due d;
         d.marked = unit == mark;
+        d.own = own;
         if (!grouped || d.marked)
             return d;
 
@@ -382,6 +390,7 @@ private:
     uint8 aoeCount = 0;
     WorldLocation aoe;
     bool underBar = false;
+    bool own = false;  // the unit Judge last passed carries the bot's own aura of the tool
     uint32 judged = 0;
     bool markJudged = false;
     Word markWord = Word::None;

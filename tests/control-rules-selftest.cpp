@@ -259,6 +259,26 @@ void Parts()
     Check(ControlBlocks(true, -1, 1500), "an aura without an end blocks");
 }
 
+// The rows of the bot's own control, for the rule and its mutants
+template <class Rule>
+bool RenewRows(Rule blocks)
+{
+    return blocks(20000, 1500, false) && blocks(5501, 1500, false) && !blocks(5500, 1500, false) &&
+           !blocks(1000, 1500, false) && blocks(500, 1500, true) && blocks(500, 0, false) && blocks(-1, 1500, false);
+}
+
+void Renewal()
+{
+    Check(RenewRows(OwnControlBlocks), "the own control is due at the cast time and the slack before its end");
+    Check(!RenewRows([](std::int32_t left, std::uint32_t cast, bool) { return ControlBlocks(true, left, cast); }),
+          "mutant refused: the own control without the slack");
+    Check(!RenewRows([](std::int32_t left, std::uint32_t cast, bool) { return OwnControlBlocks(left, cast, false); }),
+          "mutant refused: a player's control renewed early");
+    Check(!RenewRows([](std::int32_t left, std::uint32_t cast, bool player)
+                     { return OwnControlBlocks(left, cast ? cast : 1, player); }),
+          "mutant refused: the slack for an instant tool");
+}
+
 void Picks()
 {
     std::vector<Due> due;
@@ -272,6 +292,14 @@ void Picks()
     Check(Pick(due, true) == 0, "the first one lacking");
     due[1].marked = true;
     Check(Pick(due, true) == 1 && Pick(due, false) == 1, "the mark first, grouped or alone");
+
+    due = {{false, false, 5.0f}, {false, true, 9.0f}, {false, false, 1.0f, true}};
+    Check(Pick(due, true) == 2 && Pick(due, false) == 2, "the own unit before the others, grouped or alone");
+    std::vector<Due> without = due;
+    without[2].own = false;
+    Check(Pick(without, true) != 2 && Pick(without, false) != 2, "mutant refused: Pick without the own unit");
+    due[0].marked = true;
+    Check(Pick(due, true) == 0 && Pick(due, false) == 0, "the mark before the own unit");
 }
 
 ReliefInput Ready()
@@ -552,6 +580,7 @@ int main()
     Grid();
     Order();
     Parts();
+    Renewal();
     Picks();
     Relief();
     Shared();
