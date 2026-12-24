@@ -90,6 +90,11 @@ void HunterNatureResistanceStrategy::InitTriggers(std::vector<TriggerNode*>& tri
     triggers.push_back(new TriggerNode("aspect of the wild", {NextAction("aspect of the wild", ACTION_HIGH)}));
 }
 
+HunterBuffSpeedStrategy::HunterBuffSpeedStrategy(PlayerbotAI* botAI) : Strategy(botAI)
+{
+    actionNodeFactories.Add(new BuffHunterStrategyActionNodeFactory());
+}
+
 void HunterBuffSpeedStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
     if (builtFor != BOT_STATE_NON_COMBAT)

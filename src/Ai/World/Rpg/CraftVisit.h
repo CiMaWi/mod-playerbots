@@ -54,6 +54,7 @@ struct CraftOrder
     uint32 casts = 0;   // at least one
     uint32 fire = 0;    // WR15: the spell that lights the focus where the bot stands (OwnStationSpell); 0 = none
     uint64 saleCopperEach = 0;  // a craft for sale: a product's materials' cost, copper; 0 = the kept path says
+    uint32 guildOrder = 0;      // guilds WGU4c: the guild order it is for; the product is not the bot's
     bool burning = false;       // economy EC60: a fire of the focus burns within its range: no walk, none lit
 };
 
@@ -80,6 +81,10 @@ std::optional<CraftOrder> QueuedCraft(PlayerbotAI* botAI, std::size_t from, std:
 // The first of those queued crafts that needs a station (WR14b): what a trip to a station is for; a craft without one
 // does at any stop. Null: none
 std::optional<CraftOrder> QueuedStationCraft(PlayerbotAI* botAI, float& queueWorthCopper);
+// Guilds WGU4c, the same reads: the crafts the bot owes its guildmates whose materials are in its bags. They come
+// before its own: QueuedStationCraft answers with one that needs a station (worth a short trip), BeginQueuedCraft
+// starts them first, each once a trip
+std::vector<CraftOrder> GuildOrderCrafts(PlayerbotAI* botAI);
 // World thread or the bot's map thread (reads its bags): whether the bot lights a station of the focus where it stands
 // (CraftRules::OwnStationSpell): it knows the spell and holds the reagents and tools of the spell's data, and the spell
 // is ready or cools
@@ -87,6 +92,9 @@ CraftRules::OwnFire OwnFireOf(Player* bot, uint32 focus);
 // The bot's map thread, a grid search, only at an order's station choice: a fire of the focus burns within its own
 // range
 bool FireBurnsNear(Player* bot, uint32 focus);
+// The station of an order with a focus within reach yards (CraftRules::ChooseStation): a spawned one (spot), a burning
+// fire or the bot's own (WR15; spot empty, the order says which). False: none
+bool StationFor(Player* bot, CraftOrder& order, float reach, std::optional<StationSpot>& spot);
 // The craft errand's stop: starts a craft visit for the next queued craft from position tried on whose station (if
 // it needs one) CraftRules::ChooseStation finds within reach yards (a cook: a burning fire or its own, WR15). tried
 // moves past the crafts looked at. False: none started

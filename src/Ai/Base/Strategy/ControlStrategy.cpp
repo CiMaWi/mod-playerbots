@@ -32,6 +32,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PvpTestCounters.h"
+#include "ReachRule.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -217,7 +218,8 @@ bool CcHealerNeeded(Player* bot)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (member && member->IsInMap(bot) && member->IsAlive() && member->GetHealthPct() < critical)
+        if (ReachRule::InReach(bot, member) && member->IsInMap(bot) && member->IsAlive() &&
+            member->GetHealthPct() < critical)
             return true;
     }
 

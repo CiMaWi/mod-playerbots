@@ -23,6 +23,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PvpTestCounters.h"
+#include "ReachRule.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -84,7 +85,7 @@ bool CcPartnerLow(Player* bot, uint8 lowHealthPct)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (member && member != bot && member->IsAlive() && member->IsInMap(bot) &&
+        if (member && member != bot && ReachRule::InReach(bot, member) && member->IsAlive() && member->IsInMap(bot) &&
             member->GetHealthPct() <= lowHealthPct && bot->IsWithinDistInMap(member, CcPartnerRangeYards))
             return true;
     }

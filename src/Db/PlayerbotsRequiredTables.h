@@ -23,7 +23,7 @@ struct Requirement
     char const* Update;  // the update file's name without .sql
 };
 
-inline constexpr std::array<Requirement, 33> Requirements = {{
+inline constexpr std::array<Requirement, 41> Requirements = {{
     {"playerbots_bot_profile", "", "2026_10_23_00_playerbots_bot_profile"},
     {"playerbots_acquaintance", "", "2026_10_25_00_playerbots_acquaintance"},
     {"playerbots_ladder_roster", "", "2026_10_26_00_playerbots_ladder_roster"},
@@ -57,6 +57,14 @@ inline constexpr std::array<Requirement, 33> Requirements = {{
     {"playerbots_bot_pvp", "", "2026_12_22_02_playerbots_bot_pvp"},
     {"playerbots_bot_circle", "", "2026_12_23_00_playerbots_bot_circle"},
     {"playerbots_bot_places", "", "2026_12_23_00_playerbots_bot_places"},
+    {"playerbots_guild_book", "", "2026_12_23_00_playerbots_guild_book"},
+    {"playerbots_guild_charter", "", "2026_12_23_01_playerbots_guild_charter"},
+    {"playerbots_guild_member", "", "2026_12_23_02_playerbots_guild_member"},
+    {"playerbots_guild_book", "alone_for", "2026_12_23_03_playerbots_guild_running_time"},
+    {"playerbots_guild_member", "absent", "2026_12_23_03_playerbots_guild_running_time"},
+    {"playerbots_guild_book", "event_end", "2026_12_23_04_playerbots_guild_event"},
+    {"playerbots_bot_guild_bank", "", "2026_12_23_06_playerbots_bot_guild_bank"},
+    {"playerbots_guild_order", "", "2026_12_24_04_playerbots_guild_order"},
 }};
 
 // A present table ("table") or column ("table.column"), as the startup query fills the set

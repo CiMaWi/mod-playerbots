@@ -777,7 +777,7 @@ Player* GetGroupMainTank(Player* bot)
     if (!group)
         return nullptr;
 
-    ObjectGuid const mainTankGuid = PlayerbotAI::GetMainTankGuid(group);
+    ObjectGuid const mainTankGuid = PlayerbotAI::GetMainTankGuid(bot);
     if (mainTankGuid.IsEmpty())
         return nullptr;
 
@@ -797,7 +797,7 @@ Player* GetGroupAssistTank(Player* bot, uint8 index)
     if (!group)
         return nullptr;
 
-    ObjectGuid const mainTankGuid = PlayerbotAI::GetMainTankGuid(group);
+    ObjectGuid const mainTankGuid = PlayerbotAI::GetMainTankGuid(bot);
     if (mainTankGuid.IsEmpty())
         return nullptr;
 

@@ -262,7 +262,7 @@ void RandomPlayerbotMgr::LogPlayerLocation()
                 if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot))
                 {
                     out << std::to_string(uint8(botAI->GetGrouperType())) << ",";
-                    out << std::to_string(uint8(botAI->GetGuilderType())) << ",";
+                    out << "0,";  // a column tools/liveliness.js counts past
                     out << (botAI->AllowActivity(ALL_ACTIVITY) ? "active" : "inactive") << ",";
                     out << (botAI->IsActive() ? "active" : "delay") << ",";
                     out << botAI->HandleRemoteCommand("state") << ",";
@@ -306,7 +306,7 @@ void RandomPlayerbotMgr::LogPlayerLocation()
                 if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot))
                 {
                     out << std::to_string(uint8(botAI->GetGrouperType())) << ",";
-                    out << std::to_string(uint8(botAI->GetGuilderType())) << ",";
+                    out << "0,";  // a column tools/liveliness.js counts past
                     out << (botAI->AllowActivity(ALL_ACTIVITY) ? "active" : "inactive") << ",";
                     out << (botAI->IsActive() ? "active" : "delay") << ",";
                     out << botAI->HandleRemoteCommand("state") << ",";
@@ -3778,13 +3778,6 @@ void RandomPlayerbotMgr::OnBotLoginInternal(Player* const bot)
         }
     }
 
-    // Run guild recovery/assignment at login to handle empty guild tables after restart.
-    if (sPlayerbotAIConfig.RandomBotGuildCount > 0)
-    {
-        PlayerbotFactory factory(bot, bot->GetLevel());
-        factory.InitGuild();
-    }
-
     RandomPlayerbotFactory::AssignBotToArenaTeam(bot);
 
     if (sPlayerbotAIConfig.RandomBotFixedLevel)
@@ -4815,7 +4808,7 @@ void RandomPlayerbotMgr::NoteArenaGroupReady(Player* captain, Player* busyMember
             }
         }
 
-        // the member may stand on another map: only plain fields are read
+        // the world thread (BGJoinAction::JoinRatedArena): the member may stand on another map
         if (!first || !sPlayerbotAIConfig.ArenaOnly.Enable || arenaPartnerBusyLogged.fetch_add(1) >= 200)
             return;
 

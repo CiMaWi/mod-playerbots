@@ -5,6 +5,8 @@
  */
 
 #include "ItemVisitors.h"
+
+#include "GuildOrderBoard.h"
 #include "Playerbots.h"
 
 namespace
@@ -20,7 +22,9 @@ bool ArenaForbids(ItemTemplate const* proto)
 
 bool FindUsableItemVisitor::Visit(Item* item)
 {
-    if (bot->CanUseItem(item->GetTemplate()) == EQUIP_ERR_OK && !(bot->InArena() && ArenaForbids(item->GetTemplate())))
+    // What the bot holds for a guild order is not its food (guilds WGU4c)
+    if (bot->CanUseItem(item->GetTemplate()) == EQUIP_ERR_OK &&
+        !(bot->InArena() && ArenaForbids(item->GetTemplate())) && !Guilds::AllForOrders(bot, item->GetEntry()))
         return FindItemVisitor::Visit(item);
 
     return true;

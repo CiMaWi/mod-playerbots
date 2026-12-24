@@ -45,7 +45,6 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
-#include "PlayerbotGuildMgr.h"
 #include "PlayerbotRepository.h"
 #include "PlayerbotSpellRepository.h"
 #include "Playerbots.h"
@@ -903,17 +902,6 @@ void PlayerbotFactory::Randomize(bool incremental)
     LOG_DEBUG("playerbots", "Initializing glyphs...");
     InitGlyphs();
     // bot->SaveToDB(false, false);
-
-    pmo = sPerfMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Guilds");
-    // bot->SaveToDB(false, false);
-    if (sPlayerbotAIConfig.RandomBotGuildCount > 0)
-    {
-        LOG_DEBUG("playerbots", "Initializing guilds...");
-        InitGuild();
-    }
-    // bot->SaveToDB(false, false);
-    if (pmo)
-        pmo->finish();
 
     // The level the arena team asks for is the eligibility's (the cap, GP17)
     pmo = sPerfMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Arenas");
@@ -5449,42 +5437,6 @@ void PlayerbotFactory::InitInventoryEquip()
         if (StoreItem(itemId, 1) && count++ >= maxCount)
             break;
     }
-}
-
-void PlayerbotFactory::InitGuild()
-{
-    PLAYERBOT_CHECK_WORLD_THREAD("PlayerbotFactory::InitGuild");  // joins or makes a shared guild
-    if (bot->GetGuildId())
-    {
-        if (!bot->HasItemCount(5976, 1) && bot->GetLevel() > 9)
-            StoreItem(5976, 1);
-        return;
-    }
-
-    if (sPlayerbotAIConfig.DeleteRandomBotGuilds)
-        return;
-
-    std::string guildName = PlayerbotGuildMgr::instance().AssignToGuild(bot);
-    if (guildName.empty())
-        return;
-
-    Guild* guild = sGuildMgr->GetGuildByName(guildName);
-    if (!guild)
-    {
-        if (!PlayerbotGuildMgr::instance().CreateGuild(bot, guildName))
-            LOG_ERROR("playerbots","Failed to create guild {} for bot {}", guildName, bot->GetName());
-        return;
-    }
-    else
-    {
-        if (guild->AddMember(bot->GetGUID(),urand(GR_OFFICER, GR_INITIATE)))
-            PlayerbotGuildMgr::instance().OnGuildUpdate(guild);
-        else
-            LOG_ERROR("playerbots","Bot {} failed to join guild {}.", bot->GetName(), guildName);
-    }
-    // add guild tabard
-    if (bot->GetGuildId() && bot->GetLevel() > 9 && urand(0, 4) && !bot->HasItemCount(5976, 1))
-        StoreItem(5976, 1);
 }
 
 void PlayerbotFactory::InitImmersive()

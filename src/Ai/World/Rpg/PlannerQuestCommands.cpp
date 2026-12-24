@@ -286,6 +286,55 @@ void LogCapabilityCensus(QuestIndex const& quests)
              SideLine(capability, 0), SideLine(capability, 1), capability.offeredUnsupported);
 }
 
+namespace
+{
+// <LogsDir>/questworks.txt, for the functional tests: a line per quest, side and objective with its work, the word the
+// executor refuses it with (-), the creature or object it is worked at, and its largest place; a line `giver` and
+// `ender` per quest with the first spawn
+uint32 WriteWorks(QuestIndex const& quests, std::string const& path)
+{
+    std::ofstream file(path, std::ios::trunc);
+    uint32 lines = 0;
+    auto const write = [&file, &lines](QuestRecord const& quest, std::string_view side, std::string const& at,
+                                       std::string_view work, std::string_view refusal, uint32 entry, auto const* place)
+    {
+        file << quest.id << '\t' << side << '\t' << at << '\t' << work << '\t' << refusal << '\t' << entry << '\t';
+        if (place)
+            file << place->mapId << '\t' << place->x << '\t' << place->y << '\t' << place->z << '\n';
+        else
+            file << "-\t-\t-\t-\n";
+        ++lines;
+    };
+    for (QuestRecord const& quest : quests.quests)
+    {
+        for (auto const& [name, list] : {std::pair{"giver", &quest.givers}, std::pair{"ender", &quest.enders}})
+            if (!list->empty())
+            {
+                QuestPlace const& place = quests.places[list->front()];
+                write(quest, "-", name, place.isObject ? "object" : "creature", "-", place.entry, &place);
+            }
+        for (std::uint8_t side = 0; side < SIDES; ++side)
+            for (uint32 i = 0; OfSide(quest, side) && i < QuestExec::ObjectiveCount(quest); ++i)
+            {
+                QuestObjective const& objective = QuestExec::ObjectiveAt(quest, i);
+                QuestExec::Work const work = QuestExec::WorkOf(objective, side);
+                if (work == QuestExec::Work::Count)
+                    continue;
+                AreaPoint const* largest = nullptr;
+                for (AreaPoint const& area : objective.areas)
+                    if (!(area.notTeams & (1u << side)) && (!largest || area.points > largest->points))
+                        largest = &area;
+                uint32 const entry = objective.talk.creature         ? objective.talk.creature
+                                     : objective.act.entries.empty() ? objective.target
+                                                                     : objective.act.entries.front();
+                write(quest, SIDE_NAMES[side], std::to_string(i), QuestExec::CapabilityOf(work).name,
+                      QuestExec::Refuses(objective, work) ? RefusedWord(work) : "-", entry, largest);
+            }
+    }
+    return lines;
+}
+}  // namespace
+
 // WT36a: `planner capability`: the census of what the feed offers (CensusOf): per side its quests, the offered ones by
 // the works they hold and per level band; then the invariant and <LogsDir>/questcapability.txt, one line per quest and
 // side not offered: quest, min level, side, first refused work, objective index
@@ -328,6 +377,8 @@ bool HandleCapabilityCommand(ChatHandler* handler, char const* /*args*/)
             }
     handler->PSendSysMessage("CAPABILITY offered and unsupported: {}; {} quests by side not offered, list {}",
                              c.offeredUnsupported, lines, path);
+    std::string const works = dir + "questworks.txt";
+    handler->PSendSysMessage("CAPABILITY {} works, list {}", WriteWorks(*quests, works), works);
     return true;
 }
 

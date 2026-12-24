@@ -48,6 +48,7 @@
 #include "QuestGroupConfig.h"
 #include "QuestGroupRules.h"
 #include "QuestTakeRules.h"
+#include "ReachRule.h"
 #include "Steering.h"
 #include "TestConstraints.h"
 #include "ThreatManager.h"
@@ -71,11 +72,11 @@ void Trace(Player* bot, std::string_view choice, std::string_view reason, float 
         botAI->ChainOn();
 }
 
-// Groups-guilds WS18e (WS.50): a mate present by the members' views, as the party wait counts them (PartyStepAt): on
-// the bot's map, in the world, alive and not in an interlude
+// Groups-guilds WS18e (WS.50): a mate present by the members' views, within the bot's reach (ReachRule::
+// InReach; its callers look at mates near the bot or the spot), alive and not in an interlude
 bool Present(Player* bot, Player* member)
 {
-    return member && member != bot && member->IsInWorld() && member->GetMap() == bot->GetMap() && member->IsAlive() &&
+    return member && member != bot && ReachRule::InReach(bot, member) && member->IsAlive() &&
            !QuestGroupBoard::InInterlude(member);
 }
 
@@ -223,17 +224,27 @@ void NoteSpot(Player* bot, uint32 node, SpotHow how, float x, float y, uint32 qu
 // (round 10): a ready party takes, a member not with one walks to the spot (`there` false) or waits there, and says
 // so once a wait (`quest_exec wait_party`, reason `wait` when its clock starts, `away` when the wait lasted WaitSeconds
 // and the board marked the missing away; value the members missing, alternatives those with it, the node and the
-// spot's x, y). The member's map thread: the group's members on its map are read there
+// spot's x, y). The member's map thread: the group's members within its reach are read there; one beyond it on the map
+// is missing unless the board has it away (QuestGroupRules::PartyMateOf)
 // WS20e2: the order's first take there says why (`quest_exec party_take`, QuestGroupRules::PartyTakeOf: reason
 // `unnamed`, `alone` or `ready`; value the members with it, itself included; alternatives the node and the spot's x, y)
 Planner::QuestGroupRules::PartyStep PartyStepAt(Player* bot, Planner::QuestOrderRun& run, float spotX, float spotY,
                                                 bool waiting, bool there, bool spotBusy, uint32 questId)
 {
+    using Planner::QuestGroupRules::PartyMate;
     using Planner::QuestGroupRules::PartyStep;
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
     Group* const group = bot->GetGroup();
     if (!botAI || !group)
         return PartyStep::Take;
+    auto const mateOf = [bot](Player* member)
+    {
+        bool const onMap = member->IsInWorld() && member->FindMap() == bot->FindMap();
+        bool const inReach = ReachRule::InReach(bot, member);
+        bool const away = inReach ? !member->IsAlive() || QuestGroupBoard::InInterlude(member)
+                                  : onMap && QuestGroupBoard::Instance().IsAway(member->GetGUID().GetRawValue());
+        return Planner::QuestGroupRules::PartyMateOf(onMap, inReach, away);
+    };
     float const help = AwarenessRules::STRENGTH.helpYards;
     std::vector<Planner::EliteQuest::Fighter> atSpot;
     std::vector<uint64> missing;
@@ -241,11 +252,14 @@ Planner::QuestGroupRules::PartyStep PartyStepAt(Player* bot, Planner::QuestOrder
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (!member || (member != bot && (!member->IsInWorld() || member->GetMap() != bot->GetMap() ||
-                                          !member->IsAlive() || QuestGroupBoard::InInterlude(member))))
+        if (!member)
+            continue;
+        PartyMate const mate = member == bot ? PartyMate::Read : mateOf(member);
+        if (mate == PartyMate::Out)
             continue;  // on another map, dead or in an interlude: away by the members' views, not missing here
-        if (member != bot && !Planner::QuestGroupRules::WithParty(member->GetExactDist2d(bot),
-                                                                  member->GetExactDist2d(spotX, spotY), spotBusy, help))
+        if (member != bot && (mate == PartyMate::Missing ||
+                              !Planner::QuestGroupRules::WithParty(
+                                  member->GetExactDist2d(bot), member->GetExactDist2d(spotX, spotY), spotBusy, help)))
         {
             missing.push_back(member->GetGUID().GetRawValue());
             continue;
@@ -503,8 +517,10 @@ bool NewRpgDoQuestAction::StepToSpot(NewRpgInfo::DoQuest& data)
 Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, Creature* creature)
 {
     // Questing-2 QS28: nor is a critter nobody fights, which cannot fight back (awareness's picture leaves it out, so
-    // its answer would be unknown and the critter of a quest never held)
-    if (bot->IsFriendlyTo(creature) || (creature->IsCritter() && !creature->IsInCombat()))
+    // its answer would be unknown and the critter of a quest never held). The same for a trigger and an unattackable
+    // unit, which a quest's item, spell or talk is meant for
+    if (bot->IsFriendlyTo(creature) || (creature->IsCritter() && !creature->IsInCombat()) || creature->IsTrigger() ||
+        creature->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE) || creature->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE_2))
         return Planner::TargetJudgement::Unasked;
     uint64 const guid = creature->GetGUID().GetRawValue();
     AwarenessRules::TargetAnswer const answer = Awareness::JudgeTarget(botAI, guid);

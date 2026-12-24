@@ -8,6 +8,7 @@
 #define PLAYERBOTS_PLANNERBOTSTATE_H
 
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -78,6 +79,12 @@ struct BotState
     uint32 offerGeneration{0};
     uint64 offerSignature{0};
     std::vector<std::pair<uint32, uint32>> offersAnswered;
+    // The guild's meeting (guilds WGU3b): when it was last looked at, the start of the one it is time to decide on
+    // (MeetingDue; 0 none), and the start and word of the last `attend` row (NoteAttendance)
+    uint32 meetingLookMs{0};
+    uint32 meetingDue{0};
+    uint32 attendStart{0};
+    std::string attendWord;
     uint32 lastSnapshotMs{0};  // 0 = none yet
     uint32 jobVersion{0};      // the state version the job that is out was asked at
     bool snapshotDue{true};    // the situation changed or a goal ended since the last snapshot

@@ -26,6 +26,7 @@
 #include "AuctionHouseMgr.h"
 #include "Awareness.h"
 #include "AwarenessRedirect.h"
+#include "AwarenessStore.h"
 #include "AwarenessWalk.h"
 #include "BankMailService.h"
 #include "Battleground.h"
@@ -76,6 +77,7 @@
 #include "GroupClaimsBot.h"
 #include "GroupIntentsBot.h"
 #include "GroupPurposeMgr.h"
+#include "GuildBankVisit.h"
 #include "GuildMgr.h"
 #include "HeldTrip.h"
 #include "HiddenMemory.h"
@@ -103,7 +105,6 @@
 #include "NewRpgDoJoin.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgStatusEnd.h"
-#include "NewRpgStrategy.h"
 #include "ObjectAccessor.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
@@ -146,7 +147,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StallLog.h"
-#include "Steering.h"
+#include "SteeringStore.h"
 #include "SurvivalWatch.h"
 #include "TacticHooks.h"
 #include "TestCaster.h"
@@ -174,7 +175,6 @@
 namespace
 {
 constexpr uint32 SPELL_TITAN_GRIP = 49152;
-constexpr uint32 SPELL_DK_FROST_PRESENCE = 48263;
 constexpr uint32 SPELL_GRAVITY_LAPSE_TK = 39432;
 constexpr uint32 SPELL_GRAVITY_LAPSE_MGT = 44226;
 constexpr uint32 VEHICLE_FLAG_FIXED_POSITION = 0x00200000;
@@ -1542,13 +1542,6 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const& text, Player& fr
     PlayerbotSecurityLevel const requiredLevel =
         allowedCommand ? PLAYERBOT_SECURITY_DENY_ALL : PLAYERBOT_SECURITY_ALLOW_ALL;
 
-    if (type == CHAT_MSG_RAID_WARNING && filtered.find(bot->GetName()) != std::string::npos &&
-        filtered.find("award") == std::string::npos)
-    {
-        chatCommands.push_back(ChatCommandHolder("warning", fromPlayer.GetGUID(), requiredLevel, type));
-        return;
-    }
-
     if ((filtered.size() > 2 && filtered.substr(0, 2) == "d ") ||
         (filtered.size() > 3 && filtered.substr(0, 3) == "do "))
     {
@@ -1910,13 +1903,6 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fro
     PlayerbotSecurityLevel const requiredLevel =
         allowedCommand ? PLAYERBOT_SECURITY_INVITE : PLAYERBOT_SECURITY_ALLOW_ALL;
 
-    if (type == CHAT_MSG_RAID_WARNING && filtered.find(bot->GetName()) != std::string::npos &&
-        filtered.find("award") == std::string::npos)
-    {
-        chatCommands.push_back(ChatCommandHolder("warning", fromPlayer->GetGUID(), requiredLevel, type));
-        return;
-    }
-
     if ((filtered.size() > 2 && filtered.substr(0, 2) == "d ") ||
         (filtered.size() > 3 && filtered.substr(0, 3) == "do "))
     {
@@ -1926,6 +1912,13 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fro
     else if (type != CHAT_MSG_WHISPER && filtered.size() > 6 && filtered.substr(0, 6) == "queue ")
     {
         std::string const remaining = filtered.substr(filtered.find(" ") + 1);
+        // "debug" answers the sender only (above); DebugAction's own words parse numbers without a check
+        if (remaining.substr(0, 6) == "debug ")
+        {
+            HandleCommand(type, sPlayerbotAIConfig.CommandPrefix + remaining, fromPlayer);
+            return;
+        }
+
         uint32 index = 1;
 
         if (Group* group = bot->GetGroup())
@@ -2164,6 +2157,10 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
                 visit.bidError = error;
             return;
         }
+        case SMSG_GUILD_BANK_LIST:
+        case MSG_GUILD_PERMISSIONS:
+            BankMail::NoteGuildBankAnswer(this, packet);  // guilds WGU2b
+            return;
         case SMSG_ITEM_PUSH_RESULT:
             NoteItemPush(this, packet);  // PW18: a wearable push noted for the upgrade check; the trigger reads it too
             [[fallthrough]];
@@ -2594,7 +2591,7 @@ void PlayerbotAI::SelectiveResetStrategies(BotState type)
     if (!e)
         return;
 
-    e->removeAllStrategies();
+    e->removeAllStrategies(false);
 
     if (type == BOT_STATE_COMBAT)
         AiFactory::AddDefaultCombatStrategies(bot, this, e);
@@ -2895,7 +2892,7 @@ Strategy* PlayerbotAI::GetStrategy(std::string const name, BotState type)
 void PlayerbotAI::ResetStrategies(bool /*load*/)
 {
     for (uint8 i = 0; i < BOT_STATE_MAX; i++)
-        engines[i]->removeAllStrategies();
+        engines[i]->removeAllStrategies(false);
 
     AiFactory::AddDefaultCombatStrategies(bot, this, engines[BOT_STATE_COMBAT]);
     AiFactory::AddDefaultNonCombatStrategies(bot, this, engines[BOT_STATE_NON_COMBAT]);
@@ -2967,112 +2964,6 @@ bool PlayerbotAI::IsRangedDps(Player* player, bool bySpec)
     return IsRanged(player, bySpec) && IsDps(player, bySpec);
 }
 
-// If true, indexLivingOnly excludes dead group members from the index, meaning living members shift
-// up to fill the gap. Example: if assist heal 0 dies, then assist heal 1 becomes assist heal 0.
-// By default, it is false, meaning roles remain stable across deaths.
-bool PlayerbotAI::IsAssistHealOfIndex(Player* player, uint8 index, bool indexLivingOnly)
-{
-    if (!IsHeal(player))
-        return false;
-
-    if (indexLivingOnly && !player->IsAlive())
-        return false;
-
-    Group* group = player->GetGroup();
-    if (!group)
-        return false;
-
-    uint8 totalAssistants = 0;
-    uint8 assistantsBeforePlayer = 0;
-    uint8 nonAssistantsBeforePlayer = 0;
-    bool playerFound = false;
-
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-    {
-        Player* member = ref->GetSource();
-        if (!member || (indexLivingOnly && !member->IsAlive()) || !IsHeal(member))
-            continue;
-
-        bool isAssistant = group->IsAssistant(member->GetGUID());
-
-        if (isAssistant)
-            totalAssistants++;
-
-        if (member == player)
-            playerFound = true;
-        else if (!playerFound)
-        {
-            if (isAssistant)
-                assistantsBeforePlayer++;
-            else
-                nonAssistantsBeforePlayer++;
-        }
-    }
-
-    if (!playerFound)
-        return false;
-
-    // If the player is an assistant, their index is just the number of assistants before them.
-    // If they are a non-assistant, their index is shifted by the total number of assistants.
-    uint8 playerIndex = group->IsAssistant(player->GetGUID())
-        ? assistantsBeforePlayer : (totalAssistants + nonAssistantsBeforePlayer);
-
-    return playerIndex == index;
-}
-
-// If true, indexLivingOnly excludes dead group members from the index, meaning living members shift
-// up to fill the gap. Example: if assist ranged dps 0 dies, then assist ranged dps 1 becomes assist
-// ranged dps 0. By default, it is false, meaning roles remain stable across deaths.
-bool PlayerbotAI::IsAssistRangedDpsOfIndex(Player* player, uint8 index, bool indexLivingOnly)
-{
-    if (!IsRangedDps(player))
-        return false;
-
-    if (indexLivingOnly && !player->IsAlive())
-        return false;
-
-    Group* group = player->GetGroup();
-    if (!group)
-        return false;
-
-    uint8 totalAssistants = 0;
-    uint8 assistantsBeforePlayer = 0;
-    uint8 nonAssistantsBeforePlayer = 0;
-    bool playerFound = false;
-
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-    {
-        Player* member = ref->GetSource();
-        if (!member || (indexLivingOnly && !member->IsAlive()) || !IsRangedDps(member))
-            continue;
-
-        bool isAssistant = group->IsAssistant(member->GetGUID());
-
-        if (isAssistant)
-            totalAssistants++;
-
-        if (member == player)
-            playerFound = true;
-        else if (!playerFound)
-        {
-            if (isAssistant)
-                assistantsBeforePlayer++;
-            else
-                nonAssistantsBeforePlayer++;
-        }
-    }
-
-    if (!playerFound)
-        return false;
-
-    // If the player is an assistant, their index is just the number of assistants before them.
-    // If they are a non-assistant, their index is shifted by the total number of assistants.
-    uint8 playerIndex = group->IsAssistant(player->GetGUID())
-        ? assistantsBeforePlayer : (totalAssistants + nonAssistantsBeforePlayer);
-
-    return playerIndex == index;
-}
-
 bool PlayerbotAI::HasAggro(Unit* unit)
 {
     if (!IsValidUnit(unit))
@@ -3090,510 +2981,6 @@ bool PlayerbotAI::HasAggro(Unit* unit)
 bool PlayerbotAI::IsMovementImpaired(Unit* unit)
 {
     return unit && (unit->HasAuraType(SPELL_AURA_MOD_ROOT) || unit->IsRooted() || unit->GetSpeedRate(MOVE_RUN) < 1.0f);
-}
-
-int32 PlayerbotAI::GetAssistTankIndex(Player* player)
-{
-    Group* group = player->GetGroup();
-    if (!group)
-    {
-        return -1;
-    }
-
-    int counter = 0;
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-    {
-        Player* member = ref->GetSource();
-        if (!member)
-        {
-            continue;
-        }
-
-        if (player == member)
-        {
-            return counter;
-        }
-
-        if (IsTank(member, true) && group->IsAssistant(member->GetGUID()))
-        {
-            counter++;
-        }
-    }
-
-    return 0;
-}
-
-int32 PlayerbotAI::GetGroupSlotIndex(Player* player)
-{
-    Group* group = bot->GetGroup();
-    if (!group)
-    {
-        return -1;
-    }
-    int counter = 0;
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-    {
-        Player* member = ref->GetSource();
-
-        if (!member)
-        {
-            continue;
-        }
-
-        if (player == member)
-        {
-            return counter;
-        }
-        counter++;
-    }
-    return 0;
-}
-
-int32 PlayerbotAI::GetRangedIndex(Player* player)
-{
-    if (!IsRanged(player))
-    {
-        return -1;
-    }
-    Group* group = bot->GetGroup();
-    if (!group)
-    {
-        return -1;
-    }
-    int counter = 0;
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-    {
-        Player* member = ref->GetSource();
-
-        if (!member)
-        {
-            continue;
-        }
-
-        if (player == member)
-        {
-            return counter;
-        }
-        if (IsRanged(member))
-        {
-            counter++;
-        }
-    }
-    return 0;
-}
-
-int32 PlayerbotAI::GetClassIndex(Player* player, uint8 cls)
-{
-    if (player->getClass() != cls)
-    {
-        return -1;
-    }
-    Group* group = bot->GetGroup();
-    if (!group)
-    {
-        return -1;
-    }
-    int counter = 0;
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-    {
-        Player* member = ref->GetSource();
-
-        if (!member)
-        {
-            continue;
-        }
-
-        if (player == member)
-        {
-            return counter;
-        }
-        if (member->getClass() == cls)
-        {
-            counter++;
-        }
-    }
-    return 0;
-}
-int32 PlayerbotAI::GetRangedDpsIndex(Player* player)
-{
-    if (!IsRangedDps(player))
-    {
-        return -1;
-    }
-    Group* group = bot->GetGroup();
-    if (!group)
-    {
-        return -1;
-    }
-    int counter = 0;
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-    {
-        Player* member = ref->GetSource();
-
-        if (!member)
-        {
-            continue;
-        }
-
-        if (player == member)
-        {
-            return counter;
-        }
-        if (IsRangedDps(member))
-        {
-            counter++;
-        }
-    }
-    return 0;
-}
-
-int32 PlayerbotAI::GetMeleeIndex(Player* player)
-{
-    if (IsRanged(player))
-    {
-        return -1;
-    }
-    Group* group = bot->GetGroup();
-    if (!group)
-    {
-        return -1;
-    }
-    int counter = 0;
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-    {
-        Player* member = ref->GetSource();
-
-        if (!member)
-        {
-            continue;
-        }
-
-        if (player == member)
-        {
-            return counter;
-        }
-        if (!IsRanged(member))
-        {
-            counter++;
-        }
-    }
-    return 0;
-}
-
-bool PlayerbotAI::IsTank(Player* player, bool bySpec)
-{
-    PlayerbotAI* botAi = GET_PLAYERBOT_AI(player);
-    if (!bySpec && botAi)
-        return botAi->ContainsStrategy(STRATEGY_TYPE_TANK);
-
-    int tab = AiFactory::GetPlayerSpecTab(player);
-    switch (player->getClass())
-    {
-        case CLASS_DEATH_KNIGHT:
-            if (tab == DEATH_KNIGHT_TAB_BLOOD || player->HasAura(SPELL_DK_FROST_PRESENCE))
-            {
-                return true;
-            }
-            break;
-        case CLASS_PALADIN:
-            if (tab == PALADIN_TAB_PROTECTION)
-            {
-                return true;
-            }
-            break;
-        case CLASS_WARRIOR:
-            if (tab == WARRIOR_TAB_PROTECTION)
-            {
-                return true;
-            }
-            break;
-        case CLASS_DRUID:
-            if (tab == DRUID_TAB_FERAL && (player->GetShapeshiftForm() == FORM_BEAR ||
-                                           player->GetShapeshiftForm() == FORM_DIREBEAR || !druid::PlaysCat(player)))
-            {
-                return true;
-            }
-            break;
-    }
-    return false;
-}
-
-bool PlayerbotAI::IsHeal(Player* player, bool bySpec)
-{
-    PlayerbotAI* botAi = GET_PLAYERBOT_AI(player);
-    if (!bySpec && botAi)
-        return botAi->ContainsStrategy(STRATEGY_TYPE_HEAL);
-
-    int tab = AiFactory::GetPlayerSpecTab(player);
-    switch (player->getClass())
-    {
-        case CLASS_PRIEST:
-            if (tab == PRIEST_TAB_DISCIPLINE || tab == PRIEST_TAB_HOLY)
-            {
-                return true;
-            }
-            break;
-        case CLASS_DRUID:
-            if (tab == DRUID_TAB_RESTORATION)
-            {
-                return true;
-            }
-            break;
-        case CLASS_SHAMAN:
-            if (tab == SHAMAN_TAB_RESTORATION)
-            {
-                return true;
-            }
-            break;
-        case CLASS_PALADIN:
-            if (tab == PALADIN_TAB_HOLY)
-            {
-                return true;
-            }
-            break;
-    }
-    return false;
-}
-
-bool PlayerbotAI::IsDps(Player* player, bool bySpec)
-{
-    PlayerbotAI* botAi = GET_PLAYERBOT_AI(player);
-    if (!bySpec && botAi)
-        return botAi->ContainsStrategy(STRATEGY_TYPE_DPS);
-
-    int tab = AiFactory::GetPlayerSpecTab(player);
-    switch (player->getClass())
-    {
-        case CLASS_MAGE:
-        case CLASS_WARLOCK:
-        case CLASS_HUNTER:
-        case CLASS_ROGUE:
-            return true;
-        case CLASS_PRIEST:
-            if (tab == PRIEST_TAB_SHADOW)
-            {
-                return true;
-            }
-            break;
-        case CLASS_DRUID:
-            if (tab == DRUID_TAB_BALANCE)
-            {
-                return true;
-            }
-            if (tab == DRUID_TAB_FERAL && !IsTank(player, bySpec))
-            {
-                return true;
-            }
-            break;
-        case CLASS_SHAMAN:
-            if (tab != SHAMAN_TAB_RESTORATION)
-            {
-                return true;
-            }
-            break;
-        case CLASS_PALADIN:
-            if (tab == PALADIN_TAB_RETRIBUTION)
-            {
-                return true;
-            }
-            break;
-        case CLASS_DEATH_KNIGHT:
-            if (tab != DEATH_KNIGHT_TAB_BLOOD)
-            {
-                return true;
-            }
-            break;
-        case CLASS_WARRIOR:
-            if (tab != WARRIOR_TAB_PROTECTION)
-            {
-                return true;
-            }
-            break;
-    }
-    return false;
-}
-
-ObjectGuid PlayerbotAI::GetMainTankGuid(Group* group)
-{
-    if (!group)
-        return ObjectGuid::Empty;
-
-    Group::MemberSlotList const& slots = group->GetMemberSlots();
-    for (Group::member_citerator itr = slots.begin(); itr != slots.end(); ++itr)
-    {
-        if (itr->flags & MEMBER_FLAG_MAINTANK)
-            return itr->guid;
-    }
-
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-    {
-        Player* member = ref->GetSource();
-        if (member && IsTank(member) && member->IsAlive())
-            return member->GetGUID();
-    }
-
-    return ObjectGuid::Empty;
-}
-
-bool PlayerbotAI::IsMainTank(Player* player)
-{
-    Group* group = player->GetGroup();
-    if (!group)
-        return IsTank(player);
-
-    ObjectGuid const mainTankGuid = GetMainTankGuid(group);
-    return !mainTankGuid.IsEmpty() && player->GetGUID() == mainTankGuid;
-}
-
-bool PlayerbotAI::IsExplicitMainTank(Player* player)
-{
-    Group* group = player->GetGroup();
-    if (!group)
-        return false;
-
-    for (Group::member_citerator itr = group->GetMemberSlots().begin(); itr != group->GetMemberSlots().end(); ++itr)
-    {
-        if (itr->flags & MEMBER_FLAG_MAINTANK)
-            return player->GetGUID() == itr->guid;
-    }
-    return false;
-}
-
-bool PlayerbotAI::IsBotMainTank(Player* player)
-{
-    if (!player || !player->IsInWorld() || player->IsDuringRemoveFromWorld())
-        return false;
-
-    WorldSession* session = player->GetSession();
-    if (!session || !session->IsHeadless())
-        return false;
-
-    if (!IsTank(player))
-        return false;
-
-    if (IsMainTank(player))
-        return true;
-
-    Group* group = player->GetGroup();
-    if (!group)
-        return true;
-
-    int32 botAssistTankIndex = GetAssistTankIndex(player);
-    if (botAssistTankIndex == -1)
-        return false;
-
-    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
-    {
-        Player* member = gref->GetSource();
-        if (!member)
-            continue;
-
-        int32 memberAssistTankIndex = GetAssistTankIndex(member);
-        if (memberAssistTankIndex == -1)
-            continue;
-
-        if (memberAssistTankIndex == botAssistTankIndex && player == member)
-            return true;
-
-        if (memberAssistTankIndex < botAssistTankIndex && member->GetSession()->IsHeadless())
-            return false;
-    }
-
-    return false;
-}
-
-uint32 PlayerbotAI::GetGroupTankNum(Player* player)
-{
-    Group* group = player->GetGroup();
-    if (!group)
-        return 0;
-
-    uint32 result = 0;
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-    {
-        Player* member = ref->GetSource();
-
-        if (!member)
-            continue;
-
-        if (IsTank(member) && member->IsAlive())
-            result++;
-    }
-
-    return result;
-}
-
-bool PlayerbotAI::IsAssistTank(Player* player)
-{
-    if (!IsTank(player))
-        return false;
-
-    Group* group = player->GetGroup();
-    if (!group)
-        return false;
-
-    return player->GetGUID() != GetMainTankGuid(group);
-}
-
-// If true, indexLivingOnly excludes dead group members from the index, meaning living members shift
-// up to fill the gap. Example: if assist tank 0 dies, then assist tank 1 becomes assist tank 0.
-// By default, it is false, meaning roles remain stable across deaths.
-bool PlayerbotAI::IsAssistTankOfIndex(Player* player, uint8 index, bool indexLivingOnly)
-{
-    if (!IsTank(player))
-        return false;
-
-    Group* group = player->GetGroup();
-    if (!group)
-        return false;
-
-    ObjectGuid const mainTankGuid = GetMainTankGuid(group);
-
-    if (player->GetGUID() == mainTankGuid)
-        return false;
-
-    if (indexLivingOnly && !player->IsAlive())
-        return false;
-
-    uint8 totalAssistants = 0;
-    uint8 assistantsBeforePlayer = 0;
-    uint8 nonAssistantsBeforePlayer = 0;
-    bool playerFound = false;
-
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-    {
-        Player* member = ref->GetSource();
-        if (!member || (indexLivingOnly && !member->IsAlive()) || !IsTank(member) ||
-            member->GetGUID() == mainTankGuid)
-        {
-            continue;
-        }
-
-        bool isAssistant = group->IsAssistant(member->GetGUID());
-
-        if (isAssistant)
-            totalAssistants++;
-
-        if (member == player)
-            playerFound = true;
-        else if (!playerFound)
-        {
-            if (isAssistant)
-                assistantsBeforePlayer++;
-            else
-                nonAssistantsBeforePlayer++;
-        }
-    }
-
-    if (!playerFound)
-        return false;
-
-    // If the player is an assistant, their index is just the number of assistants before them.
-    // If they are a non-assistant, their index is shifted by the total number of assistants.
-    uint8 playerIndex = group->IsAssistant(player->GetGUID())
-        ? assistantsBeforePlayer : (totalAssistants + nonAssistantsBeforePlayer);
-
-    return playerIndex == index;
 }
 
 namespace acore
@@ -5445,7 +4832,7 @@ std::vector<Player*> ReachRule::MembersInReach(Player* bot)
 
 uint32 PlayerbotAI::GetFixedBotNumber(uint32 maxNum)
 {
-    // Length of one grouper/guilder type time slot; the retired DurationSeconds key default
+    // Length of one grouper type time slot; the retired DurationSeconds key default
     constexpr uint32 GroupTypeSlotSeconds = 30;
 
     if (maxNum == 0)
@@ -5501,28 +4888,6 @@ GrouperType PlayerbotAI::GetGrouperType()
         return GrouperType::LEADER_4;
 
     return GrouperType::LEADER_5;
-}
-
-GuilderType PlayerbotAI::GetGuilderType()
-{
-    uint32 grouperNumber = GetFixedBotNumber(100);
-
-    if (grouperNumber < 20 && !HasGameClientMaster())
-        return GuilderType::SOLO;
-
-    if (grouperNumber < 30)
-        return GuilderType::TINY;
-
-    if (grouperNumber < 40)
-        return GuilderType::SMALL;
-
-    if (grouperNumber < 60)
-        return GuilderType::MEDIUM;
-
-    if (grouperNumber < 80)
-        return GuilderType::LARGE;
-
-    return GuilderType::VERY_LARGE;
 }
 
 bool PlayerbotAI::HasPlayerNearby(WorldPosition* pos, float range)
@@ -6085,9 +5450,6 @@ std::string const PlayerbotAI::HandleRemoteCommand(std::string const command)
                 case NeedMoneyFor::gear:
                     out << "gear";
                     break;
-                case NeedMoneyFor::guild:
-                    out << "guild";
-                    break;
                 default:
                     break;
             }
@@ -6629,10 +5991,7 @@ int32 PlayerbotAI::GetNearGroupMemberCount(float dis)
             if (member == bot)  // calculated
                 continue;
 
-            if (!member || !member->IsInWorld())
-                continue;
-
-            if (member->GetMapId() != bot->GetMapId())
+            if (!ReachRule::InReach(bot, member))
                 continue;
 
             if (member->GetExactDist(bot) > dis)

@@ -182,25 +182,13 @@ Playerbots.AllowAccountBots = 1
 # Allow/deny inviting altbots in the player's guild
 Playerbots.AllowGuildBots = 1
 
+# How often a bot guild meets: seconds of running server time from the end of a raiding guild's meeting to the start of
+# its next one. The other guilds wait three times as long
+# Default: 36000 (10 hours)
+Playerbots.Guilds.EventGapSeconds = 36000
+
 # Allow linking accounts for shared altbot control
 Playerbots.AllowTrustedAccountBots = 1
-
-# Randombots will create guilds with nearby randombots
-# Note: currently, randombots will not invite more bots after a guild is created,
-# meaning randombot guilds will have only the 10 initial randombots needed to sign the charter
-# Default: 0 (disabled)
-Playerbots.RandomBotGuildNearby = 0
-
-# Number of guilds created by randombots
-Playerbots.RandomBotGuildCount = 20
-
-# Maximum number of members in randombot guilds (minimum is hardcoded to 10)
-Playerbots.RandomBotGuildSizeMax = 15
-
-# Delete all randombot (and any addclass bot) guilds on startup. While enabled,
-# no new randombot guilds are created or joined. Set back to 0 and restart the
-# server to resume normal random bot guild assignment.
-Playerbots.DeleteRandomBotGuilds = 0
 
 # Randombots will invite players to groups/raids/guilds
 Playerbots.RandomBotInvitePlayer = 0
@@ -928,10 +916,10 @@ Playerbots.Population.Rotation.MinSessionMinutes = 30
 # real player knows, so new level-1 bots can take their place: from the max-level range above
 # Retire.TestTarget (0: nothing is retired). A bot is kept
 # when a real player has met it (any acquaintance score), it is in a guild with a real player's
-# character, on a real player's friend list, in any arena team or group, leads a guild, is named in
-# a ladder roster, is away on an arena server, is online, sits on a lab-bots clone account, or
-# another bot's written past tells of it (their circle: ".playerbots circle"). A range never falls
-# below its target. Only
+# character, on a real player's friend list, in any arena team or group, leads a guild, is a member
+# of a raiding bot guild, is named in a ladder roster, is away on an arena server, is online, sits on
+# a lab-bots clone account, or another bot's written past tells of it (their circle:
+# ".playerbots circle"). A range never falls below its target. Only
 # random bot characters are deleted (completely: also their playerbots and mod-ollama-chat rows),
 # never another character; the account stays, and a new bot of the same class (level 1; a death
 # knight at its start level) is created on it right after, so the character count stays constant.
@@ -971,8 +959,9 @@ Playerbots.Population.Retire.TestTarget = 0
 # without a burst. Re-read on ".reload config"; a changed rate gives no burst either.
 # At the ceiling it goes on at Stream.PerHour (never the opening's pace) by deleting a character for each new one:
 # an offline random bot at the level cap that no real player has met (no acquaintance, guild with a real player,
-# friend list, arena team, group, guild leadership or ladder roster), of the race and class furthest above its
-# share; it waits at the ceiling while there is none. While it is on, the bots at the level cap go offline first.
+# friend list, arena team, group, guild leadership, raiding bot guild or ladder roster), of the race and class
+# furthest above its share; it waits at the ceiling while there is none. While it is on, the bots at the level cap
+# go offline first.
 
 # Playerbots.Population.Stream.PerHour
 # Description: New level-1 bots per running hour. 0 = off (the opening too).
@@ -1052,9 +1041,8 @@ Playerbots.LevelBrackets.CheckFlaggedFrequency = 15
 Playerbots.LevelBrackets.FlaggedProcessLimit = 5
 
 # When enabled, bots in a guild led by a real (non-bot) player are excluded from bot bracket
-# calculations and will not be level changed or flagged. Backed by the shared PlayerbotGuildMgr
-# guild cache (validated at startup and refreshed hourly), which also covers offline players; a
-# guild counts as real when its leader is not a random-bot account.
+# calculations and will not be level changed or flagged. Answered from the guild's leader, offline
+# or not: a guild counts as real when its leader is not a random-bot account.
 # Default: 1 (enabled)
 Playerbots.LevelBrackets.IgnoreGuildBotsWithRealPlayers = 1
 
@@ -1304,10 +1292,8 @@ Playerbots.ResetBotLevel.MinTimePlayed = 86400
 Playerbots.ResetBotLevel.PlayedTimeCheckFrequency = 864
 
 # When enabled, bots in a guild led by a real (non-bot) player are excluded from level reset
-# processing. Backed by the same shared PlayerbotGuildMgr guild cache used by
-# Playerbots.LevelBrackets.IgnoreGuildBotsWithRealPlayers (validated at startup and refreshed
-# hourly), which also covers offline players; a guild counts as real when its leader is not a
-# random-bot account.
+# processing. Answered from the guild's leader, offline or not: a guild counts as real when its
+# leader is not a random-bot account.
 # Default: 0 (disabled)
 Playerbots.ResetBotLevel.IgnoreGuildBotsWithRealPlayers = 0
 

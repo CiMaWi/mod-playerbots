@@ -189,6 +189,15 @@ enum class StableStep : uint8
 
 StableStep StableAtMaster(PlayerbotAI* botAI, Creature* master, NewRpgInfo::ErrandStop& stop, uint32& stored);
 
+// The guild master (NewRpgGuildMaster.cpp, guilds WGU1c). The copper the bot's needs keep: every map thread caller's
+// reserve for a guild's prices; nothing is spendable while the needs are unknown
+uint64 CopperKept(PlayerbotAI* botAI);
+// Map thread: whether the bot has something to do at a guild master that it can pay above `kept`, as the errand rules
+// take it (ErrandSnapshot::MasterTask)
+uint8 PayableMasterTask(Player* bot, uint64 kept);
+// The visit's part: queues what the guild book does for the bot there (world thread) and waits for it; true once over
+bool ActAtGuildMaster(PlayerbotAI* botAI, Creature* master, NewRpgInfo::ErrandStop& stop);
+
 // Lots of one vendor row through the core's purchase, judged by the item count; returns the lots bought
 // (NewRpgVendor.cpp; also the group's provisions, NQ27)
 uint32 BuyLots(Player* bot, Creature* vendor, uint32 slot, uint32 item, uint32 lots);

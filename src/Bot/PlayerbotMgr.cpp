@@ -364,7 +364,8 @@ void PlayerbotHolder::UpdateSessions()
 namespace
 {
 // The cause of what a queued packet's handler moves, for the money and item rows (the drain runs inside no action's
-// scope): the auction handlers' and an auction house mail's are the auction's (auction WA3b), other mail's the mail's
+// scope): the auction handlers' and an auction house mail's are the auction's (auction WA3b), other mail's and a sent
+// mail's the mail's; a guild tab's gold is taken out of the guild bank and paid for the tab (guilds WGU2c)
 char const* QueuedPacketSource(WorldSession* session, WorldPacket const& packet)
 {
     switch (packet.GetOpcode())
@@ -373,6 +374,8 @@ char const* QueuedPacketSource(WorldSession* session, WorldPacket const& packet)
         case CMSG_AUCTION_PLACE_BID:
         case CMSG_AUCTION_REMOVE_ITEM:
             return "auction";
+        case CMSG_SEND_MAIL:
+            return "mail";
         case CMSG_MAIL_TAKE_MONEY:
         case CMSG_MAIL_TAKE_ITEM:
         {
@@ -383,6 +386,11 @@ char const* QueuedPacketSource(WorldSession* session, WorldPacket const& packet)
                                    : nullptr;
             return mail && mail->messageType == MAIL_AUCTION ? "auction" : "mail";
         }
+        case CMSG_GUILD_BANK_DEPOSIT_MONEY:
+        case CMSG_GUILD_BANK_WITHDRAW_MONEY:
+            return "guild_bank";
+        case CMSG_GUILD_BANK_BUY_TAB:
+            return "guild_tab";
         default:
             return nullptr;
     }

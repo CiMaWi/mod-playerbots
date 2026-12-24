@@ -342,6 +342,7 @@ std::string AssemblyMgr::Want(Player* asker, WantOrder const& order, int64* refu
     request.target = order.target;  // before Begin: the memory of failed requests is by kind and target
     request.worth = order.worth;
     request.workMinutes = order.workMinutes;
+    request.only = order.only;
     request.deadline = now + (order.seconds ? order.seconds : sPlayerbotAIConfig.Assembly.DeadlineSeconds);
     if (!ParseNeeds(order.needs, request))
         return refuse(REFUSED_INVALID, "unreadable needs");

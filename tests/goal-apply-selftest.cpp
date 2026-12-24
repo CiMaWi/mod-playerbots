@@ -467,7 +467,7 @@ void RouteRules()
                 }
         std::sort(orderKeys.begin(), orderKeys.end());
         meet += std::adjacent_find(orderKeys.begin(), orderKeys.end()) != orderKeys.end();
-        for (std::uint32_t executor = 0; executor <= static_cast<std::uint32_t>(Executor::Objective); ++executor)
+        for (std::uint32_t executor = 0; executor <= static_cast<std::uint32_t>(Executor::Meet); ++executor)
             for (std::uint32_t kind = 0; kind < static_cast<std::uint32_t>(Goals::GoalKind::Count); ++kind)
                 for (std::uint32_t type = 0; type < static_cast<std::uint32_t>(Goals::TargetType::Count); ++type)
                     for (std::uint32_t const target : {0u, 1u, 0xFFFFFFFFu})
@@ -2335,6 +2335,18 @@ void OrderToItsEnd()
           "order: an offer's Join ranked first replaces the running order; with its target in hand it waits for the "
           "order's end; ranked behind a due errand it is not taken (mutant: the Join always waits)");
 
+    // Guilds WGU3b: the guild's meeting does the same
+    Goals::Ranked meeting = offered;
+    meeting.options.front().kind = Goals::GoalKind::GuildMeet;
+    BotGoals leaves;
+    Goals::Replan const sets = joined(meeting, false, leaves);
+    BotGoals fights;
+    Goals::Replan const inFight = joined(meeting, true, fights);
+    Check(sets.verdict == Goals::ReplanVerdict::Switch && sets.chosen &&
+              sets.chosen->kind == Goals::GoalKind::GuildMeet && OrderReplaced(leaves) &&
+              inFight.verdict == Goals::ReplanVerdict::Stay && inFight.deferred && !OrderReplaced(fights),
+          "order: the guild's meeting replaces the running order too, and waits while its target is in hand");
+
     BotGoals goes = walking(a);
     bool const goesOn = !OrderReplaced(goes) && IsRouteOrder(goes, a);
     BotGoals broken = walking(a);
@@ -2491,7 +2503,7 @@ void GrindRules()
     for (Goals::GoalKind const kind :
          {Goals::GoalKind::MoveZone, Goals::GoalKind::Errand, Goals::GoalKind::BuyBag, Goals::GoalKind::SickWait,
           Goals::GoalKind::Gather, Goals::GoalKind::Hearth, Goals::GoalKind::TravelElsewhere, Goals::GoalKind::Fish,
-          Goals::GoalKind::Join, Goals::GoalKind::Dungeon, Goals::GoalKind::Objective})
+          Goals::GoalKind::Join, Goals::GoalKind::Dungeon, Goals::GoalKind::Objective, Goals::GoalKind::GuildMeet})
         others.push_back(GoalOf(kind, 7, Source::Planner));
 
     bool chosen = GrindChosen(grind) && GrindChosen(bridgeGrind) && GrindChosen(moneySpot);
@@ -3240,6 +3252,7 @@ void KindEnds()
         {GoalKind::EliteQuest, STATUS_DO_JOIN, false, true},      // the asker's wait: the join's deadline (WS3b)
         {GoalKind::Dungeon, STATUS_DO_JOIN, false, true},         // the asker's join deadline (WD5e-ii)
         {GoalKind::Objective, STATUS_OUTDOOR_PVP, false, true},   // the visit's stay (Objectives::Judge)
+        {GoalKind::GuildMeet, STATUS_DO_JOIN, false, true},       // the end of the wait (guilds WGU3b)
     }};
     std::string wrong;
     for (std::size_t index = 0; index < rows.size(); ++index)
@@ -3401,6 +3414,22 @@ void CompanyWish()
           "aboard or with the target in hand it keeps the target)");
     if (!differs.empty())
         std::printf("  yield differs: %s\n", differs.c_str());
+    bool meets = true;
+    for (bool const led : {false, true})
+        meets = meets && YieldAtPlan({STATUS_DO_JOIN, led, false, false, false}) == StatusYield::Keeps &&
+                YieldAtPlan({STATUS_DO_JOIN, led, false, false, false, true}) ==
+                    (led ? StatusYield::Breaks : StatusYield::Keeps);
+    Goals::Ranked meeting;
+    meeting.ok = true;
+    meeting.options.resize(2);
+    meeting.options[0].kind = Goals::GoalKind::GuildMeet;
+    meeting.options[1].kind = Goals::GoalKind::Errand;
+    Goals::Ranked behind = meeting;
+    std::swap(behind.options[0], behind.options[1]);
+    Check(Goals::AwaitedLeads(meeting, false) && !Goals::AwaitedLeads(meeting, true) &&
+              !Goals::AwaitedLeads(behind, false) && !Goals::AwaitedLeads({}, false),
+          "WGU3b: a leading meeting ends a trip and an errand's walk, not itself, and an errand before it goes on");
+    Check(meets, "WGU3b: the guild's meeting ends for a leading offer's Join and for nothing else, a join never");
 }
 
 // Groups-guilds WS17b (WS.48), invariant 4: a questing group's share replaces a running order at another node than its
@@ -6445,7 +6474,8 @@ int main()
             return RetryWaits(goals, GoalKind::Errand, NOW + 1);
         };
         bool ownMissed = true;
-        for (char const* reason : {Goals::TRAINING_REASON, Goals::RIDING_REASON, Goals::PET_REASON, Goals::RUNE_REASON})
+        for (char const* reason : {Goals::TRAINING_REASON, Goals::RIDING_REASON, Goals::PET_REASON, Goals::RUNE_REASON,
+                                   Goals::CHARTER_REASON})
             ownMissed = ownMissed && ownEnd(reason, false, Outcome::Finished) &&
                         !ownEnd(reason, true, Outcome::Finished) && !ownEnd(reason, false, Outcome::Interrupted);
         Check(ownMissed && !ownEnd("repair", false, Outcome::Finished),

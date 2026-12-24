@@ -139,14 +139,16 @@ std::string DescribeVisitCounters(VisitKind kind, uint32 started, VisitEndCounte
     }
     // The craft visit's own ends; its no spot is no station of the focus on the map, its no station the one found gone
     std::string const own =
-        kind != VisitKind::Craft
+        kind == VisitKind::GuildBank ? Acore::StringFormat(", no tab {}", count(VisitEnd::NoTab))
+        : kind != VisitKind::Craft
             ? std::string()
             : Acore::StringFormat(", no materials {}, no station {}, bags full {}", count(VisitEnd::NoMaterials),
                                   count(VisitEnd::NoStation), count(VisitEnd::BagsFull));
-    char const* const noSpot = kind == VisitKind::Mail      ? "no mailbox"
-                               : kind == VisitKind::Bank    ? "no banker"
-                               : kind == VisitKind::Auction ? "no auctioneer"
-                                                            : "no spot";
+    char const* const noSpot = kind == VisitKind::Mail        ? "no mailbox"
+                               : kind == VisitKind::Bank      ? "no banker"
+                               : kind == VisitKind::Auction   ? "no auctioneer"
+                               : kind == VisitKind::GuildBank ? "no guild bank"
+                                                              : "no spot";
     return Acore::StringFormat("started {}, done {}, timed out {}, {} {}, unreached {}{}, interrupted {} ({})", started,
                                count(VisitEnd::Done), count(VisitEnd::Timeout), noSpot, count(VisitEnd::NoSpot),
                                count(VisitEnd::Unreached), own, interrupted, each);
@@ -173,6 +175,10 @@ void WatchVisits(PlayerbotAI* botAI)
     in.reached = visit.kind != VisitKind::Auction || !auction.tried.empty() || auction.buying;
     if (std::optional<VisitEnd> const end = WatchVisit(in))
         EndVisit(botAI, *end);
+    // The items a master asked for are put in where the bot stands; such a bot need not run the strategy that steps the
+    // other visits
+    else if (visit.kind == VisitKind::GuildBank && visit.inPlace)
+        StepVisit(botAI);
 }
 
 void EndVisits(PlayerbotAI* botAI, VisitEnd end) { EndVisit(botAI, end); }

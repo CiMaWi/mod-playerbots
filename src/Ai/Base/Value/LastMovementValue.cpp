@@ -15,7 +15,6 @@ LastMovement::LastMovement(LastMovement& other)
       taxiMaster(other.taxiMaster),
       lastFollow(other.lastFollow),
       lastAreaTrigger(other.lastAreaTrigger),
-      lastFlee(other.lastFlee),
       lastMoveToX(other.lastMoveToX),
       lastMoveToY(other.lastMoveToY),
       lastMoveToZ(other.lastMoveToZ),
@@ -36,7 +35,6 @@ void LastMovement::clear()
     lastMoveToOri = 0;
     lastFollow = nullptr;
     lastAreaTrigger = 0;
-    lastFlee = 0;
     nextTeleport = 0;
     msTime = 0;
     lastdelayTime = 0;

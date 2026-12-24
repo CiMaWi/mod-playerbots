@@ -9,6 +9,7 @@
 #include <optional>
 
 #include "Awareness.h"
+#include "AwarenessStore.h"
 #include "BotEvents.h"
 #include "BotKind.h"
 #include "BotTravel.h"

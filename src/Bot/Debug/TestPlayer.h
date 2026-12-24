@@ -105,6 +105,10 @@ public:
     // Queues a 2v2 arena (rated: in a 2v2 team with the character, founded if missing) grouped with a character;
     // "leave" leaves the queue. The test player accepts every battleground invite
     static bool HandleArenaQueueCommand(ChatHandler* handler, char const* args);
+    // .playerbots testplayer charter [as=<test player>] <bot> guild|arena [check] (guilds WGU1c): the person's charter
+    // offered to a bot through the test player's session. The charter is put into the core's store without the vendor
+    // (a guild or a 2v2 one; the bot's answer is what is tested); "check" answers a FIXTURE check row: signed or not
+    static bool HandleCharterCommand(ChatHandler* handler, char const* args);
     // Opens a ready check as the leader of the test player's group, or of the named character's group (an empty
     // MSG_RAID_READY_CHECK through the leader's opcode handler)
     static bool HandleReadyCheckCommand(ChatHandler* handler, char const* args);
@@ -146,6 +150,7 @@ private:
         bool Trade(ChatHandler* handler, std::string const& botName);
         bool TradeOffer(ChatHandler* handler, uint32 copper);
         bool ArenaQueue(ChatHandler* handler, std::string const& partnerName, bool rated);
+        bool Charter(ChatHandler* handler, std::string const& botName, uint8 type, bool check);
         bool OpenReadyCheck(ChatHandler* handler, std::string const& target);
         void Update(uint32 diff);
         void Reset();

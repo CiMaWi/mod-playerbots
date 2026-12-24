@@ -58,23 +58,4 @@ protected:
     bool MultiCast = false;
 };
 
-class DisEnchantRandomItemAction : public CastCustomSpellAction
-{
-public:
-    DisEnchantRandomItemAction(PlayerbotAI* botAI) : CastCustomSpellAction(botAI, "disenchant random item") {}
-
-    bool isUseful() override;
-    bool Execute(Event event) override;
-};
-
-class EnchantRandomItemAction : public CastRandomSpellAction
-{
-public:
-    EnchantRandomItemAction(PlayerbotAI* botAI) : CastRandomSpellAction(botAI, "enchant random item") {}
-
-    bool isUseful() override;
-    bool AcceptSpell(SpellInfo const* spellInfo) override;
-    uint32 GetSpellPriority(SpellInfo const* spellInfo) override;
-};
-
 #endif

@@ -71,15 +71,16 @@ bool HandleCraftVisitCommand(ChatHandler* handler, char const* args)
     in >> name >> spellWord >> countWord;
     if (name.empty())
     {
-        handler->PSendSysMessage("CRAFT visits: {} (usage: playerbots craft visit <bot name> <spell> [<count>])",
+        handler->PSendSysMessage("CRAFT visits: {} (usage: playerbots craft visit <bot name> <spell>|order [<count>])",
                                  CraftVisitCounters());
         return true;
     }
-    std::optional<uint32> const spell = Acore::StringTo<uint32>(spellWord);
+    bool const owed = spellWord == "order";  // guilds WGU4c: a craft it owes a guildmate, as its craft stop picks it
+    std::optional<uint32> const spell = owed ? std::optional<uint32>(0) : Acore::StringTo<uint32>(spellWord);
     std::optional<uint32> const count = OptionalNumber(countWord);
-    if (!spell || !*spell || !count)
+    if (!spell || (!*spell && !owed) || !count)
     {
-        handler->SendErrorMessage("Usage: playerbots craft visit <bot name> <spell> [<count>]");
+        handler->SendErrorMessage("Usage: playerbots craft visit <bot name> <spell>|order [<count>]");
         return false;
     }
     PlayerbotAI* botAI = NamedBot(handler, name, "visit");
@@ -89,9 +90,28 @@ bool HandleCraftVisitCommand(ChatHandler* handler, char const* args)
 
     // World thread, between the map updates: the bot's bags, place and visit state are read and set at rest
     char const* refusal = StartRefusal(botAI);
-    std::optional<CraftOrder> order = refusal ? std::nullopt : RecipeOrder(bot, *spell, *count, refusal);
+    std::optional<CraftOrder> order;
+    if (!refusal && !owed)
+        order = RecipeOrder(bot, *spell, *count, refusal);
+    else if (!refusal)
+    {
+        std::vector<CraftOrder> const crafts = GuildOrderCrafts(botAI);
+        if (crafts.empty())
+            refusal = "no guild order whose materials are in the bags";
+        else
+            order = crafts.front();
+    }
     std::optional<StationSpot> spot;
-    if (order && order->focus)
+    if (order && owed)
+    {
+        // As the craft stop: a spawned station, a burning fire or the bot's own (guilds WGU4c)
+        if (!StationFor(bot, *order, VISIT_COMMAND_REACH_YARDS, spot))
+        {
+            refusal = "no station within reach";
+            order.reset();
+        }
+    }
+    else if (order && order->focus)
     {
         spot = FindStationSpot(bot, order->focus, refusal);
         // A test command (WB.12): the bot stands near a station; getting to a far one is the craft errand's job

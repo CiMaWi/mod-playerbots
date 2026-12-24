@@ -24,7 +24,6 @@
 #include "ControlStrategy.h"
 #include "DefensiveTacticStrategy.h"
 #include "DelayAction.h"
-#include "DestroyItemAction.h"
 #include "DispelStrategy.h"
 #include "DrinkTacticStrategy.h"
 #include "DropQuestAction.h"
@@ -39,7 +38,6 @@
 #include "GreetAction.h"
 #include "GroupProvisions.h"
 #include "GuildAcceptAction.h"
-#include "GuildCreateActions.h"
 #include "GuildManagementActions.h"
 #include "HoldOffAction.h"
 #include "InviteToGroupAction.h"
@@ -225,16 +223,7 @@ public:
         creators["free bg join"] = &ActionContext::free_bg_join;
         creators["use random recipe"] = &ActionContext::use_random_recipe;
         creators["use start quest item"] = &ActionContext::use_start_quest_item;
-        creators["smart destroy item"] = &ActionContext::smart_destroy_item;
-        creators["disenchant random item"] = &ActionContext::disenchant_random_item;
-        creators["enchant random item"] = &ActionContext::enchant_random_item;
         creators["reset instances"] = &ActionContext::reset_instances;
-        creators["buy petition"] = &ActionContext::buy_petition;
-        creators["offer petition"] = &ActionContext::offer_petition;
-        creators["offer petition nearby"] = &ActionContext::offer_petition_nearby;
-        creators["turn in petition"] = &ActionContext::turn_in_petition;
-        creators["buy tabard"] = &ActionContext::buy_tabard;
-        creators["guild manage nearby"] = &ActionContext::guild_manage_nearby;
         creators["clean quest log"] = &ActionContext::clean_quest_log;
         creators["move near water"] = &ActionContext::move_near_water;
         creators["go fishing"] = &ActionContext::go_fishing;
@@ -294,7 +283,6 @@ public:
         creators["rpg heal"] = &ActionContext::rpg_heal;
         creators["rpg home bind"] = &ActionContext::rpg_home_bind;
         creators["rpg queue bg"] = &ActionContext::rpg_queue_bg;
-        creators["rpg buy petition"] = &ActionContext::rpg_buy_petition;
         creators["rpg use"] = &ActionContext::rpg_use;
         creators["rpg spell"] = &ActionContext::rpg_spell;
         creators["rpg trade useful"] = &ActionContext::rpg_trade_useful;
@@ -471,16 +459,7 @@ private:
 
     static Action* use_random_recipe(PlayerbotAI* botAI) { return new UseRandomRecipe(botAI); }
     static Action* use_start_quest_item(PlayerbotAI* botAI) { return new UseStartQuestItem(botAI); }
-    static Action* smart_destroy_item(PlayerbotAI* botAI) { return new SmartDestroyItemAction(botAI); }
-    static Action* disenchant_random_item(PlayerbotAI* botAI) { return new DisEnchantRandomItemAction(botAI); }
-    static Action* enchant_random_item(PlayerbotAI* botAI) { return new EnchantRandomItemAction(botAI); }
     static Action* reset_instances(PlayerbotAI* botAI) { return new ResetInstancesAction(botAI); }
-    static Action* buy_petition(PlayerbotAI* botAI) { return new BuyPetitionAction(botAI); }
-    static Action* offer_petition(PlayerbotAI* botAI) { return new PetitionOfferAction(botAI); }
-    static Action* offer_petition_nearby(PlayerbotAI* botAI) { return new PetitionOfferNearbyAction(botAI); }
-    static Action* turn_in_petition(PlayerbotAI* botAI) { return new PetitionTurnInAction(botAI); }
-    static Action* buy_tabard(PlayerbotAI* botAI) { return new BuyTabardAction(botAI); }
-    static Action* guild_manage_nearby(PlayerbotAI* botAI) { return new GuildManageNearbyAction(botAI); }
     static Action* clean_quest_log(PlayerbotAI* botAI) { return new CleanQuestLogAction(botAI); }
     static Action* move_near_water(PlayerbotAI* botAI) { return new MoveNearWaterAction(botAI); }
     static Action* go_fishing(PlayerbotAI* botAI) { return new FishingAction(botAI);}
@@ -540,7 +519,6 @@ private:
     static Action* rpg_heal(PlayerbotAI* botAI) { return new RpgHealAction(botAI); }
     static Action* rpg_home_bind(PlayerbotAI* botAI) { return new RpgHomeBindAction(botAI); }
     static Action* rpg_queue_bg(PlayerbotAI* botAI) { return new RpgQueueBgAction(botAI); }
-    static Action* rpg_buy_petition(PlayerbotAI* botAI) { return new RpgBuyPetitionAction(botAI); }
     static Action* rpg_use(PlayerbotAI* botAI) { return new RpgUseAction(botAI); }
     static Action* rpg_spell(PlayerbotAI* botAI) { return new RpgSpellAction(botAI); }
     static Action* rpg_trade_useful(PlayerbotAI* botAI) { return new RpgTradeUsefulAction(botAI); }

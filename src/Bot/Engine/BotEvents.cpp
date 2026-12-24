@@ -23,6 +23,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellAuras.h"
@@ -93,7 +94,7 @@ void NotifyDispellers(Player const* player, Aura const* aura)
     for (GroupReference const* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (!member || member == player || !member->IsInMap(player))
+        if (!member || member == player || !ReachRule::InReach(player, member) || !member->IsInMap(player))
             continue;
 
         PlayerbotAI* const botAI = GET_PLAYERBOT_AI(member);

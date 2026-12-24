@@ -341,8 +341,8 @@ float TacticHoldMultiplier::GetValue(Action* action)
         for (GroupReference* ref = group->GetFirstMember(); ref && !partnerOn; ref = ref->next())
         {
             Player* const member = ref->GetSource();
-            partnerOn = member && member != bot && member->IsInMap(bot) && member->IsAlive() &&
-                        member->GetTarget() == candidateGuid;
+            partnerOn = member && member != bot && ReachRule::InReach(bot, member) && member->IsInMap(bot) &&
+                        member->IsAlive() && member->GetTarget() == candidateGuid;
         }
 
         if (partnerOn)

@@ -7,11 +7,9 @@
 #ifndef _PLAYERBOT_STEERINGRANKS_H
 #define _PLAYERBOT_STEERINGRANKS_H
 
-#include <cstddef>
 #include <cstdint>
 
 #include "SteeringRaw.h"
-#include "SteeringRules.h"
 
 // The steering layer's one rank table (INTERFACE.md §5). A plan that adds a source adds its rows here and says in its
 // notes why they sit where they sit; no rank is written as a number anywhere else.
@@ -67,8 +65,6 @@ enum class Rank : std::uint8_t
     Count
 };
 
-static_assert(static_cast<std::size_t>(Rank::Count) <= SteeringRules::RANKS_MAX, "the rule holds RANKS_MAX ranks");
-
 // The wake's mark (INTERFACE.md §9): an entry of this rank or a higher one that breaks wakes the bot's AI. The
 // keep-outs sit above it; a goal below it (a band, a place) is broken whenever the bot is on its way and wakes nothing
 constexpr Rank WAKE_RANK = Rank::DefaultKeepOut;
@@ -78,39 +74,6 @@ constexpr std::uint8_t SourceValue(Source source) { return static_cast<std::uint
 
 constexpr std::uint32_t SourceBit(Source source) { return 1u << SourceValue(source); }
 constexpr std::uint32_t FIGHT_SOURCES = SourceBit(Source::Fight) | SourceBit(Source::Shift) | SourceBit(Source::Stand);
-
-// Whether only the fight's own sources hold entries, Fight, Shift and Stand, or none does (FP3): then the bot's own
-// move, turn or stop goes through and the sources wait for it; beside any other source it is refused. A bot behind
-// cover (StandHide) refuses it too: that walk would lead it out into the cast
-inline bool OnlyFightSources(SteeringRules::List const& list)
-{
-    for (std::size_t i = 0; i < list.count; ++i)
-        if (list.entries[i].rank == RankValue(Rank::StandHide))
-            return false;
-    return SteeringRules::OnlySources(list, FIGHT_SOURCES);
-}
-
-inline bool IsWalk(Raw raw)
-{
-#ifdef STEERING_RULES_MUTANTS
-    if (SteeringRules::mutant == SteeringRules::Mutant::OrderIsNoWalk)
-        return raw == Raw::Move;
-#endif
-    return raw != Raw::Turn;
-}
-
-// The refusal by kind: SteeringRules::RefusesRaw, but an order goes before a hide. `hides`: the bot is behind cover,
-// also in a step in which its place was shut and no entry says so
-inline bool RefusesRaw(SteeringRules::List const& list, bool watching, Raw raw, bool hides = false)
-{
-    bool fightOnly = OnlyFightSources(list) && !hides;
-    bool order = raw == Raw::Order;
-#ifdef STEERING_RULES_MUTANTS
-    order = order && SteeringRules::mutant != SteeringRules::Mutant::OrderRefused;
-#endif
-    fightOnly = fightOnly || (order && SteeringRules::OnlySources(list, FIGHT_SOURCES));
-    return SteeringRules::RefusesRaw(SteeringRules::Active(list) || hides, watching, fightOnly);
-}
 }  // namespace Steering
 
 #endif
