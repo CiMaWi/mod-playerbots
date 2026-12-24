@@ -32,7 +32,12 @@
 #include "WorldLog.h"
 #include "WorldTravelRules.h"
 
-bool NewRpgStatusTrigger::IsActive() { return status == botAI->rpgInfo.GetStatus(); }
+// An open loot window is waited for, as the trip's follower does: a bot that walks on releases it from too far away,
+// and the core leaves the emptied object standing (planner PX3)
+bool NewRpgStatusTrigger::IsActive()
+{
+    return status == botAI->rpgInfo.GetStatus() && !botAI->GetTravel().HasLootInteraction();
+}
 
 bool TripHeldTrigger::IsActive()
 {
@@ -43,7 +48,11 @@ bool TripHeldTrigger::IsActive()
 
 bool GhostTripHeldTrigger::IsActive() { return botAI->GetTravel().HoldsGhostTrip(); }
 
-bool KillOnTheWayTrigger::IsActive() { return GatherPassBy::HoldsKill(botAI); }
+// An open loot window is waited for here too: the walk or the attack would cut it (planner PX3)
+bool KillOnTheWayTrigger::IsActive()
+{
+    return GatherPassBy::HoldsKill(botAI) && !botAI->GetTravel().HasLootInteraction();
+}
 
 bool FollowAboardTrigger::IsActive()
 {

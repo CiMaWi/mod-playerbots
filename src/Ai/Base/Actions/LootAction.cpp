@@ -841,7 +841,8 @@ bool StoreLootAction::Execute(Event event)
     if (leftItem && !alreadyLeft)
         EventLog::Emit(bot, EventLog::EventType::Inventory, "loot_left", leftItem, leftCopper);
 
-    bool const nothing = guid.IsGameObject() && offered && refused == offered;
+    // An empty window (0 offered) has nothing to take either (planner PX3)
+    bool const nothing = guid.IsGameObject() && refused == offered;
     availableLoot->CompleteResponse(guid, gold, autostored, leftItem != 0, keyLeft, nothing);
     // The trace's end row: the disposition by CompleteResponse's own predicate (LootInteraction.h), value the stores
     // queued; free_end the free slots after the destroys, before the queued stores run
