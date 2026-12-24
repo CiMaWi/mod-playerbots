@@ -474,17 +474,26 @@ WeightRole RoleOf(uint8 spec)
             return WeightRole::Physical;
     }
 }
+
+// Every spec's combat strategy is melee or ranged. A bot without one has no role to read: an arena server's bot that
+// waits for its next match (AiFactory, ArenaOnly) would count as melee whatever its class
+bool HasRoleStrategy(Player* player)
+{
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player);
+    return botAI &&
+           (botAI->ContainsStrategy(STRATEGY_TYPE_MELEE) || botAI->ContainsStrategy(STRATEGY_TYPE_RANGED));
+}
 }  // namespace
 
-StatsWeightCalculator::StatsWeightCalculator(Player* player) : player_(player)
+StatsWeightCalculator::StatsWeightCalculator(Player* player) : player_(player), roleBySpec_(!HasRoleStrategy(player))
 {
-    if (PlayerbotAI::IsHeal(player))
+    if (PlayerbotAI::IsHeal(player, roleBySpec_))
         type_ = CollectorType::SPELL_HEAL;
-    else if (PlayerbotAI::IsCaster(player))
+    else if (PlayerbotAI::IsCaster(player, roleBySpec_))
         type_ = CollectorType::SPELL_DMG;
-    else if (PlayerbotAI::IsTank(player))
+    else if (PlayerbotAI::IsTank(player, roleBySpec_))
         type_ = CollectorType::MELEE_TANK;
-    else if (PlayerbotAI::IsMelee(player))
+    else if (PlayerbotAI::IsMelee(player, roleBySpec_))
         type_ = CollectorType::MELEE_DMG;
     else
         type_ = CollectorType::RANGED;
@@ -815,7 +824,7 @@ void StatsWeightCalculator::GenerateWeights(Player* player)
 
 void StatsWeightCalculator::GenerateBasicWeights(Player* player)
 {
-    bool const feralTank = cls == CLASS_DRUID && tab == DRUID_TAB_FERAL && PlayerbotAI::IsTank(player);
+    bool const feralTank = cls == CLASS_DRUID && tab == DRUID_TAB_FERAL && PlayerbotAI::IsTank(player, roleBySpec_);
     spec_ = SpecOf(cls, tab, feralTank);
     WeightRow const& row = Weights()[spec_];
     for (uint32 i = 0; i < STATS_TYPE_MAX; ++i)
