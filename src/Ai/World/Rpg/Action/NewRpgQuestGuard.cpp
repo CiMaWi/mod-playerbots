@@ -20,6 +20,7 @@
 #include "Item.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
+#include "ObjectMgr.h"
 #include "PlannerIndexViews.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -109,6 +110,28 @@ bool Follows(Creature* giver, Player* bot)
         return false;
     auto const* follow = dynamic_cast<FollowMovementGenerator<Creature> const*>(motion->top());
     return follow && follow->GetTarget() == bot;
+}
+
+// Whether the scene has something to give yet: the event or a kill; an item is the executor's work, not the guard's.
+// The kills count beside a credited event: its foes may come after it (q434)
+bool SceneOpen(Player* bot, uint32 questId, bool eventOnly)
+{
+    Quest const* const quest = sObjectMgr->GetQuestTemplate(questId);
+    auto const it = bot->getQuestStatusMap().find(questId);
+    if (!quest || it == bot->getQuestStatusMap().end() || bot->GetQuestStatus(questId) != QUEST_STATUS_INCOMPLETE)
+        return false;
+    bool open = Planner::LogSlotOpen(bot, quest, it->second, Planner::POI_NONE);
+    for (int32 slot = 0; !eventOnly && !open && slot < QUEST_OBJECTIVES_COUNT; ++slot)
+        open = Planner::LogSlotOpen(bot, quest, it->second, slot);
+    return open;
+}
+
+// How a scene that is not open any more ended: `played`, its part done and the rest of the quest not
+char const* EndWord(QuestStatus status)
+{
+    if (status == QUEST_STATUS_COMPLETE)
+        return "ready";
+    return status == QUEST_STATUS_INCOMPLETE ? "played" : "failed";
 }
 }  // namespace
 
@@ -236,7 +259,7 @@ bool GuardQuestSceneAction::Execute(Event /*event*/)
     uint32 const now = getMSTime();
     Creature* const giver = ObjectAccessor::GetCreature(*bot, scene.giver);
     Planner::QuestGuard::Seen seen;
-    seen.open = bot->GetQuestStatus(scene.quest) == QUEST_STATUS_INCOMPLETE;
+    seen.open = SceneOpen(bot, scene.quest, false);
     seen.present = giver && giver->IsInWorld() && giver->IsAlive();
     Unit* attacker = nullptr;
     if (seen.present)
@@ -256,13 +279,18 @@ bool GuardQuestSceneAction::Execute(Event /*event*/)
     switch (act)
     {
         case Act::Done:
-            End(bot->GetQuestStatus(scene.quest) == QUEST_STATUS_COMPLETE ? "ready" : "failed", seen.yards);
+            End(EndWord(bot->GetQuestStatus(scene.quest)), seen.yards);
             return true;
         case Act::Lost:
-            // Lost as often as any give-up, the quest is left (QuestLogRules.h GIVE_UP_LIMIT)
-            QuestFailRecord::Note(bot, scene.quest, SCENE_LOST, 0);
+        {
+            // Lost as often as any give-up, the quest is left (QuestLogRules.h GIVE_UP_LIMIT); not once its event came
+            Quest const* const quest = sObjectMgr->GetQuestTemplate(scene.quest);
+            if (!quest || !quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_EXPLORATION_OR_EVENT) ||
+                SceneOpen(bot, scene.quest, true))
+                QuestFailRecord::Note(bot, scene.quest, SCENE_LOST, 0);
             End(giver && !giver->IsAlive() ? "died" : "lost", seen.yards);
             return true;
+        }
         case Act::Defend:
             context->GetValue<Unit*>("current target")->Set(attacker);
             bot->SetSelection(attacker->GetGUID());
