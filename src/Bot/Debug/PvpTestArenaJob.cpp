@@ -462,6 +462,10 @@ bool PvpTestArenaJob::GatherMember(PvpTestSide& side, size_t index)
             return !applied->IsPositive() && !aura->IsPassive() && aura->GetMaxDuration() > 0;
         });
 
+    // A drawn bot may be fighting a creature: it leaves that fight, again each tick until the others are ready too
+    if (player->IsInCombat())
+        player->CombatStopWithPets(true);
+
     return !player->IsInCombat();
 }
 

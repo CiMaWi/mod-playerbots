@@ -233,6 +233,7 @@ public:
         creators["drain life"] = &WarlockAiObjectContextInternal::drain_life;
         creators["banish on cc"] = &WarlockAiObjectContextInternal::banish_on_cc;
         creators["fear on cc"] = &WarlockAiObjectContextInternal::fear_on_cc;
+        creators["sacrifice"] = &WarlockAiObjectContextInternal::sacrifice;
         creators["spell lock"] = &WarlockAiObjectContextInternal::spell_lock;
         creators["spell lock on enemy healer"] = &WarlockAiObjectContextInternal::spell_lock_on_enemy_healer;
         creators["devour magic purge"] = &WarlockAiObjectContextInternal::devour_magic_purge;
@@ -312,6 +313,7 @@ private:
     static Action* drain_life(PlayerbotAI* botAI) { return new CastDrainLifeAction(botAI); }
     static Action* banish_on_cc(PlayerbotAI* botAI) { return new CastBanishOnCcAction(botAI); }
     static Action* fear_on_cc(PlayerbotAI* botAI) { return new CastFearOnCcAction(botAI); }
+    static Action* sacrifice(PlayerbotAI* botAI) { return new CastSacrificeAction(botAI); }
     static Action* spell_lock(PlayerbotAI* botAI) { return new CastSpellLockAction(botAI); }
     static Action* spell_lock_on_enemy_healer(PlayerbotAI* botAI)
     {

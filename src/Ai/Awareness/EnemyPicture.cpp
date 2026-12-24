@@ -68,8 +68,8 @@ constexpr uint32 SAME_USE_MS = 2000;  // a cast and the start of its buff
 constexpr char const* CLOCK_KEY = "EnemyPicture";
 
 // What a player of some skill notices and expects (class matchups VM19) [E]
-constexpr Choice NOTICES_OWN{"notices own enemy's cooldown", TACTIC_SCOPE_ALL, 0, 70, 100};
-constexpr Choice NOTICES_OTHERS{"notices another enemy's cooldown", TACTIC_SCOPE_ALL, 0, 30, 95};
+constexpr Choice NOTICES_OWN{"notices own enemy's cooldown", TACTIC_SCOPE_ALL, 0, 70, 97};
+constexpr Choice NOTICES_OTHERS{"notices another enemy's cooldown", TACTIC_SCOPE_ALL, 0, 30, 83};
 constexpr Choice NOTICES_LOADED{"notices a cooldown under load", TACTIC_SCOPE_ALL, 0, 70, 98};  // asked per burden
 constexpr uint32 MAX_BURDENS = 3;
 constexpr Choice EXPECTS_MEDALLION{"expects the medallion", TACTIC_SCOPE_ALL, 20, 100, 100};
@@ -210,12 +210,14 @@ uint32 BurdensOf(Player const* bot)
     return std::min(Pace::BurdensOf(load), MAX_BURDENS);
 }
 
-// How wrong the bot has the clock of one use
-int8 OffPctOf(PlayerbotAI* botAI, Player const* enemy, uint8 tool, uint32 when)
+// How the bot has one use in mind: how wrong its clock, and for how long
+Rules::Kept KeptOf(PlayerbotAI* botAI, Player const* enemy, uint8 tool, uint32 when)
 {
-    uint64 const occasion = SplitMix64(OccasionOf(enemy, tool, when));
-    uint32 const draw = static_cast<uint32>(SplitMix64(botAI->GetBot()->GetGUID().GetRawValue() ^ occasion) >> 32);
-    return Rules::OffPct(MindOf(botAI), draw);
+    uint64 const self = botAI->GetBot()->GetGUID().GetRawValue();
+    uint64 const use = SplitMix64(self ^ SplitMix64(OccasionOf(enemy, tool, when)));
+    Rules::Draws const draws{static_cast<uint32>(use >> 32), static_cast<uint32>(SplitMix64(self) >> 32),
+                             static_cast<uint32>(use)};
+    return Rules::KeptOf(MindOf(botAI), Rules::TOOLS[tool], draws, BurdensOf(botAI->GetBot()) != 0);
 }
 
 // Whether the bot notices that an enemy spent a tool: always what hits itself, mostly that of one it fights, less of
@@ -251,7 +253,7 @@ void NoteTool(PlayerbotAI* botAI, Rules::Record& record, Player const* enemy, ui
     }
     if (!notices)
         return;
-    Rules::NoteTool(record, tool, nowMs, OffPctOf(botAI, enemy, tool, nowMs));
+    Rules::NoteTool(record, tool, nowMs, KeptOf(botAI, enemy, tool, nowMs));
 }
 
 uint8 ToolOf(SpellInfo const* info) { return Rules::ToolOf(sSpellMgr->GetFirstSpellInChain(info->Id)); }
@@ -280,7 +282,7 @@ void NoteShownTools(PlayerbotAI* botAI, uint32 nowMs)
         // one draw per buff: the time it began is the same at every look
         uint32 const began = static_cast<uint32>(aura->GetApplyTime());
         if (Notices(botAI, enemy, tool, false, began))
-            Rules::NoteTool(Note(botAI, enemy, nowMs), tool, nowMs - forMs, OffPctOf(botAI, enemy, tool, began));
+            Rules::NoteTool(Note(botAI, enemy, nowMs), tool, nowMs - forMs, KeptOf(botAI, enemy, tool, began));
     }
 }
 
@@ -529,8 +531,8 @@ bool EndsStun(uint32 toolSpell)
     }
 }
 
-// Whether the enemy may have a tool ready, by all the bot saw of it, with what its skill let it forget: for what it
-// learns of the enemy's habits, not for a choice in the fight. `wanted` picks among the rows
+// Whether the enemy may have a tool ready, by all the bot saw of it, also the uses that it has forgotten since: they
+// tell what the enemy could do, for its habits, and not for a choice in the fight. `wanted` picks among the rows
 template <class RowFn>
 bool MayHaveReady(PlayerbotAI* botAI, Player const* enemy, uint32 nowMs, RowFn const& wanted)
 {
@@ -604,7 +606,7 @@ void WatchChase(PlayerbotAI* botAI, Player* enemy, uint32 nowMs)
     if (enemy->GetTarget() != bot->GetGUID() || bot->GetExactDist(enemy) <= STRIKE_YARDS || Helpless(enemy) ||
         enemy->HasRootAura() || StyleOf(botAI, enemy) != Rules::Style::Melee)
         return;
-    Habits::Note(HabitsOf(botAI, enemy, nowMs), Habit::Chases, enemy->isMoving() && enemy->HasInArc(CHASE_ARC, bot));
+    Habits::NoteChase(HabitsOf(botAI, enemy, nowMs), enemy->isMoving() && enemy->HasInArc(CHASE_ARC, bot), nowMs);
 }
 
 void WatchChasers(PlayerbotAI* botAI, uint32 nowMs)
@@ -809,7 +811,9 @@ Habits::Moments MomentsOf(PlayerbotAI* botAI, Unit* enemy, Habit habit)
 
 Habits::Tendency TendencyOf(PlayerbotAI* botAI, Unit* enemy, Habit habit)
 {
-    return Habits::TendencyOf(MomentsOf(botAI, enemy, habit), Habits::USUAL_PCT[static_cast<std::size_t>(habit)]);
+    Player const* const player = PlayerOf(enemy);
+    return player ? Habits::TendencyOf(MomentsOf(botAI, enemy, habit), Habits::UsualPct(player->getClass(), habit))
+                  : Habits::Tendency::AsAnybody;
 }
 
 Rules::Kinds KindsOf(PlayerbotAI* botAI, Unit* enemy)
@@ -1057,6 +1061,16 @@ Crowd Around(PlayerbotAI* botAI)
     store.aroundMs = nowMs;
     store.around = crowd;
     return crowd;
+}
+
+bool HealerMet(PlayerbotAI* botAI)
+{
+    if (Around(botAI).healers)
+        return true;
+    Rules::Memory const& memory = StoreOf(botAI).memory;
+    return std::any_of(
+        memory.records.begin(), memory.records.end(), [](Rules::Record const& record)
+        { return record.enemy.guid && Rules::StyleOf(record.enemy, Rules::Look{}, &record) == Rules::Style::Healer; });
 }
 
 bool ToSnare(PlayerbotAI* botAI, Unit* target) { return Rules::ToSnare(MoverOf(botAI, target)); }

@@ -15,6 +15,7 @@
 // proven live.
 // Loadouts WLO10: every premade link at 60, 70 and 80 holds the move-tool talents of its main tree (the fight tables'
 // spec::MoveTool rows that are talents) wherever the tree's points reach the talent's row.
+// Class matchups VM15: no "pvp" link buys a talent that only changes an ability nothing presses.
 
 #include <algorithm>
 #include <array>
@@ -509,6 +510,63 @@ void MoveToolCases(std::map<std::uint32_t, Tabs> const& classes, std::map<std::s
     }
     std::cout << "move tools: " << checked << " checked, " << misses << " misses\n";
 }
+
+// Class matchups VM15. A talent that only changes an ability nothing presses is no choice for a "pvp" build: the row
+// comes first, then the point. userTab: the main tree whose bots do press it, NO_TAB for none.
+struct IdleTalent
+{
+    std::uint32_t cls = 0;
+    char const* name = "";
+    std::uint32_t talentId = 0;
+    std::size_t userTab = 0;
+};
+
+constexpr std::size_t NO_TAB = 3;
+
+std::array<IdleTalent, 5> const idleTalents = {{
+    {2, "improved righteous fury", 1501, 1},       // PaladinRows.h ThreatRows: the option "bthreat", protection's
+    {4, "throwing specialization", 2072, NO_TAB},  // Deadly Throw
+    {4, "preparation", 284, 2},                    // RogueSubtletyTable.h
+    {6, "corpse explosion", 1985, NO_TAB},
+    {9, "improved succubus", 1243, NO_TAB},  // WarlockPetRule.h brings no Succubus
+}};
+
+void IdleTalentCases(std::map<std::uint32_t, Tabs> const& classes, std::map<std::string, SpecLinks> const& specs,
+                     std::map<std::string, std::string> const& names)
+{
+    int checked = 0;
+    for (auto const& [key, links] : specs)
+    {
+        std::uint32_t const cls = static_cast<std::uint32_t>(std::stoul(key));
+        if (!classes.count(cls) || !names.count(key) || !names.at(key).ends_with(" pvp"))
+            continue;
+        for (auto const& [level, link] : links)
+        {
+            auto const ranks = RanksOf(classes.at(cls), link);
+            std::array<std::uint32_t, 3> points{};
+            for (std::size_t tab = 0; tab < 3; ++tab)
+                for (TalentLinkRules::Talent const& talent : classes.at(cls)[tab])
+                    if (ranks.count(talent.id))
+                        points[tab] += ranks.at(talent.id);
+            std::size_t const main =
+                static_cast<std::size_t>(std::max_element(points.begin(), points.end()) - points.begin());
+            ++checked;
+            for (IdleTalent const& idle : idleTalents)
+                Expect(idle.cls != cls || idle.userTab == main || !ranks.count(idle.talentId),
+                       "idle talents: " + key + "." + std::to_string(level) + " (" + names.at(key) + ") buys " +
+                           idle.name + ", which nothing presses");
+        }
+    }
+    Expect(checked >= 90, "idle talents: links of the pvp builds: " + std::to_string(checked));
+    for (IdleTalent const& idle : idleTalents)
+    {
+        bool known = false;
+        for (std::vector<TalentLinkRules::Talent> const& tab : classes.at(idle.cls))
+            known |= std::any_of(tab.begin(), tab.end(),
+                                 [&idle](TalentLinkRules::Talent const& talent) { return talent.id == idle.talentId; });
+        Expect(known, std::string("idle talents: ") + idle.name + " is a talent of its class");
+    }
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -678,6 +736,7 @@ int main(int argc, char** argv)
     for (auto const& row : ReadDbc(dbcDir / "Talent.dbc"))
         spellOf[row[0]] = row[4];
     MoveToolCases(classes, specs, names, spellOf);
+    IdleTalentCases(classes, specs, names);
 
     std::cout << "talent-link: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

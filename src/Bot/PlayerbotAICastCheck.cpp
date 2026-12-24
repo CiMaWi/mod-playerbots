@@ -81,12 +81,21 @@ bool PetCasts(Player const* bot, uint32 spellId)
     return spellId && pet && pet->HasSpell(spellId);
 }
 
-// The ranks of the pet spells the tables name (Spell Lock, Devour Magic): the bot presses them on the pet bar (CF.90).
-// The other pet spells reach CastSpell as an autocast toggle
+// The ranks of the pet spells the tables name (Sacrifice, Spell Lock, Devour Magic): the bot presses them on the pet
+// bar (CF.90). The other pet spells reach CastSpell as an autocast toggle
 bool PetBarSpell(uint32 spellId)
 {
     switch (spellId)
     {
+        case 7812:   // Sacrifice rank 1
+        case 19438:  // Sacrifice rank 2
+        case 19440:  // Sacrifice rank 3
+        case 19441:  // Sacrifice rank 4
+        case 19442:  // Sacrifice rank 5
+        case 19443:  // Sacrifice rank 6
+        case 27273:  // Sacrifice rank 7
+        case 47985:  // Sacrifice rank 8
+        case 47986:  // Sacrifice rank 9
         case 19244:  // Spell Lock rank 1
         case 19647:  // Spell Lock rank 2
         case 19505:  // Devour Magic rank 1

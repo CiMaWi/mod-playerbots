@@ -134,6 +134,8 @@ bool Sheds(PlayerbotAI* botAI, Unit* enemy);
 // Of the enemies shown within 40 yd, and for what they may have ready those out of sight whose cast was seen a moment
 // ago. Kept for a moment
 Crowd Around(PlayerbotAI* botAI);
+// Whether an enemy player is known to heal, by what the bot saw of it in this match, also long ago
+bool HealerMet(PlayerbotAI* botAI);
 
 // The current target in the tables' words (EnemyPictureRules): false for a creature, none, or one that is not shown
 bool ToSnare(PlayerbotAI* botAI, Unit* target);

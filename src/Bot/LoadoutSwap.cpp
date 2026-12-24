@@ -32,6 +32,7 @@
 #include "PlayerbotOperation.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
+#include "PvpCatalogue.h"
 #include "RandomPlayerbotMgr.h"
 #include "SidePlan.h"
 #include "SpellAuras.h"
@@ -195,6 +196,7 @@ LoadoutRules::SwapItem ItemOf(Player* bot, Item* item, uint8 slot, StatsWeightCa
     out.entry = item->GetEntry();
     out.invType = uint8(proto->InventoryType);
     out.unique = proto->HasFlag(ITEM_FLAG_UNIQUE_EQUIPPABLE) || proto->MaxCount == 1;
+    out.ccBreak = PvpCatalogue::BreaksControl(proto);
     out.score = calc.CalculatePiece(item, slot);
     out.usable = !pvp || Usable(bot, item, slot);
     return out;
