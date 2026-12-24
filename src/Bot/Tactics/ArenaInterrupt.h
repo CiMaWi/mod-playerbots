@@ -7,6 +7,9 @@
 #ifndef _PLAYERBOT_ARENAINTERRUPT_H
 #define _PLAYERBOT_ARENAINTERRUPT_H
 
+#include <algorithm>
+#include <array>
+
 #include "Define.h"
 
 class PlayerbotAI;
@@ -66,6 +69,35 @@ inline Kind Classify(SpellFacts const& facts)
 // A heal interrupted at or after this share of the bar counts as late (tactics.intLate)
 constexpr uint32 LATE_SHARE_PCT = 50;
 }  // namespace ArenaInterrupt
+
+// The enemies seen healing (raw guids): one heal seen keeps the enemy a healer, whatever it casts next; at the cap the
+// oldest entry makes room
+struct HealersSeen
+{
+    std::array<uint64, 8> Guids{};
+    uint8 Count = 0;
+    uint8 Next = 0;  // at the cap: the oldest entry, replaced next
+
+    bool Has(uint64 guid) const
+    {
+        return guid != 0 && std::find(Guids.begin(), Guids.begin() + Count, guid) != Guids.begin() + Count;
+    }
+
+    void Add(uint64 guid)
+    {
+        if (guid == 0 || Has(guid))
+            return;
+
+        if (Count < Guids.size())
+        {
+            Guids[Count++] = guid;
+            return;
+        }
+
+        Guids[Next] = guid;
+        Next = static_cast<uint8>((Next + 1) % Guids.size());
+    }
+};
 
 // An enemy the bot has seen heal: a heal bar now, or a heal among its last casts in the opponent memory (DT.12)
 bool SeenHealing(PlayerbotAI* botAI, Unit* unit);

@@ -182,7 +182,7 @@ struct HiddenStore
     std::uint32_t mapId = 0;
     std::uint32_t instanceId = 0;
     FightCover::Query query;
-    FocusHealersSeen healers;  // the enemies seen healing
+    HealersSeen healers;  // the enemies seen healing
     // HiddenHolds' last answer
     FightCoverRules::Held held = FightCoverRules::Held::Holds;
     FightCoverRules::Cell heldAt;

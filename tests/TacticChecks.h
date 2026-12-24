@@ -12,6 +12,7 @@
 #include <functional>
 #include <string>
 
+#include "ArenaInterrupt.h"
 #include "BotAttributesChecks.h"
 #include "FocusSample.h"
 #include "NaturalCast.h"
@@ -52,7 +53,20 @@ inline constexpr std::array<TacticSuite, 11> TACTIC_SUITES = {{
     {"attributes",
      [](TacticCheck const& check, TacticSay const& say, TacticSuiteInputs const&) { RunAttributesChecks(check, say); }},
     {"focus",
-     [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunFocusSampleChecks(check); }},
+     [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&)
+     {
+         RunFocusSampleChecks(check);
+         HealersSeen seen;
+         for (uint64 guid = 1; guid <= seen.Guids.size(); ++guid)
+         {
+             seen.Add(guid);
+             seen.Add(guid);
+         }
+         check(seen.Has(1) && seen.Has(seen.Guids.size()) && !seen.Has(0) && !seen.Has(99),
+               "the healers seen are all kept up to the cap, an unseen one is none");
+         seen.Add(99);
+         check(seen.Has(99) && !seen.Has(1) && seen.Has(2), "at the cap the oldest healer seen makes room");
+     }},
     {"fake", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunFakeChecks(check); }},
     {"turn", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunTurnChecks(check); }},
     {"track", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunTrackChecks(check); }},
