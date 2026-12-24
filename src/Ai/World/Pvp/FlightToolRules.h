@@ -78,7 +78,7 @@ struct Runner
 // Above this run rate a bot is sped up; below it a dash that a slow eats up counts for nothing
 constexpr float SPED_UP_RATE = 1.25f;
 
-// Whether a sprint, a dash or a faster form is on. `carried`: by travel form, ghost wolf or a mount; `gain`: the
+// Whether a sprint, a dash or a faster form is on. `carried`: by a faster form or a mount; `gain`: the
 // largest speed aura on the bot that is not passive (a talent's rate, as Feral Swiftness in cat form, is no reason to
 // keep Dash)
 constexpr bool SpedUp(bool carried, float runRate, int gain) { return carried || (gain > 0 && runRate > SPED_UP_RATE); }

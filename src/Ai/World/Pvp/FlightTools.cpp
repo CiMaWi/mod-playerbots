@@ -33,6 +33,23 @@ using FlightToolRules::Tool;
 // A leap goes where the bot looks: the pursuer must be behind it
 constexpr float BEHIND_ARC = 1.2f * static_cast<float>(M_PI);
 
+// What it rides or has turned into takes it away faster than a tool would; a flying bot could not cast one either
+bool Carried(Player const* bot)
+{
+    switch (bot->GetShapeshiftForm())
+    {
+        case FORM_TRAVEL:
+        case FORM_GHOSTWOLF:
+        case FORM_FLIGHT:
+        case FORM_FLIGHT_EPIC:
+            return true;
+        case FORM_AQUA:
+            return bot->IsInWater();
+        default:
+            return bot->IsMounted();
+    }
+}
+
 Runner RunnerOf(Player* bot, Unit const* pursuer)
 {
     Runner runner;
@@ -40,12 +57,10 @@ Runner RunnerOf(Player* bot, Unit const* pursuer)
     runner.yards = pursuer ? bot->GetDistance(pursuer) : 0.0f;
     runner.moves = bot->isMoving() && pursuer && !bot->HasInArc(BEHIND_ARC, pursuer);
     runner.slowed = bot->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED) || bot->HasAuraType(SPELL_AURA_MOD_ROOT);
-    ShapeshiftForm const form = bot->GetShapeshiftForm();
     int32 const gain = bot->GetMaxPositiveAuraModifier(
         SPELL_AURA_MOD_INCREASE_SPEED, [](AuraEffect const* effect) { return !effect->GetBase()->IsPassive(); });
-    runner.faster = FlightToolRules::SpedUp(form == FORM_TRAVEL || form == FORM_GHOSTWOLF || bot->IsMounted(),
-                                            bot->GetSpeedRate(MOVE_RUN), gain);
-    runner.cat = form == FORM_CAT;
+    runner.faster = FlightToolRules::SpedUp(Carried(bot), bot->GetSpeedRate(MOVE_RUN), gain);
+    runner.cat = bot->GetShapeshiftForm() == FORM_CAT;
     runner.underSky = bot->IsOutdoors();
     return runner;
 }
@@ -100,7 +115,12 @@ Pressed Away(PlayerbotAI* botAI, Unit* pursuer)
             continue;
         // CanCastSpell lets a form that forbids the spell through; LeaveFormFor also asks what else would refuse it
         if (tool.way == FlightToolRules::Way::Shape && !druid::LeaveFormFor(botAI, tool.spell, bot).empty())
+        {
+            // A prowling cat would show itself
+            if (bot->HasStealthAura())
+                continue;
             bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
+        }
         if (botAI->CastSpell(spell, bot))
             return {spell, "away", FlightToolRules::Word(tool.way)};
     }
