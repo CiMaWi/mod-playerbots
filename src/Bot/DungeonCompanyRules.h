@@ -789,9 +789,17 @@ inline Hearing Hear(Word const& word, Heard heard, Moment const& moment)
         case Heard::IllLead:
             return moment.dungeon ? take(heard) : refuse(Refused::NoDungeon);
         case Heard::YouLead:
+        {
             if (!moment.dungeon)
                 return refuse(Refused::NoDungeon);
-            return moment.tankBot ? take(heard) : refuse(Refused::NoTank);
+            if (!moment.tankBot)
+                return refuse(Refused::NoTank);
+            Hearing hearing = take(heard);
+            // Asked whether to begin, "you go first" is the word to start too
+            if (moment.open == CompanyRules::WishKind::StartRun && moment.userInside)
+                hearing.word = After(hearing.word, Heard::Go);
+            return hearing;
+        }
         case Heard::Go:
         case Heard::Hold:
         case Heard::ReadyCheck:
@@ -935,6 +943,8 @@ inline CompanyRules::Word AnswerTo(CompanyRules::WishKind open, Heard heard)
     {
         case Heard::Go:
             return CompanyRules::Word::Go;
+        case Heard::YouLead:
+            return open == CompanyRules::WishKind::StartRun ? CompanyRules::Word::Go : CompanyRules::Word::None;
         case Heard::Hold:
             return CompanyRules::Word::Hold;
         case Heard::ReadyCheck:

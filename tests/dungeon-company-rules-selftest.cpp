@@ -1178,6 +1178,17 @@ void Owner()
     }
     {
         Owned run;
+        run.AllIn();
+        Check(run.Open() == WishKind::StartRun && run.Say(Heard::YouLead) == Refused::None,
+              "owner: asked whether to begin, the person has the party go first");
+        Check(run.look.word.run == Run::Go && run.facts.mayStart && run.facts.first == 3,
+              "owner: and that is its word");
+        run.look.step = GroupPurposeRules::RUN_STEP;
+        run.Pass(2);
+        Check(run.Open() == WishKind::None && run.says.size() == 1, "owner: it answers the question, nothing is asked");
+    }
+    {
+        Owned run;
         run.party.erase(run.party.begin() + 1);
         run.AllIn();
         run.Pass(600);
