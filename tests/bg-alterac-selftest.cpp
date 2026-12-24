@@ -102,7 +102,7 @@ void TestOpening()
     miners.MineHands = 2;
     Check(Find(Tasks(Army(40, {0, 0}), Opening(), miners), TaskKind::Take, Alterac::MINE), "with hands, some do");
     Task const* const captain = Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN);
-    Check(captain && captain->Wanted == 13 && captain->Fits.size() == 4, "a third goes for the captain, with healers");
+    Check(captain && captain->Wanted == 20 && captain->Fits.size() == 4, "half goes for the captain, with healers");
     Check(Find(tasks, TaskKind::Take, FIRST_TOWER) && Find(tasks, TaskKind::Take, FIRST_TOWER + 1) &&
               !Find(tasks, TaskKind::Take, FIRST_TOWER + 2),
           "two of their places at a time");
@@ -153,6 +153,12 @@ void TestTowers()
     std::vector<Task> last = Tasks(state, field);
     Task const* all = Find(last, TaskKind::Relieve, OUR_TOWER);
     Check(all && all->Wanted == 20 && all->Least == 5, "then half goes at once, whoever was seen there");
+    SideState apart = state;
+    for (size_t i = 0; i < 28; ++i)
+        apart.Members[i].At = {5000, 0};
+    last = Tasks(apart, field);
+    all = Find(last, TaskKind::Relieve, OUR_TOWER);
+    Check(all && all->Wanted == 12, "and when half cannot be there in time, as many as can");
     Alterac::Rules few;
     few.LastAll = false;
     last = Tasks(state, field, few);
@@ -176,14 +182,34 @@ void TestTowers()
     last = Tasks(state, field);
     all = Find(last, TaskKind::Relieve, OUR_TOWER);
     Check(all && all->Wanted == 10, "so do two towers");
+    field.Left = 213;
+    last = Tasks(state, field);
+    all = Find(last, TaskKind::Relieve, OUR_TOWER);
+    Check(all && all->Wanted == 10, "two attacked at once: the match hangs on them earlier");
+    field.Left = 300;
+    last = Tasks(state, field);
+    all = Find(last, TaskKind::Relieve, OUR_TOWER);
+    Check(all && all->Wanted == 5, "but not while enough would be left");
+    field.Left = 100;
     field.Ours[1].TurnsAtMs = 20000;
     last = Tasks(state, field);
     all = Find(last, TaskKind::Relieve, OUR_TOWER);
     Check(all && all->Wanted == 20 && !Find(last, TaskKind::Relieve, OUR_GRAVEYARD),
           "one that burns before anybody is there takes nobody from the other");
     field.Ours[1] = other;
+    field.Left = 200;
+    for (bool const calls : {false, true})
+    {
+        field.OurCaptain = Point{950, 0};
+        field.CaptainCalls = calls;
+        last = Tasks(state, field);
+        all = Find(last, TaskKind::Relieve, OUR_TOWER);
+        Check(all && all->Wanted == 5, "our captain's call does not bring the end nearer for a tower");
+        Check(static_cast<bool>(Find(last, TaskKind::Relieve, Alterac::OUR_CAPTAIN)) == calls, "but he gets help");
+    }
     field.OurCaptain.reset();
     field.CaptainCalls = false;
+    field.Left = 100;
     field.Theirs[0].Burnt = field.Theirs[1].Burnt = false;
     field.Ours[0].Burnt = true;
     field.Ours[0].Assault = Side::Nobody;
@@ -282,9 +308,11 @@ void TestCaptain()
 {
     Alterac::Field field = Opening();
     field.CaptainRally = {1050, 150};
+    Alterac::Rules thirteen;
+    thirteen.CaptainHands = 13;
     auto const goal = [&](SideState const& state)
     {
-        std::vector<Task> const tasks = Tasks(state, field);
+        std::vector<Task> const tasks = Tasks(state, field, thirteen);
         Task const* const captain = Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN);
         return captain ? std::optional<Point>(captain->At) : std::nullopt;
     };
