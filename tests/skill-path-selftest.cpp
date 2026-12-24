@@ -2702,6 +2702,39 @@ void CheckSaleClaim()
           "sale: the use's bracers first, then three chains for sale from the bars the use leaves");
     Check(kept.size() == 1 && !kept[0].forSale, "sale: no chain where the bars fetch more than the chains");
     Check(plain.size() == 1 && !plain[0].forSale, "sale: no craft for sale without a market");
+
+    // The need for money decides no sale: a stud bought at 1 gold counts 1 gold at every share, as the proceeds do. At
+    // the need factor alone a flush bot sold the band under its studs and a poor one never made it
+    constexpr std::uint32_t STUD = 9303;
+    constexpr std::uint32_t BAND = 9304;
+    constexpr std::uint32_t R_BAND = 9305;
+    world.recipes.push_back(MakeRecipe(SMITH, R_BAND, BAND, {{STUD, 1}}, 15, 50, 1000));
+    world.items.push_back(Fact(STUD));
+    world.items.push_back(Fact(BAND));
+    world.vendors.push_back({STUD, 10000, 1, 1, 0});
+    RecipeIndex const studded = world.Index();
+    for (float const share : {0.1f, 1.0f, 4.0f})
+        for (std::uint32_t const price : {5000u, 20000u})
+        {
+            PathBot maker = HandBot();
+            maker.knownRecipes = {R_BAND};
+            maker.held = {{STUD, 1}};
+            maker.rates.factor = maker.rates.exchange * share;
+            auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+            snapshot->items[BAND].typical.unitPrice = price;
+            snapshot->items[BAND].typical.sample = 10;
+            snapshot->items[BAND].typical.weight = 10.0;
+            snapshot->items[BAND].record = {10.0, 24.0};
+            PathWorld paths = WorldOf(studded, world);
+            paths.market = Market::View{snapshot, {}, {}, {}};
+            Weigher const weigher(maker, paths);
+            Path path;
+            weigher.TakeClaims(path, weigher.Claim(path));
+            bool const made = path.queue.size() == 1 && path.queue[0].forSale && path.queue[0].copperEach >= 10000;
+            Check(price > 10000 ? made : path.queue.empty(), "sale: a band at " + std::to_string(price) +
+                                                                 " of a stud at 10000, need share " +
+                                                                 std::to_string(share) + ": " + QueueText(path.queue));
+        }
 }
 
 // WPC42 (WPC.35): a craft with a wait is made once per wait. Two transmutes of one category (310, 20 h) and a plain
@@ -4667,7 +4700,10 @@ void CheckCase(Case const& one, std::mt19937& rng, Tally& tally)
             for (ItemCount const& reagent : recipe->reagents)
             {
                 Materials::Cost const unit = pricer.UnitCost(reagent.item);
-                double const cost = unit.Blocked() ? 0.0 : unit.value / static_cast<double>(one.bot.rates.exchange);
+                double const paid = unit.copperPaid * static_cast<double>(one.bot.rates.factor);
+                double const cost = unit.Blocked() ? 0.0
+                                                   : unit.copperPaid + (unit.value - paid) /
+                                                                           static_cast<double>(one.bot.rates.exchange);
                 inputs +=
                     std::max(cost, market.SaleOf(reagent.item, marketWorld.sellCopper(reagent.item))) * reagent.count;
             }

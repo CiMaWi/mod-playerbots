@@ -2758,7 +2758,7 @@ public:
         return none < 1.0 ? (1.0 - none) * PoolWorth(recipe.chanceFinds, recipe.skill, at, pricer) : 0.0;
     }
 
-    // A cast's materials, copper at the neutral exchange
+    // A cast's materials, plain copper (InputCopper)
     [[nodiscard]] double InputsOf(Recipes::Recipe const& recipe, Materials::Pricer const& pricer) const
     {
         double inputs = 0.0;
@@ -2885,8 +2885,9 @@ private:
         return unsold == _world.own.unsold.end() || unsold->second <= _world.market.config.RelistLimit;
     }
 
-    // A held input's cost to a craft for sale, copper at the neutral exchange: its cost by its cheapest source, or
-    // what it fetches itself when more (WA7b)
+    // A held input's cost to a craft for sale, plain copper as the proceeds it is weighed against: by its cheapest
+    // source the copper paid at its full price and the rest (minutes, risk) at the neutral exchange, or what it fetches
+    // itself when more (WA7b). The bot's need for money (Need.factor) weighs neither side
     [[nodiscard]] double InputCopper(Materials::Pricer const& pricer, std::uint32_t item) const
     {
         return InputCopper(pricer.UnitCost(item), item);
@@ -2894,8 +2895,10 @@ private:
 
     [[nodiscard]] double InputCopper(Materials::Cost const& unit, std::uint32_t item) const
     {
-        double const cost =
-            unit.Blocked() || !(_rates.exchange > 0.0f) ? 0.0 : unit.value / static_cast<double>(_rates.exchange);
+        double cost = 0.0;
+        if (!unit.Blocked() && _rates.exchange > 0.0f)
+            cost = unit.copperPaid + std::max(unit.value - unit.copperPaid * static_cast<double>(_rates.factor), 0.0) /
+                                         static_cast<double>(_rates.exchange);
         return std::max(cost, Sell(item));
     }
 
@@ -3147,7 +3150,7 @@ private:
     struct CastCost
     {
         double value{0.0};                             // value units: its materials and the cast
-        double inputs{0.0};                            // its materials, copper at the neutral exchange (InputCopper)
+        double inputs{0.0};                            // its materials, plain copper (InputCopper)
         std::vector<Recipes::Recipe const*> learns{};  // the recipes to learn for them, their fees left out (WPC50)
     };
 
@@ -3333,7 +3336,7 @@ private:
         double materials = 0.0;
         double minutes = 0.0;
         double copper = 0.0;
-        double inputs = 0.0;    // the first lot's materials, copper at the neutral exchange (InputCopper)
+        double inputs = 0.0;    // the first lot's materials, plain copper (InputCopper)
         Materials::Cost parts;  // the recipes to learn for the reagents and the tools' (WPC50)
         for (ToolGet const& tool : option.tools)
             parts.Learns(tool.parts);
