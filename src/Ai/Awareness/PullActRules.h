@@ -26,7 +26,6 @@ constexpr std::uint32_t AGAIN_MS = 2000;  // the plan is asked again on the way
 constexpr std::uint32_t SOON_MS = 500;    // ... when it has no answer yet or no longer holds
 constexpr std::uint32_t NOTICE_MS = static_cast<std::uint32_t>(PullRules::NOTICE_WAIT_SECONDS * 1000.0f);
 constexpr std::uint32_t WAIT_MS = 30000;  // for a gap, all waits of one pull together (AV.56)
-constexpr std::uint32_t COMES_MS = 3000;  // at the stand point, for the creature to come up
 constexpr std::uint32_t PULL_MS = static_cast<std::uint32_t>(PullRules::PULL_SECONDS * 1000.0f);  // without the waits
 constexpr float MOVED_YARDS = 3.0f;                           // the plan is for the place where the creature stood
 constexpr float PASSED_YARDS = 0.5f;                          // a point of the way is passed
@@ -51,7 +50,8 @@ enum class Mutant : std::uint8_t
     FightsOnTheWay,
     ShooterWaits,
     ShooterGoesNearer,
-    ShootsForEver
+    ShootsForEver,
+    NotAwaited
 };
 
 #ifdef PULL_ACT_MUTANTS
@@ -144,6 +144,12 @@ inline std::uint32_t SpentMs(State const& state, std::uint32_t now)
     return now - state.beganMs - (Wrong(Mutant::WaitsUseUpTheTime) ? 0 : WaitedMs(state, now));
 }
 
+// How long the bot waits at the stand point for the creature to come up
+inline std::uint32_t ComesMs(PullRules::Plan const& plan)
+{
+    return Wrong(Mutant::NotAwaited) ? 0 : static_cast<std::uint32_t>(plan.comesSeconds * 1000.0f);
+}
+
 inline void Begin(State& state, std::uint64_t id, PullRules::Plan const& plan, Spot const& targetAt, std::uint32_t now)
 {
     state = State{};
@@ -191,6 +197,7 @@ Result Step(State& state, Facts const& f, Ask&& ask)
         {
             goesOn(Phase::Back);
             state.there = false;
+            state.thereMs = f.nowMs;
         }
         if (Wrong(Mutant::FightsOnTheWay))
             return ends(End::Fight);
@@ -198,7 +205,7 @@ Result Step(State& state, Facts const& f, Ask&& ask)
         state.there = state.there || Yards(f.bot, state.plan.stand) <= THERE_YARDS;
         if (!state.there)
             state.thereMs = f.nowMs;
-        else if (state.plan.shoots || Yards(f.bot, f.target) <= STRIKES_YARDS || f.nowMs - state.thereMs >= COMES_MS)
+        else if (Yards(f.bot, f.target) <= STRIKES_YARDS || f.nowMs - state.thereMs >= ComesMs(state.plan))
             return ends(End::Fight);
         // A way back that does not end is the fight's
         return SpentMs(state, f.nowMs) >= 2 * PULL_MS && !Wrong(Mutant::NoEnd) ? ends(End::Fight) : r;

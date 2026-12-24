@@ -10,10 +10,13 @@
 #include <cmath>
 #include <span>
 
+#include "AmmoFit.h"
 #include "Awareness.h"
 #include "AwarenessInternal.h"
 #include "Creature.h"
 #include "GameTime.h"
+#include "Item.h"
+#include "ItemTemplate.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
 #include "PerfMonitor.h"
@@ -35,8 +38,12 @@ using PullBudgetRules::Said;
 using PullRules::NoPull;
 using WayRoundRules::Spot;
 
-// A hunter's shot has a least range
+// A weapon's shot has a least range
 constexpr float SHOT_LEAST_YARDS = 8.0f;
+constexpr std::uint32_t SHOT_FLIES_MS = 2000;  // until the shot has hit
+
+constexpr std::uint32_t SPELL_SHOOT = 3018;
+constexpr std::uint32_t SPELL_THROW = 2764;
 
 // Stands still within one update of the bot
 std::uint32_t Now() { return static_cast<std::uint32_t>(GameTime::GetGameTimeMS().count()); }
@@ -46,6 +53,18 @@ bool MayPull(PlayerbotAI* botAI, Player* bot)
 {
     return bot && bot->IsInWorld() && bot->IsAlive() && !bot->IsInCombat() && !bot->IsInFlight() &&
            !bot->GetTransport() && !bot->GetVehicle() && !Awareness::Fleeing(botAI);
+}
+
+// The shot of the ranged weapon that a bot wears, 0: none, or it cannot fire it
+std::uint32_t WeaponShot(Player const* bot)
+{
+    Item const* const weapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED);
+    ItemTemplate const* const made = weapon && !weapon->IsBroken() ? weapon->GetTemplate() : nullptr;
+    if (!made || made->Class != ITEM_CLASS_WEAPON || made->SubClass == ITEM_SUBCLASS_WEAPON_WAND ||
+        !AmmoFit::Selected(bot, made))
+        return 0;
+    std::uint32_t const spell = made->SubClass == ITEM_SUBCLASS_WEAPON_THROWN ? SPELL_THROW : SPELL_SHOOT;
+    return bot->HasSpell(spell) ? spell : 0;
 }
 
 // What PullRules::Find asks for
@@ -66,11 +85,15 @@ struct PullAsks
 
     float Ground(Spot const& a, Spot const& b) const { return WayGround(bot, a, b); }
 
-    bool Sees(Spot const& a, Spot const& b) const
+    bool Sees(Spot const& a, Spot const& b) const { return InSight(a, b, VMAP::ModelIgnoreFlags::Nothing); }
+    // As the engine asks for a spell
+    bool Casts(Spot const& a, Spot const& b) const { return InSight(a, b, VMAP::ModelIgnoreFlags::M2); }
+
+    bool InSight(Spot const& a, Spot const& b, VMAP::ModelIgnoreFlags ignored) const
     {
         float const eyes = bot->GetCollisionHeight();
         return bot->GetMap()->isInLineOfSight(a.x, a.y, a.z + eyes, b.x, b.y, b.z + eyes, bot->GetPhaseMask(),
-                                              LINEOFSIGHT_ALL_CHECKS, VMAP::ModelIgnoreFlags::Nothing);
+                                              LINEOFSIGHT_ALL_CHECKS, ignored);
     }
 
     bool Answers(std::int16_t slot) const
@@ -90,11 +113,13 @@ PullRules::Input InputOf(PlayerbotAI* botAI, Player* bot, Picture const& picture
     in.way.speed = std::max(bot->GetSpeed(MOVE_RUN), 1.0f);
     in.callRadius = Awareness::AssistRadius();
     in.careful = Awareness::CareStretch(botAI);
-    if (AwarenessRules::OpensFromRange(picture.self.role))
+    in.closes = !AwarenessRules::OpensFromRange(picture.self.role);
+    bool const weapon = in.closes && WeaponShot(bot);
+    if (!in.closes || weapon)
     {
         // A hunter's too: the fight's reach of every role from range. GetRange("shoot") is no weapon's range (5 yd)
         in.shotYards = botAI->GetRange("spell");
-        in.shotLeastYards = bot->getClass() == CLASS_HUNTER ? SHOT_LEAST_YARDS : 0.0f;
+        in.shotLeastYards = weapon || bot->getClass() == CLASS_HUNTER ? SHOT_LEAST_YARDS : 0.0f;
     }
     return in;
 }
@@ -398,10 +423,19 @@ bool BeginAct(PlayerbotAI* botAI, Player* bot, Store& store, std::uint64_t targe
         plan.shoots = answer.points.shoots;
         plan.open = {answer.points.openX, answer.points.openY, answer.points.openZ};
         plan.stand = {answer.points.standX, answer.points.standY, answer.points.standZ};
+        if (pull.planId == target)
+        {
+            plan.corner = pull.plan.corner;
+            plan.comesSeconds = pull.plan.comesSeconds;
+        }
     }
+    pull.shotMs = 0;
     PullActRules::Begin(pull.act, target, plan,
                         {creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ()}, now);
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "pull", plan.shoots ? "shot" : "melee",
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "pull",
+                       plan.corner   ? "corner"
+                       : plan.shoots ? "shot"
+                                     : "melee",
                        WayRoundRules::Yards(here, plan.open),
                        {{"guid", static_cast<float>(ObjectGuid(target).GetCounter())},
                         {"open_x", plan.open.x},
@@ -427,7 +461,8 @@ PullActRules::Result StepAct(PlayerbotAI* botAI, Player* bot, Store& store)
                !Awareness::Fleeing(botAI) && !SteeringRules::Holds(store.list, SourceValue(Source::PvpFlight));
     f.noticed = fighters.target;
     f.others = fighters.others;
-    f.attacks = bot->GetVictim() && bot->GetVictim()->GetGUID().GetRawValue() == act.id;
+    f.attacks = (bot->GetVictim() && bot->GetVictim()->GetGUID().GetRawValue() == act.id) ||
+                (store.pull->shotMs && now - store.pull->shotMs < SHOT_FLIES_MS);
     f.gone = !creature || !creature->IsAlive() || creature->IsInEvadeMode() ||
              (!f.noticed && creature->GetVictim() && bot->GetVictim() != creature);
     if (creature && !f.gone)
@@ -451,6 +486,20 @@ PullActRules::Result StepAct(PlayerbotAI* botAI, Player* bot, Store& store)
     if (result.end != PullActRules::End::None)
         EndAct(bot, store, before, result.end);
     return result;
+}
+
+bool ShootsToDraw(PlayerbotAI* botAI, Player* bot, Store& store)
+{
+    PullStore& pull = *store.pull;
+    PullRules::Plan const& plan = pull.act.plan;
+    if (!plan.shoots || plan.comesSeconds <= 0.0f)
+        return false;
+    Creature* const creature = ObjectAccessor::GetCreature(*bot, ObjectGuid(pull.act.id));
+    std::uint32_t const spell = WeaponShot(bot);
+    if (creature && spell && !bot->isMoving() && !bot->IsNonMeleeSpellCast(false) &&
+        botAI->CanCastSpell(spell, creature, false) && botAI->CastSpell(spell, creature))
+        pull.shotMs = std::max<std::uint32_t>(Now(), 1);
+    return true;
 }
 
 PullActRules::End HandOverAct(Player* bot, Store& store, PullRules::Plan& plan, std::uint64_t& creature)

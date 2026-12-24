@@ -63,6 +63,8 @@ struct World
     bool attentive = true;  // it has a circle
     bool blind = false;     // ... but does not notice the bot
     bool shoots = false;    // the bot attacks from afar
+    bool closes = true;     // ... and fights hand to hand
+    float runs = 1.0f;      // the creature follows after so many seconds
     int bars = 0;           // so many of its attacks the door refuses
     bool attacks = false;
     std::uint32_t hitsAt = 0;
@@ -90,6 +92,8 @@ struct World
         late = dice.Of(3) ? 0 : dice.Of(4);
         shoots = dice.Of(3) == 0;
         bars = !shoots || dice.Of(4) ? 0 : dice.Of(200);
+        closes = !shoots || dice.Of(2) == 0;
+        runs = dice.Of(3) ? 0.0f : 4.0f;
     }
 
     PullRules::Plan PlanNow() const
@@ -98,6 +102,7 @@ struct World
         plan.why = NoPull::None;
         float const away = shoots ? reach + 6.0f : attentive ? reach - 1.0f : PullRules::MELEE_YARDS;
         plan.shoots = shoots;
+        plan.comesSeconds = !closes ? 0.0f : shoots || runs > 0.0f ? 8.0f : 3.0f;
         plan.open = {target.x - away, target.y, 0.0f};
         plan.stand = {target.x - away - (shoots && wanders ? 0.0f : 6.0f), target.y, 0.0f};
         plan.way.points[0] = bot;
@@ -150,7 +155,7 @@ struct World
             // The world
             if (noticed)
             {
-                if (Yards(bot, target) > 2.0f)
+                if (Yards(bot, target) > 2.0f && static_cast<float>(now - noticedMs) >= runs * 1000.0f)
                     Towards(target, bot, (SPEED + 1.0f) * 0.2f);
             }
             else if (wanders && !dice.Of(15))
@@ -199,7 +204,11 @@ struct World
                 ++ended[static_cast<std::size_t>(r.end)];
                 Check(1, !state.Runs(), "a pull that has ended runs");
                 if (r.end == End::Fight)
+                {
                     Check(4, Yards(bot, stand) <= THERE_YARDS, "fought elsewhere", Yards(bot, stand));
+                    Check(4, !closes || Yards(bot, target) <= STRIKES_YARDS, "a melee bot fights one that is not there",
+                          Yards(bot, target));
+                }
                 if (r.end == End::Left)
                     Check(3, asked || waited >= 30.0f, "left without an answer");
                 if (r.end == End::Late)
@@ -210,7 +219,7 @@ struct World
             if (noticed)
             {
                 Check(2, Yards(r.aim, stand) < 0.01f, "a noticed bot goes elsewhere than back");
-                Check(4, now - noticedMs <= 12000, "the way back takes too long");
+                Check(4, now - noticedMs <= 15000, "the way back takes too long");
             }
             else
             {
@@ -333,6 +342,7 @@ constexpr MutantRow MUTANTS[] = {
     {Mutant::ShooterWaits, 2, "a shooter waits to be noticed"},
     {Mutant::ShooterGoesNearer, 2, "a shooter goes up to the creature"},
     {Mutant::ShootsForEver, 3, "a shot the door refuses is tried for ever"},
+    {Mutant::NotAwaited, 4, "the creature is not waited for at the stand point"},
 };
 }  // namespace
 

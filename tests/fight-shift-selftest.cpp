@@ -1265,15 +1265,16 @@ void Leads()
     w.sims[1].more.dead = true;
     Check(6, next(w) == FS::End::CauseGone && w.shift.count == 0, "the cause gone");
     // A pull's: to the point it was given, whatever stands there, until its enemy has come up
-    auto const given = [&led]()
+    auto const given = [&led](std::uint32_t comesMs)
     {
         World made = led();
         made.state = FS::State{};
         made.sims[0].unit.x = made.x + 15.0f;
-        FS::GivePull(made.state, made.sims[0].unit.id, {made.x, made.y}, {made.x - 6.0f, made.y}, 7.0f, made.now);
+        FS::GivePull(made.state, made.sims[0].unit.id, {made.x, made.y}, {made.x - 6.0f, made.y}, 7.0f, comesMs,
+                     made.now);
         return made;
     };
-    w = given();
+    w = given(3000);
     Check(6, next(w) == FS::End::None && w.state.lead.runs && w.shift.count > 0 && w.state.shifts == 1,
           "the bot goes back with the pull's enemy");
     w.x -= 6.0f;
@@ -1282,14 +1283,25 @@ void Leads()
     World far = w;
     far.now += 3000;
     Check(6, next(far) == FS::End::Arrived, "an enemy that does not come up is not waited for");
-    World shooter = w;
-    shooter.role = FP::Role::Ranged;
+    // One it drew from afar or round a corner
+    far = given(8000);
+    next(far);
+    far.x -= 6.0f;
+    far.now += STEP_MS;
+    next(far);
+    far.now += 7800;
+    Check(6, next(far) == FS::End::None, "an enemy that comes from afar is not waited for");
+    far.now += STEP_MS;
+    Check(6, next(far) == FS::End::Arrived, "an enemy from afar that does not come is waited for on and on");
+    World shooter = given(0);
+    next(shooter);
+    shooter.x -= 6.0f;
     shooter.now += STEP_MS;
     Check(6, next(shooter) == FS::End::Arrived, "a bot that attacks from range fights from the point at once");
     w.sims[0].unit.x = w.x + 3.0f;
     w.now += STEP_MS;
     Check(6, next(w) == FS::End::Arrived, "its enemy is there");
-    w = given();
+    w = given(3000);
     Join(w.sims[1]);
     Check(6, next(w) == FS::End::CauseJoined, "a second enemy ends the way back");
     w = led();

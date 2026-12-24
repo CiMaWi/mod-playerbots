@@ -45,15 +45,22 @@ constexpr float LEASH_MARGIN_YARDS = 5.0f;
 // noticed on its way there, which draws the target as well
 constexpr float SHOT_OUTSIDE_YARDS = LEASH_YARDS - LEASH_MARGIN_YARDS - WayRoundRules::FLOOR_STEP_YARDS;
 constexpr float NOTICE_WAIT_SECONDS = 3.0f;  // at the notice point, then nearer
-constexpr float KEEPS_SLACK_YARDS = 0.1f;    // rounding, when a kept plan is read again
-constexpr float PULL_SECONDS = 30.0f;        // from the first step to the fight at the stand point
+constexpr float COMES_SECONDS = 3.0f;        // at the stand point, for the target to come up
+// ... from where it was shot, or round a corner: a caster casts on for up to 4 s before it follows, then up to 25 yd
+constexpr float COMES_FAR_SECONDS = 8.0f;
+constexpr float CORNER_YARDS = 15.0f;      // from the notice point to a stand point out of an enemy's sight
+constexpr float KEEPS_SLACK_YARDS = 0.1f;  // rounding, when a kept plan is read again
+constexpr float PULL_SECONDS = 30.0f;      // from the first step to the fight at the stand point
 
 constexpr std::size_t SECTORS = 32;     // directions from the target; one stand point is asked about in each
 constexpr std::size_t WAYS_MAX = 3;     // way searches of one plan, one in a call (AV.53)
 constexpr std::uint8_t CALLS_MAX = 4;   // of one plan: every half second, a bot stands no longer than 2 s for it
 constexpr unsigned QUESTIONS_MAX = 24;  // of floor and sight in one call
 constexpr int SHOT_PLACES = 7;          // asked in one direction, from the farthest to the nearest
+constexpr int CORNER_NEARER = 3;        // stand points of one direction asked about before the farthest
+constexpr int CORNER_TURNS = 3;         // directions to either side in which the bot may be noticed
 static_assert(3 * SHOT_PLACES + 1 <= QUESTIONS_MAX, "a direction must fit into a call");
+static_assert(1 + CORNER_NEARER + 1 + 6 * CORNER_TURNS + 1 <= QUESTIONS_MAX, "... also one with a corner");
 
 // Why there is no pull; in the order the tests are made, so the last one any stand point came to is the answer
 enum class NoPull : std::uint8_t
@@ -68,6 +75,7 @@ enum class NoPull : std::uint8_t
     Notice,   // no place to be noticed or to shoot from outside the other circles
     Ground,   // the straight way back to the stand point has no floor
     Sight,    // the target is not seen from there
+    Corner,   // an enemy that shoots: no ground out of its sight near where it notices the bot
     Way,      // no way to the notice point
     Joins,    // another joins on the way
     Late,     // it takes too long
@@ -80,8 +88,8 @@ enum class NoPull : std::uint8_t
 constexpr char const* Word(NoPull why)
 {
     constexpr std::array<char const*, static_cast<std::size_t>(NoPull::Count)> WORDS{
-        "none",   "unknown", "busy", "company", "leash", "stand",  "call",    "notice",
-        "ground", "sight",   "way",  "joins",   "late",  "strong", "not_yet", "failed"};
+        "none",  "unknown", "busy", "company", "leash", "stand",  "call",    "notice", "ground",
+        "sight", "corner",  "way",  "joins",   "late",  "strong", "not_yet", "failed"};
     return why < NoPull::Count ? WORDS[static_cast<std::size_t>(why)] : "?";
 }
 
@@ -109,7 +117,11 @@ enum class Mutant : std::uint8_t
     WaysAtOnce,
     QuestionsNotCounted,
     TriedForgotten,
-    CallsNotCounted
+    CallsNotCounted,
+    ShooterFollows,
+    CornerAnywhere,
+    NeverAtItsPlace,
+    AtItsPlaceFirst
 };
 
 #ifdef PULL_RULES_MUTANTS
@@ -131,6 +143,7 @@ struct Input
     // The range of an attack from afar; 0: none, the bot goes to be noticed
     float shotYards = 0.0f;
     float shotLeastYards = 0.0f;
+    bool closes = false;   // it only opens from afar and fights hand to hand, as a bot without a shot does
     bool careful = false;  // AwarenessRules::JudgeTarget's
 };
 
@@ -140,10 +153,12 @@ struct Plan
     std::uint64_t creature = 0;  // the other one that is in the way
     bool wait = false;           // it moves: the same question may have another answer soon
     bool shoots = false;         // from `open`; else the bot is noticed there
+    bool corner = false;         // `stand` is out of the sight of the target, which shoots
     Spot open;
     Spot stand;
-    WayRoundRules::Way way;  // to `open`
-    float seconds = 0.0f;    // at most, until the fight at `stand`
+    WayRoundRules::Way way;              // to `open`
+    float seconds = 0.0f;                // at most, until the fight at `stand`
+    float comesSeconds = COMES_SECONDS;  // at `stand`, for the target to come up; 0: it is attacked from there
 
     bool Found() const { return why == NoPull::None; }
 };
@@ -153,6 +168,8 @@ struct Plan
 struct Tried
 {
     std::uint32_t sectors = 0;
+    std::uint32_t opens = 0;  // directions of a corner's notice points whose way was asked
+    bool here = false;        // no corner: the directions are those to its own place
     std::uint8_t ways = 0;
     std::uint8_t calls = 0;
     NoPull why = NoPull::Unknown;  // the plan's, so far
@@ -262,32 +279,169 @@ private:
         _plan.why = NoPull::Leash;
         Collect();
 
-        if (_tried.sectors)
+        if (_tried.sectors || _tried.here)
             Resume();
-        bool wayAsked = false;
+        if (Target().casts && Closes() && !Wrong(Mutant::ShooterFollows))
+            return OutOfSight();
         for (std::size_t i = 0; i < _count && _tried.ways < WAYS_MAX; ++i)
         {
             Spot const& stand = StandAt(_order[i].cell);
-            std::uint32_t const sector = 1u << SectorOf(stand);
-            if ((_tried.sectors & sector) || !Passes(stand, _order[i].yards))
-                continue;
-            if ((wayAsked && !Wrong(Mutant::WaysAtOnce)) || !MayAsk())
-                return Refused(NoPull::NotYet);
-            std::uint8_t const ways = _tried.ways;
-            bool const found = Asked(stand, _order[i].yards);
-            if (found)
+            float const yards = _order[i].yards;
+            std::size_t const sector = SectorOf(stand);
+            if (!(_tried.sectors >> sector & 1u) && Passes(stand, yards) &&
+                Answered(sector, [&] { return Asked(stand, yards); }))
                 return _plan;
-            // Cut short, the direction is asked again first of all
-            if (_cut)
-                return Refused(NoPull::NotYet);
-            wayAsked = wayAsked || _tried.ways != ways;
-            if (!Wrong(Mutant::TriedForgotten))
-                _tried.sectors |= sector;
-            _tried.why = _plan.why;
-            _tried.creature = _plan.creature;
-            _tried.wait = _plan.wait;
         }
         return _plan;
+    }
+
+    // An enemy that shoots stands and casts, and follows one that is out of its sight: it is drawn round a corner. With
+    // none it is fought where it stands, if nobody joins there
+    Plan const& OutOfSight()
+    {
+        for (std::size_t i = 0; i < _count && _tried.ways < WAYS_MAX && !_tried.here; ++i)
+        {
+            Spot const& stand = StandAt(_order[i].cell);
+            std::size_t const sector = SectorOf(stand);
+            if (!(_tried.sectors >> sector & 1u) && !Wrong(Mutant::AtItsPlaceFirst) && Stands(stand) &&
+                Answered(sector, [&] { return Cornered(i, sector); }))
+                return _plan;
+        }
+        if (!_tried.here)
+        {
+            _tried.here = true;
+            _tried.sectors = 0;
+        }
+        float const towards = std::atan2(Bot().y - _at.y, Bot().x - _at.x);
+        for (std::size_t turn = 0; turn < SECTORS && _tried.ways < WAYS_MAX && !Wrong(Mutant::NeverAtItsPlace); ++turn)
+        {
+            float const angle = towards + Turned(turn);
+            Spot stand;
+            Spot open;
+            if ((_tried.sectors >> turn & 1u) || !OnFloor(angle, MELEE_YARDS, stand) ||
+                !OnFloor(angle, _nearest, open) || (_tried.opens >> SectorOf(open) & 1u) || !Stands(stand) ||
+                !OpensAt(open, stand))
+                continue;
+            if (Answered(turn,
+                         [&]
+                         {
+                             if (!Sees(open, _at))
+                                 return Falls(NoPull::Sight);
+                             return Floored(open, stand) ? Planned(open, stand, COMES_SECONDS) : Falls(NoPull::Ground);
+                         }))
+                return _plan;
+        }
+        return _plan;
+    }
+
+    // Asks about one direction. True: the call is over, with a plan or without
+    template <class Ask>
+    bool Answered(std::size_t sector, Ask&& ask)
+    {
+        std::uint8_t const ways = _tried.ways;
+        bool const may = (!_wayAsked || Wrong(Mutant::WaysAtOnce)) && MayAsk();
+        if (may && ask())
+            return true;
+        // Cut short, the direction is asked again first of all
+        if (!may || _cut)
+        {
+            Refused(NoPull::NotYet);
+            return true;
+        }
+        _wayAsked = _wayAsked || _tried.ways != ways;
+        if (!Wrong(Mutant::TriedForgotten))
+            _tried.sectors |= 1u << sector;
+        _tried.why = _plan.why;
+        _tried.creature = _plan.creature;
+        _tried.wait = _plan.wait;
+        return false;
+    }
+
+    // The bot fights the target hand to hand
+    bool Closes() const { return _in.shotYards <= 0.0f || _in.closes; }
+
+    // One direction's step, to either side by turns: 0, 1, -1, 2, ...
+    static float Turned(std::size_t turn)
+    {
+        constexpr float STEP = 2.0f * 3.14159265f / static_cast<float>(SECTORS);
+        float const steps = static_cast<float>((turn + 1) / 2);
+        return (turn % 2 ? steps : -steps) * STEP;
+    }
+
+    // The place this far from the target in this direction; false: no floor there
+    bool OnFloor(float angle, float yards, Spot& spot) const
+    {
+        spot = {_at.x + yards * std::cos(angle), _at.y + yards * std::sin(angle), _at.z};
+        std::uint16_t const cell = _in.floor->CellAt(spot);
+        if (cell == WayRoundRules::NO_CELL)
+            return false;
+        spot.z = _in.floor->cells[cell].at.z;
+        return true;
+    }
+
+    // Whether its casts do not reach the spot from where it stands. It is away from its home when it wanders
+    bool Hidden(Spot const& spot) { return Wrong(Mutant::CornerAnywhere) || (Counted() && !_asks.Casts(_at, spot)); }
+    bool HiddenFromHome(Spot const& spot)
+    {
+        Spot const home{Target().homeX, Target().homeY, Target().homeZ};
+        return Yards(home, _at) <= WayRoundRules::SAME_PLACE_YARDS || Wrong(Mutant::CornerAnywhere) ||
+               (Counted() && !_asks.Casts(home, spot));
+    }
+
+    // A stand point out of its sight in this direction, the first of which is _order[first], and beside it the place
+    // where the bot is noticed or shoots
+    bool Cornered(std::size_t first, std::size_t sector)
+    {
+        std::array<Spot, CORNER_NEARER> nearer;
+        int count = 0;
+        Spot stand;
+        for (std::size_t i = first; i < _count; ++i)
+        {
+            Spot const& spot = StandAt(_order[i].cell);
+            if (SectorOf(spot) != sector || !Stands(spot))
+                continue;
+            if (count < CORNER_NEARER)
+                nearer[static_cast<std::size_t>(count++)] = spot;
+            stand = spot;
+        }
+        // What hides the nearer ground hides the farthest: a direction in its sight costs one question
+        if (!Hidden(stand))
+            return Falls(NoPull::Corner);
+        for (int i = 0; i < count; ++i)
+            if (Spot const& spot = nearer[static_cast<std::size_t>(i)]; Yards(spot, stand) > 0.0f && Hidden(spot))
+            {
+                stand = spot;
+                break;
+            }
+        if (_cut || !HiddenFromHome(stand))
+            return Falls(NoPull::Corner);
+        float const angle = std::atan2(stand.y - _at.y, stand.x - _at.x);
+        for (std::size_t turn = 1; turn <= 2 * CORNER_TURNS; ++turn)
+        {
+            Spot open;
+            if (!OnFloor(angle + Turned(turn), _nearest, open) || (_tried.opens >> SectorOf(open) & 1u) ||
+                Yards(open, stand) > CORNER_YARDS || !NearHome(open))
+                continue;
+            // It comes by the notice point
+            if (!Unheard(_at, open) || !Unheard(open, stand) || !OpensAt(open, stand))
+                continue;
+            if (!Sees(open, _at) || !Floored(open, stand) || !Sees(stand, open))
+            {
+                if (_cut)
+                    return false;
+                continue;
+            }
+            std::uint8_t const ways = _tried.ways;
+            bool const found = Planned(open, stand, COMES_FAR_SECONDS);
+            _plan.corner = found;
+            if (found || _cut || _tried.ways != ways)
+            {
+                if (_tried.ways != ways)
+                    _tried.opens |= 1u << SectorOf(open);
+                return found;
+            }
+        }
+        return Falls(NoPull::Corner);
     }
 
     Seen const& Target() const { return _picture.units[static_cast<std::size_t>(_in.target)]; }
@@ -489,16 +643,18 @@ private:
     }
 
     // The stand points far enough from the target and near enough to its home, the nearest to the target first. Within
-    // a step of the floor all are as near: there the one nearest to the bot is first
+    // a step of the floor all are as near: there the one nearest to the bot is first. Out of its sight every place is
+    // far enough
     void Collect()
     {
+        float const nearest = Target().casts && Closes() && !Wrong(Mutant::ShooterFollows) ? MELEE_YARDS : _nearest;
         for (std::size_t c = 0; c < _in.floor->count; ++c)
         {
             Spot const& stand = StandAt(static_cast<std::uint16_t>(c));
             float const yards = Yards(stand, _at);
-            if (yards >= _nearest && (NearHome(stand) || Wrong(Mutant::NoLeash)))
+            if (yards >= nearest && (NearHome(stand) || Wrong(Mutant::NoLeash)))
                 _order[_count++] = {yards, Yards(stand, Bot()),
-                                    static_cast<std::uint16_t>((yards - _nearest) / WayRoundRules::FLOOR_STEP_YARDS),
+                                    static_cast<std::uint16_t>((yards - nearest) / WayRoundRules::FLOOR_STEP_YARDS),
                                     static_cast<std::uint16_t>(c)};
         }
         std::sort(_order.begin(), _order.begin() + static_cast<std::ptrdiff_t>(_count),
@@ -529,14 +685,25 @@ private:
     // The tests that ask nobody
     bool Passes(Spot const& stand, float yards)
     {
+        // A shooter's own place is only known when the sight was asked
+        return Stands(stand) && (_in.shotYards > 0.0f || OpensAt(Towards(stand, _nearest, yards), stand));
+    }
+
+    bool Stands(Spot const& stand)
+    {
         std::uint64_t whose = 0;
         if (ClearAt(stand, whose) < STAND_CLEAR_YARDS && !Wrong(Mutant::StandAnywhere))
             return Falls(NoPull::Stand, whose);
+        return Unheard(_at, stand);
+    }
+
+    // Whether its call reaches nobody while it goes from a to b
+    bool Unheard(Spot const& a, Spot const& b)
+    {
         for (std::size_t i = 0; i < _picture.count && !Wrong(Mutant::CallsAtItsPlaceOnly); ++i)
-            if (CallYards(_picture.units[i], _at, stand) <= _in.callRadius + CALL_MARGIN_YARDS && Answers(i))
+            if (CallYards(_picture.units[i], a, b) <= _in.callRadius + CALL_MARGIN_YARDS && Answers(i))
                 return Falls(NoPull::Call, _picture.units[i].guid);
-        // A shooter's own place is only known when the sight was asked
-        return _in.shotYards > 0.0f || OpensAt(Towards(stand, _nearest, yards), stand);
+        return true;
     }
 
     bool OpensAt(Spot const& open, Spot const& stand)
@@ -603,14 +770,14 @@ private:
             if (!Floored(open, stand))
                 return Falls(NoPull::Ground);
             if (Sees(open, _at) && (Yards(open, stand) <= 0.0f || Sees(stand, open)))
-                return Planned(open, stand, yards);
+                return Planned(open, stand, !Closes() ? 0.0f : shoots ? COMES_FAR_SECONDS : COMES_SECONDS);
             if (_cut || farthest <= _nearest)
                 break;
         }
         return Falls(NoPull::Sight);
     }
 
-    bool Planned(Spot const& open, Spot const& stand, float standYards)
+    bool Planned(Spot const& open, Spot const& stand, float comesSeconds)
     {
         bool const shoots = _in.shotYards > 0.0f;
         // The way ends outside the target's circle, the last piece into it is straight
@@ -653,8 +820,8 @@ private:
         seconds += NOTICE_WAIT_SECONDS;
         // Not noticed, it goes nearer, and all of that back
         if (!shoots)
-            seconds += (openYards - MELEE_YARDS) / _in.way.speed;
-        seconds += (standYards - (shoots ? openYards : MELEE_YARDS)) / _in.way.speed;
+            seconds += 2.0f * (openYards - MELEE_YARDS) / _in.way.speed;
+        seconds += Yards(open, stand) / _in.way.speed;
         if (std::uint64_t const joiner = JoinerOn(open, stand, seconds, true))
             return Falls(NoPull::Joins, joiner);
         if (seconds + _in.spentSeconds > PULL_SECONDS && !Wrong(Mutant::NoTime))
@@ -669,6 +836,7 @@ private:
         _plan.stand = stand;
         _plan.way = to;
         _plan.seconds = seconds;
+        _plan.comesSeconds = comesSeconds;
         return true;
     }
 
@@ -679,6 +847,7 @@ private:
     Plan _plan;
     unsigned _questions = 0;
     bool _cut = false;  // a question more was needed
+    bool _wayAsked = false;
     Spot _at;
     std::uint32_t _answerAsked = 0;
     std::uint32_t _answers = 0;
@@ -696,6 +865,7 @@ private:
 //   Way(WayRoundRules::Input const&) -> WayRoundRules::Answer, over the same floor, with a walk of its own
 //   Ground(a, b) -> how many yards of the straight line have floor
 //   Sees(a, b) -> whether a unit at a sees one at b
+//   Casts(a, b) -> whether a spell cast at a reaches a unit at b; more than sees it, through a tree for one
 //   Answers(slot) -> whether the engine lets this unit answer the target's call against the bot, its place left out
 template <class Asks>
 Plan Find(Input const& in, Tried& tried, Asks&& asks)

@@ -32,7 +32,8 @@ struct PullStore
     PullRules::Plan plan;                         // the last one found, with its way, and of whom and when
     std::uint64_t planId = 0;
     std::uint32_t planMs = 0;
-    PullActRules::State act;  // the pull that is carried out
+    PullActRules::State act;   // the pull that is carried out
+    std::uint32_t shotMs = 0;  // when a melee bot shot at its creature last, 0: never
 };
 
 // Adds the pull to a judgement that left the creature as `many`: found, still asked for (Unknown, `asks`), or none.
@@ -47,6 +48,9 @@ std::uint64_t StandsForPull(PlayerbotAI const* botAI);
 bool PullRuns(Store const& store);
 bool BeginAct(PlayerbotAI* botAI, Player* bot, Store& store, std::uint64_t target);
 PullActRules::Result StepAct(PlayerbotAI* botAI, Player* bot, Store& store);
+// The creature is shot by a bot that fights hand to hand (AW.35): one shot, and it waits for the creature. True: the
+// pull that is carried out is such a one
+bool ShootsToDraw(PlayerbotAI* botAI, Player* bot, Store& store);
 // The combat engine took the fight over: Fight when the creature comes for the bot alone, whose way back is the fight's
 // from now on, to the plan's stand point; else Joined. The pull is over. None: the bot attacks and has not struck yet
 PullActRules::End HandOverAct(Player* bot, Store& store, PullRules::Plan& plan, std::uint64_t& creature);

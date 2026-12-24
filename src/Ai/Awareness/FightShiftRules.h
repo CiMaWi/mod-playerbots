@@ -67,8 +67,7 @@ constexpr float CALL_MARGIN_YARDS = 3.0f;
 constexpr float LEASH_YARDS = 30.0f;  // the core's CreatureLeashRadius, planar from the enemy's home
 constexpr float LEASH_MARGIN_YARDS = 5.0f;
 constexpr std::uint32_t BOUND_SLACK_MS = 2000;
-// A pull's lead (GivePull): at its point the bot waits this long at most for the creature to come this near
-constexpr std::uint32_t PULL_COMES_MS = 3000;
+// A pull's lead (GivePull): at its point the bot waits for the creature to come this near
 constexpr float PULL_NEAR_YARDS = 5.0f;
 constexpr float RING_YARDS = 3.0f;
 constexpr float HOLD_NEAR_YARDS = 5.0f;   // the ranged hold: a creature's keep-out this near the bot
@@ -250,6 +249,7 @@ struct Lead
     std::uint32_t endsMs = 0;
     bool there = false;  // a pull's: at its point since thereMs
     std::uint32_t thereMs = 0;
+    std::uint32_t comesMs = 0;  // ... and so long there for its enemy to come up
     std::array<std::uint64_t, LEAD_ENEMIES_MAX> enemies{};
     std::uint8_t enemyCount = 0;
 };
@@ -798,8 +798,10 @@ void Begin(Facts const& f, Asks const& asks, Result& r)
 }
 
 // The way back of a pull (awareness-supervised INTERFACE.md §5): a lead whose point its plan gave, for the one enemy
-// the bot drew. It counts as one of the fight's
-inline void GivePull(State& state, std::uint64_t enemy, Point bot, Point at, float speed, std::uint32_t now)
+// the bot drew. It counts as one of the fight's. comesMs: how long the bot waits there for the enemy to come up, 0 for
+// one that attacks from there
+inline void GivePull(State& state, std::uint64_t enemy, Point bot, Point at, float speed, std::uint32_t comesMs,
+                     std::uint32_t now)
 {
     state.search = Search{};
     Lead& lead = state.lead;
@@ -811,8 +813,9 @@ inline void GivePull(State& state, std::uint64_t enemy, Point bot, Point at, flo
     lead.from = bot;
     lead.at = at;
     lead.beganMs = now;
-    lead.endsMs = now + static_cast<std::uint32_t>(1000.0f * Apart(bot, at) / std::max(speed, 1.0f)) + BOUND_SLACK_MS +
-                  PULL_COMES_MS;
+    lead.endsMs =
+        now + static_cast<std::uint32_t>(1000.0f * Apart(bot, at) / std::max(speed, 1.0f)) + BOUND_SLACK_MS + comesMs;
+    lead.comesMs = comesMs;
     lead.enemies[lead.enemyCount++] = enemy;
     state.causes[state.shifts % SHIFTS_PER_FIGHT] = enemy;
     ++state.shifts;
@@ -863,10 +866,10 @@ End EndOf(Facts const& f, Asks const& asks, Lead& lead)
         if (!lead.there)
             lead.thereMs = f.nowMs;
         lead.there = true;
-        // Its fight begins at the point: a bot that goes to meet the creature goes back towards the others. One that
-        // attacks from range does so from there
-        if (!pull || (f.ranged && !Wrong(Mutant::ShooterAwaits)) || Wrong(Mutant::PullNotAwaited) ||
-            Apart(bot, At(f.units[cause])) <= PULL_NEAR_YARDS || f.nowMs - lead.thereMs >= PULL_COMES_MS)
+        // Its fight begins at the point: a bot that goes to meet the creature goes back towards the others
+        std::uint32_t const comesMs = Wrong(Mutant::ShooterAwaits) ? std::max(lead.comesMs, 1000u) : lead.comesMs;
+        if (!pull || Wrong(Mutant::PullNotAwaited) || Apart(bot, At(f.units[cause])) <= PULL_NEAR_YARDS ||
+            f.nowMs - lead.thereMs >= comesMs)
             return End::Arrived;
     }
     Point const way = SteeringRules::Sub(lead.at, lead.from);

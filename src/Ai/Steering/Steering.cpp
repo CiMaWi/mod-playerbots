@@ -2552,9 +2552,12 @@ bool KeepPull(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     Unit const* const victim = bot->GetVictim();
     if (result.strikes && (!victim || victim->GetGUID().GetRawValue() != creature))
     {
-        // From afar, or nobody noticed the bot: it attacks, and the creature that comes is led back all the same
-        store.walkAttack = creature;
+        // From afar, or nobody noticed the bot: it attacks, and the creature that comes is led back all the same. An
+        // attack would send a melee bot to the creature: it only shoots
         Awareness::NoteNamed(botAI, creature);
+        if (ShootsToDraw(botAI, bot, store))
+            return true;
+        store.walkAttack = creature;
         botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
         store.walkAttack = 0;
     }
@@ -2571,13 +2574,13 @@ void HandPullOver(Player* bot, Store& store, std::uint32_t now)
     PullActRules::End const end = HandOverAct(bot, store, plan, creature);
     if (end == PullActRules::End::None)
         return;
-    // A bot that shot from its stand point has no way back
+    // A bot that attacks from its stand point has no way back
     WayRoundRules::Spot const here{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
     if (end == PullActRules::End::Fight &&
-        !(plan.shoots && WayRoundRules::Yards(here, plan.stand) <= PullActRules::THERE_YARDS))
+        (plan.comesSeconds > 0.0f || WayRoundRules::Yards(here, plan.stand) > PullActRules::THERE_YARDS))
     {
         FightShiftRules::GivePull(store.shift->state, creature, {here.x, here.y}, {plan.stand.x, plan.stand.y},
-                                  bot->GetSpeed(MOVE_RUN), now);
+                                  bot->GetSpeed(MOVE_RUN), PullActRules::ComesMs(plan), now);
         ++store.shiftLeads;
         ShiftRow(bot, store, store.shift->state.lead, FightShiftRules::End::None, now);
     }

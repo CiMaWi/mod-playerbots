@@ -7,7 +7,7 @@
 // The plan of a pull (src/Ai/Awareness/PullRules.h; awareness-supervised INTERFACE.md §5): the invariants L1 to L5 over
 // made-up camps with the real way round, each plan also carried out among creatures that notice, chase and call for
 // help as the core's do; F6 is the plan's form (nearest, floor, sight, the shot, the wait) and Q7 what one call may ask
-// (AV.53). One wrong rule or more for each.
+// (AV.53), C8 an enemy that shoots, drawn round a corner (AV7d). One wrong rule or more for each.
 
 #define PULL_RULES_MUTANTS
 
@@ -29,8 +29,8 @@ namespace
 using namespace PullRules;
 using WayRoundRules::Between;
 
-constexpr int INVARIANTS = 7;
-constexpr char const* NAMES = "-LLLLLFQ";
+constexpr int INVARIANTS = 8;
+constexpr char const* NAMES = "-LLLLLFQC";
 constexpr int WORLDS = 1500;
 constexpr float SPEED = 7.0f;
 constexpr float CHASE_SPEED = 8.0f;
@@ -70,6 +70,7 @@ struct Mob
     int faction = 0;
     int level = 0;
     bool neutral = false;
+    bool casts = false;
     std::vector<Spot> path;  // walked to its end
     // The carrying out
     Spot to;
@@ -83,7 +84,7 @@ struct Wall
     Spot a;
     Spot b;
     bool low = false;    // a ditch: no floor, but seen across
-    bool hedge = false;  // walked through, but not seen through
+    bool hedge = false;  // walked through, but not seen through; casts go through it
 };
 
 struct Camp
@@ -94,7 +95,14 @@ struct Camp
     Spot player{};  // one the bot keeps away from this far, 0: none
     float playerYards = 0.0f;
 
-    float Reach(Spot const& a, Spot const& b, bool sight = false) const
+    enum class For
+    {
+        Feet,
+        Eyes,
+        Casts
+    };
+
+    float Reach(Spot const& a, Spot const& b, For what = For::Feet) const
     {
         auto const cross = [](Spot const& o, Spot const& p, Spot const& q)
         { return (p.x - o.x) * (q.y - o.y) - (p.y - o.y) * (q.x - o.x); };
@@ -102,7 +110,7 @@ struct Camp
         float const length = reach;
         for (Wall const& wall : walls)
         {
-            if (sight ? wall.low : wall.hedge)
+            if ((what != For::Feet && wall.low) || (what != For::Eyes && wall.hedge))
                 continue;
             float const p = cross(wall.a, wall.b, a);
             float const q = cross(wall.a, wall.b, b);
@@ -113,7 +121,8 @@ struct Camp
     }
 
     bool Clear(Spot const& a, Spot const& b) const { return Reach(a, b) >= Yards(a, b) - 0.01f; }
-    bool Sees(Spot const& a, Spot const& b) const { return Reach(a, b, true) >= Yards(a, b) - 0.01f; }
+    bool Sees(Spot const& a, Spot const& b) const { return Reach(a, b, For::Eyes) >= Yards(a, b) - 0.01f; }
+    bool Casts(Spot const& a, Spot const& b) const { return Reach(a, b, For::Casts) >= Yards(a, b) - 0.01f; }
 };
 
 float ToSegment(Spot const& a, Spot const& b, Spot const& p)
@@ -149,6 +158,11 @@ struct Asks
         ++questions;
         return camp.Sees(a, b);
     }
+    bool Casts(Spot const& a, Spot const& b)
+    {
+        ++questions;
+        return camp.Casts(a, b);
+    }
     bool Answers(std::int16_t slot) const
     {
         return camp.mobs[static_cast<std::size_t>(slot)].faction == camp.mobs[0].faction;
@@ -163,7 +177,7 @@ struct Question
     Plan plan;
     int calls = 0;
 
-    explicit Question(Camp const& camp, float shot = 0.0f, float spent = 0.0f)
+    explicit Question(Camp const& camp, float shot = 0.0f, float spent = 0.0f, bool closes = false)
     {
         picture.self.guid = 1;
         picture.self.x = camp.bot.x;
@@ -180,6 +194,7 @@ struct Question
             unit.z = mob.at.z;
             unit.homeX = mob.home.x;
             unit.homeY = mob.home.y;
+            unit.casts = mob.casts;
             unit.reachYards = mob.neutral ? 0.0f : mob.reach;
             unit.bandYards = 10.0f;
             unit.inSight = camp.Sees(camp.bot, mob.at);
@@ -220,6 +235,7 @@ struct Question
         in.floor = theFloor.get();
         in.shotYards = shot;
         in.shotLeastYards = shot > 0.0f ? 8.0f : 0.0f;
+        in.closes = closes;
         in.spentSeconds = spent;
         Ask(camp);
     }
@@ -313,7 +329,7 @@ Spot KnownPlace(Mob const& mob, float seconds)
 }
 
 // One plan against §5, from the camp and not from the rule's own sums
-void CheckPlan(Camp const& camp, Plan const& plan, float shot)
+void CheckPlan(Camp const& camp, Plan const& plan, float shot, bool closes)
 {
     Mob const& target = camp.mobs[0];
     bool near = false;
@@ -329,6 +345,26 @@ void CheckPlan(Camp const& camp, Plan const& plan, float shot)
         if (camp.mobs[m].faction == target.faction && !camp.mobs[m].neutral)
             Check(2, ToSegment(target.at, plan.stand, camp.mobs[m].at) > CALL_YARDS + 2.99f,
                   "its call reaches another on the way", ToSegment(target.at, plan.stand, camp.mobs[m].at));
+
+    // One that shoots is drawn out of its sight, by a bot that must strike it, or fought where it stands
+    bool const corner = target.casts && (closes || shot <= 0.0f);
+    bool const here = corner && Yards(plan.stand, target.at) <= 4.01f;
+    Check(8, plan.corner == (corner && !here), "a corner told where there is none");
+    if (corner && !here)
+    {
+        Check(8, !camp.Casts(target.at, plan.stand), "the stand point is in its sight");
+        Check(8, !camp.Casts(target.home, plan.stand), "the stand point is in sight of its home");
+        Check(8, Yards(plan.open, plan.stand) <= 15.01f, "the corner is far from the notice point",
+              Yards(plan.open, plan.stand));
+        for (std::size_t m = 1; m < camp.mobs.size(); ++m)
+            if (camp.mobs[m].faction == target.faction && !camp.mobs[m].neutral)
+                Check(8,
+                      ToSegment(plan.open, plan.stand, camp.mobs[m].at) > CALL_YARDS + 2.99f &&
+                          ToSegment(target.at, plan.open, camp.mobs[m].at) > CALL_YARDS + 2.99f,
+                      "its call reaches another on its way round the corner");
+    }
+    float const comes = !closes && shot > 0.0f ? 0.0f : (corner && !here) || (shot > 0.0f && !here) ? 8.0f : 3.0f;
+    Check(8, plan.comesSeconds == comes, "waited for too long or too short at the stand point", plan.comesSeconds);
 
     // L1: walked at the bot's pace, the wait at the notice point and the steps nearer included
     std::vector<Spot> places(plan.way.points.begin(), plan.way.points.begin() + plan.way.count);
@@ -395,7 +431,7 @@ void CheckPlan(Camp const& camp, Plan const& plan, float shot)
     else
         Check(6, !plan.shoots && (target.neutral || open < target.reach), "it is not noticed there", open,
               target.reach);
-    Check(6, Yards(plan.stand, target.at) >= open - 0.01f, "the stand point is nearer than the notice point");
+    Check(6, corner || Yards(plan.stand, target.at) >= open - 0.01f, "the stand point is nearer than the notice point");
 }
 
 struct Outcome
@@ -405,6 +441,7 @@ struct Outcome
     bool left = false;
     float seconds = 0.0f;  // until the fight at the stand point, or left
     float leash = 0.0f;    // the target's farthest place from its home
+    float came = 0.0f;     // how near it was when the bot's wait at the stand point was over
 };
 
 void Step(Spot& at, Spot const& to, float yards)
@@ -414,10 +451,12 @@ void Step(Spot& at, Spot const& to, float yards)
 }
 
 // The plan carried out: the question is asked again every 2 s on the way, as the walk does
-Outcome CarryOut(Camp camp, Dice& dice, float shot)
+Outcome CarryOut(Camp camp, Dice& dice, float shot, bool closes)
 {
     Outcome out;
-    Question first(camp, shot);
+    Question first(camp, shot, 0.0f, closes);
+    float unseen = 0.0f;
+    bool follows = false;
     Plan plan = first.plan;
     std::size_t next = 1;
     float ask = ASK_SECONDS;
@@ -437,13 +476,15 @@ Outcome CarryOut(Camp camp, Dice& dice, float shot)
                 if (fought == 0.0f)
                     out.seconds = now;
                 fought += TICK;
+                if (fought <= plan.comesSeconds)
+                    out.came = Yards(camp.bot, target.at);
             }
         }
         else if (!there)
         {
             if (ask <= 0.0f)
             {
-                Question again(camp, shot, now);
+                Question again(camp, shot, now, closes);
                 if (!again.plan.Found())
                 {
                     out.left = true;
@@ -489,7 +530,10 @@ Outcome CarryOut(Camp camp, Dice& dice, float shot)
                     return out;
                 }
                 out.begun = true;
-                if (Yards(mob.at, camp.bot) > 3.0f)
+                // One that casts follows once the bot has been out of its sight for 4 s (AV7d's fact)
+                unseen = camp.Casts(mob.at, camp.bot) ? 0.0f : unseen + TICK;
+                follows = follows || !mob.casts || unseen >= 4.0f;
+                if (follows && Yards(mob.at, camp.bot) > 3.0f)
                     Step(mob.at, camp.bot, CHASE_SPEED * TICK);
                 out.leash = std::max(out.leash, Yards(mob.at, mob.home));
                 if (mob.callIn <= 0.0f)
@@ -531,7 +575,7 @@ Outcome CarryOut(Camp camp, Dice& dice, float shot)
     return out;
 }
 
-Camp MadeUp(Dice& dice)
+Camp MadeUp(Dice& dice, bool casts)
 {
     Camp camp;
     int const count = 1 + dice.Of(8);
@@ -563,6 +607,20 @@ Camp MadeUp(Dice& dice)
         Spot const a{dice.In(-spread, spread), dice.In(-spread, spread), 0.0f};
         camp.walls.push_back({a, {a.x + dice.In(-20.0f, 20.0f), a.y + dice.In(-20.0f, 20.0f), 0.0f}, dice.Of(2) == 0});
     }
+    camp.mobs[0].casts = casts;
+    // Houses about it
+    for (int h = casts ? 2 + dice.Of(3) : 0; h > 0; --h)
+    {
+        float const angle = dice.In(0.0f, 6.28f);
+        float const yards = dice.In(8.0f, 18.0f);
+        Spot const low{camp.mobs[0].at.x + yards * std::cos(angle) - 4.0f,
+                       camp.mobs[0].at.y + yards * std::sin(angle) - 3.0f, 0.0f};
+        Spot const high{low.x + dice.In(6.0f, 10.0f), low.y + dice.In(5.0f, 8.0f), 0.0f};
+        Spot const left{low.x, high.y, 0.0f};
+        Spot const right{high.x, low.y, 0.0f};
+        for (Wall const& wall : {Wall{low, left}, Wall{left, high}, Wall{high, right}, Wall{right, low}})
+            camp.walls.push_back(wall);
+    }
     // The bot stands outside every circle, 25 to 50 yd from the target
     for (int tries = 0; tries < 200; ++tries)
     {
@@ -583,31 +641,54 @@ struct Table
     long joined = 0;
     long left = 0;
     long mayWait = 0;  // no plan now, but the one in the way moves
+    long corners = 0;  // drawn out of its sight
+    long came = 0;     // ... and there when the bot had waited for it
 };
 
-void MadeUpCamps(int worlds, std::uint32_t seed, float shot, Table& table)
+struct Bot
 {
-    place = shot > 0.0f ? "made-up camp, shot," : "made-up camp";
+    char const* name;
+    float shot;
+    bool closes;
+    bool atCaster;
+};
+constexpr Bot BOTS[] = {{"made-up camp", 0.0f, false, false},
+                        {"made-up camp, shot,", 30.0f, false, false},
+                        {"made-up camp, caster,", 0.0f, false, true},
+                        {"made-up camp, shot by a melee bot,", 28.5f, true, false},
+                        {"made-up camp, caster shot by a melee bot,", 28.5f, true, true}};
+
+void MadeUpCamps(int worlds, std::uint32_t seed, Bot const& bot, Table& table)
+{
+    float const shot = bot.shot;
+    place = bot.name;
     for (world = 0; world < worlds; ++world)
     {
         Dice dice{std::mt19937(seed + static_cast<std::uint32_t>(world))};
-        Camp const camp = MadeUp(dice);
+        Camp const camp = MadeUp(dice, bot.atCaster);
         ReadFloor(camp.bot);
-        Question const question(camp, shot);
-        CheckPlan(camp, question.plan, shot);
+        Question const question(camp, shot, 0.0f, bot.closes);
+        CheckPlan(camp, question.plan, shot, bot.closes);
         ++table.why[static_cast<std::size_t>(question.plan.why)];
         table.mayWait += question.plan.wait;
         if (!question.plan.Found())
             continue;
-        Outcome const out = CarryOut(camp, dice, shot);
+        Outcome const out = CarryOut(camp, dice, shot, bot.closes);
         table.begun += out.begun || out.joined;
         table.joined += out.joined;
         table.left += out.left;
         if (out.joined)
             continue;
+        bool const corner = bot.atCaster && Yards(question.plan.stand, camp.mobs[0].at) > 4.01f;
+        table.corners += corner && out.begun;
+        table.came += corner && out.begun && out.came <= 5.0f;
         Check(3, out.leash <= 30.0f, "the target is led beyond its leash", out.leash);
         Check(4, out.seconds <= 30.0f, "the pull takes too long", out.seconds, question.plan.seconds);
     }
+    // On another way it may be out of its sight before it is noticed, and near when it is
+    Check(8, !bot.atCaster || (table.corners > 0 && table.came * 10 >= table.corners * 9),
+          "one that shoots does not come to the stand point", static_cast<float>(table.came),
+          static_cast<float>(table.corners));
     Check(2, table.joined * 20 < table.begun, "a second enemy in too many pulls", static_cast<float>(table.joined),
           static_cast<float>(table.begun));
 }
@@ -620,13 +701,13 @@ Mob At(float x, float y, float reach = 15.0f)
     return mob;
 }
 
-Plan Drawn(char const* name, Camp const& camp, float shot = 0.0f, float spent = 0.0f)
+Plan Drawn(char const* name, Camp const& camp, float shot = 0.0f, float spent = 0.0f, bool closes = false)
 {
     place = name;
     world = 0;
     ReadFloor(camp.bot);
-    Question const question(camp, shot, spent);
-    CheckPlan(camp, question.plan, shot);
+    Question const question(camp, shot, spent, closes);
+    CheckPlan(camp, question.plan, shot, closes);
     return question.plan;
 }
 
@@ -764,19 +845,53 @@ void DrawnCamps()
     // Its circle is wider than the shot
     plan = Drawn("short shot", {{At(0.0f, 0.0f, 22.0f)}, {}, bot}, 15.0f);
     Check(6, plan.Found() && Yards(plan.open, {}) <= 15.0f, "no shot from inside its circle", why(plan));
+
+    // One that shoots, a house between it and the bot: behind it, the notice point beside it
+    auto const here = [](Plan const& made) { return Yards(made.stand, {}) <= 4.01f; };
+    Mob caster = At(0.0f, 0.0f);
+    caster.casts = true;
+    for (float const shot : {0.0f, 28.5f})
+    {
+        camp = {{caster}, {}, bot};
+        plan = Drawn("a caster in the open", camp, shot, 0.0f, true);
+        Check(8, plan.Found() && here(plan), "one that shoots is left in the open though nobody joins", why(plan));
+        for (bool const hedge : {false, true})
+        {
+            Spot const low{9.0f, -4.0f, 0.0f};
+            Spot const high{15.0f, 4.0f, 0.0f};
+            Spot const left{low.x, high.y, 0.0f};
+            Spot const right{high.x, low.y, 0.0f};
+            camp.walls = {{low, left, false, hedge},
+                          {left, high, false, hedge},
+                          {high, right, false, hedge},
+                          {right, low, false, hedge}};
+            plan = Drawn(hedge ? "a caster behind a hedge" : "a caster beside a house", camp, shot, 0.0f, true);
+            Check(8, plan.Found() && here(plan) == hedge, "no corner, or one it casts through", why(plan),
+                  plan.stand.x);
+        }
+        // Others beside it: not fought where it stands
+        camp = {{caster, At(-19.0f, 0.0f, 14.0f)}, {}, bot};
+        plan = Drawn("a caster beside another", camp, shot, 0.0f, true);
+        Check(8, !plan.Found(), "one that shoots is fought beside another");
+    }
+    // A bot that attacks from afar needs no corner
+    plan = Drawn("a caster shot at", {{caster}, {}, bot}, 28.5f);
+    Check(8, plan.Found() && Yards(plan.open, plan.stand) < 0.01f, "a shooter goes up to one that shoots", why(plan));
 }
 
 void All(int worlds, std::uint32_t seed, bool print)
 {
     DrawnCamps();
-    for (float const shot : {0.0f, 30.0f})
+    for (Bot const& bot : BOTS)
     {
         Table table;
-        MadeUpCamps(worlds, seed, shot, table);
+        MadeUpCamps(worlds, seed, bot, table);
         if (!print)
             continue;
         std::printf("%s %d: %ld pulls begun, %ld with a second enemy, %ld left on the way, %ld to wait for;", place,
                     worlds, table.begun, table.joined, table.left, table.mayWait);
+        if (bot.atCaster)
+            std::printf(" %ld of %ld came round a corner;", table.came, table.corners);
         for (std::size_t w = 0; w < table.why.size(); ++w)
             if (table.why[w])
                 std::printf(" %s %ld", Word(static_cast<NoPull>(w)), table.why[w]);
@@ -813,6 +928,10 @@ constexpr MutantRow MUTANTS[] = {
     {Mutant::QuestionsNotCounted, 7, "the questions are not counted"},
     {Mutant::TriedForgotten, 7, "forgets the directions it tried"},
     {Mutant::CallsNotCounted, 7, "asks as often as it likes"},
+    {Mutant::ShooterFollows, 8, "one that shoots is drawn like any other"},
+    {Mutant::CornerAnywhere, 8, "a corner in its sight"},
+    {Mutant::NeverAtItsPlace, 8, "one that shoots is left where there is no corner"},
+    {Mutant::AtItsPlaceFirst, 8, "one that shoots is fought where it stands though there is a corner"},
 };
 }  // namespace
 
