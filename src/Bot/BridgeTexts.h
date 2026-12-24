@@ -909,7 +909,7 @@ inline constexpr char const* GROUP_DUNGEON = "Our dungeon: ";
 inline constexpr char const* GROUP_FIRST_ME = ", I go first";
 inline constexpr char const* GROUP_FIRST = " goes first";
 // Groups-3 GC20: after the dungeon's name while the bot is not in it, in the group topic and the state key dungeon.
-inline constexpr char const* GROUP_NOT_INSIDE = ", which you have not entered yet";
+inline constexpr char const* GROUP_NOT_INSIDE = ", not entered yet";
 struct WaitText
 {
     char const* Word;

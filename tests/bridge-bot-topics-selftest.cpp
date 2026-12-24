@@ -1205,13 +1205,12 @@ int main()
                   "group: the bot itself goes first and nothing is waited for");
             run.outside = true;
             GroupItems(run, items);
-            Check(row(GroupRow::Dungeon) && row(GroupRow::Dungeon)->text ==
-                                                "Our dungeon: Ragefire Chasm, which you have not entered yet, I go "
-                                                "first.",
+            Check(row(GroupRow::Dungeon) &&
+                      row(GroupRow::Dungeon)->text == "Our dungeon: Ragefire Chasm, not entered yet, I go first.",
                   "group: the bot still stands outside");
             std::vector<StateKey> const before = GroupKeys(run);
             Check(before.size() == 6 && before[4].key == "dungeon" &&
-                      std::get<std::string>(before[4].value) == "Ragefire Chasm, which you have not entered yet",
+                      std::get<std::string>(before[4].value) == "Ragefire Chasm, not entered yet",
                   "group: and its key says so");
             GroupItems(in, items);
         }

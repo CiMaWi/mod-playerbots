@@ -744,10 +744,12 @@ struct Wish
     std::array<Heard, static_cast<size_t>(WishKind::Count)> heardOf{};
 };
 
-// Groups-3 GC20: said, and goes on the person's word only (Step: a group's choice)
+// Groups-3 GC20: goes on the person's word only (Step): a group's choice that was said, and a dungeon party's question
+// that the person holds, for that hold has no end of its own
 inline bool WaitsForWord(Wish const& wish)
 {
-    return wish.state == WishState::Said && ClassOf(wish.kind) == WishClass::GroupChoice;
+    return (wish.state == WishState::Said && ClassOf(wish.kind) == WishClass::GroupChoice) ||
+           (wish.state == WishState::Held && AsksPerson(wish.kind));
 }
 
 // The person's word on a member's wish: wish_hold, wish_go, leave_group (a dismissal)
