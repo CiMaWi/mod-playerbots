@@ -1078,15 +1078,15 @@ bool ToDrain(PlayerbotAI* botAI, Unit* target)
 Unit* HealerToDrain(PlayerbotAI* botAI)
 {
     constexpr uint32 VIPER_STING = 3034;
+    constexpr float STING_YARDS = 35.0f;
     if (!Rules::ManaDecides(botAI->GetTacticContext() == TacticContext::Arena, Around(botAI).healers))
         return nullptr;
     Player* const bot = botAI->GetBot();
-    float const yards = botAI->GetRange("shoot");
     Player* least = nullptr;
     for (Player* const enemy : ShownEnemies(botAI))
         if (ToDrain(botAI, enemy) && (!least || enemy->GetPowerPct(POWER_MANA) < least->GetPowerPct(POWER_MANA)) &&
             !enemy->HasAura(VIPER_STING) && !enemy->HasBreakableByDamageCrowdControlAura() &&
-            bot->IsWithinDistInMap(enemy, yards) && bot->IsWithinLOSInMap(enemy))
+            bot->IsWithinDistInMap(enemy, STING_YARDS) && bot->IsWithinLOSInMap(enemy))
             least = enemy;
     return least;
 }
