@@ -356,20 +356,12 @@ class CastLivingBombAction : public CastDebuffSpellAction
 {
 public:
     CastLivingBombAction(PlayerbotAI* botAI) : CastDebuffSpellAction(botAI, "living bomb", true) {}
-    bool isUseful() override
-    {
-        return CastAuraSpellAction::isUseful();
-    }
 };
 
 class CastLivingBombOnAttackersAction : public CastDebuffSpellOnAttackerAction
 {
 public:
     CastLivingBombOnAttackersAction(PlayerbotAI* botAI) : CastDebuffSpellOnAttackerAction(botAI, "living bomb", true) {}
-    bool isUseful() override
-    {
-        return CastAuraSpellAction::isUseful();
-    }
 };
 
 class CastFrostboltAction : public CastSpellAction

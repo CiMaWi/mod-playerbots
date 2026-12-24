@@ -433,15 +433,8 @@ bool CastVehicleSpellAction::Execute(Event /*event*/)
 
 Value<Unit*>* BuffOnMainTankAction::GetTargetValue() { return context->GetValue<Unit*>("main tank", spell); }
 
-bool CastDebuffSpellAction::isUseful()
+bool LivesForLastingSpell(PlayerbotAI* botAI, Unit* target, std::string const& spell, float needLifeTime)
 {
-    Unit* target = GetTarget();
-    if (!target || !target->IsAlive() || !target->IsInWorld())
-        return false;
-
-    if (!CastAuraSpellAction::isUseful())
-        return false;
-
     // The life time holds against creatures only (KC.85, KC.268): the expected damage says little about a player's
     // life, who heals and gets out of reach
     if (target->IsPlayer())
@@ -456,4 +449,13 @@ bool CastDebuffSpellAction::isUseful()
         return true;
 
     return EstimatedLifeSeconds(botAI, target) >= needLifeTime;
+}
+
+bool CastDebuffSpellAction::isUseful()
+{
+    Unit* target = GetTarget();
+    if (!target || !target->IsAlive() || !target->IsInWorld())
+        return false;
+
+    return CastAuraSpellAction::isUseful() && LivesForLastingSpell(botAI, target, spell, needLifeTime);
 }

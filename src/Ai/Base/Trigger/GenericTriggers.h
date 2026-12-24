@@ -8,6 +8,7 @@
 #define PLAYERBOTS_GENERICTRIGGERS_H
 
 #include "HealthTriggers.h"
+#include "LifeRules.h"
 #include "Player.h"
 #include "RangeTriggers.h"
 #include "Trigger.h"
@@ -382,7 +383,7 @@ class DebuffTrigger : public BuffTrigger
 {
 public:
     DebuffTrigger(PlayerbotAI* botAI, std::string const spell, int32 checkInterval = 1, bool checkIsOwner = false,
-                  float needLifeTime = 8.0f, uint32 beforeDuration = 0)
+                  float needLifeTime = LifeRules::LASTING_SPELL_SECONDS, uint32 beforeDuration = 0)
         : BuffTrigger(botAI, spell, checkInterval, checkIsOwner, false, beforeDuration), needLifeTime(needLifeTime) {}
 
     std::string const GetTargetName() override { return "current target"; }
@@ -405,7 +406,7 @@ class DebuffOnAttackerTrigger : public DebuffTrigger
 {
 public:
     DebuffOnAttackerTrigger(PlayerbotAI* botAI, std::string const spell, bool checkIsOwner = true,
-                            float needLifeTime = 8.0f)
+                            float needLifeTime = LifeRules::LASTING_SPELL_SECONDS)
         : DebuffTrigger(botAI, spell, 1, checkIsOwner, needLifeTime) {}
 
     Value<Unit*>* GetTargetValue() override;

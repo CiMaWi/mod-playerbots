@@ -8,6 +8,7 @@
 #define PLAYERBOTS_GENERICSPELLACTIONS_H
 
 #include "Action.h"
+#include "LifeRules.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "UseItemAction.h"
@@ -87,10 +88,14 @@ public:
     bool isUseful() override;
 };
 
+// The life test of a lasting spell: whether the target lives long enough for it, or the test does not apply to it
+bool LivesForLastingSpell(PlayerbotAI* botAI, Unit* target, std::string const& spell, float needLifeTime);
+
 class CastDebuffSpellAction : public CastAuraSpellAction
 {
 public:
-    CastDebuffSpellAction(PlayerbotAI* botAI, std::string const spell, bool isOwner = false, float needLifeTime = 8.0f)
+    CastDebuffSpellAction(PlayerbotAI* botAI, std::string const spell, bool isOwner = false,
+                          float needLifeTime = LifeRules::LASTING_SPELL_SECONDS)
         : CastAuraSpellAction(botAI, spell, isOwner), needLifeTime(needLifeTime) {}
     bool isUseful() override;
 
@@ -101,7 +106,8 @@ private:
 class CastMeleeDebuffSpellAction : public CastDebuffSpellAction
 {
 public:
-    CastMeleeDebuffSpellAction(PlayerbotAI* botAI, std::string const spell, bool isOwner = false, float needLifeTime = 8.0f);
+    CastMeleeDebuffSpellAction(PlayerbotAI* botAI, std::string const spell, bool isOwner = false,
+                               float needLifeTime = LifeRules::LASTING_SPELL_SECONDS);
     bool isUseful() override;
 };
 
@@ -109,7 +115,7 @@ class CastDebuffSpellOnAttackerAction : public CastDebuffSpellAction
 {
 public:
     CastDebuffSpellOnAttackerAction(PlayerbotAI* botAI, std::string const spell, bool isOwner = true,
-                                    float needLifeTime = 8.0f)
+                                    float needLifeTime = LifeRules::LASTING_SPELL_SECONDS)
         : CastDebuffSpellAction(botAI, spell, isOwner, needLifeTime) {}
 
     Value<Unit*>* GetTargetValue() override;
@@ -128,7 +134,7 @@ class CastDebuffSpellOnMeleeAttackerAction : public CastDebuffSpellAction
 {
 public:
     CastDebuffSpellOnMeleeAttackerAction(PlayerbotAI* botAI, std::string const spell, bool isOwner = true,
-                                         float needLifeTime = 8.0f)
+                                         float needLifeTime = LifeRules::LASTING_SPELL_SECONDS)
         : CastDebuffSpellAction(botAI, spell, isOwner, needLifeTime) {}
 
     Value<Unit*>* GetTargetValue() override;

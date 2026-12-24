@@ -105,6 +105,41 @@ int Violations(Rule const& rule, bool print)
         }
     return bad;
 }
+
+using LavaRule = std::function<bool(bool, bool, bool, bool)>;
+
+struct LavaCase
+{
+    char const* name;
+    bool onTarget;
+    bool player;
+    bool cooling;
+    bool worth;
+    bool useful;
+};
+
+std::vector<LavaCase> const LAVA_CASES = {
+    {"the shock is on: cast", true, false, false, true, true},
+    {"the shock is on a player: cast", true, true, false, true, true},
+    {"the shock can come first: wait for it", false, false, false, true, false},
+    {"the shock cools: cast", false, false, true, true, true},
+    {"too short a life for the shock: cast", false, false, false, false, true},
+    {"a player, the shock cools: wait", false, true, true, true, false},
+    {"a player, no shock: wait", false, true, false, false, false},
+};
+
+int LavaViolations(LavaRule const& rule, bool print)
+{
+    int bad = 0;
+    for (LavaCase const& c : LAVA_CASES)
+        if (rule(c.onTarget, c.player, c.cooling, c.worth) != c.useful)
+        {
+            ++bad;
+            if (print)
+                std::cout << "  lava case: " << c.name << "\n";
+        }
+    return bad;
+}
 }  // namespace
 
 int main()
@@ -114,6 +149,15 @@ int main()
     Check(Violations(MutHalvesAlone, false) > 0, "mutant caught: halves when alone");
     Check(Violations(MutHalvesAtOne, false) > 0, "mutant caught: halves at one creature");
     Check(Violations(MutHalvesPlayer, false) > 0, "mutant caught: halves against a player too");
+
+    Check(LavaViolations(LifeRules::LavaBurstUseful, true) == 0, "lava burst meets every case");
+    Check(LavaViolations([](bool on, bool, bool, bool) { return on; }, false) > 0, "mutant caught: only on the shock");
+    Check(
+        LavaViolations([](bool on, bool player, bool cooling, bool) { return on || (!player && cooling); }, false) > 0,
+        "mutant caught: a short life ignored");
+    Check(LavaViolations([](bool on, bool, bool cooling, bool worth) { return on || cooling || !worth; }, false) > 0,
+          "mutant caught: players as creatures");
+    Check(LifeRules::LASTING_SPELL_SECONDS == 6.0f && LifeRules::CURSE_OF_AGONY_SECONDS == 10.0f, "the two needs");
 
     std::cout << "life-rules selftest: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
