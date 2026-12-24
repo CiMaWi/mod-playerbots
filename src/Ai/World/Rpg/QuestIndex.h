@@ -408,10 +408,14 @@ struct QuestRecord
     // it is taken for that item alone and as often as it takes (PlannerQuestTrade.cpp ItemsInReach). 0: none
     std::uint32_t partnerOf{0};
     std::uint32_t partnerItem{0};
+    // A repeatable quest whose reward `startItem` starts the class quest `starts` (planner-7 PX8a): it is taken for
+    // that item, once (Take::StarterWanted, asked by PlannerQuestTrade.cpp ItemsInReach). 0: none
+    std::uint32_t starts{0};
+    std::uint32_t startItem{0};
 
     bool Has(std::uint16_t flag) const { return (flags & flag) != 0; }
     // Whether it counts as a quest in the worth (Take::PartsOf)
-    bool Counts() const { return xpBase || holidayPays || partnerOf; }
+    bool Counts() const { return xpBase || holidayPays || partnerOf || starts; }
     // questing-4 QU5: whether a bot of these races (Player::getRaceMask) may take it by the record's race mask, which
     // the index narrows for a class quest version to its home's races (ClassQuestJoin.h NarrowToHomes) where the
     // database allows more; the one test of the take set (FillTakeable) and the accept (OfferOf)

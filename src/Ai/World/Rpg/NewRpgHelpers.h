@@ -142,6 +142,11 @@ bool HasQuestToAcceptOrReward(Player* bot, WorldObject* object, TestConstraints:
 // questing WQ43: whether the reward's items (the choice and the fixed ones) fail only for room: the bags are full for
 // one and the game takes every other (a unique or limited item is no matter of room)
 bool RoomRefusesReward(Player* bot, Quest const* quest, uint32 choice);
+// Whether the bot may own the reward choice: false for a unique item it has (no room helps); full bags are no reason
+bool CarriesChoice(Player* bot, Quest const* quest, uint32 choice);
+// The first choice the bot may own, 0 without one: what the search for an ender and the order's end ask the room for.
+// The hand-in itself takes the best of the choices it may own (NewRpgBaseAction::BestRewardIndex)
+uint32 AskedChoice(Player* bot, Quest const* quest);
 // questing WQ43: whether a ready quest's reward can be had: the game takes it now, or a bot of the living world (on an
 // order or planner-owned, KeepsLogRule) may make the room for it (HandInRoomRules.h; constraints: nodestroy). No bag
 // scan: the room is made at the hand-in itself (NewRpgBaseAction::MakeRoomForHandIn)

@@ -79,7 +79,8 @@ public:
         QuestStatus const status = _bot->GetQuestStatus(questId);
         if (ender)
             return status == QUEST_STATUS_COMPLETE &&
-                   NewRpgHelpers::HandInRewardable(_bot, quest, 0, _botAI->testConstraints);
+                   NewRpgHelpers::HandInRewardable(_bot, quest, NewRpgHelpers::AskedChoice(_bot, quest),
+                                                   _botAI->testConstraints);
         if (status != QUEST_STATUS_NONE || !TestConstraints::GiverSought(false, true, _botAI->testConstraints))
             return false;
         return _take ? _take->Allows(quest) && _bot->CanAddQuest(quest, false)

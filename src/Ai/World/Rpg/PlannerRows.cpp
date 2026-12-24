@@ -626,7 +626,8 @@ namespace
 // gap, also a need whose objective has no known place at all) or `ok`; value the count unreached; alternatives the
 // first order's node and up to two unreached quests; ref what the tie decided of the first stop (questing-3 QT34,
 // NodeRoute::TieWord: 0 nothing, 1 work at hand, 2 yellow hand-ins, 3 the shorter walk, 4 the stop under way, QT37,
-// 5 a begun quest, 6 the draw among equal new starts in the bot's zone, QU48).
+// 5 a begun quest, 6 the draw among equal new starts in the bot's zone, QU48, 8 work in the bot's own area, planner-7
+// PX9).
 // A tie of 7 (a wanted need) writes a second row, `tie_service`, with the service it counted on: reason its errand
 // kind, value its yards from the stop's point, alternatives its creature entry and the first order's node.
 // A plan whose first order is a hand-in, take or field stop other than the running one also writes `first_hand_in`,

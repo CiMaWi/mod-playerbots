@@ -267,11 +267,12 @@ public:
             {"list", AssemblyMgr::HandleListCommand, SEC_PLAYER, Console::Yes},
         };
 
-        // Groups and guilds WS13a: questing groups; form changes the world, list reads
+        // Groups and guilds WS13a: questing groups; form and fail change the world, list and check read
         static ChatCommandTable playerbotsQuestGroupCommandTable = {
             {"form", QuestGroupBoard::HandleFormCommand, SEC_GAMEMASTER, Console::Yes},
             {"list", QuestGroupBoard::HandleListCommand, SEC_PLAYER, Console::Yes},
             {"check", QuestGroupBoard::HandleCheckCommand, SEC_PLAYER, Console::Yes},
+            {"fail", QuestGroupBoard::HandleFailCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         static ChatCommandTable playerbotsGroupCommandTable = {

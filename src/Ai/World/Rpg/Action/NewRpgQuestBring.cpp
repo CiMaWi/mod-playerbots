@@ -196,10 +196,13 @@ bool NewRpgDoQuestAction::SeekBring(NewRpgInfo::DoQuest& data, float maxYards, u
     if (turn == Turn::Wait)
         return false;
     if (turn == Turn::Again)
+    {
         for (ObjectGuid& passed : data.passed)
             if (!passed.IsEmpty() && passed.IsGameObject() == (bring.how == BringHow::Object) &&
                 Planner::QuestFieldExec::Lists(bring.entries, passed.GetEntry()))
                 passed = ObjectGuid::Empty;
+        data.broughtAt = 0;  // forgotten once: what is passed over from here on stays so until after the next act
+    }
     data.bringing = true;
     if (bring.how == BringHow::Object)
         return SeekObject(data, maxYards, only);
@@ -391,8 +394,10 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
     }
     else
     {
-        if (bring.reach > 0.0f && yards > bring.reach)
-            return WalkOn(data, place, yards, false, data.place, bring.reach);
+        // An order arrives far from the place, and a fight draws a bot off it; what is made in the bags has no place
+        float const reach = bring.reach > 0.0f ? bring.reach : Planner::QuestFieldExec::POINT_YARDS;
+        if (bring.how != BringHow::Make && yards > reach)
+            return WalkOn(data, place, yards, false, data.place, reach);
         if (data.useAskedAt && GetMSTimeDiffToNow(data.useAskedAt) < std::max(BRING_ASK_MS, data.useWaitMs))
             return false;
         if (bring.how == BringHow::Make && !HoldsParts(bot, data.questId, *index, *objective))

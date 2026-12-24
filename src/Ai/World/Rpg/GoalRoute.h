@@ -109,6 +109,7 @@ struct Depth
     // questing-4 QU48 (QU.36): the draw among equal new starts in the bot's zone (NodeRoute::Draw) over each node's
     // zone; no zones: no draw, today's route
     NodeZones const* drawZones{nullptr};
+    NodeZones const* areas{nullptr};  // planner-7 PX9: each node's area (NodeRoute::Ask::areas); null: no such key
     float drawMargin{NodeRoute::DRAW_MARGIN};
     std::uint32_t drawControlPercent{NodeRoute::DRAW_CONTROL_PERCENT};
 };
@@ -224,8 +225,7 @@ inline Listing ListingOf(Snapshot const& bot, RouteContext const& context, Goals
     Listing listing;
     listing.pricing = PricingOf(bot, context, depth);
     // WS3a: the bot's own fight strength; a group's plan sets its party's (GroupRoute::Build)
-    std::array<EliteQuest::Fighter, 1> const self{FighterOf(bot)};
-    listing.pricing.party = EliteQuest::FightStrength(self);
+    listing.pricing.party = EliteQuest::LoneParty(bot.worthHundredths, bot.level);
     // Questing-4 QU36: the quests the planner set aside give no need either, for the route alone (the takes and the
     // class quests read givenUpQuests)
     std::vector<std::uint32_t> notDone;
@@ -422,6 +422,8 @@ inline NodeRoute::Ask AskOf(Snapshot const& bot, RouteContext const& context, Go
     ask.pricing = listing.pricing;
     ask.meter = meter;
     ask.services = situation.wantedServices;
+    ask.area = bot.area;
+    ask.areas = depth.areas;
     ask.maxStops = depth.maxStops;
     ask.horizonMinutes = depth.horizonMinutes;
     ask.boundMinutes = depth.boundMinutes;
@@ -779,6 +781,7 @@ inline Goals::RouteBuild Builder(TravelGraph const& graph, std::shared_ptr<NodeT
         if (zones)
         {
             depth.drawZones = zones.get();
+            depth.areas = zones.get();
             depth.drawControlPercent = drawControlPercent;
         }
         // The user, 2026-12-14 (zone balance): the first numbers with the zone draws of the job's crowding snapshot

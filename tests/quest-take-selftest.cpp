@@ -172,6 +172,21 @@ void Table()
     add("teaches a specialisation", "craft_choice", [](QuestRecord& q) { q.flags = QuestFlag::SPECIALISATION; });
     add("daily", "repeatable", [](QuestRecord& q) { q.flags = QuestFlag::DAILY; });
     add("seasonal", "repeatable", [](QuestRecord& q) { q.flags = QuestFlag::SEASONAL; });
+    // Planner-7 PX8a: a repeatable quest whose reward starts a class quest is in the answer only while it is wanted
+    constexpr std::uint32_t STARTED = 300;
+    auto const starter = [](QuestRecord& q)
+    {
+        q.flags = QuestFlag::REPEATABLE;
+        q.level = -1;
+        q.starts = STARTED;
+        q.startItem = 1;
+    };
+    add("starter of a wanted class quest", "yes", starter);
+    add("starter left out of the answer", "repeatable", starter, Answered({}));
+    add("starter in the log", "in_log", starter, InLog({QUEST}));
+    add("starter whose class quest is given up", "given_up", starter, GaveUp({STARTED}));
+    add("repeatable that starts nothing, in the answer", "repeatable",
+        [](QuestRecord& q) { q.flags = QuestFlag::REPEATABLE; });
     add("refused for the side", "unsupported", [](QuestRecord& q) { q.refused[0] = 1; });
     add("listed as impossible", "impossible", [](QuestRecord& q) { q.impossible = "far_trip"; });  // WQ38
     add("listed and in the log", "in_log", [](QuestRecord& q) { q.impossible = "data"; }, InLog({QUEST}));

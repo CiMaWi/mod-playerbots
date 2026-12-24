@@ -18,6 +18,7 @@
 #include "FishRules.h"
 #include "GameObject.h"
 #include "GoToRules.h"
+#include "GoalInterface.h"
 #include "Item.h"
 #include "ItemPackets.h"
 #include "Map.h"
@@ -28,6 +29,7 @@
 #include "NewRpgStatusEnd.h"
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
+#include "PlannerBotState.h"
 #include "PlannerFishing.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -798,6 +800,8 @@ void NewRpgDoFishAction::EndTrip(PlayerbotAI* botAI, NewRpgInfo::DoFish const& d
         if (GameObject* go = botAI->GetGameObject(loot);
             go && (go->GetEntry() == BOBBER || go->GetGoType() == GAMEOBJECT_TYPE_FISHINGHOLE))
             bot->GetSession()->DoLootRelease(loot);
+    if (data.catches && botAI->planner.goals)
+        Planner::GoalApply::NoteCatch(*botAI->planner.goals);
     // The weapon back in hand (it swaps the pole into the bags), then the off-hand; a bot that held no weapon puts
     // the pole away. In a fight the engine's weapon-change timer may refuse the off-hand: it stays in the bags
     bool weaponBack = !data.poleOut;

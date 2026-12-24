@@ -207,6 +207,18 @@ QuestRecord RecordOf(Quest const* quest)
             record.partnerOf = served->GetQuestId();
             record.partnerItem = item;
         }
+    // A repeatable quest whose reward starts a class quest (QuestRecord::starts)
+    for (uint32 const item : quest->RewardItemId)
+    {
+        ItemTemplate const* const paid = quest->IsRepeatable() && item ? sObjectMgr->GetItemTemplate(item) : nullptr;
+        Quest const* const started =
+            paid && paid->StartQuest ? sObjectMgr->GetQuestTemplate(paid->StartQuest) : nullptr;
+        if (!started || started == quest || !started->GetRequiredClasses())
+            continue;
+        record.starts = started->GetQuestId();
+        record.startItem = item;
+        break;
+    }
     for (int32 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
         if (quest->RequiredItemId[i])
         {
@@ -851,6 +863,12 @@ void StartQuestIndex()
                 LOG_INFO("playerbots",
                          "Quest index: {} class quests a race may take in another's start zone (quest:races):{}",
                          abroad.size(), takenAbroad);
+                std::string starters;
+                for (QuestRecord const& record : index->quests)
+                    if (record.starts)
+                        starters += Acore::StringFormat(" {}:{}:{}", record.id, record.startItem, record.starts);
+                LOG_INFO("playerbots", "Quest index: repeatable quests that start a class quest (quest:item:starts):{}",
+                         starters);
                 LogCapabilityCensus(*index);
                 QuestUseStats const& u = index->uses.stats;
                 LOG_INFO("playerbots",

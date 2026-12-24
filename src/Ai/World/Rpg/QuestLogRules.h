@@ -24,7 +24,8 @@
 // The quest log's one accept and one drop (questing WQ34, decision WQ.46 items 2-5; before it WQ31, WQ.40), asked
 // for every bot the plan covers, on an order or not, on every way a quest enters its log (a giver, a start item, a
 // shared quest, a party's escort). The accept: the game lets the bot take the quest, it is not grey by the game's
-// colour line, not daily, weekly or repeatable (but an objective's quest on a visit for it, WOP15), its holiday has not
+// colour line, not daily, weekly or repeatable (but an objective's quest on a visit for it, WOP15, one that pays
+// what a held quest asks for, and one whose reward starts a wanted class quest, planner-7 PX8a), its holiday has not
 // ended, the bot has not given it up, it is not listed as impossible (playerbots_quest_impossible, questing-4 QU28) and
 // it is not green beside yellow (GreenBesideYellow, planner PN22). The quest its skill path chose has no colour here,
 // and one that teaches a specialisation is taken only as that quest (profession coverage WPC45a). Nothing else is
@@ -93,7 +94,8 @@ struct Offer
 {
     std::uint32_t id{0};
     std::int32_t level{0};     // the quest's level; 0 or below: the bot's
-    bool repeats{false};       // daily, weekly or repeatable (REPEATS), not a partner's (QuestRecord::partnerOf)
+    bool repeats{false};       // daily, weekly or repeatable (REPEATS), no partner's (partnerOf), no starter (starts)
+    std::uint32_t starts{0};   // QuestRecord::starts; the game's answer then says whether it is wanted
     bool holidayEnded{false};  // a holiday's quest whose holiday is not running
     bool gameAllows{false};    // the game's answer: the core's CanTakeQuest on the bot's thread (WQ41)
     bool listed{false};        // listed in playerbots_quest_impossible (QuestIndex's Listed)
@@ -107,7 +109,8 @@ inline Offer OfferOf(QuestRecord const& quest, bool gameAllows, bool holidayEnde
 {
     return {.id = quest.id,
             .level = quest.level,
-            .repeats = (quest.flags & REPEATS) && !quest.partnerOf,
+            .repeats = (quest.flags & REPEATS) && !quest.partnerOf && !quest.starts,
+            .starts = quest.starts,
             .holidayEnded = holidayEnded,
             .gameAllows = gameAllows,
             .listed = ListedFor(quest, supplied),
@@ -165,7 +168,7 @@ inline Refusal Refuses(Offer const& quest, Facts const& bot)
         return Refusal::Repeats;
     if (quest.holidayEnded)
         return Refusal::HolidayEnded;
-    if (std::binary_search(bot.givenUp.begin(), bot.givenUp.end(), quest.id))
+    if (Take::GivenUp(quest.id, quest.starts, bot.givenUp))
         return Refusal::GivenUp;
     if (quest.listed)
         return Refusal::Listed;
