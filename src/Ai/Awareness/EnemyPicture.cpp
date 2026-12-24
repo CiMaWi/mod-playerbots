@@ -212,12 +212,14 @@ uint32 BurdensOf(Player const* bot)
     return std::min(Pace::BurdensOf(load), MAX_BURDENS);
 }
 
-// How wrong the bot has the clock of one use
-int8 OffPctOf(PlayerbotAI* botAI, Player const* enemy, uint8 tool, uint32 when)
+// How the bot has one use in mind: how wrong its clock, and for how long
+Rules::Kept KeptOf(PlayerbotAI* botAI, Player const* enemy, uint8 tool, uint32 when)
 {
-    uint64 const occasion = SplitMix64(OccasionOf(enemy, tool, when));
-    uint32 const draw = static_cast<uint32>(SplitMix64(botAI->GetBot()->GetGUID().GetRawValue() ^ occasion) >> 32);
-    return Rules::OffPct(MindOf(botAI), draw);
+    uint64 const self = botAI->GetBot()->GetGUID().GetRawValue();
+    uint64 const use = SplitMix64(self ^ SplitMix64(OccasionOf(enemy, tool, when)));
+    Rules::Draws const draws{static_cast<uint32>(use >> 32), static_cast<uint32>(SplitMix64(self) >> 32),
+                             static_cast<uint32>(use)};
+    return Rules::KeptOf(MindOf(botAI), Rules::TOOLS[tool], draws, BurdensOf(botAI->GetBot()) != 0);
 }
 
 // Whether the bot notices that an enemy spent a tool: always what hits itself, mostly that of one it fights, less of
@@ -253,7 +255,7 @@ void NoteTool(PlayerbotAI* botAI, Rules::Record& record, Player const* enemy, ui
     }
     if (!notices)
         return;
-    Rules::NoteTool(record, tool, nowMs, OffPctOf(botAI, enemy, tool, nowMs));
+    Rules::NoteTool(record, tool, nowMs, KeptOf(botAI, enemy, tool, nowMs));
 }
 
 uint8 ToolOf(SpellInfo const* info) { return Rules::ToolOf(sSpellMgr->GetFirstSpellInChain(info->Id)); }
@@ -282,7 +284,7 @@ void NoteShownTools(PlayerbotAI* botAI, uint32 nowMs)
         // one draw per buff: the time it began is the same at every look
         uint32 const began = static_cast<uint32>(aura->GetApplyTime());
         if (Notices(botAI, enemy, tool, false, began))
-            Rules::NoteTool(Note(botAI, enemy, nowMs), tool, nowMs - forMs, OffPctOf(botAI, enemy, tool, began));
+            Rules::NoteTool(Note(botAI, enemy, nowMs), tool, nowMs - forMs, KeptOf(botAI, enemy, tool, began));
     }
 }
 

@@ -156,13 +156,12 @@ bool HandleCommand(ChatHandler* handler, char const* args)
     }
     handler->PSendSysMessage(
         "PICTURE {} of {}: style {} hurts {} locked {} may {} ready {} spent {} back{} foresees{} immune {} watches "
-        "{}/{} for {} "
-        "ms off {} habits{}",
+        "{}/{} half forgotten in {} s, off {}+{} % and {} to {} s late, habits{}",
         bot->GetName(), enemy->GetName(), STYLE_NAMES[static_cast<std::size_t>(EnemyPicture::StyleOf(botAI, enemy))],
         hurts ? std::string(hurts & PHYSICAL ? "p" : "") + (hurts & MAGIC ? "m" : "") : std::string("-"),
         EnemyPicture::LockedSchools(botAI, enemy), NamesOf(kinds.may), NamesOf(kinds.ready), NamesOf(kinds.spent),
         back.empty() ? " -" : back, foresees.empty() ? " -" : foresees, NamesOf(EnemyPicture::ImmuneTo(botAI, enemy)),
-        watched, mind.clocks, mind.rememberMs, mind.errorPct, habits);
+        watched, mind.clocks, mind.halfLifeS, mind.errorPct, mind.lastingPct, mind.lateS, mind.lateLoadedS, habits);
     return true;
 }
 }  // namespace PictureCommand
