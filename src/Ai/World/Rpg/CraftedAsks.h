@@ -37,9 +37,9 @@ struct Buyer
     std::uint32_t level{0};
     std::uint64_t spendable{0};  // copper
     AuctionRules::CopperWeight weight;
-    // UpgradeAsk weighs a scroll's reference value against its limit, what the bot would pay, not against its worth.
-    // Only the market simulation sets it: live it would make new asks (economy 2 ED2c)
-    bool asksByPrice{false};
+    // UpgradeAsk weighs a scroll's reference value against its limit, what the bot would pay, not against its worth
+    // (economy 2 ED2c). A gem's stays weighed against its worth; the bag and gear asks do not read this
+    bool asksByPrice{true};
 };
 
 // What the caller reads of one piece for the bot
@@ -141,9 +141,9 @@ std::optional<Ask> GearAsk(std::vector<CraftedUses::Piece> const& pieces, Buyer 
 }
 
 // The scroll or gem asked for (profession coverage WPC48): none where the visit's upgrade line has an offer
-// (`offered`). Of the unlisted ones (`read`: Upgrade -> Read; a listed one is the upgrade line's) the most worth above
-// its reference value (with Buyer::asksByPrice the most it would pay above it), of equals the cheaper to make, then the
-// lower item. One the bot cannot pay is not read: its weighing is the dear part
+// (`offered`). Of the unlisted ones (`read`: Upgrade -> Read; a listed one is the upgrade line's) the one the bot would
+// pay most for above its reference value (without Buyer::asksByPrice: the most worth above it), of equals the cheaper
+// to make, then the lower item. One the bot cannot pay is not read: its weighing is the dear part
 template <typename ReadUpgrade>
 std::optional<Ask> UpgradeAsk(std::vector<CraftedUses::Upgrade> const& upgrades, Buyer const& buyer, bool offered,
                               ReadUpgrade&& read)
@@ -158,10 +158,10 @@ std::optional<Ask> UpgradeAsk(std::vector<CraftedUses::Upgrade> const& upgrades,
             continue;
         Read const seen = read(upgrade);
         std::uint32_t const limit = GearWorth::CeilingOf(seen.worth, seen.bound, buyer.weight);
-        std::uint32_t const weighed = buyer.asksByPrice ? limit : seen.worth;
+        std::uint32_t const weighed = buyer.asksByPrice && Recipes::IsScrollKey(upgrade.spell) ? limit : seen.worth;
         if (seen.offerCopper || !seen.worth || weighed <= upgrade.copper || limit < upgrade.copper)
             continue;
-        std::uint32_t const surplus = weighed - upgrade.copper;
+        std::uint32_t const surplus = (buyer.asksByPrice ? limit : seen.worth) - upgrade.copper;
         // the pieces come by item, so among full equals the first stands
         if (!best || surplus > bestSurplus || (surplus == bestSurplus && upgrade.copper < best->reference))
         {

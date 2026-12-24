@@ -487,21 +487,21 @@ void BuyAction::BuyUpgradesByWorth(Creature* vendor, ObjectGuid vendorguid, Vend
                 bot->CanUseItem(proto) != EQUIP_ERR_OK || !CanAfford(vendorItem, proto, vendor, true))
                 continue;
 
+            if (!visit.kept)
+                visit.kept = KeptForNeeds(botAI);
             if (!reader)
-                reader.emplace(botAI);
+                reader.emplace(botAI, AuctionRules::Spendable(bot->GetMoney(), *visit.kept, 0));
             EnchantPieces::ScrollReader::Target const target = reader->UpgradeOf(proto);
             if (!target.worth)
                 continue;
             offers.push_back(ScrollWorth::OfferOf(proto->ItemId, target.slot, target.worth,
-                                                  GoldCharged(vendorItem, proto, vendor), reader->Weight()));
+                                                  GoldCharged(vendorItem, proto, vendor), reader->Weight(),
+                                                  target.bound));
             protos.push_back(proto);
             chosenItems.push_back(vendorItem);
         }
         if (offers.empty())
             return;
-
-        if (!visit.kept)
-            visit.kept = KeptForNeeds(botAI);
 
         uint64 const spendable = AuctionRules::Spendable(bot->GetMoney(), *visit.kept, 0);
         std::size_t const best = GearWorth::BestBuy(offers, 0, spendable);

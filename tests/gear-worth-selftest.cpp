@@ -1495,6 +1495,8 @@ std::array<int, ASK_RULES> AskBreaks(AskCase const& at, CraftedAsks::Ask const& 
     return broken;
 }
 
+constexpr std::uint32_t SCROLL_RECIPE = Recipes::ScrollKey(102);
+
 // Profession coverage WPC48: the gem or scroll nobody lists. 1: most above its value; 2: less above it; 3: worth its
 // value only
 void CheckUpgradeAsks()
@@ -1525,14 +1527,31 @@ void CheckUpgradeAsks()
     Check(!poor, "upgrade ask: none it could not pay");
     std::optional<CraftedAsks::Ask> const short_ = ask({30, 700, {}}, unlisted, false);
     Check(short_ && short_->item == 1, "upgrade ask: only what the purse covers is weighed");
-    // Economy 2 ED2a: a flush bot's price is a multiple of its worth, so the price passes a value the worth does not
-    std::map<std::uint32_t, CraftedAsks::Read> const shares = {{1, {401, 4, 0, 4000}}, {2, {0, 8, 0}}, {3, {0, 4, 0}}};
-    CraftedAsks::Buyer flush{30, 100000, {10.0f, 1.0f}};
-    Check(!ask(flush, shares, false), "upgrade ask: control, live the worth is weighed, so today's asks stand");
-    flush.asksByPrice = true;
-    std::optional<CraftedAsks::Ask> const priced = ask(flush, shares, false);
-    Check(priced && priced->item == 1 && priced->limit == 4000,
-          "upgrade ask: by price, what the bot would pay passes the reference value");
+    // Economy 2 ED2c: a flush bot's price is a multiple of its worth, so for a scroll the price passes a value the
+    // worth does not. A gem is asked for by its worth
+    std::vector<CraftedUses::Upgrade> const mixed = {{1, 101, 755, 500}, {2, SCROLL_RECIPE, 333, 800}};
+    auto const askMixed =
+        [&mixed](CraftedAsks::Buyer const& who, CraftedAsks::Read const& gem, CraftedAsks::Read const& scroll)
+    {
+        return CraftedAsks::UpgradeAsk(mixed, who, false,
+                                       [&](CraftedUses::Upgrade const& one) { return one.item == 1 ? gem : scroll; });
+    };
+    CraftedAsks::Read const none{};
+    CraftedAsks::Read const share{401, 4, 0, 4000};
+    CraftedAsks::Buyer const flush{30, 100000, {10.0f, 1.0f}};
+    std::optional<CraftedAsks::Ask> const priced = askMixed(flush, none, share);
+    Check(priced && priced->item == 2 && priced->limit == 4000,
+          "upgrade ask: a scroll by price, what the bot would pay passes the reference value");
+    CraftedAsks::Buyer byWorth = flush;
+    byWorth.asksByPrice = false;
+    Check(!askMixed(byWorth, none, share), "upgrade ask: control, by worth the same scroll is not asked for");
+    Check(!askMixed({30, 100000, {}}, none, {401, 4, 0, 0}),
+          "upgrade ask: a bot at its reserve pays the worth, so it asks for no scroll above it");
+    Check(!askMixed(flush, {401, 4, 0, 0}, none), "upgrade ask: a gem is asked for by its worth, not its price");
+    std::optional<CraftedAsks::Ask> const gem = askMixed(flush, {600, 4, 0, 0}, none);
+    Check(gem && gem->item == 1, "upgrade ask: control, a gem worth more than its value is");
+    std::optional<CraftedAsks::Ask> const both = askMixed(flush, {600, 4, 0, 0}, share);
+    Check(both && both->item == 1, "upgrade ask: a gem and a scroll meet in the same unit, what the bot would pay");
     auto const drawn = [](CraftedAsks::Ask const& one, std::uint32_t bound, AuctionRules::CopperWeight weight)
     {
         return AuctionRules::CeilingOf(

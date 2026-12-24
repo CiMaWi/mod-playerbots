@@ -45,6 +45,7 @@
 #include "QuestBill.h"
 #include "RecipeIndex.h"
 #include "RecipeTerms.h"
+#include "ScrollWorthRules.h"
 #include "SessionRules.h"
 #include "SkillPathBridge.h"
 #include "SkillPathRules.h"
@@ -2617,6 +2618,41 @@ void CheckPerkUse()
     Path const cheapWant = pathOf(cheapShort);
     Check(!castOf(cheapCast) && !wantOf(cheapWant, DUST) && !wantOf(cheapWant, ESSENCE),
           "perk (c): a perk worth less than its reagents is neither cast nor wanted");
+
+    // Economy 2 ED2c: 2 strength on the ring of a level 80 bot (a gain of 0.4 percent) with 100,000 gold to spend. Its
+    // reagents cost 200 gold: more than the time the enchant saves, less than its share of the purse
+    ScrollWorth::Piece finger;
+    finger.piece.slot = 10;
+    finger.piece.fits = true;
+    finger.piece.score = 2.0f;
+    finger.itemLevel = 200;
+    ScrollWorth::Bot wearer;
+    wearer.summedScore = 500.0f;
+    wearer.level = 80;
+    wearer.earnCopperPerMinute = 500.0f;
+    wearer.hoursPerLevel = GearWorth::HoursPerLevel(80);
+    wearer.spendable = 1000000000;
+    ScrollWorth::Value const value = ScrollWorth::ValueOf(ScrollWorth::InputOf(finger, wearer), wearer);
+    World dear = world;
+    dear.vendors = {{DUST, 200000, 1, 1, 0}, {ESSENCE, 400000, 1, 1, 0}};
+    RecipeIndex const dearIndex = dear.Index();
+    // the path's word on the ring: "not_worth" or "cast"
+    auto const wordAt = [&](std::uint32_t worth) -> std::string
+    {
+        PathBot owner = holds;
+        owner.uses = {{0, R_RING, static_cast<float>(worth), 1}};
+        PathWorld const paths = WorldOf(dearIndex, dear);
+        Path const path = Weigher(owner, paths).Weigh();
+        for (SkillPath::PerkNote const& one : path.perks)
+            if (one.spell == R_RING)
+                return one.word;
+        return "";
+    };
+    std::cout << "perk use (ED2c): time worth " << value.time << ", worth " << value.worth << ", bound " << value.bound
+              << "\n";
+    Check(value.time && value.bound && wordAt(value.time) == "not_worth",
+          "perk (e): control, by the time it saves the ring's enchant is not worth its reagents");
+    Check(wordAt(value.worth) == "cast", "perk (e): by the share of the purse the same enchant is cast");
 
     World noEssence = world;
     noEssence.vendors = {{DUST, 20, 1, 1, 0}};

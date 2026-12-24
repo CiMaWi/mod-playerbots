@@ -321,12 +321,12 @@ static std::shared_ptr<SkillPath::Tables const> TablesFor(std::shared_ptr<Recipe
 namespace
 {
 // Item use WI22e (WI.16, PLAN 3.18.5): each worn piece's best perk the bot knows, by the scroll chain's worth (the
-// gain over the present enchant times the hours the piece is worn, ScrollReader::TargetOf; an added socket's by the
-// best gem's gain), as a use of its own craft; none where the piece holds an enchant as good, so a perk cast drops
-// its want. The perks are the known enchant recipes, over a hundred for an enchanter at 450: one read of the worn gear
-// each (TargetOf: a CalculateEnchant per fitting piece), unmeasured (a PerfMonitor row would show it). A bot under
-// the test constraint `nouse` upgrades nothing of its own, so it wants no perk either (a seller's one scroll's
-// reagents stay for the sale, wpc-scroll)
+// gain over the present enchant times the hours the piece is worn, or a share of the spendable gold where that is more,
+// ScrollReader::TargetOf; an added socket's by the best gem's gain), as a use of its own craft; none where the piece
+// holds an enchant as good, so a perk cast drops its want. The perks are the known enchant recipes, over a hundred for
+// an enchanter at 450: one read of the worn gear each (TargetOf: a CalculateEnchant per fitting piece), unmeasured (a
+// PerfMonitor row would show it). A bot under the test constraint `nouse` upgrades nothing of its own, so it wants no
+// perk either (a seller's one scroll's reagents stay for the sale, wpc-scroll)
 void PerkUsesOf(PlayerbotAI* botAI, std::vector<std::uint32_t> const& perks, std::vector<SkillPath::UseWant>& uses)
 {
     if (perks.empty() || !TestConstraints::UsesItemsOnItsOwn(botAI->testConstraints))
