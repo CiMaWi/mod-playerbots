@@ -74,12 +74,16 @@ inline GearWorth::WorthInput InputOf(Piece const& piece, Bot const& bot)
 }
 
 // The most a gain is worth to the purse, a price in copper: SPEND_SHARE of the spendable gold at FULL_GAIN or more,
-// less in proportion under it
+// less in proportion under it. Exact, and in whole copper as a line's upper price
+inline double ExactBound(double gain, std::uint64_t spendable)
+{
+    return SPEND_SHARE * static_cast<double>(spendable) * std::min(std::max(gain, 0.0) / FULL_GAIN, 1.0);
+}
+
 inline std::uint32_t SpendBound(double gain, std::uint64_t spendable)
 {
-    double const part = std::min(std::max(gain, 0.0) / FULL_GAIN, 1.0);
-    return static_cast<std::uint32_t>(std::min(std::floor(SPEND_SHARE * static_cast<double>(spendable) * part),
-                                               static_cast<double>(WorldTravel::WORTH_PRICELESS - 1)));
+    return static_cast<std::uint32_t>(
+        std::min(std::floor(ExactBound(gain, spendable)), static_cast<double>(WorldTravel::WORTH_PRICELESS - 1)));
 }
 
 struct Value
@@ -92,6 +96,8 @@ struct Value
 // The worth beyond time: the larger of the time worth and the spend bound; nothing for a piece worn no more hours. The
 // bound is a price and a line divides its worth by the bot's PriceShare, so the bound is lifted by that share before
 // the two meet: else a flush bot would take the bound where its time worth pays more, and pay less than without it
+// (they meet before either is rounded: a draw moves only the time worth's price past the bound, so rounding that turns
+// the choice as the gain rises would let a larger gain pay less)
 inline Value ValueOf(GearWorth::WorthInput const& in, Bot const& bot)
 {
     Value value;
@@ -99,11 +105,14 @@ inline Value ValueOf(GearWorth::WorthInput const& in, Bot const& bot)
         return value;
     value.time = GearWorth::Worth(in);
     value.worth = value.time;
-    std::uint32_t const bound = SpendBound(GearWorth::Gain(in), bot.spendable);
-    double const lifted = std::ceil(static_cast<double>(bound) * static_cast<double>(bot.priceShare));
-    if (!(lifted > static_cast<double>(value.time)))
+    double const gain = GearWorth::Gain(in);
+    double const share = static_cast<double>(bot.priceShare);
+    std::uint32_t const bound = SpendBound(gain, bot.spendable);
+    if (!bound || !(ExactBound(gain, bot.spendable) * share > GearWorth::ExactWorth(in)))
         return value;
-    value.worth = static_cast<std::uint32_t>(std::min(lifted, static_cast<double>(WorldTravel::WORTH_PRICELESS - 1)));
+    value.worth = std::max(value.time,
+                           static_cast<std::uint32_t>(std::min(std::ceil(static_cast<double>(bound) * share),
+                                                               static_cast<double>(WorldTravel::WORTH_PRICELESS - 1))));
     value.bound = bound;
     return value;
 }

@@ -1163,6 +1163,9 @@ void CheckScrollShare()
     // Random bots: rising gains on one piece and purse
     constexpr int BOTS = 20000;
     constexpr int GAINS = 12;
+    // a time worth is cut to whole copper, and its price is that over the share
+    auto const rounding = [](AuctionRules::CopperWeight weight)
+    { return static_cast<std::uint64_t>(std::ceil(1.0 / AuctionRules::PriceShare(weight))) + 1; };
     std::mt19937 rng(2);
     auto const real = [&rng](double low, double high)
     { return std::uniform_real_distribution<double>(low, high)(rng); };
@@ -1203,7 +1206,7 @@ void CheckScrollShare()
                 static_cast<double>(CeilingOf(DrawnLine(ScrollLine(unbound, purse.weight), draw))) > most + 1.0 ? 1 : 0;
 
             std::uint64_t const ceiling = CeilingOf(ScrollLine(value, purse.weight));
-            falls += ceiling < last ? 1 : 0;
+            falls += ceiling + rounding(purse.weight) < last ? 1 : 0;
             last = ceiling;
             std::uint64_t const time = CeilingOf(ScrollLine(today, purse.weight));
             beyondTime += ceiling > time ? 1 : 0;
@@ -1234,7 +1237,38 @@ void CheckScrollShare()
               << " over the bound (control " << overUnbound << "), " << falls << " falls (control " << fallsCut << "), "
               << changed << " under the time worth (control " << underUnlifted << ")\n";
 
-    // A bought scroll weighed again with the purse it was paid from: smaller, so stock; its price added back, worn
+    // Where the two terms meet, a generous draw pays more than the bound or the bound: which of them decides must not
+    // turn as the gain rises. Purses whose share is the time worth's price but for a few copper in a hundred thousand
+    std::uint64_t drawnFalls = 0;
+    std::uint64_t drawnLines = 0;
+    for (int i = 0; i < BOTS / 4; ++i)
+    {
+        std::uint32_t const level = 1 + rng() % 79;
+        ScrollWorth::Bot const plain = ScrollBot(level);
+        AuctionRules::CopperWeight const weight{2.0f, static_cast<float>(2.0 * std::pow(20.0, real(-1.0, 0.0)))};
+        std::uint32_t const itemLevel = level + rng() % 12;
+        auto const pieceOf = [&](double gain)
+        { return ScrollPiece(SLOT_CHEST, itemLevel, static_cast<float>(gain / (1.0 - gain) * plain.summedScore)); };
+        double const full = ScrollWorth::ValueOn(pieceOf(ScrollWorth::FULL_GAIN), enchant, plain).worth /
+                            static_cast<double>(AuctionRules::PriceShare(weight));
+        ScrollWorth::Bot const bot = WithPurse(
+            plain, {static_cast<std::uint64_t>(full / ScrollWorth::SPEND_SHARE * (1.0 + real(-3e-5, 3e-5))), weight});
+        double const draw = real(1.0, 2.0);
+        std::uint64_t last = 0;
+        for (double gain = 0.002; gain < 0.07; gain += real(0.0005, 0.005))
+        {
+            std::uint64_t const pays =
+                CeilingOf(DrawnLine(ScrollLine(ScrollWorth::ValueOn(pieceOf(gain), enchant, bot), weight), draw));
+            drawnFalls += pays + 2 * rounding(weight) < last ? 1 : 0;
+            ++drawnLines;
+            last = pays;
+        }
+    }
+    Check(drawnFalls == 0, "share: with one draw a larger gain never pays less (" + std::to_string(drawnFalls) +
+                               " falls of " + std::to_string(drawnLines) + ")");
+
+    // A scroll bought at most at its ceiling, on a market whose typical price is that price or less, weighed again with
+    // the purse it was paid from: smaller, so stock; the typical price added back, worn
     std::uint64_t stock = 0;
     std::uint64_t stockPaidBack = 0;
     std::uint64_t bought = 0;
@@ -1247,19 +1281,21 @@ void CheckScrollShare()
         ScrollWorth::Value const value = valueAt(spendable);
         if (!value.bound)
             continue;
-        // the lot at the top of what it pays, the market's typical price the same
         std::uint32_t const price = static_cast<std::uint32_t>(CeilingOf(ScrollLine(value, rich.weight)));
-        if (!price)
+        std::uint32_t const typical = static_cast<std::uint32_t>(price * (i % 2 ? 1.0 : real(0.5, 1.0)));
+        if (!typical)
             continue;
         ++bought;
-        stock += !ScrollWorth::Applies(valueAt(spendable - price).worth, price, rich.weight) ? 1 : 0;
-        stockPaidBack += !ScrollWorth::Applies(valueAt(spendable - price + price).worth, price, rich.weight) ? 1 : 0;
+        std::uint64_t const left = spendable - price;
+        stock += !ScrollWorth::Applies(valueAt(left).worth, typical, rich.weight) ? 1 : 0;
+        stockPaidBack += !ScrollWorth::Applies(valueAt(left + typical).worth, typical, rich.weight) ? 1 : 0;
     }
     Check(bought && stock > 0 && stockPaidBack == 0,
           "share: of " + std::to_string(bought) + " scrolls bought at their ceiling " + std::to_string(stock) +
-              " are stock again at the purse left, " + std::to_string(stockPaidBack) + " with the price added back");
+              " are stock again at the purse left, " + std::to_string(stockPaidBack) +
+              " with the typical price added back");
     std::cout << "scroll share, worn after the purchase: " << bought << " bought at their ceiling, " << stock
-              << " stock again at the purse left, " << stockPaidBack << " with their price added to it\n";
+              << " stock again at the purse left, " << stockPaidBack << " with their typical price added to it\n";
 }
 
 // The printed worths by level and slot: one modelled bot a row

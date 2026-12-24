@@ -99,19 +99,23 @@ inline double HoursWorn(WorthInput const& in)
     return std::min(static_cast<double>(levels) * static_cast<double>(in.hoursPerLevel), CAP_HORIZON_HOURS);
 }
 
-// The upgrade's worth in copper, below WorldTravel::WORTH_PRICELESS; 0 without a gain, an earn rate or hours, and
-// for any input that is not a finite number
-inline std::uint32_t Worth(WorthInput const& in)
+// The upgrade's worth in copper before it is rounded; 0 without a gain, an earn rate or hours, and for any input that
+// is not a finite number
+inline double ExactWorth(WorthInput const& in)
 {
     if (!Usable(in.earnCopperPerMinute) || !std::isfinite(in.hoursPerLevel))
-        return 0;
+        return 0.0;
 
     double const worth = Gain(in) * static_cast<double>(FIGHT_SHARE) * static_cast<double>(in.earnCopperPerMinute) *
                          static_cast<double>(WorldTravel::MINUTES_PER_HOUR) * HoursWorn(in);
-    if (!(worth > 0.0))
-        return 0;
+    return worth > 0.0 ? worth : 0.0;
+}
+
+// The same in whole copper, below WorldTravel::WORTH_PRICELESS
+inline std::uint32_t Worth(WorthInput const& in)
+{
     return static_cast<std::uint32_t>(
-        std::min(std::floor(worth), static_cast<double>(WorldTravel::WORTH_PRICELESS - 1)));
+        std::min(std::floor(ExactWorth(in)), static_cast<double>(WorldTravel::WORTH_PRICELESS - 1)));
 }
 
 // An upgrade's buy line, priced as a bag's (AH.5): the worth over the bot's share, at most the price of a vendor that
