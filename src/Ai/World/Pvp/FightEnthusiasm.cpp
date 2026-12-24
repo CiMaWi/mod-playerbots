@@ -459,7 +459,7 @@ void DismissGuardians(Player* bot)
 
 // On the disengaged edge: the bot's pet gets its react state back if it is still passive. Not by guid: a pet that was
 // unsummoned and summoned again meanwhile comes back passive under a new guid (Pet saves its react state), and a new
-// one is held passive (HoldsPetBack); a pet whose stance somebody ordered meanwhile stays as it is
+// one is held passive (PetStaysBack); a pet whose stance somebody ordered meanwhile stays as it is
 void RestorePet(Player* bot, uint8_t react)
 {
     Pet* const pet = react != NO_PET_REACT ? bot->GetPet() : nullptr;
@@ -1196,9 +1196,9 @@ bool LeftAlone(PlayerbotAI* botAI, Unit* unit)
     return LeftAloneBy(*state, attacks) || (noWay && !attacks);
 }
 
-bool HoldsPetBack(PlayerbotAI* botAI, uint8_t react)
+bool PetStaysBack(PlayerbotAI* botAI, uint8_t react)
 {
-    return botAI && botAI->enthusiasm && HoldsPetBack(*botAI->enthusiasm, react);
+    return botAI && botAI->enthusiasm && PetStaysBack(*botAI->enthusiasm, react);
 }
 
 bool LeavesFlee(PlayerbotAI* botAI)
