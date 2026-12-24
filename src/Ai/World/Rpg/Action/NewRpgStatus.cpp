@@ -21,6 +21,7 @@
 #include "ItemWorthRules.h"
 #include "Log.h"
 #include "Map.h"
+#include "MovementActions.h"
 #include "NewRpgAction.h"
 #include "NewRpgBaseAction.h"
 #include "NewRpgDoFish.h"
@@ -174,11 +175,16 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
     // Every other status's walk (an errand's or a visit's walk, a grind's approach, a camp, a wander) ends the status
     // with the danger outcome; this action runs ahead of the statuses' own each tick
     if (status != RPG_IDLE && status != RPG_DO_QUEST && status != RPG_DO_GATHER && !bot->IsInCombat() &&
-        !botAI->GetTravel().Trip() && Steering::TakeBlocked(botAI))
+        !botAI->GetTravel().Trip() && Steering::HasBlocked(botAI))
     {
-        Awareness::RaiseWalkDanger(botAI);
-        RpgStatus::End(botAI, StatusEnd::Outcome::Danger, {.word = "way_blocked"});
-        return true;
+        // The walk to the loot runs after this action: its own give-up defers its target and ends no status (AVL1)
+        auto* const toLoot = dynamic_cast<MoveToLootAction*>(context->GetAction("move to loot"));
+        if (!(toLoot && toLoot->TakeGiveUp()) && Steering::TakeBlocked(botAI))
+        {
+            Awareness::RaiseWalkDanger(botAI);
+            RpgStatus::End(botAI, StatusEnd::Outcome::Danger, {.word = "way_blocked"});
+            return true;
+        }
     }
     switch (status)
     {

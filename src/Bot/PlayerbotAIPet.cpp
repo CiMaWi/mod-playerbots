@@ -40,3 +40,13 @@ void PlayerbotAI::PetFollow()
     charmInfo->SetForcedSpell(0);
     charmInfo->SetForcedTargetGUID();
 }
+
+// The pet stops its attack and forgets the order it was given, so the next order is sent again
+void PlayerbotAI::StopPetAttack()
+{
+    Pet* pet = bot->GetPet();
+    if (!pet)
+        return;
+    aiObjectContext->GetValue<PetRules::SentOrder>("pet attack order")->Reset();
+    pet->AttackStop();
+}

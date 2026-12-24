@@ -5,7 +5,6 @@
  */
 
 #include <array>
-#include <optional>
 #include <span>
 #include <string>
 
@@ -68,40 +67,40 @@ bool CarriesFlag(Player const* player)
 }
 }  // namespace
 
-std::optional<Unit*> MateToProtect(PlayerbotAI* botAI, uint32 spellId)
+Unit* MateToProtect(PlayerbotAI* botAI, uint32 spellId)
 {
     Player* const bot = botAI->GetBot();
+    if (!Ready(bot, spellId))
+        return nullptr;
     std::array<ProtectRules::Mate, MAXRAIDSIZE> mates;
     std::array<Player*, MAXRAIDSIZE> players{};
     std::size_t count = 0;
-    bool fight = Live::FightsPlayers(bot);
-    bool const ready = Ready(bot, spellId);
     for (Player* const member : ReachRule::MembersInReach(bot))
     {
         if (!member || member == bot || !member->IsAlive() || member->IsGameMaster() || !member->IsInMap(bot) ||
-            !Live::FightsPlayers(member))
+            !member->IsInCombat())
             continue;
-        fight = true;
-        if (!ready)
-            break;
         if (count == mates.size())
             break;
+        // most live long enough without a heal: theirs are not looked for
+        Live::Reading const unhealed = Live::Unhealed(botAI, member);
+        if (!unhealed.known || unhealed.burstS >= ProtectRules::DANGER_SECONDS)
+            continue;
         Live::HealedReading const reading = Live::Of(botAI, member);
-        if (!reading.known || reading.liveS >= ProtectRules::DANGER_SECONDS)
+        if (reading.liveS >= ProtectRules::DANGER_SECONDS)
             continue;
         ProtectRules::Mate& mate = mates[count];
         mate.liveS = reading.liveS;
         mate.lossShare = reading.burstS > 0.0f ? member->GetHealthPct() / 100.0f / reading.burstS : 0.0f;
+        mate.guessed = !reading.loss.measured && !Live::FightsPlayers(member);
         mate.physicalShare = PhysicalShare(botAI, member);
         mate.covered = Protected(member, mate.physicalShare);
         mate.attacksWell = !PlayerbotAI::IsCaster(member) && !PlayerbotAI::IsHeal(member);
         mate.tank = PlayerbotAI::IsTank(member);
         mate.flagCarrier = CarriesFlag(member);
-        mate.claimed = GroupIntents::ProtectedByMate(botAI, member);
+        mate.claimed = SavedByAnother(botAI, member);
         players[count++] = member;
     }
-    if (!fight)
-        return std::nullopt;
     if (!count)
         return nullptr;
 
@@ -115,9 +114,15 @@ std::optional<Unit*> MateToProtect(PlayerbotAI* botAI, uint32 spellId)
     return pick == ProtectRules::NOBODY ? nullptr : players[pick];
 }
 
+bool SavedByAnother(PlayerbotAI* botAI, Unit const* mate)
+{
+    return ProtectRules::Saved(GroupIntents::ProtectedByMate(botAI, mate),
+                               [mate](uint32 spell) { return mate->HasAura(spell); });
+}
+
 void NoteProtects(PlayerbotAI* botAI, Unit* mate, std::string_view reason, std::string const& spell)
 {
-    if (!mate || !mate->IsPlayer() || !Live::FightsPlayers(mate))
+    if (!mate || !mate->IsPlayer())
         return;
     GroupIntents::WriteProtect(botAI, mate);
     WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Survive, "protect", reason,

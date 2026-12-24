@@ -1024,11 +1024,11 @@ void ReadyChecks()
     Check(
         !AllReady(check, outside, 4, false) && !AllReady(check, outside, 3, true) && AllReady(check, outside, 2, true),
         "ready: a bot that stays outside is not asked");
-    Check(AnswerTo(WishKind::StartRun, Heard::ReadyCheck) == CompanyRules::Word::Go &&
-              AnswerTo(WishKind::LeaveDungeon, Heard::ReadyCheck) == CompanyRules::Word::Hold &&
-              AnswerTo(WishKind::LeaveDungeon, Heard::Go) == CompanyRules::Word::Go &&
-              AnswerTo(WishKind::Errand, Heard::Go) == CompanyRules::Word::None &&
-              AnswerTo(WishKind::StartRun, Heard::IllLead) == CompanyRules::Word::None,
+    Check(AnswerTo(WishKind::StartRun, Heard::ReadyCheck, {}) == CompanyRules::Word::Go &&
+              AnswerTo(WishKind::LeaveDungeon, Heard::ReadyCheck, {}) == CompanyRules::Word::Hold &&
+              AnswerTo(WishKind::LeaveDungeon, Heard::Go, {}) == CompanyRules::Word::Go &&
+              AnswerTo(WishKind::Errand, Heard::Go, {}) == CompanyRules::Word::None &&
+              AnswerTo(WishKind::StartRun, Heard::IllLead, {}) == CompanyRules::Word::None,
           "ready: a word answers the open question of the party only");
 }
 
@@ -1100,7 +1100,8 @@ struct Owned
         if (hearing.why != Refused::None)
             return hearing.why;
         look.word = hearing.word;
-        if (CompanyRules::Word const answer = AnswerTo(moment.open, heard); answer != CompanyRules::Word::None)
+        if (CompanyRules::Word const answer = AnswerTo(moment.open, heard, hearing.word);
+            answer != CompanyRules::Word::None)
             board.Answer(watch.speaker, answer);
         Once();
         return Refused::None;
@@ -1175,6 +1176,27 @@ void Owner()
         run.Pass();
         Check(run.facts.first == 1 && run.watch.speaker == 5, "owner: without its tank bot the person goes first");
         Check(run.Say(Heard::YouLead) == Refused::NoTank, "owner: and no bot can");
+    }
+    {
+        Owned run;
+        run.AllIn();
+        Check(run.Open() == WishKind::StartRun && run.Say(Heard::YouLead) == Refused::None,
+              "owner: asked whether to begin, the person has the party go first");
+        Check(run.look.word.run == Run::Go && run.facts.mayStart && run.facts.first == 3,
+              "owner: and that is its word");
+        run.look.step = GroupPurposeRules::RUN_STEP;
+        run.Pass(2);
+        Check(run.Open() == WishKind::None && run.says.size() == 1, "owner: it answers the question, nothing is asked");
+    }
+    {
+        Owned run;
+        run.AllIn();
+        run.Say(Heard::Hold);
+        Check(run.Say(Heard::YouLead) == Refused::None && run.facts.held && !run.facts.mayStart,
+              "owner: after a wait, who goes first is no word to start");
+        run.Pass(5);
+        Check(run.Open() == WishKind::StartRun && run.facts.held, "owner: the question stays held");
+        Check(run.Say(Heard::Go) == Refused::None && run.facts.mayStart, "owner: go starts it");
     }
     {
         Owned run;

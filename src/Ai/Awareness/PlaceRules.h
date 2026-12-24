@@ -77,12 +77,14 @@ constexpr bool CountsForPoint(Seen const& unit)
 
 // AW50 (§3.2): a creature's route ahead, from its place through the `nodes` points (`xs`, `ys`) in the order it walks
 // them, cut where the summed length reaches `yards`: at most PATH_AHEAD_POINTS points, a point within 0.1 yd of the
-// one before skipped. A wait at a node counts as no time
-inline void SetRouteAhead(Seen& unit, float const* xs, float const* ys, std::size_t nodes, float yards)
+// one before skipped. A wait at a node counts as no time. `zs`: the nodes' heights, else the unit's own
+inline void SetRouteAhead(Seen& unit, float const* xs, float const* ys, std::size_t nodes, float yards,
+                          float const* zs = nullptr)
 {
     unit.aheadCount = 0;
     float fromX = unit.x;
     float fromY = unit.y;
+    float fromZ = unit.z;
     float left = yards;
     for (std::size_t i = 0; i < nodes && left > 0.0f && unit.aheadCount < PATH_AHEAD_POINTS; ++i)
     {
@@ -92,10 +94,13 @@ inline void SetRouteAhead(Seen& unit, float const* xs, float const* ys, std::siz
         float const part = std::min(1.0f, left / step);
         unit.aheadX[unit.aheadCount] = fromX + part * (xs[i] - fromX);
         unit.aheadY[unit.aheadCount] = fromY + part * (ys[i] - fromY);
+        float const toZ = zs ? zs[i] : unit.z;
+        unit.aheadZ[unit.aheadCount] = fromZ + part * (toZ - fromZ);
         ++unit.aheadCount;
         left -= step;
         fromX = xs[i];
         fromY = ys[i];
+        fromZ = toZ;
     }
 }
 
@@ -146,9 +151,22 @@ inline float OverOf(Seen const& unit, float x, float y)
 // A mark per slot of a picture (AW56: the units JudgePoint skips)
 using UnitMask = std::array<bool, PICTURE_SIZE>;
 
+// How far from the bot the picture holds every creature: PICTURE_YARDS, or while enemies were left out the farthest
+// kept enemy, since Admit keeps each side's nearest
+inline float ViewYards(Picture const& picture)
+{
+    if (!picture.leftOut[static_cast<std::size_t>(Side::Enemy)])
+        return PICTURE_YARDS;
+    float farthest = 0.0f;
+    for (std::size_t i = 0; i < picture.count; ++i)
+        if (picture.units[i].side == Side::Enemy)
+            farthest = std::max(farthest, DistanceToDisc(picture.units[i], picture.self.x, picture.self.y));
+    return std::min(PICTURE_YARDS, farthest);
+}
+
 // Who reaches this point (§3.2): every counting unit whose over is at most POINT_MARGIN_YARDS. In view when the
 // bot's distance to the point plus the larger of UNSEEN_REACH_YARDS and the largest counting reach plus the margin
-// stays within what the picture covers: PICTURE_YARDS, or while enemies were left out the farthest kept enemy.
+// stays within what the picture covers (ViewYards).
 // Its strengths (§3.8): `weight` of the units that reach it, `support` of the allies that stand by it.
 // AW56: the slots `skip` marks (a retreat's chasers, §3.10 part 3) count for neither the reach nor the clearance; the
 // view stays the whole picture's
@@ -157,12 +175,9 @@ inline PointAnswer JudgePoint(Picture const& picture, float x, float y, UnitMask
     PointAnswer answer;
     float nearestOver = 0.0f;
     float unseenReach = UNSEEN_REACH_YARDS;
-    float farthestEnemy = 0.0f;
     for (std::size_t i = 0; i < picture.count; ++i)
     {
         Seen const& unit = picture.units[i];
-        if (unit.side == Side::Enemy)
-            farthestEnemy = std::max(farthestEnemy, DistanceToDisc(unit, picture.self.x, picture.self.y));
         if (StandsBy(unit, x, y))
             answer.support += StrengthOf(unit);
         if (!CountsForPoint(unit) || !InPlayersBand(unit, picture.self.z))
@@ -186,12 +201,8 @@ inline PointAnswer JudgePoint(Picture const& picture, float x, float y, UnitMask
         answer.players = static_cast<std::uint8_t>(answer.players + (unit.type == UnitType::Player ? 1 : 0));
     }
     answer.clear = answer.reaching == 0;
-    // The enemies left out are no nearer than the farthest kept one (Admit keeps each side's nearest)
-    float const viewYards = picture.leftOut[static_cast<std::size_t>(Side::Enemy)] > 0
-                                ? std::min(PICTURE_YARDS, farthestEnemy)
-                                : PICTURE_YARDS;
     answer.inView =
-        PlanarDistance(picture.self.x, picture.self.y, x, y) + unseenReach + POINT_MARGIN_YARDS <= viewYards;
+        PlanarDistance(picture.self.x, picture.self.y, x, y) + unseenReach + POINT_MARGIN_YARDS <= ViewYards(picture);
     return answer;
 }
 

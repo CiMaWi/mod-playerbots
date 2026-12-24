@@ -94,6 +94,7 @@
 #include <vector>
 
 #include "../../Awareness/DangerRules.h"
+#include "BlockedWayRules.h"
 #include "FailedAttemptRules.h"
 #include "FlightRules.h"
 #include "RouteTypes.h"
@@ -286,6 +287,8 @@ struct Request
     EndChoice startEnd;   // the bot's nodes by walked yards
     EndChoice goalEnd;    // the goal's
     DirectChoice direct;  // the direct walk's
+    // Creatures that shut a way lately (BlockedWay): no walk passes within one
+    std::vector<BlockedWay::Spot> blocked;
     // What the route does not use: the live entries of the bot's record of failed attempts (FailedAttempts::
     // LiveEntries, a plain copy taken on the map thread: CONTRACT C3; TravelLegs::NextRequest) and the search's own
     // closures (RefuseLink, RefuseFlying). The search reads them once (Refusals)
@@ -345,6 +348,34 @@ struct Refusals
     // Other places (a goal without a route, a local piece's place, an inn that did not bind): no start or goal node
     // within PLACE_YARDS. A spot the bot stood at off the mesh is GoTo's (no trip starts there)
     std::vector<Point> places;
+    std::vector<BlockedWay::Spot> blocked;  // Request::blocked
+
+    bool Shuts(Point const& from, Point const& to) const
+    {
+        for (BlockedWay::Spot const& spot : blocked)
+            if (from.mapId == to.mapId &&
+                BlockedWay::Passes(spot, from.mapId, from.x, from.y, from.z, to.x, to.y, to.z))
+                return true;
+        return false;
+    }
+    // A graph walk link along its stored points
+    bool ShutsLink(TravelGraph const& graph, TravelGraphLink const& link) const
+    {
+        if (blocked.empty() || link.type != TravelLinkType::Walk)
+            return false;
+        auto const path = graph.PathOf(link);
+        if (path.size() < 2)
+        {
+            TravelGraphNode const& a = graph.GetNode(link.from);
+            TravelGraphNode const& b = graph.GetNode(link.to);
+            return Shuts({a.mapId, a.x, a.y, a.z}, {b.mapId, b.x, b.y, b.z});
+        }
+        for (std::size_t i = 1; i < path.size(); ++i)
+            if (Shuts({path[i - 1].mapId, path[i - 1].x, path[i - 1].y, path[i - 1].z},
+                      {path[i].mapId, path[i].x, path[i].y, path[i].z}))
+                return true;
+        return false;
+    }
     bool flying{false};    // a fly leg failed: no fly edges and no air links
     bool hearth{false};    // a hearth leg failed: no hearthstone edge
     bool teleport{false};  // a class teleport leg failed: no class teleport edge
@@ -361,7 +392,7 @@ struct Refusals
         for (auto const& [a, b] : walks)
             if (a.mapId == from.mapId && Distance(a, from) <= SAME_WALK_YARDS && Distance(b, to) <= SAME_WALK_YARDS)
                 return true;
-        return false;
+        return Shuts(from, to);
     }
     bool NoTakeoffAt(Point const& point) const
     {
@@ -382,6 +413,7 @@ struct Refusals
 inline Refusals RefusalsOf(Request const& request)
 {
     Refusals refusals;
+    refusals.blocked = request.blocked;
     for (FailedAttempts::Entry const& entry : request.refused)
     {
         FailedAttempts::Key const& key = entry.key;
@@ -1323,6 +1355,8 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
                 (refusals.flying || noTakeoffAt(pointOf(vertex)) || indoors(vertex) || indoors(link.to)))
                 continue;
             if (!refusals.links.empty() && refusals.AvoidsEdge(link.from, link.to))
+                continue;
+            if (refusals.ShutsLink(graph, link))
                 continue;
             if (fare && static_cast<std::uint64_t>(space.spent[vertex]) + fare > bot.money)
                 continue;  // the fares paid before this one leave too little for it

@@ -295,10 +295,17 @@ public:
     }
 
     bool Execute(Event event) override;
+    // AV5b (AV.39): the walk to a loot target found no way round: that target is deferred (a chest left for the stay).
+    // True once, and only for the walk this action ordered. The status update, which runs before the walk to the loot,
+    // asks it first (AVL1): the give-up of a walk to a corpse ends no status
+    bool TakeGiveUp();
 
 private:
     // Progress watchdog: stop chasing a loot target we are not actually getting closer to.
     MoveToLootRules::Watch lootWatch;
+    // AV5b (AV.39): the target of this action's last ordered walk and the order's point, whose give-up is its own
+    ObjectGuid walkLoot;
+    Position walkPoint;
 };
 
 class MoveOutOfEnemyContactAction : public MovementAction

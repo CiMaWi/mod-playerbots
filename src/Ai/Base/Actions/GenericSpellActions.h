@@ -8,6 +8,7 @@
 #define PLAYERBOTS_GENERICSPELLACTIONS_H
 
 #include "Action.h"
+#include "LifeRules.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "UseItemAction.h"
@@ -40,8 +41,28 @@ public:
     static bool AutoRepeatsAt(Player* bot, Unit* target);
 
 protected:
+    // An area row has just counted this spell's enemies round the bot (class combat KE3c): the action then asks its
+    // present target for no reach, aura or life
+    bool AreaCounted();
+
     std::string spell;
     float range;
+};
+
+// KE5a: the class's mana tool, registered as "mana tool"; the rest asks it before a drink
+class ManaToolAction : public CastSpellAction
+{
+public:
+    ManaToolAction(PlayerbotAI* botAI, std::string const spell) : CastSpellAction(botAI, spell) {}
+    std::string const GetTargetName() override { return "self target"; }
+
+    // The mana one use gives this bot back
+    virtual uint32 Gain() const = 0;
+    // The bot stands still while the tool's aura runs
+    virtual bool Holds() const { return true; }
+    // A healer of the group is lower and can be given the tool
+    virtual bool HealerFirst() { return false; }
+    bool Runs();
 };
 
 // A knockback scatters what the tank is holding, so a bot in a dungeon or raid leaves it out of its rotation, unless
@@ -87,10 +108,14 @@ public:
     bool isUseful() override;
 };
 
+// The life test of a lasting spell: whether the target lives long enough for it, or the test does not apply to it
+bool LivesForLastingSpell(PlayerbotAI* botAI, Unit* target, std::string const& spell, float needLifeTime);
+
 class CastDebuffSpellAction : public CastAuraSpellAction
 {
 public:
-    CastDebuffSpellAction(PlayerbotAI* botAI, std::string const spell, bool isOwner = false, float needLifeTime = 8.0f)
+    CastDebuffSpellAction(PlayerbotAI* botAI, std::string const spell, bool isOwner = false,
+                          float needLifeTime = LifeRules::LASTING_SPELL_SECONDS)
         : CastAuraSpellAction(botAI, spell, isOwner), needLifeTime(needLifeTime) {}
     bool isUseful() override;
 
@@ -101,7 +126,8 @@ private:
 class CastMeleeDebuffSpellAction : public CastDebuffSpellAction
 {
 public:
-    CastMeleeDebuffSpellAction(PlayerbotAI* botAI, std::string const spell, bool isOwner = false, float needLifeTime = 8.0f);
+    CastMeleeDebuffSpellAction(PlayerbotAI* botAI, std::string const spell, bool isOwner = false,
+                               float needLifeTime = LifeRules::LASTING_SPELL_SECONDS);
     bool isUseful() override;
 };
 
@@ -109,7 +135,7 @@ class CastDebuffSpellOnAttackerAction : public CastDebuffSpellAction
 {
 public:
     CastDebuffSpellOnAttackerAction(PlayerbotAI* botAI, std::string const spell, bool isOwner = true,
-                                    float needLifeTime = 8.0f)
+                                    float needLifeTime = LifeRules::LASTING_SPELL_SECONDS)
         : CastDebuffSpellAction(botAI, spell, isOwner, needLifeTime) {}
 
     Value<Unit*>* GetTargetValue() override;
@@ -128,7 +154,7 @@ class CastDebuffSpellOnMeleeAttackerAction : public CastDebuffSpellAction
 {
 public:
     CastDebuffSpellOnMeleeAttackerAction(PlayerbotAI* botAI, std::string const spell, bool isOwner = true,
-                                         float needLifeTime = 8.0f)
+                                         float needLifeTime = LifeRules::LASTING_SPELL_SECONDS)
         : CastDebuffSpellAction(botAI, spell, isOwner, needLifeTime) {}
 
     Value<Unit*>* GetTargetValue() override;

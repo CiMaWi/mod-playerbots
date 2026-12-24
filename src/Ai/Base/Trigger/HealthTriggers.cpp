@@ -72,15 +72,6 @@ bool DeadTrigger::IsActive() { return AI_VALUE2(bool, "dead", GetTargetName()); 
 
 bool AoeHealTrigger::IsActive() { return AI_VALUE2(uint8, "aoe heal", type) >= count; }
 
-bool HealerLowManaTrigger::IsActive()
-{
-    Unit* target = GetTarget();
-    if (!target)
-        return false;
-
-    return target->GetPowerPct(POWER_MANA) < sPlayerbotAIConfig.LowMana;
-}
-
 bool AoeInGroupTrigger::IsActive()
 {
     int32 member = botAI->GetNearGroupMemberCount();
@@ -94,8 +85,5 @@ bool AoeInGroupTrigger::IsActive()
     else
         threshold = std::min(threshold, 15);
 
-    if (AI_VALUE2(uint8, "aoe heal", type) < threshold)
-        return false;
-    // Below five members a dying one is healed first; larger parties keep their tables' order (KC.264)
-    return member >= 5 || !PartyMemberToHeal::PatientCritical(botAI);
+    return AI_VALUE2(uint8, "aoe heal", type) >= threshold;
 }

@@ -127,6 +127,21 @@ inline DungeonMeant DungeonOf(std::string_view text, std::span<DungeonName const
     return {0, oneMap ? map : 0};
 }
 
+// Whether a land in the open world bears the name of the finder's dungeon (groups-3 GC20): the whole name, a wing's
+// without its wing ("Dire Maul" of "Dire Maul - East"), either with or without "The"
+inline bool NamesDungeon(std::string_view land, std::string_view finder)
+{
+    auto const key = [](std::string_view name)
+    {
+        std::string out = NameKey(name);
+        if (out.starts_with("the"))
+            out.erase(0, 3);
+        return out;
+    };
+    std::string const wanted = key(land);
+    return !wanted.empty() && wanted == key(finder.substr(0, finder.find(" - ")));
+}
+
 // What group_aim's parameter means: the word questing, a quest of the bot's log or a dungeon; none of them: unknown
 struct AimMeant
 {

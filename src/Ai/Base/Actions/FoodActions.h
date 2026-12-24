@@ -67,9 +67,9 @@ public:
     // At a death: the dead engine polls no rest, so the trigger could not end it itself
     static void EndHealFirst(PlayerbotAI* botAI);
 
-    // NQ31, AS15 (AS.57): the rest's meal step, one for the rest to full and awareness's `recover`: a drink when mana
-    // is short and none runs, else food when health is short and none runs; true while a meal started or runs. AT2a:
-    // `caller` is who eats (Rest or Recover), the word of the uses' rows
+    // NQ31, AS15 (AS.57): the rest's meal step, one for the rest to full and awareness's `recover`: the class's mana
+    // tool before a drink (KE5a), a drink when mana is short and none runs, else food when health is short and none
+    // runs; true while a meal started or runs. AT2a: `caller` is who eats (Rest or Recover), the word of the uses' rows
     static bool Meal(PlayerbotAI* botAI, Player* bot, Event event, ItemUse::Caller caller);
 
     // AT8 (awareness-3): a food or drink aura runs and its pool is still short, so the bot is to stay seated

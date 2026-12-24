@@ -863,6 +863,7 @@ public:
     std::set<uint32> GetAllCurrentQuestIds();
     std::set<uint32> GetCurrentIncompleteQuestIds();
     void PetFollow();
+    void StopPetAttack();
     bool HasPendingDismount() const { return (work.load(std::memory_order_relaxed) & BotWork::Dismount) != 0; }
     // The work mask (BotWork): AddWork from any thread; EndWork returns the word before the clear (a one-shot bit's
     // test); GetWork is the update's acquire load

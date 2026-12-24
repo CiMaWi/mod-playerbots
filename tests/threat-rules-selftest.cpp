@@ -69,6 +69,15 @@ void TestTankWithThreat()
 
 void TestNoTankAndFleeing()
 {
+    // KE2b: the three movement types of a creature that runs; 5 chases, 12 stands after the run for help
+    Check(Runs(MOTION_FLEEING) && Runs(MOTION_TIMED_FLEEING), "a creature in fear runs");
+    Check(Runs(MOTION_ASSISTANCE), "a creature on its way for help runs");
+    Check(!Runs(5) && !Runs(12) && !Runs(0), "chasing, standing for help and idle do not");
+    Check(RunsByItself(MOTION_FLEEING, false) && RunsByItself(MOTION_ASSISTANCE, false), "a runner has to be stopped");
+    Check(!RunsByItself(MOTION_FLEEING, true) && !RunsByItself(MOTION_TIMED_FLEEING, true),
+          "a feared one is held already");
+    Check(!RunsByItself(5, false), "a chaser does not run");
+
     Check(Percent(40.0f, NO_TANK_THREAT, false, true, false) == 0, "no tank");
     Check(Percent(40.0f, NO_TANK_THREAT, false, true, true) == 0, "no tank, fleeing");
     Check(Percent(100.0f, 200.0f, true, true, true) == 0, "fleeing, tank with threat");
@@ -153,6 +162,13 @@ void TestHolds()
     Check(AnyEnemy(spec::Kind::Proc, spec::Subject::Attacker), "proc on attackers: any enemy's hold");
     Check(!AnyEnemy(spec::Kind::Proc, spec::Subject::Target), "proc on the target: its enemy's hold");
     Check(AnyEnemy(spec::Kind::Aoe, spec::Subject::Target), "aoe: any enemy's hold");
+    // an area attack in a row of another kind (Whirlwind, Starfall): its threat type decides
+    ThreatRules::ActionHold const oneEnemy{true, false};
+    Check(ThreatRules::ByThreat(oneEnemy, true).byAnyEnemy, "a held area attack: any enemy's hold");
+    Check(ThreatRules::ByThreat(oneEnemy, true).byTarget, "a held area attack keeps its target's hold");
+    Check(!ThreatRules::ByThreat(oneEnemy, false).byAnyEnemy, "mutant refused: every held action by any enemy");
+    ThreatRules::ActionHold const freeAction = ThreatRules::ByThreat(ThreatRules::ActionHold{}, true);
+    Check(!freeAction.byTarget && !freeAction.byAnyEnemy, "mutant refused: a free area action held");
     Check(AnyEnemy(spec::Kind::Renewal, spec::Subject::Attacker), "renewal on attackers: any enemy's hold");
     Check(!AnyEnemy(spec::Kind::Renewal, spec::Subject::Target), "renewal on the target: its enemy's hold");
     Check(!AnyEnemy(spec::Kind::Builder, spec::Subject::Target), "a builder: its enemy's hold");

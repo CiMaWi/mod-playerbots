@@ -440,6 +440,87 @@ void Cases()
         Check(!marks.Holds(1, 20 * SEC) && marks.Holds(2, 20 * SEC), "mark: ended for its unit alone");
     }
 
+    // A unit left as out of reach (KE2e): left while both stand; not once either has moved, it reaches the bot or it
+    // is in melee range; left again back at the places, until its time ends
+    {
+        DropMarks marks;
+        Places const then{{100.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}};
+        marks.AddUnreached(1, 10 * SEC, then);
+        Now now{then, false, false};
+        auto const read = [&now] { return now; };
+        std::uint64_t const later = 20 * SEC;
+        Check(marks.Holds(1, later, read), "unreached: left while both stand");
+        now.at.unit.x = 100.0f + UNREACHED_MOVED_YARDS;
+        now.at.bot.y = UNREACHED_MOVED_YARDS;
+        Check(marks.Holds(1, later, read), "unreached: a small step changes nothing");
+        now.at = then;
+        now.at.unit.z = UNREACHED_MOVED_YARDS + 1.0f;
+        Check(!marks.Holds(1, later, read), "unreached: the unit moved");
+        now.at = then;
+        now.at.bot.x = -UNREACHED_MOVED_YARDS - 1.0f;
+        Check(!marks.Holds(1, later, read), "unreached: the bot moved");
+        now.at = then;
+        Check(marks.Holds(1, later, read), "unreached: left again back at the places");
+        now.reachesVictim = true;
+        Check(!marks.Holds(1, later, read), "unreached: it reaches whom it fights, the bot or a mate");
+        now.reachesVictim = false;
+        now.inMelee = true;
+        Check(!marks.Holds(1, later, read), "unreached: in melee range");
+        now.inMelee = false;
+        Check(marks.Holds(1, 10 * SEC + DROP_MARK_MS - 1, read) && !marks.Holds(1, 10 * SEC + DROP_MARK_MS, read),
+              "unreached: ends with time");
+        Check(!marks.Holds(2, later, read), "unreached: only that unit");
+        marks.Add(1, later);
+        now.inMelee = true;
+        Check(marks.Holds(1, later, read), "unreached: a drop of it ends by time alone");
+        marks.AddUnreached(1, later, then);
+        Check(marks.Size() == 1 && marks.Holds(1, later, read), "unreached: a running drop mark stays one");
+        marks.AddUnreached(1, later + 2 * DROP_MARK_MS, then);
+        Check(!marks.Holds(1, later + 2 * DROP_MARK_MS, read), "unreached: after an ended drop mark");
+        now.inMelee = false;
+        Check(marks.Holds(1, later + 2 * DROP_MARK_MS, read),
+              "unreached: an ended drop mark does not stand in the way");
+
+        marks.Add(3, later, 3 * SEC);
+        Check(marks.Holds(3, later, read), "unreached: a plain mark ignores where the two stand");
+        marks.AddUnreached(3, later + SEC, then);
+        Check(marks.Holds(3, later + 2 * SEC, read) && !marks.Holds(3, later + 3 * SEC),
+              "unreached: a running plain mark keeps its own end");
+        Check(marks.FirstOf([](std::uint64_t guid) { return guid == 3; }) == 3 &&
+                  !marks.FirstOf([](std::uint64_t guid) { return guid == 4; }),
+              "a marked unit is found by its guid");
+        Places const moved{{100.0f, 0.0f, 0.0f}, {50.0f, 0.0f, 0.0f}};
+        marks.AddUnreached(5, later, then);
+        marks.AddUnreached(5, later, moved);
+        now.at = moved;
+        Check(marks.Holds(5, later, read), "unreached: marked anew where the bot stands now");
+        now.at = then;
+        Check(marks.Holds(5, later, read), "unreached: marked anew in the flight, left at the first place too");
+        now.at.bot.x = 25.0f;
+        Check(!marks.Holds(5, later, read), "unreached: not between the two places");
+        now.at = then;
+        now.at.unit.z = UNREACHED_MOVED_YARDS + 1.0f;
+        Check(!marks.Holds(5, later, read), "unreached: at neither place once the unit moved");
+        // a second mark within 10 yd of the latest pair keeps the older one
+        marks.AddUnreached(6, later, then);
+        marks.AddUnreached(6, later, moved);
+        Places near = moved;
+        near.bot.x += 2.0f;
+        marks.AddUnreached(6, later, near);
+        now.at = then;
+        Check(marks.Holds(6, later, read), "unreached: a mark at the same place keeps the first place");
+        now.at = near;
+        Check(marks.Holds(6, later, read), "unreached: and holds at the latest");
+        Places far = near;
+        far.bot.x += 40.0f;
+        marks.AddUnreached(6, later, far);
+        now.at = moved;
+        Check(marks.Holds(6, later, read), "unreached: a mark farther on keeps the pair before it");
+        marks.AddUnreached(5, later + DROP_MARK_MS, then);
+        now.at = moved;
+        Check(!marks.Holds(5, later + DROP_MARK_MS, read), "unreached: an ended mark's place is no longer one");
+    }
+
     // The drop's chain (I3, I5): a still victim that also attacks the bot is dropped at 30 s and marked; the predicate
     // then refuses it (Dropped), so while it attacks again it is never entered and the bot leaves at T + 5 s; once
     // the mark ends it is a fightable attacker again

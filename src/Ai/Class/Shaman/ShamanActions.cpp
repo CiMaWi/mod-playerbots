@@ -72,7 +72,7 @@ bool CastThunderstormAction::isUseful()
     return true;
 }
 
-// Will only cast Lava Burst if Flame Shock is on the target
+// Lava Burst wants Flame Shock on the target (LifeRules::LavaBurstUseful)
 bool CastLavaBurstAction::isUseful()
 {
     Unit* target = GetTarget();
@@ -89,7 +89,10 @@ bool CastLavaBurstAction::isUseful()
             return true;
     }
 
-    return false;
+    uint32 const shockId = AI_VALUE2(uint32, "spell id", "flame shock");
+    bool const cooling = !shockId || bot->GetSpellHistory()->HasCooldown(shockId);
+    bool const worth = LivesForLastingSpell(botAI, target, "flame shock", LifeRules::LASTING_SPELL_SECONDS);
+    return LifeRules::LavaBurstUseful(false, target->IsPlayer(), cooling, worth);
 }
 
 // Logic for making a guardian (spirit wolf) use a spell (spirit walk)

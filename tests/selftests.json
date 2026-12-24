@@ -376,6 +376,13 @@
             "success": "leap-landing selftest: (\\d+)/\\1 checks passed"
         },
         {
+            "file": "raise-order-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Value"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "engine-rules-selftest.cpp",
             "includes": [
                 "src/Bot/Engine"
@@ -830,6 +837,33 @@
             "success": "team-activity: \\d+ passed, 0 failed"
         },
         {
+            "file": "tank-target-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Value",
+                "src/Bot/Engine/Table"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "creature-target-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table",
+                "src/Ai/Base/Value",
+                "src/Bot/Engine/Table"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "creature-target-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "creature-heal-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Value"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "threat-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Value",
@@ -843,6 +877,13 @@
                 "src/Ai/Base/Actions"
             ],
             "success": "equip-push: \\d+ passed, 0 failed, 0 mutants survived"
+        },
+        {
+            "file": "blocked-way-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "blocked-way: \\d+ passed, 0 failed, 0 mutants survived"
         },
         {
             "file": "chest-rules-selftest.cpp",
@@ -1128,7 +1169,8 @@
             "file": "defensive-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Table",
-                "src/Bot/Engine/Table"
+                "src/Bot/Engine/Table",
+                "src/Ai/Class/Rogue/Table"
             ],
             "success": "defensive-rules: \\d+ passed, 0 failed"
         },
@@ -1282,6 +1324,13 @@
             ],
             "flags": [
                 "/O2"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "innervate-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Class/Druid"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -2103,7 +2152,8 @@
         {
             "file": "threat-walk-selftest.cpp",
             "includes": [
-                "src/Ai/Steering"
+                "src/Ai/Steering",
+                "src/Ai/Awareness"
             ],
             "flags": [
                 "/O2"
@@ -2746,6 +2796,42 @@
                 "src/Bot/Debug"
             ],
             "success": "stage-file: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "walk-choice-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering",
+                "src/Ai/Awareness"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "walk-choice: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "way-circle-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering",
+                "src/Ai/Awareness"
+            ],
+            "success": "way-circle: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "way-route-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "success": "way-route: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "way-round-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "way-round: \\d+ passed, 0 failed"
         },
         {
             "file": "spec-picture-selftest.cpp",

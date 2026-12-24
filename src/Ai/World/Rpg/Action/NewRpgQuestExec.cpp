@@ -723,45 +723,8 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         BotStepRows::tally.part = poll;
     };
     partRow("quest exec danger", BotStepRows::PartDanger);
-    // Awareness AS13 (AS.29): a flight does not end the order; the danger awareness raised while it ran does, `danger`,
-    // read at every step of the order out of combat (its walk, wait and engage alike: a bot fleeing on its way to the
-    // target never reaches the engage while the danger lasts; ASL1). AwarenessRules::DangerEndsOrder is the rule
-    if (!bot->IsInCombat())
-    {
-        // Awareness AS18c (AS.33, AS.55): the walk found no way round a creature (Steering::TakeBlocked): with no trip
-        // under it the order ends `danger`, awareness's `way_blocked` (a trip takes it as a stretch it gave up)
-        bool const blocked = !botAI->GetTravel().Trip() && Steering::TakeBlocked(botAI);
-        // AS.65: a walk to a held target passes that target over and the next look picks another; the order ends only
-        // at the third in one order (AwarenessRules::PassesBlocked) or on a walk to its place
-        if (blocked)
-        {
-            if (blockedOrderAt != run.startedAt)
-            {
-                blockedOrderAt = run.startedAt;
-                blockedPasses = 0;
-            }
-            bool const toTarget = data.walkToTarget && !data.targetGuid.IsEmpty();
-            if (AwarenessRules::PassesBlocked(toTarget, blockedPasses))
-            {
-                PassOver(data, "way_blocked");
-                return true;
-            }
-        }
-        if (blocked)
-            Awareness::RaiseOrderDanger(botAI, AwarenessRules::DangerCause::WayBlocked, run.startedAt);
-        Awareness::AfterFlight const after = Awareness::ReadAfterFlight(botAI);
-        if (blocked || AwarenessRules::DangerEndsOrder(after.danger, GetMSTimeDiffToNow(after.dangerMs),
-                                                       GetMSTimeDiffToNow(run.startedAt), false))
-        {
-            Planner::QuestOrderEnd const end = Planner::QuestOrderEnd::Danger;
-            // Awareness AS33: the event this order ends on ends no other (AwarenessRules::SpendOrderDanger)
-            Awareness::SpendOrderDanger(botAI);
-            NewRpgHelpers::StandFromOrderWait(botAI, Planner::QuestOrderEndName(end));
-            ClearTarget(data);
-            RpgStatus::End(botAI, Planner::QuestFieldExec::OutcomeOf(end), {.word = Planner::QuestOrderEndName(end)});
-            return true;
-        }
-    }
+    if (EndsInDanger(data))
+        return true;
     // Awareness AS13 (AS.38): after a survived flight the pass-overs of the moment are looked at again, the look due
     // (ASL1: a look that ends the relook and forgets none writes `relook dropped`, where the bot stands to the stretch)
     if (data.relookAt)

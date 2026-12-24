@@ -161,6 +161,16 @@ void Said()
     Check(DungeonOf("strat", one).Id == 40 && !DungeonOf("SM", one).Any(), "only the catalogue's own wings count");
 }
 
+void Lands()
+{
+    Check(NamesDungeon("Gnomeregan", "Gnomeregan") && NamesDungeon("The Deadmines", "Deadmines"), "a land's own name");
+    Check(NamesDungeon("Dire Maul", "Dire Maul - East"), "a land of several wings");
+    Check(!NamesDungeon("The Dark Portal", "Opening of the Dark Portal") &&
+              !NamesDungeon("Blackrock Mountain", "Blackrock Depths"),
+          "a part of a name is no dungeon");
+    Check(!NamesDungeon("", "Gnomeregan") && !NamesDungeon("Dun Morogh", "Gnomeregan"), "another land or none");
+}
+
 void Aims()
 {
     std::vector<NameCandidate> const log = {
@@ -183,6 +193,7 @@ int main()
     EveryName();
     EveryShort();
     Said();
+    Lands();
     Aims();
     std::printf("bridge-dungeon-names: %d checks, %d failed\n", checks, failed);
     return failed ? 1 : 0;

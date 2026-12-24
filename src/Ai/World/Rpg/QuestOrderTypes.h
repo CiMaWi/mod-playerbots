@@ -432,6 +432,10 @@ struct QuestOrderRun
     float waitX{0.0f};
     float waitY{0.0f};
     float waitZ{0.0f};
+    // Awareness AV5b (AV.27): the drawn spawn's point, and the spawns whose walk found no way round in this order,
+    // which no draw takes again
+    std::array<float, 3> waitSpawn{};
+    std::vector<std::array<float, 3>> passedSpots;
     std::uint32_t placeAt{0};
     std::uint32_t sitMs{0};
     // Groups-guilds WS16d-1 (WS.40): the lowest fight strength awareness left on the order, at the order's node and

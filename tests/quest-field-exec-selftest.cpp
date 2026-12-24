@@ -3942,6 +3942,34 @@ void WaitPlaces()
     Check(close && spread && drawnSpots.size() == 3,
           "wait place: a few yards off one of the three sought spawns of the node, each of them drawn by some roll");
 
+    // AV5b: a spawn passed over, or inside a circle that shut a way, is drawn no more; none left, none drawn
+    QuestOrderRun shutRun = run;
+    shutRun.passedSpots = {{80.0f, 0.0f, 0.0f}};
+    std::vector<BlockedWay::Spot> circles(1);
+    circles[0] = {1, MAP_A, 90.0f, 10.0f, 0.0f, 3.0f, 10.0f, 0};
+    std::set<std::uint32_t> open;
+    for (float const spotRoll : {0.0f, 0.5f, 1.0f})
+        open.insert(X::DrawPlace(view, shutRun, spotRoll, 0.0f, 0.0f, circles)->spot);
+    shutRun.passedSpots.push_back({85.0f, -12.0f, 0.0f});
+    Check(open == std::set<std::uint32_t>{3} && !X::DrawPlace(view, shutRun, 0.5f, 0.0f, 0.0f, circles) &&
+              X::DrawPlace(view, shutRun, 0.5f, 0.0f, 0.0f)->spot == 2,
+          "wait place: neither a passed spot nor one in a shut circle is drawn; none left, none");
+
+    // AV5b: which blocked walk passes a field spot over: a drawn spot, or the node's point from within its arrive
+    // distance; not the point from farther, a group's spot, or an order at NPCs
+    constexpr std::uint32_t GROUP = 0xFFFFFFFF;
+    QuestOrderRun spotRun = run;
+    spotRun.arriveYards = 60.0f;
+    bool const fromPoint = X::PassesSpot(spotRun, GROUP, 55.0f) && !X::PassesSpot(spotRun, GROUP, 70.0f);
+    spotRun.waitSpot = 2;
+    bool const drawnSpot = X::PassesSpot(spotRun, GROUP, 70.0f);
+    spotRun.waitSpot = GROUP;
+    bool const groups = X::PassesSpot(spotRun, GROUP, 5.0f);
+    spotRun.waitSpot = 0;
+    spotRun.aimNpc = true;
+    Check(fromPoint && drawnSpot && !groups && !X::PassesSpot(spotRun, GROUP, 5.0f),
+          "wait place: a blocked walk passes over a drawn spot or the point from within it, nothing else");
+
     // two bots draw different places, also round one spawn
     std::optional<X::WaitPlace> const one = X::DrawPlace(view, run, 0.1f, 0.2f, 0.3f);
     std::optional<X::WaitPlace> const two = X::DrawPlace(view, run, 0.7f, 0.6f, 0.9f);
