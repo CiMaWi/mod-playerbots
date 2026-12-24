@@ -3315,6 +3315,72 @@ inline void TownVisit(std::vector<Check>& checks)
         "step 1: " + TownRow(one, TripProviders(), oneTrip, TownCause(one, oneTrip)) +
             "; step 2: " + TownRow(two, TripProviders(), twoTrip, TownCause(two, twoTrip)));
 
+    // ED5a: the next craft lacks a part the bot makes itself (a jeweller at skill 1: the ring takes 2 wires, a wire 2
+    // bars, 8 bars at the house, 2 rings on the path): the run makes the part. Controls: a part that gives no point and
+    // one whose material nobody sells leave the ring its cause; wires in the bags, or at the house, keep the ring
+    constexpr uint32_t RING = 25493;
+    constexpr uint32_t WIRE_CRAFT = 25255;
+    constexpr uint32_t WIRE = 20816;
+    constexpr uint32_t BAR = 2840;
+    constexpr uint32_t RING_CASTS = 2;
+    CraftLine ring = buys.Craft.Line;
+    ring.Recipe = RING;
+    ring.LagPoints = 29;
+    ring.PointsPerCast = 2.0f;
+    ring.Reagents = {{WIRE, 2}};
+    CraftLine wire = ring;
+    wire.Recipe = WIRE_CRAFT;
+    wire.Part.Item = WIRE;
+    wire.Reagents = {{BAR, 2, 0, 0, 0, 8, 5}};
+    auto const runs = [&buys](CraftLine const& line)
+    {
+        ErrandSnapshot bot = buys;
+        bot.Craft.Line = line;
+        return CraftTownOf(bot);
+    };
+    CraftLine const chosen = RunCraftOf(ring, RING_CASTS, {wire});
+    CraftTown const wireRun = runs(chosen);
+    CraftLine grey = wire;
+    grey.PointsPerCast = 0.0f;
+    CraftLine unsold = wire;
+    unsold.Reagents[0].HouseUnits = 0;
+    CraftLine ringHeld = ring;
+    ringHeld.Reagents[0].Bags = 2;
+    CraftLine ringListed = ring;
+    ringListed.Reagents[0].HouseUnits = 2;
+    CraftLine ringStone = ringHeld;  // the wire is there, another reagent is not: more wire brings no ring
+    ringStone.Reagents.push_back({2835, 1});
+    CraftLine const greyLine = RunCraftOf(ring, RING_CASTS, {grey});
+    CraftLine const unsoldLine = RunCraftOf(ring, RING_CASTS, {unsold});
+    auto const refusedRing = [&runs](CraftLine const& line)
+    { return line.Recipe == RING && !line.Part.For && runs(line).Cause == CraftCause::NothingBuyable; };
+    Add(checks, "town (ED5a): a run makes the part the next craft lacks and the bot makes itself",
+        runs(ring).Cause == CraftCause::NothingBuyable && chosen.Recipe == WIRE_CRAFT && wireRun.Casts == 4 &&
+            wireRun.Auction && RunCraftOf(ring, RING_CASTS, {grey, wire}).Recipe == WIRE_CRAFT,
+        "craft " + std::to_string(chosen.Recipe) + ", " + CraftCauseWord(wireRun.Cause) + ", " +
+            std::to_string(wireRun.Casts) + " casts");
+    Add(checks,
+        "town (ED5a): the next craft stays the run's: a part without a point, or whose material nobody sells "
+        "(nothing_buyable); the part held or listed; the part held and another reagent lacking",
+        refusedRing(greyLine) && refusedRing(unsoldLine) && RunCraftOf(ringHeld, RING_CASTS, {wire}).Recipe == RING &&
+            RunCraftOf(ringListed, RING_CASTS, {wire}).Recipe == RING &&
+            refusedRing(RunCraftOf(ringStone, RING_CASTS, {wire})),
+        std::string("no point: ") + CraftCauseWord(runs(greyLine).Cause) +
+            "; unsold: " + CraftCauseWord(runs(unsoldLine).Cause));
+
+    // ED5a: the parts stay claimed from the sale for the path's next craft: by the planned run, and after it while that
+    // craft is still the next (a trip without a run, a further part run refused); its own run claims them itself
+    CraftPart const made = KeptPart({}, chosen, true);
+    CraftLine other = ring;
+    other.Recipe = 26925;
+    auto const claims = [](CraftPart const& part)
+    { return part.For == RING && part.Item == WIRE && part.Units == 2 * RING_CASTS; };
+    Add(checks, "town (ED5a): a part is claimed for the next craft until that craft runs or is no longer the next",
+        claims(made) && claims(KeptPart(made, ring, false)) && claims(KeptPart(made, chosen, false)) &&
+            !KeptPart(made, ring, true).Item && !KeptPart(made, other, false).Item && !KeptPart(made, {}, false).Item &&
+            !KeptPart({}, chosen, false).Item,
+        std::to_string(made.Units) + " units of " + std::to_string(made.Item) + " for " + std::to_string(made.For));
+
     // The refusal's cause. Control: the full run has none and makes the lag's 40 casts; a station craft without a town
     // makes what its bags hold
     ErrandSnapshot unknown = buys;

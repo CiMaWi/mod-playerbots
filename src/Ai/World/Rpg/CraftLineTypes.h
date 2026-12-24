@@ -28,6 +28,14 @@ struct CraftReagent
     uint32_t VendorCopper = 0;  // a supply vendor's price a unit; 0 = no vendor sells it
 };
 
+// Economy ED5a: a town run that makes a part of the path's next craft; For 0 = it makes the next craft itself
+struct CraftPart
+{
+    uint32_t For = 0;    // the next craft's recipe
+    uint32_t Item = 0;   // the part
+    uint32_t Units = 0;  // the units the next craft's casts want: claimed from the sale (KeptPart)
+};
+
 // Economy EC61: the line a town run that made nothing was planned from; Recipe 0 = none
 struct CraftTried
 {

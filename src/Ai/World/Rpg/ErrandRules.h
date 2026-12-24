@@ -304,6 +304,7 @@ struct CraftLine
     float PointMinutes = 0.0f;   // the minutes of play a point is worth (Planner::Goals::SKILLUP_MINUTES)
     uint64_t SpendCopper = 0;    // what the buy list's rule lets the run spend
     std::vector<CraftReagent> Reagents{};
+    CraftPart Part{};  // economy ED5a: the line makes a part of the path's next craft (RunCraftOf)
 };
 
 // The skill path's craft queue (professions WR14): its first craft the bags allow now, the station it needs and the
@@ -769,6 +770,45 @@ inline uint32_t CraftCastsWithin(CraftLine const& line, uint32_t most, CraftSour
             high = mid - 1;
     }
     return low;
+}
+
+// Economy ED5a: the craft a town run makes. The path's next craft while the bags, the bank, the mail, a vendor and the
+// house together give a cast of it, whatever it costs; else the first of `parts` that makes a reagent the next craft
+// lacks: known, still giving a point, a cast of it to be had. No such part: the next craft, whose cause the row names.
+// `parts` holds the lines of the known recipes for its reagents, each with its product as Part.Item; `nextCasts` the
+// casts the path plans of the next craft
+inline CraftLine RunCraftOf(CraftLine const& next, uint32_t nextCasts, std::vector<CraftLine> const& parts)
+{
+    CraftSources const every{true, true, true, true};
+    if (CraftCastsWithin(next, 1, every, UINT64_MAX))
+        return next;
+    for (CraftLine const& part : parts)
+    {
+        auto const wanted =
+            std::find_if(next.Reagents.begin(), next.Reagents.end(),
+                         [&part](CraftReagent const& reagent) { return reagent.Item == part.Part.Item; });
+        if (wanted == next.Reagents.end() || !part.Known || part.Cooling || !(part.PointsPerCast > 0.0f) ||
+            !CraftCastsWithin(part, 1, every, UINT64_MAX))
+            continue;
+        CraftLine alone;
+        alone.Reagents.push_back(*wanted);
+        if (CraftCastsWithin(alone, 1, every, UINT64_MAX))
+            continue;
+        CraftLine chosen = part;
+        chosen.Part = {next.Recipe, wanted->Item, wanted->PerCast * std::max(nextCasts, 1u)};
+        return chosen;
+    }
+    return next;
+}
+
+// Economy ED5a: the part whose units stay claimed from the sale after a trip's plan: the planned run's own, else the
+// one made before while the path's next craft is still the one it was made for
+inline CraftPart KeptPart(CraftPart const& before, CraftLine const& line, bool planned)
+{
+    if (planned)
+        return line.Part;
+    uint32_t const next = line.Part.For ? line.Part.For : line.Recipe;
+    return before.For && before.For == next ? before : CraftPart{};
 }
 
 // One of the snapshot's stops offers all of `services`

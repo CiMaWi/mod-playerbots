@@ -581,19 +581,21 @@ void MarkEntryTried(Player* bot, uint32 entry, std::vector<uint32>& tried)
 // step bought them or the supply vendor sold them for the run (EC42's run: a planned 20-cast run listed its vials and
 // thread above the vendor's payout and made 2 to 7 casts). Kept after the run's first craft visit too: one that made
 // fewer casts (the mail not yet taken: ec-start run 3, 1 of 79) leaves the rest for the next; the post pass lists
-// what the crafts made
+// what the crafts made. Economy ED5a: a run that made a part claims the units the path's next craft wants of it, also
+// after the run while that craft stays the next (WorldTravel::KeptPart)
 uint32 TownRunUnits(BankMail::TownRun const& run, uint32 entry)
 {
+    uint32 const part = run.part.Item == entry ? run.part.Units : 0;
     if (!run.recipe)
-        return 0;
+        return part;
     std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
     Recipes::Recipe const* const recipe = index ? index->RecipeOf(run.recipe) : nullptr;
     if (!recipe)
-        return 0;
+        return part;
     for (Recipes::ItemCount const& reagent : recipe->reagents)
         if (reagent.item == entry)
-            return reagent.count * std::max<uint32>(run.casts, 1);
-    return 0;
+            return std::max(part, reagent.count * std::max<uint32>(run.casts, 1));
+    return part;
 }
 
 // The units of a bag stack the visit lists (StockUnits): those beyond its claim of the kept skill path's use, claimed

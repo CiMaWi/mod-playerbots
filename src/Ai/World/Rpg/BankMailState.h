@@ -262,6 +262,7 @@ struct TownRun
     // Economy EC61: the line this run was planned from, its craft's visit running, and a visit of the trip that was
     // interrupted since the plan
     WorldTravel::CraftTried planned;
+    WorldTravel::CraftPart part;  // economy ED5a: the part the run makes; it outlives the run (KeptPart)
     bool open{false};
     bool cut{false};
     std::vector<uint32> orders;  // guilds WGU4c: the guild orders a craft visit of the trip began for, each once
