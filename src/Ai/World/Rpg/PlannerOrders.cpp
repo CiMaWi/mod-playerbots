@@ -298,34 +298,39 @@ struct SpotAnswer
 {
     GoalApply::SpotEnd end{GoalApply::SpotEnd::Counted};
     bool remember{true};
+    bool healsFirst{false};  // CN24h
 };
 
 SpotAnswer AnswerSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, QuestOrder const& order,
                       GoalApply::OrderFail cause, uint64 log, bool judged)
 {
     bool const refused = cause == GoalApply::OrderFail::Unreached && StartRefusedHere(botAI, bot);
-    GoalApply::SpotEnd const end = GoalApply::SpotEndOf(goals, cause, refused, SpotOf(bot), log, GameMs());
-    return {end, GoalApply::RemembersNode(end, judged)};
+    GoalApply::BotSpot const at = SpotOf(bot);
+    uint64 const gameMs = GameMs();
+    bool const sameCamp = GoalApply::SameCamp(goals.spotEnds, order.node, at, log, gameMs);
+    GoalApply::SpotEnd const end = GoalApply::SpotEndOf(goals, cause, refused, order.node, at, log, gameMs);
+    return {end, GoalApply::RemembersNode(end, judged), GoalApply::HealsFirst(cause, sameCamp, bot->GetHealthPct())};
 }
 
 // Planner-3 PV3: after the node's memory: an end that counts goes to the count of ends in place, a refused start and
-// a same danger end the route's run with its key free, and the same danger asks a plan and heals a hurt bot first
-void EndAtSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, GoalApply::SpotEnd end, uint64 log,
+// a same danger end the route's run with its key free, and the same danger asks a plan. A hurt bot at the same camp
+// again heals first, whether the run goes on or not
+void EndAtSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, SpotAnswer const& spot, uint64 log,
                uint32 now)
 {
-    if (GoalApply::CountsInPlace(end))
+    if (spot.healsFirst)
+        RestToFullAction::HealFirst(botAI, bot);
+    if (GoalApply::CountsInPlace(spot.end))
     {
         if (GoalApply::EndInPlace(goals, SpotOf(bot), log, now, BlockMs()))
             NoteStalled(bot, goals);  // the route goal's row
         return;
     }
-    if (!GoalApply::EndsRunHere(end))
+    if (!GoalApply::EndsRunHere(spot.end))
         return;
     GoalApply::EndRunHere(goals);
-    if (end == GoalApply::SpotEnd::SameDanger)
+    if (spot.end == GoalApply::SpotEnd::SameDanger)
         botAI->planner.AskPlan(ASK_SITUATION);
-    if (GoalApply::HealsFirst(end, bot->GetHealthPct()))
-        RestToFullAction::HealFirst(botAI, bot);
 }
 }  // namespace
 
@@ -394,7 +399,7 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, 
             QuestGroupBoard::Instance().NoteOrderFailed(bot->GetGUID().GetRawValue(), order.node);
     }
     if (route)
-        EndAtSpot(botAI, bot, goals, spot.end, at.log, at.nowMs);
+        EndAtSpot(botAI, bot, goals, spot, at.log, at.nowMs);
     // Questing-4 QU36: a field quest the stall net ended ASIDE_STALLS orders of in one round is set aside
     if (route && end == QuestOrderEnd::Stall)
     {
@@ -458,7 +463,7 @@ void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outco
             QuestGroupBoard::Instance().NoteOrderFailed(bot->GetGUID().GetRawValue(), order.node);
     }
     if (route)
-        EndAtSpot(botAI, bot, goals, spot.end, at.log, at.nowMs);
+        EndAtSpot(botAI, bot, goals, spot, at.log, at.nowMs);
 }
 
 namespace

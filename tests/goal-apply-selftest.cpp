@@ -1167,12 +1167,13 @@ struct HealRun
     float backAt{0.0f};        // the health it goes back with
 };
 
-HealRun HealsAfter(std::vector<SpotEnd> const& ends, float health, bool food, bool asked)
+// `sameCamp`: per danger end, whether it was at the last one's camp (SameCamp)
+HealRun HealsAfter(std::vector<bool> const& sameCamp, float health, bool food, bool asked)
 {
     constexpr float LOW_HEALTH = 45.0f;
     bool healFirst = false;
-    for (SpotEnd const end : ends)
-        healFirst = healFirst || (asked && HealsFirst(end, health));
+    for (bool const same : sameCamp)
+        healFirst = healFirst || (asked && HealsFirst(OrderFail::Danger, same, health));
     HealRun run;
     bool resting = false;
     for (; run.seconds < 1000; ++run.seconds, health = std::min(100.0f, health + (food ? 5.0f : 1.0f)))
@@ -1189,31 +1190,65 @@ HealRun HealsAfter(std::vector<SpotEnd> const& ends, float health, bool food, bo
 
 void HealFirst()
 {
-    BotGoals goals;
-    BotSpot const camp{0, 100.0f, 100.0f};
+    constexpr std::uint32_t CAMP = 7;
+    constexpr std::uint32_t OTHER = 8;
+    struct End
+    {
+        std::uint32_t node;
+        BotSpot at;
+        std::uint64_t ms;
+        std::uint64_t log{5};
+    };
+    // Per danger end in a row, whether it is at the last one's camp and how it ends at its spot, as AnswerSpot asks
+    struct Read
+    {
+        std::vector<bool> sameCamp;
+        std::vector<SpotEnd> spot;
+    };
+    auto const read = [](std::vector<End> const& ends)
+    {
+        BotGoals goals;
+        Read out;
+        for (End const& end : ends)
+        {
+            out.sameCamp.push_back(SameCamp(goals.spotEnds, end.node, end.at, end.log, end.ms));
+            out.spot.push_back(SpotEndOf(goals, OrderFail::Danger, false, end.node, end.at, end.log, end.ms));
+        }
+        return out;
+    };
+    BotSpot const at{0, 100.0f, 100.0f};
     BotSpot const near{0, 106.0f, 100.0f};
-    BotSpot const away{0, 111.0f, 100.0f};
-    auto const danger = [&goals](BotSpot const& at, std::uint64_t ms)
-    { return SpotEndOf(goals, OrderFail::Danger, false, at, 5, ms); };
-    SpotEnd const first = danger(camp, 1'000'000);
-    SpotEnd const second = danger(near, 1'040'000);
-    std::vector<SpotEnd> const twice{first, second};
-    bool heals = true;
+    BotSpot const across{0, 140.0f, 100.0f};
+    std::vector<bool> const again{false, true};
+    std::vector<bool> const first{false, false};
+    Read const camp = read({{CAMP, at, 1'000'000}, {CAMP, across, 1'040'000}});
+    bool heals = camp.sameCamp == again;
     for (bool const food : {true, false})
         for (float const health : {46.0f, 60.0f, 99.0f})
         {
-            HealRun const run = HealsAfter(twice, health, food, true);
+            HealRun const run = HealsAfter(camp.sameCamp, health, food, true);
             heals = heals && run.seconds > 0 && run.backAt == 100.0f;
-            heals = heals && HealsAfter(twice, health, food, false).backAt == health;  // red without the rule
+            heals = heals && HealsAfter(camp.sameCamp, health, food, false).backAt == health;  // red without the rule
         }
-    Check(heals,
-          "heal first: twice off within 10 yd, a hurt bot goes back at full health, fed or not (without the rule it "
-          "goes back as hurt as it left)");
-    Check(HealsAfter({first}, 60.0f, true, true).seconds == 0 && HealsAfter(twice, 100.0f, true, true).seconds == 0,
+    Check(
+        heals,
+        "heal first: twice off at one camp, 40 yd apart, a hurt bot goes back at full health, fed or not (without the "
+        "rule it goes back as hurt as it left; mutant: SameCamp by NearSpot alone)");
+    Check(camp.spot == std::vector<SpotEnd>{SpotEnd::Danger, SpotEnd::Danger},
+          "heal first: the second danger end 40 yd off at the same camp does not end the route's run");
+    Check(HealsAfter({false}, 60.0f, true, true).seconds == 0 && HealsAfter(again, 100.0f, true, true).seconds == 0,
           "heal first: a first danger end and a bot at full health wait for nothing");
-    Check(!HealsFirst(danger(BotSpot{0, 117.5f, 100.0f}, 1'080'000), 60.0f) && !HealsFirst(SpotEnd::Counted, 60.0f) &&
-              !HealsFirst(SpotEnd::Refused, 60.0f) && !NearSpot(camp, away),
-          "heal first: a danger beyond 10 yd, a counted end and a refused start ask no rest");
+    Read const beside = read({{CAMP, at, 1'000'000}, {OTHER, near, 1'040'000}});
+    Check(beside.sameCamp == first && beside.spot.back() == SpotEnd::SameDanger &&
+              read({{CAMP, at, 1'000'000}, {CAMP, at, 1'000'000 + Planner::QuestAside::DANGER_LAPSE_MS}}).sameCamp ==
+                  first &&
+              read({{CAMP, at, 1'000'000}, {CAMP, at, 1'040'000, 6}}).sameCamp == first &&
+              !HealsFirst(OrderFail::Unreached, true, 60.0f),
+          "heal first: another camp 6 yd off (its run still ends), a danger 10 min old, a log changed since and an end "
+          "that is no danger ask no rest");
+    Check(read({{0, at, 1'000'000}, {0, near, 1'040'000}}).sameCamp == again &&
+              read({{0, at, 1'000'000}, {0, across, 1'040'000}}).sameCamp == first,
+          "heal first: orders without a node ask it within 10 yd of the last danger end only");
     Check(!Upkeep::HealFirstGoesOn(true, 60.0f, true) && !Upkeep::RestWaitsUnfed(true, true),
           "heal first: death, a person's lead or a battleground ends it, and no bot sits it out under water");
 }
@@ -1237,7 +1272,7 @@ bool LapseRun(LapseMutant const& mutant)
     auto const end = [&](BotGoals& goals, std::uint64_t at)
     {
         std::uint64_t const stamp = goals.spotEnds.dangerMs;
-        SpotEnd const word = SpotEndOf(goals, OrderFail::Danger, false, rise, LOGN, spotClock(at));
+        SpotEnd const word = SpotEndOf(goals, OrderFail::Danger, false, 0, rise, LOGN, spotClock(at));
         if (!mutant.renews && stamp)
             goals.spotEnds.dangerMs = stamp;
         return word;
@@ -7360,7 +7395,7 @@ int main()
             QuestOrder const order = *next.order;
             NoteRouteStart(goals, begun, LOG);
             bool const route = IsRouteOrder(goals, order);
-            SpotEnd const end = SpotEndOf(goals, FailOfOutcome(outcome), refused, ended, LOG, clockMs);
+            SpotEnd const end = SpotEndOf(goals, FailOfOutcome(outcome), refused, order.node, ended, LOG, clockMs);
             if (FailRouteOrder(goals, order, outcome, StatusEnd::Word(outcome), FailedWhen(LOG, nodeNowMs),
                                RemembersNode(end, false)))
                 rows.push_back(*std::exchange(goals.stallRow, std::nullopt));
@@ -7463,7 +7498,7 @@ int main()
             leaves(ranBot, rise, rise, Outcome::Abandoned, false, ranRows);
         BotGoals far = onRoute();
         far.spotEnds.begun = elsewhere;
-        bool const farCounted = SpotEndOf(far, OrderFail::Unreached, true, rise, LOG, clockMs) == SpotEnd::Counted;
+        bool const farCounted = SpotEndOf(far, OrderFail::Unreached, true, 0, rise, LOG, clockMs) == SpotEnd::Counted;
         Check(refusedRows.empty() && !refusedBot.stalled &&
                   GoalApply::MayStart(refusedBot, hubRoute, LOG, NOW, BLOCK) && ranRows.size() == 4 &&
                   inPlaceRow(ranRows) && farCounted,

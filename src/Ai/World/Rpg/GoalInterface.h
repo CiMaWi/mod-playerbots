@@ -730,12 +730,13 @@ struct InPlaceEnds
 };
 
 // Planner-3 PV3 (PV.1): where the route's running order began (NoteRouteStart) and where its last danger end was, at
-// which log (SpotEndOf)
+// which log, of an order at which node (SpotEndOf)
 struct SpotEnds
 {
     std::optional<BotSpot> begun;
     std::optional<BotSpot> danger;
     std::uint64_t dangerLog{0};
+    std::uint32_t dangerNode{0};  // the travel graph node of that end's order; 0: it had none
     std::uint64_t dangerMs{
         0};  // Planner-4 PW2: game time of that end; one older than QuestAside::DANGER_LAPSE_MS is no memory
 };
@@ -2209,11 +2210,22 @@ inline bool NearSpot(BotSpot const& from, BotSpot const& at)
     return at.mapId == from.mapId && dx * dx + dy * dy <= IN_PLACE_YD * IN_PLACE_YD;
 }
 
-// The route's running order ended with this cause (FailOfEnd, FailOfOutcome), the bot at `at` with this log;
-// `refusedHere`: a live entry of the failed attempts refuses a start where the bot stands. A danger end is the next
-// one's reference
-inline SpotEnd SpotEndOf(BotGoals& goals, OrderFail cause, bool refusedHere, BotSpot const& at, std::uint64_t log,
-                         std::uint64_t nowMs)
+// CN.65: an order at `node` (0: none) that ends now ends at the camp of the last danger end. The camp is the order's
+// node, wherever in it the bot broke off, since its creatures move; an order without one has only the spot. Read before
+// SpotEndOf, which makes this end the last one
+inline bool SameCamp(SpotEnds const& ends, std::uint32_t node, BotSpot const& at, std::uint64_t log,
+                     std::uint64_t nowMs)
+{
+    if (!ends.danger || ends.dangerLog != log || !QuestAside::Fresh(ends.dangerMs, nowMs))
+        return false;
+    return node ? node == ends.dangerNode : NearSpot(*ends.danger, at);
+}
+
+// The route's running order at `node` (0: none) ended with this cause (FailOfEnd, FailOfOutcome), the bot at `at` with
+// this log; `refusedHere`: a live entry of the failed attempts refuses a start where the bot stands. A danger end is
+// the next one's reference
+inline SpotEnd SpotEndOf(BotGoals& goals, OrderFail cause, bool refusedHere, std::uint32_t node, BotSpot const& at,
+                         std::uint64_t log, std::uint64_t nowMs)
 {
     SpotEnds& ends = goals.spotEnds;
     if (cause == OrderFail::Danger)
@@ -2222,6 +2234,7 @@ inline SpotEnd SpotEndOf(BotGoals& goals, OrderFail cause, bool refusedHere, Bot
                           NearSpot(*ends.danger, at);
         ends.danger = at;
         ends.dangerLog = log;
+        ends.dangerNode = node;
         ends.dangerMs = nowMs;
         return same ? SpotEnd::SameDanger : SpotEnd::Danger;
     }
@@ -2245,11 +2258,11 @@ constexpr bool RemembersNode(SpotEnd end, bool judged)
 
 constexpr bool EndsRunHere(SpotEnd end) { return end == SpotEnd::Refused || end == SpotEnd::SameDanger; }
 
-// CN24h (CN.65): a hurt bot at the same danger again heals to full health before it goes back; the spot and the quest
-// stay open and the book gets no entry
-constexpr bool HealsFirst(SpotEnd end, float healthPct)
+// CN24h (CN.65): a hurt bot whose order ends by danger at the last danger's camp (SameCamp) heals to full health before
+// it goes back; the camp and the quest stay open and the book gets no entry
+constexpr bool HealsFirst(OrderFail cause, bool sameCamp, float healthPct)
 {
-    return end == SpotEnd::SameDanger && healthPct < Upkeep::REST_FULL_PERCENT;
+    return cause == OrderFail::Danger && sameCamp && healthPct < Upkeep::REST_FULL_PERCENT;
 }
 
 // A Refused or SameDanger end (EndsRunHere): the route's run ends with its key free, so the idle step ends its goal

@@ -536,7 +536,7 @@ private:
         GA::NoteRouteStart(goals, at, now.log);
         if (event.fight.strength && !event.heldUnhurt)
             nodes.NoteDanger({event.node, event.fight.strength, event.fight.level}, now.Ms32());
-        GA::SpotEnd const spot = GA::SpotEndOf(goals, cause, event.refusedHere, at, now.log, now.ms);
+        GA::SpotEnd const spot = GA::SpotEndOf(goals, cause, event.refusedHere, event.node, at, now.log, now.ms);
         event.sameDanger = spot == GA::SpotEnd::SameDanger;
         if (event.sameDanger)
             for (std::uint32_t const quest : event.quests)

@@ -203,7 +203,7 @@ constexpr bool RestGoesOn(bool resting, float health, float mana, bool dead, flo
     return !RestFull(health, mana) && (resting || health < lowHealth || (mana >= 0.0f && mana < lowMana));
 }
 
-// CN24h (CN.65): a bot that broke off twice at one spot heals first: from any health to full health, then it goes back.
+// CN24h (CN.65): a bot that broke off twice at one camp heals first: from any health to full health, then it goes back.
 // It ends at full health, or once the bot has no order of its own to go back to (`over`: RestToFullAction::
 // HealFirstOver); mana is the rest to full's own matter (RestGoesOn)
 constexpr bool HealFirstGoesOn(bool healFirst, float health, bool over)
