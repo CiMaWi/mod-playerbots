@@ -12,6 +12,7 @@
 #include <string>
 
 #include "CastVetoRules.h"
+#include "LifeRules.h"
 
 namespace
 {
@@ -28,6 +29,12 @@ void Check(bool ok, std::string const& what)
     ++failed;
     std::cout << "FAIL: " << what << "\n";
 }
+
+// The life by the others' damage, as the multiplier asks it
+float Life(std::uint64_t health, float othersDps)
+{
+    return LifeRules::Seconds(static_cast<float>(health), othersDps, false, false, 1);
+}
 }  // namespace
 
 int main()
@@ -36,15 +43,15 @@ int main()
     using CastVeto::Vetoes;
 
     // 1000 health, others 500 dps: 2 s to live
-    Check(Vetoes(2500, false, false, 1000, 500.0f), "a 2.5 s cast at a target with 2 s to live is vetoed");
-    Check(!Vetoes(1500, false, false, 1000, 500.0f), "a 1.5 s cast at a target with 2 s to live plays");
-    Check(!Vetoes(2000, false, false, 1000, 500.0f), "a cast landing as the target dies plays (not above)");
-    Check(!Vetoes(0, false, false, 10, 5000.0f), "an instant is never vetoed");
-    Check(!Vetoes(3000, false, false, 10, 0.0f), "others' damage 0 (the bot alone) vetoes nothing");
-    Check(!Vetoes(3000, false, false, 10, -50.0f), "an estimate below the bot's own share vetoes nothing");
-    Check(!Vetoes(3000, true, false, 10, 5000.0f), "a channel is not vetoed");
-    Check(!Vetoes(3000, false, true, 10, 5000.0f), "an area at a place is not vetoed");
-    Check(Vetoes(1, false, false, 0, 1.0f), "a target with no health left vetoes any hard cast");
+    Check(Vetoes(2500, false, false, Life(1000, 500.0f)), "a 2.5 s cast at a target with 2 s to live is vetoed");
+    Check(!Vetoes(1500, false, false, Life(1000, 500.0f)), "a 1.5 s cast at a target with 2 s to live plays");
+    Check(!Vetoes(2000, false, false, Life(1000, 500.0f)), "a cast landing as the target dies plays (not above)");
+    Check(!Vetoes(0, false, false, Life(10, 5000.0f)), "an instant is never vetoed");
+    Check(!Vetoes(3000, false, false, Life(10, 0.0f)), "others' damage 0 (the bot alone) vetoes nothing");
+    Check(!Vetoes(3000, false, false, Life(10, -50.0f)), "an estimate below the bot's own share vetoes nothing");
+    Check(!Vetoes(3000, true, false, Life(10, 5000.0f)), "a channel is not vetoed");
+    Check(!Vetoes(3000, false, true, Life(10, 5000.0f)), "an area at a place is not vetoed");
+    Check(Vetoes(1, false, false, Life(0, 1.0f)), "a target with no health left vetoes any hard cast");
 
     // The value: exactly 0 or 1 (R4: no fraction)
     Check(Value(true) == 0.0f && Value(false) == 1.0f, "the value is 0 or 1");
@@ -60,7 +67,7 @@ int main()
                 {
                     bool const channel = kind == 1;
                     bool const area = kind == 2;
-                    bool const vetoed = Vetoes(castMs, channel, area, health, dps);
+                    bool const vetoed = Vetoes(castMs, channel, area, Life(health, dps));
                     float const value = Value(vetoed);
                     Check(value == 0.0f || value == 1.0f, "I-C7: value 0 or 1");
                     if (channel || area || castMs == 0 || dps <= 0.0f)

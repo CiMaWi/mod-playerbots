@@ -29,6 +29,14 @@ inline bool OnlyFightSources(SteeringRules::List const& list)
     return SteeringRules::OnlySources(list, FIGHT_SOURCES);
 }
 
+// Whether the bot flees by the layer, from creatures or from enemy players: the fight's sources give way to both, and
+// neither looks for players to keep away from beside its own entries
+inline bool HoldsFlight(SteeringRules::List const& list)
+{
+    return SteeringRules::Holds(list, SourceValue(Source::Flight)) ||
+           SteeringRules::Holds(list, SourceValue(Source::PvpFlight));
+}
+
 inline bool IsWalk(Raw raw)
 {
 #ifdef STEERING_RULES_MUTANTS

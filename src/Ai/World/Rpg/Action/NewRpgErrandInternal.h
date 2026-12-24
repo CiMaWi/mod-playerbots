@@ -59,6 +59,8 @@ struct ErrandOrder
     uint32 item{0};                // for a bag: the item at that vendor
     uint32 trainer{0};             // NQ25: the class trainer the planner chose (creature entry): the trip's first stop
     WorldPosition trainerPlace{};  // its spawn, on any map
+    uint32 forge{0};               // KD4b: the runeforge the planner chose (object entry): a stop of the trip
+    WorldPosition forgePlace{};    // its spawn, on any map
     char const* reason{nullptr};   // why the planner orders it: the errand row's reason when nothing on the trip is due
     char const* word{"errand"};    // the start's Status row word (a running status ends as interrupted)
     bool strengthGear{false};      // strength SG7: the buy trip, one stop at the nearest auctioneer of the bot's side
@@ -95,14 +97,20 @@ bool StartBind(PlayerbotAI* botAI, BindOrder const& order);
 // did not take is logged with its result, the bind before and after and the innkeeper (WT63d-b); one out of the
 // innkeeper's sight names him in `outOfSight`, whom the bot then walks up to (WT63e-b)
 bool BindAtInn(PlayerbotAI* botAI, char const*& why, ObjectGuid& outOfSight);
-// The order's anchor (NewRpgErrandVisit.cpp): the stop of its trainer, or of its vendor at the spawn nearest the bot on
-// its map; none for an unordered trip or a spawn that is refused (NQ20)
+// The order's anchor (NewRpgErrandVisit.cpp): the stop of its trainer, of its runeforge, or of its vendor at the spawn
+// nearest the bot on its map; none for an unordered trip or a spawn that is refused (NQ20)
 std::optional<NewRpgInfo::ErrandStop> OrderedSpot(PlayerbotAI* botAI, Planner::PlannerIndexes const& indexes,
                                                   ErrandOrder const& order);
 // Makes the order's stop the trip's first behind the `lead` hand-in stops (PN5): the trip's own stop of that entry,
 // else `spot`. True when it is that stop (the trainer), or was added (the vendor)
 bool OrderedStop(ErrandOrder const& order, std::optional<NewRpgInfo::ErrandStop> const& spot, std::size_t lead,
                  std::vector<NewRpgInfo::ErrandStop>& stops);
+// Class combat 2 KD4b (NewRpgErrandVisit.cpp): the runeforge's stop for a bot whose weapons lack a rune
+// (RuneRules::PlaceForge): the order's forge, else one beside a stop of the trip. An ordered forge takes the class
+// trainer beside it along when `training` buys there (null: none). True when the trip has it
+bool PlaceForgeStop(PlayerbotAI* botAI, Planner::PlannerIndexes const& indexes, Planner::UpkeepIndex const* index,
+                    UpkeepNeeds::Need const* training, std::optional<NewRpgInfo::ErrandStop> const& ordered,
+                    std::size_t lead, std::vector<NewRpgInfo::ErrandStop>& stops);
 // The bag vendor nearest the bot on its map that trades with it, is not refused and sells the bag (the index, the
 // vendor lists in memory); 0 = none
 uint32 BagVendorOf(PlayerbotAI* botAI, Planner::PlannerIndexes const& indexes, uint32 item);

@@ -5,6 +5,10 @@
  */
 
 #include "ReleaseSpiritAction.h"
+
+#include "Awareness.h"
+#include "Battlefield.h"
+#include "BattlefieldMgr.h"
 #include "CheckMountStateAction.h"
 #include "Corpse.h"
 #include "Event.h"
@@ -23,12 +27,12 @@
 #include "RandomPlayerbotMgr.h"
 #include "ReachRule.h"
 #include "ServerFacade.h"
+#include "SidePlan.h"
 #include "TestConstraints.h"
+#include "Timer.h"
 #include "TravelLegRules.h"
 #include "Upkeep.h"
 #include "WorldLog.h"
-#include "Awareness.h"
-#include "Timer.h"
 
 #include <limits>
 
@@ -39,7 +43,7 @@ namespace
 // SpiritHealerAction writes the row as the spirit healer revives the bot
 void LogCorpseRun(PlayerbotAI* botAI, Player* bot)
 {
-    if (bot->InBattleground() || !botAI->KeepsPossessions())
+    if (SidePlans::InMatch(bot) || !botAI->KeepsPossessions())
         return;
 
     uint32 const deaths = Awareness::DeathsInRow(botAI);
@@ -120,7 +124,7 @@ bool ReleaseSpiritAction::Execute(Event event)
 void ReleaseSpiritAction::IncrementDeathCount() const
 {
     // BG deaths don't count, matching PlayerbotAI::DoNextAction.
-    if (bot->InBattleground())
+    if (SidePlans::InMatch(bot))
         return;
 
     // Death Count to prevent skeleton piles
@@ -169,7 +173,7 @@ bool AutoReleaseSpiritAction::Execute(Event /*event*/)
 
     LogRelease("releases spirit");
 
-    if (bot->InBattleground())
+    if (SidePlans::InMatch(bot))
     {
         return HandleBattlegroundSpiritHealer();
     }
@@ -183,7 +187,7 @@ bool AutoReleaseSpiritAction::isUseful()
     if (!bot->isDead() || bot->InArena())
         return false;
 
-    if (bot->InBattleground())
+    if (SidePlans::InMatch(bot))
         return ShouldDelayBattlegroundRelease();
 
     if (bot->HasPlayerFlag(PLAYER_FLAGS_GHOST))
@@ -211,10 +215,18 @@ bool AutoReleaseSpiritAction::HandleBattlegroundSpiritHealer()
     GuidVector npcs = NearestNpcsValue(botAI, bgRange);
     Unit* spiritHealer = nullptr;
 
+    // Only a spirit guide raises in waves: in Wintergrasp the world's spirit healer stands beside it. A war's spirit
+    // guides of both sides stand at every graveyard, but raise nobody at one that the enemy holds
+    Battlefield* const war =
+        bot->InBattleground() ? nullptr : sBattlefieldMgr->GetBattlefieldToZoneId(bot->GetZoneId());
+    GraveyardStruct const* const own = war ? war->GetClosestGraveyard(bot) : nullptr;
+    constexpr float atGraveyard = 60.0f;
+
     for (auto const& guid : npcs)
     {
         Unit* unit = botAI->GetUnit(guid);
-        if (unit && unit->IsFriendlyTo(bot) && unit->IsSpiritService() &&
+        if (unit && unit->IsFriendlyTo(bot) && unit->IsSpiritGuide() &&
+            (!own || unit->GetDistance2d(own->x, own->y) < atGraveyard) &&
             (!spiritHealer || bot->GetDistance(unit) < bot->GetDistance(spiritHealer)))
             spiritHealer = unit;  // nearest: the list is not sorted
     }
@@ -337,10 +349,7 @@ bool RepopAction::Execute(Event /*event*/)
     return true;
 }
 
-bool RepopAction::isUseful()
-{
-    return !bot->InBattleground();
-}
+bool RepopAction::isUseful() { return !SidePlans::InMatch(bot); }
 
 int64 RepopAction::CalculateDeadTime() const
 {

@@ -93,9 +93,7 @@ bool SetCraftAction::Execute(Event event)
                            skillSpells[skillLine->Spell] = skillLine;
                    });
 
-    data.required.clear();
-    data.obtained.clear();
-
+    std::map<uint32, uint32> required;
     for (PlayerSpellMap::iterator itr = bot->GetSpellMap().begin(); itr != bot->GetSpellMap().end(); ++itr)
     {
         uint32 spellId = itr->first;
@@ -122,17 +120,14 @@ bool SetCraftAction::Execute(Event event)
                         uint32 itemid = spellInfo->Reagent[x];
                         uint32 reagentsRequired = spellInfo->ReagentCount[x];
                         if (itemid)
-                        {
-                            data.required[itemid] = reagentsRequired;
-                            data.obtained[itemid] = 0;
-                        }
+                            required[itemid] = reagentsRequired;
                     }
                 }
             }
         }
     }
 
-    if (data.required.empty())
+    if (required.empty())
     {
         botAI->TellMaster(PlayerbotTextMgr::instance().GetBotTextOrDefault(
             "craft_cannot_craft", "I cannot craft this", {}));
@@ -140,6 +135,10 @@ bool SetCraftAction::Execute(Event event)
     }
 
     data.itemId = itemId;
+    data.obtained.clear();
+    for (auto const& [reagent, count] : required)
+        data.obtained[reagent] = 0;
+    data.required = std::move(required);
 
     TellCraft();
     return true;

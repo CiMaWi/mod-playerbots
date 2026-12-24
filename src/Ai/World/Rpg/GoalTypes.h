@@ -46,6 +46,7 @@ inline bool HearthErrandReason(std::string_view reason)
 constexpr char const* TRAINING_REASON = "training";
 constexpr char const* RIDING_REASON = "riding";
 constexpr char const* PET_REASON = "pet";
+constexpr char const* RUNE_REASON = "rune";        // class combat 2 KD4b: a runeforge, for a weapon without its rune
 constexpr char const* CHARTER_REASON = "charter";  // guilds WGU1c: what the guild book has it do at a guild master
 // Guilds WGU4e: a trip only for what a guildmate waits for (Favours): an order's mail, the guild's bank
 constexpr char const* ORDER_MAIL_REASON = "order_mail";
@@ -60,7 +61,8 @@ constexpr char const* STRENGTH_EARN_REASON = "earn";
 
 inline bool OwnStopReason(std::string_view reason)
 {
-    return reason == TRAINING_REASON || reason == RIDING_REASON || reason == PET_REASON || reason == CHARTER_REASON;
+    return reason == TRAINING_REASON || reason == RIDING_REASON || reason == PET_REASON || reason == RUNE_REASON ||
+           reason == CHARTER_REASON;
 }
 constexpr float HEARTH_CAST_MINUTES = 10.0f / 60.0f;  // the hearthstone's cast
 constexpr char const* GUILD_MEETING_REASON = "guild_meeting";
@@ -378,9 +380,9 @@ inline CraftRun CraftRunOf(WorldTravel::ErrandSnapshot const& snapshot, WorldTra
 struct OwnStop
 {
     bool due{false};
-    std::uint32_t target{0};   // the need's trainer key, else its mount vendor; the pet's beast entry
+    std::uint32_t target{0};   // the need's trainer key, else its mount vendor; the pet's beast entry; the rune's spell
     Place place;               // the beast's spawn; a class trainer's: the spawn the journey was priced to (NQ25)
-    std::uint32_t entry{0};    // a class trainer's creature entry, with `place` (NQ25)
+    std::uint32_t entry{0};    // a class trainer's creature entry, a runeforge's object entry, with `place` (NQ25)
     float walkMinutes{-1.0f};  // < 0: none known; a class trainer's: the journey's (NQ7)
     bool safe{false};          // NR3, a sick bot's only: the walk stays in the bot's safe area (Vendor::safe)
 };
@@ -402,6 +404,7 @@ struct BagOffer
     std::uint32_t price{0};
     std::uint32_t slots{0};
     std::uint32_t replacedSlots{0};  // the smallest bag it replaces, 0 for an empty bag slot
+    Place place{};                   // its vendor's
 };
 
 struct Inn

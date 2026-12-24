@@ -19,6 +19,7 @@
 #include "CombatTarget.h"
 #include "FightListRules.h"
 #include "Group.h"
+#include "GroupClaimsBot.h"
 #include "GroupIntentsBot.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -33,6 +34,7 @@
 #include "Steering.h"
 #include "TargetValue.h"
 #include "Timer.h"
+#include "Tune.h"
 #include "WorldLog.h"
 
 namespace
@@ -223,8 +225,10 @@ bool HealedNow(Unit* unit, std::span<Unit* const> enemies)
 
     for (Unit* caster : enemies)
     {
-        Spell const* const spell = caster->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-        if (!spell || !spell->GetSpellInfo()->HasEffect(SPELL_EFFECT_HEAL))
+        Spell const* spell = caster->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (!spell)
+            spell = caster->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+        if (!spell || !GroupClaims::IsHeal(spell->GetSpellInfo()))
             continue;
         ObjectGuid const selected = caster->GetTarget();
         bool const friendly = std::any_of(enemies.begin(), enemies.end(),
@@ -243,7 +247,7 @@ TargetRules::Bar BarOf(Unit const* unit)
         spell = unit->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
     if (!spell)
         return TargetRules::Bar::None;
-    if (spell->GetSpellInfo()->HasEffect(SPELL_EFFECT_HEAL))
+    if (GroupClaims::IsHeal(spell->GetSpellInfo()))
         return TargetRules::Bar::Heal;
     return spell->GetSpellInfo()->HasEffect(SPELL_EFFECT_SCHOOL_DAMAGE) ? TargetRules::Bar::Damage
                                                                         : TargetRules::Bar::None;
@@ -393,7 +397,7 @@ Facts ActFactsOf(PlayerbotAI* botAI, State& state, Unit* unit, bool seen, uint32
 
     Sight& sight = SightOf(state, unit->GetGUID(), nowMs);
     sight.readMs = nowMs;
-    if (seen || (bot->CanSeeOrDetect(unit) && bot->IsWithinLOSInMap(unit)))
+    if (seen || (bot->CanSeeOrDetect(unit) && Steering::SeesToAct(bot, unit)))
         sight.seenMs = nowMs;
     facts.unseenMs = sight.seenMs ? getMSTimeDiff(sight.seenMs, nowMs) : TargetRules::SIGHT_GRACE_MS + 1;
 
@@ -577,6 +581,14 @@ bool LeftAside(PlayerbotAI* botAI, State& state, Facts const& facts, bool curren
     return TargetRules::OutOfReach(SightOf(state, ObjectGuid(facts.unit), nowMs).chase, facts.reachS, current, nowMs);
 }
 
+TargetRules::Weights WeightsOf(PlayerbotAI* botAI)
+{
+    TargetRules::Weights weights;
+    weights.healer = Tune::Value(botAI, Tune::Key::TargetHealer, weights.healer);
+    weights.current = Tune::Value(botAI, Tune::Key::TargetKeep, weights.current);
+    return weights;
+}
+
 void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
 {
     state.players = false;
@@ -636,8 +648,8 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
 
     TargetRules::WishBeforeTaste(std::span<Facts>(weighed.data(), weighedCount));
     bool const hadTarget = state.target && getMSTimeDiff(state.lastMs, nowMs) < TargetPick::COMMITMENT_GAP_MS;
-    TargetRules::Choice const choice =
-        TargetRules::Pick(std::span<Facts const>(weighed.data(), weighedCount), weighedCurrent, hadTarget, changedMs);
+    TargetRules::Choice const choice = TargetRules::Pick(std::span<Facts const>(weighed.data(), weighedCount),
+                                                         weighedCurrent, hadTarget, changedMs, WeightsOf(botAI));
     state.players = true;
     state.answer = units[choice.index]->GetGUID();
     state.reason = choice.reason;
@@ -739,8 +751,9 @@ void TargetPick::Order(PlayerbotAI* botAI, std::vector<Unit*>& enemies)
     weighed.reserve(count);
     for (std::size_t i = 0; i < count; ++i)
         weighed.emplace_back(facts[i], enemies[i]);
-    std::sort(weighed.begin(), weighed.end(), [](auto const& left, auto const& right)
-              { return TargetRules::Before(left.first, false, right.first, false, {}); });
+    TargetRules::Weights const weights = WeightsOf(botAI);
+    std::sort(weighed.begin(), weighed.end(), [&weights](auto const& left, auto const& right)
+              { return TargetRules::Before(left.first, false, right.first, false, weights); });
     for (std::size_t i = 0; i < count; ++i)
         enemies[i] = weighed[i].second;
     // Whom the attack door refuses goes behind: the bot would stand before it. Asked only until one passes

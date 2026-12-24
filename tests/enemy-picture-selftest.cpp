@@ -5,7 +5,8 @@
  */
 
 // Class matchups VM1: src/Ai/Awareness/EnemyPictureRules.h. The tool table against Spell.dbc (argument 1: the dbc
-// folder): each spell exists, its longest clock is its cooldown, a trained tool's level is the spell's. By random
+// folder): each spell exists, its longest clock is its cooldown, a trained tool's level is the spell's; the auras that
+// forbid a tool, the clocks tools share, the clocks that start at an effect's end and what arenas refuse. By random
 // histories of an enemy that has any legal talents: a kind is never ready and spent at once; it is never spent while a
 // tool of it, whose casts the bot saw, is ready; a chosen tool counts only once seen; equal public events with other
 // hidden facts give equal answers; the clock's wrap changes nothing. A wrong rule, the longest clock for a danger, must
@@ -45,6 +46,11 @@ struct SpellRow
 {
     std::uint32_t cooldownMs = 0;
     std::uint32_t level = 0;
+    std::uint32_t category = 0;
+    std::uint32_t categoryMs = 0;
+    std::uint32_t attributes = 0;
+    std::uint32_t attributes4 = 0;
+    std::uint32_t forbidding = 0;  // the aura on the caster that forbids it
     std::string name;
 };
 
@@ -52,6 +58,9 @@ struct SpellRow
 std::map<std::uint32_t, SpellRow> ReadSpells(std::string const& folder)
 {
     constexpr std::size_t HEADER = 20;
+    constexpr std::size_t CATEGORY = 1;
+    constexpr std::size_t ATTRIBUTES = 4;
+    constexpr std::size_t FORBIDDING = 26;
     constexpr std::size_t RECOVERY = 29;
     constexpr std::size_t CATEGORY_RECOVERY = 30;
     constexpr std::size_t SPELL_LEVEL = 39;
@@ -74,7 +83,13 @@ std::map<std::uint32_t, SpellRow> ReadSpells(std::string const& folder)
     {
         std::size_t const at = HEADER + i * rowSize;
         spells[word(at)] = {std::max(word(at + RECOVERY * 4), word(at + CATEGORY_RECOVERY * 4)),
-                            word(at + SPELL_LEVEL * 4), data.data() + strings + word(at + NAME * 4)};
+                            word(at + SPELL_LEVEL * 4),
+                            word(at + CATEGORY * 4),
+                            word(at + CATEGORY_RECOVERY * 4),
+                            word(at + ATTRIBUTES * 4),
+                            word(at + (ATTRIBUTES + 4) * 4),
+                            word(at + FORBIDDING * 4),
+                            data.data() + strings + word(at + NAME * 4)};
     }
     return spells;
 }
@@ -121,7 +136,9 @@ void Table(std::string const& folder)
         }
         SpellRow const& spell = found->second;
         std::string const name = spell.name + " (" + std::to_string(row.spell) + ")";
-        Check(row.spell == MEDALLION || spell.cooldownMs == row.longestS * MS,
+        // the glyph of Psychic Scream alone makes a clock longer
+        std::uint32_t const longerMs = row.spell == 8122 ? 8 * MS : 0;
+        Check(row.spell == MEDALLION || spell.cooldownMs + longerMs == row.longestS * MS,
               "table: " + name + " longest clock, the game has " + std::to_string(spell.cooldownMs));
         Check(row.shortestS <= row.longestS && (row.shortestS > 0) == (row.longestS > 0),
               "table: " + name + " shortest");
@@ -133,6 +150,36 @@ void Table(std::string const& folder)
               "table: " + name + " is a talent of its level");
         Check(row.kinds != 0 && row.kinds < (1u << TOOL_KINDS), "table: " + name + " kinds");
         Check(ToolOf(row.spell) == i, "table: " + name + " stands once");
+
+        Check(StartsAtEnd(row.spell) == ((spell.attributes & 0x02000000) != 0), "table: " + name + " clock's start");
+        // Spell::CheckCast: what takes ten minutes, unless it says that it may, and what says that it may not
+        bool const refused =
+            (spell.cooldownMs >= 600 * MS && !(spell.attributes4 & 0x00020000)) || (spell.attributes4 & 0x00010000);
+        Enemy owner{1, row.playerClass, row.race, 80};
+        Check(row.playerClass == AnyClass || row.race != AnyRace || Fits(row, owner), "table: " + name + " fits");
+        owner.arena = true;
+        Check(row.playerClass == AnyClass || row.race != AnyRace || Fits(row, owner) != refused,
+              "table: " + name + " in an arena");
+        // the mark 61988 stands only beside Forbearance or the other mark
+        std::uint32_t const forbidding = spell.forbidding == 61988 ? WRATH_MARK : spell.forbidding;
+        Check(ShutterOf(forbidding) == SHUTTERS.size() || Shuts(forbidding, row.spell),
+              "table: " + name + " is forbidden by " + std::to_string(spell.forbidding));
+        SharedClock const* const shared = SharedOf(row.spell);
+        Check(!shared || shared->group == 1 || shared->longestS * MS == spell.categoryMs,
+              "table: " + name + " shared clock, the game has " + std::to_string(spell.categoryMs));
+        for (ToolRow const& other : TOOLS)
+        {
+            if (row.spell == 33395 || other.spell == 33395)
+                continue;  // the elemental's Freeze: another caster's clock
+            auto const second = spells.find(other.spell);
+            if (other.spell == row.spell || other.playerClass != row.playerClass || other.playerClass == AnyClass ||
+                second == spells.end())
+                continue;
+            SharedClock const* const its = SharedOf(other.spell);
+            Check((shared && its && shared->group == its->group) ==
+                      (spell.category && spell.categoryMs && second->second.category == spell.category),
+                  "table: " + name + " shares a clock with " + second->second.name);
+        }
     }
     Check(ToolOf(133) == NO_TOOL && ToolOf(0) == NO_TOOL, "table: any other spell is no tool");
 }
@@ -171,6 +218,14 @@ struct Real
     void Press(std::size_t tool, std::uint32_t atMs)
     {
         backMs[tool] = atMs + clockMs[tool];
+        // a talent that shortens a tool's clock shortens the one it shares
+        if (SharedClock const* const shared = SharedOf(TOOLS[tool].spell))
+            for (std::size_t i = 0; i < TOOLS.size(); ++i)
+                if (SharedClock const* const other = SharedOf(TOOLS[i].spell);
+                    i != tool && other && other->group == shared->group)
+                    backMs[i] = std::max(
+                        backMs[i],
+                        atMs + (shared->longestS == TOOLS[tool].longestS ? clockMs[tool] : shared->longestS * MS));
         for (std::size_t i = 0; i < TOOLS.size(); ++i)
             if (Clears(TOOLS[tool], TOOLS[i]))
                 backMs[i] = 0;
@@ -340,8 +395,73 @@ void Examples()
         Touch(memory, Enemy{guid, Priest, Troll, 80}, start + 20 * MS);
     Check(!Find(memory, 9, start + 20 * MS) && Find(memory, 100, start + 20 * MS), "the oldest give way");
 
+    // What else keeps a tool back
+    Enemy const paladin{20, Paladin, Human, 80};
+    Record& holy = Touch(memory, paladin, start);
+    std::uint8_t const shield = ToolOf(642);
+    std::uint8_t const hands = ToolOf(633);
+    NoteShut(holy, FORBEARANCE, 120 * MS, start);
+    Check(LeftOf(&holy, shield, true, start + 20 * MS).earliestMs == 100 * MS, "Forbearance: no Divine Shield");
+    Check(LeftOf(&holy, hands, false, start).earliestMs && !LeftOf(&holy, hands, true, start).earliestMs,
+          "Forbearance: Lay on Hands on a mate alone");
+    Check(!LeftOf(&holy, ToolOf(31884), false, start).latestMs, "Forbearance alone leaves Avenging Wrath");
+    Check(!LeftOf(&holy, shield, false, start + 120 * MS).latestMs, "Forbearance runs out");
+    NoteShut(holy, WRATH_MARK, 30 * MS, start + 200 * MS);
+    Check(LeftOf(&holy, shield, false, start + 201 * MS).latestMs == 29 * MS &&
+              LeftOf(&holy, ToolOf(31884), false, start + 201 * MS).latestMs == 29 * MS,
+          "Avenging Wrath's mark forbids the immunities and itself");
+    NoteShut(holy, WRATH_MARK, 0, start + 201 * MS);
+    NoteTool(holy, shield, start);
+    Check(LeftOf(&holy, shield, false, start + MS).earliestMs == 239 * MS, "and shortens no running clock");
+    NoteShut(holy, FORBEARANCE, 0, start + 2 * MS);
+    Check(!LeftOf(&holy, hands, false, start + 2 * MS).latestMs, "one that left forbids nothing");
+
+    Record& cold = Touch(memory, Enemy{21, Mage, Undead, 80}, start);
+    NoteTool(cold, ToolOf(45438), start);
+    NoteShut(cold, HYPOTHERMIA, 30 * MS, start);
+    NoteTool(cold, ToolOf(11958), start + 10 * MS);
+    Check(LeftOf(&cold, ToolOf(45438), true, start + 10 * MS).latestMs == 20 * MS &&
+              !LeftOf(&cold, ToolOf(45438), true, start + 30 * MS).latestMs,
+          "Cold Snap gives no Ice Block under Hypothermia");
+    NoteTool(cold, ToolOf(42292), start);
+    Check(LeftOf(&cold, ToolOf(7744), true, start + 5 * MS).earliestMs == 40 * MS, "the medallion holds the Will back");
+    NoteTool(cold, ToolOf(7744), start + 100 * MS);
+    Check(LeftOf(&cold, ToolOf(42292), true, start + 110 * MS).earliestMs == 35 * MS, "and the Will the medallion");
+    NoteTool(cold, ToolOf(11129), start);
+    NoteEnd(cold, ToolOf(11129), start + 9 * MS);
+    Check(LeftOf(&cold, ToolOf(11129), true, start + 9 * MS).latestMs == 120 * MS,
+          "Combustion's clock starts at its end");
+
+    Record& thief = Touch(memory, Enemy{22, Rogue, Orc, 80}, start);
+    NoteTool(thief, ToolOf(1766), start);
+    NoteTool(thief, ToolOf(14185), start + MS);
+    Left const kick = LeftOf(&thief, ToolOf(1766), true, start + 2 * MS);
+    Check(!kick.earliestMs && kick.latestMs == 8 * MS, "Preparation may give Kick back");
+    for (Use& use : thief.uses)
+        use.state = use.tool == ToolOf(1766) ? UseState::Forgotten : use.state;
+    NoteTool(thief, ToolOf(14185), start + 3 * MS);
+    Check(!LeftOf(&thief, ToolOf(1766), true, start + 4 * MS).latestMs, "and recalls no forgotten one");
+
     NoteLock(record, 32, 4 * MS, start);
     Check(LockedSchools(record, start + 3 * MS) == 32 && LockedSchools(record, start + 4 * MS) == 0, "a lock ends");
+    NoteLock(record, 8, 5 * MS, start + 10 * MS);
+    NoteLock(record, 64, 5 * MS, start + 12 * MS);
+    Check(LockedSchools(record, start + 13 * MS) == (8 | 64) && LockedSchools(record, start + 15 * MS) == 64 &&
+              LockedSchools(record, start + 17 * MS) == 0,
+          "two locks of two schools run side by side, each to its own end");
+
+    // The bot's own locks: nature (8), 2 s later arcane (64)
+    Locks locks;
+    locks.Note(8, 5 * MS, start);
+    Check(locks.LeftOfAll(8, start + MS) == 4 * MS && locks.LeftOfAll(8 | 64, start + MS) == 0,
+          "with one of two schools locked the other is free");
+    locks.Note(64, 5 * MS, start + 2 * MS);
+    Check(locks.LeftOfAll(8 | 64, start + 3 * MS) == 2 * MS, "with both locked the first to end counts");
+    locks.Note(8, 5 * MS, start + 3 * MS);
+    Check(locks.LeftOfAll(8, start + 4 * MS) == MS, "a school that is locked keeps its clock");
+    Check(locks.LeftOfAll(8 | 64, start + 5 * MS) == 0 && locks.LeftOfAll(64, start + 5 * MS) == 2 * MS,
+          "a lock of one school ends alone");
+    Check(locks.LeftOfAll(0, start + 3 * MS) == 0, "no school, no lock");
 }
 
 void Styles()
@@ -358,6 +478,10 @@ void Styles()
     Check(StyleOf(paladin, {Form::None, Weapon::Shield}, nullptr) == Style::Unknown,
           "style: a shield says nothing yet");
     Check(StyleOf(paladin, {Form::None, Weapon::TwoHand}, nullptr) == Style::Melee, "style: a two-hander is a fighter");
+    Check(!DeepMana(5000, 0) && !DeepMana(349, 100) && DeepMana(350, 100), "style: a caster's mana bar");
+    Check(StyleOf(paladin, {Form::None, Weapon::Shield, true}, nullptr) == Style::Healer &&
+              StyleOf(paladin, {Form::None, Weapon::TwoHand, true}, nullptr) == Style::Melee,
+          "style: a caster's mana behind a shield is a healer's");
     NoteHeal(record, 2, 1, 5);
     Check(StyleOf(paladin, {Form::None, Weapon::Shield}, &record) == Style::Unknown,
           "style: a heal on itself is no tell");
@@ -380,6 +504,16 @@ void Styles()
               StyleOf(druid, {Form::Tree, Weapon::Staff}, nullptr) == Style::Healer &&
               StyleOf(druid, {Form::Travel, Weapon::Staff}, nullptr) == Style::Unknown,
           "style: a druid by its form");
+    Check(StyleOf(druid, {Form::None, Weapon::TwoHand}, &caster) == Style::Unknown &&
+              StyleOf(druid, {Form::None, Weapon::Staff}, &caster) == Style::Ranged,
+          "style: a druid out of form with a cat's two-hander stays open");
+    Check(StyleOf(priest, {Form::None, Weapon::Staff, true}, nullptr) == Style::Healer &&
+              StyleOf(priest, {Form::Shadow, Weapon::Staff, true}, nullptr) == Style::Ranged &&
+              StyleOf(priest, {Form::None, Weapon::Staff, true}, &caster) == Style::Ranged &&
+              StyleOf(druid, {Form::None, Weapon::Staff, true}, nullptr) == Style::Healer &&
+              StyleOf(druid, {Form::Moonkin, Weapon::Staff, true}, nullptr) == Style::Ranged &&
+              StyleOf(shaman, {Form::None, Weapon::Shield, true}, nullptr) == Style::Unknown,
+          "style: before the first cast by form and mana bar, a shaman's tells nothing");
     Check(HurtsOf(shaman, {Form::None, Weapon::TwoWeapons}, nullptr) == (PHYSICAL | MAGIC) &&
               HurtsOf(druid, {Form::Animal, Weapon::Staff}, nullptr) == PHYSICAL &&
               HurtsOf({1, Warlock, Orc, 60}, {}, nullptr) == MAGIC,
@@ -389,6 +523,25 @@ void Styles()
         NoteDamage(many, 16 | 4);
     Check(many.damageCasts[2] == many.damageCasts[4] && many.damageCasts[2] < SCHOOL_COUNT_MAX,
           "schools: the counts stay in range");
+}
+
+void Shields()
+{
+    Shot const bolt{true, false, false};
+    Shot const nova{true, true, false};
+    Shot const arrow{false, false, false};
+    Check(!TurnsAway(0, bolt) && !TurnsAway(0, arrow), "shields: none stops nothing");
+    Check(TurnsAway(Reflects, bolt) && !TurnsAway(Reflects, nova) && !TurnsAway(Reflects, arrow),
+          "shields: a reflection takes a spell at one target");
+    Check(TurnsAway(Deflects, bolt) && TurnsAway(Deflects, arrow), "shields: a deflection takes shots too");
+    Check(!TurnsAway(Deflects, {true, false, true}) && !TurnsAway(Deflects, {false, false, true}),
+          "shields: a deflection only from the front");
+    Check(TurnsAway(Repels, {true, true, true}) && !TurnsAway(Repels, arrow), "shields: a cloak takes every spell");
+    Check(TurnsAway(Soaks, bolt) && !TurnsAway(Soaks, arrow), "shields: an absorbing shell takes spells");
+    Shot const sure{true, false, false, true, false};
+    Shot const purge{true, false, false, false, true};
+    Check(!TurnsAway(Repels | Deflects, sure) && TurnsAway(Soaks, sure), "shields: what cannot miss");
+    Check(!TurnsAway(Soaks, purge) && TurnsAway(Repels, purge), "shields: a dispel goes through a shell");
 }
 }  // namespace
 
@@ -404,6 +557,7 @@ int main(int argc, char** argv)
     SamePicture();
     Examples();
     Styles();
+    Shields();
     std::cout << "enemy-picture: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

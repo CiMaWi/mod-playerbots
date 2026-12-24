@@ -14,6 +14,7 @@
 #include "ShamanNonCombatStrategy.h"
 #include "ShamanTriggers.h"
 #include "SpecTableStrategy.h"
+#include "Ward.h"
 
 class ShamanStrategyFactoryInternal : public NamedObjectContext<Strategy>
 {
@@ -146,6 +147,7 @@ public:
         creators["main hand weapon no imbue"] = &ShamanATriggerFactoryInternal::main_hand_weapon_no_imbue;
         creators["off hand weapon no imbue"] = &ShamanATriggerFactoryInternal::off_hand_weapon_no_imbue;
         creators["water shield"] = &ShamanATriggerFactoryInternal::water_shield;
+        creators["ward without earth shield"] = &ShamanATriggerFactoryInternal::ward_without_earth_shield;
         creators["lightning shield"] = &ShamanATriggerFactoryInternal::lightning_shield;
         creators["water breathing"] = &ShamanATriggerFactoryInternal::water_breathing;
         creators["water walking"] = &ShamanATriggerFactoryInternal::water_walking;
@@ -166,6 +168,7 @@ public:
         creators["no fire totem"] = &ShamanATriggerFactoryInternal::no_fire_totem;
         creators["no water totem"] = &ShamanATriggerFactoryInternal::no_water_totem;
         creators["earth slot free"] = &ShamanATriggerFactoryInternal::earth_slot_free;
+        creators["stoneclaw shield"] = &ShamanATriggerFactoryInternal::stoneclaw_shield;
         creators["cast to ground"] = &ShamanATriggerFactoryInternal::cast_to_ground;
         creators["no air totem"] = &ShamanATriggerFactoryInternal::no_air_totem;
         creators["set strength of earth totem"] = &ShamanATriggerFactoryInternal::set_strength_of_earth_totem;
@@ -201,6 +204,10 @@ private:
     static Trigger* water_walking_on_party(PlayerbotAI* botAI) { return new WaterWalkingOnPartyTrigger(botAI); }
     static Trigger* main_hand_weapon_no_imbue(PlayerbotAI* botAI) { return new MainHandWeaponNoImbueTrigger(botAI); }
     static Trigger* off_hand_weapon_no_imbue(PlayerbotAI* botAI) { return new OffHandWeaponNoImbueTrigger(botAI); }
+    static Trigger* ward_without_earth_shield(PlayerbotAI* botAI)
+    {
+        return new WardBareTrigger(botAI, "earth shield", false, WardOf::Mate);
+    }
     static Trigger* water_shield(PlayerbotAI* botAI) { return new WaterShieldTrigger(botAI); }
     static Trigger* lightning_shield(PlayerbotAI* botAI) { return new LightningShieldTrigger(botAI); }
     static Trigger* earth_shock_execute(PlayerbotAI* botAI) { return new EarthShockExecuteTrigger(botAI); }
@@ -211,6 +218,7 @@ private:
     static Trigger* no_fire_totem(PlayerbotAI* botAI) { return new NoFireTotemTrigger(botAI); }
     static Trigger* no_water_totem(PlayerbotAI* botAI) { return new NoWaterTotemTrigger(botAI); }
     static Trigger* earth_slot_free(PlayerbotAI* botAI) { return new EarthSlotFreeTrigger(botAI); }
+    static Trigger* stoneclaw_shield(PlayerbotAI* botAI) { return new StoneclawShieldTrigger(botAI); }
     static Trigger* cast_to_ground(PlayerbotAI* botAI) { return new CastToGroundTrigger(botAI); }
     static Trigger* no_air_totem(PlayerbotAI* botAI) { return new NoAirTotemTrigger(botAI); }
     static Trigger* set_strength_of_earth_totem(PlayerbotAI* botAI) { return new SetStrengthOfEarthTotemTrigger(botAI); }

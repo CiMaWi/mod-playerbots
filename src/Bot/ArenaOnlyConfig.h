@@ -12,7 +12,7 @@
 #include "Define.h"
 
 // The arena-only role (Playerbots.ArenaOnly.*; PlayerbotAIConfig::ArenaOnly), read once at config load. The
-// ladder role clears Enable at role 1 (PlayerbotAIConfig::ApplyLadderRole).
+// ladder role clears Enable at role 1 and sets it at role 2 (PlayerbotAIConfig::ApplyLadderRole).
 
 struct ArenaOnlyConfig
 {

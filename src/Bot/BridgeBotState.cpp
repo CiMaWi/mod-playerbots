@@ -1258,7 +1258,7 @@ bool ReadBotState(ObjectGuid const& botGuid, ObjectGuid const& partnerGuid, BotS
     }
 
     facts.flying = bot->IsInFlight();
-    facts.casting = bot->IsNonMeleeSpellCast(false);
+    facts.casting = bot->IsNonMeleeSpellCast(false, false, true);
     AiObjectContext* context = ai->GetAiObjectContext();
     facts.looting = !context->GetValue<LootObject>("loot target")->Get().IsEmpty();
     facts.resting =

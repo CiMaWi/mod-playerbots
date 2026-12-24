@@ -36,6 +36,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PvpThreat.h"
+#include "PvpThreatRules.h"
 #include "ReachRule.h"
 #include "SmartScriptMgr.h"
 #include "Spell.h"

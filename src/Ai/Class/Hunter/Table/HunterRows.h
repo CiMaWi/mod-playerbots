@@ -35,13 +35,19 @@ inline constexpr auto DefenceRows =
     spec::Rows(spec::Defensive("feign death", spec::HealthTier::Low).When(spec::Trigger("has pet"), spec::Attackers(1)),
                spec::Defensive("feign death", spec::HealthTier::Critical).When(spec::Attackers(1)),
                spec::Defensive("deterrence", spec::HealthTier::Low).When(spec::Attackers(1)), spec::Shed("feign death"),
+               // against players the pet frees a rooted or slowed member (PvP survival VR17)
+               spec::Dispel("master's call on party", DispelOn::Party, DispelType::Magic)
+                   .Instead("master's call on party"),
                spec::Dispel("tranquilizing shot", DispelOn::Enemy, DispelType::Enrage),
                spec::Dispel("tranquilizing shot", DispelOn::Enemy, DispelType::Magic));
 
 // Move: Disengage and Wing Clip in the dead zone, above the role's flee on the same trigger. Wing Clip only while a
 // creature attacks the hunter and it is hurt (KC.78): the hard fights, which the kiting rule steps out of
+// Before them the pet frees the hunter from roots and snares (PvP survival VR17)
 inline constexpr auto EscapeRows =
-    spec::Rows(spec::MoveTool("disengage", spec::Purpose::Escape),
+    spec::Rows(spec::MoveTool("master's call", spec::Purpose::Free)
+                   .Frees(spec::MechanicMask(spec::Mechanic::Root, spec::Mechanic::Snare)),
+               spec::MoveTool("disengage", spec::Purpose::Escape),
                spec::MoveTool("wing clip", spec::Purpose::Escape).When(spec::Attackers(1), spec::HealthBelow(65)));
 
 // The pet's row, a heal right above every hunter table's Rotation: Mend Pet below the medium line (KC.19; the low line
@@ -56,7 +62,16 @@ inline constexpr auto CallPetRows = spec::Rows(spec::Pet("call pet", spec::PetUs
 inline constexpr auto KillShotRows =
     spec::Rows(spec::Spender("kill shot").When(spec::Trigger("target critical health")));
 
-// Against players, above the rest (class matchups VM7): Concussive Shot on a melee player that comes for the bot
+// Rotation, after Kill Shot: Auto Shot takes no global cooldown and runs beside every other shot, so it starts with the
+// fight and anew at every change of target. As the filler alone it waited for a moment without any shot due, which a
+// hunter with mana never has
+inline constexpr auto AutoShotRow = spec::Rows(spec::Spender("auto shot"));
+
+// Against a player whose side has a healer: Aimed Shot, whose wound halves its heals, before the other shots
+inline constexpr auto WeakenRow = spec::Rows(spec::Spender("aimed shot").When(spec::TargetToWeaken()));
+
+// Against players, above the rest but the wound (class matchups VM7): Concussive Shot on a melee player that comes for
+// the bot
 inline constexpr auto SnareRows = spec::Rows(spec::Spender("concussive shot on enemy").When(spec::TargetToSnare()));
 
 // The stings against players, above Serpent Sting, which yields to it: Viper Sting on a healer with mana (VM8);

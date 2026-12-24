@@ -21,10 +21,10 @@ struct SwapPlan;
 }
 
 // Loadouts WLO3, the context swap (R1: the one switcher of talent groups for persistent play): a random bot that no
-// real player leads plays its PvP build (talent group 2) while it is on a battleground or arena map, its PvE build
-// (group 1) everywhere else. The rule is LoadoutRules::SwapStepOf; its moments are the arrival and the leave
-// (Playerbots.cpp's battleground hooks), the login (RandomPlayerbotMgr::OnBotLoginInternal) and every map arrival
-// (the carrier of the leave's teleport and of any deferral); no timer. Each row is a Loadout event.
+// real player leads plays its PvP build (talent group 2) while it is on a battleground or arena map or fights
+// Wintergrasp's war, its PvE build (group 1) everywhere else. The rule is LoadoutRules::SwapStepOf; its moments are the
+// arrival and the leave (Playerbots.cpp's battleground hooks), the login (RandomPlayerbotMgr::OnBotLoginInternal) and
+// every map arrival (the carrier of the leave's teleport and of any deferral); no timer. Each row is a Loadout event.
 namespace Loadout
 {
 // World thread: decides and, when the bot is able, applies the swap at once (no activation cast, WLO.14): the group's
@@ -38,6 +38,10 @@ LoadoutRules::SwapStep Converge(Player* bot, int8_t want = -1, uint32_t id = 0, 
 
 // Any thread (the battleground hooks run on the map's): queues one world-thread Converge for a bot
 void QueueConverge(Player* bot);
+
+// World thread: swaps to a group once the bot's place wants that group and the bot is able. False while that still has
+// to be waited for
+bool ConvergeWhenAble(Player* bot, uint8_t group);
 
 // The bot's own map thread, at each map arrival: queues Converge only when the active group is not the wanted one
 // (two reads, O(1)); this ends every deferral and the leave's teleport

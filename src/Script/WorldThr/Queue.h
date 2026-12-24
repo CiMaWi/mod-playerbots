@@ -7,12 +7,13 @@
 #ifndef PLAYERBOTS_QUEUE_H
 #define PLAYERBOTS_QUEUE_H
 
-#include "Action.h"
-#include "Common.h"
-#include "SpecTable.h"
-
 #include <list>
 #include <vector>
+
+#include "Action.h"
+#include "Common.h"
+#include "PacePass.h"
+#include "SpecTable.h"
 
 /**
  * @class Queue
@@ -35,9 +36,16 @@ public:
      *
      * Logic cost LG12b: the node's id stands for its name (NameIds). If a basket of the same id is queued, the push's
      * relevance merges into it (spec::Merge) and the node goes back to the pool; otherwise a pooled basket that copies
-     * the event is added at the end.
+     * the event is added at the end. marks: PacePass::Mark, merged too
      */
-    void Push(ActionNode* node, float relevance, bool skipPrerequisites, Event const& event, bool fresh);
+    void Push(ActionNode* node, float relevance, bool skipPrerequisites, Event const& event, bool fresh,
+              uint8 marks = PacePass::MARK_NONE);
+
+    /**
+     * @brief Puts back a popped row that did not get its turn, as it was: its kept relevance and its age stay
+     */
+    void PutBack(ActionNode* node, float relevance, float kept, uint32 created, bool skipPrerequisites,
+                 Event const& event, uint8 marks);
 
     /**
      * @brief A node from the pool that copies the template's name, id and lists, with no action (logic cost LG12b)

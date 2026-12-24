@@ -11,16 +11,22 @@
 #include <optional>
 
 #include "AiObjectContext.h"
+#include "AmmoFit.h"
 #include "AoeValues.h"
 #include "AttackersValue.h"
+#include "BotEvents.h"
+#include "BotRpgState.h"
 #include "BotTactics.h"
 #include "CastBreakRules.h"
 #include "CastPayNow.h"
 #include "CastPayRules.h"
+#include "CastSource.h"
 #include "CcState.h"
 #include "CharmInfo.h"
 #include "CombatRecord.h"
+#include "CombatTarget.h"
 #include "DBCStores.h"
+#include "EnemyPicture.h"
 #include "Item.h"
 #include "Log.h"
 #include "ObjectMgr.h"
@@ -33,7 +39,9 @@
 #include "ReactionEngine.h"
 #include "RogueOpeningRules.h"
 #include "ServerFacade.h"
+#include "SpecTableStrategy.h"
 #include "Spell.h"
+#include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Steering.h"
@@ -166,26 +174,33 @@ static bool HasAmmo(Player* bot)
         case ITEM_SUBCLASS_WEAPON_GUN:
         case ITEM_SUBCLASS_WEAPON_BOW:
         case ITEM_SUBCLASS_WEAPON_CROSSBOW:
-        {
-            uint32 const ammo = bot->GetUInt32Value(PLAYER_AMMO_ID);
-            if (!ammo)
-                return bot->HasAura(46699);  // Requires No Ammo
-
-            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(ammo);
-            if (!proto || proto->Class != ITEM_CLASS_PROJECTILE)
-                return false;
-
-            uint32 const fits = subClass == ITEM_SUBCLASS_WEAPON_GUN ? ITEM_SUBCLASS_BULLET : ITEM_SUBCLASS_ARROW;
-            return proto->SubClass == fits && bot->HasItemCount(ammo);
-        }
+            return AmmoFit::Selected(bot, weapon->GetTemplate()) ||
+                   (!bot->GetUInt32Value(PLAYER_AMMO_ID) && bot->HasAura(46699));  // Requires No Ammo
         default:
             return true;
     }
 }
 
+// The core's spell_warr_execute turns rage up to this much, the cost included, into damage
+static constexpr uint32 SPELL_EXECUTE_RANK_1 = 5308;
+static constexpr int32 EXECUTE_RAGE_MAX = 300;
+static constexpr uint32 SPELL_SUDDEN_DEATH_PROC = 52437;
+static constexpr uint32 SPELL_SUDDEN_DEATH_RANK_1 = 29723;
+
+// What Execute's effect takes beyond the cost; under Sudden Death it leaves the talent's rage (negative: it refills)
+static int32 ExecuteExtraRage(Player* bot, int32 cost)
+{
+    int32 kept = 0;
+    if (bot->HasAura(SPELL_SUDDEN_DEATH_PROC))
+        if (Aura* const talent = bot->GetAuraOfRankedSpell(SPELL_SUDDEN_DEATH_RANK_1))
+            kept = talent->GetSpellInfo()->Effects[EFFECT_1].CalcValue() * 10;
+
+    return std::min(EXECUTE_RAGE_MAX - cost, static_cast<int32>(bot->GetPower(POWER_RAGE)) - cost - kept);
+}
+
 // The cast gate's reading of the bot (CF.77; CastPayRules.h): what Spell::CheckItems, CheckPower and CheckRuneCost
 // would ask at the cast, without a spell object (a modifier applies, no charge is used)
-static CastPay::Cost CastCostOf(Player* bot, SpellInfo const* spellInfo, Item* castItem)
+CastPay::Cost CastCostOf(Player* bot, SpellInfo const* spellInfo, Item* castItem)
 {
     CastPay::Cost cost;
     cost.cheatPower = bot->GetCommandStatus(CHEAT_POWER);
@@ -204,6 +219,8 @@ static CastPay::Cost CastCostOf(Player* bot, SpellInfo const* spellInfo, Item* c
             cost.power = static_cast<CastPay::Resource>(power);
             cost.cost = spellInfo->CalcPowerCost(bot, spellInfo->GetSchoolMask());
             cost.current = bot->GetPower(power);
+            if (power == POWER_RAGE && spellInfo->GetFirstRankSpell()->Id == SPELL_EXECUTE_RANK_1)
+                cost.extra = ExecuteExtraRage(bot, cost.cost);
         }
 
         SpellRuneCostEntry const* runes = spellInfo->PowerType == POWER_RUNE && spellInfo->RuneCostID &&
@@ -279,6 +296,12 @@ bool CanPayNow(Player* bot, SpellInfo const* spellInfo)
     return bot && spellInfo && !CastPay::FirstLack(CastCostOf(bot, spellInfo, nullptr));
 }
 
+bool AuraBarsCast(Player const* bot, SpellInfo const* spellInfo)
+{
+    return spellInfo && ((spellInfo->ExcludeCasterAuraSpell && bot->HasAura(spellInfo->ExcludeCasterAuraSpell)) ||
+                         (spellInfo->ExcludeTargetAuraSpell && bot->HasAura(spellInfo->ExcludeTargetAuraSpell)));
+}
+
 // The "Cast test" row (CF.194, N2; CF.198): a test cast of the bot's own spell, the spell object and CheckCast only
 // (the `item for spell` look-up is read before it), beside "Cast gate"
 static PerfMonitorOperation* StartCastTest()
@@ -286,21 +309,37 @@ static PerfMonitorOperation* StartCastTest()
     return PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_TOTAL, "Cast test", nullptr) : nullptr;
 }
 
+// The combat table's row whose action the engine tests now, or an escape pressed outside them; null for any other cast
+static spec::Row const* CastRow(PlayerbotAI* botAI)
+{
+    std::string_view name;
+    size_t index = 0;
+    std::string const* const source = botAI->rpgState->castSource;
+    if (source == &ESCAPE_PRESS_SOURCE)
+        return &AreaRules::ESCAPE_PRESS_ROW;
+    if (!source || !spec::ParseRowSource(*source, name, index))
+        return nullptr;
+    SpecTableStrategy* const strategy =
+        dynamic_cast<SpecTableStrategy*>(botAI->GetStrategy(std::string(name), BOT_STATE_COMBAT));
+    return strategy && index < strategy->Table().count ? &strategy->Table().rows[index] : nullptr;
+}
+
 // CF.169 (1), CF.300, CF.302: while the fight has a free enemy, a spell is refused when the core's own search of its
-// damaging area finds a unit under a control damage breaks; the "Cast area gate" row times the placement and the search
+// damaging area finds a unit under a control damage breaks. KD.7: an attack is refused when its area holds an idle
+// creature, in a fight or not. The "Cast area gate" row times the placement and the search
 static bool AreaGateRefuses(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit* target, AreaRules::Point const* point)
 {
     bool const freeEnemy = AttackersValue::FreeEnemy(botAI);
-    if (!freeEnemy)
-        return false;
     PerfMonitorOperation* const pmo =
         PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_TOTAL, "Cast area gate", nullptr) : nullptr;
     HeldInArea found;
     AreaRules::Tally tally;
-    tally.controlled = HeldInCastArea(botAI, spellInfo, target, point, 1, found) > 0;
+    tally.controlled = HeldInCastArea(botAI, spellInfo, target, point, freeEnemy ? 1 : 0, true, found) > 0;
+    tally.idle = found.idle;
+    bool const refuses = AreaRules::GateRefuses(tally, freeEnemy, [botAI]() { return CastRow(botAI); });
     if (pmo)
         pmo->finish();
-    return AreaRules::BreaksControl(tally, freeEnemy);
+    return refuses;
 }
 
 bool PlayerbotAI::CanCastSpell(std::string const name, Unit* target, Item* itemTarget)
@@ -478,6 +517,21 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
             // Otherwise, allow Deep Freeze even if immune
         }
 
+        // VM: a shield the bot has seen on an enemy player reflects, deflects or takes up this spell: for its few
+        // seconds the engine goes on to what works, another target among it
+        if (target != bot && EnemyPicture::TurnsAway(this, target, spellInfo))
+        {
+            castRefusal = CombatTally::CastRefusal::Target;
+            return false;
+        }
+
+        // A spell with no unit aim still reaches the others around it
+        if (spellInfo->NeedsExplicitUnitTarget() && CombatTarget::EvadesSpell(bot, target, spellInfo))
+        {
+            castRefusal = CombatTally::CastRefusal::Target;
+            return false;
+        }
+
         if (bot != target && ServerFacade::instance().GetDistance2d(bot, target) > sPlayerbotAIConfig.SightDistance)
         {
             if (!sPlayerbotAIConfig.LogInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
@@ -493,7 +547,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         return false;
 
     // CF.169 (1): no damage of the bot starts on a unit held by a control damage breaks while the fight has a free
-    // enemy; an area spell asks it here at its own centre (CF.300)
+    // enemy, and no attack wakes an idle creature (KD.7); an area spell asks both here at its own centre (CF.300)
     if (AreaGateRefuses(this, spellInfo, target, nullptr))
     {
         castRefusal = CombatTally::CastRefusal::Held;
@@ -518,6 +572,8 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
     spell->m_targets.SetUnitTarget(target);
     spell->m_CastItem = castItem;
     spell->m_targets.SetItemTarget(itemTarget);
+    // The spell's own script may refuse it too (Survival Instincts out of the feral forms); prepare loads it as well
+    spell->LoadScripts();
     SpellCastResult result = spell->CheckCast(true);
     delete spell;
     if (testPmo)
@@ -659,7 +715,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, float x, float y, float z, bool c
     if (!CanPayFor(bot, spellInfo, nullptr, castRefusal, powerGate))
         return false;
 
-    // CF.169 (1), as the unit overload: an area at the point
+    // CF.169 (1), KD.7, as the unit overload: an area at the point
     AreaRules::Point const point{x, y, z};
     if (AreaGateRefuses(this, spellInfo, nullptr, &point))
     {
@@ -693,7 +749,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, float x, float y, float z, bool c
     }
 }
 
-bool PlayerbotAI::OpenerFirst(uint32 spellId) const
+bool PlayerbotAI::OpenerFirst(uint32 spellId)
 {
     if (!bot->IsClass(CLASS_ROGUE) || !bot->HasStealthAura())
         return false;
@@ -702,9 +758,14 @@ bool PlayerbotAI::OpenerFirst(uint32 spellId) const
     if (!target || !target->IsPlayer() || !target->IsAlive() || !bot->IsValidAttackTarget(target) || !info ||
         info->HasAttribute(SPELL_ATTR0_ONLY_STEALTHED) || info->HasAttribute(SPELL_ATTR1_ALLOW_WHILE_STEALTHED))
         return false;
-    return aiObjectContext->GetValue<rogue::OpeningHold>("opening hold")
-        ->RefGet()
-        .Waits(bot->IsWithinMeleeRange(target), bot->GetPower(POWER_ENERGY), getMSTime());
+    bool const inReach = bot->IsWithinMeleeRange(target);
+    bool const waits = aiObjectContext->GetValue<rogue::OpeningHold>("opening hold")
+                           ->RefGet()
+                           .Waits(inReach, bot->GetPower(POWER_ENERGY), getMSTime());
+    // In reach the wait is a matter of seconds, and nothing tells the bot of its end
+    if (waits && inReach)
+        LookAgainIn(BotEvents::STEP_CHECK_MS);
+    return waits;
 }
 
 bool PlayerbotAI::LeftOutSpell(uint32 spellId) const

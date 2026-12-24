@@ -465,6 +465,37 @@ void Seals()
     Check(SealsDue(prot, protWorld) == Due{"seal of wisdom"}, "prot: 10 % picks wisdom");
 }
 
+// Another paladin's Retribution Aura passes the turn on to Devotion; the bot goes back once the other has left
+void PaladinAuras()
+{
+    auto const auras = [](spec::TableView const& table, World const& world)
+    {
+        Due due;
+        for (char const* name : {"retribution aura", "devotion aura", "concentration aura"})
+            due.merge(Model(table, world).DueWith(name));
+        return due;
+    };
+    for (spec::TableView const& table : {paladin::RetributionTable.View(), paladin::OffhealTable.View()})
+    {
+        std::string const name(table.name);
+        World world;
+        world.known = {"retribution aura", "devotion aura"};
+        world.options = {"baoe"};
+        Check(auras(table, world) == Due{"retribution aura"}, name + ": alone, Retribution Aura");
+        world.effects = {{"retribution aura", Place::Self, true}};
+        Check(auras(table, world).empty(), name + ": its own Retribution Aura stays");
+        world.effects = {{"retribution aura", Place::Self, false}};
+        Check(auras(table, world) == Due{"devotion aura"}, name + ": under another's Retribution Aura, Devotion Aura");
+        world.effects.push_back({"devotion aura", Place::Self, true});
+        Check(auras(table, world).empty(), name + ": both up, nothing to do");
+        world.effects = {{"devotion aura", Place::Self, true}};
+        Check(auras(table, world) == Due{"retribution aura"}, name + ": the other gone, Retribution Aura again");
+        world.known = {"devotion aura"};
+        world.effects = {{"retribution aura", Place::Self, false}};
+        Check(auras(table, world) == Due{"devotion aura"}, name + ": Retribution Aura unlearned, Devotion Aura");
+    }
+}
+
 World Warlock(std::string_view option, bool grouped = true)
 {
     World world;
@@ -786,6 +817,7 @@ void Mutants()
 int main()
 {
     Seals();
+    PaladinAuras();
     Curses();
     AfflictionImmolate();
     Shout();

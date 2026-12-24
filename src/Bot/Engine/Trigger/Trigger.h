@@ -29,8 +29,8 @@ public:
     virtual bool IsActive() { return false; }
     virtual bool IsBuffTrigger() { return false; }
     virtual bool IsDebuffTrigger() { return false; }
-    // Answers an event the natural reaction times (cure, dispel): while the natural cadence's faster check runs,
-    // needCheck uses at most its interval
+    // Answers an event the natural reaction times (cure, dispel): asked at once while the answer to an
+    // aura is due or a friend has a new one
     virtual bool IsReactionTrigger() { return false; }
     virtual bool IsChatCommand() { return false; }
     virtual std::vector<NextAction> getHandlers() { return {}; }
@@ -46,6 +46,9 @@ public:
     bool needCheck(uint32 now);
     // The interval needCheck uses now, in ms; 0 = every tick. Changes nothing
     uint32 CheckIntervalMs();
+    // Holds at single checks only, longer apart than two presses (the pace, PacePass.h: upkeep, no button of the
+    // moment)
+    virtual bool IsCheckedSeldom() const { return checkInterval >= SELDOM_CHECK_MS; }
 
     // Logic cost LG12a, for LG12b's kept PerfMonitor row: the row this trigger's check last found and the parent
     // row it was found under (a check under another parent looks its row up again)
@@ -53,6 +56,7 @@ public:
     PerformanceData const* perfRowParent = nullptr;
 
 protected:
+    static constexpr int32_t SELDOM_CHECK_MS = 2000;
     int32_t checkInterval;
     uint32_t lastCheckTime;
 };

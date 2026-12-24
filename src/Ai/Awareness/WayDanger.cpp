@@ -28,7 +28,9 @@
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PvpCover.h"
 #include "RouteService.h"
+#include "SidePlan.h"
 #include "SpellAuraEffects.h"
 #include "Steering.h"
 #include "TestConstraints.h"
@@ -323,6 +325,41 @@ bool LeaveDue(PlayerbotAI* botAI)
     return store && (judged || store->leaving.active) && botAI->GetBot() && botAI->GetBot()->IsAlive();
 }
 
+bool Leaves(PlayerbotAI const* botAI)
+{
+    Store const* const store = botAI->awareness.get();
+    return store && (store->leaveDue || store->leaving.active);
+}
+
+bool WalksFromPlayer(PlayerbotAI* botAI)
+{
+    Store const* const store = botAI->awareness.get();
+    return store && store->leaving.cause == AwarenessRules::LeaveCause::Player && LeaveWalks(botAI);
+}
+
+void BeginPlayerLeaving(PlayerbotAI* botAI, std::uint32_t mapId, float x, float y, bool fromRise)
+{
+    Leaving& leaving = OwnStore(botAI).leaving;
+    leaving = Leaving{};
+    leaving.active = true;
+    leaving.cause = AwarenessRules::LeaveCause::Player;
+    leaving.startMs = getMSTime();
+    leaving.originMap = mapId;
+    leaving.originX = x;
+    leaving.originY = y;
+    leaving.fromRise = fromRise;
+    if (fromRise)
+        Steering::Clear(botAI, Steering::Source::Recover);
+}
+
+void EndLeaving(PlayerbotAI* botAI)
+{
+    Store& store = OwnStore(botAI);
+    // The recovery's watch is armed anew where the bot is now (RecoveryTick)
+    store.recoverArm = store.recoverArm || (store.leaving.fromRise && store.recovery.on);
+    store.leaving = Leaving{};
+}
+
 bool LeaveWalks(PlayerbotAI* botAI)
 {
     Store const* const store = botAI->awareness.get();
@@ -344,22 +381,33 @@ void FindLeavePlace(PlayerbotAI* botAI)
     Leaving& leaving = store->leaving;
     leaving.searched = true;
     TravelGraph const& graph = TravelGraph::Instance();
-    if (!graph.IsReady() || bot->GetMapId() != store->roseMap)
+    if (!graph.IsReady() || bot->GetMapId() != leaving.originMap)
         return;
+    bool const fromPlayer = leaving.cause == AwarenessRules::LeaveCause::Player;
+    WorldPvp::Cover const threats = fromPlayer ? WorldPvp::LookForCover(botAI) : WorldPvp::Cover();
     std::uint8_t const level = static_cast<std::uint8_t>(std::min<std::uint32_t>(bot->GetLevel(), 255));
     float const bx = bot->GetPositionX();
     float const by = bot->GetPositionY();
     float best = AwarenessRules::LEAVE_SEARCH_YARDS;
+    WorldPvp::Retreat bestWay = WorldPvp::Retreat::Past;
     for (std::uint32_t const index : graph.NearestNodes(bot->GetMapId(), bx, by, bot->GetPositionZ(), LEAVE_NODES))
     {
         TravelGraphNode const& node = graph.GetNode(index);
         float const yards = AwarenessRules::PlanarDistance(bx, by, node.x, node.y);
-        if (node.waitStop || yards > best ||
-            AwarenessRules::PlanarDistance(store->roseX, store->roseY, node.x, node.y) <
+        WorldPvp::Retreat const way =
+            fromPlayer ? WorldPvp::JudgeRetreat(threats, {bx, by, bot->GetPositionZ()}, {node.x, node.y, node.z},
+                                                AwarenessRules::PICTURE_YARDS)
+                       : bestWay;
+        if (node.waitStop || yards > AwarenessRules::LEAVE_SEARCH_YARDS || way < bestWay ||
+            (way == bestWay && yards > best) ||
+            AwarenessRules::PlanarDistance(leaving.originX, leaving.originY, node.x, node.y) <
                 AwarenessRules::LEAVE_AWAY_YARDS ||
+            (leaving.walkedBefore && AwarenessRules::PlanarDistance(leaving.beforeX, leaving.beforeY, node.x, node.y) <
+                                         AwarenessRules::LEAVE_AWAY_YARDS) ||
             GroundAt(node.mapId, node.x, node.y, node.z, level, bot->GetTeamId()) == DangerRules::Ground::Deadly)
             continue;
         best = yards;
+        bestWay = way;
         leaving.placeFound = true;
         leaving.placeMap = node.mapId;
         leaving.placeX = node.x;
@@ -391,7 +439,7 @@ void JudgeLeave(PlayerbotAI* botAI)
                             bot->GetTeamId(), facts.sick ? DangerRules::SICK : DangerRules::HEALTHY);
     facts.deathsInRow = DeathsInRow(botAI);
     facts.ownedByPlayer = BotKind::StandsWithPerson(botAI);  // GC5: a company member stays where it was raised
-    facts.inBattleground = bot->InBattleground();
+    facts.inBattleground = SidePlans::InMatch(bot);
     AwarenessRules::LeaveCause const cause = AwarenessRules::LeaveAtRise(facts);
     if (cause == AwarenessRules::LeaveCause::Stay)
         return;
@@ -434,6 +482,11 @@ void JudgeLeave(PlayerbotAI* botAI)
                 // The leaving's steps follow from the next tick (LeaveStep, the action `leave danger`)
                 store->leaving = Leaving{};
                 store->leaving.active = true;
+                store->leaving.cause = cause;
+                store->leaving.startMs = store->roseMs;
+                store->leaving.originMap = store->roseMap;
+                store->leaving.originX = store->roseX;
+                store->leaving.originY = store->roseY;
                 return;
         }
 }

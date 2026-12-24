@@ -28,6 +28,8 @@ inline constexpr auto FireRows = spec::Rows(
     // option "boost": Combustion, Mirror Image
     race::RaceCooldownRows, spec::Cooldown("combustion", spec::CooldownUse::Damage).Option("boost"),
     spec::Cooldown("mirror image", spec::CooldownUse::Damage).Option("boost"),
+    // Against a player the short cast (class matchups VM10)
+    spec::Spender("scorch").When(spec::TargetIsPlayer()),
     // the old defaults: Frostbolt on a target immune to fire, Fire Blast while moving
     spec::Spender("fireball"), spec::Spender("frostbolt"), spec::Spender("fire blast"),
     // Filler

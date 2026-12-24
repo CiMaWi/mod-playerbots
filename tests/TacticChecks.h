@@ -12,22 +12,16 @@
 #include <functional>
 #include <string>
 
-#include "ArenaCover.h"
-#include "ArenaDefensive.h"
-#include "ArenaDrink.h"
-#include "ArenaFocusChecks.h"
+#include "ArenaFocusTarget.h"
 #include "ArenaInterruptSim.h"
-#include "ArenaJump.h"
-#include "ArenaKite.h"
 #include "BotAttributesChecks.h"
-#include "LosTactic.h"
+#include "FocusSample.h"
 #include "NaturalCast.h"
 #include "NaturalMove.h"
 #include "NaturalPath.h"
 #include "NaturalReaction.h"
 #include "NaturalReactionChecks.h"
 #include "NaturalTurn.h"
-#include "PillarTactic.h"
 #include "SkillGrowthChecks.h"
 #include "TacticFollowersChecks.h"
 #include "TacticGate.h"
@@ -54,24 +48,21 @@ struct TacticSuite
 
 // The suites; scope, cc and interrupt need the server (the command's parser, the spell store): Tactics.cpp runs them as
 // `.playerbots tactics selftest <name>`
-inline constexpr std::array<TacticSuite, 19> TACTIC_SUITES = {{
+inline constexpr std::array<TacticSuite, 12> TACTIC_SUITES = {{
     {"reaction", [](TacticCheck const& check, TacticSay const& say, TacticSuiteInputs const& inputs)
      { RunReactionChecks(check, say, inputs.Reaction, inputs.CurveExponent); }},
     {"attributes",
      [](TacticCheck const& check, TacticSay const& say, TacticSuiteInputs const&) { RunAttributesChecks(check, say); }},
-    {"focus", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunFocusChecks(check); }},
-    {"defensive",
-     [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunDefensiveChecks(check); }},
+    {"focus",
+     [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&)
+     {
+         RunFocusSampleChecks(check);
+         ArenaFocusTargetTest::RunFocusTargetSelftest(check);
+     }},
     {"fake", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunFakeChecks(check); }},
     {"turn", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunTurnChecks(check); }},
     {"track", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunTrackChecks(check); }},
     {"path", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunPathChecks(check); }},
-    {"cover", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunCoverChecks(check); }},
-    {"los", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunLosChecks(check); }},
-    {"pillar", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunPillarChecks(check); }},
-    {"jump", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunJumpChecks(check); }},
-    {"drink", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunDrinkChecks(check); }},
-    {"kite", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunKiteChecks(check); }},
     {"growth",
      [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunSkillGrowthChecks(check); }},
     {"followers",

@@ -15,52 +15,65 @@ namespace
 using Row = ConfigRow<FocusConfig>;
 
 // The caps of the old reads (a larger value is capped, now with a warning)
-constexpr uint32 MaxMs = 120000;
 constexpr uint32 MaxPct = 100;
 constexpr uint32 MaxMargin = 255;
-constexpr uint32 MaxSeconds = 600;
-constexpr uint32 MaxSkill = 99;
-constexpr uint32 MaxMoonMode = 2;  // ArenaFocus.h FOCUS_MOON_*
 
-constexpr std::array<Row, 13> HoldRows = {{
-    {"HoldMsAtSkill1", &FocusConfig::HoldMsAtSkill1, 0, MaxMs},
-    {"HoldMsAtSkill99", &FocusConfig::HoldMsAtSkill99, 0, MaxMs},
-    {"HysteresisPctAtSkill1", &FocusConfig::HoldHysteresisPctAtSkill1, 0, MaxPct},
-    {"HysteresisPctAtSkill99", &FocusConfig::HoldHysteresisPctAtSkill99, 0, MaxPct},
-    {"ExecPctAtSkill1", &FocusConfig::HoldExecPctAtSkill1, 0, MaxPct},
-    {"ExecPctAtSkill99", &FocusConfig::HoldExecPctAtSkill99, 0, MaxPct},
-    {"ExecChanceAtSkill1", &FocusConfig::HoldExecChanceAtSkill1, 0, MaxPct},
-    {"ExecChanceAtSkill99", &FocusConfig::HoldExecChanceAtSkill99, 0, MaxPct},
-    {"FollowChanceAtSkill1", &FocusConfig::HoldFollowChanceAtSkill1, 0, MaxPct},
-    {"FollowChanceAtSkill99", &FocusConfig::HoldFollowChanceAtSkill99, 0, MaxPct},
-    {"FollowDelayMsAtSkill1", &FocusConfig::HoldFollowDelayMsAtSkill1, 0, MaxMs},
-    {"FollowDelayMsAtSkill99", &FocusConfig::HoldFollowDelayMsAtSkill99, 0, MaxMs},
-    {"LosLostMs", &FocusConfig::HoldLosLostMs, 0, MaxMs},
+constexpr Row RetiredRow(char const* key) { return {key, &FocusConfig::Retired, 0, 0, ConfigKind::Retired}; }
+
+// The keys of the removed tactics Hold and Plan: the skill gate of each, the numbers of Hold and those of the plan
+// (Playerbots.Tactics.Focus.*)
+constexpr std::array<Row, 18> RetiredHoldRows = {{
+    RetiredRow("Enable"),
+    RetiredRow("Scope"),
+    RetiredRow("KnownFromSkill"),
+    RetiredRow("UseChanceAtSkill1"),
+    RetiredRow("UseChanceAtSkill99"),
+    RetiredRow("HoldMsAtSkill1"),
+    RetiredRow("HoldMsAtSkill99"),
+    RetiredRow("HysteresisPctAtSkill1"),
+    RetiredRow("HysteresisPctAtSkill99"),
+    RetiredRow("ExecPctAtSkill1"),
+    RetiredRow("ExecPctAtSkill99"),
+    RetiredRow("ExecChanceAtSkill1"),
+    RetiredRow("ExecChanceAtSkill99"),
+    RetiredRow("FollowChanceAtSkill1"),
+    RetiredRow("FollowChanceAtSkill99"),
+    RetiredRow("FollowDelayMsAtSkill1"),
+    RetiredRow("FollowDelayMsAtSkill99"),
+    RetiredRow("LosLostMs"),
 }};
 
-constexpr std::array<Row, 22> FocusRows = {{
-    {"PlanIntervalMsAtSkill1", &FocusConfig::FocusPlanIntervalMsAtSkill1, 0, MaxMs},
-    {"PlanIntervalMsAtSkill99", &FocusConfig::FocusPlanIntervalMsAtSkill99, 0, MaxMs},
-    {"HoldMsAtSkill1", &FocusConfig::FocusHoldMsAtSkill1, 0, MaxMs},
-    {"HoldMsAtSkill99", &FocusConfig::FocusHoldMsAtSkill99, 0, MaxMs},
-    {"HysteresisPctAtSkill1", &FocusConfig::FocusHysteresisPctAtSkill1, 0, MaxPct},
-    {"HysteresisPctAtSkill99", &FocusConfig::FocusHysteresisPctAtSkill99, 0, MaxPct},
-    {"ExecPctAtSkill1", &FocusConfig::FocusExecPctAtSkill1, 0, MaxPct},
-    {"ExecPctAtSkill99", &FocusConfig::FocusExecPctAtSkill99, 0, MaxPct},
-    {"ExecChanceAtSkill1", &FocusConfig::FocusExecChanceAtSkill1, 0, MaxPct},
-    {"ExecChanceAtSkill99", &FocusConfig::FocusExecChanceAtSkill99, 0, MaxPct},
-    {"RemarkDelayMsAtSkill1", &FocusConfig::FocusRemarkDelayMsAtSkill1, 0, MaxMs},
-    {"RemarkDelayMsAtSkill99", &FocusConfig::FocusRemarkDelayMsAtSkill99, 0, MaxMs},
-    {"StrongMarginAtSkill1", &FocusConfig::FocusStrongMarginAtSkill1, 0, MaxMargin},
-    {"StrongMarginAtSkill99", &FocusConfig::FocusStrongMarginAtSkill99, 0, MaxMargin},
-    {"MinRemarkSeconds", &FocusConfig::FocusMinRemarkSeconds, 0, MaxSeconds},
-    {"HumanMarkRespectSeconds", &FocusConfig::FocusHumanMarkRespectSeconds, 0, MaxSeconds},
-    {"LosLostMs", &FocusConfig::FocusLosLostMs, 0, MaxMs},
-    {"DefensiveSwapPct", &FocusConfig::FocusDefensiveSwapPct, 0, MaxPct},
-    {"AddonKnowledgeFromSkill", &FocusConfig::FocusAddonKnowledgeFromSkill, 0, MaxSkill},
-    {"MoonMode", &FocusConfig::FocusMoonMode, 0, MaxMoonMode},
-    {"MoonGraceMs", &FocusConfig::FocusMoonGraceMs, 0, MaxMs},
-    {"MoonRetryMs", &FocusConfig::FocusMoonRetryMs, 0, MaxMs},
+constexpr std::array<Row, 5> RetiredPlanRows = {{
+    RetiredRow("Enable"),
+    RetiredRow("Scope"),
+    RetiredRow("KnownFromSkill"),
+    RetiredRow("UseChanceAtSkill1"),
+    RetiredRow("UseChanceAtSkill99"),
+}};
+
+constexpr std::array<Row, 22> RetiredFocusRows = {{
+    RetiredRow("PlanIntervalMsAtSkill1"),
+    RetiredRow("PlanIntervalMsAtSkill99"),
+    RetiredRow("HoldMsAtSkill1"),
+    RetiredRow("HoldMsAtSkill99"),
+    RetiredRow("HysteresisPctAtSkill1"),
+    RetiredRow("HysteresisPctAtSkill99"),
+    RetiredRow("ExecPctAtSkill1"),
+    RetiredRow("ExecPctAtSkill99"),
+    RetiredRow("ExecChanceAtSkill1"),
+    RetiredRow("ExecChanceAtSkill99"),
+    RetiredRow("RemarkDelayMsAtSkill1"),
+    RetiredRow("RemarkDelayMsAtSkill99"),
+    RetiredRow("StrongMarginAtSkill1"),
+    RetiredRow("StrongMarginAtSkill99"),
+    RetiredRow("MinRemarkSeconds"),
+    RetiredRow("HumanMarkRespectSeconds"),
+    RetiredRow("LosLostMs"),
+    RetiredRow("DefensiveSwapPct"),
+    RetiredRow("AddonKnowledgeFromSkill"),
+    RetiredRow("MoonMode"),
+    RetiredRow("MoonGraceMs"),
+    RetiredRow("MoonRetryMs"),
 }};
 
 constexpr std::array<Row, 3> FocusTargetRows = {{
@@ -70,8 +83,9 @@ constexpr std::array<Row, 3> FocusTargetRows = {{
 }};
 }  // namespace
 
-ConfigFamily<FocusConfig> const HoldFamily{"Playerbots.Tactics.Hold.", HoldRows};
-ConfigFamily<FocusConfig> const FocusFamily{"Playerbots.Tactics.Focus.", FocusRows};
+ConfigFamily<FocusConfig> const RetiredHoldFamily{"Playerbots.Tactics.Hold.", RetiredHoldRows};
+ConfigFamily<FocusConfig> const RetiredPlanFamily{"Playerbots.Tactics.Plan.", RetiredPlanRows};
+ConfigFamily<FocusConfig> const RetiredFocusFamily{"Playerbots.Tactics.Focus.", RetiredFocusRows};
 ConfigFamily<FocusConfig> const FocusTargetFamily{"Playerbots.Tactics.FocusTarget.", FocusTargetRows};
 
 FocusConfig& FocusConfigStorage()

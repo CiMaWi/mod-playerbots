@@ -788,13 +788,15 @@ inline void Errands(std::vector<Check>& checks)
     // the bags larger than the smallest one carried within the walk limit
     constexpr float RUN_YARDS_PER_SECOND = 7.0f;
     Situation live = Base();
-    FillErrandInputs(live, {{77, 60.0f, false}, {78, 400.0f, true}, {79, 9000.0f, true}},
-                     {{4496, 80, 120.0f, 400, 6}, {4497, 80, 120.0f, 300, 4}, {4498, 81, 9000.0f, 400, 10}},
-                     RUN_YARDS_PER_SECOND, 4);
+    FillErrandInputs(
+        live, {{77, 60.0f, false}, {78, 400.0f, true}, {79, 9000.0f, true}},
+        {{4496, 80, 120.0f, 400, 6, {1, 2.0f, 3.0f}}, {4497, 80, 120.0f, 300, 4}, {4498, 81, 9000.0f, 400, 10}},
+        RUN_YARDS_PER_SECOND, 4);
     bool const filled = live.bags.vendor.id == 77 && !live.bags.vendor.repairs && live.bags.vendor.walkMinutes > 0.0f &&
                         live.bags.repairer.id == 78 && live.bags.repairer.repairs && live.bagOffers.size() == 1 &&
                         live.bagOffers[0].item == 4496 && live.bagOffers[0].vendor == 80 &&
-                        live.bagOffers[0].replacedSlots == 4;
+                        live.bagOffers[0].replacedSlots == 4 && live.bagOffers[0].place.map == 1 &&
+                        live.bagOffers[0].place.x == 2.0f && live.bagOffers[0].place.y == 3.0f;
     Add(checks, "live inputs: the nearest vendor, the nearest repairer and the bag offers in reach", filled,
         std::to_string(live.bags.vendor.id) + " " + std::to_string(live.bags.repairer.id) + " " +
             std::to_string(live.bagOffers.size()));
@@ -1771,6 +1773,12 @@ inline void RestAndHearth(std::vector<Check>& checks)
         "hearth (live inputs): an inn with a live no_route, unreachable_poi, trip_deaths or inn_no_walk entry is "
         "dropped, the next inn ranks",
         kept.empty(), kept);
+    std::string_view const area = FailedAttempts::AREA_CAUSE;
+    Ranked const ground = inTown(seen, failedAt(area.data(), {EASTERN, -9461.0f, 21.0f, 0.0f}), farBound);
+    Ranked const farGround = inTown(seen, failedAt(area.data(), {EASTERN, -9861.0f, 21.0f, 0.0f}), farBound);
+    Add(checks, "hearth (live inputs): the ground given up because of a player takes its inns along (WP68)",
+        !Has(ground, GoalKind::Hearth) && Has(farGround, GoalKind::Hearth),
+        Summary(ground) + " | " + Summary(farGround));
     Ranked const beside = inTown(seen, failedAt("abort:no_route", {EASTERN, -9452.0f, 20.0f, 0.0f}), farBound);
     Ranked const apart = inTown(seen, failedAt("abort:no_route", {EASTERN, -9448.0f, 20.0f, 0.0f}), farBound);
     Add(checks, "hearth (live inputs): a failed place 8 yd from an inn's spot drops the inn, one 12 yd off does not",
@@ -4324,6 +4332,35 @@ inline void OwnStops(std::vector<Check>& checks)
         "near trainer and a map without a route are left out, a nearer map past the allowance is not asked",
         farPlaced.training.walkMinutes == FAR_WALK && journeys == NeedBridge::TRAINER_SEARCHES,
         std::to_string(farPlaced.training.walkMinutes) + " min, " + std::to_string(journeys) + " journeys");
+
+    // Class combat 2 KD4b: a weapon without its rune (the map thread's due) is a trip of its own to the runeforge the
+    // journey reaches, named by the rune; training due with it names the one errand; no due rune, or no route to any
+    // forge, makes none
+    {
+        constexpr std::uint32_t RUNE = 53344;
+        constexpr std::uint32_t FORGE = 190557;
+        auto const runed = [&](Situation situation, bool due, std::uint32_t map)
+        {
+            situation.rune.due = due;
+            situation.rune.target = RUNE;
+            situation.forgesSeen = {{FORGE, -1.0f, false, {map, 5.0f, 0.0f, 0.0f}}};
+            NeedBridge::PlaceRuneStop(situation, bot.position, journey);
+            return situation;
+        };
+        Ranked const rune = Rank(bot, runed(base, true, KALIMDOR_MAP));
+        Ranked const right = Rank(bot, runed(base, false, KALIMDOR_MAP));
+        Ranked const noRoute = Rank(bot, runed(base, true, OUTLAND_MAP));
+        Ranked const withTraining = Rank(bot, runed(filled(base, {training(SPELL_PRICE, true)}), true, KALIMDOR_MAP));
+        Option const* const top = Top(rune);
+        Add(checks,
+            "own stop (KD4b): a weapon that lacks its rune is the trip to the forge the journey reaches; the right "
+            "rune or no route makes none; due training names the trip both share",
+            TopIs(rune, GoalKind::Errand, RUNE, RUNE_REASON) && top->trainerEntry == FORGE &&
+                top->place.map == KALIMDOR_MAP && top->level >= NeedLevel::Pressing && top->peaceful &&
+                !Has(right, GoalKind::Errand) && !Has(noRoute, GoalKind::Errand) &&
+                TopIs(withTraining, GoalKind::Errand, CLASS_TRAINER, TRAINING_REASON) && errands(withTraining) == 1,
+            Summary(rune) + " / " + Summary(right) + " / " + Summary(noRoute) + " / " + Summary(withTraining));
+    }
 
     // The trip of its own: pressing training is offered the trainer 45 minutes and a continent away (no price in
     // experience); a running order with little of its quest left keeps it waiting, the checkpoint takes it; one

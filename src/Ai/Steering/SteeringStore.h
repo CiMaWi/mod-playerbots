@@ -13,6 +13,8 @@
 #include <memory>
 
 #include "FightPlaceRules.h"
+#include "FlightWayRules.h"
+#include "NamedPlaceRules.h"
 #include "Steering.h"
 #include "SteeringRules.h"
 #include "ThreatWalkRules.h"
@@ -46,6 +48,7 @@ struct Store
 
     SteeringRules::List list;
     SteeringRules::Memory memory;
+    FlightWay flightWay;  // WP63: the way round Source::PvpFlight runs now
     std::array<SteeringRules::Unit, SteeringRules::UNITS_MAX> units{};
     std::size_t unitCount = 0;
     // AT1b: what the near fill knows of the sight of each unit of `units`, in their order (SteeringRules::SightMemo)
@@ -267,6 +270,9 @@ struct Store
     // fight with one that the budget lets stand, freed at the fight's end. Whether the fight's last step broke its path
     // off for an area; counters: places taken, steps with an entry, steps that asked, their rays, the most of one step
     std::unique_ptr<StandStore> stand;
+    // The place an owner named (positioning VP16b, HoldPlace); nullptr: none. While there is one the layer steps
+    // without a fight too
+    std::unique_ptr<NamedPlaceRules::Hold> place;
     // The question for a hidden place under way (positioning VP17, HiddenPlace), made at the first one
     std::unique_ptr<HiddenStore> hidden;
     bool fightPathYields = false;

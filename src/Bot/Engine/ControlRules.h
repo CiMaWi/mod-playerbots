@@ -60,7 +60,8 @@ struct HoldInput
     float danger = 0.0f;    // the fight's, the higher of the bot's and the group's
     bool lands = true;      // the tool's control effects are not immune on the unit (a trap: true)
     bool occupied = false;  // a trap tool: another enemy stands within the trap's reach of the bot (see Occupied)
-    bool castOk = true;     // the cast test (range, cooldown, power, creature type)
+    bool castOk = true;     // the cast test (cooldown, power, creature type)
+    bool inRange = true;    // the unit stands within the tool's range; out of it the word is Cast. A trap: true
     float healthPct = 100.0f;
     float healthBar = 0.0f;    // the unit's health must be above it; the wiring sets it (MediumHealth)
     bool heldByTank = false;   // see HeldByTank
@@ -85,7 +86,7 @@ inline Word HoldDue(HoldInput const& in)
         return Word::Immune;
     if (in.occupied)
         return Word::Occupied;
-    if (!in.castOk)
+    if (!in.castOk || !in.inRange)
         return Word::Cast;
     if (!in.marked)
     {

@@ -18,8 +18,7 @@
 #include "BotTacticsInternal.h"
 #include "CcState.h"
 #include "ControlAuras.h"
-#include "DefensiveTacticStrategy.h"
-#include "FocusState.h"
+#include "FocusBasics.h"
 #include "Group.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
@@ -69,7 +68,7 @@ void CcForEachTeamBot(Unit* unit, Player* caster, Fn const& fn)
 {
     auto const visit = [&](Player* member)
     {
-        if (!ReachRule::InReach(caster, member) || !member->IsInMap(unit))
+        if (!ReachRule::InReach(caster, member))
             return;
 
         PlayerbotAI* const memberAI = GET_PLAYERBOT_AI(member);
@@ -180,7 +179,7 @@ void CcCountHeld(Unit const* unit, Player* caster, Aura const* aura)
 DiminishingGroup CcObservedGroup(Unit* unit, Aura const* aura, Player*& casterPlayer)
 {
     casterPlayer = nullptr;
-    DiminishingGroup const group = GetDiminishingReturnsGroupForSpell(aura->GetSpellInfo(), false);
+    DiminishingGroup const group = CcAuraGroup(aura);
     if (!IsPvpTestCcGroup(static_cast<uint32>(group)) || !unit->GetCharmerOrOwnerPlayerOrPlayerItself())
         return DIMINISHING_NONE;
 
@@ -389,7 +388,7 @@ void CcNoteDispelRemoval(Unit* unit, Aura const* aura)
     for (GroupReference* ref = group->GetFirstMember(); ref && !(logged && counted); ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (member && member != player && ReachRule::InReach(player, member) && member->IsInMap(player))
+        if (member && member != player && ReachRule::InReach(player, member))
             visit(member);
     }
 }
@@ -435,7 +434,7 @@ void CcNoteEnemyTrinket(Unit* unit, Aura const* aura)
 }
 
 // The DR memory's feed (the aura hooks) everywhere; the damage hooks only with the harness's hooks (CS25b: every hit
-// of every unit passes them, for the own-break count and DefensiveNoteLethalHit). Never an empty list: UnitScript
+// of every unit passes them, for the own-break count). Never an empty list: UnitScript
 // enables every hook for one.
 std::vector<uint16> CcTacticHooks(bool harness)
 {
@@ -452,11 +451,7 @@ class CcTacticUnitScript : public UnitScript
 public:
     explicit CcTacticUnitScript(bool harness) : UnitScript("CcTacticUnitScript", true, CcTacticHooks(harness)) {}
 
-    void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override
-    {
-        CcCountOwnBreak(attacker, victim);
-        DefensiveNoteLethalHit(victim, damage);
-    }
+    void OnDamage(Unit* attacker, Unit* victim, uint32& /*damage*/) override { CcCountOwnBreak(attacker, victim); }
 
     // One store each; only the own-break log line reads it
     void ModifyPeriodicDamageAurasTick(Unit* /*target*/, Unit* /*attacker*/, uint32& /*damage*/,
@@ -550,7 +545,7 @@ public:
             if (other == aura)
                 continue;
 
-            DiminishingGroup const otherGroup = GetDiminishingReturnsGroupForSpell(other->GetSpellInfo(), false);
+            DiminishingGroup const otherGroup = CcAuraGroup(other);
             uint32 const leftMs = static_cast<uint32>(std::max<int32>(other->GetDuration(), 0));
             if (otherGroup == group)
                 otherLeftMs = std::max(otherLeftMs, leftMs);

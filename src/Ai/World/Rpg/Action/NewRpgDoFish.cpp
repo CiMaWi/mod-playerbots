@@ -33,6 +33,8 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "PvpCover.h"
+#include "RecordRules.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "Timer.h"
@@ -258,11 +260,15 @@ GameObject* NearestPool(PlayerbotAI* botAI, WorldPosition const& place)
 {
     GameObject* nearest = nullptr;
     float best = POOL_SEARCH_YARDS;
+    WorldPvp::Cover const cover = WorldPvp::LookForCover(botAI);
     for (ObjectGuid const& guid :
          botAI->GetAiObjectContext()->GetValue<GuidVector>("nearest game objects no los")->Get())
     {
         GameObject* go = botAI->GetGameObject(guid);
         if (!go || go->GetGoType() != GAMEOBJECT_TYPE_FISHINGHOLE || !go->isSpawned())
+            continue;
+        // World PvP WP67b: open water does as well as a pool beside a player the bot keeps away from
+        if (WorldPvp::Covers(cover, botAI->GetBot(), go))
             continue;
         float const dist = go->GetExactDist2d(place.GetPositionX(), place.GetPositionY());
         if (dist < best)
@@ -481,6 +487,19 @@ bool NewRpgDoFishAction::Execute(Event /*event*/)
         return true;
     }
 
+    // World PvP WP67b: no stand is looked for at a shore a player covers whom the bot keeps away from
+    if (!data.stand.IsValid())
+        if (WorldPvp::Cover const cover = WorldPvp::LookForCover(botAI); cover.count)
+        {
+            bool const covered = WorldPvp::Covers(
+                cover, {data.shore.GetPositionX(), data.shore.GetPositionY(), data.shore.GetPositionZ()});
+            if (WorldPvp::PickUnderCover(botAI, WorldPvp::CoverWork::Fish, !covered, covered, true) ==
+                WorldPvp::CoverAct::Wait)
+            {
+                Trace(data, "covered");
+                return false;
+            }
+        }
     if (!data.stand.IsValid() && !Probe(data))
     {
         Finish(NO_WATER);
@@ -784,6 +803,7 @@ void NewRpgDoFishAction::EndTrip(PlayerbotAI* botAI, NewRpgInfo::DoFish const& d
     bool weaponBack = !data.poleOut;
     if (data.poleOut && IsPole(MainHand(bot)))
     {
+        EventLog::SourceScope const back(RecordRules::GEAR_BACK_SOURCE);
         if (Item* weapon = data.weapon.IsEmpty() ? nullptr : bot->GetItemByGuid(data.weapon))
             Equip(bot, weapon, EQUIPMENT_SLOT_MAINHAND);
         else if (Item* pole = MainHand(bot))

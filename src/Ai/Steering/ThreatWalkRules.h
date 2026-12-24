@@ -19,27 +19,41 @@
 // A walk and a rest near a player the bot keeps away from (world PvP WP67a), without the game. A creature's answers
 // (SteeringRules::Choose) do not fit a player: its reach is two to three times as wide, it goes where it likes, it is
 // never taken and never waited out. So a walk goes round it while a way round is there, else it waits, and a bot whose
-// PvP flag is down, which nobody may attack, goes past after a while. Steering.cpp is the glue;
+// PvP flag is down, which nobody may attack, goes past after a while, on the side away from it where the ground has
+// room. One whose flag is up waits longer, for it can be attacked, but not for ever. Steering.cpp is the glue;
 // tests/threat-walk-selftest.cpp walks whole ways with it
 namespace SteeringRules
 {
 // Tuning values [E]
 constexpr float THREAT_WAY_YARDS = 150.0f;           // the way looked along: past the widest reach seen from afar
 constexpr float THREAT_NEARER_YARDS = 5.0f;          // a bot inside the reach may come this much nearer
-constexpr std::uint32_t THREAT_PATIENCE_MS = 60000;  // held up this long, a bot with its flag down goes past
-constexpr std::uint32_t THREAT_FREE_MS = 10000;      // this long with none in the way, and the next one counts anew
-constexpr std::uint32_t THREAT_RETRY_MS = 30000;     // after a way round that failed the walk waits this long
-constexpr std::uint32_t THREAT_NET_MS = 60000;       // the longest way round
-constexpr std::uint32_t THREAT_STILL_MS = 5000;      // one that gains nothing this long has failed ...
-constexpr float THREAT_GAIN_YARDS = 2.0f;            // ... a gain being this much
-constexpr std::uint8_t THREAT_REPLANS_MAX = 5;       // one planned anew more often has failed
-constexpr float THREAT_REST_YARDS = 10.0f;           // a rest is led this much out of the reach ...
-constexpr float THREAT_REST_SIT_YARDS = 5.0f;        // ... and goes on from this much, not to stand at its edge
-constexpr int THREAT_SAMPLES = 12;                   // of ATTENTION_SECONDS, for one that moves
+constexpr std::uint32_t THREAT_PATIENCE_MS = 60000;  // held up this long, a bot with its flag down goes past ...
+// ... and this long one with its flag up: the net under WP68, which gives the place up long before. While a player
+// holds a walk its trip's clocks stand (TravelProgress::Owner::Steer), so nothing else ends the wait
+constexpr std::uint32_t THREAT_PATIENCE_FLAGGED_MS = 180000;
+// ... and at the contested place the bot came for, where enemies are what it expects: a look, then it goes in
+constexpr std::uint32_t THREAT_PATIENCE_CONTEST_MS = 5000;
+// The first two by this much shorter under the test constraint shortgiveup: long enough that the place is judged first
+// (PvpPlace)
+constexpr std::uint32_t THREAT_PATIENCE_SHORT = 6;
+constexpr std::uint32_t THREAT_FREE_MS = 10000;   // this long with none in the way, and the next one counts anew
+constexpr std::uint32_t THREAT_RETRY_MS = 30000;  // after a way round that failed the walk waits this long
+constexpr std::uint32_t THREAT_NET_MS = 60000;    // the longest way round
+constexpr std::uint32_t THREAT_STILL_MS = 5000;   // one that gains nothing this long has failed ...
+constexpr float THREAT_GAIN_YARDS = 2.0f;         // ... a gain being this much
+constexpr std::uint8_t THREAT_REPLANS_MAX = 5;    // one planned anew more often has failed
+constexpr float THREAT_REST_YARDS = 10.0f;        // a rest is led this much out of the reach ...
+constexpr float THREAT_REST_SIT_YARDS = 5.0f;     // ... and goes on from this much, not to stand at its edge
+constexpr int THREAT_SAMPLES = 12;                // of ATTENTION_SECONDS, for one that moves
 // How far outside the reach the pieces of a way round run, tried in turn: near it, or wider round several players or
 // an obstacle. The first leaves room for the corner a walk cuts
 constexpr std::array<float, 4> THREAT_SLACK_YARDS{5.0f, 15.0f, 30.0f, 45.0f};
-// ... and as many questions to the ground for them in one look: a place where they all fail is no place for a way round
+// A walk that goes past them keeps this reach round them, and tries its pieces from the widest on: as far from them as
+// the ground allows, and with no room for a piece straight on
+constexpr float THREAT_PASS_YARDS = 2.0f;
+constexpr std::array<float, 4> THREAT_PASS_SLACK_YARDS{15.0f, 10.0f, 6.0f, 3.0f};
+constexpr std::uint8_t THREAT_PASS_REPLANS_MAX = 2;
+// As many questions to the ground for the pieces in one look: a place where they all fail is no place for a way round
 constexpr std::uint32_t THREAT_ASKS_MAX = 24;
 constexpr std::size_t THREAT_ONWARD_MAX = 12;  // the waypoints after the walk's own end it looks on to (WayOn)
 
@@ -53,13 +67,18 @@ struct ThreatStop
     std::uint32_t failedMs = 0;
     std::uint8_t replans = 0;  // of the way round it walks
     bool passes = false;       // it waited long enough: it goes past
+    bool flagged = false;      // ... and its flag was up already then
     std::uint32_t nearMs = 0;  // while it does: when one was last near
+    bool straight = false;     // ... and a way past them on their far side failed: straight on
 };
 
-// A threat holds the bot up now. True once: from now on the bot goes past them. Only a bot whose flag is down does;
-// one whose flag is up waits on (WP68 gives its place up)
-inline bool HoldsUp(ThreatStop& stop, bool ownFlag, std::uint32_t nowMs)
+// A threat holds the bot up now. True once: from now on the bot goes past them. `shortened`: a test's patience.
+// `contests`: it is at the contested place it came for
+inline bool HoldsUp(ThreatStop& stop, bool ownFlag, std::uint32_t nowMs, bool shortened = false, bool contests = false)
 {
+    // Already past the wait: GoesPast says when that ends
+    if (stop.passes)
+        return false;
     if (stop.on && nowMs - stop.lastMs >= THREAT_FREE_MS)
         stop = ThreatStop{};
     if (!stop.on)
@@ -68,21 +87,26 @@ inline bool HoldsUp(ThreatStop& stop, bool ownFlag, std::uint32_t nowMs)
         stop.sinceMs = nowMs;
     }
     stop.lastMs = nowMs;
-    if (ownFlag || stop.passes || nowMs - stop.sinceMs < THREAT_PATIENCE_MS)
+    std::uint32_t const patienceMs = contests ? THREAT_PATIENCE_CONTEST_MS
+                                              : (ownFlag ? THREAT_PATIENCE_FLAGGED_MS : THREAT_PATIENCE_MS) /
+                                                    (shortened ? THREAT_PATIENCE_SHORT : 1);
+    if (nowMs - stop.sinceMs < patienceMs)
         return false;
     stop.passes = true;
+    stop.flagged = ownFlag;
     stop.nearMs = nowMs;
     return true;
 }
 
-// Whether the bot goes past the threats: from HoldsUp until its flag goes up or none was near for THREAT_FREE_MS
+// Whether the bot goes past the threats: from HoldsUp until a flag that was down goes up (now it can be attacked: it
+// waits anew) or none was near for THREAT_FREE_MS
 inline bool GoesPast(ThreatStop& stop, bool ownFlag, bool anyNear, std::uint32_t nowMs)
 {
     if (!stop.passes)
         return false;
     if (anyNear)
         stop.nearMs = nowMs;
-    if (ownFlag || nowMs - stop.nearMs >= THREAT_FREE_MS)
+    if ((ownFlag && !stop.flagged) || nowMs - stop.nearMs >= THREAT_FREE_MS)
         stop = ThreatStop{};
     return stop.passes;
 }
@@ -188,8 +212,9 @@ inline bool InThreatReach(Point at, Met const* met, std::size_t metCount, float 
 // the two straight pieces a creature is gone round by (WayPast), as soon as it is seen in the way; round one that
 // moves, or with no such pieces, by the layer's own steps where they gain ground, once it is near. Else a wait, once
 // it is near: also for a walk whose own end lies in the reach, after a way round that failed, and for a bot in the
-// reach, which the wait's keep-outs lead out of it first. No creature in the reach is attacked meanwhile. `ground`: as
-// Choose's
+// reach, which the wait's keep-outs lead out of it first. A bot that goes past them (`stop`; their reach is
+// THREAT_PASS_YARDS then) takes the widest two pieces the ground has room for, and with none its own way: it waits no
+// more. No creature in the reach is attacked meanwhile. `ground`: as Choose's
 template <typename PieceGround>
 void AnswerThreats(WalkIn const& in, Way const& way, ThreatStop const& stop, WalkOut& out, PieceGround&& ground)
 {
@@ -197,7 +222,7 @@ void AnswerThreats(WalkIn const& in, Way const& way, ThreatStop const& stop, Wal
     std::size_t const unitCount = in.units ? in.unitCount : 0;
     bool any = false;
     bool probe = false;
-    bool blocked = !MayRound(stop, in.nowMs);
+    bool blocked = stop.passes ? stop.straight : !MayRound(stop, in.nowMs);
     for (std::size_t i = 0; i < out.count; ++i)
     {
         Point const at{in.met[i].unit.x, in.met[i].unit.y};
@@ -218,21 +243,22 @@ void AnswerThreats(WalkIn const& in, Way const& way, ThreatStop const& stop, Wal
             continue;
         choice.onWay = true;
         choice.why = WalkWhy::Threat;
-        choice.destination = places[i].end;
-        choice.answer = places[i].soon ? WalkAnswer::Wait : WalkAnswer::Nothing;
-        probe = probe || (!blocked && places[i].soon);
+        choice.destination = places[i].end && !stop.passes;
+        choice.answer = places[i].soon && !stop.passes ? WalkAnswer::Wait : WalkAnswer::Nothing;
+        probe = probe || (!blocked && places[i].soon && !stop.passes);
         if (!blocked && !threat.moving)
             PastPoints(way, threat, in.units, unitCount, in.met, out.count, in.bot.petYards, beyond[i]);
     }
+    std::array<float, 4> const& slacks = stop.passes ? THREAT_PASS_SLACK_YARDS : THREAT_SLACK_YARDS;
     std::size_t cheapest = UNITS_MAX;
     std::uint32_t asks = 0;
-    for (std::size_t s = 0; s < THREAT_SLACK_YARDS.size() && cheapest == UNITS_MAX; ++s)
+    for (std::size_t s = 0; s < slacks.size() && cheapest == UNITS_MAX; ++s)
         for (std::size_t i = 0; i < out.count && asks < THREAT_ASKS_MAX; ++i)
         {
             if (!beyond[i].count)
                 continue;
-            PastWay const past = WayPast(in.bot, beyond[i], in.met[i].unit, in.units, unitCount, in.met, out.count,
-                                         ground, THREAT_SLACK_YARDS[s]);
+            PastWay const past =
+                WayPast(in.bot, beyond[i], in.met[i].unit, in.units, unitCount, in.met, out.count, ground, slacks[s]);
             asks += past.groundTests;
             if (past.found && (cheapest == UNITS_MAX || past.seconds < out.each[cheapest].past.seconds))
             {
@@ -383,7 +409,8 @@ inline void NoteRound(ThreatStop& stop, WalkKeep keep, std::uint32_t nowMs)
 {
     if (keep == WalkKeep::Renew)
         return;
-    bool const again = (keep == WalkKeep::Closed || keep == WalkKeep::Dry) && ++stop.replans <= THREAT_REPLANS_MAX;
+    std::uint8_t const most = stop.passes ? THREAT_PASS_REPLANS_MAX : THREAT_REPLANS_MAX;
+    bool const again = (keep == WalkKeep::Closed || keep == WalkKeep::Dry) && ++stop.replans <= most;
     if (again)
         return;
     stop.replans = 0;
@@ -391,6 +418,7 @@ inline void NoteRound(ThreatStop& stop, WalkKeep keep, std::uint32_t nowMs)
         return;
     stop.failed = true;
     stop.failedMs = nowMs;
+    stop.straight = stop.passes;
 }
 
 // Where the bot waits. One that stands or goes away: where the wait began (`from`). One that comes on so that its reach

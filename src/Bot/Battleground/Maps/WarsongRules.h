@@ -55,6 +55,21 @@ struct CarrierSpot
     uint32_t SinceMs = 0;
 };
 
+struct Spot
+{
+    Point At;
+    float Z = 0.0f;
+};
+
+// Off the ledge and not yet down: nobody can stand there, a jump was broken off
+inline bool HangsBetween(Spot const& ledge, Spot const& landing, Spot const& at)
+{
+    constexpr float stepped = 1.5f;
+    constexpr float beside = 2.0f;
+    return at.Z < ledge.Z - stepped && at.Z > landing.Z + stepped &&
+           Straight(ledge.At, at.At) + Straight(at.At, landing.At) < Straight(ledge.At, landing.At) + beside;
+}
+
 constexpr float CHASE_YARDS = 40.0f;
 
 // Who is around a carrier on its way
@@ -83,6 +98,29 @@ inline bool Turns(Chase const& chase, bool before)
         return chase.OwnHealth >= leastInFight || chase.OwnHealth >= chase.EnemyHealth;
 
     return chase.HomeYards > nearlyThere && chase.OwnHealth >= least && chase.OwnHealth + behind >= chase.EnemyHealth;
+}
+
+constexpr float COMPANY_YARDS = 25.0f;
+constexpr float BEHIND_YARDS = 90.0f;
+
+// Who could go with the carrier
+struct Company
+{
+    int With = 0;     // mates within COMPANY_YARDS
+    int Behind = 0;   // more of them within BEHIND_YARDS
+    int Hunters = 0;  // enemies who are after the carrier
+    float HomeYards = 0.0f;
+    uint32_t WaitedMs = 0;  // on this trip
+};
+
+// A carrier that runs ahead of its own people meets the next enemies alone. While nobody is after it, it gives them
+// time
+inline bool WaitsForCompany(Company const& company, uint32_t mostMs)
+{
+    constexpr int wanted = 2;
+    constexpr float nearlyThere = 150.0f;
+    return company.With < wanted && company.With + company.Behind >= wanted && !company.Hunters &&
+           company.HomeYards > nearlyThere && company.WaitedMs < mostMs;
 }
 
 // Whether the carrier can bring the flag in now, or our own flag is home by the time the carrier is there

@@ -31,6 +31,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "SidePlan.h"
 #include "SpecTableStrategy.h"
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
@@ -471,7 +472,7 @@ constexpr std::uint32_t RECOVER_SHORT_NET_MS = 20 * 1000;
 
 // AS.30: grouped bots, instances and bots with a player keep what they had; a battleground's and a real player's bot
 // has no recovery (as RecoverFactsOf reads it)
-bool RecoversHere(PlayerbotAI* botAI, Player* bot) { return !bot->InBattleground() && !botAI->HasGameClientMaster(); }
+bool RecoversHere(PlayerbotAI* botAI, Player* bot) { return !SidePlans::InMatch(bot) && !botAI->HasGameClientMaster(); }
 
 // The `decision recover` row (AS15): choice begin or the end's word, reason what began it, value the seconds since
 // its begin; the alternatives health and a mana user's mana in %

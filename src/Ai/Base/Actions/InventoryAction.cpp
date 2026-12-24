@@ -522,11 +522,11 @@ ItemIds InventoryAction::parseOutfitItems(std::string const text)
 {
     ItemIds itemIds;
 
-    uint8 pos = text.find("=") + 1;
+    size_t pos = text.find("=") + 1;
     while (pos < text.size())
     {
-        uint32 endPos = text.find(',', pos);
-        if (endPos == uint32(-1))
+        size_t endPos = text.find(',', pos);
+        if (endPos == std::string::npos)
             endPos = text.size();
 
         std::string const idC = text.substr(pos, endPos - pos);

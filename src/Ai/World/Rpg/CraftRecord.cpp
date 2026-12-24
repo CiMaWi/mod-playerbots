@@ -10,9 +10,11 @@
 
 #include "BankMailState.h"
 #include "InventorySlots.h"
+#include "Item.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "RecipeIndex.h"
+#include "RuneRules.h"
 
 namespace BankMail
 {
@@ -22,7 +24,15 @@ CraftRules::FailedCraft CraftStateOf(Player* bot, uint32 spell, uint32 source, R
     state.spell = spell;
     state.source = source;
     state.freeSlots = WorldTravel::FreeGeneralSlots(bot);
-    if (source)
+    // KD4b: a rune refused for good is tried again with another weapon in hand or at a new level
+    if (RuneRules::IsRune(spell))
+    {
+        state.skill = bot->GetLevel();
+        for (uint8 const slot : {EQUIPMENT_SLOT_MAINHAND, EQUIPMENT_SLOT_OFFHAND})
+            if (Item const* weapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+                state.held.push_back({weapon->GetEntry(), 1});
+    }
+    else if (source)
         state.held.push_back({source, bot->GetItemCount(source, false)});
     else if (recipe)
     {
