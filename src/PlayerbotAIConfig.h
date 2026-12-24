@@ -127,7 +127,6 @@ struct ProfessionConfig;
 struct PvpGearConfig;
 struct PvpTestConfig;
 struct QuestingConfig;
-struct ReactionParams;
 struct SkillConfig;
 struct SkillGrowthParams;
 struct TacticGateParams;
