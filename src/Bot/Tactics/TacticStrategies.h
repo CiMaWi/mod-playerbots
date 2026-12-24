@@ -14,7 +14,7 @@
 // The strategies the tactics put into a bot's combat engine (CF.335): one list for AiFactory, which builds the engines,
 // and for the test constraint row `tactics`, which adds and removes them on a running bot (TestConstraintStates.cpp). A
 // row is wanted when the bot's mask holds one of its tactics or the engine's build context lies in a base scope of one
-// (CF.338: cc and owncc in arenas and battlegrounds); its triggers and multipliers test the tactic's gate at run time.
+// (CF.338: cc and owncc against players); its triggers and multipliers test the tactic's gate at run time.
 // Fake, Natural, Stand, StandRanged, HealReach, Hide, Far14, Far20, NoChase, Far28, Wide, Circle,
 // CircleAll, KeepOff, KeepOffRanged, KeepOffIdle and StepOut have no strategy of their own: their hooks and followers
 // test the gate.
@@ -46,7 +46,11 @@ constexpr std::array<TacticStrategyRow, 4> TACTIC_STRATEGY_ROWS = {{
 // Is the row's strategy in an engine built in this context for a bot with this mask
 constexpr bool TacticRowWanted(TacticStrategyRow const& row, uint32 mask, TacticContext built)
 {
-    return ((mask | TacticsInBaseScope(built)) & row.Tactics) != 0;
+    uint32 base = TacticsInBaseScope(built);
+    // A fight with players outside of a match begins in an engine that stands already
+    if (built == TacticContext::Pve)
+        base |= TacticsInBaseScope(TacticContext::OpenWorldPvp);
+    return ((mask | base) & row.Tactics) != 0;
 }
 
 #endif

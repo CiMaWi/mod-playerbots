@@ -22,10 +22,9 @@
 class PlayerbotAI;
 class Unit;
 
-// The Cc tactic in play (G4b, PLAN 3.15; the policy in ArenaCc.h, per-bot state in CcState.h). Added to the engine of
-// every arena and battleground (its base scope, CF.338) and to the combat engines of a bot whose mask (the test
-// constraint row `tactics`, CF.335) holds the Cc or OwnCc tactic (AiFactory, TacticStrategies.h); each part tests its
-// tactic at run time, so where the tactic is off nothing changes and the hold rows act as before.
+// The Cc tactic in play (G4b, PLAN 3.15; the policy in ArenaCc.h, per-bot state in CcState.h). In every combat engine:
+// it is the rule against players (its base scope, CF.338). Each part tests its tactic at run time, so in a fight
+// against creatures the hold rows act alone.
 
 // The Cc tactic acts for the bot: enabled here (mask and scope) and known at its skill. The muted hold
 // rows (CcOldActionName) then leave players and their pets to it ("cc target") and hold only creatures
@@ -68,7 +67,7 @@ public:
     void InitTriggers(std::vector<TriggerNode*>& triggers) override;
     std::string const getName() override { return "tactic cc"; }
     // OwnCc (G4b-b): the team's breakable-CC'd enemies (and a forced one) stay out of the dps, debuff and AoE targets
-    // in every context (scope All); the list is cached per bot (CcBotState::Excluded), so a call is a time compare
+    // where the tactic is on; the list is cached per bot (CcBotState::Excluded), so a call is a time compare
     bool HasTargetExclusions() const override { return true; }
     void AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType type) override;
 };

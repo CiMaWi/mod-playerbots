@@ -223,12 +223,13 @@ void Engine::Init()
     ++buildCount;
 
     uint32 typeMask = 0;
-    hasTargetExclusions = false;
+    targetExcluders.clear();
     for (std::map<std::string, Strategy*>::iterator i = strategies.begin(); i != strategies.end(); i++)
     {
         Strategy* strategy = i->second;
         typeMask |= strategy->GetType();
-        hasTargetExclusions |= strategy->HasTargetExclusions();
+        if (strategy->HasTargetExclusions())
+            targetExcluders.push_back(strategy);
         strategy->builtFor = state;
         strategy->InitMultipliers(multipliers);
         strategy->InitTriggers(triggers);

@@ -8,14 +8,12 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <vector>
 
 #include "ArenaCc.h"
 #include "ArenaCcSpells.h"
 #include "Battleground.h"
 #include "BotTactics.h"
-#include "BotTacticsInternal.h"
 #include "CcState.h"
 #include "ControlAuras.h"
 #include "FocusBasics.h"
@@ -48,15 +46,11 @@ bool CcDispelCountWorth(Aura const* aura)
            (CcKindLosesControl(kind) || kind == CcKind::Root);
 }
 
-// The DR memory's feed: on the map of an arena or a battleground always (the Cc tactic is the rule there, CF.338),
-// elsewhere once a bot's mask has held the tactic (CF.335)
+// The DR memory's feed: wherever players fight each other (the Cc tactic is the rule there, CF.338), so not in dungeons
 bool CcFeedOn(Unit const* unit)
 {
-    if (tacticsSeen.load(std::memory_order_relaxed) & TacticBit(TacticId::Cc))
-        return true;
-
     Map const* const map = unit->FindMap();
-    return map && map->IsBattlegroundOrArena();
+    return map && !map->IsDungeon();
 }
 
 constexpr float CC_SEEN_YARDS = 100.0f;  // an arena's length: there every bot of the team sees it
@@ -123,8 +117,12 @@ void CcCountHeld(Unit const* unit, Player* caster, Aura const* aura)
 DiminishingGroup CcObservedGroup(Unit* unit, Aura const* aura, Player*& casterPlayer)
 {
     casterPlayer = nullptr;
+    // Most auras of the open world are on creatures
+    if (!unit->GetCharmerOrOwnerPlayerOrPlayerItself())
+        return DIMINISHING_NONE;
+
     DiminishingGroup const group = CcAuraGroup(aura);
-    if (!IsPvpTestCcGroup(static_cast<uint32>(group)) || !unit->GetCharmerOrOwnerPlayerOrPlayerItself())
+    if (!IsPvpTestCcGroup(static_cast<uint32>(group)))
         return DIMINISHING_NONE;
 
     Unit* const caster = aura->GetCaster();
@@ -304,8 +302,8 @@ void CcCountDispelRemoval(Unit* unit, Aura const* aura)
 // G5a opponent memory (Cc.OpponentMemoryEnable): an enemy player's trinket use seen by its immunity aura landing
 // (DT.12: the combat log shows it), whether or not a CC of the team was on it. Every hostile bot on the battleground
 // or arena map with the Cc tactic and DR awareness remembers it (Trinkets, LastTrinketMs: TrinketReadyMs); the same
-// use seen again by the CC it removed counts once (CcOpponentMemory::Trinketed). The open world keeps the removal
-// source only (no walk over a continent's players).
+// use seen again by the CC it removed counts once (CcOpponentMemory::Trinketed). Matches only: the memory
+// counts per match.
 void CcNoteEnemyTrinket(Unit* unit, Aura const* aura)
 {
     if (!unit->IsPlayer() || aura->GetCasterGUID() != unit->GetGUID())
@@ -457,7 +455,8 @@ public:
         uint32 const nowMs = getMSTime();
         CcForEachObserver(unit, caster, [&](Player* /*member*/, CcBotState& state)
                           { state.Memory.Ended(enemy, static_cast<uint8>(group), nowMs, otherLeftMs); });
-        if (control && !byDamage && sPlayerbotAIConfig.TacticCc.CcOpponentMemoryEnable && unit->IsPlayer())
+        if (control && !byDamage && sPlayerbotAIConfig.TacticCc.CcOpponentMemoryEnable && unit->IsPlayer() &&
+            unit->GetMap()->IsBattlegroundOrArena())
             CcNoteOpponentAnswer(unit, caster, aura, mode, nowMs);
     }
 };

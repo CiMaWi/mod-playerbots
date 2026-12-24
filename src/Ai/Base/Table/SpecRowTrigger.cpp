@@ -722,9 +722,7 @@ public:
             return false;
 
         GuidVector const& enemies = attackers->RefGet();
-        bool const excluding = botAI->HasTargetExclusions();
-        if (excluding)
-            exclusions = GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::Aoe);
+        exclusions = GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::Aoe);
         AreaRules::Tally tally;
         for (ObjectGuid const guid : enemies)
         {
@@ -732,7 +730,7 @@ public:
             if (!unit || !unit->IsAlive())
                 continue;
             bool const in = AreaRules::Contains(area, PointOf(unit), unit->GetObjectSize(), unit->GetBoundaryRadius());
-            AreaRules::AddEnemy(tally, in, in && excluding && exclusions.count(guid),
+            AreaRules::AddEnemy(tally, in, in && exclusions.count(guid),
                                 in && CombatTarget::BreakableControl(botAI, unit));
         }
         return AreaRules::Live(shape, tally, count, tally.controlled && AttackersValue::FreeEnemy(botAI));
