@@ -316,6 +316,21 @@ struct QuestObjective
     bool ComesElsewhere() const { return trade || partner; }
 };
 
+// Whether the reward of an earlier quest covers an item objective: it pays all its items, and one of its choices
+inline bool RewardCovers(std::span<std::uint32_t const> items, std::span<std::uint32_t const> itemCounts,
+                         std::span<std::uint32_t const> choices, std::span<std::uint32_t const> choiceCounts,
+                         std::uint32_t item, std::uint32_t asked)
+{
+    std::uint32_t paid = 0;
+    for (std::size_t i = 0; i < items.size(); ++i)
+        paid += items[i] == item ? itemCounts[i] : 0;
+    std::uint32_t chosen = 0;
+    for (std::size_t i = 0; i < choices.size(); ++i)
+        if (choices[i] == item)
+            chosen = std::max(chosen, choiceCounts[i]);
+    return paid + chosen >= asked;
+}
+
 // Whether the objective waits for the slot's item: a use's item, or a part of what it makes
 inline bool NeedsSlot(QuestObjective const& objective, std::int32_t slot)
 {
@@ -546,7 +561,8 @@ inline QuestLeftOut LeaveOutClosed(QuestGather& input, ContentLocks::LockSet con
     {
         auto const inArea =
             std::remove_if(input.pois.begin(), input.pois.end(),
-                           [&locks](PoiInput const& poi) {
+                           [&locks](PoiInput const& poi)
+                           {
                                return !poi.points.empty() && locks.InClosedArea(poi.mapId, poi.points.front().first,
                                                                                 poi.points.front().second);
                            });

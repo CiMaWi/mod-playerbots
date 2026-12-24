@@ -388,6 +388,9 @@ void GroundCallPlaces(QuestGather& input)
 // The points of the quest's objectives where the game refuses the item's spell are no places, unless it refuses all
 void KeepUsablePoints(QuestGather& input, uint32 questId, SpellInfo const& spell)
 {
+    // The answer for such a spell depends on the bot, and CheckLocation reads the player for it
+    if (spell.HasAttribute(SPELL_ATTR4_ONLY_FLYING_AREAS))
+        return;
     for (PoiInput& poi : input.pois)
     {
         if (poi.questId != questId || poi.objectiveIndex < 0)
@@ -449,7 +452,8 @@ void GatherCalls(QuestGather& input)
     for (QuestRelation const& relation : input.relations)
         wanted[Detail::EntryKey(relation.entry, relation.isObject)].push_back(relation);
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
-        wanted.erase(Detail::EntryKey(data.id, false));
+        for (SpawnEntry const& one : EntriesOfSpawn(data.id, data.id2, data.id3))
+            wanted.erase(Detail::EntryKey(one.entry, false));
     std::unordered_set<uint32> objects;  // the gameobjects that stand somewhere
     for (auto const& [guid, data] : sObjectMgr->GetAllGOData())
     {
@@ -576,7 +580,8 @@ void GatherBrings(QuestGather& input, std::function<std::uint8_t(uint32)> const&
         for (auto const& [entry, questId] : *starters)
         {
             Sources sources = OfScene(entry,
-                                      [quest = questId](SmartEvent const& event) {
+                                      [quest = questId](SmartEvent const& event)
+                                      {
                                           return event.type == SMART_EVENT_ACCEPTED_QUEST &&
                                                  (!event.quest.quest || event.quest.quest == quest);
                                       });

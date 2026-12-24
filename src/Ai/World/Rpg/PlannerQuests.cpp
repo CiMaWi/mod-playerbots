@@ -136,6 +136,12 @@ uint16 FlagsOf(Quest const* quest)
     return flags;
 }
 
+// Whether the item that the quest's taking gives covers the demand
+bool StartItemCovers(Quest const& quest, uint32 item, uint32 count)
+{
+    return item == quest.GetSrcItemId() && std::max<uint32>(quest.GetSrcItemCount(), 1) >= count;
+}
+
 QuestRecord RecordOf(Quest const* quest)
 {
     QuestRecord record;
@@ -227,13 +233,13 @@ QuestRecord RecordOf(Quest const* quest)
             // WT36a, and what the taking of the served quest gave
             record.objectives.back().given =
                 GivenWithQuest(*quest, quest->RequiredItemId[i], quest->RequiredItemCount[i]) ||
-                (served && served->GetSrcItemId() == quest->RequiredItemId[i]);
+                (served && StartItemCovers(*served, quest->RequiredItemId[i], quest->RequiredItemCount[i]));
         }
     return record;
 }
 
 // A talker that walks a long way (q9978's on the road) is met along it: places at even distances of its path
-void AlongPath(QuestGather& input, ObjectGuid::LowType guid, CreatureData const& data)
+void AlongPath(QuestGather& input, ObjectGuid::LowType guid, CreatureData const& data, uint32 entry)
 {
     constexpr float APART_YARDS = 150.0f;
     WaypointPath const* const path = PathOf(guid, data);
@@ -245,7 +251,7 @@ void AlongPath(QuestGather& input, ObjectGuid::LowType guid, CreatureData const&
                         { return std::hypot(node.X - at.first, node.Y - at.second) >= APART_YARDS; }))
         {
             taken.emplace_back(node.X, node.Y);
-            input.targets.push_back({data.id, false, data.mapid, node.X, node.Y, node.Z});
+            input.targets.push_back({entry, false, data.mapid, node.X, node.Y, node.Z});
         }
 }
 
@@ -651,13 +657,14 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
     std::unordered_set<uint32> const creatureEvents = AbsentEventCreatureSpawns();
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
         if (!creatureEvents.count(guid))
-        {
-            spawn(false, guid, data.id, data.mapid, data.posX, data.posY, data.posZ, data.phaseMask);
-            if (talkers.count(data.id))
-                AlongPath(input, guid, data);
-            if (std::optional<FieldSpawn> const field = FieldCreature(guid, data))
-                fields.push_back(*field);
-        }
+            for (SpawnEntry const& one : EntriesOfSpawn(data.id, data.id2, data.id3))
+            {
+                spawn(false, guid, one.entry, data.mapid, data.posX, data.posY, data.posZ, data.phaseMask);
+                if (talkers.count(one.entry))
+                    AlongPath(input, guid, data, one.entry);
+                if (std::optional<FieldSpawn> const field = FieldCreature(guid, data, one))
+                    fields.push_back(*field);
+            }
     std::unordered_set<uint32> const objectEvents = AbsentEventObjectSpawns();
     for (auto const& [guid, data] : sObjectMgr->GetAllGOData())
         if (!objectEvents.count(guid))
@@ -741,14 +748,12 @@ std::vector<std::uint32_t> TaughtByReward(Quest const& quest)
 
 bool GivenWithQuest(Quest const& quest, std::uint32_t item, std::uint32_t count)
 {
-    if (item == quest.GetSrcItemId() && std::max<uint32>(quest.GetSrcItemCount(), 1) >= count)
+    if (StartItemCovers(quest, item, count))
         return true;
     for (int32 const prev : quest.prevQuests)
         if (Quest const* before = prev > 0 ? sObjectMgr->GetQuestTemplate(static_cast<uint32>(prev)) : nullptr)
-            if (std::find(std::begin(before->RewardItemId), std::end(before->RewardItemId), item) !=
-                    std::end(before->RewardItemId) ||
-                std::find(std::begin(before->RewardChoiceItemId), std::end(before->RewardChoiceItemId), item) !=
-                    std::end(before->RewardChoiceItemId))
+            if (RewardCovers(before->RewardItemId, before->RewardItemIdCount, before->RewardChoiceItemId,
+                             before->RewardChoiceItemCount, item, count))
                 return true;
     return false;
 }

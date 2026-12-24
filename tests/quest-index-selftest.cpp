@@ -10,6 +10,7 @@
 // median, merge, the column text, the book's event rules and its use from several threads.
 // Build (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg tests/quest-index-selftest.cpp
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -1115,6 +1116,23 @@ void Gates()
     Check(idx.calls.size() == 1 && idx.calls.front().item == 9001, "the calls reach the index");
 }
 
+// q321 pays 1 of the 5 ingots that q324 asks for
+void RewardCounts()
+{
+    std::array<std::uint32_t, 4> const items{2702, 40, 2702, 0};
+    std::array<std::uint32_t, 4> const itemCounts{1, 3, 1, 0};
+    std::array<std::uint32_t, 6> const choices{50, 51, 40, 0, 0, 0};
+    std::array<std::uint32_t, 6> const choiceCounts{5, 1, 2, 0, 0, 0};
+    auto const covers = [&](std::uint32_t item, std::uint32_t asked)
+    { return RewardCovers(items, itemCounts, choices, choiceCounts, item, asked); };
+    Check(!covers(2702, 5), "a reward smaller than the demand does not cover it");
+    Check(covers(2702, 2) && !covers(2702, 3), "the same item in two of the rewards is paid twice");
+    Check(covers(40, 3), "a reward of the asked count covers it");
+    Check(covers(50, 5) && !covers(51, 2), "a choice covers the demand only with its count");
+    Check(covers(40, 5) && !covers(40, 6), "the choice comes beside the rewards");
+    Check(!covers(60, 1), "an item that the quest does not pay is not covered");
+}
+
 int main()
 {
     QuestGather const input = Synthetic();
@@ -1128,6 +1146,7 @@ int main()
     Objectives(idx);
     Gates();
     SourcePlaces();
+    RewardCounts();
     Hubs(idx);
     Guards(idx);
     Determinism(idx, input);

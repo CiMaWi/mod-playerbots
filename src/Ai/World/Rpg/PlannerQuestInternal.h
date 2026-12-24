@@ -144,8 +144,8 @@ void GatherQuestItems(QuestGather& input, std::function<std::uint8_t(uint32)> co
 void LogCapabilityCensus(QuestIndex const& quests);
 
 // WQ13, PlannerFields.cpp: a continent's creature or object spawn for the node targets (world thread, in the gather);
-// none off the continents or without a template
-std::optional<FieldSpawn> FieldCreature(ObjectGuid::LowType guid, CreatureData const& data);
+// none off the continents or without a template. `one`: which of the spawn's creatures
+std::optional<FieldSpawn> FieldCreature(ObjectGuid::LowType guid, CreatureData const& data, SpawnEntry const& one);
 std::optional<FieldSpawn> FieldObject(ObjectGuid::LowType guid, GameObjectData const& data);
 // Posts the node targets' build of the gathered spawns (BuildNodeTargets) to the planner pool
 void PostNodeTargetsBuild(std::shared_ptr<std::vector<FieldSpawn>> spawns);
