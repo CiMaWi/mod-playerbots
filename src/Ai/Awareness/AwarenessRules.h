@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -2714,6 +2715,12 @@ enum class FlightMutant : std::uint8_t
     // AU5c's wrong rules of the call asked as if the bot were seen (AnswersAsSeen)
     HiddenAsEngine,  // AU5b's rule: the hidden bot asked with the engine's sight, so its helpers are not counted
     SightIgnored,    // the sight clause dropped whole, so a bot the callee could never see (another phase) counts
+    // awareness-supervised AV6a's wrong rules of a run past
+    PassHomeKept,       // the chaser's home stays the filter
+    PassNothingBehind,  // no filter row at all
+    PassPointsReached,  // a point is passed only within FLIGHT_TRAIL_YARDS of it
+    PassLivesOnly,      // it begins when the bot lives, whatever health is left
+    PassOpensStretch,   // one that shook the creature off counts as a lost fight
 };
 inline FlightMutant flightMutant = FlightMutant::None;
 #endif
@@ -3215,6 +3222,32 @@ inline FlightForecast ForecastFlight(FlightChasers const& chasers, FlightSelf co
     return forecast;
 }
 
+// The forecast of a run past `creature` (awareness-supervised INTERFACE.md §4), at the moment it notices the bot: a
+// pull (AS.41) that runs from its place to the way's nearest pass, `passYards` off. `creature` as a chaser is read,
+// with its run pace; `self` moves as it does now
+inline FlightForecast ForecastPass(FlightChaser creature, float passYards, FlightSelf const& self,
+                                   FlightTools const& tools, std::uint32_t nowMs)
+{
+    creature.fightsBot = true;
+    creature.lastStrikeMs = nowMs;
+    creature.catchMs = FlightCatchMs(passYards, creature.reachYards, creature.pace, creature.casts);
+    creature.casts = false;
+    creature.pace = 0.0f;
+    FlightChasers pulls;
+    pulls.units[pulls.count++] = creature;
+    return ForecastFlight(FlightChasers{}, self, tools, nowMs, &pulls);
+}
+
+// Whether a run past may begin (AV.42): it leaves the health a take keeps. At the notice only `lives` is asked
+inline bool PassBegins(FlightForecast const& forecast, bool careful)
+{
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::PassLivesOnly)
+        return forecast.lives;
+#endif
+    return forecast.lives && forecast.healthEnd >= (careful ? CARE_RESERVE : RESERVE);
+}
+
 // The forecast's cost per second (AS11b moved it here from the leave judgement's fixed price, AS.27): thousandths of
 // the maximum health lost per chaser-second to a normal creature of the bot's level while it flees, by class id.
 // Measured from the nights' real flights (AU.14, AU6a: 86,303 flights of two sessions, a death counted as all the
@@ -3507,13 +3540,89 @@ inline std::uint8_t FlightTrailStep(Trail const& taken, std::uint8_t step, float
     return step;
 }
 
+// A run past (awareness-supervised INTERFACE.md §4, AV.43) names a point of the route each this many yards
+constexpr float PASS_STEP_YARDS = 12.0f;
+constexpr float PASS_BEHIND_YARDS = 30.0f;  // and flees from a place this far behind the bot
+
+// The route from `route`'s first place, the bot's, as the trail of a run past: its step 0 is the next point. The last
+// point is the route's end when that comes first
+template <class Place>
+Trail TrailAhead(std::uint32_t mapId, std::span<Place const> route, std::uint32_t takeMs)
+{
+    std::array<TrailPoint, TRAIL_POINTS> ahead{};
+    std::size_t count = 0;
+    float next = PASS_STEP_YARDS;
+    for (std::size_t i = 1; i < route.size() && count < ahead.size(); ++i)
+    {
+        Place const& a = route[i - 1];
+        Place const& b = route[i];
+        float const length = PlanarDistance(a.x, a.y, b.x, b.y);
+        for (; next <= length && count < ahead.size(); next += PASS_STEP_YARDS)
+        {
+            float const share = next / length;
+            ahead[count++] = TrailPoint{a.x + (b.x - a.x) * share, a.y + (b.y - a.y) * share, takeMs};
+        }
+        next -= length;
+        if (i + 1 == route.size() && count < ahead.size() && next < PASS_STEP_YARDS)
+            ahead[count++] = TrailPoint{b.x, b.y, takeMs};
+    }
+    Trail trail;
+    trail.mapId = mapId;
+    trail.count = static_cast<std::uint8_t>(count);
+    trail.next = static_cast<std::uint8_t>(count % TRAIL_POINTS);
+    for (std::size_t i = 0; i < count; ++i)
+        trail.points[count - 1 - i] = ahead[i];
+    return trail;
+}
+
+// The step of TrailAhead's points once the bot is at (x, y), from where the run past began (fromX, fromY): past every
+// point that its nearest place on that way has reached, however far aside the bot is
+inline std::uint8_t PassTrailStep(Trail const& ahead, std::uint8_t step, float fromX, float fromY, float x, float y)
+{
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::PassPointsReached)
+        return FlightTrailStep(ahead, step, x, y);
+#endif
+    float ax = step ? TrailBack(ahead, static_cast<std::uint8_t>(step - 1)).x : fromX;
+    float ay = step ? TrailBack(ahead, static_cast<std::uint8_t>(step - 1)).y : fromY;
+    float least = std::numeric_limits<float>::infinity();
+    std::uint8_t passed = step;
+    for (std::uint8_t i = step; i < ahead.count; ++i)
+    {
+        TrailPoint const& b = TrailBack(ahead, i);
+        float const dx = b.x - ax;
+        float const dy = b.y - ay;
+        float const length2 = dx * dx + dy * dy;
+        float const share = length2 > 0.0f ? std::clamp(((x - ax) * dx + (y - ay) * dy) / length2, 0.0f, 1.0f) : 1.0f;
+        float const off = PlanarDistance(ax + dx * share, ay + dy * share, x, y);
+        if (off < least)
+        {
+            least = off;
+            passed = static_cast<std::uint8_t>(share < 1.0f ? i : i + 1);
+        }
+        ax = b.x;
+        ay = b.y;
+    }
+    return passed;
+}
+
 // The flight's entries (AS.26, AS.40): the home of each chaser that fights the bot as the filter (AwayFrom: the bot
 // flees; no range, so no distance meets it), farther than each one's strike reach, then within FLIGHT_TRAIL_YARDS of
 // the trail's point `step` when there is one kept on `mapId` at most TRAIL_AGE_MS before the take. A creature that
-// fights someone else gets none
+// fights someone else gets none. passes: the bot's place in a run past, whose trail is TrailAhead's: while a point is
+// left the filter is one place behind the bot, straight opposite that point, for the home lies ahead (AV.43)
 inline void FlightEntriesOf(FlightEntries& out, FlightChasers const& chasers, Trail const& taken, std::uint8_t step,
-                            std::uint32_t mapId, std::uint32_t takeMs, std::uint32_t endsAtMs)
+                            std::uint32_t mapId, std::uint32_t takeMs, std::uint32_t endsAtMs,
+                            Spot const* passes = nullptr)
 {
+    bool const named = step < taken.count && taken.mapId == mapId && takeMs - TrailBack(taken, step).ms <= TRAIL_AGE_MS;
+    TrailPoint const point = named ? TrailBack(taken, step) : TrailPoint{};
+    float const pointYards = named && passes ? PlanarDistance(point.x, point.y, passes->x, passes->y) : 0.0f;
+    bool const behind = pointYards > 0.0f;
+    bool homes = !behind;
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    homes = homes || flightMutant == FlightMutant::PassHomeKept;
+#endif
     FlightKind homeKind = FlightKind::AwayFrom;
     float homeRange = 0.0f;
 #ifdef AWARENESS_FLIGHT_MUTANTS
@@ -3524,11 +3633,26 @@ inline void FlightEntriesOf(FlightEntries& out, FlightChasers const& chasers, Tr
     }
 #endif
     out.count = 0;
+    if (!homes)
+#ifdef AWARENESS_FLIGHT_MUTANTS
+        if (flightMutant != FlightMutant::PassNothingBehind)
+#endif
+        {
+            float const share = PASS_BEHIND_YARDS / pointYards;
+            out.entries[out.count++] = FlightEntry{FlightAnchor::Point,
+                                                   0,
+                                                   passes->x - (point.x - passes->x) * share,
+                                                   passes->y - (point.y - passes->y) * share,
+                                                   FlightKind::AwayFrom,
+                                                   0.0f,
+                                                   FlightRank::Home,
+                                                   endsAtMs};
+        }
     std::size_t const count = std::min<std::size_t>(chasers.count, FIGHT_UNITS_MAX);
     for (std::size_t i = 0; i < count; ++i)
     {
         FlightChaser const& chaser = chasers.units[i];
-        if (chaser.fightsBot)
+        if (homes && chaser.fightsBot)
             out.entries[out.count++] = FlightEntry{
                 FlightAnchor::Point, 0, chaser.homeX, chaser.homeY, homeKind, homeRange, FlightRank::Home, endsAtMs};
     }
@@ -3540,10 +3664,7 @@ inline void FlightEntriesOf(FlightEntries& out, FlightChasers const& chasers, Tr
                 FlightEntry{FlightAnchor::Unit, chaser.guid,       0.0f,    0.0f, FlightKind::FartherThan,
                             chaser.reachYards,  FlightRank::Reach, endsAtMs};
     }
-    if (step >= taken.count || taken.mapId != mapId)
-        return;
-    TrailPoint const& point = TrailBack(taken, step);
-    if (takeMs - point.ms > TRAIL_AGE_MS)
+    if (!named)
         return;
     out.entries[out.count++] = FlightEntry{
         FlightAnchor::Point, 0, point.x, point.y, FlightKind::Within, FLIGHT_TRAIL_YARDS, FlightRank::Trail, endsAtMs};
@@ -5224,15 +5345,24 @@ struct FlightSeen
     StretchAt end;
     FlightOutcome outcome = FlightOutcome::Reset;
     bool noGround = false;
+    bool passing = false;  // a run past (awareness-supervised INTERFACE.md §4)
 };
 
 // AS13 (AS.29): a flight's end. A take outside the stretch begins a new one's count (its danger forgotten); a take
 // inside raises `fled_twice` once (RaisesDanger), kept at the bot's place at the end. Every end the bot survives
 // (reset, ground, bound) where the layer found ground opens the stretch at the take's place from now; a death opens
 // none. A turned flight (AS29b, AS.46) is no failed flight: it opens none, and the danger its take raised stays as
-// built. Returns the danger raised now, else none
+// built. A run past that shook its creature off did what the bot meant to do (AV.43): it changes nothing. Returns the
+// danger raised now, else none
 inline DangerCause AfterFlight(FlightStretch& stretch, FlightSeen const& flight)
 {
+    bool shaken = flight.passing && flight.outcome == FlightOutcome::Reset;
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::PassOpensStretch)
+        shaken = false;
+#endif
+    if (shaken)
+        return DangerCause::None;
     bool const inStretch = InFlightStretch(stretch, flight.take);
     if (!inStretch)
         stretch.danger = DangerCause::None;

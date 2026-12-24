@@ -15896,6 +15896,125 @@ TargetAnswer As29bTurn(Picture const& picture, std::uint64_t aim, std::uint8_t f
     return JudgeTurn(picture, slot, CallOf(picture, slot), fighting, careful, unfightable);
 }
 
+// awareness-supervised AV6a: a run past (its INTERFACE.md §4). The wrong rules are switched on in TestAv6aMutants; the
+// walk of its rows by the layer is walk-choice-selftest's C9
+FlightChaser PassedAt(float yards, double costPerSecond, float pace = 8.0f)
+{
+    FlightChaser creature = FlightChaserAt(7, yards, 0.0f, 11, 0, costPerSecond);
+    creature.homeX = yards;
+    creature.pace = pace;
+    return creature;
+}
+
+bool PassReserveCase()
+{
+    // 13 yd to run at 8 yd/s, 1 s; the timer 11 s: 10 s at 5 % each
+    FlightTools const none;
+    auto const end = [&none](double health, double cost)
+    { return ForecastPass(PassedAt(20.0f, cost), 13.0f, FlightSelfOf(health), none, 5000); };
+    FlightForecast const half = end(1.0, 0.05);
+    return std::abs(half.healthEnd - 0.5) < 1e-6 && half.pulled == 1 && PassBegins(half, false) &&
+           PassBegins(half, true) && PassBegins(end(0.84, 0.05), false) && !PassBegins(end(0.84, 0.05), true) &&
+           end(0.8, 0.05).lives && !PassBegins(end(0.8, 0.05), false) && !end(0.4, 0.05).lives &&
+           !PassBegins(end(0.4, 0.05), false);
+}
+
+bool PassEndCase()
+{
+    StretchAt const take{100000, 0, 0.0f, 0.0f};
+    StretchAt const over{112000, 0, 80.0f, 0.0f};
+    auto const seen = [&](FlightOutcome outcome, bool passing)
+    { return FlightSeen{take, over, outcome, false, passing}; };
+    FlightStretch fresh;
+    bool ok = AfterFlight(fresh, seen(FlightOutcome::Reset, true)) == DangerCause::None && !fresh.open;
+    // After a lost flight: its stretch stays, and nothing is raised in it
+    FlightStretch lost;
+    AfterFlight(lost, FlightSeen{{50000, 0, 0.0f, 0.0f}, {60000, 0, 0.0f, 0.0f}, FlightOutcome::Reset, false});
+    ok = ok && lost.open && AfterFlight(lost, seen(FlightOutcome::Reset, true)) == DangerCause::None &&
+         lost.startMs == 60000 && lost.danger == DangerCause::None;
+    // One that ends badly, and a lost one, count as built
+    FlightStretch bad = lost;
+    ok = ok && AfterFlight(bad, seen(FlightOutcome::Ground, true)) == DangerCause::FledTwice && bad.startMs == 112000;
+    FlightStretch twice = lost;
+    return ok && AfterFlight(twice, seen(FlightOutcome::Reset, false)) == DangerCause::FledTwice;
+}
+
+void TestAv6aNamed()
+{
+    Check(PassReserveCase(), "run past: begins when the forecast leaves a third of the health, half when careful (P2)");
+    Check(PassEndCase(),
+          "run past: a reset opens no stretch, raises nothing and leaves an open one; other ends as built");
+    FlightTools const none;
+    FlightSelf const well = FlightSelfOf(1.0);
+    FlightChaser caster = PassedAt(20.0f, 0.05);
+    caster.casts = true;
+    Check(std::abs(ForecastPass(caster, 13.0f, well, none, 5000).healthEnd - 0.45) < 1e-6 &&
+              ForecastPass(PassedAt(20.0f, 0.05, 0.0f), 13.0f, well, none, 5000).healthEnd == 1.0,
+          "run past: a caster costs from the notice, a creature that cannot move nothing");
+    // 30 yd from its home at 2 yd/s take 15 s, on a mount the timer alone counts
+    Check(ForecastPass(PassedAt(20.0f, 0.05), 13.0f, FlightSelfOf(1.0, 2.0f), none, 5000).healthEnd <
+              ForecastPass(PassedAt(20.0f, 0.05), 13.0f, FlightSelfOf(1.0, 14.0f), none, 5000).healthEnd - 0.1,
+          "run past: priced at the speed the bot moves with");
+
+    // The trail: a point each 12 yd round a corner, eight at most, the route's end when it comes first
+    std::array<Spot, 3> const route{Spot{0.0f, 0.0f}, Spot{30.0f, 0.0f}, Spot{30.0f, 100.0f}};
+    Trail const trail = TrailAhead(3, std::span<Spot const>(route), 5000);
+    auto const is = [](TrailPoint const& point, float x, float y)
+    { return std::hypot(point.x - x, point.y - y) < 0.01f && point.ms == 5000; };
+    Check(trail.count == 8 && is(TrailBack(trail, 0), 12.0f, 0.0f) && is(TrailBack(trail, 1), 24.0f, 0.0f) &&
+              is(TrailBack(trail, 2), 30.0f, 6.0f) && is(TrailBack(trail, 7), 30.0f, 66.0f),
+          "run past: the trail names the way ahead each 12 yd");
+    std::array<Spot, 2> const near{Spot{0.0f, 0.0f}, Spot{0.0f, 30.0f}};
+    Trail const brief = TrailAhead(3, std::span<Spot const>(near), 5000);
+    Check(brief.count == 3 && is(TrailBack(brief, 2), 0.0f, 30.0f) &&
+              TrailAhead(3, std::span<Spot const>(near.data(), 1), 5000).count == 0,
+          "run past: the trail ends at the route's end");
+    auto const step = [&trail](std::uint8_t from, float x, float y)
+    { return int{PassTrailStep(trail, from, 0.0f, 0.0f, x, y)}; };
+    Check(step(0, 0.0f, 0.0f) == 0 && step(0, 11.0f, 8.0f) == 0 && step(0, 13.0f, 9.0f) == 1 &&
+              step(1, 5.0f, 0.0f) == 1 && step(0, 38.0f, 20.0f) == 4 && step(4, 30.0f, 65.0f) == 7 &&
+              step(4, 33.0f, 70.0f) == 8,
+          "run past: a point is passed by the place along the way, however far aside, and never again ahead");
+
+    // Its rows: one place behind the bot, the reach, the next point; after the last the homes
+    FlightChasers chasers =
+        FlightChasersOf({FlightChaserAt(1, 5.0f, 0.0f, 11, 0, 0.01), FlightChaserAt(2, 9.0f, 0.0f, 11, 0, 0.01)});
+    chasers.units[0].homeX = chasers.units[1].homeX = 20.0f;
+    FlightEntries out;
+    Spot const bot{12.0f, 5.0f};
+    FlightEntriesOf(out, chasers, trail, 1, 3, 5000, 0, &bot);
+    Spot const away{bot.x - out.entries[0].x, bot.y - out.entries[0].y};
+    Check(out.count == 4 && FlightRanksHold(out) && out.entries[0].kind == FlightKind::AwayFrom &&
+              std::abs(std::hypot(away.x, away.y) - PASS_BEHIND_YARDS) < 0.01f &&
+              std::abs(away.x * -5.0f - away.y * 12.0f) < 0.05f && away.x > 0.0f && out.entries[3].x == 24.0f,
+          "run past: flees from one place 30 yd behind, opposite the next point, not from the homes");
+    FlightEntriesOf(out, chasers, trail, 8, 3, 5000, 0, &bot);
+    Check(out.count == 4 && out.entries[0].x == 20.0f && out.entries[1].kind == FlightKind::AwayFrom,
+          "run past: an ordinary flight after the last point");
+
+    // P3, P4: one flight for one notice; the turn takes the lone creature away from those that would join it
+    Picture const lone =
+        Worthy({As29bFoe(101, 0, 3.0f, 0.0f, 10.0f, true), As29bFoe(102, 0, -40.0f, 0.0f, 10.0f, false)}, 2.0);
+    Picture const group =
+        Worthy({As29bFoe(101, 0, 3.0f, 0.0f, 10.0f, true), As29bFoe(102, 0, -6.0f, 0.0f, 10.0f, false)}, 2.0);
+    FlightNow turns;
+    turns.fighting = 1;
+    turns.boundMs = 30000;
+    turns.turns = As29bTurn(lone, 101, 1).take;
+    Check(FlightNext(turns) == FlightOutcome::Turned && !As29bTurn(group, 101, 1).take &&
+              !MayTakeFlight(true, false, false),
+          "run past: once past it fights the creature it can take, not beside its group, and flees no second time");
+}
+
+void TestAv6aMutants()
+{
+    flightMutant = FlightMutant::PassLivesOnly;
+    Check(!PassReserveCase(), "mutant: a run past that asks only whether the bot lives fails its case");
+    flightMutant = FlightMutant::PassOpensStretch;
+    Check(!PassEndCase(), "mutant: a run past counted as a lost flight fails its case");
+    flightMutant = FlightMutant::None;
+}
+
 void TestAs29bNamed()
 {
     Picture const one = Worthy({As29bFoe(101, 0, 3.0f, 0.0f, 10.0f, true)}, 2.0);
@@ -17644,6 +17763,8 @@ int main(int argc, char** argv)
     TestAs13OrderGenerated();
     TestAs13OrderMutants();
     TestAs29bNamed();
+    TestAv6aNamed();
+    TestAv6aMutants();
     TestAs29bGenerated();
     TestAs29bMutants();
     TestAs65();

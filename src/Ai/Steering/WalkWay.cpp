@@ -112,7 +112,11 @@ struct WayAsks
             .reached;
     }
 
-    std::uint64_t RunPast() const { return 0; }  // AV6a
+    // AV6b
+    WalkChoiceRules::NoPast RunPast(std::uint64_t, WayRoundRules::Way const&) const
+    {
+        return WalkChoiceRules::NoPast::Off;
+    }
 };
 }  // namespace
 
