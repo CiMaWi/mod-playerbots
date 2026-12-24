@@ -591,6 +591,13 @@ void Pairs()
         s.worn[12].ccBreak = true;
         Check(!Moved(PlanSwap(s, SWAP_MARGIN), 12, 12) && !Moved(PlanSwap(s, SWAP_MARGIN), 13, 12),
               "one worn already is enough: the stats decide");
+        SwapState t;
+        t.worn[12] = Plain(5, 0, 0);
+        t.worn[12].ccBreak = true;
+        t.worn[13] = Plain(6, 0, 80);
+        t.pvp[13] = Plain(7, 0, 90);
+        SwapPlan const kept = PlanSwap(t, SWAP_MARGIN);
+        Check(kept.moves.size() == 1 && Moved(kept, 13, 13), "a PvP trinket never takes off the only one of the kind");
     }
 }
 
@@ -884,8 +891,9 @@ std::string CheckEntered(Model const& home, Model const& now, SwapPlan const& pl
             return "two of one unique entry on a pair";
     }
     auto const frees = [](SwapItem const& item) { return item.guid && item.ccBreak && item.usable; };
-    if ((frees(home.pvp[12]) || frees(home.pvp[13])) && !frees(now.worn[12]) && !frees(now.worn[13]))
-        return "the trinket that frees from control stayed in the store";
+    if ((frees(home.pvp[12]) || frees(home.pvp[13]) || frees(home.worn[12]) || frees(home.worn[13])) &&
+        !frees(now.worn[12]) && !frees(now.worn[13]))
+        return "no trinket that frees from control is worn, though the bot has one";
     if (weaponMove)
     {
         float const sumNow = ScoreIf(now.worn[15]) + ScoreIf(now.worn[16]);

@@ -117,7 +117,7 @@ inline void AddMove(SwapPlan& plan, uint8_t wear, uint8_t from, SwapItem const& 
 // Rings and trinkets: the PvP items (0-2, keyed a/b) are assigned to the pair's two wear slots; the assignment with
 // the most slots that pass wins, then the higher sum of the resulting scores, then the straight one. Whatever the
 // scores, the PvP set's trinket that frees from control goes on: over the weaker of the two that would be worn when
-// neither is one
+// neither is one. A worn one gives way only to its own kind
 inline void PlanPair(SwapState const& state, uint8_t a, uint8_t b, float margin, SwapPlan& plan)
 {
     bool const hasA = state.pvp[a].guid != 0;
@@ -138,6 +138,7 @@ inline void PlanPair(SwapState const& state, uint8_t a, uint8_t b, float margin,
     }
 
     std::array<uint8_t, 2> const wear = {a, b};
+    auto const frees = [](SwapItem const& item) { return item.guid && item.ccBreak; };
     int bestPasses = -1;
     float bestSum = 0.0f;
     std::array<uint8_t, 2> best = {SWAP_NONE, SWAP_NONE};
@@ -150,7 +151,8 @@ inline void PlanPair(SwapState const& state, uint8_t a, uint8_t b, float margin,
         {
             SwapItem const& worn = state.worn[wear[i]];
             result[i] = worn;
-            if (candidate[i] != SWAP_NONE && SwapGoesOn(state.pvp[candidate[i]], worn, margin))
+            bool const keeps = candidate[i] != SWAP_NONE && frees(worn) && !frees(state.pvp[candidate[i]]);
+            if (candidate[i] != SWAP_NONE && !keeps && SwapGoesOn(state.pvp[candidate[i]], worn, margin))
             {
                 on[i] = true;
                 result[i] = state.pvp[candidate[i]];
@@ -173,7 +175,6 @@ inline void PlanPair(SwapState const& state, uint8_t a, uint8_t b, float margin,
 
     auto const inSlot = [&](int i) -> SwapItem const&
     { return best[i] != SWAP_NONE ? state.pvp[best[i]] : state.worn[wear[i]]; };
-    auto const frees = [](SwapItem const& item) { return item.guid && item.ccBreak; };
     if (!frees(inSlot(0)) && !frees(inSlot(1)))
     {
         uint8_t breaker = SWAP_NONE;

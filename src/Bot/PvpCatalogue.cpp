@@ -247,7 +247,7 @@ void PvpCatalogue::Load()
     bool peopled = false;
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
     {
-        standing.insert(data.id);
+        standing.insert({data.id, data.id2, data.id3});  // a spawn can have variants
         if (!peopled)
             if (MapEntry const* map = sMapStore.LookupEntry(data.mapid))
                 peopled = map->IsContinent();
