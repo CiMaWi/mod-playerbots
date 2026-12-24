@@ -636,6 +636,8 @@ public:
         materials.level = _bot.level;
         materials.side = _bot.side;
         materials.auctionCopper = _world.market.BuyCopperOf();
+        if (materials.auctionCopper)
+            materials.askedInVain = [this](std::uint32_t item) { return _world.market.OpenAsks(item) > 0; };
         materials.greenCopper = _world.market.GreenCopperOf();
         materials.gatherRates = _world.gatherRates;
         if (_world.parts != PartsWay::Rank)
@@ -1706,7 +1708,7 @@ public:
             {
                 if ((wantedOnly && !material.wanted) || (only && !only->count(item)))
                     continue;
-                Materials::Cost const unit = pricer.UnitCost(item);
+                Materials::Cost const unit = HeldCost(pricer, item);
                 material.copperEach = CopperOf(unit.value);
                 material.paidCopperEach = static_cast<std::uint32_t>(
                     std::min(std::ceil(std::max(unit.copperPaid, 0.0)), static_cast<double>(UINT32_MAX)));
@@ -1897,6 +1899,21 @@ public:
             return 0;
         return static_cast<std::uint32_t>(
             std::min(std::ceil(value / static_cast<double>(_rates.exchange)), static_cast<double>(UINT32_MAX)));
+    }
+
+    // A unit's cost; one that has no source because its recipe is still to learn (ED5e) keeps the auction's price, so
+    // units the bot holds are never worth nothing
+    [[nodiscard]] Materials::Cost HeldCost(Materials::Pricer const& pricer, std::uint32_t item) const
+    {
+        Materials::Cost unit = pricer.UnitCost(item);
+        std::uint32_t const price = unit.Blocked() ? _world.market.Typical(item).unitPrice : 0;
+        if (!price)
+            return unit;
+        unit = {Materials::Kind::Auction, Materials::Cause::None};
+        unit.copperPaid = price;
+        unit.value = unit.copperPaid * _rates.factor;
+        unit.via = item;
+        return unit;
     }
 
     // Nets a quantity of an item against what is left in the bags, and expands the rest through a recipe or through
@@ -2253,7 +2270,8 @@ public:
                 for (Recipes::ItemCount const& reagent : recipe.reagents)
                 {
                     bool const lacks = have(reagent.item) < reagent.count;
-                    Materials::Cost const unit = (lacks ? lacking : *ownPricer).UnitCost(reagent.item);
+                    Materials::Cost const unit =
+                        lacks ? lacking.UnitCost(reagent.item) : HeldCost(*ownPricer, reagent.item);
                     if (!unit.Blocked())
                         cost.value += unit.value * reagent.count;
                     else if (lacks)
