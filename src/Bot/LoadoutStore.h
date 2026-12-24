@@ -68,6 +68,10 @@ std::string Unmark(Player* bot, uint8 slot, Batch* batch = nullptr);
 // store row, then its item_instance row. "" when added (the store owns the Item), else the refusal (the caller's)
 std::string Add(Player* bot, uint8 set, uint8 key, Item* item, Batch* batch = nullptr);
 
+// The item stored under the set's key (sets 0-2) saved after a change of its enchants or gems, which put it into its
+// owner's update queue: taken from it, its item_instance row written. False when none is stored there
+bool SaveItem(Player* bot, uint8 set, uint8 key, Batch* batch = nullptr);
+
 // Loadouts WLO7, test-only (the ladder's grant on a test server, fixture pvpset): the item stored under a set-1 key
 // destroyed: its item row's delete, then its store row's (LoadoutGrantRules::DiscardWrites). "" when discarded, else
 // the refusal (LoadoutGrantRules::DiscardStepOf: never while the PvP set is worn, never another set)

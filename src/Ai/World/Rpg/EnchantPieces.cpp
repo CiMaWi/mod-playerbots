@@ -56,14 +56,13 @@ EnchantEffect EnchantEffectOf(SpellInfo const* info)
     return {};
 }
 
-// pick(tank, weapon, usable, wears) over the death knight's weapon in the slot (RuneRules); 0 without one
+// pick(tank, weapon, usable, wears) over the death knight's weapon for the slot (RuneRules); 0 without one
 template <typename Pick>
-uint32 RuneFor(Player* bot, uint8 slot, Pick const& pick)
+uint32 RuneFor(Player* bot, Item const* item, uint8 slot, Pick const& pick)
 {
     if (!bot || bot->getClass() != CLASS_DEATH_KNIGHT ||
         (slot != EQUIPMENT_SLOT_MAINHAND && slot != EQUIPMENT_SLOT_OFFHAND))
         return 0;
-    Item const* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
     ItemTemplate const* proto = item ? item->GetTemplate() : nullptr;
     if (!proto || proto->Class != ITEM_CLASS_WEAPON)
         return 0;
@@ -85,8 +84,13 @@ uint32 RuneFor(Player* bot, uint8 slot, Pick const& pick)
 
 uint32 EnchantPieces::RuneOf(Player* bot, uint8 slot)
 {
-    return RuneFor(bot, slot, [](bool tank, RuneRules::Weapon const& weapon, auto const& usable, auto const&)
-                   { return RuneRules::Best(tank, weapon, usable); });
+    return bot ? RuneOf(bot, bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot), slot) : 0;
+}
+
+uint32 EnchantPieces::RuneOf(Player* bot, Item const* weapon, uint8 slot)
+{
+    return RuneFor(bot, weapon, slot, [](bool tank, RuneRules::Weapon const& kind, auto const& usable, auto const&)
+                   { return RuneRules::Best(tank, kind, usable); });
 }
 
 std::vector<EnchantPieces::DueRune> EnchantPieces::DueRunes(Player* bot)
@@ -94,7 +98,8 @@ std::vector<EnchantPieces::DueRune> EnchantPieces::DueRunes(Player* bot)
     std::vector<DueRune> due;
     for (uint8 const slot : {EQUIPMENT_SLOT_MAINHAND, EQUIPMENT_SLOT_OFFHAND})
         if (uint32 const spell =
-                RuneFor(bot, slot, [](bool tank, RuneRules::Weapon const& weapon, auto const& usable, auto const& wears)
+                RuneFor(bot, bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot), slot,
+                        [](bool tank, RuneRules::Weapon const& weapon, auto const& usable, auto const& wears)
                         { return RuneRules::Missing(tank, weapon, usable, wears); }))
             due.push_back({slot, spell});
     return due;

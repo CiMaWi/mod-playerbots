@@ -94,6 +94,7 @@ public:
 
 private:
     Player* player_;
+    bool roleBySpec_;  // no role strategy to read: the role comes from the talents
     CollectorType type_;
     CollectorType hitOverflowType_;
     std::unique_ptr<StatsCollector> collector_;

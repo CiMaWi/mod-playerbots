@@ -172,7 +172,8 @@ static bool TryApplyBeltBuckle(Player* bot, Item* waist)
     waist->SetEnchantment(PRISMATIC_ENCHANTMENT_SLOT, ENCHANT_SOCKET_BELT, 0, 0, bot->GetGUID());
     bot->ApplyEnchantment(waist, PRISMATIC_ENCHANTMENT_SLOT, true);
 
-    if (bot->HasItemCount(ITEM_ETERNAL_BELT_BUCKLE, 1))
+    // A stored set's belt is a grant's: only a worn belt uses up a held buckle
+    if (waist->IsEquipped() && bot->HasItemCount(ITEM_ETERNAL_BELT_BUCKLE, 1))
         bot->DestroyItemCount(ITEM_ETERNAL_BELT_BUCKLE, 1, true);
 
     return true;
@@ -5591,28 +5592,11 @@ void PlayerbotFactory::ApplyEnchantTemplate(uint8 spec)
     // const SpellItemEnchantmentEntry* a = sSpellItemEnchantmentStore.LookupEntry(1);
 }
 
-static bool HasMetaSocket(ItemTemplate const* proto)
+// The picked gems into the piece, then the socket bonus as the socket handler sets it when the gems fit
+// (WorldSession::HandleSocketOpcode); returns the gems set. The core applies an enchant to a worn piece only
+static uint32 SocketPiece(Player* bot, Item* item, GemRules::Pick const& pick,
+                          std::vector<GemRules::Gem> const& candidates)
 {
-    for (uint8 i = 0; i < MAX_GEM_SOCKETS; ++i)
-        if (proto->Socket[i].Color == SOCKET_COLOR_META)
-            return true;
-    return false;
-}
-
-// Gem one piece by the gem rule, then set the socket bonus as the socket handler does when the gems fit
-// (WorldSession::HandleSocketOpcode); returns the gems set
-static uint32 GemPiece(Player* bot, Item* item, uint8 slot,
-                       std::vector<std::pair<GemRules::Gem, uint32>> const& availableGems,
-                       StatsWeightCalculator& calculator)
-{
-    uint32 const quality = item->GetTemplate()->Quality;
-    std::vector<GemRules::Gem> candidates;
-    for (auto const& [gem, gemQuality] : availableGems)
-        if (gemQuality <= quality)
-            candidates.push_back(gem);
-
-    GemRules::Pick const pick =
-        GemRules::Choose(GemReader::PieceOf(item, calculator), GemReader::BodyOf(bot, slot, &calculator), candidates);
     uint32 set = 0;
     for (uint8 i = 0; i < MAX_GEM_SOCKETS; ++i)
     {
@@ -5638,6 +5622,20 @@ static uint32 GemPiece(Player* bot, Item* item, uint8 slot,
 void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
 {
     StatsWeightCalculator calculator(bot);
+    Pieces worn{};
+    for (uint8 slot = 0; slot < EQUIPMENT_SLOT_END; ++slot)
+        worn[slot] = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+
+    Upgrades const done = EnchantAndGem(bot, worn, calculator);
+    // Profession coverage WPC36 (DECISIONS WPC.25): a persistent bot's enchants come from a cast or a scroll; the
+    // factory's are counted, one row per pass that set any (amount the permanent enchants, id the gems)
+    if (done.enchants || done.gems)
+        EventLog::Honesty(bot, EventLog::HonestyKind::Item, "factory_enchant", done.gems, done.enchants);
+}
+
+PlayerbotFactory::Upgrades PlayerbotFactory::EnchantAndGem(Player* bot, Pieces const& pieces,
+                                                           StatsWeightCalculator& calculator)
+{
     // The gems the bot may get, with their quality (a piece takes none above its own); the gem rule picks among them
     std::vector<std::pair<GemRules::Gem, uint32>> availableGems;
     for (uint32 const& enchantGem : enchantGemIdCache)
@@ -5674,21 +5672,28 @@ void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
 
         availableGems.emplace_back(GemReader::GemOf(gemTemplate, enchant_id, &calculator), gemTemplate->Quality);
     }
-    uint32 enchants = 0;  // profession coverage WPC36: the pass's permanent enchants and gems, for its honesty row
-    uint32 gems = 0;
-    std::vector<uint8> metaPieces;
+    Upgrades done;
+    // The set as it is, by slot: a gem in a piece whose turn is still to come counts already
+    std::vector<GemRules::SetPiece> set(EQUIPMENT_SLOT_END);
     for (uint8 slot = 0; slot < EQUIPMENT_SLOT_END; ++slot)
+        if (Item const* item = pieces[slot]; item && item->HasSocket())
+        {
+            set[slot].piece = GemReader::PieceOf(item, calculator);
+            set[slot].counted = !item->IsBroken();
+        }
+
+    auto const prepare = [&](std::size_t slot)
     {
         if (slot == EQUIPMENT_SLOT_TABARD || slot == EQUIPMENT_SLOT_BODY)
-            continue;
-        Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+            return;
+        Item* item = pieces[slot];
         if (!item || !item->GetOwner())
-            continue;
+            return;
 
         // Class combat 2 KD4b: a death knight's weapon gets its rune, whatever its quality, and no other enchant
-        uint32 const rune = EnchantPieces::RuneOf(bot, slot);
+        uint32 const rune = EnchantPieces::RuneOf(bot, item, static_cast<uint8>(slot));
         if (!rune && item->GetTemplate() && item->GetTemplate()->Quality < ITEM_QUALITY_UNCOMMON)
-            continue;
+            return;
         int32 bestEnchantId = rune ? static_cast<int32>(EnchantPieces::PermanentEnchantOf(rune)) : -1;
         float bestScore = 0;
         for (uint32 const& enchantSpell : enchantSpellIdCache)
@@ -5750,7 +5755,7 @@ void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
             bot->ApplyEnchantment(item, PERM_ENCHANTMENT_SLOT, false);
             item->SetEnchantment(PERM_ENCHANTMENT_SLOT, bestEnchantId, 0, 0, bot->GetGUID());
             bot->ApplyEnchantment(item, PERM_ENCHANTMENT_SLOT, true);
-            ++enchants;
+            ++done.enchants;
         }
         // Before gemming: on the belt, make sure the buckle socket is there.
         if (slot == EQUIPMENT_SLOT_WAIST)
@@ -5758,21 +5763,23 @@ void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
 
         // HasSocket() covers both the template sockets and the one a buckle adds.
         if (!item->HasSocket())
-            continue;
+            return;
 
-        // A meta's condition counts the gems on every piece: pieces with a meta socket get theirs last
-        if (HasMetaSocket(item->GetTemplate()))
-            metaPieces.push_back(slot);
-        else
-            gems += GemPiece(bot, item, slot, availableGems, calculator);
-    }
-    for (uint8 slot : metaPieces)
-        if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
-            gems += GemPiece(bot, item, slot, availableGems, calculator);
-    // Profession coverage WPC36 (DECISIONS WPC.25): a persistent bot's enchants come from a cast or a scroll; the
-    // factory's are counted, one row per pass that set any (amount the permanent enchants, id the gems)
-    if (enchants || gems)
-        EventLog::Honesty(bot, EventLog::HonestyKind::Item, "factory_enchant", gems, enchants);
+        GemRules::SetPiece& at = set[slot];
+        at.piece = GemReader::PieceOf(item, calculator);
+        at.counted = !item->IsBroken();
+        for (auto const& [gem, gemQuality] : availableGems)
+            if (gemQuality <= item->GetTemplate()->Quality)
+                at.candidates.push_back(gem);
+    };
+    auto const apply = [&](std::size_t slot, GemRules::Pick const& pick)
+    {
+        if (!set[slot].candidates.empty())
+            done.gems += SocketPiece(bot, pieces[slot], pick, set[slot].candidates);
+    };
+    GemRules::GemSet(set, prepare, apply);
+    done.inactive = GemRules::InactiveIn(set);
+    return done;
 }
 
 std::vector<InventoryType> PlayerbotFactory::GetPossibleInventoryTypeListBySlot(EquipmentSlots slot)
