@@ -546,6 +546,7 @@ void RunCcSelftest(ChatHandler* handler)
     input.Levels[Fear] = 1;
     fresher = fresher && PickCc(input, synthetic, aware) == Polymorph;
     check(fresher, "a DR-aware bot does not prefer the group with less DR");
+    input.ReadyMask = CcOptionBit(Polymorph);
     input.Levels = {};
     input.Levels[Disorient] = 2;
     check(PickCc(input, synthetic, aware) == CC_NO_ROW && PickCc(input, synthetic, unaware) == Polymorph,
