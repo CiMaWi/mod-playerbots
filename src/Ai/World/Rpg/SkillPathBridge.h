@@ -68,6 +68,16 @@ inline bool Plays(ZoneBracket const& zone, std::uint32_t level)
     return true;
 }
 
+// The zones a bot of this level plays in, lower ones too
+inline std::vector<std::uint32_t> PlayedZones(std::vector<ZoneBracket> const& zones, std::uint32_t level)
+{
+    std::vector<std::uint32_t> played;
+    for (ZoneBracket const& zone : zones)
+        if (Plays(zone, level))
+            played.push_back(zone.zone);
+    return played;
+}
+
 // Until a zone's danger is measured (WR13b) its bracket stands for it: the levels its low end lies above the bot
 inline Materials::PlaceRisk BracketRisk(ZoneBracket const& zone, std::uint32_t level)
 {

@@ -237,6 +237,11 @@ std::shared_ptr<GreenPriceMap const> GreenPrices(std::shared_ptr<AuctionIndex::S
 }
 }  // namespace
 
+std::vector<std::uint32_t> PlayedZonesOf(PlannerIndexes const* indexes, std::uint8_t team, std::uint32_t level)
+{
+    return SkillPathBridge::PlayedZones(BracketsOf(indexes, team), level);
+}
+
 Market::View MarketView()
 {
     AuctionRules::Fees const fees = AuctionReference::HouseFees(AuctionRules::HOUSE_NEUTRAL);

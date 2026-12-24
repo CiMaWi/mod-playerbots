@@ -677,6 +677,7 @@ void OfferTrips(Snapshot const& snapshot, SkillPath::Path const* path, PathData 
     in.map = snapshot.position.map;
     in.zone = snapshot.zone;
     in.here = HereOf(snapshot);
+    in.played = PlayedZonesOf(data.indexes.get(), snapshot.team, snapshot.level);
     in.runSpeed = gatherer.rates.runSpeed;
     in.server = gatherer.server;
     for (SessionRules::SkillState const& state : path->session)

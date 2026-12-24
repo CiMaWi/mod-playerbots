@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "AuctionBuyList.h"
+#include "CatchUpRules.h"
 #include "GearWorthRules.h"
 #include "ItemWorthRules.h"
 #include "MaterialRules.h"
@@ -80,6 +81,47 @@ void Check(bool ok, std::string const& what)
         ++failed;
         std::cout << "FAIL: " << what << '\n';
     }
+}
+
+// Economy 2 ED8a: a catch-up trip goes to a zone the bot plays before a nearer strange one (EC.11)
+void CheckPlayedZones()
+{
+    constexpr std::uint32_t HOME = 10, LOW = 20, FOE = 30, HIGH = 40;
+    constexpr std::uint16_t MINING = 186;
+    constexpr std::uint32_t LEVEL = 25;
+    // zone, low, high, map, open
+    std::vector<SkillPathBridge::ZoneBracket> const zones = {{HOME, 20, 30, 0, true},
+                                                             {LOW, 5, 15, 0, true},
+                                                             {FOE, 5, 15, 0, false},
+                                                             {HIGH, LEVEL + 10, LEVEL + 20, 0, true}};
+    auto const spot = [](std::uint32_t zone, std::uint32_t required, float x)
+    {
+        CatchUp::Spot made;
+        made.skill = MINING;
+        made.required = required;
+        made.zone = zone;
+        made.at = {x, 0.0f, 0.0f};
+        return made;
+    };
+    SessionRules::SkillState line;
+    line.skill = MINING;
+    line.value = 1;
+    line.max = 75;
+    line.reference = 70;
+    line.nodesAboveShare = 1.0f;
+    CatchUp::Input in;
+    in.zone = HOME;
+    in.runSpeed = 7.0f;
+    in.lines = {line};
+    in.spots = {spot(HOME, 65, 500.0f), spot(FOE, 1, 1000.0f), spot(HIGH, 1, 2000.0f), spot(LOW, 1, 4000.0f)};
+    std::vector<CatchUp::Plan> const nearest = CatchUp::Plans(in);
+    Check(nearest.size() == 1 && nearest[0].zone == FOE, "ED8a control: without played zones the nearest wins");
+    in.played = SkillPathBridge::PlayedZones(zones, LEVEL);
+    std::vector<CatchUp::Plan> const plans = CatchUp::Plans(in);
+    Check(plans.size() == 1 && plans[0].zone == LOW && plans[0].tier == CatchUp::Tier::Played,
+          "ED8a: a played zone wins over a nearer zone of the other side and over one too high (zone " +
+              std::to_string(plans.empty() ? 0 : plans[0].zone) + ")");
+    Check(in.played == std::vector<std::uint32_t>{HOME, LOW}, "ED8a: the own side's zones, lower ones too");
 }
 
 bool Near(double a, double b) { return std::abs(a - b) <= 1e-6 * std::max(1.0, std::abs(b)); }
@@ -8251,6 +8293,7 @@ int main(int argc, char** argv)
     CheckUpgradeSplit(root);
     CheckHeldGoods();
     CheckQuestMilestones();
+    CheckPlayedZones();
     std::ostringstream search;
     Search(search);
     std::ostringstream fixture;
