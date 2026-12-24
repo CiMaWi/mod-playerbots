@@ -157,8 +157,10 @@ bool NewRpgAttackQuestTargetAction::Execute(Event /*event*/)
 bool NewRpgDoQuestAction::ValidTarget(NewRpgInfo::DoQuest& data, Creature* creature,
                                       Planner::NodeTargets const* nodes) const
 {
-    // Open (alive, not tapped by another: its kill would bring no credit, not friendly) and not passed over
-    if (!SoughtTarget::Open(bot, creature) || Planner::QuestExec::Remembered(data.passed, creature->GetGUID()))
+    // Open (alive, not tapped by another: its kill would bring no credit, not friendly), not passed over and not one
+    // the attack door refuses by its mark (KE2e)
+    if (!SoughtTarget::Open(bot, creature) || Planner::QuestExec::Remembered(data.passed, creature->GetGUID()) ||
+        CombatTarget::Marked(botAI, creature))
         return false;
     // WT35g: what a use brought forth is killed when it is hostile; a neutral one the use made (a cured beast) is left
     // The same for what a script's act brings out or turns on the bot (QuestActRules.h)

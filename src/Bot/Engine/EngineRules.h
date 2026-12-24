@@ -29,6 +29,7 @@ constexpr std::uint32_t STUCK_CAST_MS = 1000;       // a cast preparing with no 
 constexpr std::uint32_t NONCOMBAT_GRACE_MS = 1500;  // a non-combat cast with this little left ends by itself
 constexpr std::uint32_t TAKE_RETRY_MS = 10000;      // a leave that started no walk is taken again after this
 constexpr std::uint64_t STALL_MS = 300000;          // the flag on this long with the engine out of combat: a stall row
+constexpr float UNREACHED_MOVED_YARDS = 10.0f;      // an unreached mark sleeps once either has moved farther (KE2e)
 
 // Why a unit is not fought (CombatTarget::Refusal and the rule's own tests). Passing: the unit's own state an
 // effect sets and lifts; lasting: every other
@@ -137,10 +138,50 @@ constexpr Refusal Judge(Refusal predicate, bool reachesVictim, bool validAttack,
     return Refusal::None;
 }
 
+// Where a unit or a bot stood
+struct Spot
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
+constexpr bool Moved(Spot const& from, Spot const& to)
+{
+    float const dx = to.x - from.x;
+    float const dy = to.y - from.y;
+    float const dz = to.z - from.z;
+    return dx * dx + dy * dy + dz * dz > UNREACHED_MOVED_YARDS * UNREACHED_MOVED_YARDS;
+}
+
+// The two places of a mark for a unit left as out of reach (KE2e)
+struct Places
+{
+    Spot unit;
+    Spot bot;
+};
+
+// The same two now. reachesBot: the bot is its victim and its reach mark does not name the bot; inMelee: in the bot's
+// melee range, where one step may end what the reach mark says
+struct Now
+{
+    Places at;
+    bool reachesBot = false;
+    bool inMelee = false;
+};
+
+// Whether a unit left as out of reach is still left (KE2e): not one that reaches the bot or stands by it, and only
+// while both stand where they stood. Back at the places it is left again, until its time ends
+constexpr bool LeftUnreached(Places const& then, Now const& now)
+{
+    return !now.reachesBot && !now.inMelee && !Moved(then.unit, now.at.unit) && !Moved(then.bot, now.at.bot);
+}
+
 // The units a bot dropped (step 6), each refused from its drop until DROP_MARK_MS after it (CF.76), and those another
-// module has it leave alone for a while (CombatTarget::LeaveAlone): time ends a
-// mark, not the fight's end, a death or a reset. Raw GUIDs with their end, no pointers, on the game-time clock Next
-// uses. A drop prunes the expired marks; the predicate asks Empty first, as it runs per candidate unit
+// module has it leave alone for a while (CombatTarget::LeaveAlone): time ends a mark, not the fight's end, a death or a
+// reset. A unit left as out of reach (KE2e) has a mark that also sleeps while LeftUnreached says no; a drop's or
+// LeaveAlone's mark of the same unit is the stronger one. Raw GUIDs with their end, no pointers, on the game-time clock
+// Next uses. A drop prunes the expired marks; the predicate asks Empty first, as it runs per candidate unit
 class DropMarks
 {
 public:
@@ -151,14 +192,13 @@ public:
     // it); the expired ones go
     void Add(std::uint64_t guid, std::uint64_t nowMs, std::uint64_t lastMs = DROP_MARK_MS)
     {
-        std::uint64_t endMs = nowMs + lastMs;
-        for (Mark const& mark : marks)
-            if (mark.guid == guid)
-                endMs = std::max(endMs, mark.endMs);
-        marks.erase(std::remove_if(marks.begin(), marks.end(), [guid, nowMs](Mark const& mark)
-                                   { return mark.guid == guid || mark.endMs <= nowMs; }),
-                    marks.end());
-        marks.push_back({guid, endMs});
+        Put({guid, nowMs + lastMs, false, {}}, nowMs);
+    }
+
+    // guid left as out of reach at nowMs, it and the bot standing at these places
+    void AddUnreached(std::uint64_t guid, std::uint64_t nowMs, Places const& places)
+    {
+        Put({guid, nowMs + DROP_MARK_MS, true, places}, nowMs);
     }
 
     // The unit's mark ends now
@@ -168,12 +208,19 @@ public:
                     marks.end());
     }
 
+    // Whether guid's mark runs at nowMs, wherever the two stand
     bool Holds(std::uint64_t guid, std::uint64_t nowMs) const
     {
-        for (Mark const& mark : marks)
-            if (mark.guid == guid)
-                return nowMs < mark.endMs;
-        return false;
+        Mark const* mark = Find(guid);
+        return mark && nowMs < mark->endMs;
+    }
+
+    // Whether the unit is refused now. read() gives Now and is asked for a running unreached mark alone
+    template <class Read>
+    bool Holds(std::uint64_t guid, std::uint64_t nowMs, Read const& read) const
+    {
+        Mark const* mark = Find(guid);
+        return mark && nowMs < mark->endMs && (!mark->unreached || LeftUnreached(mark->places, read()));
     }
 
 private:
@@ -181,7 +228,32 @@ private:
     {
         std::uint64_t guid = 0;
         std::uint64_t endMs = 0;
+        bool unreached = false;
+        Places places;
     };
+
+    Mark const* Find(std::uint64_t guid) const
+    {
+        for (Mark const& mark : marks)
+            if (mark.guid == guid)
+                return &mark;
+        return nullptr;
+    }
+
+    // added replaces the unit's mark: the later end stays, and a running mark that time alone ends stays one
+    void Put(Mark added, std::uint64_t nowMs)
+    {
+        if (Mark const* old = Find(added.guid))
+        {
+            added.unreached = added.unreached && (old->unreached || old->endMs <= nowMs);
+            added.endMs = std::max(added.endMs, old->endMs);
+        }
+        marks.erase(std::remove_if(marks.begin(), marks.end(), [&added, nowMs](Mark const& mark)
+                                   { return mark.guid == added.guid || mark.endMs <= nowMs; }),
+                    marks.end());
+        marks.push_back(added);
+    }
+
     std::vector<Mark> marks;
 };
 

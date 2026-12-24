@@ -255,6 +255,9 @@ void PlayerbotAI::AskEngineRules()
             break;
         }
         case EngineRules::Act::Leave:
+            // Remembered first (KE2e), so no pick chooses it again while neither moves
+            if (unit && decision.refusal == EngineRules::Refusal::Unreachable)
+                CombatTarget::LeaveUnreached(this, unit);
             Awareness::TakeFlight(this, Awareness::FlightCause::Unfightable);
             break;
         case EngineRules::Act::Drop:
