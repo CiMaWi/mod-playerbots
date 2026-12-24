@@ -310,8 +310,8 @@ State StateFor(Row const& classQuest, Walk const& walk, BotFacts const& bot, Tra
 }
 
 // The planner's answer about a way to a quest's next place (the giver, a held step's open field or hand-in): Unknown
-// when its search was cut short, the travel graph is not ready or no such place is known (no verdict: nothing fails
-// for it)
+// when its search was cut short or unsure (stuck marks, an instance), the travel graph is not ready or no such place
+// is known (no verdict: nothing fails for it)
 enum class Route : std::uint8_t
 {
     Yes,

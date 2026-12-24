@@ -62,6 +62,7 @@ struct RouteWeights
 using TravelCost = std::function<float(Place const&, Place const&)>;
 constexpr float TRAVEL_NO_ROUTE = -1.0f;  // the search found no way there
 constexpr float TRAVEL_CAPPED = -2.0f;    // past the job's searches (PlannerRouteCost.h): not searched
+constexpr float TRAVEL_UNSURE = -3.0f;    // no way now, for a reason that passes: no verdict on the place
 
 // Whether awareness calls a place's own ground deadly for a healthy bot of this level and side (0 Alliance, 1 Horde),
 // at the place's own height (questing-2 QS16b, DP.23: the danger is awareness's, the plan only asks it). The service's

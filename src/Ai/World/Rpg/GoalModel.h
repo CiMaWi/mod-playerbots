@@ -2102,8 +2102,9 @@ constexpr std::uint32_t CLASS_STEP_WAYS = 3;
 // The way to a class quest's next place (upkeep WU39, planner-6 PZ1a): Yes with the trip to the nearest one the travel
 // cost reaches (straight walking on the bot's map without one), No when every search found no way (TRAVEL_NO_ROUTE).
 // Unknown when no such place is known (an item starts the quest, an open objective without an area), when a search was
-// cut short (TRAVEL_CAPPED) or, with no travel cost (the graph not ready), the place is on another map: no verdict, so
-// the quest is not failed, and granted, for missing data
+// cut short (TRAVEL_CAPPED), when it says nothing about the way (TRAVEL_UNSURE: stuck marks, an instance) or, with no
+// travel cost (the graph not ready), the place is on another map: no verdict, so the quest is not failed, and granted,
+// for missing data
 inline ClassQuests::Route ClassQuestRoute(Snapshot const& bot, RouteContext const& context, Model const& model,
                                           std::uint32_t quest, RouteGaps& gaps, std::optional<ClassTrip>& best)
 {
@@ -2127,7 +2128,7 @@ inline ClassQuests::Route ClassQuestRoute(Snapshot const& bot, RouteContext cons
             if (!std::isfinite(seconds) || seconds < 0.0f)
             {
                 gaps.Note(RouteCaller::ClassQuest, seconds);
-                unknown = unknown || !std::isfinite(seconds) || seconds == TRAVEL_CAPPED;
+                unknown = unknown || !std::isfinite(seconds) || seconds != TRAVEL_NO_ROUTE;
                 continue;
             }
             minutes = seconds / SECONDS_PER_MINUTE;
