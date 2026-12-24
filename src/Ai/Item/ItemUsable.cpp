@@ -55,6 +55,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "PvpTestCounters.h"
 #include "ReachRule.h"
 #include "ScriptMgr.h"
 #include "SpellAuras.h"
