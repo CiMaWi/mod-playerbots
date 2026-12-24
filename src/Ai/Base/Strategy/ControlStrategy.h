@@ -27,8 +27,8 @@ class Unit;
 // constraint row `tactics`, CF.335) holds the Cc or OwnCc tactic (AiFactory, TacticStrategies.h); each part tests its
 // tactic at run time, so where the tactic is off nothing changes and the hold rows act as before.
 
-// The Cc tactic acts for the bot: enabled here (mask and scope) and known at its skill. The hold rows then leave
-// players and their pets to it ("cc target") and hold only creatures
+// The Cc tactic acts for the bot: enabled here (mask and scope) and known at its skill. The muted hold
+// rows (CcOldActionName) then leave players and their pets to it ("cc target") and hold only creatures
 bool CcTacticActs(PlayerbotAI* botAI);
 
 // Mutes the hold rows' old actions (polymorph and the "* on cc" ones) at players and their pets where the Cc tactic
