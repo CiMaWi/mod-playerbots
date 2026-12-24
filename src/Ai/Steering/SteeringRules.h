@@ -54,7 +54,13 @@ constexpr float SIGHT_LAPSE_SECONDS = 1.0f;   // a default keep-out lapses for s
 constexpr float WAY_SIGHT_MOVE_YARDS = 1.0f;  // AT2a3: a way point nearer the bot's place than this is its place
 constexpr std::uint32_t SIGHT_RECHECK_MS = 500;  // AT1b: the engine's sight of a unit answers the near fill this long
 constexpr float RANK_TOLERANCE_YARDS = 0.25f;
-constexpr float HOLD_YARDS = 1.0f;    // §6.5: how much worse the held last direction may be at a rank broken anyway
+constexpr float HOLD_YARDS = 1.0f;  // §6.5: how much worse the held last direction may be at a rank broken anyway
+// The commitment (AV.13): a heading is kept this long against a turn of more than COMMIT_FREE_STEPS directions (30
+// degrees), times 0.7 to 1.4 by the bot's number (CommitMs); beyond 1.5 s the ranges break. It ends at once by what the
+// heading meets within COMMIT_LOOK_SECONDS
+constexpr std::uint32_t COMMIT_MS = 800;
+constexpr std::size_t COMMIT_FREE_STEPS = 2;
+constexpr float COMMIT_LOOK_SECONDS = 0.6f;
 constexpr float KEPT_YARDS = 0.001f;  // a break this small is float noise: the entry is kept
 constexpr float REACH_SLACK_YARDS = 0.01f;
 constexpr float PROGRESS_YARDS = 0.5f;
@@ -70,6 +76,7 @@ constexpr float TWO_PI = 6.28318531f;
 constexpr std::uint8_t NO_DIRECTION = 0xFF;
 constexpr std::int8_t NO_UNIT = -1;
 constexpr std::uint8_t DEFAULT_SOURCE = 0xFF;  // the source value of the layer's own entries
+constexpr std::uint8_t NO_RANK = 0xFF;
 
 #ifdef STEERING_RULES_MUTANTS
 // The selftest's wrong rules (INTERFACE.md §12), switched at run time; none of it exists outside the test's build
@@ -127,7 +134,13 @@ enum class Mutant : std::uint8_t
     WayMarginAny,
     WayMarginExact,
     WayForgetsHidden,
-    WayAimPassed
+    WayAimPassed,
+    CommitNoEnd,
+    CommitIntoWall,
+    CommitIntoDanger,
+    CommitIntoFresh,
+    CommitOverStanding,
+    CommitInFlight
 };
 
 inline Mutant mutant = Mutant::None;
@@ -549,6 +562,7 @@ struct Memory
     float refDepth = 0.0f;
     std::uint32_t improvedAtMs = 0;
     std::uint32_t pushedAtMs = 0;  // the last step a keep-out narrowed the choice (the report's quiet)
+    std::uint32_t headedAtMs = 0;  // since when the heading is kept: a start, or the last turn beyond the free one
 };
 
 struct Input
@@ -558,7 +572,9 @@ struct Input
     std::size_t unitCount = 0;
     Entry const* entries = nullptr;  // the list, lapsed by the caller
     std::size_t entryCount = 0;
-    std::uint8_t defaultRank = 0;  // set it to Steering::Rank::DefaultKeepOut: 0 is the top rank
+    std::uint8_t defaultRank = 0;       // set it to Steering::Rank::DefaultKeepOut: 0 is the top rank
+    std::uint8_t dangerRank = NO_RANK;  // Steering::Rank::FightDanger: harmful ground ends a commitment
+    std::uint32_t commitMs = 0;         // how long a heading is kept (CommitMs); 0: no commitment
     Memory memory;
     std::uint32_t nowMs = 0;
 };
@@ -1003,6 +1019,8 @@ struct Output
     std::uint32_t groundTests = 0;
     std::uint32_t refused = 0;
     std::uint32_t measured = 0;  // rank breaks computed
+    bool committed = false;      // the commitment kept the heading against the ranks' turn
+    bool looked = false;         // ... or asked the ground ahead for it: one ground test more
 };
 
 // The breaks two candidates may differ by and be equal at a rank: the tolerance, but no more than the best break
@@ -1126,6 +1144,62 @@ bool Holds(Prepared const& p, std::array<std::uint8_t, OPTIONS> set, std::size_t
     return heldCount > 0;
 }
 
+// How long this bot keeps a heading: COMMIT_MS times 0.7 to 1.4 by its number
+inline std::uint32_t CommitMs(std::uint64_t number)
+{
+    std::uint32_t const spread = static_cast<std::uint32_t>(number * 2654435761u) >> 16;  // 0 to 65535
+    return COMMIT_MS * 7 / 10 + COMMIT_MS * 7 / 10 * spread / 65535;
+}
+
+// The directions between two of them, the short way round
+inline std::size_t StepsApart(std::size_t a, std::size_t b)
+{
+    std::size_t const steps = a > b ? a - b : b - a;
+    return std::min(steps, DIRECTIONS - steps);
+}
+
+// Whether the heading meets harmful ground, or comes nearer inside the circle of a creature that is not in the fight (a
+// layer default, without its margin), within COMMIT_LOOK_SECONDS. The wall is the ground test's
+inline bool HeadingMeets(Prepared const& p, std::size_t heading, std::uint8_t dangerRank)
+{
+    Point const bot = Scale(Direction(heading), p.bot.speed * std::min(COMMIT_LOOK_SECONDS, p.moveSeconds));
+    for (std::size_t e = 0; e < p.entryCount; ++e)
+    {
+        Entry const& entry = p.entries[e];
+        if (entry.kind != Kind::FartherThan || !p.measured[e])
+            continue;
+        bool danger = entry.rank == dangerRank;
+        bool fresh = entry.source == DEFAULT_SOURCE && entry.anchor == Anchor::Unit;
+#ifdef STEERING_RULES_MUTANTS
+        danger = danger && mutant != Mutant::CommitIntoDanger;
+        fresh = fresh && mutant != Mutant::CommitIntoFresh;
+#endif
+        if (!danger && !fresh)
+            continue;
+        Point from{entry.x, entry.y};
+        Point moved;
+        if (entry.anchor != Anchor::Point)
+        {
+            Unit const& unit = p.units[p.unitOf[e]];
+            from = {unit.x, unit.y};
+            moved = Scale(Velocity(unit), COMMIT_LOOK_SECONDS);
+            if (entry.anchor == Anchor::Offset)
+                from = Add(from, p.offsets[e]);
+        }
+        Point const a = Sub(from, Point{p.bot.x, p.bot.y});
+        Point const b = Sub(Add(a, moved), bot);
+        if (danger && SegmentMin(a, b) < entry.range)
+            return true;
+        if (!fresh)
+            continue;
+        float const circle = p.units[p.unitOf[e]].aggroReach + std::max(0.0f, p.bot.petYards);
+        float const nearest = SegmentMin(a, b);
+        if (nearest < circle && nearest < Length(a) - KEPT_YARDS)
+            return true;
+    }
+    return false;
+}
+
 #ifdef STEERING_RULES_MUTANTS
 struct MutantWorld
 {
@@ -1158,7 +1232,8 @@ inline float DepthInLastWorld(Entry const& entry, float depth)
 #endif
 
 // One step's decision, report and memory (§6, §9). `ground(angle, yards)` returns a GroundAnswer; it is asked in the
-// order of preference, only for what is about to be ordered, until one passes.
+// order of preference, only for what is about to be ordered, until one passes; a
+// commitment asks once more (Output::looked).
 template <typename GroundTest>
 Output Decide(Input const& in, GroundTest&& ground)
 {
@@ -1209,6 +1284,14 @@ Output Decide(Input const& in, GroundTest&& ground)
     bool noGround = false;
     bool noWay = false;
     std::array<std::uint8_t, OPTIONS> set{};
+    // The commitment (AV.13): no flight keeps a heading so, and a bot that stood has none
+    bool commit = in.commitMs && p.canMove && !p.flees && in.memory.lastDirection != NO_DIRECTION &&
+                  now - in.memory.headedAtMs < in.commitMs;
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::CommitNoEnd || mutant == Mutant::CommitInFlight)
+        commit = in.commitMs && p.canMove && in.memory.lastDirection != NO_DIRECTION &&
+                 (mutant == Mutant::CommitNoEnd ? !p.flees : now - in.memory.headedAtMs < in.commitMs);
+#endif
     for (;;)
     {
         std::size_t count = 0;
@@ -1252,6 +1335,37 @@ Output Decide(Input const& in, GroundTest&& ground)
 #endif
         if (hold && Holds(p, start, startCount, last, breakAt))
             pick = last;
+        bool turns = pick != STANDING;
+#ifdef STEERING_RULES_MUTANTS
+        turns = turns || mutant == Mutant::CommitOverStanding;
+#endif
+        if (commit && turns && !refused[last] && (pick == STANDING || StepsApart(pick, last) > COMMIT_FREE_STEPS))
+        {
+            // Asked once a step: what ends it ends it for every turn of the step
+            commit = !HeadingMeets(p, last, in.dangerRank);
+            if (commit)
+            {
+                float const ahead = p.bot.speed * std::min(COMMIT_LOOK_SECONDS, p.moveSeconds);
+                commit = Passes(ground(DirectionAngle(last), ahead), ahead);
+                out.looked = true;
+                ++out.groundTests;
+#ifdef STEERING_RULES_MUTANTS
+                commit = commit || mutant == Mutant::CommitIntoWall;
+#endif
+                // As short as the order's own stretch: the direction is refused
+                if (!commit && ahead <= p.yards)
+                {
+                    refused[last] = true;
+                    ++out.refused;
+                    continue;
+                }
+            }
+            if (commit)
+            {
+                pick = last;
+                out.committed = true;
+            }
+        }
         if (pick == STANDING || passed[pick])
             break;
 #ifdef STEERING_RULES_MUTANTS
@@ -1262,7 +1376,7 @@ Output Decide(Input const& in, GroundTest&& ground)
             break;
         }
 #endif
-        if (out.groundTests >= GROUND_TESTS_MAX)
+        if (out.groundTests >= GROUND_TESTS_MAX + (out.looked ? 1 : 0))
         {
             noWay = p.flees;
             pick = STANDING;
@@ -1406,6 +1520,9 @@ Output Decide(Input const& in, GroundTest&& ground)
     if (mutant == Mutant::NoClock)
         m.improvedAtMs = now;
 #endif
+    if (d.move == Move::Go &&
+        (m.lastDirection == NO_DIRECTION || StepsApart(m.lastDirection, d.candidate) > COMMIT_FREE_STEPS))
+        m.headedAtMs = now;
     m.lastDirection = d.move == Move::Go ? d.candidate : NO_DIRECTION;
 
     Report& report = out.report;
@@ -1463,6 +1580,41 @@ inline bool Wobbles(std::uint8_t a, std::uint8_t b, std::uint8_t c, std::uint32_
     bool const forced = (b < DIRECTIONS && (refusedNow & (1u << b))) || (c < DIRECTIONS && (refusedBefore & (1u << c)));
     return !forced;
 }
+
+// Quick back and forth (AV.13): the bot turned by more than 30 degrees and is back within 15 of the old heading inside
+// a second, whatever forced it. Standing between is no turn. A step brings one at most
+struct QuickTurns
+{
+    static constexpr std::size_t KEPT = 12;
+    static constexpr std::uint32_t WITHIN_MS = 1000;
+
+    std::array<std::uint8_t, KEPT> moves{};  // a ring: moves[(taken - 1) % KEPT] is the last step's
+    std::array<std::uint32_t, KEPT> atMs{};
+    std::uint32_t taken = 0;
+    std::uint32_t count = 0;
+
+    void Add(std::uint8_t move, std::uint32_t nowMs)
+    {
+        bool away = false;
+        bool back = false;
+        bool const turned = move < DIRECTIONS && taken && moves[(taken - 1) % KEPT] != move;
+        for (std::size_t j = 1; turned && !back && j <= std::min<std::size_t>(taken, KEPT); ++j)
+        {
+            std::size_t const i = (taken - j) % KEPT;
+            if (nowMs - atMs[i] > WITHIN_MS)
+                break;
+            if (moves[i] >= DIRECTIONS)
+                continue;
+            std::size_t const apart = StepsApart(moves[i], move);
+            back = away && apart <= 1;
+            away = away || apart > COMMIT_FREE_STEPS;
+        }
+        count += back ? 1 : 0;
+        moves[taken % KEPT] = move;
+        atMs[taken % KEPT] = nowMs;
+        ++taken;
+    }
+};
 
 constexpr std::size_t WOBBLE_TEXT_MAX = 480;  // the row's text with its end, cut to fit
 

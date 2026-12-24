@@ -63,7 +63,7 @@ constexpr std::uint32_t RENEW_LAPSE_MS = 1500;
 constexpr std::uint8_t SOURCE_WALK = 0;
 constexpr std::uint8_t SOURCE_CAST = 1;
 constexpr float CLEARANCE_YARDS = 0.5f;
-constexpr int INVARIANTS = 60;
+constexpr int INVARIANTS = 61;
 constexpr float EPS = 1e-3f;
 // A fleeing bot (AS27a)
 constexpr std::uint32_t FLEE_SEED = 20261213;
@@ -92,7 +92,11 @@ constexpr int WALK_MUTANT_WORLDS = 400;
 constexpr float WALK_EPS = 0.05f;  // the truth's margin: a case nearer a boundary than this is not judged
 // Invariant 39 (AT7, AT.8): each search and flee world played again with a carry of a few steps in its first half
 constexpr int CARRIED_WORLDS = 400;
-constexpr int WAY_WORLDS = 120;  // the search's worlds with a way under the walk
+constexpr std::uint32_t COMMIT_PLAY_MS = 800;
+constexpr int COMMIT_MUTANT_WORLDS = 60;
+constexpr int COMMIT_WOBBLES = 3;    // invariant 4: how many alternations a commitment's reasons excuse in one world
+constexpr float COMMIT_EPS = 0.05f;  // invariant 61: a case nearer a circle than this is not judged
+constexpr int WAY_WORLDS = 120;      // the search's worlds with a way under the walk
 std::uint8_t RankOf(Rank rank) { return Steering::RankValue(rank); }
 
 // A small fixed-seed generator (xorshift32): the same worlds on every run and every compiler
@@ -178,7 +182,8 @@ constexpr std::array<char const*, INVARIANTS + 1> OWN_CASE{"",
                                                            "walk-goal",
                                                            "way-far",
                                                            "way-gap",
-                                                           "way-corner"};
+                                                           "way-corner",
+                                                           "commitment"};
 
 struct Tally
 {
@@ -197,6 +202,8 @@ std::uint32_t currentSeed = 0;
 int currentStep = -1;
 bool carriedStep = false;  // invariant 39: a spell's movement carries the bot in this step (AT.8)
 int counterexamples = 0;
+std::uint32_t playSeed = SEED;   // the first world of the searches; `seeds` moves it
+std::uint32_t playCommitMs = 0;  // how long a played bot keeps a heading (AV.13); 0: the rule without it
 // Invariant 18 (b): a fleeing bot's turns of more than 90 degrees between two steps by their first cause, by the rule's
 // own measures, and those of them that came back within 90 degrees of the held direction inside RETURN_STEPS steps.
 // A turn with no cause fails (AS.47: turns are counted, not forbidden)
@@ -472,6 +479,9 @@ struct Run
     bool previousForcedOff = false;     // the last step's last direction would break a rank that can be kept
     bool previousInside = false;        // the last step: every option broke some rank
     bool insideWobbled = false;         // this stay inside has had its one exempt wobble (AS.23)
+    std::uint32_t headedAt = 0;         // invariant 61: the start, or the last turn of more than 30 degrees
+    bool endedBefore = false;           // ... whether the world ended the last step's commitment
+    int reasoned = 0;                   // invariant 4: the alternations a commitment's reasons excused so far
     int turnFrom = -1;                  // invariant 18: the held direction of the last turn of more than 90 degrees
     int turnLeft = 0;                   // the steps left in which coming back counts as its return
     std::size_t turnCause = TURN_NONE;
@@ -754,7 +764,7 @@ void CheckRanks(World const& world, Output const& out, std::size_t last)
         bool left = false;
         for (std::size_t o = 0; o < OPTIONS; ++o)
             left = left || ((equal[o] || (d == last && held[o])) && CandidateOf(o) == d);
-        if (ordered && !left && !tally.quiet)
+        if (ordered && !left && !tally.quiet && !out.committed)
         {
             std::printf("  rank %zu: decision %zu has no option within %.4f of the best;", r, d,
                         best + Tolerance(best));
@@ -764,7 +774,7 @@ void CheckRanks(World const& world, Output const& out, std::size_t last)
         }
         ordered = ordered && left;
     }
-    Check(2, ordered, "a lower rank bought a break of a higher one");
+    Check(2, ordered || out.committed, "a lower rank bought a break of a higher one");
     bool standingKeeps = true;
     for (std::size_t i = 0; i < p.rankCount; ++i)
         standingKeeps = standingKeeps && breaks[STANDING_OPTION][p.ranks[i]] <= KEPT_YARDS;
@@ -1088,6 +1098,80 @@ void MoveBodies(World& world)
     }
 }
 
+// Why a world that stands still alternates under a commitment: neighbouring directions, inside the turn that is free,
+// or a wall, harmful ground or a circle that ended the commitment
+std::array<long, 2> committedWobbles{};
+
+// Invariant 61's truth: what the heading meets within COMMIT_LOOK_SECONDS, by samples. 1 something, 0 nothing, -1 too
+// near a boundary to say
+int MeetsAhead(World const& world, Prepared const& p, std::size_t heading)
+{
+    constexpr int samples = 240;
+    Point const from{p.bot.x, p.bot.y};
+    float const seconds = std::min(COMMIT_LOOK_SECONDS, p.moveSeconds);
+    if (!Walkable(world, from, heading, p.bot.speed * seconds))
+        return 1;
+    int met = 0;
+    for (std::size_t e = 0; e < p.entryCount; ++e)
+    {
+        Entry const& entry = p.entries[e];
+        bool const danger = entry.rank == RankOf(Rank::FightDanger);
+        bool const fresh = entry.source == DEFAULT_SOURCE;
+        if (!p.measured[e] || entry.kind != Kind::FartherThan || (!danger && !fresh))
+            continue;
+        float range = entry.range;
+        Point at{entry.x, entry.y};
+        Point pace;
+        if (entry.anchor == Anchor::Unit)
+        {
+            Unit const& unit = p.units[p.unitOf[e]];
+            at = {unit.x, unit.y};
+            if (unit.moving)
+                pace = {std::cos(unit.moveAngle) * unit.allowedSpeed, std::sin(unit.moveAngle) * unit.allowedSpeed};
+            if (!danger)
+                range = unit.aggroReach + p.bot.petYards;
+        }
+        float const now = Length(Sub(at, from));
+        float nearest = now;
+        for (int i = 1; i <= samples; ++i)
+        {
+            float const t = COMMIT_LOOK_SECONDS * static_cast<float>(i) / static_cast<float>(samples);
+            float const walked = p.bot.speed * seconds * static_cast<float>(i) / static_cast<float>(samples);
+            nearest =
+                std::min(nearest, Length(Sub(Add(at, Scale(pace, t)), Add(from, Scale(Direction(heading), walked)))));
+        }
+        bool const nearer = danger || nearest < now - COMMIT_EPS;
+        if (nearest < range - COMMIT_EPS && nearer)
+            return 1;
+        if (nearest < range + COMMIT_EPS)
+            met = -1;
+    }
+    return met;
+}
+
+// 61 (AV.13): the heading is given up for a turn of more than 30 degrees only after its time or for what it meets, and
+// kept against the ranks only inside its time, for nothing met, and never by a fleeing bot. True: the world ended it
+bool CheckCommit(World const& world, Input const& in, Output const& out, Run& run)
+{
+    std::uint8_t const last = in.memory.lastDirection;
+    Decision const& d = out.decision;
+    bool ended = false;
+    if (last != NO_DIRECTION)
+    {
+        bool const young = in.nowMs - run.headedAt < in.commitMs;
+        int const met = MeetsAhead(world, out.prepared, last);
+        ended = met != 0;
+        if (out.committed)
+            Check(61, young && met != 1 && d.move == Move::Go && d.candidate == last && !out.prepared.flees,
+                  "a heading was kept past its time, into something it meets, or by a fleeing bot");
+        else if (d.move == Move::Go && StepsApart(d.candidate, last) > 2 && !out.prepared.flees)
+            Check(61, !young || met != 0, "a heading was given up inside its time and met nothing");
+    }
+    if (d.move == Move::Go && (last == NO_DIRECTION || StepsApart(d.candidate, last) > 2))
+        run.headedAt = in.nowMs;
+    return ended;
+}
+
 // One step: the rule's decision, every invariant checked on it, then the world played forward
 Output PlayStep(World& world, Run& run, bool isStatic)
 {
@@ -1108,6 +1192,8 @@ Output PlayStep(World& world, Run& run, bool isStatic)
     in.entries = run.list.entries.data();
     in.entryCount = run.list.count;
     in.defaultRank = RankOf(Rank::DefaultKeepOut);
+    in.dangerRank = RankOf(Rank::FightDanger);
+    in.commitMs = playCommitMs;
     in.memory = run.memory;
     in.nowMs = run.now;
     Point const from{world.bot.x, world.bot.y};
@@ -1120,7 +1206,8 @@ Output PlayStep(World& world, Run& run, bool isStatic)
         log.angle = angle;
         log.yards = yards;
         log.answer = answer;
-        if (!Passes(answer, yards))
+        // A commitment looks farther than the order's stretch: its answer refuses no direction
+        if (!Passes(answer, yards) && yards <= world.bot.speed * ORDER_SECONDS)
         {
             long const index = std::lround(angle / (TWO_PI / static_cast<float>(DIRECTIONS)));
             refusedNow |=
@@ -1158,6 +1245,8 @@ Output PlayStep(World& world, Run& run, bool isStatic)
     }
     // 2, 3
     CheckRanks(world, out, in.memory.lastDirection);
+    // 61
+    bool const commitEnded = in.commitMs && CheckCommit(world, in, out, run);
     // 13 to 18
     if (p.flees)
     {
@@ -1197,13 +1286,26 @@ Output PlayStep(World& world, Run& run, bool isStatic)
                 worldExempted[kind] = true;
                 run.insideWobbled = run.insideWobbled || inside;
             }
+            // Under a commitment another alternation may have one of two reasons (committedWobbles), at most
+            // COMMIT_WOBBLES times a world: a bot that turns for ever has the same reasons (AV.40)
+            bool reasoned = false;
+            if (in.commitMs && alternates && !forced && !sidestep && !inside && IsDirection(value) &&
+                IsDirection(run.previous[1]))
+            {
+                bool const beside = StepsApart(static_cast<std::size_t>(value),
+                                               static_cast<std::size_t>(run.previous[1])) <= COMMIT_FREE_STEPS;
+                reasoned = (beside || commitEnded || run.endedBefore) && ++run.reasoned <= COMMIT_WOBBLES;
+                if (reasoned)
+                    ++committedWobbles[beside ? 0 : 1];
+            }
             if (alternates && Traced())
                 std::printf("   invariant 4: %d -> %d -> %d, %s\n", run.previous[0], run.previous[1], value,
                             forced     ? "exempt: the ground forced the return"
                             : sidestep ? "exempt: a sidestep forced by a rank that can be kept"
                             : inside   ? "exempt: the one wobble getting out of something every option breaks"
+                            : reasoned ? "beside the heading, or its commitment ended"
                                        : "FAILS");
-            Check(4, !alternates || forced || sidestep || inside,
+            Check(4, !alternates || forced || sidestep || inside || reasoned,
                   "the direction alternates in a world that does not change");
         }
         run.previous[0] = run.previous[1];
@@ -1211,6 +1313,7 @@ Output PlayStep(World& world, Run& run, bool isStatic)
         run.previousRefused = refusedNow;
         run.previousForcedOff = lastForcedOff;
         run.previousInside = insideNow;
+        run.endedBefore = commitEnded;
     }
     // 5, 6
     CheckPrediction(out);
@@ -1224,9 +1327,10 @@ Output PlayStep(World& world, Run& run, bool isStatic)
     CheckReport(out);
     // 10
     Check(10,
-          allocated == 0 && log.calls == out.groundTests && out.groundTests <= GROUND_TESTS_MAX &&
-              out.groundTests <= out.refused + 1 && p.unitCount <= UNITS_MAX && p.listCount <= LIST_MAX &&
-              p.entryCount <= ENTRIES_MAX,
+          allocated == 0 && log.calls == out.groundTests &&
+              out.groundTests <= GROUND_TESTS_MAX + (out.looked ? 1 : 0) &&
+              out.groundTests <= out.refused + 1 + (out.looked ? 1 : 0) && p.unitCount <= UNITS_MAX &&
+              p.listCount <= LIST_MAX && p.entryCount <= ENTRIES_MAX,
           "a step allocated, or tested more ground than it ordered on");
     // 11
     Check(11, SameOutput(out, twin) && again.calls == log.calls, "the same inputs gave another decision");
@@ -3318,7 +3422,7 @@ void Search(int worlds, bool record)
 {
     for (int i = 0; i < worlds; ++i)
     {
-        std::uint32_t const seed = SEED + static_cast<std::uint32_t>(i) * 7919u;
+        std::uint32_t const seed = playSeed + static_cast<std::uint32_t>(i) * 7919u;
         currentSeed = seed;
         currentCase = "search";
         World world(seed);
@@ -3342,21 +3446,27 @@ void Search(int worlds, bool record)
     currentSeed = 0;
 }
 
-// The search's worlds again with a way under the walk and the margins of some gaps: every invariant holds
+// A search world with a way under its walk and the margins of some gaps
+void MakeWayWorld(World& world, Script& script)
+{
+    MakeWorld(world, script);
+    for (Entry& entry : script.walk)
+        entry.way = entry.anchor == Anchor::Point;
+    for (std::size_t u = 0; u < world.bodies.size() && script.walk.size() < LIST_MAX; u += 3)
+        script.walk.push_back(
+            UnitEntry(world.bodies[u].unit.id, Kind::DefaultMargin, world.rng.Range(-1.0f, 4.0f), Rank::Walk));
+}
+
+// The search's worlds again with a way under the walk: every invariant holds
 void SearchWay(int worlds)
 {
     for (int i = 0; i < worlds; ++i)
     {
-        currentSeed = SEED + static_cast<std::uint32_t>(i) * 7919u;
+        currentSeed = playSeed + static_cast<std::uint32_t>(i) * 7919u;
         currentCase = "way-search";
         World world(currentSeed);
         Script script;
-        MakeWorld(world, script);
-        for (Entry& entry : script.walk)
-            entry.way = entry.anchor == Anchor::Point;
-        for (std::size_t u = 0; u < world.bodies.size() && script.walk.size() < LIST_MAX; u += 3)
-            script.walk.push_back(
-                UnitEntry(world.bodies[u].unit.id, Kind::DefaultMargin, world.rng.Range(-1.0f, 4.0f), Rank::Walk));
+        MakeWayWorld(world, script);
         Play(world, script, WORLD_STEPS, NoStep);
     }
     currentSeed = 0;
@@ -4072,6 +4182,119 @@ void SearchThreat(int worlds, bool record)
             count.reached, failedWorlds);
 }
 
+// Invariant 61 by hand: a bot that ran east for 0.4 s (or `headed` ms) and has its place in the north; the ways its
+// heading ends, the way back and forth is counted, and the time by the bot's number
+void CaseCommitment()
+{
+    currentCase = "commitment";
+    auto decide = [](World const& world, std::vector<Entry> const& list, std::uint32_t headed, Point place)
+    {
+        std::vector<Entry> entries = list;
+        entries.push_back(PointEntry(place, Kind::Within, 2.0f, Rank::TestPlace));
+        std::vector<Unit> units;
+        for (Body const& body : world.bodies)
+            units.push_back(body.unit);
+        Input in;
+        in.bot = world.bot;
+        in.units = units.data();
+        in.unitCount = units.size();
+        in.entries = entries.data();
+        in.entryCount = entries.size();
+        in.defaultRank = RankOf(Rank::DefaultKeepOut);
+        in.dangerRank = RankOf(Rank::FightDanger);
+        in.commitMs = COMMIT_PLAY_MS;
+        in.nowMs = 10000;
+        in.memory.started = true;
+        in.memory.lastDirection = 0;
+        in.memory.headedAtMs = in.nowMs - headed;
+        return Decide(in, [&](float angle, float yards) { return GroundOf(world, {}, angle, yards); });
+    };
+    auto keeps = [](Output const& out)
+    { return out.committed && out.decision.move == Move::Go && out.decision.candidate == 0; };
+    auto turns = [](Output const& out)
+    { return !out.committed && out.decision.move == Move::Go && out.decision.candidate != 0; };
+    Point const north{0.0f, 40.0f};
+    World open = OpenWorld({0.0f, 0.0f});
+    open.bot.speed = 7.0f;
+    Check(61, keeps(decide(open, {}, 400, north)), "a heading of 0.4 s was not kept");
+    Check(61, turns(decide(open, {}, COMMIT_PLAY_MS, north)), "a heading was kept past its time");
+    Output const slight = decide(open, {}, 400, {40.0f, 20.0f});
+    Check(61, !slight.committed && slight.decision.candidate >= 1 && slight.decision.candidate <= 2,
+          "a turn within 30 degrees was not free");
+    Check(61, decide(open, {}, 400, {1.0f, 0.0f}).decision.move == Move::Stand, "a bot that wants to stand was held");
+    World walled = open;
+    walled.walls.push_back({{4.4f, -20.0f}, {4.4f, 20.0f}});  // the order's 3.5 yd pass, the 4.2 yd ahead do not
+    Check(61, turns(decide(walled, {}, 400, north)), "a heading was kept towards a wall");
+    Entry const fire = PointEntry({8.0f, 0.0f}, Kind::FartherThan, 4.0f, Rank::FightDanger);
+    Check(61, turns(decide(open, {fire}, 400, north)), "a heading was kept into harmful ground");
+    Entry const near = PointEntry({8.0f, 0.0f}, Kind::FartherThan, 4.0f, Rank::TestKeepOut);
+    Check(61, keeps(decide(open, {near}, 400, north)), "another range ended a heading");
+    World fresh = open;
+    fresh.bodies.push_back(Enemy(1, {12.0f, 0.0f}, 9.0f));
+    Check(61, turns(decide(fresh, {}, 400, north)), "a heading was kept into a fresh creature's circle");
+    fresh.bodies[0].unit.aggroReach = 7.0f;
+    Check(61, keeps(decide(fresh, {}, 400, north)), "a circle's margin ended a heading");
+    fresh.bodies[0].unit.aggroReach = 9.0f;
+    fresh.bodies[0].unit.targetsBot = true;
+    fresh.bodies[0].unit.state = UnitState::FightsBot;
+    Check(61, keeps(decide(fresh, {}, 400, north)), "a creature of the fight ended a heading");
+    Entry const home = PointEntry({5.0f, 0.0f}, Kind::AwayFrom, 0.0f, Rank::FlightHome);
+    Check(61, turns(decide(open, {home}, 400, north)), "a fleeing bot was held");
+
+    std::uint32_t least = COMMIT_MS * 10;
+    std::uint32_t most = 0;
+    for (std::uint64_t number = 1; number <= 2000; ++number)
+    {
+        least = std::min(least, CommitMs(number));
+        most = std::max(most, CommitMs(number));
+    }
+    Check(61, least >= 560 && least < 580 && most <= 1120 && most > 1100, "a bot's time is not 0.7 to 1.4 times 0.8 s");
+
+    auto quick = [](std::vector<std::pair<std::uint8_t, std::uint32_t>> const& moves)
+    {
+        QuickTurns turnsOf;
+        for (auto const& [move, ms] : moves)
+            turnsOf.Add(move, ms);
+        return turnsOf.count;
+    };
+    std::uint8_t const stand = static_cast<std::uint8_t>(STANDING);
+    Check(61,
+          quick({{0, 200}, {6, 400}, {0, 600}}) == 1 && quick({{0, 200}, {6, 400}, {6, 1000}, {1, 1200}}) == 1 &&
+              quick({{0, 200}, {6, 400}, {6, 1000}, {0, 1400}}) == 0 && quick({{0, 200}, {2, 400}, {0, 600}}) == 0 &&
+              quick({{0, 200}, {stand, 400}, {0, 600}}) == 0 && quick({{0, 200}, {6, 400}, {0, 600}, {0, 800}}) == 1 &&
+              quick({{23, 200}, {6, 400}, {0, 600}, {6, 800}}) == 2,
+          "the quick back and forth is counted wrongly");
+}
+
+// The searches' worlds under a commitment, a part of their keep-outs harmful ground, and fleeing worlds
+void SearchCommit(int worlds)
+{
+    playCommitMs = COMMIT_PLAY_MS;
+    for (int i = 0; i < worlds; ++i)
+        for (bool const way : {false, true})
+        {
+            currentSeed = playSeed + static_cast<std::uint32_t>(i) * 7919u;
+            currentCase = "commit-search";
+            World world(currentSeed);
+            Script script;
+            if (way)
+                MakeWayWorld(world, script);
+            else
+                MakeWorld(world, script);
+            if (i % 2)
+                for (Entry& entry : script.walk)
+                    if (entry.kind == Kind::FartherThan && entry.rank == RankOf(Rank::TestKeepOut))
+                        entry.rank = RankOf(Rank::FightDanger);
+            long const failedBefore = tally.failed;
+            Play(world, script, WORLD_STEPS, NoStep);
+            if (!tally.quiet && tally.failed > failedBefore && counterexamples++ < 10)
+                std::printf("counterexample: commit world %u%s\n", currentSeed, way ? " with a way" : "");
+        }
+    currentSeed = 0;
+    SearchFlee(FLEE_MUTANT_WORLDS, false);
+    playCommitMs = 0;
+}
+
 struct MutantRow
 {
     Mutant mutant;
@@ -4079,7 +4302,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 52> MUTANTS{{
+constexpr std::array<MutantRow, 58> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -4132,6 +4355,12 @@ constexpr std::array<MutantRow, 52> MUTANTS{{
     {Mutant::WayForgetsHidden, "walks into one it saw on this walk and does not see now", 58},
     {Mutant::WayMoveWhole, "steps past the way's point", 60},
     {Mutant::WayAimPassed, "asks for no more than the distance a point is passed at", 60},
+    {Mutant::CommitNoEnd, "keeps a heading for ever", 61},
+    {Mutant::CommitIntoWall, "keeps a heading towards a wall", 61},
+    {Mutant::CommitIntoDanger, "keeps a heading into harmful ground", 61},
+    {Mutant::CommitIntoFresh, "keeps a heading into a fresh creature's circle", 61},
+    {Mutant::CommitOverStanding, "keeps a heading over standing", 61},
+    {Mutant::CommitInFlight, "keeps a fleeing bot's heading", 61},
 }};
 
 void Mutants()
@@ -4144,6 +4373,9 @@ void Mutants()
         mutant = row.mutant;
         HandMade();
         CaseWay();
+        CaseCommitment();
+        if (row.invariant == 61)
+            SearchCommit(COMMIT_MUTANT_WORLDS);
         Search(MUTANT_WORLDS, false);
         SearchFlee(FLEE_MUTANT_WORLDS, false);
         SearchWatch(WATCH_MUTANT_WORLDS, false);
@@ -4349,12 +4581,50 @@ void SearchCarried(int worlds)
                 worlds, carriedSteps, landedOrders);
 }
 
+// `seeds <first> <count> [<commit ms>]`: the searches from other seeds; what fails, by invariant and world
+int Seeds(std::uint32_t first, int count, std::uint32_t commitMs)
+{
+    playCommitMs = commitMs;
+    int failed = 0;
+    for (int i = 0; i < count; ++i)
+    {
+        playSeed = first + static_cast<std::uint32_t>(i);
+        for (bool const way : {false, true})
+        {
+            tally = Tally{};
+            if (way)
+                SearchWay(WAY_WORLDS);
+            else
+                Search(SEARCH_WORLDS, false);
+            if (!tally.failed)
+                continue;
+            ++failed;
+            std::printf("seed %u%s:", playSeed, way ? " with a way" : "");
+            for (int k = 0; k <= INVARIANTS; ++k)
+                if (tally.failedBy[k])
+                    std::printf(" invariant %d %ld", k, tally.failedBy[k]);
+            std::printf("\n");
+        }
+    }
+    std::printf(
+        "seeds: %d from %u, commit %u ms, %d searches failed; alternations %ld beside the heading, %ld after "
+        "its commitment ended\n",
+        count, first, commitMs, failed, committedWobbles[0], committedWobbles[1]);
+    return failed ? 1 : 0;
+}
+
 int main(int argc, char** argv)
 {
-    if (argc == 3 && std::strcmp(argv[1], "trace") == 0)
+    if (argc >= 4 && std::strcmp(argv[1], "seeds") == 0)
+        return Seeds(static_cast<std::uint32_t>(std::strtoul(argv[2], nullptr, 10)), std::atoi(argv[3]),
+                     argc > 4 ? static_cast<std::uint32_t>(std::strtoul(argv[4], nullptr, 10)) : 0);
+    if ((argc == 3 || argc == 4) && std::strcmp(argv[1], "trace") == 0)
     {
         bool const flee = argv[2][0] == 'f';  // `trace f<seed>`: a fleeing world
-        traceSeed = static_cast<std::uint32_t>(std::strtoul(argv[2] + (flee ? 1 : 0), nullptr, 10));
+        // `trace y<seed>`: a world with a way (a case's name may begin with a w); then the commitment's ms
+        bool const way = argv[2][0] == 'y';
+        playCommitMs = argc == 4 ? static_cast<std::uint32_t>(std::strtoul(argv[3], nullptr, 10)) : 0;
+        traceSeed = static_cast<std::uint32_t>(std::strtoul(argv[2] + (flee || way ? 1 : 0), nullptr, 10));
         traceCase = traceSeed ? nullptr : argv[2];
         tally.quiet = true;
         if (traceCase)
@@ -4362,11 +4632,13 @@ int main(int argc, char** argv)
         else
         {
             currentSeed = traceSeed;
-            currentCase = flee ? "flee-search" : "search";
+            currentCase = flee ? "flee-search" : way ? "way-search" : "search";
             World world(traceSeed);
             Script script;
             if (flee)
                 MakeFleeWorld(world, script);
+            else if (way)
+                MakeWayWorld(world, script);
             else
                 MakeWorld(world, script);
             std::printf("units %zu walls %zu place %s (%.1f, %.1f) static %d speed %.1f\n", world.bodies.size(),
@@ -4403,6 +4675,10 @@ int main(int argc, char** argv)
     fingerprinting = false;
     CaseWay();
     SearchWay(WAY_WORLDS);
+    CaseCommitment();
+    SearchCommit(SEARCH_WORLDS);
+    std::printf("commitment: alternations in worlds that stand still: %ld beside the heading, %ld after it ended\n",
+                committedWobbles[0], committedWobbles[1]);
     std::printf("non-fleeing decisions: fingerprint %016llx, before AS27a %016llx\n",
                 static_cast<unsigned long long>(fingerprint), static_cast<unsigned long long>(NON_FLEEING_FINGERPRINT));
     currentCase = "fingerprint";

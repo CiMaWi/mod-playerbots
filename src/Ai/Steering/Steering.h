@@ -101,6 +101,11 @@ struct Store
     std::uint32_t wobbles = 0;
     std::uint32_t wobbleRows = 0;
     std::uint32_t wobbleRowMs = 0;
+    // The commitment (AV.13): how long this bot keeps a heading (SteeringRules::CommitMs); its quick back and forth
+    // since `begin`, the `end` row's id; how long a within of the test source was broken, by its rank
+    std::uint32_t commitMs = 0;
+    SteeringRules::QuickTurns quick;
+    std::array<std::uint32_t, SteeringRules::RANKS_MAX> testBrokenMs{};
     float walkedYards = 0.0f;  // the test print's reading: the way walked between steps, and the time spent moving
     std::uint32_t movingMs = 0;
     float lastX = 0.0f;
@@ -251,7 +256,8 @@ void Set(PlayerbotAI* botAI, Source source, SteeringRules::Entry const* entries,
          std::uint32_t lapseMs);
 // Removes the source's entries. The world log's `Steer` rows (AS5c): `begin <sources>` at the first step, `state
 // <word>` on a change of the step's state, `end cleared|lapsed|died|moved` when it hands the bot back (amount: the ms
-// since begin), and `wobble ...` (SteeringRules::WobbleText) when the moves go A, B, A
+// since begin; id: the quick back and forth since begin), and `wobble ...` (SteeringRules::WobbleText) when the moves
+// go A, B, A
 void Clear(PlayerbotAI* botAI, Source source);
 // The report of the last step; nullptr for a bot that never steered
 SteeringRules::Report const* Read(PlayerbotAI const* botAI);

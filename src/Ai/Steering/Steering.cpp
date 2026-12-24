@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -180,7 +181,7 @@ struct Item
         Place,    // place <x> <y> <range>
         Away,     // away <degrees> <yards> <range>: a place from where the bot stands at the take
         Farther,  // farther <entry> <yards>: the nearest creature of the entry, at the take
-        Within,   // within <entry> <yards>
+        Within,   // within <entry> <yards>; both also at a fight's ranks: reach, beside (within), back (farther)
         Hold      // hold: still, at the bot's place at the take
     };
     What what = What::Place;
@@ -188,6 +189,7 @@ struct Item
     float b = 0.0f;
     float c = 0.0f;
     std::uint32_t entry = 0;
+    Rank rank = Rank::TestPlace;  // Farther, Within
 };
 
 struct Post
@@ -196,6 +198,7 @@ struct Post
     bool withAi = false;  // the bot's own AI goes on beside the entries (no passive): its raw orders meet the refusal
     bool once = false;
     std::uint32_t lapseMs = 0;
+    std::optional<std::uint32_t> commitMs;  // how long the bot keeps a heading; none: its own time
     std::vector<Item> items;
     std::uint32_t postedMs = 0;
 };
@@ -207,7 +210,10 @@ std::atomic<std::uint32_t> postCount{0};
 Store& StoreOf(PlayerbotAI* botAI)
 {
     if (!botAI->steering)
+    {
         botAI->steering = std::make_unique<Store>();
+        botAI->steering->commitMs = SteeringRules::CommitMs(botAI->GetBot()->GetGUID().GetCounter());
+    }
     return *botAI->steering;
 }
 
@@ -1165,7 +1171,8 @@ void End(PlayerbotAI* botAI, Player* bot, Store& store, EndWhy why)
     if (EventLog::Wanted(EventLog::EventType::Steer))
     {
         std::string const text = std::string("end ") + EndWord(why);
-        EventLog::Emit(bot, EventLog::EventType::Steer, text.c_str(), 0, getMSTimeDiff(store.beginMs, getMSTime()));
+        EventLog::Emit(bot, EventLog::EventType::Steer, text.c_str(), store.quick.count,
+                       getMSTimeDiff(store.beginMs, getMSTime()));
     }
     botAI->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get().clear();
     WakeAI(botAI, store);
@@ -2543,6 +2550,8 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     {
         store.running = true;
         store.beginMs = now;
+        store.quick = SteeringRules::QuickTurns{};
+        store.testBrokenMs = {};
         BeginRow(bot, store);
     }
     ++store.steps;
@@ -2551,6 +2560,12 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
         store.walkedYards += bot->GetExactDist2d(store.lastX, store.lastY);
         if (!bot->movespline->Finalized())
             store.movingMs += getMSTimeDiff(store.lastStepMs, now);
+        if (store.testCount)
+            for (std::size_t e = 0; e < store.last.prepared.listCount; ++e)
+                if (store.last.prepared.entries[e].kind == SteeringRules::Kind::Within &&
+                    store.last.prepared.entries[e].source == SourceValue(Source::Test) &&
+                    store.last.report.entries[e].state == SteeringRules::EntryState::Broken)
+                    store.testBrokenMs[store.last.prepared.entries[e].rank] += getMSTimeDiff(store.lastStepMs, now);
     }
     store.lastX = bot->GetPositionX();
     store.lastY = bot->GetPositionY();
@@ -2578,6 +2593,8 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     in.entries = store.list.entries.data();
     in.entryCount = store.list.count;
     in.defaultRank = RankValue(Rank::DefaultKeepOut);
+    in.dangerRank = RankValue(Rank::FightDanger);
+    in.commitMs = store.commitMs;
     in.memory = store.memory;
     in.nowMs = now;
 
@@ -2586,11 +2603,13 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     store.refusedNow = 0;
     // A step under a way takes the test the way's question took: else the bot stands at a corner of the mesh
     bool const way = std::any_of(in.entries, in.entries + in.entryCount, [](Entry const& e) { return e.way; });
-    auto ground = [bot, &from, &store, way](float angle, float yards)
+    // The commitment asks farther than the order's stretch: its answer refuses no direction
+    float const stretch = in.bot.speed * SteeringRules::ORDER_SECONDS;
+    auto ground = [bot, &from, &store, way, stretch](float angle, float yards)
     {
         SteeringRules::GroundAnswer const answer =
             way ? GroundOnWay(bot, from, angle, yards, from.z) : GroundAt(bot, from, angle, yards);
-        if (!SteeringRules::Passes(answer, yards))
+        if (yards <= stretch && !SteeringRules::Passes(answer, yards))
         {
             long const index = std::lround(angle / (SteeringRules::TWO_PI / SteeringRules::DIRECTIONS));
             std::size_t const k = static_cast<std::size_t>(index) % SteeringRules::DIRECTIONS;
@@ -2636,6 +2655,7 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     std::uint8_t const move = SteeringRules::MoveOf(store.last.decision);
     if (SteeringRules::Wobbles(store.moveA, store.moveB, move, store.refusedBefore, store.refusedNow))
         WobbleRow(bot, store, move, now);
+    store.quick.Add(move, now);
     store.moveA = store.moveB;
     store.moveB = move;
     store.refusedBefore = store.refusedNow;
@@ -2775,6 +2795,7 @@ void TakePosts(PlayerbotAI* botAI, Player* bot, std::uint32_t now)
             {
                 botAI->steering->testCount = 0;
                 botAI->steering->testRenew = false;
+                botAI->steering->commitMs = SteeringRules::CommitMs(bot->GetGUID().GetCounter());
                 Clear(botAI, Source::Test);
             }
             continue;
@@ -2825,7 +2846,7 @@ void TakePosts(PlayerbotAI* botAI, Player* bot, std::uint32_t now)
                     entry.kind = item.what == Item::What::Farther ? SteeringRules::Kind::FartherThan
                                                                   : SteeringRules::Kind::Within;
                     entry.range = item.a;
-                    entry.rank = RankValue(item.what == Item::What::Farther ? Rank::TestKeepOut : Rank::TestBand);
+                    entry.rank = RankValue(item.rank);
                     break;
                 }
             }
@@ -2835,6 +2856,7 @@ void TakePosts(PlayerbotAI* botAI, Player* bot, std::uint32_t now)
             continue;
         Set(botAI, Source::Test, entries.data(), count, post.once ? post.lapseMs : RENEW_LAPSE_MS);
         Store& store = *botAI->steering;
+        store.commitMs = post.commitMs.value_or(SteeringRules::CommitMs(bot->GetGUID().GetCounter()));
         std::copy_n(entries.begin(), count, store.testEntries.begin());
         store.testCount = post.once ? 0 : count;
         store.testRenew = !post.once;
@@ -2991,6 +3013,16 @@ std::vector<std::string> PrintLines(PlayerbotAI* botAI, Player* bot, std::string
                                                         : std::string("pet none");
     lines.push_back(Acore::StringFormat("[AW] {} steer last step: ground short{}; {}", bot->GetName(),
                                         shortOn.empty() ? std::string(" on none") : shortOn, petText));
+    // The commitment (AV.13): the bot's time, its quick back and forth since `begin`, and how long the test source's
+    // withins were broken, by rank
+    std::string brokenBy;
+    for (std::size_t rank = 0; rank < store->testBrokenMs.size(); ++rank)
+        if (store->testBrokenMs[rank])
+            brokenBy +=
+                Acore::StringFormat(" {}:{}", RankName(static_cast<std::uint8_t>(rank)), store->testBrokenMs[rank]);
+    lines.push_back(Acore::StringFormat(
+        "[AW] {} steer keep: {} ms, quick {} in {} ms, broken ms{}", name, store->commitMs, store->quick.count,
+        getMSTimeDiff(store->beginMs, store->lastStepMs), brokenBy.empty() ? std::string(" none") : brokenBy));
     // The watch (AS16): armed or not, the creatures with attention at its last step, its counters; the server's
     lines.push_back(Acore::StringFormat(
         "[AW] {} steer watch: armed {} attention {} arms {} steps {} armed {} ms wakes {}; server: watch steps {} "
@@ -3054,6 +3086,14 @@ bool ParseItems(std::vector<std::string_view> const& words, std::size_t at, Post
         post.once = true;
         post.lapseMs = static_cast<std::uint32_t>(ms);
     }
+    if (at < words.size() && words[at] == "keep")
+    {
+        float ms = 0.0f;
+        ++at;
+        if (!ParseFloat(words, at, ms) || ms < 0.0f)
+            return false;
+        post.commitMs = static_cast<std::uint32_t>(ms);
+    }
     while (at < words.size())
     {
         Item item;
@@ -3064,9 +3104,14 @@ bool ParseItems(std::vector<std::string_view> const& words, std::size_t at, Post
             if (!ParseFloat(words, at, item.a) || !ParseFloat(words, at, item.b) || !ParseFloat(words, at, item.c))
                 return false;
         }
-        else if (what == "farther" || what == "within")
+        else if (what == "farther" || what == "within" || what == "reach" || what == "beside" || what == "back")
         {
-            item.what = what == "farther" ? Item::What::Farther : Item::What::Within;
+            item.what = what == "farther" || what == "back" ? Item::What::Farther : Item::What::Within;
+            item.rank = what == "farther"  ? Rank::TestKeepOut
+                        : what == "within" ? Rank::TestBand
+                        : what == "reach"  ? Rank::FightReach
+                        : what == "beside" ? Rank::FightPlace
+                                           : Rank::FightBack;
             float entry = 0.0f;
             if (!ParseFloat(words, at, entry) || entry <= 0.0f || !ParseFloat(words, at, item.a))
                 return false;
@@ -3625,10 +3670,11 @@ bool HandleCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view re
     {
         handler->SendErrorMessage(
             "Usage: .playerbots aw steer <bot> [print [<tag>] | clear | goal <entry>|off | set [free] [once <ms>] "
-            "<item> ..]; items: "
+            "[keep <ms>] <item> ..]; items: "
             "place <x> "
             "<y> <range> | "
-            "away <degrees> <yd> <range> | farther <entry> <yd> | within <entry> <yd> | hold");
+            "away <degrees> <yd> <range> | farther <entry> <yd> | within <entry> <yd> | reach|beside|back "
+            "<entry> <yd> | hold");
         return false;
     }
     bool const clear = post.clear;
