@@ -34,6 +34,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "TestConstraints.h"
+#include "ThreatValues.h"
 #include "WorldLog.h"
 
 namespace
@@ -154,6 +155,10 @@ public:
         if (ended)
             return;
         ++judged;
+        // Read apart from the judging, which may refuse the unit before it comes to the own control
+        if (Aura const* const held = botAI->GetAura(spell, unit, true))
+            ownRunsOut = ownRunsOut || !ControlRules::OwnControlBlocks(held->GetDuration(), held->GetMaxDuration(),
+                                                                       castMs, unit->IsControlledByPlayer());
         Word const word = Judge(unit);
         bool const endsPick = ControlRules::EndsPick(word, refusal == CombatTally::CastRefusal::Cooldown);
         if (unit == mark)
@@ -195,7 +200,8 @@ public:
         Unit* answer = nullptr;
         if (!ended)
         {
-            std::size_t const best = ControlRules::Pick(std::span<ControlRules::Due const>(due.data(), count), grouped);
+            std::size_t const best =
+                ControlRules::Pick(std::span<ControlRules::Due const>(due.data(), count), grouped, ownRunsOut);
             answer = best == ControlRules::NO_PICK ? nullptr : units[best];
         }
         TracePick(answer);
@@ -375,6 +381,7 @@ private:
     SpellInfo const* tool = nullptr;
     bool grouped = false;
     bool ended = false;
+    bool ownRunsOut = false;  // the own control on a unit is due for its renewal
     Unit* mark = nullptr;
     Unit* target = nullptr;
     float danger = 0.0f;
@@ -479,7 +486,7 @@ public:
         {
             if (count < DUE_MAX)
             {
-                due[count] = ControlRules::ReliefCandidate{PlayerbotAI::IsHeal(victim), unit == target};
+                due[count] = ControlRules::ReliefCandidate{victim && PlayerbotAI::IsHeal(victim), unit == target};
                 units[count++] = unit;
             }
             return;
@@ -510,6 +517,8 @@ private:
         in.spared = victim && ControlRules::SparesHealthy(spell, victim == bot, bot->GetLevel()) &&
                     victim->GetHealthPct() >= static_cast<float>(sPlayerbotAIConfig.MediumHealth);
         in.onItsWay = true;
+        // A creature that runs has no victim; a player in fear is judged by whom it fights, as before
+        in.runs = !unit->IsPlayer() && ThreatFleeing(unit);
         Word word = ControlRules::ReliefDue(in);
         if (word != Word::None)
             return word;
@@ -530,7 +539,7 @@ private:
         }
 
         bool const snare = kind == ControlRules::ReliefKind::Snare;
-        if (snare)
+        if (snare && victim && !in.runs)
         {
             in.onItsWay = ControlRules::OnItsWay(unit->isMoving(), unit->IsWithinMeleeRange(victim));
             if (!in.onItsWay)

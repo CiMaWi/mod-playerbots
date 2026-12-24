@@ -191,7 +191,8 @@ inline bool OwnControlBlocks(std::int32_t timeLeftMs, std::int32_t durationMs, s
 }
 
 // The pick among the units that are due: the mark; else the unit the bot's own control is on (the tool holds one unit
-// a caster, so another pick frees it); else the first one lacking a tank or a damage dealer among its
+// a caster, so another pick frees it); none while that control runs out and its unit is not due (ownRunsOut: refused,
+// out of range), so no other pick frees it early; else the first one lacking a tank or a damage dealer among its
 // attackers; else the one farthest from the group's tanks (the first found on a tie); alone the first found
 struct Due
 {
@@ -203,7 +204,7 @@ struct Due
 
 constexpr std::size_t NO_PICK = static_cast<std::size_t>(-1);
 
-inline std::size_t Pick(std::span<Due const> due, bool grouped)
+inline std::size_t Pick(std::span<Due const> due, bool grouped, bool ownRunsOut = false)
 {
     if (due.empty())
         return NO_PICK;
@@ -213,6 +214,8 @@ inline std::size_t Pick(std::span<Due const> due, bool grouped)
     for (std::size_t i = 0; i < due.size(); ++i)
         if (due[i].own)
             return i;
+    if (ownRunsOut)
+        return NO_PICK;
     if (!grouped)
         return 0;
     for (std::size_t i = 0; i < due.size(); ++i)
@@ -344,14 +347,15 @@ struct ReliefInput
     bool claimed = false;
     bool kept = false;    // see KeptForCasts
     bool spared = false;  // see SparesHealthy, and the victim is healthy
+    bool runs = false;    // the unit runs from the fight: it has no victim to spare and is on its way
 };
 
 // CF.152's order: immune, cast, still, controlled, dr, claimed, caster (CF.318). A tool that relieves nothing, or a
-// unit whose victim is no candidate, is no candidate (Word::Target: nothing is written). No danger, health, tank, pack
-// or dot test: no relieve tool breaks by damage
+// unit whose victim is no candidate and that does not run, is no candidate (Word::Target: nothing is written). No
+// danger, health, tank, pack or dot test: no relieve tool breaks by damage
 inline Word ReliefDue(ReliefInput const& in)
 {
-    if (in.kind == ReliefKind::None || !in.victimOk)
+    if (in.kind == ReliefKind::None || (!in.victimOk && !in.runs))
         return Word::Target;
     if (in.spared)
         return Word::Health;
@@ -359,7 +363,7 @@ inline Word ReliefDue(ReliefInput const& in)
         return Word::Immune;
     if (!in.castOk || !in.inRange)
         return Word::Cast;
-    if (in.kind == ReliefKind::Snare && !in.onItsWay)
+    if (in.kind == ReliefKind::Snare && !in.onItsWay && !in.runs)
         return Word::Still;
     if (in.controlled || (in.kind == ReliefKind::Snare && in.anySnare))
         return Word::Controlled;

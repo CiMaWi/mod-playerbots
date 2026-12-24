@@ -69,6 +69,11 @@ void TestTankWithThreat()
 
 void TestNoTankAndFleeing()
 {
+    // KE2b: the three movement types of a creature that runs; 5 chases, 12 stands after the run for help
+    Check(Runs(MOTION_FLEEING) && Runs(MOTION_TIMED_FLEEING), "a creature in fear runs");
+    Check(Runs(MOTION_ASSISTANCE), "a creature on its way for help runs");
+    Check(!Runs(5) && !Runs(12) && !Runs(0), "chasing, standing for help and idle do not");
+
     Check(Percent(40.0f, NO_TANK_THREAT, false, true, false) == 0, "no tank");
     Check(Percent(40.0f, NO_TANK_THREAT, false, true, true) == 0, "no tank, fleeing");
     Check(Percent(100.0f, 200.0f, true, true, true) == 0, "fleeing, tank with threat");

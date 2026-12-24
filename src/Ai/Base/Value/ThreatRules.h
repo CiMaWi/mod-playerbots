@@ -22,6 +22,17 @@ namespace ThreatRules
 // What the callers read as "above the tank"
 constexpr std::uint8_t ABOVE_TANK = 100;
 
+// The core's movement generators of a creature that runs from the fight: in fear, or to fetch help
+// (ASSISTANCE_DISTRACT is not one: it stands there). ThreatValues.cpp asserts them against the core's enum
+constexpr std::uint32_t MOTION_FLEEING = 9;
+constexpr std::uint32_t MOTION_ASSISTANCE = 11;
+constexpr std::uint32_t MOTION_TIMED_FLEEING = 13;
+
+constexpr bool Runs(std::uint32_t motion)
+{
+    return motion == MOTION_FLEEING || motion == MOTION_ASSISTANCE || motion == MOTION_TIMED_FLEEING;
+}
+
 // tankThreat is the highest among living tanks; without one it is below 0
 inline std::uint8_t Percent(float botThreat, float tankThreat, bool hasTank, bool targetInCombat, bool fleeing)
 {

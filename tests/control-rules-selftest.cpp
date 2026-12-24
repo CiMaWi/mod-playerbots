@@ -301,6 +301,13 @@ void Picks()
 
     due = {{false, false, 5.0f}, {false, true, 9.0f}, {false, false, 1.0f, true}};
     Check(Pick(due, true) == 2 && Pick(due, false) == 2, "the own unit before the others, grouped or alone");
+    Check(Pick(due, true, true) == 2, "the own control running out: its unit is picked");
+    std::vector<Due> const others = {{false, false, 5.0f}, {false, false, 9.0f}};
+    Check(Pick(others, true, true) == NO_PICK && Pick(others, false, true) == NO_PICK,
+          "the own control running out and its unit refused: no other enemy");
+    Check(Pick(others, true) == 1 && Pick(others, false) == 0, "the own control ended: the others are picked again");
+    std::vector<Due> const marked = {{false, false, 5.0f}, {true, false, 9.0f}};
+    Check(Pick(marked, true, true) == 1, "the mark is an order, whatever the own control does");
     std::vector<Due> without = due;
     without[2].own = false;
     Check(Pick(without, true) != 2 && Pick(without, false) != 2, "mutant refused: Pick without the own unit");
@@ -321,11 +328,11 @@ Word ReliefOracle(ReliefInput const& in)
 {
     bool const snare = in.kind == ReliefKind::Snare;
     std::array<std::pair<Word, bool>, 9> tests = {{
-        {Word::Target, in.kind == ReliefKind::None || !in.victimOk},
+        {Word::Target, in.kind == ReliefKind::None || (!in.victimOk && !in.runs)},
         {Word::Health, in.spared},
         {Word::Immune, !in.lands},
         {Word::Cast, !in.castOk || !in.inRange},
-        {Word::Still, snare && !in.onItsWay},
+        {Word::Still, snare && !in.onItsWay && !in.runs},
         {Word::Controlled, in.controlled || (snare && in.anySnare)},
         {Word::Dr, in.dr == DrStep::Quarter || in.dr == DrStep::Immune},
         {Word::Claimed, in.claimed},
@@ -356,7 +363,7 @@ void Relief()
     std::uint64_t cells = 0;
     bool oracleOk = true;
     for (int kind = 0; kind < 3; ++kind)
-        for (int bits = 0; bits < 1024; ++bits)
+        for (int bits = 0; bits < 2048; ++bits)
             for (DrStep step : {DrStep::Full, DrStep::Half, DrStep::Quarter, DrStep::Immune})
             {
                 ReliefInput in;
@@ -371,11 +378,12 @@ void Relief()
                 in.kept = bits & 128;
                 in.inRange = bits & 256;
                 in.spared = bits & 512;
+                in.runs = bits & 1024;
                 in.dr = step;
                 ++cells;
                 oracleOk = oracleOk && ReliefDue(in) == ReliefOracle(in);
             }
-    Check(cells == 3u * 1024 * 4, "the relieve grid has every cell");
+    Check(cells == 3u * 2048 * 4, "the relieve grid has every cell");
     Check(oracleOk, "the relieve word is the oracle's in every cell");
     ReliefInput in = Ready();
     Check(ReliefDue(in) == Word::None, "a stun at a free attacker standing in reach is due");
@@ -404,6 +412,16 @@ void Relief()
     in.kind = ReliefKind::None;
     Check(ReliefDue(in) == Word::Target, "no relieve tool, no candidate");
     Check(std::string(WordName(Word::Still)) == "still", "the word still");
+    // KE2b: a creature that runs has no victim and is on its way
+    in = Ready();
+    in.victimOk = false;
+    in.runs = true;
+    Check(ReliefDue(in) == Word::None, "a stun at a runner without a victim is due");
+    in.kind = ReliefKind::Snare;
+    in.onItsWay = false;
+    Check(ReliefDue(in) == Word::None, "a slow at a runner without a victim is due");
+    in.controlled = true;
+    Check(ReliefDue(in) == Word::Controlled, "a feared runner stays controlled");
     // CF.318: a tool kept for a caster's cast
     in = Ready();
     in.kept = true;
