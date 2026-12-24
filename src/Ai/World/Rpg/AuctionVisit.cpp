@@ -1243,7 +1243,8 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
                                         led.units, buyer.now, bot->GetGUID().GetCounter()});
         WriteBuyRow(bot, AuctionWords::Choice::Skip, choice.reason, price, ceiling, cost, spendable, owner,
                     line.useSlot, line.item,
-                    asks && ((bag && line.item == visit.bagAsk) || (gear && line.item == visit.gearAsk)));
+                    asks && ((bag && line.item == visit.bagAsk) || (gear && line.item == visit.gearAsk) ||
+                             line.item == visit.upgradeAsk));
         WriteFactorRow(botAI, bot, choice.reason, FactorPercent(line), owner, worth, units, line.item);
         return false;
     }
@@ -1281,7 +1282,8 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
 // worn gear are current. Without a line, one no_offer row per slot the bot would fill (empty or lagging; EC32): demand
 // without supply, for the market's readers (item 0, the slot as the value). On the strength buy trip (SG7, PLAN 3.4)
 // only the lines of slots behind stay, the one that lags most first. Off the strength trip then the upgrade line of a
-// scroll or gem (profession coverage WPC36b, item use WI22d, EnchantPieces::ScrollLineAt), and last the piece of gear a
+// scroll or gem (profession coverage WPC36b, item use WI22d, EnchantPieces::ScrollLineAt), where none is listed an ask
+// for the one most worth to the bot (WPC48, EnchantPieces::AskAt), and last the piece of gear a
 // crafter could make that the bot asks for (economy EC55b, GearWorth::AskAt): a line that finds no offer within its
 // limit and leaves the ask, after a gear purchase of the visit none
 void BuildGearLines(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot const& index, uint8 houseId)
@@ -1318,13 +1320,27 @@ void BuildGearLines(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot cons
     if (trip.on)
         return;
     auto const scrollStarted = std::chrono::steady_clock::now();
+    bool listed = false;
     if (std::optional<AuctionRules::BuyLine> const scroll =
             EnchantPieces::ScrollLineAt(botAI, index, houseId, visit.only, spendable))
+    {
         visit.gearLines.push_back(*scroll);
+        listed = true;
+    }
     RecordStep("auction scroll line", scrollStarted);
     if (GearWorth::BuysNoGear(spendable))
         return;
     auto const askStarted = std::chrono::steady_clock::now();
+    if (!listed)
+        if (std::optional<CraftedAsks::Ask> const ask =
+                EnchantPieces::AskAt(botAI, index, houseId, visit.only, spendable))
+        {
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(ask->item);
+            AuctionRules::BuyLine line = GearWorth::GearLine(ask->item, ask->worth, 0, Planner::CopperWeightOf(botAI));
+            line.excessUnitWorth = proto ? proto->SellPrice : 0;
+            visit.upgradeAsk = ask->item;
+            visit.gearLines.push_back(line);
+        }
     if (std::optional<CraftedAsks::Ask> const ask =
             GearWorth::AskAt(botAI, index, houseId, visit.only, visit.gearOffered, spendable))
     {

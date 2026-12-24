@@ -2913,6 +2913,44 @@ void CheckSaleAsks()
           "sale by asks (e): offers within the asks' limits answer them (no bag); dearer offers leave them open");
     Check(castsOf(atAsks, R_BAG) == 4,
           "sale by asks (f): a bag sold under its bars' cost while asks stand is made at the asks, four units");
+
+    // Profession coverage WPC48: one ask for an unlisted cut gem is served by the crafter that holds the uncut one
+    constexpr std::uint32_t CUT = 9310;
+    constexpr std::uint32_t UNCUT = 9311;
+    constexpr std::uint32_t R_CUT = 9309;
+    World gems = HandWorld();
+    gems.recipes.push_back(MakeRecipe(SMITH, R_CUT, CUT, {{UNCUT, 1}}, 15, 50, 1000));
+    gems.items.push_back(Fact(CUT));
+    gems.items.push_back(Fact(UNCUT));
+    gems.sell[CUT] = 5;
+    gems.sell[UNCUT] = 2;
+    RecipeIndex const gemIndex = gems.Index();
+    PathBot cutter = HandBot();
+    cutter.knownRecipes = {R_CUT};
+    cutter.held = {{UNCUT, 3}};
+    auto const cutsAt = [&](bool asked)
+    {
+        auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+        AuctionIndex::TypicalPrice& uncut = snapshot->items[UNCUT].typical;
+        uncut.unitPrice = 100;
+        uncut.sample = 10;
+        uncut.weight = 10.0;
+        if (asked)
+        {
+            AuctionIndex::UnmetAsks& asks = snapshot->items[CUT].unmet;
+            asks.asks = asks.units = 1;
+            asks.limits = {1500};
+            asks.topLimit = 1500;
+        }
+        PathWorld paths = WorldOf(gemIndex, gems);
+        paths.market = Market::View{snapshot, {}, {}, [](std::uint32_t) { return 5u; }};
+        paths.own.drawId = 1;
+        Weigher const weigher(cutter, paths);
+        Path path;
+        weigher.TakeClaims(path, weigher.Claim(path));
+        return castsOf(path.queue, R_CUT);
+    };
+    Check(cutsAt(true) == 1 && cutsAt(false) == 0, "sale by asks (g): the asked gem is cut, none without the ask");
 }
 
 // Economy EC63 (EC.27): a research spell finds one of the recipes of its pool the bot lacks and its skill allows. A

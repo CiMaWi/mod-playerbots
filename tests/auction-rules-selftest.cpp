@@ -6543,6 +6543,26 @@ void CheckPieces(std::string const& root)
          {Skill::Blacksmithing, Skill::Leatherworking, Skill::Tailoring, Skill::Engineering, Skill::Jewelcrafting})
         Check(bySkill[static_cast<std::uint16_t>(skill)] > 0, "pieces: every maker of gear has some");
     Check(CraftedUses::Pieces(index, nullptr).empty(), "pieces: none before the reference table is built");
+
+    // Profession coverage WPC48: the scrolls and gems a recipe makes, for the ask of an unlisted one
+    std::vector<CraftedUses::Upgrade> const upgrades = CraftedUses::Upgrades(index, &table);
+    int wrong = 0;
+    int scrolls = 0;
+    std::set<std::uint32_t> once;
+    for (CraftedUses::Upgrade const& upgrade : upgrades)
+    {
+        ItemInput const& item = *table.Input(upgrade.item);
+        bool const scroll = Recipes::IsScrollKey(upgrade.spell);
+        Recipe const* recipe = index.RecipeOf(upgrade.spell);
+        wrong += !recipe || recipe->product != upgrade.item || item.vendorStocked || !upgrade.copper ||
+                 (!scroll && item.classId != CraftedUses::CLASS_GEM) || !once.insert(upgrade.item).second;
+        scrolls += scroll;
+    }
+    std::cout << "crafted upgrades: " << scrolls << " scrolls, " << upgrades.size() - static_cast<std::size_t>(scrolls)
+              << " gems\n";
+    Check(wrong == 0 && scrolls > 50 && upgrades.size() - static_cast<std::size_t>(scrolls) > 100,
+          "upgrades: every scroll and gem a recipe makes and a player can trade, once");
+    Check(CraftedUses::Upgrades(index, nullptr).empty(), "upgrades: none before the reference table is built");
 }
 
 // The print's model of a bot [E]: gear scored by a few stat weights, chosen by the main stat of what it wears. The
