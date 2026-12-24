@@ -1698,8 +1698,8 @@ void Judges(std::filesystem::path const& src)
         char const* file;
         char const* function;
     };
-    for (Reader const& reader : {Reader{"Ai/Awareness/Awareness.cpp", "FightInput FightInputOf("},
-                                 Reader{"Ai/Awareness/Awareness.cpp", "bool ActsAgain("},
+    for (Reader const& reader : {Reader{"Ai/Awareness/FightJudgement.cpp", "FightInput FightInputOf("},
+                                 Reader{"Ai/Awareness/FightJudgement.cpp", "bool ActsAgain("},
                                  Reader{"Ai/Item/ItemUsable.cpp", "Situation Sample("}})
     {
         std::ifstream in(src / reader.file, std::ios::binary);

@@ -416,6 +416,14 @@ void ZoneChecks()
               Holds(items[0].text, "Goldshire") && !Holds(items[0].text, "Eastvale") && !HasDigit(items[0].text),
           "an own land: name, whose, level in words, the towns the bot knows only");
     Check(!Holds(items[0].text, "Lakeshire"), "a town above the bot's level is left out");
+    ZoneFact crowded = Land("Elwynn Forest", Side::Alliance, 1, 10, 12);
+    for (char const* town : {"First Lumber Camp", "Second Lumber Camp", "Third Lumber Camp", "Fourth Lumber Camp",
+                             "Fifth Lumber Camp", "Sixth Lumber Camp", "Seventh Lumber Camp", "Eighth Lumber Camp"})
+        crowded.towns.push_back({town, crowded.fact});
+    ZoneItems(ALLY12, {crowded}, items);
+    Check(items.size() == 1 && items[0].text.size() <= 200 && items[0].text.back() == '.' &&
+              Holds(items[0].text, "Second Lumber Camp") && !Holds(items[0].text, "Eighth"),
+          "a land of many towns: whole names only, within the wire's 200 bytes");
     ZoneItems(ALLY12, {Land("Dragonblight", Side::Neither, 71, 80, 65)}, items);
     Check(items.size() == 1 && items[0].word == L::ROW_LOOKUP_UNKNOWN && items[0].text == L::ZONE_UNKNOWN &&
               !Holds(items[0].text, "Dragonblight") && items[0].name == items[0].word,

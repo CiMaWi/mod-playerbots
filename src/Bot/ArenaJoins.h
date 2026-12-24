@@ -25,6 +25,9 @@ public:
         return instance;
     }
 
+    // Whether the player, with the group it leads, may ask now: no move or match holds the team, and nobody is taken
+    // out of an instance
+    static bool MayAsk(Player* player, bool asGroup);
     // Queues the group the player leads, or the player alone (a skirmish). Empty on success, else the reason
     std::string Join(Player* player, uint8 arenaType, bool rated, bool asGroup = true);
 

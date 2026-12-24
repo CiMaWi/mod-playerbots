@@ -427,6 +427,13 @@ void Credits()
     in.hitCredits.push_back({35771, 20610, false, false, 20982});
     in.hitCredits.push_back({35772, 20611, false, false, 20982});  // another spell's hit
     quests.push_back(Quest(10427, {{UseGoalKind::Kill, 20982}}));
+    // q12184: the same where the item's spell wants its target dead
+    UseSpell onDead = Spell(48046, UseTarget::UNIT);
+    onDead.requiresDead = true;
+    in.spells.push_back(onDead);
+    in.items.push_back({12184, 37045, 48046, {}});
+    in.hitCredits.push_back({48046, 26408, false, false, 26885});
+    quests.push_back(Quest(12184, {{UseGoalKind::Kill, 26885}}));
     // The hit is that of a spell the item's spell casts; the target is an object
     UseSpell carrier = Spell(35707, UseTarget::SELF);
     carrier.triggers = {35708};
@@ -502,6 +509,9 @@ void Credits()
               rule.entries == std::vector<std::uint32_t>{20610, 20777},
           "q10427: used on the creatures whose script credits the counter for this spell");
     Check(BringsFor(rule, 20982, false) == UseBrings::Credit, "q10427: nothing to kill after the use");
+    rule = only(12184);
+    Check(rule.kind == UseKind::UnitDead && rule.mustBeDead && rule.entries == std::vector<std::uint32_t>{26408},
+          "q12184: used on the slain creature");
     rule = only(10422);
     Check(rule.kind == UseKind::Object && rule.entries == std::vector<std::uint32_t>{184588} && rule.spellId == 35707,
           "a hit of the spell the item's spell casts counts, at an object");

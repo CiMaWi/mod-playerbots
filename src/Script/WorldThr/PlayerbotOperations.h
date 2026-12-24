@@ -12,6 +12,7 @@
 #include "ArenaRecruit.h"
 #include "ArenaTeamFormation.h"
 #include "ArenaTeamMgr.h"
+#include "BattleGroundJoinAction.h"
 #include "BotArenaTeams.h"
 #include "BotKind.h"
 #include "Group.h"
@@ -398,6 +399,34 @@ inline bool LeadsCompleteArenaTeamGroup(Player* leader, ArenaTeam const* team, u
     return true;
 }
 
+// map-chunks-2 MD13: a captain's rated arena join, decided on the world thread, where its members' queue state may be
+// read wherever they are (BGJoinAction::JoinRatedArena)
+class ArenaTeamJoinOperation : public PlayerbotOperation
+{
+public:
+    ArenaTeamJoinOperation(ObjectGuid captainGuid, BattlegroundQueueTypeId queueTypeId)
+        : _captainGuid(captainGuid), _queueTypeId(queueTypeId)
+    {
+    }
+
+    bool Execute() override
+    {
+        Player* captain = ObjectAccessor::FindPlayer(_captainGuid);
+        PlayerbotAI* botAI = captain ? PlayerbotsMgr::instance().GetPlayerbotAI(captain) : nullptr;
+        return botAI && BGJoinAction(botAI).JoinRatedArena(_queueTypeId);
+    }
+
+    ObjectGuid GetBotGuid() const override { return _captainGuid; }
+
+    std::string GetName() const override { return "ArenaTeamJoin"; }
+
+    bool IsValid() const override { return ObjectAccessor::FindPlayer(_captainGuid) != nullptr; }
+
+private:
+    ObjectGuid _captainGuid;
+    BattlegroundQueueTypeId _queueTypeId;
+};
+
 // Form arena group (world thread): queued by BGJoinAction::gatherArenaTeam, the only path that forms an arena group.
 // forceRepick (Playerbots.ArenaTeam.RepickEachQueue): re-form a standing group with the members given (a new pair)
 class ArenaGroupFormationOperation : public PlayerbotOperation
@@ -581,8 +610,8 @@ private:
 class ArenaJoinOperation : public PlayerbotOperation
 {
 public:
-    ArenaJoinOperation(ObjectGuid botGuid, uint8 arenaType, bool rated, bool asGroup)
-        : m_botGuid(botGuid), m_arenaType(arenaType), m_rated(rated), m_asGroup(asGroup)
+    ArenaJoinOperation(ObjectGuid botGuid, uint8 arenaType, bool asGroup)
+        : m_botGuid(botGuid), m_arenaType(arenaType), m_asGroup(asGroup)
     {
     }
 
@@ -592,26 +621,10 @@ public:
         if (!bot)
             return false;
 
-        // A move or a match took the team since the bot asked
-        if (TeamActivity::Instance().IsQueueBlocked(bot))
+        if (!ArenaJoins::MayAsk(bot, m_asGroup))
             return false;
 
-        // Nobody is taken for an arena out of an instance, a member of a standing group neither
-        auto const inOpenWorld = [](Player const* player)
-        { return player && player->FindMap() && !player->FindMap()->Instanceable(); };
-        if (!inOpenWorld(bot))
-            return false;
-
-        if (Group* group = m_asGroup ? bot->GetGroup() : nullptr)
-            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-                if (!inOpenWorld(ref->GetSource()))
-                    return false;
-
-        bool const joined = ArenaJoins::Instance().Join(bot, m_arenaType, m_rated, m_asGroup).empty();
-        if (m_rated)
-            RandomPlayerbotMgr::NoteArenaOnlyJoin(joined);
-
-        return joined;
+        return ArenaJoins::Instance().Join(bot, m_arenaType, false, m_asGroup).empty();
     }
 
     ObjectGuid GetBotGuid() const override { return m_botGuid; }
@@ -625,7 +638,6 @@ public:
 private:
     ObjectGuid m_botGuid;
     uint8 m_arenaType;
-    bool m_rated;
     bool m_asGroup;
 };
 

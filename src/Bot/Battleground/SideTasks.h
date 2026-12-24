@@ -68,6 +68,8 @@ struct MapRules
     uint8_t RideOn = 0;            // Task::RideOn of the tasks at a place
     bool Presses = false;          // Task::Presses of the tasks at a place
     uint8_t PlacesForFlag = 0;     // held before a flag is worth the trip
+    bool RestForFlag = false;      // who has nothing else to do goes for a flag that belongs to nobody, also before that
+    uint8_t MostForFlag = 0;       // of those: the others stay near the places. 0: all go
     // So many keep the stand of a flag that belongs to nobody, also while it is away: who stands there when it comes
     // back takes it. 0: they go once it is there
     uint8_t MiddleHands = 0;
@@ -100,9 +102,11 @@ constexpr uint8_t HOLD_LEAST = 2;
 constexpr int LEAST_TO_GUARD = 3;
 constexpr int MOST_HEADS = 5;  // more enemies than this turn a place no faster
 
-inline std::vector<Fit> FitsFor(TaskKey const& key)
+inline std::vector<Fit> FitsFor(TaskKey const& key, bool headsCount)
 {
     constexpr Fit guard = {ABILITY_STEALTH | ABILITY_RANGED | ABILITY_INTERRUPTS, 0};
+    // Where heads turn a place, who hides does not count, and who lives longest holds it longest
+    constexpr Fit holder = {ABILITY_STURDY, ABILITY_HEALER};
     constexpr Fit healer = {ABILITY_HEALER, 0};
     constexpr Fit helper = {ABILITY_FREES | ABILITY_CONTROLS, ABILITY_HEALER};
     constexpr Fit carrier = {ABILITY_STURDY | ABILITY_QUICK, ABILITY_HEALER};
@@ -110,7 +114,8 @@ inline std::vector<Fit> FitsFor(TaskKey const& key)
     switch (key.Kind)
     {
         case TaskKind::Guard:
-            return {guard, guard};
+            return headsCount && key.Place != NO_PLACE ? std::vector<Fit>{holder, holder}
+                                                       : std::vector<Fit>{guard, guard};
         case TaskKind::Take:
             return key.AboutFlag ? std::vector<Fit>{carrier, healer, helper} : std::vector<Fit>{healer};
         case TaskKind::Escort:
@@ -522,9 +527,49 @@ private:
             // Too few for a place of their own: they strengthen the middle
             if (_rules.MiddleHands && (GiveRest(TaskKind::Recover, left) || GiveRest(TaskKind::Take, left, true)))
                 return;
+            // A person who has no task cannot be sent: counted for the flag it would cost a place its bots
+            int const bots = std::max(left - IdlePersons(), 0);
+            int const goers = _rules.MostForFlag ? std::min<int>(bots, _rules.MostForFlag) : bots;
+            if (_rules.RestForFlag && SendForFlag(goers))
+            {
+                if (left > goers)
+                    AddReserve(Centre(), left - goers);
+                return;
+            }
 
             AddReserve(Centre(), left);
         }
+    }
+
+    int IdlePersons() const
+    {
+        return static_cast<int>(std::count_if(_state.Members.begin(), _state.Members.end(), [](Member const& member)
+                                              { return member.Human && !member.Led && !member.Holds; }));
+    }
+
+    // With a place to bring it to; too few would only fall one by one
+    bool SendForFlag(int hands)
+    {
+        if (!_held || hands < 1 || (hands < _rules.GroupLeast && !_small))
+            return false;
+
+        for (Flag const& flag : _state.Flags)
+        {
+            if (flag.Owner != Side::Nobody)
+                continue;
+            if (flag.CarriedBy == Side::Us)
+                return GiveRest(TaskKind::Escort, hands);
+            bool const theyHaveIt = flag.State == FlagState::Carried;
+            if (GiveRest(theyHaveIt ? TaskKind::Recover : TaskKind::Take, hands, true))
+                return true;
+
+            Task& task = Add(theyHaveIt ? TaskKind::Recover : TaskKind::Take, flag.At, hands, 1, WORTH_RESERVE,
+                             theyHaveIt ? TaskEnd::FlagHome : TaskEnd::FlagTaken);
+            MarkFlag(task, flag);
+            task.Together = true;
+            return true;
+        }
+        return false;
     }
 
     bool GiveRest(TaskKind kind, int free, bool ofFlag = false)
@@ -661,7 +706,7 @@ private:
                 continue;
             _tasks[i].Wanted = static_cast<uint8_t>(given[i]);
             if (_tasks[i].Fits.empty())
-                _tasks[i].Fits = FitsFor(_tasks[i].Key);
+                _tasks[i].Fits = FitsFor(_tasks[i].Key, _rules.AssaultSeconds <= 0.0f);
             filled.push_back(std::move(_tasks[i]));
         }
         _tasks = std::move(filled);

@@ -311,7 +311,6 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
     WorldObject* nearest = nullptr;
     float nearestYards = range;
     bool nearestFights = true;  // any target comes before none
-    std::size_t useful = 0;
     Planner::UseSpell const* spell = SpellOf(index.get(), *rule);
     std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;
     auto const consider = [&](WorldObject* target, UseSeen seen)
@@ -324,7 +323,6 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
         bool const fights = Planner::QuestExec::NeedsFight(seen);
         bool const usable =
             Planner::QuestExec::UseVerdict(seen) != UseAct::Skip && yards < range && !LeavesCovered(target);
-        useful += usable ? 1 : 0;
         if (usable && std::tie(fights, yards) < std::tie(nearestFights, nearestYards))
         {
             nearest = target;
@@ -366,7 +364,7 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
     data.usePending = false;
     data.useStep = 0;
     data.useInFight = false;
-    data.useOthers = useful > 1;
+    data.useOthers = candidates > 1;
     data.sightPoints = 0;
     data.repointAt = 0;
     Trace(bot, "hold", "use", nearestYards, data.questId,
@@ -529,10 +527,12 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
                               spell && spell->weakOnly);
     if (bot->isMoving() && !Steering::Refuses(botAI))
         bot->StopMoving();
+    // Off the mount and on with the use in the same step, as at an object: the mount action would mount the bot again
+    // before the next one
     if (bot->IsMounted())
     {
-        bot->Dismount();
-        return true;
+        bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+        Trace(bot, "dismount", "use", yards, data.questId);
     }
     if (NewRpgHelpers::RealShapeshift(bot))
     {
@@ -646,11 +646,15 @@ bool NewRpgDoQuestAction::FightBeforeUse(NewRpgInfo::DoQuest& data, Creature* fo
     }
     if (!data.attackedAt)
         data.attackedAt = std::max<uint32>(getMSTime(), 1);
-    bool const dismounts = bot->IsMounted();  // the action's call on a mount only dismounts; the next one attacks
     data.useFoe = foe->GetGUID();
+    bool const mounted = bot->IsMounted();
     bool const attacked = botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
     data.useFoe.Clear();
-    if (attacked && !dismounts)
+    if (mounted && !bot->IsMounted())
+        // Not Trace, as at EngageTarget: no further executor step follows from the dismount
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "dismount", "attack", bot->GetDistance(foe),
+                           {}, data.questId);
+    if (attacked)
     {
         data.useInFight = useInFight;
         data.useWeak = useInFight;

@@ -17,6 +17,7 @@
 #include "CreatureData.h"
 #include "ObjectMgr.h"
 #include "PlannerQuestInternal.h"
+#include "PlannerSmartWalk.h"
 #include "QuestIndex.h"
 #include "QuestTalkWay.h"
 #include "SmartScriptMgr.h"
@@ -27,36 +28,30 @@ namespace Planner
 {
 namespace
 {
-// Whether a SmartAI row leads to an action `leads` names: the row itself, the rows it links or their timed action lists
-template <typename Leads>
-bool LeadsTo(SmartAIEventList const& script, SmartScriptHolder const& start, Leads leads)
+// The items a SmartAI row puts into the player's bags, by its own action or by a spell it casts; `gives(item)` for each
+template <typename Gives>
+void ItemsGivenBy(SmartScriptHolder const& row, Gives gives)
 {
-    constexpr uint32 LINK_DEPTH = 4;  // links followed from the start row
-    SmartScriptHolder const* row = &start;
-    for (uint32 depth = 0; row && depth < LINK_DEPTH; ++depth)
+    switch (row.action.type)
     {
-        if (leads(*row))
-            return true;
-        std::vector<uint32> lists;
-        if (row->action.type == SMART_ACTION_CALL_TIMED_ACTIONLIST)
-            lists.push_back(row->action.timedActionList.id);
-        else if (row->action.type == SMART_ACTION_CALL_RANDOM_TIMED_ACTIONLIST)
-            for (uint32 const list : row->action.randTimedActionList.actionLists)
-                if (list)
-                    lists.push_back(list);
-        for (uint32 const list : lists)
-            for (SmartScriptHolder const& step :
-                 sSmartScriptMgr->GetScript(static_cast<int32>(list), SMART_SCRIPT_TYPE_TIMED_ACTIONLIST))
-                if (leads(step))
-                    return true;
-        uint32 const link = row->link;
-        row = nullptr;
-        for (SmartScriptHolder const& next : script)
-            if (link && next.event_id == link)
-                row = &next;
+        case SMART_ACTION_ADD_ITEM:
+            gives(row.action.item.entry);
+            break;
+        case SMART_ACTION_CAST:
+        case SMART_ACTION_CROSS_CAST:
+        case SMART_ACTION_INVOKER_CAST:
+            if (SpellInfo const* spell = sSpellMgr->GetSpellInfo(row.action.cast.spell))
+            {
+                for (SpellEffectInfo const& effect : spell->GetEffects())
+                    if (effect.Effect == SPELL_EFFECT_CREATE_ITEM)
+                        gives(effect.ItemType);
+            }
+            break;
+        default:
+            break;
     }
-    return false;
 }
+}  // namespace
 
 // The choices that lead through a creature's gossip pages to its menu `goal` (QuestTalkWay.h): the talk opens with the
 // template's menu or one a hello row sends, an option opens its own next menu or the one its select row sends. Nothing
@@ -101,37 +96,6 @@ std::optional<std::vector<TalkWay::Choice>> WayTo(CreatureTemplate const& info, 
     };
     return TalkWay::Find(first, goal, opensOf);
 }
-
-// What a SmartAI row credits the player with: a creature's kill or a quest's event, by its own action or by a spell it
-// casts. `credit(entry, isQuest)` is called for each
-template <typename Credit>
-void CreditsOf(SmartScriptHolder const& row, Credit credit)
-{
-    switch (row.action.type)
-    {
-        case SMART_ACTION_CALL_KILLEDMONSTER:
-            credit(row.action.killedMonster.creature, false);
-            break;
-        case SMART_ACTION_CALL_AREAEXPLOREDOREVENTHAPPENS:
-        case SMART_ACTION_CALL_GROUPEVENTHAPPENS:
-            credit(row.action.quest.quest, true);
-            break;
-        case SMART_ACTION_CAST:
-        case SMART_ACTION_SELF_CAST:
-        case SMART_ACTION_CROSS_CAST:
-        case SMART_ACTION_INVOKER_CAST:
-            if (SpellInfo const* spell = sSpellMgr->GetSpellInfo(row.action.cast.spell))
-                for (SpellEffectInfo const& effect : spell->GetEffects())
-                    if (effect.Effect == SPELL_EFFECT_KILL_CREDIT || effect.Effect == SPELL_EFFECT_KILL_CREDIT2)
-                        credit(static_cast<uint32>(std::max(effect.MiscValue, 0)), false);
-                    else if (effect.Effect == SPELL_EFFECT_QUEST_COMPLETE)
-                        credit(static_cast<uint32>(std::max(effect.MiscValue, 0)), true);
-            break;
-        default:
-            break;
-    }
-}
-}  // namespace
 
 // World thread, in GatherQuests (WT35a): whether the creature's SmartAI starts a path or a follow when a player
 // accepts the quest, in the accept row itself, the rows it links or its timed action list
@@ -213,8 +177,7 @@ bool SummonsAtAccept(uint32 giver, uint32 questId, uint32 creature)
             return false;
         SpellInfo const* spell = sSpellMgr->GetSpellInfo(row.action.cast.spell);
         return spell && std::any_of(spell->GetEffects().begin(), spell->GetEffects().end(),
-                                    [creature](SpellEffectInfo const& effect)
-                                    {
+                                    [creature](SpellEffectInfo const& effect) {
                                         return effect.Effect == SPELL_EFFECT_SUMMON &&
                                                effect.MiscValue == static_cast<int32>(creature);
                                     });
@@ -242,8 +205,7 @@ bool GivenByAccept(uint32 creature, uint32 questId)
             (accept.event.quest.quest && accept.event.quest.quest != questId))
             continue;
         bool const summons = LeadsTo(script, accept,
-                                     [](SmartScriptHolder const& row)
-                                     {
+                                     [](SmartScriptHolder const& row) {
                                          return row.action.type == SMART_ACTION_SUMMON_CREATURE ||
                                                 row.action.type == SMART_ACTION_SUMMON_CREATURE_GROUP;
                                      });
@@ -299,9 +261,16 @@ TalkCredits GatherTalkCredits()
             if ((!hello && row.event.type != SMART_EVENT_GOSSIP_SELECT) || row.event.event_phase_mask)
                 continue;
             std::vector<std::pair<uint32, bool>> credits;  // the entry, whether it is a quest
+            std::vector<uint32> items;
             LeadsTo(script, row,
-                    [&credits](SmartScriptHolder const& step)
+                    [&credits, &items](SmartScriptHolder const& step)
                     {
+                        ItemsGivenBy(step,
+                                     [&items](uint32 item)
+                                     {
+                                         if (item)
+                                             items.push_back(item);
+                                     });
                         CreditsOf(step,
                                   [&credits](uint32 entry, bool isQuest)
                                   {
@@ -310,7 +279,7 @@ TalkCredits GatherTalkCredits()
                                   });
                         return false;
                     });
-            if (credits.empty())
+            if (credits.empty() && items.empty())
                 continue;
             TalkCredit talk;
             talk.creature = creature;
@@ -330,6 +299,9 @@ TalkCredits GatherTalkCredits()
                 if (!added && better(talk, held->second))
                     held->second = talk;
             };
+            for (uint32 const item : items)
+                if (talk.how != TalkHow::Unknown)
+                    found.items[item].push_back(talk);
             for (auto const& [entry, isQuest] : credits)
             {
                 if (isQuest)
@@ -342,6 +314,52 @@ TalkCredits GatherTalkCredits()
             }
         }
     }
+    return found;
+}
+
+namespace
+{
+// Whether the option of a talk is there for a bot on the quest, as far as its conditions name quests: 2 when one names
+// this quest, 1 when none names any, 0 when they name others only
+uint32 OffersFor(TalkCredit const& talk, uint32 questId)
+{
+    uint32 offers = 1;
+    if (talk.how != TalkHow::Select)
+        return offers;
+    GossipMenuItemsMapBounds const items = sObjectMgr->GetGossipMenuItemsMapBounds(talk.menu);
+    for (auto it = items.first; it != items.second; ++it)
+    {
+        if (it->second.OptionID != talk.option)
+            continue;
+        for (Condition const* condition : it->second.Conditions)
+        {
+            if (condition->NegativeCondition ||
+                (condition->ConditionType != CONDITION_QUESTTAKEN && condition->ConditionType != CONDITION_QUESTSTATE))
+                continue;
+            if (condition->ConditionValue1 == questId)
+                return 2;
+            offers = 0;
+        }
+    }
+    return offers;
+}
+}  // namespace
+
+// The talk that hands out a quest's item: one whose option names the quest first, a creature the world spawns before
+// another, the lowest entry
+TalkCredit ItemTalkOf(TalkCredits const& credits, uint32 questId, uint32 item)
+{
+    TalkCredit found;
+    std::pair<uint32, bool> best{0, false};
+    if (auto const it = credits.items.find(item); it != credits.items.end())
+        for (TalkCredit const& talk : it->second)
+        {
+            std::pair const rank{OffersFor(talk, questId), credits.spawned.count(talk.creature) != 0};
+            if (!rank.first || (found.creature && rank <= best))
+                continue;
+            found = talk;
+            best = rank;
+        }
     return found;
 }
 

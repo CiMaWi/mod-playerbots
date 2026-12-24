@@ -19,10 +19,11 @@
 
 // A bot store's rows in memory, one per bot (the traits, the profile; tests/bot-row-store-selftest.cpp is the proof).
 // The owner loads every row at startup (world thread). Reads take the shared lock from any thread and never load or
-// query. Every write takes the unique lock and comes from the world thread (the callers check it); a write that changes
-// a row issues the Policy's asynchronous save under that lock, so the saves of one bot reach the DB queue in write
-// order. Policy: static char const* Name() (the forget's name), static void Save(std::uint32_t guid, Row const& row)
-// and, optionally, static void ForgetHook(std::uint32_t guid) for the owner's further memory of a forgotten bot.
+// query. Every write takes the unique lock and comes from the world thread (the callers check it), or from the bot's
+// own map thread where nothing else changes the bot's row (GuildBankStore.h); a write that changes a row issues the
+// Policy's asynchronous save under that lock, so the saves of one bot reach the DB queue in write order. Policy: static
+// char const* Name() (the forget's name), static void Save(std::uint32_t guid, Row const& row) and, optionally, static
+// void ForgetHook(std::uint32_t guid) for the owner's further memory of a forgotten bot.
 template <typename Row, typename Policy>
 class BotRowStore
 {

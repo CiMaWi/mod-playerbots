@@ -25,6 +25,8 @@
 #include "FarTaste.h"
 #include "GoalInterface.h"
 #include "GoalModel.h"
+#include "GuildOrderAsk.h"
+#include "GuildOrderBoard.h"
 #include "InventorySlots.h"
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInternal.h"
@@ -253,10 +255,11 @@ uint32 VendorSlotOf(VendorItemData const* items, uint32 item)
     return slot;
 }
 
-// The units the bot holds of an item: its bags and bank, and what waits for it in the mail
+// The units the bot holds of an item for itself: its bags and bank, and what waits for it in the mail
 uint64 HeldUnits(PlayerbotAI* botAI, Player* bot, uint32 item)
 {
-    return uint64(bot->GetItemCount(item, true)) + BankMail::UnitsOf(botAI->bankMail.mail.units, item);
+    return GuildOrderRules::OwnOf(bot->GetItemCount(item, true) + BankMail::UnitsOf(botAI->bankMail.mail.units, item),
+                                  Guilds::HeldForCrafts(bot->GetGUID().GetCounter(), item));
 }
 }  // namespace
 
@@ -270,6 +273,14 @@ void AddCraft(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& in
     std::size_t at = 0;
     float worth = 0.0f;
     std::optional<BankMail::CraftOrder> order = BankMail::QueuedStationCraft(botAI, worth);
+    // A guildmate's order without a station of its own joins the trip (guilds WGU4c)
+    if (!order)
+        for (BankMail::CraftOrder const& owed : BankMail::GuildOrderCrafts(botAI))
+            if (!owed.focus)
+            {
+                order = owed;
+                break;
+            }
     if (!order)
     {
         // Economy EC60: a craft with a focus left here waits for the bot's own fire to cool down: no trip takes it
@@ -365,9 +376,8 @@ void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const
         WorldTravel::CraftReagent& unit = line.Reagents.emplace_back();
         unit.Item = reagent.item;
         unit.PerCast = reagent.count;
-        unit.Bags = bot->GetItemCount(reagent.item, false);
-        uint32 const all = bot->GetItemCount(reagent.item, true);
-        unit.Bank = all > unit.Bags ? all - unit.Bags : 0;
+        unit.Bags = Guilds::OwnInBags(bot, reagent.item);
+        unit.Bank = bot->GetItemCount(reagent.item, true) - bot->GetItemCount(reagent.item, false);
         unit.Mail = BankMail::UnitsOf(botAI->bankMail.mail.units, reagent.item);
         if (static_cast<double>(unit.Bags) + unit.Bank + unit.Mail < casts * reagent.count)
             lacking.push_back(reagent.item);
@@ -456,6 +466,7 @@ void NoteTownRun(PlayerbotAI* botAI, Player* bot, WorldTravel::ErrandSnapshot co
     run.post = at && WorldTravel::PostsAfterCraft(*at) && TestConstraints::AuctionStopsOffered(botAI->testConstraints);
     run.crafted = run.postDue = run.began = run.open = run.cut = false;
     run.planned = at ? WorldTravel::CraftTriedOf(snapshot) : WorldTravel::CraftTried{};
+    run.orders.clear();
     run.held.clear();
     run.vendor.clear();
     if (at)

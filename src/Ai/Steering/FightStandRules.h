@@ -239,6 +239,7 @@ enum class Mutant : std::uint8_t
     OutForgetsHome,    // OUT: the place it left is not taken again
     NamedAnywhere,     // HOLD: the bot is well wherever it stands
     NamedStaysAway,    // HOLD: it goes back only to a stand in reach of the search
+    NamedRests,        // HOLD: ... nor while as many places are left as the state keeps
     NamedKites,        // HOLD: a back step ends the place
     NamedTakesTurns,   // HOLD: the walks that break in on it and the way back take turns
     NamedBreaksCast,   // HOLD: the way back goes before a cast or a rest outside a fight
@@ -1149,32 +1150,41 @@ inline char const* WordOf(Stance stance)
 
 inline float Yards(Point a, Point b) { return SteeringRules::Length(SteeringRules::Sub(a, b)); }
 
+// Whether a place the bot has left lies at this point
+inline bool NearLeft(State const& state, Point at)
+{
+    return !Wrong(Mutant::TakesFailed) &&
+           std::any_of(state.left.begin(), state.left.end(), [at](Left const& left)
+                       { return left.atMs && Yards(at, left.at) <= FightCoverRules::LEFT_YARDS; });
+}
+
+// ... or so many are left that the search has to rest
 inline bool IsLeft(State const& state, Point at)
 {
     if (Wrong(Mutant::TakesFailed))
         return false;
-    std::size_t live = 0;
-    for (Left const& left : state.left)
-    {
-        if (!left.atMs)
-            continue;
-        ++live;
-        if (Yards(at, left.at) <= FightCoverRules::LEFT_YARDS)
-            return true;
-    }
-    return live == LEFT_KEPT && !Wrong(Mutant::KeepsLastFailed);
+    bool const all = std::all_of(state.left.begin(), state.left.end(), [](Left const& left) { return left.atMs != 0; });
+    return NearLeft(state, at) || (all && !Wrong(Mutant::KeepsLastFailed));
 }
 
 inline void Leave(State& state, Point at, std::uint32_t nowMs)
 {
     if (Wrong(Mutant::KeepsLastFailed))
         state.left.fill(Left{});
+    // A free entry, else the oldest: the way back to a named place goes on while all are taken, and must not be begun
+    // again to the place that has just failed
+    Left* entry = &state.left.front();
     for (Left& left : state.left)
+    {
         if (!left.atMs)
         {
-            left = Left{at, Stamp(nowMs)};
-            return;
+            entry = &left;
+            break;
         }
+        if (nowMs - left.atMs > nowMs - entry->atMs)
+            entry = &left;
+    }
+    *entry = Left{at, Stamp(nowMs)};
 }
 
 // The last place left, for the search's wish; none: atMs 0
@@ -1980,7 +1990,9 @@ struct Stepper
     // To the named place itself: the bot has left it, or no stand near the bot serves
     bool GoesBack()
     {
-        if (!named || !f.spot.found || IsLeft(s, f.spot.at) || Wrong(Mutant::NamedStaysAway))
+        // A goal, not a find of the search: places left on the way behind a moving mate do not count against it
+        bool const left = Wrong(Mutant::NamedRests) ? IsLeft(s, f.spot.at) : NearLeft(s, f.spot.at);
+        if (!named || !f.spot.found || left || Wrong(Mutant::NamedStaysAway))
             return false;
         Take(Stance::Near, Why::Returns, f.spot);
         GiveNear();

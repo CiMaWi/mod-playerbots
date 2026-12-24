@@ -6,6 +6,7 @@
 
 #include "AutoMaintenanceOnLevelupAction.h"
 
+#include "AiFactory.h"
 #include "BankRulesInput.h"
 #include "BotKind.h"
 #include "BroadcastHelper.h"
@@ -94,8 +95,12 @@ void AutoMaintenanceOnLevelupAction::AutoPickTalents()
     }
 
     // The free points are spent as a player does: the talents the bot has stay
+    uint8 const tab = AiFactory::GetPlayerSpecTab(bot);
     factory.InitTalentsTree(true, true, false);
     factory.InitPetTalents();
+    // The engines are built for the tree: the first point can move the bot off its class's default one
+    if (AiFactory::GetPlayerSpecTab(bot) != tab)
+        botAI->ResetStrategies();
 }
 
 // The level-up's announcement and class quests; the bot learns no spell here (planner PW25)

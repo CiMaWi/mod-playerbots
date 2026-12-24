@@ -65,19 +65,33 @@ float StrengthOn(Unit* unit)
     return strength;
 }
 
-Reading Read(PlayerbotAI* botAI, Unit* unit, std::uint32_t nowMs)
+// A reading with what its liveS is made of; `healed`: liveS stands
+struct Entry
 {
-    Reading reading;
+    HealedReading reading;
+    float health = 0.0f;
+    float lossShare = 0.0f;
+    bool healed = true;
+};
+
+Entry Read(PlayerbotAI* botAI, Unit* unit, std::uint32_t nowMs)
+{
+    Entry entry;
+    HealedReading& reading = entry.reading;
     Player* const bot = botAI->GetBot();
     if (!unit->IsInWorld() || !unit->IsInMap(bot))
-        return reading;
+        return entry;
     if (unit == bot)
     {
         ItemUse::FightDanger const& own = ItemUse::GetFightDanger(botAI);
-        return Reading{true, own.liveS, own.burstS, LossOf(bot, nowMs)};
+        reading.known = true;
+        reading.liveS = own.liveS;
+        reading.burstS = own.burstS;
+        reading.loss = LossOf(bot, nowMs);
+        return entry;
     }
     if (!bot->IsFriendlyTo(unit) && !(bot->CanSeeOrDetect(unit) && PartyMemberValue::CastSees(bot, unit)))
-        return reading;
+        return entry;
 
     reading.known = true;
     Player const* const player = unit->ToPlayer();
@@ -100,12 +114,21 @@ Reading Read(PlayerbotAI* botAI, Unit* unit, std::uint32_t nowMs)
     }
 
     float const full = static_cast<float>(std::max<uint32>(unit->GetMaxHealth(), 1));
-    float const health = static_cast<float>(unit->GetHealth()) / full;
+    entry.health = static_cast<float>(unit->GetHealth()) / full;
     float const measured = reading.loss.measured ? std::min(reading.loss.perSecond / full, 1.0f) : 0.0f;
-    float const loss = LiveRules::LossShare(measured, threat);
-    reading.burstS = LiveRules::Seconds(health, loss);
-    reading.liveS = LiveRules::SecondsHealed(health, loss, PartyMemberToHeal::LandingAt(botAI, unit));
-    return reading;
+    entry.lossShare = LiveRules::LossShare(measured, threat);
+    entry.healed = false;
+    reading.burstS = LiveRules::Seconds(entry.health, entry.lossShare);
+    return entry;
+}
+
+void Heal(PlayerbotAI* botAI, Unit* unit, Entry& entry)
+{
+    if (entry.healed)
+        return;
+    entry.healed = true;
+    entry.reading.liveS =
+        LiveRules::SecondsHealed(entry.health, entry.lossShare, PartyMemberToHeal::LandingAt(botAI, unit));
 }
 }  // namespace
 
@@ -116,29 +139,45 @@ struct Kept
     {
         ObjectGuid unit;
         std::uint32_t ms = 0;
-        Reading reading;
+        Entry entry;
     };
-    std::array<Slot, 32> slots;
+    std::array<Slot, 64> slots;
 };
 
-Reading Of(PlayerbotAI* botAI, Unit* unit)
+namespace
 {
-    if (!botAI || !unit)
-        return Reading{};
+Entry* KeptOf(PlayerbotAI* botAI, Unit* unit)
+{
     std::uint32_t const nowMs = getMSTime();
-    if (!botAI->botUsable)
-        return Read(botAI, unit, nowMs);
     std::shared_ptr<Kept>& kept = botAI->botUsable->liveKept;
     if (!kept)
         kept = std::make_shared<Kept>();
     Kept::Slot& slot = kept->slots[unit->GetGUID().GetCounter() % kept->slots.size()];
     if (slot.unit != unit->GetGUID() || nowMs - slot.ms >= KEPT_MS)
     {
-        slot.reading = Read(botAI, unit, nowMs);
+        slot.entry = Read(botAI, unit, nowMs);
         slot.unit = unit->GetGUID();
         slot.ms = nowMs;
     }
-    return slot.reading;
+    return &slot.entry;
+}
+}  // namespace
+
+Reading Unhealed(PlayerbotAI* botAI, Unit* unit)
+{
+    if (!botAI || !unit)
+        return Reading{};
+    return botAI->botUsable ? KeptOf(botAI, unit)->reading : Read(botAI, unit, getMSTime()).reading;
+}
+
+HealedReading Of(PlayerbotAI* botAI, Unit* unit)
+{
+    if (!botAI || !unit)
+        return HealedReading{};
+    Entry fresh;
+    Entry& entry = botAI->botUsable ? *KeptOf(botAI, unit) : (fresh = Read(botAI, unit, getMSTime()));
+    Heal(botAI, unit, entry);
+    return entry.reading;
 }
 
 bool FightsPlayers(Unit const* unit)

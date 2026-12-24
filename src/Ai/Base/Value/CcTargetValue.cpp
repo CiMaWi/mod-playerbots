@@ -29,6 +29,7 @@
 #include "ServerFacade.h"
 #include "SharedDefines.h"
 #include "SnareTargetValue.h"
+#include "Spell.h"
 #include "SpellAuraDefines.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"

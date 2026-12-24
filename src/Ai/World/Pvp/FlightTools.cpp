@@ -10,6 +10,7 @@
 #include <cmath>
 
 #include "AiObjectContext.h"
+#include "CastSource.h"
 #include "FlightToolRules.h"
 #include "LeapLanding.h"
 #include "ObjectAccessor.h"
@@ -70,6 +71,7 @@ Pressed Guard(PlayerbotAI* botAI)
     if (bot->HasUnitState(UNIT_STATE_CASTING) || bot->HasStealthAura())
         return {};
     Survival::Pick const pick = Survival::PickFor(botAI, Survival::Use::Flight);
+    CastSourceScope const castSource(botAI, pick.source);
     Unit* const target = pick.spellId ? ObjectAccessor::GetUnit(*bot, pick.target) : nullptr;
     if (!target || !botAI->CanCastSpell(pick.spellId, target) || !botAI->CastSpell(pick.spellId, target))
         return {};
@@ -81,6 +83,7 @@ Pressed Away(PlayerbotAI* botAI, Unit* pursuer)
     Player* const bot = botAI->GetBot();
     if (bot->HasUnitState(UNIT_STATE_CASTING))
         return {};
+    CastSourceScope const castSource(botAI, ESCAPE_PRESS_SOURCE);  // every tool gets the bot away
     Runner const runner = RunnerOf(bot, pursuer);
     for (int next = FlightToolRules::Next(runner, 0); next != FlightToolRules::NONE;
          next = FlightToolRules::Next(runner, static_cast<std::size_t>(next) + 1))

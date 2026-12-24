@@ -155,14 +155,6 @@ inline bool CrossesHealthLine(std::uint32_t health, std::uint32_t damage, std::u
     return line(health) != line(health - damage);
 }
 
-// Where the unit a bot attacks is, as seen from the bot
-struct VictimPlace
-{
-    bool melee = false;  // within its melee reach
-    bool front = false;  // in its front
-    float yards = 0.0f;
-};
-
 // The ranges of spells lie at steps of this; farther than the last one no spell reaches
 constexpr float RANGE_STEP_YARDS = 5.0f;
 constexpr float RANGE_LAST_YARDS = 45.0f;

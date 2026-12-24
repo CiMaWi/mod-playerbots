@@ -18,6 +18,7 @@
 #include "AttackersValue.h"
 #include "Awareness.h"
 #include "AwarenessRules.h"
+#include "AwarenessStore.h"
 #include "BotStepRows.h"
 #include "BotTravel.h"
 #include "BroadcastHelper.h"
@@ -26,13 +27,13 @@
 #include "Creature.h"
 #include "G3D/Vector2.h"
 #include "GameObject.h"
-#include "GameTime.h"
 #include "GoToRules.h"
 #include "GoalInterface.h"
 #include "GossipDef.h"
 #include "GridTerrainData.h"
 #include "Group.h"
 #include "ItemUsageValue.h"
+#include "ItemUse.h"
 #include "Log.h"
 #include "LootObjectStack.h"
 #include "Map.h"
@@ -60,15 +61,11 @@
 #include "Playerbots.h"
 #include "PursuitRules.h"
 #include "PvpCover.h"
-#include "QuestAway.h"
 #include "QuestDef.h"
 #include "QuestExecRules.h"
-#include "QuestFailRecord.h"
 #include "QuestFieldExec.h"
 #include "QuestGiveUp.h"
 #include "QuestGroupBoard.h"
-#include "QuestLogRules.h"
-#include "QuestLogWalk.h"
 #include "QuestPackets.h"
 #include "QuestPlaceRules.h"
 #include "QuestUseExecRules.h"
@@ -195,7 +192,7 @@ UseChain ChainOf(NewRpgInfo::DoQuest const& data)
     if (!record || objective >= Planner::QuestExec::ObjectiveCount(*record))
         return chain;
     Planner::QuestObjective const& work = Planner::QuestExec::ObjectiveAt(*record, objective);
-    if (Planner::QuestExec::KillsAfterUse(work))
+    if (Planner::QuestExec::KillsAfterUse(work) || Planner::QuestExec::FightsAfterAct(work))
         chain.foes = Planner::QuestExec::KillEntries(work);
     if (Planner::QuestExec::TalksAfterUse(work))
         chain.talker = work.talk.creature;
@@ -331,6 +328,14 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
 
     if (!data.lastReachPOI)
     {
+        // An item is put together where the bot holds its parts, not where they come from
+        if (brings && MakesHere(data))
+        {
+            if (ItemUse::Pending(bot))
+                return false;
+            if (BringHere(data, data.pos))
+                return true;
+        }
         float const yards = bot->GetDistance(data.pos);
         if (yards > QUEST_ARRIVE_YARDS)
             return WalkOn(data, data.pos, yards, false, data.place, QUEST_ARRIVE_YARDS);
@@ -391,14 +396,16 @@ NewRpgDoQuestAction::HeldWork NewRpgDoQuestAction::HeldWorkOf(NewRpgInfo::DoQues
     bool const uses = data.work == static_cast<uint8>(Work::Use) || data.work == static_cast<uint8>(Work::Cast);
     // WT35g: use, then kill what the use brought forth, then talk to what the kill brought forth: a held creature
     // of the chain is its step's (the current entry: a transformed target keeps its guid)
-    UseChain const chain = uses ? ChainOf(data) : UseChain{};
+    UseChain const chain = uses || talk || objects ? ChainOf(data) : UseChain{};
     if ((chain.talker || !chain.foes.empty()) && data.targetGuid.IsCreatureOrVehicle())
     {
         Unit const* held = botAI->GetUnit(data.targetGuid);
         uint32 const entry = held ? held->GetEntry() : data.targetGuid.GetEntry();
         if (chain.talker && entry == chain.talker)
             return HeldWork::Talk;
-        if (std::find(chain.foes.begin(), chain.foes.end(), entry) != chain.foes.end())
+        // A creature whose talk turns it on the bot is a foe only from then on (QuestActRules.h)
+        if (std::find(chain.foes.begin(), chain.foes.end(), entry) != chain.foes.end() &&
+            (uses || (held && SoughtTarget::Turned(bot, held))))
             return HeldWork::Target;
     }
     if (Planner::QuestExec::RetakesAtGiver(static_cast<Work>(data.work)))
@@ -417,6 +424,14 @@ bool NewRpgDoQuestAction::EngageHeld(NewRpgInfo::DoQuest& data)
     ApproachView const approach = ApproachState();
     if (!Planner::QuestFieldExec::KeepsApproach(approach.byTrip, approach.object == data.targetGuid))
         DropApproach();
+    if (Unit* const held = botAI->GetUnit(data.targetGuid))
+    {
+        if (PutOn(data, bot->GetDistance(held)))
+            return true;
+    }
+    else if (GameObject* const object = botAI->GetGameObject(data.targetGuid))
+        if (PutOn(data, bot->GetDistance(object)))
+            return true;
     switch (HeldWorkOf(data))
     {
         case HeldWork::Talk:
@@ -470,10 +485,15 @@ bool NewRpgDoQuestAction::SeekWork(NewRpgInfo::DoQuest& data, uint32 only)
     data.bringing = false;  // the look of a bring's act sets it (SeekBring)
     if (data.work == static_cast<uint8>(Work::Bring))
         return SeekBring(data, QUEST_SCAN_YARDS, only);
-    if (objects)
-        return SeekObject(data, QUEST_SCAN_YARDS, only);
-    if (talk)
-        return SeekTalk(data, QUEST_SCAN_YARDS);
+    if (objects || talk)
+    {
+        // What a script's act turned on the bot or brought out goes before the act (QuestActRules.h)
+        std::vector<uint32> const foes = ChainOf(data).foes;
+        bool const named = std::find(foes.begin(), foes.end(), only) != foes.end();
+        if (!foes.empty() && SeekTarget(data, QUEST_SCAN_YARDS, named ? only : 0))
+            return true;
+        return objects ? SeekObject(data, QUEST_SCAN_YARDS, named ? 0 : only) : SeekTalk(data, QUEST_SCAN_YARDS);
+    }
     if (Planner::QuestExec::RetakesAtGiver(static_cast<Work>(data.work)))
         return SeekBeat(data, QUEST_SCAN_YARDS);  // questing-4 QU25
     if (uses)
@@ -639,9 +659,17 @@ std::vector<Planner::QuestFieldExec::TriggerSpot> TriggerSpots(Player* bot, Plan
             open.objective >= Planner::QuestExec::ObjectiveCount(*record))
             continue;
         Planner::QuestObjective const& objective = Planner::QuestExec::ObjectiveAt(*record, open.objective);
+        bool const scripted = objective.act.how == Planner::ActHow::Trigger;
         if (Planner::QuestExec::WorkOf(objective, team) != Planner::QuestExec::Work::Explore ||
-            !Planner::LogSlotOpen(bot, quest, status->second, Planner::POI_NONE))
+            !Planner::LogSlotOpen(bot, quest, status->second, scripted ? objective.poiIndex : Planner::POI_NONE))
             continue;
+        if (scripted)
+        {
+            for (Planner::AreaPoint const& area : objective.areas)
+                if (AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(area.trigger))
+                    spots.push_back({static_cast<uint32>(need), area.trigger, trigger->map, trigger->x, trigger->y});
+            continue;
+        }
         if (AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(objective.target))
             spots.push_back({static_cast<uint32>(need), objective.target, trigger->map, trigger->x, trigger->y});
     }
@@ -1271,34 +1299,6 @@ bool NewRpgDoQuestAction::WalkOn(NewRpgInfo::DoQuest& data, WorldPosition const 
     return away.value_or(true);
 }
 
-// Planner-3 PV4: a walk to a target that gains nothing, once per walk: which branch of Approach answers for it, and
-// whether that branch is this target's (`same`) and the status's own trip (`held`; `end_yd` bot to its end, `tgt_yd`
-// its end to the target, -1 none)
-void NewRpgDoQuestAction::TraceGoing(NewRpgInfo::DoQuest& data, bool there, float yards, uint32 entry)
-{
-    ApproachView const walk = ApproachState();
-    BotTravel& travel = botAI->GetTravel();
-    HeldTrip const* const trip = travel.Trip();
-    bool const held = trip && travel.TripHolder() == static_cast<uint32>(botAI->rpgInfo.GetStatus());
-    WorldObject const* const object = botAI->GetWorldObject(data.targetGuid);
-    char const* branch = "local";
-    if (there)
-        branch = "there";
-    else if (bot->IsInFlight() || bot->GetTransport() || bot->HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT))
-        branch = "ride";
-    else if (!walk.awaited.IsEmpty())
-        branch = "await";
-    else if (walk.byTrip)
-        branch = "trip";
-    bool const same = (walk.awaited.IsEmpty() ? walk.object : walk.awaited) == data.targetGuid;
-    Trace(bot, "going", branch, yards, data.questId,
-          {{"same", same ? 1.0f : 0.0f},
-           {"held", held ? 1.0f : 0.0f},
-           {"end_yd", held ? bot->GetExactDist(trip->dest) : -1.0f},
-           {"tgt_yd", held && object ? trip->dest.GetExactDist2d(object) : -1.0f},
-           {"entry", static_cast<float>(entry)}});
-}
-
 void NewRpgDoQuestAction::ResetWalk(NewRpgInfo::DoQuest& data)
 {
     data.walkDest = WorldPosition();
@@ -1479,14 +1479,6 @@ void NewRpgDoQuestAction::StandWorked(NewRpgInfo::DoQuest& data)
         Planner::QuestFieldExec::StandWorked(data.order->open[need].refusals);
 }
 
-void NewRpgDoQuestAction::LeavePlace(NewRpgInfo::DoQuest& data)
-{
-    ClearTarget(data);
-    data.lastReachPOI = 0;
-    data.pos = WorldPosition();
-    data.objectiveIdx = 0;
-}
-
 bool NewRpgInternal::EndQuestAtStart(PlayerbotAI* botAI, Player* bot)
 {
     auto const* data = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
@@ -1501,26 +1493,4 @@ bool NewRpgInternal::EndQuestAtStart(PlayerbotAI* botAI, Player* bot)
         return false;
     RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = word});
     return true;
-}
-
-std::vector<uint32> NewRpgInternal::GivenUpQuests(Player* bot)
-{
-    std::vector<uint32> quests = Planner::QuestLog::Read(QuestFailRecord::RowsOf(bot->GetGUID().GetCounter())).givenUp;
-    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
-    if (!botAI || !botAI->planner.goals)
-        return quests;
-    // Planner PT5 and planner-3 PV6: the quests held for an ender that is away or a target that is dead, until its
-    // respawn time
-    uint64 const nowMs = GameTime::GetGameTime().count() * 1000ULL;
-    std::vector<uint32> const away =
-        Planner::QuestAway::Held(botAI->planner.goals->away, nowMs, [bot](uint32 quest) { return InLog(bot, quest); });
-    std::vector<uint32> const spawn = Planner::QuestAside::Held(
-        botAI->planner.goals->aside, nowMs, [bot](uint32 quest) { return QuestProgress(bot, quest); });
-    std::vector<uint32> held;
-    std::set_union(away.begin(), away.end(), spawn.begin(), spawn.end(), std::back_inserter(held));
-    if (held.empty())
-        return quests;
-    std::vector<uint32> merged;
-    std::set_union(quests.begin(), quests.end(), held.begin(), held.end(), std::back_inserter(merged));
-    return merged;
 }

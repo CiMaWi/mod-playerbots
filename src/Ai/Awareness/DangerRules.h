@@ -21,7 +21,8 @@
 #include <tuple>
 #include <vector>
 
-#include "AwarenessRules.h"
+#include "PictureRules.h"
+#include "WorthRules.h"
 
 class TravelGraph;
 

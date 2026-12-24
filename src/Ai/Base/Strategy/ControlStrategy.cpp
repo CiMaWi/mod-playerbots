@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -29,6 +30,7 @@
 #include "Group.h"
 #include "GroupClaimsBot.h"
 #include "Pet.h"
+#include "PetRules.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -233,8 +235,8 @@ bool CcHealerNeeded(PlayerbotAI* botAI, Player* bot)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (member && member->IsInMap(bot) && member->IsAlive() && member->GetHealthPct() < critical &&
-            (arena || bot->IsWithinDistInMap(member, reach)))
+        if (ReachRule::InReach(bot, member) && member->IsInMap(bot) && member->IsAlive() &&
+            member->GetHealthPct() < critical && (arena || bot->IsWithinDistInMap(member, reach)))
             return true;
     }
 
@@ -339,10 +341,10 @@ CcRowMask CcInstantRows(Player* bot, CcBotState const& state, CcRowMask rows)
 
 // The enemy player ControlChoice.h picks among "fight enemies", by what the bot sees of them. A target other than the
 // bot's own is kept CC_TARGET_KEEP_MS. Outside an arena (there the moon is the plan's, CcMoonTarget) the player the
-// group marked for control (`rti cc`) goes first while a control lands on it and nobody holds it.
-// `farther`: enemies up to so many yards beyond the reach count too, in sight or not
+// group marked for control (`rti cc`) goes first while a control lands on it and nobody holds it. With `farther` it is
+// a wish: the bot would walk so many yards for it and into its sight
 CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, CcRowMask comboMask, uint32 nowMs,
-                            float farther = 0.0f)
+                            std::optional<float> farther = std::nullopt)
 {
     Group* const group = bot->GetGroup();
     ObjectGuid const skull = group ? group->GetTargetIcon(FOCUS_ICON_SKULL) : ObjectGuid::Empty;
@@ -396,9 +398,8 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
 
         CcPickInput input = CcInputFor(bot, state, state.Params, unit, rows, nowMs);
         input.TeamDotOn = use == ControlChoice::Use::Solid;
-        input.DistanceYards = std::max(0.0f, input.DistanceYards - farther);
-        return PickCc(input, state.Spells, state.Params) != CC_NO_ROW &&
-               (farther > 0.0f || Steering::SeesToAct(bot, unit));
+        input.DistanceYards = std::max(0.0f, input.DistanceYards - farther.value_or(0.0f));
+        return PickCc(input, state.Spells, state.Params) != CC_NO_ROW && (farther || Steering::SeesToAct(bot, unit));
     };
     if (marked != ControlChoice::Choice::NONE)
     {
@@ -619,12 +620,13 @@ private:
 
 // G4c-b pet call-off (Avoid.PetCallOffEnable): the bot's pets and guardians stop attacking, and stop a cast at, an
 // enemy the bot keeps out (at the list's refresh, on the bot's own update)
-void CcCallOffPets(Player* bot, CcBotState& state)
+void CcCallOffPets(PlayerbotAI* botAI, CcBotState& state)
 {
     auto const held = [&](ObjectGuid const& guid)
     {
         return !guid.IsEmpty() && std::find(state.Excluded.begin(), state.Excluded.end(), guid) != state.Excluded.end();
     };
+    Player* const bot = botAI->GetBot();
     for (Unit* const controlled : bot->m_Controlled)
     {
         if (!controlled || !controlled->IsInMap(bot))
@@ -646,7 +648,10 @@ void CcCallOffPets(Player* bot, CcBotState& state)
         }
 
         if (calledOff)
+        {
             ++state.PetCallOffs;
+            botAI->GetAiObjectContext()->GetValue<PetRules::SentOrder>("pet attack order")->Reset();
+        }
     }
 }
 }  // namespace
@@ -828,7 +833,7 @@ std::vector<ObjectGuid> const& CcOwnExclusions(PlayerbotAI* botAI)
             consider(victim ? victim->GetGUID() : ObjectGuid::Empty);
         }
 
-        CcCallOffPets(bot, state);
+        CcCallOffPets(botAI, state);
     }
 
     return state.Excluded;
@@ -870,6 +875,7 @@ bool CcRetargetAction::Execute(Event /*event*/)
     Pet* const pet = bot->GetPet();
     if (pet && pet->GetVictim() == current)
         pet->AttackStop();
+    context->GetValue<PetRules::SentOrder>("pet attack order")->Reset();
 
     context->GetValue<Unit*>("current target")->Set(nullptr);
     bot->SetSelection(ObjectGuid::Empty);
@@ -1139,22 +1145,31 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
     if (!ready)
         return {};
 
+    // The same choice as the trigger's, or the bot would walk for an enemy it then leaves alone
     state.ReadyMask = ready;
     CcTargetPick pick;
     if (!CcMoonTarget(botAI, bot, pick))
     {
-        pick = CcChooseTarget(botAI, bot, state, 0, nowMs);
-        if (!pick.unit)
+        // First what the trigger itself takes from here, then one in reach out of sight, then one the walk brings near
+        for (std::optional<float> const more : {std::optional<float>{}, std::optional{0.0f}, std::optional{farther}})
         {
-            // The first look has let go of the target the trigger keeps
+            // A look that finds nobody lets go of the target the trigger keeps
             state.CcTarget = kept.CcTarget;
-            pick = CcChooseTarget(botAI, bot, state, 0, nowMs, farther);
+            pick = CcChooseTarget(botAI, bot, state, 0, nowMs, more);
+            if (pick.unit)
+                break;
         }
     }
     Unit* const target = pick.unit;
     CcParams const& params = state.Params;
     if (!target || CcWrongTarget(params, bot->GetGUID().GetCounter(), nowMs) || CcImmuneAll(target) ||
         CcUnitControlled(target) || CcHealerNeeded(botAI, bot))
+        return {};
+
+    ready = CcRowsFor(ready, pick.use);
+    if (!pick.onMoon)
+        ready = CcRowsThatTake(ready, bot, state, target);
+    if (!ready)
         return {};
 
     CcConfig const& config = sPlayerbotAIConfig.TacticCc;
@@ -1168,9 +1183,6 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
         CcHolds(params, state.ReadySinceMs ? nowMs - state.ReadySinceMs : 0, killWindow))
         return {};
 
-    ready = CcRowsFor(ready, pick.use);
-    if (!pick.onMoon)
-        ready = CcRowsThatTake(ready, bot, state, target);
     CcPickInput input = CcInputFor(bot, state, params, target, ready, nowMs);
     input.ControlOnly = pick.onMoon;
     input.TeamDotOn =
@@ -1183,7 +1195,8 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
     float const between = bot->GetExactDist(target) - input.DistanceYards;
     if (row == CC_NO_ROW)
     {
-        input.DistanceYards = 0.0f;
+        // Only a row the walk brings into reach, not a better one of short range
+        input.DistanceYards = std::max(0.0f, input.DistanceYards - farther);
         row = PickCc(input, state.Spells, params);
     }
 

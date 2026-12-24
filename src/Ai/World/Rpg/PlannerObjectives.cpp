@@ -34,12 +34,12 @@ std::vector<Goals::ObjectiveCandidate> ObjectivesOf(PlayerbotAI* botAI, Player* 
     if (!sPlayerbotAIConfig.WorldPvp.Enable || !botAI->IsPersistentBot())
         return candidates;
     uint8 const side = bot->GetTeamId() == TEAM_HORDE ? Objectives::SIDE_HORDE : Objectives::SIDE_ALLIANCE;
-    uint32 const now = getMSTime();
-    auto const minutesAgo = [now](uint32 since) -> std::optional<float>
+    // The clock is read at each question: ObjectiveBoard::See stamps its sighting within the loop
+    auto const minutesAgo = [](uint32 since) -> std::optional<float>
     {
         if (!since)
             return std::nullopt;
-        return static_cast<float>(getMSTimeDiff(since, now)) / (MINUTE * IN_MILLISECONDS);
+        return static_cast<float>(GetMSTimeDiffToNow(since)) / (MINUTE * IN_MILLISECONDS);
     };
     bool const grouped = NewRpgOutdoorPvpAction::WithUnflaggedPerson(bot);
     auto const* const visit = std::get_if<NewRpgInfo::OutdoorPvP>(&botAI->rpgInfo.data);

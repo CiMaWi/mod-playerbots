@@ -649,12 +649,10 @@ std::vector<WorldPosition> WorldPosition::getPathStepFrom(WorldPosition startPos
     if (!bot)
         return {};
 
-    // Load mmaps and vmaps between the two points.
-    loadMapAndVMaps(startPos);
-
     // Caller other, no search bound (SearchBound.h): asked by WaitForAttackAction (canPathTo)
     PathGenerator path(bot);
-    path.CalculatePath(startPos.GetPositionX(), startPos.GetPositionY(), startPos.GetPositionZ());
+    path.CalculatePath(startPos.GetPositionX(), startPos.GetPositionY(), startPos.GetPositionZ(), GetPositionX(),
+                       GetPositionY(), GetPositionZ(), false);
 
     Movement::PointsArray points = path.GetPath();
     PathType type = path.GetPathType();

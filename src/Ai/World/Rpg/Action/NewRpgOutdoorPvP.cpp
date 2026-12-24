@@ -41,6 +41,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PvpFlag.h"
+#include "ReachRule.h"
 #include "Spell.h"
 #include "SpellHistory.h"
 #include "SpellInfo.h"
@@ -523,7 +524,8 @@ bool NewRpgOutdoorPvpAction::WithUnflaggedPerson(Player* bot)
 {
     Group* const group = bot->GetGroup();
     for (GroupReference* ref = group ? group->GetFirstMember() : nullptr; ref; ref = ref->next())
-        if (Player* const member = ref->GetSource(); member && IsPersonPlayer(member) && !member->IsPvP())
+        if (Player* const member = ref->GetSource();
+            member && IsPersonPlayer(member) && (!ReachRule::InReach(bot, member) || !member->IsPvP()))
             return true;
     return false;
 }

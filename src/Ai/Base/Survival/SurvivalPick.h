@@ -65,6 +65,7 @@ struct Pick
     uint32 spellId = 0;  // 0: none
     ObjectGuid target;
     std::string_view reason;  // the row's action
+    std::string source;       // the row, for the cast gate (CastSourceScope)
     uint32 atMs = 0;
 };
 

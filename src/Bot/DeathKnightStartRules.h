@@ -64,6 +64,15 @@ inline RaceStart const* RaceStartOf(uint8_t race)
 
 constexpr uint32_t FactionQuest(bool alliance) { return alliance ? AllianceQuest : HordeQuest; }
 
+// The Light of Dawn puts a Death Knight in Ebon Hold's battle phase (spell_area 58354, phase 256) until its faction's
+// quest is rewarded: there the hold's flight master and trainers of the normal phase do not exist for it
+constexpr uint32_t LightOfDawnQuest = 12801;
+// What the chain holds after it, in the chain's order: whoever is given that quest is given these too
+constexpr std::array<uint32_t, 3> QuestsAfterLightOfDawn(bool alliance)
+{
+    return {13165, 13166, FactionQuest(alliance)};
+}
+
 // The grant and the bind wait for the planner index (the capital's inns) only while its build can still finish
 constexpr bool WaitsForIndex(bool ready, bool failed) { return !ready && !failed; }
 

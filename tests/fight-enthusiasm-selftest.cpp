@@ -577,15 +577,15 @@ void TestPetReact()
     Check(RestoredPetReact(lone) == NO_PET_REACT, "pet: no pet at the leave, nothing given back");
     // A stance nobody ordered (a new pet's default) waits for the fight's end
     BotEnthusiasm held = Engaged(10.0, 0.0f, 0, v);
-    Check(!HoldsPetBack(held, DEFENSIVE) && held.petReact == NO_PET_REACT, "pet: before a leave a stance is set");
+    Check(!PetStaysBack(held, DEFENSIVE) && held.petReact == NO_PET_REACT, "pet: before a leave a stance is set");
     MarkLeft(held, true, SECOND);
     SavePetReact(held, AGGRESSIVE);
-    Check(HoldsPetBack(held, DEFENSIVE) && held.petReact == AGGRESSIVE,
+    Check(PetStaysBack(held, DEFENSIVE) && held.petReact == AGGRESSIVE,
           "pet: a stance during the leave waits, the saved one stays");
     Observe(held, false, 2 * SECOND, v);
-    Check(RestoredPetReact(held) == AGGRESSIVE && !HoldsPetBack(held, DEFENSIVE), "pet: and nothing waits after it");
+    Check(RestoredPetReact(held) == AGGRESSIVE && !PetStaysBack(held, DEFENSIVE), "pet: and nothing waits after it");
     MarkLeft(lone, false, 3 * SECOND);
-    Check(HoldsPetBack(lone, DEFENSIVE), "pet: one summoned during the leave is held back too");
+    Check(PetStaysBack(lone, DEFENSIVE), "pet: one summoned during the leave is held back too");
     lone.left = false;
     Check(RestoredPetReact(lone) == DEFENSIVE, "pet: and gets the default stance when the fight is over");
     // The leave dismisses guardians only: the pet (a guardian too) goes passive, a totem or companion stays

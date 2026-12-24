@@ -7,6 +7,8 @@
 #ifndef PLAYERBOTS_SELLACTION_H
 #define PLAYERBOTS_SELLACTION_H
 
+#include <functional>
+#include <utility>
 #include <vector>
 
 #include "InventoryAction.h"
@@ -38,6 +40,10 @@ public:
     void Sell(FindItemVisitor* visitor);
     void Sell(Item* item, bool force = false);
     VendorSale ReadSale();
+    // The units of each bag stack the vendor visit would sell once the auction visit has listed the stacks `listed`
+    // names (their units are no longer carried); 0 for a stack not marked for sale. What came from the guild bank is
+    // not kept here: GuildBankRules::JudgeBags asks as if nothing were marked
+    std::vector<std::pair<Item*, uint32>> ReadVendorUnits(std::function<bool(Item const*)> const& listed);
 
 private:
     // What the bot keeps of the item (SaleKeeps)

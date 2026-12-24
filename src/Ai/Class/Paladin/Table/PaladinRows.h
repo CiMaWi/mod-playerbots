@@ -35,16 +35,16 @@ inline constexpr auto ProtSurviveRows = spec::Rows(
     spec::Defensive("divine shield", HealthTier::Critical).When(spec::Solo()));
 
 // Heal (KC.228, PAL-13): the bot's own heal at low health: the instant Flash of Light on The Art of War, Holy Light,
-// Flash of Light where Holy Light cannot be paid
-inline constexpr auto SelfHealRows =
-    spec::Rows(spec::Heal("flash of light", HealthTier::Low, spec::HealScope::Self).When(spec::Has("the art of war")),
-               spec::Heal("holy light", HealthTier::Low, spec::HealScope::Self),
-               spec::Heal("flash of light", HealthTier::Low, spec::HealScope::Self));
+// Flash of Light where Holy Light cannot be paid. The trigger passes over the talent's passive aura of the same name
+inline constexpr auto SelfHealRows = spec::Rows(
+    spec::Heal("flash of light", HealthTier::Low, spec::HealScope::Self).When(spec::Trigger("the art of war")),
+    spec::Heal("holy light", HealthTier::Low, spec::HealScope::Self),
+    spec::Heal("flash of light", HealthTier::Low, spec::HealScope::Self));
 
 // Protection's self-heal: the same, only solo (a grouped tank has a healer and does not stand in a 2.5 s cast)
 inline constexpr auto SoloSelfHealRows =
     spec::Rows(spec::Heal("flash of light", HealthTier::Low, spec::HealScope::Self)
-                   .When(spec::Has("the art of war"), spec::Solo()),
+                   .When(spec::Trigger("the art of war"), spec::Solo()),
                spec::Heal("holy light", HealthTier::Low, spec::HealScope::Self).When(spec::Solo()),
                spec::Heal("flash of light", HealthTier::Low, spec::HealScope::Self).When(spec::Solo()));
 
@@ -119,7 +119,7 @@ inline constexpr auto HolySealRows =
 // rule's
 inline constexpr auto AuraRows = spec::Rows(
     spec::Renewal("retribution aura", Subject::Self).Option("baoe"),
-    spec::Renewal("devotion aura", Subject::Self).When(spec::Lacks("retribution aura")).Option("baoe"),
+    spec::Renewal("devotion aura", Subject::Self).Option("baoe"),  // also under another's Retribution Aura
     spec::Renewal("devotion aura", Subject::Self).Option("barmor"),
     spec::Renewal("concentration aura", Subject::Self).Option("bcast"),
     spec::Renewal("devotion aura", Subject::Self).Requires(spec::NotKnows("concentration aura")).Option("bcast"),

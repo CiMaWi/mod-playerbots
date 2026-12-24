@@ -13,6 +13,7 @@
 
 #include "HiddenRules.h"
 #include "Map.h"
+#include "NamedPlaceRules.h"
 #include "ObjectAccessor.h"
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
@@ -203,7 +204,7 @@ void BeginLook(Player* bot, Store& store, Look& look, Unit const* enemy, std::sp
         return;
     FightCoverRules::WalkFrom(store.floor, CellOf(bot), shut, store.walks, searchYards);
     FightCoverRules::Begin(look.sweep, store.floor, store.walks, enemy->GetGUID().GetRawValue(), PointOf(enemy),
-                           enemy->GetPositionZ());
+                           enemy->GetPositionZ(), &look != &store.caster);
     look.botAt = PointOf(bot);
     look.beganMs = nowMs;
     look.live = true;
@@ -369,8 +370,9 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
     // they are
     bool const wide = wish.sideCost > 0.0f;
     bool const over = wide || wants.watches;
-    bool const solving =
-        (over || wants.walk >= FightCoverRules::SOLVE_FIRST_YARDS) && store.bestDue && store.main.sweep.done;
+    bool const solving = store.bestDue && store.main.sweep.done &&
+                         (over || wants.walk >= FightCoverRules::SOLVE_FIRST_YARDS ||
+                          FightCoverRules::Outlasts(store.main.sweep, store.main.beganMs));
     bool const casts = caster && !own && FightCoverRules::KeptInCast(store.main.sweep, wants.caster, PointOf(caster));
     bool const holds =
         (wants.underway || solving || casts) && store.main.live && store.main.sweep.enemy == wants.mainEnemy;

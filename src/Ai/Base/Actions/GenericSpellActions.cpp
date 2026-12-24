@@ -264,7 +264,16 @@ CastHealingSpellAction::CastHealingSpellAction(PlayerbotAI* botAI, std::string c
     range = botAI->GetRange("heal");
 }
 
-bool CastHealingSpellAction::isUseful() { return CastAuraSpellAction::isUseful(); }
+bool CastHealingSpellAction::isUseful()
+{
+    // The aura test is for what a heal leaves on the patient. One that only heals (Flash of Light) asks no such test:
+    // another effect may bear its name (Sacred Shield's heal over time after a Flash of Light, 66922). Prayer of
+    // Mending has no heal of its own and keeps the test: its mark is another spell's
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", spell));
+    if (info && info->HasEffect(SPELL_EFFECT_HEAL) && !info->HasEffect(SPELL_EFFECT_APPLY_AURA))
+        return CastSpellAction::isUseful();
+    return CastAuraSpellAction::isUseful();
+}
 
 bool CastAoeHealSpellAction::isUseful() { return CastSpellAction::isUseful(); }
 
@@ -293,10 +302,16 @@ Value<Unit*>* GroupBuffOnPartyAction::GetTargetValue()
 CastShootAction::CastShootAction(
     PlayerbotAI* botAI) : CastSpellAction(botAI, "shoot"), shootSpellId(0)
 {
+    PickSpell();
+}
+
+// The weapon can change while the action lives (until the logout)
+void CastShootAction::PickSpell()
+{
+    spell = "shoot";
+    shootSpellId = 0;
     if (Item* const pItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED))
     {
-        spell = "shoot";
-
         switch (pItem->GetTemplate()->SubClass)
         {
             case ITEM_SUBCLASS_WEAPON_GUN:
@@ -321,6 +336,8 @@ CastShootAction::CastShootAction(
 
 bool CastShootAction::isUseful()
 {
+    PickSpell();
+
     // The filler is useless while the weapon already shoots at the target (CF.80)
     if (AutoRepeatsAt(bot, GetTarget()))
         return false;
@@ -330,6 +347,8 @@ bool CastShootAction::isUseful()
 
 bool CastShootAction::isPossible()
 {
+    PickSpell();
+
     if (shootSpellId)
         return botAI->CanCastSpell(shootSpellId, GetTarget(), false);
 
@@ -338,6 +357,8 @@ bool CastShootAction::isPossible()
 
 bool CastShootAction::Execute(Event /*event*/)
 {
+    PickSpell();
+
     if (shootSpellId)
         return botAI->CastSpell(shootSpellId, GetTarget());
 

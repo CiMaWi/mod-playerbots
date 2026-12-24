@@ -171,6 +171,9 @@ struct QuestGroupBoard::State
         uint32 killedMs = 0;  // PY15c: the group's last kill that began a leave wait (QuestGroupRules::KillStamp)
         bool atBreak = false;
         bool leaving = false;
+        // Map chunks 2 MD4a: it died (NoteDeath) and no write saw it alive since: away across a new roster too, which
+        // no member beyond its reach could tell again
+        bool died = false;
         bool companyNo = false;  // groups-2 GR16d: a company member's last review found it the leaver (CompanyReview)
         // WS13d: the quests it was offered in this group (by a share named for it or with its party): each once
         std::vector<uint32> offered;
@@ -274,6 +277,7 @@ struct QuestGroupBoard::State
         // was no plan: the group's end is asked once (Update ends its purpose)
         uint32 asker = 0;
         bool ending = false;
+        bool deathNoted = false;  // MD4a: a death made the plan old and no member wrote since (ShareWaiting)
 
         // Groups-2 GR26b: the map of the group's stop; none before its first plan
         std::optional<uint32> StopMap() const
@@ -330,6 +334,24 @@ struct QuestGroupBoard::State
         entry.stop.spot.Release(member);
         if (busy && entry.stop.spot.Idle(now))
             MarkWork(entry, causer);
+    }
+    // WS13b, under `mutex`: who is away (bit i: the roster's i-th); a change marks the plan old
+    void SetAway(Entry& entry, uint8 away, uint64 causer)
+    {
+        if (away == entry.away)
+            return;
+        uint32 const now = std::max<uint32>(getMSTime(), 1);
+        for (size_t i = 0; i < entry.roster.size() && i < 8; ++i)
+        {
+            Member& mate = entry.members[entry.roster[i]];
+            bool const gone = (away >> i) & 1;
+            bool const wentAway = gone && !mate.away;
+            mate.Seen(gone, now);
+            if (wentAway)
+                ReleaseSpot(entry, entry.roster[i], causer);  // WS17f: an away member's busy mark lapses
+        }
+        entry.away = away;
+        ++entry.inputSeq;
     }
     // A member that leaves the entry takes its mark with it
     void DropWork(uint64 member)

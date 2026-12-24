@@ -21,6 +21,7 @@
 #include "Chat.h"
 #include "CombatManager.h"
 #include "Creature.h"
+#include "EncounterHelpers.h"
 #include "EventLog.h"
 #include "GameTime.h"
 #include "Log.h"

@@ -74,10 +74,11 @@ void RunStrategyChecks(Check const& check, Say const& say)
         for (uint32 context = 0; context < TACTIC_CONTEXT_COUNT; ++context)
         {
             TacticContext const built = static_cast<TacticContext>(context);
-            bool const based = built == TacticContext::Arena || built == TacticContext::Battleground;
+            bool const arena = built == TacticContext::Arena;
+            bool const based = arena || built == TacticContext::Battleground;
             for (bool const cleanser : {false, true})
             {
-                uint32 const base = based ? TACTICS_CC : 0;
+                uint32 const base = (based ? TACTICS_CC : 0) | (arena ? TACTICS_COVER : 0);
                 for (TacticEngine const engine : {TacticEngine::Combat, TacticEngine::NonCombat})
                 {
                     if (rowsOf(bit, built, cleanser, engine) != rowBits(bit | base, engine, cleanser) &&
@@ -100,8 +101,8 @@ void RunStrategyChecks(Check const& check, Say const& say)
               rowsOf(0, TacticContext::Battleground, true, TacticEngine::Combat) == arenaNone,
           "the undo leaves the control rows in an arena's and a battleground's engine");
 
-    // CF.338 with CF.335: the gate. Cc and OwnCc in an arena and a battleground: on with an empty mask; in PvE: never
-    // without it. Every other id: no base scope, in an arena off without its bit.
+    // CF.338 with CF.335: the gate. Control in an arena and a battleground, the healers' cover in an arena: on with an
+    // empty mask; in PvE: never without it. Every other id: no base scope, in an arena off without its bit.
     auto const here = [](TacticId id, uint32 mask, TacticContext context)
     { return TacticOnHere(TacticBaseScope(id), mask, id, TacticDefaultScope(id), context); };
     std::string firstGateWrong;
@@ -110,11 +111,14 @@ void RunStrategyChecks(Check const& check, Say const& say)
         if (!ok && firstGateWrong.empty())
             firstGateWrong = std::format("{}: {}", TACTIC_DEFINITIONS[static_cast<uint32>(id)].Name, what);
     };
-    for (TacticId const id : {TacticId::Cc, TacticId::OwnCc})
+    for (TacticId const id :
+         {TacticId::Cc, TacticId::OwnCc, TacticId::Stand, TacticId::KeepOff, TacticId::Far28, TacticId::Hide})
     {
         uint32 const bit = TacticBit(id);
         expect(here(id, 0, TacticContext::Arena), id, "arena, empty mask: on");
-        expect(here(id, 0, TacticContext::Battleground), id, "battleground, empty mask: on");
+        expect(here(id, 0, TacticContext::Battleground) == ((bit & TACTICS_CC) != 0), id,
+               "battleground, empty mask: control only");
+        expect(here(id, bit, TacticContext::Battleground), id, "battleground: on with the bit");
         expect(here(id, bit, TacticContext::OpenWorldPvp), id, "open-world PvP: on with the bit");
         expect(!here(id, 0, TacticContext::Pve) && !here(id, 0, TacticContext::OpenWorldPvp), id,
                "PvE and open-world PvP: never without the mask");
@@ -122,13 +126,14 @@ void RunStrategyChecks(Check const& check, Say const& say)
 
     expect(!here(TacticId::Cc, TACTIC_ALL_MASK, TacticContext::Pve), TacticId::Cc,
            "PvE: never, its default scope leaves PvE out");
-    expect(TacticsWithBaseScope() == TACTICS_CC && TacticsInBaseScope(TacticContext::Arena) == TACTICS_CC &&
+    constexpr uint32 BASE = TACTICS_CC | TACTICS_COVER;
+    expect(TacticsWithBaseScope() == BASE && TacticsInBaseScope(TacticContext::Arena) == BASE &&
                TacticsInBaseScope(TacticContext::Battleground) == TACTICS_CC,
-           TacticId::Cc, "cc and owncc are the only ids with a base scope, arenas and battlegrounds");
+           TacticId::Cc, "control (arenas and battlegrounds) and the healers' cover (arenas) alone have a base scope");
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)
     {
         TacticId const id = static_cast<TacticId>(index);
-        if (TacticBit(id) & TACTICS_CC)
+        if (TacticBit(id) & BASE)
             continue;
 
         bool const scoped = ScopeAllows(TacticDefaultScope(id), TacticContext::Arena);
@@ -137,7 +142,7 @@ void RunStrategyChecks(Check const& check, Say const& say)
     }
 
     check(firstGateWrong.empty(),
-          "CF.338 gate: cc and owncc every bot's rule in arenas and battlegrounds only " + firstGateWrong);
+          "CF.338 gate: control every bot's rule in arenas and battlegrounds, cover in arenas " + firstGateWrong);
 
     // BotTactics::AnyOn: true exactly while one tactic's gate is open, for every context and every mask of no, one or
     // two tactics, their complements and the full mask

@@ -513,6 +513,81 @@ void TestFlags()
         CheckState(board, "Carry flag 1, Escort flag 2, Guard ST 2, Guard BS 2, Take flag 8",
                    "ours is on its way: they wait for the next");
     }
+    {
+        Board board;
+        eye(board);
+        board.Rules.PlacesForFlag = 4;
+        board.Rules.Groups = 2;
+        board.Own({ST, BS, LM}).Put(15, AT[BS]);
+        std::string const asReserve = Text(board.Tasks());
+        board.Rules.RestForFlag = true;
+        std::string const forFlag = Text(board.Tasks());
+        Check(asReserve.find("Reserve") != std::string::npos, "three towers: some have nothing to do: " + asReserve);
+        Check(forFlag.find("Take flag") != std::string::npos && forFlag.find("Reserve") == std::string::npos,
+              "with the rule they go for the flag: " + forFlag);
+        board.State.Flags[0] = {Side::Nobody, FlagState::Carried, AT[FA], Side::Them};
+        Check(Text(board.Tasks()).find("Recover flag") != std::string::npos, "or after its carrier");
+        board.State.Flags[0] = {Side::Nobody, FlagState::Carried, AT[ST], Side::Us, 1};
+        Check(Text(board.Tasks()).find("Reserve") == std::string::npos, "or beside ours");
+    }
+    {
+        Board board;
+        eye(board);
+        board.Rules.PlacesForFlag = 4;
+        board.Rules.QuietGuards = 1;
+        board.Rules.GoesOn = true;
+        board.Rules.RestForFlag = true;
+        board.Own({ST, BS, FA, LM}).Put(15, AT[BS]);
+        board.State.Flags[0] = {Side::Nobody, FlagState::Carried, EYE_FLAG, Side::Them};
+        CheckState(board, "Guard ST 1, Guard BS 1, Guard FA 1, Guard LM 1, Recover flag 11", "without a limit all go");
+        board.Rules.MostForFlag = 5;
+        CheckState(board, "Guard ST 1, Guard BS 1, Guard FA 1, Guard LM 1, Recover flag 9, Reserve 2",
+                   "with one the others stay near the towers");
+    }
+    {
+        // Eleven bots and four persons who stand idle at the base
+        Board board;
+        eye(board);
+        board.Rules.PlacesForFlag = 4;
+        board.Rules.QuietGuards = 1;
+        board.Rules.GoesOn = true;
+        board.Own({ST, BS, FA}).Put(1, AT[ST]).Put(9, AT[BS]).Put(1, AT[FA]).Put(4, BASE);
+        for (size_t i = 11; i < 15; ++i)
+            board.State.Members[i].Human = true;
+        auto const sentToTower = [&](bool restForFlag)
+        {
+            board.Rules.RestForFlag = restForFlag;
+            std::vector<Task> const tasks = board.Tasks();
+            std::vector<int> const given = AssignTasks(board.State, tasks);
+            return std::count_if(given.begin(), given.end(),
+                                 [&](int task) { return task != NO_TASK && tasks[task].Key.Place == LM; });
+        };
+        for (Flag const& flag : {Flag{Side::Nobody, FlagState::Home, EYE_FLAG},
+                                 Flag{Side::Nobody, FlagState::Dropped, EYE_FLAG},
+                                 Flag{Side::Nobody, FlagState::Carried, AT[ST], Side::Us, 4}})
+        {
+            board.State.Flags[0] = flag;
+            auto const without = sentToTower(false);
+            auto const with = sentToTower(true);
+            Check(without > 0 && with == without, "idle persons take no bot from the tower for the flag: " +
+                                                      std::to_string(with) + " of " + std::to_string(without));
+        }
+    }
+    {
+        auto const guardOf = [&](bool headsCount)
+        {
+            Board board;
+            if (headsCount)
+                eye(board);
+            board.Own({ST}).Put(3, AT[ST]).Put(12, AT[BS]);
+            std::vector<Task> const tasks = board.Tasks();
+            auto const guard =
+                std::ranges::find(tasks, TaskKind::Guard, [](Task const& task) { return task.Key.Kind; });
+            return guard == tasks.end() || guard->Fits.empty() ? Fit() : guard->Fits.front();
+        };
+        Check(guardOf(true).Wanted == ABILITY_STURDY, "Eye: who hides does not count at a tower");
+        Check(guardOf(false).Wanted & ABILITY_STEALTH, "where a place is captured a hidden guard is good");
+    }
 }
 
 // ---------------------------------------------------------------- assignment

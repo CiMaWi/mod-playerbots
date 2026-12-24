@@ -15,6 +15,9 @@
 
 bool LeaveGroupAction::Execute(Event event)
 {
+    if (event.OwnerGone())
+        return false;
+
     Player* player = event.getOwner();
     if (player == botAI->GetMaster())
         return Leave("ordered");

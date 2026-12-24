@@ -546,7 +546,7 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
     if (sPlayerbotAIConfig.ArenaOnly.Enable && !RandomPlayerbotMgr::ArenaOnlyOnMatchMap(player) &&
         sRandomPlayerbotMgr.IsRandomBot(player))
     {
-        engine->removeAllStrategies();
+        engine->removeAllStrategies(false);
         engine->addStrategiesNoInit("default", "chat", nullptr);
     }
 }
@@ -780,7 +780,7 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
             RandomPlayerbotMgr::ArenaOnlyOnMatchMap(player) ? ArenaOnlyState::InBattleground : ArenaOnlyState::Waiting;
         if (arenaOnly == ArenaOnlyState::Waiting)
         {
-            nonCombatEngine->removeAllStrategies();
+            nonCombatEngine->removeAllStrategies(false);
             nonCombatEngine->addStrategiesNoInit("default", "chat", "bg", nullptr);
         }
     }
@@ -811,7 +811,7 @@ void AiFactory::AddDefaultDeadStrategies(Player* player, PlayerbotAI* const faca
     if (sPlayerbotAIConfig.ArenaOnly.Enable && !RandomPlayerbotMgr::ArenaOnlyOnMatchMap(player) &&
         sRandomPlayerbotMgr.IsRandomBot(player))
     {
-        deadEngine->removeAllStrategies();
+        deadEngine->removeAllStrategies(false);
         deadEngine->addStrategiesNoInit("default", "chat", nullptr);
     }
 }

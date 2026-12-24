@@ -158,7 +158,7 @@ void CollectHeals(PlayerbotAI* botAI, HealsUnderWay& heals)
 float TimeToLiveOf(PlayerbotAI* botAI, Unit* unit)
 {
     if (Live::FightsPlayers(unit))
-        return Live::Of(botAI, unit).burstS;
+        return Live::Unhealed(botAI, unit).burstS;
     float measured = 0.0f;
     if (Player* const player = unit->ToPlayer())
         if (PlayerbotAI* const memberAI = GET_PLAYERBOT_AI(player))
@@ -187,28 +187,6 @@ ObjectGuid CarrierOf(Player* bot)
     return eye ? eye->GetFlagPickerGUID() : ObjectGuid::Empty;
 }
 
-// The class's probe heal (CF.268): a member the core calls immune to it is skipped; another class has none
-SpellInfo const* ProbeHealOf(uint8 playerClass)
-{
-    constexpr uint32 SPELL_LESSER_HEAL = 2050;
-    constexpr uint32 SPELL_HOLY_LIGHT = 635;
-    constexpr uint32 SPELL_HEALING_WAVE = 331;
-    constexpr uint32 SPELL_HEALING_TOUCH = 5185;
-    switch (playerClass)
-    {
-        case CLASS_PRIEST:
-            return sSpellMgr->GetSpellInfo(SPELL_LESSER_HEAL);
-        case CLASS_PALADIN:
-            return sSpellMgr->GetSpellInfo(SPELL_HOLY_LIGHT);
-        case CLASS_SHAMAN:
-            return sSpellMgr->GetSpellInfo(SPELL_HEALING_WAVE);
-        case CLASS_DRUID:
-            return sSpellMgr->GetSpellInfo(SPELL_HEALING_TOUCH);
-        default:
-            return nullptr;
-    }
-}
-
 // casttrace only (CF.322): the first bound of PartyMemberToHeal::Check or the probe a member fails, in their order
 std::string_view SkipOf(Player* bot, Unit* unit, SpellInfo const* probe)
 {
@@ -232,6 +210,27 @@ constexpr std::string_view DRAW_CONTACT = "contact";  // unseen while the healer
 constexpr std::string_view DRAW_SEEN = "seen";
 constexpr std::string_view DRAW_OVER = "over";  // the bot's fight ended first, whatever became of him (KC32)
 }  // namespace
+
+SpellInfo const* PartyMemberToHeal::ProbeHeal(uint8 playerClass)
+{
+    constexpr uint32 SPELL_LESSER_HEAL = 2050;
+    constexpr uint32 SPELL_HOLY_LIGHT = 635;
+    constexpr uint32 SPELL_HEALING_WAVE = 331;
+    constexpr uint32 SPELL_HEALING_TOUCH = 5185;
+    switch (playerClass)
+    {
+        case CLASS_PRIEST:
+            return sSpellMgr->GetSpellInfo(SPELL_LESSER_HEAL);
+        case CLASS_PALADIN:
+            return sSpellMgr->GetSpellInfo(SPELL_HOLY_LIGHT);
+        case CLASS_SHAMAN:
+            return sSpellMgr->GetSpellInfo(SPELL_HEALING_WAVE);
+        case CLASS_DRUID:
+            return sSpellMgr->GetSpellInfo(SPELL_HEALING_TOUCH);
+        default:
+            return nullptr;
+    }
+}
 
 Unit* PartyMemberToHeal::Calculate()
 {
@@ -268,7 +267,7 @@ Unit* PartyMemberToHeal::Calculate()
 
     // I-D15 over the members within the bounds: a member is read only when it would come before the best so far,
     // the bounds (sight is the costly test) and the probe's immunity last
-    SpellInfo const* const probe = ProbeHealOf(bot->getClass());
+    SpellInfo const* const probe = ProbeHeal(bot->getClass());
     Unit* best = nullptr;
     // casttrace only (CF.322): a member skipped by the bounds or the probe that would have come first, one row each,
     // at most one pick a second

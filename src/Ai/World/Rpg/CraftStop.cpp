@@ -5,7 +5,8 @@
  */
 
 // A craft errand's stop: which crafts it starts (the skill path's queue, then the disenchant outlet) and the disenchant
-// row. The visit itself, its casts and its record are CraftVisit.cpp's
+// row. A guildmate's order comes before them (guilds WGU4c). A craft for the bot itself leaves what it holds for a
+// guild order (Guilds::OwnInBags). The visit itself, its casts and its record are CraftVisit.cpp's
 
 #include <algorithm>
 #include <memory>
@@ -19,14 +20,19 @@
 #include "EnchantPieces.h"
 #include "ErrandRules.h"
 #include "GoalInterface.h"
+#include "GuildBankStore.h"
+#include "GuildOrderBoard.h"
+#include "GuildOrderWork.h"
 #include "Item.h"
 #include "ItemUsageValue.h"
+#include "ItemWorthRules.h"
 #include "ObjectMgr.h"
 #include "PlannerBotState.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
 #include "SaleInputRules.h"
@@ -34,6 +40,7 @@
 #include "SkillPathTypes.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
+#include "WorldTravelConfig.h"
 
 namespace BankMail
 {
@@ -48,8 +55,8 @@ constexpr std::size_t STOP_PROCESSES = 4;
 constexpr uint32 STOP_PROCESS_CASTS = 10;
 constexpr uint32 DISENCHANT_SPELL = Recipes::ProcessSpell(Recipes::ProcessKind::Disenchant);
 
-// The station of an order with a focus within reach yards (CraftRules::ChooseStation): a spawned one (spot), a burning
-// fire or the bot's own (WR15; spot empty, the order says which). False: none
+}  // namespace
+
 bool StationFor(Player* bot, CraftOrder& order, float reach, std::optional<StationSpot>& spot)
 {
     spot.reset();
@@ -69,6 +76,8 @@ bool StationFor(Player* bot, CraftOrder& order, float reach, std::optional<Stati
     return choice != CraftRules::StationChoice::None;
 }
 
+namespace
+{
 // Economy EC15b: the town run's craft (TownRun) as its casts and the bags allow now, with the queue's tests (the
 // recipe known, no record refusing it, an enchant's worn piece). The path's queue holds only the crafts the bags
 // allowed at its compute, so a craft from the run's purchases is not in it. Null: none, and why (economy EC61)
@@ -82,7 +91,7 @@ std::optional<CraftOrder> TownRunCraft(PlayerbotAI* botAI, Player* bot, TownRun 
     uint32 casts = std::max<uint32>(run.casts, 1);
     for (Recipes::ItemCount const& reagent : recipe->reagents)
         if (reagent.count)
-            casts = std::min(casts, bot->GetItemCount(reagent.item, false) / reagent.count);
+            casts = std::min(casts, Guilds::OwnInBags(bot, reagent.item) / reagent.count);
     why = !casts                                                                          ? "no_materials"
           : RecordRefuses(botAI, bot, run.recipe, 0, recipe)                              ? "tried"
           : recipe->effect == Recipes::Effect::Enchant && !EnchantTarget(bot, run.recipe) ? "no_piece"
@@ -102,12 +111,26 @@ std::optional<CraftOrder> SaleOrderCraft(PlayerbotAI* botAI, Player* bot, SaleIn
         return std::nullopt;
     uint32 casts = SaleInputs::CastsOf(order);
     for (SaleInputs::OrderInput const& input : order.inputs)
-        casts = std::min(casts, bot->GetItemCount(input.item, false) / input.perCast);
+        casts = std::min(casts, Guilds::OwnInBags(bot, input.item) / input.perCast);
     if (!casts || RecordRefuses(botAI, bot, order.spell, 0, recipe))
         return std::nullopt;
     return CraftOrder{order.spell, 0, recipe->focus, casts, 0, SaleInputs::MadeCopperEach(order, casts)};
 }
 }  // namespace
+
+std::vector<CraftOrder> GuildOrderCrafts(PlayerbotAI* botAI)
+{
+    std::vector<CraftOrder> crafts;
+    std::vector<Guilds::OrderCraft> const owed = Guilds::OrderCrafts(botAI);
+    std::shared_ptr<Recipes::RecipeIndex const> const index = owed.empty() ? nullptr : Planner::CurrentRecipeIndex();
+    for (Guilds::OrderCraft const& each : owed)
+        if (Recipes::Recipe const* recipe = index ? index->RecipeOf(each.spell) : nullptr)
+        {
+            CraftOrder& order = crafts.emplace_back(CraftOrder{each.spell, 0, recipe->focus, each.casts});
+            order.guildOrder = each.order;
+        }
+    return crafts;
+}
 
 bool CanCraftHere(PlayerbotAI* botAI, Recipes::Recipe const& recipe, float reach)
 {
@@ -155,7 +178,7 @@ std::optional<CraftOrder> QueuedCraft(PlayerbotAI* botAI, std::size_t from, std:
             continue;
         for (Recipes::ItemCount const& reagent : recipe->reagents)
             if (reagent.count)
-                casts = std::min(casts, bot->GetItemCount(reagent.item, false) / reagent.count);
+                casts = std::min(casts, Guilds::OwnInBags(bot, reagent.item) / reagent.count);
         if (!casts || RecordRefuses(botAI, bot, craft.spell, 0, recipe))
             continue;
         // WPC34: an enchant goes on a worn piece of the bot's own that takes it (the bags first: the worn read and
@@ -173,6 +196,14 @@ std::optional<CraftOrder> QueuedStationCraft(PlayerbotAI* botAI, float& queueWor
 {
     // Economy EC60: no trip for a craft at the bot's own fire while its spell cools
     Player* bot = botAI ? botAI->GetBot() : nullptr;
+    for (CraftOrder const& order : GuildOrderCrafts(botAI))
+        if (order.focus && OwnFireOf(bot, order.focus) != CraftRules::OwnFire::Cooling)
+        {
+            queueWorthCopper = WorldTravel::FavourWorth(WorldTravel::CurrentRates(
+                botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet(),
+                sPlayerbotAIConfig.WorldTravel.SlotBands[WorldTravel::LevelBand(bot->GetLevel())]));
+            return order;
+        }
     std::size_t at = 0;
     std::optional<CraftOrder> order = QueuedCraft(botAI, 0, at, queueWorthCopper);
     while (order && (!order->focus || OwnFireOf(bot, order->focus) == CraftRules::OwnFire::Cooling))
@@ -193,7 +224,16 @@ bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
     char const* reason = "no_craft";
     TownRun& run = botAI->bankMail.townRun;
     std::optional<StationSpot> spot;
-    // Economy EC15b: the town run's own craft first, once
+    for (CraftOrder& order : GuildOrderCrafts(botAI))
+    {
+        if (std::find(run.orders.begin(), run.orders.end(), order.guildOrder) != run.orders.end() ||
+            !StationFor(bot, order, reach, spot) || !BeginCraftVisit(botAI, order, spot ? &*spot : nullptr))
+            continue;
+        run.orders.push_back(order.guildOrder);
+        run.began = true;
+        return true;
+    }
+    // Economy EC15b: then the town run's own craft, once
     char const* runRefusal = nullptr;
     if (first && run.recipe && !run.crafted)
     {
@@ -263,9 +303,50 @@ bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
     }
     tried = static_cast<uint8>(CRAFT_STOP_QUEUE + STOP_PROCESSES);
     // Only the stop's first look writes its row: a later one ends the crafts the stop did (the town run's too)
-    if (first && !run.crafted)
+    if (first && !run.crafted && run.orders.empty())
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "craft", runRefusal ? runRefusal : reason, 0.0f);
     return false;
+}
+
+std::vector<EnchantPieces::DueRune> RunesToCast(PlayerbotAI* botAI, Player* bot)
+{
+    if (!botAI || !bot || bot->getClass() != CLASS_DEATH_KNIGHT || !botAI->KeepsPossessions())
+        return {};
+    std::vector<EnchantPieces::DueRune> due = EnchantPieces::DueRunes(bot);
+    std::erase_if(
+        due, [&](EnchantPieces::DueRune const& rune) { return RecordRefuses(botAI, bot, rune.spell, 0, nullptr); });
+    return due;
+}
+
+void RuneStop(PlayerbotAI* botAI, uint8& tried, float reach, bool& rune, bool& visited)
+{
+    // Two hands, each with one more try after an interruption
+    constexpr uint8 RUNE_STOP_CASTS = 4;
+    Player* bot = botAI->GetBot();
+    if (VisitRunsOf(botAI->bankMail.visit, VisitKind::Craft))
+        return;
+    char const* reason = "no_rune";
+    std::vector<EnchantPieces::DueRune> const due = RunesToCast(botAI, bot);
+    if (!due.empty() && tried < RUNE_STOP_CASTS)
+    {
+        ++tried;
+        CraftOrder const order{due.front().spell, 0, CraftRules::Focus::RUNEFORGE, 1};
+        char const* refusal = nullptr;
+        std::optional<StationSpot> const spot = FindStationSpot(bot, order.focus, refusal);
+        if (!spot || spot->distance > reach)
+            reason = "no_station";
+        else if (BeginCraftVisit(botAI, order, &*spot))
+        {
+            visited = true;
+            return;
+        }
+        else
+            reason = "busy";
+    }
+    rune = false;
+    // A stop that cast nothing says why; the casts' own rows tell the rest
+    if (!visited)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "rune", reason, 0.0f);
 }
 
 std::optional<CraftOrder> DisenchantOrder(PlayerbotAI* botAI)
@@ -277,9 +358,12 @@ std::optional<CraftOrder> DisenchantOrder(PlayerbotAI* botAI)
     for (Item* item : AI_VALUE2(std::vector<Item*>, "inventory items",
                                 "usage " + std::to_string(static_cast<uint32>(ITEM_USAGE_DISENCHANT))))
     {
+        // Not what came from the guild bank (guilds WGU2b): of its entry only the units beyond the marked ones
+        uint32 const free = GuildBankStore::FreeInBags(bot, item->GetEntry());
         uint32 casts = 0;
-        if (uint32 const entry = ProcessableItem(bot, DISENCHANT_SPELL, item->GetEntry(), casts))
-            return CraftOrder{DISENCHANT_SPELL, entry, 0, std::clamp<uint32>(casts, 1, STOP_PROCESS_CASTS)};
+        if (uint32 const entry = free ? ProcessableItem(bot, DISENCHANT_SPELL, item->GetEntry(), casts) : 0)
+            return CraftOrder{DISENCHANT_SPELL, entry, 0,
+                              std::clamp<uint32>(std::min(casts, free), 1, STOP_PROCESS_CASTS)};
     }
     return std::nullopt;
 }

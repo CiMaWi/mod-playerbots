@@ -85,15 +85,12 @@ inline constexpr auto CcRow = spec::Rows(spec::Control("polymorph"));
 // Rotation, after the hold: Slow on a melee player that comes for the bot (class matchups VM7)
 inline constexpr auto SlowRow = spec::Rows(spec::Renewal("slow", Subject::Target).When(spec::TargetToSnare()));
 
-// Option "aoe" (KC.49, KC.55): Arcane Explosion on a pack around the bot with an attacker on it, then Blizzard on a
-// pack inside the bot's own Flamestrike, then Flamestrike and Blizzard on a pack; Blizzard only with no attacker on the
-// bot (a pack on the bot is Arcane Explosion's, and a hit pushes the channel back; a pack the tank holds is the
-// channel's and Flamestrike's from range, cheaper than Arcane Explosion's presses)
+// Option "aoe" (KC.49, KC.55): Arcane Explosion on a pack around the bot with an attacker on it, then Flamestrike
+// and Blizzard on a pack; Blizzard only with no attacker on the bot (a pack on the bot is Arcane Explosion's, and a hit
+// pushes the channel back; a pack the tank holds is the channel's and Flamestrike's from range, cheaper than Arcane
+// Explosion's presses)
 inline constexpr auto AoeRows =
     spec::Rows(spec::Aoe("arcane explosion", spec::Centre::Self, 3).When(spec::Attackers(1)).Option("aoe"),
-               spec::Aoe("blizzard", spec::Centre::Ground, 3)
-                   .When(spec::Trigger("flamestrike nearby"), spec::Unattacked())
-                   .Option("aoe"),
                spec::Aoe("flamestrike", spec::Centre::Ground, 3).Option("aoe"),
                spec::Aoe("blizzard", spec::Centre::Ground, 3).When(spec::Unattacked()).Option("aoe"));
 

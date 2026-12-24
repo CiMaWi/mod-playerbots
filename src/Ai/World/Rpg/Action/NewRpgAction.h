@@ -206,7 +206,11 @@ protected:
     // and the same for the open needs of an arrived order
     bool SeekBring(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
     bool EngageBring(NewRpgInfo::DoQuest& data);
+    // Whether the item worked on can be made at once: that needs no place, only its parts in the bags
+    bool MakesHere(NewRpgInfo::DoQuest const& data);
     bool BringHere(NewRpgInfo::DoQuest& data, WorldPosition const& place);
+    // Puts on what the quest's start item gives (a disguise) near the work; true while that takes the tick
+    bool PutOn(NewRpgInfo::DoQuest& data, float yards);
     bool WorkBring(NewRpgInfo::DoQuest& data);
     // Whether what an act brought out is still to be looted: no act before it, which could take the quest again
     bool LootsBrought(NewRpgInfo::DoQuest const& data);
@@ -379,6 +383,7 @@ private:
     bool UseHearth(HeldTrip& data);
     // The class teleport leg's cast (TravelLegs::TeleportRefusalWord: a refusal fails the leg)
     bool CastTeleport(HeldTrip& data);
+    void ClickObject(GameObject* object);  // as a player's client does: off the mount, standing, facing it
     // cause: a stuck leg's classified give-up cause, the record's word for it (BotTravel::NoteFailure)
     bool LegFailed(HeldTrip& data, TravelLegs::FailReason reason, char const* cause = nullptr);
     // After a fly leg failed in the air: the flight down or the fall (TravelLegs::StartDescent, StepDescent)

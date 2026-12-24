@@ -8,6 +8,7 @@
 #define PLAYERBOTS_COMBOFINISHRULES_H
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 
@@ -19,8 +20,9 @@ namespace ComboFinishRules
 {
 struct Facts
 {
-    float targetHealth = 0.0f;     // the target's current health
-    float groupDps = 0.0f;         // the group's estimated damage per second ("estimated group dps")
+    // the target's expected life (EstimatedLifeSeconds); infinite without an estimate
+    float lifeS = std::numeric_limits<float>::infinity();
+
     float energy = 0.0f;           // the bot's energy now
     float builderCost = 0.0f;      // the energy of the class's builder (read from the spell)
     float energyPerSecond = 0.0f;  // the core's income: 10 plus the regen modifiers, times the energy rate
@@ -40,13 +42,13 @@ inline float NextPointS(Facts const& f)
     return shortfall / f.energyPerSecond + f.gcdS;
 }
 
-// The target dies before the next point: its health over the group's damage per second is at most the time to the
-// next point. Any point held counts (spent from one); no estimate of the group's damage, no claim
+// The target dies before the next point: its expected life is at most the time to the next point. Any point held
+// counts (spent from one); no estimate (an infinite life) or a dead target, no claim
 inline bool DiesBeforeNextPoint(Facts const& f)
 {
-    if (f.comboPoints == 0 || f.groupDps <= 0.0f || f.targetHealth <= 0.0f)
+    if (f.comboPoints == 0 || !std::isfinite(f.lifeS) || f.lifeS <= 0.0f)
         return false;
-    return f.targetHealth / f.groupDps <= NextPointS(f);
+    return f.lifeS <= NextPointS(f);
 }
 }  // namespace ComboFinishRules
 

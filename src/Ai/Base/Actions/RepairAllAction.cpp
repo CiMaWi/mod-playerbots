@@ -40,9 +40,11 @@ bool RepairAllAction::Execute(Event event)
         }
 
         // Repair weapons first.
-        uint32 totalCost = bot->DurabilityRepair(EQUIPMENT_SLOT_MAINHAND, true, discountMod, false);
-        totalCost += bot->DurabilityRepair(EQUIPMENT_SLOT_RANGED, true, discountMod, false);
-        totalCost += bot->DurabilityRepair(EQUIPMENT_SLOT_OFFHAND, true, discountMod, false);
+        auto const repairWorn = [&](uint8 slot)
+        { return bot->DurabilityRepair((INVENTORY_SLOT_BAG_0 << 8) | slot, true, discountMod, false); };
+        uint32 totalCost = repairWorn(EQUIPMENT_SLOT_MAINHAND);
+        totalCost += repairWorn(EQUIPMENT_SLOT_RANGED);
+        totalCost += repairWorn(EQUIPMENT_SLOT_OFFHAND);
 
         totalCost += bot->DurabilityRepairAll(true, discountMod, false);
 
