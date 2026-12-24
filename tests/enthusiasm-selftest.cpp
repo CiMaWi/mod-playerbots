@@ -819,6 +819,65 @@ void TestBalance()
     Check(LocalBalance(hurt, 40, v) < before && Near(LocalBalance(dead, 40, v), 0.5),
           "a hurt ally counts less, a dead one not at all");
 
+    // WP69: numbers count for more than their sum. The table of the plan, equals on each side
+    auto const heads = [&](int own, int foes, float lastHealth = 1.0f)
+    {
+        std::vector<BalanceEntry> entries;
+        for (int i = 0; i < own + foes; ++i)
+            entries.push_back({i < own, Colour::Yellow, 1.0f});
+        entries.back().healthShare = lastHealth;
+        return LocalBalance(entries, 40, v);
+    };
+    Check(Near(heads(1, 2), 0.25, 0.01) && Near(heads(1, 3), 0.15, 0.01) && Near(heads(2, 3), 0.34, 0.01),
+          "heads: 0.25, 0.15 and 0.34 for 1:2, 1:3 and 2:3");
+    Check(Near(heads(1, 2, 0.0f), 0.5) && Near(heads(1, 2, 0.05f), 0.44, 0.01),
+          "heads: a dead second enemy changes nothing, a nearly dead one little");
+    Check(Near(BalanceJoinShift(heads(1, 2), v), 30.0, 0.3) && Near(BalanceDepletionFactor(heads(1, 2), v), 3.0, 0.02),
+          "heads: one against two has the whole shift and drain");
+    problem.clear();
+    for (int list = 0; list < 500; ++list)
+    {
+        uint32_t const level = 1 + random.Next() % 80;
+        std::vector<BalanceEntry> entries;
+        uint32_t const count = 2 + random.Next() % 10;
+        for (uint32_t i = 0; i < count; ++i)
+            entries.push_back({random.Next() % 2 == 0, static_cast<Colour>(random.Next() % 5), random.Unit()});
+        float const balance = LocalBalance(entries, level, v);
+        std::vector<BalanceEntry> const turned(entries.rbegin(), entries.rend());
+        BalanceEntry more{false, static_cast<Colour>(random.Next() % 5), random.Unit()};
+        entries.push_back(more);
+        float const foe = LocalBalance(entries, level, v);
+        entries.back().ownSide = true;
+        float const ally = LocalBalance(entries, level, v);
+        if (!Near(LocalBalance(turned, level, v), balance, 1e-6) || foe > balance + 1e-6f || ally < balance - 1e-6f)
+            problem += " list " + std::to_string(list) + ";";
+    }
+    Check(problem.empty(), "heads: the order does not matter, an enemy never helps, an ally never hurts" + problem);
+
+    // Red weighs 4 up to level 19 and 2.25 from 29 on, in a line; the other colours the same at every level
+    auto const redAt = [&](uint32_t level) { return WeightOf(Colour::Red, level, v); };
+    Check(Near(redAt(1), 4.0) && Near(redAt(19), 4.0) && Near(redAt(24), 3.125) && Near(redAt(29), 2.25) &&
+              Near(redAt(59), 2.25) && Near(redAt(80), 2.25) && Near(WeightOf(Colour::Orange, 24, v), 2.0),
+          "red: 4 at 19, 3.125 at 24, 2.25 from 29 on");
+    EnthusiasmValues light = v;
+    light.weights[static_cast<size_t>(Colour::Red)] = 1.5f;
+    Check(Near(WeightOf(Colour::Red, 10, light), 1.5) && Near(WeightOf(Colour::Red, 60, light), 1.5),
+          "red: a server's lower weight stays at every level");
+    std::vector<BalanceEntry> const besideRed = {
+        {true, Colour::Yellow, 1.0f}, {false, Colour::Yellow, 1.0f}, {false, Colour::Red, 1.0f}};
+    Check(Near(LocalBalance(besideRed, 40, v), 0.17, 0.01), "red: a yellow target beside a red one reads 0.17");
+
+    // WP.36: the graveyard row, and not for a bot that defends a town of its side
+    JoinFacts facts;
+    facts.targetAttacksFaction = true;
+    float const plain = JoinThreshold(facts, v);
+    facts.defendsTown = true;
+    Check(Near(JoinThreshold(facts, v), plain), "town: away from a graveyard its defence changes nothing");
+    facts.nearGraveyard = true;
+    Check(Near(JoinThreshold(facts, v), plain), "town: beside its graveyard it is defended as elsewhere");
+    facts.defendsTown = false;
+    Check(Near(JoinThreshold(facts, v), plain + 40.0), "town: the row stays for everybody else");
+
     bool monotone = true;
     for (int b = 0; b < 20; ++b)
     {

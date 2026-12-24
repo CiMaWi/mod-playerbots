@@ -720,7 +720,7 @@ inline uint32_t JoinTerms(JoinFacts const& facts, EnthusiasmValues const& values
     }
     if (facts.targetAttacksGroup)
         terms |= TERM_GROUP;
-    if (facts.nearGraveyard && values.joinGraveyard != 0.0f)
+    if (GraveyardCounts(facts) && values.joinGraveyard != 0.0f)
         terms |= TERM_GRAVEYARD;
     if (facts.atObjective && values.joinObjective != 0.0f)
         terms |= TERM_OBJECTIVE;

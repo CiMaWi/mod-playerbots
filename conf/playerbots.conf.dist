@@ -2106,7 +2106,8 @@ Playerbots.WorldPvp.Enthusiasm.RecoveryPerHour = 15
 # at AggressionJoinFactor of its size (a factor, 0-1: the most peaceable bot still joins); + JoinGreen for a green
 # target; - JoinFactionAttacked when the target attacks a player of the bot's faction, and up to
 # JoinFactionHelpfulness more for the bot most zealous for its faction (none for the least); - JoinGroupAttacked
-# when it attacks a member of the bot's group; + JoinGraveyard within GraveyardYards of a graveyard or spirit healer; -
+# when it attacks a member of the bot's group; + JoinGraveyard within GraveyardYards of a graveyard or spirit healer,
+# unless the target attacks a town of the bot's side that the bot stands in; -
 # JoinGrudge for a player who killed the bot (itself or its pet) in the last four hours of the server's clock; -
 # JoinObjective at an outdoor PvP objective it wants to hold; from - JoinBalanceMax when the bot's side clearly leads
 # to + JoinBalanceMax when it is clearly behind. It also needs its enthusiasm above its flee threshold (below) by what

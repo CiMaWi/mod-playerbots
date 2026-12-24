@@ -563,6 +563,36 @@ bool FightsGroup(Unit* unit, Player* side, Map const* map, Group const* group)
 Entering Evaluate(PlayerbotAI* botAI, Player* bot, BotEnthusiasm const& state, Player* enemy, uint32 nowMs,
                   EnthusiasmValues const& values)
 {
+// Whether this creature keeps a town of the bot's side against the enemy. Its PvP flag, which its faction gives it,
+// says that it defends the place: the guard flag is missing on most towns' defenders (Honor Hold, Thrallmar,
+// Southshore). Those of a neutral town have it too, but are hostile to nobody there
+bool KeepsTown(Creature const* creature, Player const* bot, Player const* enemy)
+{
+    return creature && creature->IsAlive() && creature->IsPvP() && !creature->IsControlledByPlayer() &&
+           creature->IsFriendlyTo(bot) && creature->IsHostileTo(enemy);
+}
+
+// Whether the bot would defend a town of its side against this enemy (WP.36): it stands in a town, whose defenders say
+// whose it is (the area's team is 0 for nearly every town), and the enemy attacks a player of its faction or a defender
+bool DefendsTown(PlayerbotAI* botAI, Player* bot, Player* enemy, bool faction)
+{
+    AreaTableEntry const* const area = sAreaTableStore.LookupEntry(bot->GetAreaId());
+    if (!area || !(area->flags & AREA_FLAG_TOWN))
+        return false;
+    Unit const* const victim = enemy->GetVictim();
+    if (victim && KeepsTown(victim->ToCreature(), bot, enemy))
+        return true;
+    AwarenessRules::Picture const* const picture = faction ? Awareness::OpenWorldPicture(botAI) : nullptr;
+    return picture &&
+           std::any_of(picture->units.begin(), picture->units.begin() + picture->count,
+                       [&](AwarenessRules::Seen const& seen)
+                       {
+                           return seen.type == AwarenessRules::UnitType::Creature &&
+                                  seen.side == AwarenessRules::Side::Ally &&
+                                  KeepsTown(ObjectAccessor::GetCreature(*bot, ObjectGuid(seen.guid)), bot, enemy);
+                       });
+}
+
     Entering entering;
     // WP35: no new pick while the bot fights (its combat engine runs): that engine has no action that attacks an
     // enemy player the bot does not fight yet, so such a pick lapsed unattacked and came back every PICK_MS. An open
@@ -590,6 +620,7 @@ Entering Evaluate(PlayerbotAI* botAI, Player* bot, BotEnthusiasm const& state, P
     ban.targetAttacksFaction = faction;
     ban.prohibitedZone = state.prohibitedZone;
     ban.onTransport = bot->GetTransport() != nullptr;
+    entering.facts.defendsTown = entering.facts.nearGraveyard && DefendsTown(botAI, bot, enemy, faction);
     ban.inInstance = bot->GetMap()->Instanceable();
     ban.realMaster = state.realMaster;
     Player* const master = state.realMaster ? RealMasterOf(botAI).master : nullptr;

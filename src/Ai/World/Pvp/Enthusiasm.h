@@ -352,6 +352,7 @@ struct JoinFacts
     bool targetAttacksFaction = false;  // attacks a player of the bot's faction, its group's members included
     bool targetAttacksGroup = false;    // attacks a member of the bot's group
     bool nearGraveyard = false;         // the bot is within graveyardYards of a graveyard or spirit healer
+    bool defendsTown = false;           // the target attacks a town of the bot's side, the bot in it (WP.36)
     float balance = EVEN_BALANCE;       // LocalBalance, cached at the scan's cadence
     bool atObjective = false;           // at an outdoor PvP objective the bot wants to hold (WP66)
     bool killedBot = false;             // the target killed the bot lately, itself or its pet (WP62)
@@ -359,6 +360,9 @@ struct JoinFacts
 
 // Whether the target already fights the bot's side: it attacks a player of the bot's faction or a group member
 inline bool FightOngoing(JoinFacts const& facts) { return facts.targetAttacksFaction || facts.targetAttacksGroup; }
+
+// Whether the graveyard row applies: it keeps bots from camping a graveyard, not from defending a town beside one
+inline bool GraveyardCounts(JoinFacts const& facts) { return facts.nearGraveyard && !facts.defendsTown; }
 
 // The threshold before the other rows: joinBase - joinAggression x aggression. When the fight is already ongoing the
 // Aggression term counts at joinAggressionFactor of its size
@@ -388,7 +392,7 @@ inline float JoinThreshold(JoinFacts const& facts, EnthusiasmValues const& value
     }
     if (facts.targetAttacksGroup)
         threshold -= values.joinGroupAttacked;
-    if (facts.nearGraveyard)
+    if (GraveyardCounts(facts))
         threshold += values.joinGraveyard;
     if (facts.killedBot)
         threshold -= values.joinGrudge;
@@ -693,7 +697,8 @@ inline std::array<ModifierRow, MODIFIER_COUNT> ModifierTable(EnthusiasmValues co
         {"target attacks a player of the bot's faction", C::JoinThreshold, F::Shift, -v.joinFactionAttacked},
         {"the same, most helpful bot (Helpfulness)", C::JoinThreshold, F::Shift, -v.joinFactionHelpfulness},
         {"target attacks a group member", C::JoinThreshold, F::Shift, -v.joinGroupAttacked},
-        {"near a graveyard or spirit healer", C::JoinThreshold, F::Shift, v.joinGraveyard},
+        {"near a graveyard or spirit healer, unless it defends a town of its side", C::JoinThreshold, F::Shift,
+         v.joinGraveyard},
         {"a remembered killer", C::JoinThreshold, F::Shift, -v.joinGrudge},
         {"at an objective it wants to hold", C::JoinThreshold, F::Shift, -v.joinObjective},
         {"local balance, clearly behind", C::JoinThreshold, F::Shift, v.joinBalanceMax},
