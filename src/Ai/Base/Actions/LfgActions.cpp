@@ -267,6 +267,7 @@ void LfgAcceptAction::Note(WorldPacket packet)
         return;
 
     open->Set(id);
+    _silent = silent != 0;
     _since = getMSTime();
     // The type stands in the entry's top byte
     LFGDungeonEntry const* dungeon = sLFGDungeonStore.LookupEntry(dungeonEntry & 0x00FFFFFF);
@@ -284,7 +285,8 @@ bool LfgAcceptAction::Execute(Event event)
 
     bool const accepts = !bot->IsInCombat() && !bot->isDead();
     uint32 const waited = GetMSTimeDiffToNow(_since) / IN_MILLISECONDS;
-    if (!accepts && waited < PROPOSAL_WAIT_SECONDS)
+    // Of a silent proposal it counts as accepted already: its no would end it for the others
+    if (!accepts && (_silent || waited < PROPOSAL_WAIT_SECONDS))
         return false;
 
     botAI->GetAiObjectContext()->GetValue<uint32>("lfg proposal")->Set(0);

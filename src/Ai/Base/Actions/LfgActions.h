@@ -40,6 +40,7 @@ private:
 
     uint32 _answered = 0;    // the last proposal answered
     uint32 _since = 0;       // when the open one came (ms)
+    bool _silent = false;    // the open one is for its own group that queues again: never declined
     uint32 _dungeonMap = 0;  // its dungeon's map, for the row
 };
 

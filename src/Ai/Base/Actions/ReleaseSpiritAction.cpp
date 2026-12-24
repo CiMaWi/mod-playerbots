@@ -304,11 +304,11 @@ bool AutoReleaseSpiritAction::ShouldAutoRelease()
     Player* const person = byLeader ? groupLeader : master;
     bool const sameMap = person->GetMapId() == bot->GetMapId();
     bool const beside = sameMap && bot->GetMap() && (bot->GetMap()->IsRaid() || bot->GetMap()->IsDungeon());
-    // Of a master on another map only the map id is read
-    bool const outOfSight = byLeader
-                                ? ServerFacade::instance().IsDistanceGreaterThan(
-                                      AI_VALUE2(float, "distance", "group leader"), sPlayerbotAIConfig.SightDistance)
-                                : !sameMap || bot->GetExactDist(person) > sPlayerbotAIConfig.SightDistance;
+    // Of a master beyond the bot's reach only the map id is read
+    bool const outOfSight =
+        byLeader ? ServerFacade::instance().IsDistanceGreaterThan(AI_VALUE2(float, "distance", "group leader"),
+                                                                  sPlayerbotAIConfig.SightDistance)
+                 : !ReachRule::InReach(bot, person) || bot->GetExactDist(person) > sPlayerbotAIConfig.SightDistance;
     return CompanyRules::ReleasesNow(true, waits, beside, outOfSight);
 }
 
