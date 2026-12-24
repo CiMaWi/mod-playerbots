@@ -18,7 +18,6 @@
 #include "DispelRules.h"
 #include "FightListValue.h"
 #include "GameTime.h"
-#include "EnemyPicture.h"
 #include "Group.h"
 #include "MatchTrace.h"
 #include "MatchTraceRules.h"
@@ -34,7 +33,6 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
-#include "Tune.h"
 
 namespace GroupClaims
 {
@@ -506,19 +504,8 @@ Unit* PickCast(PlayerbotAI* botAI, uint32 toolId)
     std::array<Unit*, PICK_MAX> units{};
     std::array<Candidate, PICK_MAX> casts{};
     std::size_t count = 0;
-    // Trial x2: a silence (cooldown of 40 s and more; x3 on: any) stops only a healer's casts while one lives
-    bool keeps = false;
-    if (Tune::Value(botAI, Tune::Key::Try2, 0.0f) > 0.0f &&
-        std::max(tool->RecoveryTime, tool->CategoryRecoveryTime) >=
-            (Tune::Value(botAI, Tune::Key::Try3, 0.0f) > 0.0f ? 20000u : 40000u) &&
-        tool->HasAura(SPELL_AURA_MOD_SILENCE))
-        for (ObjectGuid const& guid : attackers)
-            if (Unit* const unit = botAI->GetUnit(guid); unit && unit->IsPlayer() && unit->IsAlive())
-                keeps = keeps || EnemyPicture::StyleOf(botAI, unit) == EnemyPictureRules::Style::Healer;
     auto const consider = [&](Unit* unit)
     {
-        if (keeps && EnemyPicture::StyleOf(botAI, unit) != EnemyPictureRules::Style::Healer)
-            return;
         if (count >= PICK_MAX || !unit->IsInWorld() || !unit->IsAlive() || !source->IsWithinCombatRange(unit, range))
             return;
         Running const run = ReadRunning(unit);

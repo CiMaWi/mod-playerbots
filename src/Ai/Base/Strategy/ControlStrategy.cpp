@@ -171,13 +171,6 @@ CcRowMask CcReadyRows(Player* bot, CcBotState& state, uint32 nowMs, CcRowMask& c
             bot->GetSpellHistory()->HasCooldown(state.KnownSpell[index]))
             continue;
 
-        // Trial x1: the long silences as a control on a healer; x3: the hunter's short one too
-        if (CC_OPTIONS[index].Kind == CcKind::Silence &&
-            Tune::Value(GET_PLAYERBOT_AI(bot), CC_OPTIONS[index].PlayerClass == CLASS_HUNTER ? Tune::Key::Try3
-                                                                                             : Tune::Key::Try1,
-                        0.0f) <= 0.0f)
-            continue;
-
         SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
         if (!info || !CcFormTakes(bot, info) || !CanPayNow(bot, info))
             continue;
@@ -223,8 +216,9 @@ CcRowMask CcComboRowsOn(Player* bot, CcBotState& state, CcRowMask ready, CcRowMa
     return ready;
 }
 
-// A healer holds its CC while a teammate on its map (or itself) is below CriticalHealth: the critical heal first
-bool CcHealerNeeded(Player* bot)
+// A healer holds its CC while a teammate (or itself) is below CriticalHealth: the critical heal first. In an arena any
+// teammate, for it is one fight; elsewhere (a battleground's raid is all over the map) one within heal range
+bool CcHealerNeeded(PlayerbotAI* botAI, Player* bot)
 {
     if (!PlayerbotAI::IsHeal(bot))
         return false;
@@ -234,10 +228,13 @@ bool CcHealerNeeded(Player* bot)
     if (!group)
         return bot->GetHealthPct() < critical;
 
+    bool const arena = botAI->GetTacticContext() == TacticContext::Arena;
+    float const reach = botAI->GetRange("heal");
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (member && member->IsInMap(bot) && member->IsAlive() && member->GetHealthPct() < critical)
+        if (member && member->IsInMap(bot) && member->IsAlive() && member->GetHealthPct() < critical &&
+            (arena || bot->IsWithinDistInMap(member, reach)))
             return true;
     }
 
@@ -257,8 +254,7 @@ CcRowMask CcRowsFor(CcRowMask rows, ControlChoice::Use use)
         return rows;
 
     for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
-        if (CC_OPTIONS[index].Kind != CcKind::Stun && CC_OPTIONS[index].Kind != CcKind::Horror &&
-            CC_OPTIONS[index].Kind != CcKind::Silence)
+        if (CC_OPTIONS[index].Kind != CcKind::Stun && CC_OPTIONS[index].Kind != CcKind::Horror)
             rows &= ~CcOptionBit(index);
     return rows;
 }
@@ -274,10 +270,7 @@ CcRowMask CcRowsThatTake(CcRowMask rows, Player* bot, CcBotState const& state, U
 
         SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
         SpellInfo const* const aura = sSpellMgr->GetSpellInfo(state.Spells[index].AuraSpellId);
-        if (!info || (CC_OPTIONS[index].Kind == CcKind::Silence &&
-                      (unit->HasUnitFlag(UNIT_FLAG_SILENCED) || unit->HasUnitState(UNIT_STATE_CONTROLLED) ||
-                       EnemyPicture::StyleOf(GET_PLAYERBOT_AI(bot), unit) != EnemyPictureRules::Style::Healer)) ||
-            unit->IsImmunedToSpell(info) || (aura && unit->IsImmunedToSpell(aura)) ||
+        if (!info || unit->IsImmunedToSpell(info) || (aura && unit->IsImmunedToSpell(aura)) ||
             (info->HasAttribute(SPELL_ATTR0_CU_REQ_TARGET_FACING_CASTER) &&
              !unit->HasInArc(static_cast<float>(M_PI), bot)))
             rows &= ~CcOptionBit(index);
@@ -345,8 +338,9 @@ CcRowMask CcInstantRows(Player* bot, CcBotState const& state, CcRowMask rows)
 }
 
 // The enemy player ControlChoice.h picks among "fight enemies", by what the bot sees of them. A target other than the
-// bot's own is kept CC_TARGET_KEEP_MS. `farther`: enemies up to so many yards beyond the reach count too, in sight or
-// not
+// bot's own is kept CC_TARGET_KEEP_MS. Outside an arena (there the moon is the plan's, CcMoonTarget) the player the
+// group marked for control (`rti cc`) goes first while a control lands on it and nobody holds it.
+// `farther`: enemies up to so many yards beyond the reach count too, in sight or not
 CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, CcRowMask comboMask, uint32 nowMs,
                             float farther = 0.0f)
 {
@@ -361,6 +355,10 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
     std::vector<Unit*> units;
     std::vector<ControlChoice::Enemy> enemies;
     std::size_t kept = ControlChoice::Choice::NONE;
+    Unit* const mark = group && botAI->GetTacticContext() != TacticContext::Arena
+                           ? botAI->GetAiObjectContext()->GetValue<Unit*>("rti cc target")->Get()
+                           : nullptr;
+    std::size_t marked = ControlChoice::Choice::NONE;
     for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("fight enemies")->Get())
     {
         Unit* const unit = botAI->GetUnit(guid);
@@ -382,6 +380,8 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
         enemy.healthPct = static_cast<uint8>(unit->GetHealthPct());
         if (guid == state.CcTarget && FocusBefore(nowMs, state.CcTargetUntilMs))
             kept = enemies.size();
+        if (unit == mark && !enemy.held && !enemy.claimed)
+            marked = enemies.size();
         units.push_back(unit);
         enemies.push_back(enemy);
     }
@@ -400,6 +400,13 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
         return PickCc(input, state.Spells, state.Params) != CC_NO_ROW &&
                (farther > 0.0f || Steering::SeesToAct(bot, unit));
     };
+    if (marked != ControlChoice::Choice::NONE)
+    {
+        ControlChoice::Use const use = enemies[marked].teamDot ? ControlChoice::Use::Solid : ControlChoice::Use::Any;
+        if (lands(marked, use))
+            return CcTargetPick{units[marked], use, false};
+    }
+
     ControlChoice::Choice const choice = ControlChoice::Choose(enemies, kept, lands);
     if (choice.job == ControlChoice::Job::Kill)
     {
@@ -644,6 +651,8 @@ void CcCallOffPets(Player* bot, CcBotState& state)
 }
 }  // namespace
 
+bool CcTacticActs(PlayerbotAI* botAI) { return botAI->TacticEnabledHere(TacticId::Cc) && CcKnownAtSkill(botAI); }
+
 bool CcOldActionName(std::string_view name, bool crowdControlAction)
 {
     auto const& names = crowdControlAction ? std::span<std::string_view const>(OldCcSpellActions)
@@ -710,11 +719,12 @@ bool CcImmuneBesidesCyclone(Unit const* target, SpellInfo const* spellInfo)
 float TacticCcMultiplier::GetValue(Action* action)
 {
     // Most actions end at the cached lookup
-    if (action == nullptr || !IsOldCcAction(action) || !botAI->TacticEnabledHere(TacticId::Cc) ||
-        !CcKnownAtSkill(botAI) || Tune::Value(botAI, Tune::Key::Try5, 0.0f) > 0.0f)
+    if (action == nullptr || !IsOldCcAction(action) || !CcTacticActs(botAI))
         return 1.0f;
 
-    return 0.0f;
+    // The tactic controls players; a creature stays with the hold rows
+    Unit* const target = action->GetTarget();
+    return target && !target->GetCharmerOrOwnerPlayerOrPlayerItself() ? 1.0f : 0.0f;
 }
 
 bool TacticCcMultiplier::IsOldCcAction(Action* action)
@@ -871,8 +881,7 @@ bool CcRetargetAction::Execute(Event /*event*/)
 
 bool CcReadyTrigger::IsActive()
 {
-    // Trial x5: 1 the tactic picks nothing and mutes nothing, so the hold rows act as outside of arenas
-    if (!botAI->TacticEnabledHere(TacticId::Cc) || Tune::Value(botAI, Tune::Key::Try5, 0.0f) > 0.0f)
+    if (!botAI->TacticEnabledHere(TacticId::Cc))
         return false;
 
     CcBotState& state = botAI->GetTactics().GetCcState();
@@ -999,7 +1008,7 @@ bool CcReadyTrigger::IsActive()
     bool const killWindow =
         current && current != target && current->IsAlive() && current->GetHealthPct() <= CC_KILL_WINDOW_PCT;
     bool const holdable = !view.AuraOnTarget && pick.use != ControlChoice::Use::Stay;
-    if ((holdable && CcHolds(params, nowMs - state.ReadySinceMs, killWindow)) || CcHealerNeeded(bot))
+    if ((holdable && CcHolds(params, nowMs - state.ReadySinceMs, killWindow)) || CcHealerNeeded(botAI, bot))
         return false;
 
     CcPickInput input = CcInputFor(bot, state, params, target, ready, nowMs);
@@ -1145,7 +1154,7 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
     Unit* const target = pick.unit;
     CcParams const& params = state.Params;
     if (!target || CcWrongTarget(params, bot->GetGUID().GetCounter(), nowMs) || CcImmuneAll(target) ||
-        CcUnitControlled(target) || CcHealerNeeded(bot))
+        CcUnitControlled(target) || CcHealerNeeded(botAI, bot))
         return {};
 
     CcConfig const& config = sPlayerbotAIConfig.TacticCc;

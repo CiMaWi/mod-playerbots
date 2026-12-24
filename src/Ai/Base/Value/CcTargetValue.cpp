@@ -15,9 +15,8 @@
 #include "Awareness.h"
 #include "CombatTarget.h"
 #include "CombatTrace.h"
-#include "ControlChoice.h"
 #include "ControlRules.h"
-#include "EnemyPicture.h"
+#include "ControlStrategy.h"
 #include "FightListValue.h"
 #include "GameTime.h"
 #include "Group.h"
@@ -34,7 +33,6 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "TestConstraints.h"
-#include "Tune.h"
 #include "WorldLog.h"
 
 namespace
@@ -138,6 +136,7 @@ public:
         if (!bot || !tool)
             return false;
 
+        tacticActs = CcTacticActs(botAI);
         grouped = bot->GetGroup() != nullptr;
         mark = context->GetValue<Unit*>("rti cc target")->Get();
         target = context->GetValue<Unit*>("current target")->Get();
@@ -147,21 +146,14 @@ public:
         drGroup = GetDiminishingReturnsGroupForSpell(tool, false);
         toolBreaks = GroupClaims::BreaksByDamage(tool);
         trapReach = GroupClaims::TrapSpellOf(tool).reach;
-        // Trial x4: 0 players as any attacker, 1 players by ControlChoice's tests and worth, 2 no player at all
-        players = static_cast<uint32>(Tune::Value(botAI, Tune::Key::Try4, 0.0f));
         return true;
     }
 
     void CheckAttacker(Unit* unit, ThreatManager* /*threatMgr*/) override
     {
-        if (ended)
+        // Where the Cc tactic acts, it alone controls players and their pets
+        if (ended || (tacticActs && unit->GetCharmerOrOwnerPlayerOrPlayerItself()))
             return;
-        if (players && unit->IsPlayer() && unit != mark)
-        {
-            if (players == 1)
-                CheckPlayer(unit);
-            return;
-        }
         ++judged;
         Word const word = Judge(unit);
         bool const endsPick = ControlRules::EndsPick(word, refusal == CombatTally::CastRefusal::Cooldown);
@@ -207,9 +199,6 @@ public:
             std::size_t const best = ControlRules::Pick(std::span<ControlRules::Due const>(due.data(), count), grouped);
             answer = best == ControlRules::NO_PICK ? nullptr : units[best];
         }
-        // A fight with players: the enemy player worth most, but for the mark
-        if (!ended && bestPlayer && (!answer || answer != mark))
-            answer = bestPlayer;
         TracePick(answer);
         return answer;
     }
@@ -242,45 +231,6 @@ private:
             {"word", word},
             {"answer", answer ? static_cast<float>(answer->GetGUID().GetCounter()) : 0.0f}};
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatHold, "pick", spell, danger, alternatives, judged);
-    }
-
-    // An enemy player by the tactic's hard tests (ControlChoice::UseOf) and worth, with this one tool. The danger bar,
-    // the health, the tank and the pack are about creatures
-    void CheckPlayer(Unit* unit)
-    {
-        ++judged;
-        if (unit == target)
-            return;
-
-        ControlChoice::Enemy enemy;
-        for (Player* const mate : ReachRule::MembersInReach(bot))
-            enemy.mateOn = enemy.mateOn || (mate != bot && mate->GetTarget() == unit->GetGUID());
-        enemy.teamDot = TakesDot(unit);
-        enemy.claimed = grouped && GroupClaims::SeenControl(botAI, unit).claimed;
-        CombatTarget::ControlOn const on = CombatTarget::ReadControl(unit);
-        enemy.held = ControlRules::ControlBlocks(on.present, on.leftMs, castMs);
-        ControlChoice::Use const use = ControlChoice::UseOf(enemy);
-        if (use == ControlChoice::Use::None || (use == ControlChoice::Use::Solid && toolBreaks))
-            return;
-
-        DrStep const dr = ReadDr(unit, drGroup);
-        if (dr == DrStep::Quarter || dr == DrStep::Immune || !GroupClaims::ControlLands(tool, unit, bot) ||
-            (trapReach > 0.0f && Occupied(unit)) || (trapReach <= 0.0f && !InToolRange(bot, tool, unit)) ||
-            !CastTest(botAI, spellId, unit, refusal) ||
-            (tool->HasAttribute(SPELL_ATTR0_CU_REQ_TARGET_FACING_CASTER) &&
-             !unit->HasInArc(static_cast<float>(M_PI), bot)))
-            return;
-
-        EnemyPictureRules::Style const style = EnemyPicture::StyleOf(botAI, unit);
-        enemy.healer = style == EnemyPictureRules::Style::Healer;
-        enemy.ranged = style == EnemyPictureRules::Style::Ranged;
-        enemy.casting = EnemyPicture::RunningCast(botAI, unit).info != nullptr;
-        float const worth = ControlChoice::WorthOf(enemy, false);
-        if (!bestPlayer || worth > bestPlayerWorth)
-        {
-            bestPlayer = unit;
-            bestPlayerWorth = worth;
-        }
     }
 
     // HoldDue after each group of inputs: a field not read yet passes, so the answer is the first failing test read
@@ -417,6 +367,7 @@ private:
     Player* bot = nullptr;
     uint32 spellId = 0;
     SpellInfo const* tool = nullptr;
+    bool tacticActs = false;
     bool grouped = false;
     bool ended = false;
     Unit* mark = nullptr;
@@ -441,9 +392,6 @@ private:
     std::array<ControlRules::Due, DUE_MAX> due{};
     std::array<Unit*, DUE_MAX> units{};
     std::size_t count = 0;
-    uint32 players = 0;  // trial x4
-    Unit* bestPlayer = nullptr;
-    float bestPlayerWorth = 0.0f;
 };
 
 Unit* CcTargetValue::Calculate()

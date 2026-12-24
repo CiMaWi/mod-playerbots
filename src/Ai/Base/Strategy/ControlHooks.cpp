@@ -59,15 +59,17 @@ bool CcFeedOn(Unit const* unit)
     return map && map->IsBattlegroundOrArena();
 }
 
+constexpr float CC_SEEN_YARDS = 100.0f;  // an arena's length: there every bot of the team sees it
+
 // The bots that see a CC land on or leave the unit (DT.12: the combat log of their own fight): the caster and the
-// bots of its group on the unit's map (the same map thread: their state is safe to write, C3) with the Cc tactic
-// enabled here
+// bots of its group near it on its map (the same map thread: their state is safe to write, C3) with the Cc tactic
+// enabled here. A battleground's raid fights in several places, and the DR memory holds few enemies
 template <typename Fn>
 void CcForEachTeamBot(Unit* unit, Player* caster, Fn const& fn)
 {
     auto const visit = [&](Player* member)
     {
-        if (!member || !member->IsInMap(unit))
+        if (!member || !member->IsInMap(unit) || (member != caster && !member->IsWithinDistInMap(unit, CC_SEEN_YARDS)))
             return;
 
         PlayerbotAI* const memberAI = GET_PLAYERBOT_AI(member);
