@@ -103,6 +103,9 @@ private:
     ShapeshiftForm botInShapeshiftForm;
     uint32 failedAt = 0;  // the last mount try that failed (MountRules::RetryDue)
     static std::unordered_map<uint32, PreferredMountCache> mountCache;
+    // The spell a bot that cannot ride now runs a long way in a battleground with (Travel Form, Ghost Wolf), 0 for none:
+    // below the riding level, or with the flag. Its next cast ends the form (PlayerbotAI::CastSpell)
+    uint32 RunForm() const;
     float CalculateDismountDistance() const;
     float CalculateMountDistance() const;
     void ClearStaleFlightFlags();

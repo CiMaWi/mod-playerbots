@@ -4331,6 +4331,11 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     if (!spellInfo)
         return false;
 
+    // A form for running only ends with the next cast it does not allow, as a player's does
+    ShapeshiftForm const form = bot->GetShapeshiftForm();
+    if ((form == FORM_GHOSTWOLF || form == FORM_TRAVEL) && spellInfo->CheckShapeshift(form) != SPELL_CAST_OK)
+        RemoveShapeshift();
+
     // A spell the pet has is the pet's cast (CF.90). The ones the tables name (Spell Lock, Devour Magic) are the press
     // on the pet bar, through the core's pet action after the pet's check: the pet casts from its place on its own
     // cooldown and global cooldown, and nothing of the bot's own cast runs (selection, facing, standing up, the global
