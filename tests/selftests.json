@@ -811,6 +811,18 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "creature-target-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table",
+                "src/Ai/Base/Value",
+                "src/Bot/Engine/Table"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "creature-target-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "creature-heal-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Value"
