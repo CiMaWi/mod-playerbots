@@ -33,13 +33,15 @@
 // a copy of the bags (reagents out, product in), and CastsAllowed never exceeds what the bags hold.
 namespace CraftRules
 {
-// Spell focus ids of SpellFocusObject.dbc that a profession recipe asks for (the recipe index dump's focus column)
+// Spell focus ids of SpellFocusObject.dbc that a profession recipe asks for (the recipe index dump's focus column), and
+// the runeforge a death knight's rune is cast at (KD4b)
 namespace Focus
 {
 constexpr std::uint32_t ANVIL = 1;
 constexpr std::uint32_t FORGE = 3;
 constexpr std::uint32_t COOKING_FIRE = 4;
-constexpr std::array<std::uint32_t, 10> STATIONS = {1, 3, 4, 543, 623, 663, 883, 1362, 1423, 1613};
+constexpr std::uint32_t RUNEFORGE = 1552;
+constexpr std::array<std::uint32_t, 11> STATIONS = {1, 3, 4, 543, 623, 663, 883, 1362, 1423, RUNEFORGE, 1613};
 }  // namespace Focus
 
 // A station the bot lights where it stands (professions WR15, PLAN 3.11): Basic Campfire (818) summons a cooking fire
@@ -98,6 +100,8 @@ inline char const* FocusName(std::uint32_t focus)
             return "forge";
         case Focus::COOKING_FIRE:
             return "cooking fire";
+        case Focus::RUNEFORGE:
+            return "runeforge";
         default:
             return "other";
     }

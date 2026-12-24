@@ -48,7 +48,7 @@ struct Goal
     std::uint16_t homeRating{0};
     // NQ25: a training goal's trainer, the creature the journey was priced to (its spawn is `place`): the errand's
     // first stop
-    std::uint32_t trainerEntry{0};
+    std::uint32_t trainerEntry{0};  // the class trainer's creature, the rune trip's runeforge
     // NQ33: the copper the trip needs (a bag's offer price, the cheapest repair); 0 = none, gold never lifts its hold
     std::uint32_t price{0};
     // Groups and guilds WS3a, WS3b: an EliteQuest goal's request (EliteOffer): the members it lacks, the band's middle
@@ -137,6 +137,7 @@ constexpr char const* DUNGEON_QUESTS_REASON = "quests";
 constexpr char const* DUNGEON_GEAR_REASON = "gear";
 // LT1a: a grind or a kill circuit a bot in its first zone is not offered (FarTaste::InFirstZone)
 constexpr char const* FIRST_ZONE_REASON = "first_zone";
+constexpr char const* LEFT_AREA_REASON = "left_area";  // the bot gave its ground up because of a player (WP68)
 
 // <kind>:<target>, the target with its type where the kind does not say it (money:spot_7, move_zone:camp_21)
 inline std::string ChoiceWord(Goal const& option)

@@ -148,7 +148,7 @@ void PlayerbotAI::AskEngineRules()
 
     // The attackers: on the bot's PvE references, alive, not in their evade state, not a player's, striking the bot or
     // a unit it owns (a victimless creature is none); each judged by the predicate, then the reach mark on its victim
-    // (CF.101: the core ends such a reference by its clock), then the rule's own tests
+    // (CF.101, KD.1: left after 5 s, before the core's clock ends such a reference), then the rule's own tests
     EngineRules::Facts facts;
     std::vector<Creature*> units;
     ObjectGuid const own = bot->GetGUID();
@@ -225,6 +225,7 @@ void PlayerbotAI::AskEngineRules()
         engineVictimHealth = victim->GetHealth();
         facts.victim = true;
         facts.victimCreature = victim->IsCreature() && !victim->GetCharmerOrOwnerPlayerOrPlayerItself();
+        facts.victimMarked = victim->IsCreature() && victim->ToCreature()->IsEvadingAttacks();
         facts.victimStillMs = getMSTimeDiff(engineVictimFallMs, nowMs);
     }
 

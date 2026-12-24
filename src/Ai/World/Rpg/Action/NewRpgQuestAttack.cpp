@@ -33,6 +33,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "PvpCover.h"
 #include "QuestDef.h"
 #include "QuestExecRules.h"
 #include "QuestFieldExec.h"
@@ -103,8 +104,6 @@ bool NewRpgAttackQuestTargetAction::Execute(Event /*event*/)
             return "flight";
         if (cause)
             return cause.Word();
-        if (!bot->IsWithinLOSInMap(target))
-            return "sight";
         if (botAI->IsInVehicle() && !botAI->IsInVehicle(false, false, true))
             return "vehicle";
         if (AlreadyAttacking(target, AI_VALUE(Unit*, "current target"), ShouldMelee(target)))
@@ -219,7 +218,8 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
     {
         return ValidTarget(data, creature, nodes.get()) &&
                (!atSpot || std::hypot(creature->GetPositionX() - spotX, creature->GetPositionY() - spotY) <=
-                               AwarenessRules::STRENGTH.helpYards);
+                               AwarenessRules::STRENGTH.helpYards) &&
+               !LeavesCovered(creature);
     };
     std::vector<Creature*> asked;
     Creature* unasked = nullptr;
@@ -321,7 +321,8 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
     float const yards = creature ? bot->GetDistance(creature) : 0.0f;
     // In reach, so no walk (below): only such a tick counts toward the pursuit
     bool const inReach = creature && yards <= QUEST_ENGAGE_YARDS;
-    bool const inSight = inReach && bot->IsWithinLOSInMap(creature);
+    // As the walk's opener (Steering's AttackWalk) and the attack door ask it, or the one opens what the other walks to
+    bool const inSight = inReach && Steering::SeesToAct(bot, creature);
     Pause const pause = Planner::QuestExec::Pursue(data.engagedMs, data.ticking, inCombat, inSight, sinceLast);
     if (pause != Pause::None)
         Trace(bot, "pause", pause == Pause::Combat ? "combat" : "gap", data.engagedMs / 1000.0f, data.questId,
@@ -366,6 +367,8 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
         if (data.order && TakeAssist(data))
             return true;
         ObjectGuid const held = data.targetGuid;
+        cover = WorldPvp::LookForCover(botAI);
+        leavesCovered = true;
         if (SeekTarget(data, yards * 0.5f, data.order ? creature->GetEntry() : 0, true) && data.targetGuid != held)
             return true;
     }

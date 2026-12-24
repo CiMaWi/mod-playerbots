@@ -11,6 +11,7 @@
 #include <array>
 #include <cstdio>
 
+#include "SideMuster.h"
 #include "WarsongRules.h"
 
 using namespace BgSide;
@@ -215,6 +216,76 @@ void TestChase()
     Check(turns(1, 0, 40, 60, 300, true) && !turns(1, 0, 20, 60, 300, true), "it ends the fight unless it is losing");
     Check(!Turns({1, 0, 90, 100, 300, false}, false), "one who is after somebody else is no pursuer");
 }
+
+void TestCompany()
+{
+    constexpr uint32_t most = 15000;
+    auto const waits = [](int with, int behind, int hunters, float home, uint32_t waited)
+    { return WaitsForCompany({with, behind, hunters, home, waited}, most); };
+    Check(waits(0, 3, 0, 500, 0) && waits(1, 1, 0, 500, 14000), "the carrier waits for two");
+    Check(!waits(2, 3, 0, 500, 0), "with two beside it, it goes");
+    Check(!waits(0, 1, 0, 500, 0), "one alone is not worth the wait");
+    Check(!waits(0, 3, 1, 500, 0), "it runs from whoever is after it");
+    Check(!waits(0, 3, 0, 100, 0) && !waits(0, 3, 0, 500, most), "not when nearly there, not for ever");
+    Check(!WaitsForCompany({0, 3, 0, 500, 0}, 0), "the rule is off");
+}
+
+void TestMeeting()
+{
+    auto const turns = [](int ours, int theirs, uint8_t margin, bool before = false, bool fights = false)
+    { return GivesWay({ours, theirs, fights}, margin, before); };
+    auto const crowds = [](Point const& at) { return Crowd{static_cast<uint8_t>(at.X > 100 ? 4 : 1)}; };
+    Check(BackTo({0, 0}, 3, {{30, 0}, {-90, 0}, {-60, 0}}, crowds)->X == -60, "back to the nearest out of the meeting");
+    Check(!BackTo({60, 0}, 3, {{120, 0}, {70, 0}}, crowds), "not to people who stand among more");
+    Check(MayTurn(1, false) && MayTurn(2, true) && !MayTurn(2, false), "twice, and the second time to its end");
+    Check(!BackTo({0, 0}, 3, {{-300, 0}}, crowds), "nor across the whole map");
+    Check(turns(1, 2, 1) && turns(3, 5, 2), "it turns back before more than it can take on");
+    Check(!turns(2, 2, 1) && !turns(3, 4, 2), "even, or fewer than the margin, it goes on");
+    Check(turns(3, 4, 2, true) && !turns(4, 4, 2, true), "once back it stays until they are as many");
+    Check(!turns(1, 5, 1, true, true), "who fights already fights on");
+    Check(!turns(1, 5, 0), "the rule is off");
+}
+
+void TestMusterKeeps()
+{
+    Point const at = {300.0f, 0.0f};
+    Point const goal = {900.0f, 0.0f};
+    std::vector<Muster::Goer> goers;
+    for (MemberId id = 1; id <= 7; ++id)
+        goers.push_back({id, {500.0f, 0.0f}, true, goal});
+    goers[6].At = {400.0f, 0.0f};
+    auto const waiting = [&](Muster& muster, int keeps, uint32_t nowMs)
+    { return muster.Waiting(goers, at, 5, 20000, nowMs, keeps); };
+    Muster loose;
+    Check(waiting(loose, 0, 1000).empty(), "without the rule one alone behind the others goes on");
+    Muster close;
+    Check(waiting(close, 3, 1000) == std::vector<MemberId>({7}), "with it that one turns back");
+    for (size_t i = 0; i < 4; ++i)
+        goers[i].Alive = false;
+    Check(waiting(close, 3, 6000).size() == 3, "two who are left of a group turn back, too");
+    goers[4].At = goers[5].At = {800.0f, 0.0f};
+    Check(waiting(close, 3, 11000) == std::vector<MemberId>({7}), "unless they are nearly there");
+
+    // Two held up long enough go as two, and are not called back at once
+    for (Muster::Goer& goer : goers)
+        goer = {goer.Id, {100.0f, 0.0f}, true, goal};
+    goers[0].At = goers[1].At = at;
+    Muster few;
+    waiting(few, 3, 1000);
+    Check(waiting(few, 3, 61000).size() == 5, "after a long wait two go");
+    goers[0].At = goers[1].At = {500.0f, 0.0f};
+    Check(waiting(few, 3, 66000).size() == 5, "and go on");
+}
+
+void TestHangs()
+{
+    constexpr Spot ledge = {{1057.1f, 1393.1f}, 339.5f};
+    constexpr Spot landing = {{1075.2f, 1398.6f}, 323.7f};
+    Check(HangsBetween(ledge, landing, {{1070.95f, 1397.33f}, 331.07f}), "a jump broken off half way hangs");
+    Check(!HangsBetween(ledge, landing, ledge) && !HangsBetween(ledge, landing, landing), "at its ends nobody does");
+    Check(!HangsBetween(ledge, landing, {{1066.0f, 1410.0f}, 331.0f}), "nor beside its way");
+    Check(!HangsBetween(ledge, landing, {{1066.0f, 1396.0f}, 317.0f}), "nor on the ground below");
+}
 }  // namespace
 
 int main()
@@ -224,6 +295,10 @@ int main()
     TestNumbers();
     TestTasks();
     TestChase();
+    TestCompany();
+    TestMeeting();
+    TestMusterKeeps();
+    TestHangs();
     std::printf("bg-warsong selftest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

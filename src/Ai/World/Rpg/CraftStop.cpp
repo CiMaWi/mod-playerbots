@@ -309,6 +309,47 @@ bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
     return false;
 }
 
+std::vector<EnchantPieces::DueRune> RunesToCast(PlayerbotAI* botAI, Player* bot)
+{
+    if (!botAI || !bot || bot->getClass() != CLASS_DEATH_KNIGHT || !botAI->KeepsPossessions())
+        return {};
+    std::vector<EnchantPieces::DueRune> due = EnchantPieces::DueRunes(bot);
+    std::erase_if(
+        due, [&](EnchantPieces::DueRune const& rune) { return RecordRefuses(botAI, bot, rune.spell, 0, nullptr); });
+    return due;
+}
+
+void RuneStop(PlayerbotAI* botAI, uint8& tried, float reach, bool& rune, bool& visited)
+{
+    // Two hands, each with one more try after an interruption
+    constexpr uint8 RUNE_STOP_CASTS = 4;
+    Player* bot = botAI->GetBot();
+    if (VisitRunsOf(botAI->bankMail.visit, VisitKind::Craft))
+        return;
+    char const* reason = "no_rune";
+    std::vector<EnchantPieces::DueRune> const due = RunesToCast(botAI, bot);
+    if (!due.empty() && tried < RUNE_STOP_CASTS)
+    {
+        ++tried;
+        CraftOrder const order{due.front().spell, 0, CraftRules::Focus::RUNEFORGE, 1};
+        char const* refusal = nullptr;
+        std::optional<StationSpot> const spot = FindStationSpot(bot, order.focus, refusal);
+        if (!spot || spot->distance > reach)
+            reason = "no_station";
+        else if (BeginCraftVisit(botAI, order, &*spot))
+        {
+            visited = true;
+            return;
+        }
+        else
+            reason = "busy";
+    }
+    rune = false;
+    // A stop that cast nothing says why; the casts' own rows tell the rest
+    if (!visited)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "rune", reason, 0.0f);
+}
+
 std::optional<CraftOrder> DisenchantOrder(PlayerbotAI* botAI)
 {
     Player* bot = botAI ? botAI->GetBot() : nullptr;

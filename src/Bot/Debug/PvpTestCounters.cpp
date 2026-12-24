@@ -18,6 +18,8 @@
 #include "SkillStrategy.h"
 #include "SpellInfo.h"
 #include "SurvivalWatch.h"
+#include "TeamRead.h"
+#include "Timer.h"
 #include "TrinketStrategy.h"
 
 static_assert(PVPTEST_NOTICE_CATEGORY_COUNT == SkillNoticeCounters::Categories,
@@ -154,8 +156,8 @@ void PlayerbotAI::CountPvpTestCast(uint32 spellId, uint32 drGroup, bool atImmune
     else
         return;
 
-    // G5a: tactics.breakMs of every break (CF.340), breakWasted of a break the Trinket tactic answered
-    CcNoteBreakCast(this, spellId);
+    // tactics.breakMs of every break (CF.340)
+    CcNoteBreakCast(this);
 }
 
 void PlayerbotAI::CountPvpTestReceivedCc(uint32 drGroup)
@@ -197,10 +199,8 @@ uint8 PlayerbotAI::BeginExecutedCount(Action* action, ObjectGuid& previousTarget
     else
         category = SkillNoticeCategoryOf(action->getName());
 
-    // A movement (avoid aoe) or a positioning (regain los, break los, pillar step) is a reaction only, with no
-    // executed count
-    if (category == SkillNoticeCategory::None || category == SkillNoticeCategory::Movement ||
-        category == SkillNoticeCategory::Positioning)
+    // A movement (avoid aoe) is a reaction only, with no executed count
+    if (category == SkillNoticeCategory::None || category == SkillNoticeCategory::Movement)
         return 0;
 
     if (category == SkillNoticeCategory::TargetSwitch)
@@ -230,4 +230,11 @@ void PlayerbotAI::EndExecutedCount(uint8 category, ObjectGuid previousTarget)
 
     // A traced arena keeps the action (M10; one test while no trace runs)
     MatchTrace::OnAction(bot, category, target);
+}
+
+void PvpTestTick(PlayerbotAI* botAI)
+{
+    SurvivalWatch::Tick(botAI);
+    TeamRead::Tick(botAI);
+    botAI->GetTactics().SampleCounts(getMSTime());
 }

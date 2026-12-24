@@ -755,6 +755,14 @@ void PrintSample()
 }
 }  // namespace
 
+void CheckLikesArena(std::vector<BotTraits> const& bots)
+{
+    double const share =
+        static_cast<double>(std::count_if(bots.begin(), bots.end(), TraitRules::LikesArena)) / bots.size();
+    std::cout << "would join an arena team: " << share << "\n";
+    Check(share > 0.45 && share < 0.75, "about six in ten bots would join an arena team");
+}
+
 int main()
 {
     std::cout << std::fixed << std::setprecision(3);
@@ -770,6 +778,7 @@ int main()
     CheckInterests(bots);
     CheckInterestConflicts(bots);
     CheckAreas(bots);
+    CheckLikesArena(bots);
     PrintSample();
 
     std::cout << passed << " passed, " << failed << " failed\n";

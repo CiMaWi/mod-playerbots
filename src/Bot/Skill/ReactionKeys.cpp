@@ -9,7 +9,9 @@
 #include <algorithm>
 #include <initializer_list>
 
+#include "BotEvents.h"
 #include "BotSkill.h"
+#include "BotTactics.h"
 #include "DispelFacts.h"
 #include "GameTime.h"
 #include "GroupClaimsBot.h"
@@ -93,6 +95,16 @@ std::optional<Key> OnCast(Unit const* caster, uint32 nowMs)
     return std::nullopt;
 }
 
+uint32 BarLeftMs(Unit const* caster)
+{
+    for (CurrentSpellTypes const slot : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+        if (Spell* const spell = caster ? caster->GetCurrentSpell(slot) : nullptr;
+            spell && spell->GetCastTimeRemaining() > 0)
+            return static_cast<uint32>(spell->GetCastTimeRemaining());
+
+    return 0;
+}
+
 std::optional<Key> OnDispel(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint32 nowMs)
 {
     PerfMonitorScope const scope(sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalReaction::DispelWalk"));
@@ -167,6 +179,11 @@ Key OnHealth(Unit const* patient, uint32 firstLookMs)
 bool LookAtAuras(PlayerbotAI* botAI, uint32 nowMs)
 {
     return botAI->GetBotSkill().Reactions().FriendAura() || AuraDue(botAI, nowMs);
+}
+
+uint32 AuraIntervalMs(PlayerbotAI* botAI, uint32 intervalMs)
+{
+    return botAI->GetTactics().IsInNaturalTimingCombat() ? std::min(intervalMs, BotEvents::STEP_CHECK_MS) : intervalMs;
 }
 
 bool AuraDue(PlayerbotAI* botAI, uint32 nowMs)

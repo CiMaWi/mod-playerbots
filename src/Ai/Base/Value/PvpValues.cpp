@@ -20,6 +20,7 @@
 #include "ReachRule.h"
 #include "ServerFacade.h"
 #include "SidePlan.h"
+#include "Steering.h"
 
 bool IsUnavailableCombatTarget(Player const* player, Unit const* target)
 {
@@ -133,7 +134,7 @@ bool IsWsgSupportTarget(PlayerbotAI* botAI, Unit const* target)
         nearObjective = base && target->IsWithinDistInMap(base, baseThreatRadius);
     }
     return nearObjective && bot->CanSeeOrDetect(target) && bot->IsValidAttackTarget(target) &&
-           bot->IsWithinLOSInMap(target);
+           Steering::SeesToAct(bot, target);
 }
 
 // The side's task in the words of the old assignment, for its readers outside selectObjective (they go with VB11b)
@@ -142,7 +143,7 @@ WsgTeamAssignment WsgTeamAssignmentValue::FromTask(BgSide::Task const& task) con
     using enum BgSide::TaskKind;
     WsgTeamAssignment assignment;
     assignment.Valid = true;
-    assignment.Escort = task.Key.Kind == Escort;
+    assignment.Escort = task.Key.Kind == Escort && task.Key.AboutFlag;  // not of a person who asked for company
     assignment.Defender = task.Key.Kind == Guard || task.Key.Kind == Relieve;
     assignment.Attacker = task.Key.Kind == Take;
     assignment.Returner = task.Key.Kind == Recover;
@@ -160,8 +161,9 @@ WsgTeamAssignment WsgTeamAssignmentValue::FromTask(BgSide::Task const& task) con
         if (!other)
             continue;
         assignment.Defenders += other->Key.Kind == Guard || other->Key.Kind == Relieve;
-        assignment.Escorts += other->Key.Kind == Escort;
-        assignment.EscortIndex += assignment.Escort && other->Key.Kind == Escort && guid < bot->GetGUID();
+        bool const escorts = other->Key.Kind == Escort && other->Key.AboutFlag;
+        assignment.Escorts += escorts;
+        assignment.EscortIndex += assignment.Escort && escorts && guid < bot->GetGUID();
     }
     assignment.Defenders += assignment.Defender;
     assignment.Escorts += assignment.Escort;

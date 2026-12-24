@@ -41,8 +41,10 @@ bool EnemyPlayerNear(PlayerbotAI* botAI, Player* bot);
 void UpdateFlag(PlayerbotAI* botAI, Player* bot, uint32_t nowMs);
 // RandomPlayerbotMgr's login and refresh: the flag from the realm type, for the bots this owner does not keep
 void SetRealmFlag(Player* bot);
-// `playerbots fight flag <bot> [test|willing on|off]` (world thread, between map updates): `willing` is the bot's own
-// choice as a test sets it; the rules take it back as any other (DropsWilling)
+// `playerbots fight flag <bot> [test|willing on|off] | clear | expire` (world thread, between map updates): `willing`
+// is the bot's own choice as a test sets it; the rules take it back as any other (DropsWilling). clear: a test begins
+// without a flag, its reasons, the wish and the core's timer gone at once, whoever stands near. expire: the core's
+// timer, which runs once the wish is down, is at its end; refused while it does not run
 bool HandleFlagCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest);
 }  // namespace WorldPvp
 

@@ -245,6 +245,7 @@ inline bool Trace(Search& search, std::size_t links)
 struct Chaser
 {
     std::uint64_t id = 0;
+    bool looked = true;  // a ray asked for it in this step; without one it may be in sight though inSight is false
     bool inSight = false;
     Point at;             // read only while inSight
     float yards = 0.0f;   // from the bot, the same

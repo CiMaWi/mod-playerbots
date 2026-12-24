@@ -54,22 +54,6 @@ bool CastRaiseDeadAction::isUseful()
     return !bot->GetPet() && !bot->GetGuardianPet() && CastBuffSpellAction::isUseful();
 }
 
-// The core starts this spell's cooldown on an event, and its script then takes the hold off again: without a cooldown
-// of our own a row would press it on every tick
-bool CastRaiseDeadAction::Execute(Event event)
-{
-    const bool result = CastBuffSpellAction::Execute(event);
-
-    if (!result)
-        return false;
-
-    const uint32_t spellId = AI_VALUE2(uint32_t, "spell id", spell);
-
-    bot->GetSpellHistory()->AddCooldown(spellId, 0, Milliseconds(3 * MINUTE * IN_MILLISECONDS));
-
-    return true;
-}
-
 // The spell's own script refuses it without a living undead of the bot's own in reach (spell_dk_death_pact). The cast
 // gate's test cast loads no script, so the row would fail on every tick at critical health
 bool CastDeathPactAction::isUseful()

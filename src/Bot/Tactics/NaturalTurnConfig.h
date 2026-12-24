@@ -28,7 +28,6 @@ struct TurnConfig
     bool OutsidePvpInSight = false;  // 1: also out of PvP, for bots in a real player's sight
     uint32 InSightYards = 60;        // that sight
     uint32 InSightCacheMs = 1000;    // how long the sight answer is kept
-    uint32 Mode = 1;                 // 1 = orientation each step and heartbeat packets, 2 = a facing spline per flick
     // A minimum-jerk flick: the time for 180 degrees by skill, at least MinMs
     uint32 MsFor180AtSkill1 = 450;
     uint32 MsFor180AtSkill99 = 90;
@@ -50,8 +49,7 @@ struct TurnConfig
     // Packets only on a change of more than PacketMinDeg, at most every PacketMinMs
     uint32 PacketMinDeg = 8;
     uint32 PacketMinMs = 80;
-    uint32 SplineMinDeg = 25;  // Mode 2: a turn below this is written as an orientation only
-    uint32 CastRetryMs = 50;   // the next check a cast waits for the arc to hold
+    uint32 CastRetryMs = 50;  // the next check a cast waits for the arc to hold
 };
 
 template <typename Struct>

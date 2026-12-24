@@ -17,6 +17,7 @@
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
+#include "Steering.h"
 #include "TestConstraints.h"
 #include "WorldPvp.h"
 
@@ -155,7 +156,7 @@ Refusal CombatTarget::ValidRefusal(Unit* attacker, Player* bot)
     EngineRules::Refusal const possible = PossibleRefusal(attacker, bot);
     if (possible != Refusal::None)
         return possible;
-    return bot->IsWithinLOSInMap(attacker) ? Refusal::None : Refusal::LineOfSight;
+    return Steering::SeesToAct(bot, attacker) ? Refusal::None : Refusal::LineOfSight;
 }
 
 Refusal CombatTarget::Refusal(Player* bot, Unit* target)
@@ -307,4 +308,15 @@ bool CombatTarget::RefusedForControl(PlayerbotAI* botAI, Unit* unit)
     bool const usesTime = ControlRules::NeedsTimeUse(breakable, banished, freeEnemy, ordered) &&
                           botAI->GetAiObjectContext()->GetValue<bool>("uses time")->Get();
     return EngineRules::RefusedForControl(breakable, banished, freeEnemy || usesTime, ordered);
+}
+
+bool CombatTarget::EvadesSpell(Player const* bot, Unit const* unit, SpellInfo const* spellInfo)
+{
+    Creature const* const creature = unit->ToCreature();
+    if (!creature || !creature->IsEvadingAttacks())
+        return false;
+    if ((spellInfo->IsPositive() || spellInfo->HasEffect(SPELL_EFFECT_DISPEL)) && !bot->IsHostileTo(unit))
+        return false;
+    return !spellInfo->HasAura(SPELL_AURA_CONTROL_VEHICLE) && !spellInfo->HasAttribute(SPELL_ATTR0_CU_IGNORE_EVADE) &&
+           !spellInfo->HasAttribute(SPELL_ATTR1_AURA_STAYS_AFTER_COMBAT);
 }

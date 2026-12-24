@@ -11,6 +11,7 @@
 #include <string_view>
 
 #include "NewRpgBaseAction.h"
+#include "PvpCoverRules.h"
 
 // Why a creature stop resolved (professions WR20c; the node causes are in NewRpgDoGather.cpp): a creature of the
 // stop's kind died to the bot (its row's skinned alternative: 1 when its corpse was skinned); none of the kind near
@@ -65,6 +66,13 @@ protected:
     // went) or not; its decision row names the cause (`cause`, the bot's
     // distance to the node), then the respawn memory, the next stop.
     void ResolveStop(NewRpgInfo::DoGather& data, bool taken, bool writeOff, std::string_view cause);
+    // World PvP WP67b: whether the bot waits because a player it keeps away
+    // from covers every stop left on the circuit. `leaves`: that player
+    // covers some, which TargetNextStop passes by for this lap.
+    bool WaitsForCovered(NewRpgInfo::DoGather const& data, WorldPvp::Cover const& cover, bool& leaves);
+    // The stop the bot walks to is let go when such a player came to it: no
+    // failure, no respawn memory, the next stop is due.
+    bool LetGoCovered(NewRpgInfo::DoGather& data);
     // The walk to a stop's place, watched by Gather::WalkStalled (WR13d): nothing once within reach, else the walk's
     // answer; a stalled walk resolves the stop unreached and ends the status stuck
     std::optional<bool> WalkToStop(NewRpgInfo::DoGather& data, WorldPosition const& pos, float reach);

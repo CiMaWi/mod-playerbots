@@ -42,12 +42,14 @@
 #include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerRecipes.h"
+#include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
 #include "RandomPlayerbotMgr.h"
+#include "RuneRules.h"
 #include "SkillPathLive.h"
 #include "SkillPathTypes.h"
 #include "SpellHistory.h"
@@ -396,6 +398,18 @@ uint32 StepBoundMs(uint32 spell)
 std::optional<VisitEnd> CheckCast(Player* bot, CraftVisitData& visit, Item*& target)
 {
     target = nullptr;
+    // KD4b: a rune is no recipe: no reagent, no skill; it goes on the first weapon that lacks it
+    if (RuneRules::IsRune(visit.spell))
+    {
+        for (EnchantPieces::DueRune const& due : EnchantPieces::DueRunes(bot))
+            if (due.spell == visit.spell)
+            {
+                visit.runeSlot = due.slot;
+                target = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, due.slot);
+                return std::nullopt;
+            }
+        return VisitEnd::Done;
+    }
     std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
     if (!index)
         return VisitEnd::Done;
@@ -542,12 +556,17 @@ VisitTurn AwaitFire(Player* bot, CraftVisitData& visit)
     return VisitTurn{VisitNext::Pending};
 }
 
-// The awaited cast's result from the bags: made (the product came, or the reagent or the processed item went) or
-// not; nullopt while it waits
+// The awaited cast's result from the bags: made (the product came, or the reagent or the processed item went; a rune:
+// the weapon wears it) or not; nullopt while it waits
 std::optional<bool> CastResult(Player* bot, CraftVisitData const& visit)
 {
     if (bot->IsNonMeleeSpellCast(false))
         return std::nullopt;
+    if (RuneRules::IsRune(visit.spell))
+    {
+        Item const* weapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, visit.runeSlot);
+        return weapon && weapon->GetEnchantmentId(PERM_ENCHANTMENT_SLOT) == PermanentEnchantOf(visit.spell);
+    }
     if (visit.source)
         return bot->GetItemCount(visit.source, false) < visit.sourceBefore;
     std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
@@ -631,7 +650,8 @@ bool WriteCraftEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, Vis
     uint32 const freeAfter = WorldTravel::FreeGeneralSlots(bot);
     if (WorldLog::Active())
         WriteCraftRow(botAI, bot, visit, end);
-    if (visit.made > 0 && !visit.guildOrder && !ProcessOfSpell(visit.spell))
+    bool const rune = RuneRules::IsRune(visit.spell);
+    if (visit.made > 0 && !rune && !visit.guildOrder && !ProcessOfSpell(visit.spell))
         Planner::RememberMade(botAI, bot, visit.spell, visit.forSale ? visit.copperEach : 0);
     // Planner PN9: nothing made for the station's or the core's own answer: the queue skips the craft until the bot's
     // state differs from this one (an interruption leaves no record: its craft is offered again)
@@ -643,6 +663,9 @@ bool WriteCraftEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, Vis
         attempt.bagsFull = end == VisitEnd::BagsFull;
         CraftRules::Remember(botAI->bankMail.failedCrafts, std::move(attempt));
     }
+    // KD4b: the trip got what it went for once no weapon waits for a rune (one refused for good waits for none)
+    if (rune && visit.made > 0 && RunesToCast(botAI, bot).empty())
+        Planner::NoteOwnStopDone(botAI);
     // Economy EC61: the town run's own visit ends it
     TownRun& run = botAI->bankMail.townRun;
     if (run.open && !visit.source && run.recipe == visit.spell)

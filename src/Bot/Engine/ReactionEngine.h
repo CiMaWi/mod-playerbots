@@ -132,6 +132,7 @@ private:
 
 protected:
     Reaction incomingReaction;
+    PacePass::Row incomingRow;  // for the pace, once it has started
     Reaction ongoingReaction;
 
 private:

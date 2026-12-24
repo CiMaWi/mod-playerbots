@@ -504,8 +504,8 @@ void Helpers()
     Check(FactValue("rows=12;rank=1;", "rows") == 12u && FactValue("a=1;rank=3;", "rank") == 3u, "a fact's value");
     Check(!FactValue("rows=12;", "rank") && !FactValue("rows=x;", "rows") && !FactValue("", "rows"),
           "a missing or broken fact has no value");
-    Check(HandedOut("mgr_level") && HandedOut("auto gear") && HandedOut("maintenance") && !HandedOut("loot") &&
-              !HandedOut("other") && !HandedOut("equip upgrades"),
+    Check(HandedOut("mgr_level") && HandedOut("auto gear") && HandedOut("maintenance") && HandedOut("gear_back") &&
+              !HandedOut("loot") && !HandedOut("other") && !HandedOut("equip upgrades"),
           "items, levels and spells handed out by the server are not the bot's play");
 }
 }  // namespace

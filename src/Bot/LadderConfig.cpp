@@ -21,17 +21,20 @@ void FinishMatchmaker(MatchmakerConfig& out)
 
 using LadderRow = ConfigRow<LadderConfig>;
 
-constexpr std::array<LadderRow, 5> LadderRows = {{
+constexpr std::array<LadderRow, 8> LadderRows = {{
     {"Role", &LadderConfig::Role, 0, 2, ConfigKind::Role},
     {"ServerId", &LadderConfig::ServerId, 0, 0, ConfigKind::Role},
     {"DepartTimeoutSeconds", &LadderConfig::DepartTimeoutSeconds, 5, 86400, ConfigKind::TuningListed},
     {"ContactMinutes", &LadderConfig::ContactMinutes, 0, 1440, ConfigKind::TuningListed},
-    {"PoolTeams", &LadderConfig::PoolTeams, 0, 5000, ConfigKind::TuningListed},
+    {"Teams2v2", &LadderConfig::Teams2v2, 0, 5000, ConfigKind::TuningListed},
+    {"Teams3v3", &LadderConfig::Teams3v3, 0, 5000, ConfigKind::TuningListed},
+    {"Teams5v5", &LadderConfig::Teams5v5, 0, 5000, ConfigKind::TuningListed},
+    {"KeptTeams", &LadderConfig::KeptTeams, 0, 100, ConfigKind::TuningListed},
 }};
 
 using MatchmakerRow = ConfigRow<MatchmakerConfig>;
 
-constexpr std::array<MatchmakerRow, 10> MatchmakerRows = {{
+constexpr std::array<MatchmakerRow, 9> MatchmakerRows = {{
     {"DelayMinSeconds", &MatchmakerConfig::DelayMinSeconds, 0, 600, ConfigKind::TuningListed},
     {"DelayMaxSeconds", &MatchmakerConfig::DelayMaxSeconds, 0, 600, ConfigKind::TuningListed},
     {"MmrWidth", &MatchmakerConfig::MmrWidth, 1, 5000},
@@ -41,7 +44,6 @@ constexpr std::array<MatchmakerRow, 10> MatchmakerRows = {{
     {"TimeoutSeconds", &MatchmakerConfig::TimeoutSeconds, 5, 3600, ConfigKind::TuningListed},
     {"MaxPicks", &MatchmakerConfig::MaxPicks, 1, 100},
     {"Skirmish", &MatchmakerConfig::Skirmish, 0, 0},
-    {"PoolOnly", &MatchmakerConfig::PoolOnly, 0, 0},
 }};
 
 }  // namespace

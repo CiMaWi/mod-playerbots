@@ -9,6 +9,7 @@
 #include <cmath>
 
 #include "AiObjectContext.h"
+#include "CastSource.h"
 #include "Pet.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -25,6 +26,7 @@ Press PressAt(PlayerbotAI* botAI, Player* foe, bool press, bool waitsForTurn, Hi
         bot->GetDistance(foe), foe->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED),
         foe->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE)};
     Press result = Press::None;
+    CastSourceScope const castSource(botAI, ESCAPE_PRESS_SOURCE);  // every tool holds or slows the foe
     uint32 tried = 0;
     for (int best = HinderRules::Best(bot->getClass(), seen, tried); best != HinderRules::NONE;
          best = HinderRules::Best(bot->getClass(), seen, tried))

@@ -35,6 +35,7 @@
 #include "Playerbots.h"
 #include "PoolMgr.h"
 #include "ProfessionConfig.h"
+#include "PvpCover.h"
 #include "SharedDefines.h"
 #include "SpellAuraDefines.h"
 #include "SpellInfo.h"
@@ -291,6 +292,9 @@ bool NewRpgDoGatherAction::Execute(Event /*event*/)
         PlaceFeed::NoteArrival(botAI);
     }
 
+    if (runPeriodicChecks && LetGoCovered(data))
+        return true;
+
     // A creature stop has its own steps (professions WR20c)
     if (Gather::IsCreatureStop(data.nodeSpawnId))
         return FarmStop(data, runPeriodicChecks);
@@ -462,15 +466,95 @@ std::optional<bool> NewRpgDoGatherAction::WalkToStop(NewRpgInfo::DoGather& data,
     return Away(pos, reach).value_or(true);
 }
 
+namespace
+{
+// Where a circuit's stop is: a node's or a creature's spawn point
+std::optional<WorldPvp::CoverPoint> StopPoint(uint32 key)
+{
+    if (Gather::IsCreatureStop(key))
+    {
+        CreatureData const* const creature = sObjectMgr->GetCreatureData(key & ~Gather::CREATURE_STOP);
+        return creature ? std::optional<WorldPvp::CoverPoint>({creature->posX, creature->posY, creature->posZ})
+                        : std::nullopt;
+    }
+    GatherNodeSpawn const* const spawn = sGatherNodeMgr.Find(key);
+    return spawn ? std::optional<WorldPvp::CoverPoint>(
+                       {spawn->pos.GetPositionX(), spawn->pos.GetPositionY(), spawn->pos.GetPositionZ()})
+                 : std::nullopt;
+}
+}  // namespace
+
+bool NewRpgDoGatherAction::WaitsForCovered(NewRpgInfo::DoGather const& data, WorldPvp::Cover const& cover, bool& leaves)
+{
+    if (!cover.count)
+        return false;
+    uint32 const now = getMSTime();
+    bool open = false;
+    bool covered = false;
+    // On the last lap only the stops still ahead are left
+    bool const lastLap = !Planner::EarnRuns(botAI) && data.lap + 1 >= data.laps;
+    for (std::size_t i = lastLap ? data.next : 0; i < data.circuit.size(); ++i)
+        if (uint32 const key = data.circuit[i];
+            !data.visited.contains(key) && !botAI->rpgInfo.gatherMemory.Away(key, now))
+            if (std::optional<WorldPvp::CoverPoint> const at = StopPoint(key))
+                (WorldPvp::Covers(cover, *at) ? covered : open) = true;
+    WorldPvp::CoverAct const act = WorldPvp::PickUnderCover(botAI, WorldPvp::CoverWork::Gather, open, covered, true);
+    leaves = act == WorldPvp::CoverAct::Open;
+    return act == WorldPvp::CoverAct::Wait;
+}
+
+bool NewRpgDoGatherAction::LetGoCovered(NewRpgInfo::DoGather& data)
+{
+    if (!data.nodeSpawnId || data.killedMs || bot->IsInCombat() || bot->IsNonMeleeSpellCast(false))
+        return false;
+    // The creature once it is found, else the live node; the spawn point of a stop not in sight yet is the walk's to
+    // wait for
+    WorldObject const* const target =
+        Gather::IsCreatureStop(data.nodeSpawnId)
+            ? static_cast<WorldObject*>(botAI->GetCreature(data.targetGuid))
+            : static_cast<WorldObject*>(GatherNodeMgr::FindLiveNode(bot->GetMap(), data.nodeSpawnId));
+    if (!target || !WorldPvp::LetsGoCovered(botAI, target))
+        return false;
+    if (data.next < data.circuit.size() && data.circuit[data.next] == data.nodeSpawnId)
+        ++data.next;
+    AbandonNode(data);
+    data.creatureEntry = 0;
+    data.targetGuid.Clear();
+    return true;
+}
+
 bool NewRpgDoGatherAction::TargetNextStop(NewRpgInfo::DoGather& data)
 {
     NewRpgInfo& info = botAI->rpgInfo;
     GatherNodeSpawn const* target = nullptr;
+    WorldPvp::Cover const cover = WorldPvp::LookForCover(botAI);
+    bool leavesCovered = false;
     if (data.circuit.empty())
     {
         // No circuit (a bridge order): the nearest live node, one after the
         // other, until none is near
-        target = sGatherNodeMgr.GetNearestLiveNode(bot, data.visited, nodeSwitchDistance);
+        bool coveredSeen = false;
+        auto const leaves = [&](GatherNodeSpawn const& node)
+        {
+            bool const covered =
+                cover.count &&
+                WorldPvp::Covers(cover, {node.pos.GetPositionX(), node.pos.GetPositionY(), node.pos.GetPositionZ()});
+            coveredSeen = coveredSeen || covered;
+            return covered;
+        };
+        target = sGatherNodeMgr.GetNearestLiveNode(bot, data.visited, nodeSwitchDistance, leaves);
+        switch (WorldPvp::PickUnderCover(botAI, WorldPvp::CoverWork::Gather, target, coveredSeen, true))
+        {
+            case WorldPvp::CoverAct::Wait:
+                return false;
+            case WorldPvp::CoverAct::All:
+                if (!target && coveredSeen)
+                    target = sGatherNodeMgr.GetNearestLiveNode(bot, data.visited, nodeSwitchDistance,
+                                                               [](GatherNodeSpawn const&) { return false; });
+                break;
+            case WorldPvp::CoverAct::Open:
+                break;
+        }
         if (!target)
         {
             RpgStatus::End(botAI, StatusEnd::Outcome::Finished);
@@ -490,6 +574,8 @@ bool NewRpgDoGatherAction::TargetNextStop(NewRpgInfo::DoGather& data)
         if (earning && data.lap && !data.next &&
             std::none_of(data.circuit.begin(), data.circuit.end(),
                          [&](uint32 key) { return !data.visited.contains(key) && !info.gatherMemory.Away(key, now); }))
+            return false;
+        if (WaitsForCovered(data, cover, leavesCovered))
             return false;
         bool earnAsked = false;
         bool wrapped = false;
@@ -524,6 +610,11 @@ bool NewRpgDoGatherAction::TargetNextStop(NewRpgInfo::DoGather& data)
                     ++data.next;
                     continue;
                 }
+                if (leavesCovered && WorldPvp::Covers(cover, {creature->posX, creature->posY, creature->posZ}))
+                {
+                    ++data.next;
+                    continue;
+                }
                 if (creature->mapid != bot->GetMapId())
                 {
                     RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = MAP_CHANGED});
@@ -544,6 +635,12 @@ bool NewRpgDoGatherAction::TargetNextStop(NewRpgInfo::DoGather& data)
             }
             GatherNodeSpawn const* spawn = sGatherNodeMgr.Find(key);
             if (!spawn || data.visited.contains(spawn->spawnId) || info.gatherMemory.Away(spawn->spawnId, now))
+            {
+                ++data.next;
+                continue;
+            }
+            if (leavesCovered && WorldPvp::Covers(cover, {spawn->pos.GetPositionX(), spawn->pos.GetPositionY(),
+                                                          spawn->pos.GetPositionZ()}))
             {
                 ++data.next;
                 continue;

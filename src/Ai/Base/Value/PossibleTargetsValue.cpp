@@ -22,6 +22,7 @@
 #include "SpellAuraDefines.h"
 #include "SpellAuraEffects.h"
 #include "SpellMgr.h"
+#include "Steering.h"
 #include "Timer.h"
 #include "Unit.h"
 #include "WorldPvp.h"
@@ -44,6 +45,11 @@ void PossibleTargetsValue::FindUnits(std::list<Unit*>& targets)
     Acore::AnyUnfriendlyUnitInObjectRangeCheck u_check(bot, bot, range);
     Acore::UnitListSearcher<Acore::AnyUnfriendlyUnitInObjectRangeCheck> searcher(bot, targets, u_check);
     Cell::VisitObjects(bot, searcher, range);
+}
+
+bool PossibleTargetsValue::SeesUnit(Unit* unit)
+{
+    return unit->IsPlayer() ? Steering::SeesToAct(bot, unit) : NearestUnitsValue::SeesUnit(unit);
 }
 
 bool PossibleTargetsValue::AcceptUnit(Unit* unit)
@@ -190,7 +196,10 @@ AwarenessRules::GridReason PictureTargetsValue::FromPicture(AwarenessRules::Pict
     {
         AwarenessRules::Seen const& seen = picture.units[list.slots[i]];
         Unit* unit = ObjectAccessor::GetUnit(*bot, ObjectGuid(seen.guid));
-        if (unit && AcceptUnit(unit) && (ignoreLos || seen.inSight))
+        if (!unit || !AcceptUnit(unit))
+            continue;
+        // The picture's sight is the full one: a player it does not see is asked again where the bot acts by a cast
+        if (ignoreLos || seen.inSight || (unit->IsPlayer() && Steering::ActsByCast(bot, unit) && SeesUnit(unit)))
             out.push_back(unit->GetGUID());
     }
     return AwarenessRules::GridReason::None;

@@ -1018,6 +1018,9 @@ Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates c
                 filled.trainerTaught = ClassTrainerTaught(*upkeep, snapshot.cls);
             // The way's price from the bot's route snapshot, this job's own (planning WN1a)
             RouteContext context = data.Context(JobTravel(route, snapshot.route));
+            if (filled.rune.due)
+                NeedBridge::PlaceRuneStop(filled, snapshot.position,
+                                          JobTravel(route, snapshot.route, NeedBridge::TRAINER_SEARCHES));
             if (upkeep)
             {
                 UpkeepNeeds::NeedList needs;

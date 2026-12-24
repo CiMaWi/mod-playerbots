@@ -171,6 +171,12 @@ void Places()
     Check(Near(MemberSpot(here, 8.0f, 0, 0, 3).Y, 98.5f) && Near(MemberSpot(here, 8.0f, 0, 2, 3).Y, 101.5f),
           "the members of a side stand beside each other");
 
+    // a thing 7 yd high under one of two sides 8 yd apart (Duskwood, 2026-12-23), then ground that is sound
+    Check(SpotFault(true, std::nullopt, 48.0f) != nullptr, "a spot without a floor of the navmesh is refused");
+    Check(SpotFault(true, 40.7f, 48.0f) != nullptr, "the top of a thing over the floor is refused");
+    Check(SpotFault(false, std::nullopt, 40.7f) != nullptr, "a place without a navmesh is refused");
+    Check(SpotFault(true, 40.3f, 40.7f) == nullptr, "ground beside the mesh's height is taken");
+
     FactionAsk ask;
     Check(ParseFactionAsk("Alliance:2", 5, ask) && ask.Alliance && ask.Count == 2, "alliance:2");
     Check(ParseFactionAsk("horde:5", 5, ask) && !ask.Alliance && ask.Count == 5, "horde:5");

@@ -16,8 +16,10 @@
 #include "Action.h"
 #include "AttackAction.h"
 #include "Awareness.h"
+#include "BotSkill.h"
 #include "BotStepRows.h"
 #include "BotTravel.h"
+#include "CastSource.h"
 #include "CombatNames.h"
 #include "CombatRecord.h"
 #include "CombatTally.h"
@@ -88,12 +90,6 @@ bool ClearRefusal(PlayerbotAI* botAI, bool watched)
     return true;
 }
 
-// Event::GetSource() returns a copy; the world log's recorder reads the trigger name without one
-struct EventSourceAccess : Event
-{
-    static std::string const& Of(Event const& event) { return event.*(&EventSourceAccess::source); }
-};
-
 // PA58a trace (debug log, G183): a held trip on a walk leg whose follower has not acted for 20 s, at most once per
 // 10 s; the tick's line names the action it ran instead and the follower's own fate in it
 HeldTrip* FollowerIdleTrip(PlayerbotAI* botAI)
@@ -113,7 +109,7 @@ HeldTrip* FollowerIdleTrip(PlayerbotAI* botAI)
 }  // namespace
 
 Engine::Engine(PlayerbotAI* botAI, AiObjectContext* factory, BotState state)
-    : PlayerbotAIAware(botAI), aiObjectContext(factory), state(state)
+    : PlayerbotAIAware(botAI), pace(botAI), aiObjectContext(factory), state(state)
 {
     lastRelevance = 0.0f;
     testMode = false;
@@ -432,12 +428,21 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
     }
     // FP2: a permission ran this pass; later movement actions are skipped (casts and attacks still run)
     bool permissionRan = false;
+    // The pace of a fight (PacePass.h): a cast or item that is not due steps back for the rows below it
+    EnginePass pass = state == BOT_STATE_COMBAT ? pace.Begin(false, minimal) : EnginePass();
 
-    while (++iterations <= iterationsPerTick)
+    while (true)
     {
-        basket = queue.Peek();
+        basket = ++iterations <= iterationsPerTick ? queue.Peek() : nullptr;
         if (!basket)
-            break;
+        {
+            // No press in the whole pass: the first one that stepped back goes after all
+            if (!QueueHeld(pass))
+                break;
+
+            iterationsPerTick = iterations + sPlayerbotAIConfig.IterationsPerTick;
+            continue;
+        }
 
         float relevance = basket->getRelevance();  // for reference
         bool skipPrerequisites = basket->isSkipPrerequisites();
@@ -445,7 +450,12 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
         if (minimal && (relevance < 100))
             continue;
 
+        float const rank = relevance;
+        float const kept = basket->getKept();
+        uint32 const created = basket->getCreated();
+        uint8 const marks = basket->getMarks();
         Event event = basket->getEvent();
+        CastSourceScope const castSource(botAI, event);
         ActionNode* actionNode = queue.Pop();  // NOTE: Pop() deletes basket
         Action* action = InitializeAction(actionNode);
 
@@ -479,6 +489,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
         {
             Multiplier* vetoing = nullptr;
             float vetoValue = 0.0f;
+            botAI->GetBotSkill().Reactions().NoteAnswer(false);
             // Apply multipliers early to avoid unnecessary iterations
             for (Multiplier* multiplier : multipliers)
             {
@@ -504,6 +515,26 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                 }
             }
 
+            PacePass::Row row;
+            if (relevance > 0 && pass.On())
+            {
+                row = pace.RowOf(action, rank, marks);
+                if (!pace.Goes(pass, row, action))
+                {
+                    LogAction("A:%s - HELD", action->getName().c_str());
+                    if (rejects)
+                        rejects->Add(botAI, action, action->getName(), CombatTrace::RejectReason::Vetoed, relevance,
+                                     "hesitation", 0.0f);
+                    // No alternative: the bot still means this button
+                    if (pass.Keeps() && action->isPossible())
+                        pass.Keep(row.Id, {actionNode, event, rank, skipPrerequisites, marks});
+                    else
+                        queue.FreeNode(actionNode);
+
+                    continue;
+                }
+            }
+
             // The "Veto test" row (CF.198, N7): what isPossible costs when a multiplier has taken the relevance to 0;
             // it is still called first and every time
             PerfMonitorOperation* const vetoPmo = relevance <= 0 && PerfMonitor::IsEnabled()
@@ -514,13 +545,25 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                 vetoPmo->finish();
             if (possible && relevance > 0)
             {
+                MovementAction* const move = pass.HasKept() ? dynamic_cast<MovementAction*>(action) : nullptr;
+                if (pass.GoesBefore(row, move && move->MayGrant()))
+                {
+                    // It would end the pass without a press: a button that stepped back goes first
+                    LogAction("A:%s - AFTER THE HELD ONE", action->getName().c_str());
+                    QueueHeld(pass, rank);
+                    queue.PutBack(actionNode, rank, kept, created, skipPrerequisites, event, marks);
+                    iterationsPerTick += 2;
+                    continue;
+                }
+
                 if (!skipPrerequisites)
                 {
                     LogAction("A:%s - PREREQ", action->getName().c_str());
 
-                    if (MultiplyAndPush(actionNode->getPrerequisites(), relevance + 0.002f, false, event, "prereq"))
+                    if (MultiplyAndPush(actionNode->getPrerequisites(), relevance + 0.002f, false, event, "prereq",
+                                        PacePass::MARK_PREREQUISITE))
                     {
-                        PushAgain(actionNode, relevance + 0.001f, event);
+                        PushAgain(actionNode, relevance + 0.001f, event, marks);
                         continue;
                     }
                 }
@@ -532,9 +575,15 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                         : nullptr;
                 // An action that casts nothing leaves no stale prepare result for the no-power test below
                 if (castRead)
+                {
                     botAI->ClearPrepareResult();
+                    CombatRecord::NoteCastWait(botAI, nullptr);
+                }
                 lastTried = action->getName();
-                actionExecuted = ListenAndExecute(action, event);
+                {
+                    Pace::GoingOut const goingOut = pass.GoesOut(row);
+                    actionExecuted = ListenAndExecute(action, event);
+                }
                 if (pmo)
                     pmo->finish();
 
@@ -542,6 +591,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                 {
                     LogAction("A:%s - OK", action->getName().c_str());
                     botAI->NoteExecuted(action);
+                    pass.Went(row);
                     if (idleTrip)
                     {
                         idleAction = action->getName();
@@ -584,6 +634,14 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                             source.starts_with(spec::ROLE_TRIGGER) ? aiObjectContext->GetTrigger(source) : nullptr;
                         continue;
                     }
+                    // The layer gave no permission after all and the action moved the bot itself: a button that stepped
+                    // back still goes
+                    if (!row.Press && QueueHeld(pass))
+                    {
+                        permissionRan = true;
+                        iterationsPerTick += 2;
+                        continue;
+                    }
                     break;
                 }
                 else
@@ -604,10 +662,14 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                     otherFailed |= watched && !failedNoPower && !failedForm && CombatTally::IsCast(action);
                     CombatTrace::RejectReason const failed =
                         failedNoPower ? CombatTrace::RejectReason::NoPower : CombatTrace::RejectReason::Failed;
+                    float causeValue = 1.0f;
+                    std::string const cause =
+                        rejects || offTraced ? CombatTrace::FailedCause(botAI, causeValue) : std::string();
                     if (rejects)
-                        rejects->Add(botAI, action, action->getName(), failed, relevance);
+                        rejects->Add(botAI, action, action->getName(), failed, relevance, cause, causeValue);
                     if (offTraced)
-                        CombatTrace::OffEngineRejected(botAI, action, action->getName(), failed, relevance);
+                        CombatTrace::OffEngineRejected(botAI, action, action->getName(), failed, relevance, cause,
+                                                       causeValue);
                     MultiplyAndPush(actionNode->getAlternatives(), relevance + 0.003f, false, event, "alt");
                 }
             }
@@ -646,6 +708,8 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
         queue.FreeNode(actionNode);  // Always free after processing the action node
     }
     actionExecuted |= permissionRan;
+    while (std::optional<HeldRow> const held = pass.Take(false))
+        queue.FreeNode(held->Node);
 
     if (GetEpochTime().count() - currentTime > 1)
     {
@@ -690,7 +754,8 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
             facts.executed = actionExecuted;
             facts.executedMove = executedMove;
             facts.layerMoves =
-                (Awareness::Fleeing(botAI) && !bot->movespline->Finalized()) || Steering::FightMoves(botAI);
+                ((Awareness::Fleeing(botAI) || Steering::FleesPlayers(botAI)) && !bot->movespline->Finalized()) ||
+                Steering::FightMoves(botAI);
             facts.casting = bot->IsNonMeleeSpellCast(false, false, true);
             facts.globalCooldown = botAI->forceRebuff.IsOnGlobalCooldown();
             facts.sightFailed = sightFailed;
@@ -800,13 +865,20 @@ ActionNode const& Engine::NodeTemplate(NextAction& next)
     return *node;
 }
 
-bool Engine::MultiplyAndPush(
-    std::vector<NextAction> const& actions,
-    float forceRelevance,
-    bool skipPrerequisites,
-    Event const& event,
-    char const* pushType
-)
+bool Engine::QueueHeld(EnginePass& pass, float above)
+{
+    std::optional<HeldRow> const held = pass.Take();
+    if (!held)
+        return false;
+
+    // Fresh: what does not go now does not stay
+    queue.Push(held->Node, std::max(held->Rank, above + 0.001f), held->SkipPrerequisites, held->What, true,
+               held->Marks);
+    return true;
+}
+
+bool Engine::MultiplyAndPush(std::vector<NextAction> const& actions, float forceRelevance, bool skipPrerequisites,
+                             Event const& event, char const* pushType, uint8 marks)
 {
     bool pushed = false;
 
@@ -833,7 +905,7 @@ bool Engine::MultiplyAndPush(
             this->LogAction("PUSH:%s - %f (%s)", action->getName().c_str(), k, pushType);
             // Only a push at the node's own relevance can be fresh; prerequisite, alternative, continuer and
             // "again" pushes stay persistent
-            queue.Push(action, k, skipPrerequisites, event, forceRelevance <= 0.0f && nextAction.isFresh());
+            queue.Push(action, k, skipPrerequisites, event, forceRelevance <= 0.0f && nextAction.isFresh(), marks);
             pushed = true;
             ++BotStepRows::tally.pushes;
 
@@ -867,6 +939,7 @@ ActionResult Engine::ExecuteAction(std::string const name, Event event, std::str
             q->Qualify(qualifier);
     }
 
+    CastSourceScope const castSource(botAI, event);
     if (!action->isUseful())
     {
         delete actionNode;
@@ -1044,12 +1117,14 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::List
 
         void Push(std::size_t index, Event const& event) const
         {
+            Trigger* const trigger = nodes[index]->getTrigger();
+            uint8 const marks = trigger && trigger->IsCheckedSeldom() ? PacePass::MARK_SELDOM : PacePass::MARK_NONE;
             // Logic cost LG12b: the engine's own nodes push their kept handler lists; other lists (the reaction
             // engine's cast reactions) ask the node
             if (&nodes == &engine.triggers)
-                engine.MultiplyAndPush(engine.TriggerHandlers(index), 0.0f, false, event, "trigger");
+                engine.MultiplyAndPush(engine.TriggerHandlers(index), 0.0f, false, event, "trigger", marks);
             else
-                engine.MultiplyAndPush(nodes[index]->getHandlers(), 0.0f, false, event, "trigger");
+                engine.MultiplyAndPush(nodes[index]->getHandlers(), 0.0f, false, event, "trigger", marks);
         }
     };
 
@@ -1125,11 +1200,11 @@ std::vector<std::string> Engine::GetStrategies()
     return result;
 }
 
-void Engine::PushAgain(ActionNode* actionNode, float relevance, Event event)
+void Engine::PushAgain(ActionNode* actionNode, float relevance, Event event, uint8 marks)
 {
     std::vector<NextAction> nextAction = { NextAction(actionNode->getName(), relevance) };
 
-    MultiplyAndPush(nextAction, relevance, true, event, "again");
+    MultiplyAndPush(nextAction, relevance, true, event, "again", marks);
 
     queue.FreeNode(actionNode);
 }

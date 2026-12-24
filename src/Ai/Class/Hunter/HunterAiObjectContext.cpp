@@ -83,6 +83,7 @@ public:
         creators["aspect of the pack"] = &HunterTriggerFactoryInternal::aspect_of_the_pack;
         creators["aspect of the dragonhawk"] = &HunterTriggerFactoryInternal::aspect_of_the_dragonhawk;
         creators["aspect of the wild"] = &HunterTriggerFactoryInternal::aspect_of_the_wild;
+        creators["master's call on party"] = &HunterTriggerFactoryInternal::masters_call_on_party;
         creators["trueshot aura"] = &HunterTriggerFactoryInternal::trueshot_aura;
         creators["no track"] = &HunterTriggerFactoryInternal::no_track;
         creators["pet not happy"] = &HunterTriggerFactoryInternal::pet_not_happy;
@@ -104,6 +105,7 @@ private:
     static Trigger* rapid_fire_on_cd(PlayerbotAI* botAI) { return new RapidFireCooldownTrigger(botAI); }
     static Trigger* aspect_of_the_dragonhawk(PlayerbotAI* botAI) { return new HunterAspectOfTheDragonhawkTrigger(botAI); }
     static Trigger* aspect_of_the_wild(PlayerbotAI* botAI) { return new HunterAspectOfTheWildTrigger(botAI); }
+    static Trigger* masters_call_on_party(PlayerbotAI* botAI) { return new MastersCallOnPartyTrigger(botAI); }
     static Trigger* low_ammo(PlayerbotAI* botAI) { return new HunterLowAmmoTrigger(botAI); }
     static Trigger* no_ammo(PlayerbotAI* botAI) { return new HunterNoAmmoTrigger(botAI); }
     static Trigger* immolation_trap_no_cd(PlayerbotAI* botAI) { return new ImmolationTrapNoCdTrigger(botAI); }
@@ -150,6 +152,8 @@ public:
         creators["aspect of the dragonhawk"] = &HunterAiObjectContextInternal::aspect_of_the_dragonhawk;
         creators["aspect of the monkey"] = &HunterAiObjectContextInternal::aspect_of_the_monkey;
         creators["aspect of the wild"] = &HunterAiObjectContextInternal::aspect_of_the_wild;
+        creators["master's call"] = &HunterAiObjectContextInternal::masters_call;
+        creators["master's call on party"] = &HunterAiObjectContextInternal::masters_call_on_party;
         creators["aspect of the viper"] = &HunterAiObjectContextInternal::aspect_of_the_viper;
         creators["aspect of the pack"] = &HunterAiObjectContextInternal::aspect_of_the_pack;
         creators["aspect of the cheetah"] = &HunterAiObjectContextInternal::aspect_of_the_cheetah;
@@ -168,6 +172,7 @@ public:
         creators["kill shot"] = &HunterAiObjectContextInternal::kill_shot;
         creators["misdirection on main tank"] = &HunterAiObjectContextInternal::misdirection_on_main_tank;
         creators["silencing shot"] = &HunterAiObjectContextInternal::silencing_shot;
+        creators["silencing shot on enemy healer"] = &HunterAiObjectContextInternal::silencing_shot_on_enemy_healer;
         creators["disengage"] = &HunterAiObjectContextInternal::disengage;
         creators["immolation trap"] = &HunterAiObjectContextInternal::immolation_trap;
         creators["explosive trap"] = &HunterAiObjectContextInternal::explosive_trap;
@@ -215,6 +220,8 @@ private:
     static Action* aspect_of_the_dragonhawk(PlayerbotAI* botAI) { return new CastAspectOfTheDragonhawkAction(botAI); }
     static Action* aspect_of_the_monkey(PlayerbotAI* botAI) { return new CastAspectOfTheMonkeyAction(botAI); }
     static Action* aspect_of_the_wild(PlayerbotAI* botAI) { return new CastAspectOfTheWildAction(botAI); }
+    static Action* masters_call(PlayerbotAI* botAI) { return new CastMastersCallAction(botAI); }
+    static Action* masters_call_on_party(PlayerbotAI* botAI) { return new CastMastersCallOnPartyAction(botAI); }
     static Action* aspect_of_the_viper(PlayerbotAI* botAI) { return new CastAspectOfTheViperAction(botAI); }
     static Action* aspect_of_the_pack(PlayerbotAI* botAI) { return new CastAspectOfThePackAction(botAI); }
     static Action* aspect_of_the_cheetah(PlayerbotAI* botAI) { return new CastAspectOfTheCheetahAction(botAI); }
@@ -226,6 +233,10 @@ private:
     static Action* kill_shot(PlayerbotAI* botAI) { return new CastKillShotAction(botAI); }
     static Action* misdirection_on_main_tank(PlayerbotAI* botAI) { return new CastMisdirectionOnMainTankAction(botAI); }
     static Action* silencing_shot(PlayerbotAI* botAI) { return new CastSilencingShotAction(botAI); }
+    static Action* silencing_shot_on_enemy_healer(PlayerbotAI* botAI)
+    {
+        return new CastSpellOnEnemyHealerAction(botAI, "silencing shot");
+    }
     static Action* disengage(PlayerbotAI* botAI) { return new CastDisengageAction(botAI); }
     static Action* immolation_trap(PlayerbotAI* botAI) { return new CastImmolationTrapAction(botAI); }
     static Action* explosive_trap(PlayerbotAI* botAI) { return new CastExplosiveTrapAction(botAI); }

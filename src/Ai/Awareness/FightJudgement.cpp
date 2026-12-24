@@ -338,7 +338,7 @@ void FillCooldowns(Player* bot, Unit* target, AwarenessRules::FightInput& fight)
         cooldown.use = static_cast<std::uint8_t>(row.use);
         cooldown.ready = !bot->GetSpellHistory()->HasCooldown(id);
         cooldown.castable =
-            strategy->StandingAt(i, now) == spec::Standing::Known && !held &&
+            strategy->StandingAt(i, now) == spec::Standing::Known && !held && !AuraBarsCast(bot, info) &&
             !(info->PreventionType == SPELL_PREVENTION_TYPE_SILENCE && bot->HasUnitFlag(UNIT_FLAG_SILENCED)) &&
             !(info->PreventionType == SPELL_PREVENTION_TYPE_PACIFY && bot->HasUnitFlag(UNIT_FLAG_PACIFIED)) &&
             CanPayNow(bot, info);

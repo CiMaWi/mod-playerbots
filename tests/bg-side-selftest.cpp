@@ -19,10 +19,14 @@
 #include <cstdio>
 #include <string>
 
+#include "PersonWatch.h"
 #include "SideAim.h"
 #include "SideAssign.h"
+#include "SideCalls.h"
+#include "SideCompany.h"
 #include "SideGroups.h"
 #include "SideMuster.h"
+#include "SideOrders.h"
 #include "SideTasks.h"
 #include "SightingBoard.h"
 
@@ -295,6 +299,18 @@ void TestPlaces()
         board.Own({ST, BS, LM}).Put(2, AT[ST]).Put(11, AT[BS]).Put(2, AT[LM]).Foe(10, AT[LM]);
         CheckState(board, "Guard ST 2, Guard BS 2, Guard LM 2, Take FA 5, Take GM 4",
                    "more than it is worth: let go, and take elsewhere");
+        board.Rules.Yields = 3;
+        CheckState(board, "Guard ST 2, Guard BS 2, Take FA 6, Take GM 5", "nobody is sent into it");
+    }
+    {
+        Board board;
+        board.Own({ST, BS, LM}).Put(2, AT[ST]).Put(11, AT[BS]).Put(2, AT[LM]).Foe(3, AT[LM]);
+        board.Rules.Reliefs = 2;
+        CheckState(board, "Guard ST 2, Guard BS 2, Guard LM 2, Take FA 5, Take GM 4", "no help while it stands");
+        board.Assault(LM, Side::Them, 40);
+        CheckState(board, "Relieve LM 4, Guard ST 2, Guard BS 2, Take FA 7", "help once it changes hands");
+        board.Rules.Reliefs = 3;
+        CheckState(board, "Guard ST 2, Guard BS 2, Take LM 6, Take FA 5", "or none then");
     }
     {
         Board board;
@@ -317,6 +333,9 @@ void TestPlaces()
         Board board;
         board.Own({ST, BS, LM}).Put(2, AT[ST]).Put(11, AT[BS]).Put(2, AT[LM]);
         board.Goal = {AimKind::KeepLead, 3};
+        board.Rules.GoesOn = true;
+        CheckState(board, "Guard ST 2, Guard BS 2, Guard LM 2, Take FA 5, Take GM 4", "or on to the next place");
+        board.Rules.GoesOn = false;
         CheckState(board, "Guard ST 2, Guard BS 2, Guard LM 2, Reserve 9", "enough places and ahead: a reserve");
         Check(Straight(board.Tasks().back().At, AT[BS]) < 1.0f || Straight(board.Tasks().back().At, AT[LM]) < 1.0f,
               "the reserve waits in the middle of what is held");
@@ -379,6 +398,10 @@ void TestFlags()
         Check(board.Tasks().front().Tools && !board.Tasks().back().Tools, "only the carrier uses its means");
         board.Rules.RestEscorts = true;
         CheckState(board, "Carry flag 1, Escort flag 6, Guard ours 3", "by the other rule the rest goes with it");
+        board.Rules.MeetGuards = 1;
+        CheckState(board, "Carry flag 1, Escort flag 8, Guard ours 1", "and two of the guards come to meet it");
+        board.Foes.emplace_back(OUR_FLAG, 1);
+        Check(board.Tasks().back().Wanted == 3, "but not with an enemy near our flag");
     }
     {
         Board board(false);
@@ -481,6 +504,14 @@ void TestFlags()
         board.Own({ST, BS}).Put(2, AT[ST]).Put(13, AT[BS]);
         board.State.Flags[0] = {Side::Nobody, FlagState::Carried, AT[LM], Side::Them};
         CheckState(board, "Guard ST 2, Guard BS 2, Recover flag 4, Take LM 7", "they carry it: one group after them");
+        board.Rules.Middle = EYE_FLAG;
+        board.Rules.MiddleHands = 5;
+        CheckState(board, "Guard ST 2, Guard BS 2, Recover flag 5, Take LM 6", "the middle's hands go after it");
+        board.State.Flags[0] = {Side::Nobody, FlagState::Away, EYE_FLAG};
+        CheckState(board, "Guard ST 2, Guard BS 2, Take flag 5, Take LM 6", "they wait where it comes back");
+        board.State.Flags[0] = {Side::Nobody, FlagState::Carried, AT[ST], Side::Us, 1};
+        CheckState(board, "Carry flag 1, Escort flag 2, Guard ST 2, Guard BS 2, Take flag 8",
+                   "ours is on its way: they wait for the next");
     }
 }
 
@@ -848,6 +879,35 @@ void TestAim()
     Check(AimForLosses(200, 400, 10, 10).Kind == AimKind::Trade, "we run out first: trade");
     Check(AimForLosses(300, 300, 10, 10).Kind == AimKind::Even, "even");
 }
+void TestCompany()
+{
+    Point const goal = {1000, 0};
+    std::vector<Company::Goer> goers;
+    for (MemberId id = 1; id <= 6; ++id)
+        goers.push_back({id, {static_cast<float>(id), 0}, goal});
+    Company company;
+    Check(company.Waiting(goers, 6, 1000).empty(), "company: a full group sets out at once");
+    for (Company::Goer& goer : goers)
+        goer.At.X = 500;
+    goers.push_back({7, {0, 0}, goal});
+    goers.push_back({8, {300, 0}, goal});
+    auto waiting = company.Waiting(goers, 6, 2000);
+    Check(waiting.size() == 2 && waiting.contains(7) && waiting.contains(8), "company: two who stand up later wait");
+    goers.back().At.X = 10;
+    Check(company.Waiting(goers, 6, 3000).empty(), "company: and go once all who are behind stand together");
+    goers.push_back({9, {0, 0}, goal});
+    goers.push_back({10, {200, 0}, goal});
+    Check(company.Waiting(goers, 6, 4000).size() == 2, "company: the next ones wait in their turn");
+    waiting = company.Waiting(goers, 6, 4000 + COMPANY_PATIENCE);
+    Check(waiting.empty(), "company: not for ever");
+    goers = {{1, {900, 0}, goal}, {2, {0, 0}, goal}, {3, {300, 0}, goal}};
+    waiting = company.Waiting(goers, 6, 90000);
+    Check(!waiting.contains(1), "company: who is there stays");
+    company.Waiting({}, 6, 91000);
+    Check(company.Waiting({{2, {0, 0}, goal}, {3, {300, 0}, goal}}, 6, 92000).size() == 2,
+          "company: who fell waits again");
+}
+
 void TestMuster()
 {
     Point const at = {300.0f, 0.0f};
@@ -901,6 +961,302 @@ void TestMuster()
 
 }  // namespace
 
+// ---------------------------------------------------------------- calls
+
+std::string Said(std::vector<Call> const& calls)
+{
+    constexpr std::array<char const*, static_cast<size_t>(CallKind::Count)> names = {"coming", "help", "clear",
+                                                                                     "carrier", "leaving"};
+    std::string said;
+    for (Call const& call : calls)
+        said += (said.empty() ? "" : ", ") + std::string(names[static_cast<size_t>(call.Kind)]) + " " +
+                std::to_string(call.Number) + " by " + std::to_string(call.By);
+
+    return said;
+}
+
+void TestCalls()
+{
+    TaskKey guard;
+    guard.Kind = TaskKind::Guard;
+    guard.Place = FA;
+    {
+        Board board;
+        board.Own({FA, ST}).Put(2, AT[FA]).Put(3, BASE);
+        CallBook book;
+        std::vector<std::optional<TaskKey>> next(5);
+        next[0] = next[1] = board.State.Members[0].Holds = board.State.Members[1].Holds = guard;
+        auto const listen = [&](uint32_t seconds)
+        {
+            board.State.NowMs = NOW + seconds * SECOND;
+            return Said(book.Listen(board.State, next));
+        };
+        Check(listen(0).empty(), "nothing to tell");
+        board.Foe(1, AT[FA]);
+        board.Foe(3, AT[ST]);
+        Check(listen(1) == "coming 1 by 1", "the nearest tells of one, nobody of the place where nobody is");
+        Check(listen(5).empty() && listen(20).empty(), "once for one event");
+        board.Foe(3, AT[FA]);
+        Check(listen(21) == "help 4 by 1", "they are too many");
+        board.Foes.clear();
+        for (Place& place : board.State.Places)
+            place.Assault = place.Id == FA ? Side::Them : place.Assault;
+        Check(listen(38).empty(), "a place that turns is not clear");
+        for (Place& place : board.State.Places)
+            place.Assault = place.Id == FA ? Side::Nobody : place.Assault;
+        Check(listen(40) == "clear 0 by 1", "and gone, once it is safe");
+        next[0] = next[1] = TaskKey();
+        Check(listen(60) == "leaving 0 by 2", "the last guard tells that it leaves");
+    }
+    {
+        Board board;
+        board.Own({FA}).Put(1, AT[FA]).Foe(2, AT[FA]);
+        board.State.Members[0].Human = true;
+        CallBook book;
+        Check(book.Listen(board.State, {std::nullopt}).empty(), "nobody speaks for a person");
+    }
+    {
+        Board board(false);
+        board.Put(1, MIDDLE);
+        board.State.Flags[0] = {Side::Us, FlagState::Carried, MIDDLE, Side::Them};
+        CallBook book;
+        Check(book.Listen(board.State, {std::nullopt}).empty(), "a carrier nobody saw is not called");
+        board.Foe(1, MIDDLE);
+        Check(Said(book.Listen(board.State, {std::nullopt})) == "carrier 1 by 1", "one that is seen is");
+        board.State.NowMs += 20 * SECOND;
+        Check(book.Listen(board.State, {std::nullopt}).empty(), "not twice in half a minute");
+    }
+}
+
+// ---------------------------------------------------------------- a person's track
+
+void TestPersonWatch()
+{
+    Board board;
+    PersonWatch person;
+    auto const walk = [&](Point const& from, Point const& step, int seconds, uint32_t startMs, bool fights = false)
+    {
+        for (int i = 0; i <= seconds; ++i)
+            person.See({from.X + step.X * static_cast<float>(i), from.Y + step.Y * static_cast<float>(i)}, true, fights,
+                       startMs + static_cast<uint32_t>(i) * SECOND);
+    };
+    Point const start = {AT[ST].X + 100, AT[ST].Y};
+    walk(start, {0, 0}, 6, NOW);
+    Check(person.Heading(board.State.Places) == NO_PLACE && !person.WorksAt(AT[ST]),
+          "who stands idle does nothing yet");
+    walk(start, {-7, 0}, 3, NOW + 60 * SECOND);
+    Check(person.Heading(board.State.Places) == NO_PLACE, "three seconds say nothing");
+    walk(start, {-7, 0}, 5, NOW + 120 * SECOND);
+    Check(person.Heading(board.State.Places) == ST, "five seconds towards the stables do");
+    walk(AT[ST], {1, 0}, 2, NOW + 180 * SECOND);
+    Check(!person.WorksAt(AT[ST]), "passing by is no guard");
+    walk(AT[ST], {1, 0}, 5, NOW + 240 * SECOND);
+    Check(person.WorksAt(AT[ST]), "staying is");
+    walk({AT[ST].X - 17, AT[ST].Y}, {7, 0}, 5, NOW + 270 * SECOND);
+    Check(!person.WorksAt(AT[ST]), "nor is running through on foot");
+    walk(AT[BS], {0, 0}, 0, NOW + 300 * SECOND, true);
+    Check(person.WorksAt(AT[BS]), "so is fighting there");
+    walk({AT[BS].X - 35, AT[BS].Y}, {7, 0}, 5, NOW + 320 * SECOND, true);
+    Check(!person.WorksAt(AT[BS]), "nor is running through in one");
+    walk({AT[BS].X - 70, AT[BS].Y}, {14, 0}, 5, NOW + 330 * SECOND, true);
+    Check(!person.WorksAt(AT[BS]), "riding past in a fight is not");
+    person.See(AT[BS], false, false, NOW + 336 * SECOND);
+    Check(!person.WorksAt(AT[BS]), "the dead do nothing");
+}
+
+// ---------------------------------------------------------------- orders of a person
+
+void TestOrders()
+{
+    Board board;
+    board.Own({FA, ST}).Put(8, AT[FA]).Put(4, AT[LM]).Put(2, BASE);
+    Member& person = board.State.Members[12];
+    Member& leader = board.State.Members[13];
+    person.Human = leader.Human = true;
+    OrderBook book;
+    // How many work at a place after an order: the plan's own tasks and the orders above them
+    auto const at = [&](PlaceId place, MemberId by = NO_MEMBER)
+    {
+        std::vector<Task> tasks = ListTasks(board.State, board.Rules, board.Goal);
+        book.Write(board.State, tasks);
+        std::vector<int> const given = AssignTasks(board.State, tasks);
+        int count = 0;
+        for (size_t i = 0; i < given.size(); ++i)
+        {
+            if (given[i] != NO_TASK && tasks[given[i]].Key.Place == place && tasks[given[i]].Key.OrderedBy == by)
+                ++count;
+        }
+
+        return count;
+    };
+    auto const order = [&](Member const& from, OrderKind kind, PlaceId place, int number, bool leads = false)
+    {
+        Point const spot = place == NO_PLACE ? from.At : AT[place];
+        return book.Give({from.Id, kind, leads, place, spot, number}, board.State.NowMs);
+    };
+    Check(!order(person, OrderKind::Free, NO_PLACE, 0), "nothing to take back");
+    order(person, OrderKind::Guard, ST, 5);
+    Check(at(ST) == 5, "five to the stables");
+    order(person, OrderKind::Guard, ST, 3);
+    Check(at(ST) == 3, "the newer order replaces the older one");
+    book.Give({person.Id, OrderKind::Guard, false, NO_PLACE, AT[ST], 4}, board.State.NowMs);
+    Check(at(ST) == 4, "an order for a spot means the place that is there");
+    order(person, OrderKind::Guard, ST, 12);
+    Check(at(ST) == 6, "half of the bots at most");
+    order(leader, OrderKind::WithMe, NO_PLACE, 9, true);
+    Check(at(NO_PLACE, leader.Id) == 5, "the leader first, and five at most come along");
+    Check(order(leader, OrderKind::Free, NO_PLACE, 0) && at(NO_PLACE, leader.Id) == 0, "and are let go");
+    board.State.NowMs += 181 * SECOND;
+    Check(at(ST) < 6, "an order ends after three minutes");
+    person.At = AT[FA];
+    order(person, OrderKind::Guard, FA, 1);
+    Check(at(FA, person.Id) == 1, "one bot beside the person, also where the plan wants more");
+    order(person, OrderKind::Free, NO_PLACE, 0);
+    order(person, OrderKind::Take, GM, 4);
+    Check(at(GM) >= 4, "four take the mine");
+    board.Own({GM});
+    int const guards = at(GM);
+    order(person, OrderKind::Free, NO_PLACE, 0);
+    Check(guards == at(GM), "taken, it is over");
+    order(person, OrderKind::Help, FA, 4);
+    board.State.NowMs += 31 * SECOND;
+    std::vector<Task> tasks;
+    book.Write(board.State, tasks);
+    Check(tasks.empty(), "no help where nobody attacks");
+    order(person, OrderKind::Guard, ST, 2);
+    board.State.Members.erase(board.State.Members.begin() + 12);
+    book.Write(board.State, tasks);
+    Check(tasks.empty(), "who left asks for nothing");
+}
+
+// Who asks is no hand of their order, nor is another person near; a player's own bots go where that player says
+void TestOrderHands()
+{
+    // The bots that the ordered task got, and of these the own ones of member 13
+    struct Hands
+    {
+        int All = 0;
+        int Own = 0;
+    };
+    auto const given = [](Board& board, OrderBook& book)
+    {
+        std::vector<Task> tasks = ListTasks(board.State, board.Rules, board.Goal);
+        book.Write(board.State, tasks);
+        std::vector<int> const result = AssignTasks(board.State, tasks);
+        Hands hands;
+        for (size_t i = 0; i < result.size(); ++i)
+        {
+            if (result[i] == NO_TASK || tasks[result[i]].Asker == NO_MEMBER || board.State.Members[i].Human)
+                continue;
+
+            ++hands.All;
+            hands.Own += board.State.Members[i].Led;
+        }
+        return hands;
+    };
+    auto const fill = [](Board& board)
+    {
+        board.Own({FA, ST}).Put(8, AT[FA]).Put(4, AT[LM]).Put(2, BASE);
+        for (size_t i = 10; i < 14; ++i)
+            board.State.Members[i].Human = true;
+    };
+    {
+        Board board;
+        fill(board);
+        OrderBook book;
+        Member& person = board.State.Members[12];
+        person.Heading = GM;
+        book.Give({person.Id, OrderKind::Take, false, GM, AT[GM], 1}, board.State.NowMs);
+        Check(given(board, book).All == 1, "one to the mine while the person rides there themselves");
+        book.Give({person.Id, OrderKind::Take, false, GM, AT[GM], 2}, board.State.NowMs);
+        Check(given(board, book).All == 2, "two, when two are asked for");
+        person.Heading = NO_PLACE;
+        for (size_t i = 10; i < 14; ++i)
+            board.State.Members[i].At = AT[LM];
+        book.Give({person.Id, OrderKind::WithMe, false, NO_PLACE, person.At, 3}, board.State.NowMs);
+        Check(given(board, book).All == 3, "three come along, whoever else stands by");
+    }
+    {
+        Board board;
+        fill(board);
+        OrderBook book;
+        MemberId const person = board.State.Members[12].Id;
+        for (size_t i = 0; i < 8; ++i)
+        {
+            board.State.Members[i].Led = true;
+            board.State.Members[i].Leader = person;
+        }
+        for (size_t i = 8; i < 10; ++i)
+            board.State.Members[i].Human = true;
+        Check(given(board, book).All == 0, "without an order they take no task");
+        book.Give({person, OrderKind::Guard, false, ST, AT[ST], 2}, board.State.NowMs);
+        Hands const hands = given(board, book);
+        Check(hands.All == 2 && hands.Own == 2, "two of the player's own bots go where the player says");
+        book.Give({board.State.Members[13].Id, OrderKind::Guard, false, FA, AT[FA], 2}, board.State.NowMs);
+        Check(given(board, book).Own == 2, "and not where another person says");
+        Check(WithItsPlayer(board.State.Members[12]).Key.OrderedBy == person, "the rest stay with the player");
+    }
+    {
+        // A person with three own bots at a quiet place: nobody else has to stand there
+        Board board;
+        fill(board);
+        Member& person = board.State.Members[12];
+        person.At = AT[ST];
+        for (size_t i = 0; i < 3; ++i)
+        {
+            board.State.Members[i].Led = true;
+            board.State.Members[i].Leader = person.Id;
+            board.State.Members[i].At = AT[ST];
+        }
+        std::vector<Task> const tasks = ListTasks(board.State, board.Rules, board.Goal);
+        std::vector<int> const result = AssignTasks(board.State, tasks);
+        int sent = 0;
+        for (size_t i = 0; i < result.size(); ++i)
+            sent += result[i] != NO_TASK && !board.State.Members[i].Human && tasks[result[i]].Key.Place == ST;
+        Check(!sent, "their own bots count where they stand");
+
+        auto const wanted = [&]
+        {
+            std::vector<int> const passing = AssignTasks(board.State, tasks);
+            return std::ranges::count_if(passing,
+                                         [&](int task) { return task != NO_TASK && tasks[task].Key.Place == ST; });
+        };
+        person.Passing = true;
+        for (Task const& task : tasks)
+            if (task.Key.Place == ST)
+                Check(wanted() == task.Wanted, "riding past with own bots sends no guard away");
+        person.Passing = false;
+
+        std::vector<Task> asked = tasks;
+        asked.push_back(WithItsPlayer(person));
+        for (Member& member : board.State.Members)
+            if (member.Led)
+                member.Holds = asked.back().Key;
+        std::vector<int> const company = AssignTasks(board.State, asked);
+        for (size_t i = 0; i < company.size(); ++i)
+            sent += company[i] != NO_TASK && !board.State.Members[i].Human && asked[company[i]].Key.Place == ST;
+        Check(!sent, "nor does another guard come when the player asks for company");
+        OrderBook book;
+        book.Give({person.Id, OrderKind::WithMe, false, NO_PLACE, person.At, 3}, board.State.NowMs);
+        Hands const hands = given(board, book);
+        Check(hands.All == 3 && !hands.Own, "those asked to come along come besides the own bots");
+    }
+    {
+        Board board;
+        fill(board);
+        OrderBook book;
+        MemberId const person = board.State.Members[12].Id;
+        book.Give({person, OrderKind::Take, false, ST, AT[ST], 3}, board.State.NowMs);
+        Check(given(board, book).All == 3, "to take what is ours is to guard it");
+        for (Place& place : board.State.Places)
+            if (place.Id == ST)
+                place.Owner = Side::Them;
+        Check(given(board, book).All == 0, "and the place lost ends the guard");
+        book.Give({person, OrderKind::Guard, false, ST, AT[ST], 3}, board.State.NowMs);
+        Check(given(board, book).All == 3, "a guard asked for a place of theirs stands");
+    }
+}
+
 int main()
 {
     TestBoard();
@@ -915,7 +1271,12 @@ int main()
     TestTogether();
     TestVerdict();
     TestAim();
+    TestCompany();
     TestMuster();
+    TestCalls();
+    TestPersonWatch();
+    TestOrders();
+    TestOrderHands();
     std::printf("bg-side selftest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

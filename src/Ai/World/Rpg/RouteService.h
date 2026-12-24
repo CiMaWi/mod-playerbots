@@ -308,8 +308,11 @@ private:
 // (WorldTravel.StuckPenalty; worldserver TaxiFlightSpeed)
 Snapshot FillSnapshot(Player const* bot, std::uint32_t requestId);
 // The class teleports of a class (CLASS_TELEPORTS) as the core holds them: where each lands (its teleport effect's
-// spell_target_position) and its cast as listed (no haste); cooldown 0. A spell the core lacks is left out
+// spell_target_position, or that of the spell its gate casts) and its cast as listed (no haste); cooldown 0. A spell
+// the core lacks is left out
 std::vector<Teleport> ClassTeleports(std::uint8_t classId);
+// The game object a class teleport opens for the bot to click (Death Gate's gate, KD4a); 0 = the spell carries the bot
+std::uint32_t TeleportGate(std::uint32_t spell);
 Params ConfiguredParams();
 // One search on the calling thread, as the route topic and the go_to check run it: the stuck edges, the config's
 // values and no flight maps (a flyer's fly legs are priced, not flown; flight searches run only on the route workers,

@@ -218,6 +218,10 @@ public:
     bool isExpired(uint32_t msecs);
     // When the basket was made (getMSTime), the start of its expiry
     uint32_t getCreated() const { return created; }
+    void setCreated(uint32_t ms) { created = ms; }
+    // PacePass::Mark; none after the constructor and Reset
+    uint8 getMarks() const { return marks; }
+    void setMarks(uint8 value) { marks = value; }
     // Logic cost LG12a, for LG12b's basket pool: sets every field as the constructor does, `created` included
     void Reset(ActionNode* action, float relevance, bool skipPrerequisites, Event const& event, bool fresh = false);
 
@@ -228,6 +232,7 @@ private:
     bool skipPrerequisites;
     Event event;
     uint32_t created;
+    uint8 marks = 0;
 };
 
 #endif

@@ -1617,17 +1617,18 @@ std::string WithoutComments(std::string const& text)
 std::string Offence(std::string const& name, std::string const& text)
 {
     if (text.find("HiddenRules") == std::string::npos && text.find("RawForWriter") == std::string::npos &&
-        name != "HiddenRules.h")
+        name != "HiddenRules.h" && name != "HiddenSearchRules.h")
         return "";
     std::string const code = WithoutComments(text);
-    if (name == "HiddenRules.h")
+    if (name == "HiddenRules.h" || name == "HiddenSearchRules.h")
     {
         static std::regex const GAME(
             "\\b(ObjectGuid|Unit|Player|Creature|WorldObject|ObjectAccessor|Map|PlayerbotAI|GetGUID)\\b");
-        static std::regex const INCLUDE("#include\\s+\"(?!AwarenessRules\\.h\")");
+        static std::regex const INCLUDE("#include\\s+\"(?!(AwarenessRules|HiddenRules)\\.h\")");
         if (std::regex_search(code, GAME) || std::regex_search(code, INCLUDE))
             return "names a game type";
-        return "";
+        if (name == "HiddenRules.h")
+            return "";
     }
     if (name == "HiddenMemory.cpp")
     {
@@ -1724,7 +1725,11 @@ void Source(std::string const& root)
           !Offence("HiddenMemory.cpp", "HiddenRules::See(memory, look, 1, 2);").empty() &&
               Offence("HiddenMemory.cpp", "HiddenRules::SeeAll(memory, looks, 1, 2, row);").empty(),
           "source: the writer's single looks pass the search");
-    Check(0, !Offence("HiddenRules.h", "inline Unit* Find();").empty(), "source: a game type passes the search");
+    Check(0,
+          !Offence("HiddenRules.h", "inline Unit* Find();").empty() &&
+              !Offence("HiddenSearchRules.h", "inline Unit* Find();").empty() &&
+              !Offence("HiddenSearchRules.h", "auto raw = record.key.RawForWriter();").empty(),
+          "source: a game type passes the search");
     for (char const* lawful : {"HiddenRules::Memory const* memory = HiddenMemory::Read(botAI);",
                                "if (HiddenRules::Record const* record = HiddenRules::Latest(*memory)) return;",
                                "// HiddenRules::See writes, RawForWriter reads"})

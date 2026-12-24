@@ -26,6 +26,7 @@
 #include "CompanyRules.h"
 #include "DungeonWishRules.h"
 #include "ErrandRules.h"
+#include "FailedAttemptRules.h"
 #include "FarTaste.h"
 #include "GatherMemoryState.h"
 #include "GoalOptions.h"
@@ -738,6 +739,12 @@ private:
         }
     }
 
+    bool InLeftArea(Place const& place) const
+    {
+        bool const known = place.map || place.x != 0.0f || place.y != 0.0f;
+        return known && FailedAttempts::InAnyArea(_bot.leftAreas, {place.map, place.x, place.y, place.z});
+    }
+
     // Values the option and keeps it, or drops it for bad input or too much risk
     void Add(Option option, RiskInput const& risk)
     {
@@ -771,6 +778,13 @@ private:
         if (_situation.questingOnly && !ServesLevelling(option))
         {
             Drop(option, QUESTING_ONLY_REASON);
+            return;
+        }
+        // World PvP WP68: nothing within the ground the bot gave up because of a player, whatever its kind. What is
+        // forced (a sick bot's rest, a join it is held to) stays, and so does an option without a place of its own
+        if (!option.forced && InLeftArea(option.place))
+        {
+            Drop(option, LEFT_AREA_REASON);
             return;
         }
         // The sick gate (NR3, NR.4): once recover has handed the bot over, an option passes when it starts no fight and
@@ -1383,12 +1397,12 @@ private:
         // The level a sick bot's stone errand answers (AddSickHearthErrand): bags with nothing to sell ask no trip
         NeedLevel const sickLevel = std::max(repairLevel, bags.sellableSlots ? bagsLevel : NeedLevel::None);
         // NR14 (NR.14): the stops of their own upkeep makes due, in the needs' fixed order (training, riding, the pet),
-        // and the guild master's;
+        // then a death knight's rune (KD4b), and the guild master's;
         // the first known one names the trip when nothing above does, the trip takes the others as any trip does. The
         // tame fights: a sick bot or one under a test's nofight is not offered it (NR.4)
-        OwnStop const* const owns[] = {&_situation.training, &_situation.riding, &_situation.pet,
+        OwnStop const* const owns[] = {&_situation.training, &_situation.riding, &_situation.pet, &_situation.rune,
                                        &_situation.guildMaster};
-        char const* const ownReasons[] = {TRAINING_REASON, RIDING_REASON, PET_REASON, CHARTER_REASON};
+        char const* const ownReasons[] = {TRAINING_REASON, RIDING_REASON, PET_REASON, RUNE_REASON, CHARTER_REASON};
         std::size_t first = std::size(owns);
         std::uint32_t ownDue = 0;
         bool strengthStop = false;  // the trip takes the visit Choose named (SG6): it is the strength option
@@ -1718,6 +1732,7 @@ private:
             Option option;
             option.kind = GoalKind::BuyBag;
             option.target = offer.item;
+            option.place = offer.place;
             option.price = offer.price;
             option.minutes = offer.walkMinutes + VISIT_MINUTES;
             std::uint32_t const worth = AuctionRules::BagCeiling(

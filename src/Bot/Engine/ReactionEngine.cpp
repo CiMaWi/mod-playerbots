@@ -11,7 +11,9 @@
 #include <algorithm>
 
 #include "Action.h"
+#include "BotSkill.h"
 #include "BotTactics.h"
+#include "CastSource.h"
 #include "CombatRecord.h"
 #include "CombatTrace.h"
 #include "Event.h"
@@ -103,6 +105,7 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow 
                 ProcessTriggers(castTriggers, castLists, minimal);
         }
 
+        EnginePass pass = pace.Begin(true, minimal);
         ActionBasket* reactionItem = nullptr;
 
         int iterations = 0;
@@ -114,7 +117,10 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow 
             {
                 bool const skipReactionPrerequisites = reactionItem->isSkipPrerequisites();
                 float reactionRelevance = reactionItem->getRelevance();
+                float const reactionRank = reactionRelevance;
+                uint8 const reactionMarks = reactionItem->getMarks();
                 Event const reactionEvent = reactionItem->getEvent();
+                CastSourceScope const castSource(botAI, reactionEvent);
 
                 // Pop() removes the basket Peek() returned and deletes it; the node is ours.
                 ActionNode* reactionNode = queue.Pop();
@@ -168,6 +174,7 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow 
 
                         if (reaction->isUseful() && (canControlSelf || reaction->isUsefulWithoutControl()))
                         {
+                            botAI->GetBotSkill().Reactions().NoteAnswer(false);
                             for (Multiplier* multiplier : multipliers)
                             {
                                 reactionRelevance *= multiplier->GetValue(reaction);
@@ -179,18 +186,29 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow 
                             if (reactionRelevance > 0.0f)
                                 reactionRelevance = ApplyMainEngineMultipliers(reaction, reactionRelevance);
 
-                            if ((reactionRelevance > 0.0f) && reaction->isPossible())
+                            PacePass::Row row;
+                            bool held = false;
+                            if (reactionRelevance > 0.0f && pass.On())
+                            {
+                                row = pace.RowOf(reaction, reactionRank, reactionMarks);
+                                held = !pace.Goes(pass, row, reaction);
+                            }
+
+                            if (held)
+                                LogAction("R:%s - HELD", reaction->getName().c_str());
+                            else if ((reactionRelevance > 0.0f) && reaction->isPossible())
                             {
                                 if (!skipReactionPrerequisites &&
-                                    MultiplyAndPush(reactionNode->getPrerequisites(), reactionRelevance + 0.02f,
-                                                    false, reactionEvent, "prereq"))
+                                    MultiplyAndPush(reactionNode->getPrerequisites(), reactionRelevance + 0.02f, false,
+                                                    reactionEvent, "prereq", PacePass::MARK_PREREQUISITE))
                                 {
-                                    PushAgain(reactionNode, reactionRelevance + 0.01f, reactionEvent);
+                                    PushAgain(reactionNode, reactionRelevance + 0.01f, reactionEvent, reactionMarks);
                                     asksToBreak = false;
                                     continue;
                                 }
 
                                 incomingReaction.SetAction(reaction);
+                                incomingRow = row;
                                 incomingReaction.SetEvent(reactionEvent);
                                 incomingReaction.SetBreak(breakWhy, byPet);
                                 asksToBreak = false;
@@ -249,13 +267,18 @@ bool ReactionEngine::StartReaction()
         // action's duration to PlayerbotAI::SetActionDuration, which routes reactions back
         // to SetReactionDuration below.
         Action* const action = incomingReaction.GetAction();
-        reactionExecuted = ListenAndExecute(action, incomingReaction.GetEvent());
+        CastSourceScope const castSource(botAI, incomingReaction.GetEvent());
+        {
+            Pace::GoingOut const goingOut = pace.GoesOut(incomingRow);
+            reactionExecuted = ListenAndExecute(action, incomingReaction.GetEvent());
+        }
         if (reactionExecuted)
         {
             // a cast reaction answers for a combat table row (CF.81): traced as the combat engine traces its rows
             if (incomingReaction.IsCastReaction() && TestConstraints::CombatTraced(botAI->testConstraints))
                 CombatTrace::Executed(botAI, action, action->getRelevance());
             ongoingReaction = incomingReaction;
+            pace.Went(incomingRow);
         }
 
         incomingReaction.Reset();
@@ -311,11 +334,10 @@ bool ReactionEngine::Update(uint32 elapsed, bool minimal, bool canControlSelf, b
 
         if (!HasIncomingReaction() && !IsReacting())
         {
-            float const skillFactor = botAI->GetTactics().GetEffectiveSkillReactFactor();
-            uint32 const reset =
-                skillFactor == 1.0f
-                    ? sPlayerbotAIConfig.ReactDelay
-                    : std::max<uint32>(1u, static_cast<uint32>(sPlayerbotAIConfig.ReactDelay * skillFactor));
+            // A look, not the skill's delay (Reaction.h). Half as often where nothing is fought and no player leads
+            Player* const bot = botAI->GetBot();
+            bool const calm = !bot->IsInCombat() && !bot->InBattleground() && !botAI->HasGameClientMaster();
+            uint32 const reset = sPlayerbotAIConfig.ReactDelay * (calm ? 2 : 1);
             if (aiReactionUpdateDelay < reset)
                 aiReactionUpdateDelay = minimal ? reset * 10 : reset;
 
@@ -439,10 +461,12 @@ void ReactionEngine::BuildCastReactions()
             {
                 CastSpellAction* const answer =
                     dynamic_cast<CastSpellAction*>(aiObjectContext->GetAction(std::string(row.action)));
-                castAskers.push_back(
-                    {std::string(row.action),
-                     row.kind == spec::Kind::Defensive ? CastBreak::Asker::Defensive : CastBreak::Asker::Interrupt,
-                     answer ? aiObjectContext->GetValue<uint32>("spell id", answer->getSpell()) : nullptr});
+                // an answer that is no spell (Mana Shield taken off) breaks no cast
+                if (answer || row.kind != spec::Kind::Defensive)
+                    castAskers.push_back(
+                        {std::string(row.action),
+                         row.kind == spec::Kind::Defensive ? CastBreak::Asker::Defensive : CastBreak::Asker::Interrupt,
+                         answer ? aiObjectContext->GetValue<uint32>("spell id", answer->getSpell()) : nullptr});
             }
             if (row.kind != spec::Kind::Aoe)
                 continue;

@@ -23,18 +23,27 @@ struct MapRules
     uint8_t UnseenForce = 3;  // how many we expect where an assault runs and nobody of ours is left to count
     uint8_t HomeGuards = 3;   // at our own flag
     uint8_t LeadHomeGuards = 4;
+    // So many stay at our flag while our own carrier is on its way home and nobody is known to threaten it; the others
+    // go to meet the carrier. 0: all stay
+    uint8_t MeetGuards = 0;
     uint8_t Runners = 3;  // for a flag: the carrier, a healer, one who controls
     uint8_t Escorts = 2;
     uint8_t TakeSpare = 0;      // Task::Spare of their flag
     bool FittestTakes = false;  // Task::FittestTakes of their flag at its stand
     bool CarrierTools = true;   // Task::Tools
     bool CarrierTurns = false;  // Task::Turns
+    uint8_t CarrierWaits = 0;   // Task::WaitsFor
     uint8_t Muster = 0;         // so many wait for each other before they go for their flag (SideMuster.h); 0: nobody
     uint8_t MusterSeconds = 20;
+    uint8_t MusterKeeps = 0;  // who has fewer on the way with it turns back to the point (SideMuster.h). 0: never
     // So do those who go after the carrier of our flag, once it has crossed the middle. 1: always, 2: while both are
     // out
     uint8_t MusterHunt = 0;
     std::optional<Point> MusterAt;
+    bool MusterHome = false;  // MusterAt is on the own terrace, not in the field (Warsong)
+    // Who goes for a flag and is not in a fight yet turns back to the muster point before so many enemies more than
+    // ours (SideMuster.h). 0: never
+    uint8_t Shuns = 0;
     bool OneLane = false;       // who goes for their flag crosses the field on one way
     uint8_t Lane = ANY_LANE;    // that one
     bool QuietLane = false;     // our carrier takes the way with the fewest enemies the side knows of
@@ -49,9 +58,21 @@ struct MapRules
     uint8_t EscortsKeeping = 4;    // with a lead
     uint8_t PressMinutes = 8;      // both flags out for so long: at ten a carrier begins to take more damage
     uint8_t Groups = 2;            // at most so many at a time go for places
+    // Which places get help. 0: none, their guards are on their own; 1: all; 2: those that are changing hands; 3: those
+    // that still stand
+    uint8_t Reliefs = 1;
+    // So many enemies more than ours at a place that gets no help, and nobody is sent there to guard it. 0: guards stay
+    uint8_t Yields = 0;
+    bool GoesOn = false;           // whether a side that holds enough places and leads still takes more
     bool WaitForRest = false;      // a group for a place closes up before it goes in (SideGroups.h)
     uint8_t RideOn = 0;            // Task::RideOn of the tasks at a place
+    bool Presses = false;          // Task::Presses of the tasks at a place
     uint8_t PlacesForFlag = 0;     // held before a flag is worth the trip
+    // So many keep the stand of a flag that belongs to nobody, also while it is away: who stands there when it comes
+    // back takes it. 0: they go once it is there
+    uint8_t MiddleHands = 0;
+    uint8_t Company = 0;           // of those who go far so many set out together (SideCompany.h); 0: each alone
+    uint8_t Variant = 0;           // for a test match on a map with its own rules: another set of their numbers
     float KillSeconds = 22.0f;     // one player needs for one other
     float CastSeconds = 8.0f;      // of the capture
     float AssaultSeconds = 60.0f;  // until a place turns; 0 where heads are counted instead
@@ -69,6 +90,7 @@ constexpr float WORTH_WIN_BACK = 80.0f;
 constexpr float WORTH_DROPPED = 78.0f;
 constexpr float WORTH_RELIEVE = 70.0f;
 constexpr float WORTH_GUARD = 60.0f;
+constexpr float WORTH_MIDDLE = 58.0f;
 constexpr float WORTH_HOLD = 50.0f;
 constexpr float WORTH_RECOVER = 45.0f;
 constexpr float WORTH_TAKE = 40.0f;
@@ -123,10 +145,14 @@ public:
             AddPlace(place);
         for (Flag const& flag : _state.Flags)
             AddFlag(flag);
+        KeepMiddle();
         AddSpare();
         Fill();
         for (Task& task : _tasks)
+        {
             task.RideOn = task.Key.Place != NO_PLACE ? _rules.RideOn : 0;
+            task.Presses = task.Key.Place != NO_PLACE && _rules.Presses;
+        }
         return std::move(_tasks);
     }
 
@@ -263,7 +289,8 @@ private:
         if (place.Assault == Side::Them)
         {
             int const force = enemies || friends ? std::max(enemies, 1) : _rules.UnseenForce;
-            if (int const wanted = Relief(place.At, relief, force, turnsIn))
+            bool const helps = _rules.Reliefs == 1 || _rules.Reliefs == 2;
+            if (int const wanted = helps ? Relief(place.At, relief, force, turnsIn) : 0)
             {
                 Task& task =
                     Add(TaskKind::Relieve, place.At, wanted, force, WORTH_WIN_BACK * place.Worth, TaskEnd::Relieved);
@@ -275,7 +302,8 @@ private:
         }
 
         int const quiet = _held == 1 ? Quiet(_rules.OnlyPlaceGuards) : QuietGuards();
-        int const wanted = enemies ? Relief(place.At, relief, enemies, HoldsOut(enemies - friends)) : 0;
+        bool const helps = enemies && (_rules.Reliefs == 1 || _rules.Reliefs == 3);
+        int const wanted = helps ? Relief(place.At, relief, enemies, HoldsOut(enemies - friends)) : 0;
         if (wanted > quiet)
         {
             Task& task =
@@ -283,7 +311,7 @@ private:
             task.Key.Place = place.Id;
             return;
         }
-        if (!quiet)
+        if (!quiet || (_rules.Yields && enemies >= friends + _rules.Yields))
             return;
         // Quiet, held as it is, or let go: the guards stay, delay and call
         Task& task = Add(TaskKind::Guard, place.At, quiet, 1, WORTH_GUARD * place.Worth, TaskEnd::PlaceLost);
@@ -299,6 +327,7 @@ private:
             task.Lane = _rules.CarryLane;
         task.Sticks = _rules.EscortsStick && task.Key.Kind == TaskKind::Escort;
         task.Turns = _rules.CarrierTurns && task.Key.Kind == TaskKind::Carry;
+        task.WaitsFor = task.Key.Kind == TaskKind::Carry ? _rules.CarrierWaits : 0;
         task.Tools = _rules.CarrierTools && task.Key.Kind == TaskKind::Carry;
         task.FittestTakes = _rules.FittestTakes && task.Key.Kind == TaskKind::Take;
         task.Key.FlagOf = flag.Owner;
@@ -322,6 +351,37 @@ private:
         return std::max(runners, sent);
     }
 
+    // While our own carrier has the flag it needs its escorts, and the stand its next takers
+    void KeepMiddle()
+    {
+        if (!_rules.MiddleHands || _held < _rules.PlacesForFlag)
+            return;
+
+        for (Flag const& flag : _state.Flags)
+        {
+            if (flag.Owner != Side::Nobody || flag.State == FlagState::Dropped)
+                continue;
+
+            bool const theyHaveIt = flag.State == FlagState::Carried && flag.CarriedBy == Side::Them;
+            int const foes = _state.Enemies(theyHaveIt ? flag.At : _rules.Middle).Number;
+            int const hands = std::max<int>(_rules.MiddleHands, std::min(foes + 1, 2 * _rules.MiddleHands));
+            for (Task& task : _tasks)
+            {
+                if (task.Key.AboutFlag && task.Key.Kind == (theyHaveIt ? TaskKind::Recover : TaskKind::Take))
+                {
+                    task.Wanted = static_cast<uint8_t>(std::max<int>(task.Wanted, hands));
+                    task.Worth = WORTH_MIDDLE;
+                    return;
+                }
+            }
+
+            Task& task = Add(TaskKind::Take, _rules.Middle, hands, 1, WORTH_MIDDLE, TaskEnd::FlagTaken);
+            MarkFlag(task, flag);
+            task.Together = true;
+            return;
+        }
+    }
+
     void AddFlag(Flag const& flag)
     {
         bool const ours = flag.Owner == Side::Us;
@@ -342,11 +402,19 @@ private:
                     return;
                 }
                 int const enemies = _state.Enemies(flag.At).Number;
-                int const quiet = Quiet(_aim.Kind == AimKind::MustScore  ? 1
-                                        : _aim.Kind == AimKind::KeepLead ? _rules.LeadHomeGuards
-                                                                         : _rules.HomeGuards);
+                int guards = _aim.Kind == AimKind::MustScore  ? 1
+                             : _aim.Kind == AimKind::KeepLead ? _rules.LeadHomeGuards
+                                                              : _rules.HomeGuards;
+                bool const oursComes =
+                    std::any_of(_state.Flags.begin(), _state.Flags.end(), [](Flag const& other)
+                                { return other.State == FlagState::Carried && other.CarriedBy == Side::Us; });
+                if (_rules.MeetGuards && oursComes && !enemies)
+                    guards = std::min<int>(guards, _rules.MeetGuards);
+
+                int const quiet = Quiet(guards);
                 TaskKey const relief = {TaskKind::Relieve, NO_PLACE, Side::Us, true};
-                int const wanted = enemies ? Relief(flag.At, relief, enemies, _rules.AssaultSeconds) : 0;
+                int const wanted =
+                    enemies && _rules.Reliefs ? Relief(flag.At, relief, enemies, _rules.AssaultSeconds) : 0;
                 bool const relieve = wanted > quiet;
                 if (!relieve && !quiet)
                     return;
@@ -447,16 +515,22 @@ private:
         }
 
         bool const enough = _aim.Kind == AimKind::KeepLead && _aim.Places && _held >= _aim.Places;
-        if (!enough && (free >= _rules.GroupLeast || _small))
+        if ((!enough || _rules.GoesOn) && (free >= _rules.GroupLeast || _small))
             AddGroups(free);
         if (int const left = Free())
+        {
+            // Too few for a place of their own: they strengthen the middle
+            if (_rules.MiddleHands && (GiveRest(TaskKind::Recover, left) || GiveRest(TaskKind::Take, left, true)))
+                return;
+
             AddReserve(Centre(), left);
+        }
     }
 
-    bool GiveRest(TaskKind kind, int free)
+    bool GiveRest(TaskKind kind, int free, bool ofFlag = false)
     {
         for (Task& task : _tasks)
-            if (task.Key.Kind == kind)
+            if (task.Key.Kind == kind && (!ofFlag || task.Key.AboutFlag))
             {
                 task.Wanted = static_cast<uint8_t>(task.Wanted + free);
                 return true;
@@ -509,7 +583,8 @@ private:
         std::vector<Goal> goals;
         for (Place const& place : _state.Places)
         {
-            if (IsTasked(place.Id))
+            // One of ours without a task is let go: there is nothing to take before the enemy has
+            if (IsTasked(place.Id) || (place.Owner == Side::Us && place.Assault != Side::Them))
                 continue;
             TaskKey key;
             key.Kind = TaskKind::Take;

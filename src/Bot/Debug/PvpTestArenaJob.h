@@ -24,8 +24,8 @@
 
 class Battleground;
 
-// loadouts WLO3b: the battlegrounds the harness forces (map=ws|ab|ey, test only; never drawn by map=random). The match
-// goes by the arena's recipe, with the battleground's own template and queue and no arena type.
+// loadouts WLO3b: the battlegrounds the harness forces (map=ws|ab|ey|av|ic|sa, test only; never drawn by map=random).
+// The match goes by the arena's recipe, with the battleground's own template and queue and no arena type.
 struct ForcedGround
 {
     char const* Key;
@@ -33,8 +33,12 @@ struct ForcedGround
     size_t Roster;  // of a full side
 };
 
-constexpr std::array<ForcedGround, 3> ForcedGrounds = {
-    {{"ws", BATTLEGROUND_WS, 10}, {"ab", BATTLEGROUND_AB, 15}, {"ey", BATTLEGROUND_EY, 15}}};
+constexpr std::array<ForcedGround, 6> ForcedGrounds = {{{"ws", BATTLEGROUND_WS, 10},
+                                                        {"ab", BATTLEGROUND_AB, 15},
+                                                        {"ey", BATTLEGROUND_EY, 15},
+                                                        {"av", BATTLEGROUND_AV, 40},
+                                                        {"ic", BATTLEGROUND_IC, 40},
+                                                        {"sa", BATTLEGROUND_SA, 15}}};
 
 bool IsForcedGround(BattlegroundTypeId type);
 // nullptr: the key names no battleground of the harness
@@ -63,6 +67,7 @@ struct PvpTestArenaParams
     // battlegrounds VB11a: how each side of a battleground plays (SidePlan::Order), unset = by the side plan as it is
     std::optional<std::string> PlanA;
     std::optional<std::string> PlanB;
+    std::optional<uint8> OldStyle;  // the old play's strategy, both sides, in place of the match's draw
     // test bench VT15b: the state the match is put into when its gates open, unset = the start as it is
     std::optional<BgStart::State> Start;
     // G0e: trace=1: the match keeps its match trace, and the bots leave a natural trace (when that tracer is on and
@@ -124,6 +129,7 @@ private:
     bool FormGroup(PvpTestSide& side);
     bool StartArena(std::string& error);
     void CaptureRoster();
+    static std::array<uint32, PVP_TEAMS_COUNT> ScoreOf(Battleground const* bg);
     void CaptureScores(Battleground const* arena);
     void SetCounting(bool on);
     bool GatherTemplates(std::vector<std::string>& waiting);

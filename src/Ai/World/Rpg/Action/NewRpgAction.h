@@ -25,6 +25,7 @@
 #include "ObjectDefines.h"
 #include "ObjectGuid.h"
 #include "PlayerbotAI.h"
+#include "PvpCoverRules.h"
 #include "QuestDef.h"
 #include "TravelMgr.h"
 
@@ -220,6 +221,15 @@ protected:
     // The held target's engagement and the seek of the objective being worked, by its work (WT35a-g)
     bool EngageHeld(NewRpgInfo::DoQuest& data);
     bool SeekHeld(NewRpgInfo::DoQuest& data, uint32 only = 0);
+    bool SeekWork(NewRpgInfo::DoQuest& data, uint32 only);
+    // World PvP WP67b: a seek asks this last of a target it would take: true leaves it out, for a player the bot keeps
+    // away from covers it (`service`: a talk, open to a bot whose flag is down). SeekHeld looks for the players once
+    // per seek and seeks again with the covered ones when the bot goes past those players
+    bool LeavesCovered(WorldObject const* target, bool service = false);
+    // The bot does the status's work here, so nothing but covered targets counts against its patience
+    static bool AtWork(NewRpgInfo::DoQuest const& data);
+    // The held target is let go on the way to it: such a player came to it (WorldPvp::LetsGoCovered)
+    bool LetGoCovered(NewRpgInfo::DoQuest& data);
     // questing WQ19a: the executor on an order (QuestFieldExec.h): its tick, its look (one per kind over every open
     // need's entries) and the need it picks, which becomes the executor's quest and objective
     bool DoOrder(NewRpgInfo::DoQuest& data);
@@ -258,6 +268,10 @@ public:
 
 private:
     std::unordered_map<uint64, std::time_t> leftRows;
+    // World PvP WP67b, for one seek: the players near, whether it leaves out what they cover, and whether it did
+    WorldPvp::Cover cover;
+    bool leavesCovered = false;
+    bool coveredSeen = false;
     // Groups and guilds WS16d-2, WS18d: the last look of the sight trigger at a camp moment (getMSTime, 0: none)
     uint32 campLookMs = 0;
     // Groups and guilds WS19f (WS.74): the last sight look of a field order's scan (getMSTime, 0: none), its own stamp
@@ -369,6 +383,7 @@ private:
     bool UseHearth(HeldTrip& data);
     // The class teleport leg's cast (TravelLegs::TeleportRefusalWord: a refusal fails the leg)
     bool CastTeleport(HeldTrip& data);
+    void ClickObject(GameObject* object);  // as a player's client does: off the mount, standing, facing it
     // cause: a stuck leg's classified give-up cause, the record's word for it (BotTravel::NoteFailure)
     bool LegFailed(HeldTrip& data, TravelLegs::FailReason reason, char const* cause = nullptr);
     // After a fly leg failed in the air: the flight down or the fall (TravelLegs::StartDescent, StepDescent)

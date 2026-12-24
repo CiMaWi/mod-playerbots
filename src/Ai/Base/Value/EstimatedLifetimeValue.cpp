@@ -6,8 +6,11 @@
 
 #include "EstimatedLifetimeValue.h"
 
+#include <limits>
+
 #include "AiFactory.h"
 #include "ExpectedDamageRules.h"
+#include "LifeRules.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotFactory.h"
@@ -15,15 +18,18 @@
 #include "ReachRule.h"
 #include "SharedDefines.h"
 
-namespace
+float EstimatedLifeSeconds(PlayerbotAI* botAI, Unit* target, bool othersOnly)
 {
-constexpr float PLAYER_DAMAGE_SHARE = 0.25f;  // [E] of the estimate, in a fight with players
-}
-
-float EstimatedLifeSeconds(PlayerbotAI* botAI, Unit* target)
-{
-    float const dps = botAI->GetAiObjectContext()->GetValue<float>("estimated group dps")->Get();
-    return target->GetHealth() / (target->IsCharmedOwnedByPlayerOrPlayer() ? dps * PLAYER_DAMAGE_SHARE : dps);
+    AiObjectContext* const context = botAI->GetAiObjectContext();
+    EstimatedGroupDpsValue* const group =
+        dynamic_cast<EstimatedGroupDpsValue*>(context->GetValue<float>("estimated group dps"));
+    if (!group)
+        return std::numeric_limits<float>::infinity();
+    float const total = group->Get();
+    float const others = total - group->OwnDps();
+    return LifeRules::Seconds(static_cast<float>(target->GetHealth()), othersOnly ? others : total,
+                              target->IsCharmedOwnedByPlayerOrPlayer(), others > 0.0f,
+                              context->GetValue<uint8>("attacker count")->Get());
 }
 
 float EstimatedLifetimeValue::Calculate()
@@ -33,12 +39,7 @@ float EstimatedLifetimeValue::Calculate()
     {
         return 0.0f;
     }
-    float res = EstimatedLifeSeconds(botAI, target);
-    bool aoePenalty = AI_VALUE(uint8, "attacker count") >= 3;
-    if (aoePenalty)
-        res /= 0.75f;
-    // bot->Say(target->GetName() + " lifetime: " + std::to_string(res), LANG_UNIVERSAL);
-    return res;
+    return EstimatedLifeSeconds(botAI, target);
 }
 
 float EstimatedGroupDpsValue::Calculate()

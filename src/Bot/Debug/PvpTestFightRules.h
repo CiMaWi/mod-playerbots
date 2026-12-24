@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -96,6 +97,24 @@ inline Place MemberSpot(Place const& place, float gap, std::size_t side, std::si
         spot.O += 2.0f * Pi;
 
     return spot;
+}
+
+// How near a side's spot the bots' navmesh must be, across and to the ground's height: the core places a unit on a
+// polygon within a yard, and the mesh lies a little off the real ground
+constexpr float FloorAcross = 1.0f;
+constexpr float FloorHeight = 2.0f;
+
+// Why no bot can walk from a spot, or null when it can. served: the server holds the navmesh of the place; floor: the
+// mesh's height at the spot, unset without a polygon there; ground: what a bot put there stands on
+inline char const* SpotFault(bool served, std::optional<float> floor, float ground)
+{
+    if (!served)
+        return "the server has no navmesh there";
+    if (!floor)
+        return "the navmesh has no floor there";
+    if (std::fabs(ground - *floor) > FloorHeight)
+        return "what stands there is higher or lower than the floor";
+    return nullptr;
 }
 
 // A side asked for by faction: "alliance:<n>" or "horde:<n>"

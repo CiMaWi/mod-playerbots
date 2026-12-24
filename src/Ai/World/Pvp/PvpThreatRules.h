@@ -15,6 +15,8 @@
 #include <span>
 
 #include "FightEnthusiasm.h"
+#include "PvpCoverRules.h"
+#include "PvpFlagRules.h"
 
 // Who is a threat to a bot in the open world (WP66), without the game: an enemy player whose PvP flag is up and whom
 // the bot does not want to fight. Such a player gets a reach in the bot's picture, as an aggressive creature has one.
@@ -54,8 +56,10 @@ constexpr std::size_t THREATS_MAX = 32;
 // The look for threats (WP67a, LookForThreats): how far it reaches [E], its answer's length, and how often it searches
 // for a flagged enemy while the bot's picture is out of date
 constexpr float THREAT_LOOK_YARDS = 70.0f;
+constexpr float THREAT_KEEP_LOOK_YARDS = 90.0f;  // one looked at already is let go only this far out [E]
 constexpr std::size_t THREATS_NEAR_MAX = 8;
 constexpr uint32_t THREAT_SEARCH_MS = 1000;
+static_assert(THREATS_NEAR_MAX == COVER_THREATS_MAX, "every threat near the bot covers its work");
 
 constexpr float ThreatReachYards(Threat threat)
 {
@@ -105,7 +109,8 @@ struct ThreatFacts
     float heightYards = 0.0f;
 };
 
-// Whether that player is a threat by the rule, and why. `shift()`: the balance's term (BalanceJoinShift), asked last.
+// Whether that player is a threat by the rule, and why. `shift()`: the balance's term (BalanceJoinShift) less the
+// grudge's (GrudgePoints), asked last.
 // "Not above" and not "below": a bot whose line is the scale's top rests exactly there and never fights
 template <typename Shift>
 ThreatWhy WhyThreat(ThreatFacts const& facts, ThreatWish const& wish, Shift&& shift)
@@ -179,7 +184,16 @@ struct HeldThreat
     float yards = 0.0f;   // in the last picture that showed it
     ThreatWhy why = ThreatWhy::None;
     bool shown = false;  // by the picture that is read now
+    bool taken = false;  // in the look before (NearBy)
 };
+
+// Whether the look takes this threat at this distance. One it took stays a little longer: a way round planned where it
+// is just out of the look would lead back into it, to and fro
+inline bool NearBy(HeldThreat& threat, float yards)
+{
+    threat.taken = yards <= (threat.taken ? THREAT_KEEP_LOOK_YARDS : THREAT_LOOK_YARDS);
+    return threat.taken;
+}
 
 // The threats of one bot, from picture to picture
 struct ThreatMemo
@@ -187,6 +201,7 @@ struct ThreatMemo
     std::array<HeldThreat, THREATS_MAX> held{};
     uint8_t count = 0;
     uint32_t readMs = 0;  // the last picture's time
+    CoverMemo cover;      // the work they cover (WP67b)
 
     HeldThreat const* Find(uint64_t guid) const
     {
@@ -308,6 +323,145 @@ inline Threat ThreatFrom(ThreatMemo const& memo, uint64_t guid, bool ownFlag, ui
     if (!memo.count || nowMs - memo.readMs >= THREAT_HOLD_MS || !memo.Find(guid))
         return Threat::None;
     return ownFlag ? Threat::Attackable : Threat::Near;
+}
+
+// --- Giving the place up (WP68; PvpPlace.cpp is the glue) ---
+
+enum class PlaceWhy : uint8_t
+{
+    None,
+    Left,     // it left a fight by its enthusiasm, and the fight is over
+    Driven,   // its flag is up and a threat has been in its picture
+    Covered,  // threats have covered what it came for
+    Rose      // it has risen from the dead with a threat near (WP61)
+};
+
+constexpr std::array<char const*, 5> PLACE_WHY_WORDS = {"none", "left", "driven", "covered", "rose"};
+constexpr char const* Word(PlaceWhy why) { return PLACE_WHY_WORDS[static_cast<std::size_t>(why)]; }
+
+constexpr uint32_t PLACE_DRIVEN_MS = 60 * 1000;  // [E]
+// Below a bot's patience (SteeringRules::THREAT_PATIENCE_MS): judged before it would go past the threat [E]
+constexpr uint32_t PLACE_COVERED_MS = 45 * 1000;
+constexpr uint32_t PLACE_SHORT = 12;             // both by this much shorter under the test constraint shortgiveup
+constexpr uint32_t PLACE_BOUND_MS = 600 * 1000;  // one place in this time [E]
+constexpr uint32_t PLACE_LEFT_MS = 60 * 1000;    // a fight it left counts this long after the fight's end
+constexpr uint32_t PLACE_LOOK_MS = 500;          // the trigger looks this often ...
+constexpr uint32_t PLACE_QUIET_LOOK_MS = 2000;   // ... this often while no threat is known [E] ...
+constexpr uint32_t PLACE_STAY_MS = 60 * 1000;    // ... and this long not after an answer that it stays
+
+struct PlaceMemo
+{
+    // Where the fight was that the bot left
+    bool fightKnown = false;
+    uint32_t fightMap = 0;
+    CoverPoint fight;
+    uint32_t leftMs = 0;    // that fight's end; 0: none that counts
+    uint32_t lookMs = 0;    // the trigger's last look; 0: none
+    uint32_t stayMs = 0;    // the last answer that it stays; 0: none
+    uint32_t gaveUpMs = 0;  // the last place given up; 0: none
+    ClearWatch clear;       // of the leaving
+};
+
+struct PlaceFacts
+{
+    bool flagged = false;
+    bool left = false;       // PlaceMemo::leftMs, within PLACE_LEFT_MS
+    uint32_t threatMs = 0;   // the longest stay of a threat in the picture
+    uint32_t coveredMs = 0;  // how long what it came for has been covered
+    bool passes = false;     // it waited long enough and goes past the threats now: the clocks of its work run on
+    bool shortened = false;
+};
+
+constexpr PlaceWhy WhyGivesUp(PlaceFacts const& facts)
+{
+    uint32_t const by = facts.shortened ? PLACE_SHORT : 1;
+    if (facts.left)
+        return PlaceWhy::Left;
+    if (facts.flagged && facts.threatMs >= PLACE_DRIVEN_MS / by)
+        return PlaceWhy::Driven;
+    return !facts.passes && facts.coveredMs >= PLACE_COVERED_MS / by ? PlaceWhy::Covered : PlaceWhy::None;
+}
+
+// A bot nobody may attack goes on where it is when it has nothing to do elsewhere
+constexpr bool StaysHere(bool flagged, bool elsewhere) { return !flagged && !elsewhere; }
+
+// Whether a place may be given up now: the bound, and the time after an answer that the bot stays
+constexpr bool MayGiveUp(PlaceMemo const& memo, uint32_t nowMs)
+{
+    return (!memo.gaveUpMs || nowMs - memo.gaveUpMs >= PLACE_BOUND_MS) &&
+           (!memo.stayMs || nowMs - memo.stayMs >= PLACE_STAY_MS);
+}
+
+constexpr bool LeftFight(PlaceMemo const& memo, uint32_t nowMs)
+{
+    return memo.leftMs && nowMs - memo.leftMs < PLACE_LEFT_MS;
+}
+
+// Whether the trigger looks at all: a fight was left, a threat is known, or the bot's flag is up. Somebody may come for
+// a flagged bot that stands and does nothing which looks round for it (a walk, a rest and a pick do)
+constexpr bool WatchesPlace(bool left, bool known, bool flagged) { return left || known || flagged; }
+
+inline bool PlaceLookDue(PlaceMemo& memo, uint32_t nowMs, bool quiet = false)
+{
+    if (memo.lookMs && nowMs - memo.lookMs < (quiet ? PLACE_QUIET_LOOK_MS : PLACE_LOOK_MS))
+        return false;
+    memo.lookMs = CoverStamp(nowMs);
+    return true;
+}
+
+// The longest unbroken stay of a threat in the picture; 0: none is in it, or the picture is too old to say
+inline uint32_t LongestStayMs(ThreatMemo const& memo, uint32_t nowMs)
+{
+    uint32_t longest = 0;
+    if (nowMs - memo.readMs < THREAT_HOLD_MS)
+        for (std::size_t i = 0; i < memo.count; ++i)
+            longest = std::max(longest, nowMs - memo.held[i].sinceMs);
+    return longest;
+}
+
+inline bool ThreatInPicture(ThreatMemo const& memo, uint32_t nowMs)
+{
+    return memo.count && nowMs - memo.readMs < THREAT_HOLD_MS;
+}
+
+// What a place far enough off is worth to a bot that leaves because of these threats; the higher, the better
+enum class Retreat : uint8_t
+{
+    None,  // in a threat's reach
+    Past,  // the straight way there leads into one, or deeper into it
+    Near,  // a threat that stays where it is still sees the bot there
+    Far
+};
+
+constexpr float RETREAT_SLACK_YARDS = 1.0f;
+
+// How near the straight way from a to b comes to a point
+inline float WayYards(CoverPoint const& a, CoverPoint const& b, CoverPoint const& point)
+{
+    float const dx = b.x - a.x;
+    float const dy = b.y - a.y;
+    float const length = dx * dx + dy * dy;
+    float const along =
+        length > 0.0f ? std::clamp(((point.x - a.x) * dx + (point.y - a.y) * dy) / length, 0.0f, 1.0f) : 0.0f;
+    return std::hypot(a.x + along * dx - point.x, a.y + along * dy - point.y);
+}
+
+inline Retreat JudgeRetreat(Cover const& threats, CoverPoint const& bot, CoverPoint const& place, float sightYards)
+{
+    Retreat worst = Retreat::Far;
+    for (std::size_t i = 0; i < threats.count; ++i)
+    {
+        CoverPoint const& threat = threats.each[i];
+        float const there = std::hypot(place.x - threat.x, place.y - threat.y);
+        float const now = std::hypot(bot.x - threat.x, bot.y - threat.y);
+        if (there < threats.reachYards)
+            return Retreat::None;
+        if (WayYards(bot, place, threat) < std::min(now, threats.reachYards) - RETREAT_SLACK_YARDS)
+            worst = std::min(worst, Retreat::Past);
+        else if (there < sightYards)
+            worst = std::min(worst, Retreat::Near);
+    }
+    return worst;
 }
 
 // --- The row PvpThreat (event-words.md) ---

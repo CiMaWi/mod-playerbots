@@ -314,8 +314,19 @@ void JudgeTripWay(PlayerbotAI* botAI);
 bool LeaveDue(PlayerbotAI* botAI);
 // The leaving's walk is under way: its trip's goal word is `leave` (RpgStatus::TripGoal) and AW37b's refusal spares it
 bool LeaveWalks(PlayerbotAI* botAI);
-// The leaving's place, once per leaving: the nearest node of the travel graph (planar, within LEAVE_SEARCH_YARDS) that
-// is LEAVE_AWAY_YARDS or more from the rise, is no transport stop and whose ground is not deadly for the bot healthy
+// World PvP WP68: a leaving is under way, or the judgement of a rise is still to come (also one a test holds)
+bool Leaves(PlayerbotAI const* botAI);
+// ... and it walks away from a player: it rests to full only after that (the trigger `rest to full`)
+bool WalksFromPlayer(PlayerbotAI* botAI);
+// Begins the leaving of a bot that gave a place up because of a player (WorldPvp::GiveUpPlace, which ended its
+// status). `fromRise` (WP61): it has just risen, and its recovery waits until the leaving is over (EndLeaving)
+void BeginPlayerLeaving(PlayerbotAI* botAI, std::uint32_t mapId, float x, float y, bool fromRise);
+// The leaving is over: one from a rise hands the bot to its recovery, if that still runs
+void EndLeaving(PlayerbotAI* botAI);
+// The leaving's place, once per walk: the nearest node of the travel graph (planar, within LEAVE_SEARCH_YARDS) that is
+// LEAVE_AWAY_YARDS or more from the rise, is no transport stop and whose ground is not deadly for the bot healthy.
+// Because of a player: from the place given up, and of those the best by WorldPvp::JudgeRetreat; a later walk goes as
+// far again
 void FindLeavePlace(PlayerbotAI* botAI);
 // Its action, on the bot's first tick alive in the non-combat engine (the core casts the sickness after the rise
 // hook): AwarenessRules::LeaveAtRise of the ground where the bot stands (judged for it healthy or sick), the row and

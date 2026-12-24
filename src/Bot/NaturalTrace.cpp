@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "Battleground.h"
+#include "BotSkill.h"
 #include "Chat.h"
 #include "Config.h"
 #include "Log.h"
@@ -111,7 +112,9 @@ char const* KindName(RowKind kind)
 //   cancel: Spell, Flag = by the caster; interrupt: Spell; mv: Extra = opcode, MoveFlags, X Y Z O
 //   truncated: no fields; end: Extra = rows kept, Extra2 = rows dropped
 //   press: Spell, Extra = gc, the global cooldown left right after prepare in ms (0 = off it), Extra2 = bz, how long
-//          the own cast or channel keeps the caster busy in ms
+//          the own cast or channel keeps the caster busy in ms; a bot's button the moment newly asked for (Pace.h):
+//          Hold = hd, the drawn hold in ms (0: not held), and only when it was held Waited = wl, the ms from wanted
+//          to pressed
 struct Row
 {
     uint32 Ms = 0;
@@ -127,6 +130,8 @@ struct Row
     uint32 Spell = 0;
     int32 Extra = 0;
     int32 Extra2 = 0;
+    int32 Hold = -1;    // -1: none
+    int32 Waited = -1;  // -1: none
     uint64 Guid = 0;
     uint64 Target = 0;
     uint64 Victim = 0;
@@ -572,6 +577,11 @@ std::string RowJson(Row const& row, std::string const& matchJson)
             break;
         case RowKind::Press:
             json += Acore::StringFormat(",\"s\":{},\"gc\":{},\"bz\":{}", row.Spell, row.Extra, row.Extra2);
+            if (row.Hold >= 0)
+                json += Acore::StringFormat(",\"hd\":{}", row.Hold);
+
+            if (row.Waited >= 0)
+                json += Acore::StringFormat(",\"wl\":{}", row.Waited);
             break;
     }
 
@@ -665,7 +675,11 @@ std::vector<FieldDef> const& KindFields(RowKind kind)
          {"o", FieldI16, 1000}},
         {},
         {{"rows", FieldU32, 1}, {"dropped", FieldU32, 1}},
-        {{"s", FieldU32, 1}, {"gc", FieldU32, 1}, {"bz", FieldU32, 1}},
+        {{"s", FieldU32, 1},
+         {"gc", FieldU32, 1},
+         {"bz", FieldU32, 1},
+         {"hd", FieldI32OrNull, 1},
+         {"wl", FieldI32OrNull, 1}},
     }};
     return table[static_cast<size_t>(kind)];
 }
@@ -833,6 +847,8 @@ void PutRow(std::string& out, Row const& row)
             PutU32(out, row.Spell);
             PutU32(out, static_cast<uint32>(std::max<int32>(row.Extra, 0)));
             PutU32(out, static_cast<uint32>(std::max<int32>(row.Extra2, 0)));
+            PutOrNull(out, row.Hold);
+            PutOrNull(out, row.Waited);
             break;
     }
 }
@@ -1151,6 +1167,13 @@ void NaturalTrace::OnSpellPrepare(Spell* spell, Unit* caster, SpellInfo const* s
             press.Extra2 = spell->getState() == SPELL_STATE_CASTING
                                ? spell->GetCastTimeRemaining()
                                : spell->GetCastTime() + std::max(spellInfo->GetDuration(), 0);
+        }
+
+        if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(caster->ToPlayer()))
+        {
+            Pace::Pressed const how = Pace::Underway(botAI->GetBotSkill().GetPace(), getMSTime());
+            press.Hold = how.New ? static_cast<int32>(how.HoldMs) : -1;
+            press.Waited = how.HoldMs ? static_cast<int32>(how.WaitedMs) : -1;
         }
 
         PushEvent(guid, press);
@@ -1646,7 +1669,7 @@ bool NaturalTrace::HandleSelftestCommand(ChatHandler* handler, char const* /*arg
     // G0i, the binary format: the spec's fixture (natural-format.md, the hub's FIXTURE_ROWS) byte for byte
     {
         std::string const hex =
-            "4e54524301000100ca010000d8ef5e7ca10100006400000016006c6162312d32"
+            "4e54524301000100d6010000d8ef5e7ca10100006400000016006c6162312d32"
             "303236313032373036353931392d323604006c61623107006f7267616e69630b"
             "000573746172740900060373726308010003076f7267616e6963076861726e65"
             "737302676d047369646507010003636c7301010003626f740601000269760301"
@@ -1659,15 +1682,16 @@ bool NaturalTrace::HandleSelftestCommand(ChatHandler* handler, char const* /*arg
             "730301000473656c660601000609696e74657272757074040001017303010007"
             "026d76160006026f70030100026d6603010001780564000179056400017a0564"
             "00016f04e80308097472756e63617465640000000903656e6408000204726f77"
-            "730301000764726f707065640301000a0570726573730c000301730301000267"
-            "6303010002627a030100013f080000e800000000000000000041010164000000"
-            "4602000000002e05000001000000002bf301009aa90200b20c00000000000000"
-            "000000bc022e05000000000000640000000000ffffffffffffffff0165000000"
-            "282feaff129a0900a1ebffffbdf30102000801014103411700001f000000395a"
-            "a700000155070000e91e0000032c0700005aa700001f00000055070000046c07"
-            "00004a7c00000000000005d00700005ab900000006d10700005ab9000007d207"
-            "0000b500000001000000960000001fffffff00000000721808d30700000ad407"
-            "00005aa70000dc0500005507000009ba1400003700000000000000";
+            "730301000764726f707065640301000a05707265737314000501730301000267"
+            "6303010002627a03010002686409010002776c090100013f080000f000000000"
+            "0000000000410101640000004602000000002e05000001000000002bf301009a"
+            "a90200b20c00000000000000000000bc022e05000000000000640000000000ff"
+            "ffffffffffffff0165000000282feaff129a0900a1ebffffbdf3010200080101"
+            "4103411700001f000000395aa700000155070000e91e0000032c0700005aa700"
+            "001f00000055070000046c0700004a7c00000000000005d00700005ab9000000"
+            "06d10700005ab9000007d2070000b500000001000000960000001fffffff0000"
+            "0000721808d30700000ad40700005aa70000dc05000055070000ffffffffffff"
+            "ffff09ba1400003700000000000000";
         std::string expected;
         for (size_t index = 0; index + 1 < hex.size(); index += 2)
             expected.push_back(static_cast<char>(std::stoi(hex.substr(index, 2), nullptr, 16)));
@@ -1757,12 +1781,12 @@ bool NaturalTrace::HandleSelftestCommand(ChatHandler* handler, char const* /*arg
         while (differ < bytes.size() && differ < expected.size() && bytes[differ] == expected[differ])
             ++differ;
 
-        check(expected.size() == 699 && bytes == expected,
-              Acore::StringFormat("the binary encoder writes the spec's 699-byte fixture ({} bytes, first difference "
+        check(expected.size() == 719 && bytes == expected,
+              Acore::StringFormat("the binary encoder writes the spec's 719-byte fixture ({} bytes, first difference "
                                   "at {})",
                                   bytes.size(), differ));
-        check(header.size() == 458 && TraceFormatVersion == 1 && header[4] == 1 && header[5] == 0 && header[6] == 1 &&
-                  header[7] == 0 && header[8] == static_cast<char>(0xCA) && header[9] == 1,
+        check(header.size() == 470 && TraceFormatVersion == 1 && header[4] == 1 && header[5] == 0 && header[6] == 1 &&
+                  header[7] == 0 && header[8] == static_cast<char>(0xD6) && header[9] == 1,
               "the header says version 1 (never another), little endian, its own size");
 
         // One file per match: the units of a binary match share the first start's place; a GM trace has its own
@@ -1799,11 +1823,11 @@ bool NaturalTrace::HandleSelftestCommand(ChatHandler* handler, char const* /*arg
               "a binary match's units share its first place (day, header) until its last unit ends; a GM trace has "
               "its own");
         std::string const block = BlockBytes(binaryOut.front().Rows);
-        check(block.size() == BlockHeadBytes + 13 + 13 && block[0] == 1 &&
+        check(block.size() == BlockHeadBytes + 14 + 13 && block[0] == 1 &&
                   static_cast<size_t>(static_cast<uint8>(block[BlockLengthAt])) == block.size() - BlockHeadBytes &&
                   SafeName("a/b c:d") == "a_b_c_d" && SafeName(std::string(200, 'x')).size() == SafeNameLength &&
                   SafeName("") == "_",
-              "a block is type, unit, payload length and rows (start and end: 13 + 13 bytes); file names are safe");
+              "a block is type, unit, payload length and rows (start and end: 14 + 13 bytes); file names are safe");
     }
 
     handler->PSendSysMessage("NATURAL selftest: {} checks, {} failed", checks, failures);

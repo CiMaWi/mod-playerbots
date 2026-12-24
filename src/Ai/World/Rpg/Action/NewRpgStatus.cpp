@@ -4,6 +4,7 @@
  * or (at your option) any later version.
  */
 
+#include <algorithm>
 #include <optional>
 #include <variant>
 #include <vector>
@@ -41,6 +42,7 @@
 #include "Playerbots.h"
 #include "Position.h"
 #include "PursuitRules.h"
+#include "PvpCover.h"
 #include "QuestDef.h"
 #include "QuestFailRecord.h"
 #include "Random.h"
@@ -816,6 +818,20 @@ GuidVector NewRpgBaseAction::OfferedNpcTargets()
 {
     GuidVector targets = AI_VALUE(GuidVector, "possible new rpg targets");
     KeepPresentOffered(bot, botAI->GetTravel().Failures(), targets);
+    // World PvP WP67b: a call on somebody is no errand; those beside a player the bot keeps away from are left out
+    WorldPvp::Cover const cover = targets.empty() ? WorldPvp::Cover() : WorldPvp::LookForCover(botAI);
+    if (!cover.count)
+        return targets;
+    auto const covered = std::stable_partition(targets.begin(), targets.end(),
+                                               [&](ObjectGuid const& guid)
+                                               {
+                                                   WorldObject const* const object =
+                                                       ObjectAccessor::GetWorldObject(*bot, guid);
+                                                   return !object || !WorldPvp::Covers(cover, bot, object);
+                                               });
+    if (WorldPvp::PickUnderCover(botAI, WorldPvp::CoverWork::Place, covered != targets.begin(),
+                                 covered != targets.end(), false) != WorldPvp::CoverAct::All)
+        targets.erase(covered, targets.end());
     return targets;
 }
 

@@ -13,9 +13,21 @@
 #include "ServerFacade.h"
 #include "SharedDefines.h"
 #include "SpellMgr.h"
+#include "SurvivalPick.h"
 #include "Timer.h"
 #include "UseItemAction.h"
 #include <cmath>
+
+bool CastManaShieldAction::isUseful()
+{
+    return !Survival::KeepsManaForIceBlock(bot) && CastBuffSpellAction::isUseful();
+}
+
+bool DropManaShieldAction::Execute(Event /*event*/)
+{
+    botAI->RemoveAura("mana shield");
+    return true;
+}
 
 std::vector<NextAction> CastMoltenArmorAction::getAlternatives()
 {
@@ -181,7 +193,10 @@ bool CastBlinkBackAction::Execute(Event event)
     // G2a: where the bot turns naturally it turns its back on the target first and blinks once the flick is over (the
     // check counts as acted), else the instant write as before
     if (!NaturalTurnForCast(botAI, target, static_cast<float>(M_PI)))
+    {
+        botAI->LookAgainIn(sPlayerbotAIConfig.NaturalFacing.CastRetryMs);
         return true;
+    }
 
     return CastSpellAction::Execute(event);
 }

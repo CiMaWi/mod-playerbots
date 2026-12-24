@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_PVPTRIGGERS_H
 #define PLAYERBOTS_PVPTRIGGERS_H
 
+#include "CarrierTurnValue.h"
 #include "ObjectGuid.h"
 #include "Trigger.h"
 
@@ -46,6 +47,9 @@ public:
     static bool IsCapturingFlag(Player* bot);
     // Has the enemy's flag in Warsong, wherever it stands
     static bool Carries(Player* bot);
+    // Has it and stays for now, to fight or for its people (CarrierTurnValue)
+    static bool Stays(PlayerbotAI* botAI);
+    static CarrierStay Stay(PlayerbotAI* botAI);
     // Has it and is to go on, fight or not
     static bool IsUnderWay(PlayerbotAI* botAI);
 };
@@ -144,6 +148,15 @@ public:
     bool IsActive() override;
 };
 
+// A match outside the battlegrounds: Wintergrasp's war
+class WarActiveTrigger : public Trigger
+{
+public:
+    WarActiveTrigger(PlayerbotAI* botAI) : Trigger(botAI, "war active", 1) {}
+
+    bool IsActive() override;
+};
+
 class BgInviteActiveTrigger : public Trigger
 {
 public:
@@ -188,6 +201,22 @@ class InVehicleTrigger : public Trigger
 public:
     InVehicleTrigger(PlayerbotAI* botAI) : Trigger(botAI, "in vehicle") {}
 
+    bool IsActive() override;
+};
+
+// PvP class matchups VM11, for who opens from stealth: the opening stun still holds the enemy player
+class OpeningStunTrigger : public Trigger
+{
+public:
+    OpeningStunTrigger(PlayerbotAI* botAI) : Trigger(botAI, "opening stun") {}
+    bool IsActive() override;
+};
+
+// An arena's gates open in a moment and the bot is not stealthed yet
+class GatesOpenSoonTrigger : public Trigger
+{
+public:
+    GatesOpenSoonTrigger(PlayerbotAI* botAI, std::string const& name = "gates open soon") : Trigger(botAI, name) {}
     bool IsActive() override;
 };
 

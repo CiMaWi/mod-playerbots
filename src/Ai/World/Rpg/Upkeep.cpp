@@ -6,8 +6,10 @@
 
 #include "Upkeep.h"
 
+#include "AmmoFit.h"
 #include "BotKind.h"
 #include "EventLog.h"
+#include "Item.h"
 #include "NewRpgInfo.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -37,5 +39,9 @@ bool Upkeep::LeavesLoot(PlayerbotAI* botAI)
 uint32 Upkeep::EquippedAmmoId(Player const* bot)
 {
     uint32 const ammo = bot->GetUInt32Value(PLAYER_AMMO_ID);
-    return ammo && bot->HasItemCount(ammo, 1) ? ammo : 0;
+    if (!ammo || !bot->HasItemCount(ammo, 1))
+        return 0;
+
+    Item const* const weapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED);
+    return !weapon || AmmoFit::Selected(bot, weapon->GetTemplate()) ? ammo : 0;
 }
