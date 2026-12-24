@@ -93,7 +93,7 @@ struct Offer
 {
     std::uint32_t id{0};
     std::int32_t level{0};     // the quest's level; 0 or below: the bot's
-    bool repeats{false};       // daily, weekly or repeatable (REPEATS)
+    bool repeats{false};       // daily, weekly or repeatable (REPEATS), not a partner's (QuestRecord::partnerOf)
     bool holidayEnded{false};  // a holiday's quest whose holiday is not running
     bool gameAllows{false};    // the game's answer: the core's CanTakeQuest on the bot's thread (WQ41)
     bool listed{false};        // listed in playerbots_quest_impossible (QuestIndex's Listed)
@@ -107,7 +107,7 @@ inline Offer OfferOf(QuestRecord const& quest, bool gameAllows, bool holidayEnde
 {
     return {.id = quest.id,
             .level = quest.level,
-            .repeats = (quest.flags & REPEATS) != 0,
+            .repeats = (quest.flags & REPEATS) && !quest.partnerOf,
             .holidayEnded = holidayEnded,
             .gameAllows = gameAllows,
             .listed = ListedFor(quest, supplied),

@@ -16,6 +16,7 @@
 
 class Creature;
 class Player;
+class Unit;
 struct NewRpgInfo;
 
 // The sought-target attack of questing's executor (WT35a), shared with the gather status's creature stops
@@ -26,6 +27,10 @@ namespace SoughtTarget
 // A creature open to the bot's attack: alive in the world, not tapped by another (its kill would bring nothing) and
 // not friendly
 bool Open(Player* bot, Creature* creature);
+
+// Whether what a quest's act or use turned on the bot is a foe: hostile, or one that no player could attack until a
+// script opened it
+bool Turned(Player* bot, Unit const* unit);
 
 // The nearest creature of the entries within range of the bot that `valid` accepts; candidates: how many of the
 // entries the search found. Null: none

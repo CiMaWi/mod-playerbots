@@ -78,8 +78,12 @@ public:
 
     void Move() { Add(EventKind::Move, 0, 0, std::exchange(_leftOut, {})); }
 
-    // A member's first write: a stop that ended before it came is not its row
-    void Came(std::uint64_t member) { Skip(EventKind::StopOver, {member}); }
+    // A member's first write: what happened before it came is not its row
+    void Came(std::uint64_t member)
+    {
+        for (EventKind const kind : {EventKind::StopOver, EventKind::Wait, EventKind::Move})
+            Skip(kind, {member});
+    }
 
     // A member gone: one that joins again starts clean
     void Gone(std::uint64_t member)

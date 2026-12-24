@@ -191,6 +191,8 @@ bool ConfirmQuestAction::Execute(Event event)
     p.rpos(0);
     uint32 quest;
     p >> quest;
+    // The answer ends the offer, as the core's does: a bot that keeps its sharer is busy for every later share
+    bot->SetDivider(ObjectGuid::Empty);
     Quest const* qInfo = sObjectMgr->GetQuestTemplate(quest);
 
     if (!qInfo)

@@ -25,6 +25,7 @@
 #include "ObjectiveQuests.h"
 #include "PlannerBotState.h"
 #include "PlannerIndexViews.h"
+#include "PlannerQuestTrade.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -181,15 +182,17 @@ Planner::QuestLog::Offer OfferOf(Player* bot, Quest const* quest, Planner::Quest
         std::uint32_t const id = record->id;
         supplied = Planner::SuppliedOf(bot, *index, {&id, 1}, goals ? goals->path.get() : nullptr);
     }
-    return {.id = quest->GetQuestId(),
-            .level = quest->GetQuestLevel(),
-            .repeats = quest->IsDaily() || quest->IsWeekly() || quest->IsRepeatable(),
-            .holidayEnded = HolidayEnded(quest),
-            // questing-4 QU5: and the index's race mask, which keeps a class quest version for its home's races
-            .gameAllows = bot->CanTakeQuest(quest, false) && (!record || record->AllowsRaces(bot->getRaceMask())),
-            .listed = record && Planner::ListedFor(*record, supplied),
-            .greenWork = greenWork,
-            .specialises = record && record->Has(Planner::QuestFlag::SPECIALISATION)};
+    return {
+        .id = quest->GetQuestId(),
+        .level = quest->GetQuestLevel(),
+        .repeats = (quest->IsDaily() || quest->IsWeekly() || quest->IsRepeatable()) && !(record && record->partnerOf),
+        .holidayEnded = HolidayEnded(quest),
+        // questing-4 QU5: and the index's race mask, which keeps a class quest version for its home's races
+        .gameAllows = bot->CanTakeQuest(quest, false) && (!record || (record->AllowsRaces(bot->getRaceMask()) &&
+                                                                      Planner::ItemsInReach(bot, *record, *quest))),
+        .listed = record && Planner::ListedFor(*record, supplied),
+        .greenWork = greenWork,
+        .specialises = record && record->Has(Planner::QuestFlag::SPECIALISATION)};
 }
 }  // namespace
 

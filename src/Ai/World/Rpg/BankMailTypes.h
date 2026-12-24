@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <string>
 #include <vector>
 
 // The bank and mail plain types a bot's state holds (BankMailState.h): a mail visit's steps and verdicts
@@ -80,7 +81,8 @@ enum class StepKind : uint8_t
     MarkRead,
     TakeMoney,
     TakeItem,
-    Delete
+    Delete,
+    Return  // the mailbox's own return to the sender, unopened (guilds WGU4c)
 };
 
 struct Step
@@ -88,6 +90,7 @@ struct Step
     StepKind kind = StepKind::MarkRead;
     uint32_t mailId = 0;
     uint32_t itemGuid = 0;  // TakeItem only
+    uint32_t order = 0;     // Return only: the open guild order whose materials go back; 0: it is over
 };
 
 // The mail decision row's choice and reason (world log kind `mail`)
@@ -95,7 +98,8 @@ enum class MailChoice : uint8_t
 {
     Take,   // opened, nothing stays: the mail is deleted
     Leave,  // opened, something stays in it
-    Skip    // not opened
+    Skip,   // not opened
+    Return  // not opened, back to its sender
 };
 
 enum class MailReason : uint8_t
@@ -107,7 +111,10 @@ enum class MailReason : uint8_t
     NotDelivered,
     Later,   // beyond the mails one visit opens
     Unique,  // the core's test says the bot cannot take the item (a second copy of a unique item, a limit)
-    Deleted
+    Deleted,
+    // Guilds WGU4c, a mail of materials for a guild order
+    OrderPending,  // the order does not know yet that they were sent
+    OrderOver      // the order is over, or its crafter owes them back
 };
 
 struct MailVerdict
@@ -119,6 +126,44 @@ struct MailVerdict
     uint32_t itemsTaken = 0;
     uint32_t itemsLeft = 0;
     uint32_t worthLeft = 0;  // copper left in the mail that the bot has now seen
+};
+
+// The items one mail holds (MAX_MAIL_ITEMS)
+constexpr uint32_t SEND_ITEMS_MAX = 12;
+
+// One mail to send on a mailbox visit (guilds WGU4a). Whole stacks: the client's packet names items, not units
+struct MailSendOrder
+{
+    uint32_t receiver = 0;  // the character's low guid; 0: no character has the name
+    std::string receiverName;
+    std::vector<uint32_t> items;  // the bag items' low guids, at most SEND_ITEMS_MAX
+    uint32_t money = 0;           // copper, the postage not included
+    std::string subject;          // empty: the bot's default text
+    uint32_t order = 0;           // guilds WGU4c: the guild order it is for; then only that order's units may go
+};
+
+// How a send order ended, the reason of its decision row (world log kind `mail`, choice `send`)
+enum class SendWord : uint8_t
+{
+    None,  // no order, or not decided yet
+    Sent,
+    UnknownReceiver,
+    TooMany,     // more than SEND_ITEMS_MAX items
+    Gone,        // an item is not in the bags
+    Bound,       // an item that may not be mailed: soulbound, conjured, with a duration, a bag that is not empty
+    Marked,      // more units than may go: the guild bank's, a guild order's, or beyond the order the mail is for
+    NoGold,      // the purse does not hold the money and the postage
+    Core,        // queued, and the core sent nothing
+    Unanswered,  // queued, and the visit ended before the core's answer: the mail may still go
+    Cut          // the visit ended before the send
+};
+
+// The last send order's end, for the caller that gave it: None until the visit is through with it
+struct MailSendResult
+{
+    uint32_t receiver = 0;
+    SendWord word = SendWord::None;
+    uint32_t paid = 0;  // copper that left the purse, the postage included
 };
 
 // The bank decision row's choice and reason (world log kind `bank`)
@@ -255,8 +300,9 @@ enum class VisitKind : uint8_t
 {
     Mail,
     Bank,
-    Craft,   // the professions plan's craft visit (WR7 drives it)
-    Auction  // the auction plan's visit to an auctioneer (WA3b drives it)
+    Craft,     // the professions plan's craft visit (WR7 drives it)
+    Auction,   // the auction plan's visit to an auctioneer (WA3b drives it)
+    GuildBank  // a guild vault (guilds WGU2b, GuildBankVisit.h)
 };
 
 // How a visit ended: the row's source word (VisitEndWord) and the counter it moves
@@ -271,6 +317,7 @@ enum class VisitEnd : uint8_t
     NoStation,    // no station the craft needs where the index put it
     BagsFull,     // no bag space for what the craft makes
     Cooling,      // the recipe's wait runs (WPC42)
+    NoTab,        // the guild bank visit's own: the guild has no bank tab the bot may look into
     Combat,       // the deadline passed in combat (the stepping engine runs out of combat only)
     Teleport,     // a teleport, far or near (PlayerbotAI::HandleTeleportAck)
     Reset,        // PlayerbotAI::Reset(true)

@@ -133,6 +133,13 @@ struct KeepItemIn
     uint32_t materialCopperEach = 0;
     uint16_t materialSkill = 0;
     uint16_t materialDueSkill = 0;
+    // Guilds WGU2b: the units of this stack that came from the guild bank (GuildBankRules.h Mark; shared out as
+    // materialUsed, ClaimMarkedUnits): never auction stock
+    uint32_t marked = 0;
+    // Guilds WGU4c: the units of this stack held for a guild order, the bot's own use of the entry on top (OrderKeep;
+    // shared out as materialUsed). The stack is no stock and stays in the bags; one in the bank is due when the bags
+    // lack units for the bot's own order
+    uint32_t ordered = 0;
     // A recipe item: the profession it teaches (0: none), the skill it needs, and whether the bot knows its recipe
     uint16_t recipeSkill = 0;
     uint16_t recipeRank = 0;
@@ -279,13 +286,15 @@ inline KeepAnswer ProfessionMaterials(KeepItemIn const& item, KeepBotIn const& b
 // when the stack holds no more (auction house WA7b, PLAN 3.7; the visit lists those units, not the stack). The stacks
 // of an entry claim the path's units once between them (ClaimPathUnits), so after a listing the bags hold at least what
 // the path uses (WA3-4 review B1). A stack demand claims as use stock, carried or for later (AssignStock), holds none
-// either: demand keeps its units first (profession coverage WPC32)
+// either: demand keeps its units first (profession coverage WPC32). Units from the guild bank are none either; they are
+// first those the path uses, so the larger of the two claims stays
 inline uint32_t StockUnits(KeepItemIn const& item)
 {
     if (item.countUsed || item.stockCarried || item.stockLater)
         return 0;
     uint32_t const count = std::max<uint32_t>(item.count, 1);
-    return count > item.materialUsed ? count - item.materialUsed : 0;
+    uint32_t const kept = std::max({item.materialUsed, item.marked, item.ordered});
+    return count > kept ? count - kept : 0;
 }
 
 // Auction stock (auction house WA3a, PLAN 3.5, WA.17): an item the item usage sells at the auction house whose listing
@@ -339,9 +348,12 @@ inline bool Keeps(KeepAnswer const& answer, uint32_t sellNow)
     return answer.keeps && (answer.unsold || answer.laterWorth > sellNow);
 }
 
-// The best answer that passes the rule: the highest later worth, the first provider on a tie; else the default
+// The best answer that passes the rule: the highest later worth, the first provider on a tie; else the default. A stack
+// held for a guild order is due now, whatever the providers would do with it
 inline KeepAnswer DecideKeep(KeepItemIn const& item, KeepBotIn const& bot, std::span<KeepProvider const> providers)
 {
+    if (item.ordered)
+        return {true, item.useWorth, std::max(bot.level, uint8_t{1}), "guild_order", true};
     KeepAnswer best;
     for (KeepProvider provider : providers)
     {
@@ -819,33 +831,46 @@ inline std::vector<EntryStack> StacksOf(std::vector<BankItemIn>& bags, std::vect
 }
 
 // A skill path's units are kept once per entry (NR19). Every stack of a material comes in with the path's whole use in
-// materialUsed and leaves with its claim: in the order the stacks are carried in, min(count, use - claimed so far).
+// `units` and leaves with its claim: in the order the stacks are carried in, min(count, use - claimed so far).
 // tried: the stacks an auction visit already looked at claim first, in that order, so a partly listed stack keeps the
 // units it was left with although it now sorts behind a larger one
-inline void ClaimPathUnits(std::vector<BankItemIn>& bags, std::vector<BankItemIn>& bank,
-                           std::span<uint32_t const> tried = {})
+inline void ClaimUnits(uint32_t KeepItemIn::* units, std::vector<BankItemIn>& bags, std::vector<BankItemIn>& bank,
+                       std::span<uint32_t const> tried)
 {
     std::vector<uint32_t> entries;
     for (std::vector<BankItemIn>* side : {&bags, &bank})
         for (BankItemIn const& stack : *side)
-            if (stack.item.materialUsed && std::find(entries.begin(), entries.end(), stack.item.entry) == entries.end())
+            if (stack.item.*units && std::find(entries.begin(), entries.end(), stack.item.entry) == entries.end())
                 entries.push_back(stack.item.entry);
     auto const rank = [tried](EntryStack const& stack)
     { return std::find(tried.begin(), tried.end(), stack.item->item.itemGuid) - tried.begin(); };
     for (uint32_t const entry : entries)
     {
         std::vector<EntryStack> stacks =
-            StacksOf(bags, bank, [entry](KeepItemIn const& item) { return item.entry == entry && item.materialUsed; });
+            StacksOf(bags, bank, [entry, units](KeepItemIn const& item) { return item.entry == entry && item.*units; });
         std::stable_sort(stacks.begin(), stacks.end(),
                          [&rank](EntryStack const& a, EntryStack const& b) { return rank(a) < rank(b); });
-        uint32_t left = stacks.front().item->item.materialUsed;
+        uint32_t left = stacks.front().item->item.*units;
         for (EntryStack const& stack : stacks)
         {
             KeepItemIn& item = stack.item->item;
-            item.materialUsed = std::min(std::max<uint32_t>(item.count, 1), left);
-            left -= item.materialUsed;
+            item.*units = std::min(std::max<uint32_t>(item.count, 1), left);
+            left -= item.*units;
         }
     }
+}
+
+inline void ClaimPathUnits(std::vector<BankItemIn>& bags, std::vector<BankItemIn>& bank,
+                           std::span<uint32_t const> tried = {})
+{
+    ClaimUnits(&KeepItemIn::materialUsed, bags, bank, tried);
+}
+
+// The guild bank's units, once per entry as the path's
+inline void ClaimMarkedUnits(std::vector<BankItemIn>& bags, std::vector<BankItemIn>& bank,
+                             std::span<uint32_t const> tried = {})
+{
+    ClaimUnits(&KeepItemIn::marked, bags, bank, tried);
 }
 
 // Needs and errands NR12a: what the reader answers for an entry's sale stock. auctionable: the item usage sells it at

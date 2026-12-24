@@ -16,15 +16,19 @@
 #include "Bag.h"
 #include "GearWorthInput.h"
 #include "GoalInterface.h"
+#include "GuildOrderAsk.h"
+#include "GuildOrderBoard.h"
 #include "Log.h"
 #include "ObjectMgr.h"
 #include "PlannerIndexViews.h"
 #include "PlannerInternal.h"
 #include "PlannerPool.h"
+#include "PlannerQuestTrade.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "QuestPlaceGate.h"
 #include "QuestTakeRules.h"
 #include "ReputationMgr.h"
 #include "SkillPathTypes.h"
@@ -68,7 +72,9 @@ void FillTakeable(Player* bot, Snapshot& snapshot)
             continue;
         if (Take::IsGrey(record, level, snapshot.craftQuest))
             continue;
-        if (Quest const* quest = sObjectMgr->GetQuestTemplate(record.id); quest && bot->CanTakeQuest(quest, false))
+        if (Quest const* quest = sObjectMgr->GetQuestTemplate(record.id); quest && bot->CanTakeQuest(quest, false) &&
+                                                                          PlaceGate::GiverOpen(bot, *quests, record) &&
+                                                                          ItemsInReach(bot, record, *quest))
             snapshot.takeable.push_back(record.id);
     }
 }
@@ -94,6 +100,10 @@ std::vector<std::uint32_t> SuppliedOf(Player* bot, QuestIndex const& quests, std
         if (Bag const* bag = bot->GetBagByPos(bagSlot))
             for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
                 count(bag->GetItemByPos(static_cast<uint8>(slot)));
+    // What it holds for a guild order's craft is not its own to hand in (guilds WGU4c)
+    std::shared_ptr<GuildOrderRules::BotOrders const> const orders = Guilds::OrdersOf(bot->GetGUID().GetCounter());
+    for (std::size_t i = 0; i < items.size(); ++i)
+        units[i] = GuildOrderRules::OwnOf(units[i], GuildOrderRules::HeldForCrafts(*orders, items[i]));
     std::vector<std::uint32_t> supplied = Take::Supplied(
         quests, takeable, [&items, &units](std::uint32_t item)
         { return units[static_cast<std::size_t>(std::lower_bound(items.begin(), items.end(), item) - items.begin())]; },

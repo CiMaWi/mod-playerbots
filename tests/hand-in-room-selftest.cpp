@@ -128,6 +128,7 @@ void CheckWhatStays()
     Check(StaysInBags(with(&RoomFacts::Bag)), "a bag stays");
     Check(StaysInBags(with(&RoomFacts::Key)), "a key stays");
     Check(StaysInBags(with(&RoomFacts::Hearthstone)), "the hearthstone stays");
+    Check(StaysInBags(with(&RoomFacts::Charter)), "a guild charter stays");
     Check(StaysInBags(with(&RoomFacts::Conjured)), "a conjured thing the bot uses stays");
     RoomFacts priceless = sold;
     priceless.VendorPrice = false;

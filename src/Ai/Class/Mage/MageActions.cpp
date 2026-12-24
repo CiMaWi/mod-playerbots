@@ -9,6 +9,7 @@
 #include "NaturalTurn.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
 #include "SpellMgr.h"
@@ -142,7 +143,7 @@ Unit* CastFocusMagicOnPartyAction::GetTarget()
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (!member || member == bot || !member->IsAlive() || member->GetMap() != bot->GetMap() ||
+        if (!member || member == bot || !member->IsAlive() || !ReachRule::InReach(bot, member) ||
             bot->GetDistance(member) > sPlayerbotAIConfig.SpellDistance || member->HasAura(54646))  // Focus Magic
         {
             continue;

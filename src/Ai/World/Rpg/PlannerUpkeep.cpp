@@ -38,6 +38,9 @@
 #include "DBCStores.h"
 #include "GlyphRules.h"
 #include "GoalInterface.h"
+#include "GuildOrderAsk.h"
+#include "GuildOrderBoard.h"
+#include "GuildOrderWish.h"
 #include "InventorySlots.h"
 #include "ItemDemand.h"
 #include "ItemMarketRules.h"
@@ -61,6 +64,7 @@
 #include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerPool.h"
+#include "PlannerQuestTrade.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -548,8 +552,9 @@ void AddTool(Snapshot& snapshot, Item const* item)
 // The spells of the bot's profession skill lines (professions WR1): one pass over its spell map with the skill line
 // lookup of each spell, at the snapshot's cadence on the bot's map thread, never per tick. The rank spells that teach
 // a profession (Apprentice Tailoring) are no recipes
-void FillRecipes(Player* bot, Snapshot& snapshot)
+std::vector<uint32> RecipesOf(Player* bot)
 {
+    std::vector<uint32> recipes;
     for (auto const& [spellId, spell] : bot->GetSpellMap())
     {
         if (!spell || spell->State == PLAYERSPELL_REMOVED)
@@ -561,16 +566,25 @@ void FillRecipes(Player* bot, Snapshot& snapshot)
         if (!profession)
             continue;
         SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
-        if (!info || info->IsProfession())
-            continue;
-        snapshot.knownRecipes.push_back(spellId);
-        // WPC42: only a spell with a craft's wait is asked for it (its shared category counts)
-        if (std::max(info->RecoveryTime, info->CategoryRecoveryTime) / IN_MILLISECONDS >= Recipes::LONG_WAIT_SECONDS &&
-            bot->GetSpellHistory()->HasCooldown(info))
-            snapshot.coolingRecipes.push_back(spellId);
+        if (info && !info->IsProfession())
+            recipes.push_back(spellId);
     }
-    std::sort(snapshot.knownRecipes.begin(), snapshot.knownRecipes.end());
-    std::sort(snapshot.coolingRecipes.begin(), snapshot.coolingRecipes.end());
+    std::sort(recipes.begin(), recipes.end());
+    return recipes;
+}
+
+// WPC42: of its recipes, the ones whose wait runs. Only a spell with a craft's wait is asked for it (its shared
+// category counts)
+std::vector<uint32> CoolingOf(Player* bot, std::vector<uint32> const& recipes)
+{
+    std::vector<uint32> cooling;
+    for (uint32 const spellId : recipes)
+        if (SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+            info &&
+            std::max(info->RecoveryTime, info->CategoryRecoveryTime) / IN_MILLISECONDS >= Recipes::LONG_WAIT_SECONDS &&
+            bot->GetSpellHistory()->HasCooldown(info))
+            cooling.push_back(spellId);
+    return cooling;
 }
 
 // WPC41: the bot's rank with a faction, on its map thread or the world thread
@@ -886,6 +900,7 @@ StockDecision StockFor(Player* bot, PlayerbotAI* botAI, ItemTemplate const* prot
     decision.buy = keep.verdict == UpkeepNeeds::StockVerdict::Buy;
     decision.kept = keep.verdict >= UpkeepNeeds::StockVerdict::Keep;
     decision.keep = keep.keep;
+    decision.lack = keep.lack;
     return decision;
 }
 
@@ -966,12 +981,23 @@ void FillUpkeep(Player* bot, Snapshot& snapshot)
                       AddMaterial(snapshot, item, false, recipes.get());
                   });
     VisitBankItems(bot, [&](Item const* item) { AddMaterial(snapshot, item, true, recipes.get()); });
+    // What it holds for a guild order's craft is no material of its own (guilds WGU4c)
+    std::shared_ptr<GuildOrderRules::BotOrders const> const orders = Guilds::OrdersOf(bot->GetGUID().GetCounter());
+    for (MaterialHeld& held : snapshot.materials)
+        if (uint32 const ordered = GuildOrderRules::HeldForCrafts(*orders, held.item))
+        {
+            uint32 const own = GuildOrderRules::OwnOf(held.bags + held.bank, ordered);
+            held.bank = std::min(held.bank, own);
+            held.bags = own - held.bank;
+        }
+    std::erase_if(snapshot.materials, [](MaterialHeld const& held) { return !held.bags && !held.bank; });
     std::sort(snapshot.materials.begin(), snapshot.materials.end(),
               [](MaterialHeld const& a, MaterialHeld const& b) { return a.item < b.item; });
     std::sort(snapshot.ownedWeaponSkills.begin(), snapshot.ownedWeaponSkills.end(),
               [](OwnedWeapon const& a, OwnedWeapon const& b) { return a.skill < b.skill; });
     std::sort(snapshot.toolsHeld.begin(), snapshot.toolsHeld.end());
-    FillRecipes(bot, snapshot);
+    snapshot.knownRecipes = RecipesOf(bot);
+    snapshot.coolingRecipes = CoolingOf(bot, snapshot.knownRecipes);
     FillProfessions(bot, snapshot);
 
     if (index)
@@ -1146,6 +1172,13 @@ std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<u
                     AuctionRules::BagLine(proto->ItemId, worth, stockedCopper(proto->ItemId, proto->BuyPrice), weight));
     }
 
+    // The items of its quests that only other players have (questing-coverage), at what the quest is worth to the bot
+    for (QuestTrade::Want const& want : QuestTradeWants(botAI))
+        if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(want.item))
+            lines.push_back(AuctionRules::LineOf(AuctionRules::LineOwner::Quest, want.item, want.units,
+                                                 static_cast<double>(want.worthEach), -1.0,
+                                                 AuctionRules::WorthShare(weight), proto->SellPrice));
+
     // The skill path's materials (auction house WA7b and AH8, profession coverage WPC15, PLAN 3.7): the kept path's
     // wants whatever their planned source, each at most what getting it otherwise costs this bot, its time included,
     // or what the path counted at the auction where it is the only source, and at most a stocking vendor's price
@@ -1153,20 +1186,23 @@ std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<u
     // profession reserve (UpkeepNeeds::Fund), and paid at the visit from the gold above what the bot keeps. The path
     // was computed earlier: the units held now (bags and bank, as the path's snapshot counts them, and the mail) come
     // off its want
+    auto const heldInAll = [bot, &mail](uint32 item)
+    { return bot->GetItemCount(item, true) + BankMail::UnitsOf(mail.units, item); };
+    auto const vendor = [&stockedCopper](uint32 item)
+    {
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
+        return proto ? stockedCopper(item, proto->BuyPrice / std::max<uint32>(proto->BuyCount, 1)) : 0u;
+    };
     GoalApply::BotGoals const* goals = botAI->planner.goals.get();
     if (SkillPath::Path const* path = KeptPath(botAI); path && goals && goals->plan)
     {
-        auto const held = [bot, &mail](uint32 item)
-        { return bot->GetItemCount(item, true) + BankMail::UnitsOf(mail.units, item); };
+        // but for what it holds for the crafts of guild orders (guilds WGU4c)
+        auto const held = [bot, &heldInAll](uint32 item)
+        { return GuildOrderRules::OwnOf(heldInAll(item), Guilds::HeldForCrafts(bot->GetGUID().GetCounter(), item)); };
         auto const payout = [](uint32 item)
         {
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
             return proto ? proto->SellPrice : 0u;
-        };
-        auto const vendor = [&stockedCopper](uint32 item)
-        {
-            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
-            return proto ? stockedCopper(item, proto->BuyPrice / std::max<uint32>(proto->BuyCount, 1)) : 0u;
         };
         for (AuctionRules::BuyLine const& line : AuctionRules::PathLines(
                  path->materials, static_cast<uint8>(Materials::Kind::Auction), weight, held, payout, vendor))
@@ -1185,6 +1221,7 @@ std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<u
                                                                            weight, known, held, usable, payout, vendor))
             lines.push_back(line);
     }
+    Guilds::AddOrderLines(botAI, lines, heldInAll, vendor);
     return AuctionRules::BuyList(std::move(lines));
 }
 
@@ -1527,4 +1564,6 @@ bool HandlePetCommand(ChatHandler* handler, char const* args)
         probe.knowsTameBeast ? 1 : 0, probe.tamesExotic ? 1 : 0);
     return !failed;
 }
+
+std::vector<uint32> KnownRecipes(Player* bot) { return RecipesOf(bot); }
 }  // namespace Planner

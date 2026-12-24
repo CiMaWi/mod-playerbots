@@ -25,6 +25,7 @@
 #include "GoalInterface.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "GuildOrderBoard.h"
 #include "InventorySlots.h"
 #include "Item.h"
 #include "ItemUsageValue.h"
@@ -374,7 +375,7 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
     if (product)
         alternatives.Add({"product", static_cast<float>(product)});
     // The origin, last: a scroll's recipe (an enchant with a product) has no room left for it
-    alternatives.Add({town ? "town" : "queue", static_cast<float>(bought)});
+    alternatives.Add({visit.guildOrder ? "order" : town ? "town" : "queue", static_cast<float>(bought)});
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession,
                        Professions::ChoiceWord(visit.made ? Choice::Craft : Choice::Skip),
                        Professions::ReasonWord(reason), static_cast<float>(products), alternatives,
@@ -630,7 +631,7 @@ bool WriteCraftEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, Vis
     uint32 const freeAfter = WorldTravel::FreeGeneralSlots(bot);
     if (WorldLog::Active())
         WriteCraftRow(botAI, bot, visit, end);
-    if (visit.made > 0 && !ProcessOfSpell(visit.spell))
+    if (visit.made > 0 && !visit.guildOrder && !ProcessOfSpell(visit.spell))
         Planner::RememberMade(botAI, bot, visit.spell, visit.forSale ? visit.copperEach : 0);
     // Planner PN9: nothing made for the station's or the core's own answer: the queue skips the craft until the bot's
     // state differs from this one (an interruption leaves no record: its craft is offered again)
@@ -661,8 +662,9 @@ bool WriteCraftEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, Vis
               visit.refused, visit.lastResult, freeAfter,
               getMSTimeDiff(state.startedMs, getMSTime()) / IN_MILLISECONDS);
 
-    // A made upgrade is put on now (the one way to use an item); what it replaces stays for the vendor errand
-    bool const made = visit.made > 0;
+    // A made upgrade is put on now (the one way to use an item); what it replaces stays for the vendor errand. Not a
+    // guildmate's
+    bool const made = visit.made > 0 && !visit.guildOrder;
     visit = CraftVisitData{};
     return made;
 }
@@ -757,8 +759,10 @@ bool BeginCraftVisit(PlayerbotAI* botAI, CraftOrder const& order, StationSpot co
     visit.fire = spot ? 0 : order.fire;
     // The mark for sale and its cost are set here, not read from the path at the visit's end (EC40b): a plan in between
     // or an input bought since may have changed the path
-    visit.copperEach =
-        order.saleCopperEach || order.source ? order.saleCopperEach : Planner::PathSaleCopperEach(botAI, order.spell);
+    visit.guildOrder = order.guildOrder;
+    visit.copperEach = order.saleCopperEach || order.source || order.guildOrder
+                           ? order.saleCopperEach
+                           : Planner::PathSaleCopperEach(botAI, order.spell);
     visit.forSale = visit.copperEach > 0;
     return true;
 }
@@ -823,7 +827,7 @@ uint32 ProcessableItem(Player* bot, uint32 spell, uint32 entry, uint32& casts)
                        return false;
                    });
     if (found)
-        casts = bot->GetItemCount(found, false) / consumed;
-    return found;
+        casts = Guilds::OwnInBags(bot, found) / consumed;  // not what it holds for a guild order
+    return casts ? found : 0;
 }
 }  // namespace BankMail

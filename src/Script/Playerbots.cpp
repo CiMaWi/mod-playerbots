@@ -58,6 +58,8 @@
 #include "GlyphReader.h"
 #include "GroupPlaces.h"
 #include "GroupPurposeMgr.h"
+#include "GuildBankStore.h"
+#include "GuildBook.h"
 #include "GuildTaskMgr.h"
 #include "HiddenMemory.h"
 #include "ItemUseIndex.h"
@@ -84,7 +86,6 @@
 #include "PlayerScript.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotCommandScript.h"
-#include "PlayerbotGuildMgr.h"
 #include "PlayerbotSpellRepository.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "PlayerbotsDatabase.h"
@@ -429,17 +430,35 @@ class PlayerbotsPlayerScript : public PlayerScript
 {
 public:
     PlayerbotsPlayerScript()
-        : PlayerScript(
-              "PlayerbotsPlayerScript",
-              {PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_LOAD_FROM_DB, PLAYERHOOK_ON_BEFORE_LOGOUT, PLAYERHOOK_ON_AFTER_UPDATE,
-               PLAYERHOOK_ON_CREATURE_KILL_CREDIT, PLAYERHOOK_ON_BEFORE_PETITION_SIGN,
-               PLAYERHOOK_ON_BEFORE_CRITERIA_PROGRESS, PLAYERHOOK_ON_BEFORE_ACHI_COMPLETE,
-               PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT, PLAYERHOOK_CAN_PLAYER_USE_GROUP_CHAT,
-               PLAYERHOOK_CAN_PLAYER_USE_GUILD_CHAT, PLAYERHOOK_CAN_PLAYER_USE_CHANNEL_CHAT, PLAYERHOOK_ON_GIVE_EXP,
-               PLAYERHOOK_ON_BEFORE_TELEPORT, PLAYERHOOK_ON_MONEY_CHANGED, PLAYERHOOK_ON_VICTIM_REWARD_AFTER,
-               PLAYERHOOK_ON_SPELL_CAST, PLAYERHOOK_ON_SET_SKILL, PLAYERHOOK_ON_MAP_CHANGED,
-               PLAYERHOOK_ON_PVP_KILL, PLAYERHOOK_ON_PLAYER_KILLED_BY_CREATURE})
+        : PlayerScript("PlayerbotsPlayerScript", {PLAYERHOOK_ON_LOGIN,
+                                                  PLAYERHOOK_ON_LOAD_FROM_DB,
+                                                  PLAYERHOOK_ON_BEFORE_LOGOUT,
+                                                  PLAYERHOOK_ON_AFTER_UPDATE,
+                                                  PLAYERHOOK_ON_CREATURE_KILL_CREDIT,
+                                                  PLAYERHOOK_ON_BEFORE_PETITION_SIGN,
+                                                  PLAYERHOOK_ON_BEFORE_CRITERIA_PROGRESS,
+                                                  PLAYERHOOK_ON_BEFORE_ACHI_COMPLETE,
+                                                  PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT,
+                                                  PLAYERHOOK_CAN_PLAYER_USE_GROUP_CHAT,
+                                                  PLAYERHOOK_CAN_PLAYER_USE_GUILD_CHAT,
+                                                  PLAYERHOOK_CAN_PLAYER_USE_CHANNEL_CHAT,
+                                                  PLAYERHOOK_ON_GIVE_EXP,
+                                                  PLAYERHOOK_ON_BEFORE_TELEPORT,
+                                                  PLAYERHOOK_ON_MONEY_CHANGED,
+                                                  PLAYERHOOK_ON_VICTIM_REWARD_AFTER,
+                                                  PLAYERHOOK_ON_SPELL_CAST,
+                                                  PLAYERHOOK_ON_SET_SKILL,
+                                                  PLAYERHOOK_ON_MAP_CHANGED,
+                                                  PLAYERHOOK_ON_PVP_KILL,
+                                                  PLAYERHOOK_ON_PLAYER_KILLED_BY_CREATURE,
+                                                  PLAYERHOOK_ON_PLAYER_JUST_DIED})
     {
+    }
+
+    // The dying player's map thread, once a death: a questing group's member is away (map chunks 2 MD4a)
+    void OnPlayerJustDied(Player* player) override
+    {
+        QuestGroupBoard::Instance().NoteDeath(player->GetGUID().GetRawValue());
     }
 
     // The match's map thread: the killer's side knows of the death
@@ -1064,6 +1083,10 @@ public:
         AssemblyMgr::Instance().Load();
         FriendMgr::Instance().Load();  // The bots' friendships (WS11a): one query, before any bot logs in
         BotStores::RegisterForget("friendship", [](uint32 guid) { FriendMgr::Instance().ForgetBot(guid); });
+        GuildBook::Instance().Load();  // The bots' guilds and charters: a few queries, after the core's guilds
+        BotStores::RegisterForget("guild book", [](uint32 guid) { GuildBook::Instance().ForgetBot(guid); });
+        // What the bots took from their guild's bank: one query; registers its forget
+        GuildBankStore::Load();
         PvpGearMgr::Instance().Load();  // Catalogue from the PvP vendors (the loadouts are memory only)
         LoadoutStore::Load();  // The loadout store (WLO4): one query, before any bot logs in; registers its forget
         BotStores::RegisterForget("pvp gear", [](uint32 guid) { PvpGearMgr::Instance().ForgetBot(guid); });
@@ -1152,6 +1175,8 @@ public:
             TimeHookCall("WorldHook QuestGroup", [] { QuestGroupBoard::Instance().Update(); });
             // The bots' friendships: a pass over the groups every group sample, a write every FlushSeconds
             TimeHookCall("WorldHook Friends", [diff] { FriendMgr::Instance().Update(diff); });
+            // The guild book: one guild, one charter and a few wishes judged per tick, a write when something changed
+            TimeHookCall("WorldHook GuildBook", [] { GuildBook::Instance().Update(); });
             // Loadouts WLO6b: the PvP buy picks, every online random bot once per 300 s, a few per tick
             TimeHookCall("WorldHook LoadoutBuy", [diff] { Loadout::UpdateBuyPicks(diff); });
             // The dungeon catalogue's provisions places: once, when the indexes are built; afterwards one bool
@@ -1212,6 +1237,7 @@ public:
         // QU4: the bots' logout rows go while the writer still runs; the logouts below find it stopped
         for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
             WorldLog::WriteLogoutCarry(player);
+        GuildBook::Instance().Shutdown();  // the last words of the guild orders write rows too
         WorldLogWriter::Instance().Shutdown();
         AcquaintanceMgr::Instance().Shutdown();
         FriendMgr::Instance().Shutdown();
@@ -1373,7 +1399,6 @@ void AddPlayerbotsScripts()
     AddBotEventScripts();
     AddItemUsableScripts();
     AddPlayerbotsCommandscripts();
-    PlayerBotsGuildValidationScript();
     AddSC_Aq40BotScripts();
     AddSC_BlackTempleBotScripts();
     AddSC_HyjalBotScripts();

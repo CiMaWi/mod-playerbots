@@ -179,7 +179,8 @@ inline QuestBill::Work QuestWorkOf(Planner::QuestIndex const& index, std::uint32
         if (objective.kind == Planner::ObjectiveKind::Item && objective.poiIndex >= Planner::POI_FIRST_ITEM &&
             objective.poiIndex < Planner::POI_FIRST_ITEM + Planner::POI_ITEM_SLOTS)
         {
-            if (!refused && !Planner::Listed(*record))
+            // One the executor buys at a vendor costs gold: the bill knows the vendor's price
+            if (!refused && !Planner::Listed(*record) && objective.bring.how != Planner::BringHow::Buy)
                 work.itemMinutes = each / QuestBill::SECONDS_PER_MINUTE;
             continue;
         }

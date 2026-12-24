@@ -5939,6 +5939,12 @@ void CheckQuestBounds()
     add(4, {items}, refusedAs(QuestExec::Work::Item), "no_ender");
     add(5, {kills, items}, refusedAs(QuestExec::Work::Item), "");
     add(6, {kills}, refusedAs(QuestExec::Work::Event), "");
+    QuestObjective sold = items;
+    sold.bring.how = BringHow::Buy;
+    QuestObjective traded = items;
+    traded.trade = true;
+    add(8, {sold}, 0, "");
+    add(9, {kills, traded}, 0, "");
     auto const workOf = [&index](std::uint32_t quest)
     { return SkillPathBridge::QuestWorkOf(index, quest, 0, Planner::Place{0, 0.0f, 0.0f, 0.0f}); };
     QuestBill::Work const both = workOf(1);
@@ -5954,6 +5960,9 @@ void CheckQuestBounds()
     Check(!word.listed && !word.refused && word.itemMinutes == 0.0, "WPC7b: one listed as `items` is open too");
     Check(workOf(4).listed && workOf(5).refused && workOf(6).refused && !workOf(7).known,
           "WPC7b: another list word, work beside the items it refuses, and an unknown quest are closed");
+    for (std::uint32_t const quest : {8u, 9u})
+        Check(!workOf(quest).listed && !workOf(quest).refused && workOf(quest).itemMinutes == 0.0,
+              "WPC7b: an item bought from a vendor or from players is the bill's to price, at its gold");
 }
 
 // The fixture's index with what its older dump lacks (WPC43): the extra items, the recipe items that ask for a

@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -82,6 +84,15 @@ struct MailVisitData
     uint32 mailsOpened{0};
     uint32 moneyTaken{0};  // copper
     uint32 itemsTaken{0};
+    // Guilds WGU4a: the mail to send once the takes are done, tried once; its end goes to BotBankMail::lastSend
+    std::optional<MailSendOrder> send;
+    std::vector<WaitingUnits> sendUnits;  // what each queued item was: a sent item is gone from the bot
+    bool sendAwaited{false};              // the send is queued and not answered; moneyBefore and stepTick are its own
+    // Guilds WGU4c: the mails of the bot's guild orders go last, each order once, a stack split for one first
+    std::vector<uint32> ordersTried;
+    uint32 splitGuid{0};    // the stack whose split is awaited; 0: none
+    uint32 splitOrder{0};   // for this order
+    uint32 splitBefore{0};  // the stack's units before
 };
 
 // The bank's own data of a banker visit (BankVisit.h; the lifecycle is BotBankMail::visit). Items move in place, so
@@ -116,6 +127,7 @@ struct CraftVisitData
     uint32 castBoundMs{0};    // how long it may stay current: the step bound or its cast time, the larger
     uint32 productBefore{0};  // the product's count in the bags before the cast
     uint32 sourceBefore{0};   // the first reagent's or the processed item's count before the cast
+    uint32 guildOrder{0};     // the guild order the casts are for (guilds WGU4c); 0 = the bot's own craft
     int32 lastResult{-1};     // the last refused cast's SpellCastResult, -1 = none
     uint32 fire{0};           // the spell that lights the station where the bot stands first (WR15); 0: none or lit
     bool forSale{false};      // the casts are for sale, set as the visit begins (EC40b)
@@ -249,7 +261,10 @@ struct TownRun
     WorldTravel::CraftTried planned;
     bool open{false};
     bool cut{false};
+    std::vector<uint32> orders;  // guilds WGU4c: the guild orders a craft visit of the trip began for, each once
 };
+
+struct GuildBankState;  // GuildBankVisit.h
 
 struct BotBankMail
 {
@@ -257,6 +272,9 @@ struct BotBankMail
     BankKnowledge bank;
     VisitState visit;  // the one visit the driver runs (Visit.h), of any kind
     MailVisitData mailData;
+    MailSendResult lastSend;  // None again when a visit with a new order begins; it outlives a reset
+    // Guilds WGU4c: a guild order's mail whose send ended unanswered, until the bags show whether it went
+    std::optional<MailSendOrder> unansweredOrder;
     BankVisitData bankData;
     CraftVisitData craftData;
     AuctionVisitData auctionData;
@@ -274,6 +292,9 @@ struct BotBankMail
     // oldest first; item use gives them to the disenchant outlet, never to a vendor, the auction or a slot, and a
     // disenchant visit that takes every held unit of one drops it (CraftVisit.cpp NoteDisenchant). In memory only
     std::vector<uint32> disenchantBought;
+    // Guilds WGU2b: what the bot knows of its guild's bank, the question it has on its way there and its visit; null
+    // until it asks for the first time. It outlives a reset: a move queued before one still ends with its mark
+    std::shared_ptr<GuildBankState> guildBank;
 };
 
 // WPC18: the greens bought to disenchant the bot remembers at most; the oldest is dropped

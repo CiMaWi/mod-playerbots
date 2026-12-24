@@ -189,8 +189,9 @@ void Table()
     Check(Classify(GoalKind::Money, false, true) == Use::Interlude, "the run back after a death is an interlude");
     for (GoalKind const kind : {GoalKind::Errand, GoalKind::BuyBag, GoalKind::SickWait, GoalKind::Hearth})
         Check(Classify(kind, false, false) == Use::Interlude, "an interlude kind");
-    for (GoalKind const kind : {GoalKind::Grind, GoalKind::MoveZone, GoalKind::Money, GoalKind::Gather,
-                                GoalKind::TravelElsewhere, GoalKind::Fish, GoalKind::Join, GoalKind::Objective})
+    for (GoalKind const kind :
+         {GoalKind::Grind, GoalKind::MoveZone, GoalKind::Money, GoalKind::Gather, GoalKind::TravelElsewhere,
+          GoalKind::Fish, GoalKind::Join, GoalKind::Objective, GoalKind::GuildMeet})
         Check(Classify(kind, false, false) == Use::Activity, "an activity kind");
 
     // WS17c: the group moves on from its stop by StopOver (WS13b's MovesOn folded in)
@@ -1146,6 +1147,18 @@ void PartySteps()
     bool const race = PartyStepOf(WithParty(55.0f, 4.0f, true, help), false) == PartyStep::Take &&
                       PartyStepOf(WithParty(55.0f, 4.0f, false, help), false) == PartyStep::Walk;
     Check(race, "with party (review 2): run 10's late look takes with the partner at the busy spot, else walks");
+    // Map chunks 2 MD4a: a member beyond the reach is missing, so the party waits for it, unless the board has it away
+    // (mutants: a far member skipped by the reach test alone; the board's mark not asked)
+    using Planner::QuestGroupRules::PartyMate;
+    using Planner::QuestGroupRules::PartyMateOf;
+    Check(PartyMateOf(true, false, false) == PartyMate::Missing,
+          "party mate (MD4a): a far member on the map, not away on the board, is missing (the party waits)");
+    Check(PartyMateOf(true, false, true) == PartyMate::Out,
+          "party mate (MD4a): a far member the board has away is left out (the take starts without waiting)");
+    Check(PartyMateOf(true, true, false) == PartyMate::Read && PartyMateOf(true, true, true) == PartyMate::Out,
+          "party mate (MD4a): in reach the member is read, dead or in an interlude it is left out");
+    Check(PartyMateOf(false, false, false) == PartyMate::Out && PartyMateOf(false, false, true) == PartyMate::Out,
+          "party mate (MD4a): on another map it is left out");
     // WS18e-b (party-away-lead): a held stop the plan did not mark for the party is one once the member's memory holds
     // its danger entry (its own look left the foe there), so its party wait comes before the judgement's end
     using Planner::QuestGroupRules::PartyStop;
@@ -1843,7 +1856,13 @@ struct OldCounters
             members[guid].heldWaits = now.waits;
     }
     void Move() { ++now.moves; }
-    void Came(std::uint64_t guid) { members[guid].heldEnds = now.stopEnds; }
+    void Came(std::uint64_t guid)
+    {
+        Member& mate = members[guid];
+        mate.heldEnds = now.stopEnds;
+        mate.heldWaits = now.waits;
+        mate.heldMoves = std::max(mate.heldMoves, now.moves);
+    }
 
     OldRows Take(std::uint64_t guid)
     {
@@ -2059,7 +2078,7 @@ void EventSearch()
     }
     Check(first.empty(),
           "events (invariant): each take writes the old counters' rows, and each stop over it lost: " + first);
-    Check(same > 1000 && lost > 1000 && waits > 1000 && moves > 1000 && stale > 1000 && joins > 1000,
+    Check(same > 1000 && lost > 1000 && waits > 500 && moves > 500 && stale > 1000 && joins > 1000,
           "events: the generator reached rows of each kind, rows the counters lost, late takes and joins");
     std::printf("events: %d stop rows as before, %d the counters lost, %d waits, %d moves\n", same, lost, waits, moves);
 }

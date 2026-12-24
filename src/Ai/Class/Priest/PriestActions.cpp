@@ -98,7 +98,7 @@ Unit* CastFearWardAction::GetTarget()
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* const mate = ref->GetSource();
-            if (mate && mate != bot && mate->IsInWorld() && mate->IsInMap(bot) && mate->IsAlive() &&
+            if (mate && mate != bot && ReachRule::InReach(bot, mate) && mate->IsInMap(bot) && mate->IsAlive() &&
                 PlayerbotAI::IsHeal(mate) && bot->IsWithinDistInMap(mate, sPlayerbotAIConfig.SpellDistance) &&
                 !botAI->HasAura(spell, mate))
                 return mate;

@@ -67,6 +67,7 @@
 #include "QuestGiveUp.h"
 #include "QuestLogRules.h"
 #include "QuestPackets.h"
+#include "QuestPlaceGate.h"
 #include "QuestPlaceRules.h"
 #include "QuestingConfig.h"
 #include "Random.h"
@@ -261,7 +262,8 @@ std::vector<Planner::QuestFieldExec::NpcSpot> OrderSpots(Player* bot, Planner::Q
             if (at >= index.places.size())
                 continue;
             Planner::QuestPlace const& place = index.places[at];
-            if (place.mapId == order.mapId && Planner::EnderUsable(place, team))
+            if (place.mapId == order.mapId && Planner::EnderUsable(place, team) &&
+                Planner::PlaceGate::OpenFor(bot, place))
                 spots.push_back({need.quest, need.objective, place.x, place.y, place.z, place.spawn, place.isObject});
         }
     }
@@ -826,28 +828,11 @@ bool NewRpgBaseAction::IsWithinInteractionDist(Object* questGiver)
 
 bool NewRpgBaseAction::RestartQuest(Quest const* quest, ObjectGuid giver)
 {
-    uint32 const questId = quest->GetQuestId();
-    uint16 const slot = bot->FindQuestSlot(questId);
-    if (slot >= bot->GetQuestLogSize())
+    if (RestartRefusal(quest, giver))
         return false;
-    // The take's own checks (the giver offers it, the bot may talk to it, Player::CanTakeQuest but its status check,
-    // which the held quest fails), asked before the drop, so a take the game would refuse never empties the slot: the
-    // next quest of the chain already done refuses it too (SatisfyQuestNextChain; QU25's first live run). A timed
-    // quest skips the one-at-a-time check, which its own running clock fails (WQC1). No give-up: QuestLogRules'
-    // Abandon is untouched, and the stats count no drop
-    Creature* const creature = bot->GetNPCIfCanInteractWith(giver, UNIT_NPC_FLAG_QUESTGIVER);
-    if (!creature || !creature->hasQuest(questId) || !bot->SatisfyQuestExclusiveGroup(quest, false) ||
-        !bot->SatisfyQuestClass(quest, false) || !bot->SatisfyQuestRace(quest, false) ||
-        !bot->SatisfyQuestLevel(quest, false) || !bot->SatisfyQuestSkill(quest, false) ||
-        !bot->SatisfyQuestReputation(quest, false) || !bot->SatisfyQuestPreviousQuest(quest, false) ||
-        !bot->SatisfyQuestNextChain(quest, false) || !bot->SatisfyQuestPrevChain(quest, false) ||
-        !bot->SatisfyQuestBreadcrumb(quest, false) || !bot->SatisfyQuestDay(quest, false) ||
-        !bot->SatisfyQuestWeek(quest, false) || !bot->SatisfyQuestMonth(quest, false) ||
-        !bot->SatisfyQuestSeasonal(quest, false) || !bot->SatisfyQuestConditions(quest, false))
-        return false;
-    DropQuestSlot(bot, slot, QUEST_RESTART_WORD);
+    DropQuestSlot(bot, bot->FindQuestSlot(quest->GetQuestId()), QUEST_RESTART_WORD);
     AcceptQuest(quest, giver);
-    return bot->GetQuestStatus(questId) == QUEST_STATUS_INCOMPLETE;
+    return bot->GetQuestStatus(quest->GetQuestId()) == QUEST_STATUS_INCOMPLETE;
 }
 
 bool NewRpgBaseAction::AcceptQuest(Quest const* quest, ObjectGuid guid)
@@ -905,16 +890,14 @@ bool NewRpgBaseAction::OrganizeQuestLog()
         bool const failed = bot->GetQuestStatus(questId) == QUEST_STATUS_FAILED;
         if (!worthDoing || !capableDoing || failed)
         {
-            QuestDropReason const reason = !worthDoing    ? QuestDropReason::NotWorth
+            QuestDropReason const reason = !worthDoing     ? QuestDropReason::NotWorth
                                            : !capableDoing ? QuestDropReason::NotCapable
                                                            : QuestDropReason::Failed;
             LOG_DEBUG("playerbots", "[New RPG] {} drop quest {}", bot->GetName(), questId);
             DropQuestSlot(bot, i, QuestDropReasonName(reason));
             if (botAI->GetMaster())
                 botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
-                    "new_rpg_quest_dropped",
-                    "Quest dropped %quest",
-                    {{"%quest", ChatHelper::FormatQuest(quest)}}));
+                    "new_rpg_quest_dropped", "Quest dropped %quest", {{"%quest", ChatHelper::FormatQuest(quest)}}));
             botAI->RecordQuestDropped(questId, reason);
             dropped++;
         }
@@ -937,15 +920,13 @@ bool NewRpgBaseAction::OrganizeQuestLog()
         int32 const zoneOrSort = quest->GetZoneOrSort();
         if (zoneOrSort < 0 || (zoneOrSort > 0 && zoneOrSort != botZoneId))
         {
-            QuestDropReason const reason = zoneOrSort < 0 ? QuestDropReason::ClassOrHoliday
-                                                          : QuestDropReason::OtherZone;
+            QuestDropReason const reason =
+                zoneOrSort < 0 ? QuestDropReason::ClassOrHoliday : QuestDropReason::OtherZone;
             LOG_DEBUG("playerbots", "[New RPG] {} drop quest {}", bot->GetName(), questId);
             DropQuestSlot(bot, i, QuestDropReasonName(reason));
             if (botAI->GetMaster())
                 botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
-                    "new_rpg_quest_dropped",
-                    "Quest dropped %quest",
-                    {{"%quest", ChatHelper::FormatQuest(quest)}}));
+                    "new_rpg_quest_dropped", "Quest dropped %quest", {{"%quest", ChatHelper::FormatQuest(quest)}}));
             botAI->RecordQuestDropped(questId, reason);
             dropped++;
         }
@@ -966,9 +947,7 @@ bool NewRpgBaseAction::OrganizeQuestLog()
         DropQuestSlot(bot, i, QuestDropReasonName(QuestDropReason::LogFull));
         if (botAI->GetMaster())
             botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
-                "new_rpg_quest_dropped",
-                "Quest dropped %quest",
-                {{"%quest", ChatHelper::FormatQuest(quest)}}));
+                "new_rpg_quest_dropped", "Quest dropped %quest", {{"%quest", ChatHelper::FormatQuest(quest)}}));
         botAI->RecordQuestDropped(questId, QuestDropReason::LogFull);
     }
 
@@ -983,7 +962,7 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
     if (NewRpgHelpers::OnOrder(botAI))
         Planner::NotePickup(botAI, false, !npcOrGo.IsEmpty());
     if (!npcOrGo)
-        return false;
+        return CallQuestPerson();
 
     WorldObject* object = ObjectAccessor::GetWorldObject(*bot, npcOrGo);
     if (!object)
@@ -1031,6 +1010,9 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
         return true;
     }
     if (approach != ::GoTo::Answer::Failed)
+        return true;
+    // Someone the bot called is still in the air: the bot stays and looks again
+    if (AwaitsCalled() && object->IsCreature() && !object->ToCreature()->GetSpawnId())
         return true;
     // Its stand point is not carried: skipped as a giver given up on
     memo.skippedQuestGivers[npcOrGo] = getMSTime();

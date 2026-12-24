@@ -284,15 +284,16 @@ enum class Executor : std::uint8_t
     Grind,
     Gather,
     Travel,
-    Wait,      // the sick bot's wait (GoalKind::SickWait): the RPG_REST status until the sickness ends
-    Errand,    // the errand entry (an errand or a bag): the trip around the vendor, an interlude
-    Bind,      // the bind entry (a hearth: bind at this inn): the trip to the inn, bound on arrival, an interlude
-    Fish,      // a fishing trip (professions WR16b): DO_FISH at the goal's water
-    Route,     // the quest route (questing WQ18a): DO_QUEST with the route's next order (AdvanceRoute)
-    Join,      // an assembly offer (groups and guilds WS12c): the take queued to the world thread, then the wait
-    Ask,       // an elite quest's request (groups and guilds WS3b): the want queued to the world thread, then the wait
-    Dungeon,   // the asker's dungeon (dungeons WD5e): its request queued to the world thread (WD5e-ii), then the wait
-    Objective  // an outdoor PvP area (outdoor-pvp-objectives WOP14): OUTDOOR_PVP there
+    Wait,       // the sick bot's wait (GoalKind::SickWait): the RPG_REST status until the sickness ends
+    Errand,     // the errand entry (an errand or a bag): the trip around the vendor, an interlude
+    Bind,       // the bind entry (a hearth: bind at this inn): the trip to the inn, bound on arrival, an interlude
+    Fish,       // a fishing trip (professions WR16b): DO_FISH at the goal's water
+    Route,      // the quest route (questing WQ18a): DO_QUEST with the route's next order (AdvanceRoute)
+    Join,       // an assembly offer (groups and guilds WS12c): the take queued to the world thread, then the wait
+    Ask,        // an elite quest's request (groups and guilds WS3b): the want queued to the world thread, then the wait
+    Dungeon,    // the asker's dungeon (dungeons WD5e): its request queued to the world thread (WD5e-ii), then the wait
+    Objective,  // an outdoor PvP area (outdoor-pvp-objectives WOP14): OUTDOOR_PVP there
+    Meet        // the guild's meeting (guilds WGU3b): the way to its place, then the wait
 };
 
 // Planner-4 PW1 (PW.1): which call refused a planner start (StartResult::Refused): the SwitchNotStarted row's word
@@ -398,6 +399,8 @@ inline Executor ExecutorFor(Active const& goal, Reach const& reach)
             return Executor::Dungeon;
         case Goals::GoalKind::Objective:
             return Executor::Objective;
+        case Goals::GoalKind::GuildMeet:
+            return Executor::Meet;
         default:
             return Executor::None;
     }
@@ -658,7 +661,7 @@ inline std::uint64_t GoalKey(Active const& goal, Executor executor)
 // 56 to 63 (below 128: never bit 63)
 constexpr std::uint64_t ORDER_KEY = 1ULL << 63;
 constexpr std::uint64_t NODE_KEY = 1ULL << 62;
-static_assert(static_cast<std::uint64_t>(Executor::Objective) < 128);
+static_assert(static_cast<std::uint64_t>(Executor::Meet) < 128);
 
 inline bool IsRouteKey(std::uint64_t key) { return (key >> 56) == static_cast<std::uint64_t>(Executor::Route); }
 
@@ -1492,15 +1495,15 @@ inline void BreakOrder(RouteGoal& goal)
 }
 
 // What the plan's switch (Goals::ReplanDecision) does to the running order: a deferred switch waits for its end
-// (EndRouteOrder sets BotGoals::orderEnded), and a forced option, a pressing or blocking need or an offer's Join
-// (WS19b) that started breaks it
+// (EndRouteOrder sets BotGoals::orderEnded), and a forced option, a pressing or blocking need or an awaited goal
+// (WS19b: an offer's Join) that started breaks it
 inline void NoteReplan(BotGoals& goals, Goals::Replan const& replan, bool started)
 {
     if (replan.deferred)
         goals.route.switchWaits = true;
     if (started && replan.verdict == Goals::ReplanVerdict::Switch && replan.chosen &&
         (replan.chosen->forced || replan.chosen->level >= Goals::NeedLevel::Pressing ||
-         replan.chosen->kind == Goals::GoalKind::Join))
+         Goals::IsAwaited(replan.chosen->kind)))
         BreakOrder(goals.route);
 }
 
@@ -2601,16 +2604,16 @@ inline bool EndChangesPlans(Goals::GoalKind kind)
 // waits out the failed goal's wait (RetryWaits); one that arrived or finished clears the stamp. An end from outside
 // (interrupted, ordered, sick) says nothing about the interlude. A rest has no result to miss: its overrun is no
 // failure (PlannedEnd). An interlude that finished without its result missed it, as a failure: a bag trip without its
-// bag (bagBought unset), an errand with the repair still due (repairDue, read at that end: a repairer dead or gone, a
-// stand point off the mesh; the due repair ranks first and would start the same trip again at once), an errand to a
-// stop of its own without what it went for (ownStopDone unset, NR14: the due stop ranks first as the repair does),
-// an errand for full bags that sold nothing (sold unset, NQ23: the same bags would start the same trip again).
-// Every failure is also the goal's miss (NoteMissed), a success of that goal ends its count. Only the end of the
-// status the goal started is judged (NQ20, TakeEnd): the walk away from the danger that ended an errand arrives
+// bag (bagBought unset), an errand with the repair or its guild favour still due (stillDue, read at that end: a
+// repairer dead or gone, a stand point off the mesh; the due repair ranks first and would start the same trip again at
+// once), an errand to a stop of its own without what it went for (ownStopDone unset, NR14: the due stop ranks first as
+// the repair does), an errand for full bags that sold nothing (sold unset, NQ23: the same bags would start the same
+// trip again). Every failure is also the goal's miss (NoteMissed), a success of that goal ends its count. Only the end
+// of the status the goal started is judged (NQ20, TakeEnd): the walk away from the danger that ended an errand arrives
 // while the errand still holds the slot, and says nothing about it. An errand ended on its trip's deaths (endWord
 // "trip_deaths") stamps no kind: its miss and the place's refusal hold that trip, another stop may start at once
 inline void NoteInterludeEnd(BotGoals& goals, Goals::GoalKind kind, StatusEnd::Outcome outcome, std::uint32_t nowMs,
-                             bool repairDue = false, std::uint8_t level = 0, char const* endWord = nullptr)
+                             bool stillDue = false, std::uint8_t level = 0, char const* endWord = nullptr)
 {
     if (!Goals::IsInterlude(kind) || kind == Goals::GoalKind::SickWait || !goals.slot.TakeEnd())
         return;
@@ -2620,7 +2623,7 @@ inline void NoteInterludeEnd(BotGoals& goals, Goals::GoalKind kind, StatusEnd::O
     bool const ownStop = Goals::OwnStopReason(goal.reason) && !goals.ownStopDone;
     bool const unsold = std::string_view(goal.reason).starts_with("bags_full") && !goals.sold;
     bool const missed = finished && ((kind == Goals::GoalKind::BuyBag && !goals.bagBought) ||
-                                     (kind == Goals::GoalKind::Errand && (repairDue || ownStop || unsold)));
+                                     (kind == Goals::GoalKind::Errand && (stillDue || ownStop || unsold)));
     if (!missed && (outcome == StatusEnd::Outcome::Arrived || finished))
     {
         failed = 0;
@@ -3014,10 +3017,12 @@ inline FreshPlan OnFreshPlan(BotGoals const& goals, bool preemptible, bool sickR
 
 // Groups-guilds WS20a (WS.78, WS.72): what a fresh plan may do to the running status (OnFreshPlan's `preemptible`). A
 // quest order, a walk to a grind or a camp, a gather circuit, a rest, a wander and a fishing trip break for any switch;
-// a trip, an objective's visit and an errand's walk only for an offer's Join that leads the plan
-// (Goals::OfferJoinLeads), and not while the bot is aboard a ship, zeppelin or tram or holds the errand's vendor or
-// trainer: the Join waits, declined `target` (Goals::UntakenWord). Idle (the idle step applies the plan), a flight
-// master's trip and a join under way keep their status. A quest order's target in hand is ReplanDecision's (WS19b)
+// a trip, an objective's visit and an errand's walk only for an offer's Join or the guild's meeting that leads the plan
+// (Goals::AwaitedLeads), and not while the bot is aboard a ship, zeppelin or tram or holds the errand's vendor or
+// trainer: it waits, a Join declined `target` (Goals::UntakenWord). Idle (the idle step applies the plan), a flight
+// master's trip and a join under way keep their status; guilds WGU3b: a member's way to its guild's meeting and its
+// wait there (meets) are a join that ends for a leading offer's Join as a trip does. A quest order's target in hand is
+// ReplanDecision's (WS19b)
 enum class StatusYield : std::uint8_t
 {
     Breaks,
@@ -3032,6 +3037,7 @@ struct StatusAtPlan
     bool aboard{false};        // on a transport
     bool targetInHand{false};  // the errand's vendor or trainer
     bool wishGoes{false};      // groups-2 GR15: a company member's own need just went (CompanyRules::Passes)
+    bool meets{false};         // the running join is the guild's meeting
 };
 
 enum class StatusBreak : std::uint8_t
@@ -3062,7 +3068,9 @@ static_assert(sizeof(STATUS_BREAKS) / sizeof(STATUS_BREAKS[0]) == StatusEnd::STA
 
 inline StatusYield YieldAtPlan(StatusAtPlan const& at)
 {
-    StatusBreak const row = at.status < StatusEnd::STATUS_COUNT ? STATUS_BREAKS[at.status] : StatusBreak::Never;
+    StatusBreak const row = at.meets                              ? StatusBreak::Join
+                            : at.status < StatusEnd::STATUS_COUNT ? STATUS_BREAKS[at.status]
+                                                                  : StatusBreak::Never;
     if (row == StatusBreak::Any)
         return StatusYield::Breaks;
     // Groups-2 GR15: an own need's wish that just went yields as a leading Join (its errand is the member's interlude)

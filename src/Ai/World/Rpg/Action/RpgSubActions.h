@@ -199,15 +199,6 @@ private:
     std::string const ActionName() override;
 };
 
-class RpgBuyPetitionAction : public RpgSubAction
-{
-public:
-    RpgBuyPetitionAction(PlayerbotAI* botAI, std::string const name = "rpg buy petition") : RpgSubAction(botAI, name) {}
-
-private:
-    std::string const ActionName() override;
-};
-
 class RpgUseAction : public RpgSubAction
 {
 public:

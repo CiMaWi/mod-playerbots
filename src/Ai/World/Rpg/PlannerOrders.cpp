@@ -73,14 +73,15 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
     {
         GoalApply::NoteStatusEnd(*state.goals, outcome, toIdle, note);
         // The interlude that holds the slot ended: a failure stamps its kind's retry time (3.19 (6)); an errand that
-        // finished reads whether its repair is still due (the gear once, only at that end)
+        // finished reads whether its repair, or the favour it went for, is still due (once, only at that end)
         Goals::GoalKind const kind = state.goals->slot.Query().kind;
         // NQL4a: a trip's end changed what the plans before it priced; the held plan and a job still out are not used
         if (toIdle && GoalApply::EndChangesPlans(kind))
             ++state.stateVersion;
-        bool const repairDue = kind == Goals::GoalKind::Errand && outcome == StatusEnd::Outcome::Finished &&
-                               WorldTravel::RepairLevelOf(botAI->GetBot()) >= WorldTravel::NeedLevel::Pressing;
-        GoalApply::NoteInterludeEnd(*state.goals, kind, outcome, getMSTime(), repairDue, botAI->GetBot()->GetLevel(),
+        bool const stillDue = kind == Goals::GoalKind::Errand && outcome == StatusEnd::Outcome::Finished &&
+                              (WorldTravel::RepairLevelOf(botAI->GetBot()) >= WorldTravel::NeedLevel::Pressing ||
+                               FavourStays(botAI, state.goals->slot.Query().reason));
+        GoalApply::NoteInterludeEnd(*state.goals, kind, outcome, getMSTime(), stillDue, botAI->GetBot()->GetLevel(),
                                     note);
         LogStrengthEnd(botAI, *state.goals);       // strength SG7: a buy trip's end row
         GoalApply::NoteStrengthEnd(*state.goals);  // strength SG6: a strength goal's end, however it ends

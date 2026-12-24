@@ -338,7 +338,7 @@ float Worth(QuestIndex const* index, QuestRecord const& quest, std::uint8_t leve
 inline std::optional<Reason> Own(QuestRecord const& quest, Facts const& bot)
 {
     bool const objective = Holds(bot.objectiveQuests, quest.id);
-    if (Holds(bot.rewarded, quest.id) && !(objective && (quest.flags & REPEAT_FLAGS)))
+    if (!quest.partnerOf && Holds(bot.rewarded, quest.id) && !(objective && (quest.flags & REPEAT_FLAGS)))
         return Reason::Done;
     if (Holds(bot.inLog, quest.id))
         return Reason::InLog;
@@ -348,7 +348,7 @@ inline std::optional<Reason> Own(QuestRecord const& quest, Facts const& bot)
         return Reason::CraftChoice;
     if (ListedFor(quest, bot.supplied))
         return Reason::Impossible;
-    if (!objective && (quest.flags & REPEAT_FLAGS))
+    if (!objective && (quest.flags & REPEAT_FLAGS) && !(quest.partnerOf && Holds(bot.inLog, quest.partnerOf)))
         return Reason::Repeatable;
     if (!objective && RefusedFor(quest, SideOfRace(bot.race)) && !Holds(bot.supplied, quest.id))
         return Reason::Unsupported;

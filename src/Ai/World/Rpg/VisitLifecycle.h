@@ -35,10 +35,11 @@ inline char const* VisitEndWord(VisitKind kind, VisitEnd end)
         case VisitEnd::Timeout:
             return "timeout";
         case VisitEnd::NoSpot:
-            return kind == VisitKind::Mail      ? "no_mailbox"
-                   : kind == VisitKind::Bank    ? "no_banker"
-                   : kind == VisitKind::Auction ? "no_auctioneer"
-                                                : "no_spot";
+            return kind == VisitKind::Mail        ? "no_mailbox"
+                   : kind == VisitKind::Bank      ? "no_banker"
+                   : kind == VisitKind::Auction   ? "no_auctioneer"
+                   : kind == VisitKind::GuildBank ? "no_guild_bank"
+                                                  : "no_spot";
         case VisitEnd::Unreached:
             return "unreached";
         case VisitEnd::NoMaterials:
@@ -49,6 +50,8 @@ inline char const* VisitEndWord(VisitKind kind, VisitEnd end)
             return "bags_full";
         case VisitEnd::Cooling:
             return "cooling";
+        case VisitEnd::NoTab:
+            return "no_tab";
         case VisitEnd::Combat:
             return "combat";
         case VisitEnd::Teleport:
@@ -125,7 +128,7 @@ inline bool EquipsAfter(VisitEnd end)
 {
     return end == VisitEnd::Done || end == VisitEnd::Timeout || end == VisitEnd::NoSpot || end == VisitEnd::Unreached ||
            end == VisitEnd::NoMaterials || end == VisitEnd::NoStation || end == VisitEnd::BagsFull ||
-           end == VisitEnd::Cooling || end == VisitEnd::MapChange;
+           end == VisitEnd::Cooling || end == VisitEnd::NoTab || end == VisitEnd::MapChange;
 }
 
 // One visit at a time per bot, across the mailbox, bank and craft visits: why a visit of the kind may not start while
@@ -136,10 +139,11 @@ inline char const* VisitStartRefusal(VisitKind kind, std::optional<VisitKind> ru
         return nullptr;
     if (*running == kind)
         return "a visit runs already";
-    return *running == VisitKind::Mail      ? "a mailbox visit runs"
-           : *running == VisitKind::Bank    ? "a bank visit runs"
-           : *running == VisitKind::Auction ? "an auction visit runs"
-                                            : "a craft visit runs";
+    return *running == VisitKind::Mail        ? "a mailbox visit runs"
+           : *running == VisitKind::Bank      ? "a bank visit runs"
+           : *running == VisitKind::Auction   ? "an auction visit runs"
+           : *running == VisitKind::GuildBank ? "a guild bank visit runs"
+                                              : "a craft visit runs";
 }
 
 inline bool WithinVisitReach(float distance) { return distance <= VISIT_COMMAND_REACH_YARDS; }
