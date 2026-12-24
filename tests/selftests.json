@@ -1958,6 +1958,15 @@
             "success": "mutants missed: 0[\\s\\S]*fight-circle: \\d+ passed, 0 failed"
         },
         {
+            "file": "bot-motion-selftest.cpp",
+            "includes": [
+                "src/Mgr/Move",
+                "src/Ai/Steering",
+                "src/Ai/Base/Value"
+            ],
+            "success": "mutants missed: 0[\\s\\S]*bot-motion: \\d+ passed, 0 failed"
+        },
+        {
             "file": "fight-shift-selftest.cpp",
             "includes": [
                 "src/Ai/Steering",
