@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_CRAFTLINETYPES_H
 #define _PLAYERBOT_CRAFTLINETYPES_H
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -27,6 +28,13 @@ struct CraftReagent
     uint32_t HouseCopper = 0;   // a listed unit's price, at most that ceiling
     uint32_t VendorCopper = 0;  // a supply vendor's price a unit; 0 = no vendor sells it
 };
+
+// Economy ED5c: the units a town run needs of a reagent for its casts. The plan counts this number, the visit buys it
+// and the claim keeps it from the sale
+inline uint32_t RunUnits(uint32_t casts, uint32_t perCast)
+{
+    return static_cast<uint32_t>(std::min<uint64_t>(static_cast<uint64_t>(casts) * perCast, UINT32_MAX));
+}
 
 // Economy ED5a: a town run that makes a part of the path's next craft; For 0 = it makes the next craft itself
 struct CraftPart

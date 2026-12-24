@@ -3315,6 +3315,55 @@ inline void TownVisit(std::vector<Check>& checks)
         "step 1: " + TownRow(one, TripProviders(), oneTrip, TownCause(one, oneTrip)) +
             "; step 2: " + TownRow(two, TripProviders(), twoTrip, TownCause(two, twoTrip)));
 
+    // ED5c: the run buys for all its casts, not for the path's short stretch: a smith at 50 of 75 (2662 takes 4 bars,
+    // yellow 50, grey 90, a step of 2), 60 bars listed in lots of 20, a path line of 16
+    AuctionRules::BuyLine const stretch = AuctionRules::PathLine(2840, 16, 10, 0, {1.0f, 1.0f}, 0, 0);
+    auto const smithRun = [&buys, &stretch](std::uint32_t lag, std::uint32_t yellow, std::uint64_t gold,
+                                            std::vector<std::uint32_t> const& lotCopper)
+    {
+        ErrandSnapshot bot = buys;
+        CraftLine& line = bot.Craft.Line;
+        line.Recipe = 2662;
+        line.Skill = 50;
+        line.Cap = 75;
+        line.LagPoints = lag;
+        line.SpendCopper = gold;
+        SetPoints(line, yellow, yellow + 40, 2);
+        line.Reagents = {{2840, 4}};
+        AuctionIndex::CurrentOffers offers;
+        for (std::uint32_t const copper : lotCopper)
+        {
+            AuctionIndex::OfferLine& lot = offers.cheapest.emplace_back();
+            lot.count = 20;
+            lot.buyout = copper;
+            lot.houseId = 2;
+        }
+        FillHouse(line, line.Reagents[0], stretch, offers, 2);
+        return CraftTownOf(bot);
+    };
+    auto const runText = [](CraftTown const& run)
+    {
+        return std::to_string(run.Casts) + " casts, " + std::to_string(run.BuyCopper) + " c, " +
+               std::to_string(run.Points) + " points";
+    };
+    std::vector<std::uint32_t> const threeLots = {100, 100, 100};
+    CraftTown const allCasts = smithRun(25, 50, 100000, threeLots);
+    Add(checks, "town (ED5c): 60 bars listed and a stretch's want of 16 give the run's 13 casts, 52 bars at 5 c",
+        allCasts.Casts == 13 && allCasts.BuyCopper == 52 * 5, runText(allCasts));
+    CraftTown const orange = smithRun(25, 80, 100000, threeLots);
+    Add(checks, "town (ED5c): the run's points fade with the colour (control: an orange recipe gives 2 a cast)",
+        std::abs(allCasts.Points - 19.5f) < 0.3f && orange.Casts == 13 && orange.Points == 25.0f &&
+            smithRun(24, 80, 100000, {100, 100}).Points == 20.0f,
+        runText(allCasts) + "; orange " + runText(orange));
+    CraftTown const poorRun = smithRun(25, 50, 100, threeLots);
+    CraftTown const dearRun = smithRun(25, 50, 100000, {100, 100, 300});
+    CraftTown const smallRun = smithRun(3, 50, 100000, threeLots);
+    Add(checks,
+        "town (ED5c): gold for 20 bars gives 5 casts, a lot over the ceiling is not counted (10 casts), 3 "
+        "points of lag give 2 casts",
+        poorRun.Casts == 5 && dearRun.Casts == 10 && smallRun.Casts == 2 && smallRun.BuyCopper == 8 * 5,
+        runText(poorRun) + "; " + runText(dearRun) + "; " + runText(smallRun));
+
     // ED5a: the next craft lacks a part the bot makes itself (a jeweller at skill 1: the ring takes 2 wires, a wire 2
     // bars, 8 bars at the house, 2 rings on the path): the run makes the part. Controls: a part that gives no point and
     // one whose material nobody sells leave the ring its cause; wires in the bags, or at the house, keep the ring

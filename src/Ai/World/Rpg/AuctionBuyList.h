@@ -140,24 +140,49 @@ inline BuyLine PathLine(std::uint32_t item, std::uint32_t units, std::uint32_t c
 // minute is worth), so a tailor that loots its cloth buys a lot under what its looting costs and none above. A blocked
 // material (copperEach 0) has no line. Ranks stay with the trainers, recipes with them and the vendors but for
 // RecipeLines' one. weight: the bot's copper weight now; payout(item): one unit's vendor payout in copper;
-// vendor(item): a unit's price at a spawned vendor that stocks it, 0 none
-template <typename MaterialList, typename Held, typename Payout, typename Vendor>
+// vendor(item): a unit's price at a spawned vendor that stocks it, 0 none. runUnits(item) (economy ED5c): the units the
+// bot's town run needs of it for its casts, 0 none: the line has at least those the bot lacks of them, at the same
+// ceiling, also where the path's own short want is covered
+struct NoRunUnits
+{
+    std::uint32_t operator()(std::uint32_t) const { return 0; }
+};
+
+template <typename MaterialList, typename Held, typename Payout, typename Vendor, typename Run = NoRunUnits>
 std::vector<BuyLine> PathLines(MaterialList const& materials, std::uint8_t auctionKind, CopperWeight weight,
-                               Held const& heldNow, Payout const& payout, Vendor const& vendor)
+                               Held const& heldNow, Payout const& payout, Vendor const& vendor,
+                               Run const& runUnits = {})
 {
     std::vector<BuyLine> lines;
     for (auto const& material : materials)
     {
-        if (!material.wanted)
+        std::uint32_t const run = runUnits(material.item);
+        if (!material.wanted && !run)
             continue;
         std::uint32_t const held = heldNow(material.item);
-        std::uint32_t const lacking = material.used > held ? material.used - held : 0;
+        auto const lacking = [held](std::uint32_t units) { return units > held ? units - held : 0u; };
         std::uint32_t const other = material.source == auctionKind ? material.otherCopperEach : material.copperEach;
-        if (std::uint32_t const units = std::min<std::uint32_t>(material.wanted, lacking))
+        if (std::uint32_t const units =
+                std::max(std::min<std::uint32_t>(material.wanted, lacking(material.used)), lacking(run)))
             lines.push_back(PathLine(material.item, units, material.copperEach, other, weight, payout(material.item),
                                      vendor(material.item)));
     }
     return lines;
+}
+
+// Whether a line is decided again after a buyout at the same visit: a quest's, whose lots are often single pieces, and
+// a path line while the town run still lacks units of the item (economy ED5c). Any other line takes one lot a visit
+constexpr bool ReopensAfterBuyout(LineOwner owner, bool runLacks)
+{
+    return owner == LineOwner::Quest || (owner == LineOwner::Path && runLacks);
+}
+
+// Economy ED5c: the casts left of a town run once the house gives no more of a reagent: those the units held and still
+// planned at a vendor allow. The reagents after it are bought for these alone
+constexpr std::uint32_t RunCastsLeft(std::uint32_t casts, std::uint32_t perCast, std::uint64_t held,
+                                     std::uint64_t atVendor)
+{
+    return perCast ? static_cast<std::uint32_t>(std::min<std::uint64_t>(casts, (held + atVendor) / perCast)) : casts;
 }
 
 // Economy EC20 (DECISIONS EC.13): the skill path's recipe lines. A recipe its chosen stretch learns from a recipe item

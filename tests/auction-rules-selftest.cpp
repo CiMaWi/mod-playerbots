@@ -45,6 +45,7 @@
 #include "AuctionPricing.h"
 #include "AuctionRules.h"
 #include "AuctionSeller.h"
+#include "CraftLineTypes.h"
 #include "CraftedAsks.h"
 #include "GearWorthRules.h"
 #include "MarketRules.h"
@@ -2829,9 +2830,104 @@ void CheckNamedLine()
           "decided: unnamed lines of one entry are one, each named auction its own");
 }
 
+// Economy ED5c: a town run's reagent at the visit, as AuctionVisit.cpp plays it: the path line raised to the run's
+// units, one lot chosen, held (by mail), and the line opened again while the run lacks units
+void CheckRunLines()
+{
+    struct Row
+    {
+        std::uint32_t item;
+        std::uint32_t used;
+        std::uint32_t wanted;
+        std::uint8_t source;
+        std::uint32_t otherCopperEach;
+        std::uint32_t copperEach;
+    };
+    struct Visit
+    {
+        std::uint32_t lots{0};
+        std::uint32_t held{0};
+        std::uint32_t casts{0};
+    };
+    constexpr std::uint8_t AUCTION = 7;  // Materials::Kind::Auction
+    constexpr std::uint32_t BAR = 2840;
+    constexpr std::uint32_t PER_CAST = 4;
+    constexpr std::uint32_t CASTS = 13;
+    auto const visit = [&](std::vector<std::uint32_t> const& lotCopper, std::uint32_t casts, std::uint32_t held,
+                           std::uint32_t wanted, std::uint64_t money)
+    {
+        std::vector<AuctionFacts> lots;
+        for (std::uint32_t const copper : lotCopper)
+        {
+            AuctionFacts& lot = lots.emplace_back();
+            lot.id = static_cast<std::uint32_t>(lots.size());
+            lot.item = BAR;
+            lot.count = 20;
+            lot.startBid = lot.buyout = copper;
+            lot.endTime = MARKET_NOW + 7200;
+            lot.houseId = BUYER_HOUSE;
+        }
+        AuctionIndex::Snapshot const snapshot = Publish(lots);
+        std::vector<Row> const path = {{BAR, 16, wanted, AUCTION, 0, 10}};
+        std::vector<std::uint32_t> bought;
+        Visit seen{0, held, casts};
+        for (bool open = true; open;)
+        {
+            std::vector<BuyLine> const lines = BuyList(PathLines(
+                path, AUCTION, {1.0f, 1.0f}, [&seen](std::uint32_t) { return seen.held; },
+                [](std::uint32_t) { return 0u; }, [](std::uint32_t) { return 0u; },
+                [&seen](std::uint32_t) { return WorldTravel::RunUnits(seen.casts, PER_CAST); }));
+            if (lines.empty())
+                break;
+            BuyInput buyer;
+            buyer.spendable = money;
+            buyer.now = MARKET_NOW;
+            buyer.ownGuid = BUYER_GUID;
+            BuyChoice const choice =
+                ChooseAtVisit(snapshot.Find(BAR)->offers, lines[0], BUYER_HOUSE, bought, buyer, CeilingOf(lines[0]));
+            if (choice.kind != BuyKind::Buyout)
+            {
+                seen.casts = RunCastsLeft(seen.casts, PER_CAST, seen.held, 0);
+                break;
+            }
+            ++seen.lots;
+            seen.held += 20;
+            money -= choice.price;
+            bought.push_back(choice.auctionId);
+            open = ReopensAfterBuyout(lines[0].owner, WorldTravel::RunUnits(seen.casts, PER_CAST) > seen.held);
+        }
+        return seen;
+    };
+    auto const words = [](Visit const& seen)
+    {
+        return " (" + std::to_string(seen.lots) + " lots, " + std::to_string(seen.held) + " held, " +
+               std::to_string(seen.casts) + " casts)";
+    };
+    std::vector<std::uint32_t> const cheap(4, 100);
+    Visit const run = visit(cheap, CASTS, 0, 16, 100000);
+    Check(run.lots == 3 && run.held == 60 && run.casts == CASTS,
+          "ED5c: a run that needs 52 units buys three lots of 20 past a path's want of 16, the fourth stays" +
+              words(run));
+    Visit const later = visit(cheap, CASTS, 20, 0, 100000);
+    Check(later.lots == 2 && later.casts == CASTS,
+          "ED5c: a run whose path wants no more units still buys what its casts lack" + words(later));
+    Visit const plain = visit(cheap, 0, 0, 16, 100000);
+    Check(plain.lots == 1, "ED5c control: a path line without a run takes one lot" + words(plain));
+    Visit const dear = visit({100, 100, 300, 300}, CASTS, 0, 16, 100000);
+    Visit const poor = visit(cheap, CASTS, 0, 16, 250);
+    Check(dear.lots == 2 && dear.casts == 10 && poor.lots == 2 && poor.casts == 10,
+          "ED5c: a third lot over the ceiling, or over the purse, leaves 40 units and 10 casts" + words(dear) +
+              words(poor));
+    Check(RunCastsLeft(CASTS, PER_CAST, 20, 32) == CASTS && RunCastsLeft(CASTS, PER_CAST, 3, 0) == 0 &&
+              ReopensAfterBuyout(LineOwner::Quest, false) && !ReopensAfterBuyout(LineOwner::Use, true) &&
+              !ReopensAfterBuyout(LineOwner::Gear, true),
+          "ED5c: units planned at a vendor keep the casts; a quest's line opens again, no other owner's does");
+}
+
 void SearchBuying()
 {
     CheckBuyListHand();
+    CheckRunLines();
     CheckPathLinesAnySource();
     CheckNamedLine();
     WidthTally width;

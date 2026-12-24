@@ -607,24 +607,63 @@ void MarkEntryTried(Player* bot, uint32 entry, std::vector<uint32>& tried)
 }
 }  // namespace
 
+namespace
+{
+// The units a cast of the town run's craft takes of an entry; 0 none
+uint32 RunPerCast(TownRun const& run, uint32 entry)
+{
+    std::shared_ptr<Recipes::RecipeIndex const> const index = run.recipe ? Planner::CurrentRecipeIndex() : nullptr;
+    if (Recipes::Recipe const* const recipe = index ? index->RecipeOf(run.recipe) : nullptr)
+        for (Recipes::ItemCount const& reagent : recipe->reagents)
+            if (reagent.item == entry)
+                return reagent.count;
+    return 0;
+}
+}  // namespace
+
 // The claim (AuctionVisit.h)
 uint32 TownRunUnits(TownRun const& run, uint32 entry)
 {
     uint32 const part = run.part.Item == entry ? run.part.Units : 0;
-    if (!run.recipe)
-        return part;
-    std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
-    Recipes::Recipe const* const recipe = index ? index->RecipeOf(run.recipe) : nullptr;
-    if (!recipe)
-        return part;
-    for (Recipes::ItemCount const& reagent : recipe->reagents)
-        if (reagent.item == entry)
-            return std::max(part, reagent.count * std::max<uint32>(run.casts, 1));
-    return part;
+    return std::max(part, WorldTravel::RunUnits(std::max<uint32>(run.casts, 1), RunPerCast(run, entry)));
 }
 
 namespace
 {
+// Economy ED5c: the units the visit buys of an entry for the town run's casts, held ones included, until its craft: the
+// run's own reagents, not the part it claims for a later craft (TownRunUnits)
+uint32 RunBuyUnits(TownRun const& run, uint32 entry)
+{
+    return run.crafted ? 0 : WorldTravel::RunUnits(run.casts, RunPerCast(run, entry));
+}
+
+// The units of an entry the run may use, counted as the buy list counts them (Planner::BuyListOf): bags, bank and mail,
+// without what is held for the crafts of guild orders
+uint32 RunHeldUnits(PlayerbotAI* botAI, Player* bot, uint32 entry)
+{
+    MailKnowledge& mail = botAI->bankMail.mail;
+    ReadMailUnits(bot, mail);
+    return GuildOrderRules::OwnOf(bot->GetItemCount(entry, true) + UnitsOf(mail.units, entry),
+                                  Guilds::HeldForCrafts(bot->GetGUID().GetCounter(), entry));
+}
+
+// Economy ED5c: a line of the visit is done, bought or not: where the run still lacks units of the entry, its casts
+// fall to what is held or planned at a vendor. True when they fell
+bool CutRunCasts(PlayerbotAI* botAI, Player* bot, uint32 entry)
+{
+    TownRun& run = botAI->bankMail.townRun;
+    if (!RunBuyUnits(run, entry))
+        return false;
+    auto const vendor = std::find_if(run.vendor.begin(), run.vendor.end(),
+                                     [entry](std::pair<uint32, uint32> const& unit) { return unit.first == entry; });
+    uint32 const left = AuctionRules::RunCastsLeft(run.casts, RunPerCast(run, entry), RunHeldUnits(botAI, bot, entry),
+                                                   vendor != run.vendor.end() ? vendor->second : 0);
+    if (left >= run.casts)
+        return false;
+    run.casts = left;
+    return true;
+}
+
 // The units of a bag stack the visit lists (StockUnits): those beyond its claim of the kept skill path's use, claimed
 // over the entry's plain bag stacks as the keeps claim them (ClaimPathUnits), the stacks the visit already tried first;
 // the whole stack of an entry the path does not use (auction house WA7b). Read now, so a stack a craft used since the
@@ -1028,9 +1067,12 @@ VisitTurn AwaitPurchase(PlayerbotAI* botAI, Player* bot)
             MarkBoughtToDisenchant(botAI->bankMail, visit.awaitingEntry);
         if (buyout && visit.awaitOwner == static_cast<uint8>(AuctionRules::LineOwner::SaleInput))
             NoteSaleInput(botAI, bot, paid);
-        // A quest item's lots are often single pieces: its line opens again for what the quest still lacks (the units
-        // just bought wait in the mail, which the buy list counts), until the house has none within the limit
-        if (buyout && visit.awaitOwner == static_cast<uint8>(AuctionRules::LineOwner::Quest))
+        // A quest's line, and one the town run still lacks units of, opens again (ReopensAfterBuyout): the units just
+        // bought wait in the mail, which the buy list counts. It ends when the house has none within the limit
+        uint32 const runUnits = RunBuyUnits(botAI->bankMail.townRun, visit.awaitingEntry);
+        bool const runLacks = runUnits && runUnits > RunHeldUnits(botAI, bot, visit.awaitingEntry);
+        if (buyout &&
+            AuctionRules::ReopensAfterBuyout(static_cast<AuctionRules::LineOwner>(visit.awaitOwner), runLacks))
             std::erase(visit.decided, visit.awaitKey);
         if (buyout)
             ++visit.bought;
@@ -1165,7 +1207,7 @@ BuyerAtVisit BuyerAt(PlayerbotAI* botAI, uint8 houseId)
 }
 
 // One line of the buy step, decided once per visit unless the core refuses its purchase (then again, without the
-// refused auctions) or a quest's item still lacks units (AwaitPurchase): the units of the lots the bot leads are on
+// refused auctions) or it opens again (ReopensAfterBuyout): the units of the lots the bot leads are on
 // their way, the line's worth carries the bot's estimate and its price limit is drawn for the visit; the bot bids as
 // its kind of bidder (AH.32, AH.34, AuctionRules::ChooseAtVisit, as the market simulation's buyer); a buyout or bid
 // goes out as the core's bid packet and the step awaits its answer (true); a skip writes its rows (false). One bag, one
@@ -1576,14 +1618,18 @@ uint32 CheapestUnitHere(AuctionIndex::ItemEntry const* entry, uint8 houseId, Auc
     return Clamped(cheapest);
 }
 
-// The buy list at the auctioneer: item use's wants see what stands in this house now (WA.4)
+// The buy list at the auctioneer: item use's wants see what stands in this house now (WA.4), and the path's lines cover
+// the town run's casts (economy ED5c). Only here: a needs list, the bridge or a guild's ask claims nothing for a run
 std::vector<AuctionRules::BuyLine> BuyListHere(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot const& index,
                                                uint8 houseId)
 {
     AuctionMemory::SellerMemory const memory = AuctionMemory::MemoryOf(bot->GetGUID().GetCounter());
     int64 const now = static_cast<int64>(GameTime::GetGameTime().count());
-    return Planner::BuyListOf(botAI, [&index, &memory, houseId, now](uint32 item)
-                              { return CheapestUnitHere(index.Find(item), houseId, memory, now); });
+    TownRun const& run = botAI->bankMail.townRun;
+    return Planner::BuyListOf(
+        botAI, [&index, &memory, houseId, now](uint32 item)
+        { return CheapestUnitHere(index.Find(item), houseId, memory, now); },
+        [&run](uint32 item) { return RunBuyUnits(run, item); });
 }
 
 // Economy EC40b (EC.13): the products buyers asked for and did not get that the bot can make here, and the inputs it
@@ -1724,9 +1770,11 @@ void BuildSaleOrders(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot con
 
 // The buy step after the stock (WA4b, PLAN 3.6): each line of the buy list once per visit, then the gear lines, a
 // flipper's resale lines, the glyphs, the buffs and the inputs of products to make for sale (BuildSaleOrders), at the
-// house's current offers (WA.4: read only here, at the auctioneer), each by DecideLine. One auction per line. The bot's
-// own auctions are not left out by id (the index has no owner): the core refuses a bid on them (`own`), and the line
-// goes on to the next offer as after any refusal; each refusal leaves one more auction out, so the retries end
+// house's current offers (WA.4: read only here, at the auctioneer), each by DecideLine. One auction per line, but for
+// the lines that open again (ReopensAfterBuyout). A run's line the house does not cover lowers the run's casts, and the
+// list is read again, so the reagents after it are bought for those casts alone (economy ED5c). The bot's own auctions
+// are not left out by id (the index has no owner): the core refuses a bid on them (`own`), and the line goes on to the
+// next offer as after any refusal; each refusal leaves one more auction out, so the retries end
 VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uint8 houseId)
 {
     AuctionVisitData& visit = botAI->bankMail.auctionData;
@@ -1749,6 +1797,7 @@ VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, u
                                      [&visit](AuctionRules::BuyLine const& line) { return line.item == visit.bagAsk; }))
         lines.push_back(AuctionRules::BagLine(visit.bagAsk, visit.bagAskWorth, 0, Planner::CopperWeightOf(botAI)));
     BuyerAtVisit const at = BuyerAt(botAI, houseId);
+    bool runFell = false;
     auto const buysOf = [&](int pass)
     {
         for (AuctionRules::BuyLine const& line : lines)
@@ -1758,11 +1807,18 @@ VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, u
                 continue;
             if (DecideLine(botAI, bot, auctioneer, houseId, *index, at, line))
                 return true;
+            if (line.owner == AuctionRules::LineOwner::Path && CutRunCasts(botAI, bot, line.item))
+            {
+                runFell = true;
+                return false;
+            }
         }
         return false;
     };
     if (buysOf(0))
         return VisitTurn{VisitNext::Await};
+    if (runFell)
+        return BuyNext(botAI, bot, auctioneer, houseId);
 
     if (!visit.gearBuilt)
     {

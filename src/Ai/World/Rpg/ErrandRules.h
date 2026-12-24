@@ -19,6 +19,7 @@
 #include "CraftLineTypes.h"
 #include "ItemWorthRules.h"
 #include "MailRules.h"
+#include "SessionRules.h"
 
 // Trips and errands (travel plan WT15, PLAN 3.11, WT.6): providers say what an errand needs (a service), where it can
 // be done and what it is worth now; PlanTrip puts every errand on a stop of the trip and opens a detour only when the
@@ -302,9 +303,12 @@ struct CraftLine
     uint32_t RankBy = 0;    // the trainer spell of the rank the run needs for its points; 0 = none
     uint32_t Slots = 0;     // bag slots its first cast takes beyond what its reagents free
     uint32_t LagPoints = 0;
-    float PointsPerCast = 0.0f;  // the points a cast is expected to give at the craft's colour
-    float PointMinutes = 0.0f;   // the minutes of play a point is worth (Planner::Goals::SKILLUP_MINUTES)
-    uint64_t SpendCopper = 0;    // what the buy list's rule lets the run spend
+    float PointsPerCast = 0.0f;  // the points its first cast is expected to give at the craft's colour (SetPoints)
+    uint32_t Yellow = 0;         // economy ED5c: the skills its colour turns at; Grey 0 = every cast as the first
+    uint32_t Grey = 0;
+    uint32_t Step = 1;          // the points a skill-up gives
+    float PointMinutes = 0.0f;  // the minutes of play a point is worth (Planner::Goals::SKILLUP_MINUTES)
+    uint64_t SpendCopper = 0;   // what the buy list's rule lets the run spend
     std::vector<CraftReagent> Reagents{};
     CraftPart Part{};  // economy ED5a: the line makes a part of the path's next craft (RunCraftOf)
 };
@@ -713,6 +717,65 @@ inline void NoteRunEnd(CraftTried& record, CraftTried const& planned, bool made,
     }
 }
 
+// The colour of the line's craft and the points of its first cast, at the line's skill and cap
+inline void SetPoints(CraftLine& line, uint32_t yellow, uint32_t grey, uint32_t step)
+{
+    line.Yellow = yellow;
+    line.Grey = grey;
+    line.Step = step;
+    line.PointsPerCast = SessionRules::CraftPoints(line.Skill, line.Cap, yellow, grey, 1, step);
+}
+
+// The casts a town run wants: those that close the lag at the first cast's points
+inline uint32_t RunCasts(CraftLine const& line)
+{
+    if (!(line.PointsPerCast > 0.0f))
+        return 0;
+    double const casts = std::ceil(static_cast<double>(line.LagPoints) / line.PointsPerCast);
+    return casts < static_cast<double>(UINT32_MAX) ? static_cast<uint32_t>(casts) : UINT32_MAX;
+}
+
+// Economy ED5c: the points `casts` casts are expected to give, each at the skill the casts before it reached, since the
+// colour fades on the way; at most the lag
+inline float RunPoints(CraftLine const& line, uint32_t casts)
+{
+    float const lag = static_cast<float>(line.LagPoints);
+    if (!line.Grey)
+        return std::min(static_cast<float>(casts) * line.PointsPerCast, lag);
+    float points = 0.0f;
+    for (uint32_t cast = 0; cast < casts && points < lag; ++cast)
+    {
+        uint32_t const skill = line.Skill + static_cast<uint32_t>(std::lround(points));
+        float const gain = SessionRules::CraftPoints(skill, line.Cap, line.Yellow, line.Grey, 1, line.Step);
+        if (!(gain > 0.0f))
+            break;
+        points += gain;
+    }
+    return std::min(points, lag);
+}
+
+// Economy ED5c: what the house lists of a reagent for the run, within the path line's ceiling: the units the run's
+// casts need (RunUnits), at the dearest unit price taken. The path line's own units are its short stretch's and bound
+// nothing
+inline void FillHouse(CraftLine const& line, CraftReagent& unit, AuctionRules::BuyLine const& want,
+                      AuctionIndex::CurrentOffers const& offers, uint8_t houseId)
+{
+    uint32_t const most = RunUnits(RunCasts(line), unit.PerCast);
+    uint64_t const ceiling = AuctionRules::CeilingOf(want);
+    uint64_t units = 0;
+    for (AuctionIndex::OfferLine const& offer : offers.cheapest)
+    {
+        if (offer.houseId != houseId || !offer.buyout || !offer.count || units >= most)
+            continue;
+        uint64_t const each = (static_cast<uint64_t>(offer.buyout) + offer.count - 1) / offer.count;
+        if (each > ceiling)
+            continue;
+        units += offer.count;
+        unit.HouseCopper = std::max(unit.HouseCopper, static_cast<uint32_t>(each));
+    }
+    unit.HouseUnits = static_cast<uint32_t>(std::min<uint64_t>(units, most));
+}
+
 // Whether `casts` casts find their reagents: the bags first, then the bank, the mail, then the cheaper seller (economy
 // EC21, as the path's materials take their cheapest source): the house up to its listed units where it lists them
 // below a supply vendor's price, the vendor for the rest. `copper` is what the purchases cost, `town` notes the sources
@@ -883,8 +946,7 @@ inline CraftTown CraftTownOf(ErrandSnapshot const& snapshot)
         return town;
     }
 
-    double const casts = std::ceil(static_cast<double>(line.LagPoints) / line.PointsPerCast);
-    uint32_t const most = casts < static_cast<double>(UINT32_MAX) ? static_cast<uint32_t>(casts) : UINT32_MAX;
+    uint32_t const most = RunCasts(line);
     CraftSources any;
     any.Bank = snapshot.Governed && HasServices(snapshot.Stops, SERVICE_BANKER);
     any.Mail = snapshot.Governed;
@@ -920,7 +982,7 @@ inline CraftTown CraftTownOf(ErrandSnapshot const& snapshot)
     }
 
     CraftCastsFit(line, town.Casts, from, town.BuyCopper, town);
-    town.Points = std::min(static_cast<float>(town.Casts) * line.PointsPerCast, static_cast<float>(line.LagPoints));
+    town.Points = RunPoints(line, town.Casts);
     town.WorthCopper = town.Points * std::max(line.PointMinutes, 0.0f) * snapshot.Rates.EarnCopperPerMinute;
     return town;
 }
