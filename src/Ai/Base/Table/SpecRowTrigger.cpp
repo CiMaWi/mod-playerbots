@@ -878,12 +878,9 @@ private:
         float const physicalShare = Survival::PhysicalShare(botAI, bot);
         if (!AnswerRules::Fits(tool, physicalShare))
             return false;
-        if (!DefensiveRules::Due(facts, big,
-                                 [this, physicalShare]()
-                                 {
-                                     return OtherBigRuns() ||
-                                            Survival::Protected(bot, physicalShare) >= AnswerRules::STRONG_SHARE;
-                                 }))
+        if (!DefensiveRules::Due(
+                facts, big, [this, physicalShare]()
+                { return OtherBigRuns() || Survival::Protected(bot, physicalShare) >= AnswerRules::STRONG_SHARE; }))
             return false;
         if (!AnswerRules::ORDER_ON)
             return true;

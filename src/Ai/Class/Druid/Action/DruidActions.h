@@ -349,13 +349,18 @@ public:
 class CastPartyNourishAction : public HealPartyMemberAction
 {
 public:
-    CastPartyNourishAction(PlayerbotAI* botAI) : HealPartyMemberAction(botAI, "nourish", 25.0f, HealingManaEfficiency::LOW) {}
+    CastPartyNourishAction(PlayerbotAI* botAI)
+        : HealPartyMemberAction(botAI, "nourish", 25.0f, HealingManaEfficiency::LOW)
+    {
+    }
 };
 
 class CastDruidRemoveCurseOnPartyAction : public CurePartyMemberAction
 {
 public:
-    CastDruidRemoveCurseOnPartyAction(PlayerbotAI* botAI) : CurePartyMemberAction(botAI, "remove curse", DISPEL_CURSE) {}
+    CastDruidRemoveCurseOnPartyAction(PlayerbotAI* botAI) : CurePartyMemberAction(botAI, "remove curse", DISPEL_CURSE)
+    {
+    }
 
     bool isUseful() override;
     std::vector<NextAction> getPrerequisites() override;
@@ -364,8 +369,7 @@ public:
 class CastInsectSwarmOnAttackerAction : public CastDebuffSpellOnAttackerAction
 {
 public:
-    CastInsectSwarmOnAttackerAction(PlayerbotAI* botAI)
-        : CastDebuffSpellOnAttackerAction(botAI, "insect swarm", true)
+    CastInsectSwarmOnAttackerAction(PlayerbotAI* botAI) : CastDebuffSpellOnAttackerAction(botAI, "insect swarm", true)
     {
     }
 };
@@ -405,7 +409,9 @@ class BlanketHotTargetValue : public CalculatedValue<ObjectGuid>, public Qualifi
 {
 public:
     BlanketHotTargetValue(PlayerbotAI* botAI)
-        : CalculatedValue<ObjectGuid>(botAI, "blanket hot target", BLANKET_TARGET_CACHE_MS) {}
+        : CalculatedValue<ObjectGuid>(botAI, "blanket hot target", BLANKET_TARGET_CACHE_MS)
+    {
+    }
 
 protected:
     ObjectGuid Calculate() override;

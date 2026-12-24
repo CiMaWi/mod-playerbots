@@ -3338,8 +3338,8 @@ bool DruidPoisonHolds(std::vector<spec::Row> const& rows)
 
 void TestDruidPoison()
 {
-    for (spec::TableView const& table : {druid::BalanceTable.View(), druid::RestoTable.View(), druid::CatTable.View(),
-                                         druid::BearTable.View()})
+    for (spec::TableView const& table :
+         {druid::BalanceTable.View(), druid::RestoTable.View(), druid::CatTable.View(), druid::BearTable.View()})
     {
         std::vector<spec::Row> rows = RowsOf(table);
         Check(DruidPoisonHolds(rows), std::string(table.name) + ": Cure Poison until Abolish Poison is known");
@@ -4078,7 +4078,8 @@ void TestHunterPet()
         std::vector<spec::Row> const rows = RowsOf(table);
         Check(HunterPetHolds(rows), name + ": Call Pet is the one Summon row and heads the Rotation");
 
-        auto const at = [](std::vector<spec::Row>& list) {
+        auto const at = [](std::vector<spec::Row>& list)
+        {
             return std::find_if(list.begin(), list.end(),
                                 [](spec::Row const& row) { return row.action == "call pet"; });
         };

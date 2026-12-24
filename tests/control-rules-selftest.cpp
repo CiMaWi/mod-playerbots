@@ -66,9 +66,8 @@ bool AllHold(HoldInput const& in)
     bool reasons = in.marked || (in.healthPct > in.healthBar && !in.heldByTank && !in.inPack);
     bool danger = in.marked || in.danger >= 0.4f;
     bool notTarget = !in.isTarget || in.marked;
-    return notTarget && danger && reasons && in.lands && !in.occupied && in.castOk && in.inRange &&
-           !in.controlled && in.dr != DrStep::Quarter && in.dr != DrStep::Immune && !in.claimed &&
-           !(in.toolBreaks && in.dot);
+    return notTarget && danger && reasons && in.lands && !in.occupied && in.castOk && in.inRange && !in.controlled &&
+           in.dr != DrStep::Quarter && in.dr != DrStep::Immune && !in.claimed && !(in.toolBreaks && in.dot);
 }
 
 // Every cell of the grid: the twelve bits, the danger, the health and the DR step
