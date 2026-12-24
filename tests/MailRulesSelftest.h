@@ -413,6 +413,26 @@ inline void CheckUnspentMail(Checker& checker)
     checker.Check(!LeftForSpace(copy.verdicts), "a unique copy left is not a leave for room: no record");
 }
 
+// Economy 2 ED12: a purchase refused for want of room is offered again when a slot frees
+inline void CheckUnspentShop(Checker& checker)
+{
+    constexpr std::uint16_t WATER = 1 << 1;
+    constexpr std::uint16_t AMMO = 1 << 2;
+    UnspentRecord record;
+    ShopRefused(record.shop, WATER, 0);
+    checker.Check(RefusedKinds(record.shop, 0) == WATER,
+                  "a refused water purchase with full bags: water is refused, the other kinds are not");
+    ShopRefused(record.shop, AMMO, 0);
+    checker.Check(RefusedKinds(record.shop, 0) == (WATER | AMMO) && RefusedKinds(record.shop, 0) == (WATER | AMMO),
+                  "a second refused kind is remembered beside the first, at every check while nothing changes");
+    checker.Check(RefusedKinds(record.shop, 1) == 0, "a slot frees: both are offered");
+    checker.Check(RefusedKinds(record.shop, 0) == 0, "an ended record does not hold again when the slots fall back");
+
+    UnspentRecord other;
+    ShopRefused(other.shop, WATER, 3);
+    checker.Check(RefusedKinds(other.shop, 0) == 0, "a refusal with a slot free is no bag problem: no record");
+}
+
 inline void CheckUnspentAuction(Checker& checker)
 {
     // Held lots: the gain is read at the first check after the visit, and the level is the visit's
@@ -604,6 +624,7 @@ inline MailSelftestDetail::Result RunMailRulesSelftest(std::vector<std::string>&
     CheckUnique(checker);
     CheckWaiting(checker);
     CheckUnspentMail(checker);
+    CheckUnspentShop(checker);
     CheckUnspentAuction(checker);
     CheckSend(checker);
     CheckOrderMail(checker);

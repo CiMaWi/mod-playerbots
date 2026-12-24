@@ -1279,7 +1279,11 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
                 {static_cast<uint16>(skill), value, static_cast<uint16>(bot->GetPureMaxSkillValue(skill))});
     FillGatherSight(bot, snapshot);
     if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
+    {
         snapshot.leftAreas = WorldPvp::LeftAreas(botAI);
+        snapshot.refusedStock =
+            BankMail::RefusedKinds(botAI->bankMail.unspent.shop, WorldTravel::FreeGeneralSlots(bot));
+    }
     FillQuests(bot, snapshot);
     snapshot.hasHearthstone = bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1);
     snapshot.hearth = {bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ};

@@ -304,6 +304,10 @@ void ShopAtVendor(PlayerbotAI* botAI, Creature* vendor, bool repaired, uint32 mo
         uint32 const paid = moneyBefore > bot->GetMoney() ? moneyBefore - bot->GetMoney() : 0;
         if (line.need < needs.needs.size())
             SpendFunded(botAI, needs.needs[line.need], paid);
+        // Economy 2 ED12: with the bags full the kind is not offered again until a slot frees
+        if (!bought)
+            BankMail::ShopRefused(botAI->bankMail.unspent.shop, Planner::StockBit(line.kind),
+                                  WorldTravel::FreeGeneralSlots(bot));
         if (!bought && tool)
         {
             toolRow(Professions::Choice::Skip, Professions::Reason::Access, line.copper);

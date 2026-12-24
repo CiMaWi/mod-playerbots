@@ -57,11 +57,19 @@ struct UnspentBank
     std::uint32_t deposit{0};    // slots the bank offer's deposit leg had then (carried stacks that fit the bank)
 };
 
+// Economy 2 ED12: a vendor's stock purchase the core refused with no free slot left: the stock kinds (a bit per
+// Planner::UpkeepStock) no shop is offered for until a slot frees
+struct UnspentShop
+{
+    std::uint16_t kinds{0};
+};
+
 struct UnspentRecord
 {
     UnspentMail mail;
     UnspentAuction auction;
     UnspentBank bank;
+    UnspentShop shop;
 };
 
 // What the bot is now, as one errand check reads it
@@ -121,6 +129,21 @@ inline UnspentBank BankLeft(bool movedNothing, std::uint32_t freeSlots, std::uin
 inline bool BankStands(UnspentBank const& record, std::uint32_t freeSlots, std::uint32_t due, std::uint32_t deposit)
 {
     return record.on && freeSlots <= record.freeSlots && due <= record.due && deposit <= record.deposit;
+}
+
+// A refusal with a slot free has another cause (a reputation or vendor condition): it leaves no record
+inline void ShopRefused(UnspentShop& record, std::uint16_t kind, std::uint32_t freeSlots)
+{
+    if (!freeSlots)
+        record.kinds |= kind;
+}
+
+// The stock kinds no shop is offered for now (Planner::Snapshot::refusedStock); a free slot ends the record
+inline std::uint16_t RefusedKinds(UnspentShop& record, std::uint32_t freeSlots)
+{
+    if (freeSlots)
+        record.kinds = 0;
+    return record.kinds;
 }
 
 // An auction visit that ran to its end replaces the record: held lots stay in the bags, and the wanted lines were
