@@ -28,8 +28,9 @@
 //
 // A floor (Build) is a lattice of points with its joins; WalkFrom measures the walk to each. A sweep (Begin, Next,
 // Answer; Advance does all three) finds which of them the enemy sees with few rays: sectors as the enemy sees them,
-// halved from the far end. It believes that an obstacle hides all behind it, so Exit and Best ask a ray of the very
-// cell they answer. Distances and radii are centre distances in yards, a walk's length counts the height.
+// halved from the far end, those of a higher enemy in slices. It believes that an obstacle hides all behind it, so Exit
+// and Best ask a ray of the very cell they answer. Distances and radii are centre distances in yards, a walk's length
+// counts the height.
 //
 // Choices the design leaves open:
 // - A diagonal join needs a side cell joined to both its ends. The mesh stands 0.53 yd off each side of a wall, so a
@@ -78,7 +79,8 @@ constexpr std::size_t RAYS_STEP = 12;
 constexpr std::size_t TRIES_MAX = 4;
 constexpr std::size_t GROUND_MAX = 12;
 constexpr std::size_t WAY_CORNERS = 4;
-// With a longer walk a sweep takes more than SWEEP_MS (28 yd: 2.0 s on average), so a new one waits for its stands
+// With a longer walk a sweep takes more than SWEEP_MS (28 yd: 2.0 s on average), as with a higher enemy (2.3 s), so a
+// new one waits for its stands (Outlasts)
 constexpr float SOLVE_FIRST_YARDS = 20.0f;
 constexpr float WAY_SIGHT_YARDS = 3.0f;  // a stand's way is asked for its anchor's sight this far apart
 constexpr std::size_t WAY_RAYS = 3;      // kept for the way of a stand that waits
@@ -648,7 +650,10 @@ inline void WalkFrom(Floor const& floor, Cell bot, std::span<Circle const> shut,
 
 // ---- The sweep ----
 
-inline void Begin(Sweep& sweep, Floor const& floor, Walks const& walks, std::uint64_t enemy, Point at, float z)
+// `slices`: whether the sectors of a higher enemy are cut; it takes some three times the rays, too long for a cast's
+// sweep
+inline void Begin(Sweep& sweep, Floor const& floor, Walks const& walks, std::uint64_t enemy, Point at, float z,
+                  bool slices = true)
 {
     std::size_t const n = floor.cells.size();
     sweep.enemy = enemy;
@@ -664,7 +669,7 @@ inline void Begin(Sweep& sweep, Floor const& floor, Walks const& walks, std::uin
 
     float const apart = std::max(CELL_YARDS, Apart(at, Flat(walks.bot)));
     std::size_t const count = static_cast<std::size_t>(SteeringRules::TWO_PI * apart / SECTOR_YARDS);
-    bool sliced = z - walks.bot.z >= ABOVE_YARDS;
+    bool sliced = slices && z - walks.bot.z >= ABOVE_YARDS;
 #ifndef FIGHT_COVER_RIGHT
     sliced = sliced && !Wrong(Mutant::SweepsWhole);
 #endif
@@ -692,6 +697,12 @@ inline void Begin(Sweep& sweep, Floor const& floor, Walks const& walks, std::uin
         sweep.sectorOf[sweep.order[i]] = static_cast<std::uint16_t>(sweep.sectors.size() - 1);
     }
     sweep.halved = sweep.done = sweep.sectors.empty();
+}
+
+// A sweep that took longer than a look lasts: made anew at once it would never give its stands
+inline bool Outlasts(Sweep const& sweep, std::uint32_t beganMs)
+{
+    return sweep.done && sweep.doneMs - beganMs >= SWEEP_MS;
 }
 
 // The place in its order a sector asks next: its farthest cell first, then the middle of what is open

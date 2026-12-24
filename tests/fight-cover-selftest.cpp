@@ -707,6 +707,32 @@ void Hand(Tally& tally)
                 known += sweep.sight[c] == FC::Sight::Hidden;
             }
         tally.Check(14, hidden >= 10 && known * 2 >= hidden, "a shadow seen over from above is found");
+        // Only such an enemy is asked in slices, and not in the short sweep of a cast
+        auto const sectors = [&](float z, bool slices)
+        {
+            FC::Begin(sweep, floor, walks, 1, above, z, slices);
+            return sweep.sectors.size();
+        };
+        float const at = low.At(bot).z;
+        std::size_t const level = sectors(at, true);
+        tally.Check(14, sectors(at + FC::ABOVE_YARDS - 0.1f, true) == level && sectors(at - 8.0f, true) == level,
+                    "an enemy a little higher, or lower, is asked as one on the level");
+        tally.Check(14, sectors(at + FC::ABOVE_YARDS + 0.1f, true) > level && sectors(at + 8.0f, false) == level,
+                    "a higher one in slices, but not for a cast");
+        // At a step's rays every 200 ms the sliced sweep outlasts a look, so it waits for its stands; the other does
+        // not
+        auto const outlasts = [&](float z)
+        {
+            FC::Begin(sweep, floor, walks, 1, above, z);
+            std::uint32_t now = 1000;
+            for (; !sweep.done && now < 60000; now += 200)
+            {
+                tally.Check(14, !FC::Outlasts(sweep, 1000), "a sweep under way outlasts nothing");
+                FC::Advance(sweep, floor, walks, FC::RAYS_STEP, now, sees);
+            }
+            return FC::Outlasts(sweep, 1000);
+        };
+        tally.Check(14, outlasts(HIGH_YARDS) && !outlasts(at), "a sliced sweep waits for its stands");
     }
 
     // Several enemies: out of the sight of each
