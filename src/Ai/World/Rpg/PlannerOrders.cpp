@@ -489,7 +489,7 @@ bool NoteCreditAt(PlayerbotAI* botAI, std::uint32_t node, DangerNode const& take
 {
     Planner::BotState& state = botAI->planner;
     Player* const bot = botAI->GetBot();
-    if (!state.goals || !bot || !node || state.goals->failures.entries.empty())
+    if (!state.goals || !bot || !node)
         return false;
     GoalApply::BotGoals& goals = *state.goals;
     auto const holds = [&goals, bot, node]
@@ -497,9 +497,10 @@ bool NoteCreditAt(PlayerbotAI* botAI, std::uint32_t node, DangerNode const& take
     bool const before = holds();
     GoalApply::NoteNodeSuccess(goals, node, taken, bot->GetLevel(), GameMs());
     SettleFailures(bot, goals);
-    if (!before || holds())
+    if (holds())
         return false;
-    ++state.stateVersion;  // a plan out from before it would leave the node out
+    if (before)
+        ++state.stateVersion;  // a plan out from before it would leave the node out
     return true;
 }
 
@@ -531,7 +532,10 @@ void NoteLiving(PlayerbotAI* botAI, std::vector<QuestFieldExec::Candidate> const
                                                           object == (member.kind == NodeTargetKind::Object);
                                                });
                         }))
+        {
             FailureBook::SeenAlive(book, FailureBook::Subject(entry.subject), GameMs());
+            ++state.stateVersion;  // a plan out from before it would leave the node out
+        }
     }
 }
 

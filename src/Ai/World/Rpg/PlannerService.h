@@ -276,8 +276,8 @@ void OnServiceEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool visited);
 void NoteDangerJudged(PlayerbotAI* botAI, QuestOrder const& order, DangerNode const& left, std::uint32_t own);
 // A credit at an order's node, the strongest fight begun alone there `taken` (QuestOrderRun::taken; in a group none):
 // what failed at the node is forgotten, a judged danger only by a fight as strong (GoalApply::NoteNodeSuccess, WS.40;
-// `quest_field danger_clear held`) or as the credit of a quest it is about (`credit`). The bot's map thread. True: a
-// judged danger held there and no longer does
+// `quest_field danger_clear held`) or as the credit of a quest it is about (`credit`). The bot's map thread. True: no
+// judged danger holds there now, also when a read of the book found the credit first
 bool NoteCreditAt(PlayerbotAI* botAI, std::uint32_t node, DangerNode const& taken);
 namespace QuestFieldExec
 {
