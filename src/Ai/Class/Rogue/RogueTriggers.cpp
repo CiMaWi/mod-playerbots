@@ -8,6 +8,8 @@
 
 #include <algorithm>
 
+#include "ComboFinishRules.h"
+#include "EstimatedLifetimeValue.h"
 #include "GenericTriggers.h"
 #include "Playerbots.h"
 #include "RogueOpeningRules.h"
@@ -87,5 +89,22 @@ bool KnivesNotDueTrigger::IsActive() { return !botAI->HasStrategy("aoe", BOT_STA
 bool SlicePointsTrigger::IsActive()
 {
     Unit* const target = AI_VALUE(Unit*, "current target");
-    return !target || !target->IsPlayer() || AI_VALUE2(uint8, "combo", "current target") < rogue::FINISH_POINTS;
+    ComboFinishRules::SliceFacts facts;
+    facts.hasTarget = target != nullptr;
+    if (target)
+    {
+        facts.player = target->IsPlayer();
+        facts.comboPoints = AI_VALUE2(uint8, "combo", "current target");
+        facts.finishPoints = rogue::FINISH_POINTS;
+        facts.enemies = AI_VALUE(uint8, "attacker count");
+        facts.level = bot->GetLevel();
+        facts.lifeS = EstimatedLifeSeconds(botAI, target);
+    }
+    return ComboFinishRules::SliceWorth(facts);
+}
+
+bool RuptureLifeTrigger::IsActive()
+{
+    Unit* const target = AI_VALUE(Unit*, "current target");
+    return target && ComboFinishRules::RuptureWorth(target->IsPlayer(), EstimatedLifeSeconds(botAI, target));
 }

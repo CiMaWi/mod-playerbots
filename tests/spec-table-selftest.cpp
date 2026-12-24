@@ -3817,6 +3817,81 @@ void TestKe7aRows()
         if (row.action == "hemorrhage")
             row = WithoutTerm(row, spec::Atom::Trigger);
     Check(!Ke7aWaitHolds(mutant, "hemorrhage", inFront), "ke7a: mutant: the free Hemorrhage without its term fails");
+    mutant = combat;
+    for (spec::Row& row : mutant)
+        if (row.action == "sinister strike")
+            row = WithoutTerm(row, spec::Atom::Trigger);
+    Check(!Ke7aWaitHolds(mutant, "sinister strike", knivesFree),
+          "ke7a: mutant: combat's free Sinister Strike without its term fails");
+    mutant = assassin;
+    for (spec::Row& row : mutant)
+        if (row.action == "sinister strike")
+            row.needCount = 0;
+    Check(!Ke7aWaitHolds(mutant, "sinister strike", noMutilate),
+          "ke7a: mutant: assassination's free Sinister Strike with Mutilate known fails");
+}
+
+// class-combat-3 KE1b: Retribution's seal family, Command above the stacking seals only solo; the finishers' Rupture
+// rows ask for the target's life, Hunger for Blood's bleed does not
+bool Ke1bRetSealHolds(std::vector<spec::Row> const& rows)
+{
+    std::vector<spec::Row> seals;
+    for (spec::Row const& row : rows)
+        if (row.action.starts_with("seal of ") && row.action != "seal of wisdom")
+            seals.push_back(row);
+    std::array<std::string_view, 5> const order = {"seal of command", "seal of corruption", "seal of vengeance",
+                                                   "seal of command", "seal of righteousness"};
+    if (seals.size() != order.size())
+        return false;
+    for (size_t i = 0; i < order.size(); ++i)
+        if (seals[i].action != order[i] || seals[i].whenCount != (i == 0 ? 1 : 0))
+            return false;
+    return seals[0].when[0].atom == spec::Atom::Solo;
+}
+
+bool Ke1bRuptureHolds(std::vector<spec::Row> const& rows)
+{
+    size_t finishers = 0;
+    for (spec::Row const& row : rows)
+    {
+        if (row.action != "rupture")
+            continue;
+        bool const life = HasNamedTerm(row, spec::Atom::Trigger, "target lives for rupture");
+        if (HasNamedTerm(row, spec::Atom::Trigger, "rupture for hunger"))
+        {
+            if (life)
+                return false;
+            continue;
+        }
+        if (!life || !HasTerm(row, spec::Atom::Combo))
+            return false;
+        ++finishers;
+    }
+    return finishers == 1;
+}
+
+void TestKe1bRows()
+{
+    std::vector<spec::Row> const ret = RowsOf(paladin::RetributionTable.View());
+    Check(Ke1bRetSealHolds(ret), "ke1b: ret: Seal of Command above the stacking seals, solo only");
+    std::vector<spec::Row> mutant = ret;
+    for (spec::Row& row : mutant)
+        if (row.action == "seal of command")
+            row = WithoutTerm(row, spec::Atom::Solo);
+    Check(!Ke1bRetSealHolds(mutant), "ke1b: mutant: Seal of Command first in a group too fails");
+    Check(!Ke1bRetSealHolds(RowsOf(paladin::OffhealTable.View())), "ke1b: mutant: the shared seal rows fail");
+
+    for (spec::TableView const& table :
+         {rogue::AssassinationTable.View(), rogue::CombatTable.View(), rogue::SubtletyTable.View()})
+    {
+        std::vector<spec::Row> const rows = RowsOf(table);
+        Check(Ke1bRuptureHolds(rows), "ke1b: " + std::string(table.name) + ": the finisher Rupture asks for life");
+        std::vector<spec::Row> bare = rows;
+        for (spec::Row& row : bare)
+            if (row.action == "rupture")
+                row = WithoutTerm(row, spec::Atom::Trigger);
+        Check(!Ke1bRuptureHolds(bare), "ke1b: " + std::string(table.name) + ": mutant: Rupture without the term");
+    }
 }
 
 // KC14d-1 (KC.67, KC.68): every shaman table drops Magma Totem for three enemies round the bot, above the rows that
@@ -4444,6 +4519,7 @@ int main()
     TestRelieveUse();
     TestRogueSubtlety();
     TestRogueSap();
+    TestKe1bRows();
     TestRogueUtility();
     TestSurvivalTools();
     TestHeldAndUnattacked();

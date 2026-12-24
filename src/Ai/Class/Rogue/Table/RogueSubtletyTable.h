@@ -41,8 +41,9 @@ inline constexpr auto SubtletyRows = spec::Rows(
     spec::Spender("eviscerate").When(spec::Trigger("target dies before next point")), SliceRows,
     // Preparation resets the escapes while one of them cools (its action's gate)
     spec::Cooldown("preparation", spec::CooldownUse::Reset), race::RaceCooldownRows,
-    // Rupture at five combo points (the action's life gate keeps it to a durable target), Eviscerate as its link
-    spec::Spender("rupture").When(spec::Combo(5)), spec::Spender("eviscerate").When(spec::Combo(5)), KnivesRow,
+    // Rupture at five combo points (on a creature only with 12 s of life left), Eviscerate as its link
+    spec::Spender("rupture").When(spec::Combo(5), spec::Trigger("target lives for rupture")),
+    spec::Spender("eviscerate").When(spec::Combo(5)), KnivesRow,
     // Backstab behind the target (its own dagger gate), Hemorrhage there only at high energy, which Backstab needs, and
     // at any energy when not behind, Sinister Strike only before Hemorrhage is known
     spec::Builder("backstab").When(spec::Trigger("behind target")),

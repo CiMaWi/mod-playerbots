@@ -17,6 +17,15 @@
 
 namespace paladin
 {
+// Retribution's seal family (class-combat-3 KE1b): Wisdom as in SealRows, then Command above the stacking seals while
+// solo (a short fight never stacks them), then the generic order
+inline constexpr auto RetributionSealRows =
+    spec::Rows(spec::Renewal("seal of wisdom", Subject::Self).When(spec::PowerBelow(30)),
+               spec::Renewal("seal of wisdom", Subject::Self).When(spec::PowerBelow(70), spec::Has("seal of wisdom")),
+               spec::Renewal("seal of command", Subject::Self).When(spec::Solo()),
+               spec::Renewal("seal of corruption", Subject::Self), spec::Renewal("seal of vengeance", Subject::Self),
+               spec::Renewal("seal of command", Subject::Self), spec::Renewal("seal of righteousness", Subject::Self));
+
 inline constexpr auto RetributionRows = spec::Rows(
     // Survive, Dispel, Interrupt
     SurviveRows, CureRows, FreedomRows, InterruptRows,
@@ -27,7 +36,7 @@ inline constexpr auto RetributionRows = spec::Rows(
     // Flight (awareness AS12b): the hinders
     FleeHinderRows,
     // Rotation: the heals under the shield first
-    BubbleHealRows, SnareRows, ThreatRows, SealRows, spec::Aoe("divine storm", spec::Centre::Self, 3),
+    BubbleHealRows, SnareRows, ThreatRows, RetributionSealRows, spec::Aoe("divine storm", spec::Centre::Self, 3),
     // Holy Wrath's action asks for an undead or a demon in its reach (KC.236)
     spec::Aoe("consecration", spec::Centre::Self, 3), spec::Aoe("holy wrath", spec::Centre::Self, 2),
     race::RaceCooldownRows, spec::Cooldown("avenging wrath", spec::CooldownUse::Damage), UtilityRows, AuraRows,

@@ -40,6 +40,7 @@
 #include "GenericTriggers.h"
 #include "GroupClaimsBot.h"
 #include "ItemUsable.h"
+#include "LifeRules.h"
 #include "Live.h"
 #include "Log.h"
 #include "MemberRowRules.h"
@@ -693,6 +694,7 @@ public:
         spellId = context->GetValue<uint32>("spell id", spell);
         attackers = context->GetValue<GuidVector>("attackers");
         currentTarget = context->GetValue<Unit*>("current target");
+        groupDps = context->GetValue<float>("estimated group dps");
     }
 
     bool IsActive() override
@@ -703,7 +705,11 @@ public:
         if (id != shapeId)
         {
             shapeId = id;
-            shape = AreaShapeOf(bot, sSpellMgr->GetSpellInfo(id));
+            SpellInfo const* const info = sSpellMgr->GetSpellInfo(id);
+            shape = AreaShapeOf(bot, info);
+            channelS = info && info->IsChanneled() && info->GetDuration() > 0
+                           ? static_cast<float>(info->GetDuration()) / IN_MILLISECONDS
+                           : 0.0f;
             ground = centre == spec::Centre::Ground
                          ? botAI->GetAiObjectContext()->GetValue<ObjectGuid>("area ground", static_cast<int32>(id))
                          : nullptr;
@@ -723,16 +729,26 @@ public:
         if (excluding)
             exclusions = GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::Aoe);
         AreaRules::Tally tally;
+        // A channel's pack (class-combat-3 KE1b): the counted enemies' health, and whether a player is among them
+        float packHealth = 0.0f;
+        bool player = false;
         for (ObjectGuid const guid : enemies)
         {
             Unit* const unit = botAI->GetUnit(guid);
             if (!unit || !unit->IsAlive())
                 continue;
             bool const in = AreaRules::Contains(area, PointOf(unit), unit->GetObjectSize(), unit->GetBoundaryRadius());
-            AreaRules::AddEnemy(tally, in, in && excluding && exclusions.count(guid),
-                                in && CombatTarget::BreakableControl(botAI, unit));
+            bool const excluded = in && excluding && exclusions.count(guid);
+            AreaRules::AddEnemy(tally, in, excluded, in && CombatTarget::BreakableControl(botAI, unit));
+            if (channelS > 0.0f && in && !excluded)
+            {
+                packHealth += static_cast<float>(unit->GetHealth());
+                player = player || unit->IsCharmedOwnedByPlayerOrPlayer();
+            }
         }
-        return AreaRules::Live(shape, tally, count, tally.controlled && AttackersValue::FreeEnemy(botAI));
+        if (!AreaRules::Live(shape, tally, count, tally.controlled && AttackersValue::FreeEnemy(botAI)))
+            return false;
+        return channelS <= 0.0f || LifeRules::ChannelWorth(packHealth, groupDps->Get(), channelS, player);
     }
 
 private:
@@ -775,8 +791,10 @@ private:
     Value<GuidVector>* attackers = nullptr;
     Value<Unit*>* currentTarget = nullptr;
     Value<ObjectGuid>* ground = nullptr;
+    Value<float>* groupDps = nullptr;
     uint32 shapeId = 0;
     AreaRules::Shape shape;
+    float channelS = 0.0f;  // the spell's channel time, 0 for no channel
     GuidSet exclusions;
 };
 

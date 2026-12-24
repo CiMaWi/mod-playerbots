@@ -42,11 +42,20 @@ public:
     bool IsActive() override;
 };
 
-// Slice and Dice may take the points: always but on a player, where a finisher is worth more than its length
+// Slice and Dice may take the points (KE.2, ComboFinishRules::SliceWorth): on a player below the finisher's count,
+// against two or more enemies, against one creature from level 42 when it lives long enough
 class SlicePointsTrigger : public Trigger
 {
 public:
     SlicePointsTrigger(PlayerbotAI* botAI) : Trigger(botAI, "points for slice and dice") {}
+    bool IsActive() override;
+};
+
+// A finisher's Rupture asks for the target's life (ComboFinishRules::RuptureWorth); players unchanged
+class RuptureLifeTrigger : public Trigger
+{
+public:
+    RuptureLifeTrigger(PlayerbotAI* botAI) : Trigger(botAI, "target lives for rupture") {}
     bool IsActive() override;
 };
 
