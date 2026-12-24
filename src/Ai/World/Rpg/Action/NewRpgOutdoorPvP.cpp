@@ -685,6 +685,7 @@ bool NewRpgOutdoorPvpAction::Take(Visit& data, uint32 now)
         if (bot->IsNonMeleeSpellCast(false, false, true) || getMSTimeDiff(data.actedMs, now) < ACT_AGAIN_MS)
             return true;
         data.actedMs = 0;
+        data.triedMs = now;
         return ++data.tries < TAKE_TRIES || passOver();
     }
     switch (Approach(data.load, LOAD_REACH_YARDS))
@@ -907,8 +908,10 @@ Objectives::TownVerdict NewRpgOutdoorPvpAction::WatchTown(PlayerbotAI* botAI, Vi
     Objectives::TownFacts facts;
     facts.side = static_cast<uint8>(bot->GetTeamId());
     facts.state = Seen(botAI, row);
-    // What the last click did, by the zone's signs. They may change after Take has closed its try, which then counts
-    if (data.site < facts.state.roosts.size() && (data.actedMs || data.tries))
+    // What the last click did, by the zone's signs. They may change just after Take has given it up; later than that
+    // somebody else did it
+    bool const clicked = data.actedMs || (data.triedMs && getMSTimeDiff(data.triedMs, now) < ACT_AGAIN_MS);
+    if (data.site < facts.state.roosts.size() && clicked)
     {
         Objectives::Roost const sign = facts.state.roosts[data.site];
         TownStep const step = static_cast<TownStep>(data.town);
@@ -958,7 +961,7 @@ Objectives::TownVerdict NewRpgOutdoorPvpAction::WatchTown(PlayerbotAI* botAI, Vi
         data.setOutMs = now;
         data.load.Clear();
         data.passed = {};
-        data.actedMs = data.settleMs = 0;
+        data.actedMs = data.triedMs = data.settleMs = 0;
         data.tries = 0;
         data.point = Visit::NO_POINT;
         data.inside = false;
@@ -1224,12 +1227,21 @@ bool NewRpgOutdoorPvpAction::KeepsOnFoot(PlayerbotAI* botAI)
     Visit const* const data = VisitOf(botAI);
     if (!data || data->area >= Objectives::Area::Count)
         return false;
-    // At a giver and at what it opens the bot gets off its mount (GetsReady): mounting again each time, it would never
-    // come to ask or to open
-    if (data->giverMs && (Fetches(*data) || data->standard == static_cast<uint8>(Objectives::StandardStep::Fetch)))
-        return true;
     Player* const bot = botAI->GetBot();
+    Objectives::AreaRow const& row = Objectives::RowOf(data->area);
+    // At a giver and at what it opens the bot is on foot: mounting again each time it got off, it would never come to
+    // ask or to open. Only there: after a death the way back is ridden
+    if (data->giverMs && Fetches(*data))
+    {
+        if (bot->GetMapId() == data->giver.GetMapId() && bot->GetExactDist(data->giver) <= GIVER_SEARCH_YARDS)
+            return true;
+    }
+    else if (data->giverMs && data->standard == static_cast<uint8>(Objectives::StandardStep::Fetch))
+    {
+        Objectives::Standard const& own = row.standards[bot->GetTeamId()];
+        if (bot->GetMapId() == row.map && bot->GetExactDist(own.x, own.y, own.z) <= GIVER_SEARCH_YARDS)
+            return true;
+    }
     GameObject* const load = data->load ? botAI->GetGameObject(data->load) : nullptr;
-    return (load && bot->GetExactDist(load) <= SITE_SEARCH_YARDS) ||
-           Inside(bot, Objectives::RowOf(data->area), data->point, INSIDE_SHARE);
+    return (load && bot->GetExactDist(load) <= SITE_SEARCH_YARDS) || Inside(bot, row, data->point, INSIDE_SHARE);
 }
