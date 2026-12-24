@@ -22,16 +22,12 @@
 #include "ChooseRpgTargetAction.h"
 #include "ChooseTargetActions.h"
 #include "ControlStrategy.h"
-#include "DefensiveTacticStrategy.h"
 #include "DelayAction.h"
-#include "DestroyItemAction.h"
 #include "DispelStrategy.h"
-#include "DrinkTacticStrategy.h"
 #include "DropQuestAction.h"
 #include "EmoteAction.h"
 #include "FishingAction.h"
 #include "FleeAttackersAction.h"
-#include "FocusStrategy.h"
 #include "FollowActions.h"
 #include "FoodActions.h"
 #include "GenericSpellActions.h"
@@ -39,17 +35,14 @@
 #include "GreetAction.h"
 #include "GroupProvisions.h"
 #include "GuildAcceptAction.h"
-#include "GuildCreateActions.h"
 #include "GuildManagementActions.h"
 #include "HoldOffAction.h"
 #include "InviteToGroupAction.h"
 #include "ItemFightActions.h"
 #include "KeepAtHandAction.h"
-#include "KiteTacticStrategy.h"
 #include "LeaveGroupAction.h"
 #include "LootAction.h"
 #include "LootRollAction.h"
-#include "LosTacticStrategy.h"
 #include "MoveToRpgTargetAction.h"
 #include "MovementActions.h"
 #include "NewRpgAction.h"
@@ -74,14 +67,18 @@
 #include "RpgSubActions.h"
 #include "RtiAction.h"
 #include "SayAction.h"
+#include "SearchTacticStrategy.h"
 #include "ShareQuestAction.h"
 #include "StayActions.h"
+#include "StrandActions.h"
+#include "StrikeTotemAction.h"
 #include "SuggestWhatToDoAction.h"
 #include "TrinketStrategy.h"
 #include "UseBuffsStrategy.h"
 #include "UseItemAction.h"
 #include "VehicleActions.h"
 #include "WaitForAttackAction.h"
+#include "WintergraspActions.h"
 #include "WorldBuffAction.h"
 #include "XpGainAction.h"
 
@@ -138,18 +135,11 @@ public:
         creators["leave danger"] = &ActionContext::leave_danger;
         creators["tank assist"] = &ActionContext::tank_assist;
         creators["dps assist"] = &ActionContext::dps_assist;
-        creators["arena plan"] = &ActionContext::arena_plan;
         creators["team cc"] = &ActionContext::team_cc;
         creators["cc retarget"] = &ActionContext::cc_retarget;
         creators["pvp trinket"] = &ActionContext::pvp_trinket;
         creators["dispel cc on party"] = &ActionContext::dispel_cc_on_party;
-        creators["self defensive"] = &ActionContext::self_defensive;
-        creators["regain los"] = &ActionContext::regain_los;
-        creators["break los"] = &ActionContext::break_los;
-        creators["pillar step"] = &ActionContext::pillar_step;
-        creators["kite step"] = &ActionContext::kite_step;
-        creators["prep drink"] = &ActionContext::prep_drink;
-        creators["safe drink"] = &ActionContext::safe_drink;
+        creators["search hidden"] = &ActionContext::search_hidden;
         creators["flee attackers"] = &ActionContext::flee_attackers;
         creators["keep at hand"] = [](PlayerbotAI* botAI) { return new KeepAtHandAction(botAI); };
         creators["hold off"] = [](PlayerbotAI* botAI) { return new HoldOffAction(botAI); };
@@ -169,6 +159,7 @@ public:
         creators["stay"] = &ActionContext::stay;
         creators["sit"] = &ActionContext::sit;
         creators["aggressive target"] = &ActionContext::aggressive_target;
+        creators["strike totem"] = &ActionContext::strike_totem;
         creators["attack anything"] = &ActionContext::attack_anything;
         creators["attack least hp target"] = &ActionContext::attack_least_hp_target;
         creators["attack enemy player"] = &ActionContext::attack_enemy_player;
@@ -225,16 +216,7 @@ public:
         creators["free bg join"] = &ActionContext::free_bg_join;
         creators["use random recipe"] = &ActionContext::use_random_recipe;
         creators["use start quest item"] = &ActionContext::use_start_quest_item;
-        creators["smart destroy item"] = &ActionContext::smart_destroy_item;
-        creators["disenchant random item"] = &ActionContext::disenchant_random_item;
-        creators["enchant random item"] = &ActionContext::enchant_random_item;
         creators["reset instances"] = &ActionContext::reset_instances;
-        creators["buy petition"] = &ActionContext::buy_petition;
-        creators["offer petition"] = &ActionContext::offer_petition;
-        creators["offer petition nearby"] = &ActionContext::offer_petition_nearby;
-        creators["turn in petition"] = &ActionContext::turn_in_petition;
-        creators["buy tabard"] = &ActionContext::buy_tabard;
-        creators["guild manage nearby"] = &ActionContext::guild_manage_nearby;
         creators["clean quest log"] = &ActionContext::clean_quest_log;
         creators["move near water"] = &ActionContext::move_near_water;
         creators["go fishing"] = &ActionContext::go_fishing;
@@ -267,6 +249,8 @@ public:
         // Vehicles
         creators["enter vehicle"] = &ActionContext::enter_vehicle;
         creators["leave vehicle"] = &ActionContext::leave_vehicle;
+        creators["strand task"] = &ActionContext::strand_task;
+        creators["war task"] = &ActionContext::war_task;
         creators["hurl boulder"] = &ActionContext::hurl_boulder;
         creators["ram"] = &ActionContext::ram;
         creators["steam rush"] = &ActionContext::steam_rush;
@@ -294,7 +278,6 @@ public:
         creators["rpg heal"] = &ActionContext::rpg_heal;
         creators["rpg home bind"] = &ActionContext::rpg_home_bind;
         creators["rpg queue bg"] = &ActionContext::rpg_queue_bg;
-        creators["rpg buy petition"] = &ActionContext::rpg_buy_petition;
         creators["rpg use"] = &ActionContext::rpg_use;
         creators["rpg spell"] = &ActionContext::rpg_spell;
         creators["rpg trade useful"] = &ActionContext::rpg_trade_useful;
@@ -378,6 +361,7 @@ private:
     static Action* suggest_trade(PlayerbotAI* botAI) { return new SuggestTradeAction(botAI); }
     static Action* suggest_dungeon(PlayerbotAI* botAI) { return new SuggestDungeonAction(botAI); }
     static Action* aggressive_target(PlayerbotAI* botAI) { return new AggressiveTargetAction(botAI); }
+    static Action* strike_totem(PlayerbotAI* botAI) { return new StrikeTotemAction(botAI); }
     static Action* attack_anything(PlayerbotAI* botAI) { return new AttackAnythingAction(botAI); }
     static Action* attack_least_hp_target(PlayerbotAI* botAI) { return new AttackLeastHpTargetAction(botAI); }
     static Action* attack_enemy_player(PlayerbotAI* botAI) { return new AttackEnemyPlayerAction(botAI); }
@@ -393,18 +377,11 @@ private:
     static Action* loot(PlayerbotAI* botAI) { return new LootAction(botAI); }
     static Action* release_loot(PlayerbotAI* botAI) { return new ReleaseLootAction(botAI); }
     static Action* dps_assist(PlayerbotAI* botAI) { return new DpsAssistAction(botAI); }
-    static Action* arena_plan(PlayerbotAI* botAI) { return new ArenaPlanAction(botAI); }
     static Action* team_cc(PlayerbotAI* botAI) { return new TeamCcAction(botAI); }
     static Action* cc_retarget(PlayerbotAI* botAI) { return new CcRetargetAction(botAI); }
     static Action* pvp_trinket(PlayerbotAI* botAI) { return new PvpTrinketAction(botAI); }
     static Action* dispel_cc_on_party(PlayerbotAI* botAI) { return new DispelCcOnPartyAction(botAI); }
-    static Action* self_defensive(PlayerbotAI* botAI) { return new SelfDefensiveAction(botAI); }
-    static Action* regain_los(PlayerbotAI* botAI) { return new RegainLosAction(botAI); }
-    static Action* break_los(PlayerbotAI* botAI) { return new BreakLosAction(botAI); }
-    static Action* pillar_step(PlayerbotAI* botAI) { return new PillarStepAction(botAI); }
-    static Action* kite_step(PlayerbotAI* botAI) { return new KiteStepAction(botAI); }
-    static Action* prep_drink(PlayerbotAI* botAI) { return new PrepDrinkAction(botAI); }
-    static Action* safe_drink(PlayerbotAI* botAI) { return new SafeDrinkAction(botAI); }
+    static Action* search_hidden(PlayerbotAI* botAI) { return new SearchHiddenAction(botAI); }
     static Action* flee_attackers(PlayerbotAI* botAI) { return new FleeAttackersAction(botAI); }
     static Action* retreat(PlayerbotAI* botAI) { return new AwarenessRetreatAction(botAI); }
     static Action* dps_aoe(PlayerbotAI* botAI) { return new DpsAoeAction(botAI); }
@@ -471,16 +448,7 @@ private:
 
     static Action* use_random_recipe(PlayerbotAI* botAI) { return new UseRandomRecipe(botAI); }
     static Action* use_start_quest_item(PlayerbotAI* botAI) { return new UseStartQuestItem(botAI); }
-    static Action* smart_destroy_item(PlayerbotAI* botAI) { return new SmartDestroyItemAction(botAI); }
-    static Action* disenchant_random_item(PlayerbotAI* botAI) { return new DisEnchantRandomItemAction(botAI); }
-    static Action* enchant_random_item(PlayerbotAI* botAI) { return new EnchantRandomItemAction(botAI); }
     static Action* reset_instances(PlayerbotAI* botAI) { return new ResetInstancesAction(botAI); }
-    static Action* buy_petition(PlayerbotAI* botAI) { return new BuyPetitionAction(botAI); }
-    static Action* offer_petition(PlayerbotAI* botAI) { return new PetitionOfferAction(botAI); }
-    static Action* offer_petition_nearby(PlayerbotAI* botAI) { return new PetitionOfferNearbyAction(botAI); }
-    static Action* turn_in_petition(PlayerbotAI* botAI) { return new PetitionTurnInAction(botAI); }
-    static Action* buy_tabard(PlayerbotAI* botAI) { return new BuyTabardAction(botAI); }
-    static Action* guild_manage_nearby(PlayerbotAI* botAI) { return new GuildManageNearbyAction(botAI); }
     static Action* clean_quest_log(PlayerbotAI* botAI) { return new CleanQuestLogAction(botAI); }
     static Action* move_near_water(PlayerbotAI* botAI) { return new MoveNearWaterAction(botAI); }
     static Action* go_fishing(PlayerbotAI* botAI) { return new FishingAction(botAI);}
@@ -512,6 +480,8 @@ private:
 
     // Vehicles
     static Action* enter_vehicle(PlayerbotAI* botAI) { return new EnterVehicleAction(botAI); }
+    static Action* strand_task(PlayerbotAI* botAI) { return new StrandTaskAction(botAI); }
+    static Action* war_task(PlayerbotAI* botAI) { return new WarTaskAction(botAI); }
     static Action* leave_vehicle(PlayerbotAI* botAI) { return new LeaveVehicleAction(botAI); }
     static Action* hurl_boulder(PlayerbotAI* botAI) { return new CastHurlBoulderAction(botAI); }
     static Action* ram(PlayerbotAI* botAI) { return new CastRamAction(botAI); }
@@ -540,7 +510,6 @@ private:
     static Action* rpg_heal(PlayerbotAI* botAI) { return new RpgHealAction(botAI); }
     static Action* rpg_home_bind(PlayerbotAI* botAI) { return new RpgHomeBindAction(botAI); }
     static Action* rpg_queue_bg(PlayerbotAI* botAI) { return new RpgQueueBgAction(botAI); }
-    static Action* rpg_buy_petition(PlayerbotAI* botAI) { return new RpgBuyPetitionAction(botAI); }
     static Action* rpg_use(PlayerbotAI* botAI) { return new RpgUseAction(botAI); }
     static Action* rpg_spell(PlayerbotAI* botAI) { return new RpgSpellAction(botAI); }
     static Action* rpg_trade_useful(PlayerbotAI* botAI) { return new RpgTradeUsefulAction(botAI); }

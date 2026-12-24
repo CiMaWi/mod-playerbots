@@ -13,6 +13,7 @@
 
 #include "AuctionBuyList.h"
 #include "AuctionIndexRules.h"
+#include "CraftedAsks.h"
 #include "Define.h"
 #include "EnchantRules.h"
 #include "GemRules.h"
@@ -112,6 +113,12 @@ private:
 std::optional<AuctionRules::BuyLine> ScrollLineAt(PlayerbotAI* botAI, AuctionIndex::Snapshot const& snapshot,
                                                   uint8 houseId, std::vector<uint32> const& only, uint64 spendable);
 
+// The gem or scroll the bot asks for at a visit whose upgrade line has no offer (profession coverage WPC48,
+// CraftedAsks::UpgradeAsk): of those a player could make, the one most worth to it above its reference value, by the
+// worth UpgradeOf gives a listed one; none for a bot that keeps no possessions, or that holds it (bags, bank or mail)
+std::optional<CraftedAsks::Ask> AskAt(PlayerbotAI* botAI, AuctionIndex::Snapshot const& snapshot, uint8 houseId,
+                                      std::vector<uint32> const& only, uint64 spendable);
+
 // What becomes of a held scroll at the buff tick
 enum class ScrollVerdict : uint8
 {
@@ -131,6 +138,18 @@ struct ScrollUse
 
 // The held scrolls, one per entry: at most one is used at a time, so the next read sees the enchant it put on
 std::vector<ScrollUse> ScrollUsesOf(PlayerbotAI* botAI, std::vector<Item*> const& scrolls);
+
+// Class combat 2 KD4b (KD.8): the rune a death knight wants on the weapon in the equipment slot, from RuneRules.h by
+// its role (the Blood tree tanks), the runes it knows and what the weapon takes; 0 for any other bot, slot or weapon.
+// Such a weapon takes no other permanent enchant (Read leaves it out)
+uint32 RuneOf(Player* bot, uint8 slot);
+struct DueRune
+{
+    uint8 slot = 0;  // the weapon's equipment slot
+    uint32 spell = 0;
+};
+// The worn weapons that lack their rune, the main hand first; none for a bot of another class. A few spell lookups
+std::vector<DueRune> DueRunes(Player* bot);
 
 // WPC34: the worn piece of the bot's own an enchant recipe goes on (EnchantRules::PieceFor); null when none takes
 // it (the craft visit's target, the craft stop's offer)

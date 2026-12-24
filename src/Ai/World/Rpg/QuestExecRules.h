@@ -74,13 +74,15 @@ enum class Work : std::uint8_t
     Chest,   // an item only containers hold, looted through the loot path (WT35e)
     Explore,
     Escort,
-    Event,  // a script's event (QuestEvent::Script): a spell, a gossip, a scripted scene
-    Item,   // an item no creature or object of the world drops: a vendor's, a made or a used item's
-    Talk,   // a kill objective's friendly creature that gives its credit through its gossip (WT35f)
-    Use,    // a quest item used at the objective's use rule target, through the item-use framework (WT35b)
-    Cast,   // a class spell cast on the objective's use rule target (WT35b)
-    Beat,   // questing-4 QU25: an event's giver that turns on the bot taking the quest, fought until it credits it
-    Bring,  // an item whose source comes only after an act (QuestBringRules.h): the act, then the loot of what came
+    Event,    // a script's event (QuestEvent::Script): a spell, a gossip, a scripted scene
+    Item,     // an item no creature or object of the world drops: a vendor's, a made or a used item's
+    Talk,     // a kill objective's friendly creature that gives its credit through its gossip (WT35f)
+    Use,      // a quest item used at the objective's use rule target, through the item-use framework (WT35b)
+    Cast,     // a class spell cast on the objective's use rule target (WT35b)
+    Beat,     // questing-4 QU25: an event's giver that turns on the bot taking the quest, fought until it credits it
+    Bring,    // an item whose source comes only after an act (QuestBringRules.h): the act, then the loot of what came
+    Trade,    // an item only other players have, bought on the bot's visits to the auction house (QuestTradeRules.h)
+    Partner,  // an item its partner quest pays, a quest of its own beside this one (QuestRecord::partnerOf)
     Count
 };
 constexpr std::size_t WORKS = static_cast<std::size_t>(Work::Count);
@@ -107,6 +109,8 @@ constexpr std::array<Capability, WORKS> CAPABILITIES = {{
     {"cast", "unsupported:cast", true},         // casts its own class spell on the rule's target (WT35b)
     {"beat", "unsupported:beat", true},         // takes the quest at the giver again and fights it (BeatVerdict)
     {"bring", "unsupported:bring", true},       // brings the source out, then loots it (NewRpgQuestBring.cpp)
+    {"trade", "unsupported:trade", true},       // no order of its own: the buy list's quest lines (PlannerUpkeep.cpp)
+    {"partner", "unsupported:partner", true},   // no order of its own: the partner quest's (QuestRecord::partnerOf)
 }};
 
 // Whether the work begins with the quest taken again at its giver (BeatVerdict)
@@ -131,6 +135,23 @@ inline Work WorkOf(QuestObjective const& objective, std::uint8_t team = ANY_TEAM
     std::uint8_t const sides = team < ANY_TEAM ? static_cast<std::uint8_t>(1u << team) : std::uint8_t{3};
     if (objective.bring.how != BringHow::None)
         return Work::Bring;
+    switch (objective.act.how)  // a script's credit for an act of its own (QuestActRules.h)
+    {
+        case ActHow::Fight:
+            return Work::Kill;
+        case ActHow::Trigger:
+            return Work::Explore;
+        case ActHow::Near:
+        case ActHow::Emote:
+        case ActHow::Talk:
+            return Work::Talk;
+        case ActHow::Click:
+            return Work::Object;
+        case ActHow::Beat:
+            return Work::Beat;
+        default:
+            break;
+    }
     // WT35b: a use rule wins over the objective's kind (QuestUseRules.h is the one source); the object itself used
     // (a rule without a spell) is WT35g's
     if (objective.use == UseHow::Item)
@@ -144,8 +165,14 @@ inline Work WorkOf(QuestObjective const& objective, std::uint8_t team = ANY_TEAM
                 return Work::Escort;  // WQC1: the giver brings the creature out at the accept
             return objective.talk.how != TalkHow::None && (objective.talk.friendlyTo & sides) ? Work::Talk : Work::Kill;
         case ObjectiveKind::Item:
+            if (objective.trade)
+                return Work::Trade;
+            if (objective.partner)
+                return Work::Partner;
             if (objective.sourceKinds & (SourceBit(SourceKind::Corpse) | SourceBit(SourceKind::Skin)))
                 return Work::Loot;
+            if (objective.talk.how != TalkHow::None && (objective.talk.friendlyTo & sides))
+                return Work::Talk;
             return (objective.sourceKinds & SourceBit(SourceKind::Object)) ? Work::Chest : Work::Item;
         case ObjectiveKind::Object:
             return Work::Object;
@@ -186,6 +213,21 @@ inline bool KillsAfterUse(QuestObjective const& objective)
 inline std::vector<std::uint32_t> KillEntries(QuestObjective const& objective)
 {
     std::vector<std::uint32_t> entries;
+    // A script's act: what it is fought for, or the foes it brings
+    if (objective.act.how != ActHow::None)
+    {
+        if (objective.act.how == ActHow::Fight)
+            entries = objective.act.entries;
+        entries.insert(entries.end(), objective.act.foes.begin(), objective.act.foes.end());
+        // The creatures whose own kill credits the objective stay targets
+        if (objective.act.how == ActHow::Fight && objective.kind == ObjectiveKind::Kill)
+        {
+            QuestActs::AddEntry(entries, objective.target);
+            for (std::uint32_t const entry : objective.seek)
+                QuestActs::AddEntry(entries, entry);
+        }
+        return entries;
+    }
     if (objective.kind == ObjectiveKind::Kill)
         entries.push_back(objective.target);
     if (objective.kind == ObjectiveKind::Kill || objective.kind == ObjectiveKind::Turnin)
@@ -207,7 +249,37 @@ inline std::vector<std::uint32_t> SeekContainers(QuestObjective const& objective
 {
     if (work == Work::Bring && acting)
         return objective.bring.how == BringHow::Object ? objective.bring.entries : std::vector<std::uint32_t>{};
-    return objective.seekObjects;
+    return objective.act.how == ActHow::Click ? objective.act.entries : objective.seekObjects;
+}
+
+// Whether the act brings foes the credit asks for: one there that can be fought comes before the act
+inline bool FightsAfterAct(QuestObjective const& objective)
+{
+    return objective.act.how != ActHow::None && objective.act.how != ActHow::Fight && !objective.act.foes.empty();
+}
+
+// How near the bot comes for the act at a creature: where a script answers a player in its sight, well inside its range
+inline float ActReach(QuestAct const& act, float talkYards)
+{
+    constexpr float RANGE_SHARE = 0.6f;
+    constexpr float FARTHEST = 15.0f;
+    return act.how == ActHow::Near ? std::clamp(act.yards * RANGE_SHARE, talkYards, FARTHEST) : talkYards;
+}
+
+// The area trigger of an exploring objective's place: its own, or the one of the area nearest to x, y
+inline std::uint32_t TriggerAt(QuestObjective const& objective, float x, float y)
+{
+    if (objective.act.how != ActHow::Trigger)
+        return objective.target;
+    std::uint32_t trigger = 0;
+    float best = 0.0f;
+    for (AreaPoint const& area : objective.areas)
+        if (float const yards = std::hypot(area.x - x, area.y - y); !trigger || yards < best)
+        {
+            trigger = area.trigger;
+            best = yards;
+        }
+    return trigger;
 }
 
 // WT35g: the chain's last link "talk" of an event's use: the creature whose gossip gives the quest's event (q6001's
@@ -234,8 +306,8 @@ inline bool AwaitsBroughtForth(QuestObjective const& objective, std::uint32_t si
 // questing-4 QU25: or when its giver is beaten down for it (TalkHow::Beat); WQC1: or when a talk gives it
 inline std::uint32_t ObjectiveCount(QuestRecord const& quest)
 {
-    bool const worked =
-        quest.eventUse.use != UseHow::None || AtGiver(quest.eventUse.talk.how) || TalksForEvent(quest.eventUse);
+    bool const worked = quest.eventUse.use != UseHow::None || quest.eventUse.act.how != ActHow::None ||
+                        AtGiver(quest.eventUse.talk.how) || TalksForEvent(quest.eventUse);
     return static_cast<std::uint32_t>(quest.objectives.size()) + (worked ? 1 : 0);
 }
 
@@ -354,6 +426,19 @@ inline Work RefusedWork(QuestRecord const& quest, std::uint8_t team)
     return team < SIDES && quest.refused[team] ? static_cast<Work>(quest.refused[team] - 1) : Work::Count;
 }
 
+// WPC44a: whether the quest is closed for its items alone and asks for nothing but items: the executor refuses it for
+// them, or it is listed as `items` (WPC44b: a creature no bot finds drops one, so the executor refuses nothing). A kill
+// or an event beside the items disqualifies it even where the executor does that work: a refused quest in the log gives
+// no need (QuestFields::Needs), so a quest taken for its items must be complete at once. No item's work depends on the
+// side
+inline bool AsksItemsOnly(QuestRecord const& quest)
+{
+    bool const refused = RefusedWork(quest, 0) == Work::Item && RefusedWork(quest, 1) == Work::Item;
+    return (refused || quest.impossible == ITEMS_CAUSE) && quest.event == QuestEvent::None &&
+           std::all_of(quest.objectives.begin(), quest.objectives.end(), [](QuestObjective const& objective)
+                       { return objective.kind == ObjectiveKind::Item || objective.kind == ObjectiveKind::Turnin; });
+}
+
 // The next step. `open(poiIndex)` says whether the objective in that quest-log slot still needs progress, and
 // open(POI_NONE) whether the quest's exploration or event has not happened yet (one flag in the log for both);
 // `hasSkill(id)` whether the bot has a skill; `prefer(candidates)` is a planner's pick among the candidates (nearest
@@ -380,7 +465,7 @@ Step Next(QuestRecord const& quest, LogState log, Open open, std::uint32_t mapId
         if (WorkOf(objective, team) == Work::Count || !open(objective.poiIndex))
             continue;
         // Questing-coverage: a use waits for the item its own objective fetches (QuestFetchRules.h)
-        if (objective.needs != POI_NONE && open(objective.needs))
+        if (WaitsForSlot(objective, open))
             continue;
         std::size_t const first = candidates.size();
         std::size_t left = SIZE_MAX;
@@ -661,25 +746,27 @@ struct BeatSeen
     bool inCombat{false};
     std::uint8_t restarts{0};
     bool settling{false};
+    bool away{false};  // it offers no quest while the scene it began for another player lasts
 };
 
 enum class BeatAct : std::uint8_t
 {
     Skip,     // gone or passed over: the next giver
-    Hold,     // a fight, its evade or another's fight with the giver: wait, the pursuit clock bounds it
+    Hold,     // a fight, its evade, another's fight or scene with the giver: wait, the pursuit clock bounds it
     Walk,     // into reach
     Restart,  // friendly and idle in reach: the quest dropped and taken again in one call, which starts the fight
     PassOver  // BEAT_RESTARTS restarts at this hold gave no credit
 };
 
 constexpr std::uint8_t BEAT_RESTARTS = 3;
-constexpr std::uint32_t BEAT_SETTLE_MS = 5000;  // longer than the 3 s a giver's script takes to turn hostile
+constexpr std::uint32_t BEAT_SETTLE_MS = 5000;         // longer than the 3 s a giver's script takes to turn hostile
+constexpr std::uint32_t BEAT_AWAY_MS = 6 * 60 * 1000;  // the longest wait at a giver that serves another player
 
 inline BeatAct BeatVerdict(BeatSeen const& seen)
 {
     if (!seen.present || seen.passed)
         return BeatAct::Skip;
-    if (seen.inCombat || seen.hostile || seen.busy || seen.settling)
+    if (seen.inCombat || seen.hostile || seen.busy || seen.settling || (seen.away && seen.inReach))
         return BeatAct::Hold;
     if (!seen.inReach)
         return BeatAct::Walk;
@@ -773,7 +860,7 @@ inline Pause Pursue(std::uint32_t& engagedMs, bool& ticking, bool inCombat, bool
     return pause;
 }
 
-inline bool PursuitOver(std::uint32_t engagedMs) { return engagedMs >= PURSUIT_MS; }
+inline bool PursuitOver(std::uint32_t engagedMs, std::uint32_t mostMs = PURSUIT_MS) { return engagedMs >= mostMs; }
 
 // Planner-3 PV4: a kill or loot candidate's class for the pick, 0 best (AwarenessRules::PickCandidate::tier): in sight
 // and within `bandYards` of the bot's height, else 1. One the picture does not hold has no known sight and counts as

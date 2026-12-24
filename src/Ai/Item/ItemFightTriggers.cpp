@@ -16,6 +16,7 @@
 #include "ItemUsable.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "ReachRule.h"
 
 namespace
 {
@@ -28,8 +29,7 @@ bool BodyInGroup(Player* bot)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (member && member != bot && member->IsInWorld() && member->GetMap() == bot->GetMap() &&
-            member->getDeathState() == DeathState::Corpse)
+        if (member && member != bot && ReachRule::InReach(bot, member) && member->getDeathState() == DeathState::Corpse)
             return true;
     }
     return false;

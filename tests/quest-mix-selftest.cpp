@@ -1500,7 +1500,7 @@ int FixtureRun(int argc, char** argv)
                                               [&](std::uint32_t id)
                                               {
                                                   QuestRecord const& quest = *world.index.Find(id);
-                                                  return quest.worldState || Take::IsGrey(quest, row.bot.level);
+                                                  return quest.worldState || Take::IsGrey(quest, row.bot.level, 0);
                                               });
                       }),
           "takes: no bot has a grey or an event quest to take");

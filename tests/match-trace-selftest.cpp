@@ -38,6 +38,9 @@ int main()
     Check(ClaimJson(1300, 11, ClaimIndex(Intent::Retreat), 0, 0) ==
               "{\"t\":1300,\"k\":\"claim\",\"u\":11,\"what\":\"retreat\",\"tgt\":0}",
           "a goal has no spell");
+    Check(TeamJson(1500, 11, "push", 22, 300, 45) ==
+              R"({"t":1500,"k":"team","u":11,"phase":"push","tgt":22,"own":300,"enemy":45})",
+          "a phase's row");
     Check(InterruptJson(1400, 22, 11, 2060, 1766) ==
               "{\"t\":1400,\"k\":\"interrupt\",\"u\":22,\"by\":11,\"spell\":2060,\"with\":1766}",
           "a stopped cast names its author and both spells");
@@ -57,6 +60,7 @@ int main()
     for (std::uint8_t what = 0; what < CLAIM_NAMES.size(); ++what)
         Check(ClaimJson(ms, guid, what, guid, spell).size() + 1 <= CLAIM_BYTES, "claim bound");
     Check(InterruptJson(ms, guid, guid, spell, spell).size() + 1 <= INTERRUPT_BYTES, "interrupt bound");
+    Check(TeamJson(ms, guid, "opening", guid, -10, 36000).size() + 1 <= TEAM_BYTES, "team bound");
 
     // Who stopped a cast
     StopMemory stops;

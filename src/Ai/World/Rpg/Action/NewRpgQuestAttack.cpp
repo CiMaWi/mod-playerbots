@@ -33,6 +33,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "PvpCover.h"
 #include "QuestDef.h"
 #include "QuestExecRules.h"
 #include "QuestFieldExec.h"
@@ -103,8 +104,6 @@ bool NewRpgAttackQuestTargetAction::Execute(Event /*event*/)
             return "flight";
         if (cause)
             return cause.Word();
-        if (!bot->IsWithinLOSInMap(target))
-            return "sight";
         if (botAI->IsInVehicle() && !botAI->IsInVehicle(false, false, true))
             return "vehicle";
         if (AlreadyAttacking(target, AI_VALUE(Unit*, "current target"), ShouldMelee(target)))
@@ -162,9 +161,11 @@ bool NewRpgDoQuestAction::ValidTarget(NewRpgInfo::DoQuest& data, Creature* creat
     if (!SoughtTarget::Open(bot, creature) || Planner::QuestExec::Remembered(data.passed, creature->GetGUID()))
         return false;
     // WT35g: what a use brought forth is killed when it is hostile; a neutral one the use made (a cured beast) is left
-    if ((data.work == static_cast<uint8>(Planner::QuestExec::Work::Use) ||
-         data.work == static_cast<uint8>(Planner::QuestExec::Work::Cast)) &&
-        !bot->IsHostileTo(creature))
+    // The same for what a script's act brings out or turns on the bot (QuestActRules.h)
+    using Planner::QuestExec::Work;
+    Work const work = static_cast<Work>(data.work);
+    if ((work == Work::Use || work == Work::Cast || work == Work::Talk || work == Work::Object) &&
+        !SoughtTarget::Turned(bot, creature))
         return false;
     if (SkipListed(data, creature))
         return false;
@@ -217,7 +218,8 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
     {
         return ValidTarget(data, creature, nodes.get()) &&
                (!atSpot || std::hypot(creature->GetPositionX() - spotX, creature->GetPositionY() - spotY) <=
-                               AwarenessRules::STRENGTH.helpYards);
+                               AwarenessRules::STRENGTH.helpYards) &&
+               !LeavesCovered(creature);
     };
     std::vector<Creature*> asked;
     Creature* unasked = nullptr;
@@ -319,7 +321,8 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
     float const yards = creature ? bot->GetDistance(creature) : 0.0f;
     // In reach, so no walk (below): only such a tick counts toward the pursuit
     bool const inReach = creature && yards <= QUEST_ENGAGE_YARDS;
-    bool const inSight = inReach && bot->IsWithinLOSInMap(creature);
+    // As the walk's opener (Steering's AttackWalk) and the attack door ask it, or the one opens what the other walks to
+    bool const inSight = inReach && Steering::SeesToAct(bot, creature);
     Pause const pause = Planner::QuestExec::Pursue(data.engagedMs, data.ticking, inCombat, inSight, sinceLast);
     if (pause != Pause::None)
         Trace(bot, "pause", pause == Pause::Combat ? "combat" : "gap", data.engagedMs / 1000.0f, data.questId,
@@ -364,6 +367,8 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
         if (data.order && TakeAssist(data))
             return true;
         ObjectGuid const held = data.targetGuid;
+        cover = WorldPvp::LookForCover(botAI);
+        leavesCovered = true;
         if (SeekTarget(data, yards * 0.5f, data.order ? creature->GetEntry() : 0, true) && data.targetGuid != held)
             return true;
     }

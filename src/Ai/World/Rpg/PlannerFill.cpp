@@ -27,7 +27,6 @@
 #include "BotTraitMgr.h"
 #include "BotTravel.h"
 #include "BridgeKnowledgeRules.h"
-#include "CharacterCache.h"
 #include "ClassQuestCompletion.h"
 #include "ClassQuestRules.h"
 #include "CompanyJoinRules.h"
@@ -40,17 +39,18 @@
 #include "DungeonVisits.h"
 #include "DungeonWishRules.h"
 #include "EarnFeed.h"
+#include "EnchantPieces.h"
+#include "FailedAttemptRules.h"
 #include "FarTaste.h"
-#include "Formulas.h"
-#include "FriendMgr.h"
-#include "FriendsConfig.h"
 #include "GatherLive.h"
 #include "GatherRules.h"
-#include "GearWorthInput.h"
 #include "GoalInterface.h"
 #include "GoalsJobInputs.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
+#include "GuildBankVisit.h"
+#include "GuildBook.h"
+#include "GuildOrderWork.h"
 #include "InterludeInputs.h"
 #include "InventorySlots.h"
 #include "ItemUsageValue.h"
@@ -74,12 +74,12 @@
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
+#include "PvpPlace.h"
 #include "QuestFailRecord.h"
 #include "QuestGroupConfig.h"
 #include "QuestGroupRules.h"
 #include "QuestLogWalk.h"
 #include "RandomPlayerbotMgr.h"
-#include "ReputationMgr.h"
 #include "RouteService.h"
 #include "SkillPathLive.h"
 #include "SpellAuras.h"
@@ -161,113 +161,8 @@ uint32 PurposeKey(Planner::BotState& state, Player* bot)
     return state.purposeBits;
 }
 
-bool Answered(Planner::BotState const& state, uint32 asker, uint32 serial)
-{
-    return std::find(state.offersAnswered.begin(), state.offersAnswered.end(), std::make_pair(asker, serial)) !=
-           state.offersAnswered.end();
-}
-
-// The bot's offers in the published inbox (a guid lookup); null when it holds none
-std::vector<AssemblyMgr::OfferNote> const* OffersIn(AssemblyMgr::Inbox const& inbox, Player* bot)
-{
-    auto const it = inbox.byBot.find(bot->GetGUID().GetCounter());
-    return it == inbox.byBot.end() ? nullptr : &it->second;
-}
-
-// The inbox changed the bot's offers (T5: the state key has no room for them): one atomic load while its generation
-// stands; when it moved, the bot's offers are looked up, the answered ones no longer offered are forgotten, and a new
-// signature plans again; the signature holds only the offers the bot reads (TestConstraints::ReadsOffer)
-bool OffersChanged(Planner::BotState& state, Player* bot, TestConstraints::Set constraints, uint32 crew)
-{
-    uint32 const generation = AssemblyMgr::Instance().Generation();
-    if (generation == state.offerGeneration)
-        return false;
-    state.offerGeneration = generation;
-    std::shared_ptr<AssemblyMgr::Inbox const> const inbox = AssemblyMgr::Instance().CurrentInbox();
-    std::vector<AssemblyMgr::OfferNote> const* const notes = OffersIn(*inbox, bot);
-    constexpr uint64 SIGNATURE_PRIME = 1099511628211ull;  // FNV-1a's
-    uint64 signature = 0;
-    if (notes)
-        for (AssemblyMgr::OfferNote const& note : *notes)
-            if (TestConstraints::ReadsOffer(constraints, crew, note.crew))
-                signature = (signature ^ ((static_cast<uint64>(note.asker) << 32) | note.serial)) * SIGNATURE_PRIME;
-    std::erase_if(state.offersAnswered,
-                  [notes](std::pair<uint32, uint32> const& answered)
-                  {
-                      return !notes ||
-                             std::none_of(notes->begin(), notes->end(), [&answered](AssemblyMgr::OfferNote const& note)
-                                          { return note.asker == answered.first && note.serial == answered.second; });
-                  });
-    if (signature == state.offerSignature)
-        return false;
-    state.offerSignature = signature;
-    return true;
-}
-
 namespace
 {
-// Dungeons WD5d: whether the asker is a friend of the bot (the friend view's score at the friend threshold) or a mate
-// of its guild (the character cache's guild of the asker)
-bool FriendOrGuildMate(Player* bot, uint32 asker)
-{
-    std::shared_ptr<FriendRules::FriendView const> const friends = Friends::View();
-    for (std::pair<uint32_t, uint32_t> const& pair : friends->Of(bot->GetGUID().GetCounter()))
-        if (pair.first == asker && pair.second >= sPlayerbotAIConfig.Friends.FriendScore)
-            return true;
-    uint32 const guild = bot->GetGuildId();
-    return guild && guild == sCharacterCache->GetCharacterGuildIdByGuid(ObjectGuid::Create<HighGuid::Player>(asker));
-}
-
-// The offers the bot has not answered, for its situation: the meeting place, the wait until the step's end (when the
-// takers are seated) and the open slots; the job measures the way (Goals::FillOfferWays). A dungeon offer also reads
-// here, on the map thread, what its provider may not read on a worker: the tier's disables and the asker's ties. An
-// isolated test bot reads only its crew's offers (TestConstraints::ReadsOffer)
-std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* bot, TestConstraints::Set constraints,
-                                       uint32 crew)
-{
-    std::vector<Goals::JoinOffer> offers;
-    std::shared_ptr<AssemblyMgr::Inbox const> const inbox = AssemblyMgr::Instance().CurrentInbox();
-    std::vector<AssemblyMgr::OfferNote> const* const notes = OffersIn(*inbox, bot);
-    if (!notes)
-        return offers;
-    uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
-    for (AssemblyMgr::OfferNote const& note : *notes)
-    {
-        if (!TestConstraints::ReadsOffer(constraints, crew, note.crew) || Answered(state, note.asker, note.serial))
-            continue;
-        Goals::JoinOffer offer;
-        offer.asker = note.asker;
-        offer.serial = note.serial;
-        offer.kind = static_cast<uint8>(note.kind);
-        offer.target = note.target;
-        offer.place = {note.map, note.x, note.y, note.z};
-        offer.walkMinutes = std::numeric_limits<float>::quiet_NaN();
-        offer.waitMinutes = note.ends > now ? static_cast<float>(note.ends - now) / MINUTE : 0.0f;
-        for (AssemblyRules::Slot const& slot : note.open)
-            offer.slots.push_back({static_cast<uint8>(slot.role), slot.minLevel, slot.maxLevel});
-        if (offer.kind == static_cast<uint8>(GroupPurposeRules::Kind::Dungeon))
-        {
-            std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
-            DungeonCatalog::Entry const* const entry = catalogue ? catalogue->Find(note.target) : nullptr;
-            offer.tierOpen = entry && !sDisableMgr->IsDisabledFor(DISABLE_TYPE_MAP, entry->mapId, nullptr);
-            offer.friendAsker = FriendOrGuildMate(bot, note.asker);
-        }
-        // WS3b: an elite request's figures and the candidate's own credit, the quest in its log or one it may take
-        offer.step = static_cast<uint8>(note.step);
-        offer.worth = note.worth;
-        offer.workMinutes = note.workMinutes;
-        if (note.kind == AssemblyRules::Kind::EliteQuest && note.target)
-            if (Quest const* quest = sObjectMgr->GetQuestTemplate(note.target))
-            {
-                QuestStatus const status = bot->GetQuestStatus(note.target);
-                offer.credit = status == QUEST_STATUS_INCOMPLETE ||
-                               (status == QUEST_STATUS_NONE && bot->CanTakeQuest(quest, false));
-            }
-        offers.push_back(std::move(offer));
-    }
-    return offers;
-}
-
 // Dungeons WD5e (plan section 3.4): the dungeons a bot alone, alive and without a purpose, or a questing group's asker
 // at Ready (WD26), may ask a party for: the catalogue's offered entries in its level band, with its faction's facts,
 // the tier by the core's disables (as OffersOf reads it), its meeting place and whether it is a first visit. The job
@@ -433,6 +328,41 @@ void FillSlots(Player* bot, std::vector<QuestSlot>& quests)
     }
 }
 
+Goals::Favours FavoursNear(PlayerbotAI* botAI)
+{
+    Goals::Favours favours;
+    Player* bot = botAI->GetBot();
+    std::shared_ptr<PlannerIndexes const> const indexes = IndexesReady() ? Indexes() : nullptr;
+    if (!indexes || !botAI->KeepsPossessions())
+        return favours;
+
+    // A favour is worth FAVOUR_WALK_MINUTES there and back. Mailboxes and vaults have a zone and no faction
+    // (NewRpgErrandStart AddBankMail)
+    float const runSpeed = bot->GetSpeed(MOVE_RUN);
+    float const reach = WorldTravel::FAVOUR_WALK_MINUTES / 2.0f * MINUTE * runSpeed;
+    auto const keep = [bot](Service const& spot)
+    { return FarTaste::HomeService(spot.zoneId, bot->getRace(), bot->GetLevel()); };
+    auto const walkTo = [&](ServiceKind kind)
+    {
+        std::vector<Nearby> const found = indexes->NearestWhere(
+            kind, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), 1, keep, reach);
+        return found.empty() ? -1.0f : WorldTravel::WalkMinutes(found.front().distance, runSpeed);
+    };
+    if (Guilds::HasOrderMail(botAI))
+        favours.orderMail = walkTo(ServiceKind::Mailbox);
+    // The bank's rules read the bags and the guild: asked only with a vault near
+    if (bot->GetGuildId())
+        if (float const walk = walkTo(ServiceKind::GuildBank); walk >= 0.0f && BankMail::GuildBankOffers(botAI, true))
+            favours.guildBank = walk;
+    return favours;
+}
+
+bool FavourStays(PlayerbotAI* botAI, std::string_view reason)
+{
+    return (reason == Goals::ORDER_MAIL_REASON && Guilds::HasOrderMail(botAI)) ||
+           (reason == Goals::GUILD_BANK_REASON && BankMail::GuildBankOffers(botAI, true));
+}
+
 bool Usable(Player const* bot, uint32 factionTemplate, uint32 zoneId)
 {
     return FarTaste::HomeService(zoneId, bot->getRace(), bot->GetLevel()) &&
@@ -468,16 +398,17 @@ void FillBankMail(Player* bot, Snapshot& snapshot)
     snapshot.bankFreeSlots = known.bank.freeSlots;
 }
 
-void AnswerTakes(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals);
-void AnswerUpgrades(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals);
-
 // FillSnapshot and the game's answer about takes with its PerfMonitor row (map-thread microseconds per snapshot; rows
 // `planner take key` and `planner take set` are the answer's share, `planner upgrades` the reward items' scoring)
 Snapshot TimedSnapshot(Player* bot, uint32 stateVersion, GoalApply::BotGoals& goals)
 {
     auto const started = std::chrono::steady_clock::now();
     Snapshot snapshot = FillSnapshot(bot, stateVersion);
+    snapshot.craftQuest = CraftQuestOf(bot);
+    if (snapshot.craftQuest)
+        snapshot.craftMinutes = static_cast<float>(goals.path->quest.minutes);
     AnswerTakes(bot, snapshot, goals);
+    FillSupplied(bot, snapshot, goals.path.get());
     AnswerUpgrades(bot, snapshot, goals);
     auto const us =
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count();
@@ -713,7 +644,9 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
             if (!proto || proto->Class != ITEM_CLASS_CONTAINER || proto->SubClass != ITEM_SUBCLASS_CONTAINER)
                 continue;
             uint32 const price = static_cast<uint32>(std::max<int32>(proto->BuyPrice, 0));
-            Goals::BagSeen const seen{proto->ItemId, vendor.entry, found.distance, price, proto->ContainerSlots};
+            Goals::BagSeen const seen{proto->ItemId,         vendor.entry,
+                                      found.distance,        price,
+                                      proto->ContainerSlots, {vendor.mapId, vendor.x, vendor.y, vendor.z}};
             auto const same = std::find_if(bags.begin() + first, bags.end(),
                                            [&seen](Goals::BagSeen const& bag) { return bag.slots == seen.slots; });
             if (same == bags.end())
@@ -755,7 +688,9 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     // a trip made anyway, or a lagging line's town run takes it: economy EC15a); no session crafts (economy EC42)
     float worthCopper = 0.0f;
     std::optional<BankMail::CraftOrder> const craft = BankMail::QueuedStationCraft(botAI, worthCopper);
-    if (!goals || !goals->path || !craft || !NewRpgInternal::QueuedCraftFindsRoom(botAI, *craft))
+    // A guildmate's order needs no path (guilds WGU4c)
+    if (!goals || !craft || (!goals->path && !craft->guildOrder) ||
+        !NewRpgInternal::QueuedCraftFindsRoom(botAI, *craft))
         return;
     auto const station = [&](Service const& spot)
     { return spot.focus == craft->focus && FarTaste::HomeService(spot.zoneId, bot->getRace(), bot->GetLevel()); };
@@ -766,7 +701,9 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     situation.stationCraft.safe = sick && SafeWalk(bot, indexes, *sick, indexes.services[stations.front().index]);
     std::shared_ptr<Recipes::RecipeIndex const> const recipes = CurrentRecipeIndex();
     Recipes::Recipe const* recipe = recipes ? recipes->RecipeOf(craft->spell) : nullptr;
-    situation.stationCraft.worth = static_cast<float>(SkillPath::QueueWorth(*goals->path));
+    situation.stationCraft.worth = !craft->guildOrder   ? static_cast<float>(SkillPath::QueueWorth(*goals->path))
+                                   : goals->gatherRates ? worthCopper * static_cast<float>(goals->gatherRates->exchange)
+                                                        : 0.0f;
     situation.stationCraft.minutes =
         recipe ? static_cast<float>(craft->casts * recipe->castMs) / static_cast<float>(MINUTE * IN_MILLISECONDS)
                : 0.0f;
@@ -788,6 +725,64 @@ float AuctioneerWalkMinutes(PlayerbotAI* botAI, Player* bot)
                                bot->GetPositionZ(), 1, keep, WorldTravel::ERRAND_MAX_WALK_MINUTES * MINUTE * runSpeed))
         return WorldTravel::WalkMinutes(found.distance, runSpeed);
     return std::numeric_limits<float>::infinity();
+}
+
+// Class combat 2 KD4b: a death knight whose worn weapon lacks its rune, and each map's nearest runeforge (the bot's map
+// from where it stands, the others from its bind, as the class trainers), which the job prices by the journey
+// (NeedBridge::PlaceRuneStop). A few spell lookups; the forges only while a rune is due. Not for a sick bot
+void FillRuneStop(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& indexes, Goals::Situation& situation)
+{
+    std::vector<EnchantPieces::DueRune> const due = BankMail::RunesToCast(botAI, bot);
+    if (due.empty())
+        return;
+    situation.rune.due = true;
+    situation.rune.target = due.front().spell;
+    uint32 const here = bot->GetMapId();
+    std::vector<uint32> maps{here};
+    if (bot->m_homebindMapId != here)
+        maps.push_back(bot->m_homebindMapId);
+    for (uint32 const map : indexes.MapsWith(ServiceKind::Station))
+        if (map != here && map != bot->m_homebindMapId)
+            maps.push_back(map);
+    for (uint32 const map : maps)
+    {
+        bool const atBind = map != here;
+        for (Nearby const& found : indexes.StationNearest(
+                 CraftRules::Focus::RUNEFORGE, map, atBind ? bot->m_homebindX : bot->GetPositionX(),
+                 atBind ? bot->m_homebindY : bot->GetPositionY(), atBind ? bot->m_homebindZ : bot->GetPositionZ(), 1))
+        {
+            Service const& forge = indexes.services[found.index];
+            situation.forgesSeen.push_back(
+                {forge.entry, atBind ? -1.0f : WorldTravel::WalkMinutes(found.distance, bot->GetSpeed(MOVE_RUN)), false,
+                 Place{forge.mapId, forge.x, forge.y, forge.z}});
+        }
+    }
+}
+
+// Guilds WGU1c: the nearest guild master of the bot's side within the errand walk, for a bot with something to do there
+// (a view lookup for every other bot)
+void FillGuildMaster(Player* bot, PlannerIndexes const& indexes, Goals::Situation& situation,
+                     Upkeep::SafeAreas const* sick)
+{
+    GuildRules::MasterTask const task = Guilds::MasterTaskOf(bot->GetGUID().GetCounter());
+    if (task == GuildRules::MasterTask::None)
+        return;
+
+    float const runSpeed = bot->GetSpeed(MOVE_RUN);
+    auto const keep = [bot](Service const& spawn) { return Usable(bot, spawn.factionTemplate, spawn.zoneId); };
+    std::vector<Nearby> const found =
+        indexes.NearestWhere(ServiceKind::GuildMaster, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
+                             bot->GetPositionZ(), 1, keep, WorldTravel::ERRAND_MAX_WALK_MINUTES * MINUTE * runSpeed);
+    if (found.empty())
+        return;
+
+    Service const& spawn = indexes.services[found.front().index];
+    situation.guildMaster.due = true;
+    situation.guildMaster.target = spawn.entry;
+    situation.guildMaster.place = {spawn.mapId, spawn.x, spawn.y, spawn.z};
+    situation.guildMaster.walkMinutes = WorldTravel::WalkMinutes(found.front().distance, runSpeed);
+    situation.guildMaster.safe = sick && SafeWalk(bot, indexes, *sick, spawn);
+    situation.guildMasterCopper = GuildRules::PriceOf(task);
 }
 
 // NR14: the stops of the planner's errands of their own within the errand walk that trade with the bot, nearest
@@ -1039,6 +1034,7 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
         if (pmo)
             pmo->finish();
     }
+    situation.meeting = GuildMeetingOf(botAI, bot);
     situation.dead = !bot->IsAlive();
     situation.joinsForced = TestConstraints::JoinsForced(botAI->testConstraints);
     situation.noDraw = TestConstraints::DrawHeld(botAI->testConstraints);
@@ -1077,6 +1073,12 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
         FillErrandSeen(botAI, bot, *indexes, situation, sick ? &*sick : nullptr, questing);
         GoalApply::BotGoals const* const goals = botAI->planner.goals.get();
         FillOwnStopsSeen(bot, *indexes, goals ? goals->plan.get() : nullptr, situation, sick ? &*sick : nullptr);
+        if (!sick)
+            FillRuneStop(botAI, bot, *indexes, situation);
+        if (situation.governed)
+            FillGuildMaster(bot, *indexes, situation, sick ? &*sick : nullptr);
+        if (!sick)
+            situation.favours = FavoursNear(botAI);
         // WS18g: its class trainers on its map within the errand walk and its riding trainers in reach, as services
         if (questing && !sick)
         {
@@ -1135,6 +1137,8 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
     // its danger entries (groups-guilds WS16d-1), those a level-up or the block time cleared gone first
     LapseDanger(bot, goals, now);
     inputs.situation.remembered = GoalApply::RememberedNodes(goals, LogNow(bot), now, BlockMs());
+    // World PvP WP68: the quest route's nodes there give nothing (GoalBuilder::InLeftArea for every other option)
+    WorldPvp::ShutAreaNodes(inputs.snapshot.leftAreas, inputs.situation.remembered.shut);
     // Questing-4 QU36: the quests set aside, less those a level, a credit or the log's change brought back
     inputs.situation.setAsideQuests = QuestAside::Returns(
         goals.aside, bot->GetLevel(),
@@ -1252,213 +1256,6 @@ RepairPrice PriceRepair(Player* bot)
     return price;
 }
 
-// The game's answer (questing WQ41a, decision WQ.47): the planner reads it at any distance, on every map. The filter
-// before the ask only saves work: the core refuses a quest of the other side or below its minimum level itself, and
-// a quest at or below GetGrayLevel is grey to Take::IsGrey too (one line since WQ34). A quest whose availability reads
-// the world's events or states is not asked (QuestRecord::worldState, CONTRACT C3); the index walks in id order, so the
-// answer is sorted. questing-4 QU5: the record's race mask is not the core's own where the index narrowed a class
-// quest version to its home's races, so that test (QuestRecord::AllowsRaces, as the accept's) decides; it covers the
-// side
-void FillTakeable(Player* bot, Snapshot& snapshot)
-{
-    if (PlannerPool::IsWorkerThread())
-        LOG_ERROR("playerbots", "Thread check: planner take set built on a worker");
-    RowTimer const timer("planner take set");
-    snapshot.takeable.clear();
-    std::shared_ptr<QuestIndex const> const quests = QuestsReady() ? Quests() : nullptr;
-    if (!quests)
-        return;
-    std::uint8_t const level = bot->GetLevel();
-    std::int32_t const grey = Acore::XP::GetGrayLevel(level);
-    std::uint32_t const races = bot->getRaceMask();
-    for (QuestRecord const& record : quests->quests)
-    {
-        if (record.minLevel > level || record.worldState || !record.AllowsRaces(races))
-            continue;
-        if (record.level > 0 && record.level <= grey)
-            continue;
-        if (Quest const* quest = sObjectMgr->GetQuestTemplate(record.id); quest && bot->CanTakeQuest(quest, false))
-            snapshot.takeable.push_back(record.id);
-    }
-}
-
-// questing-2 QS5 (d), strength SG9 (SG.5): the lag a reward item closes on its slot (Strength::ClosedLag, in tenths of
-// a weighted level; the slot is the gear worth reader's, the item's level its template's, an heirloom's the reference),
-// read for the reward items of the log's quests and the takeable ones (a red or grey quest is worth nothing); per
-// quest its best item, fixed or chosen, as the reward choice takes one. An item the bot may wear once it has the level
-// counts: the quest is done later. questing-4 QU12: also the best item further down each one's chain
-// (Take::ChainUpgrade). The worn gear is read once per fill, and each quest's items once
-void FillUpgrades(Player* bot, Snapshot& snapshot)
-{
-    if (PlannerPool::IsWorkerThread())
-        LOG_ERROR("playerbots", "Thread check: planner upgrades read on a worker");
-    RowTimer const timer("planner upgrades");
-    snapshot.upgrades.clear();
-    snapshot.chainUpgrades.clear();
-    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-    std::shared_ptr<QuestIndex const> const quests = QuestsReady() ? Quests() : nullptr;
-    if (!botAI || !quests)
-        return;
-    std::vector<std::uint32_t> asked = snapshot.takeable;
-    for (QuestSlot const& slot : snapshot.quests)
-        if (slot.quest)
-            asked.push_back(slot.quest);
-    std::sort(asked.begin(), asked.end());
-    asked.erase(std::unique(asked.begin(), asked.end()), asked.end());
-    std::optional<GearWorth::InputReader> reader;  // set up at the first item with an equipment slot
-    Strength::GearReading const worn = Strength::ReadGear(bot);
-    std::vector<std::pair<std::uint32_t, std::uint32_t>>
-        scored;  // (quest, the lag its best item closes, in tenths): chains share quests
-    auto const lagOf = [&](QuestRecord const& record) -> std::uint32_t
-    {
-        for (auto const& [id, tenths] : scored)
-            if (id == record.id)
-                return tenths;
-        Quest const* quest = sObjectMgr->GetQuestTemplate(record.id);
-        if (!quest)
-            return 0;
-        std::uint32_t best = 0;
-        auto const read = [&](uint32 item)
-        {
-            ItemTemplate const* proto = item ? sObjectMgr->GetItemTemplate(item) : nullptr;
-            if (!proto || proto->InventoryType == INVTYPE_NON_EQUIP)
-                return;
-            InventoryResult const use = bot->CanUseItem(proto);
-            if (use != EQUIP_ERR_OK && use != EQUIP_ERR_CANT_EQUIP_LEVEL_I)
-                return;
-            if (!reader)
-                reader.emplace(botAI);
-            if (std::optional<GearWorth::LiveInput> const input = reader->Read(proto, 0))
-            {
-                std::uint32_t const itemLevel =
-                    proto->ScalingStatDistribution ? Strength::ReferenceItemLevel(worn.gear.level) : proto->ItemLevel;
-                float const closed = Strength::ClosedLag(worn.gear, input->slot, itemLevel);
-                best = std::max(best, static_cast<std::uint32_t>(std::lround(closed * Take::LAG_UNITS)));
-            }
-        };
-        for (uint32 const item : quest->RewardItemId)
-            read(item);
-        for (uint32 const item : quest->RewardChoiceItemId)
-            read(item);
-        scored.emplace_back(record.id, best);
-        return best;
-    };
-    for (std::uint32_t const id : asked)
-    {
-        QuestRecord const* record = quests->Find(id);
-        if (!record || !(Take::ColourShare(Take::ColourOf(*record, snapshot.level)) > 0.0f))
-            continue;
-        if (std::uint32_t const tenths = lagOf(*record))
-            snapshot.upgrades.emplace_back(id, tenths);
-        if (std::uint32_t const tenths =
-                Take::ChainUpgrade(*quests, *record, snapshot.level, snapshot.race, snapshot.cls, lagOf))
-            snapshot.chainUpgrades.emplace_back(id, tenths);
-    }
-}
-
-namespace
-{
-// What the game's answer depends on, as the plan text names it (WQ41a): the level, the log (its quests and their
-// states), the rewarded quests, the skills (every skill a quest asks for is a snapshot skill) and the standings, and
-// the index it walks. The full pass costs more than the snapshot's other gathers together (lab13, run
-// scenario-1795758758745: 628 of 839 us per snapshot), so it runs only when this key changed. What else the game
-// reads (items, auras, the bot's zone or area, spells, achievements, the daily and weekly resets) waits for the next
-// change, at most TAKE_ANSWER_MS (WQ41b: every answer has an exit), or an order's end at a giver (AskTakesAgain); the
-// accept at the giver stays the authority
-constexpr uint32 TAKE_ANSWER_MS = 5 * MINUTE * IN_MILLISECONDS;
-
-std::uint64_t TakeKey(Player* bot, Snapshot const& snapshot, QuestIndex const* quests)
-{
-    std::uint64_t key = 14695981039346656037ull;  // FNV-1a over 64-bit words
-    auto const mix = [&key](std::uint64_t value)
-    {
-        key ^= value;
-        key *= 1099511628211ull;
-    };
-    mix(reinterpret_cast<std::uintptr_t>(quests));
-    mix(snapshot.level);
-    for (QuestSlot const& slot : snapshot.quests)
-        mix((static_cast<std::uint64_t>(slot.quest) << 32) | slot.state);
-    mix(snapshot.rewardedQuests.size());
-    for (std::uint32_t const quest : snapshot.rewardedQuests)
-        mix(quest);
-    for (Skill const& skill : snapshot.skills)
-        mix((static_cast<std::uint64_t>(skill.id) << 16) | skill.value);
-    for (auto const& [listId, faction] : bot->GetReputationMgr().GetStateList())
-        mix((static_cast<std::uint64_t>(faction.ID) << 32) | static_cast<std::uint32_t>(faction.Standing));
-    return key;
-}
-
-void AnswerTakes(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals)
-{
-    std::shared_ptr<QuestIndex const> const quests = QuestsReady() ? Quests() : nullptr;
-    std::uint64_t key = 0;
-    {
-        RowTimer const timer("planner take key");
-        key = TakeKey(bot, snapshot, quests.get());
-    }
-    uint32 const nowMs = getMSTime();
-    if (key == goals.takeKey && getMSTimeDiff(goals.takeMs, nowMs) < TAKE_ANSWER_MS)
-    {
-        snapshot.takeable = goals.takeable;
-        return;
-    }
-    FillTakeable(bot, snapshot);
-    goals.takeKey = key;
-    goals.takeMs = nowMs;
-    goals.takeable = snapshot.takeable;
-}
-
-// What the reward upgrades depend on: the level, the worn items, the quests asked (the log's and the takeable). The
-// earn rate and the proficiencies wait for the next change, at most TAKE_ANSWER_MS
-std::uint64_t UpgradeKey(Player* bot, Snapshot const& snapshot)
-{
-    std::uint64_t key = 14695981039346656037ull;  // FNV-1a over 64-bit words
-    auto const mix = [&key](std::uint64_t value)
-    {
-        key ^= value;
-        key *= 1099511628211ull;
-    };
-    mix(snapshot.level);
-    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
-    {
-        Item const* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-        mix(item ? (static_cast<std::uint64_t>(item->GetEntry()) << 32) |
-                       static_cast<std::uint32_t>(item->GetInt32Value(ITEM_FIELD_RANDOM_PROPERTIES_ID))
-                 : 0);
-    }
-    for (QuestSlot const& slot : snapshot.quests)
-        mix(slot.quest);
-    mix(snapshot.takeable.size());
-    for (std::uint32_t const quest : snapshot.takeable)
-        mix(quest);
-    return key;
-}
-
-void AnswerUpgrades(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals)
-{
-    std::uint64_t const key = UpgradeKey(bot, snapshot);
-    uint32 const nowMs = getMSTime();
-    if (key == goals.upgradeKey && getMSTimeDiff(goals.upgradeMs, nowMs) < TAKE_ANSWER_MS)
-    {
-        snapshot.upgrades = goals.upgrades;
-        snapshot.chainUpgrades = goals.chainUpgrades;
-        return;
-    }
-    FillUpgrades(bot, snapshot);
-    goals.upgradeKey = key;
-    goals.upgradeMs = nowMs;
-    goals.upgrades = snapshot.upgrades;
-    goals.chainUpgrades = snapshot.chainUpgrades;
-}
-}  // namespace
-
-void AskTakesAgain(PlayerbotAI* botAI)
-{
-    if (botAI && botAI->planner.goals)
-        botAI->planner.goals->takeKey = 0;
-}
-
 Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
 {
     if (PlannerPool::IsWorkerThread())
@@ -1484,6 +1281,8 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
             snapshot.skills.push_back(
                 {static_cast<uint16>(skill), value, static_cast<uint16>(bot->GetPureMaxSkillValue(skill))});
     FillGatherSight(bot, snapshot);
+    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
+        snapshot.leftAreas = WorldPvp::LeftAreas(botAI);
     FillQuests(bot, snapshot);
     snapshot.hasHearthstone = bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1);
     snapshot.hearth = {bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ};

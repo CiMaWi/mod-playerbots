@@ -20,6 +20,10 @@
 #include "MoneyNeedRules.h"
 #include "PlannerSnapshot.h"
 #include "ProfessionRules.h"
+#include "QuestBill.h"
+#include "QuestExecRules.h"
+#include "QuestFields.h"
+#include "QuestIndex.h"
 #include "SkillPathRules.h"
 #include "SkillPathTypes.h"
 #include "UpkeepNeedRules.h"
@@ -123,28 +127,116 @@ inline SkillPath::PathBot BotOf(Snapshot const& snapshot, SkillPath::PathInputs 
         if (skill.value > 0 && IsProfession(skill.id))
             bot.skills.push_back({skill.id, skill.value, skill.max});
     bot.knownRecipes = snapshot.knownRecipes;
+    bot.standings = snapshot.standings;
+    bot.cooling = snapshot.coolingRecipes;
     bot.toolsHeld = snapshot.toolsHeld;
     bot.categoriesHeld = categories;
     for (Planner::MaterialHeld const& held : snapshot.materials)
     {
         bot.held.push_back({held.item, held.bags + held.bank});
+        if (held.bank)
+            bot.banked.push_back({held.item, held.bank});
         bot.recipeItems.push_back(held.item);  // the path matches them against recipe items only
     }
     bot.consumables = inputs.consumables;
     bot.uses = inputs.uses;
     bot.anyStretch = inputs.anyStretch;
+    bot.quests.race = snapshot.race;
+    bot.quests.at = {true, snapshot.position.map, snapshot.position.x, snapshot.position.y};
+    bot.quests.rewarded = snapshot.rewardedQuests;
+    for (Planner::QuestSlot const& slot : snapshot.quests)
+        if (slot.quest)
+            bot.quests.active.push_back(slot.quest);
+    std::sort(bot.quests.active.begin(), bot.quests.active.end());
+    bot.quests.givenUp = inputs.givenUpQuests;
+    bot.quests.noWay = inputs.noWayQuests;
+    bot.keptQuest = inputs.keptQuest;
     return bot;
 }
 
-// The path's recipes and ranks for the needs; a path without a chosen stretch may still buy a research spell (EC63)
+// WPC7b: what the quest index says of a quest for a bot of the team: the executor's own estimate of its objectives and
+// hand-in in minutes, and its giver and ender nearest to `at` that serve the team. The items it asks for are apart:
+// the bill prices them as hand-ins, or at the executor's estimate where the executor gets them itself
+inline QuestBill::Work QuestWorkOf(Planner::QuestIndex const& index, std::uint32_t quest, std::uint8_t team,
+                                   Planner::Place const& at)
+{
+    QuestBill::Work work;
+    Planner::QuestRecord const* const record = index.Find(quest);
+    if (!record)
+        return work;
+    work.known = true;
+    bool const itemsOnly = Planner::QuestExec::AsksItemsOnly(*record);
+    bool const refused = Planner::RefusedFor(*record, team);
+    work.listed = Planner::Listed(*record) && !(itemsOnly && record->impossible == Planner::ITEMS_CAUSE);
+    work.refused = refused && !itemsOnly;
+    float seconds = Planner::QuestPlan::TURNIN_SECONDS;
+    for (std::uint32_t i = 0; i < Planner::QuestExec::ObjectiveCount(*record); ++i)
+    {
+        if (!Planner::QuestFields::Detail::Worked(*record, i))
+            continue;
+        Planner::QuestObjective const& objective = Planner::QuestExec::ObjectiveAt(*record, i);
+        float const each = Planner::QuestFields::Detail::SecondsOf(objective);
+        if (objective.kind == Planner::ObjectiveKind::Item && objective.poiIndex >= Planner::POI_FIRST_ITEM &&
+            objective.poiIndex < Planner::POI_FIRST_ITEM + Planner::POI_ITEM_SLOTS)
+        {
+            // One the executor buys at a vendor costs gold: the bill knows the vendor's price
+            if (!refused && !Planner::Listed(*record) && objective.bring.how != Planner::BringHow::Buy)
+                work.itemMinutes = each / QuestBill::SECONDS_PER_MINUTE;
+            continue;
+        }
+        seconds += each * static_cast<float>(Planner::QuestFields::Detail::LeftOf(objective, {}));
+    }
+    work.minutes = seconds / QuestBill::SECONDS_PER_MINUTE;
+    QuestBill::Spot const from{true, at.map, at.x, at.y};
+    auto const nearest = [&](std::vector<std::uint32_t> const& places)
+    {
+        QuestBill::Spot best;
+        double least = 0.0;
+        for (std::uint32_t const id : places)
+        {
+            Planner::QuestPlace const& place = index.places[id];
+            if (place.otherPhase || (place.hostileTo & (1u << team)))
+                continue;
+            QuestBill::Spot const spot{true, place.mapId, place.x, place.y};
+            double const way = QuestBill::WayMinutes(from, spot, Planner::QuestPlan::DEFAULT_RUN_SPEED);
+            if (!best.known || way < least)
+            {
+                best = spot;
+                least = way;
+            }
+        }
+        return best;
+    };
+    work.giver = nearest(record->givers);
+    work.ender = nearest(record->enders);
+    return work;
+}
+
+// The path's recipes and ranks for the needs; a path without a chosen stretch may still buy a research spell (EC63).
+// Not a recipe a quest teaches (WPC7b): no trainer has it at its bill's price
 inline std::vector<UpkeepNeeds::PathPurchase> PurchasesOf(SkillPath::Path const& path)
 {
     std::vector<UpkeepNeeds::PathPurchase> purchases;
     for (SkillPath::Purchase const& purchase : path.needs)
-        if (purchase.kind != SkillPath::StepKind::Tool)  // a vendor's tool is the profession's own need
+        if (purchase.kind != SkillPath::StepKind::Tool && !purchase.quest)  // a tool is the profession's own need
             purchases.push_back({purchase.spell, purchase.skill, purchase.copper,
                                  purchase.kind == SkillPath::StepKind::Rank, purchase.item});
     return purchases;
+}
+
+// WPC41: the recipe items `path` buys that `other` does not (null: every one), one purchase per item
+inline std::vector<SkillPath::Purchase> RecipesNotIn(SkillPath::Path const& path, SkillPath::Path const* other)
+{
+    auto const names = [](std::vector<SkillPath::Purchase> const& list, std::uint32_t item)
+    {
+        return std::any_of(list.begin(), list.end(),
+                           [item](SkillPath::Purchase const& purchase) { return purchase.item == item; });
+    };
+    std::vector<SkillPath::Purchase> found;
+    for (SkillPath::Purchase const& purchase : path.needs)
+        if (purchase.item && !names(found, purchase.item) && !(other && names(other->needs, purchase.item)))
+            found.push_back(purchase);
+    return found;
 }
 
 // The tools the recipes ask for, from the professions' table (ProfessionRules::TOOLS): a vendor's at its price, a made
@@ -179,6 +271,17 @@ inline UpkeepNeeds::NeedRates WithPath(UpkeepNeeds::NeedRates rates, SkillPath::
     SkillPath::SecondChoice const& second = path.second;
     rates.secondWaits = second.craft && second.take != second.craft ? second.craft : 0;
     rates.pathFood = path.foodUnits;
+    return rates;
+}
+
+// WPC49: the upkeep index's vendor offers ask no side. A recipe item no vendor of the bot's side sells is the auction
+// line's alone: a vendor's need would hold gold for a buy that never happens
+inline UpkeepNeeds::NeedRates WithPath(UpkeepNeeds::NeedRates rates, SkillPath::Path const& path,
+                                       Recipes::RecipeIndex const& index, std::uint8_t side)
+{
+    rates = WithPath(rates, path);
+    std::erase_if(rates.pathPurchases, [&index, side](UpkeepNeeds::PathPurchase const& purchase)
+                  { return purchase.item && !index.ShopsToSide(purchase.item, side); });
     return rates;
 }
 
@@ -236,8 +339,6 @@ inline bool MarketPays(SkillPath::PathWorld const& world, ProfessionRules::Skill
 {
     if (world.market.Empty())
         return false;
-    if (world.fault == SkillPath::Fault::AnyMarket)
-        return true;
     auto const pays = [&world](std::uint32_t item)
     {
         double const vendor = world.sellCopper ? world.sellCopper(item) : 0.0;
@@ -383,6 +484,16 @@ inline std::shared_ptr<SkillPath::Tables const> BuildTables(
     return tables;
 }
 
+// The same reference of one crafting skill, for a reader on the bot's own thread (SkillPathUpgrades.h); 0: none
+inline std::uint32_t CraftReferenceOf(SkillPath::Tables const& tables, std::uint16_t skill, std::uint32_t level)
+{
+    std::vector<SessionRules::Product> products;
+    for (SkillPath::Tables::Product const& row : tables.products)
+        if (row.skill == skill)
+            products.push_back({row.level, row.orange});
+    return SessionRules::CraftReference(products, level);
+}
+
 inline std::vector<SessionRules::SkillState> FillReferences(SkillPath::PathBot& bot, SkillPath::PathWorld const& world,
                                                             std::uint32_t zone)
 {
@@ -517,7 +628,7 @@ inline Computed Compute(Snapshot const& snapshot, Planner::UpkeepIndex const& up
     computed.path.second = SecondOf(snapshot, bot, ShortOfGold(snapshot, computed.needs, rates.earnCopperPerMinute),
                                     rates.gathererLevel, world);
     Clock::time_point const weighed = Clock::now();
-    computed.needs = UpkeepNeeds::ComputeNeeds(snapshot, upkeep, WithPath(base, computed.path));
+    computed.needs = UpkeepNeeds::ComputeNeeds(snapshot, upkeep, WithPath(base, computed.path, world.index, bot.side));
     computed.needsMicros = micros(started, needed) + micros(weighed, Clock::now());
     computed.weighMicros = micros(needed, weighed);
     return computed;

@@ -40,6 +40,7 @@
 #include "GoalsJobInputs.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
+#include "GuildRules.h"
 #include "Log.h"
 #include "LoneKeys.h"
 #include "NewRpgInfo.h"
@@ -131,6 +132,13 @@ void DeclineOffers(PlayerbotAI* botAI, Player* bot, Goals::Ranked const& ranked,
                 offer.worth, &offer);
 }
 
+// The bot is on its way to its guild's meeting or waits there (guilds WGU3b)
+bool AtGuildMeeting(PlayerbotAI* botAI)
+{
+    NewRpgInfo::DoJoin const* join = std::get_if<NewRpgInfo::DoJoin>(&botAI->rpgInfo.data);
+    return join && join->meet;
+}
+
 // The plan's best option that can start; a plan starts at most one new goal
 bool ApplyPlan(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 now, QuestTests const& tests,
                char const* word = WorldLog::STATUS_REASON_OTHER, FirstRefusal* first = nullptr)
@@ -181,7 +189,8 @@ GoalApply::StatusYield YieldOf(PlayerbotAI* botAI, Player* bot, GoalApply::BotGo
 {
     GoalApply::StatusAtPlan at;
     at.status = static_cast<uint32>(botAI->rpgInfo.GetStatus());
-    at.joinLeads = goals.plan && goals.plan->ranked.ok && Goals::OfferJoinLeads(goals.plan->ranked);
+    at.meets = AtGuildMeeting(botAI);
+    at.joinLeads = goals.plan && goals.plan->ranked.ok && Goals::AwaitedLeads(goals.plan->ranked, at.meets);
     at.aboard = bot->GetTransport() != nullptr;
     NewRpgInfo::Errands const* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data);
     at.targetInHand = errands && errands->arrived;
@@ -210,7 +219,8 @@ Goals::ReplanInput ReplanInputOf(PlayerbotAI* botAI, Player* bot, GoalApply::Bot
 {
     GoalApply::Active const& current = goals.slot.Query();
     Goals::ReplanInput in;
-    in.current = {current.kind, current.target, current.valuePerMinute, false, false, current.targetType};
+    in.current = {current.kind, current.target,     current.valuePerMinute, false,
+                  false,        current.targetType, current.craftQuest};
     in.fresh = &goals.plan->ranked;
     in.delta = moments;
     // NQ8, NQ32: the plan's errand for a need at hand is the opportunity the replan picks up (a plan holds one errand)
@@ -314,10 +324,11 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     bool const sickRest = status == RPG_REST && bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
     // Groups-guilds WS20a: the status rule (YieldAtPlan)
     bool const breaks = YieldOf(botAI, bot, goals) == GoalApply::StatusYield::Breaks;
-    // WS20a2 (WS.78): a trip or an errand's walk breaks only for a leading offer's Join, which starts now whoever
-    // started the trip (the planner, a fallback, an order); the status ends `replaced`. A start that is refused (a
-    // bridge goal) answers busy below
-    bool const joinEnds = breaks && GoalApply::STATUS_BREAKS[status] == GoalApply::StatusBreak::Join;
+    // WS20a2 (WS.78): a trip or an errand's walk breaks only for a leading offer's Join or guild's meeting
+    // (Goals::AwaitedLeads), the meeting's own status only for the Join. It starts now whoever started the trip (the
+    // planner, a fallback, an order); the status ends `replaced`. A start that is refused (a bridge goal) answers busy
+    // below
+    bool const joinEnds = breaks && GoalApply::STATUS_BREAKS[status] != GoalApply::StatusBreak::Any;
     GoalApply::FreshPlan const fresh = GoalApply::OnFreshPlan(goals, breaks, sickRest);
     char const* const before = goals.slot.Query().Is() ? Goals::KindWord(goals.slot.Query().kind) : "none";
     // Planner-4 PW4: the sickness rest becomes the plan's SickWait goal (GoalApply::AdoptSickRest) with its goal row
@@ -342,7 +353,7 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     };
     if (joinEnds)
     {
-        // Only the leading Join: a refused start keeps the trip, it never starts another option in its place
+        // Only the leading Join or meeting: a refused start keeps the trip, it never starts another option in its place
         Goals::Option const& join = goals.plan->ranked.options.front();
         LogStrength(bot, goals);
         goals.planUsed = true;
@@ -528,11 +539,25 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     // A doable class quest the plan found failed (no way to its giver): completed here, on the bot's map thread (WU21a)
     if (!answer->plan->classFailed.empty())
         ClassQuestCompletion::CompleteFailed(bot, answer->plan->classFailed);
+    // WPC45b: the skill path's quest whose next place no way leads to is left out of the next bills (its route_gap row
+    // names it as craft_quest); one farther than it is worth is told once
+    if (taken.craftNoWay)
+        GoalApply::NoteCraftNoWay(goals.craftTrips, taken.craftNoWay, now);
+    if (GoalApply::TellCraftFar(goals.craftTrips, taken.ranked.craftTooFar) && WorldLog::Active())
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession,
+                           Professions::ChoiceWord(Professions::Choice::Skip),
+                           Professions::ReasonWord(Professions::Reason::TooFar), taken.ranked.craftFarMinutes, {},
+                           taken.ranked.craftTooFar);
     std::shared_ptr<SkillPath::Path const> const before = std::exchange(goals.path, answer->path);  // WR11
     goals.pathMs = answer->path ? result.takenMs : 0;
     goals.gatherRates = answer->gatherRates;  // WR13c: the pass-by gate's rates
     if (goals.path)
+    {
         TakeSecondChoice(botAI, bot, before.get(), *goals.path);
+        NoteWantedRecipes(bot, before.get(), *goals.path);
+        NoteMissedRecipes(bot, *goals.path, goals.missedDay);
+        NoteChosenQuest(bot, before.get(), *goals.path);
+    }
     // A recipe item the bot can use is learned at once (professions WR14c, PLAN 3.9): each plan taken looks at the
     // bags, out of a fight, so a looted, bought or mailed recipe enters the next plan's path
     if (botAI->KeepsPossessions() && bot->IsAlive() && !bot->IsInCombat())
@@ -567,6 +592,12 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     // aboard or an errand at its stop keeps its status: `target` (WS20a2, YieldOf)
     DeclineOffers(botAI, bot, ranked, !goals.planUsed && botAI->rpgInfo.GetStatus() == RPG_IDLE,
                   TargetInHand(botAI, goals) || YieldOf(botAI, bot, goals) == GoalApply::StatusYield::KeepsTarget);
+    // Guilds WGU3b: why the bot does not go to its guild's meeting; that it goes is written at the start (StartGoal),
+    // and what ends its way or its wait by the status
+    if (std::optional<Goals::MeetingAnswer> const& answered = ranked.meetingAnswer;
+        answered && answered->word != GuildRules::AttendanceWord(GuildRules::Attendance::Comes) &&
+        !AtGuildMeeting(botAI))
+        NoteAttendance(botAI, bot, answered->word, answered->guild, answered->start, answered->walkMinutes);
     // Groups-2 GR18: a person's invitation is answered by the plan taken after it came (one atomic load while none)
     if (PersonInvites::Instance().Any())
         if (std::optional<PersonInvites::Note> const note = PersonInvites::Instance().Take(bot->GetGUID().GetCounter()))
@@ -760,6 +791,12 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
     // A change of the bot's assembly offers plans again (groups and guilds WS12c); looked at only while the planner
     // runs, so a hold's release still sees the change
     if (OffersChanged(state, bot, botAI->testConstraints, botAI->testCrew.load(std::memory_order_relaxed)))
+    {
+        state.AskPlan(ASK_SITUATION);
+        if (state.goals)
+            state.goals->situationChanged = true;
+    }
+    if (MeetingDue(state, bot, getMSTime()))
     {
         state.AskPlan(ASK_SITUATION);
         if (state.goals)

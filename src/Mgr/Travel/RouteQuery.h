@@ -15,8 +15,8 @@
 // and may use ships, zeppelins and elevators (Snapshot::allowTransport), so the transport legs show. [fly]: the bot
 // may fly on Outland and Northrend (a 280% mount), so the air links (WT61) show; the console flies them over its
 // flight maps, a query without maps lists them unflown. [class] (PA117g): the bot is of that class and knows its class
-// teleports (TravelRoute::CLASS_TELEPORTS; today `druid`), which the console reads from the core (ClassTeleports) and
-// the harness gives itself.
+// teleports (TravelRoute::CLASS_TELEPORTS; today `druid`, `deathknight`), which the console reads from the core
+// (ClassTeleports) and the harness gives itself.
 
 #include <algorithm>
 #include <cstdint>
@@ -56,7 +56,7 @@ struct ClassWord
     char const* word;
     std::uint8_t classId;
 };
-constexpr ClassWord CLASS_WORDS[] = {{"druid", 11}};
+constexpr ClassWord CLASS_WORDS[] = {{"druid", 11}, {"deathknight", 6}};
 
 inline char const* ClassWordOf(std::uint8_t classId)
 {

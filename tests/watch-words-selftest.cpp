@@ -235,7 +235,8 @@ void Numbers()
 // filters' words (an option dropped by them never reaches a goal row) and the offer's and replan's own words
 std::set<std::string> GoalReasons(std::string const& path)
 {
-    std::set<std::string> const filters = {"nofight", "questing_only", "purpose", "first_zone", "qgroup", "company"};
+    std::set<std::string> const filters = {"nofight", "questing_only", "purpose",  "first_zone",
+                                           "qgroup",  "company",       "left_area"};
     std::regex const assigns(R"((\b\w*REASON(_WORD)?|\breason)\s*\+?=[^=])");
     std::regex const quoted("\"([a-z0-9_]+)\"");
     std::set<std::string> words;
@@ -306,6 +307,7 @@ int main()
     Says(Kind::Goal, "errand:0", "craft", none, "Going to craft: materials are ready");
     Says(Kind::Goal, "errand:12", "bags_full", none, "Going on errands: bags are full");
     Says(Kind::Goal, "hearth:0", "bind_far", none, "Going home: the inn is far from here");
+    Says(Kind::Goal, "guild_meet:31", "guild_meeting", none, "Going to the meeting of its guild");
     Says(Kind::Goal, "gather:7", "skill_up", none, "Going to gather: to raise a skill");
     Says(Kind::Trip, "start", "errands", none, "Travelling: errands");
     // The start row's first stop (PW10): a hand-in stop, an errand stop with no quest, a trip with only an area
@@ -332,6 +334,10 @@ int main()
     Says(Kind::Errand, "trainer", "train_due", none, "Going to a trainer: a new spell to learn");
     Says(Kind::Errand, "bank_deposit", "worth_it", none, "Going to the bank: worth the trip");
     Says(Kind::Errand, "mail", "worth_it", none, "Going to the mailbox: worth the trip");
+    Says(Kind::Errand, "mail", "order_mail", none, "Going to the mailbox: a guildmate waits for it");
+    Says(Kind::Errand, "guild_bank", "guild_bank", none,
+         "Going to the guild bank: something to do there for the guild");
+    Says(Kind::Errand, "guild_bank", "joined", all, "");
     Says(Kind::Errand, "auction", "worth_it", none, "Going to the auction house: worth the trip");
     Says(Kind::Errand, "turn_in", "worth_it", none, "Going to hand in a quest: worth the trip");
     Says(Kind::Trip, "abort", "no_route", none, "Giving up the way: no route");

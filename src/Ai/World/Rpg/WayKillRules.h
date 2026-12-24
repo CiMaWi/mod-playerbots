@@ -87,7 +87,6 @@ constexpr std::uint32_t WAY_LOOT_MS = 30000;      // from the kill to the end of
 constexpr std::uint32_t WAY_SKIN_WAIT_MS = 8000;  // a looted corpse that keeps its hide this long is left
 constexpr std::uint32_t WAY_LOOK_MS = 2000;       // between two looks for a creature
 constexpr std::uint32_t WAY_PASS_MS = 300000;     // a creature whose pick ended without a kill is not picked again
-constexpr std::uint32_t WAY_PET_WAIT_MS = 8000;   // in the fight the pet lets the bot hit first for this long at most
 constexpr std::uint8_t WAY_REFUSALS = 10;         // failed walk or attack orders
 constexpr float WAY_ENGAGE_YARDS = 30.0f;         // questing's engage range
 constexpr std::size_t WAY_CANDIDATES = 8;         // the nearest creatures one look judges
@@ -102,40 +101,9 @@ struct WayHold
     std::uint32_t sinceMs{0};
     std::uint32_t killedMs{0};  // 0: alive
     std::uint32_t skinSeenMs{0};
-    std::uint32_t fightMs{0};  // the bot's last attack order on it, or the combat it met without one; 0: neither
     std::uint8_t refusals{0};
-    bool hit{false};        // the bot itself damaged it
     bool attacking{false};  // the attack action runs now on this target
 };
-
-// The bot's pet is held passive from the pick to the bot's own hit: the core gives loot only for a creature the player
-// itself damaged (Creature::IsDamageEnoughForLootingAndReward), and a pet kills a weak one before the bot's first shot
-// lands. The core sends a pet that is not passive by itself (at its owner's cast or swing). elsewhere: the bot or the
-// pet fights something else, where the pet is needed
-inline bool HoldsPet(WayHold const& hold, bool elsewhere, std::uint32_t nowMs)
-{
-    return hold.target && !hold.killedMs && !hold.hit && !elsewhere && nowMs - hold.sinceMs < WAY_KILL_MS &&
-           (!hold.fightMs || nowMs - hold.fightMs < WAY_PET_WAIT_MS);
-}
-
-constexpr std::uint8_t PET_PASSIVE = 0;      // REACT_PASSIVE
-constexpr std::uint8_t NO_PET_REACT = 0xFF;  // no react state
-
-// The react state to set on the pet now (NO_PET_REACT: leave it). saved: the state the hold took, given back once to
-// a pet that is still passive; it waits for a pet that is away (a pet's react state is saved with it)
-inline std::uint8_t PetOrder(bool held, bool hasPet, std::uint8_t react, std::uint8_t& saved)
-{
-    if (!hasPet || (held && react == PET_PASSIVE))
-        return NO_PET_REACT;
-    if (held)
-    {
-        saved = react;
-        return PET_PASSIVE;
-    }
-    std::uint8_t const back = saved;
-    saved = NO_PET_REACT;
-    return react == PET_PASSIVE ? back : NO_PET_REACT;
-}
 
 struct WayFacts
 {
@@ -228,7 +196,6 @@ struct WayKills
 {
     WayHold hold;
     WayPassed passed;
-    std::uint8_t petReact{NO_PET_REACT};  // the held pet's own react state (PetOrder)
     std::uint32_t lookMs{0};
     std::shared_ptr<SkillPath::Path const> path;  // the path the lists were made from; null: none
     std::uint32_t zone{0};

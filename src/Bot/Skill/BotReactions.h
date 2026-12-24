@@ -38,6 +38,7 @@ public:
     uint32 DrawMs(SkillReaction::Key const& key) const;
 
     uint32 NextDue(uint32 nowMs) const { return SkillReaction::NextDue(ring, nowMs); }
+    bool KickWaits(uint32 nowMs) const { return SkillReaction::KickWaits(ring, nowMs); }
     SkillReaction::Event* DueEvent(SkillReaction::Kind kind, uint32 nowMs)
     {
         return SkillReaction::DueEvent(ring, kind, nowMs);
@@ -46,7 +47,8 @@ public:
     {
         return SkillReaction::Latest(ring, kind, unit);
     }
-    SkillReaction::Event* LatePick(uint32 nowMs) { return SkillReaction::LatePick(ring, nowMs); }
+    SkillReaction::Event* LatePick(uint32 nowMs, uint64 unit) { return SkillReaction::LatePick(ring, nowMs, unit); }
+    void PressAt(SkillReaction::Kind kind, uint64 unit) { SkillReaction::PressAt(ring, kind, unit); }
     SkillReaction::Event* Underway(SkillReaction::Kind kind, uint32 id, uint32 nowMs)
     {
         return SkillReaction::Underway(ring, kind, id, nowMs);
@@ -63,6 +65,10 @@ public:
     // A friend has a new aura the bot can remove (BotEvents::AllyAura), to be looked at in the bot's next check
     void NoteFriendAura() { friendAura = true; }
     bool FriendAura() const { return friendAura; }
+    // Whether the action the skill multiplier let through last answers an event: then it has paid its reaction and
+    // does not hesitate (Pace.h). Cleared by who asks the multipliers, before it does
+    void NoteAnswer(bool answers) { answer = answers; }
+    bool Answers() const { return answer; }
     // Something the bot did not foresee happened (BotEvents::SURPRISE), and it looks at it lookMs later: the first one
     // since its last check
     void NoteSurprise(uint32 nowMs, uint32 lookMs)
@@ -88,6 +94,7 @@ private:
     uint32 fallMs = 0;
     uint32 dispels = 0;
     bool friendAura = false;
+    bool answer = false;
     uint32 surpriseMs = 0;  // 0 for none
     uint32 surpriseLookMs = 0;
 };

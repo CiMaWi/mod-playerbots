@@ -10,6 +10,9 @@
 //  2. I-C10 (the grep): the bodies of AttackAction::Attack and InvalidTargetValue::Calculate call
 //     CombatTarget::InvalidCause, and neither calls CombatTarget::Refusal or IsUnavailableCombatTarget beside it
 //     (comments and string literals blanked first; the scanner has its own cases).
+//     VP3: the predicate's sight is the role's (Steering::SeesToAct), after its test of stealth, and the door asks no
+//     sight beside it. The quest's engagement asks the same sight as the walk that opens it, and the picture's list of
+//     targets asks it for the players the picture does not see.
 //  3. CombatTarget::DropsHeld (CF.110): invalid target keeps the held target without a cause and through a loss of
 //     sight, drops it for a clause before the predicate, for a unit the bot does not perceive (VP1b) and for every
 //     other refusal unless it is the enemy player target, and drops nothing without a cause (I-C10 one way).
@@ -160,6 +163,34 @@ void Grep()
     Check(!Body(value, "bool InvalidTargetValue::Calculate(").empty(), "I-C10: InvalidTargetValue::Calculate found");
     Check(OneAnswer(Body(door, "bool AttackAction::Attack(")), "I-C10: the door asks the one function only");
     Check(OneAnswer(Body(value, "bool InvalidTargetValue::Calculate(")), "I-C10: invalid target asks it only");
+    // VP3: one sight for the choice and the door
+    std::string const predicate = Blank(ReadFile("src/Ai/Base/Value/CombatTarget.cpp"));
+    std::string const sight = Body(predicate, "Refusal CombatTarget::ValidRefusal(");
+    Check(sight.find("Steering::SeesToAct(") != std::string::npos, "VP3: the predicate asks the role's sight");
+    Check(predicate.find("IsWithinLOS") == std::string::npos, "VP3: the predicate asks no other sight");
+    Check(Body(door, "bool AttackAction::Attack(").find("IsWithinLOS") == std::string::npos,
+          "VP3: the door asks no sight beside the predicate's");
+    // A ray says nothing about stealth: the perception comes first, on the way of every target
+    std::size_t const perceives = sight.find("PossibleRefusal(");
+    Check(perceives != std::string::npos && perceives < sight.find("Steering::SeesToAct("),
+          "VP3: the predicate's other tests come before its sight");
+    Check(Body(predicate, "Refusal CombatTarget::PossibleRefusal(").find("bot->CanSeeOrDetect(") != std::string::npos,
+          "VP3: the predicate asks whether the bot perceives the unit");
+    std::string const refusal = Body(predicate, "Refusal CombatTarget::Refusal(");
+    Check(refusal.find("return ValidRefusal(") != std::string::npos &&
+              refusal.find("return Refusal::None") == std::string::npos,
+          "VP3: no target is accepted before the predicate's last tests");
+    // The pairs beside the door
+    std::string const engage = Body(Blank(ReadFile("src/Ai/World/Rpg/Action/NewRpgQuestAttack.cpp")),
+                                    "bool NewRpgDoQuestAction::EngageTarget(");
+    std::string const opens = Body(Blank(ReadFile("src/Ai/Steering/Steering.cpp")), "void AttackWalk(");
+    Check(engage.find("Steering::SeesToAct(") != std::string::npos && engage.find("IsWithinLOS") == std::string::npos,
+          "VP3: the quest's engagement asks the role's sight only");
+    Check(opens.find("SeesToAct(") != std::string::npos && opens.find("IsWithinLOS") == std::string::npos,
+          "VP3: the walk that opens it asks the same");
+    Check(Body(Blank(ReadFile("src/Ai/Base/Value/PossibleTargetsValue.cpp")), "PictureTargetsValue::FromPicture(")
+                  .find("SeesUnit(") != std::string::npos,
+          "VP3: the picture's list asks the role's sight for a player");
 }
 
 // CF.110: invalid target's verdict on the held target over every cause, for the enemy player target and any other

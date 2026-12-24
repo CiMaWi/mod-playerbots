@@ -297,6 +297,16 @@ void Dispatch(Maker const& make)
     talk.quest.objectives[0].talk.friendlyTo = horde;
     talk.have[0] = 0;
     Check(IsWork(step(talk), Work::Kill, 0, 0), "an unknown credit of a foe's creature stays a kill");
+    // An item a creature hands out in its talk; one with a dropper too is looted
+    Situation handed = OneQuest({Objective(ObjectiveKind::Item, 0, 1, {Area(MAP_A, 50, 0)})});
+    handed.quest.objectives[0].sourceKinds = 0;
+    handed.quest.objectives[0].talk = {TalkHow::Select, 9155, 0, alliance, 25342};
+    Check(IsWork(step(handed), Work::Talk, 0, 0), "an item handed out in a talk is asked for");
+    handed.quest.objectives[0].talk.friendlyTo = horde;
+    Check(step(handed).act == Act::Refused, "not from a foe");
+    handed.quest.objectives[0].sourceKinds = SourceBit(SourceKind::Corpse);
+    handed.quest.objectives[0].talk.friendlyTo = alliance;
+    Check(IsWork(step(handed), Work::Loot, 0, 0), "nor one a creature drops");
 
     // An escort or a script's event (the exploration flag without a trigger) is refused before any walk
     Situation escort = OneQuest({Objective(ObjectiveKind::Kill, 0, 10, {Area(MAP_A, 5, 0)})});
@@ -1238,6 +1248,13 @@ void TalkVerdicts()
     BeatSeen other = giver;
     other.busy = true;
     Check(BeatVerdict(other) == BeatAct::Hold, "friendly but in another's fight: held, no take into that fight");
+    BeatSeen away = giver;
+    away.away = true;
+    BeatSeen awayFar = away;
+    awayFar.inReach = false;
+    Check(BeatVerdict(away) == BeatAct::Hold && BeatVerdict(awayFar) == BeatAct::Walk &&
+              !PursuitOver(PURSUIT_MS, BEAT_AWAY_MS) && PursuitOver(BEAT_AWAY_MS, BEAT_AWAY_MS),
+          "in another player's scene, no quest on offer: walked to, then waited for beyond the pursuit clock");
     BeatSeen ownFight = giver;
     ownFight.inCombat = true;
     Check(BeatVerdict(ownFight) == BeatAct::Hold, "the bot in a fight of its own: held");
@@ -1379,6 +1396,44 @@ void Capabilities(Marker const& marked)
                   std::string("feed and order start agree: ") + c.name + side);
         }
     Check(FirstRefusal(mixed.quest, ALLIANCE).objective == 1, "the mixed quest is refused at its item objective");
+}
+
+// WPC44a: a quest is items-only when it is refused for items and asks for nothing else, whatever other items a world
+// source holds; another work beside them, done by the executor or refused, disqualifies it
+void ItemsOnly()
+{
+    auto const marked = [](std::vector<QuestObjective> objectives, QuestEvent event = QuestEvent::None)
+    {
+        QuestRecord quest;
+        quest.objectives = std::move(objectives);
+        quest.event = event;
+        std::vector<QuestRecord> one{quest};
+        MarkRefusals(one);
+        return AsksItemsOnly(one[0]);
+    };
+    auto const item = [](std::int32_t slot, std::uint8_t sources)
+    {
+        QuestObjective objective = Objective(ObjectiveKind::Item, slot, 2, {});
+        objective.sourceKinds = sources;
+        return objective;
+    };
+    QuestObjective const made = item(4, 0);
+    QuestObjective const looted = item(5, SourceBit(SourceKind::Corpse));
+    QuestObjective given = item(6, 0);
+    given.given = true;
+    QuestObjective const turnin{ObjectiveKind::Turnin, 0, 0, POI_TURNIN, {}};
+    Check(marked({made, turnin}), "items-only: one made item");
+    Check(marked({made, looted, turnin}), "items-only: a made item beside a looted one");
+    Check(marked({made, given, turnin}), "items-only: a made item beside the start item");
+    Check(!marked({looted, turnin}), "items-only: a looted item alone is not refused");
+    Check(!marked({given, turnin}), "items-only: a delivery is not refused");
+    Check(!marked({turnin}), "items-only: a talk is not refused");
+    Check(!marked({made, Objective(ObjectiveKind::Kill, 0, 4, {Area(MAP_A, 30, 0)}), turnin}),
+          "items-only: a kill beside the item");
+    Check(!marked({made, Objective(ObjectiveKind::Explore, POI_NONE, 1, {Area(MAP_A, 30, 0)}), turnin}),
+          "items-only: an exploration beside the item");
+    for (QuestEvent const event : {QuestEvent::Script, QuestEvent::Escort})
+        Check(!marked({made, turnin}, event), "items-only: an event beside the item");
 }
 
 void CapabilityMutant(char const* name, Marker const& marked)
@@ -1800,6 +1855,7 @@ int main()
     Rewards();
     Givers();
     Capabilities(Marked);
+    ItemsOnly();
     CapabilityMutant("marks the Alliance's refusal for both sides",
                      [](QuestRecord const& quest, std::uint8_t) { return Marked(quest, ALLIANCE); });
     CapabilityMutant("ignores the event",

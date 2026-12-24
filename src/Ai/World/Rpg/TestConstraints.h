@@ -206,6 +206,9 @@ constexpr Set QUESTONLY = Bit(66);
 // the planner offers no move to a far place (events WHE3d), so a case's bot plans the quests where the case put it (bit
 // 67)
 constexpr Set NOFAR = Bit(67);
+// an ordered trip walks to its goal by the mesh's own way however far it is, where the graph's roads would lead it
+// round (world PvP WP67a: a case's bot must pass the player its case puts on the way; bit 68)
+constexpr Set STRAIGHT = Bit(68);
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
 enum class Kind : std::uint8_t
@@ -236,7 +239,7 @@ constexpr Row ROWS[] = {
     {"nodamage", Kind::Other, NODAMAGE, "god mode (CHEAT_GOD)"},
     {"flyfail", Kind::Other, FLYFAIL, "fly follower: the fly leg fails in the air past its middle, the trip replans"},
     {"flyabort", Kind::Other, FLYABORT, "fly follower: as flyfail with no replan left, the trip ends once down"},
-    {"nodestroy", Kind::Other, NODESTROY, "smart destroy: no bag item destroyed for bag space or for loot"},
+    {"nodestroy", Kind::Other, NODESTROY, "loot and hand-in: no bag item destroyed to make room"},
     {"notaxi", Kind::Other, NOTAXI, "route request: no taxi known, the route and the bot take no taxi"},
     {"nomount", Kind::Other, NOMOUNT, "check mount state: the bot mounts on its own no more"},
     {"flee", Kind::Other, FLEE, "retreat trigger: in PvP combat it flees from the enemy players attacking it"},
@@ -254,7 +257,9 @@ constexpr Row ROWS[] = {
     {"noplan", Kind::Other, NOPLAN, "planner job answer: dropped as failed, the bot falls back (planning WT63e)"},
     {"freeride", Kind::Other, FREERIDE, "route request: every ride of a transport link costs no time"},
     {"shortgiveup", Kind::Other, SHORTGIVEUP,
-     "quest executor: the give-up limit and the stall row's limit are two minutes without progress"},
+     "quest executor: the give-up limit and the stall row's limit are two minutes without progress; a walk or a rest "
+     "held up by a player it keeps away from: goes past after a sixth of its wait; its place given up for a "
+     "player and the way off: a twelfth of their times"},
     {"walkflush", Kind::Other, WALKFLUSH,
      "route start, a held trip's end, GoTo's local piece: the MeshMiss rows written where a walk starts and ends"},
     {"casttrace", Kind::Other, CASTTRACE,
@@ -360,6 +365,7 @@ constexpr Row ROWS[] = {
      "nothing to apply"},
     {"nofar", Kind::Other, NOFAR,
      "planner's ranking (AddFarRoute): no option moves the lone bot to a far place's quests; nothing to apply"},
+    {"straight", Kind::Other, STRAIGHT, "route request: a goal the mesh reaches is walked to directly at any distance"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -497,14 +503,14 @@ inline bool FlyLegFails(Set set, float flownYards, float legYards, bool inTheAir
 inline bool FlyFailAborts(Set set) { return (set & FLYABORT) != 0; }
 // flee, read by the world PvP retreat trigger (WorldPvpStrategy.cpp); its apply and undo do nothing
 inline bool Flees(Set set) { return (set & FLEE) != 0; }
-// realmaster, read by world PvP's real master (WorldPvp::RealMasterOf, GhostWait.cpp; nothing to apply or undo): the
+// realmaster, read by world PvP's real master (WorldPvp::RealMasterOf; nothing to apply or undo): the
 // bot never starts, joins its master's fights, never leaves by enthusiasm and its ghost waits for no enemy
 inline bool HasRealMaster(Set set) { return (set & REALMASTER) != 0; }
 // onsight, read by world PvP's place of a bot (FightEnthusiasm.cpp PlaceOf, the engaged rows; nothing to apply or
 // undo): PvpTest's fighters keep today's attack on sight and their engaged rows carry the pvptest tag
 inline bool OnSight(Set set) { return (set & ONSIGHT) != 0; }
-// nodestroy, read by the smart destroy action (DestroyItemAction.cpp; nothing to apply or undo): a held bot keeps
-// the full bags a test gives it, neither the bag-space destroy nor the destroy for a loot frees a slot
+// nodestroy, read by the loot action and the hand-in (LootAction.cpp, NewRpgHelpers.cpp; nothing to apply or undo):
+// a held bot keeps the full bags a test gives it, nothing is destroyed to free a slot
 inline bool DestroysForSpace(Set set) { return !(set & NODESTROY); }
 // notaxi, read by the trip's route request (NewRpgRoute.cpp; nothing to apply or undo): the search knows no flight
 // master, so the route and the bot take no taxi (also after the bot learns a flight node on the way)
@@ -515,6 +521,9 @@ inline bool OwnFlyingAllowed(Set set) { return !(set & NOFLY); }
 // freeride, read by the trip's route request (NewRpgRoute.cpp; nothing to apply or undo): the search prices every ride
 // of a transport link at no time, so a transport case's bot rides where a walk would be quicker
 inline bool RidesFree(Set set) { return (set & FREERIDE) != 0; }
+// straight, read there too (nothing to apply or undo): the mesh is asked for a direct walk at any distance, and where
+// it has one the route is that walk
+inline bool WalksStraight(Set set) { return (set & STRAIGHT) != 0; }
 // freewalk, read by the route follower's walk step (NewRpgTravelAction::StepTravel, TravelLegs::FreeWalkEnd; nothing
 // to apply or undo): the walk leg's rest is one teleport, and the next step ends the leg as a walk's
 inline bool WalksFree(Set set) { return (set & FREEWALK) != 0; }
@@ -580,7 +589,10 @@ inline bool VendorStops(Set set) { return !(set & NOVENDOR); }
 inline bool PlansTaken(Set set) { return !(set & NOPLAN); }
 // shortgiveup, read by the quest executor's give-up clock (PursuitRules.h LimitMs; nothing to apply or undo): a test
 // sees a give-up for want of progress in minutes, without a server-wide limit that would cut its other cases; and by
-// the stall sum (QuestFailRows.h LimitMs, questing WQ38): an order's QuestStall row after two minutes, not ten
+// the stall sum (QuestFailRows.h LimitMs, questing WQ38): an order's QuestStall row after two minutes, not ten; by the
+// recovery's net (Awareness.cpp RecoveryTick); by the wait for a player the bot keeps away from (world PvP WP67a,
+// SteeringRules::HoldsUp); and by a place given up for a player and the way off (WP68, PvpThreatRules.h PlaceFacts,
+// AwarenessRules.h LeavePlayerStep)
 inline bool GiveUpShortened(Set set) { return (set & SHORTGIVEUP) != 0; }
 // anypath, read where the skill path's inputs are copied (SkillPathLive.cpp PathInputsOf; nothing to apply or undo): a
 // test's craft from skill 1 has a chosen stretch and a queue whatever the bot's gold, traits and uses make of its worth

@@ -206,11 +206,12 @@ inline bool IsOwnFarRoute(Goals::Goal const& goal)
     return goal.kind == Goals::GoalKind::Quest && std::string_view(goal.reason).starts_with(Goals::ROUTE_FAR_REASON);
 }
 
-// The map a bot's trip of its own ends on, for Apart: the class quest's next place, its far route's first stop, the
-// stone's bind. None for any other goal: the group's share is the way to its stop, an errand's place may be unset
+// The map a bot's trip of its own ends on, for Apart: the class quest's next place, the skill path's quest's (WPC45b),
+// its far route's first stop, the stone's bind. None for any other goal: the group's share is the way to its stop, an
+// errand's place may be unset
 inline std::optional<std::uint32_t> OwnTripMap(Goals::Goal const& goal)
 {
-    if (IsClassQuest(goal) || IsOwnFarRoute(goal) ||
+    if (IsClassQuest(goal) || goal.craftQuest || IsOwnFarRoute(goal) ||
         (goal.kind == Goals::GoalKind::Errand && Goals::HearthErrandReason(goal.reason)))
         return goal.place.map;
     return std::nullopt;
@@ -734,6 +735,23 @@ inline bool PartyStop(bool marked, bool dangerKnown) { return marked || dangerKn
 inline bool WithParty(float toMemberYards, float toSpotYards, bool spotBusy, float helpYards)
 {
     return toMemberYards <= helpYards || (spotBusy && toSpotYards <= helpYards);
+}
+
+// Map chunks 2 MD4a: how a member counts for another's party step. In reach it is read (WithParty). Beyond it, on the
+// map, only the board speaks for it: missing, so the party waits, unless the board has it away. Away, or on another
+// map, it is left out of the step. `away`: its own state in reach, the board's mark beyond it
+enum class PartyMate : std::uint8_t
+{
+    Read,
+    Missing,
+    Out
+};
+
+constexpr PartyMate PartyMateOf(bool onMap, bool inReach, bool away)
+{
+    if (!onMap || away)
+        return PartyMate::Out;
+    return inReach ? PartyMate::Read : PartyMate::Missing;
 }
 
 // Groups-guilds WS18e (WS.56, WS.64; plan 3.12 point 4): a member beside a mate's fight joins it. A creature in a fight

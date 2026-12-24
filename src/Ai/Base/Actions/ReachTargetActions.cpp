@@ -15,8 +15,10 @@
 #include "PvpValues.h"
 #include "ServerFacade.h"
 #include "Steering.h"
+#include "SteeringStore.h"
 #include "Timer.h"
 #include "WorldLog.h"
+#include "WorldPvp.h"
 
 namespace
 {
@@ -122,9 +124,21 @@ bool ReachTargetAction::Execute(Event /*event*/)
     refusal = Refusal::None;
     Unit* target = AI_VALUE(Unit*, GetTargetName());
     bool const done = Reach(target);
+    // World PvP: an enemy player the approach never finds a way to is given up
+    if (!done && refusal == Refusal::Mesh && target && target->IsPlayer())
+        WorldPvp::NoteNoWay(botAI, target);
     if (traceBranches && target && CombatRecord::Any() && botAI->combatRecord)
         TraceBranch(target, done);
     return done;
+}
+
+bool ReachTargetAction::MayGrant()
+{
+    if (!permission || !botAI->steering || !botAI->steering->fightArmed)
+        return false;
+
+    Unit* const target = AI_VALUE(Unit*, GetTargetName());
+    return target && !Steering::FightWantsPath(botAI, target->GetGUID().GetRawValue());
 }
 
 bool ReachTargetAction::Reach(Unit* target)

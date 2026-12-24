@@ -7,12 +7,11 @@
 #include "CastCustomSpellAction.h"
 
 #include "ChatHelper.h"
-#include "CraftVisit.h"
 #include "Event.h"
-#include "ItemUsageValue.h"
 #include "NaturalTurn.h"
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
+#include "PvpValues.h"
 #include "RandomPlayerbotMgr.h"
 #include "ServerFacade.h"
 #include "Steering.h"
@@ -137,9 +136,12 @@ bool CastCustomSpellAction::Execute(Event event)
         return false;
     }
 
-    if (target != bot && !bot->HasInArc(CAST_ANGLE_IN_FRONT, target, sPlayerbotAIConfig.SightDistance))
+    // Turn first and give the order again; where the door turns nobody (VP24: held, or an enemy player out of sight)
+    // the order would come back for ever, so the cast is tried and refused as it is
+    if (target != bot && !bot->HasUnitState(UNIT_STATE_CONTROLLED) && !IsHiddenEnemyPlayer(bot, target) &&
+        !bot->HasInArc(CAST_ANGLE_IN_FRONT, target, sPlayerbotAIConfig.SightDistance))
     {
-        botAI->FaceTarget(target, TurnSnapSite::CastCommand);  // G2a: the natural turn where it applies, else the snap
+        botAI->Face(TurnGoal::At(target), TurnSnapSite::CastCommand);
         botAI->SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
 
         msg << "cast " << text;
@@ -323,52 +325,4 @@ bool CastRandomSpellAction::castSpell(uint32 spellId, WorldObject* wo)
         return botAI->CastSpell(spellId, (Unit*)(wo));
     else
         return botAI->CastSpell(spellId, wo->GetPositionX(), wo->GetPositionY(), wo->GetPositionZ());
-}
-
-bool DisEnchantRandomItemAction::Execute(Event /*event*/)
-{
-    std::vector<Item*> items =
-        AI_VALUE2(std::vector<Item*>, "inventory items", "usage " + std::to_string(ITEM_USAGE_DISENCHANT));
-    std::reverse(items.begin(), items.end());
-
-    for (auto& item : items)
-    {
-        // Don't touch rare+ items if with real player/guild
-        if ((botAI->HasGameClientMaster() || botAI->IsInRealGuild()) &&
-            item->GetTemplate()->Quality > ITEM_QUALITY_UNCOMMON)
-            return false;
-
-        if (CastCustomSpellAction::Execute(
-                Event("disenchant random item", "13262 " + chat->FormatQItem(item->GetEntry()))))
-        {
-            BankMail::NoteDisenchant(botAI, bot, item->GetEntry(), 1);
-            return true;
-        }
-    }
-
-    return false;
-}
-
-bool DisEnchantRandomItemAction::isUseful()
-{
-    return botAI->HasSkill(SKILL_ENCHANTING) && !bot->IsInCombat() &&
-           AI_VALUE2(uint32, "item count", "usage " + std::to_string(ITEM_USAGE_DISENCHANT)) > 0;
-}
-
-bool EnchantRandomItemAction::isUseful() { return botAI->HasSkill(SKILL_ENCHANTING) && !bot->IsInCombat(); }
-
-bool EnchantRandomItemAction::AcceptSpell(SpellInfo const* spellInfo)
-{
-    return spellInfo->Effects[EFFECT_0].Effect == SPELL_EFFECT_ENCHANT_ITEM && spellInfo->ReagentCount[EFFECT_0] > 0;
-}
-
-uint32 EnchantRandomItemAction::GetSpellPriority(SpellInfo const* spellInfo)
-{
-    if (spellInfo->Effects[EFFECT_0].Effect == SPELL_EFFECT_ENCHANT_ITEM)
-    {
-        if (AI_VALUE2(Item*, "item for spell", spellInfo->Id) && ItemUsageValue::SpellGivesSkillUp(spellInfo->Id, bot))
-            return 10;
-    }
-
-    return 1;
 }

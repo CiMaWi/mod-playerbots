@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_TACTICHOOKS_H
 #define _PLAYERBOT_TACTICHOOKS_H
 
+#include <limits>
 #include <string>
 
 #include "BotTactics.h"
@@ -53,14 +54,14 @@ struct TacticHooks
     // state.
     static bool OnFocus(BotTactics const& tactics, Unit const* target)
     {
-        return tactics.focusState && IsFocus(tactics, target);
+        return tactics.focusTarget && IsFocus(tactics, target);
     }
 
     // After OnFocus said yes; ownBefore: the own target before the cast
     static bool IsFocusAct(BotTactics const& tactics, Unit const* target, ObjectGuid ownBefore);
 
     // Before a cast. Tactic natural (the turn), owner pvp/positioning (VP): the cast waits for the bot's turn. Only
-    // after FaceTarget held the cast, so there is no test.
+    // after Face held the cast, so there is no test.
     static void NoteTurnWait(BotTactics& tactics, Unit const* target);
 
     // Before a cast. Tactic natural, owner pvp/positioning (VP): the cast that waited for the turn goes ahead. Test:
@@ -98,8 +99,7 @@ struct TacticHooks
         return botAI->GetTactics().AnyOn() && botAI->TacticEnabledHere(TacticId::Interrupt);
     }
 
-    // Interrupt trigger, only after OwnsInterrupt said yes: the kick on the target is due. Its answer on an
-    // ended bar (InterruptSeesEndedBar) goes with pvp/skill-reaction (VS9).
+    // Interrupt trigger, only after OwnsInterrupt said yes: the kick on the target is due.
     static bool InterruptDue(PlayerbotAI* botAI, Unit* target, std::string const& spell);
 
     // Interrupt target. Tactic interrupt, owner pvp/control (VC): the tactic picks the enemy to kick.
@@ -123,7 +123,7 @@ struct TacticHooks
 
     // "focus target" value. Tactic focustarget, owner pvp/targets (VG): the raw guid of the bot's focus, or 0. Test:
     // the state (a focus stays after a cleared mask).
-    static uint64 FocusPickGuid(BotTactics const& tactics) { return tactics.focusState ? PickedGuid(tactics) : 0; }
+    static uint64 FocusPickGuid(BotTactics const& tactics) { return tactics.focusTarget ? PickedGuid(tactics) : 0; }
 
     // Reaction's think depth. Tactic interrupt, owner pvp/control (VC): the bot's decision on the target's last cast
     static InterruptCastSlot const* DecidedCast(PlayerbotAI* botAI, Unit const* target)
@@ -131,14 +131,25 @@ struct TacticHooks
         return OwnsInterrupt(botAI) ? LatestCast(botAI, target) : nullptr;
     }
 
-    // Heal target. Tactic protect, owner pvp/defense (VR): the tactic picks the partner to protect.
-    static bool ProtectOwnsPick(PlayerbotAI* botAI)
+    // The scheduler. Tactic cc (every arena's base), owner pvp/control (VC): how long until the next moment the tactic
+    // has set itself (a chain's, the end of the immunity its pick waits for, of its patience, of a failed row's
+    // rest), UINT32_MAX for none. Test: the state.
+    static uint32 NextControlMs(BotTactics const& tactics, uint32 nowMs)
     {
-        BotTactics& tactics = botAI->GetTactics();
-        return tactics.AnyOn() && tactics.TacticActive(TacticId::Protect);
+        return tactics.ccState ? ControlMoment(tactics, nowMs) : std::numeric_limits<uint32>::max();
+    }
+
+    // The scheduler. The same tactic: its answers are read anew at a check, which only comes for a reason (they were
+    // kept for the looks every 0.1 s). Test: the state.
+    static void AsksControlAnew(BotTactics& tactics)
+    {
+        if (tactics.ccState)
+            ForgetControlAnswers(tactics);
     }
 
 private:
+    static uint32 ControlMoment(BotTactics const& tactics, uint32 nowMs);
+    static void ForgetControlAnswers(BotTactics& tactics);
     static uint64 PickedGuid(BotTactics const& tactics);
     static InterruptCastSlot const* LatestCast(PlayerbotAI* botAI, Unit const* target);
     static bool ChainsThroughCyclone(BotTactics const& tactics, Unit const* target, SpellInfo const* spellInfo,

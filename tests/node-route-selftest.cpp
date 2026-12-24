@@ -3027,6 +3027,14 @@ void PricedByWork()
           "kills, 8), at four spawns 6.5 minutes, the node with more spawns is worth more a minute (mutant: the old "
           "expression): " +
               OfferText(one) + " / " + OfferText(four));
+    // Two members share the kills: the last wave takes the half seconds too, 300 + 3 * 15 = 345 s
+    std::vector<Need> shared = {KillNeed(87, PACK, 7, 10.0f)};
+    shared[0].members = 3;
+    shared[0].seconds /= 2.0f;
+    NodeRoute::Offer const pair = NodeRoute::OfferAlone(*lone.targets, shared, 2, 60.0f);
+    Check(Near(CreditsOf(pair, 0), 7.0) && Near(pair.pricedMinutes, 5.75),
+          "priced waves: a kill two members share takes half the seconds in the last wave too: 5.75 minutes, not " +
+              std::to_string(pair.pricedMinutes));
 }
 
 // Planner PN34 (PN.50): a look that sees its node empty stamps the order's need nodes in sight at the same moment, so
@@ -3220,6 +3228,39 @@ void CrowdedField()
     Check(Near(offer(4, EMPTIED_FIELD, 2, STAY, 4, 240.0f).pricedMinutes, 2.0),
           "crowd: a respawn time after it was emptied, the bot's share of the four (two) stands: two kills at half "
           "the rate, two minutes' work");
+
+    // A need an earlier stop finished gives a later stop no room: two bots at the two spawns still needed are one per
+    // spawn, however many spawns of the finished kind stand beside them
+    {
+        constexpr std::uint32_t DONE_FIELD = 647;
+        constexpr std::uint32_t OPEN_FIELD = 648;
+        Fixed f;
+        f.p.Node(1, 0.0f, 0.0f);
+        f.p.Node(2, 200.0f, 0.0f);
+        f.p.Link(1, 2);
+        f.p.Spawns(2, DONE_FIELD, 12, 300);
+        f.p.Spawns(2, OPEN_FIELD, 2, 300);
+        PlantFixed(f, "crowd: a finished need");
+        f.needs = {KillNeed(98, DONE_FIELD, 5, 10.0f), KillNeed(99, OPEN_FIELD, 2, 10.0f)};
+        f.ask = RouteAsk(f.p.PlaceOf(1));
+        std::vector<NodeCrowd> const crowd = {{2, 2}};
+        f.ask.crowd = crowd;
+        NodeRoute::Offers offers(*f.world.targets, f.world.graph, NodeRoute::Detail::OfferAskOf(f.ask));
+        Listed(f.world, f.needs, f.p.PlaceOf(1), offers);
+        f.needs[0].left = 0;
+        offers.Changed(0);
+        std::vector<NodeRoute::Candidate> const later =
+            offers.Priced(f.needs, CostsAt(f.world.graph, f.p.PlaceOf(1), BOUND_SECONDS));
+        NodeRoute::Candidate const* const field = Find(later, 2);
+        NodeRoute::Offer const alone =
+            NodeRoute::OfferAlone(*f.world.targets, f.needs, 2, STAY, false, std::nullopt, 2);
+        Check(field && field->offer->spawns == 2 && alone.spawns == 2 &&
+                  field->offer->pricedMinutes == alone.pricedMinutes,
+              "crowd: a finished need's spawns do not count at a later stop: " +
+                  (field ? std::to_string(field->offer->spawns) + " spawns, " +
+                               std::to_string(field->offer->pricedMinutes) + " minutes"
+                         : std::string("no offer")));
+    }
 
     // Two equal untouched fields 300 yd either side of the bot: the empty one is the first stop. A listed offer is
     // the one OfferAlone gives with the same crowd
@@ -5261,6 +5302,27 @@ void GoalRouteTakes()
               meter.offers > 0 && plan.route.unreached.empty(),
           "goals: the build's six parts and four counts reported once each; the meter counts its searches, offers and "
           "the take asked");
+
+    // Profession coverage WPC45b: at its giver the route's first order takes the path's quest, grey as it is, and no
+    // trip goes there; without it the grey quest is none of the route's
+    Snapshot smith = GoalBot(60, 0, p.PlaceOf(2), {});
+    QuestIndex grey = index;
+    for (QuestRecord& record : grey.quests)
+        record.level = 10;
+    RouteContext greyContext;
+    greyContext.quests = &grey;
+    Goals::GoalPlan const passes =
+        Goals::PlanGoals(TakeFixture::Answered(smith, greyContext), greyContext, situation, build);
+    smith.craftQuest = 91;
+    smith.craftMinutes = 30.0f;
+    Goals::GoalPlan const takes =
+        Goals::PlanGoals(TakeFixture::Answered(smith, greyContext), greyContext, situation, build);
+    Check(TakesOf(passes.route, 91) == 0 && !takes.route.orders.empty() && takes.route.orders[0].node == 2 &&
+              Expects(takes.route.orders[0], 91, TAKE) &&
+              std::none_of(takes.ranked.options.begin(), takes.ranked.options.end(),
+                           [](Goals::Option const& option) { return option.craftQuest; }),
+          "goals: at the giver the first order takes the skill path's grey quest: " +
+              GoalText(takes.route, takes.ranked));
 
     Goals::Situation gaveUp = situation;
     gaveUp.givenUpQuests = {91};

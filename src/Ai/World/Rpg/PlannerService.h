@@ -11,16 +11,20 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "Define.h"
 #include "PlannerPoolTypes.h"
 #include "QuestOrderTypes.h"
 #include "QuestStatEvents.h"
 #include "SkillPathTypes.h"
 #include "StatusEndRules.h"
+#include "WorldTravelRules.h"
 
 enum NewRpgStatus : int;
 
@@ -72,8 +76,23 @@ void StopPlanner();
 Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion);
 // Map thread only: the game's answer about takes into snapshot.takeable (questing WQ41a): the core's CanTakeQuest for
 // each quest of the index for the bot's side whose minimum level it has and that is not grey for it
-// (Acore::XP::GetGrayLevel); PerfMonitor row `planner take set`. The goals job's snapshot carries it
+// (Take::IsGrey with snapshot.craftQuest, which is set before); PerfMonitor row `planner take set`. The goals job's
+// snapshot carries it
 void FillTakeable(Player* bot, Snapshot& snapshot);
+struct QuestIndex;
+// Map thread only: the quest the bot's skill path does next, ready to be done (SkillPath::ReadyQuest over the last
+// plan's path), if the bot has the skill the quest asks (Player::SatisfyQuestSkill: the path may have chosen it for a
+// later climb); 0: none. One answer for the plan (Snapshot::craftQuest), the accept and the log's drop (WPC45a). O(1)
+std::uint32_t CraftQuestOf(Player* bot);
+// Map thread only: of `takeable` (ascending), the quests that ask only for items and whose items the bags hold in full,
+// less the units `path` uses (null: no path), and whose price and standing the bot has (Take::Supplied). One answer for
+// the plan (FillSupplied) and the accept (LogAccept, WPC44b)
+std::vector<std::uint32_t> SuppliedOf(Player* bot, QuestIndex const& quests, std::span<std::uint32_t const> takeable,
+                                      SkillPath::Path const* path);
+// Map thread only: of snapshot.takeable, the quests that ask only for items and whose items the bags hold in full, less
+// the units `path` uses (null: no path), into snapshot.supplied (WPC44a, Take::Supplied); after FillTakeable. Read anew
+// for each snapshot, so a craft or a purchase counts at the next plan. PerfMonitor row `planner supplied`
+void FillSupplied(Player* bot, Snapshot& snapshot, SkillPath::Path const* path);
 // Map thread only (the bot's): the reward items of the log's and the takeable quests that are upgrades, with their
 // copper (questing-2 QS5 (d)), into snapshot.upgrades, and those further down their chains into snapshot.chainUpgrades
 // (questing-4 QU12); after FillTakeable. PerfMonitor row `planner upgrades`. The
@@ -105,10 +124,30 @@ RepairPrice PriceRepair(Player* bot);
 // A planner bot (GoalApply::Owns): it keeps its possessions and no test holds its planner. Only the planner starts
 // what such a bot does; a bot that keeps none or whose planner a test holds keeps upstream's paths. O(1)
 bool Owns(PlayerbotAI* botAI);
+// World PvP WP68: whether the plan the bot holds has anything outside the ground around a place that it would give up
+// (FailedAttempts::AREA_YARDS): an option or an order still to come. False without a plan. O(options and orders)
+bool HasElsewhere(PlayerbotAI* botAI, WorldTravel::SightPoint const& place);
+// The options and coming orders of the plan the bot holds, and how many of them lie within grounds it gave up (a
+// test's look, `playerbots fight place`)
+struct PlanPlaces
+{
+    std::size_t places = 0;
+    std::size_t within = 0;
+};
+PlanPlaces PlacesWithin(PlayerbotAI* botAI, std::vector<WorldTravel::SightPoint> const& areas);
 // The errand trigger's edge for a planner bot (full bags, gear due for repair): a snapshot is due, and the fresh plan
 // is weighed against the running goal as a changed situation (Goals::ReplanDecision); a job out from before the change
 // is not used (the state version moves on). O(1)
 void SituationChanged(PlayerbotAI* botAI);
+namespace Goals
+{
+struct Favours;
+}
+// Guilds WGU4e: what the bot owes its guild with a mailbox or a vault near that serves it. The bot's map thread, at a
+// plan's fill and at the trigger's look (WorldTravel::LookDue)
+Goals::Favours FavoursNear(PlayerbotAI* botAI);
+// Whether an errand for that favour alone ended with the favour still owed (GoalApply::NoteInterludeEnd's miss)
+bool FavourStays(PlayerbotAI* botAI, std::string_view reason);
 // Strength SG7, a test's `playerbots strength <bot> checkpoint`: a checkpoint's strength choice is due, as after a
 // route order done (GoalApply::BotGoals::strengthDue), and the next plan is asked
 void StrengthCheckpoint(PlayerbotAI* botAI);
@@ -313,6 +352,9 @@ void StartUpkeepIndex();
 // pass over the bags and one HasSpell per trainer spell of the class and riding lists (the class-and-race fit and the
 // off-list abilities are precomputed in the index)
 void FillUpkeep(Player* bot, Snapshot& snapshot);
+// The bot's thread or the world thread: the spells of its profession skill lines it knows, sorted, without the rank
+// spells; one pass over its spell map
+std::vector<std::uint32_t> KnownRecipes(Player* bot);
 // The bot's thread: a weapon of a skill line the bot lacks and would learn at a weapon master (upkeep §3.7, WU15a): its
 // class may wield it, and the index's weapon skill fits its class, race and level. Item usage keeps such a weapon
 // instead of selling it; one binary search in the index
@@ -326,6 +368,7 @@ struct StockDecision
     bool buy{false};        // below the target: keep all, buy more
     bool kept{false};       // every one the bot carries is kept
     std::uint32_t keep{0};  // how many of it the bot keeps; the rest is surplus
+    std::uint32_t lack{0};  // units missing to the target (buy)
 };
 StockDecision StockFor(Player* bot, PlayerbotAI* botAI, ItemTemplate const* proto);
 // The bot's thread: the rates its needs list reads (UpkeepNeedRules.h NeedRates): its earning rate and travel shares,
@@ -380,6 +423,10 @@ struct Meter;
 // The live Situation a goals job gets (health, mana, vendor, repairer, bag offers, the inns when the bind is far); map
 // thread, or the world thread while no map updates (`playerbots planner goals <bot>`)
 Goals::Situation LiveSituation(PlayerbotAI* botAI, Player* bot);
+// Guilds WGU3b: the row `decision guild attend <word>` of the bot's answer to its guild's meeting (its start in game
+// time), written when the word changed since the last row of that meeting. Map thread
+void NoteAttendance(PlayerbotAI* botAI, Player* bot, std::string_view word, std::uint32_t guild, std::uint32_t start,
+                    std::optional<float> walkMinutes);
 // Questing-3 QT24: a goals job's inputs (GoalsJobInputs.h), the one builder of the job's (SubmitGoals) and of the
 // print's (`playerbots planner goals <bot>`): the timed snapshot with the current goal, the situation with what is
 // closed, the need rates and the skill path's inputs. Map thread, or the world thread while no map updates. It

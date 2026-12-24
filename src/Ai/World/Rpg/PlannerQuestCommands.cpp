@@ -34,6 +34,7 @@
 #include "Config.h"
 #include "Creature.h"
 #include "DBCStores.h"
+#include "DeathKnightStartRules.h"
 #include "DisableMgr.h"
 #include "EventLog.h"
 #include "GameObjectData.h"
@@ -285,6 +286,55 @@ void LogCapabilityCensus(QuestIndex const& quests)
              SideLine(capability, 0), SideLine(capability, 1), capability.offeredUnsupported);
 }
 
+namespace
+{
+// <LogsDir>/questworks.txt, for the functional tests: a line per quest, side and objective with its work, the word the
+// executor refuses it with (-), the creature or object it is worked at, and its largest place; a line `giver` and
+// `ender` per quest with the first spawn
+uint32 WriteWorks(QuestIndex const& quests, std::string const& path)
+{
+    std::ofstream file(path, std::ios::trunc);
+    uint32 lines = 0;
+    auto const write = [&file, &lines](QuestRecord const& quest, std::string_view side, std::string const& at,
+                                       std::string_view work, std::string_view refusal, uint32 entry, auto const* place)
+    {
+        file << quest.id << '\t' << side << '\t' << at << '\t' << work << '\t' << refusal << '\t' << entry << '\t';
+        if (place)
+            file << place->mapId << '\t' << place->x << '\t' << place->y << '\t' << place->z << '\n';
+        else
+            file << "-\t-\t-\t-\n";
+        ++lines;
+    };
+    for (QuestRecord const& quest : quests.quests)
+    {
+        for (auto const& [name, list] : {std::pair{"giver", &quest.givers}, std::pair{"ender", &quest.enders}})
+            if (!list->empty())
+            {
+                QuestPlace const& place = quests.places[list->front()];
+                write(quest, "-", name, place.isObject ? "object" : "creature", "-", place.entry, &place);
+            }
+        for (std::uint8_t side = 0; side < SIDES; ++side)
+            for (uint32 i = 0; OfSide(quest, side) && i < QuestExec::ObjectiveCount(quest); ++i)
+            {
+                QuestObjective const& objective = QuestExec::ObjectiveAt(quest, i);
+                QuestExec::Work const work = QuestExec::WorkOf(objective, side);
+                if (work == QuestExec::Work::Count)
+                    continue;
+                AreaPoint const* largest = nullptr;
+                for (AreaPoint const& area : objective.areas)
+                    if (!(area.notTeams & (1u << side)) && (!largest || area.points > largest->points))
+                        largest = &area;
+                uint32 const entry = objective.talk.creature         ? objective.talk.creature
+                                     : objective.act.entries.empty() ? objective.target
+                                                                     : objective.act.entries.front();
+                write(quest, SIDE_NAMES[side], std::to_string(i), QuestExec::CapabilityOf(work).name,
+                      QuestExec::Refuses(objective, work) ? RefusedWord(work) : "-", entry, largest);
+            }
+    }
+    return lines;
+}
+}  // namespace
+
 // WT36a: `planner capability`: the census of what the feed offers (CensusOf): per side its quests, the offered ones by
 // the works they hold and per level band; then the invariant and <LogsDir>/questcapability.txt, one line per quest and
 // side not offered: quest, min level, side, first refused work, objective index
@@ -327,6 +377,8 @@ bool HandleCapabilityCommand(ChatHandler* handler, char const* /*args*/)
             }
     handler->PSendSysMessage("CAPABILITY offered and unsupported: {}; {} quests by side not offered, list {}",
                              c.offeredUnsupported, lines, path);
+    std::string const works = dir + "questworks.txt";
+    handler->PSendSysMessage("CAPABILITY {} works, list {}", WriteWorks(*quests, works), works);
     return true;
 }
 
@@ -924,6 +976,41 @@ void GiveQuestTool(Player* bot, ClassQuests::Due const& due)
              stored ? "in the bags" : "by mail");
 }
 
+// A quest leaves the log and counts as rewarded: no XP, gold or items
+void MarkRewarded(Player* bot, uint32 quest)
+{
+    uint16 const slot = bot->FindQuestSlot(quest);
+    if (slot < bot->GetQuestLogSize())
+    {
+        bot->SetQuestSlot(slot, 0);
+        bot->TakeQuestSourceItem(quest, false);
+    }
+    if (bot->GetQuestStatus(quest) != QUEST_STATUS_NONE)
+        bot->RemoveActiveQuest(quest, false);
+    bot->SetRewardedQuest(quest);
+}
+
+// A Death Knight given The Light of Dawn (for Death Gate) has left its start zone: the chain's last quests go with it,
+// else it stays in the battle's phase in Ebon Hold and sees neither the flight master nor the trainers there. Also for
+// a bot given that quest before this rule. In the start zone only a creation does it: there a new character is made at
+// its level and placed in the world after, while a bot that plays the chain goes on with it
+void CloseDeathKnightStart(Player* bot, ClassQuests::When when)
+{
+    bool const alliance = bot->GetTeamId() == TEAM_ALLIANCE;
+    if (bot->getClass() != CLASS_DEATH_KNIGHT ||
+        (when != ClassQuests::When::Creation && bot->GetMapId() == DeathKnightStartRules::EbonHoldMap) ||
+        !bot->IsQuestRewarded(DeathKnightStartRules::LightOfDawnQuest) ||
+        bot->IsQuestRewarded(DeathKnightStartRules::FactionQuest(alliance)))
+        return;
+    for (uint32 const quest : DeathKnightStartRules::QuestsAfterLightOfDawn(alliance))
+        if (!bot->IsQuestRewarded(quest))
+            MarkRewarded(bot, quest);
+    // The phase goes with the quest it waits for, as at a reward (Player::RewardQuest)
+    if (bot->IsInWorld())
+        bot->UpdateAreaDependentAuras(bot->GetAreaId());
+    LOG_INFO("playerbots", "[ClassQuest] {} ends the Death Knight start chain", bot->GetName());
+}
+
 // One due quest: the chain's steps leave the log and are rewarded with the class quest, its reward spell is cast; no
 // XP, gold or items (Player::RewardQuest is not called) but the tool its spell needs (GiveQuestTool)
 bool CompleteOne(Player* bot, ClassQuests::Rows const& rows, ClassQuests::BotFacts const& facts,
@@ -935,17 +1022,7 @@ bool CompleteOne(Player* bot, ClassQuests::Rows const& rows, ClassQuests::BotFac
         return false;
     std::vector<uint32> const steps = ClassQuests::CompletionSteps(rows, *row, facts);
     for (uint32 const step : steps)
-    {
-        uint16 const slot = bot->FindQuestSlot(step);
-        if (slot < bot->GetQuestLogSize())
-        {
-            bot->SetQuestSlot(slot, 0);
-            bot->TakeQuestSourceItem(step, false);
-        }
-        if (bot->GetQuestStatus(step) != QUEST_STATUS_NONE)
-            bot->RemoveActiveQuest(step, false);
-        bot->SetRewardedQuest(step);
-    }
+        MarkRewarded(bot, step);
     if (Quest const* quest = sObjectMgr->GetQuestTemplate(due.quest))
         bot->learnQuestRewardedSpells(quest);
     // The reward spell's cast teaches its spells; a cast that does not (its result is logged) leaves the quest's
@@ -1002,6 +1079,7 @@ void Run(Player* bot, ClassQuests::When when)
     auto const route = [](uint32) { return ClassQuests::Route::Unknown; };
     Complete(bot, ClassQuests::DueQuests(quests->classRows, facts, when, teaches, route), quests->classRows, facts,
              when);
+    CloseDeathKnightStart(bot, when);
 }
 }  // namespace
 
@@ -1112,6 +1190,7 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
     {
         inputs.snapshot = FillSnapshot(player, 0);
         FillTakeable(player, inputs.snapshot);  // the game's answer, as the goals job's snapshot carries it (WQ41)
+        FillSupplied(player, inputs.snapshot, nullptr);
         FillUpgrades(player, inputs.snapshot);  // the reward upgrades, as it carries them (questing-2 QS5)
     }
     Snapshot const& snapshot = inputs.snapshot;
@@ -1218,6 +1297,7 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
     // holds, QS24a); a take has no count in the log
     QuestFields::Pricing colour{};
     colour.level = snapshot.level;  // as the route's build: a red quest gives no need
+    colour.craftQuest = snapshot.craftQuest;
     std::vector<QuestFields::Need> const needs =
         QuestFields::Needs(*data.quests, snapshot.quests, snapshot.team, colour, snapshot.groupSize, givenUp);
     auto const needText = [](QuestOrderNeed const& need)
@@ -1266,7 +1346,8 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
     // questing-2 QS5 (d), strength SG9: the snapshot's reward upgrades (tenths of a weighted level the item closes) and
     // what each adds to its quest's worth in quests (Take::Worth, doubled while the gear part is behind; without the
     // class bonus)
-    QuestFields::Pricing const without{{}, {}, snapshot.level, snapshot.race, snapshot.cls, {}};
+    QuestFields::Pricing const without{
+        .level = snapshot.level, .race = snapshot.race, .cls = snapshot.cls, .craftQuest = snapshot.craftQuest};
     QuestFields::Pricing with = without;
     with.gearBehind = Strength::LevelOf(Strength::Part::Gear, snapshot.strength) != Strength::PartLevel::Fine;
     with.upgrades = snapshot.upgrades;
@@ -1285,7 +1366,8 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
         QuestRecord const* record = data.quests ? data.quests->Find(id) : nullptr;
         if (!record)
             continue;
-        std::size_t const colour = static_cast<std::size_t>(Take::ColourOf(*record, snapshot.level));
+        std::size_t const colour =
+            static_cast<std::size_t>(Take::ColourOf(*record, snapshot.level, snapshot.craftQuest));
         float const base = QuestFields::QuestWorth(*record, without, *data.quests);
         handler->PSendSysMessage("  {} upgrade {} ({}): {} tenths, chain {} tenths, worth {:.2f} -> {:.2f}",
                                  player->GetName(), id, colour < COLOUR_WORDS.size() ? COLOUR_WORDS[colour] : "?",

@@ -169,6 +169,8 @@ struct Pricing
     // held or opened elite or group quest it holds against gives needs at any group size (EliteQuest::Allows), and the
     // takes get it as Take::Facts::party. size 0: none
     EliteQuest::Party party{};
+    // WPC45a: the quest its skill path chose, yellow at every level (Snapshot::craftQuest)
+    std::uint32_t craftQuest{0};
 };
 
 inline float UnlockBonusOf(Pricing const& pricing, std::uint32_t quest)
@@ -189,7 +191,8 @@ inline float TasteOf(QuestRecord const& quest, Pricing const& pricing, QuestInde
 inline Take::WorthParts QuestParts(QuestRecord const& quest, Pricing const& pricing, QuestIndex const& index)
 {
     Take::WorthParts parts = Take::PartsOf(
-        &index, quest, pricing.level, pricing.race, pricing.cls, Take::UpgradeOf(pricing.upgrades, quest.id),
+        &index, quest, pricing.level, pricing.craftQuest, pricing.race, pricing.cls,
+        Take::UpgradeOf(pricing.upgrades, quest.id),
         [&pricing](std::uint32_t id) { return UnlockBonusOf(pricing, id); }, pricing.rough.itemCeiling,
         Take::UpgradeOf(pricing.chainUpgrades, quest.id), pricing.gearBehind);
     float const taste = TasteOf(quest, pricing, index);
@@ -236,11 +239,13 @@ inline float QuestWorth(QuestRecord const& quest, Pricing const& pricing, QuestI
 
 namespace Detail
 {
-// An objective a need comes from: not the turn-in POI among the objectives, not an item the quest gives when taken
+// An objective a need comes from: not the turn-in POI among the objectives, not an item the quest gives when taken,
+// not one bought from other players or paid by a partner quest
 inline bool Worked(QuestRecord const& quest, std::uint32_t at)
 {
     QuestObjective const& objective = QuestExec::ObjectiveAt(quest, at);
-    return !(at < quest.objectives.size() && objective.kind == ObjectiveKind::Turnin) && !objective.given;
+    return !(at < quest.objectives.size() && objective.kind == ObjectiveKind::Turnin) && !objective.given &&
+           !objective.ComesElsewhere();
 }
 
 // The quest's credits before the hand-in: each worked objective's count (at least 1)
@@ -276,9 +281,8 @@ inline std::uint32_t LeftOf(QuestObjective const& objective, QuestSlot const& sl
 // Whether a use waits for its item, which the world must give first (QuestObjective::needs)
 inline bool Waits(QuestRecord const& quest, QuestObjective const& objective, QuestSlot const& slot)
 {
-    return objective.needs != POI_NONE &&
-           std::any_of(quest.objectives.begin(), quest.objectives.end(), [&objective, &slot](QuestObjective const& item)
-                       { return item.poiIndex == objective.needs && LeftOf(item, slot) > 0; });
+    return std::any_of(quest.objectives.begin(), quest.objectives.end(), [&objective, &slot](QuestObjective const& item)
+                       { return NeedsSlot(objective, item.poiIndex) && LeftOf(item, slot) > 0; });
 }
 
 inline float SecondsOf(QuestObjective const& objective)
@@ -396,6 +400,8 @@ inline std::vector<NeedSource> SourcesOf(QuestIndex const& index, QuestRecord co
             if (objective.talk.creature)
             {
                 AddSource(sources, FieldKind::Creature, objective.talk.creature, 1.0f);
+                for (std::uint32_t const entry : objective.act.foes)
+                    AddSource(sources, FieldKind::Creature, entry, 1.0f);
                 break;
             }
             [[fallthrough]];
@@ -408,7 +414,15 @@ inline std::vector<NeedSource> SourcesOf(QuestIndex const& index, QuestRecord co
             sources = ItemSources(index, objective.target, kind == NeedKind::Chest);
             break;
         case NeedKind::Object:
-            AddSource(sources, FieldKind::Object, objective.target, 1.0f);
+            if (objective.act.how == ActHow::Click)
+            {
+                for (std::uint32_t const entry : objective.act.entries)
+                    AddSource(sources, FieldKind::Object, entry, 1.0f);
+                for (std::uint32_t const entry : objective.act.foes)
+                    AddSource(sources, FieldKind::Creature, entry, 1.0f);
+            }
+            else
+                AddSource(sources, FieldKind::Object, objective.target, 1.0f);
             break;
         case NeedKind::Use:
         case NeedKind::Cast:
@@ -585,7 +599,7 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
     for (QuestSlot const& slot : log)
     {
         QuestRecord const* quest = slot.quest ? index.Find(slot.quest) : nullptr;
-        if (!quest || Take::Holds(givenUp, quest->id) || Take::IsRed(*quest, pricing.level))
+        if (!quest || Take::Holds(givenUp, quest->id) || Take::IsRed(*quest, pricing.level, pricing.craftQuest))
             continue;
         float const worth = QuestWorth(*quest, pricing, index);
         if (slot.state & QuestPlan::SLOT_COMPLETE)
@@ -640,8 +654,8 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
 // bot call it nowhere. `hasSkill(id)` says whether the bot has the skill an area needs (AreaUsable)
 template <typename HasSkill>
 std::uint32_t QuestsNear(QuestIndex const& index, std::span<QuestSlot const> log, std::uint8_t team, std::uint8_t level,
-                         std::uint32_t groupSize, std::span<std::uint32_t const> givenUp, Place const& place,
-                         float reach, HasSkill hasSkill)
+                         std::uint32_t craftQuest, std::uint32_t groupSize, std::span<std::uint32_t const> givenUp,
+                         Place const& place, float reach, HasSkill hasSkill)
 {
     auto const within = [&place, reach](std::uint32_t map, float x, float y)
     { return map == place.map && (x - place.x) * (x - place.x) + (y - place.y) * (y - place.y) <= reach * reach; };
@@ -649,7 +663,7 @@ std::uint32_t QuestsNear(QuestIndex const& index, std::span<QuestSlot const> log
     for (QuestSlot const& slot : log)
     {
         QuestRecord const* quest = slot.quest ? index.Find(slot.quest) : nullptr;
-        if (!quest || Take::Holds(givenUp, quest->id) || Take::IsRed(*quest, level))
+        if (!quest || Take::Holds(givenUp, quest->id) || Take::IsRed(*quest, level, craftQuest))
             continue;
         bool calls = false;
         if (slot.state & QuestPlan::SLOT_COMPLETE)

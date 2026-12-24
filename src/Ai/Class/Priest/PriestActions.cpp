@@ -20,6 +20,20 @@ bool CastRemoveShadowformAction::Execute(Event /*event*/)
     return true;
 }
 
+bool CastDesperatePrayerAction::Execute(Event event)
+{
+    if (Live::FightsPlayers(bot) && botAI->HasAura("shadowform", bot))
+    {
+        // The form comes back at the cost of a global cooldown: leave it only for a prayer that starts now
+        SpellInfo const* const info = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", getSpell()));
+        if (!info || bot->GetSpellHistory()->HasGlobalCooldown(info) || bot->HasUnitState(UNIT_STATE_CONTROLLED) ||
+            bot->HasAuraType(SPELL_AURA_MOD_SILENCE) || bot->HasAuraType(SPELL_AURA_MOD_PACIFY_SILENCE))
+            return false;
+        botAI->RemoveAura("shadowform");
+    }
+    return CastHealingSpellAction::Execute(event);
+}
+
 bool CastFadeAction::isUseful()
 {
     Unit* target = AI_VALUE(Unit*, "current target");
@@ -43,7 +57,7 @@ bool CastBindingHealAction::isUseful()
 bool CastPowerWordShieldOnMainTankAction::isUseful()
 {
     Unit* const target = GetTarget();
-    return target && !botAI->HasAura("weakened soul", target) && BuffOnMainTankAction::isUseful();
+    return target && !botAI->HasAura("weakened soul", target) && BuffOnWardAction::isUseful();
 }
 
 bool CastPowerWordShieldOnPartyAction::isUseful()
@@ -98,7 +112,7 @@ Unit* CastFearWardAction::GetTarget()
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* const mate = ref->GetSource();
-            if (mate && mate != bot && mate->IsInWorld() && mate->IsInMap(bot) && mate->IsAlive() &&
+            if (mate && mate != bot && ReachRule::InReach(bot, mate) && mate->IsInMap(bot) && mate->IsAlive() &&
                 PlayerbotAI::IsHeal(mate) && bot->IsWithinDistInMap(mate, sPlayerbotAIConfig.SpellDistance) &&
                 !botAI->HasAura(spell, mate))
                 return mate;

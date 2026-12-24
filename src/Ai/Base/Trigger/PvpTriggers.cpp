@@ -15,8 +15,15 @@
 #include "Playerbots.h"
 #include "PvpValues.h"
 #include "ServerFacade.h"
+#include "SidePlan.h"
 #include "SideTypes.h"
 #include "Timer.h"
+
+namespace
+{
+// Stealth this long before an arena's gates open: the last casts of the preparation are done
+constexpr int32 STEALTH_BEFORE_GATES_MS = 12000;
+}  // namespace
 
 bool WsgSupportThreat::IsActive()
 {
@@ -61,6 +68,8 @@ bool BgWaitingTrigger::IsActive()
 
     return false;
 }
+
+bool WarActiveTrigger::IsActive() { return !bot->InBattleground() && SidePlans::InMatch(bot); }
 
 bool BgActiveTrigger::IsActive()
 {
@@ -142,12 +151,22 @@ bool PlayerHasFlag::Carries(Player* bot)
     return bot->GetGUID() == battleground->GetFlagPickerGUID(Battleground::GetOtherTeamId(bot->GetBgTeamId()));
 }
 
+bool PlayerHasFlag::Stays(PlayerbotAI* botAI) { return Stay(botAI) != CarrierStay::GoesOn; }
+
+CarrierStay PlayerHasFlag::Stay(PlayerbotAI* botAI)
+{
+    return Carries(botAI->GetBot()) ? botAI->GetAiObjectContext()->GetValue<CarrierStay>("carrier turns")->Get()
+                                    : CarrierStay::GoesOn;
+}
+
 bool PlayerHasFlag::IsUnderWay(PlayerbotAI* botAI)
 {
     Player* const bot = botAI->GetBot();
+    if (Stays(botAI))
+        return false;
     if (IsCapturingFlag(bot))
         return true;
-    if (!Carries(bot) || botAI->GetAiObjectContext()->GetValue<bool>("carrier turns")->Get())
+    if (!Carries(bot))
         return false;
     // In its own room, on the way to another hiding place
     constexpr float thereYards = 12.0f;
@@ -159,13 +178,9 @@ bool PlayerHasFlag::IsUnderWay(PlayerbotAI* botAI)
 
 bool PlayerHasFlag::IsCapturingFlag(Player* bot)
 {
-    // One that turned on its pursuer fights as any other
-    if (Carries(bot))
-    {
-        PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
-        if (botAI && botAI->GetAiObjectContext()->GetValue<bool>("carrier turns")->Get())
-            return false;
-    }
+    // One that turned on its pursuer fights as any other; one that waits for its people picks no fight
+    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot); botAI && Stay(botAI) == CarrierStay::Turns)
+        return false;
 
     if (bot->InBattleground())
     {
@@ -460,3 +475,17 @@ bool VehicleNearTrigger::IsActive()
 }
 
 bool InVehicleTrigger::IsActive() { return botAI->IsInVehicle(); }
+
+bool OpeningStunTrigger::IsActive()
+{
+    Unit* const target = AI_VALUE(Unit*, "current target");
+    return target && target->IsPlayer() && target->GetDiminishing(DIMINISHING_OPENING_STUN) < DIMINISHING_LEVEL_3;
+}
+
+bool GatesOpenSoonTrigger::IsActive()
+{
+    if (!bot->InArena() || bot->HasStealthAura())
+        return false;
+    Battleground const* const arena = bot->GetBattleground();
+    return arena && arena->GetStatus() == STATUS_WAIT_JOIN && arena->GetStartDelayTime() < STEALTH_BEFORE_GATES_MS;
+}

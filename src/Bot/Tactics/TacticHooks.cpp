@@ -7,13 +7,14 @@
 #include "TacticHooks.h"
 
 #include <algorithm>
+#include <limits>
 
 #include "AiObjectContext.h"
 #include "ArenaCcSpells.h"
 #include "ArenaInterrupt.h"
 #include "BotTacticsInternal.h"
 #include "CcState.h"
-#include "FocusState.h"
+#include "FocusTargetState.h"
 #include "GroupClaimsBot.h"
 #include "NaturalCast.h"
 #include "NaturalTurn.h"
@@ -25,79 +26,6 @@
 #include "Timer.h"
 #include "Value.h"
 
-namespace
-{
-// 13e-decide (Playerbots.Tactics.Interrupt.SeeCancelLag): the kicker still sees the bar of a cast that just ended (its
-// reaction to the end has not passed, ArenaInterrupt::SeesEndedBar), so a kick it committed goes on the ended bar (a
-// fake's cancel baits it, the kick is spent)
-
-// The bar ended by an interrupt the bot saw land: its own press at the cast, or the enemy's mark of one (the cast's
-// school locked out, silenced, stunned, feared or polymorphed; anyone's kick, stun or silence)
-bool InterruptEndedBarInterrupted(Unit* target, InterruptCastSlot const& slot)
-{
-    if (slot.PressedMs != 0 || target->HasUnitFlag(UNIT_FLAG_SILENCED) || target->HasUnitState(UNIT_STATE_CONTROLLED))
-        return true;
-
-    Player const* const player = target->ToPlayer();
-    return player && player->GetSpellHistory()->HasCooldown(slot.SpellId);
-}
-
-// IsInterruptableSpellCasting's check of the bot's own spell (known, the target not immune to its interrupt) without
-// the live bar
-bool InterruptSpellUsable(PlayerbotAI* botAI, Unit* target, std::string const& spell)
-{
-    uint32 const spellId = botAI->GetAiObjectContext()->GetValue<uint32>("spell id", spell)->Get();
-    SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
-    if (!info)
-        return false;
-
-    if ((info->InterruptFlags & SPELL_INTERRUPT_FLAG_INTERRUPT) &&
-        info->PreventionType == SPELL_PREVENTION_TYPE_SILENCE)
-        return true;
-
-    for (uint8 i = EFFECT_0; i <= EFFECT_2; ++i)
-    {
-        if (info->Effects[i].Effect == SPELL_EFFECT_INTERRUPT_CAST && !target->IsImmunedToSpellEffect(info, i))
-            return true;
-
-        if (info->Effects[i].Effect == SPELL_EFFECT_APPLY_AURA &&
-            info->Effects[i].ApplyAuraName == SPELL_AURA_MOD_SILENCE)
-            return true;
-    }
-
-    return false;
-}
-
-bool InterruptSeesEndedBar(PlayerbotAI* botAI, Unit* target, std::string const& spell)
-{
-    if (!sPlayerbotAIConfig.TacticInterrupt.SeeCancelLag || !target || !target->IsInWorld() || !target->IsAlive() ||
-        target->IsNonMeleeSpellCast(true))
-        return false;
-
-    InterruptBotState& state = botAI->GetTactics().GetInterruptState();
-    InterruptCastSlot* const slot = state.Latest(target->GetGUID().GetCounter());
-    uint32 const nowMs = getMSTime();
-    if (!slot ||
-        !ArenaInterrupt::SeesEndedBar(nowMs, slot->SeenMs, slot->StartMs, slot->CastMs, slot->Decision.CommitMs,
-                                      slot->SeeLagMs, slot->Decision.Kick, InterruptEndedBarInterrupted(target, *slot),
-                                      slot->ActiveAtMs) ||
-        !InterruptSpellUsable(botAI, target, spell))
-        return false;
-
-    if (slot->ActiveAtMs == 0)
-    {
-        slot->ActiveAtMs = nowMs;
-        ++state.Kicks;
-    }
-
-    LOG_TRACE("playerbots.reaction",
-              "interrupt ended bar skill {} enemy {} spell {} elapsed {} cast {} commit {} lag {} gone {} at {}",
-              botAI->GetPvpSkill(), slot->Guid, slot->SpellId, nowMs - slot->StartMs, slot->CastMs,
-              slot->Decision.CommitMs, slot->SeeLagMs, nowMs - slot->SeenMs, nowMs);
-    return true;
-}
-}  // namespace
-
 bool TacticHooks::ChainsThroughCyclone(BotTactics const& tactics, Unit const* target, SpellInfo const* spellInfo,
                                        uint32 spellId)
 {
@@ -106,6 +34,36 @@ bool TacticHooks::ChainsThroughCyclone(BotTactics const& tactics, Unit const* ta
     CcBotState const& cc = *tactics.ccState;
     return cc.ChainImmuneEndMs && cc.PickRow != CC_NO_ROW && cc.PickTarget == target->GetGUID() &&
            cc.KnownSpell[cc.PickRow] == spellId && !CcImmuneBesidesCyclone(target, spellInfo);
+}
+
+uint32 TacticHooks::ControlMoment(BotTactics const& tactics, uint32 nowMs)
+{
+    CcBotState const& cc = *tactics.ccState;
+    uint32 next = std::numeric_limits<uint32>::max();
+    auto const at = [&](uint32 momentMs)
+    {
+        if (static_cast<int32>(momentMs - nowMs) > 0)
+            next = std::min(next, momentMs - nowMs);
+    };
+    if (cc.ChainGuardUntilMs)
+        at(cc.ChainDueAtMs);
+    // The pick goes out when its cast lands after the end
+    if (cc.ChainImmuneEndMs && cc.PickRow != CC_NO_ROW)
+    {
+        SpellInfo const* const info = sSpellMgr->GetSpellInfo(cc.KnownSpell[cc.PickRow]);
+        at(cc.ChainImmuneEndMs - (info ? static_cast<uint32>(info->CalcCastTime(tactics.bot)) : 0));
+    }
+    if (cc.ReadySinceMs && cc.Params.HoldMs)
+        at(cc.ReadySinceMs + cc.Params.HoldMs);
+    if (cc.FailedMask)
+        at(cc.FailedUntilMs);
+    return next;
+}
+
+void TacticHooks::ForgetControlAnswers(BotTactics& tactics)
+{
+    tactics.ccState->PickUntilMs = 0;
+    tactics.ccState->ExcludedUntilMs = 0;
 }
 
 bool TacticHooks::TakesControl(PlayerbotAI* botAI, Unit const* target, std::string const& spell)
@@ -125,13 +83,13 @@ bool TacticHooks::TakesControl(PlayerbotAI* botAI, Unit const* target, std::stri
 
 bool TacticHooks::IsFocus(BotTactics const& tactics, Unit const* target)
 {
-    return tactics.focusState->Target.Is(target->GetGUID());
+    return tactics.focusTarget->Is(target->GetGUID());
 }
 
 bool TacticHooks::IsFocusAct(BotTactics const& tactics, Unit const* target, ObjectGuid ownBefore)
 {
-    return ClassifyFocusAct(target->GetGUID().GetRawValue(), ownBefore.GetRawValue(),
-                            tactics.focusState->Target.Pick.Guid) == FocusAct::Focus;
+    return ClassifyFocusAct(target->GetGUID().GetRawValue(), ownBefore.GetRawValue(), tactics.focusTarget->Pick.Guid) ==
+           FocusAct::Focus;
 }
 
 void TacticHooks::NoteTurnWait(BotTactics& tactics, Unit const* target)
@@ -167,16 +125,6 @@ void TacticHooks::NoteKick(PlayerbotAI* botAI, Player* bot, Unit* target, SpellI
 {
     if (note.followsKick && note.interruptHit.Use == InterruptUse::Kick)
         NoteInterruptKick(botAI, bot, spellInfo, note.interruptHit, getMSTime());
-
-    // 13e-decide fix (Interrupt.SeeCancelLag): the bot pressed an interrupt at the enemy's cast; the ended bar it still
-    // sees is then no bait (no second interrupt on it, InterruptSpellTrigger)
-    BotTactics& tactics = botAI->GetTactics();
-    if (tactics.interruptState && target && target != bot && sPlayerbotAIConfig.TacticInterrupt.SeeCancelLag &&
-        InterruptUseOf(spellInfo) != InterruptUse::None)
-    {
-        if (InterruptCastSlot* const slot = tactics.interruptState->Latest(target->GetGUID().GetCounter()))
-            slot->PressedMs = std::max(getMSTime(), 1u);
-    }
 }
 
 void TacticHooks::DecideFakeOn(PlayerbotAI* botAI, Player* bot, uint32 spellId)
@@ -193,20 +141,14 @@ bool TacticHooks::InterruptDue(PlayerbotAI* botAI, Unit* target, std::string con
     // other bot of the group has claimed (CF.125 (1), I-FP9), once the bot's decision on the cast says so
     // (ArenaInterrupt.h)
     uint32 const toolId = botAI->GetAiObjectContext()->GetValue<uint32>("spell id", spell)->Get();
-    if (!target || !GroupClaims::StopsUnclaimed(botAI, toolId, target))
-        return InterruptSeesEndedBar(botAI, target, spell);
-
-    return DecidesToKick(botAI, target);
+    return target && GroupClaims::StopsUnclaimed(botAI, toolId, target) && DecidesToKick(botAI, target);
 }
 
 bool TacticHooks::DecidesToKick(PlayerbotAI* botAI, Unit* enemy) { return botAI->GetTactics().DecideInterrupt(enemy); }
 
-FocusTargetState const& TacticHooks::FocusPick(PlayerbotAI* botAI)
-{
-    return botAI->GetTactics().GetFocusState().Target;
-}
+FocusTargetState const& TacticHooks::FocusPick(PlayerbotAI* botAI) { return botAI->GetTactics().GetFocusTarget(); }
 
-uint64 TacticHooks::PickedGuid(BotTactics const& tactics) { return tactics.focusState->Target.Pick.Guid; }
+uint64 TacticHooks::PickedGuid(BotTactics const& tactics) { return tactics.focusTarget->Pick.Guid; }
 
 InterruptCastSlot const* TacticHooks::LatestCast(PlayerbotAI* botAI, Unit const* target)
 {

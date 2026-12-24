@@ -178,16 +178,6 @@ uint32 MoneyNeededForValue::Calculate()
                 (level * level * level) / 10;  // Or level^3 (1s @ lvl10, 30s @ lvl30, 2g @ lvl60, 5g @ lvl80): Todo
                                                // replace (Should be best food/drink x 2 stacks cost)
             break;
-        case NeedMoneyFor::guild:
-            if (botAI->HasStrategy("guild", BOT_STATE_NON_COMBAT))
-            {
-                if (bot->GetGuildId())
-                    moneyWanted = AI_VALUE2(uint32, "item count", chat->FormatQItem(5976)) ? 0 : 10000;  // 1g (tabard)
-                else
-                    moneyWanted =
-                        AI_VALUE2(uint32, "item count", chat->FormatQItem(5863)) ? 0 : 10000;  // 10s (guild charter)
-            }
-            break;
         case NeedMoneyFor::tradeskill:
             moneyWanted = (level * level *
                            level);  // Or level^3 (10s @ lvl10, 3g @ lvl30, 20g @ lvl60, 50g @ lvl80): Todo replace

@@ -618,6 +618,16 @@ int main()
                   trainingItems[0].text.find("only 1s 0c is set aside") != std::string::npos,
               "needs: the unfunded need is the one the bot is short for, by its trainer");
 
+        // What the gold above the reserve pays for is not what the bot saves for
+        for (NeedOrder const order : {NeedOrder::Use, NeedOrder::Market, NeedOrder::PvpGear, NeedOrder::Pet})
+        {
+            NeedList wants = riding;
+            wants.needs.push_back(need(order, 6000, 100, false, 0));
+            std::vector<BotStateItem> const wantItems = make(wants);
+            Check(wantItems.back().text == "I am saving: 38g 0s 0c short for journeyman riding.",
+                  "needs: a want beside the reserve is never what the bot is short for");
+        }
+
         // Nothing due says so in one entry
         NeedList idle;
         idle.money = GOLD;
@@ -779,6 +789,10 @@ int main()
         Check(items.size() == 7 && items[4].text == "Healing Potion is carried for a later level." &&
                   items[5].text == "Linen Cloth waits in the bank for a later level.",
               "words: a kept row's sentence names the item and where it is");
+        bags.bankFree = 0;
+        BagsItems(bags, items);
+        Check(items.size() == 6 && !Is(items.back(), BagRow::BankFree), "words: a full bank is not told as having room");
+        bags.bankFree = 20;
         bags.kept.clear();
         bags.kept.push_back({std::string(300, 'x'), 20, true, false});
         BagsItems(bags, items);
@@ -907,6 +921,20 @@ int main()
         ProfessionsItems(gatherer, rows);
         Check(rows.size() == 1 && rows[0].text.find("working towards a kind of node") != std::string::npos,
               "professions: a gatherer working towards a node kind, no lacks row without a lack");
+
+        // WPC7c: the quest the path learns by, beside a stretch and alone; the control has none
+        ProfessionsInput quests = gatherer;
+        quests.lines[0].quest = "A Test";
+        quests.lines.push_back({"Blacksmithing", "expert", ProfessionGoal::None, false, "A Trial"});
+        quests.lines.push_back({"Cooking", "expert", ProfessionGoal::None, false, ""});
+        ProfessionsItems(quests, rows);
+        Check(rows.size() == 3 &&
+                  rows[0].text.find("a kind of node you cannot gather yet and the quest A Test, for what it teaches") !=
+                      std::string::npos &&
+                  rows[1].text.find("working towards the quest A Trial, for what it teaches") != std::string::npos &&
+                  rows[1].text.find("nothing more") == std::string::npos &&
+                  rows[2].text.find("nothing more") != std::string::npos,
+              "professions: the quest a path learns by is named");
 
         ProfessionsInput none;
         none.governed = true;

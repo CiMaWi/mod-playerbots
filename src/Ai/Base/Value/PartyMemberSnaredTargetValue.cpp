@@ -7,6 +7,7 @@
 #include "PartyMemberSnaredTargetValue.h"
 #include "PlayerbotAIAware.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include <limits>
 
 class PartyMemberSnaredTargetPredicate : public FindPlayerPredicate, public PlayerbotAIAware
@@ -25,7 +26,7 @@ public:
         if (unit->GetMapId() != botAI->GetBot()->GetMapId())
             return false;
 
-        if (!botAI->GetBot()->IsWithinLOSInMap(unit))
+        if (!PartyMemberValue::CastSees(botAI->GetBot(), unit))
             return false;
 
         return botAI->IsMovementImpaired(unit) && !botAI->HasAnyAuraOf(unit, "stealth", "prowl", nullptr);
@@ -45,7 +46,7 @@ Unit* PartyMemberSnaredTargetValue::Calculate()
     for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
     {
         Player* member = gref->GetSource();
-        if (!member)
+        if (!ReachRule::InReach(bot, member))
             continue;
 
         if (!predicate.Check(member))

@@ -41,6 +41,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PvpFlag.h"
+#include "ReachRule.h"
 #include "Spell.h"
 #include "SpellHistory.h"
 #include "SpellInfo.h"
@@ -523,7 +524,8 @@ bool NewRpgOutdoorPvpAction::WithUnflaggedPerson(Player* bot)
 {
     Group* const group = bot->GetGroup();
     for (GroupReference* ref = group ? group->GetFirstMember() : nullptr; ref; ref = ref->next())
-        if (Player* const member = ref->GetSource(); member && IsPersonPlayer(member) && !member->IsPvP())
+        if (Player* const member = ref->GetSource();
+            member && IsPersonPlayer(member) && (!ReachRule::InReach(bot, member) || !member->IsPvP()))
             return true;
     return false;
 }
@@ -675,7 +677,7 @@ bool NewRpgOutdoorPvpAction::Take(Visit& data, uint32 now)
     // The click's answer is the aura, seen by the next tick; the cast may be broken by a hit, so it tries again
     if (data.actedMs)
     {
-        if (bot->IsNonMeleeSpellCast(false) || getMSTimeDiff(data.actedMs, now) < ACT_AGAIN_MS)
+        if (bot->IsNonMeleeSpellCast(false, false, true) || getMSTimeDiff(data.actedMs, now) < ACT_AGAIN_MS)
             return true;
         data.actedMs = 0;
         return ++data.tries < TAKE_TRIES || passOver();
@@ -1030,7 +1032,7 @@ bool NewRpgOutdoorPvpAction::ThrowBomb(Visit& data, Objectives::AreaRow const& r
     if (!bomb || bot->GetAreaId() != row.garrison.area)
         return ForceToWait(LOOK_MS);
     // The last one is not off its hand yet
-    if (bot->IsNonMeleeSpellCast(false))
+    if (bot->IsNonMeleeSpellCast(false, false, true))
         return ForceToWait(BOMB_MS / 2);
     // The bombs have a cooldown (2 s); a try within it is refused and costs the tick
     if (uint32 const left =

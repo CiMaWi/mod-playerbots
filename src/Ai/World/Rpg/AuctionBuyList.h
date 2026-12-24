@@ -23,19 +23,22 @@
 namespace AuctionRules
 {
 // The line owners (LineOwner) and the line (BuyLine) are in AuctionLineTypes.h, which a visit's state holds
-constexpr std::array<std::string_view, 9> LINE_OWNER_WORDS = {"use",     "bag",        "path", "gear", "resale",
-                                                              "upgrade", "sale_input", "buff", "glyph"};
+constexpr std::array<std::string_view, 11> LINE_OWNER_WORDS = {
+    "use", "bag", "path", "gear", "resale", "upgrade", "sale_input", "buff", "glyph", "order", "quest"};
 
 inline std::string_view OwnerWord(LineOwner owner) { return LINE_OWNER_WORDS[static_cast<std::size_t>(owner)]; }
 
 inline std::uint64_t CeilingOf(BuyLine const& line) { return Ceiling(line.ceiling); }
 
 // A line within a visit, which decides each once: its item and the auction it names (0 for any offer). An input to make
-// for sale is a line apart from the bot's own need of the item (item ids stay far under the bit)
+// for sale and a guild order's material are lines apart from the bot's own need of the item (item ids stay far under
+// the bits)
 inline std::uint64_t DecidedKey(BuyLine const& line)
 {
     return (static_cast<std::uint64_t>(line.auctionId) << 32) | line.item |
-           (line.owner == LineOwner::SaleInput ? 0x80000000u : 0u);
+           (line.owner == LineOwner::SaleInput ? 0x80000000u
+            : line.owner == LineOwner::Order   ? 0x40000000u
+                                               : 0u);
 }
 
 // Any owner's line from value units; gettingValue < 0: no other way of getting it
@@ -159,16 +162,18 @@ std::vector<BuyLine> PathLines(MaterialList const& materials, std::uint8_t aucti
 // SkillPathRules.h AuctionRecipeCopper) is one unit of a path line whose worth is the fee the path counted: the climb
 // it chose pays that much for the recipe, so the bot pays up to it at its need factor, as for a material the auction
 // alone sells (PathLine with no other way). No line for a rank or a trainer's recipe (no item), nor for a recipe the
-// bot knows by now (known(spell)), whose item it holds (held(item): bags, bank and mail) or that a spawned vendor
-// stocks (vendor(item) > 0: the shop buys it, WR14b). payout(item): a unit's vendor payout in copper
-template <typename PurchaseList, typename Kind, typename Known, typename Held, typename Payout, typename Vendor>
+// bot knows by now (known(spell)), whose item it holds (held(item): bags, bank and mail), whose item asks a standing
+// it lacks (usable(item) false, WPC41: the core refuses its use, whoever sold it) or that a spawned vendor stocks for
+// gold alone (vendor(item) > 0: the shop buys it, WR14b). payout(item): a unit's vendor payout in copper
+template <typename PurchaseList, typename Kind, typename Known, typename Held, typename Usable, typename Payout,
+          typename Vendor>
 std::vector<BuyLine> RecipeLines(PurchaseList const& needs, Kind learnKind, CopperWeight weight, Known const& known,
-                                 Held const& held, Payout const& payout, Vendor const& vendor)
+                                 Held const& held, Usable const& usable, Payout const& payout, Vendor const& vendor)
 {
     std::vector<BuyLine> lines;
     for (auto const& need : needs)
         if (need.kind == learnKind && need.item && need.copper && !known(need.spell) && !held(need.item) &&
-            !vendor(need.item))
+            usable(need.item) && !vendor(need.item))
             lines.push_back(PathLine(need.item, 1, need.copper, 0, weight, payout(need.item), 0));
     return lines;
 }
@@ -179,9 +184,14 @@ inline std::vector<BuyLine> BuyList(std::vector<BuyLine> lines)
     lines.erase(std::remove_if(lines.begin(), lines.end(),
                                [](BuyLine const& line) { return !line.item || !line.units || !CeilingOf(line); }),
                 lines.end());
-    // by owner, the glyphs before the buffs (economy EC62c: a glyph stays, a buff is gone in an hour)
+    // by owner, the glyphs before the buffs (economy EC62c: a glyph stays, a buff is gone in an hour), a quest's items
+    // before the path's materials (the quest ends with them)
     auto const rank = [](LineOwner owner)
-    { return owner == LineOwner::Glyph ? 2 * static_cast<int>(LineOwner::Buff) - 1 : 2 * static_cast<int>(owner); };
+    {
+        return owner == LineOwner::Glyph   ? 2 * static_cast<int>(LineOwner::Buff) - 1
+               : owner == LineOwner::Quest ? 2 * static_cast<int>(LineOwner::Path) - 1
+                                           : 2 * static_cast<int>(owner);
+    };
     std::stable_sort(lines.begin(), lines.end(),
                      [&rank](BuyLine const& a, BuyLine const& b) { return rank(a.owner) < rank(b.owner); });
     return lines;

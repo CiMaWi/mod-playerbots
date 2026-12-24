@@ -12,7 +12,7 @@
 
 // Warlock row groups (combat-foundation INTERFACE §9): the old generic list, which every spec played, with the options
 // (aoe, cc, tank, the four hand-set curses), cut where the spec tables' rows fall between its old numbers. The damage
-// over time and curse rows read their old triggers (the actions skip the debuff action's life test, INTERFACE 15.31)
+// over time and curse rows take the kind's reading: their actions ask the target's life (INTERFACE 15.29)
 
 namespace warlock
 {
@@ -43,11 +43,12 @@ inline constexpr auto DrainLifeLowRow = spec::Rows(spec::Heal("drain life", Heal
 inline constexpr auto HealthFunnelRow = spec::Rows(spec::Heal("health funnel", HealthTier::Low, spec::HealScope::Pet));
 
 // Dispel and Interrupt: the felhunter's Devour Magic on an enemy's magic buff and on a party member's magic effect
-// (KC.41), its Spell Lock on a cast (known only while the felhunter is out); the dispels stand before the interrupt
-// (band order)
+// (KC.41), its Spell Lock on the target's cast, then on another enemy's (known only while the felhunter is out); the
+// dispels stand before the interrupt (band order)
 inline constexpr auto FelhunterRows = spec::Rows(
     spec::Dispel("devour magic purge", DispelOn::Enemy, DispelType::Magic),
-    spec::Dispel("devour magic on party", DispelOn::Party, DispelType::Magic), spec::Interrupt("spell lock"));
+    spec::Dispel("devour magic on party", DispelOn::Party, DispelType::Magic), spec::Interrupt("spell lock"),
+    spec::Interrupt("spell lock on enemy healer", spec::Who::EnemyHealer));
 
 // Rotation, at its head: a pet lost in a fight comes back only on the shortened summon, Fel Domination's; the summon is
 // the rule's pet, else the Imp (KC.34)

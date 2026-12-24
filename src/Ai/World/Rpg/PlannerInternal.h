@@ -128,7 +128,8 @@ struct QuestTests
 
 // Groups and guilds WS13b: a questing group's online members by guid (the board's roster order) and who of them is
 // away as the bot can judge it on its map thread: dead or a ghost, on an errand trip, or with an interlude goal
-// (QuestGroupRules::Classify). A member on another map is not judged here: its own view judges it
+// (QuestGroupRules::Classify). A member on another map or beyond the reach (ReachRule::InReach) is not judged here:
+// its own view judges it, and its death is written at its edge (QuestGroupBoard::NoteDeath)
 struct AwayView
 {
     std::array<uint64, 8> roster{};
@@ -167,6 +168,10 @@ uint32 PurposeKey(Planner::BotState& state, Player* bot);
 bool Answered(Planner::BotState const& state, uint32 asker, uint32 serial);
 std::vector<AssemblyMgr::OfferNote> const* OffersIn(AssemblyMgr::Inbox const& inbox, Player* bot);
 bool OffersChanged(Planner::BotState& state, Player* bot, TestConstraints::Set constraints, uint32 crew);
+Goals::GuildMeeting GuildMeetingOf(PlayerbotAI* botAI, Player* bot);
+bool MeetingDue(Planner::BotState& state, Player* bot, uint32 nowMs);
+std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* bot, TestConstraints::Set constraints,
+                                       uint32 crew);
 void SendAnswer(PlayerbotAI* botAI, Player* bot, uint32 asker, uint32 serial, bool take, float way, char const* reason,
                 float worth, Goals::OfferAnswer const* plan);
 void AnswerPersonInvite(Player* bot, PersonInvites::Note const& note, Goals::Ranked const* ranked,
@@ -232,6 +237,9 @@ bool SafeWalk(Player* bot, PlannerIndexes const& indexes, Upkeep::SafeAreas cons
               uint32 zoneId, uint32 areaId);
 bool SafeWalk(Player* bot, PlannerIndexes const& indexes, Upkeep::SafeAreas const& here, Service const& stop);
 std::vector<uint32> SeenZones(Player* bot);
+// The last answer about takes and reward upgrades, asked anew when what it depends on changed (PlannerFillQuests.cpp)
+void AnswerTakes(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals);
+void AnswerUpgrades(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals);
 void WriteSickArea(PlayerbotAI* botAI, Snapshot const& snapshot);
 AwayView AwayViewOf(Player* bot, Group* group);
 std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalsInputs& inputs, bool atBreak, bool reviews);

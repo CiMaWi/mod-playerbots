@@ -467,7 +467,7 @@ void RouteRules()
                 }
         std::sort(orderKeys.begin(), orderKeys.end());
         meet += std::adjacent_find(orderKeys.begin(), orderKeys.end()) != orderKeys.end();
-        for (std::uint32_t executor = 0; executor <= static_cast<std::uint32_t>(Executor::Objective); ++executor)
+        for (std::uint32_t executor = 0; executor <= static_cast<std::uint32_t>(Executor::Meet); ++executor)
             for (std::uint32_t kind = 0; kind < static_cast<std::uint32_t>(Goals::GoalKind::Count); ++kind)
                 for (std::uint32_t type = 0; type < static_cast<std::uint32_t>(Goals::TargetType::Count); ++type)
                     for (std::uint32_t const target : {0u, 1u, 0xFFFFFFFFu})
@@ -2335,6 +2335,18 @@ void OrderToItsEnd()
           "order: an offer's Join ranked first replaces the running order; with its target in hand it waits for the "
           "order's end; ranked behind a due errand it is not taken (mutant: the Join always waits)");
 
+    // Guilds WGU3b: the guild's meeting does the same
+    Goals::Ranked meeting = offered;
+    meeting.options.front().kind = Goals::GoalKind::GuildMeet;
+    BotGoals leaves;
+    Goals::Replan const sets = joined(meeting, false, leaves);
+    BotGoals fights;
+    Goals::Replan const inFight = joined(meeting, true, fights);
+    Check(sets.verdict == Goals::ReplanVerdict::Switch && sets.chosen &&
+              sets.chosen->kind == Goals::GoalKind::GuildMeet && OrderReplaced(leaves) &&
+              inFight.verdict == Goals::ReplanVerdict::Stay && inFight.deferred && !OrderReplaced(fights),
+          "order: the guild's meeting replaces the running order too, and waits while its target is in hand");
+
     BotGoals goes = walking(a);
     bool const goesOn = !OrderReplaced(goes) && IsRouteOrder(goes, a);
     BotGoals broken = walking(a);
@@ -2491,7 +2503,7 @@ void GrindRules()
     for (Goals::GoalKind const kind :
          {Goals::GoalKind::MoveZone, Goals::GoalKind::Errand, Goals::GoalKind::BuyBag, Goals::GoalKind::SickWait,
           Goals::GoalKind::Gather, Goals::GoalKind::Hearth, Goals::GoalKind::TravelElsewhere, Goals::GoalKind::Fish,
-          Goals::GoalKind::Join, Goals::GoalKind::Dungeon, Goals::GoalKind::Objective})
+          Goals::GoalKind::Join, Goals::GoalKind::Dungeon, Goals::GoalKind::Objective, Goals::GoalKind::GuildMeet})
         others.push_back(GoalOf(kind, 7, Source::Planner));
 
     bool chosen = GrindChosen(grind) && GrindChosen(bridgeGrind) && GrindChosen(moneySpot);
@@ -3336,6 +3348,7 @@ void KindEnds()
         {GoalKind::EliteQuest, STATUS_DO_JOIN, false, true},      // the asker's wait: the join's deadline (WS3b)
         {GoalKind::Dungeon, STATUS_DO_JOIN, false, true},         // the asker's join deadline (WD5e-ii)
         {GoalKind::Objective, STATUS_OUTDOOR_PVP, false, true},   // the visit's stay (Objectives::Judge)
+        {GoalKind::GuildMeet, STATUS_DO_JOIN, false, true},       // the end of the wait (guilds WGU3b)
     }};
     std::string wrong;
     for (std::size_t index = 0; index < rows.size(); ++index)
@@ -3441,7 +3454,8 @@ void JoinEndsTrip()
                 }
     Check(cells == 2 * 2 * 2 * (STATUS_COUNT + 1) && wrong.empty(),
           "WS20a: every status keeps or breaks as before for a plan without a leading Join; a trip, an errand's "
-          "walk and an objective's visit break for one, but aboard or with the target in hand wait and decline target; not leading, outranked "
+          "walk and an objective's visit break for one, but aboard or with the target in hand wait and decline target; "
+          "not leading, outranked "
           "(mutant: a trip never breaks)");
     if (!wrong.empty())
         std::printf("  yield wrong: %s\n", wrong.c_str());
@@ -3497,6 +3511,22 @@ void CompanyWish()
           "aboard or with the target in hand it keeps the target)");
     if (!differs.empty())
         std::printf("  yield differs: %s\n", differs.c_str());
+    bool meets = true;
+    for (bool const led : {false, true})
+        meets = meets && YieldAtPlan({STATUS_DO_JOIN, led, false, false, false}) == StatusYield::Keeps &&
+                YieldAtPlan({STATUS_DO_JOIN, led, false, false, false, true}) ==
+                    (led ? StatusYield::Breaks : StatusYield::Keeps);
+    Goals::Ranked meeting;
+    meeting.ok = true;
+    meeting.options.resize(2);
+    meeting.options[0].kind = Goals::GoalKind::GuildMeet;
+    meeting.options[1].kind = Goals::GoalKind::Errand;
+    Goals::Ranked behind = meeting;
+    std::swap(behind.options[0], behind.options[1]);
+    Check(Goals::AwaitedLeads(meeting, false) && !Goals::AwaitedLeads(meeting, true) &&
+              !Goals::AwaitedLeads(behind, false) && !Goals::AwaitedLeads({}, false),
+          "WGU3b: a leading meeting ends a trip and an errand's walk, not itself, and an errand before it goes on");
+    Check(meets, "WGU3b: the guild's meeting ends for a leading offer's Join and for nothing else, a join never");
 }
 
 // Groups-guilds WS17b (WS.48), invariant 4: a questing group's share replaces a running order at another node than its
@@ -4499,8 +4529,34 @@ void NoOptionHome()
     }
 }
 
+// Profession coverage WPC45b: a quest without a way stays out of the path's bills for its time, a too far one is told
+// once
+void CraftTripMemory()
+{
+    using namespace GoalApply;
+    std::uint32_t const start = 0xffffff00u;  // the clock turns over inside the wait
+    CraftTrips trips;
+    NoteCraftNoWay(trips, 5283, start);
+    NoteCraftNoWay(trips, 5301, start + 1000);
+    NoteCraftNoWay(trips, 5283, start + 2000);
+    using Ids = std::vector<std::uint32_t>;
+    Check(CraftNoWay(trips, start + 2000) == Ids{5283, 5301} && trips.noWay.size() == 2 &&
+              CraftNoWay(trips, start + 1000 + CRAFT_NO_WAY_MS) == Ids{5283} &&
+              CraftNoWay(trips, start + 2000 + CRAFT_NO_WAY_MS).empty() && CraftNoWay({}, start).empty(),
+          "craft trips: a quest without a way is out of the bills an hour from the last plan that found none");
+    NoteCraftNoWay(trips, 6000, start + 2000 + CRAFT_NO_WAY_MS);
+    Check(trips.noWay.size() == 1, "craft trips: the ones whose time is over are forgotten");
+    bool const first = TellCraftFar(trips, 5283);
+    bool const again = TellCraftFar(trips, 5283);
+    bool const nothing = TellCraftFar(trips, 0);
+    bool const later = TellCraftFar(trips, 5283);
+    bool const other = TellCraftFar(trips, 5301);
+    Check(first && !again && !nothing && !later && other, "craft trips: a too far quest is told once");
+}
+
 int main()
 {
+    CraftTripMemory();
     QuestingMember();
     NoOptionHome();
     StoneRefusedRetry();
@@ -4761,7 +4817,8 @@ int main()
         Check(full.size() == 8 && has(full, STATUS_TRAVEL_FLIGHT) && !has(full, STATUS_OUTDOOR_PVP) &&
                   has(full, STATUS_GO_GRIND) && has(full, STATUS_GO_CAMP) && has(full, STATUS_DO_QUEST) &&
                   has(full, STATUS_DO_GATHER) && has(full, STATUS_REST),
-              "the weighted pick (a bot that keeps no possessions, a held planner) keeps upstream's list but outdoor PvP");
+              "the weighted pick (a bot that keeps no possessions, a held planner) keeps upstream's list but outdoor "
+              "PvP");
         bool same = true;
         for (std::uint32_t status = 0; status < STATUS_COUNT; ++status)
             same = same && FallbackStatus(status) == has(narrow, status);
@@ -6589,7 +6646,8 @@ int main()
             return RetryWaits(goals, GoalKind::Errand, NOW + 1);
         };
         bool ownMissed = true;
-        for (char const* reason : {Goals::TRAINING_REASON, Goals::RIDING_REASON, Goals::PET_REASON})
+        for (char const* reason : {Goals::TRAINING_REASON, Goals::RIDING_REASON, Goals::PET_REASON, Goals::RUNE_REASON,
+                                   Goals::CHARTER_REASON})
             ownMissed = ownMissed && ownEnd(reason, false, Outcome::Finished) &&
                         !ownEnd(reason, true, Outcome::Finished) && !ownEnd(reason, false, Outcome::Interrupted);
         Check(ownMissed && !ownEnd("repair", false, Outcome::Finished),

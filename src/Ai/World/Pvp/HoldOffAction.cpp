@@ -11,6 +11,7 @@
 #include "HinderPress.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "Steering.h"
 #include "Timer.h"
 #include "Tune.h"
 #include "WorldLog.h"
@@ -58,6 +59,11 @@ bool HoldOffAction::Execute(Event /*event*/)
     HinderRules::Hold hold;
     if (!foe || Hinder::PressAt(botAI, foe, true, true, hold) != Hinder::Press::Pressed)
         return false;
+    // Who shoots needs room for it whatever holds or slows him: from here on the fight may step back at once, not only
+    // when he stands at arm's length again. Hunters opened on at level 80 won 23 % instead of 17 % (3,200 fights,
+    // 2026-12-23); a caster casts beside him as well, the step gained mages and warlocks nothing
+    if (HinderRules::PursuerOf(bot->getClass(), false, false) == HinderRules::Pursuer::Shooter)
+        Steering::FightAllow(botAI, Steering::FightRow::Back, true);
     bool const first = WorldPvp::OpenedOn(botAI) == OpenedOnRules::Phase::Opened;
     uint32 const nowMs = getMSTime();
     if (WorldLog::Active())

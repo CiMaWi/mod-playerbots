@@ -376,8 +376,9 @@ inline void BagsItems(BagsInput const& in, std::vector<BotStateItem>& items)
                                                           : BridgeTexts::Lookups::BAGS_TEXT_KEPT_BAGS)));
                     ++shown;
                 }
-        items.push_back(Item(BridgeTexts::Lookups::BAGS_BANK_FREE, in.bankFree, in.bankSlots, BagRow::BankFree,
-                             BridgeTexts::Lookups::BAGS_TEXT_BANK_FREE));
+        if (in.bankFree)
+            items.push_back(Item(BridgeTexts::Lookups::BAGS_BANK_FREE, in.bankFree, in.bankSlots, BagRow::BankFree,
+                                 BridgeTexts::Lookups::BAGS_TEXT_BANK_FREE));
     }
     if (items.size() > Limit(BotStateTopic::Bags))
         items.resize(Limit(BotStateTopic::Bags));

@@ -8,7 +8,9 @@
 #define _PLAYERBOT_FLEERULES_H
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <optional>
 
 // The flight from attacking enemy players (FleeAttackersAction): its state and the rules that begin and end it.
 // Player-free for the selftest (tests/flee-rules-selftest.cpp)
@@ -18,7 +20,7 @@ enum class Outcome : std::uint8_t
 {
     None,
     Escaped,   // out of PvP combat, or clear of every attacker
-    Cornered,  // the nearest attacker, close behind, got no farther for the cornered time
+    Cornered,  // for the cornered time the nearest attacker, close behind, got no farther, or no way led on
     Bound      // the flight's time bound
 };
 
@@ -46,8 +48,47 @@ constexpr float CLEAR_FACTOR = 1.5f;
 // Farther behind than this a pursuer corners nobody: one who is as fast as the bot does not catch it, and one who
 // stops to cast falls back. The flight goes on until its bound
 constexpr float CORNERED_YARDS = 10.0f;
+// A bot that runs and stays within this circle for the cornered time has run into a bay: attackers who shoot stay
+// farther off than CORNERED_YARDS, and it would run on the spot, hitting nobody, until its bound
+constexpr float STAYS_YARDS = 8.0f;
 // A turn adds at most this much to the time without a gain, so a pause of the bot's AI (a stun, a delay) counts once
 constexpr std::uint32_t TURN_MS = 1000;
+
+// Who attacks the bot, an enemy player or a pet, as the bot that wants to leave sees him
+struct Pursuer
+{
+    float yards = 0.0f;
+    bool atHand = false;    // he fights at hand and does not cast now; else he shoots or casts
+    bool helpless = false;  // stunned, confused or afraid
+    bool rooted = false;
+    bool slowed = false;
+};
+
+// The bot itself
+struct Leaver
+{
+    bool held = false;  // rooted, stunned, confused or afraid
+    bool slowed = false;
+};
+
+// Beyond this a pursuer who shoots or casts has to come after the bot first
+constexpr float SHOT_YARDS = 30.0f;
+// A slowed pursuer nearer than this still strikes before the bot is away
+constexpr float STRIKE_YARDS = 5.0f;
+
+// Whether a bot that wants to leave the fight gets away from this pursuer. From one who is as fast and free to follow
+// it does not: more of the bots that fight on live than of those that run from him (open-world fights VW.28)
+constexpr bool GetsAway(Pursuer const& pursuer, Leaver const& bot)
+{
+    if (pursuer.helpless)
+        return true;
+    if (bot.held)
+        return false;
+    if (!pursuer.atHand)
+        return pursuer.yards > SHOT_YARDS;
+    return pursuer.rooted || pursuer.yards > CORNERED_YARDS ||
+           (pursuer.slowed && !bot.slowed && pursuer.yards > STRIKE_YARDS);
+}
 
 struct Limits
 {
@@ -69,13 +110,14 @@ struct Flight
     std::uint32_t mapId = 0;
     float startX = 0.0f;
     float startY = 0.0f;
-    // The step under way, and the last look round that took no direction (FleeAttackersAction)
-    std::uint32_t stepMs = 0;
-    float stepX = 0.0f;
-    float stepY = 0.0f;
-    bool lookFailed = false;
-    bool lookHolds = false;
+    // The middle of the circle it has not left, and for how long (StaysPut)
+    float stayX = 0.0f;
+    float stayY = 0.0f;
+    std::uint32_t stayMs = 0;
+    // The way out taken last, and when it was looked for (FleeEntries.h)
+    std::optional<float> way;
     std::uint32_t lookMs = 0;
+    std::optional<std::uint32_t> searchMs;  // ... and the way round (FleeWay.h)
     // The tools pressed at pursuers (HinderRules.h), the last one's time, and whether the start's row is written
     std::uint32_t hinders = 0;
     std::uint32_t hinderMs = 0;
@@ -100,10 +142,12 @@ inline void Begin(Flight& flight, float nearestYards, std::uint32_t nowMs)
 }
 
 // One turn of a flight under way. `foes`: the enemy players in PvP combat with the bot, `nearestYards` the nearest's
-// distance; `canMove`: the bot is not rooted, stunned or the like. The time without a gain counts only turns in which
-// the bot can move and the nearest attacker is close behind, and the measure starts again from where he is after that
-inline Outcome Judge(Flight& flight, std::uint32_t foes, float nearestYards, bool canMove, std::uint32_t nowMs,
-                     Limits const& limits)
+// distance; `canMove`: the bot is not rooted, stunned or the like; `noWay`: the steering layer's last step had
+// nowhere to go (NowhereToGo, WP63). The time without a gain counts only turns in which the bot can move and
+// the nearest attacker is close behind, and the measure starts again from where he is after that. Without a way out it
+// counts however far he is: who shoots needs not come near
+inline Outcome Judge(Flight& flight, std::uint32_t foes, float nearestYards, bool canMove, bool noWay,
+                     std::uint32_t nowMs, Limits const& limits)
 {
     std::uint32_t const turnMs = std::min<std::uint32_t>(nowMs - flight.lastMs, TURN_MS);
     flight.lastMs = nowMs;
@@ -111,7 +155,8 @@ inline Outcome Judge(Flight& flight, std::uint32_t foes, float nearestYards, boo
         return Outcome::Escaped;
     if (nowMs - flight.startMs >= limits.boundMs)
         return nearestYards >= limits.escapeYards ? Outcome::Escaped : Outcome::Bound;
-    if (!canMove || nearestYards >= flight.bestYards + GAIN_YARDS || nearestYards > CORNERED_YARDS)
+    bool const gains = nearestYards >= flight.bestYards + GAIN_YARDS || nearestYards > CORNERED_YARDS;
+    if (!canMove || (gains && !noWay))
     {
         flight.bestYards = std::min(nearestYards, CORNERED_YARDS);
         flight.noGainMs = 0;
@@ -119,6 +164,21 @@ inline Outcome Judge(Flight& flight, std::uint32_t foes, float nearestYards, boo
     }
     flight.noGainMs += turnMs;
     return flight.noGainMs >= limits.corneredMs ? Outcome::Cornered : Outcome::None;
+}
+
+// Whether the bot, free to move, got no farther than STAYS_YARDS from one place for the cornered time. Asked at each
+// turn of the flight, before Judge (which notes the turn's time); the time it cannot move does not count
+inline bool StaysPut(Flight& flight, float x, float y, bool canMove, std::uint32_t nowMs, Limits const& limits)
+{
+    if (!canMove || std::hypot(x - flight.stayX, y - flight.stayY) >= STAYS_YARDS)
+    {
+        flight.stayX = x;
+        flight.stayY = y;
+        flight.stayMs = 0;
+        return false;
+    }
+    flight.stayMs += std::min<std::uint32_t>(nowMs - flight.lastMs, TURN_MS);
+    return flight.stayMs >= limits.corneredMs;
 }
 
 inline void End(Flight& flight, Outcome outcome)
@@ -152,14 +212,6 @@ inline bool EpisodeFell(bool& was, bool now)
 // At that edge the stand is over: the next PvP combat may be fled. A flight under way runs on to its outcome (its
 // Flee row); a death resets the whole flight (PlayerbotAI::DoNextAction)
 inline void EpisodeEnd(Flight& flight) { flight.stood = false; }
-
-// Whether a step's end keeps to walkable ground. On the mesh the path answers; off it (no navmesh under the bot) a
-// grounded bot takes no step whose end lies more than maxDrop below it (a lift shaft, a deck's edge); swimming and
-// flying bots have no ground to keep to
-inline bool StepKeepsGround(bool offMesh, bool grounded, float botZ, float endGroundZ, float maxDrop)
-{
-    return !offMesh || !grounded || botZ - endGroundZ <= maxDrop;
-}
 }  // namespace FleeRules
 
 #endif

@@ -47,6 +47,7 @@
 #include "QuestGroupRules.h"
 #include "QuestLogWalk.h"
 #include "RandomPlayerbotMgr.h"
+#include "ReachRule.h"
 #include "TestConstraints.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
@@ -430,7 +431,8 @@ bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Pla
             *gate = word;
         return false;
     };
-    if (!asker || !candidate || asker == candidate || asker->GetMap() != candidate->GetMap())
+    // Both sides' states are read below: the candidate only within the asker's reach
+    if (!asker || !candidate || asker == candidate || !ReachRule::InReach(asker, candidate))
         return refuse("free");
     Group* askerGroup = nullptr;
     Group* candidateGroup = nullptr;

@@ -48,7 +48,7 @@ struct Goal
     std::uint16_t homeRating{0};
     // NQ25: a training goal's trainer, the creature the journey was priced to (its spawn is `place`): the errand's
     // first stop
-    std::uint32_t trainerEntry{0};
+    std::uint32_t trainerEntry{0};  // the class trainer's creature, the rune trip's runeforge
     // NQ33: the copper the trip needs (a bag's offer price, the cheapest repair); 0 = none, gold never lifts its hold
     std::uint32_t price{0};
     // Groups and guilds WS3a, WS3b: an EliteQuest goal's request (EliteOffer): the members it lacks, the band's middle
@@ -57,6 +57,9 @@ struct Goal
     std::uint8_t slots{0};
     std::uint8_t bandLevel{0};
     float workMinutes{0.0f};
+    // Profession coverage WPC45b (WPC.44): the trip to the next place of the skill path's quest (AddCraftQuest): it
+    // ranks after a profession session, before the next quest order
+    bool craftQuest{false};
 };
 
 // A goal with the numbers that rank it
@@ -126,12 +129,15 @@ inline bool NeedAtHand(Option const& option, float runSpeed)
 constexpr char const* ROUTE_REASON = "route";  // the option of the quest route (its target type is its own)
 // Questing-3 QT3a (QT.31): the option of the best far route, its target the far node (the near route's is 0)
 constexpr char const* ROUTE_FAR_REASON = "route_far";
+// Profession coverage WPC45b: the trip to the next place of the skill path's quest (Goal::craftQuest)
+constexpr char const* CRAFT_QUEST_REASON = "craft_quest";
 // Dungeons WD5e: the asker's Dungeon option, its reason of its own its dungeon quests (the gear reason is strength's)
 constexpr char const* DUNGEON_QUESTS_REASON = "quests";
 // Dungeons-2 WE9 (WE.6): strength's gear remedy, gear far behind; equals DungeonAsk::REASON_GEAR
 constexpr char const* DUNGEON_GEAR_REASON = "gear";
 // LT1a: a grind or a kill circuit a bot in its first zone is not offered (FarTaste::InFirstZone)
 constexpr char const* FIRST_ZONE_REASON = "first_zone";
+constexpr char const* LEFT_AREA_REASON = "left_area";  // the bot gave its ground up because of a player (WP68)
 
 // <kind>:<target>, the target with its type where the kind does not say it (money:spot_7, move_zone:camp_21)
 inline std::string ChoiceWord(Goal const& option)
@@ -168,6 +174,15 @@ struct OfferAnswer
     OfferReasons reasons;  // the provider's; none where it was not asked (a refusal, no_way, a test's joins)
 };
 
+// A plan's answer to the guild's meeting (guilds WGU3b)
+struct MeetingAnswer
+{
+    std::uint32_t guild{0};
+    std::uint32_t start{0};
+    std::string word;                  // GuildRules::AttendanceWord, or what Add dropped the option for
+    std::optional<float> walkMinutes;  // the situation's
+};
+
 // Strength (SG6): a checkpoint's choice and the parts it read. The plan taken forgets the parts that read fine in the
 // bot's own memory too (GoalApply::TakePlan), the strength goal's end remembers the choice with these parts
 struct StrengthPlan
@@ -190,7 +205,8 @@ struct Ranked
     // A sick bot's plan whose best option passed the sick gate (NR3): the sickness rest yields to it
     // (GoalApply::OnFreshPlan)
     bool sickGoal{false};
-    std::vector<OfferAnswer> offerAnswers;  // one per offer of the situation, in its order
+    std::vector<OfferAnswer> offerAnswers;       // one per offer of the situation, in its order
+    std::optional<MeetingAnswer> meetingAnswer;  // none: nothing to decide now
     // Questing-4 QU37c: the best option of the bot's profession (Option::profession), kept beside the first RANK_KEEP,
     // and the bot's chance to take it as variation at a checkpoint (VariationChance); none: no draw
     std::optional<Option> variation;
@@ -200,6 +216,10 @@ struct Ranked
     std::optional<Option> wish;
     std::optional<StrengthPlan> strength;  // asked at a checkpoint with the parts read (GoalBuilder::ChooseStrength)
     std::optional<SessionPlan> session;    // WPC29: asked at a checkpoint, chosen or why none (ChooseSession)
+    // WPC45b: the path's quest whose trip takes longer than the quest is worth (Snapshot::craftMinutes), and its
+    // minutes; 0: none
+    std::uint32_t craftTooFar{0};
+    float craftFarMinutes{0.0f};
 };
 
 struct RiskInput

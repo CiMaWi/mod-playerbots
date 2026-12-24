@@ -9,12 +9,25 @@
 #include "NaturalTurn.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
 #include "SpellMgr.h"
+#include "SurvivalPick.h"
 #include "Timer.h"
 #include "UseItemAction.h"
 #include <cmath>
+
+bool CastManaShieldAction::isUseful()
+{
+    return !Survival::KeepsManaForIceBlock(bot) && CastBuffSpellAction::isUseful();
+}
+
+bool DropManaShieldAction::Execute(Event /*event*/)
+{
+    botAI->RemoveAura("mana shield");
+    return true;
+}
 
 std::vector<NextAction> CastMoltenArmorAction::getAlternatives()
 {
@@ -142,7 +155,7 @@ Unit* CastFocusMagicOnPartyAction::GetTarget()
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (!member || member == bot || !member->IsAlive() || member->GetMap() != bot->GetMap() ||
+        if (!member || member == bot || !member->IsAlive() || !ReachRule::InReach(bot, member) ||
             bot->GetDistance(member) > sPlayerbotAIConfig.SpellDistance || member->HasAura(54646))  // Focus Magic
         {
             continue;
@@ -180,7 +193,10 @@ bool CastBlinkBackAction::Execute(Event event)
     // G2a: where the bot turns naturally it turns its back on the target first and blinks once the flick is over (the
     // check counts as acted), else the instant write as before
     if (!NaturalTurnForCast(botAI, target, static_cast<float>(M_PI)))
+    {
+        botAI->LookAgainIn(sPlayerbotAIConfig.NaturalFacing.CastRetryMs);
         return true;
+    }
 
     return CastSpellAction::Execute(event);
 }

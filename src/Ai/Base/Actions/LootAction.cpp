@@ -37,6 +37,7 @@
 #include "PlayerbotSpellRepository.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
+#include "ReachRule.h"
 #include "RoomCandidates.h"
 #include "SellAction.h"
 #include "ServerFacade.h"
@@ -314,7 +315,7 @@ bool IsKeyForHuman(uint32 itemId, PlayerbotAI* botAI)
 bool LootAction::Execute(Event /*event*/)
 {
     if (AI_VALUE(LootObjectStack*, "available loot")->HasInteraction() || bot->GetLootGUID() ||
-        bot->IsNonMeleeSpellCast(false))
+        bot->IsNonMeleeSpellCast(false, false, true))
         return false;
 
     LootObject lootObject = AI_VALUE(LootObject, "nearest loot");
@@ -469,7 +470,7 @@ LootInteraction::Attempt OpenLootAction::TryOpen(bool encounter)
     if (encounter && bot->IsAlive() && botAI->CanMove() && availableLoot->ConsumeExpiry())
         return LootInteraction::Attempt::Prepared;
 
-    if (availableLoot->IsLootPending() || bot->GetLootGUID() || bot->IsNonMeleeSpellCast(false) ||
+    if (availableLoot->IsLootPending() || bot->GetLootGUID() || bot->IsNonMeleeSpellCast(false, false, true) ||
         (!encounter && bot->IsInCombat()) || !bot->IsAlive() || !botAI->CanMove() || bot->GetTransport() ||
         bot->GetVehicle() || LootInTheAir(bot))
         return LootInteraction::Attempt::Failed;
@@ -963,8 +964,8 @@ void StoreLootAction::HandOffKeyClaim(Creature* creature)
     for (GroupReference* ref = group->GetFirstMember(); ref && !newLooter; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (member && (IsRealPlayer(member) || IsSelfBot(member)) && member->IsAtLootRewardDistance(creature) &&
-            CanTakeKey(member, keyId))
+        if (member && (IsRealPlayer(member) || IsSelfBot(member)) && ReachRule::InReach(holder, member) &&
+            member->IsAtLootRewardDistance(creature) && CanTakeKey(member, keyId))
             newLooter = member;
     }
 

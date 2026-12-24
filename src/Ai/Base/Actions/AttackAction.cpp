@@ -142,18 +142,9 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
 
     // The door asks invalid target's one function for every attack, ordered or not (CF.84, CF.88, CF.89: I-C10), so
     // it admits no unit the value drops a tick later: an order exempts its unit only from the control clause and the
-    // drop's mark (CombatTarget::Ordered)
+    // drop's mark (CombatTarget::Ordered). It asks the sight too (Steering::SeesToAct): no second one here
     if (CombatTarget::InvalidCause(botAI, target))
         return false;
-
-    if (!bot->IsWithinLOSInMap(target))
-    {
-        if (verbose)
-            botAI->TellError(PlayerbotTextMgr::instance().GetBotTextOrDefault(
-                "attack_target_not_in_sight_error", "%target is not in my sight.", {{"%target", target->GetName()}}));
-
-        return false;
-    }
 
     // Infantry attacks are not allowed from vehicles drivers.
     // Check is needed to stop some auto-attack situations.
@@ -215,7 +206,7 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
 
     // G2a: the natural turn where it applies (the swing waits for the core's arc), else the snap
     if (!steps && botAI->CanMove() && !bot->HasInArc(CAST_ANGLE_IN_FRONT, target))
-        botAI->FaceTarget(target, TurnSnapSite::Attack);
+        botAI->Face(TurnGoal::At(target), TurnSnapSite::Attack);
 
     // Off the mount on the ground before the attack: the core refuses a mounted player's attack (Unit::Attack), so a
     // mounted bot ticked its engine with no victim (CF9d; upstream's commented dismount here). One in the air is left

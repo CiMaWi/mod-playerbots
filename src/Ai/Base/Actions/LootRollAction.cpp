@@ -18,6 +18,7 @@
 #include "ObjectMgr.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "SkillPathLive.h"
 #include "WorldLog.h"
 
@@ -44,7 +45,7 @@ bool CanUse(Player* player, ItemTemplate const* proto)
     return player->CanUseItem(proto) == EQUIP_ERR_OK && (!skill || player->GetSkillValue(skill));
 }
 
-// A person on the bot's map that is in the roll, has not passed and can use the item
+// A person within the bot's reach that is in the roll, has not passed and can use the item
 bool PersonCanUse(Player* bot, Group::RollSnapshot const& roll, ItemTemplate const* proto)
 {
     return std::any_of(
@@ -52,7 +53,8 @@ bool PersonCanUse(Player* bot, Group::RollSnapshot const& roll, ItemTemplate con
         [bot, proto](auto const& vote)
         {
             Player* const member = vote.second != PASS ? ObjectAccessor::GetPlayer(*bot, vote.first) : nullptr;
-            return member && GroupPurposeMgr::WhoIs(member) == CompanyRules::Who::Person && CanUse(member, proto);
+            return member && ReachRule::InReach(bot, member) &&
+                   GroupPurposeMgr::WhoIs(member) == CompanyRules::Who::Person && CanUse(member, proto);
         });
 }
 }  // namespace
@@ -211,6 +213,7 @@ RollVote LootRollAction::CalculateRollVote(ItemTemplate const* proto, ItemUsage 
         case ITEM_USAGE_REPLACE:
         case ITEM_USAGE_GUILD_TASK:
         case ITEM_USAGE_BAD_EQUIP:
+        case ITEM_USAGE_QUEST:
             needVote = NEED;
             break;
         case ITEM_USAGE_SKILL:

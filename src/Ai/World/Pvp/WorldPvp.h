@@ -8,6 +8,7 @@
 #define _PLAYERBOT_WORLDPVP_H
 
 #include <cstdint>
+#include <functional>
 #include <string_view>
 
 #include "OpenedOnRules.h"
@@ -22,15 +23,25 @@ namespace WorldPvp
 {
 struct BotEnthusiasm;
 struct EnthusiasmValues;
-struct GhostValues;
 }  // namespace WorldPvp
 
 // World PvP (WP.19, WP23, WP24): persistent bots in the open world enter and leave fights by their enthusiasm
 // (FightEnthusiasm.cpp, its rules in FightEnthusiasm.h and Enthusiasm.h); there is no fight object. Battlegrounds,
-// arenas, dungeons, other bots and PvpTest's forced fighters keep today's attack on sight. The ghost's wait is in
-// GhostWait.h
+// arenas, dungeons, other bots and PvpTest's forced fighters keep today's attack on sight
 namespace WorldPvp
 {
+// A bot's real master (WP.6): `has` for a game client's player or a selfbot as master (HasGameClientMaster), and
+// `master` that player. Under the test constraint realmaster any master counts, in a bot group its leader: `has`
+// then holds also for a lone bot, whose `master` is null (it may join no one's fight)
+struct RealMasterFacts
+{
+    bool has = false;
+    Player* master = nullptr;
+};
+// The bot's map thread, read uncached (two pointer checks, the group leader's lookup only under the constraint);
+// nothing for no AI. Not to be kept past the call
+RealMasterFacts RealMasterOf(PlayerbotAI* botAI);
+
 // The bot's map thread (cheap, cached): whether this bot starts fights by the rules: a persistent bot on an
 // open-world map outside battlegrounds and arenas that PvpTest does not force. Such a bot attacks another player only
 // in PvP combat it is in or as the enemy it entered on by enthusiasm
@@ -40,9 +51,9 @@ bool StartsByRules(PlayerbotAI* botAI);
 // NearestEnemyPlayersValue (a rule bot's scan), PossibleTargetsValue (the target lists) and
 // AttackEnemyPlayerAction::NoteStart (the pick)
 bool MayTake(PlayerbotAI* botAI, Unit* unit);
-// EnemyPlayerValue: whether `bot` can attack `enemy` from where it is (InReach: the height between them, then its
-// line of sight)
-bool Reaches(Unit const* bot, Unit const* enemy);
+// EnemyPlayerValue: whether `bot` can attack `enemy` from where it is (InReach: the height between them, then the
+// sight its role needs, Steering::SeesToAct)
+bool Reaches(Player* bot, Unit const* enemy);
 
 // ScanSkipped, MayEnter and NoteEntering are a rule bot's reads of its enthusiasm and refresh it first: made on first
 // use from the saved value (PvpKeep.h) or at random, the engaged edge, the traits and, at the scan's cadence while the
@@ -57,14 +68,21 @@ bool ScanSkipped(PlayerbotAI* botAI);
 bool MayEnter(PlayerbotAI* botAI, Unit* unit, char const* refusal);
 // AttackEnemyPlayerAction, after every refusal of the attack, on an enemy the bot is not in combat with: a new pick
 // writes its fight_start or fight_join row, a start charges its cost, and the pick holds for
-// PICK_MS; false when the bot may not enter on it (any more): no attack
-bool NoteEntering(PlayerbotAI* botAI, Player* enemy);
+// PICK_MS; false when the bot may not enter on it (any more): no attack. `findsWay` searches the approach's path; it is
+// asked once, when a new pick is about to open and the bot has to walk to the enemy (NoWay::AsksWay): without a way the
+// bot leaves him alone for a while (NoWay::ALONE_MS)
+bool NoteEntering(PlayerbotAI* botAI, Player* enemy, std::function<bool()> const& findsWay);
+// ReachTargetAction, when the approach to `target` found no way (rare; O(1)): an enemy player a bot by the rules finds
+// no way to for NoWay::GIVE_UP_MS and who does not attack it is left alone for a while. A ranged bot in its range and
+// in sight asks for no way
+void NoteNoWay(PlayerbotAI* botAI, Unit* target);
 // PossibleTargetsValue::AcceptUnit: whether `unit` is the enemy this bot entered on (its pick)
 bool IsEnteredTarget(PlayerbotAI* botAI, Unit* unit);
 // PlayerbotAI::UpdateAI, every bot tick while in PvP combat or engaged: the engaged edge (a PvpEnthusiasm engaged
 // row on the rising one), while engaged the balance, the group hold and who attacks the bot (at the balance's
-// cadence), then the leave check (WP24, WP38a): an engaged bot below its flee threshold drops its target, sets its pet
-// passive until the disengaged edge, dismisses its guardians and writes its fight_leave row, once per engaged episode
+// cadence), then the leave check (WP24, WP38a): an engaged bot below its flee threshold that gets away from who attacks
+// it (or waited LEAVE_WAIT_MS for that) drops its target, sets its pet passive until the disengaged edge, dismisses its
+// guardians and writes its fight_leave row, once per engaged episode
 void NoteEngaged(PlayerbotAI* botAI, Player* bot, uint32_t nowMs);
 // PlayerbotAI::UpdateAI, every bot tick: NoteEngaged while in PvP combat or engaged, then the fight episode's end
 // (WP38b): the flight's stand is over
@@ -86,9 +104,12 @@ bool HandleEnthusiasmCommand(ChatHandler* handler, PlayerbotAI* botAI, std::stri
 // combat references), and where it is kept, InvalidTargetValue ("current target"): whether this bot, starting by the
 // rules, leaves `unit` alone (neither picks nor keeps it as its target): it left its fight by its enthusiasm (WP24) and
 // neither `unit` nor `unit`'s owner player attacks it (victim or selected target: the bot or its pet) from nearer than
-// a flight goes (`Flee.EscapeYards`) or shoots at it from there; it answers whoever does. O(1) for a bot that has not
-// left
+// a flight goes (`Flee.EscapeYards`) or shoots at it from there; it answers whoever does. The same for an enemy it has
+// no way to (NoteEntering, NoteNoWay), unless the bot has a real master. O(1) for a bot that leaves nobody alone
 bool LeftAlone(PlayerbotAI* botAI, Unit* unit);
+// PetsAction, before a stance is set on the bot's pet that nobody ordered: true while the bot has left its fight, the
+// pet then stays passive and gets `react` (a ReactStates value) when the fight is over (PetStaysBack)
+bool PetStaysBack(PlayerbotAI* botAI, uint8_t react);
 // The "world pvp retreat" trigger (O(1), cached): the bot left its fight by its enthusiasm and an enemy player attacks
 // it, so it flees (FleeAttackersAction runs from its attackers)
 bool LeavesFlee(PlayerbotAI* botAI);
@@ -122,12 +143,11 @@ void NoteObjective(PlayerbotAI* botAI, bool atObjective);
 // distance; no pick, no row, no cost). For PvpThreat.cpp (WP67a)
 bool WouldJoin(PlayerbotAI* botAI, Player* enemy);
 
-// The enthusiasm and ghost values, built once from the config at each config load (LoadConfigTables:
+// The enthusiasm values, built once from the config at each config load (LoadConfigTables:
 // startup and `.reload config`, the world thread) and swapped in whole; a map thread reads the
 // ones published last. PvpTest's fighters are not here: they carry the constraint row onsight (WP.6)
 void PublishConfigValues(WorldPvpConfig const& config);
 EnthusiasmValues const& EnthusiasmConfigValues();
-GhostValues const& GhostConfigValues();
 }  // namespace WorldPvp
 
 // The PvP-kill hooks (the killed player's map thread): the death edit of a bot victim (and its memory of the killer)

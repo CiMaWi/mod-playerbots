@@ -182,25 +182,13 @@ Playerbots.AllowAccountBots = 1
 # Allow/deny inviting altbots in the player's guild
 Playerbots.AllowGuildBots = 1
 
+# How often a bot guild meets: seconds of running server time from the end of a raiding guild's meeting to the start of
+# its next one. The other guilds wait three times as long
+# Default: 36000 (10 hours)
+Playerbots.Guilds.EventGapSeconds = 36000
+
 # Allow linking accounts for shared altbot control
 Playerbots.AllowTrustedAccountBots = 1
-
-# Randombots will create guilds with nearby randombots
-# Note: currently, randombots will not invite more bots after a guild is created,
-# meaning randombot guilds will have only the 10 initial randombots needed to sign the charter
-# Default: 0 (disabled)
-Playerbots.RandomBotGuildNearby = 0
-
-# Number of guilds created by randombots
-Playerbots.RandomBotGuildCount = 20
-
-# Maximum number of members in randombot guilds (minimum is hardcoded to 10)
-Playerbots.RandomBotGuildSizeMax = 15
-
-# Delete all randombot (and any addclass bot) guilds on startup. While enabled,
-# no new randombot guilds are created or joined. Set back to 0 and restart the
-# server to resume normal random bot guild assignment.
-Playerbots.DeleteRandomBotGuilds = 0
 
 # Randombots will invite players to groups/raids/guilds
 Playerbots.RandomBotInvitePlayer = 0
@@ -928,10 +916,10 @@ Playerbots.Population.Rotation.MinSessionMinutes = 30
 # real player knows, so new level-1 bots can take their place: from the max-level range above
 # Retire.TestTarget (0: nothing is retired). A bot is kept
 # when a real player has met it (any acquaintance score), it is in a guild with a real player's
-# character, on a real player's friend list, in any arena team or group, leads a guild, is named in
-# a ladder roster, is away on an arena server, is online, sits on a lab-bots clone account, or
-# another bot's written past tells of it (their circle: ".playerbots circle"). A range never falls
-# below its target. Only
+# character, on a real player's friend list, in any arena team or group, leads a guild, is a member
+# of a raiding bot guild, is named in a ladder roster, is away on an arena server, is online, sits on
+# a lab-bots clone account, or another bot's written past tells of it (their circle:
+# ".playerbots circle"). A range never falls below its target. Only
 # random bot characters are deleted (completely: also their playerbots and mod-ollama-chat rows),
 # never another character; the account stays, and a new bot of the same class (level 1; a death
 # knight at its start level) is created on it right after, so the character count stays constant.
@@ -971,8 +959,9 @@ Playerbots.Population.Retire.TestTarget = 0
 # without a burst. Re-read on ".reload config"; a changed rate gives no burst either.
 # At the ceiling it goes on at Stream.PerHour (never the opening's pace) by deleting a character for each new one:
 # an offline random bot at the level cap that no real player has met (no acquaintance, guild with a real player,
-# friend list, arena team, group, guild leadership or ladder roster), of the race and class furthest above its
-# share; it waits at the ceiling while there is none. While it is on, the bots at the level cap go offline first.
+# friend list, arena team, group, guild leadership, raiding bot guild or ladder roster), of the race and class
+# furthest above its share; it waits at the ceiling while there is none. While it is on, the bots at the level cap
+# go offline first.
 
 # Playerbots.Population.Stream.PerHour
 # Description: New level-1 bots per running hour. 0 = off (the opening too).
@@ -1052,9 +1041,8 @@ Playerbots.LevelBrackets.CheckFlaggedFrequency = 15
 Playerbots.LevelBrackets.FlaggedProcessLimit = 5
 
 # When enabled, bots in a guild led by a real (non-bot) player are excluded from bot bracket
-# calculations and will not be level changed or flagged. Backed by the shared PlayerbotGuildMgr
-# guild cache (validated at startup and refreshed hourly), which also covers offline players; a
-# guild counts as real when its leader is not a random-bot account.
+# calculations and will not be level changed or flagged. Answered from the guild's leader, offline
+# or not: a guild counts as real when its leader is not a random-bot account.
 # Default: 1 (enabled)
 Playerbots.LevelBrackets.IgnoreGuildBotsWithRealPlayers = 1
 
@@ -1304,10 +1292,8 @@ Playerbots.ResetBotLevel.MinTimePlayed = 86400
 Playerbots.ResetBotLevel.PlayedTimeCheckFrequency = 864
 
 # When enabled, bots in a guild led by a real (non-bot) player are excluded from level reset
-# processing. Backed by the same shared PlayerbotGuildMgr guild cache used by
-# Playerbots.LevelBrackets.IgnoreGuildBotsWithRealPlayers (validated at startup and refreshed
-# hourly), which also covers offline players; a guild counts as real when its leader is not a
-# random-bot account.
+# processing. Answered from the guild's leader, offline or not: a guild counts as real when its
+# leader is not a random-bot account.
 # Default: 0 (disabled)
 Playerbots.ResetBotLevel.IgnoreGuildBotsWithRealPlayers = 0
 
@@ -1779,7 +1765,9 @@ Playerbots.Company.KnowScore = 60
 # Also: .playerbots ladder teams [pinned|busy] (the teams in memory with rating, MMR, members online, time hosted,
 # busy and pinned), pin <arenaTeamId> [minutes] (a GM pin, test aid; 0 unpins), drain (no arena team member queues;
 # queued members and running matches carry on; not kept over a restart) and undrain. Meant for the hub's ladder
-# tooling. With Playerbots.Ladder.Role = 0 the commands refuse.
+# tooling. The commands refuse with Playerbots.Ladder.Role = 0, and with CharacterDatabase.WorkerThreads or
+# PlayerbotsDatabase.WorkerThreads above 1: a second worker could still be writing a member after the team was
+# reported saved.
 #
 # Ladder role of this server (0 = off, 1 = main, 2 = arena instance). Read at startup.
 # 0 (default): as without the option; the moves are off.
@@ -1792,7 +1780,8 @@ Playerbots.Company.KnowScore = 60
 # 2 (arena instance): only the bots the roster hosts log in (the online cap is their count at most) and every other
 # arena team is dropped from memory at startup (no DB writes; an empty roster hosts nothing). Bot arena teams are
 # never created, deleted, formed or recruited for (RandomBotArenaTeam*Count count as 0; DeleteRandomBotArenaTeams,
-# ArenaTeam.Formation.Enable and ArenaRecruit.Enable as 0), and the bots buy PvP gear (PvpGear.Buy.Enable as 1).
+# ArenaTeam.Formation.Enable and ArenaRecruit.Enable as 0), the bots buy PvP gear (PvpGear.Buy.Enable as 1), and
+# outside a match they only wait for the next one (ArenaOnly.Enable as 1).
 Playerbots.Ladder.Role = 0
 
 # Name of this server in .playerbots ladder status (e.g. main, arena1). Default: empty
@@ -1923,47 +1912,18 @@ Playerbots.Natural.Reaction.ConeDegrees = 200
 Playerbots.Natural.Reaction.FocusTimeoutMs = 2000
 
 # On top of every reaction: PingMs is the modelled round trip (half to see the event, half for the answer to reach the
-# server), DisplayMs the client's frame and display. ServerTickMs is read only where a bot stops its own cast for an
-# interrupt (Reeval.Enable below): the server's ticks, -1 = half the bot's last map update. The playerbots.reaction
-# trace lines show each event's key, start, due time and pass. Ping and display 0-10000 ms, ServerTickMs -1 to 1000.
-# Default: PingMs 60, DisplayMs 30, ServerTickMs -1
+# server), DisplayMs the client's frame and display. The playerbots.reaction trace lines show each event's key, start,
+# due time and pass. Range: 0-10000 ms. Default: PingMs 60, DisplayMs 30
 Playerbots.Natural.Reaction.PingMs = 60
 Playerbots.Natural.Reaction.DisplayMs = 30
-Playerbots.Natural.Reaction.ServerTickMs = -1
 
-# Reaction types (G0h3): their prices (Choice, Load, Ease, Think, Anticipate, Queue, Reeval, Memory) are tuning
+# Reaction types (G0h3): their prices (Choice, Load, Ease, Think, Anticipate, Reeval, Memory) are tuning
 # values without a line here; they are documented at ReactionParams (src/Bot/Skill/NaturalReactionConfig.h) and
 # `playerbots config Playerbots.Natural.Reaction` prints each with its default and bounds. Listed: FocusDexterity
 # (1-99: below it an action on the focus target costs a new target's price) and Reeval.Enable (an opt-in stand-in until
 # G5b's judgement, see Reeval at ReactionParams). Default: FocusDexterity 40, Reeval.Enable 0
 Playerbots.Natural.Reaction.Ease.FocusDexterity = 40
 Playerbots.Natural.Reaction.Reeval.Enable = 0
-# Positioning: regain los, break los and pillar step (G2e, G2f) as reactions, dated from the first look; a reaction only
-# like Movement (no notice counter). Default: 0 (they go at once)
-Playerbots.Natural.Reaction.Positioning.Enable = 0
-
-# Natural cadence: bots in Contexts check their AI at least every CheckMs (20-1000) in combat in a started match
-# (battleground and arena gates open; open-world PvP fights when World is listed) instead of upstream's combat
-# interval (2.5 x Playerbots.ReactDelay in battlegrounds and arenas with Playerbots.FastReactInBG), and upstream's
-# per-bot stagger of 0-200 ms (guid % 201) becomes guid % (StaggerMs + 1) there (0-200). Out of combat, and for every
-# bot outside Contexts, the interval and the stagger stay. In Contexts the skill's stretch of the check interval
-# (Playerbots.Skill.React*) is off (factor 1): the reaction (Playerbots.Natural.Reaction.*) carries the skill;
-# elsewhere the stretch stays. While the cadence runs, the cure and dispel triggers and the party dispel value look at
-# least every CheckMs (else once a second). Contexts: Arena, Battleground, World = open-world PvP, Pve, All. With
-# Playerbots.PerfMonEnabled the rows NaturalTiming::Checks (scope) and NaturalTiming::Checks (combat) (counts in the
-# blocks column), NaturalTiming::Time (combat) (the bot time in combat in scope, not a cost: checks per second per
-# bot = Checks (combat) / its total in seconds), NaturalTiming::UpdateAIInternal (scope), NaturalReaction::HasReacted
-# and NaturalReaction::EventStart show the cost. On a running server
-# .reload config changes it.
-# SkillStretch (G6d-a) 1 keeps the skill's stretch in Contexts: the cadence's
-# CheckMs is then multiplied by the bot's factor (Playerbots.Skill.ReactFactorAtSkill1 .. AtSkill99, e.g. 3.0 .. 0.5:
-# 300 ms at skill 1, 50 ms at skill 99 with CheckMs 100), as is the reaction engine's reset delay, on top of the
-# reaction model; 0 leaves the factor 1 there.
-# Default: CheckMs 100, StaggerMs 20, Contexts "Arena,Battleground", SkillStretch 0
-Playerbots.Natural.Cadence.CheckMs = 100
-Playerbots.Natural.Cadence.StaggerMs = 20
-Playerbots.Natural.Cadence.Contexts = "Arena,Battleground"
-Playerbots.Natural.Cadence.SkillStretch = 0
 
 # Natural facing and turning (G2a): in Contexts (a tactic scope; PvP fights only unless OutsidePvpInSight) a bot that
 # turns to its target at the four combat facing points (attack start, the facing action, a cast's start and a cast in
@@ -1976,8 +1936,7 @@ Playerbots.Natural.Cadence.SkillStretch = 0
 # outside the core's 180-degree arc (the bot tries again after CastRetryMs); swings wait for the core's own arc. The
 # server orientation is written at every map update; a heartbeat packet follows only on a change of more than
 # PacketMinDeg at least PacketMinMs after the last one, and the turn's end goes out as soon as that rate allows.
-# Mode 1: heartbeat packets (default); Mode 2: one facing spline per leg of at least SplineMinDeg (smaller legs use the
-# heartbeat rule). A moving bot keeps the snap (its path sets its facing). OutsidePvpInSight 1: also out of PvP and
+# A moving bot keeps the snap (its path sets its facing). OutsidePvpInSight 1: also out of PvP and
 # out of dungeons and raids, for a bot with a real player within InSightYards (the answer is kept InSightCacheMs).
 # Scripted raid and dungeon facing is untouched. Needs the Natural tactic in the bot's tactic mask (the test
 # constraint row tactics) like the other natural layers. tests/tactics-selftest (suite turn) checks the curve;
@@ -1986,7 +1945,6 @@ Playerbots.Natural.Cadence.SkillStretch = 0
 # (heartbeats sent by turns) and NaturalTurn::Snap (snaps at the four points while it is off for the bot) show the
 # cost and the packet counts. Default: off (the instant snap).
 Playerbots.Natural.Facing.Enable = 0
-Playerbots.Natural.Facing.Mode = 1
 
 # Natural chasing and tracking (G2b): in Contexts (as above) a bot chasing a target sees it as it was Lag ms ago (a
 # ring of the target's past positions, one sample per SampleMs, RingSamples of them), the lag log-normal around
@@ -2101,7 +2059,8 @@ Playerbots.WorldTravel.Traits.AllowEdit = 0
 # enthusiasm (below) is above its fight line and no enemy player is in view, and takes it back when its enthusiasm falls
 # below that line, when it leaves a fight and when a player kills it. In a person's group it does as that person does.
 # Only a bot that wants to fight begins one, on any realm type. With 0 no bot raises its flag, the realm type sets it at
-# login as for other random bots, and no fight needs a choice. `.playerbots fight flag <bot>` shows a bot's flag.
+# login as for other random bots, no fight needs a choice, and no fight counts as lost (FleeLosing, below): a bot leaves
+# by its enthusiasm alone, when it gets away as its attackers stand. `.playerbots fight flag <bot>` shows a bot's flag.
 # (Range: 0-1.) Default: 1
 Playerbots.WorldPvp.Enable = 1
 
@@ -2125,23 +2084,17 @@ Playerbots.WorldPvp.Flag.Margin = 0
 # ends as escaped when the bot is out of PvP combat or half as far again as Flee.EscapeYards from every one of them;
 # as cornered when the nearest, within 10 yd, got no farther from it for Flee.CorneredSeconds (the best distance so
 # far, in steps of 1 yd: a bot that cannot shake a pursuer turns and fights; the time it cannot move, rooted or
-# stunned, does not count, and the measure starts again when it can move); or by its bound after Flee.BoundSeconds.
+# stunned, does not count, and the measure starts again when it can move), or for as long no ground led on in any
+# direction (blocked all round, or on the deck of a lift or a ship), however far off the nearest is, or for as
+# long the bot itself, free to move, stayed within 8 yd of one place; or by its bound after Flee.BoundSeconds.
 # After cornered or the bound it stands and fights and does not flee again in that PvP combat. A persistent bot in the
 # open world flees when it left its fight by its enthusiasm and an enemy player attacks it (Enthusiasm's thresholds,
 # below).
 # (Ranges: EscapeYards 1-2000; CorneredSeconds 1-600; BoundSeconds 1-600.) Defaults: 40, 6, 30
 
-# No camping (persistent bots in the open world). The ghost of a bot whose corpse has an enemy player (alive, of the
-# other team, flagged or not) within GhostEnemyYards waits as a ghost and checks again every GhostRecheckSeconds; once
-# the enemy has gone it runs to its corpse, and GhostSpiritHealerSeconds after its release (counted from the release,
-# never reset by a recheck) it takes the spirit healer instead. (Ranges: GhostEnemyYards 0-2000; GhostRecheckSeconds
-# 1-600; GhostSpiritHealerSeconds 0-86400.) Defaults: 40, 15, 300
-Playerbots.WorldPvp.GhostRecheckSeconds = 15
-Playerbots.WorldPvp.GhostSpiritHealerSeconds = 300
-
 # Enthusiasm (persistent bots in the open world; a bot enters a fight by it, `.playerbots fight enthusiasm <bot>`
-# shows it). Every bot has one value on a scale of 0 to Max points; it is not saved and starts at a random level at
-# login. While the bot is not engaged (in PvP combat with an enemy player) it rises by
+# shows it). Every bot has one value on a scale of 0 to Max points, saved with the bot; without a saved one it
+# starts at a random level. While the bot is not engaged (in PvP combat with an enemy player) it rises by
 # RecoveryPerHour points per hour of play; while engaged it falls by DepletionPerMinute points per minute times the
 # local balance's factor. A PvP death costs DeathEdit points at confidence 0, DeathEditConfident for the most
 # confident bot and DeathEditUnconfident for the least (linear between); a
@@ -2164,15 +2117,27 @@ Playerbots.WorldPvp.Enthusiasm.RecoveryPerHour = 15
 # target; - JoinFactionAttacked when the target attacks a player of the bot's faction, and up to
 # JoinFactionHelpfulness more for the bot most zealous for its faction (none for the least); - JoinGroupAttacked
 # when it attacks a member of the bot's group; + JoinGraveyard within GraveyardYards of a graveyard or spirit healer; -
+# JoinGrudge for a player who killed the bot (itself or its pet) in the last four hours of the server's clock; -
 # JoinObjective at an outdoor PvP objective it wants to hold; from - JoinBalanceMax when the bot's side clearly leads
 # to + JoinBalanceMax when it is clearly behind. It also needs its enthusiasm above its flee threshold (below) by what
 # an even fight drains in 20 s (DepletionPerMinute / 3: 6.67), so a bot that left does not enter again within seconds
 # where its join threshold lies lower. An engaged bot (in PvP combat, or holding an enemy player as its target) leaves
 # the fight when its enthusiasm falls below its flee threshold: FleeBase + FleeCaution x caution (below 0 it never
 # flees), FleeGroupHold lower while a living member of its group within GroupHoldYards yd is in PvP combat (the hold
-# fades as members flee or die). Leaving, it drops its target and calls its pet off; it flees (Flee.*, above) when an
-# enemy player attacks it, else it resumes what it was doing; it and its pet leave alone every enemy player that does
-# not attack it until its PvP combat ends. A bot with a real master never leaves.
+# fades as members flee or die). Below it the bot leaves at once when nobody attacks it or when it has a real chance:
+# it gets away from every enemy player and pet that attacks it (they cannot act, are out of reach, or are held or slowed,
+# and the bot itself can move), it has an instant spell ready that would carry it away, or more attack it than it has
+# allies near to match. Else it fights on until it has one, at most 30 s. Leaving, it drops its target and calls its pet
+# off; it flees (Flee.*, above) when an enemy player attacks it, else it resumes what it was doing; it and its pet leave
+# alone every enemy player that does not attack it until its PvP combat ends. A bot with a real master never leaves.
+# A fight the bot is losing raises its flee threshold by up to FleeLosing points for the leave alone (none of it at
+# caution -1, all of it from 0 on). How far behind it is: the nearest attacker's health share less its own, plus
+# LosingPerFoe for every attacker beyond its side's number (itself, and each player of its group or with a PvP flag up
+# within GroupHoldYards). The term sets in at LosingFrom and is whole at LosingFull.
+# While its side is as many as the attackers it is only for a bot alone that has a chance to get away; below
+# LosingLeastHealth (a share of its own health) every bot fights on. A bot that leaves so keeps no more enthusiasm than
+# its plain flee threshold.
+# (Ranges: FleeLosing 0-1000; LosingLeastHealth 0-1; the other three 0-2.) Defaults: 90, 0.25, 0.35, 0.5, 0.15
 # (Ranges: all points 0-1000; AggressionJoinFactor 0-1; GroupHoldYards 0-2000.) Defaults: 60, 40, 0.25, 20, 30, 15,
 # 50, 40, 20, 30, 15, 20, 15, 40
 
@@ -2196,30 +2161,47 @@ Playerbots.Ladder.DepartTimeoutSeconds = 600
 # Default: 15
 Playerbots.Ladder.ContactMinutes = 15
 
-# Main role (Playerbots.Ladder.Role = 1): the number of 2v2 teams in the ladder pool (0-5000). A pool team is two
-# random bots at the maximum level that are in no other arena team; the teams away on an arena server count. While
-# the pool is short, main pairs free bots at the maximum level of one faction into new 2v2 teams every 30 s (at most
-# 10 per check; a pair of offline bots is founded by an online bot below the maximum level, which leaves at once), and
-# the random bot arena team assignment leaves such bots to the pool. Pool teams stay out of the random bot team joins
-# and the formation. An automatic Playerbots.RandomBotAccountCount counts 2 bots per pool team on top of
-# MaxRandomBots, so main still fills its online cap while the pool is away. Ignored with any other role.
-# Commands: .playerbots ladder pool status|build|selftest
-# Default: 0 (no pool)
-Playerbots.Ladder.PoolTeams = 0
+# Main role (Playerbots.Ladder.Role = 1): the number of ladder teams of each size (0-5000), those away on an arena
+# server included. A ladder team has exactly the members its size needs, all random bots at the maximum level that are
+# in no other arena team, and it keeps them: only a player's team invite or a deleted bot opens a place. Every 30 s main
+# refills teams short of a member, then founds missing ones (at most 10 per check) from free bots of one faction, the
+# partners chosen as Playerbots.ArenaTeam.Formation.Enable describes; a team of offline bots is founded by an online
+# bot below the maximum level, which leaves at once. While a team is missing, the world's bot teams
+# (Playerbots.RandomBotArenaTeam*Count) leave such bots to the ladder. An automatic Playerbots.RandomBotAccountCount
+# counts the ladder teams' bots on top of MaxRandomBots, so main still fills its online cap while they are away.
+# Ignored with any other role. What a team is for is kept in playerbots_arena_team; the first start with the table
+# empty makes ladder teams of the 2v2 pairs at the maximum level (with a ladder role) and world teams of all others.
+# Commands: .playerbots ladder pool status|build
+# Default: 60, 40, 20 (340 bots)
+Playerbots.Ladder.Teams2v2 = 60
+Playerbots.Ladder.Teams3v3 = 40
+Playerbots.Ladder.Teams5v5 = 20
 
-# Main: answers each 2v2 arena queue of a real player's group (rated, and skirmish with
-# Playerbots.Ladder.Matchmaker.Skirmish) with one resident pool team (Playerbots.Ladder.PoolTeams), queued a few
+# Main role: whole ladder teams of each size kept online and free, spread over the ratings, so that one can answer a
+# player's arena queue at any time (0-100). Their members log in together and stay for one to three hours, then other
+# teams take their turn; as many other random bots log out, so the number of bots online stays the same. Kept
+# teams take a third of the bot cap at most (3 teams of each size are 30 bots) and queue for no battleground
+# meanwhile. When no free
+# team fits a player's queue, the nearest offline team logs in for it, whatever this value is.
+# Command: .playerbots ladder pool status
+# Default: 3
+Playerbots.Ladder.KeptTeams = 3
+
+# Main: answers each arena queue of a real player's group (2v2, 3v3 and 5v5, rated, and skirmish with
+# Playerbots.Ladder.Matchmaker.Skirmish) with one resident ladder team of that size
+# (Playerbots.Ladder.Teams2v2/3v3/5v5), or, while none of them is free, one of the world's bot teams, queued a few
 # seconds later, so the core pairs the two: set the worldserver's Arena.MaxRatingDifference = 0 and keep bot rated
 # arena auto-join off (Playerbots.Ladder.Role = 1 does that). The team is drawn at random around the group's MMR,
-# weighted by 1 / (1 + (distance / MmrWidth)^2), inside a window of Window + WindowGrowth per second of the
-# player's wait (an empty window doubles until it holds a team). Never drawn: one of the last RecentOpponents teams
-# a player of the group faced (when only those are free, all but the last one), a pinned team
-# (Playerbots.Ladder.ContactMinutes) and a team with a member offline, in a battleground or its queue, a dungeon or
-# raid, the dungeon finder, another level bracket, or moving between servers. A drawn team that has not formed its
-# group, or not been paired, within TimeoutSeconds leaves the queue and another is drawn, up to MaxPicks per queue.
-# When the player leaves the queue the team leaves it too; its group is dissolved then and after the match. A group
-# with fewer players than the arena type is not answered. The recent opponents are kept in memory only. Never on
-# an arena server (Role = 2). Commands: .playerbots ladder matchmaker status|candidates [mmr]|selftest
+# weighted by 1 / (1 + (distance / MmrWidth)^2), inside a window of Window + WindowGrowth per second of the player's
+# wait (an empty window doubles until it holds a team, unless a nearer ladder team is offline: that one logs in first,
+# for up to a minute). Never drawn: one of the last RecentOpponents teams a player of the group faced (when only those
+# are free, all but the last one), a pinned team (Playerbots.Ladder.ContactMinutes) and a team with a member offline,
+# in a battleground or its queue, a dungeon or raid, the dungeon finder, another level bracket, or moving between
+# servers. A drawn team that has not formed its group, or not been paired, within TimeoutSeconds leaves the queue and
+# another is drawn, up to MaxPicks per queue. When the player leaves the queue the team leaves it too; its group is
+# dissolved then and after the match. A group with fewer players than the arena type is not answered. The recent
+# opponents are kept in memory only. Never on an arena server (Role = 2). Commands: .playerbots ladder matchmaker
+# status|candidates [2v2|3v3|5v5] [mmr]|selftest
 # On exactly at Playerbots.Ladder.Role = 1.
 
 # Seconds from the player's queue to the pick: a random value in this range (0-600)
@@ -2244,11 +2226,6 @@ Playerbots.Ladder.Matchmaker.TimeoutSeconds = 60
 # Default: 3
 
 # Answer skirmish (unrated) queues too, drawn without the MMR weight
-# Default: 1
-
-# Draw only pool teams (Playerbots.Ladder.PoolTeams, the ladder residents in memory here). 0: every 2v2 team of
-# random bots in memory, also the formation rosters of up to 4 (the captain and the next free members play; a
-# member in a battleground or its queue still makes the team busy)
 # Default: 1
 
 # PvP gear for ladder bots (a random bot at the maximum level in an arena team; real players and their bots are never
@@ -2284,31 +2261,14 @@ Playerbots.Ladder.Matchmaker.TimeoutSeconds = 60
 # only then one that needs a higher rating.
 # Default: "" (the first tier)
 
-# Ladder bots buy PvP gear upgrades with their honor and arena points at the vendor prices and rating requirements.
-# After every rated arena match and every
-# Playerbots.PvpGear.Buy.CheckIntervalMinutes, a few bots per world tick: an upgrade is an item of a higher tier or,
-# within a tier, of a higher item level, of the same kind (no switch between a two-hander and one-handers; trinket 1
-# stays the PvP trinket; the rings differ), usable by the bot, whose rating requirement the bot meets (the best of
-# min(personal rating, team rating) over its arena teams, the vendor's rule). Per slot the bot aims at the best
-# upgrade its rating allows. The honor and arena points are taken from the character and the loadout row changes; a
-# bot that wears its loadout (in a match, or on an arena server) swaps the slot at once. One log line per purchase;
-# the PvE gear is never touched. Bots earn currency only from battleground honor and the arena point distribution
-# (worldserver Arena.AutoDistributePoints).
+# Ladder bots buy PvP gear upgrades with their honor and arena points at the vendor prices and rating requirements,
+# after every rated arena match and every Playerbots.PvpGear.Buy.CheckIntervalMinutes, a few bots per world tick. What
+# they buy is what a bot on main buys next with the same points: the item that improves its PvP set most. The points
+# stay on the character; the server keeps what it has spent. One log line per purchase; the PvE gear is never touched.
+# Bots earn currency only from battleground honor and the arena point distribution (worldserver
+# Arena.AutoDistributePoints).
 # Default: 0 (off: nothing is bought); always on with Playerbots.Ladder.Role = 2
 Playerbots.PvpGear.Buy.Enable = 0
-
-# The slots in the order the bots buy for them, comma-separated: weapon (main and off hand; a hunter's ranged slot
-# takes the place before its main hand), ranged, head, neck, shoulders, chest, waist, legs, feet, wrists, hands, back,
-# rings, trinkets, or one slot ("ring 1", "trinket 2", "main hand"). Slots left out follow in the default order
-# (the value below lists the first ten; neck, rings, trinkets and ranged follow).
-# Default: "weapon,chest,legs,head,shoulders,hands,feet,waist,wrists,back,neck,rings,trinkets,ranged"
-
-# 1: a bot saves toward the best upgrade its rating allows: while it cannot pay it, it buys no lesser piece for that
-# slot, and the slots after it in the priority spend only what is left after that piece's price. A piece that needs a
-# currency the bot has none of left is not saved toward (the slot gets the best upgrade the bot can pay): with no
-# arena points, the honor still buys honor pieces. 0: in priority order, each slot gets the best upgrade the bot can
-# pay.
-# Default: 1
 
 # Minutes between two checks of every online ladder bot (1-1440; the checks after a rated arena match come on top).
 # Default: 60
@@ -2323,14 +2283,6 @@ Playerbots.PvpGear.Buy.BatchPerTick = 5
 # playerbots_bot_profile. All profiles are loaded with one query at startup; a bot login reads memory only, new rows
 # are written asynchronously. The skill is hidden: only the GM command
 # .playerbots skill [<bot> [set <1-99>]] and the PvP test harness records show it.
-
-# Skill knob 1, reaction delay. A bot's reaction delay (GetReactDelay and the
-# reaction engine's reset delay) is multiplied by a factor that falls linearly from ReactFactorAtSkill1 (skill 1) to
-# ReactFactorAtSkill99 (skill 99). For example 2.5 and 0.7: the weakest bots react 2.5 times later, the best 0.7 times
-# as late. Each is clamped to 0.1-10. Default 1.0 and 1.0 = no change. Bots with a game-client master are not scaled
-# in GetReactDelay while Playerbots.Skill.ExemptRealMasterBots is 1 (the reset delay scales every bot).
-Playerbots.Skill.ReactFactorAtSkill1 = 1.0
-Playerbots.Skill.ReactFactorAtSkill99 = 1.0
 
 # By default the skill acts in every fight, PvE included. With 1, bots play at full ability (factor 1.0) unless they
 # are in a battleground, an arena, a duel or PvP combat; the skill then only shows in PvP.
@@ -2411,11 +2363,10 @@ Playerbots.Skill.StyleSpread = 0
 # drawn at each skill load (login, .playerbots skill set; no per-tick cost), correlated with the other own parts by the
 # Corr entries. An ability goes back onto the 1-99 scale through the same distribution; a trait is
 # 50 + 50 x clamp(z / 3, -1, 1), its Spread inside z once (Spread 1: three standard deviations reach 0 or 100).
-#   Abilities (1-99) and what reads them: Speed the natural reaction's draw (Playerbots.Natural.Reaction), the
-#     reaction factor (ReactFactorAtSkill*); Focus the notice miss
-#     chance (NoticeMissPercentAtSkill*); Knowledge the tactics' KnownFromSkill test (KnowledgeSpread's jitter stays
-#     on top); Discipline the tactics' use chance; Grit the effort (EffortAtSkill*; EffortSpread applies only while
-#     Grit's Loading is 1); Wisdom, Foresight and Dexterity are read by later tactics.
+#   Abilities (1-99) and what reads them: Speed the natural reaction's draw (Playerbots.Natural.Reaction); Focus the
+#     notice miss chance (NoticeMissPercentAtSkill*); Knowledge the tactics' KnownFromSkill test (KnowledgeSpread's
+#     jitter stays on top); Discipline the tactics' use chance; Grit the effort (EffortAtSkill*; EffortSpread applies
+#     only while Grit's Loading is 1); Wisdom, Foresight and Dexterity are read by later tactics.
 #   Traits (0-100, 50 neutral): Aggression, Caution, Patience (the style traits: StyleSpread's uniform draw applies
 #     only while the trait's Spread is 0; a Spread above 0 replaces it with the normal draw above) and Teamwork
 #     (read by later tactics).
@@ -2447,48 +2398,26 @@ Playerbots.Skill.Attributes.Corr.Speed-Dexterity = 0.3
 Playerbots.Skill.Attributes.Corr.Focus-Discipline = 0.3
 Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 
-# Bot tactics (CF.335). A tactic acts for a bot where its base scope makes it every bot's rule (Cc and OwnCc in
-# arenas), or when the bot's tactic mask holds it and the bot's context is in the tactic's scope. The mask is set
-# per bot by the test constraint row tactics (.playerbots route constraint <bot> tactics=<name>+<name> on|off; the
-# PvP harness's tacticsA= / tacticsB= post it per side for a match); no key switches a tactic on. The keys
-# Playerbots.Tactics.Enable, Playerbots.Tactics.<Name>.Enable and Playerbots.Tactics.<Name>.Scope are retired.
-# GM commands: .playerbots tactics show <bot> | stats [reset] | selftest [<suite>] | cover scan | jump scan|test
+# Bot tactics (CF.335). A tactic acts for a bot where its base scope makes it every bot's rule (in arenas Cc,
+# OwnCc, Stand, KeepOff, Far28 and Hide), or when the bot's tactic mask holds it and the bot's context is in the
+# tactic's scope. The mask is set per bot by the test constraint row tactics (.playerbots route constraint <bot>
+# tactics=<name>+<name> on|off; the PvP harness's tacticsA= / tacticsB= post it per side for a match); no key
+# switches a tactic on. The keys Playerbots.Tactics.Enable, Playerbots.Tactics.<Name>.Enable and
+# Playerbots.Tactics.<Name>.Scope are retired.
+# GM commands: .playerbots tactics show <bot> | stats [reset] | selftest [<suite>]
 # Per tactic, the skill gate (KnownFromSkill, UseChanceAtSkill1/99) is config table rows, documented at
 # TacticSettings (src/Bot/Tactics/TacticIds.h); ".playerbots config Playerbots.Tactics.<Name>." prints them with
 # their defaults and bounds. The names and their scopes:
-#   Hold        Arena,Battleground,World   target hold
-#   Plan        Arena,Battleground         team plan (kill and crowd-control marks)
 #   Cc          Arena,Battleground,World   crowd control use and chains
 #   OwnCc       All                        own crowd control kept
-#   Trinket     Arena,Battleground,World   trinket and racials on crowd control that matters
 #   Dispel      All                        partner's crowd control dispelled first
 #   Interrupt   All                        interrupt choice and timing
-#   Defensive   All                        defensives on burst
-#   Protect     Arena,Battleground,World   partner protection
 #   Fake        Arena,Battleground,World   fake casts
-#   Los         Arena,Battleground,World   line of sight regained
-#   Pillar      Arena                      pillar play
-#   Kite        Arena,Battleground,World   kiting
-#   Drink       Arena,Battleground         drinking
 #   Natural     All                        natural reaction, facing, tracking, paths (PvE: in sight of a real player)
-#   Jump        Arena                      tactical jumps
 #   FocusTarget Arena,Battleground,World   kicks and crowd control on a focus target, the own target kept (G4e)
 
-# Target hold and team plan: the numbers of the Hold and Plan tactics (Playerbots.Tactics.Hold.*, .Focus.*) and of
-# the focus target (.FocusTarget.*) are config table rows, documented at FocusConfig
-# (src/Bot/Tactics/ArenaFocusConfig.h); ".playerbots config Playerbots.Tactics." prints them with their defaults and
-# bounds (a value out of bounds is capped with a warning). Only the moon mode is listed here: a hub test sets it.
-# The moon: MoonMode 1 marks one whenever the team has a class with a crowd-control option (G1b's rule); 0 never
-# marks one; 2 marks one only for a team that plays crowd control (the planner's Cc tactic enabled here) and keeps it
-# only while a CC lands on it or a teammate's cast bar shows one at it: MoonGraceMs after the mark or the last such
-# sight the planner clears it (the team's damage may go there again) and sets none for MoonRetryMs. In mode 2 the
-# target hold also lets a bot leave the skull for a moon that is not controlled. The mode is read at each match's
-# start (".reload config" takes a lab overlay's value).
-# Playerbots.Tactics.Focus.MoonMode = 1
-# (Range 0-2; a larger value is capped.)
-
-# Crowd control and its avoidance: the numbers of the Cc, OwnCc and Trinket tactics (all keys optional, the defaults
-# below; the Cc tactic reads them from G4b, OwnCc and Trinket in later steps). The defaults are proposals, not tuned
+# Crowd control and its avoidance: the numbers of the Cc and OwnCc tactics (all keys optional, the defaults
+# below; the Cc tactic reads them from G4b, OwnCc in later steps). The defaults are proposals, not tuned
 # yet. With the Cc tactic enabled and known at the bot's skill (arena, battleground, open-world PvP), the strategy
 # "tactic cc" casts the bot's longest-lasting usable CC (its highest known rank; a loss of control before a root, no
 # root on a rooted target or on the moon; a healer waits while a teammate is below CriticalHealth) on the team's CC
@@ -2513,16 +2442,9 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # Playerbots.Tactics.Cc.ChainEnable = 0
 # Playerbots.Tactics.Cc.OpponentMemoryEnable = 0
 #
-# Trinket and Dispel (G5a; the tactics in the bot's mask): a bot that knows the Trinket tactic
-# breaks a CC on it as above with its PvP trinket ("pvp trinket", an item with spell 42292; "use item fight" never
-# spends it as a boost) or a racial (every man for himself, will of the forsaken, escape artist), the trinket first;
-# below the tactic's known skill it does not tell a CC that matters and breaks any CC with WastedBreakPct. From
-# WastedBreakNeverFromSkill (Wisdom) a bot breaks only a CC that matters. CautiousLowHealthPct moves the low-health
-# line of a bot's own breaks by its Caution (Caution 100: LowHealthPct + CautiousLowHealthPct, Caution 0: minus it;
-# 0 = every bot at LowHealthPct). A cleanser (priest, paladin, shaman) that knows the Dispel tactic frees a party
-# member (itself first) from a loss of control or a root its class removes ("dispel cc on party") before its other
-# cleanses.
-# Playerbots.Tactics.Avoid.CautiousLowHealthPct = 0
+# Dispel (G5a; the tactic in the bot's mask): a cleanser (priest, paladin, shaman) that knows the Dispel tactic frees a
+# party member (itself first) from a loss of control or a root its class removes ("dispel cc on party") before its
+# other cleanses.
 #
 # OwnCc's own-break guards (G4c-b; 1 = on, 0 = G4b's behaviour): AoeGuardEnable mutes an area, cone or chain spell
 # whose reach (its radius + AoeGuardMarginYards) covers an enemy the bot keeps out; DotGuardEnable casts no CC that
@@ -2538,8 +2460,7 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # Playerbots.Tactics.Avoid.DotGuardExemptClasses = 0
 # Playerbots.Tactics.Avoid.PetCallOffEnable = 0
 # Playerbots.Tactics.Avoid.ExcludeFightEnemies = 0
-# (Ranges: CautiousLowHealthPct 0-100, the switches 0-1; larger values are capped. A class mask
-# keeps bits 0-10, other bits are dropped.)
+# (Ranges: the switches 0-1; larger values are capped. A class mask keeps bits 0-10, other bits are dropped.)
 #
 # Interrupt (G5b; the tactic in the bot's mask, scope All: PvE too). Off (not in the mask), every interrupt
 # trigger kicks the first interruptible cast it sees, and "X on enemy healer" the first helpful cast of an attacker
@@ -2550,12 +2471,11 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # reach and sight (HoldForHealer 1), and nothing else. The commit share gets a log-normal noise (SigmaPct, per cent of
 # sigma, lerped by skill), CancelSharePct times the caster's fake rate (cancels seen per cast, from CancelMinCasts
 # casts seen; the opponent memory, Playerbots.Natural.Reaction.Memory*) and, for heals and damage, PatienceSharePct
-# by the Patience trait (100: +, 0: -, 50: none); never above MaxSharePct. Where Playerbots.Natural.Cadence's faster
-# check runs, the kick lands at the later of the commit point and the reaction model's due time, both from the bar's
-# start (a bar older than 3 s counts from the first query); elsewhere the model counts from the first query, which is
-# the commit point, and the kick lands at the commit point plus the reaction time. "X on enemy healer" takes the
-# best cast of the fight's enemies other than the target (a heal on a low friend, a CC, a heal, damage), kept
-# HealerCacheMs ms.
+# by the Patience trait (100: +, 0: -, 50: none); never above MaxSharePct. In a match the kick lands at the later of
+# the commit point and the reaction model's due time, both from the bar's start (a bar older than 3 s counts from the
+# first query); elsewhere the model counts from the first query, which is the commit point, and the kick lands at the
+# commit point plus the reaction time. "X on enemy healer" takes the best cast of the fight's enemies other than the
+# target (a heal on a low friend, a CC, a heal, damage), kept HealerCacheMs ms.
 # The numbers of the Interrupt tactic are config table rows, documented at InterruptConfig
 # (src/Bot/Tactics/ArenaInterruptConfig.h); ".playerbots config Playerbots.Tactics.Interrupt" prints them with their
 # defaults and bounds (a value out of bounds is capped with a warning). Listed below are the keys a hub test sets.
@@ -2592,19 +2512,12 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # Playerbots.Tactics.Interrupt.HoldPolicy = 0
 # Playerbots.Tactics.Interrupt.HoldTrendHorizonMs = 10000
 #
-# SeeCancelLag (13e-decide): 1 = a cast bar that ends (finished, cancelled or cut) stays in the judging kicker's view
-# for its reaction delay (the reaction model's median plus ping, display and the deep check), so a kick it committed on
-# that bar goes on the ended bar while it cannot yet see the end (a fake's cancel baits it; the kick is spent); a kick
-# committed while the bar was in view goes out when the kicker's reaction passes, until the bar as seen would have run
-# out (at most 1.5 s after the commit). 0 (the default) reads the bar's end live, as before. (Range 0-1.)
-# Playerbots.Tactics.Interrupt.SeeCancelLag = 0
-#
 # With the Interrupt tactic in the bot's mask, the strategy "tactic interrupt" adds the class kicks the
 # specs' own strategies lack, all through the decision above: the mage's counterspell on the current target, a
 # priest's silence outside Shadow and a hunter's silencing shot outside Marksmanship, for every spec that knows the
 # spell (the death knight's and warrior's specs wire their own). Read when the bot's engine is built (login or
 # strategy reset), not on a config reload.
-# (Ranges: UsePctAtSkill1 0-100, HoldPolicy and SeeCancelLag 0-1, AttentionMsAtSkill1 and
+# (Ranges: UsePctAtSkill1 0-100, HoldPolicy 0-1, AttentionMsAtSkill1 and
 # HoldTrendHorizonMs 0-60000; larger values are capped.)
 #
 # Focus target (G4e; the tactic in the bot's mask, scope Arena,Battleground,World). On, a bot from
@@ -2614,22 +2527,9 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # Below the threshold the action is priced as a new target. Off (not in the mask): no focus target.
 # (MoonPctAtTeamwork1/99 and KickBonus are config table rows, documented at FocusConfig.)
 #
-# Defensives on burst and the partner protected (G5d; the Defensive tactic, scope All, and the Protect tactic,
-# scope Arena,Battleground,World, in the bot's mask); the numbers are config table rows, documented at
-# DefensiveConfig.
-# Playerbots.Tactics.Defensive.PotionEnable = 1
-# Playerbots.Tactics.Defensive.Opponent.Enable = 1
-#
 # Fake casts (G5e; the tactic in the bot's mask, scope Arena,Battleground,World); the numbers are config table
 # rows, documented at FakeConfig.
 
-# Line of sight and pillar play (G2e, G2f; the Los tactic, scope Arena,Battleground,World, and the Pillar tactic,
-# scope Arena, in the bot's mask); the numbers are config table rows, documented at LosConfig.
-
-# Kiting, drinking and jumps (G3a, G3b, G2g; the Drink tactic works (G3b), Kite and Jump read their numbers only so far).
-# The Kite (scope Arena,Battleground,World), Drink (scope Arena,Battleground) and Jump (scope Arena) tactics act
-# when the bot's mask holds them.
-# (Kite, Drink and Jump numbers are config table rows, documented at KiteConfig, DrinkConfig and JumpConfig.)
 
 #
 #
@@ -2988,6 +2888,7 @@ Playerbots.RandomBotAutoJoinBG = 0
 #   - Arathi Basin     (AB): 0=20-29, 1=30-39, 2=40-49, 3=50-59, 4=60-69, 5=70-79, 6=80             (Default: 6)
 #   - Alterac Valley   (AV): 0=51-60, 1=61-70, 2=71-79, 3=80                                        (Default: 3)
 #   - Eye of the Storm (EY): 0=61-69, 1=70-79, 2=80                                                 (Default: 2)
+#   - Strand           (SA): 0=71-79, 1=80                                                          (Default: 1)
 #   - Isle of Conquest (IC): 0=71-79, 1=80                                                          (Default: 1)
 # - Multiple BG brackets can be specified as a comma-separated list (e.g., "0,2,5"). Not applicable for Rated Arena.
 #   - Rated Arena:           0=10-14, 1=15-19, 2=20-24, ..., 13=75-79, 14=80-84                     (Default: 14)
@@ -3005,11 +2906,13 @@ Playerbots.RandomBotAutoJoinBG = 0
 # Playerbots.RandomBotAutoJoinABBrackets = 0,1,2,3,4,5,6
 # Playerbots.RandomBotAutoJoinAVBrackets = 0,1,2,3
 # Playerbots.RandomBotAutoJoinEYBrackets = 0,1,2
+# Playerbots.RandomBotAutoJoinSABrackets = 0,1
 # Playerbots.RandomBotAutoJoinICBrackets = 0,1
 Playerbots.RandomBotAutoJoinWSBrackets = 7
 Playerbots.RandomBotAutoJoinABBrackets = 6
 Playerbots.RandomBotAutoJoinAVBrackets = 3
 Playerbots.RandomBotAutoJoinEYBrackets = 2
+Playerbots.RandomBotAutoJoinSABrackets = 1
 Playerbots.RandomBotAutoJoinICBrackets = 1
 
 # Battlegrounds battles count (per bracket):
@@ -3017,6 +2920,7 @@ Playerbots.RandomBotAutoJoinBGWSCount = 1
 Playerbots.RandomBotAutoJoinBGABCount = 1
 Playerbots.RandomBotAutoJoinBGAVCount = 0
 Playerbots.RandomBotAutoJoinBGEYCount = 1
+Playerbots.RandomBotAutoJoinBGSACount = 0
 Playerbots.RandomBotAutoJoinBGICCount = 0
 
 # Arena battles count (rated arenas run in the level cap's arena bracket):
@@ -3038,9 +2942,9 @@ Playerbots.RandomBotAutoJoinRatedArenaQueueSlots = 1
 # Default: 0 (the slots and the count above apply)
 Playerbots.RandomBotAutoJoinRatedArenaUncapped = 0
 
-# Arena only, for lab and arena servers (forced off with Playerbots.Ladder.Role = 1). When 1, a random bot outside a
-# battleground or arena only waits for its next match: its non-combat strategies are reduced to the packet handlers,
-# chat commands and the battleground join ("default", "chat", "bg"), so no RPG, questing, grinding, looting, trading,
+# Arena only, for lab and arena servers (off with Playerbots.Ladder.Role = 1, on with Role = 2). When 1, a random
+# bot outside a battleground or arena only waits for its next match: its non-combat strategies are reduced to the
+# packet handlers, chat commands and the battleground join ("default", "chat", "bg"), so no RPG, questing, grinding, looting, trading,
 # vendoring, mail, auction, buffs, food, gear or talent changes; the random bot manager does no randomize, refresh or
 # level teleport for it (a bot below Playerbots.RandomBotMinLevel, i.e. a new character, still gets its first
 # randomize). Its combat and dead strategies are reduced to "default" and "chat" too (it does not fight, release
@@ -3063,6 +2967,7 @@ Playerbots.ArenaOnly.SpreadContinents = 1
 # You may need to first delete all arena teams, then reinitialize bots.
 # Warning: Reinitializing bots completely resets them (command in game: .playerbots rndbot init)
 # Bots only join one arena team to avoid queueing issues. Take that into account when increasing count.
+# In a living world only bots that like fighting join or found one, so a high count means as many as they give.
 # Default: 2v2: 10 (20 Bots), 3v3: 10 (30 bots), 5v5: 5 (25 bots)
 Playerbots.RandomBotArenaTeam2v2Count = 10
 Playerbots.RandomBotArenaTeam3v3Count = 10
@@ -3083,22 +2988,29 @@ Playerbots.ArenaTeam.Seed.Spread = 800
 Playerbots.ArenaTeam.Seed.NoiseSd = 100
 
 # Arena team formation (1 = on, 0 = off)
-# When 1, randombot arena teams are formed by partner score instead of at random, and their rosters change over time.
-# A score from skill closeness (the hidden skill; unknown skill counts as neutral) and class
-# synergy (a healer beside damage dealers, tank and healer, no class twice) decides which team a bot joins. A roster may
+# When 1, the world's bot arena teams (Playerbots.RandomBotArenaTeam*Count) are formed by partner score instead of at
+# random, and their rosters change over time. The score holds skill closeness (the hidden skill; unknown skill counts as
+# neutral), how strong the line-up is (or class synergy without strengths, see below), and a small bonus for a spec few
+# teams have. Every team of 5 and four of five teams of 3 take a healer, none more than two (a team of 2: one), and no
+# line-up is made by more than a tenth of the world's teams or of the ladder teams. An offline bot counts by its stored
+# spec. The ladder teams of
+# Playerbots.Ladder.Teams* choose their partners by the same rule, whatever this option says; when nobody has fitted for
+# three minutes, a ladder team takes anyone. A roster may
 # hold more members than the team size (up to MaxRoster); every queue takes a random set of the available members
-# (the captain is always in: only the captain queues). After a lost match the member with the longest current loss
-# streak (then the most losses since joining; skill plays no part) may leave; a leaving captain hands the team over
-# first. A bot never joins the team it left last again (remembered in memory until it leaves another team; a restart
+# (the captain is always in: only the captain queues). After a lost rated match the member with the longest current
+# loss streak (then the most losses since joining; skill plays no part) may leave; a leaving captain hands the team
+# over first, and a team whose last member leaves ends. A bot never joins the team it left last again (remembered in
+# memory until it leaves another team; a restart
 # forgets it). Teams short of members recruit online randombots without a team (same faction and arena bracket), the
 # teams below MinMembers first. Teams low on the bot ladder are forgiving (rare leaves, a wide skill tolerance,
-# weighted-random picks: more varied pairings), teams at the top strict (frequent leaves, a narrow tolerance, the
-# best-scoring recruit). The values in between follow the team's rating rank among the bot teams of its type. Every
+# more varied picks), teams at the top strict (frequent leaves, a narrow tolerance, nearly always the
+# best-scoring recruit). The values in between follow the team's rating rank among the world teams of its type. Every
 # membership change runs on the world thread every
-# UpdateSeconds; loss streaks are kept in memory only (a restart starts them at 0). The starting values below are not
+# UpdateSeconds; the loss streaks survive a restart (playerbots_bot_arena). The starting values below are not
 # tuned yet. GM command: .playerbots arena teams (works from the console) lists every bot team and its roster.
 #   UpdateSeconds (5..3600): the pass interval.
-#   MaxRoster2v2 (2..4), MaxRoster3v3 (3..6), MaxRoster5v5 (5..10): the most members a team holds.
+#   MaxRoster2v2 (2..4), MaxRoster3v3 (3..6), MaxRoster5v5 (5..10): the most members a team holds (3, 4 and 6: one
+#     spare).
 #   MinMembers (2..10, never below the team size): fewer members recruit; a team at this size loses no member.
 #   RandomPair (1/0): the queuing members are a random set of the roster, else the roster order (as before).
 #   RepickEachQueue (1/0): with RandomPair, a roster larger than the team size re-forms its group with a fresh random
@@ -3107,7 +3019,7 @@ Playerbots.ArenaTeam.Seed.NoiseSd = 100
 #   LeaveChanceBottom, LeaveChanceTop (0..100 percent): the chance per lost match at the bottom and the top.
 #   MinTeamStaySeconds (0..86400): no member leaves a team within this time after its last join or leave.
 #   ToleranceBottom, ToleranceTop (1..98 skill points): the largest skill gap to the team's mean a recruit may have.
-#   SynergyWeight (0.0..1.0): the share of class synergy in the score (the rest is skill closeness).
+#   SynergyWeight (0.0..1.0): the share of class synergy in the score without line-up strengths.
 #   RecruitsPerPass (0..100): the most recruits per pass, over all teams.
 #   RecruitAboveMinChance (0..100 percent): the chance per pass that a team between MinMembers and its max roster takes
 #     one more member (not within MinTeamStaySeconds of its last change). 0 = only teams below MinMembers recruit, so
@@ -3121,32 +3033,22 @@ Playerbots.ArenaTeam.LeaveChanceTop = 50
 Playerbots.ArenaTeam.MinTeamStaySeconds = 600
 Playerbots.ArenaTeam.RecruitAboveMinChance = 0
 
-# Comp learning (needs Formation.Enable): the partner score above also learns which comps win, from the hub's
-# comp-strength.json (tools/comp-strength.js: wins per comp and team-rating band from the ladder's match records). A
-# candidate's learned value for a team is the mean, over the playing groups it may form with the other members, of the
-# group comp's shrunk win rate in the team's rating band (or the nearest band with games) plus an exploration bonus
-# that is large for comps with few games (an upper confidence bound). The score becomes fit * (1 - weight) + learned *
-# weight, and the recruit is picked by a softmax over the scores. Weight, exploration and softmax temperature follow the
-# team's rating rank among the bot teams of its type: the bottom explores varied comps (low weight, high exploration,
-# a warm pick), the top leans on strong comps with some variance (high weight, a cold pick that is never certain). A
-# member's comp entry is "class/spec" as the match records name it, from the online bot, else the last one seen, else
-# the class alone (pooling every spec of it). A team without a learned term (no rating band with games, a roster too
-# small for a playing group) scores and picks as with the option off. The table is read when the option is first seen
-# on (startup or a config reload), again within 5 minutes after the file changes (the farm's daily refresh) and by the
-# console command below; a missing, broken or oversized (above 16 MB) file keeps learning off (or the previous table);
-# rows with numbers out of range are skipped and counted in the load line. 0 = the formation scores and picks exactly
-# as before. GM command (works from the console):
-# .playerbots arena comps [reload | selftest | teams]: the table, comp diversity per band, reload, the pure selftest,
-# every team's playing-group comps. Formation joins log the learned value and the groups' wins/games.
-#   Enable (1/0): learn comps.
-#   File: the table; empty = comp-strength.json in the configs folder (configs/, beside worldserver.conf); a relative
-#     path is relative to that folder.
-#   WeightBottom, WeightTop (0.0..1.0): the share of the learned value in the score at the bottom and the top.
-#   ExploreBottom, ExploreTop (0.0..2.0): the exploration factor (bonus = factor * sqrt(ln(band games + 1) / (comp
-#     games + 1))).
-#   TemperatureBottom, TemperatureTop (0.01..10.0): the softmax temperature of the recruit pick.
-#
-Playerbots.ArenaTeam.CompLearning.Enable = 0
+# Rated matches an hour that a living world's teams play among themselves (0-120), where no ladder answers players
+# (Playerbots.Ladder.Role = 0): a free team of bots at the level cap queues, and the matchmaker answers it with another
+# one, by the settings of Playerbots.Ladder.Matchmaker.*. Only members in no group play, and nobody is moved for it. A
+# team with too few members at the cap (it was raised) waits for them. Default: 0 (no such matches)
+Playerbots.ArenaTeam.WorldMatchesPerHour = 0
+
+# Line-up strengths: the partner score above also holds how strong the line-up is. The hub's tools/comp-fit.js learns it
+# from fast test matches and writes comp-strength.json: one number for each spec, and one for each two specs together.
+# A candidate counts by what it adds to the team: its own number and its numbers with the other members. The share of
+# this in the score, and how surely the best candidate is taken, grow with the team's place on the bot ladder. A bot
+# whose spec is not known counts as the mean of its class.
+# The file is comp-strength.json beside worldserver.conf. The server reads it at the start and again within 5 minutes
+# after it changes. Without the file, or when it was made for another level cap, class synergy alone speaks.
+# GM command (works from the console): .playerbots arena comps [reload | on | off | selftest | teams].
+# Default: 1 (on; a test sets 0)
+Playerbots.ArenaTeam.CompLearning.Enable = 1
 
 # Scouting: a real player's arena team invite to a randombot goes through a hidden rule instead of being accepted
 # always. The bot accepts only if it is not loyal to a winning team AND the inviting team's rating is near what the bot
@@ -3154,7 +3056,8 @@ Playerbots.ArenaTeam.CompLearning.Enable = 0
 # counts as the population mean 50, so the rule still applies). The acquaintance score
 # widens the allowed rating gap but never replaces the test: a big gap always refuses.
 # Otherwise the bot refuses in character (texts arena_team_recruit_*, translatable; never a number, never the skill).
-# Invites from other bots keep today's behaviour. 0 = every invite is accepted as before.
+# Invites from other bots keep today's behaviour. 0 = no such rule: a bot in no
+# arena team accepts every invite, one in a bot team refuses.
 # The starting values below are not tuned yet (E4).
 #   RatingAtSkill1, RatingAtSkill99 (0..10000): the team rating a bot of skill 1 / 99 considers its own level (linear).
 #   DeltaBase (0..10000): the rating gap every bot allows. DeltaPerAcquaintancePoint (0.0..1000.0): extra gap per
@@ -3666,7 +3569,7 @@ Playerbots.PremadeSpecName.11.5 = cat pvp
 Playerbots.PremadeSpecGlyph.11.5 = 40902,43331,45601,43674,43335,40901
 Playerbots.PremadeSpecLink.11.5.60 = -500232131322212350120333010001
 Playerbots.PremadeSpecLink.11.5.70 = -500232131322212350120333010001-205003
-Playerbots.PremadeSpecLink.11.5.80 = -523202032322010053103030310511-205503012
+Playerbots.PremadeSpecLink.11.5.80 = -513202132322010053103030310511-205503012
 Playerbots.PremadeSpecName.11.6 = resto pvp
 Playerbots.PremadeSpecGlyph.11.6 = 40913,43331,40906,43335,43674,45623
 Playerbots.PremadeSpecLink.11.6.60 = --230033312031502231353012201

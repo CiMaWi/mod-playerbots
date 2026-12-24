@@ -6,6 +6,8 @@
 
 #include "Hiding.h"
 
+#include "BotEvents.h"
+#include "PlayerbotAI.h"
 #include "Steering.h"
 
 namespace Survival
@@ -25,6 +27,9 @@ void Seek(PlayerbotAI* botAI, Hiding& hiding)
     Steering::Asked const asked = Steering::HiddenPlace(botAI, place, wish);
     hiding.found = asked == Steering::Asked::Found;
     hiding.asks = asked == Steering::Asked::Pending;
+    // The answer comes over several looks, and a question not asked on for a second is forgotten
+    if (hiding.asks)
+        botAI->LookAgainIn(BotEvents::ASKING_LOOK_MS);
     if (hiding.found)
         hiding.place = place;
 }

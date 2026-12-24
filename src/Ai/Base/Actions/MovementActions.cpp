@@ -13,11 +13,12 @@
 #include <string>
 #include <vector>
 
-#include "ArenaCoverConfig.h"
+#include "ArenaStart.h"
 #include "Battleground.h"
 #include "BattlegroundDS.h"
 #include "BotTactics.h"
 #include "BotTravel.h"
+#include "CheckMountStateAction.h"
 #include "Corpse.h"
 #include "Event.h"
 #include "EventLog.h"
@@ -38,6 +39,7 @@
 #include "NaturalTurn.h"
 #include "NewRpgInternal.h"
 #include "NewRpgStatusEnd.h"
+#include "NoWayRules.h"
 #include "ObjectDefines.h"
 #include "ObjectGuid.h"
 #include "PathGenerator.h"
@@ -48,6 +50,7 @@
 #include "Playerbots.h"
 #include "Position.h"
 #include "PositionValue.h"
+#include "PvpCover.h"
 #include "PvpTestCounters.h"
 #include "PvpValues.h"
 #include "Random.h"
@@ -57,7 +60,9 @@
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "Steering.h"
+#include "SteeringStore.h"
 #include "Timer.h"
+#include "TravelLegRules.h"
 #include "Tune.h"
 #include "Unit.h"
 #include "Vehicle.h"
@@ -80,6 +85,9 @@ void AskBoundedPath(PathGenerator& path, BotTravel& travel, ObjectGuid target, A
     if (told)
         toldTarget = target;
 }
+
+// The answers an approach walks
+constexpr int FIGHT_WAY = PATHFIND_NORMAL | PATHFIND_INCOMPLETE | PATHFIND_SHORTCUT;
 
 // SearchForBestPath's second and third searches (its probes above and below the point), by caller
 void CountSearchProbe(Acore::CornerPath::Caller caller)
@@ -139,7 +147,7 @@ void MovementAction::CreateWp(Player* wpOwner, float x, float y, float z, float 
 
 bool MovementAction::JumpTo(uint32 mapId, float x, float y, float z, MovementPriority priority)
 {
-    if (Steering::Refuses(botAI, WalkKind(), getName()))
+    if (Steering::RefusesOrder(botAI, WalkKind(), getName()))
         return false;
     UpdateMovementState();
     if (!IsMovingAllowed())
@@ -150,6 +158,7 @@ bool MovementAction::JumpTo(uint32 mapId, float x, float y, float z, MovementPri
 
     if (IsWaitingForLastMove(priority))
         return false;
+    Steering::NoteMade(botAI, WalkKind());
 
     float speed = bot->GetSpeed(MOVE_RUN);
     MotionMaster& mm = *bot->GetMotionMaster();
@@ -236,10 +245,9 @@ bool MovementAction::MoveToLOS(WorldObject* target, bool ranged)
     float dist = FLT_MAX;
     PositionInfo dest;
     // CF.323, CF.330: a point is judged by the sight from the bot's eye there to the target's, with the flags of the
-    // check that judges the arrival: a friend's by the cast's (M2 doodads ignored), an enemy's by Steering::Sees's
-    // (the full sight); IsWithinLOS(x, y, z) would add a second height to the point
+    // check that judges the arrival (Steering::ActsByCast); IsWithinLOS(x, y, z) would add a second height to the point
     Unit const* unit = target->ToUnit();
-    bool const castSight = unit && bot->IsFriendlyTo(unit);
+    bool const castSight = unit && Steering::ActsByCast(bot, unit);
 
     if (!path.GetPath().empty())
     {
@@ -331,7 +339,7 @@ void NaturalArenaSeen(Player* bot, PathBotState& state, uint32 nowMs)
 }
 
 // No hop before an arena starts, in Dalaran Sewers while the waterfall warns or is on, or in Ring of Valor's first
-// Tactics.Pillar.RvIdleMs (from the bot's first look at the started match: late rather than early)
+// RING_OF_VALOR_IDLE_MS (from the bot's first look at the started match: late rather than early)
 bool NaturalHopArenaOk(Player* bot, PathBotState& state, uint32 nowMs)
 {
     Battleground* bg = bot->InArena() ? bot->GetBattleground() : nullptr;
@@ -343,8 +351,8 @@ bool NaturalHopArenaOk(Player* bot, PathBotState& state, uint32 nowMs)
 
     NaturalArenaSeen(bot, state, nowMs);
 
-    if (bg->GetMapId() == PATH_MAP_RING_OF_VALOR)
-        return getMSTimeDiff(state.ArenaSinceMs, nowMs) >= sPlayerbotAIConfig.TacticPillar.RvIdleMs;
+    if (bg->GetMapId() == ARENA_MAP_RING_OF_VALOR)
+        return getMSTimeDiff(state.ArenaSinceMs, nowMs) >= RING_OF_VALOR_IDLE_MS;
 
     if (bg->GetMapId() == PATH_MAP_DALARAN_SEWERS)
         for (uint32 water : {BG_DS_OBJECT_WATER_1, BG_DS_OBJECT_WATER_2})
@@ -538,7 +546,7 @@ void FollowNaturalPath(PlayerbotAI* botAI, Player* bot, uint32 nowMs)
                     PathEdgeClear(end, PATH_STRAFE_EDGE_YARDS, PATH_EDGE_DIRECTIONS, 1, PATH_EDGE_DROP,
                                   [bot](float hx, float hy, float hz, float& out)
                                   { return NaturalGround(bot, hx, hy, hz, out); }) &&
-                    Steering::SeesFromPoint(bot, end.X, end.Y, end.Z, target, false);
+                    Steering::SeesFromPoint(bot, end.X, end.Y, end.Z, target, true);  // a ranged bot
     // A refused strafe is tried again after half an interval
     state.NextStrafeMs = PathNextDueMs(nowMs, ok ? state.Params.StrafeEveryMs : state.Params.StrafeEveryMs / 2,
                                        PathHash(guid, nowMs, 5));
@@ -593,7 +601,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
                             bool backwards)
 {
     lastSearch = SearchEnd{};
-    if (Steering::Refuses(botAI, WalkKind(), getName()))
+    if (Steering::RefusesOrder(botAI, WalkKind(), getName()))
     {
         refusal = Refusal::Refused;
         return false;
@@ -605,11 +613,13 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
     }
     if (IsDuplicateMove(x, y, z))
     {
+        NoteHeldPlace(x, y);
         refusal = Refusal::Duplicate;
         return false;
     }
     if (IsWaitingForLastMove(priority))
     {
+        NoteHeldPlace(x, y);
         refusal = Refusal::Waiting;
         return false;
     }
@@ -636,6 +646,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
         float distance = vehicleBase->GetExactDist(x, y, z);  // use vehicle distance, not bot
         if (distance > 0.01f)
         {
+            Steering::NoteMade(botAI, WalkKind());
             DoMovePoint(vehicleBase, x, y, z, generatePath, backwards);
             float speed = backwards ? vehicleBase->GetSpeed(MOVE_RUN_BACK) : vehicleBase->GetSpeed(MOVE_RUN);
             float delay = IN_MILLISECONDS * (distance / speed);
@@ -659,6 +670,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
 
             // bot->CastStop();
 
+            Steering::NoteMade(botAI, WalkKind());
             DoMovePoint(bot, x, y, z, generatePath, backwards, ownWay);
             float delay = IN_MILLISECONDS * MoveDelay(distance, backwards);
             if (lessDelay)
@@ -705,6 +717,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
 
             // bot->CastStop();
 
+            Steering::NoteMade(botAI, WalkKind());
             // G2c: the natural path (a walked leg, a hop or the wandering path) where NaturalPathHere says so
             if (!backwards && sPlayerbotAIConfig.NaturalPath.Enable &&
                 NaturalPathMove(botAI, bot, context, *way, mapId, x, y, modifiedZ, distance, priority, lessDelay))
@@ -755,6 +768,14 @@ bool MovementAction::MoveCounted(uint32 mapId, float x, float y, float z, MeshMo
     bool const moved =
         MoveCounted(mapId, x, y, z, kind, path.GetPathType(), MeshMove::LastStep(path.GetPath()), priority);
     ownWay = nullptr;
+    return moved;
+}
+
+bool MovementAction::FlyTo(uint32 mapId, float x, float y, float z)
+{
+    airLine = true;
+    bool const moved = MoveTo(mapId, x, y, z, false, false, false, true, MovementPriority::MOVEMENT_NORMAL, true);
+    airLine = false;
     return moved;
 }
 
@@ -899,8 +920,7 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
     PathGenerator path(bot);
     AskBoundedPath(path, botAI->GetTravel(), target->GetGUID(), Acore::CornerPath::Caller::FightApproach, tx, ty, tz);
     PathType type = path.GetPathType();
-    int typeOk = PATHFIND_NORMAL | PATHFIND_INCOMPLETE | PATHFIND_SHORTCUT;
-    if (!(type & typeOk))
+    if (!(type & FIGHT_WAY))
     {
         refusal = Refusal::Mesh;
         refusalDetail = type;
@@ -982,6 +1002,15 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
     return moved;
 }
 
+bool MovementAction::FindsFightWay(Unit* target)
+{
+    PathGenerator path(bot);
+    AskBoundedPath(path, botAI->GetTravel(), target->GetGUID(), Acore::CornerPath::Caller::FightApproach,
+                   target->GetPositionX(), target->GetPositionY(), target->GetPositionZ());
+    PathType const type = path.GetPathType();
+    return NoWay::HasWay((type & FIGHT_WAY) != 0, (type & PATHFIND_FARFROMPOLY_START) != 0);
+}
+
 float MovementAction::GetFollowAngle()
 {
     Player* master = GetMaster();
@@ -1025,6 +1054,13 @@ bool MovementAction::IsMovingAllowed(WorldObject* target)
     //     return false;
 
     return IsMovingAllowed();
+}
+
+void MovementAction::NoteHeldPlace(float x, float y)
+{
+    LastMovement const& lastMove = AI_VALUE(LastMovement&, "last movement");
+    if (lastMove.lastMoveShort.GetExactDist2d(x, y) <= CONTACT_DISTANCE && bot->GetExactDist2d(x, y) > CONTACT_DISTANCE)
+        Steering::NoteMade(botAI, WalkKind());
 }
 
 bool MovementAction::IsDuplicateMove(float x, float y, float z)
@@ -1086,6 +1122,10 @@ void MovementAction::UpdateMovementState()
         const bool isSwimming = bot->HasUnitMovementFlag(MOVEMENTFLAG_SWIMMING);
         const bool isWaterWalking = bot->HasUnitMovementFlag(MOVEMENTFLAG_WATERWALKING);
         const bool hasGravityDisabled = bot->HasUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY);
+        // A follower flies when its leader does; a fly aura without a mount (an encounter's) lifts the bot where it is
+        const bool ownFlyer = !master && bot->HasIncreaseMountedFlightSpeedAura();
+        const TravelLegs::FlyFlag ownFlag =
+            TravelLegs::FlyFlagOf(isFlying, airLine, !bot->movespline->Finalized(), bot->GetPositionZ(), gZ);
         bool movementFlagsUpdated = false;
 
         // handle water (fragile logic do not alter without testing every detail, animation and transition)
@@ -1120,7 +1160,7 @@ void MovementAction::UpdateMovementState()
         }
 
         // handle flying
-        if (wantsFly && !isFlying && isMasterFlying)
+        if (wantsFly && !isFlying && (ownFlyer ? ownFlag == TravelLegs::FlyFlag::Set : isMasterFlying))
         {
             bot->AddUnitMovementFlag(MOVEMENTFLAG_CAN_FLY);
             bot->AddUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY);
@@ -1137,6 +1177,13 @@ void MovementAction::UpdateMovementState()
         else if (!isMasterFlying && isFlying && onGroundZ)
         {
             bot->RemoveUnitMovementFlag(MOVEMENTFLAG_CAN_FLY);
+            bot->RemoveUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY);
+            bot->RemoveUnitMovementFlag(MOVEMENTFLAG_FLYING);
+            movementFlagsUpdated = true;
+        }
+        else if (ownFlyer && ownFlag == TravelLegs::FlyFlag::Clear)
+        {
+            // CAN_FLY stays: the mount can lift off again
             bot->RemoveUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY);
             bot->RemoveUnitMovementFlag(MOVEMENTFLAG_FLYING);
             movementFlagsUpdated = true;
@@ -1341,7 +1388,7 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
 
 bool MovementAction::ChaseTo(WorldObject* obj, float distance)
 {
-    if (Steering::Refuses(botAI, WalkKind(), getName()))
+    if (Steering::RefusesOrder(botAI, WalkKind(), getName()))
         return false;
     if (!IsMovingAllowed())
     {
@@ -1354,11 +1401,13 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance)
         if (!seat || !seat->CanControl())
             return false;
 
+        Steering::NoteMade(botAI, WalkKind());
         // vehicle->GetMotionMaster()->Clear();
         vehicle->GetBase()->GetMotionMaster()->MoveChase((Unit*)obj, 30.0f);
         return true;
     }
 
+    Steering::NoteMade(botAI, WalkKind());
     UpdateMovementState();
 
     if (!bot->IsStandState())
@@ -1488,7 +1537,6 @@ bool MovementAction::MoveFromGroup(float distance)
 {
     if (Group* group = bot->GetGroup())
     {
-        uint32 mapId = bot->GetMapId();
         float closestDist = FLT_MAX;
         float x = 0.0f;
         float y = 0.0f;
@@ -1497,7 +1545,7 @@ bool MovementAction::MoveFromGroup(float distance)
         for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
         {
             Player* player = gref->GetSource();
-            if (!player || player == bot || !player->IsAlive() || player->GetMapId() != mapId)
+            if (!player || player == bot || !ReachRule::InReach(bot, player) || !player->IsAlive())
                 continue;
             float dist = bot->GetDistance2d(player);
             if (closestDist > dist)
@@ -1744,6 +1792,8 @@ void MovementAction::DoMovePoint(Unit* unit, float x, float y, float z, bool gen
     }
     else if (generatePath && unit == bot)
         OrderGroundPoint(*mm, *bot, x, y, z, FORCED_MOVEMENT_NONE, way);
+    else if (airLine && unit == bot)
+        CheckMountStateAction::OrderAirLine(bot, x, y, z);
     else
     {
         mm->MovePoint(
@@ -1755,6 +1805,12 @@ void MovementAction::DoMovePoint(Unit* unit, float x, float y, float z, bool gen
             /*generatePath*/ generatePath,  // true => terrain path (2d mmap); false => straight spline (3d vmap)
             /*forceDestination*/ false);
     }
+}
+
+bool MovementAction::FightLayerOrders() const
+{
+    return botAI->steering && botAI->steering->fightArmed && !bot->GetVehicle() && !bot->GetTransport() &&
+           !bot->IsInFlight() && !bot->IsInWater();
 }
 
 bool MovementAction::GrantFightRow(Steering::FightRow row, std::uint64_t anchorId)
@@ -1789,7 +1845,7 @@ bool FleeAction::Execute(Event /*event*/)
         !MoveAway(enemy, sPlayerbotAIConfig.FleeDistance, true))
         return false;
 
-    // G3a: fleeRuns (both arms of a counted match; the Kite tactic zeroes flee for a bot that knows it, DT.3)
+    // G3a: fleeRuns (both arms of a counted match)
     botAI->CountTactic(TacticCounter::FleeRuns);
     return true;
 }
@@ -2395,6 +2451,10 @@ bool MoveToLootAction::Execute(Event /*event*/)
     if (MoveToLootRules::Beyond(distance, sPlayerbotAIConfig.LootDistance, availableLoot->Reach(loot.guid)))
         return drop("beyond_reach");
 
+    // World PvP WP67b: a player the bot keeps away from came to it meanwhile
+    if (WorldPvp::LetsGoCovered(botAI, target))
+        return drop("covered");
+
     // A target the bot is not getting closer to (blocked path, pulled elsewhere)
     if (MoveToLootRules::GiveUp(lootWatch, loot.guid.GetRawValue(), distance, getMSTime(),
                                 sPlayerbotAIConfig.ContactDistance, loot.chest))
@@ -2458,7 +2518,7 @@ bool SetFacingTargetAction::Execute(Event /*event*/)
     if (bot->HasUnitState(UNIT_STATE_IN_FLIGHT))
         return true;
 
-    botAI->FaceTarget(target, TurnSnapSite::SetFacing);  // G2a: the natural turn where it applies, else the snap
+    botAI->Face(TurnGoal::At(target), TurnSnapSite::SetFacing);
     botAI->SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
     return true;
 }
@@ -2472,6 +2532,11 @@ bool SetFacingTargetAction::Execute(Event /*event*/)
 bool SetFacingTargetAction::isUseful()
 {
     if (AI_VALUE2(bool, "facing", "current target") || NaturalDirectionTurnHolds(botAI) || Steering::FightMoves(botAI))
+        return false;
+
+    // The door turns nobody towards an enemy player the bot cannot see (VP24): the action would take every check for
+    // nothing and keep the lower rows out
+    if (IsHiddenEnemyPlayer(bot, AI_VALUE(Unit*, "current target")))
         return false;
 
     return !bot->isMoving() || !NaturalFacingHere(botAI, getMSTime());

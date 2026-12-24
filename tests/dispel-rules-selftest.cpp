@@ -9,6 +9,7 @@
 // row's lead and what a dispel removes. Exit code 1 on a failed check.
 #include <array>
 #include <cstdint>
+#include <initializer_list>
 #include <iostream>
 #include <string>
 
@@ -390,10 +391,53 @@ void PlayerChecks()
     }
     Check(on(buff(AURA_PERIODIC_ENERGIZE, 225), Enemy()) == Tier::Hinder, "an enemy's Innervate");
 }
+
+void OddsChecks()
+{
+    auto const of = [](std::uint32_t all, std::initializer_list<Tier> wanted, bool byPlayer = true)
+    {
+        Odds odds;
+        odds.all = all;
+        for (Tier const tier : wanted)
+            odds.Want(tier, byPlayer);
+        return odds;
+    };
+    auto const pays = [](Odds const& odds, Tier worst, std::uint32_t takes)
+    { return Pays(worst, odds.ofPlayers, odds.Value(takes)); };
+
+    Check(pays(of(1, {Tier::Hinder}), Tier::Hinder, 1), "one slow alone pays");
+    Check(!pays(of(2, {Tier::Hinder}), Tier::Hinder, 1), "a slow beside something else does not pay for one effect");
+    Check(pays(of(2, {Tier::Hinder}), Tier::Hinder, 2), "it does for a dispel that takes two");
+    Check(pays(of(2, {Tier::Heavy}), Tier::Heavy, 1), "a heavy effect among two pays");
+    Check(!pays(of(5, {Tier::Heavy}), Tier::Heavy, 1), "a heavy effect among five does not");
+    Check(pays(of(5, {Tier::Heavy, Tier::Heavy, Tier::Hinder}), Tier::Heavy, 1), "three that matter among five do");
+    Check(pays(of(30, {Tier::Control}), Tier::Control, 1), "a lost control is always worth the try");
+    Check(pays(of(30, {Tier::Hinder}, false), Tier::Hinder, 1), "a creature's effect keeps the tier alone");
+    Check(pays(of(3, {}), Tier::None, 1), "nothing wanted: the tier says so already");
+    Check(Pays(Tier::Hinder, true, of(2, {Tier::Hinder}).Value(1) + of(2, {Tier::Hinder}).Value(1)),
+          "half a chance at two types together pays");
+
+    Tier const kinds[] = {Tier::Control, Tier::Heavy, Tier::Hinder, Tier::Rest};
+    for (std::uint32_t all = 1; all <= 8; ++all)
+        for (std::uint32_t takes = 1; takes <= 3; ++takes)
+            for (Tier const tier : kinds)
+            {
+                Odds const one = of(all, {tier});
+                Odds more = one;
+                ++more.all;
+                Check(more.Value(takes) <= one.Value(takes), "one more effect of no worth never raises the value");
+                more.Want(Tier::Heavy, true);
+                Check(more.Value(takes) >= of(all + 1, {tier}).Value(takes), "a wanted one never lowers it");
+                Check(one.Value(takes + 1) >= one.Value(takes), "a dispel that takes more is never worth less");
+                if (takes >= all)
+                    Check(one.Value(takes) == WorthOf(tier), "one that takes all is worth all of it");
+            }
+}
 }  // namespace
 
 int main()
 {
+    OddsChecks();
     TierChecks();
     CandidateChecks();
     ManaChecks();

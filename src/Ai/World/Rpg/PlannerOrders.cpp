@@ -19,6 +19,7 @@
 #include "CompanyWishes.h"
 #include "DungeonVisits.h"
 #include "DungeonWishRules.h"
+#include "FailedAttemptRules.h"
 #include "FriendMgr.h"
 #include "GatherRules.h"
 #include "GoalInterface.h"
@@ -73,14 +74,15 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
     {
         GoalApply::NoteStatusEnd(*state.goals, outcome, toIdle, note);
         // The interlude that holds the slot ended: a failure stamps its kind's retry time (3.19 (6)); an errand that
-        // finished reads whether its repair is still due (the gear once, only at that end)
+        // finished reads whether its repair, or the favour it went for, is still due (once, only at that end)
         Goals::GoalKind const kind = state.goals->slot.Query().kind;
         // NQL4a: a trip's end changed what the plans before it priced; the held plan and a job still out are not used
         if (toIdle && GoalApply::EndChangesPlans(kind))
             ++state.stateVersion;
-        bool const repairDue = kind == Goals::GoalKind::Errand && outcome == StatusEnd::Outcome::Finished &&
-                               WorldTravel::RepairLevelOf(botAI->GetBot()) >= WorldTravel::NeedLevel::Pressing;
-        GoalApply::NoteInterludeEnd(*state.goals, kind, outcome, getMSTime(), repairDue, botAI->GetBot()->GetLevel(),
+        bool const stillDue = kind == Goals::GoalKind::Errand && outcome == StatusEnd::Outcome::Finished &&
+                              (WorldTravel::RepairLevelOf(botAI->GetBot()) >= WorldTravel::NeedLevel::Pressing ||
+                               FavourStays(botAI, state.goals->slot.Query().reason));
+        GoalApply::NoteInterludeEnd(*state.goals, kind, outcome, getMSTime(), stillDue, botAI->GetBot()->GetLevel(),
                                     note);
         LogStrengthEnd(botAI, *state.goals);       // strength SG7: a buy trip's end row
         GoalApply::NoteStrengthEnd(*state.goals);  // strength SG6: a strength goal's end, however it ends
@@ -493,6 +495,34 @@ bool RememberNode(PlayerbotAI* botAI, std::uint32_t node, std::string_view cause
 bool Owns(PlayerbotAI* botAI)
 {
     return GoalApply::Owns(botAI->KeepsPossessions(), TestConstraints::GateOf(botAI->testConstraints).planner);
+}
+
+PlanPlaces PlacesWithin(PlayerbotAI* botAI, std::vector<WorldTravel::SightPoint> const& areas)
+{
+    PlanPlaces found;
+    GoalApply::BotGoals const* const goals = botAI->planner.goals.get();
+    if (!Owns(botAI) || !goals || !goals->plan || !goals->plan->ranked.ok)
+        return found;
+    auto const count = [&](uint32 mapId, float x, float y, float z)
+    {
+        if (!mapId && x == 0.0f && y == 0.0f)
+            return;
+        ++found.places;
+        found.within += FailedAttempts::InAnyArea(areas, {mapId, x, y, z}) ? 1 : 0;
+    };
+    std::vector<QuestOrder> const& orders = goals->plan->route.orders;
+    for (std::size_t i = goals->route.next; i < orders.size(); ++i)
+        count(orders[i].mapId, orders[i].x, orders[i].y, orders[i].z);
+    for (Goals::Option const& option : goals->plan->ranked.options)
+        if (option.kind != Goals::GoalKind::SickWait)
+            count(option.place.map, option.place.x, option.place.y, option.place.z);
+    return found;
+}
+
+bool HasElsewhere(PlayerbotAI* botAI, WorldTravel::SightPoint const& place)
+{
+    PlanPlaces const found = PlacesWithin(botAI, {place});
+    return found.places > found.within;
 }
 
 void QuestTurnedReady(PlayerbotAI* botAI)

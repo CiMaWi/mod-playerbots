@@ -26,7 +26,6 @@
 #include "Define.h"
 #include "EarnFeed.h"
 #include "EventLog.h"
-#include "GatherPassBy.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
 #include "GuildMgr.h"
@@ -47,7 +46,7 @@
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
 #include "ReachCounter.h"
-#include "PvpGearMgr.h"
+#include "PvpTestShop.h"
 #include "PvpTestUtil.h"
 #include "RandomPlayerbotMgr.h"
 #include "SharedDefines.h"
@@ -365,7 +364,8 @@ void PlayerbotHolder::UpdateSessions()
 namespace
 {
 // The cause of what a queued packet's handler moves, for the money and item rows (the drain runs inside no action's
-// scope): the auction handlers' and an auction house mail's are the auction's (auction WA3b), other mail's the mail's
+// scope): the auction handlers' and an auction house mail's are the auction's (auction WA3b), other mail's and a sent
+// mail's the mail's; a guild tab's gold is taken out of the guild bank and paid for the tab (guilds WGU2c)
 char const* QueuedPacketSource(WorldSession* session, WorldPacket const& packet)
 {
     switch (packet.GetOpcode())
@@ -374,6 +374,8 @@ char const* QueuedPacketSource(WorldSession* session, WorldPacket const& packet)
         case CMSG_AUCTION_PLACE_BID:
         case CMSG_AUCTION_REMOVE_ITEM:
             return "auction";
+        case CMSG_SEND_MAIL:
+            return "mail";
         case CMSG_MAIL_TAKE_MONEY:
         case CMSG_MAIL_TAKE_ITEM:
         {
@@ -384,6 +386,11 @@ char const* QueuedPacketSource(WorldSession* session, WorldPacket const& packet)
                                    : nullptr;
             return mail && mail->messageType == MAIL_AUCTION ? "auction" : "mail";
         }
+        case CMSG_GUILD_BANK_DEPOSIT_MONEY:
+        case CMSG_GUILD_BANK_WITHDRAW_MONEY:
+            return "guild_bank";
+        case CMSG_GUILD_BANK_BUY_TAB:
+            return "guild_tab";
         default:
             return nullptr;
     }
@@ -577,7 +584,6 @@ void PlayerbotHolder::DisablePlayerBot(ObjectGuid guid)
         LOG_DEBUG("playerbots", "Bot {} logged out", bot->GetName().c_str());
 
         BankMail::EndVisits(botAI, BankMail::VisitEnd::Logout);  // with its row, before the AI goes
-        GatherPassBy::FreeWayPet(botAI);                         // economy EC9b: the held pet's own react state
         LabCopyMgr::Instance().OnLogout(bot);
         bot->SaveToDB(false, false);
 
@@ -707,7 +713,7 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
     // G6b: the fixed attributes read the first roll (0 = the skill while growth is off)
     botAI->SetPvpSkill(skill, BotProfileMgr::instance().FirstRoll(low));
     // Loadouts WLO7: on a test server a ladder bot's PvP set is granted into the store (after LoadoutStore::LoadFor)
-    PvpGearMgr::Instance().OnBotLogin(bot);
+    PvpTestShop::Instance().OnBotLogin(bot);
     // LC18e: the login's zone is a visit (the login's own zone entry ran before the bot had its AI)
     BotRecordMgr::Instance().OnZoneEnter(bot, bot->GetZoneId(), bot->GetAreaId());
 

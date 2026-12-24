@@ -9,10 +9,12 @@
 
 #include <cstdint>
 
+#include "Define.h"
 #include "ObjectGuid.h"
 
 class Creature;
 class LootObject;
+class Player;
 class PlayerbotAI;
 
 namespace Gather
@@ -78,16 +80,6 @@ void NoteWayRefusal(PlayerbotAI* botAI);
 // "new rpg attack quest target" on the pick; WayTarget names it to the attack while the call runs (else empty)
 bool AttackWayTarget(PlayerbotAI* botAI);
 ObjectGuid WayTarget(PlayerbotAI* botAI);
-
-// BotEvents' OnDamage: the bot itself damaged the unit; at the pick its pet is free again. O(1)
-void NoteWayHit(PlayerbotAI* botAI, ObjectGuid victim);
-
-// Every update of the bot, in combat too: the pet is held passive while Gather::HoldsPet says so, and gets its own
-// react state back when it no longer does. Two pointer reads without a pick
-void KeepWayPet(PlayerbotAI* botAI);
-
-// The pet's own react state back at once, before a save that ends the bot's AI (a logout)
-void FreeWayPet(PlayerbotAI* botAI);
 }  // namespace GatherPassBy
 
 // LootAction.cpp: what the bot's full bags may push out for a take (DestroyForLoot's rule without its destroy, EC5)

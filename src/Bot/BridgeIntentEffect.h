@@ -53,6 +53,8 @@ namespace PlayerbotBridge
 // (lead_way, groups-3 GC13) the person of a dungeon party goes first itself or lets the party's tank bot
 // (GroupPurposeMgr::HearPerson): NoDungeon outside such a party, NoTank when no bot of it tanks. In such a party
 // WishHold and WishGo are the person's words on the run: the pause, the start and the going on.
+// SideOrder (side_order, battlegrounds VB20a) the person asks the bots of its side in a battleground to guard, take or
+// help a place, to come with it, or to go on as they like (SidePlan::Ask). The only act there, and there alone.
 enum class Intent : uint8_t
 {
     Follow,
@@ -85,6 +87,7 @@ enum class Intent : uint8_t
     WishGo,
     TakeSeat,
     GroupAim,
+    SideOrder,
     LeadWay
 };
 
@@ -142,7 +145,10 @@ enum class Refusal : uint8_t
     // LC29a: the partner is a bot and the act is no speech (PartnerRefusal). The catalogue lists it for every
     // such act; no row names it.
     OnlyTalk,
-    // GroupAim with a dungeon (groups-3 GC10), after the others so that the world log's ids stay. No bot of the
+    // AcceptQuest (WPC45a), after the others so that the world log's ids stay: the quest teaches a specialisation the
+    // bot's skill path did not choose.
+    QuestCraftChoice,
+    // GroupAim with a dungeon (groups-3 GC10), after the others for the same reason. No bot of the
     // company goes; the asked one's own reason (DungeonCompanyRules::Answer):
     DungeonLevel,  // its level is outside the dungeon's band.
     NoWay,         // it has no way there on foot.

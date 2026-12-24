@@ -12,6 +12,7 @@
 
 #include "AiObjectContext.h"
 #include "Awareness.h"
+#include "AwarenessStore.h"
 #include "BotEvents.h"
 #include "BotTactics.h"
 #include "CombatTallyState.h"
@@ -31,7 +32,9 @@
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "TacticHooks.h"
 #include "Timer.h"
+#include "Tune.h"
 #include "World.h"
 
 namespace
@@ -72,7 +75,11 @@ void PlayerbotAI::TakeEvents(bool isCasting)
         inCombat = !inCombat;
         // "attackers" is cached for 1 s; refresh it so the assist actions see the new attacker this tick
         if (inCombat)
+        {
             aiObjectContext->GetValue<GuidVector>("attackers")->Reset();
+            Pace::BeginFight(botSkill->GetPace(), getMSTime());
+        }
+
         seen |= inCombat ? BotEvents::CombatBegin : BotEvents::CombatEnd;
     }
 
@@ -81,7 +88,7 @@ void PlayerbotAI::TakeEvents(bool isCasting)
         seen |= BotEvents::MoveEnd;
     wasMoving = moving;
 
-    bool const casting = bot->IsNonMeleeSpellCast(false);
+    bool const casting = bot->IsNonMeleeSpellCast(false, false, true);
     if (wasCasting && !casting)
         seen |= BotEvents::CastEnd;
     wasCasting = casting;
@@ -91,6 +98,18 @@ void PlayerbotAI::TakeEvents(bool isCasting)
     if (lastVictim && victimGuid != lastVictim)
         seen |= BotEvents::VictimGone;
     lastVictim = victimGuid;
+
+    if (victim && inCombat)
+    {
+        BotEvents::VictimPlace& was = victimPlace;
+        BotEvents::VictimPlace is{bot->IsWithinMeleeRange(victim), true, bot->GetDistance(victim)};
+        is.front = !is.melee || bot->HasInArc(CAST_ANGLE_IN_FRONT, victim);
+        if (BotEvents::PlaceChanged(was, is))
+            seen |= BotEvents::Reach;
+        else
+            is.yards = was.yards;
+        was = is;
+    }
 
     // The hold after a kill (HoldAfterKill) ends by its own time, at a new fight or the bot's death, or once an enemy
     // is on the bot, which ends its wait too; while it goes on the kill's own combat end does not cut it short
@@ -107,14 +126,8 @@ void PlayerbotAI::TakeEvents(bool isCasting)
         }
     }
 
-    // A friend's new aura: in a match the check comes and asks for one several times a second by itself
     if (seen & BotEvents::AllyAura)
-    {
-        if (tactics->cadenceCombat)
-            seen &= ~BotEvents::AllyAura;
-        else
-            botSkill->Reactions().NoteFriendAura();
-    }
+        botSkill->Reactions().NoteFriendAura();
 
     if (!seen)
         return;
@@ -167,8 +180,8 @@ uint32 PlayerbotAI::EventReactMs()
 {
     // Not the bot's reaction, only its look at what happened: the shortest a human's answer takes. Whoever then wants
     // to answer it opens its event, dated from when it happened (Reaction.h), and the answer waits for its due time.
-    // In a match the check is as short as it gets, and a real player's bot looks at once
-    if (tactics->cadenceCombat || HasGameClientMaster())
+    // A real player's bot looks at once
+    if (HasGameClientMaster())
         return 0;
 
     ReactionParams const& params = sPlayerbotAIConfig.NaturalReaction;
@@ -186,12 +199,63 @@ bool PlayerbotAI::GcdRunning(uint32* leftMs)
     return true;
 }
 
+bool PlayerbotAI::PaceRuns() const
+{
+    return currentState == BOT_STATE_COMBAT && bot->IsAlive() && !botSkill->Full() &&
+           Tune::Value(this, Tune::Key::Pace, true);
+}
+
+uint32 PlayerbotAI::BusyMs()
+{
+    // A cast off the global cooldown that came after hides the one that began it
+    LastSpellCast const& last = aiObjectContext->GetValue<LastSpellCast&>("last spell cast")->Get();
+    if (SpellInfo const* const info = last.id ? sSpellMgr->GetSpellInfo(last.id) : nullptr;
+        info && info->StartRecoveryCategory)
+        gcdSpell = last.id;
+
+    uint32 left = 0;
+    SpellHistory const* const history = bot->GetSpellHistory();
+    if (SpellInfo const* const info = gcdSpell ? sSpellMgr->GetSpellInfo(gcdSpell) : nullptr;
+        info && history->HasGlobalCooldown(info))
+        left = history->GetRemainingGlobalCooldown(info);
+
+    Spell* own = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+    if (!own || own->getState() != SPELL_STATE_PREPARING)
+    {
+        own = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+        if (own && own->getState() != SPELL_STATE_CASTING)
+            own = nullptr;
+    }
+
+    return own ? std::max(left, static_cast<uint32>(std::max(0, own->GetCastTimeRemaining()))) : left;
+}
+
+bool PlayerbotAI::SleepsOutGap(uint32 nowMs)
+{
+    if (!PaceRuns() || !bot->IsInCombat())
+        return false;
+
+    Pace::State& pace = botSkill->GetPace();
+    uint32 const busyMs = BusyMs();
+    Pace::NoteBusy(pace, busyMs, nowMs);
+    if (busyMs != 0 || Pace::IsFree(pace, nowMs))
+        return false;
+
+    nextAICheckDelay = std::max(nextAICheckDelay, Pace::FreeAt(pace) - nowMs);
+    lastCheckDelay = nextAICheckDelay;
+    sleepCause = BotEvents::Cause::Timer;
+    // The check that follows is still the one these events brought
+    wokenBy |= lastWokenBy;
+    return true;
+}
+
 // The first thing the bot waits for and can foresee: its cast's end, and in combat the end of its global cooldown,
 // the next cooldown to end, the energy a trigger found missing, a short wait an action asked for (a turn before a
 // cast). UINT32_MAX for none
 uint32 PlayerbotAI::NextTimerMs()
 {
     uint32 next = std::numeric_limits<uint32>::max();
+    uint32 const askedMs = std::exchange(lookAgainMs, next);
     if (!bot->IsAlive())
         return next;
 
@@ -212,17 +276,27 @@ uint32 PlayerbotAI::NextTimerMs()
         return std::min(left, std::max<uint32>(lookMs, sPlayerbotAIConfig.ReactDelay));
     }
 
+    next = askedMs;
     if (!bot->IsInCombat())
         return next;
 
-    if (uint32 left = 0; GcdRunning(&left))
+    // With the pace the wait goes on past the global cooldown, to the end of the mash gap (WakeForDue)
+    if (uint32 left = 0; !PaceRuns() && GcdRunning(&left))
         next = std::min(next, left);
 
-    // The cooldowns' ends are on the game time's system clock
+    // The cooldowns' ends, the pet's too (its dispel and kick are the bot's answers), are on the game time's system
+    // clock
     SystemTimePoint const now = GameTime::GetSystemTime();
-    for (auto const& [spellId, cooldown] : bot->GetSpellHistory()->GetSpellCooldowns())
-        if (cooldown.CooldownEnd > now)
-            next = std::min<uint64>(next, duration_cast<Milliseconds>(cooldown.CooldownEnd - now).count());
+    for (Unit const* const unit : {static_cast<Unit const*>(bot), static_cast<Unit const*>(bot->GetPet())})
+        if (unit)
+            for (auto const& [spellId, cooldown] : unit->GetSpellHistory()->GetSpellCooldowns())
+                if (cooldown.CooldownEnd > now)
+                    next = std::min<uint64>(next, duration_cast<Milliseconds>(cooldown.CooldownEnd - now).count());
+
+    if (bot->getClass() == CLASS_DEATH_KNIGHT)
+        for (uint8 rune = 0; rune < MAX_RUNES; ++rune)
+            if (uint32 const left = bot->GetRuneCooldown(rune))
+                next = std::min(next, left);
 
     // Only an energy note: a cat's mana heal or a death knight's runes wait for something else
     if (bot->getPowerType() == POWER_ENERGY && powerGate.NotedThisTick(CombatTally::Resource::Energy))
@@ -235,6 +309,27 @@ uint32 PlayerbotAI::NextTimerMs()
             next = std::min(next, wait);
     }
 
+    next = std::min(next, TacticHooks::NextControlMs(*tactics, getMSTime()));
+
+    // A mana user has no other sign that its mana is enough again
+    if (bot->getPowerType() == POWER_MANA && powerGate.NotedThisTick(CombatTally::Resource::Mana))
+    {
+        float const perSecond =
+            bot->GetFloatValue((bot->IsUnderLastManaUseEffect() ? UNIT_FIELD_POWER_REGEN_INTERRUPTED_FLAT_MODIFIER
+                                                                : UNIT_FIELD_POWER_REGEN_FLAT_MODIFIER) +
+                               AsUnderlyingType(POWER_MANA));
+        if (uint32 const wait = BotEvents::PowerWaitMs(bot->GetPower(POWER_MANA),
+                                                       powerGate.Amount(CombatTally::Resource::Mana), perSecond))
+            next = std::min(next, wait);
+    }
+
+    // Held, the bot weighs its way out as the danger grows
+    if (bot->HasUnitState(UNIT_STATE_LOST_CONTROL))
+        next = std::min(next, BotEvents::STEP_CHECK_MS);
+
+    if (botSkill->Reactions().KickWaits(getMSTime()))
+        next = std::min(next, BotEvents::KICK_LOOK_MS);
+
     if (holdDelay && !thinkDelay)
         next = std::min(next, std::max(holdDelay, BotEvents::STEP_CHECK_MS));
 
@@ -243,17 +338,29 @@ uint32 PlayerbotAI::NextTimerMs()
 
 void PlayerbotAI::Sleep()
 {
-    // Where the natural cadence sets the check its interval is the sleep (the tactics' timing is built on it)
-    SleepUntil(tactics->cadenceCombat ? std::numeric_limits<uint32>::max() : NextTimerMs());
+    SleepUntil(NextTimerMs());
     WakeForDue();
 }
 
-// The earliest due time of what the bot has seen (Reaction.h) is a timer of both its clocks, the cadence's check
-// included and never lifted to TIMER_MIN_MS: the answer goes in the update it is due. A wait an action asked for goes
-// on. During the bot's own cast only its reaction engine can answer; the cast's end wakes the main check
+// The earliest due time of what the bot has seen (Reaction.h), or the next look its pace asks for, is a timer of both
+// its clocks, never lifted to TIMER_MIN_MS: the answer goes in the update it is due. A
+// wait an action asked for goes on. During the bot's own cast only its reaction engine can answer; the cast's end wakes
+// the main check
 void PlayerbotAI::WakeForDue()
 {
-    uint32 const dueMs = botSkill->Reactions().NextDue(getMSTime());
+    uint32 const nowMs = getMSTime();
+    uint32 dueMs = botSkill->Reactions().NextDue(nowMs);
+    if (bot->IsInCombat() && PaceRuns())
+    {
+        // The pace's look: the end of the gap or of a hold
+        Pace::State& pace = botSkill->GetPace();
+        Pace::NoteBusy(pace, BusyMs(), nowMs);
+        dueMs = std::min(dueMs, Pace::NextLook(pace, nowMs));
+    }
+    else if (uint32 left = 0; tactics->BusyModel(pvpSkill) && GcdRunning(&left))
+        // A skilled bot the pace leaves alone (an exempt master's): no other timer names its global cooldown
+        dueMs = std::min(dueMs, left);
+
     if (dueMs == std::numeric_limits<uint32>::max())
         return;
 
@@ -288,17 +395,24 @@ void PlayerbotAI::SleepUntil(uint32 timerMs)
 bool PlayerbotAI::TookTime()
 {
     if (nextAICheckDelay || !bot->IsInWorld() || !bot->IsAlive() || bot->IsBeingTeleported() || bot->IsInFlight() ||
-        bot->IsNonMeleeSpellCast(false))
+        bot->IsNonMeleeSpellCast(false, false, true))
         return true;
     // A Feign Death ends the turn (KC.84; only its aura sets this state on a player): enemies act after the bot, and
     // one struck in the same update would hold the bot in the fight it has just left
     if (bot->HasUnitState(UNIT_STATE_DIED))
         return true;
-    // The tactics' own timing: one decision a check
-    if (bot->InBattleground() || tactics->cadenceCombat)
-        return true;
-    // Out of combat the move is the work; in combat a bot runs and strikes, and waits for its global cooldown
-    return bot->IsInCombat() ? GcdRunning() : bot->isMoving();
+    // Out of combat the move is the work; in combat a bot runs and strikes, and waits for its global cooldown and the
+    // mash gap after it
+    if (!bot->IsInCombat())
+        return bot->isMoving();
+
+    if (!PaceRuns())
+        return GcdRunning();
+
+    uint32 const nowMs = getMSTime();
+    Pace::State& pace = botSkill->GetPace();
+    Pace::NoteBusy(pace, BusyMs(), nowMs);
+    return !Pace::IsFree(pace, nowMs);
 }
 
 // The check goes on while its steps take no time (BotEvents::ChainGoesOn), in combat too: a piece of work (drop the

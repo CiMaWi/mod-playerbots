@@ -96,6 +96,31 @@ int main()
           "a value that stays near the line is one crossing");
     Check(!CrossedUp(above, 0.1f, 0.4f, 0.3f) && CrossedUp(above, 0.4f, 0.4f, 0.3f), "counts again after falling");
 
+    // The samples
+    MeleeSample sample = TakeMeleeSample(10000, 4.26f, 11000);
+    Check(sample.Counted && sample.DistX10 == 43 && sample.NearMs == 1000, "a melee sample: distance x10, 1 s near");
+    sample = TakeMeleeSample(10000, 12.0f, 11000);
+    Check(sample.Counted && sample.DistX10 == 120 && sample.NearMs == 0, "a melee at 12 yd: sampled, not near");
+    Check(TakeMeleeSample(10000, 3.0f, 19000).NearMs == SAMPLE_GAP_MAX_MS, "a long gap counts at most 2 s near");
+    Check(TakeMeleeSample(0, 3.0f, 19000).NearMs == SAMPLE_MS, "the first sample counts one period");
+    Check(!TakeMeleeSample(10000, 31.0f, 11000).Counted, "beyond 30 yd no sample");
+
+    std::vector<Partner> partners = {
+        {1, true, 20.0f, 80.0f}, {2, false, 10.0f, 0.0f}, {3, true, 50.0f, 10.0f}, {4, true, 30.0f, 40.0f}};
+    OrderPartners(partners);
+    Check(partners.size() == 2 && partners[0].Guid == 4 && partners[1].Guid == 1,
+          "partners: the dead and the far one dropped, the most hurt first");
+    std::vector<Partner> const three = {{1, true, 20.0f, 30.0f}, {2, true, 20.0f, 50.0f}, {3, true, 20.0f, 70.0f}};
+    std::vector<Partner> kept = three;
+    OrderPartners(kept, 2);
+    std::vector<Partner> gone = three;
+    OrderPartners(gone, 9);
+    Check(kept[0].Guid == 2 && kept[1].Guid == 1 && kept[2].Guid == 3 && gone[0].Guid == 1 && gone[1].Guid == 2,
+          "partners: the one out of sight first while watched, else the most hurt");
+    Check(LostSightMs(true, 1000, 2000) == 1000 && LostSightMs(true, 1000, 9000) == SAMPLE_GAP_MAX_MS &&
+              LostSightMs(false, 1000, 2000) == 0 && LostSightMs(true, 0, 2000) == 0,
+          "sight lost: the gap between two samples, capped, only while lost");
+
     std::cout << "pvp-record: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

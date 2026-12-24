@@ -43,32 +43,25 @@ inline std::uint64_t ChoiceKey(std::int64_t now, std::uint32_t item, DrawSide si
            (static_cast<std::uint64_t>(side) << 32) | item;
 }
 
-// The factor on a bot's belief: with the estimate (AH26) its error on the item, kept for a period and sized by the
-// item's record; else the belief draw per visit
+// The factor on a bot's belief: its error on the item (AH26's estimate), kept for a period and sized by the item's
+// record
 inline double BeliefDraw(std::uint64_t drawId, double greed, std::int64_t now, std::uint32_t item,
-                         AuctionIndex::Record const& itemRecord, DrawSide side, AuctionConfig const& config)
+                         AuctionIndex::Record const& itemRecord, DrawSide side)
 {
-    if (config.Imperfect.Estimate)
-        return EstimateFactor(drawId, item, now, ChoiceKey(now, item, side), itemRecord, greed, side);
-    return BeliefFactor(config.DrawPercent, drawId, ChoiceKey(now, item, side), greed, side);
+    return EstimateFactor(drawId, item, now, ChoiceKey(now, item, side), itemRecord, greed, side);
 }
 
 // The factor on a seller's belief of a lot: a made-up price's (MadeUpPrice, AH14b), else BeliefDraw's
-inline double SellerDraw(std::uint64_t drawId, double greed, std::int64_t now, std::uint32_t item, AskInput const& in,
-                         AuctionConfig const& config)
+inline double SellerDraw(std::uint64_t drawId, double greed, std::int64_t now, std::uint32_t item, AskInput const& in)
 {
-    if (MadeUpPrice(in, config))
+    if (MadeUpPrice(in))
         return MadeUpFactor(drawId, item, now, ChoiceKey(now, item, DrawSide::Seller), greed);
-    return BeliefDraw(drawId, greed, now, item, in.itemRecord, DrawSide::Seller, config);
+    return BeliefDraw(drawId, greed, now, item, in.itemRecord, DrawSide::Seller);
 }
 
-// The expected price a bot reads of the house: the typical price, with the memories (AH26) its blend of the long and
-// the short memory
-inline AuctionIndex::TypicalPrice ExpectedOf(std::uint64_t drawId, AuctionIndex::Evidence const& evidence,
-                                             AuctionConfig const& config)
+// The expected price a bot reads of the house: its blend of the long and the short memory of the typical price (AH26)
+inline AuctionIndex::TypicalPrice ExpectedOf(std::uint64_t drawId, AuctionIndex::Evidence const& evidence)
 {
-    if (!config.Imperfect.Memories)
-        return evidence.typical;
     return ExpectedPrice(evidence.typical, evidence.recent, RecentWeight(drawId));
 }
 

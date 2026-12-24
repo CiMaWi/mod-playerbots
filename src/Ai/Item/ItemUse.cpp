@@ -33,6 +33,7 @@
 #include "ItemUsePacket.h"
 #include "ItemUseRules.h"
 #include "Log.h"
+#include "NaturalTurn.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
@@ -40,7 +41,6 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
-#include "ServerFacade.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -295,7 +295,12 @@ std::uint32_t EngineCheck(Player* bot, Found const& found, Request const& reques
     Spell* spell = new Spell(bot, found.spellInfo, TRIGGERED_IGNORE_POWER_AND_REAGENT_COST);
     spell->m_CastItem = found.item;
     spell->m_glyphIndex = request.glyphSlot;
-    if (found.unit)
+    // An item without a named target is looked at with its user as the target. A spell for a kind of creature that no
+    // player is finds its target itself (a vessel filled at a dragonkin): the user is none
+    bool const finds = found.unit == bot &&
+                       (found.record->shape == Shape::None || found.record->shape == Shape::Self) &&
+                       !found.spellInfo->CheckTargetCreatureType(bot);
+    if (found.unit && !finds)
         spell->m_targets.SetUnitTarget(found.unit);
     if (found.trade)
         spell->m_targets.SetTradeItemTarget(bot);
@@ -689,14 +694,14 @@ UseResult Use(Player* bot, Request const& request)
     Record const& record = *found.record;
     if (((record.castMs || record.channeled) && bot->isMoving()) && !Steering::Refuses(bot))
         bot->StopMoving();
-    if (found.unit && found.unit != bot)
-        ServerFacade::instance().SetFacingTo(bot, found.unit);
+    PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(bot);
+    if (botAI && found.unit && found.unit != bot)
+        botAI->Face(TurnGoal::At(found.unit), TurnSnapSite::UseItem);
 
     ObjectGuid const itemGuid = found.item->GetGUID();
     Signs const before = SignsOf(bot, found, itemGuid);
     WorldPacket packet = BuildPacket(found.item, spellId, record, found, request);
     // WI26: the handler's own failure answer, kept for the refused:handler line below
-    PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(bot);
     if (botAI && !botAI->botItems)
         botAI->botItems = std::make_unique<BotItems>();
     BotItems* answer = botAI ? botAI->botItems.get() : nullptr;

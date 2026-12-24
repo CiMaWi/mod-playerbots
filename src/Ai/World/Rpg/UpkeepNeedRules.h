@@ -25,6 +25,7 @@
 #include "ItemWorthRules.h"
 #include "PlannerPool.h"
 #include "ProfessionRules.h"
+#include "RecipeTerms.h"
 #include "TraitRules.h"
 #include "UpkeepIndex.h"
 #include "UpkeepRules.h"
@@ -389,12 +390,18 @@ inline float RidingHorizonHours(std::uint8_t level)
     return hours;
 }
 
-// The vendor offers a bot may buy for a stock kind: gold only, its level, class, race, skill; no reputation rows;
+// The vendor offers a bot may buy for a stock kind: gold only, its level, class, race, skill; no reputation rows but a
+// recipe item's whose standing the bot has (WPC41, the skill path's own rule: RecipeTerms.h);
 // ammo of the ranged weapon's type (arrows for bows and crossbows, bullets for guns) and at least as good as the
 // equipped ammo (the item usage sells worse ammo: ItemUsageValue::QueryItemUsageForAmmo)
 inline bool OfferFits(VendorOffer const& offer, Snapshot const& snapshot, UpkeepStock kind)
 {
-    if (!offer.GoldOnly() || offer.requiredLevel > snapshot.level || offer.requiredFaction)
+    if (!offer.GoldOnly() || offer.requiredLevel > snapshot.level)
+        return false;
+    if (offer.requiredFaction &&
+        (kind != UpkeepStock::Tool || !offer.recipe ||
+         !Recipes::HoldsStanding(offer.requiredFaction, offer.requiredFactionRank, [&snapshot](std::uint32_t faction)
+                                 { return Recipes::RankIn(snapshot.standings, faction); })))
         return false;
     if (kind == UpkeepStock::Ammo &&
         (!snapshot.ammoSubClass || offer.subClass != snapshot.ammoSubClass || offer.damage < snapshot.ammoDamage))
@@ -706,6 +713,7 @@ struct StockKeep
 {
     StockVerdict verdict{StockVerdict::None};
     std::uint32_t keep{0};  // how many of the item the bot keeps
+    std::uint32_t lack{0};  // units missing to the target (Buy)
 };
 
 // The kinds item use's demand keeps (upkeep WU37b, WU.27): its verdict alone decides what of them stays in the bags,
@@ -724,7 +732,8 @@ inline StockKeep KeepOfReagent(Snapshot const& snapshot, Planner::StockItem cons
     std::uint32_t const target = ReagentTarget(snapshot, *purchase);
     // A spare one is bought from spare gold only, by its need: the verdict asks no other buyer for it
     if (entry.count < target)
-        return {purchase->spare ? StockVerdict::Keep : StockVerdict::Buy, entry.count};
+        return {purchase->spare ? StockVerdict::Keep : StockVerdict::Buy, entry.count,
+                purchase->spare ? 0 : target - entry.count};
     std::uint32_t const limit = target + std::max<std::uint32_t>(entry.lot, 1) - 1;
     return {entry.count <= limit ? StockVerdict::Keep : StockVerdict::Surplus, std::min(entry.count, limit)};
 }
@@ -747,6 +756,7 @@ inline StockKeep KeepOf(UpkeepIndex const* index, Snapshot const& snapshot, Need
             StockKeep const reagent = KeepOfReagent(snapshot, entry);
             result.verdict = std::max(result.verdict, reagent.verdict);
             result.keep = std::max(result.keep, reagent.keep);
+            result.lack = std::max(result.lack, reagent.lack);
             continue;
         }
         std::uint32_t const target = StockTarget(snapshot, rates, kind);
@@ -773,7 +783,10 @@ inline StockKeep KeepOf(UpkeepIndex const* index, Snapshot const& snapshot, Need
             std::uint32_t const limit = target + lot - 1;
             std::uint32_t const room = limit > ahead ? limit - ahead : 0;
             if (total < target)
+            {
                 here = {StockVerdict::Buy, entry.count};
+                result.lack = std::max(result.lack, target - total);
+            }
             else
                 here = {room && room >= entry.count ? StockVerdict::Keep : StockVerdict::Surplus,
                         std::min(entry.count, room)};
