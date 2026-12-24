@@ -904,9 +904,10 @@ Objectives::TownVerdict NewRpgOutdoorPvpAction::WatchTown(PlayerbotAI* botAI, Vi
     {
         Objectives::Roost const sign = facts.state.roosts[data.site];
         TownStep const step = static_cast<TownStep>(data.town);
-        if (step == TownStep::Build && sign == Objectives::ReadyRoost(facts.side))
+        bool const did = Objectives::ClickDidIt(step, sign, facts.side);
+        if (did && step == TownStep::Build)
             Note(bot, data, "built", "roost", data.site);
-        else if (step == TownStep::Burn && sign != Objectives::ReadyRoost(1 - facts.side))
+        else if (did)
         {
             ++data.taken;
             ++botAI->objectiveMemory.results;
@@ -1012,7 +1013,7 @@ std::optional<bool> NewRpgOutdoorPvpAction::WorkTown(Visit& data, Objectives::Ar
         auto const object = std::find_if(objects.begin(), objects.end(), usable);
         if (object == objects.end())
         {
-            // The signs may be a moment behind the objects
+            // The signs and the objects may be a moment apart
             data.settleMs = data.settleMs ? data.settleMs : now;
             if (getMSTimeDiff(data.settleMs, now) < SETTLE_MS)
                 return ForceToWait(LOOK_MS);
