@@ -86,13 +86,15 @@ struct Notes
                             });
     }
 
-    // The goal that is news now; a danger to one of ours and a push come before a change of target
-    Goal News(std::uint32_t nowMs) const
+    // The goal that is news now and that the team's lines leave room for (`room`); a danger to one of ours and a push
+    // come before a change of target
+    template <typename Room>
+    Goal News(std::uint32_t nowMs, Room const& room) const
     {
-        if (phase.goal.kind != Kind::None && nowMs - phase.sinceMs < FRESH_MS)
+        if (phase.goal.kind != Kind::None && nowMs - phase.sinceMs < FRESH_MS && room(phase.goal))
             return phase.goal;
         std::uint32_t const keptMs = nowMs - target.sinceMs;
-        if (target.goal.kind != Kind::None && keptMs >= STEADY_MS && keptMs < STEADY_MS + FRESH_MS)
+        if (target.goal.kind != Kind::None && keptMs >= STEADY_MS && keptMs < STEADY_MS + FRESH_MS && room(target.goal))
             return target.goal;
         return {};
     }

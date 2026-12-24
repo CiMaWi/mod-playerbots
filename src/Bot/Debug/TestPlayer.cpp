@@ -543,7 +543,8 @@ bool TestPlayerMgr::HandleAttackCommand(ChatHandler* handler, char const* args)
 
     std::size_t const first = rest.find_first_not_of(" \t");
     if (first == std::string::npos)
-        return Fail(handler, "Usage: .playerbots testplayer attack [as=<test player>] <character> [chase]|creature <entry>");
+        return Fail(handler, "Usage: .playerbots testplayer attack [as=<test player>] <character> [chase]|"
+                             "creature <entry>");
 
     return character->Attack(handler, rest.substr(first, rest.find_last_not_of(" \t") - first + 1));
 }

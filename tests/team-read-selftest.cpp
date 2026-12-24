@@ -293,25 +293,30 @@ void Alone()
     Facts facts = Fight({Unit(1, 30), Healer(2, 30)}, {Unit(3, 6), Healer(4, 30, 6)});
     facts.alone = true;
     std::uint32_t const start = 4294960000u;  // over the clock's wrap
-    State state = Running(facts);
-    state.sinceMs = start - 60000;
-    std::uint32_t longest = 0;
-    std::uint32_t pushedMs = 0;
-    int pushes = 0;
-    for (std::uint32_t ms = 0; ms < 60000; ms += 750)
+    State state;
+    // The readings come at least 750 ms apart, in a match that only the words ask for up to 1.2 s
+    for (std::uint32_t const apart : {750u, 1000u, 1040u, 1200u})
     {
-        bool const before = state.phase == Phase::Push;
-        state = PhaseOf(state, facts, start + ms, n);
-        if (state.phase == Phase::Push && !before)
+        state = Running(facts);
+        state.sinceMs = start - 60000;
+        std::uint32_t longest = 0;
+        std::uint32_t pushedMs = 0;
+        int pushes = 0;
+        for (std::uint32_t ms = 0; ms < 60000; ms += apart)
         {
-            ++pushes;
-            pushedMs = ms;
+            bool const before = state.phase == Phase::Push;
+            state = PhaseOf(state, facts, start + ms, n);
+            if (state.phase == Phase::Push && !before)
+            {
+                ++pushes;
+                pushedMs = ms;
+            }
+            if (before)
+                longest = std::max(longest, ms - pushedMs);
         }
-        if (before)
-            longest = std::max(longest, ms - pushedMs);
+        Check(longest <= 5000, "alone: a push nobody follows ends within 5 s");
+        Check(pushes >= 3 && pushes <= 4, "alone: and is tried again after a while only");
     }
-    Check(longest <= 5000, "alone: a push nobody follows ends within 5 s");
-    Check(pushes >= 3 && pushes <= 4, "alone: and is tried again after a while only");
 
     state = Running(facts);
     state.sinceMs = start - 60000;

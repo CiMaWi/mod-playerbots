@@ -7,6 +7,7 @@
 // Arena team play VA10 (TeamWordsRules.h): when a bot tells a person what the team is after. Written cases for each
 // rule, then random matches of a team whose speaker changes: never two lines close together, no goal told twice.
 
+#include <algorithm>
 #include <cstdint>
 #include <iostream>
 #include <random>
@@ -33,17 +34,20 @@ void Check(bool ok, std::string const& what)
     }
 }
 
+// Room for any line
+bool Free(Goal const&) { return true; }
+
 constexpr std::uint32_t START = 4294960000u;  // over the clock's wrap
 
 void Cases()
 {
     Goal const push{Kind::Push, 7};
     Notes notes;
-    Check(notes.News(START).kind == Kind::None, "nothing seen, no news");
+    Check(notes.News(START, Free).kind == Kind::None, "nothing seen, no news");
     Check(notes.Allow(push, START), "nothing said, room for a line");
     notes.phase.See(push, START);
-    Check(notes.News(START) == push, "a new push is news");
-    Check(notes.News(START + FRESH_MS).kind == Kind::None, "an old one is none");
+    Check(notes.News(START, Free) == push, "a new push is news");
+    Check(notes.News(START + FRESH_MS, Free).kind == Kind::None, "an old one is none");
     notes.Say(push, START);
     Check(!notes.Allow({Kind::Hold, 1}, START + APART_MS - 1), "no second line at once");
     Check(notes.Allow({Kind::Hold, 1}, START + APART_MS), "another goal after a while");
@@ -53,13 +57,15 @@ void Cases()
     notes = Notes{};
     Goal const target{Kind::Target, 8};
     notes.target.See(target, START);
-    Check(notes.News(START + STEADY_MS - 1).kind == Kind::None, "a target must last to be the team's");
-    Check(notes.News(START + STEADY_MS) == target, "then it is news");
+    Check(notes.News(START + STEADY_MS - 1, Free).kind == Kind::None, "a target must last to be the team's");
+    Check(notes.News(START + STEADY_MS, Free) == target, "then it is news");
     notes.phase.See(push, START + STEADY_MS);
-    Check(notes.News(START + STEADY_MS) == push, "a push goes first");
+    Check(notes.News(START + STEADY_MS, Free) == push, "a push goes first");
+    Check(notes.News(START + STEADY_MS, [&push](Goal const& goal) { return !(goal == push); }) == target,
+          "a push already told does not hide the target");
     notes.target.See({Kind::Target, 9}, START + STEADY_MS + 100);
     notes.phase.See({}, START + STEADY_MS + 100);
-    Check(notes.News(START + STEADY_MS + 200).kind == Kind::None, "a change begins the wait anew");
+    Check(notes.News(START + STEADY_MS + 200, Free).kind == Kind::None, "a change begins the wait anew");
 
     std::array<std::uint64_t, 5> after{5, 4, 5, 0, 0};
     Check(TeamTarget(after, 5) == 5, "the target of most");
@@ -90,11 +96,12 @@ void Matches()
                     notes.target.See({Kind::Target, 1 + random() % 3}, now);
             }
             Notes& speaker = team[random() % team.size()];
-            Goal const goal = speaker.News(now);
-            bool room = goal.kind != Kind::None;
-            for (Notes const& notes : team)
-                room = room && notes.Allow(goal, now);
-            if (!room)
+            Goal const goal = speaker.News(now,
+                                           [&team, now](Goal const& news) {
+                                               return std::all_of(team.begin(), team.end(), [&news, now](Notes const& n)
+                                                                  { return n.Allow(news, now); });
+                                           });
+            if (goal.kind == Kind::None)
                 continue;
             for (Line const& line : said)
             {

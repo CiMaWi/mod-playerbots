@@ -64,12 +64,19 @@ Rules::Goal PhaseGoal(TeamRead::Store const& store)
 }
 
 // Whom the bots of the team fight, its healers left out. The person needs no word about his own target
-Rules::Goal TargetGoal(Player* bot, std::vector<Player*> const& team)
+Rules::Goal TargetGoal(Player* bot, std::vector<Player*> const& team, TeamRead::Store const& store)
 {
+    // Known since the reading: a role costs a walk over talents
+    auto const heals = [&store](Player const* mate)
+    {
+        auto const end = store.mates.begin() + store.mateCount;
+        return std::any_of(store.mates.begin(), end, [mate](TeamRead::Store::Mate const& known)
+                           { return known.guid == mate->GetGUID() && known.heals; });
+    };
     std::array<std::uint64_t, TeamReadRules::MEMBERS_MAX> after{};
     std::size_t count = 0;
     for (Player* const mate : team)
-        if (count < after.size() && mate->IsAlive() && !TeamRead::IsPerson(mate) && !PlayerbotAI::IsHeal(mate))
+        if (count < after.size() && mate->IsAlive() && !TeamRead::IsPerson(mate) && !heals(mate))
             after[count++] = GroupIntents::FoughtBy(bot, mate).GetRawValue();
     std::uint64_t const enemy = Rules::TeamTarget(after, count);
     return enemy ? Rules::Goal{Rules::Kind::Target, enemy} : Rules::Goal{};
@@ -117,19 +124,22 @@ void TeamWords::Update(PlayerbotAI* botAI, uint32 nowMs)
     botAI->teamWordsMs = nowMs;
 
     Player* const bot = botAI->GetBot();
+    if (TeamRead::IsPerson(bot))
+        return;  // a character that its player lets play itself says nothing in his name
     std::vector<Player*> const team = ReachRule::MembersInReach(bot);
     std::vector<Player*> persons;
     std::copy_if(team.begin(), team.end(), std::back_inserter(persons),
-                 [bot](Player* mate) { return mate != bot && mate->IsAlive() && TeamRead::IsPerson(mate); });
+                 [](Player* mate) { return mate->IsAlive() && TeamRead::IsPerson(mate); });
     TeamRead::Store* const store = persons.empty() ? nullptr : TeamRead::Of(botAI);
     if (!store)
         return;
 
     // Everybody watches, so that whoever becomes the nearest knows what is new
     store->words.phase.See(PhaseGoal(*store), nowMs);
-    store->words.target.See(TargetGoal(bot, team), nowMs);
-    Rules::Goal const goal = store->words.News(nowMs);
-    if (goal.kind == Rules::Kind::None || !IsSpeaker(bot, team, persons) || !Allowed(goal, *store, team, nowMs))
+    store->words.target.See(TargetGoal(bot, team, *store), nowMs);
+    Rules::Goal const goal =
+        store->words.News(nowMs, [&](Rules::Goal const& news) { return Allowed(news, *store, team, nowMs); });
+    if (goal.kind == Rules::Kind::None || !IsSpeaker(bot, team, persons))
         return;
 
     ObjectGuid const unit(goal.unit);

@@ -35,8 +35,9 @@ struct Numbers
     std::uint32_t openingMs = 5000;  // the opening lasts this long after the first contact
     std::uint32_t keepMs = 3000;     // a phase lasts so long at least, a death or a full defence aside
     float half = 0.5f;               // who has more health is no easy victim for the last one of a side
-    // VA11: a push that no mate joins ends so soon, a reading before 5 s, and the next is not tried for a while
-    std::uint32_t followMs = 4250;
+    // VA11: a push that no mate joins ends so soon, with a reading up to 1.2 s late within 5 s, and the next is not
+    // tried for a while
+    std::uint32_t followMs = 3750;
     std::uint32_t againMs = 15000;
 };
 

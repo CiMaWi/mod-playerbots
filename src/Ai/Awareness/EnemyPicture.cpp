@@ -1007,8 +1007,6 @@ bool TurnsAway(PlayerbotAI* botAI, Unit* enemy, SpellInfo const* info)
     return Rules::TurnsAway(shields, {magic, straight, behind, sure, strips});
 }
 
-bool ShownBurst(PlayerbotAI* botAI, Unit* enemy) { return Shown(botAI->GetBot(), enemy) && ShowsBurst(enemy); }
-
 bool Sheds(PlayerbotAI* botAI, Unit* enemy)
 {
     Player* const player = PlayerOf(enemy);
