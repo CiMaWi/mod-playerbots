@@ -5202,6 +5202,11 @@ void PlayerbotFactory::InitGlyphs(bool increment, bool fixture)
             tab = 6;
     }
 
+    // The talents above only guess the premade, and miss it where a build lacks the marker or a tree's rule answers
+    // first (the fire mage's and the cat's "pvp" builds). A random bot's groups have theirs written down
+    if (sRandomPlayerbotMgr.IsRandomBot(bot))
+        tab = GroupSpecNo(bot, bot->GetActiveSpec(), false);
+
     std::list<uint32> glyphs;
     ItemTemplateContainer const* itemTemplates = sObjectMgr->GetItemTemplateStore();
     for (ItemTemplateContainer::const_iterator i = itemTemplates->begin(); i != itemTemplates->end(); ++i)

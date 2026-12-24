@@ -680,6 +680,65 @@ void Hand(Tally& tally)
         mixed = mixed || (walks.yards[c] < FC::NO_WAY && floor.cells[c].z > 1.0f);
     tally.Check(0, !mixed, "a storey is walked alone");
 
+    // From above a wall hides only the ground close behind it: what lies farther off is seen over its top
+    {
+        World low;
+        low.blocks = {{{-3.0f, 3.0f}, {3.0f, 3.0f}, 0.5f}};
+        Point const above{0.0f, -14.0f};
+        constexpr float HIGH_YARDS = 8.0f;
+        constexpr float TOP_YARDS = 3.5f;
+        BuildFloor(low, bot, floor);
+        FC::WalkFrom(floor, low.At(bot), {}, walks);
+        auto const sees = [&](std::uint16_t c)
+        {
+            Point const at = FC::Flat(floor.cells[c]);
+            float const share = (low.blocks[0].a.y - above.y) / std::max(1.0f, at.y - above.y);
+            return low.Sees(at, above) || HIGH_YARDS + EYE_YARDS - HIGH_YARDS * share > TOP_YARDS;
+        };
+        FC::Sweep sweep;
+        FC::Begin(sweep, floor, walks, 1, above, HIGH_YARDS);
+        FC::Advance(sweep, floor, walks, 1000, 1, sees);
+        long hidden = 0;
+        long known = 0;
+        for (std::uint16_t const c : sweep.order)
+            if (!sees(c))
+            {
+                ++hidden;
+                known += sweep.sight[c] == FC::Sight::Hidden;
+            }
+        tally.Check(14, hidden >= 10 && known * 2 >= hidden, "a shadow seen over from above is found");
+        // Only such an enemy is asked in slices, and not in the short sweep of a cast
+        auto const sectors = [&](float z, bool slices)
+        {
+            FC::Begin(sweep, floor, walks, 1, above, z, slices);
+            return sweep.sectors.size();
+        };
+        float const at = low.At(bot).z;
+        std::size_t const level = sectors(at, true);
+        tally.Check(14, sectors(at + FC::ABOVE_YARDS - 0.1f, true) == level && sectors(at - 8.0f, true) == level,
+                    "an enemy a little higher, or lower, is asked as one on the level");
+        tally.Check(14, sectors(at + FC::ABOVE_YARDS + 0.1f, true) > level && sectors(at + 8.0f, false) == level,
+                    "a higher one in slices, but not for a cast");
+        // At a step's rays every 200 ms the sliced sweep outlasts a look, so it waits for its stands; the other does
+        // not
+        auto const outlasts = [&](float z)
+        {
+            FC::Begin(sweep, floor, walks, 1, above, z);
+            std::uint32_t now = 1000;
+            for (; !sweep.done && now < 60000; now += 200)
+            {
+                tally.Check(14, !FC::Outlasts(sweep, 1000), "a sweep under way outlasts nothing");
+                FC::Advance(sweep, floor, walks, FC::RAYS_STEP, now, sees);
+            }
+            return FC::Outlasts(sweep, 1000);
+        };
+        FC::Sweep late;
+        late.done = true;
+        late.doneMs = 1000 + FC::SWEEP_MS - 200;
+        tally.Check(14, FC::Outlasts(late, 1000), "nor is one dropped that ends a step before the next is due");
+        tally.Check(14, outlasts(HIGH_YARDS) && !outlasts(at), "a sliced sweep waits for its stands");
+    }
+
     // Several enemies: out of the sight of each
     World two;
     two.blocks = {{{-5.0f, 4.0f}, {5.0f, 4.0f}, 0.5f}};
@@ -1671,6 +1730,7 @@ int main(int argc, char** argv)
     missed += !Caught(FC::Mutant::TrustsSweep, 13, "TrustsSweep", few);
     missed += !Caught(FC::Mutant::WayUnseen, 13, "WayUnseen", few);
     missed += !Caught(FC::Mutant::SweepsNearFirst, 14, "SweepsNearFirst", few);
+    missed += !Caught(FC::Mutant::SweepsWhole, 14, "SweepsWhole", 0);
     missed += !Caught(FC::Mutant::SweepsInCast, 14, "SweepsInCast", 0);
     missed += !Caught(FC::Mutant::RaysUnbounded, 16, "RaysUnbounded", few);
     missed += !Caught(FC::Mutant::ShutByChaser, 19, "ShutByChaser", 0);

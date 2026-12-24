@@ -126,6 +126,7 @@ public:
         creators["cleanse cure magic"] = &PaladinTriggerFactoryInternal::CleanseCureMagic;
         creators["cleanse party member cure magic"] = &PaladinTriggerFactoryInternal::CleanseCurePartyMemberMagic;
         creators["righteous fury"] = &PaladinTriggerFactoryInternal::righteous_fury;
+        creators["the art of war"] = &PaladinTriggerFactoryInternal::the_art_of_war;
         creators["not sensing undead"] = &PaladinTriggerFactoryInternal::not_sensing_undead;
         creators["hand of freedom on party"] = &PaladinTriggerFactoryInternal::hand_of_freedom_on_party;
 
@@ -165,6 +166,7 @@ private:
     {
         return new CleanseCurePartyMemberMagicTrigger(botAI);
     }
+    static Trigger* the_art_of_war(PlayerbotAI* botAI) { return new HasAuraTrigger(botAI, "the art of war"); }
     static Trigger* hand_of_freedom_on_party(PlayerbotAI* botAI) { return new HandOfFreedomOnPartyTrigger(botAI); }
 
     static Trigger* blessing_needed(PlayerbotAI* botAI)

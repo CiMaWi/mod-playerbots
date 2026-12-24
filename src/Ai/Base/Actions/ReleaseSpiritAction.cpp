@@ -27,6 +27,7 @@
 #include "ObjectGuid.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
+#include "PvpTest.h"
 #include "QuestGroupConfig.h"
 #include "RandomPlayerbotMgr.h"
 #include "ReachRule.h"
@@ -201,7 +202,8 @@ bool AutoReleaseSpiritAction::isUseful()
     if (bot->GetUInt32Value(PLAYER_SELF_RES_SPELL) && Awareness::SelfRise(botAI) == AwarenessRules::SelfRiseAct::Wait)
         return false;
 
-    return ShouldAutoRelease();
+    // A dead side of a harness fight is beaten: nobody runs back into it (asked last, it takes a lock)
+    return ShouldAutoRelease() && !PvpTestMgr::HoldsForFight(bot->GetGUID());
 }
 
 bool AutoReleaseSpiritAction::HandleBattlegroundSpiritHealer()
