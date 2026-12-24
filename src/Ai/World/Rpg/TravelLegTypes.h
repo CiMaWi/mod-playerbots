@@ -319,6 +319,7 @@ struct Trip
     // fly: the landing spot was checked for the open sky (NeedsLandingCheck, MoveLanding)
     bool landingChecked{false};
     std::uint8_t replans{0};
+    bool wayBlocked{false};     // a leg failed way_blocked: a search that finds no other way ends as that (EndsAs)
     std::uint8_t spotFails{0};  // takeoffs refused where the bot stood that replanned flying (AfterFailure)
     std::uint8_t resubmits{0};  // route requests asked again after a late or lost answer (Resubmit)
     bool stuckSeen{false};

@@ -149,11 +149,14 @@ uint32 PurposeKey(Planner::BotState& state, Player* bot)
     state.purposeBits = 0;
     if (std::optional<GroupPurposeMgr::ViewEntry> const purpose = purposes.PurposeOf(bot))
     {
-        state.purposeBits =
-            STATE_PURPOSE_BIT |
-            ((static_cast<uint32>(purpose->state) & STATE_PURPOSE_STATE_MASK) << STATE_PURPOSE_STATE_SHIFT) |
-            (GroupPurposeRules::MembersPlayFree(purpose->kind) ? STATE_PURPOSE_KIND_BIT : 0) |
-            (purpose->asker == bot->GetGUID().GetCounter() ? STATE_PURPOSE_ASKED_BIT : 0);
+        // Groups-3 GC9: a person's party goes in and out with its person at one state, so the key holds the state the
+        // plan reads (FillSnapshot)
+        GroupPurposeRules::State const planned =
+            purpose->withPerson ? GroupPurposeMgr::PlannedState(*purpose, bot) : purpose->state;
+        state.purposeBits = STATE_PURPOSE_BIT |
+                            ((static_cast<uint32>(planned) & STATE_PURPOSE_STATE_MASK) << STATE_PURPOSE_STATE_SHIFT) |
+                            (GroupPurposeRules::MembersPlayFree(purpose->kind) ? STATE_PURPOSE_KIND_BIT : 0) |
+                            (purpose->asker == bot->GetGUID().GetCounter() ? STATE_PURPOSE_ASKED_BIT : 0);
     }
     return state.purposeBits;
 }
@@ -300,6 +303,12 @@ void FillBags(Player* bot, Snapshot& snapshot)
     snapshot.repairCheapest = static_cast<std::uint32_t>(repairPrice.cheapest);
 }
 }  // namespace
+
+EliteQuest::Party LoneParty(Player* bot)
+{
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    return EliteQuest::LoneParty(botAI ? Awareness::WorthHundredths(botAI) : 0, bot->GetLevel());
+}
 
 void FillSlots(Player* bot, std::vector<QuestSlot>& quests)
 {
@@ -1319,11 +1328,10 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
         snapshot.purposeKind = static_cast<uint8>(purpose->kind);
         // A dungeon party waiting to set out still meets (dungeons WD5f), and a set-out party's member goes in
         // (WD6a): the model's Join sees both as gathering, the way in at the dungeon's entrance; a finder row's member
-        // (WD6c) stays at the meeting place, where the finder's teleport takes it
+        // (WD6c) stays at the meeting place, where the finder's teleport takes it. With a person those that go meet
+        // until it is inside (groups-3 GC10)
         bool const goesIn = GroupPurposeMgr::GoesIn(*purpose, bot);
-        snapshot.purposeState = goesIn || GroupPurposeRules::StillMeeting(purpose->kind, purpose->state, purpose->step)
-                                    ? static_cast<uint8>(GroupPurposeRules::State::Gathering)
-                                    : static_cast<uint8>(purpose->state);
+        snapshot.purposeState = static_cast<uint8>(GroupPurposeMgr::PlannedState(*purpose, bot));
         snapshot.purposeAsked = purpose->asker == bot->GetGUID().GetCounter();
         snapshot.purposeAsker = purpose->asker;
         snapshot.purposeTarget = purpose->target;
@@ -1336,9 +1344,16 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
             snapshot.purposePlace = Place{entry->outsideMapId, entry->x, entry->y, entry->z};
         if (snapshot.purposeAsked && purpose->state == GroupPurposeRules::State::Assembling &&
             purpose->step == static_cast<uint8>(AssemblyRules::Step::City))
-            for (WorldLocation const& spot : sTravelMgr.CapitalSpots(bot->GetTeamId()))
-                snapshot.cities.push_back(
-                    Place{spot.GetMapId(), spot.GetPositionX(), spot.GetPositionY(), spot.GetPositionZ()});
+        {
+            // PX2d: only the capitals assembly found somebody in (Inbox::cities)
+            std::shared_ptr<AssemblyMgr::Inbox const> const inbox = AssemblyMgr::Instance().CurrentInbox();
+            auto const worth = inbox->cities.find(purpose->asker);
+            std::vector<WorldLocation> const spots = sTravelMgr.CapitalSpots(bot->GetTeamId());
+            for (size_t index = 0; worth != inbox->cities.end() && index < spots.size(); ++index)
+                if (worth->second & (1u << index))
+                    snapshot.cities.push_back(Place{spots[index].GetMapId(), spots[index].GetPositionX(),
+                                                    spots[index].GetPositionY(), spots[index].GetPositionZ()});
+        }
     }
     FillUpkeep(bot, snapshot);
     // Strength SG3: the gear part of the bot's lag (19 slots); training and riding come from the needs list

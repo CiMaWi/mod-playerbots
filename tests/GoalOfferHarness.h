@@ -268,20 +268,45 @@ inline std::vector<Check> OfferChecks()
             AnswerOf(noRoute, 1) == "no_way",
         std::to_string(costedWays.offers[0].walkMinutes) + " " + std::to_string(straight) + " " + AnswerOf(noRoute, 1));
 
-    // A ranked Join the plan did not start is declined: busy when it led the plan, outranked when a higher kind did (a
-    // forced or a due goal)
+    // Planner-7 PX2b (PX.2): an answer is no start. The settled plan names the take and holds the options it would hold
+    // without the offers, also when the ranking is full; an offer behind another is declined outranked, and with a take
+    // open a second one busy
+    auto const settled = [](Ranked ranked)
+    {
+        SettleOffers(ranked);
+        return ranked;
+    };
+    Situation twoForced = OfferSituation({OfferOf(9.0f), OfferOf(1.0f)}, false);
+    twoForced.offers.back().asker = OFFER_ASKER + 1;
+    twoForced.joinsForced = true;
+    for (std::uint32_t spot = 0; spot < RANK_KEEP + 1; ++spot)
+        twoForced.spots.push_back(Spot(30 + spot, 40.0f + 10.0f * static_cast<float>(spot), 5.0f));
+    Situation noOffer = twoForced;
+    noOffer.offers.clear();
+    Ranked const full = settled(Rank(bot, twoForced));
+    Ranked const fullAlone = Rank(bot, noOffer);
+    Ranked const one = settled(better);
+    bool const secondTaken = AnswerOf(full, 1).empty();
+    Add(checks,
+        "PX2b: a take leaves the plan's options as without the offer, a full ranking too (mutant: the take stays an "
+        "option)",
+        one.take && one.take->target == OFFER_ASKER && one.take->reason == OFFER_REASON &&
+            SameOptions(one, settled(spotOnly)) && full.take && fullAlone.options.size() == RANK_KEEP &&
+            SameOptions(full, fullAlone) && !settled(spotOnly).take,
+        Summary(one) + " | " + Summary(full) + " | " + Summary(fullAlone));
     Ranked led = better;
     Option sickRest = Made(GoalKind::SickWait, 0, 1.0f);
     sickRest.forced = true;
     led.options.insert(led.options.begin(), sickRest);
-    Add(checks, "offers: a ranked Join not started is declined busy or target when it led, else outranked",
-        std::string(UntakenWord(better, OFFER_ASKER)) == "busy" &&
-            std::string(UntakenWord(worse, OFFER_ASKER)) == "busy" &&
-            std::string(UntakenWord(led, OFFER_ASKER)) == "outranked" &&
-            std::string(UntakenWord(better, OFFER_ASKER, true)) == "target" &&
-            std::string(UntakenWord(led, OFFER_ASKER, true)) == "outranked" &&
-            std::string(UntakenWord(none, OFFER_ASKER)) == "outranked",
-        std::string(UntakenWord(better, OFFER_ASKER)) + " " + UntakenWord(led, OFFER_ASKER));
+    Ranked const behindRest = settled(led);
+    Add(checks, "PX2b: one offer is taken at a time: the others are outranked, and busy while a take is open",
+        AnswerOf(full, secondTaken ? 0 : 1) == "outranked" && AnswerOf(full, secondTaken ? 1 : 0).empty() &&
+            full.take->target == full.offerAnswers[secondTaken ? 1 : 0].asker && !behindRest.take &&
+            AnswerOf(behindRest) == "outranked" && !Has(behindRest, GoalKind::Join) &&
+            DeclineWord(one.offerAnswers.front(), false).empty() &&
+            DeclineWord(one.offerAnswers.front(), true) == "busy" &&
+            DeclineWord(behindRest.offerAnswers.front(), true) == "outranked",
+        AnswerOf(full) + " " + AnswerOf(full, 1) + " " + AnswerOf(behindRest));
 
     // A live purpose (groups and guilds WS12d): a Gathering one's bots, asker and members, get one forced Join to the
     // meeting place; every bot with a live purpose keeps only Join and rest, a sick one the sick gate
@@ -308,11 +333,10 @@ inline std::vector<Check> OfferChecks()
             own->place.x == -9300.0f && member.options.size() == 1 && onlyJoinRest(member) &&
             droppedFor(member, PURPOSE_REASON) && AnswerOf(member) == "purpose",
         Summary(member));
-    // WS20a (WS.78): only an offer's Join that leads the plan may end a trip or an errand's walk: not the purpose's own
-    // Join to its meeting place (its offer declined), nor one ranked behind another goal
-    Add(checks, "WS20a: an offer's Join leads the plan only when it is first and its offer was taken",
-        OfferJoinLeads(better) && OfferJoinLeads(worse) && !OfferJoinLeads(led) && !OfferJoinLeads(member) &&
-            !OfferJoinLeads(none) && !OfferJoinLeads(spotOnly),
+    // PX2b: only the seat's way to the meeting place ends what runs, never an offer's Join, and settling keeps it
+    Add(checks, "PX2b: the way to its party's meeting place leads the plan of a gathering bot only",
+        GatheringLeads(member) && GatheringLeads(settled(member)) && !GatheringLeads(better) &&
+            !GatheringLeads(settled(better)) && !GatheringLeads(none) && !GatheringLeads(spotOnly),
         Summary(member));
 
     Snapshot asking = gathering;
@@ -364,7 +388,7 @@ inline std::vector<Check> OfferChecks()
     FillCityWay(seeking, noWays, 7.0f, noCity);
     Add(checks, "purpose: the step city's asker gets the forced Join to the nearest capital by route, no one else",
         trip && trip->kind == GoalKind::Join && trip->forced && trip->reason == "city" && trip->place.x == -4900.0f &&
-            onlyJoinRest(walking) && !Has(Rank(notAsked, way), GoalKind::Join) &&
+            onlyJoinRest(walking) && !GatheringLeads(walking) && !Has(Rank(notAsked, way), GoalKind::Join) &&
             !Has(Rank(seeking, deadWay), GoalKind::Join) && !Has(Rank(sickSeeking, way), GoalKind::Join) &&
             !noCity.city && !Has(Rank(seeking, noCity), GoalKind::Join),
         Summary(walking));

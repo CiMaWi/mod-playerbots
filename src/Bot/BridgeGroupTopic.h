@@ -26,12 +26,13 @@ namespace PlayerbotBridge::Topics
 // The row kinds (BotStateItem::code) of the group topic
 enum class GroupRow : std::uint8_t
 {
-    None,       // no group: before any other row
-    Member,     // name, value = level, extra = class id; the text its class, role, a player, the leader
-    Purpose,    // name = the purpose's kind word (GroupPurposeRules::KindWord)
-    Aim,        // a company's aim: name = questing or the elite quest's title, value = its quest id (0: questing)
-    Wish,       // the bot's own wish: name = its kind word; the text its reason and state
-    Suggestion  // the same for a wish that is the group's choice (CompanyRules::WishClass::GroupChoice)
+    None,        // no group: before any other row
+    Member,      // name, value = level, extra = class id; the text its class, role, a player, the leader
+    Purpose,     // name = the purpose's kind word (GroupPurposeRules::KindWord)
+    Aim,         // a company's aim: name = questing or the elite quest's title, value = its quest id (0: questing)
+    Wish,        // the bot's own wish: name = its kind word; the text its reason and state
+    Suggestion,  // the same for a wish that is the group's choice (CompanyRules::WishClass::GroupChoice)
+    Dungeon      // a dungeon party with a person (groups-3 GC13): name = the dungeon; the text who goes first, the wait
 };
 
 inline char const* RowWord(GroupRow row)
@@ -51,11 +52,14 @@ inline char const* RowWord(GroupRow row)
             return L::ROW_GROUP_WISH;
         case GroupRow::Suggestion:
             return L::ROW_GROUP_SUGGESTION;
+        case GroupRow::Dungeon:
+            return L::ROW_GROUP_DUNGEON;
     }
     return "";
 }
 
-// The most entries: five members (a party; a raid's first five in group order), the purpose, the aim and the wish
+// The most entries: five members (a party; a raid's first five in group order), the purpose, the aim (a company's) or
+// the dungeon (a dungeon party's), and the wish
 constexpr std::size_t GROUP_SHOWN = 8;
 constexpr std::size_t GROUP_MEMBERS_SHOWN = GROUP_SHOWN - 3;
 
@@ -82,7 +86,14 @@ struct GroupInput
     std::string wishState;   // CompanyRules::WishStateWord
     bool suggestion{false};  // the wish is the group's choice
     std::string invitedTo;   // the leader of the group the bot holds an open invitation to; empty: none
+    std::string dungeon;     // the dungeon of a party with a person, by name; empty: none
+    bool outside{false};     // the bot has not entered that dungeon yet
+    std::string goesFirst;   // who goes first there, by name, GOES_FIRST_SELF for the bot itself; empty: none
+    std::string waitsFor;    // what the party waits for (DungeonCompanyRules::WaitWord); empty: nothing
 };
+
+// The state key goes_first of the bot that goes first itself: no name, which begins with a capital
+constexpr char const* GOES_FIRST_SELF = "self";
 
 // A word list as plain words: underscores as spaces, no digits, single spaces ("repair 3" -> "repair")
 inline std::string Spoken(std::string_view text)
@@ -151,6 +162,20 @@ inline void GroupItems(GroupInput const& in, std::vector<BotStateItem>& items)
         add(GroupRow::Purpose, in.purpose, 0, 0, std::string(L::GROUP_PURPOSE) + Spoken(in.purpose) + '.');
     if (!in.aim.empty())
         add(GroupRow::Aim, in.aim, in.aimQuest, 0, std::string(L::GROUP_AIM) + in.aim + '.');
+    if (!in.dungeon.empty())
+    {
+        std::string text = std::string(L::GROUP_DUNGEON) + Spoken(in.dungeon);
+        if (in.outside)
+            text += L::GROUP_NOT_INSIDE;
+        if (in.goesFirst == GOES_FIRST_SELF)
+            text += L::GROUP_FIRST_ME;
+        else if (!in.goesFirst.empty())
+            text += L::GROUP_AND + in.goesFirst + L::GROUP_FIRST;
+        for (L::WaitText const& wait : L::GROUP_WAITS)
+            if (in.waitsFor == wait.Word)
+                text += std::string(L::GROUP_AND) + wait.Text;
+        add(GroupRow::Dungeon, in.dungeon, 0, 0, std::move(text) + '.');
+    }
     if (!in.wishKind.empty())
     {
         std::string text = in.suggestion ? L::GROUP_SUGGEST : L::GROUP_WISH;
@@ -162,8 +187,9 @@ inline void GroupItems(GroupInput const& in, std::vector<BotStateItem>& items)
     }
 }
 
-// The open state keys of every request (BotStateFacts::open): purpose, aim, wish, wish_state and invited_to, each
-// while it has a value
+// The open state keys of every request (BotStateFacts::open): purpose, aim, wish, wish_state, invited_to and, of a
+// dungeon party with a person, dungeon, goes_first and waits_for, each while it has a value. Eight in all, the wire's
+// most (mod-ollama-chat MaxOpenKeys)
 inline std::vector<StateKey> GroupKeys(GroupInput const& in)
 {
     std::vector<StateKey> keys;
@@ -178,6 +204,14 @@ inline std::vector<StateKey> GroupKeys(GroupInput const& in)
     }
     if (!in.invitedTo.empty())
         keys.push_back({"invited_to", in.invitedTo});
+    if (!in.dungeon.empty())
+    {
+        keys.push_back({"dungeon", in.outside ? in.dungeon + BridgeTexts::Lookups::GROUP_NOT_INSIDE : in.dungeon});
+        if (!in.goesFirst.empty())
+            keys.push_back({"goes_first", in.goesFirst});
+        if (!in.waitsFor.empty())
+            keys.push_back({"waits_for", in.waitsFor});
+    }
     return keys;
 }
 }  // namespace PlayerbotBridge::Topics

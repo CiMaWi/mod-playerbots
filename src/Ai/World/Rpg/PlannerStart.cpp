@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <atomic>
 #include <functional>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -148,7 +147,8 @@ uint64 GainNow(Player* bot, Goals::GoalKind kind)
 
 // Where the goal's place and quest are for the bot (GoalApply::ExecutorFor). A delivery on the bot's map passes the
 // turn-in test: no reward POI here or a turn-in that failed there (low priority) does not start
-GoalApply::Reach ReachOf(Player* bot, GoalApply::Active const& goal, QuestTests const& tests)
+GoalApply::Reach ReachOf(Player* bot, GoalApply::BotGoals const& goals, GoalApply::Active const& goal,
+                         QuestTests const& tests)
 {
     GoalApply::Reach reach;
     reach.sameMap = goal.place.map == bot->GetMapId();
@@ -157,6 +157,7 @@ GoalApply::Reach ReachOf(Player* bot, GoalApply::Active const& goal, QuestTests 
             reach.sameMap ? tests.turnIn(goal.target) : bot->GetQuestStatus(goal.target) == QUEST_STATUS_COMPLETE;
     reach.there =
         Placed(bot, goal.place, true) && bot->GetDistance2d(goal.place.x, goal.place.y) <= GoalApply::GIVER_YARDS;
+    reach.unplaced = !GoalApply::UnplacedNeeds(goals.plan.get(), goal).empty();
     return reach;
 }
 
@@ -260,7 +261,9 @@ bool StartFarStop(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Q
             GoalApply::OrderNotStarted(goals);
             return false;
         }
-        RpgStatus::Start(botAI, RpgStatus::TripTo(PositionOf(place)), word);
+        NewRpgInfo::Travel trip = RpgStatus::TripTo(PositionOf(place));
+        trip.groupStop = order.node;
+        RpgStatus::Start(botAI, std::move(trip), word);
         GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
         WriteRouteRow(bot, goals);
         Planner::BotState const& state = botAI->planner;
@@ -343,6 +346,7 @@ bool StartFar(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint3
     auto const arrived = [bot](QuestOrder const& order)
     { return order.mapId == bot->GetMapId() && bot->GetDistance2d(order.x, order.y) <= GoalApply::FAR_ARRIVED_YARDS; };
     bool const fresh = !goals.route.farOrder;
+    uint8 const trips = goals.route.farTrips;  // NextFar clears the count at the arrival
     GoalApply::RouteNext next = GoalApply::NextFar(goals, node, memory, arrived, log, now, BlockMs());
     if (fresh && goals.route.farOrder)
         LogFarMove(bot, GoalApply::FarRouteOf(goals.plan.get(), node), node);
@@ -385,8 +389,8 @@ bool StartFar(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint3
     GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
     WriteRouteRow(bot, goals);
     // Questing-3 QT3c: a move that reached its place (the night checks count the moves that did not)
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "move", "arrived",
-                       static_cast<float>(goals.route.farTrips), {}, node);
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "move", "arrived", static_cast<float>(trips), {},
+                       node);
     botAI->planner.AskPlan(ASK_OTHER);
     return true;
 }
@@ -429,6 +433,10 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
     {
         case GoalApply::Executor::Route:
             return StartRoute(botAI, bot, goals, goal.target, word);
+        case GoalApply::Executor::Step:
+            return Placed(bot, goal.place, true) &&
+                   NewRpgInternal::StartStepOrder(botAI, bot, PositionOf(goal.place),
+                                                  GoalApply::UnplacedNeeds(goals.plan.get(), goal), word);
         case GoalApply::Executor::Deliver:
             if (Quest const* quest = sObjectMgr->GetQuestTemplate(goal.target))
             {
@@ -460,28 +468,28 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                 RpgStatus::Start(botAI, std::move(gather), word);
                 return true;
             }
-            bool const circuit = plan && !plan->gatherStops.empty() && plan->gatherStops.front() == goal.target;
+            Goals::GoalPlan::GatherCircuit const* const circuit = plan ? plan->CircuitOf(goal.target) : nullptr;
             uint32 creatures = 0;
             if (circuit)
             {
-                gather.circuit.assign(plan->gatherStops.begin(), plan->gatherStops.end());
-                gather.laps = std::max<uint32>(plan->gatherLaps, 1);
+                gather.circuit.assign(circuit->stops.begin(), circuit->stops.end());
+                gather.laps = std::max<uint32>(circuit->laps, 1);
                 creatures = static_cast<uint32>(
-                    std::count_if(plan->gatherStops.begin(), plan->gatherStops.end(), Gather::IsCreatureStop));
+                    std::count_if(circuit->stops.begin(), circuit->stops.end(), Gather::IsCreatureStop));
                 // The span the observed rate counts (WPC13b): its zone and way as the circuit row names them
                 gather.spanStartMs = std::max<uint32>(getMSTime(), 1);
                 gather.span.zone = bot->GetZoneId();
                 gather.span.way =
-                    GatherRate::WayOf(static_cast<uint32>(plan->gatherStops.size()), plan->gatherHerbStops, creatures);
-                gather.visit = PlaceFeed::Begin(bot, PlaceOfLap(plan->gatherStops, plan->gatherHerbStops));  // EC36b
+                    GatherRate::WayOf(static_cast<uint32>(circuit->stops.size()), circuit->herbStops, creatures);
+                gather.visit = PlaceFeed::Begin(bot, PlaceOfLap(circuit->stops, circuit->herbStops));  // EC36b
             }
             RpgStatus::Start(botAI, std::move(gather), word);
             if (circuit)
                 WorldLog::Decision(
                     bot, WorldLogFormat::DecisionKind::Profession, Professions::ChoiceWord(Professions::Choice::Gather),
-                    Professions::ReasonWord(Professions::Reason::Circuit), static_cast<float>(plan->gatherStops.size()),
-                    {{"laps", static_cast<float>(std::max<uint32>(plan->gatherLaps, 1))},
-                     {"herbs", static_cast<float>(plan->gatherHerbStops)},
+                    Professions::ReasonWord(Professions::Reason::Circuit), static_cast<float>(circuit->stops.size()),
+                    {{"laps", static_cast<float>(std::max<uint32>(circuit->laps, 1))},
+                     {"herbs", static_cast<float>(circuit->herbStops)},
                      {"creatures", static_cast<float>(creatures)}},
                     goal.target);
             if (circuit)
@@ -557,51 +565,24 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
         case GoalApply::Executor::Join:
         {
             // Its own purpose's way (groups and guilds WS12d): a bot whose purpose gathers, the asker or a member,
-            // walks to the meeting place; no offer stands behind it, so nothing is answered
-            if (std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
-                purpose && purpose->asker == goal.target)
-            {
-                // The asker's step city (WS12e): the same status walks to the capital the plan picked
-                bool const city = purpose->asker == bot->GetGUID().GetCounter() &&
-                                  purpose->state == GroupPurposeRules::State::Assembling &&
-                                  purpose->step == static_cast<uint8>(AssemblyRules::Step::City);
-                // Dungeons WD6a: a set-out party's member on its way in takes the same status again
-                if (!GroupPurposeRules::StillMeeting(purpose->kind, purpose->state, purpose->step) &&
-                    !GroupPurposeMgr::GoesIn(*purpose, bot) && (!city || !Placed(bot, goal.place, false)))
-                    return false;
-                NewRpgInfo::DoJoin join;
-                if (city)
-                    join.city = PositionOf(goal.place);
-                join.asker = purpose->asker;
-                join.deadline = purpose->deadline + NewRpgDoJoinAction::JOIN_GRACE_SECONDS;
-                join.joined = true;
-                RpgStatus::Start(botAI, std::move(join), word);
-                return true;
-            }
-            // The take (groups and guilds WS12c): the asker's offer still in the bot's inbox and not answered yet; the
-            // world thread seats the takers at the step's end and joins them, DO_JOIN waits for that. The way the
-            // take names is the yards to the meeting place (shorter is seated first); another map is farthest
-            std::shared_ptr<AssemblyMgr::Inbox const> const inbox = AssemblyMgr::Instance().CurrentInbox();
-            std::vector<AssemblyMgr::OfferNote> const* const notes = OffersIn(*inbox, bot);
-            AssemblyMgr::OfferNote const* note = nullptr;
-            for (std::size_t index = 0; notes && !note && index < notes->size(); ++index)
-                if ((*notes)[index].asker == goal.target)
-                    note = &(*notes)[index];
-            if (!note || Answered(botAI->planner, note->asker, note->serial))
+            // walks to the meeting place. An offer's Join never starts: its take is a message (AnswerOffers)
+            std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
+            if (!purpose || purpose->asker != goal.target)
                 return false;
-            float const way = note->map == bot->GetMapId() ? bot->GetExactDist(note->x, note->y, note->z)
-                                                           : std::numeric_limits<float>::max();
+            // The asker's step city (WS12e): the same status walks to the capital the plan picked
+            bool const city = purpose->asker == bot->GetGUID().GetCounter() &&
+                              purpose->state == GroupPurposeRules::State::Assembling &&
+                              purpose->step == static_cast<uint8>(AssemblyRules::Step::City);
+            // Dungeons WD6a: a set-out party's member on its way in takes the same status again
+            if (!GroupPurposeMgr::Meets(*purpose, bot) && !GroupPurposeMgr::GoesIn(*purpose, bot) &&
+                (!city || !Placed(bot, goal.place, false)))
+                return false;
             NewRpgInfo::DoJoin join;
-            join.asker = note->asker;
-            join.serial = note->serial;
-            join.deadline = note->ends + NewRpgDoJoinAction::JOIN_GRACE_SECONDS;
-            Goals::OfferAnswer const* answer = nullptr;
-            if (goals.plan)
-                for (Goals::OfferAnswer const& planned : goals.plan->ranked.offerAnswers)
-                    if (planned.asker == note->asker && planned.serial == note->serial)
-                        answer = &planned;
-            SendAnswer(botAI, bot, note->asker, note->serial, true, way, goal.reason.c_str(),
-                       goal.valuePerMinute * goal.minutes, answer);
+            if (city)
+                join.city = PositionOf(goal.place);
+            join.asker = purpose->asker;
+            join.deadline = purpose->deadline + NewRpgDoJoinAction::JOIN_GRACE_SECONDS;
+            join.joined = true;
             RpgStatus::Start(botAI, std::move(join), word);
             return true;
         }
@@ -771,7 +752,7 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
     // had left goes on the need row below
     bool const endsOrder = option.level >= Goals::NeedLevel::Pressing && GoalApply::OrderUnderWay(goals);
     float const workLeft = endsOrder ? GoalApply::MostWorkLeft(*goals.route.running, WorkLeftOf(bot)) : 0.0f;
-    GoalApply::Executor const executor = GoalApply::ExecutorFor(goal, ReachOf(bot, goal, tests));
+    GoalApply::Executor const executor = GoalApply::ExecutorFor(goal, ReachOf(bot, goals, goal, tests));
     uint64 const key = GoalApply::GoalKey(goal, executor);
     goals.notStarted = {GoalApply::Refusal::Start, executor};  // planner-4 PW1: StartGoal's steps narrow the path
     // NQ5: an errand or bind that cannot start this second is no refusal: nothing is waited for or blocked
@@ -784,12 +765,16 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
     // Planner-3 PV3 (PV.1): the route cannot start while a live entry refuses a start where the bot stands (its
     // order's walk would be refused at once, SpotEnd::Refused): no failure and no block, the next plan tries again
     bool const startRefused = executor == GoalApply::Executor::Route && StartRefusedHere(botAI, bot);
+    // Planner-7 PX2b: while its take of an offer is open the bot asks for no party of its own (its purpose would refuse
+    // the seat); the next plan tries again
+    bool const asksParty = executor == GoalApply::Executor::Ask || executor == GoalApply::Executor::Dungeon ||
+                           (executor == GoalApply::Executor::Objective && goal.slots);
+    bool const notYet = blocked || startRefused || (asksParty && TakeOpen(botAI->planner));
     // Strength SG8 (PLAN 3.6): an interlude keeps the strength goal it interrupts (the needs' trip does not end an
     // earning): its run is set aside while the goal's status hands over and given back once the interlude holds
     std::optional<GoalApply::StrengthRun> aside = GoalApply::SetStrengthAside(goals, goal.kind);
     GoalApply::StartResult const result = GoalApply::StartActive(
-        goals, goal.kind, executor,
-        {key, log, XpNow(bot), true, now, BlockMs(), GainNow(bot, goal.kind), blocked != nullptr || startRefused},
+        goals, goal.kind, executor, {key, log, XpNow(bot), true, now, BlockMs(), GainNow(bot, goal.kind), notYet},
         [&] { return StartGoal(botAI, bot, goals, goal, executor, tests, word); });
     GoalApply::NoteStoneStart(goals, goal.reason, result, goals.notStarted.path);
     if (result != GoalApply::StartResult::Started && aside)

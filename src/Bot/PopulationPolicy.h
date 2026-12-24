@@ -909,6 +909,60 @@ inline std::string ResizePlanText(std::vector<ResizeRange> const& ranges)
     return text;
 }
 
+// One row of playerbots_account_type as the startup factory's account count reads it
+struct AccountRow
+{
+    uint8_t type = 0;            // 0 unassigned, 1 RNDbot, 2 AddClass
+    bool hasCharacters = false;  // in this realm
+    bool ownPrefix = false;      // the account's name has this instance's prefix
+};
+
+struct AccountNeeds
+{
+    uint32_t rndBot = 0;
+    uint32_t addClass = 0;
+    uint32_t configured = 0;  // Playerbots.RandomBotAccountCount
+};
+
+struct AccountTotal
+{
+    uint32_t calculated = 0;   // the accounts in use and the ones still missing
+    uint32_t total = 0;        // the same, or the configured count if that is larger
+    uint32_t otherPrefix = 0;  // rows skipped: another prefix
+    uint32_t unused = 0;       // rows skipped: own, unassigned, no characters in this realm
+};
+
+// The accounts the startup factory covers: it makes and fills `<prefix>0 .. <prefix><total - 1>`. So only accounts of
+// that prefix count. A foreign row would raise the total above the own accounts, and the factory would then make new
+// accounts at every start. Unassigned accounts without characters here belong to other realms on the login database.
+inline AccountTotal CountAccounts(std::vector<AccountRow> const& rows, AccountNeeds const& needs)
+{
+    AccountTotal result;
+    uint32_t rndBot = 0;
+    uint32_t addClass = 0;
+    uint32_t unassigned = 0;
+    for (AccountRow const& row : rows)
+    {
+        if (!row.ownPrefix)
+            ++result.otherPrefix;
+        else if (row.type == 1)
+            ++rndBot;
+        else if (row.type == 2)
+            ++addClass;
+        else if (row.type == 0 && row.hasCharacters)
+            ++unassigned;
+        else if (row.type == 0)
+            ++result.unused;
+    }
+
+    // The unassigned accounts cover what is missing of both kinds; the rest is made
+    uint32_t const missing = (needs.rndBot > rndBot ? needs.rndBot - rndBot : 0) +
+                             (needs.addClass > addClass ? needs.addClass - addClass : 0);
+    result.calculated = rndBot + addClass + std::max(unassigned, missing);
+    result.total = std::max(result.calculated, needs.configured);
+    return result;
+}
+
 // WL19a: the startup factory's refill (RandomPlayerbotFactory::CreateRandomBots). Upstream fills every bot account to
 // a full set of characters at every start. Where the population follows the targets (BotKind::FollowsTargets) the
 // roster is filled only while it is empty, up to its count (RefillTarget), so a resize's deletions stay deleted, and

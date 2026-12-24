@@ -605,7 +605,8 @@ inline constexpr char const* WISH_HOLD_SENTENCE = "Wait with what you said you w
 inline constexpr char const* WISH_HOLD_STATE = "waiting with its wish";
 
 // The catalogue's sentence of the act wish_go (groups-2 GR16): the person agrees to the bot's wish.
-inline constexpr char const* WISH_GO_SENTENCE = "Go ahead with what you said you want to do.";
+inline constexpr char const* WISH_GO_SENTENCE =
+    "Go ahead with what you said you want to do or asked to begin, once the person agrees. It begins by this act only.";
 
 // How the act wish_go reads in the bot's state.
 inline constexpr char const* WISH_GO_STATE = "going ahead with its wish";
@@ -626,10 +627,13 @@ inline constexpr char const* TAKE_SEAT_STATE = "taking you into the party";
 
 // The catalogue's sentence of the act group_aim (groups-2 GR20): the person names what its company is for.
 inline constexpr char const* GROUP_AIM_SENTENCE =
-    "Set what the party you share with the person you are talking to is for: questing, or an elite quest of your log.";
+    "Set what the party you share with the person you are talking to is for: questing, an elite quest of your log, or "
+    "a dungeon to go to together.";
 
-// The parameter quest of group_aim: an elite quest of the bot's log by name, or the word GROUP_AIM_QUESTING.
-inline constexpr char const* GROUP_AIM_QUEST = "The elite quest of your log the party is for, or questing.";
+// The parameter quest of group_aim: an elite quest of the bot's log or a dungeon by name (groups-3 GC10), or the word
+// GROUP_AIM_QUESTING.
+inline constexpr char const* GROUP_AIM_QUEST =
+    "The elite quest of your log or the dungeon the party is for, by name, or questing.";
 inline constexpr char const* GROUP_AIM_QUESTING = "questing";
 
 // How the act group_aim reads in the bot's state. {quest} stands for the parameter of that name.
@@ -648,6 +652,20 @@ inline constexpr char const* SIDE_ORDER_NUMBER = "How many bots are asked for.";
 
 // How the act side_order reads in the bot's state. {order}, {place} stand for the parameters of that name.
 inline constexpr char const* SIDE_ORDER_STATE = "passing on the order to {order}: {place}";
+
+// The catalogue's sentence of the act lead_way (groups-3 GC13): in a dungeon with a person, who goes first.
+inline constexpr char const* LEAD_WAY_SENTENCE =
+    "Settle who goes first through the dungeon you are in with the person you are talking to.";
+
+// The parameter who of lead_way: one of the two words LEAD_WAY_ME, LEAD_WAY_YOU, as the person means them.
+inline constexpr char const* LEAD_WAY_WHO =
+    "me: the person goes first and you follow; you: your party's tank goes first and they follow.";
+inline constexpr char const* LEAD_WAY_ME = "me";
+inline constexpr char const* LEAD_WAY_YOU = "you";
+inline constexpr char const* const LEAD_WAY_WORDS[] = {LEAD_WAY_ME, LEAD_WAY_YOU};
+
+// How the act lead_way reads in the bot's state.
+inline constexpr char const* LEAD_WAY_STATE = "settling who goes first";
 
 // The catalogue's sentence of the act share_quest.
 inline constexpr char const* SHARE_QUEST_SENTENCE = "Share a quest of your log with your group.";
@@ -869,7 +887,8 @@ inline constexpr char const* NEEDS_SHORT_FOR = " short for ";
 // GROUP_OPEN, its class word, GROUP_AND and its role word, GROUP_PERSON for a player, GROUP_LEADS for the leader, a
 // full stop. The purpose, aim and wish lines: their start, the words, a full stop; a wish's reason in GROUP_REASON_*.
 inline constexpr char const* GROUP_SENTENCE =
-    "Your group: its members with class and role, who leads, what it is for, its aim, and the wish you said.";
+    "Your group: its members with class and role, who leads, what it is for, its aim, the dungeon you are in with who "
+    "goes first and what you wait for, and the wish you said.";
 inline constexpr char const* GROUP_NONE = "I am in no group.";
 inline constexpr char const* GROUP_ME = " (me)";
 inline constexpr char const* GROUP_OPEN = ": ";
@@ -883,6 +902,27 @@ inline constexpr char const* GROUP_PURPOSE = "The group's purpose: ";
 inline constexpr char const* GROUP_AIM = "The group's aim: ";
 inline constexpr char const* GROUP_WISH = "My wish: ";
 inline constexpr char const* GROUP_SUGGEST = "My suggestion for the group: ";
+// Groups-3 GC13: a dungeon party's line: GROUP_DUNGEON and the dungeon's name, who goes first (GROUP_FIRST_ME for the
+// bot itself, else GROUP_AND, the name and GROUP_FIRST), GROUP_AND and what the party waits for (GROUP_WAITS, by its
+// word, DungeonCompanyRules::WAIT_WORDS), a full stop.
+inline constexpr char const* GROUP_DUNGEON = "Our dungeon: ";
+inline constexpr char const* GROUP_FIRST_ME = ", I go first";
+inline constexpr char const* GROUP_FIRST = " goes first";
+// Groups-3 GC20: after the dungeon's name while the bot is not in it, in the group topic and the state key dungeon.
+inline constexpr char const* GROUP_NOT_INSIDE = ", not entered yet";
+struct WaitText
+{
+    char const* Word;
+    char const* Text;
+};
+inline constexpr WaitText GROUP_WAITS[] = {{"logged_out", "we wait for the player, who has logged out"},
+                                           {"dead", "we wait for the player, who is dead"},
+                                           {"outside", "we wait for the player to come in"},
+                                           {"members", "we wait for the rest of us to come in"},
+                                           {"start_word", "we wait for the player's word to start"},
+                                           {"held", "the player asked us to wait"},
+                                           {"away", "we wait for the player to catch up"},
+                                           {"rest", "we wait for the player to rest"}};
 inline constexpr char const* GROUP_REASON_OPEN = " (";
 inline constexpr char const* GROUP_REASON_CLOSE = ")";
 }  // namespace Lookups
@@ -967,6 +1007,29 @@ inline constexpr char const* NO_OFFER = "You have not asked them to join your pa
 // What the model is told when group_aim finds no company in the bot's group (groups-2 GR20).
 inline constexpr char const* NO_COMPANY = "You and the person are not companions in one party.";
 
+// What the model is told when group_aim names a dungeon no bot of the party goes to (groups-3 GC10), the asked bot's
+// own reason: level, no_way, not_there.
+inline constexpr char const* DUNGEON_LEVEL = "That dungeon is not for your level.";
+inline constexpr char const* NO_WAY = "You know no way to that dungeon on foot.";
+inline constexpr char const* NOT_THERE = "Your party cannot take that dungeon on.";
+
+// What the model is told when the dungeon's name fits several wings (which_wing, groups-3 GC10): the wings by the
+// dungeon finder's names.
+inline constexpr char const* WINGS_MONASTERY =
+    "The Scarlet Monastery has four wings: Graveyard, Library, Armory and Cathedral. Ask which one they mean.";
+inline constexpr char const* WINGS_BLACKROCK_DEPTHS =
+    "Blackrock Depths has two parts: Prison and Upper City. Ask which one they mean.";
+inline constexpr char const* WINGS_STRATHOLME =
+    "Stratholme has two parts: Main Gate and Service Entrance. Ask which one they mean.";
+inline constexpr char const* WINGS_MARAUDON =
+    "Maraudon has three parts: Orange Crystals, Purple Crystals and Pristine Waters. Ask which one they mean.";
+inline constexpr char const* WINGS_DIRE_MAUL =
+    "Dire Maul has three wings: East, West and North. Ask which one they mean.";
+
+// What the model is told when the reason is no_dungeon or no_tank (lead_way, groups-3 GC13).
+inline constexpr char const* NO_DUNGEON = "You are in no dungeon together with them.";
+inline constexpr char const* NO_TANK = "No one but them could tank for you, so they have to go first.";
+
 // What the model is told when the reason is quest_declined (accept_quest, LC33): why the bot takes no such quest.
 inline constexpr char const* QUEST_GREY = "That quest is beneath you by now.";
 inline constexpr char const* QUEST_REPEATS = "That quest comes round again and again; you do not take such quests.";
@@ -1047,7 +1110,34 @@ inline constexpr char const* SENTENCES[] = {"You just put on a new item that is 
 // Groups-2 GR21: the lead before a starter's detail word (StarterRules::Entry::Detail, its underscores read as
 // spaces), in the same order; empty: the kind says no detail. The chat module ends the cause with it.
 inline constexpr char const* DETAIL_LEADS[] = {
-    "", "", "", "", "", "", "", "What you want:", "The idea:", "Your answer:", ""};
+    "", "", "", "", "", "", "", "What you want:", "The idea:", "Your answer:", "The dungeon and their role:"};
+
+// Groups-3 GC13: the details that are told by a sentence of their own, in place of the kind's sentence and lead: what
+// a dungeon party asks its person (the wish kinds start_run and leave_dungeon) and what it only says (wait_for_you,
+// run_done, needs_you: Asks false, no wish stands behind them). The hub's notes find each by its beginning
+// (prompt-texts.mjs CAUSE_KINDS).
+struct DetailSentence
+{
+    char const* Detail;
+    char const* Sentence;
+    bool Asks;
+};
+inline constexpr DetailSentence DETAIL_SENTENCES[] = {
+    {"start_run", "Your party is in the dungeon and ready, and only the player's word to start is missing.", true},
+    {"leave_dungeon", "You just thought that your party had better leave this dungeon.", true},
+    {"wait_for_you", "Your party in the dungeon is waiting for the player.", false},
+    {"run_done", "Your party has just finished this dungeon.", false},
+    {"needs_you", "Your party in the dungeon cannot go on without the player's help.", false}};
+
+// The row of a detail that has its own sentence, nullptr for any other
+constexpr DetailSentence const* SentenceOf(std::string_view detail)
+{
+    for (DetailSentence const& row : DETAIL_SENTENCES)
+        if (detail == row.Detail)
+            return &row;
+
+    return nullptr;
+}
 }  // namespace Starters
 
 // ---------------------------------------------------------------------------------------------
@@ -1062,7 +1152,21 @@ inline constexpr char const* BATTLEGROUND = "It was said in battleground chat.";
 inline constexpr char const* GENERAL = "It was said in the General channel.";
 inline constexpr char const* TRADE = "It was said in the Trade channel.";
 inline constexpr char const* LOCAL_DEFENSE = "It was said in the LocalDefense channel.";
+
+// The place of a bot that stands in the open world where the land bears a dungeon's name (groups-3 GC20): {place}.
+inline constexpr char const* AT_DUNGEON = "the way into {place}, outside the dungeon";
 }  // namespace Places
+
+// ---------------------------------------------------------------------------------------------
+// 7c. Asked: a line that may answer what the bot asked its group (groups-3 GC20; read by the chat module)
+// ---------------------------------------------------------------------------------------------
+namespace Asked
+{
+// One observation of a person's line while the bot's wish waits for that person's word (CompanyRules::WaitsForWord).
+inline constexpr char const* OPEN =
+    "What you want still waits for the player's word, and saying that it begins does not begin it. If they agree now, "
+    "go ahead with it as an act before you say so; if they ask you to wait, wait with it as an act.";
+}  // namespace Asked
 
 // ---------------------------------------------------------------------------------------------
 // 8. Codes on the wire
@@ -1271,6 +1375,7 @@ inline constexpr char const* ROW_GROUP_PURPOSE = "purpose";
 inline constexpr char const* ROW_GROUP_AIM = "aim";
 inline constexpr char const* ROW_GROUP_WISH = "wish";
 inline constexpr char const* ROW_GROUP_SUGGESTION = "suggestion";
+inline constexpr char const* ROW_GROUP_DUNGEON = "dungeon";
 inline constexpr char const* ROW_NEED_PASSING = "passing";
 inline constexpr char const* ROW_NEED_RESERVE = "reserve";
 inline constexpr char const* ROW_NEED_SAVING = "saving";

@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string_view>
 #include <utility>
 
 #include "StatusEndTypes.h"
@@ -279,12 +280,15 @@ public:
         return *trip;
     }
 
-    // The holder ends or is replaced: its trip ends with the same outcome, and nobody is left to read it. False: no
-    // trip was held
+    // The holder ends or is replaced: its trip ends with the same outcome, and nobody is left to read it, nor the
+    // unread end of its earlier trip (the follow code's own stays: it is no status). False: no trip was held
     bool End(Outcome outcome, char const* word)
     {
         if (!trip)
+        {
+            unread = unread && endHolder >= STATUS_COUNT;
             return false;
+        }
         lastEnd = {outcome, word};
         trip.reset();
         holder = STATUS_IDLE;
@@ -312,6 +316,14 @@ public:
             return std::nullopt;
         unread = false;
         return lastEnd;
+    }
+
+    // The same, only where the end's word is this one: any other end stays unread
+    std::optional<TripEnd> TakeEnd(std::uint32_t status, std::string_view word)
+    {
+        if (!unread || !lastEnd.word || word != lastEnd.word)
+            return std::nullopt;
+        return TakeEnd(status);
     }
 
     // A reset: Kept, the trip and its holder go on (a far teleport); Fresh, the holder starts over without its trip

@@ -198,6 +198,8 @@ struct Request
     // Groups-2 GR19a: the persons offered a seat in this request, each once (a new round keeps them). No planner
     // answers for a person, so it is in neither offered nor asked: no step waits for it, and its yes is TakeSeat
     std::unordered_set<uint32_t> persons;
+    // Planner PX2d: the city step's capitals worth the walk (CitiesWorth), unset until looked; not saved
+    std::optional<uint8_t> cities;
     uint32_t personUntil = 0;  // GR19b: until when the request waits for a person's yes at its last step (PersonsAsked)
     // An elite request's figures for its candidates' worth (WS3b): the asker's worth of the target in value units and
     // its work in minutes; not saved, so 0 after a restart (then only a test's joins takes)
@@ -312,9 +314,24 @@ inline bool Offerable(Request const& request, uint32_t guid)
            (request.only.empty() || std::find(request.only.begin(), request.only.end(), guid) != request.only.end());
 }
 
-// Groups-2 GR19a (GR.12): the kinds whose requests may offer a seat to a person. An elite quest's party may take one
-// (GR19b asks); a dungeon's not yet (dungeons DV4 decides), nor a meet, a questing group or a company
-inline bool OffersPersons(Kind kind) { return kind == Kind::EliteQuest; }
+// Groups-2 GR19a (GR.12): the kinds whose requests may offer a seat to a person. An elite quest's party and a
+// dungeon's (groups-3 GC11, GC.4) may take one (GR19b asks); not a meet, a questing group or a company
+inline bool OffersPersons(Kind kind) { return kind == Kind::EliteQuest || kind == Kind::Dungeon; }
+
+// The index of the open slot the roles and level are seated in, a slot of its own role before an any slot; the
+// slots' size when none takes it
+inline size_t SeatFor(Request const& request, uint8_t roles, uint8_t level)
+{
+    size_t seat = request.slots.size();
+    for (size_t index = 0; index < request.slots.size(); ++index)
+    {
+        Slot const& slot = request.slots[index];
+        if (!slot.member && SlotTakes(slot, roles, level) &&
+            (seat == request.slots.size() || (request.slots[seat].role == Role::Any && slot.role != Role::Any)))
+            seat = index;
+    }
+    return seat;
+}
 
 // Empty when the request may begin, else what is wrong
 inline std::string Validate(Request const& request, uint32_t now)
@@ -405,6 +422,7 @@ inline void StartStep(Request& request, Step step, uint32_t now, Tuning const& t
     request.offersMade = false;
     request.held = false;
     request.offered.clear();
+    request.cities.reset();
 }
 
 // The step's offers came after a hold (the asker could not be seen): the hold used none of the step's time, which
@@ -600,6 +618,43 @@ std::vector<Offer> Candidates(Request const& request, Planner::WhoEntry const& a
     return Candidates(request, asker, who, friends, held, [](uint32_t) { return uint32_t{0}; }, tuning);
 }
 
+// Where a city step's asker stands: a bank spot of a capital of its side, and the spot's zone
+struct CitySpot
+{
+    uint32_t mapId = 0;
+    uint32_t zoneId = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
+// Planner PX2d: a bit per spot (the first eight) where the city step, the request's current one, would find somebody
+// from there: a bot it would offer a seat, or any person of the asker's side it reaches. No bit: the step is passed
+// over
+template <typename Held, typename Knows>
+uint8_t CitiesWorth(Request const& request, Planner::WhoEntry const& asker, Planner::WhoSnapshot const& who,
+                    std::vector<CitySpot> const& spots, Held const& held, Knows const& knows, Tuning const& tuning)
+{
+    uint8_t worth = 0;
+    for (size_t index = 0; index < spots.size() && index < 8; ++index)
+    {
+        CitySpot const& spot = spots[index];
+        Planner::WhoEntry there = asker;
+        there.mapId = spot.mapId;
+        there.instanceId = 0;
+        there.zoneId = spot.zoneId;
+        there.x = spot.x;
+        there.y = spot.y;
+        there.z = spot.z;
+        bool const person = std::any_of(
+            who.persons.begin(), who.persons.end(), [&](Planner::WhoEntry const& entry)
+            { return entry.person && entry.team == asker.team && StepReaches(Step::City, there, entry, 0, tuning); });
+        if (person || !Candidates(request, there, who, FriendList{}, held, knows, tuning).empty())
+            worth |= static_cast<uint8_t>(1u << index);
+    }
+    return worth;
+}
+
 // False for a bot that may not be offered (in this round already, the asker, a member, lost, or no step open). A
 // person's offer is kept in persons only (GR19a)
 inline bool RecordOffer(Request& request, Offer const& offer)
@@ -656,14 +711,11 @@ inline SeatTake TakeSeat(Request& request, Answer const& take, uint32_t now)
     if (!request.persons.count(take.guid))
         return SeatTake::NoOffer;
     uint8_t const roles = take.roles ? take.roles : ClassRoles(take.classId);
-    Slot* seat = nullptr;
-    if (request.state == State::Assembling)
-        for (Slot& slot : request.slots)
-            if (!slot.member && SlotTakes(slot, roles, take.level) &&
-                (!seat || (seat->role == Role::Any && slot.role != Role::Any)))
-                seat = &slot;
-    if (!seat)
+    size_t const index =
+        request.state == State::Assembling ? SeatFor(request, roles, take.level) : request.slots.size();
+    if (index == request.slots.size())
         return SeatTake::Full;
+    Slot* const seat = &request.slots[index];
 
     seat->member = take.guid;
     seat->memberClass = take.classId;

@@ -41,6 +41,7 @@
 #include "BotTacticsInternal.h"
 #include "BotTravel.h"
 #include "BotTravelInternal.h"
+#include "BridgeAbilities.h"
 #include "BridgeQuiet.h"
 #include "BudgetValues.h"
 #include "CastBreakRules.h"
@@ -117,6 +118,7 @@
 #include "PetCast.h"
 #include "PetRules.h"
 #include "PetsAction.h"
+#include "PlannerService.h"
 #include "Player.h"
 #include "PlayerTargetPick.h"
 #include "PlayerbotAIConfig.h"
@@ -611,8 +613,9 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 
     // awareness AW17, AS27b: a fleeing bot's flight step on its own clock, ahead of the steering step, the AI's delays
     // and the engine, a dead bot too, not tied to the fight's open; AS15: else the step of a recovery due or running,
-    // so a fight that rises and falls between two AI ticks still ends it
-    if (awareness && (awareness->fleeing || AwarenessRules::RecoveryLive(awareness->recovery)))
+    // so a fight that rises and falls between two AI ticks still ends it; AV6b: else the notice under a run past
+    if (awareness &&
+        (awareness->fleeing || awareness->passCreature || AwarenessRules::RecoveryLive(awareness->recovery)))
         Awareness::OnFlightTick(this);
     // The scene's frame of a watched bot (Scene.h, awareness-3 AT3a): one relaxed load while no bot is watched
     if (Scene::Any())
@@ -1253,6 +1256,9 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
         TestProbe::Internal(this);
 
     NoteBotPet(bot, petSeen);
+
+    if (planner.stayOrder.asker)
+        PlayerbotBridge::EndStayIfOver(this);
 
     if (strategySnapshotRequested.load(std::memory_order_relaxed))
         TakeStrategySnapshot();
@@ -2377,6 +2383,13 @@ void PlayerbotAI::DoNextAction(bool min)
         if (Battleground* bg = bot->GetBattleground())
             if (bg->GetBgTypeID(true) == BATTLEGROUND_WS)
                 aiObjectContext->GetValue<WsgRouteState>("wsg route")->Reset();
+
+        // Questing-4 QU34: a breaking moment for the running order; the planner's hook never runs for a dead bot
+        if (!bot->InBattleground())
+        {
+            planner.died = true;
+            Planner::SituationChanged(this);
+        }
 
         ChangeEngine(BOT_STATE_DEAD);
         NoteReturn(this, "to_dead");

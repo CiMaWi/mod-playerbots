@@ -28,6 +28,7 @@
 #include "BridgeBotFacts.h"
 #include "BridgeBotTopics.h"
 #include "BridgeBotTraits.h"
+#include "BridgeDungeonNames.h"
 #include "BridgeGroupTopic.h"
 #include "BridgeItemsTopic.h"
 #include "BridgeKnowledgeRules.h"
@@ -44,6 +45,7 @@
 #include "CompanyWishes.h"
 #include "Creature.h"
 #include "DBCStores.h"
+#include "DungeonCatalog.h"
 #include "Formulas.h"
 #include "GameObject.h"
 #include "GameTime.h"
@@ -93,6 +95,26 @@ std::string AreaName(uint32 areaId)
 {
     AreaTableEntry const* entry = sAreaTableStore.LookupEntry(areaId);
     return entry ? PlayerbotAI::GetLocalizedAreaName(entry) : std::string();
+}
+
+// Groups-3 GC20: the name of the land a player stands in; before a dungeon the land often bears its name, so the name
+// alone reads as being inside. One pass over the catalogue per ask, only outside an instance
+std::string PlaceName(Player* player, uint32 areaId)
+{
+    std::string name = AreaName(areaId);
+    if (name.empty() || player->GetMap()->Instanceable())
+        return name;
+
+    if (std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current())
+        for (DungeonCatalog::Entry const& entry : catalogue->entries)
+            if (NamesDungeon(name, entry.name))
+            {
+                std::string place = BridgeTexts::Places::AT_DUNGEON;
+                std::string_view constexpr field = "{place}";
+                return place.replace(place.find(field), field.size(), name);
+            }
+
+    return name;
 }
 
 // The bot's free and total places: the backpack and the plain bags (the core's count takes quivers and soul bags in)
@@ -908,7 +930,23 @@ Topics::GroupInput GroupInputOf(Player* bot)
         }
     }
     if (std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot))
+    {
         in.purpose = std::string(GroupPurposeRules::KindWord(purpose->kind));
+        // Groups-3 GC13: a dungeon party with a person tells which one, who goes first and what it waits for
+        std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue =
+            purpose->withPerson ? DungeonCatalog::Current() : nullptr;
+        if (DungeonCatalog::Entry const* entry = catalogue ? catalogue->Find(purpose->target) : nullptr)
+        {
+            in.dungeon = entry->name;
+            in.outside = bot->GetMapId() != entry->mapId;
+            if (purpose->run.first == bot->GetGUID().GetCounter())
+                in.goesFirst = Topics::GOES_FIRST_SELF;
+            else if (Player const* first =
+                         ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(purpose->run.first)))
+                in.goesFirst = first->GetName();
+            in.waitsFor = DungeonCompanyRules::WaitWord(purpose->run.waits);
+        }
+    }
     GroupPurposeRules::Purpose const* company =
         group ? GroupPurposeMgr::Instance().ByGroup(group->GetGUID().GetCounter()) : nullptr;
     if (company && company->kind == GroupPurposeRules::Kind::Company)
@@ -1299,8 +1337,8 @@ bool ReadBotState(ObjectGuid const& botGuid, ObjectGuid const& partnerGuid, BotS
             facts.questTitle = quest->GetTitle();
     }
 
-    facts.zone = AreaName(bot->GetZoneId());
-    facts.area = AreaName(bot->GetAreaId());
+    facts.zone = PlaceName(bot, bot->GetZoneId());
+    facts.area = PlaceName(bot, bot->GetAreaId());
     facts.mapId = bot->GetMapId();
     facts.x = bot->GetPositionX();
     facts.y = bot->GetPositionY();
@@ -1339,7 +1377,7 @@ bool ReadBotState(ObjectGuid const& botGuid, ObjectGuid const& partnerGuid, BotS
         facts.partnerOnline = true;
         facts.partnerInGroup = group && group->IsMember(partnerGuid);
         facts.partnerVisible = Perceives(bot, partner);
-        facts.partnerZone = AreaName(partner->GetZoneId());
+        facts.partnerZone = PlaceName(partner, partner->GetZoneId());
         facts.partnerSameMap = bot->IsInMap(partner) && bot->InSamePhase(partner);
         if (facts.partnerSameMap)
         {

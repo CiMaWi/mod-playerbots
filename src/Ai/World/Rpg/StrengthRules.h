@@ -264,6 +264,49 @@ inline GearLagResult GearLag(Gear const& gear)
     return result;
 }
 
+// The armour subclasses and off-hand inventory types as the engine numbers them
+constexpr std::uint32_t ARMOR_CLOTH = 1;
+constexpr std::uint32_t ARMOR_LEATHER = 2;
+constexpr std::uint32_t ARMOR_MAIL = 3;
+constexpr std::uint32_t ARMOR_PLATE = 4;
+constexpr std::uint32_t ARMOR_SHIELD = 6;
+constexpr std::uint32_t INVENTORY_SHIELD = 14;
+constexpr std::uint32_t INVENTORY_OFF_HAND_WEAPON = 22;
+constexpr std::uint32_t INVENTORY_HOLDABLE = 23;
+
+// The one armour subclass the class wears at the level
+inline std::uint32_t ArmorSubclassOf(std::uint32_t playerClass, std::uint32_t level)
+{
+    if (playerClass == CLASS_DEATH_KNIGHT)
+        return ARMOR_PLATE;  // plate from their start at 55
+    if (playerClass == CLASS_WARRIOR || playerClass == CLASS_PALADIN)
+        return level >= 40 ? ARMOR_PLATE : ARMOR_MAIL;
+    if (playerClass == CLASS_HUNTER || playerClass == CLASS_SHAMAN)
+        return level >= 40 ? ARMOR_MAIL : ARMOR_LEATHER;
+    if (playerClass == CLASS_DRUID || playerClass == CLASS_ROGUE)
+        return ARMOR_LEATHER;
+    return ARMOR_CLOTH;  // mage, warlock, priest
+}
+
+inline bool ShieldClass(std::uint32_t playerClass)
+{
+    return playerClass == CLASS_WARRIOR || playerClass == CLASS_PALADIN || playerClass == CLASS_SHAMAN;
+}
+
+// Nothing goes to the off hand beside a two-hander, which fills it
+inline bool OffHandTaken(Gear const& gear, std::uint32_t inventoryType)
+{
+    return gear.mainHandFillsOffHand && (inventoryType == INVENTORY_SHIELD || inventoryType == INVENTORY_HOLDABLE ||
+                                         inventoryType == INVENTORY_OFF_HAND_WEAPON);
+}
+
+// The slot a reward item closes lag on: a weapon the main hand may take goes there itself, though equipping it could
+// move the old main hand to the off hand
+inline std::uint8_t RewardSlot(std::uint32_t slots, std::uint8_t slot)
+{
+    return slots & (1u << SLOT_MAIN_HAND) ? SLOT_MAIN_HAND : slot;
+}
+
 // SG9 (SG.5, PLAN 3.5): the lag a reward item closes on its slot, in weighted levels: the slot's lag with what is worn
 // less its lag with the item (item level `itemLevel`), times the slot's weight (the main weapon three times). 0 for a
 // slot that does not count at the bot's level, an item no better than what is worn, and a slot at the reference (its

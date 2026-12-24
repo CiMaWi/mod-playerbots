@@ -149,6 +149,7 @@ void MarkGroupMoment(Group* group)
         if (Player* member = ref->GetSource())
             if (PlayerbotAI* ai = GET_PLAYERBOT_AI(member))
             {
+                ++ai->planner.stateVersion;  // a job out from before the join would spend the moment
                 ai->planner.AskPlan(Planner::ASK_SITUATION);
                 if (ai->planner.goals)
                     ai->planner.goals->group = true;
@@ -230,8 +231,7 @@ bool QuestGroupBoard::MayForm(PlayerbotAI* botAI)
     // WS20f2 (WS.84): a bot under way on its own far trip neither asks nor is asked (a member's trip to its group's
     // stop is its near route's share, not a far goal)
     if (Planner::GoalApply::BotGoals const* goals = botAI->planner.goals.get())
-        if (!Planner::QuestGroupRules::FreeOfFarTrip(Planner::GoalApply::IsFarRoute(goals->slot.Query()),
-                                                     goals->route.running.has_value()))
+        if (Planner::GoalApply::OnFarTrip(*goals))
             return false;
     // The planner's own test of a bot that plays free (PlannerIndexes ListedInWho): the persistent flag in a living
     // world, the manager's answer otherwise

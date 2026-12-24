@@ -96,6 +96,54 @@ bool QuestGroupBoard::HandleListCommand(ChatHandler* handler, char const* /*args
     return true;
 }
 
+bool QuestGroupBoard::HandleFailCommand(ChatHandler* handler, char const* args)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("QuestGroupBoard::HandleFailCommand");
+    std::vector<std::string_view> const words = GroupPurposeRules::Words(args ? args : "");
+    if (words.size() != 1)
+    {
+        handler->SendErrorMessage("QGROUP fail: refused, usage fail <bot>");
+        return false;
+    }
+    std::string const name(words.front());
+    Player* bot = ObjectAccessor::FindPlayerByName(name);
+    if (!bot)
+    {
+        handler->SendErrorMessage("QGROUP fail: refused, {} is not online", name);
+        return false;
+    }
+
+    uint64 const self = bot->GetGUID().GetRawValue();
+    QuestGroupBoard& board = Instance();
+    uint32 id = 0;
+    uint32 node = 0;
+    bool away = false;
+    {
+        std::lock_guard<std::mutex> lock(board._state->mutex);
+        auto const group = board._state->memberGroup.find(self);
+        auto const found = group != board._state->memberGroup.end() ? board._state->groups.find(group->second)
+                                                                    : board._state->groups.end();
+        if (found != board._state->groups.end())
+        {
+            id = found->first;
+            node = found->second.stop.hold.Held().node;
+            auto const own = found->second.members.find(self);
+            away = own == found->second.members.end() || own->second.away;
+        }
+    }
+    if (!node || away)
+    {
+        handler->SendErrorMessage("QGROUP fail: refused, {}", !id     ? "the bot is in no questing group"
+                                                              : !node ? "the group holds no stop"
+                                                                      : "the bot is away from its group");
+        return false;
+    }
+
+    board.NoteOrderFailed(self, node);
+    handler->PSendSysMessage("QGROUP fail: group {} node {}", id, node);
+    return true;
+}
+
 bool QuestGroupBoard::HandleCheckCommand(ChatHandler* handler, char const* args)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("QuestGroupBoard::HandleCheckCommand");
@@ -173,7 +221,7 @@ bool QuestGroupBoard::HandleCheckCommand(ChatHandler* handler, char const* args)
         "group {} members {} inputs {} version {} node {} stops {} jobs {} out {} dropped {} failed {} held {} away {} "
         "waits {} waiting {} left {} stop {} ends {} shares {} due {} loot {}",
         id, members, written, version, node, published && published->route ? published->route->orders.size() : 0,
-        entry ? entry->jobs : 0, entry && entry->inFlight ? 1 : 0, entry ? entry->dropped : 0,
+        entry ? entry->jobs : 0, entry && entry->turn.inFlight ? 1 : 0, entry ? entry->dropped : 0,
         entry ? entry->failed : 0, held.empty() ? "-" : held, entry ? static_cast<uint32>(entry->away) : 0,
         entry ? entry->waits : 0, entry && entry->stop.hold.WaitFromMs() ? 1 : 0, entry ? entry->stop.hold.Left() : 0,
         entry ? entry->stop.hold.Held().node : 0, entry ? entry->stopEnds : 0, shares.empty() ? "-" : shares,
@@ -233,6 +281,19 @@ bool QuestGroupBoard::HandleCheckCommand(ChatHandler* handler, char const* args)
             uint32 const gave = entry ? entry->gaveWay : 0;
             if (std::to_string(gave) != value)
                 gap(Acore::StringFormat("gaveway {} not {}", gave, value));
+        }
+        // GC21: every bot of the roster has a price (a person's ask is answered by it)
+        else if (key == "priced" && (value == "yes" || value == "no"))
+        {
+            bool const priced = entry && std::all_of(entry->roster.begin(), entry->roster.end(),
+                                                     [entry](uint64 guid)
+                                                     {
+                                                         auto const it = entry->members.find(guid);
+                                                         return it != entry->members.end() &&
+                                                                (it->second.price || it->second.inputs.person);
+                                                     });
+            if (priced != (value == "yes"))
+                gap(Acore::StringFormat("priced {}", priced ? "yes" : "no"));
         }
         // Map chunks 2 MD4a: the board has this member away (IsAway), what a mate beyond its reach goes by
         else if (key == "away" && (value == "yes" || value == "no"))

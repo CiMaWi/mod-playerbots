@@ -34,6 +34,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Group.h"
+#include "GroupPurposeMgr.h"
 #include "GuildOrderBoard.h"
 #include "HiddenMemory.h"
 #include "Item.h"
@@ -417,7 +418,7 @@ void SampleGroup(Situation& situation, Player* bot, bool withDead, std::uint8_t 
         if (!member->IsAlive())
         {
             listed.healthPct = 0.0f;
-            listed.rezPending = member->isResurrectRequested();
+            listed.rezPending = member->isResurrectRequested() || GroupPurposeMgr::Instance().HadItsRaise(member);
         }
         listed.party = group->SameSubGroup(bot, member);
         listed.coveredAuras = CoveredBy(member, coverBits);

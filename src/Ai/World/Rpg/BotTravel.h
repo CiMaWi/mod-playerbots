@@ -10,7 +10,9 @@
 #include <optional>
 #include <string_view>
 #include <utility>
+#include <vector>
 
+#include "BlockedWayRules.h"
 #include "Define.h"
 #include "FailedAttemptRules.h"
 #include "FollowRules.h"
@@ -111,7 +113,15 @@ public:
     // The record of failed attempts (WT64c): memory only, fresh where the RPG memos reset; GoTo reads it, the route
     // request and planner a copy (LiveEntries)
     FailedAttempts::Record const& Failures() const { return failures; }
-    void ResetFailures(StatusEnd::ResetEffect effect) { StatusEnd::ApplyReset(effect, failures); }
+    void ResetFailures(StatusEnd::ResetEffect effect)
+    {
+        StatusEnd::ApplyReset(effect, failures);
+        StatusEnd::ApplyReset(effect, blocked);
+    }
+    // AV5a: what shut a walk's way, noted by the trip at the walk's give-up; read by the route request and the way
+    // round
+    void NoteBlocked(std::vector<BlockedWay::Spot> const& spots);
+    std::vector<BlockedWay::Spot> BlockedSpots() const;
     // A rescue moved the bot off a spot no route started at (pathing-2 PB13b)
     void ForgetStart(WorldTravel::SightPoint const& spot) { FailedAttempts::ForgetStart(failures, spot); }
     // Its one writer, at the typed end of a leg, a trip or GoTo's local piece: the cause word's row picks the entry;
@@ -151,6 +161,7 @@ private:
     uint32 deckRefusalTracedMs = 0;                                // DeckMove's refusal trace (DeckRefusalTracedMs)
     TravelLegs::Stranded strandedRider;                            // StrandedRider
     FailedAttempts::Record failures;                               // the record of failed attempts (NoteFailure)
+    BlockedWay::Notes blocked;                                     // NoteBlocked
     Ground::Memo ground;                                           // the ground bound's memory (GroundMemo)
     ObjectGuid boundToldTarget;                                    // BoundToldTarget
 };

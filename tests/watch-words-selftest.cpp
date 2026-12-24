@@ -16,6 +16,7 @@
 #include "QuestOrderTypes.h"
 #include "SteeringRules.h"
 #include "TravelLegRules.h"
+#include "WalkChoiceRules.h"
 #include "WatchWords.h"
 
 namespace
@@ -83,7 +84,6 @@ void Reads(Row const& row, Names const& names, std::string const& expected)
 void EveryWordHasASentence()
 {
     namespace AR = AwarenessRules;
-    namespace SR = SteeringRules;
 
     // target: `left` for the reasons it is written with, the grind's and the order's waits and their end
     Worded(Kind::Target, "left", AR::Word(AR::TargetReason::Strong));
@@ -97,19 +97,31 @@ void EveryWordHasASentence()
     Worded(Kind::Target, "grind", "value");
     Worded(Kind::Target, "grind", "plain");
 
-    // walk: every answer but nothing (no row), its attack and its hand-back, with every why
-    for (int answer = 1; answer <= static_cast<int>(SR::WalkAnswer::Again); ++answer)
-        for (int why = 0; why <= static_cast<int>(SR::WalkWhy::RunDry); ++why)
-            Worded(Kind::Walk, SR::WordOf(static_cast<SR::WalkAnswer>(answer)),
-                   SR::WordOf(static_cast<SR::WalkWhy>(why)));
-    for (int why = 0; why <= static_cast<int>(SR::WalkWhy::RunDry); ++why)
-        Worded(Kind::Walk, "engaged", SR::WordOf(static_cast<SR::WalkWhy>(why)));
     for (char const* why : {"flight", "sight", "vehicle", "already", "other", "nofight", "left_alone", "immune"})
         Worded(Kind::Walk, "refused", why);
+    // walk: its one answer, its attack and its hand-back (AV4a)
+    Worded(Kind::Walk, "engaged", "wanted");
+    using WalkAnswer = WalkChoiceRules::Answer;
+    using WalkWhy = WalkChoiceRules::Why;
+    for (int why = 0; why <= static_cast<int>(WalkWhy::Struck); ++why)
+    {
+        char const* const word = WalkChoiceRules::WordOf(static_cast<WalkWhy>(why));
+        for (int answer = 1; answer <= static_cast<int>(WalkAnswer::GiveUp); ++answer)
+            Worded(Kind::Walk, WalkChoiceRules::WordOf(static_cast<WalkAnswer>(answer)), word);
+        Worded(Kind::Walk, "engaged", word);
+        Worded(Kind::Walk, "back", word);
+    }
+    Reads(Numbered(Kind::Walk, "fight", "enters", 22.0f, {{"guid", 7.0f}, {"price", 14.0f}}),
+          Names{"Young Forest Bear", "", "", ""},
+          "Young Forest Bear is in my way, 22 yd away: fighting it, it takes about 14 s");
+    Reads(Numbered(Kind::Walk, "fight", "one_by_one", 22.0f, {{"guid", 7.0f}, {"price", 14.0f}}),
+          Names{"Kobold Miner", "", "", ""},
+          "Kobold Miner and another are in my way, 22 yd away: fighting it first, it takes about 14 s");
+    Reads(Numbered(Kind::Walk, "give_up", "struck", 0.0f), {}, "Giving this way up: I get no farther");
     // The attack door's line of sight (CombatTarget::InvalidCause, EngineRules::Refusal) says why, as `sight` does
     Reads(Numbered(Kind::Walk, "refused", "los", 40.0f), Names{"Young Forest Bear", "", "", ""},
           "Cannot attack Young Forest Bear from here: I cannot see it");
-    for (char const* why : {"clear", "dry", "fight", "net", "taken", "attack", "again"})
+    for (char const* why : {"fight", "net", "taken", "arrived", "other_end"})
         Worded(Kind::Walk, "back", why);
 
     // shift: a lead's two kinds of ground, its ends
@@ -193,12 +205,15 @@ void Numbers()
           "Waiting for Young Forest Bear, 22 yd away");
     Reads(Numbered(Kind::Walk, "wait", "moves", 22.0f, {{"waited", 6.0f}, {"nosight", 4.0f}}), bear,
           "Waiting for Young Forest Bear, 22 yd away, 6 s so far, out of sight for 4 s");
-    Reads(Numbered(Kind::Walk, "round", "round", 18.0f), bear, "Going round Young Forest Bear, 18 yd away");
-    Reads(Numbered(Kind::Walk, "danger", "waited_out", 18.0f), bear,
+    Reads(Numbered(Kind::Walk, "round", "free", 18.0f), bear, "Going round Young Forest Bear, 18 yd away");
+    Reads(Numbered(Kind::Walk, "run_past", "passes", 18.0f, {{"guid", 7.0f}, {"health", 61.0f}}), bear,
+          "Running past Young Forest Bear, 18 yd away");
+    Reads(Numbered(Kind::Fight, "pass", "passing", 17.0f, {{"health", 55.0f}, {"chasers", 1.0f}}), bear,
+          "Running on: Young Forest Bear noticed me");
+    Reads(Numbered(Kind::Walk, "give_up", "waited_here", 18.0f), bear,
           "Giving this way up: waited long enough for Young Forest Bear");
-    Reads(Numbered(Kind::Walk, "danger", "stays_put", 18.0f), bear,
-          "Giving this way up: Young Forest Bear is in it, 18 yd away, and stays put");
-    Reads(Numbered(Kind::Walk, "again", "run_dry", 18.0f), {}, "Looking for a new way");
+    Reads(Numbered(Kind::Walk, "give_up", "stays_put", 18.0f), bear,
+          "Giving this way up: Young Forest Bear is in it, 18 yd away, and no way leads round");
     Reads(Numbered(Kind::Walk, "refused", "sight", 18.0f), bear,
           "Cannot attack Young Forest Bear from here: I cannot see it");
     Reads(Numbered(Kind::Recover, "begin", "reset", 0.0f, {{"health", 41.6f}}), {},

@@ -110,7 +110,14 @@ public:
             {"leave", TestPlayerMgr::HandleLeaveCommand, SEC_GAMEMASTER, Console::Yes},
             {"decline", TestPlayerMgr::HandleDeclineCommand, SEC_GAMEMASTER, Console::Yes},
             {"wish", TestPlayerMgr::HandleWishCommand, SEC_GAMEMASTER, Console::Yes},
+            {"lead", TestPlayerMgr::HandleLeadCommand, SEC_GAMEMASTER, Console::Yes},
             {"join", TestPlayerMgr::HandleJoinCommand, SEC_GAMEMASTER, Console::Yes},
+            {"enter", TestPlayerMgr::HandleEnterCommand, SEC_GAMEMASTER, Console::Yes},
+            {"exit", TestPlayerMgr::HandleExitCommand, SEC_GAMEMASTER, Console::Yes},
+            {"finder", TestPlayerMgr::HandleFinderCommand, SEC_GAMEMASTER, Console::Yes},
+            {"release", TestPlayerMgr::HandleReleaseCommand, SEC_GAMEMASTER, Console::Yes},
+            {"runback", TestPlayerMgr::HandleRunBackCommand, SEC_GAMEMASTER, Console::Yes},
+            {"rise", TestPlayerMgr::HandleRiseCommand, SEC_GAMEMASTER, Console::Yes},
             {"take", TestPlayerMgr::HandleTakeCommand, SEC_GAMEMASTER, Console::Yes},
             {"aim", TestPlayerMgr::HandleAimCommand, SEC_GAMEMASTER, Console::Yes},
             {"follow", TestPlayerMgr::HandleFollowCommand, SEC_GAMEMASTER, Console::Yes},
@@ -121,6 +128,7 @@ public:
             {"battlegroundqueue", TestPlayerMgr::HandleBattlegroundQueueCommand, SEC_GAMEMASTER, Console::Yes},
             {"arenaqueue", TestPlayerMgr::HandleArenaQueueCommand, SEC_GAMEMASTER, Console::Yes},
             {"share", TestPlayerMgr::HandleShareCommand, SEC_GAMEMASTER, Console::Yes},
+            {"loot", TestPlayerMgr::HandleLootCommand, SEC_GAMEMASTER, Console::Yes},
             {"trade", TestPlayerMgr::HandleTradeCommand, SEC_GAMEMASTER, Console::Yes},
             {"readycheck", TestPlayerMgr::HandleReadyCheckCommand, SEC_GAMEMASTER, Console::Yes},
             {"readyanswer", TestPlayerMgr::HandleReadyAnswerCommand, SEC_GAMEMASTER, Console::Yes},
@@ -259,11 +267,12 @@ public:
             {"list", AssemblyMgr::HandleListCommand, SEC_PLAYER, Console::Yes},
         };
 
-        // Groups and guilds WS13a: questing groups; form changes the world, list reads
+        // Groups and guilds WS13a: questing groups; form and fail change the world, list and check read
         static ChatCommandTable playerbotsQuestGroupCommandTable = {
             {"form", QuestGroupBoard::HandleFormCommand, SEC_GAMEMASTER, Console::Yes},
             {"list", QuestGroupBoard::HandleListCommand, SEC_PLAYER, Console::Yes},
             {"check", QuestGroupBoard::HandleCheckCommand, SEC_PLAYER, Console::Yes},
+            {"fail", QuestGroupBoard::HandleFailCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         static ChatCommandTable playerbotsGroupCommandTable = {

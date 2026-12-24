@@ -468,10 +468,12 @@ public:
     {
     }
 
-    // The dying player's map thread, once a death: a questing group's member is away (map chunks 2 MD4a)
+    // The dying player's map thread, once a death, before anyone can offer it a raise: a questing group's member is
+    // away (map chunks 2 MD4a), and a company hears of it (groups-3 GC17)
     void OnPlayerJustDied(Player* player) override
     {
         QuestGroupBoard::Instance().NoteDeath(player->GetGUID().GetRawValue());
+        GroupPurposeMgr::Instance().NoteDied(player);
     }
 
     // The match's map thread: the killer's side knows of the death
@@ -680,6 +682,8 @@ public:
         // A bot whose active talent group is not its place's queues the context swap (loadouts WLO3; the carrier of the
         // leave's teleport and of a deferral)
         Loadout::OnMapChanged(player);
+        // Groups-3 GC9: a person that walks into a dungeon with its company (one pointer check ungrouped)
+        GroupPurposeMgr::Instance().NotePersonArrived(player);
 
         if (!IsSelfBot(player))
             return;
@@ -949,9 +953,13 @@ public:
             StepTrace::OnPacket(player, botAI != nullptr, packet);
 
         // A ready check answer, to whichever leader the test seam opened a check for; a chat line that reached a player
-        // without a bot AI, of which the test seam keeps the test player's
-        if (packet.GetOpcode() == MSG_RAID_READY_CHECK_CONFIRM || (!botAI && packet.GetOpcode() == SMSG_MESSAGECHAT))
+        // without a bot AI, of which the test seam keeps the test player's, as a proposal of the dungeon finder
+        if (packet.GetOpcode() == MSG_RAID_READY_CHECK_CONFIRM ||
+            (!botAI && (packet.GetOpcode() == SMSG_MESSAGECHAT || packet.GetOpcode() == SMSG_LFG_PROPOSAL_UPDATE)))
             TestPlayerMgr::Instance().OnPacketSent(player->GetGUID(), packet);
+
+        if (packet.GetOpcode() == SMSG_RESURRECT_REQUEST)
+            GroupPurposeMgr::Instance().NoteRaiseOffered(player);
 
         // The quest progress notices a real player gets, counted for the test seam (the watch's check)
         uint16 const opcode = packet.GetOpcode();
@@ -963,7 +971,11 @@ public:
             playerbotMgr->HandleMasterOutgoingPacket(packet);
 
         if (!botAI)
+        {
             FeedCompanyBots(player, packet, false);
+            if (packet.GetOpcode() == MSG_RAID_READY_CHECK || packet.GetOpcode() == MSG_RAID_READY_CHECK_CONFIRM)
+                GroupPurposeMgr::Instance().NoteReadyCheck(player, packet);
+        }
     }
 
     bool CanPacketReceive(WorldSession* session, WorldPacket const& packet) override

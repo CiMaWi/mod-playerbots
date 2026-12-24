@@ -28,7 +28,7 @@ constexpr std::uint32_t LONGEST_MS = 1500000;  // the longest walk takes about 2
 // What the bot sees of the scene. `moving`: the giver walks, fights or stands elsewhere than a look ago
 struct Seen
 {
-    bool open{true};     // the quest is in the log, neither ready nor failed
+    bool open{true};     // the quest is in the log, and its event or a kill is still to come
     bool present{true};  // the giver is in the world and alive
     float yards{0.0f};
     bool moving{false};
@@ -47,7 +47,7 @@ struct Run
 
 enum class Act : std::uint8_t
 {
-    Done,     // the quest is ready, failed or gone
+    Done,     // the quest is ready, failed or gone, or the scene gave it all it can
     Lost,     // the scene is over without the quest
     Await,    // the giver is out of sight: stand
     Defend,   // fight its attacker

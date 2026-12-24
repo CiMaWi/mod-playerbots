@@ -13,11 +13,13 @@
 #include <string_view>
 #include <vector>
 
+#include "BlockedWayTypes.h"
 #include "FightCoverRules.h"
 #include "ObjectGuid.h"
 #include "Position.h"
 #include "SteeringRanks.h"
 #include "SteeringRules.h"
+#include "WayRoundTypes.h"
 
 class ChatHandler;
 class Multiplier;
@@ -27,6 +29,7 @@ class PlayerbotAI;
 class SpellInfo;
 class Unit;
 class WorldObject;
+struct Position;
 
 namespace NamedPlaceRules
 {
@@ -53,7 +56,8 @@ void Set(PlayerbotAI* botAI, Source source, SteeringRules::Entry const* entries,
          std::uint32_t lapseMs);
 // Removes the source's entries. The world log's `Steer` rows (AS5c): `begin <sources>` at the first step, `state
 // <word>` on a change of the step's state, `end cleared|lapsed|died|moved` when it hands the bot back (amount: the ms
-// since begin), and `wobble ...` (SteeringRules::WobbleText) when the moves go A, B, A
+// since begin; id: the quick back and forth since begin), and `wobble ...` (SteeringRules::WobbleText) when the moves
+// go A, B, A
 void Clear(PlayerbotAI* botAI, Source source);
 // The report of the last step; nullptr for a bot that never steered
 SteeringRules::Report const* Read(PlayerbotAI const* botAI);
@@ -80,22 +84,36 @@ SteeringRules::AttentionList const* Attention(PlayerbotAI const* botAI);
 // Whether the layer steers for the walk source (AS18b, §19.7): the walks' guards pause meanwhile (a trip's walk clock
 // and its order, GoTo's local clock, the quest executor's and the gather walk's stall tests). O(list)
 bool Walks(PlayerbotAI const* botAI);
+// AV6b (awareness-supervised INTERFACE.md §4): the creature the walk source runs past now, 0: none; `ahead` gets the
+// rest of the bot's route, its place first. O(the route)
+std::uint64_t RunsPast(PlayerbotAI* botAI, std::vector<WayRoundRules::Spot>& ahead);
 // The creature the walk attacks (AS18c, §19.7): named only while the walk's attack call runs, which the quest
 // executor's attack action reads before its status's held target; 0 otherwise
 std::uint64_t AttackOnWay(PlayerbotAI const* botAI);
 // Whether the walk found no way round (AS18c, danger `way_blocked`) within SteeringRules::BLOCKED_HOLD_MS: true once,
 // to the walk that asks first, and the hold that kept the bot ends. A trip fails its leg, the quest executor ends its
 // order `danger`, the gather walk its status with the danger outcome. PI1: `by`, where given, gets the creatures the
-// walk found no way round
-bool TakeBlocked(PlayerbotAI* botAI, std::vector<ObjectGuid>* by = nullptr);
+// walk found no way round; AV5a: `shut` gets them with where they stood. AV5b (AV.39): with `end`, only the give-up of
+// a walk that ends there is taken, else it is left for the walk it is
+bool TakeBlocked(PlayerbotAI* botAI, std::vector<ObjectGuid>* by = nullptr,
+                 std::vector<BlockedWay::Spot>* shut = nullptr, Position const* end = nullptr);
 // Awareness AT2a: the walk's attack found its creature refused (`decision walk refused <word>`, once per creature, word
 // and minute); `why` is a literal. AT62: a creature out of sight (`los`, `sight`) stays chosen instead (`walk chosen
 // no_sight`)
 void NoteRefusedAttack(PlayerbotAI* botAI, Unit const* target, char const* why);
 // AT61b: a walk ordered a carried piece of its way (the travel walk, GoTo's approach): the order's point and the walk's
-// own end, which the walk's choice judges a creature the bot can take on (SteeringRules::OrderEndOf). After the order
-// was given, on the bot's map thread
-void NoteWalkEnd(PlayerbotAI* botAI, float orderX, float orderY, float endX, float endY);
+// own end, which the walk's route goes on to (SteeringRules::OrderEndOf). After the order was given, on the bot's map
+// thread. AV4e: `place` is where the caller walks to, which WalkGoesTo compares with
+void NoteWalkEnd(PlayerbotAI* botAI, float orderX, float orderY, float endX, float endY, float endZ,
+                 Position const& place);
+// AV4e (awareness-supervised INTERFACE.md §1, *Whose end it is*): the trip and GoTo say at each tick where they walk.
+// While the walk source holds a walk one of them noted, another place gives the bot back at once (`walk back
+// other_end`), with the walk's state and a give-up nobody took. On the bot's map thread
+void WalkGoesTo(PlayerbotAI* botAI, Position const& place);
+// Whether a give-up waits for its walk (TakeBlocked), stale or not; takes nothing. O(1)
+bool HasBlocked(PlayerbotAI const* botAI);
+// A new status: a give-up the old one did not take (TakeBlocked) is not the new one's
+void DropBlocked(PlayerbotAI* botAI);
 // AU1: whoever orders a walk may name the creature it walks to fight. The walk neither goes round, waits for nor holds
 // off that creature (it is one of TargetsOf's slots), and never opens that fight itself: the caller pulls. The stamp
 // lapses SteeringRules::WALK_GOAL_MS after the last note, at a fight's begin and at the creature's death, so a

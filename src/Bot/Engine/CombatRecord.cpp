@@ -590,6 +590,14 @@ void BrokenRow(Found const& by, Unit* attacker, Unit* victim, Hit const& hit)
                        KeyNumber(KeyOf(victim)), trace, control->GetSpellInfo()->Id);
 }
 
+// The table an entry goes into (under the state's lock): out of combat, what an earlier fight left goes first
+CombatRecordRules::DealtTable& TableAt(Found const& found, std::uint32_t nowMs)
+{
+    if (!found.player->IsInCombat())
+        found.state->dealt.ClearStale(nowMs);
+    return found.state->dealt;
+}
+
 // A damage hook's amount before absorb and resist into the attacker's table (a traced bot or its pet)
 void Dealt(Unit* attacker, Unit* target, uint32 amount, uint32 spell, DealtMode mode, bool periodic)
 {
@@ -599,8 +607,13 @@ void Dealt(Unit* attacker, Unit* target, uint32 amount, uint32 spell, DealtMode 
     if (!found || !CombatRecordRules::CountsAsDamage(periodic, attacker->IsHostileTo(target)))
         return;
 
+    std::uint32_t const counted = CombatRecordRules::DoneOf(amount, target->GetHealth(), attacker == target);
+    if (!counted)
+        return;
+
+    uint32 const now = getMSTime();
     std::lock_guard<std::mutex> guard(found.state->lock);
-    found.state->dealt.Add(found.pet ? DealtMode::Pet : mode, spell, amount, KeyOf(target), getMSTime());
+    TableAt(found, now).Add(found.pet ? DealtMode::Pet : mode, spell, counted, KeyOf(target), now);
 }
 
 class CombatRecordUnitScript : public UnitScript
@@ -649,7 +662,8 @@ public:
                            slot.spell);
 
         std::lock_guard<std::mutex> guard(found.state->lock);
-        found.state->dealt.totals.healed += gain;
+        uint32 const now = getMSTime();
+        TableAt(found, now).AddHealed(gain, now);
     }
 
     void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override
@@ -658,13 +672,17 @@ public:
             return;
         PerfMonitorScope scope(HookPerf());
         Hit const hit = TakeHit(attacker, victim);
-        if (!damage)
+        if (!damage || !victim)
             return;
+        // the core takes the health after this hook: GetHealth is the value before the hit
+        uint32 const now = getMSTime();
+        uint32 const health = victim->GetHealth();
         if (Found const by = Find(attacker))
         {
+            if (uint32 const done = CombatRecordRules::DoneOf(damage, health, attacker == victim))
             {
                 std::lock_guard<std::mutex> guard(by.state->lock);
-                (by.pet ? by.state->dealt.totals.pet : by.state->dealt.totals.done) += damage;
+                TableAt(by, now).AddDone(done, by.pet, now);
             }
             BrokenRow(by, attacker, victim, hit);
         }
@@ -672,7 +690,7 @@ public:
         if (on && !on.pet)
         {
             std::lock_guard<std::mutex> guard(on.state->lock);
-            on.state->dealt.totals.taken += damage;
+            TableAt(on, now).AddTaken(CombatRecordRules::Landed(damage, health), now);
         }
     }
 

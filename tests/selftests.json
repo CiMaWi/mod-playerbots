@@ -299,6 +299,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "bridge-dungeon-names-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "bridge-dungeon-names: \\d+ checks, 0 failed"
+        },
+        {
             "file": "bridge-item-rule-selftest.cpp",
             "includes": [
                 "src/Bot"
@@ -852,6 +859,13 @@
             "success": "equip-push: \\d+ passed, 0 failed, 0 mutants survived"
         },
         {
+            "file": "blocked-way-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "blocked-way: \\d+ passed, 0 failed, 0 mutants survived"
+        },
+        {
             "file": "chest-rules-selftest.cpp",
             "includes": [
                 "src/Mgr/Item"
@@ -1020,6 +1034,16 @@
                 "src/Bot"
             ],
             "success": "group-purpose: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "dungeon-company-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "dungeon-company-rules: \\d+ passed, 0 failed"
         },
         {
             "file": "person-invites-selftest.cpp",
@@ -2099,7 +2123,8 @@
         {
             "file": "threat-walk-selftest.cpp",
             "includes": [
-                "src/Ai/Steering"
+                "src/Ai/Steering",
+                "src/Ai/Awareness"
             ],
             "flags": [
                 "/O2"
@@ -2733,6 +2758,42 @@
                 "src/Bot/Debug"
             ],
             "success": "stage-file: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "walk-choice-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering",
+                "src/Ai/Awareness"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "walk-choice: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "way-circle-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering",
+                "src/Ai/Awareness"
+            ],
+            "success": "way-circle: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "way-route-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "success": "way-route: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "way-round-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "way-round: \\d+ passed, 0 failed"
         },
         {
             "file": "spec-picture-selftest.cpp",
