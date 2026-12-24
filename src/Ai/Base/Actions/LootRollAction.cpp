@@ -48,14 +48,14 @@ bool CanUse(Player* player, ItemTemplate const* proto)
 // A person within the bot's reach that is in the roll, has not passed and can use the item
 bool PersonCanUse(Player* bot, Group::RollSnapshot const& roll, ItemTemplate const* proto)
 {
-    return std::any_of(
-        roll.PlayerVote.begin(), roll.PlayerVote.end(),
-        [bot, proto](auto const& vote)
-        {
-            Player* const member = vote.second != PASS ? ObjectAccessor::GetPlayer(*bot, vote.first) : nullptr;
-            return member && ReachRule::InReach(bot, member) &&
-                   GroupPurposeMgr::WhoIs(member) == CompanyRules::Who::Person && CanUse(member, proto);
-        });
+    return std::any_of(roll.PlayerVote.begin(), roll.PlayerVote.end(),
+                       [bot, proto](auto const& vote)
+                       {
+                           Player* const member =
+                               vote.second != PASS ? ObjectAccessor::GetPlayer(*bot, vote.first) : nullptr;
+                           return member && ReachRule::InReach(bot, member) &&
+                                  GroupPurposeMgr::WhoIs(member) == CompanyRules::Who::Person && CanUse(member, proto);
+                       });
 }
 }  // namespace
 
