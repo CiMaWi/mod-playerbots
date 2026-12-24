@@ -325,6 +325,9 @@ int main()
                   items[2].extra == 0 && Is(items[2], BagRow::Kept) && items[3].name == "bank_free" &&
                   items[3].value == 26,
               "bags: a due bank item before a kept bag item, by name, then bank_free");
+        Check(items[1].text.find("later level") == std::string::npos &&
+                  items[2].text.find("later level") != std::string::npos,
+              "bags: an item due now is not said to wait for a later level");
 
         // more kept items than the cap: seven kept, two due (the last two given), four shown, due ones first
         bags.kept.clear();
@@ -337,6 +340,21 @@ int main()
                   items[2].name == "Due Two" && items.back().name == "bank_free" &&
                   items.size() <= Limit(BotStateTopic::Bags),
               "bags: seven kept show four, both due ones first");
+
+        // the places: a quiver's or a soul bag's count neither free nor total
+        BagPlaces places;
+        places.Add(true, 0, 16);    // the backpack, full
+        places.Add(true, 2, 10);    // a plain bag
+        places.Add(false, 20, 24);  // a quiver
+        Check(places.free == 2 && places.slots == 26, "bags: only the backpack and plain bags hold places");
+
+        // the carried rows: stacks of one item are one row, the best quality first
+        std::vector<BotStateItem> const summed = SumByEntry({{1, {"Good Bread", 1, 5, 0, {}, {}}},
+                                                             {2, {"Fine Blade", 3, 1, 0, {}, {}}},
+                                                             {1, {"Good Bread", 1, 7, 0, {}, {}}}});
+        Check(summed.size() == 2 && summed[0].name == "Fine Blade" && summed[0].extra == 1 &&
+                  summed[1].name == "Good Bread" && summed[1].extra == 12,
+              "bags: one row per item with its stacks summed, the best first");
 
         // nothing at all
         BagsInput none;
@@ -643,6 +661,19 @@ int main()
         Check(
             petItems.size() == 1 && petItems[0].text == "I must get a new pet, at no cost; going without means no pet.",
             "needs: a need at no cost names no price");
+        // Gear bought with what fighting players earns: no gold, but not free
+        NeedList pvp;
+        pvp.needs.push_back(need(NeedOrder::PvpGear, 0, 0, true, BREAD_ID));
+        bool paid = true;
+        for (std::uint32_t Need::* currency : {&Need::honor, &Need::arenaPoints, &Need::marks})
+        {
+            NeedList one = pvp;
+            one.needs.back().*currency = 100;
+            std::vector<BotStateItem> const paidItems = make(one);
+            paid = paid && paidItems.size() == 1 && paidItems[0].text.find("no cost") == std::string::npos &&
+                   paidItems[0].text.find("rather than gold") != std::string::npos && !HasDigit(paidItems[0].text);
+        }
+        Check(paid, "needs: gear paid with honor, arena points or marks is not said to be free");
 
         // A bot the rules do not govern: one provided entry, claiming no need; mutant: the list formatted anyway
         std::vector<BotStateItem> const provided = make(worn, false);
@@ -786,12 +817,13 @@ int main()
         }
         Check(texts,
               "words: bags rows 3-7 carry a word and a sentence under 200 bytes with no number, rows 0-2 no text");
-        Check(items.size() == 7 && items[4].text == "Healing Potion is carried for a later level." &&
+        Check(items.size() == 7 && items[4].text == "Healing Potion is carried, ready to be used now." &&
                   items[5].text == "Linen Cloth waits in the bank for a later level.",
               "words: a kept row's sentence names the item and where it is");
         bags.bankFree = 0;
         BagsItems(bags, items);
-        Check(items.size() == 6 && !Is(items.back(), BagRow::BankFree), "words: a full bank is not told as having room");
+        Check(items.size() == 6 && !Is(items.back(), BagRow::BankFree),
+              "words: a full bank is not told as having room");
         bags.bankFree = 20;
         bags.kept.clear();
         bags.kept.push_back({std::string(300, 'x'), 20, true, false});
@@ -843,6 +875,18 @@ int main()
         Check(count(items, ItemsRow::Used) == 2 && items[5].text.find("it worked") != std::string::npos &&
                   items[6].text.find("I could not: not ready") != std::string::npos,
               "items: the last uses say how each went");
+        ItemsInput old = in;
+        old.used = {{"Old Potion", "used", 3601},  {"Healing Potion", "used", 3600},
+                    {"Mana Potion", "used", 9000}, {"Elixir", "used", 5},
+                    {"Flask", "used", 6},          {"Bandage", "used", 7}};
+        std::vector<BotStateItem> oldItems;
+        ItemsItems(old, oldItems);
+        std::string usedNames;
+        for (BotStateItem const& item : oldItems)
+            if (item.code == static_cast<std::uint8_t>(ItemsRow::Used))
+                usedNames += item.name + ";";
+        Check(usedNames == "Healing Potion;Elixir;Flask;",
+              "items: uses older than an hour are left out, before the cut");
         Check(count(items, ItemsRow::Lacks) == ITEMS_LACKS_SHOWN && count(items, ItemsRow::Provided) == 0 &&
                   items.back().name == "food",
               "items: the lacks are listed in slot order and cut at two");

@@ -447,6 +447,7 @@ bool UseSoulstoneHealerAction::Execute(Event /*event*/)
 
 const std::vector<uint32> CastCreateFirestoneAction::firestoneSpellIds = {
     60220,  // Create Firestone (Rank 7)
+    60219,  // Rank 6
     27250,  // Rank 5
     17953,  // Rank 4
     17952,  // Rank 3

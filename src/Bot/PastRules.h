@@ -172,6 +172,23 @@ inline Refusal SetColour(std::vector<Colour>& colours, Colour colour, std::optio
     return Refusal::None;
 }
 
+// Removes the colour lines of events the record no longer holds (rows: the bot's deeds); returns their event ids
+inline std::vector<uint32_t> DropGoneColours(std::vector<Colour>& colours, std::vector<RecordRules::Row> const& rows)
+{
+    std::vector<uint32_t> gone;
+    std::erase_if(colours,
+                  [&](Colour const& colour)
+                  {
+                      for (RecordRules::Row const& row : rows)
+                          if (row.EventId == colour.EventId)
+                              return false;
+
+                      gone.push_back(colour.EventId);
+                      return true;
+                  });
+    return gone;
+}
+
 inline Colour const* ColourOf(std::vector<Colour> const& colours, uint32_t eventId)
 {
     auto const at = std::lower_bound(colours.begin(), colours.end(), eventId,
