@@ -29,6 +29,7 @@
 #include "PlayerbotAI.h"
 #include "QuestGroupBoard.h"
 #include "ReactionEngine.h"
+#include "ReactionParams.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"

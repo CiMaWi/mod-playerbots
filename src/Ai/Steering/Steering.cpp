@@ -79,6 +79,7 @@
 #include "PvpThreat.h"
 #include "PvpValues.h"
 #include "ReachRule.h"
+#include "ReactionParams.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"

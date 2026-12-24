@@ -12,6 +12,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "ReactionParams.h"
 #include "Tune.h"
 #include "WorldLog.h"
 

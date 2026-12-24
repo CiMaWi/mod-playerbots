@@ -8,6 +8,7 @@
 
 #include "BotSkillProfile.h"
 #include "PlayerbotAIConfig.h"
+#include "ReactionParams.h"
 
 void BotReactions::SetSkill(BotSkillProfile const& profile, uint64 guid)
 {

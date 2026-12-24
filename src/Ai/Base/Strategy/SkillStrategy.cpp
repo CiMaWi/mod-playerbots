@@ -21,6 +21,7 @@
 #include "PerfMonitor.h"
 #include "Playerbots.h"
 #include "ReactionKeys.h"
+#include "ReactionParams.h"
 #include "SkillConfig.h"
 #include "SpecTableStrategy.h"
 #include "Spell.h"

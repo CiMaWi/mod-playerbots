@@ -35,6 +35,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
+#include "ReactionParams.h"
 #include "Spell.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
