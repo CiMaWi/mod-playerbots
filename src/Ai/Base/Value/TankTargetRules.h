@@ -51,6 +51,38 @@ constexpr bool Lost(Victim victim)
     return victim == Victim::Healer || victim == Victim::Member || victim == Victim::Pet;
 }
 
+// Whether an area row leaves an enemy out of its count (class combat KE3b): a taunt's row counts the lost ones alone
+constexpr bool Uncounted(bool tauntRow, Victim victim) { return tauntRow && !Lost(victim); }
+
+// A spell's effect: the core's SpellEffects and AuraType numbers (SpecRowTrigger.cpp asserts them)
+struct SpellEffect
+{
+    std::uint32_t effect = 0;
+    std::uint32_t aura = 0;
+};
+constexpr std::uint32_t EFFECT_APPLY_AURA = 6;
+constexpr std::uint32_t EFFECT_ATTACK_ME = 114;
+constexpr std::uint32_t AURA_MOD_TAUNT = 11;
+// Its effects are a taunt's two, but it does damage in the core's script
+constexpr std::uint32_t HAND_OF_RECKONING = 62124;
+
+// Whether the spell does nothing but taunt: on an enemy without a victim it buys nothing
+inline bool OnlyTaunts(std::uint32_t spellId, std::span<SpellEffect const> effects)
+{
+    if (spellId == HAND_OF_RECKONING)
+        return false;
+    bool taunts = false;
+    for (SpellEffect const& each : effects)
+    {
+        if (!each.effect)
+            continue;
+        if (each.effect != EFFECT_ATTACK_ME && (each.effect != EFFECT_APPLY_AURA || each.aura != AURA_MOD_TAUNT))
+            return false;
+        taunts = true;
+    }
+    return taunts;
+}
+
 // The pick's groups: the lower, the sooner
 constexpr int Rank(Victim victim)
 {

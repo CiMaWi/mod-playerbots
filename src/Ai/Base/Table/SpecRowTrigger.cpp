@@ -62,6 +62,7 @@
 #include "SpellMgr.h"
 #include "Strategy.h"
 #include "SurvivalPick.h"
+#include "TankTargetValue.h"
 #include "TargetValue.h"
 #include "TestConstraints.h"
 #include "ThreatStrategy.h"
@@ -109,6 +110,10 @@ static_assert(static_cast<uint32>(CastAtMeRowRules::StopAura::ReflectSpells) == 
 static_assert(static_cast<uint32>(CastAtMeRowRules::StopAura::SchoolAbsorb) == SPELL_AURA_SCHOOL_ABSORB);
 static_assert(static_cast<uint32>(CastAtMeRowRules::StopAura::ReflectSpellsSchool) == SPELL_AURA_REFLECT_SPELLS_SCHOOL);
 static_assert(CastAtMeRowRules::MAGIC_SCHOOLS == SPELL_SCHOOL_MASK_MAGIC);
+// TankTargetRules.h is pure too; its effect numbers are the core's
+static_assert(TankTargetRules::EFFECT_APPLY_AURA == SPELL_EFFECT_APPLY_AURA);
+static_assert(TankTargetRules::EFFECT_ATTACK_ME == SPELL_EFFECT_ATTACK_ME);
+static_assert(TankTargetRules::AURA_MOD_TAUNT == SPELL_AURA_MOD_TAUNT);
 
 namespace
 {
@@ -661,7 +666,10 @@ private:
 class TauntTrigger : public LoseAggroTrigger
 {
 public:
-    TauntTrigger(PlayerbotAI* botAI) : LoseAggroTrigger(botAI) {}
+    TauntTrigger(PlayerbotAI* botAI, std::string const& spell) : LoseAggroTrigger(botAI)
+    {
+        spellId = botAI->GetAiObjectContext()->GetValue<uint32>("spell id", spell);
+    }
 
     bool IsActive() override
     {
@@ -670,9 +678,28 @@ public:
         Unit* const target = context->GetValue<Unit*>("current target")->Get();
         if (!target)
             return true;
+        // A spell that only taunts needs somebody to take the enemy off (class combat KE3b)
+        Unit* const victim =
+            target->CanHaveThreatList() ? target->GetThreatMgr().GetCurrentVictim() : target->GetVictim();
+        if (!victim && OnlyTaunts(spellId->Get()))
+            return false;
         GroupClaims::Key const key = GroupClaims::UnitKey(GroupClaims::Kind::Taunt, target->GetGUID().GetRawValue());
         return !GroupClaims::SeenKey(botAI, key);
     }
+
+private:
+    static bool OnlyTaunts(uint32 id)
+    {
+        SpellInfo const* const info = sSpellMgr->GetSpellInfo(id);
+        if (!info)
+            return false;
+        std::array<TankTargetRules::SpellEffect, MAX_SPELL_EFFECTS> effects;
+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+            effects[i] = {info->Effects[i].Effect, static_cast<uint32>(info->Effects[i].ApplyAuraName)};
+        return TankTargetRules::OnlyTaunts(id, effects);
+    }
+
+    Value<uint32>* spellId;
 };
 
 AreaRules::Point PointOf(WorldObject const* object)
@@ -707,6 +734,7 @@ public:
             shapeId = id;
             SpellInfo const* const info = sSpellMgr->GetSpellInfo(id);
             shape = AreaShapeOf(bot, info);
+            taunt = info && info->HasAura(SPELL_AURA_MOD_TAUNT);
             channelS = info && info->IsChanneled() && info->GetDuration() > 0
                            ? static_cast<float>(info->GetDuration()) / IN_MILLISECONDS
                            : 0.0f;
@@ -738,7 +766,11 @@ public:
             if (!unit || !unit->IsAlive())
                 continue;
             bool const in = AreaRules::Contains(area, PointOf(unit), unit->GetObjectSize(), unit->GetBoundaryRadius());
-            bool const excluded = in && excluding && exclusions.count(guid);
+            // A taunt's row counts the lost enemies alone (class combat KE3b)
+            TankTargetRules::Victim const victim =
+                in && taunt ? TankVictimOf(bot, unit) : TankTargetRules::Victim::None;
+            bool const excluded =
+                in && ((excluding && exclusions.count(guid)) || TankTargetRules::Uncounted(taunt, victim));
             AreaRules::AddEnemy(tally, in, excluded, in && CombatTarget::BreakableControl(botAI, unit));
             if (channelS > 0.0f && in && !excluded)
             {
@@ -795,6 +827,7 @@ private:
     uint32 shapeId = 0;
     AreaRules::Shape shape;
     float channelS = 0.0f;  // the spell's channel time, 0 for no channel
+    bool taunt = false;     // the spell has a taunt aura
     GuidSet exclusions;
 };
 
@@ -1178,7 +1211,7 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, st
                 owned(new TargetAuraDispelTrigger(botAI, spell, dispelType));
             break;
         case spec::Kind::Taunt:
-            owned(new TauntTrigger(botAI));
+            owned(new TauntTrigger(botAI, spell));
             break;
         case spec::Kind::Shed:
             owned(new ThreatShiftTrigger(botAI, spell, false));  // CF.254

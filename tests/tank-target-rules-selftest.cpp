@@ -6,7 +6,8 @@
 
 // Selftest of the tank's next enemy (src/Ai/Base/Value/TankTargetRules.h, class-combat KE3a): the order of the lost,
 // the held and another tank's enemies, the victims among the lost, the members' lead and release line, the margin that
-// keeps the present target, and the answer's independence of the input order. Build (Git Bash, module root):
+// keeps the present target, the taunts (KE3b: which spells only taunt, what an area taunt counts), and the answer's
+// independence of the input order. Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/Base/Value /I src/Bot/Engine/Table
 //       tests/tank-target-rules-selftest.cpp
 
@@ -128,6 +129,40 @@ void TestMargin()
     Takes(Held(1000.0f, 500.0f), Present(Held(1000.0f, 520.0f, false)), "a present one at range is left below release");
     Check(Pick({}) == 0, "no enemy");
 }
+
+// The enemies an area row counts, of these victims
+std::size_t Counted(bool tauntRow, std::vector<Victim> const& victims)
+{
+    std::size_t counted = 0;
+    for (Victim const victim : victims)
+        counted += Uncounted(tauntRow, victim) ? 0 : 1;
+    return counted;
+}
+
+void TestAreaTaunts()
+{
+    std::vector<Victim> const held{Victim::Me, Victim::Me, Victim::Me, Victim::Me};
+    Check(Counted(true, held) == 0, "no area taunt on a held pack");
+    Check(Counted(true, {Victim::Me, Victim::Healer, Victim::Member}) == 2, "two lost among three");
+    Check(Counted(true, {Victim::Pet, Victim::None, Victim::OtherTank}) == 1,
+          "a pet's is lost, one without a victim and another tank's are not");
+    Check(Counted(false, held) == 4, "another area row counts them all");
+}
+
+void TestOnlyTaunts()
+{
+    std::vector<SpellEffect> const taunt{{EFFECT_ATTACK_ME, 0}, {EFFECT_APPLY_AURA, AURA_MOD_TAUNT}, {0, 0}};
+    Check(OnlyTaunts(355, taunt), "Taunt only taunts");
+    Check(OnlyTaunts(6795, taunt) && OnlyTaunts(56222, taunt), "Growl and Dark Command only taunt");
+    Check(!OnlyTaunts(62124, taunt), "Hand of Reckoning does damage in the core's code");
+    std::vector<SpellEffect> const mockingBlow{{2, 0}, {EFFECT_ATTACK_ME, 0}, {EFFECT_APPLY_AURA, AURA_MOD_TAUNT}};
+    Check(!OnlyTaunts(694, mockingBlow), "Mocking Blow does damage too");
+    std::vector<SpellEffect> const dummy{{3, 0}, {0, 0}, {0, 0}};
+    Check(!OnlyTaunts(49576, dummy) && !OnlyTaunts(31789, dummy), "a dummy effect is no taunt");
+    std::vector<SpellEffect> const otherAura{{EFFECT_APPLY_AURA, 99}};
+    Check(!OnlyTaunts(1, otherAura), "another aura is no taunt");
+    Check(!OnlyTaunts(1, std::vector<SpellEffect>{{0, 0}}), "no effect is no taunt");
+}
 }  // namespace
 
 int main()
@@ -137,6 +172,8 @@ int main()
     TestHeld();
     TestMembers();
     TestMargin();
+    TestAreaTaunts();
+    TestOnlyTaunts();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
