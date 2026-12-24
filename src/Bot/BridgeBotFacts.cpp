@@ -10,9 +10,12 @@
 #include <thread>
 
 #include "AiFactory.h"
+#include "BotCircleMgr.h"
 #include "BotPastMgr.h"
 #include "BotRecordMgr.h"
 #include "BridgeBotFactsRules.h"
+#include "CharacterCache.h"
+#include "ChatHelper.h"
 #include "DBCStores.h"
 #include "GameTime.h"
 #include "Guild.h"
@@ -33,10 +36,41 @@ namespace PlayerbotBridge
 {
 namespace
 {
+constexpr std::size_t MAX_CIRCLE_OTHERS = 2;  // The wire's bound
+
 void AddServant(std::vector<std::string>& servants, std::string const& name)
 {
     if (!name.empty() && std::find(servants.begin(), servants.end(), name) == servants.end())
         servants.push_back(name);
+}
+
+// LC20f: the bot's circle and the others in it, from the character cache (offline bots too); one without an entry is
+// left out. `statements` is the copy `before` is built from.
+void ReadCircle(uint32 guid, std::vector<PastRules::Statement> const& statements, std::optional<BotCircle>& circle)
+{
+    std::optional<BotCircleMgr::Row> const row = BotCircleMgr::Instance().Find(guid);
+    if (!row)
+        return;
+
+    BotCircle read;
+    read.id = row->CircleId;
+    read.kind = CircleRules::KindWord(row->Of);
+    read.shared = PastRules::SharedCount(statements, row->CircleId);
+    for (uint32 const member : BotCircleMgr::Instance().Members(row->CircleId))
+    {
+        if (member == guid || read.members.size() == MAX_CIRCLE_OTHERS)
+            continue;
+
+        ObjectGuid const memberGuid = ObjectGuid::Create<HighGuid::Player>(member);
+        CharacterCacheEntry const* character = sCharacterCache->GetCharacterCacheByGuid(memberGuid);
+        if (!character)
+            continue;
+
+        read.members.push_back({memberGuid.GetRawValue(), character->Name, ChatHelper::FormatRace(character->Race),
+                                std::string(FactsRules::ClassWord(character->Class)),
+                                character->Sex == GENDER_FEMALE ? "female" : "male"});
+    }
+    circle = std::move(read);
 }
 
 void ReadServants(Player* bot, std::vector<std::string>& servants)
@@ -108,6 +142,37 @@ std::string DbcText(char const* text) { return text ? text : ""; }
 
 std::string MapName(MapEntry const* map) { return map ? DbcText(map->name[0]) : std::string(); }
 
+// LC41: the land a dungeon's door lies in: the continent its entrance map is, and for a door on Outland's map the one
+// its zone counts to. The DBC zone rectangles place the door (no terrain is loaded).
+MapEntry const* DoorLand(MapEntry const& dungeon)
+{
+    if (dungeon.entrance_map < 0)
+        return nullptr;
+
+    uint32 const door = static_cast<uint32>(dungeon.entrance_map);
+    if (door == MAP_OUTLAND)
+    {
+        for (AreaTableEntry const* area : sAreaTableStore)
+        {
+            if (area->mapid != door || area->zone != 0)
+                continue;
+
+            float x = dungeon.entrance_x;
+            float y = dungeon.entrance_y;
+            Map2ZoneCoordinates(x, y, area->ID);
+            // a zone without a rectangle leaves the point as it was
+            if ((x == dungeon.entrance_x && y == dungeon.entrance_y) || x < 0.f || x > 100.f || y < 0.f || y > 100.f)
+                continue;
+
+            if (std::optional<uint32> const land = ContinentOfZone(door, area->ID); land && *land != door)
+                return sMapStore.LookupEntry(*land);
+        }
+    }
+
+    MapEntry const* land = sMapStore.LookupEntry(door);
+    return land && land->IsContinent() ? land : nullptr;
+}
+
 // LC18e: a Visit row's place by the game's name and, for a zone or a dungeon, the continent it lies on
 std::pair<std::string, std::string> VisitPlaceNames(RecordRules::Row const& row, RecordRules::VisitPlace place)
 {
@@ -118,13 +183,12 @@ std::pair<std::string, std::string> VisitPlaceNames(RecordRules::Row const& row,
     if (place == RecordRules::VisitPlace::Zone)
     {
         AreaTableEntry const* zone = sAreaTableStore.LookupEntry(row.Zone);
+        std::optional<uint32> const land = ContinentOfZone(row.Map, row.Zone);
         return {zone ? DbcText(zone->area_name[0]) : std::string(),
-                map && map->IsContinent() ? MapName(map) : std::string()};
+                land ? MapName(sMapStore.LookupEntry(*land)) : std::string()};
     }
 
-    MapEntry const* land =
-        map && map->entrance_map >= 0 ? sMapStore.LookupEntry(static_cast<uint32>(map->entrance_map)) : nullptr;
-    return {MapName(map), land && land->IsContinent() ? MapName(land) : std::string()};
+    return {MapName(map), map ? MapName(DoorLand(*map)) : std::string()};
 }
 }  // namespace
 
@@ -185,7 +249,7 @@ bool ReadBotFacts(ObjectGuid const& botGuid, BotFacts& facts)
             continue;
 
         facts.crafts.emplace_back(std::string(craft.Name),
-                                  std::string(FactsRules::RankWord(bot->GetPureSkillValue(craft.Skill))));
+                                  std::string(FactsRules::RankWord(bot->GetPureMaxSkillValue(craft.Skill))));
     }
     std::vector<BotRecipe> recipes;
     ReadBotRecipes(bot, recipes);
@@ -196,7 +260,10 @@ bool ReadBotFacts(ObjectGuid const& botGuid, BotFacts& facts)
     if (bot->GetGuildId())
         if (Guild const* guild = sGuildMgr->GetGuildById(bot->GetGuildId()))
             facts.guild = guild->GetName();
-    facts.before = PastRules::Before(BotPastMgr::Instance().Statements(bot->GetGUID().GetCounter()));
+    // One copy, so that `before` and the circle's `shared` agree
+    std::vector<PastRules::Statement> const statements = BotPastMgr::Instance().Statements(bot->GetGUID().GetCounter());
+    facts.before = PastRules::Before(statements);
+    ReadCircle(bot->GetGUID().GetCounter(), statements, facts.circle);
     facts.visits = FactsRules::VisitFacts(BotRecordMgr::Instance().Visits(bot->GetGUID().GetCounter()),
                                           static_cast<uint32>(GameTime::GetGameTime().count()), VisitPlaceNames);
 

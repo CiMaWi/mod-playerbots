@@ -96,6 +96,9 @@ struct Rejects
              std::string const& veto = {}, float vetoValue = 0.0f);
 };
 
+// Why the last cast attempt of a failed action was refused, for its reject row: `facing`, `walk_first` or `moving` with
+// the value 1, or `prepare` with the core's SpellCastResult; empty when no cast was refused there
+std::string FailedCause(PlayerbotAI* botAI, float& value);
 // The spell id of a CastSpellAction ("spell id" of its spell), else 0
 uint32 SpellOf(PlayerbotAI* botAI, Action* action);
 // combat_action: an executed action, its target's kind after the execute; a cast at another unit names the unit the
@@ -135,13 +138,15 @@ void OffEngineUnits(PlayerbotAI* botAI, uint32 nowMs);
 // return (CFM13b): an update of a casttrace bot with an open fight that returns before the current engine runs, any
 // state; word: the return's site. Each word the first time in the fight, then once every REJECT_REPEAT_MS
 void OffEngineReturn(PlayerbotAI* botAI, std::string_view word);
-// cast_wait (CFM13b): the cast wait's return with the fight open; branch: queued, yield, sleep; target: the spell's
+// cast_wait (CFM13b): the cast wait's return with the fight open; branch: yield, watch, sleep; target: the spell's
 // unit target. Each spell the first time in the fight, then once every REJECT_REPEAT_MS
 void OffEngineCastWait(PlayerbotAI* botAI, std::string_view branch, uint32 spellId, Unit* target, uint32 ownLeftMs);
 // A tick of the current engine (Engine::DoNextAction, the flag read before its actions run): ran, an action that ran
 // (ref: the spell of a cast); a candidate rejected before it with combat_reject's words. Each pair of action and reason
 // the first time in the fight, then once every CombatRecord::REJECT_REPEAT_MS. Tests nothing a second time.
 void OffEngineRan(PlayerbotAI* botAI, Action* action, float relevance);
+// A cast the non-combat engine ran with no fight open (no other row shows it, KC.69): the same kind, reason `rest`
+void OffEngineRest(PlayerbotAI* botAI, Action* action, float relevance);
 void OffEngineRejected(PlayerbotAI* botAI, Action* action, std::string const& name, RejectReason reason,
                        float relevance, std::string const& veto = {}, float vetoValue = 0.0f);
 // combat_hold (CF14b, CF.142): the crowd-control pick passed a unit over. choice: the first failing test's word

@@ -18,6 +18,7 @@
 #include "AwarenessRules.h"
 #include "CombatTarget.h"
 #include "Creature.h"
+#include "GatherPassBy.h"
 #include "GoToRules.h"
 #include "LastMovementValue.h"
 #include "Log.h"
@@ -27,11 +28,12 @@
 #include "NewRpgInternal.h"
 #include "NewRpgQuestCamp.h"
 #include "NewRpgSoughtTarget.h"
-#include "PlannerService.h"
+#include "PlannerIndexViews.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "PvpCover.h"
 #include "QuestDef.h"
 #include "QuestExecRules.h"
 #include "QuestFieldExec.h"
@@ -72,7 +74,9 @@ Unit* NewRpgAttackQuestTargetAction::GetTarget()
 {
     // Awareness AS18c: the creature the walk attacks (Steering::AttackOnWay), named while the walk's call runs
     ObjectGuid const walk(Steering::AttackOnWay(botAI));
-    ObjectGuid const target = !walk.IsEmpty() ? walk : SoughtTarget::Held(botAI->rpgInfo);
+    // Economy EC9b: the kill on the way, named while its attack runs
+    ObjectGuid const way = GatherPassBy::WayTarget(botAI);
+    ObjectGuid const target = !walk.IsEmpty() ? walk : !way.IsEmpty() ? way : SoughtTarget::Held(botAI->rpgInfo);
     if (!target.IsAnyTypeCreature())
         return nullptr;
 
@@ -100,8 +104,6 @@ bool NewRpgAttackQuestTargetAction::Execute(Event /*event*/)
             return "flight";
         if (cause)
             return cause.Word();
-        if (!bot->IsWithinLOSInMap(target))
-            return "sight";
         if (botAI->IsInVehicle() && !botAI->IsInVehicle(false, false, true))
             return "vehicle";
         if (AlreadyAttacking(target, AI_VALUE(Unit*, "current target"), ShouldMelee(target)))
@@ -136,11 +138,10 @@ bool NewRpgAttackQuestTargetAction::Execute(Event /*event*/)
         }
     }
 
+    // Off the mount and on with the attack in the same call: a melee bot some 25 yards from a target that stands still
+    // would mount again before the next one (CheckMountStateAction's mount distance). The executor writes the row
     if (bot->IsMounted())
-    {
-        bot->Dismount();
-        return true;
-    }
+        bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
 
     bool result = Attack(target);
     // Awareness AS18c: a refused attack names the door's first test that refused it
@@ -160,9 +161,11 @@ bool NewRpgDoQuestAction::ValidTarget(NewRpgInfo::DoQuest& data, Creature* creat
     if (!SoughtTarget::Open(bot, creature) || Planner::QuestExec::Remembered(data.passed, creature->GetGUID()))
         return false;
     // WT35g: what a use brought forth is killed when it is hostile; a neutral one the use made (a cured beast) is left
-    if ((data.work == static_cast<uint8>(Planner::QuestExec::Work::Use) ||
-         data.work == static_cast<uint8>(Planner::QuestExec::Work::Cast)) &&
-        !bot->IsHostileTo(creature))
+    // The same for what a script's act brings out or turns on the bot (QuestActRules.h)
+    using Planner::QuestExec::Work;
+    Work const work = static_cast<Work>(data.work);
+    if ((work == Work::Use || work == Work::Cast || work == Work::Talk || work == Work::Object) &&
+        !SoughtTarget::Turned(bot, creature))
         return false;
     if (SkipListed(data, creature))
         return false;
@@ -179,8 +182,9 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
 {
     Quest const* quest = data.quest;
     int32 const slot = data.objectiveIdx;
-    // A loot objective: the creatures its item drops from (QuestIndex.h SeekEntries); a kill or a chain's kill step:
-    // KillEntries (WT35g: the creatures whose kill credits an unspawned objective, what an event's use summons)
+    // QuestExec::SeekCreatures: a loot objective: the creatures its item drops from (QuestIndex.h SeekEntries); a kill
+    // or a chain's kill step: KillEntries (WT35g: the creatures whose kill credits an unspawned objective, what an
+    // event's use summons)
     std::vector<uint32> entries;
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
     Planner::QuestRecord const* record = index ? index->Find(data.questId) : nullptr;
@@ -188,9 +192,8 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
     if (record && objective < Planner::QuestExec::ObjectiveCount(*record))
     {
         Planner::QuestObjective const& work = Planner::QuestExec::ObjectiveAt(*record, objective);
-        entries = data.work == static_cast<uint8>(Planner::QuestExec::Work::Loot)
-                      ? work.seek
-                      : Planner::QuestExec::KillEntries(work);
+        entries =
+            Planner::QuestExec::SeekCreatures(work, static_cast<Planner::QuestExec::Work>(data.work), data.bringing);
     }
     if (entries.empty() && quest && slot >= 0 && slot < QUEST_OBJECTIVES_COUNT && quest->RequiredNpcOrGo[slot] > 0)
         entries.push_back(static_cast<uint32>(quest->RequiredNpcOrGo[slot]));
@@ -215,7 +218,8 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
     {
         return ValidTarget(data, creature, nodes.get()) &&
                (!atSpot || std::hypot(creature->GetPositionX() - spotX, creature->GetPositionY() - spotY) <=
-                               AwarenessRules::STRENGTH.helpYards);
+                               AwarenessRules::STRENGTH.helpYards) &&
+               !LeavesCovered(creature);
     };
     std::vector<Creature*> asked;
     Creature* unasked = nullptr;
@@ -273,6 +277,7 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
     data.traced = static_cast<uint8>(data.traced & ~TRACED_ATTACK);
     data.attackCalls = 0;
     data.attackedAt = 0;
+    ResetWalk(data);
     // PV4: a target below, above or out of sight is held only when the approach's region search finds a way to it (the
     // search the walk's first tick would run); else it is passed over for the next look
     if (tierOf(target) != 0 &&
@@ -311,16 +316,22 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
     // A fight or a pause holds the pursuit's clock, never restarts it (QuestExecRules.h); the combat actions fight
     bool const inCombat = bot->IsInCombat();
     uint32 const sinceLast = data.lastEngage ? GetMSTimeDiffToNow(data.lastEngage) : 0;
-    Pause const pause = Planner::QuestExec::Pursue(data.engagedMs, data.ticking, inCombat, sinceLast);
+    Unit* unit = inCombat ? nullptr : botAI->GetUnit(data.targetGuid);
+    Creature* creature = unit ? unit->ToCreature() : nullptr;
+    float const yards = creature ? bot->GetDistance(creature) : 0.0f;
+    // In reach, so no walk (below): only such a tick counts toward the pursuit
+    bool const inReach = creature && yards <= QUEST_ENGAGE_YARDS;
+    // As the walk's opener (Steering's AttackWalk) and the attack door ask it, or the one opens what the other walks to
+    bool const inSight = inReach && Steering::SeesToAct(bot, creature);
+    Pause const pause = Planner::QuestExec::Pursue(data.engagedMs, data.ticking, inCombat, inSight, sinceLast);
     if (pause != Pause::None)
         Trace(bot, "pause", pause == Pause::Combat ? "combat" : "gap", data.engagedMs / 1000.0f, data.questId,
               {{"entry", static_cast<float>(data.targetGuid.GetEntry())}, {"gap", sinceLast / 1000.0f}});
     if (inCombat)
         return false;
     data.lastEngage = getMSTime();
+    data.chainUse.Engaged(data.questId, Planner::QuestExec::ObjectiveOf(data.place), data.lastEngage);
 
-    Unit* unit = botAI->GetUnit(data.targetGuid);
-    Creature* creature = unit ? unit->ToCreature() : nullptr;
     if (!creature || !creature->IsAlive())
     {
         ClearTarget(data);  // killed (its corpse goes to the loot) or gone: the log says whether it counted
@@ -345,7 +356,6 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
     if (creature->GetExactDist(data.targetPos) > QUEST_TARGET_MOVED_YARDS)
         data.targetPos = WorldPosition(bot->GetMapId(), creature->GetPositionX(), creature->GetPositionY(),
                                        creature->GetPositionZ());
-    float const yards = bot->GetDistance(creature);
 
     // A switch needs a target twice as close, so equally near creatures do not take turns; on an order only to one of
     // the held kind, which its pick chose by worth (questing-2 QS25b). Groups-guilds WS18e: a mate's foe is not
@@ -357,15 +367,16 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
         if (data.order && TakeAssist(data))
             return true;
         ObjectGuid const held = data.targetGuid;
+        cover = WorldPvp::LookForCover(botAI);
+        leavesCovered = true;
         if (SeekTarget(data, yards * 0.5f, data.order ? creature->GetEntry() : 0, true) && data.targetGuid != held)
             return true;
     }
 
-    bool const inReach = yards <= QUEST_ENGAGE_YARDS;
-    bool const inSight = inReach && bot->IsWithinLOSInMap(creature);
     // Planner-3 PV4: a kill or loot target reached and not seen (a use or cast has its own sight handling, QS29); a
     // mate's foe (WS18e) is the mate's fight, not the order's work, and is not passed over for it
     bool const killOrLoot = !data.assist && (data.work == static_cast<uint8>(Planner::QuestExec::Work::Kill) ||
+                                             data.work == static_cast<uint8>(Planner::QuestExec::Work::Bring) ||
                                              data.work == static_cast<uint8>(Planner::QuestExec::Work::Loot));
     if (inReach && killOrLoot && Planner::QuestExec::BlindReached(yards, INTERACTION_DISTANCE, inSight))
     {
@@ -391,11 +402,14 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
         return true;
     }
     ResetWalk(data);
-    bool const dismounts = bot->IsMounted();  // the action's call on a mount only dismounts; the next one attacks
+    bool const mounted = bot->IsMounted();
     bool const attacked = botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
+    if (mounted && !bot->IsMounted())
+        // Not Trace: this check's step has just run, no further executor step follows from the dismount
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "dismount", "attack", yards, {}, data.questId);
     if (attacked)
         StandWorked(data);
-    if (attacked && !dismounts && data.attackCalls < ATTACK_ROWS)
+    if (attacked && data.attackCalls < ATTACK_ROWS)
     {
         if (!data.attackedAt)
             data.attackedAt = std::max<uint32>(getMSTime(), 1);

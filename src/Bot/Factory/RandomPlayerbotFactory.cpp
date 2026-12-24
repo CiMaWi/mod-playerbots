@@ -13,16 +13,18 @@
 #include "ArenaSeasonMgr.h"
 #include "ArenaTeamFormation.h"
 #include "ArenaTeamMgr.h"
+#include "BotArenaTeams.h"
 #include "BotKind.h"
 #include "BotProfileMgr.h"
 #include "BotStores.h"
+#include "BotTraitMgr.h"
 #include "ContentLocks.h"
 #include "CharacterCache.h"
 #include "DBCStores.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "DatabaseEnv.h"
-#include "LadderMgr.h"
+#include "LadderTeams.h"
 #include "LocaleColumns.h"
 #include "Log.h"
 #include "PlayerbotAI.h"
@@ -41,15 +43,51 @@
 #include "SocialMgr.h"
 #include "StringFormat.h"
 #include "Timer.h"
+#include "TraitRules.h"
 #include "World.h"
 
 #include <cmath>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
 namespace
 {
 constexpr uint32 FactoryCharactersPerAccount = 10;  // CreateRandomBots fills an account up to this
+
+// The classes the startup refill makes on the account, at most `limit`: those that may be made and that none of its
+// characters has. By class, not by the count of characters: an account filled while no Death Knight may be made gets
+// one once they may, and no second warrior meanwhile (startup, world thread)
+std::vector<uint8> MissingClasses(uint32 accountId, uint32 limit)
+{
+    uint32 heldMask = 0;
+    if (QueryResult result =
+            CharacterDatabase.Query("SELECT DISTINCT class FROM characters WHERE account = {}", accountId))
+    {
+        do
+        {
+            heldMask |= 1 << (result->Fetch()[0].Get<uint8>() - 1);
+        } while (result->NextRow());
+    }
+
+    std::vector<uint8> classes;
+    for (uint8 cls = CLASS_WARRIOR; cls < MAX_CLASSES && classes.size() < limit; ++cls)
+    {
+        uint32 const classMask = 1 << (cls - 1);
+        if ((heldMask & classMask) || !(classMask & CLASSMASK_ALL_PLAYABLE) || !sChrClassesStore.LookupEntry(cls))
+            continue;
+
+        if (classMask & sWorld->getIntConfig(CONFIG_CHARACTER_CREATING_DISABLED_CLASSMASK))
+            continue;
+
+        // GP20: no Death Knight while they may not be made
+        if (cls == CLASS_DEATH_KNIGHT && !RandomPlayerbotFactory::DeathKnightMayBeMade())
+            continue;
+
+        classes.push_back(cls);
+    }
+    return classes;
+}
 
 // The characters the startup refill may make on each of `accounts` (account id, characters held; in account order):
 // no limit unless the population follows the targets, then the roster accounts together only up to the roster's count
@@ -102,10 +140,10 @@ std::vector<uint32> RefillLimits(std::vector<std::pair<uint32, uint32>> const& a
         }
     }
 
-    // The roster's count while the roster accounts hold no character, else none; plus main's ladder pool as
+    // The roster's count while the roster accounts hold no character, else none; plus main's ladder teams as
     // CalculateTotalAccountCount has it
     uint32 const ladderPool =
-        sPlayerbotAIConfig.Ladder.Role == LADDER_ROLE_MAIN ? 2 * sPlayerbotAIConfig.Ladder.PoolTeams : 0;
+        sPlayerbotAIConfig.Ladder.Role == LADDER_ROLE_MAIN ? sPlayerbotAIConfig.Ladder.TeamBots() : 0;
     // While the level-1 stream is on it fills the roster: a start makes none of it (GP13)
     uint32 const target = PopulationPolicy::RefillTarget(Population::RosterBotCount(sPlayerbotAIConfig.MaxRandomBots),
                                                          held, ladderPool, Population::StreamOn());
@@ -295,6 +333,12 @@ Player* RandomPlayerbotFactory::CreateRandomBot(
         if (charSection->RaceID != race || charSection->SexID != gender)
             continue;
 
+        if (!(charSection->Flags & SECTION_FLAG_PLAYER))  // e.g. NPC-only hair styles
+            continue;
+
+        if ((charSection->Flags & SECTION_FLAG_DEATH_KNIGHT) && cls != CLASS_DEATH_KNIGHT)
+            continue;
+
         switch (charSection->BaseSection)
         {
             case SECTION_TYPE_SKIN:
@@ -312,13 +356,21 @@ Player* RandomPlayerbotFactory::CreateRandomBot(
         }
     }
 
+    if (faces.empty() || hairs.empty())
+    {
+        LOG_ERROR("playerbots", "No player-selectable face or hair in CharSections for race {}, gender {}", race,
+                  gender);
+        return nullptr;
+    }
+
     //uint8 skinColor = skinColors[urand(0, skinColors.size() - 1)]; //not used, line marked for removal.
     std::pair<uint8, uint8> face = faces[urand(0, faces.size() - 1)];
     std::pair<uint8, uint8> hair = hairs[urand(0, hairs.size() - 1)];
 
     bool excludeCheck = (race == RACE_TAUREN) || (race == RACE_DRAENEI) ||
                         (gender == GENDER_FEMALE && race != RACE_NIGHTELF && race != RACE_UNDEAD_PLAYER);
-    uint8 facialHair = excludeCheck ? 0 : facialHairTypes[urand(0, facialHairTypes.size() - 1)];
+    uint8 facialHair =
+        (excludeCheck || facialHairTypes.empty()) ? 0 : facialHairTypes[urand(0, facialHairTypes.size() - 1)];
 
     std::unique_ptr<CharacterCreateInfo> characterInfo = std::make_unique<CharacterCreateInfo>(
         name, race, cls, gender, face.second, face.first, hair.first, hair.second, facialHair);
@@ -520,52 +572,38 @@ uint32 RandomPlayerbotFactory::CalculateTotalAccountCount()
         }
     }
 
-    // Check existing account types
-    uint32 existingRndBotAccounts = 0;
-    uint32 existingAddClassAccounts = 0;
-    uint32 existingUnassignedAccounts = 0;
-    std::vector<uint32> unassignedAccounts;
-
-    PlayerbotsDatabasePreparedStatement* typeStmt =
-        PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_ACCOUNT_TYPE);
-    PreparedQueryResult typeCheck = PlayerbotsDatabase.Query(typeStmt);
-    if (typeCheck)
+    // The accounts of this instance: other instances share the login database, and a scenario may have used a second
+    // prefix here. The database compares the names without case.
+    std::unordered_set<uint32> ownAccounts;
+    if (QueryResult prefixAccounts = LoginDatabase.Query("SELECT id FROM account WHERE username LIKE '{}%%'",
+                                                         sPlayerbotAIConfig.RandomBotAccountPrefix.c_str()))
     {
         do
         {
-            Field* fields = typeCheck->Fetch();
-            uint32 accountId = fields[0].Get<uint32>();
-            uint8 accountType = fields[1].Get<uint8>();
-
-            if (accountType == 0)
-                unassignedAccounts.push_back(accountId);
-            else if (accountType == 1)
-                ++existingRndBotAccounts;
-            else if (accountType == 2)
-                ++existingAddClassAccounts;
-        } while (typeCheck->NextRow());
+            ownAccounts.insert(prefixAccounts->Fetch()[0].Get<uint32>());
+        } while (prefixAccounts->NextRow());
     }
 
-    // AssignAccountTypes() adds an unassigned row for every bot account in the login database, which other realms
-    // may share, so only unassigned accounts with characters in this realm count
-    if (!unassignedAccounts.empty())
+    std::unordered_set<uint32> realmAccounts;
+    if (QueryResult characterAccounts = CharacterDatabase.Query("SELECT DISTINCT account FROM characters"))
     {
-        std::unordered_set<uint32> realmAccounts;
-        if (QueryResult characterAccounts = CharacterDatabase.Query("SELECT DISTINCT account FROM characters"))
+        do
         {
-            do
-            {
-                realmAccounts.insert(characterAccounts->Fetch()[0].Get<uint32>());
-            } while (characterAccounts->NextRow());
-        }
+            realmAccounts.insert(characterAccounts->Fetch()[0].Get<uint32>());
+        } while (characterAccounts->NextRow());
+    }
 
-        for (uint32 accountId : unassignedAccounts)
-            if (realmAccounts.count(accountId))
-                ++existingUnassignedAccounts;
-
-        if (existingUnassignedAccounts < unassignedAccounts.size())
-            LOG_INFO("playerbots", "Ignoring {} unassigned random bot accounts without characters in this realm",
-                     unassignedAccounts.size() - existingUnassignedAccounts);
+    std::vector<PopulationPolicy::AccountRow> accountRows;
+    if (PreparedQueryResult typeRows =
+            PlayerbotsDatabase.Query(PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_ACCOUNT_TYPE)))
+    {
+        do
+        {
+            Field* fields = typeRows->Fetch();
+            uint32 const accountId = fields[0].Get<uint32>();
+            accountRows.push_back(
+                {fields[1].Get<uint8>(), realmAccounts.contains(accountId), ownAccounts.contains(accountId)});
+        } while (typeRows->NextRow());
     }
 
     // Determine divisor based on Death Knight availability and requested A&H faction ratio
@@ -578,60 +616,32 @@ uint32 RandomPlayerbotFactory::CalculateTotalAccountCount()
     // resize when the refill is capped)
     maxBots = static_cast<int>(Population::RosterAccountBotCount(static_cast<uint32>(maxBots)));
 
-    // Main's ladder pool may be away on arena servers, outside the online count
+    // Main's ladder teams may be away on arena servers, outside the online count
     if (sPlayerbotAIConfig.Ladder.Role == LADDER_ROLE_MAIN)
-        maxBots += 2 * sPlayerbotAIConfig.Ladder.PoolTeams;
+        maxBots += static_cast<int>(sPlayerbotAIConfig.Ladder.TeamBots());
 
     // Calculate number of accounts needed for RNDbots
     // Result is rounded up for maxBots not cleanly divisible by the divisor
-    uint32 neededRndBotAccounts = (maxBots + divisor - 1) / divisor;
-    uint32 neededAddClassAccounts = sPlayerbotAIConfig.AddClassAccountPoolSize;
+    PopulationPolicy::AccountNeeds needs;
+    needs.rndBot = (maxBots + divisor - 1) / divisor;
+    needs.addClass = sPlayerbotAIConfig.AddClassAccountPoolSize;
+    needs.configured = sPlayerbotAIConfig.RandomBotAccountCount;
 
-    // Start with existing total
-    uint32 existingTotal = existingRndBotAccounts + existingAddClassAccounts + existingUnassignedAccounts;
+    PopulationPolicy::AccountTotal const count = PopulationPolicy::CountAccounts(accountRows, needs);
+    if (count.otherPrefix)
+        LOG_INFO("playerbots", "Skipping {} typed accounts whose name does not start with '{}'", count.otherPrefix,
+                 sPlayerbotAIConfig.RandomBotAccountPrefix);
+    if (count.unused)
+        LOG_INFO("playerbots", "Ignoring {} unassigned random bot accounts without characters in this realm",
+                 count.unused);
+    if (needs.configured > 0 && needs.configured < count.calculated)
+        LOG_WARN("playerbots",
+                 "RandomBotAccountCount ({}) is lower than the required calculated value ({}). Using the calculated "
+                 "value instead.",
+                 needs.configured, count.calculated);
 
-    // Calculate shortfalls after using unassigned accounts
-    uint32 availableUnassigned = existingUnassignedAccounts;
-    uint32 additionalAccountsNeeded = 0;
-
-    // Check RNDbot needs
-    if (neededRndBotAccounts > existingRndBotAccounts)
-    {
-        uint32 rndBotShortfall = neededRndBotAccounts - existingRndBotAccounts;
-        if (rndBotShortfall <= availableUnassigned)
-            availableUnassigned -= rndBotShortfall;
-        else
-        {
-            additionalAccountsNeeded += (rndBotShortfall - availableUnassigned);
-            availableUnassigned = 0;
-        }
-    }
-
-    // Check AddClass needs
-    if (neededAddClassAccounts > existingAddClassAccounts)
-    {
-        uint32 addClassShortfall = neededAddClassAccounts - existingAddClassAccounts;
-        if (addClassShortfall <= availableUnassigned)
-            availableUnassigned -= addClassShortfall;
-        else
-        {
-            additionalAccountsNeeded += (addClassShortfall - availableUnassigned);
-            availableUnassigned = 0;
-        }
-    }
-
-    // Return existing total plus any additional accounts needed
-    uint32 calculatedTotal = existingTotal + additionalAccountsNeeded;
-
-    // Manually set randomBotAccountCount meets the requirements
-    if (sPlayerbotAIConfig.RandomBotAccountCount >= calculatedTotal)
-        return sPlayerbotAIConfig.RandomBotAccountCount;
-    // Manually set randomBotAccountCount doesn't meet the requirements. Using calculated value
-    if (sPlayerbotAIConfig.RandomBotAccountCount > 0)
-        LOG_WARN("playerbots", "RandomBotAccountCount ({}) is lower than the required calculated value ({}). Using the calculated value instead.",
-            sPlayerbotAIConfig.RandomBotAccountCount, calculatedTotal);
-
-    return calculatedTotal;
+    LOG_INFO("playerbots", "The factory covers {} random bot accounts", count.total);
+    return count.total;
 }
 
 bool RandomPlayerbotFactory::DeathKnightMayBeMade()
@@ -899,6 +909,11 @@ void RandomPlayerbotFactory::CreateRandomBots()
             continue;
         }
 
+        std::vector<uint8> const classes =
+            MissingClasses(accountId, std::min(FactoryCharactersPerAccount - count, limits[accountIndex]));
+        if (classes.empty())
+            continue;
+
         // Test names (Playerbots.RandomBotTestNamePrefix) need no name pool
         if (!nameCached && sPlayerbotAIConfig.Lone.TestNamePrefix.empty())
         {
@@ -937,21 +952,8 @@ void RandomPlayerbotFactory::CreateRandomBots()
                                                 time_t(0), LOCALE_enUS, 0, false, false, 0);
         sessionBots.push_back(session);
 
-        uint32 created = 0;
-        for (uint8 cls = CLASS_WARRIOR; cls < MAX_CLASSES - count && created < limits[accountIndex]; ++cls)
+        for (uint8 const cls : classes)
         {
-            // skip nonexistent classes
-            if (!((1 << (cls - 1)) & CLASSMASK_ALL_PLAYABLE) || !sChrClassesStore.LookupEntry(cls))
-                continue;
-
-            // skip disabled with config classes
-            if ((1 << (cls - 1)) & sWorld->getIntConfig(CONFIG_CHARACTER_CREATING_DISABLED_CLASSMASK))
-                continue;
-
-            // GP20: no Death Knight while they may not be made
-            if (cls == CLASS_DEATH_KNIGHT && !DeathKnightMayBeMade())
-                continue;
-
             Player* playerBot = factory.CreateRandomBot(session, cls, nameCache);
             if (!playerBot)
             {
@@ -966,7 +968,6 @@ void RandomPlayerbotFactory::CreateRandomBots()
             playerBot->CleanupsBeforeDelete();
             delete playerBot;
             bot_creation++;
-            ++created;
         }
     }
 
@@ -979,7 +980,7 @@ void RandomPlayerbotFactory::CreateRandomBots()
             std::this_thread::sleep_for(1s);
         }
         LOG_INFO("playerbots", ">> {} Characters loaded into database in {} ms", bot_creation, GetMSTimeDiffToNow(timer));
-        Population::ReloadRoster();  // a ".playerbots reload" fill adds to a roster loaded already
+        Population::ReloadRoster();  // the roster may be loaded already
     }
 
     for (WorldSession* session : sessionBots)
@@ -992,39 +993,6 @@ void RandomPlayerbotFactory::CreateRandomBots()
 
     LOG_INFO("server.loading", ">> {} random bot accounts with {} characters available",
             sPlayerbotAIConfig.RandomBotAccounts.size(), totalRandomBotChars);
-}
-
-std::string const RandomPlayerbotFactory::CreateRandomGuildName()
-{
-    std::string guildName = "";
-
-    QueryResult result = CharacterDatabase.Query("SELECT MAX(name_id) FROM playerbots_guild_names");
-    if (!result)
-    {
-        LOG_ERROR("playerbots", "No more names left for random guilds");
-        return guildName;
-    }
-
-    Field* fields = result->Fetch();
-    uint32 maxId = fields[0].Get<uint32>();
-
-    uint32 id = urand(0, maxId);
-    std::string nameExpr = GetGuildNameSelector("n.name");
-    result = CharacterDatabase.Query(
-        "SELECT {} FROM playerbots_guild_names n "
-        "LEFT OUTER JOIN guild e ON e.name = {} "
-        "WHERE e.guildid IS NULL AND n.name_id >= {} LIMIT 1",
-        nameExpr, nameExpr, id);
-    if (!result)
-    {
-        LOG_ERROR("playerbots", "No more names left for random guilds");
-        return guildName;
-    }
-
-    fields = result->Fetch();
-    guildName = fields[0].Get<std::string>();
-
-    return guildName;
 }
 
 bool RandomPlayerbotFactory::IsBotArenaTeam(ArenaTeam const* team)
@@ -1042,42 +1010,6 @@ bool RandomPlayerbotFactory::IsBotArenaTeam(ArenaTeam const* team)
 
 void RandomPlayerbotFactory::LoadArenaTeamData()
 {
-    _configTargets = {
-        {ARENA_TYPE_2v2, sPlayerbotAIConfig.RandomBotArenaTeam2v2Count},
-        {ARENA_TYPE_3v3, sPlayerbotAIConfig.RandomBotArenaTeam3v3Count},
-        {ARENA_TYPE_5v5, sPlayerbotAIConfig.RandomBotArenaTeam5v5Count},
-    };
-
-    _botArenaTeamRegistry.clear();
-
-    LadderMgr& ladder = LadderMgr::Instance();
-    bool const pool = ladder.PoolOn();
-    for (auto const& [id, team] : sArenaTeamMgr->GetArenaTeams())
-    {
-        if (!IsBotArenaTeam(team))
-            continue;
-
-        // Main's ladder pool (Playerbots.Ladder.PoolTeams): its pairs stay out of the joins and the formation
-        if (pool && LadderMgr::IsPoolTeam(team))
-            continue;
-
-        CharacterCacheEntry const* entry = sCharacterCache->GetCharacterCacheByGuid(team->GetCaptain());
-        if (!entry)
-            continue;
-
-        ArenaType type = static_cast<ArenaType>(team->GetType());
-        _botArenaTeamRegistry[type].push_back(id);
-    }
-
-    // Teams away on an arena server still count against the targets, so creation does not replace them
-    for (auto const& [type, target] : _configTargets)
-    {
-        std::vector<uint32> away;
-        ladder.CollectAwayTeams(type, away);
-        if (!away.empty())
-            _botArenaTeamRegistry[type].insert(_botArenaTeamRegistry[type].end(), away.begin(), away.end());
-    }
-
     _availableArenaTeamNames.clear();
 
     // Join on the localized name so already-taken localized names are filtered out
@@ -1138,6 +1070,15 @@ bool RandomPlayerbotFactory::SameArenaBracket(uint8 level, uint8 otherLevel)
     return a && b && a->GetBracketId() == b->GetBracketId();
 }
 
+bool RandomPlayerbotFactory::WantsArenaTeam(Player* bot)
+{
+    if (!BotKind::LivingWorld())
+        return true;
+
+    std::optional<TraitRules::BotTraits> const traits = BotTraitMgr::instance().Find(bot->GetGUID().GetCounter());
+    return traits && TraitRules::LikesArena(*traits);
+}
+
 void RandomPlayerbotFactory::AssignBotToArenaTeam(Player* bot)
 {
     if (!IsEligibleForBotArenaTeam(bot))
@@ -1166,8 +1107,8 @@ void RandomPlayerbotFactory::AssignBotToArenaTeamInternal(Player* bot, uint32 ex
             return;
     }
 
-    // Main's ladder pool takes the free bots at the maximum level while it is short
-    if (LadderMgr::Instance().PoolWants(bot))
+    // Main's ladder takes the free bots at the maximum level while it is short of them
+    if (LadderTeams::Instance().Wants(bot) || !WantsArenaTeam(bot))
         return;
 
     TeamId const botTeam = bot->GetTeamId();
@@ -1203,6 +1144,7 @@ void RandomPlayerbotFactory::AssignBotToArenaTeamInternal(Player* bot, uint32 ex
             continue;
         }
 
+        BotArenaTeams::Instance().OnJoined(bot->GetGUID(), team->GetId());
         SeedTeamRating(team);
         return;
     }
@@ -1210,7 +1152,8 @@ void RandomPlayerbotFactory::AssignBotToArenaTeamInternal(Player* bot, uint32 ex
     // No joinable team available, create one if under target count
     for (ArenaType type : order)
     {
-        if (GetBotArenaTeamCount(type) < _configTargets[type])
+        if (BotArenaTeams::Instance().Count(type, ArenaTeamPurpose::World) <
+            BotArenaTeams::Wanted(type, ArenaTeamPurpose::World))
         {
             CreateBotArenaTeam(bot, type);
             if (ArenaTeamFormation::IsActive())
@@ -1241,7 +1184,8 @@ void RandomPlayerbotFactory::CreateBotArenaTeam(Player* bot, ArenaType type)
     SetRandomRatingAndEmblem(arenateam);
     arenateam->SaveToDB();
     sArenaTeamMgr->AddArenaTeam(arenateam);
-    _botArenaTeamRegistry[type].push_back(arenateam->GetId());
+    BotArenaTeams::Instance().SetPurpose(arenateam, ArenaTeamPurpose::World);
+    BotArenaTeams::Instance().OnJoined(bot->GetGUID(), arenateam->GetId());
 
     LOG_DEBUG("playerbots", "Created {}v{} arena team '{}' with captain {}", type, type, teamName, bot->GetName());
 }
@@ -1257,29 +1201,34 @@ void RandomPlayerbotFactory::SetRandomRatingAndEmblem(ArenaTeam* team)
     team->SetEmblem(backgroundColor, emblemStyle, emblemColor, borderStyle, borderColor);
 }
 
-uint32 RandomPlayerbotFactory::CreatePairArenaTeam(Player* founder, ObjectGuid captain, ObjectGuid partner)
+ArenaTeam* RandomPlayerbotFactory::CreateLadderTeam(Player* founder, uint8 type, std::vector<ObjectGuid> const& members)
 {
-    // A founder that is no member joins and leaves at once, so it needs a free 2v2 slot
+    // A founder that is no member joins and leaves at once, so it needs a free slot of the size
+    ObjectGuid const captain = members.front();
     bool const founderIsCaptain = founder->GetGUID() == captain;
-    if (!founderIsCaptain && (founder->GetArenaTeamId(ARENA_SLOT_2v2) ||
-                              sCharacterCache->GetCharacterArenaTeamIdByGuid(founder->GetGUID(), ARENA_SLOT_2v2)))
-        return 0;
+    uint8 const slot = ArenaTeam::GetSlotByType(type);
+    if (!founderIsCaptain && (founder->GetArenaTeamId(slot) ||
+                              sCharacterCache->GetCharacterArenaTeamIdByGuid(founder->GetGUID(), slot)))
+        return nullptr;
 
     std::string teamName = CreateRandomArenaTeamName();
     if (teamName.empty())
-        return 0;
+        return nullptr;
 
     ArenaTeam* team = new ArenaTeam();
-    if (!team->Create(founder->GetGUID(), ARENA_TYPE_2v2, teamName, 0, 0, 0, 0, 0))
+    if (!team->Create(founder->GetGUID(), type, teamName, 0, 0, 0, 0, 0))
     {
         LOG_ERROR("playerbots", "Error creating arena team {}", teamName);
         delete team;
         _availableArenaTeamNames.push_back(std::move(teamName));
-        return 0;
+        return nullptr;
     }
 
     sArenaTeamMgr->AddArenaTeam(team);
-    bool const added = (founderIsCaptain || team->AddMember(captain)) && team->AddMember(partner);
+    bool added = true;
+    for (ObjectGuid const guid : members)
+        added = added && (guid == founder->GetGUID() || team->AddMember(guid));
+
     if (!founderIsCaptain)
     {
         if (added)
@@ -1290,23 +1239,23 @@ uint32 RandomPlayerbotFactory::CreatePairArenaTeam(Player* founder, ObjectGuid c
 
     if (!added)
     {
-        LOG_ERROR("playerbots", "Ladder pool: arena team {} could not take its members; disbanded", teamName);
+        LOG_ERROR("playerbots", "Ladder teams: arena team {} could not take its members; disbanded", teamName);
         team->Disband(nullptr);
         delete team;
-        return 0;
+        return nullptr;
     }
+
+    BotArenaTeams& store = BotArenaTeams::Instance();
+    store.SetPurpose(team, ArenaTeamPurpose::Ladder);
+    for (ObjectGuid const guid : members)
+        store.OnJoined(guid, team->GetId());
 
     SetRandomRatingAndEmblem(team);
     SeedTeamRating(team);
-
     team->SaveToDB(true);
-    std::string captainName;
-    std::string partnerName;
-    sCharacterCache->GetCharacterNameByGuid(captain, captainName);
-    sCharacterCache->GetCharacterNameByGuid(partner, partnerName);
-    LOG_INFO("playerbots", "Ladder pool: arena team {} <{}> for {} and {}", team->GetId(), teamName, captainName,
-             partnerName);
-    return team->GetId();
+    LOG_INFO("playerbots", "Ladder teams: {} <{}> ({}v{}) founded: {}", team->GetId(), teamName, type, type,
+             PartnerRules::LineUp(store.SpecsOf(team)));
+    return team;
 }
 
 uint32 RandomPlayerbotFactory::SeedRating(double meanPercentile, double spread, double noise)
@@ -1378,33 +1327,15 @@ std::string RandomPlayerbotFactory::CreateTestBotName()
     }
 }
 
-bool RandomPlayerbotFactory::IsRegisteredBotArenaTeam(uint8 type, uint32 teamId)
-{
-    auto const it = _botArenaTeamRegistry.find(static_cast<ArenaType>(type));
-    return it != _botArenaTeamRegistry.end() &&
-           std::find(it->second.begin(), it->second.end(), teamId) != it->second.end();
-}
-
-uint32 RandomPlayerbotFactory::GetBotArenaTeamCount(ArenaType type)
-{
-    auto it = _botArenaTeamRegistry.find(type);
-    return it != _botArenaTeamRegistry.end() ? static_cast<uint32>(it->second.size()) : 0;
-}
-
 void RandomPlayerbotFactory::CollectJoinableBotArenaTeams(ArenaType type, TeamId faction, uint8 level,
                                                           std::vector<ArenaTeam*>& out)
 {
-    auto it = _botArenaTeamRegistry.find(type);
-    if (it == _botArenaTeamRegistry.end())
-        return;
-
     // A formation roster may hold more members than the team size
     uint32 const capacity =
         ArenaTeamFormation::IsActive() ? ArenaTeamFormation::MaxRoster(type) : static_cast<uint32>(type);
-    for (uint32 teamId : it->second)
+    for (ArenaTeam* team : BotArenaTeams::Instance().InMemory(type, ArenaTeamPurpose::World))
     {
-        ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(teamId);
-        if (!team || team->GetMembersSize() >= capacity)
+        if (team->GetMembersSize() >= capacity)
             continue;
 
         CharacterCacheEntry const* entry = sCharacterCache->GetCharacterCacheByGuid(team->GetCaptain());
@@ -1431,7 +1362,7 @@ void RandomPlayerbotFactory::DeleteBotArenaTeams()
             team->Disband(nullptr);
     }
 
-    _botArenaTeamRegistry.clear();
+    BotArenaTeams::Instance().ForgetAll();
     LOG_INFO("playerbots", "Deleted {} random bot arena teams", teamsToDisband.size());
 }
 

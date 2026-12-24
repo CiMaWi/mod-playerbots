@@ -72,10 +72,10 @@ void Sources()
     Check(loot && lootInMail && vendor && quest && junk && travel && errands,
           "feed: loot, vendor and quest money, the junk sold at loot and a quest reward inside any action count whole");
     bool none = true;
-    for (std::string_view const scope :
-         {"mail", "auction", "take mail", "trade status", "mgr_revive", "mgr_level", "mgr_rpg", "mgr_upkeep"})
+    for (std::string_view const scope : {"mail", "auction", "take mail", "trade status", "guild_bank", "mgr_revive",
+                                         "mgr_level", "mgr_rpg", "mgr_upkeep"})
         none = none && Feed(measure, false, EventLog::SourceWordOf(scope), 300, START_MS) == 0;
-    Check(none, "feed: mail, auction and trade money and a manager's grant count nothing");
+    Check(none, "feed: mail, auction, trade and guild money and a manager's grant count nothing");
 
     auto const namedList = [](std::string_view word) { return word == "loot" || word == "vendor" || word == "quest"; };
     std::string_view const junkWord = EventLog::SourceWordOf("");
@@ -119,12 +119,29 @@ void AuctionMail()
                        !Earn::SaleMail(false, "2589:0:2:120:5");
     Check(kinds, "mail: only an auction mail answered successful is a sale (outbid, cancelled, expired, plain: none)");
 
+    // Economy EC36b: 5 of item 2589 sold for a bid of 1000, cut 50, deposit 12: the mail holds 962
+    auto const sold = Earn::SoldOf("2589:0:2:120:5", "              2a:1000:1200:12:50:0:0", 962);
+    Check(sold && sold->item == 2589 && sold->units == 5 && sold->copper == 950,
+          "mail: a sale names its item, its units and its money without the deposit");
+    auto const bare = Earn::SoldOf("2589:0:2:120:5", "", 962);
+    auto const small = Earn::SoldOf("2589:0:2:120:5", "a:1:1:900:0:0:0", 90);
+    Check(bare && bare->copper == 962 && small && !small->copper,
+          "mail: a body without a deposit takes none off; a deposit above the money leaves none");
+    Check(!Earn::SoldOf("2589:0:0:120:5", "a:1:1:1:0:0:0", 9) && !Earn::SoldOf("2589:0:2:120", "a:1:1:1:0:0:0", 9) &&
+              !Earn::SoldOf("2589:0:2:120:0", "", 9) && !Earn::SoldOf("0:0:2:120:4", "", 9) &&
+              !Earn::SoldOf("2589:0:2:120:99999999999", "", 9) && !Earn::SoldOf("a bid returned", "", 9),
+          "mail: another answer, or a subject without item or units, names no sale");
+
     SlotMeasure measure;
     WorldTravel::NoteSale(measure, 4321);
     bool const bid = Feed(measure, false, "mail", 1000, START_MS) == 0;  // the returned bid, taken first
     bool const sale = Feed(measure, false, "mail", 4321, START_MS) == 4321;
     bool const once = Feed(measure, false, "mail", 4321, START_MS) == 0;
     Check(bid && sale && once, "mail: a noted sale counts once at its amount; a returned bid counts nothing");
+
+    SlotMeasure deposit;
+    WorldTravel::NoteSale(deposit, 962, 12);
+    Check(Feed(deposit, false, "mail", 962, START_MS) == 950, "mail: a noted sale's returned deposit is no income");
 
     SlotMeasure crowded;
     for (uint32_t copper = 1; copper <= SlotMeasure::SALE_NOTES + 1; ++copper)

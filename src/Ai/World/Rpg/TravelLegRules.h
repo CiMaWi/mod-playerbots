@@ -83,11 +83,31 @@ constexpr float AIRBORNE_YARDS = 5.0f;                  // a bot on its flyer th
 constexpr std::uint32_t DESCENT_TIMEOUT_MS = 90 * 1000;
 
 // A bot on a flying mount at z over the floor floorZ (the map's height below it) is in the air (WU11b fix 8). A bot
-// sitting on its flyer on the ground keeps the flying flag (bots send no landing packet, and the stale-flag cleanup
-// waits for the mount's aura to go), and the core refuses a mounted player's attack: the flag alone kept such a bot
-// mounted in a fight until it died (Seyo at Agmar's Hammer). The height decides for every flyer, flag or not (WU11c: a
-// flight aura applied in the air sets CAN_FLY only, Meldel). No floor found: in the air (a fall kills).
+// that rode down on its flyer keeps the flying flag until its next move from a stand (FlyFlagOf; bots send no landing
+// packet), and the core refuses a mounted player's attack: the flag alone kept such a bot mounted in a fight until it
+// died (Seyo at Agmar's Hammer). The height decides for every flyer, flag or not (WU11c: a flight aura applied in the
+// air sets CAN_FLY only, Meldel). No floor found: in the air (a fall kills).
 inline bool InTheAir(float z, float floorZ) { return floorZ <= FLY_NO_GROUND || z - floorZ > AIRBORNE_YARDS; }
+
+// The flying flag of a bot on its own flying mount (no leader to fly with), read before each move. It goes on with an
+// order into the air and for a bot already in the air. On the ground the bot rides as a player does: the flag there
+// gave each walk the flight speed, and a straight line in place of a path. A move under way keeps the flag, for the
+// first yard of a takeoff is on the ground too
+enum class FlyFlag : std::uint8_t
+{
+    Keep,
+    Set,
+    Clear
+};
+
+constexpr float RIDES_YARDS = 1.0f;  // this near the floor the bot stands on it
+
+inline FlyFlag FlyFlagOf(bool flagged, bool airOrder, bool moving, float z, float floorZ)
+{
+    if (airOrder || InTheAir(z, floorZ))
+        return flagged ? FlyFlag::Keep : FlyFlag::Set;
+    return flagged && !moving && z < floorZ + RIDES_YARDS ? FlyFlag::Clear : FlyFlag::Keep;
+}
 
 // A fly leg down after its takeoff has landed at its end (pathing PA56, G357): within LANDING_YARDS of it across (2D)
 // and within AIRBORNE_YARDS of its height. A 3D sphere of LANDING_YARDS took a bot stopped 24 yd above an inn's floor,
@@ -217,6 +237,24 @@ constexpr char const* TeleportRefusalWord(TeleportState const& state)
     if (!state.reagent)
         return "reagent";
     return "cast_failed";  // the core's cast check refused (the row's value is its SpellCastResult)
+}
+
+// The next act of a class teleport leg (KD4a). A spell that opens a gate carries the bot only when it clicks the gate:
+// the gate goes before the cooldown, which runs as long as the gate stands
+enum class TeleportStep : std::uint8_t
+{
+    Wait,     // a cast under way, or no gate and the spell not ready yet
+    UseGate,  // the bot's own gate stands
+    Cast
+};
+
+constexpr TeleportStep NextTeleportStep(bool casting, bool gateStands, bool ready)
+{
+    if (casting)
+        return TeleportStep::Wait;
+    if (gateStands)
+        return TeleportStep::UseGate;
+    return ready ? TeleportStep::Cast : TeleportStep::Wait;
 }
 
 // The follower's act for the logs (the case's hold line, the selftest's traces)
@@ -2773,14 +2811,39 @@ inline std::optional<Point> FreeWalkEnd(Trip& trip)
 // orb down lands 6.2 yd off its node (ends 16.6 yd apart), Shattrath's portal to the island 26 yd (19,170 yd away)
 constexpr float PORTAL_ARRIVAL_SHARE = 0.5f;  // a one-map portal's arrival reach: this share of its ends' yards
 
+// Within a one-map portal's arrival reach of its exit
+inline bool AtPortalExit(Leg const& leg, Point const& bot)
+{
+    return bot.mapId == leg.to.mapId &&
+           Distance(bot, leg.to) <= std::min(PORTAL_EXIT_YARDS, Distance(leg.from, leg.to) * PORTAL_ARRIVAL_SHARE);
+}
+
 inline bool PortalArrived(Leg const& leg, Point const& bot, bool used)
 {
     if (bot.mapId != leg.to.mapId)
         return false;
     if (leg.from.mapId != leg.to.mapId)
         return true;
-    return used &&
-           Distance(bot, leg.to) <= std::min(PORTAL_EXIT_YARDS, Distance(leg.from, leg.to) * PORTAL_ARRIVAL_SHARE);
+    return used && AtPortalExit(leg, bot);
+}
+
+// World PvP WP67a: the walk leg's waypoints from the one in hand on that `gone` names count as reached: one in the
+// reach of a player the bot keeps away from, or behind the bot on its way round one (Steering::GoneRound). Never the
+// leg's last one, where the next leg begins or the goal is. How many were passed
+template <class Gone>
+inline std::uint32_t PassGoneRound(Trip& trip, std::uint32_t mapId, Gone const& gone)
+{
+    if (trip.legIdx >= trip.legs.size() || trip.legs[trip.legIdx].type != LegType::Walk)
+        return 0;
+    std::uint32_t passed = 0;
+    for (; trip.next + 1 < trip.waypoints.size(); ++trip.next, ++passed)
+    {
+        Point const& at = trip.waypoints[trip.next].at;
+        if (at.mapId != mapId || !gone(at))
+            break;
+        trip.detourYards += ProbedDetourYards(trip);
+    }
+    return passed;
 }
 
 // A portal's use: the leg waits for its teleport and the walk's last order is forgotten, so the landing is no
@@ -3406,6 +3469,13 @@ inline TravelRoute::Request NextRequest(TravelRoute::Snapshot const& snapshot, P
     return request;
 }
 
+// The reason a trip ends with: awareness AV5a (INTERFACE.md §6), after a blocked way a search that offers no other one
+// (nor the hearthstone, an edge of it) ends the trip as blocked (`danger`)
+constexpr FailReason EndsAs(Trip const& trip, FailReason reason)
+{
+    return reason == FailReason::NoRoute && trip.wayBlocked ? FailReason::WayBlocked : reason;
+}
+
 // After a failed leg, whose failure the record holds already (FailureOf, BotTravel::NoteFailure; the replan's request
 // leaves it out: NextRequest): a new route while replans are left; an unsupported leg or a search without a route
 // ends the trip at once (a new search would give the same answer), and so do a second stuck walk at the same
@@ -3421,6 +3491,7 @@ inline Recovery AfterFailure(Trip& trip, FailReason reason, bool spotClosed = fa
 {
     bool const spotRetry = reason == FailReason::Takeoff && spotClosed && trip.spotFails < MAX_SPOT_FAILS;
     std::uint32_t const combatSinceMs = trip.record.combatSinceMs;
+    trip.wayBlocked = trip.wayBlocked || reason == FailReason::WayBlocked;
     trip.record = LegRecord{};  // the failed leg's record ends (a running combat stretch goes on)
     trip.record.combatSinceMs = combatSinceMs;
     if (spotRetry)

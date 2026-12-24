@@ -11,12 +11,11 @@
 // polls TryTake() on later ticks; it never waits. The workers run TravelRoute::Search on the immutable graph and the
 // stuck edges as last published, so they read no game state. Every request is searched: a bot never asks the same
 // question twice (a replan starts elsewhere, the stuck edges change), and a search takes well under a millisecond.
-// Player-free like RouteRules.h, so tests/route-rules-selftest.cpp runs ServiceSelftest() on it; the server's
-// instance, FillSnapshot and the PerfMonitor rows live in RouteService.cpp. The route search keeps its own workers;
-// the planner's pool (PlannerPool.h) is separate.
+// Player-free like RouteRules.h, so tests/route-rules-selftest.cpp runs its checks (tests/RouteSelftest.h);
+// the server's instance, FillSnapshot and the PerfMonitor rows live in RouteService.cpp. The route search keeps its
+// own workers; the planner's pool (PlannerPool.h) is separate.
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -309,222 +308,22 @@ private:
 // (WorldTravel.StuckPenalty; worldserver TaxiFlightSpeed)
 Snapshot FillSnapshot(Player const* bot, std::uint32_t requestId);
 // The class teleports of a class (CLASS_TELEPORTS) as the core holds them: where each lands (its teleport effect's
-// spell_target_position) and its cast as listed (no haste); cooldown 0. A spell the core lacks is left out
+// spell_target_position, or that of the spell its gate casts) and its cast as listed (no haste); cooldown 0. A spell
+// the core lacks is left out
 std::vector<Teleport> ClassTeleports(std::uint8_t classId);
 // Whether the spell's reagents (a mage's Rune of Teleportation) are in the bot's bags
 bool HasReagents(Player const* bot, std::uint32_t spell);
+// The game object a class teleport opens for the bot to click (Death Gate's gate, KD4a); 0 = the spell carries the bot
+std::uint32_t TeleportGate(std::uint32_t spell);
 Params ConfiguredParams();
+// One search on the calling thread, as the route topic and the go_to check run it: the stuck edges, the config's
+// values and no flight maps (a flyer's fly legs are priced, not flown; flight searches run only on the route workers,
+// contract C3). Recorded in the PerfMonitor row perfRow
+Result SearchNow(Player const* bot, Point const& goal, char const* perfRow);
 // World thread: starts RouteService::Instance() with WorldTravel.RouteThreads workers and its PerfMonitor rows
 void StartRouteService();
 // One line for `playerbots route status`: the service's counters and the stuck edges flagged now
 std::string RouteServiceStatus();
-
-// g) The service under load: four threads submit 150 requests each (50 random pairs, 3 rounds while this thread
-//    republishes a stuck flag on one of their walk edges) to a four-worker service. Every answer must be the
-//    single-thread search with or without that flag. Then each thread submits a search and, without waiting, a
-//    second one, 49 times: the second's answer must arrive though it can finish first. Returns the number of checks
-inline std::uint32_t ServiceSelftest(TravelGraph const& graph, std::vector<std::string>& failures,
-                                     std::vector<std::string>& notes)
-{
-    constexpr std::uint32_t THREADS = 4;
-    constexpr std::uint32_t PAIRS = 50;
-    constexpr std::uint32_t TOGGLED_ROUNDS = 3;
-    constexpr auto ANSWER_DEADLINE = std::chrono::seconds(30);
-
-    std::uint32_t checks = 0;
-    auto const check = [&checks, &failures](bool ok, std::string const& what)
-    {
-        ++checks;
-        if (!ok)
-            failures.push_back(what);
-        return ok;
-    };
-    if (!check(graph.IsReady(), "g) graph ready"))
-        return checks;
-
-    StuckBook book;
-    {
-        TravelGraph const idle;
-        RouteService unready(idle, book);
-        unready.Start(1);
-        check(!unready.Submit(1, Request{}, Params{}), "g) a service on a graph that is not ready accepts a request");
-        RouteService stopped(graph, book);
-        check(!stopped.Submit(1, Request{}, Params{}), "g) a service that was never started accepts a request");
-    }
-
-    // The pairs of f) with the hearth ready, and a walk edge one of their routes uses
-    std::mt19937 random(20261109u);
-    std::uniform_int_distribution<std::uint32_t> anyNode(0, static_cast<std::uint32_t>(graph.NodeCount() - 1));
-    std::vector<Request> requests;
-    for (std::uint32_t i = 0; i < PAIRS; ++i)
-    {
-        TravelGraphNode const& a = graph.GetNode(anyNode(random));
-        TravelGraphNode const& b = graph.GetNode(anyNode(random));
-        Snapshot traveller;
-        traveller.position = {a.mapId, a.x, a.y, a.z};
-        traveller.team = static_cast<std::uint8_t>(i % 2);
-        traveller.level = static_cast<std::uint8_t>(10 + (i * 7) % 71);
-        traveller.money = 1000000;
-        traveller.knownTaxi.fill(0xFFFFFFFFu);
-        traveller.allowTransport = true;
-        requests.push_back({traveller, {b.mapId, b.x, b.y, b.z}});
-    }
-    Params const params;
-    std::vector<Result> plain;
-    StuckBook::Report report{};
-    bool edge = false;
-    for (Request const& request : requests)
-    {
-        plain.push_back(Search(graph, request, StuckEdges{}, params));
-        for (Leg const& leg : plain.back().legs)
-        {
-            if (edge || leg.type != LegType::Walk || leg.nodes.size() < 2)
-                continue;
-            TravelGraphNode const& from = graph.GetNode(leg.nodes[0]);
-            TravelGraphNode const& to = graph.GetNode(leg.nodes[1]);
-            report = {{from.mapId, from.x, from.y, from.z}, {to.mapId, to.x, to.y, to.z}};
-            edge = true;
-        }
-    }
-    std::uint32_t const avoidMs = 600 * 1000;
-    std::uint32_t nowMs = 1000;
-    book.Push(report);
-    if (!check(edge && book.Update(graph, nowMs, avoidMs) == 1, "g) no walk edge to flag"))
-        return checks;
-    std::shared_ptr<StuckEdges const> const flaggedEdges = book.Current();
-    std::vector<Result> flagged;
-    std::uint32_t differ = 0;
-    for (std::size_t i = 0; i < requests.size(); ++i)
-    {
-        flagged.push_back(Search(graph, requests[i], *flaggedEdges, params));
-        differ += flagged.back().totalSeconds != plain[i].totalSeconds ? 1 : 0;
-    }
-
-    std::atomic<std::uint32_t> sinkCalls{0};
-    std::atomic<std::uint32_t> togglesSeen{0};
-    std::atomic<std::uint32_t> inToggledRounds{THREADS};
-    std::atomic<std::uint32_t> wrong{0};
-    std::atomic<std::uint32_t> lost{0};
-    std::atomic<std::uint32_t> withFlag{0};
-    std::atomic<std::uint32_t> staleTaken{0};
-    RouteService service(graph, book);
-    service.Start(THREADS, [&sinkCalls](std::uint64_t, std::uint64_t, std::uint32_t, float) { ++sinkCalls; });
-
-    // The consumer's loop (WT8): poll, drop an answer to an older request of the bot, keep polling
-    auto const answerFor = [&](RouteService& on, std::uint64_t bot, std::uint32_t requestId) -> std::optional<Answer>
-    {
-        auto const deadline = RouteService::Clock::now() + ANSWER_DEADLINE;
-        while (RouteService::Clock::now() < deadline)
-        {
-            std::optional<Answer> answer = on.TryTake(bot);
-            if (answer && answer->requestId == requestId)
-                return answer;
-            if (answer)
-                ++staleTaken;
-            else
-                std::this_thread::yield();
-        }
-        return std::nullopt;
-    };
-    auto const ask = [&](std::uint64_t bot, std::uint32_t requestId, std::size_t pair) -> std::optional<Answer>
-    {
-        Request request = requests[pair];
-        request.snapshot.requestId = requestId;
-        if (!service.Submit(bot, request, params))
-            return std::nullopt;
-        return answerFor(service, bot, requestId);
-    };
-    auto const same = [](Result const& a, Result const& b)
-    {
-        if (a.ok != b.ok || a.totalSeconds != b.totalSeconds || a.legs.size() != b.legs.size())
-            return false;
-        for (std::size_t leg = 0; leg < a.legs.size(); ++leg)
-            if (a.legs[leg].type != b.legs[leg].type || a.legs[leg].nodes != b.legs[leg].nodes)
-                return false;
-        return true;
-    };
-    auto const submitter = [&](std::uint32_t thread)
-    {
-        std::uint64_t const bot = thread + 1;
-        std::uint32_t requestId = 0;
-        auto const judge = [&](std::optional<Answer> const& answer, std::size_t pair)
-        {
-            if (!answer)
-            {
-                ++lost;
-                return;
-            }
-            bool const asPlain = same(answer->result, plain[pair]);
-            bool const asFlagged = same(answer->result, flagged[pair]);
-            wrong += asPlain || asFlagged ? 0 : 1;
-            withFlag += asFlagged && !asPlain ? 1 : 0;
-        };
-        for (std::uint32_t round = 0; round < TOGGLED_ROUNDS; ++round)
-            for (std::uint32_t pair = 0; pair < PAIRS; ++pair)
-                judge(ask(bot, ++requestId, pair), pair);
-        --inToggledRounds;
-        // Two requests without waiting: a search, then the last pair. A gap of 0-75 us lets a worker take the first
-        // before the second replaces it, so both run at once and the second can finish first
-        for (std::uint32_t pair = 0; pair + 1 < PAIRS; ++pair)
-        {
-            Request first = requests[pair];
-            first.snapshot.requestId = ++requestId;
-            Request second = requests[PAIRS - 1];
-            second.snapshot.requestId = ++requestId;
-            bool submitted = service.Submit(bot, first, params);
-            auto const gapEnd = RouteService::Clock::now() + std::chrono::microseconds(25 * (pair % 4));
-            while (RouteService::Clock::now() < gapEnd)
-                std::this_thread::yield();
-            submitted = service.Submit(bot, second, params) && submitted;
-            if (!submitted)
-            {
-                ++lost;
-                continue;
-            }
-            judge(answerFor(service, bot, requestId), PAIRS - 1);
-        }
-    };
-    std::vector<std::thread> threads;
-    for (std::uint32_t thread = 0; thread < THREADS; ++thread)
-        threads.emplace_back(submitter, thread);
-    // The world thread's part: expire the flag, flag the edge again, each a new publication, while searches run
-    while (inToggledRounds.load() != 0)
-    {
-        nowMs += avoidMs + 1000;
-        book.Update(graph, nowMs, avoidMs);
-        book.Push(report);
-        book.Update(graph, nowMs, avoidMs);
-        togglesSeen += 2;
-        std::this_thread::yield();
-    }
-    for (std::thread& thread : threads)
-        thread.join();
-    service.Stop();  // joins the workers: an unwaited first request may still run
-    service.Stop();  // twice is harmless
-    ServiceStats const stats = service.Stats();
-
-    // The unwaited round submits two requests and awaits one answer, 49 times
-    std::uint32_t const awaited = THREADS * PAIRS * TOGGLED_ROUNDS + THREADS * (PAIRS - 1);
-    std::uint32_t const asked = awaited + THREADS * (PAIRS - 1);
-    check(lost == 0, "g) " + std::to_string(lost.load()) + " of " + std::to_string(awaited) +
-                         " awaited answers did not arrive within the deadline");
-    check(wrong == 0, "g) " + std::to_string(wrong.load()) +
-                          " answers differ from the single-thread search with and without the flag");
-    // A request replaced while it waited is never searched
-    check(stats.requests == asked && stats.searches + stats.replaced == asked,
-          "g) the counters do not add up: " + std::to_string(stats.requests) + " requests, " +
-              std::to_string(stats.searches) + " searches, " + std::to_string(stats.replaced) + " replaced");
-    check(sinkCalls == asked - stats.replaced, "g) the sink ran " + std::to_string(sinkCalls.load()) + " times");
-    notes.push_back("g) " + std::to_string(asked) + " requests on " + std::to_string(THREADS) +
-                    " workers: " + std::to_string(stats.searches) + " searches, " + std::to_string(withFlag.load()) +
-                    " answers with the flag (" + std::to_string(differ) + " of " + std::to_string(PAIRS) +
-                    " pairs change with it), " + std::to_string(togglesSeen.load()) +
-                    " publications, unwaited pairs: " + std::to_string(stats.replaced) + " replaced, " +
-                    std::to_string(stats.superseded) + " older answers not kept, " + std::to_string(staleTaken.load()) +
-                    " taken and dropped; search p50/p95 " + std::to_string(stats.searchP50Us) + "/" +
-                    std::to_string(stats.searchP95Us) + " us");
-    return checks;
-}
 }  // namespace TravelRoute
 
 #endif

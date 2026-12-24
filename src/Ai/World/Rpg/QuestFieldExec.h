@@ -19,6 +19,7 @@
 #include <string_view>
 #include <vector>
 
+#include "BlockedWayRules.h"
 #include "KillValues.h"
 #include "NodeOffers.h"
 #include "NodeTargets.h"
@@ -441,28 +442,69 @@ inline std::uint32_t RollOf(float roll, std::uint32_t count)
     return std::min(at, count - 1);
 }
 
-// The next place: a spawn drawn among the wait's (another than the present place's where there are two or more), and
-// a point offset from it at a drawn angle and distance. None without a spawn: the node's point is the place then
-inline std::optional<WaitPlace> DrawPlace(NodeView const& view, QuestOrderRun const& run, float spotRoll,
-                                          float angleRoll, float offsetRoll)
+// Awareness AV5b (AV.27): whether a blocked walk to the order's aim passes a field spot over (counted with the targets:
+// AwarenessRules::PassesBlocked) rather than ending the order: a drawn spot of its node, or the node's point from
+// within its arrive distance. `pointYards`: to the node's point; a group's spot (`groupSpot`) is not the bot's to pass
+inline bool PassesSpot(QuestOrderRun const& run, std::uint32_t groupSpot, float pointYards)
 {
+    return HasPoint(run) && run.waitSpot != groupSpot &&
+           (run.waitSpot || pointYards <= std::max(run.arriveYards, POINT_YARDS));
+}
+
+// AV5b: whether a draw may take this spawn: not passed over in this order, and in no circle that shut a way
+template <typename Point>
+bool SpotOpen(QuestOrderRun const& run, std::span<BlockedWay::Spot const> shut, Point const& spawn)
+{
+    for (std::array<float, 3> const& passed : run.passedSpots)
+        if (passed[0] == spawn.x && passed[1] == spawn.y && passed[2] == spawn.z)
+            return false;
+    return std::none_of(shut.begin(), shut.end(),
+                        [&run, &spawn](BlockedWay::Spot const& circle)
+                        {
+                            return circle.mapId == run.order.mapId &&
+                                   std::fabs(spawn.z - circle.z) <= circle.bandYards &&
+                                   std::hypot(spawn.x - circle.x, spawn.y - circle.y) < circle.radius;
+                        });
+}
+
+// The next place: a spawn drawn among the wait's open ones (another than the present place's where there are two or
+// more), and a point offset from it at a drawn angle and distance. None without one: the node's point is the place
+// then
+inline std::optional<WaitPlace> DrawPlace(NodeView const& view, QuestOrderRun const& run, float spotRoll,
+                                          float angleRoll, float offsetRoll,
+                                          std::span<BlockedWay::Spot const> shut = {})
+{
+    std::uint32_t index = 0;
     std::uint32_t count = 0;
-    ForWaitSpawns(view, run, [&count](Spot const&) { ++count; });
+    bool present = false;
+    ForWaitSpawns(view, run,
+                  [&](Spot const& spot)
+                  {
+                      ++index;
+                      if (!SpotOpen(run, shut, spot))
+                          return;
+                      ++count;
+                      present = present || index == run.waitSpot;
+                  });
     if (!count)
         return std::nullopt;
-    bool const other = run.waitSpot && run.waitSpot <= count && count > 1;
-    std::uint32_t pick = RollOf(spotRoll, other ? count - 1 : count);
-    if (other && pick + 1 >= run.waitSpot)
-        ++pick;
+    bool const other = present && count > 1;
+    std::uint32_t const pick = RollOf(spotRoll, other ? count - 1 : count);
     WaitPlace place;
-    place.spot = pick + 1;
     place.spots = count;
-    std::uint32_t index = 0;
+    index = 0;
+    std::uint32_t taken = 0;
     ForWaitSpawns(view, run,
-                  [&place, &index, pick](Spot const& spot)
+                  [&](Spot const& spot)
                   {
-                      if (index++ == pick)
+                      ++index;
+                      if (!SpotOpen(run, shut, spot) || (other && index == run.waitSpot))
+                          return;
+                      if (taken++ == pick)
+                      {
+                          place.spot = index;
                           place.spawn = spot;
+                      }
                   });
     float const angle = std::clamp(angleRoll, 0.0f, 1.0f) * 2.0f * std::numbers::pi_v<float>;
     float const offset =
@@ -631,12 +673,15 @@ inline void StandWorked(std::uint8_t& refusals)
         refusals = 0;
 }
 
-// A refusal on an order: true when it closes the need and no other need of its quest closed before (the failure row
-// is the quest's, once per order)
-inline bool RefuseNeed(std::span<QuestOrderOpen> open, std::size_t need)
+// Closes a need for its order, which goes on with its other needs: one whose targets give no stand point
+// (StandRefused), whose use cannot be done (no item, refused) or whose trigger gave nothing
+// (QuestExec::ExploreAct::Tried). True when no other need of its quest closed before (a quest given up for it has one
+// failure row per order). A closed need is worked no more, so the finds stop and every order still ends (End)
+inline bool CloseNeed(std::span<QuestOrderOpen> open, std::size_t need)
 {
-    if (need >= open.size() || !StandRefused(open[need].refusals))
+    if (need >= open.size())
         return false;
+    open[need].refusals = STAND_REFUSALS;
     for (std::size_t at = 0; at < open.size(); ++at)
         if (at != need && open[at].quest == open[need].quest && StandClosed(open[at].refusals))
             return false;
@@ -644,7 +689,7 @@ inline bool RefuseNeed(std::span<QuestOrderOpen> open, std::size_t need)
 }
 
 // Questing-3 QT32 (QT.20): an open explore need of an order at its area trigger, the trigger's map and centre. The
-// executor lists the needs whose quest has not explored yet (the log slot does not carry the flag)
+// executor lists the needs whose quest has not explored yet (an explored slot has no explore need)
 struct TriggerSpot
 {
     std::uint32_t need{0};  // into QuestOrderRun::open
@@ -695,16 +740,6 @@ inline std::optional<std::size_t> PickTrigger(std::span<TriggerSpot const> spots
         }
     }
     return best;
-}
-
-// A trigger entered and sent whose quest stayed unexplored (QuestExec::ExploreAct::Tried) closes its need for the
-// order, which goes on with its other needs; no quest is given up for it (the one-quest executor tries its next
-// place). The walk's stalls count as a target's do (StandRefused). A closed need is worked no more, so the walk's
-// finds stop and every order still ends (End)
-inline void CloseNeed(std::span<QuestOrderOpen> open, std::size_t need)
-{
-    if (need < open.size())
-        open[need].refusals = STAND_REFUSALS;
 }
 
 // Whether a candidate is one the order takes: its need open and not closed (WQ33), not left by awareness (QS16a), of

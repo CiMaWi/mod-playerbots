@@ -18,6 +18,7 @@
 #include "MoveToLootRules.h"
 #include "PlayerbotAIConfig.h"
 #include "SearchBound.h"
+#include "SteeringRaw.h"
 
 class PathGenerator;
 class Player;
@@ -45,11 +46,19 @@ public:
     // action's multipliers about the row while it stays on, and its pass goes on to casts and attacks
     bool Granted() const { return granted; }
     Steering::FightRow GrantedRow() const { return grantedRow; }
+    // Whether an Execute now would only do that, as far as it can be told before: false for a move of its own
+    virtual bool MayGrant() { return false; }
+    // What this action's walks are to a stance (positioning INTERFACE.md §1.8): an order ends it. A walk of the AI's
+    // own for the fight says Own; one nobody thought of gets through as an order, and the stance's `end order` row
+    // names it
+    virtual Steering::Raw WalkKind() const { return Steering::Raw::Order; }
 
 protected:
     // FP2: in a fight, switches the row on (anchor 0 keeps the reach's) instead of a move; false outside a fight and
     // where the layer orders nothing (Steering's cannot-order facts), and the caller moves as before
     bool GrantFightRow(Steering::FightRow row, std::uint64_t anchorId);
+    // The layer runs the bot's fight and can order it
+    bool FightLayerOrders() const;
     bool granted = false;
     Steering::FightRow grantedRow{};
     // CF.326: why the last ReachCombatTo, MoveToLOS or MoveTo gave no move (the heal reach's casttrace row reads it)
@@ -70,7 +79,7 @@ protected:
         Here         // MoveTo: the bot stands at the point
     };
     Refusal refusal = Refusal::None;
-    uint32 refusalDetail = 0;
+    std::size_t refusalDetail = 0;
     uint32 refusalPathType = 0;  // NoLos: the path's type
     float refusalYards = 0.0f;   // NoLos: the path's last point to the target (yd)
     bool JumpTo(uint32 mapId, float x, float y, float z, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
@@ -84,26 +93,34 @@ protected:
     // PB15a: MoveTo that hands back the path it searched for the order (left empty where it searched none)
     bool MoveKeepingPath(uint32 mapId, float x, float y, float z, Movement::PointsArray& path);
     // MoveTo of a point the caller's own path found (exact_waypoint, no search of its own), the move counted on that
-    // path's answer when it is ordered (WT71, BotTravel::NoteMeshMove; counted: its class is counted elsewhere)
+    // path's answer when it is ordered (WT71, BotTravel::NoteMeshMove; lastStep is for the trace line of a miss)
     bool MoveCounted(uint32 mapId, float x, float y, float z, MeshMove::Kind kind, uint32 pathType, float lastStep,
-                     bool counted = false, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
+                     MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
     bool MoveCounted(uint32 mapId, float x, float y, float z, MeshMove::Kind kind, PathGenerator const& path,
-                     bool counted = false, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
+                     MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
     bool MoveTo(WorldObject* target, float distance = 0.0f,
                 MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
     // tries: the failed MoveTo calls (each a path search) before it gives up; points out of sight cost none
     bool MoveNear(WorldObject* target, float distance = sPlayerbotAIConfig.ContactDistance,
                   MovementPriority priority = MovementPriority::MOVEMENT_NORMAL,
                   uint32 tries = std::numeric_limits<uint32>::max());
+    // A flyer's straight line to a point (a fly leg, its descent): MoveTo's order without a search of the mesh
+    bool FlyTo(uint32 mapId, float x, float y, float z);
     float GetFollowAngle();
     bool Follow(Unit* target, float distance = sPlayerbotAIConfig.FollowDistance);
     bool Follow(Unit* target, float distance, float angle);
     bool ChaseTo(WorldObject* obj, float distance = 0.0f);
     bool ReachCombatTo(Unit* target, float distance = 0.0f);
+    // One path search, the one ReachCombatTo makes and with its test: whether the approach to the target finds a way.
+    // True also where the bot itself stands off the floor (NoWay::HasWay)
+    bool FindsFightWay(Unit* target);
     float MoveDelay(float distance, bool backwards = false);
     void WaitForReach(float distance);
     void SetNextMovementDelay(float delayMillis);
     bool IsMovingAllowed(WorldObject* target);
+    // The place of the last move is asked for again and the bot is off it (a cast stopped the walk, or the fight's step
+    // led the bot away): the step leaves the bot to it as to a move given. Any other move refused leaves the step be
+    void NoteHeldPlace(float x, float y);
     bool IsDuplicateMove(float x, float y, float z);
     bool IsWaitingForLastMove(MovementPriority priority);
     bool IsMovingAllowed();
@@ -145,6 +162,7 @@ private:
     // move walks it to its end and nothing searches again. MoveTo's own search has a height probe that finds the lake
     // floor under a target on water (FP8)
     PathGenerator const* ownWay = nullptr;
+    bool airLine = false;  // set around FlyTo's MoveTo alone
     // PB15a: where set, MoveTo writes the path it searched for the order it gives (MoveKeepingPath)
     Movement::PointsArray* keptPath = nullptr;
     bool wasMovementRestricted = false;
@@ -173,8 +191,10 @@ public:
     {
     }
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     bool Execute(Event event) override;
     bool isUseful() override;
+    bool MayGrant() override { return FightLayerOrders(); }
 };
 
 // The old raw path out of harmful ground, now an identity (CF.115): it moves nothing. The steering layer's danger
@@ -197,6 +217,7 @@ public:
     {
     }
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     bool isUseful() override;
     bool Execute(Event event) override;
 
@@ -215,6 +236,7 @@ public:
     TankFaceAction(PlayerbotAI* botAI) : CombatFormationMoveAction(botAI, "tank face") {}
 
     bool Execute(Event event) override;
+    bool MayGrant() override { return FightLayerOrders(); }
 };
 
 class RearFlankAction : public MovementAction
@@ -232,6 +254,7 @@ public:
         this->maxAngle = maxAngle;
     }
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     std::string const GetTargetName() override { return "current target"; };
     bool Execute(Event event) override;
     bool isUseful() override;
@@ -273,10 +296,17 @@ public:
     }
 
     bool Execute(Event event) override;
+    // AV5b (AV.39): the walk to a loot target found no way round: that target is deferred (a chest left for the stay).
+    // True once, and only for the walk this action ordered. The status update, which runs before the walk to the loot,
+    // asks it first (AVL1): the give-up of a walk to a corpse ends no status
+    bool TakeGiveUp();
 
 private:
     // Progress watchdog: stop chasing a loot target we are not actually getting closer to.
     MoveToLootRules::Watch lootWatch;
+    // AV5b (AV.39): the target of this action's last ordered walk and the order's point, whose give-up is its own
+    ObjectGuid walkLoot;
+    Position walkPoint;
 };
 
 class MoveOutOfEnemyContactAction : public MovementAction
@@ -284,6 +314,7 @@ class MoveOutOfEnemyContactAction : public MovementAction
 public:
     MoveOutOfEnemyContactAction(PlayerbotAI* botAI) : MovementAction(botAI, "move out of enemy contact") {}
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     bool Execute(Event event) override;
     bool isUseful() override;
 };
@@ -304,6 +335,7 @@ public:
     SetBehindTargetAction(PlayerbotAI* botAI) : CombatFormationMoveAction(botAI, "set behind") {}
 
     bool Execute(Event event) override;
+    bool MayGrant() override { return FightLayerOrders(); }
 };
 
 class MoveOutOfCollisionAction : public MovementAction
@@ -311,6 +343,7 @@ class MoveOutOfCollisionAction : public MovementAction
 public:
     MoveOutOfCollisionAction(PlayerbotAI* botAI) : MovementAction(botAI, "move out of collision") {}
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     bool Execute(Event event) override;
     bool isUseful() override;
 };
@@ -320,6 +353,7 @@ class MoveRandomAction : public MovementAction
 public:
     MoveRandomAction(PlayerbotAI* botAI) : MovementAction(botAI, "move random") {}
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     bool Execute(Event event) override;
     bool isUseful() override;
 };

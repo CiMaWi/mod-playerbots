@@ -16,6 +16,7 @@
 
 #include "Awareness.h"
 #include "AwarenessRules.h"
+#include "AwarenessStore.h"
 #include "BotWatch.h"
 #include "Chat.h"
 #include "GitRevision.h"
@@ -31,6 +32,7 @@
 #include "SceneFormat.h"
 #include "Steering.h"
 #include "SteeringRules.h"
+#include "SteeringStore.h"
 #include "StringFormat.h"
 #include "Timer.h"
 #include "WorldLog.h"
@@ -115,8 +117,8 @@ Slot* SlotOf(uint32 key)
 std::string_view WordOf(char const* word) { return word ? std::string_view(word) : std::string_view(); }
 
 // While the walk holds the bot (a wait, a danger) its move is stopped: the way the walk kept from where it stood and
-// that way's end, which it walks on when the hold ends (Steering.h, `keptHeights`); the layer's own short orders are
-// not the bot's way. A way cut at its last point has no end of its own. False: no hold, the running move is the way
+// that way's end, which it walks on when the hold ends (SteeringStore.h, `keptHeights`); the layer's own short orders
+// are not the bot's way. A way cut at its last point has no end of its own. False: no hold, the running move is the way
 bool FillKept(PlayerbotAI* botAI, SceneFormat::Frame& frame)
 {
     Steering::Store const* const steer = botAI->steering.get();
@@ -193,16 +195,10 @@ void FillBody(PlayerbotAI* botAI, Player* bot, SceneFormat::Frame& frame)
     frame.goal = {goal.x, goal.y, goal.z};
 }
 
-// The walk's stored answer on this creature (its last look), empty when it met none
+// The walk's answer now when it is about this creature, else empty
 std::string_view AnswerOn(Steering::Store const* steer, uint64 guid)
 {
-    if (!steer)
-        return {};
-
-    for (size_t i = 0; i < steer->walkSeenCount && i < steer->walkSeen.size(); ++i)
-        if (steer->walkSeen[i].id == guid)
-            return SteeringRules::WordOf(steer->walkSeen[i].last);
-    return {};
+    return steer && steer->walkWord && steer->walkCreature == guid ? steer->walkWord : std::string_view{};
 }
 
 // What holds it: the layer's state, the walk's answer with its creature, the status and the order
@@ -210,13 +206,11 @@ void FillHeld(PlayerbotAI* botAI, SceneFormat::Frame& frame)
 {
     frame.layer = WordOf(Steering::LayerState(botAI));
     if (Steering::Store const* const steer = botAI->steering.get())
-        for (size_t i = 0; i < steer->walkSeenCount && i < steer->walkSeen.size(); ++i)
-            if (steer->walkSeen[i].last != SteeringRules::WalkAnswer::Nothing)
-            {
-                frame.walkAnswer = SteeringRules::WordOf(steer->walkSeen[i].last);
-                frame.walkGuid = steer->walkSeen[i].id;
-                break;
-            }
+        if (steer->walkWord)
+        {
+            frame.walkAnswer = steer->walkWord;
+            frame.walkGuid = steer->walkCreature;
+        }
     frame.status = WordOf(WorldLog::NewRpgStatusWord(static_cast<int32>(botAI->rpgInfo.GetStatus())));
     frame.order = BotWatch::OrderText(botAI);
 }
@@ -439,7 +433,7 @@ void Scene::SamplePlayer(Player* player, bool now)
 
     PerfMonitorOperation* pmo =
         PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "scene player", nullptr) : nullptr;
-    // The same picture as a bot's, the AI's inputs neutral (Awareness.cpp FillSelf); it reads the player and the
+    // The same picture as a bot's, the AI's inputs neutral (Picture.cpp FillSelf); it reads the player and the
     // world and changes neither
     Awareness::Snapshot(nullptr, player, recording.store);
     SceneFormat::Frame& frame = *recording.pile.Next();

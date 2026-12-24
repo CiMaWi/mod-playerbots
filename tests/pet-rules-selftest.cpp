@@ -6,10 +6,13 @@
 
 // Standalone check of the pet's rules (src/Bot/Engine/PetRules.h, combat-foundation CF19b, CF.306, CF.307): the attack
 // order against an independent oracle over its whole input grid, one named case per guard (stay, passive, a follow on
-// its way back, a held target, the pet's own channel, the bot not attacking, the same victim, the dungeon clause) and
-// a mutant per guard that the cases refuse; the autocast rule (a taunt off by an able tank, an area damage off while
-// the fight holds a unit, the disabled list) with its mutants; the area damage test over effect facts; the inputs'
-// key. Exit code 1 on a failed check.
+// its way back, a held target, the pet's own channel, the bot not attacking, the same victim, the dungeon clause, a
+// weak creature no player has damaged) and a mutant per guard that the cases refuse; the one order per target over
+// sequences of checks (another target or pet, a held target, a pet called back, a refused order) with its mutants
+// (never forgets, forgets at once); the autocast rule (a taunt off by an able tank, an area damage off while the fight
+// holds a unit, another focus spell off while the pet's taunt needs the focus, the disabled list) with its mutants; the
+// focus line; the area damage test over effect facts; the inputs' key (another pet is another key) and what resends the
+// pet bar. Exit code 1 on a failed check.
 #include <array>
 #include <functional>
 #include <iostream>
@@ -39,9 +42,16 @@ using namespace PetRules;
 // The oracle: each refusing fact as a list, written apart from Orders
 bool OrderOracle(OrderFacts const& f)
 {
-    std::array<bool, 8> const refuses = {
-        !f.botAttacksTarget, f.petOnTarget,        f.passive, f.stay, f.returning && f.commandFollow, f.channelling,
-        f.targetHeld,        f.dungeonOutOfCombat,
+    std::array<bool, 9> const refuses = {
+        !f.botAttacksTarget,
+        f.petOnTarget,
+        f.passive,
+        f.stay,
+        f.returning && f.commandFollow,
+        f.channelling,
+        f.targetHeld,
+        f.dungeonOutOfCombat,
+        f.weakUntouched,
     };
     for (bool const r : refuses)
         if (r)
@@ -61,6 +71,7 @@ OrderFacts FromBits(unsigned bits)
     f.channelling = bits & 64;
     f.targetHeld = bits & 128;
     f.dungeonOutOfCombat = bits & 256;
+    f.weakUntouched = bits & 512;
     return f;
 }
 
@@ -95,6 +106,9 @@ std::vector<OrderCase> OrderCases()
     with(
         "grouped in a dungeon at a unit out of combat: none", [](OrderFacts& f) { f.dungeonOutOfCombat = true; },
         false);
+    with(
+        "a weak creature no player has damaged (the bot's hit comes first): none",
+        [](OrderFacts& f) { f.weakUntouched = true; }, false);
     return cases;
 }
 
@@ -105,7 +119,7 @@ void Orders()
         Check(PetRules::Orders(c.facts) == c.orders, c.name);
 
     int wrong = 0;
-    for (unsigned bits = 0; bits < 512; ++bits)
+    for (unsigned bits = 0; bits < 1024; ++bits)
         if (PetRules::Orders(FromBits(bits)) != OrderOracle(FromBits(bits)))
             ++wrong;
     Check(wrong == 0, "the order over its whole grid against the oracle");
@@ -146,6 +160,89 @@ void Orders()
     Check(refused(without([](OrderFacts& f) { f.petOnTarget = false; })), "mutant refused: the same victim ordered");
     Check(refused(without([](OrderFacts& f) { f.dungeonOutOfCombat = false; })),
           "mutant refused: the dungeon clause dropped");
+    Check(refused(without([](OrderFacts& f) { f.weakUntouched = false; })),
+          "mutant refused: a weak creature no player has damaged ordered");
+    Check(PetRules::Weak(42.0f, 14.0f) && !PetRules::Weak(43.0f, 14.0f) && !PetRules::Weak(955.0f, 40.0f),
+          "weak: three of the pet's swings kill it, an equal creature is not");
+}
+
+// One check of the trigger in a fight at one or two targets: what it sees, and whether an order goes out
+struct OrderStep
+{
+    std::uint64_t target = 1;
+    std::uint64_t pet = 7;
+    bool held = false;        // the target under a breakable control
+    bool calledBack = false;  // before the check: follow, a control's call-off or a new fight cleared the order
+    bool refused = false;     // the core refuses the order
+    bool orders = false;
+};
+
+struct SentCase
+{
+    std::string name;
+    std::vector<OrderStep> steps;
+};
+
+std::vector<SentCase> SentCases()
+{
+    OrderStep const first{.orders = true};
+    OrderStep const again{};
+    return {
+        {"the pet loses its target again and again: one order", {first, again, again, again}},
+        {"another target: a new order, and one more back at the first",
+         {first, {.target = 2, .orders = true}, {.target = 2}, first, again}},
+        {"no target between: a new order", {first, {.target = 0}, first, again}},
+        {"another pet: a new order", {first, {.pet = 8, .orders = true}, {.pet = 8}}},
+        {"no living pet between: a new order", {first, {.pet = 0}, first, again}},
+        {"the target held, then free: a new order", {first, {.held = true}, first, again}},
+        {"a pet called back: a new order", {first, again, {.calledBack = true, .orders = true}, again}},
+        {"an order the core refuses: repeated until it goes",
+         {{.refused = true, .orders = true}, {.refused = true, .orders = true}, first, again}},
+    };
+}
+
+using SentRule = std::function<SentOrder(SentOrder const&, std::uint64_t, std::uint64_t, bool)>;
+
+// The trigger and the action as they use the rule (PetAttackTrigger::IsActive, PetAttackAction::Execute)
+bool Holds(SentCase const& c, SentRule const& stillSent)
+{
+    SentOrder sent;
+    for (OrderStep const& step : c.steps)
+    {
+        if (step.calledBack)
+            sent = {};
+        sent = stillSent(sent, step.target, step.pet, step.held);
+        bool const orders = step.target && step.pet && !step.held && !sent.target;
+        if (orders != step.orders)
+            return false;
+        if (orders && !step.refused)
+            sent = {step.target, step.pet};
+    }
+    return true;
+}
+
+void SentOrders()
+{
+    std::vector<SentCase> const cases = SentCases();
+    for (SentCase const& c : cases)
+        Check(Holds(c, StillSent), c.name);
+
+    auto refused = [&](SentRule const& mutant)
+    {
+        for (SentCase const& c : cases)
+            if (!Holds(c, mutant))
+                return true;
+        return false;
+    };
+    using Id = std::uint64_t;
+    Check(refused([](SentOrder const& s, Id, Id, bool) { return s; }), "mutant refused: never forgets");
+    Check(refused([](SentOrder const&, Id, Id, bool) { return SentOrder{}; }), "mutant refused: forgets at once");
+    Check(refused([](SentOrder const& s, Id, Id p, bool h) { return StillSent(s, s.target, p, h); }),
+          "mutant refused: another target ignored");
+    Check(refused([](SentOrder const& s, Id t, Id, bool h) { return StillSent(s, t, s.pet, h); }),
+          "mutant refused: another pet ignored");
+    Check(refused([](SentOrder const& s, Id t, Id p, bool) { return StillSent(s, t, p, false); }),
+          "mutant refused: a held target ignored");
 }
 
 struct AutocastCase
@@ -157,7 +254,7 @@ struct AutocastCase
 
 void Autocasts()
 {
-    // disabled, taunt, ableTank, areaDamage, held
+    // disabled, taunt, ableTank, areaDamage, held, costsFocus, focusShort
     std::vector<AutocastCase> const cases = {
         {"a plain spell: on", {}, true},
         {"a disabled spell: off", {true}, false},
@@ -170,6 +267,10 @@ void Autocasts()
         {"an area damage with an able tank, nothing held: on", {false, false, true, true, false}, true},
         {"a single-target spell while a unit is held: on", {false, false, false, false, true}, true},
         {"a plain spell with an able tank: on", {false, false, true, false, false}, true},
+        {"a focus attack, the focus short: off", {false, false, false, false, false, true, true}, false},
+        {"a focus attack with enough focus: on", {false, false, false, false, false, true, false}, true},
+        {"the taunt, the focus short: on", {false, true, false, false, false, false, true}, true},
+        {"a spell without a focus cost, the focus short: on", {false, false, false, false, false, false, true}, true},
     };
     for (AutocastCase const& c : cases)
         Check(Autocast(c.facts) == c.on, c.name);
@@ -182,7 +283,7 @@ void Autocasts()
         return false;
     };
     auto oracle = [](AutocastFacts const& f)
-    { return !f.disabled && !(f.taunt && f.ableTank) && !(f.areaDamage && f.held); };
+    { return !f.disabled && !(f.taunt && f.ableTank) && !(f.areaDamage && f.held) && !(f.costsFocus && f.focusShort); };
     Check(!refused(oracle), "the oracle itself is not refused");
     Check(refused([&](AutocastFacts const& f) { return !(f.taunt && f.ableTank) && !(f.areaDamage && f.held); }),
           "mutant refused: the disabled list ignored");
@@ -197,6 +298,24 @@ void Autocasts()
           "mutant refused: area damage off for every group fight");
     Check(refused([&](AutocastFacts const& f) { return !f.disabled && !(f.taunt && f.ableTank) && !f.held; }),
           "mutant refused: every autocast off while a unit is held");
+    Check(refused([&](AutocastFacts const& f) { return oracle(f) || (f.costsFocus && f.focusShort && !f.disabled); }),
+          "mutant refused: a focus attack kept while the focus is short");
+    Check(refused([&](AutocastFacts const& f) { return oracle(f) && !(f.taunt && f.focusShort); }),
+          "mutant refused: the taunt held too");
+    Check(refused([&](AutocastFacts const& f) { return oracle(f) && !f.focusShort; }),
+          "mutant refused: every spell held while the focus is short");
+    Check(refused([&](AutocastFacts const& f) { return oracle(f) && !f.costsFocus; }),
+          "mutant refused: a focus attack never cast");
+}
+
+void FocusLine()
+{
+    auto const holds = [](std::function<bool(std::uint32_t)> const& isShort)
+    { return isShort(0) && isShort(25) && isShort(39) && !isShort(40) && !isShort(100); };
+    Check(holds(FocusShort), "short at 39 focus, enough at 40: a strike and the next Growl");
+    Check(!holds([](std::uint32_t focus) { return focus < STRIKE_FOCUS; }), "mutant refused: the line at the strike");
+    Check(!holds([](std::uint32_t focus) { return focus <= GROWL_FOCUS + STRIKE_FOCUS; }),
+          "mutant refused: short at 40 too");
 }
 
 void AreaDamage()
@@ -242,24 +361,66 @@ void AreaDamage()
 
 void InputsKey()
 {
-    std::array<std::uint8_t, 4> const keys = {Inputs(false, false), Inputs(true, false), Inputs(false, true),
-                                              Inputs(true, true)};
-    bool distinct = true;
-    for (std::size_t i = 0; i < keys.size(); ++i)
-        for (std::size_t j = i + 1; j < keys.size(); ++j)
-            distinct = distinct && keys[i] != keys[j];
-    Check(distinct, "the four input pairs have four keys");
+    using Key = std::function<std::uint64_t(bool, bool, bool)>;
+    auto const keysOf = [](Key const& key)
+    {
+        std::vector<std::uint64_t> keys;
+        for (unsigned bits = 0; bits < 8; ++bits)
+            keys.push_back(key(bits & 1, bits & 2, bits & 4));
+        return keys;
+    };
+    auto const distinct = [](std::vector<std::uint64_t> const& keys)
+    {
+        for (std::size_t i = 0; i < keys.size(); ++i)
+            for (std::size_t j = i + 1; j < keys.size(); ++j)
+                if (keys[i] == keys[j])
+                    return false;
+        return true;
+    };
+    auto const now = [](bool tank, bool held, bool focus) { return Inputs(7, tank, held, focus); };
+    std::vector<std::uint64_t> const keys = keysOf(now);
+    Check(distinct(keys), "the eight inputs have eight keys");
+    Check(!distinct(keysOf([&](bool tank, bool held, bool) { return now(tank, held, false); })),
+          "mutant refused: the focus missing from the key");
     bool nonzero = true;
-    for (std::uint8_t const k : keys)
+    for (std::uint64_t const k : keys)
         nonzero = nonzero && k != 0;
-    Check(nonzero, "no pair reads as never applied (0): a new bot's first pair applies");
+    nonzero = nonzero && Inputs(0, false, false, false) != 0;
+    Check(nonzero, "no key reads as never applied (0): a new bot's first inputs apply");
+
+    // KC33: a pet summoned in the fight, the inputs unchanged (a unit held before and after)
+    auto const newPetApplies = [&](std::function<std::uint64_t(std::uint32_t, bool, bool, bool)> const& key)
+    {
+        bool applies = true;
+        for (unsigned bits = 0; bits < 8; ++bits)
+            for (std::uint32_t const other : {0u, 6u, 8u, 7u + 256u, 7u + (1u << 24)})
+                applies = applies && key(7, bits & 1, bits & 2, bits & 4) != key(other, bits & 1, bits & 2, bits & 4);
+        return applies;
+    };
+    Check(newPetApplies(Inputs), "another pet under the same inputs: another key, so the rule is applied to it");
+    Check(!newPetApplies([](std::uint32_t, bool tank, bool held, bool focus) { return Inputs(0, tank, held, focus); }),
+          "mutant refused: the pet missing from the key");
+    Check(!newPetApplies([](std::uint32_t pet, bool tank, bool held, bool focus)
+                         { return Inputs(pet & 0xFF, tank, held, focus); }),
+          "mutant refused: the pet's counter cut to a byte");
+
+    std::uint64_t const alone = now(false, false, false);
+    std::uint64_t const aloneShort = now(false, false, true);
+    Check(!ResendsBar(alone, aloneShort) && !ResendsBar(aloneShort, alone), "the focus alone: no new pet bar");
+    Check(ResendsBar(alone, now(true, false, false)), "an able tank: a new pet bar");
+    Check(ResendsBar(aloneShort, now(false, true, false)), "a held unit and the focus: a new pet bar");
+    Check(ResendsBar(alone, alone), "the same inputs (a spell learned): a new pet bar");
+    Check(ResendsBar(alone, Inputs(8, false, false, true)), "another pet and the focus: a new pet bar");
+    Check(ResendsBar(0, aloneShort), "nothing applied yet: a new pet bar");
 }
 }  // namespace
 
 int main()
 {
     Orders();
+    SentOrders();
     Autocasts();
+    FocusLine();
     AreaDamage();
     InputsKey();
     std::cout << "pet-rules: " << passed << " passed, " << failed << " failed\n";

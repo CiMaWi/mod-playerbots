@@ -14,14 +14,18 @@
 
 #include <array>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "Define.h"
 #include "NodeTargets.h"
 #include "ObjectGuid.h"
+#include "QuestIndex.h"
 #include "QuestPlanTypes.h"
 
 class ChatHandler;
@@ -32,6 +36,42 @@ namespace Planner
 {
 class NodeZones;
 class UpkeepIndex;
+struct QuestUseGather;
+
+// PlannerQuestUses.cpp, for the gather (world thread). A creature spawned lying dead (stand state or dynamic flag)
+bool LooksDead(uint32 entry);
+// The entries a spell's own effects give kill credit for
+std::vector<uint32> SpellCredits(uint32 spellId);
+// The spells a spell's effects cast, and those theirs, ascending (UseSpell::triggers)
+std::vector<uint32> TriggersOf(uint32 spellId);
+// Adds to the uses what credits a kill target when a quest item's spell hits it, and the hand rows
+void GatherUseCredits(QuestUseGather& uses, std::unordered_set<uint32> const& kills);
+// Adds the quests' usable items, their spells and what those spells credit or summon (QuestGather::uses)
+void GatherUses(QuestGather& input);
+
+// PlannerQuestScenes.cpp, for the gather (world thread). What a giver's SmartAI does when its quest is accepted: starts
+// a path or a follow; turns on the player and credits the event when beaten; may start a scene (`spawns`: the giver's
+// spawns); brings the creature out; gives the event with nothing left to do
+bool StartsEscort(uint32 creature, uint32 questId);
+bool BeatenForEvent(uint32 creature, uint32 questId);
+bool StartsScene(uint32 creature, uint32 questId, std::vector<uint32> const* spawns);
+bool SummonsAtAccept(uint32 giver, uint32 questId, uint32 creature);
+bool GivenByAccept(uint32 creature, uint32 questId);
+// The credits creatures give through their gossip, each with its talk (TalkCredit::creature: who gives it)
+struct TalkCredits
+{
+    std::unordered_map<uint64, TalkCredit> own;  // creature << 32 | the entry it credits
+    std::unordered_map<uint32, TalkCredit>
+        kills;  // credited entry -> the creature that gives it (a spawned one, the lowest)
+    std::unordered_map<uint32, TalkCredit> events;              // quest -> the creature that gives its event
+    std::unordered_map<uint32, std::vector<TalkCredit>> items;  // item -> the creatures that hand it out
+    std::unordered_map<uint32, std::vector<uint32>> spawned;    // every creature the world spawns -> its spawns
+};
+TalkCredits GatherTalkCredits();
+// A kill objective's credit by talk: its own creature's gossip, else another's
+TalkCredit TalkOf(TalkCredits const& credits, uint32 target);
+// The talk that hands out a quest's item
+TalkCredit ItemTalkOf(TalkCredits const& credits, uint32 questId, uint32 item);
 
 // Awareness's ground at a place for a healthy bot of the level and side (Awareness::GroundAt, lock-free, any thread):
 // the planner's DeadlyAt (questing-2 QS16b)
@@ -85,6 +125,21 @@ bool QuestStatsLoaded();
 bool HandleQuestStats(ChatHandler* handler);
 // The quest's statistics per level band, under `planner quest <id>`
 void SendQuestStats(ChatHandler* handler, uint32 questId);
+// PlannerQuestBrings.cpp: adds the acts that bring a hidden source of a quest item out (QuestGather::brings). World
+// thread, in GatherQuests after the sources and the uses; friendlyTo: the sides that cannot attack a creature template
+// World thread, after the gather's relations: the givers and enders that no spawn holds and something calls. An item's
+// call goes into input.calls; the object whose click or talk calls one becomes the quest's giver or ender itself, so
+// the planner knows the place, and the bot calls the person there (NewRpgQuestCall.cpp)
+void GatherCalls(QuestGather& input);
+void GatherBrings(QuestGather& input, std::function<std::uint8_t(uint32)> const& friendlyTo);
+// PlannerQuestActs.cpp: adds the acts that a script credits (QuestGather::acts). World thread, in GatherQuests
+void GatherActs(QuestGather& input);
+// PlannerQuestItems.cpp: what each container item always holds (item_loot_template at a full chance), items ascending
+std::unordered_map<uint32, std::vector<uint32>> PackedItems();
+// PlannerQuestItems.cpp: adds the vendors of the quests' items and how such items are made in the bags
+// (QuestGather::sells, makes). World thread, in GatherQuests after the uses; hostileTo: the sides a creature template
+// does not serve
+void GatherQuestItems(QuestGather& input, std::function<std::uint8_t(uint32)> const& hostileTo);
 // WT36a: the capability census's log line at the index build (`planner capability` prints it in full)
 void LogCapabilityCensus(QuestIndex const& quests);
 

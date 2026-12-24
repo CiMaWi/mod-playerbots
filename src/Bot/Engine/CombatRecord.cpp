@@ -62,7 +62,8 @@ static_assert(DISPEL_MAGIC == 1 && DISPEL_CURSE == 2 && DISPEL_DISEASE == 3 && D
 
 // combat_known's classifier reads the core's numbers through CombatKinds::Data
 namespace KindData = CombatKinds::Data;
-static_assert(KindData::EFFECT_HEAL == SPELL_EFFECT_HEAL && KindData::EFFECT_LEAP == SPELL_EFFECT_LEAP &&
+static_assert(KindData::EFFECT_HEALTH_LEECH == SPELL_EFFECT_HEALTH_LEECH &&
+              KindData::EFFECT_HEAL == SPELL_EFFECT_HEAL && KindData::EFFECT_LEAP == SPELL_EFFECT_LEAP &&
               KindData::EFFECT_ENERGIZE == SPELL_EFFECT_ENERGIZE && KindData::EFFECT_DISPEL == SPELL_EFFECT_DISPEL &&
               KindData::EFFECT_JUMP == SPELL_EFFECT_JUMP && KindData::EFFECT_JUMP_DEST == SPELL_EFFECT_JUMP_DEST &&
               KindData::EFFECT_THREAT == SPELL_EFFECT_THREAT &&
@@ -327,7 +328,7 @@ void AreaOnControlled(Unit* attacker, Unit* target, SpellInfo const* info)
 {
     if (!attacker || !target || !info || !attacker->IsPlayer() || !info->IsAffectingArea())
         return;
-    if (!target->HasBreakableByDamageCrowdControlAura() || !attacker->IsHostileTo(target))
+    if (!CombatTarget::BreakableAura(target) || !attacker->IsHostileTo(target))
         return;
     if (CombatTally::Fight* const fight = OpenFightOf(attacker))
         fight->NoteAreaOnControlled();
@@ -553,7 +554,7 @@ void BrokenRow(Found const& by, Unit* attacker, Unit* victim, Hit const& hit)
     if (spell && spell->HasAttribute(SPELL_ATTR4_DAMAGE_DOESNT_BREAK_AURAS))
         return;
     AuraEffect const* const control = BreakableControl(victim);
-    if (!control)
+    if (!control || CombatRecordRules::OwnSpellHit(control->GetId(), hit.spell))
         return;
     Found const caster = Find(control->GetCaster());
     int64 const start = StartOf(*by.state, attacker, victim, spell, hit.periodic);
@@ -589,6 +590,14 @@ void BrokenRow(Found const& by, Unit* attacker, Unit* victim, Hit const& hit)
                        KeyNumber(KeyOf(victim)), trace, control->GetSpellInfo()->Id);
 }
 
+// The table an entry goes into (under the state's lock): out of combat, what an earlier fight left goes first
+CombatRecordRules::DealtTable& TableAt(Found const& found, std::uint32_t nowMs)
+{
+    if (!found.player->IsInCombat())
+        found.state->dealt.ClearStale(nowMs);
+    return found.state->dealt;
+}
+
 // A damage hook's amount before absorb and resist into the attacker's table (a traced bot or its pet)
 void Dealt(Unit* attacker, Unit* target, uint32 amount, uint32 spell, DealtMode mode, bool periodic)
 {
@@ -598,8 +607,13 @@ void Dealt(Unit* attacker, Unit* target, uint32 amount, uint32 spell, DealtMode 
     if (!found || !CombatRecordRules::CountsAsDamage(periodic, attacker->IsHostileTo(target)))
         return;
 
+    std::uint32_t const counted = CombatRecordRules::DoneOf(amount, target->GetHealth(), attacker == target);
+    if (!counted)
+        return;
+
+    uint32 const now = getMSTime();
     std::lock_guard<std::mutex> guard(found.state->lock);
-    found.state->dealt.Add(found.pet ? DealtMode::Pet : mode, spell, amount, KeyOf(target), getMSTime());
+    TableAt(found, now).Add(found.pet ? DealtMode::Pet : mode, spell, counted, KeyOf(target), now);
 }
 
 class CombatRecordUnitScript : public UnitScript
@@ -648,7 +662,8 @@ public:
                            slot.spell);
 
         std::lock_guard<std::mutex> guard(found.state->lock);
-        found.state->dealt.totals.healed += gain;
+        uint32 const now = getMSTime();
+        TableAt(found, now).AddHealed(gain, now);
     }
 
     void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override
@@ -657,13 +672,17 @@ public:
             return;
         PerfMonitorScope scope(HookPerf());
         Hit const hit = TakeHit(attacker, victim);
-        if (!damage)
+        if (!damage || !victim)
             return;
+        // the core takes the health after this hook: GetHealth is the value before the hit
+        uint32 const now = getMSTime();
+        uint32 const health = victim->GetHealth();
         if (Found const by = Find(attacker))
         {
+            if (uint32 const done = CombatRecordRules::DoneOf(damage, health, attacker == victim))
             {
                 std::lock_guard<std::mutex> guard(by.state->lock);
-                (by.pet ? by.state->dealt.totals.pet : by.state->dealt.totals.done) += damage;
+                TableAt(by, now).AddDone(done, by.pet, now);
             }
             BrokenRow(by, attacker, victim, hit);
         }
@@ -671,7 +690,7 @@ public:
         if (on && !on.pet)
         {
             std::lock_guard<std::mutex> guard(on.state->lock);
-            on.state->dealt.totals.taken += damage;
+            TableAt(on, now).AddTaken(CombatRecordRules::Landed(damage, health), now);
         }
     }
 
@@ -1005,6 +1024,7 @@ CombatKinds::SpellFacts FactsOf(Player* bot, SpellInfo const* info)
         out.mechanic = effect.Mechanic;
         out.misc = effect.MiscValue;
         out.value = effect.CalcValue(bot);
+        out.amount = effect.BasePoints + effect.DieSides;
         out.aim = AimOf(effect);
         out.area = effect.IsTargetingArea();
         out.chain = effect.ChainTarget;
@@ -1020,6 +1040,12 @@ State& StateOf(PlayerbotAI* botAI)
     if (!botAI->combatRecord)
         botAI->combatRecord = std::make_shared<State>();
     return *botAI->combatRecord;
+}
+
+void NoteCastWait(PlayerbotAI* botAI, char const* why)
+{
+    if (botAI->combatRecord)
+        botAI->combatRecord->castWait = why;
 }
 
 void Track(Player* bot)
@@ -1199,7 +1225,7 @@ Press PressBefore(PlayerbotAI* botAI, SpellInfo const* info, Unit* target, float
         at = {point[0], point[1], point[2]};
     // CF.300 (4): the cast gate's own search, up to four held units for the `area_unit` rows
     HeldInArea found;
-    HeldInCastArea(botAI, info, target, point ? &at : nullptr, static_cast<std::uint8_t>(press.areaUnits.size()),
+    HeldInCastArea(botAI, info, target, point ? &at : nullptr, static_cast<std::uint8_t>(press.areaUnits.size()), false,
                    found);
     if (found.placed)
     {

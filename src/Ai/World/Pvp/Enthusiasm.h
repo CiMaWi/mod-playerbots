@@ -83,9 +83,7 @@ struct EnthusiasmValues
     float deathEdit = 0.0f;
     float deathEditConfident = 0.0f;
     float deathEditUnconfident = 0.0f;
-    float killEdit = 0.0f;
     float startCost = 0.0f;
-    uint32_t startCostShare = 0;  // percent of the persistent bots (ShareSlot.h)
     float groupDeathShare = 0.0f;
     float groupDeathYards = 0.0f;
     float joinBase = 0.0f;
@@ -96,12 +94,19 @@ struct EnthusiasmValues
     float joinFactionHelpfulness = 0.0f;
     float joinGroupAttacked = 0.0f;
     float joinGraveyard = 0.0f;
+    float joinGrudge = 0.0f;
+    float joinObjective = 0.0f;
     float graveyardYards = 0.0f;
     float joinBalanceMax = 0.0f;
     float fleeBase = 0.0f;
     float fleeCaution = 0.0f;
     float fleeGroupHold = 0.0f;
     float groupHoldYards = 0.0f;
+    float fleeLosing = 0.0f;
+    float losingFrom = 0.0f;
+    float losingFull = 1.0f;
+    float losingPerFoe = 0.0f;
+    float losingLeastHealth = 0.0f;
     float balanceYards = 0.0f;
     // A player's weight in the local balance by its level colour to the bot (index: Colour)
     std::array<float, 5> weights = {};
@@ -109,6 +114,8 @@ struct EnthusiasmValues
     float depletionFactorBehind = 1.0f;
     float balanceLead = 1.0f;
     float balanceBehind = 0.0f;
+    // How far above its fight line a bot's value must be before it raises its PvP flag (WP59)
+    float flagMargin = 0.0f;
 };
 
 inline EnthusiasmValues FromConfig(WorldPvpConfig const& config)
@@ -121,9 +128,7 @@ inline EnthusiasmValues FromConfig(WorldPvpConfig const& config)
     values.deathEdit = zeal.DeathEdit;
     values.deathEditConfident = zeal.DeathEditConfident;
     values.deathEditUnconfident = zeal.DeathEditUnconfident;
-    values.killEdit = zeal.KillEdit;
     values.startCost = std::max(zeal.StartCost, 0.0f);
-    values.startCostShare = std::min(zeal.StartCostShare, 100u);
     values.groupDeathShare = std::clamp(zeal.GroupDeathShare, 0.0f, 1.0f);
     values.groupDeathYards = static_cast<float>(zeal.GroupDeathYards);
     values.joinBase = zeal.JoinBase;
@@ -134,12 +139,19 @@ inline EnthusiasmValues FromConfig(WorldPvpConfig const& config)
     values.joinFactionHelpfulness = zeal.JoinFactionHelpfulness;
     values.joinGroupAttacked = zeal.JoinGroupAttacked;
     values.joinGraveyard = zeal.JoinGraveyard;
+    values.joinGrudge = zeal.JoinGrudge;
+    values.joinObjective = zeal.JoinObjective;
     values.graveyardYards = static_cast<float>(config.GraveyardYards);
     values.joinBalanceMax = zeal.JoinBalanceMax;
     values.fleeBase = zeal.FleeBase;
     values.fleeCaution = zeal.FleeCaution;
     values.fleeGroupHold = zeal.FleeGroupHold;
     values.groupHoldYards = static_cast<float>(zeal.GroupHoldYards);
+    values.fleeLosing = std::max(zeal.FleeLosing, 0.0f);
+    values.losingFrom = zeal.LosingFrom;
+    values.losingFull = std::max(zeal.LosingFull, zeal.LosingFrom + 0.01f);
+    values.losingPerFoe = zeal.LosingPerFoe;
+    values.losingLeastHealth = zeal.LosingLeastHealth;
     values.balanceYards = static_cast<float>(zeal.BalanceYards);
     values.weights = {zeal.WeightGrey, zeal.WeightGreen, zeal.WeightYellow, zeal.WeightOrange, zeal.WeightRed};
     values.depletionFactorLead = std::clamp(zeal.DepletionFactorLead, 0.01f, 1.0f);
@@ -147,14 +159,15 @@ inline EnthusiasmValues FromConfig(WorldPvpConfig const& config)
     // The ends lie on either side of even, so the lean between them is defined
     values.balanceLead = std::clamp(zeal.BalanceLead, 0.51f, 1.0f);
     values.balanceBehind = std::clamp(zeal.BalanceBehind, 0.0f, 0.49f);
+    values.flagMargin = std::max(config.FlagMargin, 0.0f);
     return values;
 }
 
 // --- The value ---
 
 // A bot's enthusiasm: the value at its last change and that change's time. A read applies recovery or depletion for
-// the time since; entering or leaving the engaged state and every edit settle it first. Not saved: a login starts it
-// with StartValue
+// the time since; entering or leaving the engaged state and every edit settle it first. A login starts it with
+// the saved value (PvpKeep.h), or with StartValue when none is saved
 struct Enthusiasm
 {
     double value = 0.0;
@@ -195,7 +208,7 @@ inline Enthusiasm Settle(Enthusiasm const& state, uint32_t nowMs, bool engaged, 
     return {Read(state, nowMs, engaged, balanceFactor, values), nowMs};
 }
 
-// The longest an engaged bot without kills takes from the scale's top to 0: at the slowest depletion, its side
+// The longest an engaged bot takes from the scale's top to 0: at the slowest depletion, its side
 // clearly leading
 inline uint32_t EngagedBoundMs(EnthusiasmValues const& values)
 {
@@ -212,12 +225,11 @@ enum class EditCause : uint8_t
 {
     None,
     Death,       // the bot's own PvP death
-    Kill,        // the bot killed an enemy player
     GroupDeath,  // a group member's PvP death within groupDeathYards (the caller measures)
-    Start,       // the bot began a fight it pays for (PaysStart)
+    Start,       // the bot began a fight (PaysStart)
 };
 
-constexpr std::array<char const*, 5> EDIT_CAUSE_WORDS = {"none", "death", "kill", "group_death", "start"};
+constexpr std::array<char const*, 4> EDIT_CAUSE_WORDS = {"none", "death", "group_death", "start"};
 
 constexpr char const* Word(EditCause value) { return EDIT_CAUSE_WORDS[static_cast<size_t>(value)]; }
 
@@ -236,8 +248,6 @@ inline float Edit(EditCause cause, float confidence, EnthusiasmValues const& val
     {
         case EditCause::Death:
             return -DeathEditSize(confidence, values);
-        case EditCause::Kill:
-            return values.killEdit;
         case EditCause::GroupDeath:
             return -values.groupDeathShare * DeathEditSize(confidence, values);
         case EditCause::Start:
@@ -318,6 +328,8 @@ struct JoinFacts
     bool targetAttacksGroup = false;    // attacks a member of the bot's group
     bool nearGraveyard = false;         // the bot is within graveyardYards of a graveyard or spirit healer
     float balance = EVEN_BALANCE;       // LocalBalance, cached at the scan's cadence
+    bool atObjective = false;           // at an outdoor PvP objective the bot wants to hold (WP66)
+    bool killedBot = false;             // the target killed the bot lately, itself or its pet (WP62)
 };
 
 // Whether the target already fights the bot's side: it attacks a player of the bot's faction or a group member
@@ -353,14 +365,21 @@ inline float JoinThreshold(JoinFacts const& facts, EnthusiasmValues const& value
         threshold -= values.joinGroupAttacked;
     if (facts.nearGraveyard)
         threshold += values.joinGraveyard;
+    if (facts.killedBot)
+        threshold -= values.joinGrudge;
+    if (facts.atObjective)
+        threshold -= values.joinObjective;
     return threshold + BalanceJoinShift(facts.balance, values);
 }
 
 // The lowest join threshold a bot of these traits could have, joining or starting: below it the bot skips the
 // enemy-player scan
-inline float LowestJoinThreshold(float aggression, float helpfulness, EnthusiasmValues const& values)
+inline float LowestJoinThreshold(float aggression, float helpfulness, EnthusiasmValues const& values,
+                                 bool atObjective = false, bool knowsKiller = false)
 {
     JoinFacts facts;
+    facts.atObjective = atObjective;
+    facts.killedBot = knowsKiller;
     facts.aggression = aggression;
     facts.helpfulness = helpfulness;
     facts.balance = 1.0f;
@@ -378,13 +397,66 @@ struct FleeFacts
 {
     float caution = 0.0f;
     bool groupMemberEngaged = false;  // a living member of the bot's group within groupHoldYards is engaged
+    float losing = 0.0f;              // LosingShare
 };
 
-// fleeBase + fleeCaution x caution, fleeGroupHold lower while a group member is engaged; below 0 the bot never flees
+// How a fight goes, as the bot sees it
+struct FightCourse
+{
+    float ownHealth = 1.0f;  // shares 0..1
+    float foeHealth = 1.0f;  // the nearest attacker's
+    uint32_t attackers = 0;  // the enemy players attacking the bot
+    uint32_t allies = 0;     // the players near that stand with it (StandsWith)
+    bool wayOut = false;     // it has a spell ready that would carry it away (FlightToolRules.h)
+    bool getsAway = false;   // from everybody who attacks it, as they stand now (FleeRules::GetsAway)
+};
+
+// More attack the bot than stand on its side
+inline bool Outnumbered(FightCourse const& course) { return course.attackers > 1 + course.allies; }
+
+// Whether a bot that leaves now has a real chance to live. Without one it fights on: of the bots that run from one who
+// is as fast and free to follow fewer live than of those that go on (open-world fights VW.28)
+inline bool HasChance(FightCourse const& course)
+{
+    return course.attackers < 1 || course.getsAway || course.wayOut || Outnumbered(course);
+}
+
+// Whether a living player of the bot's side makes up for an attacker: one of its group, or any with its PvP flag up,
+// within groupHoldYards and no grey one. Whoever stands there counts, not only who struck a blow: at a skirmish's first
+// hit nobody has
+inline bool StandsWith(Colour colour, float yards, bool flagged, bool grouped, EnthusiasmValues const& values)
+{
+    return (flagged || grouped) && colour != Colour::Grey && yards <= values.groupHoldYards;
+}
+
+// How surely the bot is losing a fight that it had better leave: 0 while it goes on, 1 when it is as good as lost. From
+// staged fights (PLAN 3.5): behind by losingFull one on one a bot wins one of six. Running then saves two of three that
+// would have died when it has a chance to get away, and no more than it costs in wins when it has none. Alone against
+// two nobody wins, so anybody runs. Beside an ally that matches the attackers it fights on: running cost as many kills
+// as it saved deaths, and left a living ally alone
+inline float LosingShare(FightCourse const& course, EnthusiasmValues const& values)
+{
+    if (course.attackers < 1 || course.ownHealth < values.losingLeastHealth ||
+        (!Outnumbered(course) && (course.allies != 0 || !HasChance(course))))
+        return 0.0f;
+    float const more = Outnumbered(course) ? static_cast<float>(course.attackers - 1 - course.allies) : 0.0f;
+    float const behind = course.foeHealth - course.ownHealth + values.losingPerFoe * more;
+    return std::clamp((behind - values.losingFrom) / (values.losingFull - values.losingFrom), 0.0f, 1.0f);
+}
+
+// The losing term at a share of 1: whole for a bot of middling Caution or more, none for the most daring
+inline float LosingShift(float caution, EnthusiasmValues const& values)
+{
+    return values.fleeLosing * std::clamp(1.0f + caution, 0.0f, 1.0f);
+}
+
+// fleeBase + fleeCaution x caution, fleeGroupHold lower while a group member is engaged, up to LosingShift higher while
+// the bot is losing; below 0 the bot never flees
 inline float FleeThreshold(FleeFacts const& facts, EnthusiasmValues const& values)
 {
     float const hold = facts.groupMemberEngaged ? values.fleeGroupHold : 0.0f;
-    return values.fleeBase + values.fleeCaution * std::clamp(facts.caution, -1.0f, 1.0f) - hold;
+    return values.fleeBase + values.fleeCaution * std::clamp(facts.caution, -1.0f, 1.0f) - hold +
+           LosingShift(facts.caution, values) * std::clamp(facts.losing, 0.0f, 1.0f);
 }
 
 inline bool MustLeave(double value, float fleeThreshold) { return value < fleeThreshold; }
@@ -411,10 +483,18 @@ inline double EnterFloor(float fleeThreshold, EnthusiasmValues const& values)
     return fleeThreshold > 0.0f ? fleeThreshold + EnterMargin(values) : 0.0;
 }
 
-// Starting costs enthusiasm (WP34): a pick that begins a fight (not a join) while the bot is not engaged costs a bot
-// in the start-cost share startCost at once (EditCause::Start). Joining, being attacked and a new pick while engaged
-// cost nothing
-constexpr bool PaysStart(bool starting, bool engaged, bool inShare) { return starting && !engaged && inShare; }
+// The bot's fight line (WP59, PLAN 3.9): the value above which it would fight at all, from its traits alone. The higher
+// of the base threshold of a start and the entering floor of its plain flee threshold (no group member engaged). At
+// the scale's top or above no value passes it, so that bot never raises its flag
+inline float FightLine(float aggression, float fleeThreshold, EnthusiasmValues const& values)
+{
+    return std::max(JoinBaseThreshold(aggression, false, values),
+                    static_cast<float>(EnterFloor(fleeThreshold, values)));
+}
+
+// Starting costs enthusiasm (WP34): a pick that begins a fight (not a join) while the bot is not engaged costs
+// startCost at once (EditCause::Start). Joining, being attacked and a new pick while engaged cost nothing
+constexpr bool PaysStart(bool starting, bool engaged) { return starting && !engaged; }
 
 // A bot enters a fight only above its join threshold and at or above its flee threshold's floor (EnterFloor). A start
 // it pays for needs the floor after the cost, so it does not start and leave at once; the join threshold is compared
@@ -438,10 +518,12 @@ enum class BanReason : uint8_t
     Transport,       // the bot is on a transport
     Instance,        // a dungeon, battleground or arena
     RealMaster,      // the bot has a real master and the target is not in its master's fight
+    Company,         // a start by a bot in a person's group (WP59)
+    Unwilling,       // a start by a bot whose flag is not up by its own choice (WP59)
 };
 
-constexpr std::array<char const*, 7> BAN_WORDS = {"none",      "red",      "grey",       "prohibited_zone",
-                                                  "transport", "instance", "real_master"};
+constexpr std::array<char const*, 9> BAN_WORDS = {"none",     "red",         "grey",    "prohibited_zone", "transport",
+                                                  "instance", "real_master", "company", "unwilling"};
 
 constexpr char const* Word(BanReason value) { return BAN_WORDS[static_cast<size_t>(value)]; }
 
@@ -454,6 +536,10 @@ struct BanFacts
     bool inInstance = false;
     bool realMaster = false;
     bool mastersFight = false;  // the target fights the bot's real master
+    // The bot's choice (WP59); company and unwilling stay false while the switch is off
+    bool starts = false;     // no join (FightOngoing): attacking the target begins a fight
+    bool company = false;    // a person is in the bot's group
+    bool unwilling = false;  // the bot's own flag is not up by its choice
 };
 
 // The first ban on choosing this target, or None
@@ -471,6 +557,10 @@ inline BanReason Banned(BanFacts const& facts)
         return BanReason::Instance;
     if (facts.realMaster && !facts.mastersFight)
         return BanReason::RealMaster;
+    if (facts.starts && facts.company)
+        return BanReason::Company;
+    if (facts.starts && facts.unwilling)
+        return BanReason::Unwilling;
     return BanReason::None;
 }
 
@@ -483,26 +573,29 @@ enum class ModifierCategory : uint8_t
     JoinThreshold,
     FleeThreshold,
     OneOffEdit,
-    Never
+    Never,
+    Start
 };
 
-constexpr std::array<char const*, 6> MODIFIER_CATEGORY_WORDS = {"recovery",       "depletion", "join_threshold",
-                                                                "flee_threshold", "edit",      "never"};
+constexpr std::array<char const*, 7> MODIFIER_CATEGORY_WORDS = {
+    "recovery", "depletion", "join_threshold", "flee_threshold", "edit", "never", "start"};
 
 constexpr char const* Word(ModifierCategory value) { return MODIFIER_CATEGORY_WORDS[static_cast<size_t>(value)]; }
 
 // Rate: points per hour (recovery) or per minute (depletion); Shift: points added to a threshold; Factor: multiplies
-// the depletion; Edit: points added to the value once; Ban: the target is never chosen
+// the depletion; Edit: points added to the value once; Ban: the target is never chosen; Need: a start without it is
+// refused
 enum class ModifierForm : uint8_t
 {
     Rate,
     Shift,
     Factor,
     Edit,
-    Ban
+    Ban,
+    Need
 };
 
-constexpr std::array<char const*, 5> MODIFIER_FORM_WORDS = {"rate", "shift", "factor", "edit", "ban"};
+constexpr std::array<char const*, 6> MODIFIER_FORM_WORDS = {"rate", "shift", "factor", "edit", "ban", "need"};
 
 constexpr char const* Word(ModifierForm value) { return MODIFIER_FORM_WORDS[static_cast<size_t>(value)]; }
 
@@ -521,15 +614,17 @@ enum class Modifier : uint8_t
     JoinHelpfulness,
     JoinGroup,
     JoinGraveyard,
+    JoinGrudge,
+    JoinObjective,
     JoinBehind,
     JoinLead,
     FleeBase,
     FleeCaution,
     FleeGroupEngaged,
+    FleeLosing,
     Death,
     DeathConfident,
     DeathUnconfident,
-    Kill,
     GroupDeath,
     Start,
     BanRed,
@@ -538,6 +633,8 @@ enum class Modifier : uint8_t
     BanTransport,
     BanInstance,
     BanRealMaster,
+    BanCompany,
+    StartWilling,
     Count
 };
 
@@ -572,23 +669,27 @@ inline std::array<ModifierRow, MODIFIER_COUNT> ModifierTable(EnthusiasmValues co
         {"the same, most helpful bot (Helpfulness)", C::JoinThreshold, F::Shift, -v.joinFactionHelpfulness},
         {"target attacks a group member", C::JoinThreshold, F::Shift, -v.joinGroupAttacked},
         {"near a graveyard or spirit healer", C::JoinThreshold, F::Shift, v.joinGraveyard},
+        {"a remembered killer", C::JoinThreshold, F::Shift, -v.joinGrudge},
+        {"at an objective it wants to hold", C::JoinThreshold, F::Shift, -v.joinObjective},
         {"local balance, clearly behind", C::JoinThreshold, F::Shift, v.joinBalanceMax},
         {"local balance, clearly leading", C::JoinThreshold, F::Shift, -v.joinBalanceMax},
         {"base", C::FleeThreshold, F::Shift, v.fleeBase},
         {"Caution, per +1", C::FleeThreshold, F::Shift, v.fleeCaution},
         {"a group member still engaged", C::FleeThreshold, F::Shift, -v.fleeGroupHold},
+        {"the fight as good as lost", C::FleeThreshold, F::Shift, v.fleeLosing},
         {"PvP death", C::OneOffEdit, F::Edit, -v.deathEdit},
         {"PvP death, most confident bot", C::OneOffEdit, F::Edit, -v.deathEditConfident},
         {"PvP death, least confident bot", C::OneOffEdit, F::Edit, -v.deathEditUnconfident},
-        {"kill of an enemy player", C::OneOffEdit, F::Edit, v.killEdit},
         {"group member's PvP death", C::OneOffEdit, F::Edit, -v.groupDeathShare * v.deathEdit},
-        {"starting a fight while not engaged, bot in the start-cost share", C::OneOffEdit, F::Edit, -v.startCost},
+        {"starting a fight while not engaged", C::OneOffEdit, F::Edit, -v.startCost},
         {"red as chosen target", C::Never, F::Ban, 0.0f},
         {"grey unless it attacks a player of the bot's faction", C::Never, F::Ban, 0.0f},
         {"prohibited zone", C::Never, F::Ban, 0.0f},
         {"on a transport", C::Never, F::Ban, 0.0f},
         {"in a dungeon, battleground or arena", C::Never, F::Ban, 0.0f},
         {"with a real master, outside its fight", C::Never, F::Ban, 0.0f},
+        {"a start in a person's group", C::Never, F::Ban, 0.0f},
+        {"the own flag raised by choice", C::Start, F::Need, 0.0f},
     }};
 }
 }  // namespace WorldPvp

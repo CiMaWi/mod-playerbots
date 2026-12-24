@@ -126,9 +126,50 @@ enum class DecisionKind : uint8_t
                       // fight (lead, reason clear or back, value the yards; reach or call: the creature's yards,
                       // enemies, shift, guid), and the lead's end (end, reason why, value its seconds; left, guid);
                       // ref the creature's entry
+    FightAnswer,      // PvP in the open world (VW16): the tool a fleeing bot pressed at a pursuer (hinder, reason the
+                      // hold), or none (no_tool, held, late), value the ms since the flight's start; the pursuer's
+                      // class, levels: his minus the bot's; ref his guid
+    Survive,          // PvP survival (VR): what a bot does to live, in fights with players: break or keep (what holds
+                      // it; reason BreakRules' word), protect (reason the row's action), value the seconds to live
+                      // it judged by; ref the spell
+    SideTask,         // battlegrounds (VB10b): a member's task from its side's plan (choice the task, there or none,
+                      // reason the task before or the one it reached, value its seconds; place, wanted, yards), ref
+                      // the match
+    SidePlace,        // battlegrounds (VB10b): every flag and place of a match when one of them changed (choice the
+                      // side it belongs to, reason who assaults it or the flag's state, value the alliance's members
+                      // there), ref the match
+    Objective,        // outdoor PvP objectives (WOP13b): a visit's steps, choice go (value the yards), arrive (the
+                      // bar, 0 horde to 100 alliance), taken (the count in this visit), each with the point's word as
+                      // reason, and end (reason the end's word, value the count taken); the area; ref the point's entry
+    Guild,            // guilds: a bot's or a guild's choice in guild life. WGU1c, ref 0: found (a place granted to a
+                      // founder, value its wish) and lapse (its charter given up, reason the cause, value the
+                      // signatures). WGU1d: invite (the inviter's, reason where the invited was found, value its worth
+                      // to the guild, ref its guid); join (the invited's answer, value the guild's worth to it) and
+                      // census (hourly per bot, reason open or reserved, value its level): ref the guild id. WGU1e:
+                      // change (reason stay, friends, raiding or what stopped it, value the other guild's worth to the
+                      // bot): ref that guild. attend (a member's answer to a meeting, reason the answer) and party (one
+                      // dungeon party split off a meeting, or why none was): ref the guild id
+    GuildBank,   // guilds (WGU2b): a move at the guild's bank, choice put, back, take or refused, reason why or what
+                 // stopped it, value the units seen to move (refused: asked for); tab; ref the item's entry. Of gold
+                 // (WGU2c, ref 0): gift and buy_tab, or refused with no_gift, no_tab: value copper; bank, tabs after it
+    GuildOrder,  // guilds (WGU4b): an order to a guildmate, the asker's rows: ask (reason craft or gather), sent and
+                 // returning (reason the event), one end (reason GuildOrderRules::END_WORDS); value the seconds in the
+                 // state before; guild, crafter, item, units, spell; ref the order id
+    Picture,   // PvP class matchups (VM19): a bot saw an enemy player spend a tool that decides fights (noticed or
+               // missed; reason what the bot had thought of it: ready, unseen, spent), value the tool's weight,
+               // ref its spell
+    SideCall,  // battlegrounds (VB18): what a member told its side (choice the call, reason chat when a person
+               // on the side read it, else log; value the enemies told of; x, y), ref the match
+    SideTurn,  // battlegrounds (VB13): on the way to a flag it turned back before more enemies than its people
+               // there can take on (choice gives_way, reason its task, value the enemies; ref the match)
+    Arena,     // arena ladder (VL7b, VL8): join or refused (an arena queue join, reason its word, value the
+               // team size; rated), the answer to a player's queue: answer (reason ladder or world, value the
+               // seconds waited; size, distance; ref the team), meet (value the seconds waited), no_team and
+               // no_answer (bot 0), and kept (bot 0, every 10 min: reason the size, value the whole free
+               // teams; kept, wanted)
 };
 
-constexpr size_t DECISION_KIND_COUNT = 61;
+constexpr size_t DECISION_KIND_COUNT = 73;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -143,9 +184,11 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "share",           "follow",          "dungeon",         "walk",            "recover",
     "take",            "earn",            "combat_hold",     "combat_relieve",  "big_cooldown",
     "threat_hold",     "threat_shift",    "heal_draw",       "item_group",      "company",
-    "shift"};
+    "shift",           "fight_answer",    "survive",         "side_task",       "side_place",
+    "objective",       "guild",           "guild_bank",      "guild_order",     "picture",
+    "side_call",       "side_turn",       "arena"};
 // clang-format on
-static_assert(static_cast<size_t>(DecisionKind::Shift) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
+static_assert(static_cast<size_t>(DecisionKind::Arena) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
 
 // The alternatives a row holds (the last two came with awareness AT2a, their columns after `ref`); Offer keeps the
 // best OFFERED_ALTERNATIVES

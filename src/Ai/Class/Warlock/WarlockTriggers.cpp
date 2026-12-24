@@ -5,18 +5,22 @@
  */
 
 #include "WarlockTriggers.h"
+
 #include "GenericTriggers.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "TargetValue.h"
-
-static const uint32 SOUL_SHARD_ITEM_ID = 6265;
+#include "WarlockPetRule.h"
+#include "WarlockShards.h"
+#include "WarlockTap.h"
 
 uint32 GetSoulShardCount(Player* bot)
 {
-    return bot->GetItemCount(SOUL_SHARD_ITEM_ID, false);  // false = only bags
+    return bot->GetItemCount(WarlockShards::ITEM, false);  // false = only bags
 }
 
 // List of all Soulstone item IDs
@@ -49,15 +53,19 @@ bool WarlockConjuredItemTrigger::IsActive()
 
 bool OutOfSoulShardsTrigger::IsActive() { return GetSoulShardCount(botAI->GetBot()) == 0; }
 
-bool TooManySoulShardsTrigger::IsActive() { return GetSoulShardCount(botAI->GetBot()) >= 26; }
+bool TooManySoulShardsTrigger::IsActive() { return WarlockShards::TooMany(GetSoulShardCount(botAI->GetBot())); }
 
 bool OutOfSoulstoneTrigger::IsActive() { return GetSoulstoneCount(botAI->GetBot()) == 0; }
 
+// The best armor the bot knows is missing (KC.41): Fel Armor, else Demon Armor, else Demon Skin; a lesser armor on the
+// bot is upgraded
 bool DemonArmorTrigger::IsActive()
 {
     Unit* target = GetTarget();
-    return !botAI->HasAura("demon skin", target) && !botAI->HasAura("demon armor", target) &&
-           !botAI->HasAura("fel armor", target);
+    for (char const* armor : {"fel armor", "demon armor", "demon skin"})
+        if (AI_VALUE2(uint32, "spell id", armor))
+            return !botAI->HasAura(armor, target);
+    return false;
 }
 
 bool SoulLinkTrigger::IsActive()
@@ -66,23 +74,15 @@ bool SoulLinkTrigger::IsActive()
     return !botAI->HasAura("soul link", target);
 }
 
-bool UnendingBreathTrigger::IsActive()
-{
-    return BuffTrigger::IsActive() && AI_VALUE2(bool, "swimming", "self target");
-}
+bool UnendingBreathTrigger::IsActive() { return BuffTrigger::IsActive() && AI_VALUE2(bool, "swimming", "self target"); }
 
 bool UnendingBreathOnPartyTrigger::IsActive()
 {
     return BuffOnPartyTrigger::IsActive() && AI_VALUE2(bool, "swimming", "self target");
 }
 
-bool DemonicEmpowermentTrigger::IsActive()
-{
-    Pet* pet = bot->GetPet();
-    if (!pet)
-        return false;
-    return !botAI->HasAura("demonic empowerment", pet);
-}
+// The Demonology melee state holds only in a group; solo the bot stays a caster in Metamorphosis (KC.38)
+bool ImmolationAuraActiveTrigger::IsActive() { return bot->GetGroup() && HasAuraTrigger::IsActive(); }
 
 bool DecimationTrigger::IsActive()
 {
@@ -90,135 +90,124 @@ bool DecimationTrigger::IsActive()
     return aura && aura->GetDuration() > 3000;
 }
 
-// Checks if the bot's mana is below 85% and health is above a low health threshold
+// Checks if the bot's mana is below 85% and health is above the tap's bound (KC.33)
 bool LifeTapTrigger::IsActive()
 {
-    if (AI_VALUE2(uint8, "health", "self target") <= sPlayerbotAIConfig.LowHealth)
-        return false;
-
-    if (!AI_VALUE2(bool, "has mana", "self target"))
-        return false;
-    if (AI_VALUE2(uint8, "mana", "self target") >= 85)
-        return false;
-
-    return true;
-}
-
-// Checks if the target has a conflicting debuff that is equal to Curse of the Elements
-bool CurseOfTheElementsTrigger::IsActive()
-{
-    Unit* target = GetTarget();
-    if (!target || !target->IsAlive() || !target->IsInWorld())
-        return false;
-
-    // List of all spell IDs for Ebon Plague, Earth and Moon, and Curse of the Elements
-    static const uint32 CurseOfTheElementsExclusiveDebuffs[] = {// Ebon Plague
-                                                                51735, 51734, 51726,
-                                                                // Earth and Moon
-                                                                48511, 48513, 48514,
-                                                                // Curse of the Elements
-                                                                1490, 11721, 11722, 27228, 47865};
-
-    // Check if target has any of the exclusive debuffs
-    for (uint32 spellId : CurseOfTheElementsExclusiveDebuffs)
-    {
-        if (target->HasAura(spellId))
-            return false;
-    }
-
-    // Use default BuffTrigger logic for the rest (only trigger if debuff is missing or expiring)
-    return BuffTrigger::IsActive();
-}
-
-// Checks if the target has a conflicting debuff that is equal to Curse of Weakness
-bool CurseOfWeaknessTrigger::IsActive()
-{
-    Unit* target = GetTarget();
-    if (!target || !target->IsAlive() || !target->IsInWorld())
-        return false;
-    // List of all spell IDs for Curse of Weakness, Demoralizing Roar, Demoralizing Shout, and Vindication
-    static const uint32 CurseOfWeaknessExclusiveDebuffs[] = {// Curse of Weakness
-                                                             702, 1108, 6205, 7646, 11707, 11708, 27224, 30909, 50511,
-                                                             // Demoralizing Roar
-                                                             99, 1735, 9490, 9747, 9898, 26998, 48559, 48560,
-                                                             // Demoralizing Shout
-                                                             1160, 6190, 11554, 11555, 11556, 25202, 25203, 47437,
-                                                             // Vindication
-                                                             67, 26017};
-
-    // Check if target has any of the exclusive debuffs
-    for (uint32 spellId : CurseOfWeaknessExclusiveDebuffs)
-    {
-        if (target->HasAura(spellId))
-            return false;
-    }
-    // Use default BuffTrigger logic for the rest (only trigger if debuff is missing or expiring)
-    return BuffTrigger::IsActive();
+    return WarlockTap::UpkeepDue(AI_VALUE2(uint8, "health", "self target"), sPlayerbotAIConfig.MediumHealth,
+                                 AI_VALUE2(bool, "has mana", "self target"), AI_VALUE2(uint8, "mana", "self target"));
 }
 
 struct WarlockPetDef
 {
-    char const* strategy;  // The strategy string as recognized by the AI (e.g., "imp", "voidwalker", etc.)
-    uint32 spellId;        // The spell ID required to summon this pet
-    uint32 npcEntry;       // The NPC entry ID for the summoned pet creature
+    char const* strategy;      // the hand-set pet's strategy ("imp", "voidwalker", ...)
+    uint32 spellId;            // the summon spell
+    uint32 npcEntry;           // the summoned pet's creature entry
+    WarlockPetRule::Pet kind;  // the pet in the rule's terms
 };
 
-// Static array with all relevant Warlock pets and their data
-static const WarlockPetDef pets[] = {{"imp", 688, 416},
-                                     {"voidwalker", 697, 1860},
-                                     {"succubus", 712, 1863},
-                                     {"felhunter", 691, 417},
-                                     {"felguard", 30146, 17252}};
+static WarlockPetDef const pets[] = {{"imp", 688, 416, WarlockPetRule::Pet::Imp},
+                                     {"voidwalker", 697, 1860, WarlockPetRule::Pet::Voidwalker},
+                                     {"succubus", 712, 1863, WarlockPetRule::Pet::Succubus},
+                                     {"felhunter", 691, 417, WarlockPetRule::Pet::Felhunter},
+                                     {"felguard", 30146, 17252, WarlockPetRule::Pet::Felguard}};
 
-bool WrongPetTrigger::IsActive()
+static WarlockPetDef const* PetDefOf(WarlockPetRule::Pet kind)
 {
-    // Retrieve the bot player and its current pet (if any)
-    Player* bot = botAI->GetBot();
-    Pet* pet = bot->GetPet();
-
-    // Step 1: Count how many pet strategies are currently enabled for this bot.
-    //         While doing so, also remember which pet strategy is the only enabled one (if that's the case).
-    int enabledCount = 0;
-    WarlockPetDef const* enabledPet =
-        nullptr;  // Pointer to the pet definition of the enabled strategy, if only one is enabled
     for (WarlockPetDef const& pd : pets)
-    {
+        if (pd.kind == kind)
+            return &pd;
+    return nullptr;
+}
+
+static bool TakesShard(SpellInfo const* spellInfo)
+{
+    for (uint32 i = 0; i < MAX_SPELL_REAGENTS; ++i)
+        if (spellInfo->Reagent[i] > 0 && spellInfo->Reagent[i] == WarlockShards::ITEM)
+            return true;
+    return false;
+}
+
+// The pet's spell known, a shard where the spell takes one, the mana for the cast (KC.34, KC11d-1)
+static bool PetSummonable(Player* bot, WarlockPetDef const* pd)
+{
+    if (!pd)
+        return false;
+    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(pd->spellId);
+    if (!spellInfo || !bot->HasSpell(pd->spellId))
+        return false;
+
+    int32 const cost = spellInfo->CalcPowerCost(bot, spellInfo->GetSchoolMask());
+    return WarlockPetRule::Summonable(true, TakesShard(spellInfo), GetSoulShardCount(bot), bot->GetPower(POWER_MANA),
+                                      cost > 0 ? static_cast<uint32>(cost) : 0);
+}
+
+// The pet the bot wants, out or not (None: no summon is the bot's)
+static WarlockPetRule::Pet WantedPet(PlayerbotAI* botAI)
+{
+    Player* bot = botAI->GetBot();
+    WarlockPetRule::Facts facts;
+
+    // A hand-set pet strategy wins (the pet strategies are siblings, so at most one is on); without one the rule's
+    // strategy `pet choice` decides; without either no summon is the bot's
+    bool handSet = false;
+    for (WarlockPetDef const& pd : pets)
         if (botAI->HasStrategy(pd.strategy, BOT_STATE_NON_COMBAT))
         {
-            enabledCount++;
-            enabledPet = &pd;  // Save the pointer to last enabled pet
+            if (handSet)
+                return WarlockPetRule::Pet::None;
+            handSet = true;
+            facts.handSet = pd.kind;
         }
-    }
+    if (!handSet && !botAI->HasStrategy("pet choice", BOT_STATE_NON_COMBAT))
+        return WarlockPetRule::Pet::None;
 
-    // Step 2: If not exactly one pet strategy is enabled, we should not trigger.
-    //         This prevents ambiguous or conflicting situations.
-    if (enabledCount != 1)
-        return false;
+    facts.level = bot->GetLevel();
+    facts.tab = botAI->HasStrategy("affli", BOT_STATE_COMBAT)    ? WarlockPetRule::Tab::Affliction
+                : botAI->HasStrategy("destro", BOT_STATE_COMBAT) ? WarlockPetRule::Tab::Destruction
+                                                                 : WarlockPetRule::Tab::Demonology;
+    facts.grouped = bot->GetGroup() != nullptr;
+    facts.amongPlayers = bot->InBattleground();
+    for (WarlockPetDef const& pd : pets)
+        facts.knows[static_cast<size_t>(pd.kind)] = bot->HasSpell(pd.spellId);
+    return WarlockPetRule::PetFor(facts);
+}
 
-    // Step 3: If there is no pet, do not trigger.
-    if (!pet)
-        return false;
+bool WarlockPetTakesShard(PlayerbotAI* botAI)
+{
+    WarlockPetDef const* wanted = PetDefOf(WantedPet(botAI));
+    SpellInfo const* spellInfo = wanted ? sSpellMgr->GetSpellInfo(wanted->spellId) : nullptr;
+    return spellInfo && botAI->GetBot()->HasSpell(wanted->spellId) && TakesShard(spellInfo);
+}
 
-    // Step 4: At this point, we know only one pet strategy is enabled.
-    //         We check if the currently summoned pet matches the enabled strategy.
-    bool correctPet = false;
+uint32 WarlockPetSummonSpell(PlayerbotAI* botAI)
+{
+    Player* bot = botAI->GetBot();
+    WarlockPetRule::Pet const wanted = WantedPet(botAI);
+    if (wanted == WarlockPetRule::Pet::None)
+        return 0;
+
+    // The pet out; one that is none of the five (an enslaved demon) stays
+    WarlockPetRule::Pet out = WarlockPetRule::Pet::None;
+    Pet* pet = bot->GetPet();
     if (pet)
     {
         CreatureTemplate const* ct = pet->GetCreatureTemplate();
-        // Check if the pet's NPC entry matches the expected one for the enabled strategy
-        if (ct && ct->Entry == enabledPet->npcEntry)
-            correctPet = true;
+        WarlockPetDef const* found = nullptr;
+        for (WarlockPetDef const& pd : pets)
+            if (ct && ct->Entry == pd.npcEntry)
+                found = &pd;
+        if (!found)
+            return 0;
+        out = found->kind;
     }
 
-    // Step 5: If the correct pet is already summoned, the trigger should not activate.
-    if (correctPet)
-        return false;
-
-    // Step 6: Finally, check if the bot actually knows the spell to summon the desired pet.
-    //         If so, the trigger is active (bot should summon the correct pet).
-    if (bot->HasSpell(enabledPet->spellId))
-        return true;
-
-    // Step 7: If we get here, the bot doesn't know the spell required to support the active pet strategy
-    return false;
+    WarlockPetRule::Pet const summon =
+        WarlockPetRule::SummonFor(wanted, out, pet != nullptr, PetSummonable(bot, PetDefOf(wanted)),
+                                  PetSummonable(bot, PetDefOf(WarlockPetRule::Pet::Imp)));
+    WarlockPetDef const* summonDef = PetDefOf(summon);
+    return summonDef ? summonDef->spellId : 0;
 }
+
+// The pet out is not the one the bot wants (the hand-set pet or the rule's), and the wanted one can be summoned: a
+// pet that cannot be summoned leaves the pet out, which ends the retry loop (KC.34)
+bool WrongPetTrigger::IsActive() { return botAI->GetBot()->GetPet() && WarlockPetSummonSpell(botAI) != 0; }

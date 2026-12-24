@@ -10,6 +10,7 @@
 #include <optional>
 #include <vector>
 
+#include "BotKind.h"
 #include "BotTravel.h"
 #include "BroadcastHelper.h"
 #include "ChatHelper.h"
@@ -27,6 +28,7 @@
 #include "MoveSpline.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
+#include "NewRpgOutdoorPvP.h"
 #include "NewRpgStatusEnd.h"
 #include "NewRpgStrategy.h"
 #include "Object.h"
@@ -117,8 +119,7 @@ bool NewRpgBaseAction::GetToGround(Ground::Origin origin, uint32 tripId)
     {
         case Ground::Act::Descend:
             // Straight down on the flying mount, as a failed fly leg's descent (FlyDown; no path in the air)
-            MoveTo(step.target.mapId, step.target.x, step.target.y, step.target.z, false, false, false, true,
-                   MovementPriority::MOVEMENT_NORMAL, true);
+            FlyTo(step.target.mapId, step.target.x, step.target.y, step.target.z);
             break;
         case Ground::Act::Fall:
             // The flight's leftovers go first (a dismount in the air can leave the flags); a ground mount is kept
@@ -162,6 +163,7 @@ bool NewRpgBaseAction::CastHearth(char const*& refusal, float& castResult)
     state.mounted = bot->IsMounted();
     state.flightForm = bot->GetShapeshiftForm() == FORM_FLIGHT || bot->GetShapeshiftForm() == FORM_FLIGHT_EPIC;
     state.moving = bot->isMoving();
+    state.carrying = NewRpgOutdoorPvpAction::Carries(bot);
     state.cooldown = bot->GetSpellHistory()->HasCooldown(HEARTHSTONE_CAST_SPELL);
     refusal = WorldTravel::HearthRefusalWord(state);
     // Only for a refusal nothing above explains: the core's own check names it (as PlayerbotAI::CanCastSpell asks it)
@@ -190,16 +192,13 @@ bool NewRpgBaseAction::StandsOnSolidGround()
     return std::fabs(floorZ - z) <= Ground::STEP_YARDS;
 }
 
-// The nearest floor round the bot from which a walk reaches one of the graph nodes a route's start is asked for
-// (EndsByWalk), judged where the short move sets the bot down
-static std::optional<WorldTravel::FloorPlace> JoinedFloorNear(Player* bot)
+// The nearest floor round a point of the bot's map from which a walk reaches one of the graph nodes a route's start is
+// asked for (EndsByWalk), judged where the short move sets the bot down
+static std::optional<WorldTravel::FloorPlace> JoinedFloorNear(Player* bot, float x, float y, float z)
 {
     TravelGraph const& graph = TravelGraph::Instance();
     if (!graph.IsReady())
         return std::nullopt;
-    float const x = bot->GetPositionX();
-    float const y = bot->GetPositionY();
-    float const z = bot->GetPositionZ();
     std::vector<G3D::Vector3> nodes;
     for (std::uint32_t const node : graph.NearestNodes(bot->GetMapId(), x, y, z, TravelRoute::JOIN_SCAN))
     {
@@ -221,6 +220,15 @@ static std::optional<WorldTravel::FloorPlace> JoinedFloorNear(Player* bot)
     return joined ? std::optional<WorldTravel::FloorPlace>(floors[*joined]) : std::nullopt;
 }
 
+WorldPosition NewRpgBaseAction::OnJoinedFloor(WorldPosition const& place)
+{
+    if (place.GetMapId() != bot->GetMapId())
+        return place;
+    std::optional<WorldTravel::FloorPlace> const floor =
+        JoinedFloorNear(bot, place.GetPositionX(), place.GetPositionY(), place.GetPositionZ());
+    return floor ? WorldPosition(place.GetMapId(), floor->x, floor->y, floor->z) : place;
+}
+
 WorldTravel::OffMeshRecovery NewRpgBaseAction::RecoverOffMesh(bool snapOnly)
 {
     auto const* travel = botAI->GetTravel().Trip();
@@ -228,10 +236,13 @@ WorldTravel::OffMeshRecovery NewRpgBaseAction::RecoverOffMesh(bool snapOnly)
     // The hearthstone when it is ready: the stone's own spell, no bot teleport and no sight check
     char const* refusal = nullptr;
     float castResult = 0.0f;
-    // A follower casts no hearthstone of its own: it would carry it away from its master (pathing PA.53)
+    // A follower casts no hearthstone of its own: it would carry it away from its master (pathing PA.53), nor does a
+    // bot that stands with a person (groups-3 GC5). A ghost casts nothing
     bool const follower = botAI->GetTravel().TripHolder() == RpgStatus::FOLLOW_HOLDER ||
-                          (botAI->GetMaster() && botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT));
-    bool const hearthReady = !snapOnly && !follower && TestConstraints::HearthAllowed(botAI->testConstraints) &&
+                          (botAI->GetMaster() && botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT)) ||
+                          BotKind::StandsWithPerson(botAI);
+    bool const hearthReady = !snapOnly && !follower && bot->IsAlive() &&
+                             TestConstraints::HearthAllowed(botAI->testConstraints) &&
                              bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1, false) &&
                              !bot->GetSpellHistory()->HasCooldown(HEARTHSTONE_CAST_SPELL) && !bot->IsInCombat() &&
                              !bot->IsNonMeleeSpellCast(false);
@@ -245,7 +256,7 @@ WorldTravel::OffMeshRecovery NewRpgBaseAction::RecoverOffMesh(bool snapOnly)
     bool seen = false;
     if (!hearthCast)
     {
-        if (std::optional<WorldTravel::FloorPlace> const floor = JoinedFloorNear(bot))
+        if (std::optional<WorldTravel::FloorPlace> const floor = JoinedFloorNear(bot, x, y, z))
         {
             polyFound = joined = true;
             x = floor->x;
@@ -330,7 +341,7 @@ WorldTravel::StuckCause NewRpgBaseAction::GiveUpWalk(WorldPosition const& dest)
     // At a live off_mesh spot a recovery did not take: one Stuck off_mesh per spot and expiry, so two in a row at one
     // spot mean that a recovery did not take. Off the mesh the destination is not to blame
     WorldTravel::SightPoint const here{bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
-    if (FailedAttempts::IsPlaceRefused(botAI->GetTravel().Failures(), here, getMSTime()) == "off_mesh")
+    if (FailedAttempts::StartRefusedBy(botAI->GetTravel().Failures(), here, getMSTime(), false) == "off_mesh")
         return WorldTravel::StuckCause::OffMesh;
     WorldTravel::StuckCause const cause = ClassifyGiveUp(dest);
     if (cause == WorldTravel::StuckCause::OffMesh)
@@ -370,11 +381,10 @@ bool NewRpgBaseAction::OrderRoamSample(float x, float y, float z, MovementPriori
     path.CalculatePath(x, y, z);
     G3D::Vector3 const& end = path.GetActualEndPosition();
     uint32 const type = path.GetPathType();
-    float const lastStep = MeshMove::LastStep(path.GetPath());
     float const endYards = std::sqrt((end.x - x) * (end.x - x) + (end.y - y) * (end.y - y) + (end.z - z) * (end.z - z));
-    if (!::GoTo::RoamCarried(type, lastStep, endYards))
+    if (!::GoTo::RoamCarried(type, endYards))
         return false;
-    return MoveCounted(bot->GetMapId(), x, y, z, MeshMove::Kind::Other, path, false, priority);
+    return MoveCounted(bot->GetMapId(), x, y, z, MeshMove::Kind::Other, path, priority);
 }
 
 bool NewRpgBaseAction::ForceToWait(uint32 duration, MovementPriority priority)

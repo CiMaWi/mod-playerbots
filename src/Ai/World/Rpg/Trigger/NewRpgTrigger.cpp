@@ -11,13 +11,17 @@
 #include "BotTraitMgr.h"
 #include "BotTravel.h"
 #include "CraftVisit.h"
+#include "GatherPassBy.h"
 #include "GoalModel.h"
 #include "GroupPurposeMgr.h"
+#include "GuildBook.h"
+#include "GuildOrderWork.h"
 #include "InventorySlots.h"
 #include "ItemWorthRules.h"
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInternal.h"
 #include "NewRpgTriggers.h"
+#include "PlannerIndexViews.h"
 #include "PlannerService.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -30,13 +34,26 @@
 #include "WorldLog.h"
 #include "WorldTravelRules.h"
 
-bool NewRpgStatusTrigger::IsActive() { return status == botAI->rpgInfo.GetStatus(); }
+// An open loot window is waited for, as the trip's follower does: a bot that walks on releases it from too far away,
+// and the core leaves the emptied object standing (planner PX3)
+bool NewRpgStatusTrigger::IsActive()
+{
+    return status == botAI->rpgInfo.GetStatus() && !botAI->GetTravel().HasLootInteraction();
+}
 
 bool TripHeldTrigger::IsActive()
 {
     BotTravel const& travel = botAI->GetTravel();
     return StatusEnd::WhoActsFirst(travel.Trip() != nullptr, travel.TripHolder(), botAI->rpgInfo.GetStatus()) ==
            StatusEnd::FirstActor::Follower;
+}
+
+bool GhostTripHeldTrigger::IsActive() { return botAI->GetTravel().HoldsGhostTrip(); }
+
+// An open loot window is waited for here too: the walk or the attack would cut it (planner PX3)
+bool KillOnTheWayTrigger::IsActive()
+{
+    return GatherPassBy::HoldsKill(botAI) && !botAI->GetTravel().HasLootInteraction();
 }
 
 bool FollowAboardTrigger::IsActive()
@@ -73,6 +90,22 @@ char const* ErrandRefusal(PlayerbotAI* botAI, bool sickErrandOpen)
     if (bot->GetMap()->Instanceable())
         return "instance";
     return nullptr;
+}
+
+// SlotMeasure::FavourSpoken, one bit each
+constexpr uint8 OWES_MAIL = 1;
+constexpr uint8 OWES_CRAFT = 2;
+constexpr uint8 OWES_GUILD_BANK = 4;
+
+// A trip the bot owes a guildmate (guilds WGU4c): a mail, else a craft at a station
+uint8 FavourOf(PlayerbotAI* botAI)
+{
+    if (Guilds::HasOrderMail(botAI))
+        return OWES_MAIL;
+    std::vector<BankMail::CraftOrder> const crafts = BankMail::GuildOrderCrafts(botAI);
+    return std::any_of(crafts.begin(), crafts.end(), [](BankMail::CraftOrder const& craft) { return craft.focus; })
+               ? OWES_CRAFT
+               : 0;
 }
 
 // The test probe (planning WT63c): the errand check's answer of a test-constrained bot, one line per check
@@ -177,6 +210,12 @@ bool InventoryPressureTrigger::IsActive()
                 static_cast<uint8>(Planner::Goals::ErrandPressurePercent(Planner::Goals::FromTraits(traits)));
             // The repair's rise row is the plan's (Planner TakeGoals): it reads the level at every plan
             asks = WorldTravel::LevelRose(measure.RepairSpoken, WorldTravel::RepairLevelOf(bot));
+            // A favour the bot newly owes near a mailbox or a vault (guilds WGU4e); a sick bot's plan has none
+            Planner::Goals::Favours const owed = sick ? Planner::Goals::Favours{} : Planner::FavoursNear(botAI);
+            uint8 const favours =
+                (owed.orderMail >= 0.0f ? OWES_MAIL : 0) | (owed.guildBank >= 0.0f ? OWES_GUILD_BANK : 0);
+            asks = asks || (favours & ~measure.FavourSpoken);
+            measure.FavourSpoken = favours;
         }
         if (WorldTravel::NeedLevel const bags = WorldTravel::BagsLevel(bagSpace, measure.BagsWantedPercent);
             WorldTravel::LevelRose(measure.BagsSpoken, bags))
@@ -223,6 +262,18 @@ bool InventoryPressureTrigger::IsActive()
         return true;
     }
 
+    // Something to do at a guild master (guilds WGU1c): a view lookup, its price only for a bot that has it
+    uint32 const guid = bot->GetGUID().GetCounter();
+    uint8 const masterTask = Guilds::MasterTaskOf(guid) == GuildRules::MasterTask::None
+                                 ? 0
+                                 : NewRpgInternal::PayableMasterTask(bot, NewRpgInternal::CopperKept(botAI));
+    if (WorldTravel::LevelRose(measure.MasterSpoken, static_cast<WorldTravel::NeedLevel>(masterTask)))
+    {
+        if (probe)
+            ProbeCheck(botAI, "fired guild_master");
+        return true;
+    }
+
     // The gear and the needs list at each look only (WU27: a full snapshot and the needs per check otherwise)
     if (!WorldTravel::LookDue(measure, nowMs))
         return false;
@@ -234,5 +285,9 @@ bool InventoryPressureTrigger::IsActive()
     if (probe)
         ProbeCheck(botAI, Acore::StringFormat("look repair {} need {} index {}", WorldTravel::NeedLevelWord(repair),
                                               needed ? 1 : 0, Planner::UpkeepIndexReady() ? 1 : 0));
-    return repairRose || needsRose;
+    // What a guildmate waits for speaks at each new step of it: the mail, then the craft, then the mail (guilds WGU4c)
+    uint8 const favour = FavourOf(botAI);
+    bool const favourNew = favour && favour != measure.FavourSpoken;
+    measure.FavourSpoken = favour;
+    return repairRose || needsRose || favourNew;
 }

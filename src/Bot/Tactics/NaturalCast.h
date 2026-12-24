@@ -381,7 +381,7 @@ struct FakeBotState
     }
 };
 
-// tactics selftest fake (also the offline harness): the pure policy over many hashes
+// tests/tactics-selftest, suite fake: the pure policy over many hashes
 template <typename Check>
 void RunFakeChecks(Check&& check)
 {
@@ -484,7 +484,7 @@ void RunFakeChecks(Check&& check)
     check(!live(seenMs + config.KickSeenMs, p99), "a kick seen KickSeenMs ago: still out");
     check(live(seenMs + config.KickSeenMs + 1, p99), "after KickSeenMs the kicker counts again");
     check(!memory.KickSeenWithin(7, seenMs + 100, config.KickSeenMs), "another enemy's kick is not this one's");
-    memory.Expire(seenMs + config.KickSeenMs + 1, 120000, config.KickSeenMs);
+    memory.Expire(seenMs + config.KickSeenMs + 1, config.KickSeenMs);
     check(!memory.AnyKickSeenWithin(seenMs + config.KickSeenMs + 1, 60000), "Expire forgets the kick");
     FakeInput remembered;
     remembered.CastMs = 2500;

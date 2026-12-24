@@ -18,6 +18,7 @@
 #include "Playerbots.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "WorldPvp.h"
 #include "WorldSession.h"
 #include <algorithm>
 #include <array>
@@ -101,8 +102,9 @@ bool IsAreaDamage(SpellInfo const* spellInfo)
 }
 
 // The pet's autocast rule (CF.307 (1)): off for the disabled list; a taunt while an able tank fights (it pulls the
-// enemy off the tank); an area damage while the bot's fight holds a unit under a breakable control (it breaks it)
-bool ShouldAutocast(SpellInfo const* spellInfo, bool ableTank, bool held)
+// enemy off the tank); an area damage while the bot's fight holds a unit under a breakable control (it breaks it);
+// another focus spell while the pet's taunt needs the focus (KC.85)
+bool ShouldAutocast(SpellInfo const* spellInfo, bool ableTank, bool held, bool focusShort)
 {
     PetRules::AutocastFacts facts;
     facts.disabled =
@@ -111,7 +113,30 @@ bool ShouldAutocast(SpellInfo const* spellInfo, bool ableTank, bool held)
     facts.ableTank = ableTank;
     facts.areaDamage = IsAreaDamage(spellInfo);
     facts.held = held;
+    facts.costsFocus = spellInfo->PowerType == POWER_FOCUS && spellInfo->ManaCost > 0 && !facts.taunt;
+    facts.focusShort = focusShort;
     return PetRules::Autocast(facts);
+}
+
+// The pet's taunt is on and its focus short (KC.85); the focus first, so the pet's few spells are read only below it
+bool TauntNeedsFocus(Player* bot, bool ableTank)
+{
+    Pet* pet = bot->GetPet();
+    if (ableTank || !pet || !pet->IsAlive() || pet->getPowerType() != POWER_FOCUS ||
+        !PetRules::FocusShort(pet->GetPower(POWER_FOCUS)))
+        return false;
+
+    for (auto const& [spellId, petSpell] : pet->m_spells)
+    {
+        if (petSpell.state == PETSPELL_REMOVED)
+            continue;
+
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
+        if (spellInfo && spellInfo->IsAutocastable() && IsTaunt(spellInfo))
+            return true;
+    }
+
+    return false;
 }
 
 // The fight's held bit (CF.307 (1)): the attackers value asked as every reader asks it (its scan at most once a
@@ -128,7 +153,7 @@ bool HeldInFight(PlayerbotAI* botAI)
     return held;
 }
 
-bool ToggleGuardianAutocast(Unit* guardian, bool ableTank, bool held)
+bool ToggleGuardianAutocast(Unit* guardian, bool ableTank, bool held, bool focusShort)
 {
     CharmInfo* charmInfo = guardian->GetCharmInfo();
     if (!charmInfo)
@@ -146,7 +171,7 @@ bool ToggleGuardianAutocast(Unit* guardian, bool ableTank, bool held)
         if (!spellInfo || !spellInfo->IsAutocastable())
             continue;
 
-        bool const shouldApply = ShouldAutocast(spellInfo, ableTank, held);
+        bool const shouldApply = ShouldAutocast(spellInfo, ableTank, held, focusShort);
         if (shouldApply == (state == ACT_ENABLED))
             continue;
 
@@ -159,7 +184,7 @@ bool ToggleGuardianAutocast(Unit* guardian, bool ableTank, bool held)
     return toggled;
 }
 
-bool TogglePetAutocast(Pet* pet, bool ableTank, bool held)
+bool TogglePetAutocast(Pet* pet, bool ableTank, bool held, bool focusShort)
 {
     // Drop autocast entries for spells the pet no longer knows, such as ranks left from setup at a lower level.
     std::erase_if(pet->m_autospells, [pet](uint32 autospellId) { return !pet->HasSpell(autospellId); });
@@ -175,7 +200,7 @@ bool TogglePetAutocast(Pet* pet, bool ableTank, bool held)
         if (!spellInfo || !spellInfo->IsAutocastable())
             continue;
 
-        bool shouldApply = ShouldAutocast(spellInfo, ableTank, held);
+        bool shouldApply = ShouldAutocast(spellInfo, ableTank, held, focusShort);
         bool isAutoCast =
             std::find(pet->m_autospells.begin(), pet->m_autospells.end(), spellId) != pet->m_autospells.end();
         if (shouldApply != isAutoCast)
@@ -192,10 +217,18 @@ bool TogglePetAutocast(Pet* pet, bool ableTank, bool held)
 }
 }  // namespace
 
-uint8 PetAutocastInputs(PlayerbotAI* botAI)
+bool TakesPetOrders(Guardian const* pet, Unit const* unit)
 {
+    return unit == pet ||
+           (unit->GetEntry() == pet->GetEntry() && unit->HasUnitTypeMask(UNIT_MASK_CONTROLLABLE_GUARDIAN));
+}
+
+uint64 PetAutocastInputs(PlayerbotAI* botAI)
+{
+    Player* bot = botAI->GetBot();
     bool const ableTank = botAI->GetAiObjectContext()->GetValue<bool>("able tank")->Get();
-    return PetRules::Inputs(ableTank, HeldInFight(botAI));
+    return PetRules::Inputs(bot->GetPetGUID().GetCounter(), ableTank, HeldInFight(botAI),
+                            TauntNeedsFocus(bot, ableTank));
 }
 
 bool ApplyPetAutocast(PlayerbotAI* botAI)
@@ -203,17 +236,20 @@ bool ApplyPetAutocast(PlayerbotAI* botAI)
     Player* bot = botAI->GetBot();
     bool const ableTank = botAI->GetAiObjectContext()->GetValue<bool>("able tank")->Get();
     bool const held = HeldInFight(botAI);
+    bool const focusShort = TauntNeedsFocus(bot, ableTank);
     bool toggled = false;
     for (Unit* unit : bot->m_Controlled)
     {
         if (Pet* pet = unit->ToPet())
-            toggled |= TogglePetAutocast(pet, ableTank, held);
+            toggled |= TogglePetAutocast(pet, ableTank, held, focusShort);
         else if (unit->HasUnitTypeMask(UNIT_MASK_CONTROLLABLE_GUARDIAN))
-            toggled |= ToggleGuardianAutocast(unit, ableTank, held);
+            toggled |= ToggleGuardianAutocast(unit, ableTank, held, focusShort);
     }
 
+    Value<uint64>* const applied = botAI->GetAiObjectContext()->GetValue<uint64>("pet autocast inputs");
+    uint64 const inputs = PetRules::Inputs(bot->GetPetGUID().GetCounter(), ableTank, held, focusShort);
     // The client only redraws the pet bar from SMSG_PET_SPELLS; a charm bar takes precedence, as in Unit::SetMinion.
-    if (toggled && !bot->GetCharmGUID())
+    if (toggled && PetRules::ResendsBar(applied->Get(), inputs) && !bot->GetCharmGUID())
     {
         if (bot->GetPet())
             bot->PetSpellInitialize();
@@ -221,7 +257,7 @@ bool ApplyPetAutocast(PlayerbotAI* botAI)
             bot->CharmSpellInitialize();
     }
 
-    botAI->GetAiObjectContext()->GetValue<uint8>("pet autocast inputs")->Set(PetRules::Inputs(ableTank, held));
+    applied->Set(inputs);
     return toggled;
 }
 
@@ -319,7 +355,7 @@ bool PetsAction::Execute(Event event)
             }
             std::string text = PlayerbotTextMgr::instance().GetBotTextOrDefault(
                 "pet_stance_report", "Current stance of %type \"%name\": %stance.",
-                {{"type", type}, {"name", name}, {"stance", stance}});
+                {{"%type", type}, {"%name", name}, {"%stance", stance}});
             botAI->TellMaster(text);
         }
         return true;
@@ -488,7 +524,7 @@ bool PetsAction::Execute(Event event)
             "pet_unknown_command_error",
             "Unknown pet command: %param. "
             "Use: pet <aggressive|defensive|passive|stance|attack|follow|stay>",
-            {{"param", param}});
+            {{"%param", param}});
         botAI->TellError(text);
         return false;
     }
@@ -507,7 +543,7 @@ bool PetsAction::Execute(Event event)
     {
         std::string text = PlayerbotTextMgr::instance().GetBotTextOrDefault(
             "pet_stance_set_success", "Pet stance set to %stance.",
-            {{"stance", stanceText}});
+            {{"%stance", stanceText}});
         botAI->TellMaster(text);
     }
 
@@ -551,7 +587,7 @@ void NoteBotPet(Player* bot, ObjectGuid& petSeen)
     if (!pet || pet->GetReactState() != REACT_PASSIVE)
         return;
     ReactStates const react = DefaultPetReact();
-    if (react == REACT_PASSIVE)
+    if (react == REACT_PASSIVE || WorldPvp::PetStaysBack(GET_PLAYERBOT_AI(bot), react))
         return;
     pet->SetReactState(react);
     if (CharmInfo* charmInfo = pet->GetCharmInfo())
@@ -572,11 +608,7 @@ bool TogglePetSpellAutoCastAction::Execute(Event /*event*/)
 bool PetAttackAction::Execute(Event /*event*/)
 {
     Guardian* pet = bot->GetGuardianPet();
-    if (!pet || !pet->IsAlive() || !pet->GetCharmInfo())
-        return false;
-
-    // Do not attack if the pet's stance is set to "passive".
-    if (pet->GetReactState() == REACT_PASSIVE)
+    if (!pet)
         return false;
 
     Unit* target = AI_VALUE(Unit*, "current target");
@@ -591,9 +623,26 @@ bool PetAttackAction::Execute(Event /*event*/)
 
     // CF.306 (1): the pet bar's Attack, as a player's click (CF.90's path). The core checks pacify, a valid target and
     // CanCreatureAttack, sets the command attack and clears stay, follow and returning; a master's chat order is the
-    // same click
-    bot->GetSession()->HandlePetActionHelper(pet, pet->GetGUID(), COMMAND_ATTACK, ACT_COMMAND, target->GetGUID());
-    return pet->GetVictim() == target;
+    // same click. It reaches every unit of the pet's kind; one already on the target keeps its swing. Copied first: an
+    // attack may change the bot's controlled units
+    std::vector<Guardian*> ordered;
+    for (Unit* unit : bot->m_Controlled)
+        if (TakesPetOrders(pet, unit))
+            ordered.push_back(static_cast<Guardian*>(unit));
+
+    bool attacks = false;
+    for (Guardian* unit : ordered)
+    {
+        if (!unit->IsInWorld() || !unit->IsAlive() || !unit->GetCharmInfo() || unit->GetVictim() == target ||
+            unit->GetReactState() == REACT_PASSIVE)
+            continue;
+        bot->GetSession()->HandlePetActionHelper(unit, unit->GetGUID(), COMMAND_ATTACK, ACT_COMMAND, target->GetGUID());
+        attacks |= unit->GetVictim() == target;
+    }
+    if (attacks)
+        context->GetValue<PetRules::SentOrder>("pet attack order")
+            ->Set({target->GetGUID().GetRawValue(), pet->GetGUID().GetRawValue()});
+    return attacks;
 }
 
 bool SetPetStanceAction::Execute(Event /*event*/)
@@ -626,7 +675,13 @@ bool SetPetStanceAction::Execute(Event /*event*/)
 
     // The default pet stance from the configuration
     std::string stanceText;
-    ReactStates const react = DefaultPetReact(&stanceText);
+    ReactStates react = DefaultPetReact(&stanceText);
+    // A bot that left its fight in the open world keeps its pet passive until the fight is over
+    if (WorldPvp::PetStaysBack(botAI, react))
+    {
+        react = REACT_PASSIVE;
+        stanceText = "passive (the bot left its fight)";
+    }
 
     // Apply the stance to all target creatures (pets/guardians)
     for (Creature* target : targets)

@@ -110,8 +110,7 @@ bool PartyMemberValue::Check(Unit* player)
     // sPlayerbotAIConfig.SightDistance, false);
     bool isGM = player->ToPlayer() && player->ToPlayer()->IsGameMaster();
     return player && player->GetMapId() == bot->GetMapId() && !isGM &&
-           bot->GetDistance(player) < sPlayerbotAIConfig.SpellDistance * 2 &&
-           bot->IsWithinLOS(player->GetPositionX(), player->GetPositionY(), player->GetPositionZ());
+           bot->GetDistance(player) < sPlayerbotAIConfig.SpellDistance * 2 && CastSees(bot, player);
 }
 
 bool PartyMemberValue::IsTargetOfSpellCast(Player* target, SpellEntryPredicate& predicate)

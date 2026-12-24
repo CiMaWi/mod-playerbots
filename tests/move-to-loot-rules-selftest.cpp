@@ -147,6 +147,31 @@ int main()
         Check(givenAt == 5000, "chest: calls 1 s apart without a gain: given up at 5 s");
     }
 
+    // A walk the steering leads round a creature (PX.14): the clock stands still while it does and runs on after it
+    {
+        Watch watch;
+        GiveUp(watch, CORPSE, 20.0f, 0, CONTACT);
+        Check(!GiveUp(watch, CORPSE, 20.0f, 3000, CONTACT), "steered: 3 s without a gain before it");
+        bool given = false;
+        for (std::uint32_t t = 4000; t <= 34000; t += 1000)
+            given = given || GiveUp(watch, CORPSE, 24.0f, t, CONTACT, false, true);
+        Check(!given, "steered: 31 s round a creature do not give the target up");
+        Check(!GiveUp(watch, CORPSE, 24.0f, 35999, CONTACT), "steered: the time before it still counts, 4.999 s");
+        Check(GiveUp(watch, CORPSE, 24.0f, 36000, CONTACT), "steered: 5 s without a gain beside it: given up");
+    }
+
+    // The bot's own kill (PX.14): its clock restarts after a pause and stands still while the steering walks the bot
+    {
+        Check(OwnKill(true, KillReach(true, false)), "the bot's own kill");
+        Check(!OwnKill(true, 0.0f), "a corpse that is no kill of its own life");
+        Check(!OwnKill(false, KILL_REACH_YARDS), "a node or a chest with a reach");
+        Check(Sooner(true, 35.0f, false, 10.0f), "the own kill is fetched before a nearer chest");
+        Check(!Sooner(false, 10.0f, true, 35.0f), "a nearer chest does not take the kill's place");
+        Check(Sooner(true, 10.0f, true, 35.0f) && !Sooner(true, 35.0f, true, 10.0f), "of two kills the nearer one");
+        Check(Sooner(false, 10.0f, false, 35.0f) && !Sooner(false, 35.0f, false, 35.0f),
+              "of two others the nearer one, the first at a tie");
+    }
+
     // The bound (PN41): beyond max(loot distance, reach) a target is dropped before any path search
     {
         constexpr float LOOT = 15.0f;    // Playerbots.LootDistance's default
@@ -160,8 +185,19 @@ int main()
               "a reach below the loot distance changes nothing");
     }
 
-    // No way within the bound (PC5): dropped at once; a held order (a wait, a repeated order, a passenger, no point in
-    // sight) keeps the target
+    // planner-5 PY15b (PY.11): the reach of the bot's own kill
+    {
+        constexpr float LOOT = 15.0f;
+        Check(KillReach(true, false) == 40.0f, "a bot that runs its own life reaches its kill at 40 yd");
+        Check(KillReach(false, false) == 0.0f, "a bot that serves a master keeps the loot distance");
+        Check(KillReach(true, true) == 0.0f, "in an instance the loot distance holds");
+        Check(!Beyond(25.0f, LOOT, KillReach(true, false)), "a kill 25 yd off is in reach");
+        Check(Beyond(45.0f, LOOT, KillReach(true, false)), "a kill 45 yd off is beyond");
+        Check(!Beyond(45.0f, LOOT, KillReach(true, false), true), "steered to its kill: 45 yd off does not drop it");
+    }
+
+    // No way within the bound (PC5): dropped at once; a held order (the steering, a passenger, no point in sight) keeps
+    // the target; a walk that still runs keeps the turn too (PX4), so that no fight is chosen before the corpse
     {
         constexpr float SIGHT = 100.0f;
         Check(AfterNear(Order::NoWay, 0.0f) == Next::Drop, "no way to a target without a reach: dropped");
@@ -173,6 +209,12 @@ int main()
         Check(AfterTarget(Order::NoWay) == Next::Drop, "no way to the passed target itself: dropped");
         Check(AfterTarget(Order::Held) == Next::Keep, "a held order to the target itself keeps it");
         Check(AfterTarget(Order::Moved) == Next::Walk, "a move made to the target itself is walked");
+        Check(AfterNear(Order::Walking, 0.0f) == Next::Walk, "a walk that still runs keeps the turn");
+        Check(AfterNear(Order::Walking, SIGHT) == Next::Walk, "a running walk to a target with a reach asks no more");
+        Check(AfterTarget(Order::Walking) == Next::Walk, "a running walk to the target itself keeps the turn");
+        Check(AfterNear(Refused(true), 0.0f) == Next::Walk, "refused while the steering walks the bot: keeps the turn");
+        Check(AfterTarget(Refused(true)) == Next::Walk, "the same to the target itself");
+        Check(AfterTarget(Refused(false)) == Next::Keep, "refused by another hold of the steering: held");
     }
 
     // The millisecond clock wraps (getMSTime): the difference is unsigned

@@ -19,7 +19,6 @@
 #include "DungeonCatalog.h"
 #include "DungeonCatalogRules.h"
 #include "DungeonWishRules.h"
-#include "GroupPurposeMgr.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -31,9 +30,10 @@
 
 namespace
 {
-// The bot's order for the dungeon: the party in its band around the bot's own role, the meeting place for its faction,
-// the family's deadline (seconds 0). Empty on success, else why not
-std::string OrderOf(Player* bot, uint32 dungeon, AssemblyRules::WantOrder& order)
+// The bot's order for the dungeon: the party in its band around the bot's own role, the given steps, the meeting place
+// for its faction, the family's deadline (seconds 0). Empty on success, else why not
+std::string OrderOf(Player* bot, uint32 dungeon, AssemblyRules::WantOrder& order,
+                    uint8 steps = AssemblyRules::STEP_MASK)
 {
     std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
     DungeonCatalog::Entry const* const entry = catalogue ? catalogue->Find(dungeon) : nullptr;
@@ -46,7 +46,9 @@ std::string OrderOf(Player* bot, uint32 dungeon, AssemblyRules::WantOrder& order
     // The needs read the band only; the tier and the walk do not change them
     DungeonWish::Dungeon const wish = DungeonCatalog::ToWish(*entry, team, true, 0.0f);
     order.kind = AssemblyRules::Kind::Dungeon;
-    order.needs = DungeonWish::Needs(DungeonAsk::SpecRoles(bot), wish);
+    AssemblyRules::Request needs = DungeonWish::RequestOf(DungeonAsk::SpecRoles(bot), wish);
+    needs.steps = steps;
+    order.needs = AssemblyRules::FormatNeeds(needs);
     order.map = meeting.mapId;
     order.x = meeting.x;
     order.y = meeting.y;
@@ -94,17 +96,8 @@ DungeonCatalog::Meeting MeetingFor(Player* bot, DungeonCatalog::Entry const& ent
                                      {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()});
 }
 
-bool AtCap()
-{
-    GroupPurposeMgr const& purposes = GroupPurposeMgr::Instance();
-    return DungeonWish::AtLimit(purposes.CurrentView()->dungeons, purposes.DungeonPartyLimit());
-}
-
 std::string Request(Player* bot, uint32 dungeon, std::string const& reason, Figures const& figures)
 {
-    if (AtCap())
-        return "the running dungeon parties are at the cap";
-
     AssemblyMgr::QueuedWant want;
     want.asker = bot->GetGUID().GetCounter();
     std::string const wrong = OrderOf(bot, dungeon, want.order);
@@ -117,6 +110,21 @@ std::string Request(Player* bot, uint32 dungeon, std::string const& reason, Figu
     want.minutes = figures.minutes;
     AssemblyMgr::Instance().PushWant(std::move(want));
     return "";
+}
+
+std::string AskFor(Player* asker, uint32 dungeon, std::vector<uint32> only)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("DungeonAsk::AskFor");
+    AssemblyMgr::QueuedWant want;
+    want.asker = asker->GetGUID().GetCounter();
+    want.reason = REASON_MEETING;
+    // The guild step alone: it reads the whole who snapshot by the asker's guild, so it reaches every listed member
+    std::string const wrong = OrderOf(asker, dungeon, want.order, AssemblyRules::StepBit(AssemblyRules::Step::Guild));
+    if (!wrong.empty())
+        return wrong;
+
+    want.order.only = std::move(only);
+    return AssemblyMgr::Instance().Ask(asker, want);
 }
 
 bool HandleWantCommand(ChatHandler* handler, char const* args)

@@ -80,50 +80,15 @@ constexpr std::uint32_t BUYER_RESALE = 4;
 constexpr std::array<std::pair<std::string_view, std::uint32_t>, 3> BUYER_BITS = {
     {{"sponsor", BUYER_SPONSOR}, {"bought-profession", BUYER_PROFESSION}, {"resale", BUYER_RESALE}}};
 
-constexpr std::uint32_t PROPOSAL_DRAW = 10;  // [E] the proposal's belief draw, percent; its size is asked at the gate
-
-// The queue rule's alternatives a market runs under (AH10), set in the market's AuctionConfig fields the simulation
-// alone sets (no server option); the defaults are the proposal's
+// The terms a market runs under besides the rules, which are the server's
 struct Arm
 {
-    bool bidByWorth{true};
-    std::uint32_t drawPercent{PROPOSAL_DRAW};
     std::array<std::uint32_t, 3> runningSeconds{};  // 0: nominal x the clock rate
-    AuctionImperfection imperfect{};                // the imperfect actors' switches (AH26 to AH30)
-    double demandAnchor{1.0};   // the reference value demand reads, a share of the goods' (AH29b's arms: 0.8, 1, 1.2)
-    double depositRate{1.0};    // Rate.Auction.Deposit (AH30's arms: 1, 1/2, 1/6)
-    bool nominalChance{false};  // the starting sale chance in nominal hours: its even odds scaled by the clock rate
+    double demandAnchor{1.0};  // the reference value demand reads, a share of the goods' (AH29b's arms: 0.8, 1, 1.2)
+    double depositRate{1.0};   // Rate.Auction.Deposit (AH30's arms: 1, 1/2, 1/6)
     // The material's reference value its sellers read, a share of the goods' (AH14b's cold starts: 4, 1/4)
     double sellerReference{1.0};
 };
-
-// The imperfect actors' switches by their command-line names (--estimate); each step adds the rows of its own
-constexpr std::array<std::pair<std::string_view, bool AuctionImperfection::*>, 16> IMPERFECTIONS{{
-    {"estimate", &AuctionImperfection::Estimate},
-    {"memories", &AuctionImperfection::Memories},
-    {"undercut", &AuctionImperfection::Undercut},
-    {"habits", &AuctionImperfection::Habits},
-    {"non-readers", &AuctionImperfection::NonReaders},
-    {"speculation", &AuctionImperfection::Speculation},
-    {"reserve", &AuctionImperfection::Reserve},
-    {"margin", &AuctionImperfection::Margin},
-    {"length", &AuctionImperfection::Length},
-    {"way-back", &AuctionImperfection::WayBack},
-    {"unsold", &AuctionImperfection::Unsold},
-    {"holders", &AuctionImperfection::Holders},
-    {"lot-sizes", &AuctionImperfection::LotSizes},
-    {"mark-up", &AuctionImperfection::MarkUp},
-    {"demand", &AuctionImperfection::Demand},
-    {"bidders", &AuctionImperfection::Bidders},
-}};
-
-inline bool AnyOn(AuctionImperfection const& imperfect)
-{
-    return std::any_of(IMPERFECTIONS.begin(), IMPERFECTIONS.end(),
-                       [&imperfect](auto const& row) { return imperfect.*row.second; });
-}
-
-constexpr Arm PROPOSAL{};
 
 struct Params
 {
@@ -145,20 +110,16 @@ struct Overrides
     std::optional<double> clockRate;
     std::optional<double> visitsPerHour;
     std::optional<std::uint32_t> buyers;
-    std::optional<bool> bidByWorth;
-    std::optional<std::uint32_t> drawPercent;
     std::optional<std::array<std::uint32_t, 3>> runningSeconds;
     std::optional<std::uint32_t> flippers;  // resale buyers in every market; 0 none
-    AuctionImperfection imperfect{};        // the switches turned on
     std::optional<double> demandAnchor;     // demand's anchor, a share of the reference value
     std::optional<double> depositRate;
-    bool nominalChance{false};
     std::optional<double> sellerReference;  // the material's sellers' reference value, a share of the goods'
 
     bool Any() const
     {
-        return clockRate || visitsPerHour || buyers || bidByWorth || drawPercent || runningSeconds || flippers ||
-               demandAnchor || depositRate || nominalChance || sellerReference || AnyOn(imperfect);
+        return clockRate || visitsPerHour || buyers || runningSeconds || flippers || demandAnchor || depositRate ||
+               sellerReference;
     }
 };
 
@@ -273,16 +234,10 @@ inline Params Applied(Params params, Overrides const& overrides)
     params.clockRate = overrides.clockRate.value_or(params.clockRate);
     params.visitsPerHour = overrides.visitsPerHour.value_or(params.visitsPerHour);
     params.buyers = overrides.buyers.value_or(params.buyers);
-    params.arm.bidByWorth = overrides.bidByWorth.value_or(params.arm.bidByWorth);
-    params.arm.drawPercent = overrides.drawPercent.value_or(params.arm.drawPercent);
     params.arm.runningSeconds = overrides.runningSeconds.value_or(params.arm.runningSeconds);
     params.arm.demandAnchor = overrides.demandAnchor.value_or(params.arm.demandAnchor);
     params.arm.depositRate = overrides.depositRate.value_or(params.arm.depositRate);
-    params.arm.nominalChance = params.arm.nominalChance || overrides.nominalChance;
     params.arm.sellerReference = overrides.sellerReference.value_or(params.arm.sellerReference);
-    for (auto const& [name, on] : IMPERFECTIONS)
-        if (overrides.imperfect.*on)
-            params.arm.imperfect.*on = true;
     if (overrides.flippers)
     {
         params.flippers = overrides.flippers;
@@ -291,13 +246,12 @@ inline Params Applied(Params params, Overrides const& overrides)
     return params;
 }
 
-// The arm's fee and chance terms at a clock rate: the deposit's rate and, with the starting sale chance in nominal
-// hours, its even odds at the hours a listing runs (StartRate reads running hours: 24 nominal hours run 4 at 1/6)
+// The arm's fee and chance terms at a clock rate: the deposit's rate, and the starting sale chance's even odds
+// at the hours a listing runs (StartRate reads running hours: 24 nominal hours run 4 at 1/6)
 inline void ApplyTerms(MarketSim::Market& market, Arm const& arm, double clockRate)
 {
     market.fees.rates.deposit = static_cast<float>(arm.depositRate);
-    if (arm.nominalChance)
-        market.config.ChanceEvenHours = AuctionRules::NominalEvenHours(AuctionConfig{}.ChanceEvenHours, clockRate);
+    market.config.ChanceEvenHours = AuctionRules::NominalEvenHours(AuctionConfig{}.ChanceEvenHours, clockRate);
 }
 
 inline MarketSim::Market StateMarket(Params const& params, std::uint32_t seed)
@@ -306,10 +260,7 @@ inline MarketSim::Market StateMarket(Params const& params, std::uint32_t seed)
     market.seed = seed;
     market.hours = params.hours;
     market.fees.rates.time = static_cast<float>(params.clockRate);
-    market.config.BidByWorth = params.arm.bidByWorth;
-    market.config.DrawPercent = params.arm.drawPercent;
     market.config.RunningSeconds = params.arm.runningSeconds;
-    market.config.Imperfect = params.arm.imperfect;
     market.demandAnchor = params.arm.demandAnchor;
     market.sellerReference[MATERIAL] = params.arm.sellerReference;
     ApplyTerms(market, params.arm, params.clockRate);
@@ -454,33 +405,21 @@ inline MarketSim::Market StateMarket(Params const& params, std::uint32_t seed)
 }
 
 // The arm in words, for the prints
-inline std::string ImperfectWords(Arm const& arm)
+inline std::string ArmWords(Arm const& arm)
 {
-    std::string words;
-    for (auto const& [name, on] : IMPERFECTIONS)
-        if (arm.imperfect.*on)
-            words += (words.empty() ? ", imperfect: " : " ") + std::string(name);
-    if (arm.imperfect.Demand && arm.demandAnchor != 1.0)
-        words += " at " + std::to_string(std::lround(arm.demandAnchor * 100.0)) + " % of the reference value";
-    if (arm.nominalChance)
-        words += ", the starting sale chance in nominal hours";
+    std::string words = "the server's";
+    if (arm.runningSeconds != std::array<std::uint32_t, 3>{})
+        words += ", a 12/24/48 h listing runs " + std::to_string(arm.runningSeconds[0]) + "/" +
+                 std::to_string(arm.runningSeconds[1]) + "/" + std::to_string(arm.runningSeconds[2]) + " s";
+    if (arm.demandAnchor != 1.0)
+        words +=
+            ", demand reads " + std::to_string(std::lround(arm.demandAnchor * 100.0)) + " % of the reference value";
     if (arm.depositRate != 1.0)
         words += ", deposit rate " + std::to_string(arm.depositRate).substr(0, 6);
     if (arm.sellerReference != 1.0)
         words += ", the material's sellers read " + std::to_string(std::lround(arm.sellerReference * 100.0)) +
                  " % of its reference value";
     return words;
-}
-
-inline std::string ArmWords(Arm const& arm)
-{
-    std::string words = std::string("the queue rule, state by the queue, bids ") +
-                        (arm.bidByWorth ? "by worth" : "today's least raise") + ", belief draw " +
-                        std::to_string(arm.drawPercent) + " %";
-    if (arm.runningSeconds != std::array<std::uint32_t, 3>{})
-        words += ", a 12/24/48 h listing runs " + std::to_string(arm.runningSeconds[0]) + "/" +
-                 std::to_string(arm.runningSeconds[1]) + "/" + std::to_string(arm.runningSeconds[2]) + " s";
-    return words + ImperfectWords(arm);
 }
 
 // The preset's inputs and assumptions, and each buyer type's purchases
@@ -962,18 +901,14 @@ class SaleCrafter : public MarketSim::CraftSource
 public:
     SaleCrafter(std::shared_ptr<Recipes::RecipeIndex const> index, SkillPath::PathBot bot,
                 std::unordered_map<std::uint32_t, std::uint32_t> sell, AuctionRules::Fees fees, AuctionConfig config,
-                SkillPath::Fault fault = SkillPath::Fault::None,
-                std::unordered_map<std::uint32_t, std::uint32_t> stacks = {}, bool buysInputs = false,
-                SaleInputs::Fault inputFault = SaleInputs::Fault::None)
+                std::unordered_map<std::uint32_t, std::uint32_t> stacks = {}, bool buysInputs = false)
         : _index(std::move(index)),
           _bot(std::move(bot)),
           _sell(std::move(sell)),
           _fees(fees),
           _config(config),
-          _fault(fault),
           _stacks(std::move(stacks)),
-          _buysInputs(buysInputs),
-          _inputFault(inputFault)
+          _buysInputs(buysInputs)
     {
         if (_buysInputs)
             for (Recipes::Recipe const& recipe : _index->Recipes())
@@ -983,12 +918,14 @@ public:
                     _made.push_back(&recipe);
     }
 
+    void SeeAsks() { _seesAsks = true; }  // economy EC53: its market view follows the open asks (sellersSeeAsks)
+
     std::vector<MarketSim::Made> Casts(AuctionIndex::Snapshot const& snapshot,
                                        std::map<std::uint32_t, std::uint32_t>& spare) const override
     {
         ::Market::View const view = ViewOf(snapshot);
-        SkillPath::PathWorld const world{
-            *_index, {}, [this](std::uint32_t item) { return SellOf(item); }, {}, {}, _fault, {}, view, {}};
+        SkillPath::PathWorld const world{*_index, {}, [this](std::uint32_t item) { return SellOf(item); }, {}, {}, {},
+                                         view,    {}};
         std::vector<MarketSim::Made> made;
         for (SkillPath::Craft const& craft : SkillPath::Weigher(_bot, world).SaleCrafts(SkillPath::Path{}, spare))
             for (Recipes::Recipe const& recipe : _index->Recipes())
@@ -1009,8 +946,8 @@ public:
         if (!_buysInputs)
             return plan;
         ::Market::View const view = ViewOf(snapshot);
-        SkillPath::PathWorld const world{
-            *_index, {}, [this](std::uint32_t item) { return SellOf(item); }, {}, {}, _fault, {}, view, {}};
+        SkillPath::PathWorld const world{*_index, {}, [this](std::uint32_t item) { return SellOf(item); }, {}, {}, {},
+                                         view,    {}};
         SkillPath::Weigher const weigher(_bot, world);
         auto const unitsOf = [](std::map<std::uint32_t, std::uint32_t> const* units, std::uint32_t item)
         {
@@ -1028,47 +965,36 @@ public:
         for (Recipes::Recipe const* recipe : _made)
         {
             std::uint32_t const each = std::max<std::uint32_t>(recipe->productCount, 1);
-            std::uint32_t heldCasts = std::numeric_limits<std::uint32_t>::max();
-            double inputs = 0.0;
-            bool offered = true;
+            std::vector<SaleInputs::Reagent> reagents;
             for (Recipes::ItemCount const& reagent : recipe->reagents)
                 if (reagent.count)
-                {
-                    heldCasts = std::min(heldCasts, unitsOf(own.reagents, reagent.item) / reagent.count);
-                    std::uint32_t const price = priceOf(reagent.item);
-                    offered = offered && price;
-                    inputs += static_cast<double>(price) * reagent.count;
-                }
-            if (heldCasts == std::numeric_limits<std::uint32_t>::max())
+                    reagents.push_back({reagent.item, reagent.count, unitsOf(own.reagents, reagent.item),
+                                        priceOf(reagent.item), static_cast<std::uint32_t>(SellOf(reagent.item))});
+            if (reagents.empty())
                 continue;
             AuctionIndex::ItemEntry const* entry = snapshot.Find(recipe->product);
             SaleInputs::Own const mine{unitsOf(&own.standing, recipe->product),
-                                       unitsOf(&own.stock, recipe->product) + heldCasts * each};
+                                       unitsOf(&own.stock, recipe->product) + SaleInputs::HeldCasts(reagents) * each};
             SaleInputs::Input in;
             in.askedUnits = entry ? entry->unmet.units : 0;
-            in.openUnits = entry ? SaleInputs::OpenUnits(*entry, mine, _inputFault) : 0;
+            in.openUnits = entry ? SaleInputs::OpenUnits(*entry, mine) : 0;
             in.productsPerCast = each;
-            in.proceedsPerCast = weigher.SaleProceeds(*recipe, inputs);
-            in.inputsPerCast = offered ? inputs : 0.0;
             in.spendable = spendable;
             in.committed = committed;
             in.lists = !own.stepsOf || own.stepsOf(recipe->product) <= _config.RelistLimit;
-            SaleInputs::Choice const choice = SaleInputs::Decide(in, _inputFault);
-            plan.decisions.emplace_back(recipe->product, choice.reason);
-            if (choice.reason == SaleInputs::Reason::NoOffer)
-                for (Recipes::ItemCount const& reagent : recipe->reagents)
-                    if (reagent.count && !priceOf(reagent.item))
+            SaleInputs::Plan const planned = SaleInputs::PlanOrder(
+                reagents, in, [&weigher, recipe](double inputs) { return weigher.SaleProceeds(*recipe, inputs); });
+            plan.decisions.emplace_back(recipe->product, planned.choice.reason);
+            if (planned.choice.reason == SaleInputs::Reason::NoOffer)
+                for (SaleInputs::Reagent const& reagent : reagents)
+                    if (!reagent.price)
                         plan.unoffered.push_back(reagent.item);
-            if (!choice.casts)
-                continue;
-            committed += choice.spendCap;
-            for (Recipes::ItemCount const& reagent : recipe->reagents)
-                if (reagent.count)
-                    plan.lines.push_back(
-                        {AuctionRules::LineOf(AuctionRules::LineOwner::Resale, reagent.item,
-                                              choice.casts * reagent.count,
-                                              SaleInputs::LimitEach(priceOf(reagent.item), choice), -1.0, 1.0f, 0),
-                         recipe->product});
+            committed += planned.choice.spendCap;
+            for (SaleInputs::OrderInput const& input : planned.order.inputs)
+                if (std::uint32_t const units = SaleInputs::UnitsLeft(input, planned.order.casts))
+                    plan.lines.push_back({AuctionRules::LineOf(AuctionRules::LineOwner::SaleInput, input.item, units,
+                                                               input.limitEach, -1.0, 1.0f, 0),
+                                          recipe->product});
         }
         return plan;
     }
@@ -1077,6 +1003,7 @@ private:
     ::Market::View ViewOf(AuctionIndex::Snapshot const& snapshot) const
     {
         ::Market::View view{std::make_shared<AuctionIndex::Snapshot const>(snapshot), _fees, _config, {}};
+        view.sellersSeeAsks = _seesAsks;
         if (!_stacks.empty())
             view.lotOf = [this](std::uint32_t item) { return StackOf(item); };
         return view;
@@ -1099,10 +1026,9 @@ private:
     std::unordered_map<std::uint32_t, std::uint32_t> _sell;
     AuctionRules::Fees _fees;
     AuctionConfig _config;
-    SkillPath::Fault _fault;
     std::unordered_map<std::uint32_t, std::uint32_t> _stacks;  // the stack of an item listed (EC19); none: the whole
     bool _buysInputs{false};                                   // economy EC40a: Inputs answers
-    SaleInputs::Fault _inputFault{SaleInputs::Fault::None};
+    bool _seesAsks{false};
     std::vector<Recipes::Recipe const*> _made;  // the known recipes that make a product from reagents
 };
 
@@ -1149,8 +1075,8 @@ inline MarketSim::Market CrafterMarket(std::shared_ptr<Recipes::RecipeIndex cons
 // Nobody lists Linen Bags; flush buyers each want one (a use line) and leave their asks unbought; a tailor holds
 // bolts and thread and knows the bag and Brown Linen Pants, which nobody asks for nor buys. The sale crafts read the
 // asks (EC39's record): bags are made in lots of the units asked, listed one a lot (a bag stacks one), and the asks
-// fall as they sell. Another seller's pants stand unbought at a price (w7's cooked food): under Fault::AsksBlind
-// (today's rule before EC19) their standing price makes the tailor craft pants too. Every number [E]
+// fall as they sell. Another seller's pants stand unbought at a price (w7's cooked food): nobody asks for them.
+// Every number [E]
 constexpr std::uint32_t THREAD = 2320;
 constexpr std::uint32_t LINEN_BAG = 4238;
 constexpr std::uint32_t BAG_SPELL = 3755;
@@ -1167,8 +1093,8 @@ constexpr std::uint32_t INPUT_BOLT = 120;
 constexpr std::uint32_t INPUT_THREAD = 10;
 constexpr double ASK_HOURS = 48.0;
 
-inline MarketSim::Market AskedBagMarket(std::shared_ptr<Recipes::RecipeIndex const> index, SkillPath::Fault fault,
-                                        std::uint32_t seed, std::optional<SaleInputs::Fault> inputs = std::nullopt)
+inline MarketSim::Market AskedBagMarket(std::shared_ptr<Recipes::RecipeIndex const> index, std::uint32_t seed,
+                                        bool inputs = false)
 {
     MarketSim::Market market;
     market.seed = seed;
@@ -1220,9 +1146,8 @@ inline MarketSim::Market AskedBagMarket(std::shared_ptr<Recipes::RecipeIndex con
     for (MarketSim::Goods const& goods : market.goods)
         sell[goods.item] = goods.sellPrice;
     market.crafts = std::make_shared<SaleCrafter>(
-        std::move(index), tailor, sell, market.fees, market.config, fault,
-        std::unordered_map<std::uint32_t, std::uint32_t>{{LINEN_BAG, 1}, {LINEN_PANTS, 1}}, inputs.has_value(),
-        inputs.value_or(SaleInputs::Fault::None));
+        std::move(index), tailor, sell, market.fees, market.config,
+        std::unordered_map<std::uint32_t, std::uint32_t>{{LINEN_BAG, 1}, {LINEN_PANTS, 1}}, inputs);
     return market;
 }
 
@@ -1270,9 +1195,7 @@ inline std::string ProductDump(std::string dump)
 // the product (EC47); the material stream is sized by the used-up product's demand for both kinds, so a state stays
 // the same market
 inline MarketSim::Market SaleInputMarket(Params const& params, std::shared_ptr<Recipes::RecipeIndex const> index,
-                                         std::uint32_t seed, bool buys,
-                                         SaleInputs::Fault fault = SaleInputs::Fault::None,
-                                         ProductKind kind = ProductKind::UsedUp)
+                                         std::uint32_t seed, bool buys, ProductKind kind = ProductKind::UsedUp)
 {
     MarketSim::Market market = StateMarket(params, seed);
     market.goods.push_back(SALE_GOOD.goods);
@@ -1309,19 +1232,18 @@ inline MarketSim::Market SaleInputMarket(Params const& params, std::shared_ptr<R
     std::unordered_map<std::uint32_t, std::uint32_t> sell;
     for (MarketSim::Goods const& goods : market.goods)
         sell[goods.item] = goods.sellPrice;
-    market.crafts = std::make_shared<SaleCrafter>(
-        std::move(index), tailor, sell, market.fees, market.config, SkillPath::Fault::None,
-        std::unordered_map<std::uint32_t, std::uint32_t>{
-            {SALE_PRODUCT, kind == ProductKind::UsedUp ? SALE_GOOD.lotUnits : 1}},
-        buys, fault);
+    market.crafts =
+        std::make_shared<SaleCrafter>(std::move(index), tailor, sell, market.fees, market.config,
+                                      std::unordered_map<std::uint32_t, std::uint32_t>{
+                                          {SALE_PRODUCT, kind == ProductKind::UsedUp ? SALE_GOOD.lotUnits : 1}},
+                                      buys);
     return market;
 }
 
 // ---- AH.17: a product nobody listed, its maker's first lots (PLAN 3.12) ----
 // A product with no reference value and no sale: a maker holds lots it made from materials of a known cost, buyers
-// want it (flush ones at a worth above that cost; `worth` sets it). Under the queue rule the first listing's belief is
-// that cost, with the mark-up (AH28b) the maker's marked-up cost; under today's rule the evidence has no price. With
-// `cheapUnit` another seller's lots of it stand at that unit buyout (every number [E])
+// want it (flush ones at a worth above that cost; `worth` sets it). The first listing's belief is the maker's
+// marked-up cost (AH28b). With `cheapUnit` another seller's lots of it stand at that unit buyout (every number [E])
 constexpr std::uint32_t PRODUCT = 3004;
 // [E] per unit: its materials at their prices, no cast term (AH.32; at 120 a lot is held: a 48 h deposit of 100 at even
 // odds asks a buyout of 137 or more)
@@ -1340,10 +1262,7 @@ inline MarketSim::Market FirstProductMarket(Arm const& arm, std::uint32_t seed, 
     market.seed = seed;
     market.hours = PRODUCT_HOURS;
     market.fees.rates.time = 0.5f;
-    market.config.BidByWorth = arm.bidByWorth;
-    market.config.DrawPercent = arm.drawPercent;
     market.config.RunningSeconds = arm.runningSeconds;
-    market.config.Imperfect = arm.imperfect;
     market.demandAnchor = arm.demandAnchor;
     ApplyTerms(market, arm, market.fees.rates.time);
     market.goods = {{PRODUCT, 7, 1, 30, 0, 0, 15}};

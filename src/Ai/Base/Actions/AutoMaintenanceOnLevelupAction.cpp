@@ -6,11 +6,13 @@
 
 #include "AutoMaintenanceOnLevelupAction.h"
 
+#include "AiFactory.h"
 #include "BankRulesInput.h"
 #include "BotKind.h"
 #include "BroadcastHelper.h"
 #include "ClassQuestCompletion.h"
 #include "EventLog.h"
+#include "GlyphReader.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotFactory.h"
 #include "RandomPlayerbotMgr.h"
@@ -84,6 +86,8 @@ void AutoMaintenanceOnLevelupAction::AutoPickTalents()
     // The core adds the level's point to the active group only: the free points are the active group's, and the
     // second group of a random bot learns its link on all the same (loadouts WLO1b; InitTalentsTree does it below).
     // While a random bot's group 2 is active (a battleground, WLO3) both passes learn nothing
+    // a level may open a glyph slot or make a listed glyph usable (economy EC62b); read after the talents
+    GlyphReader::RefreshSoon(bot);
     if (bot->GetFreeTalentPoints() <= 0)
     {
         factory.InitSecondTalentGroup(false);
@@ -91,8 +95,12 @@ void AutoMaintenanceOnLevelupAction::AutoPickTalents()
     }
 
     // The free points are spent as a player does: the talents the bot has stay
+    uint8 const tab = AiFactory::GetPlayerSpecTab(bot);
     factory.InitTalentsTree(true, true, false);
     factory.InitPetTalents();
+    // The engines are built for the tree: the first point can move the bot off its class's default one
+    if (AiFactory::GetPlayerSpecTab(bot) != tab)
+        botAI->ResetStrategies();
 }
 
 // The level-up's announcement and class quests; the bot learns no spell here (planner PW25)

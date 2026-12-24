@@ -5,12 +5,31 @@
  */
 
 #include "Event.h"
+#include "ObjectAccessor.h"
+#include "Player.h"
 #include "Playerbots.h"
 
-Event::Event(std::string const source, ObjectGuid object, Player* owner) : source(source), owner(owner)
+namespace
+{
+ObjectGuid GuidOf(Player* owner) { return owner ? owner->GetGUID() : ObjectGuid::Empty; }
+}  // namespace
+
+Event::Event(std::string const source, std::string const param, Player* owner)
+    : source(source), param(param), ownerGuid(GuidOf(owner))
+{
+}
+
+Event::Event(std::string const source, WorldPacket& packet, Player* owner)
+    : source(source), packet(packet), ownerGuid(GuidOf(owner))
+{
+}
+
+Event::Event(std::string const source, ObjectGuid object, Player* owner) : source(source), ownerGuid(GuidOf(owner))
 {
     packet << object;
 }
+
+Player* Event::getOwner() const { return ownerGuid ? ObjectAccessor::FindConnectedPlayer(ownerGuid) : nullptr; }
 
 ObjectGuid Event::getObject()
 {

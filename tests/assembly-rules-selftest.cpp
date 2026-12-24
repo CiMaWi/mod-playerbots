@@ -264,6 +264,68 @@ void Cities()
     Check(NearestCity({50.0f, 50.0f}) == 0u, "city: a tie takes the first");
 }
 
+// Planner PX2d: which capitals are worth the city step's walk. Spot 0 is the nearer one and empty, spot 1 has the
+// company, so the filtered ways decide where the asker goes
+void WorthCities()
+{
+    std::vector<CitySpot> const spots = {{0, 1519, -8800.0f, 600.0f, 95.0f}, {0, 1537, -4900.0f, -950.0f, 500.0f}};
+    std::vector<float> const seconds = {30.0f, 90.0f};
+    Tuning const tuning;
+    WhoEntry const asker = Who(1, WARRIOR, 20);
+    WhoEntry there = Who(2, PALADIN, 20);
+    there.mapId = 0;
+    there.zoneId = 1537;
+    there.x = -4900.0f;
+    there.y = -950.0f;
+    there.z = 500.0f;
+
+    Request request = MakeRequest({Role::Healer}, 15, 25, Steps({Step::City}), 10000);
+    StartStep(request, Step::City, 0, tuning);
+    auto const free = [](WhoEntry const&) { return false; };
+    auto const busy = [](WhoEntry const&) { return true; };
+    auto const nobody = [](uint32_t) { return uint32_t{0}; };
+    auto const worth = [&](WhoEntry const& entry, auto const& held)
+    {
+        WhoSnapshot who;
+        who.Add(entry);
+        return CitiesWorth(request, asker, who, spots, held, nobody, tuning);
+    };
+    auto const walk = [&](uint8_t mask)
+    {
+        std::vector<float> ways;
+        for (size_t index = 0; index < spots.size(); ++index)
+            ways.push_back(mask & (1u << index) ? seconds[index] : -1.0f);
+        return NearestCity(ways);
+    };
+
+    WhoSnapshot const none;
+    uint8_t const empty = CitiesWorth(request, asker, none, spots, free, nobody, tuning);
+    Check(!empty && !walk(empty), "city worth: empty capitals, no walk");
+    Check(worth(there, free) == 2u && walk(worth(there, free)) == 1u,
+          "city worth: a fitting bot, a walk there although an empty one is nearer");
+    Check(!worth(there, busy), "city worth: a held bot is none");
+    WhoEntry other = there;
+    other.classId = WARRIOR;
+    Check(!worth(other, free), "city worth: a wrong role is none");
+    other = there;
+    other.level = 40;
+    Check(!worth(other, free), "city worth: a wrong level is none");
+    other = there;
+    other.team = 1;
+    Check(!worth(other, free), "city worth: the other side is none");
+
+    WhoEntry person = there;
+    person.classId = WARRIOR;
+    person.person = true;
+    person.grouped = true;
+    Check(worth(person, free) == 2u, "city worth: a person, a walk");
+    person.team = 1;
+    Check(!worth(person, free), "city worth: the other side's person is none");
+
+    request.asked.insert(there.guid);
+    Check(!worth(there, free), "city worth: an asked bot is none");
+}
+
 void StepOrder()
 {
     uint8_t const all = Steps({Step::Friends, Step::Guild, Step::Earshot, Step::Zone, Step::City});
@@ -372,6 +434,18 @@ void CandidatesTable()
     request.step = Step::City;
     offers = Candidates(request, asker, who, friends, held, tuning);
     Check(offers.size() == 3 && Guids(offers) == std::set<uint32_t>{10, 14, 17}, "city: earshot and zone, each once");
+
+    // A list (Request::only): only listed guildmates; an empty one offers as before
+    request.step = Step::Guild;
+    request.only = {7, 8, 10};
+    Check(Guids(Candidates(request, asker, who, friends, held, tuning)) == std::set<uint32_t>{7},
+          "list: a listed guildmate, not a held one and not a listed stranger");
+    request.only = {8, 10};
+    Check(Candidates(request, asker, who, friends, held, tuning).empty(), "list: an unlisted guildmate is not offered");
+    Check(!RecordOffer(request, {7, 0}), "list: no offer to an unlisted bot is recorded");
+    request.only.clear();
+    Check(Guids(Candidates(request, asker, who, friends, held, tuning)) == std::set<uint32_t>{7},
+          "list: an empty one offers as without one");
 
     // Only a healer is open: a mage fits no open slot, the priest does
     request.slots[0].member = 30;
@@ -579,6 +653,28 @@ Change Close(Request& request, std::vector<Answer> const& answers, uint32_t now,
     }
     OffersMade(request);
     return Advance(request, now, tuning);
+}
+
+// Planner-7 PX2b: an answer is not a seat. Two takers of one slot are both counted; at the step's end only the nearer one
+// holds a slot of the gathering party and is told to join, the other stands in none, so nothing ends what it does
+void OneSeat()
+{
+    Tuning const tuning;
+    FailedMemory const memory;
+    uint32_t const now = 1000;
+    Request request = MakeRequest({Role::Damage}, 10, 30, Steps({Step::Zone}), now + 100);
+    Begin(request, memory, now, tuning);
+    RecordOffer(request, {20, 0});
+    RecordOffer(request, {21, 0});
+    OffersMade(request);
+    Heard const far = Receive(request, {20, request.serial, true, MAGE, 20, 400.0f, ClassRoles(MAGE)}, now);
+    bool const unseated = request.state == State::Assembling && request.slots.front().member == 0;
+    Heard const near = Receive(request, {21, request.serial, true, MAGE, 20, 40.0f, ClassRoles(MAGE)}, now);
+    Change const change = Advance(request, now, tuning);
+    Check(far == Heard::Counted && near == Heard::Counted && unseated, "PX2b: a take alone seats nobody");
+    Check(request.state == State::Gathering && change.taken == std::vector<uint32_t>{21} &&
+              request.slots.front().member == 21,
+          "PX2b: of two takers of one slot the nearer is seated, the other holds nothing");
 }
 
 void BestFits()
@@ -1571,9 +1667,10 @@ void AskedRows()
 bool TruthPersonOffered(Request const& request, WhoEntry const& asker, WhoEntry const& person, uint32_t score,
                         Tuning const& tuning)
 {
-    if (request.kind != Kind::EliteQuest || request.state != State::Assembling || person.team != asker.team ||
-        person.grouped || (person.purpose && TruthHolds(person.purposeKind, person.purposeState)) ||
-        request.persons.count(person.guid) || person.guid == request.asker || HasMember(request, person.guid))
+    if ((request.kind != Kind::EliteQuest && request.kind != Kind::Dungeon) || request.state != State::Assembling ||
+        person.team != asker.team || person.grouped ||
+        (person.purpose && TruthHolds(person.purposeKind, person.purposeState)) || request.persons.count(person.guid) ||
+        person.guid == request.asker || HasMember(request, person.guid))
         return false;
     bool slot = false;
     for (Slot const& open : request.slots)
@@ -1723,6 +1820,14 @@ void PersonOffers()
                 Check(offer.friendship == (knows(offer.guid) >= tuning.friendScore ? knows(offer.guid) : 0),
                       "GR19a: a person's friendship is its acquaintance score at the friend score, else 0");
     }
+    elite.step = Step::Zone;
+    elite.only = {14, 54};
+    std::vector<Offer> const listed = Candidates(elite, asker, who, {}, whoHeld, knows, tuning);
+    Check(BotOffers(listed) == std::vector<std::pair<uint32_t, uint32_t>>{{14, 0}} &&
+              PersonGuids(listed) == std::set<uint32_t>{54},
+          "list: bots and persons alike are offered only when listed");
+    elite.only.clear();
+
     elite.step = Step::Friends;
     Check(PersonGuids(Candidates(elite, asker, who, {}, whoHeld, tuning)).empty(),
           "GR19a: without the acquaintance scores the friends step reaches no person");
@@ -1737,10 +1842,29 @@ void PersonOffers()
             other.step = step;
             none = none && PersonGuids(Candidates(other, asker, who, {}, whoHeld, knows, tuning)).empty();
         }
-        Check(none == (other.kind != Kind::EliteQuest) && OffersPersons(other.kind) == (other.kind == Kind::EliteQuest),
-              "GR19a: only an elite request offers a person; a dungeon, meet, questing or company request none (" +
+        bool const offers = other.kind == Kind::EliteQuest || other.kind == Kind::Dungeon;
+        Check(none == !offers && OffersPersons(other.kind) == offers,
+              "GR19a, GC11: only an elite and a dungeon request offer a person; a meet, questing or company request "
+              "none (" +
                   std::string(GroupPurposeRules::KindWord(other.kind)) + ")");
     }
+
+    Request dungeon = MakeRequest({Role::Any, Role::Tank, Role::Healer}, 15, 25, Steps({Step::Zone}), now + 600);
+    dungeon.kind = Kind::Dungeon;
+    Check(Begin(dungeon, memory, now, tuning) == Start::Ok, "GC11: a dungeon request begins");
+    Check(SeatFor(dungeon, RoleBit(Role::Tank), 20) == 1 && SeatFor(dungeon, RoleBit(Role::Healer), 20) == 2 &&
+              SeatFor(dungeon, RoleBit(Role::Damage), 20) == 0 &&
+              SeatFor(dungeon, RoleBit(Role::Tank), 40) == dungeon.slots.size(),
+          "GC11: a person is asked for the seat of its role, else the any seat; out of the band for none");
+    dungeon.slots[0].member = 90;
+    Check(SeatFor(dungeon, RoleBit(Role::Damage), 20) == dungeon.slots.size() &&
+              !PersonGuids(Candidates(dungeon, asker, who, {}, whoHeld, knows, tuning)).count(54),
+          "GC11: a person without a free role is never asked (54 is a mage, no open slot takes it)");
+    dungeon.slots[0].member = 0;
+    Check(PersonGuids(Candidates(dungeon, asker, who, {}, whoHeld, knows, tuning)).count(54) == 1 &&
+              RecordOffer(dungeon, {54, 0, true}) &&
+              !PersonGuids(Candidates(dungeon, asker, who, {}, whoHeld, knows, tuning)).count(54),
+          "GC11: a dungeon request asks a person once");
 
     // The record: once per request (a new round keeps it), never in offered or asked
     elite.step = Step::Zone;
@@ -2071,10 +2195,12 @@ int main()
     PurposeMoves();
     RolesOfClasses();
     Cities();
+    WorthCities();
     StepOrder();
     CandidatesTable();
     SpecOffers();
     Answers();
+    OneSeat();
     BestFits();
     SpecTakes();
     FitPicks();

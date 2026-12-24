@@ -5,6 +5,7 @@
  */
 
 #include "AiFactory.h"
+
 #include "ArenaOnlyConfig.h"
 #include "BattlegroundMgr.h"
 #include "DKAiObjectContext.h"
@@ -20,6 +21,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PriestAiObjectContext.h"
+#include "RandomPlayerbotMgr.h"
 #include "ReactionEngine.h"
 #include "RogueAiObjectContext.h"
 #include "ShamanAiObjectContext.h"
@@ -297,6 +299,14 @@ void AddTacticStrategies(Player* player, PlayerbotAI* const facade, Engine* engi
             engine->addStrategy(row.Strategy, false);
     }
 }
+
+// KC.57: a solo priest that is not Shadow plays "holy dps" (below) and takes no "save mana", which vetoes Flash Heal
+// below 60 % mana at any health: its damage rows hold the mana line instead (KC.56). A grouped heal spec keeps it
+bool PlaysSoloHolyDps(Player* player, uint8 tab)
+{
+    return player->getClass() == CLASS_PRIEST && tab != PRIEST_TAB_SHADOW && !player->GetGroup() &&
+           (IsSelfBot(player) || sRandomPlayerbotMgr.IsRandomBot(player));
+}
 }  // namespace
 
 void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const facade, Engine* engine)
@@ -310,7 +320,7 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
         AddBoost(facade, engine);
     }
 
-    engine->addStrategy("formation", false);
+    engine->addStrategiesNoInit("formation", "distance", nullptr);
 
     switch (player->getClass())
     {
@@ -354,7 +364,8 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
             else if (tab == SHAMAN_TAB_RESTORATION)
                 engine->addStrategiesNoInit("resto", "stoneskin", "flametongue", "mana spring", "wrath of air", nullptr);
             else // if (tab == SHAMAN_TAB_ENHANCEMENT)
-                engine->addStrategiesNoInit("enh", "strength of earth", "magma", "healing stream", "windfury", nullptr);
+                engine->addStrategiesNoInit("enh", "strength of earth", "searing", "healing stream", "windfury",
+                                            nullptr);
             engine->addStrategiesNoInit("dps assist", "cure", "aoe", nullptr);
             break;
 
@@ -396,18 +407,20 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
         case CLASS_ROGUE:
             if (tab == ROGUE_TAB_COMBAT)
                 engine->addStrategiesNoInit("combat", nullptr);
-            else // if (tab == ROGUE_TAB_ASSASSINATION || tab == ROGUE_TAB_SUBTLETY)
+            else if (tab == ROGUE_TAB_SUBTLETY)
+                engine->addStrategiesNoInit("subtlety", nullptr);
+            else // if (tab == ROGUE_TAB_ASSASSINATION)
                 engine->addStrategiesNoInit("assassin", nullptr);
             engine->addStrategiesNoInit("dps assist", "aoe", nullptr);
             break;
 
         case CLASS_WARLOCK:
             if (tab == WARLOCK_TAB_AFFLICTION)
-                engine->addStrategiesNoInit("affli", "curse of agony", nullptr);
+                engine->addStrategiesNoInit("affli", nullptr);
             else if (tab == WARLOCK_TAB_DEMONOLOGY)
-                engine->addStrategiesNoInit("demo", "curse of agony", nullptr);
+                engine->addStrategiesNoInit("demo", nullptr);
             else // if (tab == WARLOCK_TAB_DESTRUCTION)
-                engine->addStrategiesNoInit("destro", "curse of elements", nullptr);
+                engine->addStrategiesNoInit("destro", nullptr);
             engine->addStrategiesNoInit("dps assist", "aoe", nullptr);
             break;
 
@@ -429,7 +442,7 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
 
     if (PlayerbotAI::IsHeal(player, true))
     {
-        if (sPlayerbotAIConfig.AutoSaveMana)
+        if (sPlayerbotAIConfig.AutoSaveMana && !PlaysSoloHolyDps(player, tab))
             engine->addStrategy("save mana", false);
         if (!sPlayerbotAIConfig.IsRestrictedHealerDPSMap(player->GetMapId()))
             engine->addStrategy("healer dps", false);
@@ -501,6 +514,9 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
         if (bgType == BATTLEGROUND_IC)
             engine->addStrategy("isle", false);
 
+        if (bgType == BATTLEGROUND_SA)
+            engine->addStrategy("strand", false);
+
         if (player->InArena())
         {
             engine->addStrategy("arena", false);
@@ -529,7 +545,7 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
     if (sPlayerbotAIConfig.ArenaOnly.Enable && !RandomPlayerbotMgr::ArenaOnlyOnMatchMap(player) &&
         sRandomPlayerbotMgr.IsRandomBot(player))
     {
-        engine->removeAllStrategies();
+        engine->removeAllStrategies(false);
         engine->addStrategiesNoInit("default", "chat", nullptr);
     }
 }
@@ -593,12 +609,13 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
                 nonCombatEngine->addStrategy("dps assist", false);
             break;
         case CLASS_WARLOCK:
+            // the pet by band, spec and group for every warlock (class combat KC.34)
             if (tab == WARLOCK_TAB_AFFLICTION)
-                nonCombatEngine->addStrategiesNoInit("felhunter", "spellstone", nullptr);
+                nonCombatEngine->addStrategiesNoInit("pet choice", "spellstone", nullptr);
             else if (tab == WARLOCK_TAB_DEMONOLOGY)
-                nonCombatEngine->addStrategiesNoInit("felguard", "spellstone", nullptr);
+                nonCombatEngine->addStrategiesNoInit("pet choice", "spellstone", nullptr);
             else if (tab == WARLOCK_TAB_DESTRUCTION)
-                nonCombatEngine->addStrategiesNoInit("imp", "firestone", nullptr);
+                nonCombatEngine->addStrategiesNoInit("pet choice", "firestone", nullptr);
 
             nonCombatEngine->addStrategiesNoInit("dps assist", "ss self", nullptr);
             break;
@@ -613,6 +630,9 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
             break;
     }
 
+    // As in the combat engine: a healer beside its friends' fight, or a bot in combat with no target, runs this one
+    nonCombatEngine->addStrategiesNoInit("skill", "distance", nullptr);
+
     if (!player->InBattleground())
     {
         // item use WI16: "item fight" here too: a bot in combat with no target runs this engine ("drop target"), as a
@@ -622,7 +642,7 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
                                              "world pvp", "retreat", "item fight", nullptr);
     }
 
-    if (sPlayerbotAIConfig.AutoSaveMana && PlayerbotAI::IsHeal(player, true))
+    if (sPlayerbotAIConfig.AutoSaveMana && PlayerbotAI::IsHeal(player, true) && !PlaysSoloHolyDps(player, tab))
         nonCombatEngine->addStrategy("save mana", false);
 
     if ((sRandomPlayerbotMgr.IsRandomBot(player)) && !player->InBattleground())
@@ -658,7 +678,6 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
                 nonCombatEngine->addStrategy("new rpg", false);
             else if (sPlayerbotAIConfig.AutoDoQuests)
             {
-                // nonCombatEngine->addStrategy("travel");
                 nonCombatEngine->addStrategy("rpg", false);
             }
             else
@@ -685,7 +704,6 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
 
                         // if (sPlayerbotAIConfig.AutoDoQuests)
                         // {
-                        //     // nonCombatEngine->addStrategy("travel");
                         //     nonCombatEngine->addStrategy("rpg");
                         // }
                         // else
@@ -707,18 +725,16 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
     else
         nonCombatEngine->ChangeStrategy(sPlayerbotAIConfig.NonCombatStrategies);
 
+    AddTacticStrategies(player, facade, nonCombatEngine, TacticEngine::NonCombat);
+
     // Battleground switch
     if (player->InBattleground() && player->GetBattleground())
     {
         nonCombatEngine->addStrategiesNoInit("nc", "chat", "default", "force rebuff", "buff", "food", "use buffs",
                                              "mount", "pvp", "dps assist", "attack tagged", "emote", nullptr);
         nonCombatEngine->removeStrategy("custom::say", false);
-        nonCombatEngine->removeStrategy("travel", false);
         nonCombatEngine->removeStrategy("rpg", false);
         nonCombatEngine->removeStrategy("grind", false);
-
-        // G3b: the prep drink by the bot's mask (CF.335)
-        AddTacticStrategies(player, facade, nonCombatEngine, TacticEngine::BattlegroundNonCombat);
 
         BattlegroundTypeId bgType = player->GetBattlegroundTypeId();
         if (bgType == BATTLEGROUND_RB)
@@ -743,6 +759,9 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
         if (bgType == BATTLEGROUND_IC)
             nonCombatEngine->addStrategy("isle", false);
 
+        if (bgType == BATTLEGROUND_SA)
+            nonCombatEngine->addStrategy("strand", false);
+
         if (player->InArena())
         {
             nonCombatEngine->addStrategy("arena", false);
@@ -760,7 +779,7 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
             RandomPlayerbotMgr::ArenaOnlyOnMatchMap(player) ? ArenaOnlyState::InBattleground : ArenaOnlyState::Waiting;
         if (arenaOnly == ArenaOnlyState::Waiting)
         {
-            nonCombatEngine->removeAllStrategies();
+            nonCombatEngine->removeAllStrategies(false);
             nonCombatEngine->addStrategiesNoInit("default", "chat", "bg", nullptr);
         }
     }
@@ -791,7 +810,7 @@ void AiFactory::AddDefaultDeadStrategies(Player* player, PlayerbotAI* const faca
     if (sPlayerbotAIConfig.ArenaOnly.Enable && !RandomPlayerbotMgr::ArenaOnlyOnMatchMap(player) &&
         sRandomPlayerbotMgr.IsRandomBot(player))
     {
-        deadEngine->removeAllStrategies();
+        deadEngine->removeAllStrategies(false);
         deadEngine->addStrategiesNoInit("default", "chat", nullptr);
     }
 }

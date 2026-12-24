@@ -47,12 +47,14 @@
 #include <utility>
 #include <vector>
 
+#include "GoalInterface.h"
 #include "GoalRoute.h"
 #include "GroupRoute.h"
 #include "NodeTargets.h"
 #include "NodeZones.h"
 #include "PlannerIndexes.h"
 #include "PlannerRouteCost.h"
+#include "PortableRandom.h"
 #include "QuestFields.h"
 #include "QuestGroupRules.h"
 #include "QuestRoute.h"
@@ -675,6 +677,47 @@ void HelpOrder()
           "help order: a member held from quests lists none and helps");
 }
 
+// Planner-5 PY18a: a sick member's share is safe only by its own visits (mutants: any sick member marks every share,
+// the help test dropped). The sick member's hand-in is at node 3, the mate's wolves are at node 2
+void SickShare()
+{
+    World world;
+    for (std::uint32_t id = 1; id <= 3; ++id)
+    {
+        world.Node(id, 300.0f * static_cast<float>(id - 1));
+        if (id > 1)
+            world.Link(id - 1, id);
+    }
+    world.Spawn(2, FIRST_CREATURE, 8);
+    world.Npc(3, FIRST_NPC);
+    world.Quest(FIRST_QUEST, 2, {{FIRST_CREATURE, 6}}, FIRST_NPC, FIRST_NPC);
+    world.Quest(FIRST_QUEST + 1, 2, {{FIRST_CREATURE, 6}}, FIRST_NPC, FIRST_NPC);
+    Check(world.Plant(), "sick share: the graph plants");
+    QuestSlot done = Slot(FIRST_QUEST + 1, 6);
+    done.state = QuestPlan::SLOT_COMPLETE;
+    auto const plan = [&world, &done](std::vector<QuestSlot> mate)
+    {
+        std::vector<Bot> bots = {MakeBot(world, 11, 14, 1, {done}), MakeBot(world, 12, 14, 1, std::move(mate))};
+        for (Bot& bot : bots)
+            bot.snapshot.takeable.clear();
+        bots[0].situation.sickSafePlace = [](std::uint32_t, float, float, std::uint32_t, std::uint32_t)
+        { return true; };
+        std::vector<GroupRoute::Member> const members = MembersOf(world, bots);
+        return GroupRoute::Build(world.graph, *world.targets, members);
+    };
+    GroupRoute::Plan const beside = plan({Slot(FIRST_QUEST)});
+    Check(beside.members.size() == 2 && !beside.members[0].safeVisits && !beside.members[1].safeVisits &&
+              !beside.route.safeVisits &&
+              std::find(beside.members[0].route.help.begin(), beside.members[0].route.help.end(), true) !=
+                  beside.members[0].route.help.end(),
+          "sick share (PY18a): a sick member beside a mate's field helps there, so its share is unsafe: " +
+              OrdersText(beside.route));
+    GroupRoute::Plan const alone = plan({});
+    Check(alone.members.size() == 2 && !alone.members[0].route.orders.empty() && alone.members[0].safeVisits &&
+              !alone.members[1].safeVisits,
+          "sick share (PY18a): only its own safe hand-in is a safe share: " + OrdersText(alone.route));
+}
+
 // Groups and guilds WS20f3 (WS.84): a help order at a stop with no kill for the helper seeks nothing. A share that
 // seeks nothing at any stop is no order (the member answers no option, which asks the plan anew) and the group goes on
 // with the member that has work; a share with one stop to help keeps every stop. The holder's complete quest is handed
@@ -924,6 +967,31 @@ void ServiceStops()
     std::vector<Bot> const oneBare = {bots[0]};
     Check(SameRoute(build(one).route, build(oneBare).route),
           "service stop: a group of one is the bot's own route, its errands its own planner's");
+    // Planner-7 PX1: the waiting member's way is refused: the vendor is reported, and the next plan leaves it out
+    using GoalApply::FailOfEnd;
+    using GoalApply::FailOfOutcome;
+    using GoalApply::WaitingShareFailed;
+    bool reports = listed;
+    if (listed)
+    {
+        QuestOrder const& waiting = plan.members[2].route.orders.front();
+        reports = WaitingShareFailed(waiting, FailOfOutcome(StatusEnd::Outcome::Danger)) == VENDOR &&
+                  WaitingShareFailed(waiting, FailOfEnd(QuestOrderEnd::Time, false)) == VENDOR &&
+                  !WaitingShareFailed(waiting, FailOfOutcome(StatusEnd::Outcome::Interrupted)) &&
+                  !WaitingShareFailed(waiting, FailOfEnd(QuestOrderEnd::Time, true)) &&
+                  !WaitingShareFailed(plan.members[0].route.orders.front(), FailOfOutcome(StatusEnd::Outcome::Danger));
+    }
+    Check(reports,
+          "service stop (PX1): a waiting share that fails reports its vendor, a take-over, a stay that passed and a "
+          "member with errands none (mutants: the node reported, a take-over counted)");
+    std::vector<Bot> without = placed;
+    for (Bot& bot : without)
+        std::erase_if(bot.situation.servicePlaces,
+                      [](WorldTravel::WantedService const& place) { return place.Entry == VENDOR; });
+    GroupRoute::Plan const next = build(without);
+    Check(std::none_of(next.route.orders.begin(), next.route.orders.end(),
+                       [](QuestOrder const& order) { return order.serviceEntry == VENDOR; }),
+          "service stop (PX1): the next plan has no stop at the place reported: " + OrdersText(next.route));
 }
 
 // The far stop: the members at node 1 hold a quest whose wolves are far east (node 2, beyond each step's bound), its
@@ -1661,6 +1729,57 @@ void ShareGreen()
     }
 }
 
+// Profession coverage WPC45a: the quest the skill path chose (Snapshot::craftQuest) counts as yellow in the whole plan:
+// the route takes it grey or green beside three yellow ones, and another member's share of it is taken. The control is
+// the same bot without the choice
+void CraftQuestTaken()
+{
+    for (std::int32_t const level : {10, 15})  // grey and green for a bot of level 20
+        for (bool const crafts : {false, true})
+        {
+            World world;
+            for (std::uint32_t id = 1; id <= 4; ++id)
+            {
+                world.Node(id, 300.0f * static_cast<float>(id - 1));
+                if (id > 1)
+                    world.Link(id - 1, id);
+            }
+            world.Spawn(2, FIRST_CREATURE, 8);
+            world.Npc(4, FIRST_NPC);
+            world.Quest(FIRST_QUEST, 2, {{FIRST_CREATURE, 4}}, FIRST_NPC, FIRST_NPC, QuestFlag::SHAREABLE);
+            for (std::uint32_t extra = 1; extra <= QuestLog::YELLOW_TAKES_IN_REACH; ++extra)
+                world.Quest(FIRST_QUEST + extra, 2, {{FIRST_CREATURE, 4}}, FIRST_NPC, FIRST_NPC);
+            Check(world.Plant(), "craft quest: the graph plants");
+            for (QuestRecord& record : world.index.quests)
+                record.level = record.id == FIRST_QUEST ? level : 20;
+            std::string const what =
+                std::string(level == 10 ? "grey" : "green") + (crafts ? ", chosen" : ", not chosen");
+            Bot bot = MakeBot(world, 12, 20, 1, {});
+            bot.snapshot.craftQuest = crafts ? FIRST_QUEST : 0;
+            TakeFixture::Answer(bot.snapshot, world.index);
+
+            std::vector<Bot> const alone = {bot};
+            GroupRoute::Plan const own = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, alone));
+            GoalRoute::Listing listing = GoalRoute::ListingOf(bot.snapshot, bot.context, bot.situation, {});
+            NodeRoute::Meter meter;
+            GoalRoute::ListNeeds(listing, world.index, bot.snapshot, bot.situation, 1, bot.snapshot.position.map, 0.0f,
+                                 0.0f, 0, meter);
+            bool const listed = std::any_of(listing.needs.begin(), listing.needs.end(),
+                                            [](QuestFields::Need const& need) { return need.quest == FIRST_QUEST; });
+            std::uint32_t const yellow = QuestLog::YELLOW_TAKES_IN_REACH + (crafts ? 1 : 0);
+            Check(listed == crafts && listing.yellowTakes == yellow && own.members[0].yellowTakes == yellow,
+                  "craft quest (" + what + "): the route's take, and one of its yellow ones");
+            Check(listing.pricing.craftQuest == bot.snapshot.craftQuest &&
+                      NodeRoute::Yellow(FIRST_QUEST, world.index, 20, listing.pricing.craftQuest) == crafts,
+                  "craft quest (" + what + "): its hand-in counts as yellow in a tie");
+
+            std::vector<Bot> const both = {MakeBot(world, 11, 20, 1, {Slot(FIRST_QUEST)}), bot};
+            GroupRoute::Plan const plan = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, both));
+            Check(plan.members[1].shares.size() == (crafts ? 1u : 0u),
+                  "craft quest (" + what + "): the holder's share is taken by the one that chose it");
+        }
+}
+
 // --- Generated worlds
 
 struct Gen
@@ -1689,8 +1808,13 @@ void Generate(Gen& gen, World& world)
     std::uint32_t const nodes = static_cast<std::uint32_t>(side * side);
     for (std::uint32_t c = 0; c < CREATURES; ++c)
         for (int n = gen.Int(1, 2); n > 0; --n)
-            world.Spawn(static_cast<std::uint32_t>(gen.Int(1, static_cast<int>(nodes))), FIRST_CREATURE + c,
-                        gen.Int(3, 8));
+        {
+            // where a call takes several draws they are made last argument first, as MSVC evaluates them: the worlds,
+            // and UNCHANGED_HASH below, are then the same with every compiler
+            int const level = gen.Int(3, 8);
+            std::uint32_t const node = static_cast<std::uint32_t>(gen.Int(1, static_cast<int>(nodes)));
+            world.Spawn(node, FIRST_CREATURE + c, level);
+        }
     for (std::uint32_t n = 0; n < NPCS; ++n)
         world.Npc(static_cast<std::uint32_t>(gen.Int(1, static_cast<int>(nodes))), FIRST_NPC + n);
     int const quests = gen.Int(2, 7);
@@ -1704,10 +1828,11 @@ void Generate(Gen& gen, World& world)
                              [creature](auto const& kill) { return kill.first == creature; }))
                 kills.emplace_back(creature, static_cast<std::uint32_t>(gen.Int(2, 8)));
         }
-        world.Quest(FIRST_QUEST + static_cast<std::uint32_t>(q), static_cast<std::uint32_t>(gen.Int(1, 4)), kills,
-                    FIRST_NPC + static_cast<std::uint32_t>(gen.Int(0, NPCS - 1)),
-                    FIRST_NPC + static_cast<std::uint32_t>(gen.Int(0, NPCS - 1)),
-                    gen.Chance(0.5f) ? QuestFlag::SHAREABLE : 0);
+        auto const flags = gen.Chance(0.5f) ? QuestFlag::SHAREABLE : 0;
+        std::uint32_t const ender = FIRST_NPC + static_cast<std::uint32_t>(gen.Int(0, NPCS - 1));
+        std::uint32_t const giver = FIRST_NPC + static_cast<std::uint32_t>(gen.Int(0, NPCS - 1));
+        std::uint32_t const level = static_cast<std::uint32_t>(gen.Int(1, 4));
+        world.Quest(FIRST_QUEST + static_cast<std::uint32_t>(q), level, kills, giver, ender, flags);
     }
 }
 
@@ -1725,8 +1850,9 @@ Bot GenerateBot(Gen& gen, World const& world, std::uint64_t guid, std::uint32_t 
                 slot.state = QuestPlan::SLOT_COMPLETE;
             log.push_back(slot);
         }
-    Bot bot = MakeBot(world, guid, static_cast<std::uint8_t>(gen.Int(8, 12)), node, std::move(log),
-                      gen.Chance(0.3f) ? RUN_SPEED * 2.0f : RUN_SPEED);
+    float const speed = gen.Chance(0.3f) ? RUN_SPEED * 2.0f : RUN_SPEED;
+    std::uint8_t const level = static_cast<std::uint8_t>(gen.Int(8, 12));
+    Bot bot = MakeBot(world, guid, level, node, std::move(log), speed);
     return bot;
 }
 
@@ -1884,7 +2010,7 @@ void AwayAcross(World const& world, std::vector<Bot> bots, Gen& gen, std::size_t
     std::vector<std::size_t> order(bots.size());
     for (std::size_t i = 0; i < order.size(); ++i)
         order[i] = i;
-    std::shuffle(order.begin(), order.end(), gen.random);
+    PortableRandom::Shuffle(order.begin(), order.end(), gen.random);
     std::vector<EliteQuest::Fighter> present;
     for (std::size_t i = 0; i < bots.size(); ++i)
     {
@@ -2132,7 +2258,8 @@ void MapsAcross(Gen& gen, std::size_t w, MapCounts& counts)
             world.Node(next, SPACING * static_cast<float>(k), 0.0f, static_cast<std::uint32_t>(m));
             if (k)
                 world.Link(next - 1, next);
-            world.Spawn(next, FIRST_CREATURE + static_cast<std::uint32_t>(gen.Int(0, CREATURES - 1)), gen.Int(3, 8));
+            int const level = gen.Int(3, 8);
+            world.Spawn(next, FIRST_CREATURE + static_cast<std::uint32_t>(gen.Int(0, CREATURES - 1)), level);
             mapNodes[m].push_back(next);
         }
     if (!world.Plant())
@@ -2523,8 +2650,9 @@ void GeneratedWorlds(std::uint32_t seed)
 constexpr std::uint32_t UNCHANGED_SEED = 20261221;
 constexpr std::size_t UNCHANGED_WORLDS = 80;
 // The hash of UnchangedPlans' builds at a9c5c356f (groups-2 U1 fix 1), before the person: the lone and bot groups'
-// plans after it hash the same
-constexpr std::uint64_t UNCHANGED_HASH = 0x6f11286f90711a12ull;
+// plans after it hash the same. Planner-5 PY18a added MemberShare::safeVisits to the digest (the value without that
+// byte was unchanged)
+constexpr std::uint64_t UNCHANGED_HASH = 0x77d7acbc2ad67448ull;
 constexpr std::uint32_t PERSON_SEED = 20261222;
 constexpr std::size_t PERSON_WORLDS = 80;
 constexpr float PERSON_REACH = 200.0f;  // yards: the planted pin's reach, the neighbour node within it
@@ -2623,6 +2751,7 @@ struct Digest
             Word(share.yellowTakes);
             Byte(share.offMap);
             Byte(share.person);
+            Byte(share.safeVisits);
         }
         Word(plan.level);
         Real(plan.runSpeed);
@@ -3174,13 +3303,13 @@ void EliteQuests()
     GroupRoute::Plan const heldTwo = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, holders));
     Check(Listed(heldTwo, ELITE_UP) && !OfferedSlots(heldTwo, ELITE_UP),
           "elite: a pair one of whom holds the elite quest lists it (" + EliteText(heldTwo) + ")");
-    // A hurt lone bot does not hold even the normal target: the quest is offered, not listed
+    // PX13: a lone bot is read unhurt, as its executor reads its log: its health changes neither list nor offer
     std::vector<Bot> hurt = {MakeBot(world, 47, LEVEL, 1, {})};
     hurt.front().snapshot.healthPct = 30;
     GroupRoute::Plan const weak = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, hurt));
-    Check(!Listed(weak, NORMAL) && OfferedSlots(weak, NORMAL) > 0,
-          "elite: a lone bot at 30 % health lists none of the normal target's quest and gets the offer (" +
-              EliteText(weak) + ")");
+    Check(
+        Listed(weak, NORMAL) && !OfferedSlots(weak, NORMAL),
+        "elite (PX13): a lone bot at 30 % health lists the normal target's quest, as unhurt (" + EliteText(weak) + ")");
 }
 
 // Groups and guilds WS20b (WS.80) invariants 1 and 5: an elite offer only for a quest whose target a node of the bot's
@@ -3427,12 +3556,12 @@ void EliteReach()
               " | whole:" + text(wholeBoth.route.eliteOffers) + ")");
 }
 
-// Groups-2 GR24e: the constraint nodraw holds the zone balance's draws too: a far taste under it reads none (every
+// Groups-2 GR24e: the constraint nozonedraw holds the zone balance's draws too: a far taste under it reads none (every
 // zone draws 1), one without it the crowding pass's, and no crowding pass reads none
 void ZoneDrawsHeld()
 {
     std::vector<Planner::FarTaste::ZoneDraw> const crowding{{12, 0.5f, 0.4f}, {40, 2.0f, 3.0f}};
-    Check(Planner::GoalRoute::DrawsFor(true, &crowding).empty(), "nodraw: the far taste reads no zone draws");
+    Check(Planner::GoalRoute::DrawsFor(true, &crowding).empty(), "nozonedraw: the far taste reads no zone draws");
     std::vector<Planner::FarTaste::ZoneDraw> const free = Planner::GoalRoute::DrawsFor(false, &crowding);
     Check(
         free.size() == 2 && Planner::FarTaste::DrawOf(free, 12) == 0.5f && Planner::FarTaste::DrawOf(free, 40) == 2.0f,
@@ -3449,6 +3578,7 @@ int main(int argc, char** argv)
     SharedKill();
     SpawnsForAll();
     HelpOrder();
+    SickShare();
     HelpNothing();
     HeldStops();
     ServiceStops();
@@ -3458,6 +3588,7 @@ int main(int argc, char** argv)
     SlowestWalk();
     ShareTakes();
     ShareGreen();
+    CraftQuestTaken();
     EliteQuests();
     EliteReach();
     DangerMemory();

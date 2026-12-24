@@ -10,6 +10,7 @@
 #include "GenericSpellActions.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "Ward.h"
 
 class PlayerbotAI;
 
@@ -30,6 +31,13 @@ public:
 BUFF_ACTION(CastPowerWordShieldAction, "power word: shield");
 
 BUFF_ACTION(CastInnerFireAction, "inner fire");
+// On the group's healer in reach without one, else on the bot itself (class matchups VM6)
+class CastFearWardAction : public CastBuffSpellAction
+{
+public:
+    CastFearWardAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "fear ward") {}
+    Unit* GetTarget() override;
+};
 CURE_ACTION(CastDispelMagicAction, "dispel magic");
 CURE_PARTY_ACTION(CastDispelMagicOnPartyAction, "dispel magic", DISPEL_MAGIC);
 SPELL_ACTION(CastDispelMagicOnTargetAction, "dispel magic");
@@ -77,7 +85,18 @@ HEAL_ACTION(CastRenewAction, "renew");
 HEAL_PARTY_ACTION(CastLesserHealOnPartyAction, "lesser heal", 50.0f, HealingManaEfficiency::MEDIUM);
 HEAL_PARTY_ACTION(CastHealOnPartyAction, "heal", 50.0f, HealingManaEfficiency::MEDIUM);
 HEAL_PARTY_ACTION(CastGreaterHealOnPartyAction, "greater heal", 50.0f, HealingManaEfficiency::MEDIUM);
-HEAL_PARTY_ACTION(CastPowerWordShieldOnPartyAction, "power word: shield", 15.0f, HealingManaEfficiency::VERY_HIGH);
+// KC.58 (upstream #3106's check): no shield for a member with Weakened Soul, which the core refuses; the next row
+// heals that member
+class CastPowerWordShieldOnPartyAction : public HealPartyMemberAction
+{
+public:
+    CastPowerWordShieldOnPartyAction(PlayerbotAI* botAI)
+        : HealPartyMemberAction(botAI, "power word: shield", 15.0f, HealingManaEfficiency::VERY_HIGH)
+    {
+    }
+
+    bool isUseful() override;
+};
 HEAL_PARTY_ACTION(CastFlashHealOnPartyAction, "flash heal", 15.0f, HealingManaEfficiency::LOW);
 HEAL_PARTY_ACTION(CastRenewOnPartyAction, "renew", 15.0f, HealingManaEfficiency::VERY_HIGH);
 // HEAL_PARTY_ACTION(CastPrayerOfMendingAction, "prayer of mending", 10.0f, HealingManaEfficiency::HIGH);
@@ -90,7 +109,18 @@ public:
     }
 };
 
-HEAL_PARTY_ACTION(CastBindingHealAction, "binding heal", 15.0f, HealingManaEfficiency::MEDIUM);
+// KC13e-1: Binding Heal heals the bot and the pick, and the core refuses it on the caster (spell 32546 cannot target
+// its caster); the next row heals the bot
+class CastBindingHealAction : public HealPartyMemberAction
+{
+public:
+    CastBindingHealAction(PlayerbotAI* botAI)
+        : HealPartyMemberAction(botAI, "binding heal", 15.0f, HealingManaEfficiency::MEDIUM)
+    {
+    }
+
+    bool isUseful() override;
+};
 HEAL_PARTY_ACTION(CastPrayerOfHealingAction, "prayer of healing", 15.0f, HealingManaEfficiency::MEDIUM);
 // AOE_HEAL_ACTION(CastCircleOfHealingAction, "circle of healing", 15.0f, HealingManaEfficiency::HIGH);
 class CastCircleOfHealingAction : public HealPartyMemberAction
@@ -128,7 +158,13 @@ SPELL_ACTION(CastShadowWordDeathAction, "shadow word: death");
 DEBUFF_CHECKISOWNER_ACTION(CastShadowWordPainAction, "shadow word: pain");
 DEBUFF_ENEMY_ACTION(CastShadowWordPainOnAttackerAction, "shadow word: pain");
 SPELL_ACTION(CastMindBlastAction, "mind blast");
-SPELL_ACTION(CastPsychicScreamAction, "psychic scream");
+class CastPsychicScreamAction : public CastSpellAction
+{
+public:
+    CastPsychicScreamAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "psychic scream") {}
+    bool isUseful() override;
+};
+
 DEBUFF_ACTION(CastMindSootheAction, "mind soothe");
 class CastFadeAction : public CastBuffSpellAction
 {
@@ -163,7 +199,13 @@ DEBUFF_ENEMY_ACTION(CastVampiricTouchOnAttackerAction, "vampiric touch");
 DEBUFF_CHECKISOWNER_ACTION(CastDevouringPlagueAction, "devouring plague");
 DEBUFF_ACTION(CastHexOfWeaknessAction, "hex of weakness");
 BUFF_ACTION(CastShadowguardAction, "shadowguard");
-HEAL_ACTION(CastDesperatePrayerAction, "desperate prayer");
+// Against players a priest in Shadowform, which refuses the prayer, leaves the form for it (PvP survival VR18)
+class CastDesperatePrayerAction : public CastHealingSpellAction
+{
+public:
+    CastDesperatePrayerAction(PlayerbotAI* botAI) : CastHealingSpellAction(botAI, "desperate prayer") {}
+    bool Execute(Event event) override;
+};
 SPELL_ACTION_U(CastStarshardsAction, "starshards",
                (AI_VALUE2(uint8, "mana", "self target") > 50 && AI_VALUE(Unit*, "current target") &&
                 AI_VALUE2(float, "distance", "current target") > 15.0f));
@@ -194,6 +236,18 @@ public:
         : HealPartyMemberAction(botAI, "penance", 25.0f, HealingManaEfficiency::HIGH)
     {
     }
+};
+
+// KC13e-1: the channel at a hostile target (the heal on a friend stays CastPenanceOnPartyAction)
+SPELL_ACTION(CastPenanceAction, "penance");
+
+// KC13e-1: the shield on the main tank, against players on the ward (VR15); Weakened Soul stops it, the core refuses it
+class CastPowerWordShieldOnMainTankAction : public BuffOnWardAction
+{
+public:
+    CastPowerWordShieldOnMainTankAction(PlayerbotAI* botAI) : BuffOnWardAction(botAI, "power word: shield", false) {}
+
+    bool isUseful() override;
 };
 
 class CastHymnOfHopeAction : public CastSpellAction
@@ -253,6 +307,10 @@ public:
         : HealPartyMemberAction(botAI, "guardian spirit", 40.0f, HealingManaEfficiency::MEDIUM)
     {
     }
+
+    // VR6: in fights with players one bot answers a mate's danger
+    bool isUseful() override;
+    bool Execute(Event event) override;
 };
 
 #endif

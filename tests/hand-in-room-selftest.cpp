@@ -104,6 +104,53 @@ void CheckKeptStock()
           "kept stock: a stack the kept units reach into stays whole");
 }
 
+// What a hand-in may destroy, by what each stack is (ItemWorthRules.h, StaysInBags and StaysAtHandIn; the game side is
+// RoomCandidates.cpp): the reward takes the slot of junk, never of an upgrade, however little a vendor pays for it
+void CheckWhatStays()
+{
+    using WorldTravel::RoomFacts;
+    using WorldTravel::SpaceCandidate;
+    using WorldTravel::StaysAtHandIn;
+    using WorldTravel::StaysInBags;
+    RoomFacts sold;
+    sold.Usable = true;
+    sold.VendorPrice = true;
+    auto const with = [&sold](bool RoomFacts::*fact)
+    {
+        RoomFacts facts = sold;
+        facts.*fact = true;
+        return facts;
+    };
+    Check(!StaysInBags(sold), "a thing a vendor buys may go");
+    Check(StaysInBags(with(&RoomFacts::OwnedQuestItem)), "an owned quest item stays");
+    Check(!StaysInBags(with(&RoomFacts::QuestItem)), "a quest item the bot does not own may go");
+    Check(StaysInBags(with(&RoomFacts::Tool)), "a profession's tool stays");
+    Check(StaysInBags(with(&RoomFacts::Bag)), "a bag stays");
+    Check(StaysInBags(with(&RoomFacts::Key)), "a key stays");
+    Check(StaysInBags(with(&RoomFacts::Hearthstone)), "the hearthstone stays");
+    Check(StaysInBags(with(&RoomFacts::Charter)), "a guild charter stays");
+    Check(StaysInBags(with(&RoomFacts::Conjured)), "a conjured thing the bot uses stays");
+    RoomFacts priceless = sold;
+    priceless.VendorPrice = false;
+    Check(StaysInBags(priceless), "a thing no vendor buys stays");
+    priceless.QuestItem = true;
+    Check(!StaysInBags(priceless), "an unowned quest item without a price may go");
+    RoomFacts conjured;
+    conjured.Conjured = true;
+    Check(!StaysInBags(conjured), "a conjured thing the bot cannot use may go, though no vendor buys it");
+
+    // An upgrade a vendor pays 10 c for, gear for a later level worth 300, grey junk worth 500, in this order
+    SpaceCandidate const upgrade{WorldTravel::WORTH_PRICELESS, false, false};
+    SpaceCandidate const later{300, false, true};
+    SpaceCandidate const junk{500, false, false};
+    std::vector<Room::Stack> stacks;
+    for (SpaceCandidate const& candidate : {upgrade, later, junk})
+        stacks.push_back({candidate.Worth, StaysAtHandIn(candidate)});
+    Check(Room::Victims(stacks, 1) == std::vector<std::size_t>{2}, "the junk goes, not the upgrade or the later gear");
+    Check(Room::Victims(stacks, 2).empty(), "an upgrade and later gear alone make no room");
+    Check(StaysAtHandIn({0, true, false}), "a protected stack stays at a hand-in too");
+}
+
 // The invariant over generated bags
 void CheckGenerated()
 {
@@ -159,6 +206,7 @@ int main()
     CheckSlots();
     CheckExamples();
     CheckKeptStock();
+    CheckWhatStays();
     CheckGenerated();
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

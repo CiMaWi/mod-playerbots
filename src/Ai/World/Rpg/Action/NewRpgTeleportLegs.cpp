@@ -5,6 +5,7 @@
  */
 
 #include <algorithm>
+#include <list>
 #include <string_view>
 
 #include "CheckMountStateAction.h"
@@ -32,7 +33,47 @@
 namespace
 {
 constexpr uint32 HEARTHSTONE_SPELL = 8690;
+
+// The gate the bot's own class teleport opened, beside it (the core puts it within the spell's 3 yd); the core keeps no
+// list of it for its owner, and another death knight's may stand by
+GameObject* OwnGate(Player* bot, uint32 entry)
+{
+    constexpr float GATE_YARDS = 15.0f;
+    std::list<GameObject*> gates;
+    bot->GetGameObjectListWithEntryInGrid(gates, entry, GATE_YARDS);
+    for (GameObject* gate : gates)
+        if (gate->GetOwnerGUID() == bot->GetGUID() && gate->isSpawned())
+            return gate;
+    return nullptr;
+}
+
+// A rune still fills: a teleport paid in runes (Death Gate) waits for them, at most 10 s out of a fight
+bool RunesFill(Player const* bot, SpellInfo const* info)
+{
+    if (!info || info->PowerType != POWER_RUNE || bot->getClass() != CLASS_DEATH_KNIGHT)
+        return false;
+    for (uint8 rune = 0; rune < MAX_RUNES; ++rune)
+        if (bot->GetRuneCooldown(rune))
+            return true;
+    return false;
+}
 }  // namespace
+
+void NewRpgTravelAction::ClickObject(GameObject* object)
+{
+    bool const usableMounted = object->GetGOInfo()->IsUsableMounted();
+    LOG_DEBUG("playerbots", "[Route] {} clicks object {}: mounted {}, usable mounted {}", bot->GetName(),
+              object->GetEntry(), bot->IsMounted() ? 1 : 0, usableMounted ? 1 : 0);
+    if (bot->IsMounted() && !usableMounted)
+        CheckMountStateAction::Dismount(bot, MountRules::How::Portal);
+    if (bot->isMoving() && !Steering::Refuses(botAI))
+        bot->StopMoving();
+    if (!Steering::Refuses(botAI, Steering::Raw::Turn))
+        bot->SetFacingToObject(object);
+    WorldPacket use(CMSG_GAMEOBJ_USE, 8);
+    use << object->GetGUID();
+    bot->GetSession()->HandleGameObjectUseOpcode(use);
+}
 
 bool NewRpgTravelAction::UsePortal(HeldTrip& data)
 {
@@ -60,10 +101,19 @@ bool NewRpgTravelAction::UsePortal(HeldTrip& data)
 bool NewRpgTravelAction::UseStaticPortal(HeldTrip& data)
 {
     constexpr float PORTAL_OBJECT_YARDS = 20.0f;  // the object's spawn this far from its node at most
+    constexpr float PAD_YARDS = 1.5f;             // a pad carries within 3 yd of its middle
     uint32 const entry = data.trip.legs[data.trip.legIdx].object;
     GameObject* portal = bot->FindNearestGameObject(entry, PORTAL_OBJECT_YARDS);
     if (!portal || !portal->isSpawned())
     {
+        // A pad carried the bot between two ticks of its walk onto it
+        TravelRoute::Leg const& leg = data.trip.legs[data.trip.legIdx];
+        if (TravelLegs::AtPortalExit(leg,
+                                     {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}))
+        {
+            TravelLegs::UsePortalNote(data.trip, data.walkOrderAt);
+            return true;
+        }
         // Graph data, not leg code (WT.41): the node names an object the world has not spawned there
         LOG_INFO("playerbots",
                  "[Route] {} static portal: no object {} within {:.0f} yd at map {} ({:.0f}, {:.0f}, {:.0f})",
@@ -71,22 +121,16 @@ bool NewRpgTravelAction::UseStaticPortal(HeldTrip& data)
                  bot->GetPositionZ());
         return LegFailed(data, TravelLegs::FailReason::Portal);
     }
-    if (!portal->IsWithinDistInMap(bot, portal->GetInteractionDistance()))
+    // A pad (Ebon Hold's two, KD4a) casts nothing when clicked: it carries whoever stands on it, so the bot walks onto
+    // it
+    bool const pad = portal->GetGoType() == GAMEOBJECT_TYPE_BUTTON;
+    if (pad ? bot->GetExactDist2d(portal) > PAD_YARDS
+            : !portal->IsWithinDistInMap(bot, portal->GetInteractionDistance()))
         return MoveFarTo(
             WorldPosition(portal->GetMapId(), portal->GetPositionX(), portal->GetPositionY(), portal->GetPositionZ()));
 
-    bool const usableMounted = portal->GetGOInfo()->IsUsableMounted();
-    LOG_DEBUG("playerbots", "[Route] {} uses static portal {}: mounted {}, usable mounted {}", bot->GetName(), entry,
-              bot->IsMounted() ? 1 : 0, usableMounted ? 1 : 0);
-    if (bot->IsMounted() && !usableMounted)
-        CheckMountStateAction::Dismount(bot, MountRules::How::Portal);
-    if (bot->isMoving() && !Steering::Refuses(botAI))
-        bot->StopMoving();
-    if (!Steering::Refuses(botAI, Steering::Raw::Turn))
-        bot->SetFacingToObject(portal);
-    WorldPacket use(CMSG_GAMEOBJ_USE, 8);
-    use << portal->GetGUID();
-    bot->GetSession()->HandleGameObjectUseOpcode(use);
+    if (!pad)
+        ClickObject(portal);
     TravelLegs::UsePortalNote(data.trip, data.walkOrderAt);
     return true;
 }
@@ -114,15 +158,31 @@ bool NewRpgTravelAction::UseHearth(HeldTrip& data)
 bool NewRpgTravelAction::CastTeleport(HeldTrip& data)
 {
     // The class teleport leg (PA117g): the leg's object is the spell. Its cast and a cooldown left are in the route's
-    // seconds (the leg's timeout bounds them); the spell's own teleport carries the bot: no bot teleport, no sight
-    // check
+    // seconds (the leg's timeout bounds them); the spell's own teleport carries the bot, or the gate it opened (KD4a):
+    // no bot teleport, no sight check
     uint32 const spell = data.trip.legs[data.trip.legIdx].object;
     SpellInfo const* info = sSpellMgr->GetSpellInfo(spell);
-    // A cast under way, the spell's cooldown (the route priced it) and the global cooldown of a cast just before are
-    // waited for
-    if (bot->IsNonMeleeSpellCast(false) || bot->GetSpellHistory()->HasCooldown(spell) ||
-        (info && bot->GetSpellHistory()->HasGlobalCooldown(info)))
-        return true;
+    // A cast under way, the spell's cooldown (the route priced it), the global cooldown of a cast just before and runes
+    // still filling are waited for
+    bool const casting = bot->IsNonMeleeSpellCast(false);
+    uint32 const gateEntry = casting ? 0 : TravelRoute::TeleportGate(spell);
+    GameObject* gate = gateEntry ? OwnGate(bot, gateEntry) : nullptr;
+    bool const ready = !bot->GetSpellHistory()->HasCooldown(spell) &&
+                       !(info && bot->GetSpellHistory()->HasGlobalCooldown(info)) &&
+                       (bot->IsInCombat() || !RunesFill(bot, info));
+    switch (TravelLegs::NextTeleportStep(casting, gate != nullptr, ready))
+    {
+        case TravelLegs::TeleportStep::Wait:
+            return true;
+        case TravelLegs::TeleportStep::UseGate:
+            if (!gate->IsWithinDistInMap(bot, gate->GetInteractionDistance()))
+                return MoveFarTo(
+                    WorldPosition(gate->GetMapId(), gate->GetPositionX(), gate->GetPositionY(), gate->GetPositionZ()));
+            ClickObject(gate);
+            return true;
+        case TravelLegs::TeleportStep::Cast:
+            break;
+    }
     // On the ground and out of combat, as a player's client does before a cast: off the mount, out of any form
     // (bear, cat, travel, flight), standing still (a cast on the move is the core's refusal, cast_failed). In the air
     // nothing is left: a dismount there would be a fall

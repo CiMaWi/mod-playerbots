@@ -12,37 +12,17 @@
 
 #include "../Ai/World/Rpg/StartingHistoryRules.h"
 
-// Which timed events of the random bot manager a random bot gets (randomize, teleport, dead and revive), as pure
-// rules: the server (RandomPlayerbotMgr) and tests/lifecycle-selftest.cpp run the same code. A persistent bot is not
-// given upstream's lifecycle: it is randomized once, as its creation, and never refreshed (it pays its own way). The
-// arena kinds keep today's behaviour.
+// The lifecycle of a random bot as pure rules: the server (RandomPlayerbotMgr) and tests/lifecycle-selftest.cpp run the
+// same code. A persistent bot has none of upstream's timed events (update, randomize, teleport, dead, revive): it is
+// created once, by the step its marks and its played time name, and never refreshed (it pays its own way). The arena
+// kinds and upstream's bot keep upstream's events.
 namespace LifecycleRules
 {
 enum class Kind : uint8_t
 {
-    Persistent,   // a random bot of a living world (BotKind::IsPersistentBot)
-    ArenaServer,  // the ladder's arena server (LadderMgr::IsHostedOnly)
-    ArenaLab,     // Playerbots.ArenaOnly.Enable
-    Upstream      // a random bot no role of ours covers: upstream's lifecycle unchanged
-};
-
-enum class Event : uint8_t
-{
-    Randomize,
-    Teleport,  // upstream's refresh and teleport for the level
-    Death      // the bot is dead: upstream's "dead" and "revive" events
-};
-
-// What the manager does when an event comes due (or, for Death, when it finds the bot dead)
-enum class Outcome : uint8_t
-{
-    None,                // nothing: the event is never set for this kind, and an old row of it is ignored
-    Creation,            // the creation randomize, once; the event is set again for the randomize time as the guard
-    Randomize,           // upstream: Randomize, then reschedule for the randomize time
-    RefreshAndTeleport,  // upstream: Refresh, RandomTeleportForLevel, then reschedule for the teleport interval
-    ReviveByEvents,      // upstream: mark "dead", set "revive" for the revive time, then Revive
-    ReviveInPlace,       // resurrected where it stands
-    ReleaseAndRunBack    // the manager leaves the bot alone; its dead strategy releases and runs back
+    Persistent,  // a random bot of a living world (BotKind::IsPersistentBot)
+    ArenaOnly,   // Playerbots.ArenaOnly.Enable: the ladder's arena servers and the labs
+    Upstream     // a random bot no role of ours covers: upstream's lifecycle unchanged
 };
 
 // The events the login schedules
@@ -52,16 +32,14 @@ struct LoginSchedule
     bool teleport;
 };
 
-// The kinds do not overlap on our instances (a living world is neither arena role nor ArenaOnly); the order is the
+// The kinds do not overlap on our instances (a living world is not ArenaOnly); the order is the
 // one the manager tests them in
-constexpr Kind KindOf(bool persistentBot, bool arenaLab, bool arenaServer)
+constexpr Kind KindOf(bool persistentBot, bool arenaOnly)
 {
     if (persistentBot)
         return Kind::Persistent;
-    if (arenaLab)
-        return Kind::ArenaLab;
-    if (arenaServer)
-        return Kind::ArenaServer;
+    if (arenaOnly)
+        return Kind::ArenaOnly;
     return Kind::Upstream;
 }
 
@@ -123,13 +101,35 @@ inline bool CreationDue(bool created, bool madeAtLevel, uint32_t playedSeconds)
     return CreationStepOf(created, madeAtLevel, false, playedSeconds) == CreationStep::Create;
 }
 
-// Whether the step runs at the bot's first manager pass whatever the bot is doing (before WorldTravel::IsBusy and the
-// randomize event): a marked bot's step (as_player always: it gives nothing, and an unmarked new character would
-// meanwhile count as one the factory may randomize). A new character without a mark is created at an idle pass whose
-// randomize event has run out, so the held, unmarked bots of a test lab are left alone
-constexpr bool StepsAtOnce(CreationStep step, bool madeAtLevel)
+// Whether a bot that logs in goes on the manager's list of bots still to be created. held: the randomize event a test
+// lab gives its bots still runs; an unmarked new character of a lab is then left as it is
+constexpr bool CreationPending(CreationStep step, bool madeAtLevel, bool held)
 {
-    return step == CreationStep::AsPlayer || (madeAtLevel && step != CreationStep::None);
+    return step != CreationStep::None && (step != CreationStep::Create || madeAtLevel || !held);
+}
+
+enum class CreationLook : uint8_t
+{
+    Leave,  // nothing left to do: the bot leaves the list
+    Wait,
+    Run
+};
+
+// One look at a listed bot. The steps that only change marks run whatever the bot does. The factory waits while the bot
+// is away (a battleground or its queue, a flight, a teleport); for an unmarked new character also while it is busy
+constexpr CreationLook LookAt(CreationStep step, bool madeAtLevel, bool away, bool busy)
+{
+    if (step == CreationStep::None)
+        return CreationLook::Leave;
+    if (step != CreationStep::Create)
+        return CreationLook::Run;
+    return away || (busy && !madeAtLevel) ? CreationLook::Wait : CreationLook::Run;
+}
+
+// The reason of an as_player bot's created row: late when it has already played an hour (a catch-up)
+inline char const* AsPlayerReason(uint32_t playedSeconds)
+{
+    return StartingHistory::NewCharacter(playedSeconds) ? "as_player" : "as_player_late";
 }
 
 // Whether the factory may randomize the bot: one that keeps its possessions (a persistent bot nobody at a game client
@@ -139,42 +139,17 @@ inline bool RandomizeAllowed(bool fullInit, bool keepsPossessions, bool created,
     return fullInit || !keepsPossessions || CreationDue(created, false, playedSeconds);
 }
 
-constexpr LoginSchedule AtLogin(Kind kind, bool creationDue)
+constexpr LoginSchedule AtLogin(Kind kind)
 {
     switch (kind)
     {
         case Kind::Persistent:
-            return {creationDue, false};
-        case Kind::ArenaServer:
-            return {false, true};
-        case Kind::ArenaLab:
+            return {false, false};
+        case Kind::ArenaOnly:
         case Kind::Upstream:
             return {true, true};
     }
     return {false, false};
-}
-
-// belowMinLevel: the bot is below Playerbots.RandomBotMinLevel (only an arena lab reads it: such a new character
-// still gets upstream's first randomize)
-constexpr Outcome WhenDue(Kind kind, Event event, bool creationDue, bool belowMinLevel)
-{
-    if (kind == Kind::ArenaLab && belowMinLevel)
-        kind = Kind::Upstream;
-
-    switch (event)
-    {
-        case Event::Randomize:
-            if (kind == Kind::Persistent)
-                return creationDue ? Outcome::Creation : Outcome::None;
-            return kind == Kind::Upstream ? Outcome::Randomize : Outcome::None;
-        case Event::Teleport:
-            return kind == Kind::Upstream || kind == Kind::ArenaServer ? Outcome::RefreshAndTeleport : Outcome::None;
-        case Event::Death:
-            if (kind == Kind::Persistent)
-                return Outcome::ReleaseAndRunBack;
-            return kind == Kind::ArenaLab ? Outcome::ReviveInPlace : Outcome::ReviveByEvents;
-    }
-    return Outcome::None;
 }
 
 // The console's "playerbots rndbot <command>" commands that randomize, refresh, teleport or revive a bot
@@ -185,7 +160,6 @@ enum class ConsoleCommand : uint8_t
     LevelUp,
     Refresh,
     Teleport,
-    Grind,
     Revive,
     ChangeStrategy
 };
@@ -196,11 +170,13 @@ struct ConsoleName
     ConsoleCommand command;
 };
 
-constexpr ConsoleName CONSOLE_NAMES[] = {
-    {"init", ConsoleCommand::Init},         {"level", ConsoleCommand::Level},
-    {"levelup", ConsoleCommand::LevelUp},   {"refresh", ConsoleCommand::Refresh},
-    {"teleport", ConsoleCommand::Teleport}, {"grind", ConsoleCommand::Grind},
-    {"revive", ConsoleCommand::Revive},     {"change_strategy", ConsoleCommand::ChangeStrategy}};
+constexpr ConsoleName CONSOLE_NAMES[] = {{"init", ConsoleCommand::Init},
+                                         {"level", ConsoleCommand::Level},
+                                         {"levelup", ConsoleCommand::LevelUp},
+                                         {"refresh", ConsoleCommand::Refresh},
+                                         {"teleport", ConsoleCommand::Teleport},
+                                         {"revive", ConsoleCommand::Revive},
+                                         {"change_strategy", ConsoleCommand::ChangeStrategy}};
 
 // By the handler table's exact key; false for a command these rules do not cover
 constexpr bool ConsoleCommandOf(std::string_view name, ConsoleCommand& command)

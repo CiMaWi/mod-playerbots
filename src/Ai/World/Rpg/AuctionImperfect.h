@@ -18,11 +18,10 @@
 #include "AuctionMemory.h"
 #include "AuctionPricing.h"
 
-// The imperfect actors of the market (AH.32): every choice a chance by state and bot, every estimate a bot's own,
-// each behind a switch of AuctionImperfection. The market simulation and the server (AuctionSeller.h, from AH11c) read
-// the same functions. Draws come from AuctionRules::DrawUnit with a salt per purpose, so no two
-// chances of one bot are the same draw: keyed by bot, item and slow period an estimate, by bot and listing or visit a
-// choice, by bot alone a habit
+// The imperfect actors of the market (AH.32): every choice a chance by state and bot, every estimate a bot's own.
+// The market simulation and the server (AuctionSeller.h) read the same functions. Draws come from
+// AuctionRules::DrawUnit with a salt per purpose, so no two chances of one bot are the same draw: keyed by bot, item
+// and slow period an estimate, by bot and listing or visit a choice, by bot alone a habit
 namespace AuctionRules
 {
 constexpr double ESTIMATE_NARROW = 0.05;  // [E] the error's size on an item that sells often
@@ -58,7 +57,6 @@ inline double EstimateUnit(std::uint64_t bot, std::uint32_t item, std::int64_t n
 }
 
 // A bot's draw on an item in [-1, 1]: the lasting error, a small part of it the visit's, and the greed trait's part
-// as in BeliefFactor
 inline double EstimateDraw(std::uint64_t bot, std::uint32_t item, std::int64_t now, std::uint64_t visit, double greed,
                            DrawSide side)
 {
@@ -68,7 +66,7 @@ inline double EstimateDraw(std::uint64_t bot, std::uint32_t item, std::int64_t n
     return (1.0 - DRAW_TRAIT_SHARE) * error + DRAW_TRAIT_SHARE * trait;
 }
 
-// The estimate's factor on a bot's expected price (a seller) or its worth (a buyer), in place of BeliefFactor's draw
+// The estimate's factor on a bot's expected price (a seller) or its worth (a buyer)
 // (R11: on the belief, never on a floor): 1 + the record's size x the draw. Neutral in the mean over bots
 inline double EstimateFactor(std::uint64_t bot, std::uint32_t item, std::int64_t now, std::uint64_t visit,
                              AuctionIndex::Record const& record, double greed, DrawSide side)
@@ -142,18 +140,6 @@ struct Seller
     std::uint32_t longPrice{0};   // the typical price; 0 none
     std::uint32_t shortPrice{0};  // the recent price; 0 none
 };
-
-// The seller's price drawn: undercut, join or above, the habits, the non-readers, speculation
-inline bool PriceChances(AuctionImperfection const& on)
-{
-    return on.Undercut || on.Habits || on.NonReaders || on.Speculation;
-}
-
-// Any of the seller's chances: its price or its terms (the reserve, the margin, the length)
-inline bool SellerChances(AuctionImperfection const& on)
-{
-    return PriceChances(on) || on.Reserve || on.Margin || on.Length;
-}
 
 // A draw in [0, 1)
 inline double DrawShare(std::uint64_t bot, std::uint64_t key) { return (DrawUnit(bot, key) + 1.0) / 2.0; }
@@ -292,16 +278,6 @@ inline std::uint64_t RaisedBy(std::uint64_t price, double margin)
     return lot >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(lot);
 }
 
-// The start bid a margin under the buyout (rounded up, so an empty shelf's buyout raised by it gives the belief back),
-// at most the belief, within the floor (`lowest`, at least 1) and the buyout. With no margin the rule's: the belief
-// within the floor and the buyout
-inline std::uint64_t MarginBid(std::uint64_t lowest, std::uint64_t belief, std::uint64_t buyout, double margin)
-{
-    auto const under =
-        static_cast<std::uint64_t>(std::ceil(static_cast<double>(buyout) / (1.0 + std::max(margin, 0.0))));
-    return std::min(std::max(std::min(belief, under), lowest), buyout);
-}
-
 // How fast an item sells, for the reserve, in [0, 1): the lots the house sells while the listing runs, halfway at
 // RESERVE_HALF_SALES. Where it is high several bidders are likely, where it is low one or none
 inline double SaleSpeed(double sales)
@@ -357,23 +333,22 @@ struct DrawnPrice
     AuctionWords::Reason way{AuctionWords::Reason::Join};
 };
 
-inline DrawnPrice DrawPrice(AskInput const& in, Seller const& seller, AuctionConfig const& config,
-                            QueueView const& view)
+inline DrawnPrice PriceAtBelief(AskInput const& in, Seller const& seller, AuctionConfig const& config,
+                                QueueView const& view)
 {
     using AuctionWords::Reason;
-    AuctionImperfection const& on = config.Imperfect;
-    bool const round = on.Habits && RoundSums(seller.bot);
+    bool const round = RoundSums(seller.bot);
     std::uint64_t const belief = view.belief;
     std::uint64_t const standing = view.queue.Standing();
-    if (on.NonReaders && NonReader(seller))
+    if (NonReader(seller))
         return {round ? RoundSum(belief, false) : belief, Reason::Unread};
     if (!standing)
     {
-        std::uint64_t const top = on.Margin ? RaisedBy(belief, MarginShare(seller, config)) : TopAsk(belief, config);
+        std::uint64_t const top = RaisedBy(belief, MarginShare(seller, config));
         return {round ? RoundSum(top, false) : top, Reason::Empty};
     }
     std::uint64_t const units = Units(in.count);
-    double const percent = on.Habits ? DepthPercent(seller.bot) : 0.0;
+    double const percent = DepthPercent(seller.bot);
     std::int64_t const ahead = LotsAheadAtEvenOdds(ExpectedSales(view, in, config, view.hours), standing);
     auto const cleared = static_cast<std::uint64_t>(std::max<std::int64_t>(ahead, 0));
     std::uint64_t ask = belief;
@@ -389,14 +364,14 @@ inline DrawnPrice DrawPrice(AskInput const& in, Seller const& seller, AuctionCon
         atBelief > cleared ? static_cast<double>(atBelief - cleared) / static_cast<double>(atBelief) : 0.0;
     std::uint64_t const lowest = std::min(view.queue.levels.front().first, MAX_LOT_PRICE);
     Reason way = Reason::Join;
-    if (on.Speculation && Speculates(seller, view.state))
+    if (Speculates(seller, view.state))
     {
         double const raised = std::ceil(static_cast<double>(lowest * units) * NoticedRise(seller));
         ask = std::max(
             ask, raised >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(raised));
         way = Reason::Speculate;
     }
-    else if (on.Undercut)
+    else
     {
         PriceChoice const choice = ChoosePrice(stock, sells, seller);
         if (choice == PriceChoice::Under)
@@ -411,6 +386,25 @@ inline DrawnPrice DrawPrice(AskInput const& in, Seller const& seller, AuctionCon
         }
     }
     return {round ? RoundSum(ask, ask < belief) : ask, way};
+}
+
+// The price a seller draws: at its own belief, raised by the asks left unbought (EC53) up to their price and no
+// further, whatever it draws above its belief (the margin on an empty shelf, speculation, a round sum)
+inline DrawnPrice DrawPrice(AskInput const& in, Seller const& seller, AuctionConfig const& config,
+                            QueueView const& view)
+{
+    DrawnPrice raised = PriceAtBelief(in, seller, config, view);
+    std::uint64_t const ownBelief = OwnBelief(in, config);
+    if (view.belief <= ownBelief)
+        return raised;
+    QueueView before = view;
+    before.belief = ownBelief;
+    DrawnPrice const own = PriceAtBelief(in, seller, config, before);
+    std::uint64_t const ask = RaisedByAsks(in, own.ask, raised.ask);
+    if (ask == own.ask)
+        return own;
+    raised.ask = ask;
+    return raised;
 }
 
 inline std::uint64_t DrawnAsk(AskInput const& in, Seller const& seller, AuctionConfig const& config,
@@ -436,20 +430,17 @@ inline AskResult DrawnTerms(AskInput const& in, Seller const& seller, AuctionCon
 // The seller's ask: the queue rule's terms at the drawn length and price, the chance and floor at both. Where that
 // does not list, the state's length; where that does not either, the rule's terms (its ask, or the lot held). So every
 // listed ask is the drawn price or the rule's, no draw lists under a floor or moves one (R11), and a drawn length never
-// holds a lot the state's length lists. The start bid then: the reserve, else
-// the drawn margin under the buyout, else the rule's. Away from the auctioneer there is no shelf to read (R1) and with
-// the switches off nothing is drawn: Ask's, so a lot is judged stock and listed by one rule; the start bid and the
-// margin do not change what a listing is worth (the deposit does not read the start bid). The result names the price's
-// choice (`way`, the rule's where neither drawn length lists) and the belief
+// holds a lot the state's length lists. The start bid then: the reserve. Away from the auctioneer there is no shelf to
+// read (R1): Ask's, so a lot is judged stock and listed by one rule; the start bid does not change what a listing is
+// worth (the deposit does not read it). The result names the price's choice (`way`, the rule's where neither drawn
+// length lists) and the belief
 inline AskResult SellerAsk(AskInput const& in, Seller const& seller, AuctionConfig const& config)
 {
-    AuctionImperfection const& on = config.Imperfect;
-    if (!in.shelf || !SellerChances(on))
+    if (!in.shelf)
         return Ask(in, config);
     QueueView view = ViewQueue(in, config);
     std::uint32_t const stateHours = view.hours;
-    if (on.Length)
-        view.hours = DrawnHours(seller, stateHours, SellsAtBelief(in, config, view));
+    view.hours = DrawnHours(seller, stateHours, SellsAtBelief(in, config, view));
     AskResult result = DrawnTerms(in, seller, config, view);
     if (!AtOrOverFloor(result) && view.hours != stateHours)
     {
@@ -461,11 +452,7 @@ inline AskResult SellerAsk(AskInput const& in, Seller const& seller, AuctionConf
     result.belief = view.belief;
     std::uint64_t const lowest = result.floor == NEVER_LISTS ? 1 : std::max<std::uint64_t>(result.floor, 1);
     std::uint64_t const buyout = std::max<std::uint64_t>(result.ask, 1);
-    if (on.Reserve)
-        result.startBid =
-            ReserveBid(lowest, view.belief, buyout, ExpectedSales(view, in, config, result.hours), seller);
-    else if (on.Margin)
-        result.startBid = MarginBid(lowest, view.belief, buyout, MarginShare(seller, config));
+    result.startBid = ReserveBid(lowest, view.belief, buyout, ExpectedSales(view, in, config, result.hours), seller);
     return result;
 }
 
@@ -547,7 +534,7 @@ inline UnsoldChoice ChooseUnsold(Seller const& seller, double room)
 // (`kept`). The relist limit reads all of them (WithinRelistLimit)
 inline std::uint32_t PricedSteps(std::uint32_t steps, std::uint32_t kept) { return steps - std::min(kept, steps); }
 
-// The unsold steps a bot counts on an item (AH28, AH28b): `all` its memory's, none once forgotten with the way back
+// The unsold steps a bot counts on an item (AH28, AH28b): `all` its memory's, none once forgotten (the way back)
 // (the relist limit reads them); `priced` those its price reads, less the steps it listed the same after
 struct UnsoldSteps
 {
@@ -555,24 +542,22 @@ struct UnsoldSteps
     std::uint32_t priced{0};
 };
 
-inline UnsoldSteps StepsOf(AuctionMemory::ItemMemory const& item, std::int64_t now, std::uint64_t bot,
-                           AuctionImperfection const& on)
+inline UnsoldSteps StepsOf(AuctionMemory::ItemMemory const& item, std::int64_t now, std::uint64_t bot)
 {
     UnsoldSteps steps;
     steps.all = item.expiredSteps;
-    if (on.WayBack && steps.all)
+    if (steps.all)
         steps.all = RememberedSteps(steps.all, now - item.lastStepAt, bot);
-    steps.priced = on.Unsold ? PricedSteps(steps.all, item.kept) : steps.all;
+    steps.priced = PricedSteps(steps.all, item.kept);
     return steps;
 }
 
-// Before an unsold step (a hold or an expiry): with the way back a forgotten item's memory starts again at the first
+// Before an unsold step (a hold or an expiry): a forgotten item's memory starts again at the first
 // step; the step's time is kept, and the steps listed the same go with the steps they counted
-inline void BeforeStep(AuctionMemory::SellerMemory& memory, std::uint32_t entry, std::int64_t now, std::uint64_t bot,
-                       AuctionImperfection const& on)
+inline void BeforeStep(AuctionMemory::SellerMemory& memory, std::uint32_t entry, std::int64_t now, std::uint64_t bot)
 {
     AuctionMemory::ItemMemory const known = memory.Of(entry);
-    if (on.WayBack && known.expiredSteps && !StepsOf(known, now, bot, on).all)
+    if (known.expiredSteps && !StepsOf(known, now, bot).all)
         memory.Forget(entry);
     AuctionMemory::ItemMemory& item = memory.Item(entry);
     item.lastStepAt = now;
@@ -580,9 +565,53 @@ inline void BeforeStep(AuctionMemory::SellerMemory& memory, std::uint32_t entry,
         item.kept = 0;
 }
 
-// The relist limit over all the unsold steps where the price read fewer: past it no lot lists (QueueTerms' hold)
-inline AskResult WithinRelistLimit(AskResult result, std::uint32_t steps, AuctionConfig const& config)
+// A made lot is worth its materials' cost to its crafter, who could have sold them: undrawn, so no listing of it lies
+// under that cost and no draw moves its floor (R11)
+inline std::uint64_t MadeKeepWorth(std::uint64_t materials, std::uint32_t units)
 {
+    double const worth = static_cast<double>(materials) * static_cast<double>(Units(units));
+    return worth >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(worth);
+}
+
+// A lot made for sale has one listing past the relist limit and none after (EC52). The steps are the item's, so lots
+// that end unsold together may pass the limit by more than one: what spends the listing is a listing past the limit
+inline bool LastListing(AskInput const& in, std::uint32_t steps, AuctionConfig const& config)
+{
+    return in.madeForSale && in.paidEach && steps > config.RelistLimit && in.listedSteps <= config.RelistLimit;
+}
+
+// The terms of that last listing: floor, ask and start bid the paid materials, at the state's length. The mark-up, the
+// asks' price, the belief's steps and draw and the seller's chances all leave it. It lists only where listing beats
+// what a vendor pays, at the visit and away alike
+inline AskResult LastListingTerms(AskInput const& in, AuctionConfig const& config)
+{
+    std::uint32_t const units = Units(in.count);
+    QueueView const view = ViewQueue(in, config);
+    AskResult result;
+    result.state = view.state;
+    result.hours = view.hours;
+    result.belief = view.belief;
+    result.reason = AuctionWords::Reason::Expired;
+    result.ask = MadeKeepWorth(in.paidEach, units);
+    result.floor = result.ask;
+    result.startBid = result.ask;
+    result.p =
+        QueueChance(view.queue.Ahead((result.ask + units / 2) / units), ExpectedSales(view, in, config, result.hours));
+    result.deposit = Deposit(in.fees, in.sellPrice, units, result.hours * SECONDS_PER_HOUR);
+    result.cut = Cut(in.fees, static_cast<std::uint32_t>(result.ask));
+    result.expected = ListingValue(result.p, result.ask, result.cut, result.deposit, in.vendorPayout);
+    if (result.expected > static_cast<double>(in.vendorPayout))
+        result.kind = AskResult::Kind::List;
+    return result;
+}
+
+// The relist limit over all the unsold steps where the price read fewer: past it no lot lists (QueueTerms' hold), but
+// a lot made for sale has its last listing (EC52)
+inline AskResult WithinRelistLimit(AskResult result, AskInput const& in, std::uint32_t steps,
+                                   AuctionConfig const& config)
+{
+    if (LastListing(in, steps, config))
+        return LastListingTerms(in, config);
     if (result.kind == AskResult::Kind::List && steps > config.RelistLimit)
     {
         result.kind = AskResult::Kind::Hold;
@@ -593,21 +622,20 @@ inline AskResult WithinRelistLimit(AskResult result, std::uint32_t steps, Auctio
 
 // What a lot is worth as stock away from the auctioneer under the relist limit over all the unsold steps (AH.37): the
 // seller's own terms at its belief with the shelf unread (R1), at the length it draws, then the state's, as SellerAsk
-// orders them, so a lot the visit would list is not sent to a vendor. Nothing past the limit; with the seller's
-// chances off StockWorth's
+// orders them, so a lot the visit would list is not sent to a vendor. Nothing past the limit but a made lot's last
+// listing (EC52)
 inline std::uint32_t StockWorthWithin(AskInput const& in, Seller const& seller, std::uint32_t steps,
                                       AuctionConfig const& config)
 {
+    if (LastListing(in, steps, config))
+        return ListedWorth(LastListingTerms(in, config));
     if (steps > config.RelistLimit)
         return 0;
-    if (!SellerChances(config.Imperfect))
-        return StockWorth(in, config);
     AskInput away = in;
     away.shelf = nullptr;
     QueueView view = ViewQueue(away, config);
     std::uint32_t const stateHours = view.hours;
-    if (config.Imperfect.Length)
-        view.hours = DrawnHours(seller, stateHours, SellsAtBelief(away, config, view));
+    view.hours = DrawnHours(seller, stateHours, SellsAtBelief(away, config, view));
     AskResult result = QueueTerms(away, config, view, view.belief, view.hours);
     if (!AtOrOverFloor(result) && view.hours != stateHours)
         result = QueueTerms(away, config, view, view.belief, stateHours);
@@ -736,14 +764,6 @@ inline std::uint64_t MarkedUpCost(std::uint64_t materials, std::uint64_t bot, st
     return cost >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(cost);
 }
 
-// A made lot is worth its materials' cost to its crafter, who could have sold them: undrawn, so no listing of it lies
-// under that cost and no draw moves its floor (R11)
-inline std::uint64_t MadeKeepWorth(std::uint64_t materials, std::uint32_t units)
-{
-    double const worth = static_cast<double>(materials) * static_cast<double>(Units(units));
-    return worth >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(worth);
-}
-
 // A made lot's ask (AH.17, AH.32), one shape for the server's listing, the simulation's and a path's first lot (R4):
 // `materials` per unit (0: not made): what the crafter paid where it bought them, as the simulation passes it. The
 // server's made lot still carries the path's valued cost (SkillPathLive RememberMade, below what was paid for a bought
@@ -753,19 +773,18 @@ inline std::uint64_t MadeKeepWorth(std::uint64_t materials, std::uint32_t units)
 // 0 none), a lot made for sale first asks that, never under its marked-up materials, and never lists under the
 // materials
 inline void AsMade(AskInput& in, std::uint64_t materials, bool forSale, std::uint64_t bot, std::uint32_t item,
-                   AuctionImperfection const& on, std::uint64_t askedEach = 0)
+                   std::uint64_t askedEach = 0)
 {
     if (!materials)
         return;
     in.costToMake = materials;
     in.madeForSale = forSale;
-    if (forSale && on.MarkUp)
+    in.paidEach = forSale ? materials : 0;
+    if (forSale)
     {
-        in.costToMake = MarkedUpCost(materials, bot, item);
+        in.costToMake = std::max(MarkedUpCost(materials, bot, item), std::min(askedEach, MAX_LOT_PRICE));
         in.keepWorth = MadeKeepWorth(materials, in.count);
     }
-    if (forSale)
-        in.costToMake = std::max(in.costToMake, std::min(askedEach, MAX_LOT_PRICE));
 }
 
 // ---- the buyer and the bidders (AH29, AH29b, AH.32, AH.34) ----
@@ -785,13 +804,14 @@ inline BuyInput SpreadBuyer(BuyInput buyer, std::uint64_t bot, std::uint64_t vis
 }
 
 // Whether a line answers price against worth (AH.34): every line but the bag for full bags, which pays up to its
-// ceiling (AH.5), and the flipper's resale line, whose ceiling follows the price from below (AH.35), where the item's
+// ceiling (AH.5), and the flipper's resale line, whose ceiling follows the price from below (AH.35),
+// and an input to make for sale, whose ceiling is the margin's (EC40b), where the item's
 // reference value lies under the line's ceiling, both as the bot estimates them (factor: the draw its worth carries,
 // DrawnLine)
 inline bool AnswersPrice(BuyLine const& line, std::uint64_t reference, double factor)
 {
-    return line.owner != LineOwner::Bag && line.owner != LineOwner::Resale && reference &&
-           static_cast<double>(reference) * std::max(factor, 0.0) < static_cast<double>(CeilingOf(line));
+    return line.owner != LineOwner::Bag && line.owner != LineOwner::Resale && line.owner != LineOwner::SaleInput &&
+           reference && static_cast<double>(reference) * std::max(factor, 0.0) < static_cast<double>(CeilingOf(line));
 }
 
 // A line's price limit per unit at one visit (AH.34), drawn evenly between the item's reference value and the line's
@@ -818,15 +838,11 @@ inline BuyChoice ChooseDemand(AuctionIndex::CurrentOffers const& offers, BuyLine
     return ChooseBuy(OffersFor(offers, line, houseId, excluded), buyer);
 }
 
-// One line at the auctioneer as the server and the simulation decide it (AH11e): with demand ChooseDemand at the
-// visit's limit, and a lot the line's ceiling would take but the limit does not is skipped over_limit; without demand
-// ChooseLine at the ceiling
+// One line at the auctioneer as the server and the simulation decide it (AH11e): ChooseDemand at the visit's limit, and
+// a lot the line's ceiling would take but the limit does not is skipped over_limit
 inline BuyChoice ChooseAtVisit(AuctionIndex::CurrentOffers const& offers, BuyLine const& line, std::uint8_t houseId,
-                               std::vector<std::uint32_t> const& excluded, BuyInput const& buyer, std::uint64_t limit,
-                               bool demand)
+                               std::vector<std::uint32_t> const& excluded, BuyInput const& buyer, std::uint64_t limit)
 {
-    if (!demand)
-        return ChooseLine(offers, line, houseId, excluded, buyer);
     BuyChoice choice = ChooseDemand(offers, line, houseId, excluded, buyer, limit);
     if (choice.kind != BuyKind::Skip || choice.reason != AuctionWords::Reason::OverCeiling || limit >= CeilingOf(line))
         return choice;
@@ -866,23 +882,6 @@ inline BuyInput BidderBuyer(BuyInput buyer, BidderKind kind, LineOwner owner, Fe
     buyer.bidByWorth = kind != BidderKind::LeastRaise;
     buyer.patienceSeconds = kind == BidderKind::AtEnd ? std::min(patience, BID_PATIENCE_SECONDS) : patience;
     return buyer;
-}
-
-// With the bidders any bid may stand for a whole listing, so the units of the lots a bot leads are on their way as
-// with bids by worth (LineAfterBids)
-inline BuyLine BidderLineAfterBids(BuyLine line, AuctionIndex::CurrentOffers const& offers, std::uint64_t bidder,
-                                   AuctionConfig config)
-{
-    config.BidByWorth = config.BidByWorth || config.Imperfect.Bidders;
-    return LineAfterBids(line, offers, bidder, config);
-}
-
-// The buyer of a line at a visit, the server's and the simulation's: the queue rule's, then with the bidders its kind's
-inline BuyInput VisitBuyer(BuyInput buyer, BidderKind kind, LineOwner owner, Fees const& fees,
-                           AuctionConfig const& config)
-{
-    buyer = RuleBuyer(buyer, owner, fees, config);
-    return config.Imperfect.Bidders ? BidderBuyer(buyer, kind, owner, fees, config) : buyer;
 }
 
 // ---- the flipper (AH.7, AH.26, AH.35; AH22) ----

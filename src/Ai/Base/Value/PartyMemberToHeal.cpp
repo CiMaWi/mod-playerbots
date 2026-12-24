@@ -9,20 +9,25 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <optional>
 #include <string_view>
 
 #include "BattlegroundEY.h"
 #include "BattlegroundWS.h"
 #include "BotTactics.h"
 #include "CombatRecord.h"
-#include "DefensiveTacticStrategy.h"
 #include "GroupClaimsBot.h"
 #include "ItemUsable.h"
+#include "Live.h"
+#include "MemberRowRules.h"
+#include "ObjectAccessor.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
 #include "ServerFacade.h"
 #include "Spell.h"
 #include "SpellMgr.h"
+#include "SurvivalPick.h"
+#include "TacticHooks.h"
 #include "TacticIds.h"
 #include "Timer.h"
 #include "WorldLog.h"
@@ -35,6 +40,7 @@ struct HealUnderWay
     ObjectGuid caster;
     ObjectGuid target;
     uint32 amount = 0;
+    int32 leftMs = 0;  // until it lands
 };
 
 // The heals under way the bot sees, collected once per pick: at most one generic cast per group member
@@ -130,7 +136,8 @@ void CollectHeals(PlayerbotAI* botAI, HealsUnderWay& heals)
                 return;
         }
         if (uint32 const amount = DirectHealAmount(member, info, target))
-            heals.list[heals.count++] = HealUnderWay{member->GetGUID(), target->GetGUID(), amount};
+            heals.list[heals.count++] = HealUnderWay{member->GetGUID(), target->GetGUID(), amount,
+                                                        std::max(0, spell->GetCastTimeRemaining())};
     };
 
     Group* const group = bot->GetGroup();
@@ -147,8 +154,11 @@ void CollectHeals(PlayerbotAI* botAI, HealsUnderWay& heals)
 
 // Seconds to live (CF.267): health over the larger of the damage taken over the window (a bot's player only) and the
 // expected loss of the enemies whose victim the unit is
-float TimeToLiveOf(Unit* unit)
+// In a fight with players Live's one figure decides (VR2), without the heals under way: the pick weighs those itself
+float TimeToLiveOf(PlayerbotAI* botAI, Unit* unit)
 {
+    if (Live::FightsPlayers(unit))
+        return Live::Unhealed(botAI, unit).burstS;
     float measured = 0.0f;
     if (Player* const player = unit->ToPlayer())
         if (PlayerbotAI* const memberAI = GET_PLAYERBOT_AI(player))
@@ -162,36 +172,19 @@ float TimeToLiveOf(Unit* unit)
                                  HealRules::ExpectedLossPerSecond(strength, unit->GetMaxHealth()));
 }
 
-// The Warsong flag carrier a healer of the bot's team favours (the bump below Medium); empty elsewhere
+// The flag carrier a healer of the bot's team favours (the bump below Medium); empty elsewhere
 ObjectGuid CarrierOf(Player* bot)
 {
     Battleground* const bg = bot->GetBattleground();
-    if (!bg || bg->GetBgTypeID(true) != BATTLEGROUND_WS || bg->GetStatus() != STATUS_IN_PROGRESS ||
-        !PlayerbotAI::IsHeal(bot))
+    if (!bg || bg->GetStatus() != STATUS_IN_PROGRESS || !PlayerbotAI::IsHeal(bot))
         return ObjectGuid::Empty;
-    return static_cast<BattlegroundWS*>(bg)->GetFlagPickerGUID(bg->GetOtherTeamId(bot->GetTeamId()));
-}
 
-// The class's probe heal (CF.268): a member the core calls immune to it is skipped; another class has none
-SpellInfo const* ProbeHealOf(uint8 playerClass)
-{
-    constexpr uint32 SPELL_LESSER_HEAL = 2050;
-    constexpr uint32 SPELL_HOLY_LIGHT = 635;
-    constexpr uint32 SPELL_HEALING_WAVE = 331;
-    constexpr uint32 SPELL_HEALING_TOUCH = 5185;
-    switch (playerClass)
-    {
-        case CLASS_PRIEST:
-            return sSpellMgr->GetSpellInfo(SPELL_LESSER_HEAL);
-        case CLASS_PALADIN:
-            return sSpellMgr->GetSpellInfo(SPELL_HOLY_LIGHT);
-        case CLASS_SHAMAN:
-            return sSpellMgr->GetSpellInfo(SPELL_HEALING_WAVE);
-        case CLASS_DRUID:
-            return sSpellMgr->GetSpellInfo(SPELL_HEALING_TOUCH);
-        default:
-            return nullptr;
-    }
+    if (BattlegroundWS* const warsong = bg->ToBattlegroundWS())
+        return warsong->GetFlagPickerGUID(bg->GetOtherTeamId(bot->GetTeamId()));
+
+    // Its one flag may be with the enemy, who is no member of the group and so never asked about
+    BattlegroundEY* const eye = bg->ToBattlegroundEY();
+    return eye ? eye->GetFlagPickerGUID() : ObjectGuid::Empty;
 }
 
 // casttrace only (CF.322): the first bound of PartyMemberToHeal::Check or the probe a member fails, in their order
@@ -215,7 +208,29 @@ constexpr std::string_view DRAW_GONE = "gone";        // dead, off the map, no p
 constexpr std::string_view DRAW_OTHER = "other";      // a patient or another unseen member came first
 constexpr std::string_view DRAW_CONTACT = "contact";  // unseen while the healer touches him
 constexpr std::string_view DRAW_SEEN = "seen";
+constexpr std::string_view DRAW_OVER = "over";  // the bot's fight ended first, whatever became of him (KC32)
 }  // namespace
+
+SpellInfo const* PartyMemberToHeal::ProbeHeal(uint8 playerClass)
+{
+    constexpr uint32 SPELL_LESSER_HEAL = 2050;
+    constexpr uint32 SPELL_HOLY_LIGHT = 635;
+    constexpr uint32 SPELL_HEALING_WAVE = 331;
+    constexpr uint32 SPELL_HEALING_TOUCH = 5185;
+    switch (playerClass)
+    {
+        case CLASS_PRIEST:
+            return sSpellMgr->GetSpellInfo(SPELL_LESSER_HEAL);
+        case CLASS_PALADIN:
+            return sSpellMgr->GetSpellInfo(SPELL_HOLY_LIGHT);
+        case CLASS_SHAMAN:
+            return sSpellMgr->GetSpellInfo(SPELL_HEALING_WAVE);
+        case CLASS_DRUID:
+            return sSpellMgr->GetSpellInfo(SPELL_HEALING_TOUCH);
+        default:
+            return nullptr;
+    }
+}
 
 Unit* PartyMemberToHeal::Calculate()
 {
@@ -232,7 +247,7 @@ Unit* PartyMemberToHeal::Calculate()
         member.health = unit->GetHealth();
         member.maxHealth = unit->GetMaxHealth();
         member.incoming = incoming;
-        member.ttl = TimeToLiveOf(unit);
+        member.ttl = TimeToLiveOf(botAI, unit);
         member.distance = bot->GetDistance2d(unit);
         member.carrier = !pet && !carrier.IsEmpty() && unit->GetGUID() == carrier;
         member.pet = pet;
@@ -240,31 +255,35 @@ Unit* PartyMemberToHeal::Calculate()
     };
 
     uint32 const nowMs = getMSTime();
+    // KC32: a draw is the fight's, for the heal reach is a row of the combat tables; the first pick out of it ends one
+    bool const fighting = botAI->GetState() == BOT_STATE_COMBAT;
     Group* group = bot->GetGroup();
     if (!group)
     {
         _facts = HealRules::Classify(memberOf(bot, heals.At(bot->GetGUID()), false), bars);
-        NoteDraw(ObjectGuid::Empty, DRAW_GONE, nowMs);
+        NoteDraw(ObjectGuid::Empty, fighting ? DRAW_GONE : DRAW_OVER, nowMs);
         return bot;
     }
 
     // I-D15 over the members within the bounds: a member is read only when it would come before the best so far,
     // the bounds (sight is the costly test) and the probe's immunity last
-    SpellInfo const* const probe = ProbeHealOf(bot->getClass());
+    SpellInfo const* const probe = ProbeHeal(bot->getClass());
     Unit* best = nullptr;
     // casttrace only (CF.322): a member skipped by the bounds or the probe that would have come first, one row each,
     // at most one pick a second
     bool const traceSkips = CombatRecord::Any() && botAI->combatRecord && nowMs >= _skipTraceMs;
     bool skipped = false;
-    // CF.324: the most urgent member skipped by sight alone. Every unseen member who comes before the final patient is
-    // tested, so no ray is added
+    // CF.324: the most urgent member skipped by sight alone who may draw. Every unseen member who comes before the
+    // final patient is tested, so no ray is added
     HealRules::Patient unseen;
     ObjectGuid unseenGuid;
     ObjectGuid const formerDraw = _draw;
     std::string_view formerEnd = DRAW_GONE;
     auto const consider = [&](Unit* unit, bool pet)
     {
-        if (!unit || !unit->IsAlive() || !unit->IsInMap(bot))
+        // a priest in the spirit form counts as alive at no health, and no heal gives it any: a holy priest would spend
+        // the form on itself
+        if (!unit || !unit->IsAlive() || unit->HasSpiritOfRedemptionAura() || !unit->IsInMap(bot))
             return;
         uint32 const incoming = heals.At(unit->GetGUID());
         if (HealRules::PredictedPct(unit->GetHealth(), incoming, unit->GetMaxHealth()) >= 100.0f)
@@ -284,7 +303,7 @@ Unit* PartyMemberToHeal::Calculate()
         {
             if (inBounds && !immune)
             {
-                if (!unseen.found || HealRules::Before(patient, unseen))
+                if (HealRules::KeepsUnseen(patient, unseen, sPlayerbotAIConfig.ContactDistance))
                 {
                     unseen = patient;
                     unseenGuid = unit->GetGUID();
@@ -314,8 +333,8 @@ Unit* PartyMemberToHeal::Calculate()
             _skipTraceMs = nowMs + 1000;
         if (_facts.found && !formerDraw.IsEmpty() && _facts.guid == formerDraw.GetRawValue())
             formerEnd = DRAW_SEEN;
-        bool const draws = _reach && HealRules::Draws(unseen, _facts, sPlayerbotAIConfig.ContactDistance);
-        NoteDraw(draws ? unseenGuid : ObjectGuid::Empty, formerEnd, nowMs);
+        bool const draws = _reach && HealRules::Draws(fighting, unseen, _facts, sPlayerbotAIConfig.ContactDistance);
+        NoteDraw(draws ? unseenGuid : ObjectGuid::Empty, fighting ? formerEnd : DRAW_OVER, nowMs);
         return best;
     };
 
@@ -345,11 +364,14 @@ Unit* PartyMemberToHeal::Calculate()
 
 void PartyMemberToHeal::NoteDraw(ObjectGuid draw, std::string_view formerEnd, uint32 nowMs)
 {
+    // a draw the fight's end cut lasted to the fight's last pick: the next pick can come much later (a dead healer)
+    uint32 const endMs = formerEnd == DRAW_OVER ? _drawLastMs : nowMs;
+    _drawLastMs = nowMs;
     if (draw == _draw)
         return;
     if (!_draw.IsEmpty())
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::HealDraw, "end", formerEnd,
-                           static_cast<float>(getMSTimeDiff(_drawStartMs, nowMs)) / 1000.0f, {}, _draw.GetCounter());
+                           static_cast<float>(getMSTimeDiff(_drawStartMs, endMs)) / 1000.0f, {}, _draw.GetCounter());
     _draw = draw;
     _drawStartMs = nowMs;
 }
@@ -371,6 +393,15 @@ Unit* PartyMemberToHealReach::Calculate()
     return unit ? unit : patient;
 }
 
+bool PartyMemberToHeal::PatientCritical(PlayerbotAI* botAI)
+{
+    if (!PlayerbotAI::IsHeal(botAI->GetBot()))
+        return false;
+    PartyMemberToHeal* const pick =
+        dynamic_cast<PartyMemberToHeal*>(botAI->GetAiObjectContext()->GetValue<Unit*>("party member to heal"));
+    return pick && pick->Get() && pick->Facts().eff == HealRules::Tier::Critical;
+}
+
 bool PartyMemberToHeal::Heals(SpellInfo const* info)
 {
     if (!info)
@@ -383,6 +414,19 @@ bool PartyMemberToHeal::Heals(SpellInfo const* info)
             return true;
     }
     return false;
+}
+
+LiveRules::Landings PartyMemberToHeal::LandingAt(PlayerbotAI* botAI, Unit* target, ObjectGuid except)
+{
+    LiveRules::Landings landings;
+    HealsUnderWay heals;
+    CollectHeals(botAI, heals);
+    float const full = static_cast<float>(std::max<uint32>(target->GetMaxHealth(), 1));
+    for (std::size_t i = 0; i < heals.count; ++i)
+        if (heals.list[i].target == target->GetGUID() && heals.list[i].caster != except)
+            landings.Add(LiveRules::Landing{static_cast<float>(heals.list[i].amount) / full,
+                                            static_cast<float>(heals.list[i].leftMs) / 1000.0f});
+    return landings;
 }
 
 Unit* PartyMemberToHeal::WatchedPatient(Spell const* cast)
@@ -404,7 +448,8 @@ Unit* PartyMemberToHeal::WatchedPatient(Spell const* cast)
         if (!oneA || (targetB && targetB != TARGET_UNIT_TARGET_ALLY))
             return nullptr;
     }
-    return cast->m_targets.GetUnitTarget();
+    WorldObject* const caster = cast->GetCaster();
+    return caster ? ObjectAccessor::GetUnit(*caster, cast->m_targets.GetUnitTargetGUID()) : nullptr;
 }
 
 bool PartyMemberToHeal::HealNotNeeded(PlayerbotAI* botAI, Spell const* cast, Unit* target)
@@ -420,7 +465,7 @@ bool PartyMemberToHeal::HealNotNeeded(PlayerbotAI* botAI, Spell const* cast, Uni
     in.maxHealth = target->GetMaxHealth();
     in.othersIncoming = heals.At(target->GetGUID(), bot->GetGUID());
     in.ownAmount = DirectHealAmount(bot, info, target);
-    in.ttl = TimeToLiveOf(target);
+    in.ttl = TimeToLiveOf(botAI, target);
     ObjectGuid const carrier = CarrierOf(bot);
     in.carrier = !carrier.IsEmpty() && target->GetGUID() == carrier;
     in.channel = info->IsChanneled();
@@ -460,19 +505,23 @@ Unit* HealerLowMana::Calculate()
     return (Unit*)calc.param;
 }
 
-// In PvP the Protect tactic owns the pick (DefensivePartnerToProtect, G5d, DT.3). Elsewhere upstream's picker
-// answers (#3042): a group member under attack below the health line, never a tank or a flag carrier
+// Against players the pick is Survival's (MateToProtect, by the spell). Elsewhere upstream's picker answers (#3042): a
+// group member under attack below the health line, never a tank or a flag carrier
 Unit* PartyMemberToProtect::Calculate()
 {
-    if (botAI->GetTactics().TacticActive(TacticId::Protect))
-        return DefensivePartnerToProtect(botAI);
+    if (!qualifier.empty() && bot->GetGroup())
+    {
+        if (!spellId)
+            spellId = context->GetValue<uint32>("spell id", qualifier);
+        if (std::optional<Unit*> const mate = Survival::MateToProtect(botAI, spellId->Get()))
+            return *mate;
+    }
 
     Group* group = bot->GetGroup();
     if (!group)
         return nullptr;
 
-    constexpr float protectHealthPct = 30.0f;
-    MinValueCalculator calc(protectHealthPct);
+    MinValueCalculator calc(MemberRowRules::PROTECT_HEALTH_PCT);
 
     for (Player* player : ReachRule::MembersInReach(bot))
     {
@@ -480,13 +529,14 @@ Unit* PartyMemberToProtect::Calculate()
             continue;
         if (player->IsGameMaster() || !player->IsAlive())
             continue;
-        if (player->HasAura(BG_WS_SPELL_WARSONG_FLAG) || player->HasAura(BG_WS_SPELL_SILVERWING_FLAG) ||
-            player->HasAura(BG_EY_NETHERSTORM_FLAG_SPELL))
-            continue;
 
+        // KC.24: the save scope's unit (MemberRowRules::Protectable, decided by the selftest spec-member)
         float health = player->GetHealthPct();
-        if (health < calc.minValue && player->IsInMap(bot) && !player->getAttackers().empty() &&
-            !PlayerbotAI::IsTank(player) && Check(player))
+        MemberRowRules::Member const member{health, !player->getAttackers().empty(), PlayerbotAI::IsTank(player),
+                                            player->HasAura(BG_WS_SPELL_WARSONG_FLAG) ||
+                                                player->HasAura(BG_WS_SPELL_SILVERWING_FLAG) ||
+                                                player->HasAura(BG_EY_NETHERSTORM_FLAG_SPELL)};
+        if (health < calc.minValue && MemberRowRules::Protectable(member) && player->IsInMap(bot) && Check(player))
             calc.probe(health, player);
     }
 

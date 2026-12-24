@@ -15,9 +15,9 @@
 #include <utility>
 #include <vector>
 
-#include "Event.h"
 #include "EquipPassRules.h"
 #include "EquipPushRecord.h"
+#include "Event.h"
 #include "ItemCountValue.h"
 #include "ItemPackets.h"
 #include "ItemUsageValue.h"
@@ -25,6 +25,7 @@
 #include "LoadoutSwap.h"
 #include "Playerbots.h"
 #include "RandomItemMgr.h"
+#include "RandomPlayerbotMgr.h"
 #include "StatsWeightCalculator.h"
 #include "WorldLog.h"
 
@@ -527,8 +528,8 @@ std::vector<ObjectGuid> EquipAction::SelectInventoryItemsToEquip()
             ItemUsage usage = AI_VALUE2(ItemUsage, "item upgrade", itemUsageParam);
             return usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE || usage == ITEM_USAGE_BAD_EQUIP;
         },
-        [&calculator](uint32_t itemId, int32_t randomProperty)
-        { return calculator.CalculateItem(itemId, randomProperty); });
+        [this, &calculator](EquipPass::BagCopy const& copy)
+        { return calculator.CalculatePiece(bot->GetItemByGuid(ObjectGuid(copy.guid))); });
 
     std::vector<ObjectGuid> items;
     items.reserve(selected.size());

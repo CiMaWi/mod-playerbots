@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_SKILLPATHLIVE_H
 #define _PLAYERBOT_SKILLPATHLIVE_H
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -21,7 +22,8 @@ class PlayerbotAI;
 namespace Recipes
 {
 class RecipeIndex;
-}
+struct Recipe;
+}  // namespace Recipes
 
 namespace UpkeepNeeds
 {
@@ -37,12 +39,14 @@ namespace Planner
 struct Snapshot;
 class UpkeepIndex;
 class PlannerIndexes;
+class QuestIndex;
 
 // The published data a job's path reads: immutable values, kept alive by the job
 struct PathData
 {
     std::shared_ptr<Recipes::RecipeIndex const> recipes;
     std::shared_ptr<PlannerIndexes const> indexes;
+    std::shared_ptr<QuestIndex const> quests;  // WPC7b; null until the recipe index leaves the dungeon quests out
     GatherRate::View gatherRates;  // the observed minutes per take (WPC13b); empty before the first publication
 };
 
@@ -55,6 +59,11 @@ SkillPath::PathInputs PathInputsOf(PlayerbotAI* botAI);
 
 // The bot's thread: the path the bot keeps (BotGoals::path), or null before its first plan; valid during the call
 SkillPath::Path const* KeptPath(PlayerbotAI* botAI);
+
+// Any thread: the units of an item the path's queued crafts for sale and research casts take (economy EC19, EC63),
+// which no path material counts (they craft the spare units, SkillPath::Weigher::SaleCrafts): the item usage keeps such
+// an item from the vendor, and the post pass never lists those units. except: a recipe left out (EC40b)
+std::uint32_t SaleCraftUnits(SkillPath::Path const* path, std::uint32_t item, std::uint32_t except = 0);
 
 // Any thread: the market a decision away from the auctioneer sees (auction house WA7a, WA.4): the auction index's
 // published snapshot (typical prices only, through its lock-free pointer), the shared house's fee row (7, WA.9), the
@@ -71,9 +80,17 @@ std::uint32_t MarketProceeds(Market::View const& market, std::uint32_t item);
 std::uint32_t MaterialCopperEach(SkillPath::Path const* path, std::uint32_t item);
 
 // The bot's thread, at a craft visit's end with casts made (auction house AH11g, AH.17): a made product's materials'
-// cost per unit in the seller's memory, what its listing reads: a craft for sale's as the kept path priced it, the lot
-// made for sale; another recipe's from its reagents' copper, a belief only. Not for a processing cast
-void RememberMade(PlayerbotAI* botAI, Player* bot, std::uint32_t spell);
+// cost per unit in the seller's memory, what its listing reads: a craft for sale's as the visit's start marked it
+// (saleCopperEach), the lot made for sale; another recipe's (0) from its reagents' copper, a belief only. Not for a
+// processing cast
+void RememberMade(PlayerbotAI* botAI, Player* bot, std::uint32_t spell, std::uint64_t saleCopperEach);
+
+// The bot's thread: the copper a unit of a craft the kept path queues for sale counts (EC19); 0 for any other
+std::uint64_t PathSaleCopperEach(PlayerbotAI* botAI, std::uint32_t spell);
+
+// The bot's thread, at an auctioneer (economy EC40b): what one cast of a recipe is expected to fetch listed by what its
+// inputs cost, the rule of the crafts for sale (SkillPath::Weigher::SaleProceeds) at the market now. Valid on its own
+std::function<double(Recipes::Recipe const&, double)> SaleProceedsNow(Player* bot);
 
 // Any thread, a pure function of its inputs: the needs list with the path's recipes and ranks (SkillPathBridge
 // Compute), its own PerfMonitor row "profession path computed" and its parts' rows. Without a recipe index or a
@@ -89,6 +106,23 @@ void AddKeptPath(PlayerbotAI* botAI, UpkeepNeeds::NeedRates& rates);
 // The bot's thread, as it takes a plan's path: the second choice applied (a second gatherer stored as its person,
 // BotProfessionMgr::ChooseSecond) and a `profession` decision row when it differs from the plan before's
 void TakeSecondChoice(PlayerbotAI* botAI, Player* bot, SkillPath::Path const* before, SkillPath::Path const& path);
+
+// The bot's thread, as it takes a plan's path (WPC41): a `profession` `recipe` row per recipe item the path begins to
+// buy (`wanted`) or no longer buys (`settled`). A login's first path writes its own once more
+void NoteWantedRecipes(Player* bot, SkillPath::Path const* before, SkillPath::Path const& path);
+
+// The bot's thread, as it takes a plan's path (WPC3): a `profession` `recipe` row per recipe only a standing
+// (`needs_standing`) or tokens (`needs_tokens`) keep from the bot, once a day; written: that day, kept per bot
+void NoteMissedRecipes(Player* bot, SkillPath::Path const& path, std::uint32_t& written);
+
+// The bot's thread, as it takes a plan's path (WPC7c): a `profession` `quest` row when the quest the path learns by
+// changed: `chosen` with its worth, bill and lesson, `settled` for one left undone. A login's first path writes its own
+// once more
+void NoteChosenQuest(Player* bot, SkillPath::Path const* before, SkillPath::Path const& path);
+
+// The bot's thread, at an accept or a hand-in: the same row, `taken` or `done`, when the quest is on the kept path's
+// bill
+void NoteQuestStep(Player* bot, std::uint32_t quest, bool done);
 
 // World thread: `playerbots professions path <bot>`, the path computed now from a fresh snapshot (the stretches
 // weighed, the one chosen, its next steps, the second choice) beside the path the bot keeps. `path <bot> stock` (a GM

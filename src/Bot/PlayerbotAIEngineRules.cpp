@@ -20,6 +20,7 @@
 #include "Creature.h"
 #include "EngineRules.h"
 #include "GameTime.h"
+#include "ItemUse.h"
 #include "Map.h"
 #include "MotionMaster.h"
 #include "NewRpgInfo.h"
@@ -49,13 +50,13 @@ bool HoldsChannel(PlayerbotAI* botAI, Player* bot, Spell const* channel)
     if (channel->GetSpellInfo()->Id == UpkeepNeeds::SPELL_TAME_BEAST)
         return !breaksOff;
     auto const* data = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    return Planner::QuestExec::HoldsUseChannel(data && data->usePending, true, breaksOff);
+    return Planner::QuestExec::HoldsUseChannel(data && data->usePending && ItemUse::Pending(bot), true, breaksOff);
 }
 
 // What holds the bot (step 3), the first that applies
 EngineRules::Held HeldOf(PlayerbotAI* botAI, Player* bot, bool holdsChannel)
 {
-    uint64 const constraints = botAI->testConstraints;
+    TestConstraints::Set const constraints = botAI->testConstraints;
     // leaving: a flight under way, the judgement's leave not yet taken, world PvP's leave, constraints flee,
     // nofight, passive
     if (Awareness::Fleeing(botAI) || Awareness::LeaveWaits(botAI) || WorldPvp::LeavesFlee(botAI) ||
@@ -148,7 +149,7 @@ void PlayerbotAI::AskEngineRules()
 
     // The attackers: on the bot's PvE references, alive, not in their evade state, not a player's, striking the bot or
     // a unit it owns (a victimless creature is none); each judged by the predicate, then the reach mark on its victim
-    // (CF.101: the core ends such a reference by its clock), then the rule's own tests
+    // (CF.101, KD.1: left after 5 s, before the core's clock ends such a reference), then the rule's own tests
     EngineRules::Facts facts;
     std::vector<Creature*> units;
     ObjectGuid const own = bot->GetGUID();
@@ -225,6 +226,7 @@ void PlayerbotAI::AskEngineRules()
         engineVictimHealth = victim->GetHealth();
         facts.victim = true;
         facts.victimCreature = victim->IsCreature() && !victim->GetCharmerOrOwnerPlayerOrPlayerItself();
+        facts.victimMarked = victim->IsCreature() && victim->ToCreature()->IsEvadingAttacks();
         facts.victimStillMs = getMSTimeDiff(engineVictimFallMs, nowMs);
     }
 

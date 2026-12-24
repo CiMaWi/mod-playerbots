@@ -13,20 +13,22 @@
 #include <cmath>
 #include <memory>
 #include <mutex>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 
 #include "AllMapScript.h"
 #include "AllSpellScript.h"
-#include "Awareness.h"
 #include "Battleground.h"
 #include "Chat.h"
-#include "ItemUse.h"
 #include "Log.h"
 #include "Map.h"
 #include "MatchLog.h"
 #include "MatchLogConfig.h"
+#include "MatchTraceRules.h"
 #include "NaturalTrace.h"
+#include "ObjectAccessor.h"
+#include "Occasion.h"
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
@@ -37,6 +39,7 @@
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "StringFormat.h"
+#include "TeamReadRules.h"
 #include "Timer.h"
 #include "UnitScript.h"
 
@@ -55,7 +58,8 @@ constexpr uint64 CcMechanicMask =
 
 // A running trace older than this belongs to a match that never ended (as MatchLog's captures)
 constexpr std::chrono::hours MaxAge{3};
-constexpr size_t MaxLiveTraces = 64;
+// As MatchLog's captures: no fewer than a run plays at once (256), since a match with trace=1 always keeps its trace
+constexpr size_t MaxLiveTraces = 256;
 constexpr uint32 PositionEveryMs = 1000;
 // Rows only deaths may use once the others have reached the caps
 constexpr uint32 MaxDeathReserve = 16;
@@ -63,6 +67,9 @@ constexpr uint32 MaxDeathReserve = 16;
 // units, the end and truncated rows), and each row by kind
 constexpr size_t BaseBytes = 1536;
 constexpr size_t DeathBytes = 56;
+static_assert(std::all_of(::Occasion::NAMES.begin(), ::Occasion::NAMES.end(),
+                          [](std::string_view name) { return name.size() <= MatchTraceRules::MAX_OCCASION_NAME; }),
+              "an occasion row stays within its size bound");
 
 size_t RowBytes(TraceKind kind)
 {
@@ -80,6 +87,14 @@ size_t RowBytes(TraceKind kind)
             return 96;
         case TraceKind::Action:
             return 80;
+        case TraceKind::Occasion:
+            return MatchTraceRules::OCCASION_BYTES;
+        case TraceKind::Claim:
+            return MatchTraceRules::CLAIM_BYTES;
+        case TraceKind::Interrupt:
+            return MatchTraceRules::INTERRUPT_BYTES;
+        case TraceKind::Team:
+            return MatchTraceRules::TEAM_BYTES;
         case TraceKind::Death:
         default:
             return DeathBytes;
@@ -160,6 +175,20 @@ uint8 CcMechanicOf(SpellInfo const* spellInfo)
     return 0;
 }
 
+// An aura that ends its unit's cast when it lands (the core's CastStop, or the silence's own test)
+bool StopsCasts(SpellInfo const* spellInfo)
+{
+    for (AuraType const type :
+         {SPELL_AURA_MOD_STUN, SPELL_AURA_MOD_SILENCE, SPELL_AURA_MOD_PACIFY_SILENCE, SPELL_AURA_MOD_FEAR,
+          SPELL_AURA_MOD_CONFUSE, SPELL_AURA_MOD_CHARM, SPELL_AURA_MOD_POSSESS, SPELL_AURA_AOE_CHARM})
+    {
+        if (spellInfo->HasAura(type))
+            return true;
+    }
+
+    return false;
+}
+
 // A running trace in the registry
 struct LiveTrace
 {
@@ -181,11 +210,12 @@ std::atomic<uint32> LiveCount{0};
 // The lock-free filter per arena: Marks[id % MarkBuckets] counts the live traces whose instance ids fall into that
 // bucket (written under the lock, read without it). An arena whose bucket is 0 has no trace: its hooks return before
 // the PerfMonitor op and the lock. A bucket shared with a traced arena only sends the other arena's events on to the
-// lookup, which finds nothing (at most 64 live traces in 4096 buckets).
+// lookup, which finds nothing (at most 256 live traces in 4096 buckets).
 constexpr uint32 MarkBuckets = 4096;
 std::array<std::atomic<uint16>, MarkBuckets> Marks{};
 
 std::atomic<uint64> Started{0};
+std::atomic<uint64> ForcedTraces{0};
 std::atomic<uint64> Queued{0};
 std::atomic<uint64> Written{0};
 std::atomic<uint64> WrittenBytes{0};
@@ -211,16 +241,25 @@ uint32 TracedKey(uint32 instanceId)
     return Marks[instanceId % MarkBuckets].load(std::memory_order_relaxed) ? instanceId : 0;
 }
 
-// The filter of the hooks, cheapest test first, no lock: the key of the traced arena a player is in, else 0. Pets and
-// totems are not participants. The natural tracer (G0e) replaces this predicate with "a traced unit".
-uint32 ArenaKeyOf(Unit const* unit)
+// The key of the traced arena any unit is in, else 0
+uint32 ArenaKeyOfAny(Unit const* unit)
 {
-    if (!LiveCount.load(std::memory_order_relaxed) || !unit || !unit->IsPlayer())
+    if (!LiveCount.load(std::memory_order_relaxed) || !unit)
         return 0;
 
     Map const* map = unit->FindMap();
     return map && map->IsBattleArena() ? TracedKey(map->GetInstanceId()) : 0;
 }
+
+// The filter of the hooks, cheapest test first, no lock: the key of the traced arena a player is in, else 0. Pets and
+// totems are not participants. The natural tracer (G0e) replaces this predicate with "a traced unit".
+uint32 ArenaKeyOf(Unit const* unit)
+{
+    return LiveCount.load(std::memory_order_relaxed) && unit && unit->IsPlayer() ? ArenaKeyOfAny(unit) : 0;
+}
+
+// The casts of traced players that ended just now on this map thread and not by their caster
+thread_local MatchTraceRules::StopMemory Stops;
 
 // Stamps the row with the trace's clock and appends it, when the arena has a trace
 void PushRow(uint32 key, TraceRow row)
@@ -239,6 +278,23 @@ void PushRow(uint32 key, TraceRow row)
 
     if (pmo)
         pmo->finish();
+}
+
+// A spell that can stop casts reached a player: when it did, the row that names its author (a pet's owner)
+void NameStop(uint32 key, uint64 unit, Unit const* author, uint32 with)
+{
+    uint32 const spell = Stops.Take(key, unit, getMSTime());
+    uint64 const by = OwnerCounter(author);
+    if (!spell || !by || by == unit)
+        return;
+
+    TraceRow row;
+    row.Kind = TraceKind::Interrupt;
+    row.Guid = unit;
+    row.Other = by;
+    row.Spell = spell;
+    row.With = with;
+    PushRow(key, row);
 }
 
 // The registry lock is held: removes a trace and its mark. A closed trace goes to `closed` (queued once the lock is
@@ -457,14 +513,26 @@ std::string TraceRowJson(TraceRow const& row)
             return Acore::StringFormat("{{\"t\":{},\"k\":\"action\",\"u\":{},\"cat\":\"{}\",\"tgt\":{}}}", row.Ms,
                                        row.Guid, SkillNoticeCategoryName(static_cast<SkillNoticeCategory>(row.Extra)),
                                        row.Other);
+        case TraceKind::Occasion:
+            return MatchTraceRules::OccasionJson(
+                row.Ms, row.Guid, row.Extra < ::Occasion::COUNT ? ::Occasion::NAMES[row.Extra] : "other");
+        case TraceKind::Claim:
+            return MatchTraceRules::ClaimJson(row.Ms, row.Guid, row.Extra, row.Other, row.Spell);
+        case TraceKind::Interrupt:
+            return MatchTraceRules::InterruptJson(row.Ms, row.Guid, row.Other, row.Spell, row.With);
+        case TraceKind::Team:
+            return MatchTraceRules::TeamJson(
+                row.Ms, row.Guid, TeamReadRules::PhaseName(static_cast<TeamReadRules::Phase>(row.Extra)), row.Other,
+                static_cast<int32>(row.X * 10.0f), static_cast<int32>(row.Y * 10.0f));
         case TraceKind::Death:
         default:
             return Acore::StringFormat("{{\"t\":{},\"k\":\"death\",\"u\":{},\"by\":{}}}", row.Ms, row.Guid, row.Other);
     }
 }
 
-MatchTrace::MatchTrace(std::string matchId, uint32 every, uint32 maxEvents, uint32 maxBytes)
+MatchTrace::MatchTrace(std::string matchId, uint32 every, uint32 maxEvents, uint32 maxBytes, bool forced)
     : _matchId(std::move(matchId)),
+      _forced(forced),
       _every(every),
       _maxEvents(std::max<uint32>(maxEvents, 16)),
       _maxBytes(std::max<uint32>(maxBytes, 4096)),
@@ -530,12 +598,14 @@ std::string MatchTrace::ToJson() const
     json.reserve(_bytes + 256);
     json += Acore::StringFormat(
         "{{\"schema\":1,\"kind\":\"trace\",\"matchId\":{},\"server\":{},\"time\":{},\"map\":{},\"arenaType\":{},"
-        "\"rated\":{},\"everyN\":{},\"durationMs\":{},\"winnerSide\":{},\"maxEvents\":{},\"maxBytes\":{},"
+        "\"rated\":{},\"everyN\":{},\"forced\":{},\"rows\":[\"occasion\",\"claim\",\"interrupt\"],"
+        "\"durationMs\":{},\"winnerSide\":{},\"maxEvents\":{},\"maxBytes\":{},"
         "\"eventCount\":{},\"truncated\":{},\"droppedEvents\":{},\"units\":[",
         PvpTestRecordWriter::JsonQuote(_matchId), PvpTestRecordWriter::JsonQuote(_server),
         PvpTestRecordWriter::JsonQuote(_time), PvpTestRecordWriter::JsonQuote(_map), static_cast<uint32>(_arenaType),
-        _rated ? "true" : "false", _every, _endMs, PvpTestRecordWriter::JsonQuote(_winnerSide), _maxEvents, _maxBytes,
-        _rows.size(), _truncated ? "true" : "false", _dropped);
+        _rated ? "true" : "false", _every, _forced ? "true" : "false", _endMs,
+        PvpTestRecordWriter::JsonQuote(_winnerSide), _maxEvents, _maxBytes, _rows.size(), _truncated ? "true" : "false",
+        _dropped);
     for (size_t index = 0; index < _units.size(); ++index)
     {
         TraceUnit const& unit = _units[index];
@@ -575,16 +645,16 @@ uint32 MatchTrace::Hash(std::string const& text)
 
 bool MatchTrace::Selected(std::string const& matchId, uint32 every) { return every && Hash(matchId) % every == 0; }
 
-void MatchTrace::Begin(uint32 instanceId, std::string const& matchId)
+void MatchTrace::Begin(uint32 instanceId, std::string const& matchId, bool forced)
 {
     uint32 const every = sPlayerbotAIConfig.MatchLog.TraceEvery;
-    if (!every || !Selected(matchId, every))
+    if (!forced && !Selected(matchId, every))
         return;
 
     PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_TOTAL, "MatchTraceStart");
     LiveTrace live;
     live.Trace = std::make_shared<MatchTrace>(matchId, every, sPlayerbotAIConfig.MatchLog.TraceMaxEvents,
-                                              sPlayerbotAIConfig.MatchLog.TraceMaxBytes);
+                                              sPlayerbotAIConfig.MatchLog.TraceMaxBytes, forced);
     live.StartMs = getMSTime();
     std::vector<std::shared_ptr<MatchTrace>> closed;
     {
@@ -596,6 +666,9 @@ void MatchTrace::Begin(uint32 instanceId, std::string const& matchId)
         Queue(std::move(trace));
 
     ++Started;
+    if (forced)
+        ++ForcedTraces;
+
     if (pmo)
         pmo->finish();
 }
@@ -629,6 +702,52 @@ void MatchTrace::OnAction(Player* bot, uint8 category, ObjectGuid target)
     PushRow(key, row);
 }
 
+bool MatchTrace::Runs(Player const* bot) { return ArenaKeyOf(bot) != 0; }
+
+void MatchTrace::OnOccasion(Player* bot, uint8 kind)
+{
+    uint32 const key = ArenaKeyOf(bot);
+    if (!key)
+        return;
+
+    TraceRow row;
+    row.Kind = TraceKind::Occasion;
+    row.Guid = bot->GetGUID().GetCounter();
+    row.Extra = kind;
+    PushRow(key, row);
+}
+
+void MatchTrace::OnClaim(Player* bot, uint8 what, ObjectGuid unit, uint32 spell)
+{
+    uint32 const key = ArenaKeyOf(bot);
+    if (!key)
+        return;
+
+    TraceRow row;
+    row.Kind = TraceKind::Claim;
+    row.Guid = bot->GetGUID().GetCounter();
+    row.Extra = what;
+    row.Other = unit.IsPlayer() ? unit.GetCounter() : 0;
+    row.Spell = spell;
+    PushRow(key, row);
+}
+
+void MatchTrace::OnTeamPhase(Player* bot, uint8 phase, ObjectGuid unit, float ownS, float enemyS)
+{
+    uint32 const key = ArenaKeyOf(bot);
+    if (!key)
+        return;
+
+    TraceRow row;
+    row.Kind = TraceKind::Team;
+    row.Guid = bot->GetGUID().GetCounter();
+    row.Extra = phase;
+    row.Other = unit.IsPlayer() ? unit.GetCounter() : 0;
+    row.X = ownS;
+    row.Y = enemyS;
+    PushRow(key, row);
+}
+
 std::string MatchTrace::StatusText()
 {
     size_t live = 0;
@@ -639,11 +758,12 @@ std::string MatchTrace::StatusText()
 
     uint64 const written = Written.load();
     return Acore::StringFormat(
-        "MATCHLOG: traces (TraceEvery {}, caps {} events / {} bytes): started {}, running {}, queued {}, written {} "
+        "MATCHLOG: traces (TraceEvery {}, caps {} events / {} bytes): started {} ({} by trace=1), running {}, queued "
+        "{}, written {} "
         "(mean {} bytes, max {}, mean {} events, mean format {} us), truncated {} ({} events dropped), dropped "
         "unfinished {}",
         sPlayerbotAIConfig.MatchLog.TraceEvery, sPlayerbotAIConfig.MatchLog.TraceMaxEvents,
-        sPlayerbotAIConfig.MatchLog.TraceMaxBytes, Started.load(), live, Queued.load(), written,
+        sPlayerbotAIConfig.MatchLog.TraceMaxBytes, Started.load(), ForcedTraces.load(), live, Queued.load(), written,
         written ? WrittenBytes.load() / written : 0, MaxWrittenBytes.load(),
         written ? WrittenEvents.load() / written : 0, written ? FormatMicroseconds.load() / written : 0,
         TruncatedTraces.load(), DroppedEvents.load(), DroppedTraces.load());
@@ -694,8 +814,9 @@ bool MatchTrace::HandleSelftestCommand(ChatHandler* handler, char const* /*args*
     record.Sides[1].Bots.push_back(bot);
 
     MatchTrace trace(record.MatchId, 1, 20000, 4194304);
-    TraceKind const kinds[] = {TraceKind::Pos,  TraceKind::CastStart, TraceKind::CastFinish, TraceKind::Cancel,
-                               TraceKind::CcOn, TraceKind::CcOff,     TraceKind::Action,     TraceKind::Death};
+    TraceKind const kinds[] = {TraceKind::Pos,   TraceKind::CastStart, TraceKind::CastFinish, TraceKind::Cancel,
+                               TraceKind::CcOn,  TraceKind::CcOff,     TraceKind::Action,     TraceKind::Occasion,
+                               TraceKind::Claim, TraceKind::Interrupt, TraceKind::Team,       TraceKind::Death};
     uint32 ms = 0;
     for (TraceKind const kind : kinds)
     {
@@ -705,13 +826,14 @@ bool MatchTrace::HandleSelftestCommand(ChatHandler* handler, char const* /*args*
         row.Guid = kind == TraceKind::Death ? 22 : 11;
         row.Other = 22;
         row.Spell = 118;
+        row.With = 1766;
         row.Extra = kind == TraceKind::CcOn || kind == TraceKind::CcOff ? MECHANIC_POLYMORPH : 1;
         row.Extra2 = AURA_REMOVE_BY_EXPIRE;
         row.X = -1234.56f;
         check(trace.Push(row), "a row under the caps is kept");
     }
 
-    trace.Finish(record, 900);
+    trace.Finish(record, 1200);
     std::string const line = trace.ToJson();
     check(MatchLog::JsonWellFormed(line), "the line is well-formed JSON");
     check(line.find("\"k\":\"cc_on\",\"u\":11,\"by\":22,\"spell\":118,\"mech\":\"polymorph\"") != std::string::npos &&
@@ -719,7 +841,12 @@ bool MatchTrace::HandleSelftestCommand(ChatHandler* handler, char const* /*args*
               line.find("\"cat\":\"interrupt\"") != std::string::npos &&
               line.find("\"x\":-1234.6") != std::string::npos,
           "the rows carry their fields");
-    check(line.find("{\"t\":900,\"k\":\"end\",\"winnerSide\":\"A\"}]}") != std::string::npos &&
+    check(
+        line.find("\"k\":\"occasion\",\"u\":11,\"kind\":\"dangerCrossed\"") != std::string::npos &&
+            line.find("\"k\":\"claim\",\"u\":11,\"what\":\"control\",\"tgt\":22,\"spell\":118") != std::string::npos &&
+            line.find("\"k\":\"interrupt\",\"u\":11,\"by\":22,\"spell\":118,\"with\":1766") != std::string::npos,
+        "the rows of occasions, claims and stopped casts carry their fields");
+    check(line.find("{\"t\":1200,\"k\":\"end\",\"winnerSide\":\"A\"}]}") != std::string::npos &&
               line.find("\"truncated\":false") != std::string::npos,
           "the end row closes an uncut trace");
     check(line.find("\"name\":\"Bravo \\\"B\\\"\",\"side\":\"B\",\"class\":\"rogue\"") != std::string::npos,
@@ -728,7 +855,7 @@ bool MatchTrace::HandleSelftestCommand(ChatHandler* handler, char const* /*args*
     for (size_t index = 1; index < trace.Rows().size(); ++index)
         ordered = ordered && trace.Rows()[index - 1].Ms <= trace.Rows()[index].Ms;
 
-    check(ordered && trace.Rows().size() == 8, "the rows are kept in order");
+    check(ordered && trace.Rows().size() == std::size(kinds), "the rows are kept in order");
     check(line.size() <= trace.EstimatedBytes(), "the estimate is an upper bound");
 
     // The event cap: a tiny cap cuts the positions, the deaths after the cut are kept, the line ends with the marker
@@ -845,9 +972,8 @@ bool MatchTrace::HandleSelftestCommand(ChatHandler* handler, char const* /*args*
     return true;
 }
 
-// The hooks: each returns after one test while no trace runs (LiveCount 0, always with TraceEvery 0), and in an
-// untraced arena after its mark, before the PerfMonitor op and the lock. The spell hooks also feed the natural tracer
-// (G0e), after its own one test.
+// The hooks: each returns after one test while no trace runs (LiveCount 0), and in an untraced arena after its mark,
+// before the PerfMonitor op and the lock. The spell hooks also feed the natural tracer (G0e), after its own one test.
 class MatchTraceSpellScript : public AllSpellScript
 {
 public:
@@ -872,10 +998,12 @@ public:
 
     void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* spellInfo, bool /*skipCheck*/) override
     {
-        ItemUse::OnSpellCast(spell, caster);
-        Awareness::OnSpellCast(spell, caster);
         if (NaturalTrace::Any())
             NaturalTrace::OnSpellCast(spell, caster, spellInfo);
+
+        // A stopped cast's author, before the filter: a pet and a triggered spell stop casts too
+        if (Stops.Any())
+            NameStops(spell, caster, spellInfo);
 
         uint32 const key = ArenaKeyOf(caster);
         if (!key || spell->IsTriggered() || spell->IsAutoRepeat())
@@ -886,7 +1014,6 @@ public:
 
     void OnSpellCastCancel(Spell* spell, Unit* caster, SpellInfo const* spellInfo, bool bySelf) override
     {
-        ItemUse::OnSpellCastCancel(spell, caster);
         if (NaturalTrace::Any())
             NaturalTrace::OnSpellCastCancel(spell, caster, spellInfo, bySelf);
 
@@ -900,16 +1027,34 @@ public:
         row.Spell = spellInfo ? spellInfo->Id : 0;
         row.Extra = bySelf ? 1 : 0;
         PushRow(key, row);
+        // An automatic shot or an on-next-swing spell is no cast that somebody stops
+        if (!bySelf && spellInfo && !spellInfo->IsAutoRepeatRangedSpell() &&
+            spell->GetCurrentContainer() != CURRENT_MELEE_SPELL)
+            Stops.Note(key, row.Guid, row.Spell, getMSTime());
     }
 
 private:
+    // The cast hook comes after the spell's interrupt effect ran on its targets
+    static void NameStops(Spell* spell, Unit* caster, SpellInfo const* spellInfo)
+    {
+        uint32 const key = ArenaKeyOfAny(caster);
+        if (!key || !spellInfo || !spellInfo->HasEffect(SPELL_EFFECT_INTERRUPT_CAST))
+            return;
+
+        for (TargetInfo const& target : *spell->GetUniqueTargetInfo())
+        {
+            if (target.missCondition == SPELL_MISS_NONE && target.targetGUID.IsPlayer())
+                NameStop(key, target.targetGUID.GetCounter(), caster, spellInfo->Id);
+        }
+    }
+
     static void PushCast(uint32 key, TraceKind kind, Spell* spell, Unit* caster, SpellInfo const* spellInfo)
     {
         TraceRow row;
         row.Kind = kind;
         row.Guid = caster->GetGUID().GetCounter();
         row.Spell = spellInfo ? spellInfo->Id : 0;
-        row.Other = PlayerCounter(spell->m_targets.GetUnitTarget());
+        row.Other = PlayerCounter(ObjectAccessor::GetUnit(*caster, spell->m_targets.GetUnitTargetGUID()));
         PushRow(key, row);
     }
 };
@@ -928,6 +1073,10 @@ public:
         uint32 const key = ArenaKeyOf(unit);
         if (!key || !aura)
             return;
+
+        // The aura's effects have run: a cast they stopped has its author now
+        if (Stops.Any() && StopsCasts(aura->GetSpellInfo()))
+            NameStop(key, unit->GetGUID().GetCounter(), aura->GetCaster(), aura->GetId());
 
         uint8 const mechanic = CcMechanicOf(aura->GetSpellInfo());
         if (!mechanic)

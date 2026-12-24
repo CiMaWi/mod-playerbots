@@ -373,6 +373,16 @@ public:
         return key;
     }
 
+    // Who logs out first when bots must go: those past their minimum online time, then the most over-served
+    static bool LogoutBefore(LoginKey const& a, LoginKey const& b)
+    {
+        if (a.ready != b.ready)
+            return a.ready;
+        if (a.credit != b.credit)
+            return a.credit < b.credit;
+        return a.tie < b.tie;
+    }
+
     static bool Before(LoginKey const& a, LoginKey const& b)
     {
         if (a.ready != b.ready)
@@ -464,8 +474,9 @@ private:
 // H4a: retiring never-met random bots (Playerbots.Population.Retire.*). In a level range persistently over its target
 // (H3), offline roster bots no real player knows are deleted: acquaintance score at most maxScore (0: never met;
 // DH.2), in no guild with a real player, on no real player's friend list, in no arena team, in no group,
-// no guild leader, not in a ladder roster, not away on an arena server and not on a lab clone account. At most a few
-// per pass and per hour, never so many that a range falls below its target (DH.3).
+// no guild leader, not in a ladder roster, not away on an arena server and not on a lab clone account. A member of a
+// raiding bot guild stays too (guilds WGU.6). At most a few per pass and per hour, never so many that a range falls
+// below its target (DH.3). Global progression's replacement at the ceiling (GP52) uses the same protections.
 
 enum RetireProtect : uint32_t
 {
@@ -478,9 +489,11 @@ enum RetireProtect : uint32_t
     RetireLadderRoster = 1u << 6,   // named in playerbots_ladder_roster
     RetireGrouped = 1u << 7,        // in a group (saved groups outlive a logout)
     RetireClone = 1u << 8,          // on a lab-bots clone account, or no account known
+    RetireCircle = 1u << 9,         // another bot of its circle holds a shared statement (BotCircleRules.h)
+    RetireRaidGuild = 1u << 10,     // in a raiding bot guild of the guild book (guilds WGU.6)
 };
 
-constexpr uint32_t RetireProtectBits = 9;
+constexpr uint32_t RetireProtectBits = 11;
 
 // One bot the pass looks at: its level, its highest acquaintance score with a real player and its protections
 struct RetireCandidate
@@ -599,8 +612,8 @@ inline std::vector<uint32_t> SelectRetirees(std::vector<RetireCandidate> const& 
 // The protections as text (log lines): "guild|friend|...", "score" when only the score protects
 inline std::string RetireReasons(uint32_t protect, uint32_t score, uint32_t maxScore)
 {
-    static char const* const names[RetireProtectBits] = {"online", "away",   "guild", "friend", "arena",
-                                                         "leader", "ladder", "group", "clone"};
+    static char const* const names[RetireProtectBits] = {"online", "away",  "guild", "friend", "arena", "leader",
+                                                         "ladder", "group", "clone", "circle", "raid"};
     std::string text;
     for (uint32_t bit = 0; bit < RetireProtectBits; ++bit)
         if (protect & (1u << bit))
@@ -896,6 +909,60 @@ inline std::string ResizePlanText(std::vector<ResizeRange> const& ranges)
     return text;
 }
 
+// One row of playerbots_account_type as the startup factory's account count reads it
+struct AccountRow
+{
+    uint8_t type = 0;            // 0 unassigned, 1 RNDbot, 2 AddClass
+    bool hasCharacters = false;  // in this realm
+    bool ownPrefix = false;      // the account's name has this instance's prefix
+};
+
+struct AccountNeeds
+{
+    uint32_t rndBot = 0;
+    uint32_t addClass = 0;
+    uint32_t configured = 0;  // Playerbots.RandomBotAccountCount
+};
+
+struct AccountTotal
+{
+    uint32_t calculated = 0;   // the accounts in use and the ones still missing
+    uint32_t total = 0;        // the same, or the configured count if that is larger
+    uint32_t otherPrefix = 0;  // rows skipped: another prefix
+    uint32_t unused = 0;       // rows skipped: own, unassigned, no characters in this realm
+};
+
+// The accounts the startup factory covers: it makes and fills `<prefix>0 .. <prefix><total - 1>`. So only accounts of
+// that prefix count. A foreign row would raise the total above the own accounts, and the factory would then make new
+// accounts at every start. Unassigned accounts without characters here belong to other realms on the login database.
+inline AccountTotal CountAccounts(std::vector<AccountRow> const& rows, AccountNeeds const& needs)
+{
+    AccountTotal result;
+    uint32_t rndBot = 0;
+    uint32_t addClass = 0;
+    uint32_t unassigned = 0;
+    for (AccountRow const& row : rows)
+    {
+        if (!row.ownPrefix)
+            ++result.otherPrefix;
+        else if (row.type == 1)
+            ++rndBot;
+        else if (row.type == 2)
+            ++addClass;
+        else if (row.type == 0 && row.hasCharacters)
+            ++unassigned;
+        else if (row.type == 0)
+            ++result.unused;
+    }
+
+    // The unassigned accounts cover what is missing of both kinds; the rest is made
+    uint32_t const missing = (needs.rndBot > rndBot ? needs.rndBot - rndBot : 0) +
+                             (needs.addClass > addClass ? needs.addClass - addClass : 0);
+    result.calculated = rndBot + addClass + std::max(unassigned, missing);
+    result.total = std::max(result.calculated, needs.configured);
+    return result;
+}
+
 // WL19a: the startup factory's refill (RandomPlayerbotFactory::CreateRandomBots). Upstream fills every bot account to
 // a full set of characters at every start. Where the population follows the targets (BotKind::FollowsTargets) the
 // roster is filled only while it is empty, up to its count (RefillTarget), so a resize's deletions stay deleted, and
@@ -986,17 +1053,18 @@ struct LogoutFacts
     bool dead = false;  // a body or a ghost: it comes back in the world, not after a logout (upkeep WU34)
     bool purpose =
         false;  // a live group purpose: its group's, or its own before a group exists (groups and guilds WS1a)
+    bool keptTeam = false;  // its ladder team stays online whole (KeptTeams)
 };
 
 // The facts that keep the bot online, one bit each in the order of the fields (bit 0: not in world ... bit 10: a
-// game-client master, bit 11: dead, bit 12: a live group purpose); the world log's Logout row carries this set as its
-// id, so a new fact is appended, never inserted
+// game-client master, bit 11: dead, bit 12: a live group purpose, bit 13: a kept ladder team); the world log's Logout
+// row carries this set as its id, so a new fact is appended, never inserted
 inline uint32_t LogoutKeeps(LogoutFacts const& facts)
 {
     bool const keeps[] = {!facts.inWorld,     facts.teleporting,       facts.inFlight,         facts.inCombat,
                           facts.grouped,      facts.inBgOrArena,       facts.inBattlefield,    facts.lfgActive,
                           facts.ladderMoving, facts.onInstanceableMap, facts.gameClientMaster, facts.dead,
-                          facts.purpose};
+                          facts.purpose,      facts.keptTeam};
     uint32_t bits = 0;
     for (uint32_t i = 0; i < std::size(keeps); ++i)
         if (keeps[i])

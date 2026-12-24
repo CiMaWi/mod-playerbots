@@ -28,22 +28,29 @@ enum class TraceKind : uint8
     CcOn,
     CcOff,
     Action,
-    Death
+    Death,
+    Occasion,
+    Claim,
+    Interrupt,
+    Team
 };
 
 // One event of a trace: plain values only (no strings, no game objects), formatted on the writer thread. Guid and
-// Other are player guid counters (0 = none); Other is the target, the caster of a CC or the killer (the owner of a pet
-// or totem).
+// Other are player guid counters (0 = none); Other is the target, the caster of a CC, the author of a stopped cast or
+// the killer (the owner of a pet or totem).
 struct TraceRow
 {
     // Milliseconds since the gates opened (the natural tracer: since its sampler started)
     uint32 Ms = 0;
     TraceKind Kind = TraceKind::Pos;
-    // Pos: health %; Cancel: 1 = cancelled by the caster; CcOn/CcOff: the mechanic; Action: the skill category
+    // Pos: health %; Cancel: 1 = cancelled by the caster; CcOn/CcOff: the mechanic; Action: the skill category;
+    // Occasion: its kind; Claim: MatchTraceRules::ClaimIndex; Team: TeamReadRules::Phase (X, Y: the sides' seconds)
     uint8 Extra = 0;
     // CcOff: the AuraRemoveMode
     uint8 Extra2 = 0;
     uint32 Spell = 0;
+    // Interrupt: the spell that stopped the cast
+    uint32 With = 0;
     uint64 Guid = 0;
     uint64 Other = 0;
     float X = 0.0f;
@@ -63,9 +70,10 @@ struct TraceUnit
     uint8 ClassId = 0;
 };
 
-// Playerbots.MatchLog.TraceEvery: one arena match in N, chosen by the FNV-1a hash of
-// its match id, keeps a trace: the casts (start, finish, cancel) of the participants, CC applied and removed, deaths,
-// the executed actions of the skill categories and the positions every second. At the match end the trace is one JSON
+// A harness match started with trace=1 keeps a trace, and with Playerbots.MatchLog.TraceEvery one arena match in N,
+// chosen by the FNV-1a hash of its match id: the casts (start, finish, cancel) of the participants, who stopped one,
+// CC applied and removed, deaths, the executed actions of the skill categories, the occasions of a counting bot, a
+// bot's claims and goals as its group sees them, and the positions every second. At the match end the trace is one JSON
 // line in <LogsDir>/pvptest/traces-<date>.jsonl, keyed by the match id of its record in matches-<date>.jsonl.
 // The buffer of a match is pushed to on its arena map's thread; the registry of the running traces (instance id ->
 // trace) is shared and guarded by one mutex, which the hooks take only for a player in a traced arena (a lock-free
@@ -76,7 +84,7 @@ struct TraceUnit
 class MatchTrace
 {
 public:
-    MatchTrace(std::string matchId, uint32 every, uint32 maxEvents, uint32 maxBytes);
+    MatchTrace(std::string matchId, uint32 every, uint32 maxEvents, uint32 maxBytes, bool forced = false);
 
     // Appends a row; false when the caps dropped it. Deaths may use a reserve the other rows cannot take; once the
     // trace is cut, only deaths are kept
@@ -98,14 +106,25 @@ public:
     // every > 0 and Hash(matchId) % every == 0
     static bool Selected(std::string const& matchId, uint32 every);
 
-    // Map thread, from MatchLog::OnArenaStart: a trace for this arena when Playerbots.MatchLog.TraceEvery selects it
-    static void Begin(uint32 instanceId, std::string const& matchId);
+    // Map thread, from MatchLog::OnArenaStart: a trace for this arena when forced (trace=1) or when
+    // Playerbots.MatchLog.TraceEvery selects it
+    static void Begin(uint32 instanceId, std::string const& matchId, bool forced);
     // From MatchLog::OnEnd: closes the trace with the record's facts. The next update of the arena's map queues it to
     // the writer: the core ends an arena inside the killing blow, before the death hook of that blow has run.
     static void End(uint32 instanceId, PvpTestMatchRecord const& record);
     // Map thread, from PlayerbotAI::EndExecutedCount: an executed action of a skill category (one test when no trace
     // runs)
     static void OnAction(Player* bot, uint8 category, ObjectGuid target);
+    // Map thread, from the bot's own update. Whether the bot is in a traced arena (one test when no trace runs)
+    static bool Runs(Player const* bot);
+    // An occasion of the bot (Occasion::Note), its kind as a number
+    static void OnOccasion(Player* bot, uint8 kind);
+    // A new claim or goal of the bot (MatchTraceRules::ClaimIndex) about a unit (0 = none); spell: the press's, 0 for
+    // a goal
+    static void OnClaim(Player* bot, uint8 what, ObjectGuid unit, uint32 spell);
+    // The bot reads a new phase of its team's fight (TeamReadRules::Phase) about a unit (0 = none), with the seconds
+    // until its own side and the enemy lose their next member (-1 = unknown)
+    static void OnTeamPhase(Player* bot, uint8 phase, ObjectGuid unit, float ownS, float enemyS);
 
     // The traces line of .playerbots matchlog status
     static std::string StatusText();
@@ -119,6 +138,7 @@ private:
     std::string _winnerSide;
     uint8 _arenaType = 0;
     bool _rated = false;
+    bool _forced = false;
     uint32 _every = 0;
     uint32 _maxEvents = 0;
     uint32 _maxBytes = 0;

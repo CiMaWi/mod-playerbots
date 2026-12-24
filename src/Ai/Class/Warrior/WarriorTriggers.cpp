@@ -5,23 +5,57 @@
  */
 
 #include "WarriorTriggers.h"
+
+#include "ChargeStanceRules.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
+#include "WarriorActions.h"
 
 namespace
 {
+constexpr uint32 SPELL_ENRAGED_REGENERATION = 55694;
+constexpr uint32 SPELL_WARBRINGER = 57499;
 constexpr uint32 SPELL_VIGILANCE = 50720;
 constexpr uint32 SPELL_SHATTERING_THROW = 64382;
-constexpr uint32 SPELL_DIVINE_SHIELD = 642;
-constexpr uint32 SPELL_ICE_BLOCK = 45438;
-constexpr uint32 SPELL_BLESSING_OF_PROTECTION = 41450;
-constexpr uint32 SPELL_COMMANDING_PRESENCE_RANKS[] = { 12318, 12857, 12858, 12860, 12861 };
+
+constexpr float LONG_LIFE_SECONDS = 30.0f;
+
+// charge: the bot's rank, 0 while it knows none
+warrior::ChargeStanceRules::Facts ChargeFacts(Player* bot, uint32 charge)
+{
+    warrior::ChargeStanceRules::Facts facts;
+    facts.knowsCharge = charge != 0;
+    facts.warbringer = bot->HasTalent(SPELL_WARBRINGER, bot->GetActiveSpec());
+    facts.cooling = charge && bot->GetSpellHistory()->HasCooldown(charge);
+    facts.inCombat = bot->IsInCombat();
+    return facts;
 }
+}  // namespace
 
 bool BloodrageBuffTrigger::IsActive()
 {
     return AI_VALUE2(uint8, "health", "self target") >= sPlayerbotAIConfig.MediumHealth &&
            AI_VALUE2(uint8, "rage", "self target") < 20;
+}
+
+bool EnrageWantedTrigger::IsActive()
+{
+    return bot->HasSpell(SPELL_ENRAGED_REGENERATION) &&
+           !bot->GetSpellHistory()->HasCooldown(SPELL_ENRAGED_REGENERATION) && !bot->HasAuraState(AURA_STATE_ENRAGE);
+}
+
+bool ChargeStanceTrigger::IsActive()
+{
+    if (bot->IsInCombat() || bot->GetShapeshiftForm() == FORM_BATTLESTANCE)
+        return false;
+    return warrior::ChargeStanceRules::StanceDue(ChargeFacts(bot, AI_VALUE2(uint32, "spell id", "charge")), false,
+                                                 AI_VALUE2(bool, "mounted", "self target"),
+                                                 bot->GetPower(POWER_RAGE) / 10);
+}
+
+bool ChargeOverTrigger::IsActive()
+{
+    return warrior::ChargeStanceRules::ChargeOver(ChargeFacts(bot, AI_VALUE2(uint32, "spell id", "charge")));
 }
 
 bool VigilanceTrigger::IsActive()
@@ -47,94 +81,13 @@ bool VigilanceTrigger::IsActive()
     return true;
 }
 
-bool ShatteringThrowTrigger::IsActive()
+bool LongTargetLifeTrigger::IsActive()
 {
-    if (!bot->HasSpell(SPELL_SHATTERING_THROW) || bot->GetSpellHistory()->HasCooldown(SPELL_SHATTERING_THROW))
-        return false;
-
-    GuidVector enemies = AI_VALUE(GuidVector, "possible targets");
-
-    for (ObjectGuid const& guid : enemies)
-    {
-        Unit* enemy = botAI->GetUnit(guid);
-        if (!enemy || !enemy->IsAlive() || enemy->IsFriendlyTo(bot))
-            continue;
-
-        if (bot->IsWithinDistInMap(enemy, 25.0f) &&
-            (enemy->HasAura(SPELL_DIVINE_SHIELD) ||
-             enemy->HasAura(SPELL_ICE_BLOCK) ||
-             enemy->HasAura(SPELL_BLESSING_OF_PROTECTION)))
-        {
-            return true;
-        }
-    }
-
-    return false;
+    return AI_VALUE2(float, "estimated lifetime", "current target") >= LONG_LIFE_SECONDS;
 }
 
-bool BattleShoutTrigger::IsActive()
+bool ShatteringThrowTrigger::IsActive()
 {
-    if (!BuffTrigger::IsActive())
-        return false;
-
-    uint32 battleShoutSpellId = AI_VALUE2(uint32, "spell id", "battle shout");
-    if (!battleShoutSpellId)
-        return false;
-
-    SpellInfo const* bsInfo = sSpellMgr->GetSpellInfo(battleShoutSpellId);
-    if (!bsInfo)
-        return false;
-
-    int32 bsApValue = 0;
-    for (uint8 eff = 0; eff < MAX_SPELL_EFFECTS; ++eff)
-    {
-        if (bsInfo->Effects[eff].ApplyAuraName == SPELL_AURA_MOD_ATTACK_POWER)
-        {
-            bsApValue = bsInfo->Effects[eff].BasePoints + 1;
-            break;
-        }
-    }
-    if (!bsApValue)
-        return false;
-
-    static const float commandingPresenceBonus[]   = {
-        0.05f, 0.10f, 0.15f, 0.20f, 0.25f };
-
-    float cpBonus = 0.0f;
-    for (int rank = 4; rank >= 0; --rank)
-    {
-        if (bot->HasAura(SPELL_COMMANDING_PRESENCE_RANKS[rank]))
-        {
-            cpBonus = commandingPresenceBonus[rank];
-            break;
-        }
-    }
-    int32 effectiveBsAp = int32(bsApValue * (1.0f + cpBonus));
-
-    static char const* blessingNames[] = {
-        "blessing of might", "greater blessing of might", nullptr
-    };
-    for (int i = 0; blessingNames[i] != nullptr; ++i)
-    {
-        Aura* bom = botAI->GetAura(blessingNames[i], bot);
-        if (!bom)
-            continue;
-
-        SpellInfo const* bomInfo = bom->GetSpellInfo();
-        if (!bomInfo)
-            continue;
-
-        for (uint8 eff = 0; eff < MAX_SPELL_EFFECTS; ++eff)
-        {
-            if (bomInfo->Effects[eff].ApplyAuraName == SPELL_AURA_MOD_ATTACK_POWER)
-            {
-                int32 bomApValue = bomInfo->Effects[eff].BasePoints + 1;
-                if (bomApValue >= effectiveBsAp)
-                    return false;
-                break;
-            }
-        }
-    }
-
-    return true;
+    return bot->HasSpell(SPELL_SHATTERING_THROW) && !bot->GetSpellHistory()->HasCooldown(SPELL_SHATTERING_THROW) &&
+           CastShatteringThrowAction::ImmuneEnemy(bot);
 }

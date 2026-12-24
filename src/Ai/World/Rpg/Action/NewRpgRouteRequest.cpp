@@ -166,7 +166,7 @@ static void DirectWalkOf(Player* bot, TravelRoute::Request& request)
     TravelRoute::Point const& to = request.goal;
     float const straight = TravelRoute::Distance(from, to);
     if (from.mapId != bot->GetMapId() || to.mapId != from.mapId || bot->GetTransport() ||
-        straight > TravelRoute::DIRECT_YARDS)
+        (straight > TravelRoute::DIRECT_YARDS && !request.straight))
         return;
 
     PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Travel::DirectWalk")
@@ -206,11 +206,15 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
         snapshot.knownTaxi.fill(0);
     if (!TestConstraints::OwnFlyingAllowed(botAI->testConstraints))  // nofly: a taxi is the bot's only flying
         snapshot.flyOutland = snapshot.flyNorthrend = false;
+    if (botAI->GetTravel().HoldsGhostTrip())
+        snapshot.AsGhost();
     // With the plain copy of what the record of failed attempts refuses now (TravelLegs::NextRequest, CONTRACT C3)
     TravelRoute::Request request = TravelLegs::NextRequest(
         snapshot, {data.dest.GetMapId(), data.dest.GetPositionX(), data.dest.GetPositionY(), data.dest.GetPositionZ()},
         FailedAttempts::LiveEntries(botAI->GetTravel().Failures(), getMSTime()));
-    request.freeRides = TestConstraints::RidesFree(botAI->testConstraints);  // a test's case that must ride
+    request.freeRides = TestConstraints::RidesFree(botAI->testConstraints);     // a test's case that must ride
+    request.straight = TestConstraints::WalksStraight(botAI->testConstraints);  // and one that must pass a place
+    request.blocked = botAI->GetTravel().BlockedSpots();
     EndsByWalk(bot, request);
     DirectWalkOf(bot, request);
     data.goalWalks.clear();  // a leave's rest (TakeShortcut)
@@ -325,7 +329,8 @@ bool NewRpgTravelAction::TakeRoute(HeldTrip& data)
                             {"goal_nodes", static_cast<float>(counts.goalNodes)},
                             {"refused", static_cast<float>(TravelRoute::RefusedCount(counts))}},
                            data.tripId);
-        if (route.failure == TravelRoute::Failure::NoStartNode)
+        // AV5a: where creatures shut the way, a start without a walk is theirs, not a spot the bot is stuck at
+        if (route.failure == TravelRoute::Failure::NoStartNode && !data.trip.wayBlocked)
             return StartRefused(data, data.startJoinsNone);
         return LegFailed(data, TravelLegs::FailReason::NoRoute);
     }

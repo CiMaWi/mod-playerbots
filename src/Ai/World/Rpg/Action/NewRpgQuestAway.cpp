@@ -11,9 +11,11 @@
 #include <algorithm>
 #include <cmath>
 #include <ctime>
+#include <iterator>
 #include <list>
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include "Creature.h"
 #include "GameObject.h"
@@ -23,11 +25,16 @@
 #include "NewRpgInternal.h"
 #include "ObjectMgr.h"
 #include "PlannerBotState.h"
-#include "PlannerService.h"
+#include "PlannerIndexViews.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "Playerbots.h"
 #include "QuestAway.h"
+#include "QuestFailRecord.h"
 #include "QuestIndex.h"
+#include "QuestLogRules.h"
+#include "QuestLogWalk.h"
+#include "QuestPlaceGate.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 
@@ -84,7 +91,8 @@ EnderLook EnderAwayLook(Player* bot, uint32 questId)
         if (at >= index->places.size())
             continue;
         Planner::QuestPlace const& place = index->places[at];
-        if (place.mapId != bot->GetMapId() || !Planner::EnderUsable(place, team))
+        if (place.mapId != bot->GetMapId() || !Planner::EnderUsable(place, team) ||
+            !Planner::PlaceGate::OpenFor(bot, place))
             continue;
         float const yards = std::hypot(place.x - bot->GetPositionX(), place.y - bot->GetPositionY());
         look.usableInReach = look.usableInReach || yards <= ENDER_AWAY_REACH_YARDS;
@@ -154,4 +162,26 @@ bool NewRpgInternal::NoteEnderAway(PlayerbotAI* botAI, uint32 questId)
                        hold ? static_cast<float>(*hold) / IN_MILLISECONDS : 0.0f,
                        {{"strikes", static_cast<float>(strikes + (hold ? 1 : 0))}}, questId);
     return false;
+}
+
+std::vector<uint32> NewRpgInternal::GivenUpQuests(Player* bot)
+{
+    std::vector<uint32> quests = Planner::QuestLog::Read(QuestFailRecord::RowsOf(bot->GetGUID().GetCounter())).givenUp;
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    if (!botAI || !botAI->planner.goals)
+        return quests;
+    // Planner PT5 and planner-3 PV6: the quests held for an ender that is away or a target that is dead, until its
+    // respawn time
+    uint64 const nowMs = GameTime::GetGameTime().count() * 1000ULL;
+    std::vector<uint32> const away =
+        Planner::QuestAway::Held(botAI->planner.goals->away, nowMs, [bot](uint32 quest) { return InLog(bot, quest); });
+    std::vector<uint32> const spawn = Planner::QuestAside::Held(
+        botAI->planner.goals->aside, nowMs, [bot](uint32 quest) { return QuestProgress(bot, quest); });
+    std::vector<uint32> held;
+    std::set_union(away.begin(), away.end(), spawn.begin(), spawn.end(), std::back_inserter(held));
+    if (held.empty())
+        return quests;
+    std::vector<uint32> merged;
+    std::set_union(quests.begin(), quests.end(), held.begin(), held.end(), std::back_inserter(merged));
+    return merged;
 }

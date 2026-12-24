@@ -605,7 +605,8 @@ inline constexpr char const* WISH_HOLD_SENTENCE = "Wait with what you said you w
 inline constexpr char const* WISH_HOLD_STATE = "waiting with its wish";
 
 // The catalogue's sentence of the act wish_go (groups-2 GR16): the person agrees to the bot's wish.
-inline constexpr char const* WISH_GO_SENTENCE = "Go ahead with what you said you want to do.";
+inline constexpr char const* WISH_GO_SENTENCE =
+    "Go ahead with what you said you want to do or asked to begin, once the person agrees. It begins by this act only.";
 
 // How the act wish_go reads in the bot's state.
 inline constexpr char const* WISH_GO_STATE = "going ahead with its wish";
@@ -626,14 +627,45 @@ inline constexpr char const* TAKE_SEAT_STATE = "taking you into the party";
 
 // The catalogue's sentence of the act group_aim (groups-2 GR20): the person names what its company is for.
 inline constexpr char const* GROUP_AIM_SENTENCE =
-    "Set what the party you share with the person you are talking to is for: questing, or an elite quest of your log.";
+    "Set what the party you share with the person you are talking to is for: questing, an elite quest of your log, or "
+    "a dungeon to go to together.";
 
-// The parameter quest of group_aim: an elite quest of the bot's log by name, or the word GROUP_AIM_QUESTING.
-inline constexpr char const* GROUP_AIM_QUEST = "The elite quest of your log the party is for, or questing.";
+// The parameter quest of group_aim: an elite quest of the bot's log or a dungeon by name (groups-3 GC10), or the word
+// GROUP_AIM_QUESTING.
+inline constexpr char const* GROUP_AIM_QUEST =
+    "The elite quest of your log or the dungeon the party is for, by name, or questing.";
 inline constexpr char const* GROUP_AIM_QUESTING = "questing";
 
 // How the act group_aim reads in the bot's state. {quest} stands for the parameter of that name.
 inline constexpr char const* GROUP_AIM_STATE = "making {quest} the party's aim";
+
+// The catalogue's sentence of the act side_order (battlegrounds VB20a), and of its parameters.
+inline constexpr char const* SIDE_ORDER_SENTENCE =
+    "In a battleground, have bots of your side do what the person you are talking to asks: the nearest that fit go.";
+inline constexpr char const* SIDE_ORDER_ORDER =
+    "guard a place, take it, help there, come with the person, or free: take their last order back.";
+inline constexpr char const* const SIDE_ORDER_WORDS[] = {"guard", "take", "help", "come", "free"};
+inline constexpr char const* SIDE_ORDER_PLACE =
+    "A place of this battleground by its name, or here: where the person is.";
+inline constexpr char const* SIDE_ORDER_HERE = "here";
+inline constexpr char const* SIDE_ORDER_NUMBER = "How many bots are asked for.";
+
+// How the act side_order reads in the bot's state. {order}, {place} stand for the parameters of that name.
+inline constexpr char const* SIDE_ORDER_STATE = "passing on the order to {order}: {place}";
+
+// The catalogue's sentence of the act lead_way (groups-3 GC13): in a dungeon with a person, who goes first.
+inline constexpr char const* LEAD_WAY_SENTENCE =
+    "Settle who goes first through the dungeon you are in with the person you are talking to.";
+
+// The parameter who of lead_way: one of the two words LEAD_WAY_ME, LEAD_WAY_YOU, as the person means them.
+inline constexpr char const* LEAD_WAY_WHO =
+    "me: the person goes first and you follow; you: your party's tank goes first and they follow.";
+inline constexpr char const* LEAD_WAY_ME = "me";
+inline constexpr char const* LEAD_WAY_YOU = "you";
+inline constexpr char const* const LEAD_WAY_WORDS[] = {LEAD_WAY_ME, LEAD_WAY_YOU};
+
+// How the act lead_way reads in the bot's state.
+inline constexpr char const* LEAD_WAY_STATE = "settling who goes first";
 
 // The catalogue's sentence of the act share_quest.
 inline constexpr char const* SHARE_QUEST_SENTENCE = "Share a quest of your log with your group.";
@@ -689,11 +721,6 @@ inline constexpr char const* USE_ITEM_ITEM = "An item you wear or carry, by name
 inline constexpr char const* USE_ITEM_TARGET =
     "Whom or what it is used on, by name; your own name for yourself or when it needs no target.";
 
-// The catalogue's sentence of the act attack_own_target.
-inline constexpr char const* ATTACK_OWN_TARGET_SENTENCE = "Attack the enemy you have targeted.";
-
-// The catalogue's sentence of the target parameter of attack.
-inline constexpr char const* ATTACK_TARGET = "The enemy you have targeted, by name.";
 }  // namespace Acts
 
 // ---------------------------------------------------------------------------------------------
@@ -826,6 +853,10 @@ inline constexpr char const* NEEDS_WHEN_PASSING = " when I pass by";
 // Follows what a need without a price buys; what going without costs follows.
 inline constexpr char const* NEEDS_NO_COST = ", at no cost; going without means ";
 
+// Follows what a need without a gold price buys when honor, arena points or marks pay for it.
+inline constexpr char const* NEEDS_NO_GOLD =
+    ", paid in honor, arena points or marks rather than gold; going without means ";
+
 // How much of a need's price the bot's gold covers: all, a part (the amount between the two), none.
 inline constexpr char const* NEEDS_ALL_SET_ASIDE = "the gold is set aside";
 inline constexpr char const* NEEDS_PART_OPENS = "only ";
@@ -834,6 +865,12 @@ inline constexpr char const* NEEDS_NONE_SET_ASIDE = "none of it is set aside";
 
 // Follows the gold set aside for a need with a price; what going without costs follows.
 inline constexpr char const* NEEDS_GOING_WITHOUT = "; going without means ";
+
+// A need the auction house is to fill: NEEDS_MARKET_LEAD, the item, NEEDS_MARKET_PAY, the most it pays,
+// NEEDS_MARKET_EACH when it looks for more than one; how much of it is set aside follows.
+inline constexpr char const* NEEDS_MARKET_LEAD = "I am looking for ";
+inline constexpr char const* NEEDS_MARKET_PAY = " at the auction house and would pay at most ";
+inline constexpr char const* NEEDS_MARKET_EACH = " for each";
 
 // What the bot saves for when no need and no riding rank names it.
 inline constexpr char const* NEEDS_WHAT_IS_COMING = "what is coming";
@@ -850,7 +887,8 @@ inline constexpr char const* NEEDS_SHORT_FOR = " short for ";
 // GROUP_OPEN, its class word, GROUP_AND and its role word, GROUP_PERSON for a player, GROUP_LEADS for the leader, a
 // full stop. The purpose, aim and wish lines: their start, the words, a full stop; a wish's reason in GROUP_REASON_*.
 inline constexpr char const* GROUP_SENTENCE =
-    "Your group: its members with class and role, who leads, what it is for, its aim, and the wish you said.";
+    "Your group: its members with class and role, who leads, what it is for, its aim, the dungeon you are in with who "
+    "goes first and what you wait for, and the wish you said.";
 inline constexpr char const* GROUP_NONE = "I am in no group.";
 inline constexpr char const* GROUP_ME = " (me)";
 inline constexpr char const* GROUP_OPEN = ": ";
@@ -864,6 +902,27 @@ inline constexpr char const* GROUP_PURPOSE = "The group's purpose: ";
 inline constexpr char const* GROUP_AIM = "The group's aim: ";
 inline constexpr char const* GROUP_WISH = "My wish: ";
 inline constexpr char const* GROUP_SUGGEST = "My suggestion for the group: ";
+// Groups-3 GC13: a dungeon party's line: GROUP_DUNGEON and the dungeon's name, who goes first (GROUP_FIRST_ME for the
+// bot itself, else GROUP_AND, the name and GROUP_FIRST), GROUP_AND and what the party waits for (GROUP_WAITS, by its
+// word, DungeonCompanyRules::WAIT_WORDS), a full stop.
+inline constexpr char const* GROUP_DUNGEON = "Our dungeon: ";
+inline constexpr char const* GROUP_FIRST_ME = ", I go first";
+inline constexpr char const* GROUP_FIRST = " goes first";
+// Groups-3 GC20: after the dungeon's name while the bot is not in it, in the group topic and the state key dungeon.
+inline constexpr char const* GROUP_NOT_INSIDE = ", not entered yet";
+struct WaitText
+{
+    char const* Word;
+    char const* Text;
+};
+inline constexpr WaitText GROUP_WAITS[] = {{"logged_out", "we wait for the player, who has logged out"},
+                                           {"dead", "we wait for the player, who is dead"},
+                                           {"outside", "we wait for the player to come in"},
+                                           {"members", "we wait for the rest of us to come in"},
+                                           {"start_word", "we wait for the player's word to start"},
+                                           {"held", "the player asked us to wait"},
+                                           {"away", "we wait for the player to catch up"},
+                                           {"rest", "we wait for the player to rest"}};
 inline constexpr char const* GROUP_REASON_OPEN = " (";
 inline constexpr char const* GROUP_REASON_CLOSE = ")";
 }  // namespace Lookups
@@ -948,6 +1007,29 @@ inline constexpr char const* NO_OFFER = "You have not asked them to join your pa
 // What the model is told when group_aim finds no company in the bot's group (groups-2 GR20).
 inline constexpr char const* NO_COMPANY = "You and the person are not companions in one party.";
 
+// What the model is told when group_aim names a dungeon no bot of the party goes to (groups-3 GC10), the asked bot's
+// own reason: level, no_way, not_there.
+inline constexpr char const* DUNGEON_LEVEL = "That dungeon is not for your level.";
+inline constexpr char const* NO_WAY = "You know no way to that dungeon on foot.";
+inline constexpr char const* NOT_THERE = "Your party cannot take that dungeon on.";
+
+// What the model is told when the dungeon's name fits several wings (which_wing, groups-3 GC10): the wings by the
+// dungeon finder's names.
+inline constexpr char const* WINGS_MONASTERY =
+    "The Scarlet Monastery has four wings: Graveyard, Library, Armory and Cathedral. Ask which one they mean.";
+inline constexpr char const* WINGS_BLACKROCK_DEPTHS =
+    "Blackrock Depths has two parts: Prison and Upper City. Ask which one they mean.";
+inline constexpr char const* WINGS_STRATHOLME =
+    "Stratholme has two parts: Main Gate and Service Entrance. Ask which one they mean.";
+inline constexpr char const* WINGS_MARAUDON =
+    "Maraudon has three parts: Orange Crystals, Purple Crystals and Pristine Waters. Ask which one they mean.";
+inline constexpr char const* WINGS_DIRE_MAUL =
+    "Dire Maul has three wings: East, West and North. Ask which one they mean.";
+
+// What the model is told when the reason is no_dungeon or no_tank (lead_way, groups-3 GC13).
+inline constexpr char const* NO_DUNGEON = "You are in no dungeon together with them.";
+inline constexpr char const* NO_TANK = "No one but them could tank for you, so they have to go first.";
+
 // What the model is told when the reason is quest_declined (accept_quest, LC33): why the bot takes no such quest.
 inline constexpr char const* QUEST_GREY = "That quest is beneath you by now.";
 inline constexpr char const* QUEST_REPEATS = "That quest comes round again and again; you do not take such quests.";
@@ -956,6 +1038,12 @@ inline constexpr char const* QUEST_GIVEN_UP = "You tried that quest before and g
 inline constexpr char const* QUEST_IMPOSSIBLE = "That is a quest you cannot finish.";
 inline constexpr char const* QUEST_OUTRANKED = "You have other quests that come first.";
 inline constexpr char const* QUEST_ABROAD = "The quests of this land are for its own young folk, not for you.";
+inline constexpr char const* QUEST_CRAFT_CHOICE =
+    "That quest binds you to one branch of your craft for life, and you have not chosen it.";
+
+// What the model is told when the reason is only_talk (LC29a): the one who asked is another bot, and the act is more
+// than speech.
+inline constexpr char const* ONLY_TALK = "With them you only talk; you do nothing else at their word.";
 
 // ---------------------------------------------------------------------------------------------
 // Told by the chat module (mod-ollama-chat), not by the registry
@@ -1007,8 +1095,8 @@ namespace Starters
 {
 // One sentence per starter kind, in StarterRules::Kind order: loot, kill, quest, level, visit, need, praise, wish,
 // suggest, answer, ask.
-inline constexpr char const* SENTENCES[] = {"You just put on an item that is better than the one you wore.",
-                                            "You just killed a rare creature.",
+inline constexpr char const* SENTENCES[] = {"You just put on a new item that is better than what you had.",
+                                            "You just killed a creature few ever bring down.",
                                             "You just completed a quest.",
                                             "You just reached a new level.",
                                             "You just arrived in a place you have never been to before.",
@@ -1022,8 +1110,63 @@ inline constexpr char const* SENTENCES[] = {"You just put on an item that is bet
 // Groups-2 GR21: the lead before a starter's detail word (StarterRules::Entry::Detail, its underscores read as
 // spaces), in the same order; empty: the kind says no detail. The chat module ends the cause with it.
 inline constexpr char const* DETAIL_LEADS[] = {
-    "", "", "", "", "", "", "", "What you want:", "The idea:", "Your answer:", ""};
+    "", "", "", "", "", "", "", "What you want:", "The idea:", "Your answer:", "The dungeon and their role:"};
+
+// Groups-3 GC13: the details that are told by a sentence of their own, in place of the kind's sentence and lead: what
+// a dungeon party asks its person (the wish kinds start_run and leave_dungeon) and what it only says (wait_for_you,
+// run_done, needs_you: Asks false, no wish stands behind them). The hub's notes find each by its beginning
+// (prompt-texts.mjs CAUSE_KINDS).
+struct DetailSentence
+{
+    char const* Detail;
+    char const* Sentence;
+    bool Asks;
+};
+inline constexpr DetailSentence DETAIL_SENTENCES[] = {
+    {"start_run", "Your party is in the dungeon and ready, and only the player's word to start is missing.", true},
+    {"leave_dungeon", "You just thought that your party had better leave this dungeon.", true},
+    {"wait_for_you", "Your party in the dungeon is waiting for the player.", false},
+    {"run_done", "Your party has just finished this dungeon.", false},
+    {"needs_you", "Your party in the dungeon cannot go on without the player's help.", false}};
+
+// The row of a detail that has its own sentence, nullptr for any other
+constexpr DetailSentence const* SentenceOf(std::string_view detail)
+{
+    for (DetailSentence const& row : DETAIL_SENTENCES)
+        if (detail == row.Detail)
+            return &row;
+
+    return nullptr;
+}
 }  // namespace Starters
+
+// ---------------------------------------------------------------------------------------------
+// 7b. Places: where a line was said, when it was not said to the bot face to face (LC27; read by the chat module)
+// ---------------------------------------------------------------------------------------------
+namespace Places
+{
+// One observation of a turn that answers a player's line in guild or battleground chat or a channel; the bridge itself
+// words such a line as said to the bot.
+inline constexpr char const* GUILD = "It was said in guild chat.";
+inline constexpr char const* BATTLEGROUND = "It was said in battleground chat.";
+inline constexpr char const* GENERAL = "It was said in the General channel.";
+inline constexpr char const* TRADE = "It was said in the Trade channel.";
+inline constexpr char const* LOCAL_DEFENSE = "It was said in the LocalDefense channel.";
+
+// The place of a bot that stands in the open world where the land bears a dungeon's name (groups-3 GC20): {place}.
+inline constexpr char const* AT_DUNGEON = "the way into {place}, outside the dungeon";
+}  // namespace Places
+
+// ---------------------------------------------------------------------------------------------
+// 7c. Asked: a line that may answer what the bot asked its group (groups-3 GC20; read by the chat module)
+// ---------------------------------------------------------------------------------------------
+namespace Asked
+{
+// One observation of a person's line while the bot's wish waits for that person's word (CompanyRules::WaitsForWord).
+inline constexpr char const* OPEN =
+    "What you want still waits for the player's word, and saying that it begins does not begin it. If they agree now, "
+    "go ahead with it as an act before you say so; if they ask you to wait, wait with it as an act.";
+}  // namespace Asked
 
 // ---------------------------------------------------------------------------------------------
 // 8. Codes on the wire
@@ -1162,6 +1305,18 @@ inline constexpr char const* BAGS_BANK_FREE = "bank_free";
 // The route topic's failure word for a place the bot does not know.
 inline constexpr char const* ROUTE_UNKNOWN_PLACE = "unknown_place";
 
+// The route topic's sentence when the legs are those of the trip the bot is on.
+inline constexpr char const* ROUTE_WAY_TAKING = "This is the way you are taking now.";
+
+// The route topic's sentence when the bot is not on its way there.
+inline constexpr char const* ROUTE_WAY_WOULD = "This is the way you would take; you are not on your way there.";
+
+// The quests topic's reasons for a quest the bot gave up (the bridge's words, link.mjs QUEST_REASONS).
+inline constexpr char const* QUEST_NO_TIME = "no_time";
+inline constexpr char const* QUEST_NOTHING_FOUND = "nothing_found";
+inline constexpr char const* QUEST_NO_ENDER = "no_ender";
+inline constexpr char const* QUEST_TOO_HARD = "too_hard";
+
 // The needs topic's row word for a bot the upkeep rules do not govern.
 inline constexpr char const* NEEDS_ROW_PROVIDED = "provided";
 
@@ -1188,6 +1343,7 @@ inline constexpr char const* ROW_CURRENT = "current";
 inline constexpr char const* ROW_TOTAL = "total";
 inline constexpr char const* ROW_LEG = "leg";
 inline constexpr char const* ROW_FAILED = "failed";
+inline constexpr char const* ROW_WAY = "way";
 inline constexpr char const* ROW_TAKE = "take";
 inline constexpr char const* ROW_TASK = "task";
 inline constexpr char const* ROW_TURN_IN = "turn_in";
@@ -1219,6 +1375,7 @@ inline constexpr char const* ROW_GROUP_PURPOSE = "purpose";
 inline constexpr char const* ROW_GROUP_AIM = "aim";
 inline constexpr char const* ROW_GROUP_WISH = "wish";
 inline constexpr char const* ROW_GROUP_SUGGESTION = "suggestion";
+inline constexpr char const* ROW_GROUP_DUNGEON = "dungeon";
 inline constexpr char const* ROW_NEED_PASSING = "passing";
 inline constexpr char const* ROW_NEED_RESERVE = "reserve";
 inline constexpr char const* ROW_NEED_SAVING = "saving";
@@ -1234,6 +1391,8 @@ inline constexpr char const* BAGS_TEXT_MAIL_SEEN = "The bot saw gold in its mail
 inline constexpr char const* BAGS_TEXT_MAIL_EXPECTED = "The bot expects gold to arrive by mail.";
 inline constexpr char const* BAGS_TEXT_KEPT_BANK = " waits in the bank for a later level.";
 inline constexpr char const* BAGS_TEXT_KEPT_BAGS = " is carried for a later level.";
+inline constexpr char const* BAGS_TEXT_DUE_BANK = " waits in the bank, ready to be used now.";
+inline constexpr char const* BAGS_TEXT_DUE_BAGS = " is carried, ready to be used now.";
 inline constexpr char const* BAGS_TEXT_BANK_FREE = "The bot has room left in its bank.";
 
 // The where topic (LC18a, BridgeKnowledgeRules.h): where a service, a person or a place is, if the bot can know it.
@@ -1289,7 +1448,7 @@ struct WhereService
     char const* What;
     std::array<char const*, 5> Asked;
 };
-inline constexpr std::array<WhereService, 12> WHERE_SERVICES = {{
+inline constexpr std::array<WhereService, 14> WHERE_SERVICES = {{
     {"vendor", {"vendor", "vendors", "merchant", "shop", "trader"}},
     {"bag vendor", {"bag vendor", "bags", "bag", "", ""}},
     {"repairs", {"repairs", "repair", "armorer", "", ""}},
@@ -1302,6 +1461,8 @@ inline constexpr std::array<WhereService, 12> WHERE_SERVICES = {{
     {"quest giver", {"quest giver", "quest givers", "quests", "", ""}},
     {"stable master", {"stable master", "stables", "stable", "", ""}},
     {"crafting station", {"", "", "", "", ""}},
+    {"guild master", {"guild master", "guild charter", "tabard designer", "", ""}},
+    {"guild vault", {"", "", "", "", ""}},
 }};
 
 // The who, what and zone topics (LC18b, BridgeLookupRules.h): who a person is, what an item or a quest is, what a land
@@ -1430,6 +1591,8 @@ inline constexpr char const* PROF_PROVIDED = "You follow no craft of your own.";
 inline constexpr char const* PROF_NOTHING = "You have no profession.";
 inline constexpr char const* PROF_MAKING = ", making things to get better at it, towards ";
 inline constexpr char const* PROF_TOWARDS = ", working towards ";
+inline constexpr char const* PROF_QUEST = "the quest {quest}, for what it teaches";
+inline constexpr char const* PROF_AND = " and ";
 inline constexpr char const* PROF_NO_GOAL = ", with nothing more in view";
 inline constexpr char const* PROF_GOAL_RECIPE = "a recipe you cannot make yet";
 inline constexpr char const* PROF_GOAL_NODE = "a kind of node you cannot gather yet";

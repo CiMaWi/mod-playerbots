@@ -19,6 +19,7 @@
 #include "FollowRules.h"
 #include "HeldTrip.h"
 #include "NewRpgInfo.h"
+#include "ObjectGuid.h"
 #include "PathGenerator.h"
 #include "StandRules.h"
 #include "TravelCrossingTypes.h"
@@ -27,12 +28,18 @@
 #include "TravelTransportGeometry.h"
 #include "TravelWalkRules.h"
 
+class Item;
 class Map;
 class Player;
 class PlayerbotAI;
 class Transport;
 struct Position;
 struct TravelGraphPoint;
+
+namespace ItemUse
+{
+struct Request;  // ItemUseTypes.h
+}
 
 namespace Planner::QuestFields
 {
@@ -49,6 +56,10 @@ using TravelLifecycle::Outcome;
 using TravelLifecycle::PassengerMotion;
 using TravelLifecycle::Point;
 namespace TransportGeometry = TravelTransportGeometry;
+
+// The client's select of a gossip option (NewRpgQuestTalk.cpp): the talker (a creature or an object), the open menu and
+// the option's list id; no code (a coded option leads nowhere)
+void SelectOption(Player* bot, ObjectGuid const& talker, uint32 menu, uint32 option);
 
 // Transport legs, called by the test orders (`route aboard`; at: the named offset on the deck, null: by the first row)
 void PlaceAboard(PlayerbotAI* botAI, Player* bot, uint32 entry, TravelCrossing::Spot const* at = nullptr);
@@ -127,6 +138,9 @@ void WakeFollowers(Player* bot, TravelLegs::Trip& trip);
 bool FollowFarStep(PlayerbotAI* botAI, Player* bot, FollowFar::Seen const& master, float formationYards,
                    std::optional<Position>& walkTo);
 
+// A quest item used at the bot, or on the ground before it where the item's spell wants a spot (NewRpgQuestBring.cpp)
+ItemUse::Request RequestAtSelf(Player* bot, Item* item);
+
 // The quest executor, called by the test orders (`route quest`): DoQuest for a quest in the bot's log, else false
 bool StartOrderedQuest(PlayerbotAI* botAI, Player* bot, uint32 questId);
 // The executor on a field order (questing WQ19a, `route field`): DoQuest in order mode at the node nearest x, y of the
@@ -134,6 +148,11 @@ bool StartOrderedQuest(PlayerbotAI* botAI, Player* bot, uint32 questId);
 // walk what the log needs within `allowance` yards of the way (planner PN48; 0: the place only); false while the
 // indexes build
 bool StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float minutes, float allowance);
+// The executor on a held class quest's step that no node holds (planner-7 PX8c, GoalApply::Executor::Step): DoQuest in
+// order mode at the step's place, a field order at node 0 expecting the needs still open; false when none is, or while
+// the indexes build. `word`: the Status row's
+bool StartStepOrder(PlayerbotAI* botAI, Player* bot, WorldPosition const& place,
+                    std::vector<Planner::QuestOrderNeed> expected, char const* word);
 // The quest's progress in the bot's log, its objectives' counts summed (questing WT35c: the give-up clock restarts when
 // it rises; questing-4 QU36: a credit starts a set-aside round anew)
 uint32 QuestProgress(Player* bot, uint32 questId);
@@ -176,6 +195,8 @@ bool NoteEnderAway(PlayerbotAI* botAI, uint32 questId);
 // draw the next place to wait at (planner PN44), at the arrival and after each sit
 void SitOut(Player* bot, Planner::QuestOrderRun& run, uint32 questId, float yards);
 void DrawWaitPlace(Player* bot, NewRpgInfo::DoQuest& data, bool move);
+// Awareness AV5b: the walk to the order's field spot found no way round: passed over, another drawn; false: none left
+bool PassWaitPlace(Player* bot, NewRpgInfo::DoQuest& data);
 // Right after a DoQuest start (an order, a pick): ends it at once when the step function refuses the quest or finds
 // no place (QuestExec::EndWord), before any walk or fight; true when it ended
 bool EndQuestAtStart(PlayerbotAI* botAI, Player* bot);

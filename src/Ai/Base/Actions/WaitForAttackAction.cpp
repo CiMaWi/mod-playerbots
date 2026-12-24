@@ -41,6 +41,7 @@ WorldPosition GetBestPoint(AiObjectContext* context, Player* bot, Unit* target,
     float distance = frand(minDistance, maxDistance);
 
     GuidVector enemies = AI_VALUE(GuidVector, "possible targets no los");
+    bool const castSight = Steering::ActsByCast(bot, target);
 
     for (float tryAngle = 0.0f; tryAngle < static_cast<float>(M_PI); tryAngle += radiansIncrement)
     {
@@ -62,7 +63,7 @@ WorldPosition GetBestPoint(AiObjectContext* context, Player* bot, Unit* target,
 
             // Check line of sight to target
             if (!Steering::SeesFromPoint(bot, point.GetPositionX(), point.GetPositionY(), point.GetPositionZ(), target,
-                                         false))
+                                         castSight))
                 continue;
 
             // Check if enemies are close to this point
@@ -149,7 +150,7 @@ bool SetWaitForAttackTimeAction::Execute(Event event)
         return false;
     }
 
-    if (!std::all_of(newTimeStr.begin(), newTimeStr.end(), ::isdigit))
+    if (newTimeStr.size() > 2 || !std::all_of(newTimeStr.begin(), newTimeStr.end(), ::isdigit))
     {
         std::string const text = PlayerbotTextMgr::instance().GetBotTextOrDefault(
             "wait_for_attack_invalid_time",

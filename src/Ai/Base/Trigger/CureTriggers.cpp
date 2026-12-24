@@ -5,9 +5,12 @@
  */
 
 #include "CureTriggers.h"
+
 #include "DispelFacts.h"
 #include "GroupClaimsBot.h"
+#include "PartyMemberToDispel.h"
 #include "Playerbots.h"
+#include "SpellMgr.h"
 #include "WorldBuffAction.h"
 
 bool NeedCureTrigger::IsActive()
@@ -25,8 +28,10 @@ bool NeedCureTrigger::Claimed()
 bool TargetAuraDispelTrigger::IsActive()
 {
     Unit* target = GetTarget();
-    return target && target->IsInWorld() &&
-           DispelFacts::WorstTier(botAI, target, dispelType) != DispelRules::Tier::None;
+    if (!target || !target->IsInWorld())
+        return false;
+    SpellInfo const* const cast = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", spell));
+    return DispelFacts::Due(botAI, DispelFacts::WorstTier(botAI, target, dispelType, cast));
 }
 
 Value<Unit*>* PartyMemberNeedCureTrigger::GetTargetValue()
@@ -39,7 +44,10 @@ Value<Unit*>* PartyMemberNeedCureTrigger::GetTargetValue()
 bool PartyMemberNeedCureTrigger::IsActive()
 {
     Unit* target = GetTarget();
-    return target && target->IsInWorld();
+    if (!target || !target->IsInWorld())
+        return false;
+    PartyMemberToDispel* const value = dynamic_cast<PartyMemberToDispel*>(GetTargetValue());
+    return !value || DispelFacts::Due(botAI, value->PickRank().tier);
 }
 
 bool NeedWorldBuffTrigger::IsActive() { return !WorldBuffAction::NeedWorldBuffs(bot).empty(); }

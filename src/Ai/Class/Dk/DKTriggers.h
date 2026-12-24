@@ -7,38 +7,13 @@
 #ifndef PLAYERBOTS_DKTRIGGERS_H
 #define PLAYERBOTS_DKTRIGGERS_H
 
+#include "DeathKnightRuneRules.h"
 #include "GenericTriggers.h"
 
 class PlayerbotAI;
 
 BUFF_TRIGGER(HornOfWinterTrigger, "horn of winter");
 BUFF_TRIGGER(BoneShieldTrigger, "bone shield");
-// DEBUFF_CHECKISOWNER_TRIGGER(PlagueStrikeDebuffTrigger, "blood plague");
-class PlagueStrikeDebuffTrigger : public DebuffTrigger
-{
-public:
-    PlagueStrikeDebuffTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "blood plague", 1, true, .0f) {}
-};
-
-class PlagueStrike3sDebuffTrigger : public DebuffTrigger
-{
-public:
-    PlagueStrike3sDebuffTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "blood plague", 1, true, .0f, 3000) {}
-};
-
-// DEBUFF_CHECKISOWNER_TRIGGER(IcyTouchDebuffTrigger, "frost fever");
-class IcyTouchDebuffTrigger : public DebuffTrigger
-{
-public:
-    IcyTouchDebuffTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "frost fever", 1, true, .0f) {}
-};
-
-class IcyTouch3sDebuffTrigger : public DebuffTrigger
-{
-public:
-    IcyTouch3sDebuffTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "frost fever", 1, true, .0f, 3000) {}
-};
-
 class PestilenceGlyphTrigger : public SpellTrigger
 {
 public:
@@ -46,45 +21,48 @@ public:
     virtual bool IsActive() override;
 };
 
-class StrangulateInterruptSpellTrigger : public InterruptSpellTrigger
+// Pestilence has something to spread (PestilenceRules.h); it walks the bot's attackers, so twice a second at most
+class DiseasesToSpreadTrigger : public Trigger
 {
 public:
-    StrangulateInterruptSpellTrigger(PlayerbotAI* botAI) : InterruptSpellTrigger(botAI, "strangulate") {}
+    DiseasesToSpreadTrigger(PlayerbotAI* botAI) : Trigger(botAI, "diseases to spread", 500) {}
+    bool IsActive() override;
+
+private:
+    uint32 radiusId = 0;  // the Pestilence rank `radius` was read for
+    float radius = 0.0f;
 };
 
-class KillingMachineTrigger : public BoostTrigger
+// The rune conditions of the tables, by the kind a rune has now (DeathKnightRuneRules.h)
+class BloodRuneReadyTrigger : public Trigger
 {
 public:
-    KillingMachineTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "killing machine") {}
-};
-
-class StrangulateOnEnemyHealerTrigger : public InterruptEnemyHealerTrigger
-{
-public:
-    StrangulateOnEnemyHealerTrigger(PlayerbotAI* botAI) : InterruptEnemyHealerTrigger(botAI, "strangulate") {}
-};
-
-class HighBloodRuneTrigger : public Trigger
-{
-public:
-    HighBloodRuneTrigger(PlayerbotAI* botAI) : Trigger(botAI, "high blood rune") {}
+    BloodRuneReadyTrigger(PlayerbotAI* botAI) : Trigger(botAI, "blood rune ready") {}
     bool IsActive() override;
 };
 
-class HighFrostRuneTrigger : public Trigger
+class BloodRuneCoolingTrigger : public Trigger
 {
 public:
-    HighFrostRuneTrigger(PlayerbotAI* botAI) : Trigger(botAI, "high frost rune") {}
+    BloodRuneCoolingTrigger(PlayerbotAI* botAI) : Trigger(botAI, "blood rune cooling") {}
     bool IsActive() override;
 };
 
-class HighUnholyRuneTrigger : public Trigger
+class FrostPairReadyTrigger : public Trigger
 {
 public:
-    HighUnholyRuneTrigger(PlayerbotAI* botAI) : Trigger(botAI, "high unholy rune") {}
+    FrostPairReadyTrigger(PlayerbotAI* botAI) : Trigger(botAI, "frost pair ready") {}
     bool IsActive() override;
 };
 
+class UnholyPairReadyTrigger : public Trigger
+{
+public:
+    UnholyPairReadyTrigger(PlayerbotAI* botAI) : Trigger(botAI, "unholy pair ready") {}
+    bool IsActive() override;
+};
+
+// Empower Rune Weapon is worth its 5 minutes: no rune comes back soon, in a fight that asks for a big cooldown (KC.256)
 class NoRuneTrigger : public Trigger
 {
 public:
@@ -92,17 +70,64 @@ public:
     bool IsActive() override;
 };
 
-class DesolationTrigger : public BuffTrigger
+// No other row has to leave its runes for Death and Decay (DecayHold)
+class NoDecaySoonTrigger : public Trigger
 {
 public:
-    DesolationTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "desolation", 1, false, true, 10000) {}
+    NoDecaySoonTrigger(PlayerbotAI* botAI) : Trigger(botAI, "no decay soon") {}
+    bool IsActive() override;
+
+private:
+    deathknight::RuneRules::DecayHold hold;
+};
+
+// The enemy `relieve target` picked for Chains of Ice goes for a group member, not for the bot
+class ChaserOfAMemberTrigger : public Trigger
+{
+public:
+    ChaserOfAMemberTrigger(PlayerbotAI* botAI) : Trigger(botAI, "chaser of a member") {}
     bool IsActive() override;
 };
 
-class DeathAndDecayCooldownTrigger : public SpellCooldownTrigger
+// Death Grip may bring the target: a player's side, or any creature while the bot has no group (in a group the grip
+// takes a creature from the tank)
+class GripWantedTrigger : public Trigger
 {
 public:
-    DeathAndDecayCooldownTrigger(PlayerbotAI* botAI) : SpellCooldownTrigger(botAI, "death and decay") {}
+    GripWantedTrigger(PlayerbotAI* botAI) : Trigger(botAI, "grip wanted") {}
+    bool IsActive() override;
+};
+
+// The target leaves the bot's melee reach and nothing slows it: a player, or a creature that runs from the fight
+class TargetGetsAwayTrigger : public Trigger
+{
+public:
+    TargetGetsAwayTrigger(PlayerbotAI* botAI) : Trigger(botAI, "target gets away") {}
+    bool IsActive() override;
+};
+
+// No runic power is saved for Summon Gargoyle (KC.256): Death Coil at 40 would never let it reach the Gargoyle's 60
+class NoGargoyleDueTrigger : public Trigger
+{
+public:
+    NoGargoyleDueTrigger(PlayerbotAI* botAI) : Trigger(botAI, "no gargoyle due") {}
+    bool IsActive() override;
+};
+
+// Between fights: the lasting ghoul of Master of Ghouls is gone. Without the talent a ghoul lives a minute and is no
+// companion to keep up
+class GhoulMissingTrigger : public Trigger
+{
+public:
+    GhoulMissingTrigger(PlayerbotAI* botAI) : Trigger(botAI, "ghoul missing", 5 * IN_MILLISECONDS) {}
+    bool IsActive() override;
+};
+
+// Between fights: the presence the bot fights in is not on
+class PresenceAtRestTrigger : public Trigger
+{
+public:
+    PresenceAtRestTrigger(PlayerbotAI* botAI) : Trigger(botAI, "presence at rest", 5 * IN_MILLISECONDS) {}
     bool IsActive() override;
 };
 

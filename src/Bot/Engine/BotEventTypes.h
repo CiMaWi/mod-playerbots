@@ -21,6 +21,14 @@ enum class Cause : std::uint8_t
     Step,  // the standing work's short check
     Hold   // the end of a wait an action asked for
 };
+
+// Where the unit a bot attacks is, as seen from the bot
+struct VictimPlace
+{
+    bool melee = false;  // within its melee reach
+    bool front = false;  // in its front
+    float yards = 0.0f;
+};
 }  // namespace BotEvents
 
 #endif

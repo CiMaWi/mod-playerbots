@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "AuctionBuyList.h"
+#include "CraftLineTypes.h"
 #include "ItemWorthRules.h"
 #include "MailRules.h"
 
@@ -47,10 +48,12 @@ enum class ErrandKind : uint8_t
     Profession,    // a profession, its next rank or a recipe at a profession trainer (professions plan)
     Craft,         // a craft at a station: an anvil, a forge or a fire (professions plan)
     Auction,       // listing and buying at an auctioneer (auction plan)
-    PvpGear        // a PvP item bought at a PvP vendor into the PvP set (loadouts WLO6b)
+    PvpGear,       // a PvP item bought at a PvP vendor into the PvP set (loadouts WLO6b)
+    Charter,       // a guild charter bought or turned in, or an emblem bought, at a guild master (guilds WGU1c)
+    GuildBank      // things into and out of the guild's bank (guilds WGU2b)
 };
-constexpr uint8_t ERRAND_KIND_COUNT = 19;
-static_assert(static_cast<uint8_t>(ErrandKind::PvpGear) + 1 == ERRAND_KIND_COUNT, "a count for every errand kind");
+constexpr uint8_t ERRAND_KIND_COUNT = 21;
+static_assert(static_cast<uint8_t>(ErrandKind::GuildBank) + 1 == ERRAND_KIND_COUNT, "a count for every errand kind");
 
 inline char const* ErrandKindName(ErrandKind kind)
 {
@@ -94,6 +97,10 @@ inline char const* ErrandKindName(ErrandKind kind)
             return "auction";
         case ErrandKind::PvpGear:
             return "pvp_gear";
+        case ErrandKind::Charter:
+            return "charter";
+        case ErrandKind::GuildBank:
+            return "guild_bank";
     }
     return "other";
 }
@@ -113,9 +120,9 @@ constexpr uint32_t SERVICE_WEAPON_MASTER = 1u << 10;  // teaches the weapon skil
 constexpr uint32_t SERVICE_PROFESSION_TRAINER = 1u << 12;  // teaches the bot's professions (professions plan)
 constexpr uint32_t TRAINER_SERVICES =
     SERVICE_TRAINER | SERVICE_RIDING_TRAINER | SERVICE_WEAPON_MASTER | SERVICE_PROFESSION_TRAINER;
-// A vendor that sells the bot a stock kind: the kind's bit (Planner::StockBit) from this bit on; 15 bits are left
-// for the kinds (9 used), the services below take bits 0 to 16
-constexpr uint32_t SERVICE_STOCK_SHIFT = 17;
+// A vendor that sells the bot a stock kind: the kind's bit (Planner::StockBit) from this bit on; 13 bits are left
+// for the kinds (9 used), the services below take bits 0 to 18
+constexpr uint32_t SERVICE_STOCK_SHIFT = 19;
 
 constexpr uint32_t StockServices(uint16_t stockKinds)
 {
@@ -128,13 +135,15 @@ constexpr uint32_t SERVICE_STATION = 1u << 13;        // a crafting station the 
 constexpr uint32_t SERVICE_AUCTIONEER = 1u << 14;     // an auctioneer: the one house every auctioneer serves (WA.9)
 constexpr uint32_t SERVICE_PVP_VENDOR = 1u << 15;     // sells the PvP item the bot buys (loadouts WLO6b)
 constexpr uint32_t SERVICE_SUPPLY_VENDOR = 1u << 16;  // sells a lagging craft's vendor-sold reagents (economy EC15a)
+constexpr uint32_t SERVICE_GUILD_MASTER = 1u << 17;   // sells guild charters and emblems (guilds WGU1c)
+constexpr uint32_t SERVICE_GUILD_BANK = 1u << 18;     // a guild vault (guilds WGU2b)
 // Every service has a bit of its own: two services merged onto one bit fail here
 constexpr uint32_t SERVICE_BITS[] = {
-    SERVICE_QUEST_ENDER,        SERVICE_VENDOR,  SERVICE_REPAIR,         SERVICE_INNKEEPER,
-    SERVICE_FLIGHT_MASTER,      SERVICE_TRAINER, SERVICE_RIDING_TRAINER, SERVICE_MOUNT_VENDOR,
-    SERVICE_WEAPON_MASTER,      SERVICE_MAILBOX, SERVICE_BANKER,         SERVICE_STABLE_MASTER,
-    SERVICE_PROFESSION_TRAINER, SERVICE_STATION, SERVICE_AUCTIONEER,     SERVICE_PVP_VENDOR,
-    SERVICE_SUPPLY_VENDOR};
+    SERVICE_QUEST_ENDER,        SERVICE_VENDOR,       SERVICE_REPAIR,         SERVICE_INNKEEPER,
+    SERVICE_FLIGHT_MASTER,      SERVICE_TRAINER,      SERVICE_RIDING_TRAINER, SERVICE_MOUNT_VENDOR,
+    SERVICE_WEAPON_MASTER,      SERVICE_MAILBOX,      SERVICE_BANKER,         SERVICE_STABLE_MASTER,
+    SERVICE_PROFESSION_TRAINER, SERVICE_STATION,      SERVICE_AUCTIONEER,     SERVICE_PVP_VENDOR,
+    SERVICE_SUPPLY_VENDOR,      SERVICE_GUILD_MASTER, SERVICE_GUILD_BANK};
 constexpr bool ServiceBitsDistinct()
 {
     uint32_t seen = 0;
@@ -278,20 +287,6 @@ struct ProfessionAt
     bool Due = false;
 };
 
-// Economy EC15a (EC.12): a reagent of a lagging line's next craft and where a town run gets its units: the bags, the
-// bank, the mail, the house within the buy line's ceiling, a supply vendor (Materials::Kind::Bought)
-struct CraftReagent
-{
-    uint32_t Item = 0;
-    uint32_t PerCast = 0;
-    uint32_t Bags = 0;
-    uint32_t Bank = 0;          // the run withdraws them before the craft
-    uint32_t Mail = 0;          // waiting in the mail: taken before the craft
-    uint32_t HouseUnits = 0;    // listed within the buy line's ceiling
-    uint32_t HouseCopper = 0;   // a listed unit's price, at most that ceiling
-    uint32_t VendorCopper = 0;  // a supply vendor's price a unit; 0 = no vendor sells it
-};
-
 // Economy EC15a: the line that lags and its next craft, also with nothing for it in the bags: the inputs of its town
 // run's worth (CraftTownOf); LagPoints 0 = no lag, no town run
 struct CraftLine
@@ -301,6 +296,8 @@ struct CraftLine
     uint32_t TaughtBy = 0;  // economy EC45: the trainer spell that teaches it, when the bot does not know it yet
     uint32_t Focus = 0;     // its station's spell focus; 0 = none
     bool Carried = false;   // the bot lights the station itself
+    bool Cooling = false;   // economy EC60: but not now, its spell cools: no run
+    uint32_t Skill = 0;     // economy EC61: the line's skill value
     uint32_t Slots = 0;     // bag slots its first cast takes beyond what its reagents free
     uint32_t LagPoints = 0;
     float PointsPerCast = 0.0f;  // the points a cast is expected to give at the craft's colour
@@ -368,6 +365,7 @@ struct ErrandSnapshot
     uint32_t MailDefaultWorth = 100;  // copper per unopened mail (the config's MailDefaultWorthCopper)
     uint32_t MailSeenCopper = 0;      // what the bot saw and left in the mail
     uint32_t MailExpectedCopper = 0;  // what it expects from its own sales
+    bool OrderMail = false;           // a guildmate waits for a mail, or one of an order lies unopened (guilds WGU4c)
     uint32_t BankDueCount = 0;        // kept items that have come due
     uint32_t BankDueWorth = 0;        // their worth
     uint32_t BankDepositSlots = 0;    // bag slots kept items hold that a deposit would free
@@ -383,6 +381,13 @@ struct ErrandSnapshot
     PetAt Pet;
     StableAt Stable;
     PvpAt Pvp;  // one PvP item per trip, the pick of the largest gain
+    // What the bot has to do at a guild master and can pay (GuildRules::MasterTask, guilds WGU1c); 0 = nothing
+    uint8_t MasterTask = 0;
+    // The guild's bank has a tab open to the bot, and it has something to put in or has not looked into it today
+    // (guilds WGU2b)
+    bool GuildBankOpen = false;
+    // And it is worth going there for itself: not only for a thing to put in on a day it was there (guilds WGU4e)
+    bool GuildBankTrip = false;
     // The auction plan (WA3b fills the stock, WA4b the wanted lines)
     uint32_t AuctionStockWorth = 0;   // copper listing the bag stock fetches above a vendor's payout (CarriedKeeps)
     uint32_t AuctionWantedWorth = 0;  // copper the wanted lines of its buy list are worth to it
@@ -392,6 +397,7 @@ struct ErrandSnapshot
     // Needs and errands NR12b: copper listing the banked sale stock fetches above a vendor's payout
     // (BankKnowledge::stockGain): the auction offer counts it, and a banker before the auction stop withdraws it
     uint32_t BankStockWorth = 0;
+    CraftTried Tried{};  // economy EC61: the line the last town run that made nothing was planned from
 };
 
 using ErrandProvider = void (*)(ErrandSnapshot const& snapshot, std::vector<ErrandOffer>& offers);
@@ -428,6 +434,11 @@ inline float RoundTripCost(SlotRates const& rates, float walkMinutes)
 
 // A due need is worth a trip of its own: more than the round trip to any stop within the walk limit
 inline float DueWorth(SlotRates const& rates) { return RoundTripCost(rates, ERRAND_MAX_WALK_MINUTES) + 1.0f; }
+
+// What a guildmate waits for (an order's mail or craft, guilds WGU4c; what the guild's bank is for, WGU4e) earns the
+// bot nothing: worth a stop a few minutes away, a trip of its own too
+constexpr float FAVOUR_WALK_MINUTES = 5.0f;
+inline float FavourWorth(SlotRates const& rates) { return DetourCost(rates, FAVOUR_WALK_MINUTES, true) + JOIN_WORTH; }
 
 // The services of a vendor stop: repairing, the stock kinds it sells the bot (UpkeepNeeds::VendorCover), the mount
 inline uint32_t VendorServices(ErrandSnapshot const& snapshot, uint32_t vendorEntry, bool repairs, uint16_t stockKinds)
@@ -554,6 +565,22 @@ inline void ProvidePvpGear(ErrandSnapshot const& snapshot, std::vector<ErrandOff
     offers.push_back(offer);
 }
 
+// The guild master (guilds WGU1c): a founder buys its charter or turns in the full one, a guild's leader buys its
+// emblem; due, the guild book granted it and the gold pays it
+inline void ProvideGuildMaster(ErrandSnapshot const& snapshot, std::vector<ErrandOffer>& offers)
+{
+    if (!snapshot.MasterTask)
+        return;
+
+    ErrandOffer offer;
+    offer.Kind = ErrandKind::Charter;
+    offer.Service = SERVICE_GUILD_MASTER;
+    offer.WorthCopper = DueWorth(snapshot.Rates);
+    offer.Id = snapshot.MasterTask;
+    offer.Due = true;
+    offers.push_back(offer);
+}
+
 // A weapon skill (§3.7, WU15a): one trip to a weapon master that teaches it; due once the gold pays it
 inline void ProvideWeaponMaster(ErrandSnapshot const& snapshot, std::vector<ErrandOffer>& offers)
 {
@@ -598,7 +625,9 @@ enum class CraftCause : uint8_t
     NoRecipe,        // the line has no craft the bot knows that gives a point
     NothingBuyable,  // what the bot holds and what is offered within the ceilings make no cast
     NoGold,          // the offers would make one, the gold the run may spend buys none
-    NoTown           // the run needs a stop with an auctioneer and a mailbox and none is in reach
+    NoTown,          // the run needs a stop with an auctioneer and a mailbox and none is in reach
+    FireCooling,     // economy EC60: the bot lights the station itself and the spell cools
+    Tried            // economy EC61: the last run from this line made nothing
 };
 
 constexpr char const* CraftCauseWord(CraftCause cause)
@@ -615,6 +644,10 @@ constexpr char const* CraftCauseWord(CraftCause cause)
             return "no_gold";
         case CraftCause::NoTown:
             return "no_town";
+        case CraftCause::FireCooling:
+            return "fire_cooling";
+        case CraftCause::Tried:
+            return "tried";
     }
     return "none";
 }
@@ -642,6 +675,40 @@ struct CraftSources
     bool House = false;
     bool Vendor = false;
 };
+
+// Economy EC61 (EC.12): a town run that made nothing leaves the line it was planned from, and no run starts from that
+// line again. Any difference lifts it: the skill, the recipe known, the station carried, a reagent's units in the bags,
+// the bank, the mail or the house, a vendor that sells it, and after a bags_full end more free slots. Never a clock
+inline CraftTried CraftTriedOf(ErrandSnapshot const& snapshot)
+{
+    CraftLine const& line = snapshot.Craft.Line;
+    return {line.Recipe, line.Skill, line.Known, line.Carried, false, snapshot.FreeSlots, line.Reagents};
+}
+
+inline bool SameCraftLine(CraftTried const& tried, ErrandSnapshot const& now)
+{
+    CraftLine const& line = now.Craft.Line;
+    return tried.Recipe && tried.Recipe == line.Recipe && tried.Skill == line.Skill && tried.Known == line.Known &&
+           tried.Carried == line.Carried && (!tried.BagsFull || now.FreeSlots <= tried.FreeSlots) &&
+           std::equal(tried.Reagents.begin(), tried.Reagents.end(), line.Reagents.begin(), line.Reagents.end(),
+                      [](CraftReagent const& a, CraftReagent const& b)
+                      {
+                          return a.Item == b.Item && a.Bags == b.Bags && a.Bank == b.Bank && a.Mail == b.Mail &&
+                                 a.HouseUnits == b.HouseUnits && !a.VendorCopper == !b.VendorCopper;
+                      });
+}
+
+// The end of a town run planned from `planned`: made something clears the record, an interrupted one leaves it as it is
+inline void NoteRunEnd(CraftTried& record, CraftTried const& planned, bool made, bool bagsFull, bool interrupted)
+{
+    if (made)
+        record = {};
+    else if (!interrupted)
+    {
+        record = planned;
+        record.BagsFull = bagsFull;
+    }
+}
 
 // Whether `casts` casts find their reagents: the bags first, then the bank, the mail, then the cheaper seller (economy
 // EC21, as the path's materials take their cheapest source): the house up to its listed units where it lists them
@@ -744,6 +811,16 @@ inline CraftTown CraftTownOf(ErrandSnapshot const& snapshot)
     if (!line.Recipe || !KnownOnTrip(snapshot) || !(line.PointsPerCast > 0.0f))
     {
         town.Cause = CraftCause::NoRecipe;
+        return town;
+    }
+    if (line.Focus && line.Cooling)
+    {
+        town.Cause = CraftCause::FireCooling;
+        return town;
+    }
+    if (SameCraftLine(snapshot.Tried, snapshot))
+    {
+        town.Cause = CraftCause::Tried;
         return town;
     }
 
@@ -933,14 +1010,14 @@ inline float MailWorth(ErrandSnapshot const& snapshot)
 inline void ProvideMail(ErrandSnapshot const& snapshot, std::vector<ErrandOffer>& offers)
 {
     bool const supply = snapshot.Governed && CraftTownOf(snapshot).Mail;
-    if (!supply &&
-        (!snapshot.Governed || (!snapshot.MailWaiting && !snapshot.MailSeenCopper && !snapshot.MailExpectedCopper)))
+    if (!supply && (!snapshot.Governed || (!snapshot.MailWaiting && !snapshot.MailSeenCopper &&
+                                           !snapshot.MailExpectedCopper && !snapshot.OrderMail)))
         return;
 
     ErrandOffer offer;
     offer.Kind = ErrandKind::Mail;
     offer.Service = SERVICE_MAILBOX;
-    offer.WorthCopper = MailWorth(snapshot);
+    offer.WorthCopper = MailWorth(snapshot) + (snapshot.OrderMail ? FavourWorth(snapshot.Rates) : 0.0f);
     offer.Supply = supply;
     offers.push_back(offer);
 }
@@ -996,6 +1073,21 @@ inline void ProvideBankDeposit(ErrandSnapshot const& snapshot, std::vector<Erran
                                    ? UINT32_MAX
                                    : snapshot.FreeSlots + snapshot.SellableSlots;
     offer.WorthCopper = SaleWorth(snapshot.Rates, afterSale, snapshot.BankDepositSlots, snapshot.MinutesToNextStop);
+    offers.push_back(offer);
+}
+
+// The guild's bank (guilds WGU2b): what a guildmate could use goes there instead of to the vendor, so the bot earns
+// nothing by it. It joins a stop the trip makes anyway and pays no detour; as a favour it is worth a trip to a vault
+// within a few minutes (WGU4e), once a day for what the bot has to put in
+inline void ProvideGuildBank(ErrandSnapshot const& snapshot, std::vector<ErrandOffer>& offers)
+{
+    if (!snapshot.Governed || !snapshot.GuildBankOpen)
+        return;
+
+    ErrandOffer offer;
+    offer.Kind = ErrandKind::GuildBank;
+    offer.Service = SERVICE_GUILD_BANK;
+    offer.WorthCopper = snapshot.GuildBankTrip ? FavourWorth(snapshot.Rates) : JOIN_WORTH;
     offers.push_back(offer);
 }
 
@@ -1088,20 +1180,23 @@ inline std::vector<ProviderRow> const& TravelProviders()
         {ErrandKind::Profession, "profession", &ProvideProfession},
         {ErrandKind::Tame, "tame", &ProvideTame},
         {ErrandKind::Stable, "stable", &ProvideStable},
+        {ErrandKind::Charter, "charter", &ProvideGuildMaster},
     };
     return rows;
 }
 
 // The trip's providers with the bank and mail rows. A stop does its errands in the order the offers come, the town
 // run's order (economy EC15a, EC.12): a banker's withdrawal first (it may bring gear, sellable items or a craft's
-// units), then selling and the rest, the auction (listing and buying), the mailbox (where a purchase arrives at once),
-// the supply vendor's reagents and the craft, then the deposit, which would bank the stock and may bank the products.
-// A craft at a stop with an auctioneer posts what it made after it (PostsAfterCraft)
+// units), the guild's bank before the vendor gets what a guildmate could use, then selling and the rest, the auction
+// (listing and buying), the mailbox (where a purchase arrives at once), the supply vendor's reagents and the craft,
+// then the deposit, which would bank the stock and may bank the products. A craft at a stop with an auctioneer posts
+// what it made after it (PostsAfterCraft)
 inline std::vector<ProviderRow> const& TripProviders()
 {
     static std::vector<ProviderRow> const rows = []
     {
-        std::vector<ProviderRow> all = {{ErrandKind::BankWithdraw, "bank_withdraw", &ProvideBankWithdraw}};
+        std::vector<ProviderRow> all = {{ErrandKind::BankWithdraw, "bank_withdraw", &ProvideBankWithdraw},
+                                        {ErrandKind::GuildBank, "guild_bank", &ProvideGuildBank}};
         all.insert(all.end(), TravelProviders().begin(), TravelProviders().end());
         all.push_back({ErrandKind::Auction, "auction", &ProvideAuction});
         all.push_back({ErrandKind::Mail, "mail", &ProvideMail});
@@ -2083,7 +2178,8 @@ inline bool UsesVendor(TripStop const& stop)
                        [](ErrandOffer const& errand)
                        {
                            return errand.Kind != ErrandKind::Mail && errand.Kind != ErrandKind::BankWithdraw &&
-                                  errand.Kind != ErrandKind::BankDeposit && errand.Kind != ErrandKind::Auction;
+                                  errand.Kind != ErrandKind::BankDeposit && errand.Kind != ErrandKind::Auction &&
+                                  errand.Kind != ErrandKind::GuildBank;
                        });
 }
 
@@ -2148,6 +2244,7 @@ enum class ErrandEndRow : uint8_t
 {
     Run,    // errand_run: a stop was visited; the minutes of a trip that opened one count for t (ErrandEnd)
     Abort,  // errand_abort: no stop was visited
+    Cut,    // errand_cut: no stop was visited when something outside the trip ended it (StatusEnd::Cut)
     Sick    // errand_sick: resurrection sickness ended the trip; its minutes do not count
 };
 
@@ -2163,12 +2260,12 @@ inline bool TripOpened(TripPlan const& plan)
 // Only a healthy trip with a visited stop that opened a trip (TripOpened) adds its
 // minutes to t, the usual trip's minutes. A trip of stops at hand opened none: its seconds as t would pull t down to a
 // visit (the floor CurrentRates reads it at), and the bot would price a trip of its own as one stop (NQ8 review)
-inline ErrandEndRow ErrandEnd(SlotMeasure& measure, float minutes, bool visited, bool opened, bool sick)
+inline ErrandEndRow ErrandEnd(SlotMeasure& measure, float minutes, bool visited, bool opened, bool sick, bool cut)
 {
     if (sick)
         return ErrandEndRow::Sick;
     if (!visited)
-        return ErrandEndRow::Abort;
+        return cut ? ErrandEndRow::Cut : ErrandEndRow::Abort;
     if (opened)
         AddTripMinutes(measure, minutes);
     return ErrandEndRow::Run;
@@ -2182,6 +2279,8 @@ constexpr char const* ErrandEndWord(ErrandEndRow row)
             return "errand_run";
         case ErrandEndRow::Abort:
             return "errand_abort";
+        case ErrandEndRow::Cut:
+            return "errand_cut";
         case ErrandEndRow::Sick:
             return "errand_sick";
     }

@@ -30,6 +30,7 @@
 #include "PaladinActions.h"
 #include "PathGenerator.h"
 #include "Pet.h"
+#include "PetRules.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 #include "RogueActions.h"
@@ -776,7 +777,7 @@ Player* GetGroupMainTank(Player* bot)
     if (!group)
         return nullptr;
 
-    ObjectGuid const mainTankGuid = PlayerbotAI::GetMainTankGuid(group);
+    ObjectGuid const mainTankGuid = PlayerbotAI::GetMainTankGuid(bot);
     if (mainTankGuid.IsEmpty())
         return nullptr;
 
@@ -796,7 +797,7 @@ Player* GetGroupAssistTank(Player* bot, uint8 index)
     if (!group)
         return nullptr;
 
-    ObjectGuid const mainTankGuid = PlayerbotAI::GetMainTankGuid(group);
+    ObjectGuid const mainTankGuid = PlayerbotAI::GetMainTankGuid(bot);
     if (mainTankGuid.IsEmpty())
         return nullptr;
 
@@ -1111,7 +1112,7 @@ bool IsOffensiveChannel(Player* bot, Spell const* channel)
     if (!channel)
         return false;
 
-    if (Unit* unitTarget = channel->m_targets.GetUnitTarget())
+    if (Unit* unitTarget = ObjectAccessor::GetUnit(*bot, channel->m_targets.GetUnitTargetGUID()))
         return bot->IsHostileTo(unitTarget);
 
     return IsGroundChannelOnEnemies(channel);
@@ -1232,6 +1233,9 @@ bool IsControllableMinion(Unit* unit)
 
 void CallBackPets(Player* bot)
 {
+    if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot))
+        botAI->GetAiObjectContext()->GetValue<PetRules::SentOrder>("pet attack order")->Reset();
+
     for (Unit* controlled : bot->m_Controlled)
     {
         Creature* pet = controlled->ToCreature();

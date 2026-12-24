@@ -7,10 +7,15 @@
 #include "PaladinActions.h"
 #include "AiFactory.h"
 #include "Event.h"
+#include "Live.h"
 #include "PaladinHelper.h"
 #include "Pet.h"
 #include "Playerbots.h"
 #include "SharedDefines.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+#include "SurvivalPick.h"
+#include <algorithm>
 
 CastHolyShieldAction::CastHolyShieldAction(PlayerbotAI* botAI)
     : CastBuffSpellAction(botAI, "holy shield", false, ai::paladin::HOLY_SHIELD_REFRESH_MS)
@@ -27,24 +32,43 @@ Value<Unit*>* CastTurnUndeadAction::GetTargetValue()
     return context->GetValue<Unit*>("cc target", getName());
 }
 
-Unit* CastHandOfFreedomOnPartyAction::GetTarget()
+bool CastLayOnHandsAction::isUseful()
 {
-    bool const selfImpaired = botAI->IsMovementImpaired(bot);
-    bool const hasSelfHand =
-        selfImpaired && ai::paladin::HasAnyPaladinHandFromCaster(bot, bot);
+    return !ai::paladin::OwnLayOnHandsRefused(bot) && CastHealingSpellAction::isUseful();
+}
 
-    if (!bot->GetGroup())
-    {
-        if (selfImpaired && !hasSelfHand)
-            return bot;
+bool CastDivineProtectionAction::isUseful()
+{
+    return !ai::paladin::ShieldRefused(bot) && CastBuffSpellAction::isUseful();
+}
 
-        return nullptr;
-    }
+bool CastDivineShieldAction::isUseful() { return !ai::paladin::ShieldRefused(bot) && CastBuffSpellAction::isUseful(); }
 
-    if (selfImpaired && !hasSelfHand)
-        return bot;
+bool CastHandOfSacrificeOnPartyAction::isUseful()
+{
+    Unit* target = GetTarget();
+    return target && target != bot && bot->GetHealthPct() >= sPlayerbotAIConfig.LowHealth &&
+           !ai::paladin::HasAnyPaladinHandFromCaster(target, bot) && HealPartyMemberAction::isUseful();
+}
 
-    return CastBuffSpellAction::GetTarget();
+// The row counts any enemies in the area; the spell damages and stuns undead and demons only (its creature types)
+bool CastHolyWrathAction::isUseful()
+{
+    if (!CastSpellAction::isUseful())
+        return false;
+
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", spell));
+    if (!info)
+        return false;
+
+    GuidVector const attackers = AI_VALUE(GuidVector, "attackers");
+    return std::any_of(attackers.begin(), attackers.end(),
+                       [&](ObjectGuid const guid)
+                       {
+                           Unit* const unit = botAI->GetUnit(guid);
+                           return unit && unit->IsAlive() && info->CheckTargetCreatureType(unit) &&
+                                  bot->IsWithinDistInMap(unit, ai::paladin::HOLY_WRATH_RADIUS);
+                       });
 }
 
 Value<Unit*>* CastHandOfFreedomOnPartyAction::GetTargetValue()
@@ -86,4 +110,15 @@ bool CastCancelDivineSacrificeAction::Execute(Event /*event*/)
 bool CastCancelDivineSacrificeAction::isUseful()
 {
     return botAI->HasAura("divine sacrifice", GetTarget(), false, true, -1, true);
+}
+
+// For 30 s after Avenging Wrath the core refuses Divine Shield, Divine Protection and Hand of Protection: against
+// players it waits while Divine Shield is ready and enemies aim at the bot or have hurt it (PvP survival VR18)
+bool CastAvengingWrathAction::isUseful()
+{
+    constexpr float HEALTHY = 80.0f;
+    if (Live::FightsPlayers(bot) && (Survival::PlayersOn(bot) || bot->GetHealthPct() < HEALTHY) &&
+        Survival::Ready(bot, AI_VALUE2(uint32, "spell id", "divine shield")) && !botAI->HasAura("forbearance", bot))
+        return false;
+    return CastBuffSpellAction::isUseful();
 }

@@ -47,16 +47,25 @@ constexpr std::string_view Phrase(uint8_t classId, uint8_t tree)
     return PHRASES[classId].Phrase[tree];
 }
 
-// A craft rank in a word: apprentice below 75, journeyman below 150, expert below 225, artisan below 300, master below
-// 375, grand master from there
+// LC20f: the game's name of a class, by class id, as the bridge's `who.class` words it; empty for no class
+constexpr std::array<std::string_view, CLASS_SLOTS> CLASS_WORDS = {
+    "", "Warrior", "Paladin", "Hunter", "Rogue", "Priest", "Death Knight", "Shaman", "Mage", "Warlock", "", "Druid"};
+
+constexpr std::string_view ClassWord(uint8_t classId)
+{
+    return classId < CLASS_SLOTS ? CLASS_WORDS[classId] : std::string_view();
+}
+
+// A craft rank in a word, by the learned maximum and not the value: apprentice up to 75, journeyman up to 150, expert
+// up to 225, artisan up to 300, master up to 375, grand master from there
 constexpr uint32_t BAND_WIDTH = 75;
 constexpr std::size_t RANK_BANDS = 6;
 using BridgeTexts::Facts::RANK_WORDS;
 static_assert(RANK_WORDS.size() == RANK_BANDS);
 
-constexpr std::string_view RankWord(uint32_t skillValue)
+constexpr std::string_view RankWord(uint32_t skillMax)
 {
-    std::size_t const band = skillValue / BAND_WIDTH;
+    std::size_t const band = skillMax ? (skillMax - 1) / BAND_WIDTH : 0;
     return RANK_WORDS[band < RANK_BANDS ? band : RANK_BANDS - 1];
 }
 

@@ -15,6 +15,7 @@
 #include <list>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -53,7 +54,6 @@
 #include "MoveSpline.h"
 #include "MoveSplineInit.h"
 #include "NewRpgAction.h"
-#include "NewRpgDoJoin.h"
 #include "NewRpgErrandInternal.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
@@ -534,6 +534,7 @@ bool TakeShortcut(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
         {
             TravelRoute::Request request;
             request.refused = FailedAttempts::LiveEntries(botAI->GetTravel().Failures(), getMSTime());
+            request.blocked = botAI->GetTravel().BlockedSpots();
             refusals = TravelRoute::RefusalsOf(request);
         }
         return refusals->AvoidsWalk(from, to);
@@ -642,7 +643,8 @@ bool NewRpgTravelAction::ConsumeScheduledWork(PlayerbotAI* botAI)
         ((walkFailure && PassengerOwnsTravel(*bot, *data)) || !TransportGeometry::ReadMembership(*bot).Available))
         return false;
 
-    bool const canMove = bot->IsAlive() && !bot->IsInCombat() && botAI->CanMove();
+    bool const canMove = StatusEnd::FollowerSteps(botAI->GetTravel().TripHolder(), bot->IsAlive()) &&
+                         !bot->IsInCombat() && botAI->CanMove();
     Work const work =
         TravelProgress::ScheduledWork(canMove, reason, botAI->GetTravel().HasLootInteraction(), lootExpired);
     if (work == Work::Recover)
@@ -653,11 +655,14 @@ bool NewRpgTravelAction::ConsumeScheduledWork(PlayerbotAI* botAI)
 bool NewRpgTravelAction::Execute(Event /*event*/)
 {
     auto* data = botAI->GetTravel().Trip();
-    if (!data || !bot->IsAlive() || bot->IsInCombat() || (!bot->IsInFlight() && !botAI->CanMove()))
+    if (!data || bot->IsInCombat() || (!bot->IsInFlight() && !botAI->CanMove()))
         return false;
-    // Dungeons-2 WE3: a member inside its run holds no join trip (a trip kept through the finder's teleport)
-    if (botAI->GetTravel().TripHolder() == static_cast<uint32>(RPG_DO_JOIN) && NewRpgDoJoinAction::EndTripInside(botAI))
-        return true;
+    // A dead bot steps its ghost's own trip only (PI8); a revived one whose engine has not changed yet ends that trip
+    if (!StatusEnd::FollowerSteps(botAI->GetTravel().TripHolder(), bot->IsAlive()))
+    {
+        RpgStatus::GhostRevived(botAI);
+        return false;
+    }
     if (ConsumeScheduledWork(botAI))
         return true;
     if (botAI->GetTravel().HasLootInteraction() && !PassengerOwnsTravel(*bot, *data))
@@ -696,6 +701,49 @@ bool NewRpgTravelAction::Execute(Event /*event*/)
     if (YieldToOrder(botAI, onFoot, !leg || leg->type == TravelRoute::LegType::Walk, data->aside))
         return false;
     return StepTravel(data, TravelProgress::Overdue::None);
+}
+
+std::size_t NewRpgTravelAction::WayOn(PlayerbotAI* botAI, float endX, float endY, std::span<TravelRoute::Point> points)
+{
+    HeldTrip const* const travel = botAI->GetTravel().Trip();
+    if (!travel || !travel->CurrentLeg() || travel->CurrentLeg()->type != TravelRoute::LegType::Walk ||
+        travel->trip.next >= travel->trip.waypoints.size())
+        return 0;
+    TravelLegs::Trip const& trip = travel->trip;
+    TravelRoute::Point const& hand = trip.waypoints[trip.next].at;
+    std::uint32_t const mapId = botAI->GetBot()->GetMapId();
+    if (hand.mapId != mapId || std::hypot(hand.x - endX, hand.y - endY) > TravelLegs::WAYPOINT_YARDS)
+        return 0;
+    std::size_t count = 0;
+    if (trip.walk.mode == TravelWalk::Mode::Stored && trip.walk.link != TravelWalk::NO_LINK)
+    {
+        TravelGraph const& graph = TravelGraph::Instance();
+        std::span<TravelGraphPoint const> const stored = graph.PathOf(graph.GetLink(trip.walk.link));
+        std::uint32_t point = trip.walk.point;
+        while (point != TravelWalk::NO_POINT && count < points.size())
+        {
+            point = TravelWalk::NextPoint(stored, trip.walk.reversed, point,
+                                          TravelWalk::PointAt(stored, trip.walk.reversed, point),
+                                          graph.GetNode(trip.walk.to));
+            if (point == TravelWalk::NO_POINT)
+                break;
+            TravelGraphPoint const& at = TravelWalk::PointAt(stored, trip.walk.reversed, point);
+            points[count++] = {at.mapId, at.x, at.y, at.z};
+        }
+    }
+    for (std::size_t i = trip.next; i < trip.waypoints.size() && count < points.size(); ++i)
+    {
+        if (trip.waypoints[i].at.mapId != mapId)
+            break;
+        points[count++] = trip.waypoints[i].at;
+    }
+    return count;
+}
+
+bool NewRpgTravelAction::AtTransport(PlayerbotAI* botAI)
+{
+    HeldTrip const* const travel = botAI->GetTravel().Trip();
+    return travel && AtTransportLeg(travel->trip);
 }
 
 bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue overdue)
@@ -803,8 +851,10 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
     // trip ends `danger`). A trip held for an order fails its leg; the order is not ended by the event. Only a leg
     // that walks takes it: while the replan's route is pending (no leg) the walk's hold keeps the bot at its spot and
     // the stamp goes stale (lab10: a second stamp 0.5 s after a replan failed "leg 1/0" and spent a replan)
-    if (data->CurrentLeg() && Steering::TakeBlocked(botAI))
+    std::vector<BlockedWay::Spot> shut;
+    if (data->CurrentLeg() && Steering::TakeBlocked(botAI, nullptr, &shut))
     {
+        botAI->GetTravel().NoteBlocked(shut);
         Awareness::RaiseWalkDanger(botAI);
         return LegFailed(*data, TravelLegs::FailReason::WayBlocked);
     }
@@ -893,6 +943,8 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
                          !TravelLegs::IsNoOp(*data->CurrentLeg());
     TravelWalk::LinkWalk const walkBefore = trip.walk;
     uint32 const sightBefore = trip.sightMs;
+    TravelLegs::PassGoneRound(data->trip, bot->GetMapId(),
+                              [this](TravelRoute::Point const& at) { return Steering::GoneRound(botAI, at.x, at.y); });
     TravelLegs::Decision next = [&]
     {
         PerfMonitorScope advanceScope(TravelRow("travel advance"));
@@ -1069,10 +1121,9 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
         case TravelLegs::Act::Mount:
             return MountToFly(bot, botAI, data->trip, seen.nowMs);
         case TravelLegs::Act::Fly:
-            // On the flying mount MoveTo gives the bot the flying flags and a straight line to the point, no path;
+            // On the flying mount FlyTo gives the bot the flying flags and a straight line to the point, no path;
             // a move still running keeps the follower in charge
-            MoveTo(next.target.mapId, next.target.x, next.target.y, next.target.z, false, false, false, true,
-                   MovementPriority::MOVEMENT_NORMAL, true);
+            FlyTo(next.target.mapId, next.target.x, next.target.y, next.target.z);
             return true;
         case TravelLegs::Act::Ride:
             // As the random flight status does: nothing else to do in the air
@@ -1246,8 +1297,8 @@ bool NewRpgTravelAction::LegFailed(HeldTrip& data, TravelLegs::FailReason reason
     }
     if (aborts)
     {
-        EndTrip(data, TravelLegs::FailOutcome(reason), TravelLegs::FailWord(reason), TravelLegs::AbortSource(reason),
-                true);
+        TravelLegs::FailReason const end = TravelLegs::EndsAs(trip, reason);
+        EndTrip(data, TravelLegs::FailOutcome(end), TravelLegs::FailWord(end), TravelLegs::AbortSource(end), true);
         return true;
     }
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "replan", TravelLegs::FailWord(reason),
@@ -1275,8 +1326,7 @@ bool NewRpgTravelAction::FlyDown(HeldTrip& data, TravelLegs::Decision const& dow
     {
         case TravelLegs::Act::Descend:
             // Straight down on the flying mount, as the fly leg's follower moves (no path generation in the air)
-            MoveTo(down.target.mapId, down.target.x, down.target.y, down.target.z, false, false, false, true,
-                   MovementPriority::MOVEMENT_NORMAL, true);
+            FlyTo(down.target.mapId, down.target.x, down.target.y, down.target.z);
             return true;
         case TravelLegs::Act::Done:
             LOG_INFO("playerbots", "[Route] {} flew down to the floor in {} s, area {} at ({:.0f}, {:.0f}, {:.0f})",

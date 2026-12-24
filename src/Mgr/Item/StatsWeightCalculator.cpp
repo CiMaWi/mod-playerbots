@@ -36,7 +36,7 @@ namespace
 constexpr uint32 SPELL_ROGUE_SWORD_SPECIALIZATION = 13964;
 constexpr uint32 SPELL_POLEAXE_SPECIALIZATION = 12785;
 constexpr uint32 SPELL_NERVES_OF_COLD_STEEL = 50138;
-constexpr uint32 SPELL_SHADOW_FOCUS = 15835;
+constexpr uint32 SPELL_SHADOW_FOCUS = 15328;
 constexpr uint32 SPELL_ARCANE_FOCUS = 12840;
 
 // Racial weapon specializations, expertise in points, ranged crit in percent
@@ -1120,8 +1120,8 @@ void StatsWeightCalculator::ApplyOverflowPenalty(Player* player)
         if (type_ & CollectorType::MELEE)
         {
             float expertise_current, expertise_overflow;
+            // The core's value already holds the rating's bonus (Player::UpdateExpertise)
             expertise_current = player->GetUInt32Value(PLAYER_EXPERTISE);
-            expertise_current += player->GetRatingBonusValue(CR_EXPERTISE);
             expertise_overflow = EXPERTISE_OVERFLOW;
 
             float validPoints;

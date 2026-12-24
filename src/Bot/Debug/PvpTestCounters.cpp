@@ -13,11 +13,14 @@
 #include "AiObjectContext.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
-#include "CcTacticStrategy.h"
 #include "MatchTrace.h"
 #include "PlayerbotAI.h"
 #include "SkillStrategy.h"
 #include "SpellInfo.h"
+#include "SurvivalWatch.h"
+#include "TeamRead.h"
+#include "Timer.h"
+#include "TrinketStrategy.h"
 
 static_assert(PVPTEST_NOTICE_CATEGORY_COUNT == SkillNoticeCounters::Categories,
               "the executed counts have one slot per notice category");
@@ -47,6 +50,42 @@ void PlayerbotAI::AddPvpTestTactic(TacticCounter counter, uint32 amount)
 {
     if (pvpTestCounters)
         pvpTestCounters->Tactics[static_cast<uint32>(counter)] += amount;
+}
+
+// VT6: the order of the deaths, across the map threads
+static std::atomic<uint32> pvpTestDeathSequence{0};
+
+void PlayerbotAI::AddPvpTestDeath(bool spiritForm)
+{
+    if (!pvpTestCounting || !pvpTestCounters)
+        return;
+
+    if (!spiritForm && pvpTestCounters->SpiritForm)
+    {
+        pvpTestCounters->SpiritForm = false;
+        return;
+    }
+
+    pvpTestCounters->SpiritForm = spiritForm;
+    pvpTestCounters->Died.push_back({getMSTime(), ++pvpTestDeathSequence});
+}
+
+// OnPlayerJustDied comes from the victim's next update (Player::KillPlayer). The arena's end revives the dead first, so
+// the death that ends a match never gets it
+void PlayerbotAI::AddPvpTestMissedDeath(uint32 deaths)
+{
+    if (pvpTestCounting && pvpTestCounters && pvpTestCounters->Died.size() < deaths)
+        pvpTestCounters->Died.push_back({getMSTime(), ++pvpTestDeathSequence});
+}
+
+void PlayerbotAI::ReadPvpTestEndState()
+{
+    if (!pvpTestCounting || !pvpTestCounters)
+        return;
+
+    pvpTestCounters->End = PvpTestRecordRules::MakeEndState(bot->GetHealth(), bot->GetMaxHealth(),
+                                                            bot->GetPower(POWER_MANA), bot->GetMaxPower(POWER_MANA),
+                                                            !pvpTestCounters->Died.empty() || !bot->IsAlive());
 }
 
 // The DR group a cast counts under. A trap is cast as a summon spell without a group of its own (the spell only puts
@@ -98,6 +137,8 @@ void PlayerbotAI::CountPvpTestCast(uint32 spellId, uint32 drGroup, bool atImmune
     if (!pvpTestCounters)
         return;
 
+    SurvivalWatch::Cast(this, spellId);
+
     PvpTestCcCounters& cc = pvpTestCounters->Cc;
     if (IsPvpTestCcGroup(drGroup))
     {
@@ -115,8 +156,8 @@ void PlayerbotAI::CountPvpTestCast(uint32 spellId, uint32 drGroup, bool atImmune
     else
         return;
 
-    // G5a: tactics.breakMs of every break (CF.340), breakWasted of a break the Trinket tactic answered
-    CcNoteBreakCast(this, spellId);
+    // tactics.breakMs of every break (CF.340)
+    CcNoteBreakCast(this);
 }
 
 void PlayerbotAI::CountPvpTestReceivedCc(uint32 drGroup)
@@ -158,10 +199,8 @@ uint8 PlayerbotAI::BeginExecutedCount(Action* action, ObjectGuid& previousTarget
     else
         category = SkillNoticeCategoryOf(action->getName());
 
-    // A movement (avoid aoe) or a positioning (regain los, break los, pillar step) is a reaction only, with no
-    // executed count
-    if (category == SkillNoticeCategory::None || category == SkillNoticeCategory::Movement ||
-        category == SkillNoticeCategory::Positioning)
+    // A movement (avoid aoe) is a reaction only, with no executed count
+    if (category == SkillNoticeCategory::None || category == SkillNoticeCategory::Movement)
         return 0;
 
     if (category == SkillNoticeCategory::TargetSwitch)
@@ -191,4 +230,11 @@ void PlayerbotAI::EndExecutedCount(uint8 category, ObjectGuid previousTarget)
 
     // A traced arena keeps the action (M10; one test while no trace runs)
     MatchTrace::OnAction(bot, category, target);
+}
+
+void PvpTestTick(PlayerbotAI* botAI)
+{
+    SurvivalWatch::Tick(botAI);
+    TeamRead::Tick(botAI);
+    botAI->GetTactics().SampleCounts(getMSTime());
 }

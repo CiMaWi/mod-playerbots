@@ -109,6 +109,7 @@ struct Depth
     // questing-4 QU48 (QU.36): the draw among equal new starts in the bot's zone (NodeRoute::Draw) over each node's
     // zone; no zones: no draw, today's route
     NodeZones const* drawZones{nullptr};
+    NodeZones const* areas{nullptr};  // planner-7 PX9: each node's area (NodeRoute::Ask::areas); null: no such key
     float drawMargin{NodeRoute::DRAW_MARGIN};
     std::uint32_t drawControlPercent{NodeRoute::DRAW_CONTROL_PERCENT};
 };
@@ -126,7 +127,8 @@ inline QuestFields::Pricing PricingOf(Snapshot const& bot, RouteContext const& c
             .taste = bot.traits ? depth.taste : nullptr,
             .tasteBot = FarTaste::BotOf(bot.bot, bot.traits, bot.race, bot.level),
             .chainUpgrades = bot.chainUpgrades,
-            .gearBehind = Strength::LevelOf(Strength::Part::Gear, bot.strength) != Strength::PartLevel::Fine};
+            .gearBehind = Strength::LevelOf(Strength::Part::Gear, bot.strength) != Strength::PartLevel::Fine,
+            .craftQuest = bot.craftQuest};
 }
 
 // Questing-3 QT3a (design 4): the worth of the needs the bot holds (the log's open objectives and ready quests, no
@@ -223,8 +225,7 @@ inline Listing ListingOf(Snapshot const& bot, RouteContext const& context, Goals
     Listing listing;
     listing.pricing = PricingOf(bot, context, depth);
     // WS3a: the bot's own fight strength; a group's plan sets its party's (GroupRoute::Build)
-    std::array<EliteQuest::Fighter, 1> const self{FighterOf(bot)};
-    listing.pricing.party = EliteQuest::FightStrength(self);
+    listing.pricing.party = EliteQuest::LoneParty(bot.worthHundredths, bot.level);
     // Questing-4 QU36: the quests the planner set aside give no need either, for the route alone (the takes and the
     // class quests read givenUpQuests)
     std::vector<std::uint32_t> notDone;
@@ -256,7 +257,9 @@ inline Take::Facts FactsOf(Snapshot const& bot, Goals::Situation const& situatio
             .rewarded = bot.rewardedQuests,
             .inLog = listing.inLog,
             .givenUp = situation.givenUpQuests,
-            .takeable = bot.takeable};
+            .takeable = bot.takeable,
+            .supplied = bot.supplied,
+            .craftQuest = bot.craftQuest};
 }
 
 // Groups and guilds WS3a (plan 3.9 point 8): the elite and group quests the listing's party lacks the fight strength
@@ -305,7 +308,7 @@ inline void ListEliteOffers(Listing& listing, QuestIndex const& index, Snapshot 
     {
         QuestRecord const* quest = slot.quest ? index.Find(slot.quest) : nullptr;
         if (!quest || (slot.state & QuestPlan::SLOT_COMPLETE) || !(quest->flags & Take::GROUP_FLAGS) ||
-            Take::Holds(listing.notWorked, quest->id) || Take::IsRed(*quest, bot.level) ||
+            Take::Holds(listing.notWorked, quest->id) || Take::IsRed(*quest, bot.level, bot.craftQuest) ||
             RefusedFor(*quest, bot.team) || Listed(*quest))
             continue;
         offer(*quest, &slot);
@@ -329,12 +332,13 @@ inline void ListNeeds(Listing& listing, QuestIndex const& index, Snapshot const&
     std::vector<QuestFields::Need> takes = QuestFields::TakeNeeds(index, facts, mapId, candidates, listing.pricing);
     listing.yellowTakes = static_cast<std::uint32_t>(
         std::count_if(takes.begin(), takes.end(), [&index, &bot](QuestFields::Need const& take)
-                      { return NodeRoute::Yellow(take.quest, index, bot.level); }));
+                      { return NodeRoute::Yellow(take.quest, index, bot.level, bot.craftQuest); }));
     auto const green = [&index, &bot, yellow = listing.yellowTakes](QuestFields::Need const& take)
     {
         QuestRecord const* quest = index.Find(take.quest);
-        return quest && QuestLog::GreenBesideYellow(
-                            QuestLog::GreenWork(*quest, bot.level, QuestFields::WorkLeft(*quest, {})), yellow);
+        return quest &&
+               QuestLog::GreenBesideYellow(
+                   QuestLog::GreenWork(*quest, bot.level, bot.craftQuest, QuestFields::WorkLeft(*quest, {})), yellow);
     };
     std::erase_if(takes, green);
     for (QuestFields::Need& take : takes)
@@ -418,6 +422,8 @@ inline NodeRoute::Ask AskOf(Snapshot const& bot, RouteContext const& context, Go
     ask.pricing = listing.pricing;
     ask.meter = meter;
     ask.services = situation.wantedServices;
+    ask.area = bot.area;
+    ask.areas = depth.areas;
     ask.maxStops = depth.maxStops;
     ask.horizonMinutes = depth.horizonMinutes;
     ask.boundMinutes = depth.boundMinutes;
@@ -752,12 +758,11 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
 // lane: LIVE_FAR_PLACES places by its own factors, the taste's first numbers and the zones it has seen
 constexpr std::size_t LIVE_FAR_PLACES = 4;  // QT.38
 
-// Groups-2 GR24e: the zone draws a far taste reads: none under the constraint nodraw (the bot's route draws nothing,
-// the zone balance's draws included, so a case's far choice does not hang on where the run's other bots stand), else
-// the last crowding pass's; none without a pass
-inline std::vector<FarTaste::ZoneDraw> DrawsFor(bool noDraw, std::vector<FarTaste::ZoneDraw> const* crowding)
+// Groups-2 GR24e: the zone draws a far taste reads: none under the constraint nozonedraw (so a case's far choice does
+// not hang on where the run's other bots stand), else the last crowding pass's; none without a pass
+inline std::vector<FarTaste::ZoneDraw> DrawsFor(bool noZoneDraw, std::vector<FarTaste::ZoneDraw> const* crowding)
 {
-    return noDraw || !crowding ? std::vector<FarTaste::ZoneDraw>{} : *crowding;
+    return noZoneDraw || !crowding ? std::vector<FarTaste::ZoneDraw>{} : *crowding;
 }
 
 inline Goals::RouteBuild Builder(TravelGraph const& graph, std::shared_ptr<NodeTargets const> targets,
@@ -776,11 +781,12 @@ inline Goals::RouteBuild Builder(TravelGraph const& graph, std::shared_ptr<NodeT
         if (zones)
         {
             depth.drawZones = zones.get();
+            depth.areas = zones.get();
             depth.drawControlPercent = drawControlPercent;
         }
         // The user, 2026-12-14 (zone balance): the first numbers with the zone draws of the job's crowding snapshot
         FarTaste::Numbers numbers = FarTaste::FIRST_NUMBERS;
-        numbers.draws = DrawsFor(situation.noDraw, context.crowding ? &context.crowding->zoneDraws : nullptr);
+        numbers.draws = DrawsFor(situation.noZoneDraw, context.crowding ? &context.crowding->zoneDraws : nullptr);
         if (zones && situation.routeMoves)
         {
             depth.farPlaces = LIVE_FAR_PLACES;

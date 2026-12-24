@@ -31,6 +31,7 @@ constexpr std::size_t MAX_STATEMENTS = 10;
 constexpr std::size_t MAX_STATEMENT_BYTES = 240;
 constexpr std::size_t MAX_COLOUR_BYTES = 160;
 constexpr std::size_t MAX_COLOURS = 64;
+constexpr std::size_t MAX_SHARED_TOLD = 3;  // LC20f: the most shared statements a circle is told of
 constexpr uint8_t RULES_VERSION = 1;  // The writer's rules a new statement passes; a revise pass rewrites older ones
 
 // Who wrote a statement: the background writer, or a talk that added it (playerbots_bot_background.source)
@@ -171,11 +172,37 @@ inline Refusal SetColour(std::vector<Colour>& colours, Colour colour, std::optio
     return Refusal::None;
 }
 
+// Removes the colour lines of events the record no longer holds (rows: the bot's deeds); returns their event ids
+inline std::vector<uint32_t> DropGoneColours(std::vector<Colour>& colours, std::vector<RecordRules::Row> const& rows)
+{
+    std::vector<uint32_t> gone;
+    std::erase_if(colours,
+                  [&](Colour const& colour)
+                  {
+                      for (RecordRules::Row const& row : rows)
+                          if (row.EventId == colour.EventId)
+                              return false;
+
+                      gone.push_back(colour.EventId);
+                      return true;
+                  });
+    return gone;
+}
+
 inline Colour const* ColourOf(std::vector<Colour> const& colours, uint32_t eventId)
 {
     auto const at = std::lower_bound(colours.begin(), colours.end(), eventId,
                                      [](Colour const& held, uint32_t id) { return held.EventId < id; });
     return at != colours.end() && at->EventId == eventId ? &*at : nullptr;
+}
+
+// LC20f: how many statements at the head of the list belong to the circle, at most MAX_SHARED_TOLD
+inline uint32_t SharedCount(std::vector<Statement> const& statements, uint32_t circleId)
+{
+    uint32_t count = 0;
+    while (circleId && count < statements.size() && count < MAX_SHARED_TOLD && statements[count].SharedId == circleId)
+        ++count;
+    return count;
 }
 
 // The facts' `before`: the statements' texts in ordinal order

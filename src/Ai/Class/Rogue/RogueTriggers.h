@@ -23,11 +23,39 @@ public:
     RiposteAvailableTrigger(PlayerbotAI* botAI) : SpellCanBeCastTrigger(botAI, "riposte") {}
 };
 
-class ExposeArmorTrigger : public DebuffTrigger
+// PvP class matchups VM11 (RogueOpeningRules.h): a hurt rogue under a player's attack, whose Vanish gives it a second
+// opening
+class SecondOpeningTrigger : public Trigger
 {
 public:
-    ExposeArmorTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "expose armor") {}
-    virtual bool IsActive() override;
+    SecondOpeningTrigger(PlayerbotAI* botAI) : Trigger(botAI, "second opening") {}
+    bool IsActive() override;
+};
+
+// Points enough for the stun, and an enemy player it still holds
+class FinishingStunTrigger : public Trigger
+{
+public:
+    FinishingStunTrigger(PlayerbotAI* botAI) : Trigger(botAI, "finishing stun") {}
+    bool IsActive() override;
+};
+
+// Slice and Dice may take the points: always but on a player, where a finisher is worth more than its length
+class SlicePointsTrigger : public Trigger
+{
+public:
+    SlicePointsTrigger(PlayerbotAI* botAI) : Trigger(botAI, "points for slice and dice") {}
+    bool IsActive() override;
+};
+
+// A Rupture at low points supplies Hunger for Blood's bleed (KC.205; the port of upstream #3082, a5c2f40e8): Hunger
+// for Blood known, its self aura missing or in its last 5 s, the target not bleeding, a point held
+class RuptureForHungerTrigger : public Trigger
+{
+public:
+    RuptureForHungerTrigger(PlayerbotAI* botAI) : Trigger(botAI, "rupture for hunger") {}
+
+    bool IsActive() override;
 };
 
 class KickInterruptEnemyHealerSpellTrigger : public InterruptEnemyHealerTrigger
@@ -41,23 +69,6 @@ class UnstealthTrigger : public BuffTrigger
 public:
     UnstealthTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "stealth", 3) {}
 
-    bool IsActive() override;
-};
-
-class StealthTrigger : public Trigger
-{
-public:
-    StealthTrigger(PlayerbotAI* botAI) : Trigger(botAI, "stealth") {}
-
-    bool IsActive() override;
-};
-
-class SprintTrigger : public BuffTrigger
-{
-public:
-    SprintTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "sprint", 3) {}
-
-    bool IsPossible();
     bool IsActive() override;
 };
 

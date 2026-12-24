@@ -19,9 +19,10 @@ bool InvalidTargetValue::Calculate()
     if (!cause)
         return false;
 
-    // The enemy player target stays through the predicate's refusals, and every held target through a loss of sight
-    // (CF.110: choosing and the attack door ask sight, holding does not). Both only narrow the value: the door, which
-    // asks neither, refuses every cause and so admits nothing the value drops
+    // The enemy player target stays through the predicate's refusals while the bot perceives it (its value reads empty
+    // for a hidden one, whatever refusal comes first), and every held target through a loss of line of sight (CF.110:
+    // choosing and the attack door ask it, holding does not). Both only narrow the value: the door, which asks
+    // neither, refuses every cause and so admits nothing the value drops
     bool enemyPlayer = false;
     if (cause.clause == CombatTarget::Clause::Predicate)
     {

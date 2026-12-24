@@ -10,6 +10,8 @@
 #include "GroupProvisions.h"
 #include "ItemOfferRules.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
+#include "WarlockTriggers.h"
 
 std::vector<Item*> Handout::Stacks(PlayerbotAI* botAI, Planner::UpkeepStock kind)
 {
@@ -38,7 +40,7 @@ Player* Handout::Next(PlayerbotAI* botAI, Planner::UpkeepStock kind)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* player = ref->GetSource();
-        if (!player || player == bot || !player->IsInWorld() || player->GetMap() != bot->GetMap())
+        if (!player || player == bot || !ReachRule::InReach(bot, player))
             continue;
 
         UpkeepNeeds::HandoutMember member;
@@ -98,9 +100,8 @@ Player* Handout::NextStone(PlayerbotAI* botAI)
         return nullptr;
 
     // CP6: the shards the warlock's own soulstone and its pet's resummon need stay (ItemUse::ShardReserve)
-    bool const shardPet = !botAI->HasStrategy("imp", BOT_STATE_NON_COMBAT) && botAI->HasSpell("summon voidwalker");
     if (!ItemUse::StoneSpare(bot->GetItemCount(SOUL_SHARD, false),
-                             ItemUse::ShardReserve(botAI->HasSpell("create soulstone"), shardPet)))
+                             ItemUse::ShardReserve(botAI->HasSpell("create soulstone"), WarlockPetTakesShard(botAI))))
         return nullptr;
 
     std::vector<Player*> players;
@@ -108,7 +109,7 @@ Player* Handout::NextStone(PlayerbotAI* botAI)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* player = ref->GetSource();
-        if (!player || player == bot || !player->IsInWorld() || player->GetMap() != bot->GetMap())
+        if (!player || player == bot || !ReachRule::InReach(bot, player))
             continue;
 
         ItemUse::StoneMember member;

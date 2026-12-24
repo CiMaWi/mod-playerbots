@@ -134,6 +134,18 @@ inline NeedInputs InputsOf(UpkeepNeeds::NeedList const& list)
     return inputs;
 }
 
+// Planner-5 PY14: a shop errand goes only to a vendor that sells the wanted item. The shop stops found by the wanted
+// kind are only the cheap first filter; those whose entry `cover` (UpkeepNeeds::VendorCover) does not name go. Sell and
+// repair stops of the same vendor stay
+inline void DropUncoveredShops(Goals::Situation& situation,
+                               std::unordered_map<std::uint32_t, Planner::StockMask> const& cover)
+{
+    auto const uncovered = [&cover](WorldTravel::WantedService const& service)
+    { return service.Kind == WorldTravel::ErrandKind::Shop && !cover.count(service.Entry); };
+    std::erase_if(situation.wantedServices, uncovered);
+    std::erase_if(situation.servicePlaces, uncovered);
+}
+
 inline void Fill(Goals::Situation& situation, NeedInputs const& inputs)
 {
     situation.reserveCopper = inputs.reserveCopper;
@@ -153,6 +165,50 @@ inline void Fill(Goals::Situation& situation, NeedInputs const& inputs)
     own(situation.training, inputs.training);
     own(situation.riding, inputs.riding);
     own(situation.pet, inputs.pet);
+}
+
+// NQ7: of the places picked, at most TRAINER_SEARCHES of them, the one with the fewest minutes by the journey
+// (`travel`; without it the walk seen), a sick bot's safe one before the others; null: no route to any
+inline Goals::StopSeen const* NearestByJourney(std::vector<Goals::StopSeen const*> const& picks, Place const& position,
+                                               TravelCost const& travel, float& bestMinutes)
+{
+    Goals::StopSeen const* best = nullptr;
+    bestMinutes = -1.0f;
+    for (std::size_t i = 0; i < std::min(picks.size(), TRAINER_SEARCHES); ++i)
+    {
+        Goals::StopSeen const* const pick = picks[i];
+        float minutes = pick->walkMinutes;
+        if (travel)
+        {
+            float const seconds = travel(position, pick->place);
+            minutes = std::isfinite(seconds) && seconds >= 0.0f ? seconds / Goals::SECONDS_PER_MINUTE : -1.0f;
+        }
+        if (minutes < 0.0f || !std::isfinite(minutes))
+            continue;
+        if (!best || (pick->safe && !best->safe) || (pick->safe == best->safe && minutes < bestMinutes))
+        {
+            best = pick;
+            bestMinutes = minutes;
+        }
+    }
+    return best;
+}
+
+// Class combat 2 KD4b: the runeforge of a due rune, priced as the class trainer is; no route leaves the trip out
+inline void PlaceRuneStop(Goals::Situation& situation, Place const& position, TravelCost const& travel = {})
+{
+    if (!situation.rune.due)
+        return;
+    std::vector<Goals::StopSeen const*> picks;
+    for (Goals::StopSeen const& forge : situation.forgesSeen)
+        picks.push_back(&forge);
+    float minutes = -1.0f;
+    if (Goals::StopSeen const* const best = NearestByJourney(picks, position, travel, minutes))
+    {
+        situation.rune.walkMinutes = minutes;
+        situation.rune.place = best->place;
+        situation.rune.entry = best->entry;
+    }
 }
 
 // The walk to each due stop of its own (after Fill), to the stop the errand start plans for that need
@@ -222,27 +278,8 @@ inline void PlaceOwnStops(Goals::Situation& situation, UpkeepNeeds::NeedList con
             else if (candidate.safe && !(*sameMap)->safe)
                 *sameMap = &candidate;
         }
-        if (picks.size() > TRAINER_SEARCHES)
-            picks.resize(TRAINER_SEARCHES);
-        Goals::StopSeen const* best = nullptr;
         float bestMinutes = -1.0f;
-        for (Goals::StopSeen const* pick : picks)
-        {
-            float minutes = pick->walkMinutes;
-            if (travel)
-            {
-                float const seconds = travel(position, pick->place);
-                minutes = std::isfinite(seconds) && seconds >= 0.0f ? seconds / Goals::SECONDS_PER_MINUTE : -1.0f;
-            }
-            if (minutes < 0.0f || !std::isfinite(minutes))
-                continue;
-            if (!best || (pick->safe && !best->safe) || (pick->safe == best->safe && minutes < bestMinutes))
-            {
-                best = pick;
-                bestMinutes = minutes;
-            }
-        }
-        if (best)
+        if (Goals::StopSeen const* const best = NearestByJourney(picks, position, travel, bestMinutes))
         {
             situation.training.walkMinutes = bestMinutes;
             situation.training.safe = best->safe;

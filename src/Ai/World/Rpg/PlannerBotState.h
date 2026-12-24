@@ -8,10 +8,12 @@
 #define PLAYERBOTS_PLANNERBOTSTATE_H
 
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include "Define.h"
+#include "ObjectGuid.h"
 #include "StallNet.h"
 
 namespace Planner::GoalApply
@@ -63,6 +65,14 @@ inline AskClass AskClassOf(bool first, uint8 why)
     return why & ASK_STATUS_END ? AskClass::StatusEnd : AskClass::Other;
 }
 
+// A "wait here" of the bridge and who asked for it (groups-3 GC25); PlayerbotBridge::EndStayIfOver ends it
+struct StayOrder
+{
+    ObjectGuid asker;  // empty: no wait of the bridge's
+    uint32 sinceMs{0};
+    bool shared{false};  // the asker was in the bot's group when it asked (GC.24)
+};
+
 struct BotState
 {
     uint32 stateVersion{0};  // counts the bot's situation changes; a result of an older version is not used
@@ -73,11 +83,23 @@ struct BotState
     uint32 purposeGroup{0};
     uint32 purposeBits{0};
     // Assembly's offers (groups and guilds WS12c): the inbox generation last looked at, the signature of the bot's
-    // offers then (a change plans again), and the offers it answered, (asker, serial): each is answered once and left
-    // out of its next situations; the ones gone from its inbox are dropped
+    // offers then (a change plans again), and the offers it answered: each is answered once and left out of its next
+    // situations; the ones gone from its inbox are dropped, so a take listed here is open (planner-7 PX2b)
     uint32 offerGeneration{0};
     uint64 offerSignature{0};
-    std::vector<std::pair<uint32, uint32>> offersAnswered;
+    struct OfferAnswered
+    {
+        uint32 asker{0};
+        uint32 serial{0};
+        bool take{false};
+    };
+    std::vector<OfferAnswered> offersAnswered;
+    // The guild's meeting (guilds WGU3b): when it was last looked at, the start of the one it is time to decide on
+    // (MeetingDue; 0 none), and the start and word of the last `attend` row (NoteAttendance)
+    uint32 meetingLookMs{0};
+    uint32 meetingDue{0};
+    uint32 attendStart{0};
+    std::string attendWord;
     uint32 lastSnapshotMs{0};  // 0 = none yet
     uint32 jobVersion{0};      // the state version the job that is out was asked at
     bool snapshotDue{true};    // the situation changed or a goal ended since the last snapshot
@@ -88,12 +110,15 @@ struct BotState
     uint8 dueWhy{0};                     // Ask bits since the last job
     AskClass jobClass{AskClass::First};  // of the job that is out
     // Questing-4 QU34: breaking moments since the last plan taken (GoalApply::OrderAtPlan): the order reported its node
-    // as seen empty (questing-3 QT30, NodeSeenEmpty), the bot died (PlannerHook)
+    // as seen empty (questing-3 QT30, NodeSeenEmpty), the bot died (PlayerbotAI::
+    // DoNextAction)
     bool emptied{false};
     bool died{false};
     bool stalled{false};  // questing-4 QU35: the stall net asked (StepStallNet), a breaking moment too
     StallNet stallNet;    // its window
     std::shared_ptr<Planner::GoalApply::BotGoals> goals;  // the goal and plan of a planner bot (WT16)
+    // The bridge's "wait here" the bot holds, any bot's (GC25); the next AI check ends one without the strategy
+    StayOrder stayOrder;
     // Questing-2 QS25b: what a kill or use of each kind is worth to the bot's open needs, built from them on its thread
     // (NewRpgInternal::KeepKillValues); null: none built yet
     std::shared_ptr<Planner::QuestFields::KillValues const> killValues;

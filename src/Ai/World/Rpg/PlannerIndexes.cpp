@@ -13,6 +13,7 @@
 #include <atomic>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <map>
 #include <shared_mutex>
 #include <sstream>
@@ -24,6 +25,7 @@
 #include "Chat.h"
 #include "CraftRules.h"
 #include "DBCStores.h"
+#include "DatabaseEnv.h"
 #include "DungeonAsk.h"
 #include "FlightMap.h"
 #include "GameEventMgr.h"
@@ -39,9 +41,12 @@
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
 #include "PlannerBotState.h"
+#include "PlannerCommands.h"
+#include "PlannerIndexViews.h"
 #include "PlannerPool.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
+#include "PlannerSmartWalk.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -55,6 +60,7 @@
 #include "Timer.h"
 #include "TravelGraph.h"
 #include "TravelMgr.h"
+#include "WaypointMgr.h"
 #include "World.h"
 #include "WorldLog.h"
 #include "WorldTravelConfig.h"
@@ -69,7 +75,9 @@ static_assert(NpcFlag::QUESTGIVER == UNIT_NPC_FLAG_QUESTGIVER && NpcFlag::TRAINE
                   NpcFlag::FLIGHTMASTER == UNIT_NPC_FLAG_FLIGHTMASTER &&
                   NpcFlag::INNKEEPER == UNIT_NPC_FLAG_INNKEEPER && NpcFlag::BANKER == UNIT_NPC_FLAG_BANKER &&
                   NpcFlag::AUCTIONEER == UNIT_NPC_FLAG_AUCTIONEER &&
-                  NpcFlag::STABLEMASTER == UNIT_NPC_FLAG_STABLEMASTER,
+                  NpcFlag::STABLEMASTER == UNIT_NPC_FLAG_STABLEMASTER &&
+                  NpcFlag::PETITIONER == UNIT_NPC_FLAG_PETITIONER &&
+                  NpcFlag::TABARDDESIGNER == UNIT_NPC_FLAG_TABARDDESIGNER,
               "the planner's npcflag bits are the core's");
 
 namespace
@@ -122,6 +130,48 @@ std::unordered_set<ObjectGuid::LowType> EventSpawns(Guids const& guids)
     std::unordered_set<ObjectGuid::LowType> spawns;
     for (std::size_t i = sGameEventMgr->GetEventMap().size(); i < guids.size(); ++i)
         spawns.insert(guids[i].begin(), guids[i].end());
+    return spawns;
+}
+
+// The event spawns that do not stand in the world this session. The event calendar changes at a server start only,
+// before the indexes are built, so a holiday that runs then runs until the next start (GameEventMgr::GetCalendarState).
+// Its spawns stand there, and the ones it hides do not. Two events can share a spawn: one of them running is enough
+template <typename Guids>
+std::unordered_set<ObjectGuid::LowType> AbsentEventSpawns(Guids const& guids)
+{
+    std::unordered_set<ObjectGuid::LowType> spawns = EventSpawns(guids);
+    std::size_t const events = sGameEventMgr->GetEventMap().size();
+    std::vector<std::size_t> running;
+    for (std::uint16_t const event : sGameEventMgr->GetActiveEventList())
+        if (Acore::EventCalendar::IsGoverned(event))
+            running.push_back(event);
+    // the core's order: events - 1 + id, a negative id for what the event hides
+    for (std::size_t const event : running)
+        if (std::size_t const at = events - 1 + event; at < guids.size())
+            for (ObjectGuid::LowType const guid : guids[at])
+                spawns.erase(guid);
+    for (std::size_t const event : running)
+        if (std::size_t const at = events - 1 - event; at < guids.size())
+            spawns.insert(guids[at].begin(), guids[at].end());
+    return spawns;
+}
+
+// World thread, at the build: the spawns of the arena season that runs, its vendors. The season is a game event of its
+// own, started before the indexes are built and running for the 30 days the core gives it
+std::unordered_set<ObjectGuid::LowType> ArenaSeasonSpawns()
+{
+    std::unordered_set<ObjectGuid::LowType> spawns;
+    QueryResult result = WorldDatabase.Query("SELECT eventEntry FROM game_event_arena_seasons");
+    if (!result)
+        return spawns;
+    auto const& guids = sGameEventMgr->GameEventCreatureGuids;
+    do
+    {
+        uint16 const event = result->Fetch()[0].Get<uint8>();
+        std::size_t const at = sGameEventMgr->GetEventMap().size() - 1 + event;
+        if (sGameEventMgr->IsActiveEvent(event) && at < guids.size())
+            spawns.insert(guids[at].begin(), guids[at].end());
+    } while (result->NextRow());
     return spawns;
 }
 
@@ -254,6 +304,18 @@ uint8 FrontLevel(std::vector<uint8>& levels)
 uint32 zoneDrawLogTimer = 0;
 constexpr uint32 ZONE_DRAW_LOG_MS = 5 * MINUTE * IN_MILLISECONDS;
 
+// PY19: how far the spawn's waypoint path leads from its spawn, 2D
+float PathFarYards(ObjectGuid::LowType guid, CreatureData const& data)
+{
+    WaypointPath const* const path = PathOf(guid, data);
+    if (!path)
+        return 0.0f;
+    float farthest = 0.0f;
+    for (WaypointNode const& node : path->Nodes)
+        farthest = std::max(farthest, std::hypot(node.X - data.posX, node.Y - data.posY));
+    return farthest;
+}
+
 // World thread only: copies what the build needs from the core's stores and TravelMgr's caches (both change at
 // runtime: GM spawns, `.reload config` rebuilds TravelMgr), so the worker reads only this copy
 GatherInput GatherWorld()
@@ -271,7 +333,9 @@ GatherInput GatherWorld()
     };
     std::unordered_map<uint32, Reactions> reactions;  // per faction template
 
-    std::unordered_set<ObjectGuid::LowType> const creatureEvents = EventCreatureSpawns();
+    std::unordered_set<ObjectGuid::LowType> creatureEvents = EventCreatureSpawns();
+    for (ObjectGuid::LowType const guid : ArenaSeasonSpawns())
+        creatureEvents.erase(guid);
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
     {
         if (!botMaps.count(data.mapid) || creatureEvents.count(guid))
@@ -287,7 +351,7 @@ GatherInput GatherWorld()
             if (ResolveArea(data.mapid, data.posX, data.posY, data.posZ, zoneId, areaId))
                 ++input.zoneMobs[zoneId];
         }
-        if (!(creature->npcflag & NpcFlag::SERVICES))
+        if (!NpcFlag::IsService(creature->npcflag))
             continue;
         SpawnRecord spawn;
         spawn.mapId = data.mapid;
@@ -307,6 +371,7 @@ GatherInput GatherWorld()
         spawn.hostileToAlliance = known->second.hostileToAlliance;
         spawn.hostileToHorde = known->second.hostileToHorde;
         spawn.orientation = data.orientation;
+        spawn.pathFarYards = PathFarYards(guid, data);
         if (!ResolveArea(spawn.mapId, spawn.x, spawn.y, spawn.z, spawn.zoneId, spawn.areaId))
         {
             ++input.unresolved;
@@ -322,6 +387,10 @@ GatherInput GatherWorld()
                                              WorldTravel::InnPhasedOut(spawn.areaId, spawn.zoneId, data.phaseMask)))
                 spawn.npcFlags &= ~NpcFlag::INNKEEPER;
         }
+        // Out of the normal phase the bots see no vendor, repairer or trainer
+        if (!(data.phaseMask & PHASEMASK_NORMAL))
+            spawn.npcFlags &= ~(NpcFlag::VENDOR | NpcFlag::REPAIR | NpcFlag::TRAINER | NpcFlag::TRAINER_CLASS |
+                                NpcFlag::TRAINER_PROFESSION);
         if (spawn.npcFlags & NpcFlag::VENDOR)
         {
             auto const [it, added] = bagSlots.try_emplace(spawn.entry, 0);
@@ -342,7 +411,12 @@ GatherInput GatherWorld()
         // A station: a spell focus object a recipe asks for (a forge, an anvil, a cooking fire ...)
         bool const station = object && object->type == GAMEOBJECT_TYPE_SPELL_FOCUS &&
                              CraftRules::IsStationFocus(object->spellFocus.focusId);
-        if (!mailbox && !station)
+        bool const guildBank = object && object->type == GAMEOBJECT_TYPE_GUILD_BANK;
+        if (!mailbox && !station && !guildBank)
+            continue;
+        // Nor a cooking fire
+        if (station && object->spellFocus.focusId == CraftRules::Focus::COOKING_FIRE &&
+            !(data.phaseMask & PHASEMASK_NORMAL))
             continue;
         SpawnRecord spawn;
         spawn.mapId = data.mapid;
@@ -352,6 +426,7 @@ GatherInput GatherWorld()
         spawn.entry = data.id;
         spawn.spawnId = guid;
         spawn.mailbox = mailbox;
+        spawn.guildBank = guildBank;
         if (station)
         {
             spawn.focus = object->spellFocus.focusId;
@@ -391,10 +466,10 @@ std::string AreaName(ChatHandler* handler, uint32 id)
 
 std::string SpawnName(Service const& service)
 {
-    if (service.mailbox || service.focus)
+    if (service.IsObject())
     {
         GameObjectTemplate const* object = sObjectMgr->GetGameObjectTemplate(service.entry);
-        return object ? object->name : service.focus ? "station" : "mailbox";
+        return object ? object->name : service.focus ? "station" : service.guildBank ? "guild vault" : "mailbox";
     }
     CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(service.entry);
     return creature ? creature->Name : "unknown";
@@ -551,6 +626,16 @@ std::unordered_set<uint32> EventCreatureSpawns() { return EventSpawns(sGameEvent
 
 std::unordered_set<uint32> EventObjectSpawns() { return EventSpawns(sGameEventMgr->GameEventGameobjectGuids); }
 
+std::unordered_set<uint32> AbsentEventCreatureSpawns()
+{
+    return AbsentEventSpawns(sGameEventMgr->GameEventCreatureGuids);
+}
+
+std::unordered_set<uint32> AbsentEventObjectSpawns()
+{
+    return AbsentEventSpawns(sGameEventMgr->GameEventGameobjectGuids);
+}
+
 // World thread only: the point's area on its loaded map; false when the map or the area is unknown
 bool ResolveArea(uint32 mapId, float x, float y, float z, uint32& zoneId, uint32& areaId)
 {
@@ -578,6 +663,8 @@ void StartPlannerIndexes()
     if (!locks.Empty())
         LOG_INFO("server.loading", "Planner indexes: tier {}: {} services and {} zones in closed places left out",
                  locks.tier, closed.spawns, closed.zones);
+    LOG_INFO("server.loading", "Planner indexes: {} neutral services that walk over {:.0f} yd are no errand stop",
+             LeaveOutFarWalkers(*input), WALKER_FAR_YARDS);
     uint32 const gatherMs = MsSince(gatherStart);
     LOG_INFO("server.loading", "Planner indexes: gathered {} spawns and {} zones in {} ms ({} unresolved)",
              input->spawns.size(), input->zones.size(), gatherMs, input->unresolved);
@@ -596,13 +683,16 @@ void StartPlannerIndexes()
                 LOG_INFO("playerbots",
                          "Planner indexes built in {} ms on a worker: {} zones, {} hubs, {} services (vendors {}, bag "
                          "vendors {}, repairers {}, trainers {}, innkeepers {}, flight masters {}, bankers {}, "
-                         "mailboxes {}, auctioneers {}, quest givers {}, stable masters {}, stations {}), about {:.1f} "
-                         "MB (estimate)",
+                         "mailboxes {}, auctioneers {}, quest givers {}, stable masters {}, stations {}, guild masters "
+                         "{}, guild "
+                         "vaults {}), "
+                         "about {:.1f} MB (estimate)",
                          s.buildMs, indexes->zones.size(), indexes->hubs.size(), indexes->services.size(),
                          kind(ServiceKind::Vendor), kind(ServiceKind::BagVendor), kind(ServiceKind::Repairer),
                          kind(ServiceKind::Trainer), kind(ServiceKind::Innkeeper), kind(ServiceKind::FlightMaster),
                          kind(ServiceKind::Banker), kind(ServiceKind::Mailbox), kind(ServiceKind::Auctioneer),
                          kind(ServiceKind::QuestGiver), kind(ServiceKind::StableMaster), kind(ServiceKind::Station),
+                         kind(ServiceKind::GuildMaster), kind(ServiceKind::GuildBank),
                          static_cast<double>(s.estimatedBytes) / BYTES_PER_MB);
                 HubRadii const radii = indexes->RadiusStats();
                 LOG_INFO("playerbots",
@@ -1004,7 +1094,7 @@ bool HandleSidesCommand(ChatHandler* handler, char const* /*args*/)
     std::map<uint32, Entry> entries;
     for (Service const& service : indexes->services)
     {
-        if (service.mailbox || service.focus)
+        if (service.IsObject())
             continue;
         std::vector<ServiceKind> const kinds = Detail::KindsOf(service.npcFlags, service.bagSlots, service.mailbox);
         auto const [it, added] = entries.try_emplace(service.entry);
@@ -1137,4 +1227,13 @@ bool HandleStationCommand(ChatHandler* handler, std::vector<std::string> const& 
     return true;
 }
 
+WaypointPath const* PathOf(ObjectGuid::LowType guid, CreatureData const& data)
+{
+    if (data.movementType != WAYPOINT_MOTION_TYPE)
+        return nullptr;
+    CreatureAddon const* addon = sObjectMgr->GetCreatureAddon(guid);
+    if (!addon)
+        addon = sObjectMgr->GetCreatureTemplateAddon(data.id);
+    return addon ? sWaypointMgr->GetPath(addon->path_id) : nullptr;
+}
 }  // namespace Planner

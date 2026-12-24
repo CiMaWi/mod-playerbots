@@ -74,14 +74,18 @@ int main()
     Check(Phrase(0, 0) == FALLBACK_PHRASE && Phrase(10, 1) == FALLBACK_PHRASE && Phrase(3, 3) == FALLBACK_PHRASE,
           "an unknown class or tree falls back, never empty");
 
-    // rank bands
-    Check(RankWord(0) == "apprentice" && RankWord(74) == "apprentice", "0-74 apprentice");
-    Check(RankWord(75) == "journeyman" && RankWord(149) == "journeyman", "75-149 journeyman");
-    Check(RankWord(150) == "expert" && RankWord(224) == "expert", "150-224 expert");
-    Check(RankWord(225) == "artisan" && RankWord(299) == "artisan", "225-299 artisan");
-    Check(RankWord(300) == "master" && RankWord(374) == "master", "300-374 master");
-    Check(RankWord(375) == "grand master" && RankWord(450) == "grand master" && RankWord(9999) == "grand master",
-          "375 and up grand master");
+    // LC20f: class words
+    Check(ClassWord(1) == "Warrior" && ClassWord(6) == "Death Knight" && ClassWord(9) == "Warlock" &&
+              ClassWord(11) == "Druid" && ClassWord(10).empty() && ClassWord(12).empty(),
+          "class words by class id, none for no class");
+
+    // rank bands, by the learned maximum: a full apprentice (75) is still one
+    Check(RankWord(0) == "apprentice" && RankWord(75) == "apprentice", "maximum up to 75 apprentice");
+    Check(RankWord(76) == "journeyman" && RankWord(150) == "journeyman", "maximum 150 journeyman");
+    Check(RankWord(225) == "expert", "maximum 225 expert");
+    Check(RankWord(300) == "artisan", "maximum 300 artisan");
+    Check(RankWord(375) == "master", "maximum 375 master");
+    Check(RankWord(450) == "grand master" && RankWord(9999) == "grand master", "maximum 450 and up grand master");
     bool rankClean = true;
     for (std::string_view const word : RANK_WORDS)
         rankClean &= Clean(word);
@@ -113,7 +117,7 @@ int main()
     uint32_t lastId = 0;
     RecordRules::VisitAt elwynn;
     elwynn.Zone = 12;
-    elwynn.Continent = true;
+    elwynn.Continent = 0;
     book.Enter(elwynn, now - 3600, lastId);
     RecordRules::VisitAt deadmines;
     deadmines.Map = 36;

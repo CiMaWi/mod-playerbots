@@ -113,19 +113,6 @@ public:
     bool IsActive() override;
 };
 
-class TargetWithComboPointsLowerHealTrigger : public ComboPointsAvailableTrigger
-{
-public:
-    TargetWithComboPointsLowerHealTrigger(PlayerbotAI* botAI, int32 combo_point = 5, float lifeTime = 8.0f)
-        : ComboPointsAvailableTrigger(botAI, combo_point), lifeTime(lifeTime)
-    {
-    }
-    bool IsActive() override;
-
-private:
-    float lifeTime;
-};
-
 class ComboPointsNotFullTrigger : public StatAvailable
 {
 public:
@@ -432,24 +419,6 @@ private:
     std::string nameCache;
 };
 
-class DebuffOnMeleeAttackerTrigger : public DebuffTrigger
-{
-public:
-    DebuffOnMeleeAttackerTrigger(PlayerbotAI* botAI, std::string const spell, bool checkIsOwner = true,
-                                 float needLifeTime = 8.0f)
-        : DebuffTrigger(botAI, spell, 1, checkIsOwner, needLifeTime) {}
-
-    Value<Unit*>* GetTargetValue() override;
-    std::string const& getName() override
-    {
-        nameCache = spell + " on attacker";
-        return nameCache;
-    }
-
-private:
-    std::string nameCache;
-};
-
 class BoostTrigger : public BuffTrigger
 {
 public:
@@ -476,6 +445,7 @@ public:
     RandomTrigger(PlayerbotAI* botAI, std::string const name, int32 probability = 7);
 
     bool IsActive() override;
+    bool IsCheckedSeldom() const override { return true; }
 
 protected:
     int32 probability;
@@ -610,8 +580,9 @@ public:
     virtual bool IsActive() override;
 };
 
-// CF.306: the pet follows the bot's attack (PetRules::Orders); checked at most every 500 ms, so an order the core
-// refuses repeats at most twice a second
+// CF.306: the pet, or a guardian of its kind, follows the bot's attack (PetRules::Orders), by one order per
+// target (PetRules::SentOrder). Checked at most every 500 ms: only an order the core refuses repeats, and it takes no
+// turn
 class PetAttackTrigger : public Trigger
 {
 public:
@@ -620,7 +591,7 @@ public:
     virtual bool IsActive() override;
 };
 
-// CF.307 (3): the pet's autocast rule's inputs (an able tank, the fight's held bit) differ from the pair last applied
+// CF.307 (3): the pet's autocast rule's inputs (PetRules::Inputs) differ from the ones last applied
 class PetAutocastTrigger : public Trigger
 {
 public:
@@ -971,7 +942,8 @@ public:
     bool IsActive() override;
 };
 
-// AW38b: a rise the leaving has not judged yet (awareness INTERFACE.md §3.6). Constant time: one flag of the store
+// AW38b: a rise the leaving has not judged yet (awareness INTERFACE.md §3.6). Constant time: one flag of the store. Or
+// the bot has a reason to give its place up because of a player (WorldPvp::PlaceDue, WP68)
 class LeavingTrigger : public Trigger
 {
 public:

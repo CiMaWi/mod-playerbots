@@ -46,7 +46,6 @@ struct LinkWalk
     bool orderedOnce{false};
     std::uint8_t strikes{0};
     std::uint16_t moves{0};
-    std::uint16_t hops{0};
     // An order through the link's far node onto the next link of the leg (pathing-2 PB11, ThroughTarget)
     bool through{false};                   // one was given: the node counts as passed by NotePassed's rule
     bool throughRefused{false};            // one was refused: no farther point is asked for this node again

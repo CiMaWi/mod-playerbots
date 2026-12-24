@@ -21,6 +21,8 @@
 #include <string_view>
 #include <vector>
 
+#define ITEM_USE_RULES_MUTANTS
+#include "CooldownRules.h"
 #include "ItemUseFacts.h"
 #include "ItemUseRules.h"
 
@@ -249,6 +251,19 @@ void Expect(Cause got, Cause want, std::string const& what)
 
 void HandCases()
 {
+    CooldownRules::BigNotes notes;
+    bool eight = true;
+    for (std::uint32_t spell = 1; spell <= 8; ++spell)
+        eight = notes.Note(spell, 0x81) && eight;
+    for (std::uint32_t spell = 1; spell <= 8; ++spell)
+        eight = eight && notes.MarkOf(spell) == 0x81 && !notes.Note(spell, 0x81);
+    Check(eight, "eight big effects of a fight are kept");
+    Check(notes.Note(3, 2) && notes.MarkOf(3) == 2 && !notes.Note(9, 0x81) && !notes.MarkOf(9),
+          "a new verdict replaces the old one, a ninth effect is not kept");
+    Check(!RestsAfter(Cause::NoControl) && !RestsAfter(Cause::Busy) && !RestsAfter(Cause::None),
+          "an offer refused for lost control stands again at the next tick");
+    Check(RestsAfter(Cause::Handler) && RestsAfter(Cause::Range) && RestsAfter(Cause::NotReady),
+          "an offer refused for a cause that holds rests");
     Record const potion = Potion();
     Request const selfAsk = Ask(potion, TargetKind::Self);
     TargetView hurt = Self();
@@ -1029,6 +1044,49 @@ Run Simulate(std::uint64_t seed, Counters& counters)
     return run;
 }
 
+// A use on the walk: the steering layer is asked for the stop only where the bot then stops, and a step between two
+// casts goes on. A mage's gem on cooldown, tried at every press, held each back step up for a second
+bool WalkHolds()
+{
+    bool holds = true;
+    for (unsigned bits = 0; bits < 32; ++bits)
+    {
+        bool const walking = bits & 1;
+        bool const steps = bits & 2;
+        bool const may = bits & 4;
+        bool const refused = bits & 8;
+        bool const movingOnly = refused && (bits & 16);
+        std::uint32_t asked = 0;
+        WalkAnswer const answer = OnTheWalk(walking, refused ? Cause::Engine : Cause::None, movingOnly, steps,
+                                            [&asked, may]()
+                                            {
+                                                ++asked;
+                                                return may;
+                                            });
+        // asked at most once, never for a use that is refused anyway, never by a standing or stepping bot
+        holds = holds && asked <= (walking && !steps && (!refused || movingOnly) ? 1u : 0u);
+        // a stop only with the layer's yes
+        holds = holds && (answer != WalkAnswer::Stop || (asked && may));
+        // a use the engine takes happens, unless the bot stops for it first; one it refuses never does
+        holds = holds && (refused ? answer != WalkAnswer::Use : answer != WalkAnswer::Refuse);
+        // a walking bot stops where it may, for food and for a use the engine takes
+        if (walking && !steps && may && (!refused || movingOnly))
+            holds = holds && answer == WalkAnswer::Stop;
+    }
+    return holds;
+}
+
+void WalkCases()
+{
+    Check(WalkHolds(), "walk: the stop is asked about only where the bot stops, a step goes on");
+    for (WalkMutant const wrong : {WalkMutant::AsksFirst, WalkMutant::StopsStep, WalkMutant::NeverStops})
+    {
+        walkMutant = wrong;
+        Check(!WalkHolds(), "walk: mutant " + std::to_string(static_cast<int>(wrong)) + " is caught");
+    }
+    walkMutant = WalkMutant::None;
+}
+
 void Search()
 {
     constexpr std::uint32_t SEEDS = 2000;
@@ -1082,6 +1140,7 @@ int main(int argc, char** argv)
     OldCallerCases(root);
     SignCases();
     AdvanceCases();
+    WalkCases();
     Search();
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed == 0 ? 0 : 1;

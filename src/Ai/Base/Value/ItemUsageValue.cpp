@@ -18,7 +18,11 @@
 #include "BankMailState.h"
 #include "BankRulesInput.h"
 #include "ChatHelper.h"
+#include "ClassReagentReader.h"
 #include "GemReader.h"
+#include "GlyphReader.h"
+#include "GuildBankStore.h"
+#include "GuildOrderBoard.h"
 #include "GuildTaskMgr.h"
 #include "Item.h"
 #include "ItemDemand.h"
@@ -38,6 +42,7 @@
 #include "ReachRule.h"
 #include "ServerFacade.h"
 #include "SkillPathLive.h"
+#include "SpellIdRules.h"
 #include "StatsWeightCalculator.h"
 #include "TestConstraints.h"
 #include "Upkeep.h"
@@ -86,6 +91,12 @@ ItemUsage ItemUsageValue::Calculate()
     if (!proto)
         return ITEM_USAGE_NONE;
 
+    // What the bot holds for a guild order is neither used, worn, sold nor broken down (guilds WGU4c); the units beyond
+    // are as any other
+    if (uint32 const ordered = Guilds::HeldForOrders(bot->GetGUID().GetCounter(), itemId);
+        ordered && bot->GetItemCount(itemId, parsed.countBank) <= ordered)
+        return ITEM_USAGE_KEEP;
+
     bool const realMaster = IsRealPlayer(botAI->GetMaster());
     if (realMaster)
     {
@@ -106,6 +117,12 @@ ItemUsage ItemUsageValue::Calculate()
         SkillPath::Material const* const material = path ? SkillPath::MaterialOf(*path, itemId) : nullptr;
         if (material && bot->GetSkillValue(material->skill) >= material->dueSkill)
             return bot->GetItemCount(itemId, false) < material->used ? ITEM_USAGE_SKILL : ITEM_USAGE_KEEP;
+
+        // The inputs of its queued crafts for sale and research casts are kept until those are made (economy EC63): an
+        // errand's vendor before its craft bought the ink. The auction label (",bank") does not ask: the post pass
+        // lists the units beyond them (AuctionVisit.cpp ListUnits)
+        if (!parsed.countBank && Planner::SaleCraftUnits(path, itemId))
+            return ITEM_USAGE_KEEP;
 
         // A recipe item the path learns from is kept (economy EC20): bought at the house or a vendor before the
         // skill its item asks for, it is not sold again meanwhile
@@ -180,10 +197,14 @@ ItemUsage ItemUsageValue::Calculate()
     if (IsStartQuestItemUsefulFor(bot, proto))
         return ITEM_USAGE_QUEST;
 
+    // What came from the guild bank is not broken down (guilds WGU2b): it goes back when the bot has no use for it
+    auto const breaksDown = [this, itemId]()
+    { return !GuildBankStore::Marked(bot->GetGUID().GetCounter(), itemId) || GuildBankStore::FreeInBags(bot, itemId); };
+
     // Profession coverage WPC18: a green bought at auction to disenchant for the skill path goes to the outlet whatever
     // a vendor pays for it and whether it would fit a slot: it was bought for its materials
     if (botAI->KeepsPossessions() && BankMail::BoughtToDisenchant(botAI->bankMail, itemId) &&
-        bot->GetSkillValue(SKILL_ENCHANTING) >= proto->RequiredDisenchantSkill)
+        bot->GetSkillValue(SKILL_ENCHANTING) >= proto->RequiredDisenchantSkill && breaksDown())
         return ITEM_USAGE_DISENCHANT;
 
     ItemUsage equip = QueryItemUsageForEquip(proto, randomPropertyId);
@@ -194,6 +215,12 @@ ItemUsage ItemUsageValue::Calculate()
     // the test constraint `nouse` sockets nothing, so it keeps no gem for it
     if (proto->Class == ITEM_CLASS_GEM && TestConstraints::UsesItemsOnItsOwn(botAI->testConstraints) &&
         GemReader::WouldSocket(bot, proto))
+        return ITEM_USAGE_KEEP;
+
+    // A glyph one of the bot's talent groups lacks stays in the bags until the buff tick puts it in, the PvP group's
+    // until a battleground or an arena (economy EC62b); any other is stock
+    if (proto->Class == ITEM_CLASS_GLYPH && TestConstraints::UsesItemsOnItsOwn(botAI->testConstraints) &&
+        GlyphReader::Keeps(bot, itemId))
         return ITEM_USAGE_KEEP;
 
     // A weapon the bot will learn to use at a weapon master stays in the bags (WU15a): its visit needs it carried
@@ -209,8 +236,7 @@ ItemUsage ItemUsageValue::Calculate()
     bool isSoulbound = item && item->IsSoulBound();
 
     if (!keptForLater && (proto->Class == ITEM_CLASS_ARMOR || proto->Class == ITEM_CLASS_WEAPON) &&
-        botAI->HasSkill(SKILL_ENCHANTING) &&
-        proto->Quality >= ITEM_QUALITY_UNCOMMON)
+        botAI->HasSkill(SKILL_ENCHANTING) && proto->Quality >= ITEM_QUALITY_UNCOMMON && breaksDown())
     {
         // Retrieve the bot's Enchanting skill level
         uint32 enchantingSkill = bot->GetSkillValue(SKILL_ENCHANTING);
@@ -302,7 +328,7 @@ ItemUsage ItemUsageValue::Calculate()
     }
     // A recipe item is stock only when a craft learns it (EC20): one nobody can learn goes to a vendor
     bool const recipeSold = AuctionRules::RecipeMayBeStock(
-        proto->Class, proto->Class != ITEM_CLASS_RECIPE || Planner::CraftLearns(TaughtSpellOf(proto)));
+        proto->Class, proto->Class != ITEM_CLASS_RECIPE || Planner::CraftLearns(proto->ItemId, TaughtSpellOf(proto)));
     if (!isSoulbound && recipeSold &&
         AuctionRules::MayBeStock(proto->Class, proto->Quality, proto->InventoryType, proto->SellPrice, proto->Bonding,
                                  valued))
@@ -318,9 +344,35 @@ bool ItemUsageValue::BeatsWornScore(float score, float wornScore)
     return score > std::max(wornScore, 0.0f) * sPlayerbotAIConfig.EquipUpgradeThreshold;
 }
 
-ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, int32 randomPropertyId)
+InventoryResult ItemUsageValue::CanUseKnowing(Player const* bot, ItemTemplate const* proto, uint32 asKnown)
 {
-    if (bot->CanUseItem(itemProto) != EQUIP_ERR_OK)
+    if (!asKnown || !proto || proto->RequiredSpell != asKnown)
+        return bot->CanUseItem(proto);
+    ItemTemplate known = *proto;
+    known.RequiredSpell = 0;
+    return bot->CanUseItem(&known);
+}
+
+InventoryResult ItemUsageValue::CanUseKnowing(Player const* bot, Item* item, uint32 asKnown)
+{
+    InventoryResult const result = bot->CanUseItem(item);
+    ItemTemplate const* const proto = item ? item->GetTemplate() : nullptr;
+    if (result != EQUIP_ERR_NO_REQUIRED_PROFICIENCY || !asKnown || !proto || proto->RequiredSpell != asKnown)
+        return result;
+    if (InventoryResult const known = CanUseKnowing(bot, proto, asKnown); known != EQUIP_ERR_OK)
+        return known;
+    // what the core asks of the item after its template
+    if (item->GetSkill() && !bot->GetSkillValue(item->GetSkill()))
+        return result;
+    if (proto->RequiredReputationFaction &&
+        uint32(bot->GetReputationRank(proto->RequiredReputationFaction)) < proto->RequiredReputationRank)
+        return EQUIP_ERR_CANT_EQUIP_REPUTATION;
+    return EQUIP_ERR_OK;
+}
+
+ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, int32 randomPropertyId, uint32 asKnown)
+{
+    if (CanUseKnowing(bot, itemProto, asKnown) != EQUIP_ERR_OK)
         return ITEM_USAGE_NONE;
 
     if (itemProto->InventoryType == INVTYPE_NON_EQUIP)
@@ -335,6 +387,10 @@ ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, 
 
     uint16 dest;
     InventoryResult result = botAI->CanEquipItem(NULL_SLOT, dest, pItem, true, true);
+    // its refusal for the spell the bot is taken to know: what it asks after that (two hands, a second weapon) goes by
+    // the slot found below
+    if (asKnown && result == EQUIP_ERR_NO_REQUIRED_PROFICIENCY)
+        result = CanUseKnowing(bot, pItem, asKnown);
     pItem->RemoveFromUpdateQueueOf(bot);
     delete pItem;
 
@@ -568,9 +624,10 @@ bool ItemUsageValue::KeepsByCount(ItemTemplate const* proto, SkillPath::Path con
         return path ? IsItemNeededForClassSpell(proto) : IsItemNeededForUsefullSpell(proto, lowBagSpace);
     }
     // A recipe the bot may learn and does not know (EC20: the taught spell is the second, not the third, which no
-    // recipe has, so every recipe of a held craft was kept, known ones too)
+    // recipe has, so every recipe of a held craft was kept, known ones too); a book while its pool can teach (WPC46)
     if (proto->Class == ITEM_CLASS_RECIPE)
-        return !bot->HasSpell(TaughtSpellOf(proto)) && bot->CanUseItem(proto) == EQUIP_ERR_OK;
+        return !Planner::RecipeItemKnown(bot, proto->ItemId, TaughtSpellOf(proto)) &&
+               bot->CanUseItem(proto) == EQUIP_ERR_OK;
     return false;
 }
 
@@ -752,8 +809,7 @@ uint32 ItemUsageValue::ItemWorth(ItemTemplate const* proto, ItemUsage usage, uin
     facts.Hearthstone = proto->ItemId == ITEM_HEARTHSTONE;
     return WorldTravel::ItemWorth(WorldTravel::ClassifyForSpace(facts), proto->SellPrice,
                                   static_cast<uint32>(std::max<int32>(proto->BuyPrice, 0)), count, sellMultiplier,
-                                  facts.LaterWorthEach, useWorthEach,
-                                  usage == ITEM_USAGE_DISENCHANT ? outletWorthEach : 0);
+                                  facts.LaterWorthEach, useWorthEach, outletWorthEach);
 }
 
 bool ItemUsageValue::IsItemUsefulForQuest(Player* player, ItemTemplate const* proto)
@@ -1007,6 +1063,10 @@ bool ItemUsageValue::IsItemNeededForUsefullSpell(ItemTemplate const* proto, bool
     if (!guard.Entered())
         return false;
 
+    // The class spells' reagents are one list (ClassReagents.h); the loop reads the profession spells
+    if (IsItemNeededForClassSpell(proto))
+        return true;
+
     for (auto spellId : SpellsUsingItem(proto->ItemId, bot))
     {
         SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
@@ -1016,11 +1076,7 @@ bool ItemUsageValue::IsItemNeededForUsefullSpell(ItemTemplate const* proto, bool
         if (checkAllReagents && !HasItemsNeededForSpell(spellId, proto))
             continue;
 
-        // Class spells consume reagents without creating items; generic profession spells
-        // must not make every trainer recipe's reagent worth hoarding.
-        if (spellInfo->SpellFamilyName != SPELLFAMILY_GENERIC)
-            return true;
-
+        // Generic profession spells must not make every trainer recipe's reagent worth hoarding
         if (SpellGivesSkillUp(spellId, bot))
             return true;
 
@@ -1046,25 +1102,36 @@ bool ItemUsageValue::IsItemNeededForClassSpell(ItemTemplate const* proto)
     return std::binary_search(reagents.begin(), reagents.end(), proto->ItemId);
 }
 
-std::vector<uint32> ItemUsageValue::ClassSpellReagents(Player* bot)
+ClassReagents::Lists ClassReagentReader::Read(Player* bot)
 {
-    std::vector<uint32> items;
+    std::vector<ClassReagents::Spell> spells;
+    uint8 const activeSpec = bot->GetActiveSpec();
     for (auto const& [spellId, spell] : bot->GetSpellMap())
     {
-        if (spell->State == PLAYERSPELL_REMOVED || !spell->Active)
-            continue;
         SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
-        // A spell the server charges no reagents for (Glyph of Renewed Life) uses none
-        if (!info || info->SpellFamilyName == SPELLFAMILY_GENERIC || bot->CanNoReagentCast(info))
+        if (!info || info->SpellFamilyName == SPELLFAMILY_GENERIC)
             continue;
+        SpellInfo const* paid = sSpellMgr->GetSpellInfo(ClassReagents::PaidBy(spellId));
+        if (!paid)
+            continue;
+
+        ClassReagents::Spell entry;
+        entry.spellId = spellId;
+        entry.first = sSpellMgr->GetFirstSpellInChain(spellId);
+        entry.rank = sSpellMgr->GetSpellRank(spellId);
+        bool const removed = spell->State == PLAYERSPELL_REMOVED;
+        entry.usable = SpellIdRules::Usable(removed, spell->Active, spell->specMask, activeSpec);
+        // A spell the server charges no reagents for (Glyph of Renewed Life) uses none
+        entry.free = bot->CanNoReagentCast(paid);
         for (uint8 i = 0; i < MAX_SPELL_REAGENTS; ++i)
-            if (info->ReagentCount[i] > 0 && info->Reagent[i] > 0)
-                items.push_back(static_cast<uint32>(info->Reagent[i]));
+            if (paid->ReagentCount[i] > 0 && paid->Reagent[i] > 0)
+                entry.costs[i] = {static_cast<uint32>(paid->Reagent[i]), paid->ReagentCount[i]};
+        spells.push_back(entry);
     }
-    std::sort(items.begin(), items.end());
-    items.erase(std::unique(items.begin(), items.end()), items.end());
-    return items;
+    return ClassReagents::Read(std::move(spells));
 }
+
+std::vector<uint32> ItemUsageValue::ClassSpellReagents(Player* bot) { return ClassReagentReader::Read(bot).kept; }
 
 static SpellInfo const* GetTemporaryEnchantSpell(ItemTemplate const* proto)
 {
@@ -1261,10 +1328,10 @@ std::vector<uint32> ItemUsageValue::SpellsUsingItem(uint32 itemId, Player* bot)
         if (bot->CanNoReagentCast(spellInfo))
             continue;
 
-        // Profession spells are generic-family; only their crafting spells (CREATE_ITEM) count.
-        // Class spells (poisons, oils, water walking, ...) consume reagents without creating items.
-        if (spellInfo->Effects[EFFECT_0].Effect != SPELL_EFFECT_CREATE_ITEM &&
-            spellInfo->SpellFamilyName == SPELLFAMILY_GENERIC)
+        // Profession spells are generic-family; only their crafting spells (CREATE_ITEM) count. Class spells are
+        // not read here: their reagents are one list (ClassSpellReagents).
+        if (spellInfo->Effects[EFFECT_0].Effect != SPELL_EFFECT_CREATE_ITEM ||
+            spellInfo->SpellFamilyName != SPELLFAMILY_GENERIC)
             continue;
 
         for (uint8 i = 0; i < MAX_SPELL_REAGENTS; i++)
@@ -1322,7 +1389,17 @@ ItemUsage ItemUpgradeValue::Calculate()
     if (!proto)
         return ITEM_USAGE_NONE;
 
-    ItemUsage equip = QueryItemUsageForEquip(proto, randomPropertyId);
+    // Made for a guildmate: not to wear (guilds WGU4c)
+    if (Guilds::AllForOrders(bot, itemId))
+        return ITEM_USAGE_NONE;
+
+    // The units the skill path keeps for its quest's hand-ins are not put on (profession coverage WPC7e)
+    if (SkillPath::Path const* const path = botAI->KeepsPossessions() ? Planner::KeptPath(botAI) : nullptr)
+        if (uint32 const kept = SkillPath::HandInUnits(*path, itemId);
+            kept && bot->GetItemCount(itemId, false) <= kept + (bot->HasItemOrGemWithIdEquipped(itemId, 1) ? 1 : 0))
+            return ITEM_USAGE_NONE;
+
+    ItemUsage equip = QueryItemUsageForEquip(proto, randomPropertyId, asKnown);
     if (equip != ITEM_USAGE_NONE)
         return equip;
 

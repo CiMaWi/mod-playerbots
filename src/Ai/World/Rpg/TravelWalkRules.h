@@ -12,14 +12,13 @@
 // them; a link without either walks to its far node). Each order is judged on the engine's answer before the move:
 // a stored point off the mesh, or one the bot makes no progress towards, sends the rest of the link node to node
 // (Fallback); an answer of "no path" is never walked as a straight line: at a stored point it falls back, at the
-// far node it refuses the link (the follower fails the leg, the replan leaves the link out). The engine's hop, a
-// straight last step of a walked path, is walked and counted. The points stay in the graph: the state is an index.
-// NewRpgTravelAction feeds it on the bot's map thread (the route in NewRpgRoute.cpp, the judged order of
-// MoveFarToImpl in NewRpgTravelWalk.cpp); tests/travel-walk-selftest.cpp drives it with made-up links and answers.
-// The walks off the graph (WT56: the bot's start to its first node, the last node to the goal, a direct walk) are
-// probed on the navmesh once, when the bot starts them (ProbePiece): one search, the follower's own call to the walk's
-// end (pathing PA115b, PA.23: for a bot the corner search, a way of any length or no way and why), judged as the
-// follower's order there (GoTo::ProbeCarried, one reader of the engine's answer) and done where the follower stops
+// far node it refuses the link (the follower fails the leg, the replan leaves the link out). The points stay in the
+// graph: the state is an index. NewRpgTravelAction feeds it on the bot's map thread (the route in NewRpgRoute.cpp, the
+// judged order of MoveFarToImpl in NewRpgTravelWalk.cpp); tests/travel-walk-selftest.cpp drives it with made-up links
+// and answers. The walks off the graph (WT56: the bot's start to its first node, the last node to the goal, a direct
+// walk) are probed on the navmesh once, when the bot starts them (ProbePiece): one search, the follower's own call to
+// the walk's end (pathing PA115b, PA.23: for a bot the corner search, a way of any length or no way and why), judged as
+// the follower's order there (GoTo::ProbeCarried, one reader of the engine's answer) and done where the follower stops
 // ordering (the waypoint's reach); the bot walks the points probed (PieceTarget), and a refused walk fails its leg at
 // once (TravelLegs::FailReason::NoWalk), so that the replan leaves it out. A goal walk with no floor the walk arrives
 // on within the goal's reach (the stand rule's fragment) is refused without a call (StartPiece).
@@ -53,14 +52,12 @@ constexpr float SPACING_YARDS = 25.0f;  // stored points ordered at least this f
 // a tick's walk (6 s at 14 yd/s mounted: 84 yd) stops the bot at each point (25 yd orders: walks 1.6 times slower)
 constexpr float LOOKAHEAD_YARDS = 90.0f;
 constexpr float REACH_YARDS = 10.0f;  // a stored point counts as reached this close: the next order starts on the move
-constexpr float HOP_STEP_YARDS = 5.0f;  // a path's last step longer than this is the engine's hop (smooth steps: 4 yd)
-constexpr float PROGRESS_YARDS = 2.0f;  // an order whose path end gains less on its point makes no progress
+constexpr float PROGRESS_YARDS = 2.0f;           // an order whose path end gains less on its point makes no progress
 constexpr std::uint8_t NO_PROGRESS_STRIKES = 3;  // orders without progress (or repeated) on one point: fallback
 
 enum class Verdict : std::uint8_t
 {
     Walk,
-    Hop,       // walked; the path ends in a straight step longer than HOP_STEP_YARDS
     Fallback,  // not walked: the next order is the far node
     Refuse     // not walked: the link is refused
 };
@@ -70,7 +67,6 @@ struct EngineAnswer
 {
     bool result{false};     // CalculatePath's return
     std::uint32_t type{0};  // PathType bits
-    float lastStep{0.0f};   // the path's last segment (a shortcut's whole line)
     float gain{0.0f};       // yards the path's end gains on the order's point (from the bot's position)
 };
 
@@ -279,23 +275,9 @@ inline bool PastNode(LineFoot const& before, LineFoot const& next, float nodeYar
            (next.along > 0.0f && next.away <= REACH_YARDS && next.away <= before.away);
 }
 
-// The engine's hop, the one hop test (MeshMove::Classify's and Judge's; PA7, G51): a partial path (INCOMPLETE) whose
-// last step is longer than HOP_STEP_YARDS. The engine copies an unreached target in as the path's last point for a
-// partial polygon path only (the core's PathGenerator::BuildPointPath); a NORMAL path's last step over the limit is a
-// smooth 4 yd step measured on steep or rough ground (WT64g-2: 23 refused orders with last steps of 5.0 to 6.0 yd and
-// none longer, against a median of 78 yd for the INCOMPLETE hops). Any other PathType bit (no path, a line, a
-// shortcut, an end far from a polygon) is a class of its own that outranks the hop. A bot's world path is the corner
-// search's (pathing PA115a), which is never INCOMPLETE and so has no hop; the test holds for Detour's answers (a
-// vessel's deck) until PA115d
-inline bool IsHop(std::uint32_t type, float lastStep)
-{
-    return (type & PATH_INCOMPLETE) && !(type & ~(PATH_NORMAL | PATH_INCOMPLETE)) && lastStep > HOP_STEP_YARDS;
-}
-
 // The verdict on one order's answer. Stored points: no path, no polygon at the point or one more than 7 yd off falls
 // back, and so do NO_PROGRESS_STRIKES orders without gain or ordered again. The far node: no path refuses the link,
-// near it or far (WT64g: no stepping stone is sampled; a refusal is the leg's typed end). An answer that is the
-// engine's hop (IsHop) is walked and counted
+// near it or far (WT64g: no stepping stone is sampled; a refusal is the leg's typed end)
 inline Verdict Judge(LinkWalk& walk, EngineAnswer const& answer)
 {
     if (walk.mode == Mode::Refused)
@@ -322,12 +304,6 @@ inline Verdict Judge(LinkWalk& walk, EngineAnswer const& answer)
     }
     if (walk.moves < std::numeric_limits<std::uint16_t>::max())
         ++walk.moves;
-    if (IsHop(answer.type, answer.lastStep))
-    {
-        if (walk.hops < std::numeric_limits<std::uint16_t>::max())
-            ++walk.hops;
-        return Verdict::Hop;
-    }
     return Verdict::Walk;
 }
 

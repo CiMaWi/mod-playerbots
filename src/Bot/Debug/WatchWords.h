@@ -92,7 +92,7 @@ struct Names
 enum class Why : std::uint8_t
 {
     None,
-    Goal,    // the goal model's reasons (GoalModel.h)
+    Goal,    // the goal model's reasons (GoalTypes.h)
     Errand,  // an errand trip's start reasons, else the goal's
     Abort,
     Death,
@@ -107,17 +107,22 @@ enum class Why : std::uint8_t
 
 using Word = std::pair<std::string_view, std::string_view>;
 
-// Every goal reason of GoalModel.h but the filters' (the selftest reads the file)
+// Every goal reason of the goal model but the filters' (the selftest reads its files)
 constexpr Word GOAL_WORDS[] = {{"sick", "sick"},
-                               {"cap", "too many dungeon parties already"},
                                {"sick_hearth", "sick, and the inn is safe"},
                                {"bound_hearth", "nothing to do here, home by the stone"},
                                {"training", "new training is due"},
                                {"riding", "time to learn to ride"},
                                {"pet", "the pet needs seeing to"},
+                               {"rune", "a weapon needs its rune"},
+                               {"charter", "business of a guild"},
+                               {"order_mail", "a guildmate waits for it"},
+                               {"guild_bank", "something to do there for the guild"},
+                               {"guild_meeting", "its guild is meeting"},
                                {"route", "on the quest route"},
                                {"route_far", "better quests farther away"},
                                {"class_quest", "a class quest"},
+                               {"craft_quest", "a quest for its profession"},
                                {"gold_short", "short of money"},
                                {"strength_gear", "better gear to buy"},
                                {"earn", "to earn what it lacks"},
@@ -147,7 +152,11 @@ constexpr Word GOAL_WORDS[] = {{"sick", "sick"},
                                {"bind_far", "the inn is far from here"},
                                {"home", "quests call me back here"},
                                {"capital", "the capital is a good home"},
-                               {"elite_quest", "an elite quest it can take on"}};
+                               {"elite_quest", "an elite quest it can take on"},
+                               {"quest", "a quest of the area"},
+                               {"reward", "for honor and rewards"},
+                               {"defend", "to defend what is ours"},
+                               {"pleasure", "in the mood for a fight"}};
 
 constexpr Word ERRAND_WORDS[] = {{"repair_due", "gear is damaged"},
                                  {"stock_due", "supplies are low"},
@@ -157,6 +166,7 @@ constexpr Word ERRAND_WORDS[] = {{"repair_due", "gear is damaged"},
                                  {"ride_due", "time to learn to ride"},
                                  {"pet_swap", "swapping pets"},
                                  {"pet_due", "needs a pet"},
+                                 {"charter_due", "business of a guild"},
                                  {"worth_it", "worth the trip"}};
 
 constexpr Word ABORT_WORDS[] = {
@@ -184,7 +194,8 @@ constexpr Word PROFESSION_WORDS[] = {{"use_soon", "needs it soon"},
                                      {"circuit", "a gathering round"},
                                      {"interest", "likes it"},
                                      {"sale", "to sell"},
-                                     {"taught", "learned at the trainer"}};
+                                     {"taught", "learned at the trainer"},
+                                     {"killed", "for a material it lacks"}};
 
 constexpr Word DANGER_WORDS[] = {{"no_target", "nothing here I could take"},
                                  {"wait_out", "the place did not clear"},
@@ -234,11 +245,11 @@ constexpr Word LEG_WORDS[] = {{"timeout", "took too long"},
                               {"way_blocked", "the way is blocked"}};
 
 // `none` has no words: a route no tie decided names its first stop alone
-constexpr Word TIE_WORDS_SAID[] = {{"at_hand", "it is right here"},    {"under_way", "already on the way"},
-                                   {"begun", "already begun"},         {"need_train", "a trainer is there"},
-                                   {"need_sell", "a vendor is there"}, {"need_repair", "a repairer is there"},
-                                   {"need_shop", "a shop is there"},   {"yellow", "more quests to hand in"},
-                                   {"walk", "it is nearest"},          {"draw", "it felt like it"}};
+constexpr Word TIE_WORDS_SAID[] = {
+    {"at_hand", "it is right here"},      {"under_way", "already on the way"},   {"begun", "already begun"},
+    {"need_train", "a trainer is there"}, {"need_sell", "a vendor is there"},    {"need_repair", "a repairer is there"},
+    {"need_shop", "a shop is there"},     {"yellow", "more quests to hand in"},  {"walk", "it is nearest"},
+    {"draw", "it felt like it"},          {"own_area", "still work around here"}};
 
 constexpr Word LEAVE_WORDS[] = {{"rule", "better off alone"},
                                 {"activity", "something else to do"},
@@ -359,6 +370,7 @@ constexpr Line TABLE[] = {
     {Kind::Goal, "errand", "", "Going on errands: {why}", Why::Goal},
     {Kind::Goal, "hearth", "", "Going home: {why}", Why::Goal},
     {Kind::Goal, "gather", "", "Going to gather: {why}", Why::Goal},
+    {Kind::Goal, "guild_meet", "", "Going to the meeting of its guild"},
     {Kind::RpgStatus, "rest", "none_available", "Resting: nothing to do"},
     {Kind::RpgStatus, "rest", "fallback_stalled", "Resting: nothing to do"},
     {Kind::RpgStatus, "rest", "weights", "Resting"},
@@ -398,6 +410,8 @@ constexpr Line TABLE[] = {
     {Kind::Errand, "tame", "", "Going on an errand: {why}", Why::Errand},
     {Kind::Errand, "stable", "", "Going on an errand: {why}", Why::Errand},
     {Kind::Errand, "craft", "", "Going on an errand: {why}", Why::Errand},
+    {Kind::Errand, "charter", "", "Going to the guild master: {why}", Why::Errand},
+    {Kind::Errand, "guild_bank", "", "Going to the guild bank: {why}", Why::Errand},
     {Kind::Fight, "leave", "open", "Leaving the fight: too many enemies"},
     {Kind::Fight, "leave", "joined", "Leaving the fight: another enemy joined"},
     {Kind::Fight, "leave", "hurt", "Leaving the fight: hurt"},
@@ -418,6 +432,8 @@ constexpr Line TABLE[] = {
     {Kind::Fight, DANGER, "", "Too dangerous in {place|this place}{:why}", Why::Danger},
     // The flight's end (awareness AS29)
     {Kind::Fight, "reset", "", "Got away"},
+    // A creature noticed a bot that runs past (awareness-supervised AV6b); a refused run past is told as its attack
+    {Kind::Fight, "pass", "passing", "Running on: {who|a creature} noticed me"},
     {Kind::Fight, "ground", "", "Turning to fight"},
     {Kind::Fight, "bound", "", "Turning to fight"},
     {Kind::Fight, "turned", "", "Turning to fight: the odds are better"},
@@ -436,11 +452,14 @@ constexpr Line TABLE[] = {
     {Kind::Death, "wait", "", "Waiting to revive{:why}", Why::Death},
     {Kind::Leave, "leave", "ground", "Leaving: too dangerous here"},
     {Kind::Leave, "leave", "row", "Leaving: died too often here"},
+    {Kind::Leave, "leave", "player", "Leaving: an enemy player is near"},
+    {Kind::Leave, "stay", "nowhere", "Staying: nothing to do elsewhere"},
     {Kind::Leave, "hearth", "", "Going home: too dangerous here"},
     {Kind::Leave, "walk", "", "Walking away: too dangerous here"},
     {Kind::Leave, "done", "quiet", "Out of danger"},
     {Kind::Leave, "done", "away", "Out of danger"},
     {Kind::Leave, "done", "bound", "Out of danger"},
+    {Kind::Leave, "done", "clear", "Out of danger"},
     {Kind::Profession, "gather", "", "Gathering {who}: {why}", Why::Profession},
     {Kind::Profession, "gather", "", "Gathering: {why}", Why::Profession},
     {Kind::Profession, "fish", "", "Fishing: {why}", Why::Profession},
@@ -456,26 +475,26 @@ constexpr Line TABLE[] = {
     {Kind::Target, "crowded", "", "Too crowded here: giving this place up"},
     {Kind::Target, "end", "", "Done waiting here[ after {#value} s]"},
     // The walk's answers about a creature with attention
+    {Kind::Walk, "wait", "cut_short", "Looking for a way past {who|a creature}, {#value} yd away"},
+    {Kind::Walk, "wait", "unit_shut", "Waiting for a safe way to the one I follow[: {who} is near, {#value} yd away]"},
     {Kind::Walk, "wait", "",
      "Waiting for {who|a creature}, {#value} yd away[, {#waited} s so far][, out of sight for {#nosight} s]"},
-    {Kind::Walk, "round", "cheaper",
-     "Going round {who|a creature}, {#value} yd away: quicker than fighting it[ ({#past} s against {#fight} s)]"},
     {Kind::Walk, "round", "", "Going round {who|a creature}, {#value} yd away"},
-    {Kind::Walk, "attack", "takes",
-     "{who|A creature} is in my way, {#value} yd away: attacking it[, going round takes {#past} s against "
-     "{#fight} s]"},
-    {Kind::Walk, "attack", "", "{who|A creature} is in my way, {#value} yd away: attacking it"},
+    {Kind::Walk, "fight", "one_by_one",
+     "{who|A creature} and another are in my way, {#value} yd away: fighting it first[, it takes about {#price} s]"},
+    {Kind::Walk, "fight", "",
+     "{who|A creature} is in my way, {#value} yd away: fighting it[, it takes about {#price} s]"},
+    {Kind::Walk, "run_past", "", "Running past {who|a creature}, {#value} yd away"},
+    {Kind::Walk, "give_up", "stays_put",
+     "Giving this way up: {who|a creature} is in it, {#value} yd away, and no way leads round"},
+    {Kind::Walk, "give_up", "waited_here", "Giving this way up: waited long enough for {who|a creature}"},
+    {Kind::Walk, "give_up", "waited_all", "Giving this way up: waited long enough for {who|a creature}"},
+    {Kind::Walk, "give_up", "", "Giving this way up: I get no farther[ with {who} about]"},
     {Kind::Walk, "engaged", "", "Attacking {who|a creature}: it is on my way"},
     {Kind::Walk, "chosen", "no_sight",
      "{who|A creature} is on my way, {#value} yd away: I attack it as soon as I see it"},
     {Kind::Walk, "chosen", "far", "{who|A creature} is on my way, {#value} yd away: I attack it once it is in reach"},
-    {Kind::Walk, "danger", "stays_put",
-     "Giving this way up: {who|a creature} is in it, {#value} yd away, and stays put"},
-    {Kind::Walk, "danger", "waited_out", "Giving this way up: waited long enough for {who|a creature}"},
-    {Kind::Walk, "danger", "", "Giving this way up: {who|a creature} is in it"},
-    {Kind::Walk, "again", "", "Looking for a new way[ past {who}]"},
     {Kind::Walk, REFUSED, "", "Cannot attack {who|a creature} from here{:why}", Why::Refused},
-    {Kind::Walk, "back", "spent", "Going round took too long[ (priced at {#price} s)]: back on my way to fight"},
     {Kind::Walk, "back", "", "Back on my way"},
     // The fight led away from a creature that is not in it
     {Kind::Shift, "lead", "clear",

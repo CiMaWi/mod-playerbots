@@ -11,8 +11,8 @@
 // side, each town's side from its NPCs' reactions, on four maps), runs the answer for every town and every sample
 // bot (side x level x flight points x stays) and checks each named town against an oracle that is a hand-written
 // table, not the rule. Brackets are set for the boundaries the grid of levels hits, not the game's.
-// Build (Git Bash, module root, inside vcvars64): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot /I src/Ai/World/Rpg
-// tests/bridge-knowledge-selftest.cpp
+// Build (Git Bash, module root, inside vcvars64): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot
+// /I src/Ai/World/Rpg /I src/Mgr/Travel /I src/Ai/Awareness tests/bridge-knowledge-selftest.cpp
 
 #include <algorithm>
 #include <cmath>
@@ -95,7 +95,7 @@ void RuleChecks()
         std::uint32_t lastId = 0;
         RecordRules::VisitAt redridge;
         redridge.Zone = 44;
-        redridge.Continent = true;
+        redridge.Continent = 0;
         book.Enter(redridge, now - 90 * 86400, lastId);
         RecordRules::Row deed;
         deed.EventKind = RecordRules::Kind::Quest;
@@ -185,6 +185,36 @@ void WordChecks()
               std::string_view(ServiceWhat(Planner::ServiceKind::FlightMaster)) == "flight master" &&
               std::string_view(ServiceWhat(Planner::ServiceKind::QuestGiver)) == "quest giver",
           "the service words follow the planner's kinds");
+
+    // WGU4f: services that are objects are not people; what a spawn is by each flag alone and by their overlaps
+    namespace F = Planner::NpcFlag;
+    using Kind = Planner::ServiceKind;
+    auto const is = [](std::uint32_t flags, Kind kind)
+    {
+        Planner::Service service;
+        service.npcFlags = flags;
+        return KindOf(service) == kind;
+    };
+    Check(is(F::INNKEEPER, Kind::Innkeeper) && is(F::FLIGHTMASTER, Kind::FlightMaster) && is(F::BANKER, Kind::Banker) &&
+              is(F::AUCTIONEER, Kind::Auctioneer) && is(F::TRAINER, Kind::Trainer) &&
+              is(F::TRAINER_CLASS, Kind::Trainer) && is(F::TRAINER_PROFESSION, Kind::Trainer) &&
+              is(F::REPAIR, Kind::Repairer) && is(F::VENDOR, Kind::Vendor) && is(F::QUESTGIVER, Kind::QuestGiver) &&
+              is(0, Kind::QuestGiver),
+          "each flag alone names its kind");
+    Check(is(F::STABLEMASTER, Kind::StableMaster), "a stable master is one, not a quest giver");
+    Check(is(F::GUILDMASTER, Kind::GuildMaster), "a guild master is one, not a quest giver");
+    Check(is(F::PETITIONER, Kind::QuestGiver) && is(F::TABARDDESIGNER, Kind::QuestGiver),
+          "half a guild master's flags make none");
+    Check(is(F::VENDOR | F::STABLEMASTER, Kind::Vendor), "a vendor who is also a stable master stays a vendor");
+    Planner::Service mailbox;
+    mailbox.mailbox = true;
+    Planner::Service station;
+    station.focus = 4;
+    Planner::Service vault;
+    vault.guildBank = true;
+    Check(KindOf(mailbox) == Kind::Mailbox, "a mailbox");
+    Check(KindOf(station) == Kind::Station, "a forge or campfire is a station, not a person");
+    Check(KindOf(vault) == Kind::GuildBank, "a guild vault");
 
     for (char const* text : {L::WHERE_SENTENCE, L::WHERE_UNKNOWN, L::WHERE_PENDING, L::WHERE_TOWN,
                              L::WHERE_OTHER_CONTINENT, L::NOT_SERVED})
@@ -614,10 +644,38 @@ void TownChecks()
     char expected[96];
     std::snprintf(expected, sizeof(expected), "%.2f,%.2f,%.2f,%u", stormwind.x, stormwind.y, stormwind.z,
                   stormwind.mapId);
-    Check(TownSpot(ally, towns, from, "Stormwind") == std::string(expected),
-          "a known town by its area name: its literal");
-    Check(TownSpot(ally, towns, from, "stormwind city") == std::string(expected), "a known town by its zone name");
-    Check(TownSpot(ally, towns, from, "Stormw") == std::string(expected), "a part of the name, from three letters");
+    auto const literal = [](std::optional<TownMatch> const& town) { return town ? town->literal : std::string(); };
+    auto const named = [](std::optional<TownMatch> const& town) { return town ? town->name : std::string(); };
+    Check(literal(TownSpot(ally, towns, from, "Stormwind")) == expected &&
+              named(TownSpot(ally, towns, from, "stormwind")) == "Stormwind",
+          "a known town by its area name: its literal and name");
+    Check(literal(TownSpot(ally, towns, from, "stormwind city")) == expected &&
+              named(TownSpot(ally, towns, from, "stormwind city")) == "Stormwind City",
+          "a known town by its zone name");
+    Check(literal(TownSpot(ally, towns, from, "Stormw")) == expected, "a part of the name, from three letters");
+    // LC40: a zone with two towns, from beside one of them, on a trip to the other
+    BotKnowledge const grown = Bot(Side::Alliance, 30);
+    auto const hubAt = [&world](char const* name)
+    {
+        Planner::Hub const& hub = world.index.hubs[world.hubOf[NamedTown(name)]];
+        return MapPoint{hub.mapId, hub.x, hub.y, hub.z};
+    };
+    MapPoint const astranaar = hubAt("Astranaar");
+    MapPoint const splintertree = hubAt("Splintertree Post");
+    auto const ashenvale = [&](std::optional<MapPoint> const& tripEnd)
+    {
+        std::vector<WhereCandidate> const seen = TownCandidates(world.index, astranaar, nameOf, tripEnd);
+        std::optional<TownMatch> const town = TownSpot(grown, seen, astranaar, "Ashenvale", tripEnd);
+        return town ? town->at : MapPoint{};
+    };
+    Check(ashenvale(std::nullopt).x == astranaar.x, "a zone's name without a trip: its town nearest the bot");
+    Check(ashenvale(splintertree).x == splintertree.x,
+          "a zone's name on the way to its farther town: that one, not the nearer");
+    Check(ashenvale(hubAt("Goldshire")).x == astranaar.x, "a trip elsewhere: the nearer");
+    MapPoint const ironforge = hubAt("Ironforge");
+    Check(named(TownSpot(ally, towns, from, "City")) == "Stormwind City" &&
+              named(TownSpot(ally, towns, from, "City", ironforge)) == "Ironforge City",
+          "a part of several names: the trip's end decides against the nearer");
     Check(TownSpot(ally, towns, from, "Orgrimmar").has_value(), "LC.54: the other side's capital: its literal");
     Check(TownSpot(Bot(Side::Alliance, 18), towns, from, "Splintertree Post").has_value() &&
               !TownSpot(Bot(Side::Alliance, 17), towns, from, "Splintertree Post"),

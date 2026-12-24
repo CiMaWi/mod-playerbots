@@ -19,11 +19,29 @@ using spec::DispelType;
 using spec::NotKnows;
 using spec::Subject;
 
-// The pet's rows, at the head of every shaman table's Rotation: a new pet gets its stance and its spells toggled, a
-// pet that stays keeps its spells toggled (the old generic nodes, INTERFACE 15.6)
+// The pet's rows, at the head of every shaman table's Rotation: a new pet gets its stance and its spells toggled once
+// (KC.19: no toggle again on a pet that stays, which only undid a player's choice)
 inline constexpr auto PetRows =
-    spec::Rows(spec::Pet("set pet stance").Instead("new pet"), spec::Pet("toggle pet spell").Instead("new pet"),
-               spec::Pet("toggle pet spell").Instead("has pet"));
+    spec::Rows(spec::Pet("set pet stance", spec::PetUse::Order), spec::Pet("toggle pet spell", spec::PetUse::Order));
+
+// The self-heal at the low tier (KC.65, as the druid's and the paladin's): Elemental, and the solo Restoration that
+// plays its table, press Riptide (known only to Restoration), Lesser Healing Wave, and Healing Wave where Lesser
+// Healing Wave is not learned. The group Restoration's party pick holds the bot (it has no Self row)
+inline constexpr auto SelfHealRows = spec::Rows(
+    spec::Heal("riptide", spec::HealthTier::Low, spec::HealScope::Self),
+    spec::Heal("lesser healing wave", spec::HealthTier::Low, spec::HealScope::Self),
+    spec::Heal("healing wave", spec::HealthTier::Low, spec::HealScope::Self).Requires(NotKnows("lesser healing wave")));
+
+// Enhancement's: Healing Wave is instant under five Maelstrom Weapon stacks, so it comes first; then the same two
+inline constexpr auto MaelstromHealRows = spec::Rows(
+    spec::Heal("healing wave", spec::HealthTier::Low, spec::HealScope::Self).When(spec::Has("maelstrom weapon", 5)),
+    spec::Heal("lesser healing wave", spec::HealthTier::Low, spec::HealScope::Self),
+    spec::Heal("healing wave", spec::HealthTier::Low, spec::HealScope::Self).Requires(NotKnows("lesser healing wave")));
+
+// Heroism and Bloodlust: the core refuses each on the bot's own Exhaustion or Sated (KC.70)
+inline constexpr auto LustRows =
+    spec::Rows(spec::Cooldown("heroism", spec::CooldownUse::Damage).When(spec::Lacks("exhaustion")).Option("boost"),
+               spec::Cooldown("bloodlust", spec::CooldownUse::Damage).When(spec::Lacks("sated")).Option("boost"));
 
 // Option "cure": Cleanse Spirit (a Restoration talent) for poison, disease and curse, Cure Toxins right under the
 // poison and disease rows as its fall-back; the party pick holds the bot itself (CF.278)
@@ -75,11 +93,12 @@ inline constexpr auto CasterTotemRows = spec::Rows(
     Totem("stoneskin totem", "no earth totem", "strength of earth"),
     Totem("stoneskin totem", "no earth totem", "stoneskin"), Totem("tremor totem", "no earth totem", "tremor"),
     Totem("earthbind totem", "no earth totem", "earthbind"),
-    // drop: fire
-    Totem("searing totem", "no fire totem", "searing"), Totem("magma totem", "no fire totem", "magma"),
-    Totem("searing totem", "no fire totem", "magma"), Totem("flametongue totem", "no fire totem", "flametongue"),
-    Totem("searing totem", "no fire totem", "flametongue"), Totem("totem of wrath", "no fire totem", "wrath"),
-    Totem("flametongue totem", "no fire totem", "wrath"), Totem("searing totem", "no fire totem", "wrath"),
+    // drop: fire; Magma Totem for three enemies in its pulse at the bot (KC.67), above the option's totem
+    spec::Aoe("magma totem", spec::Centre::Self, 3).Option("aoe"), Totem("searing totem", "no fire totem", "searing"),
+    Totem("magma totem", "no fire totem", "magma"), Totem("searing totem", "no fire totem", "magma"),
+    Totem("flametongue totem", "no fire totem", "flametongue"), Totem("searing totem", "no fire totem", "flametongue"),
+    Totem("totem of wrath", "no fire totem", "wrath"), Totem("flametongue totem", "no fire totem", "wrath"),
+    Totem("searing totem", "no fire totem", "wrath"),
     Totem("frost resistance totem", "no fire totem", "frost resistance"),
     // drop: water
     Totem("healing stream totem", "no water totem", "healing stream"),
@@ -92,6 +111,24 @@ inline constexpr auto CasterTotemRows = spec::Rows(
     Totem("grounding totem", "no air totem", "windfury"),
     Totem("nature resistance totem", "no air totem", "nature resistance"),
     Totem("grounding totem", "no air totem", "grounding"));
+
+// Survive, against players: Stoneclaw Totem with its glyph is a shield on the bot every 30 s, so at medium health
+inline constexpr auto StoneclawShieldRow =
+    spec::Rows(spec::Defensive("stoneclaw totem", spec::HealthTier::Medium).When(spec::Trigger("stoneclaw shield")));
+
+// Rotation, above the set totems, against players (class matchups VM6, VM7): Tremor Totem while an enemy may have a
+// fear, else Earthbind under a melee player that comes for the bot; Grounding Totem for a cast at the party it can
+// take. "no earth totem" and "no air totem" leave them standing
+inline constexpr auto AnswerTotemRows = spec::Rows(
+    spec::Spender("grounding totem").When(spec::Trigger("cast to ground")),
+    spec::Spender("tremor totem").When(spec::EnemyReady(EnemyPictureRules::Fear), spec::Trigger("earth slot free")),
+    spec::Spender("earthbind totem")
+        .When(spec::NoEnemyReady(EnemyPictureRules::Fear), spec::TargetToSnare(), spec::Trigger("earth slot free")));
+
+// Rotation, right after them (VM7): Frost Shock keeps a melee player off a shaman who casts, and the melee shaman on
+// who fights from afar
+inline constexpr auto SnareRow = spec::Rows(spec::Spender("frost shock on enemy").When(spec::TargetToSnare()));
+inline constexpr auto CatchRow = spec::Rows(spec::Spender("frost shock on enemy").When(spec::TargetToCatch()));
 
 // Flight (awareness AS12b, AS.28): Thunderstorm while a chaser is in strike reach
 inline constexpr auto FleeThunderstormRow =

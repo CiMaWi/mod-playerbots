@@ -23,7 +23,7 @@ struct Requirement
     char const* Update;  // the update file's name without .sql
 };
 
-inline constexpr std::array<Requirement, 30> Requirements = {{
+inline constexpr std::array<Requirement, 44> Requirements = {{
     {"playerbots_bot_profile", "", "2026_10_23_00_playerbots_bot_profile"},
     {"playerbots_acquaintance", "", "2026_10_25_00_playerbots_acquaintance"},
     {"playerbots_ladder_roster", "", "2026_10_26_00_playerbots_ladder_roster"},
@@ -47,6 +47,7 @@ inline constexpr std::array<Requirement, 30> Requirements = {{
     {"playerbots_travelnode_round", "", "2026_11_30_58_playerbots_travel_kind"},
     {"playerbots_group_purpose", "", "2026_12_08_31_playerbots_group_purpose"},
     {"playerbots_group_purpose", "origin", "2026_12_15_01_playerbots_group_purpose_origin"},
+    {"playerbots_group_purpose", "word", "2026_12_24_08_playerbots_group_purpose_word"},
     {"playerbots_friendship", "", "2026_12_08_32_playerbots_friendship"},
     {"playerbots_dungeon_catalogue", "", "2026_12_13_00_playerbots_dungeon_catalogue"},
     {"playerbots_bot_dungeon", "", "2026_12_13_01_playerbots_bot_dungeon"},
@@ -54,6 +55,19 @@ inline constexpr std::array<Requirement, 30> Requirements = {{
     {"playerbots_dungeon_run", "", "2026_12_14_02_playerbots_dungeon_run"},
     {"playerbots_bot_earning", "", "2026_12_20_00_playerbots_bot_earning"},
     {"playerbots_loadout_store", "", "2026_12_20_01_playerbots_loadout_store"},
+    {"playerbots_bot_pvp", "", "2026_12_22_02_playerbots_bot_pvp"},
+    {"playerbots_arena_team", "", "2026_12_23_00_playerbots_arena_team"},
+    {"playerbots_bot_arena", "", "2026_12_23_00_playerbots_arena_team"},
+    {"playerbots_bot_circle", "", "2026_12_23_00_playerbots_bot_circle"},
+    {"playerbots_bot_places", "", "2026_12_23_00_playerbots_bot_places"},
+    {"playerbots_guild_book", "", "2026_12_23_00_playerbots_guild_book"},
+    {"playerbots_guild_charter", "", "2026_12_23_01_playerbots_guild_charter"},
+    {"playerbots_guild_member", "", "2026_12_23_02_playerbots_guild_member"},
+    {"playerbots_guild_book", "alone_for", "2026_12_23_03_playerbots_guild_running_time"},
+    {"playerbots_guild_member", "absent", "2026_12_23_03_playerbots_guild_running_time"},
+    {"playerbots_guild_book", "event_end", "2026_12_23_04_playerbots_guild_event"},
+    {"playerbots_bot_guild_bank", "", "2026_12_23_06_playerbots_bot_guild_bank"},
+    {"playerbots_guild_order", "", "2026_12_24_04_playerbots_guild_order"},
 }};
 
 // A present table ("table") or column ("table.column"), as the startup query fills the set

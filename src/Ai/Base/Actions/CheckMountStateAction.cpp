@@ -5,10 +5,10 @@
  */
 
 #include "CheckMountStateAction.h"
-#include "BankMailState.h"
-#include "PlayerbotsDatabase.h"
+
 #include "AreaDefines.h"
 #include "Awareness.h"
+#include "BankMailState.h"
 #include "BattleGroundTactics.h"
 #include "BattlefieldMgr.h"
 #include "BattlegroundEY.h"
@@ -17,15 +17,19 @@
 #include "DBCStores.h"
 #include "Event.h"
 #include "GridTerrainData.h"
+#include "LastMovementValue.h"
 #include "Map.h"
 #include "MountRules.h"
 #include "NewRpgAction.h"
 #include "NewRpgDoFish.h"
+#include "NewRpgOutdoorPvP.h"
+#include "PartyMemberToHeal.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotSpellRepository.h"
-#include "RpgNavMeshSnap.h"
 #include "Playerbots.h"
+#include "PlayerbotsDatabase.h"
+#include "RpgNavMeshSnap.h"
 #include "ServerFacade.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
@@ -117,9 +121,9 @@ bool CheckMountStateAction::Execute(Event event)
             bot->RemoveAurasByType(SPELL_AURA_FEATHER_FALL);
     }
     if (!botAI->HasPendingDismount())
-        ClearStaleFlightFlags();
+        ClearStaleFlightFlags(bot);
     // In the air by the real height over the floor (the higher of ground and water), not the flag: a bot on its flyer
-    // on the ground keeps the flag, one in the air may lack it (TravelLegs::FightStepOf)
+    // on the ground may keep the flag, one in the air may lack it (TravelLegs::FightStepOf)
     bool const flyer = bot->HasIncreaseMountedFlightSpeedAura() || bot->HasFlyAura();
     float floorZ = TravelLegs::FLY_NO_GROUND;
     if (flyer)
@@ -256,7 +260,7 @@ bool CheckMountStateAction::Execute(Event event)
         if (Steering::Refuses(botAI))
             return false;
         motion->Clear();
-        motion->MovePoint(0, x, y, floorZ, FORCED_MOVEMENT_NONE, 0.0f, 0.0f, false, false);
+        OrderAirLine(bot, x, y, floorZ);
         return true;
     }
 
@@ -283,7 +287,9 @@ bool CheckMountStateAction::isUseful()
 
     master = GetMaster();
 
-    botInShapeshiftForm = bot->GetShapeshiftForm();
+    // The bot's form counts beside a master's or where it is its mount: any other (one it runs from a fight in) is not
+    // this action's to end
+    botInShapeshiftForm = master || RidesTravelForm(bot) ? bot->GetShapeshiftForm() : FORM_NONE;
     masterInShapeshiftForm = master && master != bot ? master->GetShapeshiftForm() : FORM_NONE;
 
     // Not useful when in combat and not currently mounted / travel formed
@@ -334,6 +340,12 @@ bool CheckMountStateAction::isUseful()
 
 bool CheckMountStateAction::Mount()
 {
+    if (!MountRules::RetryDue(failedAt, getMSTime()))
+        return false;
+    failedAt = 0;
+    MountRules::TryFacts facts;
+    facts.stands = bot->IsStandState();
+
     // Remove current Shapeshift if need be
     if (botInShapeshiftForm != FORM_TRAVEL &&
         botInShapeshiftForm != FORM_FLIGHT &&
@@ -366,9 +378,74 @@ bool CheckMountStateAction::Mount()
 
     std::vector<Item*> items = AI_VALUE2(std::vector<Item*>, "inventory items", "mount");
     if (!items.empty())
-        return UseItemAuto(*items.begin());
+    {
+        uint32 const spellId = items.front()->GetTemplate()->Spells[0].SpellId;
+        StopForCast();
+        if (UseItemAuto(items.front()))
+        {
+            HoldForCast(spellId);
+            return true;
+        }
+    }
 
+    // Travel form's global cooldown is the mounts' own (the same category)
+    SpellInfo const* const form = sSpellMgr->GetSpellInfo(SPELL_TRAVEL_FORM);
+    facts.cooling = form && bot->GetSpellHistory()->HasGlobalCooldown(form);
+    facts.rides = bot->isMoving();
+    if (MountRules::Failed(facts))
+        failedAt = std::max<uint32>(getMSTime(), 1);
     return false;
+}
+
+void CheckMountStateAction::StopForCast() const
+{
+    if (Steering::Refuses(botAI))
+        return;
+    // A follow would set the bot off again under the cast
+    if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
+        bot->GetMotionMaster()->Clear();
+    if (bot->isMoving())
+        bot->StopMoving();
+}
+
+void CheckMountStateAction::HoldForCast(uint32 spellId) const
+{
+    SpellInfo const* const spellInfo = sSpellMgr->GetSpellInfo(spellId);
+    uint32 const holdMs = MountRules::HoldMs(spellInfo ? spellInfo->CalcCastTime(bot) : 0);
+    if (!holdMs)
+        return;
+    // A stronger move's hold keeps its priority and lasts at least as long as the cast
+    LastMovement& last = AI_VALUE(LastMovement&, "last movement");
+    uint32 const leftMs = MountRules::HoldLeftMs(last.msTime, last.lastdelayTime, getMSTime());
+    MovementPriority const priority =
+        leftMs ? std::max(last.priority, MovementPriority::MOVEMENT_NORMAL) : MovementPriority::MOVEMENT_NORMAL;
+    last.Set(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetOrientation(),
+             std::max(holdMs, priority > MovementPriority::MOVEMENT_NORMAL ? leftMs : 0), priority);
+}
+
+bool CheckMountStateAction::CastMount(uint32 spellId) const
+{
+    StopForCast();
+    if (!botAI->CastSpell(spellId, bot))
+        return false;
+    HoldForCast(spellId);
+    return true;
+}
+
+// KC31: the pick the heal rows read, its facts of this step
+static bool PatientWaitsFor(Player* bot, PlayerbotAI* botAI)
+{
+    if (!bot->GetGroup() || !PlayerbotAI::IsHeal(bot))
+        return false;
+    PartyMemberToHeal* const heal =
+        dynamic_cast<PartyMemberToHeal*>(botAI->GetAiObjectContext()->GetValue<Unit*>("party member to heal"));
+    if (!heal)
+        return false;
+    heal->Get();
+    HealRules::Patient const& patient = heal->Facts();
+    return MountRules::PatientWaits(true, patient.found, patient.urgency,
+                                    static_cast<float>(sPlayerbotAIConfig.MediumHealth), patient.distance,
+                                    botAI->GetRange("heal"));
 }
 
 MountRules::Verdict CheckMountStateAction::AskMountPolicy(Player* bot, PlayerbotAI* botAI, MountRules::Kind wanted)
@@ -381,13 +458,15 @@ MountRules::Verdict CheckMountStateAction::AskMountPolicy(Player* bot, Playerbot
     facts.lootNear = botAI->HasStrategy("loot", BOT_STATE_NON_COMBAT) &&
                      botAI->GetAiObjectContext()->GetValue<bool>("has available loot")->Get();
     facts.noMount = !TestConstraints::MountsOnItsOwn(botAI->testConstraints);
+    facts.carrying = NewRpgOutdoorPvpAction::Carries(bot);
+    facts.patient = PatientWaitsFor(bot, botAI);
     // A transport leg (waiting at the dock, boarding, aboard), a tame, a craft visit (a recipe is not cast mounted;
-    // professions WR8), a fishing trip near its stand (WR16b) or the recovery (AW9, AS15: after a rise or a flight's
-    // end; a mounted bot can neither eat nor drink) keeps the bot on foot
+    // professions WR8), a fishing trip near its stand (WR16b), an objective's radius (WOP13b) or the recovery (AW9,
+    // AS15: after a rise or a flight's end; a mounted bot can neither eat nor drink) keeps the bot on foot
     AwarenessRules::RecoverFacts recover;
     facts.onFoot = TravelKeepsOnFoot(botAI) ||
                    BankMail::VisitRunsOf(botAI->bankMail.visit, BankMail::VisitKind::Craft) ||
-                   NewRpgDoFishAction::KeepsOnFoot(botAI, bot) ||
+                   NewRpgDoFishAction::KeepsOnFoot(botAI, bot) || NewRpgOutdoorPvpAction::KeepsOnFoot(botAI) ||
                    (Awareness::RecoverFactsOf(botAI, recover) && AwarenessRules::KeepsOnFoot(recover));
     return MountRules::Policy(facts, wanted);
 }
@@ -435,7 +514,7 @@ void CheckMountStateAction::Dismount(Player* bot, MountRules::How how)
     bot->GetSession()->HandleCancelMountAuraOpcode(emptyPacket);
 }
 
-static void ClearStaleFlightFlagsOf(Player* bot)
+void CheckMountStateAction::ClearStaleFlightFlags(Player* bot)
 {
     if (bot->HasIncreaseMountedFlightSpeedAura() || bot->HasFlyAura())
         return;
@@ -447,8 +526,6 @@ static void ClearStaleFlightFlagsOf(Player* bot)
             bot->SendMovementFlagUpdate();
     }
 }
-
-void CheckMountStateAction::ClearStaleFlightFlags() { ClearStaleFlightFlagsOf(bot); }
 
 std::pair<float, float> CheckMountStateAction::FloorBelow(Player* bot)
 {
@@ -477,7 +554,7 @@ void CheckMountStateAction::LandAndDismount(Player* bot)
         !bot->HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT) && !bot->HasIncreaseMountedFlightSpeedAura() &&
         !bot->HasFlyAura())
         FallToFloor(bot, "land");
-    ClearStaleFlightFlagsOf(bot);
+    ClearStaleFlightFlags(bot);
 }
 
 void CheckMountStateAction::CompleteDismount(Player* bot)
@@ -489,7 +566,20 @@ void CheckMountStateAction::CompleteDismount(Player* bot)
 
     FallToFloor(bot, "dismount");
     // A completed dismount leaves no flight flags: the core clears only CAN_FLY, and IsFlying() blocks every cast.
-    ClearStaleFlightFlagsOf(bot);
+    ClearStaleFlightFlags(bot);
+}
+
+void CheckMountStateAction::OrderAirLine(Player* bot, float x, float y, float z)
+{
+    // The core's point generator asks the mesh for a move that wants no path (its _generatePath) unless the bot
+    // carries the flying flag, and a bot's search has no way to or from a point off the floor: without this state
+    // nothing is ordered for a flyer whose aura came in the air, and it hangs where it is
+    bool const asked = !bot->HasUnitState(UNIT_STATE_IGNORE_PATHFINDING);
+    if (asked)
+        bot->AddUnitState(UNIT_STATE_IGNORE_PATHFINDING);
+    bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_NONE, 0.0f, 0.0f, false, false);
+    if (asked)
+        bot->ClearUnitState(UNIT_STATE_IGNORE_PATHFINDING);
 }
 
 void CheckMountStateAction::FallToFloor(Player* bot, char const* caller)
@@ -570,8 +660,7 @@ bool CheckMountStateAction::TryForms(Player* master, int32 masterMountType, int3
     if (botAI->CanCastSpell(SPELL_TRAVEL_FORM, bot, true) &&
         masterInShapeshiftForm == FORM_TRAVEL && botInShapeshiftForm != FORM_TRAVEL)
     {
-        botAI->CastSpell(SPELL_TRAVEL_FORM, bot);
-        return true;
+        return botAI->CastSpell(SPELL_TRAVEL_FORM, bot);
     }
 
     // Check if master is in Flight Form or has a flying mount and bot can flight form
@@ -579,7 +668,8 @@ bool CheckMountStateAction::TryForms(Player* master, int32 masterMountType, int3
         ((masterInShapeshiftForm == FORM_FLIGHT && botInShapeshiftForm != FORM_FLIGHT) ||
         (masterMountType == 1 && masterSpeed == 149)))
     {
-        botAI->CastSpell(SPELL_FLIGHT_FORM, bot);
+        if (!botAI->CastSpell(SPELL_FLIGHT_FORM, bot))
+            return false;
 
         // Compensate speedbuff
         bot->SetSpeed(MOVE_RUN, 2.5, true);
@@ -591,7 +681,8 @@ bool CheckMountStateAction::TryForms(Player* master, int32 masterMountType, int3
         ((masterInShapeshiftForm == FORM_FLIGHT_EPIC && botInShapeshiftForm != FORM_FLIGHT_EPIC) ||
         (masterMountType == 1 && masterSpeed >= 279)))
     {
-        botAI->CastSpell(SPELL_SWIFT_FLIGHT_FORM, bot);
+        if (!botAI->CastSpell(SPELL_SWIFT_FLIGHT_FORM, bot))
+            return false;
 
         // Compensate speedbuff
         bot->SetSpeed(MOVE_RUN, 3.8, true);
@@ -644,47 +735,14 @@ bool CheckMountStateAction::TryPreferredMount(Player* master) const
     if (itr == mountCache.end())
         return false;
 
-    PreferredMountCache const& preferred = itr->second;
-
-    // Pick a random preferred mount from the selection, if available
-    uint32 chosenMountId = 0;
-
-    if (GetMountType(master) == 0 && !preferred.groundMounts.empty())
-    {
-        uint32 index = urand(0, preferred.groundMounts.size() - 1);
-        chosenMountId = preferred.groundMounts[index];
-    }
-
-    else if (GetMountType(master) == 1 && !preferred.flightMounts.empty())
-    {
-        uint32 index = urand(0, preferred.flightMounts.size() - 1);
-        chosenMountId = preferred.flightMounts[index];
-    }
-
-    // No suitable preferred mount found
-    if (chosenMountId == 0)
+    uint32 const mountType = GetMountType(master);
+    std::vector<uint32> const& mounts = mountType ? itr->second.flightMounts : itr->second.groundMounts;
+    if (mounts.empty())
         return false;
 
-    // Check if spell exists
-    if (!sSpellMgr->GetSpellInfo(chosenMountId))
-    {
-        LOG_ERROR("playerbots", "Preferred mount failed: Invalid spell {} | Bot Guid: {}", chosenMountId, botGUID);
-        return false;
-    }
-
-    // Required here as otherwise bots won't mount in BG's due to them constant moving
-    if (bot->isMoving() && !Steering::Refuses(botAI))
-        bot->StopMoving();
-
-    // Check if spell can be cast - for now allow all, even if the bot does not have the actual mount
-    //if (botAI->CanCastSpell(mountId, botAI->GetBot()))
-    //{
-    botAI->CastSpell(chosenMountId, botAI->GetBot());
-    return true;
-    //}
-
-    LOG_DEBUG("playerbots", "Preferred mount failed! | Bot Guid: {}", botGUID);
-    return false;
+    // Allowed even when the bot does not know the mount: the cast decides, and a refused one asks the next
+    return MountRules::CastInTurn(mounts.size(), urand(0, mounts.size() - 1),
+                                  [this, &mounts](std::size_t at) { return CastMount(mounts[at]); }) < mounts.size();
 }
 
 bool CheckMountStateAction::TryRandomMountFiltered(std::map<int32, std::vector<uint32>> const& spells, int32 masterSpeed) const
@@ -696,22 +754,15 @@ bool CheckMountStateAction::TryRandomMountFiltered(std::map<int32, std::vector<u
         if ((masterSpeed > 59 && currentSpeed < 99) || (masterSpeed > 149 && currentSpeed < 279))
             continue;
 
-        // Pick a random mount from the candidate group.
         auto const& ids = it->second;
-        if (!ids.empty())
-        {
-            // Required here as otherwise bots won't mount in BGs due to them constant moving
-            if (bot->isMoving() && !Steering::Refuses(botAI))
-                bot->StopMoving();
+        if (ids.empty())
+            continue;
 
-            uint32 index = urand(0, ids.size() - 1);
-
-            if (botAI->CanCastSpell(ids[index], bot))
-            {
-                botAI->CastSpell(ids[index], bot);
-                return true;
-            }
-        }
+        StopForCast();
+        auto const cast = [this, &ids](std::size_t at)
+        { return botAI->CanCastSpell(ids[at], bot) && CastMount(ids[at]); };
+        if (MountRules::CastInTurn(ids.size(), urand(0, ids.size() - 1), cast) < ids.size())
+            return true;
     }
     return false;
 }
@@ -780,17 +831,22 @@ static bool BotCanUseFlyingMount(Player const* bot)
     if (area->flags & AREA_FLAG_NO_FLY_ZONE)
         return false;
 
+    // During Wintergrasp's war nobody flies there, so a ground mount has to do
+    Battlefield const* const battlefield = sBattlefieldMgr->GetBattlefieldToZoneId(bot->GetZoneId());
+    if (battlefield && !battlefield->CanFlyIn())
+        return false;
+
     uint32 const virtualMapId = GetVirtualMapForMapAndZone(bot->GetMapId(), bot->GetZoneId());
     return CheckMountStateAction::RidingAllowsFlying(bot, virtualMapId);
 }
 
 char const* CheckMountStateAction::NoTakeoffHere(Player const* bot)
 {
-    if (bot->InBattleground() || !BotCanUseFlyingMount(bot))
-        return "no_fly_area";
     if (Battlefield const* battlefield = sBattlefieldMgr->GetBattlefieldToZoneId(bot->GetZoneId()))
         if (!battlefield->CanFlyIn())
             return "battle";
+    if (bot->InBattleground() || !BotCanUseFlyingMount(bot))
+        return "no_fly_area";
     if (!bot->IsOutdoors())
         return "indoors";
     if (bot->IsInWater())

@@ -7,10 +7,10 @@
 // Standalone check of the travel graph (src/Mgr/Travel/TravelGraph.h) on the shipped data: parses the INSERT rows of
 // data/sql/playerbots/base/playerbots_travelnode*.sql and of the updates under data/sql/playerbots/updates/ (or of a
 // graph directory's files alone) into the same TravelGraphBuilder the server's loader feeds, then runs
-// TravelGraph::Selftest (the counts, the per-node link ranges, the nearest-node grid and three routes) - the checks
-// `playerbots route selftest` runs on the loaded graph. Then the same files again with tier 1's closed places
-// (ContentLocks.h, global progression GP8): no link into, out of or inside one, every other link kept, and no route
-// for a level-60 bot from the Blasted Lands or Stormwind Harbor to a closed continent.
+// TravelGraph::Selftest (the counts, the per-node link ranges, the nearest-node grid and three routes). Then the same
+// files again with tier 1's closed places (ContentLocks.h, global progression GP8): no link into, out of or inside
+// one, every other link kept, and no route for a level-60 bot from the Blasted Lands or Stormwind Harbor to a closed
+// continent.
 // Usage: travel-graph-selftest [module root] [graph dir] (defaults: the current directory, the shipped graph)
 #include <algorithm>
 #include <array>

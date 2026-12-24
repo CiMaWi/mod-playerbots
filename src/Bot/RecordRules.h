@@ -176,11 +176,14 @@ inline bool Kept(uint8_t score) { return score >= LOW_MARK; }
 
 inline bool Permanent(uint8_t score) { return score >= HIGH_MARK; }
 
-// A recent deed's lifetime in seconds, growing with its score; 0 for a permanent row
-inline uint32_t Lifetime(uint8_t score)
+// How long a deed counts as recent, in seconds, growing with its score
+inline uint32_t RecentFor(uint8_t score)
 {
-    return Permanent(score) ? 0 : static_cast<uint32_t>(std::min(score, MAX_SCORE)) * SECONDS_PER_POINT;
+    return static_cast<uint32_t>(std::min(score, MAX_SCORE)) * SECONDS_PER_POINT;
 }
+
+// A recent deed's lifetime in seconds; 0 for a permanent row
+inline uint32_t Lifetime(uint8_t score) { return Permanent(score) ? 0 : RecentFor(score); }
 
 // The expiry time (unix seconds) of a row recorded at now; 0 = kept for good
 inline uint32_t Expires(uint8_t score, uint32_t now)
@@ -189,11 +192,34 @@ inline uint32_t Expires(uint8_t score, uint32_t now)
     return lifetime ? now + lifetime : 0;
 }
 
-// Sources whose items, levels and spells the server hands out (factory, manager), not the bot's play
+// The source of an equip that puts the bot's own gear back on (a stored set, the weapon after a fishing trip)
+constexpr char const* GEAR_BACK_SOURCE = "gear_back";
+
+// Sources whose items, levels and spells are no gain of the bot's play: the server hands them out (factory, manager)
+// or the bot had them before
 inline bool HandedOut(std::string_view source)
 {
-    return source.substr(0, 4) == "mgr_" || source.find("maintenance") != std::string_view::npos ||
-           source.find("autogear") != std::string_view::npos || source.find("auto gear") != std::string_view::npos;
+    return source.substr(0, 4) == "mgr_" || source == GEAR_BACK_SOURCE ||
+           source.find("maintenance") != std::string_view::npos || source.find("autogear") != std::string_view::npos ||
+           source.find("auto gear") != std::string_view::npos;
+}
+
+// Whose event the record takes: a bot's own, and a person's kill when it has a group, whose bots share it
+inline bool Records(Kind kind, bool bot, bool grouped) { return bot || (kind == Kind::Kill && grouped); }
+
+// Kinds that count only as the bot's own play: a row handed out by the server is no deed
+inline bool PlayOnly(Kind kind)
+{
+    return kind == Kind::Quest || kind == Kind::Equip || kind == Kind::Level || kind == Kind::Skill ||
+           kind == Kind::Spell;
+}
+
+// LC18e: a zone entry is a visit now, but not in flight; due (the bot's flag): the landing's zone is still to be taken,
+// at the first update after the flight
+inline bool EntersZone(bool inFlight, bool& due)
+{
+    due = inFlight;
+    return !inFlight;
 }
 
 // The value of key in a facts text ("key=value;key=value;"), or none
@@ -383,9 +409,17 @@ struct VisitAt
     uint32_t Map = 0;
     uint32_t Zone = 0;
     uint32_t Area = 0;
-    bool Instance = false;   // a dungeon or raid map
-    bool Continent = false;  // one of the four continents
+    bool Instance = false;              // a dungeon or raid map
+    std::optional<uint32_t> Continent;  // the continent map the zone counts to, if any (map 0 is one)
 };
+
+// LC41: a continent row's place is the continent its zone counts to, which is not the zone's map for a start zone that
+// lies on another map; a row stored under that map moves with it. Other rows stay.
+inline void CountTo(Row& row, std::optional<uint32_t> continent)
+{
+    if (continent && VisitPlaceOf(row) == VisitPlace::Continent)
+        row.Map = *continent;
+}
 
 // A row an entry wrote: a new row, or one whose time it moved
 struct Visited
@@ -398,7 +432,8 @@ struct Visited
 class VisitBook
 {
 public:
-    // A stored row; false (left out) for a row of another kind, without a place, or a second row of one place
+    // A stored row; false (no new place) for a row of another kind, without a place, or a second row of one place,
+    // of which the newer is kept (LC41: two stored continent rows can count to one continent)
     bool Load(Row row)
     {
         std::optional<VisitPlace> const place = VisitPlaceOf(row);
@@ -406,11 +441,14 @@ public:
             return false;
 
         uint64_t const key = KeyOf(*place, *place == VisitPlace::Zone ? row.Zone : row.Map);
-        return _rows.emplace(key, std::move(row)).second;
+        auto const [found, added] = _rows.try_emplace(key, row);
+        if (!added && row.Time > found->second.Time)
+            found->second = std::move(row);
+        return added;
     }
 
-    // The bot entered a zone at now: a dungeon or raid is one place (its map), elsewhere the zone, and on a continent
-    // the continent too. A new place takes the next event id; a known one moves its time, unless it is at now already.
+    // The bot entered a zone at now: a dungeon or raid is one place (its map), elsewhere the zone, and the continent
+    // it counts to. A new place takes the next event id; a known one moves its time, unless it is at now already.
     std::vector<Visited> Enter(VisitAt const& at, uint32_t now, uint32_t& lastEventId)
     {
         std::vector<Visited> written;
@@ -422,7 +460,7 @@ public:
             {
                 row.EventId = ++lastEventId;
                 row.EventKind = Kind::Visit;
-                row.Map = at.Map;
+                row.Map = place == VisitPlace::Continent ? id : at.Map;
                 row.Zone = at.Zone;
                 row.Area = at.Area;
                 row.Score = Score(Kind::Visit, Facts{});
@@ -441,7 +479,7 @@ public:
         {
             visit(VisitPlace::Zone, at.Zone);
             if (at.Continent)
-                visit(VisitPlace::Continent, at.Map);
+                visit(VisitPlace::Continent, *at.Continent);
         }
         return written;
     }

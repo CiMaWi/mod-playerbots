@@ -28,11 +28,14 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <map>
 #include <optional>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "QuestGroupEvents.h"
 #include "QuestGroupKey.h"
 #include "QuestGroupRules.h"
 
@@ -127,6 +130,10 @@ void Table()
     Check(Leaver(reviewed, 0b1111u, tuning) == 3, "a member reviewed too and shorter still leaves first");
     Check(Leaver(reviewed, 0b0100u, tuning) == -1 && Leaver(reviewed, 0u, tuning) == -1,
           "nobody leaves when those reviewed stay");
+    // Groups-3 GC21: the job weighs the members to price too, but only the review's mask judges
+    Check(
+        Leaver(reviewed, 0b0101u, tuning) == 0 && Shortfall(reviewed[3], tuning, 4) > Shortfall(reviewed[0], tuning, 4),
+        "a member only priced never leaves, however short it falls");
     // Groups-2 GR16d (plan 3.4(c)): a company member with nothing of its own near its person and work of its own
     // elsewhere does not stay and is the leaver; one with no work of its own anywhere stays; the person, never
     // reviewed, is never the leaver
@@ -186,8 +193,9 @@ void Table()
     Check(Classify(GoalKind::Money, false, true) == Use::Interlude, "the run back after a death is an interlude");
     for (GoalKind const kind : {GoalKind::Errand, GoalKind::BuyBag, GoalKind::SickWait, GoalKind::Hearth})
         Check(Classify(kind, false, false) == Use::Interlude, "an interlude kind");
-    for (GoalKind const kind : {GoalKind::Grind, GoalKind::MoveZone, GoalKind::Money, GoalKind::Gather,
-                                GoalKind::TravelElsewhere, GoalKind::Fish, GoalKind::Join})
+    for (GoalKind const kind :
+         {GoalKind::Grind, GoalKind::MoveZone, GoalKind::Money, GoalKind::Gather, GoalKind::TravelElsewhere,
+          GoalKind::Fish, GoalKind::Join, GoalKind::Objective, GoalKind::GuildMeet})
         Check(Classify(kind, false, false) == Use::Activity, "an activity kind");
 
     // WS17c: the group moves on from its stop by StopOver (WS13b's MovesOn folded in)
@@ -224,7 +232,7 @@ void Table()
 
     // The clear: a bot's refusals go, the others' stay; a group's guid clears the group's pairs
     constexpr std::uint64_t GROUP = 0x1F10000000000007ull;
-    for (std::uint64_t const other : {2ull, 3ull, GROUP})
+    for (std::uint64_t const other : {std::uint64_t{2}, std::uint64_t{3}, GROUP})
     {
         Check(memory.TakeAsk(1, other, 400, tuning, false), "asked before the clear");
         memory.Refused(1, other, 401);
@@ -1143,6 +1151,18 @@ void PartySteps()
     bool const race = PartyStepOf(WithParty(55.0f, 4.0f, true, help), false) == PartyStep::Take &&
                       PartyStepOf(WithParty(55.0f, 4.0f, false, help), false) == PartyStep::Walk;
     Check(race, "with party (review 2): run 10's late look takes with the partner at the busy spot, else walks");
+    // Map chunks 2 MD4a: a member beyond the reach is missing, so the party waits for it, unless the board has it away
+    // (mutants: a far member skipped by the reach test alone; the board's mark not asked)
+    using Planner::QuestGroupRules::PartyMate;
+    using Planner::QuestGroupRules::PartyMateOf;
+    Check(PartyMateOf(true, false, false) == PartyMate::Missing,
+          "party mate (MD4a): a far member on the map, not away on the board, is missing (the party waits)");
+    Check(PartyMateOf(true, false, true) == PartyMate::Out,
+          "party mate (MD4a): a far member the board has away is left out (the take starts without waiting)");
+    Check(PartyMateOf(true, true, false) == PartyMate::Read && PartyMateOf(true, true, true) == PartyMate::Out,
+          "party mate (MD4a): in reach the member is read, dead or in an interlude it is left out");
+    Check(PartyMateOf(false, false, false) == PartyMate::Out && PartyMateOf(false, false, true) == PartyMate::Out,
+          "party mate (MD4a): on another map it is left out");
     // WS18e-b (party-away-lead): a held stop the plan did not mark for the party is one once the member's memory holds
     // its danger entry (its own look left the foe there), so its party wait comes before the judgement's end
     using Planner::QuestGroupRules::PartyStop;
@@ -1368,6 +1388,14 @@ void RestHoldTable()
         }
         Check(looks <= 6, "rest hold: a mate that never gets to full holds the member at most WaitSeconds");
     }
+    {
+        Tuning const defaults;
+        RestWait wait;
+        RestStepOf(wait, true, 1000, defaults);
+        RestAnswer const next = RestStepOf(wait, true, 131000, defaults);
+        Check(next.step == RestStep::Hold && next.begun,
+              "rest hold: a hold not looked at for a long while (a fight between) starts anew");
+    }
     // The far stop's bound (fact 7): the order that takes it brings its trip as walkMinutes, so the bound is twice the
     // trip and the stay; a plan from mid-way at the same node does not take it again
     {
@@ -1457,9 +1485,6 @@ void AwayByMap()
                   Verdict::Rate,
           "away by map (invariant 5): off the map past AwaySeconds the member leaves away, before it stays whatever "
           "its rates; on the map its rates decide");
-    Check(!FreeOfFarTrip(true, true) && FreeOfFarTrip(true, false) && FreeOfFarTrip(false, true) &&
-              FreeOfFarTrip(false, false),
-          "far trip (invariant 6): a bot whose own far route's order runs neither asks nor is asked");
 
     // The sweep: the rule's words over random rosters
     std::mt19937 random(20261220);
@@ -1582,6 +1607,33 @@ void PlanBoundTable()
           "the bound lies beyond a stop's wait: a group waiting for a member keeps its plan meanwhile");
 }
 
+// planner-5 PY15c (PY.12): no leave for 10 s after a kill of the group; a kill inside the wait does not renew it
+void KillLeaveWait()
+{
+    // When a leave due from `dueMs` is said (100 ms looks), with a kill every `everyMs` from `killMs` (0: none)
+    auto const said = [](std::uint32_t killMs, std::uint32_t everyMs, std::uint32_t dueMs)
+    {
+        std::uint32_t stamp = 0;
+        std::uint32_t next = killMs;
+        for (std::uint32_t now = 100000; now < 200000; now += 100)
+        {
+            if (next && now >= next)
+            {
+                stamp = KillStamp(stamp, now);
+                next = everyMs ? next + everyMs : 0;
+            }
+            if (now >= dueMs && !LeaveWaits(stamp, now))
+                return now;
+        }
+        return 0u;
+    };
+    Check(said(100000, 0, 101000) == 110000, "a leave due 1 s after a kill comes at 10 s");
+    Check(said(100000, 4000, 101000) == 110000, "with a kill every 4 s it still comes at 10 s");
+    Check(said(0, 0, 101000) == 101000, "without a kill it comes at once");
+    Check(KillStamp(0, 0) != 0, "a stamp is never 0");
+    Check(LeaveWaits(0xFFFFF000u, 0x00000100u), "a wrapped clock still waits");
+}
+
 // Groups-2 GR26b (GR.19): a member is not on one continent while its group works on another. The invariant over
 // generated plans, stops and trips: after any step no questing member holds a trip of its own to another continent than
 // its group's stop (its share is the way to that stop). Counter-cases: on the group's own continent, with an unknown
@@ -1606,6 +1658,10 @@ void ApartTable()
               !IsClassQuest(goal(GoalKind::Quest, "route_far_other_map", 1)) &&
               !IsClassQuest(goal(GoalKind::Errand, "class_quest", 1)),
           "apart: the class quest is one also with the other map's suffix (w7's bots 201 and 580)");
+    Goal craft = goal(GoalKind::Quest, Planner::Goals::CRAFT_QUEST_REASON, 1);
+    bool const unflagged = OwnTripMap(craft).has_value();
+    craft.craftQuest = true;
+    Check(OwnTripMap(craft) == 1u && !unflagged, "apart: the skill path's quest is a trip of its own (WPC45b)");
     Check(
         OwnTripMap(classFar) == 530u && OwnTripMap(stone) == 1u && OwnTripMap(sick) == 1u &&
             OwnTripMap(goal(GoalKind::Quest, "route_far_other_map", 0)) == 0u &&
@@ -1749,6 +1805,564 @@ void ApartTable()
           "apart: the generator reached leaves, stops moved away, trips kept and joins refused");
 }
 
+// CN16c: the board's rows of a member's take, by its old counters (Published's copies, the member's asked and held)
+// and by the list of events. One random event list goes to both, in the board's order
+struct OldRows
+{
+    std::uint32_t wait{0};
+    std::uint32_t waitNode{0};
+    bool moved{false};
+    std::uint32_t stopOverNode{0};
+    std::uint8_t stopOverCode{0};
+};
+
+struct OldCounters
+{
+    struct Copies
+    {
+        std::uint32_t waits{0};
+        std::uint32_t moves{0};
+        std::uint32_t lastWaitNode{0};
+        std::uint32_t lastWaitCount{0};
+        std::uint32_t stopEnds{0};
+        std::uint32_t lastEndNode{0};
+        std::uint8_t lastEndCode{0};
+    };
+    struct Member
+    {
+        Copies asked;
+        bool askedAway{false};
+        std::uint32_t heldWaits{0};
+        std::uint32_t heldMoves{0};
+        std::uint32_t heldEnds{0};
+    };
+
+    Copies now;  // the entry's own counts
+    std::map<std::uint64_t, Member> members;
+
+    void StopOver(std::uint32_t node, StopEnd why, std::vector<std::uint64_t> const& away)
+    {
+        ++now.stopEnds;
+        now.lastEndNode = node;
+        now.lastEndCode = static_cast<std::uint8_t>(why);
+        for (std::uint64_t const guid : away)
+        {
+            Member& mate = members[guid];
+            mate.heldEnds = now.stopEnds;
+            if (why == StopEnd::Waited)
+            {
+                mate.heldWaits = now.waits;
+                mate.heldMoves = now.moves + 1;
+            }
+        }
+    }
+    void Wait(std::uint32_t node, std::uint32_t count, std::vector<std::uint64_t> const& away)
+    {
+        ++now.waits;
+        now.lastWaitNode = node;
+        now.lastWaitCount = count;
+        for (std::uint64_t const guid : away)
+            members[guid].heldWaits = now.waits;
+    }
+    void Move() { ++now.moves; }
+    void Came(std::uint64_t guid)
+    {
+        Member& mate = members[guid];
+        mate.heldEnds = now.stopEnds;
+        mate.heldWaits = now.waits;
+        mate.heldMoves = std::max(mate.heldMoves, now.moves);
+    }
+
+    OldRows Take(std::uint64_t guid)
+    {
+        OldRows took;
+        Member& state = members[guid];
+        if (state.asked.waits > state.heldWaits)
+        {
+            if (!state.askedAway)
+            {
+                took.wait = std::max<std::uint32_t>(state.asked.lastWaitCount, 1);
+                took.waitNode = state.asked.lastWaitNode;
+            }
+            state.heldWaits = state.asked.waits;
+        }
+        if (state.asked.moves > state.heldMoves)
+        {
+            took.moved = !state.askedAway;
+            state.heldMoves = state.asked.moves;
+        }
+        if (state.asked.stopEnds > state.heldEnds)
+        {
+            if (!state.askedAway)
+            {
+                took.stopOverNode = state.asked.lastEndNode;
+                took.stopOverCode = state.asked.lastEndCode;
+            }
+            state.heldEnds = state.asked.stopEnds;
+        }
+        return took;
+    }
+};
+
+void EventTable()
+{
+    using Stops = std::vector<std::pair<std::uint32_t, StopEnd>>;
+    GroupEvents events;
+    events.StopOver(11, StopEnd::Done, {});
+    events.StopOver(12, StopEnd::Failed, {2});
+    Check(events.Rows(1, 0, 2).stopsOver == Stops{{11, StopEnd::Done}, {12, StopEnd::Failed}},
+          "events: two stops over between two takes give two rows, the older first");
+    Check(events.Rows(1, 0, 1).stopsOver == Stops{{11, StopEnd::Done}},
+          "events: a take writes what was published as its job asked, a later end at the next take");
+    Check(events.Rows(1, 1, 2).stopsOver == Stops{{12, StopEnd::Failed}}, "events: and that one once");
+    Check(events.Rows(2, 0, 2).stopsOver == Stops{{11, StopEnd::Done}}, "events: a member away at an end writes none");
+    events.Came(3);
+    Check(events.Rows(3, 0, 2).stopsOver.empty(), "events: a stop over before a member came is not its row");
+
+    events.Wait(13, 1, {2});
+    events.StopOver(13, StopEnd::Waited, {2});
+    events.Move();
+    EventRows const present = events.Rows(1, 2, events.Last());
+    EventRows const away = events.Rows(2, 2, events.Last());
+    Check(present.wait == 1 && present.waitNode == 13 && present.moved && present.stopsOver.size() == 1,
+          "events: a present member writes the wait, its stop over and the move");
+    Check(!away.wait && !away.moved && away.stopsOver.empty(), "events: the member waited for writes none of them");
+    events.Move();
+    Check(events.Rows(2, 5, events.Last()).moved, "events: only the move after that wait");
+
+    for (int i = 0; i < 1000; ++i)
+        events.StopOver(100 + i, StopEnd::Done, {});
+    EventRows const late = events.Rows(1, 0, events.Last());
+    Check(events.Size() == GroupEvents::KEPT && late.wait == 1 && late.moved &&
+              late.stopsOver.back() == std::pair{1099u, StopEnd::Done},
+          "events: the list keeps its size, and the newest of each kind");
+}
+
+void EventSearch()
+{
+    std::mt19937 random(SEED);
+    auto const pick = [&random](int from, int to) { return std::uniform_int_distribution<int>(from, to)(random); };
+    std::string first;
+    int same = 0;
+    int lost = 0;
+    int waits = 0;
+    int moves = 0;
+    int stale = 0;
+    int joins = 0;
+    for (int run = 0; run < SEARCHES && first.empty(); ++run)
+    {
+        // A member as both sides see it: the event numbers its job asked with and it wrote up to
+        struct Mate
+        {
+            bool in{false};
+            bool wrote{false};
+            bool away{false};
+            bool asked{false};
+            bool askedAway{false};
+            std::uint32_t askedTo{0};
+            std::uint32_t held{0};
+        };
+        // The ends as they happened, with who was there for them, kept apart from both sides
+        struct End
+        {
+            std::uint32_t sequence{0};
+            std::uint32_t node{0};
+            StopEnd why{StopEnd::None};
+            std::vector<std::uint64_t> there;
+        };
+        std::map<std::uint64_t, Mate> mates;
+        std::vector<End> ends;
+        OldCounters old;
+        GroupEvents events;
+        OldCounters::Copies published;
+        std::uint32_t publishedTo = 0;
+        std::uint32_t publishedAway = 0;
+        bool plan = false;
+        for (std::uint64_t guid = 1; guid <= 4; ++guid)
+            mates[guid].in = guid <= 2;
+        std::string said;
+        for (int step = 0; step < 40 && first.empty(); ++step)
+        {
+            std::vector<std::uint64_t> away;
+            std::vector<std::uint64_t> there;
+            for (auto const& [guid, mate] : mates)
+                if (mate.in && mate.away)
+                    away.push_back(guid);
+                else if (mate.in && mate.wrote)
+                    there.push_back(guid);
+            std::uint64_t const guid = pick(1, 4);
+            Mate& mate = mates[guid];
+            int const what = pick(0, 11);
+            std::uint32_t const node = pick(1, 900);
+            said += " " + std::to_string(what) + ":" + std::to_string(guid);
+            if (what <= 2)
+            {
+                StopEnd const why = static_cast<StopEnd>(pick(1, 4));
+                old.StopOver(node, why, away);
+                events.StopOver(node, why, away);
+                ends.push_back({events.Last(), node, why, there});
+            }
+            else if (what == 3)
+            {
+                std::uint32_t const count = pick(1, 3);
+                old.Wait(node, count, away);
+                events.Wait(node, count, away);
+            }
+            else if (what == 4)
+            {
+                old.Move();
+                events.Move();
+            }
+            else if (what == 5)
+                mate.away = mate.in && !mate.away;
+            else if (what == 6)
+            {
+                // Joins or leaves: the plan goes; the group keeps its counts and its list, the others their cursors
+                plan = false;
+                if (mate.in)
+                {
+                    old.members.erase(guid);
+                    events.Gone(guid);
+                    for (End& end : ends)
+                        std::erase(end.there, guid);
+                    mate = {};
+                }
+                else
+                    mate.in = true;
+            }
+            else if (what <= 8)
+            {
+                plan = true;
+                published = old.now;
+                publishedTo = events.Last();
+                publishedAway = 0;
+                for (auto const& [one, other] : mates)
+                    publishedAway |= other.away ? 1u << one : 0;
+            }
+            else if (what <= 10 && mate.in)
+            {
+                // Its goals job asks: the first write, then the published plan's counts
+                if (!mate.wrote)
+                {
+                    old.Came(guid);
+                    events.Came(guid);
+                    joins += events.Last() ? 1 : 0;
+                    mate.wrote = true;
+                }
+                mate.asked = plan;
+                if (!plan)
+                    continue;
+                mate.askedAway = (publishedAway >> guid) & 1;
+                mate.askedTo = publishedTo;
+                old.members[guid].asked = published;
+                old.members[guid].askedAway = mate.askedAway;
+            }
+            else if (what == 11 && mate.asked)
+            {
+                OldRows const was = old.Take(guid);
+                EventRows const rows = mate.askedAway ? EventRows{} : events.Rows(guid, mate.held, mate.askedTo);
+                std::vector<std::pair<std::uint32_t, StopEnd>> seen;
+                for (End const& end : ends)
+                    if (!mate.askedAway && end.sequence > mate.held && end.sequence <= mate.askedTo &&
+                        std::find(end.there.begin(), end.there.end(), guid) != end.there.end())
+                        seen.emplace_back(end.node, end.why);
+                mate.held = std::max(mate.held, mate.askedTo);
+                mate.asked = false;
+
+                bool ok = rows.wait == was.wait && rows.waitNode == was.waitNode && rows.moved == was.moved;
+                ok = ok && rows.stopsOver == seen;
+                // The old row is the newest of the new ones; what it had no row for is what it lost
+                if (was.stopOverCode)
+                    ok = ok && !rows.stopsOver.empty() &&
+                         rows.stopsOver.back() == std::pair{was.stopOverNode, static_cast<StopEnd>(was.stopOverCode)};
+                same += was.stopOverCode ? 1 : 0;
+                lost += static_cast<int>(rows.stopsOver.size()) - (was.stopOverCode ? 1 : 0);
+                waits += was.wait ? 1 : 0;
+                moves += was.moved ? 1 : 0;
+                stale += mate.held < events.Last() ? 1 : 0;
+                if (!ok)
+                    first = "run " + std::to_string(run) + ":" + said;
+            }
+        }
+    }
+    Check(first.empty(),
+          "events (invariant): each take writes the old counters' rows, and each stop over it lost: " + first);
+    Check(same > 1000 && lost > 1000 && waits > 500 && moves > 500 && stale > 1000 && joins > 1000,
+          "events: the generator reached rows of each kind, rows the counters lost, late takes and joins");
+    std::printf("events: %d stop rows as before, %d the counters lost, %d waits, %d moves\n", same, lost, waits, moves);
+}
+
+// Groups-3 GC21: a plan asked for by someone else than a member (PlanTurn)
+void PlanTurnTable()
+{
+    PlanTurn turn;
+    Check(!turn.Due(true) && !turn.inFlight, "plan turn: nothing wanted, nothing due");
+    turn.Want();
+    Check(turn.Due(true) && !turn.Due(false), "plan turn: due once wanted, nothing out and all written");
+    turn.Launch(7);
+    Check(!turn.wanted && turn.inFlight == 7 && !turn.Due(true), "plan turn: a launch clears the want");
+    turn.Want();
+    Check(!turn.Due(true), "plan turn: never due with a job out");
+    turn.Answer(6);
+    Check(turn.inFlight == 7, "plan turn: another job's answer leaves the flag");
+    turn.Answer(7);
+    Check(!turn.inFlight && turn.Due(true), "plan turn: a want made while a job was out is due at its answer");
+}
+
+// Groups-3 GC22: PlanTurn in the board's own order of things (Write, ShareWaiting, AskPrice, Publish, Forget), over
+// random orders of writes, roster changes, absences, price asks and answers (published, dropped, empty). Invariants:
+// 1. never two jobs out for a group; 2. once every member has written (or is away) and no job is out, the group has a
+// plan, or its last job for this roster answered empty, or a member is asked; 3. an empty answer alone asks nobody;
+// 4. left alone it comes to rest: its members' asks launch a job each and stop
+struct TurnModel
+{
+    struct Mate
+    {
+        bool written = false;
+        bool away = false;
+        bool asked = false;  // ShareWaiting asked it: its write comes
+    };
+    struct Job
+    {
+        std::uint64_t id = 0;
+        std::uint64_t token = 0;
+        std::uint64_t seq = 0;
+    };
+    PlanTurn turn;
+    std::vector<int> group;   // the group's roster now
+    std::vector<int> roster;  // the entry's, as its last write had it
+    std::map<int, Mate> mates;
+    std::vector<Job> out;  // the workers' jobs, those of an entry forgotten too
+    std::uint64_t ids = 0;
+    std::uint64_t token = 0;
+    std::uint64_t seq = 0;
+    std::optional<std::uint64_t> plan;  // the published plan's inputSeq
+    bool empty = false;                 // the last answer for this roster gave no plan
+    bool two = false;
+
+    bool Complete() const
+    {
+        return token && std::all_of(roster.begin(), roster.end(),
+                                    [this](int id)
+                                    {
+                                        auto const it = mates.find(id);
+                                        return it != mates.end() && (it->second.written || it->second.away);
+                                    });
+    }
+    // The entry's own job is out at a worker
+    bool Out() const
+    {
+        return std::any_of(out.begin(), out.end(), [this](Job const& job) { return job.id == turn.inFlight; });
+    }
+    void Write(int member, std::vector<int> const& away)
+    {
+        if (!token || roster != group)
+        {
+            std::erase_if(mates, [this](auto const& mate)
+                          { return std::find(group.begin(), group.end(), mate.first) == group.end(); });
+            for (auto& [id, mate] : mates)
+                mate.away = false;
+            token = ++ids;
+            roster = group;
+            plan.reset();
+            empty = false;
+            ++seq;
+            turn.wanted = false;
+        }
+        for (int id : roster)
+        {
+            bool const gone = std::find(away.begin(), away.end(), id) != away.end();
+            if (mates[id].away != gone)
+                ++seq;
+            mates[id].away = gone;
+        }
+        mates[member].asked = false;
+        mates[member].written = true;
+        if (!Complete() || turn.inFlight || (plan && *plan >= seq))
+            return;
+        two = two || Out();
+        Job const job{++ids, token, seq};
+        turn.Launch(job.id);
+        out.push_back(job);
+    }
+    // A member's planner tick; true: it is asked for a write now
+    bool Tick(int member)
+    {
+        auto const it = mates.find(member);
+        if (it == mates.end() || it->second.asked || !turn.Due(Complete()))
+            return false;
+        it->second.asked = true;
+        return true;
+    }
+    void AskPrice()
+    {
+        if (!token || std::none_of(mates.begin(), mates.end(), [](auto const& mate) { return !mate.second.away; }))
+            return;
+        ++seq;
+        turn.Want();
+    }
+    void Answer(std::size_t at, bool built)
+    {
+        Job const job = out[at];
+        out.erase(out.begin() + static_cast<std::ptrdiff_t>(at));
+        if (!token)
+            return;
+        bool const dropped = job.token != token;
+        turn.Answer(job.id, dropped);
+        if (dropped)
+            return;
+        empty = !built;
+        if (built)
+            plan = job.seq;
+    }
+    void Forget()
+    {
+        turn = {};
+        roster.clear();
+        mates.clear();
+        token = seq = 0;
+        plan.reset();
+        empty = false;
+    }
+    bool AnyAsked() const
+    {
+        return std::any_of(mates.begin(), mates.end(), [](auto const& mate) { return mate.second.asked; });
+    }
+};
+
+void PlanTurnSearch()
+{
+    std::mt19937 random(20261224);
+    auto const pick = [&random](int low, int high) { return std::uniform_int_distribution<int>(low, high)(random); };
+    std::string first;
+    std::size_t drops = 0;
+    std::size_t orphans = 0;
+    std::size_t empties = 0;
+    std::size_t prices = 0;
+    std::size_t rests = 0;
+    for (int run = 0; run < 20000 && first.empty(); ++run)
+    {
+        TurnModel board;
+        board.group = {0, 1};
+        std::string trace;
+        auto const fail = [&](char const* what)
+        {
+            if (first.empty())
+                first = "run " + std::to_string(run) + ", " + what + ":" + trace;
+        };
+        auto const awayNow = [&]()
+        {
+            std::vector<int> away;
+            for (int id : board.group)
+                if (pick(0, 5) == 0)
+                    away.push_back(id);
+            return away;
+        };
+        int const steps = pick(3, 25);
+        for (int i = 0; i < steps && first.empty(); ++i)
+        {
+            int const member = board.group[static_cast<std::size_t>(pick(0, static_cast<int>(board.group.size()) - 1))];
+            switch (pick(0, 9))
+            {
+                case 0:
+                case 1:
+                case 2:
+                    trace += " write" + std::to_string(member);
+                    board.Write(member, awayNow());
+                    break;
+                case 3:
+                    trace += " tick" + std::to_string(member);
+                    board.Tick(member);
+                    break;
+                case 4:
+                case 5:
+                {
+                    int const other = pick(0, 4);
+                    auto const at = std::find(board.group.begin(), board.group.end(), other);
+                    if (at == board.group.end())
+                        board.group.push_back(other);
+                    else if (board.group.size() > 2)
+                        board.group.erase(at);
+                    std::sort(board.group.begin(), board.group.end());
+                    trace += " roster" + std::to_string(other);
+                    break;
+                }
+                case 6:
+                    trace += " price";
+                    ++prices;
+                    board.AskPrice();
+                    break;
+                case 7:
+                    if (pick(0, 3) == 0)
+                    {
+                        trace += " forget";
+                        board.Forget();
+                    }
+                    break;
+                default:
+                    if (!board.out.empty())
+                    {
+                        std::size_t const at =
+                            static_cast<std::size_t>(pick(0, static_cast<int>(board.out.size()) - 1));
+                        bool const built = pick(0, 2) != 0;
+                        bool const present = board.token && board.out[at].token == board.token;
+                        bool const wanted = board.turn.wanted;
+                        orphans += board.token && board.out[at].id != board.turn.inFlight ? 1 : 0;
+                        drops += board.token && !present && board.out[at].id == board.turn.inFlight ? 1 : 0;
+                        trace += present ? (built ? " plan" : " empty") : " dropped";
+                        board.Answer(at, built);
+                        if (present && !built)
+                        {
+                            ++empties;
+                            if (board.turn.wanted != wanted)
+                                fail("an empty answer asked");
+                        }
+                    }
+                    break;
+            }
+            if (board.two)
+                fail("two jobs out");
+            // The entry's roster is the group's: a change its members have not written yet is their write's
+            if (board.token && board.roster == board.group && board.Complete() && !board.turn.inFlight && !board.plan &&
+                !board.empty && !board.AnyAsked() && !board.turn.Due(true))
+                fail("no plan, no job, nobody asked");
+        }
+        // Left alone: the members tick, those asked write, the answers come
+        if (!board.token || board.roster != board.group || !first.empty())
+            continue;
+        ++rests;
+        std::vector<int> away;
+        for (int id : board.roster)
+            if (board.mates[id].away)
+                away.push_back(id);
+        bool still = false;
+        for (int round = 0; round < 6 && !still; ++round)
+        {
+            still = board.out.empty();
+            while (!board.out.empty())
+                board.Answer(0, true);
+            for (int id : board.roster)
+                still = !board.Tick(id) && still;
+            for (int id : board.roster)
+                if (board.mates[id].asked)
+                {
+                    still = false;
+                    board.Write(id, away);
+                }
+        }
+        if (!still)
+            fail("no rest: a member is asked again and again");
+        else if (board.Complete() && !board.plan && !board.empty)
+            fail("at rest without a plan");
+    }
+    std::printf("info: plan turn search: %zu dropped, %zu of a gone entry, %zu empty, %zu price asks, %zu rests\n",
+                drops, orphans, empties, prices, rests);
+    Check(first.empty() && drops > 0 && orphans > 0 && empties > 0 && prices > 0 && rests > 0,
+          "plan turn search (GC22): one job at a time, and a written group has a plan, an empty answer or an asked "
+          "member" +
+              (first.empty() ? std::string() : "; first: " + first));
+}
+
 int main()
 {
     Table();
@@ -1766,7 +2380,12 @@ int main()
     SightLooks();
     AwayByMap();
     PlanBoundTable();
+    KillLeaveWait();
     ApartTable();
+    EventTable();
+    EventSearch();
+    PlanTurnTable();
+    PlanTurnSearch();
     std::printf("quest-group-rules: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

@@ -9,7 +9,7 @@
 // whose path is not carried asks for a trip and orders no move, the path query only on a change, the judge with its
 // reach, and the cause table over every word of a trip's abort sources and of the local Stuck words. WT64g: an
 // approach (a point not carried takes the path's end within the reach, else no_path, never a trip), a roam sample
-// that is not carried is dropped, and the follower's leg order (LegCarried). WT64i: an approach's stand point is
+// that is not carried is dropped, and the follower's leg order (Carried). WT64i: an approach's stand point is
 // picked again when the reach changes (the errand's sight step), and a quiet order's failure writes no Stuck row and
 // refuses no place. Pathing PA5: an approach (not a local piece, not on an instance map) asks the wide search, orders
 // the furthest point of its path within the lookahead (past a point by the bot), and takes that order only when the
@@ -79,8 +79,7 @@ struct Bot
 
 using DecideFn = Decision (*)(Facts const&, Bot&);
 using CarriedFn = bool (*)(std::uint32_t, float, float, float);
-using RoamFn = bool (*)(std::uint32_t, float, float);
-using LegFn = bool (*)(std::uint32_t, float, bool, float, float, float);
+using RoamFn = bool (*)(std::uint32_t, float);
 
 constexpr std::uint32_t NORMAL = TravelWalk::PATH_NORMAL;
 constexpr std::uint32_t INCOMPLETE = TravelWalk::PATH_INCOMPLETE;
@@ -167,21 +166,21 @@ void Approaches(DecideFn decide, CarriedFn carried, Counts& c)
     };
     {
         Bot bot;
-        bot.carried = carried(NORMAL, 3.0f, 0.5f, REACH);
+        bot.carried = carried(NORMAL, 0.5f, REACH, 0.0f);
         Decision const d = decide(approach(30.0f), bot);
         c.Check(d.step == Step::Local && d.answer == Answer::Going && d.orderLocal && !d.askTrip,
                 "approach: a carried stand point is ordered");
     }
     {
         Bot bot;
-        bot.carried = carried(INCOMPLETE, 3.0f, REACH - 1.0f, REACH);
+        bot.carried = carried(INCOMPLETE, REACH - 1.0f, REACH, 0.0f);
         Decision const d = decide(approach(30.0f), bot);
         c.Check(d.step == Step::Local && d.orderLocal && !d.askTrip,
                 "approach: a stand point not carried takes the path's end within the reach of the object");
     }
     {
         Bot bot;
-        bot.carried = carried(INCOMPLETE, 3.0f, REACH + 1.0f, REACH);
+        bot.carried = carried(INCOMPLETE, REACH + 1.0f, REACH, 0.0f);
         Decision const d = decide(approach(30.0f), bot);
         c.Check(d.answer == Answer::Failed && Word(d, "no_path") && d.outcome == Outcome::Abandoned && NoMove(d) &&
                     !bot.state.tripAsked,
@@ -189,14 +188,14 @@ void Approaches(DecideFn decide, CarriedFn carried, Counts& c)
     }
     {
         Bot bot;
-        bot.carried = carried(NORMAL | FAR_END, 3.0f, 1.0f, REACH);
+        bot.carried = carried(NORMAL | FAR_END, 1.0f, REACH, 0.0f);
         Decision const d = decide(approach(30.0f), bot);
         c.Check(d.answer == Answer::Failed && Word(d, "no_path") && NoMove(d),
                 "approach: an end far from a polygon is not carried, within the reach too");
     }
     {
         Bot bot;
-        bot.carried = carried(NORMAL, 3.0f, 0.5f, REACH);
+        bot.carried = carried(NORMAL, 0.5f, REACH, 0.0f);
         Decision const d = decide(approach(GoTo::LOCAL_RANGE_YARDS + 200.0f), bot);
         c.Check(d.step == Step::Local && d.pathAsked && d.orderLocal && !d.askTrip,
                 "approach: beyond the local range one judged order still, not a trip");
@@ -206,7 +205,7 @@ void Approaches(DecideFn decide, CarriedFn carried, Counts& c)
     }
     {
         Bot bot;
-        bot.carried = carried(NORMAL, 3.0f, 0.5f, REACH);
+        bot.carried = carried(NORMAL, 0.5f, REACH, 0.0f);
         Facts noStart = approach(7.0f);
         noStart.routeRefused = "no_start";
         Decision const d = decide(noStart, bot);
@@ -318,13 +317,10 @@ void Listed(Counts& c)
 
 void Roams(RoamFn roam, Counts& c)
 {
-    c.Check(roam(NORMAL, 3.0f, 0.5f), "roam: a carried sample is ordered");
-    c.Check(!roam(INCOMPLETE, 3.0f, GoTo::ROAM_REACH_YARDS + 7.0f),
-            "roam: an incomplete path that ends short drops it");
-    c.Check(!roam(NORMAL | FAR_END, 3.0f, 0.5f), "roam: an end far from a polygon drops it");
-    c.Check(!roam(TravelWalk::PATH_NOPATH, 0.0f, 0.0f), "roam: no path drops it");
-    c.Check(!roam(INCOMPLETE, TravelWalk::HOP_STEP_YARDS + 4.0f, 0.5f), "roam: a hop drops it");
-    c.Check(roam(NORMAL, TravelWalk::HOP_STEP_YARDS + 0.9f, 0.5f), "roam: a NORMAL path's slope step is no hop");
+    c.Check(roam(NORMAL, 0.5f), "roam: a carried sample is ordered");
+    c.Check(!roam(INCOMPLETE, GoTo::ROAM_REACH_YARDS + 7.0f), "roam: an incomplete path that ends short drops it");
+    c.Check(!roam(NORMAL | FAR_END, 0.5f), "roam: an end far from a polygon drops it");
+    c.Check(!roam(TravelWalk::PATH_NOPATH, 0.0f), "roam: no path drops it");
     // The draw: the first carried sample of eight is ordered; none carried, no order
     struct Sample
     {
@@ -334,30 +330,23 @@ void Roams(RoamFn roam, Counts& c)
     Sample const draws[] = {{NORMAL | FAR_END, 0.5f}, {INCOMPLETE, 20.0f}, {NORMAL, 1.0f}, {NORMAL, 0.2f}};
     int ordered = -1;
     for (int i = 0; i < static_cast<int>(std::size(draws)) && ordered < 0; ++i)
-        if (roam(draws[i].type, 3.0f, draws[i].endYards))
+        if (roam(draws[i].type, draws[i].endYards))
             ordered = i;
     c.Check(ordered == 2, "roam: the samples not carried are dropped, the next carried one is ordered");
 }
 
 // The follower's order on its leg (WT64g, site 11): within the local range the end within reach of the place, beyond
-// it a carried end that gains on it; a hop only where the link counts it
-void Legs(LegFn leg, Counts& c)
+// it a carried end that gains on it
+void Legs(CarriedFn leg, Counts& c)
 {
     constexpr float REACH_LEG = TravelWalk::REACH_YARDS;
-    c.Check(leg(NORMAL, 3.0f, false, 2.0f, 60.0f, REACH_LEG), "leg: a carried local order is taken");
-    c.Check(!leg(INCOMPLETE, 3.0f, false, 25.0f, 60.0f, REACH_LEG),
+    c.Check(leg(NORMAL, 2.0f, REACH_LEG, 60.0f), "leg: a carried local order is taken");
+    c.Check(!leg(INCOMPLETE, 25.0f, REACH_LEG, 60.0f),
             "leg: a local order whose path ends short of the reach is refused");
-    c.Check(leg(INCOMPLETE, 3.0f, false, 150.0f, 200.0f, REACH_LEG),
-            "leg: a far order whose carried end gains is taken");
-    c.Check(!leg(INCOMPLETE, 3.0f, false, 197.0f, 200.0f, REACH_LEG),
-            "leg: a far order that gains too little is refused");
-    c.Check(!leg(NORMAL | FAR_END, 3.0f, false, 2.0f, 60.0f, REACH_LEG), "leg: an end far from a polygon is refused");
-    c.Check(!leg(NORMAL | MeshMove::PATH_SHORTCUT, 3.0f, false, 2.0f, 60.0f, REACH_LEG), "leg: a shortcut is refused");
-    c.Check(
-        !leg(INCOMPLETE, 12.0f, false, 2.0f, 60.0f, REACH_LEG) && leg(INCOMPLETE, 12.0f, true, 2.0f, 60.0f, REACH_LEG),
-        "leg: a hop is taken only where the walk link counts it");
-    c.Check(leg(NORMAL, TravelWalk::HOP_STEP_YARDS + 0.9f, false, 0.3f, 60.0f, REACH_LEG),
-            "leg: a NORMAL path's slope step is no hop (WT64g-2)");
+    c.Check(leg(INCOMPLETE, 150.0f, REACH_LEG, 200.0f), "leg: a far order whose carried end gains is taken");
+    c.Check(!leg(INCOMPLETE, 197.0f, REACH_LEG, 200.0f), "leg: a far order that gains too little is refused");
+    c.Check(!leg(NORMAL | FAR_END, 2.0f, REACH_LEG, 60.0f), "leg: an end far from a polygon is refused");
+    c.Check(!leg(NORMAL | MeshMove::PATH_SHORTCUT, 2.0f, REACH_LEG, 60.0f), "leg: a shortcut is refused");
 }
 
 void Suite(DecideFn decide, CarriedFn carried, Counts& c)
@@ -445,6 +434,22 @@ void Suite(DecideFn decide, CarriedFn carried, Counts& c)
         Decision const back = decide(Near(10.0f), moved);
         c.Check(elsewhere.step == Step::Local && back.step != Step::EndRead,
                 "3: an end is this place's: another place forgets it");
+    }
+
+    // AV5b: a reader of one word takes the holder's end only where it has that word, once
+    {
+        Bot bot;
+        FinishedTrip(bot, Outcome::Abandoned, "no_route");
+        bool const left = !bot.hold.TakeEnd(HOLDER, "way_blocked") && bot.hold.TakeEnd(HOLDER).has_value();
+        FinishedTrip(bot, Outcome::Abandoned, "way_blocked");
+        bool const taken = bot.hold.TakeEnd(HOLDER, "way_blocked").has_value() && !bot.hold.TakeEnd(HOLDER);
+        c.Check(left && taken, "AV5b: another word is left unread, way_blocked is taken once");
+        FinishedTrip(bot, Outcome::Abandoned, "way_blocked");
+        bot.hold.End(Outcome::Abandoned, "no_route");
+        c.Check(!bot.hold.TakeEnd(HOLDER, "way_blocked"), "AV5b: a status that ended leaves no end to the next one");
+        FinishedTrip(bot, Outcome::Abandoned, "no_route", StatusEnd::STATUS_COUNT);
+        bot.hold.End(Outcome::Abandoned, "no_route");
+        c.Check(bot.hold.TakeEnd(StatusEnd::STATUS_COUNT).has_value(), "AV5b: the follow code's end outlives a status");
     }
 
     // An arrival holds only while the bot is where the trip left it (PA78). Arrived and unread, the bot now far off:
@@ -604,20 +609,17 @@ void Suite(DecideFn decide, CarriedFn carried, Counts& c)
     // The judge: a carried class and an end within the reach
     {
         using namespace TravelWalk;
-        c.Check(carried(PATH_NORMAL, 2.0f, 1.0f, 3.0f), "judge: a normal path ending within reach is carried");
-        c.Check(carried(PATH_INCOMPLETE, 2.0f, 2.0f, 3.0f), "judge: an incomplete path ending within reach is carried");
-        c.Check(!carried(PATH_INCOMPLETE, 2.0f, 8.0f, 3.0f), "judge: an incomplete path ending short is not carried");
-        c.Check(!carried(PATH_NORMAL, 2.0f, 8.0f, 3.0f), "judge: a path ending away from the place is not carried");
-        c.Check(!carried(PATH_NOPATH, 0.0f, 0.0f, 3.0f), "judge: no path is not carried");
-        c.Check(!carried(PATH_NORMAL | PATH_NOT_USING_PATH, 2.0f, 0.0f, 3.0f),
+        c.Check(carried(PATH_NORMAL, 1.0f, 3.0f, 0.0f), "judge: a normal path ending within reach is carried");
+        c.Check(carried(PATH_INCOMPLETE, 2.0f, 3.0f, 0.0f), "judge: an incomplete path ending within reach is carried");
+        c.Check(!carried(PATH_INCOMPLETE, 8.0f, 3.0f, 0.0f), "judge: an incomplete path ending short is not carried");
+        c.Check(!carried(PATH_NORMAL, 8.0f, 3.0f, 0.0f), "judge: a path ending away from the place is not carried");
+        c.Check(!carried(PATH_NOPATH, 0.0f, 3.0f, 0.0f), "judge: no path is not carried");
+        c.Check(!carried(PATH_NORMAL | PATH_NOT_USING_PATH, 0.0f, 3.0f, 0.0f),
                 "judge: the engine's line is not carried");
-        c.Check(!carried(PATH_NORMAL | PATH_SHORT, 2.0f, 0.0f, 3.0f), "judge: a cut path is not carried");
-        c.Check(!carried(PATH_NORMAL | MeshMove::PATH_SHORTCUT, 2.0f, 0.0f, 3.0f), "judge: a shortcut is not carried");
-        c.Check(!carried(PATH_NORMAL | PATH_FARFROMPOLY_END, 2.0f, 0.0f, 3.0f),
+        c.Check(!carried(PATH_NORMAL | PATH_SHORT, 0.0f, 3.0f, 0.0f), "judge: a cut path is not carried");
+        c.Check(!carried(PATH_NORMAL | MeshMove::PATH_SHORTCUT, 0.0f, 3.0f, 0.0f), "judge: a shortcut is not carried");
+        c.Check(!carried(PATH_NORMAL | PATH_FARFROMPOLY_END, 0.0f, 3.0f, 0.0f),
                 "judge: an end far from a polygon is not carried");
-        c.Check(!carried(PATH_INCOMPLETE, HOP_STEP_YARDS + 1.0f, 0.0f, 3.0f), "judge: a hop is not carried");
-        c.Check(carried(PATH_NORMAL, HOP_STEP_YARDS + 0.9f, 0.0f, 3.0f),
-                "judge: a NORMAL path's slope step is carried");
     }
 }
 
@@ -818,31 +820,26 @@ Decision ApproachAsksTrip(Facts const& facts, Bot& bot)
 }
 
 // The old roam mask: NORMAL, INCOMPLETE or FARFROMPOLY, wherever the path ends
-bool OldRoamMask(std::uint32_t pathType, float, float)
+bool OldRoamMask(std::uint32_t pathType, float)
 {
     return (pathType & (NORMAL | INCOMPLETE)) && !(pathType & ~(NORMAL | INCOMPLETE | FAR_END | 0x40u));
 }
 
-bool RoamWithoutReach(std::uint32_t pathType, float lastStep, float)
+bool RoamWithoutReach(std::uint32_t pathType, float)
 {
-    return MeshMove::Classify(pathType, lastStep) == MeshMove::Class::Carried;
+    return MeshMove::Classify(pathType) == MeshMove::Class::Carried;
 }
 
 // The old far walk's mask on the follower's order: FARFROMPOLY accepted, a short local end taken
-bool OldLegMask(std::uint32_t pathType, float, bool, float endToPlace, float yards, float)
+bool OldLegMask(std::uint32_t pathType, float endToPlace, float, float yards)
 {
     return (pathType & (NORMAL | INCOMPLETE)) && !(pathType & ~(NORMAL | INCOMPLETE | FAR_END | 0x40u)) &&
            endToPlace + GoTo::LEG_GAIN_YARDS < yards;
 }
 
-bool LegHopAlways(std::uint32_t pathType, float lastStep, bool, float endToPlace, float yards, float reach)
+bool CarriedWithoutReach(std::uint32_t pathType, float, float, float)
 {
-    return GoTo::LegCarried(pathType, lastStep, true, endToPlace, yards, reach);
-}
-
-bool CarriedWithoutReach(std::uint32_t pathType, float lastStep, float, float)
-{
-    return MeshMove::Classify(pathType, lastStep) == MeshMove::Class::Carried;
+    return MeshMove::Classify(pathType) == MeshMove::Class::Carried;
 }
 
 // The cause table: every word a trip's abort source or a local Stuck row writes has its outcome
@@ -1062,8 +1059,9 @@ void ApproachOrders(OrderFn order, Counts& c)
     }
 
     // The judge's own rule on its path
-    c.Check(GoTo::Carried(NORMAL, 3.0f, 1.0f, REACH) && !GoTo::Carried(INCOMPLETE, 7.0f, 1.0f, REACH),
-            "PA5: the judge's carried rule: a NORMAL end at the place carried, an INCOMPLETE hop refused");
+    c.Check(
+        GoTo::Carried(NORMAL, 1.0f, REACH) && !GoTo::Carried(INCOMPLETE, REACH + 1.0f, REACH),
+        "PA5: the judge's carried rule: a NORMAL end at the place carried, an INCOMPLETE one that ends short refused");
 }
 
 std::uint32_t OrderThePlace(Path const& points, float)
@@ -1918,7 +1916,7 @@ int main()
     Refusals(counts);
     Listed(counts);
     Roams(GoTo::RoamCarried, counts);
-    Legs(GoTo::LegCarried, counts);
+    Legs(GoTo::Carried, counts);
     Bounds(counts);
     Causes(counts);
     Sighted::Suite(counts);
@@ -1985,11 +1983,10 @@ int main()
     struct LegMutant
     {
         char const* name;
-        LegFn leg;
+        CarriedFn leg;
     };
     LegMutant const legMutants[] = {
         {"mutant killed: FARFROMPOLY accepted in the leg's order (the old far walk's mask)", OldLegMask},
-        {"mutant killed: a hop taken where the link does not count it", LegHopAlways},
     };
     for (LegMutant const& mutant : legMutants)
     {
@@ -2084,17 +2081,10 @@ int main()
     // Pathing PA54, class C (PA53: the link order refused where the mesh joins), decided as today: no arm change
     // until PA58's trace lines show one. Taasginain (G312 3982>5158): a path from a start more than 7 yd off a polygon
     // (0x40 with 0x04), 23 points, its end 0.6 yd from the point: refused (the bot off the mesh is the off-mesh
-    // recovery's). Silana (G194 9320>5261): a partial path of two points whose last step (9.4 yd) is the engine's hop:
-    // refused unless the link's judge counted the hop, carried when it did
+    // recovery's)
     {
-        counts.Check(!GoTo::LegCarried(0x44, 4.0f, false, 0.6f, 60.0f, TravelWalk::REACH_YARDS),
+        counts.Check(!GoTo::Carried(0x44, 0.6f, TravelWalk::REACH_YARDS, 60.0f),
                      "PA54 class C: a 0x44 path ending 0.6 yd from its point is refused (as today)");
-        counts.Check(!GoTo::LegCarried(0x44, 4.0f, true, 0.6f, 60.0f, TravelWalk::REACH_YARDS),
-                     "PA54 class C: a 0x44 path is refused with a counted hop too");
-        counts.Check(!GoTo::LegCarried(0x04, 9.4f, false, 0.0f, 11.8f, TravelWalk::REACH_YARDS),
-                     "PA54 class C: a two-point partial whose last step is a hop is refused uncounted (as today)");
-        counts.Check(GoTo::LegCarried(0x04, 9.4f, true, 0.0f, 11.8f, TravelWalk::REACH_YARDS),
-                     "PA54 class C: the same partial is carried when the link's judge counted the hop");
     }
 
     std::printf("go-to-selftest: %d/%d passed\n", counts.checks - counts.failures, counts.checks);

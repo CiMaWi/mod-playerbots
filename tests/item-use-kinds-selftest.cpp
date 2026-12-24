@@ -14,6 +14,7 @@
 // classify the same, and the offer reads Record::consumed itself.
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <fstream>
 #include <iostream>
@@ -106,7 +107,7 @@ struct HandCase
 // Real records of the dump, picked by entry and spell. A mount, a quest item, the trinkets, the glove tinker and
 // the repair bots were found by their facts (class, inventory type, shape, source), not by name
 constexpr Sub ANY = Sub::Count;
-std::array<HandCase, 52> const HAND_CASES = {{
+std::array<HandCase, 53> const HAND_CASES = {{
     {"healing potion (Major Healing Potion)", false, 13446, 17534, Kind::Heal, ANY},
     {"healing potion (Super Healing Potion)", false, 22829, 28495, Kind::Heal, ANY},
     {"mana potion (Major Mana Potion)", false, 13444, 17531, Kind::Mana, Sub::Mana},
@@ -126,6 +127,7 @@ std::array<HandCase, 52> const HAND_CASES = {{
     {"oil (Frost Oil)", false, 3829, 3595, Kind::Coating, ANY},
     {"poison (Instant Poison VII)", false, 21927, 26891, Kind::Coating, ANY},
     {"trinket self (Bloodlust Brooch)", false, 29383, 35166, Kind::Boost, ANY},
+    {"trinket health (Battlemaster's Accuracy)", false, 42129, 55915, Kind::Heal, ANY},
     {"trinket friend (Living Ice Crystals)", false, 40532, 60526, Kind::Heal, ANY},
     {"trinket enemy (Tidal Charm)", false, 1404, 835, Kind::Control, ANY},
     {"trinket enemy (Goblin Rocket Launcher)", false, 23836, 46567, Kind::DamageOne, ANY},
@@ -238,6 +240,40 @@ int main(int argc, char** argv)
     // The words
     Check(KindWord(Kind::Toy) == "toy" && KindWord(Kind::Count) == "unclassified", "kind words");
     Check(SubWord(static_cast<std::uint8_t>(Sub::Create)) == "create" && SubWord(200) == "none", "sub words");
+
+    // AV4a: a meal's pace; every food of the dump has one, a drink none
+    Record meal;
+    meal.effectCount = 2;
+    meal.effects[0].aura = KindIds::AURA_MOD_REGEN;
+    meal.effects[0].amount = 100;
+    Check(std::abs(HealthPace(meal, 1000.0f) - 0.02f) < 0.0001f, "100 health in 5 s is 2 of 100 of 1000 a second");
+    meal.effects[0].amount = 0;
+    meal.effects[1].aura = KindIds::AURA_OBS_MOD_HEALTH;
+    meal.effects[1].amount = 5;
+    meal.effects[1].periodMs = 2000;
+    Check(std::abs(HealthPace(meal, 1000.0f) - 0.025f) < 0.0001f, "5 of 100 every 2 s is 2.5 of 100 a second");
+    std::size_t foods = 0;
+    std::size_t paceless = 0;
+    for (DumpRow const& row : rows)
+    {
+        Classified const result = Classify(row.record);
+        if (result.kind != Kind::FoodDrink)
+            continue;
+        bool const food = result.sub == static_cast<std::uint8_t>(Sub::Food) ||
+                          result.sub == static_cast<std::uint8_t>(Sub::FoodDrink);
+        bool const drink = result.sub == static_cast<std::uint8_t>(Sub::Drink);
+        float const pace = HealthPace(row.record, 1000.0f);
+        foods += food;
+        if (food && pace <= 0.0f)
+        {
+            ++paceless;
+            std::cout << "ITEM food without a pace: item " << row.record.itemEntry << " spell " << row.record.spellId
+                      << "\n";
+        }
+        Check(!drink || pace == 0.0f, "a drink gives no health");
+    }
+    std::cout << "ITEM foods " << foods << " without a pace " << paceless << "\n";
+    Check(foods && !paceless, "every food has a pace");
 
     // Hand cases
     for (HandCase const& hand : HAND_CASES)

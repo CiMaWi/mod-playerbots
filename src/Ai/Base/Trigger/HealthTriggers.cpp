@@ -33,7 +33,8 @@ bool RestToFullTrigger::IsActive()
         if (Engine const* const engine = botAI->GetCurrentEngine();
             engine && !engine->GetLastTried().empty() && engine->GetLastTried() != "rest to full")
             RestToFullAction::NoteHold(botAI, bot, "other:", engine->GetLastTried());
-    return _resting;
+    // World PvP WP68: away from the player first
+    return _resting && !Awareness::WalksFromPlayer(botAI);
 }
 
 bool HealthInRangeTrigger::IsActive()
@@ -81,8 +82,6 @@ bool HealerLowManaTrigger::IsActive()
 bool AoeInGroupTrigger::IsActive()
 {
     int32 member = botAI->GetNearGroupMemberCount();
-    if (member < 5)
-        return false;
     int threshold = member * 0.5;
     if (member <= 5)
         threshold = 3;
@@ -93,5 +92,8 @@ bool AoeInGroupTrigger::IsActive()
     else
         threshold = std::min(threshold, 15);
 
-    return AI_VALUE2(uint8, "aoe heal", type) >= threshold;
+    if (AI_VALUE2(uint8, "aoe heal", type) < threshold)
+        return false;
+    // Below five members a dying one is healed first; larger parties keep their tables' order (KC.264)
+    return member >= 5 || !PartyMemberToHeal::PatientCritical(botAI);
 }

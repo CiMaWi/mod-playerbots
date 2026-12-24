@@ -23,19 +23,20 @@
 #include "BotKind.h"
 #include "BotTactics.h"
 #include "BotTraitMgr.h"
-#include "CcTacticStrategy.h"
 #include "CellImpl.h"
 #include "CombatRecord.h"
 #include "CombatTarget.h"
 #include "Creature.h"
 #include "DBCStores.h"
-#include "DefensiveTacticStrategy.h"
 #include "Engine.h"
 #include "FleeRules.h"
 #include "GameTime.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Group.h"
+#include "GroupPurposeMgr.h"
+#include "GuildOrderBoard.h"
+#include "HiddenMemory.h"
 #include "Item.h"
 #include "ItemOfferRules.h"
 #include "ItemSpendRules.h"
@@ -43,20 +44,25 @@
 #include "ItemUseConfig.h"
 #include "ItemUseIndex.h"
 #include "ItemWorthRules.h"
+#include "Live.h"
 #include "Log.h"
 #include "MoveSpline.h"
 #include "ObjectMgr.h"
+#include "PartyMemberToHeal.h"
 #include "PlannerService.h"
 #include "Player.h"
+#include "PlayerTargetPick.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ScriptMgr.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "TestConstraints.h"
 #include "Timer.h"
+#include "TrinketStrategy.h"
 #include "UpkeepNeedRules.h"
 #include "World.h"
 #include "WorldLog.h"
@@ -73,6 +79,11 @@ constexpr float FRIEND_YARDS = 40.0f;          // a group member this near is a 
 constexpr float VENDOR_YARDS = 60.0f;          // WI18 [E]: a repair vendor this near is "on the way": no repair gadget
 constexpr std::uint32_t RECENTLY_BANDAGED = 11196;  // the engine's aura after a bandage: no bandage while it lasts
 constexpr std::uint32_t DANGER_MS = 1000;           // CF17a: the fight's danger is made again this often
+constexpr std::uint32_t PLAYER_DANGER_MS = 250;     // VR2: in a fight with players, whose bursts last a few seconds
+constexpr std::uint32_t BLOODLUST = 2825;
+constexpr std::uint32_t HEROISM = 32182;
+constexpr std::uint32_t EXHAUSTION = 57723;  // the lock-out after Heroism, after Bloodlust it is SATED
+constexpr std::uint32_t SATED = 57724;
 constexpr std::uint32_t REACHED_MS = 1000;  // WI21b [E]: a group item's reach is read this long after its use (instant)
 
 constexpr std::array<std::string_view, 5> ROLE_WORDS = {"tank", "healer", "melee", "ranged", "caster"};
@@ -118,7 +129,7 @@ void CopyFight(BotUsable& usable)
 
 void AddCarried(Player* bot, BotUsable& usable, Item* item, std::unordered_set<std::uint32_t>& seen)
 {
-    if (!item || !seen.insert(item->GetEntry()).second)
+    if (!item || !seen.insert(item->GetEntry()).second || Guilds::AllForOrders(bot, item->GetEntry()))
         return;
     ItemRef const ref{item->GetEntry(), 0, SLOT_BAGS};
     for (Record const& record : ItemUseIndex::Get().OfItem(item->GetEntry()))
@@ -286,20 +297,38 @@ bool AddUnit(Situation& situation, Player* bot, Unit* unit, bool sightKnown = fa
     listed.healthPct = unit->GetHealthPct();
     listed.health = unit->GetHealth();
     listed.inFight = unit->IsInCombat();
-    listed.onBot = unit->GetVictim() == bot;
-    listed.controlled = unit->HasBreakableByDamageCrowdControlAura();
+    // a player is on whom his cast aims at, else on his victim (VR2): a caster has none
+    Unit* const victim = unit->IsPlayer() ? Live::AimedAt(unit) : unit->GetVictim();
+    listed.onBot = victim == bot;
+    listed.controlled = CombatTarget::BreakableAura(unit);
     listed.held = CombatTarget::ReadControl(unit).present;  // CF.148: the hold's test, which the danger reads
     listed.flees = unit->HasUnitState(UNIT_STATE_FLEEING);
-    listed.casts = unit->IsNonMeleeSpellCast(false);
+    listed.casts = unit->IsNonMeleeSpellCast(false, false, true);
     listed.friendly = bot->IsFriendlyTo(unit);
     // CF.124: the victim is the bot or a living member of its group within the listing's yards (the group danger's
     // attackers; a pet is no member, so an enemy on a pet waits)
-    Unit* const victim = unit->GetVictim();
     Group* const group = bot->GetGroup();
     listed.onGroup = victim && (victim == bot ||
                                 (group && victim->IsPlayer() && victim->IsAlive() &&
                                  group->IsMember(victim->GetGUID()) && bot->IsWithinDistInMap(victim, FRIEND_YARDS)));
     return true;
+}
+
+// A hidden enemy of the fight as the bot remembers it. Whom it attacks now is not known, so it waits
+void AddRecalled(Situation& situation, HiddenRules::Recalled const& recalled)
+{
+    if (situation.unitCount >= MAX_NEAR)
+        return;
+    NearUnit& listed = situation.units[situation.unitCount++];
+    listed.guid = recalled.guid;
+    listed.x = recalled.disc.x;
+    listed.y = recalled.disc.y;
+    listed.z = recalled.disc.z;
+    listed.level = recalled.level;
+    listed.rank = Rank::Player;
+    listed.healthPct = recalled.healthPct;
+    listed.inFight = true;
+    listed.recalled = true;
 }
 
 // WI18: a member's body lies where it died (not released: a ghost stands at the graveyard)
@@ -357,8 +386,8 @@ bool HealerRezReady(Player* bot, Group* group)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (member && member->IsInWorld() && member->GetMap() == bot->GetMap() &&
-            (member == bot || bot->IsWithinDistInMap(member, FRIEND_YARDS)) && RezReady(member))
+        if (ReachRule::InReach(bot, member) && (member == bot || bot->IsWithinDistInMap(member, FRIEND_YARDS)) &&
+            RezReady(member))
             return true;
     }
     return false;
@@ -376,7 +405,7 @@ void SampleGroup(Situation& situation, Player* bot, bool withDead, std::uint8_t 
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (!member || member == bot || !member->IsInWorld() || member->GetMap() != bot->GetMap())
+        if (!member || member == bot || !ReachRule::InReach(bot, member))
             continue;
         if (!member->IsAlive())
             ++situation.groupDead;
@@ -389,7 +418,7 @@ void SampleGroup(Situation& situation, Player* bot, bool withDead, std::uint8_t 
         if (!member->IsAlive())
         {
             listed.healthPct = 0.0f;
-            listed.rezPending = member->isResurrectRequested();
+            listed.rezPending = member->isResurrectRequested() || GroupPurposeMgr::Instance().HadItsRaise(member);
         }
         listed.party = group->SameSubGroup(bot, member);
         listed.coveredAuras = CoveredBy(member, coverBits);
@@ -442,8 +471,8 @@ std::uint8_t MatesWorn(Player* bot)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (!member || member == bot || !member->IsInWorld() || !member->IsAlive() ||
-            member->GetMap() != bot->GetMap() || !bot->IsWithinDistInMap(member, GROUP_OBJECT_WALK_YARDS))
+        if (!member || member == bot || !ReachRule::InReach(bot, member) || !member->IsAlive() ||
+            !bot->IsWithinDistInMap(member, GROUP_OBJECT_WALK_YARDS))
             continue;
         if (GearWantsRepair(member) && worn < 255)
             ++worn;
@@ -616,31 +645,24 @@ bool Guarded(Unit* target)
             target->GetTotalAuraMultiplier(SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN) <= CooldownRules::GUARD_TAKEN);
 }
 
+// Whether this verdict on the spell is the fight's first or another than the last
+bool NewVerdict(BotUsable& usable, std::uint32_t spellId, CooldownRules::Result const& result)
+{
+    if (usable.bigFight != usable.fightSerial)
+    {
+        usable.bigFight = usable.fightSerial;
+        usable.bigNotes = {};
+    }
+    return usable.bigNotes.Note(
+        spellId, static_cast<std::uint8_t>((result.use ? 0x80 : 0) | (static_cast<std::uint8_t>(result.reason) + 1)));
+}
+
 // The big_cooldown row (CF.205, world-log.md): per fight and spell at the first verdict, again when the choice or its
 // reason changes; none before the sample holds an enemy of the fight, nothing formatted while the world log is off
 void NoteBigCooldown(Player* bot, BotUsable& usable, std::uint32_t spellId, CooldownRules::Facts const& facts,
                      CooldownRules::Result const& result)
 {
-    if (facts.fightS <= 0.0f)
-        return;
-    if (usable.bigFight != usable.fightSerial)
-    {
-        usable.bigFight = usable.fightSerial;
-        usable.bigSpells.fill(0);
-        usable.bigNoted.fill(0);
-    }
-    std::size_t slot = 0;
-    while (slot < BIG_NOTED && usable.bigSpells[slot] && usable.bigSpells[slot] != spellId)
-        ++slot;
-    if (slot == BIG_NOTED)
-        return;
-    std::uint8_t const mark =
-        static_cast<std::uint8_t>((result.use ? 0x80 : 0) | (static_cast<std::uint8_t>(result.reason) + 1));
-    if (usable.bigSpells[slot] == spellId && usable.bigNoted[slot] == mark)
-        return;
-    usable.bigSpells[slot] = spellId;
-    usable.bigNoted[slot] = mark;
-    if (!WorldLog::Active())
+    if (facts.fightS <= 0.0f || !NewVerdict(usable, spellId, result) || !WorldLog::Active())
         return;
     float const place =
         static_cast<float>((facts.instance ? 1 : 0) | (DeadlyGround(bot, usable) ? 2 : 0) | (facts.recentHard ? 4 : 0));
@@ -650,6 +672,22 @@ void NoteBigCooldown(Player* bot, BotUsable& usable, std::uint32_t spellId, Cool
                         {"skill", static_cast<float>(facts.skill)},
                         {"fight", std::floor(facts.fightS)},
                         {"place", place},
+                        {"ready", bot->GetSpellHistory()->HasCooldown(spellId) ? 0.0f : 1.0f}},
+                       spellId);
+}
+
+// The same row in a fight against players (PvP targets VG9): `place` has bit 8, by which the readers keep the two apart
+void NoteBigAgainstPlayers(Player* bot, BotUsable& usable, std::uint32_t spellId, CooldownRules::Result const& result,
+                           float value, float passes, float reachS)
+{
+    if (!NewVerdict(usable, spellId, result) || !WorldLog::Active())
+        return;
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::BigCooldown, result.use ? "use" : "hold",
+                       CooldownRules::ReasonName(result.reason), value,
+                       {{"passes", passes * 100.0f},
+                        {"reach", reachS},
+                        {"health", bot->GetHealthPct()},
+                        {"place", 8.0f + (bot->GetMap()->Instanceable() ? 1.0f : 0.0f)},
                         {"ready", bot->GetSpellHistory()->HasCooldown(spellId) ? 0.0f : 1.0f}},
                        spellId);
 }
@@ -664,7 +702,7 @@ CooldownRules::Facts FactsOf(PlayerbotAI* botAI, BotUsable const& usable, SpellI
     facts.danger = std::max(fight.danger, fight.groupDanger);
     facts.fightS = fight.fightS;
     facts.effectMs = info ? static_cast<std::uint32_t>(std::max(info->GetMaxDuration(), 0)) : 0;
-    facts.skill = botAI->GetTactics().HasFullSkillAbility() ? 0 : botAI->GetPvpSkill();
+    facts.skill = botAI->GetBotSkill().Full() ? 0 : botAI->GetPvpSkill();
     facts.guid = bot->GetGUID().GetRawValue();
     facts.serial = usable.fightSerial;
     facts.caution = -usable.daring;
@@ -679,14 +717,6 @@ CooldownRules::Facts FactsOf(PlayerbotAI* botAI, BotUsable const& usable, SpellI
 bool BurstsWith(PlayerbotAI* botAI, BotUsable& usable, Unit* target, std::uint32_t spellId, FightDanger const& fight,
                 bool* holds)
 {
-    if (target && target->ToPlayer())
-    {
-        // against a player the Defensive tactic's hold decides, unchanged until DE §4 (CF.97)
-        bool const hold = DefensiveHoldsBurst(botAI, target);
-        if (holds)
-            *holds = hold;
-        return !hold;
-    }
     if (holds)
         *holds = false;
     SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
@@ -694,12 +724,57 @@ bool BurstsWith(PlayerbotAI* botAI, BotUsable& usable, Unit* target, std::uint32
         return true;  // a short spell is used when ready
 
     Player* bot = botAI->GetBot();
+    bool const onPlayer = target && target->ToPlayer();
+    if (onPlayer && info && bot->GetSpellHistory()->HasCooldown(spellId))
+        return false;  // nothing to press: no reading, no row
+    // The team's haste lands on nobody who had one lately
+    if (onPlayer && (spellId == BLOODLUST || spellId == HEROISM) && (bot->HasAura(SATED) || bot->HasAura(EXHAUSTION)))
+        return false;
+    if (onPlayer)
+    {
+        TargetPick::Press const press = TargetPick::PressOn(botAI, target);
+        CooldownRules::Result const result = CooldownRules::DecideForPlayer(press.passes, press.reaches);
+        if (spellId)
+            NoteBigAgainstPlayers(bot, usable, spellId, result, target->GetHealthPct(), press.passes, press.reachS);
+        if (holds)
+            *holds = !result.use;
+        return result.use;
+    }
+
     CooldownRules::Facts const facts = FactsOf(botAI, usable, info, fight);
     CooldownRules::Result const result = CooldownRules::Decide(
         facts, [bot, &usable]() { return DeadlyGround(bot, usable); }, [target]() { return Guarded(target); });
     if (spellId)
         NoteBigCooldown(bot, usable, spellId, facts, result);
     return result.use;
+}
+
+// PvP survival (VR1, VR2): the facts the own danger reads in a fight with a player in it, whether or not the bot sees
+// one now. Before the group's members are listed: every unit so far is an enemy or a neutral target
+void ReadPlayerFight(Situation& situation, PlayerbotAI* botAI, Player* bot, BotUsable& usable, std::uint32_t nowMs)
+{
+    situation.playerFight = situation.inFight && Live::FightsPlayers(bot);
+    situation.playerLoss = usable.loss.Read(nowMs);
+    usable.playerFight.Step(nowMs, situation.playerFight, situation.playerLoss.measured);
+    if (!situation.playerFight)
+        return;
+
+    for (std::size_t i = 0; i < situation.unitCount; ++i)
+    {
+        NearUnit const& unit = situation.units[i];
+        if (unit.friendly || !unit.inFight || unit.healthPct <= 0.0f)
+            continue;
+        if (unit.onBot && !unit.held && !unit.flees && usable.playerFight.Joins(nowMs, unit.guid))
+            situation.newcomerStrength += SpendDetail::Strength(unit, situation.level);
+        if (unit.rank != Rank::Player)
+            continue;
+        if (unit.casts && Live::CastsHeal(botAI->GetUnit(ObjectGuid(unit.guid))))
+            usable.playerFight.SawHealer();
+        situation.enemyHealerSeen = usable.playerFight.Healer();
+    }
+    situation.heals = PartyMemberToHeal::LandingAt(botAI, bot);
+    situation.fightAgeMs = usable.playerFight.AgeMs(nowMs);
+    situation.hitInFight = usable.playerFight.Hit();
 }
 
 Situation Sample(PlayerbotAI* botAI, Player* bot, BotUsable& usable, std::uint32_t nowMs)
@@ -727,18 +802,28 @@ Situation Sample(PlayerbotAI* botAI, Player* bot, BotUsable& usable, std::uint32
     // the units: the current target first, the attackers, then the group's members near
     AiObjectContext* context = botAI->GetAiObjectContext();
     Unit* target = context->GetValue<Unit*>("current target")->Get();
+    if (!HiddenMemory::Shown(botAI, target))
+        target = nullptr;
     if (AddUnit(situation, bot, target))
         situation.target = 0;
     for (ObjectGuid const& guid : context->GetValue<GuidVector>("attackers")->Get())
-        AddUnit(situation, bot, botAI->GetUnit(guid));
-    // the players in PvP combat with the bot, FleeAttackersAction::Foes's source: a caster, or the pack behind a
-    // fleeing bot (its target cleared), is in no "attackers" list (WI16b: a flight sampled no enemy, so "won")
+        if (Unit* const attacker = botAI->GetUnit(guid); HiddenMemory::Shown(botAI, attacker))
+            AddUnit(situation, bot, attacker);
+    // the players in PvP combat with the bot, FleeAttackersAction::Pursuers's source (here a pet is itself): a caster,
+    // or the pack behind a fleeing bot (its target cleared), is in no "attackers" list (WI16b: a flight sampled no
+    // enemy, so "won")
     for (auto const& [guid, ref] : bot->GetCombatManager().GetPvPCombatRefs())
     {
         Unit* const other = ref ? ref->GetOther(bot) : nullptr;
-        if (other && other->IsAlive() && !other->IsTotem())
+        if (!other)
+            continue;
+        HiddenRules::Judged const judged = HiddenMemory::Judge(botAI, other);
+        if (judged.by == HiddenRules::Answer::Recalled)
+            AddRecalled(situation, judged.recalled);
+        else if (judged.by == HiddenRules::Answer::Live && other->IsAlive() && !other->IsTotem())
             AddUnit(situation, bot, other);
     }
+    ReadPlayerFight(situation, botAI, bot, usable, nowMs);
     std::uint8_t const coverBits = CoverBitsOf(usable.fight);
     situation.selfCovered = CoveredBy(bot, coverBits);
     SampleGroup(situation, bot, (usable.fightKinds & KindBit(Kind::Resurrect)) != 0, coverBits);
@@ -766,6 +851,10 @@ Situation Sample(PlayerbotAI* botAI, Player* bot, BotUsable& usable, std::uint32
     // NearUnit::flees). WI21e: the wear of the bot and its mates near, by the same gate (a ready repair gadget out of
     // a fight), so a whole member places one for worn mates; the trip it spares each of them is the spend's saving
     situation.tripMinutes = usable.tripMinutes;
+    // Its readiness first: SampleSituation refreshes only the kinds already wanted, and a repair for mates is wanted
+    // only once their wear is read here
+    if (!situation.inFight && HoldsSub(usable.fight, Sub::Repair, false))
+        RefreshReady(bot, usable, KindBit(Kind::Summon));
     if (!situation.inFight && HoldsSub(usable.fight, Sub::Repair, true))
     {
         situation.selfWorn = GearWantsRepair(bot);
@@ -870,10 +959,15 @@ bool GearWantsRepair(Player* bot)
     return UpkeepNeeds::RepairWear(wear.broken, wear.lowestPercent) != WorldTravel::NeedLevel::None;
 }
 
-void NoteDamageTaken(PlayerbotAI* botAI, std::uint32_t amount)
+void NoteDamageTaken(PlayerbotAI* botAI, std::uint32_t amount, std::uint32_t absorbed, bool physical)
 {
-    if (botAI && amount)
-        CacheOf(botAI).damage.Add(getMSTime(), amount);
+    if (!botAI || (!amount && !absorbed))
+        return;
+    BotUsable& usable = CacheOf(botAI);
+    std::uint32_t const nowMs = getMSTime();
+    if (amount)
+        usable.damage.Add(nowMs, amount);
+    usable.loss.Add(nowMs, amount + absorbed, physical);
 }
 
 float DamageTakenPerSecond(PlayerbotAI const* botAI)
@@ -890,6 +984,15 @@ void MarkUsableDirty(PlayerbotAI* botAI)
         botAI->botUsable->dirty = true;
         botAI->botUsable->offerMs = 0;
     }
+}
+
+bool BurstOnPlayer(PlayerbotAI* botAI, std::uint32_t spellId)
+{
+    BotUsable const* const usable = botAI->botUsable.get();
+    if (!usable || usable->bigFight != usable->fightSerial)
+        return false;
+    std::uint8_t const mark = static_cast<std::uint8_t>(0x80 | (static_cast<int>(CooldownRules::Reason::Player) + 1));
+    return usable->bigNotes.MarkOf(spellId) == mark;
 }
 
 bool BurstsNow(PlayerbotAI* botAI, Unit* target, std::uint32_t spellId, bool* holds)
@@ -1020,8 +1123,7 @@ public:
             for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* member = ref->GetSource();
-                if (member && member != bot_ && member->IsInWorld() && member->GetMap() == bot_->GetMap() &&
-                    member->HasAura(spellId_, caster))
+                if (member && member != bot_ && ReachRule::InReach(bot_, member) && member->HasAura(spellId_, caster))
                     ++reached;
             }
         WorldLog::Decision(bot_, WorldLogFormat::DecisionKind::ItemGroup, "reached",
@@ -1053,8 +1155,8 @@ GroupReach GroupReachNow(Player* bot, UsableEntry const& entry)
         for (GroupReference* ref = group->GetFirstMember(); ref && situation.unitCount < MAX_NEAR; ref = ref->next())
         {
             Player* member = ref->GetSource();
-            if (!member || member == bot || !member->IsInWorld() || member->GetMap() != bot->GetMap() ||
-                !member->IsAlive() || (entry.radiusYards > 0.0f && !bot->IsWithinDistInMap(member, entry.radiusYards)))
+            if (!member || member == bot || !ReachRule::InReach(bot, member) || !member->IsAlive() ||
+                (entry.radiusYards > 0.0f && !bot->IsWithinDistInMap(member, entry.radiusYards)))
                 continue;
             NearUnit& unit = situation.units[situation.unitCount++];
             unit.guid = member->GetGUID().GetRawValue();
@@ -1113,6 +1215,12 @@ Request FightRequest(Player* bot, Offer const& offer, UsableEntry const& entry)
     request.spellId = record ? record->spellId : 0;
     request.target = offer.target;
     return request;
+}
+
+void DropOffer(PlayerbotAI* botAI)
+{
+    if (botAI && botAI->botUsable)
+        botAI->botUsable->offerMs = 0;
 }
 
 void BlockOffered(PlayerbotAI* botAI, UsableEntry const& entry, Cause cause)
@@ -1174,7 +1282,7 @@ FightDanger FightDangerKnown(PlayerbotAI* botAI)
 bool PressesForLeave(PlayerbotAI* botAI, Unit* target, std::uint32_t spellId)
 {
     if (target && target->ToPlayer())
-        return false;  // the leave's Player scope answers such a fight; the press asks the Defensive tactic
+        return false;  // the leave's Player scope answers such a fight
     SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
     if (spellId && !CombatRecord::BigCooldown(info))
         return true;
@@ -1195,7 +1303,9 @@ FightDanger const& GetFightDanger(PlayerbotAI* botAI)
     if (!usable)
         return none;
     std::uint32_t const nowMs = getMSTime();
-    if (usable->dangerMs && getMSTimeDiff(usable->dangerMs, nowMs) < DANGER_MS)
+    std::uint32_t const keptMs =
+        usable->playerFight.On() || Live::FightsPlayers(botAI->GetBot()) ? PLAYER_DANGER_MS : DANGER_MS;
+    if (usable->dangerMs && getMSTimeDiff(usable->dangerMs, nowMs) < keptMs)
         return usable->danger;
     usable->danger = FightDangerOf(SampleSituation(botAI));
     usable->dangerMs = nowMs ? nowMs : 1;
@@ -1318,11 +1428,11 @@ void TakeUsablePrints(PlayerbotAI* botAI, Player* bot)
         NearUnit const& unit = situation.units[i];
         LOG_INFO("playerbots",
                  "ITEM usable: {} unit #{} guid {} level {} rank {} health {:.0f} fight {} onBot {} controlled {} "
-                 "flees {} casts {} friendly {} yards {:.1f} rezPending {}",
+                 "flees {} casts {} friendly {} yards {:.1f} rezPending {} recalled {}",
                  name, i, ObjectGuid(unit.guid).GetCounter(), unit.level, static_cast<int>(unit.rank), unit.healthPct,
                  unit.inFight ? 1 : 0, unit.onBot ? 1 : 0, unit.controlled ? 1 : 0, unit.flees ? 1 : 0,
                  unit.casts ? 1 : 0, unit.friendly ? 1 : 0, bot->GetExactDist(unit.x, unit.y, unit.z),
-                 unit.rezPending ? 1 : 0);
+                 unit.rezPending ? 1 : 0, unit.recalled ? 1 : 0);
     }
 
     std::vector<UsableEntry> const& fight = usable->fight;

@@ -26,23 +26,9 @@ public:
     bool IsActive() override;
 };
 
-class SealTrigger : public BuffTrigger
-{
-public:
-    SealTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "seal") {}
-
-    bool IsActive() override;
-};
-
 // judgements
 
 // repentance triggers
-
-class HammerOfJusticeSnareTrigger : public RelieveTargetTrigger
-{
-public:
-    HammerOfJusticeSnareTrigger(PlayerbotAI* botAI) : RelieveTargetTrigger(botAI, "hammer of justice") {}
-};
 
 class ShadowResistanceAuraTrigger : public BuffTrigger
 {
@@ -109,14 +95,6 @@ public:
         : PartyMemberNeedCureTrigger(botAI, "cleanse", DISPEL_MAGIC) {}
 };
 
-class DivineShieldLowHealthTrigger : public Trigger
-{
-public:
-    DivineShieldLowHealthTrigger(PlayerbotAI* botAI) : Trigger(botAI, "divine shield low health") {}
-
-    bool IsActive() override;
-};
-
 class NotSensingUndeadTrigger : public BuffTrigger
 {
 public:
@@ -125,26 +103,12 @@ public:
     bool IsActive() override;
 };
 
-class BeaconOfLightOnMainTankTrigger : public BuffOnMainTankTrigger
-{
-public:
-    BeaconOfLightOnMainTankTrigger(PlayerbotAI* botAI)
-        : BuffOnMainTankTrigger(botAI, "beacon of light", true) {}
-};
-
-class SacredShieldOnMainTankTrigger : public BuffOnMainTankTrigger
-{
-public:
-    SacredShieldOnMainTankTrigger(PlayerbotAI* botAI)
-        : BuffOnMainTankTrigger(botAI, "sacred shield", false) {}
-};
-
+// A party member whose movement is impaired; the bot itself is the tables' Free row's (CF.192)
 class HandOfFreedomOnPartyTrigger : public Trigger
 {
 public:
     HandOfFreedomOnPartyTrigger(PlayerbotAI* botAI) : Trigger(botAI, "hand of freedom on party", 1) {}
 
-    Unit* GetTarget() override;
     std::string const GetTargetName() override { return "party member snared target"; }
     bool IsActive() override;
 };

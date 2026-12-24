@@ -6,11 +6,15 @@
 
 #include "LfgActions.h"
 #include "AiFactory.h"
+#include "DruidAiObjectContext.h"
+#include "EventLog.h"
+#include "GroupPurposeMgr.h"
 #include "ItemVisitors.h"
 #include "LFGMgr.h"
 #include "Opcodes.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
+#include "Timer.h"
 #include "World.h"
 #include "WorldPacket.h"
 
@@ -20,6 +24,8 @@ namespace
 {
     constexpr uint8 CLASSIC_MAX_LEVEL = 60;
     constexpr uint8 TBC_MAX_LEVEL = 70;
+    // A proposal lives 40 s (LFG_TIME_PROPOSAL); a bot in a fight declines this long after it came
+    constexpr uint32 PROPOSAL_WAIT_SECONDS = 30;
 
     bool IsExpansionOutleveled(LFGDungeonEntry const* dungeon, uint8 level)
     {
@@ -59,7 +65,7 @@ uint32 LfgJoinAction::GetRoles()
         case CLASS_DRUID:
             if (spec == 2)
                 return PLAYER_ROLE_HEALER;
-            else if (spec == 1 && bot->HasAura(16931) /* thick hide */)
+            else if (spec == 1 && !druid::PlaysCat(bot))
                 return PLAYER_ROLE_TANK;
             else
                 return PLAYER_ROLE_DAMAGE;
@@ -200,6 +206,10 @@ bool LfgJoinAction::JoinLFG()
 
 bool LfgRoleCheckAction::Execute(Event /*event*/)
 {
+    // Groups-3 GC12: with a person in the group the world thread answers for all its bots, by the person's choice
+    if (GroupPurposeMgr::Instance().QueueRoleCheck(bot))
+        return true;
+
     if (bot->GetGroup())
     {
         uint32 newRoles = GetRoles();
@@ -221,79 +231,88 @@ bool LfgRoleCheckAction::Execute(Event /*event*/)
     return false;
 }
 
+// SMSG_LFG_PROPOSAL_UPDATE goes to every member at each member's answer, so the bot reads whether it is still asked
+void LfgAcceptAction::Note(WorldPacket packet)
+{
+    uint32 dungeonEntry = 0;
+    uint8 state = 0;
+    uint32 id = 0;
+    uint32 encounters = 0;
+    uint8 silent = 0;
+    uint8 players = 0;
+    packet.rpos(0);
+    packet >> dungeonEntry >> state >> id >> encounters >> silent >> players;
+    bool answered = id == _answered;
+    for (uint8 i = 0; i < players; ++i)
+    {
+        uint32 role = 0;
+        uint8 self = 0;
+        uint8 inDungeon = 0;
+        uint8 sameGroup = 0;
+        uint8 answer = 0;
+        uint8 accepted = 0;
+        packet >> role >> self >> inDungeon >> sameGroup >> answer >> accepted;
+        // A silent proposal (the group queues again) marks its own members accepted beforehand, and it goes on only
+        // when one of them sends its answer
+        answered = answered || (!silent && self && answer);
+    }
+
+    auto* const open = botAI->GetAiObjectContext()->GetValue<uint32>("lfg proposal");
+    if (state != LFG_PROPOSAL_INITIATING || answered)
+    {
+        open->Set(0);
+        return;
+    }
+    if (open->Get() == id)
+        return;
+
+    open->Set(id);
+    _silent = silent != 0;
+    _since = getMSTime();
+    // The type stands in the entry's top byte
+    LFGDungeonEntry const* dungeon = sLFGDungeonStore.LookupEntry(dungeonEntry & 0x00FFFFFF);
+    _dungeonMap = dungeon ? dungeon->MapID : 0;
+}
+
 bool LfgAcceptAction::Execute(Event event)
 {
-    uint32 id = AI_VALUE(uint32, "lfg proposal");
+    if (!event.getPacket().empty())
+        Note(event.getPacket());
 
-    // Try accept if already stored
-    if (id)
-    {
-        if (bot->IsInCombat() || bot->isDead())
-        {
-            WorldPacket* packet = new WorldPacket(CMSG_LFG_PROPOSAL_RESULT);
-            *packet << id << false;
-            bot->GetSession()->QueuePacket(packet);
-            return true;
-        }
+    uint32 const id = AI_VALUE(uint32, "lfg proposal");
+    if (!id)
+        return false;
 
-        botAI->GetAiObjectContext()->GetValue<uint32>("lfg proposal")->Set(0);
+    bool const accepts = !bot->IsInCombat() && !bot->isDead();
+    uint32 const waited = GetMSTimeDiffToNow(_since) / IN_MILLISECONDS;
+    // Of a silent proposal it counts as accepted already: its no would end it for the others
+    if (!accepts && (_silent || waited < PROPOSAL_WAIT_SECONDS))
+        return false;
+
+    botAI->GetAiObjectContext()->GetValue<uint32>("lfg proposal")->Set(0);
+    _answered = id;
+    if (accepts)
         bot->ClearUnitState(UNIT_STATE_ALL_STATE);
 
-        WorldPacket* packet = new WorldPacket(CMSG_LFG_PROPOSAL_RESULT);
-        *packet << id << true;
-        bot->GetSession()->QueuePacket(packet);
+    WorldPacket* packet = new WorldPacket(CMSG_LFG_PROPOSAL_RESULT);
+    *packet << id << accepts;
+    bot->GetSession()->QueuePacket(packet);
+    EventLog::DungeonRun(bot, _dungeonMap, accepts ? "answer accept" : "answer decline", 0, waited);
 
-        if (RandomPlayerbotMgr::instance().IsRandomBot(bot) && !bot->GetGroup())
+    // A group's member keeps its engines and its work; the finder gives a lone bot a new group
+    if (accepts && !bot->GetGroup())
+    {
+        if (RandomPlayerbotMgr::instance().IsRandomBot(bot))
         {
             // A persistent bot is not refreshed (LifecycleRules.h)
             if (!botAI->IsPersistentBot())
                 RandomPlayerbotMgr::instance().Refresh(bot);
             botAI->ResetStrategies();
         }
-
         botAI->Reset();
-        return true;
     }
 
-    // If we get the proposal packet, accept immediately
-    if (!event.getPacket().empty())
-    {
-        WorldPacket p(event.getPacket());
-        uint32 dungeonId;
-        uint8 state;
-        p >> dungeonId >> state >> id;
-
-        if (id)
-        {
-            if (bot->IsInCombat() || bot->isDead())
-            {
-                WorldPacket* packet = new WorldPacket(CMSG_LFG_PROPOSAL_RESULT);
-                *packet << id << false;
-                bot->GetSession()->QueuePacket(packet);
-                return true;
-            }
-
-            botAI->GetAiObjectContext()->GetValue<uint32>("lfg proposal")->Set(0);
-            bot->ClearUnitState(UNIT_STATE_ALL_STATE);
-
-            WorldPacket* packet = new WorldPacket(CMSG_LFG_PROPOSAL_RESULT);
-            *packet << id << true;
-            bot->GetSession()->QueuePacket(packet);
-
-            if (RandomPlayerbotMgr::instance().IsRandomBot(bot) && !bot->GetGroup())
-            {
-                // A persistent bot is not refreshed (LifecycleRules.h)
-                if (!botAI->IsPersistentBot())
-                    RandomPlayerbotMgr::instance().Refresh(bot);
-                botAI->ResetStrategies();
-            }
-
-            botAI->Reset();
-            return true;
-        }
-    }
-
-    return false;
+    return true;
 }
 
 bool LfgLeaveAction::Execute(Event /*event*/)

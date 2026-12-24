@@ -14,6 +14,7 @@
 #include "ShamanNonCombatStrategy.h"
 #include "ShamanTriggers.h"
 #include "SpecTableStrategy.h"
+#include "Ward.h"
 
 class ShamanStrategyFactoryInternal : public NamedObjectContext<Strategy>
 {
@@ -146,6 +147,7 @@ public:
         creators["main hand weapon no imbue"] = &ShamanATriggerFactoryInternal::main_hand_weapon_no_imbue;
         creators["off hand weapon no imbue"] = &ShamanATriggerFactoryInternal::off_hand_weapon_no_imbue;
         creators["water shield"] = &ShamanATriggerFactoryInternal::water_shield;
+        creators["ward without earth shield"] = &ShamanATriggerFactoryInternal::ward_without_earth_shield;
         creators["lightning shield"] = &ShamanATriggerFactoryInternal::lightning_shield;
         creators["water breathing"] = &ShamanATriggerFactoryInternal::water_breathing;
         creators["water walking"] = &ShamanATriggerFactoryInternal::water_walking;
@@ -158,7 +160,6 @@ public:
         creators["party member cleanse spirit curse"] = &ShamanATriggerFactoryInternal::party_member_cleanse_curse;
         creators["party member cleanse spirit disease"] = &ShamanATriggerFactoryInternal::party_member_cleanse_disease;
         creators["elemental mastery"] = &ShamanATriggerFactoryInternal::elemental_mastery;
-        creators["earth shield on main tank"] = &ShamanATriggerFactoryInternal::earth_shield_on_main_tank;
         creators["earth shock execute"] = &ShamanATriggerFactoryInternal::earth_shock_execute;
         creators["spirit walk ready"] = &ShamanATriggerFactoryInternal::spirit_walk_ready;
         creators["call of the elements"] = &ShamanATriggerFactoryInternal::call_of_the_elements;
@@ -166,6 +167,9 @@ public:
         creators["no earth totem"] = &ShamanATriggerFactoryInternal::no_earth_totem;
         creators["no fire totem"] = &ShamanATriggerFactoryInternal::no_fire_totem;
         creators["no water totem"] = &ShamanATriggerFactoryInternal::no_water_totem;
+        creators["earth slot free"] = &ShamanATriggerFactoryInternal::earth_slot_free;
+        creators["stoneclaw shield"] = &ShamanATriggerFactoryInternal::stoneclaw_shield;
+        creators["cast to ground"] = &ShamanATriggerFactoryInternal::cast_to_ground;
         creators["no air totem"] = &ShamanATriggerFactoryInternal::no_air_totem;
         creators["set strength of earth totem"] = &ShamanATriggerFactoryInternal::set_strength_of_earth_totem;
         creators["set stoneskin totem"] = &ShamanATriggerFactoryInternal::set_stoneskin_totem;
@@ -200,9 +204,12 @@ private:
     static Trigger* water_walking_on_party(PlayerbotAI* botAI) { return new WaterWalkingOnPartyTrigger(botAI); }
     static Trigger* main_hand_weapon_no_imbue(PlayerbotAI* botAI) { return new MainHandWeaponNoImbueTrigger(botAI); }
     static Trigger* off_hand_weapon_no_imbue(PlayerbotAI* botAI) { return new OffHandWeaponNoImbueTrigger(botAI); }
+    static Trigger* ward_without_earth_shield(PlayerbotAI* botAI)
+    {
+        return new WardBareTrigger(botAI, "earth shield", false, WardOf::Mate);
+    }
     static Trigger* water_shield(PlayerbotAI* botAI) { return new WaterShieldTrigger(botAI); }
     static Trigger* lightning_shield(PlayerbotAI* botAI) { return new LightningShieldTrigger(botAI); }
-    static Trigger* earth_shield_on_main_tank(PlayerbotAI* botAI) { return new EarthShieldOnMainTankTrigger(botAI); }
     static Trigger* earth_shock_execute(PlayerbotAI* botAI) { return new EarthShockExecuteTrigger(botAI); }
     static Trigger* spirit_walk_ready(PlayerbotAI* botAI) { return new SpiritWalkTrigger(botAI); }
     static Trigger* call_of_the_elements(PlayerbotAI* botAI) { return new CallOfTheElementsTrigger(botAI); }
@@ -210,6 +217,9 @@ private:
     static Trigger* no_earth_totem(PlayerbotAI* botAI) { return new NoEarthTotemTrigger(botAI); }
     static Trigger* no_fire_totem(PlayerbotAI* botAI) { return new NoFireTotemTrigger(botAI); }
     static Trigger* no_water_totem(PlayerbotAI* botAI) { return new NoWaterTotemTrigger(botAI); }
+    static Trigger* earth_slot_free(PlayerbotAI* botAI) { return new EarthSlotFreeTrigger(botAI); }
+    static Trigger* stoneclaw_shield(PlayerbotAI* botAI) { return new StoneclawShieldTrigger(botAI); }
+    static Trigger* cast_to_ground(PlayerbotAI* botAI) { return new CastToGroundTrigger(botAI); }
     static Trigger* no_air_totem(PlayerbotAI* botAI) { return new NoAirTotemTrigger(botAI); }
     static Trigger* set_strength_of_earth_totem(PlayerbotAI* botAI) { return new SetStrengthOfEarthTotemTrigger(botAI); }
     static Trigger* set_stoneskin_totem(PlayerbotAI* botAI) { return new SetStoneskinTotemTrigger(botAI); }
@@ -237,6 +247,7 @@ public:
     {
         creators["water shield"] = &ShamanAiObjectContextInternal::water_shield;
         creators["lightning shield"] = &ShamanAiObjectContextInternal::lightning_shield;
+        creators["hex"] = &ShamanAiObjectContextInternal::hex;
         creators["wind shear"] = &ShamanAiObjectContextInternal::wind_shear;
         creators["wind shear on enemy healer"] = &ShamanAiObjectContextInternal::wind_shear_on_enemy_healer;
         creators["rockbiter weapon main hand"] = &ShamanAiObjectContextInternal::rockbiter_weapon_main_hand;
@@ -269,6 +280,7 @@ public:
         creators["cleanse spirit curse on party"] = &ShamanAiObjectContextInternal::cleanse_spirit_curse_on_party;
         creators["flame shock"] = &ShamanAiObjectContextInternal::flame_shock;
         creators["earth shock"] = &ShamanAiObjectContextInternal::earth_shock;
+        creators["frost shock on enemy"] = &ShamanAiObjectContextInternal::frost_shock_on_enemy;
         creators["frost shock"] = &ShamanAiObjectContextInternal::frost_shock;
         creators["chain lightning"] = &ShamanAiObjectContextInternal::chain_lightning;
         creators["lightning bolt"] = &ShamanAiObjectContextInternal::lightning_bolt;
@@ -284,6 +296,8 @@ public:
         creators["shamanistic rage"] = &ShamanAiObjectContextInternal::shamanistic_rage;
         creators["feral spirit"] = &ShamanAiObjectContextInternal::feral_spirit;
         creators["spirit walk"] = &ShamanAiObjectContextInternal::spirit_walk;
+        creators["nature's swiftness"] = &ShamanAiObjectContextInternal::natures_swiftness;
+        creators["tidal force"] = &ShamanAiObjectContextInternal::tidal_force;
         creators["call of the elements"] = &ShamanAiObjectContextInternal::call_of_the_elements;
         creators["totemic recall"] = &ShamanAiObjectContextInternal::totemic_recall;
         creators["strength of earth totem"] = &ShamanAiObjectContextInternal::strength_of_earth_totem;
@@ -331,8 +345,11 @@ private:
     static Action* bloodlust(PlayerbotAI* botAI) { return new CastBloodlustAction(botAI); }
     static Action* elemental_mastery(PlayerbotAI* botAI) { return new CastElementalMasteryAction(botAI); }
     static Action* thunderstorm(PlayerbotAI* botAI) { return new CastThunderstormAction(botAI); }
+    static Action* natures_swiftness(PlayerbotAI* botAI) { return new CastNaturesSwiftnessShamanAction(botAI); }
+    static Action* tidal_force(PlayerbotAI* botAI) { return new CastTidalForceAction(botAI); }
     static Action* lightning_bolt(PlayerbotAI* botAI) { return new CastLightningBoltAction(botAI); }
     static Action* chain_lightning(PlayerbotAI* botAI) { return new CastChainLightningAction(botAI); }
+    static Action* frost_shock_on_enemy(PlayerbotAI* botAI) { return new CastOnEnemyAction(botAI, "frost shock"); }
     static Action* frost_shock(PlayerbotAI* botAI) { return new CastFrostShockAction(botAI); }
     static Action* earth_shock(PlayerbotAI* botAI) { return new CastEarthShockAction(botAI); }
     static Action* flame_shock(PlayerbotAI* botAI) { return new CastFlameShockAction(botAI); }
@@ -347,6 +364,7 @@ private:
     static Action* water_shield(PlayerbotAI* botAI) { return new CastWaterShieldAction(botAI); }
     static Action* lightning_shield(PlayerbotAI* botAI) { return new CastLightningShieldAction(botAI); }
     static Action* fire_nova(PlayerbotAI* botAI) { return new CastFireNovaAction(botAI); }
+    static Action* hex(PlayerbotAI* botAI) { return new CastHexAction(botAI); }
     static Action* wind_shear(PlayerbotAI* botAI) { return new CastWindShearAction(botAI); }
     static Action* rockbiter_weapon_main_hand(PlayerbotAI* botAI) { return new CastRockbiterWeaponMainHandAction(botAI); }
     static Action* flametongue_weapon_main_hand(PlayerbotAI* botAI) { return new CastFlametongueWeaponMainHandAction(botAI); }

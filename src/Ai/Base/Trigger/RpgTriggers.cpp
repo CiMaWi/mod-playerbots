@@ -6,7 +6,6 @@
 
 #include "RpgTriggers.h"
 #include "BudgetValues.h"
-#include "GuildCreateActions.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
 #include "SocialMgr.h"
@@ -106,16 +105,7 @@ bool RpgEndQuestTrigger::IsActive()
     if (!guidP.IsCreature() && !guidP.IsGameObject())
         return false;
 
-    if (AI_VALUE2(bool, "can turn in quest npc", guidP.GetEntry()))
-        return true;
-
-    if (!AI_VALUE2(bool, "can accept quest low level npc", guidP.GetEntry()))
-        return false;
-
-    if (guidP.GetEntry() == AI_VALUE(TravelTarget*, "travel target")->getEntry())
-        return true;
-
-    return false;
+    return AI_VALUE2(bool, "can turn in quest npc", guidP.GetEntry());
 }
 
 bool RpgBuyTrigger::IsActive()
@@ -228,19 +218,6 @@ bool RpgQueueBGTrigger::IsActive()
         return false;
 
     if (AI_VALUE(BattlegroundTypeId, "rpg bg type") == BATTLEGROUND_TYPE_NONE)
-        return false;
-
-    return true;
-}
-
-bool RpgBuyPetitionTrigger::IsActive()
-{
-    GuidPosition guidP(getGuidP());
-
-    if (!guidP.HasNpcFlag(UNIT_NPC_FLAG_PETITIONER))
-        return false;
-
-    if (!BuyPetitionAction::canBuyPetition(bot))
         return false;
 
     return true;

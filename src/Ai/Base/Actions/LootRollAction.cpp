@@ -6,14 +6,19 @@
 
 #include "LootRollAction.h"
 
+#include <algorithm>
+
+#include "CompanyRules.h"
 #include "Event.h"
 #include "GearWorthInput.h"
 #include "Group.h"
+#include "GroupPurposeMgr.h"
 #include "ItemUsageValue.h"
 #include "LootAction.h"
 #include "ObjectMgr.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "SkillPathLive.h"
 #include "WorldLog.h"
 
@@ -32,6 +37,25 @@ char const* RollWord(RollVote vote)
         default:
             return "pass";
     }
+}
+
+bool CanUse(Player* player, ItemTemplate const* proto)
+{
+    uint32 const skill = proto->GetSkill();
+    return player->CanUseItem(proto) == EQUIP_ERR_OK && (!skill || player->GetSkillValue(skill));
+}
+
+// A person within the bot's reach that is in the roll, has not passed and can use the item
+bool PersonCanUse(Player* bot, Group::RollSnapshot const& roll, ItemTemplate const* proto)
+{
+    return std::any_of(roll.PlayerVote.begin(), roll.PlayerVote.end(),
+                       [bot, proto](auto const& vote)
+                       {
+                           Player* const member =
+                               vote.second != PASS ? ObjectAccessor::GetPlayer(*bot, vote.first) : nullptr;
+                           return member && ReachRule::InReach(bot, member) &&
+                                  GroupPurposeMgr::WhoIs(member) == CompanyRules::Who::Person && CanUse(member, proto);
+                       });
 }
 }  // namespace
 
@@ -124,6 +148,8 @@ bool LootRollAction::Execute(Event /*event*/)
                     break;
             }
         }
+        if (vote != PASS && CompanyRules::LeavesRoll(vote == NEED, CanUse(bot, proto), PersonCanUse(bot, roll, proto)))
+            vote = PASS;
         if (vote == NEED)
         {
             if (sPlayerbotAIConfig.LootNeedRollLevel == 0)
@@ -187,6 +213,7 @@ RollVote LootRollAction::CalculateRollVote(ItemTemplate const* proto, ItemUsage 
         case ITEM_USAGE_REPLACE:
         case ITEM_USAGE_GUILD_TASK:
         case ITEM_USAGE_BAD_EQUIP:
+        case ITEM_USAGE_QUEST:
             needVote = NEED;
             break;
         case ITEM_USAGE_SKILL:
@@ -197,6 +224,9 @@ RollVote LootRollAction::CalculateRollVote(ItemTemplate const* proto, ItemUsage 
         case ITEM_USAGE_AH:
         case ITEM_USAGE_VENDOR:
         case ITEM_USAGE_BANK:
+        // What the bot keeps or shoots is of use to it, but no upgrade (groups-3 GC19)
+        case ITEM_USAGE_KEEP:
+        case ITEM_USAGE_AMMO:
             needVote = GREED;
             break;
         case ITEM_USAGE_DISENCHANT:

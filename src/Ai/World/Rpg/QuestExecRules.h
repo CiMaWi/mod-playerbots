@@ -74,12 +74,15 @@ enum class Work : std::uint8_t
     Chest,   // an item only containers hold, looted through the loot path (WT35e)
     Explore,
     Escort,
-    Event,  // a script's event (QuestEvent::Script): a spell, a gossip, a scripted scene
-    Item,   // an item no creature or object of the world drops: a vendor's, a made or a used item's
-    Talk,   // a kill objective's friendly creature that gives its credit through its gossip (WT35f)
-    Use,    // a quest item used at the objective's use rule target, through the item-use framework (WT35b)
-    Cast,   // a class spell cast on the objective's use rule target (WT35b)
-    Beat,   // questing-4 QU25: an event's giver that turns on the bot taking the quest, fought until it credits it
+    Event,    // a script's event (QuestEvent::Script): a spell, a gossip, a scripted scene
+    Item,     // an item no creature or object of the world drops: a vendor's, a made or a used item's
+    Talk,     // a kill objective's friendly creature that gives its credit through its gossip (WT35f)
+    Use,      // a quest item used at the objective's use rule target, through the item-use framework (WT35b)
+    Cast,     // a class spell cast on the objective's use rule target (WT35b)
+    Beat,     // questing-4 QU25: an event's giver that turns on the bot taking the quest, fought until it credits it
+    Bring,    // an item whose source comes only after an act (QuestBringRules.h): the act, then the loot of what came
+    Trade,    // an item only other players have, bought on the bot's visits to the auction house (QuestTradeRules.h)
+    Partner,  // an item its partner quest pays, a quest of its own beside this one (QuestRecord::partnerOf)
     Count
 };
 constexpr std::size_t WORKS = static_cast<std::size_t>(Work::Count);
@@ -98,18 +101,31 @@ constexpr std::array<Capability, WORKS> CAPABILITIES = {{
     {"object", "unsupported:object", true},     // uses the objective's object once through its handler (WT35e)
     {"chest", "unsupported:chest", true},       // walks to a container of the item and hands it to the loot path
     {"explore", "unsupported:explore", true},   // walks into the area trigger, its message through its handler
-    {"escort", "unsupported:escort", false},    // unsupported by name (PLAN 3.2)
+    {"escort", "unsupported:escort", true},     // takes the quest again at the giver and guards its scene (WQC1)
     {"event", "unsupported:event", false},      // unsupported by name (PLAN 3.2: script events)
     {"item", "unsupported:item", false},        // unsupported by name (PLAN 3.2); made and used items WT35g/WT35b
     {"talk", "unsupported:talk_option", true},  // opens the gossip and picks the option the gather ties to the credit
     {"use", "unsupported:use", true},           // seeks the rule's target, walks into its range, uses the item
     {"cast", "unsupported:cast", true},         // casts its own class spell on the rule's target (WT35b)
     {"beat", "unsupported:beat", true},         // takes the quest at the giver again and fights it (BeatVerdict)
+    {"bring", "unsupported:bring", true},       // brings the source out, then loots it (NewRpgQuestBring.cpp)
+    {"trade", "unsupported:trade", true},       // no order of its own: the buy list's quest lines (PlannerUpkeep.cpp)
+    {"partner", "unsupported:partner", true},   // no order of its own: the partner quest's (QuestRecord::partnerOf)
 }};
+
+// Whether the work begins with the quest taken again at its giver (BeatVerdict)
+inline bool RetakesAtGiver(Work work) { return work == Work::Beat || work == Work::Escort; }
 
 inline Capability const& CapabilityOf(Work work) { return CAPABILITIES[static_cast<std::size_t>(work)]; }
 
 constexpr std::uint8_t ANY_TEAM = 2;  // WorkOf without a side: a creature friendly to either is talked to
+
+// WQC1: whether an event's talker gives it without a use before (QuestRecord::eventUse)
+inline bool TalksForEvent(QuestObjective const& objective)
+{
+    return objective.kind == ObjectiveKind::Turnin && objective.use == UseHow::None && objective.talk.creature != 0 &&
+           (objective.talk.how == TalkHow::Hello || objective.talk.how == TalkHow::Select);
+}
 
 // The work of an objective of the index; Count for one the executor does not work toward (the turn-in). An item is
 // loot when a creature drops it (its corpse or its skin), a chest's when only objects hold it; a kill objective's
@@ -117,6 +133,25 @@ constexpr std::uint8_t ANY_TEAM = 2;  // WorkOf without a side: a creature frien
 inline Work WorkOf(QuestObjective const& objective, std::uint8_t team = ANY_TEAM)
 {
     std::uint8_t const sides = team < ANY_TEAM ? static_cast<std::uint8_t>(1u << team) : std::uint8_t{3};
+    if (objective.bring.how != BringHow::None)
+        return Work::Bring;
+    switch (objective.act.how)  // a script's credit for an act of its own (QuestActRules.h)
+    {
+        case ActHow::Fight:
+            return Work::Kill;
+        case ActHow::Trigger:
+            return Work::Explore;
+        case ActHow::Near:
+        case ActHow::Emote:
+        case ActHow::Talk:
+            return Work::Talk;
+        case ActHow::Click:
+            return Work::Object;
+        case ActHow::Beat:
+            return Work::Beat;
+        default:
+            break;
+    }
     // WT35b: a use rule wins over the objective's kind (QuestUseRules.h is the one source); the object itself used
     // (a rule without a spell) is WT35g's
     if (objective.use == UseHow::Item)
@@ -126,17 +161,30 @@ inline Work WorkOf(QuestObjective const& objective, std::uint8_t team = ANY_TEAM
     switch (objective.kind)
     {
         case ObjectiveKind::Kill:
+            if (objective.talk.how == TalkHow::Guard && objective.talk.creature)
+                return Work::Escort;  // WQC1: the giver brings the creature out at the accept
             return objective.talk.how != TalkHow::None && (objective.talk.friendlyTo & sides) ? Work::Talk : Work::Kill;
         case ObjectiveKind::Item:
+            if (objective.trade)
+                return Work::Trade;
+            if (objective.partner)
+                return Work::Partner;
             if (objective.sourceKinds & (SourceBit(SourceKind::Corpse) | SourceBit(SourceKind::Skin)))
                 return Work::Loot;
+            if (objective.talk.how != TalkHow::None && (objective.talk.friendlyTo & sides))
+                return Work::Talk;
             return (objective.sourceKinds & SourceBit(SourceKind::Object)) ? Work::Chest : Work::Item;
         case ObjectiveKind::Object:
             return Work::Object;
         case ObjectiveKind::Explore:
             return Work::Explore;
         case ObjectiveKind::Turnin:  // questing-4 QU25: an event's giver beaten down for it (QuestRecord::eventUse)
-            return objective.talk.how == TalkHow::Beat ? Work::Beat : Work::Count;
+            if (objective.talk.how == TalkHow::Beat)
+                return Work::Beat;
+            if (objective.talk.how == TalkHow::Guard && objective.talk.creature)
+                return Work::Escort;
+            // WQC1: an event a talk gives, with a creature that is no foe of the side
+            return TalksForEvent(objective) && (objective.talk.friendlyTo & sides) ? Work::Talk : Work::Count;
         default:
             return Work::Count;
     }
@@ -165,11 +213,73 @@ inline bool KillsAfterUse(QuestObjective const& objective)
 inline std::vector<std::uint32_t> KillEntries(QuestObjective const& objective)
 {
     std::vector<std::uint32_t> entries;
+    // A script's act: what it is fought for, or the foes it brings
+    if (objective.act.how != ActHow::None)
+    {
+        if (objective.act.how == ActHow::Fight)
+            entries = objective.act.entries;
+        entries.insert(entries.end(), objective.act.foes.begin(), objective.act.foes.end());
+        // The creatures whose own kill credits the objective stay targets
+        if (objective.act.how == ActHow::Fight && objective.kind == ObjectiveKind::Kill)
+        {
+            QuestActs::AddEntry(entries, objective.target);
+            for (std::uint32_t const entry : objective.seek)
+                QuestActs::AddEntry(entries, entry);
+        }
+        return entries;
+    }
     if (objective.kind == ObjectiveKind::Kill)
         entries.push_back(objective.target);
     if (objective.kind == ObjectiveKind::Kill || objective.kind == ObjectiveKind::Turnin)
         entries.insert(entries.end(), objective.seek.begin(), objective.seek.end());
     return entries;
+}
+
+// The creatures a look of this work may hold. A bring's look asks twice: for the sources that came (`acting` false),
+// then for the creatures whose death brings one
+inline std::vector<std::uint32_t> SeekCreatures(QuestObjective const& objective, Work work, bool acting)
+{
+    if (work == Work::Bring && acting)
+        return objective.bring.how == BringHow::Kill ? objective.bring.entries : std::vector<std::uint32_t>{};
+    return work == Work::Loot || work == Work::Bring ? objective.seek : KillEntries(objective);
+}
+
+// The gameobjects, in the same way: the containers of the item, then the objects whose click brings a source
+inline std::vector<std::uint32_t> SeekContainers(QuestObjective const& objective, Work work, bool acting)
+{
+    if (work == Work::Bring && acting)
+        return objective.bring.how == BringHow::Object ? objective.bring.entries : std::vector<std::uint32_t>{};
+    return objective.act.how == ActHow::Click ? objective.act.entries : objective.seekObjects;
+}
+
+// Whether the act brings foes the credit asks for: one there that can be fought comes before the act
+inline bool FightsAfterAct(QuestObjective const& objective)
+{
+    return objective.act.how != ActHow::None && objective.act.how != ActHow::Fight && !objective.act.foes.empty();
+}
+
+// How near the bot comes for the act at a creature: where a script answers a player in its sight, well inside its range
+inline float ActReach(QuestAct const& act, float talkYards)
+{
+    constexpr float RANGE_SHARE = 0.6f;
+    constexpr float FARTHEST = 15.0f;
+    return act.how == ActHow::Near ? std::clamp(act.yards * RANGE_SHARE, talkYards, FARTHEST) : talkYards;
+}
+
+// The area trigger of an exploring objective's place: its own, or the one of the area nearest to x, y
+inline std::uint32_t TriggerAt(QuestObjective const& objective, float x, float y)
+{
+    if (objective.act.how != ActHow::Trigger)
+        return objective.target;
+    std::uint32_t trigger = 0;
+    float best = 0.0f;
+    for (AreaPoint const& area : objective.areas)
+        if (float const yards = std::hypot(area.x - x, area.y - y); !trigger || yards < best)
+        {
+            trigger = area.trigger;
+            best = yards;
+        }
+    return trigger;
 }
 
 // WT35g: the chain's last link "talk" of an event's use: the creature whose gossip gives the quest's event (q6001's
@@ -183,8 +293,8 @@ inline bool TalksAfterUse(QuestObjective const& objective)
 }
 
 // WT35g: what a chain's use brings forth comes after the use spent its item (q6001's Lunaclaw walks up from 60 yd and
-// arrives 20 to 60 s later), so a chain without its item waits at the place this long after its last engage before
-// the order ends no_item; a bot that never engaged (never held the item) ends at once
+// arrives 20 to 60 s later), so a chain without its item waits at the place this long after its last use or engage
+// (ChainUse) before it closes no_item; a bot that never used it (never held the item) closes at once
 constexpr std::uint32_t BROUGHT_FORTH_WAIT_MS = 60000;
 
 inline bool AwaitsBroughtForth(QuestObjective const& objective, std::uint32_t sinceEngageMs)
@@ -193,10 +303,11 @@ inline bool AwaitsBroughtForth(QuestObjective const& objective, std::uint32_t si
 }
 
 // WT35b: the quest's objectives, then its event when a use rule completes it (QuestRecord::eventUse, POI_NONE);
-// questing-4 QU25: or when its giver is beaten down for it (TalkHow::Beat)
+// questing-4 QU25: or when its giver is beaten down for it (TalkHow::Beat); WQC1: or when a talk gives it
 inline std::uint32_t ObjectiveCount(QuestRecord const& quest)
 {
-    bool const worked = quest.eventUse.use != UseHow::None || quest.eventUse.talk.how == TalkHow::Beat;
+    bool const worked = quest.eventUse.use != UseHow::None || quest.eventUse.act.how != ActHow::None ||
+                        AtGiver(quest.eventUse.talk.how) || TalksForEvent(quest.eventUse);
     return static_cast<std::uint32_t>(quest.objectives.size()) + (worked ? 1 : 0);
 }
 
@@ -315,6 +426,19 @@ inline Work RefusedWork(QuestRecord const& quest, std::uint8_t team)
     return team < SIDES && quest.refused[team] ? static_cast<Work>(quest.refused[team] - 1) : Work::Count;
 }
 
+// WPC44a: whether the quest is closed for its items alone and asks for nothing but items: the executor refuses it for
+// them, or it is listed as `items` (WPC44b: a creature no bot finds drops one, so the executor refuses nothing). A kill
+// or an event beside the items disqualifies it even where the executor does that work: a refused quest in the log gives
+// no need (QuestFields::Needs), so a quest taken for its items must be complete at once. No item's work depends on the
+// side
+inline bool AsksItemsOnly(QuestRecord const& quest)
+{
+    bool const refused = RefusedWork(quest, 0) == Work::Item && RefusedWork(quest, 1) == Work::Item;
+    return (refused || quest.impossible == ITEMS_CAUSE) && quest.event == QuestEvent::None &&
+           std::all_of(quest.objectives.begin(), quest.objectives.end(), [](QuestObjective const& objective)
+                       { return objective.kind == ObjectiveKind::Item || objective.kind == ObjectiveKind::Turnin; });
+}
+
 // The next step. `open(poiIndex)` says whether the objective in that quest-log slot still needs progress, and
 // open(POI_NONE) whether the quest's exploration or event has not happened yet (one flag in the log for both);
 // `hasSkill(id)` whether the bot has a skill; `prefer(candidates)` is a planner's pick among the candidates (nearest
@@ -339,6 +463,9 @@ Step Next(QuestRecord const& quest, LogState log, Open open, std::uint32_t mapId
     {
         QuestObjective const& objective = ObjectiveAt(quest, i);
         if (WorkOf(objective, team) == Work::Count || !open(objective.poiIndex))
+            continue;
+        // Questing-coverage: a use waits for the item its own objective fetches (QuestFetchRules.h)
+        if (WaitsForSlot(objective, open))
             continue;
         std::size_t const first = candidates.size();
         std::size_t left = SIZE_MAX;
@@ -438,8 +565,9 @@ inline bool StallTries(QuestRecord const& quest, std::uint32_t mapId, float x, f
 }
 
 // What a seek or an engagement sees of an object (WT35e): spawned and ready (not in use, selectable, active for the
-// bot's quests), passed over in this run, a container and whether it holds an item the bot needs, in reach, and for
-// a container in reach whether the loot path can open it (its key or skill, LootObject::IsLootPossible)
+// bot's quests), passed over in this run, a container and whether it holds an item the bot needs, in reach, and
+// whether the bot in reach can open it: a container by the loot path (its key or skill, LootObject::IsLootPossible),
+// any other object by its lock (OpeningOf)
 struct ObjectSeen
 {
     bool present{false};
@@ -462,10 +590,68 @@ enum class ObjectAct : std::uint8_t
     Skip,    // gone, passed over, or a container with nothing the bot needs: the next object
     Wait,    // in use (another's use, a goober's close time): not held, but the place is not tried while it lasts
     Walk,    // into reach
-    Locked,  // a container the bot cannot open: passed over, and the run remembers it
+    Locked,  // one the bot cannot open: passed over, and the run remembers it
     Loot,    // a container: the loot path opens and loots it
-    Use      // any other object: one use through its handler
+    Use      // any other object: one use as a client makes it (OpeningOf)
 };
+
+// Planner-5 PY23: one case of an object's lock, as the bot meets it (ObjectUse.cpp reads it from the lock and the bags)
+struct LockCase
+{
+    enum class Kind : std::uint8_t
+    {
+        None,  // no case (a lock of only these is free)
+        Key,
+        Skill,
+        Other  // a lock's spell or an unknown kind: never opened here
+    };
+    Kind kind{Kind::None};
+    bool held{false};        // a key: in the bags
+    bool opensLocks{false};  // a key: its own use casts at the lock
+    bool needsSkill{false};  // a skill case with a skill line behind it (picking, herbs, ore): its value counts
+    bool hasSpell{false};    // a skill case: an opening spell for its lock type exists
+};
+
+// How a client opens an object: the plain use, the lock's opening spell cast at it, or the key used on it
+enum class ObjectWay : std::uint8_t
+{
+    Use,
+    Spell,
+    Key,
+    Locked
+};
+
+struct ObjectOpening
+{
+    ObjectWay way{ObjectWay::Locked};
+    std::size_t slot{0};  // the lock case that opens it (Spell, Key)
+};
+
+// Planner-5 PY23: the core takes the plain use only of an object without a lock case, or when the first key held opens
+// no lock by its use (GameObject::CanBeUsedDirectlyBy); it drops every other one without a word
+template <std::size_t N>
+constexpr ObjectOpening OpeningOf(std::array<LockCase, N> const& lock)
+{
+    bool any = false;
+    std::size_t key = N;
+    std::size_t spell = N;
+    for (std::size_t i = 0; i < N; ++i)
+    {
+        LockCase const& entry = lock[i];
+        any = any || entry.kind != LockCase::Kind::None;
+        if (key == N && entry.kind == LockCase::Kind::Key && entry.held)
+            key = i;
+        if (spell == N && entry.kind == LockCase::Kind::Skill && !entry.needsSkill && entry.hasSpell)
+            spell = i;
+    }
+    if (!any || (key < N && !lock[key].opensLocks))
+        return {ObjectWay::Use, 0};
+    if (spell < N)
+        return {ObjectWay::Spell, spell};
+    if (key < N)
+        return {ObjectWay::Key, key};
+    return {};
+}
 
 inline ObjectAct ObjectVerdict(ObjectSeen const& seen)
 {
@@ -479,7 +665,7 @@ inline ObjectAct ObjectVerdict(ObjectSeen const& seen)
         return ObjectAct::Walk;
     if (seen.chest)
         return seen.opens ? ObjectAct::Loot : ObjectAct::Locked;
-    return ObjectAct::Use;
+    return seen.opens ? ObjectAct::Use : ObjectAct::Locked;
 }
 
 // What a seek or an engagement sees of a talk creature (WT35f): alive and in the world, passed over in this run, one
@@ -499,7 +685,14 @@ struct TalkSeen
     // Questing-2 QS.28: out of the bot's reach but within the core's own (the hello asks no sight), and the approach
     // cannot end nearer (a floor the mesh does not join): the hello from here
     bool shortReach{false};
+    // WQC1: the open menu shows an option that leads on toward the credit's page; the last page is read; the pages
+    // turned in this talk
+    bool wayShown{false};
+    bool pageRead{false};
+    std::uint32_t pages{0};
 };
+
+constexpr std::uint32_t TALK_PAGES = 12;  // a talk of more pages goes round in circles: passed over
 
 enum class TalkAct : std::uint8_t
 {
@@ -507,6 +700,7 @@ enum class TalkAct : std::uint8_t
     NoInteract,  // no talk now (no npc flag, hostile, a script's phase): not held, the place's look clock runs
     Walk,        // into reach
     Hello,       // the gossip opened through its handler
+    Page,        // WQC1: an option of the way picked, the next page opens
     Select,      // the option picked through its handler
     NoOption,    // the open menu lacks the option (a condition hides it): passed over
     Hold,        // the handler's credit: the log decides
@@ -518,7 +712,15 @@ inline TalkAct TalkVerdict(TalkSeen const& seen)
     if (seen.helloSent)
     {
         if (seen.select && !seen.selected)
-            return seen.optionShown ? TalkAct::Select : TalkAct::NoOption;
+        {
+            bool const leadsOn = seen.wayShown && seen.pages < TALK_PAGES;
+            if (!seen.optionShown && !leadsOn)
+                return TalkAct::NoOption;
+            // A talk of several pages is read page by page
+            if (!seen.pageRead && (leadsOn || seen.pages))
+                return TalkAct::Hold;
+            return seen.optionShown ? TalkAct::Select : TalkAct::Page;
+        }
         return seen.holdOver ? TalkAct::Done : TalkAct::Hold;
     }
     if (!seen.present || seen.passed)
@@ -532,7 +734,8 @@ inline TalkAct TalkVerdict(TalkSeen const& seen)
 // bot, the fight runs until it credits the event and makes peace; a bot holding the quest unfinished (a death, a
 // flight, an evade, a restart) starts it again by taking it again at the giver, as a player does. What an engagement
 // sees: alive and in the world, passed over in this run, hostile to the bot (the fight's), in a fight or its evade, in
-// the take's reach and in sight, the bot in a fight, and the restarts at this hold
+// the take's reach and in sight, the bot in a fight, the restarts at this hold, and whether the hold's start or the
+// last restart is so recent that the giver's script has yet to turn it hostile (planner-5 PY26)
 struct BeatSeen
 {
     bool present{false};
@@ -542,24 +745,28 @@ struct BeatSeen
     bool inReach{false};
     bool inCombat{false};
     std::uint8_t restarts{0};
+    bool settling{false};
+    bool away{false};  // it offers no quest while the scene it began for another player lasts
 };
 
 enum class BeatAct : std::uint8_t
 {
     Skip,     // gone or passed over: the next giver
-    Hold,     // a fight, its evade or another's fight with the giver: wait, the pursuit clock bounds it
+    Hold,     // a fight, its evade, another's fight or scene with the giver: wait, the pursuit clock bounds it
     Walk,     // into reach
     Restart,  // friendly and idle in reach: the quest dropped and taken again in one call, which starts the fight
     PassOver  // BEAT_RESTARTS restarts at this hold gave no credit
 };
 
 constexpr std::uint8_t BEAT_RESTARTS = 3;
+constexpr std::uint32_t BEAT_SETTLE_MS = 5000;         // longer than the 3 s a giver's script takes to turn hostile
+constexpr std::uint32_t BEAT_AWAY_MS = 6 * 60 * 1000;  // the longest wait at a giver that serves another player
 
 inline BeatAct BeatVerdict(BeatSeen const& seen)
 {
     if (!seen.present || seen.passed)
         return BeatAct::Skip;
-    if (seen.inCombat || seen.hostile || seen.busy)
+    if (seen.inCombat || seen.hostile || seen.busy || seen.settling || (seen.away && seen.inReach))
         return BeatAct::Hold;
     if (!seen.inReach)
         return BeatAct::Walk;
@@ -585,10 +792,7 @@ inline ExploreAct ExploreVerdict(bool inside, bool sent, bool holdOver)
 }
 
 // Planner-4 PW3: a trigger the bot stands in credits its quest whatever order the bot is on (a player's client sends
-// the message on any entry): out of combat, on the trigger's map, inside it, the exploration still unset. At most
-// this many quests of the log are looked at in a tick
-constexpr std::uint32_t CREDIT_QUESTS_MAX = 25;
-
+// the message on any entry): out of combat, on the trigger's map, inside it, the exploration still unset.
 inline bool CreditsTrigger(bool inCombat, bool sameMap, bool inside, bool explored)
 {
     return !inCombat && sameMap && inside && !explored;
@@ -620,7 +824,7 @@ inline float TriggerReach(float size, float gap)
 // pause longer than CLOCK_GAP_MS (a fight, the loot, another action) as CLOCK_GAP_MS: a pause holds a clock, never
 // restarts it, and every clock still runs out
 constexpr std::uint32_t CLOCK_GAP_MS = 5000;
-constexpr std::uint32_t PURSUIT_MS = 45000;     // the engage time a held target gets to confirm, then it is passed over
+constexpr std::uint32_t PURSUIT_MS = 45000;     // the time in reach a held target has to confirm, then passed over
 constexpr std::uint32_t WALK_STALL_MS = 30000;  // a walk that gains nothing this long is given up (travel's own: 90 s)
 constexpr float WALK_GAIN_YARDS = 5.0f;         // a gain: this much closer than the walk's nearest so far
 constexpr std::size_t PASSED_TARGETS = 4;       // the targets passed over last, which a seek skips
@@ -638,8 +842,10 @@ inline std::uint32_t Counted(bool first, std::uint32_t sinceLastMs)
     return first ? 0 : std::min(sinceLastMs, CLOCK_GAP_MS);
 }
 
-// One tick of the pursuit of a held target. `ticking`: the tick before counted (false before the first and in a fight)
-inline Pause Pursue(std::uint32_t& engagedMs, bool& ticking, bool inCombat, std::uint32_t sinceLastMs)
+// One tick of the pursuit of a held target. `ticking`: the tick before counted (false before the first and in a fight).
+// Only a tick within reach of the target (`inReach`: the caller does not walk to it) adds to `engagedMs`; the walk has
+// its own bound (WalkStalled)
+inline Pause Pursue(std::uint32_t& engagedMs, bool& ticking, bool inCombat, bool inReach, std::uint32_t sinceLastMs)
 {
     if (inCombat)
     {
@@ -648,12 +854,13 @@ inline Pause Pursue(std::uint32_t& engagedMs, bool& ticking, bool inCombat, std:
         return was ? Pause::Combat : Pause::None;
     }
     Pause const pause = ticking && sinceLastMs > CLOCK_GAP_MS ? Pause::Gap : Pause::None;
-    engagedMs += Counted(!ticking, sinceLastMs);
+    if (inReach)
+        engagedMs += Counted(!ticking, sinceLastMs);
     ticking = true;
     return pause;
 }
 
-inline bool PursuitOver(std::uint32_t engagedMs) { return engagedMs >= PURSUIT_MS; }
+inline bool PursuitOver(std::uint32_t engagedMs, std::uint32_t mostMs = PURSUIT_MS) { return engagedMs >= mostMs; }
 
 // Planner-3 PV4: a kill or loot candidate's class for the pick, 0 best (AwarenessRules::PickCandidate::tier): in sight
 // and within `bandYards` of the bot's height, else 1. One the picture does not hold has no known sight and counts as
@@ -676,6 +883,13 @@ void OrderCandidates(std::vector<T>& items, std::size_t cap, TierOf&& tierOf)
 // A held kill or loot target the bot has come within `reachYards` of and cannot see is passed over at once: the walk
 // has nothing left to gain and would stand until its stall clock
 inline bool BlindReached(float yards, float reachYards, bool inSight) { return yards <= reachYards && !inSight; }
+
+// The walk's watch (WalkStalled) starts anew: none runs, the kind changed, or a walk to a place has another point. A
+// held target that moves keeps the watch, else a chase would never stall (a new hold resets the watch itself)
+inline bool WalkRestarts(bool watching, bool toTarget, bool wasToTarget, bool samePoint)
+{
+    return !watching || toTarget != wasToTarget || (!toTarget && !samePoint);
+}
 
 // One tick of a walk toward a held target or a place, `yards` from its end; `nearest` < 0 before its first tick.
 // A gain restarts its watch. A tick after a pause (travel carries the walk, or a fight moved the bot) first counts a

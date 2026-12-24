@@ -241,6 +241,7 @@ GoTo::Answer NewRpgBaseAction::FailGoTo(GoToWalk& walk, bool endsStatus, char co
 {
     walk = GoToWalk{};
     walk.spent = true;
+    walk.lost = word;
     // A visit's walk under the idle status has no status to end: the refusal (step 2) answers its next ticks
     if (endsStatus && botAI->rpgInfo.GetStatus() != RPG_IDLE)
         RpgStatus::End(botAI, word ? ::GoTo::OutcomeOf(word) : fallback, {.word = word});
@@ -259,11 +260,11 @@ void NewRpgBaseAction::FreshWalk(GoToWalk& walk)
     walk.statusStart = info.startT;
 }
 
-GoTo::Answer NewRpgBaseAction::GoTo(WorldPosition const& place, float reach)
+GoTo::Answer NewRpgBaseAction::GoTo(WorldPosition const& place, float reach, bool endsStatus)
 {
     if (!goTo)
         goTo = std::make_unique<GoToWalk>();
-    return JudgedWalk(*goTo, place, place, reach, true, true);
+    return JudgedWalk(*goTo, place, place, reach, true, endsStatus);
 }
 
 GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool endsStatus, bool quiet,
@@ -759,13 +760,13 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
     // The judge: one path query, asked by step 4 alone and only for a new place or a changed move: one search (pathing
     // PA5, PA115b). An approach orders the furthest point of that path within the follower's lookahead
     // (TravelWalk::OrderPoint); a local piece asks and orders as before
-    // endX, endY: the walk's own end, the judged way's end where an approach orders a point within its lookahead
+    // endX, endY, endZ: the walk's own end, the judged way's end where an approach orders a point within its lookahead
     struct
     {
         float x, y, z;
         uint32 type;
         float lastStep;
-        float endX, endY;
+        float endX, endY, endZ;
     } order{};
     auto const judge = [&]
     {
@@ -793,8 +794,7 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         // A place off the joined floor (pathing PA129, GoTo::AsksPlaceRegion): the region round it within the reach,
         // searched from the bot; a region end taken is the walk's (its way judged and ordered below as the place's)
         TravelWalk::ProbePoint const pointEnd = answer.points.empty() ? from : answer.points.back();
-        bool const pointCarried = ::GoTo::Carried(answer.type, MeshMove::LastStep(answer.points),
-                                                  yardsTo(pointEnd.x, pointEnd.y, pointEnd.z), reach);
+        bool const pointCarried = ::GoTo::Carried(answer.type, yardsTo(pointEnd.x, pointEnd.y, pointEnd.z), reach);
         if (::GoTo::AsksPlaceRegion(trips, pointCarried, answer.why) &&
             NewRpgInternal::NavTileLoaded(
                 bot, {place.GetMapId(), place.GetPositionX(), place.GetPositionY(), place.GetPositionZ()}))
@@ -816,8 +816,8 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         TravelWalk::ProbePoint const end = answer.points.empty() ? from : answer.points.back();
         float const lastStep = MeshMove::LastStep(answer.points);
         float const endYards = yardsTo(end.x, end.y, end.z);
-        bool carried = ::GoTo::Carried(answer.type, lastStep, endYards, reach);
-        order = {end.x, end.y, end.z, answer.type, lastStep, end.x, end.y};
+        bool carried = ::GoTo::Carried(answer.type, endYards, reach);
+        order = {end.x, end.y, end.z, answer.type, lastStep, end.x, end.y, end.z};
         // A local piece's move ends at the holder's reach (pathing PA47, TravelWalk::ReachCut): its approach takes the
         // last yards to its stand point
         if (carried && trips)
@@ -829,6 +829,7 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
             order.z = cut.z;
             order.endX = cut.x;
             order.endY = cut.y;
+            order.endZ = cut.z;
         }
         // An approach orders the furthest point of the judged way within the follower's lookahead
         // (TravelWalk::OrderPoint). The judged call is the point move's own (one search, pathing PA115b; until then a
@@ -941,11 +942,12 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
                     walk.progress, read,
                     [&]
                     {
+                        Steering::WalkGoesTo(botAI, target);
                         if (!MoveCounted(bot->GetMapId(), order.x, order.y, order.z, MeshMove::Kind::Other, order.type,
                                          order.lastStep))
                             return false;
                         // AT61b: the walk's choice judges on to the walk's own end (an approach's way's end)
-                        Steering::NoteWalkEnd(botAI, order.x, order.y, order.endX, order.endY);
+                        Steering::NoteWalkEnd(botAI, order.x, order.y, order.endX, order.endY, order.endZ, target);
                         return true;
                     },
                     [](char const*) {});
@@ -985,9 +987,10 @@ NewRpgBaseAction::TaxiStart NewRpgBaseAction::TaxiWalk(WorldPosition const& to, 
     return Away(to, reach).value_or(true) ? TaxiStart::Moving : TaxiStart::Stalled;
 }
 
-std::optional<bool> NewRpgBaseAction::Away(WorldPosition const& place, float reach, ::GoTo::Answer* answer)
+std::optional<bool> NewRpgBaseAction::Away(WorldPosition const& place, float reach, ::GoTo::Answer* answer,
+                                           bool endsStatus)
 {
-    ::GoTo::Answer const walked = GoTo(place, reach);
+    ::GoTo::Answer const walked = GoTo(place, reach, endsStatus);
     if (answer)
         *answer = walked;
     if (walked == ::GoTo::Answer::There)

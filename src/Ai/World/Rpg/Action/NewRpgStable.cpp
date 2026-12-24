@@ -27,6 +27,7 @@
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Pet.h"
+#include "PlannerIndexViews.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -611,7 +612,7 @@ bool NewRpgErrandsAction::HoldTameChannel(PlayerbotAI* botAI)
         return true;
     }
 
-    Unit const* beast = channel->m_targets.GetUnitTarget();
+    Unit const* beast = ObjectAccessor::GetUnit(*bot, channel->m_targets.GetUnitTargetGUID());
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "tame", "broke_off", bot->GetHealthPct(), {},
                        beast ? beast->GetEntry() : 0);
     bot->InterruptSpell(CURRENT_CHANNELED_SPELL);

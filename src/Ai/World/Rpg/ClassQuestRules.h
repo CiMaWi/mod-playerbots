@@ -39,7 +39,7 @@ enum class Cause : std::uint8_t
     Scripted,     // an event or summoned creatures (9364's Polymorph Clones have no spawn)
     Placeholder,  // no giver
     Trainer,      // its spell is on the bot's class trainer: the quest left the table
-    Matrix,       // a bot of its matrix instance (wu-class-quests, WU22b) failed it: automatic until a fix and a rerun
+    Matrix,       // its bots failed it (WU22b, PY12a; each row names the cause): automatic until a fix and a rerun
     Count
 };
 constexpr std::array<char const*, static_cast<std::size_t>(Cause::Count)> CAUSE_WORDS = {
@@ -77,53 +77,53 @@ struct Entry
 
 // Sorted by quest id, one row per class quest (the steps of their chains are the index's, WU39)
 inline constexpr Entry TABLE[] = {
-    {96, Cause::Placeholder, 5396, 5394},       // Call of Water
-    {1471, Cause::Objective, 11520, 697},       // The Binding
-    {1474, Cause::Matrix, 11519, 712},          // The Binding
-    {1498, Cause::Matrix, 8121, 71},            // Path of Defense
-    {1504, Cause::Objective, 11520, 697},       // The Binding
-    {1513, Cause::Matrix, 11519, 712},          // The Binding
-    {1527, Cause::Matrix, 2075, 3599},          // Call of Fire
-    {1652, Cause::Value, 5503, 5502},           // The Tome of Valor
-    {1661, Cause::Placeholder, 13820, 13819},   // The Tome of Nobility
-    {1665, Cause::Value, 8121, 71},             // Bartleby's Mug
-    {1678, Cause::Matrix, 8121, 71},            // Vejrek
-    {1683, Cause::Matrix, 8121, 71},            // Vorlus Vilehoof
-    {1689, Cause::Matrix, 11520, 697},          // The Binding
-    {1719, Cause::Scripted, 8616, 2458},        // The Affray
-    {1739, Cause::Matrix, 11519, 712},          // The Binding
-    {1785, Cause::Matrix, 7329, 7328},          // The Tome of Divinity
-    {1788, Cause::Matrix, 7329, 7328},          // The Tome of Divinity
-    {1795, Cause::Matrix, 1373, 691},           // The Binding
-    {1819, Cause::Matrix, 8121, 71},            // Ulag the Cleaver
-    {6001, Cause::Objective, 19179, 5487},      // Body and Heart
-    {6002, Cause::Objective, 19179, 5487},      // Body and Heart
-    {6081, Cause::Matrix, 5300, 6991},          // Training the Beast
-    {6082, Cause::Matrix, 1579, 1515},          // Taming the Beast
-    {6085, Cause::Matrix, 1579, 1515},          // Taming the Beast
-    {6086, Cause::Matrix, 5300, 6991},          // Training the Beast
-    {6088, Cause::Matrix, 1579, 1515},          // Taming the Beast
-    {6089, Cause::Matrix, 5300, 6991},          // Training the Beast
-    {6102, Cause::Matrix, 1579, 1515},          // Taming the Beast
-    {6103, Cause::Matrix, 5300, 6991},          // Training the Beast
-    {6125, Cause::Matrix, 8947, 8946},          // Power over Poison
-    {6130, Cause::Matrix, 8947, 8946},          // Power over Poison
-    {7583, Cause::Instance, 20700, 18540},      // Suppression
-    {7603, Cause::Matrix, 1413, 1122},          // Kroshius' Infernal Core
-    {9364, Cause::Scripted, 28285, 28272},      // Fragmented Magic
-    {9485, Cause::Matrix, 1579, 1515},          // Taming the Beast
-    {9509, Cause::Matrix, 5396, 5394},          // Call of Water
-    {9555, Cause::Value, 2075, 3599},           // Call of Fire
-    {9582, Cause::Matrix, 8121, 71},            // Strength of One
-    {9593, Cause::Matrix, 1579, 1515},          // Taming the Beast
-    {9600, Cause::Matrix, 7329, 7328},          // Redemption
-    {9619, Cause::Matrix, 11520, 697},          // The Rune of Summoning
-    {9673, Cause::Matrix, 5300, 6991},          // Beast Training
-    {9675, Cause::Matrix, 5300, 6991},          // Beast Training
-    {9685, Cause::Matrix, 7329, 7328},          // Redeeming the Dead
-    {9691, Cause::Value, 5503, 5502},           // Return to Silvermoon
-    {9712, Cause::Placeholder, 34768, 34769},   // The Thalassian Warhorse
-    {10350, Cause::Value, 8121, 71},            // Behomat
+    {96, Cause::Placeholder, 5396, 5394},      // Call of Water
+    {1471, Cause::Objective, 11520, 697},      // The Binding
+    {1474, Cause::Matrix, 11519, 712},         // The Binding; PZ1b: 1476's second mob lies behind deadly ground
+    {1498, Cause::Value, 8121, 71},            // Path of Defense
+    {1504, Cause::Objective, 11520, 697},      // The Binding
+    {1513, Cause::Objective, 11519, 712},      // The Binding
+    {1527, Cause::Matrix, 2075, 3599},         // Call of Fire; PZ1b: slow early steps, a step held without a trip
+    {1652, Cause::Value, 5503, 5502},          // The Tome of Valor
+    {1661, Cause::Placeholder, 13820, 13819},  // The Tome of Nobility
+    {1665, Cause::Value, 8121, 71},            // Bartleby's Mug
+    {1678, Cause::Objective, 8121, 71},        // Vejrek
+    {1683, Cause::Value, 8121, 71},            // Vorlus Vilehoof
+    {1689, Cause::Objective, 11520, 697},      // The Binding
+    {1719, Cause::Scripted, 8616, 2458},       // The Affray
+    {1739, Cause::Matrix, 11519, 712},         // The Binding; PZ1b: far travel step 1716 takes 64-72 min
+    {1785, Cause::Matrix, 7329, 7328},         // The Tome of Divinity; PZ1b: item-started step; hand-in at a dead NPC
+    {1788, Cause::Matrix, 7329, 7328},         // The Tome of Divinity; PZ1b: item-started step; hand-in at a dead NPC
+    {1795, Cause::Matrix, 1373, 691},          // The Binding; PZ1b: ways blocked or deadly, travel fills the window
+    {1819, Cause::Matrix, 8121, 71},           // Ulag the Cleaver; PZ1b: summoning object not taught; never taken
+    {6001, Cause::Objective, 19179, 5487},     // Body and Heart
+    {6002, Cause::Objective, 19179, 5487},     // Body and Heart
+    {6081, Cause::Matrix, 5300, 6991},         // Training the Beast; PZ1b: next taming refused while still charmed
+    {6082, Cause::Matrix, 1579, 1515},         // Taming the Beast; PZ1b: next taming refused while still charmed
+    {6085, Cause::Objective, 1579, 1515},      // Taming the Beast
+    {6086, Cause::Objective, 5300, 6991},      // Training the Beast
+    {6088, Cause::Objective, 1579, 1515},      // Taming the Beast
+    {6089, Cause::Objective, 5300, 6991},      // Training the Beast
+    {6102, Cause::Matrix, 1579, 1515},         // Taming the Beast; PZ1b: next taming refused while still charmed
+    {6103, Cause::Matrix, 5300, 6991},         // Training the Beast; PZ1b: next taming refused while still charmed
+    {6125, Cause::Matrix, 8947, 8946},         // Power over Poison; PZ1b: blocked ways in Darkshore
+    {6130, Cause::Matrix, 8947, 8946},         // Power over Poison; PZ1b: gathering steps reached late or unworked
+    {7583, Cause::Instance, 20700, 18540},     // Suppression
+    {7603, Cause::Matrix, 1413, 1122},         // Kroshius' Infernal Core; PZ1b: far places, a held step with no goal
+    {9364, Cause::Scripted, 28285, 28272},     // Fragmented Magic
+    {9485, Cause::Objective, 1579, 1515},      // Taming the Beast
+    {9509, Cause::Matrix, 5396, 5394},         // Call of Water; PZ1b: no walk to 9501's underwater ender; locked object
+    {9555, Cause::Value, 2075, 3599},          // Call of Fire
+    {9582, Cause::Objective, 8121, 71},        // Strength of One
+    {9593, Cause::Objective, 1579, 1515},      // Taming the Beast
+    {9600, Cause::Objective, 7329, 7328},      // Redemption
+    {9619, Cause::Objective, 11520, 697},      // The Rune of Summoning
+    {9673, Cause::Value, 5300, 6991},          // Beast Training
+    {9675, Cause::Value, 5300, 6991},          // Beast Training
+    {9685, Cause::Matrix, 7329, 7328},         // Redeeming the Dead; PZ1b: 9678 summons at a brazier, not taught
+    {9691, Cause::Value, 5503, 5502},          // Return to Silvermoon
+    {9712, Cause::Placeholder, 34768, 34769},  // The Thalassian Warhorse
+    {10350, Cause::Value, 8121, 71},           // Behomat
     {12228, Cause::Placeholder, 28285, 28272},  // Reacquiring the Magic [PH]
     {12687, Cause::Scripted, 52382, 48778},     // Into the Realm of Shadows
     {12801, Cause::Scripted, 53821, 50977},     // The Light of Dawn
@@ -309,8 +309,9 @@ State StateFor(Row const& classQuest, Walk const& walk, BotFacts const& bot, Tra
     return State::Doable;
 }
 
-// The planner's answer about a way to a quest's giver: Unknown when its search was cut short or the travel graph is not
-// ready (no verdict: nothing fails for it)
+// The planner's answer about a way to a quest's next place (the giver, a held step's open field or hand-in): Unknown
+// when its search was cut short or unsure (stuck marks, an instance), the travel graph is not ready or no such place
+// is known (no verdict: nothing fails for it)
 enum class Route : std::uint8_t
 {
     Yes,
@@ -330,7 +331,7 @@ enum class Verdict : std::uint8_t
     Failed,      // the class quest or a step of the bot's chain given up GIVE_UP_LIMIT times, or definitely no route
     StepWaits,   // the next step waits on a predecessor past the join's walk (ordinary questing does it)
     LowLevel,    // the next step's level
-    Unknown,     // the way to the next step's giver is not known yet
+    Unknown,     // the way to the next step's place is not known (yet)
     Count
 };
 constexpr std::array<char const*, static_cast<std::size_t>(Verdict::Count)> VERDICT_WORDS = {

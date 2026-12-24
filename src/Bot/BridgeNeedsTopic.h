@@ -127,13 +127,24 @@ inline std::string NeedLine(NeedsInput const& in, UpkeepNeeds::Need const& need)
     std::string what = NeedWhat(in, need);
     if (what.empty())
         what = UpkeepNeeds::OrderWord(need.order);
-    if (need.copper == 0)  // a pet to tame, a free stable slot: no price to name
+    if (need.copper == 0)  // a pet to tame, a free stable slot, gear bought with PvP earnings: no gold price to name
+    {
+        bool const earned = need.honor || need.arenaPoints || need.marks;
         return std::string(need.due ? Lookups::NEEDS_MUST_GET : Lookups::NEEDS_WILL_GET) + what +
-               (need.due ? "" : Lookups::NEEDS_WHEN_PASSING) + Lookups::NEEDS_NO_COST + need.without + ".";
+               (need.due ? "" : Lookups::NEEDS_WHEN_PASSING) +
+               (earned ? Lookups::NEEDS_NO_GOLD : Lookups::NEEDS_NO_COST) + need.without + ".";
+    }
     std::string const set =
         need.funded >= need.copper ? std::string(Lookups::NEEDS_ALL_SET_ASIDE)
         : need.funded > 0 ? Lookups::NEEDS_PART_OPENS + UpkeepNeeds::Money(need.funded) + Lookups::NEEDS_PART_SET_ASIDE
                           : std::string(Lookups::NEEDS_NONE_SET_ASIDE);
+    if (need.order == UpkeepNeeds::NeedOrder::Market)  // never due; copper is the total for the units
+    {
+        bool const each = need.units > 1;
+        return std::string(Lookups::NEEDS_MARKET_LEAD) + what + Lookups::NEEDS_MARKET_PAY +
+               UpkeepNeeds::Money(each ? need.copper / need.units : need.copper) +
+               (each ? Lookups::NEEDS_MARKET_EACH : "") + ", " + set + ".";
+    }
     return std::string(need.due ? Lookups::NEEDS_MUST_PAY : Lookups::NEEDS_WILL_PAY) + what +
            (need.due ? "" : Lookups::NEEDS_WHEN_PASSING) + ": " + UpkeepNeeds::Money(need.copper) + ", " + set +
            Lookups::NEEDS_GOING_WITHOUT + need.without + ".";
@@ -142,8 +153,15 @@ inline std::string NeedLine(NeedsInput const& in, UpkeepNeeds::Need const& need)
 // The first need the bot's gold does not cover, else the riding rank in the reserve that is not bought yet
 inline std::string ShortFor(NeedsInput const& in, UpkeepNeeds::NeedList const& list)
 {
+    using UpkeepNeeds::NeedOrder;
+    // The needs paid from the gold above the reserve are never what the shortfall is for
+    auto const inReserve = [](NeedOrder order)
+    {
+        return order != NeedOrder::Use && order != NeedOrder::Market && order != NeedOrder::PvpGear &&
+               order != NeedOrder::Pet;
+    };
     for (UpkeepNeeds::Need const& need : list.needs)
-        if (need.funded < need.copper)
+        if (inReserve(need.order) && need.funded < need.copper)
         {
             std::string const what = NeedWhat(in, need);
             return what.empty() ? UpkeepNeeds::OrderWord(need.order) : what;

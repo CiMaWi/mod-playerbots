@@ -82,14 +82,15 @@ enum class TieWord : std::uint8_t
     Walk,    // the shorter walk to the first stop
     // Questing-3 QT36b, QT37: the stop under way (QT.25's key, NodeRoute::Ask::underWay)
     UnderWay,
-    Begun,  // questing-4 QU39 (QU.30): a quest with credits
-    Draw,   // questing-4 QU48 (QU.36): the bot's draw among equal new starts in its zone (NodeRoute::DrawPick)
-    Need,   // questing-4 QU50 (QU.38): the stop stands where a wanted need is served (Ask::services)
+    Begun,    // questing-4 QU39 (QU.30): a quest with credits
+    Draw,     // questing-4 QU48 (QU.36): the bot's draw among equal new starts in its zone (NodeRoute::DrawPick)
+    Need,     // questing-4 QU50 (QU.38): the stop stands where a wanted need is served (Ask::services)
+    OwnArea,  // planner-7 PX9 (PX.4): a hand-in or a field in the area the bot stands in (Ask::areas)
     COUNT
 };
 
 constexpr std::array<char const*, static_cast<std::size_t>(TieWord::COUNT)> TIE_WORDS{
-    "none", "at_hand", "yellow", "walk", "under_way", "begun", "draw", "need"};
+    "none", "at_hand", "yellow", "walk", "under_way", "begun", "draw", "need", "own_area"};
 
 // The parts' times and the loop counts of one route build
 struct Meter
@@ -571,10 +572,10 @@ inline Offer Stay(std::uint32_t node, std::span<NodeSupply const> supply, std::s
         float const more = item.taken - standing;
         // All standing: the kills beyond the standing spawns come in waves of respawns, w waves after the first
         // (Planner-4 PW7): 7 kills at 1 spawn wait six respawns, not one
-        float const seconds = QuestFields::SecondsPerTarget(row.kind, rough);
         float const waves = std::ceil(item.taken / weight) - 1.0f;
-        work = std::max(work, share < 1.0f || crowd < 1.0f ? more * respawn / weight
-                                                           : waves * respawn + (item.taken - waves * weight) * seconds);
+        work = std::max(work, share < 1.0f || crowd < 1.0f
+                                  ? more * respawn / weight
+                                  : waves * respawn + (item.taken - waves * weight) * item.seconds);
     }
     offer.visitOnly = visitOnly && !offer.needs.empty();
     // A stay shorter than the floor bounds its own price
@@ -598,7 +599,7 @@ inline std::vector<Hit> HitsOf(std::span<NodeSupply const> supply, std::span<Nee
     std::vector<Hit> hits;
     for (std::uint32_t at = 0; at < listed.size(); ++at)
     {
-        if (listed[at].alone)
+        if (listed[at].alone || !needs[listed[at].need].left)
             continue;
         for (NeedSource const& source : needs[listed[at].need].sources)
         {

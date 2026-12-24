@@ -30,6 +30,7 @@ public:
     CastHungerForBloodAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "hunger for blood") {}
 
     std::string const GetTargetName() override { return "current target"; }
+    bool isUseful() override;
 };
 
 class CastSprintAction : public CastBuffSpellAction
@@ -64,10 +65,12 @@ public:
     CastKickAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "kick") {}
 };
 
-class CastFeintAction : public CastBuffSpellAction
+// KC.202: Feint lowers the bot's threat on its current target, in melee reach (a Shed row, as the druid's Cower)
+class CastFeintAction : public CastMeleeSpellAction
 {
 public:
-    CastFeintAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "feint") {}
+    CastFeintAction(PlayerbotAI* botAI) : CastMeleeSpellAction(botAI, "feint") {}
+    bool isUseful() override;
 };
 
 class CastColdBloodAction : public CastBuffSpellAction
@@ -76,10 +79,14 @@ public:
     CastColdBloodAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "cold blood") {}
 };
 
+// KC16e-4: Dismantle, a Defensive row's cast, useful only on a current target that wields a weapon and is not yet
+// disarmed (the core's own check of a disarm, SpellInfo.cpp: a mechanic disarm needs a weapon to take)
 class CastDismantleAction : public CastSpellAction
 {
 public:
     CastDismantleAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "dismantle") {}
+
+    bool isUseful() override;
 };
 
 class CastDistractAction : public CastSpellAction
@@ -100,6 +107,19 @@ class CastBlindAction : public CastDebuffSpellAction
 {
 public:
     CastBlindAction(PlayerbotAI* botAI) : CastDebuffSpellAction(botAI, "blind") {}
+};
+
+// The hold rows' pair (KC.203): on the extra enemy of `cc target`. The plain ones go to the bot's own target
+class CastBlindCcAction : public CastCrowdControlSpellAction
+{
+public:
+    CastBlindCcAction(PlayerbotAI* botAI) : CastCrowdControlSpellAction(botAI, "blind") {}
+};
+
+class CastGougeCcAction : public CastCrowdControlSpellAction
+{
+public:
+    CastGougeCcAction(PlayerbotAI* botAI) : CastCrowdControlSpellAction(botAI, "gouge") {}
 };
 
 class CastBladeFlurryAction : public CastBuffSpellAction
@@ -132,15 +152,43 @@ public:
     CastEnvenomAction(PlayerbotAI* botAI) : CastMeleeSpellAction(botAI, "envenom") {}
 
     bool isUseful() override;
-    bool isPossible() override;
 };
 
 class CastTricksOfTheTradeOnMainTankAction : public BuffOnMainTankAction
 {
 public:
-    CastTricksOfTheTradeOnMainTankAction(PlayerbotAI* botAI) : BuffOnMainTankAction(botAI, "tricks of the trade", true) {}
+    CastTricksOfTheTradeOnMainTankAction(PlayerbotAI* botAI) : BuffOnMainTankAction(botAI, "tricks of the trade", true)
+    {
+    }
 
     bool isUseful() override;
+};
+
+// KC16e-4: the group's damage dealer in reach (20 yd) other than the bot, the first by the group's order
+class TricksDpsTargetValue : public UnitCalculatedValue
+{
+public:
+    TricksDpsTargetValue(PlayerbotAI* botAI) : UnitCalculatedValue(botAI, "tricks dps target") {}
+
+    Unit* Calculate() override;
+};
+
+// Tricks of the Trade on a damage dealer (its row: below the tank's Redirect row); the cast is the same spell
+class CastTricksOfTheTradeOnDpsAction : public CastBuffSpellAction
+{
+public:
+    CastTricksOfTheTradeOnDpsAction(PlayerbotAI* botAI)
+        : CastBuffSpellAction(botAI, "tricks of the trade", true), actionName("tricks of the trade on dps")
+    {
+    }
+
+    Value<Unit*>* GetTargetValue() override;
+    std::string const GetTargetName() override { return "tricks dps target"; }
+    std::string const& getName() override { return actionName; }
+    bool isUseful() override;
+
+private:
+    std::string actionName;
 };
 
 class FanOfKnivesAction : public CastMeleeSpellAction
@@ -149,6 +197,44 @@ public:
     FanOfKnivesAction(PlayerbotAI* botAI) : CastMeleeSpellAction(botAI, "fan of knives") {}
 
     ActionThreatType getThreatType() override { return ActionThreatType::Aoe; }
+};
+
+// KC16e-1, Subtlety: Hemorrhage is the builder of the tree, in melee reach
+class CastHemorrhageAction : public CastMeleeSpellAction
+{
+public:
+    CastHemorrhageAction(PlayerbotAI* botAI) : CastMeleeSpellAction(botAI, "hemorrhage") {}
+};
+
+// Premeditation gives two combo points on the current target: useful with none held (the spell's own range gate)
+class CastPremeditationAction : public CastSpellAction
+{
+public:
+    CastPremeditationAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "premeditation") {}
+
+    bool isUseful() override;
+};
+
+// Preparation resets the escapes: useful only while Evasion or Vanish is on cooldown
+class CastPreparationAction : public CastBuffSpellAction
+{
+public:
+    CastPreparationAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "preparation") {}
+
+    bool isUseful() override;
+};
+
+// Shadowstep closes on the current target
+class CastShadowstepAction : public CastSpellAction
+{
+public:
+    CastShadowstepAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "shadowstep") {}
+};
+
+class CastShadowDanceAction : public CastBuffSpellAction
+{
+public:
+    CastShadowDanceAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "shadow dance") {}
 };
 
 #endif

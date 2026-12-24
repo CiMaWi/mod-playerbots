@@ -297,6 +297,16 @@ void Dispatch(Maker const& make)
     talk.quest.objectives[0].talk.friendlyTo = horde;
     talk.have[0] = 0;
     Check(IsWork(step(talk), Work::Kill, 0, 0), "an unknown credit of a foe's creature stays a kill");
+    // An item a creature hands out in its talk; one with a dropper too is looted
+    Situation handed = OneQuest({Objective(ObjectiveKind::Item, 0, 1, {Area(MAP_A, 50, 0)})});
+    handed.quest.objectives[0].sourceKinds = 0;
+    handed.quest.objectives[0].talk = {TalkHow::Select, 9155, 0, alliance, 25342};
+    Check(IsWork(step(handed), Work::Talk, 0, 0), "an item handed out in a talk is asked for");
+    handed.quest.objectives[0].talk.friendlyTo = horde;
+    Check(step(handed).act == Act::Refused, "not from a foe");
+    handed.quest.objectives[0].sourceKinds = SourceBit(SourceKind::Corpse);
+    handed.quest.objectives[0].talk.friendlyTo = alliance;
+    Check(IsWork(step(handed), Work::Loot, 0, 0), "nor one a creature drops");
 
     // An escort or a script's event (the exploration flag without a trigger) is refused before any walk
     Situation escort = OneQuest({Objective(ObjectiveKind::Kill, 0, 10, {Area(MAP_A, 5, 0)})});
@@ -326,6 +336,36 @@ void Dispatch(Maker const& make)
     Situation unmarked = beat;
     unmarked.quest.eventUse.talk = {};
     Check(std::string(EndWord(step(unmarked))) == "unsupported:event", "the event without the mark stays refused");
+
+    // Questing-coverage WQC1: an event of a scene its giver starts is worked at the giver
+    Situation scene = beat;
+    scene.quest.eventUse.talk.how = TalkHow::Guard;
+    Check(ObjectiveCount(scene.quest) == 1 && IsWork(step(scene), Work::Escort, 0, 0),
+          "a giver's scene is worked by escort at the giver");
+    scene.quest.eventUse.talk.creature = 0;
+    Check(step(scene).act == Act::Refused, "a scene without its giver stays refused");
+
+    // Questing-coverage WQC1: a creature to kill its giver brings out at the accept is the giver's scene too
+    Situation brought = OneQuest({Objective(ObjectiveKind::Kill, 0, 1, {Area(MAP_A, 5, 0)})});
+    brought.quest.objectives[0].talk = {TalkHow::Guard, 0, 0, 0, 6546};
+    Check(IsWork(step(brought), Work::Escort, 0, 0), "a creature the giver brings out is worked by escort");
+
+    // Questing-coverage WQC1: an event a talk gives is worked by talk at the talker, for a side it is no foe of
+    Situation told = OneQuest({Objective(ObjectiveKind::Kill, 0, 10, {Area(MAP_A, 50, 0)})});
+    told.quest.event = QuestEvent::Script;
+    told.quest.eventUse.talk = {TalkHow::Select, 1322, 0, alliance, 8479, {{1321, 0}}};
+    told.quest.eventUse.areas = {Area(MAP_A, 20, 0)};
+    Check(ObjectiveCount(told.quest) == 2 && IsWork(step(told), Work::Talk, 1, 0),
+          "a talk's event is worked by talk, nearest first");
+    Situation foe = told;
+    foe.quest.eventUse.talk.friendlyTo = horde;
+    Check(step(foe).act == Act::Refused, "a foe's talk gives no event: refused");
+    Situation untold = told;
+    untold.quest.eventUse.talk.how = TalkHow::Unknown;
+    Check(ObjectiveCount(untold.quest) == 1 && step(untold).act == Act::Refused,
+          "an event whose option no page leads to stays refused");
+    told.explored = true;
+    Check(IsWork(step(told), Work::Kill, 0, 0), "the event told: the kill is left");
     beat.explored = true;
     Check(step(beat).act == Act::TurnIn, "the beaten giver's event happened: the turn-in");
 
@@ -346,8 +386,9 @@ void Dispatch(Maker const& make)
 
     Check(std::string(CapabilityOf(Work::Escort).name) == "escort" &&
               std::string(CapabilityOf(Work::Escort).refusal) == "unsupported:escort" &&
-              !CapabilityOf(Work::Escort).done,
-          "escort is a row refused by name");
+              CapabilityOf(Work::Escort).done && RetakesAtGiver(Work::Escort) && RetakesAtGiver(Work::Beat) &&
+              !RetakesAtGiver(Work::Talk),
+          "escort is a row the executor does, begun at the giver as a beat (WQC1)");
     Check(CapabilityOf(Work::Kill).done && CapabilityOf(Work::Loot).done, "kill and loot are rows the executor does");
     Check(CapabilityOf(Work::Beat).done && std::string(CapabilityOf(Work::Beat).name) == "beat" &&
               std::string(CapabilityOf(Work::Beat).refusal) == "unsupported:beat",
@@ -404,6 +445,38 @@ void SeekSources()
     Check(capped.size() == SEEK_ENTRIES && capped.front() == 119, "at most SEEK_ENTRIES, the likeliest kept");
 }
 
+// Planner-5 PY23: how a client opens an object by its lock (OpeningOf); the core drops the plain use of the others
+void ObjectOpenings()
+{
+    using Kind = LockCase::Kind;
+    using Lock = std::array<LockCase, 8>;
+    auto const way = [](Lock const& lock) { return OpeningOf(lock).way; };
+    LockCase const skill{.kind = Kind::Skill, .hasSpell = true};
+    LockCase const picked{.kind = Kind::Skill, .needsSkill = true, .hasSpell = true};
+    LockCase const plainKey{.kind = Kind::Key, .held = true};
+    LockCase const openingKey{.kind = Kind::Key, .held = true, .opensLocks = true};
+    LockCase const noKey{.kind = Kind::Key};
+    LockCase const noOpeningKey{.kind = Kind::Key, .opensLocks = true};
+
+    Check(way(Lock{}) == ObjectWay::Use, "no lock case: the plain use");
+    // Quest 953's objects (lock 43), quest 1884's heaps (lock 99) and the raid's objects (lock 1635: its case names a
+    // skill value of 1, but no skill line stands behind its type)
+    Check(way(Lock{skill}) == ObjectWay::Spell, "a skill case without a skill line: its opening spell at the object");
+    Check(OpeningOf(Lock{noKey, skill}).slot == 1 && way(Lock{noKey, skill}) == ObjectWay::Spell,
+          "a key case not held beside such a skill case: the spell of the skill's case");
+    Check(way(Lock{LockCase{.kind = Kind::Skill}}) == ObjectWay::Locked, "a skill case no spell opens is locked");
+    Check(OpeningOf(Lock{LockCase{.kind = Kind::Skill}, skill}).slot == 1, "either skill case serves (lock 57)");
+    Check(way(Lock{picked}) == ObjectWay::Locked, "a skill case that asks a skill's value is locked");
+    Check(way(Lock{noKey}) == ObjectWay::Locked, "a key not held is locked");
+    Check(way(Lock{noOpeningKey}) == ObjectWay::Locked, "an opening key not held is locked");
+    Check(way(Lock{plainKey}) == ObjectWay::Use, "a key held whose use opens no lock: the plain use");
+    Check(way(Lock{openingKey}) == ObjectWay::Key && OpeningOf(Lock{picked, openingKey}).slot == 1,
+          "a key held whose use opens locks: the key used on the object");
+    Check(way(Lock{skill, plainKey}) == ObjectWay::Use, "a plain key held decides before the skill case, as the core");
+    Check(way(Lock{openingKey, plainKey}) == ObjectWay::Key, "the first key held decides, as the core");
+    Check(way(Lock{LockCase{.kind = Kind::Other}}) == ObjectWay::Locked, "a lock's own spell is locked");
+}
+
 // WT35e: what the executor does with an object it sees, and the locked end. The seek of a chest objective takes its
 // item's object sources, the likeliest first
 void ObjectVerdicts()
@@ -413,6 +486,8 @@ void ObjectVerdicts()
     goober.ready = true;
     Check(ObjectVerdict(goober) == ObjectAct::Walk, "an object out of reach is walked to");
     goober.inReach = true;
+    Check(ObjectVerdict(goober) == ObjectAct::Locked, "an object whose lock the bot cannot open is locked");
+    goober.opens = true;
     Check(ObjectVerdict(goober) == ObjectAct::Use, "an object in reach is used once through its handler");
     // G352: Syrise used the Shrine 2.6 yd short of her stand point, in reach while her approach still walked
     ObjectSeen early = goober;
@@ -664,15 +739,18 @@ void Invariant(Maker const& make)
 }
 
 // The executor's clocks and its passed set, with rules a mutant may replace
-using PursueFn = std::function<Pause(std::uint32_t&, bool&, bool, std::uint32_t)>;
+using PursueFn = std::function<Pause(std::uint32_t&, bool&, bool, bool, std::uint32_t)>;
 using StalledFn = std::function<bool(float&, float&, std::uint32_t&, bool, std::uint32_t, float)>;
 using Ring = std::array<std::uint64_t, PASSED_TARGETS>;
 using RememberFn = std::function<void(Ring&, std::uint8_t&, std::uint64_t)>;
 
 struct ClockRules
 {
-    PursueFn pursue = [](std::uint32_t& engaged, bool& ticking, bool combat, std::uint32_t since)
-    { return Pursue(engaged, ticking, combat, since); };
+    PursueFn pursue = [](std::uint32_t& engaged, bool& ticking, bool combat, bool reach, std::uint32_t since)
+    { return Pursue(engaged, ticking, combat, reach, since); };
+    std::function<bool(bool, bool, bool, bool)> restarts =
+        [](bool watching, bool toTarget, bool wasToTarget, bool samePoint)
+    { return WalkRestarts(watching, toTarget, wasToTarget, samePoint); };
     StalledFn stalled = [](float& nearest, float& best, std::uint32_t& stalledMs, bool first, std::uint32_t since,
                            float yards) { return WalkStalled(nearest, best, stalledMs, first, since, yards); };
     RememberFn remember = [](Ring& ring, std::uint8_t& next, std::uint64_t id) { Remember(ring, next, id); };
@@ -889,7 +967,7 @@ void Clocks(ClockRules const& rules)
     int ticks = 0;
     while (!PursuitOver(engaged) && ticks < 1000)
     {
-        rules.pursue(engaged, ticking, false, ticks ? 1000 : 0);
+        rules.pursue(engaged, ticking, false, true, ticks ? 1000 : 0);
         ++ticks;
     }
     Check(ticks == 46, "1 s engage ticks pass a target over after 45 s (" + std::to_string(ticks) + " ticks)");
@@ -898,18 +976,18 @@ void Clocks(ClockRules const& rules)
     engaged = 0;
     ticking = false;
     for (int i = 0; i < 21; ++i)
-        rules.pursue(engaged, ticking, false, i ? 1000 : 0);
+        rules.pursue(engaged, ticking, false, true, i ? 1000 : 0);
     std::uint32_t const before = engaged;
     int combats = 0;
     for (int i = 0; i < 30; ++i)
-        if (rules.pursue(engaged, ticking, true, 1000) == Pause::Combat)
+        if (rules.pursue(engaged, ticking, true, true, 1000) == Pause::Combat)
             ++combats;
-    rules.pursue(engaged, ticking, false, 30000);
+    rules.pursue(engaged, ticking, false, true, 30000);
     Check(before == 20000 && engaged == before && combats == 1,
           "a fight holds the pursuit, never restarts it (" + std::to_string(engaged) + " ms)");
 
     // A gap holds it too: a pause counts as CLOCK_GAP_MS
-    Pause const gap = rules.pursue(engaged, ticking, false, 60000);
+    Pause const gap = rules.pursue(engaged, ticking, false, true, 60000);
     Check(gap == Pause::Gap && engaged == before + CLOCK_GAP_MS,
           "a 60 s gap counts 5 s and is seen (" + std::to_string(engaged) + " ms)");
 
@@ -919,7 +997,7 @@ void Clocks(ClockRules const& rules)
     ticks = 0;
     while (!PursuitOver(engaged) && ticks < 1000)
     {
-        rules.pursue(engaged, ticking, false, ticks ? 20000 : 0);
+        rules.pursue(engaged, ticking, false, true, ticks ? 20000 : 0);
         ++ticks;
     }
     Check(ticks <= 10, "ticks 20 s apart pass a target over within 10 ticks (" + std::to_string(ticks) + ")");
@@ -938,6 +1016,46 @@ void Clocks(ClockRules const& rules)
     for (stall = false; !stall && ticks < 1000; ++ticks)
         stall = rules.stalled(nearest, best, stalledMs, ticks == 0, ticks ? 1000 : 0, 120.0f);
     Check(ticks == 31, "a walk without gain is given up after 30 s (" + std::to_string(ticks) + " ticks), not 90 s");
+
+    // PY13a: the pursuit counts in reach only. A 90 s walk that gains arrives with the clock at 0, then 45 s in reach
+    engaged = 0;
+    ticking = false;
+    nearest = -1.0f;
+    stalledMs = 0;
+    stall = false;
+    for (int i = 0; i <= 90; ++i)
+    {
+        rules.pursue(engaged, ticking, false, false, i ? 1000 : 0);
+        stall = rules.stalled(nearest, best, stalledMs, i == 0, i ? 1000 : 0, 700.0f - 6.5f * static_cast<float>(i)) ||
+                stall;
+    }
+    Check(!stall && engaged == 0,
+          "a 90 s walk that gains arrives with the pursuit at 0 (" + std::to_string(engaged) + " ms)");
+    ticks = 0;
+    while (!PursuitOver(engaged) && ticks < 1000)
+    {
+        rules.pursue(engaged, ticking, false, true, 1000);
+        ++ticks;
+    }
+    Check(ticks == 45,
+          "in reach and never confirmed, the target is passed over after 45 s (" + std::to_string(ticks) + " ticks)");
+    // Out of reach without gain the walk's stall ends it, not the pursuit
+    engaged = 0;
+    ticking = false;
+    nearest = -1.0f;
+    stalledMs = 0;
+    for (stall = false, ticks = 0; !stall && ticks < 1000; ++ticks)
+    {
+        rules.pursue(engaged, ticking, false, false, ticks ? 1000 : 0);
+        stall = rules.stalled(nearest, best, stalledMs, ticks == 0, ticks ? 1000 : 0, 120.0f);
+    }
+    Check(ticks == 31 && engaged == 0, "out of reach without gain the walk's stall ends it");
+    // A held target that moves keeps the walk's watch; a place walk to another point, another kind or none starts one
+    Check(!rules.restarts(true, true, true, false), "a moving target does not restart the walk's watch");
+    Check(rules.restarts(true, false, false, false) && !rules.restarts(true, false, false, true),
+          "a walk to another place starts a new watch");
+    Check(rules.restarts(false, true, true, true) && rules.restarts(true, true, false, true),
+          "no watch or another kind starts a new one");
 
     // After a pause the walk is measured from where the bot stands, its time held
     nearest = -1.0f;
@@ -1018,7 +1136,7 @@ bool ExploreWalkCarried(float radius, float depth, bool aimOnGround, ReachRule r
     std::uint32_t const type = far ? 0x84u : 0x1u;
     float const endToAim = far ? aimToMesh : 0.8f;
     float const reach = rule(TriggerSize(radius, 0.0f, 0.0f, 0.0f), gap);
-    return GoTo::Carried(type, 2.0f, endToAim, reach);
+    return GoTo::Carried(type, endToAim, reach);
 }
 
 void ExploreReaches(ReachRule rule, bool aimOnGround)
@@ -1080,6 +1198,20 @@ void TalkVerdicts()
     select.helloSent = true;
     select.optionShown = true;
     Check(TalkVerdict(select) == TalkAct::Select, "then picks the option the open menu shows");
+    // Questing-coverage WQC1: a talk of several pages: each is read, then the option that leads on is picked
+    TalkSeen pages = select;
+    pages.optionShown = false;
+    pages.wayShown = true;
+    Check(TalkVerdict(pages) == TalkAct::Hold, "a page that leads on is read first");
+    pages.pageRead = true;
+    Check(TalkVerdict(pages) == TalkAct::Page, "then its option on the way is picked");
+    pages.pages = TALK_PAGES;
+    Check(TalkVerdict(pages) == TalkAct::NoOption, "a talk that goes round in circles is passed over");
+    TalkSeen lastPage = select;
+    lastPage.pages = 3;
+    Check(TalkVerdict(lastPage) == TalkAct::Hold, "the last page is read too");
+    lastPage.pageRead = true;
+    Check(TalkVerdict(lastPage) == TalkAct::Select, "then its option is picked");
     TalkSeen hidden = select;
     hidden.optionShown = false;
     Check(TalkVerdict(hidden) == TalkAct::NoOption, "an option the menu hides: passed over");
@@ -1093,6 +1225,15 @@ void TalkVerdicts()
     giver.present = true;
     giver.inReach = true;
     Check(BeatVerdict(giver) == BeatAct::Restart, "a friendly idle giver in reach: the quest dropped and taken again");
+    BeatSeen settling = giver;
+    settling.settling = true;
+    BeatSeen settlingSpent = settling;
+    settlingSpent.restarts = BEAT_RESTARTS;
+    BeatSeen settlingGone = settling;
+    settlingGone.present = false;
+    Check(BeatVerdict(settling) == BeatAct::Hold && BeatVerdict(settlingSpent) == BeatAct::Hold &&
+              BeatVerdict(settlingGone) == BeatAct::Skip,
+          "PY26: just after the hold's start or a restart the giver is not taken again, and not yet passed over");
     BeatSeen far = giver;
     far.inReach = false;
     Check(BeatVerdict(far) == BeatAct::Walk, "out of reach: walked to");
@@ -1107,6 +1248,13 @@ void TalkVerdicts()
     BeatSeen other = giver;
     other.busy = true;
     Check(BeatVerdict(other) == BeatAct::Hold, "friendly but in another's fight: held, no take into that fight");
+    BeatSeen away = giver;
+    away.away = true;
+    BeatSeen awayFar = away;
+    awayFar.inReach = false;
+    Check(BeatVerdict(away) == BeatAct::Hold && BeatVerdict(awayFar) == BeatAct::Walk &&
+              !PursuitOver(PURSUIT_MS, BEAT_AWAY_MS) && PursuitOver(BEAT_AWAY_MS, BEAT_AWAY_MS),
+          "in another player's scene, no quest on offer: walked to, then waited for beyond the pursuit clock");
     BeatSeen ownFight = giver;
     ownFight.inCombat = true;
     Check(BeatVerdict(ownFight) == BeatAct::Hold, "the bot in a fight of its own: held");
@@ -1134,7 +1282,6 @@ void TalkVerdicts()
     Check(!CreditsTrigger(false, false, true, false), "another map: none");
     Check(!CreditsTrigger(false, true, false, false), "outside the trigger: none");
     Check(!CreditsTrigger(true, true, true, false), "in combat: none");
-    Check(CREDIT_QUESTS_MAX == 25, "at most 25 quests of the log are looked at");
     // Mutants: each one drops a rule, and a row above must then fail
     auto const dropsCombat = [](bool, bool sameMap, bool inside, bool explored)
     { return sameMap && inside && !explored; };
@@ -1251,6 +1398,44 @@ void Capabilities(Marker const& marked)
     Check(FirstRefusal(mixed.quest, ALLIANCE).objective == 1, "the mixed quest is refused at its item objective");
 }
 
+// WPC44a: a quest is items-only when it is refused for items and asks for nothing else, whatever other items a world
+// source holds; another work beside them, done by the executor or refused, disqualifies it
+void ItemsOnly()
+{
+    auto const marked = [](std::vector<QuestObjective> objectives, QuestEvent event = QuestEvent::None)
+    {
+        QuestRecord quest;
+        quest.objectives = std::move(objectives);
+        quest.event = event;
+        std::vector<QuestRecord> one{quest};
+        MarkRefusals(one);
+        return AsksItemsOnly(one[0]);
+    };
+    auto const item = [](std::int32_t slot, std::uint8_t sources)
+    {
+        QuestObjective objective = Objective(ObjectiveKind::Item, slot, 2, {});
+        objective.sourceKinds = sources;
+        return objective;
+    };
+    QuestObjective const made = item(4, 0);
+    QuestObjective const looted = item(5, SourceBit(SourceKind::Corpse));
+    QuestObjective given = item(6, 0);
+    given.given = true;
+    QuestObjective const turnin{ObjectiveKind::Turnin, 0, 0, POI_TURNIN, {}};
+    Check(marked({made, turnin}), "items-only: one made item");
+    Check(marked({made, looted, turnin}), "items-only: a made item beside a looted one");
+    Check(marked({made, given, turnin}), "items-only: a made item beside the start item");
+    Check(!marked({looted, turnin}), "items-only: a looted item alone is not refused");
+    Check(!marked({given, turnin}), "items-only: a delivery is not refused");
+    Check(!marked({turnin}), "items-only: a talk is not refused");
+    Check(!marked({made, Objective(ObjectiveKind::Kill, 0, 4, {Area(MAP_A, 30, 0)}), turnin}),
+          "items-only: a kill beside the item");
+    Check(!marked({made, Objective(ObjectiveKind::Explore, POI_NONE, 1, {Area(MAP_A, 30, 0)}), turnin}),
+          "items-only: an exploration beside the item");
+    for (QuestEvent const event : {QuestEvent::Script, QuestEvent::Escort})
+        Check(!marked({made, turnin}, event), "items-only: an event beside the item");
+}
+
 void CapabilityMutant(char const* name, Marker const& marked)
 {
     Tally local;
@@ -1266,6 +1451,7 @@ void All(Maker const& make)
     Dispatch(make);
     RefusalAtStart(make);
     SeekSources();
+    ObjectOpenings();
     ObjectVerdicts();
     TalkVerdicts();
     MetNeverWorked(make);
@@ -1569,6 +1755,12 @@ void EnderAway(AwayRules const& rules)
     auto const inLog = [](std::uint32_t) { return true; };
     {
         QuestAway::Book book;
+        for (std::uint32_t quest = 1; quest <= 40; ++quest)
+            rules.judge(book, quest, 1000, HOLD);
+        Check(rules.held(book, 1000, inLog).size() == 40, "away: a log of 40 quests holds all 40, none dropped");
+    }
+    {
+        QuestAway::Book book;
         Check(rules.judge(book, QUEST, 1000, HOLD) == Verdict::Away, "away: no living ender is Away");
         Check(rules.held(book, 1000, inLog) == std::vector<std::uint32_t>{QUEST}, "away: the quest is held");
         Check(rules.held(book, 50999, inLog) == std::vector<std::uint32_t>{QUEST}, "away: held until the respawn");
@@ -1663,6 +1855,7 @@ int main()
     Rewards();
     Givers();
     Capabilities(Marked);
+    ItemsOnly();
     CapabilityMutant("marks the Alliance's refusal for both sides",
                      [](QuestRecord const& quest, std::uint8_t) { return Marked(quest, ALLIANCE); });
     CapabilityMutant("ignores the event",
@@ -1700,21 +1893,29 @@ int main()
     Mutant("keeps hidden state", STICKY);
     Clocks(ClockRules{});
     ClockRules restartsAfterFight;
-    restartsAfterFight.pursue = [](std::uint32_t& engaged, bool& ticking, bool combat, std::uint32_t since)
+    restartsAfterFight.pursue = [](std::uint32_t& engaged, bool& ticking, bool combat, bool reach, std::uint32_t since)
     {
         if (combat)
             engaged = 0;
-        return Pursue(engaged, ticking, combat, since);
+        return Pursue(engaged, ticking, combat, reach, since);
     };
     ClockMutant("restarts the pursuit after a fight", restartsAfterFight);
     ClockRules restartsAfterGap;
-    restartsAfterGap.pursue = [](std::uint32_t& engaged, bool& ticking, bool combat, std::uint32_t since)
+    restartsAfterGap.pursue = [](std::uint32_t& engaged, bool& ticking, bool combat, bool reach, std::uint32_t since)
     {
         if (since > CLOCK_GAP_MS)
             engaged = 0;
-        return Pursue(engaged, ticking, combat, since);
+        return Pursue(engaged, ticking, combat, reach, since);
     };
     ClockMutant("restarts the pursuit after a gap", restartsAfterGap);
+    ClockRules countsWalk;
+    countsWalk.pursue = [](std::uint32_t& engaged, bool& ticking, bool combat, bool, std::uint32_t since)
+    { return Pursue(engaged, ticking, combat, true, since); };
+    ClockMutant("counts the walk toward the pursuit", countsWalk);
+    ClockRules restartsOnMove;
+    restartsOnMove.restarts = [](bool watching, bool toTarget, bool wasToTarget, bool samePoint)
+    { return !watching || toTarget != wasToTarget || !samePoint; };
+    ClockMutant("restarts the walk when its target moves", restartsOnMove);
     ClockRules walkRestarts;
     walkRestarts.stalled =
         [](float& nearest, float& best, std::uint32_t& stalledMs, bool first, std::uint32_t since, float yards)

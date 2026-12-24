@@ -7,13 +7,18 @@
 #include "ReachTargetActions.h"
 #include "CombatRecord.h"
 #include "Event.h"
+#include "HealRules.h"
+#include "LastMovementValue.h"
 #include "MoveSpline.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "PvpValues.h"
 #include "ServerFacade.h"
 #include "Steering.h"
+#include "SteeringStore.h"
 #include "Timer.h"
 #include "WorldLog.h"
+#include "WorldPvp.h"
 
 namespace
 {
@@ -91,6 +96,24 @@ float LayerSightOf(PlayerbotAI* botAI, std::uint64_t anchor)
 }
 }  // namespace
 
+void StopReachPath(PlayerbotAI* botAI)
+{
+    constexpr float sameEndYards = 0.5f;
+    Player* const bot = botAI->GetBot();
+    Steering::Store* const store = botAI->steering.get();
+    if (!store || !store->fightPath || bot->movespline->Finalized())
+        return;
+    G3D::Vector3 const end = bot->movespline->FinalDestination();
+    if (std::hypot(end.x - store->fightPathX, end.y - store->fightPathY) >= sameEndYards)
+        return;
+    botAI->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get().clear();
+    bot->GetMotionMaster()->Clear(false);
+    bot->StopMoving();
+    // The layer's own stop: a foreign one would switch its rows off, the harmful areas' with them (FP3)
+    ++store->stops;
+    store->fightPath = false;
+}
+
 // FP2 (CF13c): in a fight the action is a permission. It switches the fight source's reach row on for its anchor (the
 // target; a healer's patient) and the layer moves the bot there at its own step; the action orders today's path only
 // where the step left the approach to it (FP4: far, out of sight, a height, no floor, or the layer cannot order).
@@ -101,13 +124,30 @@ bool ReachTargetAction::Execute(Event /*event*/)
     refusal = Refusal::None;
     Unit* target = AI_VALUE(Unit*, GetTargetName());
     bool const done = Reach(target);
+    // World PvP: an enemy player the approach never finds a way to is given up
+    if (!done && refusal == Refusal::Mesh && target && target->IsPlayer())
+        WorldPvp::NoteNoWay(botAI, target);
     if (traceBranches && target && CombatRecord::Any() && botAI->combatRecord)
         TraceBranch(target, done);
     return done;
 }
 
+bool ReachTargetAction::MayGrant()
+{
+    if (!permission || !botAI->steering || !botAI->steering->fightArmed)
+        return false;
+
+    Unit* const target = AI_VALUE(Unit*, GetTargetName());
+    return target && !Steering::FightWantsPath(botAI, target->GetGUID().GetRawValue());
+}
+
 bool ReachTargetAction::Reach(Unit* target)
 {
+    if (IsHiddenEnemyPlayer(bot, target))
+    {
+        StopReachPath(botAI);
+        return false;
+    }
     if (!permission || !target)
         return ReachCombatTo(target, distance);
     if (!IsMovingAllowed(target))
@@ -215,6 +255,10 @@ void ReachTargetAction::TraceBranch(Unit* target, bool done)
 
 bool ReachTargetAction::isUseful()
 {
+    // Positioning VP17: behind cover from a cast, out of sight is where the bot wants to be
+    if (Steering::StandHolds(botAI))
+        return false;
+
     // do not move while staying
     if (botAI->HasStrategy("stay", botAI->GetState()))
     {
@@ -235,6 +279,9 @@ std::string const ReachTargetAction::GetTargetName() { return "current target"; 
 
 bool CastReachTargetSpellAction::isUseful()
 {
+    if (Steering::StandHolds(botAI))
+        return false;
+
     // do not move while staying
     if (botAI->HasStrategy("stay", botAI->GetState()))
     {
@@ -254,6 +301,21 @@ ReachPartyMemberToHealAction::ReachPartyMemberToHealAction(PlayerbotAI* botAI)
     : ReachTargetAction(botAI, "reach party member to heal", botAI->GetRange("heal"))
 {
     traceBranches = true;
+}
+
+bool ReachPartyMemberToHealAction::Execute(Event event)
+{
+    bool const done = ReachTargetAction::Execute(event);
+    if (done && !granted)
+        _orderedMs = AI_VALUE(LastMovement&, "last movement").msTime;
+    return done;
+}
+
+bool ReachPartyMemberToHealAction::Walks() const
+{
+    bool const heldByLastMove = refusal == Refusal::Duplicate || refusal == Refusal::Waiting;
+    return heldByLastMove && HealRules::ReachWalks(heldByLastMove, _orderedMs,
+                                                   AI_VALUE(LastMovement&, "last movement").msTime, bot->isMoving());
 }
 
 // CF.324: the pick's draw, else its patient

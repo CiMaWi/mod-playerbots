@@ -9,7 +9,9 @@
 // own and the group's value alike; the group cases (five against three normal enemies low, against six elites hard,
 // a boss raises the group's value to its floor and leaves the own, a member missing from the list lowers the group's
 // life, an enemy on a pet waits, a held or fleeing one waits, a dead member is none); life and fight seconds
-// monotone; a seeded search over random situations for the value's bounds. Item use's own selftest keeps Danger's.
+// monotone; the burst term of a measured loss (KC.28: a weak, a nearly dead or no living enemy; a steady small loss;
+// none without a measured loss); a seeded search over random situations for the value's bounds. Item use's own
+// selftest keeps Danger's.
 
 #include <algorithm>
 #include <cmath>
@@ -105,6 +107,13 @@ void Alone()
           "seconds: one equal enemy lasts 12 s, the bot lives 40 s");
     Check(Near(two.fightS, 24.0f, 0.001f) && Near(two.liveS, 20.0f, 0.01f),
           "seconds: two enemies last 24 s, the bot lives 20 s");
+
+    // a remembered enemy (positioning VP11): it hits nobody the bot knows of, and still counts
+    NearUnit hidden = Enemy(Rank::Player, false, false);
+    hidden.recalled = true;
+    FightDanger const lone = FightDangerOf(Fight(1, {Enemy(Rank::Normal, true, false)}));
+    FightDanger const joined = FightDangerOf(Fight(1, {Enemy(Rank::Normal, true, false), hidden}));
+    Check(joined.danger > lone.danger && joined.fightS > lone.fightS, "recalled: a hidden enemy adds to the danger");
 
     // the own value is Danger, the item rule's
     Situation measured = Fight(1, {Enemy(Rank::Normal, true, false)});
@@ -326,42 +335,190 @@ void Search(std::uint32_t seed, std::uint32_t rounds)
     Check(floor == 0, "search: a living boss floors the group's value (" + std::to_string(floor) + " below)");
 }
 
-// CF17c (CF.189): the highest health share of the fight's living enemies, the defensive rule's tenth
-NearUnit Wounded(float healthPct)
+// KC.28: a measured loss is also weighed as a burst of BURST_SECONDS, against a weak or nearly dead enemy and with no
+// living enemy sampled; without a measured loss the value is the old one (the expected loss has no burst term)
+NearUnit Wounded(float healthPct, std::uint8_t level = LEVEL)
 {
     NearUnit unit = Enemy(Rank::Normal, true, false);
     unit.healthPct = healthPct;
+    unit.level = level;
     return unit;
 }
 
-void EnemyLeft()
+// The bot at healthPct with a measured loss of lossPct of its health a second
+Situation Losing(std::vector<NearUnit> const& units, float healthPct, float lossPct)
 {
-    Check(FightDangerOf(Fight(1, {})).topEnemyLeft == 0.0f, "enemy left: no enemy, none left");
-    Check(Near(FightDangerOf(Fight(1, {Wounded(40.0f)})).topEnemyLeft, 0.4f, 0.0001f),
-          "enemy left: one enemy at 40 % leaves 0.4");
-    Check(Near(FightDangerOf(Fight(1, {Wounded(8.0f), Wounded(70.0f), Wounded(30.0f)})).topEnemyLeft, 0.7f, 0.0001f),
-          "enemy left: several enemies leave the highest share");
-    Check(Near(FightDangerOf(Fight(1, {Wounded(0.0f), Wounded(5.0f)})).topEnemyLeft, 0.05f, 0.0001f),
-          "enemy left: a dead enemy counts for nothing");
-    Check(FightDangerOf(Fight(1, {Wounded(0.0f)})).topEnemyLeft == 0.0f, "enemy left: only a dead enemy, none left");
-    NearUnit away = Wounded(90.0f);
-    away.inFight = false;
-    Check(Near(FightDangerOf(Fight(1, {away, Wounded(20.0f)})).topEnemyLeft, 0.2f, 0.0001f),
-          "enemy left: an enemy out of the fight is not counted");
-    Check(Near(FightDangerOf(Fight(3, {Member(100.0f), Wounded(20.0f)})).topEnemyLeft, 0.2f, 0.0001f),
-          "enemy left: a member is no enemy");
-    Situation calm = Fight(1, {Wounded(60.0f)});
-    calm.inFight = false;
-    Check(FightDangerOf(calm).topEnemyLeft == 0.0f, "enemy left: no fight, none left");
+    Situation situation = Fight(1, units, healthPct);
+    situation.healthLossPerSecond = lossPct * static_cast<float>(situation.maxHealth) / 100.0f;
+    return situation;
+}
+
+void Burst()
+{
+    // 31 % to 2 % in two samples a second apart (14.5 % a second): above 0.15 at either, against a weak enemy (a grey
+    // one of level 1 at full health) and against an enemy at 5 %, which the fight term alone puts at 0.07 on the first
+    std::vector<NearUnit> const weak = {Wounded(100.0f, 1)};
+    std::vector<NearUnit> const dying = {Wounded(5.0f)};
+    for (float const health : {31.0f, 16.5f})
+    {
+        std::string const at = health > 20.0f ? " at 31 %" : " at 16.5 %";
+        Check(FightDangerOf(Losing(weak, health, 14.5f)).danger > 0.15f, "burst: 14.5 %/s against a weak enemy" + at);
+        Check(FightDangerOf(Losing(dying, health, 14.5f)).danger > 0.15f,
+              "burst: 14.5 %/s against an enemy at 5 %" + at);
+    }
+    Check(Near(FightDangerOf(Losing(dying, 31.0f, 14.5f)).liveS, 31.0f / 14.5f, 0.001f),
+          "burst: the measured loss sets the life seconds against a nearly dead enemy");
+
+    // no living enemy sampled: none at all, or only a dead one; 20 %/s at 40 % lives 2 s
+    NearUnit fallen = Wounded(0.0f);
+    for (std::vector<NearUnit> const& units : {std::vector<NearUnit>{}, std::vector<NearUnit>{fallen}})
+    {
+        FightDanger const value = FightDangerOf(Losing(units, 40.0f, 20.0f));
+        std::string const which = units.empty() ? "no enemy" : "a dead enemy";
+        Check(value.fightS == 0.0f, "burst: " + which + " leaves no fight seconds");
+        Check(value.danger > 0.15f, "burst: " + which + ", 20 %/s at 40 % is above 0.15");
+        Check(Near(value.liveS, 2.0f, 0.001f), "burst: " + which + ", 20 %/s at 40 % lives 2 s");
+    }
+
+    // a steady small loss stays quiet: 2 %/s at 80 % against an enemy at 10 %, and the fight term decides against a
+    // fresh normal enemy (about 0.08)
+    Check(FightDangerOf(Losing({Wounded(10.0f)}, 80.0f, 2.0f)).danger < 0.05f,
+          "burst: a steady 2 %/s at 80 % against an enemy at 10 % stays below 0.05");
+    float const fresh = FightDangerOf(Losing({Wounded(100.0f)}, 80.0f, 2.0f)).danger;
+    Check(Near(fresh, SpendDetail::DangerOfRatio(KILL_SECONDS * 0.02f / 0.8f), 0.0001f) && Near(fresh, 0.08f, 0.01f),
+          "burst: against a fresh enemy the fight term alone decides (0.08)");
+
+    // without a measured loss the old value: one enemy at 10 % on a bot at full health, the expected loss
+    FightDanger const expected = FightDangerOf(Fight(1, {Wounded(10.0f)}));
+    Check(Near(expected.danger, SpendDetail::DangerOfRatio(KILL_SECONDS * 0.1f * (1.0f / KILLED_SECONDS)), 0.00001f),
+          "no measured loss: the fight term alone, no burst");
+    Check(Near(expected.liveS, KILLED_SECONDS, 0.01f), "no measured loss: the expected loss sets the life seconds");
+    Situation still = Fight(1, {});
+    Check(FightDangerOf(still).danger == 0.0f && FightDangerOf(still).liveS == NO_LOSS_SECONDS,
+          "no measured loss and no enemy: no danger, no loss");
+}
+// PvP survival VR1: the bot's own danger in a fight with players
+NearUnit Rival(bool onBot)
+{
+    NearUnit unit = Enemy(Rank::Player, onBot, false);
+    return unit;
+}
+
+struct PlayerScene
+{
+    Situation situation;
+    LiveRules::LossWindow window;
+    LiveRules::PlayerFight fight;
+    std::uint32_t startMs = 100000;
+
+    explicit PlayerScene(std::size_t enemies)
+    {
+        situation = Fight(2, Repeat(Rival(true), enemies));
+        for (std::size_t i = 0; i < enemies; ++i)
+            situation.units[i].guid = i + 1;
+        situation.playerFight = true;
+    }
+
+    void Hit(std::uint32_t atMs, float pct)
+    {
+        window.Add(startMs + atMs, static_cast<std::uint32_t>(pct * 100.0f), true);
+        situation.healthPct -= pct;
+    }
+
+    // What the sampler does, then the danger
+    FightDanger At(std::uint32_t atMs)
+    {
+        std::uint32_t const nowMs = startMs + atMs;
+        situation.playerLoss = window.Read(nowMs);
+        fight.Step(nowMs, true, situation.playerLoss.measured);
+        situation.newcomerStrength = 0.0f;
+        for (std::size_t i = 0; i < situation.unitCount; ++i)
+            if (situation.units[i].onBot && fight.Joins(nowMs, situation.units[i].guid))
+                situation.newcomerStrength += SpendDetail::Strength(situation.units[i], situation.level);
+        situation.fightAgeMs = fight.AgeMs(nowMs);
+        situation.hitInFight = fight.Hit();
+        return FightDangerOf(situation);
+    }
+};
+
+constexpr float LOW_SECONDS = 6.0f;       // DefensiveRules' tiers
+constexpr float CRITICAL_SECONDS = 3.0f;
+
+void Players()
+{
+    bool calm = true;
+    for (std::uint32_t phase = 0; phase < 1000; phase += 10)
+    {
+        PlayerScene scene(1);
+        scene.startMs += phase;
+        scene.At(0);
+        scene.Hit(500, 15.0f);
+        for (std::uint32_t ms = 500; ms < 7000; ms += 100)
+            calm = calm && scene.At(ms).liveS > LOW_SECONDS;
+    }
+    Check(calm, "players: one 15 % hit never makes the low tier due, at any phase of the clock");
+
+    PlayerScene unhurt(2);
+    unhurt.At(0);
+    FightDanger const later = unhurt.At(5000);
+    Check(later.danger == 0.0f && later.liveS == NO_LOSS_SECONDS, "players: unhurt for 5 s with two on the bot");
+    unhurt.situation.units[unhurt.situation.unitCount] = Rival(true);
+    unhurt.situation.units[unhurt.situation.unitCount++].guid = 9;
+    Check(unhurt.At(5100).danger == 0.0f, "players: a third who joins an unhurt bot");
+    for (std::uint32_t ms = 5200; ms < 12000; ms += 100)
+    {
+        unhurt.situation.units[2].onBot = ms % 1000 < 500;
+        calm = calm && unhurt.At(ms).danger == 0.0f;
+    }
+    Check(calm, "players: a caster who swaps his target back and forth");
+
+    PlayerScene lull(2);
+    lull.At(0);
+    lull.Hit(500, 85.0f);
+    lull.At(600);
+    FightDanger const pillar = lull.At(6600);
+    Check(!lull.situation.playerLoss.measured && pillar.liveS <= CRITICAL_SECONDS + 0.01f && pillar.danger > 0.15f,
+          "players: at 15 % in a lull of 6 s the critical tier is due");
+
+    PlayerScene burst(1);
+    burst.At(0);
+    burst.Hit(500, 20.0f);
+    Check(burst.At(500).liveS > LOW_SECONDS, "players: the first 20 % hit is no emergency");
+    burst.Hit(1200, 20.0f);
+    Check(burst.At(1200).liveS <= LOW_SECONDS, "players: the second within 0.7 s makes the low tier due");
+    burst.Hit(1900, 20.0f);
+    Check(burst.At(1900).liveS <= CRITICAL_SECONDS, "players: the third makes the critical tier due");
+
+    burst.situation.heals.Add({0.5f, 1.0f});
+    FightDanger const healed = burst.At(1900);
+    Check(healed.liveS > healed.burstS && healed.burstS <= CRITICAL_SECONDS, "players: a heal about to land");
+
+    PlayerScene drained(1);
+    drained.situation.units[0].healthPct = 10.0f;
+    float const alone = drained.At(0).fightS;
+    drained.situation.enemyHealerSeen = true;
+    Check(drained.At(0).fightS > 5.0f * alone, "players: a low enemy with a healer is not nearly dead");
+
+    // creatures: none of the player facts is read
+    Situation creature = Fight(1, Repeat(Enemy(Rank::Normal, true, false), 2), 60.0f);
+    FightDanger const before = FightDangerOf(creature);
+    creature.playerLoss = {5000.0f, 1.0f, true};
+    creature.enemyHealerSeen = true;
+    creature.newcomerStrength = 4.0f;
+    FightDanger const after = FightDangerOf(creature);
+    Check(before.danger == after.danger && before.liveS == after.liveS && before.fightS == after.fightS &&
+              after.burstS == after.liveS,
+          "creatures: the player facts change nothing");
 }
 }  // namespace
 
 int main()
 {
+    Players();
     Alone();
     Group();
     Monotone();
-    EnemyLeft();
+    Burst();
     Search(20261218u, 100000u);
     std::cout << "fight-danger: " << passed << " passed, " << failed << " failed\n";
     return failed == 0 ? 0 : 1;

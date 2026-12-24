@@ -10,16 +10,21 @@
 // the scan skip, the pick (WP39: a read makes none; the attack's note does, once), the one-off edits, the entering
 // row's terms and the leaving (WP24: engaged by a held target, the group hold, the leave check once per episode, the
 // chase, the stalemate, who is left alone, no re-entry; WP38a: the pet's react state saved at the leave edge and given
-// back once on the disengaged edge), who starts by the rules, the reach test and the nearest graveyard. Build (Git
+// back once on the disengaged edge), who starts by the rules, the reach test and the nearest graveyard. The bot's own
+// choice (WP59): whom it may take by it, the person it plays with, and the value a start counts with, searched over
+// random sequences of time, views, balances, fights and edits: time beside an enemy never starts a fight. Build (Git
 // Bash, module root):
 //   clang-cl /nologo /std:c++20 /EHsc /W4 /WX /Od /I src/Ai/World/Pvp tests/fight-enthusiasm-selftest.cpp
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <random>
 #include <string>
 #include <vector>
 
 #include "FightEnthusiasm.h"
+#include "PvpFlagRules.h"
 
 using namespace WorldPvp;
 
@@ -84,6 +89,9 @@ void TestEdges()
     // writes no second entering row and charges no second start cost); the disengaged edge ends it
     SetPick(bot, 42, 2 * HOUR);
     Check(IsPick(bot, 42, 2 * HOUR + SECOND), "pick: open");
+    // WP67a: from the pick on the bot is in its own fight, and nobody beside its foe is a threat to its walk
+    Check(!bot.engaged && InOwnFight(bot, 2 * HOUR + SECOND) && !InOwnFight(bot, 3 * HOUR),
+          "own fight: from the pick on, while it is open");
     Observe(bot, true, 2 * HOUR + SECOND, v);
     Check(IsPick(bot, 42, 2 * HOUR + SECOND) && IsPick(bot, 42, 2 * HOUR + 2 * SECOND),
           "pick: held through the engaged edge (no second entering row, no second cost)");
@@ -176,20 +184,15 @@ void TestEnters()
     Check(Near(EnterFloor(35.0f, v), 35.0 + margin) && !Enters(weak + 0.01, weak, 35.0f, v) &&
               Enters(EnterFloor(35.0f, v), weak, 35.0f, v),
           "enters: at Caution 1 the floor (41.67) decides above the weakened row (40)");
-    // Starting costs enthusiasm (WP34): the AI's state says who pays; a join, an engaged bot and one outside the
-    // share pay nothing
+    // Starting costs enthusiasm (WP34): the AI's state says who pays; a join and an engaged bot pay nothing
     BotEnthusiasm starter = At(50.0, 0);
-    starter.inShare = true;
     JoinFacts const start;
     JoinFacts joins;
     joins.targetAttacksFaction = true;
     bool const paysIdle = PaysStart(starter, start) && !PaysStart(starter, joins);
     starter.engaged = true;
-    bool const paysEngaged = PaysStart(starter, start);
-    starter.engaged = false;
-    starter.inShare = false;
-    Check(paysIdle && !paysEngaged && !PaysStart(starter, start),
-          "enters: a start pays in the share while not engaged; a join, an engaged bot and a bot outside pay nothing");
+    Check(paysIdle && !PaysStart(starter, start),
+          "enters: a start pays while not engaged; a join and an engaged bot pay nothing");
 }
 
 void TestSkip()
@@ -201,11 +204,11 @@ void TestSkip()
     Check(Near(bot.lowestJoin, LowestJoinThreshold(0.0f, 0.0f, v)) && Near(bot.flee, 15.0f),
           "skip: the cached thresholds of the traits");
     Check(SkipsScan(bot, 0, v), "skip: below the flee threshold the bot can enter nothing");
-    NewGroup(bot, true, 0, v);
+    NewGroup(bot, GroupHold{true, false}, 0, v);
     Check(Near(bot.fleeNow, 0.0f) && !SkipsScan(bot, 0, v), "skip: a group member's fight lowers it, the bot scans");
     Check(!GroupDue(bot, BALANCE_REFRESH_MS - 1) && GroupDue(bot, BALANCE_REFRESH_MS),
           "skip: the group hold is read again at the balance's cadence");
-    NewGroup(bot, false, 0, v);
+    NewGroup(bot, GroupHold{false, false}, 0, v);
     bot.state.value = 15.0;
     Check(SkipsScan(bot, 0, v), "skip: at the flee threshold it can enter nothing");
     bot.state.value = 15.0 + EnterMargin(v);
@@ -217,7 +220,7 @@ void TestSkip()
     Check(cautious.lowestJoin < 30.0f && Near(cautious.flee, 35.0f) && Near(cautious.fleeLowest, 20.0f) &&
               SkipsScan(cautious, 0, v),
           "skip: the higher of the lowest join and the flee threshold");
-    NewGroup(cautious, true, 0, v);
+    NewGroup(cautious, GroupHold{true, false}, 0, v);
     Check(!SkipsScan(cautious, 0, v) && Enters(30.0, cautious.lowestJoin, cautious.fleeNow, v),
           "skip: with the group hold the same value scans and may enter");
     // An open pick keeps the scan
@@ -234,7 +237,6 @@ void TestPickNote()
 {
     EnthusiasmValues const v = Defaults();
     BotEnthusiasm bot = At(50.0, 0);
-    bot.inShare = true;
     int checks = 0;
     Entering start;
     start.enters = true;
@@ -281,10 +283,10 @@ void TestEdits()
     NewTraits(bot, 0.0f, 0.0f, 0.0f, 1.0f, 0, v);
     double const before = EditBy(bot, EditCause::Death, HOUR, v);
     Check(Near(before, 75.0) && Near(ValueAt(bot, HOUR, v), 50.0), "edit: a confident bot's death settles, -25");
-    Check(Near(EditBy(bot, EditCause::Kill, HOUR, v), 50.0) && Near(ValueAt(bot, HOUR, v), 60.0), "edit: kill +10");
+    Check(Near(EditBy(bot, EditCause::Start, HOUR, v), 50.0) && Near(ValueAt(bot, HOUR, v), 45.0), "edit: start, -5");
     NewTraits(bot, 0.0f, 0.0f, 0.0f, 0.0f, HOUR, v);
     EditBy(bot, EditCause::GroupDeath, HOUR, v);
-    Check(Near(ValueAt(bot, HOUR, v), 45.0), "edit: group death, 30% of 50");
+    Check(Near(ValueAt(bot, HOUR, v), 30.0), "edit: group death, 30% of 50");
     EditBy(bot, EditCause::Death, HOUR, v);
     Check(ValueAt(bot, HOUR, v) == 0.0, "edit: held at 0");
 }
@@ -307,6 +309,42 @@ void TestTerms()
     bot.balance = 0.0f;
     Check(JoinTerms(FactsFor(bot, Colour::Yellow, false, false), v) == (TERM_GRAVEYARD | TERM_BALANCE),
           "terms: graveyard and balance");
+    // The grudge (WP62): the row for a killer still known, for no other target, and for the scan's lowest threshold
+    BotEnthusiasm grudging = At(50.0, 0);
+    NewTraits(grudging, 0.0f, 0.0f, 0.0f, 0.0f, 0, v);
+    float const unremembering = grudging.lowestJoin;
+    NoteKiller(grudging, 7, 1000, v);
+    Check(Near(grudging.lowestJoin, unremembering - 20.0f), "grudge: the lowest threshold follows the kill at once");
+    JoinFacts const stranger = FactsFor(grudging, Colour::Yellow, false, false, 8, 1001);
+    JoinFacts const killer = FactsFor(grudging, Colour::Yellow, false, false, 7, 1001);
+    Check(JoinTerms(stranger, v) == 0 && Near(JoinThreshold(stranger, v), 60.0f), "grudge: not for a stranger");
+    Check(JoinTerms(killer, v) == TERM_GRUDGE && Near(JoinThreshold(killer, v), 40.0f), "grudge: 20 lower");
+    Check(!FactsFor(grudging, Colour::Yellow, false, false, 7, 1000 + PvpKeep::KILLER_SECONDS).killedBot,
+          "grudge: ends with the memory");
+    // The decision itself: at 50, its own flag up, it passes a stranger and begins a fight with its killer
+    NewView(grudging, false, 0, v);
+    auto const begins = [&](JoinFacts const& facts)
+    {
+        Entering entering;
+        entering.facts = facts;
+        Judge(entering, grudging, 0, true, v);
+        return entering.enters && entering.pays;
+    };
+    Check(!begins(stranger) && begins(killer), "grudge: it begins a fight with its killer where it passes a stranger");
+    NewTraits(grudging, -1.0f, 0.0f, 0.0f, 0.0f, 0, v);
+    JoinFacts const peaceful = FactsFor(grudging, Colour::Yellow, false, false, 7, 1001);
+    Check(JoinTerms(peaceful, v) == 0 && Near(JoinThreshold(peaceful, v), 100.0f),
+          "grudge: a bot that never starts does not start on its killer");
+    BotEnthusiasm holder = At(50.0, 0);
+    holder.atObjective = true;
+    NewTraits(holder, 0.0f, 0.0f, 0.0f, 0.0f, 0, v);
+    JoinFacts const holding = FactsFor(holder, Colour::Yellow, false, false);
+    Check(JoinTerms(holding, v) == TERM_OBJECTIVE && Near(JoinThreshold(holding, v), 40.0f) &&
+              Near(holder.lowestJoin, LowestJoinThreshold(0.0f, 0.0f, v, true)),
+          "terms: at an objective it wants to hold");
+    SetObjective(holder, false, v);
+    Check(!holder.atObjective && Near(holder.lowestJoin, LowestJoinThreshold(0.0f, 0.0f, v)),
+          "terms: the objective left, its lowest threshold follows at once");
     BotEnthusiasm peaceable = At(100.0, 0);
     NewTraits(peaceable, -1.0f, 0.0f, -1.0f, 0.0f, 0, v);
     Check(JoinTerms(FactsFor(peaceable, Colour::Green, false, false), v) == 0 &&
@@ -352,6 +390,10 @@ BotEnthusiasm Engaged(double value, float caution, uint32_t nowMs, EnthusiasmVal
 void TestChase()
 {
     EnthusiasmValues const v = Defaults();
+    Check(IsFoe(true, false, false) && IsFoe(false, true, false) && IsFoe(true, true, false),
+          "foe: an enemy, and anybody where all fight all");
+    Check(!IsFoe(false, false, false) && !IsFoe(true, false, true) && !IsFoe(false, true, true),
+          "foe: not one of its own side after a duel, nor an opponent in one of either side");
     Check(EngagedBy(true, false, true) && EngagedBy(true, true, false) && !EngagedBy(true, false, false) &&
               !EngagedBy(false, true, true),
           "engaged: PvP combat or a held enemy player, open world only");
@@ -362,7 +404,9 @@ void TestChase()
     double const later = ValueAt(bot, 10 * SECOND, v);
     Check(later < 15.0 && Leaves(bot, later, true, true), "chase: drained below the flee threshold, it leaves");
     SetPick(bot, 42, 9 * SECOND);  // a scan while engaged opened a new pick
+    Check(InOwnFight(bot, 10 * SECOND), "own fight: while the bot is engaged");
     MarkLeft(bot, false, 10 * SECOND);
+    Check(!InOwnFight(bot, 10 * SECOND), "own fight: not after it left it");
     Check(!IsPick(bot, 42, 10 * SECOND) && bot.pickGuid == 0, "chase: leaving ends the pick");
     Check(bot.left && !bot.attacked && bot.leftMs == 10 * SECOND && !FleesNow(bot),
           "chase: not attacked, it resumes (no flight)");
@@ -376,8 +420,32 @@ void TestChase()
           "chase: a left bot is not re-picked by the scan (below its flee threshold)");
 }
 
-// Flagged first: two bots that take no damage both drain; the first to leave is still attacked and flees, the second
-// leaves too, and then neither attacks or takes up the other
+// The bot that wants to leave goes when it gets away, or once it has waited for that long enough
+void TestLeavesNow()
+{
+    BotEnthusiasm bot;
+    bool const chased = HasChance({0.3f, 0.9f, 1, 0, false, false});
+    bool const away = HasChance({0.3f, 0.9f, 1, 0, false, true});
+    Check(!LeavesNow(bot, false, away, SECOND), "leaves now: not a bot that does not want to");
+    Check(LeavesNow(bot, true, away, 2 * SECOND), "leaves now: at once when it gets away");
+    bot = BotEnthusiasm();
+    Check(!LeavesNow(bot, true, chased, 2 * SECOND) && !LeavesNow(bot, true, chased, 1 * SECOND + LEAVE_WAIT_MS),
+          "leaves now: it fights on while it does not get away");
+    Check(LeavesNow(bot, true, away, 20 * SECOND), "leaves now: as soon as it does");
+    Check(LeavesNow(bot, true, chased, 2 * SECOND + LEAVE_WAIT_MS), "leaves now: the wait ends");
+    Check(!LeavesNow(bot, false, chased, 3 * SECOND + LEAVE_WAIT_MS) &&
+              !LeavesNow(bot, true, chased, 4 * SECOND + LEAVE_WAIT_MS),
+          "leaves now: a new wish waits anew");
+    EnthusiasmValues const v = Defaults();
+    bot = Engaged(10.0, 0.0f, 0, v);
+    LeavesNow(bot, true, chased, SECOND);
+    Observe(bot, false, 2 * SECOND, v);
+    Observe(bot, true, 60 * SECOND, v);
+    Check(!LeavesNow(bot, true, chased, 61 * SECOND), "leaves now: the wait does not outlast its fight");
+}
+
+// Flagged first: two bots that take no damage both drain; the first to leave (its wait is over, LeavesNow) is still
+// attacked and flees, the second leaves too, and then neither attacks or takes up the other
 void TestStalemate()
 {
     EnthusiasmValues const v = Defaults();
@@ -410,6 +478,18 @@ void TestLeave()
     Check(!Leaves(bot, 10.0, false, true), "leave: not dead");
     Check(!Leaves(bot, 10.0, true, false), "leave: not a bot that does not start by the rules");
     Check(!Leaves(bot, 15.0, true, true), "leave: at the threshold it stays (MustLeave is strict)");
+    // Losing: the leave's threshold rises, the entering one stays, and the bot has had enough of it
+    BotEnthusiasm loser = Engaged(80.0, 0.0f, 0, v);
+    Check(!Leaves(loser, 80.0, true, true, LeaveThreshold(loser, 0.5f, v)) &&
+              Leaves(loser, 80.0, true, true, LeaveThreshold(loser, 1.0f, v)) && Near(loser.fleeNow, 15.0f),
+          "leave: a fight as good as lost is left at an enthusiasm that would go on in an open one");
+    SettleLeave(loser, 80.0, 0);
+    MarkLeft(loser, true, 0);
+    Check(Near(ValueAt(loser, 0, v), 15.0) && !Enters(ValueAt(loser, 0, v), -10.0f, loser.fleeNow, v),
+          "leave: after it the bot enters no fight");
+    BotEnthusiasm drained = Engaged(10.0, 0.0f, 0, v);
+    SettleLeave(drained, 10.0, 0);
+    Check(Near(ValueAt(drained, 0, v), 10.0), "leave: a drained bot keeps what it has");
     // The real master's guard, every way: only a bot with no real master, engaged and below its flee threshold leaves
     for (int flags = 0; flags < 8; ++flags)
     {
@@ -433,21 +513,28 @@ void TestLeave()
     Check(bot.left && FleesNow(bot) && !Leaves(bot, 0.0, true, true), "leave: attacked it flees; once per episode");
     Check(LeftAloneBy(bot, false) && !LeftAloneBy(bot, true) && !LeftAloneBy(idle, false),
           "leave: left alone exactly who does not attack a bot that left");
+    BotEnthusiasm wayless;
+    NoWay::Leave(wayless.noWay, 7, 0);
+    Check(LeftForNoWay(wayless, 7, SECOND) && !LeftForNoWay(wayless, 8, SECOND) &&
+              !LeftForNoWay(wayless, 7, NoWay::ALONE_MS),
+          "no way: that player alone, for a while");
+    wayless.realMaster = true;
+    Check(!LeftForNoWay(wayless, 7, SECOND), "no way: a real master's bot takes its master's targets still");
     Check(!Observe(bot, true, 2 * SECOND, v) && bot.left, "leave: no edge, the leave holds");
     Check(Observe(bot, false, 3 * SECOND, v) && !bot.left && !bot.attacked && !FleesNow(bot),
           "leave: the disengaged edge clears it");
     Observe(bot, true, 4 * SECOND, v);
     Check(Leaves(bot, ValueAt(bot, 4 * SECOND, v), true, true), "leave: a new engaged episode checks again");
-    // A kill while left does not undo the leave
+    // An edit while left does not undo the leave
     MarkLeft(bot, false, 4 * SECOND);
-    EditBy(bot, EditCause::Kill, 5 * SECOND, v);
-    Check(bot.left, "leave: a kill edit leaves the leave alone");
+    EditBy(bot, EditCause::GroupDeath, 5 * SECOND, v);
+    Check(bot.left, "leave: an edit leaves the leave alone");
     // A flee threshold of 0 or below never fires: the value stops at 0
     BotEnthusiasm daring = Engaged(0.0, -1.0f, 0, v);
     Check(Near(daring.fleeNow, -5.0f) && !Leaves(daring, ValueAt(daring, HOUR, v), true, true),
           "leave: Caution -1 (threshold -5) never leaves");
     BotEnthusiasm held = Engaged(0.0, 0.0f, 0, v);
-    NewGroup(held, true, 0, v);
+    NewGroup(held, GroupHold{true, false}, 0, v);
     Check(Near(held.fleeNow, 0.0f) && !Leaves(held, ValueAt(held, HOUR, v), true, true),
           "leave: Caution 0 with the group hold (threshold 0) never leaves");
 }
@@ -488,10 +575,24 @@ void TestPetReact()
     MarkLeft(lone, false, SECOND);
     Observe(lone, false, 2 * SECOND, v);
     Check(RestoredPetReact(lone) == NO_PET_REACT, "pet: no pet at the leave, nothing given back");
+    // A stance nobody ordered (a new pet's default) waits for the fight's end
+    BotEnthusiasm held = Engaged(10.0, 0.0f, 0, v);
+    Check(!PetStaysBack(held, DEFENSIVE) && held.petReact == NO_PET_REACT, "pet: before a leave a stance is set");
+    MarkLeft(held, true, SECOND);
+    SavePetReact(held, AGGRESSIVE);
+    Check(PetStaysBack(held, DEFENSIVE) && held.petReact == AGGRESSIVE,
+          "pet: a stance during the leave waits, the saved one stays");
+    Observe(held, false, 2 * SECOND, v);
+    Check(RestoredPetReact(held) == AGGRESSIVE && !PetStaysBack(held, DEFENSIVE), "pet: and nothing waits after it");
+    MarkLeft(lone, false, 3 * SECOND);
+    Check(PetStaysBack(lone, DEFENSIVE), "pet: one summoned during the leave is held back too");
+    lone.left = false;
+    Check(RestoredPetReact(lone) == DEFENSIVE, "pet: and gets the default stance when the fight is over");
     // The leave dismisses guardians only: the pet (a guardian too) goes passive, a totem or companion stays
-    Check(DismissedAtLeave(true, false), "pet: the leave dismisses a guardian");
-    Check(!DismissedAtLeave(true, true), "pet: the leave keeps the pet");
-    Check(!DismissedAtLeave(false, false), "pet: the leave keeps a totem or a companion");
+    Check(DismissedAtLeave(true, false, false), "pet: the leave dismisses a guardian");
+    Check(!DismissedAtLeave(true, true, false), "pet: the leave keeps the pet");
+    Check(DismissedAtLeave(false, false, true), "pet: the leave dismisses a fire totem");
+    Check(!DismissedAtLeave(false, false, false), "pet: the leave keeps another totem or a companion");
 }
 
 void TestGroup()
@@ -514,24 +615,45 @@ void TestGroup()
     BotEnthusiasm bot = Engaged(8.0, 0.0f, 0, v);
     Check(Near(bot.flee, 15.0f) && Near(bot.fleeLowest, 0.0f) && Near(bot.fleeNow, 15.0f),
           "group: plain 15, held 0, now plain");
-    NewGroup(bot, true, 0, v);
+    NewGroup(bot, GroupHold{true, false}, 0, v);
     Check(Near(bot.fleeNow, 0.0f) && !Leaves(bot, 8.0, true, true), "group: held, below the plain threshold it stays");
     float const lowestJoin = LowestJoinThreshold(0.0f, 0.0f, v);
     Check(Enters(8.0, lowestJoin, bot.fleeNow, v) && !Enters(8.0, lowestJoin, bot.flee, v),
           "group: the entering check uses the threshold as it holds now");
-    NewGroup(bot, false, SECOND, v);
+    NewGroup(bot, GroupHold{false, false}, SECOND, v);
     Check(Near(bot.fleeNow, 15.0f) && Leaves(bot, 8.0, true, true), "group: the hold faded, it leaves");
+    // Open-world fights VW8: the bot stays in a person's fight, whatever is left of its value, until the person is out
+    // of it, dead or away; a bot of the group holds by the threshold alone
+    BotEnthusiasm companion = Engaged(8.0, 0.0f, 0, v);
+    NewTraits(companion, 0.0f, 1.0f, 0.0f, 0.0f, 0, v);
+    GroupMember friendBot{true, 10.0f, true, false};
+    GroupMember person{true, 10.0f, true, true};
+    auto const holdOf = [&v](GroupMember const& first, GroupMember const& second)
+    {
+        GroupHold hold;
+        hold.Add(first, v);
+        hold.Add(second, v);
+        return hold;
+    };
+    NewGroup(companion, holdOf(friendBot, person), 0, v);
+    Check(!Leaves(companion, 0.0, true, true), "person: the bot stays in the person's fight");
+    NewGroup(companion, holdOf(friendBot, {false, 10.0f, true, true}), 0, v);
+    Check(companion.groupEngaged && Leaves(companion, 8.0, true, true), "person: dead, the bot may leave");
+    NewGroup(companion, holdOf({true, 40.5f, true, true}, friendBot), 0, v);
+    Check(companion.groupEngaged && Leaves(companion, 8.0, true, true), "person: away, the bot may leave");
+    NewGroup(companion, holdOf({true, 10.0f, false, true}, friendBot), 0, v);
+    Check(companion.groupEngaged && Leaves(companion, 8.0, true, true), "person: out of the fight, the bot may leave");
     // A trait change keeps the hold
-    NewGroup(bot, true, 2 * SECOND, v);
+    NewGroup(bot, GroupHold{true, false}, 2 * SECOND, v);
     NewTraits(bot, 0.0f, 1.0f, 0.0f, 0.0f, 0, v);
     Check(Near(bot.flee, 35.0f) && Near(bot.fleeNow, 20.0f), "group: new traits keep the cached hold");
 }
 
-// AW44: of all 64 combinations of the facts, exactly one refuses the player
+// AW44: of all 128 combinations of the facts, exactly one refuses the player; WP59: whom the bot's own choice allows
 void TestTake()
 {
     int refused = 0;
-    for (int bits = 0; bits < 64; ++bits)
+    for (int bits = 0; bits < 128; ++bits)
     {
         TakeFacts facts;
         facts.pvpRealm = bits & 1;
@@ -540,11 +662,249 @@ void TestTake()
         facts.duel = bits & 8;
         facts.fightsBot = bits & 16;
         facts.fightsGroup = bits & 32;
+        facts.chosen = bits & 64;
         bool const expected = bits != 2;  // only the open world: a normal realm, no duel, nobody fought
         Check(MayTakePlayer(facts) == expected, "take: facts " + std::to_string(bits));
         refused += MayTakePlayer(facts) ? 0 : 1;
     }
     Check(refused == 1, "take: refused in exactly one case");
+    // A pet only with the player the bot entered on: no check of its own follows for it
+    for (int bits = 0; bits < 32; ++bits)
+    {
+        ChoiceFacts facts;
+        facts.on = bits & 1;
+        facts.willing = bits & 2;
+        facts.entered = bits & 4;
+        facts.attacksFaction = bits & 8;
+        facts.pet = bits & 16;
+        Check(Chosen(facts) == ((bits & 1) && (bits & (facts.pet ? 4 : 14))), "choice: facts " + std::to_string(bits));
+    }
+}
+
+// WP59: the person of the group, near or in another part of the map, in a fight or not; its flag; and the company of a
+// person who is elsewhere
+void TestCompany()
+{
+    EnthusiasmValues const v = Defaults();
+    GroupMember const friendBot{true, 10.0f, true, false, true};
+    for (bool const alive : {false, true})
+        for (bool const engaged : {false, true})
+            for (bool const flagged : {false, true})
+                for (float const yards : {10.0f, 900.0f})
+                {
+                    GroupHold hold;
+                    hold.Add(friendBot, v);
+                    Check(!hold.personHere && !hold.personFlagged && !hold.Full(), "company: a bot is no person");
+                    hold.Add({alive, yards, engaged, true, flagged}, v);
+                    bool const holds = alive && engaged && yards <= v.groupHoldYards;
+                    Check(hold.personHere && hold.personFlagged == flagged && hold.person == holds &&
+                              hold.Full() == (holds && flagged),
+                          "company: the person's flag counts wherever it is on the map, its fight only near");
+                    BotEnthusiasm bot = At(50.0, 0);
+                    NewGroup(bot, hold, 0, v);
+                    Check(InCompany(bot) && bot.personFlagged == flagged, "company: cached with the group read");
+                }
+    GroupHold raid;
+    raid.Add({true, 10.0f, true, true, true, true}, v);
+    Check(raid.person && !raid.personHere && !raid.personFlagged,
+          "company: a person in a battleground's raid is no company, its fight still holds");
+    BotEnthusiasm bot = At(50.0, 0);
+    Check(!InCompany(bot), "company: none without a person");
+    bot.personsGroup = true;
+    Check(InCompany(bot) && !bot.personFlagged, "company: a person's group while the person is elsewhere");
+    NewGroup(bot, {}, 0, v);
+    Check(InCompany(bot), "company: the group read leaves it to the context");
+}
+
+// WP59: what a start counts with
+void TestStartValue()
+{
+    EnthusiasmValues const v = Defaults();
+    JoinFacts start;  // threshold 60, the flee floor 21.67, the cost 5
+    JoinFacts join;
+    join.targetAttacksFaction = true;
+    auto const enters = [&v](BotEnthusiasm const& bot, JoinFacts const& facts, uint32_t nowMs, bool choice)
+    {
+        Entering entering;
+        entering.facts = facts;
+        Judge(entering, bot, nowMs, choice, v);
+        return entering;
+    };
+
+    // A bot that logs in beside an enemy: no start whatever its value, but a join
+    BotEnthusiasm login = At(90.0, 0);
+    NewTraits(login, 0.0f, 0.0f, 0.0f, 0.0f, 0, v);
+    Check(Near(login.line, 60.0f), "start value: the line comes with the traits");
+    NewView(login, true, SECOND, v);
+    Check(!login.startKnown && !enters(login, start, SECOND, true).enters && enters(login, join, SECOND, true).enters,
+          "start value: at login beside an enemy it joins and starts nothing");
+    Check(!enters(login, start, 8 * HOUR, true).enters, "start value: nor after hours beside it");
+    Check(enters(login, start, SECOND, false).enters, "start value: with the switch off the value now decides");
+    NewView(login, false, 9 * HOUR, v);
+    NewView(login, true, 9 * HOUR + SECOND, v);
+    Entering const met = enters(login, start, 9 * HOUR + SECOND, true);
+    Check(met.enters && met.pays && Near(met.join, 60.0f) && Near(met.value, 100.0),
+          "start value: once no enemy was in view it starts on the next one, at the start's cost");
+
+    // Recovery beside the enemy starts nothing; the enemy gone and back does
+    BotEnthusiasm low = At(55.0, 0);
+    NewTraits(low, 0.0f, 0.0f, 0.0f, 0.0f, 0, v);
+    NewView(low, false, 0, v);
+    NewView(low, true, SECOND, v);
+    Check(
+        ValueAt(low, HOUR, v) > 60.0 && !enters(low, start, HOUR, true).enters && enters(low, join, HOUR, true).enters,
+        "start value: risen over the line beside an enemy it joins and starts nothing");
+    NewView(low, false, HOUR, v);
+    Check(enters(low, start, HOUR + SECOND, true).enters, "start value: risen before the next enemy it starts");
+
+    // A fight beside a watching enemy: what it took stays taken until no enemy is in view
+    BotEnthusiasm tired = At(80.0, 0);
+    NewTraits(tired, 0.0f, 0.0f, 0.0f, 0.0f, 0, v);
+    NewView(tired, false, 0, v);
+    Observe(tired, true, 0, v);
+    Observe(tired, false, 90 * SECOND, v);  // 30 points
+    Check(Near(StartValueAt(tired, 90 * SECOND, v), 50.0) && Near(StartValueAt(tired, 2 * HOUR, v), 50.0) &&
+              !enters(tired, start, 2 * HOUR, true).enters && Near(ValueAt(tired, 2 * HOUR, v), 79.625),
+          "start value: a fight lowers it for as long as an enemy stays in view");
+    EditBy(tired, EditCause::Death, 2 * HOUR, v);
+    Check(Near(StartValueAt(tired, 2 * HOUR, v), 29.625), "start value: a death lowers it too");
+
+    // The cost of a start may take the choice back; the open pick holds the fight
+    BotEnthusiasm edge = At(62.0, 0);
+    NewTraits(edge, 0.0f, 0.0f, 0.0f, 0.0f, 0, v);
+    NewView(edge, false, 0, v);
+    PickNote const note = NotePick(edge, 42, 0, v, [&] { return enters(edge, start, 0, true); });
+    DropFacts drop;
+    drop.value = ValueAt(edge, 0, v);
+    drop.line = edge.line;
+    Check(note.charged && DropsWilling(drop) && IsPick(edge, 42, SECOND) &&
+              Chosen({true, false, IsPick(edge, 42, SECOND), false}),
+          "start value: the cost takes the choice back, the entered enemy stays chosen");
+}
+
+// WP59, no start by the clock: a bot through random time, views, fights, balances, deaths and setting out. At every
+// tick the value a start counts with is the lowest since the last view without an enemy, by an own record of it; and a
+// start that is allowed was allowed then too, by a choice made before the enemy came
+void TestNoStartByTheClock()
+{
+    EnthusiasmValues const v = Defaults();
+    constexpr int RUNS = 400;
+    constexpr int TICKS = 1500;
+    int starts = 0;
+    int byClock = 0;  // the value now alone would have allowed it
+    int raises = 0;
+    int drops = 0;
+    int wrongValue = 0;
+    int rose = 0;
+    int fromClock = 0;
+    int lateChoice = 0;
+    for (int run = 0; run < RUNS; ++run)
+    {
+        std::mt19937 random(static_cast<uint32_t>(run + 1));
+        auto const chance = [&random](int of) { return random() % static_cast<uint32_t>(of) == 0; };
+        auto const unit = [&random] { return static_cast<float>(random() % 2001) / 1000.0f - 1.0f; };
+        uint32_t nowMs = 0xFFFFFFFFu - static_cast<uint32_t>(random() % HOUR);  // the clock wraps in many runs
+        BotEnthusiasm bot = At(random() % 101, nowMs);
+        NewTraits(bot, unit(), unit(), unit(), unit(), nowMs, v);
+        double const margin = run % 3 * 10.0;
+        bool willing = false;
+        bool enemy = chance(2);  // logged in beside one
+        bool cleared = false;
+        double lowest = 0.0;       // own record since the last view without an enemy
+        double atClear = 0.0;      // the value in that view
+        double lastStart = 0.0;    // StartValueAt one tick ago
+        bool chosenClear = false;  // the choice was made in or before that view
+        for (int tick = 0; tick < TICKS; ++tick)
+        {
+            nowMs += SECOND + random() % (!bot.engaged && chance(40) ? 40 * MINUTE : 2 * SECOND);
+            if (chance(60))
+                enemy = !enemy;
+            if (cleared)
+                lowest = std::min(lowest, ValueAt(bot, nowMs, v));
+            if (chance(bot.engaged ? 8 : 80))
+            {
+                Observe(bot, !bot.engaged, nowMs, v);
+                if (bot.engaged)
+                    enemy = true;
+            }
+            if (chance(8))
+                NewBalance(bot, static_cast<float>(random() % 101) / 100.0f, chance(10), nowMs, v);
+            DropFacts drop;
+            if (bot.engaged && chance(60))
+            {
+                EditBy(bot, EditCause::Death, nowMs, v);
+                drop.killedByPlayer = true;
+            }
+            if (cleared)
+                lowest = std::min(lowest, ValueAt(bot, nowMs, v));
+            bool viewed = false;
+            if (chance(2))
+            {
+                NewView(bot, enemy, nowMs, v);
+                viewed = !enemy;
+            }
+            if (viewed)
+            {
+                cleared = true;
+                lowest = atClear = ValueAt(bot, nowMs, v);
+                chosenClear = willing;
+            }
+            // Setting out: the look around is the enemy itself
+            RaiseFacts raise;
+            raise.setsOut = chance(10);
+            raise.inCombat = bot.engaged;
+            raise.enemyInView = enemy;
+            raise.value = ValueAt(bot, nowMs, v);
+            raise.line = bot.line;
+            raise.margin = margin;
+            if (!willing && RaisesWilling(raise))
+            {
+                NewView(bot, false, nowMs, v);
+                willing = chosenClear = cleared = true;
+                lowest = atClear = ValueAt(bot, nowMs, v);
+                viewed = true;
+                ++raises;
+            }
+            double const counts = StartValueAt(bot, nowMs, v);
+            wrongValue += cleared ? !(std::fabs(counts - lowest) < 1e-6) : std::isfinite(counts);
+            rose += tick && !viewed && counts > lastStart + 1e-9;
+            lastStart = counts;
+
+            drop.value = ValueAt(bot, nowMs, v);
+            drop.line = bot.line;
+            if (willing && DropsWilling(drop))
+            {
+                willing = false;
+                ++drops;
+            }
+            if (!enemy || bot.engaged)
+                continue;
+            Entering entering;
+            entering.facts = FactsFor(bot, chance(3) ? Colour::Green : Colour::Yellow, false, false);
+            Judge(entering, bot, nowMs, true, v);
+            byClock += !entering.enters && Enters(entering.value, entering.join, bot.fleeNow, v, entering.pays);
+            if (!entering.enters || !willing)
+                continue;
+            ++starts;
+            fromClock += !cleared || !Enters(atClear, entering.join, bot.fleeNow, v, entering.pays);
+            lateChoice += !chosenClear;
+            EditBy(bot, EditCause::Start, nowMs, v);
+            Observe(bot, true, nowMs, v);
+            lowest = std::min(lowest, ValueAt(bot, nowMs, v));
+            lastStart = StartValueAt(bot, nowMs, v);
+        }
+    }
+    std::printf(
+        "no start by the clock: %d runs, %d raises, %d drops, %d starts, %d starts refused that the value now "
+        "allowed\n",
+        RUNS, raises, drops, starts, byClock);
+    Check(starts > 100 && byClock > 100 && raises > 100 && drops > 100, "clock: the search exercises both sides");
+    Check(wrongValue == 0, "clock: the start's value is the lowest since no enemy was in view (" +
+                               std::to_string(wrongValue) + " ticks off)");
+    Check(rose == 0, "clock: it never rises while an enemy is in view (" + std::to_string(rose) + ")");
+    Check(fromClock == 0, "clock: every start was allowed before the enemy came (" + std::to_string(fromClock) + ")");
+    Check(lateChoice == 0,
+          "clock: every start's choice was made before the enemy came (" + std::to_string(lateChoice) + ")");
 }
 
 // Who starts by the rules and whose engaged edges are tracked (PvpTest's forced fighters too); the pet's call-off; the
@@ -611,22 +971,17 @@ void TestPlaces()
 }
 }  // namespace
 
-// The values built once per config load: both kinds from one config, a second load from a changed one gives its own and
+// The values built once per config load: a second load from a changed one gives its own and
 // leaves the first as it was (the published copy is never edited)
 void TestConfigValues()
 {
     WorldPvpConfig config;
     ConfigValues const first(config);
     config.Enthusiasm.RecoveryPerHour = 40.0f;
-    config.GhostRecheckSeconds = 9;
-    config.GhostEnemyYards = 60;
     ConfigValues const second(config);
-    Check(Near(first.enthusiasm.recoveryPerHour, 15.0) && first.ghost.recheckMs == 15 * SECOND &&
-              first.ghost.enemyYards == 40.0f,
-          "config values: the first load keeps the defaults");
-    Check(Near(second.enthusiasm.recoveryPerHour, 40.0) && second.ghost.recheckMs == 9 * SECOND &&
-              second.ghost.enemyYards == 60.0f,
-          "config values: a reload with another config gives the new rate and ghost values");
+    Check(Near(first.enthusiasm.recoveryPerHour, 15.0), "config values: the first load keeps the defaults");
+    Check(Near(second.enthusiasm.recoveryPerHour, 40.0),
+          "config values: a reload with another config gives the new rate");
 }
 
 int main()
@@ -640,12 +995,16 @@ int main()
     TestEdits();
     TestTerms();
     TestChase();
+    TestLeavesNow();
     TestStalemate();
     TestLeave();
     TestPetReact();
     TestGroup();
     TestPlaces();
     TestTake();
+    TestCompany();
+    TestStartValue();
+    TestNoStartByTheClock();
     TestConfigValues();
     std::printf("fight-enthusiasm-selftest: %d passed, %d failed\n", passed, failed);
     return failed == 0 ? 0 : 1;

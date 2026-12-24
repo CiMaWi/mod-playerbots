@@ -18,6 +18,7 @@
 #include "InventorySlots.h"
 #include "ItemDemand.h"
 #include "ItemUsageValue.h"
+#include "ItemWorthRules.h"
 #include "Log.h"
 #include "NewRpgAction.h"
 #include "NewRpgBaseAction.h"
@@ -26,6 +27,7 @@
 #include "NewRpgInternal.h"
 #include "NewRpgStatusEnd.h"
 #include "ObjectMgr.h"
+#include "PlannerIndexViews.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -34,6 +36,8 @@
 #include "QuestExecRules.h"
 #include "QuestIndex.h"
 #include "QuestItemUse.h"
+#include "QuestPlaceGate.h"
+#include "RoomCandidates.h"
 #include "RpgMemos.h"
 #include "StatsWeightCalculator.h"
 #include "TestConstraints.h"
@@ -75,6 +79,38 @@ std::pair<uint32, bool> EnderAt(uint32 questId, Planner::QuestExec::PlaceKey key
     Planner::AreaPoint const& at = record->objectives[objective].areas[area];
     return {at.ender, at.enderObject};
 }
+
+// The places the run tried, and those the bot's quests keep closed (QuestPlaceGate.h): no walk to an ender in a phase
+// the bot is not in, while another of the quest's places is open. All of them closed: only those tried
+std::vector<Planner::QuestExec::PlaceKey> TriedOrClosed(Player* bot, NewRpgInfo::DoQuest const& data,
+                                                        Planner::QuestIndex const& index)
+{
+    std::vector<Planner::QuestExec::PlaceKey> left = data.tried;
+    Planner::QuestRecord const* const record = index.Find(data.questId);
+    if (!record)
+        return left;
+    bool open = false;
+    for (uint32 i = 0; i < record->objectives.size(); ++i)
+        for (uint32 a = 0;
+             record->objectives[i].kind == Planner::ObjectiveKind::Turnin && a < record->objectives[i].areas.size();
+             ++a)
+        {
+            Planner::AreaPoint const& area = record->objectives[i].areas[a];
+            bool const closed = std::any_of(record->enders.begin(), record->enders.end(),
+                                            [bot, &area, &index](uint32 at)
+                                            {
+                                                Planner::QuestPlace const& place = index.places[at];
+                                                return place.entry == area.ender && place.mapId == area.mapId &&
+                                                       place.x == area.x && place.y == area.y &&
+                                                       !Planner::PlaceGate::OpenFor(bot, place);
+                                            });
+            if (closed)
+                left.push_back(Planner::QuestExec::Key(i, a));
+            else
+                open = true;
+        }
+    return open ? left : data.tried;
+}
 }  // namespace
 
 bool NewRpgDoQuestAction::DoCompletedQuest(NewRpgInfo::DoQuest& data)
@@ -100,11 +136,20 @@ bool NewRpgDoQuestAction::DoCompletedQuest(NewRpgInfo::DoQuest& data)
             return false;
         Planner::QuestRecord const* record = index->Find(questId);
         Planner::QuestExec::Step const next =
-            record ? Planner::QuestExec::NextEnder(*record, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
-                                                   static_cast<uint8>(bot->GetTeamId()), data.tried)
-                   : Planner::QuestExec::Step{Act::NoPlace};
+            record
+                ? Planner::QuestExec::NextEnder(*record, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
+                                                static_cast<uint8>(bot->GetTeamId()), TriedOrClosed(bot, data, *index))
+                : Planner::QuestExec::Step{Act::NoPlace};
         if (next.act != Act::TurnIn)
         {
+            // The ender may be one that the bot calls to itself, once a fight is over
+            if (bot->IsInCombat())
+                return false;
+            botAI->rpgMemos.callLookAt = 0;
+            if (CallQuestPerson())
+                return true;
+            if (AwaitsCalled(questId))
+                return false;
             // No ender on this map (no_place), or every one tried (no_ender): the hook writes the QuestFail row
             RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = Planner::QuestExec::EndWord(next)});
             return true;
@@ -202,36 +247,11 @@ bool NewRpgBaseAction::TurnInQuest(Quest const* quest, ObjectGuid guid)
     return true;
 }
 
-namespace
-{
-constexpr uint32 HAND_IN_ROOM_HEARTHSTONE = 6948;
-constexpr uint32 HAND_IN_ROOM_MANA_GEMS = 4;  // ItemLimitCategory.dbc: every mana gem (LootAction's NR6)
-
-// questing WQ43: a stack the room before a hand-in never destroys: a quest item the bot owns (QU14, QuestItemUse.h), a
-// worn item, a bag, the hearthstone, a profession's tool, a key, a conjured thing the bot uses (its caster conjures it
-// again; mana gems carry no conjured flag), and a thing without vendor value, but neither an unusable conjured one
-// (often one the bot cannot get back) nor a quest item the bot does not own, which is an ordinary item. The kept stock
-// (planner PN49: water and food within the stock target, usable ammunition) is kept too, by ItemUse::KeptStacks
-bool KeptAtHandIn(Player* bot, Item const* item)
-{
-    ItemTemplate const* const proto = item->GetTemplate();
-    bool const conjured = proto->IsConjuredConsumable() || proto->ItemLimitCategory == HAND_IN_ROOM_MANA_GEMS;
-    bool const tool = proto->TotemCategory != 0 ||
-                      (proto->Class == ITEM_CLASS_WEAPON && (proto->SubClass == ITEM_SUBCLASS_WEAPON_MISC ||
-                                                             proto->SubClass == ITEM_SUBCLASS_WEAPON_FISHING_POLE));
-    bool const owned = OwnsQuestItem(bot, *proto);
-    bool const unownedQuestItem = !owned && IsQuestItem(*proto);
-    bool const usable = bot->CanUseItem(proto) == EQUIP_ERR_OK;
-    return owned || tool || proto->Class == ITEM_CLASS_CONTAINER || proto->Class == ITEM_CLASS_QUIVER ||
-           proto->Class == ITEM_CLASS_KEY || proto->ItemId == HAND_IN_ROOM_HEARTHSTONE || (conjured && usable) ||
-           (proto->SellPrice == 0 && !(conjured && !usable) && !unownedQuestItem);
-}
-}  // namespace
-
 // questing WQ43 (WQ.49): room before a hand-in (HandInRoomRules.h). Run only at a hand-in the game refuses; a bot of
-// the living world (KeepsLogRule) whose bags alone refuse the reward destroys the cheapest stacks it may lose in its
-// general slots until the reward's items fit, one Inventory destroyed_for_hand_in row each (id the item, amount the
-// stack's vendor value). Nothing goes when the stacks that may go cannot make the room: the order then ends `bags`
+// the living world (KeepsLogRule) whose bags alone refuse the reward destroys the stacks worth least of those it may
+// lose (RoomCandidates.h, StaysAtHandIn) until the reward's items fit, one Inventory destroyed_for_hand_in row each (id
+// the item, amount the stack's worth). Nothing goes when the stacks that may go cannot make the room: the order then
+// ends `bags`
 bool NewRpgBaseAction::MakeRoomForHandIn(Quest const* quest)
 {
     uint32 const choice = quest->GetRewChoiceItemsCount() > 1 ? BestRewardIndex(quest) : 0;
@@ -276,25 +296,11 @@ bool NewRpgBaseAction::MakeRoomForHandIn(Quest const* quest)
     uint32 const slotsShort =
         std::max<uint32>(1, Planner::HandInRoom::SlotsShort(needed, WorldTravel::FreeGeneralSlots(bot)));
 
-    std::vector<Item*> items;
+    WorldTravel::RoomCandidates const carried = WorldTravel::CarriedCandidates(botAI);
     std::vector<Planner::HandInRoom::Stack> stacks;
-    // The kept stock as the loot's space destroy marks it, every stack asked in the bags' order (planner PN49)
-    ItemUse::KeptStacks keptStock(botAI);
-    auto const visit = [this, &items, &stacks, &keptStock](Item* item)
-    {
-        if (!item)
-            return;
-        items.push_back(item);
-        bool const inKeptStock = keptStock.Take(item);
-        stacks.push_back({static_cast<uint64>(item->GetTemplate()->SellPrice) * item->GetCount(),
-                          inKeptStock || KeptAtHandIn(bot, item)});
-    };
-    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
-        visit(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
-    for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
-        if (Bag* const bag = bot->GetBagByPos(bagSlot); WorldTravel::IsGeneralBag(bag))
-            for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
-                visit(bag->GetItemByPos(slot));
+    stacks.reserve(carried.stacks.size());
+    for (WorldTravel::SpaceCandidate const& candidate : carried.stacks)
+        stacks.push_back({candidate.Worth, WorldTravel::StaysAtHandIn(candidate)});
 
     std::vector<std::size_t> const victims = Planner::HandInRoom::Victims(stacks, slotsShort);
     if (TestProbe::On(botAI->testConstraints))
@@ -306,7 +312,7 @@ bool NewRpgBaseAction::MakeRoomForHandIn(Quest const* quest)
     }
     for (std::size_t const at : victims)
     {
-        Item* const item = items[at];
+        Item* const item = carried.items[at];
         uint32 const itemId = item->GetEntry();
         // Destroyed units are no use: the use measure does not count them (NE8a)
         uint16 const nonUse = Planner::NonUseKindsOf(botAI, item->GetTemplate());
@@ -332,6 +338,8 @@ uint32 NewRpgBaseAction::BestRewardIndex(Quest const* quest)
     {
         for (uint8 i = 0; i < quest->GetRewChoiceItemsCount(); ++i)
         {
+            if (!NewRpgHelpers::CarriesChoice(bot, quest, i))
+                continue;
             ItemUsage usage = AI_VALUE2(ItemUsage, "item usage", quest->RewardChoiceItemId[i]);
             if (usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE)
                 bestUsage = ITEM_USAGE_EQUIP;
@@ -344,6 +352,8 @@ uint32 NewRpgBaseAction::BestRewardIndex(Quest const* quest)
         std::vector<Planner::QuestExec::RewardChoice> choices;
         for (uint8 i = 0; i < quest->GetRewChoiceItemsCount(); ++i)
         {
+            if (!NewRpgHelpers::CarriesChoice(bot, quest, i))
+                continue;
             ItemUsage usage = AI_VALUE2(ItemUsage, "item usage", quest->RewardChoiceItemId[i]);
             if (usage == bestUsage || usage == ITEM_USAGE_REPLACE)
             {
@@ -356,6 +366,6 @@ uint32 NewRpgBaseAction::BestRewardIndex(Quest const* quest)
                     {i, calc.CalculateItem(itemId, 0, rewardSlot), rewardProto ? rewardProto->SellPrice : 0});
             }
         }
-        return Planner::QuestExec::PickReward(choices);
+        return choices.empty() ? NewRpgHelpers::AskedChoice(bot, quest) : Planner::QuestExec::PickReward(choices);
     }
 }

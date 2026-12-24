@@ -149,6 +149,14 @@ constexpr bool StatusPickable(uint32_t status, bool sick, bool needsRest)
     return StatusAllowed(status, sick) && !(needsRest && StatusFights(status));
 }
 
+// Loot is left alone while a sick bot rests (planner-5 PY18b): the walk to a corpse, a chest or a node met the creature
+// that killed it. It covers the two statuses the sick gate leaves open; a goal a sick bot may run (SickGoal) loots on
+// its way as before, and a bot that follows a person takes its order from that person, not from its status
+constexpr bool SickLeavesLoot(uint32_t status, bool sick, bool followsPerson)
+{
+    return sick && !followsPerson && StatusAllowed(status, true);
+}
+
 // The goals a sick bot may run once recover has handed it over (NR3): an errand, the trip to the inn it binds at, and
 // (questing-3 QT8) an order of a quest route made only of hand-ins and takes in its safe area (Goals::RoutePlan::
 // safeVisits), and (economy EC11) a gathering lap or a fishing trip the sick gate passed (Goals::GatherNode::safe:

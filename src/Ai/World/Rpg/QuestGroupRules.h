@@ -197,11 +197,7 @@ constexpr bool Apart(std::optional<std::uint32_t> own, std::optional<std::uint32
 // Whether a goal is the class quest's trip, also with the suffix of a place on another map (GoalModel's MarkOtherMap)
 inline bool IsClassQuest(Goals::Goal const& goal)
 {
-    constexpr std::string_view OTHER_MAP = "_other_map";
-    std::string_view reason = goal.reason;
-    if (reason.ends_with(OTHER_MAP))
-        reason.remove_suffix(OTHER_MAP.size());
-    return goal.kind == Goals::GoalKind::Quest && reason == ClassQuests::REASON_WORD;
+    return goal.kind == Goals::GoalKind::Quest && Goals::ReasonOnMap(goal.reason) == ClassQuests::REASON_WORD;
 }
 
 // Whether a goal is the bot's own far route (its reasons begin route_far; once arrived the goal is the near route's)
@@ -210,11 +206,12 @@ inline bool IsOwnFarRoute(Goals::Goal const& goal)
     return goal.kind == Goals::GoalKind::Quest && std::string_view(goal.reason).starts_with(Goals::ROUTE_FAR_REASON);
 }
 
-// The map a bot's trip of its own ends on, for Apart: the class quest's giver, its far route's first stop, the stone's
-// bind. None for any other goal: the group's share is the way to its stop, an errand's place may be unset
+// The map a bot's trip of its own ends on, for Apart: the class quest's next place, the skill path's quest's (WPC45b),
+// its far route's first stop, the stone's bind. None for any other goal: the group's share is the way to its stop, an
+// errand's place may be unset
 inline std::optional<std::uint32_t> OwnTripMap(Goals::Goal const& goal)
 {
-    if (IsClassQuest(goal) || IsOwnFarRoute(goal) ||
+    if (IsClassQuest(goal) || goal.craftQuest || IsOwnFarRoute(goal) ||
         (goal.kind == Goals::GoalKind::Errand && Goals::HearthErrandReason(goal.reason)))
         return goal.place.map;
     return std::nullopt;
@@ -311,6 +308,34 @@ inline int Leaver(std::span<Member const> members, std::uint32_t reviewed, Tunin
     }
     return leaver;
 }
+
+// Groups-3 GC21: a group's one plan job at a time, and a plan asked for by someone else than a member (a price for a
+// person's ask, GC.15). `Due`: a member's planner tick is to fetch the share early, so that its write launches the job
+struct PlanTurn
+{
+    std::uint64_t inFlight = 0;  // the job out (its id), 0: none
+    bool wanted = false;
+
+    void Want() { wanted = true; }
+    void Launch(std::uint64_t job)
+    {
+        inFlight = job;
+        wanted = false;
+    }
+    // `dropped`: the answer was for an older roster and is not published. The write that brought the new roster could
+    // launch nothing while this job was out, so the next plan is wanted (GC22). An empty answer for the present roster
+    // wants nothing: such a build can fail for a lasting reason, and PlanBound ends that group. A job of an entry that
+    // is gone (its group's purpose ended and began again) is not this one's: it changes nothing
+    void Answer(std::uint64_t job, bool dropped = false)
+    {
+        if (inFlight != job)
+            return;
+        inFlight = 0;
+        wanted = wanted || dropped;
+    }
+    // `complete`: every member has written or is away
+    bool Due(bool complete) const { return wanted && !inFlight && complete; }
+};
 
 // WS17d (WS.51): the newcomer's fit with the group of `members`, in points (SeatFit.h)
 inline int FitOf(Member const& newcomer, std::span<Member const> members, Tuning const& tuning)
@@ -501,10 +526,6 @@ struct AwayMarks
 // A member off its plan's map is away like one on an errand: its quest goal (the trip to the group's stop) counts as
 // an interlude, so it leaves at AwaySeconds (Review); an activity leaves at once, as on the plan's map
 constexpr Use AwayUse(Use use, bool offMap) { return offMap && use == Use::Quest ? Use::Interlude : use; }
-
-// MayForm's side (WS.84): a bot under way on its own far trip (its far route's goal, GoalApply::IsFarRoute, whose order
-// runs) neither asks nor is asked. A member's trip to its group's stop is its group's share, not its own far trip
-constexpr bool FreeOfFarTrip(bool ownFarGoal, bool orderRuns) { return !(ownFarGoal && orderRuns); }
 
 // Groups-2 GR3b (decision GR.5, WS.84: no plan, no group): a questing purpose has a board plan or ends `no_plan`. The
 // board's world-thread sweep reads each questing group at ready with a member online; `planned`: its board entry holds
@@ -716,6 +737,23 @@ inline bool WithParty(float toMemberYards, float toSpotYards, bool spotBusy, flo
     return toMemberYards <= helpYards || (spotBusy && toSpotYards <= helpYards);
 }
 
+// Map chunks 2 MD4a: how a member counts for another's party step. In reach it is read (WithParty). Beyond it, on the
+// map, only the board speaks for it: missing, so the party waits, unless the board has it away. Away, or on another
+// map, it is left out of the step. `away`: its own state in reach, the board's mark beyond it
+enum class PartyMate : std::uint8_t
+{
+    Read,
+    Missing,
+    Out
+};
+
+constexpr PartyMate PartyMateOf(bool onMap, bool inReach, bool away)
+{
+    if (!onMap || away)
+        return PartyMate::Out;
+    return inReach ? PartyMate::Read : PartyMate::Missing;
+}
+
 // Groups-guilds WS18e (WS.56, WS.64; plan 3.12 point 4): a member beside a mate's fight joins it. A creature in a fight
 // with a present mate counts when that mate stands within helpYards of the member, as awareness counts the helpers of
 // a fight; of those the member takes the one nearest to itself (the first of equals)
@@ -744,6 +782,24 @@ inline bool PartyWaitOver(std::uint32_t sinceMs, std::uint32_t nowMs, Tuning con
     return sinceMs && nowMs - sinceMs >= std::min<std::uint32_t>(tuning.WaitSeconds, 86400) * 1000u;
 }
 
+// planner-5 PY15c (PY.12): the core lets only the recipient's current group loot, so no member leaves by the board's
+// verdict within this time of a kill of its group
+constexpr std::uint32_t KILL_LEAVE_WAIT_MS = 10000;
+
+// Whether a member's leave waits: `stampMs` is its group's last kill that began a wait (getMSTime's; 0: none)
+inline bool LeaveWaits(std::uint32_t stampMs, std::uint32_t nowMs)
+{
+    return stampMs && nowMs - stampMs < KILL_LEAVE_WAIT_MS;
+}
+
+// The stamp after a kill at `nowMs` (never 0): a kill inside the wait does not renew it, so the wait always ends
+inline std::uint32_t KillStamp(std::uint32_t stampMs, std::uint32_t nowMs)
+{
+    if (LeaveWaits(stampMs, nowMs))
+        return stampMs;
+    return nowMs ? nowMs : 1;
+}
+
 // Groups and guilds WS18h (plan 3.12 point 5): the rest hold. At the group's stop a member begins no pull while a
 // present mate within helpYards rests (out of combat and not full, Upkeep::RestGoesOn), for at most WaitSeconds per
 // wait. Once a wait ran out no new one begins until no mate in reach rests, so a mate that cannot get to full never
@@ -751,6 +807,7 @@ inline bool PartyWaitOver(std::uint32_t sinceMs, std::uint32_t nowMs, Tuning con
 struct RestWait
 {
     std::uint32_t sinceMs{0};  // getMSTime when the wait began (never 0); 0: none
+    std::uint32_t seenMs{0};   // the last look that held
     bool over{false};          // the wait ran out and the same rest still goes on
 };
 
@@ -767,6 +824,9 @@ struct RestAnswer
     bool begun{false};  // the wait's clock started at this look (its row)
 };
 
+// Three looks (QuestFieldExec::SCAN_MS) without a hold: a fight lay between, the next rest is another one
+constexpr std::uint32_t REST_WAIT_GAP_MS = 6000;
+
 // Each look of a member that would begin a pull (out of combat), `mateRests`: a present mate in reach rests
 inline RestAnswer RestStepOf(RestWait& wait, bool mateRests, std::uint32_t nowMs, Tuning const& tuning)
 {
@@ -777,14 +837,16 @@ inline RestAnswer RestStepOf(RestWait& wait, bool mateRests, std::uint32_t nowMs
     }
     if (wait.over)
         return {};
-    if (!wait.sinceMs)
+    bool const anew = !wait.sinceMs || nowMs - wait.seenMs >= REST_WAIT_GAP_MS;
+    wait.seenMs = nowMs;
+    if (anew)
     {
         wait.sinceMs = nowMs ? nowMs : 1;
         return {RestStep::Hold, true};
     }
     if (PartyWaitOver(wait.sinceMs, nowMs, tuning))
     {
-        wait = {0, true};
+        wait = {0, 0, true};
         return {RestStep::Over, false};
     }
     return {RestStep::Hold, false};

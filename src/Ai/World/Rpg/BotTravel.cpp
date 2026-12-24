@@ -33,6 +33,7 @@
 #include "TravelLegRules.h"
 #include "TravelLifecycle.h"
 #include "TravelProgress.h"
+#include "TravelTransportGeometry.h"
 #include "WorldLog.h"
 #include "WorldTravelConfig.h"
 
@@ -279,11 +280,11 @@ std::optional<uint32> BotTravel::PaceMs() const
     return std::nullopt;
 }
 
-void BotTravel::NoteMeshMove(MeshMove::Kind kind, uint32 pathType, float lastStep, bool counted)
+void BotTravel::NoteMeshMove(MeshMove::Kind kind, uint32 pathType)
 {
     if (!WorldLog::Active())
         return;
-    if (MeshMove::Note(meshMoves, kind, MeshMove::Classify(pathType, lastStep), counted))
+    if (MeshMove::Note(meshMoves, kind, MeshMove::Classify(pathType)))
     {
         MeshMove::Spot& spot = meshMoves.last[static_cast<size_t>(kind)];
         spot = {bot->GetMapId(), bot->GetZoneId(), bot->GetAreaId(), bot->GetPositionX(), bot->GetPositionY()};
@@ -311,6 +312,15 @@ void BotTravel::PreGate(uint32 maintenanceMs, HeldTrip* travel, std::optional<Tr
 {
     if (MeshMove::FlushDue(meshMoves, maintenanceMs))
         FlushMeshMoves(maintenanceMs);
+    // The get-off without a trip is stepped by the "new rpg" strategy alone: where that no longer runs (a battleground,
+    // a follower's engine, inside a run) nothing would end it, and it would keep the bot off its mount
+    if ((vesselOff.trip.offFirst.sinceMs || vesselOff.passengerMotion) &&
+        (bot->InBattleground() || !botAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT) ||
+         (!bot->GetTransport() && bot->GetMap()->IsDungeon())))
+    {
+        TravelTransportGeometry::DiscardMotion(*bot, vesselOff.passengerMotion);
+        vesselOff = HeldTrip{};
+    }
     bool const revalidateProgress = passengerCadence.Revalidate;
     PassengerAdapter passenger(*bot, traceTravel);
     // Boarding has one owner (WT62, WT.48): a bot on no transport is probed only for the vessel it means to board
@@ -398,6 +408,21 @@ char const* StuckBookSource(std::string_view word)
     return "stuck_book:no_progress";  // no_progress, a leg's stuck, a trip's stalled
 }
 }  // namespace
+
+void BotTravel::NoteBlocked(std::vector<BlockedWay::Spot> const& spots)
+{
+    uint32 const now = getMSTime();
+    for (BlockedWay::Spot const& spot : spots)
+        BlockedWay::Note(blocked, spot, now);
+}
+
+std::vector<BlockedWay::Spot> BotTravel::BlockedSpots() const
+{
+    // Nothing attacks a ghost: what shut the living bot's way shuts no way of its trip
+    if (HoldsGhostTrip())
+        return {};
+    return BlockedWay::Live(blocked, getMSTime());
+}
 
 std::optional<FailedAttempts::Noted> BotTravel::NoteFailure(std::string_view word,
                                                             FailedAttempts::Failure const& failure, uint32 tripId)

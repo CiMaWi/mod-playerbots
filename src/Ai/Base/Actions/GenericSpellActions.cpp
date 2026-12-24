@@ -9,10 +9,10 @@
 #include <ctime>
 #include <unordered_set>
 
-#include "ArenaCcSpells.h"
 #include "Awareness.h"
-#include "CcTacticStrategy.h"
 #include "Chat.h"
+#include "DispelFacts.h"
+#include "EstimatedLifetimeValue.h"
 #include "Event.h"
 #include "FoodActions.h"
 #include "GenericBuffUtils.h"
@@ -26,6 +26,8 @@
 #include "Playerbots.h"
 #include "ServerFacade.h"
 #include "SpellMgr.h"
+#include "SurvivalPick.h"
+#include "TacticHooks.h"
 #include "WorldPacket.h"
 
 using ai::buff::BuffBelowRefreshTarget;
@@ -150,7 +152,11 @@ bool CastAuraSpellAction::isUseful()
         return false;
 
     // A Renewal row asks within its lead (CF.79): the action does not refuse what the rule made due
-    Aura* aura = botAI->GetAura(spell, GetTarget(), isOwner, checkDuration);
+    Unit* const target = GetTarget();
+    Aura* aura = botAI->GetAura(spell, target, isOwner, checkDuration);
+    // PvP targets VG23: a mark that would not stay on an enemy player
+    if (!aura && target && DispelFacts::MarkWaits(botAI, AI_VALUE2(uint32, "spell id", spell), target))
+        return false;
     return BuffBelowRefreshTarget(botAI, aura, beforeDuration) ||
            ai::buff::WithinRenewalLead(bot, aura, AI_VALUE2(uint32, "spell id", spell));
 }
@@ -258,7 +264,16 @@ CastHealingSpellAction::CastHealingSpellAction(PlayerbotAI* botAI, std::string c
     range = botAI->GetRange("heal");
 }
 
-bool CastHealingSpellAction::isUseful() { return CastAuraSpellAction::isUseful(); }
+bool CastHealingSpellAction::isUseful()
+{
+    // The aura test is for what a heal leaves on the patient. One that only heals (Flash of Light) asks no such test:
+    // another effect may bear its name (Sacred Shield's heal over time after a Flash of Light, 66922). Prayer of
+    // Mending has no heal of its own and keeps the test: its mark is another spell's
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", spell));
+    if (info && info->HasEffect(SPELL_EFFECT_HEAL) && !info->HasEffect(SPELL_EFFECT_APPLY_AURA))
+        return CastSpellAction::isUseful();
+    return CastAuraSpellAction::isUseful();
+}
 
 bool CastAoeHealSpellAction::isUseful() { return CastSpellAction::isUseful(); }
 
@@ -287,10 +302,16 @@ Value<Unit*>* GroupBuffOnPartyAction::GetTargetValue()
 CastShootAction::CastShootAction(
     PlayerbotAI* botAI) : CastSpellAction(botAI, "shoot"), shootSpellId(0)
 {
+    PickSpell();
+}
+
+// The weapon can change while the action lives (until the logout)
+void CastShootAction::PickSpell()
+{
+    spell = "shoot";
+    shootSpellId = 0;
     if (Item* const pItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED))
     {
-        spell = "shoot";
-
         switch (pItem->GetTemplate()->SubClass)
         {
             case ITEM_SUBCLASS_WEAPON_GUN:
@@ -315,6 +336,8 @@ CastShootAction::CastShootAction(
 
 bool CastShootAction::isUseful()
 {
+    PickSpell();
+
     // The filler is useless while the weapon already shoots at the target (CF.80)
     if (AutoRepeatsAt(bot, GetTarget()))
         return false;
@@ -324,6 +347,8 @@ bool CastShootAction::isUseful()
 
 bool CastShootAction::isPossible()
 {
+    PickSpell();
+
     if (shootSpellId)
         return botAI->CanCastSpell(shootSpellId, GetTarget(), false);
 
@@ -332,6 +357,8 @@ bool CastShootAction::isPossible()
 
 bool CastShootAction::Execute(Event /*event*/)
 {
+    PickSpell();
+
     if (shootSpellId)
         return botAI->CastSpell(shootSpellId, GetTarget());
 
@@ -374,6 +401,20 @@ bool CastCrowdControlSpellAction::isUseful() { return true; }
 
 std::string const CastProtectSpellAction::GetTargetName() { return "party member to protect"; }
 
+Value<Unit*>* CastProtectSpellAction::GetTargetValue()
+{
+    return context->GetValue<Unit*>("party member to protect", spell);
+}
+
+bool CastProtectSpellAction::Execute(Event event)
+{
+    Unit* const mate = GetTarget();
+    if (!CastSpellAction::Execute(event))
+        return false;
+    Survival::NoteProtects(botAI, mate, getName(), spell);
+    return true;
+}
+
 bool CastProtectSpellAction::isUseful() { return GetTarget() && !botAI->HasAura(spell, GetTarget()); }
 
 bool CastVehicleSpellAction::isPossible()
@@ -401,22 +442,18 @@ bool CastDebuffSpellAction::isUseful()
     if (!CastAuraSpellAction::isUseful())
         return false;
 
-    // G4d: a CC that takes control (freezing trap, wyvern sting) on a player's unit controls it whatever its health;
-    // the life time is for damage over time, roots, silences and PvE crowd control. G4d-c: only where the Cc tactic
-    // acts (every arena, CF.338; elsewhere by the mask and Tactics.Cc.Scope); elsewhere the life time applies to every
-    // debuff as before G4d
-    if (target->GetCharmerOrOwnerPlayerOrPlayerItself() && botAI->TacticEnabledHere(TacticId::Cc))
-    {
-        SpellInfo const* const info = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", spell));
-        if (info &&
-            CcGroupLosesControl(static_cast<uint8>(GetDiminishingReturnsGroupForSpell(GetCcAuraSpell(info), false))))
-            return true;
-    }
+    // The life time holds against creatures only (KC.85, KC.268): the expected damage says little about a player's
+    // life, who heals and gets out of reach
+    if (target->IsPlayer())
+        return true;
+
+    if (TacticHooks::ControlIgnoresLifeTime(botAI, target, spell))
+        return true;
 
     // AS12b (AS.36, tentative): in a flight only the gate's hinders run, whose worth is the slow, root or stun on the
     // chaser, not the debuff's damage, so the life time does not apply
     if (Awareness::Fleeing(botAI))
         return true;
 
-    return (target->GetHealth() / AI_VALUE(float, "estimated group dps")) >= needLifeTime;
+    return EstimatedLifeSeconds(botAI, target) >= needLifeTime;
 }

@@ -13,6 +13,7 @@
 #include "Group.h"
 #include "LastMovementValue.h"
 #include "ObjectGuid.h"
+#include "ObjectUse.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
@@ -1004,13 +1005,12 @@ bool RazorscaleHarpoonAction::Execute(Event /*event*/)
 
     SetNextMovementDelay(1000);
 
-    // Interact with the harpoon
-    {
-        WorldPacket usePacket(CMSG_GAMEOBJ_USE);
-        usePacket << closestHarpoon->GetGUID();
-        bot->GetSession()->HandleGameObjectUseOpcode(usePacket);
-    }
+    // Interact with the harpoon by its lock, as a client does (planner-5 PY23); one not opened is asked again
+    ObjectUse::Result const used = ObjectUse::Use(bot, closestHarpoon, ItemUse::Caller::Script);
+    if (used.state == ObjectUse::State::Locked || used.state == ObjectUse::State::Refused)
+        return false;
 
+    if (used.way == Planner::QuestExec::ObjectWay::Use)
     {
         WorldPacket reportPacket(CMSG_GAMEOBJ_REPORT_USE);
         reportPacket << closestHarpoon->GetGUID();
@@ -1838,6 +1838,8 @@ bool ThorimGauntletPositioningAction::Execute(Event /*event*/)
     FollowMasterStrategy followMasterStrategy(botAI);
 
     Unit* master = botAI->GetMaster();
+    if (!master)
+        return false;
 
     std::string const rti = AI_VALUE(std::string, "rti");
     if (rti != "cross")
@@ -2135,7 +2137,7 @@ bool MimironShockBlastAction::Execute(Event /*event*/)
             if (bot->GetMap()->CheckCollisionAndGetValidCoords(bot, bot->GetPositionX(), bot->GetPositionY(),
                                                                bot->GetPositionZ(), dx, dy, dz))
             {
-                bot->TeleportTo(target->GetMapId(), dx, dy, dz, target->GetOrientation());
+                bot->TeleportTo(bot->GetMapId(), dx, dy, dz, bot->GetOrientation());
                 return true;
             }
         }
@@ -2376,7 +2378,7 @@ bool MimironRocketStrikeAction::Execute(Event /*event*/)
             if (bot->GetMap()->CheckCollisionAndGetValidCoords(bot, bot->GetPositionX(), bot->GetPositionY(),
                                                                bot->GetPositionZ(), dx, dy, dz))
             {
-                bot->TeleportTo(target->GetMapId(), dx, dy, dz, target->GetOrientation());
+                bot->TeleportTo(bot->GetMapId(), dx, dy, dz, bot->GetOrientation());
                 return true;
             }
         }
@@ -2716,7 +2718,7 @@ bool YoggSaronMoveToEnterPortalAction::Execute(Event /*event*/)
     for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
     {
         Player* member = gref->GetSource();
-        if (!member || !member->IsAlive() || PlayerbotAI::IsTank(member) || botAI->GetMaster()->GetGUID() == member->GetGUID())
+        if (!member || !member->IsAlive() || PlayerbotAI::IsTank(member) || member == master)
             continue;
 
         portalNumber++;

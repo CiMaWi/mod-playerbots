@@ -19,6 +19,7 @@
 #include "ItemWorthRules.h"
 #include "Log.h"
 #include "Mail.h"
+#include "PlaceFeed.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -154,6 +155,8 @@ void OnMoney(Player* player, int32 amount)
         std::string_view const word =
             EventLog::MoneySourceWord(EventLog::lootMoneyOpen, EventLog::SourceWordOf(EventLog::CurrentSource()));
         copper = WorldTravel::Earn::IncomeOf(measure, EventLog::CountsAsIncome(word), static_cast<uint32>(amount));
+        if (EventLog::lootMoneyOpen)
+            PlaceFeed::NoteCoins(botAI, copper);  // economy EC36b
     }
 
     uint32 const nowMs = getMSTime();
@@ -192,8 +195,11 @@ void NoteTake(Player* bot, Mail const* mail)
     if (!bot || !mail || !mail->money)
         return;
     PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-    if (botAI && WorldTravel::Earn::SaleMail(mail->messageType == MAIL_AUCTION, mail->subject))
-        WorldTravel::NoteSale(MeasureOf(botAI), mail->money);
+    if (!botAI || !WorldTravel::Earn::SaleMail(mail->messageType == MAIL_AUCTION, mail->subject))
+        return;
+    // The mail returns the deposit with the price: money the bot paid before is no income
+    auto const sold = WorldTravel::Earn::SoldOf(mail->subject, mail->body, mail->money);
+    WorldTravel::NoteSale(MeasureOf(botAI), mail->money, sold ? mail->money - sold->copper : 0);
 }
 
 void OnLogin(Player* bot, PlayerbotAI* botAI)

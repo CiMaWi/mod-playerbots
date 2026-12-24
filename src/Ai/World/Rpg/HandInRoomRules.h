@@ -14,15 +14,14 @@
 #include <vector>
 
 // questing WQ43 (WQ.49): room before a hand-in. When the rewards of a quest to hand in need more free slots than the
-// bot has, it destroys stacks until they fit, the lowest vendor value of a stack first, and never a kept one (a quest
-// item, a worn item, a bag, the hearthstone, a profession's tool, a key, a conjured thing it uses, a thing without
-// vendor value). Pure: the bags as a list of stacks and the slots the rewards take; no game object.
-// tests/hand-in-room-selftest.cpp checks it
+// bot has, it destroys stacks until they fit, the stack worth least first, and never a kept one (ItemWorthRules.h,
+// StaysAtHandIn: what no destroy for room takes, an upgrade, gear for a later level). Pure: the bags as a list of
+// stacks and the slots the rewards take; no game object. tests/hand-in-room-selftest.cpp checks it
 namespace Planner
 {
 namespace HandInRoom
 {
-// One stack in the bot's general slots: its vendor value (sell price times count) and whether it is kept
+// One carried stack: its worth when given up (LootRoom::WorthOf) and whether it is kept
 struct Stack
 {
     std::uint64_t value{0};

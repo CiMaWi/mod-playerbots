@@ -321,8 +321,8 @@ World Generate(Gen& gen)
             slot.state = gen.Chance(0.2f) ? QuestPlan::SLOT_COMPLETE : 0;
             for (std::uint16_t& counter : slot.counters)
                 counter = static_cast<std::uint16_t>(gen.Int(0, 22));
-            for (std::uint16_t& held : slot.items)  // QS24a: items held for the item objectives
-                held = static_cast<std::uint16_t>(gen.Chance(0.5f) ? 0 : gen.Int(0, 22));
+            for (std::size_t i = 0; i < QUEST_ITEMS; ++i)  // QS24a: items held for the item objectives
+                slot.items[i] = static_cast<std::uint16_t>(gen.Chance(0.5f) ? 0 : gen.Int(0, 22));
             w.log.push_back(slot);
         }
         w.index.quests.push_back(std::move(quest));
@@ -372,7 +372,7 @@ std::size_t ExpectedNeeds(QuestIndex const& index, QuestRecord const& quest, Que
             left = done >= objective.count ? 0 : objective.count - done;
         }
         std::int32_t const item = objective.poiIndex - POI_FIRST_ITEM;  // QS24a: an item at its count less those held
-        if (objective.kind == ObjectiveKind::Item && item >= 0 && item < static_cast<std::int32_t>(QUEST_ITEMS))
+        if (objective.kind == ObjectiveKind::Item && item >= 0 && item < static_cast<std::int32_t>(slot.items.size()))
         {
             std::uint32_t const held = slot.items[static_cast<std::size_t>(item)];
             left = held >= left ? 0 : left - held;
@@ -582,6 +582,57 @@ void Colours()
           "colours: an orange quest counts 0.3 quests; no bot level, one quest (QU38)");
 }
 
+// Profession coverage WPC45a: the quest the skill path chose is worked and handed in as a yellow one at every level;
+// the same quest without the choice, and another beside it, stay as they were
+void CraftQuest()
+{
+    constexpr std::uint32_t MOB = 320;
+    constexpr std::uint32_t CHOSEN = 80;
+    constexpr std::uint32_t OTHER = 81;
+    for (std::int32_t const level : {10, 17, 25, 30})
+    {
+        std::string const what = "craft quest of level " + std::to_string(level) + " at 20: ";
+        QuestRecord chosen = MakeQuest(CHOSEN, 500, {MakeObjective(ObjectiveKind::Kill, MOB, 10, 0)});
+        chosen.level = level;
+        chosen.enders = {0};
+        QuestRecord other = chosen;
+        other.id = OTHER;
+        QuestIndex index = FixedIndex({chosen, other}, SourceGather{});
+        QuestPlace ender;
+        ender.mapId = MAP_A;
+        index.places.push_back(ender);
+        Pricing plain{};
+        plain.level = 20;
+        Pricing crafts = plain;
+        crafts.craftQuest = CHOSEN;
+        float const share = level == 17 ? Take::SIDE_COLOUR_SHARE : 0.0f;
+        auto const worths = [&](Pricing const& pricing, std::uint32_t state)
+        {
+            std::vector<QuestSlot> const log = {{CHOSEN, state, {}}, {OTHER, state, {}}};
+            std::pair<float, float> found{-1.0f, -1.0f};  // -1: no need
+            for (Need const& need : Needs(index, log, 0, pricing, ALONE))
+                (need.quest == CHOSEN ? found.first : found.second) = need.worth;
+            return found;
+        };
+        float const left = level >= 25 ? -1.0f : share;  // a red quest gives no need
+        for (std::uint32_t const state : {std::uint32_t(0), std::uint32_t(QuestPlan::SLOT_COMPLETE)})
+        {
+            std::string const how = state ? "handed in" : "worked";
+            Check(worths(crafts, state) == std::pair(1.0f, left), what + how + " as a yellow quest, another as before");
+            Check(worths(plain, state) == std::pair(left, left), what + "without the choice " + how + " by its colour");
+        }
+        std::vector<QuestSlot> const ready = {{CHOSEN, QuestPlan::SLOT_COMPLETE, {}},
+                                              {OTHER, QuestPlan::SLOT_COMPLETE, {}}};
+        auto const calling = [&](std::uint32_t craftQuest)
+        {
+            return QuestsNear(index, ready, 0, 20, craftQuest, ALONE, {}, {}, Planner::Place{MAP_A, 0.0f, 0.0f, 0.0f},
+                              50.0f, [](std::uint16_t) { return true; });
+        };
+        Check(calling(0) == (level >= 25 ? 0u : 2u) && calling(CHOSEN) == (level >= 25 ? 1u : 2u),
+              what + "its hand-in calls the bot back");
+    }
+}
+
 // QS5 (d): an opener's worth: a quarter of its yellow follow-up's own, one step deep; a red follow-up and one the
 // bot can never work add nothing
 void ChainWorth()
@@ -727,6 +778,31 @@ void Kinds()
               Near(needs[2].worthPerCredit, 1.0),
           "explore and talk listed, the refused quest left out, the ready one a hand-in at its usable ender only, none "
           "where every ender is hostile");
+    std::vector<QuestSlot> const done = {{70, 0, {}, {}, true}};
+    std::vector<Need> const explored = Needs(index, done, 0, Pricing{}, ALONE);
+    Check(explored.size() == 1 && explored[0].kind == NeedKind::Talk,
+          "an explored slot has no explore need, its other objectives still have theirs");
+
+    // The same flag of the log closes an event that a use rule completes, whose objective is no exploration
+    QuestRecord event = MakeQuest(75, 300, {MakeObjective(ObjectiveKind::Kill, TALKER, 3, 0)});
+    event.event = QuestEvent::Script;
+    event.eventUse.talk = {TalkHow::Select, 0, 0, TEAM_BOTH, TALKER};
+    QuestIndex const events = FixedIndex({event}, SourceGather{});
+    std::vector<QuestSlot> slots = {{75, 0, {}, {}, false}};
+    std::vector<Need> const before = Needs(events, slots, 0, Pricing{}, ALONE);
+    float const whole = WorkLeft(events.quests[0], slots[0]);
+    slots[0].explored = true;
+    std::vector<Need> const after = Needs(events, slots, 0, Pricing{}, ALONE);
+    Check(before.size() == 2 && Near(whole, 1.0) && after.size() == 1 && after[0].kind == NeedKind::Kill &&
+              Near(WorkLeft(events.quests[0], slots[0]), 0.5),
+          "a finished event has no need and leaves the work, the open kill stays");
+
+    // Outdoor-pvp-objectives WOP15: a held objective's quest is the visit's work; only its hand-in is the route's
+    for (QuestRecord& quest : index.quests)
+        quest.flags |= QuestFlag::PVP | QuestFlag::DAILY;
+    std::vector<Need> const visits = Needs(index, log, 0, Pricing{}, ALONE);
+    Check(visits.size() == 1 && visits[0].quest == 73 && visits[0].kind == NeedKind::HandIn,
+          "a held PvP daily gives no need, a complete one its hand-in");
 }
 
 // Questing-4 QU25: an event beaten out of its giver (q1640) is one talk need, its source the giver
@@ -750,6 +826,21 @@ void Beat()
               needs[0].sources.size() == 1 && needs[0].sources[0].kind == FieldKind::Creature &&
               needs[0].sources[0].entry == GIVER,
           "a beaten giver's event is one talk need, its source the giver");
+}
+
+// Questing-coverage WQC1: a kill credit another creature's talk gives is a talk need at that creature
+void OtherTalker()
+{
+    constexpr std::uint32_t TARGET = 15221;
+    constexpr std::uint32_t TALKER = 15171;
+    QuestObjective told = MakeObjective(ObjectiveKind::Kill, TARGET, 1, 0);
+    told.talk = {TalkHow::Select, 6540, 0, TEAM_BOTH, TALKER};
+    QuestIndex const index = FixedIndex({MakeQuest(8304, 300, {told})}, SourceGather{});
+    std::vector<QuestSlot> const log = {{8304, 0, {}}};
+    std::vector<Need> const needs = Needs(index, log, 0, Pricing{}, ALONE);
+    Check(needs.size() == 1 && needs[0].kind == NeedKind::Talk && needs[0].sources.size() == 1 &&
+              needs[0].sources[0].entry == TALKER,
+          "a credit another creature's talk gives is sought at that creature alone");
 }
 
 // Questing-4 QU39 (QU.19): what a stop counts of a quest's worth (1 here): a credit the quest's worth times its share
@@ -1516,9 +1607,12 @@ void FirstZoneTakes()
         QuestRecord crumbClass = quest(130, {6});
         crumbClass.classMask = classQuest.classMask;
         crumbClass.breadcrumbFor = 127;
-        QuestIndex index = FixedIndex({quest(120, {0}), quest(121, {1}), classQuest, held, quest(124, {4, 5}),
-                                       quest(125, {6}), isleClass, homeClass, onlyClass, narrowedClass, crumbClass},
-                                      SourceGather{});
+        QuestRecord holiday = quest(131, {6});
+        holiday.holidayRuns = true;
+        QuestIndex index =
+            FixedIndex({quest(120, {0}), quest(121, {1}), classQuest, held, quest(124, {4, 5}), quest(125, {6}),
+                        isleClass, homeClass, onlyClass, narrowedClass, crumbClass, holiday},
+                       SourceGather{});
         index.places = {place(HOME_GIVER, ELWYNN, Mid(0)),   place(CITY_GIVER, STORMWIND, Mid(9)),
                         place(TRAINER, STORMWIND, Mid(9)),   place(CITY_ENDER, STORMWIND, Mid(9)),
                         place(BOTH_GIVER, ELWYNN, Mid(1)),   place(BOTH_GIVER, STORMWIND, Mid(9)),
@@ -1526,9 +1620,9 @@ void FirstZoneTakes()
         ClassQuests::MarkAbroad(index);
         return index;
     };
-    std::vector<std::uint32_t> const takeable = {120, 121, 122, 124, 125, 126, 127, 128, 129};
+    std::vector<std::uint32_t> takeable = {120, 121, 122, 124, 125, 126, 127, 128, 129};
     std::array<std::uint32_t, 1> const inLog = {123};
-    std::vector<std::uint32_t> const candidates = {120, 121, 122, 123, 124, 125, 126, 127, 128, 129};
+    std::vector<std::uint32_t> candidates = {120, 121, 122, 123, 124, 125, 126, 127, 128, 129};
     auto const takes =
         [&](std::uint8_t level, std::optional<std::uint32_t> mapId, bool holds, std::uint8_t race = HUMAN)
     {
@@ -1563,6 +1657,17 @@ void FirstZoneTakes()
           "no version of elsewhere; a draenei takes there and not in Elwynn (" +
               human + "| " + draenei + ")");
 
+    candidates.push_back(131);
+    takeable.push_back(131);
+    std::string const guest = takes(10, MAP_A, true);
+    std::string const child = takes(9, MAP_A, true);
+    std::string const foe = takes(12, MAP_A, true, ORC);
+    Check(
+        guest == ten + "131:1:765 " && child == home && foe.find("131:") == std::string::npos,
+        "foreign start zone takes (WHE.21): from 10 a human takes a running holiday's quest from the Azuremyst giver, "
+        "at 9 not, an orc never (" +
+            guest + "| " + child + "| " + foe + ")");
+
     QuestIndex const marks = build(12);
     Check(marks.Find(128)->abroadRaces && !marks.Find(130)->abroadRaces,
           "foreign start zone takes (QU6): a class breadcrumb is no step and is never taken abroad");
@@ -1590,7 +1695,10 @@ void FirstZoneTakes()
         TakesIn(14, ORC, 5, false) && !TakesIn(0, HUMAN, 5, false) && !TakesIn(AZUREMYST, HUMAN, 12, false) &&
         !TakesIn(AZUREMYST, HUMAN, 80, true) && !TakesIn(AZUREMYST, HUMAN, 0, false) &&
         TakesIn(AZUREMYST, DRAENEI, 12, false) && TakesIn(AZUREMYST, 0, 12, false) &&
-        TakesIn(AZUREMYST, HUMAN, 12, true, true) && !TakesIn(STORMWIND, HUMAN, 9, false, false);
+        TakesIn(AZUREMYST, HUMAN, 12, true, true) && !TakesIn(STORMWIND, HUMAN, 9, false, false) &&
+        TakesIn(AZUREMYST, HUMAN, 10, false, false, true) && !TakesIn(AZUREMYST, HUMAN, 9, false, false, true) &&
+        !TakesIn(STORMWIND, HUMAN, 9, false, false, true) && !TakesIn(AZUREMYST, ORC, 80, false, false, true) &&
+        TakesIn(215, ORC, 10, false, false, true) && !TakesIn(ELWYNN, 10, 80, false, false, true);
     Check(table,
           "first zone takes (LT1a2, QU6): the start zone table, class quests, level 0 and a race without a start "
           "zone unbound, an unknown giver zone outside, another race's start zone refused at every level");
@@ -1840,10 +1948,12 @@ int main(int argc, char** argv)
     MomentTen();
     TwoSources();
     Colours();
+    CraftQuest();
     ChainWorth();
     UpgradeWorth();
     Kinds();
     Beat();
+    OtherTalker();
     GeneratedLogs(seed);
     Steps();
     PlacesAndTakes();

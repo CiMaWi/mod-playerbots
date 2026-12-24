@@ -73,15 +73,18 @@ enum class Choice : std::uint8_t
     Keep,
     Skip,
     Disenchant,
-    Estimate,  // WR25a: a circuit's or fishing trip's plan, written beside its start row
-    TimedOut,  // WPC8: the trace of a stop written off timed_out at a live node, written beside its stop row
-    Town,      // economy EC15b: a lagging line's town run planned, or why none is (a trip's plan, once per change)
-    Reagent    // economy EC15b: a town run's reagents bought at its supply vendor
+    Estimate,    // WR25a: a circuit's or fishing trip's plan, written beside its start row
+    TimedOut,    // WPC8: the trace of a stop written off timed_out at a live node, written beside its stop row
+    Town,        // economy EC15b: a lagging line's town run planned, or why none is (a trip's plan, once per change)
+    Reagent,     // economy EC15b: a town run's reagents bought at its supply vendor
+    Kill,        // economy EC9b: a creature killed on the way for a material the skill path lacks
+    SaleInputs,  // economy EC40b: a product's inputs weighed (SaleInputs::REASON_WORDS) or bought, to make for sale
+    Quest        // WPC7c: the quest the skill path learns by, chosen, taken, done or left
 };
-constexpr std::size_t CHOICE_COUNT = 14;
+constexpr std::size_t CHOICE_COUNT = 17;
 constexpr std::array<std::string_view, CHOICE_COUNT> CHOICE_WORDS = {
-    "learn", "rank", "recipe",     "tool",     "craft",     "gather", "fish",
-    "keep",  "skip", "disenchant", "estimate", "timed_out", "town",   "reagent"};
+    "learn",      "rank",     "recipe",    "tool", "craft",   "gather", "fish",        "keep", "skip",
+    "disenchant", "estimate", "timed_out", "town", "reagent", "kill",   "sale_inputs", "quest"};
 
 enum class Reason : std::uint8_t
 {
@@ -112,9 +115,27 @@ enum class Reason : std::uint8_t
     Bought,             // WPC18: a disenchant of a green the bot bought at auction for its skill path
     WithinReachByLine,  // economy EC2b: WithinReach's status split by gathering line (above skill, no room, untaken)
     Planned,            // economy EC15b: the town row of a run the trip makes
-    Taught              // economy EC17: a trainer taught the learn, rank or recipe (before it `access`, as a refusal)
+    Taught,             // economy EC17: a trainer taught the learn, rank or recipe (before it `access`, as a refusal)
+    Killed,       // economy EC9b: the creature taken on the way is dead by the bot (value: minutes since the pick)
+    Lost,         // economy EC9b: the pick ended without a kill (value: minutes; the last alternative names the cause)
+    Untaken,      // economy EC57: a target let through and never taken, one row per target as it is counted
+    PlacePaid,    // economy EC36b: a greedy bot's lap begins at a place it knows (value: the measured copper a minute)
+    PlaceTried,   // a lap begins at a place it does not know
+    PlaceUnsold,  // a lap begins at a place whose first haul is not sold yet
+    PlaceHaul,    // a greedy bot's lap ended (value: its minutes there)
+    PlaceSold,    // a sale or a use settled units of a place (value: copper)
+    PlaceStored,  // the memory a login found (value: its places)
+    Wanted,       // WPC41: the path taken names a recipe item to buy that the one before did not (value: its price)
+    Settled,      // WPC41: the path taken no longer names it: learned, or left out (WPC7c: a quest left undone)
+    Cooling,      // WPC42: a craft visit made nothing, the recipe's wait runs
+    TooFar,       // WPC45b: the way to the path's quest takes longer than it is worth (value: its minutes)
+    Chosen,       // WPC7c: the path taken learns by this quest, the one before did not (value: its worth)
+    Taken,        // WPC7c: the bot accepted the path's quest or one that comes before it
+    Done,         // WPC7c: the bot handed it in
+    NeedsStanding,  // WPC3: a recipe only a standing keeps from it (value: its worth)
+    NeedsTokens     // WPC3: a recipe sold for tokens alone
 };
-constexpr std::size_t REASON_COUNT = 28;
+constexpr std::size_t REASON_COUNT = 46;
 constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
     "use_soon",       "held_recipe",
     "access",         "income",
@@ -130,6 +151,15 @@ constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
     "not_ready",      "within_reach",
     "bought",         "within_reach_by_line",
     "planned",        "taught",
+    "killed",         "lost",
+    "untaken",        "place_paid",
+    "place_tried",    "place_unsold",
+    "place_haul",     "place_sold",
+    "place_stored",   "wanted",
+    "settled",        "cooling",
+    "too_far",        "chosen",
+    "taken",          "done",
+    "needs_standing", "needs_tokens",
 };
 
 constexpr std::string_view ChoiceWord(Choice choice)

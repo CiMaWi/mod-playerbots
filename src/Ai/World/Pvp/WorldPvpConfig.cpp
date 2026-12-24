@@ -16,20 +16,21 @@ using WorldPvpRow = ConfigRow<WorldPvpConfig>;
 using EnthusiasmRow = ConfigRow<WorldPvpEnthusiasmConfig>;
 
 constexpr uint32_t MaxRadiusYards = 2000;
-constexpr uint32_t DayInSeconds = 86400;
 constexpr float MaxPoints = 1000.0f;
 constexpr float MaxWeight = 100.0f;
+// Health shares: a full one ahead, and as much again for the attackers
+constexpr float MaxBehind = 2.0f;
 
-constexpr std::array<WorldPvpRow, 5> WorldPvpRows = {{
+constexpr std::array<WorldPvpRow, 4> WorldPvpRows = {{
+    {"Enable", &WorldPvpConfig::Enable, 0, 0, ConfigKind::NotYet},
+    {"Flag.Margin", &WorldPvpConfig::FlagMargin, 0.0f, MaxPoints, ConfigKind::TuningListed,
+     ConfigOutOfRange::KeepDefault},
     {"ScanYards", &WorldPvpConfig::ScanYards, 1, 200},
     {"GraveyardYards", &WorldPvpConfig::GraveyardYards, 0, MaxRadiusYards},
-    {"GhostEnemyYards", &WorldPvpConfig::GhostEnemyYards, 0, MaxRadiusYards},
-    {"GhostRecheckSeconds", &WorldPvpConfig::GhostRecheckSeconds, 1, 600, ConfigKind::TuningListed},
-    {"GhostSpiritHealerSeconds", &WorldPvpConfig::GhostSpiritHealerSeconds, 0, DayInSeconds, ConfigKind::TuningListed},
 }};
 
 // A float value out of range keeps the default (KeepDefault, as the hand-written read did); a whole number clamps
-constexpr std::array<EnthusiasmRow, 34> EnthusiasmRows = {{
+constexpr std::array<EnthusiasmRow, 39> EnthusiasmRows = {{
     {"Max", &WorldPvpEnthusiasmConfig::Max, 1.0f, MaxPoints, ConfigKind::Tuning, ConfigOutOfRange::KeepDefault},
     {"RecoveryPerHour", &WorldPvpEnthusiasmConfig::RecoveryPerHour, 0.0f, MaxPoints, ConfigKind::TuningListed,
      ConfigOutOfRange::KeepDefault},
@@ -41,14 +42,11 @@ constexpr std::array<EnthusiasmRow, 34> EnthusiasmRows = {{
      ConfigOutOfRange::KeepDefault},
     {"DeathEditUnconfident", &WorldPvpEnthusiasmConfig::DeathEditUnconfident, 0.0f, MaxPoints, ConfigKind::Tuning,
      ConfigOutOfRange::KeepDefault},
-    {"KillEdit", &WorldPvpEnthusiasmConfig::KillEdit, 0.0f, MaxPoints, ConfigKind::Tuning,
-     ConfigOutOfRange::KeepDefault},
     {"GroupDeathYards", &WorldPvpEnthusiasmConfig::GroupDeathYards, 0, MaxRadiusYards},
     {"GroupDeathShare", &WorldPvpEnthusiasmConfig::GroupDeathShare, 0.0f, 1.0f, ConfigKind::Tuning,
      ConfigOutOfRange::KeepDefault},
     {"StartCost", &WorldPvpEnthusiasmConfig::StartCost, 0.0f, MaxPoints, ConfigKind::Tuning,
      ConfigOutOfRange::KeepDefault},
-    {"StartCostShare", &WorldPvpEnthusiasmConfig::StartCostShare, 0, 100, ConfigKind::TuningListed},
     {"JoinBase", &WorldPvpEnthusiasmConfig::JoinBase, 0.0f, MaxPoints, ConfigKind::Tuning,
      ConfigOutOfRange::KeepDefault},
     {"JoinAggression", &WorldPvpEnthusiasmConfig::JoinAggression, 0.0f, MaxPoints, ConfigKind::Tuning,
@@ -65,6 +63,10 @@ constexpr std::array<EnthusiasmRow, 34> EnthusiasmRows = {{
      ConfigOutOfRange::KeepDefault},
     {"JoinGraveyard", &WorldPvpEnthusiasmConfig::JoinGraveyard, 0.0f, MaxPoints, ConfigKind::Tuning,
      ConfigOutOfRange::KeepDefault},
+    {"JoinGrudge", &WorldPvpEnthusiasmConfig::JoinGrudge, 0.0f, MaxPoints, ConfigKind::Tuning,
+     ConfigOutOfRange::KeepDefault},
+    {"JoinObjective", &WorldPvpEnthusiasmConfig::JoinObjective, 0.0f, MaxPoints, ConfigKind::Tuning,
+     ConfigOutOfRange::KeepDefault},
     {"JoinBalanceMax", &WorldPvpEnthusiasmConfig::JoinBalanceMax, 0.0f, MaxPoints, ConfigKind::Tuning,
      ConfigOutOfRange::KeepDefault},
     {"FleeBase", &WorldPvpEnthusiasmConfig::FleeBase, 0.0f, MaxPoints, ConfigKind::Tuning,
@@ -74,6 +76,16 @@ constexpr std::array<EnthusiasmRow, 34> EnthusiasmRows = {{
     {"FleeGroupHold", &WorldPvpEnthusiasmConfig::FleeGroupHold, 0.0f, MaxPoints, ConfigKind::Tuning,
      ConfigOutOfRange::KeepDefault},
     {"GroupHoldYards", &WorldPvpEnthusiasmConfig::GroupHoldYards, 0, MaxRadiusYards},
+    {"FleeLosing", &WorldPvpEnthusiasmConfig::FleeLosing, 0.0f, MaxPoints, ConfigKind::Tuning,
+     ConfigOutOfRange::KeepDefault},
+    {"LosingFrom", &WorldPvpEnthusiasmConfig::LosingFrom, 0.0f, MaxBehind, ConfigKind::Tuning,
+     ConfigOutOfRange::KeepDefault},
+    {"LosingFull", &WorldPvpEnthusiasmConfig::LosingFull, 0.0f, MaxBehind, ConfigKind::Tuning,
+     ConfigOutOfRange::KeepDefault},
+    {"LosingPerFoe", &WorldPvpEnthusiasmConfig::LosingPerFoe, 0.0f, MaxBehind, ConfigKind::Tuning,
+     ConfigOutOfRange::KeepDefault},
+    {"LosingLeastHealth", &WorldPvpEnthusiasmConfig::LosingLeastHealth, 0.0f, 1.0f, ConfigKind::Tuning,
+     ConfigOutOfRange::KeepDefault},
     {"BalanceYards", &WorldPvpEnthusiasmConfig::BalanceYards, 1, MaxRadiusYards},
     {"Weight.Grey", &WorldPvpEnthusiasmConfig::WeightGrey, 0.0f, MaxWeight, ConfigKind::Tuning,
      ConfigOutOfRange::KeepDefault},

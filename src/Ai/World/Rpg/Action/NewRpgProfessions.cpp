@@ -25,11 +25,14 @@
 #include "FarTaste.h"
 #include "GoalInterface.h"
 #include "GoalModel.h"
+#include "GuildOrderAsk.h"
+#include "GuildOrderBoard.h"
 #include "InventorySlots.h"
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInternal.h"
 #include "ObjectMgr.h"
 #include "PlannerBotState.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
@@ -61,6 +64,8 @@ namespace NewRpgInternal
 // funded share pays it. Every spell passes MayLearn (WR.11) and the factory's test of what a bot may learn from a
 // trainer; the core's own CanTeachSpell runs before the teach and reads it back. One ProfessionVisit event (what the
 // stop paid, in copper) and one profession decision row per need, its value in copper
+// A spell behind a specialisation the bot lacks says so (`specialisation`): the path plans none (WPC.36), so the night
+// check trainer_refused_specialisation expects no such row
 void LearnAtProfessionTrainer(PlayerbotAI* botAI, Creature* creature)
 {
     using Professions::Choice;
@@ -89,9 +94,9 @@ void LearnAtProfessionTrainer(PlayerbotAI* botAI, Creature* creature)
                                   : need.step == UpkeepNeeds::ProfessionStep::Recipe ? Choice::Recipe
                                                                                      : Choice::Learn;
             uint32 const price = UpkeepNeeds::TrainerPrice(spell->MoneyCost, discount);
-            WorldLogFormat::Alternatives const weighed = {{"price", static_cast<float>(price)},
-                                                          {"funded", static_cast<float>(need.funded)},
-                                                          {"gold", static_cast<float>(bot->GetMoney())}};
+            WorldLogFormat::Alternatives weighed = {{"price", static_cast<float>(price)},
+                                                    {"funded", static_cast<float>(need.funded)},
+                                                    {"gold", static_cast<float>(bot->GetMoney())}};
             Reason skip = Reason::GoldShort;
             if (!UpkeepNeeds::MayLearn(spell->SpellId) ||
                 !PlayerbotFactory::IsTrainerSpellAllowedForBot(bot, trainer, spell))
@@ -116,6 +121,9 @@ void LearnAtProfessionTrainer(PlayerbotAI* botAI, Creature* creature)
                 }
                 skip = Reason::Access;  // taught but the core still offers it: the teach did not take
             }
+            for (uint32 const ability : spell->ReqAbility)
+                if (Recipes::SpecialisationRuleOf(ability) && !bot->HasSpell(ability))
+                    weighed.Add({"specialisation", static_cast<float>(ability)});
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession, Professions::ChoiceWord(Choice::Skip),
                                Professions::ReasonWord(skip), static_cast<float>(price), weighed, spell->SpellId);
         }
@@ -252,10 +260,11 @@ uint32 VendorSlotOf(VendorItemData const* items, uint32 item)
     return slot;
 }
 
-// The units the bot holds of an item: its bags and bank, and what waits for it in the mail
+// The units the bot holds of an item for itself: its bags and bank, and what waits for it in the mail
 uint64 HeldUnits(PlayerbotAI* botAI, Player* bot, uint32 item)
 {
-    return uint64(bot->GetItemCount(item, true)) + BankMail::UnitsOf(botAI->bankMail.mail.units, item);
+    return GuildOrderRules::OwnOf(bot->GetItemCount(item, true) + BankMail::UnitsOf(botAI->bankMail.mail.units, item),
+                                  Guilds::HeldForCrafts(bot->GetGUID().GetCounter(), item));
 }
 }  // namespace
 
@@ -269,8 +278,21 @@ void AddCraft(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& in
     std::size_t at = 0;
     float worth = 0.0f;
     std::optional<BankMail::CraftOrder> order = BankMail::QueuedStationCraft(botAI, worth);
+    // A guildmate's order without a station of its own joins the trip (guilds WGU4c)
     if (!order)
+        for (BankMail::CraftOrder const& owed : BankMail::GuildOrderCrafts(botAI))
+            if (!owed.focus)
+            {
+                order = owed;
+                break;
+            }
+    if (!order)
+    {
+        // Economy EC60: a craft with a focus left here waits for the bot's own fire to cool down: no trip takes it
         order = BankMail::QueuedCraft(botAI, 0, at, worth);
+        while (order && order->focus)
+            order = BankMail::QueuedCraft(botAI, at + 1, at, worth);
+    }
     // An item for the disenchant outlet (WR14c) is done where the trip stops, as a craft without a station: it joins
     if (!order)
     {
@@ -280,10 +302,9 @@ void AddCraft(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& in
     if (!order)
         return;
 
-    uint32 const ownStation = CraftRules::OwnStationSpell(order->focus);
     WorldTravel::CraftLine line = std::move(snapshot.Craft.Line);  // AddCraftLine's, filled before
-    snapshot.Craft = {order->spell, order->focus, worth, BankMail::CanLightOwnStation(bot, ownStation),
-                      CraftSlots(bot, *order)};
+    snapshot.Craft = {order->spell, order->focus, worth,
+                      BankMail::OwnFireOf(bot, order->focus) != CraftRules::OwnFire::None, CraftSlots(bot, *order)};
     snapshot.Craft.Line = std::move(line);
     if (!order->focus)
         return;
@@ -295,6 +316,7 @@ void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const
 {
     WorldTravel::CraftLine& line = snapshot.Craft.Line;
     line = {};
+    snapshot.Tried = botAI->bankMail.triedRun;  // economy EC61
     Planner::GoalApply::BotGoals const* goals = botAI->KeepsPossessions() ? botAI->planner.goals.get() : nullptr;
     SkillPath::Path const* path = goals ? goals->path.get() : nullptr;
     std::shared_ptr<Recipes::RecipeIndex const> const index = path ? Planner::CurrentRecipeIndex() : nullptr;
@@ -302,7 +324,8 @@ void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const
         return;
 
     // The chosen stretch's line when it is a crafter's that lags its reference (the session's own test), and its next
-    // craft that gives a point; none leaves the recipe 0 (no_recipe)
+    // craft that gives a point; none leaves the recipe 0 (no_recipe). A craft cast once per wait is no run of casts
+    // (WPC42): the stop makes it from the queue
     SkillPath::Stretch const& stretch = path->weighed[path->chosen];
     auto const state =
         std::find_if(path->session.begin(), path->session.end(),
@@ -311,12 +334,19 @@ void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const
         return;
     uint32 const value = bot->GetSkillValue(stretch.skill);
     line.LagPoints = SessionRules::Lag(state->reference, value);
-    auto const next = std::find_if(stretch.steps.begin(), stretch.steps.end(), [value](SkillPath::PathStep const& step)
-                                   { return step.kind == SkillPath::StepKind::Craft && step.to > value; });
+    auto const next = std::find_if(stretch.steps.begin(), stretch.steps.end(),
+                                   [value, &index](SkillPath::PathStep const& step)
+                                   {
+                                       if (step.kind != SkillPath::StepKind::Craft || step.to <= value)
+                                           return false;
+                                       Recipes::Recipe const* made = index->RecipeOf(step.id);
+                                       return !made || !Recipes::Waits(*made);
+                                   });
     Recipes::Recipe const* recipe = next != stretch.steps.end() ? index->RecipeOf(next->id) : nullptr;
     if (!line.LagPoints || !recipe)
         return;
     line.Recipe = next->id;
+    line.Skill = value;
     uint32 const cast = Recipes::CastSpell(next->id);
     line.Known = bot->HasSpell(cast);
     std::shared_ptr<Planner::UpkeepIndex const> const upkeep =
@@ -328,7 +358,11 @@ void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const
     if (!WorldTravel::KnownOnTrip(snapshot) || !(line.PointsPerCast > 0.0f))
         return;
     line.Focus = recipe->focus;
-    line.Carried = BankMail::CanLightOwnStation(bot, CraftRules::OwnStationSpell(recipe->focus));
+    CraftRules::OwnFire const own = BankMail::OwnFireOf(bot, recipe->focus);
+    line.Carried = own != CraftRules::OwnFire::None;
+    line.Cooling = own == CraftRules::OwnFire::Cooling;
+    if (line.Cooling)
+        return;  // economy EC60: no run (CraftTownOf's cause), so nothing to price
     line.Slots = CraftSlots(bot, BankMail::CraftOrder{next->id, 0, recipe->focus, 1});
     line.PointMinutes = Planner::Goals::SKILLUP_MINUTES;
     std::shared_ptr<UpkeepNeeds::VisitNeeds const> const needs = upkeep ? ErrandNeeds(botAI, upkeep) : nullptr;
@@ -354,9 +388,8 @@ void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const
         WorldTravel::CraftReagent& unit = line.Reagents.emplace_back();
         unit.Item = reagent.item;
         unit.PerCast = reagent.count;
-        unit.Bags = bot->GetItemCount(reagent.item, false);
-        uint32 const all = bot->GetItemCount(reagent.item, true);
-        unit.Bank = all > unit.Bags ? all - unit.Bags : 0;
+        unit.Bags = Guilds::OwnInBags(bot, reagent.item);
+        unit.Bank = bot->GetItemCount(reagent.item, true) - bot->GetItemCount(reagent.item, false);
         unit.Mail = BankMail::UnitsOf(botAI->bankMail.mail.units, reagent.item);
         if (static_cast<double>(unit.Bags) + unit.Bank + unit.Mail < casts * reagent.count)
             lacking.push_back(reagent.item);
@@ -438,11 +471,14 @@ void NoteTownRun(PlayerbotAI* botAI, Player* bot, WorldTravel::ErrandSnapshot co
         }
 
     BankMail::TownRun& run = botAI->bankMail.townRun;
+    botAI->bankMail.saleRun = {};  // economy EC40b: a new trip buys its own
     run.recipe = at ? line.Recipe : 0;
     run.casts = at ? town.Casts : 0;
     run.lag = line.LagPoints;
     run.post = at && WorldTravel::PostsAfterCraft(*at) && TestConstraints::AuctionStopsOffered(botAI->testConstraints);
-    run.crafted = run.postDue = run.began = false;
+    run.crafted = run.postDue = run.began = run.open = run.cut = false;
+    run.planned = at ? WorldTravel::CraftTriedOf(snapshot) : WorldTravel::CraftTried{};
+    run.orders.clear();
     run.held.clear();
     run.vendor.clear();
     if (at)

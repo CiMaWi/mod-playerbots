@@ -18,13 +18,18 @@
 #include "FoodActions.h"
 #include "ItemUsageValue.h"
 #include "ItemUse.h"
+#include "ItemUseIndex.h"
+#include "ItemUseRules.h"
 #include "LootObjectStack.h"
 #include "MountRules.h"
+#include "NaturalTurn.h"
 #include "NewRpgHelpers.h"
+#include "NewRpgOutdoorPvP.h"
+#include "ObjectUse.h"
+#include "PlannerRecipes.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
-#include "ServerFacade.h"
 #include "Steering.h"
 #include "TestConstraints.h"
 
@@ -82,7 +87,7 @@ bool UseItemAction::UseGameObject(ObjectGuid guid)
         (go->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_INTERACT_COND) && !go->ActivateToQuest(bot)))
         return fail("gameobject_not_eligible_error", "Game object is not currently eligible for interaction");
 
-    if (!bot->IsAlive() || bot->IsInFlight() || bot->m_mover != bot || bot->IsNonMeleeSpellCast(false) ||
+    if (!bot->IsAlive() || bot->IsInFlight() || bot->m_mover != bot || bot->IsNonMeleeSpellCast(false, false, true) ||
         bot->GetLootGUID())
         return fail("gameobject_cannot_interact_error",
                     "Cannot interact while dead, flying, remotely controlled, casting, or looting");
@@ -141,13 +146,16 @@ bool UseItemAction::UseGameObject(ObjectGuid guid)
 
     if (bot->isMoving() && !Steering::Refuses(botAI))
         bot->StopMoving();
-    ServerFacade::instance().SetFacingTo(bot, go);
+    botAI->Face(TurnGoal::At(go), TurnSnapSite::UseObject);
 
-    WorldPacket use(CMSG_GAMEOBJ_USE, 8);
-    use << guid;
-    bot->GetSession()->HandleGameObjectUseOpcode(use);
+    // Planner-5 PY23: by its lock, as a client opens it
+    ObjectUse::Result const used = ObjectUse::Use(bot, go, ItemUse::Caller::Chat);
+    if (used.state == ObjectUse::State::Locked)
+        return fail("gameobject_nonloot_locked_error", "This non-loot object requires an opening spell or key");
+    if (used.state == ObjectUse::State::Refused)
+        return fail("gameobject_open_failed_error", "Could not approach or open the game object");
 
-    go = botAI->GetGameObject(guid);
+    go = used.way == Planner::QuestExec::ObjectWay::Use ? botAI->GetGameObject(guid) : nullptr;
     if (go && go->isSpawned() && go->IsWithinDistInMap(bot, INTERACTION_DISTANCE))
     {
         WorldPacket report(CMSG_GAMEOBJ_REPORT_USE, 8);
@@ -190,7 +198,7 @@ bool UseItemAction::UseItem(Item* item, ObjectGuid goGuid, Unit* unitTarget)
         return false;
     }
 
-    if (bot->IsNonMeleeSpellCast(false))
+    if (bot->IsNonMeleeSpellCast(false, false, true))
     {
         NoteRestHold(botAI, bot, caller, "use_gate:casting");
         return false;
@@ -269,9 +277,15 @@ bool UseItemAction::UseItem(Item* item, ObjectGuid goGuid, Unit* unitTarget)
     {
         if (ObjectGuid masterSelection = master->GetTarget())
         {
-            if (Unit* unit = botAI->GetUnit(masterSelection))
+            // The master's unit only for a spell that takes one: any other ignores it, as the core does
+            // (Spell::InitExplicitTargets), and one that takes a spot goes where the unit stands
+            ItemUse::Record const* const record =
+                ItemUse::SelectRecord(ItemUseIndex::Get().OfItem(item->GetEntry()), 0);
+            bool const atSpot = record && record->shape == ItemUse::Shape::Ground;
+            bool const onUnit = record && ItemUse::Detail::IsUnitShape(record->shape);
+            if (Unit* unit = atSpot || onUnit ? botAI->GetUnit(masterSelection) : nullptr)
             {
-                request = ItemUse::OnUnit(item, unit, caller);
+                request = atSpot ? ItemUse::AtSpot(item, *unit, caller) : ItemUse::OnUnit(item, unit, caller);
                 targetText = unit->GetName();
                 targetSelected = true;
             }
@@ -364,21 +378,24 @@ bool UseItemAction::UseItem(Item* item, ObjectGuid goGuid, Unit* unitTarget)
     }
 
     // Check first: a caller that polls (its trigger holds while a cast runs) writes no row per update, and a use the
-    // core would refuse never stops a walk
-    bool const mustStop = bot->isMoving() && !Steering::Refuses(botAI);
+    // core would refuse never stops a walk, nor asks the steering layer for the stop (ItemUse::OnTheWalk)
     uint32 engine = 0;
     ItemUse::Cause const cause = ItemUse::Check(bot, request, &engine);
     // The engine refuses food and drink to a walking bot, which the stop below mends; it answers before it looks at a
     // mount, so a mounted bot's answer stands
-    bool const walkOnly =
-        mustStop && !bot->IsMounted() && cause == ItemUse::Cause::Engine && engine == SPELL_FAILED_MOVING;
-    if (cause != ItemUse::Cause::None && !walkOnly)
+    bool const movingOnly = !bot->IsMounted() && cause == ItemUse::Cause::Engine && engine == SPELL_FAILED_MOVING;
+    // An item without a cast (a mana gem) is used on the walk: a bot that has to keep moving in a fight never stood
+    // still long enough for it
+    bool const walksOn = cause == ItemUse::Cause::None || Steering::StepsBetweenCasts(botAI);
+    ItemUse::WalkAnswer const answer =
+        ItemUse::OnTheWalk(bot->isMoving(), cause, movingOnly, walksOn, [this]() { return !Steering::Refuses(botAI); });
+    if (answer == ItemUse::WalkAnswer::Refuse)
     {
         NoteRestHold(botAI, bot, caller, "check:", ItemUse::CauseWord(cause));
         return false;
     }
 
-    if (mustStop)
+    if (answer == ItemUse::WalkAnswer::Stop)
     {
         bot->StopMoving();
         botAI->SetNextCheckDelay(sPlayerbotAIConfig.GlobalCoolDown);
@@ -488,7 +505,8 @@ bool UseHearthStone::Execute(Event event)
     return used;
 }
 
-bool UseHearthStone::isUseful() { return !bot->InBattleground(); }
+// A carried load of an objective is lost at a teleport (outdoor-pvp-objectives WOP17)
+bool UseHearthStone::isUseful() { return !bot->InBattleground() && !NewRpgOutdoorPvpAction::Carries(bot); }
 
 bool UseRandomRecipe::Execute(Event /*event*/)
 {
@@ -499,9 +517,20 @@ bool UseRandomRecipe::Execute(Event /*event*/)
     for (Item* recipe : recipes)
     {
         ItemTemplate const* proto = recipe->GetTemplate();
-        // The taught spell is the recipe's second spell (the first is the learning cast, 483)
-        if (!bot->HasSpell(proto->Spells[1].SpellId) && bot->CanUseItem(proto) == EQUIP_ERR_OK)
+        // The taught spell is the recipe's second spell (the first is the learning cast, 483). A book has none
+        // (profession coverage WPC46): it is opened while its pool holds a recipe the bot can learn
+        if (!Planner::RecipeItemKnown(bot, proto->ItemId, proto->Spells[1].SpellId) &&
+            bot->CanUseItem(proto) == EQUIP_ERR_OK)
+        {
             names.insert(proto->Name1);
+            // The core casts no item mounted: a bot that stands on its ground mount leaves it, as for a buff (WPC36b);
+            // one that rides learns at a later plan
+            std::uint32_t engine = 0;
+            if (bot->IsMounted() && !bot->isMoving() && !bot->IsFlying() && !bot->IsInFlight() &&
+                ItemUse::Check(bot, ItemUse::OnSelf(recipe, UsedBy()), &engine) == ItemUse::Cause::Engine &&
+                engine == SPELL_FAILED_NOT_MOUNTED)
+                CheckMountStateAction::Dismount(bot, MountRules::How::Item);
+        }
     }
 
     bool used = false;

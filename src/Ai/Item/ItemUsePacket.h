@@ -39,6 +39,7 @@ struct PacketFields
     float x{0.0f};                                 // DEST: a spot with no transport
     float y{0.0f};
     float z{0.0f};
+    std::uint8_t glyphSlot{0};  // the glyph index: the slot a glyph goes into, 0 for every other item
 };
 
 namespace Packet
@@ -89,8 +90,8 @@ inline std::vector<std::uint8_t> UsePacketBytes(PacketFields const& fields)
     out.push_back(PACKET_CAST_COUNT);
     Packet::PutU32(out, fields.spellId);
     Packet::PutU64(out, fields.itemGuid);
-    Packet::PutU32(out, 0);  // glyph index
-    out.push_back(0);        // cast flags
+    Packet::PutU32(out, fields.glyphSlot);
+    out.push_back(0);  // cast flags
     Packet::PutU32(out, fields.targetMask);
     switch (fields.targetMask)
     {

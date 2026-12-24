@@ -293,6 +293,16 @@ BaseBlessingCategory PaladinBlessingPlanner::PlanClass(
     return myGreater;
 }
 
+namespace
+{
+    // The core drops a mate more than 10 levels below a blessing's first rank (Spell::AddUnitTarget), and CheckCast
+    // does not say so
+    bool LevelTakes(Unit const* caster, Unit const* member, SpellInfo const* spell)
+    {
+        return member == caster || member->GetLevel() + 10u >= spell->GetFirstRankSpell()->SpellLevel;
+    }
+}
+
 bool PaladinBlessingPlanner::CanBlessNow(Unit* member, uint32 spellId) const
 {
     if (!member || !member->IsAlive() || !_bot->IsValidAssistTarget(member))
@@ -300,6 +310,8 @@ bool PaladinBlessingPlanner::CanBlessNow(Unit* member, uint32 spellId) const
     // Range gate before the costly CanCastSpell, which reports out-of-range as castable.
     SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
     if (!spellInfo || !_bot->IsWithinDistInMap(member, spellInfo->GetMaxRange(true)))
+        return false;
+    if (!LevelTakes(_bot, member, spellInfo))
         return false;
     return _botAI->CanCastSpell(spellId, member);
 }
@@ -404,14 +416,16 @@ PendingBlessing PaladinBlessingPlanner::SelectSingle(
         for (auto const& [cls, classGroup] : groups)
         {
             // With a reagent, only minority-spec exceptions need a single (the majority gets a
-            // greater); without one, every member.
+            // greater) and members too low for the greater; without one, every member.
             auto majorityIt = classMajority.find(cls);
             bool const isException = (majorityIt == classMajority.end() || cat != majorityIt->second);
-            if (hasReagent && !isException)
-                continue;
+            SpellInfo const* const greaterInfo =
+                hasReagent && !isException ? sSpellMgr->GetSpellInfo(*greaterId) : nullptr;
 
             for (Unit* member : classGroup.members)
             {
+                if (greaterInfo && LevelTakes(_bot, member, greaterInfo))
+                    continue;
                 auto intendedIt = _intended.find(member->GetGUID());
                 if (intendedIt == _intended.end() || intendedIt->second != cat)
                     continue;

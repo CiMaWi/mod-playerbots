@@ -103,8 +103,9 @@ inline bool TakeKeptStack(uint32_t& keptLeft, uint32_t stack)
 
 // sellMultiplier: what a vendor pays this bot per copper of the item's sell price; laterWorthEach: one Kept item's
 // later worth; useWorthEach: one Use item's worth to this bot (item use WI9a, demand's worth per unit), 0: the buy
-// price or the sell price times BUY_PER_SELL_PRICE; outletWorthEach: what one Sell item's outlet other than the vendor
-// brings (an enchanter's disenchant, DisenchantWorth), counted when it beats the vendor
+// price or the sell price times BUY_PER_SELL_PRICE; outletWorthEach: what one Sell item's best buyer other than the
+// vendor brings (an enchanter's disenchant, DisenchantWorth, or a listing's expected proceeds, dungeons WF12a), counted
+// when it beats the vendor
 inline uint32_t ItemWorth(SpaceClass spaceClass, uint32_t sellPrice, uint32_t buyPrice, uint32_t count,
                           float sellMultiplier, uint32_t laterWorthEach = 0, uint32_t useWorthEach = 0,
                           uint32_t outletWorthEach = 0)
@@ -151,13 +152,54 @@ inline uint32_t DisenchantWorth(std::span<OutletYield const> yields)
 // An enchanter disenchants an item only when its materials are worth more than the item sells for now
 inline bool DisenchantPays(uint32_t disenchantWorth, uint32_t sellNow) { return disenchantWorth > sellNow; }
 
+// What a carried item is, for whether full bags may give it up at all, whatever it is worth
+struct RoomFacts
+{
+    bool OwnedQuestItem = false;  // a quest item the bot owns (OwnedQuestItem)
+    bool QuestItem = false;       // a quest item by its template; one the bot does not own is an ordinary item
+    bool Tool = false;            // a profession's tool
+    bool Bag = false;             // a bag or a quiver
+    bool Key = false;
+    bool Hearthstone = false;
+    bool Charter = false;  // a guild charter: the founder's guild hangs on it (guilds WGU1c)
+    bool Conjured = false;
+    bool Usable = false;
+    bool VendorPrice = false;
+};
+
+// An item no destroy for room takes. A usable conjured one is worth nothing at a vendor and would go first, and its
+// caster conjures it again as soon as a slot is free (NR6); an unusable one may go. Any other thing without a vendor
+// price is often one the bot cannot get back
+constexpr bool StaysInBags(RoomFacts const& facts)
+{
+    if (facts.OwnedQuestItem || facts.Tool || facts.Bag || facts.Key || facts.Hearthstone || facts.Charter)
+        return true;
+    if (facts.Conjured)
+        return facts.Usable;
+
+    return !facts.VendorPrice && !facts.QuestItem;
+}
+
 struct SpaceCandidate
 {
     uint32_t Worth = 0;
-    bool Protected = false;  // priceless or a slot that cannot take the loot
+    bool Protected = false;  // an item that stays (StaysInBags, the kept stock) or a slot that cannot take the loot
+    bool ForLater = false;   // gear the bank rule keeps for a later level: its worth is its later worth
 };
 
+// A quest's reward pushes out no upgrade and no gear for a later level; better loot may push out the latter
+constexpr bool StaysAtHandIn(SpaceCandidate const& candidate)
+{
+    return candidate.Protected || candidate.ForLater || candidate.Worth == WORTH_PRICELESS;
+}
+
 constexpr int32_t NO_VICTIM = -1;
+
+// ITEM_CLASS_KEY (RoomCandidates.cpp asserts the match; this header is free of the core)
+constexpr uint32_t KEY_ITEM_CLASS = 13;
+
+// A key outside the keyring has no vendor price, and nothing gets it back
+constexpr bool KeptFromRoom(uint32_t itemClass) { return itemClass == KEY_ITEM_CLASS; }
 
 // The index of the lowest-worth item that may be destroyed (the first of equal ones), or NO_VICTIM
 inline int32_t LowestWorthVictim(std::vector<SpaceCandidate> const& candidates)
@@ -259,6 +301,8 @@ struct SlotMeasure
     uint8_t RepairSpoken = 0;
     uint8_t NeedsSpoken = 0;
     uint8_t BankMailSpoken = 0;
+    uint8_t MasterSpoken = 0;  // the guild master's task (GuildRules::MasterTask, its order is its level)
+    uint8_t FavourSpoken = 0;  // what a guildmate waits for (guilds WGU4c): the last look's step of it
     bool Looked = false;
     uint32_t LookMs = 0;
     uint8_t BagsWantedPercent = 0;  // the bot's own pressure share, set at each look (Goals::ErrandPressurePercent)
@@ -296,6 +340,7 @@ struct SlotMeasure
     // the take notes a sale's copper and the hook counts the next mail money of that amount as income
     static constexpr std::size_t SALE_NOTES = 4;
     std::array<uint32_t, SALE_NOTES> SaleCopper{};
+    std::array<uint32_t, SALE_NOTES> SaleDeposit{};  // of it the returned deposit, no income (EC.7)
     uint8_t SaleNext = 0;
 };
 
@@ -438,24 +483,25 @@ inline bool AddIncome(SlotMeasure& measure, SlotBand const& band, uint32_t nowMs
 
 // A queued take of an auction sale's mail money: the next mail money of that amount is income (TakeSale); the oldest
 // note gives way when more sales wait than SALE_NOTES
-inline void NoteSale(SlotMeasure& measure, uint32_t copper)
+inline void NoteSale(SlotMeasure& measure, uint32_t copper, uint32_t deposit = 0)
 {
     if (!copper)
         return;
     measure.SaleCopper[measure.SaleNext] = copper;
+    measure.SaleDeposit[measure.SaleNext] = std::min(deposit, copper);
     measure.SaleNext = static_cast<uint8_t>((measure.SaleNext + 1) % SlotMeasure::SALE_NOTES);
 }
 
-// Money that arrived outside the income sources: a noted sale of that amount, taken once
-inline bool TakeSale(SlotMeasure& measure, uint32_t copper)
+// Money that arrived outside the income sources: the income of a noted sale of that amount, taken once; else 0
+inline uint32_t TakeSale(SlotMeasure& measure, uint32_t copper)
 {
-    for (uint32_t& noted : measure.SaleCopper)
-        if (copper && noted == copper)
+    for (std::size_t i = 0; i < SlotMeasure::SALE_NOTES; ++i)
+        if (copper && measure.SaleCopper[i] == copper)
         {
-            noted = 0;
-            return true;
+            measure.SaleCopper[i] = 0;
+            return copper - measure.SaleDeposit[i];
         }
-    return false;
+    return 0;
 }
 
 // The lowest e any reader gets: a floor or band value configured 0 must not make a minute worth nothing (the goal
@@ -613,7 +659,9 @@ inline void ForgetSpokenLevels(SlotMeasure& measure)
     measure.BagsSpoken = 0;
     measure.RepairSpoken = 0;
     measure.NeedsSpoken = 0;
+    measure.FavourSpoken = 0;
     measure.BankMailSpoken = 0;
+    measure.MasterSpoken = 0;
     measure.Looked = false;
 }
 
@@ -637,18 +685,23 @@ enum class SaleKeep : uint8_t
     None,
     Quest,
     Reagent,
-    Stock
+    Stock,
+    Marked,
+    Ordered
 };
 
-// What the bot keeps of an item: the most of the units its quests ask for, its spells' reagents and its stock, held
-// over all bag stacks of the item
+// What the bot keeps of an item: the most of the units its quests ask for, its spells' reagents, its stock and
+// what it took from the guild bank, held over all bag stacks of the item. What it holds for a guild order is not its
+// own: it is kept on top of its own keeps
 struct SaleKeeps
 {
     uint32_t Quest = 0;
     uint32_t Reagent = 0;
     uint32_t Stock = 0;
+    uint32_t Marked = 0;   // units taken from the guild bank (GuildBankRules.h), never sold
+    uint32_t Ordered = 0;  // units held for guild orders (GuildOrderAsk.h HeldUnits)
 
-    uint32_t Most() const { return std::max({Quest, Reagent, Stock}); }
+    uint32_t Most() const { return std::max(std::max({Quest, Reagent, Stock}) + Ordered, Marked); }
 };
 
 struct SaleAnswer
@@ -665,7 +718,12 @@ inline SaleAnswer SaleOf(SaleKeeps const& keeps, uint32_t stack, uint32_t carrie
     if (sell == stack)
         return {sell, SaleKeep::None};
 
-    return {sell, keep == keeps.Quest ? SaleKeep::Quest : keep == keeps.Reagent ? SaleKeep::Reagent : SaleKeep::Stock};
+    if (keeps.Ordered && keep > keeps.Marked)
+        return {sell, SaleKeep::Ordered};
+    return {sell, keep == keeps.Quest     ? SaleKeep::Quest
+                  : keep == keeps.Reagent ? SaleKeep::Reagent
+                  : keep == keeps.Stock   ? SaleKeep::Stock
+                                          : SaleKeep::Marked};
 }
 
 // A count's walk over an item's stacks in the sale's order: what is carried falls by each sale before, as the bags do
@@ -693,6 +751,10 @@ inline char const* SaleKeepWord(SaleKeep keep)
             return "kept_reagent";
         case SaleKeep::Stock:
             return "kept_stock";
+        case SaleKeep::Marked:
+            return "kept_guild_bank";
+        case SaleKeep::Ordered:
+            return "kept_order";
         default:
             return "";
     }

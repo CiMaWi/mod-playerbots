@@ -23,7 +23,7 @@ namespace BankMail
 {
 namespace
 {
-constexpr size_t VISIT_KIND_COUNT = static_cast<size_t>(VisitKind::Auction) + 1;
+constexpr size_t VISIT_KIND_COUNT = static_cast<size_t>(VisitKind::GuildBank) + 1;
 
 std::array<std::atomic<uint32>, VISIT_KIND_COUNT> visitsStarted{};
 std::array<VisitEndCounters, VISIT_KIND_COUNT> visitsEnded{};
@@ -40,6 +40,8 @@ VisitKindRow const* RowOf(VisitKind kind)
             return &CraftVisitRow();
         case VisitKind::Auction:
             return &AuctionVisitRow();
+        case VisitKind::GuildBank:
+            return &GuildBankVisitRow();
         default:
             return nullptr;
     }
@@ -167,6 +169,9 @@ void EndVisit(PlayerbotAI* botAI, VisitEnd end)
 
     VisitState const visit = botAI->bankMail.visit;
     VisitKindRow const& row = *RowOf(visit.kind);
+    // Economy EC61: a town run with an interrupted visit leaves no record of its line
+    if (end == VisitEnd::Timeout || IsInterruption(end))
+        botAI->bankMail.townRun.cut = true;
     // A visit's gain is put on now, in its own AI update out of combat
     bool const equip = row.end(botAI, bot, visit, end) && EquipsAfter(end);
     botAI->bankMail.visit = VisitState{};

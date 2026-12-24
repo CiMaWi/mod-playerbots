@@ -7,9 +7,12 @@
 #ifndef _PLAYERBOT_EARNRECORD_H
 #define _PLAYERBOT_EARNRECORD_H
 
+#include <charconv>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string_view>
+#include <system_error>
 
 #include "ItemWorthRules.h"
 
@@ -81,6 +84,46 @@ inline std::optional<uint32_t> AuctionAnswerOf(std::string_view subject)
     return answer;
 }
 
+// The number in the field at `index` (from 0) of an auction mail's subject or body, fields divided by ':'
+inline std::optional<uint32_t> MailField(std::string_view text, std::size_t index)
+{
+    for (; index; --index)
+    {
+        std::size_t const end = text.find(':');
+        if (end == std::string_view::npos)
+            return std::nullopt;
+        text.remove_prefix(end + 1);
+    }
+    text = text.substr(0, text.find(':'));
+    uint32_t value = 0;
+    auto const read = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (text.empty() || read.ec != std::errc{} || read.ptr != text.data() + text.size())
+        return std::nullopt;
+    return value;
+}
+
+// What an auction sold, from its seller's mail (economy EC36b): the subject names the item and the units, the body
+// (<buyer>:<bid>:<buyout>:<deposit>:<cut>:..) the deposit, which comes back with the money and is no income
+struct Sold
+{
+    uint32_t item = 0;
+    uint32_t units = 0;
+    uint32_t copper = 0;
+};
+
+inline std::optional<Sold> SoldOf(std::string_view subject, std::string_view body, uint32_t money)
+{
+    constexpr std::size_t ITEM_FIELD = 0;
+    constexpr std::size_t UNITS_FIELD = 4;
+    constexpr std::size_t DEPOSIT_FIELD = 3;
+    std::optional<uint32_t> const item = MailField(subject, ITEM_FIELD);
+    std::optional<uint32_t> const units = MailField(subject, UNITS_FIELD);
+    if (AuctionAnswerOf(subject) != AUCTION_ANSWER_SUCCESSFUL || !item || !*item || !units || !*units)
+        return std::nullopt;
+    uint32_t const deposit = MailField(body, DEPOSIT_FIELD).value_or(0);
+    return Sold{*item, *units, money > deposit ? money - deposit : 0};
+}
+
 // A mail whose money is an auction sale's: an auction mail answered successful
 inline bool SaleMail(bool auctionMail, std::string_view subject)
 {
@@ -91,7 +134,7 @@ inline bool SaleMail(bool auctionMail, std::string_view subject)
 // (EventLog::CountsAsIncome of its source word), a noted sale's mail money once, else none
 inline uint32_t IncomeOf(SlotMeasure& measure, bool incomeSource, uint32_t copper)
 {
-    return incomeSource || TakeSale(measure, copper) ? copper : 0;
+    return incomeSource ? copper : TakeSale(measure, copper);
 }
 }  // namespace WorldTravel::Earn
 

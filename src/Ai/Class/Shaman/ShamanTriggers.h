@@ -171,12 +171,6 @@ public:
 
 // Healing Triggers
 
-class EarthShieldOnMainTankTrigger : public BuffOnMainTankTrigger
-{
-public:
-    EarthShieldOnMainTankTrigger(PlayerbotAI* botAI) : BuffOnMainTankTrigger(botAI, "earth shield", false) {}
-};
-
 // Totem Triggers
 
 class TotemTrigger : public Trigger
@@ -233,6 +227,31 @@ class NoAirTotemTrigger : public Trigger
 public:
     NoAirTotemTrigger(PlayerbotAI* botAI) : Trigger(botAI, "no air totem") {}
     bool IsActive() override;
+};
+
+// An enemy's cast at the party that Grounding Totem would take (class matchups VM6)
+class CastToGroundTrigger : public Trigger
+{
+public:
+    CastToGroundTrigger(PlayerbotAI* botAI) : Trigger(botAI, "cast to ground") {}
+    bool IsActive() override;
+};
+
+// No Stoneclaw Totem stands, which an answer to an enemy player would replace
+class EarthSlotFreeTrigger : public Trigger
+{
+public:
+    EarthSlotFreeTrigger(PlayerbotAI* botAI) : Trigger(botAI, "earth slot free") {}
+    bool IsActive() override;
+};
+
+// Stoneclaw Totem shields the bot itself: it has the glyph and fights players
+class StoneclawShieldTrigger : public Trigger
+{
+public:
+    StoneclawShieldTrigger(PlayerbotAI* botAI) : Trigger(botAI, "stoneclaw shield") {}
+    static bool Shields(Player* bot);
+    bool IsActive() override { return Shields(bot); }
 };
 
 // Set Strategy Assigned Totems

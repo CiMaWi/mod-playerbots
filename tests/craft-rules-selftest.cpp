@@ -107,6 +107,13 @@ void CheckCauses()
     BagState bars = bags;
     bars.items[COPPER_BAR] = 4;
     Check(Check(Bracers(), bars) == Verdict::Castable, "bracers with bars, tool and an anvil");
+    // WPC42: a wait that runs is the first cause, whatever else the cast lacks; the same recipe is cast once it is over
+    RecipeView cooling = Bracers();
+    cooling.cooling = true;
+    Check(Check(cooling, bars) == Verdict::Cooling && Check(cooling, bags) == Verdict::Cooling &&
+              VerdictWord(Verdict::Cooling) == "cooling" && !CastsAllowed(cooling, bars) &&
+              CastsAllowed(Bracers(), bars),
+          "a cooling recipe: no cast, its own word");
     BagState noTool = bars;
     noTool.items.erase(RUNED_ROD_TOOL);
     Check(Check(Bracers(), noTool) == Verdict::NoTool, "a missing tool item");
@@ -133,7 +140,8 @@ void CheckCauses()
 
     Check(InStationReach(4.9f, 5.0f) && InStationReach(5.0f, 5.0f) && !InStationReach(5.1f, 5.0f),
           "the station's own range is inclusive");
-    Check(IsStationFocus(Focus::FORGE) && !IsStationFocus(2), "the station focus set");
+    Check(IsStationFocus(Focus::FORGE) && IsStationFocus(Focus::RUNEFORGE) && !IsStationFocus(2),
+          "the station focus set");
 }
 
 void CheckCounts()
@@ -339,6 +347,8 @@ void CheckFailedRecord()
                                VisitEnd::Death, VisitEnd::MapChange, VisitEnd::Logout})
         interrupted = interrupted || LeavesRecord(end, 0);
     Check(!interrupted, "record: an interruption leaves none (its craft is offered again)");
+    Check(!LeavesRecord(VisitEnd::Cooling, 0),
+          "record: a cooling end leaves none (its craft is offered once it is over)");
 
     FailedCraft stew;
     stew.spell = BRACERS_SPELL;
@@ -603,6 +613,43 @@ void CheckScrollCast()
     bags.categoriesHeld.clear();
     Check(Check(scroll, bags) == Verdict::NoTool, "scroll cast: the rod is needed as for the gear row");
 }
+// Economy EC60: the four answers, the cooling fire and the world search only when it can decide
+void CheckStationChoice()
+{
+    constexpr float SEARCH = 20.0f;
+    constexpr float REACH = 60.0f;
+    constexpr float NONE = -1.0f;
+    int searches = 0;
+    auto const choose = [&searches](float spawnedYards, bool burns, OwnFire own)
+    {
+        auto const burning = [&searches, burns]
+        {
+            ++searches;
+            return burns;
+        };
+        return ChooseStation(spawnedYards, burning, own, SEARCH, REACH);
+    };
+    for (OwnFire own : {OwnFire::None, OwnFire::Cooling, OwnFire::Ready})
+        Check(choose(SEARCH, true, own) == StationChoice::Spawned,
+              "station: a spawned station within the search comes first");
+    Check(searches == 0, "station: no world search beside a spawned station");
+    for (OwnFire own : {OwnFire::None, OwnFire::Cooling, OwnFire::Ready})
+        Check(choose(NONE, true, own) == StationChoice::Burning &&
+                  choose(SEARCH + 1.0f, true, own) == StationChoice::Burning,
+              "station: a burning fire serves whoever lit it, and none is lit beside it");
+    Check(choose(NONE, false, OwnFire::Ready) == StationChoice::Own &&
+              choose(SEARCH + 1.0f, false, OwnFire::Ready) == StationChoice::Own,
+          "station: no fire this close, the ready spell lights one");
+    Check(choose(NONE, false, OwnFire::Cooling) == StationChoice::None,
+          "station: the spell cools and no fire burns: none");
+    Check(choose(REACH, false, OwnFire::Cooling) == StationChoice::Spawned &&
+              choose(REACH, false, OwnFire::None) == StationChoice::Spawned,
+          "station: without a fire to light, a spawned station in the stop's reach serves");
+    Check(choose(REACH + 1.0f, false, OwnFire::None) == StationChoice::None &&
+              choose(REACH + 1.0f, false, OwnFire::Cooling) == StationChoice::None &&
+              choose(NONE, false, OwnFire::None) == StationChoice::None,
+          "station: nothing in reach: none");
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -613,6 +660,7 @@ int main(int argc, char** argv)
     CheckFailedRecord();
     CheckEnchantTarget();
     CheckScrollCast();
+    CheckStationChoice();
     Search(argc > 1 ? argv[1] : ".");
     std::cout << "CRAFT rules selftest: " << passed + failed << " checks, " << failed << " failed ("
               << (failed ? "FAIL" : "PASS") << ")\n";

@@ -24,17 +24,23 @@ public:
     bool IsActive() override;
 };
 
+// PvP survival VR17: a member who fights players is rooted or slowed, and an enemy is on it or its own target is out
+// of reach
+class MastersCallOnPartyTrigger : public Trigger
+{
+public:
+    static constexpr float YARDS = 25.0f;
+
+    MastersCallOnPartyTrigger(PlayerbotAI* botAI) : Trigger(botAI, "master's call on party") {}
+
+    std::string const GetTargetName() override { return "party member snared target"; }
+    bool IsActive() override;
+};
+
 class HunterAspectOfTheWildTrigger : public BuffTrigger
 {
 public:
     HunterAspectOfTheWildTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "aspect of the wild") {}
-};
-
-class HunterAspectOfTheViperTrigger : public BuffTrigger
-{
-public:
-    HunterAspectOfTheViperTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "aspect of the viper") {}
-    bool IsActive() override;
 };
 
 class HunterAspectOfThePackTrigger : public BuffTrigger
@@ -78,10 +84,10 @@ public:
 
 // Cooldown Triggers
 
-class RapidFireTrigger : public BoostTrigger
+class RapidFireCooldownTrigger : public SpellCooldownTrigger
 {
 public:
-    RapidFireTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "rapid fire") {}
+    RapidFireCooldownTrigger(PlayerbotAI* botAI) : SpellCooldownTrigger(botAI, "rapid fire") {}
 };
 
 class BestialWrathTrigger : public BuffTrigger
@@ -101,12 +107,6 @@ public:
 
 // CC Triggers
 
-class ConcussiveShotOnSnareTargetTrigger : public RelieveTargetTrigger
-{
-public:
-    ConcussiveShotOnSnareTargetTrigger(PlayerbotAI* botAI) : RelieveTargetTrigger(botAI, "concussive shot") {}
-};
-
 class SilencingShotTrigger : public InterruptSpellTrigger
 {
 public:
@@ -114,20 +114,6 @@ public:
 };
 
 // DoT/Debuff Triggers
-
-class BlackArrowTrigger : public DebuffTrigger
-{
-public:
-    BlackArrowTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "black arrow", 1, true) {}
-    bool IsActive() override;
-};
-
-class SerpentStingOnAttackerTrigger : public DebuffOnAttackerTrigger
-{
-public:
-    SerpentStingOnAttackerTrigger(PlayerbotAI* botAI) : DebuffOnAttackerTrigger(botAI, "serpent sting", true) {}
-    bool IsActive() override;
-};
 
 // Damage/Combat Triggers
 
@@ -137,12 +123,6 @@ public:
     AutoShotTrigger(PlayerbotAI* botAI) : Trigger(botAI, "auto shot") {}
 };
 
-class TargetRemoveEnrageTrigger : public TargetAuraDispelTrigger
-{
-public:
-    TargetRemoveEnrageTrigger(PlayerbotAI* botAI) : TargetAuraDispelTrigger(botAI, "tranquilizing shot", DISPEL_ENRAGE) {}
-};
-
 class ImmolationTrapNoCdTrigger : public SpellNoCooldownTrigger
 {
 public:
@@ -150,9 +130,6 @@ public:
 };
 
 BEGIN_TRIGGER(HuntersPetDeadTrigger, Trigger)
-END_TRIGGER()
-
-BEGIN_TRIGGER(HuntersPetLowHealthTrigger, Trigger)
 END_TRIGGER()
 
 BEGIN_TRIGGER(HuntersPetMediumHealthTrigger, Trigger)

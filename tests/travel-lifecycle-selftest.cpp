@@ -785,16 +785,23 @@ struct LootAdapter
     unsigned Releases = 0;
     uint32_t Completed = 0;
     uint32_t HoldMs = LootInteraction::HoldMinMs;
+    uint32_t StandMs = 0;  // the drawn stand after a release; 0: none
+    uint32_t Stay = 1;     // the status the bot is in (rpgInfo.startT)
     std::string_view CloseDetail;
 
-    void Response(uint32_t gold, uint32_t stored, bool gameObject, bool leftForRoom = false)
+    void Response(uint32_t gold, uint32_t stored, bool gameObject, bool leftForRoom = false, bool nothing = false)
     {
         LootInteraction::CompleteResponse(
-            State, Window, gold, stored, gameObject, leftForRoom, Now, HoldMs, [&] { Deferred = Window; },
+            State, Window, gold, stored, gameObject, leftForRoom, nothing, Now, HoldMs, [&] { Deferred = Window; },
             [&]
             {
                 LeftGuid = Window;
                 Left.Leave(LootInteraction::FreeAfterStore(FreeSlots, stored));
+            },
+            [&]
+            {
+                LeftGuid = Window;
+                Left.LeaveEmpty(Stay);
             },
             [&] { ++Removes; }, [&] { ++Releases; });
     }
@@ -813,6 +820,7 @@ struct LootAdapter
         LootInteraction::ConsumeClosed(State, Window, Completed,
                                        [&](char const* detail)
                                        {
+                                           State.Released(Now, StandMs);
                                            CloseDetail = detail;
                                            if (Selected == State.Guid)
                                                Selected = 0;
@@ -823,7 +831,7 @@ struct LootAdapter
 
     bool Admit()
     {
-        return Valid && Deferred != Selected && !(LeftGuid == Selected && Left.Blocks(FreeSlots)) &&
+        return Valid && Deferred != Selected && !(LeftGuid == Selected && Left.Blocks(FreeSlots, Stay)) &&
                State.Prepare(Selected, Now);
     }
     bool PrepareMotion()
@@ -838,7 +846,7 @@ struct LootAdapter
             Mounted = false;
             return true;
         }
-        return false;
+        return State.Standing(Now);
     }
     bool Request()
     {
@@ -913,11 +921,32 @@ void CheckMountPolicy()
         Check(!test.allowed && !test.waits && std::string_view(test.why) == "nomount",
               name + ": test constraint nomount: refused, ahead of the on-foot rule");
 
+        Facts carrying;
+        carrying.carrying = true;
+        carrying.onFoot = true;
+        MountRules::Verdict const load = Policy(carrying, path);
+        Check(!load.allowed && !load.waits && std::string_view(load.why) == "carrying",
+              name + ": an objective's load: refused with its own word");
+
+        // KC31: a healer's hurt member holds the mount until the heal, uncounted for a fly leg
+        Facts patient;
+        patient.patient = true;
+        patient.onFoot = true;
+        MountRules::Verdict const heal = Policy(patient, path);
+        Check(!heal.allowed && heal.waits && heal.kind == Kind::None && std::string_view(heal.why) == "patient",
+              name + ": a hurt member of a grouped healer: waits, ahead of the on-foot rule");
+
         Facts all = noMount;
         all.lootNear = true;
         Check(std::string_view(Policy(all, path).why) == "loot", name + ": loot first: the bot loots, then rides");
     }
     Check(!Policy(Facts{}, Kind::None).allowed, "no kind asked: nothing to mount");
+    using MountRules::PatientWaits;
+    Check(PatientWaits(true, true, 50.0f, 65.0f, 5.0f, 38.0f), "a grouped healer with a member at 50 %: heals first");
+    Check(!PatientWaits(false, true, 50.0f, 65.0f, 5.0f, 38.0f), "no grouped healer: mounts");
+    Check(!PatientWaits(true, false, 50.0f, 65.0f, 5.0f, 38.0f), "no patient found: mounts");
+    Check(!PatientWaits(true, true, 65.0f, 65.0f, 5.0f, 38.0f), "a member at the Medium bar: mounts");
+    Check(!PatientWaits(true, true, 50.0f, 65.0f, 38.5f, 38.0f), "a hurt member out of heal range: mounts");
     Check(std::string_view(MountRules::HowWord(MountRules::How::Plain)) == "plain" &&
               std::string_view(MountRules::HowWord(MountRules::How::Transport)) == "transport" &&
               std::string_view(MountRules::HowWord(MountRules::How::Loot)) == "loot" &&
@@ -1126,6 +1155,48 @@ void CheckLootHold()
     Check(held.CloseDetail == "closed" && held.Completed == 1 && !held.State.Guid, "the core's close ends the window");
     held.Selected = 13;
     Check(Execute(held) == Attempt::Requested && held.Requests == 2, "the next corpse opens after the release");
+
+    // Planner-5 PY6: the bot stands a moment between two loots, across the clock's wrap too
+    for (uint32_t const start : {100u, 0xFFFFFA00u})
+    {
+        LootAdapter stands;
+        stands.Now = start;
+        stands.StandMs = 600;
+        open(stands);
+        stands.Response(0, 1, false);
+        stands.ReleaseAfterHold();
+        stands.Window = 0;
+        stands.ObserveClose();
+        stands.Selected = 13;
+        stands.Now += 599;
+        Check(Execute(stands) == Attempt::Prepared && stands.Requests == 1, "no window opens before the stand ends");
+        stands.Now += 1;
+        Check(Execute(stands) == Attempt::Requested && stands.Requests == 2, "the window opens after the stand");
+    }
+
+    // Planner-5 PY5: an object with items the bot takes none of is done for it until the status ends
+    LootAdapter useless;
+    open(useless);
+    useless.Response(0, 0, true, false, true);
+    useless.ReleaseAfterHold();
+    useless.Window = 0;
+    useless.ObserveClose();
+    useless.Selected = 12;
+    useless.FreeSlots = 16;
+    Check(useless.CloseDetail == "empty" && !useless.Deferred && Execute(useless) == Attempt::Failed,
+          "an object holding nothing for the bot is not opened again, whatever its bags do");
+    useless.Stay = 2;
+    Check(Execute(useless) == Attempt::Requested, "the mark ends with the status");
+
+    LootAdapter gold;
+    open(gold);
+    gold.Response(5, 0, true, false, true);
+    Check(!gold.Left.Left && gold.Deferred == 12, "gold keeps the retry");
+
+    LootAdapter bare;
+    open(bare);
+    bare.Response(0, 0, true);
+    Check(!bare.Left.Left && bare.Deferred == 12, "a response with no items keeps the retry");
 
     LootAdapter wrap;
     wrap.Now = 0xFFFFFF00;

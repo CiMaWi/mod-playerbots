@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "Define.h"
+#include "SkillRollRules.h"
 
 class Battleground;
 class ChatHandler;
@@ -43,8 +44,8 @@ public:
         return instance;
     }
 
-    static constexpr uint8 MinSkill = 1;
-    static constexpr uint8 MaxSkill = 99;
+    static constexpr uint8 MinSkill = SkillRollRules::MinSkill;
+    static constexpr uint8 MaxSkill = SkillRollRules::MaxSkill;
 
     // Startup: loads every profile
     void Load();
@@ -121,6 +122,6 @@ private:
 };
 
 // The bot's hidden skill (BotProfileMgr); false when it has none
-bool BotSkill(uint32 guid, float& skill);
+bool LookupBotSkill(uint32 guid, float& skill);
 
 #endif

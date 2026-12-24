@@ -64,10 +64,16 @@ struct Trap
 };
 Trap TrapSpellOf(SpellInfo const* spell);
 
+// The cast heals: by an effect of its own, or by a periodic trigger of a heal (Penance, Tranquility, Divine Hymn)
+bool IsHeal(SpellInfo const* spell);
+
 // Damage breaks what the spell puts on a unit (CF.141 (2)): ControlRules::ControlBreaks read on the spell's effects and
 // aura interrupt flags, the core's break-by-damage test on the spell instead of the aura; a spell that lays a trap by
 // the spell its trap casts (TrapSpellOf)
 bool BreaksByDamage(SpellInfo const* spell);
+
+// A hold the core ends by a damage cap (Hex; ControlRules::CappedHold, KC.74), read on the spell
+bool CappedHold(SpellInfo const* spell);
 
 // What a relieve tool puts on its unit (CF.151 (2)), read on the spell's effects: a stun, a root, a slow (decreased
 // speed) aura, aimed or not

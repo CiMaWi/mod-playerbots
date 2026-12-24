@@ -15,7 +15,6 @@
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <random>
 #include <string>
 #include <thread>
 #include <unordered_set>
@@ -58,9 +57,7 @@ constexpr std::uint32_t CONTINENTS[] = {0, 1, 530, 571};
 // The bots' polygons (PathGenerator::CreateFilter for a headless player, core v21): ground, steep ground and water;
 // no lava, slime or fatigue water. Every polygon the filter lets pass costs its length and water an entry (the corner
 // search every unit walks by, PA.23 items 2, 3, 8; pathing PA115d3: steep ground's area cost went with Detour's
-// search). `model=v20` allows fatigue water and leaves steep ground out; `steep=` sets steep ground apart
-// (BotIncludeFlags, BotExcludeFlags). Fatigue water is NAV_DEEP_WATER on core v21 and an unused area (NAV_UNUSED2) on
-// v20: a literal, so the module builds on both
+// search). `steep=` sets steep ground apart (BotIncludeFlags, BotExcludeFlags). Fatigue water is NAV_DEEP_WATER
 constexpr std::uint16_t NAV_FATIGUE_WATER = 0x20;
 constexpr float HAZARD_PLAIN = 0.5f;  // yd: a point this near a plain polygon is not on a hazard
 
@@ -135,7 +132,7 @@ std::uint16_t BotIncludeFlags()
 
 // The bots' own set is TravelWalk::BOT_EXCLUDE_FLAGS: their path calls are PathGenerator(bot), the core's filter for
 // a headless player (exclude lava, slime, steep ground), and the module's own polygon queries use the same constant
-// (G50). The probe is no player, so the flags are set here; model=, steep= and areas= change them from that set
+// (G50). The probe is no player, so the flags are set here; steep= and areas= change them from that set
 std::uint16_t BotExcludeFlags()
 {
     std::uint16_t flags = TravelWalk::BOT_EXCLUDE_FLAGS;
@@ -143,7 +140,7 @@ std::uint16_t BotExcludeFlags()
         flags &= static_cast<std::uint16_t>(~NAV_GROUND_STEEP);
     if (job.options.areasAll)  // slime stays out: the engine's player filter does not include it
         flags &= static_cast<std::uint16_t>(~NAV_MAGMA);
-    else if (!job.options.v20Model)
+    else
         flags |= NAV_FATIGUE_WATER;
     return flags;
 }
@@ -347,8 +344,8 @@ void CheckNode(TravelGraph const& graph, std::uint32_t index)
 // The hazard areas an answer's path walks on (`areas=all`), read at its points and the middle of each leg: the nearest
 // polygon bots may use within a yard sideways and 4 yd up or down is lava, slime or fatigue water, and no plain polygon
 // (ground, water, steep ground) lies within HAZARD_PLAIN yd of the point, so a bank that borders a hazard does not
-// count. The end of a hop was copied in and is skipped. own: the caller's Detour query, else the map's
-std::uint32_t AreasUnder(Map* map, Movement::PointsArray const& points, bool hop, dtNavMeshQuery const* own)
+// count. own: the caller's Detour query, else the map's
+std::uint32_t AreasUnder(Map* map, Movement::PointsArray const& points, dtNavMeshQuery const* own)
 {
     MMapData& mmap = map->GetMapCollisionData().GetMMapData();
     dtNavMeshQuery const* query = own ? own : mmap.GetNavMeshQuery();
@@ -381,11 +378,10 @@ std::uint32_t AreasUnder(Map* map, Movement::PointsArray const& points, bool hop
             return;
         areas |= bit;
     };
-    std::size_t const count = hop && !points.empty() ? points.size() - 1 : points.size();
-    for (std::size_t i = 0; i < count; ++i)
+    for (std::size_t i = 0; i < points.size(); ++i)
     {
         take(points[i]);
-        if (i + 1 < count)
+        if (i + 1 < points.size())
             take((points[i] + points[i + 1]) * 0.5f);
     }
     return areas;
@@ -428,7 +424,7 @@ WalkAnswer Ask(Searcher const& searcher, Vec const& at, Vec const& target, bool 
     G3D::Vector3 const& actual = path.GetActualEndPosition();
     answer.actualEnd = {actual.x, actual.y, actual.z};
     if (job.options.areasAll)
-        answer.areas = AreasUnder(probe->GetMap(), points, IsHop(answer), searcher.query);
+        answer.areas = AreasUnder(probe->GetMap(), points, searcher.query);
     // The water level (G35, G53), as a swimming unit's UpdateAllowedPositionZ finds it
     LiftToWater(answer,
                 [probe](Vec const& point)
@@ -463,18 +459,14 @@ FollowWay FollowRows(TravelGraph const& graph, std::uint32_t from, std::uint32_t
     return way;
 }
 
-// The walk a bot makes between the way's ends, as its movement asks the engine: node to node (RouteCheckRules.h
-// Walk), or under `mode=follow` (rows given) the follower's walk. The points it passes go to
+// The walk a bot makes between the way's ends, as the link follower walks its stored points. The points it passes go to
 // trace when given
-WalkResult WalkDirection(Searcher const& searcher, std::vector<Vec> const& way, FollowWay const* rows,
-                         std::mt19937& generator, std::vector<Vec>* trace)
+WalkResult WalkDirection(Searcher const& searcher, std::vector<Vec> const& way, FollowWay const& rows,
+                         std::vector<Vec>* trace)
 {
     auto const ask = [&searcher, trace](Vec const& at, Vec const& target)
     { return Ask(searcher, at, target, trace != nullptr); };
-    if (rows)
-        return WalkFollow(way.front(), way.back(), rows->points, rows->reversed, ask, trace);
-    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
-    return Walk(way.front(), way.back(), ask, [&generator, &unit]() { return unit(generator); }, trace);
+    return WalkFollow(way.front(), way.back(), rows.points, rows.reversed, ask, trace);
 }
 
 struct Both
@@ -488,21 +480,18 @@ struct Both
 };
 
 // The way's first and last points are the link's ends; the reverse walks it backwards and is walked only when the
-// forward walk is neither ok nor capped. The cone's samples come from a generator seeded by the key, so a run repeats.
-// fwdRows, revRows: `mode=follow`'s stored points each way, else null. The generator is the walk's alone, so a
-// threaded job's worker that takes the pair does not change its answer
-Both ProbeBoth(Searcher const& searcher, std::vector<Vec> const& way, FollowWay const* fwdRows,
-               FollowWay const* revRows, bool fromOff, bool toOff, std::string const& key, bool wantPaths)
+// forward walk is neither ok nor capped. fwdRows, revRows: the stored points each way
+Both ProbeBoth(Searcher const& searcher, std::vector<Vec> const& way, FollowWay const& fwdRows,
+               FollowWay const& revRows, bool fromOff, bool toOff, bool wantPaths)
 {
     Both both;
-    std::mt19937 generator(static_cast<std::uint32_t>(std::hash<std::string>{}(key)));
-    both.fwd = WalkDirection(searcher, way, fwdRows, generator, wantPaths ? &both.fwdPath : nullptr);
+    both.fwd = WalkDirection(searcher, way, fwdRows, wantPaths ? &both.fwdPath : nullptr);
     Direction const forward = DirectionOf(both.fwd);
     both.revAsked = forward != Direction::Ok && forward != Direction::Capped;
     if (both.revAsked)
     {
         std::vector<Vec> const back(way.rbegin(), way.rend());
-        both.rev = WalkDirection(searcher, back, revRows, generator, wantPaths ? &both.revPath : nullptr);
+        both.rev = WalkDirection(searcher, back, revRows, wantPaths ? &both.revPath : nullptr);
     }
     both.verdict = ClassifyLink(both.fwd, both.revAsked ? &both.rev : nullptr, way.front(), way.back(), fromOff, toOff);
     return both;
@@ -533,9 +522,8 @@ void CheckLink(TravelGraph const& graph, std::uint32_t index)
         maxY = std::max(maxY, point.y);
     }
     way.push_back(At(to));
-    bool const follow = job.options.mode == WalkMode::Follow;
-    FollowWay const fwdRows = follow ? FollowRows(graph, link.from, link.to) : FollowWay{};
-    FollowWay const revRows = follow ? FollowRows(graph, link.to, link.from) : FollowWay{};
+    FollowWay const fwdRows = FollowRows(graph, link.from, link.to);
+    FollowWay const revRows = FollowRows(graph, link.to, link.from);
     for (FollowWay const* rows : {&fwdRows, &revRows})
     {
         for (Vec const& point : rows->points)
@@ -551,9 +539,8 @@ void CheckLink(TravelGraph const& graph, std::uint32_t index)
     dtNavMesh const* navMesh = map->GetMapCollisionData().GetMMapData().GetNavMesh();
     bool const startTile = TileLoaded(navMesh, At(from));
     bool const endTile = TileLoaded(navMesh, At(to));
-    Both const both =
-        ProbeBoth(Searcher{job.probe.get(), nullptr}, way, follow ? &fwdRows : nullptr, follow ? &revRows : nullptr,
-                  job.offNodes.count(link.from) != 0, job.offNodes.count(link.to) != 0, key, false);
+    Both const both = ProbeBoth(Searcher{job.probe.get(), nullptr}, way, fwdRows, revRows,
+                                job.offNodes.count(link.from) != 0, job.offNodes.count(link.to) != 0, false);
     ++job.current.byClass[static_cast<int>(both.verdict.verdict)];
     if (both.verdict.verdict == Verdict::Ok)
     {
@@ -588,12 +575,11 @@ PairResult WalkPair(Searcher const& searcher, PairSpec const& pair)
     bool const notile = !TileLoaded(navMesh, pair.from) || !TileLoaded(navMesh, pair.to);
     std::string const key = PairKey(NodeKey(pair.mapId, pair.from.x, pair.from.y, pair.from.z),
                                     NodeKey(pair.mapId, pair.to.x, pair.to.y, pair.to.z), pair.label);
-    // `mode=follow`: a pair has no stored points, so the follower walks it node to node
+    // A pair has no stored points, so the follower walks it node to node
     FollowWay const nodes;
-    bool const follow = job.options.mode == WalkMode::Follow;
-    Both const both = ProbeBoth(searcher, {pair.from, pair.to}, follow ? &nodes : nullptr, follow ? &nodes : nullptr,
+    Both const both = ProbeBoth(searcher, {pair.from, pair.to}, nodes, nodes,
                                 IsOffMesh(MeshDistance(map, pair.from, searcher.query).distance),
-                                IsOffMesh(MeshDistance(map, pair.to, searcher.query).distance), key, true);
+                                IsOffMesh(MeshDistance(map, pair.to, searcher.query).distance), true);
     PairResult result;
     result.verdict = both.verdict.verdict;
     result.chained = both.verdict.verdict == Verdict::Ok && both.fwd.moves > 1;
@@ -841,37 +827,25 @@ void Finish(TravelGraph const& graph)
     std::ofstream out(file, std::ios::binary);
     if (out)
     {
-        out << "# route check " << Title() << " [model " << job.options.ModelWord() << ", mode "
-            << job.options.ModeWord() << ", steep " << job.options.SteepWord() << ", areas "
-            << job.options.AreasOption() << "] (PLAN navigation §3.2 check 3), " << stamp << "\n";
+        out << "# route check " << Title() << " [model v21, mode follow, steep " << job.options.SteepWord()
+            << ", areas " << job.options.AreasOption() << "] (PLAN navigation §3.2 check 3), " << stamp << "\n";
         out << "# graph: " << stats.nodes << " nodes, " << stats.links << " links ("
             << stats.linksByType[static_cast<int>(TravelLinkType::Walk)] << " walk), " << stats.points
             << " path points\n";
         out << "# off the mesh: over " << OFFMESH_LIMIT
             << " yd from the bots' mesh or none; cause: a walk stopped within " << CAUSE_RADIUS
             << " yd (2D) of the end node\n";
-        if (job.options.mode == WalkMode::Follow)
-            out << "# walk: the follower's (TravelWalkRules.h, GoToRules.h): stored points "
-                << TravelWalk::SPACING_YARDS << " yd apart, the order the furthest within "
-                << TravelWalk::LOOKAHEAD_YARDS << " yd, a point reached "
-                << "within " << TravelWalk::REACH_YARDS << " yd, the far node within " << TravelLegs::WAYPOINT_YARDS
-                << " yd; a point off the mesh or " << +TravelWalk::NO_PROGRESS_STRIKES << " orders gaining under "
-                << TravelWalk::PROGRESS_YARDS << " yd: the far node; no path at the far node: refused; an order not "
-                << "carried (GoTo::LegCarried: its path's end within " << TravelWalk::REACH_YARDS
-                << " yd of the order, "
-                << "beyond " << ::GoTo::LOCAL_RANGE_YARDS << " yd one gaining " << ::GoTo::LEG_GAIN_YARDS
-                << " yd) or one to the same place again without motion (TravelWalk::StillOrder): refused; the hop: a "
-                << "partial path's last step over " << TravelWalk::HOP_STEP_YARDS
-                << " yd (TravelWalk::IsHop), walked and counted (hops=); stuck after "
-                << +TravelWalk::NO_PROGRESS_STRIKES << " far-node orders gaining under " << TravelWalk::PROGRESS_YARDS
-                << " yd, at most " << WALK_MAX_MOVES << " moves; ok: on the mesh only, shortcut: with a straight move "
-                << "or a hop; over water the walk keeps the water level; MMAP_VERSION " << MMAP_VERSION << "\n";
-        else
-            out << "# walk: MoveFarTo's, modelled (orders within " << WALK_ORDER_RANGE << " yd, arrival within "
-                << WALK_GOAL << " yd 3D, stuck after " << WALK_STUCK_MOVES << " moves without " << WALK_GAIN
-                << " yd gain, at most " << WALK_MAX_MOVES << " moves); ok: on the mesh only, shortcut: with a straight "
-                << "move (also the hop: an INCOMPLETE path whose last leg is over " << HOP_MIN << " yd, every core; "
-                << "MMAP_VERSION " << MMAP_VERSION << "); over water the walk keeps the water level\n";
+        out << "# walk: the follower's (TravelWalkRules.h, GoToRules.h): stored points " << TravelWalk::SPACING_YARDS
+            << " yd apart, the order the furthest within " << TravelWalk::LOOKAHEAD_YARDS << " yd, a point reached "
+            << "within " << TravelWalk::REACH_YARDS << " yd, the far node within " << TravelLegs::WAYPOINT_YARDS
+            << " yd; a point off the mesh or " << +TravelWalk::NO_PROGRESS_STRIKES << " orders gaining under "
+            << TravelWalk::PROGRESS_YARDS << " yd: the far node; no path at the far node: refused; an order not "
+            << "carried (GoTo::Carried: its path's end within " << TravelWalk::REACH_YARDS << " yd of the order, "
+            << "beyond " << ::GoTo::LOCAL_RANGE_YARDS << " yd one gaining " << ::GoTo::LEG_GAIN_YARDS
+            << " yd) or one to the same place again without motion (TravelWalk::StillOrder): refused; stuck after "
+            << +TravelWalk::NO_PROGRESS_STRIKES << " far-node orders gaining under " << TravelWalk::PROGRESS_YARDS
+            << " yd, at most " << WALK_MAX_MOVES << " moves; ok: on the mesh only, shortcut: with a straight move"
+            << "; over water the walk keeps the water level; MMAP_VERSION " << MMAP_VERSION << "\n";
         out << "# navmesh: " << sWorld->GetDataPath() << "mmaps\n";
         out << "# " << (job.stop ? "stopped" : "complete") << (job.limit ? ", first links only" : "") << ", "
             << Acore::StringFormat("{:.1f}", elapsed) << " s"
@@ -1018,8 +992,7 @@ bool RouteCheck::HandleLinksCommand(ChatHandler* handler, char const* args)
     std::string bad;
     if (!TakeOptions(argText, words, options, bad))
     {
-        handler->SendErrorMessage("ROUTE check links: {}: use model=v20|v21, mode=nodes|follow, steep=excluded|<cost>",
-                                  bad);
+        handler->SendErrorMessage("ROUTE check links: {}: use model=v21, mode=follow, steep=excluded|<cost>", bad);
         return false;
     }
     if (HandleStatusStop(handler, words))
@@ -1045,8 +1018,8 @@ bool RouteCheck::HandleLinksCommand(ChatHandler* handler, char const* args)
         if (!end || *end)
         {
             handler->SendErrorMessage(
-                "ROUTE check links: usage: [map [count]] | all | status | stop (+ model=v20|v21 "
-                "mode=nodes|follow steep=excluded|<cost>)");
+                "ROUTE check links: usage: [map [count]] | all | status | stop (+ model=v21 "
+                "mode=follow steep=excluded|<cost>)");
             return false;
         }
         // CreateBaseMap asserts on a map id the DBC does not know: refuse it here
@@ -1087,8 +1060,7 @@ bool RouteCheck::HandlePairsCommand(ChatHandler* handler, char const* args)
     std::string bad;
     if (!TakeOptions(path, words, options, bad))
     {
-        handler->SendErrorMessage("ROUTE check pairs: {}: use model=v20|v21, mode=nodes|follow, steep=excluded|<cost>",
-                                  bad);
+        handler->SendErrorMessage("ROUTE check pairs: {}: use model=v21, mode=follow, steep=excluded|<cost>", bad);
         return false;
     }
     // A last word `probe` (pathing PA4): each pair also walked by the bots' walk probe with both pools (pair.probe)

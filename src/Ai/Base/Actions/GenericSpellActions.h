@@ -298,6 +298,8 @@ public:
     ActionThreatType getThreatType() override { return ActionThreatType::None; }
 
 private:
+    void PickSpell();
+
     uint32 shootSpellId;
 };
 
@@ -402,6 +404,23 @@ private:
     std::string nameCache;
 };
 
+// A spell whose own action aims elsewhere (a snare at the snare target) or has its own reasons, pressed at the bot's
+// target; the row says when (class matchups VM7, VM8)
+class CastOnEnemyAction : public CastSpellAction
+{
+public:
+    CastOnEnemyAction(PlayerbotAI* botAI, std::string const spell) : CastSpellAction(botAI, spell) {}
+
+    std::string const& getName() override
+    {
+        nameCache = spell + " on enemy";
+        return nameCache;
+    }
+
+private:
+    std::string nameCache;
+};
+
 // A relieve tool's press (CF14d, CF.151 (4)): at `relieve target`'s pick. The name stays the snare's (CF14c owns rows)
 class CastRelieveSpellAction : public CastSpellAction
 {
@@ -437,7 +456,9 @@ class CastProtectSpellAction : public CastSpellAction
 public:
     CastProtectSpellAction(PlayerbotAI* botAI, std::string const spell) : CastSpellAction(botAI, spell) {}
 
+    Value<Unit*>* GetTargetValue() override;
     std::string const GetTargetName() override;
+    bool Execute(Event event) override;
     bool isUseful() override;
     ActionThreatType getThreatType() override { return ActionThreatType::None; }
 };

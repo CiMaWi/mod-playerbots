@@ -21,6 +21,8 @@
 #include <random>
 
 #include "NeedGoalBridge.h"
+#include "SkillPathBridge.h"
+#include "SkillPathTypes.h"
 #include "StrengthRead.h"
 #include "upkeep-fixture.h"
 
@@ -866,6 +868,93 @@ void ShoppingOrder(UpkeepIndex const& index)
     Check(mageWithin, "the mage's lines spend at most their funded shares");
 }
 
+Need const* ReagentNeed(NeedList const& list, std::uint32_t item)
+{
+    for (Need const& need : list.needs)
+        if (need.stock == UpkeepStock::Reagent && need.item == item)
+            return &need;
+    return nullptr;
+}
+
+StockItem ReagentOf(std::uint32_t item, std::uint32_t count) { return {item, count, StockBit(UpkeepStock::Reagent)}; }
+
+// Economy EC64b: a need per bought reagent, to its own target from its own count; the spare one from spare gold
+void ReagentNeeds(UpkeepIndex const& index)
+{
+    std::cout << "Scenario: each class reagent is a need of its own (EC64b)\n";
+    StockMask const reagentBit = StockBit(UpkeepStock::Reagent);
+    std::vector<ClassReagents::Purchase> const mageBuys = {{ITEM_POWDER, 1, false}, {ITEM_RUNE, 1, true}};
+
+    Snapshot druid = Bot(index, CLASS_DRUID, 60, 100 * GOLD, 60);
+    ShopsReagents(druid, {{ITEM_THORNROOT, 1, false}, {ITEM_IRONWOOD, 1, false}});
+    druid.stock.push_back(ReagentOf(ITEM_MAPLE, 3));
+    NeedList const druidNeeds = Show("druid with 3 seeds of an old rank", druid, index, Rates(60));
+    Need const* const seed = ReagentNeed(druidNeeds, ITEM_IRONWOOD);
+    Need const* const root = ReagentNeed(druidNeeds, ITEM_THORNROOT);
+    Check(seed && root && seed->due && root->due && seed->units == 3 && root->units == 3 &&
+              !ReagentNeed(druidNeeds, ITEM_MAPLE),
+          "the old seeds answer nothing: the seed and the root of the ranks it casts are due, 3 each");
+    std::uint32_t bought = 0;
+    for (ShopLine const& line : PlanShopping(druidNeeds, index, druid, VENDOR_REAGENT))
+        bought += line.kind == UpkeepStock::Reagent && line.outcome == ShopOutcome::Buy &&
+                  (line.item == ITEM_IRONWOOD || line.item == ITEM_THORNROOT) && line.lots == 3;
+    Check(bought == 2, "one visit buys both");
+    Check(KeepOf(&index, druid, Rates(60), ReagentOf(ITEM_MAPLE, 3)).verdict == StockVerdict::Surplus,
+          "the old seeds are surplus");
+
+    // Each reagent spends its own share of the trip's plan
+    TripFunds plan = PlanFunds(druidNeeds);
+    NeedList later = druidNeeds;
+    if (seed)
+        SpendFund(plan, *seed, seed->funded);
+    ApplyTripFunds(later, plan);
+    Need const* const seedLater = ReagentNeed(later, ITEM_IRONWOOD);
+    Need const* const rootLater = ReagentNeed(later, ITEM_THORNROOT);
+    Check(seedLater && rootLater && root && !seedLater->funded && root->funded == root->copper &&
+              rootLater->funded == root->funded,
+          "the seeds paid for, the root keeps its own share of the trip's gold");
+
+    Snapshot mage = Bot(index, CLASS_MAGE, 60, 1000 * GOLD, 60);
+    ShopsReagents(mage, mageBuys);
+    NeedList const mageNeeds = Show("mage with 3 powders and no rune", mage, index, Rates(60));
+    Need const* const rune = ReagentNeed(mageNeeds, ITEM_RUNE);
+    Check(rune && rune->units == 3 && rune->order == NeedOrder::Use && !rune->due && rune->funded == rune->copper &&
+              !ReagentNeed(mageNeeds, ITEM_POWDER),
+          "the powders do not answer the runes: 3 wanted, never due, paid from the gold above the reserve");
+    Check(VendorCover(index, mage, mageNeeds, reagentBit).count(VENDOR_RUNE), "a vendor with the rune covers it");
+
+    Snapshot poor = Bot(index, CLASS_MAGE, 20, 2500, 20);
+    ShopsReagents(poor, mageBuys);
+    NeedList const poorNeeds = Show("mage at 20, 25 silver, the reserve above it", poor, index, Rates(20));
+    Need const* const poorRune = ReagentNeed(poorNeeds, ITEM_RUNE);
+    std::vector<ShopLine> const poorLines = PlanShopping(poorNeeds, index, poor, VENDOR_REAGENT);
+    Check(poorNeeds.reserve > poor.money && poorRune && !poorRune->funded && !AnyErrandDue(poorNeeds) &&
+              Line(poorLines, UpkeepStock::Reagent) &&
+              Line(poorLines, UpkeepStock::Reagent)->outcome == ShopOutcome::Budget,
+          "no gold above the reserve: no rune and no trip");
+
+    Snapshot dry = mage;
+    dry.stock.clear();
+    NeedList const dryNeeds = ComputeNeeds(dry, index, Rates(60));
+    auto const dryCover = VendorCover(index, dry, dryNeeds, reagentBit);
+    Check(ReagentNeed(dryNeeds, ITEM_POWDER) && ReagentNeed(dryNeeds, ITEM_POWDER)->due &&
+              ReagentNeed(dryNeeds, ITEM_RUNE) && dryCover.count(VENDOR_REAGENT) && !dryCover.count(VENDOR_RUNE),
+          "the powder due: the vendor with only the rune covers nothing");
+
+    ShopsReagents(dry, {{ITEM_POWDER, 5, false}});
+    NeedRates mixed = Rates(80);
+    mixed.usePerHour[static_cast<std::size_t>(UpkeepStock::Reagent)] = 40.0f;
+    NeedList const feast = ComputeNeeds(dry, index, mixed);
+    Check(ReagentNeed(feast, ITEM_POWDER) && ReagentNeed(feast, ITEM_POWDER)->target == 15 &&
+              !UseMeasured(CLASS_MAGE, 80, UpkeepStock::Reagent),
+          "5 powders a cast: 15 wanted, whatever the kind's fall was measured at");
+
+    dry.knownReagents = {ITEM_POWDER, ITEM_RUNE};
+    Check(KeepOf(&index, dry, mixed, ReagentOf(ITEM_RUNE, 9)).verdict == StockVerdict::None &&
+              KeepOf(&index, dry, mixed, ReagentOf(ITEM_POWDER, 20)).keep == 15,
+          "a reagent kept and not bought is no stock; a bought one is kept to its target");
+}
+
 void KeptItems(UpkeepIndex const& index)
 {
     std::cout << "Scenario: only what the generic sell keeps (WU6 review finding 1)\n";
@@ -885,15 +974,16 @@ void KeptItems(UpkeepIndex const& index)
     Check(ReagentKnown(adept, ITEM_POWDER) && Find(adeptNeeds, NeedOrder::ReagentPoison, UpkeepStock::Reagent),
           "the spell learned: the reagent need");
     Snapshot glyphed = adept;
-    glyphed.knownReagents.clear();  // the live reading drops a spell cast without its reagent
+    ShopsReagents(glyphed, {});  // the live reading drops a spell cast without its reagent
     NeedList const glyphedNeeds = ComputeNeeds(glyphed, index, Rates(12));
     Check(!ReagentKnown(glyphed, ITEM_POWDER) && !Find(glyphedNeeds, NeedOrder::ReagentPoison) &&
               !StockErrandDue(glyphedNeeds),
           "the spell cast without its reagent (a glyph): no need, no errand (WU26a-fix)");
     Check(!Find(warriorNeeds, NeedOrder::ReagentPoison), "a class no spell of which uses the powder: no need");
 
-    // A warlock's reagent of a quest's spell (on no trainer list): the generic line leaves it to the errand visit,
-    // which lists it. The line reads the bot's spells only, so the index being ready or not changes nothing
+    // A warlock's reagent of a quest's spell (on no trainer list) no bot casts: the generic line leaves every class
+    // reagent to the errand visit, whose list leaves this one out (EC.28). The line reads the bot's spells only, so
+    // the index being ready or not changes nothing
     Snapshot warlock = Bot(index, CLASS_WARLOCK, 60, 100 * GOLD, 60);
     warlock.stock.clear();
     warlock.knownReagents = {ITEM_FIGURINE};
@@ -908,11 +998,10 @@ void KeptItems(UpkeepIndex const& index)
     }
     NeedList const warlockNeeds = ComputeNeeds(warlock, index, Rates(60));
     std::vector<ShopLine> const warlockLines = PlanShopping(warlockNeeds, index, warlock, VENDOR_REAGENT);
-    Check(Find(warlockNeeds, NeedOrder::ReagentPoison, UpkeepStock::Reagent) &&
-              VendorCover(index, warlock, warlockNeeds, StockBit(UpkeepStock::Reagent)).count(VENDOR_REAGENT) &&
-              Line(warlockLines, UpkeepStock::Reagent) &&
-              Line(warlockLines, UpkeepStock::Reagent)->item == ITEM_FIGURINE,
-          "the quest spell's reagent is on the visit's list");
+    Check(!Find(warlockNeeds, NeedOrder::ReagentPoison, UpkeepStock::Reagent) &&
+              !VendorCover(index, warlock, warlockNeeds, StockBit(UpkeepStock::Reagent)).count(VENDOR_REAGENT) &&
+              !Line(warlockLines, UpkeepStock::Reagent),
+          "the reagent of a spell no bot casts is kept and not bought");
 
     Snapshot hunter = Bot(index, CLASS_HUNTER, 30, 100 * GOLD, 30);
     SetStock(hunter, UpkeepStock::Ammo, 0);
@@ -1415,6 +1504,7 @@ void ProfessionNeeds()
     bread.spellCategory = UpkeepItem::CATEGORY_FOOD;
     UpkeepItemFacts plansFacts = Item(SMITH_PLANS, 9, 4, 400, 1, 1);  // ITEM_CLASS_RECIPE, blacksmithing
     plansFacts.tool = true;
+    plansFacts.recipe = true;
     UpkeepItemFacts kitFacts = Item(JEWELER_KIT, 7, 0, 60, 1, 1);  // ITEM_CLASS_TRADE_GOODS
     kitFacts.tool = true;
     UpkeepItemFacts grinderFacts = Item(SIMPLE_GRINDER, 7, 0, 40, 1, 1);
@@ -1444,6 +1534,17 @@ void ProfessionNeeds()
                             {TRAINER_COOK, TRAINER_COOK},
                             {TRAINER_WARRIOR, TRAINER_WARRIOR},
                             {TRAINER_RIDING, TRAINER_RIDING}};
+    // WPC41: the same world where the smith's plans, a tool and the bread ask a standing
+    constexpr std::uint32_t SMITHS_FACTION = 59;
+    constexpr std::uint32_t HONORED = 5;
+    UpkeepGather asking = input;
+    for (UpkeepItemFacts& facts : asking.items)
+        if (facts.item == SMITH_PLANS || facts.item == MINING_PICK || facts.item == ITEM_BREAD)
+        {
+            facts.requiredFaction = SMITHS_FACTION;
+            facts.requiredFactionRank = HONORED;
+        }
+    UpkeepIndex const askingIndex = UpkeepIndex::Build(std::move(asking));
     UpkeepIndex index = UpkeepIndex::Build(std::move(input));
     index.version = 7;
     Check(index.TradeskillTrainer(MINING_JOURNEYMAN) == TRAINER_MINING &&
@@ -1675,8 +1776,39 @@ void ProfessionNeeds()
               plans->due && !plans->trainer && !ProfessionErrandDue(*plans) && plans->useItems.size() == 1 &&
               plans->useItems[0] == SMITH_PLANS,
           "a recipe the path buys from a vendor is a due stock need of its recipe item at that vendor (WR14b)");
+    // WPC7b: a recipe of the path is a need at its trainer; taught by a quest, at its bill's price, it is none
+    auto const recipeNeeded = [&](std::uint32_t quest)
+    {
+        SkillPath::Path path;
+        path.weighed.emplace_back();
+        path.chosen = 0;
+        path.needs = {{SkillPath::StepKind::Learn, SMITH_RECIPE, 300, 0, SMITHING, quest}};
+        NeedList const list = ComputeNeeds(crafter, index, SkillPathBridge::WithPath(below, path));
+        return need(list, ProfessionStep::Recipe, SMITHING) != nullptr;
+    };
+    Check(recipeNeeded(0) && !recipeNeeded(2772), "WPC7b: a quest step of the path gives no need");
+    auto const plansNeeded = [&](UpkeepIndex const& at, std::vector<Recipes::Standing> const& standings)
+    {
+        Snapshot asker = crafter;
+        asker.standings = standings;
+        for (Need const& candidate : ComputeNeeds(asker, at, past).needs)
+            if (candidate.step == ProfessionStep::Recipe && candidate.item == SMITH_PLANS)
+                return candidate.vendor == VENDOR_SMITH && candidate.copper == 400;
+        return false;
+    };
+    Check(plansNeeded(askingIndex, {{SMITHS_FACTION, HONORED}}) && plansNeeded(askingIndex, {{SMITHS_FACTION, 7}}),
+          "WPC41: with the standing its item asks, the path's recipe is a need at its vendor");
+    Check(!plansNeeded(askingIndex, {{SMITHS_FACTION, HONORED - 1}}) && !plansNeeded(askingIndex, {}) &&
+              !plansNeeded(askingIndex, {{SMITHS_FACTION + 1, 7}}) && plansNeeded(index, {}),
+          "WPC41: without it, or with another faction's, it is no need; an item that asks nothing needs no standing");
+    Snapshot exalted = crafter;
+    exalted.standings = {{SMITHS_FACTION, 7}};
+    Check(!BestOffer(askingIndex, exalted, UpkeepStock::Food) && BestOffer(index, exalted, UpkeepStock::Food) &&
+              !NamedOffer(askingIndex, exalted, UpkeepStock::Tool, MINING_PICK) &&
+              NamedOffer(index, exalted, UpkeepStock::Tool, MINING_PICK),
+          "WPC41: any other item's faction offer stays refused, whatever the standing");
     Snapshot holdsPlans = crafter;
-    holdsPlans.stock.push_back({SMITH_PLANS, 1, StockBit(UpkeepStock::Tool)});
+    holdsPlans.materials.push_back({SMITH_PLANS, 1, 0});
     bool plansAgain = false;
     for (Need const& candidate : ComputeNeeds(holdsPlans, index, past).needs)
         plansAgain = plansAgain || (candidate.step == ProfessionStep::Recipe && candidate.item == SMITH_PLANS);
@@ -2100,11 +2232,12 @@ void TameSiteRules()
 // it the surplus is sellable. A sell rule answers how many of a bag item the bot keeps (the rest it sells)
 using KeptRule = std::function<std::uint32_t(Snapshot const&, NeedRates const&, StockItem const&)>;
 
-constexpr std::array<std::uint32_t, 6> STOCK_VENDORS = {VENDOR_INN,     VENDOR_ARMS,   VENDOR_GENERAL,
-                                                        VENDOR_REAGENT, VENDOR_POISON, VENDOR_STABLE};
-constexpr std::array<std::uint32_t, 12> STOCK_ITEMS = {
-    ITEM_BREAD,  ITEM_GOOD_BREAD,  ITEM_WATER,     ITEM_MEAT,      ITEM_ARROW,    ITEM_RAZOR_ARROW,
-    ITEM_BULLET, ITEM_TERRORSHAFT, ITEM_INSTANT_1, ITEM_INSTANT_2, ITEM_DEADLY_1, ITEM_POWDER};
+constexpr std::array<std::uint32_t, 7> STOCK_VENDORS = {VENDOR_INN,    VENDOR_ARMS,   VENDOR_GENERAL, VENDOR_REAGENT,
+                                                        VENDOR_POISON, VENDOR_STABLE, VENDOR_RUNE};
+constexpr std::array<std::uint32_t, 11> STOCK_ITEMS = {ITEM_BREAD,     ITEM_GOOD_BREAD,  ITEM_WATER,   ITEM_MEAT,
+                                                       ITEM_ARROW,     ITEM_RAZOR_ARROW, ITEM_BULLET,  ITEM_TERRORSHAFT,
+                                                       ITEM_INSTANT_1, ITEM_INSTANT_2,   ITEM_DEADLY_1};
+
 constexpr std::uint32_t STOCK_SNAPSHOTS = 4000;
 
 // A bag item as the snapshot fill counts it, from the fixture's offers of each kind
@@ -2194,15 +2327,30 @@ std::string Breaks(UpkeepIndex const& index, Snapshot const& bot, NeedRates cons
             return std::string(ShopWord(kind)) + ": keeps " + std::to_string(kept) + " above the target " +
                    std::to_string(target) + " and a lot of " + std::to_string(lot);
     }
+    // A bought reagent the same, by its own target
+    for (ClassReagents::Purchase const& purchase : bot.boughtReagents)
+        for (StockItem const& entry : bot.stock)
+        {
+            if (entry.item != purchase.item)
+                continue;
+            std::uint32_t const target =
+                StockUnits(static_cast<float>(purchase.units), TraitUnit(bot, TraitRules::Trait::Thrift),
+                           StockCap(UpkeepStock::Reagent));
+            std::uint32_t const most = target + LotOf(index, entry.item) - 1;
+            std::uint32_t const kept = rule(bot, rates, entry);
+            if (kept > most || kept < std::min(entry.count, target))
+                return "reagent " + std::to_string(entry.item) + ": keeps " + std::to_string(kept) + " of " +
+                       std::to_string(entry.count) + ", the target " + std::to_string(target);
+        }
     return {};
 }
 
 // A random persistent bot: class, level, gold, thrift, measured use 0.5..40 per hour or the default, a ranged weapon
-// or none, equipped ammo or none, a pet diet or none, and a few stock items in random counts
+// or none, equipped ammo or none, a pet diet or none, a few stock items in random counts and its class's reagents
 Snapshot RandomBot(UpkeepIndex const& index, std::mt19937_64& rng, NeedRates& rates)
 {
-    constexpr std::array<std::uint8_t, 6> CLASSES = {CLASS_WARRIOR, CLASS_ROGUE,  CLASS_HUNTER,
-                                                     CLASS_MAGE,    CLASS_PRIEST, CLASS_PALADIN};
+    constexpr std::array<std::uint8_t, 7> CLASSES = {CLASS_WARRIOR, CLASS_ROGUE,   CLASS_HUNTER, CLASS_MAGE,
+                                                     CLASS_PRIEST,  CLASS_PALADIN, CLASS_DRUID};
     auto const pick = [&rng](std::uint32_t count)
     { return std::uniform_int_distribution<std::uint32_t>(0, count - 1)(rng); };
     std::uint8_t const cls = CLASSES[pick(CLASSES.size())];
@@ -2226,6 +2374,21 @@ Snapshot RandomBot(UpkeepIndex const& index, std::mt19937_64& rng, NeedRates& ra
         else
             bot.stock.push_back(entry);
     }
+    if (cls == CLASS_MAGE)
+        ShopsReagents(bot, {{ITEM_POWDER, 1 + pick(5), false}, {ITEM_RUNE, 1, true}});
+    else if (cls == CLASS_DRUID)
+        ShopsReagents(bot, {{ITEM_THORNROOT, 1, false}, {ITEM_IRONWOOD, 1, false}});
+    else if (cls == CLASS_PALADIN)
+        ShopsReagents(bot, {{ITEM_SYMBOL, 1, false}});
+    // One it keeps and does not buy
+    if (!bot.boughtReagents.empty() && !pick(4))
+        bot.boughtReagents.pop_back();
+    std::vector<std::uint32_t> reagents = bot.knownReagents;
+    if (cls == CLASS_DRUID)
+        reagents.push_back(ITEM_MAPLE);
+    for (std::uint32_t const item : reagents)
+        if (pick(3))
+            bot.stock.push_back(StockOf(index, cls, item, 1 + pick(pick(2) ? 4 : 60)));
     if (bot.ammoSubClass && pick(2))
         for (StockItem const& entry : bot.stock)
             if (entry.subClass == bot.ammoSubClass && (entry.kinds & StockBit(UpkeepStock::Ammo)))
@@ -2258,6 +2421,72 @@ void StockRuleInvariant(UpkeepIndex const& index, std::uint64_t seed, KeptRule c
     }
     Check(broken.empty() == holds, std::string(name) + (holds ? ": no counterexample in " : ": a counterexample in ") +
                                        std::to_string(tried) + " snapshots");
+}
+
+// Economy EC64b over the same random bots: a reagent's need reads no other reagent, only bought ones are bought, and
+// the spare one changes neither the reserve nor the shortfall nor what is due
+void ReagentInvariants(UpkeepIndex const& index, std::uint64_t seed)
+{
+    std::cout << "Scenario: the reagent needs' invariants, seed " << seed << "\n";
+    std::mt19937_64 rng(seed);
+    std::uint32_t crossed = 0;
+    std::uint32_t unlisted = 0;
+    std::uint32_t moved = 0;
+    std::uint32_t overAbove = 0;
+    std::uint32_t reagentNeeds = 0;
+    std::uint32_t spares = 0;
+    std::uint32_t reagentLines = 0;
+    for (std::uint32_t tried = 0; tried < STOCK_SNAPSHOTS; ++tried)
+    {
+        NeedRates rates;
+        Snapshot const bot = RandomBot(index, rng, rates);
+        NeedList const list = ComputeNeeds(bot, index, rates);
+        for (ClassReagents::Purchase const& purchase : bot.boughtReagents)
+        {
+            Snapshot alone = bot;
+            std::erase_if(alone.stock, [&purchase](StockItem const& entry)
+                          { return entry.item != purchase.item && (entry.kinds & StockBit(UpkeepStock::Reagent)); });
+            NeedList const aloneList = ComputeNeeds(alone, index, rates);
+            Need const* const with = ReagentNeed(list, purchase.item);
+            Need const* const without = ReagentNeed(aloneList, purchase.item);
+            reagentNeeds += with != nullptr;
+            crossed += (with ? with->units : 0) != (without ? without->units : 0);
+            if (purchase.spare && with)
+            {
+                ++spares;
+                overAbove += with->funded > (list.money > list.reserve ? list.money - list.reserve : 0);
+            }
+        }
+        for (std::uint32_t const vendor : STOCK_VENDORS)
+            for (ShopLine const& line : PlanShopping(list, index, bot, vendor))
+                if (line.kind == UpkeepStock::Reagent)
+                {
+                    ++reagentLines;
+                    unlisted += std::none_of(bot.boughtReagents.begin(), bot.boughtReagents.end(),
+                                             [&line](ClassReagents::Purchase const& purchase)
+                                             { return purchase.item == line.item; });
+                }
+
+        Snapshot plain = bot;
+        std::erase_if(plain.boughtReagents, [](ClassReagents::Purchase const& purchase) { return purchase.spare; });
+        NeedList const plainList = ComputeNeeds(plain, index, rates);
+        auto const due = [](NeedList const& of)
+        {
+            std::vector<std::pair<std::uint32_t, std::uint64_t>> needs;
+            for (Need const& need : of.needs)
+                if (need.due)
+                    needs.emplace_back(need.item, need.copper);
+            return needs;
+        };
+        moved += list.reserve != plainList.reserve || list.shortfall != plainList.shortfall ||
+                 due(list) != due(plainList) || AnyErrandDue(list) != AnyErrandDue(plainList);
+    }
+    std::cout << "   " << reagentNeeds << " reagent needs, " << spares << " of them spare, " << reagentLines
+              << " lines\n";
+    Check(reagentNeeds && !crossed, "no held reagent changes another's need: " + std::to_string(crossed));
+    Check(reagentLines && !unlisted, "no reagent off the bought list is shopped: " + std::to_string(unlisted));
+    Check(spares && !moved, "the spare reagent moves no reserve, shortfall or due need: " + std::to_string(moved));
+    Check(spares && !overAbove, "it takes only the gold above the reserve: " + std::to_string(overAbove));
 }
 
 // One keeper per kind (WU37b, WU.27): the stock rule decides no food, water or poison (demand's verdict does); meat
@@ -3217,6 +3446,7 @@ int main(int argc, char** argv)
     FrugalBuy(index);
     StaleBits(index);
     AmmoType(index);
+    ReagentNeeds(index);
     KeptItems(index);
     EquippedAmmo(index);
     StockErrand(index);
@@ -3226,6 +3456,26 @@ int main(int argc, char** argv)
     KeptRule const shared = [&index](Snapshot const& bot, NeedRates const& rates, StockItem const& entry)
     { return KeepOf(&index, bot, rates, entry).keep; };
     StockRuleInvariant(index, seed, shared, "the stock rule (KeepOf)", true);
+    // The rule before EC64b: one stock of the kind's reagents together, the lower item id first
+    KeptRule const kindWide = [&index](Snapshot const& bot, NeedRates const& rates, StockItem const& entry)
+    {
+        if (!(entry.kinds & StockBit(UpkeepStock::Reagent)))
+            return KeepOf(&index, bot, rates, entry).keep;
+        std::uint32_t const target =
+            StockUnits(REAGENT_PER_HOUR, TraitUnit(bot, TraitRules::Trait::Thrift), StockCap(UpkeepStock::Reagent));
+        std::uint32_t total = entry.count;
+        std::uint32_t ahead = 0;
+        for (StockItem const& owned : bot.stock)
+            if (owned.item != entry.item && (owned.kinds & StockBit(UpkeepStock::Reagent)))
+            {
+                total += owned.count;
+                ahead += owned.item < entry.item ? owned.count : 0;
+            }
+        std::uint32_t const limit = target + std::max<std::uint32_t>(entry.lot, 1) - 1;
+        return total < target ? entry.count : std::min(entry.count, limit > ahead ? limit - ahead : 0);
+    };
+    StockRuleInvariant(index, seed, kindWide, "one stock for every reagent", false);
+    ReagentInvariants(index, seed);
     DemandKinds(index);
     UseNeeds();
     MarketNeeds();

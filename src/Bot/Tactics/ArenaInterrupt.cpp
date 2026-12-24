@@ -15,7 +15,7 @@
 #include "Battleground.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
-#include "FocusState.h"
+#include "FocusTargetState.h"
 #include "Log.h"
 #include "NaturalReaction.h"
 #include "PerfMonitor.h"
@@ -85,7 +85,7 @@ void StartInterruptMatch(PlayerbotAI* botAI, Player* bot, InterruptBotState& sta
     InterruptKickFacts facts;
     facts.Warrior = InterruptWarriorSpecOf(bot);
     facts.ArmsSwap = facts.Warrior == InterruptWarriorSpec::Arms &&
-                     sPlayerbotAIConfig.TacticInterrupt.ArmsPummel != 0 &&
+                     botAI->GetAiObjectContext()->GetValue<uint32>("spell id", "pummel")->Get() != 0 &&
                      botAI->GetAiObjectContext()->GetValue<uint32>("spell id", "berserker stance")->Get() != 0;
     for (auto const& [spellId, spell] : bot->GetSpellMap())
     {
@@ -507,23 +507,16 @@ bool BotTactics::DecideInterrupt(Unit* enemy)
         slot->SpellId = bar.Info->Id;
         slot->StartMs = startMs;
         slot->CastMs = bar.CastMs;
-        // 13e-decide (Interrupt.SeeCancelLag): the bar's end reaches the bot with its reaction delay
-        if (config.TacticInterrupt.SeeCancelLag)
-        {
-            ReactionParams const& reaction = config.NaturalReaction;
-            slot->SeeLagMs = ArenaInterrupt::HoldReactionMs(reactionState, reactionTypes, ReactionEase::Common,
-                                                            reaction.PingMs + reaction.DisplayMs, reaction.MinMs);
-        }
         uint64 const hash = ReactionEventHash(bot->GetGUID().GetCounter(),
                                               static_cast<uint8>(SkillNoticeCategory::Interrupt), startMs) ^
                             enemyGuid;
         ArenaInterrupt::Params const params = ArenaInterrupt::ComputeParams(
-            botAI->GetPvpSkill(), attributes.Get(BotAttribute::Patience), attributes.Get(BotAttribute::Knowledge),
-            config.SkillGate.CurveExponent, config.TacticInterrupt);
+            botAI->GetPvpSkill(), botSkill.GetAttribute(BotAttribute::Patience),
+            botSkill.GetAttribute(BotAttribute::Knowledge), config.SkillGate.CurveExponent, config.TacticInterrupt);
         ArenaInterrupt::Input input;
         input.CastMs = bar.CastMs;
-        input.Deep =
-            ArenaInterrupt::UsesDeep(TacticActive(TacticId::Interrupt), HasFullSkillAbility(), reactionTypes, hash);
+        input.Deep = ArenaInterrupt::UsesDeep(TacticActive(TacticId::Interrupt), botSkill.Full(),
+                                              botSkill.GetReactionTypes(), hash);
         if (follows)
         {
             input.ReadyMs = state.KickReadyMs(nowMs);
@@ -552,7 +545,8 @@ bool BotTactics::DecideInterrupt(Unit* enemy)
                 ArenaInterrupt::InterruptHoldInput& hold = input.Hold;
                 casting = FillInterruptHold(botAI, bot, enemy, params, state, nowMs, hold);
                 ReactionParams const& reaction = config.NaturalReaction;
-                hold.ReactionMs = ArenaInterrupt::HoldReactionMs(reactionState, reactionTypes, ReactionEase::Common,
+                hold.ReactionMs = ArenaInterrupt::HoldReactionMs(botSkill.GetReactionState(),
+                                                                 botSkill.GetReactionTypes(), ReactionEase::Common,
                                                                  reaction.PingMs + reaction.DisplayMs, reaction.MinMs);
                 hold.HeldMs = state.Hold.HeldMs(nowMs);
                 hold.Expired = state.Hold.Expired;
@@ -616,7 +610,7 @@ bool BotTactics::DecideInterrupt(Unit* enemy)
                   hold.FriendHpPct, hold.FriendLossPctPerS, decision.Hold.ProjectedHpPct, decision.Hold.HpHigh,
                   decision.Hold.Need, hold.RecentCastHeal ? 1 : 0, hold.InstantCover ? 1 : 0, hold.HealCastMs,
                   hold.ReactionMs, decision.Hold.Reachable ? 1 : 0, decision.Hold.Motivation, hold.HeldMs,
-                  hold.Expired ? 1 : 0, focusState && focusState->Target.Is(enemy->GetGUID()) ? 1 : 0);
+                  hold.Expired ? 1 : 0, focusTarget && focusTarget->Is(enemy->GetGUID()) ? 1 : 0);
     }
 
     slot->SeenMs = nowMs;

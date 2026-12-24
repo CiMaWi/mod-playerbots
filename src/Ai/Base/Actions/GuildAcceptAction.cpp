@@ -5,12 +5,50 @@
  */
 
 #include "GuildAcceptAction.h"
+
 #include "Event.h"
+#include "GuildBook.h"
 #include "PlayerbotOperations.h"
 #include "PlayerbotSecurity.h"
 #include "PlayerbotTextMgr.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
+
+namespace
+{
+// The guild book weighs the guild and gives the bot's answer
+class GuildInviteAnswerOperation : public PlayerbotOperation
+{
+public:
+    explicit GuildInviteAnswerOperation(ObjectGuid botGuid) : _botGuid(botGuid) {}
+
+    bool Execute() override
+    {
+        Player* bot = ObjectAccessor::FindPlayer(_botGuid);
+        if (!bot)
+            return false;
+
+        GuildBook::Instance().AnswerInvite(bot);
+        return true;
+    }
+
+    ObjectGuid GetBotGuid() const override { return _botGuid; }
+
+    uint32 GetPriority() const override { return 50; }
+
+    std::string GetName() const override { return "GuildInviteAnswer"; }
+
+    bool IsValid() const override { return ObjectAccessor::FindPlayer(_botGuid) != nullptr; }
+
+private:
+    ObjectGuid _botGuid;
+};
+
+bool IsRandomBotAccount(Player const* player)
+{
+    return sPlayerbotAIConfig.IsInRandomAccountList(player->GetSession()->GetAccountId());
+}
+}  // namespace
 
 bool GuildAcceptAction::Execute(Event event)
 {
@@ -28,16 +66,21 @@ bool GuildAcceptAction::Execute(Event event)
 
     bool accept = true;
     uint32 guildId = inviter->GetGuildId();
+    // Between two bots the book decides; a person's invitation is answered here, also into a bots' guild
+    if (guildId && IsRandomBotAccount(inviter) && IsRandomBotAccount(bot) && Guilds::View()->contains(guildId))
+        return PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(
+            std::make_unique<GuildInviteAnswerOperation>(bot->GetGUID()));
+
     if (!guildId)
     {
-        botAI->TellError(PlayerbotTextMgr::instance().GetBotTextOrDefault(
-            "guild_accept_inviter_not_in_guild", "You are not in a guild!", {}));
+        botAI->TellError(PlayerbotTextMgr::instance().GetBotTextOrDefault("guild_accept_inviter_not_in_guild",
+                                                                          "You are not in a guild!", {}));
         accept = false;
     }
     else if (bot->GetGuildId())
     {
-        botAI->TellError(PlayerbotTextMgr::instance().GetBotTextOrDefault(
-            "guild_accept_already_in_guild", "Sorry, I am in a guild already", {}));
+        botAI->TellError(PlayerbotTextMgr::instance().GetBotTextOrDefault("guild_accept_already_in_guild",
+                                                                          "Sorry, I am in a guild already", {}));
         accept = false;
     }
     else if (!botAI->GetSecurity()->CheckLevelFor(PLAYERBOT_SECURITY_INVITE, false, inviter, true))

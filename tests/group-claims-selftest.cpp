@@ -246,7 +246,7 @@ void StoreChecks()
     none.Write(Key{}, 5, 0, 0);
     Check(!none.Find(Key{}, 1), "a press with no claim writes none");
 
-    // Four slots: the fifth claim takes the slot that ends first
+    // Six slots: the seventh claim takes the slot that ends first
     Key const k1 = UnitKey(Kind::Control, 31);
     Key const k2 = UnitKey(Kind::Control, 32);
     Key const k3 = UnitKey(Kind::Control, 33);
@@ -257,9 +257,11 @@ void StoreChecks()
     full.Write(k2, 2, 0, 0);
     full.Write(k3, 3, 0, 2000);
     full.Write(k4, 4, 0, 1000);
-    Check(full.Find(k1, 10) && full.Find(k2, 10) && full.Find(k3, 10) && full.Find(k4, 10), "four claims fit");
+    full.Write(UnitKey(Kind::Control, 36), 6, 0, 4000);
+    full.Write(UnitKey(Kind::Control, 37), 7, 0, 5000);
+    Check(full.Find(k1, 10) && full.Find(k2, 10) && full.Find(k3, 10) && full.Find(k4, 10), "the claims fit");
     full.Write(k5, 5, 10, 0);
-    Check(!full.Find(k2, 20), "the fifth claim replaces the one ending first");
+    Check(!full.Find(k2, 20), "the seventh claim replaces the one ending first");
     Check(full.Find(k1, 20) && full.Find(k3, 20) && full.Find(k4, 20) && full.Find(k5, 20), "the other claims stay");
 
     Store reuse;
@@ -528,6 +530,79 @@ void DispelSeenChecks()
                      [](Claim const&) { return true; }),
           "alone nothing is seen");
 }
+// PvP targets VG6: goals live beside the claims
+void IntentChecks()
+{
+    Store store;
+    Check(!store.IntentOf(Intent::Target, 0), "a new store has no goal");
+    Check(store.WriteIntent(Intent::Target, 7, 1000), "a first goal is new");
+    Check(!store.WriteIntent(Intent::Target, 7, 2000), "the same one confirmed is not");
+    Goal const* goal = store.IntentOf(Intent::Target, 4999);
+    Check(goal && goal->unit == 7 && goal->sinceMs == 1000, "confirmed, it keeps its start and lasts longer");
+    Check(!store.IntentOf(Intent::Target, 5000), "unconfirmed, it ends");
+    Check(!store.WriteIntent(Intent::Target, 7, 6000) && store.IntentOf(Intent::Target, 6100)->sinceMs == 1000,
+          "taken up soon after, it is the old one");
+    Check(!store.WriteIntent(Intent::Target, 7, 6100, 500) && store.IntentOf(Intent::Target, 8900),
+          "a shorter keep does not cut it");
+    Check(store.WriteIntent(Intent::Target, 7, 9000 + INTENT_GAP_MS), "taken up long after, it is new");
+    Check(store.WriteIntent(Intent::Target, 8, 14500) && store.IntentOf(Intent::Target, 14600)->unit == 8,
+          "another unit replaces it");
+    Check(!store.IntentOf(Intent::Burst, 6600), "a kind does not answer for another");
+    store.EndIntent(Intent::Target, IntentEnd::Reached);
+    Check(!store.IntentOf(Intent::Target, 14600), "an ended goal is none");
+    Check(!store.WriteIntent(Intent::Burst, 0, 6600), "no unit, no goal");
+    Check(store.WriteIntent(Intent::Retreat, 0, 6600) && store.IntentOf(Intent::Retreat, 6700), "a retreat needs none");
+
+    // The clock wraps
+    Check(store.WriteIntent(Intent::Burst, 9, 0xFFFFFF00u, 1000) && store.IntentOf(Intent::Burst, 100) &&
+              !store.IntentOf(Intent::Burst, 1000),
+          "a goal across the clock's turn");
+
+    // Neither pushes the other out
+    Store full;
+    full.WriteIntent(Intent::Target, 7, 1000, 60000);
+    full.WriteIntent(Intent::Burst, 8, 1000, 60000);
+    for (std::uint64_t unit = 1; unit <= 3 * SLOTS; ++unit)
+        full.Write(UnitKey(Kind::Control, unit), 1, 1000, 30000 + static_cast<std::uint32_t>(unit));
+    Check(full.IntentOf(Intent::Target, 2000) && full.IntentOf(Intent::Burst, 2000), "presses evict no goal");
+    Store press;
+    for (std::uint64_t unit = 1; unit <= SLOTS; ++unit)
+        press.Write(UnitKey(Kind::Control, unit), 1, 1000, 30000 + static_cast<std::uint32_t>(unit));
+    for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(Intent::Count); ++i)
+        press.WriteIntent(static_cast<Intent>(i), 50 + i, 1000);
+    std::size_t kept = 0;
+    for (std::uint64_t unit = 1; unit <= SLOTS; ++unit)
+        kept += press.Find(UnitKey(Kind::Control, unit), 2000) ? 1 : 0;
+    Check(kept == SLOTS, "goals evict no press");
+    press.Write(CastKey(99, 5, 6), 1, 1500, 0);
+    Check(press.Find(CastKey(99, 5, 6), 1600) && !press.Find(UnitKey(Kind::Control, 1), 1600) &&
+              press.Find(UnitKey(Kind::Control, 2), 1600),
+          "one press more takes the place of the claim that ends first");
+
+    // The draw of a missed goal: its share, the same while the goal is kept up, new for another mate, goal or start
+    std::uint32_t missed = 0;
+    std::uint32_t mateDiffers = 0;
+    std::uint32_t startDiffers = 0;
+    bool steady = true;
+    for (std::uint64_t reader = 1; reader <= 10000; ++reader)
+    {
+        Goal goal{true, 77, 1000, 4000, IntentEnd::None};
+        bool const miss = MissesGoal(reader, 5, Intent::Target, goal, 30, false);
+        missed += miss;
+        goal.endMs = 9000;
+        steady = steady && miss == MissesGoal(reader, 5, Intent::Target, goal, 30, false);
+        mateDiffers += miss != MissesGoal(reader, 6, Intent::Target, goal, 30, false);
+        goal.sinceMs = 1001;
+        startDiffers += miss != MissesGoal(reader, 5, Intent::Target, goal, 30, false);
+    }
+    Check(missed > 2800 && missed < 3200, "a goal is missed as often as the skill says");
+    Check(steady, "keeping a goal up draws nothing new");
+    Check(mateDiffers > 3500 && startDiffers > 3500, "each mate and each goal has its own draw");
+    Goal const missable{true, 77, 1000, 4000, IntentEnd::None};
+    Check(
+        !MissesGoal(1, 5, Intent::Target, missable, 100, true) && !MissesGoal(1, 5, Intent::Target, missable, 0, false),
+        "an exempt or a full reader misses none");
+}
 }  // namespace
 
 int main()
@@ -539,6 +614,7 @@ int main()
     GroupChecks();
     RankChecks();
     DispelSeenChecks();
+    IntentChecks();
 
     std::cout << "group-claims: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
