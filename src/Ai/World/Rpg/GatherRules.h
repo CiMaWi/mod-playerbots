@@ -100,6 +100,15 @@ struct Yield
     std::uint32_t otherCopper{0};   // a listing's expected proceeds (Market::View::ProceedsOf, WA7a), 0: none
 };
 
+// One item's yield at the bot's prices: what its skill path pays, a vendor pays and a listing is expected to bring
+inline Yield PricedYield(std::uint32_t item, double perNode, std::uint32_t pathCopper, std::uint32_t vendorCopper,
+                         Market::View const& market)
+{
+    std::uint32_t const listed =
+        market.Empty() ? 0u : static_cast<std::uint32_t>(market.ProceedsOf(item, vendorCopper));
+    return {item, perNode, pathCopper, vendorCopper, listed};
+}
+
 struct SkillValue
 {
     std::uint16_t skill{0};
@@ -126,6 +135,17 @@ struct Gatherer
         return nullptr;
     }
 };
+
+// A gatherer's prices, the server's gathering rates (a point is worth the server's gain) and its run speed
+// (0: the prices' own)
+inline void SetRates(Gatherer& gatherer, Materials::Rates const& rates, Recipes::ServerRates const& server,
+                     float runSpeed)
+{
+    gatherer.rates = rates;
+    gatherer.server = server;
+    if (runSpeed > 0.0f)
+        gatherer.rates.runSpeed = runSpeed;
+}
 
 enum class StopKind : std::uint8_t
 {

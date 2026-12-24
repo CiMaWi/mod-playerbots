@@ -126,15 +126,15 @@ std::vector<GatherNodeSpawn> const* ZoneSpawns(uint32 mapId, uint32 zone)
 // The zone's spawn points as the gather rules' nodes: their yields (the recipe index's node rows) at the bot's prices
 // and their risk to it
 std::vector<Gather::Node> NodesOf(std::vector<GatherNodeSpawn> const& spawns, uint32 zone, uint32 level,
-                                  SkillPath::Path const* path, PathData const& data)
+                                  SkillPath::Path const* path, PathData const& data, Market::View const& market)
 {
     std::unordered_map<uint32, std::vector<Gather::Yield>> yieldsOf;
     for (Recipes::NodeRow const& row : data.recipes->Nodes())
         if (row.zone == zone)
         {
             SkillPath::Material const* material = path ? SkillPath::MaterialOf(*path, row.item) : nullptr;
-            yieldsOf[row.entry].push_back(
-                {row.item, row.perNode, material ? material->copperEach : 0u, SellCopper(row.item), 0u});
+            yieldsOf[row.entry].push_back(Gather::PricedYield(
+                row.item, row.perNode, material ? material->copperEach : 0u, SellCopper(row.item), market));
         }
     std::vector<Gather::Node> nodes;
     nodes.reserve(spawns.size());
@@ -163,9 +163,7 @@ Gather::Gatherer GathererOf(Player* bot, Materials::Rates const& rates, GatherRa
     gatherer.gatherRates = gatherRates;
     for (uint16 const skill : {SKILL_HERBALISM, SKILL_MINING, SKILL_SKINNING})
         gatherer.skills.push_back({skill, bot->GetSkillValue(skill), bot->GetMaxSkillValue(skill)});
-    gatherer.rates = rates;
-    gatherer.rates.runSpeed = bot->GetSpeed(MOVE_RUN);
-    gatherer.server = sGatherNodeMgr.Rates();
+    Gather::SetRates(gatherer, rates, sGatherNodeMgr.Rates(), bot->GetSpeed(MOVE_RUN));
     return gatherer;
 }
 
@@ -193,14 +191,13 @@ struct CreatureStops
 
 CreatureStops CreatureStopsOf(Snapshot const& snapshot, SkillPath::Path const* path, PathData const& data,
                               Gather::Gatherer const& gatherer, uint32 zone, Planner::QuestPlan::Point const& anchor,
-                              bool skins, uint32 only = 0)
+                              Market::View const& market, bool skins, uint32 only = 0)
 {
     CreatureStops out;
     bool const wants = path && !path->materials.empty();
     if (!wants && !gatherer.shortOfGold && !skins)
         return out;
     bool const skinner = gatherer.Find(Gather::SKINNING) != nullptr;
-    Market::View const market = MarketView();
     std::vector<Recipes::DropRow const*> rows;
     std::vector<uint32> chosen;
     std::vector<uint32> wanted;
@@ -241,8 +238,8 @@ CreatureStops CreatureStopsOf(Snapshot const& snapshot, SkillPath::Path const* p
             if (row->entry == entry)
             {
                 SkillPath::Material const* material = path ? SkillPath::MaterialOf(*path, row->item) : nullptr;
-                Gather::Yield const yield{row->item, row->perKill, material ? material->copperEach : 0u,
-                                          SellCopper(row->item), MarketProceeds(market, row->item)};
+                Gather::Yield const yield = Gather::PricedYield(
+                    row->item, row->perKill, material ? material->copperEach : 0u, SellCopper(row->item), market);
                 (row->kind == Recipes::DropKind::Skin ? kind.creature.hide : kind.yields).push_back(yield);
                 kind.creature.minLevel = row->minLevel;
                 kind.creature.maxLevel = row->maxLevel;
@@ -323,7 +320,7 @@ bool HandleNodesCommand(ChatHandler* handler, std::string name)
     std::vector<GatherNodeSpawn> const* found = ZoneSpawns(mapId, zone);
     std::vector<GatherNodeSpawn> const& spawns = found ? *found : none;
     Planner::QuestPlan::Point const here{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
-    std::vector<Gather::Node> nodes = NodesOf(spawns, zone, snapshot.level, path.get(), data);
+    std::vector<Gather::Node> nodes = NodesOf(spawns, zone, snapshot.level, path.get(), data, MarketView());
     Gather::ApplySight(nodes, snapshot.gatherUp, snapshot.gatherDown);
     std::unordered_map<uint32, GatherNodeSpawn const*> spawnOf;
     uint32 usable = 0;
@@ -442,9 +439,7 @@ Gather::Gatherer GathererOf(Snapshot const& snapshot, Materials::Rates const& ra
     gatherer.shortOfGold = shortOfGold;
     gatherer.zone = snapshot.zone;
     gatherer.gatherRates = data.gatherRates;
-    gatherer.rates = rates;
-    if (snapshot.runSpeed > 0.0f)
-        gatherer.rates.runSpeed = snapshot.runSpeed;
+    Gather::SetRates(gatherer, rates, sGatherNodeMgr.Rates(), snapshot.runSpeed);
     gatherer.rates.groupSize = std::max<uint8>(snapshot.groupSize, 1);
     return gatherer;
 }
@@ -631,19 +626,19 @@ std::vector<uint16> LaggingLines(SkillPath::Path const* path, Gather::Gatherer c
 // One line's stops of a zone around an anchor: its node spawns, or for skinning the creatures it may skin there
 std::vector<Gather::Node> LineNodes(Snapshot const& snapshot, SkillPath::Path const* path, PathData const& data,
                                     Gather::Gatherer const& gatherer, Goals::Situation const& situation, uint16 line,
-                                    uint32 zone, Planner::QuestPlan::Point const& anchor)
+                                    uint32 zone, Planner::QuestPlan::Point const& anchor, Market::View const& market)
 {
     std::vector<Gather::Node> nodes;
     if (line == Gather::SKINNING)
     {
-        CreatureStops creatures = CreatureStopsOf(snapshot, path, data, gatherer, zone, anchor, true);
+        CreatureStops creatures = CreatureStopsOf(snapshot, path, data, gatherer, zone, anchor, market, true);
         Gather::DropCreatureStops(creatures.stops, situation.fightsHeld, snapshot.unarmed);
         Gather::KeepSkinnableAtSkill(creatures.stops, gatherer);
         nodes = std::move(creatures.stops);
     }
     else if (std::vector<GatherNodeSpawn> const* spawns = ZoneSpawns(snapshot.position.map, zone))
     {
-        nodes = NodesOf(*spawns, zone, snapshot.level, path, data);
+        nodes = NodesOf(*spawns, zone, snapshot.level, path, data, market);
         nodes.erase(
             std::remove_if(nodes.begin(), nodes.end(), [line](Gather::Node const& node) { return node.skill != line; }),
             nodes.end());
@@ -672,7 +667,7 @@ std::function<double(CatchUp::Spot const&)> TravelOf(Snapshot const& snapshot, T
 // spot over that zone's stops, its travel the option's walk; a line with none names why (NoZone)
 void OfferTrips(Snapshot const& snapshot, SkillPath::Path const* path, PathData const& data,
                 Gather::Gatherer const& gatherer, std::vector<uint16> const& lines, TravelCost const& travel,
-                Goals::Situation& situation)
+                Market::View const& market, Goals::Situation& situation)
 {
     std::shared_ptr<TripTable const> const table = lines.empty() ? nullptr : TripTableOf(data);
     if (!table)
@@ -698,7 +693,7 @@ void OfferTrips(Snapshot const& snapshot, SkillPath::Path const* path, PathData 
         if (plan.cause == SessionRules::Cause::None)
         {
             std::vector<Gather::Node> const nodes =
-                LineNodes(snapshot, path, data, gatherer, situation, plan.skill, plan.zone, plan.at);
+                LineNodes(snapshot, path, data, gatherer, situation, plan.skill, plan.zone, plan.at, market);
             Gather::Circuit const circuit = Gather::BuildCircuit(plan.at, nodes, gatherer, Gather::CIRCUIT_YARDS,
                                                                  static_cast<float>(SessionRules::TRIP_STAY_MINUTES));
             option = Gather::CircuitOption(circuit, nodes, gatherer, in.map, plan.skill);
@@ -720,7 +715,7 @@ void OfferTrips(Snapshot const& snapshot, SkillPath::Path const* path, PathData 
 // left there (the first stop taken, seen down or pruned only moves the start). Nothing when the stop is not found
 // again or no usable stop of the line is left
 void OfferSessionGoal(Snapshot const& snapshot, SkillPath::Path const* path, PathData const& data,
-                      Gather::Gatherer const& gatherer, Goals::Situation& situation)
+                      Gather::Gatherer const& gatherer, Market::View const& market, Goals::Situation& situation)
 {
     if (!situation.sessionGoal || situation.sessionGoal->kind != Goals::GoalKind::Gather)
         return;
@@ -745,7 +740,7 @@ void OfferSessionGoal(Snapshot const& snapshot, SkillPath::Path const* path, Pat
     situation.sessionOffer = Goals::SessionOffer::NoStop;
     bool const away = place.zone != snapshot.zone;
     std::vector<Gather::Node> const nodes =
-        LineNodes(snapshot, path, data, gatherer, situation, line, place.zone, place.at);
+        LineNodes(snapshot, path, data, gatherer, situation, line, place.zone, place.at, market);
     Gather::Circuit const circuit = Gather::BuildCircuit(
         place.at, nodes, gatherer, Gather::CIRCUIT_YARDS,
         static_cast<float>(away ? SessionRules::TRIP_STAY_MINUTES : SessionRules::SESSION_MINUTES));
@@ -778,7 +773,8 @@ GatherPlaces::Key KeyOfLap(TripTable const& table, std::vector<uint32> const& st
 // nothing to take
 Goals::GatherNode PlaceLap(Snapshot const& snapshot, SkillPath::Path const* path, PathData const& data,
                            Gather::Gatherer const& gatherer, Goals::Situation const& situation,
-                           GatherPlaces::Key const& place, Planner::QuestPlan::Point const& anchor)
+                           GatherPlaces::Key const& place, Planner::QuestPlan::Point const& anchor,
+                           Market::View const& market)
 {
     Gather::Gatherer there = gatherer;
     there.zone = place.zone;
@@ -787,11 +783,12 @@ Goals::GatherNode PlaceLap(Snapshot const& snapshot, SkillPath::Path const* path
                                                                 : 0;
     std::vector<Gather::Node> nodes;
     if (line)
-        nodes = LineNodes(snapshot, path, data, there, situation, line, place.zone, anchor);
+        nodes = LineNodes(snapshot, path, data, there, situation, line, place.zone, anchor, market);
     else
     {
         there.shortOfGold = true;
-        CreatureStops creatures = CreatureStopsOf(snapshot, path, data, there, place.zone, anchor, false, place.entry);
+        CreatureStops creatures =
+            CreatureStopsOf(snapshot, path, data, there, place.zone, anchor, market, false, place.entry);
         Gather::DropCreatureStops(creatures.stops, situation.fightsHeld, snapshot.unarmed);
         nodes = std::move(creatures.stops);
         Gather::DropRefused(nodes, snapshot.position.map, snapshot.gatherRefused);
@@ -810,7 +807,8 @@ Goals::GatherNode PlaceLap(Snapshot const& snapshot, SkillPath::Path const* path
 // and of the others those of its zone that still give XP. A gathering under way keeps its place in every plan, its own
 // lap offered again while no option of the fill starts at its first stop
 void OfferPlaces(Snapshot const& snapshot, SkillPath::Path const* path, PathData const& data,
-                 Gather::Gatherer const& gatherer, TravelCost const& travel, Goals::Situation& situation)
+                 Gather::Gatherer const& gatherer, TravelCost const& travel, Market::View const& market,
+                 Goals::Situation& situation)
 {
     GatherPlaces::View const& view = snapshot.places;
     std::shared_ptr<TripTable const> const table = view.Reads() ? TripTableOf(data) : nullptr;
@@ -830,7 +828,7 @@ void OfferPlaces(Snapshot const& snapshot, SkillPath::Path const* path, PathData
     in.runSpeed = gatherer.rates.runSpeed;
     in.travel = TravelOf(snapshot, travel);
     in.option = [&](GatherPlaces::PlaceSpot const& at)
-    { return PlaceLap(snapshot, path, data, gatherer, situation, GatherPlaces::KeyOf(at), at.spot.at); };
+    { return PlaceLap(snapshot, path, data, gatherer, situation, GatherPlaces::KeyOf(at), at.spot.at, market); };
 
     std::vector<GatherPlaces::Today> today;
     for (Goals::GatherNode& node : situation.nodes)
@@ -848,7 +846,7 @@ void OfferPlaces(Snapshot const& snapshot, SkillPath::Path const* path, PathData
                                          { return entry.option.id == view.goalStop; });
         if (!offered && !in.sick && GatherPlaces::Valid(*in.underWay))
             if (Goals::GatherNode lap =
-                    PlaceLap(snapshot, path, data, gatherer, situation, *in.underWay, stop->second.at);
+                    PlaceLap(snapshot, path, data, gatherer, situation, *in.underWay, stop->second.at, market);
                 lap.id == view.goalStop)
             {
                 lap.zone = in.underWay->zone;
@@ -920,6 +918,7 @@ void FillGatherCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Ma
     if (!data.recipes)
         return;
     Gather::Gatherer const gatherer = GathererOf(snapshot, rates, data, shortOfGold);
+    Market::View const market = MarketView();
     // Economy EC6b: at a checkpoint (the session asked) each lagging gathering line is weighed on its own
     std::vector<uint16> const lagging = situation.sessionAsked ? LaggingLines(path, gatherer) : std::vector<uint16>{};
     auto const unoffered = [&situation, &lagging](SessionRules::Cause cause)
@@ -932,8 +931,9 @@ void FillGatherCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Ma
                                                            ? ZoneSpawns(snapshot.position.map, snapshot.zone)
                                                            : nullptr;
     if (spawns)
-        nodes = NodesOf(*spawns, snapshot.zone, snapshot.level, path, data);
-    CreatureStops creatures = CreatureStopsOf(snapshot, path, data, gatherer, snapshot.zone, HereOf(snapshot), false);
+        nodes = NodesOf(*spawns, snapshot.zone, snapshot.level, path, data, market);
+    CreatureStops creatures =
+        CreatureStopsOf(snapshot, path, data, gatherer, snapshot.zone, HereOf(snapshot), market, false);
     // No creature stop for a test's nofight bot or one without a weapon; a refusal is still named
     situation.gatherUnarmed = Gather::DropCreatureStops(creatures.stops, situation.fightsHeld, snapshot.unarmed);
     situation.gatherRefusedItem = creatures.refusedItem;
@@ -992,9 +992,9 @@ void FillGatherCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Ma
             situation.nodes.push_back(std::move(option));
         }
     }
-    OfferTrips(snapshot, path, data, gatherer, trips, travel, situation);
-    OfferSessionGoal(snapshot, path, data, gatherer, situation);
-    OfferPlaces(snapshot, path, data, gatherer, travel, situation);
+    OfferTrips(snapshot, path, data, gatherer, trips, travel, market, situation);
+    OfferSessionGoal(snapshot, path, data, gatherer, market, situation);
+    OfferPlaces(snapshot, path, data, gatherer, travel, market, situation);
 }
 
 GatherPlaces::Key PlaceOfLap(std::vector<uint32> const& stops, uint32 herbStops)
@@ -1020,11 +1020,13 @@ void FillEarnCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Mate
     if (!data.recipes || snapshot.gatherStalled)
         return;
     Gather::Gatherer const gatherer = GathererOf(snapshot, rates, data, true);
+    Market::View const market = MarketView();
     std::vector<Gather::Node> nodes;
     if (gatherer.Find(SKILL_HERBALISM) || gatherer.Find(SKILL_MINING))
         if (std::vector<GatherNodeSpawn> const* spawns = ZoneSpawns(snapshot.position.map, snapshot.zone))
-            nodes = NodesOf(*spawns, snapshot.zone, snapshot.level, path, data);
-    CreatureStops creatures = CreatureStopsOf(snapshot, path, data, gatherer, snapshot.zone, HereOf(snapshot), false);
+            nodes = NodesOf(*spawns, snapshot.zone, snapshot.level, path, data, market);
+    CreatureStops creatures =
+        CreatureStopsOf(snapshot, path, data, gatherer, snapshot.zone, HereOf(snapshot), market, false);
     Gather::DropCreatureStops(creatures.stops, situation.fightsHeld, snapshot.unarmed);
     nodes.insert(nodes.end(), std::make_move_iterator(creatures.stops.begin()),
                  std::make_move_iterator(creatures.stops.end()));
