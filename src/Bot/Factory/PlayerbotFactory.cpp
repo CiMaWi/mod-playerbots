@@ -703,6 +703,8 @@ void PlayerbotFactory::Randomize(bool incremental)
         LOG_WARN("playerbots", "Randomize: not run for {}, an established persistent bot", bot->GetName());
         return;
     }
+    // What the factory gives is no deed of the bot: the record and the starters read the source
+    EventLog::SourceScope const handout("mgr_factory");
     Prepare();
     LOG_DEBUG("playerbots", "Resetting player...");
     PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Reset");

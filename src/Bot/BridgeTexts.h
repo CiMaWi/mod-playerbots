@@ -835,6 +835,10 @@ inline constexpr char const* NEEDS_WHEN_PASSING = " when I pass by";
 // Follows what a need without a price buys; what going without costs follows.
 inline constexpr char const* NEEDS_NO_COST = ", at no cost; going without means ";
 
+// Follows what a need without a gold price buys when honor, arena points or marks pay for it.
+inline constexpr char const* NEEDS_NO_GOLD =
+    ", paid in honor, arena points or marks rather than gold; going without means ";
+
 // How much of a need's price the bot's gold covers: all, a part (the amount between the two), none.
 inline constexpr char const* NEEDS_ALL_SET_ASIDE = "the gold is set aside";
 inline constexpr char const* NEEDS_PART_OPENS = "only ";
@@ -1028,8 +1032,8 @@ namespace Starters
 {
 // One sentence per starter kind, in StarterRules::Kind order: loot, kill, quest, level, visit, need, praise, wish,
 // suggest, answer, ask.
-inline constexpr char const* SENTENCES[] = {"You just put on an item that is better than the one you wore.",
-                                            "You just killed a rare creature.",
+inline constexpr char const* SENTENCES[] = {"You just put on a new item that is better than what you had.",
+                                            "You just killed a creature few ever bring down.",
                                             "You just completed a quest.",
                                             "You just reached a new level.",
                                             "You just arrived in a place you have never been to before.",
@@ -1282,6 +1286,8 @@ inline constexpr char const* BAGS_TEXT_MAIL_SEEN = "The bot saw gold in its mail
 inline constexpr char const* BAGS_TEXT_MAIL_EXPECTED = "The bot expects gold to arrive by mail.";
 inline constexpr char const* BAGS_TEXT_KEPT_BANK = " waits in the bank for a later level.";
 inline constexpr char const* BAGS_TEXT_KEPT_BAGS = " is carried for a later level.";
+inline constexpr char const* BAGS_TEXT_DUE_BANK = " waits in the bank, ready to be used now.";
+inline constexpr char const* BAGS_TEXT_DUE_BAGS = " is carried, ready to be used now.";
 inline constexpr char const* BAGS_TEXT_BANK_FREE = "The bot has room left in its bank.";
 
 // The where topic (LC18a, BridgeKnowledgeRules.h): where a service, a person or a place is, if the bot can know it.

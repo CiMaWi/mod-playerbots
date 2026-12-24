@@ -276,6 +276,24 @@ bool Lists(std::string const& others, std::string const& token)
     return (" " + others + " ").find(" " + token + " ") != std::string::npos;
 }
 
+void Takers()
+{
+    Check(Records(Kind::Kill, true, false) && Records(Kind::Quest, true, false), "a bot's own event is recorded");
+    Check(Records(Kind::Kill, false, true), "a person's kill in a group is taken for the group's bots");
+    Check(!Records(Kind::Kill, false, false), "a person's kill alone is none");
+    Check(!Records(Kind::Quest, false, true) && !Records(Kind::Death, false, true),
+          "no other event of a person is taken");
+    Check(PlayOnly(Kind::Quest) && PlayOnly(Kind::Equip) && PlayOnly(Kind::Level) && PlayOnly(Kind::Skill) &&
+              PlayOnly(Kind::Spell) && !PlayOnly(Kind::Kill) && !PlayOnly(Kind::Death),
+          "a quest, an item, a level, a skill or a spell counts only when the bot earned it");
+    Check(HandedOut("mgr_factory"), "what the factory gives is handed out");
+
+    bool due = false;
+    Check(EntersZone(false, due) && !due, "a zone entered on the ground is a visit at once");
+    Check(!EntersZone(true, due) && due, "no visit in flight, the landing's zone is due");
+    Check(EntersZone(false, due) && !due, "the landing's visit clears the flag");
+}
+
 void Fights()
 {
     uint32_t const now = 8000000;
@@ -519,6 +537,7 @@ int main()
     Bounds();
     Merge();
     Sharing();
+    Takers();
     Fights();
     Visits();
     Helpers();

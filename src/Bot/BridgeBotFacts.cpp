@@ -249,7 +249,7 @@ bool ReadBotFacts(ObjectGuid const& botGuid, BotFacts& facts)
             continue;
 
         facts.crafts.emplace_back(std::string(craft.Name),
-                                  std::string(FactsRules::RankWord(bot->GetPureSkillValue(craft.Skill))));
+                                  std::string(FactsRules::RankWord(bot->GetPureMaxSkillValue(craft.Skill))));
     }
     std::vector<BotRecipe> recipes;
     ReadBotRecipes(bot, recipes);
