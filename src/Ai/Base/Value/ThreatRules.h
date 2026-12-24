@@ -156,6 +156,14 @@ constexpr ActionHold Classify(spec::TableView const& table, std::string_view act
     return hold;
 }
 
+// An area attack hits more than its target: a held action of the area threat type is held by any attacker's hold
+constexpr ActionHold ByThreat(ActionHold hold, bool areaThreat)
+{
+    if (areaThreat && (hold.byTarget || hold.byAnyEnemy))
+        hold.byAnyEnemy = true;
+    return hold;
+}
+
 enum class Mode : std::uint8_t
 {
     None,

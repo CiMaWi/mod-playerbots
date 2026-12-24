@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string_view>
 
 // The crowd-control hold (combat-foundation CF14b, CF.139 to CF.142, I-CC1 to I-CC3), free of core objects so
 // tests/control-rules-selftest.cpp proves it offline: the tests a unit passes before a bot holds it, in one fixed
@@ -292,6 +293,22 @@ inline bool ReliefVictim(bool botOrGroupPlayer, bool victimIsTank) { return botO
 // An attacker still on its way: it moves and stands outside its victim's melee reach
 inline bool OnItsWay(bool moving, bool inVictimReach) { return moving && !inVictimReach; }
 
+// From this level a paladin spares its hammer and lets its own stun go before a long heal while it is hurt
+inline constexpr std::uint32_t HAMMER_HEALTH_LEVEL = 24;
+
+// The tool is not spent on a victim at or above the medium health line (KC.213): Kidney Shot costs combo points, so on
+// no victim; Hammer of Justice only holds the bot's own attacker for such a time, from HAMMER_HEALTH_LEVEL
+inline bool SparesHealthy(std::string_view tool, bool victimIsBot, std::uint32_t level)
+{
+    return tool == "kidney shot" || (tool == "hammer of justice" && victimIsBot && level >= HAMMER_HEALTH_LEVEL);
+}
+
+// From HAMMER_HEALTH_LEVEL a long heal on the bot itself waits for a due stun at its attacker, above critical health
+inline bool OwnStunFirst(std::uint32_t level, bool selfHeal, bool stunAtBot, bool aboveCritical)
+{
+    return level >= HAMMER_HEALTH_LEVEL && selfHeal && stunAtBot && aboveCritical;
+}
+
 struct ReliefInput
 {
     ReliefKind kind = ReliefKind::None;
@@ -304,7 +321,8 @@ struct ReliefInput
     bool anySnare = false;    // a root or a slow already on the unit, whoever cast it
     DrStep dr = DrStep::Full;
     bool claimed = false;
-    bool kept = false;  // see KeptForCasts
+    bool kept = false;    // see KeptForCasts
+    bool spared = false;  // see SparesHealthy, and the victim is healthy
 };
 
 // CF.152's order: immune, cast, still, controlled, dr, claimed, caster (CF.318). A tool that relieves nothing, or a
@@ -314,6 +332,8 @@ inline Word ReliefDue(ReliefInput const& in)
 {
     if (in.kind == ReliefKind::None || !in.victimOk)
         return Word::Target;
+    if (in.spared)
+        return Word::Health;
     if (!in.lands)
         return Word::Immune;
     if (!in.castOk || !in.inRange)
@@ -369,10 +389,10 @@ inline bool IsLongHeal(std::uint32_t castTimeMs, bool channeled) { return channe
 
 // CF.153: a long heal is not due while a relieve row of the bot's table is live this update and the patient can wait
 // (CF.270: HealRules::CanWait, its effective tier Medium or milder); a short heal never yields, a patient who cannot
-// wait is healed first
-inline bool HealYields(bool longHeal, bool relieveLive, bool patientCanWait)
+// wait is healed first, unless the bot's own stun goes first (OwnStunFirst)
+inline bool HealYields(bool longHeal, bool relieveLive, bool patientCanWait, bool ownStunFirst = false)
 {
-    return longHeal && relieveLive && patientCanWait;
+    return longHeal && relieveLive && (patientCanWait || ownStunFirst);
 }
 
 // CF.187, I-CC4: the classes whose non-combat engine heals party members from AlmostFull (the core's class ids:

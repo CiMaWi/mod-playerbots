@@ -286,8 +286,9 @@ ReliefInput Ready()
 Word ReliefOracle(ReliefInput const& in)
 {
     bool const snare = in.kind == ReliefKind::Snare;
-    std::array<std::pair<Word, bool>, 8> tests = {{
+    std::array<std::pair<Word, bool>, 9> tests = {{
         {Word::Target, in.kind == ReliefKind::None || !in.victimOk},
+        {Word::Health, in.spared},
         {Word::Immune, !in.lands},
         {Word::Cast, !in.castOk || !in.inRange},
         {Word::Still, snare && !in.onItsWay},
@@ -321,7 +322,7 @@ void Relief()
     std::uint64_t cells = 0;
     bool oracleOk = true;
     for (int kind = 0; kind < 3; ++kind)
-        for (int bits = 0; bits < 512; ++bits)
+        for (int bits = 0; bits < 1024; ++bits)
             for (DrStep step : {DrStep::Full, DrStep::Half, DrStep::Quarter, DrStep::Immune})
             {
                 ReliefInput in;
@@ -335,11 +336,12 @@ void Relief()
                 in.claimed = bits & 64;
                 in.kept = bits & 128;
                 in.inRange = bits & 256;
+                in.spared = bits & 512;
                 in.dr = step;
                 ++cells;
                 oracleOk = oracleOk && ReliefDue(in) == ReliefOracle(in);
             }
-    Check(cells == 3u * 512 * 4, "the relieve grid has every cell");
+    Check(cells == 3u * 1024 * 4, "the relieve grid has every cell");
     Check(oracleOk, "the relieve word is the oracle's in every cell");
     ReliefInput in = Ready();
     Check(ReliefDue(in) == Word::None, "a stun at a free attacker standing in reach is due");
@@ -378,6 +380,21 @@ void Relief()
     Check(!KeptForCasts(true, false), "an Interrupt row's tool with no caster in reach relieves");
     Check(!KeptForCasts(false, true) && !KeptForCasts(false, false), "a tool of no Interrupt row is never kept");
     Check(std::string(WordName(Word::Caster)) == "caster", "the word caster");
+    // KC.213: who keeps a stun from a healthy victim
+    in = Ready();
+    in.spared = true;
+    Check(ReliefDue(in) == Word::Health, "a spared tool on a healthy victim: health");
+    Check(SparesHealthy("kidney shot", false, 20) && SparesHealthy("kidney shot", true, 80),
+          "kidney shot spares every healthy victim");
+    Check(SparesHealthy("hammer of justice", true, 24) && SparesHealthy("hammer of justice", true, 80),
+          "the hammer spares a healthy bot from level 24");
+    Check(!SparesHealthy("hammer of justice", true, 23), "below level 24 the hammer is spent as before");
+    Check(!SparesHealthy("hammer of justice", false, 60), "a member's attacker is hammered at any health");
+    Check(!SparesHealthy("war stomp", true, 60), "another tool spares nobody");
+    auto const everyVictim = [](std::string_view tool, std::uint32_t level)
+    { return tool == "hammer of justice" && level >= HAMMER_HEALTH_LEVEL; };
+    Check(everyVictim("hammer of justice", 60) != SparesHealthy("hammer of justice", false, 60),
+          "mutant refused: the hammer spared on every victim");
     Check(EndsPick(Word::Cast, true), "a cooldown ends the pick");
     Check(!EndsPick(Word::Cast, false), "another cast word keeps its row and the pick goes on");
     Check(!EndsPick(Word::Immune, true) && !EndsPick(Word::None, true), "only the cast word ends the pick");
@@ -414,6 +431,16 @@ void Relief()
     Check(!HealYields(true, true, canWait(50, 5.0f)), "a Medium patient under 6 s to live cannot wait");
     Check(!HealYields(false, true, canWait(50, 60.0f)), "a short heal never yields");
     Check(!HealYields(true, false, canWait(50, 60.0f)), "no live relieve row, no yield");
+    // the bot's own stun before its long heal
+    Check(OwnStunFirst(24, true, true, true), "a self-heal waits for the stun at the bot's attacker");
+    Check(!OwnStunFirst(23, true, true, true), "below level 24 the self-heal goes first");
+    Check(!OwnStunFirst(60, false, true, true), "a heal on another waits for no own stun");
+    Check(!OwnStunFirst(60, true, false, true), "no stun at the bot, no wait");
+    Check(!OwnStunFirst(60, true, true, false), "at critical health the heal goes first");
+    Check(HealYields(true, true, false, true), "a long self-heal yields though the bot cannot wait");
+    Check(!HealYields(false, true, false, true), "a short heal never yields to the own stun");
+    Check(HealYields(true, true, false, true) != HealYields(true, true, false),
+          "mutant refused: the yield without the own stun");
     // the time used (CF.187): the classes that heal out of combat (warrior 1, paladin 2, hunter 3, rogue 4, priest 5,
     // death knight 6, shaman 7, mage 8, warlock 9, druid 11)
     bool classesRight = true;

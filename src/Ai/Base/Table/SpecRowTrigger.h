@@ -66,8 +66,11 @@ private:
     void Resolve();
     bool RuleHolds(uint32 now);
     bool TermHolds(spec::Term const& term, uint32 now);
-    // CF.153: a long heal yields while a relieve row of the table is live and the patient can wait
+    // CF.153: a long heal yields while a relieve row of the table is live and the patient can wait; a self-heal also
+    // to a stun at the bot's own attacker
     bool HealYields();
+    // A relieve row whose pick is a stun at an attacker of the bot
+    bool StunsAtBot();
     // CF.278: a Party Dispel row yields while a sibling Party Dispel row of the table is live and its pick ranks
     // strictly before this row's
     bool DispelYields();

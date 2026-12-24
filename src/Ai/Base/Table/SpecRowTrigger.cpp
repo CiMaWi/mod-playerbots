@@ -1614,9 +1614,9 @@ bool SpecRowTrigger::DispelYields()
 }
 
 // CF.153: a long heal (2 s or more as the bot casts it, or a channel) is not due while a relieve row of the bot's
-// table is live in this update and the patient can wait (CF.270: the pick's effective tier). The relieve rows are asked
-// last, only when the answer turns on them, through Live (no trace count); their pick is one per update, so asking
-// again is free
+// table is live in this update and the patient can wait (CF.270: the pick's effective tier), or the bot heals itself
+// and a live stun holds its own attacker (OwnStunFirst). The relieve rows are asked last, only when the answer turns on
+// them, through Live (no trace count); their pick is one per update, so asking again is free
 bool SpecRowTrigger::HealYields()
 {
     if (relieveRows.empty() || !healSpellId || !patient)
@@ -1625,13 +1625,36 @@ bool SpecRowTrigger::HealYields()
     if (!info)
         return false;
     bool const longHeal = ControlRules::IsLongHeal(info->CalcCastTime(bot), info->IsChanneled());
+    if (!longHeal)
+        return false;
     patient->Get();
-    if (!ControlRules::HealYields(longHeal, true, HealRules::CanWait(patient->Facts())))
+    bool const canWait = HealRules::CanWait(patient->Facts());
+    bool const selfHeal = row->scope == spec::HealScope::Self;
+    bool const aboveCritical = bot->GetHealthPct() > static_cast<float>(sPlayerbotAIConfig.CriticalHealth);
+    // Without the own stun only a patient who can wait keeps the relieve rows in question
+    if (!canWait && !ControlRules::OwnStunFirst(bot->GetLevel(), selfHeal, true, aboveCritical))
         return false;
     for (SpecRowTrigger* const relieve : relieveRows)
-        if (relieve->Live())
+    {
+        if (!relieve->Live())
+            continue;
+        bool const ownStun =
+            ControlRules::OwnStunFirst(bot->GetLevel(), selfHeal, relieve->StunsAtBot(), aboveCritical);
+        if (ControlRules::HealYields(longHeal, true, canWait, ownStun))
             return true;
+    }
     return false;
+}
+
+// The row is a relieve row whose pick is a stun at an attacker of the bot
+bool SpecRowTrigger::StunsAtBot()
+{
+    RelieveTargetTrigger* const relieve = dynamic_cast<RelieveTargetTrigger*>(rule.owned.get());
+    RelieveTargetValue* const pick = relieve ? dynamic_cast<RelieveTargetValue*>(relieve->GetTargetValue()) : nullptr;
+    if (!pick)
+        return false;
+    pick->Get();
+    return pick->StunsAtBot();
 }
 
 bool SpecRowTrigger::TermHolds(spec::Term const& term, uint32 now)

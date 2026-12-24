@@ -173,6 +173,7 @@ public:
     CastStarfallAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "starfall") {}
 
     bool isUseful() override;
+    ActionThreatType getThreatType() override { return ActionThreatType::Aoe; }
 };
 
 class CastHurricaneAction : public CastSpellAction

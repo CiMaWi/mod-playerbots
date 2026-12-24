@@ -438,6 +438,23 @@ public:
         return true;
     }
 
+    // The tool is a stun (read by Begin)
+    bool Stuns() const { return kind == ControlRules::ReliefKind::Stun; }
+
+    // the open world fights whom its hostile acts show: a caster need not swing at anyone
+    Player* VictimOf(Unit* unit) const
+    {
+        Unit* const victim = unit->IsPlayer() && !bot->GetMap()->Instanceable()
+                                 ? botAI->GetUnit(ObjectGuid(Awareness::FightsWhom(bot, unit)))
+                                 : unit->GetVictim();
+        Player* const player = victim ? victim->ToPlayer() : nullptr;
+        if (!player)
+            return nullptr;
+        bool const ours =
+            player == bot || (grouped && player->GetMap() == bot->GetMap() && bot->IsInSameRaidWith(player));
+        return ours ? player : nullptr;
+    }
+
     void CheckAttacker(Unit* unit, ThreatManager* /*threatMgr*/) override
     {
         if (ended)
@@ -475,26 +492,14 @@ public:
 
 private:
     // The attacker's victim when it is the bot or a player of its group on its map (CF.151 (1)), else none. A player in
-    // the open world fights whom its hostile acts show: a caster need not swing at anyone
-    Player* VictimOf(Unit* unit) const
-    {
-        Unit* const victim = unit->IsPlayer() && !bot->GetMap()->Instanceable()
-                                 ? botAI->GetUnit(ObjectGuid(Awareness::FightsWhom(bot, unit)))
-                                 : unit->GetVictim();
-        Player* const player = victim ? victim->ToPlayer() : nullptr;
-        if (!player)
-            return nullptr;
-        bool const ours =
-            player == bot || (grouped && player->GetMap() == bot->GetMap() && bot->IsInSameRaidWith(player));
-        return ours ? player : nullptr;
-    }
-
     // ReliefDue after each group of inputs: a field not read yet passes, so the answer is the first failing test read
     Word Judge(Unit* unit, Player* victim)
     {
         ControlRules::ReliefInput in;
         in.kind = kind;
         in.victimOk = ControlRules::ReliefVictim(victim != nullptr, victim && PlayerbotAI::IsTank(victim));
+        in.spared = victim && ControlRules::SparesHealthy(spell, victim == bot, bot->GetLevel()) &&
+                    victim->GetHealthPct() >= static_cast<float>(sPlayerbotAIConfig.MediumHealth);
         in.onItsWay = true;
         Word word = ControlRules::ReliefDue(in);
         if (word != Word::None)
@@ -581,6 +586,7 @@ private:
 Unit* RelieveTargetValue::Calculate()
 {
     // CF.151 (5): in a flight the flight's aim, nothing judged
+    stunsAtBot = false;
     if (Awareness::Fleeing(botAI))
         return SnareTargetValue::FlightAim(botAI);
 
@@ -588,7 +594,9 @@ Unit* RelieveTargetValue::Calculate()
     if (!strategy.Begin())
         return nullptr;
     FindTargetAmong(FightListValue::Fighters(botAI), &strategy);
-    return strategy.Finish();
+    Unit* const picked = strategy.Finish();
+    stunsAtBot = picked && strategy.Stuns() && strategy.VictimOf(picked) == botAI->GetBot();
+    return picked;
 }
 
 bool UsesTimeValue::Get()
