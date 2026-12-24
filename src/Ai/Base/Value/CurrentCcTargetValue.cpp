@@ -25,7 +25,8 @@ public:
     void CheckAttacker(Unit* attacker, ThreatManager* /*threatMgr*/) override
     {
         Aura const* const aura = botAI->GetAura(spell, attacker, true);
-        if (aura && ControlRules::OwnControlBlocks(aura->GetDuration(), castMs, attacker->IsControlledByPlayer()))
+        if (aura && ControlRules::OwnControlBlocks(aura->GetDuration(), aura->GetMaxDuration(), castMs,
+                                                   attacker->IsControlledByPlayer()))
             result = attacker;
     }
 

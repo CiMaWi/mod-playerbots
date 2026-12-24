@@ -179,12 +179,15 @@ inline bool ControlBlocks(bool present, std::int32_t timeLeftMs, std::uint32_t c
 constexpr std::int32_t RENEW_SLACK_MS = 4000;
 
 // The bot's own control on a unit is not yet due: on a creature while the time left is more than the cast time and
-// the slack. A player or a player's pet, an instant tool and an aura without an end are never renewed early
-inline bool OwnControlBlocks(std::int32_t timeLeftMs, std::uint32_t castTimeMs, bool playerControlled)
+// the slack. A player or a player's pet, an instant tool and an aura without an end are never renewed early. A hold
+// shorter than twice that time (Cyclone) would be due as soon as it lands, so it is left to end
+inline bool OwnControlBlocks(std::int32_t timeLeftMs, std::int32_t durationMs, std::uint32_t castTimeMs,
+                             bool playerControlled)
 {
-    if (playerControlled || castTimeMs == 0 || timeLeftMs < 0)
+    std::int32_t const dueMs = static_cast<std::int32_t>(castTimeMs) + RENEW_SLACK_MS;
+    if (playerControlled || castTimeMs == 0 || timeLeftMs < 0 || durationMs < 2 * dueMs)
         return true;
-    return timeLeftMs > static_cast<std::int32_t>(castTimeMs) + RENEW_SLACK_MS;
+    return timeLeftMs > dueMs;
 }
 
 // The pick among the units that are due: the mark; else the unit the bot's own control is on (the tool holds one unit

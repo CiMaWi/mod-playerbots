@@ -285,9 +285,9 @@ private:
         own = held != nullptr;
         // The own aura follows the renewal rule; only a longer control of another is read as a control to land after
         bool const another = !held || on.leftMs < 0 || on.leftMs > held->GetDuration();
-        in.controlled =
-            (held && ControlRules::OwnControlBlocks(held->GetDuration(), castMs, unit->IsControlledByPlayer())) ||
-            (another && ControlRules::ControlBlocks(on.present, on.leftMs, castMs));
+        in.controlled = (held && ControlRules::OwnControlBlocks(held->GetDuration(), held->GetMaxDuration(), castMs,
+                                                                unit->IsControlledByPlayer())) ||
+                        (another && ControlRules::ControlBlocks(on.present, on.leftMs, castMs));
         in.dr = ReadDr(unit, drGroup);
         in.claimed = grouped && GroupClaims::SeenControl(botAI, unit).claimed;
         in.toolBreaks = toolBreaks;

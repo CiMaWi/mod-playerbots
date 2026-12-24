@@ -263,20 +263,27 @@ void Parts()
 template <class Rule>
 bool RenewRows(Rule blocks)
 {
-    return blocks(20000, 1500, false) && blocks(5501, 1500, false) && !blocks(5500, 1500, false) &&
-           !blocks(1000, 1500, false) && blocks(500, 1500, true) && blocks(500, 0, false) && blocks(-1, 1500, false);
+    return blocks(20000, 20000, 1500, false) && blocks(5501, 20000, 1500, false) && !blocks(5500, 20000, 1500, false) &&
+           !blocks(1000, 20000, 1500, false) && blocks(500, 20000, 1500, true) && blocks(500, 20000, 0, false) &&
+           blocks(-1, -1, 1500, false) && !blocks(5500, 11000, 1500, false) && blocks(5500, 10999, 1500, false) &&
+           blocks(1000, 6000, 1500, false);
 }
 
 void Renewal()
 {
     Check(RenewRows(OwnControlBlocks), "the own control is due at the cast time and the slack before its end");
-    Check(!RenewRows([](std::int32_t left, std::uint32_t cast, bool) { return ControlBlocks(true, left, cast); }),
+    Check(!RenewRows([](std::int32_t left, std::int32_t, std::uint32_t cast, bool)
+                     { return ControlBlocks(true, left, cast); }),
           "mutant refused: the own control without the slack");
-    Check(!RenewRows([](std::int32_t left, std::uint32_t cast, bool) { return OwnControlBlocks(left, cast, false); }),
+    Check(!RenewRows([](std::int32_t left, std::int32_t duration, std::uint32_t cast, bool)
+                     { return OwnControlBlocks(left, duration, cast, false); }),
           "mutant refused: a player's control renewed early");
-    Check(!RenewRows([](std::int32_t left, std::uint32_t cast, bool player)
-                     { return OwnControlBlocks(left, cast ? cast : 1, player); }),
+    Check(!RenewRows([](std::int32_t left, std::int32_t duration, std::uint32_t cast, bool player)
+                     { return OwnControlBlocks(left, duration, cast ? cast : 1, player); }),
           "mutant refused: the slack for an instant tool");
+    Check(!RenewRows([](std::int32_t left, std::int32_t, std::uint32_t cast, bool player)
+                     { return OwnControlBlocks(left, 60000, cast, player); }),
+          "mutant refused: a short hold cast again as soon as it lands");
 }
 
 void Picks()
