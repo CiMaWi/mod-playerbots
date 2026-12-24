@@ -28,10 +28,21 @@
 
 namespace
 {
+// The use ends the bot's stealth or invisibility: a Vanish followed by a potion is a Vanish lost, with its next opening
+bool Reveals(Player const* bot, std::uint32_t spellId)
+{
+    if (!bot->HasStealthAura() && !bot->HasInvisibilityAura())
+        return false;
+    SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+    return info && info->IsBreakingStealth();
+}
+
 // The fight offer's request through the item use path, Check first (UseItemFightAction, UseCablesAction)
 bool UseOffered(PlayerbotAI* botAI, Player* bot, ItemUse::Offer const& offer, ItemUse::UsableEntry const* entry)
 {
     ItemUse::Request const request = ItemUse::FightRequest(bot, offer, *entry);
+    if (Reveals(bot, request.spellId))
+        return false;
     ItemUse::Cause const cause = ItemUse::Check(bot, request);
     if (cause != ItemUse::Cause::None)
     {
