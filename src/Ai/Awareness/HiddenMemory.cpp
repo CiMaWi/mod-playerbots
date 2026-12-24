@@ -15,7 +15,6 @@
 #include <vector>
 
 #include "AiObjectContext.h"
-#include "ArenaInterrupt.h"
 #include "Awareness.h"
 #include "AwarenessStore.h"
 #include "BotTactics.h"
@@ -727,8 +726,8 @@ HiddenSearch::Skill SearchSkill(PlayerbotAI* botAI)
         return HiddenSearch::SkillOf(0, 0);
     ReactionParams const& reaction = sPlayerbotAIConfig.NaturalReaction;
     std::uint32_t const noticeMs =
-        ArenaInterrupt::HoldReactionMs(tactics.GetReactionState(), tactics.GetReactionTypes(), ReactionEase::Common,
-                                       reaction.PingMs + reaction.DisplayMs, reaction.MinMs);
+        ExpectedReactionMs(tactics.GetReactionState(), tactics.GetReactionTypes(), ReactionEase::Common,
+                           reaction.PingMs + reaction.DisplayMs, reaction.MinMs);
     return HiddenSearch::SkillOf(botAI->GetPvpSkill(), noticeMs);
 }
 

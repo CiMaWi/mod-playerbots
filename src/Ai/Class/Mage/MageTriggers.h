@@ -96,12 +96,6 @@ public:
         : PartyMemberNeedCureTrigger(botAI, "remove curse", DISPEL_CURSE) {}
 };
 
-class CounterspellInterruptSpellTrigger : public InterruptSpellTrigger
-{
-public:
-    CounterspellInterruptSpellTrigger(PlayerbotAI* botAI) : InterruptSpellTrigger(botAI, "counterspell") {}
-};
-
 // Damage and Debuff Triggers
 
 class BlastWaveOffCdTrigger : public SpellNoCooldownTrigger

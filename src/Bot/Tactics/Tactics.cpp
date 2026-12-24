@@ -18,7 +18,6 @@
 
 #include "ArenaCc.h"
 #include "ArenaCcSpells.h"
-#include "ArenaFocusConfig.h"
 #include "ArenaInterrupt.h"
 #include "ArenaInterruptSpells.h"
 #include "BotAttributes.h"
@@ -30,7 +29,6 @@
 #include "ControlStrategy.h"
 #include "EngineRules.h"
 #include "FocusBasics.h"
-#include "FocusTargetState.h"
 #include "Group.h"
 #include "Item.h"
 #include "NaturalCast.h"
@@ -316,7 +314,8 @@ struct CcReferenceDr
     }
 };
 
-// G5b: the Interrupt tactic's pure policy (ArenaInterrupt.h) and its spell facts (ArenaInterruptSpells.h, DBC)
+// What a player sees of a cast: its kind (ArenaInterrupt.h) from the DBC (ArenaInterruptSpells.h), and the cancels the
+// opponent memory counts
 void RunInterruptSelftest(ChatHandler* handler)
 {
     namespace Int = ArenaInterrupt;
@@ -378,7 +377,7 @@ void RunInterruptSelftest(ChatHandler* handler)
               Acore::StringFormat("spell {} interrupts as {}", spellId, static_cast<uint32>(expected)));
     }
 
-    // G5c-c: the kicks aimed at one enemy (the kick spells a match registers); Arcane Torrent (every rank) is none
+    // The kicks aimed at one enemy; Arcane Torrent (every rank) is none
     constexpr std::array<std::pair<uint32, bool>, 12> Aimed = {{{1766, true},
                                                                 {6552, true},
                                                                 {72, true},
@@ -398,143 +397,15 @@ void RunInterruptSelftest(ChatHandler* handler)
               Acore::StringFormat("spell {} is a kick aimed at one enemy: {}", spellId, expected ? "yes" : "no"));
     }
 
-    SpellInfo const* const shieldBash = sSpellMgr->GetSpellInfo(72);
-    check(shieldBash && shieldBash->EquippedItemClass == ITEM_CLASS_ARMOR &&
-              (shieldBash->EquippedItemSubClassMask & (1 << ITEM_SUBCLASS_ARMOR_SHIELD)) != 0,
-          "Shield Bash needs a shield (an Arms warrior without one never registers it)");
-
-    // Score: a heal on a low friend > a CC > a heal > damage > other (none)
-    constexpr uint8 Urgent = 30;
-    check(Int::Score(Int::Kind::Heal, 20, Urgent) > Int::Score(Int::Kind::Cc, 100, Urgent),
-          "a heal on a low friend outranks a CC");
-    check(Int::Score(Int::Kind::Cc, 100, Urgent) > Int::Score(Int::Kind::Heal, 80, Urgent), "a CC outranks a heal");
-    check(Int::Score(Int::Kind::Heal, 80, Urgent) > Int::Score(Int::Kind::Damage, 100, Urgent),
-          "a heal outranks damage");
-    check(Int::Score(Int::Kind::Damage, 100, Urgent) > 0 && Int::Score(Int::Kind::Other, 100, Urgent) == 0,
-          "damage scores, other does not");
-
-    // The deep path: known, then full ability, else Wisdom's deep percent
-    ReactionTypeState types;
-    types.ThinkDeepPercent = 0;
-    check(!Int::UsesDeep(false, true, types, 1), "a bot that does not know the tactic takes the shortcut");
-    check(Int::UsesDeep(true, true, types, 1), "full ability judges");
-    check(!Int::UsesDeep(true, false, types, 1), "deep percent 0 takes the shortcut");
-    types.ThinkDeepPercent = 100;
-    check(Int::UsesDeep(true, false, types, 1), "deep percent 100 judges");
-
-    // The numbers at the conf.dist defaults; skill 0 has the skill-99 ones
-    InterruptConfig const config{};
-    constexpr float Exponent = 1.0f;
-    constexpr uint8 Neutral = 50;
-    constexpr uint8 KnownFromSkill = 50;  // the lab overlay's Playerbots.Tactics.Interrupt.KnownFromSkill
-    Int::Params const p99 = Int::ComputeParams(99, Neutral, 99, Exponent, config);
-    Int::Params const p0 = Int::ComputeParams(0, Neutral, 0, Exponent, config);
-    check(p0.HealShare == p99.HealShare && p0.Sigma == p99.Sigma, "skill 0 has the skill-99 numbers");
-    check(std::fabs(p99.HealShare - config.HealSharePctAtSkill99 / 100.0f) < 0.001f && p99.PatienceShare == 0.0f,
-          "skill 99, Patience 50: the heal share is HealSharePctAtSkill99, no patience share");
-
-    auto const kicksAt = [](Int::Decision const& decision, uint32 elapsedMs)
-    { return decision.Kick && elapsedMs >= decision.CommitMs; };
-    constexpr uint64 Hash = 0x5EEDULL;
-    constexpr uint32 HealMs = 2500;
-    Int::Input heal;
-    heal.CastKind = Int::Kind::Heal;
-    heal.CastMs = HealMs;
-    heal.TargetHpPct = 70;
-    heal.Deep = 99 >= KnownFromSkill;
-    Int::Decision const skilled = Int::Decide(heal, p99, Hash);
-    check(skilled.Kick && !kicksAt(skilled, HealMs / 5),
-          Acore::StringFormat("a heal at 20 % waits at skill 99 (commit at {} ms)", skilled.CommitMs));
-    check(skilled.Why == Int::Reason::Heal, "the skilled kick on a heal is a heal decision");
-    Int::Input weak = heal;
-    weak.Deep = 40 >= KnownFromSkill;
-    Int::Decision const shortcut = Int::Decide(weak, Int::ComputeParams(40, Neutral, 40, Exponent, config), Hash);
-    check(kicksAt(shortcut, HealMs / 5) && shortcut.Why == Int::Reason::Shortcut,
-          "a heal at 20 % is kicked at once at skill 40 (the shortcut)");
-    check(kicksAt(shortcut, 0), "the shortcut kicks from the bar's start (the reaction model times it)");
-
-    Int::Input poly;
-    poly.Deep = true;
-    poly.CastKind = Int::Kind::Cc;
-    poly.CastMs = 1500;
-    check(kicksAt(Int::Decide(poly, p99, Hash), 0), "a polymorph at 0 % is kicked");
-
-    Int::Input fireball;
-    fireball.Deep = true;
-    fireball.CastKind = Int::Kind::Damage;
-    fireball.CastMs = 3000;
-    fireball.HealerInRange = true;
-    Int::Decision const held = Int::Decide(fireball, p99, Hash);
-    check(!held.Kick && held.Why == Int::Reason::HoldForHealer, "a fireball is skipped while a healer is in range");
-    Int::Params noHold = p99;
-    noHold.HoldForHealer = false;
-    check(Int::Decide(fireball, noHold, Hash).Kick, "with HoldForHealer 0 the fireball is kicked");
-    fireball.HealerInRange = false;
-    Int::Decision const unheld = Int::Decide(fireball, p99, Hash);
-    check(unheld.Kick && !kicksAt(unheld, 0) && kicksAt(unheld, 2700),
-          Acore::StringFormat("a fireball without a healer in range is kicked at its share (commit at {} ms)",
-                              unheld.CommitMs));
-
-    Int::Input urgent = heal;
-    urgent.TargetHpPct = 20;
-    Int::Decision const urgentKick = Int::Decide(urgent, p99, Hash);
-    check(kicksAt(urgentKick, HealMs / 10) && urgentKick.Why == Int::Reason::UrgentHeal,
-          "a heal on a friend at 20 % health is kicked at once");
-    Int::Input other;
-    other.Deep = true;
-    other.CastMs = 1500;
-    check(!Int::Decide(other, p99, Hash).Kick, "an other cast gets no kick from a judging bot");
-
-    // Commit shares spread around the configured value (skill 99, Patience 50); skill 50 commits earlier, a patient
-    // bot later
-    constexpr uint32 Draws = 400;
-    auto const meanShare = [&](Int::Input const& input, Int::Params const& params, double* sd, float* low, float* high)
-    {
-        double sum = 0.0;
-        double sumSquares = 0.0;
-        for (uint32 draw = 0; draw < Draws; ++draw)
-        {
-            float const share = Int::Decide(input, params, SplitMix64(1000 + draw)).Share;
-            sum += share;
-            sumSquares += static_cast<double>(share) * share;
-            if (low)
-                *low = std::min(*low, share);
-
-            if (high)
-                *high = std::max(*high, share);
-        }
-
-        double const mean = sum / Draws;
-        if (sd)
-            *sd = std::sqrt(std::max(0.0, sumSquares / Draws - mean * mean));
-
-        return mean;
-    };
-    double sd = 0.0;
-    float low = 1.0f;
-    float high = 0.0f;
-    double const mean = meanShare(heal, p99, &sd, &low, &high);
-    handler->PSendSysMessage(
-        "TACTICS selftest interrupt: heal commit share over {} draws: mean {:.3f}, sd {:.3f}, {:.3f} to {:.3f} "
-        "(configured {:.2f})",
-        Draws, mean, sd, low, high, p99.HealShare);
-    check(std::fabs(mean - p99.HealShare) < 0.03, "the commit shares centre on the configured heal share");
-    check(sd > 0.03, "the commit shares spread");
-    check(high > low && high <= p99.MaxShare + 1e-6f, "the commit shares are not constant and stay below MaxShare");
-    double const mean50 =
-        meanShare(heal, Int::ComputeParams(50, Neutral, 50, Exponent, config), nullptr, nullptr, nullptr);
-    check(mean50 < mean - 0.1, Acore::StringFormat("skill 50 commits earlier ({:.3f})", mean50));
-    double const meanPatient =
-        meanShare(heal, Int::ComputeParams(99, 100, 99, Exponent, config), nullptr, nullptr, nullptr);
-    check(meanPatient > mean + 0.05, Acore::StringFormat("a patient bot commits later ({:.3f})", meanPatient));
-
-    // Three cancels seen from a caster raise a skilled kicker's commit share for that caster
+    // Three cancels seen from a caster: its fake rate
     OpponentMemory memory;
     memory.Clear(1);
     constexpr uint32 Faker = 77;
     constexpr uint32 Honest = 78;
     constexpr uint32 GreaterHeal = 2060;
+    constexpr uint32 HealMs = 2500;
     constexpr uint32 Tolerance = 100;
+    constexpr uint32 MinCasts = 3;
     uint32 nowMs = 10000;
     for (uint32 cast = 0; cast < 3; ++cast)
     {
@@ -549,45 +420,8 @@ void RunInterruptSelftest(ChatHandler* handler)
     OpponentMemorySlot const* const fakerSlot = memory.Find(Faker);
     check(fakerSlot && fakerSlot->CancelsSeen == 3 && fakerSlot->CastsSeen == 3,
           "the memory saw three cancels in three casts");
-    check(
-        memory.FakeRate(Faker, config.CancelMinCasts) == 1.0f && memory.FakeRate(Honest, config.CancelMinCasts) == 0.0f,
-        "fake rate 1 for the faker, 0 for the honest caster");
-    Int::Input fakerHeal = heal;
-    fakerHeal.FakeRate = memory.FakeRate(Faker, config.CancelMinCasts);
-    double const meanFaker = meanShare(fakerHeal, p99, nullptr, nullptr, nullptr);
-    uint32 earlier = 0;
-    for (uint32 draw = 0; draw < Draws; ++draw)
-    {
-        if (Int::Decide(fakerHeal, p99, SplitMix64(1000 + draw)).Share <
-            Int::Decide(heal, p99, SplitMix64(1000 + draw)).Share)
-            ++earlier;
-    }
-
-    check(meanFaker > mean + 0.05,
-          Acore::StringFormat("a skilled kicker waits longer on the faker ({:.3f})", meanFaker));
-    check(earlier == 0, Acore::StringFormat("no draw commits earlier on the faker ({} did)", earlier));
-
-    // The decision slots: a pushed-back bar is the same cast, the newest per enemy, the slot asked longest ago goes
-    InterruptBotState state;
-    InterruptCastSlot& first = state.Take(100);
-    first.Guid = 5;
-    first.SpellId = GreaterHeal;
-    first.StartMs = 100;
-    first.SeenMs = 100;
-    check(state.Find(5, GreaterHeal, 400, HealMs / 2) == &first, "a pushed-back bar is the same cast");
-    check(state.Find(5, GreaterHeal, 3000, HealMs / 2) == nullptr, "a new bar of the same spell is a new cast");
-    InterruptCastSlot& second = state.Take(200);
-    second.Guid = 5;
-    second.SpellId = GreaterHeal;
-    second.StartMs = 3000;
-    second.SeenMs = 200;
-    check(state.Latest(5) == &second, "the enemy's newest decision is its latest cast");
-    state.Take(300).Guid = 6;
-    state.Slots[2].SeenMs = 300;
-    state.Take(400).Guid = 7;
-    state.Slots[3].SeenMs = 400;
-    check(&state.Take(5000) == &state.Slots[0], "a full table gives up the slot asked longest ago");
-
+    check(memory.FakeRate(Faker, MinCasts) == 1.0f && memory.FakeRate(Honest, MinCasts) == 0.0f,
+          "fake rate 1 for the faker, 0 for the honest caster");
     handler->PSendSysMessage("TACTICS selftest interrupt: {} ({} checks, {} failed)", failures ? "FAIL" : "PASS",
                              checks, failures);
 }
@@ -2064,61 +1898,6 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
 
     uint32 const nowMs = getMSTime();
     auto const nameOf = [](ObjectGuid guid) { return guid.IsEmpty() ? std::string("none") : GuidName(guid); };
-    // The Interrupt tactic (G5b): the numbers at the bot's skill and Patience, and its decisions so far
-    {
-        PlayerbotAIConfig const& config = sPlayerbotAIConfig;
-        ArenaInterrupt::Params const interrupt = ArenaInterrupt::ComputeParams(
-            botAI->GetPvpSkill(), botAI->GetTactics().GetAttribute(BotAttribute::Patience),
-            botAI->GetTactics().GetAttribute(BotAttribute::Knowledge), config.SkillGate.CurveExponent,
-            config.TacticInterrupt);
-        InterruptBotState const& decisions = botAI->GetTactics().GetInterruptState();
-        handler->PSendSysMessage(
-            "  interrupt: {}; heal share {:.2f}, damage {:.2f}, cc {:.2f}, sigma {:.2f}, patience {:+.2f}; judged heal "
-            "{} "
-            "cc {} damage {} other {}, shortcuts {}, skipped {}, kicks let go {}",
-            botAI->TacticEnabledHere(TacticId::Interrupt) ? "on here" : "off here", interrupt.HealShare,
-            interrupt.DamageShare, interrupt.CcShare, interrupt.Sigma, interrupt.PatienceShare,
-            decisions.Decided[static_cast<uint32>(ArenaInterrupt::Kind::Heal)],
-            decisions.Decided[static_cast<uint32>(ArenaInterrupt::Kind::Cc)],
-            decisions.Decided[static_cast<uint32>(ArenaInterrupt::Kind::Damage)],
-            decisions.Decided[static_cast<uint32>(ArenaInterrupt::Kind::Other)], decisions.Shortcuts, decisions.Skips,
-            decisions.Kicks);
-        // G5c-c: the hold policy's numbers at the bot's Knowledge and Patience, the window's reaction, the episodes
-        uint32 const windowMs =
-            ArenaInterrupt::HoldReactionMs(reaction, botAI->GetTactics().GetReactionTypes(), ReactionEase::Common,
-                                           timing.PingMs + timing.DisplayMs, timing.MinMs);
-        bool const kickReady = decisions.KickReady(nowMs);
-        handler->PSendSysMessage(
-            "  interrupt hold: policy {}; use {:.2f}, attention {:.0f} ms; know {:.2f}, dilution {:.2f}, trend {:.0f} "
-            "ms, longest hold {} ms, window reaction {} ms; held {}, episodes {} (paid {}, vain {}, missed {}, expired "
-            "{}){}; kick {} {} ms, kick spells {}",
-            interrupt.Hold.Enable ? 1 : 0, interrupt.UseShare, interrupt.AttentionMs, interrupt.Hold.KnowShare,
-            interrupt.Hold.KnowDilution, interrupt.Hold.TrendMs, interrupt.Hold.MaxHoldMs, windowMs, decisions.Holds,
-            decisions.HoldEpisodes, decisions.HoldsPaid, decisions.HoldsVain, decisions.HoldsMissed,
-            decisions.HoldsExpired, decisions.Hold.Active ? ", one open" : "", kickReady ? "ready for" : "ready in",
-            kickReady ? decisions.KickReadyMs(nowMs) : decisions.KickReadyAtMs - nowMs,
-            std::count_if(decisions.KickSpells.begin(), decisions.KickSpells.end(),
-                          [](InterruptKickSpell const& kick) { return kick.SpellId != 0; }));
-    }
-    // G4e: the focus target (the Dexterity gate, the moon's share by Teamwork, the pick and the actions on it)
-    {
-        PlayerbotAIConfig const& config = sPlayerbotAIConfig;
-        FocusTargetState const& target = botAI->GetTactics().GetFocusTarget();
-        uint8 const dexterity = botAI->GetTactics().GetAttribute(BotAttribute::Dexterity);
-        uint8 const threshold = config.NaturalReaction.Ease.FocusDexterity;
-        uint8 const teamwork =
-            botAI->GetPvpSkill() == 0 ? 99 : botAI->GetTactics().GetAttribute(BotAttribute::Teamwork);
-        handler->PSendSysMessage(
-            "  focus target: {}, capable {} (dexterity {}, threshold {}), moon share {:.2f}; focus {} ({}) for {} ms, "
-            "picks {}; kicks {}, cc {} on it, switch kicks {}",
-            botAI->TacticEnabledHere(TacticId::FocusTarget) ? "on here" : "off here",
-            FocusTargetCapable(botAI->GetPvpSkill(), dexterity, threshold) ? "yes" : "no", dexterity, threshold,
-            FocusMoonShare(teamwork, config.TacticFocus.FocusTargetMoonPctAtTeamwork1,
-                           config.TacticFocus.FocusTargetMoonPctAtTeamwork99),
-            target.Pick.Guid ? GuidName(ObjectGuid(target.Pick.Guid)) : std::string("none"),
-            FocusSourceName(target.Pick.Source), target.Pick.Guid ? getMSTimeDiff(target.Pick.SinceMs, nowMs) : 0u,
-            target.Pick.Picks, target.Kicks, target.Ccs, target.SwitchKicks);
-    }
     // G5e: the Fake tactic (its numbers, what it decided, cancelled and baited, the kicks it saw)
     {
         FakeBotState const& fake = botAI->GetTactics().GetFakeState();

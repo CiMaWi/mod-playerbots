@@ -8,7 +8,6 @@
 #include "AcquaintanceConfig.h"
 #include "ArenaCcConfig.h"
 #include "ArenaFocusConfig.h"
-#include "ArenaInterruptConfig.h"
 #include "ArenaOnlyConfig.h"
 #include "ArenaRecruitConfig.h"
 #include "ArenaTeamConfig.h"
@@ -141,7 +140,6 @@ PlayerbotAIConfig::PlayerbotAIConfig()
       Tactics(TacticsConfigStorage()),
       TacticFocus(FocusConfigStorage()),
       TacticCc(CcConfigStorage()),
-      TacticInterrupt(InterruptConfigStorage()),
       TacticFake(FakeConfigStorage()),
       NaturalFacing(TurnConfigStorage()),
       NaturalTrack(TrackConfigStorage()),
@@ -864,12 +862,7 @@ bool PlayerbotAIConfig::Initialize()
     }
 
     // CS5 design 6.4: which of the check hook's followers can pass their guard in each context
-    TacticFollowerSwitches followerSwitches;
-    followerSwitches.TrackEnable = NaturalTrack.Enable;
-    followerSwitches.InterruptFollows = InterruptFollows(TacticInterrupt);
-    for (uint32 index = 0; index < TACTIC_FOLLOWER_COUNT; ++index)
-        followerSwitches.Scopes[index] = TacticDefaultScope(TACTIC_FOLLOWER_TACTICS[index]);
-    TacticFollowersFor = BuildTacticFollowerTable(followerSwitches);
+    TacticFollowersFor = BuildTacticFollowerTable(NaturalTrack.Enable, TacticDefaultScope(TacticId::Natural));
 
     RandomBotsWalkingRPG = sConfigMgr->GetOption<bool>("Playerbots.RandombotsWalkingRPG", false);
     RandomBotsWalkingRPGInDoors = sConfigMgr->GetOption<bool>("Playerbots.RandombotsWalkingRPG.InDoors", false);

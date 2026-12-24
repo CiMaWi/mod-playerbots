@@ -104,21 +104,7 @@ struct PvpTestCcCounters
     /* G5b: enemy heals the bot saw finish (the opponent memory's casts seen to their end), counted once per heal \
        by the lowest-guid bot of the group alive in the map */ \
     X(IntHealDone, "intHealDone") \
-    /* G5c-c: damage casts the bot let go for an expected cast heal (HoldPolicy 1) */ \
-    X(IntHold, "intHold") \
-    /* G5c-c: hold episodes (from the first held cast to its reset, a heal kick or the match end) */ \
-    X(IntHoldEpisodes, "intHoldEpisodes") \
-    /* G5c-c: episodes that ended with a heal kicked */ \
-    X(IntHoldPaid, "intHoldPaid") \
-    /* G5c-c: episodes that ended with no heal bar of the healer seen (instants only or none) */ \
-    X(IntHoldVain, "intHoldVain") \
-    /* G5c-c: episodes that ran past the bot's longest hold (its damage casts kicked again) */ \
-    X(IntHoldExpired, "intHoldExpired") \
-    /* G4e: interrupts on the bot's focus target (not its target) */ \
-    X(FocusKick, "focusKick") \
-    /* G4e: crowd control on the bot's focus target (not its target) */ \
-    X(FocusCc, "focusCc") \
-    /* G4e: interrupts on an enemy that was neither the bot's target nor its focus */ \
+    /* G4e: interrupts on an enemy that was not the bot's target */ \
     X(SwitchKick, "switchKick") \
     /* G5e: casts the bot cancelled on purpose as a bait */ \
     X(Fakes, "fakes") \
@@ -154,8 +140,6 @@ struct PvpTestCcCounters
     X(MeleeNearMs, "meleeNearMs") \
     /* G3a: FleeAction executions of a bot in a counted match */ \
     X(FleeRuns, "fleeRuns") \
-    /* CF.340: the Interrupt tactic's decisions (BotTactics::DecideInterrupt, one per enemy cast) */ \
-    X(IntDecided, "intDecided") \
     /* CF.340: casts of the Dispel tactic's dispel cc on party */ \
     X(DispelCcCasts, "dispelCcCasts") \
     /* VG4: ms on a target the bot cannot act on (out of sight or, held in place, out of reach; not hurt below) */ \

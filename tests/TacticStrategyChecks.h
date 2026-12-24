@@ -91,8 +91,7 @@ void RunStrategyChecks(Check const& check, Say const& say)
     }
 
     check(firstOneWrong.empty(), "a mask of one tactic adds that tactic's rows " + firstOneWrong);
-    check(withRows == 5,
-          std::format("5 ids have strategies (cc, owncc, dispel, interrupt, search), {} found", withRows));
+    check(withRows == 4, std::format("4 ids have strategies (cc, owncc, dispel, search), {} found", withRows));
 
     // The row's undo (CF.342): back to the empty mask, the control rows stay in an arena's and a battleground's engine
     uint32 const arenaAll = rowsOf(TACTIC_ALL_MASK, TacticContext::Arena, true, TacticEngine::Combat);

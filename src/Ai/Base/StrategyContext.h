@@ -85,7 +85,6 @@ public:
         creators["skill"] = &StrategyContext::skill;
         creators["tactic cc"] = &StrategyContext::tactic_cc;
         creators["pvp cc"] = &StrategyContext::pvp_cc;
-        creators["tactic interrupt"] = &StrategyContext::tactic_interrupt;
         creators["tactic search"] = &StrategyContext::tactic_search;
         creators["world pvp"] = &StrategyContext::world_pvp;
         creators["distance"] = &StrategyContext::distance;
@@ -151,7 +150,6 @@ private:
     static Strategy* skill(PlayerbotAI* botAI) { return new SkillStrategy(botAI); }
     static Strategy* tactic_cc(PlayerbotAI* botAI) { return new TacticCcStrategy(botAI); }
     static Strategy* pvp_cc(PlayerbotAI* botAI) { return new PvpCcStrategy(botAI); }
-    static Strategy* tactic_interrupt(PlayerbotAI* botAI) { return new TacticInterruptStrategy(botAI); }
     static Strategy* tactic_search(PlayerbotAI* botAI) { return new TacticSearchStrategy(botAI); }
     static Strategy* world_pvp(PlayerbotAI* botAI) { return new WorldPvpStrategy(botAI); }
     static Strategy* distance(PlayerbotAI* botAI) { return new DistanceStrategy(botAI); }

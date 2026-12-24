@@ -19,7 +19,6 @@ class PlayerbotAI;
 class SpellInfo;
 class Unit;
 struct FakeBotState;
-struct InterruptConfig;
 struct TurnBotState;
 
 // The tactic followers' game side that more than one of PlayerbotAI.cpp and the src/Bot/Tactics .cpp files calls;
@@ -41,14 +40,11 @@ struct InterruptHit
 // before the cast) and hands to BotTactics::AfterCast
 struct CastNote
 {
-    ObjectGuid oldSel;
     ObjectGuid ownBefore;
     InterruptHit interruptHit;
     uint32 drGroup = 0;
     bool counting = false;
-    bool followsKick = false;
     bool atImmune = false;
-    bool notesFocus = false;
 };
 
 enum class FakeStep : uint8
@@ -68,18 +64,9 @@ void ObserveOpponents(PlayerbotAI* botAI, Player* bot, bool observe, uint32 nowM
 // The bar in the slot is gone: at the bot's check, or as the enemy begins its next cast before that (CastWatch)
 void CloseCastSeen(PlayerbotAI* botAI, Player* bot, Unit const* unit, OpponentMemorySlot const& slot, uint32 nowMs);
 void FeedNaturalTrack(PlayerbotAI* botAI, Player* bot, uint32 nowMs);
-// The definition gives count its default (true); callers in other files pass it.
-void NoteInterruptHoldEnd(PlayerbotAI* botAI, InterruptHoldEnd end, uint32 heldMs, char const* cause, uint32 nowMs,
-                          bool count);
-void FollowInterruptFight(PlayerbotAI* botAI, Player* bot, uint32 nowMs);
-void FollowFocusTarget(PlayerbotAI* botAI, Player* bot, uint32 nowMs);
 InterruptHit ReadInterruptHit(Player* bot, SpellInfo const* spellInfo, Unit* target);
-void CountInterruptHit(PlayerbotAI* botAI, Unit* target, InterruptHit const& hit, uint32 nowMs);
-void NoteInterruptKick(PlayerbotAI* botAI, Player* bot, SpellInfo const* spellInfo, InterruptHit const& hit,
-                       uint32 nowMs);
+void CountInterruptHit(PlayerbotAI* botAI, Unit* target, InterruptHit const& hit, ObjectGuid ownBefore);
 uint32 GetPvpTestCastGroup(SpellInfo const* spellInfo);
-void NoteFocusAct(PlayerbotAI* botAI, Player* bot, SpellInfo const* spellInfo, Unit* target, ObjectGuid selectionBefore,
-                  ObjectGuid ownBefore, bool counting, uint32 drGroup);
 void DecideFakeCast(PlayerbotAI* botAI, Player* bot, uint32 spellId, uint32 nowMs);
 FakeStep StepFakeCast(PlayerbotAI* botAI, Player* bot, FakeBotState& state, uint32 nowMs, uint32 tickMs);
 bool StepNaturalTurn(Player* bot, TurnBotState& state, uint32 nowMs);

@@ -23,7 +23,6 @@
 #include "AcquaintanceConfig.h"
 #include "ArenaCcConfig.h"
 #include "ArenaFocusConfig.h"
-#include "ArenaInterruptConfig.h"
 #include "ArenaOnlyConfig.h"
 #include "ArenaRecruitConfig.h"
 #include "ArenaTeamConfig.h"
@@ -515,10 +514,10 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(RetiredHoldFamily, 18, "Hold, retired");
         visit(RetiredPlanFamily, 5, "Plan, retired");
         visit(RetiredFocusFamily, 22, "Focus, retired");
-        visit(FocusTargetFamily, 3, "FocusTarget");
+        visit(RetiredInterruptFamily, 41, "Interrupt, retired");
+        visit(RetiredFocusTargetFamily, 8, "FocusTarget, retired");
         visit(CcFamily, 14, "Cc");
         visit(AvoidFamily, 10, "Avoid");
-        visit(InterruptFamily, 36, "Interrupt");
         visit(FakeFamily, 20, "Fake");
         for (uint32 index = 0; index < TACTIC_COUNT; ++index)
             visit(TacticSettingsFamily(index), 5, TACTIC_DEFINITIONS[index].ConfigName);
@@ -800,19 +799,22 @@ void TestTacticFamilies()
               fake.Rows[1].Kind == ConfigKind::Retired && fake.Rows[2].Kind == ConfigKind::Tuning,
           "tactics: Enable and Scope are retired rows, the gate values tuning values");
 
-    // The keys of the removed tactics Hold and Plan: known, so an old config that sets one gets no warning; not read
-    std::vector<std::string> const old = {"Playerbots.Tactics.Hold.KnownFromSkill", "Playerbots.Tactics.Hold.LosLostMs",
-                                          "Playerbots.Tactics.Plan.KnownFromSkill",
-                                          "Playerbots.Tactics.Focus.MoonMode"};
+    // The keys of the removed tactics Hold, Plan, Interrupt and FocusTarget: known, so an old config that sets one gets
+    // no warning; not read
+    std::vector<std::string> const old = {
+        "Playerbots.Tactics.Hold.KnownFromSkill",      "Playerbots.Tactics.Hold.LosLostMs",
+        "Playerbots.Tactics.Plan.KnownFromSkill",      "Playerbots.Tactics.Focus.MoonMode",
+        "Playerbots.Tactics.Interrupt.KnownFromSkill", "Playerbots.Tactics.Interrupt.HoldPolicy",
+        "Playerbots.Tactics.FocusTarget.KickBonus"};
     FocusConfig focus;
-    reader.values = {{old[0], "150"}, {old[1], "999999"}, {old[2], "150"}, {old[3], "7"}};
-    Check(UnknownConfigKeys(RetiredHoldFamily, old).empty() && UnknownConfigKeys(RetiredPlanFamily, old).empty() &&
-              UnknownConfigKeys(RetiredFocusFamily, old).empty() &&
-              LoadConfigFamily(RetiredHoldFamily, focus, reader, warn) +
-                      LoadConfigFamily(RetiredPlanFamily, focus, reader, warn) +
-                      LoadConfigFamily(RetiredFocusFamily, focus, reader, warn) ==
-                  0,
-          "tactics: the keys of the removed tactics Hold and Plan are known and ignored");
+    reader.values = {{old[0], "150"}, {old[1], "999999"}, {old[2], "150"}, {old[3], "7"},
+                     {old[4], "150"}, {old[5], "9"},      {old[6], "999"}};
+    bool ignored = true;
+    for (ConfigFamily<FocusConfig> const* const family : {&RetiredHoldFamily, &RetiredPlanFamily, &RetiredFocusFamily,
+                                                          &RetiredInterruptFamily, &RetiredFocusTargetFamily})
+        ignored =
+            ignored && UnknownConfigKeys(*family, old).empty() && LoadConfigFamily(*family, focus, reader, warn) == 0;
+    Check(ignored, "tactics: the keys of the removed tactics are known and ignored");
 
     uint8 scope = 0;
     std::string error;

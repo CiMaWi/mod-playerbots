@@ -43,10 +43,6 @@ bool SeenDispel(PlayerbotAI* botAI, Unit const* unit, uint32 dispelType);
 // The cast a tool takes among the attackers in its range (CF.125 (4)); nullptr for none
 Unit* PickCast(PlayerbotAI* botAI, uint32 toolId);
 
-// Whether the tool stops the unit's running cast (I-FP9) and the bot sees no Interrupt claim on it: the pick's two
-// tests without its choice, for the Interrupt tactic's own path where the tactic is on (CF.129)
-bool StopsUnclaimed(PlayerbotAI* botAI, uint32 toolId, Unit* unit);
-
 // A tool's effects at a unit; one lands where it reaches the unit itself and the unit is not immune to it or to the
 // spell (the press's reading, shared with the crowd-control hold)
 Effects ToolEffects(SpellInfo const* tool, Unit* unit, Unit const* caster);

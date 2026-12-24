@@ -452,12 +452,10 @@ public:
     TacticsConfig& Tactics;
     // The check hook's follower table (TacticFollowers.h, CS5 design 6.4): per context, the followers whose guard can
     // pass, from the switches and scopes at load and reload
-    std::array<uint8, TACTIC_CONTEXT_COUNT> TacticFollowersFor{};
-    // Playerbots.Tactics.FocusTarget.*: the numbers of the focus target (ArenaFocusConfig.h)
+    std::array<bool, TACTIC_CONTEXT_COUNT> TacticFollowersFor{};
+    // The retired keys of removed tactics (ArenaFocusConfig.h)
     FocusConfig& TacticFocus;
     CcConfig& TacticCc;
-    // Playerbots.Tactics.Interrupt.*: the Interrupt tactic's numbers (ArenaInterrupt.h, G5b)
-    InterruptConfig& TacticInterrupt;
     // Playerbots.Tactics.Fake.* (G5e): the numbers of the fake casts (NaturalCast.h)
     FakeConfig& TacticFake;
     // Playerbots.Natural.Facing.* (G2a) and .Track.* (G2b): natural turning and chasing in PvP (NaturalTurn.h,

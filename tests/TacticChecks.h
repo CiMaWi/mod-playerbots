@@ -12,8 +12,6 @@
 #include <functional>
 #include <string>
 
-#include "ArenaFocusTarget.h"
-#include "ArenaInterruptSim.h"
 #include "BotAttributesChecks.h"
 #include "FocusSample.h"
 #include "NaturalCast.h"
@@ -48,17 +46,13 @@ struct TacticSuite
 
 // The suites; scope, cc and interrupt need the server (the command's parser, the spell store): Tactics.cpp runs them as
 // `.playerbots tactics selftest <name>`
-inline constexpr std::array<TacticSuite, 12> TACTIC_SUITES = {{
+inline constexpr std::array<TacticSuite, 11> TACTIC_SUITES = {{
     {"reaction", [](TacticCheck const& check, TacticSay const& say, TacticSuiteInputs const& inputs)
      { RunReactionChecks(check, say, inputs.Reaction, inputs.CurveExponent); }},
     {"attributes",
      [](TacticCheck const& check, TacticSay const& say, TacticSuiteInputs const&) { RunAttributesChecks(check, say); }},
     {"focus",
-     [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&)
-     {
-         RunFocusSampleChecks(check);
-         ArenaFocusTargetTest::RunFocusTargetSelftest(check);
-     }},
+     [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunFocusSampleChecks(check); }},
     {"fake", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunFakeChecks(check); }},
     {"turn", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunTurnChecks(check); }},
     {"track", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunTrackChecks(check); }},
@@ -71,8 +65,6 @@ inline constexpr std::array<TacticSuite, 12> TACTIC_SUITES = {{
      [](TacticCheck const& check, TacticSay const& say, TacticSuiteInputs const&) { RunStrategyChecks(check, say); }},
     {"gate",
      [](TacticCheck const& check, TacticSay const& say, TacticSuiteInputs const&) { RunGateChecks(check, say); }},
-    {"hold", [](TacticCheck const& check, TacticSay const& say, TacticSuiteInputs const&)
-     { ArenaInterruptSim::RunHoldSelftest(check, say); }},
 }};
 
 // Runs one suite: every failure and every line of the suite go to print with the prefix "TACTICS selftest <name>",

@@ -1313,37 +1313,3 @@ bool TeamCcAction::Execute(Event /*event*/)
     botAI->GetTactics().NoteTacticUse(TacticId::Cc);
     return true;
 }
-
-void TacticInterruptStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
-{
-    Player* const bot = botAI->GetBot();
-    auto const knows = [this](char const* spell)
-    { return botAI->GetAiObjectContext()->GetValue<uint32>("spell id", spell)->Get() != 0; };
-    auto const add = [&triggers](char const* trigger, char const* action, float relevance)
-    { triggers.push_back(new TriggerNode(trigger, {NextAction(action, relevance)})); };
-
-    // The spec index (talent tab) of the spec tables that wire their own kick (ShadowTable.h: the silence rows;
-    // MarksmanshipTable.h: silencing shot), which is never doubled here
-    uint8 const tab = AiFactory::GetPlayerSpecTab(bot);
-    switch (bot->getClass())
-    {
-        case CLASS_MAGE:
-            // the mage tables hold counterspell on the bot's own target and on an enemy healer (KC.46)
-            if (knows("counterspell"))
-                add("tactic interrupt counterspell", "counterspell", ACTION_INTERRUPT + 1);
-            break;
-        case CLASS_PRIEST:
-            if (tab != PRIEST_TAB_SHADOW && knows("silence"))
-            {
-                add("tactic interrupt silence", "silence", ACTION_INTERRUPT + 1);
-                add("tactic interrupt silence on enemy healer", "silence on enemy healer", ACTION_INTERRUPT);
-            }
-            break;
-        case CLASS_HUNTER:
-            if (tab != HUNTER_TAB_MARKSMANSHIP && knows("silencing shot"))
-                add("tactic interrupt silencing shot", "silencing shot", ACTION_INTERRUPT);
-            break;
-        default:
-            break;
-    }
-}

@@ -555,22 +555,4 @@ Unit* PickCast(PlayerbotAI* botAI, uint32 toolId)
     int const best = Pick(std::span<Candidate const>(casts.data(), count), tool->CalcCastTime(source));
     return best < 0 ? nullptr : units[static_cast<std::size_t>(best)];
 }
-
-bool StopsUnclaimed(PlayerbotAI* botAI, uint32 toolId, Unit* unit)
-{
-    Player* const bot = botAI->GetBot();
-    SpellInfo const* const tool = toolId && bot && unit ? sSpellMgr->GetSpellInfo(toolId) : nullptr;
-    if (!tool || !unit->IsInWorld() || !unit->IsAlive())
-        return false;
-
-    Unit* const source = PetCasts(bot, toolId) ? static_cast<Unit*>(bot->GetPet()) : static_cast<Unit*>(bot);
-    if (!source)
-        return false;
-
-    Running const run = ReadRunning(unit);
-    if (!run.spell || !Stops(ToolEffects(tool, unit, source), run.cast))
-        return false;
-
-    return !SeenKey(botAI, CastKey(unit->GetGUID().GetRawValue(), run.cast.spell, run.cast.start));
-}
 }  // namespace GroupClaims

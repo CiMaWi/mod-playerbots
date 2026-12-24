@@ -14,10 +14,6 @@ namespace
 {
 using Row = ConfigRow<FocusConfig>;
 
-// The caps of the old reads (a larger value is capped, now with a warning)
-constexpr uint32 MaxPct = 100;
-constexpr uint32 MaxMargin = 255;
-
 constexpr Row RetiredRow(char const* key) { return {key, &FocusConfig::Retired, 0, 0, ConfigKind::Retired}; }
 
 // The keys of the removed tactics Hold and Plan: the skill gate of each, the numbers of Hold and those of the plan
@@ -76,17 +72,68 @@ constexpr std::array<Row, 22> RetiredFocusRows = {{
     RetiredRow("MoonRetryMs"),
 }};
 
-constexpr std::array<Row, 3> FocusTargetRows = {{
-    {"MoonPctAtTeamwork1", &FocusConfig::FocusTargetMoonPctAtTeamwork1, 0, MaxPct},
-    {"MoonPctAtTeamwork99", &FocusConfig::FocusTargetMoonPctAtTeamwork99, 0, MaxPct},
-    {"KickBonus", &FocusConfig::FocusTargetKickBonus, 0, MaxMargin},
+// The keys of the removed tactics Interrupt and FocusTarget
+constexpr std::array<Row, 41> RetiredInterruptRows = {{
+    RetiredRow("Enable"),
+    RetiredRow("Scope"),
+    RetiredRow("KnownFromSkill"),
+    RetiredRow("UseChanceAtSkill1"),
+    RetiredRow("UseChanceAtSkill99"),
+    RetiredRow("HealSharePctAtSkill1"),
+    RetiredRow("HealSharePctAtSkill99"),
+    RetiredRow("DamageSharePct"),
+    RetiredRow("CcSharePct"),
+    RetiredRow("MaxSharePct"),
+    RetiredRow("SigmaPctAtSkill1"),
+    RetiredRow("SigmaPctAtSkill99"),
+    RetiredRow("UrgentHpPct"),
+    RetiredRow("CancelSharePct"),
+    RetiredRow("CancelMinCasts"),
+    RetiredRow("PatienceSharePct"),
+    RetiredRow("HoldForHealer"),
+    RetiredRow("HealerCacheMs"),
+    RetiredRow("UsePctAtSkill1"),
+    RetiredRow("UsePctAtSkill99"),
+    RetiredRow("AttentionMsAtSkill1"),
+    RetiredRow("AttentionMsAtSkill99"),
+    RetiredRow("HoldPolicy"),
+    RetiredRow("HoldKnowPctAtKnowledge1"),
+    RetiredRow("HoldKnowPctAtKnowledge99"),
+    RetiredRow("HoldAssumedCastMs"),
+    RetiredRow("HoldInstantSeenMs"),
+    RetiredRow("HoldHpHighPct"),
+    RetiredRow("HoldHpLowPct"),
+    RetiredRow("HoldRecentCastHealMs"),
+    RetiredRow("HoldRecentHpShiftPct"),
+    RetiredRow("HoldInstantCoverPct"),
+    RetiredRow("HoldWindowMarginMs"),
+    RetiredRow("HoldMotivationPctAtKnowledge1"),
+    RetiredRow("HoldMotivationPctAtKnowledge99"),
+    RetiredRow("HoldMsAtPatience0"),
+    RetiredRow("HoldMsAtPatience100"),
+    RetiredRow("HoldResetMs"),
+    RetiredRow("HoldTrendHorizonMs"),
+    RetiredRow("HoldTrendPctAtKnowledge1"),
+    RetiredRow("HoldTrendPctAtKnowledge99"),
+}};
+
+constexpr std::array<Row, 8> RetiredFocusTargetRows = {{
+    RetiredRow("Enable"),
+    RetiredRow("Scope"),
+    RetiredRow("KnownFromSkill"),
+    RetiredRow("UseChanceAtSkill1"),
+    RetiredRow("UseChanceAtSkill99"),
+    RetiredRow("MoonPctAtTeamwork1"),
+    RetiredRow("MoonPctAtTeamwork99"),
+    RetiredRow("KickBonus"),
 }};
 }  // namespace
 
 ConfigFamily<FocusConfig> const RetiredHoldFamily{"Playerbots.Tactics.Hold.", RetiredHoldRows};
 ConfigFamily<FocusConfig> const RetiredPlanFamily{"Playerbots.Tactics.Plan.", RetiredPlanRows};
 ConfigFamily<FocusConfig> const RetiredFocusFamily{"Playerbots.Tactics.Focus.", RetiredFocusRows};
-ConfigFamily<FocusConfig> const FocusTargetFamily{"Playerbots.Tactics.FocusTarget.", FocusTargetRows};
+ConfigFamily<FocusConfig> const RetiredInterruptFamily{"Playerbots.Tactics.Interrupt.", RetiredInterruptRows};
+ConfigFamily<FocusConfig> const RetiredFocusTargetFamily{"Playerbots.Tactics.FocusTarget.", RetiredFocusTargetRows};
 
 FocusConfig& FocusConfigStorage()
 {

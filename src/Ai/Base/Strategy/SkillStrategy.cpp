@@ -10,8 +10,6 @@
 #include <string>
 #include <unordered_set>
 
-#include "ArenaFocusTarget.h"
-#include "ArenaInterrupt.h"
 #include "BotTactics.h"
 #include "CastPayNow.h"
 #include "GameTime.h"
@@ -541,25 +539,17 @@ SkillReaction::Additions SkillMultiplier::PriceOf(ActionClass const& actionClass
     price.Behind = target && target != bot && bot->IsHostileTo(target) &&
                    !bot->HasInArc(params.ConeDegrees * static_cast<float>(M_PI) / 180.0f, target);
     price.Ease = actionClass.Ease;
-    // An action on an enemy that is not the bot's target acts on a new target, on its focus target (G4e) at the focus
-    // ease; on a friend the button's ease stays
+    // An action on an enemy that is not the bot's target acts on a new target; on a friend the button's ease stays
     if (price.Ease != ReactionEase::NewTarget && target && target != bot && bot->IsHostileTo(target) &&
         AI_VALUE(Unit*, "current target") != target)
-        price.Ease = FocusActionEase(price.Ease, true, TacticHooks::OnFocus(botAI->GetTactics(), target));
+        price.Ease = ReactionEase::NewTarget;
 
     if (category != SkillNoticeCategory::Interrupt)
         return price;
 
-    // Without the Interrupt tactic a kick goes at the first cast the bot sees, without judging the spell: the shortcut.
-    // With it (G5b) a bot that judged the cast pays the deep check and, with several enemies casting, the choice.
+    // A kick goes at the cast the bot sees, without judging the spell: the shortcut
     price.Thinks = true;
     price.Depth = ReactionThinkDepth::Shortcut;
-    InterruptCastSlot const* const decided = target ? TacticHooks::DecidedCast(botAI, target) : nullptr;
-    if (decided && decided->Deep)
-    {
-        price.Depth = ReactionThinkDepth::Deep;
-        price.Options = std::max<uint32>(1, decided->Casting);
-    }
 
     if (target)
     {

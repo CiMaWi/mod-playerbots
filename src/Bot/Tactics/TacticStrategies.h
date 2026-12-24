@@ -37,10 +37,9 @@ constexpr uint32 TACTICS_CC = TacticBit(TacticId::Cc) | TacticBit(TacticId::OwnC
 constexpr uint32 TACTICS_COVER =
     TacticBit(TacticId::Stand) | TacticBit(TacticId::KeepOff) | TacticBit(TacticId::Far28) | TacticBit(TacticId::Hide);
 
-constexpr std::array<TacticStrategyRow, 6> TACTIC_STRATEGY_ROWS = {{
+constexpr std::array<TacticStrategyRow, 5> TACTIC_STRATEGY_ROWS = {{
     {TACTICS_CC, "tactic cc", TacticEngine::Combat, false},
     {TACTICS_CC, "pvp cc", TacticEngine::Combat, false},
-    {TacticBit(TacticId::Interrupt), "tactic interrupt", TacticEngine::Combat, false},
     {TacticBit(TacticId::Dispel), "tactic dispel", TacticEngine::Combat, true},
     {TacticBit(TacticId::Search), "tactic search", TacticEngine::Combat, false},
     {TacticBit(TacticId::Search), "tactic search", TacticEngine::NonCombat, false},

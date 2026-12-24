@@ -27,8 +27,6 @@ class Unit;
 struct CastNote;
 struct CcBotState;
 struct FakeBotState;
-struct FocusTargetState;
-struct InterruptBotState;
 struct PathBotState;
 struct TrackBotState;
 struct TurnBotState;
@@ -86,14 +84,9 @@ public:
     void NoteTacticUse(TacticId id) const;
     // The tactic states below are made at first use, their numbers from the bot's skill (SetSkill recomputes the
     // numbers of the states that exist).
-    // The focus target (FocusTargetState.h, G4e). The bot's own update; the GM commands on the world thread while the
-    // maps wait.
-    FocusTargetState& GetFocusTarget();
     // Crowd control (CcState.h, G4b): the cached CcParams, the DR memory, the rank-resolved table and the trigger's
     // answer. The bot's own update and the aura hooks on its map thread; the GM commands on the world thread.
     CcBotState& GetCcState();
-    // Interrupts (ArenaInterrupt.h, G5b): the bot's decisions on the enemy casts in view. The bot's own update.
-    InterruptBotState& GetInterruptState();
     // Fake casts (NaturalCast.h, G5e), natural turning (NaturalTurn.h,
     // G2a) and tracking (NaturalMove.h, G2b): each bot's state, made at first use. The bot's own update (and the
     // aura or spell hooks on its map thread); the GM commands on the world thread while the maps wait.
@@ -106,7 +99,7 @@ public:
     // memory, the tracking ring, the followers), only for a bot the live test admits (TacticFollowers.h; true when it
     // ran). probed: the check's context probe
     bool OnCheck(uint32 nowMs, bool busyModel, TacticContext probed);
-    // After prepare() in PlayerbotAI::CastSpell: the harness counts, the focus act and the trace, with the tactics'
+    // After prepare() in PlayerbotAI::CastSpell: the harness counts and the trace, with the tactics'
     // hooks (TacticHooks.h) in their order. note: what CastSpell read before prepare() changed the target
     // (BotTacticsInternal.h)
     void AfterCast(uint32 spellId, SpellInfo const* spellInfo, Spell* spell, Unit* target, CastNote const& note);
@@ -122,9 +115,6 @@ public:
     // gates on every Player::Update while its work bit is set (SetNaturalPreGate(true)). nowMs = getMSTime().
     void StepNaturalPreGate(uint32 nowMs);
     void SetNaturalPreGate(bool on);
-    // The Interrupt tactic's hook (enabled here): true when the bot's kick may go at the enemy's cast now. One
-    // decision per cast (the shortcut or the judging path), its commit point from the bar's start.
-    bool DecideInterrupt(Unit* enemy);
     // Debug snapshot for .playerbots tactics show (world thread): the last "fight enemies" result
     void SetFightEnemiesSnapshot(GuidVector const& enemies);
     uint32 GetFightEnemiesSnapshot(std::array<ObjectGuid, TACTIC_FIGHT_ENEMIES_MAX>& enemies) const;
@@ -154,13 +144,11 @@ private:
     bool timingCombat = false;
     uint32 countsMs = 0;  // SampleCounts
     FocusSampleState focusSample;
-    std::unique_ptr<FocusTargetState> focusTarget;  // made at first use (GetFocusTarget); complete in BotTactics.cpp
-    std::unique_ptr<CcBotState> ccState;            // made at first use (GetCcState); complete in BotTactics.cpp
-    std::unique_ptr<InterruptBotState> interruptState;  // made at first use (GetInterruptState); the same
-    std::unique_ptr<FakeBotState> fakeState;            // the same (GetFakeState)
-    std::unique_ptr<TurnBotState> turnState;            // the same (GetTurnState)
-    std::unique_ptr<TrackBotState> trackState;          // the same (GetTrackState)
-    std::unique_ptr<PathBotState> pathState;            // the same (GetPathState)
+    std::unique_ptr<CcBotState> ccState;        // made at first use (GetCcState); complete in BotTactics.cpp
+    std::unique_ptr<FakeBotState> fakeState;    // the same (GetFakeState)
+    std::unique_ptr<TurnBotState> turnState;    // the same (GetTurnState)
+    std::unique_ptr<TrackBotState> trackState;  // the same (GetTrackState)
+    std::unique_ptr<PathBotState> pathState;    // the same (GetPathState)
     std::atomic<uint32> fightEnemyCount{0};
     std::array<std::atomic<uint64>, TACTIC_FIGHT_ENEMIES_MAX> fightEnemies{};
 };
