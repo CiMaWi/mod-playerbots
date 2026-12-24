@@ -280,6 +280,17 @@ void TestPlaces()
     }
     {
         Board board;
+        board.Rules.Groups = 1;
+        board.Own({ST, BS}).Put(2, AT[ST]).Put(13, AT[BS]).Foe(4, AT[LM]);
+        CheckState(board, "Guard ST 2, Guard BS 2, Take LM 11", "the nearest place, whoever is known there");
+        board.Rules.FoeYards = 40.0f;
+        CheckState(board, "Guard ST 2, Guard BS 2, Take FA 11", "a little further where nobody is known");
+        for (size_t i = 2; i < 15; ++i)
+            board.State.Members[i].Holds = TaskKey{TaskKind::Take, LM};
+        CheckState(board, "Guard ST 2, Guard BS 2, Take LM 11", "but who is under way does not turn for four");
+    }
+    {
+        Board board;
         board.Own({ST, BS}).Put(2, AT[ST]).Put(13, AT[BS]);
         CheckState(board, "Guard ST 2, Guard BS 2, Take LM 6, Take FA 5", "two at each quiet place, the rest on");
     }

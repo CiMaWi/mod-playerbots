@@ -79,7 +79,8 @@ constexpr std::array CHOICE_RULES = {ChoiceRule{"restescorts", &MapRules::RestEs
                                      ChoiceRule{"presses", &MapRules::Presses},
                                      ChoiceRule{"goeson", &MapRules::GoesOn}};
 constexpr std::array NUMBER_RULES = {NumberRule{"killseconds", &MapRules::KillSeconds},
-                                     NumberRule{"goalstick", &MapRules::GoalStick}};
+                                     NumberRule{"goalstick", &MapRules::GoalStick},
+                                     NumberRule{"foeyards", &MapRules::FoeYards}};
 
 bool SetRule(MapRules& rules, std::string_view name, uint32 value)
 {

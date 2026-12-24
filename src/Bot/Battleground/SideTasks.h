@@ -80,6 +80,7 @@ struct MapRules
     float AssaultSeconds = 60.0f;  // until a place turns; 0 where heads are counted instead
     float HeadSeconds = 60.0f;     // there: until a place turns with one enemy more than ours
     float GoalStick = 200.0f;      // yards another goal must be nearer by to replace the one under way
+    float FoeYards = 0.0f;         // of way a group goes further for each enemy known there less than at another place
     bool BothOut = false;          // both flags have left their stands: a fallen one is part of the same hunt
     Point Middle;                  // where a reserve waits on a map without places
 };
@@ -646,8 +647,11 @@ private:
                 underWay |= member.Holds == key;
             }
             float const mean = counted ? way / static_cast<float>(counted) : 0.0f;
-            goals.push_back(
-                {&place, mean / place.Worth - (underWay ? _rules.GoalStick : 0.0f), _state.Enemies(place.At).Number});
+            int const enemies = _state.Enemies(place.At).Number;
+            goals.push_back({&place,
+                             (mean + _rules.FoeYards * static_cast<float>(enemies)) / place.Worth -
+                                 (underWay ? _rules.GoalStick : 0.0f),
+                             enemies});
         }
         std::sort(goals.begin(), goals.end(), [](Goal const& a, Goal const& b) { return a.Cost < b.Cost; });
 
