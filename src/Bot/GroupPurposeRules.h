@@ -70,11 +70,15 @@ enum class EndReason : uint8_t
     Replaced = 9,    // a purpose a company took over (its aim)
     // Dungeons-2 WE5: a set-out dungeon party not all inside within Playerbots.Assembly.DungeonEntrySeconds
     // (EntryBoundPassed)
-    NeverIn = 10
+    NeverIn = 10,
+    // PvE development WPE40: a raid's ends (plan section 3.6)
+    Stuck = 11,  // its driver gave up every boss that is left (mod-dungeon-clear's DcWipeRules::OnRaidWipe)
+    TooFew = 12  // fewer members left than the least number a raid of its size goes with (RaidEnds)
 };
 constexpr uint8_t HANDED_OVER_SLOT = 6;  // END_WORDS' empty slot: the hand-over's code, no end reason
-constexpr std::array<std::string_view, 11> END_WORDS = {
-    "", "done", "failed", "deadline", "cancelled", "lost_member", "", "no_plan", "person_left", "replaced", "never_in"};
+constexpr std::array<std::string_view, 13> END_WORDS = {
+    "",        "done",        "failed",   "deadline", "cancelled", "lost_member", "",
+    "no_plan", "person_left", "replaced", "never_in", "stuck",     "too_few"};
 
 // A console `group purpose` set without seconds; an assembly's default is Playerbots.Assembly.DeadlineSeconds
 constexpr uint32_t DEFAULT_DEADLINE_SECONDS = 3600;
@@ -223,7 +227,8 @@ inline bool EntersInstance(Kind kind) { return kind == Kind::Dungeon || kind == 
 // Dungeons WD5f: a Ready dungeon purpose holds its party at the meeting place until it sets out (DungeonWish::SetsOut).
 // The step tells them apart, stored and published like an assembly's step, which the hand-over clears. A handed-over
 // dungeon's steps, in order: 0 waits at the meeting place, SET_OUT_STEP goes in (WD6a), ALL_IN_STEP stands inside one
-// instance for the driver's start (WD6b), RUN_STEP the driver started the run
+// instance for the driver's start (WD6b), RUN_STEP the driver started the run, or a raid ends before that (CloseWayIn):
+// nobody goes in any more and no run starts
 constexpr uint8_t SET_OUT_STEP = 1;
 constexpr uint8_t ALL_IN_STEP = 2;
 constexpr uint8_t RUN_STEP = 3;
@@ -464,9 +469,9 @@ inline uint32_t RunSeconds(Kind kind, uint32_t dungeonSeconds)
 // The members a party still needs to go on: more than half of what it set out with
 constexpr uint32_t LeastMembers(uint32_t party) { return party / 2 + 1; }
 
-// Dungeons WD5c: the driver's run end (mod-dungeon-clear) reaches a dungeon purpose, the visit's end (WOP22b) an
-// objective's; done when all is cleared or the point taken, failed when the run ended without that
-inline bool TakesRunEnd(Kind kind) { return kind == Kind::Dungeon || kind == Kind::Objective; }
+// Dungeons WD5c: the driver's run end (mod-dungeon-clear) reaches a dungeon purpose or a raid's (WPE40), the visit's
+// end (WOP22b) an objective's; done when all is cleared or the point taken, failed when the run ended without that
+inline bool TakesRunEnd(Kind kind) { return EntersInstance(kind) || kind == Kind::Objective; }
 inline EndReason RunEndReason(bool done) { return done ? EndReason::Done : EndReason::Failed; }
 
 // The run end is held while a bot member still stands in a dungeon: the release takes the members out of the group,
@@ -475,6 +480,18 @@ inline EndReason RunEndReason(bool done) { return done ? EndReason::Done : EndRe
 inline bool EndsHeldRun(bool anyInside, uint32_t heldSince, uint32_t now, uint32_t boundSeconds)
 {
     return !anyInside || now - heldSince >= boundSeconds;
+}
+
+// PvE development WPE40: a raid ends between its fights; past its deadline a last fight gets this long
+constexpr uint32_t RAID_LAST_FIGHT_SECONDS = 900;
+
+// PvE development WPE40: what ends a raid from Ready on when its driver does not: its evening is over, or too few
+// members are left. None: it goes on. least 0: its size is not known
+inline EndReason RaidEnds(uint32_t members, uint32_t least, uint32_t deadline, uint32_t now, bool fighting)
+{
+    if (now >= deadline && (!fighting || now - deadline >= RAID_LAST_FIGHT_SECONDS))
+        return EndReason::Deadline;
+    return members < least && !fighting ? EndReason::TooFew : EndReason::None;
 }
 
 // The `Purpose ended` row's amount
@@ -727,6 +744,17 @@ public:
     // has none or its party is not set out
     bool AllIn(uint32_t asker) { return Advance(asker, SET_OUT_STEP, ALL_IN_STEP); }
 
+    // PvE development WPE40: a fixture's shorter (or longer) time to the deadline. False for a purpose without one
+    bool SetDeadline(uint32_t asker, uint32_t deadline)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || !HasDeadline(it->second.kind) || !deadline)
+            return false;
+
+        it->second.deadline = deadline;
+        return true;
+    }
+
     // Dungeons WD6b: the driver started the all-in party's run, RUN_STEP; once per purpose. False when the asker has
     // none or its party is not all in. Dungeons-2 WE5: the run's own deadline counts from here (the start row), not
     // from the hand-over at Ready, whose deadline bounded the way in
@@ -735,6 +763,31 @@ public:
         if (!Advance(asker, ALL_IN_STEP, RUN_STEP))
             return false;
         _byAsker.find(asker)->second.deadline = deadline;
+        return true;
+    }
+
+    // PvE development WPE40: the raids RaidEnds judges, in asker order
+    std::vector<uint32_t> ReadyRaids() const
+    {
+        std::vector<uint32_t> raids;
+        for (auto const& [asker, purpose] : _byAsker)
+            if (purpose.kind == Kind::Raid && purpose.state == State::Ready)
+                raids.push_back(asker);
+
+        std::sort(raids.begin(), raids.end());
+        return raids;
+    }
+
+    // PvE development WPE40: a raid whose end is held before its run started: RUN_STEP, so nobody goes in any more and
+    // no driver starts. False when there was nothing to close
+    bool CloseWayIn(uint32_t asker)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || !EntersInstance(it->second.kind) || it->second.state != State::Ready ||
+            it->second.step >= RUN_STEP)
+            return false;
+
+        it->second.step = RUN_STEP;
         return true;
     }
 

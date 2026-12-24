@@ -24,6 +24,12 @@
 //    walk out;
 // 10. no state without an exit: preparing ends at the deadline, saved at the shutdown or cancel, restoring at the
 //     restore wait.
+// PvE development WPE40 (a raid as a run) adds two over whole evenings of a raid, played against the purpose rules
+// (GroupPurposeRules.h) and this book as GroupPurposeMgr wires them, with drivers that never start or never end, fights
+// that never end, members who leave and members who never walk out (the bound on the tries is the driver's:
+// mod-dungeon-clear's dc-wipe-rules selftest):
+// 11. every raid ends, once, with a reason of its own, within its running time, its last fight and the walk out;
+// 12. once its end is held nobody goes in and no run starts.
 
 #include <algorithm>
 #include <array>
@@ -69,7 +75,7 @@ struct Invariant
     std::string first = "";
 };
 
-std::array<Invariant, 10> invariants = {{{"every run present at prepare is saved by the deadline"},
+std::array<Invariant, 12> invariants = {{{"every run present at prepare is saved by the deadline"},
                                          {"saved settled only if settled at the save; a fight unsettles"},
                                          {"a run is saved at most once per stop"},
                                          {"prepare twice keeps the deadline; cancel restores running, rows, holds"},
@@ -78,7 +84,9 @@ std::array<Invariant, 10> invariants = {{{"every run present at prepare is saved
                                          {"never resumed with a difference from the row"},
                                          {"a restore twice does nothing"},
                                          {"the restore grants and completes nothing"},
-                                         {"no state without an exit"}}};
+                                         {"no state without an exit"},
+                                         {"every raid ends once, within its evening's bounds"},
+                                         {"nobody goes in and no run starts after a raid's end is held"}}};
 
 std::string context;
 
@@ -1029,6 +1037,180 @@ void Search(std::uint64_t seed)
     std::cout << "search: " << saves << " saves, " << restarts << " restarts, " << resumes << " resumes\n";
     Check(saves > 2000 && restarts > 200 && resumes > 50, "the search reached saves, restarts and resumes");
 }
+
+// WPE40: a stop during a raid: forty members do not fit the row yet (WPE43), so the raid ends no_record at the restart
+void RaidStop()
+{
+    std::vector<uint32_t> members;
+    for (uint32_t guid = 1; guid <= 40; ++guid)
+        members.push_back(guid);
+    Record record;
+    record.asker = 1;
+    record.map = 409;
+    record.instance = 7;
+    record.members = members;
+    Check(FormatMembers(members).empty() && !Admissible(record), "a raid's row is not admissible yet");
+    Book book;
+    StartupResult const start = book.Startup(100, {record}, {{1, RUN_STEP, members}});
+    Check(Has(start.dropRows, 1) && Has(start.login, 1) && book.Find(1) && book.Find(1)->noRecord,
+          "its row goes and its members log in");
+    RestoreFacts facts;
+    for (uint32_t const guid : members)
+        facts.members.push_back({guid, true, true, 409, 7});
+    PassResult const pass =
+        book.Pass(101, [](uint32_t) { return RunFacts(); }, [&facts](uint32_t, Record const&) { return facts; }, WAIT);
+    Check(pass.acts.size() == 1 && pass.acts[0].act == Act::WalkOut && pass.acts[0].reason == EndReason::NoRecord,
+          "once they are online it ends no_record and they walk out");
+}
+
+// WPE40: whole evenings of a raid, in GroupPurposeMgr::Update's order: the driver's run end, the held ends, the
+// set-out, the way in, the raids' own ends, then the driver's start. A pass comes every 1 to 20 s
+void RaidEvenings(std::uint64_t seed)
+{
+    constexpr uint32_t SIZE = 40;
+    constexpr uint32_t LEAST = 36;
+    constexpr uint32_t ENTRY_SECONDS = 1800;
+    constexpr uint32_t LEAVE_SECONDS = 900;
+    constexpr uint32_t STEP_SECONDS = 20;
+    constexpr uint32_t ASKER = 1;
+    constexpr uint32_t GROUP = 9;
+    Rng rng{seed ^ 0x40ULL};
+    std::map<PurposeEnd, int> ends;
+    int endedInFight = 0;
+    int closedWayIn = 0;
+    for (int evening = 0; evening < 4000; ++evening)
+    {
+        context = "evening " + std::to_string(evening);
+        uint32_t now = rng.Range(1000, 5000);
+        GroupPurposeRules::Book purposes;
+        Book runs;
+        GroupPurposeRules::Purpose raid;
+        raid.asker = ASKER;
+        raid.group = GROUP;
+        raid.kind = GroupPurposeRules::Kind::Raid;
+        raid.target = 48;
+        raid.state = GroupPurposeRules::State::Gathering;
+        raid.deadline = now + 600;
+        purposes.Set(raid, now);
+        purposes.Move(ASKER, GroupPurposeRules::State::Ready);
+        purposes.HandOver(ASKER, now + GroupPurposeRules::RAID_RUN_SECONDS, now);
+
+        // The evening's nature: what never happens and how long the rest takes
+        bool const neverStarts = rng.Chance(100);
+        bool const straggler = rng.Chance(100);                              // one member never gets in
+        bool const endlessFight = rng.Chance(100);                           // once begun, a fight never ends
+        bool const neverOut = rng.Chance(100);                               // a member never finds the way out
+        uint32_t const leavers = rng.Chance(300) ? rng.Range(1, 8) : 0;      // per mille of the passes
+        uint32_t const runEnd = rng.Chance(500) ? rng.Range(60, 14000) : 0;  // seconds of running; 0: never
+        PurposeEnd const driverEnd = std::array{PurposeEnd::Done, PurposeEnd::Stuck, PurposeEnd::Failed}[rng.Below(3)];
+
+        uint32_t members = SIZE;
+        uint32_t inside = 0;
+        uint32_t setOutAt = 0;
+        uint32_t boundFrom = now;  // the running time counts from Ready, anew from the start
+        uint32_t startedAt = 0;
+        bool fighting = false;
+        bool driver = false;
+        PurposeEnd held = PurposeEnd::None;
+        uint32_t heldAt = 0;
+        int ended = 0;
+        PurposeEnd reason = PurposeEnd::None;
+
+        auto const hold = [&](PurposeEnd end)
+        {
+            if (held != PurposeEnd::None)
+                return false;
+            held = end;
+            heldAt = now;
+            return true;
+        };
+        auto const endRaid = [&](PurposeEnd end)
+        {
+            if (!hold(end))
+                return;
+            closedWayIn += purposes.CloseWayIn(ASKER);
+            endedInFight += fighting;
+            runs.End(ASKER, end);
+            driver = false;
+        };
+        for (int guard = 0; guard < 100000 && purposes.ByAsker(ASKER); ++guard)
+        {
+            now += rng.Range(1, STEP_SECONDS);
+            // The world: members leave, fights come and go, the held raid's members walk out
+            if (leavers && members > 2 && rng.Chance(leavers))
+            {
+                --members;
+                inside = std::min(inside, members);
+            }
+            fighting = inside && (fighting ? endlessFight || rng.Chance(800) : driver && rng.Chance(200));
+            if (held != PurposeEnd::None && !fighting && inside > (neverOut ? 1u : 0u) && rng.Chance(500))
+                --inside;
+
+            uint32_t const insideBefore = inside;
+            if (driver && runEnd && now - startedAt >= runEnd)
+            {
+                driver = false;
+                Check(GroupPurposeRules::TakesRunEnd(purposes.ByAsker(ASKER)->kind), "a raid hears its driver");
+                if (hold(driverEnd))
+                    runs.End(ASKER, driverEnd);
+            }
+            if (held != PurposeEnd::None &&
+                GroupPurposeRules::EndsHeldRun(inside || fighting, heldAt, now, LEAVE_SECONDS))
+            {
+                ended += purposes.End(ASKER, held).has_value();
+                reason = held;
+                runs.Gone(ASKER);
+                break;
+            }
+            if (!purposes.WaitingToSetOut().empty() && rng.Chance(20) && purposes.SetOut(ASKER))
+                setOutAt = now;
+            if (!purposes.SetOutDungeons().empty())
+            {
+                if (inside < members - (straggler ? 1 : 0))
+                    inside = std::min(members - (straggler ? 1 : 0), inside + rng.Below(4));
+                if (inside == members)
+                    purposes.AllIn(ASKER);
+                else if (GroupPurposeRules::EntryBoundPassed(GroupPurposeRules::SET_OUT_STEP, setOutAt, now,
+                                                             ENTRY_SECONDS))
+                    endRaid(PurposeEnd::NeverIn);
+            }
+            for (uint32_t const asker : purposes.ReadyRaids())
+                if (held == PurposeEnd::None)
+                    if (PurposeEnd const end = GroupPurposeRules::RaidEnds(
+                            members, LEAST, purposes.ByAsker(asker)->deadline, now, fighting);
+                        end != PurposeEnd::None)
+                        endRaid(end);
+            bool const wasHeld = held != PurposeEnd::None;
+            bool started = false;
+            if (!neverStarts && purposes.ByAsker(ASKER)->step == GroupPurposeRules::ALL_IN_STEP && rng.Chance(300))
+                started = purposes.RunStarted(ASKER, now + GroupPurposeRules::RAID_RUN_SECONDS);
+            if (started)
+            {
+                Check(runs.Start(ASKER, 409, 7), "the started run is tracked");
+                driver = true;
+                startedAt = boundFrom = now;
+            }
+            if (wasHeld)
+                Hold(12, !started && inside <= insideBefore && purposes.SetOutDungeons().empty(),
+                     "a start or an entry after the end");
+            Hold(11,
+                 now <= boundFrom + GroupPurposeRules::RAID_RUN_SECONDS + GroupPurposeRules::RAID_LAST_FIGHT_SECONDS +
+                            LEAVE_SECONDS + 3 * STEP_SECONDS,
+                 "still there past its evening");
+        }
+        Hold(11, ended == 1 && !purposes.ByAsker(ASKER) && !runs.Find(ASKER) && reason != PurposeEnd::None,
+             "not ended once");
+        ++ends[reason];
+    }
+    std::cout << "raid evenings:";
+    for (auto const& [end, count] : ends)
+        std::cout << " " << GroupPurposeRules::EndWord(end) << " " << count;
+    std::cout << "; ended in a fight " << endedInFight << ", before the run " << closedWayIn << "\n";
+    for (PurposeEnd const end : {PurposeEnd::Done, PurposeEnd::Failed, PurposeEnd::Stuck, PurposeEnd::Deadline,
+                                 PurposeEnd::TooFew, PurposeEnd::NeverIn})
+        Check(ends[end] > 20, "the evenings reached the end " + std::string(GroupPurposeRules::EndWord(end)));
+    Check(endedInFight > 5 && closedWayIn > 50, "the evenings reached an endless fight and an end before the run");
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -1040,6 +1222,8 @@ int main(int argc, char** argv)
     InvariantCases();
     TableCases();
     Search(seed);
+    RaidStop();
+    RaidEvenings(seed);
 
     std::ostringstream hex;
     hex << std::hex << seed;

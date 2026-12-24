@@ -114,8 +114,8 @@ void DungeonRunMgr::Update(uint32 diff)
     Pass(now);
 }
 
-// The first pass, once: rows without a live dungeon purpose and rows that are not admissible go; every member of a
-// remaining row and of a run-step purpose without one logs in now, ahead of the population; such a purpose ends
+// The first pass, once: rows without a live dungeon or raid purpose and rows that are not admissible go; every member
+// of a remaining row and of a run-step purpose without one logs in now, ahead of the population; such a purpose ends
 // no_record once its members are online (a later pass), so that the walk out reaches them
 void DungeonRunMgr::Startup(uint32 now)
 {
@@ -123,7 +123,7 @@ void DungeonRunMgr::Startup(uint32 now)
     _restoreSince = now;
     std::vector<PurposeFacts> purposes;
     for (GroupPurposeRules::Purpose const* purpose : GroupPurposeMgr::Instance().All())
-        if (purpose->kind == GroupPurposeRules::Kind::Dungeon)
+        if (GroupPurposeRules::EntersInstance(purpose->kind))
             purposes.push_back(
                 {purpose->asker, purpose->step,
                  purpose->step == GroupPurposeRules::RUN_STEP ? MembersOf(purpose->asker) : std::vector<uint32>()});
@@ -469,6 +469,15 @@ void DungeonRunMgr::NoteRunEnded(uint32 asker, GroupPurposeRules::EndReason end)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("DungeonRunMgr::NoteRunEnded");
     _book.End(asker, end);
+}
+
+void DungeonRunMgr::StopRun(uint32 asker, GroupPurposeRules::EndReason end)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("DungeonRunMgr::StopRun");
+    _book.End(asker, end);
+    // The words are literals, so their data ends with a 0
+    if (_hasDriver && _driver.stop)
+        _driver.stop(asker, GroupPurposeRules::EndWord(end).data());
 }
 
 void DungeonRunMgr::NotePurposeEnded(uint32 asker)

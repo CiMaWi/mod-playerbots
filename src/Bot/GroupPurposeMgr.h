@@ -163,12 +163,15 @@ public:
     // released then. Another group, or one without a purpose, ignores it. Not stored: a restart leaves the purpose to
     // its deadline
     void QueueRunEnd(uint32 group, bool done);
+    // Any thread (PvE development WPE40): the same for a raid whose driver gave up every boss that is left
+    void QueueRunStuck(uint32 group);
 
     // playerbots group list | purpose <bot> <kind> <map> <x> <y> <z> [<seconds> [<target>]] | purpose end <bot> |
-    // check <bot> ..
+    // purpose left <bot> <seconds> | check <bot> ..
     static bool HandleListCommand(ChatHandler* handler, char const* args);
     static bool HandlePurposeCommand(ChatHandler* handler, char const* args);
     static bool HandlePurposeEndCommand(ChatHandler* handler, char const* args);
+    static bool HandlePurposeLeftCommand(ChatHandler* handler, char const* args);
     static bool HandleCheckCommand(ChatHandler* handler, char const* args);
 
 private:
@@ -180,7 +183,8 @@ private:
         Leave,  // any other removal (WS12d: assembly loses the member)
         Disband,
         RunDone,  // dungeons WD5c: the driver's run end
-        RunFailed
+        RunFailed,
+        RunStuck
     };
     // A run end held until the members are out (dungeons WD5c)
     struct HeldEnd
@@ -204,6 +208,10 @@ private:
     void Emit(GroupPurposeRules::Purpose const& purpose, char const* source, int64 amount) const;
     bool EndPurpose(uint32 asker, GroupPurposeRules::EndReason reason, uint8 step, bool release);
     void EndHeldRuns(uint32 now);
+    // PvE development WPE40: a raid ends when its evening is over or too few members are left (RaidEnds); EndRaid holds
+    // the end until the members are out, as a run end, and has the driver stop and lead them out
+    void EndRaids(uint32 now);
+    void EndRaid(uint32 asker, GroupPurposeRules::EndReason reason);
     void SetOutParties(uint32 now);
     void JoinFinderParties();
     void NoteEntries(uint32 now);
