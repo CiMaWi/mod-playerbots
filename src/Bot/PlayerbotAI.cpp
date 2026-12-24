@@ -152,6 +152,7 @@
 #include "SteeringStore.h"
 #include "TacticHooks.h"
 #include "TeamRead.h"
+#include "TeamWords.h"
 #include "TestCaster.h"
 #include "TestConstraintStates.h"
 #include "TestConstraints.h"
@@ -788,6 +789,10 @@ void PlayerbotAI::Observe(uint32 elapsed, UpdateFrame& frame)
     // A counted match: how the bot lives and dies (VR8) and how it reads its team's fight (VA3)
     if (pvpTestCounting)
         PvpTestTick(this);
+
+    // Arena team play VA10: what the team is after, told to a person in it
+    if (bot->InBattleground() && bot->InArena())
+        TeamWords::Update(this, getMSTime());
 
     // casttrace: the combat record's sample rows once a second of an open fight, also through a cast (one relaxed
     // load while nothing is traced)

@@ -53,6 +53,20 @@ Unit* GroupIntents::EnemyPlayerOf(Player* reader, Player* player)
     return fights(victim) ? victim : nullptr;
 }
 
+ObjectGuid GroupIntents::FoughtBy(Player* reader, Player* member)
+{
+    if (IsRealPlayer(member) || IsSelfBot(member))
+    {
+        Unit* const enemy = EnemyPlayerOf(reader, member);
+        return enemy ? enemy->GetGUID() : ObjectGuid::Empty;
+    }
+    PlayerbotAI* const memberAI = GET_PLAYERBOT_AI(member);
+    GroupClaims::Goal const* const goal =
+        memberAI && memberAI->groupClaims ? memberAI->groupClaims->IntentOf(GroupClaims::Intent::Target, getMSTime())
+                                          : nullptr;
+    return goal ? ObjectGuid(goal->unit) : ObjectGuid::Empty;
+}
+
 void GroupIntents::WriteTarget(PlayerbotAI* botAI, Unit* enemy)
 {
     if (enemy)

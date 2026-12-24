@@ -127,8 +127,6 @@ struct Cast
 };
 Cast RunningCast(PlayerbotAI* botAI, Unit* enemy);
 
-// Whether it shows a big damage buff
-bool ShownBurst(PlayerbotAI* botAI, Unit* enemy);
 // Whether it shows a form or a buff that sheds roots and snares
 bool Sheds(PlayerbotAI* botAI, Unit* enemy);
 // Of the enemies shown within 40 yd, and for what they may have ready those out of sight whose cast was seen a moment
