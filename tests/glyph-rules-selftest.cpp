@@ -598,18 +598,38 @@ void CheckData(World const& world)
         for (std::uint32_t level = 1; level <= LAST_LEVEL; ++level)
             closed += GlyphRules::IsOpen(slot, level) != SlotOpen(level, slot);
     Check(known, "every list names six glyph items of its class");
+    // Class matchups VM15: a glyph that only changes an ability nothing presses in that build
+    constexpr std::array<std::uint32_t, 6> IDLE = {
+        41110,  // Seal of Light: a healer holds Wisdom's
+        45747,  // Hand of Salvation
+        41102,  // Turn Evil
+        42471,  // Seduction
+        45783,  // Shadowflame, which waits for three enemies
+        43417,  // Hamstring, pressed at most once in two matches
+    };
+    for (auto const& [spec, list] : world.data.lists)
+    {
+        std::string const& name = world.data.names.at(spec);
+        Check(std::set<std::uint32_t>(list.begin(), list.end()).size() == list.size(), name + " names no glyph twice");
+        if (name.ends_with(" pvp"))
+            Check(std::none_of(list.begin(), list.end(), [&IDLE](std::uint32_t item)
+                               { return std::find(IDLE.begin(), IDLE.end(), item) != IDLE.end(); }),
+                  name + " names no glyph of an ability that nothing presses");
+    }
     Check(!closed, "the slots open at 15, 15, 50, 30, 70 and 80");
     std::array<std::uint32_t, 2> types{};
     for (GlyphRules::Slot const& slot : world.data.slots)
         ++types[slot.minor];
     Check(types == std::array<std::uint32_t, 2>{3, 3}, "three slots of each type");
 
-    // Spec 3.3 names one twice, once in a minor place
-    std::vector<Glyph> const list = world.data.ListOf({3, 3});
+    // Spec 3.3's list with its second glyph again in the last place; it names a major and a minor out of their places
+    World twice = world;
+    twice.data.lists.at({3, 3}).back() = twice.data.lists.at({3, 3})[1];
+    std::vector<Glyph> const list = twice.data.ListOf({3, 3});
     std::set<std::uint32_t> once;
     for (Glyph const& glyph : list)
         once.insert(glyph.glyph);
-    Case hunter = CaseOf(world, {{3, 3}}, LAST_LEVEL);
+    Case hunter = CaseOf(twice, {{3, 3}}, LAST_LEVEL);
     for (auto& [item, copper] : hunter.reference)
         copper = 1;
     std::vector<Want> const wants = TheRule(hunter);
@@ -653,7 +673,7 @@ void CheckHeld(World const& world)
     constexpr std::uint32_t LEVEL = 30;
     constexpr std::uint32_t HEROIC_STRIKE = 43418;  // major, in the main list
     constexpr std::uint32_t BATTLE = 43395;         // minor, in the main list
-    constexpr std::uint32_t HAMSTRING = 43417;      // major, in the PvP list
+    constexpr std::uint32_t EXECUTION = 43416;      // major, in the PvP list
     constexpr std::uint32_t TAUNT = 43429;          // major, in neither
     Side main = SideOf(world, {1, 0}, LEVEL);
     Side pvp = SideOf(world, {1, 3}, LEVEL);
@@ -670,9 +690,9 @@ void CheckHeld(World const& world)
     HeldAnswer const battle = AnswerFor(BATTLE, both, 0, empty);
     Check(strike == HeldAnswer{HeldFor::Slot, 0}, "held: a wanted major glyph goes into the first major slot");
     Check(battle == HeldAnswer{HeldFor::Slot, 1}, "held: a wanted minor glyph goes into the minor slot");
-    Check(AnswerFor(HAMSTRING, both, 0, empty).use == HeldFor::OtherGroup,
+    Check(AnswerFor(EXECUTION, both, 0, empty).use == HeldFor::OtherGroup,
           "held: a glyph of the PvP group waits while the main group is active");
-    Check(AnswerFor(HAMSTRING, both, 1, empty) == HeldAnswer{HeldFor::Slot, 0},
+    Check(AnswerFor(EXECUTION, both, 1, empty) == HeldAnswer{HeldFor::Slot, 0},
           "held: it goes in once the PvP group is active");
     Check(AnswerFor(HEROIC_STRIKE, both, 1, empty).use == HeldFor::OtherGroup,
           "held: the main group's waits while the PvP group is active");
@@ -681,7 +701,7 @@ void CheckHeld(World const& world)
     std::array<std::uint32_t, GlyphRules::SLOT_COUNT> in{};
     in[0] = glyphOf(HEROIC_STRIKE);
     Check(AnswerFor(HEROIC_STRIKE, both, 0, in).use == HeldFor::Stock, "held: a second one of a glyph in its slot");
-    Check(AnswerFor(HAMSTRING, both, 0, in).use == HeldFor::OtherGroup, "held: the other group's still waits");
+    Check(AnswerFor(EXECUTION, both, 0, in).use == HeldFor::OtherGroup, "held: the other group's still waits");
     main.slots[0].glyph = glyphOf(HEROIC_STRIKE);
     main.slots[1].glyph = glyphOf(BATTLE);
     Check(AnswerFor(HEROIC_STRIKE, missing(), 0, in).use == HeldFor::Stock, "held: stock once the places are new");
