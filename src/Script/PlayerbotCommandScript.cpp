@@ -120,6 +120,7 @@ public:
             {"attack", TestPlayerMgr::HandleAttackCommand, SEC_GAMEMASTER, Console::Yes},
             {"battlegroundqueue", TestPlayerMgr::HandleBattlegroundQueueCommand, SEC_GAMEMASTER, Console::Yes},
             {"arenaqueue", TestPlayerMgr::HandleArenaQueueCommand, SEC_GAMEMASTER, Console::Yes},
+            {"arenainvite", TestPlayerMgr::HandleArenaInviteCommand, SEC_GAMEMASTER, Console::Yes},
             {"share", TestPlayerMgr::HandleShareCommand, SEC_GAMEMASTER, Console::Yes},
             {"trade", TestPlayerMgr::HandleTradeCommand, SEC_GAMEMASTER, Console::Yes},
             {"readycheck", TestPlayerMgr::HandleReadyCheckCommand, SEC_GAMEMASTER, Console::Yes},

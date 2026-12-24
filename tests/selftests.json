@@ -428,6 +428,13 @@
             "success": "kept-team: \\d+ passed, 0 failed"
         },
         {
+            "file": "matchmaker-rules-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "matchmaker-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "partner-rules-selftest.cpp",
             "includes": [
                 "src/Bot/Factory"
@@ -2277,6 +2284,54 @@
                 "src/Ai/Class/Warrior/Table"
             ],
             "success": "spec-warrior: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "overlook-selftest.cpp",
+            "includes": [
+                "src/Bot",
+                "src/Bot/Engine",
+                "src/Util",
+                "{core}/src/common",
+                "src/Bot/Skill",
+                "src/Bot/Tactics",
+                "src/Ai/World/Rpg",
+                "src/Bot/Engine/Table",
+                "src/Ai/Base/Table",
+                "tests/stubs/table",
+                "src/Ai/Class/Dk/Table",
+                "src/Ai/Class/Druid/Table",
+                "src/Ai/Class/Hunter/Table",
+                "src/Ai/Class/Mage/Table",
+                "src/Ai/Class/Paladin/Table",
+                "src/Ai/Class/Priest/Table",
+                "src/Ai/Class/Rogue/Table",
+                "src/Ai/Class/Shaman/Table",
+                "src/Ai/Class/Warlock/Table",
+                "src/Ai/Class/Warrior/Table"
+            ],
+            "success": "overlook: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "skill-answer-selftest.cpp",
+            "includes": [
+                "src/Bot/Skill",
+                "src/Bot/Engine",
+                "src/Ai/Awareness",
+                "src/Bot/Engine/Table",
+                "src/Ai/Base/Table",
+                "tests/stubs/table",
+                "src/Ai/Class/Dk/Table",
+                "src/Ai/Class/Druid/Table",
+                "src/Ai/Class/Hunter/Table",
+                "src/Ai/Class/Mage/Table",
+                "src/Ai/Class/Paladin/Table",
+                "src/Ai/Class/Priest/Table",
+                "src/Ai/Class/Rogue/Table",
+                "src/Ai/Class/Shaman/Table",
+                "src/Ai/Class/Warlock/Table",
+                "src/Ai/Class/Warrior/Table"
+            ],
+            "success": "skill-answer: \\d+ passed, 0 failed"
         },
         {
             "file": "spec-table-selftest.cpp",

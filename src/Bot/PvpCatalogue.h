@@ -59,6 +59,7 @@ public:
         uint32 Rating = 0;
         bool TokenCost = false;  // asks for items (emblems, marks, tokens)
         bool CcBreak = false;
+        bool Sold = true;  // a vendor that sells it stands in the world
     };
 
     struct SkipCounts
@@ -72,6 +73,7 @@ public:
         uint32 Duplicate = 0;
         uint32 AboveCap = 0;      // needs a level above the cap
         uint32 OutsideSteps = 0;  // with a step list: an item of no open step
+        uint32 NoVendor = 0;      // its vendors stand nowhere
     };
 
     static PvpCatalogue& Instance()
@@ -115,7 +117,8 @@ public:
                                                      SkipCounts& skipped);
     // Pure, with the open PvP gear steps (GP46): only their items, required levels from LevelFloor(cap) to cap, one
     // tier per step that keeps an item, in the steps' order (stepOfTier gets each tier's step); a step's item sold for
-    // items only joins (TokenCost: worn, never bought)
+    // items only joins (TokenCost: worn, never bought); the trinket that frees from control needs no step (every PvP
+    // player has one): without one it joins the lowest
     static std::vector<CatalogueItem> BuildStepCatalogue(std::vector<Offer> const& offers,
                                                          std::vector<ContentLocks::PvpStepItem> const& steps,
                                                          uint32 cap, SkipCounts& skipped,

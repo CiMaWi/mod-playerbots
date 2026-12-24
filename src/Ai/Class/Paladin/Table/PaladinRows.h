@@ -64,8 +64,10 @@ inline constexpr auto CureRows =
 
 // Dispel, after the cures: Hand of Freedom on a party member whose movement is impaired; the trigger picks the target,
 // since the dispel pick reads Magic only and many roots are not magic (KC.235). The bot's own root is FleeMoveRows'
-inline constexpr auto FreedomRows = spec::Rows(
-    spec::Dispel("hand of freedom on party", DispelOn::Party, DispelType::Magic).Instead("hand of freedom on party"));
+inline constexpr auto FreedomRows =
+    spec::Rows(spec::Dispel("hand of freedom on party", DispelOn::Party, DispelType::Magic)
+                   .Instead("hand of freedom on party")
+                   .Frees(spec::MechanicMask(spec::Mechanic::Root, spec::Mechanic::Snare)));
 
 // Interrupt: Hammer of Justice on a cast and on an enemy healer
 inline constexpr auto InterruptRows = spec::Rows(

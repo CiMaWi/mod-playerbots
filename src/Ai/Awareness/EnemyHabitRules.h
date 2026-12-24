@@ -40,7 +40,7 @@ constexpr std::array<std::array<std::uint8_t, HABITS>, 12> USUAL_PCT_OF = {{
     {35, 52, 22, 67, 80},  // rogue
     {21, 5, 5, 0, 0},      // priest
     {42, 73, 23, 62, 90},  // death knight
-    {93, 0, 9, 84, 91},    // shaman
+    {75, 25, 9, 84, 91},   // shaman; the first two between its healers (93, none seen) and its melee (7 and 0 of 10)
     {11, 75, 33, 70, 0},   // mage
     {0, 0, 14, 95, 0},     // warlock
     {},
@@ -65,7 +65,9 @@ constexpr std::uint32_t MOMENTS_MIN = 5;     // [E] fewer say nothing
 constexpr std::uint32_t MOMENTS_HALVE = 24;  // at this count both halve, so that newer moments weigh more
 constexpr std::uint32_t PARTS = 8;           // a moment is kept as so many, or each halving would round a share down
 static_assert(MOMENTS_HALVE * PARTS <= 255, "the counts are bytes");
-constexpr std::uint32_t CLEAR_SQUARED = 4;  // clear of the usual share by two standard deviations
+// Clear of the usual share by two and a half standard deviations: at two, five like moments of an ordinary player told
+// a habit too often (one situation of a match comes again in the next). Squared, in quarters
+constexpr std::uint32_t CLEAR_SQUARED_QUARTERS = 25;
 constexpr std::uint32_t STUN_ANSWER_MS = 3000;
 constexpr std::uint32_t WATCH_EVERY_MS = 1000;
 constexpr std::uint32_t CHASE_TOLD_MS = 2000;  // [E] out of reach for so long: now it shows whether it comes
@@ -208,7 +210,7 @@ inline Tendency TendencyOf(Moments const& moments, std::uint8_t usualPct)
         return Tendency::AsAnybody;
     std::int32_t const off = moments.did * 100 - moments.seen * usualPct;
     std::uint32_t const variance = moments.seen * usualPct * (100u - usualPct);
-    if (static_cast<std::uint32_t>(off * off) < CLEAR_SQUARED * PARTS * variance)
+    if (static_cast<std::uint32_t>(off * off) * 4 < CLEAR_SQUARED_QUARTERS * PARTS * variance)
         return Tendency::AsAnybody;
     return off > 0 ? Tendency::Often : Tendency::Seldom;
 }

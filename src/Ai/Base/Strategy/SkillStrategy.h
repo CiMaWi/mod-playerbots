@@ -13,6 +13,7 @@
 #include "Duration.h"
 #include "Multiplier.h"
 #include "Reaction.h"
+#include "ReactionAnswer.h"
 #include "Strategy.h"
 #include "Value.h"
 
@@ -20,41 +21,14 @@ class Action;
 class PlayerbotAI;
 class Unit;
 
-// The categories of actions the hidden skill slows down (Reaction.h); the order matches the
-// counters in PlayerbotAI::SkillNoticeCounters and the names in SkillNoticeCategoryName.
-enum class SkillNoticeCategory : uint8
-{
-    None = 0,
-    Interrupt,
-    Defensive,
-    Dispel,
-    CrowdControl,
-    CrowdControlBreak,
-    TargetSwitch,
-    // A reaction only (G0h3-b: avoid aoe): no notice counter
-    Movement,
-    // A reaction only as well: every healing spell, by its class and not by its name
-    Heal
-};
-
 char const* SkillNoticeCategoryName(SkillNoticeCategory category);
-// The category of an action by its name (None for an action the skill strategy leaves alone)
-SkillNoticeCategory SkillNoticeCategoryOf(std::string const& actionName);
 
-// What an action is the answer to (Reaction.h): which key its event has. Its number is also the Id of a Danger event
-enum class ReactionAnswer : uint8
+namespace SkillAnswers
 {
-    None = 0,
-    Interrupt,      // the target's cast; one without a bar in view: Control
-    Control,        // the target
-    Dispel,         // the target's aura of the worst tier among those the spell removes
-    Break,          // the aura that holds the bot
-    BreakMovement,  // the root or slow on the bot or the friend it frees
-    LeaveGround,    // the ground effect that hurts the bot
-    Defend,         // the bot's own danger, or the friend's health
-    SwitchTarget,   // the better target
-    Heal            // the patient's health
-};
+// Whether the action waits for the bot's reaction and what it answers (AnswerRowRules.h). Read once per action, bot and
+// build of its combat engine, since the table changes with the spec; the action keeps it. The bot's map thread
+ActionAnswer Of(PlayerbotAI* botAI, Action* action);
+}  // namespace SkillAnswers
 
 // Returns 0 for an action of a notice category until the bot has reacted to what the action answers, in every fight:
 // one event per key and one due time for it (Reaction.h, BotReactions.h), whichever action asks and however often. At
@@ -69,7 +43,7 @@ public:
     float GetValue(Action* action) override;
 
 private:
-    // What an action's name says, resolved once per action and bot
+    // What the action answers and its button, resolved once per action and bot
     struct ActionClass
     {
         SkillNoticeCategory Category = SkillNoticeCategory::None;
@@ -78,7 +52,7 @@ private:
         Value<uint32>* SpellId = nullptr;  // of a spell action
     };
 
-    ActionClass const& GetClass(Action* action);
+    ActionClass const& GetClass(Action* action, ActionAnswer answer);
     // GetValue without the interrupt's reserve
     float Notice(ActionClass const& actionClass, Action* action);
     // The interrupt could go now but for the reaction: keep its cost from the lower actions of this engine pass. The

@@ -391,6 +391,187 @@ inline Pick Choose(Piece const& piece, Body const& body, std::vector<Gem> const&
     return best;
 }
 
+// One piece of a set gemmed as a whole: its candidates (a piece takes no gem above its own quality) and whether its
+// gems count for the others' conditions and caps (a broken piece's do not)
+struct SetPiece
+{
+    Piece piece;
+    std::vector<Gem> candidates;
+    bool counted = true;
+};
+
+inline Body BodyOfOthers(std::vector<SetPiece> const& set, std::size_t except)
+{
+    Body body;
+    for (std::size_t p = 0; p < set.size(); ++p)
+        if (p != except && set[p].counted)
+            for (Gem const& gem : set[p].piece.gem)
+                Wear(body, gem);
+    return body;
+}
+
+inline bool HasMetaSocket(Piece const& piece)
+{
+    return std::find(piece.socket.begin(), piece.socket.end(), COLOUR_META) != piece.socket.end();
+}
+
+// What the set's pieces are worth with their gems, each conditional gem by its condition over the set
+inline float ValueOfSet(std::vector<SetPiece> const& set)
+{
+    float value = 0.0f;
+    for (std::size_t p = 0; p < set.size(); ++p)
+    {
+        Body others;
+        others.counts = BodyOfOthers(set, p).counts;
+        value += ValueOf(set[p].piece, set[p].piece.gem, others);
+    }
+    return value;
+}
+
+// Socket i of piece p with candidate c in it, when the core's caps allow it and no conditional gem goes off
+inline bool Put(std::vector<SetPiece>& set, std::vector<Pick>& picks, std::size_t p, std::size_t i, int c)
+{
+    SetPiece& at = set[p];
+    Gems after = at.piece.gem;
+    after[i] = at.candidates[c];
+    std::array<bool, SOCKETS> changed{};
+    changed[i] = true;
+    if (!Allowed(at.piece, after, changed, BodyOfOthers(set, p)))
+        return false;
+    at.piece.gem = after;
+    picks[p].choice[i] = c;
+    return true;
+}
+
+// The gems the condition lacks, put in one at a time where they cost the least worth per gem it lacked; false when
+// the set cannot meet it
+inline bool Complete(std::vector<SetPiece>& set, std::vector<Pick>& picks, Condition const& condition)
+{
+    Counts counts = BodyOfOthers(set, set.size()).counts;
+    for (std::uint32_t lacks = Deficit(condition, counts); lacks; lacks = Deficit(condition, counts))
+    {
+        float least = 0.0f;
+        std::vector<SetPiece> best;
+        std::vector<Pick> bestPicks;
+        for (std::size_t p = 0; p < set.size(); ++p)
+        {
+            if (!set[p].counted)
+                continue;
+            Body const others = BodyOfOthers(set, p);
+            Piece const& piece = set[p].piece;
+            float const now = ValueOf(piece, piece.gem, others);
+            for (int c : Shortlist(others, set[p].candidates))
+                for (std::size_t i = 0; i < SOCKETS; ++i)
+                {
+                    Gem const& gem = set[p].candidates[c];
+                    if (gem.colour == COLOUR_META || !Fits(piece, i, gem))
+                        continue;
+                    Gems after = piece.gem;
+                    after[i] = gem;
+                    std::uint32_t const left = Deficit(condition, CountsWith(others, after));
+                    if (left >= lacks)
+                        continue;
+                    float const cost = (now - ValueOf(piece, after, others)) / static_cast<float>(lacks - left);
+                    if (!best.empty() && cost >= least)
+                        continue;
+                    std::vector<SetPiece> with = set;
+                    std::vector<Pick> withPicks = picks;
+                    if (!Put(with, withPicks, p, i, c))
+                        continue;
+                    least = cost;
+                    best = std::move(with);
+                    bestPicks = std::move(withPicks);
+                }
+        }
+        if (best.empty())
+            return false;
+        set = std::move(best);
+        picks = std::move(bestPicks);
+        counts = BodyOfOthers(set, set.size()).counts;
+    }
+    return true;
+}
+
+// Piece by piece a meta gem stays off that lacks gems of several pieces: no single piece gains by the first of them.
+// Here the set is asked as a whole: each meta gem with the gems its condition lacks, the best of them kept when the
+// set is worth more with it. The changes, one pick per piece; none when every meta gem is on
+inline std::vector<Pick> TurnMetaOn(std::vector<SetPiece>& set)
+{
+    std::vector<Pick> none(set.size());
+    std::vector<Pick> picks = none;
+    std::vector<SetPiece> const before = set;
+    Counts const counts = BodyOfOthers(before, before.size()).counts;
+    float most = ValueOfSet(before) + SCORE_EPSILON;
+    for (std::size_t p = 0; p < before.size(); ++p)
+        for (std::size_t i = 0; i < SOCKETS; ++i)
+        {
+            Piece const& piece = before[p].piece;
+            if (piece.socket[i] != COLOUR_META || (piece.gem[i].entry && Active(piece.gem[i], counts)))
+                continue;
+            for (int c : Shortlist(BodyOfOthers(before, p), before[p].candidates))
+            {
+                Gem const& meta = before[p].candidates[c];
+                std::vector<SetPiece> with = before;
+                std::vector<Pick> withPicks = none;
+                if (meta.colour != COLOUR_META || !Put(with, withPicks, p, i, c) ||
+                    !Complete(with, withPicks, meta.condition))
+                    continue;
+                float const value = ValueOfSet(with);
+                if (value <= most)
+                    continue;
+                most = value;
+                set = std::move(with);
+                picks = std::move(withPicks);
+            }
+        }
+    return picks;
+}
+
+// The gems of a whole set, worn or stored: colours, caps and meta conditions count over the set, which holds the
+// gems its pieces have now. Piece by piece: prepare(p) brings piece p up to date (its enchant, an added socket, its
+// candidates), then its pick goes into the set and to apply(p, pick). The pieces with a meta socket are picked last,
+// since a meta's condition counts the gems of every other piece; a meta that is still off then is turned on where that
+// is worth it (TurnMetaOn, a second apply for the pieces it changes)
+template <typename Prepare, typename Apply>
+inline void GemSet(std::vector<SetPiece>& set, Prepare const& prepare, Apply const& apply)
+{
+    auto const gem = [&set, &apply](std::size_t p)
+    {
+        SetPiece& at = set[p];
+        Pick const pick = Choose(at.piece, BodyOfOthers(set, p), at.candidates);
+        for (std::size_t i = 0; i < SOCKETS; ++i)
+            if (pick.choice[i] >= 0)
+                at.piece.gem[i] = at.candidates[pick.choice[i]];
+        apply(p, pick);
+    };
+    std::vector<std::size_t> metas;
+    for (std::size_t p = 0; p < set.size(); ++p)
+    {
+        prepare(p);
+        if (HasMetaSocket(set[p].piece))
+            metas.push_back(p);
+        else
+            gem(p);
+    }
+    for (std::size_t p : metas)
+        gem(p);
+    std::vector<Pick> const more = TurnMetaOn(set);
+    for (std::size_t p = 0; p < set.size(); ++p)
+        if (more[p].Any())
+            apply(p, more[p]);
+}
+
+// The set's gems whose condition does not hold over the set
+inline std::uint32_t InactiveIn(std::vector<SetPiece> const& set)
+{
+    Counts const counts = BodyOfOthers(set, set.size()).counts;
+    std::uint32_t inactive = 0;
+    for (SetPiece const& at : set)
+        for (Gem const& gem : at.piece.gem)
+            inactive += gem.entry && !Active(gem, counts) ? 1 : 0;
+    return inactive;
+}
+
 // What an added socket gains on the piece (item-use WI22e, PLAN 3.18.4): the buckle's or a blacksmith's socket opens
 // the buckle's place (the first colourless socket, Fits) and is worth the best change the candidates make with it
 // above the best change they make without it. 0 where the piece has that place already (the core overwrites it, and

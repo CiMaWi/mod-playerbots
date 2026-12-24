@@ -31,6 +31,7 @@
 #include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "Player.h"
+#include "PlayerbotFactory.h"
 #include "PlayerbotOperation.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "PvpCatalogue.h"
@@ -538,15 +539,48 @@ PvpGrant GrantPvpSet(Player* bot, std::array<uint32_t, LoadoutStoreRules::SLOTS>
         batch.Commit();
     }
 
+    // The set as it will be: the stored items and the new ones, enchanted and gemmed together before the new are stored
+    PlayerbotFactory::Pieces pieces{};
+    bool bare = true;
+    for (uint8 key = 0; key < LoadoutStoreRules::SLOTS; ++key)
+        if (Item* item = LoadoutStore::StoredItem(bot, set, key))
+        {
+            pieces[key] = item;
+            bare = bare && !item->GetEnchantmentId(PERM_ENCHANTMENT_SLOT);
+        }
+    bool changed = grant.discarded > 0;
+    for (LoadoutGrantRules::SlotPlan const& step : plan)
+        if (step.action == SlotAction::Add || step.action == SlotAction::Replace)
+        {
+            pieces[step.key] = Item::CreateItem(step.entry, 1, bot);
+            changed = true;
+        }
+    if (changed || bare)
+    {
+        // The weights the set's pieces are chosen and worn by (StateOf in LoadoutSwap.cpp): not the overflow of hit
+        // and expertise, which reads what is worn now
+        StatsWeightCalculator calculator(bot);
+        calculator.SetUpForEquipCompare();
+        calculator.SetPvpSpec(true);
+        PlayerbotFactory::Upgrades const done = PlayerbotFactory::EnchantAndGem(bot, pieces, calculator);
+        grant.enchants = done.enchants;
+        grant.gems = done.gems;
+        grant.inactive = done.inactive;
+    }
+
     std::vector<uint32> added;
     {
         LoadoutStore::Batch batch(bot);
+        for (uint8 key : LoadoutStore::StoredSlots(bot, set))
+            if (pieces[key] && pieces[key]->GetState() == ITEM_CHANGED)
+                LoadoutStore::SaveItem(bot, set, key, &batch);
+
         for (LoadoutGrantRules::SlotPlan const& step : plan)
         {
             if (step.action != SlotAction::Add && step.action != SlotAction::Replace)
                 continue;
 
-            Item* const item = Item::CreateItem(step.entry, 1, bot);
+            Item* const item = pieces[step.key];
             std::string const refusal =
                 item ? LoadoutStore::Add(bot, set, step.key, item, &batch) : std::string("not created");
             if (refusal.empty())

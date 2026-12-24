@@ -63,7 +63,8 @@ public:
         Pace::BeginCheck(state, engine, busyMs, nowMs);
         bool const free = Pace::IsFree(state, nowMs);
         _inGap = !free && busyMs == 0;
-        _keeps = asks && noPause && free;
+        _hands = noPause && free;
+        _keeps = asks && _hands;
     }
 
     bool On() const { return _state != nullptr; }
@@ -83,6 +84,13 @@ public:
 
         return Pace::Ask(*_state, *_hesitation, row.Id, row.Rank, load, _nowMs, cooldownOver);
     }
+
+    // The combat engine's pass ends, the bot was free to press and nothing went out. Also before the combat flag, when
+    // nothing is held yet: an opener that is overlooked must not leave the bot standing before its enemy
+    bool Idle() const { return _hands && !_pressed; }
+
+    // The same, and it has pressed nothing for so long since it became free
+    bool IdleFor(uint32 ms) const { return Idle() && !Pace::Before(_nowMs, _state->FreeSinceMs + ms); }
 
     // Whether a held row that is possible is to be kept for the pass's end
     bool Keeps() const { return _keeps; }
@@ -112,6 +120,7 @@ public:
     // The row ran
     Pace::Pressed Went(Row const& row)
     {
+        _pressed |= row.Press;
         return _state && Counts(row) ? Pace::Press(*_state, row.Id, row.Rank, _nowMs, row.Global) : Pace::Pressed();
     }
 
@@ -121,7 +130,9 @@ private:
     uint32 _nowMs = 0;
     bool _asks = false;
     bool _inGap = false;
+    bool _hands = false;  // free to press, in the combat engine
     bool _keeps = false;
+    bool _pressed = false;
     std::vector<std::pair<uint32, Kept>> _kept;
 };
 }  // namespace PacePass
