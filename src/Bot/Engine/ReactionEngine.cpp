@@ -13,6 +13,7 @@
 #include "Action.h"
 #include "BotSkill.h"
 #include "BotTactics.h"
+#include "CastSource.h"
 #include "CombatRecord.h"
 #include "CombatTrace.h"
 #include "Event.h"
@@ -61,11 +62,12 @@ void ReactionEngine::Init()
     Reset();
     ++buildCount;
 
+    uint32 typeMask = 0;
     hasTargetExclusions = false;
     for (auto& pair : strategies)
     {
         Strategy* strategy = pair.second;
-        strategyTypeMask |= strategy->GetType();
+        typeMask |= strategy->GetType();
         hasTargetExclusions |= strategy->HasTargetExclusions();
         strategy->builtFor = state;
         strategy->InitReactionMultipliers(multipliers);
@@ -75,6 +77,7 @@ void ReactionEngine::Init()
             actionNodeFactories.creators[iter.first] = iter.second;
         }
     }
+    strategyTypeMask.store(typeMask, std::memory_order_relaxed);
 }
 
 bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow const* own)
@@ -117,6 +120,7 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow 
                 float const reactionRank = reactionRelevance;
                 uint8 const reactionMarks = reactionItem->getMarks();
                 Event const reactionEvent = reactionItem->getEvent();
+                CastSourceScope const castSource(botAI, reactionEvent);
 
                 // Pop() removes the basket Peek() returned and deletes it; the node is ours.
                 ActionNode* reactionNode = queue.Pop();
@@ -263,6 +267,7 @@ bool ReactionEngine::StartReaction()
         // action's duration to PlayerbotAI::SetActionDuration, which routes reactions back
         // to SetReactionDuration below.
         Action* const action = incomingReaction.GetAction();
+        CastSourceScope const castSource(botAI, incomingReaction.GetEvent());
         {
             Pace::GoingOut const goingOut = pace.GoesOut(incomingRow);
             reactionExecuted = ListenAndExecute(action, incomingReaction.GetEvent());

@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "FleeEntries.h"
+#include "SteeringSourceRules.h"
 
 namespace
 {

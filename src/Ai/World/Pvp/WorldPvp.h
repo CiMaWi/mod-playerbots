@@ -108,8 +108,8 @@ bool HandleEnthusiasmCommand(ChatHandler* handler, PlayerbotAI* botAI, std::stri
 // no way to (NoteEntering, NoteNoWay), unless the bot has a real master. O(1) for a bot that leaves nobody alone
 bool LeftAlone(PlayerbotAI* botAI, Unit* unit);
 // PetsAction, before a stance is set on the bot's pet that nobody ordered: true while the bot has left its fight, the
-// pet then stays passive and gets `react` (a ReactStates value) when the fight is over (HoldsPetBack)
-bool HoldsPetBack(PlayerbotAI* botAI, uint8_t react);
+// pet then stays passive and gets `react` (a ReactStates value) when the fight is over (PetStaysBack)
+bool PetStaysBack(PlayerbotAI* botAI, uint8_t react);
 // The "world pvp retreat" trigger (O(1), cached): the bot left its fight by its enthusiasm and an enemy player attacks
 // it, so it flees (FleeAttackersAction runs from its attackers)
 bool LeavesFlee(PlayerbotAI* botAI);

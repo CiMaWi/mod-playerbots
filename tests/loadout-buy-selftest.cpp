@@ -284,6 +284,27 @@ void Breaker()
     bot.set[SWAP_TRINKET2].ccBreak = true;
     BuyPick const spare = PickBuys(bot, {Offer(4, INV_TRINKET, 200.0f), Offer(5, INV_TRINKET, 190.0f)});
     Check(spare.picks.size() == 1 && spare.picks[0].entry == 4, "of two that free, one gives way and one stays");
+
+    // VL20: a set without one buys it first, whatever its stats, over the weaker trinket
+    BuyBot strong = Bot();
+    SetItem(strong, SWAP_TRINKET1, 102, INV_TRINKET, 200.0f);
+    SetItem(strong, SWAP_TRINKET2, 103, INV_TRINKET, 150.0f);
+    SetItem(strong, SLOT_HEAD, 104, INV_HEAD, 100.0f);
+    BuyOffer plain = Offer(6, INV_TRINKET, 0.0f, 15000);
+    plain.ccBreak = true;
+    BuyPick const first = PickBuys(strong, {Offer(7, INV_HEAD, 400.0f, 15000), plain});
+    Check(first.picks.size() == 1 && first.picks[0].entry == 6 && first.picks[0].slot == SWAP_TRINKET2 &&
+              SkipOf(first, 7) == BuySkip::BeyondCurrency,
+          "a set without one buys it first, at a stat score of 0, over the weaker trinket");
+    plain.arenaRating = 2000;
+    Check(SkipOf(PickBuys(strong, {plain}), 6) == BuySkip::Rating, "the requirements still hold for it");
+    plain.arenaRating = 0;
+    plain.cost.honor = 25000;
+    Check(PickBuys(strong, {Offer(7, INV_HEAD, 400.0f, 15000), plain}).picks.size() == 1,
+          "one beyond the wallet keeps no other pick back");
+    plain.cost.honor = 1000;
+    strong.set[SWAP_TRINKET1].ccBreak = true;
+    Check(PickBuys(strong, {plain}).picks.empty(), "a set with one buys no second");
 }
 
 void Shop()
@@ -385,7 +406,8 @@ bool Valid(BuyBot const& bot, std::vector<BuyOffer> const& offers, BuyPick const
             bot.rating < offer->arenaRating || !BuyDetail::RankReached(bot, *offer))
             return Fail(3);
 
-        if (!BuyBeats(offer->score, BuyDetail::ReplacedScore(bot, *offer, choice.slot), margin))
+        bool const freeFirst = offer->ccBreak && !bot.set[SWAP_TRINKET1].ccBreak && !bot.set[SWAP_TRINKET2].ccBreak;
+        if (!freeFirst && !BuyBeats(offer->score, BuyDetail::ReplacedScore(bot, *offer, choice.slot), margin))
             return Fail(4);
 
         spent.honor += offer->cost.honor;
@@ -413,6 +435,13 @@ bool Valid(BuyBot const& bot, std::vector<BuyOffer> const& offers, BuyPick const
     for (auto const& mark : spent.marks)
         if (BuyDetail::MarksHeld(bot.wallet, mark.first) < mark.second)
             return Fail(6);
+
+    // the first trinket that frees from control goes before all else, and never two
+    int breakers = 0;
+    for (std::size_t i = 0; i < result.picks.size(); ++i)
+        for (BuyOffer const& candidate : offers)
+            if (candidate.entry == result.picks[i].entry && candidate.ccBreak && (++breakers > 1 || i))
+                return Fail(8);
 
     // a unique item twice on one pair
     for (uint8_t pair : {SWAP_FINGER1, SWAP_TRINKET1})
@@ -486,6 +515,7 @@ Counters Search(uint32_t seed, int cases, Mutant mutant, bool exercise)
             offer.usable = roll(0, 7) != 0;
             offer.unique = roll(0, 2) == 0;
             offer.tier = static_cast<uint8_t>(roll(0, 3));
+            offer.ccBreak = offer.invType == INV_TRINKET && roll(0, 1) == 0;
             if (roll(0, 5) == 0)
             {
                 offer.repFaction = 889;

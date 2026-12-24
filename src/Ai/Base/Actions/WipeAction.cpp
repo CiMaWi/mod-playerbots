@@ -9,6 +9,9 @@
 
 bool WipeAction::Execute(Event event)
 {
+    if (event.OwnerGone())
+        return false;
+
     Player* const owner = event.getOwner();
     Player* const master = this->botAI->GetMaster();
 

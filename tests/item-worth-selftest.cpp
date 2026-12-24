@@ -218,21 +218,6 @@ void CheckItemWorth()
     Check(!WorldTravel::StarterOwned(done), "the done starter itself counts as no starter");
 }
 
-// QU51: the smart destroy's quest usage step takes no item the bot owns as a quest item, an unowned one stays
-void CheckDestroyKeepsOwned()
-{
-    // item entries stand for Item*: 100 and 300 are wanted by a quest of the log, 200 starts a done quest
-    std::vector<uint32_t> items = {100, 200, 300};
-    WorldTravel::EraseOwnedQuestItems(items, [](uint32_t entry) { return entry != 200; });
-    Check(items.size() == 1 && items[0] == 200, "destroy: the quest step keeps what a quest wants, takes the unowned");
-    std::vector<uint32_t> owned = {100, 300};
-    WorldTravel::EraseOwnedQuestItems(owned, [](uint32_t) { return true; });
-    Check(owned.empty(), "destroy: a quest step of owned items destroys nothing");
-    std::vector<uint32_t> none;
-    WorldTravel::EraseOwnedQuestItems(none, [](uint32_t) { return true; });
-    Check(none.empty(), "destroy: an empty quest step stays empty");
-}
-
 void CheckDestroy()
 {
     std::vector<SpaceCandidate> const candidates = {
@@ -722,8 +707,15 @@ void CheckSaleKeeps()
     reagent.Reagent = 40;
     SaleKeeps stock;
     stock.Stock = 40;
-    std::vector<std::pair<SaleKeeps, SaleKeep>> const kinds = {
-        {quest, SaleKeep::Quest}, {reagent, SaleKeep::Reagent}, {stock, SaleKeep::Stock}};
+    SaleKeeps marked;
+    marked.Marked = 40;
+    SaleKeeps ordered;
+    ordered.Ordered = 40;
+    std::vector<std::pair<SaleKeeps, SaleKeep>> const kinds = {{quest, SaleKeep::Quest},
+                                                               {reagent, SaleKeep::Reagent},
+                                                               {stock, SaleKeep::Stock},
+                                                               {marked, SaleKeep::Marked},
+                                                               {ordered, SaleKeep::Ordered}};
     for (auto const& [keeps, why] : kinds)
     {
         std::string const name = WorldTravel::SaleKeepWord(why);
@@ -740,6 +732,13 @@ void CheckSaleKeeps()
     most.Reagent = 40;
     most.Stock = 10;
     Check(is(run(most, {20, 20, 20}), 1, 20, SaleKeep::Reagent), "sale: the largest keep holds and names the reason");
+    most.Marked = 60;
+    Check(is(run(most, {20, 20, 20}), 0, 0, SaleKeep::Marked),
+          "sale: what came from the guild bank is first what the bot keeps anyway, then kept beyond it");
+    most.Marked = 0;
+    most.Ordered = 10;
+    Check(is(run(most, {20, 20, 20}), 0, 10, SaleKeep::Ordered),
+          "sale: what is held for a guild order is kept on top of the bot's own");
 }
 
 // Planner PN49 (PN.53): the kept stock is what a full bag gives up last; the units beyond it are ordinary items
@@ -786,7 +785,6 @@ int main()
     CheckBands();
     CheckItemWorth();
     CheckDestroy();
-    CheckDestroyKeepsOwned();
     CheckMeasure();
     CheckTravel();
     CheckSlotWorth();

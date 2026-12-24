@@ -95,7 +95,6 @@ public:
         creators["remove curse on party"] = &MageTriggerFactoryInternal::remove_curse_on_party;
         creators["tactic interrupt counterspell"] = &MageTriggerFactoryInternal::tactic_interrupt_counterspell;
         creators["no focus magic"] = &MageTriggerFactoryInternal::no_focus_magic;
-        creators["flamestrike nearby"] = &MageTriggerFactoryInternal::flamestrike_nearby;
         creators["icy veins on cd"] = &MageTriggerFactoryInternal::icy_veins_on_cd;
         creators["deep freeze on cd"] = &MageTriggerFactoryInternal::deep_freeze_on_cd;
         creators["mana for ice block"] = &MageTriggerFactoryInternal::mana_for_ice_block;
@@ -119,7 +118,6 @@ private:
         return new TacticInterruptTrigger(botAI, new CounterspellInterruptSpellTrigger(botAI));
     }
     static Trigger* no_focus_magic(PlayerbotAI* botAI) { return new NoFocusMagicTrigger(botAI); }
-    static Trigger* flamestrike_nearby(PlayerbotAI* botAI) { return new FlamestrikeNearbyTrigger(botAI); }
     static Trigger* icy_veins_on_cd(PlayerbotAI* botAI) { return new IcyVeinsCooldownTrigger(botAI); }
     static Trigger* deep_freeze_on_cd(PlayerbotAI* botAI) { return new DeepFreezeCooldownTrigger(botAI); }
     static Trigger* mana_for_ice_block(PlayerbotAI* botAI) { return new ManaForIceBlockTrigger(botAI); }

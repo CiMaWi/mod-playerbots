@@ -13,6 +13,8 @@
 #include <vector>
 
 #include "NamedObjectContext.h"
+#include "Overlook.h"
+#include "ResolveRules.h"
 #include "SpecTable.h"
 #include "Trigger.h"
 
@@ -50,18 +52,23 @@ public:
     void Qualify(std::string const qual) override;
     std::string const& getName() override { return displayName; }
     bool IsActive() override;
-    // The row is live in this tick, without counting it for the trace (another row's gate asks it, CF.153)
+    // The row is live in this tick, without counting it for the trace (another row's gate asks it, CF.153). A due row
+    // whose consideration the bot overlooks (VS18b) is not: the next row goes
     bool Live();
     // A Form or Renewal row answers as its rule's class, so the force-rebuff cycle sees it
     bool IsBuffTrigger() override { return rule.owned && rule.owned->IsBuffTrigger(); }
     bool IsDebuffTrigger() override { return rule.owned && rule.owned->IsDebuffTrigger(); }
 
 private:
-    // Resolves the row when the combat engine was rebuilt; false when the row does not stand in the bot's table
+    // Resolves the row when the combat engine was built anew or the table's standing changed; false when the row does
+    // not stand in the bot's table
     bool Resolved();
     void Resolve();
-    // CF.203: big or not by the row's spell; still open while the spell reads unknown
-    void DecideCooldown();
+    // The row stands, its rule and its terms hold: what a bot that overlooks nothing would see
+    bool Due(uint32 now);
+    // The bot does not see the row's consideration now (Overlook.h). Told in every check whether the row is due: what
+    // newly came up makes the one draw of its kind
+    bool Overlooks(bool due);
     bool RuleHolds(uint32 now);
     bool TermHolds(spec::Term const& term, uint32 now);
     // CF.153: a long heal yields while a relieve row of the table is live and the patient can wait
@@ -80,14 +87,18 @@ private:
     bool parsed = false;
     std::string displayName = "spec row";
 
-    uint32 resolvedBuild = 0;
-    bool resolvedOnce = false;
+    ResolveRules::Stamp seen;
     SpecTableStrategy* strategy = nullptr;
     spec::Row const* row = nullptr;
+    // What the row stands for (OverlookRowRules::OfRow), whether that has newly come up, its spell (it comes up when
+    // the spell is ready) and the last answer: due, but overlooked
+    Overlook::Kind considers = Overlook::Kind::None;
+    Overlook::Occasion occasion;
+    Value<uint32>* considersSpell = nullptr;
+    Action* rowAction = nullptr;
+    bool overlooked = false;
 
     KindRule::Rule rule;
-    // A big cooldown rule not decided yet (KC29): the row's spell read unknown when the row resolved; else nullptr
-    Value<uint32>* undecidedCooldown = nullptr;
     spec::Gate gate = spec::Gate::None;
     // A Heal row's yield (CF.153): the table's relieve rows, the heal's spell id and the patient's pick (CF.270)
     std::vector<SpecRowTrigger*> relieveRows;

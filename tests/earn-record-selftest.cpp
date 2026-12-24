@@ -72,10 +72,10 @@ void Sources()
     Check(loot && lootInMail && vendor && quest && junk && travel && errands,
           "feed: loot, vendor and quest money, the junk sold at loot and a quest reward inside any action count whole");
     bool none = true;
-    for (std::string_view const scope :
-         {"mail", "auction", "take mail", "trade status", "mgr_revive", "mgr_level", "mgr_rpg", "mgr_upkeep"})
+    for (std::string_view const scope : {"mail", "auction", "take mail", "trade status", "guild_bank", "mgr_revive",
+                                         "mgr_level", "mgr_rpg", "mgr_upkeep"})
         none = none && Feed(measure, false, EventLog::SourceWordOf(scope), 300, START_MS) == 0;
-    Check(none, "feed: mail, auction and trade money and a manager's grant count nothing");
+    Check(none, "feed: mail, auction, trade and guild money and a manager's grant count nothing");
 
     auto const namedList = [](std::string_view word) { return word == "loot" || word == "vendor" || word == "quest"; };
     std::string_view const junkWord = EventLog::SourceWordOf("");

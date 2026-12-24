@@ -42,10 +42,10 @@ namespace
 {
 // A tactic state's numbers from the skill, the attributes and the gate's effort (G1b, G4b, G5e, G2a, G2b, G2c):
 // SetSkill for the states that exist, an accessor for a state it makes (CS16f: the states are made at first use)
-void FillParams(CcBotState& state, uint8 skill, BotAttributeValues const& attributes, uint8 effort)
+void FillParams(CcBotState& state, uint8 skill, BotAttributeValues const& attributes, uint8 /*effort*/)
 {
     PlayerbotAIConfig const& config = sPlayerbotAIConfig;
-    state.Params = ComputeCcParams(skill, attributes, effort, config.SkillGate.CurveExponent, config.TacticCc);
+    state.Params = ComputeCcParams(skill, attributes, config.SkillGate.CurveExponent, config.TacticCc);
 }
 
 void FillParams(FakeBotState& state, uint8 skill, BotAttributeValues const& attributes, uint8 /*effort*/)

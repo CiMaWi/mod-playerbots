@@ -622,7 +622,9 @@ void RunCcSelftest(ChatHandler* handler)
     constexpr uint8 Disorient = DIMINISHING_DISORIENT;
     constexpr uint8 Fear = DIMINISHING_FEAR;
     constexpr uint8 Stun = DIMINISHING_CONTROLLED_STUN;
-    CcConfig const config{};
+    // The rules are checked with a floor of 3 s, under the second repeat of a group; the default's own check is below
+    CcConfig config;
+    config.CcMinExpectedMs = 3000;
     // The attribute defaults: every ability the skill (0 at skill 0), every trait 50
     auto const plain = [](uint8 skill)
     {
@@ -632,8 +634,7 @@ void RunCcSelftest(ChatHandler* handler)
 
         return values;
     };
-    auto const params = [&](uint8 skill)
-    { return ComputeCcParams(skill, plain(skill), SKILL_GATE_FULL, Linear, config); };
+    auto const params = [&](uint8 skill) { return ComputeCcParams(skill, plain(skill), Linear, config); };
     auto const groupName = [](uint8 group)
     { return group < PVPTEST_DR_GROUP_COUNT ? PVPTEST_DR_GROUP_NAMES[group] : "?"; };
     auto const makeSpell = [](uint8 group, uint8 drType, uint32 baseMs, uint32 capMs, uint32 castMs, float rangeYards)
@@ -740,6 +741,9 @@ void RunCcSelftest(ChatHandler* handler)
     input.Levels[Disorient] = 2;
     check(PickCc(input, synthetic, aware) == CC_NO_ROW && PickCc(input, synthetic, unaware) == Polymorph,
           "a DR-aware bot casts a third CC of a group (a quarter of its duration)");
+    CcParams const byDefault = ComputeCcParams(80, plain(80), Linear, CcConfig{});
+    check(byDefault.MinExpectedMs == 1500 && PickCc(input, synthetic, byDefault) == Polymorph,
+          "a DR-aware bot leaves out a CC that lasts longer than the default floor");
     CcPickInput undead;
     undead.ReadyMask = CcOptionBit(Shackle);
     undead.DistanceYards = 10.0f;
@@ -1096,22 +1100,18 @@ void RunCcSelftest(ChatHandler* handler)
 
     // 10. The parameters over skill and attributes
     {
-        CcParams const full = ComputeCcParams(0, BotAttributeValues{}, SKILL_GATE_FULL, Linear, config);
+        CcParams const full = ComputeCcParams(0, BotAttributeValues{}, Linear, config);
         check(full.DrAware && full.Chains && full.DrMissPct == 0 && full.ChainLeadMs == 300 &&
-                  full.WrongTargetPct == 0 && !full.StopsWhenBehind && full.HoldMs == 0,
+                  full.WrongTargetPct == 0 && full.HoldMs == 0,
               "skill 0 is not full ability");
         CcParams const thirty = params(30);
         CcParams const fifty = params(50);
         check(!thirty.DrAware && !thirty.Chains && fifty.DrAware && !fifty.Chains && fifty.DrMissPct == 20 &&
                   params(70).Chains,
               "DR awareness from 40 or chains from 65 do not hold");
-        CcParams const lazy = ComputeCcParams(50, plain(50), 30, Linear, config);
-        check(lazy.StopsWhenBehind && CcStopsBehind(lazy, 40, 70) && !CcStopsBehind(lazy, 40, 69) &&
-                  !CcStopsBehind(fifty, 40, 90),
-              "a low-effort bot does not stop controlling when behind, or a full-effort bot does");
         BotAttributeValues patient = plain(50);
         patient.Value[static_cast<uint32>(BotAttribute::Patience)] = 100;
-        CcParams const holder = ComputeCcParams(50, patient, SKILL_GATE_FULL, Linear, config);
+        CcParams const holder = ComputeCcParams(50, patient, Linear, config);
         check(holder.HoldMs == config.CcPatientHoldMs && fifty.HoldMs == 0 && CcHolds(holder, 2999, false) &&
                   !CcHolds(holder, 3000, false) && !CcHolds(holder, 0, true),
               "a patient bot does not hold its CC for the kill window, or a neutral one does");
@@ -1225,8 +1225,8 @@ void RunCcSelftest(ChatHandler* handler)
         breaksAlways.AvoidOwnBreakNeverFromSkill = 100;
         check(params(64).OwnBreakPct > 0 && params(20).OwnBreakPct > params(64).OwnBreakPct &&
                   params(65).OwnBreakPct == 0 && params(80).OwnBreakPct == 0 &&
-                  ComputeCcParams(0, BotAttributeValues{}, SKILL_GATE_FULL, Linear, config).OwnBreakPct == 0 &&
-                  ComputeCcParams(99, plain(99), SKILL_GATE_FULL, Linear, breaksAlways).OwnBreakPct == 5,
+                  ComputeCcParams(0, BotAttributeValues{}, Linear, config).OwnBreakPct == 0 &&
+                  ComputeCcParams(99, plain(99), Linear, breaksAlways).OwnBreakPct == 5,
               Acore::StringFormat("own-break shares at skill 20/64/65/80: {}/{}/{}/{}", params(20).OwnBreakPct,
                                   params(64).OwnBreakPct, params(65).OwnBreakPct, params(80).OwnBreakPct));
     }
@@ -1299,8 +1299,8 @@ void RunCcSelftest(ChatHandler* handler)
         ownConfig.AvoidOwnBreakNeverFromSkill = 65;
         ownConfig.AvoidOwnBreakPctAtSkill1 = 60;
         ownConfig.AvoidOwnBreakPctAtSkill99 = 5;
-        CcParams const high = ComputeCcParams(80, plain(80), SKILL_GATE_FULL, Linear, ownConfig);
-        CcParams const low = ComputeCcParams(20, plain(20), SKILL_GATE_FULL, Linear, ownConfig);
+        CcParams const high = ComputeCcParams(80, plain(80), Linear, ownConfig);
+        CcParams const low = ComputeCcParams(20, plain(20), Linear, ownConfig);
         bool highBreaks = false;
         uint32 lowWindows = 0;
         for (uint32 window = 0; window < 200; ++window)

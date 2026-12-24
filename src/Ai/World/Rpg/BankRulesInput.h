@@ -28,8 +28,10 @@ BankIn BuildBankIn(PlayerbotAI* botAI);
 void RefreshBankKnowledge(PlayerbotAI* botAI);
 // The bag items the rule keeps for a later level (BankKnowledge::carried), read by the item usage. Refreshed at login,
 // at a level-up, at a bank visit and before the bot sells, destroys for space or plans an errand: the item usage itself
-// never decides a keep. Only gear above the bot's level is read. Empty for a bot that does not keep its possessions
-void RefreshCarriedKeeps(PlayerbotAI* botAI);
+// never decides a keep. Only gear above the bot's level is read. Empty for a bot that does not keep its possessions.
+// asUnmarked: what it would keep if nothing came from the guild bank (GuildBankRules::JudgeBags' facts); the caller
+// refreshes again after its read, or the auction visit lists those things
+void RefreshCarriedKeeps(PlayerbotAI* botAI, bool asUnmarked = false);
 // The later worth of one carried kept item of the entry, or 0 (KeptWorthEach at the bot's level)
 uint32_t CarriedWorthEach(PlayerbotAI* botAI, uint32_t entry);
 // Auction house WA3b: what a vendor pays for units of the item now, as its sell handler reads it (V of WA.17)

@@ -73,6 +73,9 @@ struct State
     CombatTally::Share lastShare{};
     // an idle last tick's automatic attack ran at the target ("idle, swinging", CF.80)
     bool lastSwinging = false;
+    // why the action's cast waits, in PlayerbotAI::CastSpell before the core is asked (combat_reject's `failed` rows
+    // name it: facing, walk_first, moving); null when it did not wait. The bot's own thread only
+    char const* castWait = nullptr;
     // the combat engine's last traced tick, or the fight's open before it (combat_offengine's unit and return rows)
     std::uint32_t combatTickMs = 0;
     // CF.248: the end of the bot's last decision (DECIDED | getMSTime(), 0 none): its update writes, a damage hook on
@@ -96,6 +99,8 @@ struct State
 
 // The bot's block, made on first use (traced bots only)
 State& StateOf(PlayerbotAI* botAI);
+// A cast of the bot waits (State::castWait), or an action is about to run (null); a bot with no block keeps nothing
+void NoteCastWait(PlayerbotAI* botAI, char const* why);
 // casttrace's apply (repeated every tick, so a no-op once tracked) and undo; a logout drops the bot too
 void Track(Player* bot);
 void Untrack(Player* bot);

@@ -44,7 +44,6 @@ struct Shelter;
 namespace ItemUse
 {
 // CF.205: the big spells whose big_cooldown rows a fight marks (no table has more)
-constexpr std::size_t BIG_NOTED = 4;
 
 // The per-bot cache (PlayerbotAI::botUsable, lazily); not saved
 struct BotUsable
@@ -91,8 +90,7 @@ struct BotUsable
     bool groundRead{false};
     bool groundDeadly{false};
     std::uint32_t bigFight{0};
-    std::array<std::uint32_t, BIG_NOTED> bigSpells{};
-    std::array<std::uint8_t, BIG_NOTED> bigNoted{};  // as spendNoted: use bit 0x80 | reason + 1
+    CooldownRules::BigNotes bigNotes;  // use bit 0x80 | against a player 0x40 | reason + 1
     HealRules::DamageWindow damage;  // CF.267: the damage taken over the last seconds (BotEvents' OnDamageTaken)
     // PvP survival (VR1, VR2): the same with absorbs and schools, and the fight with players as the bot met it
     LiveRules::LossWindow loss;
@@ -145,6 +143,8 @@ Offer const& FightOffer(PlayerbotAI* botAI);
 UsableEntry const* OfferedEntry(PlayerbotAI* botAI, Offer const& offer);
 // The fight's request for the offer's entry: a worn piece by its slot, a carried one by its entry; the offer's target
 Request FightRequest(Player* bot, Offer const& offer, UsableEntry const& entry);
+// The offer is made anew at the next question; its entry does not rest
+void DropOffer(PlayerbotAI* botAI);
 // Check refused the offered entry: the offer skips it for a while (a refusal that holds, as out of sight, must not
 // keep the entries of the later needs from their turn) and is made again now
 void BlockOffered(PlayerbotAI* botAI, UsableEntry const& entry, Cause cause);

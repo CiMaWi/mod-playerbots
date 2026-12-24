@@ -102,6 +102,13 @@ public:
         for (uint32 const number : GATES[other])
             field.TheirsIsOpen |= IsBroken(bg, number);
 
+        if (!field.TheirsIsOpen)
+            _openSinceMs[team] = 0;
+        else if (!_openSinceMs[team])
+            _openSinceMs[team] = state.NowMs;
+        else
+            field.TheirsOpenForMs = state.NowMs - _openSinceMs[team];
+
         for (uint32 const number : GATES[team])
             field.OursIsOpen |= IsBroken(bg, number);
 
@@ -159,6 +166,8 @@ private:
             rules.SecondHands = 6;
             rules.SecondFoes = 1.0f;
         }
+        else if (variant == 3)
+            rules.PlaceOnTheWay = false;
 
         return rules;
     }
@@ -247,6 +256,7 @@ private:
     }
 
     std::array<PlaceWatch, MAX_NODE_TYPES> _nodes;
+    mutable std::array<uint32, PVP_TEAMS_COUNT> _openSinceMs = {};  // by whose way in it is
 };
 }  // namespace
 

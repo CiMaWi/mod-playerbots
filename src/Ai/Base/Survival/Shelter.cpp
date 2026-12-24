@@ -81,7 +81,7 @@ float MateSeconds(PlayerbotAI* botAI)
         return least;
     for (Player* const member : ReachRule::MembersInReach(bot))
         if (member && member != bot && member->IsAlive() && bot->IsWithinDistInMap(member, MATE_YARDS))
-            if (Live::Reading const reading = Live::Of(botAI, member); reading.known)
+            if (Live::HealedReading const reading = Live::Of(botAI, member); reading.known)
                 least = std::min(least, reading.liveS);
     return least;
 }
@@ -93,7 +93,7 @@ bool LastHealer(Player* bot)
         return false;
     bool dead = false;
     for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-        if (Player const* const member = ref->GetSource(); member && member != bot && member->IsInMap(bot))
+        if (Player const* const member = ref->GetSource(); member && member != bot && ReachRule::InReach(bot, member))
         {
             if (member->IsAlive())
                 return false;

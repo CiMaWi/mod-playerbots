@@ -12,6 +12,7 @@
 
 #include "AiObjectContext.h"
 #include "Awareness.h"
+#include "AwarenessStore.h"
 #include "BotEvents.h"
 #include "BotTactics.h"
 #include "CombatTallyState.h"
@@ -76,7 +77,7 @@ void PlayerbotAI::TakeEvents(bool isCasting)
         if (inCombat)
         {
             aiObjectContext->GetValue<GuidVector>("attackers")->Reset();
-            Pace::BeginFight(botSkill->GetPace(), getMSTime());
+            botSkill->BeginFight(getMSTime());
         }
 
         seen |= inCombat ? BotEvents::CombatBegin : BotEvents::CombatEnd;
@@ -355,6 +356,8 @@ void PlayerbotAI::WakeForDue()
         Pace::State& pace = botSkill->GetPace();
         Pace::NoteBusy(pace, BusyMs(), nowMs);
         dueMs = std::min(dueMs, Pace::NextLook(pace, nowMs));
+        if (botSkill->TakeNoticed())
+            dueMs = std::min(dueMs, Pace::MashGapMs);
     }
     else if (uint32 left = 0; tactics->BusyModel(pvpSkill) && GcdRunning(&left))
         // A skilled bot the pace leaves alone (an exempt master's): no other timer names its global cooldown

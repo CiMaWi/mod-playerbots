@@ -18,6 +18,7 @@
 #include "Common.h"
 #include "ObjectGuid.h"
 
+class ArenaTeam;
 class ChatHandler;
 class LoginQueryHolder;
 class Player;
@@ -107,7 +108,13 @@ public:
     // that size with them, founded if missing); "leave" leaves the queue. The test player accepts every battleground
     // invite
     static bool HandleArenaQueueCommand(ChatHandler* handler, char const* args);
+    // ".playerbots testplayer arenainvite": into its own team of that size, by the client's packet
+    static bool HandleArenaInviteCommand(ChatHandler* handler, char const* args);
     static bool HandleBattlegroundQueueCommand(ChatHandler* handler, char const* args);
+    // .playerbots testplayer charter [as=<test player>] <bot> guild|arena [check] (guilds WGU1c): the person's charter
+    // offered to a bot through the test player's session. The charter is put into the core's store without the vendor
+    // (a guild or a 2v2 one; the bot's answer is what is tested); "check" answers a FIXTURE check row: signed or not
+    static bool HandleCharterCommand(ChatHandler* handler, char const* args);
     // Opens a ready check as the leader of the test player's group, or of the named character's group (an empty
     // MSG_RAID_READY_CHECK through the leader's opcode handler)
     static bool HandleReadyCheckCommand(ChatHandler* handler, char const* args);
@@ -150,7 +157,11 @@ private:
         bool Trade(ChatHandler* handler, std::string const& botName);
         bool TradeOffer(ChatHandler* handler, uint32 copper);
         bool ArenaQueue(ChatHandler* handler, std::string const& partnerNames, bool rated);
+        bool ArenaInvite(ChatHandler* handler, std::string const& botName, uint32 size);
+        // Its arena team of that size, founded when it has none; null after a reply why not
+        ArenaTeam* OwnArenaTeam(ChatHandler* handler, Player* player, uint32 size);
         bool BattlegroundQueue(ChatHandler* handler, uint32 type);
+        bool Charter(ChatHandler* handler, std::string const& botName, uint8 type, bool check);
         bool OpenReadyCheck(ChatHandler* handler, std::string const& target);
         void Update(uint32 diff);
         void Reset();

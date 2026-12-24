@@ -516,7 +516,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(RetiredPlanFamily, 5, "Plan, retired");
         visit(RetiredFocusFamily, 22, "Focus, retired");
         visit(FocusTargetFamily, 3, "FocusTarget");
-        visit(CcFamily, 15, "Cc");
+        visit(CcFamily, 14, "Cc");
         visit(AvoidFamily, 10, "Avoid");
         visit(InterruptFamily, 36, "Interrupt");
         visit(FakeFamily, 20, "Fake");

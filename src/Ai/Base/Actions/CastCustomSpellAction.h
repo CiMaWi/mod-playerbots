@@ -23,6 +23,8 @@ public:
 
     bool Execute(Event event) override;
     virtual std::string const castString(WorldObject* /*target*/) { return "cast"; }
+    // The chat command that gives this order
+    virtual std::string const CommandWord() const { return "cast"; }
 
 protected:
     bool ncCast = false;
@@ -38,6 +40,7 @@ public:
 
     bool isUseful() override;
     std::string const castString(WorldObject* target) override;
+    std::string const CommandWord() const override { return "castnc"; }
 };
 
 class CastRandomSpellAction : public ListSpellsAction
@@ -56,25 +59,6 @@ public:
 
 protected:
     bool MultiCast = false;
-};
-
-class DisEnchantRandomItemAction : public CastCustomSpellAction
-{
-public:
-    DisEnchantRandomItemAction(PlayerbotAI* botAI) : CastCustomSpellAction(botAI, "disenchant random item") {}
-
-    bool isUseful() override;
-    bool Execute(Event event) override;
-};
-
-class EnchantRandomItemAction : public CastRandomSpellAction
-{
-public:
-    EnchantRandomItemAction(PlayerbotAI* botAI) : CastRandomSpellAction(botAI, "enchant random item") {}
-
-    bool isUseful() override;
-    bool AcceptSpell(SpellInfo const* spellInfo) override;
-    uint32 GetSpellPriority(SpellInfo const* spellInfo) override;
 };
 
 #endif

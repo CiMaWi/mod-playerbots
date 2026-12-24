@@ -8,6 +8,7 @@
 #define PLAYERBOTS_COOLDOWNRULES_H
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 
 // Combat foundation CF17b (CF.95, CF.202, DE 3.2): whether a big cooldown (a damage row whose spell cools 2 minutes or
@@ -39,7 +40,8 @@ enum class Reason : uint8_t
     RecentHard,  // hold: a hard fight not long ago
     Deadly,      // hold: deadly ground
     Reach,       // hold: the enemy player is out of sight or reach
-    Player       // use: an enemy player the bot can hurt now
+    Player,      // use: an enemy player the bot can hurt now
+    Overlooked   // use: a reason to hold the bot does not see (Overlook.h)
 };
 
 constexpr char const* ReasonName(Reason reason)
@@ -64,6 +66,8 @@ constexpr char const* ReasonName(Reason reason)
             return "reach";
         case Reason::Player:
             return "player";
+        case Reason::Overlooked:
+            return "overlooked";
     }
     return "hard";
 }
@@ -209,6 +213,37 @@ struct HardMemory
         return has && nowMs >= last && nowMs - last < HARD_MEMORY_MS;
     }
 };
+// The last verdict on each big effect of one fight, by spell; an effect beyond the last place is not noted
+struct BigNotes
+{
+    std::array<std::uint32_t, 8> spells{};
+    std::array<std::uint8_t, 8> marks{};
+
+    // Whether the mark is the spell's first or another than its last; it is kept
+    bool Note(std::uint32_t spellId, std::uint8_t mark)
+    {
+        for (std::size_t i = 0; i < spells.size(); ++i)
+        {
+            if (spells[i] && spells[i] != spellId)
+                continue;
+            bool const isNew = spells[i] != spellId || marks[i] != mark;
+            spells[i] = spellId;
+            marks[i] = mark;
+            return isNew;
+        }
+        return false;
+    }
+
+    // 0: none
+    std::uint8_t MarkOf(std::uint32_t spellId) const
+    {
+        for (std::size_t i = 0; i < spells.size(); ++i)
+            if (spells[i] == spellId)
+                return marks[i];
+        return 0;
+    }
+};
+
 }  // namespace CooldownRules
 
 #endif

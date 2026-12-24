@@ -9,6 +9,7 @@
 #include "AiObjectContext.h"
 #include "CraftValue.h"
 #include "Event.h"
+#include "GuildBankStore.h"
 #include "GuildTaskMgr.h"
 #include "ItemUsageValue.h"
 #include "ItemVisitors.h"
@@ -280,10 +281,20 @@ bool TradeStatusAction::CheckTrade()
                      LANG_UNIVERSAL, trader);
         return false;
     }
+    auto const offeredOf = [this](uint32 entry)
+    {
+        uint32 units = 0;
+        for (uint32 slot = 0; slot < TRADE_SLOT_TRADED_COUNT; ++slot)
+            if (Item const* item = bot->GetTradeData()->GetItem((TradeSlots)slot); item && item->GetEntry() == entry)
+                units += item->GetCount();
+        return units;
+    };
     for (uint32 slot = 0; slot < TRADE_SLOT_TRADED_COUNT; ++slot)
     {
         Item* item = bot->GetTradeData()->GetItem((TradeSlots)slot);
-        if (item && !item->GetTemplate()->SellPrice && !item->GetTemplate()->IsConjuredConsumable())
+        // What came from the guild bank is not for sale either (guilds WGU2b)
+        if (item && ((!item->GetTemplate()->SellPrice && !item->GetTemplate()->IsConjuredConsumable()) ||
+                     GuildBankStore::FreeInBags(bot, item->GetEntry()) < offeredOf(item->GetEntry())))
         {
             std::ostringstream out;
             TellRefusal(botAI, trader,
@@ -400,7 +411,7 @@ int32 TradeStatusAction::CalculateCost(Player* player, bool sell)
             continue;
 
         if (proto->Quality < ITEM_QUALITY_NORMAL)
-            return 0;
+            continue;
 
         CraftData& craftData = AI_VALUE(CraftData&, "craft");
         if (!craftData.IsEmpty())

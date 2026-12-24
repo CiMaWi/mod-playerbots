@@ -570,7 +570,7 @@ inline void SavePetReact(BotEnthusiasm& bot, uint8_t react)
 // pet stays passive and the stance is the one given back on the disengaged edge, unless the leave saved one. The leave
 // itself sets the bot off to its everyday engine, whose new-pet trigger would undo the passive in the same tick
 // (wp-leave stalemate-b70: the pet fought on and held both sides in PvP combat)
-inline bool HoldsPetBack(BotEnthusiasm& bot, uint8_t react)
+inline bool PetStaysBack(BotEnthusiasm& bot, uint8_t react)
 {
     if (!bot.left)
         return false;

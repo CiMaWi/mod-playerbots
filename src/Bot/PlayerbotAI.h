@@ -17,7 +17,7 @@
 #include <unordered_set>
 
 #include "BotEventTypes.h"
-#include "BotEvents.h"
+#include "BotEventTypes.h"
 #include "Chat.h"
 #include "ChatFilter.h"
 #include "ChatHelper.h"
@@ -270,7 +270,6 @@ enum class BotTypeNumber : uint8
 {
     ACTIVITY_TYPE_NUMBER = 1,
     GROUPER_TYPE_NUMBER = 2,
-    GUILDER_TYPE_NUMBER = 3,
 };
 
 enum class GrouperType : uint8
@@ -281,16 +280,6 @@ enum class GrouperType : uint8
     LEADER_3 = 3,
     LEADER_4 = 4,
     LEADER_5 = 5
-};
-
-enum class GuilderType : uint8
-{
-    SOLO = 0,
-    TINY = 30,
-    SMALL = 50,
-    MEDIUM = 70,
-    LARGE = 120,
-    VERY_LARGE = 250
 };
 
 enum ActivityType
@@ -535,6 +524,11 @@ public:
     static bool IsCaster(Player* player, bool bySpec = false);
     static bool IsRangedDps(Player* player, bool bySpec = false);
     static bool IsCombo(Player* player);
+    // The role questions below count the group members within the reach of the player they ask about (C11, map chunks
+    // MD4c); in an instance that is every member on its map.
+    // The member flagged Main Tank, at any distance, else the first living tank within reach
+    static ObjectGuid GetMainTankGuid(Player* player);
+    // mod-ale's Lua binding (an upstream module we do not edit) calls this; module code passes the player
     static ObjectGuid GetMainTankGuid(Group* group);
     static bool IsMainTank(Player* player);
     static bool IsExplicitMainTank(Player* player);
@@ -663,7 +657,8 @@ public:
     Player* GetGroupLeader();
     uint32 GetFixedBotNumber(uint32 maxNum = 100);
     GrouperType GetGrouperType();
-    GuilderType GetGuilderType();
+    // Only because mod-ale (upstream) binds it: there is no guilder type, every bot reads 0
+    uint8 GetGuilderType() const { return 0; }
     bool HasPlayerNearby(WorldPosition* pos, float range = sPlayerbotAIConfig.ReactDistance);
     bool HasPlayerNearby(float range = sPlayerbotAIConfig.ReactDistance);
     bool AllowActive(ActivityType activityType);
@@ -854,7 +849,7 @@ public:
     uint8 BeginExecutedCount(Action* action, ObjectGuid& previousTarget);
     void EndExecutedCount(uint8 category, ObjectGuid previousTarget);
     // What the counting cost since the start of the process, all bots: the actions that went through
-    // BeginExecutedCount (a multiple of 8 per thread) and the summed time of the sampled name lookups
+    // BeginExecutedCount (a multiple of 8 per thread) and the summed time of the sampled lookups
     struct CountingStats
     {
         uint64 Calls = 0;

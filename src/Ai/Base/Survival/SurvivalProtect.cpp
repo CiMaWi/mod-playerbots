@@ -86,7 +86,7 @@ std::optional<Unit*> MateToProtect(PlayerbotAI* botAI, uint32 spellId)
             break;
         if (count == mates.size())
             break;
-        Live::Reading const reading = Live::Of(botAI, member);
+        Live::HealedReading const reading = Live::Of(botAI, member);
         if (!reading.known || reading.liveS >= ProtectRules::DANGER_SECONDS)
             continue;
         ProtectRules::Mate& mate = mates[count];

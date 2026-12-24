@@ -12,7 +12,6 @@
 #include "Playerbots.h"
 #include "SharedDefines.h"
 #include "Trigger.h"
-#include <unordered_set>
 
 // Buff and Out of Combat Triggers
 
@@ -104,20 +103,6 @@ public:
 };
 
 // Damage and Debuff Triggers
-
-class FlamestrikeNearbyTrigger : public Trigger
-{
-public:
-    FlamestrikeNearbyTrigger(PlayerbotAI* botAI, float radius = 30.0f)
-        : Trigger(botAI, "flamestrike nearby"), radius(radius)
-    {
-    }
-    bool IsActive() override;
-
-protected:
-    float radius;
-    static const std::unordered_set<uint32> FLAMESTRIKE_SPELL_IDS;
-};
 
 class BlastWaveOffCdTrigger : public SpellNoCooldownTrigger
 {

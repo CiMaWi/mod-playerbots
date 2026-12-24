@@ -302,10 +302,16 @@ Value<Unit*>* GroupBuffOnPartyAction::GetTargetValue()
 CastShootAction::CastShootAction(
     PlayerbotAI* botAI) : CastSpellAction(botAI, "shoot"), shootSpellId(0)
 {
+    PickSpell();
+}
+
+// The weapon can change while the action lives (until the logout)
+void CastShootAction::PickSpell()
+{
+    spell = "shoot";
+    shootSpellId = 0;
     if (Item* const pItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED))
     {
-        spell = "shoot";
-
         switch (pItem->GetTemplate()->SubClass)
         {
             case ITEM_SUBCLASS_WEAPON_GUN:
@@ -330,6 +336,8 @@ CastShootAction::CastShootAction(
 
 bool CastShootAction::isUseful()
 {
+    PickSpell();
+
     // The filler is useless while the weapon already shoots at the target (CF.80)
     if (AutoRepeatsAt(bot, GetTarget()))
         return false;
@@ -339,6 +347,8 @@ bool CastShootAction::isUseful()
 
 bool CastShootAction::isPossible()
 {
+    PickSpell();
+
     if (shootSpellId)
         return botAI->CanCastSpell(shootSpellId, GetTarget(), false);
 
@@ -347,6 +357,8 @@ bool CastShootAction::isPossible()
 
 bool CastShootAction::Execute(Event /*event*/)
 {
+    PickSpell();
+
     if (shootSpellId)
         return botAI->CastSpell(shootSpellId, GetTarget());
 
@@ -433,9 +445,6 @@ bool CastDebuffSpellAction::isUseful()
     // The life time holds against creatures only (KC.85, KC.268): the expected damage says little about a player's
     // life, who heals and gets out of reach
     if (target->IsPlayer())
-        return true;
-
-    if (TacticHooks::ControlIgnoresLifeTime(botAI, target, spell))
         return true;
 
     // AS12b (AS.36, tentative): in a flight only the gate's hinders run, whose worth is the slow, root or stun on the

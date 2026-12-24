@@ -15,7 +15,6 @@
 #include "AuctionReference.h"
 #include "AuctionVisit.h"
 #include "Awareness.h"
-#include "BankCommands.h"
 #include "BattleGroundTactics.h"
 #include "BotCircleMgr.h"
 #include "BotPastMgr.h"
@@ -29,7 +28,6 @@
 #include "CombatNames.h"
 #include "CommandShared.h"
 #include "ConfigTables.h"
-#include "CraftCommands.h"
 #include "DungeonAsk.h"
 #include "DungeonCatalog.h"
 #include "DungeonRunMgr.h"
@@ -45,7 +43,6 @@
 #include "LabCopies.h"
 #include "LightweightPerf.h"
 #include "Loadout.h"
-#include "MailCommands.h"
 #include "MatchLog.h"
 #include "MatchTrace.h"
 #include "Metric.h"
@@ -118,10 +115,12 @@ public:
             {"aim", TestPlayerMgr::HandleAimCommand, SEC_GAMEMASTER, Console::Yes},
             {"follow", TestPlayerMgr::HandleFollowCommand, SEC_GAMEMASTER, Console::Yes},
             {"quest", TestPlayerMgr::HandleQuestCommand, SEC_GAMEMASTER, Console::Yes},
+            {"charter", TestPlayerMgr::HandleCharterCommand, SEC_GAMEMASTER, Console::Yes},
             {"accept", TestPlayerMgr::HandleAcceptCommand, SEC_GAMEMASTER, Console::Yes},
             {"attack", TestPlayerMgr::HandleAttackCommand, SEC_GAMEMASTER, Console::Yes},
             {"battlegroundqueue", TestPlayerMgr::HandleBattlegroundQueueCommand, SEC_GAMEMASTER, Console::Yes},
             {"arenaqueue", TestPlayerMgr::HandleArenaQueueCommand, SEC_GAMEMASTER, Console::Yes},
+            {"arenainvite", TestPlayerMgr::HandleArenaInviteCommand, SEC_GAMEMASTER, Console::Yes},
             {"share", TestPlayerMgr::HandleShareCommand, SEC_GAMEMASTER, Console::Yes},
             {"trade", TestPlayerMgr::HandleTradeCommand, SEC_GAMEMASTER, Console::Yes},
             {"readycheck", TestPlayerMgr::HandleReadyCheckCommand, SEC_GAMEMASTER, Console::Yes},
@@ -190,22 +189,6 @@ public:
             {"at", Planner::HandleFieldsAtCommand, SEC_PLAYER, Console::Yes},
             {"dump", Planner::HandleFieldsDumpCommand, SEC_GAMEMASTER, Console::Yes},
             {"census", Planner::HandleFieldsCensusCommand, SEC_PLAYER, Console::Yes},
-        };
-
-        static ChatCommandTable playerbotsMailCommandTable = {
-            {"status", BankMail::HandleMailStatusCommand, SEC_PLAYER, Console::Yes},
-            {"visit", BankMail::HandleMailVisitCommand, SEC_GAMEMASTER, Console::Yes},
-        };
-
-        static ChatCommandTable playerbotsBankCommandTable = {
-            {"status", BankMail::HandleBankStatusCommand, SEC_PLAYER, Console::Yes},
-            {"visit", BankMail::HandleBankVisitCommand, SEC_GAMEMASTER, Console::Yes},
-        };
-
-        // Test commands that make a bot cast (professions WR7): GM only, the counters line too
-        static ChatCommandTable playerbotsCraftCommandTable = {
-            {"visit", BankMail::HandleCraftVisitCommand, SEC_GAMEMASTER, Console::Yes},
-            {"process", BankMail::HandleCraftProcessCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         static ChatCommandTable playerbotsWorldLogCommandTable = {
@@ -330,9 +313,6 @@ public:
             {"population", playerbotsPopulationCommandTable},
             {"planner", playerbotsPlannerCommandTable},
             {"fields", playerbotsFieldsCommandTable},
-            {"mail", playerbotsMailCommandTable},
-            {"bank", playerbotsBankCommandTable},
-            {"craft", playerbotsCraftCommandTable},
             {"worldlog", playerbotsWorldLogCommandTable},
             {"combat", playerbotsCombatCommandTable},
             {"fixture", Fixture::HandleCommand, SEC_GAMEMASTER, Console::Yes},
@@ -549,6 +529,8 @@ void AddPlayerbotsCommandscripts()
     AddPlayerbotsAwCommandscript();
     AddPlayerbotsBridgeCommandscript();
     AddPlayerbotsFightCommandscript();
+    AddPlayerbotsGuildCommandscript();
     AddPlayerbotsLabCommandscript();
     AddPlayerbotsRouteCommandscript();
+    AddPlayerbotsVisitCommandscript();
 }

@@ -6,8 +6,6 @@
 
 #include "EnginePace.h"
 
-#include <algorithm>
-#include <limits>
 #include <string>
 #include <vector>
 
@@ -92,19 +90,9 @@ PacePass::Row EnginePace::RowOf(Action* action, float rank, uint8 marks)
 
 bool EnginePace::Goes(EnginePass& pass, PacePass::Row const& row, Action* action)
 {
-    Player* const bot = botAI->GetBot();
-    auto const load = [this, bot]
-    {
-        SkillReaction::Load now;
-        now.Enemies =
-            static_cast<uint8>(std::min<std::size_t>(bot->getAttackers().size(), std::numeric_limits<uint8>::max()));
-        now.HealthPct = static_cast<uint8>(std::min(bot->GetHealthPct(), 100.0f));
-        now.LostControl = bot->HasUnitState(UNIT_STATE_LOST_CONTROL);
-        now.OpenEvents =
-            static_cast<uint8>(SkillReaction::OpenEvents(botAI->GetBotSkill().Reactions().GetRing(), getMSTime()));
-        return now;
-    };
-    return pass.Goes(row, load, [&] { return CooldownOver(ButtonOf(action), row.Id); });
+    return pass.Goes(
+        row, [this] { return botAI->GetBotSkill().ReadLoad(); },
+        [&] { return CooldownOver(ButtonOf(action), row.Id); });
 }
 
 Pace::GoingOut EnginePace::GoesOut(PacePass::Row const& row) const

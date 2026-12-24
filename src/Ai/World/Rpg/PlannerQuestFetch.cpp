@@ -7,6 +7,7 @@
 // The quest log's slots as the planner and the executor read them, with the fetches the core's log does not have
 // (Questing-coverage, QuestFetchRules.h)
 
+#include <algorithm>
 #include <memory>
 
 #include "ObjectMgr.h"
@@ -38,7 +39,9 @@ bool CoreSlotOpen(Quest const* quest, QuestStatusData const& progress, int32 slo
 bool FetchOpen(Player const* bot, Quest const* quest, QuestStatusData const& progress, QuestRecord const& record,
                int32 slot)
 {
-    return QuestFetch::ToFetch(record, slot, bot->HasItemCount(quest->ItemDrop[QuestFetch::DropOf(slot)], 1),
+    QuestObjective const* const fetch = QuestFetch::FetchOf(record, slot);
+    return fetch &&
+           QuestFetch::ToFetch(record, slot, bot->HasItemCount(fetch->target, std::max<uint32>(fetch->count, 1)),
                                [quest, &progress](int32 other) { return CoreSlotOpen(quest, progress, other); });
 }
 }  // namespace
@@ -60,8 +63,13 @@ void FillFetches(Player const* bot, QuestStatusData const& progress, QuestSlot& 
         return;
     if (Quest const* quest = sObjectMgr->GetQuestTemplate(slot.quest))
         for (std::size_t i = 0; i < QUEST_FETCHES; ++i)
-            slot.items[QUEST_ITEMS + i] =
-                FetchOpen(bot, quest, progress, *record, POI_FIRST_FETCH + static_cast<int32>(i)) ? 0 : 1;
+        {
+            int32 const at = POI_FIRST_FETCH + static_cast<int32>(i);
+            QuestObjective const* const fetch = QuestFetch::FetchOf(*record, at);
+            uint32 const wanted = fetch ? std::max<uint32>(fetch->count, 1) : 1;
+            slot.items[QUEST_ITEMS + i] = static_cast<uint16>(
+                fetch && FetchOpen(bot, quest, progress, *record, at) ? bot->GetItemCount(fetch->target) : wanted);
+        }
 }
 
 std::uint32_t FetchMark(Player* bot, std::vector<QuestOrderOpen> const& open)
@@ -79,11 +87,10 @@ std::uint32_t FetchMark(Player* bot, std::vector<QuestOrderOpen> const& open)
         auto const it = bot->getQuestStatusMap().find(need.quest);
         if (it == bot->getQuestStatusMap().end())
             continue;
-        QuestSlot slot;
-        slot.quest = need.quest;
-        FillFetches(bot, it->second, slot);
-        for (std::size_t i = 0; i < QUEST_FETCHES; ++i)
-            mark = mark * 31 + (slot.items[QUEST_ITEMS + i] ? 1 : 2) + need.quest;
+        Quest const* const quest = sObjectMgr->GetQuestTemplate(need.quest);
+        for (std::size_t i = 0; quest && i < QUEST_FETCHES; ++i)
+            mark = mark * 31 + need.quest +
+                   (FetchOpen(bot, quest, it->second, *record, POI_FIRST_FETCH + static_cast<int32>(i)) ? 2 : 1);
     }
     return mark;
 }

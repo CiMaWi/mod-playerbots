@@ -36,13 +36,6 @@ struct TacticHooks
         return tactics.ccState && ChainsThroughCyclone(tactics, target, spellInfo, spellId);
     }
 
-    // May cast. Tactic cc (every arena's base), owner pvp/control (VC): a control on a player's unit is useful
-    // whatever the unit's health.
-    static bool ControlIgnoresLifeTime(PlayerbotAI* botAI, Unit const* target, std::string const& spell)
-    {
-        return botAI->GetTactics().AnyOn() && TakesControl(botAI, target, spell);
-    }
-
     // Before a cast. Tactic focustarget, owner pvp/targets (VG): the focus act is noted.
     static bool NotesFocus(PlayerbotAI const* botAI)
     {
@@ -154,7 +147,6 @@ private:
     static InterruptCastSlot const* LatestCast(PlayerbotAI* botAI, Unit const* target);
     static bool ChainsThroughCyclone(BotTactics const& tactics, Unit const* target, SpellInfo const* spellInfo,
                                      uint32 spellId);
-    static bool TakesControl(PlayerbotAI* botAI, Unit const* target, std::string const& spell);
     static bool IsFocus(BotTactics const& tactics, Unit const* target);
     static void CountTurnWait(PlayerbotAI* botAI, Unit const* target, SpellInfo const* spellInfo);
     static bool InterruptFollowed(PlayerbotAI const* botAI, Player const* bot, Unit const* target);

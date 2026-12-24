@@ -57,7 +57,7 @@ public:
     bool Watch(SideMatch const& /*match*/, uint32 /*nowMs*/) override
     {
         WorldPackets::WorldState::InitWorldStates signs;
-        _war.FillInitialWorldStates(signs);
+        _war.CallFillInitialWorldStates(signs);
         for (auto const& sign : signs.Worldstates)
             _signs[sign.VariableID] = sign.Value;
 

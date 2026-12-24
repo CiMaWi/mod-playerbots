@@ -5803,7 +5803,7 @@ UnitList ListOf(Picture const& picture, std::vector<std::uint64_t> const& guids)
     return list;
 }
 
-// The engine's call as the game side asks it (Awareness::JoinersOf), its place part at the engine's default radius
+// The engine's call as the game side asks it (Awareness::JoinersIn), its place part at the engine's default radius
 constexpr float ASSIST_YARDS = 10.0f;
 
 UnitList CallOf(Picture const& picture, std::int16_t target)

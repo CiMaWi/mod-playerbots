@@ -34,7 +34,6 @@ constexpr uint8 CC_MEMORY_ENEMIES = 5;    // enemies one bot remembers (an arena
 constexpr uint8 CC_MEMORY_GROUPS = 8;     // DR groups remembered per enemy (G4d-c: 4 made room for a started count)
 constexpr int8 CC_NO_ROW = -1;
 constexpr uint8 CC_FULL_ABILITY = 100;        // skill 0 (the skill system off) passes every threshold
-constexpr uint8 CC_LOW_EFFORT = 50;           // below it a bot stops controlling when behind
 constexpr uint8 CC_TRAP_REACH_YARDS = 5;      // a trap goes down at the hunter's feet: the target must be near
 constexpr uint8 CC_SCREAM_REACH_YARDS = 8;    // psychic scream's radius around the priest
 constexpr uint8 CC_HOWL_REACH_YARDS = 10;     // G4d: howl of terror's radius around the warlock
@@ -465,8 +464,8 @@ inline bool CcGuardExempt(uint32 classMask, uint8 classId)
 
 // One bot's CC numbers, cached once per skill load (G4b). Knowledge gives DR awareness, chains and the memory's misses;
 // Foresight the chain lead; Wisdom the target judgement; Focus the own breaks (none from
-// Avoid.OwnBreakNeverFromSkill); Patience the hold; effort
-// (the gate's, from Grit) the stop when behind. Skill 0 is full ability: every threshold passed, the skill-99 values.
+// Avoid.OwnBreakNeverFromSkill); Patience the hold. Skill 0 is full ability: every threshold passed, the skill-99
+// values.
 struct CcParams
 {
     bool DrAware = false;
@@ -476,14 +475,12 @@ struct CcParams
     uint32 MinExpectedMs = 0;
     uint8 WrongTargetPct = 0;
     uint32 HoldMs = 0;
-    bool StopsWhenBehind = false;
-    uint8 BehindStopPct = 0;
     uint8 OwnBreakPct = 0;
 
     bool operator==(CcParams const&) const = default;
 };
 
-inline CcParams ComputeCcParams(uint8 skill, BotAttributeValues const& attributes, uint8 effort, float exponent,
+inline CcParams ComputeCcParams(uint8 skill, BotAttributeValues const& attributes, float exponent,
                                 CcConfig const& config)
 {
     bool const full = skill == 0;
@@ -508,8 +505,6 @@ inline CcParams ComputeCcParams(uint8 skill, BotAttributeValues const& attribute
     params.WrongTargetPct =
         percent(lerp(config.CcWrongTargetPctAtSkill1, config.CcWrongTargetPctAtSkill99, BotAttribute::Wisdom));
     params.HoldMs = static_cast<uint32>(static_cast<float>(config.CcPatientHoldMs) * std::max(0.0f, patience) + 0.5f);
-    params.StopsWhenBehind = !full && effort < CC_LOW_EFFORT;
-    params.BehindStopPct = percent(config.CcBehindStopPct);
     params.OwnBreakPct =
         ability(BotAttribute::Focus) >= config.AvoidOwnBreakNeverFromSkill
             ? 0
@@ -1007,12 +1002,6 @@ inline bool CcWrongTarget(CcParams const& params, uint64 seed, uint32 nowMs)
 inline bool CcBreaksOwn(CcParams const& params, uint64 seed, uint32 nowMs)
 {
     return RollWindow(seed, CcSalt::OwnBreak, params.OwnBreakPct, CC_BREAK_WINDOW_MS, nowMs);
-}
-
-// A low-effort bot stops controlling when its team is BehindStopPct health points behind (team health percents)
-inline bool CcStopsBehind(CcParams const& params, uint8 ownHealthPct, uint8 enemyHealthPct)
-{
-    return params.StopsWhenBehind && enemyHealthPct >= ownHealthPct + params.BehindStopPct;
 }
 
 // A patient bot holds a ready CC for the kill window (the kill target low or a burst starting) up to HoldMs

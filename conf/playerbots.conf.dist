@@ -182,25 +182,13 @@ Playerbots.AllowAccountBots = 1
 # Allow/deny inviting altbots in the player's guild
 Playerbots.AllowGuildBots = 1
 
+# How often a bot guild meets: seconds of running server time from the end of a raiding guild's meeting to the start of
+# its next one. The other guilds wait three times as long
+# Default: 36000 (10 hours)
+Playerbots.Guilds.EventGapSeconds = 36000
+
 # Allow linking accounts for shared altbot control
 Playerbots.AllowTrustedAccountBots = 1
-
-# Randombots will create guilds with nearby randombots
-# Note: currently, randombots will not invite more bots after a guild is created,
-# meaning randombot guilds will have only the 10 initial randombots needed to sign the charter
-# Default: 0 (disabled)
-Playerbots.RandomBotGuildNearby = 0
-
-# Number of guilds created by randombots
-Playerbots.RandomBotGuildCount = 20
-
-# Maximum number of members in randombot guilds (minimum is hardcoded to 10)
-Playerbots.RandomBotGuildSizeMax = 15
-
-# Delete all randombot (and any addclass bot) guilds on startup. While enabled,
-# no new randombot guilds are created or joined. Set back to 0 and restart the
-# server to resume normal random bot guild assignment.
-Playerbots.DeleteRandomBotGuilds = 0
 
 # Randombots will invite players to groups/raids/guilds
 Playerbots.RandomBotInvitePlayer = 0
@@ -928,10 +916,10 @@ Playerbots.Population.Rotation.MinSessionMinutes = 30
 # real player knows, so new level-1 bots can take their place: from the max-level range above
 # Retire.TestTarget (0: nothing is retired). A bot is kept
 # when a real player has met it (any acquaintance score), it is in a guild with a real player's
-# character, on a real player's friend list, in any arena team or group, leads a guild, is named in
-# a ladder roster, is away on an arena server, is online, sits on a lab-bots clone account, or
-# another bot's written past tells of it (their circle: ".playerbots circle"). A range never falls
-# below its target. Only
+# character, on a real player's friend list, in any arena team or group, leads a guild, is a member
+# of a raiding bot guild, is named in a ladder roster, is away on an arena server, is online, sits on
+# a lab-bots clone account, or another bot's written past tells of it (their circle:
+# ".playerbots circle"). A range never falls below its target. Only
 # random bot characters are deleted (completely: also their playerbots and mod-ollama-chat rows),
 # never another character; the account stays, and a new bot of the same class (level 1; a death
 # knight at its start level) is created on it right after, so the character count stays constant.
@@ -971,8 +959,9 @@ Playerbots.Population.Retire.TestTarget = 0
 # without a burst. Re-read on ".reload config"; a changed rate gives no burst either.
 # At the ceiling it goes on at Stream.PerHour (never the opening's pace) by deleting a character for each new one:
 # an offline random bot at the level cap that no real player has met (no acquaintance, guild with a real player,
-# friend list, arena team, group, guild leadership or ladder roster), of the race and class furthest above its
-# share; it waits at the ceiling while there is none. While it is on, the bots at the level cap go offline first.
+# friend list, arena team, group, guild leadership, raiding bot guild or ladder roster), of the race and class
+# furthest above its share; it waits at the ceiling while there is none. While it is on, the bots at the level cap
+# go offline first.
 
 # Playerbots.Population.Stream.PerHour
 # Description: New level-1 bots per running hour. 0 = off (the opening too).
@@ -1052,9 +1041,8 @@ Playerbots.LevelBrackets.CheckFlaggedFrequency = 15
 Playerbots.LevelBrackets.FlaggedProcessLimit = 5
 
 # When enabled, bots in a guild led by a real (non-bot) player are excluded from bot bracket
-# calculations and will not be level changed or flagged. Backed by the shared PlayerbotGuildMgr
-# guild cache (validated at startup and refreshed hourly), which also covers offline players; a
-# guild counts as real when its leader is not a random-bot account.
+# calculations and will not be level changed or flagged. Answered from the guild's leader, offline
+# or not: a guild counts as real when its leader is not a random-bot account.
 # Default: 1 (enabled)
 Playerbots.LevelBrackets.IgnoreGuildBotsWithRealPlayers = 1
 
@@ -1304,10 +1292,8 @@ Playerbots.ResetBotLevel.MinTimePlayed = 86400
 Playerbots.ResetBotLevel.PlayedTimeCheckFrequency = 864
 
 # When enabled, bots in a guild led by a real (non-bot) player are excluded from level reset
-# processing. Backed by the same shared PlayerbotGuildMgr guild cache used by
-# Playerbots.LevelBrackets.IgnoreGuildBotsWithRealPlayers (validated at startup and refreshed
-# hourly), which also covers offline players; a guild counts as real when its leader is not a
-# random-bot account.
+# processing. Answered from the guild's leader, offline or not: a guild counts as real when its
+# leader is not a random-bot account.
 # Default: 0 (disabled)
 Playerbots.ResetBotLevel.IgnoreGuildBotsWithRealPlayers = 0
 
@@ -2425,9 +2411,9 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # yet. With the Cc tactic enabled and known at the bot's skill (arena, battleground, open-world PvP), the strategy
 # "tactic cc" casts the bot's longest-lasting usable CC (its highest known rank; a loss of control before a root, no
 # root on a rooted target or on the moon; a healer waits while a teammate is below CriticalHealth) on the team's CC
-# target: the moon in an arena, else the strongest enemy other than its own target and the skull; the class tables'
-# old hold actions (polymorph and the "* on cc" ones) are muted there ("pvp cc"); outside the scope, or below
-# Cc.KnownFromSkill, they act as before. An
+# target: the moon in an arena, else its own target for a stun or a horror, else a healer before a caster before the
+# others, the skull left out; the class tables' old hold actions (polymorph and the "* on cc" ones) are muted there
+# ("pvp cc"); outside the scope, or below Cc.KnownFromSkill, they act as before. An
 # ...AtSkill1 / ...AtSkill99 pair is lerped over one attribute of the bot along Playerbots.Skill.CurveExponent (with the
 # attribute defaults that is the skill; skill 0 takes the skill-99 value and passes every ...FromSkill threshold).
 # When a bot knows crowd control at all is Playerbots.Tactics.Cc.KnownFromSkill (the gate key above; 30 is the
@@ -3184,12 +3170,12 @@ Playerbots.PremadeSpecLink.1.2.60 = --053351225000210521030113321
 Playerbots.PremadeSpecLink.1.2.70 = 350002--053351225000210521030113321
 Playerbots.PremadeSpecLink.1.2.80 = 3500030023-301-053351225000210521030113321
 Playerbots.PremadeSpecName.1.3 = arms pvp
-Playerbots.PremadeSpecGlyph.1.3 = 43417,43397,43423,43396,49084,43421
+Playerbots.PremadeSpecGlyph.1.3 = 43416,43397,43423,43396,49084,43421
 Playerbots.PremadeSpecLink.1.3.60 = 0320332023335100202212013221201
 Playerbots.PremadeSpecLink.1.3.70 = 0320332023335100202212013221201-30502
 Playerbots.PremadeSpecLink.1.3.80 = 0320332023335100232212013231251-3250001
 Playerbots.PremadeSpecName.1.4 = fury pvp
-Playerbots.PremadeSpecGlyph.1.4 = 43432,43397,43417,43395,43396,43418
+Playerbots.PremadeSpecGlyph.1.4 = 43432,43397,43412,43395,43396,43418
 Playerbots.PremadeSpecLink.1.4.60 = -325000131500212250122511331
 Playerbots.PremadeSpecLink.1.4.70 = 032203-325000131500212250122511331
 Playerbots.PremadeSpecLink.1.4.80 = 03220300233-325000131500212250122511351
@@ -3224,20 +3210,20 @@ Playerbots.PremadeSpecLink.2.2.65 = -05-05230051203331302133231131
 Playerbots.PremadeSpecLink.2.2.70 = 05-05-05230051203331302133231131
 Playerbots.PremadeSpecLink.2.2.80 = 050501-05-05232051203331302133231331
 Playerbots.PremadeSpecName.2.3 = holy pvp
-Playerbots.PremadeSpecGlyph.2.3 = 41110,43367,45746,43369,43365,45747
+Playerbots.PremadeSpecGlyph.2.3 = 41109,43367,45746,43369,43365,41105
 Playerbots.PremadeSpecLink.2.3.60 = 50352150300013053103511211
 Playerbots.PremadeSpecLink.2.3.70 = 50352150300013053103511211-5032
-Playerbots.PremadeSpecLink.2.3.80 = 50332150300013050133315221-5032013122
+Playerbots.PremadeSpecLink.2.3.80 = 50332150300013050133315221-5032010422
 Playerbots.PremadeSpecName.2.4 = prot pvp
 Playerbots.PremadeSpecGlyph.2.4 = 41092,43367,41101,43369,43365,45745
 Playerbots.PremadeSpecLink.2.4.60 = -15320130223122321333212301
 Playerbots.PremadeSpecLink.2.4.70 = -15320130223122321333212301-0523
 Playerbots.PremadeSpecLink.2.4.80 = -15320130223122321333312321-052300502
 Playerbots.PremadeSpecName.2.5 = ret pvp
-Playerbots.PremadeSpecGlyph.2.5 = 41095,43367,41102,43369,43365,45747
+Playerbots.PremadeSpecGlyph.2.5 = 41095,43367,41092,43369,43365,41103
 Playerbots.PremadeSpecLink.2.5.60 = --05232050203330322133201321
 Playerbots.PremadeSpecLink.2.5.70 = -0532-05232050203330322133201321
-Playerbots.PremadeSpecLink.2.5.80 = -1532013022-05230250203331322133201321
+Playerbots.PremadeSpecLink.2.5.80 = -1532010322-05230250203331322133201321
 
 #
 #
@@ -3264,7 +3250,7 @@ Playerbots.PremadeSpecLink.3.2.60 = --5000032500033330502135201311
 Playerbots.PremadeSpecLink.3.2.70 = -0053-5000032500033330502135301321
 Playerbots.PremadeSpecLink.3.2.80 = -005305101-5000032500033330532135301321
 Playerbots.PremadeSpecName.3.3 = bm pvp
-Playerbots.PremadeSpecGlyph.3.3 = 42897,42900,42902,43356,43338,42900
+Playerbots.PremadeSpecGlyph.3.3 = 42897,42900,42902,43356,43338,43351
 Playerbots.PremadeSpecLink.3.3.60 = 052032015050122331005-005005001
 Playerbots.PremadeSpecLink.3.3.70 = 0520320150501223310053133-005005001
 Playerbots.PremadeSpecLink.3.3.80 = 05203201505012233100531351-005305101-03
@@ -3319,12 +3305,12 @@ Playerbots.PremadeSpecName.4.3 = as pvp
 Playerbots.PremadeSpecGlyph.4.3 = 42974,43380,45768,43379,43376,42971
 Playerbots.PremadeSpecLink.4.3.60 = 005303103342102522100301--532
 Playerbots.PremadeSpecLink.4.3.70 = 005303103342102522100301--532023203
-Playerbots.PremadeSpecLink.4.3.80 = 005303103342102522103031-004-532023203000012
+Playerbots.PremadeSpecLink.4.3.80 = 005303103352102522103031-004-532023203000002
 Playerbots.PremadeSpecName.4.4 = combat pvp
 Playerbots.PremadeSpecGlyph.4.4 = 42972,43380,45762,43376,43378,42971
-Playerbots.PremadeSpecLink.4.4.60 = -3250002050235010223102521221
-Playerbots.PremadeSpecLink.4.4.70 = 30502-3250002050235010223102521221
-Playerbots.PremadeSpecLink.4.4.80 = 305120105-3250002050235010223102521251
+Playerbots.PremadeSpecLink.4.4.60 = -3250002050235010223100521241
+Playerbots.PremadeSpecLink.4.4.70 = 30502-3250002050235010223100521241
+Playerbots.PremadeSpecLink.4.4.80 = 305320105-3250002050235010223100521251
 Playerbots.PremadeSpecName.4.5 = subtlety pvp
 Playerbots.PremadeSpecGlyph.4.5 = 42968,43376,45764,43380,43379,42971
 Playerbots.PremadeSpecLink.4.5.60 = --5120212030320121350135231201
@@ -3412,7 +3398,7 @@ Playerbots.PremadeSpecName.6.6 = unholy pvp
 Playerbots.PremadeSpecGlyph.6.6 = 45804,43539,43549,43673,43672,45805
 Playerbots.PremadeSpecLink.6.6.60 = --2302323300202152230101003133121
 Playerbots.PremadeSpecLink.6.6.70 = -32005-2302323300202152230101003133121
-Playerbots.PremadeSpecLink.6.6.80 = -320050410002-2301323301002152230101203133151
+Playerbots.PremadeSpecLink.6.6.80 = -320050410002-2302323300002152230101203133151
 
 #
 #
@@ -3521,20 +3507,20 @@ Playerbots.PremadeSpecLink.9.2.60 = --05203215200231051305031151
 Playerbots.PremadeSpecLink.9.2.70 = --05203215220331051335231351
 Playerbots.PremadeSpecLink.9.2.80 = 23-0302-05203215220331051335231351
 Playerbots.PremadeSpecName.9.3 = affli pvp
-Playerbots.PremadeSpecGlyph.9.3 = 50077,43392,42455,43390,43389,45783
+Playerbots.PremadeSpecGlyph.9.3 = 50077,43392,42455,43390,43389,45789
 Playerbots.PremadeSpecLink.9.3.60 = 2350002231223111053502301121
 Playerbots.PremadeSpecLink.9.3.70 = 2350002231223111053502301121-2032003
 Playerbots.PremadeSpecLink.9.3.80 = 2350002231223111053502301151-2032003011302
 Playerbots.PremadeSpecName.9.4 = demo pvp
-Playerbots.PremadeSpecGlyph.9.4 = 42459,43392,45780,43390,43389,45783
+Playerbots.PremadeSpecGlyph.9.4 = 42459,43392,45780,43390,43389,45789
 Playerbots.PremadeSpecLink.9.4.60 = -003203301135202530135011331
 Playerbots.PremadeSpecLink.9.4.70 = -003203301135202530135011331-0523
 Playerbots.PremadeSpecLink.9.4.80 = -003203301135202530135011351-052300152
 Playerbots.PremadeSpecName.9.5 = destro pvp
-Playerbots.PremadeSpecGlyph.9.5 = 42471,43392,42454,43390,43389,45783
+Playerbots.PremadeSpecGlyph.9.5 = 42464,43392,42454,43390,43389,45789
 Playerbots.PremadeSpecLink.9.5.60 = --05230015220331351035031021
 Playerbots.PremadeSpecLink.9.5.70 = -2032003-05230015220331351035031021
-Playerbots.PremadeSpecLink.9.5.80 = -2032003311302-05230015220331351005031051
+Playerbots.PremadeSpecLink.9.5.80 = -2032003011302-05230015220331351305031051
 
 #
 #
