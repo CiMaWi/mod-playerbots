@@ -2300,8 +2300,8 @@ void CaseFleeCorridors(bool caster, std::uint32_t seed = SEED, int only = -1)
                  nearestCaster = std::min(nearestCaster, NearestOnSegment(Sub(last, upper), Sub(at, upper)));
                  last = at;
              });
-        if (corridorsOnly &&
-            (!crossed || (caster ? nearestCaster < radius - ENTERED_YARDS : std::fabs(crossing) >= half / 2.0f)))
+        if (corridorsOnly && (!crossed || (caster ? nearestCaster < radius - ENTERED_YARDS
+                                                  : std::fabs(crossing) >= half / 2.0f + HOLD_YARDS)))
             std::printf(
                 "%s seed %u corridor %d: half %.2f radius %.2f ahead %.2f start %.2f home (%.1f, %.1f): %s, "
                 "crossing y %.2f, %.2f yd into the caster\n",
@@ -2311,7 +2311,8 @@ void CaseFleeCorridors(bool caster, std::uint32_t seed = SEED, int only = -1)
             Check(16, crossed && nearestCaster >= radius - ENTERED_YARDS,
                   "flee-caster: the bot entered the caster's radius where the melee creature's would do");
         else
-            Check(15, crossed && std::fabs(crossing) < half / 2.0f,
+            // AV.47: the held heading (AS.22) may bring it HOLD_YARDS nearer to one of the two, as in invariant 2
+            Check(15, crossed && std::fabs(crossing) < half / 2.0f + HOLD_YARDS,
                   "flee-between: the bot did not pass between the two melee creatures");
     }
     if (!tally.quiet && only < 0)

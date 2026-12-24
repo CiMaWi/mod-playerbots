@@ -413,6 +413,8 @@ constexpr Line TABLE[] = {
     {Kind::Fight, DANGER, "", "Too dangerous in {place|this place}{:why}", Why::Danger},
     // The flight's end (awareness AS29)
     {Kind::Fight, "reset", "", "Got away"},
+    // A creature noticed a bot that runs past (awareness-supervised AV6b); a refused run past is told as its attack
+    {Kind::Fight, "pass", "passing", "Running on: {who|a creature} noticed me"},
     {Kind::Fight, "ground", "", "Turning to fight"},
     {Kind::Fight, "bound", "", "Turning to fight"},
     {Kind::Fight, "turned", "", "Turning to fight: the odds are better"},

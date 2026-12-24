@@ -574,8 +574,9 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 
     // awareness AW17, AS27b: a fleeing bot's flight step on its own clock, ahead of the steering step, the AI's delays
     // and the engine, a dead bot too, not tied to the fight's open; AS15: else the step of a recovery due or running,
-    // so a fight that rises and falls between two AI ticks still ends it
-    if (awareness && (awareness->fleeing || AwarenessRules::RecoveryLive(awareness->recovery)))
+    // so a fight that rises and falls between two AI ticks still ends it; AV6b: else the notice under a run past
+    if (awareness &&
+        (awareness->fleeing || awareness->passCreature || AwarenessRules::RecoveryLive(awareness->recovery)))
         Awareness::OnFlightTick(this);
     // The scene's frame of a watched bot (Scene.h, awareness-3 AT3a): one relaxed load while no bot is watched
     if (Scene::Any())

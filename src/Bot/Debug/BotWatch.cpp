@@ -710,6 +710,8 @@ WatchWords::Names NamesOf(WatchWords::Row const& row, Player* bot)
         case Kind::Fight:
             if (row.choice == WatchWords::ATTACKED)
                 names.who = CreatureName(entry);
+            else if (row.choice == "pass")
+                names.who = CreatureName(row.ref);
             else if (row.choice == WatchWords::ATTACKED_PLAYER)
                 names.who = PlayerName(row.ref);
             else if (row.choice == WatchWords::DANGER)

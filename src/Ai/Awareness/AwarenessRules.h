@@ -1709,9 +1709,22 @@ inline float OverOf(Seen const& unit, float x, float y)
 // A mark per slot of a picture (AW56: the units JudgePoint skips)
 using UnitMask = std::array<bool, PICTURE_SIZE>;
 
+// How far from the bot the picture holds every creature: PICTURE_YARDS, or while enemies were left out the farthest
+// kept enemy, since Admit keeps each side's nearest
+inline float ViewYards(Picture const& picture)
+{
+    if (!picture.leftOut[static_cast<std::size_t>(Side::Enemy)])
+        return PICTURE_YARDS;
+    float farthest = 0.0f;
+    for (std::size_t i = 0; i < picture.count; ++i)
+        if (picture.units[i].side == Side::Enemy)
+            farthest = std::max(farthest, DistanceToDisc(picture.units[i], picture.self.x, picture.self.y));
+    return std::min(PICTURE_YARDS, farthest);
+}
+
 // Who reaches this point (§3.2): every counting unit whose over is at most POINT_MARGIN_YARDS. In view when the
 // bot's distance to the point plus the larger of UNSEEN_REACH_YARDS and the largest counting reach plus the margin
-// stays within what the picture covers: PICTURE_YARDS, or while enemies were left out the farthest kept enemy.
+// stays within what the picture covers (ViewYards).
 // Its strengths (§3.8): `weight` of the units that reach it, `support` of the allies that stand by it.
 // AW56: the slots `skip` marks (a retreat's chasers, §3.10 part 3) count for neither the reach nor the clearance; the
 // view stays the whole picture's
@@ -1720,12 +1733,9 @@ inline PointAnswer JudgePoint(Picture const& picture, float x, float y, UnitMask
     PointAnswer answer;
     float nearestOver = 0.0f;
     float unseenReach = UNSEEN_REACH_YARDS;
-    float farthestEnemy = 0.0f;
     for (std::size_t i = 0; i < picture.count; ++i)
     {
         Seen const& unit = picture.units[i];
-        if (unit.side == Side::Enemy)
-            farthestEnemy = std::max(farthestEnemy, DistanceToDisc(unit, picture.self.x, picture.self.y));
         if (StandsBy(unit, x, y))
             answer.support += StrengthOf(unit);
         if (!CountsForPoint(unit))
@@ -1748,12 +1758,8 @@ inline PointAnswer JudgePoint(Picture const& picture, float x, float y, UnitMask
         ++answer.reaching;
     }
     answer.clear = answer.reaching == 0;
-    // The enemies left out are no nearer than the farthest kept one (Admit keeps each side's nearest)
-    float const viewYards = picture.leftOut[static_cast<std::size_t>(Side::Enemy)] > 0
-                                ? std::min(PICTURE_YARDS, farthestEnemy)
-                                : PICTURE_YARDS;
     answer.inView =
-        PlanarDistance(picture.self.x, picture.self.y, x, y) + unseenReach + POINT_MARGIN_YARDS <= viewYards;
+        PlanarDistance(picture.self.x, picture.self.y, x, y) + unseenReach + POINT_MARGIN_YARDS <= ViewYards(picture);
     return answer;
 }
 

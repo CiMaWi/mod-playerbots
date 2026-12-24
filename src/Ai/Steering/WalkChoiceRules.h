@@ -76,7 +76,12 @@ enum class Mutant : std::uint8_t
     PastNotStruck,
     PastNoClock,
     PastLiftedByProgress,
-    PastMustEnter
+    PastMustEnter,
+    HeldNever,
+    HeldThoughClosed,
+    HeldWithoutClock,
+    HeldToTheEdge,
+    HeldThoughStruck
 };
 inline Mutant mutant = Mutant::None;
 inline bool Is(Mutant one) { return mutant == one; }
@@ -110,7 +115,8 @@ enum class Why : std::uint8_t
     Struck       // give up: the way there is was tried without getting on
 };
 
-// Why the bot does not run past: the first condition that fails, in this order
+// Why the bot does not run past: the first condition that fails, in this order. A give-up's row holds the number
+// (world-log/decision-words.md, `no_past`)
 enum class NoPast : std::uint8_t
 {
     None,     // the conditions hold
@@ -471,7 +477,17 @@ public:
             if (look)
                 Look();
             if (_s.on && !_s.askMs)
-                Ask();
+            {
+                if (Held())
+#ifdef WALK_CHOICE_RULES_MUTANTS
+                    if (!Is(Mutant::HeldWithoutClock))
+#endif
+                        PastGoes(RouteLeft());  // no question keeps its clock here; it may strike
+                if (Held())
+                    _s.askMs = WATCH_MS;
+                else
+                    Ask();
+            }
         }
         return Out();
     }
@@ -650,6 +666,40 @@ private:
         std::size_t const ahead = std::max(_s.ahead, NextOn(_s.found.way, _in.bot));
         Entered const entered = EnteredBy(_in, _s.found.way, ahead, Fights(), Passes());
         return entered.shut || entered.fight != Fights();
+    }
+
+    // Inside the circle of the creature it runs past, or within the margin the search counts as inside, the bot asks
+    // nothing until it is noticed, out, or another circle comes in: a way found there is only the way out (INTERFACE.md
+    // §2, AV.48)
+    bool Held() const
+    {
+        bool struck = _s.struck & Bit(Answer::RunPast);
+        float margin = WayRoundRules::CELL_MARGIN_YARDS;
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        if (Is(Mutant::HeldNever))
+            return false;
+        if (Is(Mutant::HeldThoughStruck))
+            struck = false;
+        if (Is(Mutant::HeldToTheEdge))
+            margin = 0.0f;
+#endif
+        if (_s.answer != Answer::RunPast || struck)
+            return false;
+        bool inside = false;
+        for (std::size_t c = 0; c < _in.circleCount; ++c)
+        {
+            WayRoundRules::Circle const& circle = _in.circles[c];
+            if (circle.entry == WayRoundRules::Entry::Unseen || WayRoundRules::EdgeAt(circle, _in.bot, 0.0f) >= margin)
+                continue;
+            if (circle.id != _s.creature)
+                return false;
+            inside = true;
+        }
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        if (Is(Mutant::HeldThoughClosed))
+            return inside;
+#endif
+        return inside && !Closed();
     }
 
     void Ask()

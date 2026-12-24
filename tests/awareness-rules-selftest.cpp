@@ -1718,6 +1718,8 @@ void TestPointFixed()
     Check(!answer.clear && answer.reaching == 1 && answer.nearest == 301 &&
               std::fabs(answer.clearance + 10.0f) < 1e-4f && answer.inView,
           "point: its own place is reached, clearance -10, in view");
+    Check(ViewYards(Pictured({idle})) == PICTURE_YARDS && std::fabs(ViewYards(Pictured({idle}, 1)) - 30.0f) < 1e-4f,
+          "view: the whole picture, or up to the farthest kept enemy while one was left out");
     answer = JudgePoint(Pictured({idle}), 43.0f, 0.0f);
     Check(!answer.clear && std::fabs(answer.clearance - 3.0f) < 1e-4f, "point: 3 yd outside the reach is reached");
     answer = JudgePoint(Pictured({idle}), 43.5f, 0.0f);

@@ -79,6 +79,7 @@ void ReadFloor(Player* bot, Spot const& at, WayRoundRules::Floor& floor)
 // What WalkChoiceRules::Step asks for
 struct WayAsks
 {
+    PlayerbotAI* botAI;
     Player* bot;
     WayStore& way;
     Clock::duration spent{};
@@ -112,10 +113,9 @@ struct WayAsks
             .reached;
     }
 
-    // AV6b
-    WalkChoiceRules::NoPast RunPast(std::uint64_t, WayRoundRules::Way const&) const
+    WalkChoiceRules::NoPast RunPast(std::uint64_t creature, WayRoundRules::Way const& next) const
     {
-        return WalkChoiceRules::NoPast::Off;
+        return Awareness::JudgeRunPast(botAI, creature, next, way.pastHealth);
     }
 };
 }  // namespace
@@ -233,9 +233,9 @@ bool WayMeets(WayRoundRules::Input const& in)
     return WayRoundRules::Meets(in, WayRoundRules::MEET_YARDS, in.numbers.sightYards);
 }
 
-WalkChoiceRules::WalkOut StepWay(Player* bot, WayStore& way, WalkChoiceRules::WalkIn const& in)
+WalkChoiceRules::WalkOut StepWay(PlayerbotAI* botAI, Player* bot, WayStore& way, WalkChoiceRules::WalkIn const& in)
 {
-    WayAsks asks{bot, way};
+    WayAsks asks{botAI, bot, way};
     Clock::time_point const began = Clock::now();
     WalkChoiceRules::WalkOut const out = WalkChoiceRules::Step(way.state, in, asks);
     if (PerformanceData* const row = Row(ROW_LOOK))

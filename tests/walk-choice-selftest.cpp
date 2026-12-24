@@ -641,6 +641,93 @@ void RunsPast()
     }
 }
 
+// AV.48: no question inside the circle of the creature it runs past. The search finds a way there, out of that circle
+void HoldsInside()
+{
+    ++world;
+    auto const at = [](Pass& pass, float x, std::uint32_t ms = 2 * WayRoundRules::ASK_MS)
+    {
+        pass.route[0].x = x;
+        for (std::uint32_t passed = 0; passed < ms; passed += TICK_MS)
+            pass.Step();
+        return pass.out.answer;
+    };
+    // At `x`, 3 yd inside unless told, after a run past began at 0
+    auto const inside = [&at](float x = 18.0f, std::vector<Circle> const& others = {})
+    {
+        Pass pass(others);
+        pass.Step();
+        pass.told.result = Result::Round;
+        at(pass, x, TICK_MS);
+        return pass;
+    };
+    // A copy's pointers show the original: each case steps its own
+    auto const own = [](Pass& pass)
+    {
+        pass.in.way.route = pass.route.data();
+        pass.in.way.circles = pass.circles.data();
+    };
+    {
+        Pass pass = inside();
+        own(pass);
+        Check(9, at(pass, 18.0f) == Answer::RunPast && pass.out.creature == 7, "goes round inside the circle");
+        Pass edge = inside(14.5f);
+        own(edge);
+        Check(9, at(edge, 14.5f) == Answer::RunPast, "goes round 0.5 yd before the edge");
+        for (NoPast const refused : {NoPast::Health, NoPast::Helper})
+        {
+            Pass weak = inside();
+            own(weak);
+            weak.told.result = Result::None;
+            weak.told.past = refused;
+            Check(9, at(weak, 18.0f) == Answer::RunPast, "gives up inside the circle", static_cast<float>(refused));
+        }
+    }
+    {
+        // A second circle: on the way ahead, over the bot, right beside it
+        struct Second
+        {
+            Spot to;
+            char const* what;
+        };
+        for (Second const& second : {Second{{70.0f, 0.0f, 0.0f}, "runs on into a second circle"},
+                                     Second{{18.0f, 14.0f, 0.0f}, "runs on in two circles"},
+                                     Second{{18.0f, 15.5f, 0.0f}, "runs on right beside a second circle"}})
+        {
+            Pass pass = inside(18.0f, {ReachAt(70.0f, 40.0f, 15.0f)});
+            own(pass);
+            Check(9, at(pass, 18.0f) == Answer::RunPast, "one far off the way ends a run past");
+            pass.circles[1].at = second.to;
+            Check(9, at(pass, 18.0f, WATCH_MS + TICK_MS) == Answer::Round, second.what);
+        }
+    }
+    {
+        Pass stands = inside();
+        own(stands);
+        std::uint32_t const passed = stands.While(Answer::RunPast);
+        Check(9, passed >= PROGRESS_MS - WATCH_MS && passed <= PROGRESS_MS + WayRoundRules::ASK_MS,
+              "a bot that stands in the circle runs past for ever", static_cast<float>(passed));
+        Check(9, stands.out.struck == Bit(Answer::RunPast), "no strike for a stand in the circle",
+              static_cast<float>(stands.out.struck));
+        Pass slow = inside(16.0f);
+        own(slow);
+        bool runs = true;
+        for (std::uint32_t ms = 0; ms < 25000; ms += TICK_MS)
+            runs = at(slow, slow.route[0].x + 0.6f * TICK_MS / 1000.0f, TICK_MS) == Answer::RunPast && runs;
+        Check(9, runs && !slow.out.struck, "a slow bot that gets on in the circle is struck", slow.route[0].x);
+    }
+    {
+        Pass out = inside();
+        own(out);
+        at(out, 18.0f);
+        Check(9, at(out, 46.5f, WATCH_MS + TICK_MS) == Answer::Round, "asks nothing on the far side");
+        Pass noticed = inside();
+        own(noticed);
+        noticed.Notice();
+        Check(9, at(noticed, 18.0f, TICK_MS) == Answer::Round, "runs on after the notice");
+    }
+}
+
 void ByHand()
 {
     place = "by hand";
@@ -1511,6 +1598,36 @@ void CheckKept(Trip const& trip, WalkIn const& in, WalkOut const& out)
     }
 }
 
+// AV.48: a bot that ran past one creature as `before` was left, and stands in its circle or within the margin the
+// search counts as inside, still runs past it
+void CheckHeld(Trip const& trip, WalkIn const& in, WalkState const& before, WalkOut const& out)
+{
+    if (before.answer != Answer::RunPast || (before.struck & Bit(Answer::RunPast)) ||
+        before.pastMs + TICK_MS >= PROGRESS_MS)
+        return;
+    std::vector<Circle> circles = trip.circles;
+    bool inside = false;
+    for (Circle& circle : circles)
+    {
+        if (!trip.known.count(circle.id))
+            circle.entry = Entry::Unseen;
+        else if (WayRoundRules::EdgeAt(circle, trip.bot, 0.0f) < WayRoundRules::CELL_MARGIN_YARDS)
+        {
+            if (circle.id != before.creature)
+                return;
+            inside = true;
+        }
+    }
+    WayRoundRules::Input way = in.way;
+    way.circles = circles.data();
+    std::size_t const ahead = std::max(before.ahead, NextOn(before.found.way, trip.bot));
+    Entered const entered = EnteredBy(way, before.found.way, ahead, 0, before.creature);
+    if (inside && !entered.shut && !entered.fight)
+        Check(9, out.answer == Answer::RunPast && out.creature == before.creature,
+              "another answer inside the circle it runs through", static_cast<float>(out.answer),
+              static_cast<float>(before.creature));
+}
+
 Walked Walk(Dice& dice, Kind const& kind, int worlds)
 {
     place = kind.name;
@@ -1531,12 +1648,24 @@ Walked Walk(Dice& dice, Kind const& kind, int worlds)
         if (kind.runs)  // C2 without a way: the walk itself, and a wait, a stand and a flight each 10 yd
             boundMs =
                 static_cast<std::uint32_t>(Yards(trip.path.front(), trip.path.back()) / PROGRESS_YARDS * 25000.0f);
-        std::uint32_t runMs = 0;  // of a flight from one it ran past
+        std::uint32_t runMs = 0;     // of a flight from one it ran past
+        std::uint32_t noticeMs = 0;  // until that one notices the bot in its circle, later than the circle says
+        std::uint64_t notices = 0;
         bool ended = false;
         for (std::uint32_t nowMs = 0; !ended; nowMs += TICK_MS)
         {
             trip.Ground();
             WalkIn in = trip.In(nowMs);
+            if (noticeMs && !busyMs)
+            {
+                if (WayRoundRules::EdgeAt(trip.Of(notices)->circle, trip.bot, 0.0f) >= 0.0f)
+                    noticeMs = 0;
+                else if (!(noticeMs -= TICK_MS))
+                {
+                    runMs = 8000;
+                    out.creature = notices;
+                }
+            }
             Creature* foe = nullptr;
             if (out.answer == Answer::Fight || out.answer == Answer::RunPast)
                 foe = trip.Of(out.creature);
@@ -1563,6 +1692,7 @@ Walked Walk(Dice& dice, Kind const& kind, int worlds)
                 replays ? std::make_unique<WayRoundRules::Floor>(*trip.floor) : nullptr;
             std::uint8_t const struck = trip.state.struck;
             float const leastBefore = trip.state.leastCost;
+            WalkState const stateBefore = trip.state;
             trip.searches = 0;
             std::size_t const before = allocations;
             out = Step(trip.state, in, trip);
@@ -1587,6 +1717,7 @@ Walked Walk(Dice& dice, Kind const& kind, int worlds)
             }
             if (busyMs || in.busy != Busy::No)
                 continue;
+            CheckHeld(trip, in, stateBefore, out);
             if (out.asked && kind.runs)
             {
                 constexpr float SPARE = 0.3f;
@@ -1663,7 +1794,10 @@ Walked Walk(Dice& dice, Kind const& kind, int worlds)
                 Creature* const met = trip.Of(circle.id);
                 if (circle.id == out.creature && out.answer == Answer::RunPast)
                 {
-                    runMs = 8000;
+                    notices = circle.id;
+                    noticeMs = TICK_MS * static_cast<std::uint32_t>(dice.Of(31));
+                    if (!noticeMs)
+                        runMs = 8000;
                     ++walked.passed;
                     continue;
                 }
@@ -2415,6 +2549,7 @@ void All(int worlds)
     outside = 0;
     ByHand();
     RunsPast();
+    HoldsInside();
     Pursuits();
     FirstFromInside();
     Walks(dice, worlds);
@@ -2427,7 +2562,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 35> MUTANTS{{
+constexpr std::array<MutantRow, 40> MUTANTS{{
     {Mutant::SearchesTwice, "searches twice in one look", 1},
     {Mutant::NothingStruck, "strikes no answer", 2},
     {Mutant::StruckLeastRises, "forgets the least cost with a strike", 2},
@@ -2463,6 +2598,11 @@ constexpr std::array<MutantRow, 35> MUTANTS{{
     {Mutant::PastNoClock, "runs past for ever where it stands", 9},
     {Mutant::PastLiftedByProgress, "lifts a run past's strike with the ways'", 9},
     {Mutant::PastMustEnter, "runs past only a creature whose circle the route enters", 9},
+    {Mutant::HeldNever, "asks anew inside the circle it runs through", 9},
+    {Mutant::HeldThoughClosed, "runs on inside though a second circle closes the way", 9},
+    {Mutant::HeldWithoutClock, "keeps no clock while it asks nothing inside", 9},
+    {Mutant::HeldToTheEdge, "asks anew within the margin before the edge", 9},
+    {Mutant::HeldThoughStruck, "runs on inside after the notice", 9},
 }};
 
 // The wrong rules of the layer under a way and in a run past: caught by LayerWalks

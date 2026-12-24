@@ -287,6 +287,9 @@ SteeringRules::AttentionList const* Attention(PlayerbotAI const* botAI);
 // Whether the layer steers for the walk source (AS18b, §19.7): the walks' guards pause meanwhile (a trip's walk clock
 // and its order, GoTo's local clock, the quest executor's and the gather walk's stall tests). O(list)
 bool Walks(PlayerbotAI const* botAI);
+// AV6b (awareness-supervised INTERFACE.md §4): the creature the walk source runs past now, 0: none; `ahead` gets the
+// rest of the bot's route, its place first. O(the route)
+std::uint64_t RunsPast(PlayerbotAI* botAI, std::vector<WayRoundRules::Spot>& ahead);
 // The creature the walk attacks (AS18c, §19.7): named only while the walk's attack call runs, which the quest
 // executor's attack action reads before its status's held target; 0 otherwise
 std::uint64_t AttackOnWay(PlayerbotAI const* botAI);
