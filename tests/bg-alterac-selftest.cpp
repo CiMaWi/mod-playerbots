@@ -176,6 +176,15 @@ void TestTowers()
     last = Tasks(state, field);
     all = Find(last, TaskKind::Relieve, OUR_TOWER);
     Check(all && all->Wanted == 10, "so do two towers");
+    field.Left = 213;
+    last = Tasks(state, field);
+    all = Find(last, TaskKind::Relieve, OUR_TOWER);
+    Check(all && all->Wanted == 10, "two attacked at once: the match hangs on them earlier");
+    field.Left = 300;
+    last = Tasks(state, field);
+    all = Find(last, TaskKind::Relieve, OUR_TOWER);
+    Check(all && all->Wanted == 5, "but not while enough would be left");
+    field.Left = 100;
     field.Ours[1].TurnsAtMs = 20000;
     last = Tasks(state, field);
     all = Find(last, TaskKind::Relieve, OUR_TOWER);

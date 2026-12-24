@@ -70,8 +70,9 @@ struct Rules
     float RecallMost = 0.334f;        // of the side, for one place of ours
     bool TowersFirst = false;         // of their places: only a burnt tower costs them reinforcements
     bool RecallsAsOne = false;        // all who ride back go for one place after the other
-    uint32_t FewLeft = 150;  // reinforcements: two towers' worth, from here on half the side rides back for one
-    bool LastAll = true;     // then that half goes at once, shared by all that is in danger, and before their boss
+    // Reinforcements: when what is under attack would leave no more, half the side rides back
+    uint32_t FewLeft = 75;
+    bool LastAll = true;  // then that half goes at once, shared by all that is in danger, and before their boss
 };
 
 // The captain's group before his house, from one look at the match to the next
@@ -95,6 +96,8 @@ constexpr float WORTH_MINE = 55.0f;
 constexpr float WORTH_MIDDLE = 52.0f;
 constexpr float WORTH_CAPTAIN = 48.0f;
 constexpr float WORTH_ATTACK = 40.0f;
+constexpr uint32_t COST_TOWER = 75;  // reinforcements
+constexpr uint32_t COST_CAPTAIN = 100;
 constexpr float NEAR_BOSS = 200.0f;
 constexpr float NEAR_CAPTAIN = 125.0f;      // his house and the way up to it
 constexpr float CAPTAIN_HOLDS_OUT = 60.0f;  // seconds, about
@@ -232,7 +235,17 @@ private:
         _tasks.erase(first + 1, _tasks.end());
     }
 
-    bool IsNearEnd() const { return _rules.LastAll && _field.Left <= _rules.FewLeft; }
+    // Two towers attacked at once cost as much as one does later: what they would leave counts, not what is left now
+    bool HangsOnIt() const
+    {
+        auto const isAttacked = [](Node const& node)
+        { return node.Tower && !node.Burnt && node.Assault == Side::Them; };
+        uint32_t const cost = COST_TOWER * static_cast<uint32_t>(std::ranges::count_if(_field.Ours, isAttacked)) +
+                              (_field.OurCaptain && _field.CaptainCalls ? COST_CAPTAIN : 0);
+        return _field.Left <= _rules.FewLeft + cost;
+    }
+
+    bool IsNearEnd() const { return _rules.LastAll && HangsOnIt(); }
 
     // Near the end half the side saves what would cost most of what is left; the other half goes on. Only what somebody
     // is sent to counts: a place that cannot be saved must not take its part of the half
@@ -287,7 +300,7 @@ private:
         int const hands = std::max(Share(_rules.RecallHands), Foes(node.At) + 1);
         // More than a third of the side for one place loses more than the place, until the match hangs on it
         int const usual = static_cast<int>(static_cast<float>(_hands) * _rules.RecallMost);
-        bool const isLast = node.Tower && _field.Left <= _rules.FewLeft;
+        bool const isLast = node.Tower && HangsOnIt();
         int const most = isLast ? std::max(_hands / 2, usual) : usual;
         if (hands > std::max(most, Share(_rules.RecallHands)))
             return;
