@@ -428,6 +428,13 @@
             "success": "kept-team: \\d+ passed, 0 failed"
         },
         {
+            "file": "matchmaker-rules-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "matchmaker-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "partner-rules-selftest.cpp",
             "includes": [
                 "src/Bot/Factory"
