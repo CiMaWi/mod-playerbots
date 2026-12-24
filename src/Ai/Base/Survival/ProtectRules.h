@@ -7,7 +7,10 @@
 #ifndef PLAYERBOTS_PROTECTRULES_H
 #define PLAYERBOTS_PROTECTRULES_H
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 
 #include "AnswerRules.h"
@@ -32,9 +35,20 @@ struct Mate
     bool attacksWell = true;  // he fights with weapons: a tool that stops attacks stops his work
     bool tank = false;
     bool flagCarrier = false;
-    bool claimed = false;       // another bot of the group protects him now
+    bool claimed = false;       // another saver is on him or on its way (Saved)
     bool controlReady = false;  // a control of the asker on who is on him is due now
 };
+
+// The savers that end by themselves only after longer than a claim lasts, one rank each
+constexpr std::array<std::uint32_t, 2> LASTING_SAVERS = {33206, 47788};  // Pain Suppression, Guardian Spirit
+
+// Whether a mate needs no second saver: another bot just claimed him, or one runs on him, whoever cast it.
+// `has(spell)`: its aura is on him. A cast that failed leaves no aura, a used up or dispelled one ends at once
+template <typename Has>
+constexpr bool Saved(bool claimed, Has&& has)
+{
+    return claimed || std::any_of(LASTING_SAVERS.begin(), LASTING_SAVERS.end(), has);
+}
 
 struct Asker
 {

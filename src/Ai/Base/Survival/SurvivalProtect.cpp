@@ -98,7 +98,7 @@ Unit* MateToProtect(PlayerbotAI* botAI, uint32 spellId)
         mate.attacksWell = !PlayerbotAI::IsCaster(member) && !PlayerbotAI::IsHeal(member);
         mate.tank = PlayerbotAI::IsTank(member);
         mate.flagCarrier = CarriesFlag(member);
-        mate.claimed = GroupIntents::ProtectedByMate(botAI, member);
+        mate.claimed = SavedByAnother(botAI, member);
         players[count++] = member;
     }
     if (!count)
@@ -112,6 +112,12 @@ Unit* MateToProtect(PlayerbotAI* botAI, uint32 spellId)
         ProtectRules::Pick(std::span<ProtectRules::Mate const>(mates.data(), count), ToolOf(spellId), asker,
                            [&](std::size_t i) { return botAI->CanCastSpell(spellId, players[i]); });
     return pick == ProtectRules::NOBODY ? nullptr : players[pick];
+}
+
+bool SavedByAnother(PlayerbotAI* botAI, Unit const* mate)
+{
+    return ProtectRules::Saved(GroupIntents::ProtectedByMate(botAI, mate),
+                               [mate](uint32 spell) { return mate->HasAura(spell); });
 }
 
 void NoteProtects(PlayerbotAI* botAI, Unit* mate, std::string_view reason, std::string const& spell)

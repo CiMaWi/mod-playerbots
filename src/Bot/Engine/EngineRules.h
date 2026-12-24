@@ -180,10 +180,10 @@ constexpr bool LeftUnreached(Places const& then, Now const& now)
 // The units a bot dropped (step 6), each refused from its drop until DROP_MARK_MS after it (CF.76), and those another
 // module has it leave alone for a while (CombatTarget::LeaveAlone): time ends a mark, not the fight's end, a death or a
 // reset. A unit left as out of reach (KE2e) has a mark that also sleeps while LeftUnreached says no at both its places,
-// where the two stood at its last mark and at the one before (one within
-// UNREACHED_MOVED_YARDS of the latest does not replace the older); a drop's or LeaveAlone's mark of the same unit is
-// the stronger one. Raw GUIDs with their end, no pointers, on the game-time clock Next uses. A drop prunes the expired
-// marks; the predicate asks Empty first, as it runs per candidate unit
+// where the two stood at its last mark and at the one before (one within UNREACHED_MOVED_YARDS of the latest does not
+// replace the older); a drop's or LeaveAlone's mark of the same unit is the stronger one. Raw GUIDs with their end, no
+// pointers, on the game-time clock Next uses. A drop prunes the expired marks; the predicate asks Empty first, as it
+// runs per candidate unit
 class DropMarks
 {
 public:

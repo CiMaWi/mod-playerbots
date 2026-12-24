@@ -4,15 +4,16 @@
  * or (at your option) any later version.
  */
 
-// Class combat KC5a-7: the named member (KC.22) and the save scope (KC.24) of src/Ai/Base/Table/MemberRowRules.h on
-// plain facts and the real class tables. The stack answer: a periodic trigger aura stacks from two casters, a dummy
-// aura does not, a periodic aura aimed at an area does not, one in an exclusive spell_group does not, a channeled spell
-// does. A Tank row as RenewalTrigger reads it: Beacon of Light is due on a tank that carries another paladin's beacon
-// but not the bot's; Sacred Shield, Earth Shield and Fear Ward are not due while another caster's is on the tank; no
-// tank, nothing due. The single-target clause: Vigilance is due once, then not while it is on any member. Over the
-// class tables: the eight rows in their new form, no row keeps an absorbed Instead, no fault. Mutants: the stack answer
-// dropped (the second paladin never beacons), IsSingleTarget in its place (two paladins recast Sacred Shield in turn),
-// the clause dropped (Vigilance hops). Exit code 1 on a failed check.
+// Class combat KC5a-7: the named member (KC.22) of src/Ai/Base/Table/MemberRowRules.h on plain facts and the real class
+// tables, and which of their Heal rows have the scope Protect (KE.3; protect-rules-selftest.cpp tests the pick). The
+// stack answer: a periodic trigger aura stacks from two casters, a dummy aura does not, a periodic aura aimed at an
+// area does not, one in an exclusive spell_group does not, a channeled spell does. A Tank row as RenewalTrigger reads
+// it: Beacon of Light is due on a tank that carries another paladin's beacon but not the bot's; Sacred Shield, Earth
+// Shield and Fear Ward are not due while another caster's is on the tank; no tank, nothing due. The single-target
+// clause: Vigilance is due once, then not while it is on any member. Over the class tables: the eight rows in their new
+// form, no row keeps an absorbed Instead, no fault. Mutants: the stack answer dropped (the second paladin never
+// beacons), IsSingleTarget in its place (two paladins recast Sacred Shield in turn), the clause dropped (Vigilance
+// hops). Exit code 1 on a failed check.
 
 #define SPEC_MEMBER_MUTANTS
 

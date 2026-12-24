@@ -8,7 +8,6 @@
 
 #include "EnemyPicture.h"
 #include "Event.h"
-#include "GroupIntentsBot.h"
 #include "Live.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
@@ -91,7 +90,7 @@ bool CastPowerWordShieldOnNotFullAction::isUseful() { return GetTarget(); }
 bool CastGuardianSpiritOnPartyAction::isUseful()
 {
     Unit* const target = GetTarget();
-    if (target && GroupIntents::ProtectedByMate(botAI, target))
+    if (target && Survival::SavedByAnother(botAI, target))
         return false;
     return HealPartyMemberAction::isUseful();
 }

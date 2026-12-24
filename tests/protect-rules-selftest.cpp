@@ -101,6 +101,14 @@ int main()
     claimed.claimed = true;
     Check(Decide(claimed, HAND, alone) == Verdict::Claimed, "two protectors: the second one keeps his tool");
 
+    auto const under = [](std::uint32_t running)
+    { return [running](std::uint32_t spell) { return spell == running; }; };
+    Check(Saved(true, under(0)), "a claim holds until the aura is there");
+    Check(Saved(false, under(33206)), "under Pain Suppression whose claim has ended: no second saver");
+    Check(Saved(false, under(47788)), "under Guardian Spirit whose claim has ended: no second saver");
+    Check(!Saved(false, under(0)), "no claim and no aura, as after a failed cast: the next one may save him");
+    Check(!Saved(false, under(139)), "a heal over time is no saver");
+
     Mate controlled = Dying(3.0f);
     controlled.controlReady = true;
     Check(Decide(controlled, HAND, alone) == Verdict::Attacker, "the control on the attacker first");
