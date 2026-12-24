@@ -518,7 +518,7 @@ private:
                     victim->GetHealthPct() >= static_cast<float>(sPlayerbotAIConfig.MediumHealth);
         in.onItsWay = true;
         // A creature that runs has no victim; a player in fear is judged by whom it fights, as before
-        in.runs = !unit->IsPlayer() && ThreatFleeing(unit);
+        in.runs = !unit->IsPlayer() && RunsByItself(unit);
         Word word = ControlRules::ReliefDue(in);
         if (word != Word::None)
             return word;

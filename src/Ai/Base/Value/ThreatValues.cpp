@@ -8,6 +8,7 @@
 
 #include "Playerbots.h"
 #include "ReachRule.h"
+#include "SpellAuraDefines.h"
 #include "ThreatManager.h"
 #include "ThreatRules.h"
 
@@ -94,4 +95,10 @@ static_assert(ThreatRules::MOTION_FLEEING == FLEEING_MOTION_TYPE &&
 bool ThreatFleeing(Unit* enemy)
 {
     return ThreatRules::Runs(enemy->GetMotionMaster()->GetCurrentMovementGeneratorType());
+}
+
+bool RunsByItself(Unit* enemy)
+{
+    return ThreatRules::RunsByItself(enemy->GetMotionMaster()->GetCurrentMovementGeneratorType(),
+                                     enemy->HasAuraType(SPELL_AURA_MOD_FEAR));
 }

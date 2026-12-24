@@ -19,6 +19,8 @@ class Unit;
 bool ThreatAbleTank(Player* bot, Player* member);
 // The enemy runs from the fight, in fear or to fetch help: its threat share reads 0 (ThreatRules::Percent)
 bool ThreatFleeing(Unit* enemy);
+// The same without fear (ThreatRules::RunsByItself): the enemy to stop
+bool RunsByItself(Unit* enemy);
 
 // CF.307 (2): a group member for which ThreatAbleTank holds, at most once a second (the pet's taunt and Intimidation)
 class AbleTankValue : public BoolCalculatedValue

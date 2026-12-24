@@ -73,6 +73,10 @@ void TestNoTankAndFleeing()
     Check(Runs(MOTION_FLEEING) && Runs(MOTION_TIMED_FLEEING), "a creature in fear runs");
     Check(Runs(MOTION_ASSISTANCE), "a creature on its way for help runs");
     Check(!Runs(5) && !Runs(12) && !Runs(0), "chasing, standing for help and idle do not");
+    Check(RunsByItself(MOTION_FLEEING, false) && RunsByItself(MOTION_ASSISTANCE, false), "a runner has to be stopped");
+    Check(!RunsByItself(MOTION_FLEEING, true) && !RunsByItself(MOTION_TIMED_FLEEING, true),
+          "a feared one is held already");
+    Check(!RunsByItself(5, false), "a chaser does not run");
 
     Check(Percent(40.0f, NO_TANK_THREAT, false, true, false) == 0, "no tank");
     Check(Percent(40.0f, NO_TANK_THREAT, false, true, true) == 0, "no tank, fleeing");

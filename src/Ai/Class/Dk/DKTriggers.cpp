@@ -165,8 +165,7 @@ bool TargetGetsAwayTrigger::IsActive()
     Unit* const target = AI_VALUE(Unit*, "current target");
     if (!target || bot->IsWithinMeleeRange(target))
         return false;
-    // a feared enemy is held already
-    bool const leaves = target->IsPlayer() || (ThreatFleeing(target) && !target->HasAuraType(SPELL_AURA_MOD_FEAR));
+    bool const leaves = target->IsPlayer() || RunsByItself(target);
     return leaves && !target->HasAuraType(SPELL_AURA_MOD_ROOT) && !target->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED);
 }
 

@@ -33,6 +33,10 @@ constexpr bool Runs(std::uint32_t motion)
     return motion == MOTION_FLEEING || motion == MOTION_ASSISTANCE || motion == MOTION_TIMED_FLEEING;
 }
 
+// It runs by itself, at low health or for help, and somebody has to stop it. A feared one uses the same movement but
+// is held already: a stun or a slow would be wasted on it, and damage ends the fear
+constexpr bool RunsByItself(std::uint32_t motion, bool feared) { return Runs(motion) && !feared; }
+
 // tankThreat is the highest among living tanks; without one it is below 0
 inline std::uint8_t Percent(float botThreat, float tankThreat, bool hasTank, bool targetInCombat, bool fleeing)
 {
