@@ -50,14 +50,6 @@ enum ABBotStrategy : uint8
     AB_STRATEGY_MAX           = 3,
 };
 
-enum AVBotStrategy : uint8
-{
-    AV_STRATEGY_BALANCED      = 0,
-    AV_STRATEGY_OFFENSIVE     = 1,
-    AV_STRATEGY_DEFENSIVE     = 2,
-    AV_STRATEGY_MAX           = 3,
-};
-
 enum EYBotStrategy : uint8
 {
     EY_STRATEGY_BALANCED      = 0,
@@ -173,9 +165,11 @@ private:
     std::optional<Position> WsgTaskGoal(BgSide::Task const& task);
     // Where the side's task leads in Arathi Basin
     std::optional<Position> ArathiTaskGoal();
-    // Sets the objective from the side's task in Alterac Valley; false without one
+    // Set the objective from the side's task; false without one
     bool TakeIsleTask(BattlegroundIC* isle, WorldObject*& objective);
     bool TakeAlteracTask(BattlegroundAV* av, WorldObject*& objective);
+    // Who drives an engine in Isle of Conquest goes for the enemy keep's gate
+    bool DriveToGate(BattlegroundIC* isle);
     // Where it leads in Eye of the Storm; the carrier has its own way
     std::optional<Position> EyeTaskGoal();
     // Whether a better carrier stands beside it
@@ -210,12 +204,13 @@ private:
     bool atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<uint32> const& vFlagIds);
     bool StopCapture();
     bool ReturnToPlace();
-    bool SeesEnemyNear(Position const& point, float range);
     bool flagTaken();
     bool teamFlagTaken();
     bool useBuff();
-    uint32 getPlayersInArea(TeamId teamId, Position point, float range, bool combat = true);
     bool DefendsOwnKeep();
+    bool IsInsideKeep();
+    bool EntersOwnKeep();
+    bool TakePortal(GameObject* portal);
     bool IsLockedInsideKeep();
 
 protected:

@@ -273,10 +273,27 @@ void TestGunners()
     tasks = Isle::Tasks(state, field);
     Check(!Find(tasks, TaskKind::Guard, Isle::OUR_WALL), "a broken gate is defended below");
 }
+
+void TestHunters()
+{
+    Isle::Field field = Opening();
+    field.TheirLead = Point{-10, 30};
+    SideState const state = Army(40, {0, 0});
+    std::vector<Task> tasks = Isle::Tasks(state, field);
+    Task const* const hunt = Find(tasks, TaskKind::HuntEngine, Isle::THEIR_ENGINE);
+    Check(hunt && hunt->Wanted == 6, "six go for their first engine");
+    SideState guarded = state;
+    guarded.Enemies = [](Point const&) { return Crowd{7, 0, 0, 0}; };
+    Check(!Find(Isle::Tasks(guarded, field), TaskKind::HuntEngine, Isle::THEIR_ENGINE),
+          "not against more than they are");
+    field.OursIsOpen = true;
+    Check(!Find(Isle::Tasks(state, field), TaskKind::HuntEngine, Isle::THEIR_ENGINE), "not once our gate fell");
+}
 }  // namespace
 
 int main()
 {
+    TestHunters();
     TestGunners();
     TestDriversKeep();
     TestPlaceOnTheWay();
