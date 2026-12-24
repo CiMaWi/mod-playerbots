@@ -45,6 +45,7 @@ public:
 
     // The match's map threads
     void See(Player* member, GuidVector const& enemies);
+    bool IsLookDue(Player const* member) const;
     void Fell(Player const* killer, Player const* killed);
     std::optional<BgSide::Task> TaskOf(Player const* member) const;
     bool Has(Player const* player) const;

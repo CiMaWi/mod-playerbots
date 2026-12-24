@@ -719,6 +719,13 @@ void SidePlan::See(Player* member, GuidVector const& enemies)
     side.Sightings.See(it->first, seen, nowMs);
 }
 
+bool SidePlan::IsLookDue(Player const* member) const
+{
+    OneSide const& side = _sides[member->GetBgTeamId()];
+    auto const it = side.Holders.find(IdOf(member));
+    return it != side.Holders.end() && getMSTime() - it->second.SeenMs >= SEE_MS;
+}
+
 void SidePlan::Fell(Player const* killer, Player const* killed)
 {
     OneSide& side = _sides[killer->GetBgTeamId()];
