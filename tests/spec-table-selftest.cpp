@@ -3236,6 +3236,33 @@ bool PriestPurgeHolds(std::vector<spec::Row> const& rows)
            cure < at;
 }
 
+// Every row that cures poison with Abolish Poison has one with Cure Poison for the druid that does not know it yet
+bool DruidPoisonHolds(std::vector<spec::Row> const& rows)
+{
+    size_t abolish = 0;
+    size_t cure = 0;
+    for (spec::Row const& row : rows)
+    {
+        abolish += row.action == "abolish poison on party";
+        cure += row.action == "cure poison on party" && spec::CheckRow(row) == spec::Fault::None &&
+                row.needCount == 1 && row.needs[0].need == spec::Need::NotKnows &&
+                row.needs[0].spell == "abolish poison";
+    }
+    return abolish && cure == abolish;
+}
+
+void TestDruidPoison()
+{
+    for (spec::TableView const& table : {druid::BalanceTable.View(), druid::RestoTable.View(), druid::CatTable.View(),
+                                         druid::BearTable.View()})
+    {
+        std::vector<spec::Row> rows = RowsOf(table);
+        Check(DruidPoisonHolds(rows), std::string(table.name) + ": Cure Poison until Abolish Poison is known");
+        std::erase_if(rows, [](spec::Row const& row) { return row.action == "cure poison on party"; });
+        Check(!DruidPoisonHolds(rows), std::string(table.name) + ": mutant: no Cure Poison row fails it");
+    }
+}
+
 void TestPriestOwnRules()
 {
     for (spec::TableView const& table : {priest::DiscTable.View(), priest::HolyHealTable.View(),
@@ -4195,6 +4222,7 @@ int main()
     TestPriestManaLine();
     TestPriestSurvival();
     TestHolyDpsNoPlague();
+    TestDruidPoison();
     TestPriestOwnRules();
     TestPriestDisciplineDepth();
     TestShamanSelfHeal();

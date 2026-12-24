@@ -8,6 +8,7 @@
 #include "PlayerbotRepository.h"
 #include "Playerbots.h"
 #include "RTSCValues.h"
+#include "ReachRule.h"
 
 bool RTSCAction::Execute(Event event)
 {
@@ -18,7 +19,9 @@ bool RTSCAction::Execute(Event event)
     if (!master)
         return false;
 
-    if (command != "reset" && !master->HasSpell(RTSC_MOVE_SPELL))
+    // Another map thread may update a master out of reach
+    bool const masterInReach = ReachRule::InReach(bot, master);
+    if (masterInReach && command != "reset" && !master->HasSpell(RTSC_MOVE_SPELL))
     {
         master->learnSpell(RTSC_MOVE_SPELL, false);
         botAI->TellMasterNoFacing("RTS control enabled.");
@@ -26,7 +29,7 @@ bool RTSCAction::Execute(Event event)
     }
     else if (command == "reset")
     {
-        if (master->HasSpell(RTSC_MOVE_SPELL))
+        if (masterInReach && master->HasSpell(RTSC_MOVE_SPELL))
         {
             master->removeSpell(RTSC_MOVE_SPELL, SPEC_MASK_ALL, false);
             botAI->TellMasterNoFacing("RTS control spell removed.");

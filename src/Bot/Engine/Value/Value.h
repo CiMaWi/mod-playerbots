@@ -311,6 +311,10 @@ public:
 
     std::string const Format() override;
     Unit* Get() override;
+    void Set(Unit* val) override;
+
+private:
+    ObjectGuid kept;  // the unit in value: its pointer is not read again in a later update
 };
 
 class CDPairCalculatedValue : public CalculatedValue<CreatureData const*>
