@@ -911,17 +911,13 @@ public:
           _buysInputs(buysInputs)
     {
         if (_buysInputs)
-            for (Recipes::Recipe const& recipe : _index->Recipes())
-                if (recipe.effect == Recipes::Effect::Make && recipe.product && !recipe.reagents.empty() &&
-                    std::find(_bot.knownRecipes.begin(), _bot.knownRecipes.end(), recipe.spell) !=
-                        _bot.knownRecipes.end())
-                    _made.push_back(&recipe);
+            KnowRecipes();
     }
 
     void SeeAsks() { _seesAsks = true; }  // economy EC53: its market view follows the open asks (sellersSeeAsks)
 
     std::vector<MarketSim::Made> Casts(AuctionIndex::Snapshot const& snapshot,
-                                       std::map<std::uint32_t, std::uint32_t>& spare) const override
+                                       std::map<std::uint32_t, std::uint32_t>& spare) override
     {
         ::Market::View const view = ViewOf(snapshot);
         SkillPath::PathWorld const world{*_index, {}, [this](std::uint32_t item) { return SellOf(item); }, {}, {}, {},
@@ -1012,25 +1008,33 @@ protected:
         return view;
     }
 
-private:
     std::uint32_t StackOf(std::uint32_t item) const
     {
         auto const found = _stacks.find(item);
         return found == _stacks.end() ? 0 : found->second;
     }
 
-protected:
     double SellOf(std::uint32_t item) const
     {
         auto const found = _sell.find(item);
         return found == _sell.end() ? 0.0 : static_cast<double>(found->second);
     }
 
-    std::shared_ptr<Recipes::RecipeIndex const> _index;
+    // The products the crafter buys inputs for, of the recipes it knows now
+    void KnowRecipes()
+    {
+        _made.clear();
+        for (Recipes::Recipe const& recipe : _index->Recipes())
+            if (recipe.effect == Recipes::Effect::Make && recipe.product && !recipe.reagents.empty() &&
+                std::find(_bot.knownRecipes.begin(), _bot.knownRecipes.end(), recipe.spell) != _bot.knownRecipes.end())
+                _made.push_back(&recipe);
+    }
 
-private:
+    std::shared_ptr<Recipes::RecipeIndex const> _index;
     SkillPath::PathBot _bot;
     std::unordered_map<std::uint32_t, std::uint32_t> _sell;
+
+private:
     AuctionRules::Fees _fees;
     AuctionConfig _config;
     std::unordered_map<std::uint32_t, std::uint32_t> _stacks;  // the stack of an item listed (EC19); none: the whole

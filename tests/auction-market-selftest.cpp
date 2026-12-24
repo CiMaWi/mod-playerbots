@@ -4597,6 +4597,7 @@ MarketStates::ChainParts LoadChainParts(std::string const& repo)
     for (AuctionRules::ItemInput const& input : table.inputs)
         templates.emplace(input.id, input);
     std::vector<std::uint32_t> items(MarketStates::CHAIN_MATERIALS.begin(), MarketStates::CHAIN_MATERIALS.end());
+    items.push_back(MarketStates::WAND);
     for (Recipes::Recipe const& recipe : index->Recipes())
         if (recipe.spell == MarketStates::VELLUM_SPELL)
             for (Recipes::ItemCount const& reagent : recipe.reagents)
@@ -4619,10 +4620,94 @@ MarketStates::ChainParts LoadChainParts(std::string const& repo)
     return parts;
 }
 
+// The skill casts of the levelling enchanters that made one of the market's scrolls
+std::uint64_t ScrollsForSkill(Result const& run)
+{
+    std::uint64_t made = 0;
+    for (MarketStates::ScrollKind const& scroll : MarketStates::SCROLLS)
+        if (auto const found = run.skillCasts.find(scroll.item); found != run.skillCasts.end())
+            made += found->second;
+    return made;
+}
+
 std::uint64_t ScrollsOverTime(Result const& run)
 {
     return static_cast<std::uint64_t>(std::count_if(run.scrollSales.begin(), run.scrollSales.end(),
                                                     [](ScrollSale const& sale) { return sale.price > sale.timePays; }));
+}
+
+// What an enchanter's path makes of the bracer enchant at skill 1 (LevellingEnchanter::OptionsNow, the server's
+// CraftOptionAt): a skill point by the enchant on its own gear and by its scroll, value units. The dust is held, the
+// vellum at 60 copper; the scroll is asked for by `askers` at `limit` and has a typical price of `typical`, 0 none,
+// sold or only listed
+struct PathChoice
+{
+    double gear{0.0};
+    double scroll{0.0};
+};
+
+PathChoice ChoiceOf(MarketStates::ChainParts const& parts, std::uint32_t askers, std::uint32_t limit,
+                    std::uint32_t typical = 0)
+{
+    using namespace MarketStates;
+    AuctionIndex::Snapshot snapshot;
+    auto const priced = [&snapshot](std::uint32_t item, std::uint32_t price)
+    {
+        AuctionIndex::ItemEntry& entry = snapshot.items[item];
+        entry.typical.unitPrice = price;
+        entry.typical.sample = 10;
+        entry.typical.weight = 10.0;
+        entry.record = {10.0, 24.0};
+    };
+    priced(DUST, 200);
+    priced(VELLUM, 60);
+    ScrollKind const& scroll = SCROLLS[0];
+    if (typical)
+        priced(scroll.item, typical);
+    if (askers)
+    {
+        AuctionIndex::UnmetAsks& unmet = snapshot.items[scroll.item].unmet;
+        unmet.asks = unmet.units = askers;
+        unmet.topLimit = limit;
+        unmet.limits.assign(askers, limit);
+    }
+    auto const enchanter = LevellerOf(parts, LEVELLERS[0], {}, {}, true);
+    std::map<std::uint32_t, std::uint32_t> const held = {{DUST, 20}};
+    MarketSim::PathTurn turn;
+    turn.own.reagents = &held;
+    turn.own.stepsOf = [](std::uint32_t) { return 0u; };
+    turn.money = 100000;
+    turn.weight = {1.0f, 1.0f};
+    enchanter->Begin(snapshot, turn);
+    PathChoice choice;
+    for (SkillPath::Option const& option : enchanter->OptionsNow(snapshot, held))
+        if (option.id == scroll.spell)
+            choice.gear = option.value;
+        else if (option.id == Recipes::ScrollKey(scroll.spell))
+            choice.scroll = option.value;
+    return choice;
+}
+
+void CheckLevelling(MarketStates::ChainParts const& parts)
+{
+    auto const told = [](PathChoice const& one)
+    { return std::to_string(one.gear) + " on its gear, " + std::to_string(one.scroll) + " as a scroll"; };
+    PathChoice const fresh = ChoiceOf(parts, 0, 0);
+    Check(fresh.scroll < fresh.gear,
+          "levelling: a scroll nobody sold or asked for counts as a first lot and costs less "
+          "a point than the enchant on gear: " +
+              told(fresh));
+    PathChoice const worthless = ChoiceOf(parts, 0, 0, 1);
+    Check(worthless.scroll > worthless.gear,
+          "levelling: control, a scroll worth a copper does not: " + told(worthless));
+    PathChoice const low = ChoiceOf(parts, 5, 300);
+    PathChoice const high = ChoiceOf(parts, 5, 3000);
+    Check(high.scroll < low.scroll && high.gear == low.gear,
+          "levelling: higher asks make the unsold scroll cheaper a point: " + told(low) + "; " + told(high));
+    PathChoice const priced = ChoiceOf(parts, 0, 0, 100);
+    PathChoice const asked = ChoiceOf(parts, 5, 15000, 100);
+    Check(priced.scroll == asked.scroll, "levelling: once the scroll has a typical price the asks count no more: " +
+                                             told(priced) + "; " + told(asked));
 }
 
 // One seed over 240 hours, with the scrolls' inputs on offer: the greens and the seeded asks alone bring too few
@@ -4657,8 +4742,24 @@ void CheckEnchant(std::string const& repo)
 
     Result chain = run(CHAIN_ON);
     CheckClean(chain, "enchant, nothing looted but greens");
-    Check(chain.items[GREEN].disenchanted > 0 && !run(CHAIN_OFF).items[GREEN].disenchanted,
-          "enchant: an enchanter buys greens for the asks on dust, none without the rules");
+    // the path buys greens with or without the rules (WPC.27); the asks' own greens (ED2a) only with them
+    ChainRules noYields = CHAIN_SUPPLIED;
+    noYields.yieldAsks = false;
+    auto const forAsks = [](Result& of) { return of.items[GREEN].inputReasons[Slot(SaleInputs::Reason::Buy)]; };
+    Result without = run(noYields);
+    std::uint64_t const bought = forAsks(on) + forAsks(chain);
+    Check(bought > 0 && !forAsks(without), "enchant: an enchanter buys greens for the asks on dust (" +
+                                               std::to_string(bought) + "), none without the rule");
+
+    std::uint64_t const forSkill = ScrollsForSkill(chain);
+    auto const onGear = chain.skillCasts.find(0);
+    std::uint64_t listed = 0;
+    for (ScrollKind const& scroll : SCROLLS)
+        listed += chain.items[scroll.item].listings;
+    Check(chain.skills.size() == LEVELLERS.size() && onGear != chain.skillCasts.end() && forSkill > 0 && listed > 0,
+          "enchant: levelling enchanters climb by enchants on their gear and by scrolls (" + std::to_string(forSkill) +
+              "), and list these (" + std::to_string(listed) + " listings)");
+    CheckLevelling(parts);
 
     // The same on a shelf of dear and cheap scrolls, where each fault shows
     auto const shelf = [&parts](Fault fault) { return Sim(ScrollShelfMarket(parts, 1), fault).Run(); };
@@ -4730,20 +4831,23 @@ void EnchantReport(std::string const& repo, std::uint32_t seedCount)
         std::string name;
         ChainRules rules;
     };
-    std::vector<ArmRow> const arms = {{"off: the server today", CHAIN_OFF},
-                                      {"on, without the share", {true, false, true, 1.0}},
-                                      {"on: share 5 %", CHAIN_ON},
-                                      {"half the share, 2.5 %", {true, true, true, 0.5}},
-                                      {"double the share, 10 %", {true, true, true, 2.0}},
-                                      {"5 %, sellers do not hold greens at their dust", {true, true, true, 1.0, false}},
-                                      {"inputs on offer, without the share", {true, false, true, 1.0, true, true}},
-                                      {"inputs on offer, share 5 %", CHAIN_SUPPLIED},
-                                      {"inputs on offer, 2.5 %", {true, true, true, 0.5, true, true}},
-                                      {"inputs on offer, 10 %", {true, true, true, 2.0, true, true}}};
+    std::vector<ArmRow> const arms = {
+        {"off: the server today", CHAIN_OFF},
+        {"on, without the share", {true, false, true, 1.0}},
+        {"on: share 5 %", CHAIN_ON},
+        {"half the share, 2.5 %", {true, true, true, 0.5}},
+        {"double the share, 10 %", {true, true, true, 2.0}},
+        {"5 %, vellum on offer", {true, true, true, 1.0, true}},
+        {"inputs on offer, without the share", {true, false, true, 1.0, false, true}},
+        {"inputs on offer, share 5 %", CHAIN_SUPPLIED},
+        {"inputs on offer, 2.5 %", {true, true, true, 0.5, false, true}},
+        {"inputs on offer, 10 %", {true, true, true, 2.0, false, true}},
+        {"5 %, w7's purses", {true, true, true, 1.0, false, false, true}},
+        {"5 %, vellum on offer, w7's purses", {true, true, true, 1.0, true, false, true}}};
     constexpr std::size_t ON = 2;
-    constexpr std::size_t NO_FLOOR = 5;
+    constexpr std::size_t VELLUM_ONLY = 5;
     constexpr std::size_t SUPPLIED = 7;
-    constexpr std::array<std::size_t, 4> READ = {0, ON, NO_FLOOR, SUPPLIED};
+    constexpr std::array<std::size_t, 4> READ = {0, ON, VELLUM_ONLY, SUPPLIED};
     std::vector<std::vector<Result>> runs(arms.size());
     for (std::size_t arm = 0; arm < arms.size(); ++arm)
         for (std::uint32_t seed = 1; seed <= seedCount; ++seed)
@@ -4866,9 +4970,51 @@ void EnchantReport(std::string const& repo, std::uint32_t seedCount)
                          { return run.items[GREEN].come - run.items[GREEN].disenchanted - run.items[GREEN].vendored; })
                   << " still held or listed.\n";
 
+    std::cout
+        << "\n## The enchanters' path, the median seed\n\n"
+        << "| rules | casts for skill on own gear / wands / scrolls | scrolls made for sale | scrolls listed | own "
+        << "greens broken down / bought | skill at the end, lowest / median / highest |\n|---|---|---|---|---|---|\n";
+    for (std::size_t arm = 0; arm < arms.size(); ++arm)
+    {
+        auto const cast = [](Result& run, std::uint32_t item)
+        {
+            auto const found = run.skillCasts.find(item);
+            return found == run.skillCasts.end() ? std::uint64_t{0} : found->second;
+        };
+        auto const scrolls = [](Result& run, auto const& of)
+        {
+            std::uint64_t sum = 0;
+            for (ScrollKind const& scroll : SCROLLS)
+                sum += of(run.items[scroll.item]);
+            return sum;
+        };
+        auto const skill = [](Result& run, std::size_t part)
+        {
+            std::sort(run.skills.begin(), run.skills.end());
+            return run.skills[part * (run.skills.size() - 1) / 2];
+        };
+        std::cout << "| " << arms[arm].name << " | " << median(arm, [&](Result& run) { return cast(run, 0); }) << " / "
+                  << median(arm, [&](Result& run) { return cast(run, WAND); }) << " / "
+                  << median(arm, [](Result& run) { return ScrollsForSkill(run); }) << " | "
+                  << median(arm,
+                            [&](Result& run)
+                            {
+                                return scrolls(run, [](ItemTally const& item) { return item.crafted; }) -
+                                       ScrollsForSkill(run);
+                            })
+                  << " | "
+                  << median(arm, [&](Result& run)
+                            { return scrolls(run, [](ItemTally const& item) { return item.listings; }); })
+                  << " | " << median(arm, [](Result& run) { return run.items[GREEN].disenchanted; }) << " / "
+                  << median(arm, [](Result& run) { return run.items[GREEN].sales; }) << " | "
+                  << median(arm, [&](Result& run) { return skill(run, 0); }) << " / "
+                  << median(arm, [&](Result& run) { return skill(run, 1); }) << " / "
+                  << median(arm, [&](Result& run) { return skill(run, 2); }) << " |\n";
+    }
+
     std::cout << "\n## Gold (copper a bot, change over the run, the median seed)\n\n"
-              << "| rules | sellers | rich wearers | poor wearers | path enchanters | enchanters | scribes |\n"
-              << "|---|---|---|---|---|---|---|\n";
+              << "| rules | sellers | rich wearers | poor wearers | enchanters | scribes |\n"
+              << "|---|---|---|---|---|---|\n";
     for (std::size_t arm = 0; arm < arms.size(); ++arm)
     {
         std::cout << "| " << arms[arm].name;
@@ -4884,7 +5030,7 @@ void EnchantReport(std::string const& repo, std::uint32_t seedCount)
         std::cout << " |\n";
     }
 
-    constexpr std::array<std::size_t, 3> DECIDED = {ON, NO_FLOOR, SUPPLIED};
+    constexpr std::array<std::size_t, 3> DECIDED = {ON, VELLUM_ONLY, SUPPLIED};
     std::cout << "\n## The enchanters' input decisions, all seeds (one a visit and product)\n\n| arm | product";
     for (char const* const word : SaleInputs::REASON_WORDS)
         std::cout << " | " << word;
