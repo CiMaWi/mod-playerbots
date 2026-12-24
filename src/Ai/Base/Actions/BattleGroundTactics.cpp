@@ -3345,10 +3345,13 @@ bool BGTactics::moveToObjective(bool ignoreDist)
             pos = GetWsgRoutingGoal(pos);
 
         // Use portals in Isle of Conquest Base
-        if (bgType == BATTLEGROUND_IC)
+        if (bgType == BATTLEGROUND_IC && !bot->GetVehicle())
         {
             if (EntersOwnKeep() || (!DefendsOwnKeep() && IsLockedInsideKeep()))
                 return true;
+
+            // From the yard up to the guns: the fixed ways lead out of the keep
+            ignoreDist |= task && task->Key.Place == BgSide::Isle::OUR_WALL && IsInsideKeep();
         }
 
         if (!ignoreDist && ServerFacade::instance().IsDistanceGreaterThan(ServerFacade::instance().GetDistance2d(bot, pos.x, pos.y), 100.0f))
@@ -5005,15 +5008,24 @@ bool BGTactics::DefendsOwnKeep()
 
 bool BGTactics::IsInsideKeep()
 {
-    // On the walls and their stairs too: the only way down leads into the keep
+    // On the walls and their stairs too: the only way down leads into the keep. The stairs begin beside the front gate,
+    // farther out than its yard
     constexpr float aboveGround = 52.0f;
+    constexpr float beside = 20.0f;
     bool const isHigh = bot->GetPositionZ() > aboveGround;
     float const x = bot->GetPositionX();
     float const y = bot->GetPositionY();
     if (bot->GetTeamId() == TEAM_ALLIANCE)
-        return (x < 410.0f && y > -900.0f && y < -765.0f) || (isHigh && x < 440.0f && y > -920.0f && y < -745.0f);
+    {
+        bool const isAtStairs = x < 418.0f && std::abs(y + 834.0f) > beside;
+        return ((x < 410.0f || isAtStairs) && y > -900.0f && y < -765.0f) ||
+               (isHigh && x < 440.0f && y > -920.0f && y < -745.0f);
+    }
 
-    return (x > 1153.0f && y > -849.0f && y < -679.0f) || (isHigh && x > 1125.0f && y > -880.0f && y < -650.0f);
+    bool const isAtStairs =
+        x > 1143.0f && x < 1165.0f && y > -852.0f && y < -668.0f && std::abs(y + 762.0f) > beside;
+    return isAtStairs || (x > 1153.0f && y > -849.0f && y < -679.0f) ||
+           (isHigh && x > 1125.0f && y > -880.0f && y < -650.0f);
 }
 
 // To the guns on the wall while the gate is shut: the mesh does not know the gate, so the way by the portal is ours to
@@ -5041,7 +5053,11 @@ bool BGTactics::EntersOwnKeep()
         portal = other;
     }
 
-    return portal && TakePortal(portal);
+    // Refused for the moment it waits: a step on would lead through the gate
+    if (portal)
+        TakePortal(portal);
+
+    return portal != nullptr;
 }
 
 bool BGTactics::TakePortal(GameObject* portal)
