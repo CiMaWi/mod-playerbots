@@ -64,6 +64,7 @@ struct MapRules
     // So many enemies more than ours at a place that gets no help, and nobody is sent there to guard it. 0: guards stay
     uint8_t Yields = 0;
     bool GoesOn = false;           // whether a side that holds enough places and leads still takes more
+    bool ClosesLost = false;       // after an attack that failed no group goes there for a wave (SideLosses.h)
     bool WaitForRest = false;      // a group for a place closes up before it goes in (SideGroups.h)
     uint8_t RideOn = 0;            // Task::RideOn of the tasks at a place
     bool Presses = false;          // Task::Presses of the tasks at a place
@@ -665,6 +666,8 @@ private:
         {
             // One of ours without a task is let go: there is nothing to take before the enemy has
             if (IsTasked(place.Id) || (place.Owner == Side::Us && place.Assault != Side::Them))
+                continue;
+            if (_aim.Kind != AimKind::MustScore && std::ranges::find(_state.Closed, place.Id) != _state.Closed.end())
                 continue;
             TaskKey key;
             key.Kind = TaskKind::Take;

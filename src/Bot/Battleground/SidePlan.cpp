@@ -389,6 +389,8 @@ void SidePlan::Pass(SideMatch const& match, TeamId team, uint32 nowMs)
     side.Shuns = rules.Shuns;
     side.TurnsBackTo = rules.Shuns && aim.Kind != AimKind::MustScore ? rules.MusterAt : std::nullopt;
     side.ShunsOnTheWay = rules.Shuns && !rules.MusterAt && !state.Places.empty();
+    if (rules.ClosesLost)
+        state.Closed = side.Losses.Listen(state);
     side.Tasks = ListTasks(state, rules, aim);
     side.Orders.Write(state, side.Tasks);
     std::vector<int> const given = AssignTasks(state, side.Tasks);

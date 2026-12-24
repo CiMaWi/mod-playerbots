@@ -198,6 +198,7 @@ struct SideState
 {
     uint32_t NowMs = 0;
     std::vector<Place> Places;
+    std::vector<PlaceId> Closed;  // an attack on them has just failed (SideLosses.h)
     std::vector<Flag> Flags;
     std::vector<Member> Members;
     std::function<Crowd(Point const&)> Enemies = [](Point const&) { return Crowd(); };

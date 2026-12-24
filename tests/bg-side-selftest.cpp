@@ -25,6 +25,7 @@
 #include "SideCalls.h"
 #include "SideCompany.h"
 #include "SideGroups.h"
+#include "SideLosses.h"
 #include "SideMuster.h"
 #include "SideOrders.h"
 #include "SideTasks.h"
@@ -697,6 +698,71 @@ void TestIdlePersons()
             texts[person] = Text(tasks);
         }
         Check(texts[0] == texts[1], "a person who carries: " + texts[1] + ", a bot: " + texts[0]);
+    }
+}
+
+// Eleven attack the last tower against six; what happens to the goal as they fall
+void TestLostAttacks()
+{
+    auto const begin = [](Board& board)
+    {
+        board.State.Places.pop_back();
+        board.Rules.Groups = 1;
+        board.Own({ST, BS}).Put(2, AT[ST]).Put(2, AT[BS]).Put(11, AT[LM]).Foe(6, AT[LM]);
+        for (size_t i = 4; i < 15; ++i)
+            board.State.Members[i].Holds = TaskKey{TaskKind::Take, LM};
+    };
+    auto const fall = [](Board& board, size_t from, size_t to)
+    {
+        for (size_t i = from; i < to; ++i)
+            board.State.Members[i].Alive = false;
+    };
+    {
+        Board board;
+        begin(board);
+        LostAttacks losses;
+        Check(losses.Listen(board.State).empty(), "nobody has fallen");
+        fall(board, 4, 8);
+        Check(losses.Listen(board.State).empty(), "four of eleven: it goes on");
+        fall(board, 8, 10);
+        Check(losses.Listen(board.State) == std::vector<PlaceId>{LM}, "six of eleven, five left against six: lost");
+        board.State.Closed = {LM};
+        Check(Text(board.Tasks()).find("Take LM") == std::string::npos, "no group goes there");
+        Check(Text(board.Tasks()).find("Take FA") != std::string::npos, "but to the other");
+        board.Goal.Kind = AimKind::MustScore;
+        Check(Text(board.Tasks()).find("Take LM") != std::string::npos, "unless nothing else helps any more");
+        board.State.NowMs += 29 * SECOND;
+        Check(losses.Listen(board.State) == std::vector<PlaceId>{LM}, "for one wave");
+        board.State.NowMs += SECOND;
+        Check(losses.Listen(board.State).empty(), "then it is open again");
+    }
+    {
+        Board board;
+        begin(board);
+        board.Foes = {{AT[LM], 2}};
+        LostAttacks losses;
+        fall(board, 4, 10);
+        Check(losses.Listen(board.State).empty(), "five left against two win it");
+    }
+    {
+        Board board;
+        begin(board);
+        LostAttacks losses;
+        fall(board, 4, 8);
+        losses.Listen(board.State);
+        board.State.NowMs += 31 * SECOND;
+        fall(board, 8, 10);
+        Check(losses.Listen(board.State).empty(), "who fell a wave ago does not count");
+    }
+    {
+        Board board;
+        begin(board);
+        LostAttacks losses;
+        fall(board, 4, 10);
+        Check(!losses.Listen(board.State).empty(), "lost");
+        board.State.NowMs += 5 * SECOND;
+        board.Own({LM});
+        Check(losses.Listen(board.State).empty(), "a place that is ours is not closed");
     }
 }
 
@@ -1435,6 +1501,7 @@ int main()
     TestLosses();
     TestFlags();
     TestIdlePersons();
+    TestLostAttacks();
     TestSequence();
     TestStill();
     TestPeople();
