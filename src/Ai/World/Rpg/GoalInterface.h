@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
@@ -289,11 +290,12 @@ enum class Executor : std::uint8_t
     Bind,       // the bind entry (a hearth: bind at this inn): the trip to the inn, bound on arrival, an interlude
     Fish,       // a fishing trip (professions WR16b): DO_FISH at the goal's water
     Route,      // the quest route (questing WQ18a): DO_QUEST with the route's next order (AdvanceRoute)
-    Join,       // an assembly offer (groups and guilds WS12c): the take queued to the world thread, then the wait
+    Join,       // its own purpose (groups and guilds WS12c): the way to the party's meeting place, then the wait
     Ask,        // an elite quest's request (groups and guilds WS3b): the want queued to the world thread, then the wait
     Dungeon,    // the asker's dungeon (dungeons WD5e): its request queued to the world thread (WD5e-ii), then the wait
     Objective,  // an outdoor PvP area (outdoor-pvp-objectives WOP14): OUTDOOR_PVP there
-    Meet        // the guild's meeting (guilds WGU3b): the way to its place, then the wait
+    Meet,       // the guild's meeting (guilds WGU3b): the way to its place, then the wait
+    Step        // a held class quest's step at its place (planner-7 PX8c): DO_QUEST in order mode there
 };
 
 // Planner-4 PW1 (PW.1): which call refused a planner start (StartResult::Refused): the SwitchNotStarted row's word
@@ -354,7 +356,20 @@ struct Reach
     bool sameMap{false};      // its place is on the bot's map
     bool there{false};        // its place is within GIVER_YARDS
     bool workable{false};     // its quest is in the log and not complete yet
+    bool unplaced{false};     // no route can order its held step (UnplacedNeeds)
 };
+
+// Planner-7 PX8c: the needs of a held step's quest (Goals::TargetType::Step) that the plan's route names unreached: no
+// node holds their place, so no plan offers an order for them, and the step's own goal works them (Executor::Step).
+// Empty: another goal, or a step the route can order
+inline std::vector<QuestOrderNeed> UnplacedNeeds(Goals::GoalPlan const* plan, Active const& goal)
+{
+    std::vector<QuestOrderNeed> needs;
+    if (plan && goal.kind == Goals::GoalKind::Quest && goal.targetType == Goals::TargetType::Step)
+        std::copy_if(plan->route.unreached.begin(), plan->route.unreached.end(), std::back_inserter(needs),
+                     [&goal](QuestOrderNeed const& need) { return need.quest == goal.target; });
+    return needs;
+}
 
 inline Executor ExecutorFor(Active const& goal, Reach const& reach)
 {
@@ -370,8 +385,10 @@ inline Executor ExecutorFor(Active const& goal, Reach const& reach)
                     if (!reach.deliverable)
                         return IsExternal(goal.source) && reach.workable ? Executor::Deliver : Executor::None;
                     return reach.sameMap ? Executor::Deliver : Executor::Travel;
-                default:  // the next plan there offers its route
-                    return reach.there ? Executor::None : Executor::Travel;
+                default:  // the next plan there offers its route, but for a held step no node holds
+                    if (!reach.there)
+                        return Executor::Travel;
+                    return reach.unplaced ? Executor::Step : Executor::None;
             }
         case Goals::GoalKind::Grind:
             return Executor::Grind;
@@ -673,7 +690,7 @@ inline std::uint64_t GoalKey(Active const& goal, Executor executor)
 // 56 to 63 (below 128: never bit 63)
 constexpr std::uint64_t ORDER_KEY = 1ULL << 63;
 constexpr std::uint64_t NODE_KEY = 1ULL << 62;
-static_assert(static_cast<std::uint64_t>(Executor::Meet) < 128);
+static_assert(static_cast<std::uint64_t>(Executor::Step) < 128);
 
 inline bool IsRouteKey(std::uint64_t key) { return (key >> 56) == static_cast<std::uint64_t>(Executor::Route); }
 

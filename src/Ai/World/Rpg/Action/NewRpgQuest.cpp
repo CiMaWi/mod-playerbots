@@ -69,6 +69,7 @@
 #include "QuestPackets.h"
 #include "QuestPlaceGate.h"
 #include "QuestPlaceRules.h"
+#include "QuestRoute.h"
 #include "QuestingConfig.h"
 #include "Random.h"
 #include "RpgMemos.h"
@@ -1259,6 +1260,26 @@ bool NewRpgInternal::StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, f
     if (order.node)
         NoteFieldNode(bot, order);
     return StartOrder(botAI, bot, std::move(order), needs, "field");
+}
+
+bool NewRpgInternal::StartStepOrder(PlayerbotAI* botAI, Player* bot, WorldPosition const& place,
+                                    std::vector<Planner::QuestOrderNeed> expected, char const* word)
+{
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    if (!index)
+        return false;
+    std::vector<Planner::QuestFields::Need> const needs = LogNeeds(bot, *index);
+    // The plan may be older than the log: only what is still open is worked
+    std::vector<Planner::QuestOrderOpen> const open = Planner::QuestFieldExec::Open(needs);
+    std::erase_if(expected, [&open](Planner::QuestOrderNeed const& need)
+                  { return !Planner::QuestFieldExec::NeedOpen(open, need, [](uint32) { return false; }); });
+    if (expected.empty())
+        return false;
+    Planner::QuestOrder order =
+        Planner::QuestFieldExec::FieldOrder({}, {}, place.GetMapId(), 0, place.GetPositionX(), place.GetPositionY(),
+                                            place.GetPositionZ(), Planner::Route::STAY_MINUTES);
+    order.expected = std::move(expected);
+    return StartOrder(botAI, bot, std::move(order), needs, "step", {word, StatusEnd::Outcome::Interrupted, false});
 }
 
 bool NewRpgInternal::StartWayOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float allowance)

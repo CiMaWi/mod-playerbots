@@ -467,7 +467,7 @@ void RouteRules()
                 }
         std::sort(orderKeys.begin(), orderKeys.end());
         meet += std::adjacent_find(orderKeys.begin(), orderKeys.end()) != orderKeys.end();
-        for (std::uint32_t executor = 0; executor <= static_cast<std::uint32_t>(Executor::Meet); ++executor)
+        for (std::uint32_t executor = 0; executor <= static_cast<std::uint32_t>(Executor::Step); ++executor)
             for (std::uint32_t kind = 0; kind < static_cast<std::uint32_t>(Goals::GoalKind::Count); ++kind)
                 for (std::uint32_t type = 0; type < static_cast<std::uint32_t>(Goals::TargetType::Count); ++type)
                     for (std::uint32_t const target : {0u, 1u, 0xFFFFFFFFu})
@@ -5328,6 +5328,29 @@ int main()
     Check(ExecutorFor(campMove, away) == Executor::Travel, "a move to a camp (a class quest's giver) travels there");
     Check(ExecutorFor(campMove, there) == Executor::None,
           "a move that is there already does not start: the next plan's route stands for that place");
+    {
+        // PX8c: a held step whose need no node holds is worked by its own goal once the bot is there
+        Active const step = Typed(Goals::GoalKind::Quest, Goals::TargetType::Step, "class_quest", 1689);
+        Active const camp = Typed(Goals::GoalKind::Quest, Goals::TargetType::Camp, "class_quest", 1689);
+        Goals::GoalPlan plan;
+        plan.route.unreached = {{1513, 0, 1}, {1689, 0, 1}, {1689, ORDER_HAND_IN, 1}};
+        auto const at = [&plan](Active const& goal, Reach reach)
+        {
+            reach.unplaced = !UnplacedNeeds(&plan, goal).empty();
+            return ExecutorFor(goal, reach);
+        };
+        std::vector<QuestOrderNeed> const needs = UnplacedNeeds(&plan, step);
+        Check(needs.size() == 2 && needs[0] == QuestOrderNeed{1689, 0} &&
+                  needs[1] == QuestOrderNeed{1689, ORDER_HAND_IN} && UnplacedNeeds(nullptr, step).empty(),
+              "a held step's unplaced needs are its own quest's, a hand-in too (mutant: every quest's)");
+        Check(at(step, there) == Executor::Step, "a held step no node holds is worked at its place (mutant: None)");
+        Check(at(step, away) == Executor::Travel && at(step, onMap) == Executor::Travel,
+              "away from its place it travels there first (mutant: the order from anywhere)");
+        Check(at(camp, there) == Executor::None && at(delivery, onMap) == Executor::Deliver,
+              "a move to a giver's camp and a delivery are as before (mutant: the flag without the target type)");
+        plan.route.unreached = {{1513, 0, 1}};
+        Check(at(step, there) == Executor::None, "a step a node holds is the route's (mutant: every step there)");
+    }
     {
         int routes = 0;
         for (Active const& goal : {delivery, campMove})

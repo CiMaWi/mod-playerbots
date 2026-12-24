@@ -147,7 +147,8 @@ uint64 GainNow(Player* bot, Goals::GoalKind kind)
 
 // Where the goal's place and quest are for the bot (GoalApply::ExecutorFor). A delivery on the bot's map passes the
 // turn-in test: no reward POI here or a turn-in that failed there (low priority) does not start
-GoalApply::Reach ReachOf(Player* bot, GoalApply::Active const& goal, QuestTests const& tests)
+GoalApply::Reach ReachOf(Player* bot, GoalApply::BotGoals const& goals, GoalApply::Active const& goal,
+                         QuestTests const& tests)
 {
     GoalApply::Reach reach;
     reach.sameMap = goal.place.map == bot->GetMapId();
@@ -156,6 +157,7 @@ GoalApply::Reach ReachOf(Player* bot, GoalApply::Active const& goal, QuestTests 
             reach.sameMap ? tests.turnIn(goal.target) : bot->GetQuestStatus(goal.target) == QUEST_STATUS_COMPLETE;
     reach.there =
         Placed(bot, goal.place, true) && bot->GetDistance2d(goal.place.x, goal.place.y) <= GoalApply::GIVER_YARDS;
+    reach.unplaced = !GoalApply::UnplacedNeeds(goals.plan.get(), goal).empty();
     return reach;
 }
 
@@ -430,6 +432,10 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
     {
         case GoalApply::Executor::Route:
             return StartRoute(botAI, bot, goals, goal.target, word);
+        case GoalApply::Executor::Step:
+            return Placed(bot, goal.place, true) &&
+                   NewRpgInternal::StartStepOrder(botAI, bot, PositionOf(goal.place),
+                                                  GoalApply::UnplacedNeeds(goals.plan.get(), goal), word);
         case GoalApply::Executor::Deliver:
             if (Quest const* quest = sObjectMgr->GetQuestTemplate(goal.target))
             {
@@ -745,7 +751,7 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
     // had left goes on the need row below
     bool const endsOrder = option.level >= Goals::NeedLevel::Pressing && GoalApply::OrderUnderWay(goals);
     float const workLeft = endsOrder ? GoalApply::MostWorkLeft(*goals.route.running, WorkLeftOf(bot)) : 0.0f;
-    GoalApply::Executor const executor = GoalApply::ExecutorFor(goal, ReachOf(bot, goal, tests));
+    GoalApply::Executor const executor = GoalApply::ExecutorFor(goal, ReachOf(bot, goals, goal, tests));
     uint64 const key = GoalApply::GoalKey(goal, executor);
     goals.notStarted = {GoalApply::Refusal::Start, executor};  // planner-4 PW1: StartGoal's steps narrow the path
     // NQ5: an errand or bind that cannot start this second is no refusal: nothing is waited for or blocked
