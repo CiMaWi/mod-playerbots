@@ -514,10 +514,11 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(RetiredHoldFamily, 18, "Hold, retired");
         visit(RetiredPlanFamily, 5, "Plan, retired");
         visit(RetiredFocusFamily, 22, "Focus, retired");
+        visit(RetiredDispelFamily, 5, "Dispel, retired");
         visit(RetiredInterruptFamily, 41, "Interrupt, retired");
         visit(RetiredFocusTargetFamily, 8, "FocusTarget, retired");
-        visit(CcFamily, 8, "Cc");
-        visit(AvoidFamily, 3, "Avoid");
+        visit(CcFamily, 14, "Cc");
+        visit(AvoidFamily, 10, "Avoid");
         visit(FakeFamily, 20, "Fake");
         for (uint32 index = 0; index < TACTIC_COUNT; ++index)
             visit(TacticSettingsFamily(index), 5, TACTIC_DEFINITIONS[index].ConfigName);
@@ -804,8 +805,9 @@ void TestTacticFamilies()
     reader.values = {{old[0], "150"}, {old[1], "999999"}, {old[2], "150"}, {old[3], "7"},
                      {old[4], "150"}, {old[5], "9"},      {old[6], "999"}};
     bool ignored = true;
-    for (ConfigFamily<FocusConfig> const* const family : {&RetiredHoldFamily, &RetiredPlanFamily, &RetiredFocusFamily,
-                                                          &RetiredInterruptFamily, &RetiredFocusTargetFamily})
+    for (ConfigFamily<FocusConfig> const* const family :
+         {&RetiredHoldFamily, &RetiredPlanFamily, &RetiredFocusFamily, &RetiredDispelFamily, &RetiredInterruptFamily,
+          &RetiredFocusTargetFamily})
         ignored =
             ignored && UnknownConfigKeys(*family, old).empty() && LoadConfigFamily(*family, focus, reader, warn) == 0;
     Check(ignored, "tactics: the keys of the removed tactics are known and ignored");

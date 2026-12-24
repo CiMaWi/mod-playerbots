@@ -36,7 +36,6 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
-#include "Tune.h"
 
 namespace
 {

@@ -2420,7 +2420,8 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # (src/Bot/Tactics/ArenaCcConfig.h); ".playerbots config Playerbots.Tactics." prints them with their defaults and bounds
 # (a value out of bounds is capped with a warning). Listed below are the keys a hub test sets.
 #
-# With OpponentMemoryEnable = 1 (G4c-b) a bot remembers per enemy the dispels and trinkets it saw this match.
+# With OpponentMemoryEnable = 1 (G4c-b) a bot remembers per enemy the dispels and trinkets it saw this match (shown and
+# counted; no choice reads them).
 # Playerbots.Tactics.Cc.OpponentMemoryEnable = 0
 #
 # Fake casts (G5e; the tactic in the bot's mask, scope Arena,Battleground,World); the numbers are config table

@@ -18,7 +18,6 @@
 #include "PlayerbotAIConfig.h"
 #include "PvpTestCounters.h"
 #include "SpellInfo.h"
-#include "SpellMgr.h"
 #include "Timer.h"
 
 uint32 TacticHooks::ControlMoment(BotTactics const& tactics, uint32 nowMs)

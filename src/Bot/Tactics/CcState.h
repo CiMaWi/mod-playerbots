@@ -49,11 +49,12 @@ struct CcBotState
     // The CC target outside a moon (battleground, world, an arena without one): another than the own target
     ObjectGuid CcTarget;
     uint32 CcTargetUntilMs = 0;
-    // cc ready's answer until PickUntilMs: the row, the unit it goes on and the planned CC target (they differ on a
-    // wrong-target window)
+    // cc ready's answer until PickUntilMs: the row and the unit it goes on
     int8 PickRow = CC_NO_ROW;
     ObjectGuid PickTarget;
-    ObjectGuid PickCcTarget;
+    // The bot's last freezing arrow: its target and when
+    ObjectGuid ArrowTarget;
+    uint32 ArrowMs = 0;
     uint32 PickUntilMs = 0;
     uint32 ReadySinceMs = 0;  // a CC ready with a target since (the patient hold); 0 = not ready
     uint32 Casts = 0;         // team cc casts started (tactics show)
@@ -66,7 +67,7 @@ struct CcBotState
     time_t OwnBreakApplyTime = 0;
     bool TeamCcCasting = false;  // G4d-c: inside team cc's CastSpell (the CC immune line names the tactic's casts)
     // G4c-b: what the bot saw of each enemy's dispels and trinkets of the team's CC this match (the aura hooks of the
-    // team's bots on the map, Cc.OpponentMemoryEnable); the pets and guardians called off a kept-out enemy
+    // team's bots on the map, Cc.OpponentMemoryEnable)
     CcOpponentMemory Opponents;
     // CF.340, while the harness counts: the bot's last dispel at a party member, whoever decided it (cc.partnerDispel),
     // and the age of its worst CC at its last break cast (breakMs)

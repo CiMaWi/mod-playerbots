@@ -1058,7 +1058,7 @@ void RunCcSelftest(ChatHandler* handler)
         auto const rowName = [](int8 row) { return row == CC_NO_ROW ? "none" : CC_OPTIONS[row].Action; };
         check(
             clean == Polymorph && dot == Hammer && dotOnly == CC_NO_ROW && rootFree == Roots && rootMoon == CC_NO_ROW,
-            Acore::StringFormat("dot guard: clean {}, dot {}, dot with polymorph only {}; root free {}, root "
+            Acore::StringFormat("solid only: clean {}, solid {}, solid with polymorph only {}; root free {}, root "
                                 "with control only {}",
                                 rowName(clean), rowName(dot), rowName(dotOnly), rowName(rootFree), rowName(rootMoon)));
     }

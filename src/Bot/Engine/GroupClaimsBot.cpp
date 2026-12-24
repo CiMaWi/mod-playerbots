@@ -413,9 +413,11 @@ Press ReadPress(Unit const* caster, SpellInfo const* info, Unit* target)
     return press;
 }
 
-void Write(PlayerbotAI* owner, Press const& press, uint32 spellId, uint32 castMs)
+namespace
 {
-    Key const key = Classify(press);
+// A press's claim into its owner's store, made at the first claim
+void WriteKey(PlayerbotAI* owner, Key const& key, uint32 spellId, uint32 castMs)
+{
     if (!owner || key.kind == Kind::None)
         return;
 
@@ -426,6 +428,19 @@ void Write(PlayerbotAI* owner, Press const& press, uint32 spellId, uint32 castMs
     if (MatchTrace::Runs(owner->GetBot()) && !owner->groupClaims->Find(key, nowMs))
         MatchTrace::OnClaim(owner->GetBot(), MatchTraceRules::ClaimIndex(key.kind), ObjectGuid(key.unit), spellId);
     owner->groupClaims->Write(key, spellId, nowMs, castMs);
+}
+}  // namespace
+
+void Write(PlayerbotAI* owner, Press const& press, uint32 spellId, uint32 castMs)
+{
+    WriteKey(owner, Classify(press), spellId, castMs);
+}
+
+void WriteControl(PlayerbotAI* owner, Unit const* unit, uint32 spellId, uint32 landsMs)
+{
+    if (unit)
+        WriteKey(owner, UnitKey(Kind::Control, unit->GetGUID().GetRawValue()), spellId,
+                 landsMs - std::min(landsMs, CLAIM_MARGIN_MS));
 }
 
 bool SeenKey(PlayerbotAI* botAI, Key const& key)

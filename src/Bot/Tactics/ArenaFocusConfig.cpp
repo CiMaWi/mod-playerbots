@@ -117,6 +117,15 @@ constexpr std::array<Row, 41> RetiredInterruptRows = {{
     RetiredRow("HoldTrendPctAtKnowledge99"),
 }};
 
+// The gate of the removed tactic Dispel
+constexpr std::array<Row, 5> RetiredDispelRows = {{
+    RetiredRow("Enable"),
+    RetiredRow("Scope"),
+    RetiredRow("KnownFromSkill"),
+    RetiredRow("UseChanceAtSkill1"),
+    RetiredRow("UseChanceAtSkill99"),
+}};
+
 constexpr std::array<Row, 8> RetiredFocusTargetRows = {{
     RetiredRow("Enable"),
     RetiredRow("Scope"),
@@ -132,6 +141,7 @@ constexpr std::array<Row, 8> RetiredFocusTargetRows = {{
 ConfigFamily<FocusConfig> const RetiredHoldFamily{"Playerbots.Tactics.Hold.", RetiredHoldRows};
 ConfigFamily<FocusConfig> const RetiredPlanFamily{"Playerbots.Tactics.Plan.", RetiredPlanRows};
 ConfigFamily<FocusConfig> const RetiredFocusFamily{"Playerbots.Tactics.Focus.", RetiredFocusRows};
+ConfigFamily<FocusConfig> const RetiredDispelFamily{"Playerbots.Tactics.Dispel.", RetiredDispelRows};
 ConfigFamily<FocusConfig> const RetiredInterruptFamily{"Playerbots.Tactics.Interrupt.", RetiredInterruptRows};
 ConfigFamily<FocusConfig> const RetiredFocusTargetFamily{"Playerbots.Tactics.FocusTarget.", RetiredFocusTargetRows};
 

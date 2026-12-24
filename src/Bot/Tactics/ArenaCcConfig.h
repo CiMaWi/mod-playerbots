@@ -39,6 +39,7 @@ struct CcConfig
     uint32 AvoidOwnBreakPctAtSkill1 = 60;  // the bot's damage breaks its team's CC (Focus)
     uint32 AvoidOwnBreakPctAtSkill99 = 5;
     uint32 AvoidOwnBreakNeverFromSkill = 65;  // Focus: from it a bot never breaks its team's CC (G4b)
+    bool Retired = false;                     // the target of every removed key
 };
 
 extern ConfigFamily<CcConfig> const CcFamily;

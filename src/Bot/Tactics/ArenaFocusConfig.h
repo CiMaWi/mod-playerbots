@@ -22,6 +22,7 @@ struct FocusConfig
 extern ConfigFamily<FocusConfig> const RetiredHoldFamily;
 extern ConfigFamily<FocusConfig> const RetiredPlanFamily;
 extern ConfigFamily<FocusConfig> const RetiredFocusFamily;
+extern ConfigFamily<FocusConfig> const RetiredDispelFamily;
 extern ConfigFamily<FocusConfig> const RetiredInterruptFamily;
 extern ConfigFamily<FocusConfig> const RetiredFocusTargetFamily;
 

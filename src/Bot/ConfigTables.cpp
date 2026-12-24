@@ -427,6 +427,7 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(RetiredHoldFamily, sPlayerbotAIConfig.TacticFocus),
         MakeEntry(RetiredPlanFamily, sPlayerbotAIConfig.TacticFocus),
         MakeEntry(RetiredFocusFamily, sPlayerbotAIConfig.TacticFocus),
+        MakeEntry(RetiredDispelFamily, sPlayerbotAIConfig.TacticFocus),
         MakeEntry(RetiredInterruptFamily, sPlayerbotAIConfig.TacticFocus),
         MakeEntry(RetiredFocusTargetFamily, sPlayerbotAIConfig.TacticFocus),
         MakeEntry(CcFamily, sPlayerbotAIConfig.TacticCc),

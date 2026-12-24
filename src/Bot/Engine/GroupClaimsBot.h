@@ -30,6 +30,9 @@ Press ReadPress(Unit const* caster, SpellInfo const* info, Unit* target);
 // A press that started: its claim into the owner's store (a pet's press into its owner's), made at the first claim
 void Write(PlayerbotAI* owner, Press const& press, uint32 spellId, uint32 castMs);
 
+// A control on its way to a unit that no press names (a trap shot at a place): the owner's claim until it lands
+void WriteControl(PlayerbotAI* owner, Unit const* unit, uint32 spellId, uint32 landsMs);
+
 // Whether the bot sees a live claim on the key among its group's other bots on its map (never makes a store)
 bool SeenKey(PlayerbotAI* botAI, Key const& key);
 

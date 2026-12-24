@@ -41,10 +41,14 @@
 #include "SpellMgr.h"
 #include "Steering.h"
 #include "Timer.h"
-#include "Tune.h"
 
 namespace
 {
+constexpr int8 CC_ARROW_ROW = CcOptionIndex("freezing arrow");
+static_assert(CC_ARROW_ROW != CC_NO_ROW, "freezing arrow is in CC_OPTIONS");
+// From the cast until the arrow's trap has sprung: up to 0.9 s of flight, 1 s to arm, one update of the object
+constexpr uint32 CC_ARROW_SPRINGS_MS = 2500;
+
 // Below the team plan's mark follow (ACTION_HIGH + 30) and the plan (+ 31), above the rotations: the old "cyclone on
 // cc" relevance (42), the highest of the old cc strategies, so a class keeps its CC's rank against heals and
 // interrupts. A healer's critical heal (ACTION_CRITICAL_HEAL, 30) still goes first: the trigger holds a healer's CC
@@ -234,17 +238,19 @@ CcRowMask CcRowsFor(CcRowMask rows, ControlChoice::Use use)
     return rows;
 }
 
+// An arrow sets its trap where the unit was: a moving one is gone before it springs. Asked for the plan's own target
+// too
+CcRowMask CcRowsAtPlace(CcRowMask rows, Unit const* unit)
+{
+    return unit->isMoving() ? rows & ~CcOptionBit(CC_ARROW_ROW) : rows;
+}
+
 // Without the rows the unit is immune to now (a stun into Bladestorm), those that do not work on what it is now (a
 // form's creature type) and those that need its face while it looks away (Gouge): such a cast is refused, and the
-// target would stand in the way of another one. Nor an arrow that sets its trap where the unit was: a moving one is
-// gone before it springs
+// target would stand in the way of another one
 CcRowMask CcRowsThatTake(CcRowMask rows, Player* bot, CcBotState const& state, Unit* unit)
 {
-    constexpr int8 Arrow = CcOptionIndex("freezing arrow");
-    static_assert(Arrow != CC_NO_ROW, "freezing arrow is in CC_OPTIONS");
-    if (unit->isMoving())
-        rows &= ~CcOptionBit(Arrow);
-
+    rows = CcRowsAtPlace(rows, unit);
     for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
     {
         if (!(rows & CcOptionBit(index)))
@@ -293,6 +299,12 @@ struct CcTargetPick
     ControlChoice::Use use = ControlChoice::Use::Any;
     bool onMoon = false;
 };
+
+// The bot's own arrow is still on its way to the unit
+bool CcArrowUnderway(CcBotState const& state, Unit const* unit, uint32 nowMs)
+{
+    return state.ArrowTarget == unit->GetGUID() && getMSTimeDiff(state.ArrowMs, nowMs) < CC_ARROW_SPRINGS_MS;
+}
 
 // An enemy player that is not held and may have an interrupt ready, as far as the bot knows, is near enough for it
 bool CcCastStopped(PlayerbotAI* botAI, Player* bot)
@@ -356,7 +368,8 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
             enemy.mateOn = enemy.mateOn || (sparesDamaged && mate != bot && mate->GetTarget() == guid);
         enemy.teamDot = sparesDamaged && CcTeamDotOn(unit, bot);
         enemy.held = CcUnitControlled(unit);
-        enemy.claimed = GroupClaims::SeenControl(botAI, unit).claimed || CcTeamCastingCcAt(bot, guid);
+        enemy.claimed = GroupClaims::SeenControl(botAI, unit).claimed || CcTeamCastingCcAt(bot, guid) ||
+                        CcArrowUnderway(state, unit, nowMs);
         enemy.leftAlone = enemy.ownTarget ? !stunsOwn : guid == skull;
         enemy.healthPct = static_cast<uint8>(unit->GetHealthPct());
         if (guid == state.CcTarget && FocusBefore(nowMs, state.CcTargetUntilMs))
@@ -645,10 +658,9 @@ bool CcReadyTrigger::IsActive()
     // No CC on a target immune to all (cyclone, banish, a bubble); a root on it is seen in PickCc (no root on top,
     // the loss-of-control rows still go)
     ready = CcRowsFor(CcComboRowsOn(bot, state, ready, comboMask, target), pick.use);
-    if (!onMoon)
-        ready = CcRowsThatTake(ready, bot, state, target);
+    ready = onMoon ? CcRowsAtPlace(ready, target) : CcRowsThatTake(ready, bot, state, target);
     // Nor on a controlled one, whoever controls it
-    if (!ready || CcImmuneAll(target) || CcUnitControlled(target))
+    if (!ready || CcImmuneAll(target) || CcUnitControlled(target) || CcArrowUnderway(state, target, nowMs))
     {
         state.ReadySinceMs = 0;
         return false;
@@ -691,7 +703,6 @@ bool CcReadyTrigger::IsActive()
 
     state.PickRow = row;
     state.PickTarget = target->GetGUID();
-    state.PickCcTarget = ccTarget->GetGUID();
     return true;
 }
 
@@ -749,12 +760,11 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
     Unit* const target = pick.unit;
     CcParams const& params = state.Params;
     if (!target || CcWrongTarget(params, bot->GetGUID().GetCounter(), nowMs) || CcImmuneAll(target) ||
-        CcUnitControlled(target) || CcHealerNeeded(botAI, bot))
+        CcUnitControlled(target) || CcArrowUnderway(state, target, nowMs) || CcHealerNeeded(botAI, bot))
         return {};
 
     ready = CcRowsFor(ready, pick.use);
-    if (!pick.onMoon)
-        ready = CcRowsThatTake(ready, bot, state, target);
+    ready = pick.onMoon ? CcRowsAtPlace(ready, target) : CcRowsThatTake(ready, bot, state, target);
     if (!ready)
         return {};
 
@@ -842,6 +852,14 @@ bool TeamCcAction::Execute(Event /*event*/)
 
         CcWaitRow(state, row, CC_FAILED_BACKOFF_MS);
         return false;
+    }
+
+    // Cast at a place, so the press itself claims nothing: the mates and the bot leave the unit alone until it springs
+    if (row == CC_ARROW_ROW)
+    {
+        state.ArrowTarget = target->GetGUID();
+        state.ArrowMs = getMSTime();
+        GroupClaims::WriteControl(botAI, target, state.Spells[row].AuraSpellId, CC_ARROW_SPRINGS_MS);
     }
 
     // G4d: one line per cast (the run counts the casts per spell; the records' cc.cast counts per DR group)

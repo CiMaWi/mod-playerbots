@@ -150,7 +150,7 @@ inline Aura const* CcTeamBreakableAura(Unit const* unit, Player const* bot)
 }
 
 // The team's periodic damage (a DoT, a ground effect's ticks) is on the unit, as a player sees its
-// debuffs; once per cc ready refresh, only on the target
+// debuffs; once per choice, for every enemy of the fight
 inline bool CcTeamDotOn(Unit const* unit, Player const* bot)
 {
     static constexpr std::array<AuraType, 3> Types = {SPELL_AURA_PERIODIC_DAMAGE, SPELL_AURA_PERIODIC_DAMAGE_PERCENT,
@@ -247,9 +247,9 @@ inline float ChainJumpYards(SpellInfo const* info)
 }
 }  // namespace CcAreaDetail
 
-// G4c-b AoE guard: the area of a damage spell (an area, cone or chain effect that damages; a channel or ground effect
-// through the spell it triggers, one level): the first such effect's centre with its largest radius. Static data: the
-// caller caches it per action; the radius is the spell's base (talents add a little: the guard's margin).
+// The area of a damage spell (an area, cone or chain effect that damages; a channel or ground effect
+// through the spell it triggers, one level): the first such effect's centre with its largest radius. The radius
+// is the spell's base (talents add a little)
 inline CcSpellArea CcResolveSpellArea(SpellInfo const* info, bool followTrigger = true)
 {
     CcSpellArea area;
