@@ -24,6 +24,8 @@
 #include "GearLevelRules.h"
 #include "Group.h"
 #include "HiddenMemory.h"
+#include "ItemUsable.h"
+#include "ItemUseIndex.h"
 #include "Log.h"
 #include "MotionMaster.h"
 #include "MoveSpline.h"
@@ -300,14 +302,17 @@ void RouteAhead(Creature* creature, Movement::MoveSpline const* spline, Awarenes
     constexpr std::size_t NODES = AwarenessRules::PATH_AHEAD_POINTS + 1;
     float xs[NODES];
     float ys[NODES];
+    float zs[NODES];
     std::size_t const count = std::min(NODES, path->Nodes.size());
     for (std::size_t i = 0; i < count; ++i)
     {
         WaypointNode const& node = path->Nodes[(generator->GetCurrentNode() + i) % path->Nodes.size()];
         xs[i] = node.X;
         ys[i] = node.Y;
+        zs[i] = node.Z;
     }
-    AwarenessRules::SetRouteAhead(seen, xs, ys, count, AwarenessRules::PATH_AHEAD_SECONDS * speed);
+    seen.aheadSpeed = speed;
+    AwarenessRules::SetRouteAhead(seen, xs, ys, count, AwarenessRules::PATH_AHEAD_SECONDS * speed, zs);
 }
 
 namespace
@@ -605,6 +610,34 @@ void Snapshot(PlayerbotAI* botAI, Player* subject, Store& into)
         return;
     }
     Build(botAI, subject, into, getMSTime(), nullptr);
+}
+
+float MealPace(PlayerbotAI* botAI)
+{
+    Player* bot = botAI ? botAI->GetBot() : nullptr;
+    if (!bot || !bot->GetMaxHealth())
+        return 0.0f;
+    // Player::RegenerateHealth, once every 2 s; a bonus of its worn items it keeps to itself is left out
+    constexpr float TICK_SECONDS = 2.0f;
+    constexpr float SITTING = 1.33f;
+    float rate = sWorld->getRate(RATE_HEALTH);
+    if (sWorld->getBoolConfig(CONFIG_LOW_LEVEL_REGEN_BOOST) && bot->GetLevel() < 15)
+        rate *= 2.066f - bot->GetLevel() * 0.066f;
+    float const own = bot->OCTRegenHPPerSpirit() * rate * SITTING *
+                          bot->GetTotalAuraMultiplier(SPELL_AURA_MOD_HEALTH_REGEN_PERCENT) / TICK_SECONDS +
+                      bot->GetTotalAuraModifier(SPELL_AURA_MOD_REGEN) / 5.0f +
+                      bot->GetTotalAuraModifier(SPELL_AURA_MOD_HEALTH_REGEN_IN_COMBAT) / TICK_SECONDS;
+    float const health = static_cast<float>(bot->GetMaxHealth());
+    float best = 0.0f;
+    for (ItemUse::UsableEntry const& entry : ItemUse::UsableOf(bot))
+    {
+        if (entry.kind != ItemUse::Kind::FoodDrink || (entry.sub != static_cast<std::uint8_t>(ItemUse::Sub::Food) &&
+                                                       entry.sub != static_cast<std::uint8_t>(ItemUse::Sub::FoodDrink)))
+            continue;
+        if (ItemUse::Record const* const record = ItemUseIndex::Get().At(entry.record))
+            best = std::max(best, ItemUse::HealthPace(*record, health));
+    }
+    return std::max(0.0f, own / health + best);
 }
 
 Rank RankOf(CreatureTemplate const* creatureTemplate)

@@ -2409,9 +2409,29 @@ bool DisperseSetAction::Execute(Event event)
     return true;
 }
 
+bool MoveToLootAction::TakeGiveUp()
+{
+    if (!walkLoot || !Steering::TakeBlocked(botAI, nullptr, nullptr, &walkPoint))
+        return false;
+
+    lootWatch = MoveToLootRules::Watch{};
+    AI_VALUE(LootObjectStack*, "available loot")->DeferLoot(walkLoot, "walk");
+    if (WorldLog::Active())
+        EventLog::Emit(bot, EventLog::EventType::TravelLootDefer, "way_blocked", 0,
+                       static_cast<int64>(walkLoot.GetRawValue()));
+    if (AI_VALUE(LootObject, "loot target").guid == walkLoot)
+        context->GetValue<LootObject>("loot target")->Set(LootObject());
+    walkLoot.Clear();
+    return true;
+}
+
 bool MoveToLootAction::Execute(Event /*event*/)
 {
     LootObjectStack* availableLoot = AI_VALUE(LootObjectStack*, "available loot");
+    // Asked before the quest order (relevance 7 against 3)
+    if (TakeGiveUp())
+        return false;
+
     if (availableLoot->HasInteraction() || bot->GetLootGUID())
     {
         lootWatch = MoveToLootRules::Watch{};
@@ -2448,6 +2468,9 @@ bool MoveToLootAction::Execute(Event /*event*/)
 
     // A target beyond its reach (the bot carried or walked away from it) is dropped before any path search (PN41)
     float const distance = bot->GetDistance(target);
+    // A chest whose stay ended has lost its reach; "nearest loot" may not have looked since (AV.39)
+    if (loot.chest)
+        availableLoot->ChestStay();
     float const reach = availableLoot->Reach(loot.guid);
     bool const ownKill = MoveToLootRules::OwnKill(loot.guid.IsCreature(), reach);
     bool const steered = ownKill && Steering::Walks(botAI);
@@ -2477,7 +2500,12 @@ bool MoveToLootAction::Execute(Event /*event*/)
     auto const ended = [&](bool moved)
     {
         if (moved)
+        {
+            LastMovement const& order = AI_VALUE(LastMovement&, "last movement");
+            walkLoot = loot.guid;
+            walkPoint.Relocate(order.lastMoveToX, order.lastMoveToY, order.lastMoveToZ);
             return MoveToLootRules::Order::Moved;
+        }
         if (refusal == Refusal::Duplicate || refusal == Refusal::Waiting)
             return MoveToLootRules::Order::Walking;
         if (refusal == Refusal::Refused)

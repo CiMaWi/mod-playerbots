@@ -55,6 +55,8 @@ void TripEnded(PlayerbotAI* botAI, StatusEnd::Outcome outcome, StatusEnd::Note n
 char const* TripGoal(PlayerbotAI* botAI, bool inn);
 // The unread end of the trip the bot's status held, once: its outcome and bare cause word (arrived, no_route, ...)
 std::optional<StatusEnd::TripEnd> TakeTripEnd(PlayerbotAI* botAI);
+// True once where that end is `way_blocked` (a quest order's walk by trip found no way round); any other end stays
+bool TakeTripBlocked(PlayerbotAI* botAI);
 // The unread end of the follow code's trip, once (pathing PA170b: a trip whose route was not found begins the wait)
 std::optional<StatusEnd::TripEnd> TakeFollowTripEnd(PlayerbotAI* botAI);
 // The unread end of the ghost's trip, once

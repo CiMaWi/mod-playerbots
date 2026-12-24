@@ -151,6 +151,16 @@ inline std::uint32_t StrengthKeptAt(Picture const& picture, std::int16_t ref, do
     return StrengthKept(BaseOf(unit), unit.levelDiff, unit.healthPct, reserve);
 }
 
+// AV4a: the same at full health
+inline double StrengthWholeAt(Picture const& picture, std::int16_t ref)
+{
+    if (ref == THE_BOT)
+        return StrengthFull(picture.self.worth, 0);
+    if (ref < 0 || ref >= picture.count || picture.units[ref].busy == Busy::Dead)
+        return 0.0;
+    return StrengthFull(BaseOf(picture.units[ref]), picture.units[ref].levelDiff);
+}
+
 // The worth's two decayed sums (kept by Awareness::Store from the login on, AW.40): the strength beaten, squared, and
 // the health it cost, as shares. At login they hold the prior alone, so the worth is WORTH_START
 struct Worth
@@ -293,6 +303,16 @@ inline FightTime Timed(FightTime time, FightLesson const& fight, std::uint32_t m
 inline float FightSecondsOf(FightTime const& time)
 {
     return time.fights ? static_cast<float>(time.seconds / time.fights) : FIGHT_SECONDS_FIRST;
+}
+
+// AV4a: what a fight costs a walk (awareness-supervised INTERFACE.md §2, AV.25), in seconds: the fight, then the rest
+// that gives back `healthLost` (TargetAnswer), a share of the bot's health, at `pace`, that share a second. A bot that
+// gives back next to nothing rests at MEAL_PACE_LEAST, so a fight it takes always has a price
+constexpr float MEAL_PACE_LEAST = 1.0f / 600.0f;
+
+inline float FightPriceOf(float fightSeconds, float healthLost, float pace)
+{
+    return fightSeconds + healthLost / std::max(pace, MEAL_PACE_LEAST);
 }
 
 // The sums after a fight: unchanged for a fight it does not learn from; else both decay and the health it cost is

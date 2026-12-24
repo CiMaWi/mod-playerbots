@@ -343,6 +343,9 @@ struct Seen
     std::uint8_t aheadCount = 0;
     float aheadX[PATH_AHEAD_POINTS] = {};
     float aheadY[PATH_AHEAD_POINTS] = {};
+    // AV4a: their heights, and the pace in yd/s it walks the route at, 0 when unknown
+    float aheadZ[PATH_AHEAD_POINTS] = {};
+    float aheadSpeed = 0.0f;
     Motion motion = Motion::Standing;  // its kind of movement at the fill (AW32b)
     // AW53: a creature that wanders about its home, how far (the engine's wander distance); 0 for every other unit
     float wanderYards = 0.0f;

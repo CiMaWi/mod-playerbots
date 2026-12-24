@@ -242,6 +242,12 @@ struct Store
     AwarenessRules::FlightChasers flightChasers;
     AwarenessRules::Trail flightTrail;
     std::uint8_t flightTrailStep = 0;
+    // AV6b (awareness-supervised INTERFACE.md §4): the creature the bot ran past when this fight opened, until the
+    // flight's next tick takes the run past or refuses it (0: none), and the route ahead then. In that flight
+    // (flightPassing) flightTrail is that route, walked from the take's place on
+    std::uint64_t passCreature = 0;
+    AwarenessRules::Trail passAhead;
+    bool flightPassing = false;
     std::uint64_t flightTarget = 0;
     std::uint32_t flightSetMs = 0;
     // AS27b: the flight's last step (OnFlightTick runs on its own clock at the bot's update)
