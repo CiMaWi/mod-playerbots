@@ -189,6 +189,8 @@ struct BotEnthusiasm
     bool balanceKnown = false;
     uint32_t balanceMs = 0;
     float balance = EVEN_BALANCE;
+    uint32_t balanceOwn = 0;  // the players of each side it counted, for the entering row
+    uint32_t balanceFoes = 0;
     float factor = 1.0f;
     float joinShift = 0.0f;
     bool nearGraveyard = false;

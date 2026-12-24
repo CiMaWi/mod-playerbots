@@ -369,6 +369,8 @@ struct Around
 {
     float balance = EVEN_BALANCE;
     uint32 allies = 0;
+    uint32 own = 0;  // the players of each side that the balance counted, the bot included
+    uint32 foes = 0;
 };
 
 // The lists are the thread's, kept between calls
@@ -403,6 +405,7 @@ Around LookAround(PlayerbotAI* botAI, Player* bot, EnthusiasmValues const& value
     Around around;
     uint32 const level = bot->GetLevel();
     entries.push_back({true, Colour::Yellow, bot->GetHealthPct() / 100.0f});
+    ++around.own;
     for (Player* const player : players)
     {
         if (player == bot)
@@ -412,6 +415,7 @@ Around LookAround(PlayerbotAI* botAI, Player* bot, EnthusiasmValues const& value
             continue;
         Colour const colour = ColourOf(level, player->GetLevel());
         entries.push_back({ownSide, colour, player->GetHealthPct() / 100.0f});
+        ++(ownSide ? around.own : around.foes);
         if (ownSide && Enabled() &&
             StandsWith(colour, bot->GetExactDist(player), player->IsPvP(), bot->IsInSameGroupWith(player), values))
             ++around.allies;
@@ -519,6 +523,8 @@ void Refresh(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 nowMs
         Around const around = LookAround(botAI, bot, values);
         NewBalance(state, around.balance, GraveyardYards(bot) <= values.graveyardYards, nowMs, values);
         state.allies = around.allies;
+        state.balanceOwn = around.own;
+        state.balanceFoes = around.foes;
         state.attacked = state.engaged && AttackersOf(bot).count != 0;
     }
     CheckWilling(botAI, state, nowMs, values);
@@ -557,12 +563,6 @@ bool FightsGroup(Unit* unit, Player* side, Map const* map, Group const* group)
                        [&](Group::MemberSlot const& slot) { return Fights(unit, side, map, slot.guid); });
 }
 
-// The bans, the join threshold and the check for one enemy, from what the bot sees of it now: whether its victim is
-// a player of the bot's faction, of its group or its real master. With the switch on a start needs the bot's own
-// choice, and a bot in a person's group starts none (WP59)
-Entering Evaluate(PlayerbotAI* botAI, Player* bot, BotEnthusiasm const& state, Player* enemy, uint32 nowMs,
-                  EnthusiasmValues const& values)
-{
 // Whether this creature keeps a town of the bot's side against the enemy. Its PvP flag, which its faction gives it,
 // says that it defends the place: the guard flag is missing on most towns' defenders (Honor Hold, Thrallmar,
 // Southshore). Those of a neutral town have it too, but are hostile to nobody there
@@ -593,6 +593,12 @@ bool DefendsTown(PlayerbotAI* botAI, Player* bot, Player* enemy, bool faction)
                        });
 }
 
+// The bans, the join threshold and the check for one enemy, from what the bot sees of it now: whether its victim is
+// a player of the bot's faction, of its group or its real master. With the switch on a start needs the bot's own
+// choice, and a bot in a person's group starts none (WP59)
+Entering Evaluate(PlayerbotAI* botAI, Player* bot, BotEnthusiasm const& state, Player* enemy, uint32 nowMs,
+                  EnthusiasmValues const& values)
+{
     Entering entering;
     // WP35: no new pick while the bot fights (its combat engine runs): that engine has no action that attacks an
     // enemy player the bot does not fight yet, so such a pick lapsed unattacked and came back every PICK_MS. An open
@@ -614,13 +620,13 @@ bool DefendsTown(PlayerbotAI* botAI, Player* bot, Player* enemy, bool faction)
     entering.facts =
         FactsFor(state, colour, faction, groupAttacked || (company && FightsGroup(enemy, enemy, bot->GetMap(), group)),
                  enemy->GetGUID().GetCounter(), NowSeconds());
+    entering.facts.defendsTown = entering.facts.nearGraveyard && DefendsTown(botAI, bot, enemy, faction);
 
     BanFacts ban;
     ban.colour = colour;
     ban.targetAttacksFaction = faction;
     ban.prohibitedZone = state.prohibitedZone;
     ban.onTransport = bot->GetTransport() != nullptr;
-    entering.facts.defendsTown = entering.facts.nearGraveyard && DefendsTown(botAI, bot, enemy, faction);
     ban.inInstance = bot->GetMap()->Instanceable();
     ban.realMaster = state.realMaster;
     Player* const master = state.realMaster ? RealMasterOf(botAI).master : nullptr;
@@ -636,8 +642,10 @@ bool DefendsTown(PlayerbotAI* botAI, Player* bot, Player* enemy, bool faction)
 }
 
 // The entering row: fight_start (reason enthusiasm) or fight_join (faction_attacked, group_attacked) with the value,
-// the join threshold, the colour and the terms applied
-void RecordEntering(Player* bot, Entering const& entering, EnthusiasmValues const& values, uint32 targetCounter)
+// the join threshold, the colour, the terms applied, the balance used and the players it counted (`heads`: 100 for each
+// of the bot's side, itself included, and 1 for each enemy; a row has no sixth place)
+void RecordEntering(Player* bot, BotEnthusiasm const& state, Entering const& entering, EnthusiasmValues const& values,
+                    uint32 targetCounter)
 {
     if (!WorldLog::Active())
         return;
@@ -646,6 +654,8 @@ void RecordEntering(Player* bot, Entering const& entering, EnthusiasmValues cons
     WorldLogFormat::Alternatives alternatives{WorldLogFormat::Alternative{"join", entering.join}};
     alternatives.Add({"colour", static_cast<float>(entering.facts.colour)});
     alternatives.Add({"terms", static_cast<float>(JoinTerms(entering.facts, values))});
+    alternatives.Add({"balance", entering.facts.balance});
+    alternatives.Add({"heads", static_cast<float>(100 * state.balanceOwn + std::min(state.balanceFoes, 99u))});
     char const* const reason = !joining                            ? REASON_ENTHUSIASM
                                : entering.facts.targetAttacksGroup ? REASON_GROUP
                                                                    : REASON_FACTION;
@@ -1063,7 +1073,7 @@ bool NoteEntering(PlayerbotAI* botAI, Player* enemy, std::function<bool()> const
             return entering;
         });
     if (note.opened)
-        RecordEntering(bot, note.entering, values, enemy->GetGUID().GetCounter());
+        RecordEntering(bot, state, note.entering, values, enemy->GetGUID().GetCounter());
     // The start's cost (WP34), with its row: the value before and after
     if (note.charged)
     {
