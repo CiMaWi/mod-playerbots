@@ -879,10 +879,9 @@ bool PlayerbotAI::Gates(uint32 elapsed, bool minimal, UpdateFrame& frame)
         return true;
     }
 
+    // No travel trace line: a bot waits here on most ticks, a hundred times a second on a small server
     if (!CanUpdateAI())
     {
-        if (traceTravel)
-            LogTravelGate(*bot, *traceTravel, maintenanceMs, "action_delay");
         NoteReturn(this, "action_delay");
         return true;
     }
