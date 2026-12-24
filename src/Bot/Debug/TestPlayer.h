@@ -91,6 +91,9 @@ public:
     // entrance and its client reports the area trigger (CMSG_AREATRIGGER); the core's own checks decide, no teleport by
     // command. The arrival is acknowledged on a later update; `status` shows the map and the instance
     static bool HandleEnterCommand(ChatHandler* handler, char const* args);
+    // Groups-3 GC18: `exit [as=<test player>]`: the way back out, alike: the person stands in an area trigger of its
+    // dungeon that leads into the open world and its client reports it
+    static bool HandleExitCommand(ChatHandler* handler, char const* args);
     // Groups-3 GC12: `finder [as=<test player>] <dungeon> <tank|healer|damage> [accept=<seconds>]`: the client's join
     // of the dungeon finder for one dungeon (its id in the client's list) with its role (CMSG_LFG_JOIN); with accept=
     // it clicks "enter" that long after a proposal came (CMSG_LFG_PROPOSAL_RESULT), without it never. The result names
@@ -160,6 +163,7 @@ private:
         bool Lead(ChatHandler* handler, std::string const& botName, std::string const& who);
         bool Join(ChatHandler* handler, std::string const& botName);
         bool Enter(ChatHandler* handler, uint32 dungeon);
+        bool Exit(ChatHandler* handler);
         bool Finder(ChatHandler* handler, uint32 dungeon, uint8 role, std::optional<uint32> acceptSeconds);
         bool Release(ChatHandler* handler);
         bool RunBack(ChatHandler* handler, uint32 dungeon);

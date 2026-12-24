@@ -881,7 +881,7 @@ void Questions(uint32_t seed, int& starts, int& leaves, int& says)
             end.leaveWord = word.leave == Leave::Go;
             end.botInside = true;
             end.now = second;
-            end.leavingSince = second;
+            end.leavingSince = end.leaveWord ? second : 0;
             end.leaveSeconds = LEAVE_SECONDS;
             return RunWish({!dead && inside, started, inside, word, AtEnd(end).what, wipes, exits, open()});
         };
@@ -1039,6 +1039,7 @@ struct Owned
     Watch watch;
     Look look;
     Facts facts;
+    Ending ending;
     CompanyWishes::Board board;
     std::vector<std::pair<uint32_t, std::string>> says;  // the speaker, what it said
 
@@ -1085,6 +1086,10 @@ struct Owned
         if (!seen.line.empty())
             says.emplace_back(watch.speaker, seen.line);
         facts = seen.facts;
+        ending = seen.ending;
+        // GroupPurposeMgr::NoteRunEnd
+        if (facts.done)
+            look.driverEnd = EndReason::Done;
     }
 
     // GroupPurposeMgr::HearPerson
@@ -1227,6 +1232,87 @@ void Owner()
     }
 }
 
+// GC18: from the last boss to the company
+void WayOut()
+{
+    auto const told = [](Owned const& run, uint32_t who, char const* what)
+    { return std::count(run.says.begin(), run.says.end(), std::pair<uint32_t, std::string>{who, what}); };
+    auto const started = [](Owned& run)
+    {
+        run.AllIn();
+        run.Say(Heard::Go);
+        run.look.step = GroupPurposeRules::RUN_STEP;
+        run.Pass(2);
+        run.says.clear();
+    };
+    {
+        Owned run;
+        started(run);
+        run.look.lastBossDown = true;
+        run.Pass(3);
+        Check(!run.facts.done && run.facts.first == 3, "way out: the bots' run ends by its driver, not by a boss");
+        run.party[1].alive = false;
+        run.Pass(3);
+        Check(run.facts.first == 1 && !run.facts.done, "way out: nor because its tank bot died at the last boss");
+        run.party[1].alive = true;
+        run.look.driverEnd = EndReason::Done;
+        run.Pass();
+        Check(run.facts.done && !run.facts.ends && told(run, 3, "run_done") == 1,
+              "way out: the one that went first says that it is done");
+        run.Pass(2 * run.look.leaveSeconds);
+        Check(run.facts.first == 1 && !run.facts.ends && run.ending.what == Finish::Follow && run.says.size() == 1 &&
+                  run.facts.waits == Wait::None && run.Open() == WishKind::None,
+              "way out: then the party follows the person for as long as it stays, past every bound");
+        Check(run.Say(Heard::Hold) == Refused::None && run.facts.held && run.Say(Heard::Go) == Refused::None &&
+                  !run.facts.held,
+              "way out: it still waits at a word");
+        run.party[0].alive = run.look.userInside = false;
+        run.Pass(600);
+        Check(!run.facts.ends, "way out: a ghost on its way back is waited for");
+        run.party[0].alive = true;
+        run.says.clear();
+        run.Pass();
+        Check(run.facts.ends && run.facts.done && run.ending.what == Finish::WalkOut, "way out: it left, the bots go");
+        run.Pass(60);
+        Check(run.says.empty() && run.facts.waits == Wait::None && run.Open() == WishKind::None,
+              "way out: a party that leaves says no wait and asks nothing");
+        run.look.userInside = true;
+        run.Pass(5);
+        Check(run.facts.ends, "way out: it is not undone");
+        run.look.botInside = false;
+        run.Pass();
+        Check(run.ending.what == Finish::End && run.ending.reason == EndReason::Done, "way out: all out, done");
+    }
+    {
+        Owned run;
+        started(run);
+        run.Say(Heard::IllLead);
+        run.look.lastBossDown = true;
+        run.Pass();
+        Check(run.facts.done && told(run, 5, "run_done") == 1, "way out: the last boss ends a run the person led");
+        run.look.driverEnd = EndReason::Failed;
+        run.Pass(5);
+        Check(run.facts.done, "way out: also one whose driver had failed");
+    }
+    {
+        Owned run;
+        started(run);
+        run.look.userInside = false;
+        run.Pass(62);
+        Check(run.Open() == WishKind::LeaveDungeon, "way out: a person gone in mid-run is asked");
+        run.Say(Heard::Go);
+        Check(run.facts.ends && !run.facts.done && run.ending.reason == EndReason::Cancelled,
+              "way out: its word gives the run up");
+        run.Pass(run.look.leaveSeconds - 1);
+        Check(run.ending.what == Finish::WalkOut, "way out: the bound counts from the leaving");
+        run.Pass(2);
+        Check(run.ending.what == Finish::End, "way out: and ends it with a bot inside");
+    }
+    Check(GoesOnWithout(true, 1, 1) && !GoesOnWithout(true, 0, 2) && !GoesOnWithout(true, 2, 0) &&
+              !GoesOnWithout(false, 1, 1),
+          "late: a person's party with a bot inside goes on without the late ones");
+}
+
 // GC17: a wipe with the person, from the last death to the next try
 struct Fallen : Owned
 {
@@ -1280,8 +1366,8 @@ struct Fallen : Owned
 
     int Said(std::string const& what) const
     {
-        return static_cast<int>(std::count_if(says.begin(), says.end(), [&what](auto const& one)
-                                              { return one.second == what; }));
+        return static_cast<int>(
+            std::count_if(says.begin(), says.end(), [&what](auto const& one) { return one.second == what; }));
     }
 };
 
@@ -1475,6 +1561,10 @@ void HelpAndEnd()
     Check(AtEnd(facts).what == Finish::WalkOut, "the person out after the end: the bots walk out");
     facts.leavingSince = facts.now - LEAVE_SECONDS;
     Check(AtEnd(facts).what == Finish::End, "a way out ends at the bound");
+    facts.leavingSince = facts.now - 1;
+    facts.userInside = true;
+    Check(AtEnd(facts).what == Finish::WalkOut, "a person that looks in again does not call the bots back");
+    facts.userInside = false;
     facts.leavingSince = 0;
     facts.botInside = false;
     Check(AtEnd(facts).what == Finish::End && AtEnd(facts).reason == EndReason::Done, "all out: done");
@@ -1750,6 +1840,7 @@ int main()
     Lines();
     ReadyChecks();
     Owner();
+    WayOut();
     AfterWipe();
     OneRaise();
     HelpAndEnd();

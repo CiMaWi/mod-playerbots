@@ -71,6 +71,8 @@ public:
     void NoteRunStarted(uint32 asker, uint32 group);
     // World thread (GroupPurposeMgr's run end): the run ended and its purpose holds `end` until the members are out
     void NoteRunEnded(uint32 asker, GroupPurposeRules::EndReason end);
+    // World thread (GroupPurposeMgr, groups-3 GC18): the members inside walk out by the driver
+    void WalkOut(uint32 asker);
     // World thread (GroupPurposeMgr::EndPurpose, every end, ForgetBot too): the run goes, and its row
     void NotePurposeEnded(uint32 asker);
 

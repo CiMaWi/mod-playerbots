@@ -376,6 +376,12 @@ inline bool EntryBoundEnds(bool withPerson, uint8_t step, uint32_t setOutAt, uin
     return personInAt && GroupPurposeRules::EntryBoundPassed(step, std::max(setOutAt, personInAt), now, boundSeconds);
 }
 
+// At that bound: a party with a person goes on without the bots that are not in, while one bot is in with it
+inline bool GoesOnWithout(bool withPerson, std::size_t botsIn, std::size_t botsLate)
+{
+    return withPerson && botsIn && botsLate;
+}
+
 // What the person said, kept with the purpose: who goes first, and whether the run goes
 enum class Lead : uint8_t
 {
@@ -494,6 +500,16 @@ inline uint32_t WayLeader(Party const& party, Lead lead, uint32_t current)
             tank = member.guid;
     }
     return tank ? tank : user;
+}
+
+// Whether the run is the person's: it goes first by its word, its own role or for want of a tank bot. Not while a tank
+// bot is only dead, whose run goes on
+inline bool UserLeadsRun(Party party, Lead lead)
+{
+    for (Member& member : party)
+        member.alive = member.online = true;
+    uint32_t const user = UserOf(party);
+    return user && WayLeader(party, lead, 0) == user;
 }
 
 struct StartFacts
@@ -632,7 +648,7 @@ struct EndFacts
     uint32_t wipesHere = 0;     // wipes at one place, while the last one waits for the person
     bool missing = false;       // bots did not come back from the wipe in time
     bool botInside = false;     // a bot member still stands in the dungeon
-    uint32_t leavingSince = 0;  // when the way out began (a party of bots: its run's end), 0: not yet
+    uint32_t leavingSince = 0;  // when the way out began (a party of bots: its run's end), 0: not yet. It is not undone
     uint32_t now = 0;
     uint32_t leaveSeconds = 0;                     // Playerbots.Assembly.DungeonLeaveSeconds
     uint32_t askLeaveSeconds = ASK_LEAVE_SECONDS;  // Playerbots.Assembly.DungeonAskLeaveSeconds
@@ -664,7 +680,8 @@ inline Ending AtEnd(EndFacts const& facts)
     bool const done = facts.driverEnd == EndReason::Done || (facts.userLeads && facts.lastBossDown);
     // Out and dead is a ghost on its way back
     bool const out = facts.userOnline && facts.userAlive && !facts.userInside;
-    bool const leaves = facts.userOnline ? facts.leaveWord || (done && out) : facts.awaySeconds >= facts.leaveSeconds;
+    bool const leaves = facts.leavingSince ||
+                        (facts.userOnline ? facts.leaveWord || (done && out) : facts.awaySeconds >= facts.leaveSeconds);
     if (leaves)
     {
         EndReason const reason = done ? EndReason::Done : EndReason::Cancelled;
@@ -812,12 +829,12 @@ inline bool WaitsForUser(Wait wait)
 
 // The line due now, empty for none: the run's end once, else a wait for the person once (WaitsFor's `say`). The start
 // is asked by its wish; "wait" was the person's own word; a person logged out hears nothing; bots on their way in are
-// no wait for the person
+// no wait for the person; a party on its way out waits for nobody
 inline std::string_view LineOf(Waiting const& waiting, Finish end, bool doneSaid)
 {
     if (end == Finish::Follow)
         return doneSaid ? std::string_view{} : RUN_DONE;
-    if (!waiting.say)
+    if (!waiting.say || end == Finish::WalkOut || end == Finish::End)
         return {};
 
     return WaitsForUser(waiting.what) ? WAIT_FOR_YOU : std::string_view{};
@@ -842,6 +859,7 @@ struct Facts
     bool mayStart = false;
     bool held = false;  // the person paused it: the driver stands where it is
     bool ends = false;  // the bots take the way out
+    bool done = false;  // the run is done, whoever led it: the party is with the person, or leaves
     Wait waits = Wait::None;
     bool helps = false;  // the person fights out of reach: the party walks to it until the fight ends
     uint32_t user = 0;   // the person the waits and the help are about
@@ -857,9 +875,10 @@ inline Facts FactsOf(uint32_t first, StartFacts const& start, Waiting const& wai
     facts.withPerson = start.withPerson;
     facts.first = start.withPerson ? first : 0;
     facts.ends = ending.what == Finish::WalkOut || ending.what == Finish::End;
+    facts.done = ending.what == Finish::Follow || ending.reason == EndReason::Done;
     facts.held = start.withPerson && start.run == Run::Hold;
     facts.mayStart = !facts.ends && MayStart(start) != Start::No;
-    facts.waits = waiting.what;
+    facts.waits = facts.ends ? Wait::None : waiting.what;
     return facts;
 }
 
@@ -967,6 +986,7 @@ struct Look
     uint32_t asker = 0;
     Word word;
     EndReason driverEnd = EndReason::None;
+    bool lastBossDown = false;
     bool userInside = false;
     bool userFights = false;
     float userYards = 0.0f;   // from where the person came in
@@ -1009,6 +1029,7 @@ struct Watch
     uint32_t went = 0;         // of these, those after which the person let the party go on
     uint32_t wipePlace = 0;    // the last one's place, and how many happened there
     uint32_t wipesHere = 0;
+    uint32_t leavingSince = 0;  // when the way out began, 0: not yet
     bool atEntry = false;  // since the last one the person stood alive near the way in: from there it can walk ahead
 };
 
@@ -1047,6 +1068,7 @@ struct Seen
     Word word;                   // the word to keep from now on
     CompanyRules::WishNow asks;  // the speaker's question
     std::string_view line;       // the speaker's line (LineOf)
+    Ending ending;               // AtEnd's answer: the owner ends the purpose at End, and notes a Done
     uint32_t forget = 0;         // the speaker before, whose question is no longer the party's; 0: the same speaks on
 };
 
@@ -1088,7 +1110,9 @@ inline Seen See(Watch& watch, Party const& party, Look const& look)
         seen.word = After(seen.word, Heard::Wipe);
 
     CompanyRules::WishKind open = look.open;
-    watch.first = WayLeader(party, seen.word.lead, watch.first);
+    // After the run the party follows the person, whoever went first; the one that did says first that it is done
+    watch.first =
+        look.driverEnd == EndReason::Done && watch.doneSaid ? user : WayLeader(party, seen.word.lead, watch.first);
     Member const* const speaker = find(watch.speaker);
     bool const asking = CompanyRules::AsksPerson(open) && speaker && speaker->who == Who::RandomBot && speaker->online;
     // A question stays with the bot that asked it
@@ -1123,7 +1147,8 @@ inline Seen See(Watch& watch, Party const& party, Look const& look)
     EndFacts end;
     end.withPerson = true;
     end.driverEnd = look.driverEnd;
-    end.userLeads = watch.first == user;
+    end.lastBossDown = look.lastBossDown;
+    end.userLeads = UserLeadsRun(party, seen.word.lead);
     end.userOnline = online;
     end.userAlive = alive;
     // A person that was never in has left nothing
@@ -1133,10 +1158,14 @@ inline Seen See(Watch& watch, Party const& party, Look const& look)
     end.wipesHere = waits && back ? watch.wipesHere : 0;
     end.missing = waits && missing;
     end.botInside = look.botInside;
+    end.leavingSince = watch.leavingSince;
     end.now = look.now;
     end.leaveSeconds = look.leaveSeconds;
     end.askLeaveSeconds = look.askLeaveSeconds;
     Ending const ending = AtEnd(end);
+    seen.ending = ending;
+    if (!watch.leavingSince && (ending.what == Finish::WalkOut || ending.what == Finish::End))
+        watch.leavingSince = look.now;
 
     Scene scene;
     scene.withPerson = setOut;

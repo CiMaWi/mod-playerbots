@@ -471,6 +471,13 @@ void DungeonRunMgr::NoteRunEnded(uint32 asker, GroupPurposeRules::EndReason end)
     _book.End(asker, end);
 }
 
+void DungeonRunMgr::WalkOut(uint32 asker)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("DungeonRunMgr::WalkOut");
+    if (_hasDriver && _driver.release)
+        _driver.release(asker);
+}
+
 void DungeonRunMgr::NotePurposeEnded(uint32 asker)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("DungeonRunMgr::NotePurposeEnded");

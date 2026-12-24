@@ -465,6 +465,16 @@ bool TestPlayerMgr::HandleEnterCommand(ChatHandler* handler, char const* args)
     return character->Enter(handler, dungeon);
 }
 
+bool TestPlayerMgr::HandleExitCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    return character && character->Exit(handler);
+}
+
 bool TestPlayerMgr::HandleFinderCommand(ChatHandler* handler, char const* args)
 {
     if (!CheckEnabled(handler))
@@ -978,6 +988,47 @@ bool TestPlayerMgr::Character::Enter(ChatHandler* handler, uint32 dungeon)
 
     handler->PSendSysMessage("Test player {} enters {} (map {})", _name, entry->name, entry->mapId);
     LOG_INFO("playerbots", "TestPlayer: {} enters {} (map {})", _name, entry->name, entry->mapId);
+    return true;
+}
+
+bool TestPlayerMgr::Character::Exit(ChatHandler* handler)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    if (!player->IsInWorld() || player->IsBeingTeleported())
+        return Fail(handler, Acore::StringFormat("Test player {} is being teleported; try again", _name));
+
+    uint32 const from = player->GetMapId();
+    uint32 exit = 0;
+    for (auto const& [id, teleport] : sObjectMgr->GetAllAreaTriggerTeleports())
+    {
+        AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(id);
+        MapEntry const* to = sMapStore.LookupEntry(teleport.target_mapId);
+        if (trigger && trigger->map == from && to && !to->IsDungeon() && player->IsInAreaTriggerRadius(trigger))
+            exit = id;
+    }
+    if (!player->GetMap()->IsDungeon() || !exit)
+        return Fail(handler, Acore::StringFormat("Test player {} does not stand in a dungeon's exit, but on map {} at "
+                                                 "{:.1f} {:.1f} {:.1f}",
+                                                 _name, from, player->GetPositionX(), player->GetPositionY(),
+                                                 player->GetPositionZ()));
+
+    _route = nullptr;
+    _routeName.clear();
+    player->GetMotionMaster()->Clear(true);
+    player->StopMoving();
+
+    WorldPacket report(CMSG_AREATRIGGER, 4);
+    report << uint32(exit);
+    _session->HandleAreaTriggerOpcode(report);
+    if (!player->IsBeingTeleportedFar())
+        return Fail(handler, Acore::StringFormat("Test player {} was not let out of map {}", _name, from));
+
+    uint32 const to = player->GetTeleportDest().GetMapId();
+    handler->PSendSysMessage("Test player {} goes out of map {} (to map {})", _name, from, to);
+    LOG_INFO("playerbots", "TestPlayer: {} goes out of map {} (to map {})", _name, from, to);
     return true;
 }
 

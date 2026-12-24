@@ -285,6 +285,7 @@ private:
         float entryY = 0.0f;
         float entryZ = 0.0f;
         DungeonCompanyRules::ReadyCheck readyCheck;
+        DungeonCompanyRules::Ending ending;  // the last look's (GC18): the pass ends the purpose at End
     };
 
     GroupPurposeMgr() = default;
@@ -296,6 +297,8 @@ private:
     void Emit(GroupPurposeRules::Purpose const& purpose, char const* source, int64 amount) const;
     bool EndPurpose(uint32 asker, GroupPurposeRules::EndReason reason, uint8 step, bool release);
     void EndHeldRuns(uint32 now);
+    bool NoteRunEnd(GroupPurposeRules::Purpose const& purpose, GroupPurposeRules::EndReason reason);
+    bool GoOnWithoutLate(GroupPurposeRules::Purpose const& purpose, DungeonCatalog::Entry const& entry);
     void SetOutParties(uint32 now);
     void JoinFinderParties();
     void NoteEntries(uint32 now);

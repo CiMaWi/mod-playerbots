@@ -119,6 +119,7 @@ public:
             {"lead", TestPlayerMgr::HandleLeadCommand, SEC_GAMEMASTER, Console::Yes},
             {"join", TestPlayerMgr::HandleJoinCommand, SEC_GAMEMASTER, Console::Yes},
             {"enter", TestPlayerMgr::HandleEnterCommand, SEC_GAMEMASTER, Console::Yes},
+            {"exit", TestPlayerMgr::HandleExitCommand, SEC_GAMEMASTER, Console::Yes},
             {"finder", TestPlayerMgr::HandleFinderCommand, SEC_GAMEMASTER, Console::Yes},
             {"release", TestPlayerMgr::HandleReleaseCommand, SEC_GAMEMASTER, Console::Yes},
             {"runback", TestPlayerMgr::HandleRunBackCommand, SEC_GAMEMASTER, Console::Yes},
