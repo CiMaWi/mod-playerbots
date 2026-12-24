@@ -144,8 +144,10 @@ UnitPosition MultiLineUnitPlacer::Place(FormationUnit* unit, uint32 index, uint3
 
     uint32 lineNo = index / 6;
     uint32 indexInLine = index % 6;
-    uint32 lineSize = std::max(count - lineNo * 6, uint32(6));
-    return placer.Place(unit, indexInLine, lineSize);
+    uint32 lineSize = std::min(count - lineNo * 6, uint32(6));
+    UnitPosition const inLine = placer.Place(unit, indexInLine, lineSize);
+    float const back = lineNo * sPlayerbotAIConfig.FollowDistance;
+    return UnitPosition(inLine.x - cos(orientation) * back, inLine.y - sin(orientation) * back);
 }
 
 UnitPosition SingleLineUnitPlacer::Place(FormationUnit* /*unit*/, uint32 index, uint32 count)
