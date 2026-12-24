@@ -59,6 +59,8 @@ void ArmAuctionGrow(Player* bot, uint32 entry, uint32 units);
 uint32 AwayWorth(PlayerbotAI* botAI, ItemTemplate const* proto, uint32 units, uint32 vendorPayout, uint32 extraSteps,
                  AuctionRules::Fees const& fees, AuctionRules::Table const* reference,
                  AuctionIndex::Snapshot const* index);
+// The units of the reagent the bot's town run keeps for its casts, 0 none
+uint32 TownRunUnitsOf(PlayerbotAI* botAI, uint32 entry);
 }  // namespace BankMail
 
 // The sellers' expiry memories (AuctionMemory.h), one per character that listed since the server start

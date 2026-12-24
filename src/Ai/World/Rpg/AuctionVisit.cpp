@@ -1977,4 +1977,6 @@ uint32 AwayWorth(PlayerbotAI* botAI, ItemTemplate const* proto, uint32 units, ui
     live.in.expiredSteps = live.steps.priced + extraSteps;
     return AuctionRules::StockWorthWithin(live.in, live.seller, live.steps.all + extraSteps, live.config);
 }
+
+uint32 TownRunUnitsOf(PlayerbotAI* botAI, uint32 entry) { return TownRunUnits(botAI->bankMail.townRun, entry); }
 }  // namespace BankMail
