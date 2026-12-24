@@ -2213,6 +2213,16 @@ void CheckAskedPart()
     Check(buysBars(pathOf(novice, index, world, 40, 0)),
           "ED5e: a recipe out of reach keeps the auction, so the want and its ask stay");
 
+    World oreless = world;
+    oreless.nodes.clear();
+    RecipeIndex const orelessIndex = oreless.Index();
+    Path const nobody = pathOf(smith, orelessIndex, oreless, 40, 0);
+    std::cout << "  no ore anywhere: " << Describe(nobody) << "\n";
+    Check(buysBars(nobody), "ED5e: a part nobody can make for want of its ore keeps the auction, and so its ask");
+    Check(std::any_of(nobody.wants.begin(), nobody.wants.end(),
+                      [](Want const& want) { return want.item == BAR && want.worthEach > 0.0; }),
+          "ED5e: and its want has the auction's worth");
+
     World sold = world;
     sold.vendors = {{BAR, sells, 1, 1, 0}};
     RecipeIndex const soldIndex = sold.Index();
@@ -2765,6 +2775,21 @@ void CheckOwnPiece()
               listed(599, 40) == Words{"no_source", "no_source"},
           "ED5e: parts asked for in vain cost their pieces the fees, which add up over the pieces");
     Check(listed(599, 0) == Words{"wanted", "wanted"}, "ED5e control: parts nobody asks for in vain are bought");
+
+    // a held part whose recipe is still to learn costs the piece the auction's price, asked for in vain or not
+    for (std::uint32_t const asked : {0u, 40u})
+    {
+        auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+        AddAsked(*snapshot, PLATES, 1000000, asked, 1000000);
+        PathBot has = two;
+        has.held = {{PLATES, 1}};
+        has.uses = {{CHEST_A, 0, 40000.0f, 1, SLOT_CHEST}};
+        PathWorld paths = WorldOf(parted, world);
+        paths.market = {snapshot, {}, {}, {}};
+        Check(
+            wordOf(Weigher(has, paths).Weigh(), CHEST_A) == "not_worth",
+            "ED5e: a held part dearer than its piece is not used up, " + std::to_string(asked) + " asked for in vain");
+    }
 }
 
 // WPC35b: a product no vendor pays for and nobody lists sells in a climb as its crafter's first lot (AH11g), as
@@ -2933,6 +2958,32 @@ void CheckSaleClaim()
           "sale: the use's bracers first, then three chains for sale from the bars the use leaves");
     Check(kept.size() == 1 && !kept[0].forSale, "sale: no chain where the bars fetch more than the chains");
     Check(plain.size() == 1 && !plain[0].forSale, "sale: no craft for sale without a market");
+
+    // ED5e: held bars a smelt still to learn would make cost the sale the auction's price, asked for in vain or not
+    World smelts = world;
+    Trainer(smelts.recipes[0], 25, 100);
+    RecipeIndex const smeltsIndex = smelts.Index();
+    std::vector<std::uint64_t> costs;
+    for (std::uint32_t const asked : {0u, 40u})
+    {
+        Market::View const market = marketOf(20000, 0);
+        auto snapshot = std::make_shared<AuctionIndex::Snapshot>(*market.snapshot);
+        AddAsked(*snapshot, BAR, 3000, asked, 3000);
+        PathWorld paths = WorldOf(smeltsIndex, smelts);
+        paths.market = {snapshot, {}, {}, {}};
+        Weigher const weigher(bot, paths);
+        Path path;
+        weigher.TakeClaims(path, weigher.Claim(path));
+        for (Craft const& craft : path.queue)
+            if (craft.forSale)
+                costs.push_back(craft.copperEach);
+    }
+    std::cout << "  a chain's bars cost the sale, asked for in vain or not:";
+    for (std::uint64_t const cost : costs)
+        std::cout << " " << cost;
+    std::cout << "\n";
+    Check(costs.size() == 2 && costs[0] == 3000 && costs[1] == costs[0],
+          "ED5e: a sale's held bars keep the auction's price when buyers ask for them in vain");
 
     // The need for money decides no sale: a stud bought at 1 gold counts 1 gold at every share, as the proceeds do. At
     // the need factor alone a flush bot sold the band under its studs and a poor one never made it

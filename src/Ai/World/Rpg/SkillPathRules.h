@@ -1742,7 +1742,7 @@ public:
                 auto const same = std::find_if(wants.begin(), wants.end(),
                                                [item = item](Want const& want) { return want.item == item; });
                 if (same == wants.end())
-                    wants.push_back({item, units, pricer.UnitCost(item).value});
+                    wants.push_back({item, units, HeldCost(pricer, item).value});
                 else
                     same->count = static_cast<std::uint32_t>(
                         std::min<std::uint64_t>(static_cast<std::uint64_t>(same->count) + units, UINT32_MAX));
@@ -1786,7 +1786,7 @@ public:
             }
             for (auto const& [item, count] : wanted)
                 wants.push_back({item, static_cast<std::uint32_t>(std::min<std::uint64_t>(count, UINT32_MAX)),
-                                 pricer.UnitCost(item).value});
+                                 HeldCost(pricer, item).value});
             // WPC31: what the other held professions keep, due now (no want: they keep held units only)
             for (auto const& [item, kept] : claims.keptForOthers)
                 Record(used, item, kept.units, 0, kept.skill, 0);
@@ -1902,7 +1902,7 @@ public:
     }
 
     // A unit's cost; one that has no source because its recipe is still to learn (ED5e) keeps the auction's price, so
-    // units the bot holds are never worth nothing
+    // units the bot holds or still wants are never worth nothing
     [[nodiscard]] Materials::Cost HeldCost(Materials::Pricer const& pricer, std::uint32_t item) const
     {
         Materials::Cost unit = pricer.UnitCost(item);
@@ -2940,7 +2940,7 @@ private:
     // itself when more (WA7b). The bot's need for money (Need.factor) weighs neither side
     [[nodiscard]] double InputCopper(Materials::Pricer const& pricer, std::uint32_t item) const
     {
-        return InputCopper(pricer.UnitCost(item), item);
+        return InputCopper(HeldCost(pricer, item), item);
     }
 
     [[nodiscard]] double InputCopper(Materials::Cost const& unit, std::uint32_t item) const

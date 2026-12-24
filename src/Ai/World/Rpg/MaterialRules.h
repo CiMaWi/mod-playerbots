@@ -477,7 +477,11 @@ private:
         Choice choice;
         choice.Offer(Bought(item));
         Cost const auction = Auctioned(item);
-        choice.Offer(auction);
+        // An item buyers ask for in vain has no auction source for a bot that makes it or can learn to (ED5e): else its
+        // low price hides the recipe from the bot
+        bool const inVain = !auction.Blocked() && _bot.askedInVain && _bot.askedInVain(item) && MakerInReach(item);
+        if (!inVain)
+            choice.Offer(auction);
         for (std::size_t const at : _index.NodesOf(item))
             if (_bot.Reaches(_index.Nodes()[at].zone))
                 choice.Offer(Gathered(_index.Nodes()[at]));
@@ -494,6 +498,9 @@ private:
                 choice.Offer(depth ? Made(solver, _index.Recipes()[at], depth - 1) : BlockedBy(Cause::Bound));
         for (std::size_t const at : _index.YieldedBy(item))
             choice.Offer(depth ? Processed(solver, _index.Processes()[at], item, depth - 1) : BlockedBy(Cause::Bound));
+        // A maker whose own materials have no source makes nothing: the auction stays, and so the want and its ask
+        if (inVain && choice.best.Blocked() && !choice.bounded && !MakerInReach(item, true))
+            choice.Offer(auction);
         return choice.Result();
     }
 
@@ -514,12 +521,11 @@ private:
 
     // Bought at auction (WA7a, PLAN 3.7): the market's typical price, a buying cost weighed by the need factor like a
     // vendor's price; an item without a price has no auction source. Ties go to the other sources (Auction is the last
-    // kind), so the auction is taken only when it is strictly cheaper. An item buyers ask for in vain has no auction
-    // source for a bot that makes it or can learn to (ED5e): else its low price hides the recipe from the bot
+    // kind), so the auction is taken only when it is strictly cheaper
     [[nodiscard]] Cost Auctioned(std::uint32_t item) const
     {
         std::uint32_t const price = _bot.auctionCopper ? _bot.auctionCopper(item) : 0;
-        if (!price || (_bot.askedInVain && _bot.askedInVain(item) && MakerInReach(item)))
+        if (!price)
             return BlockedBy(Cause::NoSource);
         Cost cost;
         cost.kind = Kind::Auction;
@@ -533,20 +539,22 @@ private:
     [[nodiscard]] Cost Gathered(Recipes::NodeRow const& node) const { return NodeCost(node, _bot); }
 
     // The bot knows a recipe without a wait for the item, or can learn one at its skill. One still to learn counts also
-    // where the pricer leaves it out (step, not offered): that price must not fall back on the auction
-    [[nodiscard]] bool MakerInReach(std::uint32_t item) const
+    // where the pricer leaves it out (step, not offered): that price must not fall back on the auction. leftOut: only
+    // those
+    [[nodiscard]] bool MakerInReach(std::uint32_t item, bool leftOut = false) const
     {
         std::vector<std::size_t> const& makers = _index.MadeBy(item);
         return std::any_of(makers.begin(), makers.end(),
-                           [this](std::size_t at)
+                           [this, leftOut](std::size_t at)
                            {
                                Recipes::Recipe const& recipe = _index.Recipes()[at];
                                if (Recipes::Waits(recipe))
                                    return false;
                                if (_bot.Knows(recipe.spell))
-                                   return true;
+                                   return !leftOut;
                                Teaching const teaching = TeachingOf(recipe);
-                               return (teaching.offered || teaching.step) && _bot.Skill(recipe.skill) >= teaching.skill;
+                               return (teaching.offered ? !leftOut : teaching.step) &&
+                                      _bot.Skill(recipe.skill) >= teaching.skill;
                            });
     }
 

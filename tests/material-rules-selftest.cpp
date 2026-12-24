@@ -1153,6 +1153,15 @@ void CheckAskedInVain()
     how = {true, true, 101};
     Check(costOf(bot, BAR).kind == Kind::Auction, "ED5e: a recipe above the bot's skill is out of reach");
 
+    // no vendor, node or market has the ore: the maker makes nothing
+    RecipeIndex const oreless = RecipeIndex::FromRecords(recipes, {}, {}, {}, {}, {});
+    how = {true, true, 75};
+    Check(Pricer(oreless, bot).UnitCost(BAR).kind == Kind::Auction,
+          "ED5e: a recipe whose material has no source hides no auction");
+    how = {false, true, 75};
+    Check(Pricer(oreless, bot).UnitCost(BAR).Blocked(),
+          "ED5e: without the recipes to learn the pricer cannot tell, and keeps it without a source");
+
     how = {true, true, 75};
     Bot known = bot;
     known.knownOnly = true;
