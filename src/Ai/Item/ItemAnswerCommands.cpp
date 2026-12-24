@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -29,6 +30,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "RoomCandidates.h"
 #include "SellAction.h"
 #include "SkillPathLive.h"
 #include "ThreadCheck.h"
@@ -60,14 +62,20 @@ std::string_view UsageWord(ItemUsage usage)
     return usage < USAGE_WORDS.size() ? USAGE_WORDS[usage] : std::string_view("unknown");
 }
 
-// What one item's two sides say, for naming a difference
+// The spell categories of eating and drinking
+constexpr std::uint32_t FOOD_CATEGORY = 11;
+constexpr std::uint32_t DRINK_CATEGORY = 59;
+
+// What one item's two sides say, for naming a difference. A cause that starts with ask_ is one no decision names: the
+// user's to decide
 struct Sides
 {
     ItemTemplate const* proto;
     ItemUsage usage;
     Answer const& answer;
     bool hasPath;
-    std::uint32_t level;
+    WorldTravel::RoomFacts facts;
+    bool drinks;  // it has mana
 
     bool Claims(Claim why) const
     {
@@ -84,14 +92,19 @@ struct Sides
         return proto->Class == ITEM_CLASS_TRADE_GOODS || proto->Class == ITEM_CLASS_MISC ||
                proto->Class == ITEM_CLASS_REAGENT;
     }
-    bool Gear() const { return proto->Class == ITEM_CLASS_WEAPON || proto->Class == ITEM_CLASS_ARMOR; }
+    // Conjured food or water the bot itself can eat or drink
+    bool ConjuredProvision() const
+    {
+        return facts.Conjured && facts.Usable &&
+               (proto->Spells[0].SpellCategory == FOOD_CATEGORY ||
+                (drinks && proto->Spells[0].SpellCategory == DRINK_CATEGORY));
+    }
 };
 
 // The new side keeps more units than the old
 char const* MoreCause(Sides const& sides)
 {
-    // A tool the old sale sells as a second one: untouchable speaks of destroying, and a seller asks it too. No
-    // decision names this (ask_: the user's to decide)
+    // A tool the old sale sells as a second one: untouchable speaks of destroying, and a seller asks it too
     if (sides.answer.untouchable && !sides.ClaimsAny())
         return "ask_duplicate_tool";
     if (sides.Claims(Claim::Quest))
@@ -127,32 +140,41 @@ char const* FewerCause(Sides const& sides, std::string_view bankKeep)
         (bankKeep == "materials" && proto->Class == ITEM_CLASS_RECIPE && !sides.Claims(Claim::RecipeLater)))
         return "unknown";
     if (sides.usage == ITEM_USAGE_BAD_EQUIP)
-        return "bad_equip_WG7";
+        return "ask_empty_slot_piece";
     // The old side holds it for the auctioneer or the enchanter: a spare unit with that outlet
     if (sides.usage == ITEM_USAGE_AH || sides.usage == ITEM_USAGE_BANK || sides.usage == ITEM_USAGE_DISENCHANT)
         return "spare_for_outlet_CN23";
     if (sides.Claims(Claim::Path) || sides.Claims(Claim::Quest) || sides.Claims(Claim::NoPlanStacks) ||
         (sides.Material() && sides.hasPath))
         return "not_in_plan_CN22";
+    // CN.37 values a conjured thing at the cast; the new side gives food and water no worth
+    if (sides.ConjuredProvision())
+        return "ask_conjured_provision";
     if (proto->IsConjuredConsumable())
         return "conjured_no_use_CN37";
+    if (!proto->SellPrice && !sides.ClaimsAny())
+        return "ask_no_vendor_price";
     if (sides.usage == ITEM_USAGE_NONE && !sides.ClaimsAny())
         return "no_use_is_spare_CN20";
-    // The old side keeps it, no claim does, and no price brings it back: no decision names this either
-    if (sides.usage == ITEM_USAGE_KEEP && !proto->SellPrice && !proto->BuyPrice && !sides.ClaimsAny())
-        return "ask_unpriced_item";
     return "unknown";
 }
 
 // Only one side lets no full bag take the item
-char const* UntouchableCause(Sides const& sides, bool oldPriceless)
+char const* UntouchableCause(Sides const& sides, bool oldStays)
 {
     if (sides.proto->ItemId == WarlockShards::ITEM)
         return "shard_CN41";
-    if (oldPriceless)
+    if (oldStays)
     {
-        if (sides.proto->IsConjuredConsumable())
+        if (sides.ConjuredProvision())
+            return "ask_conjured_provision";
+        if (sides.facts.Conjured)
             return "conjured_CN37";
+        if (sides.usage == ITEM_USAGE_BAD_EQUIP)
+            return "ask_empty_slot_piece";
+        // The old code keeps all no vendor pays for; CN.37 only what neither money nor work brings back
+        if (!sides.proto->SellPrice)
+            return "ask_no_vendor_price";
         return "price_not_priceless_CN20";
     }
     if (sides.answer.untouchable)
@@ -176,7 +198,7 @@ char const* WorthCause(Sides const& sides, std::uint32_t kept)
         return "no_outlet_CN23";
     if (sides.answer.best.outlet == Outlet::Vendor)
         return "no_random_factor_PLAN31";
-    return "own_belief_CN23";
+    return "best_outlet_CN23";
 }
 
 std::string Cell(std::uint64_t value)
@@ -242,6 +264,14 @@ bool HandleAnswerCommand(ChatHandler* handler, char const* args)
     std::map<Item const*, std::uint32_t> sold;
     for (auto const& [item, units] : action.ReadVendorUnits([](Item const*) { return false; }))
         sold[item] = units;
+    // What a full bag never gives up (WorldTravel::CarriedCandidates): the kept stock's stacks and what stays by its
+    // kind
+    std::set<Item const*> stays;
+    ItemUse::KeptStacks keptStock(botAI);
+    for (Item const* item : WorldTravel::CarriedCandidates(botAI).items)
+        if (bool const inKeptStock = keptStock.Take(item);
+            inKeptStock || WorldTravel::StaysInBags(WorldTravel::RoomFactsOf(bot, *item->GetTemplate())))
+            stays.insert(item);
     BankMail::BankIn const bankIn = BankMail::BuildBankIn(botAI);
     Market::View const market = Planner::MarketView();
 
@@ -287,7 +317,8 @@ bool HandleAnswerCommand(ChatHandler* handler, char const* args)
             claims += std::string(claims.empty() ? "" : ",") +
                       std::string(CLAIM_WORDS[static_cast<std::size_t>(part.why)]) + ":" + std::to_string(part.units);
 
-        Sides const sides{proto, usage, answer, hasPath, bot->GetLevel()};
+        Sides const sides{
+            proto, usage, answer, hasPath, WorldTravel::RoomFactsOf(bot, *proto), bot->GetMaxPower(POWER_MANA) > 0};
         auto const row = [&](char const* dim, std::string const& oldSide, std::string const& newSide, char const* cause)
         {
             ++differences;
@@ -309,11 +340,12 @@ bool HandleAnswerCommand(ChatHandler* handler, char const* args)
         SlotWorth const slot = WorthOfSlots(answer, counts).front();
         std::uint32_t const oldWorth =
             LootRoom::WorthOf(botAI, market, proto, count, reading.stacks.front()->IsSoulBound());
-        bool const oldPriceless = oldWorth == WorldTravel::WORTH_PRICELESS;
+        bool const staysByKind = stays.contains(reading.stacks.front());
+        bool const oldStays = staysByKind || oldWorth == WorldTravel::WORTH_PRICELESS;
         std::string const newWorth = slot.untouchable ? std::string("priceless") : Cell(slot.copper);
-        if (oldPriceless != slot.untouchable)
-            row("untouchable", Cell(oldWorth), newWorth, UntouchableCause(sides, oldPriceless));
-        else if (!oldPriceless && oldWorth != slot.copper)
+        if (oldStays != slot.untouchable)
+            row("untouchable", staysByKind ? "stays" : Cell(oldWorth), newWorth, UntouchableCause(sides, oldStays));
+        else if (!oldStays && oldWorth != slot.copper)
             row("worth", Cell(oldWorth), newWorth, WorthCause(sides, slot.kept));
 
         // Where a spare unit goes: the old usage's word against the new best offer
@@ -324,7 +356,7 @@ bool HandleAnswerCommand(ChatHandler* handler, char const* args)
                                                                       : Outlet::Vendor;
             if (oldOutlet != answer.best.outlet)
                 row("outlet", std::string(OUTLET_WORDS[static_cast<std::size_t>(oldOutlet)]),
-                    std::string(OUTLET_WORDS[static_cast<std::size_t>(answer.best.outlet)]), "own_belief_CN23");
+                    std::string(OUTLET_WORDS[static_cast<std::size_t>(answer.best.outlet)]), "best_outlet_CN23");
         }
     }
 
