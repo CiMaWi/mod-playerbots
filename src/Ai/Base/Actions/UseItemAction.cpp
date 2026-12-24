@@ -521,7 +521,16 @@ bool UseRandomRecipe::Execute(Event /*event*/)
         // (profession coverage WPC46): it is opened while its pool holds a recipe the bot can learn
         if (!Planner::RecipeItemKnown(bot, proto->ItemId, proto->Spells[1].SpellId) &&
             bot->CanUseItem(proto) == EQUIP_ERR_OK)
+        {
             names.insert(proto->Name1);
+            // The core casts no item mounted: a bot that stands on its ground mount leaves it, as for a buff (WPC36b);
+            // one that rides learns at a later plan
+            std::uint32_t engine = 0;
+            if (bot->IsMounted() && !bot->isMoving() && !bot->IsFlying() && !bot->IsInFlight() &&
+                ItemUse::Check(bot, ItemUse::OnSelf(recipe, UsedBy()), &engine) == ItemUse::Cause::Engine &&
+                engine == SPELL_FAILED_NOT_MOUNTED)
+                CheckMountStateAction::Dismount(bot, MountRules::How::Item);
+        }
     }
 
     bool used = false;
