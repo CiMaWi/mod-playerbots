@@ -16,6 +16,7 @@
 #include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "Timer.h"
 
 namespace
@@ -104,7 +105,7 @@ public:
         if (!caster || !spellInfo)
             return;
 
-        if (spellInfo->Id != SPELL_VILE_GAS_H)
+        if (spellInfo->Id != sSpellMgr->GetSpellIdForDifficulty(SPELL_VILE_GAS_H, caster))
             return;
 
         // Professor Putricide casts vile gas from the balcony during Rotface

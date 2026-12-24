@@ -699,6 +699,9 @@ public:
         if (botAI != nullptr)
         {
             botAI->UpdateAI(diff);
+            // Record (LC18e): the visit of the zone a flight ends in; one flag for a bot that does not fly
+            if (botAI->landingDue && !player->IsInFlight())
+                BotRecordMgr::Instance().OnZoneEnter(player, player->GetZoneId(), player->GetAreaId());
             // A traced bot's place, after the orders of this update (pathing-2 PB31)
             if (StepTrace::Any())
                 StepTrace::Sample(botAI, player);

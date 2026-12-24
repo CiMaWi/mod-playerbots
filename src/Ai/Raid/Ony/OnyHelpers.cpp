@@ -8,6 +8,7 @@
 #include "EncounterHelpers.h"
 #include "Playerbots.h"
 #include "Spell.h"
+#include "SpellMgr.h"
 #include "ThreatManager.h"
 #include <array>
 #include <mutex>
@@ -89,6 +90,12 @@ bool IsSpellAimedAt(Player* bot, CurrentSpellTypes type, Unit const& target)
 bool IsOnyxia(Unit* unit)
 {
     return unit && (unit->GetEntry() == Id(OnyNpcs::NPC_ONYXIA) || unit->GetEntry() == Id(OnyNpcs::NPC_ONYXIA_40));
+}
+
+bool IsFireball(Unit const& onyxia, uint32 spellId)
+{
+    constexpr uint32 SPELL_FIREBALL = 18392;
+    return spellId == sSpellMgr->GetSpellIdForDifficulty(SPELL_FIREBALL, &onyxia);
 }
 
 Unit* FindOnyxia(Player* bot)

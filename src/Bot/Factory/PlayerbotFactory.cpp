@@ -703,6 +703,8 @@ void PlayerbotFactory::Randomize(bool incremental)
         LOG_WARN("playerbots", "Randomize: not run for {}, an established persistent bot", bot->GetName());
         return;
     }
+    // What the factory gives is no deed of the bot: the record and the starters read the source
+    EventLog::SourceScope const handout("mgr_factory");
     Prepare();
     LOG_DEBUG("playerbots", "Resetting player...");
     PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Reset");
@@ -3163,11 +3165,11 @@ void PlayerbotFactory::InitBags(bool destroyOld)
         if (!CanEquipUnseenItem(slot, dest, newItemId))
             continue;
 
-        if (old_bag && destroyOld)
-            bot->DestroyItem(INVENTORY_SLOT_BAG_0, slot, true);
+        if (old_bag && !destroyOld)
+            continue;
 
         if (old_bag)
-            continue;
+            bot->DestroyItem(INVENTORY_SLOT_BAG_0, slot, true);
 
         bot->EquipNewItem(dest, newItemId, true);
         // if (newItem)
@@ -4540,8 +4542,8 @@ uint32 PlayerbotFactory::InitMounts(char const* source)
             fast = {35713, 35712, 35714};
             break;
         case RACE_BLOODELF:
-            slow = {33660, 35020, 35022, 35018};
-            fast = {35025, 35025, 35027};
+            slow = {34795, 35020, 35022, 35018};
+            fast = {33660, 35025, 35027};
             break;
         default:
             if (bot->GetTeamId() == TEAM_HORDE)
