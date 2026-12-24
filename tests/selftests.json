@@ -456,6 +456,13 @@
             "success": "gem-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "upkeep-gear-selftest.cpp",
+            "includes": [
+                "src/Mgr/Item"
+            ],
+            "success": "upkeep-gear: \\d+ passed, 0 failed"
+        },
+        {
             "file": "loadout-fill-selftest.cpp",
             "includes": [
                 "src/Bot/Factory"

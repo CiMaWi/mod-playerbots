@@ -833,6 +833,11 @@ Cause CheckSocket(Player* bot, SocketRequest const& request)
     return named ? Cause::None : Cause::NoItem;
 }
 
+void NoteStoredUse(Player* bot, Caller caller, Cause cause, std::uint32_t entry, std::uint32_t spellId)
+{
+    WriteRow(bot, caller, cause == Cause::None ? "used" : RefusalWord(cause, 0), entry, spellId, 0);
+}
+
 UseResult Socket(Player* bot, SocketRequest const& request)
 {
     UseResult result;

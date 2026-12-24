@@ -5699,64 +5699,15 @@ void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
 PlayerbotFactory::Upgrades PlayerbotFactory::EnchantAndGem(Player* bot, Pieces const& pieces,
                                                            StatsWeightCalculator& calculator)
 {
-    // The gems the bot may get, with their quality (a piece takes none above its own); the gem rule picks among them
-    std::vector<std::pair<GemRules::Gem, uint32>> availableGems;
-    for (uint32 const& enchantGem : enchantGemIdCache)
-    {
-        ItemTemplate const* gemTemplate = sObjectMgr->GetItemTemplate(enchantGem);
-        if (!gemTemplate)
-            continue;
-
-        GemPropertiesEntry const* gemProperties = sGemPropertiesStore.LookupEntry(gemTemplate->GemProperties);
-        if (!gemProperties)
-            continue;
-
-        if (sPlayerbotAIConfig.LimitEnchantExpansion && bot->GetLevel() <= 70 && enchantGem >= 39900)
-            continue;
-
-        uint32 requiredLevel = gemTemplate->ItemLevel;
-
-        if (requiredLevel > bot->GetLevel())
-            continue;
-
-        uint32 enchant_id = gemProperties->spellitemenchantement;
-        if (!enchant_id)
-            continue;
-
-        SpellItemEnchantmentEntry const* enchant = sSpellItemEnchantmentStore.LookupEntry(enchant_id);
-        if (!enchant || (enchant->slot != PERM_ENCHANTMENT_SLOT && enchant->slot != TEMP_ENCHANTMENT_SLOT))
-            continue;
-
-        if (enchant->requiredSkill && bot->GetSkillValue(enchant->requiredSkill) < enchant->requiredSkillValue)
-            continue;
-
-        if (enchant->requiredLevel > bot->GetLevel())
-            continue;
-
-        availableGems.emplace_back(GemReader::GemOf(gemTemplate, enchant_id, &calculator), gemTemplate->Quality);
-    }
     Upgrades done;
-    // The set as it is, by slot: a gem in a piece whose turn is still to come counts already
-    std::vector<GemRules::SetPiece> set(EQUIPMENT_SLOT_END);
-    for (uint8 slot = 0; slot < EQUIPMENT_SLOT_END; ++slot)
-        if (Item const* item = pieces[slot]; item && item->HasSocket())
-        {
-            set[slot].piece = GemReader::PieceOf(item, calculator);
-            set[slot].counted = !item->IsBroken();
-        }
-
-    auto const prepare = [&](std::size_t slot)
+    // The best permanent enchant on the piece; false: the piece gets neither enchant nor gems
+    auto const enchant = [&](uint8 slot)
     {
-        if (slot == EQUIPMENT_SLOT_TABARD || slot == EQUIPMENT_SLOT_BODY)
-            return;
         Item* item = pieces[slot];
-        if (!item || !item->GetOwner())
-            return;
-
         // Class combat 2 KD4b: a death knight's weapon gets its rune, whatever its quality, and no other enchant
-        uint32 const rune = EnchantPieces::RuneOf(bot, item, static_cast<uint8>(slot));
-        if (!rune && item->GetTemplate() && item->GetTemplate()->Quality < ITEM_QUALITY_UNCOMMON)
-            return;
+        uint32 const rune = EnchantPieces::RuneOf(bot, item, slot);
+        if (!rune && item->GetTemplate()->Quality < ITEM_QUALITY_UNCOMMON)
+            return false;
         int32 bestEnchantId = rune ? static_cast<int32>(EnchantPieces::PermanentEnchantOf(rune)) : -1;
         float bestScore = 0;
         for (uint32 const& enchantSpell : enchantSpellIdCache)
@@ -5803,8 +5754,9 @@ PlayerbotFactory::Upgrades PlayerbotFactory::EnchantAndGem(Player* bot, Pieces c
                 if (enchant->requiredLevel > bot->GetLevel())
                     continue;
 
-                float score = calculator.CalculateEnchant(enchant_id, item->GetTemplate()->Delay,
-                                                          item->GetTemplate()->IsRangedWeapon());
+                float score =
+                    calculator.CalculateEnchantOver(enchant_id, item->GetEnchantmentId(PERM_ENCHANTMENT_SLOT),
+                                                    item->GetTemplate()->Delay, item->GetTemplate()->IsRangedWeapon());
                 if (score > 0.0f && score >= bestScore)
                 {
                     bestScore = score;
@@ -5820,6 +5772,74 @@ PlayerbotFactory::Upgrades PlayerbotFactory::EnchantAndGem(Player* bot, Pieces c
             bot->ApplyEnchantment(item, PERM_ENCHANTMENT_SLOT, true);
             ++done.enchants;
         }
+        return true;
+    };
+    // Arena ladder VL24: a caster's PvP cloak brings the largest part of its spell penetration, so it is enchanted
+    // before the gems, which fill up to the goal. Every other set goes slot by slot
+    calculator.CountPenetration(pieces);
+    std::size_t first = EQUIPMENT_SLOT_END;
+    if (Item const* cloak = pieces[EQUIPMENT_SLOT_BACK];
+        cloak && calculator.PenetrationGoal() > 0.0f && enchant(EQUIPMENT_SLOT_BACK))
+    {
+        first = EQUIPMENT_SLOT_BACK;
+        calculator.CountPenetration(pieces);
+    }
+
+    // The gems the bot may get, with their quality (a piece takes none above its own); the gem rule picks among them
+    std::vector<std::pair<GemRules::Gem, uint32>> availableGems;
+    for (uint32 const& enchantGem : enchantGemIdCache)
+    {
+        ItemTemplate const* gemTemplate = sObjectMgr->GetItemTemplate(enchantGem);
+        if (!gemTemplate)
+            continue;
+
+        GemPropertiesEntry const* gemProperties = sGemPropertiesStore.LookupEntry(gemTemplate->GemProperties);
+        if (!gemProperties)
+            continue;
+
+        if (sPlayerbotAIConfig.LimitEnchantExpansion && bot->GetLevel() <= 70 && enchantGem >= 39900)
+            continue;
+
+        uint32 requiredLevel = gemTemplate->ItemLevel;
+
+        if (requiredLevel > bot->GetLevel())
+            continue;
+
+        uint32 enchant_id = gemProperties->spellitemenchantement;
+        if (!enchant_id)
+            continue;
+
+        SpellItemEnchantmentEntry const* enchant = sSpellItemEnchantmentStore.LookupEntry(enchant_id);
+        if (!enchant || (enchant->slot != PERM_ENCHANTMENT_SLOT && enchant->slot != TEMP_ENCHANTMENT_SLOT))
+            continue;
+
+        if (enchant->requiredSkill && bot->GetSkillValue(enchant->requiredSkill) < enchant->requiredSkillValue)
+            continue;
+
+        if (enchant->requiredLevel > bot->GetLevel())
+            continue;
+
+        availableGems.emplace_back(GemReader::GemOf(gemTemplate, enchant_id, &calculator), gemTemplate->Quality);
+    }
+    // The set as it is, by slot: a gem in a piece whose turn is still to come counts already
+    std::vector<GemRules::SetPiece> set(EQUIPMENT_SLOT_END);
+    for (uint8 slot = 0; slot < EQUIPMENT_SLOT_END; ++slot)
+        if (Item const* item = pieces[slot]; item && item->HasSocket())
+        {
+            set[slot].piece = GemReader::PieceOf(item, calculator);
+            set[slot].counted = !item->IsBroken();
+        }
+
+    auto const prepare = [&](std::size_t slot)
+    {
+        if (slot == EQUIPMENT_SLOT_TABARD || slot == EQUIPMENT_SLOT_BODY)
+            return;
+        Item* item = pieces[slot];
+        if (!item || !item->GetOwner())
+            return;
+
+        if (slot != first && !enchant(static_cast<uint8>(slot)))
+            return;
         // Before gemming: on the belt, make sure the buckle socket is there.
         if (slot == EQUIPMENT_SLOT_WAIST)
             TryApplyBeltBuckle(bot, item);

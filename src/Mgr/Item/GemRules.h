@@ -65,6 +65,11 @@ struct Gem
     bool unique = false;              // ITEM_FLAG_UNIQUE_EQUIPPABLE
     std::uint32_t conditionId = 0;    // the enchant's condition, 0 = none (a meta's activation)
     Condition condition{};
+    // Arena ladder VL24, a stat with a goal over the whole set (spell penetration): what the gem has of it, what a
+    // point is worth (counted in score) and how much of it the set's gems may bring; the rest is worth nothing
+    float goalPoints = 0.0f;
+    float goalWorth = 0.0f;
+    float goalRoom = 0.0f;
     std::uint32_t held = 0;  // how many the bot holds, 0 = no limit (the factory's list); a pick uses no more (WI22d)
 };
 
@@ -81,6 +86,7 @@ struct Body
     std::vector<LimitCount> limits;
     std::vector<std::uint32_t> uniques;  // unique-equipped gem entries
     std::vector<Gem> metas;              // gems with a condition
+    float goalPoints = 0.0f;             // Gem::goalPoints together
 };
 
 // One piece: its sockets, what sits in them, and its worth's other parts
@@ -118,6 +124,7 @@ inline void Wear(Body& body, Gem const& gem)
     if (!gem.entry)
         return;
     AddColours(body.counts, gem.colour);
+    body.goalPoints += gem.goalPoints;
     if (gem.unique)
         body.uniques.push_back(gem.entry);
     if (gem.limitCategory)
@@ -214,6 +221,22 @@ inline PieceWorth::Sockets SocketsWith(Piece const& piece, Gems const& gems)
     return sockets;
 }
 
+// What the piece's gems count too much for the goal: the points above it that the other pieces' gems do not account for
+inline float PastGoal(Gems const& gems, Body const& body)
+{
+    float points = body.goalPoints;
+    float worth = 0.0f;
+    float room = 0.0f;
+    for (Gem const& gem : gems)
+        if (gem.entry && gem.goalPoints > 0.0f)
+        {
+            points += gem.goalPoints;
+            worth = gem.goalWorth;
+            room = gem.goalRoom;
+        }
+    return worth * (std::max(points - room, 0.0f) - std::max(body.goalPoints - room, 0.0f));
+}
+
 // The value of the piece holding these gems: its worth, meta gems by their activation, plus the metas worn elsewhere
 inline float ValueOf(Piece const& piece, Gems const& gems, Body const& body)
 {
@@ -224,7 +247,7 @@ inline float ValueOf(Piece const& piece, Gems const& gems, Body const& body)
     for (std::size_t i = 0; i < SOCKETS; ++i)
         if (gems[i].entry)
             parts.gems[i] = gems[i].score * Activation(gems[i], counts);
-    float value = PieceWorth::ScoreOf(SocketsWith(piece, gems), parts);
+    float value = PieceWorth::ScoreOf(SocketsWith(piece, gems), parts) - PastGoal(gems, body);
     for (Gem const& meta : body.metas)
         value += meta.score * Activation(meta, counts);
     return value;
@@ -284,8 +307,8 @@ inline bool Allowed(Piece const& piece, Gems const& after, std::array<bool, SOCK
 }
 
 // The candidates worth trying: a gem a cap or a unique already worn rules out goes; of gems alike in colour,
-// condition and caps only the best few can be the right pick (one where nothing limits it, one per socket where a
-// unique or a limit may rule out another)
+// condition, caps and goal points only the best few can be the right pick (one where nothing limits it, one per socket
+// where a unique or a limit may rule out another)
 inline std::vector<int> Shortlist(Body const& body, std::vector<Gem> const& candidates)
 {
     std::vector<int> order;
@@ -310,7 +333,7 @@ inline std::vector<int> Shortlist(Body const& body, std::vector<Gem> const& cand
     auto const key = [&candidates](int c)
     {
         Gem const& g = candidates[c];
-        return std::make_tuple(g.colour, g.limitCategory, g.unique, g.conditionId);
+        return std::make_tuple(g.colour, g.limitCategory, g.unique, g.conditionId, g.goalPoints);
     };
     std::stable_sort(order.begin(), order.end(),
                      [&](int a, int b)
@@ -419,11 +442,15 @@ inline bool HasMetaSocket(Piece const& piece)
 inline float ValueOfSet(std::vector<SetPiece> const& set)
 {
     float value = 0.0f;
+    float goalPoints = 0.0f;  // of the pieces before: each piece answers for what it adds past the goal
     for (std::size_t p = 0; p < set.size(); ++p)
     {
         Body others;
         others.counts = BodyOfOthers(set, p).counts;
+        others.goalPoints = goalPoints;
         value += ValueOf(set[p].piece, set[p].piece.gem, others);
+        for (Gem const& gem : set[p].piece.gem)
+            goalPoints += gem.goalPoints;
     }
     return value;
 }
