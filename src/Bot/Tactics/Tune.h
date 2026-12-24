@@ -45,17 +45,37 @@
 //    counter: the trace's `press` rows
 //  chase.lag: a melee bot runs after an enemy player where that was so long ago, at skill 50; a half more at the lowest
 //    skill, a half less at the highest (FightPlaceRules::ChaseLagMs). Default 300; 0: where it is
-#define TUNE_KEYS(X)                                            \
-    X(Flee, "flee", Tune::ON_OFF, 0.0f, 1.0f)                   \
-    X(CcLead, "cc.lead", "ms", 0.0f, 1500.0f)                   \
-    X(DefHp, "def.hp", "%", 10.0f, 90.0f)                       \
-    X(TargetHealer, "target.healer", "points", -100.0f, 100.0f) \
-    X(TargetKeep, "target.keep", "points", 0.0f, 300.0f)        \
-    X(HoldOff, "hold.off", Tune::ON_OFF, 0.0f, 1.0f)            \
-    X(KeepNear, "keep.near", Tune::ON_OFF, 0.0f, 1.0f)          \
-    X(Cover, "cover", Tune::ON_OFF, 0.0f, 1.0f)                 \
-    X(Pace, "pace", Tune::ON_OFF, 0.0f, 1.0f)                   \
-    X(ChaseLag, "chase.lag", "ms", 0.0f, 1000.0f)
+//  overlook: how much more often than Overlook.h's lines say the bot overlooks what its spec table offers, 0 not at
+//    all; it has no effect on a kind whose line is OFF; counter: the world log's `overlook` rows
+//  overlook.lasts: how much longer it overlooks what it overlooks; counter: the seconds of those rows
+//  overlook.*: 1 and the bot overlooks that consideration all the time, 0 and it never does (VS18a), whatever its
+//    skill; the keys with .heal are a healer's, the others every other role's; counter: the casttrace's combat_rows
+#define TUNE_KEYS(X)                                                            \
+    X(Flee, "flee", Tune::ON_OFF, 0.0f, 1.0f)                                   \
+    X(CcLead, "cc.lead", "ms", 0.0f, 1500.0f)                                   \
+    X(DefHp, "def.hp", "%", 10.0f, 90.0f)                                       \
+    X(TargetHealer, "target.healer", "points", -100.0f, 100.0f)                 \
+    X(TargetKeep, "target.keep", "points", 0.0f, 300.0f)                        \
+    X(HoldOff, "hold.off", Tune::ON_OFF, 0.0f, 1.0f)                            \
+    X(KeepNear, "keep.near", Tune::ON_OFF, 0.0f, 1.0f)                          \
+    X(Cover, "cover", Tune::ON_OFF, 0.0f, 1.0f)                                 \
+    X(Pace, "pace", Tune::ON_OFF, 0.0f, 1.0f)                                   \
+    X(ChaseLag, "chase.lag", "ms", 0.0f, 1000.0f)                               \
+    X(Overlook, "overlook", "times", 0.0f, 2.0f)                                \
+    X(OverlookLasts, "overlook.lasts", "times", 0.5f, 6.0f)                     \
+    X(OverlookProc, "overlook.proc", Tune::ON_OFF, 0.0f, 1.0f)                  \
+    X(OverlookRefresh, "overlook.refresh", Tune::ON_OFF, 0.0f, 1.0f)            \
+    X(OverlookRefreshHeal, "overlook.refresh.heal", Tune::ON_OFF, 0.0f, 1.0f)   \
+    X(OverlookUpkeep, "overlook.upkeep", Tune::ON_OFF, 0.0f, 1.0f)              \
+    X(OverlookUpkeepHeal, "overlook.upkeep.heal", Tune::ON_OFF, 0.0f, 1.0f)     \
+    X(OverlookCooldown, "overlook.cooldown", Tune::ON_OFF, 0.0f, 1.0f)          \
+    X(OverlookCooldownHeal, "overlook.cooldown.heal", Tune::ON_OFF, 0.0f, 1.0f) \
+    X(OverlookKeep, "overlook.keep", Tune::ON_OFF, 0.0f, 1.0f)                  \
+    X(OverlookKeepHeal, "overlook.keep.heal", Tune::ON_OFF, 0.0f, 1.0f)         \
+    X(OverlookArea, "overlook.area", Tune::ON_OFF, 0.0f, 1.0f)                  \
+    X(OverlookAreaHeal, "overlook.area.heal", Tune::ON_OFF, 0.0f, 1.0f)         \
+    X(OverlookSituation, "overlook.situation", Tune::ON_OFF, 0.0f, 1.0f)        \
+    X(OverlookSituationHeal, "overlook.situation.heal", Tune::ON_OFF, 0.0f, 1.0f)
 
 namespace Tune
 {

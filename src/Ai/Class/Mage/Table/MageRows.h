@@ -27,7 +27,7 @@ using spec::Subject;
 // Invisibility on threat
 inline constexpr auto SurviveRows = spec::Rows(
     spec::Defensive("ice block", HealthTier::Critical).When(spec::Lacks("hypothermia")),
-    spec::Defensive("drop mana shield", HealthTier::Low).Instead("mana for ice block"),
+    spec::Defensive("drop mana shield", HealthTier::Low).AtOnce().Instead("mana for ice block"),
     spec::Defensive("mana shield", HealthTier::Low).When(spec::Lacks("mana shield")), spec::Shed("invisibility"));
 
 // Rotation, at its head: the wards against a spell of their school the target casts at the bot (KC.25)
