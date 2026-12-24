@@ -261,6 +261,37 @@ bool PersonOnMap(Group const* group, uint32 map)
     return false;
 }
 
+// Groups-3 GC16: the person's pace as the driver's rest bars judge a bot (DcPartyState: 90 % health and 75 % mana at
+// most, the config's caps), where it stands beside the bots, and whether it sits to eat or drink. inside: on the map
+template <typename Inside>
+void NotePace(Player const* user, DungeonCompanyRules::Party const& members, uint32 first, Inside const& inside,
+              DungeonCompanyRules::Look& look)
+{
+    float const hp = std::min(90.0f, static_cast<float>(sPlayerbotAIConfig.AlmostFullHealth));
+    float const mp = std::min(75.0f, static_cast<float>(sPlayerbotAIConfig.HighMana));
+    look.userLow = user->GetHealthPct() < hp || (user->getPowerType() == POWER_MANA && user->GetMaxPower(POWER_MANA) &&
+                                                 user->GetPowerPct(POWER_MANA) < mp);
+    look.userEats = !user->IsStandState();
+    bool anyBot = false;
+    bool inReach = false;
+    for (DungeonCompanyRules::Member const& member : members)
+    {
+        if (member.who == CompanyRules::Who::Person)
+            continue;
+
+        Player const* bot = ObjectAccessor::FindConnectedPlayer(PlayerGuid(member.guid));
+        if (!inside(bot) || !bot->IsAlive())
+            continue;
+
+        anyBot = true;
+        float const yards = user->GetExactDist(bot);
+        inReach = inReach || yards <= DungeonCompanyRules::NEAR_YARDS;
+        if (member.guid == first)
+            look.userBeside = !user->isMoving() && yards <= DungeonCompanyRules::BESIDE_YARDS;
+    }
+    look.userNear = inReach || !anyBot;
+}
+
 DungeonCompanyRules::Entry EntryFactsOf(GroupPurposeMgr::ViewEntry const& purpose, Player const* bot)
 {
     DungeonCompanyRules::Entry entry;
@@ -493,7 +524,11 @@ void GroupPurposeMgr::Update(uint32 diff)
     JoinFinderParties();
     NoteEntries(Now());
     for (uint32 const asker : _book.Due(Now()))
-        EndPurpose(asker, EndReason::Deadline, 0, true);
+    {
+        auto const party = _personParties.find(_book.ByAsker(asker)->group);
+        if (party == _personParties.end() || !DungeonCompanyRules::DeadlineWaits(party->second.watch))
+            EndPurpose(asker, EndReason::Deadline, 0, true);
+    }
 }
 
 std::string GroupPurposeMgr::Set(Player* asker, SetOrder const& order)
@@ -2293,6 +2328,7 @@ DungeonCompanyRules::Look GroupPurposeMgr::LookOf(Purpose const& purpose, Group 
         // The look that sees it come in measures from there on
         if (party.watch.in)
             look.userYards = user->GetExactDist(party.entryX, party.entryY, party.entryZ);
+        NotePace(user, members, party.watch.first, inside, look);
     }
     look.botsIn =
         std::all_of(members.begin(), members.end(),
@@ -2310,6 +2346,8 @@ DungeonCompanyRules::Look GroupPurposeMgr::LookOf(Purpose const& purpose, Group 
     look.leaveSeconds = sPlayerbotAIConfig.Assembly.DungeonLeaveSeconds;
     look.entrySeconds = sPlayerbotAIConfig.Assembly.DungeonEntrySeconds;
     look.askLeaveSeconds = sPlayerbotAIConfig.Assembly.DungeonAskLeaveSeconds;
+    look.saySeconds = sPlayerbotAIConfig.Assembly.DungeonSaySeconds;
+    look.readySeconds = sPlayerbotAIConfig.Assembly.DungeonReadySeconds;
     return look;
 }
 

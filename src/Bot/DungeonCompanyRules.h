@@ -37,6 +37,8 @@ constexpr uint32_t READY_SECONDS = 20;          // a person who stands beside th
 constexpr uint32_t ASK_LEAVE_SECONDS = 5 * 60;  // the person out this long: the party asks whether to leave
 constexpr uint32_t ASK_LEAVE_WIPES = 2;         // wipes at one place after which a bot says it would go
 constexpr float AHEAD_YARDS = 20.0f;            // the person this far from the entry walks ahead
+constexpr float NEAR_YARDS = 25.0f;             // the person within this of a bot is in reach (the driver's spread)
+constexpr float BESIDE_YARDS = 10.0f;           // the person standing within this of the tank is beside it
 
 struct Member
 {
@@ -519,11 +521,13 @@ struct Scene
     bool userNear = false;  // in reach of the party
     bool userLow = false;   // low on health or mana
     bool userEats = false;
-    uint32_t besideSeconds = 0;  // how long the person stands beside the tank, 0: it does not
-    uint32_t waited = 0;         // since this wait began
-    bool said = false;           // this wait was said
-    uint32_t leaveSeconds = 0;   // Playerbots.Assembly.DungeonLeaveSeconds
-    uint32_t entrySeconds = 0;   // Playerbots.Assembly.DungeonEntrySeconds
+    uint32_t besideSeconds = 0;             // how long the person stands beside the tank, 0: it does not
+    uint32_t waited = 0;                    // since this wait began
+    bool said = false;                      // this wait was said
+    uint32_t leaveSeconds = 0;              // Playerbots.Assembly.DungeonLeaveSeconds
+    uint32_t entrySeconds = 0;              // Playerbots.Assembly.DungeonEntrySeconds
+    uint32_t saySeconds = SAY_SECONDS;      // Playerbots.Assembly.DungeonSaySeconds
+    uint32_t readySeconds = READY_SECONDS;  // Playerbots.Assembly.DungeonReadySeconds
 };
 
 struct Waiting
@@ -545,7 +549,7 @@ inline Waiting WaitsFor(Scene const& scene)
         waiting.what = what;
         waiting.endsAfter = endsAfter;
         // The word for the start is asked at once; the person beside the party has nothing to be told
-        waiting.say = !scene.said && (what == Wait::StartWord || scene.waited >= SAY_SECONDS);
+        waiting.say = !scene.said && (what == Wait::StartWord || scene.waited >= scene.saySeconds);
         return waiting;
     };
     if (!scene.userOnline)
@@ -574,8 +578,8 @@ inline Waiting WaitsFor(Scene const& scene)
     {
         if (scene.userEats || !scene.besideSeconds)
             return on(Wait::Rest);
-        if (scene.besideSeconds < READY_SECONDS)
-            return on(Wait::Rest, READY_SECONDS);
+        if (scene.besideSeconds < scene.readySeconds)
+            return on(Wait::Rest, scene.readySeconds);
     }
     return waiting;
 }
@@ -765,6 +769,12 @@ constexpr std::string_view WAIT_FOR_YOU = "wait_for_you";
 constexpr std::string_view RUN_DONE = "run_done";
 constexpr std::string_view NEEDS_YOU = "needs_you";  // the driver cannot go on by itself (GroupPurposeMgr::SayNeedsYou)
 
+// The waits for what the person itself does: one stretch of them is said once, however it changes between them
+inline bool WaitsForUser(Wait wait)
+{
+    return wait == Wait::Dead || wait == Wait::Outside || wait == Wait::Away || wait == Wait::Rest;
+}
+
 // The line due now, empty for none: the run's end once, else a wait for the person once (WaitsFor's `say`). The start
 // is asked by its wish; "wait" was the person's own word; a person logged out hears nothing; bots on their way in are
 // no wait for the person
@@ -775,16 +785,7 @@ inline std::string_view LineOf(Waiting const& waiting, Finish end, bool doneSaid
     if (!waiting.say)
         return {};
 
-    switch (waiting.what)
-    {
-        case Wait::Dead:
-        case Wait::Outside:
-        case Wait::Away:
-        case Wait::Rest:
-            return WAIT_FOR_YOU;
-        default:
-            return {};
-    }
+    return WaitsForUser(waiting.what) ? WAIT_FOR_YOU : std::string_view{};
 }
 
 // The word of a wait, the open state key waits_for (BridgeGroupTopic.h); empty for none
@@ -807,6 +808,8 @@ struct Facts
     bool held = false;  // the person paused it: the driver stands where it is
     bool ends = false;  // the bots take the way out
     Wait waits = Wait::None;
+    bool helps = false;  // the person fights out of reach: the party walks to it until the fight ends
+    uint32_t user = 0;   // the person the waits and the help are about
 
     bool operator==(Facts const&) const = default;
 };
@@ -821,6 +824,27 @@ inline Facts FactsOf(uint32_t first, StartFacts const& start, Waiting const& wai
     facts.mayStart = !facts.ends && MayStart(start) != Start::No;
     facts.waits = waiting.what;
     return facts;
+}
+
+// Whether the driver begins no pull, event or next point for the person. bars: the caller asks for health or mana
+// too, not only for where the members stand
+inline bool HoldsPull(Facts const& facts, bool bars)
+{
+    if (facts.helps)
+        return true;
+
+    switch (facts.waits)
+    {
+        case Wait::LoggedOut:
+        case Wait::Dead:
+        case Wait::Outside:
+        case Wait::Away:
+            return true;
+        case Wait::Rest:
+            return bars;
+        default:
+            return false;
+    }
 }
 
 // The word of a heard word, for its row; empty for one the party's owner notes itself
@@ -908,13 +932,19 @@ struct Look
     EndReason driverEnd = EndReason::None;
     bool userInside = false;
     bool userFights = false;
-    float userYards = 0.0f;  // from where the person came in
-    bool botsIn = false;     // every bot that goes is inside and alive
+    float userYards = 0.0f;   // from where the person came in
+    bool userNear = true;     // within NEAR_YARDS of a bot that lives inside
+    bool userBeside = false;  // stands within BESIDE_YARDS of the one that goes first
+    bool userLow = false;
+    bool userEats = false;  // sits
+    bool botsIn = false;    // every bot that goes is inside and alive
     bool botInside = false;
     CompanyRules::WishKind open = CompanyRules::WishKind::None;  // the speaker's open wish
     uint32_t leaveSeconds = 0;
     uint32_t entrySeconds = 0;
     uint32_t askLeaveSeconds = ASK_LEAVE_SECONDS;
+    uint32_t saySeconds = SAY_SECONDS;
+    uint32_t readySeconds = READY_SECONDS;
 };
 
 // What the owner keeps between two looks. Not stored: after a restart the clocks begin anew, only the word stays
@@ -932,7 +962,13 @@ struct Watch
     uint32_t waitSince = 0;
     bool waitSaid = false;
     bool doneSaid = false;
+    uint32_t besideSince = 0;  // since the person stands beside the tank, 0: it does not
+    bool helping = false;      // the party walks to the person's fight
 };
+
+// The person's party has no deadline while the person, once inside, is online: the wait for it has no end of its own,
+// and a logout or a way out ends the purpose by AtEnd
+inline bool DeadlineWaits(Watch const& watch) { return watch.wasIn && watch.online; }
 
 struct Seen
 {
@@ -1022,15 +1058,27 @@ inline Seen See(Watch& watch, Party const& party, Look const& look)
     scene.userAlive = alive;
     scene.userInside = in;
     scene.userFights = look.userFights;
-    scene.userNear = true;
+    scene.userNear = look.userNear;
+    scene.userLow = look.userLow;
+    scene.userEats = look.userEats;
+    if (!in || !look.userBeside)
+        watch.besideSince = 0;
+    else if (!watch.besideSince)
+        watch.besideSince = look.now;
+    scene.besideSeconds = watch.besideSince ? look.now - watch.besideSince : 0;
+    scene.saySeconds = look.saySeconds;
+    scene.readySeconds = look.readySeconds;
     scene.leaveSeconds = look.leaveSeconds;
     scene.entrySeconds = look.entrySeconds;
     scene.waited = online ? 0 : awaySeconds;
     if (Wait const waits = WaitsFor(scene).what; waits != watch.waits)
     {
+        if (!WaitsForUser(waits) || !WaitsForUser(watch.waits))
+        {
+            watch.waitSince = look.now;
+            watch.waitSaid = false;
+        }
         watch.waits = waits;
-        watch.waitSince = look.now;
-        watch.waitSaid = false;
     }
     scene.waited = online ? look.now - watch.waitSince : awaySeconds;
     scene.said = watch.waitSaid;
@@ -1043,6 +1091,13 @@ inline Seen See(Watch& watch, Party const& party, Look const& look)
     seen.asks = RunWish({allIn, started, in, seen.word, ending.what, 0, watch.exits, open, watch.first == user});
     seen.facts =
         FactsOf(watch.first, {true, allIn, seen.word.run, in, look.userYards, look.userFights}, waiting, ending);
+    // The help lasts until the fight ends, also once the first bot is in reach again
+    if (!in || !alive || !look.userFights)
+        watch.helping = false;
+    else if (waiting.help)
+        watch.helping = true;
+    seen.facts.helps = watch.helping && started && !scene.userLeads && !seen.facts.held && !seen.facts.ends;
+    seen.facts.user = user;
     return seen;
 }
 }  // namespace DungeonCompanyRules

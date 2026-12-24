@@ -1657,7 +1657,9 @@ Playerbots.Friends.FadeSeconds = 1209600
 # never_in, and its members are released (a questing group quests on). The run's end (done when all is cleared, else
 # failed) waits until no bot member stands in a dungeon, so the members leave the group outside; at the latest
 # DungeonLeaveSeconds (1..3600) after the run ended. A real player that left the dungeon of its party for
-# DungeonAskLeaveSeconds (1..3600) is asked whether to give it up (groups-3 GC13).
+# DungeonAskLeaveSeconds (1..3600) is asked whether to give it up (groups-3 GC13). The party says after
+# DungeonSaySeconds (1..3600) that it waits for its player, and a player low on health or mana who stands beside the
+# tank DungeonReadySeconds (1..3600) counts as ready (groups-3 GC16).
 # An elite request (groups and guilds WS3b; target: the quest) goes on there too: the request is handed
 # over and the party quests on as a questing group; a grouped bot asks only from
 # its questing group, whose purpose assembles the slots into the group and quests on after the request, however it
@@ -1684,6 +1686,8 @@ Playerbots.Assembly.MemorySeconds = 1800
 Playerbots.Assembly.DungeonRunSeconds = 14400
 Playerbots.Assembly.DungeonLeaveSeconds = 900
 Playerbots.Assembly.DungeonAskLeaveSeconds = 300
+Playerbots.Assembly.DungeonSaySeconds = 20
+Playerbots.Assembly.DungeonReadySeconds = 20
 Playerbots.Assembly.DungeonEntrySeconds = 1800
 Playerbots.Assembly.DungeonProvisionsWaitSeconds = 120
 Playerbots.Assembly.DungeonQuestBoundYards = 250

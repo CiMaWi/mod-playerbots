@@ -1438,6 +1438,62 @@ void Seats()
                       std::to_string(wrong) + " wrong");
 }
 
+// GC16: the person's pace over distance, health, fight, map and time, and what the driver holds for it
+void Pace()
+{
+    Owned run;
+    run.AllIn();
+    Check(run.Say(Heard::Go) == Refused::None, "pace: go");
+    run.look.step = GroupPurposeRules::RUN_STEP;
+    run.look.saySeconds = 5;
+    run.look.readySeconds = 10;
+    run.Pass(2);
+    run.says.clear();
+    auto const holds = [&run](bool bars) { return HoldsPull(run.facts, bars); };
+    Check(!holds(true) && run.facts.user != 0, "pace: a person beside the party holds nothing");
+
+    run.look.userNear = false;
+    run.Pass(2);
+    Check(run.facts.waits == Wait::Away && holds(false) && run.says.empty(), "pace: behind holds at once, unsaid");
+    run.Pass(10);
+    Check(run.says.size() == 1 && run.says[0].second == WAIT_FOR_YOU, "pace: said after its time");
+    run.look.userNear = true;
+    run.look.userLow = true;
+    run.look.userEats = true;
+    run.Pass(60);
+    Check(run.facts.waits == Wait::Rest && holds(true) && !holds(false), "pace: a meal holds the pull, not the walk");
+    Check(run.says.size() == 1, "pace: one stretch of waiting is said once");
+    run.look.userEats = false;
+    run.look.userBeside = true;
+    run.Pass(9);
+    Check(run.facts.waits == Wait::Rest, "pace: beside the tank it is not ready before its time");
+    run.Pass(3);
+    Check(run.facts.waits == Wait::None && !holds(true), "pace: low but beside the tank long enough is ready");
+
+    run.look.userLow = run.look.userBeside = false;
+    run.look.userFights = true;
+    run.look.userNear = false;
+    run.Pass();
+    Check(run.facts.helps && holds(false) && run.facts.waits == Wait::None, "pace: a fight out of reach is helped");
+    run.look.userNear = true;
+    run.Pass(5);
+    Check(run.facts.helps, "pace: the help lasts while the fight does");
+    run.look.userFights = false;
+    run.Pass();
+    Check(!run.facts.helps && !holds(true), "pace: the fight over, the party goes on");
+
+    run.says.clear();
+    run.look.userInside = false;
+    run.Pass(8);
+    Check(run.facts.waits == Wait::Outside && holds(false) && run.says.size() == 1, "pace: outside is waited for");
+    Check(DeadlineWaits(run.watch), "pace: the person online, the wait has no end");
+    run.party[0].online = false;
+    run.Pass();
+    Check(!DeadlineWaits(run.watch), "pace: a logout leaves the deadline");
+
+    Check(!HoldsPull(Facts{}, true), "pace: bots alone are held by nothing");
+}
+
 int main()
 {
     int dungeons = 0;
@@ -1468,6 +1524,7 @@ int main()
     ReadyChecks();
     Owner();
     HelpAndEnd();
+    Pace();
 
     std::cout << "dungeon-company-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
