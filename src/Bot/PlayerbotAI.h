@@ -34,7 +34,6 @@
 #include "PlayerbotTextMgr.h"
 #include "QuestDef.h"
 #include "QuestStatTypes.h"
-#include "RecordRules.h"
 #include "SpellAuras.h"
 #include "SpellHistory.h"
 #include "Strategy.h"
@@ -939,8 +938,9 @@ public:
     // When the bot last held off an attacker at hand (open-world fights VW13), 0: never. Not in the enthusiasm: a bot
     // that is not persistent has none
     uint32 heldOffMs{0};
-    // The visit a flight holds back (BotRecordMgr::OnZoneEnter); only the bot's map thread touches it
-    RecordRules::LandingNote landingNote;
+    // A flight holds back the visit of the zone it ends in (BotRecordMgr::OnZoneEnter, RecordRules::EntersZone); only the
+    // bot's map thread touches it
+    bool landingDue{false};
     // The item use path's timed use until its row (ItemUse.h), lazily; not saved
     std::unique_ptr<ItemUse::BotItems> botItems;
     // The usable list and the situation's cache (ItemUsable.h), lazily; not saved

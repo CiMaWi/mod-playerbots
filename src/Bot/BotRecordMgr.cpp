@@ -411,7 +411,7 @@ void BotRecordMgr::OnZoneEnter(Player* player, uint32 zone, uint32 area)
 
     PlayerbotAI* const botAI = PlayerbotsMgr::instance().GetPlayerbotAI(player);
     // A zone flown over is no visit; the update after the landing comes here again
-    if (!botAI || !botAI->IsBotAI() || !botAI->landingNote.Enter(player->IsInFlight()))
+    if (!botAI || !botAI->IsBotAI() || !RecordRules::EntersZone(player->IsInFlight(), botAI->landingDue))
         return;
 
     Map* const map = player->GetMap();

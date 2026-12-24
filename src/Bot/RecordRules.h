@@ -214,20 +214,13 @@ inline bool PlayOnly(Kind kind)
            kind == Kind::Spell;
 }
 
-// LC18e: no visit in flight; the landing's zone is taken at the first update after the flight
-struct LandingNote
+// LC18e: a zone entry is a visit now, but not in flight; due (the bot's flag): the landing's zone is still to be taken,
+// at the first update after the flight
+inline bool EntersZone(bool inFlight, bool& due)
 {
-    bool Due = false;
-
-    // A zone entry: true when the visit is recorded now
-    bool Enter(bool inFlight)
-    {
-        Due = inFlight;
-        return !inFlight;
-    }
-    // An update: true when the landing's zone is to be recorded
-    bool Landed(bool inFlight) const { return Due && !inFlight; }
-};
+    due = inFlight;
+    return !inFlight;
+}
 
 // The value of key in a facts text ("key=value;key=value;"), or none
 inline std::optional<uint32_t> FactValue(std::string_view facts, std::string_view key)

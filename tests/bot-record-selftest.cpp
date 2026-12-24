@@ -288,11 +288,10 @@ void Takers()
           "a quest, an item, a level, a skill or a spell counts only when the bot earned it");
     Check(HandedOut("mgr_factory"), "what the factory gives is handed out");
 
-    LandingNote note;
-    Check(note.Enter(false) && !note.Landed(false), "a zone entered on the ground is a visit at once");
-    Check(!note.Enter(true) && !note.Landed(true), "no visit in flight");
-    Check(note.Landed(false), "the landing's zone is taken at the first update after the flight");
-    Check(note.Enter(false) && !note.Landed(false), "the landing's visit clears the note");
+    bool due = false;
+    Check(EntersZone(false, due) && !due, "a zone entered on the ground is a visit at once");
+    Check(!EntersZone(true, due) && due, "no visit in flight, the landing's zone is due");
+    Check(EntersZone(false, due) && !due, "the landing's visit clears the flag");
 }
 
 void Fights()
